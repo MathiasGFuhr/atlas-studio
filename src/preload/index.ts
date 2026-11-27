@@ -1305,6 +1305,20 @@ const api = {
         sceneCount: number
         queue: 'flow_image' | 'flow_video' | 'comfy_lipsync'
       }>,
+    ensurePersistentLtx25Volume: (input: {
+      runId: string
+      name?: string
+      sizeGb?: number
+      maxMonthlyUsd?: number
+      dataCenter?: string
+      userAuthorizedExplicitly: true
+    }) =>
+      ipcRenderer.invoke(IPC.aiStudio.ensurePersistentLtx25Volume, input) as Promise<{
+        created: boolean
+        volume: { id: string; name: string; sizeGb: number; dataCenter: string }
+        estimatedMonthlyUsd: number
+        selectionReason: string
+      }>,
     pauseRun: (runId: string) =>
       ipcRenderer.invoke(IPC.aiStudio.pauseRun, runId) as Promise<AiStudioIpcWorkspaceSnapshot>,
     resumeRun: (runId: string) =>

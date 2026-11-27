@@ -29,8 +29,11 @@ import {
   LTX_2_3_COMFY_PASSWORD_MIN_LENGTH,
   LTX_2_3_TEMPORARY_POD_NAME_PREFIX,
   LTX_2_5_ALLOWED_GPU_PRIORITY,
+  LTX_2_5_PERSISTENT_VOLUME_NAME,
   LTX_2_5_TEMPORARY_POD_NAME_PREFIX,
+  LTX_2_5_VERIFIED_MODEL_MANIFEST,
   buildLtx25NetworkVolumePlan,
+  buildLtx25TempCleanupCommand,
   detectFatalComfyContainerLogError,
   generateSecureComfyPassword,
   getOfficialLtxDockerImage,
@@ -42,6 +45,7 @@ import {
   type Ltx25NetworkVolumePlan,
   type RankedRunpodPodCandidate,
 } from '../../../shared/aiStudio/ltx23Provisioning'
+import { resolveHuggingFaceSignedUrl } from '../comfy/ltx25AutoProvisioner'
 import {
   inspectAndProvisionLtxPod,
   podInventoryCacheKey,
@@ -97,6 +101,12 @@ export type PodAttemptRecord = {
 export type RunpodDatacenterPlanSnapshot = {
   available: boolean
   volumePlan: Ltx25NetworkVolumePlan
+  existingAtlasVolume: {
+    id: string
+    name: string | null
+    sizeGb: number | null
+    dataCenter: string | null
+  } | null
   existingNetworkVolumes: Array<{
     id: string
     name: string | null
@@ -109,7 +119,9 @@ export type RunpodDatacenterPlanSnapshot = {
     region: string | null
     supportsNetworkVolume: boolean
     blackwellAvailability: string | null
+    blackwellServerAvailability: string | null
     ada6000Availability: string | null
+    hasBothAuthorizedGpus: boolean
   }>
   error?: string
 }
@@ -285,10 +297,14 @@ export class ComfyLipsyncExecutionService {
     }
   }
 
-  /** Consulta somente leitura do billing oficial RunPod (`GET /v2/billing/pods`) sem expor credenciais. */
+  /**
+   * Consulta somente leitura do billing oficial RunPod (`GET /v2/billing/pods`) separando
+   * explicitamente custos de Pods temporários automatizados do AI Studio vs Pods manuais/outros.
+   */
   async getRunpodBillingSnapshot(options?: {
     lastN?: number
     bucketSize?: 'hour' | 'day' | 'month'
+    automatedPodIds?: Iterable<string>
   }): Promise<{
     available: boolean
     records: Array<{
@@ -302,6 +318,9 @@ export class ComfyLipsyncExecutionService {
     }>
     totalsByPod: Record<string, { gpuAmount: number; cpuAmount: number; diskAmount: number; totalAmount: number }>
     grandTotalUsd: number
+    aiStudioAutomatedTotalUsd: number
+    manualPodsTotalUsd: number
+    podsClassification: Record<string, 'ai_studio_automated' | 'manual_or_other'>
     metadata?: Record<string, unknown>
     error?: string
   }> {
@@ -312,15 +331,25 @@ export class ComfyLipsyncExecutionService {
         records: [],
         totalsByPod: {},
         grandTotalUsd: 0,
+        aiStudioAutomatedTotalUsd: 0,
+        manualPodsTotalUsd: 0,
+        podsClassification: {},
         error: 'Chave API RunPod indisponível neste processo.',
       }
     }
     try {
       const rp = this.deps.createRunpodClient?.(apiKey) ?? new RunpodClientV2({ apiKey })
-      const raw = await rp.listPodBilling({
-        lastN: options?.lastN ?? 48,
-        bucketSize: options?.bucketSize ?? 'hour',
-      })
+      const [raw, livePods] = await Promise.all([
+        rp.listPodBilling({
+          lastN: options?.lastN ?? 48,
+          bucketSize: options?.bucketSize ?? 'hour',
+        }),
+        typeof rp.listPods === 'function' ? rp.listPods().catch(() => []) : Promise.resolve([]),
+      ])
+      const automatedSet = new Set<string>(options?.automatedPodIds ?? [])
+      for (const p of livePods) {
+        if (isTemporaryPilotPodName(p.name)) automatedSet.add(p.id)
+      }
       const totalsByPod: Record<
         string,
         { gpuAmount: number; cpuAmount: number; diskAmount: number; totalAmount: number }
@@ -346,6 +375,15 @@ export class ComfyLipsyncExecutionService {
           totalAmount,
         }
       })
+      const podsClassification: Record<string, 'ai_studio_automated' | 'manual_or_other'> = {}
+      let aiStudioAutomatedTotalUsd = 0
+      let manualPodsTotalUsd = 0
+      for (const [podId, totals] of Object.entries(totalsByPod)) {
+        const isAuto = automatedSet.has(podId)
+        podsClassification[podId] = isAuto ? 'ai_studio_automated' : 'manual_or_other'
+        if (isAuto) aiStudioAutomatedTotalUsd += totals.totalAmount
+        else manualPodsTotalUsd += totals.totalAmount
+      }
       const grandTotalUsd = Number(
         Object.values(totalsByPod)
           .reduce((sum, item) => sum + item.totalAmount, 0)
@@ -356,6 +394,9 @@ export class ComfyLipsyncExecutionService {
         records,
         totalsByPod,
         grandTotalUsd,
+        aiStudioAutomatedTotalUsd: Number(aiStudioAutomatedTotalUsd.toFixed(6)),
+        manualPodsTotalUsd: Number(manualPodsTotalUsd.toFixed(6)),
+        podsClassification,
         metadata: raw.metadata,
       }
     } catch (err) {
@@ -364,6 +405,9 @@ export class ComfyLipsyncExecutionService {
         records: [],
         totalsByPod: {},
         grandTotalUsd: 0,
+        aiStudioAutomatedTotalUsd: 0,
+        manualPodsTotalUsd: 0,
+        podsClassification: {},
         error: err instanceof Error ? err.message : String(err),
       }
     }
@@ -371,7 +415,8 @@ export class ComfyLipsyncExecutionService {
 
   /**
    * Consulta somente leitura dos datacenters RunPod e Network Volumes existentes para planejar
-   * armazenamento persistente do LTX-2.5 sem jamais criar volumes ou gastar créditos.
+   * armazenamento persistente `AtlasStudio-LTX25` considerando AMBAS as GPUs autorizadas
+   * (`RTX PRO 4500 Blackwell 32 GB` e `RTX 6000 Ada 48 GB`) sem criar volumes nem gastar créditos.
    */
   async getRunpodDatacenterPlanSnapshot(): Promise<RunpodDatacenterPlanSnapshot> {
     const volumePlan = buildLtx25NetworkVolumePlan()
@@ -380,6 +425,7 @@ export class ComfyLipsyncExecutionService {
       return {
         available: false,
         volumePlan,
+        existingAtlasVolume: null,
         existingNetworkVolumes: [],
         recommendedDataCenters: [],
         error: 'Chave API RunPod indisponível neste processo.',
@@ -403,48 +449,182 @@ export class ComfyLipsyncExecutionService {
       const recommendedDataCenters = dataCentersRaw
         .map((dc) => {
           const gpus = Array.isArray(dc.gpuAvailability) ? dc.gpuAvailability : []
-          const bw = gpus.find((g) => /rtx\s*pro\s*4500|blackwell/i.test(`${g.id} ${g.name ?? ''}`))
+          const bw = gpus.find(
+            (g) => /rtx\s*pro\s*4500/i.test(`${g.id} ${g.name ?? ''}`) && !/server/i.test(`${g.id} ${g.name ?? ''}`),
+          )
+          const bwSe = gpus.find((g) => /rtx\s*pro\s*4500.*server/i.test(`${g.id} ${g.name ?? ''}`))
           const ada = gpus.find((g) => /rtx\s*6000\s*ada/i.test(`${g.id} ${g.name ?? ''}`))
           const supportsNetworkVolume = Array.isArray(dc.networkVolumeTypes) && dc.networkVolumeTypes.length > 0
+          const hasBlackwellHardware = Boolean(bw || bwSe)
+          const hasAdaHardware = Boolean(ada)
+          const bwScore = Math.max(availScore(bw?.availability), availScore(bwSe?.availability))
+          const adaScore = availScore(ada?.availability)
           return {
             id: dc.id,
             name: dc.name ?? null,
             region: dc.region ?? null,
             supportsNetworkVolume,
             blackwellAvailability: bw?.availability ?? null,
+            blackwellServerAvailability: bwSe?.availability ?? null,
             ada6000Availability: ada?.availability ?? null,
+            hasBothAuthorizedGpus: hasBlackwellHardware && hasAdaHardware,
+            _liveBoth: bwScore > 0 && adaScore > 0 ? 1 : 0,
+            _totalScore: bwScore * 2 + adaScore * 2 + (hasBlackwellHardware && hasAdaHardware ? 5 : 0),
           }
         })
-        .filter((dc) => dc.supportsNetworkVolume && (dc.blackwellAvailability || dc.ada6000Availability))
+        .filter(
+          (dc) =>
+            dc.supportsNetworkVolume &&
+            (dc.blackwellAvailability || dc.blackwellServerAvailability || dc.ada6000Availability),
+        )
         .sort((a, b) => {
-          const bothA = availScore(a.blackwellAvailability) > 0 && availScore(a.ada6000Availability) > 0 ? 1 : 0
-          const bothB = availScore(b.blackwellAvailability) > 0 && availScore(b.ada6000Availability) > 0 ? 1 : 0
-          if (bothB !== bothA) return bothB - bothA
-          const bwDiff = availScore(b.blackwellAvailability) - availScore(a.blackwellAvailability)
-          if (bwDiff !== 0) return bwDiff
-          return availScore(b.ada6000Availability) - availScore(a.ada6000Availability)
+          if (b._liveBoth !== a._liveBoth) return b._liveBoth - a._liveBoth
+          if (Number(b.hasBothAuthorizedGpus) !== Number(a.hasBothAuthorizedGpus)) {
+            return Number(b.hasBothAuthorizedGpus) - Number(a.hasBothAuthorizedGpus)
+          }
+          if (b._totalScore !== a._totalScore) return b._totalScore - a._totalScore
+          return a.id.localeCompare(b.id)
         })
-        .slice(0, 8)
+        .slice(0, 30)
+        .map(({ _liveBoth: _lb, _totalScore: _ts, ...clean }) => clean)
+
+      const existingNetworkVolumes = volumesRaw.map((v) => ({
+        id: v.id,
+        name: v.name ?? null,
+        sizeGb: v.size ?? null,
+        dataCenter: v.dataCenter ?? null,
+      }))
+      const existingAtlasVolume =
+        existingNetworkVolumes.find(
+          (v) => String(v.name ?? '').trim().toLowerCase() === LTX_2_5_PERSISTENT_VOLUME_NAME.toLowerCase(),
+        ) ?? null
 
       return {
         available: true,
         volumePlan,
-        existingNetworkVolumes: volumesRaw.map((v) => ({
-          id: v.id,
-          name: v.name ?? null,
-          sizeGb: v.size ?? null,
-          dataCenter: v.dataCenter ?? null,
-        })),
+        existingAtlasVolume,
+        existingNetworkVolumes,
         recommendedDataCenters,
       }
     } catch (err) {
       return {
         available: false,
         volumePlan,
+        existingAtlasVolume: null,
         existingNetworkVolumes: [],
         recommendedDataCenters: [],
         error: err instanceof Error ? err.message : String(err),
       }
+    }
+  }
+
+  /**
+   * Cria ou reutiliza o Network Volume persistente `AtlasStudio-LTX25` EXCLUSIVAMENTE mediante
+   * autorização explícita do usuário (`userAuthorizedExplicitly === true`), respeitando teto mensal
+   * de armazenamento e selecionando o datacenter com melhor cobertura para RTX PRO 4500 Blackwell
+   * e RTX 6000 Ada. Jamais expande ou exclui volumes automaticamente.
+   */
+  async ensurePersistentLtx25NetworkVolume(input: {
+    projectRootDir?: string
+    name?: string
+    sizeGb: number
+    maxMonthlyUsd: number
+    dataCenter?: string
+    userAuthorizedExplicitly: true
+  }): Promise<{
+    created: boolean
+    volume: { id: string; name: string; sizeGb: number; dataCenter: string }
+    estimatedMonthlyUsd: number
+    selectionReason: string
+  }> {
+    if (input.userAuthorizedExplicitly !== true) {
+      throw new Error('NETWORK_VOLUME_AUTHORIZATION_REQUIRED: criação de Network Volume exige autorização explícita.')
+    }
+    const name = (input.name?.trim() || LTX_2_5_PERSISTENT_VOLUME_NAME).trim()
+    const sizeGb = Math.floor(Number(input.sizeGb))
+    const estimatedMonthlyUsd = Number((sizeGb * 0.07).toFixed(2))
+    if (sizeGb < 70 || estimatedMonthlyUsd > input.maxMonthlyUsd + 0.001) {
+      throw new Error(
+        `STORAGE_BUDGET_CAP_EXCEEDED: ${sizeGb} GB (US$ ${estimatedMonthlyUsd.toFixed(2)}/mês) viola o limite autorizado (US$ ${input.maxMonthlyUsd.toFixed(2)}/mês; mínimo operacional 70 GB).`,
+      )
+    }
+
+    const apiKey = this.resolveApiKey()
+    if (!apiKey) throw new Error('Chave API RunPod indisponível neste processo.')
+    const rp = this.deps.createRunpodClient?.(apiKey) ?? new RunpodClientV2({ apiKey })
+
+    // Idempotência absoluta: se `AtlasStudio-LTX25` já existir, reutiliza sem recriar nem expandir
+    const snapshot = await this.getRunpodDatacenterPlanSnapshot()
+    const existing = snapshot.existingNetworkVolumes.find(
+      (v) => String(v.name ?? '').trim().toLowerCase() === name.toLowerCase(),
+    )
+    if (existing && existing.id && existing.dataCenter) {
+      const existingSize = existing.sizeGb ?? sizeGb
+      return {
+        created: false,
+        volume: {
+          id: existing.id,
+          name: existing.name ?? name,
+          sizeGb: existingSize,
+          dataCenter: existing.dataCenter,
+        },
+        estimatedMonthlyUsd: Number((existingSize * 0.07).toFixed(2)),
+        selectionReason: `Network Volume permanente "${existing.name ?? name}" já existente em ${existing.dataCenter} (${existingSize} GB) — reutilizado sem recriação nem expansão.`,
+      }
+    }
+
+    const chosenDc = input.dataCenter?.trim()
+      ? snapshot.recommendedDataCenters.find((d) => d.id.toLowerCase() === input.dataCenter!.trim().toLowerCase()) ?? {
+          id: input.dataCenter.trim(),
+          name: input.dataCenter.trim(),
+          region: null,
+          supportsNetworkVolume: true,
+          blackwellAvailability: null,
+          blackwellServerAvailability: null,
+          ada6000Availability: null,
+          hasBothAuthorizedGpus: false,
+        }
+      : snapshot.recommendedDataCenters[0]
+
+    if (!chosenDc?.id) {
+      throw new Error(
+        'Nenhum datacenter RunPod com suporte a Network Volume + RTX PRO 4500 Blackwell / RTX 6000 Ada disponível no momento.',
+      )
+    }
+
+    const createdRaw = await rp.createNetworkVolume({
+      name,
+      size: sizeGb,
+      dataCenter: chosenDc.id,
+    })
+    const volume = {
+      id: createdRaw.id,
+      name: createdRaw.name?.trim() || name,
+      sizeGb: createdRaw.size ?? sizeGb,
+      dataCenter: createdRaw.dataCenter?.trim() || chosenDc.id,
+    }
+    const selectionReason = chosenDc.hasBothAuthorizedGpus
+      ? `Datacenter ${volume.dataCenter} selecionado com cobertura das duas GPUs autorizadas (Blackwell=${chosenDc.blackwellAvailability ?? chosenDc.blackwellServerAvailability ?? 'n/d'}, RTX 6000 Ada=${chosenDc.ada6000Availability ?? 'n/d'}).`
+      : `Datacenter ${volume.dataCenter} selecionado pela melhor disponibilidade atual (Blackwell=${chosenDc.blackwellAvailability ?? chosenDc.blackwellServerAvailability ?? 'n/d'}, RTX 6000 Ada=${chosenDc.ada6000Availability ?? 'n/d'}).`
+
+    if (input.projectRootDir) {
+      writeAtomicJsonArtifact(input.projectRootDir, '10_Controle', 'network-volume-atlasstudio-ltx25.json', {
+        createdAt: new Date().toISOString(),
+        volume,
+        estimatedMonthlyUsd: Number((volume.sizeGb * 0.07).toFixed(2)),
+        maxMonthlyUsdAuthorized: input.maxMonthlyUsd,
+        neverAutoDeleteVolume: true,
+        neverAutoExpandVolume: true,
+        selectionReason,
+        evaluatedDataCenters: snapshot.recommendedDataCenters.slice(0, 10),
+      })
+    }
+
+    return {
+      created: true,
+      volume,
+      estimatedMonthlyUsd: Number((volume.sizeGb * 0.07).toFixed(2)),
+      selectionReason,
     }
   }
 
@@ -634,6 +814,12 @@ export class ComfyLipsyncExecutionService {
     terminateTemporaryPodOnFinish?: boolean
     networkVolumeId?: string
     dataCenterIds?: string[]
+    /**
+     * Quando `true` (padrão no LTX-2.5 com Pod temporário autorizado e sem `authorizedPodIds` explícito),
+     * protege integralmente todos os Pods manuais/pré-existentes do usuário (ex.: RTX 6000 Ada manual)
+     * operando exclusivamente em 1 Pod temporário isolado gerenciado pela automação + `AtlasStudio-LTX25`.
+     */
+    isolatedAutomatedPodOnly?: boolean
     comfyBaseUrlOverride?: string
     keepPodAliveForBatch?: boolean
     estimatedUsd?: number
@@ -732,6 +918,14 @@ export class ComfyLipsyncExecutionService {
       .map((entry) => entry.podId)
 
     const reusedSession = input.reuseSession ?? null
+    // Proteção absoluta de Pods manuais em uso simultâneo: no LTX-2.5 com criação de Pod temporário
+    // autorizada (e sem lista explícita de Pods pré-existentes), NUNCA inspeciona nem envia workflows
+    // para Pods manuais do usuário (ex.: RTX 6000 Ada manual ligada).
+    const isolatedAutomatedMode =
+      input.isolatedAutomatedPodOnly ??
+      (targetPreset === 'ltx-2.5' &&
+        Boolean(input.allowTemporaryPodCreation) &&
+        !(input.authorizedPodIds && input.authorizedPodIds.length > 0))
     const preflight = reusedSession
       ? {
           runpodApiKeyAvailable: true,
@@ -741,13 +935,22 @@ export class ComfyLipsyncExecutionService {
           rankedCandidates: [],
           comfyReachable: true,
         }
-      : await this.preflightRunpodAndComfy({
-          targetPreset,
-          preferredPodId: input.preferredPodId,
-          authorizedPodIds: input.authorizedPodIds,
-          knownLtx23ReadyPodIds: knownReadyPodIds,
-          comfyBaseUrlOverride: input.comfyBaseUrlOverride,
-        })
+      : isolatedAutomatedMode && !input.comfyBaseUrlOverride
+        ? {
+            runpodApiKeyAvailable: Boolean(this.resolveApiKey()),
+            comfyDirectUrlAvailable: false,
+            pod: null,
+            fallbackPods: [],
+            rankedCandidates: [],
+            comfyReachable: false,
+          }
+        : await this.preflightRunpodAndComfy({
+            targetPreset,
+            preferredPodId: input.preferredPodId,
+            authorizedPodIds: input.authorizedPodIds,
+            knownLtx23ReadyPodIds: knownReadyPodIds,
+            comfyBaseUrlOverride: input.comfyBaseUrlOverride,
+          })
     if (!preflight.comfyDirectUrlAvailable && !preflight.pod && !(input.allowTemporaryPodCreation && preflight.runpodApiKeyAvailable)) {
       const msg = preflight.error || `Nenhum Pod RunPod ou endpoint ComfyUI acessível para Lipsync ${targetPresetLabel}.`
       await jobManager.failJob({ jobId: asyncJob.jobId, errorCode: 'COMFY_RUNPOD_UNAVAILABLE', errorMessage: msg })
@@ -1010,9 +1213,9 @@ export class ComfyLipsyncExecutionService {
         const rawCandidates = preflight.pod ? [preflight.pod, ...(preflight.fallbackPods ?? [])] : []
         const candidates = gpuFilter?.length
           ? rawCandidates.filter((c) => {
-              const gt = (c.gpuType ?? '').toLowerCase()
-              return !gt || gpuFilter.some((allowed) => gt.includes(allowed) || allowed.includes(gt))
-            })
+            const gt = (c.gpuType ?? '').toLowerCase()
+            return !gt || gpuFilter.some((allowed) => gt.includes(allowed) || allowed.includes(gt))
+          })
           : rawCandidates
         let readyCandidate: NonNullable<typeof preflight.pod> | null = null
         let lastFailureMessage = `Nenhum Pod compatível disponível para executar o workflow ${targetPresetLabel} (sem fallback silencioso para LTX-2.3).`
@@ -1140,7 +1343,7 @@ export class ComfyLipsyncExecutionService {
                 execInPod:
                   typeof rp.execPod === 'function'
                     ? (command, env) =>
-                        rp.execPod(candidate.id, { command, timeoutSeconds: 20, ...(env ? { env } : {}) }).catch(() => null)
+                      rp.execPod(candidate.id, { command, timeoutSeconds: 20, ...(env ? { env } : {}) }).catch(() => null)
                     : undefined,
                 checkBudgetOk: () => {
                   const activeLease = startedPodId
@@ -1271,6 +1474,25 @@ export class ComfyLipsyncExecutionService {
           }
 
           const hfToken = activeHfToken
+          if (targetPreset === 'ltx-2.5' && !this.deps.skipProvisioning && !hfToken) {
+            throw new Error(
+              '[HF_TOKEN_REQUIRED_FOR_LTX25] HF_TOKEN obrigatório nas Configurações do ComfyUI para baixar/validar os 5 modelos oficiais Lightricks/LTX-2.5 (abortado antes de criar GPU).',
+            )
+          }
+          // Validação gratuita (HEAD sem download) de acesso ao repo gated Lightricks/LTX-2.5 antes de criar GPU paga
+          if (
+            targetPreset === 'ltx-2.5' &&
+            !this.deps.skipProvisioning &&
+            hfToken &&
+            !this.deps.createRunpodClient
+          ) {
+            await resolveHuggingFaceSignedUrl(
+              LTX_2_5_VERIFIED_MODEL_MANIFEST[0]!.url,
+              hfToken,
+              this.deps.fetchFn ?? fetch,
+            )
+          }
+
           const generatedPassword = generateSecureComfyPassword(28)
           if (generatedPassword.length < LTX_2_3_COMFY_PASSWORD_MIN_LENGTH) {
             throw new Error('Falha ao gerar COMFYUI_PASSWORD com comprimento mínimo seguro (>= 12 caracteres).')
@@ -1280,17 +1502,85 @@ export class ComfyLipsyncExecutionService {
           // `Authorization: Bearer <COMFYUI_PASSWORD>` diretamente na porta 8188 sem expor segredos.
           const tempComfyAuthToken = `Bearer ${generatedPassword}`
           const tempPodName = `${tempPodPrefix}${input.sceneId}-${crypto.randomBytes(2).toString('hex')}`
-          const networkVolumeId = input.networkVolumeId?.trim() || ''
-          const dataCenterIds =
+
+          // Descoberta e reutilização automática do Network Volume permanente `AtlasStudio-LTX25`
+          // nas produções LTX-2.5 (jamais cria ou exclui volume automaticamente).
+          let networkVolumeId = input.networkVolumeId?.trim() || ''
+          let dataCenterIds =
             Array.isArray(input.dataCenterIds) && input.dataCenterIds.length > 0
               ? input.dataCenterIds.map((d) => d.trim()).filter(Boolean)
               : undefined
+          let attachedPersistentVolumeInfo: { id: string; name: string; sizeGb: number | null; dataCenter: string | null } | null = null
+          if (targetPreset === 'ltx-2.5' && typeof rp.listNetworkVolumes === 'function') {
+            try {
+              const vols = await rp.listNetworkVolumes()
+              const matchedVol = networkVolumeId
+                ? vols.find((v) => v.id === networkVolumeId)
+                : vols.find(
+                    (v) =>
+                      String(v.name ?? '').trim().toLowerCase() === LTX_2_5_PERSISTENT_VOLUME_NAME.toLowerCase(),
+                  )
+              if (matchedVol) {
+                networkVolumeId = matchedVol.id
+                if (!dataCenterIds?.length && matchedVol.dataCenter) {
+                  dataCenterIds = [matchedVol.dataCenter]
+                }
+                attachedPersistentVolumeInfo = {
+                  id: matchedVol.id,
+                  name: matchedVol.name?.trim() || LTX_2_5_PERSISTENT_VOLUME_NAME,
+                  sizeGb: matchedVol.size ?? null,
+                  dataCenter: matchedVol.dataCenter ?? null,
+                }
+              }
+            } catch {
+              /* prossegue com configuração informada */
+            }
+          }
+
+          // Quando um Network Volume está fixado a um datacenter específico, ordena as GPUs autorizadas
+          // pela disponibilidade REAL naquele datacenter (priorizando Blackwell 32 GB, com fallback para RTX 6000 Ada 48 GB).
+          if (dataCenterIds?.length && typeof rp.listDataCenters === 'function') {
+            try {
+              const dcs = await rp.listDataCenters({ includeGpuAvailability: true })
+              const dcSet = new Set(dataCenterIds.map((d) => d.toUpperCase()))
+              const targetDcs = dcs.filter((dc) => dcSet.has(dc.id.toUpperCase()))
+              const rankAvail = (s: string | null | undefined) => {
+                const up = String(s ?? '').toUpperCase()
+                if (up === 'HIGH') return 3
+                if (up === 'MEDIUM') return 2
+                if (up === 'LOW') return 1
+                return 0
+              }
+              const dcAvailByGpu = new Map<string, number>()
+              for (const dc of targetDcs) {
+                for (const g of dc.gpuAvailability ?? []) {
+                  const k = g.id.toLowerCase()
+                  dcAvailByGpu.set(k, Math.max(dcAvailByGpu.get(k) ?? 0, rankAvail(g.availability)))
+                }
+              }
+              if (dcAvailByGpu.size > 0) {
+                gpuOptions.sort((a, b) => {
+                  const avA = dcAvailByGpu.get(a.gpuId.toLowerCase()) ?? 0
+                  const avB = dcAvailByGpu.get(b.gpuId.toLowerCase()) ?? 0
+                  const aBw = /rtx\s*pro\s*4500/i.test(a.gpuId)
+                  const bBw = /rtx\s*pro\s*4500/i.test(b.gpuId)
+                  if (aBw && !bBw && avA >= 2) return -1
+                  if (bBw && !aBw && avB >= 2) return 1
+                  if (avB !== avA) return avB - avA
+                  return a.costPerHr - b.costPerHr
+                })
+              }
+            } catch {
+              /* fallback para ordem global */
+            }
+          }
+
           let createdPodSummary: ReturnType<typeof summarizeV2Pod> | null = null
           let chosenGpuOption = gpuOptions[0]!
           let createError: unknown = null
 
           // Higiene preventiva: remove exclusivamente eventuais Pods temporários órfãos de tentativas anteriores
-          // (jamais toca em Pods pré-existentes do usuário).
+          // (`atlas-pilot-temp-*` em `EXITED`). JAMAIS toca em Pods manuais/pré-existentes do usuário.
           try {
             const existingAll = await rp.listPods()
             for (const orphan of existingAll) {
@@ -1307,7 +1597,7 @@ export class ComfyLipsyncExecutionService {
               jobId: asyncJob.jobId,
               status: 'running',
               progressPercent: 17,
-              stageLabel: `Criando Pod temporário seguro ${targetPresetLabel} (${gpuOpt.selectionReason})`,
+              stageLabel: `Criando Pod temporário isolado ${targetPresetLabel}${attachedPersistentVolumeInfo ? ` + ${attachedPersistentVolumeInfo.name} (${attachedPersistentVolumeInfo.dataCenter ?? ''})` : ''} (${gpuOpt.selectionReason})`,
               checkpoint: 'creating_temp_runpod_pod',
             })
             try {
@@ -1315,7 +1605,7 @@ export class ComfyLipsyncExecutionService {
               // - Injeta COMFYUI_PASSWORD aleatória (>= 12 chars) em memória apenas neste Pod temporário.
               // - Desativa JupyterLab, FileBrowser e SSH direto (`startJupyter: false`, `startSsh: false`, apenas `8188/http`,
               //   sem JUPYTER_PASSWORD / FILEBROWSER_PASSWORD / PUBLIC_KEY).
-              // - Anexa Network Volume persistente SOMENTE quando informado explicitamente pelo usuário; nunca cria volume novo.
+              // - Reutiliza automaticamente o Network Volume permanente `AtlasStudio-LTX25` quando presente na conta.
               // - Nunca expõe COMFYUI_PASSWORD ou HF_TOKEN em logs, checkpoints ou metadados.
               const tempEnv: Record<string, string> = {
                 COMFYUI_PASSWORD: generatedPassword,
@@ -1330,7 +1620,7 @@ export class ComfyLipsyncExecutionService {
                 disk: 40,
                 mounts: networkVolumeId
                   ? { network: [{ volumeId: networkVolumeId, path: '/workspace' }] }
-                  : { persistent: { size: 80, path: '/workspace' } },
+                  : { persistent: { size: 70, path: '/workspace' } },
                 ports: ['8188/http'],
                 startJupyter: false,
                 startSsh: false,
@@ -1430,9 +1720,9 @@ export class ComfyLipsyncExecutionService {
               execInPod:
                 typeof rp.execPod === 'function'
                   ? (command, env) =>
-                      rp
-                        .execPod(createdPodSummary!.id, { command, timeoutSeconds: 20, ...(env ? { env } : {}) })
-                        .catch(() => null)
+                    rp
+                      .execPod(createdPodSummary!.id, { command, timeoutSeconds: 20, ...(env ? { env } : {}) })
+                      .catch(() => null)
                   : undefined,
               checkBudgetOk: () => {
                 const activeLease = startedPodId
@@ -1645,6 +1935,21 @@ export class ComfyLipsyncExecutionService {
       const sha256 = crypto.createHash('sha256').update(buf).digest('hex')
       const probe = await probeVideo(absPath).catch(() => null)
 
+      // Limpeza automática de arquivos temporários no Pod/Network Volume após download e SHA-256 confirmados
+      // (remove apenas inputs/outputs temporários e .part; preserva 100% dos modelos .safetensors instalados).
+      let tempWorkspaceCleanupSummary: string | null = null
+      if (activeRunpodClient && startedPodId && typeof activeRunpodClient.execPod === 'function') {
+        try {
+          const cleanRes = await activeRunpodClient.execPod(startedPodId, {
+            command: ['bash', '-c', buildLtx25TempCleanupCommand('atlas_')],
+            timeoutSeconds: 20,
+          })
+          tempWorkspaceCleanupSummary = String(cleanRes?.stdout ?? '').trim() || 'temp_cleanup_executed'
+        } catch {
+          tempWorkspaceCleanupSummary = 'temp_cleanup_skipped_exec_unavailable'
+        }
+      }
+
       let podStopReport: ReturnType<RunpodPilotWatchdog['listLeases']>[number] | null = null
       const deferCleanup = Boolean(input.deferLifecycleCleanupToCaller || input.keepPodAliveForBatch)
       if (startedPodId && !deferCleanup) {
@@ -1736,11 +2041,11 @@ export class ComfyLipsyncExecutionService {
             attemptHistory,
             provisioningReport: provisioningReport
               ? {
-                  reusedModels: provisioningReport.reusedModels,
-                  downloadedModels: provisioningReport.downloadedModels,
-                  diskSpace: provisioningReport.diskSpace,
-                  system: provisioningReport.inventory.system,
-                }
+                reusedModels: provisioningReport.reusedModels,
+                downloadedModels: provisioningReport.downloadedModels,
+                diskSpace: provisioningReport.diskSpace,
+                system: provisioningReport.inventory.system,
+              }
               : null,
             podStopReport,
           },
@@ -1801,6 +2106,7 @@ export class ComfyLipsyncExecutionService {
           provisioningReport,
           podStopReport,
           tempPodCleanup,
+          tempWorkspaceCleanupSummary,
           runpodBillingSnapshot,
           estimatedUsdAccrued: actualUsd,
         },

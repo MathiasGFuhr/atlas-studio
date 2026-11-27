@@ -155,6 +155,35 @@ describe('RunpodClientV2', () => {
     const billing = await client.listPodBilling({ lastN: 24, bucketSize: 'hour' })
     expect(billing.records?.[0]?.totalAmount).toBe(0.045)
   })
+
+  it('cria Network Volume via POST /v2/network-volumes usando campo dataCenter da API v2', async () => {
+    const seen: Array<{ method: string; url: string; body: Record<string, unknown> }> = []
+    const fetchFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      seen.push({
+        method: String(init?.method ?? 'GET'),
+        url: String(input),
+        body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>,
+      })
+      return jsonResponse({ id: 'nv-atlas-70gb', name: 'AtlasStudio-LTX25', size: 70, dataCenter: 'US-NC-2' })
+    })
+    const client = new RunpodClientV2({
+      apiKey: 'secret-key',
+      fetchFn: fetchFn as unknown as typeof fetch,
+      maxRetries: 0,
+    })
+    const created = await client.createNetworkVolume({
+      name: 'AtlasStudio-LTX25',
+      size: 70,
+      dataCenter: 'US-NC-2',
+    })
+    expect(created).toEqual({ id: 'nv-atlas-70gb', name: 'AtlasStudio-LTX25', size: 70, dataCenter: 'US-NC-2' })
+    expect(seen).toHaveLength(1)
+    expect(seen[0]).toMatchObject({
+      method: 'POST',
+      url: 'https://api.runpod.io/v2/network-volumes',
+      body: { name: 'AtlasStudio-LTX25', size: 70, dataCenter: 'US-NC-2' },
+    })
+  })
 })
 
 describe('mapRunpodV2', () => {

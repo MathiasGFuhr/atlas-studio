@@ -682,7 +682,7 @@ export function AiStudioScenesJobsTab({
               </button>
             ) : null}
             <span className="text-[10px] text-slate-400">
-              Modo manual preservado · Zero fallback silencioso para LTX-2.3 · Zero Network Volume sem autorização
+              Modo isolado: Pods manuais 100% protegidos · Reutiliza AtlasStudio-LTX25 automaticamente · Nunca exclui Network Volume
             </span>
           </div>
         </div>

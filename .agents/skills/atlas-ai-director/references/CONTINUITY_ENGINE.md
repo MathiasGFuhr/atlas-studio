@@ -1,18 +1,18 @@
-# CONTINUITY_ENGINE — Identidade Permanente, Bíblia Visual, Planta Espacial e Estados de Cena
+# CONTINUITY_ENGINE — Identidade Permanente, CharacterSheet por Artista, Bíblia Visual e Planta Espacial
 
-- **Versão:** `2.1.0` (Revisão 25/11/2026)
+- **Versão:** `2.2.0` (Revisão 27/11/2026 — CharacterSheet permanente obrigatório por artista)
 - **Escopo:** Conhecimento profissional compartilhado universal
 - **Alinhamento com Documento Mestre:** Seções `07`, `08`, `13`, `14`
 
 ---
 
-## 1. Separação Arquitetural: Identidade Permanente vs. Bíblia Visual do Projeto
+## 1. Separação Arquitetural: Identidade Permanente (`CharacterSheet`) vs. Bíblia Visual do Projeto
 
 | Dimensão | Identidade Permanente (`artist_profiles` — Escopo Artista) | Bíblia Visual (`ai_studio_visual_bibles` — Escopo Projeto) |
 | :--- | :--- | :--- |
-| **Persistência** | Duradoura entre produções do mesmo `channelId`. | Exclusiva da música atual (`projectId` / `runId`); jamais reutilizada em outra música. |
-| **Conteúdo** | Fotos-base oficiais, estrutura facial, idade aparente, cabelo/barba base, compleição física, marcas anatômicas permanentes com lateralidade exata e fisionomia/instrumentos dos integrantes da banda. | Arquitetura e planta baixa das locações da música, paleta de cores e materiais, figurinos originais por papel, microfone/objetos diegéticos, mapa de câmeras e desenho de luz. |
-| **Invariante** | **Proibido espelhar horizontalmente** o quadro quando houver marcas anatômicas assimétricas cadastradas ou instrumentos com lateralidade definida. **Proibido** extrapolar marcas de um artista para outro. | **Proibido reciclar** locações, figurinos ou objetos simbólicos de outros projetos ou de exemplos de documentação. |
+| **Persistência** | **Exclusiva de cada artista (`channelId`) e independente de projetos.** Reutilizada automaticamente em todas as produções daquele artista. | Exclusiva da música atual (`projectId` / `runId`); jamais reutilizada em outra música. |
+| **Conteúdo** | **CharacterSheet permanente próprio do artista** (`basePhotoPaths` + prancha de identidade), estrutura facial, idade aparente, cabelo/barba base, compleição física, marcas anatômicas/tatuagens permanentes com lateralidade exata e fisionomia/instrumentos dos integrantes da banda. | Arquitetura e planta baixa das locações da música, paleta de cores e materiais, figurinos originais por papel, microfone/objetos diegéticos, mapa de câmeras e desenho de luz. |
+| **Invariante Obrigatório** | **Todo agente de Direção Criativa, Arte, Fotografia, Storyboard, Prompts e QC DEVE consultar `get_artist_references` antes de criar conceitos, frames ou prompts `LTX-2.5`.** **Proibido espelhar horizontalmente** o quadro quando houver tatuagens/marcas assimétricas cadastradas ou instrumentos com lateralidade definida. **Proibido** misturar ou extrapolar marcas de um artista para outro. | **Proibido reciclar** locações, figurinos ou objetos simbólicos de outros projetos ou de exemplos de documentação. |
 
 ---
 

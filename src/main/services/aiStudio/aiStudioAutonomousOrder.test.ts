@@ -2045,4 +2045,226 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     expect(tightRes.stopVerified).toBe(true)
     expect(tightRes.tempPodTerminated).toBe(true)
   })
+
+  it('protege integralmente Pod manual RUNNING (ex.: 0cull3ur3dk6ty), reutiliza AtlasStudio-LTX25 (70 GB / US$ 4,90), limpa temporários e separa billing', async () => {
+    const wavPath = path.join(tmpDir, 'proj', 'master.wav')
+    const approval = aiStudioRepository.createApproval({
+      ownerUserId: owner,
+      projectId,
+      runId,
+      scope: 'paid_generation',
+      allowPaidGeneration: true,
+      maxFlowCredits: 0,
+      maxGeneratedImages: 0,
+      maxVeoVideos: 0,
+      maxComfyJobs: 4,
+      maxRunpodUsd: 3.0,
+      allowedTools: ['comfy_generate_lipsync', 'runpod_start'],
+    })
+
+    const ltx25Profile = resolveLipsyncWorkflowProfile({ preset: 'ltx-2.5' })
+    const requiredClasses = workflowRequiredClassTypes(ltx25Profile.template)
+    const manualPodTouched: string[] = []
+    const createdPods: Array<Record<string, unknown>> = []
+    const execCommands: string[] = []
+    const createdVolumes: Array<Record<string, unknown>> = []
+    const existingVolumes: Array<{ id: string; name: string; size: number; dataCenter: string }> = []
+    let tempStatus = 'RUNNING'
+    const watchdog = new RunpodPilotWatchdog({ verifyIntervalMs: 5 })
+
+    const svc = new ComfyLipsyncExecutionService({
+      getRunpodApiKey: () => 'rpa_test_key',
+      getComfyAuthToken: () => '',
+      getHfToken: () => 'hf_valid_secret_token',
+      watchdog,
+      bootPollIntervalMs: 5,
+      pollIntervalMs: 5,
+      provisionPollIntervalMs: 5,
+      createRunpodClient: () =>
+        ({
+          listPods: async () => [
+            {
+              id: '0cull3ur3dk6ty',
+              name: 'busy_amaranth_angelfish-migration-3',
+              status: 'RUNNING',
+              ports: ['8188/http'],
+              gpu: { id: 'NVIDIA RTX 6000 Ada Generation', count: 1, memory: 48 },
+              cost: 1.09,
+              dataCenterId: 'US-WA-1',
+            },
+          ],
+          listNetworkVolumes: async () => existingVolumes,
+          createNetworkVolume: async (body: { name: string; size: number; dataCenter: string }) => {
+            createdVolumes.push(body)
+            const vol = { id: 'nv-atlas-70', ...body }
+            existingVolumes.push(vol)
+            return vol
+          },
+          listDataCenters: async () => [
+            {
+              id: 'US-ONLY-BW',
+              name: 'US-ONLY-BW',
+              region: 'NORTH_AMERICA',
+              networkVolumeTypes: ['STANDARD'],
+              gpuAvailability: [{ id: 'NVIDIA RTX PRO 4500 Blackwell', availability: 'LOW' }],
+            },
+            {
+              id: 'US-DUAL-1',
+              name: 'US-DUAL-1',
+              region: 'NORTH_AMERICA',
+              networkVolumeTypes: ['STANDARD'],
+              gpuAvailability: [
+                { id: 'NVIDIA RTX PRO 4500 Blackwell', availability: 'MEDIUM' },
+                { id: 'NVIDIA RTX 6000 Ada Generation', availability: 'HIGH' },
+              ],
+            },
+          ],
+          listGpuTypes: async () => [
+            { id: 'NVIDIA RTX PRO 4500 Blackwell', name: 'RTX PRO 4500', memory: 32, price: { secure: 0.72 }, availability: 'MEDIUM' },
+            { id: 'NVIDIA RTX 6000 Ada Generation', name: 'RTX 6000 Ada', memory: 48, price: { secure: 1.09 }, availability: 'HIGH' },
+          ],
+          startPod: async (id: string) => {
+            manualPodTouched.push(`start:${id}`)
+            return { id, name: id, status: 'RUNNING' }
+          },
+          createPod: async (body: Record<string, unknown>) => {
+            createdPods.push(body)
+            return {
+              id: 'temp-isolated-v03',
+              name: String(body.name ?? ''),
+              status: 'RUNNING',
+              ports: ['8188/http'],
+              gpu: { id: 'NVIDIA RTX PRO 4500 Blackwell', count: 1, memory: 32 },
+              cost: 0.72,
+            }
+          },
+          execPod: async (id: string, body: { command: string[] }) => {
+            if (id === '0cull3ur3dk6ty') manualPodTouched.push(`exec:${id}`)
+            execCommands.push(body.command.join(' '))
+            return { stdout: '70G 45G 25G 65% /workspace', stderr: '', exitCode: 0 }
+          },
+          getPodLogs: async () => [{ source: 'container', line: 'ComfyUI is READY on port 8188' }],
+          stopPod: async (id: string) => {
+            if (id === '0cull3ur3dk6ty') manualPodTouched.push(`stop:${id}`)
+            if (id === 'temp-isolated-v03') tempStatus = 'EXITED'
+            return { id, name: id, status: 'EXITED' }
+          },
+          terminatePod: async (id: string) => {
+            if (id === '0cull3ur3dk6ty') manualPodTouched.push(`terminate:${id}`)
+            if (id === 'temp-isolated-v03') tempStatus = 'TERMINATED'
+            return { id, name: id, status: 'TERMINATED' }
+          },
+          getPod: async (id: string) => ({
+            id,
+            name: id,
+            status: id === 'temp-isolated-v03' ? tempStatus : 'RUNNING',
+          }),
+          listPodBilling: async () => ({
+            records: [
+              { podId: '0cull3ur3dk6ty', gpuAmount: 1.5, diskAmount: 0, totalAmount: 1.5 },
+              { podId: 'temp-isolated-v03', gpuAmount: 0.18, diskAmount: 0.01, totalAmount: 0.19 },
+            ],
+          }),
+        }) as unknown as import('../comfy/runpod/RunpodClientV2').RunpodClientV2,
+      createComfyClient: (baseUrl: string) => {
+        if (baseUrl.includes('0cull3ur3dk6ty')) manualPodTouched.push(`comfy:${baseUrl}`)
+        return {
+          systemStatsRaw: async () => ({
+            system: { comfyui_version: '0.45.0', pytorch_version: '2.13.0+cu132', python_version: '3.12' },
+            devices: [{ name: 'NVIDIA RTX PRO 4500 Blackwell', vram_total: 32 * 1024 ** 3 }],
+          }),
+          listObjectInfoClassTypes: async () => requiredClasses,
+          listModelFolders: async () => ['diffusion_models', 'text_encoders', 'vae', 'latent_upscale_models'],
+          listModels: async (folder: string) =>
+            LTX_2_5_VERIFIED_MODEL_MANIFEST.filter((m) => m.folder === folder).map((m) => m.filename),
+          queueManagerModelInstall: async () => undefined,
+          startManagerQueue: async () => undefined,
+          upload: async (_local: string, remoteName: string) => remoteName,
+          queuePrompt: async () => 'prompt-isolated-v03',
+          history: async () => ({
+            status: { status_str: 'success', completed: true },
+            outputs: {
+              [ltx25Profile.mapping.saveNode]: {
+                videos: [{ filename: 'v03_ltx25.mp4', subfolder: 'atlas', type: 'output' }],
+              },
+            },
+          }),
+          download: async (_file: unknown, dest: string) => {
+            fs.writeFileSync(dest, Buffer.from('ISOLATED_LTX25_MP4'))
+            return dest
+          },
+        } as unknown as import('../comfy/ComfyClient').ComfyClient
+      },
+    })
+
+    // 1. Bloqueia tentativa acima do limite de US$ 4,90/mês (ex.: 80 GB)
+    await expect(
+      svc.ensurePersistentLtx25NetworkVolume({
+        name: 'AtlasStudio-LTX25',
+        sizeGb: 80,
+        maxMonthlyUsd: 4.9,
+        userAuthorizedExplicitly: true,
+      }),
+    ).rejects.toThrow(/STORAGE_BUDGET_CAP_EXCEEDED/i)
+
+    // 2. Cria 70 GB (US$ 4,90/mês) escolhendo o datacenter com AMBAS GPUs autorizadas (`US-DUAL-1`)
+    const volRes = await svc.ensurePersistentLtx25NetworkVolume({
+      name: 'AtlasStudio-LTX25',
+      sizeGb: 70,
+      maxMonthlyUsd: 4.9,
+      userAuthorizedExplicitly: true,
+    })
+    expect(volRes.created).toBe(true)
+    expect(volRes.volume).toEqual({ id: 'nv-atlas-70', name: 'AtlasStudio-LTX25', sizeGb: 70, dataCenter: 'US-DUAL-1' })
+    expect(volRes.estimatedMonthlyUsd).toBe(4.9)
+
+    // Idempotência: chamar de novo reutiliza sem recriar nem expandir
+    const volReuse = await svc.ensurePersistentLtx25NetworkVolume({
+      name: 'AtlasStudio-LTX25',
+      sizeGb: 70,
+      maxMonthlyUsd: 4.9,
+      userAuthorizedExplicitly: true,
+    })
+    expect(volReuse.created).toBe(false)
+    expect(createdVolumes).toHaveLength(1)
+
+    // 3. Executa V03 em modo LTX-2.5 isolado:
+    //    - NUNCA toca em `0cull3ur3dk6ty` (mesmo estando RUNNING!)
+    //    - Auto-descobre e anexa `AtlasStudio-LTX25` (`nv-atlas-70`) em `US-DUAL-1`
+    //    - Limpa arquivos temporários após download preservando `.safetensors`
+    const res = await svc.executeLipsyncGeneration({
+      requestId: 'req-v03-isolated-protected-1',
+      ownerUserId: owner,
+      projectId,
+      runId,
+      approval,
+      sceneNumber: 3,
+      sceneId: 'V03',
+      prompt: 'Fixed 35mm medium shot on covered porch.',
+      imagePath: dummyRef1Path,
+      audioPath: wavPath,
+      audioDurationSec: 9.96,
+      workflowSelection: { preset: 'ltx-2.5' },
+      allowTemporaryPodCreation: true,
+      terminateTemporaryPodOnFinish: true,
+    })
+
+    expect(res.status).toBe('ok')
+    expect(manualPodTouched).toEqual([])
+    expect(createdPods).toHaveLength(1)
+    expect(createdPods[0]?.mounts).toEqual({
+      network: [{ volumeId: 'nv-atlas-70', path: '/workspace' }],
+    })
+    expect(createdPods[0]?.dataCenterIds).toEqual(['US-DUAL-1'])
+    expect(execCommands.some((c) => c.includes('rm -f') && c.includes('atlas_') && !c.includes('*.safetensors'))).toBe(true)
+    // Network Volume permanente permanece intacto (jamais excluído)
+    expect(existingVolumes).toHaveLength(1)
+
+    // 4. Separação estrita de custos: produção manual (`0cull3ur3dk6ty`) vs automação AI Studio (`temp-isolated-v03`)
+    const billing = await svc.getRunpodBillingSnapshot({ automatedPodIds: ['temp-isolated-v03'] })
+    expect(billing.aiStudioAutomatedTotalUsd).toBe(0.19)
+    expect(billing.manualPodsTotalUsd).toBe(1.5)
+    expect(billing.podsClassification['0cull3ur3dk6ty']).toBe('manual_or_other')
+    expect(billing.podsClassification['temp-isolated-v03']).toBe('ai_studio_automated')
+  })
 })

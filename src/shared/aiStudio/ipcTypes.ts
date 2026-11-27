@@ -225,12 +225,16 @@ export interface AiStudioIpcProvidersHealth {
       available: boolean
       totalsByPod: Record<string, { gpuAmount: number; cpuAmount: number; diskAmount: number; totalAmount: number }>
       grandTotalUsd: number
+      aiStudioAutomatedTotalUsd?: number
+      manualPodsTotalUsd?: number
+      podsClassification?: Record<string, 'ai_studio_automated' | 'manual_or_other'>
       error?: string
     }
     ltx25VolumePlan?: {
       available: boolean
       volumePlan: {
         preset: 'ltx-2.5'
+        volumeName: string
         dockerImage: string
         mountPath: string
         modelsCount: number
@@ -238,11 +242,20 @@ export interface AiStudioIpcProvidersHealth {
         minimumSizeGb: number
         recommendedSizeGb: number
         comfortableSizeGb: number
+        estimatedMonthlyUsdMinimum: number
         estimatedMonthlyUsdRecommended: number
         estimatedMonthlyUsdComfortable: number
         requiresExplicitUserApproval: true
+        neverAutoDeleteVolume: true
+        neverAutoExpandVolume: true
         notes: string[]
       }
+      existingAtlasVolume?: {
+        id: string
+        name: string | null
+        sizeGb: number | null
+        dataCenter: string | null
+      } | null
       existingNetworkVolumes: Array<{
         id: string
         name: string | null
@@ -255,7 +268,9 @@ export interface AiStudioIpcProvidersHealth {
         region: string | null
         supportsNetworkVolume: boolean
         blackwellAvailability: string | null
+        blackwellServerAvailability?: string | null
         ada6000Availability: string | null
+        hasBothAuthorizedGpus?: boolean
       }>
       error?: string
     }

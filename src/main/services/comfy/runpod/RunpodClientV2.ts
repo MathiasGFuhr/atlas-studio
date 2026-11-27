@@ -254,6 +254,37 @@ export class RunpodClientV2 {
   }
 
   /**
+   * POST /v2/network-volumes — cria um Network Volume persistente SOMENTE mediante autorização
+   * explícita do usuário. O Atlas JAMAIS exclui automaticamente Network Volumes permanentes.
+   */
+  async createNetworkVolume(body: {
+    name: string
+    size: number
+    dataCenter: string
+    type?: 'STANDARD' | 'HIGH_PERFORMANCE'
+  }): Promise<RunpodV2NetworkVolume> {
+    const name = body.name?.trim()
+    const dataCenter = body.dataCenter?.trim()
+    const size = Math.floor(Number(body.size))
+    if (!name) throw new Error('Informe o nome do Network Volume.')
+    if (!dataCenter) throw new Error('Informe o datacenter do Network Volume.')
+    if (!Number.isFinite(size) || size < 10 || size > 4096) {
+      throw new Error('O tamanho do Network Volume deve estar entre 10 GB e 4096 GB.')
+    }
+    return this.requestJson<RunpodV2NetworkVolume>(
+      'POST',
+      '/v2/network-volumes',
+      {
+        name,
+        size,
+        dataCenter,
+        ...(body.type ? { type: body.type } : {}),
+      },
+      { allowRetry: false },
+    )
+  }
+
+  /**
    * Catálogo de datacenters (GET). Use include=GPU_AVAILABILITY para cruzar com Network Volumes.
    * Somente leitura — não cria volumes.
    */

@@ -121,6 +121,7 @@ export async function bootAtlasApp(): Promise<{
   void flowStudioService.start({ getWindow: getMainWindow }).catch(() => undefined)
   flowVideoQueueService.attachWindow(getMainWindow)
   void flowVideoQueueService.reconcileOnBoot().catch(() => undefined)
+  flowVideoQueueService.autoStartFlowPilotOnBoot()
   void defaultAiStudioAsyncJobManager.recoverInterruptedJobsOnBoot().catch(() => undefined)
 
   void runtimeManager

@@ -493,6 +493,20 @@ export class AtlasToolsExecutor {
         channelId: channel.id,
         name: channel.name,
         description: channel.description,
+        permanentCharacterSheet: profile
+          ? {
+              artistProfileId: profile.id,
+              channelId: channel.id,
+              stageName: profile.stageName,
+              independentOfProjects: true,
+              mandatoryForAllAgents: true,
+              facialIdentityNotes: profile.facialIdentityNotes,
+              bodyAndAgeNotes: profile.bodyAndAgeNotes,
+              distinctiveMarks: profile.distinctiveMarks,
+              characterSheetAndBasePhotos: safePhotos,
+              bandMembersCount: profile.bandMembers.length,
+            }
+          : null,
         permanentIdentity: profile
           ? {
               stageName: profile.stageName,

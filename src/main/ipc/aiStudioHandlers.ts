@@ -334,6 +334,21 @@ export function registerAiStudioHandlers() {
     return orchestrator.enqueueLipsyncBatch(input.runId, ownerUserId, input)
   })
 
+  ipcMain.handle(IPC.aiStudio.ensurePersistentLtx25Volume, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const input = z
+      .object({
+        runId: z.string().trim().min(1),
+        name: z.string().trim().min(3).max(80).default('AtlasStudio-LTX25'),
+        sizeGb: z.number().int().min(70).max(100).default(70),
+        maxMonthlyUsd: z.number().positive().max(7).default(4.9),
+        dataCenter: z.string().trim().optional(),
+        userAuthorizedExplicitly: z.literal(true),
+      })
+      .parse(rawInput)
+    return orchestrator.ensurePersistentLtx25Volume(input.runId, ownerUserId, input)
+  })
+
   ipcMain.handle(IPC.aiStudio.pauseRun, async (_e, runId: string) => {
     const ownerUserId = await resolveAuthenticatedOwnerUserId()
     return orchestrator.pauseRun(z.string().trim().min(1).parse(runId), ownerUserId)

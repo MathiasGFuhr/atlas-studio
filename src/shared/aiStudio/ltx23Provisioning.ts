@@ -188,6 +188,8 @@ export function isVerifiedLtxModelUrl(url: string): boolean {
 }
 export const isVerifiedLtx23ModelUrl = isVerifiedLtxModelUrl
 
+/** Nome padrão do Network Volume persistente compartilhado entre produções LTX-2.5. */
+export const LTX_2_5_PERSISTENT_VOLUME_NAME = 'AtlasStudio-LTX25'
 /** Imagem oficial estável prioritária para LTX-2.5 (ComfyUI 0.45.0 + CUDA 13.2 + Manager 4.2.2 + COMFYUI_PASSWORD). */
 export const LTX_2_5_OFFICIAL_DOCKER_IMAGE = 'runpod/comfyui:2.5.0-comfyuiv0.45.0-cuda13.2'
 /** Referência histórica PoC-4C (LTX-2.3). */
@@ -217,11 +219,12 @@ export function getVerifiedLtxModelManifest(
 
 export function isAuthorizedLtx25GpuName(gpuName: string | null | undefined): boolean {
   const normalized = String(gpuName ?? '').toLowerCase()
-  return /rtx\s*pro\s*4500|blackwell|rtx\s*6000\s*ada/i.test(normalized)
+  return /rtx\s*pro\s*4500|rtx\s*6000\s*ada/i.test(normalized)
 }
 
 export type Ltx25NetworkVolumePlan = {
   preset: 'ltx-2.5'
+  volumeName: string
   dockerImage: string
   mountPath: string
   modelsCount: number
@@ -233,16 +236,20 @@ export type Ltx25NetworkVolumePlan = {
   recommendedSizeGb: number
   comfortableSizeGb: number
   runpodRatePerGbMonthUsd: number
+  estimatedMonthlyUsdMinimum: number
   estimatedMonthlyUsdRecommended: number
   estimatedMonthlyUsdComfortable: number
   allowedGpus: readonly string[]
   requiresExplicitUserApproval: true
+  neverAutoDeleteVolume: true
+  neverAutoExpandVolume: true
   notes: string[]
 }
 
 /**
- * Dimensiona o Network Volume persistente ideal para eliminar downloads repetidos do LTX-2.5
- * entre sessões de GPU (somente planejamento — nunca cria volume sem autorização explícita).
+ * Dimensiona o Network Volume persistente `AtlasStudio-LTX25` para reutilizar permanentemente
+ * os 6 modelos oficiais do LTX-2.5 entre sessões de GPU (jamais cria, expande ou exclui volume
+ * sem autorização explícita do usuário).
  */
 export function buildLtx25NetworkVolumePlan(options?: {
   ratePerGbMonthUsd?: number
@@ -250,14 +257,15 @@ export function buildLtx25NetworkVolumePlan(options?: {
   const modelsTotalBytes = LTX_2_5_VERIFIED_MODEL_MANIFEST.reduce((sum, m) => sum + m.expectedSizeBytes, 0)
   const modelsTotalGib = Number((modelsTotalBytes / 1024 ** 3).toFixed(2))
   const comfyAndVenvEstimatedGib = 14
-  const minimumSizeGb = Math.ceil((modelsTotalGib + comfyAndVenvEstimatedGib + 15) / 5) * 5 // 75 GB
+  const minimumSizeGb = 70
   const recommendedSizeGb = 80
   const comfortableSizeGb = 100
-  const operationalHeadroomGib = Number((recommendedSizeGb - modelsTotalGib - comfyAndVenvEstimatedGib).toFixed(2))
+  const operationalHeadroomGib = Number((minimumSizeGb - modelsTotalGib - comfyAndVenvEstimatedGib).toFixed(2))
   const rate = options?.ratePerGbMonthUsd ?? 0.07
 
   return {
     preset: 'ltx-2.5',
+    volumeName: LTX_2_5_PERSISTENT_VOLUME_NAME,
     dockerImage: LTX_2_5_OFFICIAL_DOCKER_IMAGE,
     mountPath: '/workspace',
     modelsCount: LTX_2_5_VERIFIED_MODEL_MANIFEST.length,
@@ -269,18 +277,39 @@ export function buildLtx25NetworkVolumePlan(options?: {
     recommendedSizeGb,
     comfortableSizeGb,
     runpodRatePerGbMonthUsd: rate,
+    estimatedMonthlyUsdMinimum: Number((minimumSizeGb * rate).toFixed(2)),
     estimatedMonthlyUsdRecommended: Number((recommendedSizeGb * rate).toFixed(2)),
     estimatedMonthlyUsdComfortable: Number((comfortableSizeGb * rate).toFixed(2)),
     allowedGpus: LTX_2_5_ALLOWED_GPU_PRIORITY,
     requiresExplicitUserApproval: true,
+    neverAutoDeleteVolume: true,
+    neverAutoExpandVolume: true,
     notes: [
       `6 modelos oficiais LTX-2.5 (5 Lightricks/LTX-2.5 gated via HF_TOKEN + 1 Comfy-Org/gemma-4 público) = ${modelsTotalGib} GiB reais.`,
-      'ComfyUI v0.45.0 + venv CUDA 13.2 + cache pip/PyTorch ocupam ~14 GiB em /workspace/runpod-slim.',
-      `Volume de ${recommendedSizeGb} GB deixa ~${operationalHeadroomGib} GiB livres para inputs/outputs e downloads atômicos (~US$ ${(recommendedSizeGb * rate).toFixed(2)}/mês no RunPod).`,
-      'Volume de 100 GB (~US$ 7,00/mês) oferece folga adicional caso sejam adicionadas LoRAs ou versões futuras sem recriar o volume.',
-      'Nenhum Network Volume será contratado sem autorização financeira explícita do usuário.',
+      'ComfyUI v0.45.0 + venv CUDA 13.2 + cache em /workspace ocupam ~10–14 GiB.',
+      `Volume autorizado de ${minimumSizeGb} GB (~US$ ${(minimumSizeGb * rate).toFixed(2)}/mês) comporta todos os 6 modelos com limpeza automática de arquivos temporários após cada produção.`,
+      'Modelos íntegros instalados em AtlasStudio-LTX25 são reutilizados permanentemente (zero redownload).',
+      'O Atlas jamais exclui nem aumenta a capacidade do Network Volume sem autorização explícita do usuário.',
     ],
   }
+}
+
+/**
+ * Comando seguro de limpeza pós-produção no Pod temporário (executado SOMENTE após download e
+ * verificação SHA-256 do vídeo final): remove exclusivamente arquivos temporários de input/output/temp
+ * e arquivos `.part` incompletos, preservando 100% dos modelos `.safetensors` no Network Volume.
+ */
+export function buildLtx25TempCleanupCommand(batchKeyPrefix?: string): string {
+  const safePrefix = (batchKeyPrefix ?? 'atlas_').replace(/[^a-zA-Z0-9_-]/g, '') || 'atlas_'
+  return [
+    'for base in /workspace/runpod-slim/ComfyUI /workspace/ComfyUI /ComfyUI /opt/ComfyUI; do',
+    'if [ -d "$base" ]; then',
+    `rm -f "$base"/input/${safePrefix}* "$base"/output/${safePrefix}* "$base"/output/atlas/* "$base"/temp/* 2>/dev/null || true;`,
+    'rm -f "$base"/models/*/*.part "$base"/models/*/*.tmp 2>/dev/null || true;',
+    'fi; done;',
+    'rm -rf /workspace/.cache/huggingface/hub/models--*/blobs/*.incomplete /tmp/atlas_ltx_dl.sh 2>/dev/null || true;',
+    'df -BG /workspace 2>/dev/null | tail -n 1 || true',
+  ].join(' ')
 }
 
 const SECURE_PASSWORD_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789-_'

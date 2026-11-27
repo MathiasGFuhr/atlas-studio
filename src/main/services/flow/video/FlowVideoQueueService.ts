@@ -364,6 +364,14 @@ export class FlowVideoQueueService {
     }
   }
 
+  /**
+   * Inicia o FlowPilot silenciosamente em segundo plano na abertura do Atlas Studio
+   * (detached + windowsHide: true, sem bloquear a janela principal e respeitando a preferência salva).
+   */
+  autoStartFlowPilotOnBoot(): void {
+    this.maybeTriggerBackgroundAutoStart()
+  }
+
   private maybeTriggerBackgroundAutoStart(projectId?: string, activeBatchId?: string | null) {
     if (process.env.VITEST === 'true' || process.env.NODE_ENV === 'test') return
     if (this.getActiveProviderId() !== 'flowpilot' || !this.isAutoStartEnabled()) return

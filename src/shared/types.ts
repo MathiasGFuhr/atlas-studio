@@ -1121,6 +1121,7 @@ export const IPC = {
     reviewSceneAsset: 'aiStudio:reviewSceneAsset',
     enqueueGeneration: 'aiStudio:enqueueGeneration',
     enqueueLipsyncBatch: 'aiStudio:enqueueLipsyncBatch',
+    ensurePersistentLtx25Volume: 'aiStudio:ensurePersistentLtx25Volume',
     pauseRun: 'aiStudio:pauseRun',
     resumeRun: 'aiStudio:resumeRun',
     cancelPendingJobs: 'aiStudio:cancelPendingJobs',

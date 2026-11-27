@@ -29,7 +29,7 @@ import { createEditorId, makeTrack } from '../../../shared/editor/timelineOps'
 import { validateTimelineAgainstMaster } from '../../../shared/aiStudio/timelinePatchOps'
 import { inspectTrackMasterFirst } from '../../../shared/aiStudio/masterAudioInspector'
 import { alignLyricsToAudioCues } from '../../../shared/aiStudio/lyricAlignment'
-import { validateScenePromptsBatch } from '../../../shared/aiStudio/promptValidators'
+import { auditLtx25CinematicPrompt, validateScenePromptsBatch } from '../../../shared/aiStudio/promptValidators'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import { channelRepository } from '../../repositories/channelRepository'
 import { editorRepository } from '../../repositories/editorRepository'
@@ -808,7 +808,12 @@ export class AiStudioProductionOrchestrator {
     const format: Exclude<AiStudioProductionFormat, 'ai_decides'> =
       run.requestedFormat === 'ai_decides' ? 'hybrid' : run.requestedFormat
 
-    return validateScenePromptsBatch({
+    const project = projectRepository.get(run.projectId)
+    const artistProfile = project?.channelId
+      ? aiStudioRepository.getArtistProfileByChannel(project.channelId, ownerUserId)
+      : null
+
+    const baseResult = validateScenePromptsBatch({
       format,
       linkedTagNames: linkedTags,
       scenes: scenes.map((s) => ({
@@ -824,6 +829,28 @@ export class AiStudioProductionOrchestrator {
         veoPrompt: s.veoPrompt,
       })),
     })
+
+    // Auditoria obrigatória contra o CharacterSheet permanente do artista (independente do projeto)
+    if (artistProfile?.distinctiveMarks?.trim()) {
+      for (const s of scenes) {
+        if (!s.requiresLipSync || !s.ltxPrompt.trim()) continue
+        const audit = auditLtx25CinematicPrompt(s.ltxPrompt, {
+          distinctiveMarks: [artistProfile.distinctiveMarks],
+          facialIdentityNotes: artistProfile.facialIdentityNotes,
+        })
+        if (!audit.axes.characterSheetIdentity) {
+          baseResult.issues.push({
+            sceneNumber: s.sceneNumber,
+            target: 'continuity',
+            severity: 'warning',
+            code: 'ARTIST_CHARACTER_SHEET_MARK_OMITTED',
+            message: `Prompt LTX-2.5 da cena #${s.sceneNumber} não referencia explicitamente a marca permanente cadastrada no CharacterSheet de ${artistProfile.stageName}.`,
+          })
+        }
+      }
+    }
+
+    return baseResult
   }
 
   async importManualSceneAsset(
@@ -1248,6 +1275,30 @@ export class AiStudioProductionOrchestrator {
     )
     void this.drainQueue('comfy_lipsync')
     return { queuedTaskId: taskId, batchRequestId, sceneCount: batchScenes.length, queue: 'comfy_lipsync' }
+  }
+
+  async ensurePersistentLtx25Volume(
+    runId: string,
+    ownerUserId: string,
+    input: {
+      name?: string
+      sizeGb: number
+      maxMonthlyUsd: number
+      dataCenter?: string
+      userAuthorizedExplicitly: true
+    },
+  ) {
+    const run = this.assertRunAccess(runId, ownerUserId)
+    const project = projectRepository.get(run.projectId)
+    const projectRootDir = project?.projectFolderPath ? path.resolve(project.projectFolderPath) : undefined
+    return defaultComfyLipsyncService.ensurePersistentLtx25NetworkVolume({
+      projectRootDir,
+      name: input.name,
+      sizeGb: input.sizeGb,
+      maxMonthlyUsd: input.maxMonthlyUsd,
+      dataCenter: input.dataCenter,
+      userAuthorizedExplicitly: input.userAuthorizedExplicitly,
+    })
   }
 
   private async drainQueue(queue: ProviderQueueKind) {
@@ -2226,6 +2277,9 @@ export class AiStudioProductionOrchestrator {
           available: b.available,
           totalsByPod: b.totalsByPod,
           grandTotalUsd: b.grandTotalUsd,
+          aiStudioAutomatedTotalUsd: b.aiStudioAutomatedTotalUsd,
+          manualPodsTotalUsd: b.manualPodsTotalUsd,
+          podsClassification: b.podsClassification,
           error: b.error,
         }))
         .catch(() => undefined),
