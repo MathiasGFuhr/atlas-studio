@@ -104,6 +104,57 @@ describe('RunpodClientV2', () => {
     await expect(client.listPods()).resolves.toEqual([])
     expect(hits).toBe(2)
   })
+
+  it('lê logs SSE de container via GET /v2/pods/{id}/logs sem travar e consulta billing real', async () => {
+    const encoder = new TextEncoder()
+    const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/v2/pods/pod-sse-1/logs')) {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode(
+                'id: 2026-11-27T10:00:01Z\ndata: {"source":"container","line":"Starting container","ts":"2026-11-27T10:00:01Z"}\n\n' +
+                  'id: 2026-11-27T10:00:02Z\ndata: {"source":"container","line":"COMFYUI_PASSWORD is not set, so ComfyUI was not started.","ts":"2026-11-27T10:00:02Z"}\n\n',
+              ),
+            )
+            // Simula stream SSE keep-alive aberto (não chama controller.close())
+          },
+        })
+        return new Response(stream, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+        })
+      }
+      if (url.includes('/v2/billing/pods')) {
+        return jsonResponse({
+          records: [
+            {
+              podId: 'pod-sse-1',
+              gpuAmount: 0.04,
+              cpuAmount: 0,
+              diskAmount: 0.005,
+              totalAmount: 0.045,
+            },
+          ],
+        })
+      }
+      return jsonResponse({}, 404)
+    })
+
+    const client = new RunpodClientV2({
+      apiKey: 'secret-key',
+      fetchFn: fetchFn as unknown as typeof fetch,
+      maxRetries: 0,
+    })
+    const logs = await client.getPodLogs('pod-sse-1', { source: 'container', tail: 50, maxWaitMs: 900 })
+    expect(logs.map((l) => l.line)).toEqual([
+      'Starting container',
+      'COMFYUI_PASSWORD is not set, so ComfyUI was not started.',
+    ])
+    const billing = await client.listPodBilling({ lastN: 24, bucketSize: 'hour' })
+    expect(billing.records?.[0]?.totalAmount).toBe(0.045)
+  })
 })
 
 describe('mapRunpodV2', () => {

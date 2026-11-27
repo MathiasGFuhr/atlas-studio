@@ -26,11 +26,15 @@ import { sqliteComfyStore } from '../comfy/comfyStore'
 import { RunpodClientV2, type RunpodPodBillingResponse } from '../comfy/runpod/RunpodClientV2'
 import { summarizeGpuType, summarizeV2Pod } from '../comfy/runpod/mapRunpodV2'
 import {
+  LTX_2_3_COMFY_PASSWORD_MIN_LENGTH,
   LTX_2_3_DEFAULT_TEMP_GPU_PRIORITY,
   LTX_2_3_OFFICIAL_DOCKER_IMAGE,
   LTX_2_3_TEMPORARY_POD_NAME_PREFIX,
+  detectFatalComfyContainerLogError,
+  generateSecureComfyPassword,
   isTemporaryPilotPodName,
   rankCompatibleRunpodPodsForLipsync,
+  sanitizeSecretsFromText,
   selectBestTemporaryPodGpuCandidates,
   type RankedRunpodPodCandidate,
 } from '../../../shared/aiStudio/ltx23Provisioning'
@@ -165,6 +169,90 @@ export class ComfyLipsyncExecutionService {
       return sqliteComfyStore.getHfTokenSafe().trim()
     } catch {
       return (process.env.HF_TOKEN ?? '').trim()
+    }
+  }
+
+  /** Consulta somente leitura do billing oficial RunPod (`GET /v2/billing/pods`) sem expor credenciais. */
+  async getRunpodBillingSnapshot(options?: {
+    lastN?: number
+    bucketSize?: 'hour' | 'day' | 'month'
+  }): Promise<{
+    available: boolean
+    records: Array<{
+      podId: string
+      startTime?: string
+      endTime?: string
+      gpuAmount: number
+      cpuAmount: number
+      diskAmount: number
+      totalAmount: number
+    }>
+    totalsByPod: Record<string, { gpuAmount: number; cpuAmount: number; diskAmount: number; totalAmount: number }>
+    grandTotalUsd: number
+    metadata?: Record<string, unknown>
+    error?: string
+  }> {
+    const apiKey = this.resolveApiKey()
+    if (!apiKey) {
+      return {
+        available: false,
+        records: [],
+        totalsByPod: {},
+        grandTotalUsd: 0,
+        error: 'Chave API RunPod indisponível neste processo.',
+      }
+    }
+    try {
+      const rp = this.deps.createRunpodClient?.(apiKey) ?? new RunpodClientV2({ apiKey })
+      const raw = await rp.listPodBilling({
+        lastN: options?.lastN ?? 48,
+        bucketSize: options?.bucketSize ?? 'hour',
+      })
+      const totalsByPod: Record<
+        string,
+        { gpuAmount: number; cpuAmount: number; diskAmount: number; totalAmount: number }
+      > = {}
+      const records = (raw.records ?? []).map((r) => {
+        const gpuAmount = Number(r.gpuAmount ?? r.gpu ?? 0) || 0
+        const cpuAmount = Number(r.cpuAmount ?? r.cpu ?? 0) || 0
+        const diskAmount = Number(r.diskAmount ?? r.disk ?? 0) || 0
+        const totalAmount = Number(r.totalAmount ?? r.total ?? gpuAmount + cpuAmount + diskAmount) || 0
+        const cur = totalsByPod[r.podId] ?? { gpuAmount: 0, cpuAmount: 0, diskAmount: 0, totalAmount: 0 }
+        cur.gpuAmount = Number((cur.gpuAmount + gpuAmount).toFixed(6))
+        cur.cpuAmount = Number((cur.cpuAmount + cpuAmount).toFixed(6))
+        cur.diskAmount = Number((cur.diskAmount + diskAmount).toFixed(6))
+        cur.totalAmount = Number((cur.totalAmount + totalAmount).toFixed(6))
+        totalsByPod[r.podId] = cur
+        return {
+          podId: r.podId,
+          startTime: r.startTime,
+          endTime: r.endTime,
+          gpuAmount,
+          cpuAmount,
+          diskAmount,
+          totalAmount,
+        }
+      })
+      const grandTotalUsd = Number(
+        Object.values(totalsByPod)
+          .reduce((sum, item) => sum + item.totalAmount, 0)
+          .toFixed(6),
+      )
+      return {
+        available: true,
+        records,
+        totalsByPod,
+        grandTotalUsd,
+        metadata: raw.metadata,
+      }
+    } catch (err) {
+      return {
+        available: false,
+        records: [],
+        totalsByPod: {},
+        grandTotalUsd: 0,
+        error: err instanceof Error ? err.message : String(err),
+      }
     }
   }
 
@@ -524,6 +612,11 @@ export class ComfyLipsyncExecutionService {
     let runpodBillingSnapshot: RunpodPodBillingResponse | null = null
     let dispatchedPromptId: string | null = null
     let comfyUrl = input.comfyBaseUrlOverride?.trim() || preflight.pod?.comfyUrl || ''
+    const activeHfToken = this.resolveHfToken()
+    let tempComfyPassword: string | null = null
+    let activeJobComfyAuthToken = this.resolveComfyAuthToken()
+    const sanitizeText = (raw: string): string =>
+      sanitizeSecretsFromText(raw, [tempComfyPassword, activeHfToken])
     let cleanupUploadPath: string | null = null
     let accruedUsdAcrossAttempts = 0
     const attemptHistory: PodAttemptRecord[] = []
@@ -588,24 +681,30 @@ export class ComfyLipsyncExecutionService {
         timeoutMs: number,
         rpRef?: RunpodClientV2 | null,
         podIdToWatch?: string | null,
-      ): Promise<void> => {
+        authTokenOverride?: string,
+      ): Promise<Awaited<ReturnType<ComfyClient['systemStatsRaw']>>> => {
+        const effectiveAuth = authTokenOverride ?? this.resolveComfyAuthToken()
         const probeClient =
-          this.deps.createComfyClient?.(targetUrl, this.resolveComfyAuthToken()) ??
-          new ComfyClient(targetUrl, { authToken: this.resolveComfyAuthToken() })
+          this.deps.createComfyClient?.(targetUrl, effectiveAuth) ??
+          new ComfyClient(targetUrl, { authToken: effectiveAuth })
         const readyDeadline = Date.now() + timeoutMs
-        let comfyUp = false
         let waitTick = 0
         while (Date.now() < readyDeadline) {
           waitTick += 1
           try {
-            await probeClient.systemStatsRaw()
-            comfyUp = true
-            break
+            const stats = await probeClient.systemStatsRaw()
+            if (stats && (stats.system || (Array.isArray(stats.devices) && stats.devices.length > 0))) {
+              return stats
+            }
+            throw new ComfyUnreachableError('Resposta /system_stats ainda incompleta durante boot do ComfyUI.')
           } catch (probeErr) {
             if (!(probeErr instanceof ComfyUnreachableError)) {
-              throw probeErr
+              const safeReason = sanitizeText(probeErr instanceof Error ? probeErr.message : String(probeErr))
+              throw new Error(safeReason)
             }
-            if (rpRef && podIdToWatch && waitTick > 2 && waitTick % 5 === 0) {
+            // Diagnóstico imediato a cada ~12s: detecta encerramento do Pod OU erro fatal nos logs do container
+            // (ex.: COMFYUI_PASSWORD ausente/curta, ComfyUI was not started, CUDA incompatível, sem disco)
+            if (rpRef && podIdToWatch && waitTick >= 2 && waitTick % 3 === 0) {
               try {
                 const livePod = await rpRef.getPod(podIdToWatch)
                 const st = String(livePod?.status ?? '').toUpperCase()
@@ -613,9 +712,23 @@ export class ComfyLipsyncExecutionService {
                   throw new Error(`Pod ${podLabel} mudou para estado ${st} durante a inicialização.`)
                 }
               } catch (podErr) {
-                const pmsg = podErr instanceof Error ? podErr.message : String(podErr)
+                const pmsg = sanitizeText(podErr instanceof Error ? podErr.message : String(podErr))
                 if (/404|not found|TERMINATED|EXITED|STOPPED/i.test(pmsg)) {
                   throw new Error(`Pod ${podLabel} não está mais ativo no RunPod (${pmsg}).`)
+                }
+              }
+              if (typeof rpRef.getPodLogs === 'function') {
+                const logEntries = await rpRef
+                  .getPodLogs(podIdToWatch, { source: 'container', tail: 80, maxWaitMs: 1_800 })
+                  .catch(() => [])
+                const fatalContainerErr = detectFatalComfyContainerLogError(
+                  logEntries.map((e) => e.line),
+                  [tempComfyPassword, activeHfToken],
+                )
+                if (fatalContainerErr) {
+                  throw new Error(
+                    `Erro fatal de inicialização do ComfyUI em ${podLabel} (abortado imediatamente para preservar GPU/créditos): ${fatalContainerErr}`,
+                  )
                 }
               }
             }
@@ -624,16 +737,14 @@ export class ComfyLipsyncExecutionService {
                 jobId: asyncJob.jobId,
                 status: 'running',
                 progressPercent: Math.min(25, 16 + Math.floor(waitTick / 2)),
-                stageLabel: `Aguardando ComfyUI responder em ${podLabel} (${waitTick * 4}s)`,
+                stageLabel: `Aguardando ComfyUI autenticado na porta 8188 em ${podLabel} (${waitTick * 4}s)`,
                 checkpoint: 'waiting_comfy_ready',
               })
             }
             await new Promise((r) => setTimeout(r, this.deps.bootPollIntervalMs ?? 4_000))
           }
         }
-        if (!comfyUp) {
-          throw new Error(`ComfyUI em ${targetUrl} não ficou pronto dentro do prazo limite.`)
-        }
+        throw new Error(`ComfyUI em ${targetUrl} não ficou pronto dentro do prazo limite.`)
       }
 
       if (!input.comfyBaseUrlOverride && (preflight.pod || input.allowTemporaryPodCreation)) {
@@ -870,23 +981,51 @@ export class ComfyLipsyncExecutionService {
             )
           }
 
-          const hfToken = this.resolveHfToken()
+          const hfToken = activeHfToken
+          const generatedPassword = generateSecureComfyPassword(28)
+          if (generatedPassword.length < LTX_2_3_COMFY_PASSWORD_MIN_LENGTH) {
+            throw new Error('Falha ao gerar COMFYUI_PASSWORD com comprimento mínimo seguro (>= 12 caracteres).')
+          }
+          tempComfyPassword = generatedPassword
+          // A imagem oficial `runpod/comfyui:2.4.1` (auth_proxy.py) aceita `Authorization: Bearer <COMFYUI_PASSWORD>`
+          // diretamente na porta 8188 sem provocar falhas 401 nem expor senha na URL ou em logs.
+          const tempComfyAuthToken = `Bearer ${generatedPassword}`
           const tempPodName = `${LTX_2_3_TEMPORARY_POD_NAME_PREFIX}${input.sceneId}-${crypto.randomBytes(2).toString('hex')}`
           let createdPodSummary: ReturnType<typeof summarizeV2Pod> | null = null
           let chosenGpuOption = gpuOptions[0]!
           let createError: unknown = null
+
+          // Higiene preventiva: remove exclusivamente eventuais Pods temporários órfãos de tentativas anteriores
+          // (jamais toca em Pods pré-existentes do usuário).
+          try {
+            const existingAll = await rp.listPods()
+            for (const orphan of existingAll) {
+              if (isTemporaryPilotPodName(orphan.name) && String(orphan.status ?? '').toUpperCase() === 'EXITED') {
+                await rp.terminatePod(orphan.id).catch(() => undefined)
+              }
+            }
+          } catch {
+            /* best-effort */
+          }
 
           for (const gpuOpt of gpuOptions) {
             await jobManager.recordCheckpoint({
               jobId: asyncJob.jobId,
               status: 'running',
               progressPercent: 17,
-              stageLabel: `Criando Pod temporário (${gpuOpt.selectionReason})`,
+              stageLabel: `Criando Pod temporário seguro (${gpuOpt.selectionReason})`,
               checkpoint: 'creating_temp_runpod_pod',
             })
             try {
-              // Preserva integralmente o ENTRYPOINT/CMD nativo da imagem oficial `runpod/comfyui`;
-              // o provisionamento dos 5 modelos LTX-2.3 verificados ocorre após o boot via RunPod execPod / ComfyUI.
+              // Preserva integralmente o ENTRYPOINT/CMD nativo da imagem oficial `runpod/comfyui:2.4.1`:
+              // - Injeta COMFYUI_PASSWORD aleatória (>= 12 chars) em memória apenas neste Pod temporário.
+              // - Desativa JupyterLab, FileBrowser e SSH direto (`startJupyter: false`, `startSsh: false`, apenas `8188/http`,
+              //   sem JUPYTER_PASSWORD / FILEBROWSER_PASSWORD / PUBLIC_KEY).
+              // - Nunca expõe COMFYUI_PASSWORD ou HF_TOKEN em logs, checkpoints ou metadados.
+              const tempEnv: Record<string, string> = {
+                COMFYUI_PASSWORD: generatedPassword,
+                ...(hfToken ? { HF_TOKEN: hfToken } : {}),
+              }
               const createdRaw = await rp.createPod({
                 name: tempPodName,
                 image: LTX_2_3_OFFICIAL_DOCKER_IMAGE,
@@ -895,14 +1034,16 @@ export class ComfyLipsyncExecutionService {
                 disk: 40,
                 mounts: { persistent: { size: 80, path: '/workspace' } },
                 ports: ['8188/http'],
-                ...(hfToken ? { env: { HF_TOKEN: hfToken } } : {}),
+                startJupyter: false,
+                startSsh: false,
+                env: tempEnv,
               })
               createdPodSummary = summarizeV2Pod(createdRaw)
               chosenGpuOption = gpuOpt
               break
             } catch (err) {
               createError = err
-              const msg = err instanceof Error ? err.message : String(err)
+              const msg = sanitizeText(err instanceof Error ? err.message : String(err))
               attemptHistory.push({
                 podId: `temp-create-failed:${gpuOpt.gpuId}`,
                 podName: tempPodName,
@@ -947,17 +1088,27 @@ export class ComfyLipsyncExecutionService {
           })
 
           const tempComfyUrl = createdPodSummary.comfyProxyUrl || comfyRunpodProxyUrl(createdPodSummary.id)
-          await waitForComfyReady(
+          const authenticatedBootStats = await waitForComfyReady(
             tempComfyUrl,
             `${tempPodName} (${chosenGpuOption.displayName})`,
             420_000,
             rp,
             createdPodSummary.id,
+            tempComfyAuthToken,
           )
+          activeJobComfyAuthToken = tempComfyAuthToken
+
+          await jobManager.recordCheckpoint({
+            jobId: asyncJob.jobId,
+            status: 'running',
+            progressPercent: 25,
+            stageLabel: `Porta 8188 autenticada no ComfyUI ${authenticatedBootStats.system?.comfyui_version ?? ''} em ${tempPodName}`,
+            checkpoint: 'comfy_port_8188_authenticated',
+          })
 
           const tempClient =
-            this.deps.createComfyClient?.(tempComfyUrl, this.resolveComfyAuthToken()) ??
-            new ComfyClient(tempComfyUrl, { authToken: this.resolveComfyAuthToken() })
+            this.deps.createComfyClient?.(tempComfyUrl, tempComfyAuthToken) ??
+            new ComfyClient(tempComfyUrl, { authToken: tempComfyAuthToken })
 
           if (profile.selection.preset === 'ltx-2.3' && !this.deps.skipProvisioning) {
             await jobManager.recordCheckpoint({
@@ -1058,8 +1209,8 @@ export class ComfyLipsyncExecutionService {
       }
 
       const client =
-        this.deps.createComfyClient?.(comfyUrl, this.resolveComfyAuthToken()) ??
-        new ComfyClient(comfyUrl, { authToken: this.resolveComfyAuthToken() })
+        this.deps.createComfyClient?.(comfyUrl, activeJobComfyAuthToken) ??
+        new ComfyClient(comfyUrl, { authToken: activeJobComfyAuthToken })
 
       await jobManager.recordCheckpoint({
         jobId: asyncJob.jobId,
@@ -1377,7 +1528,7 @@ export class ComfyLipsyncExecutionService {
         },
       }
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error)
+      const msg = sanitizeText(error instanceof Error ? error.message : String(error))
       let activeStopReport: ReturnType<RunpodPilotWatchdog['listLeases']>[number] | null = null
       if (startedPodId && !input.keepPodAliveForBatch) {
         activeStopReport = await watchdog

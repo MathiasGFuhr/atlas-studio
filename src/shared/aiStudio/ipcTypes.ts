@@ -221,6 +221,12 @@ export interface AiStudioIpcProvidersHealth {
       comfyUrl: string | null
     } | null
     watchdogLeases: AiStudioIpcWorkspaceSnapshot['watchdogLeases']
+    billingSnapshot?: {
+      available: boolean
+      totalsByPod: Record<string, { gpuAmount: number; cpuAmount: number; diskAmount: number; totalAmount: number }>
+      grandTotalUsd: number
+      error?: string
+    }
     error?: string
   }
   antigravity: {

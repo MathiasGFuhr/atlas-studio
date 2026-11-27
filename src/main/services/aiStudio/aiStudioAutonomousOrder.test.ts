@@ -1386,7 +1386,18 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     })
 
     const requiredClasses = workflowRequiredClassTypes(getBuiltInComfyWorkflow('ltx-2.3').workflow)
-    const createdPods: Array<{ name: string; gpu: string; image?: string }> = []
+    const createdPods: Array<{
+      name: string
+      gpu: string
+      image?: string
+      ports?: string[]
+      startJupyter?: boolean
+      startSsh?: boolean
+      entrypoint?: string[]
+      cmd?: string[]
+      env?: Record<string, string>
+    }> = []
+    const observedComfyAuthTokens: Array<string | undefined> = []
     const terminatedPods: string[] = []
     let tempStatus = 'RUNNING'
     const watchdog = new RunpodPilotWatchdog({ verifyIntervalMs: 5 })
@@ -1420,8 +1431,28 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
           startPod: async () => {
             throw new Error('Não há GPU livre na máquina física deste Pod (host sem capacidade).')
           },
-          createPod: async (body: { name: string; gpu: { id: string }; image?: string }) => {
-            createdPods.push({ name: body.name, gpu: body.gpu.id, image: body.image })
+          createPod: async (body: {
+            name: string
+            gpu: { id: string }
+            image?: string
+            ports?: string[]
+            startJupyter?: boolean
+            startSsh?: boolean
+            entrypoint?: string[]
+            cmd?: string[]
+            env?: Record<string, string>
+          }) => {
+            createdPods.push({
+              name: body.name,
+              gpu: body.gpu.id,
+              image: body.image,
+              ports: body.ports,
+              startJupyter: body.startJupyter,
+              startSsh: body.startSsh,
+              entrypoint: body.entrypoint,
+              cmd: body.cmd,
+              env: body.env,
+            })
             return {
               id: 'temp-pod-999',
               name: body.name,
@@ -1431,6 +1462,7 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
               cost: 0.72,
             }
           },
+          getPodLogs: async () => [{ source: 'container', line: 'ComfyUI is READY on port 8188' }],
           execPod: async () => ({
             stdout: 'CUDA:NVIDIA RTX PRO 4500 Blackwell, 570.12, 32768 MiB\nDF:85899345920\nLOG_START\n[ATLAS-LTX23] ALL_MODELS_READY',
             stderr: '',
@@ -1446,10 +1478,13 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
             return { id, name: id, status: 'TERMINATED' }
           },
           getPod: async (id: string) => ({ id, name: id, status: id === 'temp-pod-999' ? tempStatus : 'EXITED' }),
-          listPodBilling: async () => ({ records: [{ podId: 'temp-pod-999', gpu: 0.05, disk: 0.01, total: 0.06 }] }),
+          listPodBilling: async () => ({
+            records: [{ podId: 'temp-pod-999', gpuAmount: 0.05, diskAmount: 0.01, totalAmount: 0.06 }],
+          }),
         }) as unknown as import('../comfy/runpod/RunpodClientV2').RunpodClientV2,
-      createComfyClient: () =>
-        ({
+      createComfyClient: (_baseUrl: string, authToken?: string) => {
+        observedComfyAuthTokens.push(authToken)
+        return {
           systemStatsRaw: async () => ({
             system: { comfyui_version: '0.44.0', pytorch_version: '2.7.0', python_version: '3.12' },
             devices: [{ name: 'NVIDIA RTX PRO 4500 Blackwell', vram_total: 32 * 1024 ** 3 }],
@@ -1470,7 +1505,8 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
             fs.writeFileSync(dest, Buffer.from('TEMP_POD_V03_MP4'))
             return dest
           },
-        }) as unknown as import('../comfy/ComfyClient').ComfyClient,
+        } as unknown as import('../comfy/ComfyClient').ComfyClient
+      },
     })
 
     const res = await svc.executeLipsyncGeneration({
@@ -1492,12 +1528,136 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
 
     expect(res.status).toBe('ok')
     expect(createdPods).toHaveLength(1)
-    expect(isTemporaryPilotPodName(createdPods[0]!.name)).toBe(true)
-    expect(createdPods[0]!.gpu).toBe('NVIDIA RTX PRO 4500 Blackwell')
+    const created = createdPods[0]!
+    expect(isTemporaryPilotPodName(created.name)).toBe(true)
+    expect(created.gpu).toBe('NVIDIA RTX PRO 4500 Blackwell')
+    // Requisitos 1, 2, 5 e 6: COMFYUI_PASSWORD >= 12 chars, entrypoint nativo preservado, sem Jupyter/FileBrowser/SSH
+    const injectedPw = created.env?.COMFYUI_PASSWORD ?? ''
+    expect(injectedPw.length).toBeGreaterThanOrEqual(12)
+    expect(created.startJupyter).toBe(false)
+    expect(created.startSsh).toBe(false)
+    expect(created.ports).toEqual(['8188/http'])
+    expect(created.entrypoint).toBeUndefined()
+    expect(created.cmd).toBeUndefined()
+    expect(created.env?.JUPYTER_PASSWORD).toBeUndefined()
+    expect(created.env?.FILEBROWSER_PASSWORD).toBeUndefined()
+    expect(created.env?.PUBLIC_KEY).toBeUndefined()
+    // Requisito 3: mesma senha usada nas requisições HTTP do Atlas ao ComfyUI (boot, provisionamento e execução)
+    expect(observedComfyAuthTokens.length).toBeGreaterThanOrEqual(3)
+    expect(observedComfyAuthTokens.every((t) => t === `Bearer ${injectedPw}`)).toBe(true)
+    // Requisito 4: senha JAMAIS exposta no retorno, checkpoints do job ou metadados persistidos em disco
+    expect(JSON.stringify(res)).not.toContain(injectedPw)
+    const savedMetaDir = path.join(tmpDir, 'proj', '10_Controle')
+    if (fs.existsSync(savedMetaDir)) {
+      for (const f of fs.readdirSync(savedMetaDir)) {
+        if (f.endsWith('.json')) {
+          expect(fs.readFileSync(path.join(savedMetaDir, f), 'utf8')).not.toContain(injectedPw)
+        }
+      }
+    }
+    const ledgerDump = JSON.stringify(aiStudioRepository.getApprovalLedgerSummary(approval.id))
+    expect(ledgerDump).not.toContain(injectedPw)
     // Exclui EXCLUSIVAMENTE o pod temporário — pod pré-existente JAMAIS é tocado
     expect(terminatedPods).toEqual(['temp-pod-999'])
     const data = res.data as { tempPodCleanup: { terminated: boolean; verified: boolean } | null }
     expect(data.tempPodCleanup?.terminated).toBe(true)
     expect(data.tempPodCleanup?.verified).toBe(true)
+  })
+
+  it('aborta imediatamente ao detectar erro fatal de inicialização nos logs do container e desliga/exclui o Pod temporário', async () => {
+    const wavPath = path.join(tmpDir, 'proj', 'master.wav')
+    const approval = aiStudioRepository.createApproval({
+      ownerUserId: owner,
+      projectId,
+      runId,
+      scope: 'paid_generation',
+      allowPaidGeneration: true,
+      maxFlowCredits: 0,
+      maxGeneratedImages: 0,
+      maxVeoVideos: 0,
+      maxComfyJobs: 4,
+      maxRunpodUsd: 3.0,
+      allowedTools: ['comfy_generate_lipsync', 'runpod_start'],
+    })
+
+    const stoppedPods: string[] = []
+    const terminatedPods: string[] = []
+    let tempStatus = 'RUNNING'
+    let probeCalls = 0
+    const watchdog = new RunpodPilotWatchdog({ verifyIntervalMs: 5 })
+    const { ComfyUnreachableError } = await import('../comfy/ComfyClient')
+
+    const svc = new ComfyLipsyncExecutionService({
+      getRunpodApiKey: () => 'rpa_test_key',
+      getComfyAuthToken: () => '',
+      getHfToken: () => '',
+      watchdog,
+      bootPollIntervalMs: 5,
+      pollIntervalMs: 5,
+      provisionPollIntervalMs: 5,
+      createRunpodClient: () =>
+        ({
+          listPods: async () => [],
+          listGpuTypes: async () => [
+            { id: 'NVIDIA RTX PRO 4500 Blackwell', name: 'RTX PRO 4500', memory: 32, price: { secure: 0.72 }, availability: 'MEDIUM' },
+          ],
+          createPod: async (body: { name: string; gpu: { id: string } }) => ({
+            id: 'temp-pod-failfast',
+            name: body.name,
+            status: 'RUNNING',
+            ports: ['8188/http'],
+            gpu: { id: body.gpu.id, count: 1, memory: 32 },
+            cost: 0.72,
+          }),
+          getPodLogs: async () => [
+            { source: 'container', line: 'Using ComfyUI installation at /workspace/runpod-slim/ComfyUI' },
+            { source: 'container', line: 'COMFYUI_PASSWORD is not set, so ComfyUI was not started.' },
+          ],
+          stopPod: async (id: string) => {
+            stoppedPods.push(id)
+            tempStatus = 'EXITED'
+            return { id, name: id, status: 'EXITED' }
+          },
+          terminatePod: async (id: string) => {
+            terminatedPods.push(id)
+            tempStatus = 'TERMINATED'
+            return { id, name: id, status: 'TERMINATED' }
+          },
+          getPod: async (id: string) => ({ id, name: id, status: tempStatus }),
+          listPodBilling: async () => ({ records: [] }),
+        }) as unknown as import('../comfy/runpod/RunpodClientV2').RunpodClientV2,
+      createComfyClient: () =>
+        ({
+          systemStatsRaw: async () => {
+            probeCalls += 1
+            throw new ComfyUnreachableError('502 Bad Gateway')
+          },
+        }) as unknown as import('../comfy/ComfyClient').ComfyClient,
+    })
+
+    const res = await svc.executeLipsyncGeneration({
+      requestId: 'req-v03-failfast-logs-1',
+      ownerUserId: owner,
+      projectId,
+      runId,
+      approval,
+      sceneNumber: 3,
+      sceneId: 'V03',
+      prompt: 'Steady backward tracking shot while singing.',
+      imagePath: dummyRef1Path,
+      audioPath: wavPath,
+      audioDurationSec: 9.96,
+      workflowSelection: { preset: 'ltx-2.3' },
+      allowTemporaryPodCreation: true,
+      terminateTemporaryPodOnFinish: true,
+    })
+
+    expect(res.status).toBe('retryable_error')
+    expect(res.error?.message).toMatch(/Erro fatal de inicialização do ComfyUI/i)
+    expect(res.error?.message).toMatch(/COMFYUI_PASSWORD is not set/i)
+    // Abortou em 3 ticks, sem esperar o timeout de 420s
+    expect(probeCalls).toBeLessThanOrEqual(4)
+    expect(stoppedPods).toContain('temp-pod-failfast')
+    expect(terminatedPods).toEqual(['temp-pod-failfast'])
   })
 })

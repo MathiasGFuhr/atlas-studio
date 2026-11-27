@@ -102,11 +102,93 @@ export function isVerifiedLtx23ModelUrl(url: string): boolean {
 export const LTX_2_3_OFFICIAL_DOCKER_IMAGE = 'runpod/comfyui:2.4.1-comfyuiv0.44.0-cuda13.2'
 export const LTX_2_3_TEMPORARY_POD_NAME_PREFIX = 'atlas-pilot-temp-ltx23-'
 export const LTX_2_3_BOOTSTRAP_LOG_PATH = '/workspace/atlas-ltx23-bootstrap.log'
+export const LTX_2_3_COMFY_PASSWORD_MIN_LENGTH = 12
 export const LTX_2_3_DEFAULT_TEMP_GPU_PRIORITY: readonly string[] = [
   'NVIDIA RTX PRO 4500 Blackwell',
   'NVIDIA RTX PRO 4500 Blackwell Server Edition',
   'NVIDIA RTX 6000 Ada Generation',
 ]
+
+const SECURE_PASSWORD_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789-_'
+
+/**
+ * Gera senha aleatória criptograficamente segura (>= 12 caracteres) para `COMFYUI_PASSWORD`
+ * em cada Pod temporário. Usa exclusivamente charset seguro para HTTP Bearer/Basic e env.
+ */
+export function generateSecureComfyPassword(length = 28): string {
+  const targetLen = Math.max(LTX_2_3_COMFY_PASSWORD_MIN_LENGTH, Math.min(64, Math.floor(length)))
+  const bytes = new Uint8Array(targetLen)
+  const webCrypto = globalThis.crypto
+  if (webCrypto && typeof webCrypto.getRandomValues === 'function') {
+    webCrypto.getRandomValues(bytes)
+  } else {
+    throw new Error('CSPRNG indisponível para gerar COMFYUI_PASSWORD seguro.')
+  }
+  let out = ''
+  for (let i = 0; i < targetLen; i += 1) {
+    out += SECURE_PASSWORD_ALPHABET[bytes[i]! % SECURE_PASSWORD_ALPHABET.length]!
+  }
+  return out
+}
+
+/**
+ * Remove segredos conhecidos (senhas temporárias, HF_TOKEN, cabeçalhos Bearer/Basic) de textos
+ * antes de gravar logs, checkpoints, metadados ou mensagens de erro.
+ */
+export function sanitizeSecretsFromText(
+  text: string,
+  secrets: readonly (string | null | undefined)[] = [],
+): string {
+  let safe = String(text ?? '')
+  for (const raw of secrets) {
+    const secret = String(raw ?? '').trim()
+    if (secret.length >= 6) {
+      safe = safe.split(secret).join('[redacted]')
+      const encoded = encodeURIComponent(secret)
+      if (encoded !== secret) {
+        safe = safe.split(encoded).join('[redacted]')
+      }
+    }
+  }
+  safe = safe
+    .replace(/(Authorization\s*:\s*)(Bearer|Basic)\s+[A-Za-z0-9._+/=-]+/gi, '$1$2 [redacted]')
+    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._+/=-]{10,}/gi, '$1 [redacted]')
+    .replace(/(COMFYUI_PASSWORD|HF_TOKEN|JUPYTER_PASSWORD|FILEBROWSER_PASSWORD)\s*[:=]\s*[^\s,"'}]+/gi, '$1=[redacted]')
+    .replace(/([?&]token=)[^&\s"']+/gi, '$1[redacted]')
+  return safe
+}
+
+const FATAL_COMFY_CONTAINER_LOG_PATTERNS: readonly RegExp[] = [
+  /COMFYUI_PASSWORD[^\r\n]*(?:not set|shorter than|too short|was not started)/i,
+  /ComfyUI was not started/i,
+  /ComfyUI is not restarted/i,
+  /CUDA forward compat:\s*UNAVAILABLE/i,
+  /RuntimeError:\s*Found no NVIDIA driver/i,
+  /NVIDIA driver on your system is too old/i,
+  /No space left on device/i,
+  /Fatal Python error/i,
+  /auth_proxy[^\r\n]*(?:refuses to start|exceeded max fast failures|Traceback)/i,
+]
+
+/**
+ * Inspeciona linhas de log do container RunPod durante o boot da porta 8188 e identifica
+ * imediatamente erros fatais de inicialização (evitando manter GPU ligada aguardando serviço morto).
+ */
+export function detectFatalComfyContainerLogError(
+  lines: readonly string[],
+  secrets: readonly (string | null | undefined)[] = [],
+): string | null {
+  for (const rawLine of lines) {
+    const line = String(rawLine ?? '').trim()
+    if (!line) continue
+    for (const rx of FATAL_COMFY_CONTAINER_LOG_PATTERNS) {
+      if (rx.test(line)) {
+        return sanitizeSecretsFromText(line, secrets).slice(0, 260)
+      }
+    }
+  }
+  return null
+}
 
 export function isTemporaryPilotPodName(name: string | null | undefined): boolean {
   return String(name ?? '').trim().startsWith(LTX_2_3_TEMPORARY_POD_NAME_PREFIX)

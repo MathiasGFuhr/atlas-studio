@@ -2062,13 +2062,24 @@ export class AiStudioProductionOrchestrator {
       flowHealth.error = err instanceof Error ? err.message : String(err)
     }
 
-    const comfyHealth = await defaultComfyLipsyncService.preflightRunpodAndComfy().catch((err) => ({
-      runpodApiKeyAvailable: false,
-      comfyDirectUrlAvailable: false,
-      pod: null,
-      comfyReachable: false,
-      error: err instanceof Error ? err.message : String(err),
-    }))
+    const [comfyHealth, billingSnapshot] = await Promise.all([
+      defaultComfyLipsyncService.preflightRunpodAndComfy().catch((err) => ({
+        runpodApiKeyAvailable: false,
+        comfyDirectUrlAvailable: false,
+        pod: null,
+        comfyReachable: false,
+        error: err instanceof Error ? err.message : String(err),
+      })),
+      defaultComfyLipsyncService
+        .getRunpodBillingSnapshot({ lastN: 48, bucketSize: 'hour' })
+        .then((b) => ({
+          available: b.available,
+          totalsByPod: b.totalsByPod,
+          grandTotalUsd: b.grandTotalUsd,
+          error: b.error,
+        }))
+        .catch(() => undefined),
+    ])
 
     return {
       checkedAt: new Date().toISOString(),
@@ -2078,6 +2089,7 @@ export class AiStudioProductionOrchestrator {
         comfyDirectUrlAvailable: comfyHealth.comfyDirectUrlAvailable,
         pod: comfyHealth.pod,
         watchdogLeases: defaultRunpodPilotWatchdog.listLeases(),
+        billingSnapshot,
         error: comfyHealth.error,
       },
       antigravity: {

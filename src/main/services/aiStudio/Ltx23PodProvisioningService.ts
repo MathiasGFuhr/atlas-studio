@@ -394,7 +394,7 @@ export async function inspectAndProvisionLtx23Pod(input: {
         [
           'bash',
           '-c',
-          `printf '%s' '${dlScriptB64}' | base64 -d > /tmp/atlas_ltx23_dl.sh && nohup bash /tmp/atlas_ltx23_dl.sh >/dev/null 2>&1 </dev/null & echo STARTED`,
+          `printf '%s' '${dlScriptB64}' | base64 -d > /tmp/atlas_ltx23_dl.sh && (command -v setsid >/dev/null 2>&1 && setsid bash /tmp/atlas_ltx23_dl.sh >/dev/null 2>&1 </dev/null & || nohup bash /tmp/atlas_ltx23_dl.sh >/dev/null 2>&1 </dev/null &) && echo STARTED`,
         ],
         hfToken ? { HF_TOKEN: hfToken } : undefined,
       )
