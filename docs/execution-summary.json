@@ -1,0 +1,223 @@
+{
+  "schemaVersion": "1.0.0",
+  "generatedAt": "2026-11-26T22:44:00Z",
+  "orderDocument": "ATLAS_AI_STUDIO_ORDEM_EXECUCAO_AUTONOMA.md",
+  "masterDocVersion": "1.8",
+  "criticalHardwareAlert": {
+    "severity": "CRITICAL",
+    "drive": "D:",
+    "device": "TOSHIBA HDWD110 (1TB SATA HDD, Serial X7TDKZXMS)",
+    "observedEvents": [
+      "Get-PhysicalDisk: OperationalStatus=Predictive Failure, HealthStatus=Warning (2026-11-26 13:18)",
+      "Microsoft-Windows-Ntfs Event ID 140 (2026-11-26 13:18:43): failure flushing transaction log to VolumeID D:",
+      "14 consecutive disk Event ID 51 paging/I-O errors on \\Device\\Harddisk0\\DR0"
+    ],
+    "actionTaken": "All writes and git commits to D: were immediately halted to prevent repository corruption. Complete source tree, fresh node_modules, production build, Vitest suite, and Electron smoke test were consolidated on healthy C: SSD (KINGSTON SA400S37240G).",
+    "healthyMirrorPath": "C:\\Users\\Mathias e Josi\\.gemini\\antigravity\\brain\\b207ab3c-1559-4a45-865d-a1d6a91848e1\\scratch\\atlas-studio-safe-mirror"
+  },
+  "gitBaseline": {
+    "originalRepoPath": "D:\\meus Projetos\\altas Studio",
+    "branch": "feat/atlas-ai-studio",
+    "head": "b16030f",
+    "commitsCreatedOnD": 0,
+    "reasonNoCommitOnD": "D: frozen read-only after physical disk NTFS Event ID 140 failure; all verified changes preserved on healthy C: mirror."
+  },
+  "pilot": {
+    "projectId": "proj-barulho-que-ele-fez-poc35",
+    "runId": "run-barulho-que-ele-fez-poc35",
+    "conceptId": "dbbeb825-11ff-494d-8655-bd762fec88a4",
+    "flowProjectId": "859f5d9d-fd1f-4498-89d1-62dcbdee4033",
+    "isolatedDbPath": "C:\\Users\\Mathias e Josi\\.gemini\\antigravity\\brain\\46eeba05-910e-4cf7-8965-4ffc2420fd0c\\scratch\\poc-3-5-isolated\\user-data\\atlas-studio.db",
+    "verifiedBackupPath": "C:\\Users\\Mathias e Josi\\.gemini\\antigravity\\brain\\46eeba05-910e-4cf7-8965-4ffc2420fd0c\\scratch\\poc-3-5-isolated\\user-data\\backups\\atlas-studio-pre-autonomous-order-2026-11-26.db",
+    "verifiedBackupSha256": "6acff3092c0e696cd19a27a5d22e96915f30529b1c8644d2cfd84171fb7fc790",
+    "schemaVersionAfter": 64,
+    "dbIntegrityCheck": "ok",
+    "originalPlaceholderEditorProjectId": "caf2fa6b-7a7d-47bb-ab5e-25e4b80e96c8",
+    "originalPlaceholderEditorPreserved": true,
+    "newIsolatedEditorProjectId": "d151b2c7-c47e-4a72-b82d-ebb9b990d9ae"
+  },
+  "gates": {
+    "securityAndAuthorization": "PASS",
+    "flowPreflight": "PASS",
+    "poc4b_referencesAndFrames": "PASS_PILOT_EXPERIMENTAL",
+    "poc4c_comfyuiLipsync": "NOT_RUN_BLOCKED_DPAPI_ELECTRON_ONLY",
+    "poc4d_veoBroll": "PASS_PILOT_EXPERIMENTAL",
+    "poc5_miniclipAndEditor": "PARTIAL_PREVIEW_PENDING_LIPSYNC",
+    "uiClipeComIa": "PASS_BUILT_AND_ELECTRON_SMOKE_TESTED",
+    "manualModeNonRegression": "PASS",
+    "crashRecoveryWithoutDuplicate": "PASS_VERIFIED_LIVE",
+    "commercialScaleReady": false
+  },
+  "financialLedger": {
+    "authorizationId": "9276fbf8-fac7-4085-9f7c-d96af998099b",
+    "finalStatus": "revoked",
+    "revokedAt": "2026-11-26T22:38:03.716Z",
+    "priorAuthorizationsRevoked": [
+      "ac724ae4-70eb-4c1f-9ea9-95ca6f9d61ef",
+      "202c4077-daaf-425c-81bc-84997e7a2fa3"
+    ],
+    "caps": {
+      "maxFlowCredits": 100,
+      "maxGeneratedImages": 12,
+      "maxVeoVideos": 3,
+      "maxComfyJobs": 4,
+      "maxRunpodUsd": 3.0
+    },
+    "actualNewConsumption": {
+      "flowCredits": 50,
+      "generatedImages": 9,
+      "veoVideos": 2,
+      "comfyJobs": 0,
+      "runpodUsd": 0.0
+    },
+    "pendingReservations": 0,
+    "uncertainJobs": 0,
+    "pilotPodsRunning": 0,
+    "watchdogActiveLeases": 0,
+    "flowCreditNote": "All 9 images (Nano Banana Pro) and B02 Veo video (720p original download) consumed 0 credits. V02 Veo video (3840x2160 4K default download) debited 50 credits (15340 -> 15290), honestly reconciled in the ledger."
+  },
+  "generatedArtifacts": {
+    "references": [
+      {
+        "refId": "ref-11-cenario-soleira-c",
+        "version": 1,
+        "path": "C:\\Users\\Mathias e Josi\\.gemini\\antigravity\\brain\\46eeba05-910e-4cf7-8965-4ffc2420fd0c\\scratch\\poc-3-5-isolated\\project-barulho-que-ele-fez\\04_Referencias\\generated\\ref-11-cenario-soleira-c_v1.png",
+        "sha256": "052e16d94176efa5ba3348c19c2b527c7b38a94708f7f3af6f9cebf6858571ed",
+        "dimensions": "5376x3024",
+        "creditsUsed": 0,
+        "pilotQcAccepted": true,
+        "visuallyApprovedByHuman": false
+      },
+      {
+        "refId": "id-narr-osvaldo",
+        "version": 1,
+        "path": "C:\\Users\\Mathias e Josi\\.gemini\\antigravity\\brain\\46eeba05-910e-4cf7-8965-4ffc2420fd0c\\scratch\\poc-3-5-isolated\\project-barulho-que-ele-fez\\04_Referencias\\generated\\id-narr-osvaldo_v1.png",
+        "sha256": "d79ff380e5921f0c40dbcebb072620e20f00ae183c10e045464bb2d9ff921ee1",
+        "dimensions": "5376x3024",
+        "creditsUsed": 0,
+        "pilotQcAccepted": true,
+        "visuallyApprovedByHuman": false
+      },
+      {
+        "refId": "ref-13-osvaldo",
+        "version": 1,
+        "path": "C:\\Users\\Mathias e Josi\\.gemini\\antigravity\\brain\\46eeba05-910e-4cf7-8965-4ffc2420fd0c\\scratch\\poc-3-5-isolated\\project-barulho-que-ele-fez\\04_Referencias\\generated\\ref-13-osvaldo_v1.png",
+        "sha256": "8192d3ebf5d71c84aba6633fabdf4483e78c5e313bddca95af7591fd51eb5c48",
+        "dimensions": "5376x3024",
+        "creditsUsed": 0,
+        "pilotQcAccepted": true,
+        "visuallyApprovedByHuman": false
+      },
+      {
+        "refId": "ref-16-van-comunitaria",
+        "version": 1,
+        "path": "C:\\Users\\Mathias e Josi\\.gemini\\antigravity\\brain\\46eeba05-910e-4cf7-8965-4ffc2420fd0c\\scratch\\poc-3-5-isolated\\project-barulho-que-ele-fez\\04_Referencias\\generated\\ref-16-van-comunitaria_v1.png",
+        "sha256": "87cdb602571e8dbef03c7fed13d40a3c4ccfbff2668d8bc429497faf6622e56d",
+        "dimensions": "5376x3024",
+        "creditsUsed": 0,
+        "pilotQcAccepted": true,
+        "visuallyApprovedByHuman": false
+      }
+    ],
+    "sceneFrames": [
+      {
+        "sceneId": "V02",
+        "path": "C:\\Users\\Mathias e Josi\\.gemini\\antigravity\\brain\\46eeba05-910e-4cf7-8965-4ffc2420fd0c\\scratch\\poc-3-5-isolated\\project-barulho-que-ele-fez\\06_Imagens\\V02_frame_v1.png",
+        "sha256": "501a935a282f64baa7e097375c77a43fc9a857bf31e37ef7705291adcf7cd408",
+        "dimensions": "5376x3024",
+        "creditsUsed": 0
+      },
+      {
+        "sceneId": "V03",
+        "path": "C:\\Users\\Mathias e Josi\\.gemini\\antigravity\\brain\\46eeba05-910e-4cf7-8965-4ffc2420fd0c\\scratch\\poc-3-5-isolated\\project-barulho-que-ele-fez\\06_Imagens\\V03_frame_v1.png",
+        "sha256": "4dd77a39ec517d0488c83b736a2ba808f28b0db3daca1a91defdbd5a8f4fdd4e",
+        "dimensions": "5376x3024",
+        "creditsUsed": 0
+      },
+      {
+        "sceneId": "V04",
+        "path": "C:\\Users\\Mathias e Josi\\.gemini\\antigravity\\brain\\46eeba05-910e-4cf7-8965-4ffc2420fd0c\\scratch\\poc-3-5-isolated\\project-barulho-que-ele-fez\\06_Imagens\\V04_frame_v1.png",
+        "sha256": "acb867a1d670f462e6545de0b1b559db92f6dae083f2544a1a4e40a6f7fbaaa8",
+        "dimensions": "5376x3024",
+        "creditsUsed": 0
+      },
+      {
+        "sceneId": "V05",
+        "path": "C:\\Users\\Mathias e Josi\\.gemini\\antigravity\\brain\\46eeba05-910e-4cf7-8965-4ffc2420fd0c\\scratch\\poc-3-5-isolated\\project-barulho-que-ele-fez\\06_Imagens\\V05_frame_v1.png",
+        "sha256": "3042bbf6925efad8a4588e8f2f7f7519bae12005dc8986a05ceaf72dac50dfe5",
+        "dimensions": "5376x3024",
+        "creditsUsed": 0
+      },
+      {
+        "sceneId": "B02",
+        "path": "C:\\Users\\Mathias e Josi\\.gemini\\antigravity\\brain\\46eeba05-910e-4cf7-8965-4ffc2420fd0c\\scratch\\poc-3-5-isolated\\project-barulho-que-ele-fez\\06_Imagens\\B02_frame_v1.png",
+        "sha256": "2e75eef1cfad5380db8e3ac0ccfeb63b95841e3524cd93a44a549f0eca9c0869",
+        "dimensions": "5376x3024",
+        "creditsUsed": 0
+      }
+    ],
+    "veoVideos": [
+      {
+        "sceneId": "B02",
+        "path": "C:\\Users\\Mathias e Josi\\.gemini\\antigravity\\brain\\46eeba05-910e-4cf7-8965-4ffc2420fd0c\\scratch\\poc-3-5-isolated\\project-barulho-que-ele-fez\\07_Videos\\B02_broll_v1.mp4",
+        "sha256": "c777eba64679eda29feff140a037db40c75fd32840c3ec06963ce5847d0697eb",
+        "model": "Veo 3.1 - Lite [Lower Priority]",
+        "width": 1280,
+        "height": 720,
+        "fps": 24,
+        "durationSec": 7.93,
+        "creditsUsed": 0,
+        "recoveredFromCloudWithoutDuplicate": true
+      },
+      {
+        "sceneId": "V02",
+        "path": "C:\\Users\\Mathias e Josi\\.gemini\\antigravity\\brain\\46eeba05-910e-4cf7-8965-4ffc2420fd0c\\scratch\\poc-3-5-isolated\\project-barulho-que-ele-fez\\07_Videos\\V02_broll_v1.mp4",
+        "sha256": "d13dcc2e9a5c179699f01042920cc5bfe8e2bc1b0b9932aa2ed54e2f3059cad4",
+        "model": "Veo 3.1 - Lite [Lower Priority]",
+        "width": 3840,
+        "height": 2160,
+        "fps": 24,
+        "durationSec": 7.85,
+        "creditsUsed": 50
+      }
+    ],
+    "exportedPreview": {
+      "path": "C:\\Users\\Mathias e Josi\\.gemini\\antigravity\\brain\\46eeba05-910e-4cf7-8965-4ffc2420fd0c\\scratch\\poc-3-5-isolated\\project-barulho-que-ele-fez\\09_Exportacao\\pilot_miniclip_preview_v1.mp4",
+      "sha256": "27d2f2bec39c9f68c05e5cd7970711356bb53d93edeaddbe2619cc693af52cf9",
+      "durationSec": 36.38,
+      "windowSec": [7.46, 43.838],
+      "width": 1280,
+      "height": 720,
+      "fps": 24,
+      "hasAudio": true,
+      "fileSize": 8165431,
+      "finalApprovedGateBlockedVerified": true
+    }
+  },
+  "verification": {
+    "tscNode": 0,
+    "tscWeb": 0,
+    "tscExtension": 0,
+    "viteBuild": 0,
+    "mcpBundleBuild": 0,
+    "vitestSuitesPassed": 153,
+    "vitestSuitesTotal": 153,
+    "vitestDeterministicPassed": 1018,
+    "vitestBenchmarkPassed": 2,
+    "vitestTotalPassed": 1019,
+    "flowPerfBenchmark": {
+      "listProjectSummariesP50Ms": 3.7,
+      "listProjectSummariesP95Ms": 5.77,
+      "workspaceSnapshotP50Ms": 16.02,
+      "workspaceSnapshotP95Ms": 168.18,
+      "capabilitiesFullColdMs": 503.59,
+      "capabilitiesWarmP95Ms": 0.04
+    },
+    "electronLocalBootSmokeTest": {
+      "passed": true,
+      "stderrBytes": 0,
+      "dbIntegrity": "ok",
+      "externalJobsTriggeredOnBoot": 0
+    }
+  }
+}
