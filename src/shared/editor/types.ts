@@ -1,3 +1,5 @@
+import type { AtlasMotionProperties } from './atlasMotion/types'
+
 export type EditorAspect = '9:16' | '16:9' | '1:1'
 
 export const EDITOR_ASPECTS: EditorAspect[] = ['16:9', '9:16', '1:1']
@@ -97,6 +99,8 @@ export type EditorTextContent = {
   subtitleStyle: EditorTextStyleOverride | null
   /** Força placa ligada/desligada; null = modelo. */
   showPlate: boolean | null
+  /** Propriedades do motor determinístico AtlasMotion (quando o modelo pertence à biblioteca de 338+ títulos). */
+  motion?: AtlasMotionProperties | null
 }
 
 export type EditorClipEffect = {
@@ -166,6 +170,8 @@ export type EditorClip = {
   effectId: string | null
   /** Preenchido quando `role === 'text'`. */
   text: EditorTextContent | null
+  /** Protege o clipe individualmente contra alterações automáticas da IA. */
+  locked?: boolean
 }
 
 export type EditorTrackKind = 'video' | 'audio' | 'effect' | 'text'
@@ -292,11 +298,14 @@ export function isEditorExportResolution(value: unknown): value is EditorExportR
   return value === 720 || value === 1080 || value === 1440 || value === 2160
 }
 
+export type EditorExportFormat = 'mp4' | 'mov-alpha'
+
 export type EditorExportRequest = {
   projectId: string
   resolution: EditorExportResolution
   videoOnly?: boolean
   maxQuality?: boolean
+  format?: EditorExportFormat
 }
 
 export type EditorExportClipsRequest = {

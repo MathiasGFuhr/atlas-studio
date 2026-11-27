@@ -9,6 +9,9 @@ import { lipSyncRefRepository } from '../../repositories/lipSyncRefRepository'
 import { projectRepository } from '../../repositories/projectRepository'
 import { shortsRepository } from '../../repositories/shortsRepository'
 import { editorRepository } from '../../repositories/editorRepository'
+import { flowStudioRepository } from '../../repositories/flowStudioRepository'
+import { flowImagesRegistry } from '../../repositories/flowImagesRegistry'
+import { flowVideoRepository } from '../../repositories/flowVideoRepository'
 import { isInsideEditorRoot } from '../editor/editorMedia'
 import { getUserDataPath } from '../../paths'
 import { ATLAS_MEDIA_SCHEME, isAllowedImagePath } from './localImageUrl'
@@ -66,6 +69,10 @@ function lipsyncRefsRoot() {
   return path.join(getUserDataPath(), 'lipsync-refs')
 }
 
+function flowVideosRoot() {
+  return path.join(getUserDataPath(), 'flow-videos')
+}
+
 function isInsideRoot(filePath: string, root: string): boolean {
   const resolvedRoot = path.resolve(root).toLowerCase() + path.sep
   return path.resolve(filePath).toLowerCase().startsWith(resolvedRoot)
@@ -83,6 +90,9 @@ type AllowedMediaCache = {
   shortsSources: Set<string>
 }
 let allowedCache: AllowedMediaCache | null = null
+const THUMB_ELIGIBLE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif'])
+const verifiedAllowedPaths = new Map<string, number>()
+const VERIFIED_PATH_TTL_MS = 3_000
 
 function refreshAllowedMediaCache(): AllowedMediaCache {
   const lipSyncAudios = new Set<string>()
@@ -97,7 +107,7 @@ function refreshAllowedMediaCache(): AllowedMediaCache {
     /* repositório ainda não pronto */
   }
   try {
-    for (const project of projectRepository.list()) {
+    for (const project of projectRepository.list({ workspace: 'all' })) {
       const folder = project.projectFolderPath?.trim()
       if (folder) projectFolders.push(path.resolve(folder).toLowerCase() + path.sep)
     }
@@ -126,28 +136,63 @@ function checkCachedDynamicMedia(resolved: string, isAudio: boolean, cache: Allo
     if (cache.lipSyncAudios.has(target)) return true
     if (cache.projectFolders.some((root) => target.startsWith(root))) return true
   }
+  const ext = path.extname(target)
+  if (['.png', '.jpg', '.jpeg', '.webp', '.mp4', '.webm', '.mov', '.m4v'].includes(ext)) {
+    if (cache.projectFolders.some((root) => target.startsWith(root))) return true
+  }
   return cache.shortsSources.has(target)
 }
 
 function isAllowedMediaPath(resolved: string): boolean {
-  if (isInsideRoot(resolved, shortsRoot()) || isInsideRoot(resolved, musicRoot())) return true
-  if (isAllowedImagePath(resolved)) return true
-  if (isInsideEditorRoot(resolved)) return true
-  try {
-    if (editorRepository.isKnownSourcePath(resolved)) return true
-  } catch {
-    /* repositório ainda não pronto */
-  }
-  const isAudio = isAudioFile(resolved)
-  if (isAudio && isInsideRoot(resolved, lipsyncRefsRoot())) return true
-
+  const norm = resolved.toLowerCase()
   const now = Date.now()
-  if (allowedCache && now - allowedCache.refreshedAt < ALLOWED_CACHE_TTL_MS) {
-    if (checkCachedDynamicMedia(resolved, isAudio, allowedCache)) return true
+  const cachedExp = verifiedAllowedPaths.get(norm)
+  if (cachedExp && now < cachedExp) {
+    return true
   }
-  // Cache miss ou expirado: atualiza imediatamente para reconhecer arquivos recém-importados.
-  const fresh = refreshAllowedMediaCache()
-  return checkCachedDynamicMedia(resolved, isAudio, fresh)
+
+  let allowed = false
+  if (
+    isInsideRoot(resolved, shortsRoot()) ||
+    isInsideRoot(resolved, musicRoot()) ||
+    isInsideRoot(resolved, flowVideosRoot()) ||
+    isAllowedImagePath(resolved) ||
+    isInsideEditorRoot(resolved)
+  ) {
+    allowed = true
+  } else {
+    try {
+      if (
+        editorRepository.isKnownSourcePath(resolved) ||
+        flowStudioRepository.isKnownImagePath(resolved) ||
+        flowImagesRegistry.isKnownImagePath(resolved) ||
+        flowVideoRepository.isKnownAssetPath(resolved)
+      ) {
+        allowed = true
+      }
+    } catch {
+      /* repositório ainda não pronto */
+    }
+    if (!allowed) {
+      const isAudio = isAudioFile(resolved)
+      if (isAudio && isInsideRoot(resolved, lipsyncRefsRoot())) {
+        allowed = true
+      } else {
+        if (allowedCache && now - allowedCache.refreshedAt < ALLOWED_CACHE_TTL_MS) {
+          allowed = checkCachedDynamicMedia(resolved, isAudio, allowedCache)
+        } else {
+          const fresh = refreshAllowedMediaCache()
+          allowed = checkCachedDynamicMedia(resolved, isAudio, fresh)
+        }
+      }
+    }
+  }
+
+  if (allowed) {
+    if (verifiedAllowedPaths.size > 2000) verifiedAllowedPaths.clear()
+    verifiedAllowedPaths.set(norm, now + VERIFIED_PATH_TTL_MS)
+  }
+  return allowed
 }
 
 function statFile(filePath: string): fs.Stats | null {
@@ -178,27 +223,31 @@ function streamBody(nodeStream: Readable): NonNullable<ConstructorParameters<typ
   return Readable.toWeb(nodeStream) as unknown as NonNullable<ConstructorParameters<typeof Response>[0]>
 }
 
-function serveLocalFile(filePath: string, size: number, request: Request): Response {
+function serveLocalFile(filePath: string, size: number, request: Request, cacheControl?: string): Response {
   const type = mediaContentType(filePath)
   const range = parseByteRange(request.headers.get('range'), size)
   if (!range) {
+    const headers: Record<string, string> = {
+      'Content-Type': type,
+      'Content-Length': String(size),
+      'Accept-Ranges': 'bytes',
+    }
+    if (cacheControl) headers['Cache-Control'] = cacheControl
     return new Response(streamBody(fs.createReadStream(filePath)), {
       status: 200,
-      headers: {
-        'Content-Type': type,
-        'Content-Length': String(size),
-        'Accept-Ranges': 'bytes',
-      },
+      headers,
     })
   }
+  const headers: Record<string, string> = {
+    'Content-Type': type,
+    'Content-Length': String(range.end - range.start + 1),
+    'Content-Range': `bytes ${range.start}-${range.end}/${size}`,
+    'Accept-Ranges': 'bytes',
+  }
+  if (cacheControl) headers['Cache-Control'] = cacheControl
   return new Response(streamBody(fs.createReadStream(filePath, { start: range.start, end: range.end })), {
     status: 206,
-    headers: {
-      'Content-Type': type,
-      'Content-Length': String(range.end - range.start + 1),
-      'Content-Range': `bytes ${range.start}-${range.end}/${size}`,
-      'Accept-Ranges': 'bytes',
-    },
+    headers,
   })
 }
 
@@ -210,13 +259,15 @@ export function registerAtlasMediaProtocol() {
       return new Response('Not found', { status: 404 })
     }
     const width = parseThumbWidth(new URL(request.url).searchParams.get('w'))
-    if (width && isAllowedImagePath(filePath)) {
+    if (width && THUMB_ELIGIBLE_EXT.has(path.extname(filePath).toLowerCase())) {
       const thumb = await getImageThumbnail(filePath, stats, width)
       const thumbStats = thumb ? statFile(thumb) : null
-      if (thumb && thumbStats) return serveLocalFile(thumb, thumbStats.size, request)
+      if (thumb && thumbStats) {
+        return serveLocalFile(thumb, thumbStats.size, request, 'private, max-age=300')
+      }
     }
     try {
-      return serveLocalFile(filePath, stats.size, request)
+      return serveLocalFile(filePath, stats.size, request, 'private, max-age=60')
     } catch {
       return net.fetch(pathToFileURL(filePath).href)
     }

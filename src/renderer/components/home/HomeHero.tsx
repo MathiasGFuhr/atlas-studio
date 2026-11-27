@@ -20,19 +20,30 @@ export function HomeHero({
 
   return (
     <section className="home-v2-hero relative isolate overflow-hidden rounded-[1.75rem] border border-border-soft/70 shadow-popover">
-      <div className="absolute inset-0">
-        <img
-          src={heroImage}
-          alt=""
-          className="home-v2-hero__bg h-full w-full object-cover object-center"
-        />
-        <div className="absolute inset-0 bg-gradient-to-r from-bg via-bg/88 to-bg/35" />
-        <div className="absolute inset-0 bg-gradient-to-t from-bg via-bg/40 to-transparent" />
-        <div className="home-v2-hero__bloom pointer-events-none absolute -left-16 top-1/2 h-[28rem] w-[28rem] -translate-y-1/2 rounded-full" />
+      <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden>
+        <div
+          className="absolute inset-y-0 right-0 w-full sm:w-[84%] lg:w-[80%]"
+          style={{
+            WebkitMaskImage:
+              'linear-gradient(to right, transparent 0%, rgb(0 0 0 / 0.55) 14%, black 30%)',
+            maskImage:
+              'linear-gradient(to right, transparent 0%, rgb(0 0 0 / 0.55) 14%, black 30%)',
+          }}
+        >
+          <img
+            src={heroImage}
+            alt=""
+            draggable={false}
+            className="home-v2-hero__bg h-full w-full select-none object-cover object-[52%_center] sm:object-[48%_center]"
+          />
+        </div>
+        <div className="absolute inset-0 bg-gradient-to-r from-[#040b0c]/96 via-[#040b0c]/82 to-[#040b0c]/30 sm:bg-[linear-gradient(90deg,#040b0c_0%,rgb(4_11_12/0.88)_28%,rgb(4_11_12/0.38)_46%,transparent_62%)]" />
+        <div className="absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-[#040b0c]/80 via-[#040b0c]/25 to-transparent" />
+        <div className="home-v2-hero__bloom pointer-events-none absolute -left-20 top-1/2 h-[26rem] w-[26rem] -translate-y-1/2 rounded-full" />
       </div>
 
       <div className="relative flex min-h-[280px] flex-col justify-end px-6 py-7 sm:min-h-[320px] sm:px-9 sm:py-9 lg:min-h-[340px]">
-        <div className="home-v2-hero__in max-w-2xl" style={{ animationDelay: '80ms' }}>
+        <div className="home-v2-hero__in max-w-xl" style={{ animationDelay: '80ms' }}>
           <div className="mb-5 flex flex-wrap items-center gap-3">
             <AtlasLogo variant="mark" className="h-9 w-9 rounded-xl shadow-card" />
             <div>
@@ -45,7 +56,7 @@ export function HomeHero({
             </div>
           </div>
 
-          <h1 className="home-greeting text-[2.35rem] leading-[1.02] tracking-[-0.03em] text-text sm:text-[3.15rem] lg:text-[3.4rem]">
+          <h1 className="home-greeting text-[2.35rem] leading-[1.02] tracking-[-0.03em] text-text drop-shadow-[0_2px_16px_rgb(0_0_0/0.45)] sm:text-[3.15rem] lg:text-[3.4rem]">
             <BlurText
               text={`${hello}${firstName ? ',' : ''}`}
               delay={140}
@@ -61,7 +72,7 @@ export function HomeHero({
             ) : null}
           </h1>
 
-          <p className="atlas-rise mt-4 max-w-lg text-[15px] leading-relaxed text-pretty text-muted sm:text-base" style={{ animationDelay: '420ms' }}>
+          <p className="atlas-rise mt-4 max-w-[28rem] text-[15px] leading-relaxed text-pretty text-muted drop-shadow-[0_1px_10px_rgb(0_0_0/0.55)] sm:text-base" style={{ animationDelay: '420ms' }}>
             O centro de comando da produção musical com IA — mais preciso, mais rápido, mais seu.
           </p>
 
@@ -77,7 +88,7 @@ export function HomeHero({
                 <ArrowRight className="h-4 w-4 opacity-80 transition-transform duration-300 ease-out group-hover/cta:translate-x-0.5" />
               </button>
             ) : null}
-            <p className="home-greeting max-w-sm text-[0.95rem] leading-snug text-muted-2 sm:text-[1.05rem]">
+            <p className="home-greeting max-w-sm text-[0.95rem] leading-snug text-muted/90 drop-shadow-[0_1px_10px_rgb(0_0_0/0.65)] sm:text-[1.05rem]">
               “{quoteForDate()}”
             </p>
           </div>

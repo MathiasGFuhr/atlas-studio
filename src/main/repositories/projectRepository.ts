@@ -15,6 +15,7 @@ type ProjectRow = {
   folder_path: string | null
   channel_id: string | null
   workspace?: string | null
+  flow_status?: string | null
   channel_name?: string | null
   created_at: string
   updated_at: string
@@ -41,6 +42,7 @@ function mapProject(row: ProjectRow): Project {
     projectType: 'music',
     channelId,
     workspace: row.workspace === 'flow' ? 'flow' : 'music',
+    flowStatus: row.flow_status === 'paused' ? 'paused' : 'active',
     channelName: row.channel_name ?? null,
     projectFolderPath: folderPath,
     folderExists: folderExists(folderPath),
@@ -205,13 +207,21 @@ export const projectRepository = {
       patch.channelId !== undefined
         ? resolveChannelId(current.projectType, patch.channelId)
         : current.channelId
+    const flowStatus =
+      patch.flowStatus !== undefined
+        ? patch.flowStatus === 'paused'
+          ? 'paused'
+          : 'active'
+        : current.flowStatus === 'paused'
+          ? 'paused'
+          : 'active'
     const updatedAt = new Date().toISOString()
 
     getDb()
       .prepare(
-        'UPDATE projects SET name = ?, description = ?, song_lyrics = ?, folder_path = ?, channel_id = ?, updated_at = ? WHERE id = ?',
+        'UPDATE projects SET name = ?, description = ?, song_lyrics = ?, folder_path = ?, channel_id = ?, flow_status = ?, updated_at = ? WHERE id = ?',
       )
-      .run(name, description, songLyrics, folderPath, channelId, updatedAt, id)
+      .run(name, description, songLyrics, folderPath, channelId, flowStatus, updatedAt, id)
     return this.get(id)
   },
 
@@ -239,6 +249,14 @@ export const projectRepository = {
     db.prepare('UPDATE music_tracks SET project_id = NULL WHERE project_id = ?').run(id)
     db.prepare('UPDATE quick_prompts SET project_id = NULL WHERE project_id = ?').run(id)
     db.prepare('UPDATE lipsync_refs SET project_id = NULL WHERE project_id = ?').run(id)
+    try {
+      db.prepare('DELETE FROM flow_ref_tags WHERE project_id = ?').run(id)
+      db.prepare('DELETE FROM flow_lipsync_scenes WHERE project_id = ?').run(id)
+      db.prepare('DELETE FROM flow_images_meta WHERE project_id = ?').run(id)
+      db.prepare('DELETE FROM flow_video_batches WHERE project_id = ?').run(id)
+    } catch {
+      /* tabelas do Flow opcionais em bancos antigos de teste */
+    }
     db.prepare('DELETE FROM projects WHERE id = ?').run(id)
     return true
   },

@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest'
 import {
   extractComfyPromptsFromDirectionDoc,
   extractFlowPromptsFromDirectionDoc,
+  inspectScenePromptsForImport,
   looksLikeDirectionDoc,
   looksLikeFlowDirectionDoc,
+  parseBlankLineScenePrompts,
   parseFlowPromptsForImport,
   parseScenePromptsForImport,
   stripLeadingSubtitleLines,
@@ -322,6 +324,94 @@ Veo prompt should not replace Comfy.
       { number: 1, text: 'Animate this exact left-diagonal composition.' },
     ])
   })
+
+  it('reconhece prompts separados por linha em branco (inclusive multilinhas e linhas com espaços)', () => {
+    const raw = [
+      'Banda, Guitarra, movimento cinematografico até o guitarrista',
+      '   ',
+      'Nem todo amor sabe fazer barulho Nem faz questão de aparecer\r\nHá tanto cuidado que sustenta a vida Que quase ninguém chega a perceber',
+      '',
+      '',
+      'A mesma atenção que oferece A quem precisa prosseguir',
+    ].join('\r\n')
+
+    const inspected = inspectScenePromptsForImport(raw)
+    expect(inspected.format).toBe('blank_lines')
+    expect(inspected.entries).toEqual([
+      {
+        number: 1,
+        text: 'Banda, Guitarra, movimento cinematografico até o guitarrista',
+      },
+      {
+        number: 2,
+        text: 'Nem todo amor sabe fazer barulho Nem faz questão de aparecer\nHá tanto cuidado que sustenta a vida Que quase ninguém chega a perceber',
+      },
+      {
+        number: 3,
+        text: 'A mesma atenção que oferece A quem precisa prosseguir',
+      },
+    ])
+  })
+
+  it('ignora placeholders vazios 1- / 2- / 3- tanto no automático quanto no modo blank_lines', () => {
+    const emptyTemplate = '1-\n\n2-\n\n3-'
+    expect(inspectScenePromptsForImport(emptyTemplate, 'auto')).toEqual({
+      format: 'none',
+      entries: [],
+    })
+    expect(inspectScenePromptsForImport(emptyTemplate, 'blank_lines')).toEqual({
+      format: 'none',
+      entries: [],
+    })
+  })
+
+  it('não confunde expressões hifenizadas ("3-piece band") ou decimais ("2.3") com lista numerada', () => {
+    const raw = [
+      'Wide concert shot of a\n3-piece band playing under warm amber lights.',
+      '',
+      'Medium close-up of the singer performing with natural lip sync.',
+    ].join('\n')
+
+    const inspected = inspectScenePromptsForImport(raw)
+    expect(inspected.format).toBe('blank_lines')
+    expect(inspected.entries).toEqual([
+      {
+        number: 1,
+        text: 'Wide concert shot of a\n3-piece band playing under warm amber lights.',
+      },
+      {
+        number: 2,
+        text: 'Medium close-up of the singer performing with natural lip sync.',
+      },
+    ])
+  })
+
+  it('mantém documentos exclusivos de Flow fora do LipSync mesmo com linhas em branco', () => {
+    const flowOnlyDoc = `
+CENA 01 — Abertura
+FLOW — IMAGEM
+Photograph Daniel on stage.
+
+CENA 02 — Verso
+FLOW — IMAGEM
+Close-up portrait of Daniel.
+`
+    expect(parseScenePromptsForImport(flowOnlyDoc)).toEqual([])
+    expect(inspectScenePromptsForImport(flowOnlyDoc).format).toBe('none')
+  })
+
+  it('limpa fences markdown e subtítulos em blocos separados por linha em branco', () => {
+    const fenced = [
+      '```text\nAnimate this initial band frame.\n\nKeep camera locked.\n```',
+      '',
+      'LTX-2.3 — ANIMAÇÃO DA MESMA IMAGEM\nContinue singing naturally.',
+    ].join('\n')
+
+    expect(parseBlankLineScenePrompts(fenced)).toEqual([
+      { number: 1, text: 'Animate this initial band frame.\n\nKeep camera locked.' },
+      { number: 2, text: 'Continue singing naturally.' },
+    ])
+  })
 })
 
 describe('extractFlowPromptsFromDirectionDoc', () => {
@@ -394,5 +484,14 @@ Wide conservatory stage with the full band.
     expect(parsed[0]?.text).toBe('/closeup /documentary — singer at the mic.')
     expect(parsed[1]?.text).toBe('Seated guitarist, sunburst acoustic.')
     expect(parsed[2]?.text).toBe('Wide conservatory stage with the full band.')
+  })
+
+  it('aceita prompts separados por linha em branco e ignora documento exclusivo de Comfy', () => {
+    expect(parseFlowPromptsForImport('Prompt imagem 1\n\nPrompt imagem 2')).toEqual([
+      { number: 1, text: 'Prompt imagem 1' },
+      { number: 2, text: 'Prompt imagem 2' },
+    ])
+    const comfyOnly = 'CENA 01\nCOMFYUI — ANIMAÇÃO\nAnimate frame 1.'
+    expect(parseFlowPromptsForImport(comfyOnly)).toEqual([])
   })
 })

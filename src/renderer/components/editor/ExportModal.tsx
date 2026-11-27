@@ -7,6 +7,7 @@ import {
   editorOutputSize,
   formatDuration,
   type EditorAspect,
+  type EditorExportFormat,
   type EditorExportResolution,
 } from '@shared/editor/types'
 import { Button } from '../Button'
@@ -44,6 +45,7 @@ export function ExportModal({
   const editorExport = useEditorExport()
   const [mode, setMode] = useState<ExportMode>('single')
   const [resolution, setResolution] = useState<EditorExportResolution>(1080)
+  const [format, setFormat] = useState<EditorExportFormat>('mp4')
   const [videoOnly, setVideoOnly] = useState(false)
   const [maxQuality, setMaxQuality] = useState(false)
   const [keepClipAudio, setKeepClipAudio] = useState(true)
@@ -123,6 +125,7 @@ export function ExportModal({
       projectId,
       projectName,
       resolution,
+      format,
       videoOnly,
       maxQuality: maxQuality || videoOnly,
       onBeforeExport,
@@ -248,6 +251,44 @@ export function ExportModal({
         {activeMode === 'single' ? (
           <>
             <div>
+              <p className="mb-2 text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-2">Formato</p>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={running}
+                  onClick={() => setFormat('mp4')}
+                  className={cn(
+                    'rounded-xl border px-3 py-2.5 text-left transition-colors disabled:opacity-60',
+                    format === 'mp4'
+                      ? 'border-accent/60 bg-accent-subtle'
+                      : 'border-border-soft bg-elevated hover:border-border-strong',
+                  )}
+                >
+                  <p className={cn('text-xs font-semibold', format === 'mp4' ? 'text-accent' : 'text-text')}>
+                    MP4 · H.264
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-muted-2">Vídeo final composto universal</p>
+                </button>
+                <button
+                  type="button"
+                  disabled={running}
+                  onClick={() => setFormat('mov-alpha')}
+                  className={cn(
+                    'rounded-xl border px-3 py-2.5 text-left transition-colors disabled:opacity-60',
+                    format === 'mov-alpha'
+                      ? 'border-accent/60 bg-accent-subtle'
+                      : 'border-border-soft bg-elevated hover:border-border-strong',
+                  )}
+                >
+                  <p className={cn('text-xs font-semibold', format === 'mov-alpha' ? 'text-accent' : 'text-text')}>
+                    MOV · Transparente (Alpha)
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-muted-2">ProRes 4444 com fundo transparente</p>
+                </button>
+              </div>
+            </div>
+
+            <div>
               <p className="mb-2 text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-2">Resolução</p>
               <div className="grid grid-cols-2 gap-2">
                 {EDITOR_EXPORT_RESOLUTIONS.map((value) => {
@@ -269,7 +310,7 @@ export function ExportModal({
                         {EDITOR_EXPORT_RESOLUTION_LABEL[value]} · {value}p
                       </p>
                       <p className="mt-0.5 text-xs tabular-nums text-muted-2">
-                        {size.width}×{size.height} · MP4 H.264
+                        {size.width}×{size.height} · {format === 'mov-alpha' ? 'MOV ProRes 4444' : 'MP4 H.264'}
                       </p>
                     </button>
                   )

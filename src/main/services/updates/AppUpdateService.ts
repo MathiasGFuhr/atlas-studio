@@ -17,7 +17,7 @@ const require = createRequire(import.meta.url)
 type AppUpdater = import('electron-updater').AppUpdater
 type NsisUpdater = import('electron-updater').NsisUpdater
 
-const AUTO_CHECK_DELAY_MS = 1500
+const AUTO_CHECK_DELAY_MS = 10_000
 /** Reconsulta o feed enquanto o app permanece aberto. */
 const AUTO_CHECK_INTERVAL_MS = 5 * 60 * 1000
 /** Ao focar a janela, evita bater no GitHub a cada clique. */
@@ -70,6 +70,8 @@ export function startAppUpdateService(deps: { getWindow: () => BrowserWindow | n
     }
 
     bindUpdaterEvents(updater)
+    // O primeiro foco da janela não deve competir com banco, IPC e renderer no boot.
+    lastBackgroundCheckAt = Date.now()
     bindFocusUpdateCheck()
   } catch (error) {
     console.error('[updates]', userFacingUpdateError('unsupported'), error)

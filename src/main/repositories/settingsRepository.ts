@@ -4,6 +4,7 @@ import type { AppSettings } from '../../shared/types'
 import { CHAT_DOCK_DEFAULT_HEIGHT, CHAT_DOCK_DEFAULT_WIDTH } from '../../shared/chat/chatDockSize'
 import { normalizeNotificationReadKeys } from '../../shared/notifications'
 import { DEFAULT_WORLD_CLOCKS, normalizeWorldClocks } from '../../shared/worldClocks'
+import { motionModelMetaById, normalizeSavedPresets, validateMotionModelId } from '../../shared/editor/atlasMotion'
 import {
   isRealCodexModelId,
   readConfiguredEffort,
@@ -67,6 +68,8 @@ const DEFAULTS: AppSettings = {
   chatFabY: null,
   musicExportFolder: '',
   worldClocks: DEFAULT_WORLD_CLOCKS.map((clock) => ({ ...clock })),
+  motionFavoriteIds: [],
+  motionSavedPresets: [],
 }
 
 export const settingsRepository = {
@@ -118,6 +121,10 @@ export const settingsRepository = {
       ? settings.seenProductTours.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
       : []
     settings.worldClocks = normalizeWorldClocks(settings.worldClocks)
+    settings.motionFavoriteIds = Array.isArray(settings.motionFavoriteIds)
+      ? [...new Set(settings.motionFavoriteIds.filter((id): id is string => validateMotionModelId(id)))]
+      : []
+    settings.motionSavedPresets = normalizeSavedPresets(settings.motionSavedPresets, motionModelMetaById)
 
     // Bancos antigos sem a chave: grava uma vez para o fallback em memória não
     // "ressuscitar" fusos padrão depois que o usuário apagar algum.

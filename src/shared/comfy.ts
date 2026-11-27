@@ -1,4 +1,27 @@
 import { comfyDurationSeconds } from './lipSyncRefs'
+import {
+  COMFY_BUILT_IN_PRESETS,
+  COMFY_WORKFLOW_PRESET_LABELS,
+  LTX_2_3_WORKFLOW,
+  LTX_2_5_WORKFLOW,
+  getBuiltInComfyWorkflowTemplate,
+  isComfyWorkflowPreset,
+  tryConvertComfyUiWorkflowToApi,
+  type ComfyBuiltInPreset,
+  type ComfyWorkflowPreset,
+} from './comfyWorkflows'
+
+export {
+  COMFY_BUILT_IN_PRESETS,
+  COMFY_WORKFLOW_PRESET_LABELS,
+  LTX_2_3_WORKFLOW,
+  LTX_2_5_WORKFLOW,
+  getBuiltInComfyWorkflowTemplate,
+  isComfyWorkflowPreset,
+  tryConvertComfyUiWorkflowToApi,
+  type ComfyBuiltInPreset,
+  type ComfyWorkflowPreset,
+}
 
 /** Workflow do ComfyUI exportado em "formato API" (Workflow → Export (API)). */
 export type ComfyApiNode = {
@@ -16,6 +39,8 @@ export type ComfyWorkflowMapping = {
   promptNode: string
   promptField: string
   durationNode: string
+  /** Nós adicionais que também recebem a duração inteira da cena (ex.: ComfyNumberConvert do áudio no LTX 2.5). */
+  extraDurationNodes?: string[]
   saveNode: string
   seedNodes: Array<{ node: string; field: string }>
   /** Nó booleano do "Prompt Enhance"; o Atlas sempre o desliga. */
@@ -30,10 +55,16 @@ export type ComfyConfig = {
   durationPadding: number
   /** Se true, o download corta o vídeo no tempo real do áudio. */
   trimToAudio: boolean
+  /** Qual workflow está ativo: LTX 2.3 nativo, LTX 2.5 nativo, ou JSON personalizado importado. */
+  workflowPreset: ComfyWorkflowPreset
   workflowName: string
   workflowMapping: ComfyWorkflowMapping | null
   /** A chave em si nunca vai para o renderer. */
   hasRunpodApiKey: boolean
+  /** Indica se há senha/token do ComfyUI salvo (o segredo nunca vai ao renderer). */
+  hasComfyAuth?: boolean
+  /** Indica se há token do Hugging Face (`HF_TOKEN`) salvo para auto-download dos modelos LTX 2.5. */
+  hasHfToken?: boolean
   /**
    * Gerenciador automático de infraestrutura RunPod (Fases 2+).
    * Sempre false por padrão — não liga GPU na abertura do Atlas.
@@ -55,6 +86,7 @@ export type ComfyConfigPatch = Partial<
     | 'queueSize'
     | 'durationPadding'
     | 'trimToAudio'
+    | 'workflowPreset'
     | 'runpodAutoInfraEnabled'
     | 'runpodPreferredPodId'
     | 'runpodDryRunStarts'
@@ -62,9 +94,15 @@ export type ComfyConfigPatch = Partial<
 > & {
   /** Vazio remove a chave salva. `undefined` não mexe. */
   runpodApiKey?: string
+  /** Senha (`usuario:senha` / senha) ou token do ComfyUI no Pod. Vazio remove; `undefined` não mexe. */
+  comfyAuthToken?: string
+  /** Token do Hugging Face (`hf_...`) para baixar modelos gated (LTX 2.5) automaticamente. Vazio remove. */
+  hfToken?: string
 }
 
 export const COMFY_RUNPOD_PORT = 8188
+/** Credencial HTTP Basic padrão dos templates ComfyUI / LTX 2.5 usados no RunPod. */
+export const DEFAULT_COMFY_HTTP_AUTH = 'admin:comfyui_password'
 
 export type RunpodPodCandidate = {
   id: string
@@ -91,9 +129,12 @@ export const DEFAULT_COMFY_CONFIG: ComfyConfig = {
   queueSize: COMFY_QUEUE_SIZE_DEFAULT,
   durationPadding: 1,
   trimToAudio: false,
-  workflowName: '',
+  workflowPreset: 'ltx-2.3',
+  workflowName: 'LTX 2.3 (IA2V)',
   workflowMapping: null,
   hasRunpodApiKey: false,
+  hasComfyAuth: false,
+  hasHfToken: false,
   runpodAutoInfraEnabled: false,
   runpodPreferredPodId: '',
   runpodDryRunStarts: true,
@@ -195,9 +236,57 @@ export function normalizeComfyBaseUrl(raw: string): string {
   return value.replace(/\/+$/, '')
 }
 
+function inferPresetFromLegacyName(workflowName: string): ComfyWorkflowPreset {
+  if (!workflowName.trim() || /ltx[_\-\s.]*2[._]3/i.test(workflowName)) return 'ltx-2.3'
+  if (/ltx[_\-\s.]*2[._]5/i.test(workflowName)) return 'ltx-2.5'
+  return 'custom'
+}
+
+export function getBuiltInComfyWorkflow(preset: ComfyBuiltInPreset): {
+  preset: ComfyBuiltInPreset
+  name: string
+  workflow: ComfyApiWorkflow
+  mapping: ComfyWorkflowMapping
+} {
+  const template = getBuiltInComfyWorkflowTemplate(preset)
+  return {
+    ...template,
+    mapping: detectComfyWorkflowMapping(template.workflow),
+  }
+}
+
 export function normalizeComfyConfig(input: Partial<ComfyConfig> | null | undefined): ComfyConfig {
   const queueSize = Math.round(Number(input?.queueSize))
   const padding = Math.round(Number(input?.durationPadding))
+  const rawName = String(input?.workflowName ?? '')
+  const explicitPreset = isComfyWorkflowPreset(input?.workflowPreset) ? input.workflowPreset : undefined
+
+  let workflowPreset: ComfyWorkflowPreset
+  let workflowName: string
+  let workflowMapping: ComfyWorkflowMapping | null
+
+  if (explicitPreset === 'ltx-2.3' || explicitPreset === 'ltx-2.5') {
+    const builtIn = getBuiltInComfyWorkflow(explicitPreset)
+    workflowPreset = explicitPreset
+    workflowName = builtIn.name
+    workflowMapping = builtIn.mapping
+  } else if (explicitPreset === 'custom') {
+    workflowPreset = 'custom'
+    workflowName = rawName
+    workflowMapping = input?.workflowMapping ?? null
+  } else if (input?.workflowMapping) {
+    workflowPreset = inferPresetFromLegacyName(rawName)
+    workflowName = rawName || (workflowPreset === 'ltx-2.5' ? 'LTX 2.5 (IA2V)' : 'LTX 2.3 (IA2V)')
+    workflowMapping = input.workflowMapping
+  } else {
+    const fallbackPreset: ComfyBuiltInPreset =
+      inferPresetFromLegacyName(rawName) === 'ltx-2.5' ? 'ltx-2.5' : 'ltx-2.3'
+    const builtIn = getBuiltInComfyWorkflow(fallbackPreset)
+    workflowPreset = builtIn.preset
+    workflowName = builtIn.name
+    workflowMapping = builtIn.mapping
+  }
+
   return {
     baseUrl: normalizeComfyBaseUrl(String(input?.baseUrl ?? '')),
     queueSize: Number.isFinite(queueSize)
@@ -207,9 +296,12 @@ export function normalizeComfyConfig(input: Partial<ComfyConfig> | null | undefi
       ? Math.min(COMFY_DURATION_PADDING_MAX, Math.max(0, padding))
       : DEFAULT_COMFY_CONFIG.durationPadding,
     trimToAudio: Boolean(input?.trimToAudio),
-    workflowName: String(input?.workflowName ?? ''),
-    workflowMapping: input?.workflowMapping ?? null,
+    workflowPreset,
+    workflowName,
+    workflowMapping,
     hasRunpodApiKey: Boolean(input?.hasRunpodApiKey),
+    hasComfyAuth: Boolean(input?.hasComfyAuth),
+    hasHfToken: Boolean(input?.hasHfToken),
     runpodAutoInfraEnabled: Boolean(input?.runpodAutoInfraEnabled),
     runpodPreferredPodId: String(input?.runpodPreferredPodId ?? '').trim(),
     // Padrão seguro: dry-run ligado se o campo ainda não existir no JSON antigo.
@@ -222,7 +314,16 @@ export function comfyRunpodProxyUrl(podId: string, port = COMFY_RUNPOD_PORT): st
 }
 
 export function podIdFromComfyUrl(url: string): string | null {
-  const match = normalizeComfyBaseUrl(url).match(/^https?:\/\/([a-z0-9]+)-(\d+)\.proxy\.runpod\.net$/i)
+  const normalized = normalizeComfyBaseUrl(url)
+  if (!normalized) return null
+  try {
+    const parsed = new URL(normalized)
+    const hostMatch = parsed.hostname.match(/^([a-z0-9]+)-(\d+)\.proxy\.runpod\.net$/i)
+    if (hostMatch?.[1]) return hostMatch[1]
+  } catch {
+    // fallback regex below
+  }
+  const match = normalized.match(/^https?:\/\/(?:[^/@]+@)?([a-z0-9]+)-(\d+)\.proxy\.runpod\.net(?:[/?#]|$)/i)
   return match?.[1] ?? null
 }
 
@@ -275,7 +376,7 @@ function nodesOf(workflow: ComfyApiWorkflow, classType: string): string[] {
   return Object.keys(workflow).filter((id) => workflow[id]?.class_type === classType)
 }
 
-/** Lê o JSON exportado e garante que é o formato API (o formato normal tem `nodes` e `links`). */
+/** Lê o JSON exportado no formato API ou converte do formato UI (com subgrafos) quando disponível. */
 export function parseComfyWorkflow(text: string): ComfyApiWorkflow {
   let data: unknown
   try {
@@ -288,6 +389,8 @@ export function parseComfyWorkflow(text: string): ComfyApiWorkflow {
   }
   const record = data as Record<string, unknown>
   if (Array.isArray(record.nodes) && Array.isArray(record.links)) {
+    const converted = tryConvertComfyUiWorkflowToApi(record)
+    if (converted) return converted
     throw new Error('Este é o workflow normal. No ComfyUI, use Workflow → Export (API).')
   }
   const entries = Object.entries(record)
@@ -321,6 +424,29 @@ function findByTitle(
   return Object.keys(workflow).find((id) => pattern.test(title(workflow[id])) && accept(workflow[id])) ?? null
 }
 
+function findDurationValueNodes(workflow: ComfyApiWorkflow): string[] {
+  const found: string[] = []
+  const add = (id: string) => {
+    if (!found.includes(id)) found.push(id)
+  }
+
+  for (const [id, node] of Object.entries(workflow)) {
+    if (!/^duration$/i.test(title(node))) continue
+    if (typeof node.inputs.value === 'number') {
+      add(id)
+      continue
+    }
+    if (Array.isArray(node.inputs.value) && typeof node.inputs.value[0] === 'string') {
+      const sourceId = node.inputs.value[0]
+      const sourceNode = workflow[sourceId]
+      if (sourceNode && typeof sourceNode.inputs.value === 'number') {
+        add(sourceId)
+      }
+    }
+  }
+  return found
+}
+
 /** Encontra os nós pelo tipo e pelo título, não pelo número (os IDs mudam quando o workflow é remontado). */
 export function detectComfyWorkflowMapping(workflow: ComfyApiWorkflow): ComfyWorkflowMapping {
   const imageNode = single(workflow, 'LoadImage', 'a imagem da cena')
@@ -335,8 +461,7 @@ export function detectComfyWorkflowMapping(workflow: ComfyApiWorkflow): ComfyWor
   }
   if (!promptNode) throw new Error('Não encontrei o nó de texto com título "Prompt".')
 
-  const isNumber = (node: ComfyApiNode) => typeof node.inputs.value === 'number'
-  const durationNode = findByTitle(workflow, /^duration$/i, isNumber)
+  const [durationNode, ...extraDurationNodes] = findDurationValueNodes(workflow)
   if (!durationNode) throw new Error('Não encontrei o nó numérico com título "Duration".')
 
   const seedNodes: ComfyWorkflowMapping['seedNodes'] = []
@@ -357,6 +482,7 @@ export function detectComfyWorkflowMapping(workflow: ComfyApiWorkflow): ComfyWor
     promptNode,
     promptField: 'value',
     durationNode,
+    ...(extraDurationNodes.length > 0 ? { extraDurationNodes } : {}),
     saveNode,
     seedNodes,
     enhanceNode,
@@ -388,6 +514,10 @@ export function buildComfySceneWorkflow(
   setInput(workflow, mapping.audioNode, 'audio', scene.audioName)
   setInput(workflow, mapping.promptNode, mapping.promptField, scene.prompt)
   setInput(workflow, mapping.durationNode, 'value', scene.duration)
+  const extraDurations = mapping.extraDurationNodes ?? findDurationValueNodes(workflow).filter((id) => id !== mapping.durationNode)
+  for (const extraNodeId of extraDurations) {
+    setInput(workflow, extraNodeId, 'value', scene.duration)
+  }
   setInput(workflow, mapping.saveNode, 'filename_prefix', scene.outputPrefix)
   mapping.seedNodes.forEach((entry, index) => {
     setInput(workflow, entry.node, entry.field, scene.seed + index)

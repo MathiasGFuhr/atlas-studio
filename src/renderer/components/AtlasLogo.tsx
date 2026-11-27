@@ -1,6 +1,6 @@
 import type { ImgHTMLAttributes } from 'react'
-import logoMark from '../assets/brand/logo-mark.png'
-import logoHorizontal from '../assets/brand/logo-horizontal.png'
+import logoMark from '../assets/brand/logo-mark.optimized.png'
+import logoHorizontal from '../assets/brand/logo-horizontal.optimized.png'
 import { cn } from '../lib/utils'
 
 type AtlasLogoVariant = 'mark' | 'horizontal'
@@ -26,8 +26,8 @@ export function AtlasLogo({
       alt={alt}
       draggable={false}
       className={cn(
-        'select-none object-contain',
-        variant === 'mark' ? 'h-9 w-9' : 'h-8 w-auto',
+        'select-none',
+        variant === 'mark' ? 'h-9 w-9 object-cover' : 'h-14 w-auto object-contain',
         className,
       )}
       {...props}

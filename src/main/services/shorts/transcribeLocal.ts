@@ -282,10 +282,19 @@ segments, info = model.transcribe(
     vad_filter=False,
 )
 cues = []
+all_words = []
 for segment in segments:
+    for w in (getattr(segment, "words", None) or []):
+        if keep_word(w):
+            all_words.append({
+                "word": (getattr(w, "word", "") or "").strip(),
+                "start": round(float(w.start), 3),
+                "end": round(float(w.end), 3),
+                "probability": round(float(getattr(w, "probability", 0.75) or 0.75), 3),
+            })
     for cue in lyric_cues(segment):
         cues.append(cue)
-payload = {"language": getattr(info, "language", None), "segments": cues}
+payload = {"language": getattr(info, "language", None), "segments": cues, "words": all_words}
 with open(json_path, "w", encoding="utf-8") as handle:
     json.dump(payload, handle, ensure_ascii=False)
 `

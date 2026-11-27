@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { getBuiltInComfyWorkflow } from '../../../../shared/comfy'
 import { inspectComfyPodReadOnly } from './comfyPodInventory'
 
 describe('inspectComfyPodReadOnly', () => {
@@ -58,5 +59,50 @@ describe('inspectComfyPodReadOnly', () => {
     expect(result.classTypes.hasLtxMarker).toBe(true)
     expect(result.models.find((row) => row.expectedFileName.includes('ltx-2.3-22b'))?.present).toBe(true)
     expect(calls.every((route) => !/prompt|upload|interrupt/i.test(route))).toBe(true)
+  })
+
+  it('inventaria modelos nativos do workflow LTX 2.5 nas pastas corretas sem exigir checkpoints do 2.3', async () => {
+    const ltx25 = getBuiltInComfyWorkflow('ltx-2.5')
+    const result = await inspectComfyPodReadOnly('https://comfy.example', ltx25.workflow, {
+      createClient: () => ({
+        async systemStatsRaw() {
+          return {
+            system: {
+              comfyui_version: '0.30.0',
+              pytorch_version: '2.7.0',
+              python_version: '3.12.0',
+              os: 'linux',
+            },
+            devices: [{ name: 'cuda:0 NVIDIA RTX PRO 4500', vram_total: 32 * 1024 ** 3 }],
+          }
+        },
+        async listObjectInfoClassTypes() {
+          return Object.values(ltx25.workflow).map((n) => n.class_type)
+        },
+        async listModelFolders() {
+          return ['diffusion_models', 'vae', 'text_encoders', 'latent_upscale_models']
+        },
+        async listModels(folder: string) {
+          if (folder === 'diffusion_models') {
+            return ['ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors']
+          }
+          if (folder === 'vae') {
+            return ['ltx-2.5-video-vae-bf16.safetensors', 'ltx-2.5-audio-vae-bf16.safetensors']
+          }
+          if (folder === 'text_encoders') {
+            return ['gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors']
+          }
+          if (folder === 'latent_upscale_models') {
+            return ['ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors']
+          }
+          return []
+        },
+      }),
+    })
+
+    expect(result.accessible).toBe(true)
+    expect(result.classTypes.requiredMissing).toEqual([])
+    expect(result.models).toHaveLength(5)
+    expect(result.models.every((row) => row.present === true)).toBe(true)
   })
 })

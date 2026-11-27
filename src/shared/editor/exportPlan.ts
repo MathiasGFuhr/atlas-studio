@@ -4,6 +4,7 @@ import { resolveTextPresentation } from './textStyleResolve'
 import {
   clipDuration,
   isEffectClip,
+  isMotionTextClip,
   isTextClip,
   timelineDuration,
   MIN_CLIP_DURATION,
@@ -15,6 +16,10 @@ export type EditorExportAssetInput = {
   path: string
   kind: EditorAssetKind
   hasAudio: boolean
+}
+
+export type EditorMotionOverlayInput = {
+  path: string
 }
 
 export type EditorExportPlan = {
@@ -129,23 +134,38 @@ function visualFilter(
 export function buildEditorExportPlan(input: {
   timeline: EditorTimeline
   assets: Record<string, EditorExportAssetInput | undefined>
+  motionOverlays?: Record<string, EditorMotionOverlayInput | undefined>
   width: number
   height: number
   outputPath: string
   videoOnly?: boolean
   maxQuality?: boolean
+  transparentBackground?: boolean
 }): EditorExportPlan {
-  const { timeline, assets, width, height, videoOnly = false, maxQuality = false } = input
+  const {
+    timeline,
+    assets,
+    motionOverlays,
+    width,
+    height,
+    videoOnly = false,
+    maxQuality = false,
+    transparentBackground = false,
+  } = input
   const duration = timelineDuration(timeline)
   if (duration < MIN_CLIP_DURATION) throw new Error('A timeline está vazia.')
   const fps = timeline.fps
   const size = { width, height }
 
+  const bgSource = transparentBackground
+    ? `color=c=black@0.0:s=${width}x${height}:r=${fps}:d=${t(duration)},format=rgba`
+    : `color=c=black:s=${width}x${height}:r=${fps}:d=${t(duration)}`
+
   const inputArgs: string[] = [
     '-f',
     'lavfi',
     '-i',
-    `color=c=black:s=${width}x${height}:r=${fps}:d=${t(duration)}`,
+    bgSource,
     '-f',
     'lavfi',
     '-i',
@@ -190,7 +210,7 @@ export function buildEditorExportPlan(input: {
       filters.push(visualFilter(clip, inputByClip.get(clip.id)!, label, size, fps))
       const end = clip.start + clipDuration(clip)
       filters.push(
-        `[${base}][${label}]overlay=eof_action=pass:enable='between(t,${t(clip.start)},${t(end)})'[${out}]`,
+        `[${base}][${label}]overlay=format=auto:eof_action=pass:enable='between(t,${t(clip.start)},${t(end)})'[${out}]`,
       )
       base = out
       visualCount += 1
@@ -236,16 +256,37 @@ export function buildEditorExportPlan(input: {
     watermarkCount += 1
   }
 
-  // Textos (faixas text): drawtext de baixo para cima.
+  // Textos (faixas text): camadas AtlasMotion RGBA + drawtext de baixo para cima.
   const textTracks = timeline.tracks.filter((track) => track.kind === 'text' && !track.hidden).reverse()
   let textSpanCount = 0
+  let motionSpanCount = 0
   for (const track of textTracks) {
     const spans = ordered.filter((clip) => clip.trackId === track.id && isTextClip(clip) && clip.text)
     for (const clip of spans) {
+      const end = clip.start + clipDuration(clip)
+      if (isMotionTextClip(clip)) {
+        const motionOverlay = motionOverlays?.[clip.id]
+        if (!motionOverlay?.path) continue
+        const ovIndex = nextInput
+        inputArgs.push('-i', motionOverlay.path)
+        nextInput += 1
+        const mtLabel = `mt${motionSpanCount}`
+        const out = `tx${textSpanCount}`
+        filters.push(
+          `[${ovIndex}:v]fps=${fps},format=rgba,setpts=PTS-STARTPTS+${t(clip.start)}/TB[${mtLabel}]`,
+        )
+        filters.push(
+          `[${base}][${mtLabel}]overlay=x=0:y=0:format=auto:eof_action=pass:enable='between(t,${t(clip.start)},${t(end)})'[${out}]`,
+        )
+        base = out
+        motionSpanCount += 1
+        textSpanCount += 1
+        continue
+      }
+
       const content = clip.text!
       const presentation = resolveTextPresentation(content)
       if (!presentation) continue
-      const end = clip.start + clipDuration(clip)
       const enable = `enable='between(t,${t(clip.start)},${t(end)})'`
       const { x, y } = drawtextXy(presentation.align, presentation.xPercent, presentation.yPercent)
       const lines: string[] = []
@@ -278,7 +319,7 @@ export function buildEditorExportPlan(input: {
     }
   }
 
-  filters.push(`[${base}]format=yuv420p[vout]`)
+  filters.push(`[${base}]format=${transparentBackground ? 'yuva444p10le' : 'yuv420p'}[vout]`)
 
   const audioLabels: string[] = []
   if (!videoOnly) {
@@ -314,27 +355,51 @@ export function buildEditorExportPlan(input: {
     }
   }
 
-  const outputArgs = [
-    '-map',
-    '[vout]',
-    ...(videoOnly ? ['-an'] : ['-map', '[aout]']),
-    '-c:v',
-    'libx264',
-    '-preset',
-    maxQuality ? 'slow' : 'veryfast',
-    '-crf',
-    maxQuality ? '14' : '20',
-    '-pix_fmt',
-    'yuv420p',
-    '-r',
-    String(fps),
-    ...(videoOnly ? [] : ['-c:a', 'aac', '-b:a', '192k', '-ar', String(AUDIO_RATE)]),
-    '-movflags',
-    '+faststart',
-    '-t',
-    t(duration),
-    input.outputPath,
-  ]
+  const outputArgs = transparentBackground
+    ? [
+        '-map',
+        '[vout]',
+        ...(videoOnly ? ['-an'] : ['-map', '[aout]']),
+        '-c:v',
+        'prores_ks',
+        '-profile:v',
+        '4',
+        '-bits_per_mb',
+        '8000',
+        '-vendor',
+        'apl0',
+        '-pix_fmt',
+        'yuva444p10le',
+        '-alpha_bits',
+        '16',
+        '-r',
+        String(fps),
+        ...(videoOnly ? [] : ['-c:a', 'pcm_s16le', '-ar', String(AUDIO_RATE)]),
+        '-t',
+        t(duration),
+        input.outputPath,
+      ]
+    : [
+        '-map',
+        '[vout]',
+        ...(videoOnly ? ['-an'] : ['-map', '[aout]']),
+        '-c:v',
+        'libx264',
+        '-preset',
+        maxQuality ? 'slow' : 'veryfast',
+        '-crf',
+        maxQuality ? '14' : '20',
+        '-pix_fmt',
+        'yuv420p',
+        '-r',
+        String(fps),
+        ...(videoOnly ? [] : ['-c:a', 'aac', '-b:a', '192k', '-ar', String(AUDIO_RATE)]),
+        '-movflags',
+        '+faststart',
+        '-t',
+        t(duration),
+        input.outputPath,
+      ]
 
   return {
     inputArgs,

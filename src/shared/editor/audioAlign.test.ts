@@ -3,6 +3,8 @@ import {
   alignAudioSegment,
   buildEnergyEnvelope,
   bestEnvelopeMatch,
+  cutMatchesSegmentAudio,
+  refineOffsetNearApprox,
   scaleNumberedSegmentsToMusic,
 } from './audioAlign'
 
@@ -106,6 +108,42 @@ describe('audioAlign', () => {
     expect(match?.index).toBe(3)
     expect(match?.score ?? 0).toBeGreaterThan(0.95)
     expect(match?.secondScore ?? 0).toBeGreaterThanOrEqual(0)
+  })
+
+  it('cutMatchesSegmentAudio confia no corte só quando a duração bate com o áudio do trecho', () => {
+    expect(cutMatchesSegmentAudio({ cutStart: 30, cutEnd: 45, audioDuration: 15.05 })).toBe(true)
+    expect(cutMatchesSegmentAudio({ cutStart: 30, cutEnd: 45, audioDuration: 22 })).toBe(false)
+    expect(cutMatchesSegmentAudio({ cutStart: 30, cutEnd: 45, audioDuration: null })).toBe(true)
+    expect(cutMatchesSegmentAudio({ cutStart: 45, cutEnd: 30, audioDuration: 15 })).toBe(false)
+  })
+
+  it('refineOffsetNearApprox corrige um corte deslocado pelo áudio real do trecho', () => {
+    const sr = 4000
+    const total = sr * 60
+    const song = new Int16Array(total)
+    let seed = 12345
+    const rnd = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0
+      return seed / 0xffffffff - 0.5
+    }
+    for (let i = 0; i < total; i += 1) {
+      const t = i / sr
+      const env = 0.15 + 0.85 * Math.abs(Math.sin(t * 1.7) * Math.sin(t * 0.43 + 1))
+      song[i] = Math.round((rnd() * 2 * 0.6 + Math.sin(2 * Math.PI * 180 * t) * 0.4) * env * 20000)
+    }
+    const trueStart = 23.37
+    const a = Math.round(trueStart * sr)
+    const needle = song.slice(a, a + 15 * sr)
+    const result = refineOffsetNearApprox({
+      haystack: song,
+      needle,
+      sampleRate: sr,
+      approxSeconds: trueStart + 1.4, // corte errado em 1,4 s
+      windowSeconds: 3,
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(Math.abs(result.offset - trueStart)).toBeLessThan(0.01)
   })
 
   it('scaleNumberedSegmentsToMusic remove o padding acumulado', () => {

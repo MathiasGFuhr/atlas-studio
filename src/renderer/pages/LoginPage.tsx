@@ -38,13 +38,13 @@ export function LoginPage({
   return (
     <div className="atlas-shell flex h-full w-full items-center justify-center px-4 text-text">
       <div className="w-full max-w-md rounded-2xl border border-border-soft/90 bg-card p-6 shadow-card">
-        <div className="mb-6">
+        <div className="mb-6 flex flex-col items-center text-center">
           <AtlasLogo
             variant="horizontal"
-            className="h-10 w-auto"
-            alt="Atlas Studio — Produção musical com IA"
+            className="h-auto w-full max-w-[240px]"
+            alt="Atlas Studio — Central de Produção Musical"
           />
-          <p className="mt-3 text-xs text-muted">
+          <p className="mt-2 text-xs text-muted">
             {mode === 'signup' ? 'Crie sua conta para continuar' : 'Entre para continuar'}
           </p>
         </div>

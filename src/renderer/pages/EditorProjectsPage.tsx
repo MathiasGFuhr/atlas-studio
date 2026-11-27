@@ -104,7 +104,15 @@ function groupProjects(projects: EditorProject[]): SingerGroup[] {
     })
 }
 
-function CoverImage({ url, className }: { url: string | null; className?: string }) {
+function CoverImage({
+  url,
+  className,
+  priority = false,
+}: {
+  url: string | null
+  className?: string
+  priority?: boolean
+}) {
   if (!url) {
     return (
       <div className={cn('flex h-full w-full items-center justify-center bg-elevated', className)}>
@@ -119,7 +127,8 @@ function CoverImage({ url, className }: { url: string | null; className?: string
       className={cn('h-full w-full object-cover', className)}
       style={{ imageRendering: 'auto' }}
       draggable={false}
-      loading="eager"
+      loading={priority ? 'eager' : 'lazy'}
+      fetchPriority={priority ? 'high' : 'low'}
       decoding="async"
     />
   )
@@ -416,7 +425,7 @@ export function EditorProjectsPage() {
             {filtered.length === 1 ? 'projeto' : 'projetos'}
           </p>
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-            {groups.map((group) => (
+            {groups.map((group, index) => (
               <Card
                 key={group.id}
                 padding="none"
@@ -428,7 +437,7 @@ export function EditorProjectsPage() {
                   className="block w-full text-left"
                 >
                   <div className="relative aspect-[16/10] overflow-hidden bg-elevated">
-                    <CoverImage url={group.coverUrl} />
+                    <CoverImage url={group.coverUrl} priority={index < 4} />
                     <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/20 to-transparent" />
                     <div className="absolute bottom-0 left-0 right-0 p-3">
                       <div className="flex items-center gap-2">
@@ -582,7 +591,7 @@ export function EditorProjectsPage() {
           ) : null}
 
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-            {activeGroup!.projects.map((project) => {
+            {activeGroup!.projects.map((project, index) => {
               const menuOpen = menuId === project.id
               const isSelected = selectedIds.includes(project.id)
               return (
@@ -612,7 +621,7 @@ export function EditorProjectsPage() {
                       className="block w-full text-left"
                     >
                       <div className="relative aspect-video overflow-hidden bg-elevated">
-                        <CoverImage url={project.coverUrl ?? null} />
+                        <CoverImage url={project.coverUrl ?? null} priority={index < 4} />
                         <span className="absolute bottom-2 left-2 rounded-md bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-white">
                           {formatDuration(project.duration)}
                         </span>

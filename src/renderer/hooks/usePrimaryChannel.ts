@@ -7,6 +7,7 @@ import {
   readLastSidebarChannelId,
 } from '@shared/sidebarChannel'
 import { getAtlasApi } from '../lib/api'
+import { getCachedChannels } from '../lib/initialDataCache'
 import { onChannelsChanged } from '../lib/channelEvents'
 import {
   notifySidebarChannelChanged,
@@ -40,8 +41,7 @@ export function usePrimaryChannel() {
   useEffect(() => {
     let active = true
     const run = () => {
-      void api.channels
-        .list({ channelType: 'music' })
+      void getCachedChannels(api)
         .then((list) => {
           if (active) setChannels(list)
         })

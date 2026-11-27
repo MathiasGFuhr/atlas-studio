@@ -3,6 +3,30 @@ import { createRoot } from 'react-dom/client'
 import App from './App'
 import './styles/globals.css'
 
+const WEB_FONT_STYLESHEET =
+  'https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600;700&display=swap'
+
+// Fontes remotas não bloqueiam mais o primeiro paint. O fallback do sistema
+// aparece imediatamente e a família visual entra quando a thread fica ociosa.
+function loadWebFontsAfterFirstPaint() {
+  const load = () => {
+    if (document.querySelector('link[data-atlas-web-fonts]')) return
+    const stylesheet = document.createElement('link')
+    stylesheet.rel = 'stylesheet'
+    stylesheet.href = WEB_FONT_STYLESHEET
+    stylesheet.dataset.atlasWebFonts = 'true'
+    document.head.appendChild(stylesheet)
+  }
+
+  window.requestAnimationFrame(() => {
+    if (typeof window.requestIdleCallback === 'function') {
+      window.requestIdleCallback(load, { timeout: 2_500 })
+      return
+    }
+    window.setTimeout(load, 0)
+  })
+}
+
 // Janela minimizada/oculta → congela animações CSS (ver html[data-atlas-hidden] no CSS).
 function syncVisibility() {
   document.documentElement.toggleAttribute('data-atlas-hidden', document.visibilityState === 'hidden')
@@ -48,3 +72,5 @@ createRoot(document.getElementById('root')!).render(
     </RootErrorBoundary>
   </StrictMode>,
 )
+
+loadWebFontsAfterFirstPaint()

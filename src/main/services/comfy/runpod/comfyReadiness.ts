@@ -5,6 +5,7 @@ import {
   type ComfyNodeReadiness,
 } from '../../../../shared/runpodLtxCompat'
 import { ComfyClient } from '../ComfyClient'
+import { sqliteComfyStore } from '../comfyStore'
 
 export type ComfyReadinessResult = {
   connection: ComfyConnectionInfo
@@ -21,7 +22,9 @@ export async function probeComfyLtxReadiness(
     }
   },
 ): Promise<ComfyReadinessResult> {
-  const client = options?.createClient?.(baseUrl) ?? new ComfyClient(baseUrl)
+  const client =
+    options?.createClient?.(baseUrl) ??
+    new ComfyClient(baseUrl, sqliteComfyStore.getComfyAuthTokenSafe())
   const connection = await client.systemStats()
   if (!connection.ok) {
     return {

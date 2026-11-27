@@ -1,0 +1,379 @@
+import { describe, expect, it } from 'vitest'
+import {
+  DEFAULT_VIDEO_GENERATION_SETTINGS,
+  EMPTY_REF_OVERRIDE,
+  filterVideoScenes,
+  parseVideoBatchPrompts,
+  pickNextVideoQueueAction,
+  resolveScopedReferences,
+  validateSceneBeforeSubmit,
+  type FlowProjectImageItem,
+  type FlowProviderCapabilities,
+  type FlowVideoScene,
+} from './flowVideo'
+
+function makeImage(overrides: Partial<FlowProjectImageItem> = {}): FlowProjectImageItem {
+  return {
+    id: 'img-1',
+    projectId: 'proj-1',
+    name: 'cantor · principal',
+    tagKey: 'cantor',
+    type: 'cantor',
+    origin: 'flow_tag',
+    localPath: 'D:\\refs\\cantor.png',
+    exists: true,
+    approvalStatus: 'approved',
+    reusable: true,
+    sceneNumber: null,
+    fileHash: 'abc123',
+    fileSize: 1024,
+    mimeType: 'image/png',
+    createdAt: '',
+    updatedAt: '',
+    ...overrides,
+  }
+}
+
+function makeCapabilities(overrides: Partial<FlowProviderCapabilities> = {}): FlowProviderCapabilities {
+  return {
+    providerId: 'mock',
+    providerKind: 'mock',
+    providerLabel: 'Mock',
+    isMock: true,
+    connected: true,
+    authenticated: true,
+    authHint: null,
+    supportsCancelJob: true,
+    maxConcurrency: 1,
+    maxReferenceImages: 4,
+    maxReferenceSizeBytes: 10 * 1024 * 1024,
+    supportedReferenceMimeTypes: ['image/png', 'image/jpeg'],
+    supportsPriority: false,
+    priorities: ['normal'],
+    directVideo: {
+      supported: true,
+      supportsReferenceImages: true,
+      models: [{ id: 'veo-fast', label: 'Veo Fast' }],
+      durations: [5, 8],
+      aspectRatios: ['16:9', '9:16'],
+      resolutions: ['720p', '1080p'],
+    },
+    image: {
+      supported: true,
+      supportsReferenceImages: true,
+      models: [{ id: 'imagen', label: 'Imagen' }],
+      aspectRatios: ['16:9'],
+      maxVariants: 4,
+    },
+    imageToVideo: {
+      supported: true,
+      models: [{ id: 'i2v', label: 'I2V' }],
+      durations: [5, 8],
+      aspectRatios: ['16:9'],
+      resolutions: ['720p'],
+    },
+    discoveredAt: '',
+    ...overrides,
+  }
+}
+
+function makeScene(overrides: Partial<FlowVideoScene> = {}): FlowVideoScene {
+  return {
+    id: 'sc-1',
+    batchId: 'batch-1',
+    projectId: 'proj-1',
+    sceneNumber: 1,
+    sortOrder: 0,
+    mode: 'image_then_animate',
+    imagePrompt: 'Frame inicial [cantor]',
+    motionPrompt: 'Câmera aproxima devagar',
+    videoPrompt: '',
+    status: 'queued',
+    useApprovedImageId: null,
+    selectedImageAssetId: null,
+    selectedVideoAssetId: null,
+    refOverrides: EMPTY_REF_OVERRIDE,
+    settings: DEFAULT_VIDEO_GENERATION_SETTINGS,
+    activeJobId: null,
+    errorMessage: null,
+    assets: [],
+    jobs: [],
+    createdAt: '',
+    updatedAt: '',
+    ...overrides,
+  }
+}
+
+describe('flowVideo shared rules', () => {
+  it('aplica precedência Cena > Lote > Projeto, ignora não-aprovadas no automático e preserva snapshot se removida', () => {
+    const singer = makeImage({ id: 'img-cantor', name: 'Cantor', tagKey: 'cantor', localPath: 'D:\\refs\\cantor.png' })
+    const band = makeImage({
+      id: 'img-banda',
+      name: 'Banda',
+      tagKey: 'banda',
+      type: 'banda',
+      localPath: 'D:\\refs\\banda.png',
+    })
+    const pendingImg = makeImage({
+      id: 'img-pending',
+      name: 'Rascunho',
+      tagKey: 'cenario',
+      type: 'cenario',
+      approvalStatus: 'pending',
+      reusable: false,
+      localPath: 'D:\\refs\\rascunho.png',
+    })
+
+    // Projeto traz cantor + banda (pendente NÃO entra automaticamente)
+    const batchOverride = {
+      includeIds: [],
+      excludeIds: ['img-banda'], // lote excluiu banda
+      snapshots: {
+        'img-deleted': {
+          id: 'img-deleted',
+          name: 'Microfone Antigo',
+          type: 'microfone' as const,
+          origin: 'flow_tag' as const,
+          localPath: 'D:\\refs\\mic-old.png',
+          fileHash: 'deadbeef',
+          approvalStatus: 'approved' as const,
+          reusable: true,
+        },
+      },
+    }
+    const sceneOverride = {
+      includeIds: ['img-pending', 'img-deleted'], // cena incluiu conscientemente a pendente e mantém snapshot da removida
+      excludeIds: [],
+      snapshots: batchOverride.snapshots,
+    }
+
+    const res = resolveScopedReferences({
+      projectImages: [singer, band, pendingImg],
+      batchOverride,
+      sceneOverride,
+      promptTexts: ['[cantor] cantando no [violao]'],
+    })
+
+    expect(res.effective.map((e) => e.item.id)).toEqual(['img-cantor', 'img-pending', 'img-deleted'])
+    expect(res.effective.find((e) => e.item.id === 'img-deleted')?.item.missingFromSource).toBe(true)
+    expect(res.unresolvedPromptTags).toEqual(['violao'])
+  })
+
+  it('anexa apenas as tags citadas no prompt ([cantor]) em vez de todas as tags do projeto', () => {
+    const singer = makeImage({ id: 'img-cantor', name: 'Cantor', tagKey: 'cantor', localPath: 'D:\\refs\\cantor.png' })
+    const band = makeImage({ id: 'img-banda', name: 'Banda', tagKey: 'banda', type: 'banda', localPath: 'D:\\refs\\banda.png' })
+    const stage = makeImage({ id: 'img-cenario', name: 'Cenário', tagKey: 'cenario', type: 'cenario', localPath: 'D:\\refs\\cenario.png' })
+
+    const res = resolveScopedReferences({
+      projectImages: [singer, band, stage],
+      promptTexts: ['[cantor] cantando na praia'],
+    })
+
+    expect(res.effective.map((e) => e.item.id)).toEqual(['img-cantor'])
+    expect(res.promptTagMatches).toEqual(['cantor'])
+  })
+
+  it('valida compatibilidade de referências e limites antes do envio sem descartar arquivos silenciosamente', () => {
+    const caps = makeCapabilities({
+      maxReferenceImages: 1,
+      directVideo: {
+        supported: true,
+        supportsReferenceImages: false,
+        models: [{ id: 'veo-fast', label: 'Veo Fast' }],
+        durations: [5],
+        aspectRatios: ['16:9'],
+        resolutions: ['720p'],
+      },
+    })
+    const scene = makeScene({ mode: 'direct_video', videoPrompt: 'Cantor no palco' })
+    const refA = { item: makeImage({ id: 'a' }), sourceScope: 'project' as const, availableOnDisk: true }
+    const refB = { item: makeImage({ id: 'b', localPath: 'D:\\refs\\b.png' }), sourceScope: 'scene' as const, availableOnDisk: true }
+
+    const issuesDirect = validateSceneBeforeSubmit({
+      scene,
+      effectiveRefs: [refA],
+      approvedImagesById: new Map(),
+      capabilities: caps,
+    })
+    expect(issuesDirect.some((i) => i.code === 'refs_unsupported_direct_video')).toBe(true)
+
+    const issuesMax = validateSceneBeforeSubmit({
+      scene: makeScene({ mode: 'image_then_animate' }),
+      effectiveRefs: [refA, refB],
+      approvedImagesById: new Map(),
+      capabilities: caps,
+    })
+    expect(issuesMax.some((i) => i.code === 'too_many_refs')).toBe(true)
+  })
+
+  it('converte prompts em lote de lista numerada, direção CENA e JSON preservando imagem e movimento', () => {
+    const dirDoc = `CENA 01
+FLOW — IMAGEM:
+[cantor] sob luz quente
+VEO — MOVIMENTO:
+Zoom lento aproximando
+
+CENA 02
+FLOW — IMAGEM:
+[banda] no palco
+VEO — MOVIMENTO:
+Panorâmica lateral`
+
+    const parsedDir = parseVideoBatchPrompts(dirDoc, 'direct_video')
+    expect(parsedDir).toHaveLength(2)
+    expect(parsedDir[0]).toMatchObject({
+      sceneNumber: 1,
+      mode: 'image_then_animate',
+      imagePrompt: '[cantor] sob luz quente',
+      motionPrompt: 'Zoom lento aproximando',
+    })
+
+    const jsonDoc = JSON.stringify([
+      { sceneNumber: 1, mode: 'direct_video', videoPrompt: 'Cena direta 1' },
+      { sceneNumber: 2, mode: 'image_then_animate', imagePrompt: 'Img 2', motionPrompt: 'Mot 2' },
+    ])
+    const parsedJson = parseVideoBatchPrompts(jsonDoc, 'direct_video')
+    expect(parsedJson).toHaveLength(2)
+    expect(parsedJson[0]?.mode).toBe('direct_video')
+    expect(parsedJson[1]?.mode).toBe('image_then_animate')
+
+    const blankLines = '3-piece band on stage\n   \nClose-up of singer at the mic'
+    const parsedImgOnly = parseVideoBatchPrompts(blankLines, 'image_only')
+    expect(parsedImgOnly).toEqual([
+      {
+        sceneNumber: 1,
+        mode: 'image_only',
+        imagePrompt: '3-piece band on stage',
+        motionPrompt: '',
+        videoPrompt: '',
+      },
+      {
+        sceneNumber: 2,
+        mode: 'image_only',
+        imagePrompt: 'Close-up of singer at the mic',
+        motionPrompt: '',
+        videoPrompt: '',
+      },
+    ])
+  })
+
+  it('planeja fila sequencial respeitando aprovação manual (nunca anima não-aprovada) e atalho de imagem aprovada', () => {
+    const pendingAsset = {
+      id: 'ast-1',
+      projectId: 'proj-1',
+      batchId: 'batch-1',
+      sceneId: 'sc-1',
+      jobId: 'job-1',
+      kind: 'generated_image' as const,
+      version: 1,
+      filePath: 'D:\\out\\1.png',
+      mimeType: 'image/png',
+      fileSize: 100,
+      isMock: true,
+      approvalStatus: 'pending' as const,
+      sourceImageAssetId: null,
+      metadata: {},
+      createdAt: '',
+    }
+
+    // Cena 1 aguardando aprovação manual + wait_batch -> Cena 2 espera
+    const waitAction = pickNextVideoQueueAction({
+      scenes: [
+        makeScene({ id: 'sc-1', sceneNumber: 1, sortOrder: 0, status: 'waiting_image_approval', assets: [pendingAsset] }),
+        makeScene({ id: 'sc-2', sceneNumber: 2, sortOrder: 1, status: 'queued', mode: 'direct_video', videoPrompt: 'ok' }),
+      ],
+      batchStatus: 'running',
+      approvalPolicy: 'manual',
+      batchWaitPolicy: 'wait_batch',
+      maxConcurrency: 1,
+    })
+    expect(waitAction).toEqual({ type: 'wait', reason: 'waiting_approval' })
+
+    // Cena 1 com imagem já aprovada selecionada da aba Images -> pula Fase 1 e anima direto!
+    const skipImgAction = pickNextVideoQueueAction({
+      scenes: [
+        makeScene({
+          id: 'sc-1',
+          sceneNumber: 1,
+          sortOrder: 0,
+          status: 'queued',
+          mode: 'image_then_animate',
+          useApprovedImageId: 'img-approved-99',
+        }),
+      ],
+      batchStatus: 'running',
+      approvalPolicy: 'manual',
+      batchWaitPolicy: 'wait_batch',
+      maxConcurrency: 1,
+    })
+    expect(skipImgAction).toEqual({
+      type: 'submit_video',
+      sceneId: 'sc-1',
+      sceneNumber: 1,
+      sourceImageAssetId: 'img-approved-99',
+    })
+  })
+
+  it('filtra corretamente cenas por status', () => {
+    const scenes = [
+      makeScene({ id: '1', status: 'draft' }),
+      makeScene({ id: '2', status: 'generating_video' }),
+      makeScene({ id: '3', status: 'waiting_image_approval' }),
+      makeScene({ id: '4', status: 'completed' }),
+      makeScene({ id: '5', status: 'failed' }),
+    ]
+    expect(filterVideoScenes(scenes, 'pending').map((s) => s.id)).toEqual(['1'])
+    expect(filterVideoScenes(scenes, 'generating').map((s) => s.id)).toEqual(['2'])
+    expect(filterVideoScenes(scenes, 'waiting_approval').map((s) => s.id)).toEqual(['3'])
+    expect(filterVideoScenes(scenes, 'completed').map((s) => s.id)).toEqual(['4'])
+    expect(filterVideoScenes(scenes, 'failed').map((s) => s.id)).toEqual(['5'])
+  })
+
+  it('suporta modo image_only e bloqueia startFrame misturado com ingredients explícitos', () => {
+    const caps = makeCapabilities()
+    const approvedImg = makeImage({ id: 'img-aprovada', approvalStatus: 'approved' })
+    const approvedMap = new Map([[approvedImg.id, approvedImg]])
+
+    const imgOnlyScene = makeScene({
+      mode: 'image_only',
+      imagePrompt: 'Retrato [cantor]',
+      motionPrompt: '',
+    })
+    const imgAction = pickNextVideoQueueAction({
+      scenes: [imgOnlyScene],
+      batchStatus: 'running',
+      approvalPolicy: 'manual',
+      batchWaitPolicy: 'wait_batch',
+      maxConcurrency: 1,
+    })
+    expect(imgAction).toEqual({
+      type: 'submit_image',
+      sceneId: 'sc-1',
+      sceneNumber: 1,
+    })
+
+    const imgIssues = validateSceneBeforeSubmit({
+      scene: imgOnlyScene,
+      effectiveRefs: [],
+      approvedImagesById: approvedMap,
+      capabilities: caps,
+    })
+    expect(imgIssues.filter((i) => i.severity === 'error')).toHaveLength(0)
+
+    const mixedStartFrameScene = makeScene({
+      mode: 'image_then_animate',
+      useApprovedImageId: 'img-aprovada',
+      motionPrompt: 'Zoom suave',
+      refOverrides: { includeIds: ['img-cantor'], excludeIds: [] },
+    })
+    const startFrameIssues = validateSceneBeforeSubmit({
+      scene: mixedStartFrameScene,
+      effectiveRefs: [],
+      approvedImagesById: approvedMap,
+      capabilities: caps,
+    })
+    expect(
+      startFrameIssues.some((i) => i.code === 'startframe_with_ingredients_forbidden'),
+    ).toBe(true)
+  })
+})

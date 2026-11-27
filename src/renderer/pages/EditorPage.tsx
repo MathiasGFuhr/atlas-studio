@@ -11,20 +11,25 @@ import {
 import { useNavigate, useParams } from 'react-router-dom'
 import {
   ArrowLeft,
-  Check,
+  Camera,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
-  CloudOff,
+  Columns2,
+  Copy,
   Crosshair,
   Download,
   Film,
   Loader2,
   Magnet,
   Maximize2,
+  Minimize2,
   Music2,
   Pause,
   Play,
+  Plus,
   Redo2,
+  Save,
   Scissors,
   SkipBack,
   SkipForward,
@@ -37,6 +42,7 @@ import {
   ZoomOut,
 } from 'lucide-react'
 import {
+  EDITOR_ASPECTS,
   EDITOR_DEFAULT_WATERMARK,
   EDITOR_MAX_WATERMARKS,
   formatTimecode,
@@ -49,8 +55,17 @@ import {
   type EditorWatermark,
 } from '@shared/editor/types'
 import {
+  AtlasMotion,
+  defaultPropertiesForModel,
+  isAtlasMotionTemplateId,
+  motionModelMetaById,
+  normalizeMotionProperties,
+  type AtlasMotionProperties,
+} from '@shared/editor/atlasMotion'
+import {
   addTrack,
   adjacentEditPoint,
+  applyEffectToFullTimeline,
   clearAllTransitions,
   clipEnd,
   deleteClips,
@@ -58,28 +73,33 @@ import {
   ensureTextTrack,
   findClip,
   fitClipToMusicDuration,
-  applyEffectToFullTimeline,
   insertAssetClip,
   insertEffectClip,
+  insertMotionTextClip,
   insertTextClip,
   isEffectClip,
+  isMotionTextClip,
   isTextClip,
+  makeWatermark,
+  moveClip,
   removeAssetClips,
   removeClipEffect,
+  removeWatermark,
+  removeWatermarksUsingAsset,
+  resetMotionClipProperties,
   setClipAnimationSlot,
   setClipTransition,
   setEffectIntensity,
-  makeWatermark,
-  removeWatermark,
-  removeWatermarksUsingAsset,
   setWatermarkAnimationSlot,
-  upsertWatermark,
   splitAt,
   stretchEffectToFullTimeline,
   timelineDuration,
   trackKindForAsset,
+  trimClip,
   updateClip,
+  updateMotionProperties,
   updateTextContent,
+  upsertWatermark,
 } from '@shared/editor/timelineOps'
 import { applyAutomaticCaptions, AUTO_CAPTION_TEMPLATE_ID, pickCaptionAssetId } from '@shared/editor/autoCaptions'
 import { sceneNumberFromAsset, syncClipToMusicStart } from '@shared/editor/syncToMusic'
@@ -88,15 +108,20 @@ import { editorAnimationById, type EditorAnimationKind } from '@shared/editor/an
 import { editorEffectById, type EditorEffectId } from '@shared/editor/effectsCatalog'
 import { editorTextTemplateById } from '@shared/editor/textTemplatesCatalog'
 import { editorTransitionById, type EditorTransitionId } from '@shared/editor/transitionsCatalog'
-import { Button } from '../components/Button'
 import { ConfirmDialog } from '../components/Modal'
 import { useToast } from '../components/Toast'
 import { EditorLibraryBar } from '../components/editor/EditorLibraryBar'
 import type { EditorLibraryTool } from '../components/editor/editorLibraryTools'
 import type { AppliedTransitionItem } from '../components/editor/TransitionsLibraryPanel'
 import { MediaPanel } from '../components/editor/MediaPanel'
+import type { AuditionMotionState } from '../components/editor/MotionTitleOverlay'
+import type { MotionSelectionPayload } from '../components/editor/TextLibraryPanel'
 import { WatermarkConfigModal } from '../components/editor/WatermarkConfigModal'
-import { PreviewPlayer } from '../components/editor/PreviewPlayer'
+import {
+  PreviewPlayer,
+  type PreviewPlayerHandle,
+  type PreviewScaleOption,
+} from '../components/editor/PreviewPlayer'
 import { PropertiesPanel } from '../components/editor/PropertiesPanel'
 import { ExportModal } from '../components/editor/ExportModal'
 import {
@@ -107,13 +132,16 @@ import {
 } from '../components/editor/Timeline'
 import { useEditorHistory } from '../hooks/useEditorHistory'
 import { useEditorExport } from '../hooks/useEditorExport'
+import { disposeMotionFontCache } from '../lib/editor/atlasMotion/fontCache'
+import { disposeMotionThumbnailCache } from '../lib/editor/atlasMotion/thumbnailCache'
 import { createPlaybackStore, type PlaybackStore } from '../lib/editor/playbackStore'
 import { getAtlasApi } from '../lib/api'
 import { clearFabBottomClearance, setFabBottomClearance } from '../lib/fabClearance'
 import { cn } from '../lib/utils'
 
 const AUTOSAVE_DELAY_MS = 800
-const DEFAULT_ZOOM = 40
+const DEFAULT_ZOOM = 36
+const LAYOUT_STORAGE_KEY = 'atlas:editor:studio-layout:v1'
 
 type SaveState = 'saved' | 'dirty' | 'saving' | 'error'
 
@@ -121,13 +149,41 @@ function clampZoom(value: number) {
   return Math.max(TIMELINE_MIN_ZOOM, Math.min(TIMELINE_MAX_ZOOM, value))
 }
 
+function readStoredLayout(): { left: number; right: number; bottom: number } {
+  const defaultBottom =
+    typeof window !== 'undefined' && window.innerHeight <= 760 ? 245 : 330
+  if (typeof window === 'undefined') {
+    return { left: 320, right: 296, bottom: defaultBottom }
+  }
+  try {
+    const raw = window.localStorage.getItem(LAYOUT_STORAGE_KEY)
+    if (!raw) return { left: 320, right: 296, bottom: defaultBottom }
+    const parsed = JSON.parse(raw) as Partial<{ left: number; right: number; bottom: number }>
+    return {
+      left: Math.max(200, Math.min(500, Number(parsed.left) || 320)),
+      right: Math.max(220, Math.min(460, Number(parsed.right) || 296)),
+      bottom: Math.max(180, Math.min(520, Number(parsed.bottom) || defaultBottom)),
+    }
+  } catch {
+    return { left: 320, right: 296, bottom: defaultBottom }
+  }
+}
+
+function persistLayout(next: { left: number; right: number; bottom: number }) {
+  try {
+    window.localStorage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(next))
+  } catch {
+    /* ignore */
+  }
+}
+
 function TimeDisplay({ store, duration, fps }: { store: PlaybackStore; duration: number; fps: number }) {
   const time = useSyncExternalStore(store.subscribe, store.getTime)
   return (
-    <p className="font-mono text-xs tabular-nums">
-      <span className="text-text">{formatTimecode(time, fps)}</span>
+    <span className="font-mono text-xs tabular-nums text-muted">
+      <strong className="font-semibold text-text">{formatTimecode(time, fps)}</strong>
       <span className="text-muted-2"> / {formatTimecode(duration, fps)}</span>
-    </p>
+    </span>
   )
 }
 
@@ -138,55 +194,48 @@ function TransportBar({ store, duration, fps }: { store: PlaybackStore; duration
     store.seek(store.getTime() + delta)
   }
   const button =
-    'flex h-8 w-8 items-center justify-center rounded-lg text-muted transition-colors hover:bg-hover hover:text-text'
+    'flex h-7 w-7 items-center justify-center rounded-[4px] text-muted transition-colors hover:bg-hover hover:text-text disabled:opacity-35'
   return (
     <div className="flex items-center justify-center gap-1">
       <button type="button" title="Início (Home)" className={button} onClick={() => step(-Number.MAX_SAFE_INTEGER)}>
-        <SkipBack className="h-4 w-4" />
+        <SkipBack className="h-3.5 w-3.5" />
       </button>
       <button type="button" title="Quadro anterior (←)" className={button} onClick={() => step(-1 / fps)}>
         <ChevronLeft className="h-4 w-4" />
       </button>
       <button
         type="button"
-        title="Play / pausa (Espaço)"
+        title="Reproduzir / pausar (Espaço)"
         disabled={duration <= 0}
         onClick={() => store.toggle()}
-        className="flex h-10 w-10 items-center justify-center rounded-full bg-accent text-on-accent transition-colors hover:bg-accent-hover disabled:bg-hover disabled:text-disabled"
+        className="flex h-8 w-9 items-center justify-center rounded-[4px] bg-accent text-on-accent transition-colors hover:bg-accent-hover disabled:bg-hover disabled:text-disabled"
       >
-        {playing ? <Pause className="h-4 w-4" /> : <Play className="ml-0.5 h-4 w-4" />}
+        {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="ml-0.5 h-3.5 w-3.5" />}
       </button>
       <button type="button" title="Próximo quadro (→)" className={button} onClick={() => step(1 / fps)}>
         <ChevronRight className="h-4 w-4" />
       </button>
-      <button type="button" title="Fim (End)" className={button} onClick={() => step(Number.MAX_SAFE_INTEGER)}>
-        <SkipForward className="h-4 w-4" />
+      <button type="button" title="Final (End)" className={button} onClick={() => step(Number.MAX_SAFE_INTEGER)}>
+        <SkipForward className="h-3.5 w-3.5" />
       </button>
     </div>
   )
 }
 
 function SaveIndicator({ state }: { state: SaveState }) {
-  if (state === 'error') {
-    return (
-      <span className="flex items-center gap-1 text-[11px] text-danger">
-        <CloudOff className="h-3.5 w-3.5" />
-        Falha ao salvar
-      </span>
-    )
-  }
-  if (state === 'saved') {
-    return (
-      <span className="flex items-center gap-1 text-[11px] text-muted-2">
-        <Check className="h-3.5 w-3.5" />
-        Salvo
-      </span>
-    )
-  }
+  const dotClass =
+    state === 'error'
+      ? 'bg-danger'
+      : state === 'saved'
+        ? 'bg-success'
+        : 'bg-warning animate-pulse'
+  const label =
+    state === 'error' ? 'Falha ao salvar' : state === 'saved' ? 'Salvo' : 'Salvando...'
+
   return (
-    <span className="flex items-center gap-1 text-[11px] text-muted-2">
-      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-      Salvando...
+    <span className="inline-flex items-center gap-1.5 text-[11px] text-muted">
+      <span aria-hidden className={cn('h-1.5 w-1.5 rounded-full', dotClass)} />
+      <span>{label}</span>
     </span>
   )
 }
@@ -211,14 +260,22 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
   }, [])
 
   const store = useMemo(() => createPlaybackStore(), [])
+  const initialLayout = useMemo(() => readStoredLayout(), [])
   const [assets, setAssets] = useState<EditorAsset[]>(initialAssets)
   const [name, setName] = useState(project.name)
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [zoom, setZoom] = useState(DEFAULT_ZOOM)
   const [snapping, setSnapping] = useState(true)
-  const [timelineHeight, setTimelineHeight] = useState(() =>
-    typeof window !== 'undefined' && window.innerHeight <= 780 ? 240 : 300,
-  )
+  const [leftWidth, setLeftWidth] = useState(initialLayout.left)
+  const [rightWidth, setRightWidth] = useState(initialLayout.right)
+  const [timelineHeight, setTimelineHeight] = useState(initialLayout.bottom)
+  const layoutRef = useRef({
+    left: initialLayout.left,
+    right: initialLayout.right,
+    bottom: initialLayout.bottom,
+  })
+  layoutRef.current = { left: leftWidth, right: rightWidth, bottom: timelineHeight }
+
   const [busy, setBusy] = useState(false)
   const [shortBusy, setShortBusy] = useState(false)
   const [shortPercent, setShortPercent] = useState<number | null>(null)
@@ -227,17 +284,44 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
   const [saveState, setSaveState] = useState<SaveState>('saved')
   const [assetToRemove, setAssetToRemove] = useState<EditorAsset | null>(null)
   const [libraryTool, setLibraryTool] = useState<EditorLibraryTool>('media')
+  const [auditionMotion, setAuditionMotion] = useState<AuditionMotionState | null>(null)
   const [watermarkConfigOpen, setWatermarkConfigOpen] = useState(false)
   const [selectedWatermarkId, setSelectedWatermarkId] = useState<string | null>(null)
   const [animationTarget, setAnimationTarget] = useState<'clip' | 'watermark'>('clip')
-  const timelineBoxRef = useRef<HTMLDivElement>(null)
+  const [previewScale, setPreviewScale] = useState<PreviewScaleOption>('fit')
+  const [compareMode, setCompareMode] = useState(false)
+  const [isFullscreen, setIsFullscreen] = useState(false)
+  const [trackMenuOpen, setTrackMenuOpen] = useState(false)
 
-  // Empurra o FAB do chat para cima da timeline (só no mount e ao soltar o divisor).
+  const timelineBoxRef = useRef<HTMLDivElement>(null)
+  const monitorRef = useRef<HTMLElement>(null)
+  const previewRef = useRef<PreviewPlayerHandle>(null)
+  const trackMenuRef = useRef<HTMLDivElement>(null)
+
   useEffect(() => {
-    setFabBottomClearance(timelineHeight + 12)
+    setFabBottomClearance(timelineHeight + 34)
     return () => clearFabBottomClearance()
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- altura ao vivo no resize; clearance no pointerup
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- atualizado no pointerup do divisor
   }, [])
+
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement))
+    }
+    document.addEventListener('fullscreenchange', onFsChange)
+    return () => document.removeEventListener('fullscreenchange', onFsChange)
+  }, [])
+
+  useEffect(() => {
+    if (!trackMenuOpen) return
+    const onDown = (event: MouseEvent) => {
+      if (!trackMenuRef.current?.contains(event.target as Node | null)) {
+        setTrackMenuOpen(false)
+      }
+    }
+    window.addEventListener('mousedown', onDown)
+    return () => window.removeEventListener('mousedown', onDown)
+  }, [trackMenuOpen])
 
   const assetMap = useMemo(() => new Map(assets.map((asset) => [asset.id, asset])), [assets])
   const clipIdSet = useMemo(() => new Set(timeline.clips.map((clip) => clip.id)), [timeline.clips])
@@ -263,7 +347,15 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
     store.setDuration(duration)
   }, [duration, store])
 
-  useEffect(() => () => store.pause(), [store])
+  useEffect(
+    () => () => {
+      store.pause()
+      disposeMotionThumbnailCache()
+      disposeMotionFontCache()
+      AtlasMotion.disposeResources()
+    },
+    [store],
+  )
 
   useEffect(
     () =>
@@ -447,6 +539,46 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
     }
   }, [api, mergeAssets, project.id, pushError, reportErrors])
 
+  const applyAssetAsWatermark = useCallback(
+    (image: EditorAsset, targetId: string | null = null) => {
+      const list = timelineRef.current.watermarks
+      const existing = targetId ? list.find((item) => item.id === targetId) : null
+      if (existing) {
+        const next = upsertWatermark(timelineRef.current, { ...existing, assetId: image.id })
+        commit(next)
+        setSelectedWatermarkId(existing.id)
+        push("Imagem da marca d'água atualizada.", 'success')
+        return
+      }
+      if (list.length >= EDITOR_MAX_WATERMARKS) {
+        push(`No máximo ${EDITOR_MAX_WATERMARKS} marcas d'água.`, 'error')
+        return
+      }
+      const defaults =
+        list.length > 0
+          ? {
+              corner:
+                list[0].corner === 'top-right' ? ('bottom-left' as const) : ('top-right' as const),
+              scale: list[0].scale,
+              opacity: list[0].opacity,
+              margin: list[0].margin,
+            }
+          : {}
+      const created = makeWatermark(image.id, {
+        ...EDITOR_DEFAULT_WATERMARK,
+        ...defaults,
+        animation: { ...EDITOR_DEFAULT_WATERMARK.animation },
+      })
+      commit(upsertWatermark(timelineRef.current, created))
+      setSelectedWatermarkId(created.id)
+      push(
+        list.length === 0 ? "Marca d'água adicionada." : "Segunda marca d'água adicionada.",
+        'success',
+      )
+    },
+    [commit, push],
+  )
+
   const pickWatermark = useCallback(
     async (targetId: string | null = null) => {
       setBusy(true)
@@ -461,47 +593,14 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
           }
           return
         }
-        const list = timelineRef.current.watermarks
-        const existing = targetId ? list.find((item) => item.id === targetId) : null
-        if (existing) {
-          const next = upsertWatermark(timelineRef.current, { ...existing, assetId: image.id })
-          commit(next)
-          setSelectedWatermarkId(existing.id)
-          push('Imagem da marca d\'água atualizada.', 'success')
-        } else if (list.length >= EDITOR_MAX_WATERMARKS) {
-          push(`No máximo ${EDITOR_MAX_WATERMARKS} marcas d'água.`, 'error')
-          return
-        } else {
-          const defaults =
-            list.length > 0
-              ? {
-                  corner:
-                    list[0].corner === 'top-right' ? ('bottom-left' as const) : ('top-right' as const),
-                  scale: list[0].scale,
-                  opacity: list[0].opacity,
-                  margin: list[0].margin,
-                }
-              : {}
-          const created = makeWatermark(image.id, {
-            ...EDITOR_DEFAULT_WATERMARK,
-            ...defaults,
-            animation: { ...EDITOR_DEFAULT_WATERMARK.animation },
-          })
-          commit(upsertWatermark(timelineRef.current, created))
-          setSelectedWatermarkId(created.id)
-          push(
-            list.length === 0 ? 'Marca d\'água adicionada.' : 'Segunda marca d\'água adicionada.',
-            'success',
-          )
-        }
-        setWatermarkConfigOpen(true)
+        applyAssetAsWatermark(image, targetId)
       } catch (error) {
-        pushError(error, 'Falha ao definir a marca d\'água')
+        pushError(error, "Falha ao definir a marca d'água")
       } finally {
         setBusy(false)
       }
     },
-    [api, commit, mergeAssets, project.id, push, pushError, reportErrors],
+    [api, applyAssetAsWatermark, mergeAssets, project.id, push, pushError, reportErrors],
   )
 
   const clearWatermark = useCallback(
@@ -658,7 +757,6 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
 
       setBusy(true)
       try {
-        // Prioridade: N.mp3 em sequência → cortes da faixa → match PCM.
         const aligned = await api.editor.alignToMusic(
           project.id,
           videos.map((asset) => asset.id),
@@ -788,7 +886,6 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
       .filter((asset): asset is EditorAsset => Boolean(asset && asset.kind === 'video'))
 
     if (timelineVideos.length > 0) {
-      // Unique by asset id
       const unique = [...new Map(timelineVideos.map((asset) => [asset.id, asset])).values()]
       await syncAssetsToMusic(unique)
       return
@@ -800,6 +897,16 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
 
   const selectedClip: EditorClip | null =
     selectedIds.length > 0 ? (findClip(timeline, selectedIds[0]) ?? null) : null
+  const selectedMotionClip: EditorClip | null =
+    selectedIds.length === 1 && selectedClip && isMotionTextClip(selectedClip)
+      ? selectedClip
+      : null
+
+  useEffect(() => {
+    if (selectedIds.length > 0 && auditionMotion) {
+      setAuditionMotion(null)
+    }
+  }, [auditionMotion, selectedIds.length])
 
   const { selectionHasVisual, selectionHasAudio, selectedVisualClip, selectedAudioClip } = useMemo(() => {
     let hasVisual = false
@@ -906,7 +1013,6 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
       const direct = resolveTransitionTargets(current).filter((c) => Boolean(c.transitionOut))
       if (direct.length > 0) return direct
 
-      // Se selecionou a cena seguinte ou posicionou o playhead na emenda, remove a transição da cena anterior.
       const playhead = store.getTime()
       const selected = selectedIds
         .map((id) => findClip(current, id))
@@ -947,6 +1053,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
           | 'fadeOut'
           | 'effects'
           | 'animation'
+          | 'transitionOut'
         >
       >,
     ) => {
@@ -991,8 +1098,39 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
                       ? `effects:multi`
                       : patch.animation !== undefined
                         ? `animation:multi`
-                      : undefined
+                        : undefined
       commit(next, key)
+    },
+    [commit, selectedIds],
+  )
+
+  const changeSelectedClipTiming = useCallback(
+    (patch: { start?: number; duration?: number }) => {
+      if (selectedIds.length !== 1) return
+      const clipId = selectedIds[0]
+      let next = timelineRef.current
+      const clip = findClip(next, clipId)
+      if (!clip) return
+
+      if (patch.start !== undefined && Number.isFinite(patch.start)) {
+        next = moveClip(next, clipId, { start: Math.max(0, patch.start) })
+      }
+
+      if (patch.duration !== undefined && Number.isFinite(patch.duration)) {
+        const refreshed = findClip(next, clipId)
+        if (refreshed) {
+          const wantedDur = Math.max(0.2, patch.duration)
+          if (isMotionTextClip(refreshed)) {
+            next = updateMotionProperties(next, clipId, { duration: wantedDur })
+          } else {
+            next = trimClip(next, clipId, 'end', refreshed.start + wantedDur)
+          }
+        }
+      }
+
+      if (next !== timelineRef.current) {
+        commit(next, `clip-timing:${clipId}`)
+      }
     },
     [commit, selectedIds],
   )
@@ -1021,7 +1159,6 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
     [commit, push, store],
   )
 
-  /** Clique na biblioteca: se já estiver na timeline, remove; senão, adiciona. */
   const toggleEffectOnTimeline = useCallback(
     (effectId: EditorEffectId, options?: { applyToAll?: boolean }) => {
       const effect = editorEffectById(effectId)
@@ -1068,21 +1205,122 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
     return selectedClip.animation
   }, [animationTarget, assetMap, selectedClip, selectedWatermarkId, timeline.watermarks])
 
-  const placeTextTemplate = useCallback(
-    (templateId: string) => {
-      const template = editorTextTemplateById(templateId)
+  const selectMotionModelForAudition = useCallback(
+    (payload: MotionSelectionPayload) => {
+      const meta = motionModelMetaById(payload.templateId)
+      if (!meta) return
+      const defaults = defaultPropertiesForModel(meta.options)
+      const properties = payload.properties
+        ? normalizeMotionProperties(payload.properties, defaults)
+        : defaults
+      store.pause()
+      setSelectedIds([])
+      setAuditionMotion((prev) => ({
+        nonce: (prev?.nonce ?? 0) + 1,
+        templateId: meta.id,
+        properties,
+        presetId: payload.presetId ?? null,
+        presetName: payload.presetName ?? null,
+      }))
+    },
+    [store],
+  )
+
+  const placeMotionModelOnTimeline = useCallback(
+    (
+      payload: { templateId: string; properties?: Partial<AtlasMotionProperties> },
+      target: { trackId?: string | null; time?: number | null; newTrack?: boolean } = {},
+    ) => {
+      const startHint = target.time ?? store.getTime()
+      if (isAtlasMotionTemplateId(payload.templateId)) {
+        const meta = motionModelMetaById(payload.templateId)
+        if (!meta) return
+        const inserted = insertMotionTextClip(timelineRef.current, meta.id, {
+          start: startHint,
+          trackId: target.trackId ?? null,
+          exactStart: true,
+          forceNewTrack: target.newTrack === true,
+          properties: payload.properties,
+        })
+        if (!inserted.clipId) return
+        commit(inserted.timeline, `motion-insert:${meta.id}:${Date.now()}`)
+        setAuditionMotion(null)
+        setSelectedIds([inserted.clipId])
+        const insertedClip = findClip(inserted.timeline, inserted.clipId)
+        if (insertedClip) {
+          store.seek(insertedClip.start)
+          store.play()
+        }
+        push(`Título "${meta.name}" adicionado à timeline.`, 'success')
+        return
+      }
+      const template = editorTextTemplateById(payload.templateId)
       if (!template) return
-      const inserted = insertTextClip(timelineRef.current, templateId, {
-        start: store.getTime(),
+      const inserted = insertTextClip(timelineRef.current, payload.templateId, {
+        start: startHint,
+        trackId: target.trackId ?? null,
         exactStart: true,
+        forceNewTrack: target.newTrack === true,
       })
       if (!inserted.clipId) return
-      commit(inserted.timeline, `text-insert:${templateId}`)
+      commit(inserted.timeline, `text-insert:${payload.templateId}`)
       setSelectedIds([inserted.clipId])
       push(`Texto "${template.label}" adicionado.`, 'success')
     },
     [commit, push, store],
   )
+
+  const placeTextTemplate = useCallback(
+    (templateId: string) => {
+      placeMotionModelOnTimeline({ templateId })
+    },
+    [placeMotionModelOnTimeline],
+  )
+
+  const patchActiveMotionProperties = useCallback(
+    (patch: Partial<AtlasMotionProperties>) => {
+      if (selectedIds.length === 1) {
+        const clip = findClip(timelineRef.current, selectedIds[0])
+        if (clip && isMotionTextClip(clip)) {
+          const next = updateMotionProperties(timelineRef.current, clip.id, patch)
+          const fieldKey = Object.keys(patch).sort().join(',')
+          commit(next, `motion-prop:${clip.id}:${fieldKey}`)
+          return
+        }
+      }
+      setAuditionMotion((prev) => {
+        if (!prev) return null
+        const meta = motionModelMetaById(prev.templateId)
+        const base = defaultPropertiesForModel(meta?.options)
+        return {
+          ...prev,
+          properties: normalizeMotionProperties({ ...prev.properties, ...patch }, base),
+        }
+      })
+    },
+    [commit, selectedIds],
+  )
+
+  const resetActiveMotionProperties = useCallback(() => {
+    if (selectedIds.length === 1) {
+      const clip = findClip(timelineRef.current, selectedIds[0])
+      if (clip && isMotionTextClip(clip)) {
+        const next = resetMotionClipProperties(timelineRef.current, clip.id)
+        commit(next, `motion-reset:${clip.id}`)
+        push('Configurações originais do modelo restauradas.', 'default')
+        return
+      }
+    }
+    setAuditionMotion((prev) => {
+      if (!prev) return null
+      const meta = motionModelMetaById(prev.templateId)
+      return {
+        ...prev,
+        nonce: prev.nonce + 1,
+        properties: defaultPropertiesForModel(meta?.options),
+      }
+    })
+  }, [commit, push, selectedIds])
 
   const captionAsset = useMemo(() => {
     const assetId = pickCaptionAssetId(timeline)
@@ -1244,6 +1482,12 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
     [commit],
   )
 
+  const cycleAspect = useCallback(() => {
+    const idx = EDITOR_ASPECTS.indexOf(timelineRef.current.aspect)
+    const next = EDITOR_ASPECTS[(idx + 1) % EDITOR_ASPECTS.length]
+    changeAspect(next)
+  }, [changeAspect])
+
   const fitZoom = useCallback(() => {
     const width = timelineBoxRef.current?.clientWidth ?? 900
     setZoom(clampZoom((width - TIMELINE_HEADER_WIDTH - 48) / Math.max(5, timelineDuration(timelineRef.current))))
@@ -1263,15 +1507,76 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
     }
   }, [api, name, project.id, project.name, pushError])
 
+  const manualSaveProject = useCallback(async () => {
+    try {
+      pendingRef.current = timelineRef.current
+      await Promise.all([flush(), saveName()])
+      push('Projeto salvo.', 'success')
+    } catch (error) {
+      pushError(error, 'Falha ao salvar o projeto')
+    }
+  }, [flush, push, pushError, saveName])
+
   const goBackToProjects = useCallback(async () => {
     store.pause()
     await Promise.all([flush(), saveName()])
     navigate('/editor')
   }, [flush, navigate, saveName, store])
 
+  const toggleMonitorFullscreen = useCallback(async () => {
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen()
+      } else if (monitorRef.current) {
+        await monitorRef.current.requestFullscreen()
+      }
+    } catch {
+      /* ignore browser restrictions */
+    }
+  }, [])
+
+  const handleCaptureSnapshot = useCallback(async () => {
+    try {
+      const captured = await previewRef.current?.captureFramePng()
+      if (!captured) {
+        push('Não foi possível capturar o quadro atual.', 'error')
+        return
+      }
+      const safeProject = (name.trim() || project.name || 'Atlas')
+        .replace(/[<>:"/\\|?*]+/g, '_')
+        .slice(0, 48)
+      const tc = formatTimecode(store.getTime(), timelineRef.current.fps).replace(/:/g, '-')
+      const url = URL.createObjectURL(captured.blob)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = `${safeProject}_Quadro_${tc}.png`
+      anchor.click()
+      window.setTimeout(() => URL.revokeObjectURL(url), 2500)
+      push(`Quadro PNG exportado · ${captured.width} × ${captured.height}`, 'success')
+    } catch (error) {
+      pushError(error, 'Falha ao exportar quadro PNG')
+    }
+  }, [name, project.name, push, pushError, store])
+
   // --- atalhos ---
-  const shortcutsRef = useRef({ split, removeSelected, duplicateSelected, undo, redo, fitZoom })
-  shortcutsRef.current = { split, removeSelected, duplicateSelected, undo, redo, fitZoom }
+  const shortcutsRef = useRef({
+    split,
+    removeSelected,
+    duplicateSelected,
+    undo,
+    redo,
+    fitZoom,
+    manualSaveProject,
+  })
+  shortcutsRef.current = {
+    split,
+    removeSelected,
+    duplicateSelected,
+    undo,
+    redo,
+    fitZoom,
+    manualSaveProject,
+  }
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -1288,6 +1593,10 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
         if (event.repeat) return
         if (document.activeElement instanceof HTMLButtonElement) document.activeElement.blur()
         store.toggle()
+      } else if (mod && key === 's') {
+        event.preventDefault()
+        if (event.repeat) return
+        void actions.manualSaveProject()
       } else if (mod && key === 'z') {
         event.preventDefault()
         if (event.repeat) return
@@ -1344,8 +1653,60 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
     return () => window.removeEventListener('keydown', onKey)
   }, [assetToRemove, exportOpen, store, watermarkConfigOpen])
 
-  // --- divisor redimensionável entre preview e timeline ---
-  const startResize = (event: ReactPointerEvent) => {
+  // --- divisores redimensionáveis (esquerda, direita, timeline inferior) ---
+  const startColumnResize = (side: 'left' | 'right', event: ReactPointerEvent) => {
+    event.preventDefault()
+    resizeCleanupRef.current?.()
+    const startX = event.clientX
+    const startValue = side === 'left' ? leftWidth : rightWidth
+    let latest = startValue
+    let raf = 0
+
+    const move = (e: PointerEvent) => {
+      const delta = e.clientX - startX
+      if (side === 'left') {
+        latest = Math.max(195, Math.min(520, startValue + delta))
+      } else {
+        latest = Math.max(215, Math.min(480, startValue - delta))
+      }
+      if (raf) return
+      raf = requestAnimationFrame(() => {
+        raf = 0
+        if (!mountedRef.current) return
+        if (side === 'left') setLeftWidth(latest)
+        else setRightWidth(latest)
+      })
+    }
+
+    const detach = () => {
+      if (raf) cancelAnimationFrame(raf)
+      raf = 0
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+      window.removeEventListener('pointercancel', up)
+      window.removeEventListener('blur', up)
+      resizeCleanupRef.current = null
+    }
+
+    const up = () => {
+      detach()
+      if (!mountedRef.current) return
+      if (side === 'left') setLeftWidth(latest)
+      else setRightWidth(latest)
+      persistLayout({
+        ...layoutRef.current,
+        [side]: latest,
+      })
+    }
+
+    resizeCleanupRef.current = detach
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+    window.addEventListener('pointercancel', up)
+    window.addEventListener('blur', up)
+  }
+
+  const startBottomResize = (event: ReactPointerEvent) => {
     event.preventDefault()
     resizeCleanupRef.current?.()
     const startY = event.clientY
@@ -1353,8 +1714,8 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
     let latest = startHeight
     let raf = 0
     const move = (e: PointerEvent) => {
-      const max = Math.max(200, Math.min(Math.round(window.innerHeight * 0.58), window.innerHeight - 360))
-      latest = Math.max(180, Math.min(max, startHeight - (e.clientY - startY)))
+      const max = Math.max(220, Math.min(Math.round(window.innerHeight * 0.6), window.innerHeight - 280))
+      latest = Math.max(175, Math.min(max, startHeight - (e.clientY - startY)))
       if (raf) return
       raf = requestAnimationFrame(() => {
         raf = 0
@@ -1374,7 +1735,11 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
       detach()
       if (!mountedRef.current) return
       setTimelineHeight(latest)
-      setFabBottomClearance(latest + 12)
+      setFabBottomClearance(latest + 34)
+      persistLayout({
+        ...layoutRef.current,
+        bottom: latest,
+      })
     }
     resizeCleanupRef.current = detach
     window.addEventListener('pointermove', move)
@@ -1391,73 +1756,127 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
     [commit, push],
   )
 
-  const toolButton =
-    'flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-xs font-medium text-muted transition-colors hover:bg-hover hover:text-text disabled:cursor-not-allowed disabled:text-disabled disabled:hover:bg-transparent'
+  const tlBtn =
+    'inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[4px] px-2 text-[11px] font-medium text-muted transition-colors hover:bg-hover hover:text-text disabled:cursor-default disabled:opacity-35 disabled:hover:bg-transparent'
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <header className="flex h-14 shrink-0 items-center gap-3 border-b border-border-soft bg-topbar px-3">
+    <div className="flex h-full min-h-0 flex-col bg-bg text-text">
+      {/* Cabeçalho de Estúdio (51px) */}
+      <header className="flex h-[51px] shrink-0 items-center gap-3 border-b border-border bg-topbar px-3.5">
         <button
           type="button"
           title="Voltar para os projetos"
           aria-label="Voltar para os projetos"
           onClick={() => void goBackToProjects()}
-          className="flex h-8 w-8 items-center justify-center rounded-lg text-muted hover:bg-hover hover:text-text"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[4px] text-muted transition-colors hover:bg-hover hover:text-text"
         >
           <ArrowLeft className="h-4 w-4" />
         </button>
-        <input
-          value={name}
-          onChange={(event) => setName(event.target.value)}
-          onBlur={() => void saveName()}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter') event.currentTarget.blur()
-          }}
-          className="h-8 min-w-0 max-w-[360px] flex-1 rounded-lg border border-transparent bg-transparent px-2 text-sm font-semibold text-text hover:border-border-soft focus:border-accent/50 focus:outline-none"
-        />
-        <SaveIndicator state={saveState} />
-        <div className="ml-auto flex items-center gap-1">
-          <button type="button" title="Desfazer (Ctrl+Z)" className={toolButton} disabled={!canUndo} onClick={undo}>
-            <Undo2 className="h-4 w-4" />
+
+        <div className="hidden items-center gap-2 sm:flex">
+          <span className="grid h-6 w-6 place-items-center rounded-[5px] border border-accent/60 bg-accent-subtle/60 text-xs font-bold text-accent">
+            A
+          </span>
+          <span className="h-[22px] w-px bg-border" />
+        </div>
+
+        <div className="flex min-w-0 items-center gap-1.5">
+          <input
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            onBlur={() => void saveName()}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') event.currentTarget.blur()
+            }}
+            aria-label="Nome do projeto"
+            className="h-7 min-w-[120px] max-w-[280px] rounded-[4px] border border-transparent bg-transparent px-1.5 text-xs font-semibold text-text hover:border-border focus:border-accent focus:bg-input focus:outline-none"
+          />
+          <span className="hidden whitespace-nowrap text-xs text-muted-2 md:inline">
+            / Editor de vídeo
+          </span>
+        </div>
+
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          <SaveIndicator state={saveState} />
+
+          <div className="ml-1 flex items-center gap-0.5">
+            <button
+              type="button"
+              title="Desfazer (Ctrl+Z)"
+              disabled={!canUndo}
+              onClick={undo}
+              className="flex h-8 w-8 items-center justify-center rounded-[4px] text-muted transition-colors hover:bg-hover hover:text-text disabled:opacity-35"
+            >
+              <Undo2 className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              title="Refazer (Ctrl+Y)"
+              disabled={!canRedo}
+              onClick={redo}
+              className="flex h-8 w-8 items-center justify-center rounded-[4px] text-muted transition-colors hover:bg-hover hover:text-text disabled:opacity-35"
+            >
+              <Redo2 className="h-4 w-4" />
+            </button>
+          </div>
+
+          <span className="mx-1 h-[22px] w-px bg-border" />
+
+          <button
+            type="button"
+            title="Salvar alterações agora (Ctrl+S)"
+            onClick={() => void manualSaveProject()}
+            className="hidden h-8 items-center gap-1.5 rounded-[4px] border border-border bg-elevated px-3 text-xs font-medium text-text transition-colors hover:bg-hover sm:inline-flex"
+          >
+            <Save className="h-3.5 w-3.5 text-muted" />
+            Salvar projeto
           </button>
-          <button type="button" title="Refazer (Ctrl+Y)" className={toolButton} disabled={!canRedo} onClick={redo}>
-            <Redo2 className="h-4 w-4" />
-          </button>
-          <Button
-            className="ml-2 h-9 py-0"
-            icon={isExportingProject ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+
+          <button
+            type="button"
             disabled={!isExportingProject && duration <= 0}
             onClick={() => {
               store.pause()
               setExportOpen(true)
             }}
+            className="inline-flex h-8 items-center gap-1.5 rounded-[4px] bg-accent px-3.5 text-xs font-semibold text-on-accent transition-colors hover:bg-accent-hover disabled:cursor-default disabled:opacity-40"
           >
-            {exportJob?.status === 'rendering'
-              ? `Exportando ${exportJob.percent ?? 0}%`
-              : exportJob?.status === 'picking'
-                ? 'Exportando...'
-                : 'Exportar'}
-          </Button>
+            {isExportingProject ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Download className="h-3.5 w-3.5" />
+            )}
+            <span>
+              {exportJob?.status === 'rendering'
+                ? `Exportando ${exportJob.percent ?? 0}%`
+                : exportJob?.status === 'picking'
+                  ? 'Exportando...'
+                  : 'Exportar'}
+            </span>
+          </button>
         </div>
       </header>
 
-      <EditorLibraryBar
-        tool={libraryTool}
-        onToolChange={setLibraryTool}
-        watermarks={timeline.watermarks}
-        watermarkAssets={timeline.watermarks
-          .map((item) => assetMap.get(item.assetId))
-          .filter((asset): asset is EditorAsset => Boolean(asset))}
-        busy={busy}
-        onPickWatermark={() => void pickWatermark(null)}
-        onOpenWatermarkConfig={() => {
-          setSelectedWatermarkId((current) => current ?? timeline.watermarks[0]?.id ?? null)
-          setWatermarkConfigOpen(true)
-        }}
-      />
+      {/* Área Superior de 3 Colunas + Rail Vertical */}
+      <div className="flex min-h-[210px] flex-1 overflow-hidden">
+        <EditorLibraryBar
+          tool={libraryTool}
+          onToolChange={setLibraryTool}
+          watermarks={timeline.watermarks}
+          watermarkAssets={timeline.watermarks
+            .map((item) => assetMap.get(item.assetId))
+            .filter((asset): asset is EditorAsset => Boolean(asset))}
+          onOpenWatermarkConfig={() => {
+            setSelectedWatermarkId((current) => current ?? timeline.watermarks[0]?.id ?? null)
+            setWatermarkConfigOpen(true)
+          }}
+        />
 
-      <div className="flex min-h-0 flex-1">
-        <aside className="flex w-[260px] xl:w-[300px] shrink-0 flex-col overflow-hidden border-r border-border-soft bg-sidebar">
+        {/* Painel Esquerdo (Biblioteca) */}
+        <aside
+          className="flex min-h-0 min-w-0 shrink-0 flex-col overflow-hidden bg-sidebar"
+          style={{ width: leftWidth }}
+        >
           <MediaPanel
             tool={libraryTool}
             assets={assets}
@@ -1507,9 +1926,35 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
             onPickAnimation={applyAnimation}
             onClearAnimationKind={clearAnimationKind}
             onPickTextTemplate={placeTextTemplate}
+            selectedMotionModelId={
+              selectedMotionClip?.text?.templateId ?? auditionMotion?.templateId ?? null
+            }
+            selectedMotionPresetId={auditionMotion?.presetId ?? null}
+            onSelectMotionModel={selectMotionModelForAudition}
+            onInsertMotionModel={(payload) =>
+              placeMotionModelOnTimeline({
+                templateId: payload.templateId,
+                properties: payload.properties,
+              })
+            }
+            onMotionPresetImportError={(msg) => push(msg, 'error')}
+            onMotionPresetImportSuccess={(presetName) =>
+              push(`Modelo "${presetName}" importado.`, 'success')
+            }
             captionSourceName={captionAsset?.name ?? null}
             captionBusy={captionBusy}
             onGenerateCaptions={(language) => void generateCaptions(language)}
+            watermarks={timeline.watermarks}
+            selectedWatermarkId={selectedWatermarkId}
+            onSelectWatermark={setSelectedWatermarkId}
+            onPickWatermark={(targetId) => void pickWatermark(targetId ?? null)}
+            onUseAssetAsWatermark={(img) => applyAssetAsWatermark(img, null)}
+            onPatchWatermark={patchWatermark}
+            onRemoveWatermark={clearWatermark}
+            onOpenWatermarkConfig={() => {
+              setSelectedWatermarkId((current) => current ?? timeline.watermarks[0]?.id ?? null)
+              setWatermarkConfigOpen(true)
+            }}
             activeTransitionId={activeTransitionId}
             appliedTransitions={appliedTransitions}
             fps={timeline.fps}
@@ -1593,18 +2038,129 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
           />
         </aside>
 
-        <section className="flex min-w-0 flex-1 flex-col bg-bg">
-          <div className="min-h-0 flex-1 p-3 xl:p-4">
-            <PreviewPlayer timeline={timeline} assets={assetMap} store={store} />
-          </div>
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border-soft px-3 py-2 xl:px-4">
-            <TimeDisplay store={store} duration={duration} fps={timeline.fps} />
-            <TransportBar store={store} duration={duration} fps={timeline.fps} />
-            <span className="shrink-0 text-right text-[11px] text-muted-2">{timeline.aspect}</span>
-          </div>
-        </section>
+        {/* Divisor Vertical Esquerdo */}
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          title="Arraste para redimensionar a biblioteca"
+          onPointerDown={(e) => startColumnResize('left', e)}
+          className="w-[5px] shrink-0 cursor-col-resize border-x border-border-soft bg-bg transition-colors hover:bg-accent/50 active:bg-accent/75"
+        />
 
-        <aside className="flex w-[260px] xl:w-[310px] shrink-0 flex-col overflow-hidden border-l border-border-soft bg-sidebar">
+        {/* Monitor de Programa Central */}
+        <main
+          ref={monitorRef}
+          className="flex min-h-0 min-w-[200px] flex-1 flex-col bg-overlay"
+        >
+          <div className="flex h-[43px] shrink-0 items-center gap-2 border-b border-border bg-topbar px-3">
+            <span className="truncate text-xs font-semibold text-text">Monitor de programa</span>
+            <div className="ml-auto flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                title="Alternar proporção do projeto (16:9 / 9:16 / 1:1)"
+                onClick={cycleAspect}
+                className="rounded-[4px] px-1.5 py-0.5 text-[11px] tabular-nums text-muted-2 transition-colors hover:bg-hover hover:text-text"
+              >
+                {timeline.aspect} · {timeline.fps} fps
+              </button>
+
+              <select
+                value={previewScale}
+                onChange={(e) => setPreviewScale(e.target.value as PreviewScaleOption)}
+                aria-label="Escala do monitor"
+                className="h-7 w-[86px] rounded-[4px] border border-border bg-input px-2 text-[11px] text-text outline-none focus:border-accent"
+              >
+                <option value="fit">Ajustar</option>
+                <option value="0.75">75%</option>
+                <option value="0.5">50%</option>
+              </select>
+
+              <button
+                type="button"
+                title={isFullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
+                onClick={() => void toggleMonitorFullscreen()}
+                className="flex h-7 w-7 items-center justify-center rounded-[4px] text-muted transition-colors hover:bg-hover hover:text-text"
+              >
+                {isFullscreen ? (
+                  <Minimize2 className="h-3.5 w-3.5" />
+                ) : (
+                  <Maximize2 className="h-3.5 w-3.5" />
+                )}
+              </button>
+            </div>
+          </div>
+
+          <div className="min-h-0 flex-1 overflow-hidden bg-[#0a0d12] p-3.5">
+            <PreviewPlayer
+              ref={previewRef}
+              timeline={timeline}
+              assets={assetMap}
+              store={store}
+              previewScale={previewScale}
+              compareMode={compareMode}
+              selectedMotionClip={selectedMotionClip}
+              auditionMotion={auditionMotion}
+              onPatchMotionProperties={patchActiveMotionProperties}
+              onInsertAuditionToTimeline={
+                auditionMotion
+                  ? () =>
+                      placeMotionModelOnTimeline({
+                        templateId: auditionMotion.templateId,
+                        properties: auditionMotion.properties,
+                      })
+                  : undefined
+              }
+              onCloseAudition={() => setAuditionMotion(null)}
+            />
+          </div>
+
+          <div className="flex h-[48px] shrink-0 items-center justify-between gap-2 border-t border-border bg-topbar px-3">
+            <TimeDisplay store={store} duration={duration} fps={timeline.fps} />
+
+            <TransportBar store={store} duration={duration} fps={timeline.fps} />
+
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                title="Comparar original (sem efeitos) e processado"
+                aria-pressed={compareMode}
+                onClick={() => setCompareMode((v) => !v)}
+                className={cn(
+                  'inline-flex h-7 items-center gap-1 rounded-[4px] px-2 text-[11px] font-semibold transition-colors',
+                  compareMode
+                    ? 'bg-accent-subtle text-accent ring-1 ring-accent/40'
+                    : 'text-muted hover:bg-hover hover:text-text',
+                )}
+              >
+                <Columns2 className="h-3.5 w-3.5" />
+                <span>A/B</span>
+              </button>
+              <button
+                type="button"
+                title="Salvar quadro atual em PNG"
+                onClick={() => void handleCaptureSnapshot()}
+                className="flex h-7 w-7 items-center justify-center rounded-[4px] text-muted transition-colors hover:bg-hover hover:text-text"
+              >
+                <Camera className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        </main>
+
+        {/* Divisor Vertical Direito */}
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          title="Arraste para redimensionar o inspetor"
+          onPointerDown={(e) => startColumnResize('right', e)}
+          className="w-[5px] shrink-0 cursor-col-resize border-x border-border-soft bg-bg transition-colors hover:bg-accent/50 active:bg-accent/75"
+        />
+
+        {/* Painel Direito (Inspetor de Propriedades) */}
+        <aside
+          className="flex min-h-0 min-w-0 shrink-0 flex-col overflow-hidden bg-sidebar"
+          style={{ width: rightWidth }}
+        >
           <PropertiesPanel
             timeline={timeline}
             clip={selectedClip}
@@ -1616,8 +2172,10 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
             selectionHasAudio={selectionHasAudio}
             onAspectChange={changeAspect}
             onClipPatch={patchSelected}
+            onClipTimingChange={changeSelectedClipTiming}
             onRemoveEffect={removeEffectFromSelected}
             onSplit={split}
+            onDuplicate={duplicateSelected}
             onDelete={() => removeSelected(false)}
             onApplyEffectToAll={stretchSelectedEffectToAll}
             onTextPatch={(patch) => {
@@ -1625,33 +2183,143 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
               const next = updateTextContent(timelineRef.current, selectedIds[0], patch)
               commit(next, `text-edit:${selectedIds[0]}`)
             }}
+            auditionMotion={auditionMotion}
+            onMotionPatch={patchActiveMotionProperties}
+            onMotionReset={resetActiveMotionProperties}
+            onInsertAudition={
+              auditionMotion
+                ? () =>
+                    placeMotionModelOnTimeline({
+                      templateId: auditionMotion.templateId,
+                      properties: auditionMotion.properties,
+                    })
+                : undefined
+            }
+            onMotionSavedFeedback={(msg) => push(msg, 'success')}
+            onMotionErrorFeedback={(msg) => push(msg, 'error')}
           />
         </aside>
       </div>
 
+      {/* Divisor Horizontal da Timeline */}
       <div
         role="separator"
         aria-orientation="horizontal"
-        onPointerDown={startResize}
-        className="h-1.5 shrink-0 cursor-row-resize border-y border-border-soft bg-sidebar transition-colors hover:bg-accent/40"
+        title="Arraste para redimensionar a timeline"
+        onPointerDown={startBottomResize}
+        className="h-[5px] shrink-0 cursor-row-resize border-y border-border-soft bg-bg transition-colors hover:bg-accent/50 active:bg-accent/75"
       />
 
-      <div className="flex shrink-0 flex-col bg-sidebar" style={{ height: timelineHeight }}>
-        <div className="flex h-10 shrink-0 items-center gap-1 overflow-x-auto border-b border-border-soft px-2">
-          <button type="button" title="Dividir no playhead (S)" className={toolButton} onClick={split}>
-            <Scissors className="h-4 w-4" />
-            Dividir
+      {/* Seção Inferior: Timeline NLE */}
+      <section className="flex shrink-0 flex-col overflow-hidden bg-sidebar" style={{ height: timelineHeight }}>
+        <div className="flex h-[43px] shrink-0 items-center gap-1 overflow-x-auto border-b border-border bg-topbar/90 px-3">
+          <span className="mr-2 text-xs font-semibold text-text">Timeline</span>
+
+          <button type="button" title="Dividir no cursor (S)" className={tlBtn} onClick={split}>
+            <Scissors className="h-3.5 w-3.5" />
+            <span>Dividir</span>
           </button>
+
           <button
             type="button"
-            title="Excluir (Delete) — Shift+Delete fecha o buraco"
-            className={toolButton}
+            title="Duplicar seleção (Ctrl+D)"
+            className={tlBtn}
+            disabled={selectedIds.length === 0}
+            onClick={duplicateSelected}
+          >
+            <Copy className="h-3.5 w-3.5" />
+            <span className="hidden lg:inline">Duplicar</span>
+          </button>
+
+          <button
+            type="button"
+            title="Excluir seleção (Delete) — Shift+Delete fecha espaço"
+            className={tlBtn}
             disabled={selectedIds.length === 0}
             onClick={() => removeSelected(false)}
           >
-            <Trash2 className="h-4 w-4" />
-            Excluir
+            <Trash2 className="h-3.5 w-3.5" />
+            <span className="hidden lg:inline">Excluir</span>
           </button>
+
+          <button
+            type="button"
+            title={snapping ? 'Desativar encaixe magnético' : 'Ativar encaixe magnético'}
+            className={cn(
+              tlBtn,
+              snapping && 'bg-accent-subtle text-accent hover:bg-accent-subtle hover:text-accent',
+            )}
+            onClick={() => setSnapping((value) => !value)}
+          >
+            <Magnet className="h-3.5 w-3.5" />
+            <span>Encaixe</span>
+          </button>
+
+          {/* Menu + Faixa */}
+          <div ref={trackMenuRef} className="relative shrink-0">
+            <button
+              type="button"
+              title="Adicionar nova faixa"
+              onClick={() => setTrackMenuOpen((v) => !v)}
+              className={cn(tlBtn, trackMenuOpen && 'bg-hover text-text')}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Faixa</span>
+              <ChevronDown className="h-3 w-3 opacity-70" />
+            </button>
+
+            {trackMenuOpen ? (
+              <div className="absolute left-0 top-full z-50 mt-1 w-44 rounded-[5px] border border-border-strong bg-elevated p-1 shadow-popover">
+                <button
+                  type="button"
+                  onClick={() => {
+                    commit(addTrack(timelineRef.current, 'video').timeline)
+                    setTrackMenuOpen(false)
+                  }}
+                  className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left text-[11px] text-text hover:bg-hover"
+                >
+                  <Film className="h-3.5 w-3.5 text-sky-300" />
+                  Faixa de vídeo
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    commit(addTrack(timelineRef.current, 'audio').timeline)
+                    setTrackMenuOpen(false)
+                  }}
+                  className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left text-[11px] text-text hover:bg-hover"
+                >
+                  <Music2 className="h-3.5 w-3.5 text-emerald-300" />
+                  Faixa de áudio
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    commit(ensureTextTrack(timelineRef.current).timeline)
+                    setTrackMenuOpen(false)
+                  }}
+                  className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left text-[11px] text-text hover:bg-hover"
+                >
+                  <Type className="h-3.5 w-3.5 text-amber-300" />
+                  Faixa de texto
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    commit(addTrack(timelineRef.current, 'effect').timeline)
+                    setTrackMenuOpen(false)
+                  }}
+                  className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left text-[11px] text-text hover:bg-hover"
+                >
+                  <Sparkles className="h-3.5 w-3.5 text-fuchsia-300" />
+                  Faixa de efeito
+                </button>
+              </div>
+            ) : null}
+          </div>
+
+          <span className="mx-1 h-4 w-px bg-border" />
+
           <button
             type="button"
             title={
@@ -1659,69 +2327,45 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
                 ? 'Alinhar o trecho selecionado pelo áudio igual ao da música'
                 : 'Alinhar todos os vídeos pelo áudio igual ao da música'
             }
-            className={toolButton}
+            className={tlBtn}
             disabled={busy}
             onClick={() => void syncSelectedToMusic()}
           >
-            <Crosshair className="h-4 w-4" />
-            {selectedIds.length > 0 ? 'Sincronizar' : 'Sincronizar tudo'}
+            <Crosshair className="h-3.5 w-3.5" />
+            <span>{selectedIds.length > 0 ? 'Sincronizar' : 'Sincronizar tudo'}</span>
           </button>
+
           <button
             type="button"
-            title="Converter o trecho selecionado para 9:16 e salvar na pasta do projeto (short 01, 02...)"
-            className={toolButton}
+            title="Converter o trecho selecionado para Short 9:16"
+            className={tlBtn}
             disabled={selectedIds.length === 0 || shortBusy || busy}
             onClick={() => void makeShort()}
           >
-            {shortBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Smartphone className="h-4 w-4" />}
-            {shortBusy ? (shortPercent != null ? `Short ${shortPercent}%` : 'Gerando Short...') : 'Fazer Shorts'}
+            {shortBusy ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Smartphone className="h-3.5 w-3.5" />
+            )}
+            <span>
+              {shortBusy
+                ? shortPercent != null
+                  ? `Short ${shortPercent}%`
+                  : 'Gerando Short...'
+                : 'Fazer Shorts'}
+            </span>
           </button>
-          <span className="mx-1 h-5 w-px bg-border-soft" />
-          <button
-            type="button"
-            title="Nova faixa de vídeo"
-            className={toolButton}
-            onClick={() => commit(addTrack(timelineRef.current, 'video').timeline)}
-          >
-            <Film className="h-4 w-4" />+ Vídeo
-          </button>
-          <button
-            type="button"
-            title="Nova faixa de áudio"
-            className={toolButton}
-            onClick={() => commit(addTrack(timelineRef.current, 'audio').timeline)}
-          >
-            <Music2 className="h-4 w-4" />+ Áudio
-          </button>
-          <button
-            type="button"
-            title="Nova faixa de efeito"
-            className={toolButton}
-            onClick={() => commit(addTrack(timelineRef.current, 'effect').timeline)}
-          >
-            <Sparkles className="h-4 w-4" />+ Efeito
-          </button>
-          <button
-            type="button"
-            title="Nova faixa de texto"
-            className={toolButton}
-            onClick={() => commit(ensureTextTrack(timelineRef.current).timeline)}
-          >
-            <Type className="h-4 w-4" />+ Texto
-          </button>
-          <span className="mx-1 h-5 w-px bg-border-soft" />
-          <button
-            type="button"
-            title={snapping ? 'Desligar encaixe magnético' : 'Ligar encaixe magnético'}
-            className={cn(toolButton, snapping && 'bg-accent-subtle text-accent hover:bg-accent-subtle hover:text-accent')}
-            onClick={() => setSnapping((value) => !value)}
-          >
-            <Magnet className="h-4 w-4" />
-            Encaixe
-          </button>
+
           <div className="ml-auto flex shrink-0 items-center gap-1">
-            <button type="button" title="Diminuir zoom (-)" aria-label="Diminuir zoom" className={toolButton} onClick={() => setZoom((v) => clampZoom(v / 1.25))}>
-              <ZoomOut className="h-4 w-4" />
+            <span className="mr-1 hidden text-[11px] text-muted-2 sm:inline">Zoom</span>
+            <button
+              type="button"
+              title="Diminuir zoom (-)"
+              aria-label="Diminuir zoom"
+              className={tlBtn}
+              onClick={() => setZoom((v) => clampZoom(v / 1.25))}
+            >
+              <ZoomOut className="h-3.5 w-3.5" />
             </button>
             <input
               type="range"
@@ -1730,17 +2374,29 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
               step={0.01}
               value={Math.log(zoom)}
               onChange={(event) => setZoom(clampZoom(Math.exp(Number(event.target.value))))}
-              className="w-24 xl:w-28 accent-[var(--color-accent)]"
+              className="w-20 xl:w-24 accent-[var(--color-accent)]"
               aria-label="Zoom da timeline"
             />
-            <button type="button" title="Aumentar zoom (+)" aria-label="Aumentar zoom" className={toolButton} onClick={() => setZoom((v) => clampZoom(v * 1.25))}>
-              <ZoomIn className="h-4 w-4" />
+            <button
+              type="button"
+              title="Aumentar zoom (+)"
+              aria-label="Aumentar zoom"
+              className={tlBtn}
+              onClick={() => setZoom((v) => clampZoom(v * 1.25))}
+            >
+              <ZoomIn className="h-3.5 w-3.5" />
             </button>
-            <button type="button" title="Ajustar à largura" aria-label="Ajustar à largura" className={toolButton} onClick={fitZoom}>
-              <Maximize2 className="h-4 w-4" />
+            <button
+              type="button"
+              title="Ajustar timeline à janela (Ctrl+0)"
+              className={tlBtn}
+              onClick={fitZoom}
+            >
+              Ajustar
             </button>
           </div>
         </div>
+
         <div ref={timelineBoxRef} className="min-h-0 flex-1">
           <Timeline
             timeline={timeline}
@@ -1766,10 +2422,29 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
                 newTrack: trackId === null,
               })
             }}
+            onDropText={(payload, trackId, time) => {
+              placeMotionModelOnTimeline(payload, {
+                trackId,
+                time,
+                newTrack: trackId === null,
+              })
+            }}
             onRemoveTransition={handleRemoveTransition}
           />
         </div>
-      </div>
+
+        {/* Rodapé da Timeline (26px) */}
+        <footer className="flex h-[26px] shrink-0 items-center justify-between gap-3 border-t border-border bg-topbar/80 px-3 text-[10px] text-muted-2">
+          <span className="tabular-nums">
+            {timeline.clips.length} {timeline.clips.length === 1 ? 'clipe' : 'clipes'} ·{' '}
+            {timeline.tracks.length} {timeline.tracks.length === 1 ? 'faixa' : 'faixas'} ·{' '}
+            {formatTimecode(duration, timeline.fps)}
+          </span>
+          <span className="hidden truncate md:inline">
+            Espaço: reproduzir · S: dividir · Ctrl+D: duplicar · Ctrl+Z: desfazer · Delete: excluir · Shift+roda: rolar
+          </span>
+        </footer>
+      </section>
 
       <WatermarkConfigModal
         open={watermarkConfigOpen}

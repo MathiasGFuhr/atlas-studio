@@ -32,6 +32,7 @@ import type {
 import { MUSIC_PROJECT_HAS_PUBLICATION_ERROR } from '../src/shared/types'
 import type { MusicTrack } from '../src/shared/musicAnalysis'
 import { adviseCutsLocally, type MusicAdviseRequest } from '../src/shared/audio/audioCutAdvisor'
+import { buildMusicCutResult, type MusicAiCutRequest } from '../src/shared/audio/aiCutPlan'
 import type { ShortsAnalyzeInput, ShortsJob, ShortsProgressEvent } from '../src/shared/shorts'
 import { TEXT_ONLY_CAPABILITIES } from '../src/shared/agents/capabilities'
 import type { ShortsImportResult } from '../src/shared/shortsProjectIdentity'
@@ -78,7 +79,12 @@ import type {
   LipSyncRefUpdateInput,
   LipSyncSubject,
 } from '../src/shared/lipSyncRefs'
-import { DEFAULT_COMFY_CONFIG } from '../src/shared/comfy'
+import {
+  DEFAULT_COMFY_CONFIG,
+  normalizeComfyConfig,
+  type ComfyConfig,
+  type ComfyConfigPatch,
+} from '../src/shared/comfy'
 
 /**
  * Mock API para preview no navegador (sem Electron).
@@ -190,6 +196,8 @@ const settings: AppSettings = {
   chatFabY: null,
   musicExportFolder: '',
   worldClocks: DEFAULT_WORLD_CLOCKS.map((clock) => ({ ...clock })),
+  motionFavoriteIds: [],
+  motionSavedPresets: [],
 }
 
 function emptyPublicationFields(): Pick<
@@ -270,12 +278,23 @@ const emptyAgentBundle: AgentModelsBundle = {
 
 let progressListener: ((event: GenerationProgressEvent) => void) | null = null
 
+let mockComfyConfig: ComfyConfig = normalizeComfyConfig(DEFAULT_COMFY_CONFIG)
+
 export const mockApi = {
   projects: {
-    list: async (filters?: { projectType?: ProjectType; query?: string }) => {
+    list: async (filters?: {
+      projectType?: ProjectType
+      query?: string
+      workspace?: 'music' | 'flow' | 'all'
+    }) => {
       const q = filters?.query?.trim().toLowerCase()
       return projects
         .filter((p) => !filters?.projectType || p.projectType === filters.projectType)
+        .filter((p) => {
+          if (filters?.workspace === 'flow') return p.workspace === 'flow'
+          if (filters?.workspace === 'all') return true
+          return p.workspace !== 'flow'
+        })
         .filter((p) => !q || p.name.toLowerCase().includes(q) || p.description.toLowerCase().includes(q))
     },
     get: async (id: string) => projects.find((p) => p.id === id) ?? null,
@@ -285,6 +304,7 @@ export const mockApi = {
       projectType: ProjectType
       channelId?: string | null
       projectFolderPath?: string | null
+      workspace?: 'music' | 'flow'
     }) => {
       const channel = input.channelId
         ? channels.find((c) => c.id === input.channelId) ?? null
@@ -296,6 +316,8 @@ export const mockApi = {
         songLyrics: '',
         projectType: input.projectType,
         channelId: channel?.id ?? null,
+        workspace: input.workspace === 'flow' ? 'flow' : 'music',
+        flowStatus: 'active',
         channelName: channel?.name ?? null,
         projectFolderPath: input.projectFolderPath?.trim() || null,
         folderExists: Boolean(input.projectFolderPath?.trim()),
@@ -907,6 +929,34 @@ export const mockApi = {
     exportAll: async () => null,
     chooseExportFolder: async () => settings.musicExportFolder || null,
     adviseCuts: async (request: MusicAdviseRequest) => adviseCutsLocally(request),
+    aiAutoCut: async (request: MusicAiCutRequest) =>
+      buildMusicCutResult(request, null, 'Modo de demonstração: cortes criados pela análise local (frases protegidas).'),
+    analyzeIntelligence: async () => {
+      throw new Error('Motor de inteligência musical indisponível no modo mock. Use o Electron.')
+    },
+    cancelIntelligence: async () => false,
+    getIntelligenceReport: async () => null,
+    getIntelligenceHistory: async () => [],
+    restoreIntelligenceReport: async () => null,
+    mutateIntelligenceReport: async () => {
+      throw new Error('Edição de estudo musical indisponível no modo mock. Use o Electron.')
+    },
+    environmentDiagnostics: async () => ({
+      ffmpegAvailable: false,
+      ffmpegPath: null,
+      pythonAvailable: false,
+      pythonVersion: null,
+      pythonPath: null,
+      fasterWhisperAvailable: false,
+      demucsAvailable: false,
+      onnxVocalAvailable: false,
+      gpuAvailable: false,
+      gpuDetail: null,
+      antigravityConnected: false,
+      antigravityMessage: 'Modo mock',
+      warnings: ['Modo de demonstração do navegador.'],
+    }),
+    onIntelligenceProgress: () => () => {},
     transcribe: async (_id: string, _language?: 'pt' | 'en', _model?: string) => {
       throw new Error('Legenda indisponível no modo mock. Use o Electron.')
     },
@@ -1460,8 +1510,11 @@ export const mockApi = {
     },
   },
   comfy: {
-    getConfig: async () => ({ ...DEFAULT_COMFY_CONFIG }),
-    saveConfig: async () => ({ ...DEFAULT_COMFY_CONFIG }),
+    getConfig: async () => ({ ...mockComfyConfig }),
+    saveConfig: async (patch: ComfyConfigPatch) => {
+      mockComfyConfig = normalizeComfyConfig({ ...mockComfyConfig, ...patch })
+      return { ...mockComfyConfig }
+    },
     importWorkflow: async () => null,
     testConnection: async () => ({ ok: false, message: 'Disponível só no app do Atlas.' }),
     discoverUrl: async () => ({
@@ -1672,5 +1725,842 @@ export const mockApi = {
     download: async () => mockApi.updates.status(),
     install: async () => mockApi.updates.status(),
     onChanged: () => () => undefined,
+  },
+  flowStudio: {
+    getStatus: async () => ({
+      running: false,
+      port: 47821,
+      token: 'mock-token',
+      extensionDir: null,
+      extensionConnected: false,
+      extensionVersion: null,
+      flowTabReady: false,
+      flowUrl: null,
+      queueState: 'idle' as const,
+      inFlightCount: 0,
+      blockerReason: null,
+      lastHeartbeatAt: null,
+      activeProjectId: null,
+    }),
+    regenerateToken: async () => mockApi.flowStudio.getStatus(),
+    setActiveProject: async () => null,
+    getSnapshot: async () => null,
+    updateQueueOptions: async () => null,
+    upsertTag: async () => null,
+    removeTag: async () => null,
+    setTagOnAllScenes: async () => null,
+    copyTagsFromProject: async () => null,
+    syncFolder: async () => null,
+    importPrompts: async () => null,
+    updateScene: async () => null,
+    resetStatuses: async () => null,
+    clearScenes: async () => null,
+    sendCommand: async () => false,
+    openExtensionFolder: async () => '',
+    onStatusChanged: () => () => undefined,
+    onSnapshotChanged: () => () => undefined,
+    onDownloadIngested: () => () => undefined,
+  },
+  flowVideo: (() => {
+    type WorkspaceState = import('../src/shared/flowVideo').FlowVideoWorkspaceSnapshot
+    type BatchState = import('../src/shared/flowVideo').FlowVideoBatch
+    type SceneState = import('../src/shared/flowVideo').FlowVideoScene
+    type ImageItemState = import('../src/shared/flowVideo').FlowProjectImageItem
+    type ProviderConfigState = import('../src/shared/flowVideo').FlowProviderConfigSummary
+
+    const mockSvgDataUrl = (label: string, accent: string) =>
+      `data:image/svg+xml;utf8,${encodeURIComponent(
+        `<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#0d141b"/><stop offset="100%" stop-color="${accent}"/></linearGradient></defs><rect width="1280" height="720" fill="url(#g)"/><circle cx="640" cy="310" r="95" fill="none" stroke="#35bf9b" stroke-opacity="0.45" stroke-width="3"/><text x="640" y="370" text-anchor="middle" fill="#e5eef5" font-family="sans-serif" font-size="34" font-weight="600">${label}</text></svg>`,
+      )}`
+
+    let mockProviderMode: 'mock' | 'flowpilot' = 'mock'
+    let autoStartFlowPilot = true
+    let flowpilotInstallDir: string | null = null
+
+    const getProviderConfigState = (): ProviderConfigState => ({
+      activeProviderId: mockProviderMode,
+      mcpCommand: '',
+      mcpArgs: [],
+      localHttpUrl: 'http://127.0.0.1:47825',
+      flowpilotHttpUrl: 'http://127.0.0.1:47820',
+      hasToken: false,
+      tokenHint: null,
+      tokenSource: 'none',
+      flowpilotTokenPath: '%APPDATA%\\FlowPilot\\token',
+      autoStartFlowPilot,
+      flowpilotInstallDir,
+      flowpilotDetectedDir: null,
+      flowpilotInstalled: false,
+    })
+
+    const mockCapabilities = (
+      mode: 'mock' | 'flowpilot' = 'mock',
+    ): import('../src/shared/flowVideo').FlowProviderCapabilities => ({
+      providerId: mode,
+      providerKind: mode === 'mock' ? 'mock' : 'local_http',
+      providerLabel:
+        mode === 'mock'
+          ? 'Modo Simulado (Dev)'
+          : 'Google Flow via FlowPilot (Offline no preview)',
+      isMock: mode === 'mock',
+      connected: mode === 'mock',
+      authenticated: mode === 'mock',
+      authHint:
+        mode === 'mock'
+          ? 'Modo simulado local ativo (sem consumo de créditos).'
+          : 'Conecte o FlowPilot local no desktop Atlas.',
+      supportsCancelJob: true,
+      supportsQueuedCancelOnly: true,
+      requiresFlowProjectSelection: mode !== 'mock',
+      requiresUploadRightsConsent: true,
+      acceptUploadRights: false,
+      maxConcurrency: 1,
+      maxReferenceImages: 4,
+      maxReferenceSizeBytes: 10 * 1024 * 1024,
+      supportedReferenceMimeTypes: ['image/png', 'image/jpeg', 'image/webp'],
+      supportsPriority: false,
+      priorities: [],
+      directVideo: {
+        supported: true,
+        supportsReferenceImages: true,
+        models: [
+          {
+            id: 'veo-3.1-fast',
+            label: 'Veo 3.1 Fast (Mock)',
+            supportsDirectVideo: true,
+            supportsVideo: true,
+            supportsReferenceImages: true,
+            aspectRatios: ['16:9', '9:16', '1:1'],
+            resolutions: ['720p', '1080p'],
+            durations: [5, 8],
+            maxImageVariants: 1,
+          },
+        ],
+        durations: [5, 8],
+        aspectRatios: ['16:9', '9:16', '1:1'],
+        resolutions: ['720p', '1080p'],
+      },
+      image: {
+        supported: true,
+        supportsReferenceImages: true,
+        models: [
+          {
+            id: 'nano-banana-2',
+            label: 'Nano Banana 2 (Mock)',
+            supportsImage: true,
+            supportsReferenceImages: true,
+            aspectRatios: ['16:9', '9:16', '1:1'],
+            resolutions: ['1024px'],
+            durations: [],
+            maxImageVariants: 4,
+          },
+        ],
+        aspectRatios: ['16:9', '9:16', '1:1'],
+        maxVariants: 4,
+      },
+      imageToVideo: {
+        supported: true,
+        models: [
+          {
+            id: 'veo-3.1-i2v',
+            label: 'Veo 3.1 Img→Video (Mock)',
+            supportsImageToVideo: true,
+            supportsVideo: true,
+            supportsReferenceImages: false,
+            aspectRatios: ['16:9', '9:16'],
+            resolutions: ['720p', '1080p'],
+            durations: [5, 8],
+            maxImageVariants: 1,
+          },
+        ],
+        durations: [5, 8],
+        aspectRatios: ['16:9', '9:16'],
+        resolutions: ['720p', '1080p'],
+      },
+      discoveredAt: new Date().toISOString(),
+      flowProjects: [{ id: 'flow-demo-1', title: 'Clipe Principal', url: 'https://labs.google/fx/pt/tools/flow' }],
+    })
+
+    const workspaces = new Map<string, WorkspaceState>()
+    const trashedScenesByProject = new Map<
+      string,
+      import('../src/shared/flowVideo').FlowTrashedSceneItem[]
+    >()
+
+    const ensureWorkspace = (projectId: string): WorkspaceState | null => {
+      const proj = projects.find((p) => p.id === projectId)
+      if (!proj) return null
+      let ws = workspaces.get(projectId)
+      if (!ws) {
+        const now = new Date().toISOString()
+        const batchId = `batch-${projectId}-1`
+        const defaultSettings: import('../src/shared/flowVideo').FlowVideoGenerationSettings = {
+          imageModel: 'nano-banana-2',
+          videoModel: 'veo-3.1-fast',
+          durationSec: 5,
+          aspectRatio: '16:9',
+          resolution: '720p',
+          imageVariants: 1,
+          priority: 'normal',
+          maxCreditsPerJob: null,
+        }
+        const batch: BatchState = {
+          id: batchId,
+          projectId,
+          title: 'Lote Principal',
+          mode: 'direct_video',
+          approvalPolicy: 'manual',
+          batchWaitPolicy: 'wait_batch',
+          concurrency: 1,
+          providerId: mockProviderMode,
+          flowProjectMode: 'create_new',
+          flowProjectId: null,
+          flowProjectTitle: proj.name,
+          batchRefOverrides: { includeIds: [], excludeIds: [], snapshots: {} },
+          defaultSettings,
+          status: 'idle',
+          scenes: [],
+          createdAt: now,
+          updatedAt: now,
+        }
+        const sampleRef: ImageItemState = {
+          id: `ref-${projectId}-cantor`,
+          projectId,
+          name: 'Cantor Principal',
+          tagKey: 'cantor',
+          type: 'cantor',
+          origin: 'flow_tag',
+          localPath: mockSvgDataUrl('Ref: Cantor', '#173832'),
+          exists: true,
+          approvalStatus: 'approved',
+          reusable: true,
+          sceneNumber: null,
+          fileHash: 'mock-cantor',
+          fileSize: 1024,
+          mimeType: 'image/svg+xml',
+          uploadRightsConsented: false,
+          createdAt: now,
+          updatedAt: now,
+        }
+        ws = {
+          projectId,
+          projectName: proj.name,
+          flowStatus: proj.flowStatus === 'paused' ? 'paused' : 'active',
+          projectFolderPath: proj.projectFolderPath,
+          capabilities: mockCapabilities(mockProviderMode),
+          providerConfig: getProviderConfigState(),
+          images: [sampleRef],
+          batches: [batch],
+          activeBatch: batch,
+          trashedScenes: [],
+          trashedAssets: [],
+          updatedAt: now,
+        }
+        workspaces.set(projectId, ws)
+      }
+      ws.projectName = proj.name
+      ws.flowStatus = proj.flowStatus === 'paused' ? 'paused' : 'active'
+      ws.capabilities = mockCapabilities(mockProviderMode)
+      ws.providerConfig = getProviderConfigState()
+      ws.trashedScenes = trashedScenesByProject.get(projectId) ?? []
+      ws.updatedAt = new Date().toISOString()
+      return ws
+    }
+
+    const findBatchAndWs = (batchId: string) => {
+      for (const ws of workspaces.values()) {
+        const batch = ws.batches.find((b) => b.id === batchId)
+        if (batch) return { ws, batch }
+      }
+      return null
+    }
+
+    return {
+      getWorkspace: async ({
+        projectId,
+        activeBatchId,
+      }: {
+        projectId: string
+        activeBatchId?: string | null
+      }) => {
+        const ws = ensureWorkspace(projectId)
+        if (!ws) return null
+        if (activeBatchId) {
+          const found = ws.batches.find((b) => b.id === activeBatchId)
+          if (found) ws.activeBatch = found
+        }
+        return structuredClone(ws)
+      },
+      getCapabilities: async () => mockCapabilities(mockProviderMode),
+      getProviderConfig: async () => getProviderConfigState(),
+      updateProviderConfig: async (patch: {
+        activeProviderId?: 'mock' | 'flowpilot' | 'mcp'
+        autoStartFlowPilot?: boolean
+        flowpilotInstallDir?: string | null
+      }) => {
+        if (patch.activeProviderId !== undefined) {
+          mockProviderMode = patch.activeProviderId === 'mock' ? 'mock' : 'flowpilot'
+        }
+        if (patch.autoStartFlowPilot !== undefined) {
+          autoStartFlowPilot = patch.autoStartFlowPilot
+        }
+        if (patch.flowpilotInstallDir !== undefined) {
+          flowpilotInstallDir = patch.flowpilotInstallDir
+        }
+        return {
+          config: getProviderConfigState(),
+          capabilities: mockCapabilities(mockProviderMode),
+        }
+      },
+      startFlowPilot: async () => ({
+        started: false,
+        alreadyRunning: false,
+        installDir: flowpilotInstallDir,
+        logPath: null,
+        config: getProviderConfigState(),
+        capabilities: mockCapabilities(mockProviderMode),
+        error: 'No navegador preview, use o Modo Simulado ou abra o aplicativo Atlas Desktop.',
+      }),
+      stopFlowPilot: async () => ({
+        stopped: false,
+        wasRunning: false,
+        capabilities: mockCapabilities(mockProviderMode),
+      }),
+      openFlowLogin: async () => ({
+        launched: false,
+        profileDir: null,
+        message: 'Disponível no aplicativo Atlas Desktop.',
+      }),
+      runDoctor: async () => ({
+        chromeRunning: false,
+        connected: mockProviderMode === 'mock',
+        signedIn: mockProviderMode === 'mock',
+        profileDir: null,
+        message: 'Modo Simulado ativo.',
+        acceptUploadRights: false,
+        flowpilotVersion: null,
+      }),
+      runSelftest: async () => ({ passed: true, checks: [], message: 'OK (Mock)' }),
+      listFlowProjects: async () => [
+        { id: 'flow-demo-1', title: 'Clipe Principal', url: 'https://labs.google/fx/pt/tools/flow' },
+      ],
+      getCredits: async () => null,
+      listProjectMedia: async () => [],
+      downloadExistingMedia: async () => {
+        throw new Error('Disponível apenas no Atlas Desktop.')
+      },
+      syncImages: async ({ projectId }: { projectId: string }) => {
+        const ws = ensureWorkspace(projectId)
+        return ws ? structuredClone(ws.images) : []
+      },
+      updateImageMeta: async ({
+        imageId,
+        patch,
+      }: {
+        imageId: string
+        patch: { approvalStatus?: 'approved' | 'pending' | 'rejected'; reusable?: boolean; uploadRightsConsented?: boolean }
+      }) => {
+        for (const ws of workspaces.values()) {
+          const item = ws.images.find((i) => i.id === imageId)
+          if (item) {
+            Object.assign(item, patch, { updatedAt: new Date().toISOString() })
+            return structuredClone(item)
+          }
+        }
+        return null
+      },
+      createBatch: async (input: {
+        projectId: string
+        title?: string
+        name?: string
+        mode?: import('../src/shared/flowVideo').FlowVideoBatchMode
+      }) => {
+        const ws = ensureWorkspace(input.projectId)
+        if (!ws) throw new Error('Projeto não encontrado.')
+        const now = new Date().toISOString()
+        const b: BatchState = {
+          id: `batch-${Date.now()}`,
+          projectId: input.projectId,
+          title: input.title ?? input.name ?? 'Novo Lote',
+          mode: input.mode ?? 'direct_video',
+          approvalPolicy: 'manual',
+          batchWaitPolicy: 'wait_batch',
+          concurrency: 1,
+          providerId: mockProviderMode,
+          flowProjectMode: 'create_new',
+          flowProjectId: null,
+          flowProjectTitle: ws.projectName,
+          batchRefOverrides: { includeIds: [], excludeIds: [], snapshots: {} },
+          defaultSettings: ws.activeBatch?.defaultSettings ?? {
+            imageModel: 'nano-banana-2',
+            videoModel: 'veo-3.1-fast',
+            durationSec: 5,
+            aspectRatio: '16:9',
+            resolution: '720p',
+            imageVariants: 1,
+            priority: 'normal',
+            maxCreditsPerJob: null,
+          },
+          status: 'idle',
+          scenes: [],
+          createdAt: now,
+          updatedAt: now,
+        }
+        ws.batches.unshift(b)
+        ws.activeBatch = b
+        return structuredClone(b)
+      },
+      updateBatch: async ({
+        batchId,
+        patch,
+      }: {
+        batchId: string
+        patch: Partial<BatchState>
+      }) => {
+        const found = findBatchAndWs(batchId)
+        if (!found) return null
+        Object.assign(found.batch, patch, { updatedAt: new Date().toISOString() })
+        return structuredClone(found.batch)
+      },
+      importScenes: async ({
+        batchId,
+        entries,
+      }: {
+        batchId: string
+        entries: import('../src/shared/flowVideo').FlowBatchImportEntry[]
+      }) => {
+        const found = findBatchAndWs(batchId)
+        if (!found) return null
+        const now = new Date().toISOString()
+        for (const entry of entries) {
+          const idx = found.batch.scenes.length + 1
+          const sc: SceneState = {
+            id: `scene-${Date.now()}-${idx}`,
+            batchId,
+            projectId: found.ws.projectId,
+            sceneNumber: entry.sceneNumber ?? idx,
+            sortOrder: idx,
+            mode: entry.mode ?? 'direct_video',
+            imagePrompt: entry.imagePrompt ?? '',
+            motionPrompt: entry.motionPrompt ?? '',
+            videoPrompt: entry.videoPrompt ?? '',
+            status: 'draft',
+            useApprovedImageId: null,
+            selectedImageAssetId: null,
+            selectedVideoAssetId: null,
+            refOverrides: { includeIds: [], excludeIds: [], snapshots: {} },
+            settings: { ...found.batch.defaultSettings },
+            activeJobId: null,
+            errorMessage: null,
+            assets: [],
+            jobs: [],
+            createdAt: now,
+            updatedAt: now,
+          }
+          found.batch.scenes.push(sc)
+        }
+        return structuredClone(found.batch)
+      },
+      addScene: async (input: {
+        batchId: string
+        mode?: import('../src/shared/flowVideo').FlowVideoSceneMode
+        imagePrompt?: string
+        motionPrompt?: string
+        videoPrompt?: string
+        useApprovedImageId?: string | null
+        refOverrides?: import('../src/shared/flowVideo').FlowRefScopeOverride
+        settings?: Partial<import('../src/shared/flowVideo').FlowVideoGenerationSettings>
+      }) => {
+        const found = findBatchAndWs(input.batchId)
+        if (!found) return null
+        const now = new Date().toISOString()
+        const idx = found.batch.scenes.length + 1
+        const scene: SceneState = {
+          id: `scene-${Date.now()}-${idx}`,
+          batchId: found.batch.id,
+          projectId: found.ws.projectId,
+          sceneNumber: idx,
+          sortOrder: idx,
+          mode: input.mode ?? 'direct_video',
+          imagePrompt: input.imagePrompt ?? '',
+          motionPrompt: input.motionPrompt ?? '',
+          videoPrompt: input.videoPrompt ?? '',
+          status: 'draft',
+          useApprovedImageId: input.useApprovedImageId ?? null,
+          selectedImageAssetId: null,
+          selectedVideoAssetId: null,
+          refOverrides: input.refOverrides ?? { includeIds: [], excludeIds: [], snapshots: {} },
+          settings: { ...found.batch.defaultSettings, ...(input.settings ?? {}) },
+          activeJobId: null,
+          errorMessage: null,
+          assets: [],
+          jobs: [],
+          createdAt: now,
+          updatedAt: now,
+        }
+        found.batch.scenes.push(scene)
+        found.batch.updatedAt = now
+        return structuredClone(found.batch)
+      },
+      updateScene: async ({
+        sceneId,
+        patch,
+      }: {
+        sceneId: string
+        patch: Partial<SceneState>
+      }) => {
+        for (const ws of workspaces.values()) {
+          for (const batch of ws.batches) {
+            const sc = batch.scenes.find((s) => s.id === sceneId)
+            if (sc) {
+              Object.assign(sc, patch, { updatedAt: new Date().toISOString() })
+              return structuredClone(sc)
+            }
+          }
+        }
+        return null
+      },
+      duplicateScene: async (sceneId: string) => {
+        for (const ws of workspaces.values()) {
+          for (const batch of ws.batches) {
+            const sc = batch.scenes.find((s) => s.id === sceneId)
+            if (sc) {
+              const clone = structuredClone(sc)
+              clone.id = `scene-${Date.now()}-dup`
+              clone.sceneNumber = batch.scenes.length + 1
+              clone.sortOrder = batch.scenes.length + 1
+              clone.status = 'draft'
+              clone.assets = []
+              clone.jobs = []
+              batch.scenes.push(clone)
+              return structuredClone(batch)
+            }
+          }
+        }
+        return null
+      },
+      reorderScenes: async ({ batchId, orderedSceneIds }: { batchId: string; orderedSceneIds: string[] }) => {
+        const found = findBatchAndWs(batchId)
+        if (!found) return null
+        const byId = new Map(found.batch.scenes.map((s) => [s.id, s]))
+        found.batch.scenes = orderedSceneIds
+          .map((id, i) => {
+            const sc = byId.get(id)
+            if (!sc) return null
+            sc.sortOrder = i + 1
+            sc.sceneNumber = i + 1
+            return sc
+          })
+          .filter((s): s is SceneState => Boolean(s))
+        return structuredClone(found.batch)
+      },
+      removeScenes: async ({ batchId, sceneIds }: { batchId: string; sceneIds: string[] }) => {
+        const found = findBatchAndWs(batchId)
+        if (!found) return null
+        found.batch.scenes = found.batch.scenes.filter((s) => !sceneIds.includes(s.id))
+        return structuredClone(found.batch)
+      },
+      startBatch: async ({
+        batchId,
+        onlySceneIds,
+      }: {
+        batchId: string
+        onlySceneIds?: string[]
+      }) => {
+        const found = findBatchAndWs(batchId)
+        if (!found) return null
+        const now = new Date().toISOString()
+        const targetSet = onlySceneIds ? new Set(onlySceneIds) : null
+        for (const sc of found.batch.scenes) {
+          if (targetSet && !targetSet.has(sc.id)) continue
+          const isImg = sc.mode === 'image_only' || (sc.mode === 'image_then_animate' && !sc.selectedImageAssetId)
+          const count = isImg ? Math.max(1, Math.min(4, sc.settings.imageVariants || 1)) : 1
+          let firstAssetId: string | null = null
+          for (let v = 0; v < count; v++) {
+            const assetId = `asset-${Date.now()}-${sc.sceneNumber}-${v + 1}`
+            if (!firstAssetId) firstAssetId = assetId
+            sc.assets.push({
+              id: assetId,
+              projectId: found.ws.projectId,
+              batchId: found.batch.id,
+              sceneId: sc.id,
+              jobId: `job-${Date.now()}`,
+              kind: isImg ? 'generated_image' : 'direct_video',
+              version: sc.assets.length + 1,
+              filePath: isImg
+                ? mockSvgDataUrl(
+                    `Cena ${String(sc.sceneNumber).padStart(2, '0')} · v${sc.assets.length + 1}`,
+                    '#1b3545',
+                  )
+                : '',
+              mimeType: isImg ? 'image/svg+xml' : 'video/mp4',
+              fileSize: 2048,
+              isMock: true,
+              approvalStatus: v === 0 ? 'approved' : 'pending',
+              sourceImageAssetId: null,
+              metadata: {},
+              createdAt: now,
+            })
+          }
+          if (isImg) sc.selectedImageAssetId = firstAssetId
+          else sc.selectedVideoAssetId = firstAssetId
+          sc.status = sc.mode === 'image_then_animate' && isImg ? 'waiting_image_approval' : 'completed'
+        }
+        return structuredClone(found.batch)
+      },
+      pauseBatch: async () => null,
+      resumeBatch: async () => null,
+      cancelPendingOrActive: async () => null,
+      retryFailed: async () => null,
+      regenerateScene: async ({ sceneId }: { sceneId: string }) => {
+        for (const ws of workspaces.values()) {
+          for (const batch of ws.batches) {
+            const sc = batch.scenes.find((s) => s.id === sceneId)
+            if (sc) {
+              const assetId = `asset-regen-${Date.now()}`
+              sc.assets.push({
+                id: assetId,
+                projectId: ws.projectId,
+                batchId: batch.id,
+                sceneId: sc.id,
+                jobId: `job-${Date.now()}`,
+                kind: 'generated_image',
+                version: sc.assets.length + 1,
+                filePath: mockSvgDataUrl(`Cena ${String(sc.sceneNumber).padStart(2, '0')} · Nova Versão`, '#1d3c2e'),
+                mimeType: 'image/svg+xml',
+                fileSize: 2048,
+                isMock: true,
+                approvalStatus: 'approved',
+                sourceImageAssetId: null,
+                metadata: {},
+                createdAt: new Date().toISOString(),
+              })
+              sc.selectedImageAssetId = assetId
+              sc.status = 'completed'
+              return structuredClone(batch)
+            }
+          }
+        }
+        return null
+      },
+      approveSceneImage: async ({ sceneId, assetId }: { sceneId: string; assetId: string }) => {
+        for (const ws of workspaces.values()) {
+          for (const batch of ws.batches) {
+            const sc = batch.scenes.find((s) => s.id === sceneId)
+            if (sc) {
+              sc.selectedImageAssetId = assetId
+              sc.status = 'completed'
+              return structuredClone(batch)
+            }
+          }
+        }
+        return null
+      },
+      rejectSceneImage: async () => null,
+      selectSceneVideoVersion: async () => null,
+      confirmReconciliation: async () => null,
+      exportAsset: async () => null,
+      exportBatch: async () => ({ exportedFiles: [], exportDir: '' }),
+      listProjectSummaries: async () =>
+        projects.map((p) => {
+          const ws = workspaces.get(p.id)
+          const allAssets = ws ? ws.batches.flatMap((b) => b.scenes.flatMap((s) => s.assets)) : []
+          const firstCover = allAssets.find((a) => a.kind === 'generated_image')?.filePath ?? null
+          return {
+            projectId: p.id,
+            name: p.name,
+            workspace: p.workspace === 'flow' ? ('flow' as const) : ('music' as const),
+            flowStatus: p.flowStatus === 'paused' ? ('paused' as const) : ('active' as const),
+            channelName: p.channelName ?? null,
+            projectFolderPath: p.projectFolderPath,
+            folderExists: Boolean(p.folderExists),
+            coverImagePath: null,
+            coverDataUrl: firstCover ?? p.scheduledVideoThumbnailDataUrl ?? null,
+            sceneCount: ws ? ws.batches.reduce((acc, b) => acc + b.scenes.length, 0) : 0,
+            imageCount: allAssets.filter((a) => a.kind === 'generated_image').length,
+            videoCount: allAssets.filter((a) => a.kind !== 'generated_image').length,
+            activeBatchStatus: ws?.activeBatch?.status ?? null,
+            flowProjectMode: ws?.activeBatch?.flowProjectMode ?? ('unspecified' as const),
+            flowProjectId: ws?.activeBatch?.flowProjectId ?? null,
+            flowProjectTitle: ws?.activeBatch?.flowProjectTitle ?? null,
+            createdAt: p.createdAt,
+            updatedAt: p.updatedAt,
+          }
+        }),
+      getDefaultProjectRoot: async () => settings.projectsRoot || 'C:\\AtlasStudio\\Musica',
+      createFlowProject: async (input: { name: string; projectFolderPath?: string | null }) => {
+        const created = await mockApi.projects.create({
+          name: input.name,
+          projectType: 'music',
+          projectFolderPath: input.projectFolderPath ?? null,
+          workspace: 'flow',
+        })
+        ensureWorkspace(created.id)
+        return created
+      },
+      duplicateFlowProject: async (projectId: string) => {
+        const src = projects.find((p) => p.id === projectId)
+        if (!src) return null
+        const dup = await mockApi.projects.create({
+          name: `${src.name} (Cópia)`,
+          projectType: 'music',
+          projectFolderPath: src.projectFolderPath,
+          workspace: 'flow',
+        })
+        ensureWorkspace(dup.id)
+        return dup
+      },
+      softDeleteScene: async (sceneId: string) => {
+        for (const [projectId, ws] of workspaces.entries()) {
+          for (const batch of ws.batches) {
+            const idx = batch.scenes.findIndex((s) => s.id === sceneId)
+            if (idx >= 0) {
+              const [removed] = batch.scenes.splice(idx, 1)
+              const list = trashedScenesByProject.get(projectId) ?? []
+              list.unshift({
+                scene: removed,
+                batchTitle: batch.title,
+                deletedAt: new Date().toISOString(),
+              })
+              trashedScenesByProject.set(projectId, list)
+              return structuredClone(ensureWorkspace(projectId))
+            }
+          }
+        }
+        return null
+      },
+      restoreScene: async (sceneId: string) => {
+        for (const [projectId, list] of trashedScenesByProject.entries()) {
+          const idx = list.findIndex((t) => t.scene.id === sceneId)
+          if (idx >= 0) {
+            const [item] = list.splice(idx, 1)
+            const ws = ensureWorkspace(projectId)
+            const batch = ws?.activeBatch ?? ws?.batches[0]
+            if (ws && batch) {
+              batch.scenes.push({
+                ...item.scene,
+                status: 'draft',
+                updatedAt: new Date().toISOString(),
+              })
+            }
+            return structuredClone(ws)
+          }
+        }
+        return null
+      },
+      purgeScene: async (sceneId: string) => {
+        for (const [projectId, list] of trashedScenesByProject.entries()) {
+          trashedScenesByProject.set(
+            projectId,
+            list.filter((t) => t.scene.id !== sceneId),
+          )
+          return structuredClone(ensureWorkspace(projectId))
+        }
+        return null
+      },
+      softDeleteAsset: async () => null,
+      restoreAsset: async () => null,
+      purgeAsset: async () => null,
+      onWorkspaceChanged: () => () => undefined,
+    }
+  })(),
+  aiStudio: {
+    listHub: async () => ({
+      runs: [],
+      musicProjects: [],
+      artists: [],
+    }),
+    createRun: async () => {
+      throw new Error('AI Studio indisponível no modo mock. Execute o aplicativo Electron.')
+    },
+    getWorkspace: async () => {
+      throw new Error('AI Studio indisponível no modo mock. Execute o aplicativo Electron.')
+    },
+    runMusicAnalysis: async () => {
+      throw new Error('AI Studio indisponível no modo mock.')
+    },
+    updateCaptionCue: async () => {
+      throw new Error('AI Studio indisponível no modo mock.')
+    },
+    exportCaptions: async () => {
+      throw new Error('AI Studio indisponível no modo mock.')
+    },
+    approveConcept: async () => {
+      throw new Error('AI Studio indisponível no modo mock.')
+    },
+    authorizePaidStage: async () => {
+      throw new Error('AI Studio indisponível no modo mock.')
+    },
+    revokeAuthorization: async () => {
+      throw new Error('AI Studio indisponível no modo mock.')
+    },
+    approveAndLockReference: async () => {
+      throw new Error('AI Studio indisponível no modo mock.')
+    },
+    rejectReference: async () => {
+      throw new Error('AI Studio indisponível no modo mock.')
+    },
+    importManualReference: async () => {
+      throw new Error('AI Studio indisponível no modo mock.')
+    },
+    updateScenePrompt: async () => {
+      throw new Error('AI Studio indisponível no modo mock.')
+    },
+    validateRunPrompts: async () => ({ valid: true, issues: [], sceneReports: [] }),
+    importManualSceneAsset: async () => {
+      throw new Error('AI Studio indisponível no modo mock.')
+    },
+    reviewSceneAsset: async () => {
+      throw new Error('AI Studio indisponível no modo mock.')
+    },
+    enqueueGeneration: async () => {
+      throw new Error('AI Studio indisponível no modo mock.')
+    },
+    pauseRun: async () => {
+      throw new Error('AI Studio indisponível no modo mock.')
+    },
+    resumeRun: async () => {
+      throw new Error('AI Studio indisponível no modo mock.')
+    },
+    cancelPendingJobs: async () => {
+      throw new Error('AI Studio indisponível no modo mock.')
+    },
+    reconcileExternalJob: async () => {
+      throw new Error('AI Studio indisponível no modo mock.')
+    },
+    assembleNativeTimeline: async () => {
+      throw new Error('AI Studio indisponível no modo mock.')
+    },
+    exportLocalPreview: async () => {
+      throw new Error('AI Studio indisponível no modo mock.')
+    },
+    checkProvidersHealth: async () => ({
+      checkedAt: new Date().toISOString(),
+      flowPilot: {
+        healthy: false,
+        httpUrl: 'http://127.0.0.1:43111',
+        compatRevision: null,
+        flowBalanceCredits: null,
+        imageModels: [],
+        videoModels: [],
+        error: 'Modo mock',
+      },
+      runpodComfy: {
+        runpodApiKeyAvailable: false,
+        comfyDirectUrlAvailable: false,
+        pod: null,
+        watchdogLeases: [],
+        error: 'Modo mock',
+      },
+      antigravity: { available: false, note: 'Modo mock' },
+    }),
+    updateRunSettings: async () => {
+      throw new Error('AI Studio indisponível no modo mock.')
+    },
+    reviewMemory: async () => {
+      throw new Error('AI Studio indisponível no modo mock.')
+    },
+    onRunUpdated: () => () => undefined,
+    onAsyncJobUpdated: () => () => undefined,
   },
 }

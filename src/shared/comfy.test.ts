@@ -8,6 +8,7 @@ import {
   detectComfyWorkflowMapping,
   estimateComfyTiming,
   formatComfyDuration,
+  getBuiltInComfyWorkflow,
   jobsToSubmit,
   normalizeComfyBaseUrl,
   reservedOutputFileNames,
@@ -59,10 +60,153 @@ describe('parseComfyWorkflow', () => {
     expect(Object.keys(parseComfyWorkflow(JSON.stringify(ltxWorkflow())))).toContain('340:319')
   })
 
-  it('recusa o workflow normal e JSON inválido com mensagem clara', () => {
+  it('recusa o workflow normal vazio e JSON inválido com mensagem clara', () => {
     expect(() => parseComfyWorkflow(JSON.stringify({ nodes: [], links: [] }))).toThrow('Export (API)')
     expect(() => parseComfyWorkflow('{')).toThrow('JSON válido')
     expect(() => parseComfyWorkflow(JSON.stringify({ a: 1 }))).toThrow('formato API')
+  })
+
+  it('converte workflow UI com subgrafo (LTX 2.5) para formato API automaticamente', () => {
+    const uiWorkflow = {
+      nodes: [
+        {
+          id: 75,
+          type: 'SaveVideo',
+          inputs: [{ name: 'video', link: 1 }],
+          widgets_values_named: { filename_prefix: 'video/LTX-2.5_i2v', format: 'auto', codec: 'auto' },
+        },
+        {
+          id: 395,
+          type: 'LoadImage',
+          title: 'Load First Frame',
+          inputs: [],
+          widgets_values_named: { image: '5.jpg', upload: 'image' },
+        },
+        {
+          id: 405,
+          type: 'LoadAudio',
+          inputs: [],
+          widgets_values_named: { audio: '04.mp3', upload: null },
+        },
+        {
+          id: 398,
+          type: 'sg-ltx-25',
+          inputs: [
+            { name: 'value', link: null },
+            { name: 'value_2', link: null },
+            { name: 'input', link: 2 },
+            { name: 'audio', link: 3 },
+          ],
+          widgets_values_named: {
+            value: 'prompt original',
+            value_2: 16,
+            noise_seed: 12345,
+          },
+        },
+      ],
+      links: [
+        [1, 398, 0, 75, 0, 'VIDEO'],
+        [2, 395, 0, 398, 2, 'IMAGE'],
+        [3, 405, 0, 398, 3, 'AUDIO'],
+      ],
+      definitions: {
+        subgraphs: [
+          {
+            id: 'sg-ltx-25',
+            inputs: [
+              { name: 'value' },
+              { name: 'value_2' },
+              { name: 'noise_seed' },
+              { name: 'input' },
+              { name: 'audio' },
+            ],
+            nodes: [
+              {
+                id: 376,
+                type: 'PrimitiveStringMultiline',
+                title: 'Prompt',
+                inputs: [{ name: 'value', link: 10 }],
+                widgets_values_named: { value: 'interno' },
+              },
+              {
+                id: 362,
+                type: 'PrimitiveInt',
+                title: 'Duration',
+                inputs: [{ name: 'value', link: 11 }],
+                widgets_values_named: { value: 5, fixed: 'fixed' },
+              },
+              {
+                id: 709,
+                type: 'ComfyNumberConvert',
+                inputs: [{ name: 'value', link: 12 }],
+              },
+              {
+                id: 706,
+                type: 'PrimitiveFloat',
+                title: 'Duration',
+                inputs: [{ name: 'value', link: 13 }],
+                widgets_values_named: { value: 9 },
+              },
+              {
+                id: 707,
+                type: 'TrimAudioDuration',
+                inputs: [
+                  { name: 'audio', link: 14 },
+                  { name: 'duration', link: 15 },
+                ],
+                widgets_values_named: { start_index: 0, duration: 60 },
+              },
+              {
+                id: 339,
+                type: 'RandomNoise',
+                inputs: [{ name: 'noise_seed', link: 16 }],
+                widgets_values_named: { noise_seed: 999, control_after_generate: 'randomize' },
+              },
+              {
+                id: 351,
+                type: 'ResizeImageMaskNode',
+                inputs: [{ name: 'input', link: 17 }],
+                widgets_values_named: { resize_type: 'scale longer dimension' },
+              },
+              {
+                id: 370,
+                type: 'CreateVideo',
+                inputs: [
+                  { name: 'images', link: 18 },
+                  { name: 'audio', link: 19 },
+                ],
+                widgets_values_named: { fps: 24 },
+              },
+            ],
+            links: [
+              { id: 10, origin_id: -10, origin_slot: 0, target_id: 376, target_slot: 0 },
+              { id: 11, origin_id: -10, origin_slot: 1, target_id: 362, target_slot: 0 },
+              { id: 12, origin_id: -10, origin_slot: 1, target_id: 709, target_slot: 0 },
+              { id: 13, origin_id: 709, origin_slot: 0, target_id: 706, target_slot: 0 },
+              { id: 14, origin_id: -10, origin_slot: 4, target_id: 707, target_slot: 0 },
+              { id: 15, origin_id: 706, origin_slot: 0, target_id: 707, target_slot: 1 },
+              { id: 16, origin_id: -10, origin_slot: 2, target_id: 339, target_slot: 0 },
+              { id: 17, origin_id: -10, origin_slot: 3, target_id: 351, target_slot: 0 },
+              { id: 18, origin_id: 351, origin_slot: 0, target_id: 370, target_slot: 0 },
+              { id: 19, origin_id: 707, origin_slot: 0, target_id: 370, target_slot: 1 },
+              { id: 20, origin_id: 370, origin_slot: 0, target_id: -20, target_slot: 0 },
+            ],
+          },
+        ],
+      },
+    }
+
+    const parsed = parseComfyWorkflow(JSON.stringify(uiWorkflow))
+    expect(parsed['75'].inputs.video).toEqual(['398:370', 0])
+    expect(parsed['398:351'].inputs.input).toEqual(['395', 0])
+    expect(parsed['398:707'].inputs.audio).toEqual(['405', 0])
+    expect(parsed['398:376'].inputs.value).toBe('prompt original')
+    expect(parsed['398:362'].inputs.value).toBe(16)
+    expect(parsed['398:709'].inputs.value).toBe(16)
+
+    const mapping = detectComfyWorkflowMapping(parsed)
+    expect(mapping.durationNode).toBe('398:362')
+    expect(mapping.extraDurationNodes).toEqual(['398:709'])
   })
 })
 
@@ -117,6 +261,52 @@ describe('buildComfySceneWorkflow', () => {
     expect(workflow['340:314'].inputs.text).toContain('pc game')
     expect(template['340:349'].inputs.value).toBe(true)
     expect(template['269'].inputs.image).toBe('cactus_man.png')
+  })
+
+  it('preenche todos os campos do workflow nativo LTX 2.5 (incluindo duração de vídeo e de áudio)', () => {
+    const ltx25 = getBuiltInComfyWorkflow('ltx-2.5')
+    expect(ltx25.mapping).toEqual({
+      imageNode: '395',
+      audioNode: '405',
+      promptNode: '398:376',
+      promptField: 'value',
+      durationNode: '398:362',
+      extraDurationNodes: ['398:709'],
+      saveNode: '75',
+      seedNodes: [
+        { node: '398:338', field: 'noise_seed' },
+        { node: '398:339', field: 'noise_seed' },
+      ],
+      enhanceNode: '398:383',
+    })
+
+    const sceneWorkflow = buildComfySceneWorkflow(ltx25.workflow, ltx25.mapping, {
+      imageName: 'atlas_12345678_cena-04.jpg',
+      audioName: 'atlas_12345678_cena-04.mp3',
+      prompt: 'Cantor cantando com emoção e giro orbital',
+      duration: 18,
+      seed: 5000,
+      outputPrefix: 'atlas/12345678/cena-04',
+    })
+
+    expect(sceneWorkflow['395'].inputs.image).toBe('atlas_12345678_cena-04.jpg')
+    expect(sceneWorkflow['405'].inputs.audio).toBe('atlas_12345678_cena-04.mp3')
+    expect(sceneWorkflow['398:376'].inputs.value).toBe('Cantor cantando com emoção e giro orbital')
+    expect(sceneWorkflow['398:362'].inputs.value).toBe(18)
+    expect(sceneWorkflow['398:709'].inputs.value).toBe(18)
+    expect(sceneWorkflow['398:706'].inputs.value).toEqual(['398:709', 0])
+    expect(sceneWorkflow['75'].inputs.filename_prefix).toBe('atlas/12345678/cena-04')
+    expect(sceneWorkflow['398:338'].inputs.noise_seed).toBe(5000)
+    expect(sceneWorkflow['398:339'].inputs.noise_seed).toBe(5001)
+    expect(sceneWorkflow['398:383'].inputs.value).toBe(false)
+    expect(sceneWorkflow['398:384'].inputs.unet_name).toBe(
+      'ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors',
+    )
+    expect(sceneWorkflow['403'].inputs).toEqual({
+      aspect_ratio: '16:9 (Widescreen)',
+      megapixels: 1.4,
+      multiple: 64,
+    })
   })
 })
 
@@ -297,6 +487,29 @@ describe('normalizeComfyConfig', () => {
     expect(normalizeComfyConfig({ trimToAudio: true }).trimToAudio).toBe(true)
     expect(normalizeComfyConfig({ runpodAutoInfraEnabled: true }).runpodAutoInfraEnabled).toBe(true)
     expect(normalizeComfyConfig({ runpodDryRunStarts: false }).runpodDryRunStarts).toBe(false)
+    expect(normalizeComfyConfig({ workflowPreset: 'ltx-2.5' })).toMatchObject({
+      workflowPreset: 'ltx-2.5',
+      workflowName: 'LTX 2.5 (IA2V)',
+      workflowMapping: expect.objectContaining({
+        imageNode: '395',
+        audioNode: '405',
+        promptNode: '398:376',
+        durationNode: '398:362',
+        extraDurationNodes: ['398:709'],
+        saveNode: '75',
+      }),
+    })
+    expect(normalizeComfyConfig({ workflowPreset: 'ltx-2.3' })).toMatchObject({
+      workflowPreset: 'ltx-2.3',
+      workflowName: 'LTX 2.3 (IA2V)',
+      workflowMapping: expect.objectContaining({
+        imageNode: '269',
+        audioNode: '276',
+        promptNode: '340:319',
+        durationNode: '340:331',
+        saveNode: '341',
+      }),
+    })
     expect(normalizeComfyBaseUrl('http://localhost:8188//')).toBe('http://localhost:8188')
   })
 })

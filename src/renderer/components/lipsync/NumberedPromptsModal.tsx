@@ -1,15 +1,61 @@
 import { useState, type DragEvent } from 'react'
 import { ClipboardPaste, Copy, FileUp } from 'lucide-react'
+import type {
+  DetectedScenePromptFormat,
+  ScenePromptImportMode,
+} from '@shared/scenePromptImport'
 import { cn } from '../../lib/utils'
 import { Button } from '../Button'
 import { Modal } from '../Modal'
+
+const MODE_OPTIONS: Array<{ value: ScenePromptImportMode; label: string }> = [
+  { value: 'auto', label: 'Automático' },
+  { value: 'blank_lines', label: 'Linha em branco' },
+  { value: 'numbered', label: 'Lista 1- 2- 3-' },
+  { value: 'direction', label: 'CENA / CORTE' },
+]
+
+function placeholderForMode(mode: ScenePromptImportMode): string {
+  if (mode === 'blank_lines') {
+    return [
+      'Animate this supplied frame as one continuous singing take…',
+      'One continuous instrumental shot of the guitarist…',
+      'Continue the singer performance in medium close-up…',
+    ].join('\n\n')
+  }
+  if (mode === 'numbered') {
+    return [
+      '1- Animate this supplied frame as one continuous singing take…',
+      '2- One continuous instrumental shot of the guitarist…',
+      '3- Continue the singer performance in medium close-up…',
+    ].join('\n\n')
+  }
+  if (mode === 'direction') {
+    return '1- CENA 01 — Título\nComfyUI\n```\nAnimate this supplied frame…\n```\n\n2- CENA 02 — …'
+  }
+  return [
+    'Prompt da cena 1…',
+    'Prompt da cena 2 (separado por uma linha em branco)…',
+    '(ou use 1- 2- 3- ou documento CENA 01 + ComfyUI)',
+  ].join('\n\n')
+}
+
+function formatLabelSuffix(format: DetectedScenePromptFormat): string {
+  if (format === 'blank_lines') return ' · separados por linha em branco'
+  if (format === 'numbered') return ' · lista numerada'
+  if (format === 'direction') return ' · documento CENA/CORTE'
+  return ''
+}
 
 export function NumberedPromptsModal({
   open,
   sceneCount,
   parsedCount,
+  mode,
+  detectedFormat,
   text,
   applying,
+  onModeChange,
   onChange,
   onPasteClipboard,
   onImportFile,
@@ -21,8 +67,11 @@ export function NumberedPromptsModal({
   open: boolean
   sceneCount: number
   parsedCount: number
+  mode: ScenePromptImportMode
+  detectedFormat: DetectedScenePromptFormat
   text: string
   applying: boolean
+  onModeChange: (mode: ScenePromptImportMode) => void
   onChange: (value: string) => void
   onPasteClipboard: () => void
   onImportFile: () => void
@@ -81,14 +130,38 @@ export function NumberedPromptsModal({
         onDrop={handleDrop}
       >
         <p className="text-sm text-muted">
-          Cole ou puxe do PC a lista <span className="font-medium text-text">1- 2- 3-</span> ou o
-          documento de direção (<span className="font-medium text-text">CENA</span> /{' '}
+          Cole ou puxe do PC prompts separados por{' '}
+          <span className="font-medium text-text">uma linha em branco</span>, a lista{' '}
+          <span className="font-medium text-text">1- 2- 3-</span> ou o documento de direção (
+          <span className="font-medium text-text">CENA</span> /{' '}
           <span className="font-medium text-text">CORTE</span>, inclusive{' '}
-          <span className="font-medium text-text">1- CENA 01</span>, com ou sem ```). Somente o
-          bloco <span className="font-medium text-text">ComfyUI</span> entra no campo de prompt.
-          No corte de banda ou instrumental, sem Comfy, entra o bloco{' '}
-          <span className="font-medium text-text">Veo</span>. Flow fica de fora.
+          <span className="font-medium text-text">1- CENA 01</span>, com ou sem ```). No documento
+          de direção, somente o bloco <span className="font-medium text-text">ComfyUI</span> entra
+          no campo de prompt (ou <span className="font-medium text-text">Veo</span> em corte sem
+          Comfy). Flow fica de fora.
         </p>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="mr-1 text-[11px] font-medium text-muted-2">Formato:</span>
+          {MODE_OPTIONS.map((option) => {
+            const active = mode === option.value
+            return (
+              <button
+                key={option.value}
+                type="button"
+                disabled={applying}
+                onClick={() => onModeChange(option.value)}
+                className={cn(
+                  'rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-50',
+                  active
+                    ? 'border-accent/50 bg-accent/15 text-accent'
+                    : 'border-border bg-bg/40 text-muted hover:border-border-soft hover:text-text',
+                )}
+              >
+                {option.label}
+              </button>
+            )
+          })}
+        </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button
             type="button"
@@ -122,9 +195,7 @@ export function NumberedPromptsModal({
         <textarea
           value={text}
           onChange={(event) => onChange(event.target.value)}
-          placeholder={
-            '1- CENA 01 — Título\nComfyUI\n```\nAnimate this supplied frame…\n```\n\n2- CENA 02 — …'
-          }
+          placeholder={placeholderForMode(mode)}
           spellCheck={false}
           className={cn(
             'h-56 w-full resize-none overflow-y-auto rounded-xl border bg-bg/50 px-3 py-2 font-mono text-[13px] leading-relaxed text-text placeholder:text-muted-2 transition-colors focus:border-accent/60 focus:outline-none',
@@ -133,10 +204,10 @@ export function NumberedPromptsModal({
         />
         <p className="text-xs text-muted">
           {parsedCount === 0
-            ? `${sceneCount} ${sceneCount === 1 ? 'cena' : 'cenas'} na fila. Lista numerada ou documento CENA/CORTE (.txt ou .md).`
+            ? `${sceneCount} ${sceneCount === 1 ? 'cena' : 'cenas'} na fila. Linha em branco, lista numerada ou documento CENA/CORTE (.txt ou .md).`
             : parsedCount === 1
-              ? '1 prompt reconhecido.'
-              : `${parsedCount} prompts reconhecidos.`}
+              ? `1 prompt reconhecido${formatLabelSuffix(detectedFormat)}.`
+              : `${parsedCount} prompts reconhecidos${formatLabelSuffix(detectedFormat)}.`}
         </p>
       </div>
     </Modal>

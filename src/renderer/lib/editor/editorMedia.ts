@@ -3,6 +3,8 @@ import { getAtlasApi } from '../api'
 
 export const EDITOR_ASSET_DRAG_TYPE = 'application/x-atlas-editor-asset'
 export const EDITOR_EFFECT_DRAG_TYPE = 'application/x-atlas-editor-effect'
+export const EDITOR_TEXT_DRAG_TYPE = 'application/x-atlas-editor-text'
+export const EDITOR_MOTION_PRESET_DRAG_TYPE = 'application/x-atlas-editor-motion-preset'
 
 /**
  * Preview usa o arquivo original (qualidade cheia).

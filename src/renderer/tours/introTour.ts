@@ -1,0 +1,71 @@
+import {
+  Compass,
+  Layers,
+  MessageSquare,
+  PanelLeft,
+  Search,
+  Sparkles,
+  Wand2,
+} from 'lucide-react'
+import type { TourStep } from './pageTours'
+
+export const INTRO_TOUR_STEPS: TourStep[] = [
+  {
+    id: 'welcome',
+    target: null,
+    icon: Sparkles,
+    kicker: 'Primeiro acesso',
+    title: 'Bem-vindo ao Atlas Studio',
+    body: 'O Atlas é o estúdio da sua produção musical. Faixas, cortes, prompts, agenda e pendências ficam no mesmo lugar.',
+    note: 'O passeio leva menos de um minuto. Esc pula, e dá para rever em Configurações.',
+  },
+  {
+    id: 'sidebar',
+    target: '[data-tour="sidebar"]',
+    icon: PanelLeft,
+    kicker: 'Navegação',
+    title: 'O mapa do estúdio',
+    body: 'O canal ativo fica no topo: calendário e atalhos seguem essa escolha. Abaixo estão Início, Música, Prompts, Canais, Shorts Studio e Tarefas.',
+  },
+  {
+    id: 'topbar',
+    target: '[data-tour="topbar"]',
+    icon: Search,
+    kicker: 'Atalhos',
+    title: 'Busque, crie e abra a conta',
+    body: 'A busca encontra projetos, canais e faixas. Novo cria projeto, canal ou tarefa a partir de qualquer tela. O perfil abre as configurações.',
+  },
+  {
+    id: 'modules',
+    target: '[data-tour="modules"]',
+    icon: Layers,
+    kicker: 'Produção',
+    title: 'Música',
+    body: 'Música organiza projeto, faixa, corte e prompt. A agenda e as pendências do dia ficam logo abaixo.',
+  },
+  {
+    id: 'ai',
+    target: '[data-tour="ai"]',
+    icon: Wand2,
+    kicker: 'Inteligência',
+    title: 'Conecte a IA do Atlas',
+    body: 'Este cartão mostra se o Codex e o Antigravity estão prontos. Com eles, o Atlas corta, analisa e sugere títulos. A vinculação fica em Configurações.',
+  },
+  {
+    id: 'chat',
+    target: '[data-tour="chat"]',
+    icon: MessageSquare,
+    kicker: 'Assistente',
+    title: 'Fale com o Atlas',
+    body: 'Este botão abre o chat. Peça um corte, um prompt ou uma ideia. O assistente acompanha o que você está produzindo.',
+  },
+  {
+    id: 'done',
+    target: null,
+    icon: Compass,
+    kicker: 'Pronto',
+    title: 'O estúdio é seu',
+    body: 'Escolha o canal, crie o primeiro projeto e publique no calendário. Quando quiser gerar com IA, vincule o Codex.',
+    note: 'Cada tela nova também tem um tutorial curto na primeira visita. Para rever a introdução: Configurações → Introdução.',
+  },
+]

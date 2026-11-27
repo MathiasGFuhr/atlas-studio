@@ -161,10 +161,16 @@ async function verifyLtxModels(
   baseUrl: string,
   dryRun: boolean,
 ): Promise<{ ok: boolean; message: string }> {
+  const modelLabel =
+    deps.getConfig().workflowPreset === 'ltx-2.5'
+      ? 'LTX-2.5'
+      : deps.getConfig().workflowPreset === 'custom'
+        ? 'do workflow'
+        : 'LTX-2.3'
   if (dryRun) {
-    return { ok: true, message: 'Simulação: modelos LTX-2.3 tratados como presentes.' }
+    return { ok: true, message: `Simulação: modelos ${modelLabel} tratados como presentes.` }
   }
-  if (deps.modelsPersistentlyVerified()) {
+  if (deps.getConfig().workflowPreset === 'ltx-2.3' && deps.modelsPersistentlyVerified()) {
     return {
       ok: true,
       message: 'Modelos LTX-2.3 confirmados no snapshot salvo (Network Volume / detecção).',
@@ -177,13 +183,13 @@ async function verifyLtxModels(
     const required = inventory.models.length
     const unknown = inventory.models.filter((model) => model.present == null).length
     if (present === required && required > 0) {
-      return { ok: true, message: `Modelos LTX-2.3: ${present}/${required} no ComfyUI.` }
+      return { ok: true, message: `Modelos ${modelLabel}: ${present}/${required} no ComfyUI.` }
     }
     if (unknown === required) {
       return {
         ok: false,
         message:
-          'Não foi possível listar os 5 modelos LTX-2.3 no ComfyUI. Rode a detecção com S3 ou verifique /models.',
+          `Não foi possível listar os modelos ${modelLabel} no ComfyUI. Rode a detecção com S3 ou verifique /models.`,
       }
     }
     const missing = inventory.models
@@ -191,7 +197,7 @@ async function verifyLtxModels(
       .map((model) => model.expectedFileName)
     return {
       ok: false,
-      message: `Modelos LTX-2.3 incompletos (${present}/${required}). Ausentes: ${missing.join(', ') || 'n/d'}.`,
+      message: `Modelos ${modelLabel} incompletos (${present}/${required}). Ausentes: ${missing.join(', ') || 'n/d'}.`,
     }
   } catch (error) {
     return {

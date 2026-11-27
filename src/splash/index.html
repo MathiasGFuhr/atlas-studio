@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; style-src 'unsafe-inline'; img-src 'none'"
+      content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:"
     />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Atlas Studio</title>
@@ -69,10 +69,27 @@
 
       .mark {
         position: relative;
-        width: 72px;
-        height: 72px;
+        width: 300px;
         display: grid;
         place-items: center;
+      }
+
+      .logo-img {
+        width: 100%;
+        height: auto;
+        display: block;
+        opacity: 0;
+        filter: blur(8px);
+        transform: scale(0.92) translateY(8px);
+        animation: logoIn 0.75s 0.15s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+      }
+
+      @keyframes logoIn {
+        to {
+          opacity: 1;
+          filter: blur(0);
+          transform: scale(1) translateY(0);
+        }
       }
 
       .dot {
@@ -277,8 +294,10 @@
         }
 
         .logo-fill,
+        .logo-img,
         h1,
         .tagline {
+          animation: none !important;
           opacity: 1;
           filter: none;
           transform: none;
@@ -295,23 +314,9 @@
       <div class="bloom" aria-hidden="true"></div>
       <div class="brand">
         <div class="mark">
-          <span class="dot" aria-hidden="true"></span>
-          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <defs>
-              <filter id="soft-glow" x="-40%" y="-40%" width="180%" height="180%">
-                <feGaussianBlur stdDeviation="0.8" result="blur" />
-                <feMerge>
-                  <feMergeNode in="blur" />
-                  <feMergeNode in="SourceGraphic" />
-                </feMerge>
-              </filter>
-            </defs>
-            <path class="logo-stroke" d="M4 18L12 4L20 18H15.5L12 11.5L8.5 18H4Z" />
-            <path class="logo-fill" d="M4 18L12 4L20 18H15.5L12 11.5L8.5 18H4Z" />
-          </svg>
+          <img class="logo-img" src="./logo.optimized.png" alt="Atlas Studio" draggable="false" />
           <span class="sheen" aria-hidden="true"></span>
         </div>
-        <h1>ATLAS STUDIO</h1>
         <p class="tagline">2.0 — O sistema de criação definitivo</p>
       </div>
       <p class="hint">Preparando seu workspace...</p>

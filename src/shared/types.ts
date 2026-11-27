@@ -1,4 +1,5 @@
 import type { WorldClock } from './worldClocks'
+import type { AtlasMotionSavedPreset } from './editor/atlasMotion/types'
 
 export type ScriptStatus = 'pronto' | 'em_revisao' | 'rascunho' | 'erro'
 export type ChannelVideoStatus = 'colocando' | 'editando' | 'agendando' | 'publicado'
@@ -44,6 +45,8 @@ export interface Project {
    * `flow` existe só na aba Flow e não entra na lista de vídeos.
    */
   workspace?: 'music' | 'flow'
+  /** Estado operacional no módulo Atlas Flow ('active' | 'paused'). */
+  flowStatus?: 'active' | 'paused'
   /** Nome do canal no momento da leitura. Calculado na leitura. */
   channelName?: string | null
   /** Caminho absoluto da pasta física vinculada. `null` enquanto não houver vínculo. */
@@ -70,7 +73,7 @@ export interface Project {
 }
 
 export type ProjectPatch = Partial<
-  Pick<Project, 'name' | 'description' | 'projectFolderPath' | 'channelId' | 'songLyrics'>
+  Pick<Project, 'name' | 'description' | 'projectFolderPath' | 'channelId' | 'songLyrics' | 'flowStatus'>
 >
 
 export interface Niche {
@@ -536,6 +539,10 @@ export interface AppSettings {
   musicExportFolder: string
   /** Fusos horários exibidos no topo do Início (upload por país/canal). */
   worldClocks: WorldClock[]
+  /** IDs dos modelos AtlasMotion marcados como favoritos no editor. */
+  motionFavoriteIds?: string[]
+  /** Modelos personalizados salvos pelo usuário no Music Motion Engine. */
+  motionSavedPresets?: AtlasMotionSavedPreset[]
 }
 
 export type CodexAuthState =
@@ -867,6 +874,15 @@ export const IPC = {
     exportAll: 'music:exportAll',
     chooseExportFolder: 'music:chooseExportFolder',
     adviseCuts: 'music:adviseCuts',
+    aiAutoCut: 'music:aiAutoCut',
+    analyzeIntelligence: 'music:analyzeIntelligence',
+    cancelIntelligence: 'music:cancelIntelligence',
+    getIntelligenceReport: 'music:getIntelligenceReport',
+    getIntelligenceHistory: 'music:getIntelligenceHistory',
+    restoreIntelligenceReport: 'music:restoreIntelligenceReport',
+    mutateIntelligenceReport: 'music:mutateIntelligenceReport',
+    environmentDiagnostics: 'music:environmentDiagnostics',
+    intelligenceProgress: 'music:intelligenceProgress',
     transcribe: 'music:transcribe',
     activeTranscriptions: 'music:activeTranscriptions',
     transcribeChanged: 'music:transcribeChanged',
@@ -1016,5 +1032,104 @@ export const IPC = {
     assetChanged: 'editor:assetChanged',
     exportProgress: 'editor:exportProgress',
     projectChanged: 'editor:projectChanged',
+  },
+  flowStudio: {
+    getStatus: 'flowStudio:getStatus',
+    regenerateToken: 'flowStudio:regenerateToken',
+    setActiveProject: 'flowStudio:setActiveProject',
+    getSnapshot: 'flowStudio:getSnapshot',
+    updateQueueOptions: 'flowStudio:updateQueueOptions',
+    upsertTag: 'flowStudio:upsertTag',
+    removeTag: 'flowStudio:removeTag',
+    setTagOnAllScenes: 'flowStudio:setTagOnAllScenes',
+    copyTagsFromProject: 'flowStudio:copyTagsFromProject',
+    syncFolder: 'flowStudio:syncFolder',
+    importPrompts: 'flowStudio:importPrompts',
+    updateScene: 'flowStudio:updateScene',
+    resetStatuses: 'flowStudio:resetStatuses',
+    clearScenes: 'flowStudio:clearScenes',
+    sendCommand: 'flowStudio:sendCommand',
+    openExtensionFolder: 'flowStudio:openExtensionFolder',
+    statusChanged: 'flowStudio:statusChanged',
+    snapshotChanged: 'flowStudio:snapshotChanged',
+    downloadIngested: 'flowStudio:downloadIngested',
+  },
+  flowVideo: {
+    getWorkspace: 'flowVideo:getWorkspace',
+    getCapabilities: 'flowVideo:getCapabilities',
+    getProviderConfig: 'flowVideo:getProviderConfig',
+    updateProviderConfig: 'flowVideo:updateProviderConfig',
+    startFlowPilot: 'flowVideo:startFlowPilot',
+    stopFlowPilot: 'flowVideo:stopFlowPilot',
+    openFlowLogin: 'flowVideo:openFlowLogin',
+    runDoctor: 'flowVideo:runDoctor',
+    runSelftest: 'flowVideo:runSelftest',
+    listFlowProjects: 'flowVideo:listFlowProjects',
+    getCredits: 'flowVideo:getCredits',
+    listProjectMedia: 'flowVideo:listProjectMedia',
+    downloadExistingMedia: 'flowVideo:downloadExistingMedia',
+    updateImageMeta: 'flowVideo:updateImageMeta',
+    syncImages: 'flowVideo:syncImages',
+    createBatch: 'flowVideo:createBatch',
+    updateBatch: 'flowVideo:updateBatch',
+    importScenes: 'flowVideo:importScenes',
+    addScene: 'flowVideo:addScene',
+    updateScene: 'flowVideo:updateScene',
+    duplicateScene: 'flowVideo:duplicateScene',
+    reorderScenes: 'flowVideo:reorderScenes',
+    removeScenes: 'flowVideo:removeScenes',
+    startBatch: 'flowVideo:startBatch',
+    pauseBatch: 'flowVideo:pauseBatch',
+    resumeBatch: 'flowVideo:resumeBatch',
+    cancelPendingOrActive: 'flowVideo:cancelPendingOrActive',
+    retryFailed: 'flowVideo:retryFailed',
+    regenerateScene: 'flowVideo:regenerateScene',
+    approveSceneImage: 'flowVideo:approveSceneImage',
+    rejectSceneImage: 'flowVideo:rejectSceneImage',
+    selectSceneVideoVersion: 'flowVideo:selectSceneVideoVersion',
+    confirmReconciliation: 'flowVideo:confirmReconciliation',
+    exportAsset: 'flowVideo:exportAsset',
+    exportBatch: 'flowVideo:exportBatch',
+    listProjectSummaries: 'flowVideo:listProjectSummaries',
+    getDefaultProjectRoot: 'flowVideo:getDefaultProjectRoot',
+    createFlowProject: 'flowVideo:createFlowProject',
+    duplicateFlowProject: 'flowVideo:duplicateFlowProject',
+    softDeleteScene: 'flowVideo:softDeleteScene',
+    restoreScene: 'flowVideo:restoreScene',
+    purgeScene: 'flowVideo:purgeScene',
+    softDeleteAsset: 'flowVideo:softDeleteAsset',
+    restoreAsset: 'flowVideo:restoreAsset',
+    purgeAsset: 'flowVideo:purgeAsset',
+    workspaceChanged: 'flowVideo:workspaceChanged',
+  },
+  aiStudio: {
+    listHub: 'aiStudio:listHub',
+    createRun: 'aiStudio:createRun',
+    getWorkspace: 'aiStudio:getWorkspace',
+    runMusicAnalysis: 'aiStudio:runMusicAnalysis',
+    updateCaptionCue: 'aiStudio:updateCaptionCue',
+    exportCaptions: 'aiStudio:exportCaptions',
+    approveConcept: 'aiStudio:approveConcept',
+    authorizePaidStage: 'aiStudio:authorizePaidStage',
+    revokeAuthorization: 'aiStudio:revokeAuthorization',
+    approveAndLockReference: 'aiStudio:approveAndLockReference',
+    rejectReference: 'aiStudio:rejectReference',
+    importManualReference: 'aiStudio:importManualReference',
+    updateScenePrompt: 'aiStudio:updateScenePrompt',
+    validateRunPrompts: 'aiStudio:validateRunPrompts',
+    importManualSceneAsset: 'aiStudio:importManualSceneAsset',
+    reviewSceneAsset: 'aiStudio:reviewSceneAsset',
+    enqueueGeneration: 'aiStudio:enqueueGeneration',
+    pauseRun: 'aiStudio:pauseRun',
+    resumeRun: 'aiStudio:resumeRun',
+    cancelPendingJobs: 'aiStudio:cancelPendingJobs',
+    reconcileExternalJob: 'aiStudio:reconcileExternalJob',
+    assembleNativeTimeline: 'aiStudio:assembleNativeTimeline',
+    exportLocalPreview: 'aiStudio:exportLocalPreview',
+    checkProvidersHealth: 'aiStudio:checkProvidersHealth',
+    updateRunSettings: 'aiStudio:updateRunSettings',
+    reviewMemory: 'aiStudio:reviewMemory',
+    runUpdated: 'aiStudio:runUpdated',
+    asyncJobUpdated: 'aiStudio:asyncJobUpdated',
   },
 } as const

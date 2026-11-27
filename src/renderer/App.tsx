@@ -6,17 +6,11 @@ import { AppSidebar } from './components/AppSidebar'
 import { TopBar } from './components/TopBar'
 import { ToastProvider } from './components/Toast'
 import { CreateActionsProvider } from './components/CreateActionsProvider'
-import { CodexLinkModal } from './components/CodexLinkModal'
-import { CodexOnboarding } from './components/CodexOnboarding'
-import { INTRO_TOUR_STEPS, ProductTour } from './components/ProductTour'
-import { PageTourHost } from './components/PageTourHost'
 import { RouteLoadingBar, RouteTransition } from './components/RouteTransition'
+import { INTRO_TOUR_STEPS } from './tours/introTour'
 import { PRODUCT_TOUR_REPLAY_EVENT } from './lib/productTourEvents'
-import { HomePage } from './pages/HomePage'
-import { LoginPage } from './pages/LoginPage'
-import { ChatDock } from './components/chat/ChatDock'
-import { TeamChatIncoming } from './components/team/TeamChatIncoming'
 import { getAtlasApi } from './lib/api'
+import { getCachedSettings } from './lib/initialDataCache'
 import { openAtlasChat } from './lib/chatEvents'
 import {
   getFabBottomClearance,
@@ -29,9 +23,8 @@ import { ShortsGenerationProvider } from './hooks/useShortsGeneration'
 import { MusicCaptionGenerationProvider } from './hooks/useMusicCaptionGeneration'
 import { ComfyQueueProvider } from './hooks/useComfyQueue'
 import { EditorExportProvider } from './hooks/useEditorExport'
-import { ComfyQueueDock } from './components/lipsync/ComfyQueueDock'
-import { EditorExportTopBar } from './components/editor/EditorExportTopBar'
 import {
+  MUSIC_AI_STUDIO_PATH,
   MUSIC_COVERS_PATH,
   MUSIC_FLOW_PATH,
   MUSIC_LIPSYNC_PATH,
@@ -39,8 +32,7 @@ import {
 } from '@shared/workspaceCapabilities'
 import { version as appVersion } from '../../package.json'
 import { AtlasLogo } from './components/AtlasLogo'
-import { shouldShowWelcome, WelcomeSplash } from './components/WelcomeSplash'
-import { shouldShowPremiereV2, WelcomePremiereV2 } from './components/WelcomePremiereV2'
+import { shouldShowPremiereV2, shouldShowWelcome } from './lib/welcomeVisibility'
 
 function AppVersionBadge({ version }: { version: string }) {
   const [bottom, setBottom] = useState(() => 12 + getFabBottomClearance())
@@ -66,6 +58,8 @@ function AppVersionBadge({ version }: { version: string }) {
  * os chunks são pré-carregados quando a janela fica ociosa (ver preloadPages).
  */
 const pageLoaders = {
+  home: () => import('./pages/HomePage'),
+  login: () => import('./pages/LoginPage'),
   projects: () => import('./pages/ProjectsPage'),
   projectDetail: () => import('./pages/ProjectDetailPage'),
   channels: () => import('./pages/ChannelsPage'),
@@ -75,6 +69,7 @@ const pageLoaders = {
   prompts: () => import('./pages/PromptsPage'),
   flowPrompts: () => import('./pages/FlowPromptsPage'),
   lipSync: () => import('./pages/LipSyncRefsPage'),
+  aiStudio: () => import('./pages/AiStudioPage'),
   settings: () => import('./pages/SettingsPage'),
   music: () => import('./pages/MusicPage'),
   musicEditor: () => import('./pages/MusicEditorPage'),
@@ -88,6 +83,50 @@ const pageLoaders = {
   teamChat: () => import('./pages/TeamChatPage'),
   financeiro: () => import('./pages/FinanceiroPage'),
 }
+
+const shellLoaders = {
+  chatDock: () => import('./components/chat/ChatDock'),
+  teamChatIncoming: () => import('./components/team/TeamChatIncoming'),
+  comfyQueueDock: () => import('./components/lipsync/ComfyQueueDock'),
+  editorExportTopBar: () => import('./components/editor/EditorExportTopBar'),
+  codexOnboarding: () => import('./components/CodexOnboarding'),
+  codexLinkModal: () => import('./components/CodexLinkModal'),
+  pageTourHost: () => import('./components/PageTourHost'),
+  welcomeSplash: () => import('./components/WelcomeSplash'),
+  welcomePremiere: () => import('./components/WelcomePremiereV2'),
+  productTour: () => import('./components/ProductTour'),
+}
+
+const HomePage = lazy(() => pageLoaders.home().then((m) => ({ default: m.HomePage })))
+const LoginPage = lazy(() => pageLoaders.login().then((m) => ({ default: m.LoginPage })))
+const ChatDock = lazy(() => shellLoaders.chatDock().then((m) => ({ default: m.ChatDock })))
+const TeamChatIncoming = lazy(() =>
+  shellLoaders.teamChatIncoming().then((m) => ({ default: m.TeamChatIncoming })),
+)
+const ComfyQueueDock = lazy(() =>
+  shellLoaders.comfyQueueDock().then((m) => ({ default: m.ComfyQueueDock })),
+)
+const EditorExportTopBar = lazy(() =>
+  shellLoaders.editorExportTopBar().then((m) => ({ default: m.EditorExportTopBar })),
+)
+const CodexOnboarding = lazy(() =>
+  shellLoaders.codexOnboarding().then((m) => ({ default: m.CodexOnboarding })),
+)
+const CodexLinkModal = lazy(() =>
+  shellLoaders.codexLinkModal().then((m) => ({ default: m.CodexLinkModal })),
+)
+const PageTourHost = lazy(() =>
+  shellLoaders.pageTourHost().then((m) => ({ default: m.PageTourHost })),
+)
+const WelcomeSplash = lazy(() =>
+  shellLoaders.welcomeSplash().then((m) => ({ default: m.WelcomeSplash })),
+)
+const WelcomePremiereV2 = lazy(() =>
+  shellLoaders.welcomePremiere().then((m) => ({ default: m.WelcomePremiereV2 })),
+)
+const ProductTour = lazy(() =>
+  shellLoaders.productTour().then((m) => ({ default: m.ProductTour })),
+)
 
 const ProjectsPage = lazy(() => pageLoaders.projects().then((m) => ({ default: m.ProjectsPage })))
 const ProjectDetailPage = lazy(() =>
@@ -108,6 +147,7 @@ const FlowPromptsPage = lazy(() =>
   pageLoaders.flowPrompts().then((m) => ({ default: m.FlowPromptsPage })),
 )
 const LipSyncRefsPage = lazy(() => pageLoaders.lipSync().then((m) => ({ default: m.LipSyncRefsPage })))
+const AiStudioPage = lazy(() => pageLoaders.aiStudio().then((m) => ({ default: m.AiStudioPage })))
 const SettingsPage = lazy(() => pageLoaders.settings().then((m) => ({ default: m.SettingsPage })))
 const MusicPage = lazy(() => pageLoaders.music().then((m) => ({ default: m.MusicPage })))
 const MusicEditorPage = lazy(() =>
@@ -171,6 +211,27 @@ function RouteFallback() {
   return <RouteLoadingBar />
 }
 
+function AppBootFallback() {
+  return (
+    <div className="relative flex h-full w-full flex-col items-center justify-center gap-5 overflow-hidden bg-[#030809] text-sm text-muted">
+      <div
+        aria-hidden
+        className="pointer-events-none absolute left-1/2 top-1/2 h-[28rem] w-[28rem] -translate-x-1/2 -translate-y-1/2 rounded-full bg-[radial-gradient(circle,rgb(53_191_155/0.14)_0%,transparent_68%)]"
+      />
+      <AtlasLogo
+        variant="horizontal"
+        className="atlas-rise relative h-auto w-56 drop-shadow-[0_20px_44px_rgb(0_0_0/0.85)]"
+      />
+      <div className="atlas-fade relative flex flex-col items-center gap-3" style={{ animationDelay: '120ms' }}>
+        <span className="text-xs uppercase tracking-[0.24em] text-muted-2">Abrindo o Atlas Studio...</span>
+        <span className="relative block h-[2px] w-36 overflow-hidden rounded-full bg-white/[0.08]">
+          <span className="atlas-route-bar" />
+        </span>
+      </div>
+    </div>
+  )
+}
+
 /** Mantém links antigos funcionando sem duplicar telas. */
 function LegacyRedirect({ to }: { to: (id: string) => string }) {
   const { id } = useParams<{ id: string }>()
@@ -205,8 +266,7 @@ export default function App() {
   settingsRef.current = settings
 
   useEffect(() => {
-    void api.settings
-      .get()
+    void getCachedSettings(api)
       .then((next) => {
         setSettings(next)
         if (!next.productTourCompleted) setTourOpen(true)
@@ -286,23 +346,15 @@ export default function App() {
   }, [codexAuth])
 
   if (session === 'loading') {
-    return (
-      <div className="atlas-shell flex h-full w-full flex-col items-center justify-center gap-5 text-sm text-muted">
-        <AtlasLogo variant="mark" className="atlas-rise h-14 w-14 rounded-2xl shadow-popover" />
-        <div className="atlas-fade flex flex-col items-center gap-3" style={{ animationDelay: '120ms' }}>
-          <span className="tracking-[-0.01em]">Abrindo o Atlas...</span>
-          <span className="relative block h-0.5 w-28 overflow-hidden rounded-full bg-border-soft">
-            <span className="atlas-route-bar" />
-          </span>
-        </div>
-      </div>
-    )
+    return <AppBootFallback />
   }
 
   if (!session.user) {
     return (
       <ToastProvider>
-        <LoginPage onSignedIn={setSession} />
+        <Suspense fallback={<AppBootFallback />}>
+          <LoginPage onSignedIn={setSession} />
+        </Suspense>
       </ToastProvider>
     )
   }
@@ -318,7 +370,9 @@ export default function App() {
         <EditorExportProvider>
         <ComfyQueueProvider>
         <div className="atlas-shell flex h-full w-full flex-col overflow-hidden text-text">
-          <EditorExportTopBar />
+          <Suspense fallback={null}>
+            <EditorExportTopBar />
+          </Suspense>
           <div className="flex min-h-0 flex-1 overflow-hidden">
           <AppSidebar codexStatus={codexAuth.status} accountId={session.user.id} />
           <div className="flex min-w-0 flex-1 flex-col bg-transparent">
@@ -337,6 +391,8 @@ export default function App() {
                 <Route path={MUSIC_PROMPTS_PATH} element={<PromptsPage />} />
                 <Route path={MUSIC_FLOW_PATH} element={<FlowPromptsPage />} />
                 <Route path={MUSIC_LIPSYNC_PATH} element={<LipSyncRefsPage />} />
+                <Route path={MUSIC_AI_STUDIO_PATH} element={<AiStudioPage />} />
+                <Route path={`${MUSIC_AI_STUDIO_PATH}/:runId`} element={<AiStudioPage />} />
                 <Route path="/flow" element={<Navigate to={MUSIC_FLOW_PATH} replace />} />
 
                 <Route path="/canais" element={<ChannelsPage />} />
@@ -393,55 +449,71 @@ export default function App() {
           </div>
           </div>
         </div>
-        <ChatDock />
-        <ComfyQueueDock />
-        <TeamChatIncoming accountId={session.user.id} />
+        <Suspense fallback={null}>
+          <ChatDock />
+          <ComfyQueueDock />
+          <TeamChatIncoming accountId={session.user.id} />
+        </Suspense>
         <AppVersionBadge version={appVersion} />
 
         {premiereOpen && tourChecked ? (
-          <WelcomePremiereV2
-            name={settings?.accountName?.trim() || session.user.name}
-            onDone={closePremiere}
-          />
+          <Suspense fallback={null}>
+            <WelcomePremiereV2
+              name={settings?.accountName?.trim() || session.user.name}
+              onDone={closePremiere}
+            />
+          </Suspense>
         ) : null}
 
         {welcomeOpen && !premiereOpen && tourChecked ? (
-          <WelcomeSplash
-            name={settings?.accountName?.trim() || session.user.name}
-            onDone={closeWelcome}
-          />
+          <Suspense fallback={null}>
+            <WelcomeSplash
+              name={settings?.accountName?.trim() || session.user.name}
+              onDone={closeWelcome}
+            />
+          </Suspense>
         ) : null}
 
-        <ProductTour
-          open={tourOpen && !welcomeOpen && !premiereOpen}
-          steps={INTRO_TOUR_STEPS}
-          aiConnected={codexAuth.isConnected}
-          offerConnect
-          focusHome
-          onComplete={finishTour}
-          onConnectAi={finishTourAndConnect}
-        />
-        <PageTourHost
-          ready={tourChecked}
-          blocked={welcomeOpen || premiereOpen || tourOpen || codexAuth.showOnboarding || linkModalOpen}
-          seen={settings?.seenProductTours ?? []}
-          onSeen={markPageTourSeen}
-          onActiveChange={setPageTourOpen}
-        />
+        {tourOpen && !welcomeOpen && !premiereOpen ? (
+          <Suspense fallback={null}>
+            <ProductTour
+              open
+              steps={INTRO_TOUR_STEPS}
+              aiConnected={codexAuth.isConnected}
+              offerConnect
+              focusHome
+              onComplete={finishTour}
+              onConnectAi={finishTourAndConnect}
+            />
+          </Suspense>
+        ) : null}
+        <Suspense fallback={null}>
+          <PageTourHost
+            ready={tourChecked}
+            blocked={welcomeOpen || premiereOpen || tourOpen || codexAuth.showOnboarding || linkModalOpen}
+            seen={settings?.seenProductTours ?? []}
+            onSeen={markPageTourSeen}
+            onActiveChange={setPageTourOpen}
+          />
+        </Suspense>
 
         {/* Onboarding modal - first run only, depois do tour */}
-        <CodexOnboarding
-          open={tourChecked && !welcomeOpen && !tourOpen && !pageTourOpen && codexAuth.showOnboarding}
-          onLink={handleOnboardingLink}
-          onSkip={handleOnboardingSkip}
-        />
+        {tourChecked && !welcomeOpen && !tourOpen && !pageTourOpen && codexAuth.showOnboarding ? (
+          <Suspense fallback={null}>
+            <CodexOnboarding open onLink={handleOnboardingLink} onSkip={handleOnboardingSkip} />
+          </Suspense>
+        ) : null}
 
         {/* Link/unlink modal */}
-        <CodexLinkModal
-          open={linkModalOpen}
-          codexAuth={codexAuth}
-          onClose={() => setLinkModalOpen(false)}
-        />
+        {linkModalOpen ? (
+          <Suspense fallback={null}>
+            <CodexLinkModal
+              open
+              codexAuth={codexAuth}
+              onClose={() => setLinkModalOpen(false)}
+            />
+          </Suspense>
+        ) : null}
         </ComfyQueueProvider>
         </EditorExportProvider>
         </MusicCaptionGenerationProvider>

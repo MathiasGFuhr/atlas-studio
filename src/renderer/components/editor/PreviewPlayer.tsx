@@ -1,7 +1,9 @@
 import {
+  forwardRef,
   memo,
   useCallback,
   useEffect,
+  useImperativeHandle,
   useMemo,
   useRef,
   useState,
@@ -10,11 +12,21 @@ import {
 } from 'react'
 import { resolveAnimationStyle } from '@shared/editor/animationsCatalog'
 import { clipCssFilter, clipEffectOverlays } from '@shared/editor/effectsCatalog'
+import {
+  AtlasMotion,
+  defaultPropertiesForModel,
+  ensureMotionModelLoaded,
+  motionModelMetaById,
+  normalizeMotionProperties,
+  releaseCanvasMemory,
+  type AtlasMotionProperties,
+} from '@shared/editor/atlasMotion'
 import { aspectRatioValue, type EditorAsset, type EditorClip, type EditorTimeline } from '@shared/editor/types'
 import {
   clipDuration,
   clipEnd,
   isEffectClip,
+  isMotionTextClip,
   isTextClip,
   sourceTimeAt,
   timelineDuration,
@@ -22,6 +34,11 @@ import {
 import { watermarkCssPosition } from '@shared/editor/watermark'
 import type { PlaybackStore } from '../../lib/editor/playbackStore'
 import { assetPlaybackUrl } from '../../lib/editor/editorMedia'
+import {
+  MotionTitleLayer,
+  type AuditionMotionState,
+  type BackdropMediaElement,
+} from './MotionTitleOverlay'
 import { TextOverlay } from './TextOverlay'
 
 /** Clipes montados um pouco antes de entrar, para o corte não piscar preto. */
@@ -53,6 +70,18 @@ const IDENTITY_TRANSITION: TransitionStyle = {
   clipPath: '',
 }
 
+export type PreviewScaleOption = 'fit' | '0.75' | '0.5'
+
+export type PreviewPlayerHandle = {
+  captureFramePng: () => Promise<{ blob: Blob; width: number; height: number } | null>
+}
+
+function resolveSnapshotDimensions(aspect: EditorTimeline['aspect']): { width: number; height: number } {
+  if (aspect === '9:16') return { width: 1080, height: 1920 }
+  if (aspect === '1:1') return { width: 1080, height: 1080 }
+  return { width: 1920, height: 1080 }
+}
+
 function nearKey(timeline: EditorTimeline, time: number): string {
   const from = time - KEEP_BEHIND
   const to = time + PRELOAD_AHEAD
@@ -68,7 +97,10 @@ function nearKey(timeline: EditorTimeline, time: number): string {
 
 function activeTextKey(timeline: EditorTimeline, time: number): string {
   return timeline.clips
-    .filter((clip) => isTextClip(clip) && clip.start <= time && time < clipEnd(clip))
+    .filter(
+      (clip) =>
+        isTextClip(clip) && !isMotionTextClip(clip) && clip.start <= time && time < clipEnd(clip),
+    )
     .map((clip) => clip.id)
     .join('|')
 }
@@ -186,6 +218,7 @@ function applyVisualStyle(
   clip: EditorClip,
   visible: boolean,
   time: number,
+  bypassEffects: boolean,
 ) {
   if (el instanceof HTMLAudioElement) return
   const duration = clipDuration(clip)
@@ -198,7 +231,7 @@ function applyVisualStyle(
   const scale = Number.isFinite(clip.scale) ? clip.scale : 1
   const scalePart = scale === 1 ? '' : `scale(${scale})`
   const transforms = [scalePart, anim.transform, trans.transform].filter(Boolean)
-  const effectFilter = visible ? clipCssFilter(clip.effects) : ''
+  const effectFilter = visible && !bypassEffects ? clipCssFilter(clip.effects) : ''
   const filters = [effectFilter, anim.filter, trans.filter].filter(Boolean)
   el.style.opacity = String(opacity)
   el.style.transform = transforms.join(' ')
@@ -220,17 +253,23 @@ function playbackVolume(clip: EditorClip, time: number): number {
   return Math.max(0, Math.min(1, gain))
 }
 
-function syncMedia(entry: MediaEntry, time: number, playing: boolean, fps: number) {
+function syncMedia(
+  entry: MediaEntry,
+  time: number,
+  playing: boolean,
+  fps: number,
+  bypassEffects: boolean,
+) {
   const { clip, el } = entry
   const active = clip.start <= time && time < clipEnd(clip)
   if (el instanceof HTMLImageElement) {
-    applyVisualStyle(el, clip, active && entry.visible, time)
+    applyVisualStyle(el, clip, active && entry.visible, time, bypassEffects)
     return
   }
   if (!active) {
     if (!el.paused) el.pause()
     entry.playPending = false
-    applyVisualStyle(el, clip, false, time)
+    applyVisualStyle(el, clip, false, time, bypassEffects)
     if (
       clip.start > time &&
       el.readyState >= 1 &&
@@ -241,7 +280,7 @@ function syncMedia(entry: MediaEntry, time: number, playing: boolean, fps: numbe
     }
     return
   }
-  applyVisualStyle(el, clip, entry.visible, time)
+  applyVisualStyle(el, clip, entry.visible, time, bypassEffects)
   el.muted = !entry.audible
   el.volume = playbackVolume(clip, time)
   const target = sourceTimeAt(clip, time)
@@ -336,9 +375,11 @@ const PreviewMediaElement = memo(function PreviewMediaElement({
 const FrameOverlaysLayer = memo(function FrameOverlaysLayer({
   timeline,
   store,
+  disabled,
 }: {
   timeline: EditorTimeline
   store: PlaybackStore
+  disabled?: boolean
 }) {
   const timelineRef = useRef(timeline)
   timelineRef.current = timeline
@@ -346,9 +387,9 @@ const FrameOverlaysLayer = memo(function FrameOverlaysLayer({
     activeOverlayKey(timelineRef.current, store.getTime()),
   )
   const overlays = useMemo(() => {
-    if (!overlayKey) return []
+    if (disabled || !overlayKey) return []
     return clipEffectOverlays(activeEffectStack(timeline, store.getTime()))
-  }, [overlayKey, store, timeline])
+  }, [disabled, overlayKey, store, timeline])
 
   if (overlays.length === 0) return null
   return (
@@ -427,15 +468,35 @@ const TextOverlayLayer = memo(function TextOverlayLayer({
   )
 })
 
-export function PreviewPlayer({
-  timeline,
-  assets,
-  store,
-}: {
-  timeline: EditorTimeline
-  assets: Map<string, EditorAsset>
-  store: PlaybackStore
-}) {
+export const PreviewPlayer = forwardRef<
+  PreviewPlayerHandle,
+  {
+    timeline: EditorTimeline
+    assets: Map<string, EditorAsset>
+    store: PlaybackStore
+    previewScale?: PreviewScaleOption
+    compareMode?: boolean
+    selectedMotionClip?: EditorClip | null
+    auditionMotion?: AuditionMotionState | null
+    onPatchMotionProperties?: (patch: Partial<AtlasMotionProperties>) => void
+    onInsertAuditionToTimeline?: () => void
+    onCloseAudition?: () => void
+  }
+>(function PreviewPlayer(
+  {
+    timeline,
+    assets,
+    store,
+    previewScale = 'fit',
+    compareMode = false,
+    selectedMotionClip,
+    auditionMotion,
+    onPatchMotionProperties,
+    onInsertAuditionToTimeline,
+    onCloseAudition,
+  },
+  ref,
+) {
   const containerRef = useRef<HTMLDivElement>(null)
   const stageRef = useRef<HTMLDivElement>(null)
   const [box, setBox] = useState({ width: 0, height: 0 })
@@ -443,6 +504,10 @@ export function PreviewPlayer({
   const wmRefs = useRef(new Map<string, HTMLImageElement>())
   const timelineRef = useRef(timeline)
   timelineRef.current = timeline
+  const compareRef = useRef(compareMode)
+  compareRef.current = compareMode
+  const auditionRef = useRef(auditionMotion)
+  auditionRef.current = auditionMotion
 
   const key = useSyncExternalStore(store.subscribe, () => nearKey(timelineRef.current, store.getTime()))
   const nearIds = useMemo(() => new Set(key ? key.split('|') : []), [key])
@@ -462,7 +527,6 @@ export function PreviewPlayer({
           (clip) =>
             !isEffectClip(clip) && !isTextClip(clip) && nearIds.has(clip.id) && trackById.has(clip.trackId),
         )
-        // Faixa de vídeo mais alta na lista fica por cima: entra por último no DOM.
         .sort((a, b) => (trackOrder.get(b.trackId) ?? 0) - (trackOrder.get(a.trackId) ?? 0)),
     [nearIds, timeline.clips, trackById, trackOrder],
   )
@@ -471,13 +535,14 @@ export function PreviewPlayer({
     const tl = timelineRef.current
     const time = store.getTime()
     const playing = store.isPlaying()
+    const bypass = compareRef.current
 
     for (const entry of entries.current.values()) {
-      syncMedia(entry, time, playing, tl.fps)
+      syncMedia(entry, time, playing, tl.fps, bypass)
     }
 
     if (stageRef.current) {
-      const nextFilter = activeEffectCss(tl, time)
+      const nextFilter = bypass ? '' : activeEffectCss(tl, time)
       if (stageRef.current.style.filter !== nextFilter) {
         stageRef.current.style.filter = nextFilter
       }
@@ -508,24 +573,32 @@ export function PreviewPlayer({
       entry.audible = !track.muted && !clip.muted
     }
     syncAll()
-  }, [clipById, syncAll, timeline.watermarks, timeline.clips, trackById])
+  }, [clipById, compareMode, syncAll, timeline.watermarks, timeline.clips, trackById])
 
   useEffect(() => {
     const node = containerRef.current
     if (!node) return
     const ratio = aspectRatioValue(timeline.aspect)
+    const scaleFactor =
+      previewScale === '0.75' ? 0.75 : previewScale === '0.5' ? 0.5 : 1
+
     const measure = () => {
       const width = node.clientWidth
       const height = node.clientHeight
       if (!width || !height) return
-      if (width / height > ratio) setBox({ width: Math.floor(height * ratio), height })
-      else setBox({ width, height: Math.floor(width / ratio) })
+      const availW = Math.max(80, Math.floor(width * scaleFactor))
+      const availH = Math.max(80, Math.floor(height * scaleFactor))
+      if (availW / availH > ratio) {
+        setBox({ width: Math.floor(availH * ratio), height: availH })
+      } else {
+        setBox({ width: availW, height: Math.floor(availW / ratio) })
+      }
     }
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(node)
     return () => observer.disconnect()
-  }, [timeline.aspect])
+  }, [previewScale, timeline.aspect])
 
   const register = useCallback(
     (clipId: string, el: MediaEl | null) => {
@@ -547,21 +620,202 @@ export function PreviewPlayer({
         playPending: false,
       }
       entries.current.set(clipId, entry)
-      syncMedia(entry, store.getTime(), store.isPlaying(), timelineRef.current.fps)
+      syncMedia(
+        entry,
+        store.getTime(),
+        store.isPlaying(),
+        timelineRef.current.fps,
+        compareRef.current,
+      )
     },
     [store],
   )
 
+  const getBackdropMedia = useCallback((): BackdropMediaElement => {
+    const time = store.getTime()
+    let best: { order: number; el: HTMLVideoElement | HTMLImageElement } | null = null
+    for (const entry of entries.current.values()) {
+      if (!entry.visible || entry.el instanceof HTMLAudioElement) continue
+      if (entry.clip.start <= time && time < clipEnd(entry.clip)) {
+        const ord = trackOrder.get(entry.clip.trackId) ?? 999
+        if (!best || ord < best.order) {
+          best = { order: ord, el: entry.el }
+        }
+      }
+    }
+    return best?.el ?? null
+  }, [store, trackOrder])
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      captureFramePng: async () => {
+        const tl = timelineRef.current
+        const time = store.getTime()
+        const bypass = compareRef.current
+        const { width: W, height: H } = resolveSnapshotDimensions(tl.aspect)
+
+        const outCanvas = document.createElement('canvas')
+        outCanvas.width = W
+        outCanvas.height = H
+        const ctx = outCanvas.getContext('2d')
+        if (!ctx) return null
+
+        ctx.fillStyle = '#000000'
+        ctx.fillRect(0, 0, W, H)
+
+        // 1. Mídia visível ordenada de baixo para cima
+        const activeMediaEntries = [...entries.current.values()]
+          .filter(
+            (e) =>
+              e.visible &&
+              !(e.el instanceof HTMLAudioElement) &&
+              e.clip.start <= time &&
+              time < clipEnd(e.clip),
+          )
+          .sort(
+            (a, b) =>
+              (trackOrder.get(b.clip.trackId) ?? 0) - (trackOrder.get(a.clip.trackId) ?? 0),
+          )
+
+        const globalFxFilter = bypass ? '' : activeEffectCss(tl, time)
+
+        for (const entry of activeMediaEntries) {
+          const mediaEl = entry.el as HTMLVideoElement | HTMLImageElement
+          const srcW =
+            mediaEl instanceof HTMLVideoElement ? mediaEl.videoWidth : mediaEl.naturalWidth
+          const srcH =
+            mediaEl instanceof HTMLVideoElement ? mediaEl.videoHeight : mediaEl.naturalHeight
+          if (!srcW || !srcH) continue
+
+          const fitScale =
+            entry.clip.fit === 'cover' ? Math.max(W / srcW, H / srcH) : Math.min(W / srcW, H / srcH)
+          const userScale = Number.isFinite(entry.clip.scale) ? entry.clip.scale : 1
+          const drawW = srcW * fitScale * userScale
+          const drawH = srcH * fitScale * userScale
+          const drawX = (W - drawW) / 2
+          const drawY = (H - drawH) / 2
+
+          ctx.save()
+          ctx.globalAlpha = Math.max(0, Math.min(1, entry.clip.opacity))
+          const clipFilter = bypass ? '' : clipCssFilter(entry.clip.effects)
+          const combinedFilter = [clipFilter, globalFxFilter].filter(Boolean).join(' ')
+          ctx.filter = combinedFilter || 'none'
+          ctx.drawImage(mediaEl, drawX, drawY, drawW, drawH)
+          ctx.restore()
+        }
+
+        // 2. Títulos animados AtlasMotion ativos ou prévia de audição
+        const titleCanvas = document.createElement('canvas')
+        titleCanvas.width = W
+        titleCanvas.height = H
+        const titleCtx = titleCanvas.getContext('2d', { alpha: true })
+
+        if (titleCtx) {
+          const backdrop = getBackdropMedia()
+          const currentAudition = auditionRef.current
+          if (currentAudition && !selectedMotionClip) {
+            await ensureMotionModelLoaded(currentAudition.templateId)
+            const elapsedAttr = containerRef.current
+              ?.querySelector('[data-audition-elapsed]')
+              ?.getAttribute('data-audition-elapsed')
+            const elapsedSec = elapsedAttr ? Math.max(0.04, Number(elapsedAttr)) : 1.2
+            const renderProps =
+              currentAudition.templateId === 'V725' &&
+              currentAudition.properties.useBackdropMedia !== false &&
+              backdrop
+                ? { ...currentAudition.properties, media: backdrop }
+                : currentAudition.properties
+            AtlasMotion.renderAt(titleCtx, currentAudition.templateId, renderProps, elapsedSec)
+            ctx.drawImage(titleCanvas, 0, 0)
+          } else {
+            const activeMotionClips = tl.clips
+              .filter((clip) => {
+                if (!isMotionTextClip(clip) || !(clip.start <= time && time < clipEnd(clip))) {
+                  return false
+                }
+                const tr = trackById.get(clip.trackId)
+                return Boolean(tr && tr.kind === 'text' && !tr.hidden)
+              })
+              .sort(
+                (a, b) => (trackOrder.get(b.trackId) ?? 0) - (trackOrder.get(a.trackId) ?? 0),
+              )
+
+            for (const clip of activeMotionClips) {
+              if (!clip.text) continue
+              await ensureMotionModelLoaded(clip.text.templateId)
+              const meta = motionModelMetaById(clip.text.templateId)
+              const base = defaultPropertiesForModel(meta?.options)
+              const props = clip.text.motion
+                ? normalizeMotionProperties(clip.text.motion, base)
+                : base
+              const localSeconds = Math.max(0, clip.inPoint + (time - clip.start))
+              const renderProps =
+                clip.text.templateId === 'V725' && props.useBackdropMedia !== false && backdrop
+                  ? { ...props, media: backdrop }
+                  : props
+              AtlasMotion.renderAt(titleCtx, clip.text.templateId, renderProps, localSeconds)
+              ctx.drawImage(titleCanvas, 0, 0)
+            }
+          }
+          releaseCanvasMemory(titleCanvas)
+        }
+
+        // 3. Marcas d'água visíveis
+        for (const wm of tl.watermarks) {
+          const imgEl = wmRefs.current.get(wm.id)
+          if (!imgEl || !imgEl.naturalWidth || !imgEl.naturalHeight) continue
+          const drawW = W * wm.scale
+          const drawH = (drawW * imgEl.naturalHeight) / imgEl.naturalWidth
+          const marginX = W * wm.margin
+          const marginY = H * wm.margin
+          const drawX =
+            wm.corner === 'top-right' || wm.corner === 'bottom-right'
+              ? W - marginX - drawW
+              : marginX
+          const drawY =
+            wm.corner === 'bottom-left' || wm.corner === 'bottom-right'
+              ? H - marginY - drawH
+              : marginY
+          ctx.save()
+          ctx.globalAlpha = Math.max(0, Math.min(1, wm.opacity))
+          ctx.drawImage(imgEl, drawX, drawY, drawW, drawH)
+          ctx.restore()
+        }
+
+        const blob = await new Promise<Blob | null>((resolve) =>
+          outCanvas.toBlob((b) => resolve(b), 'image/png'),
+        )
+        releaseCanvasMemory(outCanvas)
+        return blob ? { blob, width: W, height: H } : null
+      },
+    }),
+    [getBackdropMedia, selectedMotionClip, store, trackById, trackOrder],
+  )
+
   const empty = timeline.clips.length === 0
+  const auditionMeta = auditionMotion ? motionModelMetaById(auditionMotion.templateId) : null
+  const previewTagText = auditionMotion
+    ? `PRÉVIA · ${auditionMotion.presetName || auditionMeta?.name || auditionMotion.templateId}`
+    : compareMode
+      ? 'COMPARAÇÃO A/B · ORIGINAL SEM EFEITOS'
+      : empty
+        ? 'SEM MÍDIA'
+        : 'PROGRAMA'
 
   return (
     <div ref={containerRef} className="relative flex h-full w-full items-center justify-center">
+      <span className="pointer-events-none absolute left-2.5 top-2 z-30 rounded-[3px] border border-white/10 bg-black/75 px-2 py-0.5 text-[10px] font-medium tracking-wide text-text/90">
+        {previewTagText}
+      </span>
+
       <div
+        data-preview-stage
         onClick={() => {
           if (!empty) store.toggle()
         }}
         title={empty ? undefined : 'Clique para dar play / pausar'}
-        className="relative overflow-hidden rounded-md bg-black shadow-card ring-1 ring-border-soft"
+        className="relative overflow-hidden rounded-[4px] bg-black shadow-[0_6px_32px_rgba(0,0,0,0.55)] ring-1 ring-border-soft"
         style={{ width: box.width, height: box.height, cursor: empty ? 'default' : 'pointer' }}
       >
         <div ref={stageRef} className="absolute inset-0">
@@ -581,13 +835,30 @@ export function PreviewPlayer({
             )
           })}
         </div>
-        {empty ? (
+        {empty && !auditionMotion ? (
           <div className="absolute inset-0 flex items-center justify-center p-6 text-center text-xs leading-relaxed text-muted-2">
-            Arraste vídeos da biblioteca para a timeline para começar.
+            Arraste vídeos, músicas ou títulos da biblioteca para a timeline para começar.
           </div>
         ) : null}
-        <FrameOverlaysLayer timeline={timeline} store={store} />
-        <TextOverlayLayer timeline={timeline} store={store} frameWidth={box.width} frameHeight={box.height} />
+        <FrameOverlaysLayer timeline={timeline} store={store} disabled={compareMode} />
+        <TextOverlayLayer
+          timeline={timeline}
+          store={store}
+          frameWidth={box.width}
+          frameHeight={box.height}
+        />
+        <MotionTitleLayer
+          timeline={timeline}
+          store={store}
+          frameWidth={box.width}
+          frameHeight={box.height}
+          selectedMotionClip={selectedMotionClip}
+          auditionMotion={auditionMotion}
+          getBackdropMedia={getBackdropMedia}
+          onPatchMotionProperties={onPatchMotionProperties}
+          onInsertAuditionToTimeline={onInsertAuditionToTimeline}
+          onCloseAudition={onCloseAudition}
+        />
         {timeline.watermarks.map((watermark) => {
           const watermarkAsset = assets.get(watermark.assetId)
           const watermarkSrc =
@@ -618,4 +889,4 @@ export function PreviewPlayer({
       </div>
     </div>
   )
-}
+})

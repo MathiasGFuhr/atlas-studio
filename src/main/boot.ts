@@ -12,6 +12,10 @@ import { createAgentModelCatalog } from './services/agents/createAgentModelCatal
 import { getWorkspaceRoot } from './paths'
 import { settingsRepository } from './repositories/settingsRepository'
 import { registerAtlasMediaProtocol } from './services/media/atlasMediaProtocol'
+import { flowStudioService } from './services/flow'
+import { flowVideoQueueService } from './services/flow/video/FlowVideoQueueService'
+import { startElectronInProcessCentralBroker } from './services/aiStudio/mcp/atlasCentralBroker'
+import { defaultAiStudioAsyncJobManager } from './services/aiStudio/AiStudioAsyncJobManager'
 
 let mainWindow: BrowserWindow | null = null
 let codexService: CodexService | null = null
@@ -68,6 +72,9 @@ export async function bootAtlasApp(): Promise<{
 }> {
   const workspaceRoot = getWorkspaceRoot()
   await initDatabase(workspaceRoot)
+  if (process.env.ATLAS_DISABLE_INPROCESS_BROKER !== '1') {
+    await startElectronInProcessCentralBroker()
+  }
   registerAtlasMediaProtocol()
   migratePackagedPaths(workspaceRoot)
 
@@ -110,6 +117,11 @@ export async function bootAtlasApp(): Promise<{
     agentModelCatalog,
     getMainWindow,
   })
+
+  void flowStudioService.start({ getWindow: getMainWindow }).catch(() => undefined)
+  flowVideoQueueService.attachWindow(getMainWindow)
+  void flowVideoQueueService.reconcileOnBoot().catch(() => undefined)
+  void defaultAiStudioAsyncJobManager.recoverInterruptedJobsOnBoot().catch(() => undefined)
 
   void runtimeManager
     .initialize()

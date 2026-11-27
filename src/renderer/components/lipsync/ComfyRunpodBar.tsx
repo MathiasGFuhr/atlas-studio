@@ -1,7 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { FileJson, PlugZap, RefreshCw } from 'lucide-react'
-import type { ComfyConfig, ComfyConnectionInfo } from '@shared/comfy'
-import { DEFAULT_COMFY_CONFIG } from '@shared/comfy'
+import { FileJson, KeyRound, PlugZap, RefreshCw } from 'lucide-react'
+import type { ComfyBuiltInPreset, ComfyConfig, ComfyConnectionInfo } from '@shared/comfy'
+import {
+  COMFY_BUILT_IN_PRESETS,
+  COMFY_WORKFLOW_PRESET_LABELS,
+  DEFAULT_COMFY_CONFIG,
+} from '@shared/comfy'
 import { toUserFacingError } from '@shared/userFacingError'
 import { Button } from '../Button'
 import { getAtlasApi } from '../../lib/api'
@@ -17,6 +21,8 @@ export function ComfyRunpodBar() {
   const [config, setConfig] = useState<ComfyConfig>(queue.config ?? DEFAULT_COMFY_CONFIG)
   const [baseUrl, setBaseUrl] = useState(queue.config?.baseUrl ?? '')
   const [connection, setConnection] = useState<ComfyConnectionInfo | null>(null)
+  const [comfyAuthToken, setComfyAuthToken] = useState('')
+  const [showAuthInput, setShowAuthInput] = useState(false)
   const [busy, setBusy] = useState(false)
   const dirty = baseUrl.trim() !== config.baseUrl
   const autoTried = useRef(false)
@@ -88,6 +94,50 @@ export function ComfyRunpodBar() {
     }
   }
 
+  async function saveAuthAndTest() {
+    if (!comfyAuthToken.trim()) return
+    setBusy(true)
+    setConnection(null)
+    try {
+      const next = await api.comfy.saveConfig({
+        baseUrl,
+        queueSize: config.queueSize,
+        durationPadding: config.durationPadding,
+        trimToAudio: config.trimToAudio,
+        comfyAuthToken: comfyAuthToken.trim(),
+      })
+      setComfyAuthToken('')
+      setConfig(next)
+      setBaseUrl(next.baseUrl)
+      queue.setConfig(next)
+      const result = await api.comfy.testConnection(next.baseUrl)
+      setConnection(result)
+      if (result.ok) {
+        setShowAuthInput(false)
+        push('ComfyUI autenticado e conectado.', 'success')
+      }
+    } catch (error) {
+      pushError(error, 'Não foi possível salvar a senha/token do ComfyUI.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function clearAuth() {
+    setBusy(true)
+    try {
+      const next = await api.comfy.saveConfig({ comfyAuthToken: '' })
+      setComfyAuthToken('')
+      setConfig(next)
+      queue.setConfig(next)
+      push('Voltou para a senha padrão do ComfyUI.', 'success')
+    } catch (error) {
+      pushError(error, 'Não foi possível remover a senha/token do ComfyUI.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function importWorkflow() {
     setBusy(true)
     try {
@@ -104,21 +154,76 @@ export function ComfyRunpodBar() {
     }
   }
 
+  async function selectPreset(preset: ComfyBuiltInPreset) {
+    if (config.workflowPreset === preset) return
+    setBusy(true)
+    try {
+      const next = await api.comfy.saveConfig({ workflowPreset: preset })
+      setConfig(next)
+      if (!dirty) setBaseUrl(next.baseUrl)
+      queue.setConfig(next)
+      push(`Workflow ${COMFY_WORKFLOW_PRESET_LABELS[preset]} selecionado.`, 'success')
+    } catch (error) {
+      pushError(error, 'Não foi possível trocar o modelo do workflow.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const activeWorkflowLabel =
+    config.workflowPreset === 'custom'
+      ? config.workflowName || 'Personalizado'
+      : COMFY_WORKFLOW_PRESET_LABELS[config.workflowPreset]
+
   const hint = connection
     ? connection.ok
-      ? [connection.message, connection.gpu, connection.vramTotalGb ? `${connection.vramTotalGb} GB` : '']
+      ? [
+          connection.message,
+          activeWorkflowLabel,
+          connection.gpu,
+          connection.vramTotalGb ? `${connection.vramTotalGb} GB` : '',
+        ]
           .filter(Boolean)
           .join(' · ')
       : connection.message
     : config.hasRunpodApiKey
-      ? `A URL é puxada sozinha quando o pod liga. Workflow: ${config.workflowName || 'importe uma vez'}`
-      : config.workflowName
-        ? 'Cole a chave da API do RunPod nas Configurações (uma vez) para puxar a URL sozinha.'
-        : 'Cole a URL do pod, ou a chave da API nas Configurações, e importe o workflow uma vez.'
+      ? `A URL é puxada sozinha quando o pod liga. Modelo ativo: ${activeWorkflowLabel}`
+      : `Modelo ativo: ${activeWorkflowLabel} · Cole a chave da API do RunPod nas Configurações (uma vez) para puxar a URL sozinha.`
 
   return (
     <div className="mb-3 rounded-2xl border border-border bg-card px-3 py-2.5">
       <div className="flex flex-wrap items-center gap-2">
+        <div
+          role="group"
+          aria-label="Versão do workflow LTX"
+          className="inline-flex h-9 shrink-0 items-center gap-0.5 rounded-xl border border-border bg-bg/50 p-1"
+        >
+          {COMFY_BUILT_IN_PRESETS.map((preset) => {
+            const active = config.workflowPreset === preset
+            return (
+              <button
+                key={preset}
+                type="button"
+                disabled={busy}
+                onClick={() => void selectPreset(preset)}
+                className={cn(
+                  'h-7 rounded-lg px-2.5 text-xs font-semibold transition-colors disabled:opacity-50',
+                  active ? 'bg-accent/15 text-accent' : 'text-muted hover:bg-hover hover:text-text',
+                )}
+              >
+                {COMFY_WORKFLOW_PRESET_LABELS[preset]}
+              </button>
+            )
+          })}
+          {config.workflowPreset === 'custom' ? (
+            <span
+              className="inline-flex h-7 items-center rounded-lg bg-accent/15 px-2.5 text-xs font-semibold text-accent"
+              title={config.workflowName}
+            >
+              Custom
+            </span>
+          ) : null}
+        </div>
         <label className="flex min-w-[16rem] flex-1 items-center gap-2">
           <span className="shrink-0 text-xs font-medium text-muted">RunPod</span>
           <input
@@ -161,6 +266,18 @@ export function ComfyRunpodBar() {
         >
           Testar
         </Button>
+        {config.hasComfyAuth ? (
+          <Button
+            variant="secondary"
+            className="h-9 border-accent/40 px-2.5 py-0 text-xs text-accent"
+            icon={<KeyRound className="h-3.5 w-3.5" />}
+            disabled={busy}
+            title="Senha personalizada salva no ComfyUI"
+            onClick={() => setShowAuthInput((prev) => !prev)}
+          >
+            Auth custom
+          </Button>
+        ) : null}
         {!config.workflowMapping ? (
           <Button
             variant="secondary"
@@ -173,6 +290,48 @@ export function ComfyRunpodBar() {
           </Button>
         ) : null}
       </div>
+      {showAuthInput || Boolean(connection && !connection.ok && /401/.test(connection.message)) ? (
+        <div className="mt-2 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-bg/40 p-2">
+          <KeyRound className="h-3.5 w-3.5 shrink-0 text-muted" />
+          <input
+            type="password"
+            value={comfyAuthToken}
+            onChange={(event) => setComfyAuthToken(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && comfyAuthToken.trim()) {
+                event.preventDefault()
+                void saveAuthAndTest()
+              }
+            }}
+            placeholder={
+              config.hasComfyAuth
+                ? 'Senha personalizada salva — cole outra ou volte ao padrão'
+                : 'Este Pod não aceitou admin:comfyui_password — informe outra (usuario:senha ou token)'
+            }
+            autoComplete="off"
+            spellCheck={false}
+            className="h-8 min-w-[14rem] flex-1 rounded-lg border border-border bg-bg/60 px-2.5 text-xs text-text placeholder:text-muted-2 focus:border-accent/60 focus:outline-none"
+          />
+          <Button
+            variant="secondary"
+            className="h-8 px-3 py-0 text-xs"
+            disabled={busy || !comfyAuthToken.trim()}
+            onClick={() => void saveAuthAndTest()}
+          >
+            Salvar e testar
+          </Button>
+          {config.hasComfyAuth ? (
+            <Button
+              variant="secondary"
+              className="h-8 px-2.5 py-0 text-xs"
+              disabled={busy}
+              onClick={() => void clearAuth()}
+            >
+              Usar padrão
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
       <p className={cn('mt-1.5 text-[11px]', connection && !connection.ok ? 'text-danger' : 'text-muted-2')}>
         {hint}
       </p>

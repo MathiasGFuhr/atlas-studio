@@ -3,7 +3,12 @@ import os from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { cutForScene, sceneNumberFromAsset } from '../../../shared/editor/syncToMusic'
-import { alignAudioSegment, scaleNumberedSegmentsToMusic } from '../../../shared/editor/audioAlign'
+import {
+  alignAudioSegment,
+  cutMatchesSegmentAudio,
+  refineOffsetNearApprox,
+  scaleNumberedSegmentsToMusic,
+} from '../../../shared/editor/audioAlign'
 import {
   pickPreferredAudioPath,
   sceneNumberFromAudioFileName,
@@ -70,6 +75,52 @@ async function decodeMonoPcm(sourcePath: string, sampleRate = ALIGN_SAMPLE_RATE)
   }
 }
 
+const musicPcmCache = new Map<string, { mtimeMs: number; pcm: Int16Array }>()
+
+/**
+ * Refina o início de UM trecho pelo áudio real (usado na entrada automática do vídeo no Editor).
+ * Devolve null se não achar com confiança — aí vale o ponto original.
+ */
+export async function refineStartWithSegmentAudio(input: {
+  musicPath: string
+  segmentAudioPath: string
+  approxStart: number
+  windowSeconds?: number
+}): Promise<{ start: number; duration: number; deltaSeconds: number } | null> {
+  try {
+    const musicPath = path.resolve(input.musicPath)
+    const mtimeMs = fs.statSync(musicPath).mtimeMs
+    let cached = musicPcmCache.get(musicPath)
+    if (!cached || cached.mtimeMs !== mtimeMs) {
+      cached = { mtimeMs, pcm: await decodeMonoPcm(musicPath) }
+      musicPcmCache.clear()
+      musicPcmCache.set(musicPath, cached)
+    }
+    const needle = await decodeMonoPcm(input.segmentAudioPath)
+    const refined = refineOffsetNearApprox({
+      haystack: cached.pcm,
+      needle,
+      sampleRate: ALIGN_SAMPLE_RATE,
+      approxSeconds: input.approxStart,
+      windowSeconds: input.windowSeconds ?? 3,
+    })
+    if (!refined.ok) {
+      logger.info('editor.audio_align.refine_skipped', { reason: refined.reason })
+      return null
+    }
+    const duration = (await probeAudioDuration(input.segmentAudioPath)) ?? needle.length / ALIGN_SAMPLE_RATE
+    return {
+      start: refined.offset,
+      duration: Math.max(0.1, duration),
+      deltaSeconds: refined.offset - input.approxStart,
+    }
+  } catch (error) {
+    logger.warn('editor.audio_align.refine_failed', {
+      error: error instanceof Error ? error.message : String(error),
+    })
+    return null
+  }
+}
 function listNumberedAudioInDir(dir: string, sceneNumber: number): string | null {
   if (!dir || !fs.existsSync(dir)) return null
   let entries: string[] = []
@@ -116,7 +167,7 @@ export function listNumberedAudioFiles(dir: string): Array<{ scene: number; path
 export async function buildCumulativeStartsFromNumberedAudio(
   dir: string,
   musicPath: string,
-): Promise<Map<number, { start: number; path: string; duration: number }> | null> {
+): Promise<CumulativeMap | null> {
   const files = listNumberedAudioFiles(dir)
   if (files.length === 0) return null
 
@@ -138,12 +189,23 @@ export async function buildCumulativeStartsFromNumberedAudio(
   if (musicDuration == null || !(musicDuration > 0)) return null
 
   const scaled = scaleNumberedSegmentsToMusic({ segments, musicDuration })
-  const starts = new Map<number, { start: number; path: string; duration: number }>()
+  const rawDurations = new Map(segments.map((item) => [item.scene, item.duration]))
+  const starts: CumulativeMap = new Map()
   for (const item of scaled) {
-    starts.set(item.scene, { start: item.start, path: item.path, duration: item.duration })
+    starts.set(item.scene, {
+      start: item.start,
+      path: item.path,
+      duration: item.duration,
+      sourceDuration: rawDurations.get(item.scene) ?? item.duration,
+    })
   }
   return starts.size > 0 ? starts : null
 }
+
+type CumulativeMap = Map<
+  number,
+  { start: number; path: string; duration: number; /** DuraÃ§Ã£o real do N.mp3 (sem escala). */ sourceDuration?: number }
+>
 
 /** Pastas onde os N.mp3 dos cortes costumam estar (mÃºsica, projeto, lipsync e pais). */
 export function candidateSegmentAudioDirs(input: {
@@ -215,10 +277,7 @@ function placementFromCut(input: {
   }
 }
 
-async function resolveCumulativeMap(
-  dirs: string[],
-  musicPath: string,
-): Promise<Map<number, { start: number; path: string; duration: number }> | null> {
+async function resolveCumulativeMap(dirs: string[], musicPath: string): Promise<CumulativeMap | null> {
   for (const dir of dirs) {
     const cumulative = await buildCumulativeStartsFromNumberedAudio(dir, musicPath)
     if (cumulative) return cumulative
@@ -267,9 +326,19 @@ export async function alignEditorVideosToMusic(input: {
 
   let haystack: Int16Array | null = null
   const pcmCache = new Map<string, Int16Array>()
-  if (needPcm.length > 0) {
-    haystack = await decodeMonoPcm(music.sourcePath)
+  // A música é sempre decodificada: serve para achar o ponto real do áudio de cada trecho.
+  if (needPcm.length > 0 || videos.some((video) => sceneNumberFromAsset(video) != null)) {
+    try {
+      haystack = await decodeMonoPcm(music.sourcePath)
+    } catch (error) {
+      if (needPcm.length > 0) throw error
+      logger.warn('editor.audio_align.music_decode_failed', {
+        error: error instanceof Error ? error.message : String(error),
+      })
+    }
   }
+  const pcmIds = new Set<string>()
+  const numberedIds = new Set<string>()
 
   let mode: 'numbered-scaled' | 'music-cuts' | 'pcm-match' | 'mixed' = 'pcm-match'
   let usedNumbered = false
@@ -281,6 +350,27 @@ export async function alignEditorVideosToMusic(input: {
 
     if (cumulative && sceneNumber != null && cumulative.has(sceneNumber)) {
       const entry = cumulative.get(sceneNumber)!
+      // Corte da faixa = ponto exato de onde o N.mp3 saiu; sÃ³ cai na soma dos mp3 se nÃ£o bater.
+      const cut = cutForScene(cuts, sceneNumber)
+      if (
+        cut &&
+        cutMatchesSegmentAudio({
+          cutStart: cut.start,
+          cutEnd: cut.end,
+          audioDuration: entry.sourceDuration ?? entry.duration,
+        })
+      ) {
+        placements.push({
+          assetId: video.id,
+          start: Math.max(0, cut.start),
+          duration: Math.max(0.1, cut.end - cut.start),
+          score: 1,
+          sceneNumber,
+          needlePath: entry.path,
+        })
+        usedCuts = true
+        continue
+      }
       placements.push({
         assetId: video.id,
         start: entry.start,
@@ -290,6 +380,7 @@ export async function alignEditorVideosToMusic(input: {
         needlePath: entry.path,
       })
       usedNumbered = true
+      numberedIds.add(video.id)
       continue
     }
 
@@ -349,6 +440,7 @@ export async function alignEditorVideosToMusic(input: {
         needlePath,
       })
       usedPcm = true
+      pcmIds.add(video.id)
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
       if (sceneNumber != null) {
@@ -369,6 +461,67 @@ export async function alignEditorVideosToMusic(input: {
     }
   }
 
+  // Refina cada posição pelo ÁUDIO REAL do trecho (o mesmo que está no vídeo de lipsync):
+  // corte/soma de mp3 podem estar deslocados; a correlação com a música é o ponto exato.
+  const refinedIds = new Set<string>()
+  if (haystack) {
+    for (let index = 0; index < placements.length; index += 1) {
+      const placement = placements[index]
+      if (pcmIds.has(placement.assetId)) continue
+      const video = videos.find((item) => item.id === placement.assetId)
+      if (!video) continue
+      const entry = placement.sceneNumber != null ? cumulative?.get(placement.sceneNumber) : undefined
+      const needlePath = entry?.path ?? resolveSegmentAudioPath({ videoAsset: video, musicAsset: music })
+      if (!needlePath) continue
+      try {
+        let needle = pcmCache.get(needlePath)
+        if (!needle) {
+          needle = await decodeMonoPcm(needlePath)
+          pcmCache.set(needlePath, needle)
+        }
+        const refined = refineOffsetNearApprox({
+          haystack,
+          needle,
+          sampleRate: ALIGN_SAMPLE_RATE,
+          approxSeconds: placement.start,
+          windowSeconds: numberedIds.has(placement.assetId) ? 10 : 3,
+        })
+        if (!refined.ok) {
+          logger.info('editor.audio_align.refine_skipped', {
+            scene: placement.sceneNumber,
+            reason: refined.reason,
+          })
+          continue
+        }
+        const audioDuration = (await probeAudioDuration(needlePath)) ?? entry?.sourceDuration ?? placement.duration
+        logger.info('editor.audio_align.refined', {
+          scene: placement.sceneNumber,
+          from: placement.start,
+          to: refined.offset,
+          deltaSeconds: refined.offset - placement.start,
+          envelopeScore: refined.envelopeScore,
+          pcmScore: refined.pcmScore,
+        })
+        placements[index] = {
+          ...placement,
+          start: refined.offset,
+          duration: Math.max(0.1, audioDuration),
+          score: refined.envelopeScore,
+          needlePath,
+        }
+        refinedIds.add(placement.assetId)
+      } catch (error) {
+        logger.warn('editor.audio_align.refine_failed', {
+          scene: placement.sceneNumber,
+          error: error instanceof Error ? error.message : String(error),
+        })
+      }
+    }
+  }
+  usedNumbered = placements.some(
+    (placement) => numberedIds.has(placement.assetId) && !refinedIds.has(placement.assetId),
+  )
+  if (refinedIds.size > 0) usedCuts = true
   const modes = [usedNumbered, usedCuts, usedPcm].filter(Boolean).length
   if (modes > 1) mode = 'mixed'
   else if (usedNumbered) mode = 'numbered-scaled'
@@ -391,6 +544,14 @@ export async function alignEditorVideosToMusic(input: {
         ...placements[index],
         duration: Math.min(placements[index].duration, untilEnd),
       }
+    }
+  }
+
+  // Nunca deixa um clipe passar do início do próximo (sobreposição na mesma faixa).
+  for (let index = 0; index + 1 < placements.length; index += 1) {
+    const gap = placements[index + 1].start - placements[index].start
+    if (gap > 0 && placements[index].duration > gap) {
+      placements[index] = { ...placements[index], duration: Math.max(0.1, gap) }
     }
   }
 

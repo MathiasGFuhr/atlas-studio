@@ -1,13 +1,21 @@
 import { useEffect, useState } from 'react'
-import { Clapperboard, FileJson, PlugZap, Save } from 'lucide-react'
-import type { ComfyConfig, ComfyConnectionInfo } from '@shared/comfy'
-import { COMFY_DURATION_PADDING_MAX, COMFY_QUEUE_SIZE_MAX, DEFAULT_COMFY_CONFIG } from '@shared/comfy'
+import { Clapperboard, Copy, FileJson, PlugZap, Save } from 'lucide-react'
+import type { ComfyBuiltInPreset, ComfyConfig, ComfyConnectionInfo } from '@shared/comfy'
+import {
+  COMFY_BUILT_IN_PRESETS,
+  COMFY_DURATION_PADDING_MAX,
+  COMFY_QUEUE_SIZE_MAX,
+  COMFY_WORKFLOW_PRESET_LABELS,
+  DEFAULT_COMFY_CONFIG,
+} from '@shared/comfy'
+import { buildLtx25RunpodStartCommand } from '@shared/ltx25Provisioning'
 import { Button } from '../Button'
 import { Card } from '../Card'
 import { Input } from '../Input'
 import { getAtlasApi } from '../../lib/api'
 import { useToast } from '../Toast'
 import { useComfyQueue } from '../../hooks/useComfyQueue'
+import { cn } from '../../lib/utils'
 
 export function ComfySettingsCard() {
   const api = getAtlasApi()
@@ -20,6 +28,8 @@ export function ComfySettingsCard() {
   const [trimToAudio, setTrimToAudio] = useState(DEFAULT_COMFY_CONFIG.trimToAudio)
   const [connection, setConnection] = useState<ComfyConnectionInfo | null>(null)
   const [runpodApiKey, setRunpodApiKey] = useState('')
+  const [comfyAuthToken, setComfyAuthToken] = useState('')
+  const [hfToken, setHfToken] = useState('')
   const [busy, setBusy] = useState(false)
 
   function apply(next: ComfyConfig) {
@@ -48,8 +58,12 @@ export function ComfySettingsCard() {
         durationPadding: Number(padding),
         trimToAudio,
         ...(runpodApiKey.trim() ? { runpodApiKey: runpodApiKey.trim() } : {}),
+        ...(comfyAuthToken.trim() ? { comfyAuthToken: comfyAuthToken.trim() } : {}),
+        ...(hfToken.trim() ? { hfToken: hfToken.trim() } : {}),
       })
       setRunpodApiKey('')
+      setComfyAuthToken('')
+      setHfToken('')
       apply(next)
       queue.setConfig(next)
       return next
@@ -59,13 +73,44 @@ export function ComfySettingsCard() {
     }
   }
 
+  async function clearComfyAuth() {
+    setBusy(true)
+    try {
+      const next = await api.comfy.saveConfig({ comfyAuthToken: '' })
+      setComfyAuthToken('')
+      apply(next)
+      queue.setConfig(next)
+      push('Voltou para a senha padrão do ComfyUI.', 'success')
+    } catch (error) {
+      pushError(error, 'Não foi possível remover a senha/token do ComfyUI.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function testConnection() {
     setBusy(true)
     setConnection(null)
     try {
-      const saved = dirty || runpodApiKey.trim() ? await save() : config
+      const saved =
+        dirty || runpodApiKey.trim() || comfyAuthToken.trim() || hfToken.trim() ? await save() : config
       if (!saved) return
       setConnection(await api.comfy.testConnection(saved.baseUrl))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function selectPreset(preset: ComfyBuiltInPreset) {
+    if (config.workflowPreset === preset) return
+    setBusy(true)
+    try {
+      const next = await api.comfy.saveConfig({ workflowPreset: preset })
+      apply(next)
+      queue.setConfig(next)
+      push(`Workflow ${COMFY_WORKFLOW_PRESET_LABELS[preset]} selecionado.`, 'success')
+    } catch (error) {
+      pushError(error, 'Não foi possível trocar o workflow.')
     } finally {
       setBusy(false)
     }
@@ -87,6 +132,9 @@ export function ComfySettingsCard() {
   }
 
   const mapping = config.workflowMapping
+  const durationSummary = mapping
+    ? [mapping.durationNode, ...(mapping.extraDurationNodes ?? [])].join(' + ')
+    : ''
 
   return (
     <Card id="comfy">
@@ -114,6 +162,78 @@ export function ComfySettingsCard() {
           placeholder="https://<id-do-pod>-8188.proxy.runpod.net"
           spellCheck={false}
         />
+        <div className="space-y-1.5">
+          <div className="flex items-end gap-2">
+            <div className="min-w-0 flex-1">
+              <Input
+                label="Senha ou Token do ComfyUI (opcional)"
+                type="password"
+                value={comfyAuthToken}
+                onChange={(event) => setComfyAuthToken(event.target.value)}
+                placeholder={
+                  config.hasComfyAuth
+                    ? 'Senha personalizada salva — cole outra para trocar'
+                    : 'Padrão automático já ativo (admin:comfyui_password)'
+                }
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </div>
+            {config.hasComfyAuth ? (
+              <Button
+                variant="secondary"
+                className="h-10 shrink-0 px-3 text-xs"
+                disabled={busy}
+                onClick={() => void clearComfyAuth()}
+              >
+                Usar padrão
+              </Button>
+            ) : null}
+          </div>
+          <p className="text-[11px] text-muted-2">
+            O Atlas já autentica sozinho com <span className="font-mono">admin:comfyui_password</span> (padrão do
+            LTX 2.5) e também funciona em Pods sem senha. Só preencha se usar outro template com senha diferente.
+          </p>
+        </div>
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-end gap-2">
+            <div className="min-w-[14rem] flex-1">
+              <Input
+                label="Token Hugging Face (HF_TOKEN — auto-download dos modelos LTX 2.5)"
+                type="password"
+                value={hfToken}
+                onChange={(event) => setHfToken(event.target.value)}
+                placeholder={
+                  config.hasHfToken
+                    ? 'Token HF salvo — auto-download LTX 2.5 ativo (cole outro para trocar)'
+                    : 'Cole seu hf_... uma vez para baixar os componentes LTX 2.5 automaticamente'
+                }
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </div>
+            <Button
+              variant="secondary"
+              className="h-10 shrink-0 px-3 text-xs"
+              icon={<Copy className="h-3.5 w-3.5" />}
+              disabled={busy}
+              title="Copia o Container Start Command para baixar os 6 modelos LTX 2.5 automaticamente no boot do Template RunPod"
+              onClick={() => {
+                void api.system.copyText(buildLtx25RunpodStartCommand()).then(() => {
+                  push('Start Command de auto-download LTX 2.5 copiado.', 'success')
+                })
+              }}
+            >
+              Copiar Start Command
+            </Button>
+          </div>
+          <p className="text-[11px] text-muted-2">
+            Com o token salvo, ao clicar em <strong>Gerar no Comfy</strong> o Atlas verifica se faltam modelos do
+            LTX 2.5 no Pod e inicia o download sozinho antes da 1ª cena. Se preferir que o próprio RunPod já baixe
+            no segundo zero do boot, adicione <span className="font-mono">HF_TOKEN</span> nas Environment Variables
+            do seu Template e cole o <strong>Start Command</strong>.
+          </p>
+        </div>
 
         <div className="grid grid-cols-2 gap-3">
           <Input
@@ -156,25 +276,50 @@ export function ComfySettingsCard() {
         </p>
 
         <div className="rounded-xl border border-border bg-bg/30 p-3">
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0">
-              <p className="text-xs font-medium text-muted">Workflow (formato API)</p>
-              <p className="truncate text-sm text-text">{config.workflowName || 'Nenhum importado'}</p>
+              <p className="text-xs font-medium text-muted">Workflow LTX (imagem + áudio → vídeo)</p>
+              <p className="truncate text-sm text-text">{config.workflowName || 'Nenhum selecionado'}</p>
             </div>
-            <Button
-              variant="secondary"
-              className="h-9 px-3 py-0 text-xs"
-              icon={<FileJson className="h-3.5 w-3.5" />}
-              disabled={busy}
-              onClick={() => void importWorkflow()}
-            >
-              Importar
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <div
+                role="group"
+                aria-label="Versão do workflow LTX"
+                className="inline-flex h-9 items-center gap-0.5 rounded-xl border border-border bg-bg/50 p-1"
+              >
+                {COMFY_BUILT_IN_PRESETS.map((preset) => {
+                  const active = config.workflowPreset === preset
+                  return (
+                    <button
+                      key={preset}
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void selectPreset(preset)}
+                      className={cn(
+                        'h-7 rounded-lg px-2.5 text-xs font-semibold transition-colors disabled:opacity-50',
+                        active ? 'bg-accent/15 text-accent' : 'text-muted hover:bg-hover hover:text-text',
+                      )}
+                    >
+                      {COMFY_WORKFLOW_PRESET_LABELS[preset]}
+                    </button>
+                  )
+                })}
+              </div>
+              <Button
+                variant="secondary"
+                className="h-9 px-3 py-0 text-xs"
+                icon={<FileJson className="h-3.5 w-3.5" />}
+                disabled={busy}
+                onClick={() => void importWorkflow()}
+              >
+                Importar JSON
+              </Button>
+            </div>
           </div>
           {mapping ? (
             <ul className="mt-2 space-y-0.5 text-[11px] text-muted">
               <li>Imagem → nó {mapping.imageNode} · Áudio → nó {mapping.audioNode}</li>
-              <li>Prompt → nó {mapping.promptNode} · Duração → nó {mapping.durationNode}</li>
+              <li>Prompt → nó {mapping.promptNode} · Duração → nó {durationSummary}</li>
               <li>
                 Vídeo → nó {mapping.saveNode} · {mapping.seedNodes.length} seed(s) por cena
                 {mapping.enhanceNode ? ' · Prompt Enhance sempre desligado' : ''}
@@ -182,7 +327,7 @@ export function ComfySettingsCard() {
             </ul>
           ) : (
             <p className="mt-2 text-[11px] text-muted-2">
-              No ComfyUI: Workflow → Export (API). O Atlas encontra os nós de imagem, áudio, prompt e duração.
+              Selecione LTX 2.3 ou LTX 2.5 acima, ou importe um JSON personalizado do ComfyUI.
             </p>
           )}
         </div>
@@ -213,7 +358,7 @@ export function ComfySettingsCard() {
           </Button>
           <Button
             icon={<Save className="h-4 w-4" />}
-            disabled={busy || (!dirty && !runpodApiKey.trim())}
+            disabled={busy || (!dirty && !runpodApiKey.trim() && !comfyAuthToken.trim() && !hfToken.trim())}
             onClick={() => {
               void save().then((next) => {
                 if (next) push('Configuração do ComfyUI salva.', 'success')

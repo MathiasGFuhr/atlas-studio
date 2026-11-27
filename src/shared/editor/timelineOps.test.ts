@@ -15,17 +15,22 @@ import {
   fitClipToMusicDuration,
   insertAssetClip,
   insertEffectClip,
+  insertMotionTextClip,
+  isMotionTextClip,
   moveClip,
   moveTrack,
   normalizeTimeline,
   normalizeWatermarks,
+  resetMotionClipProperties,
   setClipTransition,
   snapClipStart,
+  sourceTimeAt,
   splitAt,
   splitClip,
   timelineDuration,
   trimClip,
   updateClip,
+  updateMotionProperties,
   updateTrack,
 } from './timelineOps'
 import type { EditorTimeline } from './types'
@@ -408,5 +413,103 @@ describe('duplicateClips e adjacentEditPoint', () => {
     expect(findClip(cleared, a)!.transitionOut).toBeUndefined()
     expect(findClip(cleared, b)!.transitionOut).toBeUndefined()
     expect(clearAllTransitions(cleared)).toBe(cleared)
+  })
+})
+
+describe('AtlasMotion timeline integration', () => {
+  it('insere modelo AtlasMotion, evita sobreposição abrindo nova faixa e move entre faixas', () => {
+    const first = insertMotionTextClip(createEmptyTimeline('16:9'), 'V10G01', {
+      start: 0,
+      exactStart: true,
+    })
+    const c1 = findClip(first.timeline, first.clipId)!
+    expect(isMotionTextClip(c1)).toBe(true)
+    expect(c1.text?.templateId).toBe('V10G01')
+    expect(c1.text?.motion?.duration).toBeGreaterThan(0)
+
+    // Inserir no mesmo intervalo cria nova faixa de texto acima sem sobrepor
+    const second = insertMotionTextClip(first.timeline, 'R01', {
+      start: 1,
+      trackId: c1.trackId,
+      exactStart: true,
+    })
+    const c2 = findClip(second.timeline, second.clipId)!
+    expect(c2.trackId).not.toBe(c1.trackId)
+    expect(c2.start).toBe(1)
+
+    // Movimentação horizontal e vertical entre faixas de texto
+    const moved = moveClip(second.timeline, c2.id, { start: 12, trackId: c1.trackId })
+    expect(findClip(moved, c2.id)).toMatchObject({ trackId: c1.trackId, start: 12 })
+  })
+
+  it('personaliza todas as propriedades, sincroniza trim/split/duplicação, restaura padrão e persiste JSON', () => {
+    const inserted = insertMotionTextClip(createEmptyTimeline('16:9'), 'V9N09', {
+      start: 2,
+      exactStart: true,
+    })
+    const id = inserted.clipId
+    let timeline = updateMotionProperties(inserted.timeline, id, {
+      title: 'Canção da Alvorada',
+      artist: 'ARTISTA TESTE',
+      credit: 'DIREÇÃO DE FOTOGRAFIA',
+      detail: '07',
+      titleColor: '#ffddaa',
+      artistColor: '#ddeeff',
+      creditColor: '#cccccc',
+      accent: '#ff5533',
+      font: 'Georgia, serif',
+      scale: 1.35,
+      x: 120,
+      y: -80,
+      opacity: 0.85,
+      duration: 9,
+      showGraphics: false,
+      graphicsOpacity: 0.4,
+    })
+
+    const customized = findClip(timeline, id)!
+    expect(customized.outPoint - customized.inPoint).toBe(9)
+    expect(customized.opacity).toBe(0.85)
+    expect(customized.text?.motion).toMatchObject({
+      title: 'Canção da Alvorada',
+      artist: 'ARTISTA TESTE',
+      credit: 'DIREÇÃO DE FOTOGRAFIA',
+      detail: '07',
+      scale: 1.35,
+      x: 120,
+      y: -80,
+      duration: 9,
+      showGraphics: false,
+      graphicsOpacity: 0.4,
+    })
+
+    // Redimensionamento temporal (trim) sincroniza duração da animação
+    timeline = trimClip(timeline, id, 'end', 8) // start=2 -> end=8 => 6s
+    expect(findClip(timeline, id)!.text?.motion?.duration).toBe(6)
+
+    // Persistência round-trip via normalizeTimeline
+    const persisted = normalizeTimeline(JSON.parse(JSON.stringify(timeline)))
+    expect(findClip(persisted, id)!.text?.motion).toEqual(findClip(timeline, id)!.text?.motion)
+
+    // Duplicação independente
+    const dup = duplicateClips(persisted, [id])
+    expect(dup.clipIds).toHaveLength(1)
+    const copyId = dup.clipIds[0]
+    const modifiedCopy = updateMotionProperties(dup.timeline, copyId, { title: 'Outro Título' })
+    expect(findClip(modifiedCopy, id)!.text?.motion?.title).toBe('Canção da Alvorada')
+    expect(findClip(modifiedCopy, copyId)!.text?.motion?.title).toBe('Outro Título')
+
+    // Split preserva tempo local da animação na segunda metade
+    const split = splitClip(persisted, id, 5)
+    const right = findClip(split.timeline, split.rightId!)!
+    expect(sourceTimeAt(right, 5.5)).toBeCloseTo(3.5, 3)
+
+    // Restaurar configurações originais do modelo
+    const restored = resetMotionClipProperties(persisted, id)
+    expect(findClip(restored, id)!.text?.motion?.title).not.toBe('Canção da Alvorada')
+    expect(findClip(restored, id)!.text?.motion?.scale).toBe(1)
+    expect(findClip(restored, id)!.text?.motion?.x).toBe(0)
+    expect(findClip(restored, id)!.text?.motion?.y).toBe(0)
+    expect(findClip(restored, id)!.text?.motion?.showGraphics).toBe(true)
   })
 })

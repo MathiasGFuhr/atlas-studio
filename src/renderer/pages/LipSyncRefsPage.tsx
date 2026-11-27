@@ -36,11 +36,13 @@ import {
 import { COMFY_DOWNLOAD_SUBDIR, planComfyScenes } from '@shared/comfy'
 import type { CustomPrompt } from '@shared/quickPrompts'
 import {
+  inspectScenePromptsForImport,
   looksLikeDirectionDoc,
   looksLikeFlowDirectionDoc,
   parseFlowPromptsForImport,
   parseScenePromptsForImport,
   stripLeadingSubtitleLines,
+  type ScenePromptImportMode,
 } from '@shared/scenePromptImport'
 import { formatNumberedSceneTexts } from '@shared/songLyrics'
 import type { Channel, Project } from '@shared/types'
@@ -451,6 +453,7 @@ export function LipSyncRefsPage() {
   const [allScenesPrompt, setAllScenesPrompt] = useState('')
   const [numberedPromptsOpen, setNumberedPromptsOpen] = useState(false)
   const [numberedPromptsText, setNumberedPromptsText] = useState('')
+  const [numberedPromptsMode, setNumberedPromptsMode] = useState<ScenePromptImportMode>('auto')
   const [focusSceneId, setFocusSceneId] = useState<string | null>(null)
 
   const refreshSeq = useRef(0)
@@ -1733,12 +1736,15 @@ export function LipSyncRefsPage() {
   }
 
   async function copyParsedNumberedPrompts() {
-    const parsed = parseScenePromptsForImport(numberedPromptsText)
+    const parsed = parseScenePromptsForImport(numberedPromptsText, numberedPromptsMode)
     if (parsed.length === 0) {
       push('Nenhum prompt reconhecido para copiar.')
       return
     }
-    const text = parsed.map((entry) => `${entry.number}- ${entry.text}`).join('\n\n')
+    const text =
+      numberedPromptsMode === 'blank_lines'
+        ? parsed.map((entry) => entry.text).join('\n\n')
+        : parsed.map((entry) => `${entry.number}- ${entry.text}`).join('\n\n')
     try {
       await api.system.copyText(text)
       push(
@@ -1756,11 +1762,21 @@ export function LipSyncRefsPage() {
       push(`${originLabel} está vazio.`)
       return
     }
+    let activeMode = numberedPromptsMode
+    let inspected = inspectScenePromptsForImport(cleaned, activeMode)
+    if (inspected.entries.length === 0 && activeMode !== 'auto') {
+      const autoInspected = inspectScenePromptsForImport(cleaned, 'auto')
+      if (autoInspected.entries.length > 0) {
+        activeMode = 'auto'
+        inspected = autoInspected
+        setNumberedPromptsMode('auto')
+      }
+    }
     setNumberedPromptsText(cleaned)
-    const count = parseScenePromptsForImport(cleaned).length
+    const count = inspected.entries.length
     push(
       count === 0
-        ? `${originLabel} carregado. Nenhum prompt Comfy reconhecido ainda.`
+        ? `${originLabel} carregado. Nenhum prompt reconhecido ainda.`
         : count === 1
           ? `${originLabel} · 1 prompt reconhecido.`
           : `${originLabel} · ${count} prompts reconhecidos.`,
@@ -1808,21 +1824,70 @@ export function LipSyncRefsPage() {
     }
   }
 
+  function changeNumberedPromptsMode(nextMode: ScenePromptImportMode) {
+    const currentScenePrompts = scenePromptTexts()
+    const numberedDefault = formatNumberedSceneTexts(currentScenePrompts, { includeEmpty: true })
+    const trimmed = currentScenePrompts.map((value) => value.replace(/\r\n/g, '\n').trim())
+    let lastFilled = -1
+    for (let i = trimmed.length - 1; i >= 0; i -= 1) {
+      if (trimmed[i]) {
+        lastFilled = i
+        break
+      }
+    }
+    let blankLineDefault: string | null = null
+    if (lastFilled < 0) {
+      blankLineDefault = ''
+    } else {
+      const prefix = trimmed.slice(0, lastFilled + 1)
+      if (prefix.every((value) => Boolean(value) && !/\n\s*\n/.test(value))) {
+        blankLineDefault = prefix.join('\n\n')
+      }
+    }
+
+    if (
+      nextMode === 'blank_lines' &&
+      blankLineDefault !== null &&
+      numberedPromptsText === numberedDefault
+    ) {
+      setNumberedPromptsText(blankLineDefault)
+    } else if (
+      (nextMode === 'numbered' || nextMode === 'auto') &&
+      blankLineDefault !== null &&
+      numberedPromptsText === blankLineDefault
+    ) {
+      setNumberedPromptsText(numberedDefault)
+    }
+    setNumberedPromptsMode(nextMode)
+  }
+
   async function openNumberedPrompts() {
-    const current = formatNumberedSceneTexts(scenePromptTexts(), { includeEmpty: true })
+    const currentScenePrompts = scenePromptTexts()
+    const current = formatNumberedSceneTexts(currentScenePrompts, { includeEmpty: true })
+    const hasExisting = currentScenePrompts.some((entry) => entry.trim().length > 0)
     let next = current
     try {
       const clipboard = (await api.system.readText()).trim()
-      if (parseScenePromptsForImport(clipboard).length > 0) next = clipboard
+      if (clipboard) {
+        const inspected = inspectScenePromptsForImport(clipboard, 'auto')
+        if (
+          inspected.format === 'direction' ||
+          inspected.format === 'numbered' ||
+          (!hasExisting && inspected.format === 'blank_lines' && inspected.entries.length >= 2)
+        ) {
+          next = clipboard
+        }
+      }
     } catch {
       /* usa os prompts que já estão nas cenas */
     }
+    setNumberedPromptsMode('auto')
     setNumberedPromptsText(next)
     setNumberedPromptsOpen(true)
   }
 
   async function applyNumberedPrompts() {
-    const parsed = parseScenePromptsForImport(numberedPromptsText)
+    const parsed = parseScenePromptsForImport(numberedPromptsText, numberedPromptsMode)
     const targets = visibleItemsRef.current
     if (parsed.length === 0 || targets.length === 0 || projectLocked) return
     setBusy(true)
@@ -1894,10 +1959,11 @@ export function LipSyncRefsPage() {
     () => formatNumberedSceneTexts(scenePromptTexts()).length > 0,
     [visibleItems, drafts],
   )
-  const numberedPromptCount = useMemo(
-    () => parseScenePromptsForImport(numberedPromptsText).length,
-    [numberedPromptsText],
+  const numberedPromptsInspection = useMemo(
+    () => inspectScenePromptsForImport(numberedPromptsText, numberedPromptsMode),
+    [numberedPromptsText, numberedPromptsMode],
   )
+  const numberedPromptCount = numberedPromptsInspection.entries.length
   const menuItem = menu ? (visibleItems.find((item) => item.id === menu.id) ?? null) : null
 
   useEffect(() => {
@@ -2213,7 +2279,7 @@ export function LipSyncRefsPage() {
                 className={toolbarButtonClass}
                 icon={<ClipboardPaste className="h-3.5 w-3.5" />}
                 disabled={editsDisabled || visibleItems.length === 0}
-                title="Cola ou puxa do PC (.txt/.md) a lista numerada ou o documento de direção de prompts para o Comfy."
+                title="Cola ou puxa do PC (.txt/.md) prompts separados por linha em branco, lista numerada ou documento de direção para o Comfy."
                 onClick={() => void openNumberedPrompts()}
               >
                 Colocar prompts
@@ -2526,7 +2592,7 @@ export function LipSyncRefsPage() {
                               type="button"
                               className="inline-flex items-center gap-1 text-xs font-semibold text-accent transition-colors hover:text-accent-hover disabled:opacity-40"
                               disabled={editsDisabled || visibleItems.length === 0}
-                              title="Cola ou puxa do PC (.txt/.md) a lista numerada ou o documento de direção de prompts para o Comfy."
+                              title="Cola ou puxa do PC (.txt/.md) prompts separados por linha em branco, lista numerada ou documento de direção para o Comfy."
                               onClick={() => void openNumberedPrompts()}
                             >
                               <ClipboardPaste className="h-3.5 w-3.5" />
@@ -2728,8 +2794,11 @@ export function LipSyncRefsPage() {
         open={numberedPromptsOpen}
         sceneCount={visibleItems.length}
         parsedCount={numberedPromptCount}
+        mode={numberedPromptsMode}
+        detectedFormat={numberedPromptsInspection.format}
         text={numberedPromptsText}
         applying={busy}
+        onModeChange={changeNumberedPromptsMode}
         onChange={setNumberedPromptsText}
         onPasteClipboard={() => void pasteNumberedPromptsFromClipboard()}
         onImportFile={() => void importNumberedPromptsFromFile()}

@@ -5,6 +5,7 @@ import {
   createEmptyTimeline,
   insertAssetClip,
   insertEffectClip,
+  insertMotionTextClip,
   insertTextClip,
   updateClip,
   updateTrack,
@@ -190,5 +191,80 @@ describe('buildEditorExportPlan', () => {
     expect(plan.filterGraph).toContain('[wm0]')
     expect(plan.filterGraph).toContain('[wm1]')
     expect(plan.filterGraph).toContain('[wmout1]format=yuv420p[vout]')
+  })
+
+  it('compõe camadas transparentes AtlasMotion sobre vídeo em Full HD (1920x1080) e 4K (3840x2160)', () => {
+    let timeline = createEmptyTimeline('16:9')
+    timeline = insertAssetClip(timeline, { id: 'base', kind: 'video', duration: 10 }).timeline
+    const motion = insertMotionTextClip(timeline, 'V10G01', {
+      start: 1.5,
+      duration: 6,
+      exactStart: true,
+    })
+    timeline = motion.timeline
+
+    const fhdPlan = buildEditorExportPlan({
+      timeline,
+      assets,
+      motionOverlays: { [motion.clipId]: { path: 'C:\\tmp\\motion-fhd.mov' } },
+      width: 1920,
+      height: 1080,
+      outputPath: 'out-1080p.mp4',
+    })
+    expect(fhdPlan.inputArgs).toContain('color=c=black:s=1920x1080:r=30:d=10.000')
+    expect(fhdPlan.inputArgs).toEqual(expect.arrayContaining(['-i', 'C:\\tmp\\motion-fhd.mov']))
+    expect(fhdPlan.filterGraph).toContain('format=rgba,setpts=PTS-STARTPTS+1.500/TB[mt0]')
+    expect(fhdPlan.filterGraph).toContain(
+      "[o0][mt0]overlay=x=0:y=0:format=auto:eof_action=pass:enable='between(t,1.500,7.500)'[tx0]",
+    )
+
+    const uhdPlan = buildEditorExportPlan({
+      timeline,
+      assets,
+      motionOverlays: { [motion.clipId]: { path: 'C:\\tmp\\motion-4k.mov' } },
+      width: 3840,
+      height: 2160,
+      outputPath: 'out-4k.mp4',
+    })
+    expect(uhdPlan.inputArgs).toContain('color=c=black:s=3840x2160:r=30:d=10.000')
+    expect(uhdPlan.inputArgs).toEqual(expect.arrayContaining(['-i', 'C:\\tmp\\motion-4k.mov']))
+    expect(uhdPlan.filterGraph).toContain('[tx0]format=yuv420p[vout]')
+  })
+
+  it('gera plano MOV transparente ProRes 4444 (yuva444p10le) em 4K', () => {
+    let timeline = createEmptyTimeline('16:9')
+    const motion = insertMotionTextClip(timeline, 'G01', {
+      start: 0,
+      duration: 5,
+      exactStart: true,
+    })
+    timeline = motion.timeline
+
+    const alphaPlan = buildEditorExportPlan({
+      timeline,
+      assets: {},
+      motionOverlays: { [motion.clipId]: { path: 'C:\\tmp\\g01-4k.mov' } },
+      width: 3840,
+      height: 2160,
+      outputPath: 'out-4k-alpha.mov',
+      videoOnly: true,
+      transparentBackground: true,
+    })
+
+    expect(alphaPlan.inputArgs).toContain('color=c=black@0.0:s=3840x2160:r=30:d=5.000,format=rgba')
+    expect(alphaPlan.filterGraph).toContain('[tx0]format=yuva444p10le[vout]')
+    expect(alphaPlan.outputArgs).toEqual(
+      expect.arrayContaining([
+        '-c:v',
+        'prores_ks',
+        '-profile:v',
+        '4',
+        '-pix_fmt',
+        'yuva444p10le',
+        '-alpha_bits',
+        '16',
+        'out-4k-alpha.mov',
+      ]),
+    )
   })
 })

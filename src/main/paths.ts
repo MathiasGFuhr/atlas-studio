@@ -31,8 +31,14 @@ function copyDirIfMissing(from: string, to: string) {
  * copia o template de resources para userData na primeira execução.
  */
 export function getWorkspaceRoot(): string {
-  if (app.isPackaged) {
-    const userWorkspace = path.join(app.getPath('userData'), 'workspace')
+  if (process.env.ATLAS_WORKSPACE_ROOT?.trim()) {
+    const customWorkspace = path.resolve(process.env.ATLAS_WORKSPACE_ROOT.trim())
+    fs.mkdirSync(customWorkspace, { recursive: true })
+    return customWorkspace
+  }
+
+  if (app?.isPackaged) {
+    const userWorkspace = path.join(getUserDataPath(), 'workspace')
     const template = path.join(process.resourcesPath, 'workspace')
     fs.mkdirSync(userWorkspace, { recursive: true })
     copyDirIfMissing(template, userWorkspace)
@@ -41,7 +47,7 @@ export function getWorkspaceRoot(): string {
 
   const candidates = [
     path.join(process.cwd(), 'workspace'),
-    path.join(app.getAppPath(), 'workspace'),
+    ...(typeof app?.getAppPath === 'function' ? [path.join(app.getAppPath(), 'workspace')] : []),
     path.join(moduleDir, '../../workspace'),
   ]
 
@@ -49,12 +55,15 @@ export function getWorkspaceRoot(): string {
     if (fs.existsSync(candidate)) return candidate
   }
 
-  const fallback = path.join(app.getPath('userData'), 'workspace')
+  const fallback = path.join(getUserDataPath(), 'workspace')
   fs.mkdirSync(fallback, { recursive: true })
   return fallback
 }
 
 export function getUserDataPath(): string {
+  if (process.env.ATLAS_USER_DATA_DIR?.trim()) {
+    return path.resolve(process.env.ATLAS_USER_DATA_DIR.trim())
+  }
   if (typeof app?.getPath === 'function') {
     return app.getPath('userData')
   }

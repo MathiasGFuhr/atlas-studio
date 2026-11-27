@@ -1,5 +1,5 @@
 import { ChevronDown } from 'lucide-react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { GlobalSearch } from './GlobalSearch'
 import { HeaderChannelSwitcher } from './HeaderChannelSwitcher'
 import { NewMenuButton } from './NewMenuButton'
@@ -8,6 +8,12 @@ import type { AppSettings } from '@shared/types'
 
 export function TopBar({ settings }: { settings: AppSettings | null }) {
   const navigate = useNavigate()
+  const location = useLocation()
+
+  // Na tela ativa do editor de vídeo (/editor/:id), o cabeçalho próprio de 51px assume o topo.
+  if (/^\/editor\/[^/]+/.test(location.pathname)) {
+    return null
+  }
 
   return (
     <header

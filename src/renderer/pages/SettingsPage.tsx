@@ -108,10 +108,16 @@ export function SettingsPage({
   async function handleTestAntigravity() {
     setTestingAgy(true)
     try {
+      const typedPath = settings?.antigravityBinaryPath?.trim() ?? ''
+      if (settings && typedPath) {
+        const saved = await api.settings.update({ antigravityBinaryPath: typedPath })
+        setSettings(saved)
+        onSettingsSaved?.(saved)
+      }
       const status = await api.antigravity.healthCheck()
       setAntigravity(status)
       if (status.connected) {
-        push('Antigravity pronto para analisar títulos.', 'success')
+        push('Antigravity conectado e pronto.', 'success')
       } else if (status.authState === 'not_found') {
         push('Antigravity CLI (`agy`) não encontrado. Instale o CLI ou selecione o agy.exe.', 'error')
       } else if (status.authState === 'not_authenticated') {

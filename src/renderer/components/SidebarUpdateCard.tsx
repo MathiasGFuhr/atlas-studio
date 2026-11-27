@@ -66,7 +66,7 @@ export function SidebarUpdateCard({ compact = false }: { compact?: boolean }) {
         disabled={busy && state !== 'downloading'}
         onClick={handlePrimary}
         className={cn(
-          'relative flex h-11 w-full items-center justify-center rounded-xl border border-border-soft bg-elevated text-accent transition-colors hover:border-border-strong',
+          'relative flex h-11 w-full items-center justify-center rounded-xl border border-white/[0.09] bg-bg/65 text-accent backdrop-blur-sm transition-colors hover:border-border-strong',
           state === 'ready' && 'border-accent/35',
         )}
       >
@@ -82,7 +82,7 @@ export function SidebarUpdateCard({ compact = false }: { compact?: boolean }) {
         type="button"
         title={compactTitle}
         onClick={expandSidebarCard}
-        className="flex w-full items-center gap-2 rounded-xl border border-border-soft bg-elevated px-3 py-3 text-left transition-colors hover:border-border-strong"
+        className="flex w-full items-center gap-2 rounded-xl border border-white/[0.09] bg-bg/65 px-3 py-3 text-left backdrop-blur-sm transition-colors hover:border-border-strong"
       >
         <span className="h-2 w-2 shrink-0 rounded-full bg-accent" />
         <span className="min-w-0 flex-1 truncate text-xs font-medium text-accent">{title}</span>
@@ -98,7 +98,7 @@ export function SidebarUpdateCard({ compact = false }: { compact?: boolean }) {
   return (
     <div
       className={cn(
-        'rounded-xl border border-border-soft bg-elevated px-3 py-3',
+        'rounded-xl border border-white/[0.09] bg-bg/65 px-3 py-3 backdrop-blur-sm',
         (state === 'ready' || state === 'downloading') && 'border-accent/30',
       )}
     >

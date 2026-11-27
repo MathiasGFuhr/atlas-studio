@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { app } from 'electron'
+import { getUserDataPath } from '../../paths'
 
 type LogLevel = 'info' | 'warn' | 'error'
 
@@ -8,7 +8,7 @@ let ensuredLogsDir: string | null = null
 let prunedOldLogs = false
 
 function logsDir(): string {
-  const dir = path.join(app.getPath('userData'), 'logs')
+  const dir = path.join(getUserDataPath(), 'logs')
   if (ensuredLogsDir !== dir) {
     fs.mkdirSync(dir, { recursive: true })
     ensuredLogsDir = dir

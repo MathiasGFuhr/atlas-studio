@@ -1,0 +1,437 @@
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import { getDb } from '../db/database'
+import { flowStudioRepository } from './flowStudioRepository'
+import { lipSyncRefRepository } from './lipSyncRefRepository'
+import { scanProjectRootNumberedImages } from '../services/flow/flowIngest'
+import { projectRepository } from './projectRepository'
+import { normalizeFlowTagName } from '../../shared/flowStudio'
+import {
+  inferRefTypeFromText,
+  type FlowImageApprovalStatus,
+  type FlowImageRefType,
+  type FlowImageSourceOrigin,
+  type FlowProjectImageItem,
+} from '../../shared/flowVideo'
+
+type MetaRow = {
+  id: string
+  project_id: string
+  local_path: string
+  name: string
+  tag_key: string | null
+  ref_type: string
+  origin: string
+  approval_status: string
+  reusable: number
+  scene_number: number | null
+  file_hash: string | null
+  upload_rights_consented?: number | null
+  created_at: string
+  updated_at: string
+}
+
+const hashCache = new Map<string, { sig: string; hash: string }>()
+const cachedListByProject = new Map<string, { at: number; items: FlowProjectImageItem[] }>()
+
+export function invalidateFlowImagesCache(projectId?: string) {
+  if (projectId) {
+    cachedListByProject.delete(projectId.trim())
+  } else {
+    cachedListByProject.clear()
+  }
+}
+
+function mimeFromExt(filePath: string): string {
+  const ext = path.extname(filePath).toLowerCase()
+  if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg'
+  if (ext === '.webp') return 'image/webp'
+  if (ext === '.gif') return 'image/gif'
+  return 'image/png'
+}
+
+function statAndHash(filePath: string): {
+  exists: boolean
+  size: number | null
+  hash: string | null
+} {
+  try {
+    const resolved = path.resolve(filePath)
+    const stat = fs.statSync(resolved)
+    if (!stat.isFile()) return { exists: false, size: null, hash: null }
+    const sig = `${Math.trunc(stat.mtimeMs)}:${stat.size}`
+    const cached = hashCache.get(resolved.toLowerCase())
+    if (cached && cached.sig === sig) {
+      return { exists: true, size: stat.size, hash: cached.hash }
+    }
+    const buf = fs.readFileSync(resolved)
+    const hash = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16)
+    hashCache.set(resolved.toLowerCase(), { sig, hash })
+    return { exists: true, size: stat.size, hash }
+  } catch {
+    return { exists: false, size: null, hash: null }
+  }
+}
+
+function normalizeApproval(raw: string | null | undefined): FlowImageApprovalStatus {
+  if (raw === 'approved' || raw === 'rejected') return raw
+  return 'pending'
+}
+
+function normalizeRefType(raw: string | null | undefined): FlowImageRefType {
+  switch (raw) {
+    case 'cantor':
+    case 'banda':
+    case 'cenario':
+    case 'microfone':
+    case 'personagem':
+    case 'objeto':
+    case 'imagem_aprovada':
+      return raw
+    default:
+      return 'outro'
+  }
+}
+
+function normalizeOrigin(raw: string | null | undefined): FlowImageSourceOrigin {
+  switch (raw) {
+    case 'flow_tag':
+    case 'flow_scene_output':
+    case 'lipsync_ref':
+    case 'project_folder':
+    case 'video_generated':
+      return raw
+    default:
+      return 'flow_tag'
+  }
+}
+
+function upsertImageRecord(input: {
+  projectId: string
+  localPath: string
+  name: string
+  tagKey: string | null
+  refType: FlowImageRefType
+  origin: FlowImageSourceOrigin
+  defaultApproval: FlowImageApprovalStatus
+  defaultReusable: boolean
+  sceneNumber?: number | null
+}): boolean {
+  const resolved = path.resolve(input.localPath)
+  const normKey = resolved.toLowerCase()
+  const db = getDb()
+  const existing = db
+    .prepare(`SELECT * FROM flow_images_meta WHERE project_id = ? AND LOWER(local_path) = ?`)
+    .get(input.projectId, normKey) as MetaRow | undefined
+
+  const fileInfo = statAndHash(resolved)
+  const now = new Date().toISOString()
+
+  if (existing) {
+    const nextHash = fileInfo.hash ?? existing.file_hash
+    if (nextHash !== existing.file_hash || existing.local_path !== resolved) {
+      db.prepare(
+        `UPDATE flow_images_meta
+         SET local_path = ?, file_hash = ?, scene_number = COALESCE(?, scene_number), updated_at = ?
+         WHERE id = ?`,
+      ).run(resolved, nextHash, input.sceneNumber ?? null, now, existing.id)
+      return true
+    }
+    return false
+  }
+
+  const id = `img-${crypto.createHash('sha1').update(`${input.projectId}::${normKey}`).digest('hex').slice(0, 16)}`
+  db.prepare(
+    `INSERT OR IGNORE INTO flow_images_meta
+     (id, project_id, local_path, name, tag_key, ref_type, origin, approval_status, reusable, scene_number, file_hash, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    id,
+    input.projectId,
+    resolved,
+    input.name,
+    input.tagKey,
+    input.refType,
+    input.origin,
+    input.defaultApproval,
+    input.defaultReusable ? 1 : 0,
+    input.sceneNumber ?? null,
+    fileInfo.hash,
+    now,
+    now,
+  )
+  return true
+}
+
+export const flowImagesRegistry = {
+  /**
+   * Sincroniza automaticamente as referências e imagens aprovadas da aba Images
+   * (`flow_ref_tags`, saídas 4K das cenas, `lipsync_refs` e imagens numeradas na pasta do projeto).
+   */
+  syncProjectImages(projectId: string): FlowProjectImageItem[] {
+    const pid = String(projectId ?? '').trim()
+    if (!pid) return []
+    const project = projectRepository.get(pid)
+    if (!project) return []
+
+    let changed = false
+
+    // 1) Tags da aba Images/Flow (`[cantor]`, `[banda]`, `[cenario]`, `[microfone]`...)
+    const tags = flowStudioRepository.listTags(pid)
+    for (const tag of tags) {
+      const refType = inferRefTypeFromText(tag.normalizedName || tag.name)
+      for (const imgPath of tag.imagePaths) {
+        if (!imgPath.trim()) continue
+        const fileName = path.basename(imgPath, path.extname(imgPath))
+        if (
+          upsertImageRecord({
+            projectId: pid,
+            localPath: imgPath,
+            name: `${tag.name} · ${fileName}`,
+            tagKey: tag.normalizedName,
+            refType,
+            origin: 'flow_tag',
+            defaultApproval: 'approved',
+            defaultReusable: true,
+          })
+        ) {
+          changed = true
+        }
+      }
+    }
+
+    // 2) Imagens geradas/salvas por cena na aba Images (`flow_lipsync_scenes` + raiz `1.png`, `2.png`...)
+    const flowScenes = flowStudioRepository.listScenes(pid)
+    const diskImages = scanProjectRootNumberedImages(project.projectFolderPath)
+    const sceneOutputSeen = new Set<string>()
+    for (const scene of flowScenes) {
+      const candidate = scene.outputPath || diskImages.get(scene.sceneNumber) || null
+      if (!candidate) continue
+      const resolved = path.resolve(candidate)
+      sceneOutputSeen.add(resolved.toLowerCase())
+      if (
+        upsertImageRecord({
+          projectId: pid,
+          localPath: resolved,
+          name: `Cena ${String(scene.sceneNumber).padStart(2, '0')} (${path.basename(resolved)})`,
+          tagKey: null,
+          refType: 'imagem_aprovada',
+          origin: 'flow_scene_output',
+          defaultApproval: scene.status === 'downloaded' ? 'approved' : 'pending',
+          defaultReusable: scene.status === 'downloaded',
+          sceneNumber: scene.sceneNumber,
+        })
+      ) {
+        changed = true
+      }
+    }
+    for (const [sceneNum, diskPath] of diskImages.entries()) {
+      const resolved = path.resolve(diskPath)
+      if (sceneOutputSeen.has(resolved.toLowerCase())) continue
+      if (
+        upsertImageRecord({
+          projectId: pid,
+          localPath: resolved,
+          name: `Cena ${String(sceneNum).padStart(2, '0')} (${path.basename(resolved)})`,
+          tagKey: null,
+          refType: 'imagem_aprovada',
+          origin: 'project_folder',
+          defaultApproval: 'approved',
+          defaultReusable: true,
+          sceneNumber: sceneNum,
+        })
+      ) {
+        changed = true
+      }
+    }
+
+    // 3) Referências da aba Lipsync (`lipsync_refs`) vinculadas ao mesmo projeto
+    const lipRefs = lipSyncRefRepository.list({ projectId: pid, status: 'active' })
+    for (const ref of lipRefs) {
+      if (!ref.imagePath?.trim()) continue
+      const refType: FlowImageRefType = ref.subject === 'band' ? 'banda' : 'cantor'
+      if (
+        upsertImageRecord({
+          projectId: pid,
+          localPath: ref.imagePath,
+          name: ref.label?.trim() || path.basename(ref.imagePath),
+          tagKey: normalizeFlowTagName(ref.label || refType),
+          refType,
+          origin: 'lipsync_ref',
+          defaultApproval: 'approved',
+          defaultReusable: true,
+        })
+      ) {
+        changed = true
+      }
+    }
+
+    if (changed) {
+      getDb().persist()
+    }
+    const items = this.listProjectImages(pid)
+    cachedListByProject.set(pid, { at: Date.now(), items })
+    return items
+  },
+
+  /** Evita rescan completo da pasta e hash em disco quando já sincronizado recentemente. */
+  syncProjectImagesIfStale(projectId: string, maxAgeMs = 5_000): FlowProjectImageItem[] {
+    const pid = String(projectId ?? '').trim()
+    if (!pid) return []
+    const cached = cachedListByProject.get(pid)
+    if (cached && Date.now() - cached.at < maxAgeMs) {
+      return cached.items
+    }
+    return this.syncProjectImages(pid)
+  },
+
+  listProjectImages(projectId: string): FlowProjectImageItem[] {
+    const pid = String(projectId ?? '').trim()
+    if (!pid) return []
+    const rows = getDb()
+      .prepare(
+        `SELECT * FROM flow_images_meta
+         WHERE project_id = ?
+         ORDER BY
+           CASE origin
+             WHEN 'flow_tag' THEN 0
+             WHEN 'flow_scene_output' THEN 1
+             WHEN 'lipsync_ref' THEN 2
+             ELSE 3
+           END,
+           COALESCE(scene_number, 9999) ASC,
+           created_at ASC`,
+      )
+      .all(pid) as MetaRow[]
+
+    return rows.map((row) => {
+      const fileInfo = statAndHash(row.local_path)
+      return {
+        id: row.id,
+        projectId: row.project_id,
+        name: row.name,
+        tagKey: row.tag_key?.trim() || null,
+        type: normalizeRefType(row.ref_type),
+        origin: normalizeOrigin(row.origin),
+        localPath: row.local_path,
+        exists: fileInfo.exists,
+        approvalStatus: normalizeApproval(row.approval_status),
+        reusable: Boolean(row.reusable),
+        sceneNumber: row.scene_number != null ? Number(row.scene_number) : null,
+        fileHash: fileInfo.hash ?? row.file_hash ?? null,
+        fileSize: fileInfo.size,
+        mimeType: mimeFromExt(row.local_path),
+        uploadRightsConsented: Boolean(row.upload_rights_consented),
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+      }
+    })
+  },
+
+  getById(id: string): FlowProjectImageItem | null {
+    const row = getDb().prepare(`SELECT * FROM flow_images_meta WHERE id = ?`).get(id) as
+      | MetaRow
+      | undefined
+    if (!row) return null
+    const fileInfo = statAndHash(row.local_path)
+    return {
+      id: row.id,
+      projectId: row.project_id,
+      name: row.name,
+      tagKey: row.tag_key?.trim() || null,
+      type: normalizeRefType(row.ref_type),
+      origin: normalizeOrigin(row.origin),
+      localPath: row.local_path,
+      exists: fileInfo.exists,
+      approvalStatus: normalizeApproval(row.approval_status),
+      reusable: Boolean(row.reusable),
+      sceneNumber: row.scene_number != null ? Number(row.scene_number) : null,
+      fileHash: fileInfo.hash ?? row.file_hash ?? null,
+      fileSize: fileInfo.size,
+      mimeType: mimeFromExt(row.local_path),
+      uploadRightsConsented: Boolean(row.upload_rights_consented),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    }
+  },
+
+  updateImageMeta(
+    id: string,
+    patch: {
+      name?: string
+      type?: FlowImageRefType
+      approvalStatus?: FlowImageApprovalStatus
+      reusable?: boolean
+      tagKey?: string | null
+      uploadRightsConsented?: boolean
+    },
+  ): FlowProjectImageItem | null {
+    const current = this.getById(id)
+    if (!current) return null
+    const db = getDb()
+    const now = new Date().toISOString()
+    db.prepare(
+      `UPDATE flow_images_meta
+       SET name = ?, ref_type = ?, approval_status = ?, reusable = ?, tag_key = ?, upload_rights_consented = ?, updated_at = ?
+       WHERE id = ?`,
+    ).run(
+      patch.name !== undefined ? patch.name.trim() || current.name : current.name,
+      patch.type ?? current.type,
+      patch.approvalStatus ?? current.approvalStatus,
+      (patch.reusable !== undefined ? patch.reusable : current.reusable) ? 1 : 0,
+      patch.tagKey !== undefined ? patch.tagKey : current.tagKey,
+      (patch.uploadRightsConsented !== undefined
+        ? patch.uploadRightsConsented
+        : Boolean(current.uploadRightsConsented))
+        ? 1
+        : 0,
+      now,
+      id,
+    )
+    db.persist()
+    invalidateFlowImagesCache(current.projectId)
+    return this.getById(id)
+  },
+
+  /** Registra manualmente uma imagem aprovada/gerada no registro da aba Images sem duplicar arquivo. */
+  registerImage(input: {
+    projectId: string
+    localPath: string
+    name: string
+    tagKey?: string | null
+    type?: FlowImageRefType
+    origin?: FlowImageSourceOrigin
+    approvalStatus?: FlowImageApprovalStatus
+    reusable?: boolean
+    sceneNumber?: number | null
+  }): FlowProjectImageItem {
+    upsertImageRecord({
+      projectId: input.projectId,
+      localPath: input.localPath,
+      name: input.name,
+      tagKey: input.tagKey ?? null,
+      refType: input.type ?? 'imagem_aprovada',
+      origin: input.origin ?? 'video_generated',
+      defaultApproval: input.approvalStatus ?? 'approved',
+      defaultReusable: input.reusable ?? true,
+      sceneNumber: input.sceneNumber ?? null,
+    })
+    getDb().persist()
+    invalidateFlowImagesCache(input.projectId)
+    const resolved = path.resolve(input.localPath).toLowerCase()
+    const row = getDb()
+      .prepare(`SELECT id FROM flow_images_meta WHERE project_id = ? AND LOWER(local_path) = ?`)
+      .get(input.projectId, resolved) as { id: string }
+    return this.getById(row.id)!
+  },
+
+  isKnownImagePath(candidatePath: string): boolean {
+    const target = path.resolve(String(candidatePath ?? '').trim()).toLowerCase()
+    if (!target) return false
+    const row = getDb()
+      .prepare(`SELECT 1 AS ok FROM flow_images_meta WHERE LOWER(local_path) = ? LIMIT 1`)
+      .get(target) as { ok: number } | undefined
+    return Boolean(row)
+  },
+}

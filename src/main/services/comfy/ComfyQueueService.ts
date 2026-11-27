@@ -20,6 +20,7 @@ import {
   pickComfyVideoOutput,
   randomComfySeed,
 } from '../../../shared/comfy'
+import { isLtx25Workflow } from '../../../shared/ltx25Provisioning'
 import { uniqueLipsyncVideoPath } from './outputDir'
 import { ComfyUnreachableError, comfyExecutionError, type ComfyApi, type ComfyQueueState } from './ComfyClient'
 import type { ComfyStore, StoredComfyJob } from './comfyStore'
@@ -42,6 +43,12 @@ export type ComfyQueueDeps = {
     job: StoredComfyJob
     outputPath: string
   }) => void | Promise<void>
+  /** Garante automaticamente os modelos LTX 2.5 no Pod antes de enviar a 1ª cena. */
+  ensureLtx25Models?: (input: {
+    baseUrl: string
+    client: ComfyApi
+    onProgress: (message: string) => void
+  }) => Promise<void>
 }
 
 function errorMessage(error: unknown): string {
@@ -60,6 +67,8 @@ export class ComfyQueueService {
   private readonly trimOutput: NonNullable<ComfyQueueDeps['trimOutput']>
   private readonly resolveOutputDir: (batch: ComfyBatch) => string
   private readonly onVideoDownloaded: NonNullable<ComfyQueueDeps['onVideoDownloaded']>
+  private readonly ensureLtx25Models?: ComfyQueueDeps['ensureLtx25Models']
+  private readonly verifiedLtx25Pods = new Set<string>()
   private readonly clientId = randomUUID()
   private readonly downloads = new Map<string, Promise<void>>()
   private timer: ReturnType<typeof setTimeout> | null = null
@@ -74,6 +83,7 @@ export class ComfyQueueService {
     this.trimOutput = deps.trimOutput ?? (async () => undefined)
     this.resolveOutputDir = deps.resolveOutputDir ?? ((batch) => batch.outputDir)
     this.onVideoDownloaded = deps.onVideoDownloaded ?? (async () => undefined)
+    this.ensureLtx25Models = deps.ensureLtx25Models
   }
 
   /** Ao abrir o Atlas: envios interrompidos no meio voltam para a fila e o lote continua. */
@@ -308,6 +318,35 @@ export class ComfyQueueService {
     const current = this.store.getBatch(batch.id)
     if (current?.status === 'running') {
       const occupiedElsewhere = this.occupiedSlots(batch.id)
+      const pendingToSubmit = jobsToSubmit(
+        this.store.listJobs(batch.id),
+        config.queueSize,
+        occupiedElsewhere,
+      )
+      if (
+        pendingToSubmit.length > 0 &&
+        this.ensureLtx25Models &&
+        isLtx25Workflow(workflow) &&
+        !this.verifiedLtx25Pods.has(baseUrl)
+      ) {
+        try {
+          await this.ensureLtx25Models({
+            baseUrl,
+            client,
+            onProgress: (message) => {
+              this.store.updateBatch(batch.id, { lastError: message })
+            },
+          })
+          this.verifiedLtx25Pods.add(baseUrl)
+        } catch (error) {
+          if (error instanceof ComfyUnreachableError) {
+            this.unreachableStreak += 1
+            this.store.updateBatch(batch.id, { lastError: error.message })
+            return
+          }
+          throw error
+        }
+      }
       const reachable = await this.submitNext(
         client,
         batch,

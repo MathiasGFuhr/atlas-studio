@@ -41,6 +41,12 @@ import {
   type ProjectFormValues,
 } from '../components/ProjectEditorModal'
 import { getAtlasApi } from '../lib/api'
+import {
+  getCachedChannels,
+  getCachedOnlinePeers,
+  getCachedSettings,
+  getCachedTasks,
+} from '../lib/initialDataCache'
 import { ENVIRONMENTS } from '../lib/environments'
 import { notifyProjectsChanged, onProjectsChanged } from '../lib/projectEvents'
 import { notifyTasksChanged, onTasksChanged } from '../lib/taskEvents'
@@ -98,8 +104,8 @@ export function HomePage() {
         online,
       ] = await Promise.all([
         api.projects.list({ projectType: 'music' }),
-        api.tasks.list(),
-        api.channels.list(),
+        getCachedTasks(api),
+        getCachedChannels(api),
         api.music.list(),
         api.videos.list({
           from: todayDateKey(),
@@ -107,8 +113,8 @@ export function HomePage() {
           excludeStatus: 'publicado',
         }),
         api.videos.count({ status: 'publicado' }).catch(() => 0),
-        api.settings.get(),
-        api.teamChat.listOnline().catch(() => [] as TeamChatPeer[]),
+        getCachedSettings(api),
+        getCachedOnlinePeers(api).catch(() => [] as TeamChatPeer[]),
       ])
       if (seq !== loadSeq.current) return
       setProjects(music)
@@ -141,8 +147,7 @@ export function HomePage() {
     const stopVideos = onVideosChanged(refresh)
     const stopChannels = onChannelsChanged(refresh)
     const stopSettings = onSettingsChanged(() => {
-      void api.settings
-        .get()
+      void getCachedSettings(api)
         .then((settings) => {
           setAccountName(settings.accountName?.trim() ?? '')
           setWorldClocks(normalizeWorldClocks(settings.worldClocks))

@@ -32,6 +32,13 @@ import {
 import { editorEffectById, type EditorEffectId } from './effectsCatalog'
 import { normalizeTextMotionId } from './textMotionsCatalog'
 import { editorTextTemplateById } from './textTemplatesCatalog'
+import {
+  defaultPropertiesForModel,
+  isAtlasMotionTemplateId,
+  motionModelMetaById,
+  normalizeMotionProperties,
+  type AtlasMotionProperties,
+} from './atlasMotion'
 
 export const EDITOR_EFFECT_ASSET_PREFIX = 'effect:'
 export const EDITOR_TEXT_ASSET_PREFIX = 'text:'
@@ -50,6 +57,14 @@ export function isEffectClip(clip: Pick<EditorClip, 'role' | 'effectId'>): boole
 
 export function isTextClip(clip: Pick<EditorClip, 'role' | 'text'>): boolean {
   return clip.role === 'text' && Boolean(clip.text?.templateId)
+}
+
+export function isMotionTextClip(clip: Pick<EditorClip, 'role' | 'text'>): boolean {
+  return (
+    clip.role === 'text' &&
+    Boolean(clip.text?.templateId) &&
+    (Boolean(clip.text?.motion) || isAtlasMotionTemplateId(clip.text?.templateId))
+  )
 }
 
 export const MIN_CLIP_DURATION = 0.1
@@ -135,7 +150,39 @@ export function normalizeTextContent(raw: unknown): EditorTextContent | null {
   if (!raw || typeof raw !== 'object') return null
   const source = raw as Partial<EditorTextContent>
   const templateId = typeof source.templateId === 'string' ? source.templateId.trim() : ''
-  if (!templateId || !editorTextTemplateById(templateId)) return null
+  if (!templateId) return null
+
+  const motionMeta = motionModelMetaById(templateId)
+  if (motionMeta) {
+    const base = defaultPropertiesForModel(motionMeta.options)
+    const rawMotion =
+      source.motion && typeof source.motion === 'object'
+        ? (source.motion as Partial<AtlasMotionProperties>)
+        : {}
+    const mergedMotion: Partial<AtlasMotionProperties> = {
+      ...rawMotion,
+      ...(typeof source.title === 'string' && rawMotion.title === undefined ? { title: source.title } : {}),
+      ...(typeof source.subtitle === 'string' && rawMotion.artist === undefined
+        ? { artist: source.subtitle }
+        : {}),
+    }
+    const motion = normalizeMotionProperties(mergedMotion, base)
+    return {
+      templateId,
+      title: motion.title,
+      subtitle: motion.artist,
+      motionId: null,
+      xPercent: null,
+      yPercent: null,
+      align: null,
+      titleStyle: null,
+      subtitleStyle: null,
+      showPlate: null,
+      motion,
+    }
+  }
+
+  if (!editorTextTemplateById(templateId)) return null
   const template = editorTextTemplateById(templateId)!
   const motionRaw =
     source.motionId !== undefined ? source.motionId : (template.defaultMotionId ?? 'none')
@@ -161,6 +208,7 @@ export function normalizeTextContent(raw: unknown): EditorTextContent | null {
     titleStyle: normalizeStyleOverride(source.titleStyle),
     subtitleStyle: normalizeStyleOverride(source.subtitleStyle),
     showPlate: typeof source.showPlate === 'boolean' ? source.showPlate : null,
+    motion: null,
   }
 }
 
@@ -391,6 +439,125 @@ export function ensureTextTrack(timeline: EditorTimeline): { timeline: EditorTim
   return addTrack(timeline, 'text')
 }
 
+export function insertMotionTextClip(
+  timeline: EditorTimeline,
+  templateId: string,
+  options: {
+    start?: number | null
+    duration?: number | null
+    trackId?: string | null
+    exactStart?: boolean
+    forceNewTrack?: boolean
+    properties?: Partial<AtlasMotionProperties>
+    title?: string
+    subtitle?: string
+  } = {},
+): { timeline: EditorTimeline; clipId: string } {
+  const meta = motionModelMetaById(templateId)
+  if (!meta) return { timeline, clipId: '' }
+  const base = defaultPropertiesForModel(meta.options)
+  const mergedProps: Partial<AtlasMotionProperties> = {
+    ...(options.properties ?? {}),
+    ...(options.title !== undefined ? { title: options.title } : {}),
+    ...(options.subtitle !== undefined ? { artist: options.subtitle } : {}),
+    ...(options.duration != null && Number.isFinite(options.duration) ? { duration: options.duration } : {}),
+  }
+  const normalizedMotion = normalizeMotionProperties(mergedProps, base)
+  const duration = roundTime(Math.max(MIN_CLIP_DURATION, normalizedMotion.duration))
+  const motion: AtlasMotionProperties = { ...normalizedMotion, duration }
+
+  let next = timeline
+  let trackId = options.trackId ?? null
+  if (trackId) {
+    const track = findTrack(next, trackId)
+    if (!track || track.kind !== 'text' || track.locked) trackId = null
+  }
+
+  const desired =
+    options.start != null && Number.isFinite(options.start) ? Math.max(0, options.start) : null
+
+  if (options.forceNewTrack) {
+    const created = addTrack(next, 'text', trackId ? { beforeTrackId: trackId } : {})
+    next = created.timeline
+    trackId = created.trackId
+  } else if (trackId) {
+    const existing = clipsInTrack(next, trackId)
+    const tentativeStart =
+      desired != null
+        ? options.exactStart
+          ? roundTime(desired)
+          : findFreeStart(existing, desired, duration)
+        : existing.length > 0
+          ? clipEnd(existing[existing.length - 1])
+          : 0
+    if (clipOverlapsRange(existing, tentativeStart, duration)) {
+      const created = addTrack(next, 'text', { beforeTrackId: trackId })
+      next = created.timeline
+      trackId = created.trackId
+    }
+  } else {
+    const startHint = roundTime(desired ?? 0)
+    const freeTrack = next.tracks.find(
+      (track) =>
+        track.kind === 'text' &&
+        !track.locked &&
+        !clipOverlapsRange(clipsInTrack(next, track.id), startHint, duration),
+    )
+    if (freeTrack) {
+      trackId = freeTrack.id
+    } else {
+      const created = addTrack(next, 'text')
+      next = created.timeline
+      trackId = created.trackId
+    }
+  }
+
+  const existing = clipsInTrack(next, trackId)
+  const startDesired =
+    desired != null ? desired : existing.length > 0 ? clipEnd(existing[existing.length - 1]) : 0
+  const start =
+    options.exactStart && !clipOverlapsRange(existing, roundTime(startDesired), duration)
+      ? roundTime(Math.max(0, startDesired))
+      : findFreeStart(existing, startDesired, duration)
+
+  const text: EditorTextContent = {
+    templateId,
+    title: motion.title,
+    subtitle: motion.artist,
+    motionId: null,
+    xPercent: null,
+    yPercent: null,
+    align: null,
+    titleStyle: null,
+    subtitleStyle: null,
+    showPlate: null,
+    motion,
+  }
+
+  const clip: EditorClip = {
+    id: createEditorId(),
+    assetId: textAssetId(templateId),
+    trackId,
+    start,
+    inPoint: 0,
+    outPoint: duration,
+    sourceDuration: null,
+    volume: 1,
+    muted: true,
+    fit: 'contain',
+    scale: 1,
+    opacity: motion.opacity,
+    fadeIn: 0,
+    fadeOut: 0,
+    effects: [],
+    animation: { ...EDITOR_DEFAULT_CLIP_ANIMATION },
+    role: 'text',
+    effectId: null,
+    text,
+  }
+  return { timeline: { ...next, clips: [...next.clips, clip] }, clipId: clip.id }
+}
+
 export function insertTextClip(
   timeline: EditorTimeline,
   templateId: string,
@@ -399,10 +566,24 @@ export function insertTextClip(
     duration?: number | null
     trackId?: string | null
     exactStart?: boolean
+    forceNewTrack?: boolean
     title?: string
     subtitle?: string
+    motionProperties?: Partial<AtlasMotionProperties>
   } = {},
 ): { timeline: EditorTimeline; clipId: string } {
+  if (isAtlasMotionTemplateId(templateId)) {
+    return insertMotionTextClip(timeline, templateId, {
+      start: options.start,
+      duration: options.duration,
+      trackId: options.trackId,
+      exactStart: options.exactStart,
+      forceNewTrack: options.forceNewTrack,
+      title: options.title,
+      subtitle: options.subtitle,
+      properties: options.motionProperties,
+    })
+  }
   const template = editorTextTemplateById(templateId)
   if (!template) return { timeline, clipId: '' }
   let next = timeline
@@ -815,7 +996,26 @@ export function trimClip(
     const maxStart = end - MIN_CLIP_DURATION
     const start = roundTime(clamp(time, minStart, maxStart))
     if (isImage) {
-      return replaceClip(timeline, { ...clip, start, inPoint: 0, outPoint: roundTime(end - start) })
+      const nextDur = roundTime(end - start)
+      const wasFullMotion =
+        isMotionTextClip(clip) &&
+        clip.text?.motion &&
+        clip.inPoint < 0.005 &&
+        Math.abs(clipDuration(clip) - clip.text.motion.duration) < 0.05
+      return replaceClip(timeline, {
+        ...clip,
+        start,
+        inPoint: 0,
+        outPoint: nextDur,
+        ...(wasFullMotion && clip.text?.motion
+          ? {
+              text: {
+                ...clip.text,
+                motion: { ...clip.text.motion, duration: nextDur },
+              },
+            }
+          : {}),
+      })
     }
     const inPoint = roundTime(clip.inPoint + (start - clip.start))
     return replaceClip(timeline, { ...clip, start, inPoint })
@@ -831,7 +1031,23 @@ export function trimClip(
   const minEnd = clip.start + MIN_CLIP_DURATION
   const nextEnd = clamp(time, minEnd, maxEnd)
   const outPoint = roundTime(clip.inPoint + (nextEnd - clip.start))
-  return replaceClip(timeline, { ...clip, outPoint })
+  const wasFullMotion =
+    isMotionTextClip(clip) &&
+    clip.text?.motion &&
+    clip.inPoint < 0.005 &&
+    Math.abs(clipDuration(clip) - clip.text.motion.duration) < 0.05
+  return replaceClip(timeline, {
+    ...clip,
+    outPoint,
+    ...(wasFullMotion && clip.text?.motion
+      ? {
+          text: {
+            ...clip.text,
+            motion: { ...clip.text.motion, duration: roundTime(outPoint - clip.inPoint) },
+          },
+        }
+      : {}),
+  })
 }
 
 export function splitClip(
@@ -925,6 +1141,7 @@ export function duplicateClips(
             ...clip.text,
             titleStyle: clip.text.titleStyle ? { ...clip.text.titleStyle } : null,
             subtitleStyle: clip.text.subtitleStyle ? { ...clip.text.subtitleStyle } : null,
+            motion: clip.text.motion ? { ...clip.text.motion } : null,
           }
         : null,
       ...(clip.transitionOut ? { transitionOut: { ...clip.transitionOut } } : {}),
@@ -1174,6 +1391,86 @@ export function updateTextContent(
     ...clip,
     text: nextText,
     assetId: textAssetId(nextText.templateId),
+  })
+}
+
+export function updateMotionProperties(
+  timeline: EditorTimeline,
+  clipId: string,
+  patch: Partial<AtlasMotionProperties>,
+): EditorTimeline {
+  const clip = findClip(timeline, clipId)
+  if (!clip || !isMotionTextClip(clip) || !clip.text) return timeline
+  if (!isTrackEditable(timeline, clip.trackId)) return timeline
+
+  const meta = motionModelMetaById(clip.text.templateId)
+  if (!meta) return timeline
+  const base = defaultPropertiesForModel(meta.options)
+  const currentMotion = clip.text.motion
+    ? normalizeMotionProperties(clip.text.motion, base)
+    : base
+  let nextMotion = normalizeMotionProperties({ ...currentMotion, ...patch }, base)
+
+  let inPoint = clip.inPoint
+  let outPoint = clip.outPoint
+
+  if (patch.duration !== undefined && Number.isFinite(patch.duration)) {
+    const others = clipsInTrack(timeline, clip.trackId, new Set([clipId]))
+    const nextStart = others
+      .filter((other) => other.start >= clipEnd(clip) - EPS)
+      .reduce((min, other) => Math.min(min, other.start), Number.POSITIVE_INFINITY)
+    const maxAllowed = Math.max(MIN_CLIP_DURATION, nextStart - clip.start)
+    const finalDur = roundTime(clamp(nextMotion.duration, MIN_CLIP_DURATION, maxAllowed))
+    inPoint = 0
+    outPoint = finalDur
+    nextMotion = { ...nextMotion, duration: finalDur }
+  }
+
+  return replaceClip(timeline, {
+    ...clip,
+    inPoint,
+    outPoint,
+    opacity: nextMotion.opacity,
+    text: {
+      ...clip.text,
+      title: nextMotion.title,
+      subtitle: nextMotion.artist,
+      motion: nextMotion,
+    },
+  })
+}
+
+export function resetMotionClipProperties(
+  timeline: EditorTimeline,
+  clipId: string,
+): EditorTimeline {
+  const clip = findClip(timeline, clipId)
+  if (!clip || !isMotionTextClip(clip) || !clip.text) return timeline
+  if (!isTrackEditable(timeline, clip.trackId)) return timeline
+  const meta = motionModelMetaById(clip.text.templateId)
+  if (!meta) return timeline
+  const defaults = defaultPropertiesForModel(meta.options)
+  const others = clipsInTrack(timeline, clip.trackId, new Set([clipId]))
+  const nextStart = others
+    .filter((other) => other.start >= clipEnd(clip) - EPS)
+    .reduce((min, other) => Math.min(min, other.start), Number.POSITIVE_INFINITY)
+  const maxAllowed = Math.max(MIN_CLIP_DURATION, nextStart - clip.start)
+  const finalDur = roundTime(clamp(defaults.duration, MIN_CLIP_DURATION, maxAllowed))
+  const finalMotion: AtlasMotionProperties = { ...defaults, duration: finalDur }
+
+  return replaceClip(timeline, {
+    ...clip,
+    inPoint: 0,
+    outPoint: finalDur,
+    scale: 1,
+    opacity: finalMotion.opacity,
+    animation: { ...EDITOR_DEFAULT_CLIP_ANIMATION },
+    text: {
+      ...clip.text,
+      title: finalMotion.title,
+      subtitle: finalMotion.artist,
+      motion: finalMotion,
+    },
   })
 }
 
@@ -1458,6 +1755,7 @@ export function normalizeTimeline(raw: unknown, fallbackAspect: EditorAspect = '
       role,
       effectId,
       text,
+      ...(item.locked ? { locked: true } : {}),
     })
   }
   return { aspect, fps, tracks, clips, watermarks: normalizeWatermarks(source) }

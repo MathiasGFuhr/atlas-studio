@@ -376,27 +376,45 @@ export function Waveform({
                     const left = (cut.start / duration) * 100
                     const width = ((cut.end - cut.start) / duration) * 100
                     const widthPx = ((cut.end - cut.start) / duration) * laneWidth
+                    const showSection =
+                      Boolean(cut.section) &&
+                      widthPx >= 120 &&
+                      !cut.label.toLowerCase().includes(String(cut.section).toLowerCase())
                     return (
                       <div
                         key={cut.id}
                         className={cn(
                           'pointer-events-none absolute top-1.5 bottom-1.5 z-10 rounded-md',
                           isSelected
-                            ? 'ring-1 ring-white/80 bg-white/10'
-                            : 'ring-1 ring-white/15 hover:ring-white/35',
+                            ? 'ring-1 ring-white/85 bg-white/10'
+                            : cut.requiresReview
+                              ? 'ring-1 ring-[#f2b84b]/90 bg-[#f2b84b]/15 hover:ring-[#f2b84b]'
+                              : cut.kind === 'banda'
+                                ? 'ring-1 ring-[#e5b65c]/50 bg-[#e5b65c]/10 hover:ring-[#e5b65c]/80'
+                                : 'ring-1 ring-white/15 hover:ring-white/35',
                         )}
                         style={{ left: `${left}%`, width: `${width}%` }}
                       >
+                        {cut.requiresReview && widthPx >= 28 ? (
+                          <span
+                            title="Trecho sinalizado para revisão"
+                            className="pointer-events-none absolute top-1.5 left-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-[#f2b84b] text-[10px] font-bold text-[#141414]"
+                          >
+                            !
+                          </span>
+                        ) : null}
                         {widthPx >= 64 ? (
                           <span
                             className={cn(
                               'pointer-events-none absolute bottom-1.5 left-2 max-w-[calc(100%-0.75rem)] truncate rounded px-1.5 py-0.5 text-[10px] font-medium',
                               isSelected
                                 ? 'bg-black/55 text-white'
-                                : 'bg-black/35 text-white/80',
+                                : cut.requiresReview
+                                  ? 'bg-[#f2b84b]/85 text-[#141414]'
+                                  : 'bg-black/35 text-white/80',
                             )}
                           >
-                            {cut.label}
+                            {showSection ? `${cut.label} · ${cut.section}` : cut.label}
                           </span>
                         ) : null}
                         {isSelected && onDeleteCut ? (

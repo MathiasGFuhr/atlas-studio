@@ -13,8 +13,10 @@ import {
   Square,
   X,
 } from 'lucide-react'
-import type { ComfyBatchView, ComfyJobStatus } from '@shared/comfy'
+import type { ComfyBatchView, ComfyBuiltInPreset, ComfyJobStatus } from '@shared/comfy'
 import {
+  COMFY_BUILT_IN_PRESETS,
+  COMFY_WORKFLOW_PRESET_LABELS,
   estimateComfyTiming,
   formatComfyDuration,
   isComfyBatchInProgress,
@@ -78,14 +80,22 @@ export function ComfyQueueDock() {
     if (!config) return
     try {
       const saved = await api.comfy.saveConfig({
-        baseUrl: config.baseUrl,
-        queueSize: config.queueSize,
-        durationPadding: config.durationPadding,
         trimToAudio: next,
       })
       queue.setConfig(saved)
     } catch (error) {
       pushError(error, 'Não foi possível salvar a opção de corte.')
+    }
+  }
+
+  async function selectWorkflowPreset(preset: ComfyBuiltInPreset) {
+    const config = queue.config
+    if (!config || config.workflowPreset === preset) return
+    try {
+      const saved = await api.comfy.saveConfig({ workflowPreset: preset })
+      queue.setConfig(saved)
+    } catch (error) {
+      pushError(error, 'Não foi possível trocar o modelo do workflow.')
     }
   }
 
@@ -139,6 +149,11 @@ export function ComfyQueueDock() {
 
   const counts = selected?.counts
   const showingComposer = Boolean(queue.pending) && !inProgress
+  const activePresetLabel = queue.config
+    ? queue.config.workflowPreset === 'custom'
+      ? queue.config.workflowName || 'Custom'
+      : COMFY_WORKFLOW_PRESET_LABELS[queue.config.workflowPreset]
+    : null
 
   return (
     <>
@@ -146,6 +161,11 @@ export function ComfyQueueDock() {
       <div className="flex items-center gap-2 border-b border-border px-3 py-2">
         <Clapperboard className="h-4 w-4 shrink-0 text-accent" />
         <h2 className="min-w-0 flex-1 truncate text-sm font-semibold text-text">Gerar vídeos no ComfyUI</h2>
+        {activePresetLabel ? (
+          <span className="shrink-0 rounded-md bg-accent/15 px-1.5 py-0.5 text-[11px] font-semibold text-accent">
+            {activePresetLabel}
+          </span>
+        ) : null}
         <button
           type="button"
           className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-muted hover:bg-hover hover:text-text"
@@ -229,6 +249,32 @@ export function ComfyQueueDock() {
                 ))}
               </ul>
             ) : null}
+            <div className="flex items-center justify-between gap-2 pt-1 text-xs">
+              <span className="text-muted">Modelo do workflow</span>
+              <div
+                role="group"
+                aria-label="Modelo LTX"
+                className="inline-flex items-center gap-0.5 rounded-xl border border-border bg-bg/50 p-0.5"
+              >
+                {COMFY_BUILT_IN_PRESETS.map((preset) => {
+                  const active = queue.config?.workflowPreset === preset
+                  return (
+                    <button
+                      key={preset}
+                      type="button"
+                      disabled={queue.busy}
+                      onClick={() => void selectWorkflowPreset(preset)}
+                      className={cn(
+                        'h-7 rounded-lg px-2.5 text-xs font-semibold transition-colors disabled:opacity-50',
+                        active ? 'bg-accent/15 text-accent' : 'text-muted hover:bg-hover hover:text-text',
+                      )}
+                    >
+                      {COMFY_WORKFLOW_PRESET_LABELS[preset]}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
             <label className="flex cursor-pointer items-start gap-2 pt-1 text-xs text-text">
               <input
                 type="checkbox"

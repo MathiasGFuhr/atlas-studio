@@ -1,278 +1,474 @@
-import { useMemo, useState, type DragEvent } from 'react'
-import { Check, ClipboardPaste, Copy, Eraser, FileUp, Layers } from 'lucide-react'
-import { parseFlowPromptsForImport } from '@shared/scenePromptImport'
-import { Button } from '../components/Button'
-import { PageHeader } from '../components/PageHeader'
-import { PageShell } from '../components/PageShell'
+import { Profiler, Suspense, lazy, useCallback, useEffect, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
+import { isFlowPerfEnabled, recordFlowPerfEvent } from '@shared/flowPerf'
+import type { FlowBridgeStatus, FlowProjectSnapshot } from '@shared/flowStudio'
+import type {
+  FlowProjectCardSummary,
+  FlowProviderCapabilities,
+  FlowVideoWorkspaceSnapshot,
+} from '@shared/flowVideo'
+import type { Project } from '@shared/types'
 import { useToast } from '../components/Toast'
+import type { FlowEditorRailTab } from '../components/flow/FlowLeftRail'
+import { ProjectGallery } from '../components/flow/ProjectGallery'
 import { getAtlasApi } from '../lib/api'
-import { environmentBreadcrumb } from '../lib/environments'
-import { readFlowSource, writeFlowSource } from '../lib/flowPromptSource'
-import { cn } from '../lib/utils'
 
-function sceneLabel(number: number): string {
-  return `Cena ${String(number).padStart(2, '0')}`
+const FlowWorkspaceShell = lazy(() =>
+  import('../components/flow/FlowWorkspaceShell').then((m) => ({
+    default: m.FlowWorkspaceShell,
+  })),
+)
+const NewProjectModal = lazy(() =>
+  import('../components/flow/NewProjectModal').then((m) => ({
+    default: m.NewProjectModal,
+  })),
+)
+const FlowProviderConfigModal = lazy(() =>
+  import('../components/flow/FlowProviderConfigModal').then((m) => ({
+    default: m.FlowProviderConfigModal,
+  })),
+)
+const FlowExtensionModal = lazy(() =>
+  import('../components/flow/FlowExtensionModal').then((m) => ({
+    default: m.FlowExtensionModal,
+  })),
+)
+
+const LOAD_TIMEOUT_MS = 12_000
+
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error(message)), ms)
+    promise.then(
+      (val) => {
+        window.clearTimeout(timer)
+        resolve(val)
+      },
+      (err) => {
+        window.clearTimeout(timer)
+        reject(err)
+      },
+    )
+  })
 }
 
-/**
- * Extrai prompts FLOW — IMAGEM de um documento de direção e deixa
- * copiar cena a cena para colar no Google Flow.
- */
+function readInitialRailTab(searchParams: URLSearchParams): FlowEditorRailTab {
+  const aba = searchParams.get('aba')
+  if (
+    aba === 'images' ||
+    aba === 'videos' ||
+    aba === 'references' ||
+    aba === 'downloads' ||
+    aba === 'library' ||
+    aba === 'trash'
+  ) {
+    return aba
+  }
+  return 'videos'
+}
+
 export function FlowPromptsPage() {
   const api = getAtlasApi()
+  const [searchParams, setSearchParams] = useSearchParams()
   const { push, pushError } = useToast()
-  const [source, setSource] = useState(readFlowSource)
-  const [copiedId, setCopiedId] = useState<string | null>(null)
-  const [copiedAll, setCopiedAll] = useState(false)
-  const [draggingFile, setDraggingFile] = useState(false)
 
-  const prompts = useMemo(() => parseFlowPromptsForImport(source), [source])
+  const activeProjectId = searchParams.get('projeto')?.trim() || ''
+  const railTab = readInitialRailTab(searchParams)
 
-  function updateSource(value: string) {
-    setSource(value)
-    writeFlowSource(value)
-  }
+  const [summaries, setSummaries] = useState<FlowProjectCardSummary[]>([])
+  const [allProjects, setAllProjects] = useState<Project[]>([])
+  const [loadingProjects, setLoadingProjects] = useState(true)
+  const [projectsError, setProjectsError] = useState<string | null>(null)
 
-  function applyImportedText(text: string, originLabel: string) {
-    const cleaned = text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n')
-    if (!cleaned.trim()) {
-      push(`${originLabel} está vazio.`)
-      return
-    }
-    updateSource(cleaned)
-    const count = parseFlowPromptsForImport(cleaned).length
-    push(
-      count === 0
-        ? `${originLabel} carregado. Nenhum prompt Flow reconhecido ainda.`
-        : count === 1
-          ? `${originLabel} · 1 prompt Flow reconhecido.`
-          : `${originLabel} · ${count} prompts Flow reconhecidos.`,
-      count > 0 ? 'success' : undefined,
-    )
-  }
+  const [capabilities, setCapabilities] = useState<FlowProviderCapabilities | null>(null)
+  const [providerConfig, setProviderConfig] = useState<
+    import('@shared/flowVideo').FlowProviderConfigSummary | null
+  >(null)
+  const [bridgeStatus, setBridgeStatus] = useState<FlowBridgeStatus | null>(null)
 
-  async function pasteFromClipboard() {
-    try {
-      const text = (await api.system.readText()).trim()
-      if (!text) {
-        push('A área de transferência está vazia.')
+  const [workspace, setWorkspace] = useState<FlowVideoWorkspaceSnapshot | null>(null)
+  const [loadingWorkspace, setLoadingWorkspace] = useState(false)
+  const [workspaceError, setWorkspaceError] = useState<string | null>(null)
+  const [snapshot, setSnapshot] = useState<FlowProjectSnapshot | null>(null)
+
+  const [newProjectOpen, setNewProjectOpen] = useState(false)
+  const [providerModalOpen, setProviderModalOpen] = useState(false)
+  const [extensionModalOpen, setExtensionModalOpen] = useState(false)
+  const [connectingFlowPilot, setConnectingFlowPilot] = useState(false)
+
+  const loadProjectsHome = useCallback(
+    async (opts: { silent?: boolean; skipSummary?: boolean } = {}) => {
+      const t0 = performance.now()
+      if (!opts.silent && !opts.skipSummary) setLoadingProjects(true)
+      setProjectsError(null)
+      try {
+        if (opts.skipSummary) {
+          const [list, cfg] = await Promise.all([
+            api.projects.list({ projectType: 'music', workspace: 'flow' }),
+            api.flowVideo.getProviderConfig().catch(() => null),
+          ])
+          setAllProjects(list)
+          if (cfg) setProviderConfig(cfg)
+        } else {
+          const [cards, list, cfg] = await withTimeout(
+            Promise.all([
+              api.flowVideo.listProjectSummaries(),
+              api.projects.list({ projectType: 'music', workspace: 'flow' }),
+              api.flowVideo.getProviderConfig().catch(() => null),
+            ]),
+            LOAD_TIMEOUT_MS,
+            'Tempo esgotado ao carregar projetos do Atlas Flow.',
+          )
+          setSummaries(cards)
+          setAllProjects(list)
+          if (cfg) setProviderConfig(cfg)
+        }
+        if (isFlowPerfEnabled()) {
+          recordFlowPerfEvent('renderer:loadProjectsHome', performance.now() - t0, {
+            skipSummary: Boolean(opts.skipSummary),
+          })
+        }
+      } catch (err) {
+        setProjectsError(
+          err instanceof Error ? err.message : 'Não foi possível carregar os projetos.',
+        )
+      } finally {
+        if (!opts.skipSummary) setLoadingProjects(false)
+      }
+
+      // Descoberta de capacidades / status em segundo plano sem travar a galeria
+      void api.flowVideo
+        .getCapabilities()
+        .then((caps) => {
+          if (!caps) return
+          setCapabilities(caps)
+          setWorkspace((curr) => (curr ? { ...curr, capabilities: caps } : curr))
+        })
+        .catch(() => undefined)
+      void api.flowStudio
+        .getStatus()
+        .then((bridge) => {
+          if (bridge) setBridgeStatus(bridge)
+        })
+        .catch(() => undefined)
+    },
+    [api],
+  )
+
+  const loadEditorProject = useCallback(
+    async (projectId: string) => {
+      if (!projectId) {
+        setWorkspace(null)
+        setSnapshot(null)
         return
       }
-      applyImportedText(text, 'Texto colado')
-    } catch (error) {
-      pushError(error, 'Não foi possível ler a área de transferência.')
-    }
-  }
+      const t0 = performance.now()
+      setLoadingWorkspace(true)
+      setWorkspaceError(null)
+      try {
+        const [ws, snap] = await withTimeout(
+          Promise.all([
+            api.flowVideo.getWorkspace({ projectId }),
+            api.flowStudio.setActiveProject(projectId),
+          ]),
+          LOAD_TIMEOUT_MS,
+          'Tempo esgotado ao carregar o projeto no Atlas Flow.',
+        )
+        if (!ws) {
+          setWorkspaceError('Projeto não encontrado.')
+          setWorkspace(null)
+        } else {
+          setWorkspace((curr) => {
+            if (
+              curr &&
+              curr.projectId === ws.projectId &&
+              curr.capabilities.connected &&
+              !ws.capabilities.connected &&
+              curr.capabilities.providerId === ws.capabilities.providerId
+            ) {
+              return { ...ws, capabilities: curr.capabilities }
+            }
+            return ws
+          })
+          setCapabilities((curr) =>
+            curr &&
+            curr.connected &&
+            !ws.capabilities.connected &&
+            curr.providerId === ws.capabilities.providerId
+              ? curr
+              : ws.capabilities,
+          )
+        }
+        setSnapshot(snap)
+        if (isFlowPerfEnabled()) {
+          recordFlowPerfEvent('renderer:loadEditorProject', performance.now() - t0, {
+            batches: ws?.batches.length ?? 0,
+            scenes: ws?.activeBatch?.scenes.length ?? 0,
+          })
+        }
+      } catch (err) {
+        setWorkspaceError(
+          err instanceof Error ? err.message : 'Falha ao carregar o workspace do projeto.',
+        )
+      } finally {
+        setLoadingWorkspace(false)
+      }
+    },
+    [api],
+  )
 
-  async function importFromFile() {
-    try {
-      const doc = await api.dialog.selectTextDocument({
-        title: 'Documento de prompts Flow',
-      })
-      if (!doc) return
-      applyImportedText(doc.text, doc.fileName)
-    } catch (error) {
-      pushError(error, 'Não foi possível abrir o documento.')
-    }
-  }
+  useEffect(() => {
+    void loadProjectsHome({ skipSummary: Boolean(activeProjectId) })
+    // Run once on initial mount; subsequent switches handle home/editor refreshes cleanly.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loadProjectsHome])
 
-  function handleDragOver(event: DragEvent<HTMLElement>) {
-    if (!event.dataTransfer.types.includes('Files')) return
-    event.preventDefault()
-    event.dataTransfer.dropEffect = 'copy'
-    if (!draggingFile) setDraggingFile(true)
-  }
-
-  function handleDragLeave(event: DragEvent<HTMLElement>) {
-    if (event.currentTarget.contains(event.relatedTarget as Node | null)) return
-    setDraggingFile(false)
-  }
-
-  async function handleDrop(event: DragEvent<HTMLElement>) {
-    setDraggingFile(false)
-    const file = event.dataTransfer.files?.[0]
-    if (!file) return
-    event.preventDefault()
-    if (file.size > 2 * 1024 * 1024) {
-      push('O documento passa de 2 MB.', 'error')
+  useEffect(() => {
+    if (!activeProjectId) {
+      setWorkspace(null)
+      setSnapshot(null)
+      setWorkspaceError(null)
       return
     }
+    void loadEditorProject(activeProjectId)
+  }, [activeProjectId, loadEditorProject])
+
+  useEffect(() => {
+    const unsubStatus = api.flowStudio.onStatusChanged((next) => setBridgeStatus(next))
+    const unsubSnap = api.flowStudio.onSnapshotChanged((next) => {
+      setSnapshot((curr) => (!curr || curr.projectId === next.projectId ? next : curr))
+    })
+    const unsubDl = api.flowStudio.onDownloadIngested((res) => {
+      if (res.ok) {
+        push(`Cena ${res.sceneNumber} salva em 4K (${res.sceneNumber}.png).`, 'success')
+      }
+    })
+    const unsubVideo = api.flowVideo.onWorkspaceChanged((next) => {
+      setWorkspace((curr) => (!curr || curr.projectId === next.projectId ? next : curr))
+      setCapabilities(next.capabilities)
+    })
+    return () => {
+      unsubStatus()
+      unsubSnap()
+      unsubDl()
+      unsubVideo()
+    }
+  }, [api, push])
+
+  function openProjectInEditor(projectId: string, tab: FlowEditorRailTab = 'videos') {
+    setSearchParams({ projeto: projectId, aba: tab })
+  }
+
+  function backToProjectsHome() {
+    setSearchParams({})
+    void loadProjectsHome({ silent: summaries.length > 0 })
+  }
+
+  function selectRailTab(tab: FlowEditorRailTab) {
+    if (!activeProjectId) return
+    setSearchParams({ projeto: activeProjectId, aba: tab }, { replace: true })
+  }
+
+  async function handleRenameProject(projectId: string, nextName: string) {
     try {
-      const text = await file.text()
-      applyImportedText(text, file.name)
-    } catch (error) {
-      pushError(error, 'Não foi possível ler o arquivo arrastado.')
+      await api.projects.update(projectId, { name: nextName })
+      await loadProjectsHome()
+      push('Projeto renomeado.', 'success')
+    } catch (err) {
+      pushError(err, 'Não foi possível renomear o projeto.')
     }
   }
 
-  async function copyPrompt(number: number, text: string) {
+  async function handleDuplicateProject(projectId: string) {
     try {
-      await api.system.copyText(text)
-      const id = String(number)
-      setCopiedId(id)
-      window.setTimeout(() => {
-        setCopiedId((current) => (current === id ? null : current))
-      }, 1600)
-      push(`${sceneLabel(number)} copiada.`, 'success')
-    } catch (error) {
-      pushError(error, 'Não foi possível copiar o prompt.')
+      const created = await api.flowVideo.duplicateFlowProject(projectId)
+      if (created) {
+        await loadProjectsHome()
+        push(`Projeto duplicado: ${created.name}`, 'success')
+      }
+    } catch (err) {
+      pushError(err, 'Não foi possível duplicar o projeto.')
     }
   }
 
-  async function copyAll() {
-    if (prompts.length === 0) {
-      push('Nenhum prompt Flow para copiar.')
-      return
-    }
-    const text = prompts
-      .map((entry) => `${entry.number}- ${entry.text}`)
-      .join('\n\n')
+  async function handleTogglePauseProject(project: FlowProjectCardSummary) {
+    const nextStatus = project.flowStatus === 'paused' ? 'active' : 'paused'
     try {
-      await api.system.copyText(text)
-      setCopiedAll(true)
-      window.setTimeout(() => setCopiedAll(false), 1600)
-      push(
-        prompts.length === 1 ? 'Prompt Flow copiado.' : `${prompts.length} prompts Flow copiados.`,
-        'success',
-      )
-    } catch (error) {
-      pushError(error, 'Não foi possível copiar os prompts.')
+      await api.projects.update(project.projectId, { flowStatus: nextStatus })
+      await loadProjectsHome()
+      push(nextStatus === 'paused' ? 'Projeto pausado.' : 'Projeto retomado.', 'success')
+    } catch (err) {
+      pushError(err, 'Não foi possível alterar o estado do projeto.')
     }
   }
 
-  function clearAll() {
-    updateSource('')
-    setCopiedId(null)
+  async function handleDeleteProject(project: FlowProjectCardSummary) {
+    try {
+      await api.projects.remove(project.projectId, { alsoRemovePublication: true })
+      await loadProjectsHome()
+      push('Projeto excluído.', 'success')
+    } catch (err) {
+      pushError(err, 'Não foi possível excluir o projeto.')
+    }
+  }
+
+  async function handleQuickConnectFlowPilot() {
+    setConnectingFlowPilot(true)
+    try {
+      const res = await api.flowVideo.startFlowPilot()
+      setCapabilities(res.capabilities)
+      setProviderConfig(res.config)
+      if (activeProjectId) {
+        await loadEditorProject(activeProjectId)
+      }
+      if (res.error) {
+        pushError(new Error(res.error), 'Não foi possível iniciar o FlowPilot.')
+        setProviderModalOpen(true)
+      } else if (res.capabilities.connected && res.capabilities.authenticated) {
+        push('FlowPilot conectado e autenticado!', 'success')
+      } else if (res.capabilities.connected) {
+        push('FlowPilot conectado! Falta fazer login no Google Flow.', 'success')
+        setProviderModalOpen(true)
+      } else {
+        pushError(
+          new Error(
+            res.capabilities.error ||
+              res.capabilities.authHint ||
+              'Não foi possível validar a sessão do Google Flow.',
+          ),
+          'FlowPilot iniciado, mas sessão pendente.',
+        )
+        setProviderModalOpen(true)
+      }
+    } catch (err) {
+      pushError(err, 'Falha ao iniciar o FlowPilot local.')
+      setProviderModalOpen(true)
+    } finally {
+      setConnectingFlowPilot(false)
+    }
+  }
+
+  async function handleQuickOpenFlowLogin() {
+    try {
+      const res = await api.flowVideo.openFlowLogin()
+      if (res.launched) {
+        push('Chrome aberto no Google Flow. Após concluir o login, clique em Verificar.', 'success')
+      } else {
+        pushError(new Error(res.message), 'Não foi possível abrir o login Google.')
+        setProviderModalOpen(true)
+      }
+    } catch (err) {
+      pushError(err, 'Falha ao abrir janela de login do Google Flow.')
+    }
   }
 
   return (
-    <PageShell className="flex min-h-0 flex-col">
-      <PageHeader
-        breadcrumb={environmentBreadcrumb('music', 'Flow')}
-        title="Prompts Flow"
-        subtitle="Cole ou puxe do PC o documento de direção (CENA/CORTE, com ou sem ```). Só o bloco FLOW — IMAGEM entra — Comfy e Veo ficam de fora."
-      />
-
-      <div className="mb-4 flex flex-wrap items-center gap-2">
-        <Button
-          type="button"
-          variant="secondary"
-          icon={<ClipboardPaste className="h-3.5 w-3.5" />}
-          onClick={() => void pasteFromClipboard()}
-        >
-          Colar documento
-        </Button>
-        <Button
-          type="button"
-          variant="secondary"
-          icon={<FileUp className="h-3.5 w-3.5" />}
-          onClick={() => void importFromFile()}
-        >
-          Puxar do PC
-        </Button>
-        <Button
-          type="button"
-          variant="secondary"
-          icon={copiedAll ? <Check className="h-3.5 w-3.5 text-accent" /> : <Copy className="h-3.5 w-3.5" />}
-          disabled={prompts.length === 0}
-          onClick={() => void copyAll()}
-        >
-          {copiedAll ? 'Todos copiados' : 'Copiar todos'}
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          icon={<Eraser className="h-3.5 w-3.5" />}
-          disabled={!source}
-          onClick={clearAll}
-        >
-          Limpar
-        </Button>
-        <p className="text-xs text-muted">
-          {prompts.length === 0
-            ? 'Lista 1- 2- 3- ou documento CENA/CORTE/SCENE + bloco FLOW (.txt ou .md).'
-            : prompts.length === 1
-              ? '1 prompt Flow pronto para copiar.'
-              : `${prompts.length} prompts Flow prontos para copiar.`}
-        </p>
-      </div>
-
-      <div className="grid min-h-0 flex-1 gap-4 xl:grid-cols-[minmax(0,0.95fr)_minmax(0,1.05fr)]">
-        <section
-          onDragOver={handleDragOver}
-          onDragLeave={handleDragLeave}
-          onDrop={(event) => void handleDrop(event)}
-          className={cn(
-            'flex min-h-0 flex-col rounded-2xl border bg-card/50 p-3 transition-colors sm:p-4',
-            draggingFile ? 'border-accent bg-accent/5' : 'border-border-soft',
-          )}
-        >
-          <div className="mb-2 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Layers className="h-4 w-4 text-muted" />
-              <h2 className="text-sm font-medium text-text">Documento</h2>
-            </div>
-            <span className="text-[11px] text-muted-2">Cole, digite ou arraste um .txt / .md</span>
-          </div>
-          <textarea
-            value={source}
-            onChange={(event) => updateSource(event.target.value)}
-            spellCheck={false}
-            placeholder={
-              'CORTE 01 — Título\nFLOW — IMAGEM\n/closeup /documentary — Photograph…\n\nCORTE 02 — …\nou a lista:\n\n1- prompt da cena 1'
-            }
-            className="min-h-[280px] flex-1 resize-none rounded-xl border border-border bg-bg/40 px-3 py-2.5 font-mono text-[12px] leading-relaxed text-text placeholder:text-muted-2 focus:border-accent/60 focus:outline-none xl:min-h-0"
+    <Profiler
+      id="FlowPromptsPage"
+      onRender={(_id, phase, actualDuration) => {
+        if (isFlowPerfEnabled() && actualDuration > 8) {
+          recordFlowPerfEvent(`react:FlowPromptsPage:${phase}`, actualDuration)
+        }
+      }}
+    >
+      <div className="h-full min-h-0 w-full overflow-hidden bg-[#090c10]">
+        {!activeProjectId ? (
+          <ProjectGallery
+            projects={summaries}
+            loading={loadingProjects}
+            error={projectsError}
+            capabilities={capabilities}
+            onRetry={() => void loadProjectsHome()}
+            onNewProject={() => setNewProjectOpen(true)}
+            onOpenProject={(pid) => openProjectInEditor(pid, 'videos')}
+            onRenameProject={handleRenameProject}
+            onDuplicateProject={handleDuplicateProject}
+            onTogglePauseProject={handleTogglePauseProject}
+            onDeleteProject={handleDeleteProject}
+            onOpenProviderConfig={() => setProviderModalOpen(true)}
+            onConnectFlowPilot={handleQuickConnectFlowPilot}
+            onOpenFlowLogin={handleQuickOpenFlowLogin}
+            connectingFlowPilot={connectingFlowPilot}
           />
-        </section>
+        ) : (
+          <Suspense
+            fallback={
+              <div className="flex h-full items-center justify-center bg-[#090c10]">
+                <div className="h-7 w-7 animate-spin rounded-full border-2 border-white/15 border-t-accent" />
+              </div>
+            }
+          >
+            <FlowWorkspaceShell
+              projectId={activeProjectId}
+              workspace={workspace}
+              loading={loadingWorkspace}
+              error={workspaceError}
+              snapshot={snapshot}
+              bridgeStatus={bridgeStatus}
+              allProjects={allProjects}
+              railTab={railTab}
+              onSelectRailTab={selectRailTab}
+              onBackToProjects={backToProjectsHome}
+              onRetryLoad={() => void loadEditorProject(activeProjectId)}
+              onWorkspaceChange={setWorkspace}
+              onSnapshotChange={setSnapshot}
+              onRefreshAll={async () => {
+                await loadEditorProject(activeProjectId)
+              }}
+              onOpenProviderModal={() => setProviderModalOpen(true)}
+              onOpenExtensionModal={() => setExtensionModalOpen(true)}
+              onConnectFlowPilot={handleQuickConnectFlowPilot}
+              onOpenFlowLogin={handleQuickOpenFlowLogin}
+              connectingFlowPilot={connectingFlowPilot}
+            />
+          </Suspense>
+        )}
 
-        <section className="min-h-0 overflow-y-auto">
-          {prompts.length === 0 ? (
-            <div className="flex h-full min-h-[220px] items-center justify-center rounded-2xl border border-dashed border-border-soft px-6 py-10 text-center">
-              <p className="max-w-sm text-sm text-muted">
-                Os prompts Flow aparecem aqui, um card por cena, com botão para copiar e colar no Google Flow.
-              </p>
-            </div>
-          ) : (
-            <ul className="grid grid-cols-1 gap-3">
-              {prompts.map((entry) => {
-                const copied = copiedId === String(entry.number)
-                return (
-                  <li
-                    key={entry.number}
-                    className="rounded-2xl border border-border-soft bg-card/60 p-3 sm:p-4"
-                  >
-                    <div className="mb-2 flex items-center justify-between gap-2">
-                      <p className="text-xs font-medium uppercase tracking-wide text-muted">
-                        {sceneLabel(entry.number)}
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => void copyPrompt(entry.number, entry.text)}
-                        className={cn(
-                          'inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs transition',
-                          copied
-                            ? 'text-accent'
-                            : 'text-muted-2 hover:bg-elevated hover:text-text',
-                        )}
-                      >
-                        {copied ? (
-                          <Check className="h-3.5 w-3.5" />
-                        ) : (
-                          <Copy className="h-3.5 w-3.5" />
-                        )}
-                        {copied ? 'Copiado' : 'Copiar'}
-                      </button>
-                    </div>
-                    <pre className="whitespace-pre-wrap break-words font-mono text-[12px] leading-relaxed text-text">
-                      {entry.text}
-                    </pre>
-                  </li>
-                )
-              })}
-            </ul>
-          )}
-        </section>
+        {newProjectOpen && (
+          <Suspense fallback={null}>
+            <NewProjectModal
+              open={newProjectOpen}
+              capabilities={capabilities}
+              onClose={() => setNewProjectOpen(false)}
+              onCreated={(created) => {
+                void loadProjectsHome()
+                openProjectInEditor(created.id, 'videos')
+              }}
+            />
+          </Suspense>
+        )}
+
+        {providerModalOpen && (
+          <Suspense fallback={null}>
+            <FlowProviderConfigModal
+              open={providerModalOpen}
+              config={workspace?.providerConfig ?? providerConfig}
+              capabilities={capabilities}
+              onClose={() => setProviderModalOpen(false)}
+              onUpdated={(next) => {
+                setCapabilities(next.capabilities)
+                setProviderConfig(next.config)
+                if (activeProjectId) {
+                  void loadEditorProject(activeProjectId)
+                } else {
+                  void loadProjectsHome()
+                }
+              }}
+            />
+          </Suspense>
+        )}
+
+        {extensionModalOpen && (
+          <Suspense fallback={null}>
+            <FlowExtensionModal
+              open={extensionModalOpen}
+              status={bridgeStatus}
+              onClose={() => setExtensionModalOpen(false)}
+              onStatusChange={setBridgeStatus}
+            />
+          </Suspense>
+        )}
       </div>
-    </PageShell>
+    </Profiler>
   )
 }

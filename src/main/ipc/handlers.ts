@@ -157,6 +157,20 @@ import type { AutoCutPreset, MusicSegment, MusicCutMode } from '../../shared/mus
 import type { MusicAdviseRequest } from '../../shared/audio/audioCutAdvisor'
 import type { AudioExportFormat, Mp3Bitrate } from '../../shared/audio/audioExport'
 import { adviseMusicCutsWithCodex } from '../services/audio/CodexAudioCutAdvisor'
+import { planMusicCutsWithAntigravity } from '../services/audio/AntigravityMusicCutPlanner'
+import type { MusicAiCutRequest } from '../../shared/audio/aiCutPlan'
+import {
+  cancelMusicIntelligenceAnalysis,
+  mutateIntelligentReport,
+  runMusicIntelligenceAnalysis,
+} from '../services/musicIntelligence/MusicIntelligenceOrchestrator'
+import { musicIntelligenceRepository } from '../services/musicIntelligence/MusicIntelligenceRepository'
+import { diagnoseMusicEnvironment } from '../services/musicIntelligence/SourceSeparationService'
+import type {
+  MusicAnalysisConfig,
+  MusicSegmentSubtype,
+  MusicSegmentType,
+} from '../../shared/musicIntelligence/types'
 import { exportMusicSegment, exportMusicSegments } from '../services/audio/AudioExportService'
 import {
   exportMusicCutsToLipSync,
@@ -180,6 +194,8 @@ import {
   scheduleAutoCheck,
 } from '../services/updates/AppUpdateService'
 import { registerEditorHandlers } from './editorHandlers'
+import { registerFlowStudioHandlers } from './flowStudioHandlers'
+import { registerAiStudioHandlers } from './aiStudioHandlers'
 import path from 'node:path'
 import fs from 'node:fs'
 
@@ -896,6 +912,81 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle(IPC.music.adviseCuts, async (_e, request: MusicAdviseRequest) => {
     return adviseMusicCutsWithCodex(request, codexService)
   })
+  ipcMain.handle(IPC.music.aiAutoCut, async (_e, request: MusicAiCutRequest) => {
+    return planMusicCutsWithAntigravity(request, antigravityService)
+  })
+  ipcMain.handle(
+    IPC.music.analyzeIntelligence,
+    async (
+      _e,
+      payload: {
+        trackId: string
+        config?: Partial<MusicAnalysisConfig>
+        optimizeOnly?: boolean
+        forceRefreshInterpretation?: boolean
+        applyToTimeline?: boolean
+      },
+    ) => {
+      return runMusicIntelligenceAnalysis({
+        trackId: payload.trackId,
+        config: payload.config,
+        antigravity: antigravityService,
+        optimizeOnly: payload.optimizeOnly,
+        forceRefreshInterpretation: payload.forceRefreshInterpretation,
+        applyToTimeline: payload.applyToTimeline,
+        onProgress: (event) => {
+          const win = getMainWindow()
+          if (win && !win.isDestroyed()) {
+            win.webContents.send(IPC.music.intelligenceProgress, event)
+          }
+        },
+      })
+    },
+  )
+  ipcMain.handle(IPC.music.cancelIntelligence, (_e, trackId: string) => {
+    return cancelMusicIntelligenceAnalysis(trackId)
+  })
+  ipcMain.handle(IPC.music.getIntelligenceReport, (_e, trackId: string) => {
+    return musicIntelligenceRepository.getReport(trackId)
+  })
+  ipcMain.handle(IPC.music.getIntelligenceHistory, (_e, trackId: string) => {
+    return musicIntelligenceRepository.getReportHistory(trackId)
+  })
+  ipcMain.handle(IPC.music.restoreIntelligenceReport, async (_e, trackId: string) => {
+    const restored = await musicIntelligenceRepository.restorePreviousReport(trackId)
+    if (restored) {
+      await mutateIntelligentReport({ trackId, action: { kind: 'apply_to_timeline' } })
+    }
+    return restored
+  })
+  ipcMain.handle(
+    IPC.music.mutateIntelligenceReport,
+    async (
+      _e,
+      payload: {
+        trackId: string
+        action:
+          | {
+              kind: 'update_classification'
+              segmentId: string
+              type: MusicSegmentType
+              subtype: MusicSegmentSubtype
+              label?: string
+              markReviewed?: boolean
+            }
+          | { kind: 'restore_auto_classification'; segmentId: string }
+          | { kind: 'merge_next'; segmentIndex: number }
+          | { kind: 'split'; segmentId: string; splitSample: number }
+          | { kind: 'reanalyze_segment'; segmentId: string }
+          | { kind: 'apply_to_timeline' }
+      },
+    ) => {
+      return mutateIntelligentReport(payload)
+    },
+  )
+  ipcMain.handle(IPC.music.environmentDiagnostics, async (_e, forceRefresh?: boolean) => {
+    return diagnoseMusicEnvironment(antigravityService, Boolean(forceRefresh))
+  })
   ipcMain.handle(IPC.music.exportCutsToLipSync, async (_e, payload: MusicCutLipSyncInput) => {
     const track = musicRepository.get(payload.trackId)
     if (!track) throw new Error('Música não encontrada')
@@ -917,7 +1008,6 @@ export function registerIpcHandlers(deps: {
     settingsRepository.update({ musicExportFolder: directory })
     return exportMusicCutsToLipSync({ ...payload, directory })
   })
-
   ipcMain.handle(
     IPC.music.saveCover,
     async (_e, payload: { bytes: Uint8Array; defaultName?: string; sourcePath?: string | null }) => {
@@ -1684,4 +1774,6 @@ export function registerIpcHandlers(deps: {
   })
 
   registerEditorHandlers(getMainWindow)
+  registerFlowStudioHandlers()
+  registerAiStudioHandlers()
 }

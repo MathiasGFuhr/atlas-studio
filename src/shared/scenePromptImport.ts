@@ -2,6 +2,15 @@ import { parseNumberedSceneTexts } from './songLyrics'
 
 export type ImportedScenePrompt = { number: number; text: string }
 
+export type ScenePromptImportMode = 'auto' | 'blank_lines' | 'numbered' | 'direction'
+
+export type DetectedScenePromptFormat = 'direction' | 'numbered' | 'blank_lines' | 'none'
+
+export type ScenePromptImportInspection = {
+  format: DetectedScenePromptFormat
+  entries: ImportedScenePrompt[]
+}
+
 /**
  * Cabeçalho de cena/corte, com ou sem markdown:
  * CENA 01 | 1- CENA 01 | CORTE 08 | SCENE 3 | CUT 12 | ## Corte #04 | **CENA 01**
@@ -253,25 +262,162 @@ export function extractFlowPromptsFromDirectionDoc(source: string): ImportedScen
   return extractPromptsFromDirectionDoc(source, [FLOW_MARKER])
 }
 
+const NUMBERED_LINE_WITH_SPACE = /^\d+\s*[-.)](?:\s|$)/
+const NUMBERED_LINE_COMPACT = /^(\d+)\s*[-.)](?!\d)/
+const EMPTY_NUMBERED_PLACEHOLDER = /^\d+\s*[-.)]\s*$/
+const OUTER_FENCE = /^```(?:[\w-]*)?\s*\n([\s\S]*?)\n?\s*```$/
+
 /**
- * Lista `1- prompt` ou documento de direção.
- * ComfyUI tem prioridade. Corte sem Comfy (banda/instrumental) usa Veo, Kling ou Runway.
+ * Detecta se o texto usa marcação numerada (`1- ...`, `2. ...`, `3) ...`, inclusive slots vazios `1-`),
+ * evitando confundir palavras hifenizadas em inglês (`3-piece band`, `1-take`) ou decimais (`2.3`)
+ * com numeração de cenas.
  */
-export function parseScenePromptsForImport(source: string): ImportedScenePrompt[] {
-  if (looksLikeDirectionDoc(source)) {
-    return extractPromptsFromDirectionDoc(source, [
-      COMFY_MARKER,
-      LTX_MARKER,
-      FALLBACK_ANIMATION_MARKER,
-    ])
+export function looksLikeNumberedSceneList(source: string): boolean {
+  const lines = source.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').split('\n')
+  const compactNumbers = new Set<number>()
+  for (const rawLine of lines) {
+    const line = rawLine.trimStart()
+    if (!line) continue
+    if (NUMBERED_LINE_WITH_SPACE.test(rawLine)) return true
+    const compact = NUMBERED_LINE_COMPACT.exec(rawLine)
+    if (compact?.[1]) {
+      const n = Number(compact[1])
+      if (Number.isInteger(n) && n >= 1) compactNumbers.add(n)
+    }
   }
+  return compactNumbers.size >= 2
+}
+
+function splitBlocksByBlankLine(source: string): string[] {
+  const lines = source.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').split('\n')
+  const blocks: string[] = []
+  let current: string[] = []
+  let inFence = false
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i] ?? ''
+    const trimmed = line.trim()
+    if (/^```/.test(trimmed)) {
+      if (inFence) {
+        inFence = false
+      } else if (lines.slice(i + 1).some((next) => /^```/.test(next.trim()))) {
+        inFence = true
+      }
+      current.push(line)
+      continue
+    }
+    if (!inFence && !trimmed) {
+      if (current.length > 0) {
+        blocks.push(current.join('\n'))
+        current = []
+      }
+      continue
+    }
+    current.push(line)
+  }
+  if (current.length > 0) blocks.push(current.join('\n'))
+  return blocks
+}
+
+function cleanBlankLinePromptBlock(rawBlock: string): string {
+  let block = rawBlock.trim()
+  if (!block) return ''
+  const fenced = block.match(OUTER_FENCE)
+  if (fenced?.[1] != null) {
+    block = fenced[1].trim()
+  }
+  if (!block || EMPTY_NUMBERED_PLACEHOLDER.test(block)) return ''
+  return stripLeadingSubtitleLines(block)
+}
+
+/**
+ * Lê prompts separados por uma ou mais linhas em branco na ordem da fila (`1..N`).
+ */
+export function parseBlankLineScenePrompts(source: string): ImportedScenePrompt[] {
+  return splitBlocksByBlankLine(source)
+    .map(cleanBlankLinePromptBlock)
+    .filter(Boolean)
+    .map((text, index) => ({ number: index + 1, text }))
+}
+
+function parseNumberedPromptsClean(source: string): ImportedScenePrompt[] {
   return parseNumberedSceneTexts(source)
     .map((entry) => ({ number: entry.number, text: stripLeadingSubtitleLines(entry.text) }))
     .filter((entry) => Boolean(entry.text))
 }
 
-/** Lista `1- prompt` ou documento completo de direção (só o bloco FLOW). */
+/**
+ * Inspeciona e extrai prompts de cenas suportando:
+ * - Documento de direção (`CENA / CORTE` + `ComfyUI / LTX / Veo / Kling / Runway`)
+ * - Lista numerada (`1- ...`, `2- ...`)
+ * - Prompts separados por linha em branco (`1..N` na ordem da fila)
+ */
+export function inspectScenePromptsForImport(
+  source: string,
+  mode: ScenePromptImportMode = 'auto',
+): ScenePromptImportInspection {
+  const normalized = source.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n')
+  if (!normalized.trim()) return { format: 'none', entries: [] }
+
+  if (mode === 'direction') {
+    const entries = extractPromptsFromDirectionDoc(normalized, [
+      COMFY_MARKER,
+      LTX_MARKER,
+      FALLBACK_ANIMATION_MARKER,
+    ])
+    return { format: entries.length > 0 ? 'direction' : 'none', entries }
+  }
+
+  if (mode === 'numbered') {
+    const entries = parseNumberedPromptsClean(normalized)
+    return { format: entries.length > 0 ? 'numbered' : 'none', entries }
+  }
+
+  if (mode === 'blank_lines') {
+    const entries = parseBlankLineScenePrompts(normalized)
+    return { format: entries.length > 0 ? 'blank_lines' : 'none', entries }
+  }
+
+  if (looksLikeDirectionDoc(normalized)) {
+    const entries = extractPromptsFromDirectionDoc(normalized, [
+      COMFY_MARKER,
+      LTX_MARKER,
+      FALLBACK_ANIMATION_MARKER,
+    ])
+    return { format: entries.length > 0 ? 'direction' : 'none', entries }
+  }
+
+  // Documento exclusivo de Flow (sem Comfy/LTX/Veo): mantém Flow fora do LipSync.
+  if (looksLikeFlowDirectionDoc(normalized)) {
+    return { format: 'none', entries: [] }
+  }
+
+  if (looksLikeNumberedSceneList(normalized)) {
+    const entries = parseNumberedPromptsClean(normalized)
+    return { format: entries.length > 0 ? 'numbered' : 'none', entries }
+  }
+
+  const entries = parseBlankLineScenePrompts(normalized)
+  return { format: entries.length > 0 ? 'blank_lines' : 'none', entries }
+}
+
+/**
+ * Lista `1- prompt`, prompts separados por linha em branco ou documento de direção.
+ * ComfyUI tem prioridade. Corte sem Comfy (banda/instrumental) usa Veo, Kling ou Runway.
+ */
+export function parseScenePromptsForImport(
+  source: string,
+  mode: ScenePromptImportMode = 'auto',
+): ImportedScenePrompt[] {
+  return inspectScenePromptsForImport(source, mode).entries
+}
+
+/** Lista `1- prompt`, blocos separados por linha em branco ou documento completo de direção (só o bloco FLOW). */
 export function parseFlowPromptsForImport(source: string): ImportedScenePrompt[] {
-  if (looksLikeFlowDirectionDoc(source)) return extractFlowPromptsFromDirectionDoc(source)
-  return parseNumberedSceneTexts(source)
+  const normalized = source.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n')
+  if (!normalized.trim()) return []
+  if (looksLikeFlowDirectionDoc(normalized)) return extractFlowPromptsFromDirectionDoc(normalized)
+  if (looksLikeDirectionDoc(normalized)) return []
+  if (looksLikeNumberedSceneList(normalized)) return parseNumberedSceneTexts(normalized)
+  return parseBlankLineScenePrompts(normalized)
 }

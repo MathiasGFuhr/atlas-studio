@@ -7,9 +7,10 @@ export const APP_BACKGROUND = '#0D1218'
 export const MAIN_WINDOW_WIDTH = 1440
 export const MAIN_WINDOW_HEIGHT = 900
 
-const SPLASH_MIN_MS = 2400
-const SPLASH_EXIT_MS = 420
-const SPLASH_HINT_MS = 2800
+// Evita flash de janela sem impor uma espera artificial quando o renderer já terminou.
+const SPLASH_MIN_MS = 600
+const SPLASH_EXIT_MS = 220
+const SPLASH_HINT_MS = 2000
 
 export function isSplashEnabled(): boolean {
   if (process.env.ATLAS_E2E === '1' || process.env.ATLAS_STATUS_CHECK === '1') {

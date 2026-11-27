@@ -558,13 +558,13 @@ select:focus-visible {
 }
 
 .home-v2-hero {
-  background: color-mix(in srgb, var(--color-elevated) 70%, transparent);
+  background: #040b0c;
 }
 
 .home-v2-hero__bg {
   /* Uma única aproximação lenta — antes era infinita e mantinha a GPU ocupada na Home. */
   animation: home-v2-kenburns 18s var(--ease-out-quint) both;
-  transform-origin: 55% 40%;
+  transform-origin: 62% 35%;
   will-change: transform;
 }
 
@@ -1019,6 +1019,154 @@ select:focus-visible {
   }
 }
 
+/* —— Abertura Cinematográfica 2.0 (WelcomeSplash & Premiere) —— */
+@keyframes atlas-welcome-kenburns {
+  from {
+    transform: scale(1.09);
+  }
+  to {
+    transform: scale(1.01);
+  }
+}
+
+@keyframes atlas-welcome-logo-v2 {
+  0% {
+    opacity: 0;
+    transform: scale(0.9) translateY(14px);
+    filter: blur(12px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+    filter: blur(0);
+  }
+}
+
+@keyframes atlas-welcome-orbit {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes atlas-welcome-halo {
+  0%,
+  100% {
+    opacity: 0.65;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.04);
+  }
+}
+
+@keyframes atlas-welcome-eq {
+  0% {
+    transform: scaleY(var(--eq-min, 0.24));
+    opacity: 0.55;
+  }
+  100% {
+    transform: scaleY(var(--eq-max, 0.92));
+    opacity: 1;
+  }
+}
+
+@keyframes atlas-welcome-sheen-v2 {
+  0% {
+    opacity: 0;
+    transform: translateX(-120%) skewX(-18deg);
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(120%) skewX(-18deg);
+  }
+}
+
+.atlas-welcome__bg {
+  opacity: 0.84;
+  animation: atlas-welcome-kenburns 8.5s var(--ease-out-quint) both;
+}
+
+.atlas-welcome__grid {
+  background-image:
+    linear-gradient(to right, rgb(255 255 255 / 0.024) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(255 255 255 / 0.024) 1px, transparent 1px);
+  background-size: 64px 64px;
+  -webkit-mask-image: radial-gradient(ellipse 58% 52% at 50% 46%, black 0%, transparent 78%);
+  mask-image: radial-gradient(ellipse 58% 52% at 50% 46%, black 0%, transparent 78%);
+}
+
+.atlas-welcome__halo-gold {
+  background: radial-gradient(
+    ellipse,
+    rgb(216 180 110 / 0.16) 0%,
+    rgb(53 191 155 / 0.05) 42%,
+    transparent 70%
+  );
+  animation: atlas-welcome-halo 5.2s ease-in-out infinite;
+}
+
+.atlas-welcome__orbit {
+  animation: atlas-welcome-orbit 54s linear infinite;
+  will-change: transform;
+}
+
+.atlas-welcome__logo {
+  animation: atlas-welcome-logo-v2 980ms 120ms var(--ease-out-expo) both;
+}
+
+.atlas-welcome__sheen {
+  background: linear-gradient(
+    105deg,
+    transparent 34%,
+    rgb(255 244 214 / 0.22) 50%,
+    transparent 66%
+  );
+  mix-blend-mode: screen;
+  animation: atlas-welcome-sheen-v2 1.25s 920ms var(--ease-out-quint) both;
+}
+
+.atlas-welcome__eq-bar {
+  transform-origin: center;
+  animation: atlas-welcome-eq 1.45s var(--ease-in-out-smooth) infinite alternate;
+  will-change: transform, opacity;
+}
+
+.atlas-welcome__name {
+  font-style: normal;
+  background: linear-gradient(
+    110deg,
+    #f3dda4 0%,
+    #fff7e2 30%,
+    #5fe2bc 68%,
+    #e6c788 100%
+  );
+  background-size: 200% auto;
+  background-position: 100% center;
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  animation: home-v2-name-shine 3s var(--ease-in-out-smooth) 620ms both;
+}
+
+.atlas-welcome__bar {
+  background: linear-gradient(90deg, #1f8f73 0%, #35bf9b 54%, #e6c788 90%, #fff8e6 100%);
+  box-shadow: 0 0 14px rgb(230 199 136 / 0.45);
+  transform-origin: left;
+  animation: atlas-welcome-bar 4200ms cubic-bezier(0.22, 1, 0.36, 1) 450ms both;
+}
+
+.atlas-welcome--leaving {
+  pointer-events: none;
+  animation: atlas-welcome-out 680ms cubic-bezier(0.32, 0, 0.67, 0) forwards;
+}
+
 /* Janela minimizada/oculta: congela todas as animações CSS (economia real de CPU/GPU). */
 html[data-atlas-hidden] *,
 html[data-atlas-hidden] *::before,
@@ -1049,6 +1197,10 @@ html[data-atlas-hidden] *::after {
   .atlas-route-bar,
   .animate-pulse-dot,
   .atlas-update-premiere__glow,
+  .atlas-welcome__orbit,
+  .atlas-welcome__sheen,
+  .atlas-welcome__eq-bar,
+  .atlas-welcome__halo-gold,
   .atlas-skeleton::after,
   [class*="atlas-bits-"] {
     animation: none !important;

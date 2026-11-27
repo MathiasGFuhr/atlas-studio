@@ -17,6 +17,7 @@ import {
   type EditorAspect,
   type EditorAssetOrigin,
   type EditorExportClipsRequest,
+  type EditorExportFormat,
   type EditorExportProgress,
   type EditorExportRequest,
   type EditorMakeShortRequest,
@@ -330,15 +331,21 @@ export function registerEditorHandlers(getMainWindow: () => BrowserWindow | null
   ipcMain.handle(IPC.editor.export, async (_e, request: EditorExportRequest) => {
     const project = requireProject(request?.projectId)
     const resolution = isEditorExportResolution(request?.resolution) ? request.resolution : 1080
+    const format: EditorExportFormat = request?.format === 'mov-alpha' ? 'mov-alpha' : 'mp4'
     const videoOnly = Boolean(request?.videoOnly)
     const maxQuality = Boolean(request?.maxQuality)
     const win = getMainWindow()
     const defaultDir = project.lastExportPath ? path.dirname(project.lastExportPath) : undefined
-    const fileName = videoOnly ? `${safeFileName(project.name)} - video.mp4` : `${safeFileName(project.name)}.mp4`
+    const ext = format === 'mov-alpha' ? 'mov' : 'mp4'
+    const suffix = format === 'mov-alpha' ? ' - alpha' : videoOnly ? ' - video' : ''
+    const fileName = `${safeFileName(project.name)}${suffix}.${ext}`
     const result = await dialog.showSaveDialog(win ?? undefined!, {
-      title: 'Exportar vídeo',
+      title: format === 'mov-alpha' ? 'Exportar vídeo transparente (MOV ProRes 4444)' : 'Exportar vídeo',
       defaultPath: defaultDir ? path.join(defaultDir, fileName) : fileName,
-      filters: [{ name: 'MP4', extensions: ['mp4'] }],
+      filters:
+        format === 'mov-alpha'
+          ? [{ name: 'QuickTime MOV Transparente (ProRes 4444)', extensions: ['mov'] }]
+          : [{ name: 'MP4 H.264', extensions: ['mp4'] }],
     })
     if (result.canceled || !result.filePath) return null
 
@@ -353,9 +360,15 @@ export function registerEditorHandlers(getMainWindow: () => BrowserWindow | null
         projectId: project.id,
         outputPath: result.filePath,
         resolution,
+        format,
         videoOnly,
         maxQuality,
-        onProgress: (percent) => send({ stage: 'rendering', percent, message: `Exportando... ${percent}%` }),
+        onProgress: (percent, detailMessage) =>
+          send({
+            stage: 'rendering',
+            percent,
+            message: detailMessage || `Exportando... ${percent}%`,
+          }),
       })
       send({ stage: 'done', percent: 100, message: 'Vídeo exportado.', outputPath })
       return outputPath

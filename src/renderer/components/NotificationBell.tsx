@@ -11,6 +11,7 @@ import {
   type AtlasNotification,
 } from '@shared/notifications'
 import { getAtlasApi } from '../lib/api'
+import { getCachedSettings, getCachedTasks } from '../lib/initialDataCache'
 import { onTasksChanged } from '../lib/taskEvents'
 import { cn } from '../lib/utils'
 import { useAppUpdate } from '../hooks/useAppUpdate'
@@ -28,7 +29,7 @@ export function NotificationBell() {
 
   const loadTasks = useCallback(async () => {
     try {
-      setTasks(await api.tasks.list())
+      setTasks(await getCachedTasks(api))
     } catch (error) {
       console.error('[atlas] falha ao carregar tarefas das notificações', error)
     }
@@ -36,8 +37,7 @@ export function NotificationBell() {
 
   useEffect(() => {
     void loadTasks()
-    void api.settings
-      .get()
+    void getCachedSettings(api)
       .then((settings) => {
         if (writeGen.current !== 0) return
         setReadKeys(normalizeNotificationReadKeys(settings.notificationReadKeys))

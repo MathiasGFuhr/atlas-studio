@@ -10,6 +10,7 @@ import type {
 } from '../../../shared/comfy'
 import {
   detectComfyWorkflowMapping,
+  getBuiltInComfyWorkflow,
   normalizeComfyConfig,
   parseComfyWorkflow,
   pickRunpodComfyPod,
@@ -29,8 +30,9 @@ import { lipSyncRefRepository } from '../../repositories/lipSyncRefRepository'
 import { projectRepository } from '../../repositories/projectRepository'
 import { folderExists } from '../storage/projectFolders'
 import { logger } from '../logging/logger'
-import { ComfyClient } from './ComfyClient'
+import { ComfyClient, clearComfyAuthModeCache } from './ComfyClient'
 import { ComfyQueueService } from './ComfyQueueService'
+import { ensureLtx25ModelsInstalled } from './ltx25AutoProvisioner'
 import { sqliteComfyStore } from './comfyStore'
 import { coerceComfyDownloadDir, ensureComfyDownloadDir } from './outputDir'
 import { createRunpodClient, listRunpodPods, resolveRunpodComfyUrl } from './runpod'
@@ -140,9 +142,16 @@ export function setComfyEditorIngestHook(
   editorIngestHook = hook
 }
 
+export function createComfyClient(baseUrl?: string): ComfyClient {
+  return new ComfyClient(
+    baseUrl ?? sqliteComfyStore.getConfig().baseUrl,
+    sqliteComfyStore.getComfyAuthTokenSafe(),
+  )
+}
+
 export const comfyQueueService = new ComfyQueueService({
   store: sqliteComfyStore,
-  createClient: (baseUrl) => new ComfyClient(baseUrl),
+  createClient: (baseUrl) => createComfyClient(baseUrl),
   log: (event, data) => logger.info(event, data),
   trimOutput: trimComfyVideoToAudio,
   resolveOutputDir: (batch) =>
@@ -150,19 +159,66 @@ export const comfyQueueService = new ComfyQueueService({
   onVideoDownloaded: async (info) => {
     if (editorIngestHook) await editorIngestHook(info)
   },
+  ensureLtx25Models: async ({ baseUrl, client, onProgress }) => {
+    if (!client.queueManagerModelInstall || !client.startManagerQueue) return
+    const result = await ensureLtx25ModelsInstalled(
+      {
+        listModels: (folder) => client.listModels(folder),
+        queueManagerModelInstall: (model) => client.queueManagerModelInstall!(model),
+        startManagerQueue: () => client.startManagerQueue!(),
+      },
+      {
+        hfToken: sqliteComfyStore.getHfTokenSafe(),
+        waitForCompletion: true,
+        log: (event, data) => logger.info(event, { baseUrl, ...(data ?? {}) }),
+        onProgress: ({ present, total }) => {
+          onProgress(`Baixando componentes LTX 2.5 automaticamente no Pod (${present}/${total} prontos)…`)
+        },
+      },
+    )
+    if (!result.ok) {
+      throw new Error(result.message)
+    }
+  },
 })
 
 export function getComfyConfig(): ComfyConfig {
   return sqliteComfyStore.getConfig()
 }
 
-/** O mapeamento do workflow só muda pela importação, nunca pelo formulário. */
+/** O mapeamento do workflow muda pela seleção de preset (LTX 2.3 / 2.5) ou importação JSON. */
 export function saveComfyConfig(patch: ComfyConfigPatch) {
   if (patch.runpodApiKey !== undefined) {
     sqliteComfyStore.saveRunpodApiKey(patch.runpodApiKey)
     clearRunpodStatusCache()
   }
+  if (patch.comfyAuthToken !== undefined) {
+    sqliteComfyStore.saveComfyAuthToken(patch.comfyAuthToken)
+    clearComfyAuthModeCache()
+  }
+  if (patch.hfToken !== undefined) {
+    sqliteComfyStore.saveHfToken(patch.hfToken)
+  }
   const current = sqliteComfyStore.getConfig()
+  let workflowPreset = current.workflowPreset
+  let workflowName = current.workflowName
+  let workflowMapping = current.workflowMapping
+
+  if (patch.workflowPreset === 'ltx-2.3' || patch.workflowPreset === 'ltx-2.5') {
+    const builtIn = getBuiltInComfyWorkflow(patch.workflowPreset)
+    workflowPreset = builtIn.preset
+    workflowName = builtIn.name
+    workflowMapping = builtIn.mapping
+  } else if (patch.workflowPreset === 'custom') {
+    const custom = sqliteComfyStore.getCustomWorkflow()
+    if (!custom) {
+      throw new Error('Importe primeiro um arquivo JSON de workflow personalizado.')
+    }
+    workflowPreset = 'custom'
+    workflowName = custom.name
+    workflowMapping = detectComfyWorkflowMapping(custom.workflow)
+  }
+
   return sqliteComfyStore.saveConfig(
     normalizeComfyConfig({
       ...current,
@@ -170,6 +226,9 @@ export function saveComfyConfig(patch: ComfyConfigPatch) {
       queueSize: patch.queueSize ?? current.queueSize,
       durationPadding: patch.durationPadding ?? current.durationPadding,
       trimToAudio: patch.trimToAudio ?? current.trimToAudio,
+      workflowPreset,
+      workflowName,
+      workflowMapping,
       runpodAutoInfraEnabled:
         patch.runpodAutoInfraEnabled !== undefined
           ? patch.runpodAutoInfraEnabled
@@ -188,18 +247,20 @@ export function importComfyWorkflow(filePath: string): ComfyConfig {
   const text = fs.readFileSync(filePath, 'utf8')
   const workflow = parseComfyWorkflow(text)
   const mapping = detectComfyWorkflowMapping(workflow)
-  sqliteComfyStore.saveWorkflow(workflow)
+  const fileName = path.basename(filePath)
+  sqliteComfyStore.saveWorkflow(workflow, fileName)
   const current = sqliteComfyStore.getConfig()
   return sqliteComfyStore.saveConfig({
     ...current,
-    workflowName: path.basename(filePath),
+    workflowPreset: 'custom',
+    workflowName: fileName,
     workflowMapping: mapping,
   })
 }
 
 export async function testComfyConnection(baseUrl?: string): Promise<ComfyConnectionInfo> {
   try {
-    return await new ComfyClient(baseUrl ?? sqliteComfyStore.getConfig().baseUrl).systemStats()
+    return await createComfyClient(baseUrl).systemStats()
   } catch (error) {
     return { ok: false, message: error instanceof Error ? error.message : String(error) }
   }
@@ -247,7 +308,9 @@ export async function discoverComfyUrl(): Promise<ComfyDiscoverResult> {
     podName: resolved.podName,
     message: connection.ok
       ? `URL do pod ${resolved.podName}`
-      : `Pod ${resolved.podName} encontrado, mas o ComfyUI ainda não respondeu. Espere uns segundos e teste.`,
+      : /401/.test(connection.message)
+        ? connection.message
+        : `Pod ${resolved.podName} encontrado, mas o ComfyUI ainda não respondeu. Espere uns segundos e teste.`,
     connection,
   }
 }

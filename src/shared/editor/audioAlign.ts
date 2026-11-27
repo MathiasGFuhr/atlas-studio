@@ -163,6 +163,125 @@ export function scaleNumberedSegmentsToMusic(input: {
   return result
 }
 
+export type RefineOffsetResult =
+  | { ok: true; offset: number; envelopeScore: number; pcmScore: number | null }
+  | { ok: false; reason: string }
+
+const REFINE_ENV_PER_SECOND = 100
+const REFINE_NEEDLE_SECONDS = 12
+const REFINE_MIN_ENVELOPE_SCORE = 0.85
+const REFINE_MIN_PCM_SCORE = 0.7
+
+/**
+ * Acha o ponto REAL do áudio do trecho (`needle`) dentro da música (`haystack`), procurando só
+ * perto de `approxSeconds` (corte/soma de mp3). Usa envelope de energia a 10 ms e depois
+ * refina amostra a amostra — é o ponto onde o áudio do vídeo de lipsync realmente toca.
+ */
+export function refineOffsetNearApprox(input: {
+  haystack: Int16Array
+  needle: Int16Array
+  sampleRate: number
+  approxSeconds: number
+  windowSeconds: number
+}): RefineOffsetResult {
+  const { haystack, needle, sampleRate } = input
+  const perSecond = REFINE_ENV_PER_SECOND
+  const minSamples = Math.round(MIN_NEEDLE_SECONDS * sampleRate)
+  if (needle.length < minSamples) return { ok: false, reason: 'Áudio do trecho curto demais.' }
+  if (haystack.length < needle.length) return { ok: false, reason: 'Música menor que o trecho.' }
+
+  const needleEnvFull = buildEnergyEnvelope(needle, sampleRate, perSecond)
+  const wantLen = Math.min(needleEnvFull.length, REFINE_NEEDLE_SECONDS * perSecond)
+
+  // Janela do trecho com mais dinâmica (evita casar em silêncio/nota longa).
+  let bestK = 0
+  if (needleEnvFull.length > wantLen) {
+    let bestVar = -1
+    const step = 2 * perSecond
+    const maxK = Math.min(needleEnvFull.length - wantLen, 30 * perSecond)
+    for (let k = 0; k <= maxK; k += step) {
+      let mean = 0
+      for (let i = 0; i < wantLen; i += 1) mean += needleEnvFull[k + i]
+      mean /= wantLen
+      let variance = 0
+      for (let i = 0; i < wantLen; i += 1) {
+        const d = needleEnvFull[k + i] - mean
+        variance += d * d
+      }
+      if (variance > bestVar) {
+        bestVar = variance
+        bestK = k
+      }
+    }
+  }
+  const needleEnv = needleEnvFull.subarray(bestK, bestK + wantLen)
+  const kSeconds = bestK / perSecond
+
+  const haystackEnv = buildEnergyEnvelope(haystack, sampleRate, perSecond)
+  const centerIndex = Math.round((input.approxSeconds + kSeconds) * perSecond)
+  const radius = Math.max(1, Math.round(input.windowSeconds * perSecond))
+  const lo = Math.max(0, centerIndex - radius)
+  const hi = Math.min(haystackEnv.length, centerIndex + radius + needleEnv.length)
+  const match = bestEnvelopeMatch(haystackEnv.subarray(lo, hi), needleEnv)
+  if (!match) return { ok: false, reason: 'Não achei o trecho perto do corte.' }
+  if (match.score < REFINE_MIN_ENVELOPE_SCORE) {
+    return {
+      ok: false,
+      reason: `Confiança baixa ao alinhar pelo áudio (${Math.round(match.score * 100)}%).`,
+    }
+  }
+
+  const coarse = (lo + match.index) / perSecond // início da janela do needle (s)
+  let offset = coarse - kSeconds
+
+  // Refino fino em amostras: ±20 ms em volta do ponto do envelope.
+  const len = Math.min(needle.length - Math.round(kSeconds * sampleRate), Math.round(2.5 * sampleRate))
+  const nStart = Math.round(kSeconds * sampleRate)
+  let pcmScore: number | null = null
+  if (len >= minSamples) {
+    const center = Math.round(coarse * sampleRate)
+    const span = Math.round(0.02 * sampleRate)
+    let bestAt = center
+    let best = -Infinity
+    for (let start = Math.max(0, center - span); start <= center + span; start += 1) {
+      if (start + len > haystack.length) break
+      const score = pcmDot(haystack, needle.subarray(nStart), start, len)
+      if (score > best) {
+        best = score
+        bestAt = start
+      }
+    }
+    if (Number.isFinite(best)) {
+      pcmScore = best
+      if (best >= REFINE_MIN_PCM_SCORE) offset = bestAt / sampleRate - kSeconds
+    }
+  }
+  return { ok: true, offset: Math.max(0, offset), envelopeScore: match.score, pcmScore }
+}
+
+/** Diferença máxima (s) entre a duração do corte e a do N.mp3 para considerar que são o mesmo trecho. */
+export const CUT_VS_AUDIO_TOLERANCE_SECONDS = 1
+
+/**
+ * O corte da faixa (start/end exatos na música) é a fonte da verdade do ponto do lipsync:
+ * foi dele que o N.mp3 saiu. Já somar as durações dos N.mp3 acumula erro (padding do
+ * encoder, silêncios/trechos fora dos cortes, só parte dos trechos exportada).
+ * Só confiamos no corte se a duração bater com a do áudio do trecho (evita faixa errada).
+ */
+export function cutMatchesSegmentAudio(input: {
+  cutStart: number
+  cutEnd: number
+  audioDuration: number | null | undefined
+  tolerance?: number
+}): boolean {
+  if (!Number.isFinite(input.cutStart) || !Number.isFinite(input.cutEnd)) return false
+  const cutDuration = input.cutEnd - input.cutStart
+  if (!(cutDuration > 0)) return false
+  // Sem áudio do trecho para comparar, o corte é a única referência exata.
+  if (input.audioDuration == null || !(input.audioDuration > 0)) return true
+  return Math.abs(cutDuration - input.audioDuration) <= (input.tolerance ?? CUT_VS_AUDIO_TOLERANCE_SECONDS)
+}
+
 function pcmDot(haystack: Int16Array, needle: Int16Array, start: number, length: number): number {
   let dot = 0
   let hEnergy = 0

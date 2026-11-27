@@ -17,6 +17,14 @@ export function resolveFfmpegPath(): string {
     /* ignore */
   }
 
+  try {
+    const cwdRequire = createRequire(path.join(process.cwd(), 'package.json'))
+    const fromCwd = cwdRequire('ffmpeg-static') as string | null
+    if (fromCwd && fs.existsSync(fromCwd)) return fromCwd
+  } catch {
+    /* ignore */
+  }
+
   return process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'
 }
 

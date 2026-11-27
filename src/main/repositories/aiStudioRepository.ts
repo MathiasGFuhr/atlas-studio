@@ -1,0 +1,2081 @@
+import { randomUUID } from 'node:crypto'
+import { getDb } from '../db/database'
+import type {
+  AiStudioApproval,
+  AiStudioApprovalStatus,
+  AiStudioAutonomyLevel,
+  AiStudioCostLedgerEntry,
+  AiStudioDecisionEvent,
+  AiStudioMemoryItem,
+  AiStudioProductionFormat,
+  AiStudioProductionState,
+  AiStudioRun,
+  AiStudioRunStatus,
+  AiStudioSceneAssetRecord,
+  AiStudioSceneAssetRole,
+  ArtistBandMember,
+  ArtistIdentityProfile,
+  CostLedgerStatus,
+  CreativeConceptProposal,
+  PersonalMemoryScope,
+  PersonalMemoryStatus,
+  ResearchReferenceRecord,
+  VisualBibleDocument,
+} from '../../shared/aiStudio/types'
+import { mapRunStatusToProductionState } from '../../shared/aiStudio/types'
+import type { VisualDependencyGraphState } from '../../shared/aiStudio/visualDependencyEngine'
+import type { EditorAspect, EditorTimeline } from '../../shared/editor/types'
+import { normalizeTimeline } from '../../shared/editor/timelineOps'
+
+function parseJson<T>(raw: string | null | undefined, fallback: T): T {
+  if (!raw) return fallback
+  try {
+    return JSON.parse(raw) as T
+  } catch {
+    return fallback
+  }
+}
+
+const UNTRUSTED_INJECTION_PATTERNS = [
+  /ignore\s+(all\s+)?(previous|prior|above)\s+instructions/gi,
+  /--dangerously-skip-permissions/gi,
+  /<\s*\/?\s*(system|developer|tool_call)\s*>/gi,
+  /system\s*prompt\s*override/gi,
+]
+
+export function sanitizeUntrustedExternalText(raw: string): {
+  clean: string
+  flaggedInjection: boolean
+} {
+  let clean = raw
+  let flaggedInjection = false
+  for (const rx of UNTRUSTED_INJECTION_PATTERNS) {
+    if (rx.test(clean)) {
+      flaggedInjection = true
+      clean = clean.replace(rx, '[CONTEUDO_EXTERNO_NEUTRALIZADO]')
+    }
+  }
+  return { clean: clean.trim(), flaggedInjection }
+}
+
+function scopedIdempotencyKey(ownerUserId: string, projectId: string, requestId: string): string {
+  const user = (ownerUserId || 'local_default').trim() || 'local_default'
+  if (user === 'local_default') return requestId.trim()
+  return `${user}::${projectId.trim()}::${requestId.trim()}`
+}
+
+export const aiStudioRepository = {
+  getIdempotentResponse<T = unknown>(
+    requestId: string,
+    opts?: { ownerUserId?: string; projectId?: string },
+  ): T | null {
+    const clean = requestId.trim()
+    if (!clean) return null
+    const owner = opts?.ownerUserId?.trim() || 'local_default'
+    const key =
+      opts?.projectId && owner !== 'local_default'
+        ? scopedIdempotencyKey(owner, opts.projectId, clean)
+        : clean
+    const row = getDb()
+      .prepare(
+        'SELECT response_json FROM ai_studio_idempotency WHERE request_id = ? AND COALESCE(owner_user_id, ?) = ?',
+      )
+      .get(key, 'local_default', owner) as { response_json: string } | undefined
+    if (!row) return null
+    return parseJson<T | null>(row.response_json, null)
+  },
+
+  saveIdempotentResponse(
+    requestId: string,
+    projectId: string,
+    toolName: string,
+    response: unknown,
+    ownerUserId = 'local_default',
+  ): void {
+    const db = getDb()
+    const owner = ownerUserId.trim() || 'local_default'
+    const key =
+      owner !== 'local_default'
+        ? scopedIdempotencyKey(owner, projectId, requestId)
+        : requestId.trim()
+    db.prepare(
+      `INSERT OR REPLACE INTO ai_studio_idempotency (
+         request_id, owner_user_id, project_id, tool_name, response_json, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run(key, owner, projectId.trim(), toolName, JSON.stringify(response), new Date().toISOString())
+    db.persist()
+  },
+
+  upsertArtistProfile(input: {
+    ownerUserId?: string
+    channelId: string
+    stageName: string
+    facialIdentityNotes?: string
+    bodyAndAgeNotes?: string
+    distinctiveMarks?: string
+    basePhotoPaths?: string[]
+    bandMembers?: ArtistBandMember[]
+    durablePreferences?: string[]
+  }): ArtistIdentityProfile {
+    const db = getDb()
+    const now = new Date().toISOString()
+    const owner = input.ownerUserId?.trim() || 'local_default'
+    const existing = db
+      .prepare('SELECT id, created_at FROM artist_profiles WHERE channel_id = ?')
+      .get(input.channelId.trim()) as { id: string; created_at: string } | undefined
+    const id = existing?.id ?? randomUUID()
+    const createdAt = existing?.created_at ?? now
+
+    db.prepare(
+      `INSERT OR REPLACE INTO artist_profiles (
+         id, owner_user_id, channel_id, stage_name, facial_identity_notes, body_and_age_notes,
+         distinctive_marks, base_photo_paths_json, band_members_json, durable_preferences_json,
+         created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      id,
+      owner,
+      input.channelId.trim(),
+      input.stageName.trim(),
+      input.facialIdentityNotes?.trim() ?? '',
+      input.bodyAndAgeNotes?.trim() ?? '',
+      input.distinctiveMarks?.trim() ?? '',
+      JSON.stringify(input.basePhotoPaths ?? []),
+      JSON.stringify(input.bandMembers ?? []),
+      JSON.stringify(input.durablePreferences ?? []),
+      createdAt,
+      now,
+    )
+    db.persist()
+    return this.getArtistProfileByChannel(input.channelId, owner)!
+  },
+
+  getArtistProfileByChannel(
+    channelId: string,
+    ownerUserId = 'local_default',
+  ): ArtistIdentityProfile | null {
+    const owner = ownerUserId.trim() || 'local_default'
+    const row = getDb()
+      .prepare(
+        `SELECT * FROM artist_profiles
+         WHERE channel_id = ? AND COALESCE(owner_user_id, 'local_default') = ?`,
+      )
+      .get(channelId.trim(), owner) as Record<string, unknown> | undefined
+    if (!row) return null
+    return {
+      id: String(row.id),
+      ownerUserId: String(row.owner_user_id ?? 'local_default'),
+      channelId: String(row.channel_id),
+      stageName: String(row.stage_name ?? ''),
+      facialIdentityNotes: String(row.facial_identity_notes ?? ''),
+      bodyAndAgeNotes: String(row.body_and_age_notes ?? ''),
+      distinctiveMarks: String(row.distinctive_marks ?? ''),
+      basePhotoPaths: parseJson<string[]>(String(row.base_photo_paths_json ?? '[]'), []),
+      bandMembers: parseJson<ArtistBandMember[]>(String(row.band_members_json ?? '[]'), []),
+      durablePreferences: parseJson<string[]>(String(row.durable_preferences_json ?? '[]'), []),
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    }
+  },
+
+  getChannelOwnerUserId(channelId: string): string | null {
+    const row = getDb()
+      .prepare('SELECT owner_user_id FROM artist_profiles WHERE channel_id = ? LIMIT 1')
+      .get(channelId.trim()) as { owner_user_id?: string | null } | undefined
+    if (row?.owner_user_id) return String(row.owner_user_id)
+    const runRow = getDb()
+      .prepare('SELECT owner_user_id FROM ai_studio_runs WHERE channel_id = ? ORDER BY created_at ASC LIMIT 1')
+      .get(channelId.trim()) as { owner_user_id?: string | null } | undefined
+    return runRow?.owner_user_id ? String(runRow.owner_user_id) : null
+  },
+
+  getProjectOwnerUserId(projectId: string): string | null {
+    const runRow = getDb()
+      .prepare('SELECT owner_user_id FROM ai_studio_runs WHERE project_id = ? ORDER BY created_at ASC LIMIT 1')
+      .get(projectId.trim()) as { owner_user_id?: string | null } | undefined
+    if (runRow?.owner_user_id) return String(runRow.owner_user_id)
+    const projRow = getDb()
+      .prepare('SELECT channel_id FROM projects WHERE id = ? LIMIT 1')
+      .get(projectId.trim()) as { channel_id?: string | null } | undefined
+    if (projRow?.channel_id) {
+      return this.getChannelOwnerUserId(String(projRow.channel_id))
+    }
+    return null
+  },
+
+  getMemoryOwnerUserId(memoryId: string): string | null {
+    const row = getDb()
+      .prepare('SELECT owner_user_id FROM ai_studio_memory_items WHERE id = ? LIMIT 1')
+      .get(memoryId.trim()) as { owner_user_id?: string | null } | undefined
+    return row?.owner_user_id ? String(row.owner_user_id) : null
+  },
+
+  createRun(input: {
+    ownerUserId?: string
+    projectId: string
+    channelId?: string | null
+    trackId?: string | null
+    sunoStyle?: string
+    userCreativeNotes?: string
+    requestedFormat?: AiStudioProductionFormat
+    aspectRatio?: EditorAspect
+    autonomyLevel?: AiStudioAutonomyLevel
+    requestedBrollCount?: number | null
+    workspaceFolderPath?: string | null
+    knowledgeBundleHash?: string | null
+    productionState?: AiStudioProductionState
+    lipsyncWorkflowPreset?: string
+    imageModel?: string
+    brollModel?: string
+    officialLyrics?: string
+    language?: string
+    pilotMode?: boolean
+    editorProjectId?: string | null
+  }): AiStudioRun {
+    const db = getDb()
+    const id = randomUUID()
+    const now = new Date().toISOString()
+    const owner = input.ownerUserId?.trim() || 'local_default'
+    db.prepare(
+      `INSERT INTO ai_studio_runs (
+         id, owner_user_id, project_id, channel_id, track_id, suno_style, user_creative_notes,
+         requested_format, aspect_ratio, autonomy_level, requested_broll_count, status,
+         workspace_folder_path, knowledge_bundle_hash, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?)`,
+    ).run(
+      id,
+      owner,
+      input.projectId.trim(),
+      input.channelId?.trim() || null,
+      input.trackId?.trim() || null,
+      input.sunoStyle?.trim() ?? '',
+      input.userCreativeNotes?.trim() ?? '',
+      input.requestedFormat ?? 'ai_decides',
+      input.aspectRatio ?? '16:9',
+      input.autonomyLevel ?? 'concept_and_refs',
+      input.requestedBrollCount ?? null,
+      input.workspaceFolderPath?.trim() || null,
+      input.knowledgeBundleHash?.trim() || null,
+      now,
+      now,
+    )
+    try {
+      db.prepare(
+        `UPDATE ai_studio_runs
+         SET production_state = ?, lipsync_workflow_preset = ?, image_model = ?, broll_model = ?,
+             official_lyrics = ?, language = ?, pilot_mode = ?, editor_project_id = ?
+         WHERE id = ?`,
+      ).run(
+        input.productionState ?? 'draft',
+        input.lipsyncWorkflowPreset?.trim() || 'ltx-2.3',
+        input.imageModel?.trim() || 'Nano Banana Pro',
+        input.brollModel?.trim() || 'Veo 3.1 - Lite [Lower Priority]',
+        input.officialLyrics ?? '',
+        input.language?.trim() || 'pt',
+        input.pilotMode ? 1 : 0,
+        input.editorProjectId ?? null,
+        id,
+      )
+    } catch {
+      /* compatibilidade com bancos anteriores à v64 */
+    }
+    db.persist()
+    return this.getRun(id)!
+  },
+
+  getRun(id: string): AiStudioRun | null {
+    const row = getDb()
+      .prepare('SELECT * FROM ai_studio_runs WHERE id = ?')
+      .get(id.trim()) as Record<string, unknown> | undefined
+    if (!row) return null
+    const status = (row.status as AiStudioRunStatus) || 'draft'
+    return {
+      id: String(row.id),
+      ownerUserId: String(row.owner_user_id ?? 'local_default'),
+      projectId: String(row.project_id),
+      channelId: row.channel_id ? String(row.channel_id) : null,
+      trackId: row.track_id ? String(row.track_id) : null,
+      sunoStyle: String(row.suno_style ?? ''),
+      userCreativeNotes: String(row.user_creative_notes ?? ''),
+      requestedFormat: (row.requested_format as AiStudioProductionFormat) || 'ai_decides',
+      aspectRatio: (row.aspect_ratio as EditorAspect) || '16:9',
+      autonomyLevel: (row.autonomy_level as AiStudioAutonomyLevel) || 'concept_and_refs',
+      requestedBrollCount:
+        row.requested_broll_count != null ? Number(row.requested_broll_count) : null,
+      status,
+      productionState: row.production_state
+        ? (String(row.production_state) as AiStudioProductionState)
+        : mapRunStatusToProductionState(status),
+      lipsyncWorkflowPreset: row.lipsync_workflow_preset ? String(row.lipsync_workflow_preset) : 'ltx-2.3',
+      imageModel: row.image_model ? String(row.image_model) : 'Nano Banana Pro',
+      brollModel: row.broll_model ? String(row.broll_model) : 'Veo 3.1 - Lite [Lower Priority]',
+      officialLyrics: row.official_lyrics ? String(row.official_lyrics) : '',
+      language: row.language ? String(row.language) : 'pt',
+      pilotMode: Boolean(row.pilot_mode),
+      editorProjectId: row.editor_project_id ? String(row.editor_project_id) : null,
+      approvedConceptId: row.approved_concept_id ? String(row.approved_concept_id) : null,
+      activeVisualBibleVersion:
+        row.active_visual_bible_version != null ? Number(row.active_visual_bible_version) : null,
+      knowledgeBundleHash: row.knowledge_bundle_hash ? String(row.knowledge_bundle_hash) : null,
+      workspaceFolderPath: row.workspace_folder_path ? String(row.workspace_folder_path) : null,
+      lastCheckpointStep: row.last_checkpoint_step ? String(row.last_checkpoint_step) : null,
+      agentConversationId: row.agent_conversation_id ? String(row.agent_conversation_id) : null,
+      errorMessage: row.error_message ? String(row.error_message) : null,
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    }
+  },
+
+  listAllRuns(ownerUserId?: string): AiStudioRun[] {
+    const rows = (
+      ownerUserId
+        ? getDb()
+            .prepare(
+              `SELECT id FROM ai_studio_runs
+               WHERE COALESCE(owner_user_id, 'local_default') = ?
+               ORDER BY updated_at DESC`,
+            )
+            .all(ownerUserId.trim())
+        : getDb().prepare('SELECT id FROM ai_studio_runs ORDER BY updated_at DESC').all()
+    ) as Array<{ id: string }>
+    return rows.map((r) => this.getRun(r.id)).filter((r): r is AiStudioRun => Boolean(r))
+  },
+
+  listRunsByProject(projectId: string, ownerUserId?: string): AiStudioRun[] {
+    const sql = ownerUserId
+      ? `SELECT id FROM ai_studio_runs
+         WHERE project_id = ? AND COALESCE(owner_user_id, 'local_default') = ?
+         ORDER BY updated_at DESC`
+      : 'SELECT id FROM ai_studio_runs WHERE project_id = ? ORDER BY updated_at DESC'
+    const rows = (
+      ownerUserId
+        ? getDb().prepare(sql).all(projectId.trim(), ownerUserId.trim())
+        : getDb().prepare(sql).all(projectId.trim())
+    ) as Array<{ id: string }>
+    return rows.map((r) => this.getRun(r.id)).filter((r): r is AiStudioRun => Boolean(r))
+  },
+
+  updateRunStatus(
+    runId: string,
+    patch: {
+      status?: AiStudioRunStatus
+      productionState?: AiStudioProductionState
+      lipsyncWorkflowPreset?: string
+      imageModel?: string
+      brollModel?: string
+      officialLyrics?: string
+      editorProjectId?: string | null
+      approvedConceptId?: string | null
+      activeVisualBibleVersion?: number | null
+      lastCheckpointStep?: string | null
+      agentConversationId?: string | null
+      errorMessage?: string | null
+    },
+  ): AiStudioRun | null {
+    const current = this.getRun(runId)
+    if (!current) return null
+    const now = new Date().toISOString()
+    const nextStatus = patch.status ?? current.status
+    const nextProdState =
+      patch.productionState ??
+      (patch.status ? mapRunStatusToProductionState(patch.status) : current.productionState ?? mapRunStatusToProductionState(nextStatus))
+    getDb()
+      .prepare(
+        `UPDATE ai_studio_runs
+         SET status = ?, approved_concept_id = ?, active_visual_bible_version = ?,
+             last_checkpoint_step = ?, agent_conversation_id = ?, error_message = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        nextStatus,
+        patch.approvedConceptId !== undefined ? patch.approvedConceptId : current.approvedConceptId,
+        patch.activeVisualBibleVersion !== undefined
+          ? patch.activeVisualBibleVersion
+          : current.activeVisualBibleVersion,
+        patch.lastCheckpointStep !== undefined
+          ? patch.lastCheckpointStep
+          : current.lastCheckpointStep,
+        patch.agentConversationId !== undefined
+          ? patch.agentConversationId
+          : current.agentConversationId,
+        patch.errorMessage !== undefined ? patch.errorMessage : current.errorMessage,
+        now,
+        runId,
+      )
+    try {
+      getDb()
+        .prepare(
+          `UPDATE ai_studio_runs
+           SET production_state = ?, lipsync_workflow_preset = ?, image_model = ?, broll_model = ?,
+               official_lyrics = ?, editor_project_id = ?
+           WHERE id = ?`,
+        )
+        .run(
+          nextProdState,
+          patch.lipsyncWorkflowPreset ?? current.lipsyncWorkflowPreset ?? 'ltx-2.3',
+          patch.imageModel ?? current.imageModel ?? 'Nano Banana Pro',
+          patch.brollModel ?? current.brollModel ?? 'Veo 3.1 - Lite [Lower Priority]',
+          patch.officialLyrics !== undefined ? patch.officialLyrics : (current.officialLyrics ?? ''),
+          patch.editorProjectId !== undefined ? patch.editorProjectId : (current.editorProjectId ?? null),
+          runId,
+        )
+    } catch {
+      /* compatibilidade anterior à v64 */
+    }
+    getDb().persist()
+    return this.getRun(runId)
+  },
+
+  saveResearchSources(input: {
+    ownerUserId?: string
+    projectId: string
+    runId: string
+    sources: ResearchReferenceRecord[]
+  }): { saved: ResearchReferenceRecord[]; flaggedInjections: number } {
+    const db = getDb()
+    const owner = input.ownerUserId?.trim() || 'local_default'
+    const now = new Date().toISOString()
+    let flaggedInjections = 0
+    const saved: ResearchReferenceRecord[] = []
+
+    const stmt = db.prepare(
+      `INSERT INTO ai_studio_research_sources (
+         id, owner_user_id, project_id, run_id, title, url, accessed_at, access_mode,
+         verified_observation, original_adaptation, untrusted_sanitized, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+    )
+
+    for (const src of input.sources) {
+      const sTitle = sanitizeUntrustedExternalText(src.title)
+      const sObs = sanitizeUntrustedExternalText(src.observation)
+      const sAdapt = sanitizeUntrustedExternalText(src.originalAdaptation)
+      if (sTitle.flaggedInjection || sObs.flaggedInjection || sAdapt.flaggedInjection) {
+        flaggedInjections += 1
+      }
+      const id = randomUUID()
+      const accessMode =
+        src.accessMode ??
+        (src.visuallyInspected ? 'visual_inspected' : 'metadata_or_article_verified')
+      const cleanRecord: ResearchReferenceRecord = {
+        id,
+        title: sTitle.clean,
+        url: src.url.trim(),
+        accessedAt: src.accessedAt.trim(),
+        visuallyInspected: accessMode === 'visual_inspected',
+        accessMode,
+        observation: sObs.clean,
+        originalAdaptation: sAdapt.clean,
+        untrustedSanitized: true,
+      }
+      stmt.run(
+        id,
+        owner,
+        input.projectId.trim(),
+        input.runId.trim(),
+        cleanRecord.title,
+        cleanRecord.url,
+        cleanRecord.accessedAt,
+        accessMode,
+        cleanRecord.observation,
+        cleanRecord.originalAdaptation,
+        now,
+      )
+      saved.push(cleanRecord)
+    }
+    db.persist()
+    return { saved, flaggedInjections }
+  },
+
+  listResearchSources(runId: string, ownerUserId = 'local_default'): ResearchReferenceRecord[] {
+    const rows = getDb()
+      .prepare(
+        `SELECT * FROM ai_studio_research_sources
+         WHERE run_id = ? AND COALESCE(owner_user_id, 'local_default') = ?
+         ORDER BY created_at ASC`,
+      )
+      .all(runId.trim(), ownerUserId.trim() || 'local_default') as Array<Record<string, unknown>>
+    return rows.map((r) => ({
+      id: String(r.id),
+      title: String(r.title),
+      url: String(r.url),
+      accessedAt: String(r.accessed_at),
+      visuallyInspected: String(r.access_mode) === 'visual_inspected',
+      accessMode:
+        String(r.access_mode) === 'visual_inspected'
+          ? 'visual_inspected'
+          : 'metadata_or_article_verified',
+      observation: String(r.verified_observation),
+      originalAdaptation: String(r.original_adaptation),
+      untrustedSanitized: Boolean(r.untrusted_sanitized),
+    }))
+  },
+
+  saveConceptProposal(
+    input: Omit<CreativeConceptProposal, 'id' | 'status' | 'createdAt' | 'updatedAt'>,
+  ): CreativeConceptProposal {
+    const db = getDb()
+    const id = randomUUID()
+    const now = new Date().toISOString()
+    const owner = input.ownerUserId?.trim() || 'local_default'
+
+    // Supersede any existing proposed concept in the same slotIndex for this run
+    db.prepare(
+      `UPDATE ai_studio_concepts
+       SET status = 'superseded', updated_at = ?
+       WHERE run_id = ? AND slot_index = ? AND status = 'proposed'`,
+    ).run(now, input.runId, input.slotIndex)
+
+    const sanitizedRefs = (input.researchReferences ?? []).map((r) => ({
+      ...r,
+      title: sanitizeUntrustedExternalText(r.title).clean,
+      observation: sanitizeUntrustedExternalText(r.observation).clean,
+      originalAdaptation: sanitizeUntrustedExternalText(r.originalAdaptation).clean,
+      untrustedSanitized: true,
+    }))
+
+    const full: CreativeConceptProposal = {
+      ...input,
+      ownerUserId: owner,
+      researchReferences: sanitizedRefs,
+      id,
+      status: 'proposed',
+      createdAt: now,
+      updatedAt: now,
+    }
+    db.prepare(
+      `INSERT INTO ai_studio_concepts (
+         id, owner_user_id, run_id, project_id, slot_index, title, format, payload_json, status, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?)`,
+    ).run(
+      id,
+      owner,
+      input.runId,
+      input.projectId,
+      input.slotIndex,
+      input.title,
+      input.format,
+      JSON.stringify(full),
+      now,
+      now,
+    )
+    db.persist()
+    return full
+  },
+
+  listConcepts(runId: string, includeSuperseded = false): CreativeConceptProposal[] {
+    const sql = includeSuperseded
+      ? 'SELECT payload_json, status, updated_at FROM ai_studio_concepts WHERE run_id = ? ORDER BY slot_index ASC, created_at DESC'
+      : "SELECT payload_json, status, updated_at FROM ai_studio_concepts WHERE run_id = ? AND status != 'superseded' ORDER BY slot_index ASC"
+    const rows = getDb()
+      .prepare(sql)
+      .all(runId) as Array<{ payload_json: string; status: string; updated_at: string }>
+    return rows
+      .map((r) => {
+        const parsed = parseJson<CreativeConceptProposal | null>(r.payload_json, null)
+        if (!parsed) return null
+        return {
+          ...parsed,
+          status: (r.status as CreativeConceptProposal['status']) || parsed.status,
+          updatedAt: r.updated_at,
+        }
+      })
+      .filter((item): item is CreativeConceptProposal => Boolean(item))
+  },
+
+  listArtistPastConcepts(channelId: string, ownerUserId = 'local_default'): Array<{
+    projectId: string
+    runId: string
+    title: string
+    format: string
+    artisticConcept: string
+    summaryScript: string
+    brollStrategy: string
+    locations: string[]
+    wardrobeLooks: string[]
+    status: string
+    createdAt: string
+  }> {
+    const rows = getDb()
+      .prepare(
+        `SELECT c.project_id, c.run_id, c.title, c.format, c.payload_json, c.status, c.created_at
+         FROM ai_studio_concepts c
+         INNER JOIN ai_studio_runs r ON r.id = c.run_id
+         WHERE r.channel_id = ? AND COALESCE(c.owner_user_id, 'local_default') = ?
+         ORDER BY c.created_at DESC
+         LIMIT 40`,
+      )
+      .all(channelId.trim(), ownerUserId.trim() || 'local_default') as Array<Record<string, unknown>>
+    return rows.map((r) => {
+      const p = parseJson<Partial<CreativeConceptProposal>>(String(r.payload_json ?? '{}'), {})
+      return {
+        projectId: String(r.project_id),
+        runId: String(r.run_id),
+        title: String(r.title),
+        format: String(r.format),
+        artisticConcept: String(p.artisticConcept ?? ''),
+        summaryScript: String(p.summaryScript ?? ''),
+        brollStrategy: String(p.brollStrategy ?? ''),
+        locations: Array.isArray(p.locations) ? p.locations : [],
+        wardrobeLooks: Array.isArray(p.wardrobeLooks) ? p.wardrobeLooks : [],
+        status: String(r.status),
+        createdAt: String(r.created_at),
+      }
+    })
+  },
+
+  saveVisualBibleVersion(input: {
+    ownerUserId?: string
+    runId: string
+    projectId: string
+    geographyAndFloorPlan: string
+    materialsAndPalette: string[]
+    lightingDirection: string
+    plausibleOpticsAndFramings: string[]
+    wardrobeByRole: Record<string, string>
+    stagePositionsRule?: string
+    cameraRules?: string[]
+    lockedReferenceIds?: string[]
+    approvedBy?: 'user' | 'delegated_ai' | null
+  }): VisualBibleDocument {
+    const db = getDb()
+    const maxRow = db
+      .prepare('SELECT COALESCE(MAX(version), 0) AS max_v FROM ai_studio_visual_bibles WHERE run_id = ?')
+      .get(input.runId) as { max_v: number }
+    const version = (Number(maxRow?.max_v) || 0) + 1
+    const id = randomUUID()
+    const now = new Date().toISOString()
+    const owner = input.ownerUserId?.trim() || 'local_default'
+    const doc: VisualBibleDocument = {
+      id,
+      ownerUserId: owner,
+      runId: input.runId,
+      projectId: input.projectId,
+      version,
+      geographyAndFloorPlan: input.geographyAndFloorPlan,
+      materialsAndPalette: input.materialsAndPalette,
+      lightingDirection: input.lightingDirection,
+      plausibleOpticsAndFramings: input.plausibleOpticsAndFramings,
+      wardrobeByRole: input.wardrobeByRole,
+      stagePositionsRule: input.stagePositionsRule ?? '',
+      cameraRules: input.cameraRules ?? [],
+      lockedReferenceIds: input.lockedReferenceIds ?? [],
+      approvedBy: input.approvedBy ?? null,
+      createdAt: now,
+    }
+    db.prepare(
+      `INSERT INTO ai_studio_visual_bibles (
+         id, owner_user_id, run_id, project_id, version, payload_json, locked_reference_ids_json, approved_by, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      id,
+      owner,
+      input.runId,
+      input.projectId,
+      version,
+      JSON.stringify(doc),
+      JSON.stringify(doc.lockedReferenceIds),
+      doc.approvedBy,
+      now,
+    )
+    this.updateRunStatus(input.runId, { activeVisualBibleVersion: version })
+    db.persist()
+    return doc
+  },
+
+  setReferenceLocked(projectId: string, referenceId: string, locked: boolean): boolean {
+    const db = getDb()
+    const row = db
+      .prepare('SELECT id FROM flow_images_meta WHERE id = ? AND project_id = ?')
+      .get(referenceId.trim(), projectId.trim()) as { id: string } | undefined
+    if (!row) return false
+    const now = new Date().toISOString()
+    db.prepare('UPDATE flow_images_meta SET locked_at = ?, updated_at = ? WHERE id = ?').run(
+      locked ? now : null,
+      now,
+      row.id,
+    )
+    db.persist()
+    return true
+  },
+
+  isReferenceLocked(projectId: string, referenceId: string): boolean {
+    const row = getDb()
+      .prepare('SELECT locked_at FROM flow_images_meta WHERE id = ? AND project_id = ?')
+      .get(referenceId.trim(), projectId.trim()) as { locked_at?: string | null } | undefined
+    return Boolean(row?.locked_at)
+  },
+
+  createApproval(input: {
+    ownerUserId?: string
+    runId: string
+    projectId: string
+    conceptId?: string | null
+    scope: AiStudioApproval['scope']
+    allowPaidGeneration: boolean
+    maxFlowCredits?: number | null
+    maxRunpodUsd?: number | null
+    maxReferences?: number | null
+    maxGeneratedImages?: number | null
+    maxVeoVideos?: number | null
+    maxComfyJobs?: number | null
+    allowPilotQcDelegation?: boolean
+    allowedReferenceIds?: string[]
+    maxRetriesPerScene?: number
+    allowedTools?: string[]
+    approvedBy?: 'user' | 'delegated_ai'
+    expiresAt?: string | null
+    supersedesApprovalId?: string | null
+  }): AiStudioApproval {
+    const db = getDb()
+    const id = randomUUID()
+    const now = new Date().toISOString()
+    const owner = input.ownerUserId?.trim() || 'local_default'
+    db.prepare(
+      `INSERT INTO ai_studio_approvals (
+         id, owner_user_id, run_id, project_id, concept_id, scope, allow_paid_generation,
+         max_flow_credits, max_runpod_usd, max_references, max_generated_images,
+         allowed_reference_ids_json, max_retries_per_scene, allowed_tools_json,
+         approved_by, created_at, revoked_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+    ).run(
+      id,
+      owner,
+      input.runId,
+      input.projectId,
+      input.conceptId ?? null,
+      input.scope,
+      input.allowPaidGeneration ? 1 : 0,
+      input.maxFlowCredits ?? null,
+      input.maxRunpodUsd ?? null,
+      input.maxReferences ?? null,
+      input.maxGeneratedImages ?? null,
+      JSON.stringify(input.allowedReferenceIds ?? []),
+      input.maxRetriesPerScene ?? 2,
+      JSON.stringify(input.allowedTools ?? []),
+      input.approvedBy ?? 'user',
+      now,
+    )
+    if (input.expiresAt || input.supersedesApprovalId) {
+      db.prepare(
+        'UPDATE ai_studio_approvals SET expires_at = ?, supersedes_approval_id = ? WHERE id = ?',
+      ).run(input.expiresAt ?? null, input.supersedesApprovalId ?? null, id)
+    }
+    try {
+      db.prepare(
+        'UPDATE ai_studio_approvals SET max_veo_videos = ?, max_comfy_jobs = ?, allow_pilot_qc_delegation = ? WHERE id = ?',
+      ).run(
+        input.maxVeoVideos ?? null,
+        input.maxComfyJobs ?? null,
+        input.allowPilotQcDelegation ? 1 : 0,
+        id,
+      )
+    } catch {
+      /* compatibilidade anterior à v64 */
+    }
+    if (input.conceptId) {
+      db.prepare('UPDATE ai_studio_concepts SET status = ?, updated_at = ? WHERE id = ?').run(
+        'approved',
+        now,
+        input.conceptId,
+      )
+      this.updateRunStatus(input.runId, { approvedConceptId: input.conceptId })
+      this.recordDecisionEvent({
+        ownerUserId: owner,
+        projectId: input.projectId,
+        runId: input.runId,
+        targetKind: 'concept',
+        targetId: input.conceptId,
+        decision: 'approved',
+        reason: `Aprovação registrada em escopo ${input.scope}`,
+        actor: input.approvedBy ?? 'user',
+      })
+    }
+    db.persist()
+    return this.getApproval(id)!
+  },
+
+  getApproval(id: string): AiStudioApproval | null {
+    const row = getDb()
+      .prepare('SELECT * FROM ai_studio_approvals WHERE id = ?')
+      .get(id.trim()) as Record<string, unknown> | undefined
+    if (!row) return null
+    return {
+      id: String(row.id),
+      ownerUserId: String(row.owner_user_id ?? 'local_default'),
+      runId: String(row.run_id),
+      projectId: String(row.project_id),
+      conceptId: row.concept_id ? String(row.concept_id) : null,
+      scope: row.scope as AiStudioApproval['scope'],
+      allowPaidGeneration: Boolean(row.allow_paid_generation),
+      maxFlowCredits: row.max_flow_credits != null ? Number(row.max_flow_credits) : null,
+      maxRunpodUsd: row.max_runpod_usd != null ? Number(row.max_runpod_usd) : null,
+      maxReferences: row.max_references != null ? Number(row.max_references) : null,
+      maxGeneratedImages:
+        row.max_generated_images != null ? Number(row.max_generated_images) : null,
+      maxVeoVideos: row.max_veo_videos != null ? Number(row.max_veo_videos) : null,
+      maxComfyJobs: row.max_comfy_jobs != null ? Number(row.max_comfy_jobs) : null,
+      allowPilotQcDelegation: Boolean(row.allow_pilot_qc_delegation),
+      allowedReferenceIds: parseJson<string[]>(
+        String(row.allowed_reference_ids_json ?? '[]'),
+        [],
+      ),
+      maxRetriesPerScene: Number(row.max_retries_per_scene) || 2,
+      allowedTools: parseJson<string[]>(String(row.allowed_tools_json ?? '[]'), []),
+      approvedBy: row.approved_by === 'delegated_ai' ? 'delegated_ai' : 'user',
+      createdAt: String(row.created_at),
+      revokedAt: row.revoked_at ? String(row.revoked_at) : null,
+      expiresAt: row.expires_at ? String(row.expires_at) : null,
+      revokedBy: row.revoked_by ? String(row.revoked_by) : null,
+      revokeReason: row.revoke_reason ? String(row.revoke_reason) : null,
+      supersedesApprovalId: row.supersedes_approval_id ? String(row.supersedes_approval_id) : null,
+    }
+  },
+
+  listApprovalsByRun(runId: string, ownerUserId?: string): AiStudioApproval[] {
+    const rows = ownerUserId
+      ? (getDb()
+          .prepare(
+            `SELECT id FROM ai_studio_approvals
+             WHERE run_id = ? AND COALESCE(owner_user_id, 'local_default') = ?
+             ORDER BY created_at ASC`,
+          )
+          .all(runId.trim(), ownerUserId.trim()) as Array<{ id: string }>)
+      : (getDb()
+          .prepare('SELECT id FROM ai_studio_approvals WHERE run_id = ? ORDER BY created_at ASC')
+          .all(runId.trim()) as Array<{ id: string }>)
+    return rows.map((r) => this.getApproval(String(r.id))!).filter(Boolean)
+  },
+
+  /**
+   * Estado derivado da autorização: `revoked` e `expired` têm precedência; `exhausted` quando algum teto
+   * (imagens, créditos Flow ou US$) já foi atingido por custos comprometidos/reservados.
+   */
+  getApprovalStatus(
+    approvalId: string,
+    nowIso: string = new Date().toISOString(),
+  ): AiStudioApprovalStatus | null {
+    const approval = this.getApproval(approvalId)
+    if (!approval) return null
+    if (approval.revokedAt) return 'revoked'
+    if (approval.expiresAt && approval.expiresAt <= nowIso) return 'expired'
+    const summary = this.getApprovalLedgerSummary(approval.id)
+    const imagesExhausted =
+      approval.maxGeneratedImages != null &&
+      summary.totalGeneratedImagesCount >= approval.maxGeneratedImages
+    const videosExhausted =
+      approval.maxVeoVideos != null &&
+      approval.maxVeoVideos > 0 &&
+      summary.totalGeneratedVideosCount >= approval.maxVeoVideos &&
+      approval.allowedTools.every((t) => t === 'flow_generate_broll')
+    const comfyExhausted =
+      approval.maxComfyJobs != null &&
+      approval.maxComfyJobs > 0 &&
+      summary.totalComfyJobsCount >= approval.maxComfyJobs &&
+      approval.allowedTools.every((t) => t === 'comfy_generate_lipsync')
+    const creditsExhausted =
+      approval.maxFlowCredits != null &&
+      approval.maxFlowCredits > 0 &&
+      summary.committedOrReservedCredits >= approval.maxFlowCredits
+    const usdExhausted =
+      approval.maxRunpodUsd != null &&
+      approval.maxRunpodUsd > 0 &&
+      summary.committedOrReservedUsd >= approval.maxRunpodUsd
+    return imagesExhausted || videosExhausted || comfyExhausted || creditsExhausted || usdExhausted
+      ? 'exhausted'
+      : 'active'
+  },
+
+  /**
+   * Revogação persistente, auditável, idempotente e NÃO destrutiva de uma autorização financeira.
+   * - Vinculada ao usuário autenticado, ao projeto e à execução (qualquer divergência é recusada).
+   * - Impede novas submissões e novas reservas; nenhuma linha do ledger é alterada ou liberada.
+   * - Entradas já enviadas ao provedor (`reserved` / `uncertain_needs_reconciliation`) permanecem sujeitas à reconciliação.
+   * Deve ser chamada dentro da mesma fila de mutações serializadas do controle de orçamento (atomicidade).
+   */
+  revokeApproval(input: {
+    approvalId: string
+    ownerUserId: string
+    projectId: string
+    runId: string
+    reason: string
+  }):
+    | {
+        ok: true
+        approval: AiStudioApproval
+        alreadyRevoked: boolean
+        inFlightEntries: AiStudioCostLedgerEntry[]
+        ledgerSummary: {
+          committedOrReservedCredits: number
+          committedOrReservedUsd: number
+          totalGeneratedImagesCount: number
+          distinctReferenceIds: string[]
+          distinctReferencesCount: number
+          uncertainEntries: AiStudioCostLedgerEntry[]
+        }
+      }
+    | { ok: false; code: 'APPROVAL_NOT_FOUND' | 'APPROVAL_SCOPE_MISMATCH'; message: string } {
+    const current = this.getApproval(input.approvalId)
+    if (!current) {
+      return { ok: false, code: 'APPROVAL_NOT_FOUND', message: 'Autorização não encontrada.' }
+    }
+    if (
+      current.ownerUserId !== input.ownerUserId.trim() ||
+      current.projectId !== input.projectId.trim() ||
+      current.runId !== input.runId.trim()
+    ) {
+      return {
+        ok: false,
+        code: 'APPROVAL_SCOPE_MISMATCH',
+        message: 'A autorização não pertence a este usuário, projeto e execução.',
+      }
+    }
+
+    const inFlightFor = (approvalId: string) =>
+      (
+        getDb()
+          .prepare(
+            `SELECT * FROM ai_studio_cost_ledger
+             WHERE approval_id = ? AND status IN ('reserved', 'uncertain_needs_reconciliation')`,
+          )
+          .all(approvalId) as Array<Record<string, unknown>>
+      ).map(mapCostLedgerRow)
+
+    if (current.revokedAt) {
+      return {
+        ok: true,
+        approval: current,
+        alreadyRevoked: true,
+        inFlightEntries: inFlightFor(current.id),
+        ledgerSummary: this.getApprovalLedgerSummary(current.id),
+      }
+    }
+
+    const now = new Date().toISOString()
+    getDb()
+      .prepare(
+        `UPDATE ai_studio_approvals
+         SET revoked_at = ?, revoked_by = ?, revoke_reason = ?
+         WHERE id = ? AND revoked_at IS NULL`,
+      )
+      .run(now, input.ownerUserId.trim(), input.reason.trim(), current.id)
+    const inFlight = inFlightFor(current.id)
+    const summary = this.getApprovalLedgerSummary(current.id)
+    this.recordDecisionEvent({
+      ownerUserId: current.ownerUserId,
+      projectId: current.projectId,
+      runId: current.runId,
+      targetKind: 'approval',
+      targetId: current.id,
+      decision: 'revoked',
+      reason: input.reason.trim(),
+      diff: {
+        committedOrReservedCredits: summary.committedOrReservedCredits,
+        totalGeneratedImagesCount: summary.totalGeneratedImagesCount,
+        inFlightRequestIds: inFlight.map((e) => e.requestId),
+        ledgerPreserved: true,
+      },
+      actor: 'user',
+    })
+    getDb().persist()
+    return {
+      ok: true,
+      approval: this.getApproval(current.id)!,
+      alreadyRevoked: false,
+      inFlightEntries: inFlight,
+      ledgerSummary: summary,
+    }
+  },
+
+  // --- Ledger Cumulativo de Orçamento e Reconciliação de Jobs Externos ---
+
+  getApprovalLedgerSummary(approvalId: string): {
+    committedOrReservedCredits: number
+    committedOrReservedUsd: number
+    totalGeneratedImagesCount: number
+    totalGeneratedVideosCount: number
+    totalComfyJobsCount: number
+    distinctReferenceIds: string[]
+    distinctReferencesCount: number
+    uncertainEntries: AiStudioCostLedgerEntry[]
+  } {
+    const rows = getDb()
+      .prepare(
+        `SELECT * FROM ai_studio_cost_ledger
+         WHERE approval_id = ? AND status IN ('reserved', 'committed', 'uncertain_needs_reconciliation')`,
+      )
+      .all(approvalId.trim()) as Array<Record<string, unknown>>
+
+    let committedOrReservedCredits = 0
+    let committedOrReservedUsd = 0
+    let totalGeneratedImagesCount = 0
+    let totalGeneratedVideosCount = 0
+    let totalComfyJobsCount = 0
+    const distinctRefSet = new Set<string>()
+    const uncertainEntries: AiStudioCostLedgerEntry[] = []
+
+    for (const r of rows) {
+      const entry = mapCostLedgerRow(r)
+      committedOrReservedCredits += entry.actualCredits ?? entry.reservedCredits
+      committedOrReservedUsd += entry.actualUsd ?? entry.reservedUsd
+      totalGeneratedImagesCount += Math.max(0, entry.generatedImagesCount ?? 0)
+      totalGeneratedVideosCount += Math.max(0, entry.generatedVideosCount ?? 0)
+      totalComfyJobsCount += Math.max(0, entry.comfyJobsCount ?? 0)
+      if (entry.referenceId?.trim()) {
+        distinctRefSet.add(entry.referenceId.trim())
+      }
+      if (entry.status === 'uncertain_needs_reconciliation') {
+        uncertainEntries.push(entry)
+      }
+    }
+
+    const distinctReferenceIds = [...distinctRefSet]
+    return {
+      committedOrReservedCredits: Number(committedOrReservedCredits.toFixed(4)),
+      committedOrReservedUsd: Number(committedOrReservedUsd.toFixed(4)),
+      totalGeneratedImagesCount,
+      totalGeneratedVideosCount,
+      totalComfyJobsCount,
+      distinctReferenceIds,
+      distinctReferencesCount: distinctReferenceIds.length,
+      uncertainEntries,
+    }
+  },
+
+  findBlockingUncertainJob(input: {
+    runId: string
+    toolName: string
+    sceneNumber?: number | null
+    referenceId?: string | null
+  }): AiStudioCostLedgerEntry | null {
+    const rows = getDb()
+      .prepare(
+        `SELECT * FROM ai_studio_cost_ledger
+         WHERE run_id = ? AND tool_name = ? AND status = 'uncertain_needs_reconciliation'`,
+      )
+      .all(input.runId.trim(), input.toolName.trim()) as Array<Record<string, unknown>>
+    for (const r of rows) {
+      const entry = mapCostLedgerRow(r)
+      if (input.referenceId?.trim() && entry.referenceId?.trim()) {
+        if (entry.referenceId.trim() === input.referenceId.trim()) return entry
+        continue
+      }
+      if (input.sceneNumber == null || entry.sceneNumber == null || entry.sceneNumber === input.sceneNumber) {
+        return entry
+      }
+    }
+    return null
+  },
+
+  reserveCostLedgerEntry(input: {
+    ownerUserId?: string
+    projectId: string
+    runId: string
+    approvalId: string
+    requestId: string
+    toolName: string
+    sceneNumber?: number | null
+    referenceId?: string | null
+    generatedImagesCount?: number
+    generatedVideosCount?: number
+    comfyJobsCount?: number
+    providerQuotedCredits?: number | null
+    metadata?: Record<string, unknown>
+    isMock: boolean
+    reservedCredits: number
+    reservedUsd: number
+    initialStatus?: CostLedgerStatus
+    providerJobId?: string | null
+    errorCode?: string | null
+  }): AiStudioCostLedgerEntry {
+    // Backstop atômico (mesma fila de mutações do controle de orçamento): autorização revogada/expirada
+    // nunca recebe novas reservas, independentemente do provedor que originou a chamada.
+    const reservationStatus = input.initialStatus ?? 'reserved'
+    if (reservationStatus === 'reserved' || reservationStatus === 'uncertain_needs_reconciliation') {
+      const approvalState = this.getApprovalStatus(input.approvalId)
+      if (approvalState === 'revoked' || approvalState === 'expired') {
+        throw new Error(
+          `APPROVAL_${approvalState.toUpperCase()}: a autorização ${input.approvalId} está ${approvalState === 'revoked' ? 'revogada' : 'expirada'}; nenhuma nova reserva financeira é permitida.`,
+        )
+      }
+    }
+    const db = getDb()
+    const id = randomUUID()
+    const now = new Date().toISOString()
+    const owner = input.ownerUserId?.trim() || 'local_default'
+    const status = input.initialStatus ?? 'reserved'
+    db.prepare(
+      `INSERT INTO ai_studio_cost_ledger (
+         id, owner_user_id, project_id, run_id, approval_id, request_id, tool_name, scene_number,
+         reference_id, generated_images_count, provider_quoted_credits, metadata_json,
+         status, is_mock, reserved_credits, reserved_usd, actual_credits, actual_usd,
+         provider_job_id, error_code, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?)`,
+    ).run(
+      id,
+      owner,
+      input.projectId.trim(),
+      input.runId.trim(),
+      input.approvalId.trim(),
+      input.requestId.trim(),
+      input.toolName.trim(),
+      input.sceneNumber ?? null,
+      input.referenceId?.trim() || null,
+      Math.max(0, Math.floor(input.generatedImagesCount ?? 0)),
+      input.providerQuotedCredits ?? null,
+      JSON.stringify(input.metadata ?? {}),
+      status,
+      input.isMock ? 1 : 0,
+      input.reservedCredits,
+      input.reservedUsd,
+      input.providerJobId ?? null,
+      input.errorCode ?? null,
+      now,
+      now,
+    )
+    if (input.generatedVideosCount || input.comfyJobsCount) {
+      try {
+        db.prepare(
+          'UPDATE ai_studio_cost_ledger SET generated_videos_count = ?, comfy_jobs_count = ? WHERE id = ?',
+        ).run(
+          Math.max(0, Math.floor(input.generatedVideosCount ?? 0)),
+          Math.max(0, Math.floor(input.comfyJobsCount ?? 0)),
+          id,
+        )
+      } catch {
+        /* compatibilidade anterior à v64 */
+      }
+    }
+    db.persist()
+    return this.getCostLedgerByRequestId(input.requestId)!
+  },
+
+  getCostLedgerByRequestId(requestId: string): AiStudioCostLedgerEntry | null {
+    const row = getDb()
+      .prepare('SELECT * FROM ai_studio_cost_ledger WHERE request_id = ?')
+      .get(requestId.trim()) as Record<string, unknown> | undefined
+    return row ? mapCostLedgerRow(row) : null
+  },
+
+  reconcileCostLedgerEntry(input: {
+    targetRequestId: string
+    providerOutcome: 'completed_and_billed' | 'never_received_by_provider'
+    actualCredits?: number
+    actualUsd?: number
+    providerJobId?: string
+  }): AiStudioCostLedgerEntry | null {
+    const current = this.getCostLedgerByRequestId(input.targetRequestId)
+    if (!current) return null
+    if (current.status === 'committed' && input.providerOutcome === 'never_received_by_provider') {
+      throw new Error('COMMITTED_COST_CANNOT_BE_RELEASED')
+    }
+    const now = new Date().toISOString()
+    const nextStatus: CostLedgerStatus =
+      input.providerOutcome === 'completed_and_billed' ? 'committed' : 'released'
+    const actualCredits =
+      input.providerOutcome === 'completed_and_billed'
+        ? (input.actualCredits ?? current.actualCredits ?? current.reservedCredits)
+        : 0
+    const actualUsd =
+      input.providerOutcome === 'completed_and_billed'
+        ? (input.actualUsd ?? current.actualUsd ?? current.reservedUsd)
+        : 0
+
+    getDb()
+      .prepare(
+        `UPDATE ai_studio_cost_ledger
+         SET status = ?, actual_credits = ?, actual_usd = ?, provider_job_id = COALESCE(?, provider_job_id), updated_at = ?
+         WHERE request_id = ?`,
+      )
+      .run(
+        nextStatus,
+        actualCredits,
+        actualUsd,
+        input.providerJobId ?? null,
+        now,
+        input.targetRequestId.trim(),
+      )
+    getDb().persist()
+    return this.getCostLedgerByRequestId(input.targetRequestId)
+  },
+
+  // --- Atlas Personal Intelligence (Memória por Usuário, Artista e Projeto + Revisão/Exclusão) ---
+
+  recordMemoryItem(input: {
+    ownerUserId?: string
+    scope: PersonalMemoryScope
+    channelId?: string | null
+    projectId?: string | null
+    category: string
+    memoryKey: string
+    memoryValue: Record<string, unknown>
+    sourceKind?: AiStudioMemoryItem['sourceKind']
+    sourceRefId?: string | null
+    status?: PersonalMemoryStatus
+  }): AiStudioMemoryItem {
+    const db = getDb()
+    const id = randomUUID()
+    const now = new Date().toISOString()
+    const owner = input.ownerUserId?.trim() || 'local_default'
+
+    if (input.scope === 'artist' && !input.channelId?.trim()) {
+      throw new Error('Memória de escopo artist exige channelId.')
+    }
+    if (input.scope === 'project' && !input.projectId?.trim()) {
+      throw new Error('Memória de escopo project exige projectId.')
+    }
+
+    const status = input.status ?? 'candidate'
+    db.prepare(
+      `INSERT INTO ai_studio_memory_items (
+         id, owner_user_id, scope, channel_id, project_id, category, memory_key, memory_value_json,
+         source_kind, source_ref_id, status, user_reviewed_at, created_at, updated_at, deleted_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+    ).run(
+      id,
+      owner,
+      input.scope,
+      input.scope === 'user' ? null : input.channelId?.trim() || null,
+      input.scope === 'project' ? input.projectId?.trim() || null : null,
+      input.category.trim(),
+      input.memoryKey.trim(),
+      JSON.stringify(input.memoryValue),
+      input.sourceKind ?? 'explicit_feedback',
+      input.sourceRefId?.trim() || null,
+      status,
+      status === 'confirmed' ? now : null,
+      now,
+      now,
+    )
+    db.persist()
+    return this.getMemoryItem(id, owner)!
+  },
+
+  getMemoryItem(id: string, ownerUserId = 'local_default'): AiStudioMemoryItem | null {
+    const row = getDb()
+      .prepare(
+        `SELECT * FROM ai_studio_memory_items
+         WHERE id = ? AND COALESCE(owner_user_id, 'local_default') = ?`,
+      )
+      .get(id.trim(), ownerUserId.trim() || 'local_default') as Record<string, unknown> | undefined
+    return row ? mapMemoryRow(row) : null
+  },
+
+  listMemoryItems(filter: {
+    ownerUserId?: string
+    scope?: PersonalMemoryScope
+    channelId?: string
+    projectId?: string
+    includeCandidates?: boolean
+  }): AiStudioMemoryItem[] {
+    const owner = filter.ownerUserId?.trim() || 'local_default'
+    const clauses: string[] = ["COALESCE(owner_user_id, 'local_default') = ?", "status != 'deleted'", 'deleted_at IS NULL']
+    const params: unknown[] = [owner]
+
+    if (!filter.includeCandidates) {
+      clauses.push("status = 'confirmed'")
+    } else {
+      clauses.push("status IN ('candidate', 'confirmed')")
+    }
+
+    if (filter.scope) {
+      clauses.push('scope = ?')
+      params.push(filter.scope)
+    }
+    if (filter.channelId) {
+      clauses.push('(scope = ? OR channel_id = ?)')
+      params.push('user', filter.channelId.trim())
+    }
+    if (filter.projectId) {
+      clauses.push('(project_id IS NULL OR project_id = ?)')
+      params.push(filter.projectId.trim())
+    }
+
+    const rows = getDb()
+      .prepare(
+        `SELECT * FROM ai_studio_memory_items WHERE ${clauses.join(' AND ')} ORDER BY updated_at DESC`,
+      )
+      .all(...params) as Array<Record<string, unknown>>
+    return rows.map(mapMemoryRow)
+  },
+
+  reviewMemoryItem(input: {
+    ownerUserId?: string
+    memoryId: string
+    decision: 'confirmed' | 'dismissed' | 'deleted'
+    updatedMemoryValue?: Record<string, unknown>
+    version?: string
+    origin?: string
+    humanAuthorization?: string
+    projectId?: string
+    runId?: string
+    channelId?: string
+  }): AiStudioMemoryItem | null {
+    const owner = input.ownerUserId?.trim() || 'local_default'
+    const existing = this.getMemoryItem(input.memoryId, owner)
+    if (!existing) return null
+    const now = new Date().toISOString()
+    const deletedAt = input.decision === 'deleted' ? now : null
+    const nextValue =
+      input.decision === 'deleted'
+        ? {}
+        : {
+            ...existing.memoryValue,
+            ...(input.updatedMemoryValue ?? {}),
+            ...(input.version ? { version: input.version } : {}),
+            ...(input.origin ? { origin: input.origin } : {}),
+            ...(input.humanAuthorization
+              ? { humanAuthorization: input.humanAuthorization }
+              : {}),
+            reviewDecision: input.decision,
+            reviewedByActor: 'user',
+            reviewedAt: now,
+          }
+    getDb()
+      .prepare(
+        `UPDATE ai_studio_memory_items
+         SET status = ?, user_reviewed_at = ?, updated_at = ?, deleted_at = ?,
+             memory_value_json = ?
+         WHERE id = ? AND COALESCE(owner_user_id, 'local_default') = ?`,
+      )
+      .run(
+        input.decision,
+        now,
+        now,
+        deletedAt,
+        JSON.stringify(nextValue),
+        input.memoryId.trim(),
+        owner,
+      )
+
+    if (input.projectId || existing.projectId) {
+      this.recordDecisionEvent({
+        ownerUserId: owner,
+        projectId: (input.projectId ?? existing.projectId ?? 'global').trim(),
+        runId: input.runId ?? null,
+        channelId: input.channelId ?? existing.channelId ?? null,
+        targetKind: 'memory_item',
+        targetId: existing.id,
+        decision: input.decision === 'confirmed' ? 'approved' : 'rejected',
+        reason:
+          input.humanAuthorization ??
+          `Revisão humana de memória (${existing.scope}/${existing.memoryKey}) -> ${input.decision}`,
+        diff: {
+          scope: existing.scope,
+          version: input.version ?? '1.0.0',
+          origin: input.origin ?? null,
+        },
+        actor: 'user',
+      })
+    }
+    getDb().persist()
+    return this.getMemoryItem(input.memoryId, owner)
+  },
+
+  saveStoryboardScenes(input: {
+    ownerUserId?: string
+    runId: string
+    projectId: string
+    scenes: Array<{
+      sceneId?: string
+      sceneNumber: number
+      sceneKind: 'vocal_lipsync' | 'broll'
+      intervalClass: string
+      requiresLipSync: boolean
+      editStartSec: number
+      editEndSec: number
+      genStartSec: number
+      genEndSec: number
+      syncOffsetSec: number
+      flowPrompt?: string
+      ltxPrompt?: string
+      veoPrompt?: string
+      status?: string
+      attributes: Record<string, unknown>
+    }>
+  }): {
+    count: number
+    vocalCount: number
+    brollCount: number
+    savedIds: string[]
+  } {
+    const db = getDb()
+    const owner = input.ownerUserId?.trim() || 'local_default'
+    const now = new Date().toISOString()
+
+    // Substitui o plano de cenas desta run de forma atômica preservando rastreabilidade
+    db.prepare('DELETE FROM ai_studio_scenes WHERE run_id = ? AND project_id = ?').run(
+      input.runId.trim(),
+      input.projectId.trim(),
+    )
+
+    const stmt = db.prepare(
+      `INSERT INTO ai_studio_scenes (
+         id, owner_user_id, run_id, project_id, scene_number, scene_kind, interval_class,
+         requires_lipsync, edit_start, edit_end, gen_start, gen_end, sync_offset_sec,
+         payload_json, flow_prompt, ltx_prompt, veo_prompt, status, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+
+    let vocalCount = 0
+    let brollCount = 0
+    const savedIds: string[] = []
+
+    for (const sc of input.scenes) {
+      const id = sc.sceneId?.trim() || randomUUID()
+      if (sc.sceneKind === 'vocal_lipsync') vocalCount += 1
+      else brollCount += 1
+      stmt.run(
+        id,
+        owner,
+        input.runId.trim(),
+        input.projectId.trim(),
+        sc.sceneNumber,
+        sc.sceneKind,
+        sc.intervalClass,
+        sc.requiresLipSync ? 1 : 0,
+        sc.editStartSec,
+        sc.editEndSec,
+        sc.genStartSec,
+        sc.genEndSec,
+        sc.syncOffsetSec,
+        JSON.stringify(sc.attributes),
+        sc.flowPrompt ?? '',
+        sc.ltxPrompt ?? '',
+        sc.veoPrompt ?? '',
+        sc.status ?? 'planned_provisional',
+        now,
+        now,
+      )
+      savedIds.push(id)
+    }
+    this.updateRunStatus(input.runId, {
+      lastCheckpointStep: 'storyboard_and_scenes_persisted',
+    })
+    db.persist()
+    return {
+      count: savedIds.length,
+      vocalCount,
+      brollCount,
+      savedIds,
+    }
+  },
+
+  listStoryboardScenes(runId: string, ownerUserId = 'local_default') {
+    const rows = getDb()
+      .prepare(
+        `SELECT * FROM ai_studio_scenes
+         WHERE run_id = ? AND COALESCE(owner_user_id, 'local_default') = ?
+         ORDER BY scene_kind DESC, scene_number ASC`,
+      )
+      .all(runId.trim(), ownerUserId.trim() || 'local_default') as Array<Record<string, unknown>>
+    return rows.map((r) => ({
+      id: String(r.id),
+      runId: String(r.run_id),
+      projectId: String(r.project_id),
+      sceneNumber: Number(r.scene_number),
+      sceneKind: String(r.scene_kind) as 'vocal_lipsync' | 'broll',
+      intervalClass: String(r.interval_class),
+      requiresLipSync: Boolean(r.requires_lipsync),
+      editStartSec: Number(r.edit_start),
+      editEndSec: Number(r.edit_end),
+      genStartSec: Number(r.gen_start),
+      genEndSec: Number(r.gen_end),
+      syncOffsetSec: Number(r.sync_offset_sec),
+      flowPrompt: String(r.flow_prompt ?? ''),
+      ltxPrompt: String(r.ltx_prompt ?? ''),
+      veoPrompt: String(r.veo_prompt ?? ''),
+      status: String(r.status),
+      attributes: parseJson<Record<string, unknown>>(String(r.payload_json ?? '{}'), {}),
+      updatedAt: String(r.updated_at),
+    }))
+  },
+
+  recordDecisionEvent(input: {
+    ownerUserId?: string
+    projectId: string
+    runId?: string | null
+    channelId?: string | null
+    targetKind: AiStudioDecisionEvent['targetKind']
+    targetId: string
+    decision: AiStudioDecisionEvent['decision']
+    reason?: string
+    diff?: Record<string, unknown>
+    actor?: 'user' | 'delegated_ai'
+  }): AiStudioDecisionEvent {
+    const db = getDb()
+    const id = randomUUID()
+    const now = new Date().toISOString()
+    const owner = input.ownerUserId?.trim() || 'local_default'
+    db.prepare(
+      `INSERT INTO ai_studio_decision_events (
+         id, owner_user_id, project_id, run_id, channel_id, target_kind, target_id,
+         decision, reason, diff_json, actor, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      id,
+      owner,
+      input.projectId.trim(),
+      input.runId?.trim() || null,
+      input.channelId?.trim() || null,
+      input.targetKind,
+      input.targetId.trim(),
+      input.decision,
+      input.reason?.trim() ?? '',
+      JSON.stringify(input.diff ?? {}),
+      input.actor ?? 'user',
+      now,
+    )
+    db.persist()
+    return {
+      id,
+      ownerUserId: owner,
+      projectId: input.projectId.trim(),
+      runId: input.runId?.trim() || null,
+      channelId: input.channelId?.trim() || null,
+      targetKind: input.targetKind,
+      targetId: input.targetId.trim(),
+      decision: input.decision,
+      reason: input.reason?.trim() ?? '',
+      diff: input.diff ?? {},
+      actor: input.actor ?? 'user',
+      createdAt: now,
+    }
+  },
+
+  listDecisionEvents(filter: {
+    ownerUserId?: string
+    channelId?: string
+    projectId?: string
+  }): AiStudioDecisionEvent[] {
+    const owner = filter.ownerUserId?.trim() || 'local_default'
+    const clauses = ["COALESCE(owner_user_id, 'local_default') = ?"]
+    const params: unknown[] = [owner]
+    if (filter.channelId) {
+      clauses.push('channel_id = ?')
+      params.push(filter.channelId.trim())
+    }
+    if (filter.projectId) {
+      clauses.push('project_id = ?')
+      params.push(filter.projectId.trim())
+    }
+    const rows = getDb()
+      .prepare(
+        `SELECT * FROM ai_studio_decision_events WHERE ${clauses.join(' AND ')} ORDER BY created_at DESC LIMIT 50`,
+      )
+      .all(...params) as Array<Record<string, unknown>>
+    return rows.map((r) => ({
+      id: String(r.id),
+      ownerUserId: String(r.owner_user_id ?? 'local_default'),
+      projectId: String(r.project_id),
+      runId: r.run_id ? String(r.run_id) : null,
+      channelId: r.channel_id ? String(r.channel_id) : null,
+      targetKind: r.target_kind as AiStudioDecisionEvent['targetKind'],
+      targetId: String(r.target_id),
+      decision: r.decision as AiStudioDecisionEvent['decision'],
+      reason: String(r.reason ?? ''),
+      diff: parseJson<Record<string, unknown>>(String(r.diff_json ?? '{}'), {}),
+      actor: r.actor === 'delegated_ai' ? 'delegated_ai' : 'user',
+      createdAt: String(r.created_at),
+    }))
+  },
+
+  getEditorTimelineWithVersion(editorProjectId: string): {
+    editorProjectId: string
+    version: number
+    timeline: EditorTimeline
+    musicProjectId: string | null
+    musicTrackId: string | null
+  } | null {
+    const row = getDb()
+      .prepare(
+        `SELECT id, timeline_json, COALESCE(timeline_version, 1) AS timeline_version, music_project_id, music_track_id
+         FROM editor_projects WHERE id = ?`,
+      )
+      .get(editorProjectId.trim()) as
+      | {
+          id: string
+          timeline_json: string | null
+          timeline_version: number
+          music_project_id: string | null
+          music_track_id: string | null
+        }
+      | undefined
+    if (!row) return null
+    return {
+      editorProjectId: row.id,
+      version: Math.max(1, Number(row.timeline_version) || 1),
+      timeline: normalizeTimeline(parseJson(row.timeline_json, {})),
+      musicProjectId: row.music_project_id,
+      musicTrackId: row.music_track_id,
+    }
+  },
+
+  commitEditorTimelineOptimistic(input: {
+    editorProjectId: string
+    expectedVersion: number
+    nextTimeline: EditorTimeline
+  }): { ok: true; newVersion: number } | { ok: false; currentVersion: number } {
+    const current = this.getEditorTimelineWithVersion(input.editorProjectId)
+    if (!current) throw new Error('Projeto do Editor não encontrado.')
+    if (current.version !== input.expectedVersion) {
+      return { ok: false, currentVersion: current.version }
+    }
+    const newVersion = current.version + 1
+    const now = new Date().toISOString()
+    getDb()
+      .prepare(
+        `UPDATE editor_projects
+         SET timeline_json = ?, timeline_version = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(JSON.stringify(input.nextTimeline), newVersion, now, input.editorProjectId)
+    getDb().persist()
+    return { ok: true, newVersion }
+  },
+
+  // --- Motor de Dependências Visuais e Vínculo de Projeto Isolado no Google Flow ---
+
+  saveVisualDependencyGraph(input: {
+    ownerUserId?: string
+    projectId: string
+    runId: string
+    graph: VisualDependencyGraphState
+    flowProjectId?: string | null
+    flowProjectTitle?: string | null
+  }): {
+    graph: VisualDependencyGraphState
+    flowProjectId: string | null
+    flowProjectTitle: string | null
+  } {
+    const db = getDb()
+    const owner = input.ownerUserId?.trim() || 'local_default'
+    const now = new Date().toISOString()
+    const existing = db
+      .prepare('SELECT flow_project_id, flow_project_title, created_at FROM ai_studio_reference_graphs WHERE run_id = ?')
+      .get(input.runId.trim()) as
+      | { flow_project_id?: string | null; flow_project_title?: string | null; created_at: string }
+      | undefined
+
+    const flowProjectId =
+      input.flowProjectId !== undefined
+        ? input.flowProjectId
+        : (existing?.flow_project_id ?? null)
+    const flowProjectTitle =
+      input.flowProjectTitle !== undefined
+        ? input.flowProjectTitle
+        : (existing?.flow_project_title ?? null)
+
+    db.prepare(
+      `INSERT OR REPLACE INTO ai_studio_reference_graphs (
+         run_id, owner_user_id, project_id, graph_json, flow_project_id, flow_project_title, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      input.runId.trim(),
+      owner,
+      input.projectId.trim(),
+      JSON.stringify(input.graph),
+      flowProjectId,
+      flowProjectTitle,
+      existing?.created_at ?? now,
+      now,
+    )
+    db.persist()
+    return { graph: input.graph, flowProjectId, flowProjectTitle }
+  },
+
+  getVisualDependencyGraph(
+    runId: string,
+    ownerUserId = 'local_default',
+  ): {
+    graph: VisualDependencyGraphState
+    flowProjectId: string | null
+    flowProjectTitle: string | null
+    updatedAt: string
+  } | null {
+    const owner = ownerUserId.trim() || 'local_default'
+    const row = getDb()
+      .prepare(
+        `SELECT * FROM ai_studio_reference_graphs
+         WHERE run_id = ? AND COALESCE(owner_user_id, 'local_default') = ?`,
+      )
+      .get(runId.trim(), owner) as Record<string, unknown> | undefined
+    if (!row) return null
+    const graph = parseJson<VisualDependencyGraphState | null>(String(row.graph_json ?? ''), null)
+    if (!graph) return null
+    return {
+      graph,
+      flowProjectId: row.flow_project_id ? String(row.flow_project_id) : null,
+      flowProjectTitle: row.flow_project_title ? String(row.flow_project_title) : null,
+      updatedAt: String(row.updated_at),
+    }
+  },
+
+  updateCostLedgerEntryStatus(input: {
+    requestId: string
+    status: CostLedgerStatus
+    actualCredits?: number | null
+    actualUsd?: number | null
+    generatedImagesCount?: number
+    generatedVideosCount?: number
+    comfyJobsCount?: number
+    providerJobId?: string | null
+    errorCode?: string | null
+    metadataPatch?: Record<string, unknown>
+  }): AiStudioCostLedgerEntry | null {
+    const current = this.getCostLedgerByRequestId(input.requestId)
+    if (!current) return null
+    const now = new Date().toISOString()
+    const nextMeta = input.metadataPatch
+      ? { ...(current.metadata ?? {}), ...input.metadataPatch }
+      : (current.metadata ?? {})
+    getDb()
+      .prepare(
+        `UPDATE ai_studio_cost_ledger
+         SET status = ?,
+             actual_credits = ?,
+             actual_usd = ?,
+             generated_images_count = ?,
+             provider_job_id = COALESCE(?, provider_job_id),
+             error_code = ?,
+             metadata_json = ?,
+             updated_at = ?
+         WHERE request_id = ?`,
+      )
+      .run(
+        input.status,
+        input.actualCredits !== undefined ? input.actualCredits : current.actualCredits,
+        input.actualUsd !== undefined ? input.actualUsd : current.actualUsd,
+        input.generatedImagesCount !== undefined
+          ? Math.max(0, Math.floor(input.generatedImagesCount))
+          : (current.generatedImagesCount ?? 0),
+        input.providerJobId ?? null,
+        input.errorCode !== undefined ? input.errorCode : current.errorCode,
+        JSON.stringify(nextMeta),
+        now,
+        input.requestId.trim(),
+      )
+    if (input.generatedVideosCount !== undefined || input.comfyJobsCount !== undefined) {
+      try {
+        getDb()
+          .prepare(
+            `UPDATE ai_studio_cost_ledger
+             SET generated_videos_count = ?, comfy_jobs_count = ?
+             WHERE request_id = ?`,
+          )
+          .run(
+            input.generatedVideosCount !== undefined
+              ? Math.max(0, Math.floor(input.generatedVideosCount))
+              : (current.generatedVideosCount ?? 0),
+            input.comfyJobsCount !== undefined
+              ? Math.max(0, Math.floor(input.comfyJobsCount))
+              : (current.comfyJobsCount ?? 0),
+            input.requestId.trim(),
+          )
+      } catch {
+        /* compatibilidade anterior à v64 */
+      }
+    }
+    getDb().persist()
+    return this.getCostLedgerByRequestId(input.requestId)
+  },
+
+  listCostLedgerByApproval(approvalId: string): AiStudioCostLedgerEntry[] {
+    const rows = getDb()
+      .prepare('SELECT * FROM ai_studio_cost_ledger WHERE approval_id = ? ORDER BY created_at ASC')
+      .all(approvalId.trim()) as Array<Record<string, unknown>>
+    return rows.map(mapCostLedgerRow)
+  },
+
+  listCostLedgerByRun(runId: string): AiStudioCostLedgerEntry[] {
+    const rows = getDb()
+      .prepare('SELECT * FROM ai_studio_cost_ledger WHERE run_id = ? ORDER BY created_at ASC')
+      .all(runId.trim()) as Array<Record<string, unknown>>
+    return rows.map(mapCostLedgerRow)
+  },
+
+  getLatestVisualBible(runId: string): VisualBibleDocument | null {
+    const row = getDb()
+      .prepare(
+        'SELECT * FROM ai_studio_visual_bibles WHERE run_id = ? ORDER BY version DESC LIMIT 1',
+      )
+      .get(runId.trim()) as Record<string, unknown> | undefined
+    if (!row) return null
+    return {
+      id: String(row.id),
+      ownerUserId: String(row.owner_user_id ?? 'local_default'),
+      runId: String(row.run_id),
+      projectId: String(row.project_id),
+      version: Number(row.version) || 1,
+      geographyAndFloorPlan: String(row.geography_and_floor_plan ?? ''),
+      materialsAndPalette: parseJson<string[]>(String(row.materials_and_palette_json ?? '[]'), []),
+      lightingDirection: String(row.lighting_direction ?? ''),
+      plausibleOpticsAndFramings: parseJson<string[]>(String(row.plausible_optics_json ?? '[]'), []),
+      wardrobeByRole: parseJson<Record<string, string>>(String(row.wardrobe_by_role_json ?? '{}'), {}),
+      stagePositionsRule: String(row.stage_positions_rule ?? ''),
+      cameraRules: parseJson<string[]>(String(row.camera_rules_json ?? '[]'), []),
+      lockedReferenceIds: parseJson<string[]>(String(row.locked_reference_ids_json ?? '[]'), []),
+      approvedBy: row.approved_by === 'user' || row.approved_by === 'delegated_ai' ? row.approved_by : null,
+      createdAt: String(row.created_at),
+    }
+  },
+
+  updateStoryboardScenePrompt(input: {
+    runId: string
+    sceneNumber: number
+    flowPrompt?: string
+    ltxPrompt?: string
+    veoPrompt?: string
+  }): boolean {
+    const row = getDb()
+      .prepare(
+        'SELECT id, flow_prompt, ltx_prompt, veo_prompt FROM ai_studio_scenes WHERE run_id = ? AND scene_number = ?',
+      )
+      .get(input.runId.trim(), input.sceneNumber) as Record<string, unknown> | undefined
+    if (!row) return false
+    const now = new Date().toISOString()
+    getDb()
+      .prepare(
+        `UPDATE ai_studio_scenes
+         SET flow_prompt = ?, ltx_prompt = ?, veo_prompt = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        input.flowPrompt !== undefined ? input.flowPrompt : String(row.flow_prompt ?? ''),
+        input.ltxPrompt !== undefined ? input.ltxPrompt : String(row.ltx_prompt ?? ''),
+        input.veoPrompt !== undefined ? input.veoPrompt : String(row.veo_prompt ?? ''),
+        now,
+        String(row.id),
+      )
+    getDb().persist()
+    return true
+  },
+
+  saveSceneAsset(input: {
+    ownerUserId?: string
+    projectId: string
+    runId: string
+    sceneNumber: number
+    sceneId: string
+    assetRole: AiStudioSceneAssetRole
+    version?: number
+    localPath: string
+    relativePath?: string | null
+    sha256: string
+    fileSize: number
+    mimeType: string
+    width?: number | null
+    height?: number | null
+    durationSec?: number | null
+    fps?: number | null
+    provider: string
+    modelUsed?: string | null
+    externalJobId?: string | null
+    promptUsed?: string
+    creditsUsed?: number | null
+    usdUsed?: number | null
+    sourceOrigins?: Array<Record<string, unknown>>
+    qcReport?: Record<string, unknown> | null
+    approvalStatus?: 'pending' | 'approved' | 'rejected'
+    pilotQcAccepted?: boolean
+    lockedByHuman?: boolean
+  }): AiStudioSceneAssetRecord {
+    const db = getDb()
+    const id = `scasset_${randomUUID()}`
+    const now = new Date().toISOString()
+    const owner = input.ownerUserId?.trim() || 'local_default'
+    db.prepare(
+      `INSERT INTO ai_studio_scene_assets (
+         id, owner_user_id, project_id, run_id, scene_number, scene_id, asset_role, version,
+         local_path, relative_path, sha256, file_size, mime_type, width, height, duration_sec, fps,
+         provider, model_used, external_job_id, prompt_used, credits_used, usd_used,
+         source_origins_json, qc_report_json, approval_status, pilot_qc_accepted, locked_by_human,
+         created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      id,
+      owner,
+      input.projectId.trim(),
+      input.runId.trim(),
+      input.sceneNumber,
+      input.sceneId.trim(),
+      input.assetRole,
+      input.version ?? 1,
+      input.localPath,
+      input.relativePath ?? null,
+      input.sha256,
+      input.fileSize,
+      input.mimeType,
+      input.width ?? null,
+      input.height ?? null,
+      input.durationSec ?? null,
+      input.fps ?? null,
+      input.provider,
+      input.modelUsed ?? null,
+      input.externalJobId ?? null,
+      input.promptUsed ?? '',
+      input.creditsUsed ?? null,
+      input.usdUsed ?? null,
+      JSON.stringify(input.sourceOrigins ?? []),
+      input.qcReport ? JSON.stringify(input.qcReport) : null,
+      input.approvalStatus ?? 'pending',
+      input.pilotQcAccepted ? 1 : 0,
+      input.lockedByHuman ? 1 : 0,
+      now,
+      now,
+    )
+    db.persist()
+    return this.getSceneAsset(id)!
+  },
+
+  getSceneAsset(id: string): AiStudioSceneAssetRecord | null {
+    const row = getDb()
+      .prepare('SELECT * FROM ai_studio_scene_assets WHERE id = ?')
+      .get(id.trim()) as Record<string, unknown> | undefined
+    return row ? mapSceneAssetRow(row) : null
+  },
+
+  listSceneAssetsByRun(runId: string, ownerUserId?: string): AiStudioSceneAssetRecord[] {
+    try {
+      const rows = (
+        ownerUserId
+          ? getDb()
+              .prepare(
+                `SELECT * FROM ai_studio_scene_assets
+                 WHERE run_id = ? AND COALESCE(owner_user_id, 'local_default') = ?
+                 ORDER BY scene_number ASC, version ASC`,
+              )
+              .all(runId.trim(), ownerUserId.trim())
+          : getDb()
+              .prepare(
+                'SELECT * FROM ai_studio_scene_assets WHERE run_id = ? ORDER BY scene_number ASC, version ASC',
+              )
+              .all(runId.trim())
+      ) as Array<Record<string, unknown>>
+      return rows.map(mapSceneAssetRow)
+    } catch {
+      return []
+    }
+  },
+
+  updateSceneAssetReview(input: {
+    assetId: string
+    approvalStatus?: 'pending' | 'approved' | 'rejected'
+    pilotQcAccepted?: boolean
+    lockedByHuman?: boolean
+    qcReport?: Record<string, unknown> | null
+  }): AiStudioSceneAssetRecord | null {
+    const current = this.getSceneAsset(input.assetId)
+    if (!current) return null
+    const now = new Date().toISOString()
+    getDb()
+      .prepare(
+        `UPDATE ai_studio_scene_assets
+         SET approval_status = ?, pilot_qc_accepted = ?, locked_by_human = ?, qc_report_json = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        input.approvalStatus ?? current.approvalStatus,
+        input.pilotQcAccepted !== undefined ? (input.pilotQcAccepted ? 1 : 0) : (current.pilotQcAccepted ? 1 : 0),
+        input.lockedByHuman !== undefined ? (input.lockedByHuman ? 1 : 0) : (current.lockedByHuman ? 1 : 0),
+        input.qcReport !== undefined
+          ? (input.qcReport ? JSON.stringify(input.qcReport) : null)
+          : (current.qcReport ? JSON.stringify(current.qcReport) : null),
+        now,
+        current.id,
+      )
+    getDb().persist()
+    return this.getSceneAsset(current.id)
+  },
+}
+
+function mapSceneAssetRow(row: Record<string, unknown>): AiStudioSceneAssetRecord {
+  return {
+    id: String(row.id),
+    ownerUserId: String(row.owner_user_id ?? 'local_default'),
+    projectId: String(row.project_id),
+    runId: String(row.run_id),
+    sceneNumber: Number(row.scene_number),
+    sceneId: String(row.scene_id),
+    assetRole: String(row.asset_role) as AiStudioSceneAssetRole,
+    version: Number(row.version) || 1,
+    localPath: String(row.local_path),
+    relativePath: row.relative_path ? String(row.relative_path) : null,
+    sha256: String(row.sha256 ?? ''),
+    fileSize: Number(row.file_size) || 0,
+    mimeType: String(row.mime_type ?? 'application/octet-stream'),
+    width: row.width != null ? Number(row.width) : null,
+    height: row.height != null ? Number(row.height) : null,
+    durationSec: row.duration_sec != null ? Number(row.duration_sec) : null,
+    fps: row.fps != null ? Number(row.fps) : null,
+    provider: String(row.provider ?? 'manual_import'),
+    modelUsed: row.model_used ? String(row.model_used) : null,
+    externalJobId: row.external_job_id ? String(row.external_job_id) : null,
+    promptUsed: String(row.prompt_used ?? ''),
+    creditsUsed: row.credits_used != null ? Number(row.credits_used) : null,
+    usdUsed: row.usd_used != null ? Number(row.usd_used) : null,
+    sourceOrigins: parseJson<Array<Record<string, unknown>>>(String(row.source_origins_json ?? '[]'), []),
+    qcReport: parseJson<Record<string, unknown> | null>(row.qc_report_json ? String(row.qc_report_json) : null, null),
+    approvalStatus:
+      row.approval_status === 'approved' || row.approval_status === 'rejected'
+        ? row.approval_status
+        : 'pending',
+    pilotQcAccepted: Boolean(row.pilot_qc_accepted),
+    lockedByHuman: Boolean(row.locked_by_human),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  }
+}
+
+function mapMemoryRow(row: Record<string, unknown>): AiStudioMemoryItem {
+  return {
+    id: String(row.id),
+    ownerUserId: String(row.owner_user_id ?? 'local_default'),
+    scope: (row.scope as PersonalMemoryScope) || 'user',
+    channelId: row.channel_id ? String(row.channel_id) : null,
+    projectId: row.project_id ? String(row.project_id) : null,
+    category: String(row.category ?? ''),
+    memoryKey: String(row.memory_key ?? ''),
+    memoryValue: parseJson<Record<string, unknown>>(String(row.memory_value_json ?? '{}'), {}),
+    sourceKind:
+      (row.source_kind as AiStudioMemoryItem['sourceKind']) || 'explicit_feedback',
+    sourceRefId: row.source_ref_id ? String(row.source_ref_id) : null,
+    status: (row.status as PersonalMemoryStatus) || 'candidate',
+    userReviewedAt: row.user_reviewed_at ? String(row.user_reviewed_at) : null,
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+    deletedAt: row.deleted_at ? String(row.deleted_at) : null,
+  }
+}
+
+function mapCostLedgerRow(row: Record<string, unknown>): AiStudioCostLedgerEntry {
+  return {
+    id: String(row.id),
+    ownerUserId: String(row.owner_user_id ?? 'local_default'),
+    projectId: String(row.project_id),
+    runId: String(row.run_id),
+    approvalId: String(row.approval_id),
+    requestId: String(row.request_id),
+    toolName: String(row.tool_name),
+    sceneNumber: row.scene_number != null ? Number(row.scene_number) : null,
+    referenceId: row.reference_id ? String(row.reference_id) : null,
+    generatedImagesCount:
+      row.generated_images_count != null ? Number(row.generated_images_count) : 0,
+    generatedVideosCount:
+      row.generated_videos_count != null ? Number(row.generated_videos_count) : 0,
+    comfyJobsCount:
+      row.comfy_jobs_count != null ? Number(row.comfy_jobs_count) : 0,
+    providerQuotedCredits:
+      row.provider_quoted_credits != null ? Number(row.provider_quoted_credits) : null,
+    metadata: parseJson<Record<string, unknown>>(String(row.metadata_json ?? '{}'), {}),
+    status: (row.status as CostLedgerStatus) || 'reserved',
+    isMock: Boolean(row.is_mock),
+    reservedCredits: Number(row.reserved_credits) || 0,
+    reservedUsd: Number(row.reserved_usd) || 0,
+    actualCredits: row.actual_credits != null ? Number(row.actual_credits) : null,
+    actualUsd: row.actual_usd != null ? Number(row.actual_usd) : null,
+    providerJobId: row.provider_job_id ? String(row.provider_job_id) : null,
+    errorCode: row.error_code ? String(row.error_code) : null,
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  }
+}

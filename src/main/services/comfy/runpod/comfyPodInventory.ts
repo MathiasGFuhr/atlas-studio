@@ -9,6 +9,7 @@ import type { ComfyModelPresence, ComfyPodInventoryResult } from '../../../../sh
 import { analyzeLtxWorkflow } from '../../../../shared/ltxWorkflowAnalysis'
 import { evaluateComfyNodeReadiness, workflowRequiredClassTypes } from '../../../../shared/runpodLtxCompat'
 import { ComfyClient, ComfyUnreachableError, type ComfySystemStatsRaw } from '../ComfyClient'
+import { sqliteComfyStore } from '../comfyStore'
 
 export type { ComfyPodInventoryResult }
 
@@ -26,6 +27,32 @@ export type ComfyInventoryClient = {
   listObjectInfoClassTypes(): Promise<string[]>
   listModelFolders(): Promise<string[]>
   listModels(folder: string): Promise<string[]>
+}
+
+function guessModelFolder(field: string, classType: string): string {
+  if (field === 'lora_name' || classType.includes('Lora')) return 'loras'
+  if (field === 'unet_name' || classType === 'UNETLoader') return 'diffusion_models'
+  if (field === 'vae_name' || classType === 'VAELoader') return 'vae'
+  if (
+    field === 'text_encoder' ||
+    field === 'clip_name' ||
+    classType === 'CLIPLoader' ||
+    classType.includes('TextEncoder')
+  ) {
+    return 'text_encoders'
+  }
+  if (field === 'model_name' || classType.includes('Upscale')) return 'latent_upscale_models'
+  return 'checkpoints'
+}
+
+function isInactiveEnhanceClipLoader(workflow: ComfyApiWorkflow | null | undefined, nodeId: string): boolean {
+  if (!workflow) return false
+  const node = workflow[nodeId]
+  if (!node || node.class_type !== 'CLIPLoader') return false
+  const consumers = Object.values(workflow).filter((other) =>
+    Object.values(other?.inputs ?? {}).some((val) => Array.isArray(val) && val[0] === nodeId),
+  )
+  return consumers.length > 0 && consumers.every((consumer) => consumer.class_type === 'TextGenerateLTX2Prompt')
 }
 
 function emptyInventory(baseUrl: string, pending: string[], notes: string[]): ComfyPodInventoryResult {
@@ -83,7 +110,8 @@ export async function inspectComfyPodReadOnly(
     ], ['URL ComfyUI vazia — inventário não iniciado.'])
   }
 
-  const client = options?.createClient?.(url) ?? new ComfyClient(url)
+  const client =
+    options?.createClient?.(url) ?? new ComfyClient(url, sqliteComfyStore.getComfyAuthTokenSafe())
   const notes: string[] = [
     'Somente leitura: /system_stats, /object_info, /models. Nenhuma mutação no container.',
     `Workflow analisado: ${analysis.nodeCount} nós · ${analysis.modelRefs.length} refs de modelo.`,
@@ -135,38 +163,37 @@ export async function inspectComfyPodReadOnly(
   }
 
   const models: ComfyModelPresence[] = []
-  for (const asset of LTX_IA2V_OFFICIAL_MODEL_ASSETS) {
-    const folder = asset.relativeDir.replace(/^models\//, '')
-    let listed: string[] = []
-    let present: boolean | null = null
-    try {
-      listed = await client.listModels(folder)
-      present = listed.some((name) => name === asset.expectedFileName || name.endsWith(`/${asset.expectedFileName}`))
-    } catch (error) {
-      notes.push(
-        `Pasta ${folder}: ${error instanceof Error ? error.message : String(error)}`,
-      )
-      present = null
+  const usesCustomOrLtx25Models =
+    analysis.modelRefs.length > 0 && analysis.officialModelsMatched.length === 0
+
+  if (!usesCustomOrLtx25Models) {
+    for (const asset of LTX_IA2V_OFFICIAL_MODEL_ASSETS) {
+      const folder = asset.relativeDir.replace(/^models\//, '')
+      let listed: string[] = []
+      let present: boolean | null = null
+      try {
+        listed = await client.listModels(folder)
+        present = listed.some(
+          (name) => name === asset.expectedFileName || name.endsWith(`/${asset.expectedFileName}`),
+        )
+      } catch (error) {
+        notes.push(`Pasta ${folder}: ${error instanceof Error ? error.message : String(error)}`)
+        present = null
+      }
+      models.push({
+        folder,
+        expectedFileName: asset.expectedFileName,
+        present,
+        listedInFolder: listed,
+      })
     }
-    models.push({
-      folder,
-      expectedFileName: asset.expectedFileName,
-      present,
-      listedInFolder: listed,
-    })
   }
 
-  // Também verifica arquivos extras referenciados no workflow.
+  // Verifica modelos referenciados diretamente no workflow ativo (LTX 2.5 ou extras do 2.3).
   for (const ref of analysis.modelRefs) {
     if (models.some((row) => row.expectedFileName === ref.fileName)) continue
-    const folderGuess =
-      ref.field === 'lora_name'
-        ? 'loras'
-        : ref.field === 'text_encoder'
-          ? 'text_encoders'
-          : ref.field === 'model_name'
-            ? 'latent_upscale_models'
-            : 'checkpoints'
+    if (usesCustomOrLtx25Models && isInactiveEnhanceClipLoader(workflow, ref.nodeId)) continue
+    const folderGuess = guessModelFolder(ref.field, ref.classType)
     let listed: string[] = []
     let present: boolean | null = null
     try {

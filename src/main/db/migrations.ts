@@ -236,6 +236,84 @@ const SCHEMA_STEPS: SchemaStep[] = [
   { version: 49, name: 'flow-reference-role', backup: false, up: noopSchemaStep },
   { version: 50, name: 'flow-hidden-outputs', backup: false, up: noopSchemaStep },
   { version: 51, name: 'flow-result-lipsync-sent-at', backup: false, up: noopSchemaStep },
+  {
+    version: 52,
+    name: 'flow-lipsync-studio',
+    backup: false,
+    up: applyFlowLipSyncStudio,
+  },
+  {
+    version: 53,
+    name: 'flow-video-studio',
+    backup: false,
+    up: applyFlowVideoStudio,
+  },
+  {
+    version: 54,
+    name: 'flowpilot-real-integration',
+    backup: true,
+    up: applyFlowPilotIntegration,
+  },
+  {
+    version: 55,
+    name: 'flow-redesign-status-and-trash',
+    backup: true,
+    up: applyFlowRedesignStatusAndTrash,
+  },
+  {
+    version: 56,
+    name: 'flow-perf-indexes',
+    backup: true,
+    up: applyFlowPerfIndexes,
+  },
+  {
+    version: 57,
+    name: 'flow-internal-app-settings',
+    backup: false,
+    up: applyFlowInternalAppSettings,
+  },
+  {
+    version: 58,
+    name: 'ai-studio-foundation',
+    backup: true,
+    up: applyAiStudioFoundation,
+  },
+  {
+    version: 59,
+    name: 'ai-studio-personal-intelligence-and-budget-ledger',
+    backup: true,
+    up: applyAiStudioPersonalIntelligenceAndBudgetLedger,
+  },
+  {
+    version: 60,
+    name: 'ai-studio-visual-dependency-and-poc4a-gates',
+    backup: true,
+    up: applyAiStudioVisualDependencyAndPoc4aGates,
+  },
+  {
+    version: 61,
+    name: 'ai-studio-persistent-async-jobs',
+    backup: true,
+    up: applyAiStudioPersistentAsyncJobs,
+  },
+  {
+    version: 62,
+    name: 'ai-studio-approval-revocation',
+    backup: true,
+    up: applyAiStudioApprovalRevocation,
+  },
+  {
+    version: 63,
+    name: 'music-intelligence-engine',
+    backup: true,
+    up: applyMusicIntelligenceEngine,
+  },
+  {
+    version: 64,
+    name: 'ai-studio-production-orchestrator-and-caps',
+    backup: true,
+    up: applyAiStudioProductionOrchestratorAndCaps,
+  },
 ]
 
 /** Versão lógica do schema: sempre o último passo de SCHEMA_STEPS. */
@@ -1405,5 +1483,699 @@ function applyProjectWorkspace(database: AppDatabase): SchemaStepResult {
   }
   ensureColumn(database, 'projects', 'workspace', "TEXT NOT NULL DEFAULT 'music'")
   database.exec(`UPDATE projects SET workspace = 'music' WHERE workspace IS NULL OR TRIM(workspace) = ''`)
+  return { historyCreated: 0, musicCreated: 0 }
+}
+
+/** Tabelas enxutas da Fase 1 do Flow LipSync Studio (tags de referência + cenas numeradas). */
+function applyFlowLipSyncStudio(database: AppDatabase): SchemaStepResult {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS flow_ref_tags (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      normalized_name TEXT NOT NULL,
+      alias TEXT NOT NULL DEFAULT '',
+      image_paths_json TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE(project_id, normalized_name)
+    );
+    CREATE INDEX IF NOT EXISTS idx_flow_ref_tags_project ON flow_ref_tags(project_id);
+
+    CREATE TABLE IF NOT EXISTS flow_lipsync_scenes (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL,
+      scene_number INTEGER NOT NULL,
+      prompt TEXT NOT NULL DEFAULT '',
+      tag_names_json TEXT NOT NULL DEFAULT '[]',
+      extra_image_paths_json TEXT NOT NULL DEFAULT '[]',
+      status TEXT NOT NULL DEFAULT 'pending',
+      error_message TEXT,
+      output_path TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE(project_id, scene_number)
+    );
+    CREATE INDEX IF NOT EXISTS idx_flow_lipsync_scenes_project ON flow_lipsync_scenes(project_id, scene_number);
+  `)
+  return { historyCreated: 0, musicCreated: 0 }
+}
+
+/** Tabelas do módulo Atlas Flow Vídeos + registro de aprovação/reutilização da aba Images. */
+function applyFlowVideoStudio(database: AppDatabase): SchemaStepResult {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS flow_images_meta (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL,
+      local_path TEXT NOT NULL,
+      name TEXT NOT NULL DEFAULT '',
+      tag_key TEXT,
+      ref_type TEXT NOT NULL DEFAULT 'outro',
+      origin TEXT NOT NULL DEFAULT 'flow_tag',
+      approval_status TEXT NOT NULL DEFAULT 'pending',
+      reusable INTEGER NOT NULL DEFAULT 1,
+      scene_number INTEGER,
+      file_hash TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE(project_id, local_path)
+    );
+    CREATE INDEX IF NOT EXISTS idx_flow_images_meta_project ON flow_images_meta(project_id);
+
+    CREATE TABLE IF NOT EXISTS flow_video_batches (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL,
+      title TEXT NOT NULL DEFAULT 'Lote de Vídeos',
+      mode TEXT NOT NULL DEFAULT 'direct_video',
+      approval_policy TEXT NOT NULL DEFAULT 'manual',
+      batch_wait_policy TEXT NOT NULL DEFAULT 'wait_batch',
+      concurrency INTEGER NOT NULL DEFAULT 1,
+      provider_id TEXT NOT NULL DEFAULT 'mcp',
+      batch_ref_overrides_json TEXT NOT NULL DEFAULT '{}',
+      default_settings_json TEXT NOT NULL DEFAULT '{}',
+      status TEXT NOT NULL DEFAULT 'idle',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_flow_video_batches_project ON flow_video_batches(project_id, updated_at DESC);
+
+    CREATE TABLE IF NOT EXISTS flow_video_scenes (
+      id TEXT PRIMARY KEY,
+      batch_id TEXT NOT NULL,
+      project_id TEXT NOT NULL,
+      scene_number INTEGER NOT NULL,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      mode TEXT NOT NULL DEFAULT 'direct_video',
+      image_prompt TEXT NOT NULL DEFAULT '',
+      motion_prompt TEXT NOT NULL DEFAULT '',
+      video_prompt TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'draft',
+      use_approved_image_id TEXT,
+      selected_image_asset_id TEXT,
+      selected_video_asset_id TEXT,
+      ref_overrides_json TEXT NOT NULL DEFAULT '{}',
+      settings_json TEXT NOT NULL DEFAULT '{}',
+      active_job_id TEXT,
+      error_message TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY (batch_id) REFERENCES flow_video_batches(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_flow_video_scenes_batch ON flow_video_scenes(batch_id, sort_order, scene_number);
+
+    CREATE TABLE IF NOT EXISTS flow_video_jobs (
+      id TEXT PRIMARY KEY,
+      batch_id TEXT NOT NULL,
+      scene_id TEXT NOT NULL,
+      project_id TEXT NOT NULL,
+      step TEXT NOT NULL,
+      status TEXT NOT NULL,
+      idempotency_key TEXT NOT NULL UNIQUE,
+      provider_id TEXT NOT NULL,
+      is_mock INTEGER NOT NULL DEFAULT 0,
+      external_job_id TEXT,
+      request_payload_json TEXT NOT NULL DEFAULT '{}',
+      refs_snapshot_json TEXT NOT NULL DEFAULT '[]',
+      error_message TEXT,
+      reconciliation_required INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      finished_at TEXT,
+      FOREIGN KEY (batch_id) REFERENCES flow_video_batches(id) ON DELETE CASCADE,
+      FOREIGN KEY (scene_id) REFERENCES flow_video_scenes(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_flow_video_jobs_scene ON flow_video_jobs(scene_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_flow_video_jobs_status ON flow_video_jobs(status);
+
+    CREATE TABLE IF NOT EXISTS flow_video_assets (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL,
+      batch_id TEXT NOT NULL,
+      scene_id TEXT NOT NULL,
+      job_id TEXT,
+      kind TEXT NOT NULL,
+      version INTEGER NOT NULL DEFAULT 1,
+      file_path TEXT NOT NULL,
+      mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+      file_size INTEGER,
+      is_mock INTEGER NOT NULL DEFAULT 0,
+      approval_status TEXT NOT NULL DEFAULT 'pending',
+      source_image_asset_id TEXT,
+      metadata_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (batch_id) REFERENCES flow_video_batches(id) ON DELETE CASCADE,
+      FOREIGN KEY (scene_id) REFERENCES flow_video_scenes(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_flow_video_assets_scene ON flow_video_assets(scene_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_flow_video_assets_project ON flow_video_assets(project_id, created_at DESC);
+  `)
+  return { historyCreated: 0, musicCreated: 0 }
+}
+
+/** Campos adicionais para integração real com FlowPilot (projeto Flow, limites e consentimento de direitos). */
+function applyFlowPilotIntegration(database: AppDatabase): SchemaStepResult {
+  const tables = database
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+    .all() as Array<{ name: string }>
+  const names = new Set(tables.map((t) => t.name))
+  if (names.has('flow_images_meta')) {
+    ensureColumn(database, 'flow_images_meta', 'upload_rights_consented', 'INTEGER NOT NULL DEFAULT 0')
+  }
+  if (names.has('flow_video_batches')) {
+    ensureColumn(
+      database,
+      'flow_video_batches',
+      'flow_project_mode',
+      "TEXT NOT NULL DEFAULT 'unspecified'",
+    )
+    ensureColumn(database, 'flow_video_batches', 'flow_project_id', 'TEXT')
+    ensureColumn(database, 'flow_video_batches', 'flow_project_title', 'TEXT')
+  }
+  return { historyCreated: 0, musicCreated: 0 }
+}
+
+/** Campos aditivos para estado de pausa do projeto no Flow e lixeira reversível de cenas/mídias. */
+function applyFlowRedesignStatusAndTrash(database: AppDatabase): SchemaStepResult {
+  const tables = database
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+    .all() as Array<{ name: string }>
+  const names = new Set(tables.map((t) => t.name))
+  if (names.has('projects')) {
+    ensureColumn(database, 'projects', 'flow_status', "TEXT NOT NULL DEFAULT 'active'")
+  }
+  if (names.has('flow_video_scenes')) {
+    ensureColumn(database, 'flow_video_scenes', 'deleted_at', 'TEXT')
+  }
+  if (names.has('flow_video_assets')) {
+    ensureColumn(database, 'flow_video_assets', 'deleted_at', 'TEXT')
+  }
+  return { historyCreated: 0, musicCreated: 0 }
+}
+
+/** Índices compostos justificados pelo EXPLAIN QUERY PLAN para evitar full table scans no Atlas Flow. */
+function applyFlowPerfIndexes(database: AppDatabase): SchemaStepResult {
+  const tables = database
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+    .all() as Array<{ name: string }>
+  const names = new Set(tables.map((t) => t.name))
+  if (names.has('flow_video_assets')) {
+    database.exec(`
+      CREATE INDEX IF NOT EXISTS idx_flow_video_assets_batch ON flow_video_assets(batch_id, deleted_at, version, created_at);
+      CREATE INDEX IF NOT EXISTS idx_flow_video_assets_path_lower ON flow_video_assets(LOWER(file_path));
+    `)
+  }
+  if (names.has('flow_video_jobs')) {
+    database.exec(`
+      CREATE INDEX IF NOT EXISTS idx_flow_video_jobs_batch ON flow_video_jobs(batch_id, created_at DESC);
+    `)
+  }
+  if (names.has('flow_video_scenes')) {
+    database.exec(`
+      CREATE INDEX IF NOT EXISTS idx_flow_video_scenes_trash ON flow_video_scenes(project_id, deleted_at);
+    `)
+  }
+  if (names.has('flow_images_meta')) {
+    database.exec(`
+      CREATE INDEX IF NOT EXISTS idx_flow_images_meta_path_lower ON flow_images_meta(project_id, LOWER(local_path));
+    `)
+  }
+  return { historyCreated: 0, musicCreated: 0 }
+}
+
+/** Cria tabela interna app_settings isolada de AppSettings (não vaza tokens internos para o renderer). */
+function applyFlowInternalAppSettings(database: AppDatabase): SchemaStepResult {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS app_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+  `)
+  return { historyCreated: 0, musicCreated: 0 }
+}
+
+/** Tabelas fundacionais e aditivas do Atlas AI Studio (Fase 02 — contratos, aprovações, storyboard e idempotência). */
+function applyAiStudioFoundation(database: AppDatabase): SchemaStepResult {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS artist_profiles (
+      id TEXT PRIMARY KEY,
+      channel_id TEXT NOT NULL UNIQUE,
+      stage_name TEXT NOT NULL,
+      facial_identity_notes TEXT NOT NULL DEFAULT '',
+      body_and_age_notes TEXT NOT NULL DEFAULT '',
+      distinctive_marks TEXT NOT NULL DEFAULT '',
+      base_photo_paths_json TEXT NOT NULL DEFAULT '[]',
+      band_members_json TEXT NOT NULL DEFAULT '[]',
+      durable_preferences_json TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_artist_profiles_channel ON artist_profiles(channel_id);
+
+    CREATE TABLE IF NOT EXISTS ai_studio_runs (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL,
+      channel_id TEXT,
+      track_id TEXT,
+      suno_style TEXT NOT NULL DEFAULT '',
+      requested_format TEXT NOT NULL DEFAULT 'ai_decides',
+      aspect_ratio TEXT NOT NULL DEFAULT '16:9',
+      autonomy_level TEXT NOT NULL DEFAULT 'concept_and_refs',
+      requested_broll_count INTEGER,
+      status TEXT NOT NULL DEFAULT 'draft',
+      approved_concept_id TEXT,
+      active_visual_bible_version INTEGER,
+      knowledge_bundle_hash TEXT,
+      workspace_folder_path TEXT,
+      last_checkpoint_step TEXT,
+      error_message TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_studio_runs_project ON ai_studio_runs(project_id, updated_at DESC);
+
+    CREATE TABLE IF NOT EXISTS ai_studio_concepts (
+      id TEXT PRIMARY KEY,
+      run_id TEXT NOT NULL,
+      project_id TEXT NOT NULL,
+      slot_index INTEGER NOT NULL,
+      title TEXT NOT NULL,
+      format TEXT NOT NULL,
+      payload_json TEXT NOT NULL DEFAULT '{}',
+      status TEXT NOT NULL DEFAULT 'proposed',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY (run_id) REFERENCES ai_studio_runs(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_studio_concepts_run ON ai_studio_concepts(run_id, slot_index);
+
+    CREATE TABLE IF NOT EXISTS ai_studio_visual_bibles (
+      id TEXT PRIMARY KEY,
+      run_id TEXT NOT NULL,
+      project_id TEXT NOT NULL,
+      version INTEGER NOT NULL,
+      payload_json TEXT NOT NULL DEFAULT '{}',
+      locked_reference_ids_json TEXT NOT NULL DEFAULT '[]',
+      approved_by TEXT,
+      created_at TEXT NOT NULL,
+      UNIQUE(run_id, version),
+      FOREIGN KEY (run_id) REFERENCES ai_studio_runs(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS ai_studio_scenes (
+      id TEXT PRIMARY KEY,
+      run_id TEXT NOT NULL,
+      project_id TEXT NOT NULL,
+      scene_number INTEGER NOT NULL,
+      scene_kind TEXT NOT NULL,
+      interval_class TEXT NOT NULL,
+      requires_lipsync INTEGER NOT NULL DEFAULT 0,
+      edit_start REAL NOT NULL,
+      edit_end REAL NOT NULL,
+      gen_start REAL NOT NULL,
+      gen_end REAL NOT NULL,
+      sync_offset_sec REAL NOT NULL DEFAULT 0,
+      payload_json TEXT NOT NULL DEFAULT '{}',
+      flow_prompt TEXT NOT NULL DEFAULT '',
+      ltx_prompt TEXT NOT NULL DEFAULT '',
+      veo_prompt TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'planned',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY (run_id) REFERENCES ai_studio_runs(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_studio_scenes_run ON ai_studio_scenes(run_id, scene_kind, scene_number);
+
+    CREATE TABLE IF NOT EXISTS ai_studio_approvals (
+      id TEXT PRIMARY KEY,
+      run_id TEXT NOT NULL,
+      project_id TEXT NOT NULL,
+      concept_id TEXT,
+      scope TEXT NOT NULL,
+      allow_paid_generation INTEGER NOT NULL DEFAULT 0,
+      max_flow_credits REAL,
+      max_runpod_usd REAL,
+      max_retries_per_scene INTEGER NOT NULL DEFAULT 2,
+      allowed_tools_json TEXT NOT NULL DEFAULT '[]',
+      approved_by TEXT NOT NULL DEFAULT 'user',
+      created_at TEXT NOT NULL,
+      revoked_at TEXT,
+      FOREIGN KEY (run_id) REFERENCES ai_studio_runs(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_studio_approvals_project ON ai_studio_approvals(project_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS ai_studio_idempotency (
+      request_id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL,
+      tool_name TEXT NOT NULL,
+      response_json TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_studio_idempotency_project ON ai_studio_idempotency(project_id, created_at DESC);
+  `)
+
+  const tables = database
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+    .all() as Array<{ name: string }>
+  const names = new Set(tables.map((t) => t.name))
+  if (names.has('editor_projects')) {
+    ensureColumn(database, 'editor_projects', 'timeline_version', 'INTEGER NOT NULL DEFAULT 1')
+  }
+  if (names.has('flow_images_meta')) {
+    ensureColumn(database, 'flow_images_meta', 'locked_at', 'TEXT')
+  }
+  return { historyCreated: 0, musicCreated: 0 }
+}
+
+/**
+ * Migração v59 (Aditiva, backup: true):
+ * 1. Isolamento explícito por usuário (`owner_user_id`), artista (`channel_id`) e projeto (`project_id`).
+ * 2. Atlas Personal Intelligence (`ai_studio_memory_items`, `ai_studio_decision_events`, `ai_studio_research_sources`).
+ * 3. Ledger cumulativo de orçamento e reconciliação de falhas externas (`ai_studio_cost_ledger`), impedindo gastos concorrentes acima do teto e cobrança duplicada em estados incertos.
+ */
+function applyAiStudioPersonalIntelligenceAndBudgetLedger(database: AppDatabase): SchemaStepResult {
+  const tables = database
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+    .all() as Array<{ name: string }>
+  const names = new Set(tables.map((t) => t.name))
+
+  const scopedTables = [
+    'artist_profiles',
+    'ai_studio_runs',
+    'ai_studio_concepts',
+    'ai_studio_visual_bibles',
+    'ai_studio_scenes',
+    'ai_studio_approvals',
+    'ai_studio_idempotency',
+  ]
+  for (const tbl of scopedTables) {
+    if (names.has(tbl)) {
+      ensureColumn(database, tbl, 'owner_user_id', "TEXT NOT NULL DEFAULT 'local_default'")
+    }
+  }
+
+  if (names.has('ai_studio_runs')) {
+    ensureColumn(database, 'ai_studio_runs', 'user_creative_notes', "TEXT NOT NULL DEFAULT ''")
+    ensureColumn(database, 'ai_studio_runs', 'agent_conversation_id', 'TEXT')
+  }
+
+  if (names.has('ai_studio_idempotency')) {
+    database.exec(`
+      CREATE INDEX IF NOT EXISTS idx_ai_studio_idempotency_scope
+      ON ai_studio_idempotency(owner_user_id, project_id, request_id);
+    `)
+  }
+
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS ai_studio_research_sources (
+      id TEXT PRIMARY KEY,
+      owner_user_id TEXT NOT NULL DEFAULT 'local_default',
+      project_id TEXT NOT NULL,
+      run_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      url TEXT NOT NULL,
+      accessed_at TEXT NOT NULL,
+      access_mode TEXT NOT NULL,
+      verified_observation TEXT NOT NULL,
+      original_adaptation TEXT NOT NULL,
+      untrusted_sanitized INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (run_id) REFERENCES ai_studio_runs(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_studio_research_run
+      ON ai_studio_research_sources(owner_user_id, project_id, run_id);
+
+    CREATE TABLE IF NOT EXISTS ai_studio_memory_items (
+      id TEXT PRIMARY KEY,
+      owner_user_id TEXT NOT NULL DEFAULT 'local_default',
+      scope TEXT NOT NULL,
+      channel_id TEXT,
+      project_id TEXT,
+      category TEXT NOT NULL,
+      memory_key TEXT NOT NULL,
+      memory_value_json TEXT NOT NULL DEFAULT '{}',
+      source_kind TEXT NOT NULL DEFAULT 'explicit_feedback',
+      source_ref_id TEXT,
+      status TEXT NOT NULL DEFAULT 'candidate',
+      user_reviewed_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      deleted_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_studio_memory_lookup
+      ON ai_studio_memory_items(owner_user_id, scope, channel_id, project_id, status);
+
+    CREATE TABLE IF NOT EXISTS ai_studio_decision_events (
+      id TEXT PRIMARY KEY,
+      owner_user_id TEXT NOT NULL DEFAULT 'local_default',
+      project_id TEXT NOT NULL,
+      run_id TEXT,
+      channel_id TEXT,
+      target_kind TEXT NOT NULL,
+      target_id TEXT NOT NULL,
+      decision TEXT NOT NULL,
+      reason TEXT NOT NULL DEFAULT '',
+      diff_json TEXT NOT NULL DEFAULT '{}',
+      actor TEXT NOT NULL DEFAULT 'user',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_studio_decisions_lookup
+      ON ai_studio_decision_events(owner_user_id, project_id, channel_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS ai_studio_cost_ledger (
+      id TEXT PRIMARY KEY,
+      owner_user_id TEXT NOT NULL DEFAULT 'local_default',
+      project_id TEXT NOT NULL,
+      run_id TEXT NOT NULL,
+      approval_id TEXT NOT NULL,
+      request_id TEXT NOT NULL UNIQUE,
+      tool_name TEXT NOT NULL,
+      scene_number INTEGER,
+      status TEXT NOT NULL,
+      is_mock INTEGER NOT NULL DEFAULT 0,
+      reserved_credits REAL NOT NULL DEFAULT 0,
+      reserved_usd REAL NOT NULL DEFAULT 0,
+      actual_credits REAL,
+      actual_usd REAL,
+      provider_job_id TEXT,
+      error_code TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY (approval_id) REFERENCES ai_studio_approvals(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_studio_cost_approval
+      ON ai_studio_cost_ledger(approval_id, status);
+    CREATE INDEX IF NOT EXISTS idx_ai_studio_cost_project
+      ON ai_studio_cost_ledger(owner_user_id, project_id, run_id, status);
+  `)
+
+  return { historyCreated: 0, musicCreated: 0 }
+}
+
+/**
+ * Migração v60 (Aditiva, backup: true):
+ * 1. Motor de dependências visuais (`ai_studio_reference_graphs`) rastreando linhagem, hashes, versões, origens e invalidação não-destrutiva.
+ * 2. Limites granulares de aprovação para PoC-4A (`max_references`, `max_generated_images`, `allowed_reference_ids_json`) em `ai_studio_approvals`.
+ * 3. Contabilização por referência e quantidade de imagens geradas em `ai_studio_cost_ledger`.
+ */
+function applyAiStudioVisualDependencyAndPoc4aGates(database: AppDatabase): SchemaStepResult {
+  const tables = database
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+    .all() as Array<{ name: string }>
+  const names = new Set(tables.map((t) => t.name))
+
+  if (names.has('ai_studio_approvals')) {
+    ensureColumn(database, 'ai_studio_approvals', 'max_references', 'INTEGER')
+    ensureColumn(database, 'ai_studio_approvals', 'max_generated_images', 'INTEGER')
+    ensureColumn(database, 'ai_studio_approvals', 'allowed_reference_ids_json', "TEXT NOT NULL DEFAULT '[]'")
+  }
+
+  if (names.has('ai_studio_cost_ledger')) {
+    ensureColumn(database, 'ai_studio_cost_ledger', 'reference_id', 'TEXT')
+    ensureColumn(database, 'ai_studio_cost_ledger', 'generated_images_count', 'INTEGER NOT NULL DEFAULT 0')
+    ensureColumn(database, 'ai_studio_cost_ledger', 'provider_quoted_credits', 'REAL')
+    ensureColumn(database, 'ai_studio_cost_ledger', 'metadata_json', "TEXT NOT NULL DEFAULT '{}'")
+  }
+
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS ai_studio_reference_graphs (
+      run_id TEXT PRIMARY KEY,
+      owner_user_id TEXT NOT NULL DEFAULT 'local_default',
+      project_id TEXT NOT NULL,
+      graph_json TEXT NOT NULL,
+      flow_project_id TEXT,
+      flow_project_title TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_studio_ref_graphs_project
+      ON ai_studio_reference_graphs(owner_user_id, project_id);
+  `)
+
+  return { historyCreated: 0, musicCreated: 0 }
+}
+
+/**
+ * Migração v61 (Aditiva, backup: true):
+ * Persistência independente de jobs assíncronos do Atlas AI Studio (`ai_studio_async_jobs`)
+ * com checkpoints, progresso, cancelamento seguro de novas tarefas, recuperação pós-boot e reconciliação.
+ */
+function applyAiStudioApprovalRevocation(database: AppDatabase): SchemaStepResult {
+  // Aditiva e não destrutiva: nenhuma autorização, reserva ou custo existente é alterado.
+  ensureColumn(database, 'ai_studio_approvals', 'expires_at', 'TEXT')
+  ensureColumn(database, 'ai_studio_approvals', 'revoked_by', 'TEXT')
+  ensureColumn(database, 'ai_studio_approvals', 'revoke_reason', 'TEXT')
+  ensureColumn(database, 'ai_studio_approvals', 'supersedes_approval_id', 'TEXT')
+  database.exec(`
+    CREATE INDEX IF NOT EXISTS idx_ai_studio_approvals_run_state
+      ON ai_studio_approvals(owner_user_id, project_id, run_id, revoked_at);
+  `)
+  return { historyCreated: 0, musicCreated: 0 }
+}
+
+function applyAiStudioPersistentAsyncJobs(database: AppDatabase): SchemaStepResult {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS ai_studio_async_jobs (
+      job_id TEXT PRIMARY KEY,
+      request_id TEXT NOT NULL UNIQUE,
+      owner_user_id TEXT NOT NULL DEFAULT 'local_default',
+      project_id TEXT NOT NULL,
+      run_id TEXT NOT NULL,
+      tool_name TEXT NOT NULL,
+      target_ref_id TEXT,
+      scene_number INTEGER,
+      provider_job_id TEXT,
+      status TEXT NOT NULL DEFAULT 'queued',
+      progress_percent REAL NOT NULL DEFAULT 0,
+      stage_label TEXT NOT NULL DEFAULT '',
+      last_checkpoint TEXT,
+      checkpoints_json TEXT NOT NULL DEFAULT '[]',
+      result_json TEXT,
+      error_code TEXT,
+      error_message TEXT,
+      cancel_requested_at TEXT,
+      reconciled_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_studio_async_jobs_run
+      ON ai_studio_async_jobs(owner_user_id, project_id, run_id, status);
+    CREATE INDEX IF NOT EXISTS idx_ai_studio_async_jobs_status
+      ON ai_studio_async_jobs(status, updated_at DESC);
+  `)
+
+  return { historyCreated: 0, musicCreated: 0 }
+}
+
+/**
+ * Migração v63 (Aditiva, backup: true):
+ * Persistência e cache em camadas do Motor de Inteligência Musical (estudo musical,
+ * segmentos versionados em samples, histórico de regenerações e cache por camada).
+ */
+function applyMusicIntelligenceEngine(database: AppDatabase): SchemaStepResult {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS music_intelligence_reports (
+      track_id TEXT PRIMARY KEY,
+      project_id TEXT,
+      audio_hash TEXT NOT NULL,
+      schema_version INTEGER NOT NULL DEFAULT 1,
+      analysis_version TEXT NOT NULL DEFAULT '1.0.0',
+      report_json TEXT NOT NULL,
+      history_json TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_music_intel_reports_project
+      ON music_intelligence_reports(project_id, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_music_intel_reports_hash
+      ON music_intelligence_reports(audio_hash);
+
+    CREATE TABLE IF NOT EXISTS music_intelligence_cache (
+      layer TEXT NOT NULL,
+      cache_key TEXT NOT NULL,
+      audio_hash TEXT NOT NULL,
+      analyzer_version TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (layer, cache_key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_music_intel_cache_hash
+      ON music_intelligence_cache(audio_hash, layer);
+  `)
+  return { historyCreated: 0, musicCreated: 0 }
+}
+
+/**
+ * Migração v64 (Aditiva, backup: true):
+ * 1. Tetos cumulativos granulares de vídeos Veo (`max_veo_videos`), jobs ComfyUI (`max_comfy_jobs`)
+ *    e delegação experimental restrita (`allow_pilot_qc_delegation`) em `ai_studio_approvals`.
+ * 2. Contadores de vídeos/jobs ComfyUI em `ai_studio_cost_ledger`.
+ * 3. Máquina de estados persistente, seleção de modelos/perfil LTX por execução e link ao editor em `ai_studio_runs`.
+ * 4. Tabela `ai_studio_scene_assets` para frames iniciais, vídeos lipsync, B-rolls, QC, hashes e proveniência.
+ */
+function applyAiStudioProductionOrchestratorAndCaps(database: AppDatabase): SchemaStepResult {
+  const tables = database
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+    .all() as Array<{ name: string }>
+  const names = new Set(tables.map((t) => t.name))
+
+  if (names.has('ai_studio_approvals')) {
+    ensureColumn(database, 'ai_studio_approvals', 'max_veo_videos', 'INTEGER')
+    ensureColumn(database, 'ai_studio_approvals', 'max_comfy_jobs', 'INTEGER')
+    ensureColumn(database, 'ai_studio_approvals', 'allow_pilot_qc_delegation', 'INTEGER NOT NULL DEFAULT 0')
+  }
+
+  if (names.has('ai_studio_cost_ledger')) {
+    ensureColumn(database, 'ai_studio_cost_ledger', 'generated_videos_count', 'INTEGER NOT NULL DEFAULT 0')
+    ensureColumn(database, 'ai_studio_cost_ledger', 'comfy_jobs_count', 'INTEGER NOT NULL DEFAULT 0')
+  }
+
+  if (names.has('ai_studio_runs')) {
+    ensureColumn(database, 'ai_studio_runs', 'production_state', "TEXT NOT NULL DEFAULT 'draft'")
+    ensureColumn(database, 'ai_studio_runs', 'lipsync_workflow_preset', "TEXT NOT NULL DEFAULT 'ltx-2.3'")
+    ensureColumn(database, 'ai_studio_runs', 'image_model', "TEXT NOT NULL DEFAULT 'Nano Banana Pro'")
+    ensureColumn(database, 'ai_studio_runs', 'broll_model', "TEXT NOT NULL DEFAULT 'Veo 3.1 - Lite [Lower Priority]'")
+    ensureColumn(database, 'ai_studio_runs', 'official_lyrics', "TEXT NOT NULL DEFAULT ''")
+    ensureColumn(database, 'ai_studio_runs', 'language', "TEXT NOT NULL DEFAULT 'pt'")
+    ensureColumn(database, 'ai_studio_runs', 'pilot_mode', 'INTEGER NOT NULL DEFAULT 0')
+    ensureColumn(database, 'ai_studio_runs', 'editor_project_id', 'TEXT')
+  }
+
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS ai_studio_scene_assets (
+      id TEXT PRIMARY KEY,
+      owner_user_id TEXT NOT NULL DEFAULT 'local_default',
+      project_id TEXT NOT NULL,
+      run_id TEXT NOT NULL,
+      scene_number INTEGER NOT NULL,
+      scene_id TEXT NOT NULL,
+      asset_role TEXT NOT NULL,
+      version INTEGER NOT NULL DEFAULT 1,
+      local_path TEXT NOT NULL,
+      relative_path TEXT,
+      sha256 TEXT NOT NULL,
+      file_size INTEGER NOT NULL DEFAULT 0,
+      mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+      width INTEGER,
+      height INTEGER,
+      duration_sec REAL,
+      fps REAL,
+      provider TEXT NOT NULL DEFAULT 'manual_import',
+      model_used TEXT,
+      external_job_id TEXT,
+      prompt_used TEXT NOT NULL DEFAULT '',
+      credits_used REAL,
+      usd_used REAL,
+      source_origins_json TEXT NOT NULL DEFAULT '[]',
+      qc_report_json TEXT,
+      approval_status TEXT NOT NULL DEFAULT 'pending',
+      pilot_qc_accepted INTEGER NOT NULL DEFAULT 0,
+      locked_by_human INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_studio_scene_assets_run
+      ON ai_studio_scene_assets(owner_user_id, project_id, run_id, scene_number, asset_role);
+  `)
+
   return { historyCreated: 0, musicCreated: 0 }
 }

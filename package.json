@@ -21,12 +21,13 @@
     "start": "vite",
     "build": "npm run typecheck && vite build",
     "preview": "vite preview",
-    "typecheck": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.web.json --noEmit",
+    "typecheck": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.web.json --noEmit && tsc -p extensions/atlas-flow-lipsync/tsconfig.json --noEmit",
     "lint": "eslint . --ext .ts,.tsx",
     "test": "vitest run",
+    "extension:build": "node scripts/build-flow-extension.mjs",
     "electron:dev": "vite",
-    "electron:build": "npm run build && electron-builder --win --publish never",
-    "electron:release": "npm run build && electron-builder --win --publish always",
+    "electron:build": "npm run extension:build && npm run build && electron-builder --win --publish never",
+    "electron:release": "npm run extension:build && npm run build && electron-builder --win --publish always",
     "codex:status": "npm run build && node scripts/check-codex-status.mjs",
     "test:e2e": "node scripts/run-e2e.mjs",
     "postinstall": "node scripts/patch-electron-plugin.mjs"
@@ -109,7 +110,8 @@
       "!node_modules/gsap/**",
       "!node_modules/react/**",
       "!node_modules/react-dom/**",
-      "!node_modules/react-router-dom/**"
+      "!node_modules/react-router-dom/**",
+      "!node_modules/@supabase/**"
     ],
     "extraResources": [
       {
@@ -127,6 +129,10 @@
       {
         "from": "node_modules/ffmpeg-static/ffmpeg.exe",
         "to": "ffmpeg.exe"
+      },
+      {
+        "from": "extensions/atlas-flow-lipsync/dist",
+        "to": "flow-extension"
       }
     ],
     "win": {

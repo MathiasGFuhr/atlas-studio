@@ -1,7 +1,10 @@
 import { formatTimecode as formatTimecodeMs, roundTime as roundTimeMs } from './audio/time'
 
 export type MusicCutMode = 'automatico' | 'manual'
-export type MusicSegmentSource = 'auto' | 'manual' | 'codex'
+export type MusicSegmentSource = 'auto' | 'manual' | 'codex' | 'antigravity'
+
+/** O que o trecho é: cantor em cena ou só a banda (intro, interlúdio, solo, final). */
+export type MusicCutKind = 'canto' | 'banda'
 
 export interface MusicSegment {
   id: string
@@ -11,6 +14,21 @@ export interface MusicSegment {
   source: MusicSegmentSource
   reason?: string
   confidence?: number
+  /** Canto (cantor) ou banda (sem cantor). Definido pelo corte automático com IA. */
+  kind?: MusicCutKind
+  /** Índices exatos em samples (quando produzidos pelo Motor de Inteligência Musical). */
+  startSample?: number
+  endSample?: number
+  /** Subclassificação musical detalhada (ex.: LEAD_VOCAL, CHOIR_ONLY, GUITAR_SOLO). */
+  subtype?: string
+  /** Seção musical identificada (INTRO, VERSO 1, REFRÃO, SOLO, OUTRO...). */
+  section?: string
+  /** Sinalização de revisão humana (ambiguidade, coral isolado, corte forçado). */
+  requiresReview?: boolean
+  forcedBoundary?: boolean
+  lipSyncEligible?: boolean
+  lipSyncTarget?: string | null
+  probableInstrument?: string | null
 }
 
 /** Fala com tempo, gerada a partir do áudio da faixa. */

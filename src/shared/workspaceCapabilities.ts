@@ -110,6 +110,8 @@ export const MUSIC_COVERS_PATH = '/musica/capas'
 export const MUSIC_LIPSYNC_PATH = '/musica/lipsync'
 /** Extrator de prompts Flow para copiar cena a cena. */
 export const MUSIC_FLOW_PATH = '/musica/flow'
+/** Atlas AI Studio — Direção e produção completa de videoclipes com IA. */
+export const MUSIC_AI_STUDIO_PATH = '/musica/clipe-ia'
 
 export function contentAreaFromPath(pathname: string): ContentArea | null {
   if (pathname === '/prompts' || pathname.startsWith('/prompts/')) return 'music'

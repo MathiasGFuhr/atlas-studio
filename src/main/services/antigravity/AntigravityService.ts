@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -46,6 +46,14 @@ import type {
   TranscriptCue,
 } from '../../../shared/shorts'
 import { enrichTitleAnalysisPayload } from './enrichTitleContext'
+import {
+  MUSIC_AI_CUT_FAIL_MESSAGE,
+  MUSIC_AI_CUT_SCHEMA,
+  buildMusicAiCutPrompt,
+  extractJsonFromText,
+  parseMusicAiCutResponse,
+  type MusicAiCutRequest,
+} from '../../../shared/audio/aiCutPlan'
 import { IPC } from '../../../shared/types'
 import { logger } from '../logging/logger'
 import { settingsRepository } from '../../repositories/settingsRepository'
@@ -75,6 +83,28 @@ const CHAT_RESPONSE_SCHEMA = {
 
 const TITLE_CACHE_LIMIT = 40
 
+/** Modelos do `agy` cujo ID já embute o esforço (ex.: `gemini-4-hydrogen-high`) conflitam com `--effort`. */
+export function modelHasEmbeddedEffort(model: string | null | undefined): boolean {
+  if (!model) return false
+  return /-(minimal|low|medium|high|xhigh|max|none)$/i.test(model.trim())
+}
+
+export function isEffortConflict(text: string): boolean {
+  return /conflicts with --effort|invalid model selection.*--effort/i.test(text)
+}
+
+export function stripEffortFlag(args: string[]): string[] {
+  const out: string[] = []
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === '--effort') {
+      i += 1
+      continue
+    }
+    out.push(args[i])
+  }
+  return out
+}
+
 export class AntigravityService {
   private status: AntigravityStatus = {
     connected: false,
@@ -91,6 +121,15 @@ export class AntigravityService {
   private currentLoginId: string | null = null
   private locatedBinary: string | null | undefined
   private authProbeInflight = false
+  /**
+   * Onde o agy guarda o login: arquivo (GEMINI_FORCE_FILE_STORAGE) ou cofre do sistema.
+   * Descoberto ao testar a conexão e lembrado em session.json entre aberturas do Atlas.
+   */
+  private storageMode: 'file' | 'system' = 'file'
+  private sessionLoaded = false
+  private sessionConnected = false
+  private savedStorageMode: 'file' | 'system' | null = null
+  private savedVersion: string | null = null
   private readonly titleCache = new Map<string, AnalyzeTitleResult['analysis']>()
   private readonly getWindow: () => BrowserWindow | null
 
@@ -112,10 +151,17 @@ export class AntigravityService {
 
   getAuthFingerprint(): string {
     try {
-      const file = this.tokenFilePath()
-      if (!existsSync(file)) return 'none'
-      const stats = statSync(file)
-      return `token:${stats.mtimeMs}:${stats.size}`
+      const tokenFile = this.tokenFilePath()
+      if (existsSync(tokenFile)) {
+        const stats = statSync(tokenFile)
+        return `token:${stats.mtimeMs}:${stats.size}`
+      }
+      const sessionFile = this.sessionFilePath()
+      if (existsSync(sessionFile)) {
+        const stats = statSync(sessionFile)
+        return `session:${stats.mtimeMs}:${stats.size}`
+      }
+      return 'none'
     } catch {
       return 'unknown'
     }
@@ -146,22 +192,78 @@ export class AntigravityService {
     }
 
     this.rememberBinaryPath(binary)
-    if (this.hasStoredToken()) {
+    this.loadSession(true)
+    const hasFile = this.hasStoredToken()
+
+    if (hasFile || this.sessionConnected) {
       this.setStatus({
         authState: 'connected',
         authenticated: true,
         connected: true,
+        version: this.savedVersion,
+        runtimePath: binary,
+        message: 'Sessão Google conectada',
+      })
+      if (!this.savedVersion) {
+        void this.readVersion(binary)
+          .then((version) => {
+            if (!version || !this.status.connected) return
+            this.saveSession(true, version)
+            this.setStatus({
+              authState: 'connected',
+              authenticated: true,
+              connected: true,
+              version,
+              runtimePath: binary,
+              message: this.status.message || 'Sessão Google conectada',
+            })
+          })
+          .catch(() => undefined)
+      }
+      logger.info('antigravity.found', {
+        binary,
+        hasStoredFile: hasFile,
+        savedSession: this.sessionConnected,
+        storageMode: this.storageMode,
+      })
+      return this.status
+    }
+
+    // Sem arquivo de token e sem session.json ainda (ex.: login no cofre do Windows):
+    // verifica de verdade antes de marcar "Sem login".
+    this.setStatus({
+      authState: 'initializing',
+      runtimePath: binary,
+      message: 'Verificando sessão do Antigravity...',
+    })
+    const probed = await this.probeLoggedInAnyMode(binary)
+    if (probed) {
+      const version = await this.readVersion(binary)
+      this.saveSession(true, version)
+      this.setStatus({
+        authState: 'connected',
+        authenticated: true,
+        connected: true,
+        version,
         runtimePath: binary,
         message: 'Sessão Google encontrada',
       })
     } else {
+      const version = await this.readVersion(binary)
       this.setStatus({
         authState: 'not_authenticated',
+        version,
         runtimePath: binary,
-        message: 'CLI encontrado. Entre com o Google para analisar títulos.',
+        message: 'CLI encontrado. Entre com o Google para usar o Antigravity.',
       })
     }
-    logger.info('antigravity.found', { binary, hasToken: this.hasStoredToken() })
+    logger.info('antigravity.found', {
+      binary,
+      hasStoredFile: hasFile,
+      savedSession: this.sessionConnected,
+      probed,
+      storageMode: this.storageMode,
+    })
     return this.status
   }
 
@@ -177,20 +279,59 @@ export class AntigravityService {
     }
 
     this.rememberBinaryPath(binary)
+    this.loadSession()
     const version = await this.readVersion(binary)
-    const probe = await this.runAgy(binary, ['-p', 'Responda exatamente: ok', '--output-format', 'json', '--effort', 'low', '--print-timeout', '45s'], 50_000)
+    const original = this.storageMode
+    const modes: Array<'file' | 'system'> = original === 'file' ? ['file', 'system'] : ['system', 'file']
+    let authNeeded = false
+    let lastProbe: { stdout: string; stderr: string } = { stdout: '', stderr: '' }
 
-    const combined = `${probe.stdout}\n${probe.stderr}`
-    if (this.isCrashExit(probe.code)) {
-      this.setStatus({
-        authState: 'error',
-        version,
-        runtimePath: binary,
-        message: 'O agy.exe está danificado. Apague o arquivo e instale o CLI de novo.',
-      })
-      return this.status
+    for (const mode of modes) {
+      this.storageMode = mode
+      const probe = await this.runAgy(
+        binary,
+        ['-p', 'Responda exatamente: ok', '--output-format', 'json', '--effort', 'low', '--print-timeout', '45s'],
+        50_000,
+      )
+      lastProbe = probe
+      if (this.isCrashExit(probe.code)) {
+        this.storageMode = original
+        this.setStatus({
+          authState: 'error',
+          version,
+          runtimePath: binary,
+          message: 'O agy.exe está danificado. Apague o arquivo e instale o CLI de novo.',
+        })
+        return this.status
+      }
+      if (this.isAuthRequired(`${probe.stdout}\n${probe.stderr}`)) {
+        authNeeded = true
+        continue
+      }
+      const envelope = this.parseEnvelope(probe.stdout)
+      const answeredOk =
+        envelope?.status === 'SUCCESS' ||
+        (typeof envelope?.response === 'string' && /\bok\b/i.test(envelope.response)) ||
+        (!envelope && /\bok\b/i.test(probe.stdout))
+      if (answeredOk) {
+        this.saveSession(true, version)
+        this.setStatus({
+          authState: 'connected',
+          authenticated: true,
+          connected: true,
+          version,
+          runtimePath: binary,
+          message: 'Pronto para usar com o Antigravity',
+        })
+        return this.status
+      }
+      authNeeded = false
+      break
     }
-    if (this.isAuthRequired(combined)) {
+
+    this.storageMode = original
+    if (authNeeded) {
+      this.saveSession(false)
       this.setStatus({
         authState: 'not_authenticated',
         version,
@@ -200,24 +341,11 @@ export class AntigravityService {
       return this.status
     }
 
-    const envelope = this.parseEnvelope(probe.stdout)
-    if (envelope?.status === 'SUCCESS' || /ok/i.test(probe.stdout)) {
-      this.setStatus({
-        authState: 'connected',
-        authenticated: true,
-        connected: true,
-        version,
-        runtimePath: binary,
-        message: 'Pronto para analisar títulos',
-      })
-      return this.status
-    }
-
     this.setStatus({
       authState: 'error',
       version,
       runtimePath: binary,
-      message: probe.stderr.trim() || probe.stdout.trim() || 'Não foi possível falar com o Antigravity.',
+      message: lastProbe.stderr.trim() || lastProbe.stdout.trim() || 'Não foi possível falar com o Antigravity.',
     })
     return this.status
   }
@@ -233,6 +361,7 @@ export class AntigravityService {
     }
 
     this.loginCancel()
+    this.storageMode = 'file'
     const loginId = randomUUID()
     this.currentLoginId = loginId
     this.setStatus({
@@ -312,12 +441,14 @@ export class AntigravityService {
     this.clearLoginTimers()
     this.currentLoginId = null
     const binary = this.status.runtimePath || (await this.locateBinary())
-    if (binary && (await this.probeLoggedIn(binary))) {
+    if (binary && (await this.probeLoggedInAnyMode(binary))) {
+      const version = this.status.version || (await this.readVersion(binary))
+      this.saveSession(true, version)
       this.setStatus({
         authState: 'connected',
         authenticated: true,
         connected: true,
-        version: this.status.version,
+        version,
         runtimePath: binary,
         message: 'Conta Google vinculada',
       })
@@ -328,6 +459,7 @@ export class AntigravityService {
 
   async logout(): Promise<AntigravityStatus> {
     this.loginCancel()
+    this.saveSession(false)
     const tokenPath = this.tokenFilePath()
     if (existsSync(tokenPath)) {
       try {
@@ -455,6 +587,126 @@ export class AntigravityService {
     })
   }
 
+  /**
+   * Corte automático de música: a IA recebe letra, mapa canto × banda e pontos de corte seguros,
+   * e devolve a edição (cortes consecutivos). A validação fica em `buildMusicCutResult`.
+   */
+  async planMusicCuts(request: MusicAiCutRequest, audio?: { dir: string; file: string } | null) {
+    const jsonOnly = [
+      '',
+      'FORMATO DA RESPOSTA (obrigatório): responda SOMENTE com um objeto JSON válido, sem markdown, sem comentários e sem nenhum texto antes ou depois:',
+      '{"cuts":[{"start":0,"end":12.5,"kind":"banda","section":"Intro","reason":"motivo curto"}],"notes":"o que você ouviu e entendeu da música"}',
+      `"kind" é "canto" ou "banda". Os tempos são números em segundos. Os cortes cobrem a faixa inteira, de 0 até ${request.duration.toFixed(2)}.`,
+    ].join('\n')
+
+    const diagnostics: string[] = []
+    const finish = (parsed: ReturnType<typeof parseMusicAiCutResponse>) => ({
+      ...parsed,
+      debug: diagnostics.length > 0 ? diagnostics.join(' | ') : parsed.debug,
+    })
+
+    // Resposta em texto livre: não depende do modo de saída estruturada do CLI.
+    const attemptText = async (withAudio: boolean) => {
+      const label = withAudio ? 'com áudio' : 'sem áudio'
+      const reply = await this.runFreeformPrompt({
+        prompt: buildMusicAiCutPrompt(request, { audioPath: withAudio && audio ? audio.file : null }) + jsonOnly,
+        timeoutMs: withAudio ? 540_000 : 360_000,
+        printTimeout: withAudio ? '8m' : '6m',
+        addDirs: withAudio && audio ? [audio.dir] : undefined,
+        skipPermissions: Boolean(withAudio && audio),
+      })
+      const parsed = parseMusicAiCutResponse(extractJsonFromText(reply.text))
+      if (parsed.items.length === 0) {
+        const env = reply.envelope ?? {}
+        const note = [
+          label,
+          `status=${String(env.status ?? '?')}`,
+          `finished_reason=${String(env.finished_reason ?? '?')}`,
+          env.error ? `error=${String(env.error).slice(0, 120)}` : '',
+          reply.stderr.trim() ? `stderr=${reply.stderr.trim().slice(0, 120)}` : '',
+          `resposta="${reply.text.trim().slice(0, 140).replace(/\s+/g, ' ')}"`,
+        ]
+          .filter(Boolean)
+          .join('; ')
+        diagnostics.push(note)
+        logger.warn('music.ai_cut.empty', { note })
+      }
+      return parsed
+    }
+
+    const attempts: Array<() => Promise<ReturnType<typeof parseMusicAiCutResponse>>> = []
+    if (audio) attempts.push(() => attemptText(true))
+    attempts.push(() => attemptText(false))
+    attempts.push(async () => {
+      const structured = await this.runStructuredPrompt({
+        schemaFile: 'music-cuts-schema.json',
+        schema: MUSIC_AI_CUT_SCHEMA,
+        prompt: buildMusicAiCutPrompt(request) + jsonOnly,
+        invalidMessage: MUSIC_AI_CUT_FAIL_MESSAGE,
+        timeoutMs: 300_000,
+        printTimeout: '5m',
+      })
+      const parsed = parseMusicAiCutResponse(structured)
+      if (parsed.items.length === 0) diagnostics.push(`saída estruturada: ${parsed.debug}`)
+      return parsed
+    })
+
+    let last: ReturnType<typeof parseMusicAiCutResponse> | null = null
+    for (const run of attempts) {
+      try {
+        last = await run()
+        if (last.items.length > 0) return finish(last)
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        if (/login google|não encontrado/i.test(message)) throw error
+        diagnostics.push(`falha: ${message.slice(0, 140)}`)
+        logger.warn('music.ai_cut.attempt_failed', { message })
+      }
+    }
+    return finish(last ?? { items: [], notes: '', debug: 'sem resposta' })
+  }
+
+  /**
+   * Executa o prompt do Diretor de Inteligência Musical com escuta real do MP3 (quando disponível).
+   * Se a tentativa com áudio falhar (exceto erro de login), tenta uma vez apenas com as evidências estruturadas.
+   */
+  async runMusicalIntelligencePrompt(input: {
+    prompt: string
+    audioDir?: string | null
+  }): Promise<string> {
+    const attempt = async (withAudio: boolean) => {
+      const reply = await this.runFreeformPrompt({
+        prompt: input.prompt,
+        timeoutMs: withAudio ? 540_000 : 360_000,
+        printTimeout: withAudio ? '8m' : '6m',
+        addDirs: withAudio && input.audioDir ? [input.audioDir] : undefined,
+        skipPermissions: Boolean(withAudio && input.audioDir),
+      })
+      const env = reply.envelope
+      if (env && env.status === 'ERROR' && !reply.text.trim()) {
+        throw new Error(String(env.error || reply.stderr.trim() || 'Erro retornado pelo Antigravity CLI.'))
+      }
+      if (!reply.text.trim()) {
+        throw new Error(
+          reply.stderr.trim() ||
+            `Antigravity retornou resposta vazia (status=${String(env?.status ?? '?')}).`,
+        )
+      }
+      return reply.text
+    }
+
+    if (input.audioDir) {
+      try {
+        return await attempt(true)
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        if (/login google|não encontrado/i.test(message)) throw error
+        logger.warn('music_intelligence.audio_prompt_retry_text', { message })
+      }
+    }
+    return attempt(false)
+  }
+
   async generateShortsCopies(request: {
     profile: ShortsProfile
     editorial: ShortsEditorialContext
@@ -546,11 +798,196 @@ export class AntigravityService {
     return this.runStructuredPrompt(opts)
   }
 
+  /**
+   * Modo endurecido exclusivo do Atlas AI Studio:
+   * - PROÍBE `--dangerously-skip-permissions`.
+   * - Restringe `cwd` a um diretório isolado de trabalho (nunca `os.homedir()`).
+   * - Exige que qualquer `--add-dir` esteja estritamente contido em `allowedProjectRoot`.
+   * - Suporta injeção de `mcpServers` por sessão via `--settings` (sem poluir configuração global) e retomada via `--resume`.
+   */
+  async runAiStudioStructuredStep(opts: {
+    schemaFile: string
+    schema: object
+    prompt: string
+    invalidMessage: string
+    allowedProjectRoot?: string | null
+    inspectSubdirs?: string[]
+    mcpServers?: Record<
+      string,
+      { command: string; args?: string[]; env?: Record<string, string> }
+    >
+    resumeConversationId?: string | null
+    timeoutMs?: number
+    printTimeout?: string
+    model?: string | null
+    effort?: string | null
+  }): Promise<Record<string, unknown>> {
+    const safeAddDirs: string[] = []
+    if (opts.inspectSubdirs && opts.inspectSubdirs.length > 0) {
+      const rootRaw = opts.allowedProjectRoot?.trim()
+      if (!rootRaw) {
+        throw new Error('allowedProjectRoot é obrigatório para inspecionar diretórios no AI Studio.')
+      }
+      const resolvedRoot = path.resolve(rootRaw)
+      const homeResolved = path.resolve(os.homedir())
+      if (resolvedRoot.toLowerCase() === homeResolved.toLowerCase()) {
+        throw new Error('Diretório raiz do usuário não pode ser exposto como workspace do AI Studio.')
+      }
+      for (const candidate of opts.inspectSubdirs) {
+        const resolved = path.isAbsolute(candidate)
+          ? path.resolve(candidate)
+          : path.resolve(resolvedRoot, candidate)
+        const rel = path.relative(resolvedRoot, resolved)
+        if (rel === '..' || rel.startsWith(`..${path.sep}`) || rel.startsWith('../') || path.isAbsolute(rel)) {
+          throw new Error(`Diretório fora do escopo do projeto bloqueado para o agente: ${candidate}`)
+        }
+        safeAddDirs.push(resolved)
+      }
+    }
+
+    const sessionWorkdir = path.join(
+      getUserDataPath(),
+      'antigravity',
+      'ai-studio-workdir',
+      `session-${randomUUID().slice(0, 8)}`,
+    )
+    mkdirSync(path.join(sessionWorkdir, '.git'), { recursive: true })
+
+    const registeredMcpNames: string[] = []
+    const binary = this.status.runtimePath || (await this.locateBinary())
+    if (!binary) {
+      throw new Error('Antigravity CLI (`agy`) não encontrado. Vincule o caminho em Configurações.')
+    }
+
+    try {
+      if (opts.mcpServers && Object.keys(opts.mcpServers).length > 0) {
+        for (const [serverName, cfg] of Object.entries(opts.mcpServers)) {
+          const mcpAddArgs: string[] = ['mcp', 'add']
+          for (const [ek, ev] of Object.entries(cfg.env ?? {})) {
+            mcpAddArgs.push('--env', `${ek}=${ev}`)
+          }
+          mcpAddArgs.push(serverName, '--', cfg.command, ...(cfg.args ?? []))
+          const addRes = await this.runAgy(binary, mcpAddArgs, 15_000, sessionWorkdir)
+          if (addRes.code !== 0) {
+            throw new Error(
+              `Falha ao registrar servidor MCP '${serverName}' no Antigravity: ${addRes.stderr || addRes.stdout}`,
+            )
+          }
+          registeredMcpNames.push(serverName)
+        }
+      }
+
+      return await this.runStructuredPrompt({
+        schemaFile: opts.schemaFile,
+        schema: opts.schema,
+        prompt: opts.prompt,
+        invalidMessage: opts.invalidMessage,
+        timeoutMs: opts.timeoutMs,
+        printTimeout: opts.printTimeout,
+        model: opts.model,
+        effort: opts.effort,
+        addDirs: safeAddDirs,
+        skipPermissions: false,
+        sandboxed: true,
+        cwd: sessionWorkdir,
+        resumeConversationId: opts.resumeConversationId ?? undefined,
+      })
+    } finally {
+      for (const serverName of registeredMcpNames) {
+        try {
+          await this.runAgy(binary, ['mcp', 'remove', serverName], 10_000, sessionWorkdir)
+        } catch {
+          /* ignore */
+        }
+      }
+      if (existsSync(sessionWorkdir)) {
+        try {
+          rmSync(sessionWorkdir, { recursive: true, force: true })
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  }
+
   async readCliHelp(): Promise<string> {
     const binary = this.status.runtimePath || (await this.locateBinary())
     if (!binary) return ''
     const help = await this.runAgy(binary, ['--help'], 8000)
     return `${help.stdout}\n${help.stderr}`
+  }
+
+  private async runAgyPromptWithEffortFallback(
+    binary: string,
+    args: string[],
+    timeoutMs: number,
+    cwd?: string,
+  ): Promise<{ code: number | null; stdout: string; stderr: string }> {
+    const first = await this.runAgy(binary, args, timeoutMs, cwd)
+    const combined = `${first.stdout}\n${first.stderr}`
+    if (args.includes('--effort') && isEffortConflict(combined)) {
+      logger.warn('antigravity.effort_conflict.retry_without_effort', {
+        hint: combined.trim().slice(0, 180),
+      })
+      return this.runAgy(binary, stripEffortFlag(args), timeoutMs, cwd)
+    }
+    return first
+  }
+
+  /** Pergunta ao agente e devolve o texto da resposta (sem modo de saída estruturada). */
+  private async runFreeformPrompt(opts: {
+    prompt: string
+    timeoutMs?: number
+    printTimeout?: string
+    model?: string | null
+    effort?: string | null
+    addDirs?: string[]
+    skipPermissions?: boolean
+  }): Promise<{ text: string; envelope: Record<string, unknown> | null; stderr: string }> {
+    const binary = this.status.runtimePath || (await this.locateBinary())
+    if (!binary) {
+      throw new Error('Antigravity CLI (`agy`) não encontrado. Vincule o caminho em Configurações.')
+    }
+    this.loadSession()
+    const run = this.resolveAntigravityRun({ model: opts.model, effort: opts.effort })
+    const args: string[] = ['--output-format', 'json', '--print-timeout', opts.printTimeout ?? '3m']
+    if (run.model) args.push('--model', run.model)
+    if (run.effort) args.push('--effort', run.effort)
+    for (const dir of opts.addDirs ?? []) {
+      if (dir.trim()) args.push('--add-dir', dir)
+    }
+    if (opts.skipPermissions && (opts.addDirs ?? []).length > 0) {
+      args.push('--dangerously-skip-permissions')
+    }
+    args.push('-p', opts.prompt)
+
+    const result = await this.runAgyPromptWithEffortFallback(binary, args, opts.timeoutMs ?? 200_000)
+    if (this.isAuthRequired(`${result.stdout}\n${result.stderr}`)) {
+      this.saveSession(false)
+      this.setStatus({
+        authState: 'not_authenticated',
+        runtimePath: binary,
+        version: this.status.version,
+        message: 'Entre com o Google em Configurações para usar o Antigravity.',
+      })
+      throw new Error('Antigravity precisa do login Google. Abra Configurações e toque em Entrar com o Google.')
+    }
+    const envelope = this.parseEnvelope(result.stdout) as unknown as Record<string, unknown> | null
+    const response = envelope && typeof envelope.response === 'string' ? envelope.response : ''
+    if (envelope && envelope.status === 'SUCCESS') {
+      this.saveSession(true)
+      if (!this.status.connected) {
+        this.setStatus({
+          authState: 'connected',
+          authenticated: true,
+          connected: true,
+          runtimePath: binary,
+          version: this.status.version,
+          message: 'Pronto para usar com o Antigravity',
+        })
+      }
+    }
+    return { text: response || (envelope ? '' : result.stdout), envelope, stderr: result.stderr }
   }
 
   private async runStructuredPrompt(opts: {
@@ -564,11 +1001,16 @@ export class AntigravityService {
     effort?: string | null
     addDirs?: string[]
     skipPermissions?: boolean
+    executionMode?: 'accept-edits' | 'auto' | 'plan'
+    sandboxed?: boolean
+    cwd?: string
+    resumeConversationId?: string
   }): Promise<Record<string, unknown>> {
     const binary = this.status.runtimePath || (await this.locateBinary())
     if (!binary) {
       throw new Error('Antigravity CLI (`agy`) não encontrado. Vincule o caminho em Configurações.')
     }
+    this.loadSession()
 
     const schemaPath = path.join(getUserDataPath(), 'antigravity', opts.schemaFile)
     mkdirSync(path.dirname(schemaPath), { recursive: true })
@@ -583,6 +1025,15 @@ export class AntigravityService {
       '--print-timeout',
       opts.printTimeout ?? '3m',
     ]
+    if (opts.executionMode) {
+      args.push('--mode', opts.executionMode)
+    }
+    if (opts.sandboxed) {
+      args.push('--sandbox')
+    }
+    if (opts.resumeConversationId) {
+      args.push('--resume', opts.resumeConversationId)
+    }
     if (run.model) args.push('--model', run.model)
     if (run.effort) args.push('--effort', run.effort)
     for (const dir of opts.addDirs ?? []) {
@@ -593,9 +1044,10 @@ export class AntigravityService {
     }
     args.push('-p', opts.prompt)
 
-    const result = await this.runAgy(binary, args, opts.timeoutMs ?? 200_000)
+    const result = await this.runAgyPromptWithEffortFallback(binary, args, opts.timeoutMs ?? 200_000, opts.cwd)
     const combined = `${result.stdout}\n${result.stderr}`
     if (this.isAuthRequired(combined)) {
+      this.saveSession(false)
       this.setStatus({
         authState: 'not_authenticated',
         runtimePath: binary,
@@ -606,22 +1058,34 @@ export class AntigravityService {
     }
 
     const envelope = this.parseEnvelope(result.stdout)
+    const isCliEnvelope = Boolean(
+      envelope && ('conversation_id' in envelope || 'status' in envelope || 'response' in envelope),
+    )
+    if (isCliEnvelope && envelope?.status === 'ERROR' && !envelope.structured_output) {
+      throw new Error(envelope.error || result.stderr.trim() || opts.invalidMessage)
+    }
+
     const structured =
       envelope?.structured_output && typeof envelope.structured_output === 'object'
         ? (envelope.structured_output as Record<string, unknown>)
-        : this.extractJsonObject(envelope?.response || result.stdout)
+        : isCliEnvelope
+          ? typeof envelope?.response === 'string' && envelope.response.trim()
+            ? this.extractJsonObject(envelope.response)
+            : null
+          : this.extractJsonObject(result.stdout)
 
     if (!structured) {
-      throw new Error(result.stderr.trim() || envelope?.error || opts.invalidMessage)
+      throw new Error(envelope?.error || result.stderr.trim() || opts.invalidMessage)
     }
 
+    this.saveSession(true)
     this.setStatus({
       authState: 'connected',
       authenticated: true,
       connected: true,
       runtimePath: binary,
       version: this.status.version,
-      message: 'Pronto para analisar com Antigravity',
+      message: 'Pronto para usar com o Antigravity',
     })
 
     return structured
@@ -631,22 +1095,24 @@ export class AntigravityService {
     if (this.currentLoginId !== loginId) return
     this.clearLoginTimers()
     this.currentLoginId = null
+    const version = this.status.version || (await this.readVersion(binary))
+    this.saveSession(true, version)
     this.setStatus({
       authState: 'connected',
       authenticated: true,
       connected: true,
-      version: this.status.version,
+      version,
       runtimePath: binary,
       message: 'Conta Google vinculada',
     })
-    logger.info('antigravity.login.success', { loginId })
+    logger.info('antigravity.login.success', { loginId, storageMode: this.storageMode })
   }
 
   private async pollLogin(loginId: string, binary: string) {
     if (this.currentLoginId !== loginId || this.authProbeInflight) return
     this.authProbeInflight = true
     try {
-      if (await this.probeLoggedIn(binary)) {
+      if (await this.probeLoggedInAnyMode(binary)) {
         await this.finishLogin(loginId, binary)
       }
     } finally {
@@ -695,25 +1161,103 @@ export class AntigravityService {
 
   private async probeLoggedIn(binary: string, quick = false): Promise<boolean> {
     if (this.hasStoredToken()) return true
-    const result = await this.runAgy(binary, ['models', '--json'], quick ? 8_000 : 12_000)
+    const result = await this.runAgy(binary, ['models'], quick ? 8_000 : 12_000)
     const combined = `${result.stdout}\n${result.stderr}`
     if (this.isAuthRequired(combined)) return false
-    if (result.code === 0) return true
-    if (quick) return false
-    const fallback = await this.runAgy(binary, ['models'], 12_000)
-    const fallbackText = `${fallback.stdout}\n${fallback.stderr}`
-    if (this.isAuthRequired(fallbackText)) return false
-    return fallback.code === 0 && /[a-z0-9._-]{3,}/i.test(fallback.stdout)
+    return result.code === 0 && /[a-z0-9._-]{3,}/i.test(result.stdout)
+  }
+
+  private async probeLoggedInAnyMode(binary: string): Promise<boolean> {
+    if (this.hasStoredToken()) {
+      this.storageMode = 'file'
+      return true
+    }
+    const original = this.storageMode
+    const modes: Array<'file' | 'system'> = original === 'file' ? ['file', 'system'] : ['system', 'file']
+    for (const mode of modes) {
+      this.storageMode = mode
+      if (await this.probeLoggedIn(binary, true)) {
+        return true
+      }
+    }
+    this.storageMode = original
+    return false
   }
 
   private resolveAntigravityRun(override?: { model?: string | null; effort?: string | null }) {
     const settings = settingsRepository.get()
-    return resolveRunConfig({
+    const resolved = resolveRunConfig({
       overrideModel: override?.model,
       overrideEffort: override?.effort,
       defaultModel: settings.defaultAntigravityModel,
       defaultEffort: settings.defaultAntigravityEffort,
     })
+    // Modelos do agy cujo ID já embute o esforço (ex.: gemini-4-hydrogen-high)
+    // entram em conflito com a flag --effort e fazem o CLI retornar erro imediato.
+    if (resolved.model && modelHasEmbeddedEffort(resolved.model)) {
+      return { ...resolved, effort: null }
+    }
+    return resolved
+  }
+
+  private sessionFilePath(): string {
+    return path.join(getUserDataPath(), 'antigravity', 'session.json')
+  }
+
+  /** Lê o estado de conexão salvo pelo Atlas (útil quando o agy guarda o token no cofre do Windows). */
+  private loadSession(force = false) {
+    if (this.sessionLoaded && !force) return
+    this.sessionLoaded = true
+    try {
+      const file = this.sessionFilePath()
+      if (!existsSync(file)) return
+      const data = JSON.parse(readFileSync(file, 'utf8')) as {
+        storageMode?: string
+        connected?: boolean
+        version?: string | null
+      }
+      if (data.storageMode === 'file' || data.storageMode === 'system') {
+        this.storageMode = data.storageMode
+        this.savedStorageMode = data.storageMode
+      }
+      this.sessionConnected = data.connected === true
+      this.savedVersion = typeof data.version === 'string' && data.version.trim() ? data.version.trim() : null
+    } catch {
+      /* arquivo ilegível: segue sem sessão salva */
+    }
+  }
+
+  /** Salva a conexão para o Atlas lembrar que está logado ao fechar e abrir novamente. */
+  private saveSession(connected: boolean, version?: string | null) {
+    const nextVersion = version !== undefined ? version : (this.status.version ?? this.savedVersion)
+    if (
+      this.sessionConnected === connected &&
+      this.savedStorageMode === this.storageMode &&
+      this.savedVersion === nextVersion
+    ) {
+      return
+    }
+    try {
+      const file = this.sessionFilePath()
+      mkdirSync(path.dirname(file), { recursive: true })
+      writeFileSync(
+        file,
+        JSON.stringify({
+          storageMode: this.storageMode,
+          connected,
+          version: nextVersion ?? null,
+          savedAt: new Date().toISOString(),
+        }),
+        'utf8',
+      )
+      this.sessionConnected = connected
+      this.savedStorageMode = this.storageMode
+      this.savedVersion = nextVersion ?? null
+    } catch (error) {
+      logger.warn('antigravity.session.save_failed', {
+        message: error instanceof Error ? error.message : String(error),
+      })
+    }
   }
 
   private tokenFilePath(): string {
@@ -725,7 +1269,11 @@ export class AntigravityService {
     delete env.SSH_CONNECTION
     delete env.SSH_CLIENT
     delete env.SSH_TTY
-    env.GEMINI_FORCE_FILE_STORAGE = process.env.GEMINI_FORCE_FILE_STORAGE || 'true'
+    if (this.storageMode === 'file') {
+      env.GEMINI_FORCE_FILE_STORAGE = process.env.GEMINI_FORCE_FILE_STORAGE || 'true'
+    } else {
+      delete env.GEMINI_FORCE_FILE_STORAGE
+    }
     return env
   }
 
@@ -917,11 +1465,12 @@ export class AntigravityService {
     binary: string,
     args: string[],
     timeoutMs: number,
+    cwd?: string,
   ): Promise<{ code: number | null; stdout: string; stderr: string }> {
     return new Promise((resolve) => {
       const child = spawn(binary, args, {
         windowsHide: true,
-        cwd: os.homedir(),
+        cwd: cwd || os.homedir(),
         env: this.agyEnv(),
       })
       let stdout = ''

@@ -9,7 +9,7 @@ import type {
   ComfyJobStatus,
   ComfyOutputFile,
 } from '../../../shared/comfy'
-import { normalizeComfyConfig } from '../../../shared/comfy'
+import { getBuiltInComfyWorkflowTemplate, normalizeComfyConfig } from '../../../shared/comfy'
 import {
   decodeRunpodSecret,
   encodeRunpodSecret,
@@ -42,9 +42,14 @@ export interface ComfyStore {
 
 const CONFIG_KEY = 'comfyConfig'
 const WORKFLOW_KEY = 'comfyWorkflowJson'
+const CUSTOM_WORKFLOW_NAME_KEY = 'comfyCustomWorkflowName'
 /** Legacy plaintext — migrado para encrypted quando safeStorage estiver disponível. */
 const RUNPOD_API_KEY = 'comfyRunpodApiKey'
 const RUNPOD_API_KEY_ENC = 'comfyRunpodApiKeyEnc'
+const COMFY_HTTP_AUTH = 'comfyHttpAuth'
+const COMFY_HTTP_AUTH_ENC = 'comfyHttpAuthEnc'
+const COMFY_HF_TOKEN = 'comfyHfToken'
+const COMFY_HF_TOKEN_ENC = 'comfyHfTokenEnc'
 
 function runpodSecretCodec(): RunpodSecretCodec | null {
   try {
@@ -147,9 +152,16 @@ const RUNPOD_S3_CREDS_ENC = 'comfyRunpodS3CredsEnc'
 
 export const sqliteComfyStore: ComfyStore & {
   saveConfig(config: ComfyConfig): ComfyConfig
-  saveWorkflow(workflow: ComfyApiWorkflow): void
+  saveWorkflow(workflow: ComfyApiWorkflow, customName?: string): void
+  getCustomWorkflow(): { workflow: ComfyApiWorkflow; name: string } | null
   getRunpodApiKey(): string
   saveRunpodApiKey(apiKey: string): void
+  getComfyAuthToken(): string
+  getComfyAuthTokenSafe(): string
+  saveComfyAuthToken(token: string): void
+  getHfToken(): string
+  getHfTokenSafe(): string
+  saveHfToken(token: string): void
   getRunpodS3Credentials(): RunpodS3Credentials | null
   saveRunpodS3Credentials(creds: RunpodS3SecretBundle | null): void
   hasRunpodS3Credentials(): boolean
@@ -157,16 +169,28 @@ export const sqliteComfyStore: ComfyStore & {
   getConfig() {
     const raw = readSetting(CONFIG_KEY)
     const hasRunpodApiKey = Boolean(this.getRunpodApiKey())
-    if (!raw) return normalizeComfyConfig({ hasRunpodApiKey })
+    const hasComfyAuth = Boolean(this.getComfyAuthToken())
+    const hasHfToken = Boolean(this.getHfToken())
+    if (!raw) return normalizeComfyConfig({ hasRunpodApiKey, hasComfyAuth, hasHfToken })
     try {
-      return normalizeComfyConfig({ ...(JSON.parse(raw) as Partial<ComfyConfig>), hasRunpodApiKey })
+      return normalizeComfyConfig({
+        ...(JSON.parse(raw) as Partial<ComfyConfig>),
+        hasRunpodApiKey,
+        hasComfyAuth,
+        hasHfToken,
+      })
     } catch {
-      return normalizeComfyConfig({ hasRunpodApiKey })
+      return normalizeComfyConfig({ hasRunpodApiKey, hasComfyAuth, hasHfToken })
     }
   },
 
   saveConfig(config) {
-    const next = normalizeComfyConfig({ ...config, hasRunpodApiKey: Boolean(this.getRunpodApiKey()) })
+    const next = normalizeComfyConfig({
+      ...config,
+      hasRunpodApiKey: Boolean(this.getRunpodApiKey()),
+      hasComfyAuth: Boolean(this.getComfyAuthToken()),
+      hasHfToken: Boolean(this.getHfToken()),
+    })
     writeSetting(
       CONFIG_KEY,
       JSON.stringify({
@@ -174,6 +198,7 @@ export const sqliteComfyStore: ComfyStore & {
         queueSize: next.queueSize,
         durationPadding: next.durationPadding,
         trimToAudio: next.trimToAudio,
+        workflowPreset: next.workflowPreset,
         workflowName: next.workflowName,
         workflowMapping: next.workflowMapping,
         runpodAutoInfraEnabled: next.runpodAutoInfraEnabled,
@@ -213,6 +238,80 @@ export const sqliteComfyStore: ComfyStore & {
     db.prepare('DELETE FROM settings WHERE key = ?').run(RUNPOD_API_KEY_ENC)
   },
 
+  getComfyAuthToken() {
+    const decoded = decodeRunpodSecret(
+      readSetting(COMFY_HTTP_AUTH_ENC),
+      readSetting(COMFY_HTTP_AUTH),
+      runpodSecretCodec(),
+    )
+    if (decoded.shouldMigrateToEncrypted && decoded.apiKey) {
+      this.saveComfyAuthToken(decoded.apiKey)
+    }
+    return decoded.apiKey
+  },
+
+  getComfyAuthTokenSafe() {
+    try {
+      return this.getComfyAuthToken()
+    } catch {
+      return ''
+    }
+  },
+
+  saveComfyAuthToken(token) {
+    const encoded = encodeRunpodSecret(token, runpodSecretCodec())
+    const db = getDb()
+    if (encoded.mode === 'absent') {
+      db.prepare('DELETE FROM settings WHERE key = ?').run(COMFY_HTTP_AUTH)
+      db.prepare('DELETE FROM settings WHERE key = ?').run(COMFY_HTTP_AUTH_ENC)
+      return
+    }
+    if (encoded.mode === 'encrypted') {
+      writeSetting(COMFY_HTTP_AUTH_ENC, encoded.value)
+      db.prepare('DELETE FROM settings WHERE key = ?').run(COMFY_HTTP_AUTH)
+      return
+    }
+    writeSetting(COMFY_HTTP_AUTH, encoded.value)
+    db.prepare('DELETE FROM settings WHERE key = ?').run(COMFY_HTTP_AUTH_ENC)
+  },
+
+  getHfToken() {
+    const decoded = decodeRunpodSecret(
+      readSetting(COMFY_HF_TOKEN_ENC),
+      readSetting(COMFY_HF_TOKEN),
+      runpodSecretCodec(),
+    )
+    if (decoded.shouldMigrateToEncrypted && decoded.apiKey) {
+      this.saveHfToken(decoded.apiKey)
+    }
+    return decoded.apiKey
+  },
+
+  getHfTokenSafe() {
+    try {
+      return this.getHfToken()
+    } catch {
+      return ''
+    }
+  },
+
+  saveHfToken(token) {
+    const encoded = encodeRunpodSecret(token, runpodSecretCodec())
+    const db = getDb()
+    if (encoded.mode === 'absent') {
+      db.prepare('DELETE FROM settings WHERE key = ?').run(COMFY_HF_TOKEN)
+      db.prepare('DELETE FROM settings WHERE key = ?').run(COMFY_HF_TOKEN_ENC)
+      return
+    }
+    if (encoded.mode === 'encrypted') {
+      writeSetting(COMFY_HF_TOKEN_ENC, encoded.value)
+      db.prepare('DELETE FROM settings WHERE key = ?').run(COMFY_HF_TOKEN)
+      return
+    }
+    writeSetting(COMFY_HF_TOKEN, encoded.value)
+    db.prepare('DELETE FROM settings WHERE key = ?').run(COMFY_HF_TOKEN_ENC)
+  },
+
   getRunpodS3Credentials() {
     const decoded = decodeRunpodS3Secrets(
       readSetting(RUNPOD_S3_CREDS_ENC),
@@ -247,6 +346,10 @@ export const sqliteComfyStore: ComfyStore & {
   },
 
   getWorkflow() {
+    const config = this.getConfig()
+    if (config.workflowPreset === 'ltx-2.3' || config.workflowPreset === 'ltx-2.5') {
+      return getBuiltInComfyWorkflowTemplate(config.workflowPreset).workflow
+    }
     const raw = readSetting(WORKFLOW_KEY)
     if (!raw) return null
     try {
@@ -256,8 +359,23 @@ export const sqliteComfyStore: ComfyStore & {
     }
   },
 
-  saveWorkflow(workflow) {
+  getCustomWorkflow() {
+    const raw = readSetting(WORKFLOW_KEY)
+    if (!raw) return null
+    try {
+      const workflow = JSON.parse(raw) as ComfyApiWorkflow
+      const name = readSetting(CUSTOM_WORKFLOW_NAME_KEY) || 'workflow.json'
+      return { workflow, name }
+    } catch {
+      return null
+    }
+  },
+
+  saveWorkflow(workflow, customName) {
     writeSetting(WORKFLOW_KEY, JSON.stringify(workflow))
+    if (customName?.trim()) {
+      writeSetting(CUSTOM_WORKFLOW_NAME_KEY, customName.trim())
+    }
   },
 
   createBatch(batch, jobs) {

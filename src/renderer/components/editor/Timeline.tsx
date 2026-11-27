@@ -9,7 +9,20 @@ import {
   type DragEvent as ReactDragEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react'
-import { Eye, EyeOff, Film, GripVertical, Lock, Music2, Sparkles, Trash2, Type, Unlock, Volume2, VolumeX } from 'lucide-react'
+import {
+  Eye,
+  EyeOff,
+  Film,
+  GripVertical,
+  Lock,
+  Music2,
+  Sparkles,
+  Trash2,
+  Type,
+  Unlock,
+  Volume2,
+  VolumeX,
+} from 'lucide-react'
 import {
   formatDuration,
   type EditorAsset,
@@ -34,17 +47,23 @@ import {
   trimClip,
   updateTrack,
 } from '@shared/editor/timelineOps'
+import type { AtlasMotionProperties } from '@shared/editor/atlasMotion'
 import type { PlaybackStore } from '../../lib/editor/playbackStore'
-import { EDITOR_ASSET_DRAG_TYPE, EDITOR_EFFECT_DRAG_TYPE } from '../../lib/editor/editorMedia'
+import {
+  EDITOR_ASSET_DRAG_TYPE,
+  EDITOR_EFFECT_DRAG_TYPE,
+  EDITOR_MOTION_PRESET_DRAG_TYPE,
+  EDITOR_TEXT_DRAG_TYPE,
+} from '../../lib/editor/editorMedia'
 import { cn } from '../../lib/utils'
 import { TimelineClipView } from './TimelineClipView'
 
 export const TIMELINE_MIN_ZOOM = 2
 export const TIMELINE_MAX_ZOOM = 400
-export const TIMELINE_HEADER_WIDTH = 176
+export const TIMELINE_HEADER_WIDTH = 160
 
-const RULER_HEIGHT = 28
-const ROW_HEIGHT: Record<EditorTrackKind, number> = { video: 72, audio: 52, effect: 40, text: 40 }
+const RULER_HEIGHT = 26
+const ROW_HEIGHT: Record<EditorTrackKind, number> = { video: 56, audio: 48, effect: 44, text: 44 }
 const SNAP_PX = 8
 const DRAG_THRESHOLD_PX = 3
 const RULER_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600]
@@ -59,7 +78,6 @@ type DragState = {
   pointerY: number
   candidates: number[]
   started: boolean
-  /** Soltar na área vazia acima das faixas → cria linha nova no topo. */
   newTrackAbove: boolean
 }
 
@@ -124,13 +142,17 @@ const Playhead = memo(function Playhead({
       style={{ left: TIMELINE_HEADER_WIDTH, right: 0 }}
     >
       <div ref={lineRef} className="absolute bottom-0 top-0 will-change-transform">
-        {/* Alça de arraste na régua (sticky no topo): nunca bloqueia clipes nem trim abaixo */}
         <div
           onPointerDown={onScrubStart}
-          title="Arrastar playhead"
-          className="pointer-events-auto sticky top-0 z-10 -ml-2 h-7 w-4 cursor-ew-resize"
+          title="Arrastar cursor de reprodução"
+          className="pointer-events-auto sticky top-0 z-10 -ml-[7px] flex h-[26px] w-[15px] cursor-ew-resize justify-center"
         >
-          <div className="mx-auto h-3.5 w-3 rounded-b-sm bg-accent shadow-sm" />
+          <div
+            className="h-[11px] w-[11px] bg-accent shadow-sm"
+            style={{
+              clipPath: 'polygon(0 0, 100% 0, 100% 55%, 50% 100%, 0 55%)',
+            }}
+          />
         </div>
         <div className="pointer-events-none absolute bottom-0 left-0 top-0 w-px bg-accent" />
       </div>
@@ -138,14 +160,21 @@ const Playhead = memo(function Playhead({
   )
 })
 
+function resolveRulerMajorStep(zoom: number): number {
+  return RULER_STEPS.find((step) => step * zoom >= 78) ?? RULER_STEPS[RULER_STEPS.length - 1]
+}
+
 function Ruler({ zoom, from, to }: { zoom: number; from: number; to: number }) {
-  const major = RULER_STEPS.find((step) => step * zoom >= 80) ?? RULER_STEPS[RULER_STEPS.length - 1]
+  const major = resolveRulerMajorStep(zoom)
   const minor = (major * zoom) / 5 >= 8 ? major / 5 : major / 2
   const ticks: Array<{ time: number; isMajor: boolean }> = []
   const start = Math.max(0, Math.floor(from / minor) * minor)
   for (let time = start; time <= to + minor; time += minor) {
     const rounded = Math.round(time * 1000) / 1000
-    ticks.push({ time: rounded, isMajor: Math.abs(rounded / major - Math.round(rounded / major)) < 1e-6 })
+    ticks.push({
+      time: rounded,
+      isMajor: Math.abs(rounded / major - Math.round(rounded / major)) < 1e-6,
+    })
     if (ticks.length > 2000) break
   }
   return (
@@ -153,15 +182,16 @@ function Ruler({ zoom, from, to }: { zoom: number; from: number; to: number }) {
       {ticks.map((tick) => (
         <div
           key={tick.time}
-          className="pointer-events-none absolute bottom-0"
+          className="pointer-events-none absolute inset-y-0"
           style={{ left: TIMELINE_HEADER_WIDTH + tick.time * zoom }}
         >
-          <div className={cn('w-px bg-border-strong', tick.isMajor ? 'h-2.5' : 'h-1.5')} />
           {tick.isMajor ? (
-            <span className="absolute bottom-3 left-1 whitespace-nowrap text-[10px] tabular-nums text-muted-2">
+            <div className="h-full border-l border-border-strong pl-1.5 pt-1 text-[10px] tabular-nums leading-none text-muted-2">
               {formatDuration(tick.time)}
-            </span>
-          ) : null}
+            </div>
+          ) : (
+            <div className="absolute bottom-0 h-1.5 w-px bg-border" />
+          )}
         </div>
       ))}
     </>
@@ -173,7 +203,6 @@ const TRACK_REORDER_DRAG_TYPE = 'application/x-atlas-track-reorder'
 function TrackHeader({
   track,
   canRemove,
-  clipCount,
   reorderHint,
   onPatch,
   onRemove,
@@ -184,7 +213,6 @@ function TrackHeader({
 }: {
   track: EditorTrack
   canRemove: boolean
-  clipCount: number
   reorderHint: 'before' | 'after' | null
   onPatch: (patch: Partial<Pick<EditorTrack, 'muted' | 'locked' | 'hidden'>>) => void
   onRemove: () => void
@@ -202,11 +230,12 @@ function TrackHeader({
         : track.kind === 'video'
           ? Film
           : Music2
-  const button = 'flex h-6 w-6 items-center justify-center rounded-md text-muted-2 transition-colors hover:bg-hover hover:text-text'
+  const button =
+    'flex h-5 w-5 items-center justify-center rounded text-muted-2 transition-colors hover:bg-hover hover:text-text'
   return (
     <div
-      className="relative flex h-full items-center gap-1 border-r border-border-soft bg-sidebar px-1.5"
-      title={movable ? undefined : 'Faixa de música fica fixa'}
+      className="relative flex h-full items-center gap-1 border-r border-border bg-sidebar px-1.5"
+      title={movable ? undefined : 'Faixa de áudio principal'}
       onDragOver={onReorderDragOver}
       onDrop={onReorderDrop}
       onDragEnd={onReorderDragEnd}
@@ -221,31 +250,32 @@ function TrackHeader({
         <button
           type="button"
           draggable
-          title="Arraste para reordenar (música fica fixa)"
+          title="Arraste para reordenar"
           aria-label={`Reordenar ${track.name}`}
-          className="flex h-6 w-5 shrink-0 cursor-grab items-center justify-center rounded-md text-muted-2 hover:bg-hover hover:text-text active:cursor-grabbing"
+          className="flex h-5 w-4 shrink-0 cursor-grab items-center justify-center rounded text-muted-2 hover:bg-hover hover:text-text active:cursor-grabbing"
           onDragStart={onReorderDragStart}
           onDragEnd={onReorderDragEnd}
         >
-          <GripVertical className="h-3.5 w-3.5" aria-hidden />
+          <GripVertical className="h-3 w-3" aria-hidden />
         </button>
       ) : (
-        <span className="w-5 shrink-0" aria-hidden />
+        <span className="w-4 shrink-0" aria-hidden />
       )}
       <Icon
         className={cn(
           'h-3.5 w-3.5 shrink-0',
           track.kind === 'effect'
-            ? 'text-fuchsia-300'
+            ? 'text-fuchsia-300/90'
             : track.kind === 'text'
-              ? 'text-amber-300'
-              : 'text-muted-2',
+              ? 'text-amber-300/90'
+              : track.kind === 'audio'
+                ? 'text-emerald-300/90'
+                : 'text-sky-300/90',
         )}
       />
-      <div className="min-w-0 flex-1">
-        <p className="truncate text-[11px] font-semibold text-text">{track.name}</p>
-        <p className="text-[10px] text-muted-2">{clipCount} {clipCount === 1 ? 'clipe' : 'clipes'}</p>
-      </div>
+      <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-text">
+        {track.name}
+      </span>
       {track.kind !== 'effect' && track.kind !== 'text' ? (
         <button
           type="button"
@@ -253,7 +283,7 @@ function TrackHeader({
           className={cn(button, track.muted && 'text-warning')}
           onClick={() => onPatch({ muted: !track.muted })}
         >
-          {track.muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+          {track.muted ? <VolumeX className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
         </button>
       ) : null}
       {track.kind === 'video' || track.kind === 'effect' || track.kind === 'text' ? (
@@ -263,20 +293,25 @@ function TrackHeader({
           className={cn(button, track.hidden && 'text-warning')}
           onClick={() => onPatch({ hidden: !track.hidden })}
         >
-          {track.hidden ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+          {track.hidden ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
         </button>
       ) : null}
       <button
         type="button"
-        title={track.locked ? 'Destravar faixa' : 'Travar faixa'}
+        title={track.locked ? 'Destravar faixa' : 'Bloquear faixa'}
         className={cn(button, track.locked && 'text-warning')}
         onClick={() => onPatch({ locked: !track.locked })}
       >
-        {track.locked ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
+        {track.locked ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
       </button>
       {canRemove ? (
-        <button type="button" title="Remover faixa" className={cn(button, 'hover:text-danger')} onClick={onRemove}>
-          <Trash2 className="h-3.5 w-3.5" />
+        <button
+          type="button"
+          title="Remover faixa"
+          className={cn(button, 'hover:text-danger')}
+          onClick={onRemove}
+        >
+          <Trash2 className="h-3 w-3" />
         </button>
       ) : null}
     </div>
@@ -296,6 +331,7 @@ export function Timeline({
   onDropAsset,
   onDropFiles,
   onDropEffect,
+  onDropText,
   onRemoveTransition,
 }: {
   timeline: EditorTimeline
@@ -310,6 +346,11 @@ export function Timeline({
   onDropAsset: (assetId: string, trackId: string | null, time: number) => void
   onDropFiles: (files: File[], trackId: string | null, time: number) => void
   onDropEffect?: (effectId: string, trackId: string | null, time: number) => void
+  onDropText?: (
+    payload: { templateId: string; properties?: Partial<AtlasMotionProperties> },
+    trackId: string | null,
+    time: number,
+  ) => void
   onRemoveTransition?: (clipId: string) => void
 }) {
   const scrollerRef = useRef<HTMLDivElement>(null)
@@ -358,6 +399,7 @@ export function Timeline({
   const duration = timelineDuration(view)
   const laneWidth = Math.max(duration + 10, (viewWidth - TIMELINE_HEADER_WIDTH) / Math.max(zoom, 0.001)) * zoom
   const selected = useMemo(() => new Set(selectedIds), [selectedIds])
+  const gridStepPx = Math.max(24, resolveRulerMajorStep(zoom) * zoom)
 
   const clipsByTrack = useMemo(() => {
     const map = new Map<string, EditorClip[]>()
@@ -400,7 +442,6 @@ export function Timeline({
     return clientY >= rect.top && clientY < rect.bottom
   }, [])
 
-  // Ctrl + roda = zoom ancorado no mouse; Shift + roda = scroll horizontal.
   useEffect(() => {
     const node = scrollerRef.current
     if (!node) return
@@ -442,7 +483,6 @@ export function Timeline({
       anchorRef.current = null
       node.scrollLeft = Math.max(0, anchor.time * zoom - anchor.offset)
     } else if (prevZoom !== zoom && prevZoom > 0) {
-      // Slider / +/- : mantém o centro da área visível no mesmo tempo.
       const centerTime = (node.scrollLeft + visible / 2) / prevZoom
       node.scrollLeft = Math.max(0, centerTime * zoom - visible / 2)
     }
@@ -453,7 +493,6 @@ export function Timeline({
     setScrollLeft(node.scrollLeft)
   }, [zoom, laneWidth])
 
-  // Durante o play, a timeline acompanha o playhead.
   useEffect(
     () =>
       store.subscribe(() => {
@@ -493,7 +532,6 @@ export function Timeline({
     [store, timeFromClientX],
   )
 
-  /** Arrastar a área vazia embaixo das faixas move a timeline horizontalmente. */
   const startPan = useCallback((event: ReactPointerEvent) => {
     if (event.button !== 0) return
     const node = scrollerRef.current
@@ -550,7 +588,6 @@ export function Timeline({
     return { x: clientX - rect.left, y: clientY - rect.top }
   }, [])
 
-  /** Clique curto na área vazia: limpa seleção e busca. Arraste: seleção retangular. */
   const startMarqueeOrClick = useCallback(
     (event: ReactPointerEvent) => {
       if (event.button !== 0) return
@@ -768,6 +805,8 @@ export function Timeline({
   const acceptsDrop = (event: ReactDragEvent) =>
     event.dataTransfer.types.includes(EDITOR_ASSET_DRAG_TYPE) ||
     event.dataTransfer.types.includes(EDITOR_EFFECT_DRAG_TYPE) ||
+    event.dataTransfer.types.includes(EDITOR_TEXT_DRAG_TYPE) ||
+    event.dataTransfer.types.includes(EDITOR_MOTION_PRESET_DRAG_TYPE) ||
     event.dataTransfer.types.includes('Files')
 
   const handleDragOver = (
@@ -794,6 +833,26 @@ export function Timeline({
     event.preventDefault()
     setDropHint(null)
     const time = timeFromClientX(event.clientX)
+    const presetJson = event.dataTransfer.getData(EDITOR_MOTION_PRESET_DRAG_TYPE)
+    if (presetJson) {
+      try {
+        const parsed = JSON.parse(presetJson) as {
+          templateId?: string
+          properties?: Partial<AtlasMotionProperties>
+        }
+        if (parsed.templateId) {
+          onDropText?.({ templateId: parsed.templateId, properties: parsed.properties }, trackId, time)
+          return
+        }
+      } catch {
+        /* fallback */
+      }
+    }
+    const textTemplateId = event.dataTransfer.getData(EDITOR_TEXT_DRAG_TYPE)
+    if (textTemplateId) {
+      onDropText?.({ templateId: textTemplateId }, trackId, time)
+      return
+    }
     const effectId = event.dataTransfer.getData(EDITOR_EFFECT_DRAG_TYPE)
     if (effectId) {
       onDropEffect?.(effectId, trackId, time)
@@ -905,7 +964,7 @@ export function Timeline({
       onDragLeave={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropHint(null)
       }}
-      className="relative h-full overflow-auto bg-bg"
+      className="relative h-full overflow-auto bg-[#0d1218]"
     >
       <div
         ref={contentRef}
@@ -913,14 +972,14 @@ export function Timeline({
         style={{ width: TIMELINE_HEADER_WIDTH + laneWidth }}
       >
         <div
-          className="sticky top-0 z-40 flex border-b border-border-soft bg-sidebar"
+          className="sticky top-0 z-40 flex border-b border-border bg-elevated/80 backdrop-blur-sm"
           style={{ height: RULER_HEIGHT, width: TIMELINE_HEADER_WIDTH + laneWidth }}
         >
           <div
-            className="sticky left-0 z-50 flex shrink-0 items-center border-r border-border-soft bg-sidebar px-3 text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-2 shadow-[4px_0_12px_rgba(0,0,0,0.35)]"
+            className="sticky left-0 z-50 flex shrink-0 items-center border-r border-border bg-sidebar px-2.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-2"
             style={{ width: TIMELINE_HEADER_WIDTH }}
           >
-            Faixas
+            FAIXAS
           </div>
           <div
             className="relative cursor-pointer"
@@ -934,36 +993,38 @@ export function Timeline({
           </div>
         </div>
 
-        {/* Faixa compacta no topo para criar camada acima sem empurrar as tracks pra baixo. */}
+        {/* Faixa sutil de soltar acima das faixas */}
         <div
           ref={topDropRef}
           className={cn(
-            'relative flex h-11 shrink-0 items-center border-b border-dashed border-border-soft transition-colors',
-            dropHint?.trackId === null && dropHint.zone === 'top' && 'bg-accent-subtle/40',
+            'group relative flex h-6 shrink-0 items-center border-b border-dashed border-border-soft/70 transition-colors',
+            dropHint?.trackId === null && dropHint.zone === 'top'
+              ? 'bg-accent-subtle/40'
+              : 'bg-bg/60',
           )}
           style={{ width: TIMELINE_HEADER_WIDTH + laneWidth }}
-          title="Arraste para selecionar clipes ou solte mídia/efeito para criar faixa no topo"
+          title="Solte mídia, texto ou efeito aqui para criar uma camada superior"
           onDragOver={(event) => handleDragOver(event, null, 'top')}
           onDrop={(event) => handleDrop(event, null)}
         >
           <div
-            className="sticky left-0 z-40 flex h-full shrink-0 items-center border-r border-border-soft bg-sidebar px-3 text-[10px] text-muted-2 shadow-[4px_0_12px_rgba(0,0,0,0.35)]"
+            className="sticky left-0 z-40 flex h-full shrink-0 items-center border-r border-border bg-sidebar px-2.5 text-[9px] uppercase tracking-wider text-muted-2/75"
             style={{ width: TIMELINE_HEADER_WIDTH }}
           >
-            Nova camada
+            + Camada topo
           </div>
           <div
             className="flex h-full items-center"
             style={{ width: laneWidth }}
             onPointerDown={startMarqueeOrClick}
           >
-            <p className="pointer-events-none px-4 text-[11px] text-muted-2">
-              Arraste aqui para selecionar um trecho ou solte efeito/mídia para criar uma faixa acima.
-            </p>
+            <span className="pointer-events-none px-3 text-[10px] text-muted-2 opacity-0 transition-opacity group-hover:opacity-80">
+              Solte aqui para criar nova faixa acima ou arraste para seleção em área
+            </span>
           </div>
         </div>
 
-        {view.tracks.map((track) => {
+        {view.tracks.map((track, idx) => {
           const clips = clipsByTrack.get(track.id) ?? []
           const height = ROW_HEIGHT[track.kind]
           const hint = dropHint && dropHint.trackId === track.id ? dropHint : null
@@ -976,23 +1037,16 @@ export function Timeline({
               }}
               className={cn(
                 'relative flex shrink-0 border-b border-border-soft',
-                track.kind === 'effect'
-                  ? 'bg-fuchsia-950/30'
-                  : track.kind === 'text'
-                    ? 'bg-amber-950/25'
-                    : track.kind === 'audio'
-                      ? 'bg-card/40'
-                      : 'bg-card/70',
+                hint ? 'bg-accent-subtle/20' : idx % 2 === 0 ? 'bg-[#131b23]' : 'bg-[#10171f]',
               )}
               style={{ height, width: TIMELINE_HEADER_WIDTH + laneWidth }}
             >
               <div
-                className="sticky left-0 z-40 shrink-0 bg-sidebar shadow-[4px_0_12px_rgba(0,0,0,0.35)]"
+                className="sticky left-0 z-40 shrink-0 bg-sidebar shadow-[3px_0_10px_rgba(0,0,0,0.28)]"
                 style={{ width: TIMELINE_HEADER_WIDTH }}
               >
                 <TrackHeader
                   track={track}
-                  clipCount={clips.length}
                   canRemove={
                     track.kind === 'effect' || track.kind === 'text'
                       ? true
@@ -1012,8 +1066,13 @@ export function Timeline({
                 />
               </div>
               <div
-                className={cn('relative overflow-hidden', track.hidden && 'opacity-50')}
-                style={{ width: laneWidth }}
+                className={cn('relative overflow-hidden', track.hidden && 'opacity-45')}
+                style={{
+                  width: laneWidth,
+                  backgroundImage:
+                    'linear-gradient(90deg, rgba(255, 255, 255, 0.032) 1px, transparent 1px)',
+                  backgroundSize: `${gridStepPx}px 100%`,
+                }}
                 onPointerDown={startMarqueeOrClick}
                 onDragOver={(event) => handleDragOver(event, track.id)}
                 onDrop={(event) => handleDrop(event, track.id)}
@@ -1045,34 +1104,36 @@ export function Timeline({
 
         <div
           className={cn(
-            'relative flex h-10 shrink-0 items-center border-b border-dashed border-border-soft transition-colors',
-            dropHint?.trackId === null && dropHint.zone === 'bottom' && 'bg-accent-subtle/40',
+            'group relative flex h-6 shrink-0 items-center border-b border-dashed border-border-soft/70 transition-colors',
+            dropHint?.trackId === null && dropHint.zone === 'bottom'
+              ? 'bg-accent-subtle/40'
+              : 'bg-bg/60',
           )}
           style={{ width: TIMELINE_HEADER_WIDTH + laneWidth }}
           onDragOver={(event) => handleDragOver(event, null, 'bottom')}
           onDrop={(event) => handleDrop(event, null)}
         >
           <div
-            className="sticky left-0 z-40 flex h-full shrink-0 items-center border-r border-border-soft bg-sidebar px-3 text-[10px] text-muted-2 shadow-[4px_0_12px_rgba(0,0,0,0.35)]"
+            className="sticky left-0 z-40 flex h-full shrink-0 items-center border-r border-border bg-sidebar px-2.5 text-[9px] uppercase tracking-wider text-muted-2/75"
             style={{ width: TIMELINE_HEADER_WIDTH }}
           >
-            Nova faixa
+            + Nova faixa
           </div>
           <div
             className="flex h-full items-center"
             style={{ width: laneWidth }}
             onPointerDown={startMarqueeOrClick}
           >
-            <p className="pointer-events-none px-4 text-[11px] text-muted-2">
-              Arraste aqui para selecionar um trecho ou solte para criar outra faixa.
-            </p>
+            <span className="pointer-events-none px-3 text-[10px] text-muted-2 opacity-0 transition-opacity group-hover:opacity-80">
+              Solte aqui para adicionar nova faixa na base
+            </span>
           </div>
         </div>
 
         <div
-          className="relative min-h-[72px] flex-1 cursor-grab active:cursor-grabbing"
+          className="relative min-h-[36px] flex-1 cursor-grab active:cursor-grabbing"
           style={{ width: TIMELINE_HEADER_WIDTH + laneWidth }}
-          title="Arraste para mover a timeline"
+          title="Arraste para mover a visualização da timeline"
           onPointerDown={startPan}
         />
 

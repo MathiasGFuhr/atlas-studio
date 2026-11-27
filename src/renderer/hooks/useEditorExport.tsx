@@ -14,7 +14,7 @@ import {
   isExportJobInFlight,
   type EditorExportJob,
 } from '@shared/editor/exportJob'
-import type { EditorExportResolution } from '@shared/editor/types'
+import type { EditorExportFormat, EditorExportResolution } from '@shared/editor/types'
 import { getAtlasApi } from '../lib/api'
 import { useToast } from '../components/Toast'
 
@@ -24,6 +24,7 @@ export type StartEditorExportInput =
       projectId: string
       projectName: string
       resolution: EditorExportResolution
+      format?: EditorExportFormat
       videoOnly: boolean
       maxQuality: boolean
       onBeforeExport: () => Promise<void>
@@ -207,6 +208,7 @@ export function EditorExportProvider({ children }: { children: ReactNode }) {
             const exportedPath = await api.editor.export({
               projectId: input.projectId,
               resolution: input.resolution,
+              format: input.format,
               videoOnly: input.videoOnly,
               maxQuality: input.maxQuality,
             })

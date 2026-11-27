@@ -15,6 +15,7 @@ import {
   Mic2,
   Scissors,
   Settings,
+  Sparkles,
   Tv,
   Wallet,
   Workflow,
@@ -22,6 +23,7 @@ import {
 import { AI_SETTINGS_HREF, deriveAtlasAiStatus } from '@shared/atlasAiStatus'
 import type { CodexStatus } from '@shared/types'
 import {
+  MUSIC_AI_STUDIO_PATH,
   MUSIC_COVERS_PATH,
   MUSIC_FLOW_PATH,
   MUSIC_LIPSYNC_PATH,
@@ -31,9 +33,11 @@ import {
 import { AtlasAiStatusCard } from './AtlasAiStatusCard'
 import { AtlasLogo } from './AtlasLogo'
 import { SidebarUpdateCard } from './SidebarUpdateCard'
+import sidebarBg from '../assets/sidebar-bg.jpg'
 import { ENVIRONMENTS } from '../lib/environments'
 import { cn } from '../lib/utils'
 import { getAtlasApi } from '../lib/api'
+import { getCachedOnlinePeers, getCachedTasks } from '../lib/initialDataCache'
 import { onTasksChanged } from '../lib/taskEvents'
 import { useAntigravityStatus } from '../hooks/useAntigravityStatus'
 import { useMediaQuery } from '../hooks/useMediaQuery'
@@ -66,6 +70,7 @@ const navSections: NavSection[] = [
     id: 'estudio',
     label: 'Estúdio',
     items: [
+      { to: MUSIC_AI_STUDIO_PATH, label: 'Clipe com IA', icon: Sparkles },
       { to: MUSIC_PROMPTS_PATH, label: 'Prompts', icon: MessageSquareText },
       { to: MUSIC_TRACKS_PATH, label: 'Cortes', icon: Scissors },
       { to: MUSIC_COVERS_PATH, label: 'Capas', icon: Image },
@@ -103,8 +108,12 @@ function isSidebarLinkActive(to: string, pathname: string, matched: boolean): bo
         !pathname.startsWith(MUSIC_TRACKS_PATH) &&
         !pathname.startsWith(MUSIC_COVERS_PATH) &&
         !pathname.startsWith(MUSIC_LIPSYNC_PATH) &&
-        !pathname.startsWith(MUSIC_FLOW_PATH))
+        !pathname.startsWith(MUSIC_FLOW_PATH) &&
+        !pathname.startsWith(MUSIC_AI_STUDIO_PATH))
     )
+  }
+  if (to === MUSIC_AI_STUDIO_PATH) {
+    return pathname === MUSIC_AI_STUDIO_PATH || pathname.startsWith(`${MUSIC_AI_STUDIO_PATH}/`)
   }
   if (to === MUSIC_PROMPTS_PATH) {
     return pathname === MUSIC_PROMPTS_PATH || pathname.startsWith(`${MUSIC_PROMPTS_PATH}/`)
@@ -156,9 +165,8 @@ export function AppSidebar({
 
   useEffect(() => {
     function refresh() {
-      void api.tasks
-        .pendingCount()
-        .then(setPendingCount)
+      void getCachedTasks(api)
+        .then((tasks) => setPendingCount(tasks.filter((task) => task.status === 'pending').length))
         .catch((error) => console.error('[atlas] falha ao contar tarefas pendentes', error))
     }
     refresh()
@@ -173,7 +181,7 @@ export function AppSidebar({
       setOnlineCount(peers.filter((peer) => peer.id && peer.id !== accountId).length)
     }
 
-    void api.teamChat.listOnline().then(applyPeers)
+    void getCachedOnlinePeers(api).then(applyPeers).catch(() => undefined)
     const offPresence = api.teamChat.onPresence(applyPeers)
 
     return () => {
@@ -291,7 +299,7 @@ export function AppSidebar({
           return cn(
             'atlas-press group relative flex items-center rounded-xl text-[13px] font-medium tracking-[-0.01em]',
             collapsed ? 'h-12 justify-center px-0' : 'h-12 gap-3 px-1.5',
-            active ? 'text-text' : 'text-muted hover:bg-white/[0.025] hover:text-text',
+            active ? 'text-text' : 'text-muted hover:bg-white/[0.04] hover:text-text',
           )
         }}
       >
@@ -304,8 +312,8 @@ export function AppSidebar({
                 className={cn(
                   'relative flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] border transition-[background-color,color,border-color,box-shadow] duration-200',
                   active
-                    ? 'border-accent/15 bg-accent-subtle text-accent shadow-[inset_0_1px_0_rgb(255_255_255/0.05)]'
-                    : 'border-transparent bg-elevated/70 text-muted group-hover:bg-hover group-hover:text-text',
+                    ? 'border-accent/20 bg-accent-subtle/90 text-accent shadow-[inset_0_1px_0_rgb(255_255_255/0.06)] backdrop-blur-[2px]'
+                    : 'border-white/[0.04] bg-elevated/60 text-muted backdrop-blur-[2px] group-hover:bg-hover/80 group-hover:text-text',
                 )}
               >
                 <item.icon className="h-[18px] w-[18px]" strokeWidth={1.75} />
@@ -375,6 +383,33 @@ export function AppSidebar({
         collapsed ? 'w-[72px]' : 'w-[252px]',
       )}
     >
+      <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden>
+        <div className="absolute inset-0 bg-gradient-to-b from-sidebar via-sidebar/95 to-[#051210]/85" />
+        <div
+          className={cn(
+            'absolute inset-x-0 bottom-0 transition-opacity duration-300',
+            collapsed
+              ? 'h-[52%] min-h-[300px] max-h-[440px] opacity-65'
+              : 'h-[62%] min-h-[380px] max-h-[500px] opacity-90',
+          )}
+          style={{
+            WebkitMaskImage:
+              'linear-gradient(to bottom, transparent 0%, rgb(0 0 0 / 0.55) 20%, black 42%)',
+            maskImage:
+              'linear-gradient(to bottom, transparent 0%, rgb(0 0 0 / 0.55) 20%, black 42%)',
+          }}
+        >
+          <img
+            src={sidebarBg}
+            alt=""
+            draggable={false}
+            className="h-full w-full select-none object-cover object-bottom"
+          />
+          <div className="absolute inset-0 bg-gradient-to-b from-[#071513]/75 via-[#071513]/28 to-transparent" />
+        </div>
+        <div className="absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-black/30 via-transparent to-transparent" />
+      </div>
+
       <button
         type="button"
         title={collapseLabel}
@@ -388,21 +423,21 @@ export function AppSidebar({
 
       <div
         className={cn(
-          'relative flex items-center overflow-hidden pb-3 pt-5',
-          collapsed ? 'justify-center px-2' : 'px-3',
+          'relative flex items-center overflow-hidden',
+          collapsed ? 'justify-center px-2 pb-3 pt-5' : 'justify-center px-3 pb-2 pt-3',
         )}
       >
         {collapsed ? (
           <AtlasLogo
             variant="mark"
-            className="relative h-10 w-10 rounded-[11px]"
+            className="relative h-10 w-10 rounded-[11px] border border-white/[0.08] shadow-card"
           />
         ) : (
-          <div className="relative min-w-0 flex-1">
+          <div className="relative flex min-w-0 flex-1 justify-center">
             <AtlasLogo
               variant="horizontal"
-              className="h-12 w-auto max-w-full"
-              alt="Atlas Studio — Produção musical com IA"
+              className="h-auto w-full max-w-[212px]"
+              alt="Atlas Studio — Central de Produção Musical"
             />
           </div>
         )}
@@ -434,7 +469,7 @@ export function AppSidebar({
         ))}
       </nav>
 
-      <div className="relative mt-auto flex flex-col gap-2.5 border-t border-border-soft px-3 pb-3 pt-3">
+      <div className="relative mt-auto flex flex-col gap-2.5 border-t border-white/[0.08] px-3 pb-3 pt-3">
         <div className="relative flex flex-col gap-1.5">{renderNavLink(settingsItem)}</div>
         <div className="relative">
           <SidebarUpdateCard compact={collapsed} />

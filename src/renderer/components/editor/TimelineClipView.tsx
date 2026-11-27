@@ -6,12 +6,13 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react'
-import { AlertTriangle, Sparkles, Type, VolumeX, X } from 'lucide-react'
+import { AlertTriangle, VolumeX, X } from 'lucide-react'
+import { motionModelMetaById } from '@shared/editor/atlasMotion'
 import { editorEffectById } from '@shared/editor/effectsCatalog'
 import { editorTextTemplateById } from '@shared/editor/textTemplatesCatalog'
 import { editorTransitionById } from '@shared/editor/transitionsCatalog'
 import { formatDuration, type EditorAsset, type EditorClip, type EditorWaveform } from '@shared/editor/types'
-import { clipDuration, isEffectClip, isTextClip } from '@shared/editor/timelineOps'
+import { clipDuration, isEffectClip, isMotionTextClip, isTextClip } from '@shared/editor/timelineOps'
 import { loadWaveform } from '../../lib/editor/editorMedia'
 import { cn } from '../../lib/utils'
 
@@ -40,7 +41,7 @@ const ThumbStrip = memo(function ThumbStrip({
   zoom: number
 }) {
   if (!thumbsUrl || thumbsCount < 1 || thumbsTileWidth < 1) return null
-  const scale = height / 72
+  const scale = height / 64
   let tile = Math.max(10, thumbsTileWidth * scale)
   const slots = Math.ceil(width / tile)
   if (slots > MAX_THUMB_SLOTS) tile = width / MAX_THUMB_SLOTS
@@ -70,7 +71,7 @@ const ThumbStrip = memo(function ThumbStrip({
       />,
     )
   }
-  return <div className="pointer-events-none absolute inset-0 overflow-hidden opacity-80">{items}</div>
+  return <div className="pointer-events-none absolute inset-x-0 bottom-0 top-[18px] overflow-hidden opacity-45">{items}</div>
 })
 
 const Waveform = memo(function Waveform({
@@ -114,8 +115,8 @@ const Waveform = memo(function Waveform({
     const ctx = canvas.getContext('2d')
     if (!ctx) return
     ctx.clearRect(0, 0, drawWidth, drawHeight)
-    ctx.fillStyle = muted ? 'rgba(148, 163, 184, 0.35)' : 'rgba(52, 211, 153, 0.85)'
-    const mid = drawHeight / 2
+    ctx.fillStyle = muted ? 'rgba(148, 163, 184, 0.35)' : 'rgba(148, 216, 186, 0.78)'
+    const mid = drawHeight * 0.6
     const peaks = waveform.peaks
     const pps = Math.max(1, waveform.peaksPerSecond)
     const duration = Math.max(MIN_DURATION, outPoint - inPoint)
@@ -125,7 +126,7 @@ const Waveform = memo(function Waveform({
       const local = inPoint + (x / drawWidth) * duration
       const index = Math.max(0, Math.min(peaks.length - 1, Math.floor(local * pps)))
       const peak = peaks[index] ?? 0
-      const bar = Math.max(1, peak * (drawHeight - 4) * volScale)
+      const bar = Math.max(1, peak * (drawHeight * 0.68) * volScale)
       ctx.fillRect(x, mid - bar / 2, step, bar)
     }
   }, [height, inPoint, muted, outPoint, volume, waveform, width])
@@ -156,61 +157,56 @@ export const TimelineClipView = memo(function TimelineClipView({
   onRemoveTransition?: (clipId: string) => void
 }) {
   const duration = clipDuration(clip)
-  const width = Math.max(2, duration * zoom)
-  const inner = height - 8
+  const width = Math.max(4, duration * zoom)
+  const inner = height - 6
   const effect = isEffectClip(clip)
   const text = isTextClip(clip)
+  const motionText = isMotionTextClip(clip)
+  const motionMeta = motionText && clip.text ? motionModelMetaById(clip.text.templateId) : undefined
   const effectDef = effect && clip.effectId ? editorEffectById(clip.effectId) : undefined
-  const textTemplate = text && clip.text ? editorTextTemplateById(clip.text.templateId) : undefined
+  const textTemplate = text && !motionText && clip.text ? editorTextTemplateById(clip.text.templateId) : undefined
   const transitionDef = clip.transitionOut ? editorTransitionById(clip.transitionOut.id) : undefined
   const kind = asset?.kind ?? 'video'
+
+  // Paleta de estúdio inspirada no design NLE (#344c72 vídeo, #245849 áudio, #705936 texto, #604777 fx)
   const tone = effect
-    ? 'bg-fuchsia-900/75 border-fuchsia-300/40'
-    : text
-      ? 'bg-amber-900/75 border-amber-300/40'
+    ? 'bg-[#604777] border-white/20'
+    : motionText || text
+      ? 'bg-[#705936] border-white/20'
       : kind === 'audio'
-        ? 'bg-emerald-900/70 border-emerald-400/30'
+        ? 'bg-[#245849] border-white/20'
         : kind === 'image'
-          ? 'bg-violet-900/60 border-violet-400/30'
-          : 'bg-sky-950/80 border-sky-400/30'
-  const label = effect
+          ? 'bg-[#4c526e] border-white/20'
+          : 'bg-[#344c72] border-white/20'
+
+  const baseName = effect
     ? effectDef?.label ?? clip.effectId ?? 'Efeito'
+    : motionText
+      ? `${clip.text?.motion?.title || clip.text?.title || motionMeta?.name || 'Título'}`
+      : text
+        ? clip.text?.title || textTemplate?.label || 'Texto'
+        : asset?.name ?? 'Mídia ausente'
+
+  const label = effect
+    ? `FX · ${baseName}`
     : text
-      ? clip.text?.title || textTemplate?.label || 'Texto'
-      : asset?.name ?? 'Mídia ausente'
+      ? `T · ${baseName}`
+      : baseName
 
   return (
     <div
       data-clip-id={clip.id}
+      title={`${baseName} (${formatDuration(duration)})`}
       onPointerDown={(event) => onPointerDown(event, clip, 'move')}
       className={cn(
-        'group absolute top-1 select-none overflow-hidden rounded-md border',
+        'group absolute top-[3px] select-none overflow-hidden rounded-[4px] border text-white',
         tone,
         locked ? 'cursor-not-allowed opacity-70' : 'cursor-grab active:cursor-grabbing',
-        selected && 'z-[1] ring-2 ring-accent ring-offset-0',
+        selected && 'z-[2] border-[#d3dfff] outline outline-1 -outline-offset-1 outline-[#b7caff] shadow-sm',
         !effect && !text && !asset && 'border-danger/60 bg-danger-subtle',
       )}
       style={{ left: clip.start * zoom, width, height: inner }}
     >
-      {effect ? (
-        <div
-          className="pointer-events-none absolute inset-0 opacity-70"
-          style={{
-            background:
-              'repeating-linear-gradient(135deg, rgba(255,255,255,0.08) 0 8px, rgba(255,255,255,0.02) 8px 16px)',
-            filter: effectDef?.cssFilter || undefined,
-          }}
-        />
-      ) : null}
-      {text ? (
-        <div
-          className="pointer-events-none absolute inset-0 opacity-80"
-          style={{
-            background:
-              'repeating-linear-gradient(135deg, rgba(251,191,36,0.12) 0 8px, rgba(255,255,255,0.02) 8px 16px)',
-          }}
-        />
-      ) : null}
       {inView && !effect && !text && asset && kind !== 'audio' && asset.thumbsUrl ? (
         <ThumbStrip
           thumbsUrl={asset.thumbsUrl}
@@ -220,7 +216,7 @@ export const TimelineClipView = memo(function TimelineClipView({
           isImage={asset.kind === 'image'}
           inPoint={clip.inPoint}
           width={width}
-          height={inner}
+          height={Math.max(12, inner - 18)}
           zoom={zoom}
         />
       ) : null}
@@ -236,14 +232,16 @@ export const TimelineClipView = memo(function TimelineClipView({
         />
       ) : null}
 
-      {width > 36 ? (
-        <div className="pointer-events-none absolute left-1 top-1 flex max-w-[calc(100%-8px)] items-center gap-1 rounded bg-black/55 px-1.5 py-0.5 text-[10px] font-medium leading-none text-white/90">
-          {effect ? <Sparkles className="h-3 w-3 shrink-0 text-fuchsia-200" /> : null}
-          {text ? <Type className="h-3 w-3 shrink-0 text-amber-200" /> : null}
+      {width > 22 ? (
+        <div className="pointer-events-none relative z-[1] flex items-center gap-1 px-2 pt-[4px] text-[10px] font-semibold leading-[14px] text-white/95">
           {!effect && !text && !asset ? <AlertTriangle className="h-3 w-3 shrink-0 text-danger" /> : null}
-          {!effect && !text && clip.muted ? <VolumeX className="h-3 w-3 shrink-0" /> : null}
+          {!effect && !text && clip.muted ? <VolumeX className="h-3 w-3 shrink-0 opacity-80" /> : null}
           <span className="truncate">{label}</span>
-          {width > 120 ? <span className="shrink-0 text-white/60">{formatDuration(duration)}</span> : null}
+          {width > 130 ? (
+            <span className="ml-auto shrink-0 font-normal tabular-nums text-white/65">
+              {formatDuration(duration)}
+            </span>
+          ) : null}
         </div>
       ) : null}
 
@@ -251,7 +249,7 @@ export const TimelineClipView = memo(function TimelineClipView({
         <div
           title={`Transição: ${transitionDef?.label ?? clip.transitionOut.id} (${clip.transitionOut.duration.toFixed(1)}s) — clique no × para remover`}
           onPointerDown={(event) => event.stopPropagation()}
-          className="absolute bottom-1 right-2.5 z-[5] flex max-w-[calc(100%-14px)] items-center gap-1 rounded bg-accent/90 px-1.5 py-0.5 text-[9px] font-semibold leading-none text-on-accent shadow"
+          className="absolute bottom-1 right-2 z-[5] flex max-w-[calc(100%-12px)] items-center gap-1 rounded-[3px] bg-black/65 px-1.5 py-0.5 text-[9px] font-semibold leading-none text-white shadow"
         >
           {width > 64 ? (
             <span className="truncate">{transitionDef?.label ?? clip.transitionOut.id}</span>
@@ -264,7 +262,7 @@ export const TimelineClipView = memo(function TimelineClipView({
                 event.stopPropagation()
                 onRemoveTransition(clip.id)
               }}
-              className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-sm hover:bg-black/25"
+              className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-sm hover:bg-white/20"
             >
               <X className="h-2.5 w-2.5" />
             </button>
@@ -279,20 +277,14 @@ export const TimelineClipView = memo(function TimelineClipView({
               event.stopPropagation()
               onPointerDown(event, clip, 'trim-start')
             }}
-            className={cn(
-              'absolute inset-y-0 left-0 w-2 cursor-ew-resize bg-white/0 transition-colors hover:bg-white/40',
-              selected && 'bg-accent/70',
-            )}
+            className="absolute inset-y-0 left-0 z-[4] w-[7px] cursor-ew-resize bg-transparent transition-colors hover:bg-white/45"
           />
           <div
             onPointerDown={(event) => {
               event.stopPropagation()
               onPointerDown(event, clip, 'trim-end')
             }}
-            className={cn(
-              'absolute inset-y-0 right-0 w-2 cursor-ew-resize bg-white/0 transition-colors hover:bg-white/40',
-              selected && 'bg-accent/70',
-            )}
+            className="absolute inset-y-0 right-0 z-[4] w-[7px] cursor-ew-resize bg-transparent transition-colors hover:bg-white/45"
           />
         </>
       ) : null}

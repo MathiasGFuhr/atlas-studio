@@ -46,6 +46,7 @@ function resolveWasmPath(): string {
     /* ignore — fallbacks below */
   }
 
+  const appRoot = typeof app?.getAppPath === 'function' ? app.getAppPath() : process.cwd()
   const candidates = [
     // Empacotado (extraResources)
     path.join(process.resourcesPath ?? '', 'sql-wasm.wasm'),
@@ -54,8 +55,8 @@ function resolveWasmPath(): string {
     path.join(process.cwd(), 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm'),
     // Resolução via package sql.js (asar ou node_modules)
     sqlJsDist,
-    path.join(app.getAppPath(), 'resources', 'sql-wasm.wasm'),
-    path.join(app.getAppPath(), 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm'),
+    path.join(appRoot, 'resources', 'sql-wasm.wasm'),
+    path.join(appRoot, 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm'),
   ].filter(Boolean)
 
   for (const candidate of candidates) {
@@ -178,6 +179,11 @@ export async function initDatabase(workspaceRoot: string): Promise<AppDatabase> 
     );
 
     CREATE TABLE IF NOT EXISTS settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS app_settings (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
     );

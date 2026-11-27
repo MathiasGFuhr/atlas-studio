@@ -3,8 +3,64 @@ import react from '@vitejs/plugin-react'
 import electron from 'vite-plugin-electron/simple'
 import tailwindcss from '@tailwindcss/vite'
 import fs from 'node:fs'
+import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+
+function cleanElectronMainChunksPlugin(): Plugin {
+  return {
+    name: 'clean-atlas-electron-main-chunks',
+    apply: 'build',
+    buildStart() {
+      const dir = path.resolve('dist-electron')
+      if (!fs.existsSync(dir)) return
+      // Main e preload compartilham o diretório. Limpa apenas saídas JS do
+      // Rollup antes do main; splash, MCP, hooks .mjs e preload.cjs ficam intactos.
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (!entry.isFile() || !/\.js(?:\.map)?$/i.test(entry.name)) continue
+        fs.rmSync(path.join(dir, entry.name), { force: true })
+      }
+    },
+  }
+}
+
+function emitFlowPilotCompatHooksPlugin(): Plugin {
+  return {
+    name: 'emit-atlas-flowpilot-compat-hooks',
+    closeBundle() {
+      try {
+        const req = createRequire(import.meta.url)
+        const esbuild = req('esbuild') as typeof import('esbuild')
+        const outDir = path.resolve('dist-electron')
+        fs.mkdirSync(outDir, { recursive: true })
+        esbuild.buildSync({
+          entryPoints: [path.resolve('src/main/services/aiStudio/flowPilotSelectorCompatHooks.ts')],
+          bundle: true,
+          platform: 'node',
+          target: 'node20',
+          format: 'esm',
+          outfile: path.join(outDir, 'flowpilot-selector-compat-hooks.mjs'),
+          sourcemap: false,
+          logLevel: 'silent',
+        })
+        esbuild.buildSync({
+          entryPoints: [path.resolve('src/main/services/aiStudio/flowPilotSelectorCompatRegister.ts')],
+          // O registrador importa o registro de revisões (flowCompat/*): precisa ser autossuficiente (bundle),
+          // pois o Node ESM não resolve imports sem extensão a partir de dist-electron.
+          bundle: true,
+          platform: 'node',
+          target: 'node20',
+          format: 'esm',
+          outfile: path.join(outDir, 'flowpilot-selector-compat-register.mjs'),
+          sourcemap: false,
+          logLevel: 'silent',
+        })
+      } catch (err) {
+        console.warn('[atlas-build] Falha ao compilar hooks de compatibilidade do FlowPilot:', err)
+      }
+    },
+  }
+}
 
 function stripE2eArtifactsPlugin(): Plugin {
   return {
@@ -33,6 +89,8 @@ function copySplashPlugin(): Plugin {
       if (!fs.existsSync(src)) return
       fs.mkdirSync(dest, { recursive: true })
       fs.cpSync(src, dest, { recursive: true })
+      // A versão grande permanece como fonte no projeto, mas não entra no app empacotado.
+      fs.rmSync(path.join(dest, 'logo.png'), { force: true })
     },
   }
 }
@@ -63,7 +121,12 @@ export default defineConfig(({ command }) => ({
       main: {
         entry: 'src/main/index.ts',
         vite: {
-          plugins: [stripE2eArtifactsPlugin(), copySplashPlugin()],
+          plugins: [
+            cleanElectronMainChunksPlugin(),
+            stripE2eArtifactsPlugin(),
+            copySplashPlugin(),
+            emitFlowPilotCompatHooksPlugin(),
+          ],
           build: {
             outDir: 'dist-electron',
             emptyOutDir: false,

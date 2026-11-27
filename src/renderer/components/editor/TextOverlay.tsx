@@ -1,4 +1,4 @@
-import { memo, useSyncExternalStore, type CSSProperties } from 'react'
+import { lazy, memo, Suspense, useSyncExternalStore, type CSSProperties } from 'react'
 import { resolveAnimationStyle } from '@shared/editor/animationsCatalog'
 import { normalizeTextMotionId } from '@shared/editor/textMotionsCatalog'
 import {
@@ -9,7 +9,29 @@ import {
 import type { EditorClip } from '@shared/editor/types'
 import { clipDuration } from '@shared/editor/timelineOps'
 import type { PlaybackStore } from '../../lib/editor/playbackStore'
-import { KineticText } from './KineticText'
+
+const KineticText = lazy(() =>
+  import('./KineticText').then((module) => ({ default: module.KineticText })),
+)
+
+function DeferredKineticText({
+  text,
+  motionId,
+  localTime,
+  style,
+}: {
+  text: string
+  motionId: ReturnType<typeof normalizeTextMotionId>
+  localTime: number
+  style: CSSProperties
+}) {
+  if (motionId === 'none') return <p style={style}>{text}</p>
+  return (
+    <Suspense fallback={<p style={style}>{text}</p>}>
+      <KineticText text={text} motionId={motionId} localTime={localTime} style={style} />
+    </Suspense>
+  )
+}
 
 function styleMap(style: ResolvedTextLayerStyle, frameHeight: number): CSSProperties {
   return {
@@ -96,7 +118,7 @@ export const TextOverlay = memo(function TextOverlay({
         }
       >
         {presentation.title ? (
-          <KineticText
+          <DeferredKineticText
             text={presentation.title}
             motionId={motionId}
             localTime={local}
@@ -104,7 +126,7 @@ export const TextOverlay = memo(function TextOverlay({
           />
         ) : null}
         {presentation.subtitle && presentation.subtitleStyle ? (
-          <KineticText
+          <DeferredKineticText
             text={presentation.subtitle}
             motionId={motionId}
             localTime={Math.max(0, local - 0.12)}

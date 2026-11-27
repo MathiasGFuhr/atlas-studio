@@ -15,14 +15,17 @@ import {
   EDITOR_EFFECT_ASSET_PREFIX,
   EDITOR_TEXT_ASSET_PREFIX,
   isEffectClip,
+  isMotionTextClip,
   isTextClip,
 } from '../../../shared/editor/timelineOps'
 import {
   editorOutputSize,
   type EditorExportClipsResult,
+  type EditorExportFormat,
   type EditorExportResolution,
   type EditorTimeline,
 } from '../../../shared/editor/types'
+import { renderTimelineMotionOverlays } from './motionTitleExportRenderer'
 
 /** Acima disso o grafo vai para arquivo: a linha de comando do Windows tem limite de ~32k. */
 const INLINE_FILTER_LIMIT = 6000
@@ -42,7 +45,8 @@ export async function exportEditorProject(input: {
   projectId: string
   outputPath: string
   resolution: EditorExportResolution
-  onProgress: (percent: number) => void
+  format?: EditorExportFormat
+  onProgress: (percent: number, detailMessage?: string) => void
   timelineOverride?: EditorTimeline
   skipSetLastExport?: boolean
   videoOnly?: boolean
@@ -82,52 +86,81 @@ export async function exportEditorProject(input: {
 
   const size = editorOutputSize(timeline.aspect, input.resolution)
   const outputPath = path.resolve(input.outputPath)
+  const transparentBackground = input.format === 'mov-alpha'
   const workDir = path.join(
     path.dirname(outputPath),
     `.atlas-editor-${project.id.slice(0, 8)}-${randomUUID().slice(0, 8)}`,
   )
-  const plan = buildEditorExportPlan({
-    timeline,
-    assets,
-    ...size,
-    outputPath,
-    videoOnly: input.videoOnly,
-    maxQuality: input.maxQuality,
-  })
 
-  const args = ['-y', '-hide_banner', ...plan.inputArgs]
-  if (plan.filterGraph.length > INLINE_FILTER_LIMIT) {
-    fs.mkdirSync(workDir, { recursive: true })
-    const scriptPath = path.join(workDir, 'graph.txt')
-    fs.writeFileSync(scriptPath, plan.filterGraph, 'utf8')
-    args.push('-filter_complex_script', scriptPath)
-  } else {
-    args.push('-filter_complex', plan.filterGraph)
-  }
-  args.push(...plan.outputArgs)
-
-  logger.info('editor.export.start', {
-    projectId: project.id,
-    duration: plan.duration,
-    visualClips: plan.visualClipCount,
-    audioClips: plan.audioClipCount,
-    width: size.width,
-    height: size.height,
-  })
-
+  const hasMotionClips = timeline.clips.some((clip) => isMotionTextClip(clip))
+  const motionWeight = hasMotionClips ? 45 : 0
   let lastPercent = -1
+
   try {
+    const motionOverlays = hasMotionClips
+      ? await renderTimelineMotionOverlays({
+          timeline,
+          assets,
+          width: size.width,
+          height: size.height,
+          workDir,
+          onProgress: (frac, detail) => {
+            const pct = Math.min(motionWeight, Math.round(frac * motionWeight))
+            if (pct !== lastPercent) {
+              lastPercent = pct
+              input.onProgress(pct, `${detail} (${pct}%)`)
+            }
+          },
+        })
+      : {}
+
+    const plan = buildEditorExportPlan({
+      timeline,
+      assets,
+      motionOverlays,
+      ...size,
+      outputPath,
+      videoOnly: input.videoOnly,
+      maxQuality: input.maxQuality,
+      transparentBackground,
+    })
+
+    const args = ['-y', '-hide_banner', ...plan.inputArgs]
+    if (plan.filterGraph.length > INLINE_FILTER_LIMIT) {
+      fs.mkdirSync(workDir, { recursive: true })
+      const scriptPath = path.join(workDir, 'graph.txt')
+      fs.writeFileSync(scriptPath, plan.filterGraph, 'utf8')
+      args.push('-filter_complex_script', scriptPath)
+    } else {
+      args.push('-filter_complex', plan.filterGraph)
+    }
+    args.push(...plan.outputArgs)
+
+    logger.info('editor.export.start', {
+      projectId: project.id,
+      duration: plan.duration,
+      visualClips: plan.visualClipCount,
+      audioClips: plan.audioClipCount,
+      motionClips: Object.keys(motionOverlays).length,
+      format: input.format ?? 'mp4',
+      width: size.width,
+      height: size.height,
+    })
+
     await runFfmpegResult(args, {
-      timeoutMs: Math.max(15 * 60_000, Math.round(plan.duration * 10_000)),
+      timeoutMs: Math.max(15 * 60_000, Math.round(plan.duration * 15_000)),
       timeoutMessage: 'O FFmpeg demorou demais para exportar o vídeo.',
       failMessage: 'Falha ao exportar o vídeo.',
       onStderr: (chunk) => {
         const current = parseFfmpegProgressTime(chunk)
         if (current == null) return
-        const percent = ffmpegProgressPercent(current, plan.duration)
+        const rawPct = ffmpegProgressPercent(current, plan.duration)
+        const percent = hasMotionClips
+          ? Math.min(99, motionWeight + Math.round((rawPct / 100) * (100 - motionWeight)))
+          : rawPct
         if (percent === lastPercent) return
         lastPercent = percent
-        input.onProgress(percent)
+        input.onProgress(percent, `Compondo vídeo final... ${percent}%`)
       },
     })
   } finally {

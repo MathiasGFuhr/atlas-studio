@@ -44,6 +44,7 @@ import {
 import { logger } from '../../logging/logger'
 import { createRunpodClient } from '../runpod'
 import { ComfyClient } from '../ComfyClient'
+import { sqliteComfyStore } from '../comfyStore'
 import { summarizeGpuType, summarizeNetworkVolume, summarizeV2Pod } from './mapRunpodV2'
 import { getLtxEnvironmentPlan, saveLtxEnvironmentPlan } from './ltxEnvironmentService'
 import { getLtxDetectionSnapshot, saveLtxDetectionSnapshot } from './ltxDetectionStore'
@@ -83,17 +84,11 @@ function fingerprintAccount(apiKey: string): string | null {
 }
 
 async function inspectModelsViaComfy(
-  baseUrl: string,
+  client: ComfyClient,
   networkMounts: Array<{ volumeId: string; path: string }>,
   selectedVolumeId: string | null,
 ): Promise<LtxDetectedModel[]> {
-  const getJson = async (route: string) => {
-    const response = await fetch(`${baseUrl.replace(/\/+$/, '')}${route}`, {
-      signal: AbortSignal.timeout(120_000),
-    })
-    if (!response.ok) throw new Error(`${route} → ${response.status}`)
-    return response.json()
-  }
+  const getJson = async (route: string) => client.getOptionalJson<unknown>(route, 120_000)
 
   let folderMeta: Array<{ name: string; folders?: string[] }> = []
   try {
@@ -272,7 +267,7 @@ export async function detectAndConfigureLtxEnvironment(
 
   if (baseUrl) {
     try {
-      const client = new ComfyClient(baseUrl)
+      const client = new ComfyClient(baseUrl, sqliteComfyStore.getComfyAuthTokenSafe())
       const raw = await client.systemStatsRaw()
       comfyAccessible = true
       comfyVersion = raw.system?.comfyui_version ?? null
@@ -285,7 +280,7 @@ export async function detectAndConfigureLtxEnvironment(
         : null
       availableClassTypes = await client.listObjectInfoClassTypes().catch(() => [])
       models = await inspectModelsViaComfy(
-        baseUrl,
+        client,
         ltxPodSummary?.networkMounts ?? [],
         selectedVolume?.id ?? null,
       )

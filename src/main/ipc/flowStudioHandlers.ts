@@ -1,0 +1,508 @@
+import fs from 'node:fs'
+import { BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { IPC } from '../../shared/types'
+import type { FlowBridgeCommand, FlowSceneStatus } from '../../shared/flowStudio'
+import type {
+  FlowBatchImportEntry,
+  FlowImageApprovalStatus,
+  FlowImageRefType,
+  FlowProviderId,
+  FlowRefScopeOverride,
+  FlowVideoApprovalPolicy,
+  FlowVideoBatchFlowProjectMode,
+  FlowVideoBatchMode,
+  FlowVideoBatchWaitPolicy,
+  FlowVideoGenerationSettings,
+  FlowVideoSceneMode,
+} from '../../shared/flowVideo'
+import { flowImagesRegistry } from '../repositories/flowImagesRegistry'
+import { flowStudioRepository } from '../repositories/flowStudioRepository'
+import { flowStudioService, resolveFlowExtensionDir } from '../services/flow'
+import { flowVideoQueueService } from '../services/flow/video/FlowVideoQueueService'
+
+export function registerFlowStudioHandlers() {
+  ipcMain.handle(IPC.flowStudio.getStatus, () => flowStudioService.getStatus())
+
+  ipcMain.handle(IPC.flowStudio.regenerateToken, () => flowStudioService.regenerateToken())
+
+  ipcMain.handle(IPC.flowStudio.setActiveProject, (_e, projectId: string | null) =>
+    flowStudioService.setActiveProject(projectId),
+  )
+
+  ipcMain.handle(IPC.flowStudio.getSnapshot, (_e, projectId?: string | null) =>
+    projectId ? flowStudioService.getProjectSnapshot(projectId) : flowStudioService.getActiveSnapshot(),
+  )
+
+  ipcMain.handle(
+    IPC.flowStudio.updateQueueOptions,
+    (_e, input: { concurrency?: number; dispatchDelayMs?: number }) =>
+      flowStudioService.updateQueueOptions(input ?? {}),
+  )
+
+  ipcMain.handle(
+    IPC.flowStudio.upsertTag,
+    (
+      _e,
+      input: {
+        projectId: string
+        name: string
+        alias?: string
+        imagePaths?: string[]
+      },
+    ) => {
+      if (input.imagePaths !== undefined) {
+        const before = flowStudioRepository
+          .listTags(input.projectId)
+          .find((t) => t.name.toLowerCase() === input.name.trim().toLowerCase())
+        if (before) {
+          const nextLower = new Set(input.imagePaths.map((p) => p.trim().toLowerCase()))
+          const removed = before.imagePaths.filter((p) => !nextLower.has(p.trim().toLowerCase()))
+          if (removed.length > 0) {
+            flowStudioService.recordManualRemovals(input.projectId, { removedPaths: removed })
+          }
+        }
+      }
+      flowStudioRepository.upsertTag(input)
+      flowStudioService.syncProjectFolderReferences(input.projectId, false)
+      return flowStudioService.notifySnapshotChanged(input.projectId)
+    },
+  )
+
+  ipcMain.handle(IPC.flowStudio.removeTag, (_e, input: { projectId: string; tagId: string }) => {
+    const existing = flowStudioRepository.listTags(input.projectId).find((t) => t.id === input.tagId)
+    if (existing) {
+      flowStudioService.recordManualRemovals(input.projectId, {
+        removedTagNormalized: existing.normalizedName,
+      })
+    }
+    flowStudioRepository.removeTag(input.projectId, input.tagId)
+    return flowStudioService.notifySnapshotChanged(input.projectId)
+  })
+
+  ipcMain.handle(
+    IPC.flowStudio.setTagOnAllScenes,
+    (_e, input: { projectId: string; tagName: string; enabled: boolean }) => {
+      flowStudioRepository.setTagOnAllScenes(input.projectId, input.tagName, Boolean(input.enabled))
+      return flowStudioService.notifySnapshotChanged(input.projectId)
+    },
+  )
+
+  ipcMain.handle(
+    IPC.flowStudio.copyTagsFromProject,
+    (_e, input: { sourceProjectId: string; targetProjectId: string }) => {
+      flowStudioRepository.copyTagsFromProject(input.sourceProjectId, input.targetProjectId)
+      return flowStudioService.notifySnapshotChanged(input.targetProjectId)
+    },
+  )
+
+  ipcMain.handle(IPC.flowStudio.syncFolder, (_e, projectId: string) =>
+    flowStudioService.syncFolderNow(projectId),
+  )
+
+  ipcMain.handle(
+    IPC.flowStudio.importPrompts,
+    (_e, input: { projectId: string; entries: Array<{ number: number; text: string }> }) => {
+      flowStudioRepository.replaceScenesFromPrompts(input.projectId, input.entries ?? [])
+      flowStudioService.syncProjectFolderReferences(input.projectId, false)
+      return flowStudioService.notifySnapshotChanged(input.projectId)
+    },
+  )
+
+  ipcMain.handle(
+    IPC.flowStudio.updateScene,
+    (
+      _e,
+      input: {
+        projectId: string
+        sceneNumber: number
+        patch: {
+          prompt?: string
+          tagNames?: string[]
+          extraImagePaths?: string[]
+          status?: FlowSceneStatus
+          errorMessage?: string | null
+          outputPath?: string | null
+        }
+      },
+    ) => {
+      flowStudioRepository.updateScene(input.projectId, input.sceneNumber, input.patch ?? {})
+      return flowStudioService.notifySnapshotChanged(input.projectId)
+    },
+  )
+
+  ipcMain.handle(
+    IPC.flowStudio.resetStatuses,
+    (_e, input: { projectId: string; onlyErrors?: boolean }) => {
+      const onlyErrors = Boolean(input.onlyErrors)
+      flowStudioRepository.resetSceneStatuses(input.projectId, onlyErrors)
+      const next = flowStudioService.notifySnapshotChanged(input.projectId)
+      flowStudioService.sendCommand({
+        type: 'RESET_PROJECT',
+        projectId: input.projectId,
+        onlyErrors,
+      })
+      return next
+    },
+  )
+
+  ipcMain.handle(IPC.flowStudio.clearScenes, (_e, projectId: string) => {
+    flowStudioService.recordManualClearScenes(projectId)
+    flowStudioRepository.clearScenes(projectId)
+    const next = flowStudioService.notifySnapshotChanged(projectId)
+    flowStudioService.sendCommand({ type: 'RESET_PROJECT', projectId })
+    return next
+  })
+
+  ipcMain.handle(IPC.flowStudio.sendCommand, (_e, command: FlowBridgeCommand) =>
+    flowStudioService.sendCommand(command),
+  )
+
+  ipcMain.handle(IPC.flowStudio.openExtensionFolder, async () => {
+    const dir = resolveFlowExtensionDir()
+    if (!dir || !fs.existsSync(dir)) {
+      throw new Error('Pasta da extensão ainda não gerada. Rode o build da extensão primeiro.')
+    }
+    const err = await shell.openPath(dir)
+    if (err) throw new Error(err)
+    return dir
+  })
+
+  // -------------------------------------------------------------------------
+  // Atlas Flow Vídeos + Registro Unificado Images
+  // -------------------------------------------------------------------------
+
+  ipcMain.handle(
+    IPC.flowVideo.getWorkspace,
+    (_e, input: { projectId: string; activeBatchId?: string | null }) =>
+      flowVideoQueueService.getWorkspaceSnapshot(input.projectId, input.activeBatchId),
+  )
+
+  ipcMain.handle(IPC.flowVideo.getCapabilities, (_e, providerId?: string) =>
+    flowVideoQueueService.getCapabilities(providerId),
+  )
+
+  ipcMain.handle(IPC.flowVideo.getProviderConfig, () =>
+    flowVideoQueueService.getProviderConfigSummary(),
+  )
+
+  ipcMain.handle(
+    IPC.flowVideo.updateProviderConfig,
+    (
+      _e,
+      patch: {
+        activeProviderId?: FlowProviderId
+        mcpCommand?: string
+        mcpArgs?: string[]
+        localHttpUrl?: string
+        flowpilotHttpUrl?: string
+        authToken?: string | null
+        autoStartFlowPilot?: boolean
+        flowpilotInstallDir?: string | null
+      },
+    ) => flowVideoQueueService.updateProviderConfig(patch),
+  )
+
+  ipcMain.handle(IPC.flowVideo.startFlowPilot, () =>
+    flowVideoQueueService.startFlowPilotService(),
+  )
+  ipcMain.handle(IPC.flowVideo.stopFlowPilot, () =>
+    flowVideoQueueService.stopFlowPilotService(),
+  )
+  ipcMain.handle(IPC.flowVideo.openFlowLogin, () =>
+    flowVideoQueueService.openFlowPilotLogin(),
+  )
+
+  ipcMain.handle(IPC.flowVideo.runDoctor, () => flowVideoQueueService.runFlowPilotDoctor())
+  ipcMain.handle(IPC.flowVideo.runSelftest, () => flowVideoQueueService.runFlowPilotSelftest())
+  ipcMain.handle(IPC.flowVideo.listFlowProjects, () => flowVideoQueueService.listFlowPilotProjects())
+  ipcMain.handle(IPC.flowVideo.getCredits, (_e, readFlowBalance?: boolean) =>
+    flowVideoQueueService.getFlowPilotCredits(Boolean(readFlowBalance)),
+  )
+  ipcMain.handle(
+    IPC.flowVideo.listProjectMedia,
+    (_e, input: { flowProjectId: string; limit?: number }) =>
+      flowVideoQueueService.listFlowPilotProjectMedia(input.flowProjectId, input.limit),
+  )
+  ipcMain.handle(
+    IPC.flowVideo.downloadExistingMedia,
+    (
+      _e,
+      input: {
+        projectId: string
+        batchId: string
+        sceneNumber: number
+        mediaId: string
+        flowProjectId?: string
+        upscale?: 'original' | '1080p' | '4k'
+      },
+    ) => flowVideoQueueService.downloadExistingFlowPilotMedia(input),
+  )
+
+  ipcMain.handle(IPC.flowVideo.syncImages, (_e, projectId: string) =>
+    flowImagesRegistry.syncProjectImages(projectId),
+  )
+
+  ipcMain.handle(
+    IPC.flowVideo.updateImageMeta,
+    (
+      _e,
+      input: {
+        imageId: string
+        patch: {
+          name?: string
+          type?: FlowImageRefType
+          approvalStatus?: FlowImageApprovalStatus
+          reusable?: boolean
+          tagKey?: string | null
+          uploadRightsConsented?: boolean
+        }
+      },
+    ) => flowVideoQueueService.updateImageMeta(input.imageId, input.patch),
+  )
+
+  ipcMain.handle(
+    IPC.flowVideo.createBatch,
+    (
+      _e,
+      input: {
+        projectId: string
+        title?: string
+        mode?: FlowVideoBatchMode
+        approvalPolicy?: FlowVideoApprovalPolicy
+        batchWaitPolicy?: FlowVideoBatchWaitPolicy
+        concurrency?: number
+        flowProjectMode?: FlowVideoBatchFlowProjectMode
+        flowProjectId?: string | null
+        flowProjectTitle?: string | null
+      },
+    ) => flowVideoQueueService.createBatch(input),
+  )
+
+  ipcMain.handle(
+    IPC.flowVideo.updateBatch,
+    (
+      _e,
+      input: {
+        batchId: string
+        patch: Partial<{
+          title: string
+          mode: FlowVideoBatchMode
+          approvalPolicy: FlowVideoApprovalPolicy
+          batchWaitPolicy: FlowVideoBatchWaitPolicy
+          concurrency: number
+          flowProjectMode: FlowVideoBatchFlowProjectMode
+          flowProjectId: string | null
+          flowProjectTitle: string | null
+          batchRefOverrides: FlowRefScopeOverride
+          defaultSettings: FlowVideoGenerationSettings
+        }>
+      },
+    ) => flowVideoQueueService.updateBatch(input.batchId, input.patch),
+  )
+
+  ipcMain.handle(
+    IPC.flowVideo.importScenes,
+    (
+      _e,
+      input: { batchId: string; entries: FlowBatchImportEntry[]; replaceExisting?: boolean },
+    ) => flowVideoQueueService.importScenes(input.batchId, input.entries, Boolean(input.replaceExisting)),
+  )
+
+  ipcMain.handle(
+    IPC.flowVideo.addScene,
+    (
+      _e,
+      input: {
+        batchId: string
+        mode?: FlowVideoSceneMode
+        imagePrompt?: string
+        motionPrompt?: string
+        videoPrompt?: string
+        useApprovedImageId?: string | null
+        refOverrides?: FlowRefScopeOverride
+        settings?: Partial<FlowVideoGenerationSettings>
+      },
+    ) => flowVideoQueueService.addScene(input.batchId, input),
+  )
+
+  ipcMain.handle(
+    IPC.flowVideo.updateScene,
+    (
+      _e,
+      input: {
+        sceneId: string
+        patch: Partial<{
+          mode: FlowVideoSceneMode
+          imagePrompt: string
+          motionPrompt: string
+          videoPrompt: string
+          useApprovedImageId: string | null
+          selectedImageAssetId: string | null
+          selectedVideoAssetId: string | null
+          refOverrides: FlowRefScopeOverride
+          settings: FlowVideoGenerationSettings
+        }>
+      },
+    ) => flowVideoQueueService.updateScene(input.sceneId, input.patch),
+  )
+
+  ipcMain.handle(IPC.flowVideo.duplicateScene, (_e, sceneId: string) =>
+    flowVideoQueueService.duplicateScene(sceneId),
+  )
+
+  ipcMain.handle(
+    IPC.flowVideo.reorderScenes,
+    (_e, input: { batchId: string; orderedSceneIds: string[] }) =>
+      flowVideoQueueService.reorderScenes(input.batchId, input.orderedSceneIds),
+  )
+
+  ipcMain.handle(
+    IPC.flowVideo.removeScenes,
+    (_e, input: { batchId: string; sceneIds: string[] }) =>
+      flowVideoQueueService.removeScenes(input.batchId, input.sceneIds),
+  )
+
+  ipcMain.handle(
+    IPC.flowVideo.startBatch,
+    (_e, input: { batchId: string; onlySceneIds?: string[]; confirmedPaidRun?: boolean }) =>
+      flowVideoQueueService.startBatch(input.batchId, {
+        onlySceneIds: input.onlySceneIds,
+        confirmedPaidRun: input.confirmedPaidRun,
+      }),
+  )
+
+  ipcMain.handle(IPC.flowVideo.pauseBatch, (_e, batchId: string) =>
+    flowVideoQueueService.pauseBatch(batchId),
+  )
+
+  ipcMain.handle(IPC.flowVideo.resumeBatch, (_e, batchId: string) =>
+    flowVideoQueueService.resumeBatch(batchId),
+  )
+
+  ipcMain.handle(
+    IPC.flowVideo.cancelPendingOrActive,
+    (_e, input: { batchId: string; sceneIds?: string[] }) =>
+      flowVideoQueueService.cancelPendingOrActive(input.batchId, input.sceneIds),
+  )
+
+  ipcMain.handle(
+    IPC.flowVideo.retryFailed,
+    (_e, input: { batchId: string; confirmedPaidRun?: boolean }) =>
+      flowVideoQueueService.retryFailedScenes(input.batchId, Boolean(input.confirmedPaidRun)),
+  )
+
+  ipcMain.handle(
+    IPC.flowVideo.regenerateScene,
+    (
+      _e,
+      input: { sceneId: string; target: 'auto' | 'image' | 'video'; confirmedPaidRun?: boolean },
+    ) => flowVideoQueueService.regenerateScene(input.sceneId, input.target, Boolean(input.confirmedPaidRun)),
+  )
+
+  ipcMain.handle(
+    IPC.flowVideo.approveSceneImage,
+    (_e, input: { sceneId: string; assetId: string }) =>
+      flowVideoQueueService.approveSceneImage(input.sceneId, input.assetId),
+  )
+
+  ipcMain.handle(
+    IPC.flowVideo.rejectSceneImage,
+    (_e, input: { sceneId: string; assetId: string }) =>
+      flowVideoQueueService.rejectSceneImage(input.sceneId, input.assetId),
+  )
+
+  ipcMain.handle(
+    IPC.flowVideo.selectSceneVideoVersion,
+    (_e, input: { sceneId: string; assetId: string }) =>
+      flowVideoQueueService.selectSceneVideoVersion(input.sceneId, input.assetId),
+  )
+
+  ipcMain.handle(
+    IPC.flowVideo.confirmReconciliation,
+    (_e, input: { sceneId: string; confirmedPaidRun?: boolean }) =>
+      flowVideoQueueService.confirmReconciliationAndRetry(
+        input.sceneId,
+        Boolean(input.confirmedPaidRun),
+      ),
+  )
+
+  ipcMain.handle(
+    IPC.flowVideo.exportAsset,
+    async (_e, input: { assetId: string; targetFolder?: string }) => {
+      let folder = input.targetFolder?.trim()
+      if (!folder) {
+        const win = BrowserWindow.getFocusedWindow() ?? undefined
+        const picked = await dialog.showOpenDialog(win!, {
+          title: 'Escolher pasta para exportar arquivo',
+          properties: ['openDirectory', 'createDirectory'],
+        })
+        if (picked.canceled || !picked.filePaths[0]) return null
+        folder = picked.filePaths[0]
+      }
+      return flowVideoQueueService.exportAssetToFolder(input.assetId, folder)
+    },
+  )
+
+  ipcMain.handle(
+    IPC.flowVideo.exportBatch,
+    async (_e, input: { batchId: string; targetFolder?: string; includeMetadata?: boolean }) => {
+      let folder = input.targetFolder?.trim()
+      if (!folder) {
+        const win = BrowserWindow.getFocusedWindow() ?? undefined
+        const picked = await dialog.showOpenDialog(win!, {
+          title: 'Escolher pasta para exportar lote do Flow Vídeos',
+          properties: ['openDirectory', 'createDirectory'],
+        })
+        if (picked.canceled || !picked.filePaths[0]) return null
+        folder = picked.filePaths[0]
+      }
+      return flowVideoQueueService.exportBatchToFolder(
+        input.batchId,
+        folder,
+        input.includeMetadata ?? true,
+      )
+    },
+  )
+
+  ipcMain.handle(IPC.flowVideo.listProjectSummaries, () => flowVideoQueueService.listProjectSummaries())
+  ipcMain.handle(IPC.flowVideo.getDefaultProjectRoot, () => flowVideoQueueService.getDefaultProjectRoot())
+  ipcMain.handle(
+    IPC.flowVideo.createFlowProject,
+    (
+      _e,
+      input: {
+        name: string
+        projectFolderPath?: string | null
+        useDefaultRoot?: boolean
+        flowProjectMode?: FlowVideoBatchFlowProjectMode
+        flowProjectId?: string | null
+        flowProjectTitle?: string | null
+      },
+    ) => flowVideoQueueService.createFlowProject(input),
+  )
+  ipcMain.handle(IPC.flowVideo.duplicateFlowProject, (_e, projectId: string) =>
+    flowVideoQueueService.duplicateFlowProject(projectId),
+  )
+  ipcMain.handle(IPC.flowVideo.softDeleteScene, (_e, sceneId: string) =>
+    flowVideoQueueService.softDeleteScene(sceneId),
+  )
+  ipcMain.handle(IPC.flowVideo.restoreScene, (_e, sceneId: string) =>
+    flowVideoQueueService.restoreScene(sceneId),
+  )
+  ipcMain.handle(
+    IPC.flowVideo.purgeScene,
+    (_e, input: { projectId: string; sceneId: string }) =>
+      flowVideoQueueService.purgeScene(input.projectId, input.sceneId),
+  )
+  ipcMain.handle(IPC.flowVideo.softDeleteAsset, (_e, assetId: string) =>
+    flowVideoQueueService.softDeleteAsset(assetId),
+  )
+  ipcMain.handle(IPC.flowVideo.restoreAsset, (_e, assetId: string) =>
+    flowVideoQueueService.restoreAsset(assetId),
+  )
+  ipcMain.handle(
+    IPC.flowVideo.purgeAsset,
+    (_e, input: { projectId: string; assetId: string }) =>
+      flowVideoQueueService.purgeAsset(input.projectId, input.assetId),
+  )
+}

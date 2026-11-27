@@ -9,7 +9,13 @@ import { QuickPromptLibrary } from './QuickPromptLibrary'
  *
  * `projectId` é opcional: sem projeto, só os prompts globais aparecem.
  */
-export function QuickPromptsPanel({ projectId }: { projectId?: string | null }) {
+export function QuickPromptsPanel({
+  projectId,
+  breadcrumb,
+}: {
+  projectId?: string | null
+  breadcrumb?: string
+}) {
   const [copied, setCopied] = useState<string | null>(null)
 
   const markCopied = useCallback((key: string) => {
@@ -23,7 +29,12 @@ export function QuickPromptsPanel({ projectId }: { projectId?: string | null }) 
 
   return (
     <div data-tour="page-actions" className="h-full min-h-0">
-      <QuickPromptLibrary projectId={projectId ?? null} copied={copied} onCopied={markCopied} />
+      <QuickPromptLibrary
+        projectId={projectId ?? null}
+        breadcrumb={breadcrumb}
+        copied={copied}
+        onCopied={markCopied}
+      />
     </div>
   )
 }

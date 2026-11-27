@@ -1,10 +1,11 @@
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type { ReadableStream as WebReadableStream } from 'node:stream/web'
 import type { ComfyApiWorkflow, ComfyConnectionInfo, ComfyOutputFile } from '../../../shared/comfy'
-import { normalizeComfyBaseUrl } from '../../../shared/comfy'
+import { DEFAULT_COMFY_HTTP_AUTH, normalizeComfyBaseUrl } from '../../../shared/comfy'
 import { uniqueExistingVideoPath } from './outputDir'
 
 const SHORT_TIMEOUT_MS = 30_000
@@ -13,6 +14,67 @@ const DOWNLOAD_TIMEOUT_MS = 20 * 60_000
 
 /** Falha de rede (pod desligado, URL errada): não conta como erro da cena. */
 export class ComfyUnreachableError extends Error {}
+
+export type ComfyClientOptions = {
+  authToken?: string | null
+  fetchFn?: typeof fetch
+}
+
+type ComfyAuthCandidate = {
+  id: string
+  authorization?: string
+  queryToken?: string
+}
+
+const resolvedAuthModeCache = new Map<string, ComfyAuthCandidate>()
+
+export function clearComfyAuthModeCache(): void {
+  resolvedAuthModeCache.clear()
+}
+
+function encodeBasic(userPass: string): string {
+  return `Basic ${Buffer.from(userPass, 'utf8').toString('base64')}`
+}
+
+function buildAuthCandidates(secret: string, wwwAuthenticate?: string | null): ComfyAuthCandidate[] {
+  const trimmed = secret.trim()
+  if (!trimmed) return []
+  if (/^(Basic|Bearer)\s+\S+/i.test(trimmed)) {
+    const normalizedScheme = trimmed.replace(/^(basic|bearer)/i, (m) =>
+      m.toLowerCase() === 'basic' ? 'Basic' : 'Bearer',
+    )
+    return [{ id: 'explicit', authorization: normalizedScheme }]
+  }
+  if (trimmed.includes(':')) {
+    return [{ id: 'basic-explicit', authorization: encodeBasic(trimmed) }]
+  }
+  const prefersBasic = /basic/i.test(wwwAuthenticate ?? '')
+  const bearer: ComfyAuthCandidate = { id: 'bearer', authorization: `Bearer ${trimmed}` }
+  const queryToken: ComfyAuthCandidate = { id: 'query-token', queryToken: trimmed }
+  const basicUser: ComfyAuthCandidate = { id: 'basic-user', authorization: encodeBasic(`user:${trimmed}`) }
+  const basicAdmin: ComfyAuthCandidate = { id: 'basic-admin', authorization: encodeBasic(`admin:${trimmed}`) }
+  const basicComfy: ComfyAuthCandidate = { id: 'basic-comfyui', authorization: encodeBasic(`comfyui:${trimmed}`) }
+
+  if (prefersBasic) {
+    return [basicUser, basicAdmin, basicComfy, bearer]
+  }
+  return [bearer, queryToken, basicUser, basicAdmin]
+}
+
+export function describeComfyAuthError(
+  route: string,
+  credentialSource: 'default' | 'custom',
+  wwwAuthenticate?: string | null,
+): string {
+  const cleanRoute = route.split('?')[0] || route
+  if (credentialSource === 'custom') {
+    return `Senha ou token recusado pelo ComfyUI (HTTP 401 em ${cleanRoute}). Confira a senha/token nos Logs ou Environment Variables do Pod no RunPod (para Basic Auth use usuario:senha).`
+  }
+  if (/basic/i.test(wwwAuthenticate ?? '')) {
+    return `O ComfyUI recusou a senha padrão (${DEFAULT_COMFY_HTTP_AUTH}) em ${cleanRoute} (HTTP 401). Se este Pod usa outra senha, informe usuario:senha nas Configurações do ComfyUI.`
+  }
+  return `O ComfyUI pediu outra senha ou token em ${cleanRoute} (HTTP 401). Informe a senha/token do Pod nas Configurações do ComfyUI.`
+}
 
 export type ComfyHistoryEntry = {
   status?: { status_str?: string; completed?: boolean; messages?: unknown[] }
@@ -59,6 +121,17 @@ export interface ComfyApi {
   download(file: ComfyOutputFile, destPath: string): Promise<string>
   deleteQueued(promptIds: string[]): Promise<void>
   interrupt(): Promise<void>
+  queueManagerModelInstall?(model: {
+    name: string
+    type: string
+    base: string
+    save_path: string
+    description?: string
+    reference?: string
+    filename: string
+    url: string
+  }): Promise<void>
+  startManagerQueue?(): Promise<void>
 }
 
 function describeNodeErrors(nodeErrors: unknown): string {
@@ -86,28 +159,163 @@ export function comfyExecutionError(entry: ComfyHistoryEntry): string {
 
 export class ComfyClient implements ComfyApi {
   private readonly baseUrl: string
+  private readonly baseQuery: URLSearchParams
+  private readonly authSecret: string
+  private readonly credentialSource: 'default' | 'custom'
+  private readonly authCacheKey: string
+  private readonly fetchFn: typeof fetch
 
-  constructor(baseUrl: string) {
-    this.baseUrl = normalizeComfyBaseUrl(baseUrl)
-    if (!this.baseUrl) throw new Error('Informe a URL do ComfyUI nas Configurações.')
+  constructor(baseUrl: string, authOrOptions?: string | null | ComfyClientOptions) {
+    const normalized = normalizeComfyBaseUrl(baseUrl)
+    if (!normalized) throw new Error('Informe a URL do ComfyUI nas Configurações.')
+
+    const opts: ComfyClientOptions =
+      typeof authOrOptions === 'string' || authOrOptions == null
+        ? { authToken: authOrOptions }
+        : authOrOptions
+
+    let cleanBase = normalized
+    let baseQuery = new URLSearchParams()
+    let inlineSecret = ''
+
+    try {
+      const parsed = new URL(normalized)
+      if (parsed.username || parsed.password) {
+        const user = decodeURIComponent(parsed.username)
+        const pass = decodeURIComponent(parsed.password)
+        inlineSecret = `${user}:${pass}`
+        parsed.username = ''
+        parsed.password = ''
+      }
+      baseQuery = new URLSearchParams(parsed.search)
+      parsed.search = ''
+      parsed.hash = ''
+      cleanBase = parsed.toString().replace(/\/+$/, '')
+    } catch {
+      cleanBase = normalized
+    }
+
+    const explicitSecret = opts.authToken?.trim() ?? ''
+    const queryToken = baseQuery.get('token')?.trim() ?? ''
+    const customSecret = explicitSecret || inlineSecret || queryToken
+    this.baseUrl = cleanBase
+    this.baseQuery = baseQuery
+    this.credentialSource = customSecret ? 'custom' : 'default'
+    this.authSecret = customSecret || DEFAULT_COMFY_HTTP_AUTH
+    this.authCacheKey = `${this.baseUrl}#${this.credentialSource}:${createHash('sha256')
+      .update(this.authSecret)
+      .digest('hex')
+      .slice(0, 12)}`
+    this.fetchFn = opts.fetchFn ?? fetch
   }
 
-  private async request(route: string, init: RequestInit = {}, timeoutMs = SHORT_TIMEOUT_MS) {
+  private buildUrl(route: string, extraToken?: string): string {
+    const [pathname, rawQuery = ''] = route.split('?')
+    const normalizedPath = pathname.startsWith('/') ? pathname : `/${pathname}`
+    const merged = new URLSearchParams(this.baseQuery)
+    if (rawQuery) {
+      for (const [k, v] of new URLSearchParams(rawQuery)) {
+        merged.set(k, v)
+      }
+    }
+    if (extraToken && !merged.has('token')) {
+      merged.set('token', extraToken)
+    }
+    const qs = merged.toString()
+    return `${this.baseUrl}${normalizedPath}${qs ? `?${qs}` : ''}`
+  }
+
+  private mergeHeaders(
+    initHeaders: RequestInit['headers'],
+    candidate?: ComfyAuthCandidate,
+  ): Headers {
+    const headers = new Headers(initHeaders)
+    if (candidate?.authorization && !headers.has('Authorization')) {
+      headers.set('Authorization', candidate.authorization)
+    }
+    return headers
+  }
+
+  private async rawFetch(
+    route: string,
+    init: RequestInit,
+    timeoutMs: number,
+    candidate?: ComfyAuthCandidate,
+  ): Promise<Response> {
+    const url = this.buildUrl(route, candidate?.queryToken)
+    const headers = this.mergeHeaders(init.headers, candidate)
     try {
-      return await fetch(`${this.baseUrl}${route}`, { ...init, signal: AbortSignal.timeout(timeoutMs) })
+      return await this.fetchFn(url, {
+        ...init,
+        headers,
+        signal: AbortSignal.timeout(timeoutMs),
+      })
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
       throw new ComfyUnreachableError(`Não foi possível falar com o ComfyUI (${reason}).`)
     }
   }
 
+  private async request(route: string, init: RequestInit = {}, timeoutMs = SHORT_TIMEOUT_MS): Promise<Response> {
+    const cached = resolvedAuthModeCache.get(this.authCacheKey)
+    const initialCandidates =
+      this.credentialSource === 'default'
+        ? [{ id: 'default-basic', authorization: encodeBasic(DEFAULT_COMFY_HTTP_AUTH) }, { id: 'none' }]
+        : buildAuthCandidates(this.authSecret)
+    const first = cached ?? initialCandidates[0]
+    const firstResponse = await this.rawFetch(route, init, timeoutMs, first)
+
+    if (firstResponse.status !== 401) {
+      if (first && firstResponse.ok) {
+        resolvedAuthModeCache.set(this.authCacheKey, first)
+      }
+      return firstResponse
+    }
+
+    resolvedAuthModeCache.delete(this.authCacheKey)
+
+    const wwwAuth = firstResponse.headers.get('www-authenticate')
+    const fallbacks = (
+      this.credentialSource === 'default'
+        ? initialCandidates
+        : buildAuthCandidates(this.authSecret, wwwAuth)
+    ).filter((item) => item.id !== first?.id)
+
+    let lastResponse = firstResponse
+    for (const candidate of fallbacks) {
+      const retryResponse = await this.rawFetch(route, init, timeoutMs, candidate)
+      lastResponse = retryResponse
+      if (retryResponse.status !== 401) {
+        if (retryResponse.ok) {
+          resolvedAuthModeCache.set(this.authCacheKey, candidate)
+        }
+        return retryResponse
+      }
+    }
+
+    return lastResponse
+  }
+
+  private throwIfAuthFailed(response: Response, route: string): void {
+    if (response.status === 401) {
+      throw new Error(
+        describeComfyAuthError(route, this.credentialSource, response.headers.get('www-authenticate')),
+      )
+    }
+  }
+
   private async json<T>(route: string, init?: RequestInit, timeoutMs?: number): Promise<T> {
     const response = await this.request(route, init, timeoutMs)
+    this.throwIfAuthFailed(response, route)
     if (response.status >= 500 || response.status === 404) {
       throw new ComfyUnreachableError(`O ComfyUI respondeu ${response.status} em ${route}.`)
     }
     if (!response.ok) throw new Error(`O ComfyUI respondeu ${response.status} em ${route}.`)
     return (await response.json()) as T
+  }
+
+  async getOptionalJson<T>(route: string, timeoutMs = SHORT_TIMEOUT_MS): Promise<T> {
+    return this.json<T>(route, undefined, timeoutMs)
   }
 
   async systemStatsRaw(): Promise<ComfySystemStatsRaw> {
@@ -177,6 +385,9 @@ export class ComfyClient implements ComfyApi {
       error?: { message?: string; details?: string }
       node_errors?: unknown
     } | null
+    if (response.status === 401) {
+      this.throwIfAuthFailed(response, '/prompt')
+    }
     if (response.status >= 500 || response.status === 404) {
       throw new ComfyUnreachableError(`O ComfyUI respondeu ${response.status} ao receber a cena.`)
     }
@@ -202,6 +413,9 @@ export class ComfyClient implements ComfyApi {
   async download(file: ComfyOutputFile, destPath: string): Promise<string> {
     const query = new URLSearchParams({ filename: file.filename, subfolder: file.subfolder, type: file.type })
     const response = await this.request(`/view?${query.toString()}`, {}, DOWNLOAD_TIMEOUT_MS)
+    if (response.status === 401) {
+      this.throwIfAuthFailed(response, '/view')
+    }
     if (!response.ok || !response.body) {
       throw new ComfyUnreachableError(`O ComfyUI respondeu ${response.status} ao baixar ${file.filename}.`)
     }
@@ -234,5 +448,58 @@ export class ComfyClient implements ComfyApi {
 
   async interrupt(): Promise<void> {
     await this.request('/interrupt', { method: 'POST' })
+  }
+
+  /** Enfileira download de modelo no ComfyUI-Manager do Pod (v4 `/api/v2/manager` ou v3 `/manager`). */
+  async queueManagerModelInstall(model: {
+    name: string
+    type: string
+    base: string
+    save_path: string
+    description?: string
+    reference?: string
+    filename: string
+    url: string
+  }): Promise<void> {
+    const routes = ['/api/v2/manager/queue/install_model', '/manager/queue/install_model']
+    let lastStatus = 0
+    let lastBody = ''
+    for (const route of routes) {
+      const response = await this.request(route, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(model),
+      })
+      this.throwIfAuthFailed(response, route)
+      if (response.ok) return
+      lastStatus = response.status
+      lastBody = (await response.text().catch(() => '')).slice(0, 200)
+      if (response.status === 404) continue
+      if (response.status === 403) {
+        throw new Error(
+          'O ComfyUI-Manager do Pod bloqueou download remoto (security_level). Use o botão "Copiar Start Command" nas Configurações do ComfyUI no seu Template do RunPod.',
+        )
+      }
+      break
+    }
+    if (lastStatus === 404) {
+      throw new Error(
+        'ComfyUI-Manager não encontrado neste Pod para download remoto. Use o botão "Copiar Start Command" nas Configurações do ComfyUI no seu Template do RunPod.',
+      )
+    }
+    throw new Error(
+      `Falha ao enfileirar download de ${model.filename} no Pod (HTTP ${lastStatus}${lastBody ? `: ${lastBody}` : ''}).`,
+    )
+  }
+
+  /** Inicia o processamento da fila de downloads do ComfyUI-Manager. */
+  async startManagerQueue(): Promise<void> {
+    const routes = ['/api/v2/manager/queue/start', '/manager/queue/start']
+    for (const route of routes) {
+      const response = await this.request(route, { method: 'GET' })
+      this.throwIfAuthFailed(response, route)
+      if (response.ok) return
+      if (response.status === 404) continue
+    }
   }
 }

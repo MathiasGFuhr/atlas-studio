@@ -13,7 +13,11 @@ import type { MusicTrack } from '../../../shared/musicAnalysis'
 import { editorRepository } from '../../repositories/editorRepository'
 import { musicRepository } from '../../repositories/musicRepository'
 import { projectRepository } from '../../repositories/projectRepository'
-import { buildCumulativeStartsFromNumberedAudio } from './editorAudioAlign'
+import {
+  buildCumulativeStartsFromNumberedAudio,
+  refineStartWithSegmentAudio,
+  resolveSegmentAudioPath,
+} from './editorAudioAlign'
 import { logger } from '../logging/logger'
 import { importEditorMedia, presentEditorAsset } from './editorMedia'
 
@@ -319,6 +323,33 @@ async function runIngestComfyVideoToEditor(input: {
     videoDuration: asset.duration,
   })
 
+  // Ajusta o ponto pelo áudio real do trecho (o mesmo do vídeo), se o N.mp3 estiver ao lado.
+  if (track && placement.source !== 'append') {
+    const musicAsset = { sourcePath: track.originalPath }
+    const musicProject = projectRepository.get(musicProjectId)
+    const folder = musicProject?.projectFolderPath?.trim() || ''
+    const segmentAudio =
+      resolveSegmentAudioPath({ videoAsset: asset, musicAsset }) ??
+      (folder ? resolveSegmentAudioPath({ videoAsset: { ...asset, sourcePath: path.join(folder, 'x.mp4') }, musicAsset }) : null)
+    if (segmentAudio) {
+      const refined = await refineStartWithSegmentAudio({
+        musicPath: track.originalPath,
+        segmentAudioPath: segmentAudio,
+        approxStart: placement.start,
+        windowSeconds: placement.source === 'cut' ? 3 : 10,
+      })
+      if (refined) {
+        logger.info('editor.comfy_ingest.refined', {
+          sceneNumber,
+          from: placement.start,
+          to: refined.start,
+          deltaSeconds: refined.deltaSeconds,
+        })
+        placement.start = refined.start
+        placement.duration = refined.duration
+      }
+    }
+  }
   const existingClip = timeline.clips.find((clip) => clip.assetId === asset.id)
   let clipId = existingClip?.id ?? null
   if (clipId) {

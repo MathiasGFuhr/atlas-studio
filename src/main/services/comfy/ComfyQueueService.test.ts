@@ -10,7 +10,11 @@ import type {
   ComfyOutputFile,
   ComfyScenePlan,
 } from '../../../shared/comfy'
-import { detectComfyWorkflowMapping, normalizeComfyConfig } from '../../../shared/comfy'
+import {
+  detectComfyWorkflowMapping,
+  getBuiltInComfyWorkflow,
+  normalizeComfyConfig,
+} from '../../../shared/comfy'
 import { ComfyUnreachableError, type ComfyApi, type ComfyHistoryEntry } from './ComfyClient'
 import { ComfyQueueService } from './ComfyQueueService'
 import type { ComfyJobPatch, ComfyStore, StoredComfyJob } from './comfyStore'
@@ -131,19 +135,36 @@ class FakeComfy implements ComfyApi {
   }
 
   /** A cena em execução termina e a próxima da fila começa. */
-  finishRunning(status: 'success' | 'error' = 'success') {
+  finishRunning(status: 'success' | 'error' = 'success', saveNodeId = '341') {
     const promptId = this.order.shift()
     if (!promptId) throw new Error('nada rodando')
-    const prefix = String(this.submitted.find((entry) => entry.promptId === promptId)?.workflow['341'].inputs.filename_prefix)
+    const prefix = String(
+      this.submitted.find((entry) => entry.promptId === promptId)?.workflow[saveNodeId].inputs
+        .filename_prefix,
+    )
     this.results.set(
       promptId,
       status === 'success'
         ? {
             status: { status_str: 'success', completed: true },
-            outputs: { '341': { images: [{ filename: `${path.basename(prefix)}_00001_.mp4`, subfolder: path.dirname(prefix), type: 'output' }] } },
+            outputs: {
+              [saveNodeId]: {
+                images: [
+                  {
+                    filename: `${path.basename(prefix)}_00001_.mp4`,
+                    subfolder: path.dirname(prefix),
+                    type: 'output',
+                  },
+                ],
+              },
+            },
           }
         : {
-            status: { status_str: 'error', completed: false, messages: [['execution_error', { node_type: 'VAEDecodeTiled', exception_message: 'CUDA out of memory' }]] },
+            status: {
+              status_str: 'error',
+              completed: false,
+              messages: [['execution_error', { node_type: 'VAEDecodeTiled', exception_message: 'CUDA out of memory' }]],
+            },
           },
     )
     return promptId
@@ -458,5 +479,36 @@ describe('ComfyQueueService', () => {
     expect(job.status).toBe('error')
     expect(job.error).toContain('limite de tentativas')
     expect(store.getBatch(batch.id)?.status).toBe('done')
+  })
+
+  it('executa o mesmo fluxo ponta a ponta quando o usuário seleciona o workflow LTX 2.5', async () => {
+    const ltx25 = getBuiltInComfyWorkflow('ltx-2.5')
+    store.config = normalizeComfyConfig({
+      baseUrl: 'https://pod-8188.proxy.runpod.net',
+      queueSize: 5,
+      workflowPreset: 'ltx-2.5',
+    })
+    store.getWorkflow = () => ltx25.workflow
+
+    const { batch } = service.startBatch({ projectId: 'p-ltx25', outputDir, scenes: scenes(2) })
+    await cycle()
+
+    expect(comfy.submitted).toHaveLength(2)
+    const first = comfy.submitted[0].workflow
+    expect(first['395'].inputs.image).toBe(`atlas_${batch.id.slice(0, 8)}_cena-01.png`)
+    expect(first['405'].inputs.audio).toBe(`atlas_${batch.id.slice(0, 8)}_cena-01.mp3`)
+    expect(first['398:376'].inputs.value).toBe('Cena 1')
+    expect(first['398:362'].inputs.value).toBe(22)
+    expect(first['398:709'].inputs.value).toBe(22)
+    expect(first['398:383'].inputs.value).toBe(false)
+
+    comfy.finishRunning('success', '75')
+    await cycle()
+    comfy.finishRunning('success', '75')
+    await cycle()
+    await cycle()
+
+    expect(store.getBatch(batch.id)?.status).toBe('done')
+    expect(fs.readdirSync(outputDir).sort()).toEqual(['1.mp4', '2.mp4'])
   })
 })
