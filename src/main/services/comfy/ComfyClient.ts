@@ -132,6 +132,12 @@ export interface ComfyApi {
     url: string
   }): Promise<void>
   startManagerQueue?(): Promise<void>
+  getManagerQueueStatus?(): Promise<{
+    isProcessing: boolean
+    doneCount: number
+    totalCount: number
+    inProgressCount: number
+  } | null>
 }
 
 function describeNodeErrors(nodeErrors: unknown): string {
@@ -520,5 +526,31 @@ export class ComfyClient implements ComfyApi {
       if (response.ok) return
       if (response.status === 404 || response.status === 405) continue
     }
+  }
+
+  /** Consulta o status da fila de downloads do ComfyUI-Manager (evita disparar workflow com arquivo parcialmente gravado). */
+  async getManagerQueueStatus(): Promise<{
+    isProcessing: boolean
+    doneCount: number
+    totalCount: number
+    inProgressCount: number
+  } | null> {
+    const routes = ['/v2/manager/queue/status', '/api/v2/manager/queue/status', '/manager/queue/status']
+    for (const route of routes) {
+      try {
+        const response = await this.request(route, { method: 'GET' }, 10_000)
+        if (!response.ok) continue
+        const data = (await response.json().catch(() => null)) as Record<string, unknown> | null
+        if (!data || typeof data !== 'object') continue
+        const isProcessing = Boolean(data.is_processing)
+        const doneCount = Number(data.done_count ?? 0) || 0
+        const totalCount = Number(data.total_count ?? 0) || 0
+        const inProgressCount = Number(data.in_progress_count ?? (isProcessing ? 1 : 0)) || 0
+        return { isProcessing, doneCount, totalCount, inProgressCount }
+      } catch {
+        /* tenta próxima rota */
+      }
+    }
+    return null
   }
 }

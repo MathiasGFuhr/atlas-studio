@@ -99,7 +99,7 @@ export function isVerifiedLtx23ModelUrl(url: string): boolean {
   return VERIFIED_HF_PREFIXES.some((prefix) => trimmed.startsWith(prefix))
 }
 
-export const LTX_2_3_OFFICIAL_DOCKER_IMAGE = 'runpod/comfyui:2.4.1-comfyuiv0.44.0-cuda13.2'
+export const LTX_2_3_OFFICIAL_DOCKER_IMAGE = 'runpod/comfyui:2.5.0-comfyuiv0.44.0-cuda12.8'
 export const LTX_2_3_TEMPORARY_POD_NAME_PREFIX = 'atlas-pilot-temp-ltx23-'
 export const LTX_2_3_BOOTSTRAP_LOG_PATH = '/workspace/atlas-ltx23-bootstrap.log'
 export const LTX_2_3_COMFY_PASSWORD_MIN_LENGTH = 12

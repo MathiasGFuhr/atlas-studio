@@ -65,7 +65,7 @@ export type Ltx23ProvisionClient = Pick<
   | 'queueManagerModelInstall'
   | 'startManagerQueue'
 > &
-  Partial<Pick<ComfyClient, 'getOptionalJson'>>
+  Partial<Pick<ComfyClient, 'getOptionalJson' | 'getManagerQueueStatus'>>
 
 const DISK_SAFETY_MARGIN_BYTES = 2 * 1024 ** 3 // 2 GiB
 
@@ -444,7 +444,12 @@ export async function inspectAndProvisionLtx23Pod(input: {
 
     try {
       for (const asset of missingVerifiedAssets) {
-        const downloadUrl = await resolveHuggingFaceSignedUrl(asset.url, hfToken, fetchFn).catch(() => asset.url)
+        // ComfyUI-Manager 4.2+ valida `model_url.startswith("https://huggingface.co")` para download direto;
+        // só converte para URL assinada do CDN quando o modelo for gated com HF_TOKEN.
+        const downloadUrl =
+          asset.gated && hfToken
+            ? await resolveHuggingFaceSignedUrl(asset.url, hfToken, fetchFn).catch(() => asset.url)
+            : asset.url
         await input.client.queueManagerModelInstall({
           name: asset.name,
           type: asset.folder,
@@ -526,18 +531,25 @@ export async function inspectAndProvisionLtx23Pod(input: {
 
     try {
       const state = await listPresentVerifiedModels(input.client, LTX_2_3_VERIFIED_MODEL_MANIFEST)
+      const managerQueue = !bootstrapActive ? await input.client.getManagerQueueStatus?.().catch(() => null) : null
+      const managerStillDownloading = Boolean(
+        managerQueue && (managerQueue.isProcessing || managerQueue.inProgressCount > 0),
+      )
       consecutiveErrors = 0
       lastMissing = state.missing
       const pct = Math.min(34, 28 + Math.round((state.present.length / Math.max(1, totalRequired)) * 6))
       const partInfo = partialDownloadSummary ? ` · em curso: ${partialDownloadSummary}` : ''
+      const queueInfo = managerQueue
+        ? ` · fila Manager ${managerQueue.doneCount}/${Math.max(managerQueue.totalCount, missingVerifiedAssets.length)}${managerStillDownloading ? ' (gravando em disco)' : ''}`
+        : ''
       await input.onProgress?.({
-        stageLabel: `Baixando modelos LTX-2.3 verificados (${state.present.length}/${totalRequired} prontos${state.missing.length > 0 ? ` · falta ${state.missing[0]!.filename}` : ''}${partInfo})`,
+        stageLabel: `Baixando modelos LTX-2.3 verificados (${state.present.length}/${totalRequired} prontos${state.missing.length > 0 ? ` · falta ${state.missing[0]!.filename}` : ''}${queueInfo}${partInfo})`,
         progressPercent: pct,
         presentCount: state.present.length,
         totalRequired,
         missingNames: state.missing.map((m) => m.filename),
       })
-      if (state.missing.length === 0) {
+      if (state.missing.length === 0 && !managerStillDownloading) {
         if (bootstrapActive) await probeContainerRuntime()
         return {
           ok: true,

@@ -764,6 +764,29 @@ export class ComfyLipsyncExecutionService {
 
         for (let idx = 0; idx < candidates.length; idx += 1) {
           const candidate = candidates[idx]!
+          // Quando a criação de Pod temporário está autorizada e este Pod pré-existente acabou de ser auditado
+          // (< 30 min) sem modelos LTX-2.3 instalados, pula para não gastar GPU religando um ambiente vazio.
+          const cachedInv = podInventoryCache[candidate.id]
+          if (
+            input.allowTemporaryPodCreation &&
+            cachedInv &&
+            !cachedInv.allModelsReady &&
+            cachedInv.modelsPresentCount === 0 &&
+            Date.now() - Date.parse(cachedInv.checkedAtIso) < 30 * 60_000
+          ) {
+            attemptHistory.push({
+              podId: candidate.id,
+              podName: candidate.name,
+              gpuType: candidate.gpuType,
+              vramGb: candidate.vramGb ?? null,
+              costPerHr: candidate.costPerHr,
+              outcome: 'provisioning_failed',
+              detail: 'Pulado: auditoria recente confirmou 0/5 modelos LTX-2.3 instalados neste Pod pré-existente.',
+              accruedUsd: 0,
+              stopVerified: null,
+            })
+            continue
+          }
           const remainingUsd = Number((maxRunpodUsd - priorCommittedUsd - accruedUsdAcrossAttempts).toFixed(4))
           if (remainingUsd < 0.15) {
             lastFailureMessage = `Teto cumulativo RunPod atingido (US$ ${(priorCommittedUsd + accruedUsdAcrossAttempts).toFixed(2)} / US$ ${maxRunpodUsd.toFixed(2)}).`
