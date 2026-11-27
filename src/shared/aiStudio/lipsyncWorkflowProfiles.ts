@@ -16,13 +16,11 @@ import {
 /**
  * Perfis de workflow de lipsync do AI Studio.
  *
- * Objetivo: o AI Studio NÃO fica preso ao LTX-2.3. A seleção (LTX-2.3, LTX-2.5 ou workflow personalizado)
- * é um parâmetro da produção, resolvido sobre os MESMOS templates e o MESMO mapeador estrutural
- * (`detectComfyWorkflowMapping`) usados pelo modo manual, sem duplicar a lógica de produção e sem ler
- * nem alterar a configuração manual salva do usuário (`comfyConfig.workflowPreset`, `dryRunStarts`, etc.).
- *
- * Toda verificação aqui é ESTRUTURAL (topologia, parâmetros fixos, matemática de duração/frames).
- * Ela não comprova desempenho em GPU nem qualidade visual.
+ * Padrão oficial definitivo: `ltx-2.5` (workflow manual LTX-2.5 IA2V como referência nativa).
+ * `ltx-2.3` permanece apenas como referência histórica da PoC-4C — JAMAIS ocorre fallback
+ * silencioso de `ltx-2.5` para `ltx-2.3`. A seleção é resolvida sobre os MESMOS templates
+ * e o MESMO mapeador estrutural (`detectComfyWorkflowMapping`) usados pelo modo manual,
+ * sem alterar a configuração manual salva do usuário (`comfyConfig`).
  */
 
 export interface LipsyncWorkflowSelection {
@@ -31,11 +29,16 @@ export interface LipsyncWorkflowSelection {
   customWorkflowId?: string
 }
 
-/** Seleção padrão da PoC-4C. A configuração manual do usuário (ex.: LTX-2.5) NÃO é lida nem alterada. */
+/** Padrão oficial definitivo do Atlas AI Studio (migração permanente pós-PoC-4C). */
+export const DEFAULT_AI_STUDIO_LIPSYNC_WORKFLOW_SELECTION: LipsyncWorkflowSelection = { preset: 'ltx-2.5' }
+
+/** Referência histórica preservada exclusivamente para auditoria/testes da PoC-4C. */
 export const POC_4C_LIPSYNC_WORKFLOW_SELECTION: LipsyncWorkflowSelection = { preset: 'ltx-2.3' }
 
 export interface WorkflowFixedParameterSummary {
   checkpoints: string[]
+  diffusionModels: string[]
+  vaes: string[]
   textEncoders: string[]
   upscalers: string[]
   loras: Array<{
@@ -50,6 +53,11 @@ export interface WorkflowFixedParameterSummary {
   fps: number | null
   width: number | null
   height: number | null
+  resolutionSelector: {
+    aspectRatio: string | null
+    megapixels: number | null
+    multiple: number | null
+  } | null
   vaeTemporalSizeLimit: number | null
 }
 
@@ -170,6 +178,8 @@ function numberOrNull(value: unknown): number | null {
 
 function summarizeFixedParameters(workflow: ComfyApiWorkflow): WorkflowFixedParameterSummary {
   const checkpoints = new Set<string>()
+  const diffusionModels = new Set<string>()
+  const vaes = new Set<string>()
   const textEncoders = new Set<string>()
   const upscalers = new Set<string>()
   const samplers = new Set<string>()
@@ -179,6 +189,7 @@ function summarizeFixedParameters(workflow: ComfyApiWorkflow): WorkflowFixedPara
   let fps: number | null = null
   let width: number | null = null
   let height: number | null = null
+  let resolutionSelector: WorkflowFixedParameterSummary['resolutionSelector'] = null
   let vaeTemporalSizeLimit: number | null = null
 
   for (const id of Object.keys(workflow).sort()) {
@@ -186,7 +197,10 @@ function summarizeFixedParameters(workflow: ComfyApiWorkflow): WorkflowFixedPara
     const inputs = node.inputs
     const title = String((node as { _meta?: { title?: string } })._meta?.title ?? '')
     if (typeof inputs.ckpt_name === 'string') checkpoints.add(inputs.ckpt_name)
+    if (typeof inputs.unet_name === 'string') diffusionModels.add(inputs.unet_name)
+    if (typeof inputs.vae_name === 'string') vaes.add(inputs.vae_name)
     if (typeof inputs.text_encoder === 'string') textEncoders.add(inputs.text_encoder)
+    if (typeof inputs.clip_name === 'string') textEncoders.add(inputs.clip_name)
     if (node.class_type === 'LatentUpscaleModelLoader' && typeof inputs.model_name === 'string') {
       upscalers.add(inputs.model_name)
     }
@@ -205,8 +219,19 @@ function summarizeFixedParameters(workflow: ComfyApiWorkflow): WorkflowFixedPara
       samplers.add(inputs.sampler_name)
     }
     if (node.class_type === 'CFGGuider' && typeof inputs.cfg === 'number') cfgValues.push(inputs.cfg)
+    if (node.class_type === 'LTXVDualCFGGuider') {
+      if (typeof inputs.video_cfg === 'number') cfgValues.push(inputs.video_cfg)
+      if (typeof inputs.audio_cfg === 'number') cfgValues.push(inputs.audio_cfg)
+    }
     if (node.class_type === 'ManualSigmas' && typeof inputs.sigmas === 'string') {
       sigmas.push(inputs.sigmas)
+    }
+    if (node.class_type === 'ResolutionSelector') {
+      resolutionSelector = {
+        aspectRatio: typeof inputs.aspect_ratio === 'string' ? inputs.aspect_ratio : null,
+        megapixels: numberOrNull(inputs.megapixels),
+        multiple: numberOrNull(inputs.multiple),
+      }
     }
     if (node.class_type === 'VAEDecodeTiled') {
       vaeTemporalSizeLimit = numberOrNull(inputs.temporal_size) ?? vaeTemporalSizeLimit
@@ -220,6 +245,8 @@ function summarizeFixedParameters(workflow: ComfyApiWorkflow): WorkflowFixedPara
 
   return {
     checkpoints: [...checkpoints].sort(),
+    diffusionModels: [...diffusionModels].sort(),
+    vaes: [...vaes].sort(),
     textEncoders: [...textEncoders].sort(),
     upscalers: [...upscalers].sort(),
     loras,
@@ -229,15 +256,17 @@ function summarizeFixedParameters(workflow: ComfyApiWorkflow): WorkflowFixedPara
     fps,
     width,
     height,
+    resolutionSelector,
     vaeTemporalSizeLimit,
   }
 }
 
 /**
  * Resolve a seleção em um perfil verificável. `custom` exige o workflow já convertido para o formato API.
+ * Padrão definitivo do AI Studio: `ltx-2.5` (sem jamais fazer fallback silencioso para `ltx-2.3`).
  */
 export function resolveLipsyncWorkflowProfile(
-  selection: LipsyncWorkflowSelection = POC_4C_LIPSYNC_WORKFLOW_SELECTION,
+  selection: LipsyncWorkflowSelection = DEFAULT_AI_STUDIO_LIPSYNC_WORKFLOW_SELECTION,
   options: { customWorkflow?: ComfyApiWorkflow } = {},
 ): LipsyncWorkflowProfile {
   let template: ComfyApiWorkflow

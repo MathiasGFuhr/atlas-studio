@@ -30,11 +30,19 @@ import { ComfyLipsyncExecutionService } from './ComfyLipsyncExecutionService'
 import { ComfyUnreachableError } from '../comfy/ComfyClient'
 import {
   LTX_2_3_VERIFIED_MODEL_MANIFEST,
+  LTX_2_5_OFFICIAL_DOCKER_IMAGE,
+  LTX_2_5_VERIFIED_MODEL_MANIFEST,
+  buildLtx25NetworkVolumePlan,
   isTemporaryPilotPodName,
   isVerifiedLtx23ModelUrl,
   rankCompatibleRunpodPodsForLipsync,
   selectBestTemporaryPodGpuCandidates,
 } from '../../../shared/aiStudio/ltx23Provisioning'
+import {
+  resolveLipsyncWorkflowProfile,
+  verifyWorkflowCompilationPreservesFixedParameters,
+} from '../../../shared/aiStudio/lipsyncWorkflowProfiles'
+import { inspectAndProvisionLtxPod } from './Ltx23PodProvisioningService'
 import { getBuiltInComfyWorkflow } from '../../../shared/comfy'
 import { workflowRequiredClassTypes } from '../../../shared/runpodLtxCompat'
 import { getDefaultFlowCompatStore } from './flowCompat/flowCompatDefaultStore'
@@ -1209,7 +1217,7 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
         image: 'runpod/comfyui:2.1.0-comfyuiv0.35.0-cuda12.8',
         networkMounts: [],
       },
-    ])
+    ], { targetPreset: 'ltx-2.3' })
     expect(ranked.map((r) => r.id)).toEqual(['4fby1m7xfw4zbm', 'snpsg40eoeak3o', 'p6vusb45ycdpu4'])
 
     const wavPath = path.join(tmpDir, 'proj', 'master.wav')
@@ -1712,5 +1720,329 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     await client.startManagerQueue()
     expect(seenRequests.some((r) => r.url.endsWith('/v2/manager/queue/install_model') && r.method === 'POST')).toBe(true)
     expect(seenRequests.some((r) => r.url.endsWith('/v2/manager/queue/start') && r.method === 'POST')).toBe(true)
+  })
+
+  it('define LTX-2.5 como padrão definitivo (6 modelos / 41,82 GiB, ComfyUI 0.45.0 / CUDA 13.2, sem fallback para LTX-2.3, plano Network Volume e bloqueio sem HF_TOKEN)', async () => {
+    const defProfile = resolveLipsyncWorkflowProfile()
+    expect(defProfile.profileId).toBe('ltx-2.5')
+    expect(defProfile.nodeCount).toBe(56)
+    expect(defProfile.fixedParameters.diffusionModels).toContain(
+      'ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors',
+    )
+    expect(defProfile.fixedParameters.vaes).toEqual(
+      expect.arrayContaining(['ltx-2.5-video-vae-bf16.safetensors', 'ltx-2.5-audio-vae-bf16.safetensors']),
+    )
+    expect(defProfile.fixedParameters.textEncoders).toEqual(
+      expect.arrayContaining([
+        'gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors',
+        'gemma4_e2b_it_int8_convrot.safetensors',
+      ]),
+    )
+    expect(defProfile.fixedParameters.upscalers).toContain(
+      'ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors',
+    )
+    expect(defProfile.fixedParameters.loras).toHaveLength(0)
+    expect(defProfile.fixedParameters.resolutionSelector).toEqual({
+      aspectRatio: '16:9 (Widescreen)',
+      megapixels: 1.4,
+      multiple: 64,
+    })
+
+    const compCheck = verifyWorkflowCompilationPreservesFixedParameters(defProfile, {
+      imageName: 'v03.png',
+      audioName: 'v03.wav',
+      prompt: 'Cinematic 35mm medium shot.',
+      duration: 10,
+      seed: 424242,
+      outputPrefix: 'atlas_v03',
+      enhancePrompt: false,
+    })
+    expect(compCheck.fixedParametersPreserved).toBe(true)
+    expect(compCheck.unexpectedChangedFieldPaths).toHaveLength(0)
+
+    const volPlan = buildLtx25NetworkVolumePlan()
+    expect(volPlan.dockerImage).toBe(LTX_2_5_OFFICIAL_DOCKER_IMAGE)
+    expect(volPlan.modelsCount).toBe(6)
+    expect(volPlan.modelsTotalGib).toBeCloseTo(41.82, 1)
+    expect(volPlan.recommendedSizeGb).toBe(80)
+    expect(volPlan.estimatedMonthlyUsdRecommended).toBe(5.6)
+    expect(volPlan.requiresExplicitUserApproval).toBe(true)
+
+    // Ranking padrão LTX-2.5 aceita SOMENTE Blackwell 32 GB ou RTX 6000 Ada 48 GB (exclui L40S)
+    const rankedLtx25 = rankCompatibleRunpodPodsForLipsync([
+      {
+        id: 'l40s-blocked',
+        name: 'l40s-old',
+        status: 'RUNNING',
+        gpuType: 'NVIDIA L40S',
+        gpuMemoryGb: 48,
+        dataCenterId: 'EUR-IS-2',
+        ports: ['8188/http'],
+        costPerHr: 1.09,
+        cloud: 'SECURE',
+        hasComfyPort: true,
+        comfyProxyUrl: 'https://l40s-blocked-8188.proxy.runpod.net',
+        actions: ['stop'],
+        locked: false,
+        image: LTX_2_5_OFFICIAL_DOCKER_IMAGE,
+        networkMounts: [],
+      },
+      {
+        id: 'ada-ok',
+        name: 'ada-ltx25',
+        status: 'EXITED',
+        gpuType: 'NVIDIA RTX 6000 Ada Generation',
+        gpuMemoryGb: 48,
+        dataCenterId: 'US-WA-1',
+        ports: ['8188/http'],
+        costPerHr: 1.09,
+        cloud: 'SECURE',
+        hasComfyPort: true,
+        comfyProxyUrl: 'https://ada-ok-8188.proxy.runpod.net',
+        actions: ['start'],
+        locked: false,
+        image: LTX_2_5_OFFICIAL_DOCKER_IMAGE,
+        networkMounts: [{ volumeId: 'nv-1', path: '/workspace' }],
+      },
+      {
+        id: 'bw-ok',
+        name: 'blackwell-ltx25',
+        status: 'EXITED',
+        gpuType: 'NVIDIA RTX PRO 4500 Blackwell',
+        gpuMemoryGb: 32,
+        dataCenterId: 'US-KS-2',
+        ports: ['8188/http'],
+        costPerHr: 0.72,
+        cloud: 'SECURE',
+        hasComfyPort: true,
+        comfyProxyUrl: 'https://bw-ok-8188.proxy.runpod.net',
+        actions: ['start'],
+        locked: false,
+        image: LTX_2_5_OFFICIAL_DOCKER_IMAGE,
+        networkMounts: [{ volumeId: 'nv-2', path: '/workspace' }],
+      },
+    ])
+    expect(rankedLtx25.map((r) => r.id)).toEqual(['bw-ok', 'ada-ok'])
+    expect(rankedLtx25.some((r) => r.id === 'l40s-blocked')).toBe(false)
+
+    // Provisioner LTX-2.5 exige HF_TOKEN antes de baixar modelos gated (Lightricks/LTX-2.5)
+    const ltx25Classes = workflowRequiredClassTypes(defProfile.template)
+    const noTokenProv = await inspectAndProvisionLtxPod({
+      preset: 'ltx-2.5',
+      baseUrl: 'https://pod-ltx25-8188.proxy.runpod.net',
+      workflow: defProfile.template,
+      hfToken: '',
+      client: {
+        systemStatsRaw: async () => ({
+          system: { comfyui_version: '0.45.0', pytorch_version: '2.13.0+cu132', python_version: '3.12' },
+          devices: [{ name: 'NVIDIA RTX PRO 4500 Blackwell', vram_total: 32 * 1024 ** 3 }],
+        }),
+        listObjectInfoClassTypes: async () => ltx25Classes,
+        listModelFolders: async () => ['diffusion_models', 'text_encoders', 'vae', 'latent_upscale_models'],
+        listModels: async () => [],
+        queueManagerModelInstall: async () => undefined,
+        startManagerQueue: async () => undefined,
+      },
+    })
+    expect(noTokenProv.ok).toBe(false)
+    expect(noTokenProv.failureCode).toBe('HF_TOKEN_REQUIRED_FOR_LTX25')
+
+    // Se ComfyUI < 0.45.0 não tiver os nós nativos LTX-2.5, falha explicitamente SEM fallback silencioso para LTX-2.3
+    const missingNodesProv = await inspectAndProvisionLtxPod({
+      preset: 'ltx-2.5',
+      baseUrl: 'https://pod-old-8188.proxy.runpod.net',
+      workflow: defProfile.template,
+      hfToken: 'hf_test_token',
+      client: {
+        systemStatsRaw: async () => ({
+          system: { comfyui_version: '0.44.0', pytorch_version: '2.7.0', python_version: '3.12' },
+          devices: [{ name: 'NVIDIA RTX PRO 4500 Blackwell', vram_total: 32 * 1024 ** 3 }],
+        }),
+        listObjectInfoClassTypes: async () => ltx25Classes.filter((c) => c !== 'LTXVDualCFGGuider'),
+        listModelFolders: async () => [],
+        listModels: async () => [],
+        queueManagerModelInstall: async () => undefined,
+        startManagerQueue: async () => undefined,
+      },
+    })
+    expect(missingNodesProv.ok).toBe(false)
+    expect(missingNodesProv.failureCode).toBe('MISSING_CUSTOM_NODES')
+    expect(missingNodesProv.message).toMatch(/sem fallback silencioso para LTX-2\.3/i)
+  })
+
+  it('executa lote multi-cena LTX-2.5 na MESMA sessão de GPU (1 criação/provisionamento, 2 cenas, 1 parada/exclusão) e respeita revogação mid-batch', async () => {
+    const wavPath = path.join(tmpDir, 'proj', 'master.wav')
+    const approval = aiStudioRepository.createApproval({
+      ownerUserId: owner,
+      projectId,
+      runId,
+      scope: 'paid_generation',
+      allowPaidGeneration: true,
+      maxFlowCredits: 0,
+      maxGeneratedImages: 0,
+      maxVeoVideos: 0,
+      maxComfyJobs: 4,
+      maxRunpodUsd: 3.0,
+      allowedTools: ['comfy_generate_lipsync', 'runpod_start'],
+    })
+
+    const ltx25Profile = resolveLipsyncWorkflowProfile({ preset: 'ltx-2.5' })
+    const requiredClasses = workflowRequiredClassTypes(ltx25Profile.template)
+    const createPodBodies: Array<Record<string, unknown>> = []
+    let objectInfoCalls = 0
+    let queuedPrompts = 0
+    const stoppedPods: string[] = []
+    const terminatedPods: string[] = []
+    let tempStatus = 'RUNNING'
+    const watchdog = new RunpodPilotWatchdog({ verifyIntervalMs: 5 })
+
+    const svc = new ComfyLipsyncExecutionService({
+      getRunpodApiKey: () => 'rpa_test_key',
+      getComfyAuthToken: () => '',
+      getHfToken: () => 'hf_valid_secret_token',
+      watchdog,
+      bootPollIntervalMs: 5,
+      pollIntervalMs: 5,
+      provisionPollIntervalMs: 5,
+      createRunpodClient: () =>
+        ({
+          listPods: async () => [],
+          listGpuTypes: async () => [
+            { id: 'NVIDIA RTX PRO 4500 Blackwell', name: 'RTX PRO 4500', memory: 32, price: { secure: 0.72 }, availability: 'HIGH' },
+          ],
+          createPod: async (body: Record<string, unknown>) => {
+            createPodBodies.push(body)
+            return {
+              id: 'temp-ltx25-batch-1',
+              name: String(body.name ?? ''),
+              status: 'RUNNING',
+              ports: ['8188/http'],
+              gpu: { id: 'NVIDIA RTX PRO 4500 Blackwell', count: 1, memory: 32 },
+              cost: 0.72,
+            }
+          },
+          getPodLogs: async () => [{ source: 'container', line: 'ComfyUI is READY on port 8188' }],
+          stopPod: async (id: string) => {
+            stoppedPods.push(id)
+            tempStatus = 'EXITED'
+            return { id, name: id, status: 'EXITED' }
+          },
+          terminatePod: async (id: string) => {
+            terminatedPods.push(id)
+            tempStatus = 'TERMINATED'
+            return { id, name: id, status: 'TERMINATED' }
+          },
+          getPod: async (id: string) => ({ id, name: id, status: tempStatus }),
+          listPodBilling: async () => ({ records: [] }),
+        }) as unknown as import('../comfy/runpod/RunpodClientV2').RunpodClientV2,
+      createComfyClient: () =>
+        ({
+          systemStatsRaw: async () => ({
+            system: { comfyui_version: '0.45.0', pytorch_version: '2.13.0+cu132', python_version: '3.12' },
+            devices: [{ name: 'NVIDIA RTX PRO 4500 Blackwell', vram_total: 32 * 1024 ** 3 }],
+          }),
+          listObjectInfoClassTypes: async () => {
+            objectInfoCalls += 1
+            return requiredClasses
+          },
+          listModelFolders: async () => ['diffusion_models', 'text_encoders', 'vae', 'latent_upscale_models'],
+          listModels: async (folder: string) =>
+            LTX_2_5_VERIFIED_MODEL_MANIFEST.filter((m) => m.folder === folder).map((m) => m.filename),
+          queueManagerModelInstall: async () => undefined,
+          startManagerQueue: async () => undefined,
+          upload: async (_local: string, remoteName: string) => remoteName,
+          queuePrompt: async () => {
+            queuedPrompts += 1
+            return `prompt-ltx25-batch-${queuedPrompts}`
+          },
+          history: async (pid: string) => ({
+            status: { status_str: 'success', completed: true },
+            outputs: {
+              [ltx25Profile.mapping.saveNode]: {
+                videos: [{ filename: `${pid}.mp4`, subfolder: 'atlas', type: 'output' }],
+              },
+            },
+          }),
+          download: async (_file: unknown, dest: string) => {
+            fs.writeFileSync(dest, Buffer.from('LTX25_BATCH_MP4_BYTES'))
+            return dest
+          },
+        }) as unknown as import('../comfy/ComfyClient').ComfyClient,
+    })
+
+    const batchRes = await svc.executeLipsyncBatch({
+      batchRequestId: 'batch-ltx25-v03-v04',
+      ownerUserId: owner,
+      projectId,
+      runId,
+      approval,
+      allowTemporaryPodCreation: true,
+      terminateTemporaryPodOnFinish: true,
+      networkVolumeId: 'nv-ltx25-80gb',
+      dataCenterIds: ['US-KS-2'],
+      scenes: [
+        {
+          requestId: 'req-batch-v03',
+          sceneNumber: 3,
+          sceneId: 'V03',
+          prompt: 'Fixed 35mm medium shot on covered porch.',
+          imagePath: dummyRef1Path,
+          audioPath: wavPath,
+          audioDurationSec: 9.96,
+        },
+        {
+          requestId: 'req-batch-v04',
+          sceneNumber: 4,
+          sceneId: 'V04',
+          prompt: 'Fixed 50mm medium close-up by ochre pillar.',
+          imagePath: dummyRef1Path,
+          audioPath: wavPath,
+          audioDurationSec: 8.5,
+        },
+      ],
+    })
+
+    expect(batchRes.status).toBe('ok')
+    expect(batchRes.workflowProfileId).toBe('ltx-2.5')
+    expect(batchRes.completedCount).toBe(2)
+    expect(batchRes.reusedSingleGpuSession).toBe(true)
+    // Garante 1 única criação de Pod com imagem oficial 0.45.0 + CUDA 13.2 + Network Volume anexado
+    expect(createPodBodies).toHaveLength(1)
+    expect(createPodBodies[0]?.image).toBe(LTX_2_5_OFFICIAL_DOCKER_IMAGE)
+    expect(String(createPodBodies[0]?.name)).toMatch(/^atlas-pilot-temp-ltx25-/)
+    expect(createPodBodies[0]?.mounts).toEqual({
+      network: [{ volumeId: 'nv-ltx25-80gb', path: '/workspace' }],
+    })
+    expect(createPodBodies[0]?.dataCenterIds).toEqual(['US-KS-2'])
+    // Provisionou UMA vez e executou 2 cenas na mesma sessão GPU
+    expect(objectInfoCalls).toBe(1)
+    expect(queuedPrompts).toBe(2)
+    // Desligou e excluiu o Pod temporário UMA única vez ao concluir o lote
+    expect(stoppedPods).toEqual(['temp-ltx25-batch-1'])
+    expect(terminatedPods).toEqual(['temp-ltx25-batch-1'])
+    expect(batchRes.stopVerified).toBe(true)
+    expect(batchRes.tempPodTerminated).toBe(true)
+
+    // Valida interrupção segura mid-batch ao atingir teto de jobs ComfyUI (restam 2 de 4, lote pede 3)
+    const tightRes = await svc.executeLipsyncBatch({
+      batchRequestId: 'batch-ltx25-cap-stop',
+      ownerUserId: owner,
+      projectId,
+      runId,
+      approval,
+      allowTemporaryPodCreation: true,
+      terminateTemporaryPodOnFinish: true,
+      scenes: [
+        { requestId: 'req-cap-1', sceneNumber: 5, sceneId: 'V05', prompt: 'Shot 1', imagePath: dummyRef1Path, audioPath: wavPath, audioDurationSec: 6 },
+        { requestId: 'req-cap-2', sceneNumber: 6, sceneId: 'V06', prompt: 'Shot 2', imagePath: dummyRef1Path, audioPath: wavPath, audioDurationSec: 6 },
+        { requestId: 'req-cap-3', sceneNumber: 7, sceneId: 'V07', prompt: 'Shot 3', imagePath: dummyRef1Path, audioPath: wavPath, audioDurationSec: 6 },
+      ],
+    })
+    expect(tightRes.completedCount).toBe(2)
+    expect(tightRes.skippedCount).toBe(1)
+    expect(tightRes.sceneResults[2]?.status).toBe('skipped')
+    expect(tightRes.sceneResults[2]?.errorCode).toBe('BUDGET_COMFY_JOBS_EXCEEDED')
+    expect(tightRes.stopVerified).toBe(true)
+    expect(tightRes.tempPodTerminated).toBe(true)
   })
 })

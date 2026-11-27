@@ -74,7 +74,7 @@ export function AiStudioProjectHub({
   const [aspectRatio, setAspectRatio] = useState<'16:9' | '9:16'>('16:9')
   const [language, setLanguage] = useState('pt-BR')
   const [autonomyLevel, setAutonomyLevel] = useState<AiStudioAutonomyLevel>('concept_and_refs')
-  const [lipsyncWorkflowPreset, setLipsyncWorkflowPreset] = useState('ltx23_rtx_pro_4500')
+  const [lipsyncWorkflowPreset, setLipsyncWorkflowPreset] = useState('ltx-2.5')
 
   async function pickAudio() {
     const file = await api.dialog.selectAudio()
@@ -129,7 +129,7 @@ export function AiStudioProjectHub({
           <h1 className="mt-1 text-2xl font-bold text-white">Clipe com IA</h1>
           <p className="mt-1 text-sm text-slate-400">
             Produção audiovisual musical assistida com análise real de áudio, conceitos comparáveis,
-            referências travadas, Google Flow, ComfyUI LTX-2.3 e timeline nativa no Editor.
+            referências travadas, Google Flow, ComfyUI LTX-2.5 e timeline nativa no Editor.
           </p>
           {hub?.activeProfile ? (
             <div className="mt-2 inline-flex flex-wrap items-center gap-2 rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-1 text-[11px] text-slate-300">
@@ -326,9 +326,8 @@ export function AiStudioProjectHub({
                 onChange={(e) => setLipsyncWorkflowPreset(e.target.value)}
                 className="rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-sm text-white"
               >
-                <option value="ltx23_rtx_pro_4500">LTX-2.3 (RTX PRO 4500 / 32 GB)</option>
-                <option value="ltx23_a40">LTX-2.3 (A40 / 48 GB)</option>
-                <option value="ltx23_rtx_5090">LTX-2.3 (RTX 5090 / 32 GB)</option>
+                <option value="ltx-2.5">LTX-2.5 · Padrão (Blackwell 32 GB / RTX 6000 Ada 48 GB)</option>
+                <option value="ltx-2.3">LTX-2.3 · Histórico PoC-4C (descontinuado)</option>
               </select>
             </label>
           </div>

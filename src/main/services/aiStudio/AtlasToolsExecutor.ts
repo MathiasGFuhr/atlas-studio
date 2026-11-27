@@ -3151,7 +3151,7 @@ export class AtlasToolsExecutor {
       })
     }
 
-    // Caminho REAL 4: geração de Lipsync LTX-2.3 no ComfyUI/RunPod com Watchdog
+    // Caminho REAL 4: geração de Lipsync LTX-2.5 (padrão) no ComfyUI/RunPod com Watchdog
     if (
       toolName === 'comfy_generate_lipsync' &&
       !isMock &&
@@ -3189,6 +3189,13 @@ export class AtlasToolsExecutor {
           ? input.payload.temporaryPodGpuAllowlist.map(String)
           : undefined,
         terminateTemporaryPodOnFinish: input.payload?.terminateTemporaryPodOnFinish !== false,
+        networkVolumeId:
+          typeof input.payload?.networkVolumeId === 'string'
+            ? input.payload.networkVolumeId
+            : undefined,
+        dataCenterIds: Array.isArray(input.payload?.dataCenterIds)
+          ? input.payload.dataCenterIds.map(String)
+          : undefined,
         comfyBaseUrlOverride:
           typeof input.payload?.comfyBaseUrlOverride === 'string'
             ? input.payload.comfyBaseUrlOverride

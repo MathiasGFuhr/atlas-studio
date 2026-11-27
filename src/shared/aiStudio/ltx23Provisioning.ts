@@ -3,14 +3,15 @@ import type { RunpodGpuCatalogEntry, RunpodPodSummary } from '../runpod'
 import { assessLtxPodCompatibility, type LtxPodCompatibility } from '../runpodLtxCompat'
 
 /**
- * Manifesto verificado de modelos oficiais do workflow LTX-2.3 IA2V (`ltx-2.3-ia2v.api.json`).
+ * Manifestos verificados de modelos oficiais do Atlas AI Studio (`LTX-2.5` padrão definitivo;
+ * `LTX-2.3` preservado apenas como referência histórica da PoC-4C).
  * Fontes estritamente limitadas aos repositórios oficiais `Lightricks/*` e `Comfy-Org/*` no Hugging Face.
  */
-export type Ltx23VerifiedModelAsset = {
+export type LtxVerifiedModelAsset = {
   id: string
-  role: 'checkpoint' | 'lora' | 'text_encoder' | 'upscaler' | 'vae'
+  role: 'checkpoint' | 'diffusion_model' | 'lora' | 'text_encoder' | 'upscaler' | 'vae'
   name: string
-  folder: 'checkpoints' | 'loras' | 'text_encoders' | 'latent_upscale_models' | 'vae'
+  folder: 'checkpoints' | 'diffusion_models' | 'loras' | 'text_encoders' | 'latent_upscale_models' | 'vae'
   filename: string
   hfRepo: string
   hfPath: string
@@ -20,7 +21,94 @@ export type Ltx23VerifiedModelAsset = {
   gated: boolean
 }
 
-export const LTX_2_3_VERIFIED_MODEL_MANIFEST: readonly Ltx23VerifiedModelAsset[] = [
+export type Ltx23VerifiedModelAsset = LtxVerifiedModelAsset
+
+/**
+ * Manifesto oficial verificado do workflow `LTX-2.5` IA2V (`ltx-2.5-ia2v.api.json`).
+ * Tamanhos em bytes verificados diretamente na API Hugging Face (total: 41,82 GiB / 6 modelos, 0 LoRAs).
+ */
+export const LTX_2_5_VERIFIED_MODEL_MANIFEST: readonly LtxVerifiedModelAsset[] = [
+  {
+    id: 'ltx25-transformer-int8',
+    role: 'diffusion_model',
+    name: 'LTX-2.5 22B Distilled Transformer (INT8 ConvRot)',
+    folder: 'diffusion_models',
+    filename: 'ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors',
+    hfRepo: 'Lightricks/LTX-2.5',
+    hfPath: 'diffusion_models/ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors',
+    url: 'https://huggingface.co/Lightricks/LTX-2.5/resolve/main/diffusion_models/ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors',
+    expectedSizeBytes: 21_504_034_224,
+    verifiedSource: 'Lightricks',
+    gated: true,
+  },
+  {
+    id: 'ltx25-gemma4-12b-int8',
+    role: 'text_encoder',
+    name: 'Gemma 4 12B Text Encoder LTX-2.5 (INT8 ConvRot)',
+    folder: 'text_encoders',
+    filename: 'gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors',
+    hfRepo: 'Lightricks/LTX-2.5',
+    hfPath: 'text_encoders/gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors',
+    url: 'https://huggingface.co/Lightricks/LTX-2.5/resolve/main/text_encoders/gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors',
+    expectedSizeBytes: 15_372_969_374,
+    verifiedSource: 'Lightricks',
+    gated: true,
+  },
+  {
+    id: 'ltx25-video-vae',
+    role: 'vae',
+    name: 'LTX-2.5 Video VAE (BF16)',
+    folder: 'vae',
+    filename: 'ltx-2.5-video-vae-bf16.safetensors',
+    hfRepo: 'Lightricks/LTX-2.5',
+    hfPath: 'vae/ltx-2.5-video-vae-bf16.safetensors',
+    url: 'https://huggingface.co/Lightricks/LTX-2.5/resolve/main/vae/ltx-2.5-video-vae-bf16.safetensors',
+    expectedSizeBytes: 1_472_223_346,
+    verifiedSource: 'Lightricks',
+    gated: true,
+  },
+  {
+    id: 'ltx25-audio-vae',
+    role: 'vae',
+    name: 'LTX-2.5 Audio VAE (BF16)',
+    folder: 'vae',
+    filename: 'ltx-2.5-audio-vae-bf16.safetensors',
+    hfRepo: 'Lightricks/LTX-2.5',
+    hfPath: 'vae/ltx-2.5-audio-vae-bf16.safetensors',
+    url: 'https://huggingface.co/Lightricks/LTX-2.5/resolve/main/vae/ltx-2.5-audio-vae-bf16.safetensors',
+    expectedSizeBytes: 364_866_540,
+    verifiedSource: 'Lightricks',
+    gated: true,
+  },
+  {
+    id: 'ltx25-spatial-upscaler',
+    role: 'upscaler',
+    name: 'LTX-2.5 Latent Spatial Upscaler x2 (BF16)',
+    folder: 'latent_upscale_models',
+    filename: 'ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors',
+    hfRepo: 'Lightricks/LTX-2.5',
+    hfPath: 'latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors',
+    url: 'https://huggingface.co/Lightricks/LTX-2.5/resolve/main/latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors',
+    expectedSizeBytes: 995_778_752,
+    verifiedSource: 'Lightricks',
+    gated: true,
+  },
+  {
+    id: 'ltx25-gemma4-e2b-int8',
+    role: 'text_encoder',
+    name: 'Gemma 4 E2B IT Text Encoder (INT8 ConvRot)',
+    folder: 'text_encoders',
+    filename: 'gemma4_e2b_it_int8_convrot.safetensors',
+    hfRepo: 'Comfy-Org/gemma-4',
+    hfPath: 'text_encoders/gemma4_e2b_it_int8_convrot.safetensors',
+    url: 'https://huggingface.co/Comfy-Org/gemma-4/resolve/main/text_encoders/gemma4_e2b_it_int8_convrot.safetensors',
+    expectedSizeBytes: 5_199_997_904,
+    verifiedSource: 'Comfy-Org',
+    gated: false,
+  },
+] as const
+
+export const LTX_2_3_VERIFIED_MODEL_MANIFEST: readonly LtxVerifiedModelAsset[] = [
   {
     id: 'ltx23-ckpt-dev-fp8',
     role: 'checkpoint',
@@ -94,20 +182,106 @@ const VERIFIED_HF_PREFIXES = [
 ] as const
 
 /** Permite downloads exclusivamente de fontes oficiais verificadas (`Lightricks/*` e `Comfy-Org/*`). */
-export function isVerifiedLtx23ModelUrl(url: string): boolean {
+export function isVerifiedLtxModelUrl(url: string): boolean {
   const trimmed = url.trim()
   return VERIFIED_HF_PREFIXES.some((prefix) => trimmed.startsWith(prefix))
 }
+export const isVerifiedLtx23ModelUrl = isVerifiedLtxModelUrl
 
+/** Imagem oficial estável prioritária para LTX-2.5 (ComfyUI 0.45.0 + CUDA 13.2 + Manager 4.2.2 + COMFYUI_PASSWORD). */
+export const LTX_2_5_OFFICIAL_DOCKER_IMAGE = 'runpod/comfyui:2.5.0-comfyuiv0.45.0-cuda13.2'
+/** Referência histórica PoC-4C (LTX-2.3). */
 export const LTX_2_3_OFFICIAL_DOCKER_IMAGE = 'runpod/comfyui:2.5.0-comfyuiv0.44.0-cuda12.8'
+export const LTX_2_5_TEMPORARY_POD_NAME_PREFIX = 'atlas-pilot-temp-ltx25-'
 export const LTX_2_3_TEMPORARY_POD_NAME_PREFIX = 'atlas-pilot-temp-ltx23-'
 export const LTX_2_3_BOOTSTRAP_LOG_PATH = '/workspace/atlas-ltx23-bootstrap.log'
+export const LTX_2_5_BOOTSTRAP_LOG_PATH = '/workspace/atlas-ltx25-bootstrap.log'
 export const LTX_2_3_COMFY_PASSWORD_MIN_LENGTH = 12
-export const LTX_2_3_DEFAULT_TEMP_GPU_PRIORITY: readonly string[] = [
+/** GPUs exclusivamente autorizadas para LTX-2.5 (Blackwell 32 GB ou RTX 6000 Ada 48 GB). */
+export const LTX_2_5_ALLOWED_GPU_PRIORITY: readonly string[] = [
   'NVIDIA RTX PRO 4500 Blackwell',
   'NVIDIA RTX PRO 4500 Blackwell Server Edition',
   'NVIDIA RTX 6000 Ada Generation',
 ]
+export const LTX_2_3_DEFAULT_TEMP_GPU_PRIORITY: readonly string[] = LTX_2_5_ALLOWED_GPU_PRIORITY
+
+export function getOfficialLtxDockerImage(preset: 'ltx-2.5' | 'ltx-2.3' = 'ltx-2.5'): string {
+  return preset === 'ltx-2.3' ? LTX_2_3_OFFICIAL_DOCKER_IMAGE : LTX_2_5_OFFICIAL_DOCKER_IMAGE
+}
+
+export function getVerifiedLtxModelManifest(
+  preset: 'ltx-2.5' | 'ltx-2.3' = 'ltx-2.5',
+): readonly LtxVerifiedModelAsset[] {
+  return preset === 'ltx-2.3' ? LTX_2_3_VERIFIED_MODEL_MANIFEST : LTX_2_5_VERIFIED_MODEL_MANIFEST
+}
+
+export function isAuthorizedLtx25GpuName(gpuName: string | null | undefined): boolean {
+  const normalized = String(gpuName ?? '').toLowerCase()
+  return /rtx\s*pro\s*4500|blackwell|rtx\s*6000\s*ada/i.test(normalized)
+}
+
+export type Ltx25NetworkVolumePlan = {
+  preset: 'ltx-2.5'
+  dockerImage: string
+  mountPath: string
+  modelsCount: number
+  modelsTotalBytes: number
+  modelsTotalGib: number
+  comfyAndVenvEstimatedGib: number
+  operationalHeadroomGib: number
+  minimumSizeGb: number
+  recommendedSizeGb: number
+  comfortableSizeGb: number
+  runpodRatePerGbMonthUsd: number
+  estimatedMonthlyUsdRecommended: number
+  estimatedMonthlyUsdComfortable: number
+  allowedGpus: readonly string[]
+  requiresExplicitUserApproval: true
+  notes: string[]
+}
+
+/**
+ * Dimensiona o Network Volume persistente ideal para eliminar downloads repetidos do LTX-2.5
+ * entre sessões de GPU (somente planejamento — nunca cria volume sem autorização explícita).
+ */
+export function buildLtx25NetworkVolumePlan(options?: {
+  ratePerGbMonthUsd?: number
+}): Ltx25NetworkVolumePlan {
+  const modelsTotalBytes = LTX_2_5_VERIFIED_MODEL_MANIFEST.reduce((sum, m) => sum + m.expectedSizeBytes, 0)
+  const modelsTotalGib = Number((modelsTotalBytes / 1024 ** 3).toFixed(2))
+  const comfyAndVenvEstimatedGib = 14
+  const minimumSizeGb = Math.ceil((modelsTotalGib + comfyAndVenvEstimatedGib + 15) / 5) * 5 // 75 GB
+  const recommendedSizeGb = 80
+  const comfortableSizeGb = 100
+  const operationalHeadroomGib = Number((recommendedSizeGb - modelsTotalGib - comfyAndVenvEstimatedGib).toFixed(2))
+  const rate = options?.ratePerGbMonthUsd ?? 0.07
+
+  return {
+    preset: 'ltx-2.5',
+    dockerImage: LTX_2_5_OFFICIAL_DOCKER_IMAGE,
+    mountPath: '/workspace',
+    modelsCount: LTX_2_5_VERIFIED_MODEL_MANIFEST.length,
+    modelsTotalBytes,
+    modelsTotalGib,
+    comfyAndVenvEstimatedGib,
+    operationalHeadroomGib,
+    minimumSizeGb,
+    recommendedSizeGb,
+    comfortableSizeGb,
+    runpodRatePerGbMonthUsd: rate,
+    estimatedMonthlyUsdRecommended: Number((recommendedSizeGb * rate).toFixed(2)),
+    estimatedMonthlyUsdComfortable: Number((comfortableSizeGb * rate).toFixed(2)),
+    allowedGpus: LTX_2_5_ALLOWED_GPU_PRIORITY,
+    requiresExplicitUserApproval: true,
+    notes: [
+      `6 modelos oficiais LTX-2.5 (5 Lightricks/LTX-2.5 gated via HF_TOKEN + 1 Comfy-Org/gemma-4 público) = ${modelsTotalGib} GiB reais.`,
+      'ComfyUI v0.45.0 + venv CUDA 13.2 + cache pip/PyTorch ocupam ~14 GiB em /workspace/runpod-slim.',
+      `Volume de ${recommendedSizeGb} GB deixa ~${operationalHeadroomGib} GiB livres para inputs/outputs e downloads atômicos (~US$ ${(recommendedSizeGb * rate).toFixed(2)}/mês no RunPod).`,
+      'Volume de 100 GB (~US$ 7,00/mês) oferece folga adicional caso sejam adicionadas LoRAs ou versões futuras sem recriar o volume.',
+      'Nenhum Network Volume será contratado sem autorização financeira explícita do usuário.',
+    ],
+  }
+}
 
 const SECURE_PASSWORD_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789-_'
 
@@ -191,7 +365,11 @@ export function detectFatalComfyContainerLogError(
 }
 
 export function isTemporaryPilotPodName(name: string | null | undefined): boolean {
-  return String(name ?? '').trim().startsWith(LTX_2_3_TEMPORARY_POD_NAME_PREFIX)
+  const trimmed = String(name ?? '').trim()
+  return (
+    trimmed.startsWith(LTX_2_5_TEMPORARY_POD_NAME_PREFIX) ||
+    trimmed.startsWith(LTX_2_3_TEMPORARY_POD_NAME_PREFIX)
+  )
 }
 
 export type TemporaryPodGpuOption = {
@@ -363,9 +541,16 @@ export function buildLtx23ExecDownloadCommand(
   ].join(' ')
 }
 
-export function findVerifiedLtx23AssetByFilename(filename: string): Ltx23VerifiedModelAsset | null {
+export function findVerifiedLtxAssetByFilename(
+  filename: string,
+  preset: 'ltx-2.5' | 'ltx-2.3' = 'ltx-2.5',
+): LtxVerifiedModelAsset | null {
   const clean = filename.trim().split(/[\\/]/).pop() ?? ''
-  return LTX_2_3_VERIFIED_MODEL_MANIFEST.find((item) => item.filename === clean) ?? null
+  return getVerifiedLtxModelManifest(preset).find((item) => item.filename === clean) ?? null
+}
+
+export function findVerifiedLtx23AssetByFilename(filename: string): LtxVerifiedModelAsset | null {
+  return findVerifiedLtxAssetByFilename(filename, 'ltx-2.3')
 }
 
 export type RankedRunpodPodCandidate = {
@@ -412,8 +597,10 @@ export function rankCompatibleRunpodPodsForLipsync(
     authorizedPodIds?: string[] | null
     knownLtx23ReadyPodIds?: Iterable<string>
     maxCostPerHr?: number | null
+    targetPreset?: 'ltx-2.5' | 'ltx-2.3'
   } = {},
 ): RankedRunpodPodCandidate[] {
+  const targetPreset = options.targetPreset ?? 'ltx-2.5'
   const readySet = new Set(options.knownLtx23ReadyPodIds ?? [])
   const allowedSet =
     options.authorizedPodIds && options.authorizedPodIds.length > 0
@@ -427,8 +614,13 @@ export function rankCompatibleRunpodPodsForLipsync(
     const compat = assessLtxPodCompatibility(pod, options.catalog)
     if (!compat.canStart) continue
 
+    // Para LTX-2.5, restringe estritamente às GPUs homologadas (RTX PRO 4500 Blackwell 32 GB ou RTX 6000 Ada 48 GB).
+    if (targetPreset === 'ltx-2.5' && !isAuthorizedLtx25GpuName(pod.gpuType)) {
+      continue
+    }
+
     const vramGb = compat.vramGb ?? inferVramFromGpuName(pod.gpuType)
-    if (vramGb != null && vramGb < 16) continue
+    if (vramGb != null && vramGb < (targetPreset === 'ltx-2.5' ? 32 : 16)) continue
     if (options.maxCostPerHr != null && pod.costPerHr != null && pod.costPerHr > options.maxCostPerHr) {
       continue
     }
@@ -449,10 +641,10 @@ export function rankCompatibleRunpodPodsForLipsync(
       reasons.push(`Pronto para ligar (${statusUpper})`)
     }
 
-    const ltx23ReadyCached = readySet.has(pod.id)
+    const ltx23ReadyCached = readySet.has(pod.id) || readySet.has(`${pod.id}:${targetPreset}`)
     if (ltx23ReadyCached) {
       score += 200
-      reasons.push('Modelos LTX-2.3 previamente confirmados')
+      reasons.push(`Modelos ${targetPreset.toUpperCase()} previamente confirmados`)
     }
 
     if (options.preferredPodId && pod.id === options.preferredPodId) {
@@ -460,7 +652,7 @@ export function rankCompatibleRunpodPodsForLipsync(
       reasons.push('Pod preferencial informado')
     }
 
-    // Prioriza família Blackwell 32 GB (menor custo/h e ambiente LTX-2.3 original), mantendo 48 GB (RTX 6000 Ada / L40S) como alternativas imediatas.
+    // Prioriza família Blackwell 32 GB (menor custo/h) e mantém RTX 6000 Ada 48 GB como alternativa imediata.
     if (/rtx\s*pro\s*4500|blackwell/i.test(gpuBlob)) {
       score += 75
       reasons.push('GPU primária RTX PRO 4500 Blackwell (32 GB)')
@@ -469,7 +661,7 @@ export function rankCompatibleRunpodPodsForLipsync(
       reasons.push('GPU alternativa autorizada RTX 6000 Ada (48 GB)')
     } else if (/l40s\b/i.test(gpuBlob)) {
       score += 45
-      reasons.push('GPU alternativa autorizada L40S (48 GB)')
+      reasons.push('GPU alternativa L40S (48 GB)')
     } else if (/l40\b|a100|h100|a6000/i.test(gpuBlob)) {
       score += 35
       reasons.push(`GPU compatível (${pod.gpuType ?? 'n/d'})`)
@@ -487,9 +679,17 @@ export function rankCompatibleRunpodPodsForLipsync(
       reasons.push(`US$ ${pod.costPerHr.toFixed(2)}/h`)
     }
 
-    if (/comfyui:2\.1\./i.test(pod.image ?? '')) {
+    if (targetPreset === 'ltx-2.5' && /comfyuiv0\.45|cuda13\.2/i.test(pod.image ?? '')) {
+      score += 35
+      reasons.push('Imagem oficial ComfyUI 0.45.0 / CUDA 13.2 compatível com LTX-2.5')
+    } else if (targetPreset === 'ltx-2.3' && /comfyui:2\.1\./i.test(pod.image ?? '')) {
       score += 12
       reasons.push('Imagem LTX-2.3 clássica')
+    }
+
+    if (Array.isArray(pod.networkMounts) && pod.networkMounts.length > 0) {
+      score += 30
+      reasons.push('Network Volume persistente anexado')
     }
 
     const migRev = migrationRevisionNumber(pod.name)

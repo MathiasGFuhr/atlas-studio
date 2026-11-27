@@ -267,7 +267,7 @@ export class AiStudioProductionOrchestrator {
       aspectRatio: input.aspectRatio ?? '16:9',
       autonomyLevel: input.autonomyLevel ?? 'concept_and_refs',
       productionState: 'draft',
-      lipsyncWorkflowPreset: input.lipsyncWorkflowPreset ?? 'ltx23_rtx_pro_4500',
+      lipsyncWorkflowPreset: input.lipsyncWorkflowPreset ?? 'ltx-2.5',
       imageModel: input.imageModel ?? 'Nano Banana Pro',
       brollModel: input.brollModel ?? 'Veo 3.1 - Lite [Lower Priority]',
       officialLyrics: input.officialLyrics ?? project.songLyrics ?? '',
@@ -1025,9 +1025,9 @@ export class AiStudioProductionOrchestrator {
             const genDur = Number((scene.genEndSec - scene.genStartSec).toFixed(3))
             if (Number.isFinite(genDur) && genDur > 0.2) resolvedAudioDurationSec = genDur
           }
-          const presetRaw = (run.lipsyncWorkflowPreset || 'ltx-2.3').toLowerCase()
+          const presetRaw = (run.lipsyncWorkflowPreset || 'ltx-2.5').toLowerCase()
           resolvedWorkflowSelection = {
-            preset: presetRaw.includes('2.5') || presetRaw.includes('25') ? 'ltx-2.5' : 'ltx-2.3',
+            preset: presetRaw.includes('2.3') || presetRaw.includes('23') ? 'ltx-2.3' : 'ltx-2.5',
           }
         }
 
@@ -1098,6 +1098,156 @@ export class AiStudioProductionOrchestrator {
     this.emitJobUpdated(run.id, taskId, 'queued', `Na fila ${queue}`)
     void this.drainQueue(queue)
     return { queuedTaskId: taskId, requestId, queue }
+  }
+
+  /**
+   * Enfileira um lote multi-cena LTX-2.5 dentro da MESMA sessão de GPU (sem reinstalar ou baixar
+   * modelos entre cenas). Revalida aprovação ativa e garante desligamento confirmado ao final.
+   */
+  enqueueLipsyncBatch(
+    runId: string,
+    ownerUserId: string,
+    input: {
+      authorizationId: string
+      sceneNumbers: number[]
+      allowTemporaryPodCreation?: boolean
+      temporaryPodGpuAllowlist?: string[]
+      terminateTemporaryPodOnFinish?: boolean
+      networkVolumeId?: string
+      dataCenterIds?: string[]
+    },
+  ): { queuedTaskId: string; batchRequestId: string; sceneCount: number; queue: ProviderQueueKind } {
+    const run = this.assertRunAccess(runId, ownerUserId)
+    const project = projectRepository.get(run.projectId)
+    if (!project) throw new Error('Projeto não encontrado.')
+    const approval = aiStudioRepository
+      .listApprovalsByRun(run.id, ownerUserId)
+      .find((a) => a.id === input.authorizationId)
+    if (!approval) throw new Error(`Autorização financeira "${input.authorizationId}" não encontrada.`)
+    const appStatus = aiStudioRepository.getApprovalStatus(approval.id)
+    if (appStatus !== 'active') {
+      throw new Error(`Autorização "${approval.id}" está ${appStatus ?? 'inativa'}.`)
+    }
+    if (!approval.allowedTools.includes('comfy_generate_lipsync')) {
+      throw new Error('Autorização ativa não inclui geração ComfyUI LipSync.')
+    }
+
+    const uniqueNums = [...new Set(input.sceneNumbers.filter((n) => Number.isInteger(n) && n > 0))]
+    if (uniqueNums.length === 0) {
+      throw new Error('Selecione ao menos uma cena vocal para processamento na mesma GPU.')
+    }
+
+    const allScenes = aiStudioRepository.listStoryboardScenes(run.id, ownerUserId)
+    const allAssets = aiStudioRepository.listSceneAssetsByRun(run.id, ownerUserId)
+    const audioDir = project.projectFolderPath
+      ? path.join(path.resolve(project.projectFolderPath), '01_Audio')
+      : null
+
+    const batchRequestId = `ui-lipsync-batch-${Date.now()}`
+    const batchScenes = uniqueNums.map((sceneNumber) => {
+      const scene = allScenes.find((s) => s.sceneNumber === sceneNumber)
+      if (!scene) throw new Error(`Cena #${sceneNumber} não encontrada no storyboard.`)
+      const sceneId = String(scene.attributes?.sceneId || `S${String(sceneNumber).padStart(2, '0')}`)
+      const latestFrame = allAssets
+        .filter((a) => a.sceneNumber === sceneNumber && a.assetRole === 'frame_image' && fs.existsSync(a.localPath))
+        .sort((a, b) => b.version - a.version)[0]
+      if (!latestFrame) {
+        throw new Error(`Cena ${sceneId} (#${sceneNumber}) não possui frame inicial em disco.`)
+      }
+      let audioPath: string | null = null
+      if (audioDir && fs.existsSync(audioDir)) {
+        const pad2 = String(sceneNumber).padStart(2, '0')
+        const directCand = path.join(audioDir, `${pad2}_scene_${pad2}_gen.wav`)
+        if (fs.existsSync(directCand)) {
+          audioPath = directCand
+        } else {
+          const rx = new RegExp(`^0?${sceneNumber}[_-].*\\.wav$`, 'i')
+          const matched = fs.readdirSync(audioDir).find((f) => rx.test(f))
+          if (matched) audioPath = path.join(audioDir, matched)
+        }
+      }
+      if (!audioPath) {
+        throw new Error(`Áudio WAV de geração da cena ${sceneId} (#${sceneNumber}) não encontrado em 01_Audio.`)
+      }
+      const genDur = Number(Math.max(1, scene.genEndSec - scene.genStartSec).toFixed(3))
+      return {
+        requestId: `${batchRequestId}-${sceneId}`,
+        sceneNumber,
+        sceneId,
+        prompt: (scene.ltxPrompt || scene.flowPrompt || '').trim(),
+        imagePath: latestFrame.localPath,
+        audioPath,
+        audioDurationSec: genDur,
+      }
+    })
+
+    const presetRaw = (run.lipsyncWorkflowPreset || 'ltx-2.5').toLowerCase()
+    const workflowSelection: { preset: 'ltx-2.5' | 'ltx-2.3' } = {
+      preset: presetRaw.includes('2.3') || presetRaw.includes('23') ? 'ltx-2.3' : 'ltx-2.5',
+    }
+    const taskId = crypto.randomUUID()
+    const task: QueuedTask = {
+      id: taskId,
+      runId: run.id,
+      ownerUserId,
+      queue: 'comfy_lipsync',
+      cancelled: false,
+      fn: async () => {
+        if (task.cancelled || this.pausedRuns.has(run.id)) return
+        aiStudioRepository.updateRunStatus(run.id, {
+          status: 'producing',
+          productionState: 'generating',
+          lastCheckpointStep: `executing_lipsync_batch_${workflowSelection.preset}`,
+        })
+        this.emitJobUpdated(
+          run.id,
+          taskId,
+          'running',
+          `Processando lote de ${batchScenes.length} cenas na mesma GPU (${workflowSelection.preset.toUpperCase()})`,
+        )
+        const res = await defaultComfyLipsyncService.executeLipsyncBatch({
+          batchRequestId,
+          ownerUserId,
+          projectId: run.projectId,
+          runId: run.id,
+          approval,
+          scenes: batchScenes,
+          workflowSelection,
+          allowTemporaryPodCreation: input.allowTemporaryPodCreation === true,
+          temporaryPodGpuAllowlist: input.temporaryPodGpuAllowlist,
+          terminateTemporaryPodOnFinish: input.terminateTemporaryPodOnFinish !== false,
+          networkVolumeId: input.networkVolumeId,
+          dataCenterIds: input.dataCenterIds,
+        })
+        if (res.status === 'ok' || res.completedCount > 0) {
+          this.emitJobUpdated(
+            run.id,
+            taskId,
+            res.status === 'ok' ? 'completed' : 'failed',
+            `Lote ${workflowSelection.preset.toUpperCase()}: ${res.completedCount}/${res.totalRequested} concluída(s) na mesma sessão GPU`,
+          )
+          this.emitRunUpdated(run.id, ownerUserId, 'quality_review')
+        } else {
+          this.emitJobUpdated(
+            run.id,
+            taskId,
+            'failed',
+            res.sceneResults[0]?.errorMessage || 'Falha no lote multi-cena ComfyUI.',
+          )
+          this.emitRunUpdated(run.id, ownerUserId)
+        }
+      },
+    }
+
+    this.queues.comfy_lipsync.push(task)
+    this.emitJobUpdated(
+      run.id,
+      taskId,
+      'queued',
+      `Lote de ${batchScenes.length} cenas na fila comfy_lipsync (${workflowSelection.preset.toUpperCase()})`,
+    )
+    void this.drainQueue('comfy_lipsync')
+    return { queuedTaskId: taskId, batchRequestId, sceneCount: batchScenes.length, queue: 'comfy_lipsync' }
   }
 
   private async drainQueue(queue: ProviderQueueKind) {
@@ -2062,8 +2212,8 @@ export class AiStudioProductionOrchestrator {
       flowHealth.error = err instanceof Error ? err.message : String(err)
     }
 
-    const [comfyHealth, billingSnapshot] = await Promise.all([
-      defaultComfyLipsyncService.preflightRunpodAndComfy().catch((err) => ({
+    const [comfyHealth, billingSnapshot, ltx25VolumePlan] = await Promise.all([
+      defaultComfyLipsyncService.preflightRunpodAndComfy({ targetPreset: 'ltx-2.5' }).catch((err) => ({
         runpodApiKeyAvailable: false,
         comfyDirectUrlAvailable: false,
         pod: null,
@@ -2079,6 +2229,7 @@ export class AiStudioProductionOrchestrator {
           error: b.error,
         }))
         .catch(() => undefined),
+      defaultComfyLipsyncService.getRunpodDatacenterPlanSnapshot().catch(() => undefined),
     ])
 
     return {
@@ -2090,6 +2241,7 @@ export class AiStudioProductionOrchestrator {
         pod: comfyHealth.pod,
         watchdogLeases: defaultRunpodPilotWatchdog.listLeases(),
         billingSnapshot,
+        ltx25VolumePlan,
         error: comfyHealth.error,
       },
       antigravity: {

@@ -24,9 +24,112 @@ export interface ScenePromptValidationInput {
 
 const NEGATIVE_PROMPT_PATTERN = /\b(negative\s*prompt|no\s+blur,\s*no\s+deform|--no\s+)/i
 const IMPOSSIBLE_CAMERA_PATTERN = /\b(360\s*(degree|orbit|spin)|spinning\s+camera|whip\s*pan\s+360|extreme\s+orbit)\b/i
+const IDENTITY_DRIFT_CAMERA_PATTERN =
+  /\b(crash\s*zoom|whip\s*zoom|dolly\s*zoom|vertigo\s*effect|rapid\s+(push[-\s]?in|zoom[-\s]?in|dolly\s+in)|aggressive\s+(push[-\s]?in|zoom|close[-\s]?up)|push(?:es|ing)?\s+(?:tight(?:ly)?|deep(?:ly)?|rapidly|aggressively)\s+in(?:to)?\s+(?:an?\s+)?extreme\s+close[-\s]?up|fast\s+zoom\s+in)\b/i
 const ARTIFICIAL_AESTHETIC_PATTERN = /\b(hdr\s+glow|hyper[-\s]?saturated|neon\s+bloom|plastic\s+skin|unreal\s+engine)\b/i
 const OBSCURED_MOUTH_PATTERN = /\b(extreme\s+profile|back\s+to\s+camera|silhouette\s+only|face\s+hidden|obscured\s+mouth)\b/i
 const SINGING_CUE_IN_NON_VOCAL_PATTERN = /\b(singing\s+into|lip[-\s]?sync|mouthing\s+lyrics|belting\s+the\s+chorus)\b/i
+
+export interface Ltx25CinematicAuditResult {
+  score: number
+  totalAxes: 7
+  passed: boolean
+  axes: {
+    setting: boolean
+    wardrobe: boolean
+    lighting: boolean
+    vocalExpression: boolean
+    bodyMotion: boolean
+    cameraAndLensSafety: boolean
+    characterSheetIdentity: boolean
+  }
+  missingAxes: string[]
+  hasIdentityDriftCameraRisk: boolean
+}
+
+function stripNegatedCameraClauses(text: string): string {
+  return String(text ?? '').replace(
+    /\b(?:no|without|never|avoiding|forbidding|prohibiting|zero)\s+[^,.;]+/gi,
+    ' ',
+  )
+}
+
+export function hasIdentityDriftCameraRisk(prompt: string): boolean {
+  const positiveText = stripNegatedCameraClauses(prompt)
+  return IDENTITY_DRIFT_CAMERA_PATTERN.test(positiveText) || IMPOSSIBLE_CAMERA_PATTERN.test(positiveText)
+}
+
+/**
+ * Audita se um prompt em inglês para `ComfyUI LTX-2.5` cobre os 7 eixos cinematográficos
+ * exigidos pela Direção de Fotografia e preserva rigorosamente o CharacterSheet do artista
+ * (rosto, cabelo, barba e tatuagens/marcas sem distorção por zoom/push-in agressivo).
+ */
+export function auditLtx25CinematicPrompt(
+  prompt: string,
+  characterSheet?: { distinctiveMarks?: string[]; facialIdentityNotes?: string },
+): Ltx25CinematicAuditResult {
+  const text = String(prompt ?? '').trim()
+  const driftRisk = hasIdentityDriftCameraRisk(text)
+
+  const setting =
+    /\b(porch|room|hall|street|stage|studio|pillar|pillars|door|doors|wall|walls|floor|roof|ceiling|window|interior|exterior|courtyard|plaza|alley|concrete|wood|wooden|brick|tree|trees|sky|background|setting|veranda|threshold|corridor)\b/i.test(
+      text,
+    )
+  const wardrobe =
+    /\b(shirt|overshirt|t-shirt|tee|jacket|coat|jeans|trousers|pants|boots|shoes|collar|fabric|cotton|twill|leather|denim|linen|wardrobe|wearing|sweater|sleeve|sleeves|button|pocket)\b/i.test(
+      text,
+    )
+  const lighting =
+    /\b(light|lighting|daylight|overcast|sunlight|sconce|sconces|lamp|kelvin|2700k|3200k|5600k|shadow|shadows|highlight|highlights|tungsten|warm|cool|diffused|soft|motivated|key\s+light|rim\s+light|practical|ambient)\b/i.test(
+      text,
+    )
+  const vocalExpression =
+    /\b(lip[-\s]?sync|lip\s+synchronization|sing|singing|vocal|mouth|jaw|breath|breathing|micro[-\s]?expression|micro[-\s]?expressions|gaze|eyes|eyebrow|eyebrows|brow|cheek|expression|phrasing|articulation)\b/i.test(
+      text,
+    )
+  const bodyMotion =
+    /\b(walk|walking|step|steps|stride|posture|shoulder|shoulders|torso|chest|head|hand|hands|arm|arms|weight|stance|lean|sway|motion|movement|gesture|relaxed|gait|pace)\b/i.test(
+      text,
+    )
+  const hasLensOrCameraSpec =
+    /\b(\d{2,3}\s*mm|lens|prime|f\/\d|medium\s+shot|medium[-\s]?full|medium\s+close[-\s]?up|full\s+shot|wide\s+shot|dolly|tracking|static|tripod|locked|steady|framing|depth\s+of\s+field|camera)\b/i.test(
+      text,
+    )
+  const cameraAndLensSafety = hasLensOrCameraSpec && !driftRisk
+
+  let characterSheetIdentity =
+    /\b(face|facial|identity|hair|beard|stubble|tattoo|cross|neck|mark|unmirrored|anatomical|left\s+side|likeness|features|character\s*sheet)\b/i.test(
+      text,
+    )
+  if (characterSheetIdentity && characterSheet?.distinctiveMarks?.length) {
+    const marksBlob = characterSheet.distinctiveMarks.join(' ').toLowerCase()
+    if (/tatuag|tattoo|cruz|cross/.test(marksBlob) && !/\b(tattoo|cross|neck)\b/i.test(text)) {
+      characterSheetIdentity = false
+    }
+  }
+
+  const axes = {
+    setting,
+    wardrobe,
+    lighting,
+    vocalExpression,
+    bodyMotion,
+    cameraAndLensSafety,
+    characterSheetIdentity,
+  }
+  const missingAxes = (Object.entries(axes) as Array<[keyof typeof axes, boolean]>)
+    .filter(([, ok]) => !ok)
+    .map(([k]) => k)
+  const score = 7 - missingAxes.length
+  return {
+    score,
+    totalAxes: 7,
+    passed: score === 7 && !driftRisk,
+    axes,
+    missingAxes,
+    hasIdentityDriftCameraRisk: driftRisk,
+  }
+}
 
 function tokenizeActionSignature(text: string): Set<string> {
   return new Set(
@@ -66,9 +169,10 @@ function containsQuotedLyricsInLtx(ltxPrompt: string, lyricExcerpt: string): boo
 }
 
 /**
- * Validador determinístico das regras críticas da Seção 09 (PROMPT_ENGINE.md):
+ * Validador determinístico das regras críticas da Seção 09 (PROMPT_ENGINE.md v2.2.0):
  * - Flow: tags [ref] devem existir e estar vinculadas; sem negative prompt.
- * - ComfyUI LTX-2.3: sem [colchetes], sem transcrever letra/fonemas, boca legível em lipsync, sem estética HDR/glow artificial.
+ * - ComfyUI LTX-2.5 (padrão definitivo): sem [colchetes], sem transcrever letra/fonemas, boca legível em lipsync,
+ *   sem movimentos de câmera agressivos que comprometam identidade/tatuagens do artista e profundidade cinematográfica em inglês.
  * - Veo3: sem negative prompt; proibir canto simulado quando cena não é vocal sincronizada.
  * - Diversidade: exigir mudanças perceptíveis entre cenas vocais consecutivas.
  */
@@ -129,7 +233,7 @@ export function validateScenePromptsBatch(input: {
       }
     }
 
-    // 2. ComfyUI LTX-2.3 checks
+    // 2. ComfyUI LTX-2.5 checks
     if (scene.sceneKind === 'vocal_lipsync' || ltx) {
       if (!ltx) {
         issues.push({
@@ -137,7 +241,7 @@ export function validateScenePromptsBatch(input: {
           target: 'ltx',
           severity: 'error',
           code: 'LTX_PROMPT_EMPTY',
-          message: 'Cena vocal de LipSync exige prompt de animação para o ComfyUI LTX-2.3.',
+          message: 'Cena vocal de LipSync exige prompt cinematográfico em inglês para o ComfyUI LTX-2.5.',
         })
       } else {
         if (/\[[^\]]+\]/.test(ltx)) {
@@ -146,7 +250,7 @@ export function validateScenePromptsBatch(input: {
             target: 'ltx',
             severity: 'error',
             code: 'LTX_BRACKETS_FORBIDDEN',
-            message: 'Prompts do ComfyUI LTX-2.3 não podem conter tags entre colchetes ([cantor], [cenario], etc.).',
+            message: 'Prompts do ComfyUI LTX-2.5 não podem conter tags entre colchetes ([cantor], [cenario], etc.).',
           })
         }
         if (containsQuotedLyricsInLtx(ltx, scene.lyricExcerpt ?? '')) {
@@ -155,7 +259,7 @@ export function validateScenePromptsBatch(input: {
             target: 'ltx',
             severity: 'error',
             code: 'LTX_LYRIC_TRANSCRIPTION_FORBIDDEN',
-            message: 'Não transcreva a letra, sílabas ou fonemas no prompt LTX-2.3; o áudio do corte já condiciona o lipsync.',
+            message: 'Não transcreva a letra, sílabas ou fonemas no prompt LTX-2.5; o áudio do corte já condiciona o lipsync.',
           })
         }
         if (scene.requiresLipSync && OBSCURED_MOUTH_PATTERN.test(ltx)) {
@@ -176,7 +280,7 @@ export function validateScenePromptsBatch(input: {
             message: 'Evite termos artificiais (HDR glow, plastic skin, neon bloom); preserve pele e luz naturais.',
           })
         }
-        if (IMPOSSIBLE_CAMERA_PATTERN.test(ltx)) {
+        if (IMPOSSIBLE_CAMERA_PATTERN.test(stripNegatedCameraClauses(ltx))) {
           issues.push({
             sceneNumber: scene.sceneNumber,
             target: 'ltx',
@@ -184,6 +288,28 @@ export function validateScenePromptsBatch(input: {
             code: 'LTX_IMPOSSIBLE_CAMERA',
             message: 'Movimento de câmera fisicamente implausível para um take curto de LipSync (ex.: órbita 360).',
           })
+        }
+        if (scene.requiresLipSync && IDENTITY_DRIFT_CAMERA_PATTERN.test(stripNegatedCameraClauses(ltx))) {
+          issues.push({
+            sceneNumber: scene.sceneNumber,
+            target: 'ltx',
+            severity: 'error',
+            code: 'LTX25_IDENTITY_DRIFT_CAMERA_RISK',
+            message:
+              'Movimento de câmera agressivo (zoom/push-in brusco ou aproximação extrema) compromete a identidade facial e tatuagens no LTX-2.5; mantenha distância óptica constante.',
+          })
+        }
+        if (scene.requiresLipSync) {
+          const audit = auditLtx25CinematicPrompt(ltx)
+          if (ltx.length < 120 || audit.score < 5) {
+            issues.push({
+              sceneNumber: scene.sceneNumber,
+              target: 'ltx',
+              severity: 'warning',
+              code: 'LTX25_PROMPT_CINEMATIC_DEPTH_LOW',
+              message: `Prompt LTX-2.5 com profundidade cinematográfica reduzida (${audit.score}/7 eixos; faltando: ${audit.missingAxes.join(', ') || 'detalhamento'}). Detalhe cenário, figurino, iluminação, expressão vocal, corpo, câmera/lente e CharacterSheet.`,
+            })
+          }
         }
       }
     }

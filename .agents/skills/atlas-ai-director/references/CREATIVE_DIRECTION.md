@@ -1,6 +1,6 @@
 # CREATIVE_DIRECTION — Direção Cinematográfica, Participação Contextualizada do Intérprete, Atores e B-Roll
 
-- **Versão:** `2.1.1` (Revisão 25/11/2026)
+- **Versão:** `2.2.0` (Revisão 27/11/2026 — Migração definitiva para LTX-2.5 e proteção de identidade óptica)
 - **Escopo:** Conhecimento profissional compartilhado universal
 - **Alinhamento com Documento Mestre:** Seções `02`, `07`, `11`
 
@@ -19,7 +19,7 @@ Toda proposta criativa ou revisão condicionada de conceito (`save_creative_conc
 8. Necessidade, modelo e posicionamento técnico de microfone (ou ausência fundamentada);
 9. Direção de fotografia (fontes motivadas de luz, contraste cromático, lentes e textura orgânica);
 10. Movimentação, deslocamentos naturais e participação cinematográfica do cantor;
-11. Estratégia realista de LipSync (`ComfyUI LTX-2.3`);
+11. Estratégia realista de LipSync (`ComfyUI LTX-2.5` — sem fallback para LTX-2.3);
 12. Estratégia de B-roll (`Google Flow Veo3`) com acontecimentos humanos relevantes e inéditos;
 13. Estratégia de edição musical e montagem paralela;
 14. Complexidade técnica e estimativa de recursos.
@@ -32,8 +32,9 @@ Toda proposta criativa ou revisão condicionada de conceito (`save_creative_conc
    - **Não transformar movimentação constante em regra universal obrigatória:** performances estáticas, sentadas ou contemplativas são plenamente permitidas quando artisticamente justificadas pela atmosfera da música, pela vulnerabilidade de uma seção ou pelo formato escolhido (ex.: sessão intimista, oração recolhida, retrato documental).
    - O que é proibido é o **confinamento estático arbitrário por inércia** quando a música, o ritmo e o formato pedem progressão viva. Quando adequado ao conceito, o intérprete deve viver a canção com transições orgânicas entre execução ancorada junto à banda, deslocamentos serenos contextualizados pelo espaço e presença testemunhal discreta no universo dramático.
    - Separar sempre preferências recorrentes de um usuário específico (`scope = 'user'`) dos requisitos universais de qualidade cinematográfica.
-2. **Equilíbrio com os Limites Reais do LipSync (`LTX-2.3`):**
+2. **Equilíbrio com os Limites Reais do LipSync (`LTX-2.5`) e Blindagem de Identidade:**
    - Deslocamento ativo **não significa** acrobacia de câmera: em todo corte vocal sincronizado (`requiresLipSync: true`), o deslocamento deve ser **um único movimento físico calmo e contínuo por corte** (passo sereno constante, leve rotação de tronco em 3/4, mudança natural de postura ou gesto contextualizado sem cruzar a frente da boca), mantendo rosto nítido, boca 100% visível e iluminação consistente do início ao fim do corte.
+   - **Proibição de aproximações que distorçam identidade ou tatuagens:** nunca ordenar *push-in* agressivo, zoom óptico/digital ou transição brusca de plano médio para close extremo durante o mesmo take vocal. Manter distância câmera-sujeito constante (lente fixa especificada, ex.: `35mm` ou `50mm`), garantindo integridade milimétrica do `CharacterSheet` (fisionomia, cabelo, barba e tatuagens/marcas sem espelhamento ou engrossamento).
    - Transições espaciais maiores entre setores da locação devem ocorrer **entre cortes** (cobrindo a passagem com um corte instrumental da banda ou um B-roll em `Veo3`), respeitando a geografia real da Bíblia Visual.
 
 ---

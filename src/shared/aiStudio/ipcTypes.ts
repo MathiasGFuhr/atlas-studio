@@ -227,6 +227,38 @@ export interface AiStudioIpcProvidersHealth {
       grandTotalUsd: number
       error?: string
     }
+    ltx25VolumePlan?: {
+      available: boolean
+      volumePlan: {
+        preset: 'ltx-2.5'
+        dockerImage: string
+        mountPath: string
+        modelsCount: number
+        modelsTotalGib: number
+        minimumSizeGb: number
+        recommendedSizeGb: number
+        comfortableSizeGb: number
+        estimatedMonthlyUsdRecommended: number
+        estimatedMonthlyUsdComfortable: number
+        requiresExplicitUserApproval: true
+        notes: string[]
+      }
+      existingNetworkVolumes: Array<{
+        id: string
+        name: string | null
+        sizeGb: number | null
+        dataCenter: string | null
+      }>
+      recommendedDataCenters: Array<{
+        id: string
+        name: string | null
+        region: string | null
+        supportsNetworkVolume: boolean
+        blackwellAvailability: string | null
+        ada6000Availability: string | null
+      }>
+      error?: string
+    }
     error?: string
   }
   antigravity: {

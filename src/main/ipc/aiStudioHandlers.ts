@@ -317,6 +317,23 @@ export function registerAiStudioHandlers() {
     return orchestrator.enqueueGeneration(input.runId, ownerUserId, input)
   })
 
+  ipcMain.handle(IPC.aiStudio.enqueueLipsyncBatch, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const input = z
+      .object({
+        runId: z.string().trim().min(1),
+        authorizationId: z.string().trim().min(1),
+        sceneNumbers: z.array(z.number().int().positive()).min(1).max(24),
+        allowTemporaryPodCreation: z.boolean().optional(),
+        temporaryPodGpuAllowlist: z.array(z.string().trim().min(1)).optional(),
+        terminateTemporaryPodOnFinish: z.boolean().optional(),
+        networkVolumeId: z.string().trim().optional(),
+        dataCenterIds: z.array(z.string().trim().min(1)).optional(),
+      })
+      .parse(rawInput)
+    return orchestrator.enqueueLipsyncBatch(input.runId, ownerUserId, input)
+  })
+
   ipcMain.handle(IPC.aiStudio.pauseRun, async (_e, runId: string) => {
     const ownerUserId = await resolveAuthenticatedOwnerUserId()
     return orchestrator.pauseRun(z.string().trim().min(1).parse(runId), ownerUserId)

@@ -1289,6 +1289,22 @@ const api = {
         requestId: string
         queue: 'flow_image' | 'flow_video' | 'comfy_lipsync'
       }>,
+    enqueueLipsyncBatch: (input: {
+      runId: string
+      authorizationId: string
+      sceneNumbers: number[]
+      allowTemporaryPodCreation?: boolean
+      temporaryPodGpuAllowlist?: string[]
+      terminateTemporaryPodOnFinish?: boolean
+      networkVolumeId?: string
+      dataCenterIds?: string[]
+    }) =>
+      ipcRenderer.invoke(IPC.aiStudio.enqueueLipsyncBatch, input) as Promise<{
+        queuedTaskId: string
+        batchRequestId: string
+        sceneCount: number
+        queue: 'flow_image' | 'flow_video' | 'comfy_lipsync'
+      }>,
     pauseRun: (runId: string) =>
       ipcRenderer.invoke(IPC.aiStudio.pauseRun, runId) as Promise<AiStudioIpcWorkspaceSnapshot>,
     resumeRun: (runId: string) =>

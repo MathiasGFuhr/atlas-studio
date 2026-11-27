@@ -55,7 +55,11 @@ export function AiStudioScenesJobsTab({
   const [brollDownloadQuality, setBrollDownloadQuality] = useState<FlowVideoDownloadQuality>('original')
   const [authorizePaidUpscale, setAuthorizePaidUpscale] = useState(false)
   const [allowTempRunpodPod, setAllowTempRunpodPod] = useState(false)
+  const [selectedBatchScenes, setSelectedBatchScenes] = useState<number[]>([])
   const selectedQualityMeta = FLOW_VIDEO_DOWNLOAD_QUALITY_META[brollDownloadQuality]
+  const activeLipsyncLabel = snapshot.run.lipsyncWorkflowPreset?.toLowerCase().includes('2.3')
+    ? 'LTX-2.3 (Histórico)'
+    : 'LTX-2.5'
 
   const activeApproval = snapshot.approvals.find((a) => a.status === 'active') ?? null
   const canGenerateImages = Boolean(
@@ -254,6 +258,41 @@ export function AiStudioScenesJobsTab({
       })
       onNotify(
         `Cena ${sceneId} (${kind}${kind === 'broll_video' ? ` · ${selectedQualityMeta.shortLabel}` : ''}) enfileirada na fila ${queued.queue}.`,
+      )
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    }
+  }
+
+  async function handleEnqueueLipsyncBatch() {
+    if (!activeApproval) {
+      onNotify('Autorize um orçamento antes de gerar mídias externas.', 'error')
+      return
+    }
+    if (selectedBatchScenes.length < 2) {
+      onNotify('Selecione ao menos 2 cenas vocais com frame pronto para processar na mesma sessão GPU.', 'error')
+      return
+    }
+    try {
+      const queued = await api.aiStudio.enqueueLipsyncBatch({
+        runId: snapshot.run.id,
+        authorizationId: activeApproval.approval.id,
+        sceneNumbers: [...selectedBatchScenes].sort((a, b) => a - b),
+        ...(allowTempRunpodPod
+          ? {
+              allowTemporaryPodCreation: true,
+              temporaryPodGpuAllowlist: [
+                'NVIDIA RTX PRO 4500 Blackwell',
+                'NVIDIA RTX PRO 4500 Blackwell Server Edition',
+                'NVIDIA RTX 6000 Ada Generation',
+              ],
+              terminateTemporaryPodOnFinish: true,
+            }
+          : {}),
+      })
+      setSelectedBatchScenes([])
+      onNotify(
+        `Lote com ${queued.sceneCount} cenas enfileirado na mesma sessão GPU (${activeLipsyncLabel}) sem redownload entre cenas.`,
       )
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), 'error')
@@ -614,7 +653,7 @@ export function AiStudioScenesJobsTab({
           )}
         </div>
 
-        {/* Controle explícito de provisionamento temporário RunPod para LipSync LTX-2.3 */}
+        {/* Controle explícito de provisionamento temporário RunPod + lote multi-cena na mesma GPU (LTX-2.5) */}
         <div className="mt-2.5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-violet-500/20 bg-violet-500/[0.05] px-3.5 py-2 text-xs">
           <label className="flex items-center gap-2 text-[11px] text-violet-200">
             <input
@@ -625,13 +664,27 @@ export function AiStudioScenesJobsTab({
               className="h-3.5 w-3.5 accent-violet-400"
             />
             <span>
-              Permitir criar <strong>1 Pod temporário LTX-2.3</strong> (Blackwell 32 GB ou RTX 6000 Ada 48 GB) se
-              os hosts existentes estiverem lotados — <em>exclui só o temporário ao concluir</em>
+              Permitir criar <strong>1 Pod temporário {activeLipsyncLabel}</strong> (ComfyUI 0.45.0 / CUDA 13.2 ·
+              Blackwell 32 GB ou RTX 6000 Ada 48 GB) se os hosts existentes estiverem lotados —{' '}
+              <em>exclui só o temporário ao concluir</em>
             </span>
           </label>
-          <span className="text-[10px] text-slate-400">
-            Pods antigos e LTX-2.5 manual permanecem intactos · Zero Network Volume novo
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {selectedBatchScenes.length > 0 ? (
+              <button
+                type="button"
+                disabled={!canGenerateLipsync || selectedBatchScenes.length < 2}
+                onClick={() => void handleEnqueueLipsyncBatch()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-violet-500 px-3 py-1 text-[11px] font-semibold text-white hover:bg-violet-400 disabled:opacity-40"
+              >
+                <Mic2 className="h-3 w-3" />
+                Gerar {selectedBatchScenes.length} cenas na mesma GPU ({activeLipsyncLabel})
+              </button>
+            ) : null}
+            <span className="text-[10px] text-slate-400">
+              Modo manual preservado · Zero fallback silencioso para LTX-2.3 · Zero Network Volume sem autorização
+            </span>
+          </div>
         </div>
 
         <div className="mt-4 space-y-3">
@@ -654,6 +707,21 @@ export function AiStudioScenesJobsTab({
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
+                      {(scene.sceneKind === 'vocal_lipsync' || scene.requiresLipSync) && frameAsset ? (
+                        <input
+                          type="checkbox"
+                          title="Selecionar cena para lote na mesma sessão GPU (LTX-2.5)"
+                          checked={selectedBatchScenes.includes(scene.sceneNumber)}
+                          onChange={(e) =>
+                            setSelectedBatchScenes((prev) =>
+                              e.target.checked
+                                ? [...new Set([...prev, scene.sceneNumber])]
+                                : prev.filter((n) => n !== scene.sceneNumber),
+                            )
+                          }
+                          className="h-3.5 w-3.5 accent-violet-400"
+                        />
+                      ) : null}
                       <span className="rounded bg-white/10 px-2 py-0.5 font-mono text-xs font-semibold text-white">
                         {sceneId} (#{scene.sceneNumber})
                       </span>
@@ -708,7 +776,7 @@ export function AiStudioScenesJobsTab({
                             ? 'Desabilitado pela autorização atual (0 jobs ComfyUI autorizados)'
                             : !frameAsset
                               ? 'Gere ou importe o frame inicial da cena antes do LipSync.'
-                              : `Disparar LipSync ComfyUI (${snapshot.run.lipsyncWorkflowPreset || 'ltx-2.3'}) usando frame real + corte WAV`
+                              : `Disparar LipSync ComfyUI (${snapshot.run.lipsyncWorkflowPreset || 'ltx-2.5'}) usando frame real + corte WAV`
                         }
                         onClick={() =>
                           void handleEnqueue(
@@ -892,9 +960,9 @@ export function AiStudioScenesJobsTab({
                       />
                     </label>
                     <label className="block text-[11px] text-slate-300">
-                      Prompt LTX-2.3 (Lipsync / Ação)
+                      Prompt {activeLipsyncLabel} (Lipsync / Direção Cinematográfica em Inglês)
                       <textarea
-                        rows={2}
+                        rows={4}
                         value={promptDraft.ltxPrompt}
                         onChange={(e) => setPromptDraft((p) => ({ ...p, ltxPrompt: e.target.value }))}
                         className="mt-1 w-full rounded-lg border border-white/10 bg-black p-2 text-xs text-white"

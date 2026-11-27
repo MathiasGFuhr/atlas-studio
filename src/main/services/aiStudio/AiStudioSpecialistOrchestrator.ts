@@ -137,7 +137,7 @@ export const AI_STUDIO_SPECIALISTS: Record<SpecialistRoleId, SpecialistDefinitio
   prompt_engineering: {
     id: 'prompt_engineering',
     order: 6,
-    title: 'Especialista 6 — Engenharia de Prompts (Flow, LTX-2.3 e Veo3)',
+    title: 'Especialista 6 — Engenharia de Prompts Cinematográficos (Flow, LTX-2.5 e Veo3)',
     knowledgePhase: 'specialist_prompt_engineering',
     allowedTools: ['validate_scene_prompts', 'save_control_artifact'],
     inputArtifacts: ['03_Direcao/storyboard-complete.json', '03_Direcao/visual-bible-v*.json'],

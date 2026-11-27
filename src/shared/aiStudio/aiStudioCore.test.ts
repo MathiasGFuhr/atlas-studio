@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { alignLyricsToAudioCues, parseSunoLyrics } from './lyricAlignment'
 import { planNaturalMusicCuts } from './cutPlanner'
-import { validateScenePromptsBatch } from './promptValidators'
+import { auditLtx25CinematicPrompt, validateScenePromptsBatch } from './promptValidators'
 import {
   applyTimelinePatchOperations,
   validateTimelineAgainstMaster,
@@ -189,6 +189,36 @@ describe('AI Studio — Lyric Alignment, Cut Planner, Prompt Validators & Timeli
     })
     expect(cleanBatch.passed).toBe(true)
     expect(cleanBatch.issues.filter((i) => i.severity === 'error')).toHaveLength(0)
+
+    // Validação específica LTX-2.5: bloqueia movimentos agressivos de zoom/push-in que distorcem identidade/tatuagens
+    const driftBatch = validateScenePromptsBatch({
+      format: 'hybrid',
+      linkedTagNames: ['cantor', 'cenario_alpendre_a'],
+      scenes: [
+        {
+          sceneNumber: 3,
+          sceneKind: 'vocal_lipsync',
+          requiresLipSync: true,
+          observableAction: 'Walking calmly on covered porch',
+          framing: 'medium shot',
+          cameraMotion: 'rapid push-in',
+          ltxPrompt:
+            'Rapid push-in from medium shot into an extreme close-up with crash zoom on the singer walking on the porch.',
+        },
+      ],
+    })
+    expect(driftBatch.passed).toBe(false)
+    expect(driftBatch.issues.map((i) => i.code)).toContain('LTX25_IDENTITY_DRIFT_CAMERA_RISK')
+
+    // Prompt cinematográfico completo LTX-2.5 (7/7 eixos + cláusula negativa segura sem falso positivo)
+    const richLtx25Prompt =
+      'Cinematic 16:9 medium-full shot on a fixed 35mm prime lens at f/2.2, smooth backward dolly tracking strictly matched to the singer’s unhurried walking speed at a constant camera-to-subject distance without zoom or aggressive push-in. On the covered rural porch with exposed rustic timber roof rafters, smooth warm-gray concrete floor, weathered ochre pillars on the left opening to an overcast green street, and three tall wooden French doors lit by warm 2700K wall sconces on the right, the Brazilian male singer preserves his exact facial identity, dark brown shoulder-length wavy hair, neat short full beard with natural subtle gray threads, and small simple fine-line black cross tattoo on the anatomical left side of his neck unmirrored and sharp. He wears an unbuttoned matte rust-burgundy twill overshirt over a matte ice-gray open-crewneck cotton t-shirt, dark charcoal jeans, and worn brown leather boots, fabric moving with natural gravity. Soft diffused cool overcast daylight balances the warm interior practicals with authentic skin texture. He walks forward with relaxed shoulders and arms at his sides, performing with natural audio-driven lip synchronization, organic jaw articulation, steady breath, and sincere understated eye emotion.'
+    const audit = auditLtx25CinematicPrompt(richLtx25Prompt, {
+      distinctiveMarks: ['Pequena tatuagem discreta de cruz preta no lado esquerdo do pescoço'],
+    })
+    expect(audit.passed).toBe(true)
+    expect(audit.score).toBe(7)
+    expect(audit.hasIdentityDriftCameraRisk).toBe(false)
   })
 
   it('monta piloto de 36s (4 vocais com syncOffsetSec + 4 B-rolls) sem lacunas, protege clipe bloqueado e preserva compatibilidade com Editor manual (G5 & G7)', () => {

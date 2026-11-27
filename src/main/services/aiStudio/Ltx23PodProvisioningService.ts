@@ -3,11 +3,12 @@ import path from 'node:path'
 import type { ComfyApiWorkflow } from '../../../shared/comfy'
 import {
   LTX_2_3_BOOTSTRAP_LOG_PATH,
-  LTX_2_3_VERIFIED_MODEL_MANIFEST,
+  LTX_2_5_BOOTSTRAP_LOG_PATH,
   buildLtx23ExecDownloadCommand,
-  findVerifiedLtx23AssetByFilename,
-  isVerifiedLtx23ModelUrl,
-  type Ltx23VerifiedModelAsset,
+  findVerifiedLtxAssetByFilename,
+  getVerifiedLtxModelManifest,
+  isVerifiedLtxModelUrl,
+  type LtxVerifiedModelAsset,
 } from '../../../shared/aiStudio/ltx23Provisioning'
 import { ComfyUnreachableError, type ComfyClient } from '../comfy/ComfyClient'
 import type { RunpodPodExecResult } from '../comfy/runpod/RunpodClientV2'
@@ -16,6 +17,7 @@ import { inspectComfyPodReadOnly, type ComfyPodInventoryResult } from '../comfy/
 
 export type PodLtx23InventoryCacheEntry = {
   podId: string
+  preset?: 'ltx-2.5' | 'ltx-2.3'
   checkedAtIso: string
   gpuName: string | null
   vramTotalGb: number | null
@@ -37,11 +39,13 @@ export type PodDiskSpaceReport = {
 
 export type Ltx23ProvisioningResult = {
   ok: boolean
+  preset?: 'ltx-2.5' | 'ltx-2.3'
   failureCode?:
     | 'COMFY_UNREACHABLE'
     | 'MISSING_CUSTOM_NODES'
     | 'INSUFFICIENT_POD_DISK_SPACE'
     | 'UNVERIFIED_MODEL_SOURCE'
+    | 'HF_TOKEN_REQUIRED_FOR_LTX25'
     | 'MANAGER_DOWNLOAD_UNAVAILABLE'
     | 'BUDGET_LIMIT_DURING_PROVISIONING'
     | 'DOWNLOAD_TIMEOUT'
@@ -76,7 +80,7 @@ function formatGib(bytes: number): string {
 /** Tenta ler espaço em disco livre caso o Pod exponha via endpoint de stats ou ComfyUI-Manager. */
 async function checkPodDiskSpace(
   client: Ltx23ProvisionClient,
-  missingAssets: Ltx23VerifiedModelAsset[],
+  missingAssets: LtxVerifiedModelAsset[],
 ): Promise<PodDiskSpaceReport> {
   const requiredMissingBytes = missingAssets.reduce((sum, item) => sum + item.expectedSizeBytes, 0)
   if (requiredMissingBytes === 0) {
@@ -139,15 +143,15 @@ async function checkPodDiskSpace(
 
 async function listPresentVerifiedModels(
   client: Pick<ComfyClient, 'listModels'>,
-  requiredAssets: readonly Ltx23VerifiedModelAsset[],
-): Promise<{ present: Ltx23VerifiedModelAsset[]; missing: Ltx23VerifiedModelAsset[] }> {
+  requiredAssets: readonly LtxVerifiedModelAsset[],
+): Promise<{ present: LtxVerifiedModelAsset[]; missing: LtxVerifiedModelAsset[] }> {
   const folders = [...new Set(requiredAssets.map((a) => a.folder))]
   const listedByFolder = new Map<string, string[]>()
   for (const folder of folders) {
     listedByFolder.set(folder, await client.listModels(folder))
   }
-  const present: Ltx23VerifiedModelAsset[] = []
-  const missing: Ltx23VerifiedModelAsset[] = []
+  const present: LtxVerifiedModelAsset[] = []
+  const missing: LtxVerifiedModelAsset[] = []
   for (const asset of requiredAssets) {
     const listed = listedByFolder.get(asset.folder) ?? []
     const found = listed.some(
@@ -162,12 +166,8 @@ async function listPresentVerifiedModels(
   return { present, missing }
 }
 
-/**
- * Inspeciona completamente o Pod ComfyUI para o workflow LTX-2.3 (checkpoints, LoRAs,
- * text encoders, VAEs, upscalers e custom nodes), reutiliza modelos já presentes e baixa
- * automaticamente apenas os ausentes por fontes oficiais verificadas (`Lightricks` / `Comfy-Org`).
- */
-export async function inspectAndProvisionLtx23Pod(input: {
+export type InspectAndProvisionLtxPodInput = {
+  preset?: 'ltx-2.5' | 'ltx-2.3'
   baseUrl: string
   workflow: ComfyApiWorkflow
   client: Ltx23ProvisionClient
@@ -185,7 +185,22 @@ export async function inspectAndProvisionLtx23Pod(input: {
     totalRequired: number
     missingNames: string[]
   }) => void | Promise<void>
-}): Promise<Ltx23ProvisioningResult> {
+}
+
+/**
+ * Inspeciona completamente o Pod ComfyUI para o workflow LTX selecionado (`ltx-2.5` padrão ou
+ * `ltx-2.3` histórico): valida nós nativos/custom nodes, reutiliza 100% dos modelos já instalados
+ * e baixa apenas os ausentes de fontes oficiais verificadas (`Lightricks/*` / `Comfy-Org/*`),
+ * usando `HF_TOKEN` para os modelos gated do LTX-2.5 sem jamais expor credenciais.
+ */
+export async function inspectAndProvisionLtxPod(
+  input: InspectAndProvisionLtxPodInput,
+): Promise<Ltx23ProvisioningResult> {
+  const preset: 'ltx-2.5' | 'ltx-2.3' = input.preset ?? 'ltx-2.5'
+  const presetLabel = preset.toUpperCase()
+  const manifest = getVerifiedLtxModelManifest(preset)
+  const bootstrapLogPath = preset === 'ltx-2.5' ? LTX_2_5_BOOTSTRAP_LOG_PATH : LTX_2_3_BOOTSTRAP_LOG_PATH
+
   const inventory = await inspectComfyPodReadOnly(input.baseUrl, input.workflow, {
     createClient: () => input.client,
   })
@@ -201,7 +216,7 @@ export async function inspectAndProvisionLtx23Pod(input: {
       const res = await input.execInPod([
         'sh',
         '-c',
-        `echo "CUDA:$(nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader 2>/dev/null | head -n 1)"; echo "DF:$(df -B1 /workspace 2>/dev/null | tail -n 1 | awk '{print $4}')"; echo "PARTS:$(ls -lh /workspace/runpod-slim/ComfyUI/models/*/*.part /workspace/ComfyUI/models/*/*.part 2>/dev/null | awk '{print $9\"=\"$5}' | tr '\n' ' ')"; echo "LOG_START"; tail -n 15 ${LTX_2_3_BOOTSTRAP_LOG_PATH} 2>/dev/null || true`,
+        `echo "CUDA:$(nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader 2>/dev/null | head -n 1)"; echo "DF:$(df -B1 /workspace 2>/dev/null | tail -n 1 | awk '{print $4}')"; echo "PARTS:$(ls -lh /workspace/runpod-slim/ComfyUI/models/*/*.part /workspace/ComfyUI/models/*/*.part 2>/dev/null | awk '{print $9\"=\"$5}' | tr '\n' ' ')"; echo "LOG_START"; tail -n 15 ${bootstrapLogPath} ${LTX_2_3_BOOTSTRAP_LOG_PATH} 2>/dev/null || true`,
       ])
       const out = String(res?.stdout ?? '')
       const cudaLine = out.match(/^CUDA:(.*)$/m)?.[1]?.trim()
@@ -232,6 +247,7 @@ export async function inspectAndProvisionLtx23Pod(input: {
   if (!inventory.accessible) {
     return {
       ok: false,
+      preset,
       failureCode: 'COMFY_UNREACHABLE',
       message: `ComfyUI inacessível durante inspeção em ${input.baseUrl}.`,
       inventory,
@@ -249,20 +265,21 @@ export async function inspectAndProvisionLtx23Pod(input: {
     }
   }
 
-  // 1. Verifica custom nodes / class_types exigidos pelo workflow LTX-2.3 (sem instalar código de fonte não verificada)
+  // 1. Verifica todos os nós exigidos pelo workflow (sem instalar código de fonte não verificada e sem fallback para LTX-2.3)
   const missingClassTypes = inventory.classTypes.requiredMissing
   if (missingClassTypes.length > 0) {
     return {
       ok: false,
+      preset,
       failureCode: 'MISSING_CUSTOM_NODES',
-      message: `Custom nodes/nós obrigatórios ausentes no ComfyUI deste Pod: ${missingClassTypes.join(', ')}.`,
+      message: `Nós obrigatórios do ${presetLabel} ausentes neste ComfyUI (${inventory.system.comfyuiVersion ?? 'versão n/d'}): ${missingClassTypes.join(', ')}.${preset === 'ltx-2.5' ? ' O LTX-2.5 requer ComfyUI 0.45.0+ (sem fallback silencioso para LTX-2.3).' : ''}`,
       inventory,
       diskSpace: {
         status: 'not_exposed_by_comfy_http',
         freeBytes: null,
         requiredMissingBytes: 0,
         safetyMarginBytes: DISK_SAFETY_MARGIN_BYTES,
-        message: 'Provisionamento interrompido por nós ausentes no workflow.',
+        message: `Provisionamento ${presetLabel} interrompido por nós ausentes no workflow.`,
       },
       reusedModels: inventory.models.filter((m) => m.present === true).map((m) => m.expectedFileName),
       downloadedModels: [],
@@ -271,9 +288,9 @@ export async function inspectAndProvisionLtx23Pod(input: {
     }
   }
 
-  // 2. Verifica todos os modelos referenciados no workflow LTX-2.3 contra o manifesto verificado
+  // 2. Verifica todos os modelos referenciados no workflow contra o manifesto oficial verificado do preset ativo
   const missingNonVerified: string[] = []
-  const missingVerifiedAssets: Ltx23VerifiedModelAsset[] = []
+  const missingVerifiedAssets: LtxVerifiedModelAsset[] = []
   const reusedModels: string[] = []
 
   for (const row of inventory.models) {
@@ -281,8 +298,8 @@ export async function inspectAndProvisionLtx23Pod(input: {
       reusedModels.push(row.expectedFileName)
       continue
     }
-    const verified = findVerifiedLtx23AssetByFilename(row.expectedFileName)
-    if (!verified || !isVerifiedLtx23ModelUrl(verified.url)) {
+    const verified = findVerifiedLtxAssetByFilename(row.expectedFileName, preset)
+    if (!verified || !isVerifiedLtxModelUrl(verified.url)) {
       missingNonVerified.push(row.expectedFileName)
     } else if (!missingVerifiedAssets.some((a) => a.filename === verified.filename)) {
       missingVerifiedAssets.push(verified)
@@ -292,8 +309,9 @@ export async function inspectAndProvisionLtx23Pod(input: {
   if (missingNonVerified.length > 0) {
     return {
       ok: false,
+      preset,
       failureCode: 'UNVERIFIED_MODEL_SOURCE',
-      message: `Modelo(s) ausente(s) sem fonte oficial verificada no manifesto LTX-2.3: ${missingNonVerified.join(', ')}.`,
+      message: `Modelo(s) ausente(s) sem fonte oficial verificada no manifesto ${presetLabel}: ${missingNonVerified.join(', ')}.`,
       inventory,
       diskSpace: {
         status: 'not_exposed_by_comfy_http',
@@ -309,11 +327,11 @@ export async function inspectAndProvisionLtx23Pod(input: {
     }
   }
 
-  // 3. Reutilização total quando todos os modelos já existem
+  // 3. Reutilização total quando todos os modelos já existem (ex.: Network Volume persistente ou sessão aquecida)
   if (missingVerifiedAssets.length === 0) {
     const diskSpace = await checkPodDiskSpace(input.client, [])
     await input.onProgress?.({
-      stageLabel: `Pod pronto: ${reusedModels.length}/${inventory.models.length} modelos LTX-2.3 e todos os nós verificados`,
+      stageLabel: `Pod pronto: ${reusedModels.length}/${inventory.models.length} modelos ${presetLabel} e todos os nós verificados`,
       progressPercent: 34,
       presentCount: reusedModels.length,
       totalRequired: inventory.models.length,
@@ -321,13 +339,33 @@ export async function inspectAndProvisionLtx23Pod(input: {
     })
     return {
       ok: true,
-      message: `Todos os ${reusedModels.length} modelos LTX-2.3 e nós do workflow já estão instalados e serão reutilizados.`,
+      preset,
+      message: `Todos os ${reusedModels.length} modelos ${presetLabel} e nós do workflow já estão instalados e serão reutilizados.`,
       inventory,
       diskSpace,
       reusedModels,
       downloadedModels: [],
       missingModelsAfter: [],
       missingClassTypes: [],
+    }
+  }
+
+  // 3b. Para modelos gated (Lightricks/LTX-2.5), exige HF_TOKEN cadastrado ANTES de tentar download
+  const hfToken = (input.hfToken ?? '').trim()
+  if (!hfToken && missingVerifiedAssets.some((m) => m.gated)) {
+    return {
+      ok: false,
+      preset,
+      failureCode: 'HF_TOKEN_REQUIRED_FOR_LTX25',
+      message: `Faltam ${missingVerifiedAssets.length} modelo(s) ${presetLabel} gated (Lightricks/LTX-2.5) e nenhum HF_TOKEN está cadastrado nas Configurações do ComfyUI.`,
+      inventory,
+      diskSpace: await checkPodDiskSpace(input.client, missingVerifiedAssets),
+      reusedModels,
+      downloadedModels: [],
+      missingModelsAfter: missingVerifiedAssets.map((m) => m.filename),
+      missingClassTypes: [],
+      cudaProbe,
+      bootstrapLogTail,
     }
   }
 
@@ -360,6 +398,7 @@ export async function inspectAndProvisionLtx23Pod(input: {
   if (diskSpace.status === 'insufficient') {
     return {
       ok: false,
+      preset,
       failureCode: 'INSUFFICIENT_POD_DISK_SPACE',
       message: diskSpace.message,
       inventory,
@@ -377,6 +416,7 @@ export async function inspectAndProvisionLtx23Pod(input: {
   if (budgetBefore && !budgetBefore.ok) {
     return {
       ok: false,
+      preset,
       failureCode: 'BUDGET_LIMIT_DURING_PROVISIONING',
       message: budgetBefore.message || 'Orçamento RunPod insuficiente para baixar os modelos ausentes.',
       inventory,
@@ -391,9 +431,8 @@ export async function inspectAndProvisionLtx23Pod(input: {
   }
 
   // 5. Prioriza download verificado via RunPod execInPod (2 fluxos paralelos + checagem de bytes),
-  // mantendo ComfyUI-Manager como fallback quando execInPod não estiver disponível.
-  const totalRequired = LTX_2_3_VERIFIED_MODEL_MANIFEST.length
-  const hfToken = (input.hfToken ?? '').trim()
+  // mantendo ComfyUI-Manager 4.2+ como fallback quando execInPod não estiver disponível.
+  const totalRequired = manifest.length
   const fetchFn = input.fetchFn ?? fetch
   let bootstrapActive =
     Boolean(input.bootstrapManagedByContainer) &&
@@ -405,9 +444,9 @@ export async function inspectAndProvisionLtx23Pod(input: {
       const dlScript = buildLtx23ExecDownloadCommand(missingVerifiedAssets)
       const dlScriptB64 = Buffer.from(dlScript, 'utf8').toString('base64')
       const launchCmd =
-        `printf '%s' '${dlScriptB64}' | base64 -d > /tmp/atlas_ltx23_dl.sh && ` +
-        'if command -v setsid >/dev/null 2>&1; then setsid bash /tmp/atlas_ltx23_dl.sh >/dev/null 2>&1 </dev/null & ' +
-        'else nohup bash /tmp/atlas_ltx23_dl.sh >/dev/null 2>&1 </dev/null & fi; echo STARTED'
+        `printf '%s' '${dlScriptB64}' | base64 -d > /tmp/atlas_ltx_dl.sh && ` +
+        'if command -v setsid >/dev/null 2>&1; then setsid bash /tmp/atlas_ltx_dl.sh >/dev/null 2>&1 </dev/null & ' +
+        'else nohup bash /tmp/atlas_ltx_dl.sh >/dev/null 2>&1 </dev/null & fi; echo STARTED'
       for (let attempt = 1; attempt <= 2; attempt += 1) {
         const launchRes = await input.execInPod(
           ['bash', '-c', launchCmd],
@@ -416,7 +455,7 @@ export async function inspectAndProvisionLtx23Pod(input: {
         if (launchRes && (launchRes.exitCode === 0 || String(launchRes.stdout ?? '').includes('STARTED'))) {
           bootstrapActive = true
           await input.onProgress?.({
-            stageLabel: `Baixando ${missingVerifiedAssets.length} modelo(s) LTX-2.3 verificados em paralelo via RunPod (${reusedModels.length}/${totalRequired} reutilizados)`,
+            stageLabel: `Baixando ${missingVerifiedAssets.length} modelo(s) ${presetLabel} verificados em paralelo via RunPod (${reusedModels.length}/${totalRequired} reutilizados)`,
             progressPercent: 28,
             presentCount: reusedModels.length,
             totalRequired,
@@ -435,7 +474,7 @@ export async function inspectAndProvisionLtx23Pod(input: {
 
   if (!bootstrapActive) {
     await input.onProgress?.({
-      stageLabel: `Provisionando ${missingVerifiedAssets.length} modelo(s) LTX-2.3 verificados (${reusedModels.length}/${totalRequired} reutilizados)`,
+      stageLabel: `Provisionando ${missingVerifiedAssets.length} modelo(s) ${presetLabel} verificados (${reusedModels.length}/${totalRequired} reutilizados)`,
       progressPercent: 28,
       presentCount: reusedModels.length,
       totalRequired,
@@ -444,18 +483,18 @@ export async function inspectAndProvisionLtx23Pod(input: {
 
     try {
       for (const asset of missingVerifiedAssets) {
-        // ComfyUI-Manager 4.2+ valida `model_url.startswith("https://huggingface.co")` para download direto;
-        // só converte para URL assinada do CDN quando o modelo for gated com HF_TOKEN.
+        // Modelos gated (Lightricks/LTX-2.5) exigem URL assinada gerada com HF_TOKEN sem expor credenciais;
+        // modelos públicos (Comfy-Org/*) usam diretamente https://huggingface.co/... para streaming no Manager 4.2+.
         const downloadUrl =
           asset.gated && hfToken
-            ? await resolveHuggingFaceSignedUrl(asset.url, hfToken, fetchFn).catch(() => asset.url)
+            ? await resolveHuggingFaceSignedUrl(asset.url, hfToken, fetchFn)
             : asset.url
         await input.client.queueManagerModelInstall({
           name: asset.name,
           type: asset.folder,
-          base: 'LTX-2.3',
+          base: presetLabel,
           save_path: asset.folder,
-          description: `LTX-2.3 official verified model (${asset.verifiedSource})`,
+          description: `${presetLabel} official verified model (${asset.verifiedSource})`,
           reference: `https://huggingface.co/${asset.hfRepo}`,
           filename: asset.filename,
           url: downloadUrl,
@@ -466,8 +505,9 @@ export async function inspectAndProvisionLtx23Pod(input: {
       const msg = err instanceof Error ? err.message : String(err)
       return {
         ok: false,
+        preset,
         failureCode: 'MANAGER_DOWNLOAD_UNAVAILABLE',
-        message: `Não foi possível baixar automaticamente os modelos LTX-2.3 ausentes neste Pod (${msg}).`,
+        message: `Não foi possível baixar automaticamente os modelos ${presetLabel} ausentes neste Pod (${msg}).`,
         inventory,
         diskSpace,
         reusedModels,
@@ -494,8 +534,9 @@ export async function inspectAndProvisionLtx23Pod(input: {
     if (budgetCheck && !budgetCheck.ok) {
       return {
         ok: false,
+        preset,
         failureCode: 'BUDGET_LIMIT_DURING_PROVISIONING',
-        message: budgetCheck.message || 'Teto financeiro RunPod atingido durante download dos modelos LTX-2.3.',
+        message: budgetCheck.message || `Teto financeiro RunPod atingido durante download dos modelos ${presetLabel}.`,
         inventory,
         diskSpace,
         reusedModels,
@@ -515,8 +556,9 @@ export async function inspectAndProvisionLtx23Pod(input: {
       if (currentLogTail && /BOOTSTRAP_FAILED/i.test(currentLogTail)) {
         return {
           ok: false,
+          preset,
           failureCode: 'MANAGER_DOWNLOAD_UNAVAILABLE',
-          message: `Bootstrap LTX-2.3 reportou falha no container: ${currentLogTail.slice(-300)}`,
+          message: `Bootstrap ${presetLabel} reportou falha no container: ${currentLogTail.slice(-300)}`,
           inventory,
           diskSpace,
           reusedModels,
@@ -530,7 +572,7 @@ export async function inspectAndProvisionLtx23Pod(input: {
     }
 
     try {
-      const state = await listPresentVerifiedModels(input.client, LTX_2_3_VERIFIED_MODEL_MANIFEST)
+      const state = await listPresentVerifiedModels(input.client, manifest)
       const managerQueue = !bootstrapActive ? await input.client.getManagerQueueStatus?.().catch(() => null) : null
       const managerStillDownloading = Boolean(
         managerQueue && (managerQueue.isProcessing || managerQueue.inProgressCount > 0 || managerQueue.totalCount > 0),
@@ -543,7 +585,7 @@ export async function inspectAndProvisionLtx23Pod(input: {
         ? ` · fila Manager ${managerQueue.doneCount}/${Math.max(managerQueue.totalCount, missingVerifiedAssets.length)}${managerStillDownloading ? ' (gravando em disco)' : ''}`
         : ''
       await input.onProgress?.({
-        stageLabel: `Baixando modelos LTX-2.3 verificados (${state.present.length}/${totalRequired} prontos${state.missing.length > 0 ? ` · falta ${state.missing[0]!.filename}` : ''}${queueInfo}${partInfo})`,
+        stageLabel: `Baixando modelos ${presetLabel} verificados (${state.present.length}/${totalRequired} prontos${state.missing.length > 0 ? ` · falta ${state.missing[0]!.filename}` : ''}${queueInfo}${partInfo})`,
         progressPercent: pct,
         presentCount: state.present.length,
         totalRequired,
@@ -553,7 +595,8 @@ export async function inspectAndProvisionLtx23Pod(input: {
         if (bootstrapActive) await probeContainerRuntime()
         return {
           ok: true,
-          message: `Provisionamento LTX-2.3 concluído: ${reusedModels.length} reutilizado(s) + ${missingVerifiedAssets.length} baixado(s) e validados de fontes oficiais.`,
+          preset,
+          message: `Provisionamento ${presetLabel} concluído: ${reusedModels.length} reutilizado(s) + ${missingVerifiedAssets.length} baixado(s) e validados de fontes oficiais.`,
           inventory: {
             ...inventory,
             models: inventory.models.map((m) => ({ ...m, present: true })),
@@ -578,8 +621,9 @@ export async function inspectAndProvisionLtx23Pod(input: {
 
   return {
     ok: false,
+    preset,
     failureCode: 'DOWNLOAD_TIMEOUT',
-    message: `Tempo limite excedido aguardando download dos modelos LTX-2.3. Ainda ausentes: ${lastMissing.map((m) => m.filename).join(', ')}.`,
+    message: `Tempo limite excedido aguardando download dos modelos ${presetLabel}. Ainda ausentes: ${lastMissing.map((m) => m.filename).join(', ')}.`,
     inventory,
     diskSpace,
     reusedModels,
@@ -593,7 +637,18 @@ export async function inspectAndProvisionLtx23Pod(input: {
   }
 }
 
+/** Alias de retrocompatibilidade para testes históricos PoC-4C (`ltx-2.3`). */
+export async function inspectAndProvisionLtx23Pod(
+  input: InspectAndProvisionLtxPodInput,
+): Promise<Ltx23ProvisioningResult> {
+  return inspectAndProvisionLtxPod({ preset: 'ltx-2.3', ...input })
+}
+
 const CACHE_FILE_NAME = 'pod-ltx23-inventory-cache.json'
+
+export function podInventoryCacheKey(podId: string, preset?: 'ltx-2.5' | 'ltx-2.3'): string {
+  return preset ? `${podId}:${preset}` : podId
+}
 
 export function readPodLtx23InventoryCache(projectRootDir: string): Record<string, PodLtx23InventoryCacheEntry> {
   try {
@@ -615,7 +670,11 @@ export function writePodLtx23InventoryCacheEntry(
     fs.mkdirSync(dir, { recursive: true })
     const filePath = path.join(dir, CACHE_FILE_NAME)
     const current = readPodLtx23InventoryCache(projectRootDir)
-    current[entry.podId] = entry
+    const key = entry.preset ? podInventoryCacheKey(entry.podId, entry.preset) : entry.podId
+    current[key] = entry
+    if (!entry.preset || entry.preset === 'ltx-2.3') {
+      current[entry.podId] = entry
+    }
     const tmp = `${filePath}.tmp`
     fs.writeFileSync(tmp, JSON.stringify(current, null, 2), 'utf8')
     fs.renameSync(tmp, filePath)

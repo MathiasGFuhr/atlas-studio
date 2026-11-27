@@ -39,7 +39,9 @@ export function AiStudioDeliverySettingsTab({
   const [windowStart, setWindowStart] = useState('7.46')
   const [windowEnd, setWindowEnd] = useState('43.84')
 
-  const [ltxPreset, setLtxPreset] = useState(snapshot.run.lipsyncWorkflowPreset || 'ltx23_rtx_pro_4500')
+  const [ltxPreset, setLtxPreset] = useState(
+    snapshot.run.lipsyncWorkflowPreset?.toLowerCase().includes('2.3') ? 'ltx-2.3' : 'ltx-2.5',
+  )
   const [imageModel, setImageModel] = useState(snapshot.run.imageModel || 'Nano Banana Pro')
   const [brollModel, setBrollModel] = useState(snapshot.run.brollModel || 'Veo 3.1 - Lite [Lower Priority]')
 
@@ -279,6 +281,21 @@ export function AiStudioDeliverySettingsTab({
                   Chave RunPod: {health.runpodComfy.runpodApiKeyAvailable ? 'disponível' : 'indisponível'} ·
                   Leases Watchdog: {health.runpodComfy.watchdogLeases.length}
                 </div>
+                {health.runpodComfy.ltx25VolumePlan ? (
+                  <div className="mt-1.5 rounded-lg border border-emerald-500/20 bg-emerald-500/[0.05] px-2.5 py-1.5 text-[11px] text-emerald-200">
+                    <div>
+                      <strong>LTX-2.5 ({health.runpodComfy.ltx25VolumePlan.volumePlan.dockerImage}):</strong>{' '}
+                      {health.runpodComfy.ltx25VolumePlan.volumePlan.modelsCount} modelos (
+                      {health.runpodComfy.ltx25VolumePlan.volumePlan.modelsTotalGib} GiB) · Volume planejado:{' '}
+                      {health.runpodComfy.ltx25VolumePlan.volumePlan.recommendedSizeGb} GB (~US${' '}
+                      {health.runpodComfy.ltx25VolumePlan.volumePlan.estimatedMonthlyUsdRecommended.toFixed(2)}/mês)
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-slate-400">
+                      Network Volumes ativos: {health.runpodComfy.ltx25VolumePlan.existingNetworkVolumes.length} ·
+                      Datacenters compatíveis: {health.runpodComfy.ltx25VolumePlan.recommendedDataCenters.slice(0, 3).map((d) => d.id).join(', ') || 'consultar'}
+                    </div>
+                  </div>
+                ) : null}
                 {health.runpodComfy.error ? (
                   <div className="mt-1 text-[11px] text-amber-300">{health.runpodComfy.error}</div>
                 ) : null}
@@ -308,9 +325,8 @@ export function AiStudioDeliverySettingsTab({
                 onChange={(e) => setLtxPreset(e.target.value)}
                 className="mt-1 w-full rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-white"
               >
-                <option value="ltx23_rtx_pro_4500">LTX-2.3 · RTX PRO 4500 Blackwell (32 GB)</option>
-                <option value="ltx23_a40">LTX-2.3 · A40 (48 GB)</option>
-                <option value="ltx23_rtx_5090">LTX-2.3 · RTX 5090 (32 GB)</option>
+                <option value="ltx-2.5">LTX-2.5 · Padrão (ComfyUI 0.45.0 / CUDA 13.2 · Blackwell 32 GB ou RTX 6000 Ada 48 GB)</option>
+                <option value="ltx-2.3">LTX-2.3 · Referência histórica PoC-4C (sem fallback automático)</option>
               </select>
             </label>
             <label className="block text-slate-300">
