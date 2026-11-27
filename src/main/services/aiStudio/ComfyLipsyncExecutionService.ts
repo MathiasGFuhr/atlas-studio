@@ -24,7 +24,17 @@ import { projectRepository } from '../../repositories/projectRepository'
 import { ComfyClient, ComfyUnreachableError, comfyExecutionError } from '../comfy/ComfyClient'
 import { sqliteComfyStore } from '../comfy/comfyStore'
 import { RunpodClientV2 } from '../comfy/runpod/RunpodClientV2'
-import { summarizeV2Pod } from '../comfy/runpod/mapRunpodV2'
+import { summarizeGpuType, summarizeV2Pod } from '../comfy/runpod/mapRunpodV2'
+import {
+  rankCompatibleRunpodPodsForLipsync,
+  type RankedRunpodPodCandidate,
+} from '../../../shared/aiStudio/ltx23Provisioning'
+import {
+  inspectAndProvisionLtx23Pod,
+  readPodLtx23InventoryCache,
+  writePodLtx23InventoryCacheEntry,
+  type Ltx23ProvisioningResult,
+} from './Ltx23PodProvisioningService'
 import { runFfmpegResult } from '../audio/ffmpeg'
 import { probeVideo } from '../media/ffmpegVideo'
 import {
@@ -45,12 +55,29 @@ import {
 export interface ComfyLipsyncDeps {
   getRunpodApiKey?: () => string
   getComfyAuthToken?: () => string
+  getHfToken?: () => string
   createRunpodClient?: (apiKey: string) => RunpodClientV2
   createComfyClient?: (baseUrl: string, authToken?: string) => ComfyClient
   watchdog?: RunpodPilotWatchdog
   asyncJobManager?: AiStudioAsyncJobManager
   bootPollIntervalMs?: number
   pollIntervalMs?: number
+  provisionPollIntervalMs?: number
+  provisionTimeoutMs?: number
+  fetchFn?: typeof fetch
+  skipProvisioning?: boolean
+}
+
+export type PodAttemptRecord = {
+  podId: string
+  podName: string
+  gpuType: string | null
+  vramGb: number | null
+  costPerHr: number | null
+  outcome: 'succeeded' | 'host_unavailable' | 'comfy_boot_timeout' | 'provisioning_failed' | 'error'
+  detail: string
+  accruedUsd: number
+  stopVerified: boolean | null
 }
 
 const COMFY_IMAGE_TRANSPORT_THRESHOLD_BYTES = 8 * 1024 * 1024
@@ -127,8 +154,19 @@ export class ComfyLipsyncExecutionService {
     }
   }
 
+  private resolveHfToken(): string {
+    if (this.deps.getHfToken) return this.deps.getHfToken().trim()
+    try {
+      return sqliteComfyStore.getHfTokenSafe().trim()
+    } catch {
+      return (process.env.HF_TOKEN ?? '').trim()
+    }
+  }
+
   async preflightRunpodAndComfy(input?: {
     preferredPodId?: string
+    authorizedPodIds?: string[]
+    knownLtx23ReadyPodIds?: string[]
     comfyBaseUrlOverride?: string
   }): Promise<{
     runpodApiKeyAvailable: boolean
@@ -138,17 +176,22 @@ export class ComfyLipsyncExecutionService {
       name: string
       status: string
       gpuType: string | null
+      vramGb?: number | null
       costPerHr: number | null
       comfyUrl: string | null
+      selectionReasons?: string[]
     } | null
     fallbackPods?: Array<{
       id: string
       name: string
       status: string
       gpuType: string | null
+      vramGb?: number | null
       costPerHr: number | null
       comfyUrl: string | null
+      selectionReasons?: string[]
     }>
+    rankedCandidates?: RankedRunpodPodCandidate[]
     comfyReachable: boolean
     error?: string
   }> {
@@ -190,8 +233,14 @@ export class ComfyLipsyncExecutionService {
 
     try {
       const rp = this.deps.createRunpodClient?.(apiKey) ?? new RunpodClientV2({ apiKey })
-      const pods = await rp.listPods()
+      const [pods, gpuCatalogRaw] = await Promise.all([
+        rp.listPods(),
+        typeof rp.listGpuTypes === 'function'
+          ? rp.listGpuTypes({ includeAvailability: false }).catch(() => [])
+          : Promise.resolve([]),
+      ])
       const summarized = pods.map((p) => summarizeV2Pod(p))
+      const catalog = gpuCatalogRaw.map((g) => summarizeGpuType(g))
       let configuredPodId: string | null = null
       try {
         const cfg = sqliteComfyStore.getConfig()
@@ -203,23 +252,27 @@ export class ComfyLipsyncExecutionService {
         configuredPodId = null
       }
       const preferredId = input?.preferredPodId?.trim() || configuredPodId
-      const preferred =
-        (preferredId ? summarized.find((p) => p.id === preferredId) : null) ??
-        summarized.find((p) => /ltx|rtx\s*pro\s*4500|blackwell|comfy/i.test(`${p.name} ${p.gpuType ?? ''}`)) ??
-        summarized[0] ??
-        null
+      const ranked = rankCompatibleRunpodPodsForLipsync(summarized, {
+        catalog,
+        preferredPodId: preferredId,
+        authorizedPodIds: input?.authorizedPodIds,
+        knownLtx23ReadyPodIds: input?.knownLtx23ReadyPodIds,
+      })
 
+      const preferred = ranked[0] ?? null
       if (!preferred) {
         return {
           runpodApiKeyAvailable: true,
           comfyDirectUrlAvailable: false,
           pod: null,
+          fallbackPods: [],
+          rankedCandidates: [],
           comfyReachable: false,
-          error: 'Nenhum Pod RunPod encontrado na conta.',
+          error: 'Nenhum Pod RunPod compatível (porta 8188 + VRAM adequada) encontrado na conta.',
         }
       }
 
-      const comfyUrl = preferred.comfyProxyUrl || comfyRunpodProxyUrl(preferred.id)
+      const comfyUrl = preferred.comfyUrl || comfyRunpodProxyUrl(preferred.id)
       const isRunning = String(preferred.status ?? '').toUpperCase() === 'RUNNING'
       let comfyReachable = false
       if (isRunning) {
@@ -234,29 +287,16 @@ export class ComfyLipsyncExecutionService {
         }
       }
 
-      const fallbackPods: Array<{
-        id: string
-        name: string
-        status: string
-        gpuType: string | null
-        costPerHr: number | null
-        comfyUrl: string | null
-      }> = summarized
-        .filter(
-          (p) =>
-            p.id !== preferred.id &&
-            p.hasComfyPort &&
-            Boolean(preferred.gpuType) &&
-            p.gpuType === preferred.gpuType,
-        )
-        .map((p) => ({
-          id: p.id,
-          name: p.name,
-          status: p.status,
-          gpuType: p.gpuType ?? null,
-          costPerHr: p.costPerHr ?? null,
-          comfyUrl: p.comfyProxyUrl || comfyRunpodProxyUrl(p.id),
-        }))
+      const fallbackPods = ranked.slice(1).map((p) => ({
+        id: p.id,
+        name: p.name,
+        status: p.status,
+        gpuType: p.gpuType,
+        vramGb: p.vramGb,
+        costPerHr: p.costPerHr,
+        comfyUrl: p.comfyUrl,
+        selectionReasons: p.selectionReasons,
+      }))
 
       return {
         runpodApiKeyAvailable: true,
@@ -265,11 +305,14 @@ export class ComfyLipsyncExecutionService {
           id: preferred.id,
           name: preferred.name,
           status: preferred.status,
-          gpuType: preferred.gpuType ?? null,
-          costPerHr: preferred.costPerHr ?? null,
+          gpuType: preferred.gpuType,
+          vramGb: preferred.vramGb,
+          costPerHr: preferred.costPerHr,
           comfyUrl,
+          selectionReasons: preferred.selectionReasons,
         },
         fallbackPods,
+        rankedCandidates: ranked,
         comfyReachable,
       }
     } catch (err) {
@@ -297,6 +340,7 @@ export class ComfyLipsyncExecutionService {
     audioDurationSec: number
     workflowSelection?: LipsyncWorkflowSelection
     preferredPodId?: string
+    authorizedPodIds?: string[]
     comfyBaseUrlOverride?: string
     keepPodAliveForBatch?: boolean
     estimatedUsd?: number
@@ -365,8 +409,18 @@ export class ComfyLipsyncExecutionService {
       initialStageLabel: `Preflight ComfyUI (${profile.profileId})`,
     })
 
+    const projectRootDir = project.projectFolderPath
+      ? path.resolve(project.projectFolderPath)
+      : path.join(process.cwd(), 'workspace', 'projects', project.id)
+    const podInventoryCache = readPodLtx23InventoryCache(projectRootDir)
+    const knownLtx23ReadyPodIds = Object.values(podInventoryCache)
+      .filter((entry) => entry.nodesOk && entry.allModelsReady)
+      .map((entry) => entry.podId)
+
     const preflight = await this.preflightRunpodAndComfy({
       preferredPodId: input.preferredPodId,
+      authorizedPodIds: input.authorizedPodIds,
+      knownLtx23ReadyPodIds,
       comfyBaseUrlOverride: input.comfyBaseUrlOverride,
     })
     if (!preflight.comfyDirectUrlAvailable && !preflight.pod) {
@@ -381,7 +435,7 @@ export class ComfyLipsyncExecutionService {
     }
 
     const estimatedUsd =
-      input.estimatedUsd ?? Math.max(0.25, Number(((preflight.pod?.costPerHr ?? 0.6) * 0.25).toFixed(4)))
+      input.estimatedUsd ?? Math.max(0.25, Number(((preflight.pod?.costPerHr ?? 0.72) * 0.25).toFixed(4)))
 
     const reservation = await withSerializedDbMutation(() => {
       const status = aiStudioRepository.getApprovalStatus(input.approval.id)
@@ -420,9 +474,14 @@ export class ComfyLipsyncExecutionService {
         reservedCredits: 0,
         reservedUsd: estimatedUsd,
         initialStatus: 'reserved',
-        metadata: { profileId: profile.profileId, podId: preflight.pod?.id ?? null, durationSec },
+        metadata: {
+          profileId: profile.profileId,
+          podId: preflight.pod?.id ?? null,
+          candidateCount: 1 + (preflight.fallbackPods?.length ?? 0),
+          durationSec,
+        },
       })
-      return { ok: true as const, entry }
+      return { ok: true as const, entry, priorCommittedUsd: summary.committedOrReservedUsd }
     })
 
     if (!reservation.ok) {
@@ -435,63 +494,23 @@ export class ComfyLipsyncExecutionService {
       }
     }
 
+    const maxRunpodUsd = input.approval.maxRunpodUsd ?? 3.0
+    const priorCommittedUsd = reservation.priorCommittedUsd
     let startedPodId: string | null = null
     let dispatchedPromptId: string | null = null
     let comfyUrl = input.comfyBaseUrlOverride?.trim() || preflight.pod?.comfyUrl || ''
     let cleanupUploadPath: string | null = null
+    let accruedUsdAcrossAttempts = 0
+    const attemptHistory: PodAttemptRecord[] = []
+    let selectedPod: NonNullable<typeof preflight.pod> | null = preflight.pod
+    let provisioningReport: Ltx23ProvisioningResult | null = null
 
     try {
-      const podStatusUpper = String(preflight.pod?.status ?? '').toUpperCase()
-      const needsPodStart = Boolean(preflight.pod && podStatusUpper !== 'RUNNING' && !input.comfyBaseUrlOverride)
-      let activePod = preflight.pod
-      if (needsPodStart && preflight.pod) {
-        const apiKey = this.resolveApiKey()
-        const rp = this.deps.createRunpodClient?.(apiKey) ?? new RunpodClientV2({ apiKey })
-        const candidates = [preflight.pod, ...(preflight.fallbackPods ?? [])]
-        let lastStartErr: unknown = null
-        let startedCandidate: typeof preflight.pod | null = null
-        for (const candidate of candidates) {
-          await jobManager.recordCheckpoint({
-            jobId: asyncJob.jobId,
-            status: 'running',
-            progressPercent: 15,
-            stageLabel: `Iniciando Pod RunPod (${candidate.name})`,
-            checkpoint: 'starting_runpod_pod',
-          })
-          try {
-            await rp.startPod(candidate.id)
-            startedCandidate = candidate
-            break
-          } catch (startErr) {
-            lastStartErr = startErr
-            const msg = startErr instanceof Error ? startErr.message : String(startErr)
-            const isHostCapacity = /sem capacidade|free gpu|400/i.test(msg)
-            if (!isHostCapacity) throw startErr
-          }
-        }
-        if (!startedCandidate) {
-          throw lastStartErr instanceof Error
-            ? lastStartErr
-            : new Error('Nenhum Pod da mesma classe de GPU possui capacidade livre neste momento.')
-        }
-        activePod = startedCandidate
-        startedPodId = activePod.id
-        watchdog.registerPod({
-          podId: activePod.id,
-          podName: activePod.name,
-          startedByPilot: true,
-          costPerHr: activePod.costPerHr ?? 0.72,
-          maxUsd: Math.max(0.5, input.approval.maxRunpodUsd ?? 3.0),
-          client: rp,
-        })
-        comfyUrl = activePod.comfyUrl || comfyRunpodProxyUrl(activePod.id)
-      }
-
-      if ((needsPodStart || (activePod && !preflight.comfyReachable)) && comfyUrl) {
+      const waitForComfyReady = async (targetUrl: string, podLabel: string, timeoutMs: number): Promise<void> => {
         const probeClient =
-          this.deps.createComfyClient?.(comfyUrl, this.resolveComfyAuthToken()) ??
-          new ComfyClient(comfyUrl, { authToken: this.resolveComfyAuthToken() })
-        const readyDeadline = Date.now() + (needsPodStart ? 360_000 : 120_000)
+          this.deps.createComfyClient?.(targetUrl, this.resolveComfyAuthToken()) ??
+          new ComfyClient(targetUrl, { authToken: this.resolveComfyAuthToken() })
+        const readyDeadline = Date.now() + timeoutMs
         let comfyUp = false
         let waitTick = 0
         while (Date.now() < readyDeadline) {
@@ -508,8 +527,8 @@ export class ComfyLipsyncExecutionService {
               await jobManager.recordCheckpoint({
                 jobId: asyncJob.jobId,
                 status: 'running',
-                progressPercent: Math.min(30, 16 + waitTick),
-                stageLabel: `Aguardando ComfyUI responder no pod ${activePod?.name ?? comfyUrl} (${waitTick * 4}s)`,
+                progressPercent: Math.min(25, 16 + Math.floor(waitTick / 2)),
+                stageLabel: `Aguardando ComfyUI responder em ${podLabel} (${waitTick * 4}s)`,
                 checkpoint: 'waiting_comfy_ready',
               })
             }
@@ -517,7 +536,220 @@ export class ComfyLipsyncExecutionService {
           }
         }
         if (!comfyUp) {
-          throw new Error(`ComfyUI em ${comfyUrl} não ficou pronto dentro do prazo limite.`)
+          throw new Error(`ComfyUI em ${targetUrl} não ficou pronto dentro do prazo limite.`)
+        }
+      }
+
+      if (!input.comfyBaseUrlOverride && preflight.pod) {
+        const apiKey = this.resolveApiKey()
+        const rp = this.deps.createRunpodClient?.(apiKey) ?? new RunpodClientV2({ apiKey })
+        const candidates = [preflight.pod, ...(preflight.fallbackPods ?? [])]
+        let readyCandidate: NonNullable<typeof preflight.pod> | null = null
+        let lastFailureMessage = 'Nenhum Pod compatível disponível para executar o workflow LTX-2.3.'
+
+        for (let idx = 0; idx < candidates.length; idx += 1) {
+          const candidate = candidates[idx]!
+          const remainingUsd = Number((maxRunpodUsd - priorCommittedUsd - accruedUsdAcrossAttempts).toFixed(4))
+          if (remainingUsd < 0.15) {
+            lastFailureMessage = `Teto cumulativo RunPod atingido (US$ ${(priorCommittedUsd + accruedUsdAcrossAttempts).toFixed(2)} / US$ ${maxRunpodUsd.toFixed(2)}).`
+            break
+          }
+
+          const candStatusUpper = String(candidate.status ?? '').toUpperCase()
+          const candNeedsStart = candStatusUpper !== 'RUNNING'
+          let startedThisCandidate = false
+
+          if (candNeedsStart) {
+            await jobManager.recordCheckpoint({
+              jobId: asyncJob.jobId,
+              status: 'running',
+              progressPercent: 15,
+              stageLabel: `Iniciando Pod ${idx + 1}/${candidates.length}: ${candidate.name} (${candidate.gpuType ?? 'GPU'})`,
+              checkpoint: 'starting_runpod_pod',
+            })
+            try {
+              await rp.startPod(candidate.id)
+              startedThisCandidate = true
+              startedPodId = candidate.id
+              watchdog.registerPod({
+                podId: candidate.id,
+                podName: candidate.name,
+                startedByPilot: true,
+                costPerHr: candidate.costPerHr ?? 1.09,
+                maxUsd: Math.max(0.25, remainingUsd),
+                client: rp,
+              })
+            } catch (startErr) {
+              const msg = startErr instanceof Error ? startErr.message : String(startErr)
+              lastFailureMessage = msg
+              const isHostCapacity = /sem capacidade|free gpu|400|indisponível/i.test(msg)
+              attemptHistory.push({
+                podId: candidate.id,
+                podName: candidate.name,
+                gpuType: candidate.gpuType,
+                vramGb: candidate.vramGb ?? null,
+                costPerHr: candidate.costPerHr,
+                outcome: isHostCapacity ? 'host_unavailable' : 'error',
+                detail: msg,
+                accruedUsd: 0,
+                stopVerified: null,
+              })
+              if (!isHostCapacity) throw startErr
+              const nextCand = candidates[idx + 1]
+              if (nextCand) {
+                await jobManager.recordCheckpoint({
+                  jobId: asyncJob.jobId,
+                  status: 'running',
+                  progressPercent: 15,
+                  stageLabel: `Host indisponível em ${candidate.name}; tentando alternativa ${nextCand.name} (${nextCand.gpuType ?? 'GPU'})`,
+                  checkpoint: 'runpod_host_failover',
+                })
+              }
+              continue
+            }
+          }
+
+          // URL efêmera exclusiva deste job — NUNCA sobrescreve `sqliteComfyStore` (modo manual preservado!)
+          const candidateUrl = candidate.comfyUrl || comfyRunpodProxyUrl(candidate.id)
+          try {
+            await waitForComfyReady(
+              candidateUrl,
+              `${candidate.name} (${candidate.gpuType ?? candidate.id})`,
+              candNeedsStart ? 360_000 : 120_000,
+            )
+
+            const candidateClient =
+              this.deps.createComfyClient?.(candidateUrl, this.resolveComfyAuthToken()) ??
+              new ComfyClient(candidateUrl, { authToken: this.resolveComfyAuthToken() })
+
+            if (profile.selection.preset === 'ltx-2.3' && !this.deps.skipProvisioning) {
+              await jobManager.recordCheckpoint({
+                jobId: asyncJob.jobId,
+                status: 'running',
+                progressPercent: 26,
+                stageLabel: `Auditando modelos, espaço e custom nodes LTX-2.3 em ${candidate.name}`,
+                checkpoint: 'inspecting_ltx23_pod',
+              })
+              const prov = await inspectAndProvisionLtx23Pod({
+                baseUrl: candidateUrl,
+                workflow: profile.template,
+                client: candidateClient,
+                hfToken: this.resolveHfToken(),
+                fetchFn: this.deps.fetchFn,
+                pollIntervalMs: this.deps.provisionPollIntervalMs,
+                timeoutMs: this.deps.provisionTimeoutMs,
+                checkBudgetOk: () => {
+                  const activeLease = startedPodId
+                    ? watchdog.listLeases().find((l) => l.podId === startedPodId)
+                    : null
+                  const projected =
+                    priorCommittedUsd + accruedUsdAcrossAttempts + (activeLease?.estimatedUsdAccrued ?? 0)
+                  if (projected >= maxRunpodUsd * 0.88) {
+                    return {
+                      ok: false,
+                      message: `Teto financeiro preventivo atingido durante provisionamento (US$ ${projected.toFixed(2)} / US$ ${maxRunpodUsd.toFixed(2)}).`,
+                    }
+                  }
+                  return { ok: true }
+                },
+                onProgress: async (u) => {
+                  await jobManager.recordCheckpoint({
+                    jobId: asyncJob.jobId,
+                    status: 'running',
+                    progressPercent: u.progressPercent,
+                    stageLabel: `${u.stageLabel} [${candidate.name}]`,
+                    checkpoint: 'provisioning_ltx23_models',
+                  })
+                },
+              })
+
+              writePodLtx23InventoryCacheEntry(projectRootDir, {
+                podId: candidate.id,
+                checkedAtIso: new Date().toISOString(),
+                gpuName: prov.inventory.system.gpuName ?? candidate.gpuType,
+                vramTotalGb: prov.inventory.system.vramTotalGb ?? candidate.vramGb ?? null,
+                comfyuiVersion: prov.inventory.system.comfyuiVersion,
+                nodesOk: prov.missingClassTypes.length === 0,
+                missingClassTypes: prov.missingClassTypes,
+                modelsPresentCount: prov.reusedModels.length + prov.downloadedModels.length,
+                modelsRequiredCount: prov.inventory.models.length,
+                allModelsReady: prov.ok && prov.missingModelsAfter.length === 0,
+              })
+
+              if (!prov.ok) {
+                throw new Error(`[${prov.failureCode ?? 'PROVISION_FAILED'}] ${prov.message}`)
+              }
+              provisioningReport = prov
+            }
+
+            readyCandidate = candidate
+            selectedPod = candidate
+            comfyUrl = candidateUrl
+            break
+          } catch (candErr) {
+            const msg = candErr instanceof Error ? candErr.message : String(candErr)
+            lastFailureMessage = msg
+            let stoppedAccrued = 0
+            let stopVerified: boolean | null = null
+            if (startedThisCandidate && startedPodId) {
+              const stopLease = await watchdog
+                .stopPilotPod(startedPodId, `lipsync_${input.sceneId}_fallback_stop`)
+                .catch(() => null)
+              stoppedAccrued = stopLease?.estimatedUsdAccrued ?? 0
+              stopVerified = stopLease?.stopVerified ?? false
+              accruedUsdAcrossAttempts = Number((accruedUsdAcrossAttempts + stoppedAccrued).toFixed(4))
+              startedPodId = null
+            }
+            attemptHistory.push({
+              podId: candidate.id,
+              podName: candidate.name,
+              gpuType: candidate.gpuType,
+              vramGb: candidate.vramGb ?? null,
+              costPerHr: candidate.costPerHr,
+              outcome: msg.includes('não ficou pronto') ? 'comfy_boot_timeout' : 'provisioning_failed',
+              detail: msg,
+              accruedUsd: stoppedAccrued,
+              stopVerified,
+            })
+            if (msg.includes('BUDGET_LIMIT_DURING_PROVISIONING')) {
+              throw new Error(msg)
+            }
+            const nextCand = candidates[idx + 1]
+            if (nextCand) {
+              await jobManager.recordCheckpoint({
+                jobId: asyncJob.jobId,
+                status: 'running',
+                progressPercent: 18,
+                stageLabel: `Pod ${candidate.name} indisponível para LTX-2.3 (desligado); tentando ${nextCand.name}`,
+                checkpoint: 'runpod_pod_failover',
+              })
+            }
+          }
+        }
+
+        if (!readyCandidate) {
+          throw new Error(
+            `Nenhum Pod RunPod autorizado conseguiu preparar o workflow LTX-2.3 (${attemptHistory.length} tentativa(s)): ${lastFailureMessage}`,
+          )
+        }
+      } else if (comfyUrl) {
+        const directClient =
+          this.deps.createComfyClient?.(comfyUrl, this.resolveComfyAuthToken()) ??
+          new ComfyClient(comfyUrl, { authToken: this.resolveComfyAuthToken() })
+        if (profile.selection.preset === 'ltx-2.3' && !this.deps.skipProvisioning) {
+          const prov = await inspectAndProvisionLtx23Pod({
+            baseUrl: comfyUrl,
+            workflow: profile.template,
+            client: directClient,
+            hfToken: this.resolveHfToken(),
+            fetchFn: this.deps.fetchFn,
+            pollIntervalMs: this.deps.provisionPollIntervalMs,
+            timeoutMs: this.deps.provisionTimeoutMs,
+          })
+          if (!prov.ok) {
+            throw new Error(`[${prov.failureCode ?? 'PROVISION_FAILED'}] ${prov.message}`)
+          }
+          provisioningReport = prov
         }
       }
 
@@ -625,9 +857,6 @@ export class ComfyLipsyncExecutionService {
         stageLabel: `Baixando MP4 Lipsync ${input.sceneId}`,
         checkpoint: 'downloading_mp4',
       })
-      const projectRootDir = project.projectFolderPath
-        ? path.resolve(project.projectFolderPath)
-        : path.join(process.cwd(), 'workspace', 'projects', project.id)
       const existingAssets = aiStudioRepository
         .listSceneAssetsByRun(input.runId, input.ownerUserId)
         .filter((a) => a.sceneNumber === input.sceneNumber && a.assetRole === 'lipsync_video')
@@ -665,12 +894,30 @@ export class ComfyLipsyncExecutionService {
           checkpoint: 'stopping_runpod_pod',
         })
         podStopReport = await watchdog.stopPilotPod(startedPodId, `lipsync_${input.sceneId}_finished`)
+        startedPodId = null
       }
 
       const leaseSnapshot =
         podStopReport ??
         (startedPodId ? watchdog.listLeases().find((l) => l.podId === startedPodId) ?? null : null)
-      const actualUsd = leaseSnapshot ? leaseSnapshot.estimatedUsdAccrued : estimatedUsd
+      const activePodUsd = leaseSnapshot ? leaseSnapshot.estimatedUsdAccrued : 0
+      const actualUsd = Number(
+        (accruedUsdAcrossAttempts + (activePodUsd > 0 ? activePodUsd : accruedUsdAcrossAttempts > 0 ? 0 : estimatedUsd)).toFixed(4),
+      )
+
+      if (selectedPod) {
+        attemptHistory.push({
+          podId: selectedPod.id,
+          podName: selectedPod.name,
+          gpuType: selectedPod.gpuType,
+          vramGb: selectedPod.vramGb ?? null,
+          costPerHr: selectedPod.costPerHr,
+          outcome: 'succeeded',
+          detail: provisioningReport?.message || 'Workflow LTX-2.3 concluído com sucesso.',
+          accruedUsd: activePodUsd,
+          stopVerified: podStopReport?.stopVerified ?? null,
+        })
+      }
 
       const savedAsset = await withSerializedDbMutation(() => {
         aiStudioRepository.updateCostLedgerEntryStatus({
@@ -684,6 +931,17 @@ export class ComfyLipsyncExecutionService {
             sha256,
             probe,
             profileId: profile.profileId,
+            selectedPod,
+            jobComfyUrl: comfyUrl,
+            attemptHistory,
+            provisioningReport: provisioningReport
+              ? {
+                  reusedModels: provisioningReport.reusedModels,
+                  downloadedModels: provisioningReport.downloadedModels,
+                  diskSpace: provisioningReport.diskSpace,
+                  system: provisioningReport.inventory.system,
+                }
+              : null,
             podStopReport,
           },
         })
@@ -718,6 +976,8 @@ export class ComfyLipsyncExecutionService {
             technicalProbe: probe,
             lipSyncEvaluation: 'pending_human_and_multimodal_review',
             workflowProfileId: profile.profileId,
+            selectedPodId: selectedPod?.id ?? null,
+            selectedGpuType: selectedPod?.gpuType ?? null,
             podStopVerified: podStopReport?.stopVerified ?? null,
           },
           approvalStatus: 'pending',
@@ -734,6 +994,10 @@ export class ComfyLipsyncExecutionService {
           asset: savedAsset,
           probe,
           workflowProfile: profile.profileId,
+          selectedPod,
+          jobComfyUrl: comfyUrl,
+          attemptHistory,
+          provisioningReport,
           podStopReport,
           estimatedUsdAccrued: actualUsd,
         },
@@ -748,6 +1012,8 @@ export class ComfyLipsyncExecutionService {
           sha256,
           durationSec: savedAsset.durationSec,
           actualUsd,
+          selectedPodId: selectedPod?.id ?? null,
+          selectedGpuType: selectedPod?.gpuType ?? null,
           podStopVerified: podStopReport?.stopVerified ?? null,
         },
       })
@@ -757,19 +1023,60 @@ export class ComfyLipsyncExecutionService {
         requestId: input.requestId,
         jobId: asyncJob.jobId,
         cost: { estimatedUsd, confirmedUsd: actualUsd, mock: false },
-        data: { asset: savedAsset, probe, startedPodId, podStopReport },
+        data: {
+          asset: savedAsset,
+          probe,
+          selectedPod,
+          attemptHistory,
+          provisioningReport,
+          podStopReport,
+        },
       }
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error)
-      const noProviderBillableDispatch = !startedPodId && !dispatchedPromptId
+      let activeStopReport: ReturnType<RunpodPilotWatchdog['listLeases']>[number] | null = null
+      if (startedPodId && !input.keepPodAliveForBatch) {
+        activeStopReport = await watchdog
+          .stopPilotPod(startedPodId, `lipsync_${input.sceneId}_error_stop`)
+          .catch(() => null)
+        accruedUsdAcrossAttempts = Number(
+          (accruedUsdAcrossAttempts + (activeStopReport?.estimatedUsdAccrued ?? 0)).toFixed(4),
+        )
+        startedPodId = null
+      }
+      const noProviderBillableDispatch = accruedUsdAcrossAttempts === 0 && !dispatchedPromptId
       await withSerializedDbMutation(() => {
-        aiStudioRepository.updateCostLedgerEntryStatus({
-          requestId: input.requestId,
-          status: noProviderBillableDispatch ? 'released' : 'uncertain_needs_reconciliation',
-          ...(noProviderBillableDispatch ? { actualCredits: 0, actualUsd: 0, comfyJobsCount: 0 } : {}),
-          errorCode: 'COMFY_LIPSYNC_FAILED',
-          metadataPatch: { error: msg, releasedBeforeStart: noProviderBillableDispatch },
-        })
+        if (noProviderBillableDispatch) {
+          aiStudioRepository.updateCostLedgerEntryStatus({
+            requestId: input.requestId,
+            status: 'released',
+            actualCredits: 0,
+            actualUsd: 0,
+            comfyJobsCount: 0,
+            errorCode: 'COMFY_LIPSYNC_FAILED',
+            metadataPatch: { error: msg, releasedBeforeStart: true, attemptHistory },
+          })
+        } else if (!dispatchedPromptId) {
+          // Pod chegou a iniciar/inspecionar, mas foi desligado antes de enviar geração ao ComfyUI:
+          // registra o custo real honesto de inicialização/download sem consumir cota de job ComfyUI.
+          aiStudioRepository.updateCostLedgerEntryStatus({
+            requestId: input.requestId,
+            status: 'committed',
+            actualCredits: 0,
+            actualUsd: accruedUsdAcrossAttempts,
+            comfyJobsCount: 0,
+            errorCode: 'COMFY_LIPSYNC_FAILED',
+            metadataPatch: { error: msg, attemptHistory, activeStopReport },
+          })
+        } else {
+          aiStudioRepository.updateCostLedgerEntryStatus({
+            requestId: input.requestId,
+            status: 'uncertain_needs_reconciliation',
+            actualUsd: accruedUsdAcrossAttempts,
+            errorCode: 'COMFY_LIPSYNC_FAILED',
+            metadataPatch: { error: msg, attemptHistory, activeStopReport },
+          })
+        }
       })
       await jobManager.failJob({ jobId: asyncJob.jobId, errorCode: 'COMFY_LIPSYNC_FAILED', errorMessage: msg })
       return {

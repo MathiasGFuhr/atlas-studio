@@ -1,0 +1,467 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import type { ComfyApiWorkflow } from '../../../shared/comfy'
+import {
+  LTX_2_3_VERIFIED_MODEL_MANIFEST,
+  findVerifiedLtx23AssetByFilename,
+  isVerifiedLtx23ModelUrl,
+  type Ltx23VerifiedModelAsset,
+} from '../../../shared/aiStudio/ltx23Provisioning'
+import { ComfyUnreachableError, type ComfyClient } from '../comfy/ComfyClient'
+import { resolveHuggingFaceSignedUrl } from '../comfy/ltx25AutoProvisioner'
+import { inspectComfyPodReadOnly, type ComfyPodInventoryResult } from '../comfy/runpod/comfyPodInventory'
+
+export type PodLtx23InventoryCacheEntry = {
+  podId: string
+  checkedAtIso: string
+  gpuName: string | null
+  vramTotalGb: number | null
+  comfyuiVersion: string | null
+  nodesOk: boolean
+  missingClassTypes: string[]
+  modelsPresentCount: number
+  modelsRequiredCount: number
+  allModelsReady: boolean
+}
+
+export type PodDiskSpaceReport = {
+  status: 'sufficient' | 'insufficient' | 'not_exposed_by_comfy_http'
+  freeBytes: number | null
+  requiredMissingBytes: number
+  safetyMarginBytes: number
+  message: string
+}
+
+export type Ltx23ProvisioningResult = {
+  ok: boolean
+  failureCode?:
+    | 'COMFY_UNREACHABLE'
+    | 'MISSING_CUSTOM_NODES'
+    | 'INSUFFICIENT_POD_DISK_SPACE'
+    | 'UNVERIFIED_MODEL_SOURCE'
+    | 'MANAGER_DOWNLOAD_UNAVAILABLE'
+    | 'BUDGET_LIMIT_DURING_PROVISIONING'
+    | 'DOWNLOAD_TIMEOUT'
+  message: string
+  inventory: ComfyPodInventoryResult
+  diskSpace: PodDiskSpaceReport
+  reusedModels: string[]
+  downloadedModels: string[]
+  missingModelsAfter: string[]
+  missingClassTypes: string[]
+}
+
+export type Ltx23ProvisionClient = Pick<
+  ComfyClient,
+  | 'systemStatsRaw'
+  | 'listObjectInfoClassTypes'
+  | 'listModelFolders'
+  | 'listModels'
+  | 'queueManagerModelInstall'
+  | 'startManagerQueue'
+> &
+  Partial<Pick<ComfyClient, 'getOptionalJson'>>
+
+const DISK_SAFETY_MARGIN_BYTES = 2 * 1024 ** 3 // 2 GiB
+
+function formatGib(bytes: number): string {
+  return `${(bytes / 1024 ** 3).toFixed(2)} GB`
+}
+
+/** Tenta ler espaço em disco livre caso o Pod exponha via endpoint de stats ou ComfyUI-Manager. */
+async function checkPodDiskSpace(
+  client: Ltx23ProvisionClient,
+  missingAssets: Ltx23VerifiedModelAsset[],
+): Promise<PodDiskSpaceReport> {
+  const requiredMissingBytes = missingAssets.reduce((sum, item) => sum + item.expectedSizeBytes, 0)
+  if (requiredMissingBytes === 0) {
+    return {
+      status: 'sufficient',
+      freeBytes: null,
+      requiredMissingBytes: 0,
+      safetyMarginBytes: 0,
+      message: 'Nenhum download necessário — 100% dos modelos já instalados serão reutilizados.',
+    }
+  }
+
+  let freeBytes: number | null = null
+  if (client.getOptionalJson) {
+    const candidateRoutes = ['/api/v2/manager/system_info', '/manager/system_info']
+    for (const route of candidateRoutes) {
+      try {
+        const info = await client.getOptionalJson<Record<string, unknown>>(route, 6_000)
+        const disk = (info?.disk ?? info?.storage ?? info) as Record<string, unknown> | undefined
+        const rawFree =
+          Number(disk?.free_bytes ?? disk?.freeBytes ?? disk?.available_bytes ?? disk?.free ?? NaN)
+        if (Number.isFinite(rawFree) && rawFree > 0) {
+          freeBytes = rawFree
+          break
+        }
+      } catch {
+        /* endpoint opcional ausente na maioria dos Pods */
+      }
+    }
+  }
+
+  if (freeBytes != null) {
+    const needed = requiredMissingBytes + DISK_SAFETY_MARGIN_BYTES
+    if (freeBytes < needed) {
+      return {
+        status: 'insufficient',
+        freeBytes,
+        requiredMissingBytes,
+        safetyMarginBytes: DISK_SAFETY_MARGIN_BYTES,
+        message: `Espaço em disco insuficiente no Pod: livre ${formatGib(freeBytes)}, necessário ${formatGib(needed)} (${formatGib(requiredMissingBytes)} de modelos + 2,00 GB de margem).`,
+      }
+    }
+    return {
+      status: 'sufficient',
+      freeBytes,
+      requiredMissingBytes,
+      safetyMarginBytes: DISK_SAFETY_MARGIN_BYTES,
+      message: `Espaço em disco confirmado: ${formatGib(freeBytes)} livres para ${formatGib(requiredMissingBytes)} de modelos ausentes.`,
+    }
+  }
+
+  return {
+    status: 'not_exposed_by_comfy_http',
+    freeBytes: null,
+    requiredMissingBytes,
+    safetyMarginBytes: DISK_SAFETY_MARGIN_BYTES,
+    message: `API HTTP do ComfyUI não expõe espaço livre em disco; download estimado de ${formatGib(requiredMissingBytes)} monitorado com watchdog financeiro.`,
+  }
+}
+
+async function listPresentVerifiedModels(
+  client: Pick<ComfyClient, 'listModels'>,
+  requiredAssets: readonly Ltx23VerifiedModelAsset[],
+): Promise<{ present: Ltx23VerifiedModelAsset[]; missing: Ltx23VerifiedModelAsset[] }> {
+  const folders = [...new Set(requiredAssets.map((a) => a.folder))]
+  const listedByFolder = new Map<string, string[]>()
+  for (const folder of folders) {
+    listedByFolder.set(folder, await client.listModels(folder))
+  }
+  const present: Ltx23VerifiedModelAsset[] = []
+  const missing: Ltx23VerifiedModelAsset[] = []
+  for (const asset of requiredAssets) {
+    const listed = listedByFolder.get(asset.folder) ?? []
+    const found = listed.some(
+      (entry) =>
+        entry === asset.filename ||
+        entry.endsWith(`/${asset.filename}`) ||
+        entry.endsWith(`\\${asset.filename}`),
+    )
+    if (found) present.push(asset)
+    else missing.push(asset)
+  }
+  return { present, missing }
+}
+
+/**
+ * Inspeciona completamente o Pod ComfyUI para o workflow LTX-2.3 (checkpoints, LoRAs,
+ * text encoders, VAEs, upscalers e custom nodes), reutiliza modelos já presentes e baixa
+ * automaticamente apenas os ausentes por fontes oficiais verificadas (`Lightricks` / `Comfy-Org`).
+ */
+export async function inspectAndProvisionLtx23Pod(input: {
+  baseUrl: string
+  workflow: ComfyApiWorkflow
+  client: Ltx23ProvisionClient
+  hfToken?: string
+  fetchFn?: typeof fetch
+  pollIntervalMs?: number
+  timeoutMs?: number
+  checkBudgetOk?: () => { ok: boolean; message?: string }
+  onProgress?: (update: {
+    stageLabel: string
+    progressPercent: number
+    presentCount: number
+    totalRequired: number
+    missingNames: string[]
+  }) => void | Promise<void>
+}): Promise<Ltx23ProvisioningResult> {
+  const inventory = await inspectComfyPodReadOnly(input.baseUrl, input.workflow, {
+    createClient: () => input.client,
+  })
+
+  if (!inventory.accessible) {
+    return {
+      ok: false,
+      failureCode: 'COMFY_UNREACHABLE',
+      message: `ComfyUI inacessível durante inspeção em ${input.baseUrl}.`,
+      inventory,
+      diskSpace: {
+        status: 'not_exposed_by_comfy_http',
+        freeBytes: null,
+        requiredMissingBytes: 0,
+        safetyMarginBytes: DISK_SAFETY_MARGIN_BYTES,
+        message: 'Inspeção de disco não executada (ComfyUI inacessível).',
+      },
+      reusedModels: [],
+      downloadedModels: [],
+      missingModelsAfter: [],
+      missingClassTypes: [],
+    }
+  }
+
+  // 1. Verifica custom nodes / class_types exigidos pelo workflow LTX-2.3 (sem instalar código de fonte não verificada)
+  const missingClassTypes = inventory.classTypes.requiredMissing
+  if (missingClassTypes.length > 0) {
+    return {
+      ok: false,
+      failureCode: 'MISSING_CUSTOM_NODES',
+      message: `Custom nodes/nós obrigatórios ausentes no ComfyUI deste Pod: ${missingClassTypes.join(', ')}.`,
+      inventory,
+      diskSpace: {
+        status: 'not_exposed_by_comfy_http',
+        freeBytes: null,
+        requiredMissingBytes: 0,
+        safetyMarginBytes: DISK_SAFETY_MARGIN_BYTES,
+        message: 'Provisionamento interrompido por nós ausentes no workflow.',
+      },
+      reusedModels: inventory.models.filter((m) => m.present === true).map((m) => m.expectedFileName),
+      downloadedModels: [],
+      missingModelsAfter: inventory.models.filter((m) => m.present !== true).map((m) => m.expectedFileName),
+      missingClassTypes,
+    }
+  }
+
+  // 2. Verifica todos os modelos referenciados no workflow LTX-2.3 contra o manifesto verificado
+  const missingNonVerified: string[] = []
+  const missingVerifiedAssets: Ltx23VerifiedModelAsset[] = []
+  const reusedModels: string[] = []
+
+  for (const row of inventory.models) {
+    if (row.present === true) {
+      reusedModels.push(row.expectedFileName)
+      continue
+    }
+    const verified = findVerifiedLtx23AssetByFilename(row.expectedFileName)
+    if (!verified || !isVerifiedLtx23ModelUrl(verified.url)) {
+      missingNonVerified.push(row.expectedFileName)
+    } else if (!missingVerifiedAssets.some((a) => a.filename === verified.filename)) {
+      missingVerifiedAssets.push(verified)
+    }
+  }
+
+  if (missingNonVerified.length > 0) {
+    return {
+      ok: false,
+      failureCode: 'UNVERIFIED_MODEL_SOURCE',
+      message: `Modelo(s) ausente(s) sem fonte oficial verificada no manifesto LTX-2.3: ${missingNonVerified.join(', ')}.`,
+      inventory,
+      diskSpace: {
+        status: 'not_exposed_by_comfy_http',
+        freeBytes: null,
+        requiredMissingBytes: 0,
+        safetyMarginBytes: DISK_SAFETY_MARGIN_BYTES,
+        message: 'Bloqueado por política de fontes verificadas.',
+      },
+      reusedModels,
+      downloadedModels: [],
+      missingModelsAfter: [...missingNonVerified, ...missingVerifiedAssets.map((m) => m.filename)],
+      missingClassTypes: [],
+    }
+  }
+
+  // 3. Reutilização total quando todos os modelos já existem
+  if (missingVerifiedAssets.length === 0) {
+    const diskSpace = await checkPodDiskSpace(input.client, [])
+    await input.onProgress?.({
+      stageLabel: `Pod pronto: ${reusedModels.length}/${inventory.models.length} modelos LTX-2.3 e todos os nós verificados`,
+      progressPercent: 34,
+      presentCount: reusedModels.length,
+      totalRequired: inventory.models.length,
+      missingNames: [],
+    })
+    return {
+      ok: true,
+      message: `Todos os ${reusedModels.length} modelos LTX-2.3 e nós do workflow já estão instalados e serão reutilizados.`,
+      inventory,
+      diskSpace,
+      reusedModels,
+      downloadedModels: [],
+      missingModelsAfter: [],
+      missingClassTypes: [],
+    }
+  }
+
+  // 4. Verifica espaço em disco antes de iniciar downloads
+  const diskSpace = await checkPodDiskSpace(input.client, missingVerifiedAssets)
+  if (diskSpace.status === 'insufficient') {
+    return {
+      ok: false,
+      failureCode: 'INSUFFICIENT_POD_DISK_SPACE',
+      message: diskSpace.message,
+      inventory,
+      diskSpace,
+      reusedModels,
+      downloadedModels: [],
+      missingModelsAfter: missingVerifiedAssets.map((m) => m.filename),
+      missingClassTypes: [],
+    }
+  }
+
+  const budgetBefore = input.checkBudgetOk?.()
+  if (budgetBefore && !budgetBefore.ok) {
+    return {
+      ok: false,
+      failureCode: 'BUDGET_LIMIT_DURING_PROVISIONING',
+      message: budgetBefore.message || 'Orçamento RunPod insuficiente para baixar os modelos ausentes.',
+      inventory,
+      diskSpace,
+      reusedModels,
+      downloadedModels: [],
+      missingModelsAfter: missingVerifiedAssets.map((m) => m.filename),
+      missingClassTypes: [],
+    }
+  }
+
+  // 5. Enfileira download automático dos modelos ausentes via ComfyUI-Manager a partir de fontes oficiais verificadas
+  const totalRequired = LTX_2_3_VERIFIED_MODEL_MANIFEST.length
+  const hfToken = (input.hfToken ?? '').trim()
+  const fetchFn = input.fetchFn ?? fetch
+
+  await input.onProgress?.({
+    stageLabel: `Provisionando ${missingVerifiedAssets.length} modelo(s) LTX-2.3 verificados (${reusedModels.length}/${totalRequired} reutilizados)`,
+    progressPercent: 28,
+    presentCount: reusedModels.length,
+    totalRequired,
+    missingNames: missingVerifiedAssets.map((m) => m.filename),
+  })
+
+  try {
+    for (const asset of missingVerifiedAssets) {
+      const downloadUrl = await resolveHuggingFaceSignedUrl(asset.url, hfToken, fetchFn).catch(() => asset.url)
+      await input.client.queueManagerModelInstall({
+        name: asset.name,
+        type: asset.folder,
+        base: 'LTX-2.3',
+        save_path: asset.folder,
+        description: `LTX-2.3 official verified model (${asset.verifiedSource})`,
+        reference: `https://huggingface.co/${asset.hfRepo}`,
+        filename: asset.filename,
+        url: downloadUrl,
+      })
+    }
+    await input.client.startManagerQueue()
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    return {
+      ok: false,
+      failureCode: 'MANAGER_DOWNLOAD_UNAVAILABLE',
+      message: `Não foi possível baixar automaticamente os modelos LTX-2.3 ausentes neste Pod (${msg}).`,
+      inventory,
+      diskSpace,
+      reusedModels,
+      downloadedModels: [],
+      missingModelsAfter: missingVerifiedAssets.map((m) => m.filename),
+      missingClassTypes: [],
+    }
+  }
+
+  // 6. Aguarda conclusão dos downloads monitorando modelos presentes + orçamento cumulativo
+  const pollMs = input.pollIntervalMs ?? 5_000
+  const deadline = Date.now() + (input.timeoutMs ?? 18 * 60_000)
+  let consecutiveErrors = 0
+  let lastMissing = missingVerifiedAssets
+
+  while (Date.now() <= deadline) {
+    await new Promise((r) => setTimeout(r, pollMs))
+    const budgetCheck = input.checkBudgetOk?.()
+    if (budgetCheck && !budgetCheck.ok) {
+      return {
+        ok: false,
+        failureCode: 'BUDGET_LIMIT_DURING_PROVISIONING',
+        message: budgetCheck.message || 'Teto financeiro RunPod atingido durante download dos modelos LTX-2.3.',
+        inventory,
+        diskSpace,
+        reusedModels,
+        downloadedModels: missingVerifiedAssets
+          .filter((m) => !lastMissing.some((l) => l.filename === m.filename))
+          .map((m) => m.filename),
+        missingModelsAfter: lastMissing.map((m) => m.filename),
+        missingClassTypes: [],
+      }
+    }
+
+    try {
+      const state = await listPresentVerifiedModels(input.client, LTX_2_3_VERIFIED_MODEL_MANIFEST)
+      consecutiveErrors = 0
+      lastMissing = state.missing
+      const pct = Math.min(34, 28 + Math.round((state.present.length / Math.max(1, totalRequired)) * 6))
+      await input.onProgress?.({
+        stageLabel: `Baixando modelos LTX-2.3 verificados (${state.present.length}/${totalRequired} prontos${state.missing.length > 0 ? ` · falta ${state.missing[0]!.filename}` : ''})`,
+        progressPercent: pct,
+        presentCount: state.present.length,
+        totalRequired,
+        missingNames: state.missing.map((m) => m.filename),
+      })
+      if (state.missing.length === 0) {
+        return {
+          ok: true,
+          message: `Provisionamento LTX-2.3 concluído: ${reusedModels.length} reutilizado(s) + ${missingVerifiedAssets.length} baixado(s) de fontes verificadas.`,
+          inventory: {
+            ...inventory,
+            models: inventory.models.map((m) => ({ ...m, present: true })),
+          },
+          diskSpace,
+          reusedModels,
+          downloadedModels: missingVerifiedAssets.map((m) => m.filename),
+          missingModelsAfter: [],
+          missingClassTypes: [],
+        }
+      }
+    } catch (err) {
+      if (err instanceof ComfyUnreachableError && consecutiveErrors < 12) {
+        consecutiveErrors += 1
+        continue
+      }
+      throw err
+    }
+  }
+
+  return {
+    ok: false,
+    failureCode: 'DOWNLOAD_TIMEOUT',
+    message: `Tempo limite excedido aguardando download dos modelos LTX-2.3. Ainda ausentes: ${lastMissing.map((m) => m.filename).join(', ')}.`,
+    inventory,
+    diskSpace,
+    reusedModels,
+    downloadedModels: missingVerifiedAssets
+      .filter((m) => !lastMissing.some((l) => l.filename === m.filename))
+      .map((m) => m.filename),
+    missingModelsAfter: lastMissing.map((m) => m.filename),
+    missingClassTypes: [],
+  }
+}
+
+const CACHE_FILE_NAME = 'pod-ltx23-inventory-cache.json'
+
+export function readPodLtx23InventoryCache(projectRootDir: string): Record<string, PodLtx23InventoryCacheEntry> {
+  try {
+    const filePath = path.join(projectRootDir, '10_Controle', CACHE_FILE_NAME)
+    if (!fs.existsSync(filePath)) return {}
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'))
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, PodLtx23InventoryCacheEntry>) : {}
+  } catch {
+    return {}
+  }
+}
+
+export function writePodLtx23InventoryCacheEntry(
+  projectRootDir: string,
+  entry: PodLtx23InventoryCacheEntry,
+): void {
+  try {
+    const dir = path.join(projectRootDir, '10_Controle')
+    fs.mkdirSync(dir, { recursive: true })
+    const filePath = path.join(dir, CACHE_FILE_NAME)
+    const current = readPodLtx23InventoryCache(projectRootDir)
+    current[entry.podId] = entry
+    const tmp = `${filePath}.tmp`
+    fs.writeFileSync(tmp, JSON.stringify(current, null, 2), 'utf8')
+    fs.renameSync(tmp, filePath)
+  } catch {
+    /* cache best-effort — nunca bloqueia execução */
+  }
+}

@@ -28,6 +28,13 @@ import { FlowSceneAndBrollService } from './FlowSceneAndBrollService'
 import { RunpodPilotWatchdog } from './RunpodPilotWatchdog'
 import { ComfyLipsyncExecutionService } from './ComfyLipsyncExecutionService'
 import { ComfyUnreachableError } from '../comfy/ComfyClient'
+import {
+  LTX_2_3_VERIFIED_MODEL_MANIFEST,
+  isVerifiedLtx23ModelUrl,
+  rankCompatibleRunpodPodsForLipsync,
+} from '../../../shared/aiStudio/ltx23Provisioning'
+import { getBuiltInComfyWorkflow } from '../../../shared/comfy'
+import { workflowRequiredClassTypes } from '../../../shared/runpodLtxCompat'
 import { getDefaultFlowCompatStore } from './flowCompat/flowCompatDefaultStore'
 import { FlowPilotHttpProvider } from '../flow/video/FlowPilotHttpProvider'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
@@ -993,6 +1000,7 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     let historyCalls = 0
     let queuedWorkflow: Record<string, { inputs: Record<string, unknown> }> | null = null
 
+    const requiredClasses = workflowRequiredClassTypes(getBuiltInComfyWorkflow('ltx-2.3').workflow)
     const watchdog = new RunpodPilotWatchdog({ verifyIntervalMs: 5 })
     const svc = new ComfyLipsyncExecutionService({
       getRunpodApiKey: () => 'rpa_test_key',
@@ -1000,6 +1008,7 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
       watchdog,
       bootPollIntervalMs: 5,
       pollIntervalMs: 5,
+      provisionPollIntervalMs: 5,
       createRunpodClient: () =>
         ({
           listPods: async () => [
@@ -1031,6 +1040,12 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
             if (statsCalls === 1) throw new ComfyUnreachableError('502 booting')
             return { devices: [{ name: 'RTX PRO 4500 Blackwell', vram_total: 32 * 1024 ** 3 }] }
           },
+          listObjectInfoClassTypes: async () => requiredClasses,
+          listModelFolders: async () => ['checkpoints', 'loras', 'text_encoders', 'latent_upscale_models'],
+          listModels: async (folder: string) =>
+            LTX_2_3_VERIFIED_MODEL_MANIFEST.filter((m) => m.folder === folder).map((m) => m.filename),
+          queueManagerModelInstall: async () => undefined,
+          startManagerQueue: async () => undefined,
           upload: async (_local: string, remoteName: string) => `sub/${remoteName}`,
           queuePrompt: async (wf: Record<string, { inputs: Record<string, unknown> }>) => {
             queuedWorkflow = wf
@@ -1075,7 +1090,7 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     expect(aiStudioRepository.getApprovalStatus(approval.id)).toBe('active')
     expect(startedPods).toEqual(['2inl1lviprhx28'])
     expect(stoppedPods).toEqual(['2inl1lviprhx28'])
-    expect(statsCalls).toBe(2)
+    expect(statsCalls).toBeGreaterThanOrEqual(2)
     expect(historyCalls).toBe(2)
     // Verifica que o workflow compilado usou os nomes exatos retornados pelo upload
     expect(queuedWorkflow?.['269']?.inputs?.image).toMatch(/^sub\/atlas_/)
@@ -1132,5 +1147,212 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     expect(afterSummary.totalComfyJobsCount).toBe(beforeSummary.totalComfyJobsCount)
     expect(afterSummary.committedOrReservedUsd).toBe(beforeSummary.committedOrReservedUsd)
     expect(afterSummary.uncertainEntries.length).toBe(0)
+  })
+
+  it('executa fallback multi-GPU (Blackwell 400 -> RTX 6000 Ada 48 GB), reutiliza modelos presentes, baixa ausentes verificados e confirma parada', async () => {
+    // Valida lista branca estrita de origens oficiais
+    expect(isVerifiedLtx23ModelUrl(LTX_2_3_VERIFIED_MODEL_MANIFEST[0]!.url)).toBe(true)
+    expect(isVerifiedLtx23ModelUrl('https://evil.example.com/model.safetensors')).toBe(false)
+
+    // Valida ordenação por VRAM, custo e disponibilidade (Blackwell $0.72 -> RTX 6000 Ada 48GB $1.09 -> L40S 48GB $1.09)
+    const ranked = rankCompatibleRunpodPodsForLipsync([
+      {
+        id: 'p6vusb45ycdpu4',
+        name: 'silent_copper_swordfish',
+        status: 'EXITED',
+        gpuType: 'NVIDIA L40S',
+        gpuMemoryGb: 102,
+        dataCenterId: 'EUR-IS-2',
+        ports: ['8188/http'],
+        costPerHr: 1.09,
+        cloud: 'SECURE',
+        hasComfyPort: true,
+        comfyProxyUrl: 'https://p6vusb45ycdpu4-8188.proxy.runpod.net',
+        actions: ['start', 'terminate'],
+        locked: false,
+        image: 'runpod/comfyui:2.5.0-comfyuiv0.45.0-cuda13.2',
+        networkMounts: [],
+      },
+      {
+        id: 'snpsg40eoeak3o',
+        name: 'busy_amaranth_angelfish-migration',
+        status: 'EXITED',
+        gpuType: 'NVIDIA RTX 6000 Ada Generation',
+        gpuMemoryGb: 62,
+        dataCenterId: 'US-WA-1',
+        ports: ['8188/http'],
+        costPerHr: 1.09,
+        cloud: 'SECURE',
+        hasComfyPort: true,
+        comfyProxyUrl: 'https://snpsg40eoeak3o-8188.proxy.runpod.net',
+        actions: ['start', 'terminate'],
+        locked: false,
+        image: 'runpod/comfyui:2.4.1-comfyuiv0.44.0-cuda13.2',
+        networkMounts: [],
+      },
+      {
+        id: '4fby1m7xfw4zbm',
+        name: 'changing_yellow_rooster-migration-4',
+        status: 'EXITED',
+        gpuType: 'NVIDIA RTX PRO 4500 Blackwell Server Edition',
+        gpuMemoryGb: 94,
+        dataCenterId: 'US-KS-2',
+        ports: ['8188/http'],
+        costPerHr: 0.72,
+        cloud: 'SECURE',
+        hasComfyPort: true,
+        comfyProxyUrl: 'https://4fby1m7xfw4zbm-8188.proxy.runpod.net',
+        actions: ['start', 'terminate'],
+        locked: false,
+        image: 'runpod/comfyui:2.1.0-comfyuiv0.35.0-cuda12.8',
+        networkMounts: [],
+      },
+    ])
+    expect(ranked.map((r) => r.id)).toEqual(['4fby1m7xfw4zbm', 'snpsg40eoeak3o', 'p6vusb45ycdpu4'])
+
+    const wavPath = path.join(tmpDir, 'proj', 'master.wav')
+    const approval = aiStudioRepository.createApproval({
+      ownerUserId: owner,
+      projectId,
+      runId,
+      scope: 'paid_generation',
+      allowPaidGeneration: true,
+      maxFlowCredits: 0,
+      maxGeneratedImages: 0,
+      maxVeoVideos: 0,
+      maxComfyJobs: 4,
+      maxRunpodUsd: 3.0,
+      allowedTools: ['comfy_generate_lipsync', 'runpod_start'],
+    })
+
+    const requiredClasses = workflowRequiredClassTypes(getBuiltInComfyWorkflow('ltx-2.3').workflow)
+    // Simula snpsg40eoeak3o já contendo 3 dos 5 modelos LTX-2.3 (reutiliza 3 e baixa apenas 2 verificados)
+    const installedOnAda = new Set<string>(
+      LTX_2_3_VERIFIED_MODEL_MANIFEST.slice(0, 3).map((m) => `${m.folder}/${m.filename}`),
+    )
+    const queuedDownloads: Array<{ filename: string; save_path: string; url: string }> = []
+    const podStatuses: Record<string, string> = {
+      '4fby1m7xfw4zbm': 'EXITED',
+      snpsg40eoeak3o: 'EXITED',
+      p6vusb45ycdpu4: 'EXITED',
+    }
+    const usedComfyUrls: string[] = []
+    const watchdog = new RunpodPilotWatchdog({ verifyIntervalMs: 5 })
+
+    const svc = new ComfyLipsyncExecutionService({
+      getRunpodApiKey: () => 'rpa_test_key',
+      getComfyAuthToken: () => '',
+      getHfToken: () => '',
+      watchdog,
+      bootPollIntervalMs: 5,
+      pollIntervalMs: 5,
+      provisionPollIntervalMs: 5,
+      fetchFn: async (input) =>
+        new Response(null, {
+          status: 302,
+          headers: { Location: `https://cdn.hf.co/verified/${encodeURIComponent(String(input))}` },
+        }),
+      createRunpodClient: () =>
+        ({
+          listPods: async () => [
+            {
+              id: '4fby1m7xfw4zbm',
+              name: 'changing_yellow_rooster-migration-4',
+              status: podStatuses['4fby1m7xfw4zbm'],
+              ports: ['8188/http'],
+              gpu: { id: 'NVIDIA RTX PRO 4500 Blackwell Server Edition', count: 1, memory: 94 },
+              cost: 0.72,
+              actions: ['start', 'terminate'],
+              image: 'runpod/comfyui:2.1.0-comfyuiv0.35.0-cuda12.8',
+            },
+            {
+              id: 'snpsg40eoeak3o',
+              name: 'busy_amaranth_angelfish-migration',
+              status: podStatuses['snpsg40eoeak3o'],
+              ports: ['8188/http'],
+              gpu: { id: 'NVIDIA RTX 6000 Ada Generation', count: 1, memory: 62 },
+              cost: 1.09,
+              actions: ['start', 'terminate'],
+              image: 'runpod/comfyui:2.4.1-comfyuiv0.44.0-cuda13.2',
+            },
+          ],
+          startPod: async (id: string) => {
+            if (id === '4fby1m7xfw4zbm') {
+              throw new Error('Não há GPU livre na máquina física deste Pod (host sem capacidade).')
+            }
+            podStatuses[id] = 'RUNNING'
+            return { id, name: 'busy_amaranth_angelfish-migration', status: 'RUNNING' }
+          },
+          stopPod: async (id: string) => {
+            podStatuses[id] = 'EXITED'
+            return { id, name: 'busy_amaranth_angelfish-migration', status: 'EXITED' }
+          },
+          getPod: async (id: string) => ({ id, name: id, status: podStatuses[id] }),
+        }) as unknown as import('../comfy/runpod/RunpodClientV2').RunpodClientV2,
+      createComfyClient: (baseUrl: string) => {
+        usedComfyUrls.push(baseUrl)
+        return {
+          systemStatsRaw: async () => ({
+            system: { comfyui_version: '0.44.0', pytorch_version: '2.7.0', python_version: '3.12' },
+            devices: [{ name: 'NVIDIA RTX 6000 Ada Generation', vram_total: 48 * 1024 ** 3 }],
+          }),
+          listObjectInfoClassTypes: async () => requiredClasses,
+          listModelFolders: async () => ['checkpoints', 'loras', 'text_encoders', 'latent_upscale_models'],
+          listModels: async (folder: string) =>
+            [...installedOnAda]
+              .filter((k) => k.startsWith(`${folder}/`))
+              .map((k) => k.slice(folder.length + 1)),
+          queueManagerModelInstall: async (model: { filename: string; save_path: string; url: string }) => {
+            queuedDownloads.push(model)
+          },
+          startManagerQueue: async () => {
+            for (const m of queuedDownloads) {
+              installedOnAda.add(`${m.save_path}/${m.filename}`)
+            }
+          },
+          upload: async (_local: string, remoteName: string) => remoteName,
+          queuePrompt: async () => 'prompt-ada-v03',
+          history: async () => ({
+            status: { status_str: 'success', completed: true },
+            outputs: { '341': { videos: [{ filename: 'ada_v03.mp4', subfolder: 'atlas', type: 'output' }] } },
+          }),
+          download: async (_file: unknown, dest: string) => {
+            fs.writeFileSync(dest, Buffer.from('REAL_ADA_MP4_BYTES'))
+            return dest
+          },
+        } as unknown as import('../comfy/ComfyClient').ComfyClient
+      },
+    })
+
+    const res = await svc.executeLipsyncGeneration({
+      requestId: 'req-v03-multi-gpu-failover-1',
+      ownerUserId: owner,
+      projectId,
+      runId,
+      approval,
+      sceneNumber: 3,
+      sceneId: 'V03',
+      prompt: 'Steady backward tracking shot while singing.',
+      imagePath: dummyRef1Path,
+      audioPath: wavPath,
+      audioDurationSec: 9.96,
+      workflowSelection: { preset: 'ltx-2.3' },
+    })
+
+    expect(res.status).toBe('ok')
+    expect(usedComfyUrls.every((u) => u.includes('snpsg40eoeak3o'))).toBe(true)
+    expect(queuedDownloads).toHaveLength(2)
+    expect(podStatuses['snpsg40eoeak3o']).toBe('EXITED')
+    const data = res.data as {
+      selectedPod: { id: string }
+      attemptHistory: Array<{ podId: string; outcome: string }>
+      provisioningReport: { reusedModels: string[]; downloadedModels: string[] }
+      podStopReport: { stopVerified: boolean }
+    }
+    expect(data.selectedPod.id).toBe('snpsg40eoeak3o')
+    expect(data.attemptHistory[0]).toMatchObject({ podId: '4fby1m7xfw4zbm', outcome: 'host_unavailable' })
+    expect(data.provisioningReport.reusedModels).toHaveLength(3)
+    expect(data.provisioningReport.downloadedModels).toHaveLength(2)
+    expect(data.podStopReport.stopVerified).toBe(true)
   })
 })
