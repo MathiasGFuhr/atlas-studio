@@ -131,6 +131,22 @@ export function AiStudioProjectHub({
             Produção audiovisual musical assistida com análise real de áudio, conceitos comparáveis,
             referências travadas, Google Flow, ComfyUI LTX-2.3 e timeline nativa no Editor.
           </p>
+          {hub?.activeProfile ? (
+            <div className="mt-2 inline-flex flex-wrap items-center gap-2 rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-1 text-[11px] text-slate-300">
+              <span
+                className={`rounded-full px-2 py-0.5 font-semibold ${
+                  hub.activeProfile.isIsolated
+                    ? 'bg-emerald-500/20 text-emerald-300'
+                    : 'bg-sky-500/20 text-sky-300'
+                }`}
+              >
+                {hub.activeProfile.isIsolated ? 'Perfil Beta Isolado' : 'Perfil Produção'}
+              </span>
+              <span className="font-mono text-[10px] text-slate-400">
+                {hub.activeProfile.databasePath}
+              </span>
+            </div>
+          ) : null}
         </div>
 
         <div className="flex items-center gap-2.5">

@@ -89,6 +89,11 @@ export interface AiStudioIpcHubData {
   runs: AiStudioIpcRunSummary[]
   musicProjects: Array<{ id: string; name: string; channelId: string | null; channelName: string | null }>
   artists: Array<{ id: string; name: string; hasPermanentIdentity: boolean }>
+  activeProfile?: {
+    isIsolated: boolean
+    databasePath: string
+    ownerUserId: string
+  }
 }
 
 export interface AiStudioIpcCreateRunInput {

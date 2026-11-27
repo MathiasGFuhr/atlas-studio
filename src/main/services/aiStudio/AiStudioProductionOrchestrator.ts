@@ -36,6 +36,7 @@ import { editorRepository } from '../../repositories/editorRepository'
 import { flowImagesRegistry } from '../../repositories/flowImagesRegistry'
 import { musicRepository } from '../../repositories/musicRepository'
 import { projectRepository } from '../../repositories/projectRepository'
+import { getDatabasePath } from '../../paths'
 import { runFfmpegResult } from '../audio/ffmpeg'
 import { probeVideo } from '../media/ffmpegVideo'
 import { extractBinaryImageDimensions } from './referenceTransportOptimizer'
@@ -207,7 +208,16 @@ export class AiStudioProductionOrchestrator {
       hasPermanentIdentity: Boolean(aiStudioRepository.getArtistProfileByChannel(ch.id, ownerUserId)),
     }))
 
-    return { runs, musicProjects, artists }
+    return {
+      runs,
+      musicProjects,
+      artists,
+      activeProfile: {
+        isIsolated: Boolean(process.env.ATLAS_USER_DATA_DIR?.trim()),
+        databasePath: getDatabasePath(),
+        ownerUserId,
+      },
+    }
   }
 
   async createProductionRun(

@@ -1,6 +1,7 @@
 import { BrowserWindow, ipcMain } from 'electron'
 import { z } from 'zod'
 import { IPC } from '../../shared/types'
+import { aiStudioRepository } from '../repositories/aiStudioRepository'
 import { accountService } from '../services/account/accountService'
 import { defaultAiStudioAsyncJobManager } from '../services/aiStudio/AiStudioAsyncJobManager'
 import { AiStudioProductionOrchestrator } from '../services/aiStudio/AiStudioProductionOrchestrator'
@@ -11,7 +12,11 @@ async function resolveAuthenticatedOwnerUserId(): Promise<string> {
   if (envUser) return envUser
   try {
     const session = await accountService.getSession()
-    if (session?.user?.id?.trim()) return session.user.id.trim()
+    if (session?.user?.id?.trim()) {
+      const uid = session.user.id.trim()
+      aiStudioRepository.claimIsolatedPilotOwnershipIfNeeded(uid)
+      return uid
+    }
   } catch {
     /* fallback local controlado quando não há sessão Supabase ativa */
   }

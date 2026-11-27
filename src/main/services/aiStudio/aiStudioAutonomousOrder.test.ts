@@ -936,4 +936,35 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
       orchestrator.exportLocalPreview(createdSnap.run.id, owner, { exportKind: 'final_approved' }),
     ).rejects.toThrow(/Exportação final aprovada bloqueada/i)
   })
+
+  it('vincula registros bootstrap do piloto ao usuário autenticado real apenas em perfil isolado (sem afetar produção)', () => {
+    const pilotRun = aiStudioRepository.createRun({
+      ownerUserId: 'user_mathias_authenticated',
+      projectId,
+      requestedFormat: 'hybrid',
+      aspectRatio: '16:9',
+      pilotMode: true,
+    })
+    const prevEnv = process.env.ATLAS_USER_DATA_DIR
+    try {
+      // Sem ATLAS_USER_DATA_DIR (modo produção): NUNCA altera ownership
+      delete process.env.ATLAS_USER_DATA_DIR
+      const prodAttempt = aiStudioRepository.claimIsolatedPilotOwnershipIfNeeded('uuid-real-mathias-123')
+      expect(prodAttempt.migrated).toBe(false)
+      expect(aiStudioRepository.getRun(pilotRun.id)?.ownerUserId).toBe('user_mathias_authenticated')
+
+      // Com ATLAS_USER_DATA_DIR (perfil isolado do piloto): vincula ao usuário autenticado real
+      process.env.ATLAS_USER_DATA_DIR = tmpDir
+      const isolatedClaim = aiStudioRepository.claimIsolatedPilotOwnershipIfNeeded('uuid-real-mathias-123')
+      expect(isolatedClaim.migrated).toBe(true)
+      expect(isolatedClaim.updatedRows).toBeGreaterThanOrEqual(1)
+      expect(aiStudioRepository.getRun(pilotRun.id)?.ownerUserId).toBe('uuid-real-mathias-123')
+      const hubAfter = orchestrator.listHubData('uuid-real-mathias-123')
+      expect(hubAfter.runs.some((r) => r.run.id === pilotRun.id)).toBe(true)
+      expect(hubAfter.activeProfile?.isIsolated).toBe(true)
+    } finally {
+      if (prevEnv === undefined) delete process.env.ATLAS_USER_DATA_DIR
+      else process.env.ATLAS_USER_DATA_DIR = prevEnv
+    }
+  })
 })

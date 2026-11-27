@@ -104,13 +104,14 @@ function createWindow() {
   const preloadPath = resolvePreloadPath()
   console.log('[atlas] preload:', preloadPath)
 
+  const isIsolatedProfile = Boolean(process.env.ATLAS_USER_DATA_DIR?.trim())
   const mainWindow = new BrowserWindow({
     width: MAIN_WINDOW_WIDTH,
     height: MAIN_WINDOW_HEIGHT,
     minWidth: 1280,
     minHeight: 720,
     backgroundColor: APP_BACKGROUND,
-    title: 'Atlas Studio',
+    title: isIsolatedProfile ? 'Atlas Studio · BETA PILOTO ISOLADO' : 'Atlas Studio',
     icon: resolveAppIcon(),
     show: false,
     webPreferences: {

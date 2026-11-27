@@ -341,6 +341,77 @@ export const aiStudioRepository = {
     return rows.map((r) => this.getRun(r.id)).filter((r): r is AiStudioRun => Boolean(r))
   },
 
+  /**
+   * Em perfil isolado do piloto (`ATLAS_USER_DATA_DIR` definido), vincula permanentemente os registros
+   * semeados sob o ID bootstrap `user_mathias_authenticated` ao usuário autenticado real (`session.user.id`).
+   * Nunca executa no banco de produção e nunca toca registros de outro usuário real.
+   */
+  claimIsolatedPilotOwnershipIfNeeded(authenticatedUserId: string): {
+    migrated: boolean
+    updatedRows: number
+  } {
+    if (!process.env.ATLAS_USER_DATA_DIR?.trim()) return { migrated: false, updatedRows: 0 }
+    const bootstrapOwner = 'user_mathias_authenticated'
+    const targetUser = authenticatedUserId.trim()
+    if (!targetUser || targetUser === 'local_default' || targetUser === bootstrapOwner) {
+      return { migrated: false, updatedRows: 0 }
+    }
+    const ownedTables = [
+      'artist_profiles',
+      'ai_studio_runs',
+      'ai_studio_concepts',
+      'ai_studio_visual_bibles',
+      'ai_studio_scenes',
+      'ai_studio_approvals',
+      'ai_studio_idempotency',
+      'ai_studio_research_sources',
+      'ai_studio_memory_items',
+      'ai_studio_decision_events',
+      'ai_studio_cost_ledger',
+      'ai_studio_reference_graphs',
+      'ai_studio_async_jobs',
+      'ai_studio_scene_assets',
+    ] as const
+    try {
+      const db = getDb()
+      const row = db
+        .prepare('SELECT COUNT(*) AS cnt FROM ai_studio_runs WHERE owner_user_id = ?')
+        .get(bootstrapOwner) as { cnt?: number } | undefined
+      if (!row || Number(row.cnt ?? 0) === 0) {
+        return { migrated: false, updatedRows: 0 }
+      }
+      let updatedRows = 0
+      for (const table of ownedTables) {
+        try {
+          const countRow = db
+            .prepare(`SELECT COUNT(*) AS cnt FROM "${table}" WHERE owner_user_id = ?`)
+            .get(bootstrapOwner) as { cnt?: number } | undefined
+          const n = Number(countRow?.cnt ?? 0)
+          if (n > 0) {
+            db.prepare(`UPDATE "${table}" SET owner_user_id = ? WHERE owner_user_id = ?`).run(
+              targetUser,
+              bootstrapOwner,
+            )
+            updatedRows += n
+          }
+        } catch {
+          /* tabela opcional em migrações antigas */
+        }
+      }
+      if (updatedRows > 0) {
+        db.persist()
+        console.log('[atlas] ai_studio.pilot_ownership_bound', {
+          from: bootstrapOwner,
+          to: targetUser,
+          updatedRows,
+        })
+      }
+      return { migrated: updatedRows > 0, updatedRows }
+    } catch {
+      return { migrated: false, updatedRows: 0 }
+    }
+  },
+
   listRunsByProject(projectId: string, ownerUserId?: string): AiStudioRun[] {
     const sql = ownerUserId
       ? `SELECT id FROM ai_studio_runs

@@ -1,4 +1,4 @@
-﻿param(
+param(
   [switch]$Production,
   [int]$RemoteDebuggingPort = 0,
   [switch]$Wait
@@ -19,8 +19,9 @@ if ($Production) {
 } else {
   $targetUserDataDir = 'C:\Projetos\AtlasStudio-Piloto\user-data'
   $env:ATLAS_USER_DATA_DIR = $targetUserDataDir
-  # Alinha o escopo do workspace Clipe com IA ao piloto isolado após o login normal no Atlas.
-  $env:ATLAS_AUTHENTICATED_USER_ID = 'user_mathias_authenticated'
+  # Usa o usuário autenticado real da sessão Supabase; ao abrir Clipe com IA no perfil isolado,
+  # o piloto Barulho Que Ele Fez é vinculado automaticamente e permanentemente ao usuário logado.
+  Remove-Item Env:ATLAS_AUTHENTICATED_USER_ID -ErrorAction SilentlyContinue
   $profileLabel = 'BETA PILOTO ISOLADO'
 }
 
