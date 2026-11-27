@@ -241,6 +241,47 @@ export function buildLtx23VerifiedBootstrapCommand(): string {
   ].join(' ')
 }
 
+export function buildLtx23ExecDownloadCommand(
+  assets: readonly Ltx23VerifiedModelAsset[] = LTX_2_3_VERIFIED_MODEL_MANIFEST,
+): string {
+  const minBytes = (expected: number) => Math.floor(expected * 0.99)
+  const verified = assets.filter((a) => isVerifiedLtx23ModelUrl(a.url))
+  const big = verified.filter((a) => a.expectedSizeBytes >= 10_000_000_000)
+  const small = verified.filter((a) => a.expectedSizeBytes < 10_000_000_000)
+  const makeChain = (list: Ltx23VerifiedModelAsset[]) =>
+    list.map((m) => `dl ${m.folder} ${m.filename} "${m.url}" ${minBytes(m.expectedSizeBytes)}`).join(' && ')
+
+  const stream1 = big.length > 0 ? `(${makeChain(big)}) & p1=$!;` : 'p1="";'
+  const stream2 = small.length > 0 ? `(${makeChain(small)}) & p2=$!;` : 'p2="";'
+
+  return [
+    `LOG=${LTX_2_3_BOOTSTRAP_LOG_PATH};`,
+    'echo "[ATLAS-LTX23] EXEC_DOWNLOAD_START $(date -Is)" > "$LOG";',
+    'M=""; for d in /workspace/runpod-slim/ComfyUI/models /workspace/ComfyUI/models /ComfyUI/models /opt/ComfyUI/models; do if [ -d "$d" ]; then M="$d"; break; fi; done;',
+    'if [ -z "$M" ]; then M=$(find /workspace / -maxdepth 4 -type d -name "checkpoints" 2>/dev/null | head -n 1 | xargs -r dirname); fi;',
+    'if [ -z "$M" ]; then echo "[ATLAS-LTX23] BOOTSTRAP_FAILED models_dir_not_found" >> "$LOG"; exit 1; fi;',
+    'echo "[ATLAS-LTX23] MODELS_DIR=$M" >> "$LOG";',
+    'dl(){ mkdir -p "$M/$1"; f="$M/$1/$2"; minb="$4";',
+    'if [ -s "$f" ]; then sz=$(stat -c%s "$f" 2>/dev/null || echo 0); if [ "$sz" -ge "$minb" ]; then echo "[ATLAS-LTX23] REUSED $1/$2 ($sz)" >> "$LOG"; return 0; fi; fi;',
+    'echo "[ATLAS-LTX23] DOWNLOADING $1/$2" >> "$LOG";',
+    'if command -v aria2c >/dev/null 2>&1; then',
+    'if [ -n "$HF_TOKEN" ]; then aria2c -x 16 -s 16 -k 4M --file-allocation=none --console-log-level=warn --summary-interval=0 --header="Authorization: Bearer $HF_TOKEN" -d "$M/$1" -o "$2.part" "$3" >> "$LOG" 2>&1;',
+    'else aria2c -x 16 -s 16 -k 4M --file-allocation=none --console-log-level=warn --summary-interval=0 -d "$M/$1" -o "$2.part" "$3" >> "$LOG" 2>&1; fi;',
+    'else',
+    'if [ -n "$HF_TOKEN" ]; then curl -fL --retry 3 --retry-delay 2 -sS -H "Authorization: Bearer $HF_TOKEN" "$3" -o "$f.part" >> "$LOG" 2>&1;',
+    'else curl -fL --retry 3 --retry-delay 2 -sS "$3" -o "$f.part" >> "$LOG" 2>&1; fi;',
+    'fi;',
+    'sz=$(stat -c%s "$f.part" 2>/dev/null || echo 0);',
+    'if [ "$sz" -ge "$minb" ]; then mv -f "$f.part" "$f"; echo "[ATLAS-LTX23] VERIFIED $1/$2 ($sz)" >> "$LOG"; return 0;',
+    'else rm -f "$f.part"; echo "[ATLAS-LTX23] INTEGRITY_FAIL $1/$2 ($sz < $minb)" >> "$LOG"; return 1; fi;',
+    '};',
+    stream1,
+    stream2,
+    'r1=0; r2=0; [ -n "$p1" ] && { wait $p1; r1=$?; }; [ -n "$p2" ] && { wait $p2; r2=$?; };',
+    'if [ "$r1" -eq 0 ] && [ "$r2" -eq 0 ]; then echo "[ATLAS-LTX23] ALL_MODELS_READY" >> "$LOG"; else echo "[ATLAS-LTX23] BOOTSTRAP_FAILED r1=$r1 r2=$r2" >> "$LOG"; fi',
+  ].join(' ')
+}
+
 export function findVerifiedLtx23AssetByFilename(filename: string): Ltx23VerifiedModelAsset | null {
   const clean = filename.trim().split(/[\\/]/).pop() ?? ''
   return LTX_2_3_VERIFIED_MODEL_MANIFEST.find((item) => item.filename === clean) ?? null

@@ -4,6 +4,7 @@ import type { ComfyApiWorkflow } from '../../../shared/comfy'
 import {
   LTX_2_3_BOOTSTRAP_LOG_PATH,
   LTX_2_3_VERIFIED_MODEL_MANIFEST,
+  buildLtx23ExecDownloadCommand,
   findVerifiedLtx23AssetByFilename,
   isVerifiedLtx23ModelUrl,
   type Ltx23VerifiedModelAsset,
@@ -175,7 +176,7 @@ export async function inspectAndProvisionLtx23Pod(input: {
   pollIntervalMs?: number
   timeoutMs?: number
   bootstrapManagedByContainer?: boolean
-  execInPod?: (command: string[]) => Promise<RunpodPodExecResult | null>
+  execInPod?: (command: string[], env?: Record<string, string>) => Promise<RunpodPodExecResult | null>
   checkBudgetOk?: () => { ok: boolean; message?: string }
   onProgress?: (update: {
     stageLabel: string
@@ -375,14 +376,42 @@ export async function inspectAndProvisionLtx23Pod(input: {
     }
   }
 
-  // 5. Se o container temporário já está baixando os 5 modelos verificados via bootstrap paralelo,
-  // acompanha sem duplicar downloads; caso contrário, usa ComfyUI-Manager.
+  // 5. Prioriza download verificado via RunPod execInPod (2 fluxos paralelos + checagem de bytes),
+  // mantendo ComfyUI-Manager como fallback quando execInPod não estiver disponível.
   const totalRequired = LTX_2_3_VERIFIED_MODEL_MANIFEST.length
   const hfToken = (input.hfToken ?? '').trim()
   const fetchFn = input.fetchFn ?? fetch
-  const bootstrapActive =
+  let bootstrapActive =
     Boolean(input.bootstrapManagedByContainer) &&
+    Boolean(bootstrapLogTail && /BOOTSTRAP_START|EXEC_DOWNLOAD_START/i.test(bootstrapLogTail)) &&
     !(bootstrapLogTail && /BOOTSTRAP_FAILED/i.test(bootstrapLogTail))
+
+  if (!bootstrapActive && input.execInPod) {
+    try {
+      const dlScript = buildLtx23ExecDownloadCommand(missingVerifiedAssets)
+      const dlScriptB64 = Buffer.from(dlScript, 'utf8').toString('base64')
+      const launchRes = await input.execInPod(
+        [
+          'bash',
+          '-c',
+          `printf '%s' '${dlScriptB64}' | base64 -d > /tmp/atlas_ltx23_dl.sh && nohup bash /tmp/atlas_ltx23_dl.sh >/dev/null 2>&1 </dev/null & echo STARTED`,
+        ],
+        hfToken ? { HF_TOKEN: hfToken } : undefined,
+      )
+      if (launchRes && (launchRes.exitCode === 0 || String(launchRes.stdout ?? '').includes('STARTED'))) {
+        bootstrapActive = true
+        await input.onProgress?.({
+          stageLabel: `Baixando ${missingVerifiedAssets.length} modelo(s) LTX-2.3 verificados em paralelo via RunPod (${reusedModels.length}/${totalRequired} reutilizados)`,
+          progressPercent: 28,
+          presentCount: reusedModels.length,
+          totalRequired,
+          missingNames: missingVerifiedAssets.map((m) => m.filename),
+        })
+      }
+    } catch {
+      /* fallback para ComfyUI-Manager abaixo */
+    }
+  }
 
   if (!bootstrapActive) {
     await input.onProgress?.({
@@ -424,14 +453,6 @@ export async function inspectAndProvisionLtx23Pod(input: {
         bootstrapLogTail,
       }
     }
-  } else {
-    await input.onProgress?.({
-      stageLabel: `Bootstrap oficial baixando ${missingVerifiedAssets.length} modelo(s) LTX-2.3 verificados (${reusedModels.length}/${totalRequired} prontos)`,
-      progressPercent: 28,
-      presentCount: reusedModels.length,
-      totalRequired,
-      missingNames: missingVerifiedAssets.map((m) => m.filename),
-    })
   }
 
   // 6. Aguarda conclusão dos downloads monitorando modelos presentes + integridade + orçamento cumulativo

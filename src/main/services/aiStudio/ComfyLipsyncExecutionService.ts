@@ -29,7 +29,6 @@ import {
   LTX_2_3_DEFAULT_TEMP_GPU_PRIORITY,
   LTX_2_3_OFFICIAL_DOCKER_IMAGE,
   LTX_2_3_TEMPORARY_POD_NAME_PREFIX,
-  buildLtx23VerifiedBootstrapCommand,
   isTemporaryPilotPodName,
   rankCompatibleRunpodPodsForLipsync,
   selectBestTemporaryPodGpuCandidates,
@@ -748,7 +747,8 @@ export class ComfyLipsyncExecutionService {
                 timeoutMs: this.deps.provisionTimeoutMs,
                 execInPod:
                   typeof rp.execPod === 'function'
-                    ? (command) => rp.execPod(candidate.id, { command, timeoutSeconds: 20 }).catch(() => null)
+                    ? (command, env) =>
+                        rp.execPod(candidate.id, { command, timeoutSeconds: 20, ...(env ? { env } : {}) }).catch(() => null)
                     : undefined,
                 checkBudgetOk: () => {
                   const activeLease = startedPodId
@@ -885,6 +885,8 @@ export class ComfyLipsyncExecutionService {
               checkpoint: 'creating_temp_runpod_pod',
             })
             try {
+              // Preserva integralmente o ENTRYPOINT/CMD nativo da imagem oficial `runpod/comfyui`;
+              // o provisionamento dos 5 modelos LTX-2.3 verificados ocorre após o boot via RunPod execPod / ComfyUI.
               const createdRaw = await rp.createPod({
                 name: tempPodName,
                 image: LTX_2_3_OFFICIAL_DOCKER_IMAGE,
@@ -893,8 +895,6 @@ export class ComfyLipsyncExecutionService {
                 disk: 40,
                 mounts: { persistent: { size: 80, path: '/workspace' } },
                 ports: ['8188/http'],
-                entrypoint: ['/bin/bash', '-c'],
-                cmd: [buildLtx23VerifiedBootstrapCommand()],
                 ...(hfToken ? { env: { HF_TOKEN: hfToken } } : {}),
               })
               createdPodSummary = summarizeV2Pod(createdRaw)
@@ -975,10 +975,13 @@ export class ComfyLipsyncExecutionService {
               fetchFn: this.deps.fetchFn,
               pollIntervalMs: this.deps.provisionPollIntervalMs,
               timeoutMs: this.deps.provisionTimeoutMs,
-              bootstrapManagedByContainer: true,
+              bootstrapManagedByContainer: false,
               execInPod:
                 typeof rp.execPod === 'function'
-                  ? (command) => rp.execPod(createdPodSummary!.id, { command, timeoutSeconds: 20 }).catch(() => null)
+                  ? (command, env) =>
+                      rp
+                        .execPod(createdPodSummary!.id, { command, timeoutSeconds: 20, ...(env ? { env } : {}) })
+                        .catch(() => null)
                   : undefined,
               checkBudgetOk: () => {
                 const activeLease = startedPodId
@@ -1387,6 +1390,11 @@ export class ComfyLipsyncExecutionService {
       }
       if (createdTempPodId && input.terminateTemporaryPodOnFinish !== false) {
         await cleanupTemporaryPodIfCreated(`lipsync_${input.sceneId}_error_cleanup`)
+      }
+      if (activeRunpodClient && typeof activeRunpodClient.listPodBilling === 'function') {
+        runpodBillingSnapshot = await activeRunpodClient
+          .listPodBilling({ lastN: 24, bucketSize: 'hour' })
+          .catch(() => null)
       }
       const noProviderBillableDispatch = accruedUsdAcrossAttempts === 0 && !dispatchedPromptId
       await withSerializedDbMutation(() => {
