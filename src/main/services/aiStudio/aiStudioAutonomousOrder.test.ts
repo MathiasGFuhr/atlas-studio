@@ -1072,6 +1072,7 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     })
 
     expect(res.status).toBe('ok')
+    expect(aiStudioRepository.getApprovalStatus(approval.id)).toBe('active')
     expect(startedPods).toEqual(['2inl1lviprhx28'])
     expect(stoppedPods).toEqual(['2inl1lviprhx28'])
     expect(statsCalls).toBe(2)

@@ -930,28 +930,57 @@ export const aiStudioRepository = {
     if (approval.revokedAt) return 'revoked'
     if (approval.expiresAt && approval.expiresAt <= nowIso) return 'expired'
     const summary = this.getApprovalLedgerSummary(approval.id)
-    const imagesExhausted =
-      approval.maxGeneratedImages != null &&
-      summary.totalGeneratedImagesCount >= approval.maxGeneratedImages
-    const videosExhausted =
-      approval.maxVeoVideos != null &&
-      approval.maxVeoVideos > 0 &&
-      summary.totalGeneratedVideosCount >= approval.maxVeoVideos &&
-      approval.allowedTools.every((t) => t === 'flow_generate_broll')
-    const comfyExhausted =
-      approval.maxComfyJobs != null &&
-      approval.maxComfyJobs > 0 &&
-      summary.totalComfyJobsCount >= approval.maxComfyJobs &&
-      approval.allowedTools.every((t) => t === 'comfy_generate_lipsync')
+    const allowsImages = approval.allowedTools.includes('flow_generate_image')
+    const allowsVideos = approval.allowedTools.includes('flow_generate_broll')
+    const allowsComfy = approval.allowedTools.includes('comfy_generate_lipsync')
+
     const creditsExhausted =
+      (allowsImages || allowsVideos) &&
       approval.maxFlowCredits != null &&
       approval.maxFlowCredits > 0 &&
       summary.committedOrReservedCredits >= approval.maxFlowCredits
     const usdExhausted =
+      allowsComfy &&
       approval.maxRunpodUsd != null &&
       approval.maxRunpodUsd > 0 &&
       summary.committedOrReservedUsd >= approval.maxRunpodUsd
-    return imagesExhausted || videosExhausted || comfyExhausted || creditsExhausted || usdExhausted
+
+    const imagesHasRemaining =
+      allowsImages &&
+      !creditsExhausted &&
+      (approval.maxGeneratedImages == null ||
+        (approval.maxGeneratedImages > 0 &&
+          summary.totalGeneratedImagesCount < approval.maxGeneratedImages))
+    const videosHasRemaining =
+      allowsVideos &&
+      !creditsExhausted &&
+      (approval.maxVeoVideos == null ||
+        (approval.maxVeoVideos > 0 &&
+          summary.totalGeneratedVideosCount < approval.maxVeoVideos))
+    const comfyHasRemaining =
+      allowsComfy &&
+      !usdExhausted &&
+      (approval.maxComfyJobs == null ||
+        (approval.maxComfyJobs > 0 &&
+          summary.totalComfyJobsCount < approval.maxComfyJobs))
+
+    const hasAnyAllowedGenTool = allowsImages || allowsVideos || allowsComfy
+    if (hasAnyAllowedGenTool) {
+      return imagesHasRemaining || videosHasRemaining || comfyHasRemaining ? 'active' : 'exhausted'
+    }
+    const legacyImagesExhausted =
+      approval.maxGeneratedImages != null &&
+      approval.maxGeneratedImages > 0 &&
+      summary.totalGeneratedImagesCount >= approval.maxGeneratedImages
+    const legacyCreditsExhausted =
+      approval.maxFlowCredits != null &&
+      approval.maxFlowCredits > 0 &&
+      summary.committedOrReservedCredits >= approval.maxFlowCredits
+    const legacyUsdExhausted =
+      approval.maxRunpodUsd != null &&
+      approval.maxRunpodUsd > 0 &&
+      summary.committedOrReservedUsd >= approval.maxRunpodUsd
+    return legacyImagesExhausted || legacyCreditsExhausted || legacyUsdExhausted
       ? 'exhausted'
       : 'active'
   },

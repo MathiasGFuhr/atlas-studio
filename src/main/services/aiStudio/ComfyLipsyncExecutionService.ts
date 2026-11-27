@@ -141,6 +141,14 @@ export class ComfyLipsyncExecutionService {
       costPerHr: number | null
       comfyUrl: string | null
     } | null
+    fallbackPods?: Array<{
+      id: string
+      name: string
+      status: string
+      gpuType: string | null
+      costPerHr: number | null
+      comfyUrl: string | null
+    }>
     comfyReachable: boolean
     error?: string
   }> {
@@ -226,6 +234,30 @@ export class ComfyLipsyncExecutionService {
         }
       }
 
+      const fallbackPods: Array<{
+        id: string
+        name: string
+        status: string
+        gpuType: string | null
+        costPerHr: number | null
+        comfyUrl: string | null
+      }> = summarized
+        .filter(
+          (p) =>
+            p.id !== preferred.id &&
+            p.hasComfyPort &&
+            Boolean(preferred.gpuType) &&
+            p.gpuType === preferred.gpuType,
+        )
+        .map((p) => ({
+          id: p.id,
+          name: p.name,
+          status: p.status,
+          gpuType: p.gpuType ?? null,
+          costPerHr: p.costPerHr ?? null,
+          comfyUrl: p.comfyProxyUrl || comfyRunpodProxyUrl(p.id),
+        }))
+
       return {
         runpodApiKeyAvailable: true,
         comfyDirectUrlAvailable: comfyReachable,
@@ -237,6 +269,7 @@ export class ComfyLipsyncExecutionService {
           costPerHr: preferred.costPerHr ?? null,
           comfyUrl,
         },
+        fallbackPods,
         comfyReachable,
       }
     } catch (err) {
@@ -409,30 +442,51 @@ export class ComfyLipsyncExecutionService {
     try {
       const podStatusUpper = String(preflight.pod?.status ?? '').toUpperCase()
       const needsPodStart = Boolean(preflight.pod && podStatusUpper !== 'RUNNING' && !input.comfyBaseUrlOverride)
+      let activePod = preflight.pod
       if (needsPodStart && preflight.pod) {
         const apiKey = this.resolveApiKey()
         const rp = this.deps.createRunpodClient?.(apiKey) ?? new RunpodClientV2({ apiKey })
-        await jobManager.recordCheckpoint({
-          jobId: asyncJob.jobId,
-          status: 'running',
-          progressPercent: 15,
-          stageLabel: `Iniciando Pod RunPod (${preflight.pod.name})`,
-          checkpoint: 'starting_runpod_pod',
-        })
-        await rp.startPod(preflight.pod.id)
-        startedPodId = preflight.pod.id
+        const candidates = [preflight.pod, ...(preflight.fallbackPods ?? [])]
+        let lastStartErr: unknown = null
+        let startedCandidate: typeof preflight.pod | null = null
+        for (const candidate of candidates) {
+          await jobManager.recordCheckpoint({
+            jobId: asyncJob.jobId,
+            status: 'running',
+            progressPercent: 15,
+            stageLabel: `Iniciando Pod RunPod (${candidate.name})`,
+            checkpoint: 'starting_runpod_pod',
+          })
+          try {
+            await rp.startPod(candidate.id)
+            startedCandidate = candidate
+            break
+          } catch (startErr) {
+            lastStartErr = startErr
+            const msg = startErr instanceof Error ? startErr.message : String(startErr)
+            const isHostCapacity = /sem capacidade|free gpu|400/i.test(msg)
+            if (!isHostCapacity) throw startErr
+          }
+        }
+        if (!startedCandidate) {
+          throw lastStartErr instanceof Error
+            ? lastStartErr
+            : new Error('Nenhum Pod da mesma classe de GPU possui capacidade livre neste momento.')
+        }
+        activePod = startedCandidate
+        startedPodId = activePod.id
         watchdog.registerPod({
-          podId: preflight.pod.id,
-          podName: preflight.pod.name,
+          podId: activePod.id,
+          podName: activePod.name,
           startedByPilot: true,
-          costPerHr: preflight.pod.costPerHr ?? 0.65,
+          costPerHr: activePod.costPerHr ?? 0.72,
           maxUsd: Math.max(0.5, input.approval.maxRunpodUsd ?? 3.0),
           client: rp,
         })
-        comfyUrl = preflight.pod.comfyUrl || comfyRunpodProxyUrl(preflight.pod.id)
+        comfyUrl = activePod.comfyUrl || comfyRunpodProxyUrl(activePod.id)
       }
 
-      if ((needsPodStart || (preflight.pod && !preflight.comfyReachable)) && comfyUrl) {
+      if ((needsPodStart || (activePod && !preflight.comfyReachable)) && comfyUrl) {
         const probeClient =
           this.deps.createComfyClient?.(comfyUrl, this.resolveComfyAuthToken()) ??
           new ComfyClient(comfyUrl, { authToken: this.resolveComfyAuthToken() })
@@ -454,7 +508,7 @@ export class ComfyLipsyncExecutionService {
                 jobId: asyncJob.jobId,
                 status: 'running',
                 progressPercent: Math.min(30, 16 + waitTick),
-                stageLabel: `Aguardando ComfyUI responder no pod ${preflight.pod?.name ?? comfyUrl} (${waitTick * 4}s)`,
+                stageLabel: `Aguardando ComfyUI responder no pod ${activePod?.name ?? comfyUrl} (${waitTick * 4}s)`,
                 checkpoint: 'waiting_comfy_ready',
               })
             }
