@@ -9,6 +9,8 @@ import { DEFAULT_COMFY_HTTP_AUTH, normalizeComfyBaseUrl } from '../../../shared/
 import { uniqueExistingVideoPath } from './outputDir'
 
 const SHORT_TIMEOUT_MS = 30_000
+const MANAGER_ENQUEUE_TIMEOUT_MS = 180_000
+const MANAGER_START_TIMEOUT_MS = 60_000
 const UPLOAD_TIMEOUT_MS = 5 * 60_000
 const DOWNLOAD_TIMEOUT_MS = 20 * 60_000
 
@@ -480,11 +482,34 @@ export class ComfyClient implements ComfyApi {
     let lastStatus = 0
     let lastBody = ''
     for (const route of routes) {
-      const response = await this.request(route, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      })
+      let response: Response
+      try {
+        response = await this.request(
+          route,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          },
+          MANAGER_ENQUEUE_TIMEOUT_MS,
+        )
+      } catch (reqErr) {
+        if (reqErr instanceof ComfyUnreachableError) {
+          // Na 1ª chamada o ComfyUI-Manager 4.2 executa _capture_system_state() (30–70s); faz 1 retry seguro.
+          await new Promise((r) => setTimeout(r, 3_000))
+          response = await this.request(
+            route,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload),
+            },
+            MANAGER_ENQUEUE_TIMEOUT_MS,
+          )
+        } else {
+          throw reqErr
+        }
+      }
       this.throwIfAuthFailed(response, route)
       if (response.ok) return
       lastStatus = response.status
@@ -521,6 +546,7 @@ export class ComfyClient implements ComfyApi {
         attempt.method === 'POST'
           ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }
           : { method: 'GET' },
+        MANAGER_START_TIMEOUT_MS,
       )
       this.throwIfAuthFailed(response, attempt.route)
       if (response.ok) return

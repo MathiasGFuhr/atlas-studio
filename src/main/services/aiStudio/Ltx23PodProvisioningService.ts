@@ -482,7 +482,7 @@ export async function inspectAndProvisionLtx23Pod(input: {
 
   // 6. Aguarda conclusão dos downloads monitorando modelos presentes + integridade + orçamento cumulativo
   const pollMs = input.pollIntervalMs ?? 5_000
-  const deadline = Date.now() + (input.timeoutMs ?? 18 * 60_000)
+  const deadline = Date.now() + (input.timeoutMs ?? 24 * 60_000)
   let consecutiveErrors = 0
   let pollCount = 0
   let lastMissing = missingVerifiedAssets
@@ -533,7 +533,7 @@ export async function inspectAndProvisionLtx23Pod(input: {
       const state = await listPresentVerifiedModels(input.client, LTX_2_3_VERIFIED_MODEL_MANIFEST)
       const managerQueue = !bootstrapActive ? await input.client.getManagerQueueStatus?.().catch(() => null) : null
       const managerStillDownloading = Boolean(
-        managerQueue && (managerQueue.isProcessing || managerQueue.inProgressCount > 0),
+        managerQueue && (managerQueue.isProcessing || managerQueue.inProgressCount > 0 || managerQueue.totalCount > 0),
       )
       consecutiveErrors = 0
       lastMissing = state.missing
