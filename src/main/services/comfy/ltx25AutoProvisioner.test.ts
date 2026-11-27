@@ -6,8 +6,10 @@ import {
   isLtx25Workflow,
 } from '../../../shared/ltx25Provisioning'
 import {
+  diagnoseHuggingFaceLtx25Access,
   ensureLtx25ModelsInstalled,
   listMissingLtx25Models,
+  normalizeHfToken,
   resolveHuggingFaceSignedUrl,
 } from './ltx25AutoProvisioner'
 
@@ -120,5 +122,43 @@ describe('ltx25AutoProvisioner', () => {
     expect(result.ok).toBe(true)
     expect(result.queued).toBe(2)
     expect(result.missing).toEqual([])
+  })
+
+  it('normaliza HF_TOKEN colado com Bearer ou aspas externas e diagnostica acesso gated sem expor segredo', async () => {
+    expect(normalizeHfToken('  "Bearer hf_abc123"  ')).toBe('hf_abc123')
+    expect(normalizeHfToken(" 'hf_clean999' ")).toBe('hf_clean999')
+
+    const inv = await diagnoseHuggingFaceLtx25Access('hf_revoked', async () => new Response('Unauthorized', { status: 401 }))
+    expect(inv.ok).toBe(false)
+    expect(inv.status).toBe('invalid_token')
+    expect(inv.whoamiStatus).toBe(401)
+    expect(inv.message).not.toContain('hf_revoked')
+
+    const denied = await diagnoseHuggingFaceLtx25Access('hf_valid_no_license', async (input) => {
+      if (String(input).includes('whoami-v2')) {
+        return new Response(JSON.stringify({ name: 'atlas_user' }), { status: 200 })
+      }
+      return new Response(null, {
+        status: 403,
+        headers: { 'x-error-code': 'GatedRepo', 'x-error-message': 'License not accepted' },
+      })
+    })
+    expect(denied.ok).toBe(false)
+    expect(denied.status).toBe('license_or_permission_denied')
+    expect(denied.whoamiAccountName).toBe('atlas_user')
+    expect(denied.hfErrorCode).toBe('GatedRepo')
+
+    const ok = await diagnoseHuggingFaceLtx25Access('Bearer hf_valid_ok', async (input) => {
+      if (String(input).includes('whoami-v2')) {
+        return new Response(JSON.stringify({ name: 'atlas_user' }), { status: 200 })
+      }
+      return new Response(null, {
+        status: 302,
+        headers: { Location: 'https://cas-bridge.xethub.hf.co/signed' },
+      })
+    })
+    expect(ok.ok).toBe(true)
+    expect(ok.status).toBe('ready')
+    expect(ok.whoamiAccountName).toBe('atlas_user')
   })
 })

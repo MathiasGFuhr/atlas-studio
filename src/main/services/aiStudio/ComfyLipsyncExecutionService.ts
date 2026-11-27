@@ -45,7 +45,7 @@ import {
   type Ltx25NetworkVolumePlan,
   type RankedRunpodPodCandidate,
 } from '../../../shared/aiStudio/ltx23Provisioning'
-import { resolveHuggingFaceSignedUrl } from '../comfy/ltx25AutoProvisioner'
+import { normalizeHfToken, resolveHuggingFaceSignedUrl } from '../comfy/ltx25AutoProvisioner'
 import {
   inspectAndProvisionLtxPod,
   podInventoryCacheKey,
@@ -289,11 +289,11 @@ export class ComfyLipsyncExecutionService {
   }
 
   private resolveHfToken(): string {
-    if (this.deps.getHfToken) return this.deps.getHfToken().trim()
+    if (this.deps.getHfToken) return normalizeHfToken(this.deps.getHfToken())
     try {
-      return sqliteComfyStore.getHfTokenSafe().trim()
+      return normalizeHfToken(sqliteComfyStore.getHfTokenSafe())
     } catch {
-      return (process.env.HF_TOKEN ?? '').trim()
+      return normalizeHfToken(process.env.HF_TOKEN ?? '')
     }
   }
 

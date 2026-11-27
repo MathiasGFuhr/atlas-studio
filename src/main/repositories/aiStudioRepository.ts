@@ -2086,6 +2086,42 @@ export const aiStudioRepository = {
     getDb().persist()
     return this.getSceneAsset(current.id)
   },
+
+  /**
+   * Lista todos os `podId`s de Pods temporários automatizados (`atlas-pilot-temp-*`) registrados
+   * no `ai_studio_cost_ledger`, permitindo separar com exatidão custos automatizados vs Pods manuais
+   * mesmo depois de os Pods temporários já terem sido encerrados e excluídos.
+   */
+  listAutomatedRunpodPodIds(): string[] {
+    const rows = getDb()
+      .prepare(
+        `SELECT metadata_json FROM ai_studio_cost_ledger
+         WHERE tool_name = 'comfy_generate_lipsync'`,
+      )
+      .all() as Array<{ metadata_json: string | null }>
+    const ids = new Set<string>()
+    const addIfTemp = (podId: unknown, podName: unknown) => {
+      if (typeof podId === 'string' && podId.trim() && typeof podName === 'string' && /^atlas-pilot-temp-/i.test(podName.trim())) {
+        ids.add(podId.trim())
+      }
+    }
+    for (const row of rows) {
+      const meta = parseJson<Record<string, unknown>>(String(row.metadata_json ?? '{}'), {})
+      const sel = meta.selectedPod as { id?: unknown; name?: unknown } | undefined
+      addIfTemp(sel?.id, sel?.name)
+      const stopRep = meta.podStopReport as { podId?: unknown; podName?: unknown } | undefined
+      addIfTemp(stopRep?.podId, stopRep?.podName)
+      const cleanup = meta.tempPodCleanup as { podId?: unknown; podName?: unknown } | undefined
+      addIfTemp(cleanup?.podId, cleanup?.podName)
+      const attempts = Array.isArray(meta.attemptHistory)
+        ? (meta.attemptHistory as Array<{ podId?: unknown; podName?: unknown }>)
+        : []
+      for (const att of attempts) {
+        addIfTemp(att?.podId, att?.podName)
+      }
+    }
+    return [...ids]
+  },
 }
 
 function mapSceneAssetRow(row: Record<string, unknown>): AiStudioSceneAssetRecord {

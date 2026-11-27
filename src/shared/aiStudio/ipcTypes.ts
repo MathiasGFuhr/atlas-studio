@@ -274,6 +274,19 @@ export interface AiStudioIpcProvidersHealth {
       }>
       error?: string
     }
+    hfLtx25Access?: {
+      configured: boolean
+      ok: boolean
+      status: 'ready' | 'missing_token' | 'invalid_token' | 'license_or_permission_denied' | 'network_error'
+      tokenLength: number
+      startsWithHfPrefix: boolean
+      whoamiStatus: number | null
+      whoamiAccountName: string | null
+      gatedRepoStatus: number | null
+      hfErrorCode: string | null
+      hfErrorMessage: string | null
+      message: string
+    }
     error?: string
   }
   antigravity: {

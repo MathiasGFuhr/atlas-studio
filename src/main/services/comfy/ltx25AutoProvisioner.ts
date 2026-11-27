@@ -25,6 +25,166 @@ function defaultSleep(ms: number) {
 }
 
 /**
+ * Remove prefixo acidental `Bearer ` ou aspas externas de um token Hugging Face colado pelo usuário,
+ * sem jamais alterar tokens `hf_...` já limpos.
+ */
+export function normalizeHfToken(raw: string): string {
+  let token = (raw ?? '').trim()
+  if ((token.startsWith('"') && token.endsWith('"')) || (token.startsWith("'") && token.endsWith("'"))) {
+    token = token.slice(1, -1).trim()
+  }
+  token = token.replace(/^Bearer\s+/i, '').trim()
+  return token
+}
+
+export type HuggingFaceLtx25AccessCheck = {
+  configured: boolean
+  ok: boolean
+  status: 'ready' | 'missing_token' | 'invalid_token' | 'license_or_permission_denied' | 'network_error'
+  tokenLength: number
+  startsWithHfPrefix: boolean
+  whoamiStatus: number | null
+  whoamiAccountName: string | null
+  gatedRepoStatus: number | null
+  hfErrorCode: string | null
+  hfErrorMessage: string | null
+  message: string
+}
+
+/**
+ * Diagnóstico gratuito e seguro (sem jamais expor o token) de acesso ao repositório gated
+ * `Lightricks/LTX-2.5` via `whoami-v2` + `HEAD` de 1 arquivo oficial.
+ */
+export async function diagnoseHuggingFaceLtx25Access(
+  hfToken: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<HuggingFaceLtx25AccessCheck> {
+  const token = normalizeHfToken(hfToken)
+  if (!token) {
+    return {
+      configured: false,
+      ok: false,
+      status: 'missing_token',
+      tokenLength: 0,
+      startsWithHfPrefix: false,
+      whoamiStatus: null,
+      whoamiAccountName: null,
+      gatedRepoStatus: null,
+      hfErrorCode: null,
+      hfErrorMessage: null,
+      message: 'Nenhum HF_TOKEN cadastrado em Configurações → ComfyUI.',
+    }
+  }
+
+  const startsWithHfPrefix = token.startsWith('hf_')
+  const probeUrl = LTX_2_5_MODEL_MANIFEST[0]!.url
+  let whoamiStatus: number | null = null
+  let whoamiAccountName: string | null = null
+
+  try {
+    const whoRes = await fetchFn('https://huggingface.co/api/whoami-v2', {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(12_000),
+    })
+    whoamiStatus = whoRes.status
+    if (whoRes.ok) {
+      const payload = (await whoRes.json().catch(() => null)) as { name?: string } | null
+      whoamiAccountName = typeof payload?.name === 'string' && payload.name.trim() ? payload.name.trim() : null
+    }
+  } catch (err) {
+    return {
+      configured: true,
+      ok: false,
+      status: 'network_error',
+      tokenLength: token.length,
+      startsWithHfPrefix,
+      whoamiStatus: null,
+      whoamiAccountName: null,
+      gatedRepoStatus: null,
+      hfErrorCode: null,
+      hfErrorMessage: err instanceof Error ? err.message : String(err),
+      message: `Não foi possível consultar o Hugging Face: ${err instanceof Error ? err.message : String(err)}`,
+    }
+  }
+
+  if (whoamiStatus === 401) {
+    return {
+      configured: true,
+      ok: false,
+      status: 'invalid_token',
+      tokenLength: token.length,
+      startsWithHfPrefix,
+      whoamiStatus,
+      whoamiAccountName: null,
+      gatedRepoStatus: null,
+      hfErrorCode: 'InvalidToken',
+      hfErrorMessage: 'Invalid credentials in Authorization header',
+      message:
+        'O HF_TOKEN salvo neste perfil foi recusado pelo Hugging Face (HTTP 401 — token inválido, expirado ou revogado). Gere um novo token Read em huggingface.co/settings/tokens e atualize em Configurações → ComfyUI.',
+    }
+  }
+
+  try {
+    const headRes = await fetchFn(probeUrl, {
+      method: 'HEAD',
+      redirect: 'manual',
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(15_000),
+    })
+    const gatedRepoStatus = headRes.status
+    const hfErrorCode = headRes.headers.get('x-error-code')
+    const hfErrorMessage = headRes.headers.get('x-error-message')
+
+    if ((gatedRepoStatus >= 200 && gatedRepoStatus < 400) || gatedRepoStatus === 302) {
+      return {
+        configured: true,
+        ok: true,
+        status: 'ready',
+        tokenLength: token.length,
+        startsWithHfPrefix,
+        whoamiStatus,
+        whoamiAccountName,
+        gatedRepoStatus,
+        hfErrorCode: null,
+        hfErrorMessage: null,
+        message: `Acesso ao repositório gated Lightricks/LTX-2.5 validado${whoamiAccountName ? ` (conta ${whoamiAccountName})` : ''}.`,
+      }
+    }
+
+    return {
+      configured: true,
+      ok: false,
+      status: gatedRepoStatus === 401 ? 'invalid_token' : 'license_or_permission_denied',
+      tokenLength: token.length,
+      startsWithHfPrefix,
+      whoamiStatus,
+      whoamiAccountName,
+      gatedRepoStatus,
+      hfErrorCode,
+      hfErrorMessage,
+      message:
+        `Token Hugging Face autenticado${whoamiAccountName ? ` (${whoamiAccountName})` : ''}, mas o acesso a Lightricks/LTX-2.5 retornou HTTP ${gatedRepoStatus}` +
+        `${hfErrorCode ? ` (${hfErrorCode})` : ''}. Confirme a aceitação da licença em huggingface.co/Lightricks/LTX-2.5 e, se for token Fine-grained, habilite leitura de repositórios públicos gated.`,
+    }
+  } catch (err) {
+    return {
+      configured: true,
+      ok: false,
+      status: 'network_error',
+      tokenLength: token.length,
+      startsWithHfPrefix,
+      whoamiStatus,
+      whoamiAccountName,
+      gatedRepoStatus: null,
+      hfErrorCode: null,
+      hfErrorMessage: err instanceof Error ? err.message : String(err),
+      message: `Falha de rede ao testar Lightricks/LTX-2.5: ${err instanceof Error ? err.message : String(err)}`,
+    }
+  }
+}
+
+/**
  * Converte um link `/resolve/main/...` do Hugging Face na URL pré-assinada do CDN (302 Location),
  * permitindo que o ComfyUI-Manager no Pod baixe modelos gated (`Lightricks/LTX-2.5`) sem precisar
  * ter `HF_TOKEN` configurado nas variáveis de ambiente do container.
@@ -34,7 +194,7 @@ export async function resolveHuggingFaceSignedUrl(
   hfToken: string,
   fetchFn: typeof fetch = fetch,
 ): Promise<string> {
-  const token = hfToken.trim()
+  const token = normalizeHfToken(hfToken)
   let current = url
   for (let hop = 0; hop < 4; hop += 1) {
     const headers: Record<string, string> = {}
@@ -49,8 +209,11 @@ export async function resolveHuggingFaceSignedUrl(
     })
 
     if (response.status === 401 || response.status === 403) {
+      const hfCode = response.headers.get('x-error-code')
+      const hfMsg = response.headers.get('x-error-message')
+      const detail = [hfCode, hfMsg].filter(Boolean).join(': ')
       throw new Error(
-        `O Hugging Face recusou o acesso ao modelo (${response.status}). Confira o HF_TOKEN e aceite a licença em huggingface.co/Lightricks/LTX-2.5.`,
+        `O Hugging Face recusou o acesso ao modelo (${response.status}${detail ? ` — ${detail}` : ''}). Confira o HF_TOKEN e aceite a licença em huggingface.co/Lightricks/LTX-2.5.`,
       )
     }
 
@@ -121,7 +284,7 @@ export async function ensureLtx25ModelsInstalled(
     }
   }
 
-  const hfToken = options.hfToken.trim()
+  const hfToken = normalizeHfToken(options.hfToken)
   if (!hfToken && initial.missing.some((m) => m.gated)) {
     return {
       ok: false,

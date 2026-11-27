@@ -44,6 +44,8 @@ import { defaultAiStudioAsyncJobManager } from './AiStudioAsyncJobManager'
 import { AtlasToolsExecutor } from './AtlasToolsExecutor'
 import { defaultComfyLipsyncService } from './ComfyLipsyncExecutionService'
 import { defaultRunpodPilotWatchdog } from './RunpodPilotWatchdog'
+import { sqliteComfyStore } from '../comfy/comfyStore'
+import { diagnoseHuggingFaceLtx25Access } from '../comfy/ltx25AutoProvisioner'
 import { getDefaultFlowCompatStore } from './flowCompat/flowCompatDefaultStore'
 import {
   DEFAULT_FLOWPILOT_HTTP_URL,
@@ -2263,7 +2265,8 @@ export class AiStudioProductionOrchestrator {
       flowHealth.error = err instanceof Error ? err.message : String(err)
     }
 
-    const [comfyHealth, billingSnapshot, ltx25VolumePlan] = await Promise.all([
+    const knownAutomatedPodIds = aiStudioRepository.listAutomatedRunpodPodIds()
+    const [comfyHealth, billingSnapshot, ltx25VolumePlan, hfLtx25Access] = await Promise.all([
       defaultComfyLipsyncService.preflightRunpodAndComfy({ targetPreset: 'ltx-2.5' }).catch((err) => ({
         runpodApiKeyAvailable: false,
         comfyDirectUrlAvailable: false,
@@ -2272,7 +2275,11 @@ export class AiStudioProductionOrchestrator {
         error: err instanceof Error ? err.message : String(err),
       })),
       defaultComfyLipsyncService
-        .getRunpodBillingSnapshot({ lastN: 48, bucketSize: 'hour' })
+        .getRunpodBillingSnapshot({
+          lastN: 48,
+          bucketSize: 'hour',
+          automatedPodIds: knownAutomatedPodIds,
+        })
         .then((b) => ({
           available: b.available,
           totalsByPod: b.totalsByPod,
@@ -2284,6 +2291,7 @@ export class AiStudioProductionOrchestrator {
         }))
         .catch(() => undefined),
       defaultComfyLipsyncService.getRunpodDatacenterPlanSnapshot().catch(() => undefined),
+      diagnoseHuggingFaceLtx25Access(sqliteComfyStore.getHfTokenSafe()).catch(() => undefined),
     ])
 
     return {
@@ -2296,6 +2304,7 @@ export class AiStudioProductionOrchestrator {
         watchdogLeases: defaultRunpodPilotWatchdog.listLeases(),
         billingSnapshot,
         ltx25VolumePlan,
+        hfLtx25Access,
         error: comfyHealth.error,
       },
       antigravity: {

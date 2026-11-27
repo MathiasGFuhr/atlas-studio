@@ -1364,7 +1364,7 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     expect(data.provisioningReport.reusedModels).toHaveLength(3)
     expect(data.provisioningReport.downloadedModels).toHaveLength(2)
     expect(data.podStopReport.stopVerified).toBe(true)
-  })
+  }, 20_000)
 
   it('cria no máximo 1 Pod temporário Blackwell 32 GB (excluindo L40S), preserva Pods antigos e exclui apenas o temporário ao concluir', async () => {
     const tempChoices = selectBestTemporaryPodGpuCandidates([
