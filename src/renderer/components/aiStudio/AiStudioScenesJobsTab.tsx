@@ -57,6 +57,21 @@ export function AiStudioScenesJobsTab({
   const selectedQualityMeta = FLOW_VIDEO_DOWNLOAD_QUALITY_META[brollDownloadQuality]
 
   const activeApproval = snapshot.approvals.find((a) => a.status === 'active') ?? null
+  const canGenerateImages = Boolean(
+    activeApproval &&
+      (activeApproval.approval.maxGeneratedImages ?? 1) > 0 &&
+      activeApproval.approval.allowedTools.includes('flow_generate_image'),
+  )
+  const canGenerateBroll = Boolean(
+    activeApproval &&
+      (activeApproval.approval.maxVeoVideos ?? 1) > 0 &&
+      activeApproval.approval.allowedTools.includes('flow_generate_broll'),
+  )
+  const canGenerateLipsync = Boolean(
+    activeApproval &&
+      (activeApproval.approval.maxComfyJobs ?? 1) > 0 &&
+      activeApproval.approval.allowedTools.includes('comfy_generate_lipsync'),
+  )
 
   const filteredScenes = snapshot.storyboardScenes.filter((scene) => {
     if (filter === 'vocal') return scene.sceneKind === 'vocal_lipsync'
@@ -68,18 +83,40 @@ export function AiStudioScenesJobsTab({
   })
 
   async function handleAuthorize() {
+    const parseNonNeg = (raw: string, fallback: number) => {
+      const trimmed = raw.trim()
+      if (!trimmed) return fallback
+      const n = Number(trimmed)
+      return Number.isFinite(n) && n >= 0 ? n : fallback
+    }
+    const maxCredits = parseNonNeg(authMaxCredits, 0)
+    const maxImages = Math.floor(parseNonNeg(authMaxImages, 0))
+    const maxVeo = Math.floor(parseNonNeg(authMaxVeo, 0))
+    const maxComfy = Math.floor(parseNonNeg(authMaxComfy, 0))
+    const maxUsd = parseNonNeg(authMaxUsd, 0)
+    const allowedTools: string[] = []
+    if (maxImages > 0) allowedTools.push('flow_generate_image')
+    if (maxVeo > 0) allowedTools.push('flow_generate_broll')
+    if (maxComfy > 0) {
+      allowedTools.push('comfy_generate_lipsync', 'runpod_start')
+    }
+    if (allowedTools.length === 0) {
+      onNotify('Defina ao menos um teto maior que zero (Imagens, Veo ou ComfyUI).', 'error')
+      return
+    }
+
     setBusy(true)
     try {
       const next = await api.aiStudio.authorizePaidStage({
         runId: snapshot.run.id,
         scope: 'paid_generation',
-        maxReferences: 18,
-        maxGeneratedImages: Number(authMaxImages) || 12,
-        maxFlowCredits: Number(authMaxCredits) || 100,
-        maxVeoVideos: Number(authMaxVeo) || 3,
-        maxComfyJobs: Number(authMaxComfy) || 4,
-        maxRunpodUsd: Number(authMaxUsd) || 3,
-        allowedTools: ['flow_generate_image', 'flow_generate_broll', 'comfy_generate_lipsync', 'runpod_start'],
+        maxReferences: maxImages > 0 ? 18 : 0,
+        maxGeneratedImages: maxImages,
+        maxFlowCredits: maxCredits,
+        maxVeoVideos: maxVeo,
+        maxComfyJobs: maxComfy,
+        maxRunpodUsd: maxUsd,
+        allowedTools,
         humanAuthorizationNote: authNote.trim(),
         supersedesApprovalId: activeApproval?.approval.id,
       })
@@ -429,6 +466,38 @@ export function AiStudioScenesJobsTab({
               <div className="py-3 text-center text-xs text-slate-500">Nenhum job disparado ainda.</div>
             ) : null}
           </div>
+
+          {snapshot.watchdogLeases.length > 0 ? (
+            <div className="mt-2.5 space-y-1 border-t border-white/10 pt-2.5 text-[11px]">
+              <div className="font-semibold text-slate-300">Watchdog RunPod (Proteção financeira)</div>
+              {snapshot.watchdogLeases.map((lease) => (
+                <div
+                  key={lease.podId}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/5 bg-black/30 px-2.5 py-1.5"
+                >
+                  <span className="text-slate-200">
+                    Pod {lease.podName} ({lease.podId}) · est. ${lease.estimatedUsdAccrued.toFixed(2)} / $
+                    {lease.maxUsd.toFixed(2)}
+                  </span>
+                  <span
+                    className={
+                      lease.stopVerified
+                        ? 'text-emerald-300'
+                        : lease.stoppedAtIso
+                          ? 'text-amber-300'
+                          : 'text-sky-300'
+                    }
+                  >
+                    {lease.stopVerified
+                      ? `Parada confirmada (${lease.stopReason ?? 'ok'})`
+                      : lease.stoppedAtIso
+                        ? `Parada solicitada (${lease.stopReason ?? 'verificando'})`
+                        : 'Ativo sob supervisão'}
+                  </span>
+                </div>
+              ))}
+            </div>
+          ) : null}
         </section>
       </div>
 
@@ -584,7 +653,12 @@ export function AiStudioScenesJobsTab({
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
-                      disabled={!activeApproval}
+                      disabled={!canGenerateImages}
+                      title={
+                        canGenerateImages
+                          ? 'Gerar frame inicial no Google Flow'
+                          : 'Desabilitado pela autorização atual (0 imagens Flow autorizadas)'
+                      }
                       onClick={() =>
                         void handleEnqueue(scene.sceneNumber, sceneId, 'scene_frame', scene.flowPrompt)
                       }
@@ -593,10 +667,46 @@ export function AiStudioScenesJobsTab({
                       <ImageIcon className="h-3 w-3" />
                       Gerar frame
                     </button>
+                    {scene.sceneKind === 'vocal_lipsync' || scene.requiresLipSync ? (
+                      <button
+                        type="button"
+                        disabled={!canGenerateLipsync || !frameAsset}
+                        title={
+                          !canGenerateLipsync
+                            ? 'Desabilitado pela autorização atual (0 jobs ComfyUI autorizados)'
+                            : !frameAsset
+                              ? 'Gere ou importe o frame inicial da cena antes do LipSync.'
+                              : `Disparar LipSync ComfyUI (${snapshot.run.lipsyncWorkflowPreset || 'ltx-2.3'}) usando frame real + corte WAV`
+                        }
+                        onClick={() =>
+                          void handleEnqueue(
+                            scene.sceneNumber,
+                            sceneId,
+                            'lipsync_video',
+                            scene.ltxPrompt || scene.flowPrompt,
+                            {
+                              imagePath: frameAsset?.localPath,
+                              audioDurationSec: Number(
+                                Math.max(1, scene.genEndSec - scene.genStartSec).toFixed(3),
+                              ),
+                            },
+                          )
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg border border-violet-500/40 bg-violet-500/15 px-2.5 py-1 text-[11px] font-medium text-violet-200 hover:bg-violet-500/25 disabled:opacity-40"
+                      >
+                        <Mic2 className="h-3 w-3" />
+                        Gerar LipSync
+                      </button>
+                    ) : null}
                     {scene.sceneKind === 'broll' || !scene.requiresLipSync ? (
                       <button
                         type="button"
-                        disabled={!activeApproval}
+                        disabled={!canGenerateBroll}
+                        title={
+                          canGenerateBroll
+                            ? `Gerar B-roll Veo (${selectedQualityMeta.shortLabel})`
+                            : 'Desabilitado pela autorização atual (0 vídeos Veo autorizados)'
+                        }
                         onClick={() =>
                           void handleEnqueue(
                             scene.sceneNumber,

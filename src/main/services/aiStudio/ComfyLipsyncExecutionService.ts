@@ -148,10 +148,19 @@ export class ComfyLipsyncExecutionService {
       const rp = this.deps.createRunpodClient?.(apiKey) ?? new RunpodClientV2({ apiKey })
       const pods = await rp.listPods()
       const summarized = pods.map((p) => summarizeV2Pod(p))
+      let configuredPodId: string | null = null
+      try {
+        const cfg = sqliteComfyStore.getConfig()
+        configuredPodId =
+          cfg.runpodPreferredPodId?.trim() ||
+          cfg.baseUrl?.match(/https?:\/\/([a-z0-9]+)-8188\.proxy\.runpod\.net/i)?.[1] ||
+          null
+      } catch {
+        configuredPodId = null
+      }
+      const preferredId = input?.preferredPodId?.trim() || configuredPodId
       const preferred =
-        (input?.preferredPodId
-          ? summarized.find((p) => p.id === input.preferredPodId)
-          : null) ??
+        (preferredId ? summarized.find((p) => p.id === preferredId) : null) ??
         summarized.find((p) => /ltx|rtx\s*pro\s*4500|blackwell|comfy/i.test(`${p.name} ${p.gpuType ?? ''}`)) ??
         summarized[0] ??
         null
@@ -388,12 +397,23 @@ export class ComfyLipsyncExecutionService {
           new ComfyClient(comfyUrl, { authToken: this.resolveComfyAuthToken() })
         const readyDeadline = Date.now() + 360_000
         let comfyUp = false
+        let waitTick = 0
         while (Date.now() < readyDeadline) {
+          waitTick += 1
           try {
             await probeClient.systemStatsRaw()
             comfyUp = true
             break
           } catch {
+            if (waitTick % 3 === 1) {
+              await jobManager.recordCheckpoint({
+                jobId: asyncJob.jobId,
+                status: 'running',
+                progressPercent: Math.min(30, 16 + waitTick),
+                stageLabel: `Aguardando ComfyUI responder no pod ${preflight.pod.name} (${waitTick * 4}s)`,
+                checkpoint: 'waiting_comfy_ready',
+              })
+            }
             await new Promise((r) => setTimeout(r, 4_000))
           }
         }
@@ -435,7 +455,9 @@ export class ComfyLipsyncExecutionService {
 
       const pollDeadline = Date.now() + 720_000
       let outputFile = null as ReturnType<typeof pickComfyVideoOutput>
+      let pollTick = 0
       while (Date.now() < pollDeadline) {
+        pollTick += 1
         const entry = await client.history(promptId)
         if (entry) {
           if (entry.status?.status_str === 'error') {
@@ -443,6 +465,16 @@ export class ComfyLipsyncExecutionService {
           }
           outputFile = pickComfyVideoOutput(entry.outputs, profile.mapping.saveNode)
           if (outputFile) break
+        }
+        if (pollTick % 5 === 0) {
+          await jobManager.recordCheckpoint({
+            jobId: asyncJob.jobId,
+            status: 'awaiting_provider',
+            progressPercent: Math.min(82, 50 + Math.floor(pollTick / 2)),
+            stageLabel: `Renderizando Lipsync ${input.sceneId} no ComfyUI (${pollTick * 3}s)`,
+            checkpoint: 'polling_comfy',
+            providerJobId: promptId,
+          })
         }
         await new Promise((r) => setTimeout(r, 3_000))
       }
@@ -475,9 +507,22 @@ export class ComfyLipsyncExecutionService {
       const buf = fs.readFileSync(absPath)
       const sha256 = crypto.createHash('sha256').update(buf).digest('hex')
       const probe = await probeVideo(absPath).catch(() => null)
-      const leaseSnapshot = startedPodId
-        ? watchdog.listLeases().find((l) => l.podId === startedPodId)
-        : null
+
+      let podStopReport: ReturnType<RunpodPilotWatchdog['listLeases']>[number] | null = null
+      if (startedPodId && !input.keepPodAliveForBatch) {
+        await jobManager.recordCheckpoint({
+          jobId: asyncJob.jobId,
+          status: 'running',
+          progressPercent: 94,
+          stageLabel: `Desligando Pod RunPod (${startedPodId}) e confirmando parada`,
+          checkpoint: 'stopping_runpod_pod',
+        })
+        podStopReport = await watchdog.stopPilotPod(startedPodId, `lipsync_${input.sceneId}_finished`)
+      }
+
+      const leaseSnapshot =
+        podStopReport ??
+        (startedPodId ? watchdog.listLeases().find((l) => l.podId === startedPodId) ?? null : null)
       const actualUsd = leaseSnapshot ? leaseSnapshot.estimatedUsdAccrued : estimatedUsd
 
       const savedAsset = await withSerializedDbMutation(() => {
@@ -488,7 +533,12 @@ export class ComfyLipsyncExecutionService {
           actualUsd,
           comfyJobsCount: 1,
           providerJobId: promptId,
-          metadataPatch: { sha256, probe, profileId: profile.profileId },
+          metadataPatch: {
+            sha256,
+            probe,
+            profileId: profile.profileId,
+            podStopReport,
+          },
         })
         return aiStudioRepository.saveSceneAsset({
           ownerUserId: input.ownerUserId,
@@ -521,6 +571,7 @@ export class ComfyLipsyncExecutionService {
             technicalProbe: probe,
             lipSyncEvaluation: 'pending_human_and_multimodal_review',
             workflowProfileId: profile.profileId,
+            podStopVerified: podStopReport?.stopVerified ?? null,
           },
           approvalStatus: 'pending',
           pilotQcAccepted: false,
@@ -532,7 +583,13 @@ export class ComfyLipsyncExecutionService {
         projectRootDir,
         '10_Controle',
         `lipsync-${input.sceneId}-v${nextVersion}-meta.json`,
-        { asset: savedAsset, probe, workflowProfile: profile.profileId },
+        {
+          asset: savedAsset,
+          probe,
+          workflowProfile: profile.profileId,
+          podStopReport,
+          estimatedUsdAccrued: actualUsd,
+        },
       )
 
       await jobManager.completeJob({
@@ -544,6 +601,7 @@ export class ComfyLipsyncExecutionService {
           sha256,
           durationSec: savedAsset.durationSec,
           actualUsd,
+          podStopVerified: podStopReport?.stopVerified ?? null,
         },
       })
 
@@ -552,7 +610,7 @@ export class ComfyLipsyncExecutionService {
         requestId: input.requestId,
         jobId: asyncJob.jobId,
         cost: { estimatedUsd, confirmedUsd: actualUsd, mock: false },
-        data: { asset: savedAsset, probe, startedPodId },
+        data: { asset: savedAsset, probe, startedPodId, podStopReport },
       }
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error)

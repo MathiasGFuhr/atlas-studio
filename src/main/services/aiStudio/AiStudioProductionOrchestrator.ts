@@ -977,6 +977,47 @@ export class AiStudioProductionOrchestrator {
 
         const maxAttempts = 2
         let attempt = 0
+        let resolvedImagePath = input.imagePath?.trim() || undefined
+        let resolvedAudioPath = input.audioPath?.trim() || undefined
+        let resolvedAudioDurationSec = input.audioDurationSec
+        let resolvedWorkflowSelection: { preset: 'ltx-2.3' | 'ltx-2.5' } | undefined
+
+        if (input.kind === 'lipsync_video' && input.sceneNumber) {
+          const project = projectRepository.get(run.projectId)
+          const scene = aiStudioRepository
+            .listStoryboardScenes(run.id, ownerUserId)
+            .find((s) => s.sceneNumber === input.sceneNumber)
+          if (!resolvedImagePath) {
+            const latestFrame = aiStudioRepository
+              .listSceneAssetsByRun(run.id, ownerUserId)
+              .filter((a) => a.sceneNumber === input.sceneNumber && a.assetRole === 'frame_image')
+              .sort((a, b) => b.version - a.version)[0]
+            if (latestFrame?.localPath && fs.existsSync(latestFrame.localPath)) {
+              resolvedImagePath = latestFrame.localPath
+            }
+          }
+          if (!resolvedAudioPath && project?.projectFolderPath) {
+            const audioDir = path.join(path.resolve(project.projectFolderPath), '01_Audio')
+            const pad2 = String(input.sceneNumber).padStart(2, '0')
+            const directCand = path.join(audioDir, `${pad2}_scene_${pad2}_gen.wav`)
+            if (fs.existsSync(directCand)) {
+              resolvedAudioPath = directCand
+            } else if (fs.existsSync(audioDir)) {
+              const rx = new RegExp(`^0?${input.sceneNumber}[_-].*\\.wav$`, 'i')
+              const matched = fs.readdirSync(audioDir).find((f) => rx.test(f))
+              if (matched) resolvedAudioPath = path.join(audioDir, matched)
+            }
+          }
+          if (!resolvedAudioDurationSec && scene) {
+            const genDur = Number((scene.genEndSec - scene.genStartSec).toFixed(3))
+            if (Number.isFinite(genDur) && genDur > 0.2) resolvedAudioDurationSec = genDur
+          }
+          const presetRaw = (run.lipsyncWorkflowPreset || 'ltx-2.3').toLowerCase()
+          resolvedWorkflowSelection = {
+            preset: presetRaw.includes('2.5') || presetRaw.includes('25') ? 'ltx-2.5' : 'ltx-2.3',
+          }
+        }
+
         while (attempt < maxAttempts) {
           attempt += 1
           const res = await this.executor.execute(
@@ -999,9 +1040,10 @@ export class AiStudioProductionOrchestrator {
                 downloadQuality: input.downloadQuality ?? 'original',
                 authorizePaidUpscale: input.authorizePaidUpscale === true,
                 initialFramePath: input.initialFramePath,
-                imagePath: input.imagePath,
-                audioPath: input.audioPath,
-                audioDurationSec: input.audioDurationSec,
+                imagePath: resolvedImagePath,
+                audioPath: resolvedAudioPath,
+                audioDurationSec: resolvedAudioDurationSec,
+                ...(resolvedWorkflowSelection ? { workflowSelection: resolvedWorkflowSelection } : {}),
                 allowPilotQcDelegation: input.allowPilotQcDelegation ?? false,
               },
             },

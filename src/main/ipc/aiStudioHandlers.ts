@@ -2,6 +2,7 @@ import { BrowserWindow, ipcMain } from 'electron'
 import { z } from 'zod'
 import { IPC } from '../../shared/types'
 import { accountService } from '../services/account/accountService'
+import { defaultAiStudioAsyncJobManager } from '../services/aiStudio/AiStudioAsyncJobManager'
 import { AiStudioProductionOrchestrator } from '../services/aiStudio/AiStudioProductionOrchestrator'
 import { AtlasToolsExecutor } from '../services/aiStudio/AtlasToolsExecutor'
 
@@ -52,8 +53,8 @@ const CreateRunSchema = z.object({
 const AuthorizeSchema = z.object({
   runId: z.string().trim().min(1),
   scope: z.enum(['references_only', 'paid_generation', 'full_pipeline']).optional(),
-  maxReferences: z.number().int().positive().max(32),
-  maxGeneratedImages: z.number().int().positive().max(72),
+  maxReferences: z.number().int().nonnegative().max(32),
+  maxGeneratedImages: z.number().int().nonnegative().max(72),
   maxFlowCredits: z.number().nonnegative(),
   maxVeoVideos: z.number().int().nonnegative().max(24).optional(),
   maxComfyJobs: z.number().int().nonnegative().max(48).optional(),
@@ -86,6 +87,7 @@ const EnqueueGenSchema = z.object({
 })
 
 let singletonOrchestrator: AiStudioProductionOrchestrator | null = null
+let asyncJobBridgeRegistered = false
 
 export function getAiStudioOrchestrator(): AiStudioProductionOrchestrator {
   if (!singletonOrchestrator) {
@@ -95,6 +97,17 @@ export function getAiStudioOrchestrator(): AiStudioProductionOrchestrator {
         onRunUpdated: (ev) => broadcastToRenderers(IPC.aiStudio.runUpdated, ev),
         onAsyncJobUpdated: (ev) => broadcastToRenderers(IPC.aiStudio.asyncJobUpdated, ev),
       },
+    })
+  }
+  if (!asyncJobBridgeRegistered) {
+    asyncJobBridgeRegistered = true
+    defaultAiStudioAsyncJobManager.subscribe((job) => {
+      broadcastToRenderers(IPC.aiStudio.asyncJobUpdated, {
+        runId: job.runId,
+        jobId: job.jobId,
+        status: job.status,
+        stageLabel: job.stageLabel,
+      })
     })
   }
   return singletonOrchestrator
