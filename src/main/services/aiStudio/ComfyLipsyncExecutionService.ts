@@ -1,5 +1,6 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import type { AiStudioApproval } from '../../../shared/aiStudio/types'
 import type { ToolResultEnvelope } from '../../../shared/aiStudio/contracts'
@@ -20,7 +21,7 @@ import {
 } from '../../../shared/aiStudio/lipsyncWorkflowProfiles'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import { projectRepository } from '../../repositories/projectRepository'
-import { ComfyClient, comfyExecutionError } from '../comfy/ComfyClient'
+import { ComfyClient, ComfyUnreachableError, comfyExecutionError } from '../comfy/ComfyClient'
 import { sqliteComfyStore } from '../comfy/comfyStore'
 import { RunpodClientV2 } from '../comfy/runpod/RunpodClientV2'
 import { summarizeV2Pod } from '../comfy/runpod/mapRunpodV2'
@@ -48,6 +49,41 @@ export interface ComfyLipsyncDeps {
   createComfyClient?: (baseUrl: string, authToken?: string) => ComfyClient
   watchdog?: RunpodPilotWatchdog
   asyncJobManager?: AiStudioAsyncJobManager
+  bootPollIntervalMs?: number
+  pollIntervalMs?: number
+}
+
+const COMFY_IMAGE_TRANSPORT_THRESHOLD_BYTES = 8 * 1024 * 1024
+
+/**
+ * Reduz apenas uma cópia temporária de transporte para 1920px (PNG lossless Lanczos) quando o frame
+ * 4K/5K excede 8 MB, evitando HTTP 413 no proxy RunPod sem alterar o master em disco.
+ * O próprio workflow LTX-2.3 redimensiona internamente para 1280×720 (`ResizeImageMaskNode`).
+ */
+async function prepareComfyUploadImage(imagePath: string): Promise<{ uploadPath: string; cleanupPath: string | null }> {
+  try {
+    const stat = fs.statSync(imagePath)
+    if (stat.size <= COMFY_IMAGE_TRANSPORT_THRESHOLD_BYTES) {
+      return { uploadPath: imagePath, cleanupPath: null }
+    }
+    const tmpPng = path.join(os.tmpdir(), `atlas-comfy-upload-${crypto.randomUUID().slice(0, 8)}.png`)
+    const res = await runFfmpegResult(
+      ['-y', '-i', imagePath, '-vf', "scale='min(1920,iw)':-2:flags=lanczos", '-frames:v', '1', tmpPng],
+      { timeoutMs: 45_000 },
+    )
+    if (res.code === 0 && fs.existsSync(tmpPng)) {
+      const tmpStat = fs.statSync(tmpPng)
+      if (tmpStat.size > 0 && tmpStat.size < stat.size) {
+        return { uploadPath: tmpPng, cleanupPath: tmpPng }
+      }
+      fs.rmSync(tmpPng, { force: true })
+    } else if (fs.existsSync(tmpPng)) {
+      fs.rmSync(tmpPng, { force: true })
+    }
+  } catch {
+    /* fallback seguro para o arquivo original */
+  }
+  return { uploadPath: imagePath, cleanupPath: null }
 }
 
 async function trimVideoToExactDuration(videoPath: string, targetDurationSec: number): Promise<void> {
@@ -176,8 +212,9 @@ export class ComfyLipsyncExecutionService {
       }
 
       const comfyUrl = preferred.comfyProxyUrl || comfyRunpodProxyUrl(preferred.id)
+      const isRunning = String(preferred.status ?? '').toUpperCase() === 'RUNNING'
       let comfyReachable = false
-      if (preferred.status === 'RUNNING') {
+      if (isRunning) {
         try {
           const client =
             this.deps.createComfyClient?.(comfyUrl, this.resolveComfyAuthToken()) ??
@@ -281,7 +318,6 @@ export class ComfyLipsyncExecutionService {
         },
       }
     }
-    const compiled = buildComfySceneWorkflow(profile.template, profile.mapping, sceneInput)
 
     const jobManager = this.deps.asyncJobManager ?? defaultAiStudioAsyncJobManager
     const watchdog = this.deps.watchdog ?? defaultRunpodPilotWatchdog
@@ -368,9 +404,12 @@ export class ComfyLipsyncExecutionService {
 
     let startedPodId: string | null = null
     let comfyUrl = input.comfyBaseUrlOverride?.trim() || preflight.pod?.comfyUrl || ''
+    let cleanupUploadPath: string | null = null
 
     try {
-      if (preflight.pod && preflight.pod.status !== 'RUNNING' && !input.comfyBaseUrlOverride) {
+      const podStatusUpper = String(preflight.pod?.status ?? '').toUpperCase()
+      const needsPodStart = Boolean(preflight.pod && podStatusUpper !== 'RUNNING' && !input.comfyBaseUrlOverride)
+      if (needsPodStart && preflight.pod) {
         const apiKey = this.resolveApiKey()
         const rp = this.deps.createRunpodClient?.(apiKey) ?? new RunpodClientV2({ apiKey })
         await jobManager.recordCheckpoint({
@@ -390,12 +429,14 @@ export class ComfyLipsyncExecutionService {
           maxUsd: Math.max(0.5, input.approval.maxRunpodUsd ?? 3.0),
           client: rp,
         })
-
         comfyUrl = preflight.pod.comfyUrl || comfyRunpodProxyUrl(preflight.pod.id)
+      }
+
+      if ((needsPodStart || (preflight.pod && !preflight.comfyReachable)) && comfyUrl) {
         const probeClient =
           this.deps.createComfyClient?.(comfyUrl, this.resolveComfyAuthToken()) ??
           new ComfyClient(comfyUrl, { authToken: this.resolveComfyAuthToken() })
-        const readyDeadline = Date.now() + 360_000
+        const readyDeadline = Date.now() + (needsPodStart ? 360_000 : 120_000)
         let comfyUp = false
         let waitTick = 0
         while (Date.now() < readyDeadline) {
@@ -404,21 +445,24 @@ export class ComfyLipsyncExecutionService {
             await probeClient.systemStatsRaw()
             comfyUp = true
             break
-          } catch {
+          } catch (probeErr) {
+            if (!(probeErr instanceof ComfyUnreachableError)) {
+              throw probeErr
+            }
             if (waitTick % 3 === 1) {
               await jobManager.recordCheckpoint({
                 jobId: asyncJob.jobId,
                 status: 'running',
                 progressPercent: Math.min(30, 16 + waitTick),
-                stageLabel: `Aguardando ComfyUI responder no pod ${preflight.pod.name} (${waitTick * 4}s)`,
+                stageLabel: `Aguardando ComfyUI responder no pod ${preflight.pod?.name ?? comfyUrl} (${waitTick * 4}s)`,
                 checkpoint: 'waiting_comfy_ready',
               })
             }
-            await new Promise((r) => setTimeout(r, 4_000))
+            await new Promise((r) => setTimeout(r, this.deps.bootPollIntervalMs ?? 4_000))
           }
         }
         if (!comfyUp) {
-          throw new Error(`ComfyUI em ${comfyUrl} não ficou pronto em 6 minutos.`)
+          throw new Error(`ComfyUI em ${comfyUrl} não ficou pronto dentro do prazo limite.`)
         }
       }
 
@@ -433,10 +477,25 @@ export class ComfyLipsyncExecutionService {
         stageLabel: `Enviando imagem e áudio (${input.sceneId})`,
         checkpoint: 'uploading_inputs',
       })
-      await client.upload(input.imagePath, uploadImgName)
-      await client.upload(input.audioPath, uploadAudName)
+      const preparedImg = await prepareComfyUploadImage(input.imagePath)
+      cleanupUploadPath = preparedImg.cleanupPath
+      const uploadedImgName = await client.upload(preparedImg.uploadPath, uploadImgName)
+      const uploadedAudName = await client.upload(input.audioPath, uploadAudName)
 
-      const promptId = await client.queuePrompt(compiled, `atlas-ai-studio-${input.runId}`)
+      const finalSceneInput = {
+        ...sceneInput,
+        imageName: uploadedImgName,
+        audioName: uploadedAudName,
+      }
+      const finalFixedCheck = verifyWorkflowCompilationPreservesFixedParameters(profile, finalSceneInput)
+      if (!finalFixedCheck.fixedParametersPreserved) {
+        throw new Error(
+          `Compilação alterou campos não permitidos: ${finalFixedCheck.unexpectedChangedFieldPaths.join(', ')}`,
+        )
+      }
+      const finalCompiled = buildComfySceneWorkflow(profile.template, profile.mapping, finalSceneInput)
+
+      const promptId = await client.queuePrompt(finalCompiled, `atlas-ai-studio-${input.runId}`)
       await jobManager.recordCheckpoint({
         jobId: asyncJob.jobId,
         status: 'awaiting_provider',
@@ -456,9 +515,29 @@ export class ComfyLipsyncExecutionService {
       const pollDeadline = Date.now() + 720_000
       let outputFile = null as ReturnType<typeof pickComfyVideoOutput>
       let pollTick = 0
+      let consecutivePollErrors = 0
       while (Date.now() < pollDeadline) {
         pollTick += 1
-        const entry = await client.history(promptId)
+        let entry = null as Awaited<ReturnType<ComfyClient['history']>>
+        try {
+          entry = await client.history(promptId)
+          consecutivePollErrors = 0
+        } catch (pollErr) {
+          if (pollErr instanceof ComfyUnreachableError && consecutivePollErrors < 15) {
+            consecutivePollErrors += 1
+            await jobManager.recordCheckpoint({
+              jobId: asyncJob.jobId,
+              status: 'awaiting_provider',
+              progressPercent: Math.min(82, 50 + Math.floor(pollTick / 2)),
+              stageLabel: `Reconectando ao ComfyUI para ${input.sceneId} (tentativa ${consecutivePollErrors}/15)`,
+              checkpoint: 'polling_comfy_retry',
+              providerJobId: promptId,
+            })
+            await new Promise((r) => setTimeout(r, this.deps.pollIntervalMs ?? 3_000))
+            continue
+          }
+          throw pollErr
+        }
         if (entry) {
           if (entry.status?.status_str === 'error') {
             throw new Error(comfyExecutionError(entry))
@@ -476,7 +555,7 @@ export class ComfyLipsyncExecutionService {
             providerJobId: promptId,
           })
         }
-        await new Promise((r) => setTimeout(r, 3_000))
+        await new Promise((r) => setTimeout(r, this.deps.pollIntervalMs ?? 3_000))
       }
 
       if (!outputFile) {
@@ -498,9 +577,21 @@ export class ComfyLipsyncExecutionService {
         .filter((a) => a.sceneNumber === input.sceneNumber && a.assetRole === 'lipsync_video')
       const nextVersion = existingAssets.reduce((m, a) => Math.max(m, a.version), 0) + 1
       const relPath = path.join('07_Videos', `${input.sceneId}_lipsync_v${nextVersion}.mp4`)
-      const absPath = resolveSafeProjectPath(projectRootDir, relPath)
-      fs.mkdirSync(path.dirname(absPath), { recursive: true })
-      await client.download(outputFile, absPath)
+      const targetPath = resolveSafeProjectPath(projectRootDir, relPath)
+      fs.mkdirSync(path.dirname(targetPath), { recursive: true })
+      let absPath = targetPath
+      for (let dlAttempt = 1; dlAttempt <= 3; dlAttempt += 1) {
+        try {
+          absPath = await client.download(outputFile, targetPath)
+          break
+        } catch (dlErr) {
+          if (dlErr instanceof ComfyUnreachableError && dlAttempt < 3) {
+            await new Promise((r) => setTimeout(r, 3_000))
+            continue
+          }
+          throw dlErr
+        }
+      }
 
       await trimVideoToExactDuration(absPath, input.audioDurationSec).catch(() => undefined)
 
@@ -630,6 +721,13 @@ export class ComfyLipsyncExecutionService {
         error: { code: 'COMFY_LIPSYNC_FAILED', message: msg },
       }
     } finally {
+      if (cleanupUploadPath) {
+        try {
+          fs.rmSync(cleanupUploadPath, { force: true })
+        } catch {
+          /* ignore */
+        }
+      }
       if (startedPodId && !input.keepPodAliveForBatch) {
         await watchdog.stopPilotPod(startedPodId, `lipsync_${input.sceneId}_finished`).catch(() => undefined)
       }

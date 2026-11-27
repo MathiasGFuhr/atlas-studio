@@ -26,6 +26,8 @@ import { AtlasToolsExecutor } from './AtlasToolsExecutor'
 import { AiStudioProductionOrchestrator } from './AiStudioProductionOrchestrator'
 import { FlowSceneAndBrollService } from './FlowSceneAndBrollService'
 import { RunpodPilotWatchdog } from './RunpodPilotWatchdog'
+import { ComfyLipsyncExecutionService } from './ComfyLipsyncExecutionService'
+import { ComfyUnreachableError } from '../comfy/ComfyClient'
 import { getDefaultFlowCompatStore } from './flowCompat/flowCompatDefaultStore'
 import { FlowPilotHttpProvider } from '../flow/video/FlowPilotHttpProvider'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
@@ -966,5 +968,123 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
       if (prevEnv === undefined) delete process.env.ATLAS_USER_DATA_DIR
       else process.env.ATLAS_USER_DATA_DIR = prevEnv
     }
+  })
+
+  it('tolera 502 transitório no boot/poll do ComfyUI LTX-2.3, usa nomes retornados do upload e confirma desligamento do Pod', async () => {
+    const wavPath = path.join(tmpDir, 'proj', 'master.wav')
+    const approval = aiStudioRepository.createApproval({
+      ownerUserId: owner,
+      projectId,
+      runId,
+      scope: 'paid_generation',
+      allowPaidGeneration: true,
+      maxFlowCredits: 0,
+      maxGeneratedImages: 0,
+      maxVeoVideos: 0,
+      maxComfyJobs: 4,
+      maxRunpodUsd: 3.0,
+      allowedTools: ['comfy_generate_lipsync', 'runpod_start'],
+    })
+
+    let podStatus = 'EXITED'
+    const startedPods: string[] = []
+    const stoppedPods: string[] = []
+    let statsCalls = 0
+    let historyCalls = 0
+    let queuedWorkflow: Record<string, { inputs: Record<string, unknown> }> | null = null
+
+    const watchdog = new RunpodPilotWatchdog({ verifyIntervalMs: 5 })
+    const svc = new ComfyLipsyncExecutionService({
+      getRunpodApiKey: () => 'rpa_test_key',
+      getComfyAuthToken: () => '',
+      watchdog,
+      bootPollIntervalMs: 5,
+      pollIntervalMs: 5,
+      createRunpodClient: () =>
+        ({
+          listPods: async () => [
+            {
+              id: '2inl1lviprhx28',
+              name: 'RTX PRO 4500 Blackwell',
+              status: podStatus,
+              ports: ['8188/http'],
+              gpu: { id: 'NVIDIA RTX PRO 4500 Blackwell', count: 1, memory: 32 },
+              cost: 0.65,
+            },
+          ],
+          startPod: async (id: string) => {
+            startedPods.push(id)
+            podStatus = 'RUNNING'
+            return { id, name: 'RTX PRO 4500 Blackwell', status: 'RUNNING' }
+          },
+          stopPod: async (id: string) => {
+            stoppedPods.push(id)
+            podStatus = 'EXITED'
+            return { id, name: 'RTX PRO 4500 Blackwell', status: 'EXITED' }
+          },
+          getPod: async (id: string) => ({ id, name: 'RTX PRO 4500 Blackwell', status: podStatus }),
+        }) as unknown as import('../comfy/runpod/RunpodClientV2').RunpodClientV2,
+      createComfyClient: () =>
+        ({
+          systemStatsRaw: async () => {
+            statsCalls += 1
+            if (statsCalls === 1) throw new ComfyUnreachableError('502 booting')
+            return { devices: [{ name: 'RTX PRO 4500 Blackwell', vram_total: 32 * 1024 ** 3 }] }
+          },
+          upload: async (_local: string, remoteName: string) => `sub/${remoteName}`,
+          queuePrompt: async (wf: Record<string, { inputs: Record<string, unknown> }>) => {
+            queuedWorkflow = wf
+            return 'prompt-v03-test-123'
+          },
+          history: async () => {
+            historyCalls += 1
+            if (historyCalls === 1) throw new ComfyUnreachableError('502 proxy transient')
+            return {
+              status: { status_str: 'success', completed: true },
+              outputs: {
+                '341': {
+                  videos: [{ filename: 'v03_out.mp4', subfolder: 'atlas', type: 'output' }],
+                },
+              },
+            }
+          },
+          download: async (_file: unknown, dest: string) => {
+            fs.writeFileSync(dest, Buffer.from('FAKE_MP4_BYTES_FOR_UNIT_TEST'))
+            return dest
+          },
+        }) as unknown as import('../comfy/ComfyClient').ComfyClient,
+    })
+
+    const res = await svc.executeLipsyncGeneration({
+      requestId: 'req-v03-resilience-1',
+      ownerUserId: owner,
+      projectId,
+      runId,
+      approval,
+      sceneNumber: 3,
+      sceneId: 'V03',
+      prompt: 'Steady backward tracking shot while singing.',
+      imagePath: dummyRef1Path,
+      audioPath: wavPath,
+      audioDurationSec: 9.96,
+      workflowSelection: { preset: 'ltx-2.3' },
+      preferredPodId: '2inl1lviprhx28',
+    })
+
+    expect(res.status).toBe('ok')
+    expect(startedPods).toEqual(['2inl1lviprhx28'])
+    expect(stoppedPods).toEqual(['2inl1lviprhx28'])
+    expect(statsCalls).toBe(2)
+    expect(historyCalls).toBe(2)
+    // Verifica que o workflow compilado usou os nomes exatos retornados pelo upload
+    expect(queuedWorkflow?.['269']?.inputs?.image).toMatch(/^sub\/atlas_/)
+    expect(queuedWorkflow?.['276']?.inputs?.audio).toMatch(/^sub\/atlas_/)
+    const data = res.data as {
+      asset: { localPath: string; modelUsed: string }
+      podStopReport: { stopVerified: boolean } | null
+    }
+    expect(data.asset.modelUsed).toBe('ltx-2.3')
+    expect(fs.existsSync(data.asset.localPath)).toBe(true)
+    expect(data.podStopReport?.stopVerified).toBe(true)
   })
 })

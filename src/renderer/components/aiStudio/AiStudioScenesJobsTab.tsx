@@ -816,7 +816,6 @@ export function AiStudioScenesJobsTab({
                         </div>
                         <video
                           controls
-                          muted
                           src={toLocalAtlasMediaUrl(videoAsset.localPath)}
                           className="h-40 w-full rounded-lg bg-black object-contain"
                         />

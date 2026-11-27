@@ -40,6 +40,11 @@ export class RunpodPilotWatchdog {
     }
   >()
   private hooksInstalled = false
+  private readonly verifyIntervalMs: number
+
+  constructor(options?: { verifyIntervalMs?: number }) {
+    this.verifyIntervalMs = options?.verifyIntervalMs ?? 2_500
+  }
 
   private installProcessHooks(): void {
     if (this.hooksInstalled) return
@@ -167,9 +172,9 @@ export class RunpodPilotWatchdog {
         })
       }
 
-      // Verifica estado final no provedor (até 5 checagens rápidas)
+      // Verifica estado final no provedor (até 15 checagens × 2,5 s = 37,5 s)
       let verified = false
-      for (let attempt = 0; attempt < 5; attempt += 1) {
+      for (let attempt = 0; attempt < 15; attempt += 1) {
         try {
           const pod = await entry.client.getPod(entry.lease.podId)
           const st = String(
@@ -184,7 +189,7 @@ export class RunpodPilotWatchdog {
         } catch {
           /* retry check */
         }
-        await new Promise((r) => setTimeout(r, 2_000))
+        await new Promise((r) => setTimeout(r, this.verifyIntervalMs))
       }
 
       entry.lease.stoppedAtIso = new Date().toISOString()
