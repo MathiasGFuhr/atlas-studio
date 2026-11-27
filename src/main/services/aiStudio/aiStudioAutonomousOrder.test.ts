@@ -1660,4 +1660,57 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     expect(stoppedPods).toContain('temp-pod-failfast')
     expect(terminatedPods).toEqual(['temp-pod-failfast'])
   })
+
+  it('gera comando execPod LTX-2.3 abaixo de 4096 bytes com sintaxe bash válida e fallback ComfyUI-Manager v4.2 compatível', async () => {
+    const { buildLtx23ExecDownloadCommand } = await import('../../../shared/aiStudio/ltx23Provisioning')
+    const { spawnSync } = await import('node:child_process')
+    const script = buildLtx23ExecDownloadCommand()
+    const b64 = Buffer.from(script, 'utf8').toString('base64')
+    const launchCmd =
+      `printf '%s' '${b64}' | base64 -d > /tmp/atlas_ltx23_dl.sh && ` +
+      'if command -v setsid >/dev/null 2>&1; then setsid bash /tmp/atlas_ltx23_dl.sh >/dev/null 2>&1 </dev/null & ' +
+      'else nohup bash /tmp/atlas_ltx23_dl.sh >/dev/null 2>&1 </dev/null & fi; echo STARTED'
+    expect(launchCmd.length).toBeLessThan(4096)
+
+    const bashExe = 'C:\\Program Files\\Git\\bin\\bash.exe'
+    if (fs.existsSync(bashExe)) {
+      const c1 = spawnSync(bashExe, ['-n'], { input: script, encoding: 'utf8' })
+      expect(c1.status, c1.stderr).toBe(0)
+      const c2 = spawnSync(bashExe, ['-n'], { input: launchCmd, encoding: 'utf8' })
+      expect(c2.status, c2.stderr).toBe(0)
+    }
+
+    // Valida ComfyClient contra ComfyUI-Manager 4.2.2 (/v2/manager/queue/install_model com client_id/ui_id e POST /v2/manager/queue/start)
+    const { ComfyClient } = await import('../comfy/ComfyClient')
+    const seenRequests: Array<{ url: string; method: string; body?: string }> = []
+    const client = new ComfyClient('https://podtest-8188.proxy.runpod.net', {
+      authToken: 'Bearer test-secure-pass-1234',
+      fetchFn: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        const method = String(init?.method ?? 'GET')
+        const body = typeof init?.body === 'string' ? init.body : undefined
+        seenRequests.push({ url, method, body })
+        if (url.endsWith('/v2/manager/queue/install_model') && method === 'POST') {
+          const parsed = JSON.parse(body ?? '{}') as Record<string, unknown>
+          if (!parsed.client_id || !parsed.ui_id) return new Response('missing ids', { status: 400 })
+          return new Response('', { status: 200 })
+        }
+        if (url.endsWith('/v2/manager/queue/start') && method === 'POST') {
+          return new Response('', { status: 200 })
+        }
+        return new Response('not allowed', { status: 405 })
+      }) as unknown as typeof fetch,
+    })
+    await client.queueManagerModelInstall({
+      name: 'LTX-2.3',
+      type: 'checkpoints',
+      base: 'LTX-2.3',
+      save_path: 'checkpoints',
+      filename: 'ltx-2.3-22b-dev-fp8.safetensors',
+      url: 'https://huggingface.co/Lightricks/LTX-2.3-fp8/resolve/main/ltx-2.3-22b-dev-fp8.safetensors',
+    })
+    await client.startManagerQueue()
+    expect(seenRequests.some((r) => r.url.endsWith('/v2/manager/queue/install_model') && r.method === 'POST')).toBe(true)
+    expect(seenRequests.some((r) => r.url.endsWith('/v2/manager/queue/start') && r.method === 'POST')).toBe(true)
+  })
 })

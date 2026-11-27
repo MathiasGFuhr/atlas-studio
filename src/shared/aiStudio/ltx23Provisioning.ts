@@ -336,31 +336,30 @@ export function buildLtx23ExecDownloadCommand(
   const stream1 = big.length > 0 ? `(${makeChain(big)}) & p1=$!;` : 'p1="";'
   const stream2 = small.length > 0 ? `(${makeChain(small)}) & p2=$!;` : 'p2="";'
 
+  // Compacto para permanecer sempre muito abaixo do limite de 4096 bytes/arg do RunPod execPod
   return [
-    `LOG=${LTX_2_3_BOOTSTRAP_LOG_PATH};`,
-    'echo "[ATLAS-LTX23] EXEC_DOWNLOAD_START $(date -Is)" > "$LOG";',
-    'M=""; for d in /workspace/runpod-slim/ComfyUI/models /workspace/ComfyUI/models /ComfyUI/models /opt/ComfyUI/models; do if [ -d "$d" ]; then M="$d"; break; fi; done;',
-    'if [ -z "$M" ]; then M=$(find /workspace / -maxdepth 4 -type d -name "checkpoints" 2>/dev/null | head -n 1 | xargs -r dirname); fi;',
-    'if [ -z "$M" ]; then echo "[ATLAS-LTX23] BOOTSTRAP_FAILED models_dir_not_found" >> "$LOG"; exit 1; fi;',
-    'echo "[ATLAS-LTX23] MODELS_DIR=$M" >> "$LOG";',
-    'dl(){ mkdir -p "$M/$1"; f="$M/$1/$2"; minb="$4";',
-    'if [ -s "$f" ]; then sz=$(stat -c%s "$f" 2>/dev/null || echo 0); if [ "$sz" -ge "$minb" ]; then echo "[ATLAS-LTX23] REUSED $1/$2 ($sz)" >> "$LOG"; return 0; fi; fi;',
-    'echo "[ATLAS-LTX23] DOWNLOADING $1/$2" >> "$LOG";',
+    `L=${LTX_2_3_BOOTSTRAP_LOG_PATH};`,
+    'echo "[ATLAS-LTX23] EXEC_DOWNLOAD_START $(date -Is)" > "$L";',
+    'M=""; for d in /workspace/runpod-slim/ComfyUI/models /workspace/ComfyUI/models /ComfyUI/models /opt/ComfyUI/models; do [ -d "$d" ] && M="$d" && break; done;',
+    '[ -z "$M" ] && echo "[ATLAS-LTX23] BOOTSTRAP_FAILED models_dir_not_found" >> "$L" && exit 1;',
+    'echo "[ATLAS-LTX23] MODELS_DIR=$M" >> "$L";',
+    'dl(){ mkdir -p "$M/$1"; f="$M/$1/$2"; mb="$4";',
+    'sz=$(stat -c%s "$f" 2>/dev/null || echo 0); [ "$sz" -ge "$mb" ] && echo "[ATLAS-LTX23] REUSED $1/$2" >> "$L" && return 0;',
+    'echo "[ATLAS-LTX23] DOWNLOADING $1/$2" >> "$L";',
+    'H=""; [ -n "$HF_TOKEN" ] && H="Authorization: Bearer $HF_TOKEN";',
     'if command -v aria2c >/dev/null 2>&1; then',
-    'if [ -n "$HF_TOKEN" ]; then aria2c -x 16 -s 16 -k 4M --file-allocation=none --console-log-level=warn --summary-interval=0 --header="Authorization: Bearer $HF_TOKEN" -d "$M/$1" -o "$2.part" "$3" >> "$LOG" 2>&1;',
-    'else aria2c -x 16 -s 16 -k 4M --file-allocation=none --console-log-level=warn --summary-interval=0 -d "$M/$1" -o "$2.part" "$3" >> "$LOG" 2>&1; fi;',
+    'if [ -n "$H" ]; then aria2c -x 16 -s 16 -k 4M --file-allocation=none --console-log-level=warn --summary-interval=0 --header="$H" -d "$M/$1" -o "$2.part" "$3" >> "$L" 2>&1; else aria2c -x 16 -s 16 -k 4M --file-allocation=none --console-log-level=warn --summary-interval=0 -d "$M/$1" -o "$2.part" "$3" >> "$L" 2>&1; fi;',
     'else',
-    'if [ -n "$HF_TOKEN" ]; then curl -fL --retry 3 --retry-delay 2 -sS -H "Authorization: Bearer $HF_TOKEN" "$3" -o "$f.part" >> "$LOG" 2>&1;',
-    'else curl -fL --retry 3 --retry-delay 2 -sS "$3" -o "$f.part" >> "$LOG" 2>&1; fi;',
+    'if [ -n "$H" ]; then curl -fL --retry 3 --retry-delay 2 -sS -H "$H" "$3" -o "$f.part" >> "$L" 2>&1; else curl -fL --retry 3 --retry-delay 2 -sS "$3" -o "$f.part" >> "$L" 2>&1; fi;',
     'fi;',
     'sz=$(stat -c%s "$f.part" 2>/dev/null || echo 0);',
-    'if [ "$sz" -ge "$minb" ]; then mv -f "$f.part" "$f"; echo "[ATLAS-LTX23] VERIFIED $1/$2 ($sz)" >> "$LOG"; return 0;',
-    'else rm -f "$f.part"; echo "[ATLAS-LTX23] INTEGRITY_FAIL $1/$2 ($sz < $minb)" >> "$LOG"; return 1; fi;',
+    'if [ "$sz" -ge "$mb" ]; then mv -f "$f.part" "$f"; echo "[ATLAS-LTX23] VERIFIED $1/$2 ($sz)" >> "$L"; return 0; fi;',
+    'rm -f "$f.part"; echo "[ATLAS-LTX23] INTEGRITY_FAIL $1/$2 ($sz<$mb)" >> "$L"; return 1;',
     '};',
     stream1,
     stream2,
     'r1=0; r2=0; [ -n "$p1" ] && { wait $p1; r1=$?; }; [ -n "$p2" ] && { wait $p2; r2=$?; };',
-    'if [ "$r1" -eq 0 ] && [ "$r2" -eq 0 ]; then echo "[ATLAS-LTX23] ALL_MODELS_READY" >> "$LOG"; else echo "[ATLAS-LTX23] BOOTSTRAP_FAILED r1=$r1 r2=$r2" >> "$LOG"; fi',
+    'if [ "$r1" -eq 0 ] && [ "$r2" -eq 0 ]; then echo "[ATLAS-LTX23] ALL_MODELS_READY" >> "$L"; else echo "[ATLAS-LTX23] BOOTSTRAP_FAILED r1=$r1 r2=$r2" >> "$L"; fi',
   ].join(' ')
 }
 

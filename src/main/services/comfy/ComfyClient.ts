@@ -450,7 +450,7 @@ export class ComfyClient implements ComfyApi {
     await this.request('/interrupt', { method: 'POST' })
   }
 
-  /** Enfileira download de modelo no ComfyUI-Manager do Pod (v4 `/api/v2/manager` ou v3 `/manager`). */
+  /** Enfileira download de modelo no ComfyUI-Manager do Pod (v4.2+ `/v2/manager` ou v3 `/manager`). */
   async queueManagerModelInstall(model: {
     name: string
     type: string
@@ -461,20 +461,29 @@ export class ComfyClient implements ComfyApi {
     filename: string
     url: string
   }): Promise<void> {
-    const routes = ['/api/v2/manager/queue/install_model', '/manager/queue/install_model']
+    const routes = [
+      '/v2/manager/queue/install_model',
+      '/api/v2/manager/queue/install_model',
+      '/manager/queue/install_model',
+    ]
+    const payload = {
+      ...model,
+      client_id: 'atlas-ai-studio',
+      ui_id: `atlas-${model.filename.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24)}-${Date.now().toString(36)}`,
+    }
     let lastStatus = 0
     let lastBody = ''
     for (const route of routes) {
       const response = await this.request(route, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(model),
+        body: JSON.stringify(payload),
       })
       this.throwIfAuthFailed(response, route)
       if (response.ok) return
       lastStatus = response.status
       lastBody = (await response.text().catch(() => '')).slice(0, 200)
-      if (response.status === 404) continue
+      if (response.status === 404 || response.status === 405) continue
       if (response.status === 403) {
         throw new Error(
           'O ComfyUI-Manager do Pod bloqueou download remoto (security_level). Use o botão "Copiar Start Command" nas Configurações do ComfyUI no seu Template do RunPod.',
@@ -482,9 +491,9 @@ export class ComfyClient implements ComfyApi {
       }
       break
     }
-    if (lastStatus === 404) {
+    if (lastStatus === 404 || lastStatus === 405) {
       throw new Error(
-        'ComfyUI-Manager não encontrado neste Pod para download remoto. Use o botão "Copiar Start Command" nas Configurações do ComfyUI no seu Template do RunPod.',
+        `ComfyUI-Manager não aceitou download remoto neste Pod (HTTP ${lastStatus}).`,
       )
     }
     throw new Error(
@@ -492,14 +501,24 @@ export class ComfyClient implements ComfyApi {
     )
   }
 
-  /** Inicia o processamento da fila de downloads do ComfyUI-Manager. */
+  /** Inicia o processamento da fila de downloads do ComfyUI-Manager (v4 POST JSON e fallback v3 GET). */
   async startManagerQueue(): Promise<void> {
-    const routes = ['/api/v2/manager/queue/start', '/manager/queue/start']
-    for (const route of routes) {
-      const response = await this.request(route, { method: 'GET' })
-      this.throwIfAuthFailed(response, route)
+    const attempts: Array<{ route: string; method: 'POST' | 'GET' }> = [
+      { route: '/v2/manager/queue/start', method: 'POST' },
+      { route: '/api/v2/manager/queue/start', method: 'POST' },
+      { route: '/manager/queue/start', method: 'POST' },
+      { route: '/manager/queue/start', method: 'GET' },
+    ]
+    for (const attempt of attempts) {
+      const response = await this.request(
+        attempt.route,
+        attempt.method === 'POST'
+          ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }
+          : { method: 'GET' },
+      )
+      this.throwIfAuthFailed(response, attempt.route)
       if (response.ok) return
-      if (response.status === 404) continue
+      if (response.status === 404 || response.status === 405) continue
     }
   }
 }

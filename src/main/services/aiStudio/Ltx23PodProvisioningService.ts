@@ -190,23 +190,37 @@ export async function inspectAndProvisionLtx23Pod(input: {
     createClient: () => input.client,
   })
 
-  // Sondagem real de CUDA + espaço livre em /workspace + log do bootstrap (quando execInPod está disponível)
+  // Sondagem real de CUDA + espaço livre em /workspace + progresso .part + log do bootstrap
   let cudaProbe: string | null = null
   let execFreeBytes: number | null = null
   let bootstrapLogTail: string | null = null
+  let partialDownloadSummary: string | null = null
   const probeContainerRuntime = async () => {
     if (!input.execInPod) return
     try {
       const res = await input.execInPod([
         'sh',
         '-c',
-        `echo "CUDA:$(nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader 2>/dev/null | head -n 1)"; echo "DF:$(df -B1 /workspace 2>/dev/null | tail -n 1 | awk '{print $4}')"; echo "LOG_START"; tail -n 15 ${LTX_2_3_BOOTSTRAP_LOG_PATH} 2>/dev/null || true`,
+        `echo "CUDA:$(nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader 2>/dev/null | head -n 1)"; echo "DF:$(df -B1 /workspace 2>/dev/null | tail -n 1 | awk '{print $4}')"; echo "PARTS:$(ls -lh /workspace/runpod-slim/ComfyUI/models/*/*.part /workspace/ComfyUI/models/*/*.part 2>/dev/null | awk '{print $9\"=\"$5}' | tr '\n' ' ')"; echo "LOG_START"; tail -n 15 ${LTX_2_3_BOOTSTRAP_LOG_PATH} 2>/dev/null || true`,
       ])
       const out = String(res?.stdout ?? '')
       const cudaLine = out.match(/^CUDA:(.*)$/m)?.[1]?.trim()
       if (cudaLine) cudaProbe = cudaLine
       const dfLine = out.match(/^DF:(\d+)/m)?.[1]
       if (dfLine && Number.isFinite(Number(dfLine))) execFreeBytes = Number(dfLine)
+      const partsLine = out.match(/^PARTS:(.*)$/m)?.[1]?.trim()
+      partialDownloadSummary = partsLine
+        ? partsLine
+            .split(/\s+/)
+            .filter(Boolean)
+            .map((tok) => {
+              const [p, sz] = tok.split('=')
+              const base = (p ?? '').split('/').pop()?.replace(/\.part$/, '') ?? ''
+              return base && sz ? `${base.slice(0, 26)}:${sz}` : ''
+            })
+            .filter(Boolean)
+            .join(', ')
+        : null
       const logIdx = out.indexOf('LOG_START')
       if (logIdx >= 0) bootstrapLogTail = out.slice(logIdx + 9).trim()
     } catch {
@@ -390,23 +404,29 @@ export async function inspectAndProvisionLtx23Pod(input: {
     try {
       const dlScript = buildLtx23ExecDownloadCommand(missingVerifiedAssets)
       const dlScriptB64 = Buffer.from(dlScript, 'utf8').toString('base64')
-      const launchRes = await input.execInPod(
-        [
-          'bash',
-          '-c',
-          `printf '%s' '${dlScriptB64}' | base64 -d > /tmp/atlas_ltx23_dl.sh && (command -v setsid >/dev/null 2>&1 && setsid bash /tmp/atlas_ltx23_dl.sh >/dev/null 2>&1 </dev/null & || nohup bash /tmp/atlas_ltx23_dl.sh >/dev/null 2>&1 </dev/null &) && echo STARTED`,
-        ],
-        hfToken ? { HF_TOKEN: hfToken } : undefined,
-      )
-      if (launchRes && (launchRes.exitCode === 0 || String(launchRes.stdout ?? '').includes('STARTED'))) {
-        bootstrapActive = true
-        await input.onProgress?.({
-          stageLabel: `Baixando ${missingVerifiedAssets.length} modelo(s) LTX-2.3 verificados em paralelo via RunPod (${reusedModels.length}/${totalRequired} reutilizados)`,
-          progressPercent: 28,
-          presentCount: reusedModels.length,
-          totalRequired,
-          missingNames: missingVerifiedAssets.map((m) => m.filename),
-        })
+      const launchCmd =
+        `printf '%s' '${dlScriptB64}' | base64 -d > /tmp/atlas_ltx23_dl.sh && ` +
+        'if command -v setsid >/dev/null 2>&1; then setsid bash /tmp/atlas_ltx23_dl.sh >/dev/null 2>&1 </dev/null & ' +
+        'else nohup bash /tmp/atlas_ltx23_dl.sh >/dev/null 2>&1 </dev/null & fi; echo STARTED'
+      for (let attempt = 1; attempt <= 2; attempt += 1) {
+        const launchRes = await input.execInPod(
+          ['bash', '-c', launchCmd],
+          hfToken ? { HF_TOKEN: hfToken } : undefined,
+        )
+        if (launchRes && (launchRes.exitCode === 0 || String(launchRes.stdout ?? '').includes('STARTED'))) {
+          bootstrapActive = true
+          await input.onProgress?.({
+            stageLabel: `Baixando ${missingVerifiedAssets.length} modelo(s) LTX-2.3 verificados em paralelo via RunPod (${reusedModels.length}/${totalRequired} reutilizados)`,
+            progressPercent: 28,
+            presentCount: reusedModels.length,
+            totalRequired,
+            missingNames: missingVerifiedAssets.map((m) => m.filename),
+          })
+          break
+        }
+        if (attempt === 1) {
+          await new Promise((r) => setTimeout(r, 1_500))
+        }
       }
     } catch {
       /* fallback para ComfyUI-Manager abaixo */
@@ -509,8 +529,9 @@ export async function inspectAndProvisionLtx23Pod(input: {
       consecutiveErrors = 0
       lastMissing = state.missing
       const pct = Math.min(34, 28 + Math.round((state.present.length / Math.max(1, totalRequired)) * 6))
+      const partInfo = partialDownloadSummary ? ` · em curso: ${partialDownloadSummary}` : ''
       await input.onProgress?.({
-        stageLabel: `Baixando modelos LTX-2.3 verificados (${state.present.length}/${totalRequired} prontos${state.missing.length > 0 ? ` · falta ${state.missing[0]!.filename}` : ''})`,
+        stageLabel: `Baixando modelos LTX-2.3 verificados (${state.present.length}/${totalRequired} prontos${state.missing.length > 0 ? ` · falta ${state.missing[0]!.filename}` : ''}${partInfo})`,
         progressPercent: pct,
         presentCount: state.present.length,
         totalRequired,
