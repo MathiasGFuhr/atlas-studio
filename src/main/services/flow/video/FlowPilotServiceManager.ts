@@ -1,0 +1,727 @@
+import { spawn, type SpawnOptions } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { isLoopbackHttpUrl } from './McpFlowProvider'
+import { getDefaultFlowCompatStore } from '../../aiStudio/flowCompat/flowCompatDefaultStore'
+import { FLOW_COMPAT_REVISION_ENV } from '../../aiStudio/flowCompat/flowCompatRegistry'
+
+export interface FlowPilotEnsureStartResult {
+  started: boolean
+  alreadyRunning: boolean
+  installDir: string | null
+  logPath: string | null
+  error?: string
+}
+
+export interface FlowPilotStopResult {
+  stopped: boolean
+  wasRunning: boolean
+  error?: string
+}
+
+export interface FlowPilotOpenLoginResult {
+  launched: boolean
+  profileDir: string | null
+  message: string
+}
+
+export interface NodeRuntimeSpec {
+  command: string
+  extraEnv?: Record<string, string>
+}
+
+export function resolveFlowPilotDataDir(): string {
+  if (process.platform === 'win32') {
+    return path.win32.join(
+      process.env.LOCALAPPDATA || path.win32.join(os.homedir(), 'AppData', 'Local'),
+      'FlowPilot',
+    )
+  }
+  if (process.platform === 'darwin') {
+    return path.posix.join(os.homedir(), 'Library', 'Application Support', 'FlowPilot')
+  }
+  return path.posix.join(
+    process.env.XDG_DATA_HOME || path.posix.join(os.homedir(), '.local', 'share'),
+    'flowpilot',
+  )
+}
+
+export function resolveFlowPilotLogPath(): string {
+  return path.join(resolveFlowPilotDataDir(), 'logs', 'service-stdout.log')
+}
+
+export function resolveFlowPilotConfigDir(): string {
+  if (process.platform === 'win32') {
+    return path.win32.join(
+      process.env.APPDATA || path.win32.join(os.homedir(), 'AppData', 'Roaming'),
+      'FlowPilot',
+    )
+  }
+  if (process.platform === 'darwin') {
+    return path.posix.join(os.homedir(), 'Library', 'Application Support', 'FlowPilot')
+  }
+  return path.posix.join(
+    process.env.XDG_CONFIG_HOME || path.posix.join(os.homedir(), '.config'),
+    'flowpilot',
+  )
+}
+
+/**
+ * Verifica se o Chrome está ativo segurando lock exclusivo no diretório `--user-data-dir`.
+ * - No Windows, o Chromium abre `<profileDir>\lockfile` sem `FILE_SHARE_WRITE`; tentar abrir com `r+`
+ *   retorna `EBUSY`/`EPERM` apenas enquanto o processo `chrome.exe` estiver vivo.
+ * - Em Unix/macOS, `SingletonLock` aponta para `<host>-<pid>`.
+ */
+export function isChromeProfileLocked(
+  profileDir: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  const lockfilePath = path.join(profileDir, 'lockfile')
+  if (platform === 'win32') {
+    if (!fs.existsSync(lockfilePath)) return false
+    let fd: number | undefined
+    try {
+      fd = fs.openSync(lockfilePath, 'r+')
+      return false
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code
+      return code === 'EBUSY' || code === 'EPERM' || code === 'EACCES'
+    } finally {
+      if (fd !== undefined) {
+        try {
+          fs.closeSync(fd)
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  }
+
+  const singletonPath = path.join(profileDir, 'SingletonLock')
+  try {
+    const target = fs.readlinkSync(singletonPath)
+    const match = /-(\d+)$/.exec(target)
+    if (!match) return false
+    const pid = Number(match[1])
+    if (!Number.isFinite(pid) || pid <= 0) return false
+    process.kill(pid, 0)
+    return true
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code
+    return code === 'EPERM'
+  }
+}
+
+function writeJsonFileSafe(targetPath: string, data: unknown): void {
+  const serialized = JSON.stringify(data)
+  const tmpPath = `${targetPath}.atlas-${process.pid}.tmp`
+  try {
+    fs.writeFileSync(tmpPath, serialized, 'utf8')
+    fs.renameSync(tmpPath, targetPath)
+  } catch {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath)
+    } catch {
+      /* ignore */
+    }
+    fs.writeFileSync(targetPath, serialized, 'utf8')
+  }
+}
+
+function repairSingleChromePreferencesFile(prefPath: string): boolean {
+  if (!fs.existsSync(prefPath)) return false
+  try {
+    const raw = fs.readFileSync(prefPath, 'utf8')
+    if (!raw.trim()) return false
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false
+
+    let dirty = false
+    const profileObj =
+      parsed.profile && typeof parsed.profile === 'object' && !Array.isArray(parsed.profile)
+        ? (parsed.profile as Record<string, unknown>)
+        : {}
+
+    if (profileObj.exit_type !== 'Normal') {
+      profileObj.exit_type = 'Normal'
+      dirty = true
+    }
+    if (profileObj.exited_cleanly !== true) {
+      profileObj.exited_cleanly = true
+      dirty = true
+    }
+    if (dirty && parsed.profile !== profileObj) {
+      parsed.profile = profileObj
+    }
+
+    if ('exited_cleanly' in parsed && parsed.exited_cleanly !== true) {
+      parsed.exited_cleanly = true
+      dirty = true
+    }
+
+    if (dirty) {
+      writeJsonFileSafe(prefPath, parsed)
+    }
+    return dirty
+  } catch {
+    return false
+  }
+}
+
+function repairChromeLocalStateFile(localStatePath: string): boolean {
+  if (!fs.existsSync(localStatePath)) return false
+  try {
+    const raw = fs.readFileSync(localStatePath, 'utf8')
+    if (!raw.trim()) return false
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false
+
+    const uem = parsed.user_experience_metrics
+    if (!uem || typeof uem !== 'object' || Array.isArray(uem)) return false
+    const stability = (uem as Record<string, unknown>).stability
+    if (!stability || typeof stability !== 'object' || Array.isArray(stability)) return false
+
+    const stabObj = stability as Record<string, unknown>
+    if (stabObj.exited_cleanly === false) {
+      stabObj.exited_cleanly = true
+      writeJsonFileSafe(localStatePath, parsed)
+      return true
+    }
+    return false
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Limpa marcadores de encerramento abrupto (`exit_type: "Crashed"` / `exited_cleanly: false`)
+ * nos perfis dedicados do Chrome usados pelo FlowPilot, evitando o balão
+ * "Restaurar páginas? O Chrome não foi encerrado corretamente." ao conectar.
+ * Nunca altera arquivos se o Chrome estiver em execução com o perfil aberto.
+ */
+export function repairChromeProfileDir(profileDir: string): boolean {
+  const resolved = profileDir?.trim() ? path.resolve(profileDir.trim()) : ''
+  if (!resolved || !fs.existsSync(resolved)) return false
+  try {
+    if (!fs.statSync(resolved).isDirectory()) return false
+  } catch {
+    return false
+  }
+
+  if (isChromeProfileLocked(resolved)) {
+    return false
+  }
+
+  let repaired = false
+  const prefCandidates = new Set<string>([
+    path.join(resolved, 'Default', 'Preferences'),
+    path.join(resolved, 'Preferences'),
+  ])
+
+  try {
+    for (const entry of fs.readdirSync(resolved, { withFileTypes: true })) {
+      if (entry.isDirectory() && /^Profile \d+$/i.test(entry.name)) {
+        prefCandidates.add(path.join(resolved, entry.name, 'Preferences'))
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+
+  for (const prefFile of prefCandidates) {
+    if (repairSingleChromePreferencesFile(prefFile)) {
+      repaired = true
+    }
+  }
+
+  if (repairChromeLocalStateFile(path.join(resolved, 'Local State'))) {
+    repaired = true
+  }
+
+  return repaired
+}
+
+export function discoverFlowPilotProfileDirs(extraDirs: Array<string | null | undefined> = []): string[] {
+  const dirs = new Set<string>()
+  const addDir = (candidate: string | null | undefined) => {
+    const clean = candidate?.trim()
+    if (!clean) return
+    dirs.add(path.resolve(clean))
+  }
+
+  for (const extra of extraDirs) {
+    addDir(extra)
+  }
+
+  const dataDir = resolveFlowPilotDataDir()
+  const configDir = resolveFlowPilotConfigDir()
+
+  for (const baseRoot of [dataDir, configDir]) {
+    const profilesRoot = path.join(baseRoot, 'profiles')
+    addDir(path.join(profilesRoot, 'default'))
+    try {
+      if (fs.existsSync(profilesRoot)) {
+        for (const entry of fs.readdirSync(profilesRoot, { withFileTypes: true })) {
+          if (entry.isDirectory()) {
+            addDir(path.join(profilesRoot, entry.name))
+          }
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+
+    const cfgFile = path.join(baseRoot, 'config.json')
+    try {
+      if (fs.existsSync(cfgFile)) {
+        const parsed = JSON.parse(fs.readFileSync(cfgFile, 'utf8')) as { profileDir?: unknown }
+        if (typeof parsed?.profileDir === 'string' && parsed.profileDir.trim()) {
+          addDir(parsed.profileDir)
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
+  return [...dirs]
+}
+
+export function isValidFlowPilotDir(candidate: string | null | undefined): boolean {
+  const clean = candidate?.trim()
+  if (!clean) return false
+  try {
+    return fs.existsSync(path.join(clean, 'dist', 'server', 'main.js'))
+  } catch {
+    return false
+  }
+}
+
+export function detectFlowPilotInstallDir(explicitDir?: string | null): string | null {
+  const candidates: string[] = []
+  if (explicitDir?.trim()) candidates.push(path.resolve(explicitDir.trim()))
+  if (process.env.ATLAS_FLOWPILOT_DIR?.trim()) {
+    candidates.push(path.resolve(process.env.ATLAS_FLOWPILOT_DIR.trim()))
+  }
+
+  const resPath = (process as { resourcesPath?: string }).resourcesPath
+  if (resPath) {
+    candidates.push(path.join(resPath, 'flowpilot'))
+    candidates.push(path.join(resPath, '..', 'FlowPilot'))
+  }
+
+  const cwd = process.cwd()
+  candidates.push(
+    path.resolve(cwd, '..', 'FlowPilot'),
+    path.resolve(cwd, '..', 'FlowPilot-v015'),
+    path.resolve(cwd, '..', 'flowpilot'),
+    path.resolve(cwd, 'FlowPilot'),
+  )
+
+  if (process.platform === 'win32') {
+    const appData = process.env.APPDATA || path.win32.join(os.homedir(), 'AppData', 'Roaming')
+    const localAppData = process.env.LOCALAPPDATA || path.win32.join(os.homedir(), 'AppData', 'Local')
+    candidates.push(
+      'C:\\Projetos\\FlowPilot',
+      'C:\\Projetos\\FlowPilot-v015',
+      path.win32.join(appData, 'npm', 'node_modules', 'flowpilot-cli'),
+      path.win32.join(localAppData, 'FlowPilot', 'app'),
+    )
+  } else {
+    candidates.push('/usr/local/lib/node_modules/flowpilot-cli')
+  }
+
+  const seen = new Set<string>()
+  for (const dir of candidates) {
+    const normalized = path.resolve(dir)
+    const key = process.platform === 'win32' ? normalized.toLowerCase() : normalized
+    if (seen.has(key)) continue
+    seen.add(key)
+    if (isValidFlowPilotDir(normalized)) return normalized
+  }
+  return null
+}
+
+export function resolveNodeRuntime(): NodeRuntimeSpec {
+  const exeName = process.platform === 'win32' ? 'node.exe' : 'node'
+  if (path.basename(process.execPath).toLowerCase() === exeName) {
+    return { command: process.execPath }
+  }
+
+  const pathDirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean)
+  const candidates = [
+    ...pathDirs.map((dir) => path.join(dir, exeName)),
+    ...(process.platform === 'win32'
+      ? [
+          'C:\\Program Files\\nodejs\\node.exe',
+          'C:\\Program Files (x86)\\nodejs\\node.exe',
+        ]
+      : ['/opt/homebrew/bin/node', '/usr/local/bin/node', '/usr/bin/node']),
+  ]
+
+  for (const candidate of candidates) {
+    try {
+      if (fs.existsSync(candidate)) {
+        return { command: candidate }
+      }
+    } catch {
+      /* continue */
+    }
+  }
+
+  // Fallback seguro em Electron empacotado: reutiliza o runtime Node interno do próprio Electron.
+  return {
+    command: process.execPath,
+    extraEnv: { ELECTRON_RUN_AS_NODE: '1' },
+  }
+}
+
+export function resolveSelectorCompatRegisterPath(): string | null {
+  const candidates: string[] = []
+  try {
+    const moduleDir = path.dirname(fileURLToPath(import.meta.url))
+    candidates.push(path.join(moduleDir, 'flowpilot-selector-compat-register.mjs'))
+    candidates.push(path.resolve(moduleDir, '..', '..', '..', 'flowpilot-selector-compat-register.mjs'))
+  } catch {
+    /* ignore CJS fallback */
+  }
+  const resPath = (process as { resourcesPath?: string }).resourcesPath
+  if (resPath) {
+    candidates.push(path.join(resPath, 'app.asar.unpacked', 'dist-electron', 'flowpilot-selector-compat-register.mjs'))
+    candidates.push(path.join(resPath, 'flowpilot-selector-compat-register.mjs'))
+  }
+  candidates.push(path.resolve(process.cwd(), 'dist-electron', 'flowpilot-selector-compat-register.mjs'))
+  for (const candidate of candidates) {
+    try {
+      if (fs.existsSync(candidate)) return candidate
+    } catch {
+      /* ignore */
+    }
+  }
+  return null
+}
+
+/**
+ * Resolve o runtime Node já configurado com o hook ESM versionado de compatibilidade do FlowPilot,
+ * garantindo que tanto o modo manual/vídeo quanto o AI Studio iniciem o FlowPilot pronto na 1ª tentativa.
+ */
+export function resolveNodeRuntimeWithCompatHook(): NodeRuntimeSpec {
+  const base = resolveNodeRuntime()
+  const compatRegisterPath = resolveSelectorCompatRegisterPath()
+  if (!compatRegisterPath) return base
+  const importFlag = `--import=${pathToFileURL(compatRegisterPath).href}`
+  const existingNodeOptions = (process.env.NODE_OPTIONS || '').trim()
+  const mergedNodeOptions = existingNodeOptions.includes(importFlag)
+    ? existingNodeOptions
+    : [existingNodeOptions, importFlag].filter(Boolean).join(' ')
+  // Revisão ATIVA do registro versionado (rollback sem recompilar): só muda após validação/rollback registrados.
+  let activeRevision: string | null = null
+  try {
+    activeRevision = getDefaultFlowCompatStore().getActiveRevision()
+  } catch {
+    activeRevision = null
+  }
+  return {
+    command: base.command,
+    extraEnv: {
+      ...(base.extraEnv ?? {}),
+      NODE_OPTIONS: mergedNodeOptions,
+      ...(activeRevision ? { [FLOW_COMPAT_REVISION_ENV]: activeRevision } : {}),
+    },
+  }
+}
+
+export interface FlowPilotServiceDeps {
+  fetchImpl?: typeof fetch
+  spawnImpl?: (
+    command: string,
+    args: readonly string[],
+    options: SpawnOptions,
+  ) => ReturnType<typeof spawn>
+  detectDir?: (explicitDir?: string | null) => string | null
+  resolveNode?: () => NodeRuntimeSpec
+  openExternalUrl?: (url: string) => Promise<void>
+  logPath?: string
+}
+
+export class FlowPilotServiceManager {
+  private readonly fetchImpl: typeof fetch
+  private readonly spawnImpl: NonNullable<FlowPilotServiceDeps['spawnImpl']>
+  private readonly detectDir: (explicitDir?: string | null) => string | null
+  private readonly resolveNode: () => NodeRuntimeSpec
+  private readonly openExternalUrl?: (url: string) => Promise<void>
+  private readonly customLogPath?: string
+  private inFlightStart: Promise<FlowPilotEnsureStartResult> | null = null
+
+  constructor(deps: FlowPilotServiceDeps = {}) {
+    this.fetchImpl = deps.fetchImpl ?? fetch
+    this.spawnImpl = deps.spawnImpl ?? spawn
+    this.detectDir = deps.detectDir ?? detectFlowPilotInstallDir
+    this.resolveNode = deps.resolveNode ?? resolveNodeRuntimeWithCompatHook
+    this.openExternalUrl = deps.openExternalUrl
+    this.customLogPath = deps.logPath
+  }
+
+  detectInstallDir(explicitDir?: string | null): string | null {
+    return this.detectDir(explicitDir)
+  }
+
+  repairChromeProfiles(extraProfileDirs: Array<string | null | undefined> = []): number {
+    let count = 0
+    for (const dir of discoverFlowPilotProfileDirs(extraProfileDirs)) {
+      if (repairChromeProfileDir(dir)) count += 1
+    }
+    return count
+  }
+
+  async isHealthy(httpUrl: string, timeoutMs = 1000): Promise<boolean> {
+    if (!isLoopbackHttpUrl(httpUrl)) return false
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    try {
+      const base = httpUrl.replace(/\/+$/, '')
+      const res = await this.fetchImpl(`${base}/health`, {
+        method: 'GET',
+        signal: controller.signal,
+      })
+      return res.ok
+    } catch {
+      return false
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  async ensureStarted(opts: {
+    httpUrl: string
+    installDir?: string | null
+    timeoutMs?: number
+  }): Promise<FlowPilotEnsureStartResult> {
+    if (this.inFlightStart) return this.inFlightStart
+    this.inFlightStart = this.doEnsureStarted(opts).finally(() => {
+      this.inFlightStart = null
+    })
+    return this.inFlightStart
+  }
+
+  private async doEnsureStarted(opts: {
+    httpUrl: string
+    installDir?: string | null
+    timeoutMs?: number
+  }): Promise<FlowPilotEnsureStartResult> {
+    if (!isLoopbackHttpUrl(opts.httpUrl)) {
+      return {
+        started: false,
+        alreadyRunning: false,
+        installDir: null,
+        logPath: null,
+        error: 'A URL do FlowPilot deve apontar para 127.0.0.1 ou localhost.',
+      }
+    }
+
+    const installDir = this.detectDir(opts.installDir)
+    let logPath = this.customLogPath ?? resolveFlowPilotLogPath()
+
+    // Limpa estado "Crashed" do perfil Chrome antes de qualquer abertura/conexão do FlowPilot
+    this.repairChromeProfiles()
+
+    if (await this.isHealthy(opts.httpUrl)) {
+      return { started: false, alreadyRunning: true, installDir, logPath }
+    }
+
+    if (!installDir) {
+      return {
+        started: false,
+        alreadyRunning: false,
+        installDir: null,
+        logPath,
+        error:
+          'Pasta do FlowPilot (dist/server/main.js) não encontrada automaticamente. Selecione a pasta do FlowPilot abaixo.',
+      }
+    }
+
+    const entry = path.join(installDir, 'dist', 'server', 'main.js')
+    const runtime = this.resolveNode()
+    let fd: number | undefined
+    try {
+      try {
+        fs.mkdirSync(path.dirname(logPath), { recursive: true })
+        fd = fs.openSync(logPath, 'a')
+      } catch {
+        logPath = path.join(os.tmpdir(), 'atlas-flowpilot-service.log')
+        fd = fs.openSync(logPath, 'a')
+      }
+      const child = this.spawnImpl(runtime.command, [entry], {
+        cwd: installDir,
+        detached: true,
+        windowsHide: true,
+        stdio: ['ignore', fd, fd],
+        env: runtime.extraEnv ? { ...process.env, ...runtime.extraEnv } : process.env,
+      })
+      child.on('error', () => undefined)
+      child.unref()
+    } catch (error) {
+      return {
+        started: false,
+        alreadyRunning: false,
+        installDir,
+        logPath,
+        error:
+          error instanceof Error
+            ? `Não foi possível iniciar o FlowPilot: ${error.message}`
+            : 'Não foi possível iniciar o FlowPilot em segundo plano.',
+      }
+    } finally {
+      if (fd !== undefined) {
+        try {
+          fs.closeSync(fd)
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+
+    const deadline = Date.now() + (opts.timeoutMs ?? 12_000)
+    while (Date.now() < deadline) {
+      if (await this.isHealthy(opts.httpUrl, 800)) {
+        return { started: true, alreadyRunning: false, installDir, logPath }
+      }
+      await new Promise((r) => setTimeout(r, 250))
+    }
+
+    const waitSec = Math.max(1, Math.round((opts.timeoutMs ?? 12_000) / 1000))
+    return {
+      started: false,
+      alreadyRunning: false,
+      installDir,
+      logPath,
+      error: `O FlowPilot foi iniciado, mas não respondeu em ${opts.httpUrl} após ${waitSec}s. Verifique ${logPath}.`,
+    }
+  }
+
+  async stopService(opts: {
+    httpUrl: string
+    token?: string | null
+  }): Promise<FlowPilotStopResult> {
+    if (!isLoopbackHttpUrl(opts.httpUrl)) {
+      return { stopped: false, wasRunning: false, error: 'URL não é loopback local.' }
+    }
+    if (!(await this.isHealthy(opts.httpUrl, 700))) {
+      return { stopped: false, wasRunning: false }
+    }
+    try {
+      const base = opts.httpUrl.replace(/\/+$/, '')
+      const url = new URL(base)
+      const headers: Record<string, string> = { Host: url.host }
+      if (opts.token) headers.Authorization = `Bearer ${opts.token}`
+      await this.fetchImpl(`${base}/shutdown`, { method: 'POST', headers })
+      const deadline = Date.now() + 5_000
+      while (Date.now() < deadline) {
+        if (!(await this.isHealthy(opts.httpUrl, 400))) {
+          this.repairChromeProfiles()
+          return { stopped: true, wasRunning: true }
+        }
+        await new Promise((r) => setTimeout(r, 200))
+      }
+      this.repairChromeProfiles()
+      return { stopped: true, wasRunning: true }
+    } catch (error) {
+      return {
+        stopped: false,
+        wasRunning: true,
+        error: error instanceof Error ? error.message : 'Falha ao encerrar o FlowPilot.',
+      }
+    }
+  }
+
+  async openLogin(opts: { installDir?: string | null; extraProfileDirs?: Array<string | null | undefined> }): Promise<FlowPilotOpenLoginResult> {
+    this.repairChromeProfiles(opts.extraProfileDirs)
+    const installDir = this.detectDir(opts.installDir)
+    const cliEntry = installDir ? path.join(installDir, 'dist', 'cli', 'index.js') : null
+
+    if (installDir && cliEntry && fs.existsSync(cliEntry)) {
+      const runtime = this.resolveNode()
+      return await new Promise<FlowPilotOpenLoginResult>((resolve) => {
+        let stdout = ''
+        let stderr = ''
+        let settled = false
+        const child = this.spawnImpl(runtime.command, [cliEntry, 'login', '--json'], {
+          cwd: installDir,
+          windowsHide: true,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          env: runtime.extraEnv ? { ...process.env, ...runtime.extraEnv } : process.env,
+        })
+        const finish = (res: FlowPilotOpenLoginResult) => {
+          if (settled) return
+          settled = true
+          resolve(res)
+        }
+        const timer = setTimeout(() => {
+          finish({
+            launched: true,
+            profileDir: path.join(resolveFlowPilotDataDir(), 'profiles', 'default'),
+            message:
+              'Chrome aberto no perfil dedicado do FlowPilot. Faça login no Google Flow e depois clique em Verificar sessão.',
+          })
+        }, 5_000)
+        child.stdout?.on('data', (chunk: Buffer) => {
+          stdout += chunk.toString('utf8')
+        })
+        child.stderr?.on('data', (chunk: Buffer) => {
+          stderr += chunk.toString('utf8')
+        })
+        child.on('error', (err) => {
+          clearTimeout(timer)
+          finish({
+            launched: false,
+            profileDir: null,
+            message: `Não foi possível abrir o login pelo FlowPilot: ${err.message}`,
+          })
+        })
+        child.on('close', (code) => {
+          clearTimeout(timer)
+          let parsedProfile: string | null = null
+          try {
+            const parsed = JSON.parse(stdout.trim()) as { profileDir?: string }
+            if (parsed.profileDir) parsedProfile = parsed.profileDir
+          } catch {
+            /* ignore */
+          }
+          if (code === 0 || parsedProfile) {
+            finish({
+              launched: true,
+              profileDir: parsedProfile,
+              message:
+                'Chrome aberto no Google Flow com o perfil dedicado do FlowPilot. Conclua o login na janela aberta e depois clique em "Conectar / Verificar sessão".',
+            })
+            return
+          }
+          finish({
+            launched: false,
+            profileDir: parsedProfile,
+            message:
+              stderr.trim() ||
+              `Falha ao abrir o Chrome de login (código ${String(code ?? 'desconhecido')}).`,
+          })
+        })
+      })
+    }
+
+    if (this.openExternalUrl) {
+      await this.openExternalUrl('https://flow.google.com/?hl=en')
+      return {
+        launched: true,
+        profileDir: null,
+        message: 'Google Flow aberto no navegador padrão. Configure a pasta do FlowPilot para usar o perfil dedicado.',
+      }
+    }
+
+    return {
+      launched: false,
+      profileDir: null,
+      message: 'Instalação local do FlowPilot não encontrada para abrir o perfil dedicado.',
+    }
+  }
+}

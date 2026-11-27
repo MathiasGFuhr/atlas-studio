@@ -12,10 +12,13 @@ import {
   setMainWindow,
 } from './boot'
 import { flushDatabasePersist } from './db/database'
+import { stopElectronInProcessCentralBroker } from './services/aiStudio/mcp/atlasCentralBroker'
 import { killActiveFfmpegProcesses } from './services/audio/ffmpeg'
 import { killActiveTranscribeProcesses } from './services/shorts/transcribeLocal'
 import { teamChatService } from './services/teamChat/teamChatService'
 import { comfyQueueService, remapActiveComfyOutputDirs } from './services/comfy'
+import { flowStudioService } from './services/flow'
+import { flowVideoQueueService } from './services/flow/video/FlowVideoQueueService'
 import {
   registerAtlasMediaScheme,
 } from './services/media/atlasMediaProtocol'
@@ -30,6 +33,13 @@ import {
 let splashController: SplashController | null = null
 
 registerAtlasMediaScheme()
+
+// Isolamento completo de userData (SQLite + cache Chromium) quando ATLAS_USER_DATA_DIR é informado.
+if (process.env.ATLAS_USER_DATA_DIR?.trim()) {
+  const isolatedUserData = path.resolve(process.env.ATLAS_USER_DATA_DIR.trim())
+  fs.mkdirSync(isolatedUserData, { recursive: true })
+  app.setPath('userData', isolatedUserData)
+}
 
 // Nome exibido + pasta userData correta no Windows (não o slug npm).
 if (app.isPackaged) {
@@ -68,7 +78,7 @@ function createWindow() {
       preload: preloadPath,
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
     },
   })
   setMainWindow(mainWindow)
@@ -215,6 +225,7 @@ app.on('window-all-closed', () => {
 })
 
 app.on('before-quit', () => {
+  void stopElectronInProcessCentralBroker().catch(() => undefined)
   try {
     flushDatabasePersist()
   } catch (error) {
@@ -224,6 +235,8 @@ app.on('before-quit', () => {
   splashController = null
   teamChatService.stop()
   comfyQueueService.stop()
+  flowStudioService.stop()
+  flowVideoQueueService.stop()
   killActiveFfmpegProcesses()
   killActiveTranscribeProcesses()
   void getCodexService()?.disconnect()

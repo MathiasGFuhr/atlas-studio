@@ -1,0 +1,231 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import {
+  FLOW_COMPAT_BASELINE_REVISION,
+  FlowCompatStore,
+  buildAntigravityCompatBrief,
+  buildFlowCapabilityReport,
+  classifyFlowSelftest,
+  diagnoseComposerFromInventory,
+  isSelectorSafeToUse,
+  validateActivationEvidence,
+  type FlowCompatValidationEvidence,
+  type FlowSelftestLike,
+} from './flowCompatEngine'
+import {
+  FLOW_COMPAT_REVISION_ENV,
+  LATEST_FLOW_COMPAT_REVISION,
+  REQUIRED_CAPABILITIES_FOR_IMAGE_GENERATION,
+  resolveActiveFlowCompatRevision,
+  rulesForRevision,
+} from './flowCompatRegistry'
+import { transformFlowPilotModuleSource } from '../flowPilotSelectorCompatHooks'
+
+/** Selftest REAL de 26/11/2026 (projeto 859f5d9d…, modo agente ligado): falha nos controles do composer clássico. */
+const SELFTEST_2026_11_26: FlowSelftestLike = {
+  passed: false,
+  checks: [
+    { name: 'signed-in', passed: true },
+    { name: 'project', passed: true, detail: 'opened project 3bdaf49a' },
+    { name: 'agent-mode-off', passed: true },
+    { name: 'selector:promptBox', passed: true },
+    { name: 'selector:submitButton', passed: true },
+    { name: 'selector:settingsTrigger', passed: false, detail: 'Not found: Settings pill with aria-label "Settings trigger"' },
+    { name: 'references-entry', passed: true },
+    { name: 'settings-popover', passed: false, detail: 'The Flow settings popover did not open.' },
+    { name: 'credit-line', passed: false, detail: 'Timeout 3000ms exceeded' },
+    { name: 'model-menu', passed: false, detail: 'Timeout 2000ms exceeded' },
+    { name: 'overlays-closed', passed: true },
+  ],
+}
+
+/** Inventário REAL do DOM (diagnóstico de 26/11/2026): composer de agente ativo, interruptor "Flow Agent" pressionado. */
+const INVENTORY_2026_11_26 = {
+  customTags: ['flow-agent-mode-switch', 'flow-creative-agent-prompt-box', 'flow-prompt-box', 'flow-base-prompt-box', 'flow-add-menu'],
+  promptBoxButtons: [
+    { ariaLabel: 'Use side panel', ariaPressed: null, text: 'right_panel_open Use side panel', chain: 'div<div<flow-agent-response-header' },
+    { ariaLabel: 'Add ingredients to the prompt box', ariaPressed: null, text: 'add', chain: 'div<flow-add-menu<div' },
+    { ariaLabel: 'Agent settings', ariaPressed: null, text: 'settings_2', chain: 'div<div<div' },
+    { ariaLabel: 'Flow Agent', ariaPressed: 'true', text: 'spark', chain: 'flow-agent-mode-switch<div<div' },
+    { ariaLabel: 'Start generation', ariaPressed: null, text: 'arrow_forward', chain: 'flow-generate-icon-button<span<div' },
+  ],
+}
+
+function validEvidence(revision: string): FlowCompatValidationEvidence {
+  return {
+    revision,
+    validatedAt: new Date().toISOString(),
+    selftestPassed: true,
+    allRequiredCapabilitiesAvailable: true,
+    requiredMissing: [],
+    noGenerationSubmitted: true,
+    creditsSpent: 0,
+    appliedRules: rulesForRevision(revision as 'selector-v6').map((r) => r.ruleId),
+    unmatchedRules: [],
+  }
+}
+
+describe('Atlas Flow Compatibility Engine', () => {
+  let dir = ''
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-flow-compat-'))
+  })
+  afterEach(() => {
+    delete process.env[FLOW_COMPAT_REVISION_ENV]
+    if (dir && fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('registro versionado é cumulativo e a revisão ativa vem do ambiente (rollback sem recompilar)', () => {
+    expect(rulesForRevision('selector-v5')).toHaveLength(9)
+    expect(rulesForRevision('selector-v6')).toHaveLength(12)
+    expect(rulesForRevision('selector-v6').map((r) => r.ruleId)).toContain('selectors.agentToggleFlowAgentLabel')
+    expect(rulesForRevision('selector-v6').map((r) => r.ruleId)).toContain('realDriver.stabilizeGridAfterReferenceUpload')
+    expect(rulesForRevision('selector-v5').map((r) => r.ruleId)).not.toContain('selectors.agentToggleFlowAgentLabel')
+    expect(resolveActiveFlowCompatRevision({})).toBe(LATEST_FLOW_COMPAT_REVISION)
+    expect(resolveActiveFlowCompatRevision({ [FLOW_COMPAT_REVISION_ENV]: 'selector-v5' })).toBe('selector-v5')
+    expect(resolveActiveFlowCompatRevision({ [FLOW_COMPAT_REVISION_ENV]: 'selector-v99' })).toBe(LATEST_FLOW_COMPAT_REVISION)
+
+    // Com a revisão v5 ativa, as regras v6 NÃO são aplicadas (rollback efetivo no hook)
+    const sample = `    agentToggle: {
+        locate: (page) => page.locator("flow-prompt-box").getByRole("button", { name: "Agent", exact: true }),
+    },`
+    process.env[FLOW_COMPAT_REVISION_ENV] = 'selector-v5'
+    expect(transformFlowPilotModuleSource('file:///FP/dist/flow/selectors.js', sample)).toContain('{ name: "Agent", exact: true }')
+    process.env[FLOW_COMPAT_REVISION_ENV] = 'selector-v6'
+    expect(transformFlowPilotModuleSource('file:///FP/dist/flow/selectors.js', sample)).toContain('flow-agent-mode-switch')
+  })
+
+  it('classifica sem presumir atualização do Flow: sessão, navegação, carregamento, composer e seletor', () => {
+    const real = classifyFlowSelftest(SELFTEST_2026_11_26)
+    expect(real.category).toBe('composer_controls_unavailable')
+    expect(real.needsDomDiagnostic).toBe(true)
+    expect(real.failedChecks).toEqual(['selector:settingsTrigger', 'settings-popover', 'credit-line', 'model-menu'])
+
+    const mk = (names: string[]): FlowSelftestLike => ({
+      passed: false,
+      checks: names.map((name) => ({ name, passed: false })),
+    })
+    expect(classifyFlowSelftest(mk(['signed-in'])).category).toBe('session')
+    expect(classifyFlowSelftest(mk(['project'])).category).toBe('navigation')
+    expect(classifyFlowSelftest(mk(['selector:promptBox', 'selector:submitButton'])).category).toBe('page_loading')
+    expect(classifyFlowSelftest(mk(['references-entry'])).category).toBe('selector_incompatibility')
+    expect(classifyFlowSelftest({ passed: true, checks: [{ name: 'signed-in', passed: true }] }).category).toBe('none')
+    expect(classifyFlowSelftest(null).category).toBe('page_loading')
+  })
+
+  it('diagnostica pelo DOM real: modo agente ligado + interruptor renomeado; v6 reconhece, v5 não; ambiguidade proíbe clique', () => {
+    const diag = diagnoseComposerFromInventory(INVENTORY_2026_11_26)
+    expect(diag.cause).toBe('agent_mode_on_selector_mismatch')
+    expect(diag.v5AgentToggleWouldMatch).toBe(false)
+    expect(diag.v6AgentToggleWouldMatch).toBe(true)
+    expect(diag.agentToggleCandidates).toBe(1)
+    expect(diag.ambiguous).toBe(false)
+    expect(isSelectorSafeToUse(diag.agentToggleCandidates).safe).toBe(true)
+
+    const ambiguous = diagnoseComposerFromInventory({
+      ...INVENTORY_2026_11_26,
+      promptBoxButtons: [
+        ...INVENTORY_2026_11_26.promptBoxButtons,
+        { ariaLabel: 'Agent', ariaPressed: 'true', text: 'spark', chain: 'div<div<flow-prompt-box' },
+      ],
+    })
+    expect(ambiguous.ambiguous).toBe(true)
+    expect(isSelectorSafeToUse(ambiguous.agentToggleCandidates).safe).toBe(false)
+    expect(isSelectorSafeToUse(0).safe).toBe(false)
+
+    const classic = diagnoseComposerFromInventory({ customTags: ['flow-prompt-box'], promptBoxButtons: [] })
+    expect(classic.cause).toBe('classic_composer_present')
+  })
+
+  it('relatório de capacidades marca ausentes e não comprovadas; brief do Antigravity traz as restrições obrigatórias', () => {
+    const report = buildFlowCapabilityReport(SELFTEST_2026_11_26, 'selector-v5')
+    expect(report.allRequiredAvailable).toBe(false)
+    expect(report.requiredMissing).toEqual(expect.arrayContaining(['settings_panel', 'model_selection', 'output_count']))
+    expect(report.capabilities.session.status).toBe('available')
+    expect(report.capabilities.cost_quote.status).toBe('unavailable')
+    expect(REQUIRED_CAPABILITIES_FOR_IMAGE_GENERATION).toContain('agent_mode_control')
+
+    const brief = buildAntigravityCompatBrief({
+      generatedAtIso: '2026-11-26T00:00:00.000Z',
+      activeRevision: 'selector-v5',
+      classification: classifyFlowSelftest(SELFTEST_2026_11_26),
+      capabilityReport: report,
+      composerDiagnosis: diagnoseComposerFromInventory(INVENTORY_2026_11_26),
+      selftestChecks: SELFTEST_2026_11_26.checks,
+    })
+    expect(brief).toContain('agent_mode_on_selector_mismatch')
+    expect(brief).toContain('Nenhum clique especulativo')
+    expect(brief).toContain('Start generation')
+    expect(brief).toContain('validate')
+  })
+
+  it('só ativa revisão com validação completa; mantém histórico e permite rollback com motivo', () => {
+    const store = new FlowCompatStore(dir)
+    expect(store.getActiveRevision()).toBe(FLOW_COMPAT_BASELINE_REVISION)
+
+    // Sem evidência, com autoteste reprovado, com geração/créditos ou com regra não casada: REJEITADA
+    expect(() => store.activateRevision('selector-v6', undefined as never)).toThrow(/REVISION_VALIDATION_REQUIRED/)
+    expect(() =>
+      store.activateRevision('selector-v6', { ...validEvidence('selector-v6'), selftestPassed: false }),
+    ).toThrow(/autoteste/)
+    expect(() =>
+      store.activateRevision('selector-v6', { ...validEvidence('selector-v6'), creditsSpent: 1 }),
+    ).toThrow(/créditos/)
+    expect(() =>
+      store.activateRevision('selector-v6', { ...validEvidence('selector-v6'), noGenerationSubmitted: false }),
+    ).toThrow(/geração/)
+    expect(() =>
+      store.activateRevision('selector-v6', { ...validEvidence('selector-v6'), unmatchedRules: ['x.y'] }),
+    ).toThrow(/não casaram/)
+    expect(() =>
+      store.activateRevision('selector-v6', { ...validEvidence('selector-v5') }),
+    ).toThrow(/revisão "selector-v5"/)
+    expect(store.getActiveRevision()).toBe('selector-v5')
+    expect(validateActivationEvidence(validEvidence('selector-v6'), 'selector-v6')).toEqual([])
+
+    store.activateRevision('selector-v6', validEvidence('selector-v6'))
+    expect(store.getActiveRevision()).toBe('selector-v6')
+
+    expect(() => store.rollbackTo('selector-v5', 'x')).toThrow(/ROLLBACK_REASON_REQUIRED/)
+    expect(() => store.rollbackTo('selector-v0', 'motivo válido')).toThrow(/REVISION_UNKNOWN/)
+    store.rollbackTo('selector-v5', 'Regressão detectada após atualização do Flow.')
+    expect(store.getActiveRevision()).toBe('selector-v5')
+
+    const actions = store.load().history.map((h) => h.action)
+    expect(actions.filter((a) => a === 'activation_rejected')).toHaveLength(6)
+    expect(actions).toContain('activated')
+    expect(actions).toContain('rolled_back')
+    // Persistência e telemetria em disco
+    expect(new FlowCompatStore(dir).getActiveRevision()).toBe('selector-v5')
+    const telemetry = fs.readFileSync(path.join(dir, 'telemetry.jsonl'), 'utf8').trim().split('\n')
+    expect(telemetry.length).toBeGreaterThanOrEqual(8)
+  })
+
+  it('bloqueia de forma persistente após incompatibilidade repetida, exceto problemas de sessão/navegação; ativação validada libera', () => {
+    const store = new FlowCompatStore(dir)
+    const fail = (category: 'session' | 'composer_controls_unavailable') =>
+      store.recordCheck({ compatible: false, category, failedChecks: ['model-menu'], revision: 'selector-v5' })
+
+    fail('session')
+    fail('session')
+    fail('session')
+    expect(store.isBlocked()).toBeNull() // sessão expirada nunca bloqueia a integração
+
+    store.recordCheck({ compatible: true, category: 'none', failedChecks: [], revision: 'selector-v5' })
+    expect(store.load().consecutiveFailures).toBe(0)
+
+    fail('composer_controls_unavailable')
+    expect(store.isBlocked()).toBeNull()
+    const state = fail('composer_controls_unavailable')
+    expect(state.blocked?.category).toBe('composer_controls_unavailable')
+    expect(store.isBlocked()).not.toBeNull()
+
+    // Uma checagem "verde" isolada NÃO libera o bloqueio; só ativação validada ou rollback registrado
+    store.recordCheck({ compatible: true, category: 'none', failedChecks: [], revision: 'selector-v5' })
+    expect(store.isBlocked()).not.toBeNull()
+    store.activateRevision('selector-v6', validEvidence('selector-v6'))
+    expect(store.isBlocked()).toBeNull()
+  })
+})

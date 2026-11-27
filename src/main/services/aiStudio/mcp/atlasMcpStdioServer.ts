@@ -1,0 +1,204 @@
+import type { Readable, Writable } from 'node:stream'
+import { AtlasToolsExecutor, type ExecutionAuthContext } from '../AtlasToolsExecutor'
+
+export interface JsonRpcRequest {
+  jsonrpc: '2.0'
+  id?: string | number | null
+  method: string
+  params?: Record<string, unknown>
+}
+
+export interface JsonRpcResponse {
+  jsonrpc: '2.0'
+  id: string | number | null
+  result?: unknown
+  error?: { code: number; message: string; data?: unknown }
+}
+
+export interface McpAuditEvent {
+  ts: string
+  direction: 'request' | 'response'
+  latencyMs?: number
+  payload: unknown
+}
+
+export const ATLAS_MCP_PROTOCOL_VERSION = '2025-03-26'
+
+/**
+ * Servidor MCP local sobre Stdio (JSON-RPC 2.0, newline-delimited conforme especificação MCP),
+ * expondo o catálogo tipado do `AtlasToolsExecutor` para o Antigravity sem expor portas externas.
+ */
+export class AtlasMcpStdioServer {
+  constructor(
+    private readonly executor: AtlasToolsExecutor = new AtlasToolsExecutor(),
+    private readonly hooks?: {
+      authContext?: ExecutionAuthContext
+      onAfterToolCall?: (toolName: string) => void | Promise<void>
+      onAuditEvent?: (event: McpAuditEvent) => void
+    },
+  ) {}
+
+  async handleMessage(msg: JsonRpcRequest): Promise<JsonRpcResponse | null> {
+    const startedAt = Date.now()
+    this.hooks?.onAuditEvent?.({
+      ts: new Date(startedAt).toISOString(),
+      direction: 'request',
+      payload: msg,
+    })
+
+    if (!msg || typeof msg !== 'object' || typeof msg.method !== 'string') {
+      const invalid: JsonRpcResponse = {
+        jsonrpc: '2.0',
+        id: msg?.id ?? null,
+        error: { code: -32600, message: 'Invalid JSON-RPC request' },
+      }
+      this.hooks?.onAuditEvent?.({
+        ts: new Date().toISOString(),
+        direction: 'response',
+        latencyMs: Date.now() - startedAt,
+        payload: invalid,
+      })
+      return invalid
+    }
+
+    // Notificações JSON-RPC (sem id) não recebem resposta
+    if (msg.id === undefined) {
+      return null
+    }
+
+    let response: JsonRpcResponse
+    try {
+      if (msg.method === 'initialize') {
+        const requestedVersion =
+          typeof msg.params?.protocolVersion === 'string'
+            ? msg.params.protocolVersion
+            : ATLAS_MCP_PROTOCOL_VERSION
+        response = {
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: {
+            protocolVersion: requestedVersion,
+            capabilities: {
+              tools: { listChanged: false },
+            },
+            serverInfo: {
+              name: 'atlas-ai-studio-mcp',
+              version: '2.0.0',
+            },
+          },
+        }
+      } else if (msg.method === 'ping') {
+        response = { jsonrpc: '2.0', id: msg.id, result: {} }
+      } else if (msg.method === 'tools/list') {
+        const tools = this.executor.listDescriptors().map((d) => ({
+          name: d.name,
+          description: d.description,
+          inputSchema: d.inputJsonSchema,
+          annotations: {
+            readOnlyHint: d.readOnly,
+            destructiveHint: d.paidExternal,
+          },
+        }))
+        response = {
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: { tools },
+        }
+      } else if (msg.method === 'tools/call') {
+        const name = typeof msg.params?.name === 'string' ? msg.params.name.trim() : ''
+        const args = msg.params?.arguments ?? {}
+        if (!name) {
+          response = {
+            jsonrpc: '2.0',
+            id: msg.id,
+            error: { code: -32602, message: 'Missing tool name in tools/call' },
+          }
+        } else {
+          const envelope = await this.executor.execute(name, args, this.hooks?.authContext)
+          await this.hooks?.onAfterToolCall?.(name)
+          const isError =
+            envelope.status === 'fatal_error' ||
+            envelope.status === 'conflict' ||
+            envelope.status === 'needs_approval' ||
+            envelope.status === 'auth_expired'
+          response = {
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: {
+              isError,
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify(envelope),
+                },
+              ],
+              structuredContent: envelope,
+            },
+          }
+        }
+      } else {
+        response = {
+          jsonrpc: '2.0',
+          id: msg.id,
+          error: { code: -32601, message: `Method not found: ${msg.method}` },
+        }
+      }
+    } catch (error) {
+      response = {
+        jsonrpc: '2.0',
+        id: msg.id,
+        error: {
+          code: -32603,
+          message: error instanceof Error ? error.message : String(error),
+        },
+      }
+    }
+
+    this.hooks?.onAuditEvent?.({
+      ts: new Date().toISOString(),
+      direction: 'response',
+      latencyMs: Date.now() - startedAt,
+      payload: response,
+    })
+    return response
+  }
+
+  attachStreams(input: Readable, output: Writable): () => void {
+    let buffer = ''
+    let chain = Promise.resolve()
+
+    const onData = (chunk: Buffer | string) => {
+      buffer += typeof chunk === 'string' ? chunk : chunk.toString('utf8')
+      let newlineIdx = buffer.indexOf('\n')
+      while (newlineIdx >= 0) {
+        const line = buffer.slice(0, newlineIdx).trim()
+        buffer = buffer.slice(newlineIdx + 1)
+        newlineIdx = buffer.indexOf('\n')
+        if (!line || line.startsWith('Content-Length:')) continue
+
+        // Serializa execução para evitar corrida de escrita no SQLite em lote de tool calls simultâneos
+        chain = chain.then(async () => {
+          try {
+            const parsed = JSON.parse(line) as JsonRpcRequest
+            const response = await this.handleMessage(parsed)
+            if (response) {
+              output.write(`${JSON.stringify(response)}\n`)
+            }
+          } catch {
+            output.write(
+              `${JSON.stringify({
+                jsonrpc: '2.0',
+                id: null,
+                error: { code: -32700, message: 'Parse error' },
+              })}\n`,
+            )
+          }
+        })
+      }
+    }
+    input.on('data', onData)
+    return () => {
+      input.off('data', onData)
+    }
+  }
+}

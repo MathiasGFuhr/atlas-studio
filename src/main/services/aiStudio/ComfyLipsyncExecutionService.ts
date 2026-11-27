@@ -1,0 +1,582 @@
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import type { AiStudioApproval } from '../../../shared/aiStudio/types'
+import type { ToolResultEnvelope } from '../../../shared/aiStudio/contracts'
+import {
+  buildComfySceneWorkflow,
+  comfyOutputPrefix,
+  comfyRunpodProxyUrl,
+  comfyUploadName,
+  pickComfyVideoOutput,
+  randomComfySeed,
+} from '../../../shared/comfy'
+import { comfyDurationSeconds } from '../../../shared/lipSyncRefs'
+import {
+  POC_4C_LIPSYNC_WORKFLOW_SELECTION,
+  resolveLipsyncWorkflowProfile,
+  verifyWorkflowCompilationPreservesFixedParameters,
+  type LipsyncWorkflowSelection,
+} from '../../../shared/aiStudio/lipsyncWorkflowProfiles'
+import { aiStudioRepository } from '../../repositories/aiStudioRepository'
+import { projectRepository } from '../../repositories/projectRepository'
+import { ComfyClient, comfyExecutionError } from '../comfy/ComfyClient'
+import { sqliteComfyStore } from '../comfy/comfyStore'
+import { RunpodClientV2 } from '../comfy/runpod/RunpodClientV2'
+import { summarizeV2Pod } from '../comfy/runpod/mapRunpodV2'
+import { runFfmpegResult } from '../audio/ffmpeg'
+import { probeVideo } from '../media/ffmpegVideo'
+import {
+  AiStudioAsyncJobManager,
+  defaultAiStudioAsyncJobManager,
+} from './AiStudioAsyncJobManager'
+import { withSerializedDbMutation } from './dbMutationSerializer'
+import {
+  resolveSafeProjectPath,
+  toProjectRelativePath,
+  writeAtomicJsonArtifact,
+} from './projectWorkspaceLayout'
+import {
+  defaultRunpodPilotWatchdog,
+  type RunpodPilotWatchdog,
+} from './RunpodPilotWatchdog'
+
+export interface ComfyLipsyncDeps {
+  getRunpodApiKey?: () => string
+  getComfyAuthToken?: () => string
+  createRunpodClient?: (apiKey: string) => RunpodClientV2
+  createComfyClient?: (baseUrl: string, authToken?: string) => ComfyClient
+  watchdog?: RunpodPilotWatchdog
+  asyncJobManager?: AiStudioAsyncJobManager
+}
+
+async function trimVideoToExactDuration(videoPath: string, targetDurationSec: number): Promise<void> {
+  if (!Number.isFinite(targetDurationSec) || targetDurationSec <= 0.2) return
+  const tmpOut = `${videoPath}.trimmed.mp4`
+  const res = await runFfmpegResult(
+    ['-y', '-i', videoPath, '-t', targetDurationSec.toFixed(3), '-c', 'copy', tmpOut],
+    { timeoutMs: 60_000 },
+  )
+  if (res.code === 0 && fs.existsSync(tmpOut)) {
+    fs.renameSync(tmpOut, videoPath)
+  } else if (fs.existsSync(tmpOut)) {
+    fs.unlinkSync(tmpOut)
+  }
+}
+
+export class ComfyLipsyncExecutionService {
+  private readonly deps: ComfyLipsyncDeps
+
+  constructor(deps: ComfyLipsyncDeps = {}) {
+    this.deps = deps
+  }
+
+  private resolveApiKey(): string {
+    if (this.deps.getRunpodApiKey) return this.deps.getRunpodApiKey().trim()
+    try {
+      const fromStore = sqliteComfyStore.getRunpodApiKey().trim()
+      if (fromStore) return fromStore
+    } catch {
+      /* fora do Electron ou DB sem chave */
+    }
+    return (process.env.RUNPOD_API_KEY ?? '').trim()
+  }
+
+  private resolveComfyAuthToken(): string {
+    if (this.deps.getComfyAuthToken) return this.deps.getComfyAuthToken().trim()
+    try {
+      return sqliteComfyStore.getComfyAuthTokenSafe().trim()
+    } catch {
+      return ''
+    }
+  }
+
+  async preflightRunpodAndComfy(input?: {
+    preferredPodId?: string
+    comfyBaseUrlOverride?: string
+  }): Promise<{
+    runpodApiKeyAvailable: boolean
+    comfyDirectUrlAvailable: boolean
+    pod: {
+      id: string
+      name: string
+      status: string
+      gpuType: string | null
+      costPerHr: number | null
+      comfyUrl: string | null
+    } | null
+    comfyReachable: boolean
+    error?: string
+  }> {
+    const directUrl = input?.comfyBaseUrlOverride?.trim() || ''
+    if (directUrl) {
+      try {
+        const client =
+          this.deps.createComfyClient?.(directUrl, this.resolveComfyAuthToken()) ??
+          new ComfyClient(directUrl, { authToken: this.resolveComfyAuthToken() })
+        await client.systemStatsRaw()
+        return {
+          runpodApiKeyAvailable: Boolean(this.resolveApiKey()),
+          comfyDirectUrlAvailable: true,
+          pod: null,
+          comfyReachable: true,
+        }
+      } catch (err) {
+        return {
+          runpodApiKeyAvailable: Boolean(this.resolveApiKey()),
+          comfyDirectUrlAvailable: false,
+          pod: null,
+          comfyReachable: false,
+          error: err instanceof Error ? err.message : String(err),
+        }
+      }
+    }
+
+    const apiKey = this.resolveApiKey()
+    if (!apiKey) {
+      return {
+        runpodApiKeyAvailable: false,
+        comfyDirectUrlAvailable: false,
+        pod: null,
+        comfyReachable: false,
+        error:
+          'Chave API RunPod indisponível neste processo (chave do modo manual protegida por DPAPI/Electron).',
+      }
+    }
+
+    try {
+      const rp = this.deps.createRunpodClient?.(apiKey) ?? new RunpodClientV2({ apiKey })
+      const pods = await rp.listPods()
+      const summarized = pods.map((p) => summarizeV2Pod(p))
+      const preferred =
+        (input?.preferredPodId
+          ? summarized.find((p) => p.id === input.preferredPodId)
+          : null) ??
+        summarized.find((p) => /ltx|rtx\s*pro\s*4500|blackwell|comfy/i.test(`${p.name} ${p.gpuType ?? ''}`)) ??
+        summarized[0] ??
+        null
+
+      if (!preferred) {
+        return {
+          runpodApiKeyAvailable: true,
+          comfyDirectUrlAvailable: false,
+          pod: null,
+          comfyReachable: false,
+          error: 'Nenhum Pod RunPod encontrado na conta.',
+        }
+      }
+
+      const comfyUrl = preferred.comfyProxyUrl || comfyRunpodProxyUrl(preferred.id)
+      let comfyReachable = false
+      if (preferred.status === 'RUNNING') {
+        try {
+          const client =
+            this.deps.createComfyClient?.(comfyUrl, this.resolveComfyAuthToken()) ??
+            new ComfyClient(comfyUrl, { authToken: this.resolveComfyAuthToken() })
+          await client.systemStatsRaw()
+          comfyReachable = true
+        } catch {
+          comfyReachable = false
+        }
+      }
+
+      return {
+        runpodApiKeyAvailable: true,
+        comfyDirectUrlAvailable: comfyReachable,
+        pod: {
+          id: preferred.id,
+          name: preferred.name,
+          status: preferred.status,
+          gpuType: preferred.gpuType ?? null,
+          costPerHr: preferred.costPerHr ?? null,
+          comfyUrl,
+        },
+        comfyReachable,
+      }
+    } catch (err) {
+      return {
+        runpodApiKeyAvailable: true,
+        comfyDirectUrlAvailable: false,
+        pod: null,
+        comfyReachable: false,
+        error: err instanceof Error ? err.message : String(err),
+      }
+    }
+  }
+
+  async executeLipsyncGeneration(input: {
+    requestId: string
+    ownerUserId: string
+    projectId: string
+    runId: string
+    approval: AiStudioApproval
+    sceneNumber: number
+    sceneId: string
+    prompt: string
+    imagePath: string
+    audioPath: string
+    audioDurationSec: number
+    workflowSelection?: LipsyncWorkflowSelection
+    preferredPodId?: string
+    comfyBaseUrlOverride?: string
+    keepPodAliveForBatch?: boolean
+    estimatedUsd?: number
+  }): Promise<ToolResultEnvelope> {
+    if (!fs.existsSync(input.imagePath)) {
+      return {
+        status: 'fatal_error',
+        requestId: input.requestId,
+        error: { code: 'SCENE_IMAGE_MISSING', message: `Frame inicial não encontrado: ${input.imagePath}` },
+      }
+    }
+    if (!fs.existsSync(input.audioPath)) {
+      return {
+        status: 'fatal_error',
+        requestId: input.requestId,
+        error: { code: 'SCENE_AUDIO_MISSING', message: `Áudio WAV da cena não encontrado: ${input.audioPath}` },
+      }
+    }
+
+    const project = projectRepository.get(input.projectId)
+    if (!project) {
+      return {
+        status: 'fatal_error',
+        requestId: input.requestId,
+        error: { code: 'PROJECT_NOT_FOUND', message: 'Projeto não encontrado.' },
+      }
+    }
+
+    const profile = resolveLipsyncWorkflowProfile(input.workflowSelection ?? POC_4C_LIPSYNC_WORKFLOW_SELECTION)
+    const durationSec = comfyDurationSeconds(input.audioDurationSec, 1) ?? Math.max(2, Math.ceil(input.audioDurationSec))
+    const seed = randomComfySeed()
+    const batchKey = input.runId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 8) || 'pilot'
+    const uploadImgName = comfyUploadName(batchKey, input.sceneNumber, path.extname(input.imagePath) || '.png')
+    const uploadAudName = comfyUploadName(batchKey, input.sceneNumber, path.extname(input.audioPath) || '.wav')
+    const sceneInput = {
+      imageName: uploadImgName,
+      audioName: uploadAudName,
+      prompt: input.prompt,
+      duration: durationSec,
+      seed,
+      outputPrefix: comfyOutputPrefix(batchKey, input.sceneNumber),
+      enhancePrompt: false,
+    }
+    const fixedCheck = verifyWorkflowCompilationPreservesFixedParameters(profile, sceneInput)
+    if (!fixedCheck.fixedParametersPreserved) {
+      return {
+        status: 'fatal_error',
+        requestId: input.requestId,
+        error: {
+          code: 'WORKFLOW_FIXED_PARAMETERS_ALTERED',
+          message: `Compilação alterou campos não permitidos: ${fixedCheck.unexpectedChangedFieldPaths.join(', ')}`,
+        },
+      }
+    }
+    const compiled = buildComfySceneWorkflow(profile.template, profile.mapping, sceneInput)
+
+    const jobManager = this.deps.asyncJobManager ?? defaultAiStudioAsyncJobManager
+    const watchdog = this.deps.watchdog ?? defaultRunpodPilotWatchdog
+    const asyncJob = await jobManager.createOrResumeJob({
+      requestId: input.requestId,
+      ownerUserId: input.ownerUserId,
+      projectId: input.projectId,
+      runId: input.runId,
+      toolName: 'comfy_generate_lipsync',
+      targetRefId: input.sceneId,
+      sceneNumber: input.sceneNumber,
+      initialStageLabel: `Preflight ComfyUI (${profile.profileId})`,
+    })
+
+    const preflight = await this.preflightRunpodAndComfy({
+      preferredPodId: input.preferredPodId,
+      comfyBaseUrlOverride: input.comfyBaseUrlOverride,
+    })
+    if (!preflight.comfyDirectUrlAvailable && !preflight.pod) {
+      const msg = preflight.error || 'Nenhum Pod RunPod ou endpoint ComfyUI acessível para Lipsync.'
+      await jobManager.failJob({ jobId: asyncJob.jobId, errorCode: 'COMFY_RUNPOD_UNAVAILABLE', errorMessage: msg })
+      return {
+        status: 'fatal_error',
+        requestId: input.requestId,
+        jobId: asyncJob.jobId,
+        error: { code: 'COMFY_RUNPOD_UNAVAILABLE', message: msg },
+      }
+    }
+
+    const estimatedUsd =
+      input.estimatedUsd ?? Math.max(0.25, Number(((preflight.pod?.costPerHr ?? 0.6) * 0.25).toFixed(4)))
+
+    const reservation = await withSerializedDbMutation(() => {
+      const status = aiStudioRepository.getApprovalStatus(input.approval.id)
+      if (status === 'revoked' || status === 'expired') {
+        return { ok: false as const, code: `AUTHORIZATION_${status.toUpperCase()}`, message: `Autorização ${status}.` }
+      }
+      const summary = aiStudioRepository.getApprovalLedgerSummary(input.approval.id)
+      if (input.approval.maxComfyJobs != null && summary.totalComfyJobsCount + 1 > input.approval.maxComfyJobs) {
+        return {
+          ok: false as const,
+          code: 'BUDGET_COMFY_JOBS_EXCEEDED',
+          message: `Teto de jobs ComfyUI excedido (${summary.totalComfyJobsCount} + 1 > ${input.approval.maxComfyJobs}).`,
+        }
+      }
+      if (
+        input.approval.maxRunpodUsd != null &&
+        summary.committedOrReservedUsd + estimatedUsd > input.approval.maxRunpodUsd
+      ) {
+        return {
+          ok: false as const,
+          code: 'BUDGET_USD_EXCEEDED',
+          message: `Teto RunPod excedido (US$ ${summary.committedOrReservedUsd.toFixed(2)} + US$ ${estimatedUsd.toFixed(2)} > US$ ${input.approval.maxRunpodUsd.toFixed(2)}).`,
+        }
+      }
+      const entry = aiStudioRepository.reserveCostLedgerEntry({
+        ownerUserId: input.ownerUserId,
+        projectId: input.projectId,
+        runId: input.runId,
+        approvalId: input.approval.id,
+        requestId: input.requestId,
+        toolName: 'comfy_generate_lipsync',
+        sceneNumber: input.sceneNumber,
+        referenceId: input.sceneId,
+        comfyJobsCount: 1,
+        isMock: false,
+        reservedCredits: 0,
+        reservedUsd: estimatedUsd,
+        initialStatus: 'reserved',
+        metadata: { profileId: profile.profileId, podId: preflight.pod?.id ?? null, durationSec },
+      })
+      return { ok: true as const, entry }
+    })
+
+    if (!reservation.ok) {
+      await jobManager.failJob({ jobId: asyncJob.jobId, errorCode: reservation.code, errorMessage: reservation.message })
+      return {
+        status: 'needs_approval',
+        requestId: input.requestId,
+        jobId: asyncJob.jobId,
+        error: { code: reservation.code, message: reservation.message },
+      }
+    }
+
+    let startedPodId: string | null = null
+    let comfyUrl = input.comfyBaseUrlOverride?.trim() || preflight.pod?.comfyUrl || ''
+
+    try {
+      if (preflight.pod && preflight.pod.status !== 'RUNNING' && !input.comfyBaseUrlOverride) {
+        const apiKey = this.resolveApiKey()
+        const rp = this.deps.createRunpodClient?.(apiKey) ?? new RunpodClientV2({ apiKey })
+        await jobManager.recordCheckpoint({
+          jobId: asyncJob.jobId,
+          status: 'running',
+          progressPercent: 15,
+          stageLabel: `Iniciando Pod RunPod (${preflight.pod.name})`,
+          checkpoint: 'starting_runpod_pod',
+        })
+        await rp.startPod(preflight.pod.id)
+        startedPodId = preflight.pod.id
+        watchdog.registerPod({
+          podId: preflight.pod.id,
+          podName: preflight.pod.name,
+          startedByPilot: true,
+          costPerHr: preflight.pod.costPerHr ?? 0.65,
+          maxUsd: Math.max(0.5, input.approval.maxRunpodUsd ?? 3.0),
+          client: rp,
+        })
+
+        comfyUrl = preflight.pod.comfyUrl || comfyRunpodProxyUrl(preflight.pod.id)
+        const probeClient =
+          this.deps.createComfyClient?.(comfyUrl, this.resolveComfyAuthToken()) ??
+          new ComfyClient(comfyUrl, { authToken: this.resolveComfyAuthToken() })
+        const readyDeadline = Date.now() + 360_000
+        let comfyUp = false
+        while (Date.now() < readyDeadline) {
+          try {
+            await probeClient.systemStatsRaw()
+            comfyUp = true
+            break
+          } catch {
+            await new Promise((r) => setTimeout(r, 4_000))
+          }
+        }
+        if (!comfyUp) {
+          throw new Error(`ComfyUI em ${comfyUrl} não ficou pronto em 6 minutos.`)
+        }
+      }
+
+      const client =
+        this.deps.createComfyClient?.(comfyUrl, this.resolveComfyAuthToken()) ??
+        new ComfyClient(comfyUrl, { authToken: this.resolveComfyAuthToken() })
+
+      await jobManager.recordCheckpoint({
+        jobId: asyncJob.jobId,
+        status: 'running',
+        progressPercent: 35,
+        stageLabel: `Enviando imagem e áudio (${input.sceneId})`,
+        checkpoint: 'uploading_inputs',
+      })
+      await client.upload(input.imagePath, uploadImgName)
+      await client.upload(input.audioPath, uploadAudName)
+
+      const promptId = await client.queuePrompt(compiled, `atlas-ai-studio-${input.runId}`)
+      await jobManager.recordCheckpoint({
+        jobId: asyncJob.jobId,
+        status: 'awaiting_provider',
+        progressPercent: 50,
+        stageLabel: `Gerando Lipsync no ComfyUI (${promptId.slice(0, 8)})`,
+        checkpoint: 'polling_comfy',
+        providerJobId: promptId,
+      })
+      await withSerializedDbMutation(() => {
+        aiStudioRepository.updateCostLedgerEntryStatus({
+          requestId: input.requestId,
+          status: 'reserved',
+          providerJobId: promptId,
+        })
+      })
+
+      const pollDeadline = Date.now() + 720_000
+      let outputFile = null as ReturnType<typeof pickComfyVideoOutput>
+      while (Date.now() < pollDeadline) {
+        const entry = await client.history(promptId)
+        if (entry) {
+          if (entry.status?.status_str === 'error') {
+            throw new Error(comfyExecutionError(entry))
+          }
+          outputFile = pickComfyVideoOutput(entry.outputs, profile.mapping.saveNode)
+          if (outputFile) break
+        }
+        await new Promise((r) => setTimeout(r, 3_000))
+      }
+
+      if (!outputFile) {
+        throw new Error(`Tempo limite aguardando renderização ComfyUI para ${input.sceneId} (${promptId}).`)
+      }
+
+      await jobManager.recordCheckpoint({
+        jobId: asyncJob.jobId,
+        status: 'downloading',
+        progressPercent: 85,
+        stageLabel: `Baixando MP4 Lipsync ${input.sceneId}`,
+        checkpoint: 'downloading_mp4',
+      })
+      const projectRootDir = project.projectFolderPath
+        ? path.resolve(project.projectFolderPath)
+        : path.join(process.cwd(), 'workspace', 'projects', project.id)
+      const existingAssets = aiStudioRepository
+        .listSceneAssetsByRun(input.runId, input.ownerUserId)
+        .filter((a) => a.sceneNumber === input.sceneNumber && a.assetRole === 'lipsync_video')
+      const nextVersion = existingAssets.reduce((m, a) => Math.max(m, a.version), 0) + 1
+      const relPath = path.join('07_Videos', `${input.sceneId}_lipsync_v${nextVersion}.mp4`)
+      const absPath = resolveSafeProjectPath(projectRootDir, relPath)
+      fs.mkdirSync(path.dirname(absPath), { recursive: true })
+      await client.download(outputFile, absPath)
+
+      await trimVideoToExactDuration(absPath, input.audioDurationSec).catch(() => undefined)
+
+      const buf = fs.readFileSync(absPath)
+      const sha256 = crypto.createHash('sha256').update(buf).digest('hex')
+      const probe = await probeVideo(absPath).catch(() => null)
+      const leaseSnapshot = startedPodId
+        ? watchdog.listLeases().find((l) => l.podId === startedPodId)
+        : null
+      const actualUsd = leaseSnapshot ? leaseSnapshot.estimatedUsdAccrued : estimatedUsd
+
+      const savedAsset = await withSerializedDbMutation(() => {
+        aiStudioRepository.updateCostLedgerEntryStatus({
+          requestId: input.requestId,
+          status: 'committed',
+          actualCredits: 0,
+          actualUsd,
+          comfyJobsCount: 1,
+          providerJobId: promptId,
+          metadataPatch: { sha256, probe, profileId: profile.profileId },
+        })
+        return aiStudioRepository.saveSceneAsset({
+          ownerUserId: input.ownerUserId,
+          projectId: input.projectId,
+          runId: input.runId,
+          sceneNumber: input.sceneNumber,
+          sceneId: input.sceneId,
+          assetRole: 'lipsync_video',
+          version: nextVersion,
+          localPath: absPath,
+          relativePath: toProjectRelativePath(projectRootDir, absPath),
+          sha256,
+          fileSize: buf.length,
+          mimeType: 'video/mp4',
+          width: probe?.width ?? null,
+          height: probe?.height ?? null,
+          durationSec: probe?.duration ?? input.audioDurationSec,
+          fps: probe?.fps ?? 24,
+          provider: 'comfyui_runpod',
+          modelUsed: profile.profileId,
+          externalJobId: promptId,
+          promptUsed: input.prompt,
+          creditsUsed: 0,
+          usdUsed: actualUsd,
+          sourceOrigins: [
+            { role: 'initial_frame', localPath: input.imagePath },
+            { role: 'generation_audio_wav', localPath: input.audioPath, durationSec: input.audioDurationSec },
+          ],
+          qcReport: {
+            technicalProbe: probe,
+            lipSyncEvaluation: 'pending_human_and_multimodal_review',
+            workflowProfileId: profile.profileId,
+          },
+          approvalStatus: 'pending',
+          pilotQcAccepted: false,
+          lockedByHuman: false,
+        })
+      })
+
+      writeAtomicJsonArtifact(
+        projectRootDir,
+        '10_Controle',
+        `lipsync-${input.sceneId}-v${nextVersion}-meta.json`,
+        { asset: savedAsset, probe, workflowProfile: profile.profileId },
+      )
+
+      await jobManager.completeJob({
+        jobId: asyncJob.jobId,
+        providerJobId: promptId,
+        result: {
+          assetId: savedAsset.id,
+          localPath: savedAsset.localPath,
+          sha256,
+          durationSec: savedAsset.durationSec,
+          actualUsd,
+        },
+      })
+
+      return {
+        status: 'ok',
+        requestId: input.requestId,
+        jobId: asyncJob.jobId,
+        cost: { estimatedUsd, confirmedUsd: actualUsd, mock: false },
+        data: { asset: savedAsset, probe, startedPodId },
+      }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      await withSerializedDbMutation(() => {
+        aiStudioRepository.updateCostLedgerEntryStatus({
+          requestId: input.requestId,
+          status: 'uncertain_needs_reconciliation',
+          errorCode: 'COMFY_LIPSYNC_FAILED',
+          metadataPatch: { error: msg },
+        })
+      })
+      await jobManager.failJob({ jobId: asyncJob.jobId, errorCode: 'COMFY_LIPSYNC_FAILED', errorMessage: msg })
+      return {
+        status: 'retryable_error',
+        requestId: input.requestId,
+        jobId: asyncJob.jobId,
+        error: { code: 'COMFY_LIPSYNC_FAILED', message: msg },
+      }
+    } finally {
+      if (startedPodId && !input.keepPodAliveForBatch) {
+        await watchdog.stopPilotPod(startedPodId, `lipsync_${input.sceneId}_finished`).catch(() => undefined)
+      }
+    }
+  }
+}
+
+export const defaultComfyLipsyncService = new ComfyLipsyncExecutionService()

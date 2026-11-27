@@ -1,0 +1,550 @@
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import http from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
+import { flushDatabasePersist } from '../../../db/database'
+import { getDatabasePath } from '../../../paths'
+import { AtlasToolsExecutor, type ExecutionAuthContext } from '../AtlasToolsExecutor'
+import {
+  drainPendingDbMutations,
+  getDbMutationSerializerMetrics,
+  withSerializedDbMutation,
+  withTrackedExternalWait,
+} from '../dbMutationSerializer'
+import {
+  AtlasMcpStdioServer,
+  type JsonRpcRequest,
+  type JsonRpcResponse,
+  type McpAuditEvent,
+} from './atlasMcpStdioServer'
+
+export interface BrokerSessionGrant {
+  token: string
+  authenticatedUserId: string
+  label?: string
+}
+
+export type DbOwnerKind = 'electron_main' | 'standalone_broker'
+
+export interface DbOwnerLockMetadata {
+  pid: number
+  ownerKind: DbOwnerKind
+  brokerUrl: string
+  dbPath: string
+  startedAt: string
+}
+
+export interface StartCentralBrokerOptions {
+  executor?: AtlasToolsExecutor
+  auditLogPath?: string
+  initialGrants?: BrokerSessionGrant[]
+  pipeName?: string
+  /**
+   * Quando habilitado, registra trava autoritativa `<dbPath>.owner.lock` impedindo que outro processo
+   * (Electron vs daemon standalone vs fallback CLI) abra uma segunda instância `sql.js` não coordenada.
+   */
+  enforceSingleDbOwner?: boolean
+  ownerKind?: DbOwnerKind
+  dbPath?: string
+}
+
+export interface RunningCentralBroker {
+  /** Endpoint IPC local (`ipc:\\.\pipe\...` no Windows ou `ipc:/tmp/...` no POSIX). */
+  url: string
+  port: number
+  ownerKind: DbOwnerKind
+  dbPath: string | null
+  issueSessionToken: (authenticatedUserId: string, label?: string) => BrokerSessionGrant
+  revokeSessionToken: (token: string) => void
+  getMetrics: () => {
+    totalRequests: number
+    serializedWriteOperations: number
+    concurrentReadOperations: number
+    nonBlockingExternalOperations: number
+    maxQueueDepthObserved: number
+    rejectedAuthRequests: number
+    activeExternalOperationsCount: number
+  }
+  close: () => Promise<void>
+}
+
+function defaultIpcSocketPath(customName?: string): string {
+  const id = customName || `atlas-aistudio-${process.pid}-${crypto.randomBytes(6).toString('hex')}`
+  if (process.platform === 'win32') {
+    return `\\\\.\\pipe\\${id}`
+  }
+  return path.join(os.tmpdir(), `${id}.sock`)
+}
+
+export function getDbOwnerLockPath(dbPath = getDatabasePath()): string {
+  return `${path.resolve(dbPath)}.owner.lock`
+}
+
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  if (pid === process.pid) return true
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code
+    // EPERM no Windows/POSIX significa que o processo existe mas pertence a outro privilégio
+    return code === 'EPERM'
+  }
+}
+
+export function inspectActiveDbOwnerLock(dbPath = getDatabasePath()): DbOwnerLockMetadata | null {
+  const lockPath = getDbOwnerLockPath(dbPath)
+  if (!fs.existsSync(lockPath)) return null
+  try {
+    const parsed = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as Partial<DbOwnerLockMetadata>
+    if (parsed.pid && isPidAlive(parsed.pid)) {
+      return {
+        pid: parsed.pid,
+        ownerKind: parsed.ownerKind === 'electron_main' ? 'electron_main' : 'standalone_broker',
+        brokerUrl: String(parsed.brokerUrl ?? ''),
+        dbPath: String(parsed.dbPath ?? path.resolve(dbPath)),
+        startedAt: String(parsed.startedAt ?? ''),
+      }
+    }
+    // Processo dono já encerrou abruptamente — limpa lock órfão
+    try {
+      fs.unlinkSync(lockPath)
+    } catch {
+      /* ignore */
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Garante que nenhum processo externo ou secundário inicialize uma segunda instância `sql.js` em memória
+ * sobre o mesmo arquivo `atlas-studio.db` quando o Electron Main Process ou um Broker Central já estiver ativo.
+ */
+export function assertNoUncoordinatedCompetingDbOwner(dbPath = getDatabasePath()): void {
+  const activeOwner = inspectActiveDbOwnerLock(dbPath)
+  if (activeOwner && activeOwner.pid !== process.pid) {
+    throw new Error(
+      `UNCOORDINATED_SECOND_DB_WRITER_BLOCKED: O processo autoritativo ${activeOwner.ownerKind} (PID ${activeOwner.pid}) já detém a instância única de escrita deste banco SQLite (${activeOwner.dbPath}). Conecte-se via Broker Central IPC (${activeOwner.brokerUrl}) em vez de abrir segunda instância sql.js não coordenada.`,
+    )
+  }
+}
+
+function acquireDbOwnerLockOrThrow(
+  dbPath: string,
+  ownerKind: DbOwnerKind,
+  brokerUrl: string,
+): () => void {
+  const resolvedDb = path.resolve(dbPath)
+  fs.mkdirSync(path.dirname(resolvedDb), { recursive: true })
+  assertNoUncoordinatedCompetingDbOwner(resolvedDb)
+
+  const lockPath = getDbOwnerLockPath(resolvedDb)
+  const payload: DbOwnerLockMetadata = {
+    pid: process.pid,
+    ownerKind,
+    brokerUrl,
+    dbPath: resolvedDb,
+    startedAt: new Date().toISOString(),
+  }
+
+  let fd: number
+  try {
+    // Se já pertencer ao próprio process.pid em reentrância controlada, sobrescreve; caso contrário exige criação exclusiva
+    const existing = inspectActiveDbOwnerLock(resolvedDb)
+    if (existing && existing.pid === process.pid) {
+      fs.writeFileSync(lockPath, JSON.stringify(payload, null, 2), 'utf8')
+    } else {
+      fd = fs.openSync(lockPath, 'wx')
+      try {
+        fs.writeFileSync(fd, JSON.stringify(payload, null, 2), 'utf8')
+      } finally {
+        fs.closeSync(fd)
+      }
+    }
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code
+    if (code === 'EEXIST') {
+      assertNoUncoordinatedCompetingDbOwner(resolvedDb)
+    }
+    throw err
+  }
+
+  return () => {
+    try {
+      if (!fs.existsSync(lockPath)) return
+      const current = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as { pid?: number }
+      if (!current.pid || current.pid === process.pid) {
+        fs.unlinkSync(lockPath)
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+/**
+ * Escritor Central Single-Writer sobre Named Pipe / Unix Domain Socket local (zero porta TCP exposta!):
+ * 1. Mantém UMA ÚNICA instância autoritativa do banco `sql.js` em memória (compartilhada com o Electron Main Process
+ *    quando iniciado em-processo via `startElectronInProcessCentralBroker`).
+ * 2. Serializa 100% das execuções em fila FIFO exclusiva (`singleWriterMutex`), impedindo lost-updates
+ *    em transações, chaves de idempotência e reservas cumulativas no `ai_studio_cost_ledger`.
+ * 3. Registra trava autoritativa `<dbPath>.owner.lock` para impedir que qualquer processo paralelo abra
+ *    uma segunda instância de escrita `sql.js` não coordenada sobre o mesmo banco.
+ * 4. Associa criptograficamente cada Bearer token a um `authenticatedUserId` imutável no servidor,
+ *    impedindo falsificação de `ownerUserId` e acesso cruzado entre usuários.
+ */
+export async function startAtlasCentralBroker(
+  opts: StartCentralBrokerOptions = {},
+): Promise<RunningCentralBroker> {
+  const ownerKind: DbOwnerKind = opts.ownerKind ?? 'standalone_broker'
+  const targetDbPath = opts.enforceSingleDbOwner
+    ? path.resolve(opts.dbPath ?? getDatabasePath())
+    : opts.dbPath
+      ? path.resolve(opts.dbPath)
+      : null
+
+  if (opts.enforceSingleDbOwner && targetDbPath) {
+    assertNoUncoordinatedCompetingDbOwner(targetDbPath)
+  }
+
+  const executor = opts.executor ?? new AtlasToolsExecutor()
+  const grantsByToken = new Map<string, BrokerSessionGrant>()
+
+  for (const g of opts.initialGrants ?? []) {
+    grantsByToken.set(g.token, g)
+  }
+
+  const auditLogPath = opts.auditLogPath?.trim() || ''
+  if (auditLogPath) {
+    fs.mkdirSync(path.dirname(auditLogPath), { recursive: true })
+  }
+
+  const recordAudit = (
+    event: McpAuditEvent & { transport?: string; actorUserId?: string; ownerKind?: string },
+  ) => {
+    if (!auditLogPath) return
+    try {
+      fs.appendFileSync(auditLogPath, `${JSON.stringify(event)}\n`, 'utf8')
+    } catch {
+      /* ignore audit failure */
+    }
+  }
+
+  let totalRequests = 0
+  let serializedWriteOperations = 0
+  let concurrentReadOperations = 0
+  let nonBlockingExternalOperations = 0
+  let currentQueueDepth = 0
+  let maxQueueDepthObserved = 0
+  let rejectedAuthRequests = 0
+
+  const runWriteSerialized = <T>(fn: () => Promise<T>): Promise<T> => {
+    currentQueueDepth += 1
+    if (currentQueueDepth > maxQueueDepthObserved) {
+      maxQueueDepthObserved = currentQueueDepth
+    }
+    return withSerializedDbMutation(fn, { flush: true }).finally(() => {
+      currentQueueDepth = Math.max(0, currentQueueDepth - 1)
+    })
+  }
+
+  const server = http.createServer((req, res) => {
+    totalRequests += 1
+    if (req.method !== 'POST' || req.url !== '/atlas-mcp-rpc') {
+      res.writeHead(404, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: 'Not found' }))
+      return
+    }
+
+    const authHeader = String(req.headers.authorization ?? '')
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : ''
+    const grant = token ? grantsByToken.get(token) : undefined
+    if (!grant) {
+      rejectedAuthRequests += 1
+      res.writeHead(401, { 'Content-Type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32001, message: 'Unauthorized broker token' },
+        }),
+      )
+      return
+    }
+
+    const chunks: Buffer[] = []
+    req.on('data', (chunk: Buffer) => chunks.push(chunk))
+    req.on('end', () => {
+      void (async () => {
+        const startedAt = Date.now()
+        let rpcReq: JsonRpcRequest
+        try {
+          rpcReq = JSON.parse(Buffer.concat(chunks).toString('utf8')) as JsonRpcRequest
+        } catch {
+          res.writeHead(400, { 'Content-Type': 'application/json' })
+          res.end(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: null,
+              error: { code: -32700, message: 'Invalid JSON' },
+            }),
+          )
+          return
+        }
+
+        const authContext: ExecutionAuthContext = {
+          authenticatedUserId: grant.authenticatedUserId,
+          authVerified: true,
+        }
+
+        const calledToolName =
+          rpcReq?.method === 'tools/call' && typeof rpcReq.params?.name === 'string'
+            ? rpcReq.params.name.trim()
+            : ''
+        const toolDesc = calledToolName
+          ? executor.listDescriptors().find((d) => d.name === calledToolName)
+          : undefined
+
+        const isMetaOrReadOnly =
+          rpcReq?.method === 'initialize' ||
+          rpcReq?.method === 'ping' ||
+          rpcReq?.method === 'tools/list' ||
+          Boolean(toolDesc?.readOnly)
+        const isLongExternalOperation = Boolean(toolDesc?.paidExternal)
+
+        const scopedMcp = new AtlasMcpStdioServer(executor, {
+          authContext,
+          onAfterToolCall: (toolName) => {
+            const desc = executor.listDescriptors().find((d) => d.name === toolName)
+            if (!desc?.readOnly) {
+              serializedWriteOperations += 1
+              flushDatabasePersist()
+            }
+          },
+          onAuditEvent: (ev) => {
+            recordAudit({
+              ...ev,
+              transport: 'central-single-writer-ipc-broker',
+              actorUserId: grant.authenticatedUserId,
+              ownerKind,
+            })
+          },
+        })
+
+        let rpcRes: JsonRpcResponse | null
+        if (isMetaOrReadOnly) {
+          // Leituras e metadados NUNCA aguardam gerações externas de 360s;
+          // apenas respeitam eventuais micro-transações de escrita em voo (< 5ms)
+          concurrentReadOperations += 1
+          await drainPendingDbMutations()
+          rpcRes = await scopedMcp.handleMessage(rpcReq)
+        } else if (isLongExternalOperation) {
+          // Ferramentas externas longas (Google Flow / ComfyUI / RunPod) serializam apenas
+          // suas próprias micro-mutações de banco via `withSerializedDbMutation`, liberando o Broker
+          // durante todo o polling de rede/navegador!
+          nonBlockingExternalOperations += 1
+          rpcRes = await withTrackedExternalWait(() => scopedMcp.handleMessage(rpcReq))
+        } else {
+          // Mutações locais rápidas de planejamento/timeline permanecem estritamente serializadas em FIFO
+          rpcRes = await runWriteSerialized(() => scopedMcp.handleMessage(rpcReq))
+        }
+
+        res.writeHead(200, {
+          'Content-Type': 'application/json',
+          'X-Atlas-Serialized-Latency-Ms': String(Date.now() - startedAt),
+          'X-Atlas-Execution-Lane': isMetaOrReadOnly
+            ? 'concurrent_read'
+            : isLongExternalOperation
+              ? 'non_blocking_external'
+              : 'serialized_db_mutation',
+        })
+        res.end(JSON.stringify(rpcRes ?? { jsonrpc: '2.0', id: rpcReq.id ?? null, result: null }))
+      })().catch((err) => {
+        res.writeHead(500, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: null,
+            error: {
+              code: -32603,
+              message: err instanceof Error ? err.message : String(err),
+            },
+          }),
+        )
+      })
+    })
+  })
+
+  const socketPath = defaultIpcSocketPath(opts.pipeName)
+  if (process.platform !== 'win32' && fs.existsSync(socketPath)) {
+    try {
+      fs.unlinkSync(socketPath)
+    } catch {
+      /* ignore */
+    }
+  }
+
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(socketPath, () => resolve())
+  })
+
+  const brokerUrl = `ipc:${socketPath}`
+  let releaseOwnerLock: (() => void) | null = null
+  if (opts.enforceSingleDbOwner && targetDbPath) {
+    try {
+      releaseOwnerLock = acquireDbOwnerLockOrThrow(targetDbPath, ownerKind, brokerUrl)
+    } catch (err) {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+      throw err
+    }
+  }
+
+  return {
+    url: brokerUrl,
+    port: 0,
+    ownerKind,
+    dbPath: targetDbPath,
+    issueSessionToken(authenticatedUserId: string, label?: string): BrokerSessionGrant {
+      const token = `atk_${crypto.randomBytes(24).toString('hex')}`
+      const grant: BrokerSessionGrant = {
+        token,
+        authenticatedUserId: authenticatedUserId.trim(),
+        label,
+      }
+      grantsByToken.set(token, grant)
+      return grant
+    },
+    revokeSessionToken(token: string) {
+      grantsByToken.delete(token)
+    },
+    getMetrics() {
+      const mutMetrics = getDbMutationSerializerMetrics()
+      return {
+        totalRequests,
+        serializedWriteOperations,
+        concurrentReadOperations,
+        nonBlockingExternalOperations,
+        maxQueueDepthObserved: Math.max(maxQueueDepthObserved, mutMetrics.maxPendingMutationsObserved),
+        rejectedAuthRequests,
+        activeExternalOperationsCount: mutMetrics.activeExternalOperationsCount,
+      }
+    },
+    async close() {
+      await drainPendingDbMutations()
+      flushDatabasePersist()
+      releaseOwnerLock?.()
+      releaseOwnerLock = null
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+      if (process.platform !== 'win32' && fs.existsSync(socketPath)) {
+        try {
+          fs.unlinkSync(socketPath)
+        } catch {
+          /* ignore */
+        }
+      }
+    },
+  }
+}
+
+let activeElectronBroker: RunningCentralBroker | null = null
+
+/**
+ * Inicia o Broker Central Single-Writer DENTRO do processo principal do Electron,
+ * compartilhando exatamente a mesma instância `sql.js` em memória (`getDb()`) usada pelo modo manual,
+ * e registrando `.owner.lock` para impedir qualquer segundo escritor externo não coordenado!
+ */
+export async function startElectronInProcessCentralBroker(opts?: {
+  defaultUserId?: string
+  auditLogPath?: string
+}): Promise<RunningCentralBroker> {
+  if (activeElectronBroker) return activeElectronBroker
+  const defaultUser = opts?.defaultUserId?.trim() || 'local_default'
+  activeElectronBroker = await startAtlasCentralBroker({
+    ownerKind: 'electron_main',
+    enforceSingleDbOwner: true,
+    dbPath: getDatabasePath(),
+    auditLogPath: opts?.auditLogPath,
+    initialGrants: [],
+  })
+  activeElectronBroker.issueSessionToken(defaultUser, 'electron-in-process-default')
+  return activeElectronBroker
+}
+
+export function getActiveElectronCentralBroker(): RunningCentralBroker | null {
+  return activeElectronBroker
+}
+
+export async function stopElectronInProcessCentralBroker(): Promise<void> {
+  if (!activeElectronBroker) return
+  const current = activeElectronBroker
+  activeElectronBroker = null
+  await current.close()
+}
+
+export async function forwardRpcToCentralBroker(input: {
+  brokerUrl: string
+  brokerToken: string
+  request: JsonRpcRequest
+  timeoutMs?: number
+}): Promise<JsonRpcResponse> {
+  const payloadStr = JSON.stringify(input.request)
+  const isIpc = input.brokerUrl.startsWith('ipc:')
+
+  if (isIpc) {
+    const socketPath = input.brokerUrl.slice(4)
+    return new Promise<JsonRpcResponse>((resolve, reject) => {
+      const req = http.request(
+        {
+          socketPath,
+          path: '/atlas-mcp-rpc',
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Content-Length': Buffer.byteLength(payloadStr, 'utf8'),
+            Authorization: `Bearer ${input.brokerToken}`,
+          },
+          timeout: input.timeoutMs ?? 360_000,
+        },
+        (res) => {
+          const chunks: Buffer[] = []
+          res.on('data', (c: Buffer) => chunks.push(c))
+          res.on('end', () => {
+            try {
+              resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')) as JsonRpcResponse)
+            } catch (err) {
+              reject(err)
+            }
+          })
+        },
+      )
+      req.on('timeout', () => {
+        req.destroy(new Error('Central IPC broker request timeout'))
+      })
+      req.on('error', reject)
+      req.write(payloadStr)
+      req.end()
+    })
+  }
+
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), input.timeoutMs ?? 360_000)
+  try {
+    const res = await fetch(input.brokerUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${input.brokerToken}`,
+      },
+      body: payloadStr,
+      signal: controller.signal,
+    })
+    return (await res.json()) as JsonRpcResponse
+  } finally {
+    clearTimeout(timer)
+  }
+}

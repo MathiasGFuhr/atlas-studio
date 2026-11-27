@@ -1,0 +1,202 @@
+/**
+ * Atlas Flow Compatibility Engine — registro versionado de regras de compatibilidade e capacidades.
+ *
+ * Fonte única de verdade (sem dependências de Electron/Node) usada tanto pelo hook ESM que corrige o FlowPilot
+ * quanto pelo motor de diagnóstico, pela validação e pela telemetria. Cada revisão é CUMULATIVA: `selector-vN`
+ * contém todas as regras introduzidas em revisões anteriores.
+ */
+
+export const FLOW_COMPAT_REVISIONS = ['selector-v5', 'selector-v6'] as const
+export type FlowCompatRevision = (typeof FLOW_COMPAT_REVISIONS)[number]
+export const LATEST_FLOW_COMPAT_REVISION: FlowCompatRevision = 'selector-v6'
+/** Variável de ambiente que seleciona a revisão ativa no processo do FlowPilot (rollback sem recompilar). */
+export const FLOW_COMPAT_REVISION_ENV = 'ATLAS_FLOWPILOT_COMPAT_REVISION'
+
+export type FlowCapabilityId =
+  | 'session'
+  | 'navigation'
+  | 'prompt_entry'
+  | 'agent_mode_control'
+  | 'generation_submit'
+  | 'settings_panel'
+  | 'model_selection'
+  | 'output_format'
+  | 'output_count'
+  | 'cost_quote'
+  | 'reference_upload'
+  | 'ingredient_selection'
+  | 'results_download'
+  | 'overlay_hygiene'
+
+export interface FlowCompatRuleDefinition {
+  ruleId: string
+  module:
+    | 'selectors.js'
+    | 'references.js'
+    | 'overlays.js'
+    | 'cleanup.js'
+    | 'http.js'
+    | 'settings-apply.js'
+    | 'real-driver.js'
+  introducedIn: FlowCompatRevision
+  capability: FlowCapabilityId
+  description: string
+  /** Evidência objetiva que justificou a regra (diagnóstico, log ou fixture). */
+  evidence: string
+}
+
+export const FLOW_COMPAT_RULES: readonly FlowCompatRuleDefinition[] = [
+  {
+    ruleId: 'selectors.ingredientChipsNoPlusCollision',
+    module: 'selectors.js',
+    introducedIn: 'selector-v5',
+    capability: 'ingredient_selection',
+    description: 'Evita que o botão "+" (Add ingredients) seja confundido com os chips de ingredientes anexados.',
+    evidence: 'PoC-4A: colisão entre addIngredientsButton e ingredientChips.',
+  },
+  {
+    ruleId: 'references.setFilesTimeout60s',
+    module: 'references.js',
+    introducedIn: 'selector-v5',
+    capability: 'reference_upload',
+    description: 'Timeout de 60 s no seletor de arquivos (upload de referências 4K).',
+    evidence: 'PoC-4A: timeouts de upload CDP.',
+  },
+  {
+    ruleId: 'references.clearSearchBeforeUploadCount',
+    module: 'references.js',
+    introducedIn: 'selector-v5',
+    capability: 'reference_upload',
+    description: 'Limpa a busca do painel antes de contar assets, evitando contagem enganosa.',
+    evidence: 'PoC-4A.',
+  },
+  {
+    ruleId: 'references.closePopoverOnAutoAttach',
+    module: 'references.js',
+    introducedIn: 'selector-v5',
+    capability: 'overlay_hygiene',
+    description: 'Fecha o popover de seleção quando o asset já foi anexado automaticamente.',
+    evidence: 'PoC-4A.',
+  },
+  {
+    ruleId: 'references.closeMultiSelectPopoverFallback',
+    module: 'references.js',
+    introducedIn: 'selector-v5',
+    capability: 'overlay_hygiene',
+    description: 'Fecha deterministicamente o popover multi-seleção (div.add-menu-popover-container).',
+    evidence: 'PoC-4A.',
+  },
+  {
+    ruleId: 'overlays.dismissResidualPopoversAndDialogs',
+    module: 'overlays.js',
+    introducedIn: 'selector-v5',
+    capability: 'overlay_hygiene',
+    description: 'Dispensa popovers e diálogos residuais.',
+    evidence: 'PoC-4A.',
+  },
+  {
+    ruleId: 'cleanup.safeResidualJobDraftReset',
+    module: 'cleanup.js',
+    introducedIn: 'selector-v5',
+    capability: 'prompt_entry',
+    description: 'Limpa com segurança rascunhos residuais do job no composer.',
+    evidence: 'PoC-4A.',
+  },
+  {
+    ruleId: 'http.compatHeader',
+    module: 'http.js',
+    introducedIn: 'selector-v5',
+    capability: 'session',
+    description: 'Expõe o cabeçalho x-atlas-flowpilot-compat com a revisão ativa.',
+    evidence: 'Telemetria de compatibilidade.',
+  },
+  {
+    ruleId: 'http.healthTelemetryPayload',
+    module: 'http.js',
+    introducedIn: 'selector-v5',
+    capability: 'session',
+    description: 'Inclui a telemetria atlasCompat em GET /health.',
+    evidence: 'Telemetria de compatibilidade.',
+  },
+  {
+    ruleId: 'selectors.agentToggleFlowAgentLabel',
+    module: 'selectors.js',
+    introducedIn: 'selector-v6',
+    capability: 'agent_mode_control',
+    description:
+      'O interruptor do modo agente passou a se chamar "Flow Agent" (dentro de flow-agent-mode-switch); o seletor v5 exigia o nome exato "Agent". Reconhece o botão por estrutura (flow-agent-mode-switch) OU por nome semântico /^(flow )?agent$/i.',
+    evidence:
+      'Diagnóstico de 26/11/2026 (projeto 859f5d9d…): button[aria-label="Flow Agent"][aria-pressed=true] em flow-agent-mode-switch; composer clássico oculto.',
+  },
+  {
+    ruleId: 'settingsApply.ensureClassicComposerFailClosed',
+    module: 'settings-apply.js',
+    introducedIn: 'selector-v6',
+    capability: 'agent_mode_control',
+    description:
+      'Se o composer de agente está visível e o estado do interruptor não pôde ser lido, interrompe com agent_mode_on em vez de seguir em silêncio (o autoteste v5 reportava agent-mode-off como OK por engano).',
+    evidence: 'Autoteste de 26/11/2026: agent-mode-off=ok com o modo agente ligado (falso positivo).',
+  },
+  {
+    ruleId: 'realDriver.stabilizeGridAfterReferenceUpload',
+    module: 'real-driver.js',
+    introducedIn: 'selector-v6',
+    capability: 'results_download',
+    description:
+      'Aguarda os uploads de ingredientes assentarem no grid principal do projeto antes de snapshotResults, impedindo que waitForResults capture o próprio arquivo enviado (JPEG sem menu 4K) em vez da imagem gerada.',
+    evidence:
+      'Execução PoC-4B ref-01 v2 (26/11/2026): upload 780900b9… entrou no topo do grid após snapshotResults e antes da mídia gerada 5aeb04ba….',
+  },
+]
+
+export function revisionIndex(revision: string): number {
+  return (FLOW_COMPAT_REVISIONS as readonly string[]).indexOf(revision)
+}
+
+export function isKnownFlowCompatRevision(revision: string): revision is FlowCompatRevision {
+  return revisionIndex(revision) >= 0
+}
+
+export function isRuleActiveInRevision(rule: FlowCompatRuleDefinition, revision: FlowCompatRevision): boolean {
+  return revisionIndex(rule.introducedIn) <= revisionIndex(revision)
+}
+
+export function rulesForRevision(revision: FlowCompatRevision): FlowCompatRuleDefinition[] {
+  return FLOW_COMPAT_RULES.filter((r) => isRuleActiveInRevision(r, revision))
+}
+
+export function resolveActiveFlowCompatRevision(
+  env: Record<string, string | undefined> = typeof process !== 'undefined' ? process.env : {},
+): FlowCompatRevision {
+  const requested = env[FLOW_COMPAT_REVISION_ENV]?.trim()
+  return requested && isKnownFlowCompatRevision(requested) ? requested : LATEST_FLOW_COMPAT_REVISION
+}
+
+/** Capacidades exigidas para gerar IMAGENS no Flow (qualquer ausência interrompe a geração). */
+export const REQUIRED_CAPABILITIES_FOR_IMAGE_GENERATION: readonly FlowCapabilityId[] = [
+  'session',
+  'navigation',
+  'prompt_entry',
+  'agent_mode_control',
+  'generation_submit',
+  'settings_panel',
+  'model_selection',
+  'output_count',
+  'reference_upload',
+  'ingredient_selection',
+]
+
+/** Mapeia cada verificação do `/selftest` do FlowPilot às capacidades que ela comprova. */
+export const SELFTEST_CHECK_TO_CAPABILITIES: Record<string, FlowCapabilityId[]> = {
+  'signed-in': ['session'],
+  project: ['navigation'],
+  'agent-mode-off': ['agent_mode_control'],
+  'selector:promptBox': ['prompt_entry'],
+  'selector:submitButton': ['generation_submit'],
+  'selector:settingsTrigger': ['settings_panel'],
+  'references-entry': ['reference_upload', 'ingredient_selection'],
+  'settings-popover': ['settings_panel', 'output_format', 'output_count'],
+  'credit-line': ['cost_quote'],
+  'model-menu': ['model_selection'],
+  'overlays-closed': ['overlay_hygiene'],
+}

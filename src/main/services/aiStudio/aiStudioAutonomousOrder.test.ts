@@ -1,0 +1,939 @@
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { AppDatabase } from '../../db/database'
+import { createIsolatedTestDb } from './aiStudioTestDb'
+
+let activeDb: AppDatabase | null = null
+let tempRoot = ''
+
+vi.mock('../../db/database', () => ({
+  getDb: () => {
+    if (!activeDb) throw new Error('Test DB not initialized')
+    return activeDb
+  },
+  flushDatabasePersist: () => undefined,
+}))
+
+vi.mock('../../paths', () => ({
+  getUserDataPath: () => tempRoot || os.tmpdir(),
+  getDatabasePath: () => path.join(tempRoot || os.tmpdir(), 'atlas-test.db'),
+}))
+
+import { AtlasToolsExecutor } from './AtlasToolsExecutor'
+import { AiStudioProductionOrchestrator } from './AiStudioProductionOrchestrator'
+import { FlowSceneAndBrollService } from './FlowSceneAndBrollService'
+import { RunpodPilotWatchdog } from './RunpodPilotWatchdog'
+import { getDefaultFlowCompatStore } from './flowCompat/flowCompatDefaultStore'
+import { FlowPilotHttpProvider } from '../flow/video/FlowPilotHttpProvider'
+import { aiStudioRepository } from '../../repositories/aiStudioRepository'
+import { projectRepository } from '../../repositories/projectRepository'
+import { musicRepository } from '../../repositories/musicRepository'
+import { editorRepository } from '../../repositories/editorRepository'
+import {
+  buildBarulhoQueEleFezDependencyGraph,
+  checkSceneGenerationReadiness,
+  recordPilotQcAcceptanceInGraph,
+} from '../../../shared/aiStudio/visualDependencyEngine'
+
+describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchdog, Pilot QC & Orquestrador)', () => {
+  let tmpDir: string
+  let executor: AtlasToolsExecutor
+  let orchestrator: AiStudioProductionOrchestrator
+  const owner = 'user_mathias_test'
+  let projectId: string
+  let runId: string
+  let dummySingerPath: string
+  let dummyBandPath: string
+  let dummyRef1Path: string
+
+  beforeEach(async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-ai-order-test-'))
+    tempRoot = tmpDir
+    activeDb = await createIsolatedTestDb()
+    executor = new AtlasToolsExecutor()
+    orchestrator = new AiStudioProductionOrchestrator({ executor })
+
+    const projectDir = path.join(tmpDir, 'proj')
+    fs.mkdirSync(path.join(projectDir, '04_Referencias', 'generated'), { recursive: true })
+    // 1x1 PNG válido mínimo
+    const png1x1 = Buffer.from(
+      '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+      'hex',
+    )
+    dummySingerPath = path.join(projectDir, '04_Referencias', 'singer.png')
+    dummyBandPath = path.join(projectDir, '04_Referencias', 'band.png')
+    dummyRef1Path = path.join(projectDir, '04_Referencias', 'generated', 'ref-01-cantor_v2.png')
+    fs.writeFileSync(dummySingerPath, png1x1)
+    fs.writeFileSync(dummyBandPath, png1x1)
+    fs.writeFileSync(dummyRef1Path, png1x1)
+
+    const proj = projectRepository.create({
+      name: 'Teste Clipe Autônomo',
+      description: 'Projeto de teste',
+      projectType: 'music',
+      projectFolderPath: projectDir,
+    })
+    projectId = proj.id
+
+    // WAV PCM 16-bit mono 8000Hz silencioso de 2 segundos válido
+    const wavPath = path.join(projectDir, 'master.wav')
+    const sampleRate = 8000
+    const numSamples = sampleRate * 2
+    const dataSize = numSamples * 2
+    const header = Buffer.alloc(44)
+    header.write('RIFF', 0)
+    header.writeUInt32LE(36 + dataSize, 4)
+    header.write('WAVE', 8)
+    header.write('fmt ', 12)
+    header.writeUInt32LE(16, 16)
+    header.writeUInt16LE(1, 20)
+    header.writeUInt16LE(1, 22)
+    header.writeUInt32LE(sampleRate, 24)
+    header.writeUInt32LE(sampleRate * 2, 28)
+    header.writeUInt16LE(2, 32)
+    header.writeUInt16LE(16, 34)
+    header.write('data', 36)
+    header.writeUInt32LE(dataSize, 40)
+    fs.writeFileSync(wavPath, Buffer.concat([header, Buffer.alloc(dataSize)]))
+
+    const importedTrack = await musicRepository.importFromFile(wavPath, projectId)
+    musicRepository.update(importedTrack.id, { duration: 2.0 })
+    musicRepository.saveCaptions(importedTrack.id, [{ start: 0.2, end: 1.5, text: 'Verso de teste' }], 'pt')
+
+    const run = aiStudioRepository.createRun({
+      ownerUserId: owner,
+      projectId,
+      requestedFormat: 'hybrid',
+      aspectRatio: '16:9',
+      pilotMode: true,
+    })
+    runId = run.id
+  })
+
+  afterEach(() => {
+    activeDb = null
+    tempRoot = ''
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  })
+
+  it('impõe tetos cumulativos granulares (maxGeneratedImages, maxVeoVideos, maxComfyJobs, maxFlowCredits, maxRunpodUsd)', async () => {
+    const authRes = await executor.execute(
+      'authorize_paid_reference_stage',
+      {
+        projectId,
+        runId,
+        requestId: 'auth-caps-1',
+        ownerUserId: owner,
+        scope: 'paid_generation',
+        maxReferences: 5,
+        maxGeneratedImages: 1,
+        maxVeoVideos: 1,
+        maxComfyJobs: 1,
+        maxFlowCredits: 15,
+        maxRunpodUsd: 1.5,
+        allowedReferenceIds: ['ref-01-cantor'],
+        allowedTools: ['flow_generate_image', 'flow_generate_broll', 'comfy_generate_lipsync'],
+        humanAuthorizationNote: 'Autorização de teste para validação de tetos.',
+      },
+      { authenticatedUserId: owner, authVerified: true },
+    )
+    expect(authRes.status).toBe('ok')
+    const approvalId = (authRes.data as { approval: { id: string } }).approval.id
+
+    // 1ª imagem passa
+    const img1 = await executor.execute(
+      'flow_generate_image',
+      {
+        projectId,
+        runId,
+        authorizationId: approvalId,
+        requestId: 'img-req-1',
+        ownerUserId: owner,
+        sceneNumber: 1,
+        estimatedCredits: 5,
+        mockMode: true,
+      },
+      { authenticatedUserId: owner, authVerified: true },
+    )
+    expect(img1.status).toBe('accepted')
+
+    // 2ª imagem estoura maxGeneratedImages (1)
+    const img2 = await executor.execute(
+      'flow_generate_image',
+      {
+        projectId,
+        runId,
+        authorizationId: approvalId,
+        requestId: 'img-req-2',
+        ownerUserId: owner,
+        sceneNumber: 2,
+        estimatedCredits: 0,
+        mockMode: true,
+      },
+      { authenticatedUserId: owner, authVerified: true },
+    )
+    expect(img2.status).toBe('needs_approval')
+    expect(img2.error?.code).toBe('BUDGET_IMAGES_EXCEEDED')
+
+    // 1º vídeo Veo passa
+    const veo1 = await executor.execute(
+      'flow_generate_broll',
+      {
+        projectId,
+        runId,
+        authorizationId: approvalId,
+        requestId: 'veo-req-1',
+        ownerUserId: owner,
+        sceneNumber: 28,
+        estimatedCredits: 5,
+        mockMode: true,
+      },
+      { authenticatedUserId: owner, authVerified: true },
+    )
+    expect(veo1.status).toBe('accepted')
+
+    // 2º vídeo Veo estoura maxVeoVideos (1)
+    const veo2 = await executor.execute(
+      'flow_generate_broll',
+      {
+        projectId,
+        runId,
+        authorizationId: approvalId,
+        requestId: 'veo-req-2',
+        ownerUserId: owner,
+        sceneNumber: 29,
+        estimatedCredits: 0,
+        mockMode: true,
+      },
+      { authenticatedUserId: owner, authVerified: true },
+    )
+    expect(veo2.status).toBe('needs_approval')
+    expect(veo2.error?.code).toBe('BUDGET_VEO_VIDEOS_EXCEEDED')
+
+    // 1º job ComfyUI passa
+    const comfy1 = await executor.execute(
+      'comfy_generate_lipsync',
+      {
+        projectId,
+        runId,
+        authorizationId: approvalId,
+        requestId: 'comfy-req-1',
+        ownerUserId: owner,
+        sceneNumber: 3,
+        estimatedUsd: 1.0,
+        mockMode: true,
+      },
+      { authenticatedUserId: owner, authVerified: true },
+    )
+    expect(comfy1.status).toBe('accepted')
+
+    // 2º job ComfyUI estoura maxComfyJobs (1)
+    const comfy2 = await executor.execute(
+      'comfy_generate_lipsync',
+      {
+        projectId,
+        runId,
+        authorizationId: approvalId,
+        requestId: 'comfy-req-2',
+        ownerUserId: owner,
+        sceneNumber: 4,
+        estimatedUsd: 0.2,
+        mockMode: true,
+      },
+      { authenticatedUserId: owner, authVerified: true },
+    )
+    expect(comfy2.status).toBe('needs_approval')
+    expect(comfy2.error?.code).toBe('BUDGET_COMFY_JOBS_EXCEEDED')
+
+    // Replay da mesma requestId retorna resposta idempotente sem cobrar de novo
+    const replay = await executor.execute(
+      'flow_generate_image',
+      {
+        projectId,
+        runId,
+        authorizationId: approvalId,
+        requestId: 'img-req-1',
+        ownerUserId: owner,
+        sceneNumber: 1,
+        estimatedCredits: 5,
+        mockMode: true,
+      },
+      { authenticatedUserId: owner, authVerified: true },
+    )
+    expect(replay.status).toBe('accepted')
+    expect(replay.jobId).toBe(img1.jobId)
+  })
+
+  it('bloqueia reenvio após revogação concorrente e após timeout incerto até reconciliação', async () => {
+    const authRes = await executor.execute(
+      'authorize_paid_reference_stage',
+      {
+        projectId,
+        runId,
+        requestId: 'auth-rev-1',
+        ownerUserId: owner,
+        maxReferences: 5,
+        maxGeneratedImages: 5,
+        maxFlowCredits: 50,
+        allowedReferenceIds: ['ref-01-cantor'],
+        allowedTools: ['flow_generate_image'],
+        humanAuthorizationNote: 'Autorização para teste de revogação e timeout.',
+      },
+      { authenticatedUserId: owner, authVerified: true },
+    )
+    const approvalId = (authRes.data as { approval: { id: string } }).approval.id
+
+    // Simula timeout de transporte após envio -> uncertain_needs_reconciliation
+    const timeoutRes = await executor.execute(
+      'flow_generate_image',
+      {
+        projectId,
+        runId,
+        authorizationId: approvalId,
+        requestId: 'timeout-req-1',
+        ownerUserId: owner,
+        sceneNumber: 3,
+        estimatedCredits: 5,
+        mockMode: true,
+        simulateTransportTimeoutAfterDispatch: true,
+      },
+      { authenticatedUserId: owner, authVerified: true },
+    )
+    expect(timeoutRes.status).toBe('retryable_error')
+
+    // Novo disparo para a mesma cena deve ser bloqueado com conflito até reconciliar
+    const dupBlocked = await executor.execute(
+      'flow_generate_image',
+      {
+        projectId,
+        runId,
+        authorizationId: approvalId,
+        requestId: 'timeout-req-2',
+        ownerUserId: owner,
+        sceneNumber: 3,
+        estimatedCredits: 5,
+        mockMode: true,
+      },
+      { authenticatedUserId: owner, authVerified: true },
+    )
+    expect(dupBlocked.status).toBe('conflict')
+    expect(dupBlocked.error?.code).toBe('UNCERTAIN_REMOTE_JOB_NEEDS_RECONCILIATION')
+
+    // Revogação bloqueia qualquer novo envio preservando o ledger
+    const rev = await executor.execute(
+      'revoke_financial_authorization',
+      {
+        projectId,
+        runId,
+        approvalId,
+        requestId: 'revoke-1',
+        ownerUserId: owner,
+        reason: 'Encerramento imediato pelo usuário.',
+      },
+      { authenticatedUserId: owner, authVerified: true },
+    )
+    expect(rev.status).toBe('ok')
+
+    const afterRevoke = await executor.execute(
+      'flow_generate_image',
+      {
+        projectId,
+        runId,
+        authorizationId: approvalId,
+        requestId: 'post-revoke-req',
+        ownerUserId: owner,
+        sceneNumber: 4,
+        estimatedCredits: 5,
+        mockMode: true,
+      },
+      { authenticatedUserId: owner, authVerified: true },
+    )
+    expect(afterRevoke.status).toBe('needs_approval')
+    expect(afterRevoke.error?.code).toBe('AUTHORIZATION_REVOKED')
+
+    // Reconciliação continua permitida mesmo após revogação
+    const rec = await executor.execute(
+      'reconcile_external_job',
+      {
+        projectId,
+        runId,
+        requestId: 'reconcile-timeout-1',
+        ownerUserId: owner,
+        targetRequestId: 'timeout-req-1',
+        providerOutcome: 'never_received_by_provider',
+      },
+      { authenticatedUserId: owner, authVerified: true },
+    )
+    expect(rec.status).toBe('ok')
+  })
+
+  it('mantém pilot_qc_accepted estritamente separado de aprovação humana e bloqueia final_approved', async () => {
+    const singerSha = crypto.createHash('sha256').update(fs.readFileSync(dummySingerPath)).digest('hex')
+    const bandSha = crypto.createHash('sha256').update(fs.readFileSync(dummyBandPath)).digest('hex')
+    const ref1Sha = crypto.createHash('sha256').update(fs.readFileSync(dummyRef1Path)).digest('hex')
+
+    const graph = buildBarulhoQueEleFezDependencyGraph({
+      projectId,
+      runId,
+      permanentSingerAsset: { localPath: dummySingerPath, sha256: singerSha, fileSize: 67 },
+      permanentBandAsset: { localPath: dummyBandPath, sha256: bandSha, fileSize: 67 },
+      storyboardScenes: [{ sceneId: 'V03', plannedReferences: ['[cantor]'] }],
+    })
+    // Simula ref-01-cantor v2 gerada aguardando revisão humana (com linhagem registrada)
+    graph.nodes['ref-01-cantor'] = {
+      ...graph.nodes['ref-01-cantor']!,
+      status: 'generated_pending_human_review',
+      currentVersion: 2,
+      currentLocalPath: dummyRef1Path,
+      currentRelativePath: '04_Referencias/generated/ref-01-cantor_v2.png',
+      currentSha256: ref1Sha,
+      visuallyApprovedByHuman: false,
+      lockedByHuman: false,
+      sourceOrigins: [
+        {
+          sourceRefId: 'perm-cantor-daniel',
+          sourceNodeKind: 'permanent_singer_identity',
+          localPath: dummySingerPath,
+          sha256: singerSha,
+          version: 1,
+          uploadRightsConsented: true,
+        },
+      ],
+    }
+    aiStudioRepository.saveVisualDependencyGraph({
+      ownerUserId: owner,
+      projectId,
+      runId,
+      graph,
+    })
+
+    // Registra aceitação experimental de QC piloto
+    const qcRes = recordPilotQcAcceptanceInGraph(graph, {
+      refId: 'ref-01-cantor',
+      authorizationId: 'auth-pilot-test',
+      diskSha256: ref1Sha,
+      criticalDefectsCount: 0,
+      qcReportPath: '10_Controle/RELATORIO_QC_VISUAL_REF_V2.json',
+      notes: '0 defeitos críticos na inspeção multimodal piloto.',
+    })
+
+    // NUNCA altera aprovação humana ou trava!
+    expect(qcRes.updatedNode.visuallyApprovedByHuman).toBe(false)
+    expect(qcRes.updatedNode.lockedByHuman).toBe(false)
+    expect(qcRes.updatedNode.status).toBe('generated_pending_human_review')
+    expect(qcRes.updatedNode.pilotQcAcceptance?.mode).toBe('pilot_qc_accepted')
+
+    // Modo padrão (sem opt-in pilotQcDelegation) CONTINUA bloqueado!
+    const defaultCheck = checkSceneGenerationReadiness(qcRes.nextGraph, {
+      sceneId: 'V03',
+      pertinentRefIds: ['ref-01-cantor'],
+      includeCharacterSheetWhenPertinent: false,
+      fileExistsFn: () => true,
+    })
+    expect(defaultCheck.ready).toBe(false)
+    expect(defaultCheck.errorCode).toBe('REFERENCE_AWAITING_HUMAN_VISUAL_APPROVAL')
+
+    // Modo piloto opt-in desbloqueia com flag explícita `usesExperimentalPilotReferences`
+    const pilotCheck = checkSceneGenerationReadiness(qcRes.nextGraph, {
+      sceneId: 'V03',
+      pertinentRefIds: ['ref-01-cantor'],
+      includeCharacterSheetWhenPertinent: false,
+      fileExistsFn: () => true,
+      pilotQcDelegation: {
+        enabled: true,
+        authorizationId: 'auth-pilot-test',
+        isolatedWorkspaceVerified: true,
+      },
+    })
+    expect(pilotCheck.ready).toBe(true)
+    expect(pilotCheck.usesExperimentalPilotReferences).toBe(true)
+    expect(pilotCheck.boundReferences[0]?.pilotQcAcceptedOnly).toBe(true)
+
+    // Persiste grafo e verifica que exportação `final_approved` é BLOQUEADA
+    aiStudioRepository.saveVisualDependencyGraph({
+      ownerUserId: owner,
+      projectId,
+      runId,
+      graph: qcRes.nextGraph,
+    })
+    await expect(
+      orchestrator.exportLocalPreview(runId, owner, { exportKind: 'final_approved' }),
+    ).rejects.toThrow(/Exportação final aprovada bloqueada/i)
+  })
+
+  it('RunpodPilotWatchdog encerra pod iniciado pelo piloto e NUNCA encerra pod pré-existente', async () => {
+    const watchdog = new RunpodPilotWatchdog()
+    const stopPod = vi.fn().mockResolvedValue(undefined)
+    const getPod = vi.fn().mockResolvedValue({ id: 'pod-pilot', desiredStatus: 'EXITED' })
+    const fakeClient = { stopPod, getPod } as unknown as Parameters<RunpodPilotWatchdog['registerPod']>[0]['client']
+
+    // Pod pré-existente (startedByPilot: false)
+    watchdog.registerPod({
+      podId: 'pod-existing',
+      podName: 'Manual User Pod',
+      startedByPilot: false,
+      costPerHr: 0.6,
+      maxUsd: 3.0,
+      client: fakeClient,
+    })
+    const skipRes = await watchdog.stopPilotPod('pod-existing', 'test_should_skip')
+    expect(skipRes?.stopVerified).toBe(false)
+    expect(stopPod).not.toHaveBeenCalled()
+
+    // Pod iniciado pelo piloto (startedByPilot: true)
+    watchdog.registerPod({
+      podId: 'pod-pilot',
+      podName: 'Pilot LTX Pod',
+      startedByPilot: true,
+      costPerHr: 0.6,
+      maxUsd: 3.0,
+      client: fakeClient,
+    })
+    const stopRes = await watchdog.stopPilotPod('pod-pilot', 'pilot_finished')
+    expect(stopRes?.stopVerified).toBe(true)
+    expect(stopPod).toHaveBeenCalledTimes(1)
+    expect(stopPod).toHaveBeenCalledWith('pod-pilot')
+    await watchdog.stopAllPilotStartedPods('cleanup')
+  })
+
+  it('nega acesso cruzado de outro usuário e monta revisão isolada da timeline sem destruir projeto existente', () => {
+    // Projeto existente do editor preservado
+    const origEditor = editorRepository.createProject({
+      name: 'Placeholder Original',
+      aspect: '16:9',
+      musicProjectId: projectId,
+    })
+
+    // Acesso cruzado negado
+    expect(() => orchestrator.getWorkspaceSnapshot(runId, 'outro_usuario')).toThrow(/Acesso cruzado negado/i)
+
+    // Monta revisão isolada preservando `origEditor` intacto
+    const assembled = orchestrator.assembleNativeTimeline(runId, owner, {
+      isolatedRevision: true,
+      revisionName: 'Miniclipe Piloto Isolado',
+      windowStartSec: 0,
+      windowEndSec: 2,
+    })
+    expect(assembled.editorProjectId).not.toBe(origEditor.id)
+    expect(editorRepository.getProject(origEditor.id)?.name).toBe('Placeholder Original')
+  })
+
+  it('Prioridade 5: aplica 720p Original (0 cr. upscale) por padrão nos B-rolls Veo e bloqueia upscale 4K/1080p sem autorização explícita', async () => {
+    const submittedBodies: Array<Record<string, unknown>> = []
+    const validMp4 = Buffer.concat([
+      Buffer.from([0x00, 0x00, 0x00, 0x18]),
+      Buffer.from('ftypmp42', 'ascii'),
+      Buffer.alloc(32),
+    ])
+
+    const activeRev = getDefaultFlowCompatStore().getActiveRevision()
+    const fakeProvider = new FlowPilotHttpProvider(
+      () => ({ httpUrl: 'http://127.0.0.1:47820', authToken: 'tok-econ-test' }),
+      {
+        fetchImpl: async (input, init) => {
+          const url = new URL(String(input))
+          const method = init?.method ?? 'GET'
+          if (url.pathname === '/health') {
+            return new Response(
+              JSON.stringify({
+                ok: true,
+                version: '0.1.5',
+                atlasCompat: {
+                  hookVersion: activeRev,
+                  headerValue: activeRev,
+                  patchedModules: ['selectors', 'http'],
+                  appliedRules: ['selectors_compat'],
+                  unmatchedRules: [],
+                  healthy: true,
+                },
+              }),
+              {
+                status: 200,
+                headers: { 'x-atlas-flowpilot-compat': activeRev },
+              },
+            )
+          }
+          if (url.pathname.startsWith('/config')) {
+            return new Response(JSON.stringify({ acceptUploadRights: false }), { status: 200 })
+          }
+          if (url.pathname === '/doctor') {
+            return new Response(
+              JSON.stringify({ chromeRunning: true, connected: true, signedIn: true }),
+              { status: 200 },
+            )
+          }
+          if (url.pathname === '/models') {
+            return new Response(
+              JSON.stringify([
+                {
+                  name: 'Veo 3.1 - Lite [Lower Priority]',
+                  kind: 'video',
+                  ratios: ['16:9'],
+                  durations: [8],
+                  credits: 0,
+                  audio: true,
+                },
+              ]),
+              { status: 200 },
+            )
+          }
+          if (url.pathname === '/projects') {
+            return new Response(
+              JSON.stringify([{ id: 'fp-econ', title: 'Projeto Econômico', url: 'https://labs.google/fx' }]),
+              { status: 200 },
+            )
+          }
+          if (url.pathname === '/credits') {
+            return new Response(
+              JSON.stringify({
+                monthTotal: 0,
+                maxCreditsPerJob: 100,
+                monthlyCreditLimit: 1000,
+                remaining: 1000,
+                flowBalance: { credits: 15290, readAt: new Date().toISOString() },
+              }),
+              { status: 200 },
+            )
+          }
+          if (url.pathname === '/jobs' && method === 'POST') {
+            const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+            submittedBodies.push(body)
+            return new Response(JSON.stringify({ id: `job_econ_${submittedBodies.length}` }), { status: 201 })
+          }
+          if (url.pathname.startsWith('/jobs/job_econ_') && url.pathname.endsWith('/files/0')) {
+            return new Response(validMp4, { status: 200, headers: { 'content-type': 'video/mp4' } })
+          }
+          if (url.pathname.startsWith('/jobs/job_econ_')) {
+            const jid = url.pathname.split('/')[2]!
+            const idx = Number(jid.replace('job_econ_', '')) - 1
+            const upscaleUsed = submittedBodies[idx]?.upscale
+            return new Response(
+              JSON.stringify({
+                id: jid,
+                status: 'done',
+                credits: upscaleUsed === '1080p' ? 20 : 0,
+                results: [{ type: 'video', path: `/tmp/${jid}.mp4`, mediaId: `m_${jid}` }],
+              }),
+              { status: 200 },
+            )
+          }
+          return new Response('{}', { status: 404 })
+        },
+      },
+    )
+
+    const svc = new FlowSceneAndBrollService({
+      provider: fakeProvider,
+      serviceManager: {
+        isHealthy: async () => true,
+        ensureStarted: async () => ({ started: false, alreadyRunning: true, installDir: null, logPath: null }),
+        stopService: async () => ({ stopped: true, message: 'ok' }),
+      },
+      pollIntervalMs: 5,
+      maxPollTimeoutMs: 5000,
+    })
+
+    const approval = aiStudioRepository.createApproval({
+      ownerUserId: owner,
+      runId,
+      projectId,
+      scope: 'paid_generation',
+      allowPaidGeneration: true,
+      maxReferences: 5,
+      maxGeneratedImages: 5,
+      maxVeoVideos: 3,
+      maxFlowCredits: 30,
+      maxRunpodUsd: 0,
+      allowedTools: ['flow_generate_broll'],
+      approvedBy: 'user',
+    })
+
+    // 1. Padrão omitido -> envia upscale='original' (720p, 0 cr.) em Veo 3.1 Lite Lower Priority
+    const econRes = await svc.generateBrollVideo({
+      requestId: 'broll-econ-default-1',
+      ownerUserId: owner,
+      projectId,
+      runId,
+      approval,
+      sceneNumber: 1,
+      sceneId: 'B01',
+      prompt: 'Câmera desliza suavemente pelo alpendre ao amanhecer',
+      flowProjectId: 'fp-econ',
+      verifyDomSelectors: false,
+    })
+    expect(econRes.error).toBeUndefined()
+    expect(econRes.status).toBe('ok')
+    expect(submittedBodies).toHaveLength(1)
+    expect(submittedBodies[0]?.upscale).toBe('original')
+    expect(submittedBodies[0]?.model).toBe('Veo 3.1 - Lite [Lower Priority]')
+    expect((econRes.data as { estimatedUpscaleCredits: number }).estimatedUpscaleCredits).toBe(0)
+
+    // 2. Upscale 4K sem autorização explícita -> BLOQUEADO antes de chamar FlowPilot!
+    const blocked4k = await svc.generateBrollVideo({
+      requestId: 'broll-4k-unauth-2',
+      ownerUserId: owner,
+      projectId,
+      runId,
+      approval,
+      sceneNumber: 2,
+      sceneId: 'B02',
+      prompt: 'Detalhe de gotas de orvalho na madeira',
+      downloadQuality: '4k',
+      flowProjectId: 'fp-econ',
+      verifyDomSelectors: false,
+    })
+    expect(blocked4k.status).toBe('needs_approval')
+    expect(blocked4k.error?.code).toBe('VIDEO_UPSCALE_AUTHORIZATION_REQUIRED')
+    expect(submittedBodies).toHaveLength(1) // Nenhuma requisição enviada!
+
+    // 3. Upscale 4K COM autorização explícita mas acima do teto maxFlowCredits=30 (+50 > 30) -> BLOQUEADO pelo teto!
+    const overCap4k = await svc.generateBrollVideo({
+      requestId: 'broll-4k-overcap-3',
+      ownerUserId: owner,
+      projectId,
+      runId,
+      approval,
+      sceneNumber: 2,
+      sceneId: 'B02',
+      prompt: 'Detalhe de gotas de orvalho na madeira',
+      downloadQuality: '4k',
+      authorizePaidUpscale: true,
+      flowProjectId: 'fp-econ',
+      verifyDomSelectors: false,
+    })
+    expect(overCap4k.status).toBe('needs_approval')
+    expect(overCap4k.error?.code).toBe('BUDGET_CREDITS_EXCEEDED')
+    expect(submittedBodies).toHaveLength(1)
+
+    // 4. Upscale 1080p (+20 cr. <= 30) COM autorização explícita -> enviado com upscale='1080p'!
+    const auth1080 = await svc.generateBrollVideo({
+      requestId: 'broll-1080-auth-4',
+      ownerUserId: owner,
+      projectId,
+      runId,
+      approval,
+      sceneNumber: 3,
+      sceneId: 'B03',
+      prompt: 'Plano geral de estrada de terra ao entardecer',
+      downloadQuality: '1080p',
+      authorizePaidUpscale: true,
+      flowProjectId: 'fp-econ',
+      verifyDomSelectors: false,
+    })
+    expect(auth1080.status).toBe('ok')
+    expect(submittedBodies).toHaveLength(2)
+    expect(submittedBodies[1]?.upscale).toBe('1080p')
+    expect((auth1080.data as { estimatedUpscaleCredits: number }).estimatedUpscaleCredits).toBe(20)
+  })
+
+  it('Prioridade 6: valida fluxo beta completo de uma produção NOVA via interface Clipe com IA (importação → editor nativo)', async () => {
+    const newProjDir = path.join(tmpDir, 'nova-producao-beta')
+    fs.mkdirSync(newProjDir, { recursive: true })
+    const newWavPath = path.join(newProjDir, 'nova_musica_master.wav')
+    const sr = 8000
+    const samples = sr * 3
+    const dataBytes = samples * 2
+    const hdr = Buffer.alloc(44)
+    hdr.write('RIFF', 0)
+    hdr.writeUInt32LE(36 + dataBytes, 4)
+    hdr.write('WAVE', 8)
+    hdr.write('fmt ', 12)
+    hdr.writeUInt32LE(16, 16)
+    hdr.writeUInt16LE(1, 20)
+    hdr.writeUInt16LE(1, 22)
+    hdr.writeUInt32LE(sr, 24)
+    hdr.writeUInt32LE(sr * 2, 28)
+    hdr.writeUInt16LE(2, 32)
+    hdr.writeUInt16LE(16, 34)
+    hdr.write('data', 36)
+    hdr.writeUInt32LE(dataBytes, 40)
+    fs.writeFileSync(newWavPath, Buffer.concat([hdr, Buffer.alloc(dataBytes)]))
+
+    // 1. Criar nova produção diretamente pelo orquestrador usado pela UI `Clipe com IA`
+    const createdSnap = await orchestrator.createProductionRun({
+      ownerUserId: owner,
+      projectName: 'Nova Produção Beta Clipe com IA',
+      audioFilePath: newWavPath,
+      officialLyrics: 'Quando o dia amanhecer\nEu vou cantar de novo',
+      sunoStyle: 'acoustic folk warm storytelling',
+      userCreativeNotes: 'Teste beta completo ponta a ponta.',
+      requestedFormat: 'hybrid',
+      aspectRatio: '16:9',
+      language: 'pt-BR',
+      lipsyncWorkflowPreset: 'ltx23_rtx_pro_4500',
+      brollModel: 'Veo 3.1 - Lite [Lower Priority]',
+      projectFolderPath: newProjDir,
+    })
+    expect(createdSnap.run.id).toBeTruthy()
+    expect(createdSnap.run.pilotMode).toBe(false)
+    expect(createdSnap.track?.originalPath).toBeTruthy()
+
+    // Confirma presença no Hub de Produções
+    const hub = orchestrator.listHubData(owner)
+    expect(hub.runs.some((r) => r.run.id === createdSnap.run.id)).toBe(true)
+
+    // 2. Análise musical + edição e exportação de legendas (SRT e JSON)
+    musicRepository.saveCaptions(
+      createdSnap.track!.id,
+      [
+        { start: 0.2, end: 1.4, text: 'Quando o dia amanhecer' },
+        { start: 1.5, end: 2.8, text: 'Eu vou cantar de novo' },
+      ],
+      'pt',
+    )
+    const analysisRes = await orchestrator.runMusicAnalysis(createdSnap.run.id, owner)
+    expect(analysisRes.snapshot.run.productionState).toBe('concept_review')
+
+    const editedSnap = orchestrator.updateCaptionCue(createdSnap.run.id, owner, 0, {
+      text: 'Quando o dia amanhecer bem claro',
+    })
+    expect(editedSnap.track?.captions[0]?.text).toBe('Quando o dia amanhecer bem claro')
+
+    const srtExport = orchestrator.exportCaptions(createdSnap.run.id, owner, 'srt')
+    const jsonExport = orchestrator.exportCaptions(createdSnap.run.id, owner, 'json')
+    expect(fs.existsSync(srtExport.absolutePath)).toBe(true)
+    expect(fs.existsSync(jsonExport.absolutePath)).toBe(true)
+
+    // 3. Salvar e aprovar conceito criativo
+    const conceptRes = await executor.execute(
+      'save_creative_concept',
+      {
+        projectId: createdSnap.project.id,
+        runId: createdSnap.run.id,
+        ownerUserId: owner,
+        requestId: 'beta-concept-1',
+        slotIndex: 1,
+        title: 'Alvorecer no Quintal',
+        format: 'hybrid',
+        musicalJustification: 'Acústico intimista com crescente emocional.',
+        summaryScript: 'Cantor no alpendre ao nascer do sol alternando com detalhes naturais.',
+        locations: ['Alpendre de madeira'],
+        wardrobeLooks: ['Camisa clara de algodão'],
+        bandAndMicSetup: 'Violão acústico e microfone condensador discreto',
+        cinematographyLanguage: 'Luz natural dourada e câmera estável',
+        artistMovementDirection: 'Movimentos naturais de tronco e mãos',
+        editingStrategy: 'Cortes musicais suaves acompanhando a frase vocal',
+        researchReferences: [],
+        estimatedResources: {
+          vocalScenes: 1,
+          brollScenes: 1,
+          estimatedFlowCredits: 0,
+          estimatedGpuMinutes: 4,
+        },
+      },
+      { authenticatedUserId: owner, authVerified: true },
+    )
+    expect(conceptRes.status).toBe('ok')
+    const conceptId = (conceptRes.data as { id: string }).id
+    const afterApprove = await orchestrator.approveConcept(
+      createdSnap.run.id,
+      owner,
+      conceptId,
+      'Aprovo conceito beta para planejamento.',
+    )
+    expect(afterApprove.run.approvedConceptId).toBe(conceptId)
+    expect(afterApprove.run.productionState).toBe('reference_review')
+
+    // 4. Grafo de referências + importação manual + aprovação humana
+    const singerSha = crypto.createHash('sha256').update(fs.readFileSync(dummySingerPath)).digest('hex')
+    const bandSha = crypto.createHash('sha256').update(fs.readFileSync(dummyBandPath)).digest('hex')
+    const betaGraph = buildBarulhoQueEleFezDependencyGraph({
+      projectId: createdSnap.project.id,
+      runId: createdSnap.run.id,
+      permanentSingerAsset: { localPath: dummySingerPath, sha256: singerSha, fileSize: 67 },
+      permanentBandAsset: { localPath: dummyBandPath, sha256: bandSha, fileSize: 67 },
+      storyboardScenes: [{ sceneId: 'V01', plannedReferences: ['[cantor]'] }],
+    })
+    aiStudioRepository.saveVisualDependencyGraph({
+      ownerUserId: owner,
+      projectId: createdSnap.project.id,
+      runId: createdSnap.run.id,
+      graph: betaGraph,
+    })
+    const afterRefImport = orchestrator.importManualReference(
+      createdSnap.run.id,
+      owner,
+      'ref-01-cantor',
+      dummyRef1Path,
+    )
+    expect(afterRefImport.dependencyGraph?.graph.nodes['ref-01-cantor']?.currentLocalPath).toBeTruthy()
+    const afterRefLock = await orchestrator.approveAndLockReference(
+      createdSnap.run.id,
+      owner,
+      'ref-01-cantor',
+      'Referência manual validada visualmente no teste beta.',
+    )
+    expect(afterRefLock.dependencyGraph?.graph.nodes['ref-01-cantor']?.visuallyApprovedByHuman).toBe(true)
+
+    // 5. Storyboard + validação de prompts + importação manual de frame + aprovação
+    aiStudioRepository.saveStoryboardScenes({
+      ownerUserId: owner,
+      runId: createdSnap.run.id,
+      projectId: createdSnap.project.id,
+      scenes: [
+        {
+          sceneNumber: 1,
+          sceneKind: 'vocal_lipsync',
+          intervalClass: 'lead_vocal',
+          requiresLipSync: true,
+          editStartSec: 0,
+          editEndSec: 3.0,
+          genStartSec: 0,
+          genEndSec: 3.0,
+          syncOffsetSec: 0,
+          flowPrompt: '[cantor] no alpendre ao amanhecer, luz quente suave, plano médio cinematográfico',
+          ltxPrompt: 'O cantor canta suavemente segurando o violão com expressão serena e câmera fixa.',
+          veoPrompt: '',
+          attributes: {
+            sceneId: 'V01',
+            targetEngine: 'comfy_ltx_2_3',
+            songExcerpt: 'Quando o dia amanhecer bem claro',
+            physicalAction: 'Canta olhando o horizonte',
+            framing: 'Plano médio',
+            cameraMotion: 'Câmera fixa',
+          },
+        },
+      ],
+    })
+    const promptVal = orchestrator.validateRunPrompts(createdSnap.run.id, owner)
+    expect(promptVal).toBeTruthy()
+
+    const afterFrameImport = await orchestrator.importManualSceneAsset(
+      createdSnap.run.id,
+      owner,
+      1,
+      'frame_image',
+      dummyRef1Path,
+    )
+    const importedAsset = afterFrameImport.sceneAssets.find((a) => a.sceneNumber === 1)
+    expect(importedAsset).toBeTruthy()
+    const afterAssetApprove = orchestrator.reviewSceneAsset(
+      createdSnap.run.id,
+      owner,
+      importedAsset!.id,
+      'approved',
+      true,
+    )
+    expect(afterAssetApprove.sceneAssets.find((a) => a.id === importedAsset!.id)?.lockedByHuman).toBe(true)
+
+    // 6. Montagem no Editor Nativo + bloqueio de `final_approved` (sem vídeo lipsync real)
+    const timelineRes = orchestrator.assembleNativeTimeline(createdSnap.run.id, owner, {
+      isolatedRevision: true,
+      revisionName: 'Nova Produção Beta — Revisão Editável',
+      windowStartSec: 0,
+      windowEndSec: 3.0,
+    })
+    expect(timelineRes.editorProjectId).toBeTruthy()
+    expect(timelineRes.realClipsCount).toBeGreaterThanOrEqual(1)
+    expect(timelineRes.snapshot.editorProject?.id).toBe(timelineRes.editorProjectId)
+
+    // Exportação `final_approved` continua bloqueada porque ainda não há vídeo lipsync real aprovado!
+    // (Mesmo com frame real, sem vídeo lipsync real ou com nós pendentes no grafo -> bloqueio preservado)
+    await expect(
+      orchestrator.exportLocalPreview(createdSnap.run.id, owner, { exportKind: 'final_approved' }),
+    ).rejects.toThrow(/Exportação final aprovada bloqueada/i)
+  })
+})

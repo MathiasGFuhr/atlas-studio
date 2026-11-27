@@ -1,0 +1,1499 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
+import { startFlowPerfTimer } from '../../../../shared/flowPerf'
+import {
+  GOOGLE_FLOW_FALLBACK_IMAGE_MODELS,
+  GOOGLE_FLOW_FALLBACK_VIDEO_MODELS,
+  mergeUniqueModelOptions,
+  type FlowPilotCreditsSummary,
+  type FlowPilotDoctorReport,
+  type FlowPilotMediaItem,
+  type FlowPilotProjectSummary,
+  type FlowPilotSelftestReport,
+  type FlowProviderCapabilities,
+  type FlowProviderModelOption,
+} from '../../../../shared/flowVideo'
+import type {
+  FlowDownloadedAssetInfo,
+  FlowImageSubmitRequest,
+  FlowJobSubmission,
+  FlowProvider,
+  FlowProviderConnectionStatus,
+  FlowProviderJobResult,
+  FlowRemoteAssetRef,
+  FlowVideoSubmitRequest,
+} from './FlowProvider'
+import { isLoopbackHttpUrl } from './McpFlowProvider'
+
+export const DEFAULT_FLOWPILOT_HTTP_URL = 'http://127.0.0.1:47820'
+
+export type FlowPilotProviderConfig = {
+  /** URL HTTP local do FlowPilot (estritamente 127.0.0.1 / localhost). */
+  httpUrl: string
+  /** Token manual salvo criptografado no Atlas (opcional; sobrescreve token em disco). */
+  authToken?: string | null
+  /** Timeout padrão de chamadas HTTP rápidas (ms). */
+  timeoutMs?: number
+  /** Função opcional para validar que caminhos locais enviados pertencem ao Atlas. */
+  isAllowedLocalFile?: (candidatePath: string) => boolean
+}
+
+type FlowPilotModelDto = {
+  id?: string
+  name?: string
+  model?: string
+  label?: string
+  displayName?: string
+  kind?: 'image' | 'video' | string
+  type?: 'image' | 'video' | string
+  mode?: string
+  mediaType?: string
+  category?: string
+  ratios?: string[]
+  aspectRatios?: string[]
+  resolutions?: string[]
+  durations?: number[]
+  maxOutputs?: number
+  maxVariants?: number
+  credits?: number | Record<string, number>
+  audio?: boolean
+}
+
+export function normalizeFlowPilotModelsPayload(raw: unknown): FlowPilotModelDto[] {
+  const toDto = (entry: unknown, defaultKind?: 'image' | 'video'): FlowPilotModelDto | null => {
+    if (typeof entry === 'string' && entry.trim()) {
+      return { name: entry.trim(), ...(defaultKind ? { kind: defaultKind } : {}) }
+    }
+    if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+      const dto = { ...(entry as FlowPilotModelDto) }
+      if (defaultKind && !dto.kind && !dto.type && !dto.mode && !dto.mediaType && !dto.category) {
+        dto.kind = defaultKind
+      }
+      return dto
+    }
+    return null
+  }
+
+  const fromArray = (arr: unknown[], defaultKind?: 'image' | 'video'): FlowPilotModelDto[] =>
+    arr.map((item) => toDto(item, defaultKind)).filter((x): x is FlowPilotModelDto => Boolean(x))
+
+  if (Array.isArray(raw)) {
+    return fromArray(raw)
+  }
+  if (raw && typeof raw === 'object') {
+    const obj = raw as Record<string, unknown>
+    for (const key of ['models', 'items', 'data']) {
+      if (Array.isArray(obj[key])) {
+        return fromArray(obj[key] as unknown[])
+      }
+    }
+    const grouped: FlowPilotModelDto[] = []
+    if (Array.isArray(obj.image)) grouped.push(...fromArray(obj.image as unknown[], 'image'))
+    if (Array.isArray(obj.images)) grouped.push(...fromArray(obj.images as unknown[], 'image'))
+    if (Array.isArray(obj.video)) grouped.push(...fromArray(obj.video as unknown[], 'video'))
+    if (Array.isArray(obj.videos)) grouped.push(...fromArray(obj.videos as unknown[], 'video'))
+    if (grouped.length > 0) return grouped
+  }
+  return []
+}
+
+function inferFlowModelKind(dto: FlowPilotModelDto, resolvedId: string): 'image' | 'video' {
+  const rawKind = String(
+    dto.kind ?? dto.type ?? dto.mode ?? dto.mediaType ?? dto.category ?? '',
+  )
+    .trim()
+    .toLowerCase()
+  if (
+    rawKind === 'image' ||
+    rawKind === 'images' ||
+    rawKind === 'img' ||
+    rawKind === 'photo' ||
+    rawKind === 'text_to_image' ||
+    rawKind === 't2i'
+  ) {
+    return 'image'
+  }
+  if (
+    rawKind === 'video' ||
+    rawKind === 'videos' ||
+    rawKind === 'vid' ||
+    rawKind === 'text_to_video' ||
+    rawKind === 'image_to_video' ||
+    rawKind === 't2v' ||
+    rawKind === 'i2v'
+  ) {
+    return 'video'
+  }
+  if (/\b(nano\s*banana|imagen|image|img|flux|recraft)\b/i.test(resolvedId)) {
+    return 'image'
+  }
+  return 'video'
+}
+
+export function mapFlowPilotModelDto(m: FlowPilotModelDto): FlowProviderModelOption | null {
+  const id = String(m.name ?? m.id ?? m.model ?? m.label ?? '').trim()
+  if (!id) return null
+  const kind = inferFlowModelKind(m, id)
+  const baseLabel = String(m.label ?? m.displayName ?? m.name ?? id).trim() || id
+  const suffix = m.audio && !/áudio|audio/i.test(baseLabel) ? ' (com áudio)' : ''
+  const rawRatios =
+    Array.isArray(m.ratios) && m.ratios.length > 0
+      ? m.ratios
+      : Array.isArray(m.aspectRatios) && m.aspectRatios.length > 0
+        ? m.aspectRatios
+        : kind === 'image'
+          ? ['16:9', '9:16', '1:1']
+          : ['16:9', '9:16']
+  const rawMaxVariants = Number(m.maxOutputs ?? m.maxVariants)
+  return {
+    id,
+    label: `${baseLabel}${suffix}`,
+    supportsImage: kind === 'image',
+    supportsVideo: kind === 'video',
+    supportsDirectVideo: kind === 'video',
+    supportsImageToVideo: kind === 'video',
+    supportsReferenceImages: true,
+    durations: Array.isArray(m.durations) ? m.durations.map(Number).filter(Number.isFinite) : [],
+    aspectRatios: rawRatios.map(String),
+    resolutions: Array.isArray(m.resolutions) ? m.resolutions.map(String) : [],
+    maxImageVariants:
+      Number.isFinite(rawMaxVariants) && rawMaxVariants > 0
+        ? Math.min(4, Math.max(1, Math.floor(rawMaxVariants)))
+        : kind === 'image'
+          ? 4
+          : 1,
+    credits: m.credits,
+    audio: Boolean(m.audio),
+  }
+}
+
+type FlowPilotDoctorDto = {
+  chromeRunning?: boolean
+  connected?: boolean
+  signedIn?: boolean
+  profileDir?: string
+  message?: string
+}
+
+type FlowPilotJobDto = {
+  id?: string
+  status?: string
+  credits?: number
+  balance?: number
+  modelUsed?: string
+  note?: string
+  results?: Array<{ path?: string; type?: string; mediaId?: string }>
+  error?: { code?: string; message?: string; detail?: string }
+}
+
+/**
+ * Resolve o caminho padrão do arquivo de token local do FlowPilot conforme src/core/paths.ts:
+ * - Windows: %APPDATA%\FlowPilot\token
+ * - macOS: ~/Library/Application Support/FlowPilot/token
+ * - Linux: $XDG_CONFIG_HOME/flowpilot/token ou ~/.config/flowpilot/token
+ */
+export function resolveFlowPilotTokenPath(
+  opts: { platform?: NodeJS.Platform; env?: Record<string, string | undefined>; home?: string } = {},
+): string {
+  const platform = opts.platform ?? process.platform
+  const env = opts.env ?? process.env
+  const home = opts.home ?? os.homedir()
+  if (platform === 'win32') {
+    const appData = env.APPDATA || path.win32.join(home, 'AppData', 'Roaming')
+    return path.win32.join(appData, 'FlowPilot', 'token')
+  }
+  if (platform === 'darwin') {
+    return path.posix.join(home, 'Library', 'Application Support', 'FlowPilot', 'token')
+  }
+  return path.posix.join(env.XDG_CONFIG_HOME || path.posix.join(home, '.config'), 'flowpilot', 'token')
+}
+
+export function resolveFlowPilotToken(
+  explicitToken?: string | null,
+  tokenFilePath: string = resolveFlowPilotTokenPath(),
+): { token: string | null; source: 'saved' | 'flowpilot_file' | 'none' } {
+  const cleanExplicit = explicitToken?.trim()
+  if (cleanExplicit) {
+    return { token: cleanExplicit, source: 'saved' }
+  }
+  try {
+    if (fs.existsSync(tokenFilePath)) {
+      const fromFile = fs.readFileSync(tokenFilePath, 'utf8').trim()
+      if (fromFile) return { token: fromFile, source: 'flowpilot_file' }
+    }
+  } catch {
+    /* ignora erro de leitura; tratado como ausente */
+  }
+  return { token: null, source: 'none' }
+}
+
+export function translateFlowPilotError(
+  code?: string | null,
+  message?: string | null,
+  statusCode?: number,
+): string {
+  const c = (code ?? '').trim().toLowerCase()
+  switch (c) {
+    case 'signed_out':
+      return 'Sessão Google Flow não autenticada no FlowPilot. Execute o login oficial no Chrome do FlowPilot antes de gerar.'
+    case 'chrome_not_found':
+      return 'Google Chrome não encontrado para o FlowPilot. Verifique a instalação do Chrome.'
+    case 'job_running':
+      return 'O FlowPilot está executando outro job no navegador (1 por vez). Aguarde a conclusão.'
+    case 'job_not_cancellable':
+      return 'Este job já está em execução ou download no navegador e não pode ser interrompido pelo FlowPilot.'
+    case 'option_not_available':
+      return `Opção não disponível no modelo/tela atual do Google Flow: ${message || 'ajuste modelo, duração, proporção ou resolução.'}`
+    case 'settings_not_applied':
+      return `Não foi possível aplicar todas as configurações no Google Flow: ${message || 'tente novamente.'}`
+    case 'credits_over_job_limit':
+      return `Custo do job excede o limite máximo configurado por job no FlowPilot (${message || 'ajuste maxCreditsPerJob ou confirme manualmente'}).`
+    case 'credits_over_monthly_limit':
+      return `Limite mensal de créditos do FlowPilot atingido (${message || ''}).`
+    case 'upload_rights_not_accepted':
+      return 'O Google Flow solicitou confirmação dos direitos de upload da imagem e acceptUploadRights está desativado por segurança.'
+    case 'agent_mode_on':
+      return 'O Google Flow está com o modo Agent ativado, ocultando os controles clássicos. Feche/desative o painel Agent na aba do Flow.'
+    case 'references_not_attached':
+    case 'character_not_found':
+      return `Falha ao anexar imagem/referência no Google Flow: ${message || code}. Confirme se o Chrome do FlowPilot está na tela de criação de um projeto (e se o modelo/modo atual aceita referências anexadas).`
+    case 'generation_timeout':
+      return 'Tempo limite excedido aguardando a geração no Google Flow.'
+    case 'generation_failed':
+      return `O Google Flow falhou ao gerar o resultado: ${message || 'erro desconhecido'}`
+    default:
+      if (statusCode === 401) {
+        return 'Token Bearer do FlowPilot inválido ou ausente (HTTP 401). Verifique %APPDATA%\\FlowPilot\\token.'
+      }
+      if (statusCode === 403) {
+        return 'Host HTTP rejeitado pelo FlowPilot (HTTP 403). Use apenas 127.0.0.1 ou localhost.'
+      }
+      if (statusCode === 409) {
+        return message || 'Conflito no FlowPilot (HTTP 409 — job já ativo).'
+      }
+      return message?.trim() || (c ? `Erro FlowPilot (${c})` : `Erro HTTP ${statusCode ?? 500}`)
+  }
+}
+
+export function validateDownloadedMediaBuffer(
+  buf: Buffer,
+  contentType: string | null | undefined,
+  expectedKind: 'image' | 'video',
+): { valid: boolean; mimeType: string; reason?: string } {
+  if (!buf || buf.length === 0) {
+    return { valid: false, mimeType: 'application/octet-stream', reason: 'Arquivo retornado está vazio (0 bytes).' }
+  }
+  const headAscii = buf.subarray(0, Math.min(64, buf.length)).toString('utf8').trimStart().toLowerCase()
+  if (headAscii.startsWith('<!doctype') || headAscii.startsWith('<html') || headAscii.startsWith('{')) {
+    return {
+      valid: false,
+      mimeType: contentType || 'text/plain',
+      reason: 'O endpoint retornou HTML/JSON de erro em vez do arquivo de mídia.',
+    }
+  }
+
+  const isPng =
+    buf.length >= 8 &&
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47
+  const isJpeg = buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff
+  const isWebp =
+    buf.length >= 12 &&
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WEBP'
+  const isGif =
+    buf.length >= 6 &&
+    (buf.subarray(0, 6).toString('ascii') === 'GIF89a' || buf.subarray(0, 6).toString('ascii') === 'GIF87a')
+  const isMp4 = buf.length >= 12 && buf.subarray(4, 8).toString('ascii') === 'ftyp'
+  const isWebm =
+    buf.length >= 4 &&
+    buf[0] === 0x1a &&
+    buf[1] === 0x45 &&
+    buf[2] === 0xdf &&
+    buf[3] === 0xa3
+
+  if (expectedKind === 'image') {
+    if (isPng) return { valid: true, mimeType: 'image/png' }
+    if (isJpeg) return { valid: true, mimeType: 'image/jpeg' }
+    if (isWebp) return { valid: true, mimeType: 'image/webp' }
+    if (isGif) return { valid: true, mimeType: 'image/gif' }
+    if (contentType?.toLowerCase().startsWith('image/')) {
+      return { valid: true, mimeType: contentType.split(';')[0]!.trim() }
+    }
+    return { valid: false, mimeType: contentType || 'application/octet-stream', reason: 'Assinatura de imagem inválida.' }
+  }
+
+  if (isMp4) return { valid: true, mimeType: 'video/mp4' }
+  if (isWebm) return { valid: true, mimeType: 'video/webm' }
+  if (contentType?.toLowerCase().startsWith('video/')) {
+    return { valid: true, mimeType: contentType.split(';')[0]!.trim() }
+  }
+  return { valid: false, mimeType: contentType || 'application/octet-stream', reason: 'Assinatura de vídeo inválida.' }
+}
+
+function emptyDisconnectedCapabilities(error: string): FlowProviderCapabilities {
+  return {
+    providerId: 'flowpilot',
+    providerKind: 'local_http',
+    providerLabel: 'Google Flow via FlowPilot (HTTP Local)',
+    isMock: false,
+    connected: false,
+    authenticated: false,
+    authHint: error,
+    supportsCancelJob: true,
+    supportsQueuedCancelOnly: true,
+    requiresFlowProjectSelection: true,
+    requiresUploadRightsConsent: true,
+    acceptUploadRights: false,
+    busyWithRunningJob: false,
+    chromeRunning: false,
+    flowPilotVersion: null,
+    flowProjects: [],
+    credits: null,
+    maxConcurrency: 1,
+    maxReferenceImages: 0,
+    maxReferenceSizeBytes: 0,
+    supportedReferenceMimeTypes: [],
+    supportsPriority: false,
+    priorities: [],
+    directVideo: {
+      supported: false,
+      supportsReferenceImages: false,
+      models: GOOGLE_FLOW_FALLBACK_VIDEO_MODELS,
+      durations: [5, 8],
+      aspectRatios: ['16:9', '9:16'],
+      resolutions: ['720p', '1080p'],
+    },
+    image: {
+      supported: false,
+      supportsReferenceImages: false,
+      models: GOOGLE_FLOW_FALLBACK_IMAGE_MODELS,
+      aspectRatios: ['16:9', '9:16', '1:1'],
+      maxVariants: 4,
+    },
+    imageToVideo: {
+      supported: false,
+      models: GOOGLE_FLOW_FALLBACK_VIDEO_MODELS,
+      durations: [5, 8],
+      aspectRatios: ['16:9', '9:16'],
+      resolutions: ['720p', '1080p'],
+    },
+    discoveredAt: new Date().toISOString(),
+    error,
+  }
+}
+
+class FlowPilotHttpError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string | null,
+    message: string,
+  ) {
+    super(message)
+  }
+}
+
+/**
+ * Provedor real do módulo Atlas Flow conectado ao FlowPilot local via HTTP loopback (127.0.0.1:47820).
+ * - Nunca expõe Bearer token no renderer, logs ou erros.
+ * - Impõe acceptUploadRights=false por padrão e exige consentimento explícito por referência.
+ * - Mapeia modelos reais, créditos, projetos do Flow e jobs sequenciais (1 por vez).
+ */
+export class FlowPilotHttpProvider implements FlowProvider {
+  readonly id = 'flowpilot'
+  readonly kind = 'local_http' as const
+  readonly isMock = false
+  readonly label = 'Google Flow via FlowPilot (HTTP Local)'
+
+  private readonly fetchImpl: typeof fetch
+  private readonly tokenFilePath: string
+  private cachedModels: FlowPilotModelDto[] = []
+  private cachedProjects: FlowPilotProjectSummary[] = []
+  private cachedCredits: FlowPilotCreditsSummary | null = null
+  private lastDoctor: FlowPilotDoctorDto | null = null
+  private lastCapabilities: FlowProviderCapabilities | null = null
+  private lastCapabilitiesAt = 0
+  private capabilitiesInFlight: Promise<FlowProviderCapabilities> | null = null
+  private readonly activeConsentedJobIds = new Set<string>()
+  private pendingConsentedSubmits = 0
+
+  private static readonly CAPABILITIES_CACHE_TTL_MS = 20_000
+
+  getCachedCapabilities(): FlowProviderCapabilities | null {
+    return this.lastCapabilities
+  }
+
+  getLastKnownProfileDir(): string | null {
+    return this.lastDoctor?.profileDir?.trim() || null
+  }
+
+  invalidateCapabilitiesCache(): void {
+    this.lastCapabilitiesAt = 0
+  }
+
+  constructor(
+    private readonly getConfig: () => FlowPilotProviderConfig,
+    options: { fetchImpl?: typeof fetch; tokenFilePath?: string } = {},
+  ) {
+    this.fetchImpl = options.fetchImpl ?? globalThis.fetch
+    this.tokenFilePath = options.tokenFilePath ?? resolveFlowPilotTokenPath()
+  }
+
+  private getValidatedBaseUrl(): URL {
+    const raw = (this.getConfig().httpUrl || DEFAULT_FLOWPILOT_HTTP_URL).trim()
+    if (!isLoopbackHttpUrl(raw)) {
+      throw new Error(
+        'Por segurança, o FlowPilot HTTP aceita apenas URL local loopback (127.0.0.1 ou localhost).',
+      )
+    }
+    const parsed = new URL(raw)
+    if (parsed.pathname !== '/' && parsed.pathname !== '') {
+      parsed.pathname = parsed.pathname.replace(/\/+$/, '')
+    }
+    return parsed
+  }
+
+  private resolveBearerToken(): string | null {
+    return resolveFlowPilotToken(this.getConfig().authToken, this.tokenFilePath).token
+  }
+
+  private async requestJson<T>(
+    routePath: string,
+    opts: {
+      method?: 'GET' | 'POST' | 'PUT' | 'DELETE'
+      body?: unknown
+      requireAuth?: boolean
+      timeoutMs?: number
+    } = {},
+  ): Promise<T> {
+    const base = this.getValidatedBaseUrl()
+    const url = `${base.origin}${routePath}`
+    const requireAuth = opts.requireAuth ?? true
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+      Host: base.host,
+    }
+    if (requireAuth) {
+      const token = this.resolveBearerToken()
+      if (!token) {
+        throw new FlowPilotHttpError(
+          401,
+          'missing_token',
+          'Token Bearer do FlowPilot não encontrado. Inicie o serviço FlowPilot ou informe o token nas configurações.',
+        )
+      }
+      headers.Authorization = `Bearer ${token}`
+    }
+    let bodyText: string | undefined
+    if (opts.body !== undefined) {
+      headers['Content-Type'] = 'application/json'
+      bodyText = JSON.stringify(opts.body)
+    }
+
+    const controller = new AbortController()
+    const timeoutMs = opts.timeoutMs ?? this.getConfig().timeoutMs ?? 15_000
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    try {
+      const res = await this.fetchImpl(url, {
+        method: opts.method ?? 'GET',
+        headers,
+        body: bodyText,
+        signal: controller.signal,
+      })
+      const rawText = await res.text()
+      let parsed: unknown = null
+      try {
+        parsed = rawText ? JSON.parse(rawText) : null
+      } catch {
+        parsed = null
+      }
+      if (!res.ok) {
+        const errObj =
+          parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null
+        const nested =
+          errObj?.error && typeof errObj.error === 'object'
+            ? (errObj.error as Record<string, unknown>)
+            : null
+        const code =
+          (typeof nested?.code === 'string' && nested.code) ||
+          (typeof errObj?.code === 'string' && errObj.code) ||
+          (typeof errObj?.error === 'string' && errObj.error) ||
+          null
+        const detailMsg =
+          (typeof nested?.message === 'string' && nested.message) ||
+          (typeof errObj?.message === 'string' && errObj.message) ||
+          rawText.slice(0, 200)
+        throw new FlowPilotHttpError(
+          res.status,
+          code,
+          translateFlowPilotError(code, detailMsg, res.status),
+        )
+      }
+      return parsed as T
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  /** Garante que `acceptUploadRights` permaneça false no FlowPilot quando não houver job consentido em execução. */
+  async ensureSafeAcceptUploadRightsFalse(force = false): Promise<boolean> {
+    if (!force && (this.pendingConsentedSubmits > 0 || this.activeConsentedJobIds.size > 0)) {
+      return true
+    }
+    try {
+      const cfg = await this.requestJson<Record<string, unknown>>('/config')
+      const raw = cfg?.acceptUploadRights
+      if (raw === false || raw === 'false') return false
+      await this.requestJson('/config/acceptUploadRights', {
+        method: 'PUT',
+        body: { value: 'false' },
+      })
+      return false
+    } catch {
+      return false
+    }
+  }
+
+  private async setAcceptUploadRightsForConsentedUpload(enabled: boolean): Promise<void> {
+    await this.requestJson('/config/acceptUploadRights', {
+      method: 'PUT',
+      body: { value: enabled ? 'true' : 'false' },
+    })
+  }
+
+  async getHealth(): Promise<{
+    ok: boolean
+    version: string | null
+    compatHeader?: string | null
+    atlasCompat?: {
+      hookVersion?: string
+      headerValue?: string
+      patchedModules?: string[]
+      appliedRules?: string[]
+      unmatchedRules?: string[]
+      healthy?: boolean
+    } | null
+  }> {
+    const base = this.getValidatedBaseUrl()
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 3_000)
+    try {
+      const res = await this.fetchImpl(`${base.origin}/health`, {
+        method: 'GET',
+        headers: { Accept: 'application/json', Host: base.host },
+        signal: controller.signal,
+      })
+      const rawText = await res.text()
+      if (!res.ok) {
+        throw new FlowPilotHttpError(
+          res.status,
+          null,
+          translateFlowPilotError(null, rawText.slice(0, 200), res.status),
+        )
+      }
+      const parsed = rawText
+        ? (JSON.parse(rawText) as {
+            ok?: boolean
+            version?: string
+            atlasCompat?: {
+              hookVersion?: string
+              headerValue?: string
+              patchedModules?: string[]
+              appliedRules?: string[]
+              unmatchedRules?: string[]
+              healthy?: boolean
+            } | null
+          })
+        : null
+      return {
+        ok: Boolean(parsed?.ok),
+        version: typeof parsed?.version === 'string' ? parsed.version : null,
+        compatHeader: res.headers.get('x-atlas-flowpilot-compat'),
+        atlasCompat: parsed?.atlasCompat ?? null,
+      }
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  async runDoctor(): Promise<FlowPilotDoctorReport> {
+    await this.ensureSafeAcceptUploadRightsFalse()
+    const doc = await this.requestJson<FlowPilotDoctorDto>('/doctor', {
+      method: 'POST',
+      timeoutMs: Math.max(this.getConfig().timeoutMs ?? 0, 60_000),
+    })
+    this.lastDoctor = doc
+    const cfg = await this.requestJson<Record<string, unknown>>('/config').catch(() => null)
+    return {
+      chromeRunning: Boolean(doc?.chromeRunning),
+      connected: Boolean(doc?.connected),
+      signedIn: Boolean(doc?.signedIn),
+      profileDir: doc?.profileDir ?? null,
+      message: doc?.message || (doc?.signedIn ? 'Sessão Google Flow pronta.' : 'Login Google necessário.'),
+      acceptUploadRights:
+        cfg?.acceptUploadRights === true || cfg?.acceptUploadRights === 'true',
+      flowpilotVersion: null,
+    }
+  }
+
+  async runSelftest(): Promise<FlowPilotSelftestReport> {
+    try {
+      const res = await this.requestJson<{
+        ok?: boolean
+        passed?: boolean
+        checks?: Array<{ name?: string; passed?: boolean; ok?: boolean; detail?: string; message?: string }>
+        message?: string
+      }>('/selftest', {
+        method: 'POST',
+        timeoutMs: 90_000,
+      })
+      const checks = Array.isArray(res?.checks)
+        ? res.checks.map((c) => ({
+            name: String(c.name ?? 'check'),
+            passed: Boolean(c.passed ?? c.ok),
+            detail: c.detail ?? c.message,
+          }))
+        : []
+      return {
+        passed: Boolean(res?.passed ?? res?.ok ?? (checks.length > 0 && checks.every((c) => c.passed))),
+        checks,
+        message: res?.message,
+      }
+    } catch (error) {
+      if (error instanceof FlowPilotHttpError && error.code === 'job_running') {
+        return {
+          passed: false,
+          checks: [],
+          message: 'Selftest indisponível enquanto um job está em execução no FlowPilot.',
+        }
+      }
+      throw error
+    }
+  }
+
+  async getCredits(readFlowBalance = false): Promise<FlowPilotCreditsSummary | null> {
+    try {
+      const route = readFlowBalance ? '/credits?flow=1' : '/credits'
+      const raw = await this.requestJson<FlowPilotCreditsSummary>(route, { timeoutMs: 15_000 })
+      this.cachedCredits = raw
+      return raw
+    } catch (error) {
+      if (error instanceof FlowPilotHttpError && error.code === 'job_running' && this.cachedCredits) {
+        return this.cachedCredits
+      }
+      return this.cachedCredits
+    }
+  }
+
+  async listFlowProjects(): Promise<FlowPilotProjectSummary[]> {
+    try {
+      const res = await this.requestJson<
+        | FlowPilotProjectSummary[]
+        | { projects?: FlowPilotProjectSummary[]; items?: FlowPilotProjectSummary[] }
+      >('/projects', { timeoutMs: 25_000 })
+      const list = Array.isArray(res)
+        ? res
+        : Array.isArray(res?.projects)
+          ? res.projects
+          : Array.isArray(res?.items)
+            ? res.items
+            : null
+      if (list) {
+        this.cachedProjects = list
+      }
+      return this.cachedProjects
+    } catch (error) {
+      if (error instanceof FlowPilotHttpError && error.code === 'job_running') {
+        return this.cachedProjects
+      }
+      throw error
+    }
+  }
+
+  async listProjectMedia(flowProjectId: string, limit = 20): Promise<FlowPilotMediaItem[]> {
+    const qs = new URLSearchParams({ project: flowProjectId, limit: String(limit) })
+    const res = await this.requestJson<
+      { items?: FlowPilotMediaItem[]; media?: FlowPilotMediaItem[] } | FlowPilotMediaItem[]
+    >(`/media?${qs.toString()}`, { timeoutMs: 90_000 })
+    return Array.isArray(res)
+      ? res
+      : Array.isArray(res?.media)
+        ? res.media
+        : Array.isArray(res?.items)
+          ? res.items
+          : []
+  }
+
+  async downloadExistingMedia(
+    mediaId: string,
+    flowProjectId: string | undefined,
+    destPath: string,
+    upscale?: 'original' | '1080p' | '4k',
+  ): Promise<FlowDownloadedAssetInfo> {
+    const outDir = path.dirname(destPath)
+    fs.mkdirSync(outDir, { recursive: true })
+    const res = await this.requestJson<{
+      id?: string
+      status?: string
+      path?: string
+      type?: string
+    }>('/media/download', {
+      method: 'POST',
+      body: {
+        mediaId,
+        ...(flowProjectId ? { project: flowProjectId } : {}),
+        outDir,
+        ...(upscale ? { upscale } : {}),
+      },
+      timeoutMs: 120_000,
+    })
+
+    // FlowPilot v0.1.x enfileira um job assíncrono de download (HTTP 201 `{ id, status: "queued" }`)
+    if (!res?.path && res?.id) {
+      const dlJobId = res.id.trim()
+      const pollDeadline = Date.now() + 180_000
+      while (Date.now() < pollDeadline) {
+        const jobState = await this.getJob(dlJobId)
+        if (jobState.status === 'completed' && jobState.assets && jobState.assets.length > 0) {
+          return await this.downloadAsset(jobState.assets[0]!, destPath)
+        }
+        if (jobState.status === 'failed' || jobState.status === 'cancelled') {
+          throw new Error(
+            jobState.errorMessage ||
+              `Download assíncrono da mídia "${mediaId}" falhou no FlowPilot (${jobState.status}).`,
+          )
+        }
+        await new Promise((r) => setTimeout(r, 1_200))
+      }
+      throw new Error(`Tempo limite excedido aguardando download da mídia "${mediaId}" no FlowPilot.`)
+    }
+
+    const downloadedPath = res?.path?.trim()
+    if (!downloadedPath || !fs.existsSync(downloadedPath)) {
+      throw new Error('FlowPilot não gravou o arquivo de mídia baixado no disco.')
+    }
+    const buf = fs.readFileSync(downloadedPath)
+    const validation = validateDownloadedMediaBuffer(
+      buf,
+      undefined,
+      res?.type === 'image' ? 'image' : 'video',
+    )
+    if (!validation.valid) {
+      throw new Error(validation.reason || 'Arquivo baixado do FlowPilot inválido.')
+    }
+    if (path.resolve(downloadedPath).toLowerCase() !== path.resolve(destPath).toLowerCase()) {
+      fs.copyFileSync(downloadedPath, destPath)
+    }
+    return {
+      filePath: destPath,
+      mimeType: validation.mimeType,
+      fileSize: buf.length,
+    }
+  }
+
+  async getStatus(): Promise<FlowProviderConnectionStatus> {
+    const caps = await this.capabilities()
+    return {
+      providerId: this.id,
+      kind: this.kind,
+      label: this.label,
+      isMock: false,
+      connected: caps.connected,
+      authenticated: caps.authenticated,
+      message:
+        caps.error ||
+        caps.authHint ||
+        (caps.connected ? 'FlowPilot conectado ao Google Flow.' : 'FlowPilot desconectado.'),
+    }
+  }
+
+  async capabilities(
+    options: { forceRefresh?: boolean; probeMode?: 'quick' | 'full' } = {},
+  ): Promise<FlowProviderCapabilities> {
+    const now = Date.now()
+    if (
+      !options.forceRefresh &&
+      this.lastCapabilities &&
+      now - this.lastCapabilitiesAt < FlowPilotHttpProvider.CAPABILITIES_CACHE_TTL_MS
+    ) {
+      return this.lastCapabilities
+    }
+    if (this.capabilitiesInFlight && !options.forceRefresh) {
+      return this.capabilitiesInFlight
+    }
+
+    const probeMode = options.probeMode ?? 'full'
+    const promise = this.fetchCapabilitiesFresh(probeMode).finally(() => {
+      if (this.capabilitiesInFlight === promise) {
+        this.capabilitiesInFlight = null
+      }
+    })
+    this.capabilitiesInFlight = promise
+    return promise
+  }
+
+  private async fetchCapabilitiesFresh(probeMode: 'quick' | 'full'): Promise<FlowProviderCapabilities> {
+    const donePerf = startFlowPerfTimer(`flowpilot.capabilities.${probeMode}`)
+    try {
+      try {
+        this.getValidatedBaseUrl()
+      } catch (error) {
+        const caps = emptyDisconnectedCapabilities(error instanceof Error ? error.message : String(error))
+        this.lastCapabilities = caps
+        this.lastCapabilitiesAt = Date.now()
+        return caps
+      }
+
+      let health: { ok: boolean; version: string | null }
+      try {
+        health = await this.getHealth()
+      } catch {
+        const caps = emptyDisconnectedCapabilities(
+          'Serviço FlowPilot local não está respondendo em 127.0.0.1:47820. Inicie o serviço FlowPilot antes de conectar.',
+        )
+        this.lastCapabilities = caps
+        this.lastCapabilitiesAt = Date.now()
+        return caps
+      }
+
+      if (!health.ok) {
+        const caps = emptyDisconnectedCapabilities('FlowPilot /health retornou status inválido.')
+        this.lastCapabilities = caps
+        this.lastCapabilitiesAt = Date.now()
+        return caps
+      }
+
+      const token = this.resolveBearerToken()
+      if (!token) {
+        const caps = emptyDisconnectedCapabilities(
+          `FlowPilot ativo (v${health.version ?? '?'}), mas o token Bearer não foi encontrado em ${this.tokenFilePath}.`,
+        )
+        caps.flowPilotVersion = health.version
+        this.lastCapabilities = caps
+        this.lastCapabilitiesAt = Date.now()
+        return caps
+      }
+
+      let acceptUploadRights = false
+      let doctor: FlowPilotDoctorDto | null = this.lastDoctor
+      let busyWithRunningJob = false
+      let credits: FlowPilotCreditsSummary | null = this.cachedCredits
+      let signedOutError: string | null = null
+
+      if (probeMode === 'quick') {
+        const probeBrowserSequential = async () => {
+          const modelsOutcome = await this.requestJson<unknown>('/models', {
+            timeoutMs: 15_000,
+          }).then(
+            (value) => ({ ok: true as const, value }),
+            (reason) => ({ ok: false as const, reason }),
+          )
+          const projectsOutcome = await this.listFlowProjects().then(
+            (value) => ({ ok: true as const, value }),
+            (reason) => ({ ok: false as const, reason }),
+          )
+          return { modelsOutcome, projectsOutcome }
+        }
+
+        const [rightsRes, browserRes, creditsRes] = await Promise.allSettled([
+          this.ensureSafeAcceptUploadRightsFalse().catch(() => false),
+          probeBrowserSequential(),
+          this.getCredits(false),
+        ])
+        if (rightsRes.status === 'fulfilled') acceptUploadRights = rightsRes.value
+        if (creditsRes.status === 'fulfilled') credits = creditsRes.value
+
+        if (browserRes.status === 'fulfilled') {
+          const { modelsOutcome, projectsOutcome } = browserRes.value
+          if (modelsOutcome.ok) {
+            const parsedModels = normalizeFlowPilotModelsPayload(modelsOutcome.value)
+            if (parsedModels.length > 0) {
+              this.cachedModels = parsedModels
+            }
+          } else if (modelsOutcome.reason instanceof FlowPilotHttpError) {
+            if (modelsOutcome.reason.code === 'job_running') busyWithRunningJob = true
+            else if (modelsOutcome.reason.code === 'signed_out') {
+              signedOutError = modelsOutcome.reason.message
+            }
+          }
+
+          if (!projectsOutcome.ok && projectsOutcome.reason instanceof FlowPilotHttpError) {
+            if (projectsOutcome.reason.code === 'job_running') busyWithRunningJob = true
+            else if (projectsOutcome.reason.code === 'signed_out' && !signedOutError) {
+              signedOutError = projectsOutcome.reason.message
+            }
+          }
+        }
+
+        const hasLiveSession =
+          !signedOutError &&
+          (this.cachedModels.length > 0 || this.cachedProjects.length > 0 || busyWithRunningJob)
+
+        if (!hasLiveSession && !doctor) {
+          try {
+            doctor = await this.requestJson<FlowPilotDoctorDto>('/doctor', {
+              method: 'POST',
+              timeoutMs: 25_000,
+            })
+            this.lastDoctor = doctor
+            if (doctor?.signedIn && this.cachedModels.length === 0) {
+              const rawModels = await this.requestJson<unknown>('/models', {
+                timeoutMs: 15_000,
+              }).catch(() => null)
+              const parsedModels = normalizeFlowPilotModelsPayload(rawModels)
+              if (parsedModels.length > 0) {
+                this.cachedModels = parsedModels
+              }
+              await this.listFlowProjects().catch(() => undefined)
+            }
+          } catch {
+            /* mantém status rápido sem travar UI */
+          }
+        } else if (hasLiveSession) {
+          doctor = {
+            chromeRunning: true,
+            connected: true,
+            signedIn: true,
+            profileDir: this.lastDoctor?.profileDir,
+            message: `Google Flow conectado via FlowPilot (v${health.version ?? '0.1.x'}).`,
+          }
+          this.lastDoctor = doctor
+        }
+      } else {
+        const [rightsVal, doctorResult] = await Promise.all([
+          this.ensureSafeAcceptUploadRightsFalse().catch(() => false),
+          this.requestJson<FlowPilotDoctorDto>('/doctor', {
+            method: 'POST',
+            timeoutMs: this.getConfig().timeoutMs ?? 45_000,
+          })
+            .then((doc) => ({ ok: true as const, doc }))
+            .catch((error) => ({ ok: false as const, error })),
+        ])
+        acceptUploadRights = rightsVal
+
+        if (doctorResult.ok) {
+          doctor = doctorResult.doc
+          this.lastDoctor = doctor
+        } else if (doctorResult.error instanceof FlowPilotHttpError) {
+          const caps = emptyDisconnectedCapabilities(doctorResult.error.message)
+          caps.flowPilotVersion = health.version
+          this.lastCapabilities = caps
+          this.lastCapabilitiesAt = Date.now()
+          return caps
+        } else {
+          doctor = this.lastDoctor
+        }
+
+        if (doctor?.signedIn) {
+          const loadBrowserMeta = async () => {
+            try {
+              const rawModels = await this.requestJson<unknown>('/models', {
+                timeoutMs: Math.max(60_000, this.getConfig().timeoutMs ?? 60_000),
+              })
+              const parsedModels = normalizeFlowPilotModelsPayload(rawModels)
+              if (parsedModels.length > 0) {
+                this.cachedModels = parsedModels
+              }
+            } catch (err) {
+              if (err instanceof FlowPilotHttpError && err.code === 'job_running') {
+                busyWithRunningJob = true
+              }
+            }
+            try {
+              await this.listFlowProjects()
+            } catch (err) {
+              if (err instanceof FlowPilotHttpError && err.code === 'job_running') {
+                busyWithRunningJob = true
+              }
+            }
+          }
+
+          const [, creditsVal] = await Promise.all([loadBrowserMeta(), this.getCredits(false)])
+          credits = creditsVal
+        } else {
+          const [rawModels, creditsVal] = await Promise.all([
+            this.requestJson<unknown>('/models', { timeoutMs: 8_000 }).catch(() => null),
+            this.getCredits(false),
+          ])
+          const parsedModels = normalizeFlowPilotModelsPayload(rawModels)
+          if (parsedModels.length > 0) {
+            this.cachedModels = parsedModels
+          }
+          credits = creditsVal
+        }
+      }
+
+    const mappedModels: FlowProviderModelOption[] = this.cachedModels
+      .map(mapFlowPilotModelDto)
+      .filter((m): m is FlowProviderModelOption => Boolean(m))
+
+    const discoveredVideoModels = mappedModels.filter((m) => m.supportsVideo)
+    const discoveredImageModels = mappedModels.filter((m) => m.supportsImage)
+
+    const videoModels = mergeUniqueModelOptions(
+      discoveredVideoModels,
+      GOOGLE_FLOW_FALLBACK_VIDEO_MODELS,
+    )
+    const imageModels = mergeUniqueModelOptions(
+      discoveredImageModels,
+      GOOGLE_FLOW_FALLBACK_IMAGE_MODELS,
+    )
+
+    const unionNums = (lists: Array<number[] | undefined>) =>
+      [...new Set(lists.flatMap((l) => l ?? []))].sort((a, b) => a - b)
+    const unionStrs = (lists: Array<string[] | undefined>, fallback: string[]) => {
+      const merged = [...new Set(lists.flatMap((l) => l ?? []))]
+      return merged.length > 0 ? merged : fallback
+    }
+
+    const signedIn = Boolean(doctor?.signedIn)
+    const caps: FlowProviderCapabilities = {
+      providerId: this.id,
+      providerKind: this.kind,
+      providerLabel: this.label,
+      isMock: false,
+      connected: Boolean(health.ok && (doctor?.connected || signedIn)),
+      authenticated: signedIn,
+      authHint: signedIn
+        ? doctor?.message || `Google Flow conectado via FlowPilot (v${health.version ?? '0.1.x'}).`
+        : doctor?.message ||
+          'Chrome do FlowPilot sem sessão autenticada no Google Flow. Faça login manualmente pelo FlowPilot antes de gerar.',
+      supportsCancelJob: true,
+      supportsQueuedCancelOnly: true,
+      requiresFlowProjectSelection: true,
+      requiresUploadRightsConsent: true,
+      acceptUploadRights,
+      busyWithRunningJob,
+      chromeRunning: Boolean(doctor?.chromeRunning),
+      flowPilotVersion: health.version,
+      flowProjects: this.cachedProjects,
+      credits,
+      maxConcurrency: 1,
+      maxReferenceImages: 4,
+      maxReferenceSizeBytes: 25 * 1024 * 1024,
+      supportedReferenceMimeTypes: ['image/png', 'image/jpeg', 'image/webp'],
+      supportsPriority: false,
+      priorities: [],
+      directVideo: {
+        supported: signedIn,
+        supportsReferenceImages: true,
+        models: videoModels,
+        durations: unionNums(videoModels.map((m) => m.durations)),
+        aspectRatios: unionStrs(videoModels.map((m) => m.aspectRatios), ['16:9', '9:16']),
+        resolutions: unionStrs(videoModels.map((m) => m.resolutions), ['720p', '1080p']),
+      },
+      image: {
+        supported: signedIn,
+        supportsReferenceImages: true,
+        models: imageModels,
+        aspectRatios: unionStrs(imageModels.map((m) => m.aspectRatios), ['16:9', '9:16', '1:1']),
+        maxVariants: 4,
+      },
+      imageToVideo: {
+        supported: signedIn,
+        models: videoModels,
+        durations: unionNums(videoModels.map((m) => m.durations)),
+        aspectRatios: unionStrs(videoModels.map((m) => m.aspectRatios), ['16:9', '9:16']),
+        resolutions: unionStrs(videoModels.map((m) => m.resolutions), ['720p', '1080p']),
+      },
+      discoveredAt: new Date().toISOString(),
+      error: signedIn ? null : doctor?.message || 'Login no Google Flow necessário no FlowPilot.',
+    }
+    this.lastCapabilities = caps
+    this.lastCapabilitiesAt = Date.now()
+    return caps
+    } finally {
+      donePerf()
+    }
+  }
+
+  private validateLocalReferenceFile(filePath: string, label: string): string {
+    const clean = filePath?.trim()
+    if (!clean || !path.isAbsolute(clean)) {
+      throw new Error(`Caminho inválido para ${label}: apenas arquivos locais autorizados são aceitos.`)
+    }
+    const allowedFn = this.getConfig().isAllowedLocalFile
+    if (allowedFn && !allowedFn(clean)) {
+      throw new Error(`Acesso negado a ${label} fora dos registros do projeto no Atlas.`)
+    }
+    if (!fs.existsSync(clean) || !fs.statSync(clean).isFile()) {
+      throw new Error(`Arquivo de ${label} não encontrado no disco: ${path.basename(clean)}`)
+    }
+    return path.resolve(clean)
+  }
+
+  private buildProjectFields(flowProjectId?: string | null, flowNewProjectTitle?: string | null) {
+    if (flowProjectId?.trim()) {
+      return { project: flowProjectId.trim() }
+    }
+    if (flowNewProjectTitle?.trim()) {
+      return { newProject: flowNewProjectTitle.trim() }
+    }
+    throw new Error(
+      'Selecione explicitamente um projeto existente do Google Flow ou marque "Criar novo projeto no Flow" antes de enviar.',
+    )
+  }
+
+  async submitImage(req: FlowImageSubmitRequest): Promise<FlowJobSubmission> {
+    const ingredientPaths = req.references.map((r) => {
+      if (!r.uploadRightsConsented) {
+        throw new Error(
+          `Consentimento de direitos de upload obrigatório para a referência "${r.name}" antes de enviar ao Google Flow.`,
+        )
+      }
+      return this.validateLocalReferenceFile(r.localPath, `referência "${r.name}"`)
+    })
+
+    if (ingredientPaths.length > 0 && !req.uploadRightsConsented) {
+      throw new Error(
+        'Confirme os direitos de upload das referências antes de enviar ao FlowPilot.',
+      )
+    }
+
+    await this.ensureSafeAcceptUploadRightsFalse()
+    const projectField = this.buildProjectFields(req.flowProjectId, req.flowNewProjectTitle)
+
+    // Só ativa temporariamente durante o envio/execução do job se TODAS as referências tiverem consentimento explícito;
+    // mantém ativo enquanto o job roda no FlowPilot e restaura para false ao concluir/falhar.
+    let temporarilyAcceptedRights = false
+    if (ingredientPaths.length > 0 && req.uploadRightsConsented) {
+      this.pendingConsentedSubmits += 1
+      try {
+        await this.setAcceptUploadRightsForConsentedUpload(true)
+        temporarilyAcceptedRights = true
+      } catch (err) {
+        this.pendingConsentedSubmits = Math.max(0, this.pendingConsentedSubmits - 1)
+        throw err
+      }
+    }
+
+    try {
+      const payload: Record<string, unknown> = {
+        type: 'image',
+        prompt: req.prompt,
+        outputs: Math.max(1, Math.min(4, Math.floor(req.variants || 1))),
+        ...projectField,
+        ...(req.settings.imageModel ? { model: req.settings.imageModel } : {}),
+        ...(req.settings.aspectRatio ? { ratio: req.settings.aspectRatio } : {}),
+        ...(ingredientPaths.length > 0 ? { ingredients: ingredientPaths } : {}),
+        ...(req.settings.maxCreditsPerJob ? { maxCredits: req.settings.maxCreditsPerJob } : {}),
+      }
+
+      const job = await this.requestJson<FlowPilotJobDto>('/jobs', {
+        method: 'POST',
+        body: payload,
+        timeoutMs: 30_000,
+      })
+
+      if (!job?.id) {
+        throw new Error('FlowPilot não retornou um ID de job após POST /jobs.')
+      }
+
+      if (temporarilyAcceptedRights) {
+        this.activeConsentedJobIds.add(job.id)
+      }
+
+      return {
+        externalJobId: job.id,
+        acceptedAt: new Date().toISOString(),
+        resolvedFlowProjectId: projectField.project ?? null,
+        resolvedFlowProjectTitle: projectField.newProject ?? null,
+      }
+    } catch (error) {
+      if (temporarilyAcceptedRights) {
+        await this.ensureSafeAcceptUploadRightsFalse()
+      }
+      throw error
+    } finally {
+      if (temporarilyAcceptedRights) {
+        this.pendingConsentedSubmits = Math.max(0, this.pendingConsentedSubmits - 1)
+      }
+    }
+  }
+
+  async submitVideo(req: FlowVideoSubmitRequest): Promise<FlowJobSubmission> {
+    const projectField = this.buildProjectFields(req.flowProjectId, req.flowNewProjectTitle)
+
+    let startFramePath: string | undefined
+    let ingredientPaths: string[] = []
+    let needsUploadRightsConsent = false
+
+    if (req.mode === 'image_to_video') {
+      if (!req.sourceImagePath) {
+        throw new Error('Cena em modo Imagem + Animar exige imagem aprovada de origem.')
+      }
+      startFramePath = this.validateLocalReferenceFile(req.sourceImagePath, 'startFrame da cena')
+      // FlowPilot proíbe misturar startFrame com ingredients no mesmo job (framesExclusive)
+      ingredientPaths = []
+      if (!req.uploadRightsConsented) {
+        throw new Error(
+          'Confirme os direitos de upload da imagem-base (startFrame) antes de animar no Google Flow.',
+        )
+      }
+      needsUploadRightsConsent = true
+    } else if (req.references.length > 0) {
+      ingredientPaths = req.references.map((r) => {
+        if (!r.uploadRightsConsented) {
+          throw new Error(
+            `Consentimento de direitos de upload obrigatório para a referência "${r.name}" antes de enviar ao Google Flow.`,
+          )
+        }
+        return this.validateLocalReferenceFile(r.localPath, `referência "${r.name}"`)
+      })
+      if (!req.uploadRightsConsented) {
+        throw new Error(
+          'Confirme os direitos de upload das referências antes de enviar ao FlowPilot.',
+        )
+      }
+      needsUploadRightsConsent = true
+    }
+
+    await this.ensureSafeAcceptUploadRightsFalse()
+
+    let temporarilyAcceptedRights = false
+    if (needsUploadRightsConsent && req.uploadRightsConsented) {
+      this.pendingConsentedSubmits += 1
+      try {
+        await this.setAcceptUploadRightsForConsentedUpload(true)
+        temporarilyAcceptedRights = true
+      } catch (err) {
+        this.pendingConsentedSubmits = Math.max(0, this.pendingConsentedSubmits - 1)
+        throw err
+      }
+    }
+
+    try {
+      // Proteção financeira: quando `upscale` é omitido no FlowPilot, ele seleciona
+      // automaticamente o maior tier do plano (ex: 4K = +50 créditos). O padrão seguro
+      // para vídeos é sempre `original` (720p, 0 créditos extras de upscale).
+      const resolvedUpscale = req.settings.videoDownloadQuality ?? 'original'
+
+      const payload: Record<string, unknown> = {
+        type: 'video',
+        prompt: req.prompt,
+        outputs: 1,
+        ...projectField,
+        ...(req.settings.videoModel ? { model: req.settings.videoModel } : {}),
+        ...(req.settings.aspectRatio ? { ratio: req.settings.aspectRatio } : {}),
+        ...(req.settings.resolution ? { resolution: req.settings.resolution } : {}),
+        ...(req.settings.durationSec ? { duration: req.settings.durationSec } : {}),
+        upscale: resolvedUpscale,
+        ...(startFramePath ? { startFrame: startFramePath } : {}),
+        ...(ingredientPaths.length > 0 ? { ingredients: ingredientPaths } : {}),
+        ...(req.maxCreditsPerJob ?? req.settings.maxCreditsPerJob
+          ? { maxCredits: req.maxCreditsPerJob ?? req.settings.maxCreditsPerJob }
+          : {}),
+      }
+
+      const job = await this.requestJson<FlowPilotJobDto>('/jobs', {
+        method: 'POST',
+        body: payload,
+        timeoutMs: 30_000,
+      })
+
+      if (!job?.id) {
+        throw new Error('FlowPilot não retornou um ID de job após POST /jobs.')
+      }
+
+      if (temporarilyAcceptedRights) {
+        this.activeConsentedJobIds.add(job.id)
+      }
+
+      return {
+        externalJobId: job.id,
+        acceptedAt: new Date().toISOString(),
+        resolvedFlowProjectId: projectField.project ?? null,
+        resolvedFlowProjectTitle: projectField.newProject ?? null,
+      }
+    } catch (error) {
+      if (temporarilyAcceptedRights) {
+        await this.ensureSafeAcceptUploadRightsFalse()
+      }
+      throw error
+    } finally {
+      if (temporarilyAcceptedRights) {
+        this.pendingConsentedSubmits = Math.max(0, this.pendingConsentedSubmits - 1)
+      }
+    }
+  }
+
+  async getJob(externalJobId: string): Promise<FlowProviderJobResult> {
+    const job = await this.requestJson<FlowPilotJobDto>(
+      `/jobs/${encodeURIComponent(externalJobId)}`,
+      { timeoutMs: 20_000 },
+    )
+    const rawStatus = (job?.status ?? '').toLowerCase()
+
+    if (rawStatus === 'queued') {
+      return { externalJobId, status: 'queued', stageLabel: 'Na fila do FlowPilot' }
+    }
+    if (rawStatus === 'running' || rawStatus === 'downloading') {
+      return {
+        externalJobId,
+        status: 'running',
+        stageLabel: rawStatus === 'downloading' ? 'Baixando mídia do Flow' : 'Gerando no Google Flow',
+      }
+    }
+    if (rawStatus === 'cancelled') {
+      this.activeConsentedJobIds.delete(externalJobId)
+      await this.ensureSafeAcceptUploadRightsFalse()
+      return { externalJobId, status: 'cancelled' }
+    }
+    if (rawStatus === 'done') {
+      this.activeConsentedJobIds.delete(externalJobId)
+      await this.ensureSafeAcceptUploadRightsFalse()
+      const assets: FlowRemoteAssetRef[] = (job.results ?? []).map((r, index) => {
+        const isImg = r.type === 'image'
+        const ext = path.extname(r.path ?? '').toLowerCase()
+        const mimeType = isImg
+          ? ext === '.jpg' || ext === '.jpeg'
+            ? 'image/jpeg'
+            : ext === '.webp'
+              ? 'image/webp'
+              : 'image/png'
+          : ext === '.webm'
+            ? 'video/webm'
+            : 'video/mp4'
+        return {
+          id: r.mediaId || `${externalJobId}:${index}`,
+          uri: `/jobs/${encodeURIComponent(externalJobId)}/files/${index}`,
+          mimeType,
+          fileName: r.path ? path.basename(r.path) : undefined,
+          metadata: {
+            flowpilotJobId: externalJobId,
+            fileIndex: index,
+            mediaId: r.mediaId ?? null,
+            remoteFlowPilotPath: r.path ?? null,
+            modelUsed: job.modelUsed ?? null,
+            note: job.note ?? null,
+            creditsUsed: job.credits ?? null,
+            flowBalanceAfter: job.balance ?? null,
+          },
+        }
+      })
+      return {
+        externalJobId,
+        status: 'completed',
+        assets,
+        creditsUsed: typeof job.credits === 'number' ? job.credits : null,
+      }
+    }
+
+    this.activeConsentedJobIds.delete(externalJobId)
+    await this.ensureSafeAcceptUploadRightsFalse()
+    return {
+      externalJobId,
+      status: 'failed',
+      errorMessage: translateFlowPilotError(job?.error?.code, job?.error?.message, undefined),
+    }
+  }
+
+  async downloadAsset(assetRef: FlowRemoteAssetRef, destPath: string): Promise<FlowDownloadedAssetInfo> {
+    const base = this.getValidatedBaseUrl()
+    const token = this.resolveBearerToken()
+    if (!token) {
+      throw new Error('Token Bearer do FlowPilot ausente para baixar arquivo gerado.')
+    }
+
+    const fileIndex =
+      typeof assetRef.metadata?.fileIndex === 'number' ? assetRef.metadata.fileIndex : 0
+    const jobId =
+      typeof assetRef.metadata?.flowpilotJobId === 'string'
+        ? assetRef.metadata.flowpilotJobId
+        : null
+    const routePath =
+      assetRef.uri.startsWith('/jobs/')
+        ? assetRef.uri
+        : jobId
+          ? `/jobs/${encodeURIComponent(jobId)}/files/${fileIndex}`
+          : ''
+
+    if (!routePath) {
+      throw new Error('Referência de arquivo do FlowPilot inválida para download.')
+    }
+
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 120_000)
+    try {
+      const res = await this.fetchImpl(`${base.origin}${routePath}`, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Host: base.host,
+        },
+        signal: controller.signal,
+      })
+      if (!res.ok) {
+        const text = await res.text().catch(() => '')
+        throw new Error(translateFlowPilotError(null, text || `Falha no download (HTTP ${res.status})`, res.status))
+      }
+      const expectedKind = assetRef.mimeType.startsWith('image/') ? 'image' : 'video'
+      const contentType = res.headers.get('content-type')
+      fs.mkdirSync(path.dirname(destPath), { recursive: true })
+      const tmpDest = `${destPath}.part`
+
+      let fileSize = 0
+      let mimeType = assetRef.mimeType
+      if (res.body && typeof (res.body as { getReader?: unknown }).getReader === 'function') {
+        const nodeStream = Readable.fromWeb(res.body as unknown as import('node:stream/web').ReadableStream)
+        await pipeline(nodeStream, fs.createWriteStream(tmpDest))
+        const fd = fs.openSync(tmpDest, 'r')
+        try {
+          const stat = fs.fstatSync(fd)
+          fileSize = stat.size
+          const head = Buffer.alloc(Math.min(64, fileSize))
+          if (head.length > 0) fs.readSync(fd, head, 0, head.length, 0)
+          const validation = validateDownloadedMediaBuffer(head, contentType, expectedKind)
+          if (!validation.valid) {
+            throw new Error(validation.reason || 'Mídia baixada do FlowPilot inválida ou corrompida.')
+          }
+          mimeType = validation.mimeType
+        } finally {
+          fs.closeSync(fd)
+        }
+        fs.renameSync(tmpDest, destPath)
+      } else {
+        const buf = Buffer.from(await res.arrayBuffer())
+        const validation = validateDownloadedMediaBuffer(buf, contentType, expectedKind)
+        if (!validation.valid) {
+          throw new Error(validation.reason || 'Mídia baixada do FlowPilot inválida ou corrompida.')
+        }
+        fileSize = buf.length
+        mimeType = validation.mimeType
+        fs.writeFileSync(tmpDest, buf)
+        fs.renameSync(tmpDest, destPath)
+      }
+
+      this.lastCapabilitiesAt = 0
+      return {
+        filePath: destPath,
+        mimeType,
+        fileSize,
+      }
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  async cancelJob(externalJobId: string): Promise<boolean> {
+    try {
+      await this.requestJson(`/jobs/${encodeURIComponent(externalJobId)}`, {
+        method: 'DELETE',
+        timeoutMs: 10_000,
+      })
+      this.activeConsentedJobIds.delete(externalJobId)
+      await this.ensureSafeAcceptUploadRightsFalse()
+      return true
+    } catch (error) {
+      if (error instanceof FlowPilotHttpError && error.code === 'job_not_cancellable') {
+        return false
+      }
+      throw error
+    }
+  }
+}

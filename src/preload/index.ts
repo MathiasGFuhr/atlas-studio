@@ -46,6 +46,23 @@ import type {
 } from '../shared/musicAnalysis'
 import type { MusicCaptionJob, MusicCaptionStateEvent } from '../shared/musicCaptionGeneration'
 import type { MusicAdviseRequest, MusicAdviseResult } from '../shared/audio/audioCutAdvisor'
+import type { MusicAiCutRequest, MusicAiCutResult } from '../shared/audio/aiCutPlan'
+import type {
+  MusicAnalysisConfig,
+  MusicEnvironmentDiagnostics,
+  MusicIntelligenceProgressEvent,
+  MusicIntelligenceReport,
+  MusicSegmentSubtype,
+  MusicSegmentType,
+} from '../shared/musicIntelligence/types'
+import type {
+  AiStudioIpcAsyncJobUpdatedEvent,
+  AiStudioIpcCreateRunInput,
+  AiStudioIpcHubData,
+  AiStudioIpcProvidersHealth,
+  AiStudioIpcRunUpdatedEvent,
+  AiStudioIpcWorkspaceSnapshot,
+} from '../shared/aiStudio/ipcTypes'
 import type { AudioExportFormat, Mp3Bitrate } from '../shared/audio/audioExport'
 import type {
   ShortsAnalyzeInput,
@@ -119,6 +136,40 @@ import type { ComfyGpuRecoveryConfirmRequest } from '../shared/comfyGpuRecovery'
 import type { GpuRecoveryValidationBundle } from '../shared/gpuRecoveryValidation'
 import type { LtxEnvironmentPlan, LtxEnvironmentPrepStatus } from '../shared/ltxEnvironment'
 import type { ExportLtxWorkflowResult, LtxPhase4ValidationStatus } from '../shared/ltxPhase4'
+import type {
+  FlowBridgeCommand,
+  FlowBridgeStatus,
+  FlowDownloadIngestResult,
+  FlowProjectSnapshot,
+  FlowSceneStatus,
+} from '../shared/flowStudio'
+import type {
+  FlowBatchImportEntry,
+  FlowImageApprovalStatus,
+  FlowImageRefType,
+  FlowPilotCreditsSummary,
+  FlowPilotDoctorReport,
+  FlowPilotLoginResult,
+  FlowPilotMediaItem,
+  FlowPilotProjectSummary,
+  FlowPilotSelftestReport,
+  FlowPilotStartResult,
+  FlowProjectCardSummary,
+  FlowProjectImageItem,
+  FlowProviderCapabilities,
+  FlowProviderConfigSummary,
+  FlowProviderId,
+  FlowRefScopeOverride,
+  FlowVideoApprovalPolicy,
+  FlowVideoBatch,
+  FlowVideoBatchFlowProjectMode,
+  FlowVideoBatchMode,
+  FlowVideoBatchWaitPolicy,
+  FlowVideoGenerationSettings,
+  FlowVideoScene,
+  FlowVideoSceneMode,
+  FlowVideoWorkspaceSnapshot,
+} from '../shared/flowVideo'
 import type { LtxControlledValidationPlan } from '../shared/ltxControlledValidation'
 import type { LtxAutoDetectResult } from '../shared/ltxAutoDetect'
 import type { LtxDetectionBootResult } from '../shared/ltxDetectionSnapshot'
@@ -322,6 +373,49 @@ const api = {
     chooseExportFolder: () => ipcRenderer.invoke(IPC.music.chooseExportFolder) as Promise<string | null>,
     adviseCuts: (request: MusicAdviseRequest) =>
       ipcRenderer.invoke(IPC.music.adviseCuts, request) as Promise<MusicAdviseResult>,
+    aiAutoCut: (request: MusicAiCutRequest) =>
+      ipcRenderer.invoke(IPC.music.aiAutoCut, request) as Promise<MusicAiCutResult>,
+    analyzeIntelligence: (payload: {
+      trackId: string
+      config?: Partial<MusicAnalysisConfig>
+      optimizeOnly?: boolean
+      forceRefreshInterpretation?: boolean
+      applyToTimeline?: boolean
+    }) => ipcRenderer.invoke(IPC.music.analyzeIntelligence, payload) as Promise<MusicIntelligenceReport>,
+    cancelIntelligence: (trackId: string) =>
+      ipcRenderer.invoke(IPC.music.cancelIntelligence, trackId) as Promise<boolean>,
+    getIntelligenceReport: (trackId: string) =>
+      ipcRenderer.invoke(IPC.music.getIntelligenceReport, trackId) as Promise<MusicIntelligenceReport | null>,
+    getIntelligenceHistory: (trackId: string) =>
+      ipcRenderer.invoke(IPC.music.getIntelligenceHistory, trackId) as Promise<MusicIntelligenceReport[]>,
+    restoreIntelligenceReport: (trackId: string) =>
+      ipcRenderer.invoke(IPC.music.restoreIntelligenceReport, trackId) as Promise<MusicIntelligenceReport | null>,
+    mutateIntelligenceReport: (payload: {
+      trackId: string
+      action:
+        | {
+            kind: 'update_classification'
+            segmentId: string
+            type: MusicSegmentType
+            subtype: MusicSegmentSubtype
+            label?: string
+            markReviewed?: boolean
+          }
+        | { kind: 'restore_auto_classification'; segmentId: string }
+        | { kind: 'merge_next'; segmentIndex: number }
+        | { kind: 'split'; segmentId: string; splitSample: number }
+        | { kind: 'reanalyze_segment'; segmentId: string }
+        | { kind: 'apply_to_timeline' }
+    }) => ipcRenderer.invoke(IPC.music.mutateIntelligenceReport, payload) as Promise<MusicIntelligenceReport>,
+    environmentDiagnostics: (forceRefresh?: boolean) =>
+      ipcRenderer.invoke(IPC.music.environmentDiagnostics, forceRefresh) as Promise<MusicEnvironmentDiagnostics>,
+    onIntelligenceProgress: (callback: (event: MusicIntelligenceProgressEvent) => void) => {
+      const listener = (_: Electron.IpcRendererEvent, data: MusicIntelligenceProgressEvent) => callback(data)
+      ipcRenderer.on(IPC.music.intelligenceProgress, listener)
+      return () => {
+        ipcRenderer.removeListener(IPC.music.intelligenceProgress, listener)
+      }
+    },
     transcribe: (id: string, language?: MusicCaptionLanguage, model?: MusicCaptionModel) =>
       ipcRenderer.invoke(IPC.music.transcribe, id, language, model) as Promise<MusicTrack | null>,
     activeTranscriptions: () =>
@@ -337,15 +431,31 @@ const api = {
     importSrt: (id: string) => ipcRenderer.invoke(IPC.music.importSrt, id) as Promise<MusicTrack | null>,
     exportCutsToLipSync: (payload: {
       trackId: string
-      cuts?: Array<{ start: number; end: number; label: string }>
+      cuts?: Array<{
+        id?: string
+        start: number
+        end: number
+        label: string
+        kind?: 'canto' | 'banda'
+        subtype?: string
+        requiresReview?: boolean
+        lipSyncEligible?: boolean
+        lipSyncTarget?: string | null
+        startSample?: number
+        endSample?: number
+      }>
       format?: AudioExportFormat
       bitrate?: Mp3Bitrate
       subject?: 'singer' | 'band'
+      includeUnreviewed?: boolean
     }) =>
       ipcRenderer.invoke(IPC.music.exportCutsToLipSync, payload) as Promise<{
         folder: string
         files: string[]
         refs: Array<{ id: string; label: string }>
+        routedVocalCount: number
+        routedBandOrChoirCount: number
+        skippedReviewSegments: Array<{ index: number; label: string; reason: string }>
       } | null>,
     saveCover: (payload: { bytes: Uint8Array; defaultName?: string; sourcePath?: string | null }) =>
       ipcRenderer.invoke(IPC.music.saveCover, payload) as Promise<string | null>,
@@ -821,6 +931,440 @@ const api = {
       ipcRenderer.on(IPC.updates.changed, listener)
       return () => {
         ipcRenderer.removeListener(IPC.updates.changed, listener)
+      }
+    },
+  },
+  flowStudio: {
+    getStatus: () => ipcRenderer.invoke(IPC.flowStudio.getStatus) as Promise<FlowBridgeStatus>,
+    regenerateToken: () => ipcRenderer.invoke(IPC.flowStudio.regenerateToken) as Promise<FlowBridgeStatus>,
+    setActiveProject: (projectId: string | null) =>
+      ipcRenderer.invoke(IPC.flowStudio.setActiveProject, projectId) as Promise<FlowProjectSnapshot | null>,
+    getSnapshot: (projectId?: string | null) =>
+      ipcRenderer.invoke(IPC.flowStudio.getSnapshot, projectId) as Promise<FlowProjectSnapshot | null>,
+    updateQueueOptions: (input: { concurrency?: number; dispatchDelayMs?: number }) =>
+      ipcRenderer.invoke(IPC.flowStudio.updateQueueOptions, input) as Promise<FlowProjectSnapshot | null>,
+    upsertTag: (input: { projectId: string; name: string; alias?: string; imagePaths?: string[] }) =>
+      ipcRenderer.invoke(IPC.flowStudio.upsertTag, input) as Promise<FlowProjectSnapshot | null>,
+    removeTag: (input: { projectId: string; tagId: string }) =>
+      ipcRenderer.invoke(IPC.flowStudio.removeTag, input) as Promise<FlowProjectSnapshot | null>,
+    setTagOnAllScenes: (input: { projectId: string; tagName: string; enabled: boolean }) =>
+      ipcRenderer.invoke(IPC.flowStudio.setTagOnAllScenes, input) as Promise<FlowProjectSnapshot | null>,
+    copyTagsFromProject: (input: { sourceProjectId: string; targetProjectId: string }) =>
+      ipcRenderer.invoke(IPC.flowStudio.copyTagsFromProject, input) as Promise<FlowProjectSnapshot | null>,
+    syncFolder: (projectId: string) =>
+      ipcRenderer.invoke(IPC.flowStudio.syncFolder, projectId) as Promise<FlowProjectSnapshot | null>,
+    importPrompts: (input: { projectId: string; entries: Array<{ number: number; text: string }> }) =>
+      ipcRenderer.invoke(IPC.flowStudio.importPrompts, input) as Promise<FlowProjectSnapshot | null>,
+    updateScene: (input: {
+      projectId: string
+      sceneNumber: number
+      patch: {
+        prompt?: string
+        tagNames?: string[]
+        extraImagePaths?: string[]
+        status?: FlowSceneStatus
+        errorMessage?: string | null
+        outputPath?: string | null
+      }
+    }) => ipcRenderer.invoke(IPC.flowStudio.updateScene, input) as Promise<FlowProjectSnapshot | null>,
+    resetStatuses: (input: { projectId: string; onlyErrors?: boolean }) =>
+      ipcRenderer.invoke(IPC.flowStudio.resetStatuses, input) as Promise<FlowProjectSnapshot | null>,
+    clearScenes: (projectId: string) =>
+      ipcRenderer.invoke(IPC.flowStudio.clearScenes, projectId) as Promise<FlowProjectSnapshot | null>,
+    sendCommand: (command: FlowBridgeCommand) =>
+      ipcRenderer.invoke(IPC.flowStudio.sendCommand, command) as Promise<boolean>,
+    openExtensionFolder: () =>
+      ipcRenderer.invoke(IPC.flowStudio.openExtensionFolder) as Promise<string>,
+    onStatusChanged: (callback: (status: FlowBridgeStatus) => void) => {
+      const listener = (_: Electron.IpcRendererEvent, data: FlowBridgeStatus) => callback(data)
+      ipcRenderer.on(IPC.flowStudio.statusChanged, listener)
+      return () => {
+        ipcRenderer.removeListener(IPC.flowStudio.statusChanged, listener)
+      }
+    },
+    onSnapshotChanged: (callback: (snapshot: FlowProjectSnapshot) => void) => {
+      const listener = (_: Electron.IpcRendererEvent, data: FlowProjectSnapshot) => callback(data)
+      ipcRenderer.on(IPC.flowStudio.snapshotChanged, listener)
+      return () => {
+        ipcRenderer.removeListener(IPC.flowStudio.snapshotChanged, listener)
+      }
+    },
+    onDownloadIngested: (callback: (result: FlowDownloadIngestResult) => void) => {
+      const listener = (_: Electron.IpcRendererEvent, data: FlowDownloadIngestResult) => callback(data)
+      ipcRenderer.on(IPC.flowStudio.downloadIngested, listener)
+      return () => {
+        ipcRenderer.removeListener(IPC.flowStudio.downloadIngested, listener)
+      }
+    },
+  },
+  flowVideo: {
+    getWorkspace: (input: { projectId: string; activeBatchId?: string | null }) =>
+      ipcRenderer.invoke(IPC.flowVideo.getWorkspace, input) as Promise<FlowVideoWorkspaceSnapshot | null>,
+    getCapabilities: (providerId?: string) =>
+      ipcRenderer.invoke(IPC.flowVideo.getCapabilities, providerId) as Promise<FlowProviderCapabilities>,
+    getProviderConfig: () =>
+      ipcRenderer.invoke(IPC.flowVideo.getProviderConfig) as Promise<FlowProviderConfigSummary>,
+    updateProviderConfig: (patch: {
+      activeProviderId?: FlowProviderId
+      mcpCommand?: string
+      mcpArgs?: string[]
+      localHttpUrl?: string
+      flowpilotHttpUrl?: string
+      authToken?: string | null
+      autoStartFlowPilot?: boolean
+      flowpilotInstallDir?: string | null
+    }) =>
+      ipcRenderer.invoke(IPC.flowVideo.updateProviderConfig, patch) as Promise<{
+        config: FlowProviderConfigSummary
+        capabilities: FlowProviderCapabilities
+      }>,
+    startFlowPilot: () =>
+      ipcRenderer.invoke(IPC.flowVideo.startFlowPilot) as Promise<FlowPilotStartResult>,
+    stopFlowPilot: () =>
+      ipcRenderer.invoke(IPC.flowVideo.stopFlowPilot) as Promise<{
+        stopped: boolean
+        wasRunning: boolean
+        error?: string
+        capabilities: FlowProviderCapabilities
+      }>,
+    openFlowLogin: () =>
+      ipcRenderer.invoke(IPC.flowVideo.openFlowLogin) as Promise<FlowPilotLoginResult>,
+    runDoctor: () => ipcRenderer.invoke(IPC.flowVideo.runDoctor) as Promise<FlowPilotDoctorReport>,
+    runSelftest: () => ipcRenderer.invoke(IPC.flowVideo.runSelftest) as Promise<FlowPilotSelftestReport>,
+    listFlowProjects: () =>
+      ipcRenderer.invoke(IPC.flowVideo.listFlowProjects) as Promise<FlowPilotProjectSummary[]>,
+    getCredits: (readFlowBalance?: boolean) =>
+      ipcRenderer.invoke(IPC.flowVideo.getCredits, readFlowBalance) as Promise<FlowPilotCreditsSummary | null>,
+    listProjectMedia: (input: { flowProjectId: string; limit?: number }) =>
+      ipcRenderer.invoke(IPC.flowVideo.listProjectMedia, input) as Promise<FlowPilotMediaItem[]>,
+    downloadExistingMedia: (input: {
+      projectId: string
+      batchId: string
+      sceneNumber: number
+      mediaId: string
+      flowProjectId?: string
+      upscale?: 'original' | '1080p' | '4k'
+    }) =>
+      ipcRenderer.invoke(IPC.flowVideo.downloadExistingMedia, input) as Promise<{
+        filePath: string
+        mimeType: string
+        fileSize: number
+      }>,
+    syncImages: (projectId: string) =>
+      ipcRenderer.invoke(IPC.flowVideo.syncImages, projectId) as Promise<FlowProjectImageItem[]>,
+    updateImageMeta: (input: {
+      imageId: string
+      patch: {
+        name?: string
+        type?: FlowImageRefType
+        approvalStatus?: FlowImageApprovalStatus
+        reusable?: boolean
+        tagKey?: string | null
+        uploadRightsConsented?: boolean
+      }
+    }) => ipcRenderer.invoke(IPC.flowVideo.updateImageMeta, input) as Promise<FlowProjectImageItem | null>,
+    createBatch: (input: {
+      projectId: string
+      title?: string
+      mode?: FlowVideoBatchMode
+      approvalPolicy?: FlowVideoApprovalPolicy
+      batchWaitPolicy?: FlowVideoBatchWaitPolicy
+      concurrency?: number
+      flowProjectMode?: FlowVideoBatchFlowProjectMode
+      flowProjectId?: string | null
+      flowProjectTitle?: string | null
+    }) => ipcRenderer.invoke(IPC.flowVideo.createBatch, input) as Promise<FlowVideoBatch>,
+    updateBatch: (input: {
+      batchId: string
+      patch: Partial<{
+        title: string
+        mode: FlowVideoBatchMode
+        approvalPolicy: FlowVideoApprovalPolicy
+        batchWaitPolicy: FlowVideoBatchWaitPolicy
+        concurrency: number
+        flowProjectMode: FlowVideoBatchFlowProjectMode
+        flowProjectId: string | null
+        flowProjectTitle: string | null
+        batchRefOverrides: FlowRefScopeOverride
+        defaultSettings: FlowVideoGenerationSettings
+      }>
+    }) => ipcRenderer.invoke(IPC.flowVideo.updateBatch, input) as Promise<FlowVideoBatch | null>,
+    importScenes: (input: {
+      batchId: string
+      entries: FlowBatchImportEntry[]
+      replaceExisting?: boolean
+    }) => ipcRenderer.invoke(IPC.flowVideo.importScenes, input) as Promise<FlowVideoBatch | null>,
+    addScene: (input: {
+      batchId: string
+      mode?: FlowVideoSceneMode
+      imagePrompt?: string
+      motionPrompt?: string
+      videoPrompt?: string
+      useApprovedImageId?: string | null
+      refOverrides?: FlowRefScopeOverride
+      settings?: Partial<FlowVideoGenerationSettings>
+    }) => ipcRenderer.invoke(IPC.flowVideo.addScene, input) as Promise<FlowVideoBatch | null>,
+    updateScene: (input: {
+      sceneId: string
+      patch: Partial<{
+        mode: FlowVideoSceneMode
+        imagePrompt: string
+        motionPrompt: string
+        videoPrompt: string
+        useApprovedImageId: string | null
+        selectedImageAssetId: string | null
+        selectedVideoAssetId: string | null
+        refOverrides: FlowRefScopeOverride
+        settings: FlowVideoGenerationSettings
+      }>
+    }) => ipcRenderer.invoke(IPC.flowVideo.updateScene, input) as Promise<FlowVideoScene | null>,
+    duplicateScene: (sceneId: string) =>
+      ipcRenderer.invoke(IPC.flowVideo.duplicateScene, sceneId) as Promise<FlowVideoBatch | null>,
+    reorderScenes: (input: { batchId: string; orderedSceneIds: string[] }) =>
+      ipcRenderer.invoke(IPC.flowVideo.reorderScenes, input) as Promise<FlowVideoBatch | null>,
+    removeScenes: (input: { batchId: string; sceneIds: string[] }) =>
+      ipcRenderer.invoke(IPC.flowVideo.removeScenes, input) as Promise<FlowVideoBatch | null>,
+    startBatch: (input: { batchId: string; onlySceneIds?: string[]; confirmedPaidRun?: boolean }) =>
+      ipcRenderer.invoke(IPC.flowVideo.startBatch, input) as Promise<FlowVideoBatch>,
+    pauseBatch: (batchId: string) =>
+      ipcRenderer.invoke(IPC.flowVideo.pauseBatch, batchId) as Promise<FlowVideoBatch | null>,
+    resumeBatch: (batchId: string) =>
+      ipcRenderer.invoke(IPC.flowVideo.resumeBatch, batchId) as Promise<FlowVideoBatch | null>,
+    cancelPendingOrActive: (input: { batchId: string; sceneIds?: string[] }) =>
+      ipcRenderer.invoke(IPC.flowVideo.cancelPendingOrActive, input) as Promise<FlowVideoBatch | null>,
+    retryFailed: (input: { batchId: string; confirmedPaidRun?: boolean }) =>
+      ipcRenderer.invoke(IPC.flowVideo.retryFailed, input) as Promise<FlowVideoBatch | null>,
+    regenerateScene: (input: {
+      sceneId: string
+      target: 'auto' | 'image' | 'video'
+      confirmedPaidRun?: boolean
+    }) => ipcRenderer.invoke(IPC.flowVideo.regenerateScene, input) as Promise<FlowVideoBatch | null>,
+    approveSceneImage: (input: { sceneId: string; assetId: string }) =>
+      ipcRenderer.invoke(IPC.flowVideo.approveSceneImage, input) as Promise<FlowVideoBatch | null>,
+    rejectSceneImage: (input: { sceneId: string; assetId: string }) =>
+      ipcRenderer.invoke(IPC.flowVideo.rejectSceneImage, input) as Promise<FlowVideoBatch | null>,
+    selectSceneVideoVersion: (input: { sceneId: string; assetId: string }) =>
+      ipcRenderer.invoke(IPC.flowVideo.selectSceneVideoVersion, input) as Promise<FlowVideoBatch | null>,
+    confirmReconciliation: (input: { sceneId: string; confirmedPaidRun?: boolean }) =>
+      ipcRenderer.invoke(IPC.flowVideo.confirmReconciliation, input) as Promise<FlowVideoBatch | null>,
+    exportAsset: (input: { assetId: string; targetFolder?: string }) =>
+      ipcRenderer.invoke(IPC.flowVideo.exportAsset, input) as Promise<string | null>,
+    exportBatch: (input: { batchId: string; targetFolder?: string; includeMetadata?: boolean }) =>
+      ipcRenderer.invoke(IPC.flowVideo.exportBatch, input) as Promise<{ exportedFiles: string[] } | null>,
+    listProjectSummaries: () =>
+      ipcRenderer.invoke(IPC.flowVideo.listProjectSummaries) as Promise<FlowProjectCardSummary[]>,
+    getDefaultProjectRoot: () =>
+      ipcRenderer.invoke(IPC.flowVideo.getDefaultProjectRoot) as Promise<string>,
+    createFlowProject: (input: {
+      name: string
+      projectFolderPath?: string | null
+      useDefaultRoot?: boolean
+      flowProjectMode?: FlowVideoBatchFlowProjectMode
+      flowProjectId?: string | null
+      flowProjectTitle?: string | null
+    }) => ipcRenderer.invoke(IPC.flowVideo.createFlowProject, input) as Promise<Project>,
+    duplicateFlowProject: (projectId: string) =>
+      ipcRenderer.invoke(IPC.flowVideo.duplicateFlowProject, projectId) as Promise<Project | null>,
+    softDeleteScene: (sceneId: string) =>
+      ipcRenderer.invoke(IPC.flowVideo.softDeleteScene, sceneId) as Promise<FlowVideoWorkspaceSnapshot | null>,
+    restoreScene: (sceneId: string) =>
+      ipcRenderer.invoke(IPC.flowVideo.restoreScene, sceneId) as Promise<FlowVideoWorkspaceSnapshot | null>,
+    purgeScene: (input: { projectId: string; sceneId: string }) =>
+      ipcRenderer.invoke(IPC.flowVideo.purgeScene, input) as Promise<FlowVideoWorkspaceSnapshot | null>,
+    softDeleteAsset: (assetId: string) =>
+      ipcRenderer.invoke(IPC.flowVideo.softDeleteAsset, assetId) as Promise<FlowVideoWorkspaceSnapshot | null>,
+    restoreAsset: (assetId: string) =>
+      ipcRenderer.invoke(IPC.flowVideo.restoreAsset, assetId) as Promise<FlowVideoWorkspaceSnapshot | null>,
+    purgeAsset: (input: { projectId: string; assetId: string }) =>
+      ipcRenderer.invoke(IPC.flowVideo.purgeAsset, input) as Promise<FlowVideoWorkspaceSnapshot | null>,
+    onWorkspaceChanged: (callback: (snapshot: FlowVideoWorkspaceSnapshot) => void) => {
+      const listener = (_: Electron.IpcRendererEvent, data: FlowVideoWorkspaceSnapshot) => callback(data)
+      ipcRenderer.on(IPC.flowVideo.workspaceChanged, listener)
+      return () => {
+        ipcRenderer.removeListener(IPC.flowVideo.workspaceChanged, listener)
+      }
+    },
+  },
+  aiStudio: {
+    listHub: () => ipcRenderer.invoke(IPC.aiStudio.listHub) as Promise<AiStudioIpcHubData>,
+    createRun: (input: AiStudioIpcCreateRunInput) =>
+      ipcRenderer.invoke(IPC.aiStudio.createRun, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
+    getWorkspace: (runId: string) =>
+      ipcRenderer.invoke(IPC.aiStudio.getWorkspace, runId) as Promise<AiStudioIpcWorkspaceSnapshot>,
+    runMusicAnalysis: (runId: string) =>
+      ipcRenderer.invoke(IPC.aiStudio.runMusicAnalysis, runId) as Promise<{
+        analysis: unknown
+        alignment: unknown
+        cutPlan: unknown
+        snapshot: AiStudioIpcWorkspaceSnapshot
+      }>,
+    updateCaptionCue: (input: {
+      runId: string
+      cueIndex: number
+      start?: number
+      end?: number
+      text?: string
+    }) => ipcRenderer.invoke(IPC.aiStudio.updateCaptionCue, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
+    exportCaptions: (input: { runId: string; format: 'srt' | 'json' }) =>
+      ipcRenderer.invoke(IPC.aiStudio.exportCaptions, input) as Promise<{
+        format: 'srt' | 'json'
+        absolutePath: string
+        relativePath: string
+        sha256: string
+        content: string
+      }>,
+    approveConcept: (input: { runId: string; conceptId: string; humanNote: string }) =>
+      ipcRenderer.invoke(IPC.aiStudio.approveConcept, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
+    authorizePaidStage: (input: {
+      runId: string
+      scope?: 'references_only' | 'paid_generation' | 'full_pipeline'
+      maxReferences: number
+      maxGeneratedImages: number
+      maxFlowCredits: number
+      maxVeoVideos?: number
+      maxComfyJobs?: number
+      maxRunpodUsd?: number
+      allowPilotQcDelegation?: boolean
+      allowedReferenceIds?: string[]
+      allowedTools?: string[]
+      humanAuthorizationNote: string
+      supersedesApprovalId?: string
+    }) => ipcRenderer.invoke(IPC.aiStudio.authorizePaidStage, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
+    revokeAuthorization: (input: { runId: string; approvalId: string; reason: string }) =>
+      ipcRenderer.invoke(IPC.aiStudio.revokeAuthorization, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
+    approveAndLockReference: (input: { runId: string; referenceId: string; humanNote: string }) =>
+      ipcRenderer.invoke(IPC.aiStudio.approveAndLockReference, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
+    rejectReference: (input: { runId: string; referenceId: string; reason: string }) =>
+      ipcRenderer.invoke(IPC.aiStudio.rejectReference, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
+    importManualReference: (input: { runId: string; referenceId: string; sourceFilePath: string }) =>
+      ipcRenderer.invoke(IPC.aiStudio.importManualReference, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
+    updateScenePrompt: (input: {
+      runId: string
+      sceneNumber: number
+      flowPrompt?: string
+      ltxPrompt?: string
+      veoPrompt?: string
+    }) => ipcRenderer.invoke(IPC.aiStudio.updateScenePrompt, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
+    validateRunPrompts: (runId: string) =>
+      ipcRenderer.invoke(IPC.aiStudio.validateRunPrompts, runId) as Promise<{
+        valid: boolean
+        issues: Array<{ sceneNumber: number; severity: string; code: string; message: string }>
+      }>,
+    importManualSceneAsset: (input: {
+      runId: string
+      sceneNumber: number
+      assetRole: 'frame_image' | 'lipsync_video' | 'broll_video'
+      sourceFilePath: string
+    }) => ipcRenderer.invoke(IPC.aiStudio.importManualSceneAsset, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
+    reviewSceneAsset: (input: {
+      runId: string
+      assetId: string
+      decision: 'approved' | 'rejected' | 'pending'
+      lockedByHuman?: boolean
+    }) => ipcRenderer.invoke(IPC.aiStudio.reviewSceneAsset, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
+    enqueueGeneration: (input: {
+      runId: string
+      authorizationId: string
+      kind: 'reference_image' | 'scene_frame' | 'broll_video' | 'lipsync_video'
+      referenceId?: string
+      sceneNumber?: number
+      sceneId?: string
+      prompt?: string
+      initialFramePath?: string
+      imagePath?: string
+      audioPath?: string
+      audioDurationSec?: number
+      mockMode?: boolean
+      modelOverride?: string
+      durationSec?: number
+      downloadQuality?: 'original' | '1080p' | '4k'
+      authorizePaidUpscale?: boolean
+      allowPilotQcDelegation?: boolean
+    }) =>
+      ipcRenderer.invoke(IPC.aiStudio.enqueueGeneration, input) as Promise<{
+        queuedTaskId: string
+        requestId: string
+        queue: 'flow_image' | 'flow_video' | 'comfy_lipsync'
+      }>,
+    pauseRun: (runId: string) =>
+      ipcRenderer.invoke(IPC.aiStudio.pauseRun, runId) as Promise<AiStudioIpcWorkspaceSnapshot>,
+    resumeRun: (runId: string) =>
+      ipcRenderer.invoke(IPC.aiStudio.resumeRun, runId) as Promise<AiStudioIpcWorkspaceSnapshot>,
+    cancelPendingJobs: (runId: string) =>
+      ipcRenderer.invoke(IPC.aiStudio.cancelPendingJobs, runId) as Promise<{
+        cancelledCount: number
+        snapshot: AiStudioIpcWorkspaceSnapshot
+      }>,
+    reconcileExternalJob: (input: {
+      runId: string
+      targetRequestId: string
+      providerOutcome: 'completed_and_billed' | 'never_received_by_provider'
+      actualCredits?: number
+      actualUsd?: number
+      providerJobId?: string
+      reconciliationNote?: string
+    }) => ipcRenderer.invoke(IPC.aiStudio.reconcileExternalJob, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
+    assembleNativeTimeline: (input: {
+      runId: string
+      isolatedRevision?: boolean
+      revisionName?: string
+      windowStartSec?: number
+      windowEndSec?: number
+    }) =>
+      ipcRenderer.invoke(IPC.aiStudio.assembleNativeTimeline, input) as Promise<{
+        editorProjectId: string
+        timelineVersion: number
+        windowStartSec: number
+        windowEndSec: number
+        realClipsCount: number
+        placeholderClipsCount: number
+        manifestRelativePath: string
+        snapshot: AiStudioIpcWorkspaceSnapshot
+      }>,
+    exportLocalPreview: (input: {
+      runId: string
+      exportKind: 'preview_experimental' | 'final_approved'
+      windowStartSec?: number
+      windowEndSec?: number
+      outputFileName?: string
+      width?: number
+      height?: number
+    }) =>
+      ipcRenderer.invoke(IPC.aiStudio.exportLocalPreview, input) as Promise<{
+        exportKind: 'preview_experimental' | 'final_approved'
+        outputPath: string
+        relativePath: string
+        sha256: string
+        fileSize: number
+        metaRelativePath: string
+      }>,
+    checkProvidersHealth: () =>
+      ipcRenderer.invoke(IPC.aiStudio.checkProvidersHealth) as Promise<AiStudioIpcProvidersHealth>,
+    updateRunSettings: (input: {
+      runId: string
+      lipsyncWorkflowPreset?: string | null
+      imageModel?: string | null
+      brollModel?: string | null
+      autonomyLevel?: 'step_by_step' | 'concept_and_refs' | 'autonomous_bounded'
+    }) => ipcRenderer.invoke(IPC.aiStudio.updateRunSettings, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
+    reviewMemory: (input: {
+      runId: string
+      memoryId: string
+      decision: 'confirmed' | 'dismissed' | 'deleted'
+    }) => ipcRenderer.invoke(IPC.aiStudio.reviewMemory, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
+    onRunUpdated: (callback: (event: AiStudioIpcRunUpdatedEvent) => void) => {
+      const listener = (_: Electron.IpcRendererEvent, data: AiStudioIpcRunUpdatedEvent) => callback(data)
+      ipcRenderer.on(IPC.aiStudio.runUpdated, listener)
+      return () => {
+        ipcRenderer.removeListener(IPC.aiStudio.runUpdated, listener)
+      }
+    },
+    onAsyncJobUpdated: (callback: (event: AiStudioIpcAsyncJobUpdatedEvent) => void) => {
+      const listener = (_: Electron.IpcRendererEvent, data: AiStudioIpcAsyncJobUpdatedEvent) =>
+        callback(data)
+      ipcRenderer.on(IPC.aiStudio.asyncJobUpdated, listener)
+      return () => {
+        ipcRenderer.removeListener(IPC.aiStudio.asyncJobUpdated, listener)
       }
     },
   },

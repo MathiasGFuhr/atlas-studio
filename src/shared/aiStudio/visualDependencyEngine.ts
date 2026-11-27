@@ -1,0 +1,1446 @@
+export type VisualDependencyChainKind =
+  | 'singer_chain'
+  | 'band_chain'
+  | 'architecture_chain'
+  | 'narrative_character_chain'
+  | 'vehicles_and_props_chain'
+
+export type VisualReferenceNodeKind =
+  | 'permanent_singer_identity'
+  | 'singer_wardrobe'
+  | 'singer_character_sheet'
+  | 'permanent_band_identity'
+  | 'musician_wardrobe'
+  | 'band_ensemble'
+  | 'primary_architecture'
+  | 'complementary_architecture'
+  | 'narrative_character_identity'
+  | 'narrative_character_wardrobe'
+  | 'vehicle_or_prop'
+
+export type VisualReferenceLifecycleStatus =
+  | 'permanent_registered'
+  | 'planned'
+  | 'generated_pending_human_review'
+  | 'revision_required'
+  | 'approved'
+  | 'rejected'
+
+export interface ReferenceSourceProvenance {
+  sourceRefId: string
+  sourceNodeKind: VisualReferenceNodeKind
+  localPath: string
+  sha256: string
+  version: number
+  uploadRightsConsented: boolean
+}
+
+export interface GeneratedReferenceVersionEntry {
+  version: number
+  localPath: string
+  relativePath: string | null
+  sha256: string
+  fileSize: number
+  mimeType: string
+  flowImageMetaId: string | null
+  externalJobId: string | null
+  flowProjectId: string | null
+  modelUsed: string | null
+  promptUsed: string
+  creditsUsed: number | null
+  sourceOrigins: ReferenceSourceProvenance[]
+  generatedAt: string
+}
+
+export interface StaleUpstreamNotice {
+  upstreamRefId: string
+  previousBoundVersion: number
+  latestUpstreamVersion: number
+  latestUpstreamSha256: string
+  flaggedAt: string
+  reason: string
+}
+
+export interface PilotQcAcceptanceRecord {
+  /** Sempre restrito ao piloto experimental isolado — NUNCA equivale a aprovação humana definitiva. */
+  accepted: true
+  mode: 'pilot_qc_accepted'
+  acceptedAt: string
+  authorizationId: string
+  qcReportPath: string
+  verifiedSha256: string
+  verifiedVersion: number
+  criticalDefectsCount: 0
+  notes: string
+}
+
+export interface VisualReferenceDependencyNode {
+  refId: string
+  bracketTag: string | null
+  label: string
+  chainKind: VisualDependencyChainKind
+  nodeKind: VisualReferenceNodeKind
+  /**
+   * Identificador canônico da pessoa, arquitetura, banda ou objeto representado.
+   * Impede que duas referências da mesma entidade existam sem relação ancestral direta no DAG.
+   */
+  entityKey: string
+  /** Pais diretos obrigatórios no DAG antes de permitir a geração deste nó. */
+  upstreamRefIds: string[]
+  /** Referências derivadas que dependem diretamente deste nó. */
+  dependentRefIds: string[]
+  /** Cenas (ex.: V01..V26, B01..B12) que dependem deste nó. */
+  dependentSceneIds: string[]
+  status: VisualReferenceLifecycleStatus
+  visuallyApprovedByHuman: boolean
+  lockedByHuman: boolean
+  /**
+   * Aceite experimental restrito (§2.1): permite apenas uso derivado em piloto isolado com QC registrado
+   * e sem defeitos críticos. Jamais altera `visuallyApprovedByHuman`, `lockedByHuman` ou `status = 'approved'`.
+   */
+  pilotQcAcceptance?: PilotQcAcceptanceRecord | null
+  currentVersion: number
+  currentLocalPath: string | null
+  currentRelativePath: string | null
+  currentSha256: string | null
+  currentFileSize: number | null
+  currentMimeType: string | null
+  flowImageMetaId: string | null
+  externalJobId: string | null
+  sourceOrigins: ReferenceSourceProvenance[]
+  versionHistory: GeneratedReferenceVersionEntry[]
+  /**
+   * Sinalização não-destrutiva quando qualquer ancestral sofre atualização:
+   * NUNCA apaga nem sobrescreve arquivos aprovados/gerados; apenas sinaliza necessidade de revisão.
+   */
+  staleUpstream: boolean
+  staleNotices: StaleUpstreamNotice[]
+  updatedAt: string
+}
+
+export interface DependentSceneInvalidationState {
+  sceneId: string
+  requiredRefIds: string[]
+  staleUpstream: boolean
+  staleReferenceIds: string[]
+  approvedMaterialPreserved: boolean
+  lastFlaggedAt: string | null
+  reason: string | null
+}
+
+export interface VisualDependencyGraphState {
+  projectId: string
+  runId: string
+  schemaVersion: '1.0.0'
+  nodes: Record<string, VisualReferenceDependencyNode>
+  scenes: Record<string, DependentSceneInvalidationState>
+  updatedAt: string
+}
+
+export interface DependencyValidationIssue {
+  code:
+    | 'CYCLE_DETECTED'
+    | 'MISSING_UPSTREAM_NODE'
+    | 'INDEPENDENT_SAME_ENTITY_FORBIDDEN'
+    | 'INVALID_CHAIN_TOPOLOGY'
+  refId: string
+  message: string
+}
+
+export interface GenerationReadinessCheckResult {
+  ready: boolean
+  refId: string
+  errorCode?:
+    | 'NODE_NOT_FOUND'
+    | 'PERMANENT_ASSET_NOT_GENERATABLE'
+    | 'UPSTREAM_NOT_GENERATED'
+    | 'UPSTREAM_FILE_MISSING'
+    | 'LOCKED_BY_HUMAN'
+    | 'EDIT_BASE_NOT_AVAILABLE'
+  message: string
+  missingUpstreamRefIds: string[]
+  requiredIngredientSources: ReferenceSourceProvenance[]
+}
+
+export interface GenerationReadinessOptions {
+  /**
+   * Edição seletiva: envia a versão atual da PRÓPRIA referência como imagem-base (ingrediente primário),
+   * preservando rosto, cenário e demais características em vez de reconstruir a identidade do zero.
+   */
+  editExistingVersion?: boolean
+  /** Quando `false`, envia apenas a base de edição (sem ingredientes ancestrais). Padrão: `true`. */
+  includeUpstreamIngredients?: boolean
+}
+
+const EXPECTED_ALLOWED_PARENTS: Record<VisualReferenceNodeKind, VisualReferenceNodeKind[]> = {
+  permanent_singer_identity: [],
+  singer_wardrobe: ['permanent_singer_identity'],
+  singer_character_sheet: ['permanent_singer_identity', 'singer_wardrobe'],
+  permanent_band_identity: [],
+  musician_wardrobe: ['permanent_band_identity'],
+  band_ensemble: ['permanent_band_identity', 'musician_wardrobe'],
+  primary_architecture: [],
+  complementary_architecture: ['primary_architecture'],
+  narrative_character_identity: [],
+  narrative_character_wardrobe: ['narrative_character_identity'],
+  vehicle_or_prop: ['vehicle_or_prop'],
+}
+
+function getAncestors(
+  nodes: Record<string, VisualReferenceDependencyNode>,
+  refId: string,
+  visited = new Set<string>(),
+): Set<string> {
+  const node = nodes[refId]
+  if (!node) return visited
+  for (const parentId of node.upstreamRefIds) {
+    if (visited.has(parentId)) continue
+    visited.add(parentId)
+    getAncestors(nodes, parentId, visited)
+  }
+  return visited
+}
+
+/**
+ * Valida integridade estrutural da árvore/DAG de dependências visuais (Seção 2 da PoC-4A):
+ * 1. Ausência de nós pais órfãos e ausência de ciclos (ordenação topológica).
+ * 2. Respeito à hierarquia obrigatória das 5 cadeias:
+ *    - Identidade permanente cantor → figurino → Character Sheet → cenas
+ *    - Identidade permanente músicos → figurinos individuais → banda coletiva → cenas
+ *    - Arquitetura principal → perspectivas complementares → cenas
+ *    - Identidade personagens narrativos → figurinos → cenas narrativas
+ *    - Veículos e objetos → cenas dependentes
+ * 3. Proibição de geração independente quando dois nós representam a mesma pessoa, arquitetura ou objeto (`entityKey`).
+ */
+export function validateVisualDependencyGraph(
+  graph: VisualDependencyGraphState,
+): { valid: boolean; topologicalOrder: string[]; issues: DependencyValidationIssue[] } {
+  const issues: DependencyValidationIssue[] = []
+  const nodeIds = Object.keys(graph.nodes)
+
+  // 1. Verificar existência de pais e regras de cadeia
+  for (const node of Object.values(graph.nodes)) {
+    for (const parentId of node.upstreamRefIds) {
+      if (!graph.nodes[parentId]) {
+        issues.push({
+          code: 'MISSING_UPSTREAM_NODE',
+          refId: node.refId,
+          message: `A referência "${node.refId}" depende de "${parentId}", que não existe no grafo.`,
+        })
+      }
+    }
+
+    const parentNodes = node.upstreamRefIds
+      .map((id) => graph.nodes[id])
+      .filter((n): n is VisualReferenceDependencyNode => Boolean(n))
+
+    if (node.nodeKind === 'singer_wardrobe') {
+      if (!parentNodes.some((p) => p.nodeKind === 'permanent_singer_identity')) {
+        issues.push({
+          code: 'INVALID_CHAIN_TOPOLOGY',
+          refId: node.refId,
+          message: `Figurino do cantor ("${node.refId}") exige vínculo obrigatório com a identidade permanente do cantor.`,
+        })
+      }
+    } else if (node.nodeKind === 'singer_character_sheet') {
+      const hasPerm = parentNodes.some((p) => p.nodeKind === 'permanent_singer_identity')
+      const hasWardrobe = parentNodes.some((p) => p.nodeKind === 'singer_wardrobe')
+      if (!hasPerm || !hasWardrobe) {
+        issues.push({
+          code: 'INVALID_CHAIN_TOPOLOGY',
+          refId: node.refId,
+          message: `Character Sheet do cantor ("${node.refId}") exige AMBOS os pais: identidade permanente e figurino gerado.`,
+        })
+      }
+    } else if (node.nodeKind === 'musician_wardrobe') {
+      if (!parentNodes.some((p) => p.nodeKind === 'permanent_band_identity')) {
+        issues.push({
+          code: 'INVALID_CHAIN_TOPOLOGY',
+          refId: node.refId,
+          message: `Figurino individual de músico ("${node.refId}") exige identidade permanente dos músicos.`,
+        })
+      }
+    } else if (node.nodeKind === 'band_ensemble') {
+      const hasMusicians = parentNodes.some((p) => p.nodeKind === 'musician_wardrobe')
+      if (!hasMusicians) {
+        issues.push({
+          code: 'INVALID_CHAIN_TOPOLOGY',
+          refId: node.refId,
+          message: `Composição coletiva da banda ("${node.refId}") exige os figurinos individuais dos músicos como dependência prévia.`,
+        })
+      }
+    } else if (node.nodeKind === 'complementary_architecture') {
+      if (!parentNodes.some((p) => p.nodeKind === 'primary_architecture')) {
+        issues.push({
+          code: 'INVALID_CHAIN_TOPOLOGY',
+          refId: node.refId,
+          message: `Perspectiva arquitetônica complementar ("${node.refId}") deve derivar da arquitetura principal.`,
+        })
+      }
+    } else if (node.nodeKind === 'narrative_character_wardrobe') {
+      if (!parentNodes.some((p) => p.nodeKind === 'narrative_character_identity')) {
+        issues.push({
+          code: 'INVALID_CHAIN_TOPOLOGY',
+          refId: node.refId,
+          message: `Figurino de personagem narrativo ("${node.refId}") deve derivar da identidade do personagem narrativo.`,
+        })
+      }
+    }
+
+    const allowedKinds = EXPECTED_ALLOWED_PARENTS[node.nodeKind]
+    for (const p of parentNodes) {
+      if (!allowedKinds.includes(p.nodeKind)) {
+        issues.push({
+          code: 'INVALID_CHAIN_TOPOLOGY',
+          refId: node.refId,
+          message: `Relação de dependência inválida: "${node.nodeKind}" ("${node.refId}") não pode depender diretamente de "${p.nodeKind}" ("${p.refId}").`,
+        })
+      }
+    }
+  }
+
+  // 2. Ordenação topológica (Kahn) para detectar ciclos
+  const inDegree = new Map<string, number>()
+  const childrenMap = new Map<string, string[]>()
+  for (const id of nodeIds) {
+    inDegree.set(id, 0)
+    childrenMap.set(id, [])
+  }
+  for (const node of Object.values(graph.nodes)) {
+    for (const parentId of node.upstreamRefIds) {
+      if (!graph.nodes[parentId]) continue
+      inDegree.set(node.refId, (inDegree.get(node.refId) ?? 0) + 1)
+      childrenMap.get(parentId)!.push(node.refId)
+    }
+  }
+
+  const queue: string[] = []
+  for (const [id, deg] of inDegree.entries()) {
+    if (deg === 0) queue.push(id)
+  }
+  const topologicalOrder: string[] = []
+  while (queue.length > 0) {
+    const current = queue.shift()!
+    topologicalOrder.push(current)
+    for (const child of childrenMap.get(current) ?? []) {
+      const nextDeg = (inDegree.get(child) ?? 1) - 1
+      inDegree.set(child, nextDeg)
+      if (nextDeg === 0) queue.push(child)
+    }
+  }
+
+  if (topologicalOrder.length !== nodeIds.length) {
+    for (const [id, deg] of inDegree.entries()) {
+      if (deg > 0) {
+        issues.push({
+          code: 'CYCLE_DETECTED',
+          refId: id,
+          message: `Ciclo de dependência detectado envolvendo a referência "${id}".`,
+        })
+      }
+    }
+  }
+
+  // 3. Regra anti-fragmentação de entidade: nós com o mesmo entityKey não podem ser independentes!
+  const byEntity = new Map<string, VisualReferenceDependencyNode[]>()
+  for (const node of Object.values(graph.nodes)) {
+    const key = node.entityKey.trim()
+    if (!key) continue
+    const list = byEntity.get(key) ?? []
+    list.push(node)
+    byEntity.set(key, list)
+  }
+
+  for (const [entityKey, group] of byEntity.entries()) {
+    if (group.length <= 1) continue
+    // Deve existir um único ancestral raiz para esta entidade do qual todos os demais descendem
+    const rootsInGroup = group.filter((candidate) => {
+      const ancestors = getAncestors(graph.nodes, candidate.refId)
+      return !group.some((other) => other.refId !== candidate.refId && ancestors.has(other.refId))
+    })
+    if (rootsInGroup.length > 1) {
+      for (const extraRoot of rootsInGroup.slice(1)) {
+        issues.push({
+          code: 'INDEPENDENT_SAME_ENTITY_FORBIDDEN',
+          refId: extraRoot.refId,
+          message: `Geração independente proibida: "${extraRoot.refId}" representa a mesma entidade ("${entityKey}") que "${rootsInGroup[0]!.refId}" sem vínculo de dependência.`,
+        })
+      }
+    }
+  }
+
+  return {
+    valid: issues.length === 0,
+    topologicalOrder,
+    issues,
+  }
+}
+
+/**
+ * Verifica se uma referência derivada pode ser gerada agora e resolve automaticamente
+ * todos os arquivos de origem reais (`ingredients`), IDs, hashes SHA-256 e versões.
+ */
+export function checkReferenceGenerationReadiness(
+  graph: VisualDependencyGraphState,
+  refId: string,
+  fileExistsFn: (localPath: string) => boolean = () => true,
+  options: GenerationReadinessOptions = {},
+): GenerationReadinessCheckResult {
+  const node = graph.nodes[refId]
+  if (!node) {
+    return {
+      ready: false,
+      refId,
+      errorCode: 'NODE_NOT_FOUND',
+      message: `Referência "${refId}" não encontrada no motor de dependências visuais.`,
+      missingUpstreamRefIds: [],
+      requiredIngredientSources: [],
+    }
+  }
+
+  if (
+    node.nodeKind === 'permanent_singer_identity' ||
+    node.nodeKind === 'permanent_band_identity'
+  ) {
+    return {
+      ready: false,
+      refId,
+      errorCode: 'PERMANENT_ASSET_NOT_GENERATABLE',
+      message: `"${refId}" é um ativo de identidade permanente cadastrado e não deve ser sobrescrito por geração.`,
+      missingUpstreamRefIds: [],
+      requiredIngredientSources: [],
+    }
+  }
+
+  if (node.lockedByHuman) {
+    return {
+      ready: false,
+      refId,
+      errorCode: 'LOCKED_BY_HUMAN',
+      message: `A referência "${refId}" está bloqueada (locked) pelo usuário e não pode ser regenerada sem desbloqueio explícito.`,
+      missingUpstreamRefIds: [],
+      requiredIngredientSources: [],
+    }
+  }
+
+  const missingUpstreamRefIds: string[] = []
+  const missingFiles: string[] = []
+  const requiredIngredientSources: ReferenceSourceProvenance[] = []
+
+  if (options.editExistingVersion) {
+    if (
+      node.currentVersion < 1 ||
+      !node.currentLocalPath ||
+      !node.currentSha256 ||
+      node.status === 'planned' ||
+      !fileExistsFn(node.currentLocalPath)
+    ) {
+      return {
+        ready: false,
+        refId,
+        errorCode: 'EDIT_BASE_NOT_AVAILABLE',
+        message: `Edição seletiva impossível para "${refId}": versão atual inexistente, sem hash ou ausente no disco.`,
+        missingUpstreamRefIds: [],
+        requiredIngredientSources: [],
+      }
+    }
+    // A versão atual (ex.: v1) é a imagem-base soberana da edição e permanece intacta no disco e no histórico.
+    requiredIngredientSources.push({
+      sourceRefId: node.refId,
+      sourceNodeKind: node.nodeKind,
+      localPath: node.currentLocalPath,
+      sha256: node.currentSha256,
+      version: node.currentVersion,
+      uploadRightsConsented: true,
+    })
+  }
+
+  const upstreamIdsToResolve = options.includeUpstreamIngredients === false ? [] : node.upstreamRefIds
+
+  for (const parentId of upstreamIdsToResolve) {
+    const parent = graph.nodes[parentId]
+    if (
+      !parent ||
+      parent.status === 'planned' ||
+      parent.status === 'rejected' ||
+      parent.status === 'revision_required' ||
+      !parent.currentLocalPath ||
+      !parent.currentSha256
+    ) {
+      missingUpstreamRefIds.push(parentId)
+      continue
+    }
+    if (!fileExistsFn(parent.currentLocalPath)) {
+      missingFiles.push(`${parentId} (${parent.currentLocalPath})`)
+      continue
+    }
+    requiredIngredientSources.push({
+      sourceRefId: parent.refId,
+      sourceNodeKind: parent.nodeKind,
+      localPath: parent.currentLocalPath,
+      sha256: parent.currentSha256,
+      version: parent.currentVersion,
+      uploadRightsConsented: true,
+    })
+  }
+
+  if (missingUpstreamRefIds.length > 0) {
+    return {
+      ready: false,
+      refId,
+      errorCode: 'UPSTREAM_NOT_GENERATED',
+      message: `Geração bloqueada para "${refId}": a(s) referência(s) ancestral(is) obrigatória(s) [${missingUpstreamRefIds.join(', ')}] ainda não foram geradas.`,
+      missingUpstreamRefIds,
+      requiredIngredientSources: [],
+    }
+  }
+
+  if (missingFiles.length > 0) {
+    return {
+      ready: false,
+      refId,
+      errorCode: 'UPSTREAM_FILE_MISSING',
+      message: `Geração bloqueada para "${refId}": arquivo(s) físico(s) de origem ausentes no disco: ${missingFiles.join(', ')}.`,
+      missingUpstreamRefIds: [],
+      requiredIngredientSources: [],
+    }
+  }
+
+  return {
+    ready: true,
+    refId,
+    message: `Referência "${refId}" pronta para geração com ${requiredIngredientSources.length} arquivo(s) de origem vinculado(s).`,
+    missingUpstreamRefIds: [],
+    requiredIngredientSources,
+  }
+}
+
+/**
+ * Registra uma nova versão efetivamente gerada para uma referência no grafo:
+ * - Nunca aprova nem trava automaticamente em nome do usuário (`status: 'generated_pending_human_review'`, `lockedByHuman: false`).
+ * - Registra arquivos de origem, IDs, hashes SHA-256, versões e dependências.
+ * - Caso já existissem referências filhas geradas ou cenas dependentes, propaga sinalização
+ *   NÃO-DESTRUTIVA (`staleUpstream = true`) sem sobrescrever materiais existentes ou aprovados!
+ */
+export function recordGeneratedReferenceInGraph(
+  graph: VisualDependencyGraphState,
+  input: {
+    refId: string
+    localPath: string
+    relativePath?: string | null
+    sha256: string
+    fileSize: number
+    mimeType: string
+    flowImageMetaId?: string | null
+    externalJobId?: string | null
+    flowProjectId?: string | null
+    modelUsed?: string | null
+    promptUsed: string
+    creditsUsed?: number | null
+    sourceOrigins: ReferenceSourceProvenance[]
+    generatedAt?: string
+  },
+): {
+  nextGraph: VisualDependencyGraphState
+  updatedNode: VisualReferenceDependencyNode
+  flaggedDownstreamRefIds: string[]
+  flaggedDependentSceneIds: string[]
+} {
+  const existing = graph.nodes[input.refId]
+  if (!existing) {
+    throw new Error(`Referência "${input.refId}" não registrada no grafo de dependências.`)
+  }
+  if (existing.lockedByHuman) {
+    throw new Error(
+      `Referência "${input.refId}" está bloqueada (locked) pelo usuário; proibido sobrescrever automaticamente.`,
+    )
+  }
+
+  const now = input.generatedAt ?? new Date().toISOString()
+  const hadPriorGeneratedVersion = existing.currentVersion >= 1 && Boolean(existing.currentSha256)
+  const previousVersion = existing.currentVersion
+  const nextVersion = existing.currentVersion + 1
+
+  const versionEntry: GeneratedReferenceVersionEntry = {
+    version: nextVersion,
+    localPath: input.localPath,
+    relativePath: input.relativePath ?? null,
+    sha256: input.sha256,
+    fileSize: input.fileSize,
+    mimeType: input.mimeType,
+    flowImageMetaId: input.flowImageMetaId ?? null,
+    externalJobId: input.externalJobId ?? null,
+    flowProjectId: input.flowProjectId ?? null,
+    modelUsed: input.modelUsed ?? null,
+    promptUsed: input.promptUsed,
+    creditsUsed: input.creditsUsed ?? null,
+    sourceOrigins: input.sourceOrigins,
+    generatedAt: now,
+  }
+
+  const nextNodes: Record<string, VisualReferenceDependencyNode> = { ...graph.nodes }
+  const nextScenes: Record<string, DependentSceneInvalidationState> = { ...graph.scenes }
+
+  // IMPORTANTE: se a referência tinha uma versão anterior aprovada, NÃO sobrescreve automaticamente a aprovação anterior sem revisão;
+  // mas como lockedByHuman é false aqui, a nova geração entra em generated_pending_human_review preservando todo o versionHistory intacto!
+  const updatedNode: VisualReferenceDependencyNode = {
+    ...existing,
+    status: 'generated_pending_human_review',
+    visuallyApprovedByHuman: false,
+    lockedByHuman: false,
+    currentVersion: nextVersion,
+    currentLocalPath: input.localPath,
+    currentRelativePath: input.relativePath ?? null,
+    currentSha256: input.sha256,
+    currentFileSize: input.fileSize,
+    currentMimeType: input.mimeType,
+    flowImageMetaId: input.flowImageMetaId ?? existing.flowImageMetaId,
+    externalJobId: input.externalJobId ?? null,
+    sourceOrigins: input.sourceOrigins,
+    versionHistory: [...existing.versionHistory, versionEntry],
+    staleUpstream: false,
+    staleNotices: [],
+    updatedAt: now,
+  }
+  nextNodes[input.refId] = updatedNode
+
+  const flaggedDownstreamRefIds: string[] = []
+  const flaggedSceneSet = new Set<string>()
+
+  // Propaga sinalização para descendentes quando uma referência existente é atualizada (v1 -> v2+)
+  // ou quando cenas dependentes já estavam vinculadas a uma versão anterior
+  if (hadPriorGeneratedVersion) {
+    const bfsQueue = [...updatedNode.dependentRefIds]
+    const visited = new Set<string>()
+    while (bfsQueue.length > 0) {
+      const childId = bfsQueue.shift()!
+      if (visited.has(childId)) continue
+      visited.add(childId)
+      const child = nextNodes[childId]
+      if (!child) continue
+
+      if (child.currentVersion >= 1) {
+        flaggedDownstreamRefIds.push(childId)
+        const boundOrigin = child.sourceOrigins.find((s) => s.sourceRefId === input.refId)
+        const notice: StaleUpstreamNotice = {
+          upstreamRefId: input.refId,
+          previousBoundVersion: boundOrigin?.version ?? previousVersion,
+          latestUpstreamVersion: nextVersion,
+          latestUpstreamSha256: input.sha256,
+          flaggedAt: now,
+          reason: `Referência ancestral "${input.refId}" foi atualizada da v${previousVersion} para v${nextVersion} (hash ${input.sha256.slice(0, 12)}). Material existente preservado sem sobrescrita automática.`,
+        }
+        // Preserva integralmente currentLocalPath, status='approved' e lockedByHuman da filha!
+        nextNodes[childId] = {
+          ...child,
+          staleUpstream: true,
+          staleNotices: [...child.staleNotices, notice],
+          updatedAt: now,
+        }
+      }
+
+      for (const scId of child.dependentSceneIds) {
+        flaggedSceneSet.add(scId)
+      }
+      for (const grandChild of child.dependentRefIds) {
+        bfsQueue.push(grandChild)
+      }
+    }
+
+    for (const scId of updatedNode.dependentSceneIds) {
+      flaggedSceneSet.add(scId)
+    }
+
+    for (const scId of flaggedSceneSet) {
+      const sc = nextScenes[scId]
+      if (!sc) continue
+      const mergedStale = [...new Set([...sc.staleReferenceIds, input.refId])]
+      nextScenes[scId] = {
+        ...sc,
+        staleUpstream: true,
+        staleReferenceIds: mergedStale,
+        approvedMaterialPreserved: true,
+        lastFlaggedAt: now,
+        reason: `Referência "${input.refId}" atualizada para v${nextVersion}; cena sinalizada para revisão sem sobrescrever materiais aprovados.`,
+      }
+    }
+  }
+
+  return {
+    nextGraph: {
+      ...graph,
+      nodes: nextNodes,
+      scenes: nextScenes,
+      updatedAt: now,
+    },
+    updatedNode,
+    flaggedDownstreamRefIds,
+    flaggedDependentSceneIds: [...flaggedSceneSet].sort(),
+  }
+}
+
+/**
+ * Sinaliza de forma NÃO-DESTRUTIVA que uma referência (ex.: figurino `ref-01-cantor` para ajuste de mangas/tatuagens)
+ * requer atualização antes de prosseguir, preservando intacta a versão anterior (`versionHistory` + `currentLocalPath`)
+ * e marcando referências derivadas (`ref-02-cantor-character-sheet`) e cenas dependentes (`V03`, etc.) como `staleUpstream = true`.
+ */
+export function flagReferenceForRevisionInGraph(
+  graph: VisualDependencyGraphState,
+  input: {
+    refId: string
+    reason: string
+    nowIso?: string
+  },
+): {
+  nextGraph: VisualDependencyGraphState
+  updatedNode: VisualReferenceDependencyNode
+  flaggedDownstreamRefIds: string[]
+  flaggedDependentSceneIds: string[]
+} {
+  const target = graph.nodes[input.refId]
+  if (!target) {
+    throw new Error(`Referência "${input.refId}" não encontrada no grafo de dependências.`)
+  }
+  const now = input.nowIso ?? new Date().toISOString()
+  const nextNodes: Record<string, VisualReferenceDependencyNode> = { ...graph.nodes }
+  const nextScenes: Record<string, DependentSceneInvalidationState> = { ...graph.scenes }
+
+  nextNodes[input.refId] = {
+    ...target,
+    status: 'revision_required',
+    visuallyApprovedByHuman: false,
+    lockedByHuman: false,
+    updatedAt: now,
+  }
+
+  const flaggedDownstreamRefIds: string[] = []
+  const flaggedSceneSet = new Set<string>(target.dependentSceneIds)
+  const bfsQueue = [...target.dependentRefIds]
+  const visited = new Set<string>()
+
+  while (bfsQueue.length > 0) {
+    const childId = bfsQueue.shift()!
+    if (visited.has(childId)) continue
+    visited.add(childId)
+    const child = nextNodes[childId]
+    if (!child) continue
+
+    flaggedDownstreamRefIds.push(childId)
+    const notice: StaleUpstreamNotice = {
+      upstreamRefId: input.refId,
+      previousBoundVersion: target.currentVersion,
+      latestUpstreamVersion: target.currentVersion,
+      latestUpstreamSha256: target.currentSha256 ?? '',
+      flaggedAt: now,
+      reason: `Referência ancestral "${input.refId}" sinalizada para atualização (${input.reason}). "${childId}" depende da nova versão atualizada; versão anterior preservada em disco.`,
+    }
+    nextNodes[childId] = {
+      ...child,
+      staleUpstream: true,
+      staleNotices: [...child.staleNotices, notice],
+      updatedAt: now,
+    }
+
+    for (const scId of child.dependentSceneIds) {
+      flaggedSceneSet.add(scId)
+    }
+    for (const grandChild of child.dependentRefIds) {
+      bfsQueue.push(grandChild)
+    }
+  }
+
+  for (const scId of flaggedSceneSet) {
+    const sc = nextScenes[scId]
+    if (!sc) continue
+    const mergedStale = [...new Set([...sc.staleReferenceIds, input.refId])]
+    nextScenes[scId] = {
+      ...sc,
+      staleUpstream: true,
+      staleReferenceIds: mergedStale,
+      approvedMaterialPreserved: true,
+      lastFlaggedAt: now,
+      reason: `Cena aguarda atualização e aprovação humana da referência ancestral "${input.refId}": ${input.reason}`,
+    }
+  }
+
+  return {
+    nextGraph: {
+      ...graph,
+      nodes: nextNodes,
+      scenes: nextScenes,
+      updatedAt: now,
+    },
+    updatedNode: nextNodes[input.refId]!,
+    flaggedDownstreamRefIds,
+    flaggedDependentSceneIds: [...flaggedSceneSet].sort(),
+  }
+}
+
+/**
+ * Registra a APROVAÇÃO VISUAL HUMANA EXPLÍCITA e o travamento (`locked`) de uma referência gerada,
+ * transformando-a em âncora imutável (versão, hash, caminho e linhagem preservados byte a byte).
+ * Nunca é chamada automaticamente pela IA: exige `humanAuthorizationNote` fornecido pelo usuário.
+ */
+export function approveAndLockReferenceInGraph(
+  graph: VisualDependencyGraphState,
+  input: {
+    refId: string
+    humanAuthorizationNote: string
+    /** Hash SHA-256 real do arquivo em disco, calculado pelo chamador, que deve coincidir com o registrado. */
+    diskSha256: string
+    nowIso?: string
+  },
+): { nextGraph: VisualDependencyGraphState; updatedNode: VisualReferenceDependencyNode } {
+  const node = graph.nodes[input.refId]
+  if (!node) {
+    throw new Error(`Referência "${input.refId}" não encontrada no grafo de dependências.`)
+  }
+  if (input.humanAuthorizationNote.trim().length < 5) {
+    throw new Error('HUMAN_AUTHORIZATION_REQUIRED: aprovação visual exige nota de autorização humana explícita.')
+  }
+  if (
+    node.nodeKind === 'permanent_singer_identity' ||
+    node.nodeKind === 'permanent_band_identity'
+  ) {
+    throw new Error(`"${input.refId}" é identidade permanente já registrada e travada.`)
+  }
+  if (!node.currentLocalPath || !node.currentSha256 || node.currentVersion < 1) {
+    throw new Error(`REFERENCE_NOT_GENERATED: "${input.refId}" ainda não possui arquivo gerado para aprovar.`)
+  }
+  if (node.status === 'revision_required' || node.status === 'rejected' || node.staleUpstream) {
+    throw new Error(
+      `REFERENCE_STALE_OR_REVISION_REQUIRED: "${input.refId}" está sinalizada para revisão e não pode ser aprovada.`,
+    )
+  }
+  if (input.diskSha256 !== node.currentSha256) {
+    throw new Error(
+      `REFERENCE_HASH_MISMATCH: hash em disco (${input.diskSha256.slice(0, 12)}) difere do registrado (${node.currentSha256.slice(0, 12)}).`,
+    )
+  }
+  const now = input.nowIso ?? new Date().toISOString()
+  const updatedNode: VisualReferenceDependencyNode = {
+    ...node,
+    status: 'approved',
+    visuallyApprovedByHuman: true,
+    lockedByHuman: true,
+    updatedAt: now,
+  }
+  return {
+    nextGraph: {
+      ...graph,
+      nodes: { ...graph.nodes, [input.refId]: updatedNode },
+      updatedAt: now,
+    },
+    updatedNode,
+  }
+}
+
+/**
+ * Registra modalidade explícita e restrita de uso experimental (`pilot_qc_accepted`, Seção 2.1):
+ * - NUNCA modifica `visuallyApprovedByHuman`, `lockedByHuman` ou `status = 'approved'`.
+ * - Exige QC registrado, linhagem válida, hash íntegro em disco, autorização ativa e 0 defeitos críticos.
+ * - Desligada por padrão em projetos normais e proíbe rotular exportações como produção final aprovada.
+ */
+export function recordPilotQcAcceptanceInGraph(
+  graph: VisualDependencyGraphState,
+  input: {
+    refId: string
+    authorizationId: string
+    qcReportPath: string
+    diskSha256: string
+    criticalDefectsCount: number
+    notes: string
+    nowIso?: string
+  },
+): { nextGraph: VisualDependencyGraphState; updatedNode: VisualReferenceDependencyNode } {
+  const node = graph.nodes[input.refId]
+  if (!node) {
+    throw new Error(`Referência "${input.refId}" não encontrada no grafo de dependências.`)
+  }
+  if (input.criticalDefectsCount > 0) {
+    throw new Error(
+      `PILOT_QC_CRITICAL_DEFECTS: "${input.refId}" possui ${input.criticalDefectsCount} defeito(s) crítico(s) e não pode receber aceite experimental.`,
+    )
+  }
+  if (!input.authorizationId.trim() || !input.qcReportPath.trim()) {
+    throw new Error('PILOT_QC_METADATA_REQUIRED: authorizationId e qcReportPath são obrigatórios.')
+  }
+  if (!node.currentLocalPath || !node.currentSha256 || node.currentVersion < 1) {
+    throw new Error(`REFERENCE_NOT_GENERATED: "${input.refId}" ainda não possui arquivo gerado.`)
+  }
+  if (node.status === 'revision_required' || node.status === 'rejected' || node.staleUpstream) {
+    throw new Error(`REFERENCE_STALE_OR_REVISION_REQUIRED: "${input.refId}" exige revisão antes de uso derivado.`)
+  }
+  if (input.diskSha256 !== node.currentSha256) {
+    throw new Error(
+      `REFERENCE_HASH_MISMATCH: hash em disco (${input.diskSha256.slice(0, 12)}) difere do registrado (${node.currentSha256.slice(0, 12)}).`,
+    )
+  }
+  if (node.upstreamRefIds.length > 0 && node.sourceOrigins.length === 0) {
+    throw new Error(`REFERENCE_LINEAGE_MISSING: "${input.refId}" não possui linhagem (sourceOrigins) registrada.`)
+  }
+  const now = input.nowIso ?? new Date().toISOString()
+  const updatedNode: VisualReferenceDependencyNode = {
+    ...node,
+    // Preserva rigorosamente a governança humana: NÃO altera visuallyApprovedByHuman, lockedByHuman ou status!
+    pilotQcAcceptance: {
+      accepted: true,
+      mode: 'pilot_qc_accepted',
+      acceptedAt: now,
+      authorizationId: input.authorizationId.trim(),
+      qcReportPath: input.qcReportPath.trim(),
+      verifiedSha256: input.diskSha256,
+      verifiedVersion: node.currentVersion,
+      criticalDefectsCount: 0,
+      notes: input.notes.trim(),
+    },
+    updatedAt: now,
+  }
+  return {
+    nextGraph: {
+      ...graph,
+      nodes: { ...graph.nodes, [input.refId]: updatedNode },
+      updatedAt: now,
+    },
+    updatedNode,
+  }
+}
+
+export interface BoundSceneReferenceToken {
+  refId: string
+  bracketTag: string
+  nodeKind: VisualReferenceNodeKind
+  localPath: string
+  sha256: string
+  version: number
+  visuallyApprovedByHuman: boolean
+  pilotQcAcceptedOnly?: boolean
+}
+
+export interface SceneGenerationReadinessResult {
+  ready: boolean
+  sceneId: string
+  errorCode?:
+    | 'SCENE_NOT_FOUND'
+    | 'UPSTREAM_REFERENCE_STALE_OR_REVISION_REQUIRED'
+    | 'REFERENCE_NOT_GENERATED'
+    | 'REFERENCE_AWAITING_HUMAN_VISUAL_APPROVAL'
+    | 'REFERENCE_FILE_MISSING'
+  message: string
+  unapprovedOrMissingRefIds: string[]
+  excludedIrrelevantRefIds: string[]
+  boundReferences: BoundSceneReferenceToken[]
+  /** `true` quando ao menos uma referência foi aceita via modalidade experimental `pilot_qc_accepted` (proíbe rotular como produção final). */
+  usesExperimentalPilotReferences?: boolean
+}
+
+/**
+ * Verifica a prontidão de uma cena específica (ex.: `V03` na PoC-4B):
+ * - Não obriga o carregamento de referências irrelevantes à cena (carrega apenas `pertinentRefIds` ou as referências da cena).
+ * - Inclui `ref-02-cantor-character-sheet` apenas quando tecnicamente pertinente (`includeCharacterSheetWhenPertinent`).
+ * - Exige que todas as referências efetivamente vinculadas estejam geradas, íntegras em disco,
+ *   sem `staleUpstream`/`revision_required` e com aprovação visual humana (`visuallyApprovedByHuman = true`),
+ *   OU (estritamente quando `pilotQcDelegation.enabled = true` em workspace isolado sob autorização piloto ativa)
+ *   aceite experimental `pilot_qc_accepted` com 0 defeitos críticos e SHA-256 conferido.
+ */
+export function checkSceneGenerationReadiness(
+  graph: VisualDependencyGraphState,
+  input: {
+    sceneId: string
+    pertinentRefIds?: string[]
+    includeCharacterSheetWhenPertinent?: boolean
+    fileExistsFn?: (localPath: string) => boolean
+    pilotQcDelegation?: {
+      enabled: boolean
+      authorizationId: string
+      isolatedWorkspaceVerified: boolean
+    }
+  },
+): SceneGenerationReadinessResult {
+  const sceneState = graph.scenes[input.sceneId]
+  if (!sceneState) {
+    return {
+      ready: false,
+      sceneId: input.sceneId,
+      errorCode: 'SCENE_NOT_FOUND',
+      message: `Cena "${input.sceneId}" não encontrada no grafo de dependências visuais.`,
+      unapprovedOrMissingRefIds: [],
+      excludedIrrelevantRefIds: [],
+      boundReferences: [],
+    }
+  }
+
+  const fileExists = input.fileExistsFn ?? (() => true)
+  const includeSheet = input.includeCharacterSheetWhenPertinent ?? true
+  const pilotAllowed = Boolean(
+    input.pilotQcDelegation?.enabled &&
+      input.pilotQcDelegation?.isolatedWorkspaceVerified &&
+      input.pilotQcDelegation?.authorizationId?.trim(),
+  )
+
+  const candidateIds = (input.pertinentRefIds ?? sceneState.requiredRefIds).filter((refId) => {
+    if (refId === 'ref-02-cantor-character-sheet' && !includeSheet) {
+      return false
+    }
+    return true
+  })
+  const selectedSet = new Set(candidateIds)
+  const excludedIrrelevantRefIds = Object.keys(graph.nodes).filter(
+    (id) =>
+      !selectedSet.has(id) &&
+      graph.nodes[id]!.nodeKind !== 'permanent_singer_identity' &&
+      graph.nodes[id]!.nodeKind !== 'permanent_band_identity',
+  )
+
+  const staleOrRevision: string[] = []
+  const notGenerated: string[] = []
+  const missingFiles: string[] = []
+  const awaitingApproval: string[] = []
+  const boundReferences: BoundSceneReferenceToken[] = []
+  let usesExperimentalPilotReferences = false
+
+  for (const refId of candidateIds) {
+    const node = graph.nodes[refId]
+    if (!node || !node.currentLocalPath || !node.currentSha256 || node.status === 'planned') {
+      notGenerated.push(refId)
+      continue
+    }
+    if (node.status === 'revision_required' || node.status === 'rejected' || node.staleUpstream) {
+      staleOrRevision.push(refId)
+      continue
+    }
+    if (!fileExists(node.currentLocalPath)) {
+      missingFiles.push(refId)
+      continue
+    }
+    const humanOk = node.visuallyApprovedByHuman && node.status === 'approved'
+    const pilotQcOk =
+      !humanOk &&
+      pilotAllowed &&
+      Boolean(node.pilotQcAcceptance?.accepted) &&
+      node.pilotQcAcceptance?.criticalDefectsCount === 0 &&
+      node.pilotQcAcceptance?.verifiedSha256 === node.currentSha256 &&
+      node.pilotQcAcceptance?.verifiedVersion === node.currentVersion &&
+      node.pilotQcAcceptance?.authorizationId === input.pilotQcDelegation?.authorizationId?.trim()
+
+    if (!humanOk && !pilotQcOk) {
+      awaitingApproval.push(refId)
+    }
+    if (pilotQcOk) {
+      usesExperimentalPilotReferences = true
+    }
+    boundReferences.push({
+      refId: node.refId,
+      bracketTag: node.bracketTag ?? `[${node.refId}]`,
+      nodeKind: node.nodeKind,
+      localPath: node.currentLocalPath,
+      sha256: node.currentSha256,
+      version: node.currentVersion,
+      visuallyApprovedByHuman: node.visuallyApprovedByHuman,
+      ...(pilotQcOk ? { pilotQcAcceptedOnly: true } : {}),
+    })
+  }
+
+  if (staleOrRevision.length > 0 || (sceneState.staleUpstream && !pilotAllowed)) {
+    const combined = [...new Set([...staleOrRevision, ...sceneState.staleReferenceIds])]
+    return {
+      ready: false,
+      sceneId: input.sceneId,
+      errorCode: 'UPSTREAM_REFERENCE_STALE_OR_REVISION_REQUIRED',
+      message: `Cena "${input.sceneId}" bloqueada: referência(s) [${combined.join(', ')}] sinalizadas para revisão ou dependentes de figurino atualizado.`,
+      unapprovedOrMissingRefIds: combined,
+      excludedIrrelevantRefIds,
+      boundReferences,
+    }
+  }
+
+  if (notGenerated.length > 0) {
+    return {
+      ready: false,
+      sceneId: input.sceneId,
+      errorCode: 'REFERENCE_NOT_GENERATED',
+      message: `Cena "${input.sceneId}" bloqueada: referência(s) [${notGenerated.join(', ')}] ainda não foram geradas.`,
+      unapprovedOrMissingRefIds: notGenerated,
+      excludedIrrelevantRefIds,
+      boundReferences: [],
+    }
+  }
+
+  if (missingFiles.length > 0) {
+    return {
+      ready: false,
+      sceneId: input.sceneId,
+      errorCode: 'REFERENCE_FILE_MISSING',
+      message: `Cena "${input.sceneId}" bloqueada: arquivo(s) físico(s) ausentes para [${missingFiles.join(', ')}].`,
+      unapprovedOrMissingRefIds: missingFiles,
+      excludedIrrelevantRefIds,
+      boundReferences: [],
+    }
+  }
+
+  if (awaitingApproval.length > 0) {
+    return {
+      ready: false,
+      sceneId: input.sceneId,
+      errorCode: 'REFERENCE_AWAITING_HUMAN_VISUAL_APPROVAL',
+      message: `Cena "${input.sceneId}" pronta tecnicamente, porém bloqueada aguardando aprovação visual humana explícita de [${awaitingApproval.join(', ')}].`,
+      unapprovedOrMissingRefIds: awaitingApproval,
+      excludedIrrelevantRefIds,
+      boundReferences,
+    }
+  }
+
+  return {
+    ready: true,
+    sceneId: input.sceneId,
+    message: usesExperimentalPilotReferences
+      ? `Cena "${input.sceneId}" pronta em modalidade experimental (pilot_qc_accepted, pendente de aprovação humana final) com ${boundReferences.length} referência(s) vinculada(s).`
+      : `Cena "${input.sceneId}" pronta com ${boundReferences.length} referência(s) aprovada(s) vinculada(s) e ${excludedIrrelevantRefIds.length} referência(s) irrelevantes não carregadas.`,
+    unapprovedOrMissingRefIds: [],
+    excludedIrrelevantRefIds,
+    boundReferences,
+    usesExperimentalPilotReferences,
+  }
+}
+
+/**
+ * Constrói o grafo completo de dependências visuais para a produção "Barulho Que Ele Fez"
+ * (ou qualquer projeto estruturado com referências permanentes, 18 referências derivadas e cenas).
+ */
+export function buildBarulhoQueEleFezDependencyGraph(input: {
+  projectId: string
+  runId: string
+  permanentSingerAsset: { localPath: string; sha256: string; fileSize: number }
+  permanentBandAsset: { localPath: string; sha256: string; fileSize: number }
+  storyboardScenes: Array<{ sceneId: string; plannedReferences: string[] }>
+  nowIso?: string
+}): VisualDependencyGraphState {
+  const now = input.nowIso ?? new Date().toISOString()
+
+  const rawDefs: Array<{
+    refId: string
+    bracketTag: string | null
+    label: string
+    chainKind: VisualDependencyChainKind
+    nodeKind: VisualReferenceNodeKind
+    entityKey: string
+    upstreamRefIds: string[]
+    permanentFile?: { localPath: string; sha256: string; fileSize: number; mimeType: string }
+  }> = [
+    // 1. Cadeia do Cantor: Identidade permanente → novo figurino → Character Sheet → cenas
+    {
+      refId: 'perm-cantor-daniel',
+      bracketTag: null,
+      label: 'Identidade Permanente — Daniel de Jesus (Foto Oficial)',
+      chainKind: 'singer_chain',
+      nodeKind: 'permanent_singer_identity',
+      entityKey: 'person:daniel_de_jesus',
+      upstreamRefIds: [],
+      permanentFile: {
+        ...input.permanentSingerAsset,
+        mimeType: 'image/jpeg',
+      },
+    },
+    {
+      refId: 'ref-01-cantor',
+      bracketTag: '[cantor]',
+      label: 'Daniel de Jesus — Novo Figurino Aprovado (Presença Sem Alarde)',
+      chainKind: 'singer_chain',
+      nodeKind: 'singer_wardrobe',
+      entityKey: 'person:daniel_de_jesus',
+      upstreamRefIds: ['perm-cantor-daniel'],
+    },
+    {
+      refId: 'ref-02-cantor-character-sheet',
+      bracketTag: '[cantor_character_sheet]',
+      label: 'Daniel de Jesus — Character Sheet 3 Ângulos (Identidade Permanente + Figurino Gerado)',
+      chainKind: 'singer_chain',
+      nodeKind: 'singer_character_sheet',
+      entityKey: 'person:daniel_de_jesus',
+      upstreamRefIds: ['perm-cantor-daniel', 'ref-01-cantor'],
+    },
+
+    // 2. Cadeia da Banda: Identidade permanente → figurinos individuais → composição coletiva → cenas
+    {
+      refId: 'perm-banda-5-integrantes',
+      bracketTag: null,
+      label: 'Identidade Permanente — Banda 5 Integrantes (Foto Oficial)',
+      chainKind: 'band_chain',
+      nodeKind: 'permanent_band_identity',
+      entityKey: 'ensemble:banda_daniel_5_integrantes',
+      upstreamRefIds: [],
+      permanentFile: {
+        ...input.permanentBandAsset,
+        mimeType: 'image/png',
+      },
+    },
+    {
+      refId: 'ref-04-rodrigo-guitarra',
+      bracketTag: '[rodrigo_guitarra]',
+      label: 'Rodrigo Lima — Figurino Individual + Telecaster Sunburst',
+      chainKind: 'band_chain',
+      nodeKind: 'musician_wardrobe',
+      entityKey: 'person:rodrigo_lima',
+      upstreamRefIds: ['perm-banda-5-integrantes'],
+    },
+    {
+      refId: 'ref-05-caio-violao',
+      bracketTag: '[caio_violao]',
+      label: 'Caio Moreira — Figurino Individual + Violão Sunburst',
+      chainKind: 'band_chain',
+      nodeKind: 'musician_wardrobe',
+      entityKey: 'person:caio_moreira',
+      upstreamRefIds: ['perm-banda-5-integrantes'],
+    },
+    {
+      refId: 'ref-06-felipe-bateria',
+      bracketTag: '[felipe_bateria]',
+      label: 'Felipe Rocha — Figurino Individual + Bateria com Vassourinhas',
+      chainKind: 'band_chain',
+      nodeKind: 'musician_wardrobe',
+      entityKey: 'person:felipe_rocha',
+      upstreamRefIds: ['perm-banda-5-integrantes'],
+    },
+    {
+      refId: 'ref-07-lucas-violao',
+      bracketTag: '[lucas_violao]',
+      label: 'Lucas Ribeiro — Figurino Individual + Chapéu Marrom + Violão Preto',
+      chainKind: 'band_chain',
+      nodeKind: 'musician_wardrobe',
+      entityKey: 'person:lucas_ribeiro',
+      upstreamRefIds: ['perm-banda-5-integrantes'],
+    },
+    {
+      refId: 'ref-08-marcelo-baixo',
+      bracketTag: '[marcelo_baixo]',
+      label: 'Marcelo Alves — Figurino Individual + Boné Preto Liso + Baixo',
+      chainKind: 'band_chain',
+      nodeKind: 'musician_wardrobe',
+      entityKey: 'person:marcelo_alves',
+      upstreamRefIds: ['perm-banda-5-integrantes'],
+    },
+    {
+      refId: 'ref-03-banda',
+      bracketTag: '[banda]',
+      label: 'Composição Coletiva da Banda (5 Integrantes no Arco do Setor B)',
+      chainKind: 'band_chain',
+      nodeKind: 'band_ensemble',
+      entityKey: 'ensemble:banda_daniel_5_integrantes',
+      upstreamRefIds: [
+        'perm-banda-5-integrantes',
+        'ref-04-rodrigo-guitarra',
+        'ref-05-caio-violao',
+        'ref-06-felipe-bateria',
+        'ref-07-lucas-violao',
+        'ref-08-marcelo-baixo',
+      ],
+    },
+
+    // 3. Cadeia de Arquitetura: Arquitetura principal → perspectivas complementares → cenas
+    {
+      refId: 'ref-09-cenario-alpendre-a',
+      bracketTag: '[cenario_alpendre_a]',
+      label: 'Arquitetura Principal — Casarão Comunitário (Setor A Alpendre + Fachada Portas-Janela)',
+      chainKind: 'architecture_chain',
+      nodeKind: 'primary_architecture',
+      entityKey: 'architecture:casarao_comunitario',
+      upstreamRefIds: [],
+    },
+    {
+      refId: 'ref-10-cenario-salao-b',
+      bracketTag: '[cenario_salao_b]',
+      label: 'Perspectiva Complementar — Casarão Comunitário (Setor B Salão Contíguo)',
+      chainKind: 'architecture_chain',
+      nodeKind: 'complementary_architecture',
+      entityKey: 'architecture:casarao_comunitario',
+      upstreamRefIds: ['ref-09-cenario-alpendre-a'],
+    },
+    {
+      refId: 'ref-11-cenario-soleira-c',
+      bracketTag: '[cenario_soleira_c]',
+      label: 'Perspectiva Complementar — Casarão Comunitário (Setor C Soleira Porta-Janela)',
+      chainKind: 'architecture_chain',
+      nodeKind: 'complementary_architecture',
+      entityKey: 'architecture:casarao_comunitario',
+      upstreamRefIds: ['ref-09-cenario-alpendre-a'],
+    },
+    {
+      refId: 'ref-17-patio-casa-osvaldo',
+      bracketTag: '[patio_casa_osvaldo]',
+      label: 'Arquitetura Narrativa Principal — Pátio Lateral e Garagem da Casa de Osvaldo',
+      chainKind: 'architecture_chain',
+      nodeKind: 'primary_architecture',
+      entityKey: 'architecture:residencia_osvaldo',
+      upstreamRefIds: [],
+    },
+
+    // 4. Cadeia de Personagens Narrativos: Identidade → figurino/sheet → imagens narrativas
+    {
+      refId: 'id-narr-osvaldo',
+      bracketTag: null,
+      label: 'Identidade Base de Personagem Narrativo — Osvaldo (54 anos)',
+      chainKind: 'narrative_character_chain',
+      nodeKind: 'narrative_character_identity',
+      entityKey: 'person:osvaldo_narrativo',
+      upstreamRefIds: [],
+    },
+    {
+      refId: 'ref-13-osvaldo',
+      bracketTag: '[osvaldo]',
+      label: 'Osvaldo — Figurino Contínuo + Character Sheet Narrativo',
+      chainKind: 'narrative_character_chain',
+      nodeKind: 'narrative_character_wardrobe',
+      entityKey: 'person:osvaldo_narrativo',
+      upstreamRefIds: ['id-narr-osvaldo'],
+    },
+    {
+      refId: 'id-narr-camila',
+      bracketTag: null,
+      label: 'Identidade Base de Personagem Narrativo — Camila (24 anos)',
+      chainKind: 'narrative_character_chain',
+      nodeKind: 'narrative_character_identity',
+      entityKey: 'person:camila_narrativa',
+      upstreamRefIds: [],
+    },
+    {
+      refId: 'ref-14-camila',
+      bracketTag: '[camila]',
+      label: 'Camila — Figurino Contínuo Narrativo',
+      chainKind: 'narrative_character_chain',
+      nodeKind: 'narrative_character_wardrobe',
+      entityKey: 'person:camila_narrativa',
+      upstreamRefIds: ['id-narr-camila'],
+    },
+    {
+      refId: 'id-narr-lucia',
+      bracketTag: null,
+      label: 'Identidade Base de Personagem Narrativo — Lúcia (51 anos)',
+      chainKind: 'narrative_character_chain',
+      nodeKind: 'narrative_character_identity',
+      entityKey: 'person:lucia_narrativa',
+      upstreamRefIds: [],
+    },
+    {
+      refId: 'ref-15-lucia',
+      bracketTag: '[lucia]',
+      label: 'Lúcia — Figurino Contínuo Narrativo',
+      chainKind: 'narrative_character_chain',
+      nodeKind: 'narrative_character_wardrobe',
+      entityKey: 'person:lucia_narrativa',
+      upstreamRefIds: ['id-narr-lucia'],
+    },
+
+    // 5. Cadeia de Veículos e Objetos Aprovados → cenas dependentes
+    {
+      refId: 'ref-12-microfone-salao',
+      bracketTag: '[microfone_salao]',
+      label: 'Objeto de Performance — Microfone Dinâmico Preto Fosco Discreto (Setor B)',
+      chainKind: 'vehicles_and_props_chain',
+      nodeKind: 'vehicle_or_prop',
+      entityKey: 'prop:microfone_salao_b',
+      upstreamRefIds: [],
+    },
+    {
+      refId: 'ref-16-van-comunitaria',
+      bracketTag: '[van_comunitaria]',
+      label: 'Veículo Narrativo — Van Utilitária Comunitária Branca Sem Logotipos',
+      chainKind: 'vehicles_and_props_chain',
+      nodeKind: 'vehicle_or_prop',
+      entityKey: 'vehicle:van_comunitaria_osvaldo',
+      upstreamRefIds: [],
+    },
+    {
+      refId: 'ref-18-objetos-narrativos',
+      bracketTag: '[objetos_narrativos]',
+      label: 'Objetos Narrativos — Chaves da Van, Toalha Bege-Clara e Mochila Escolar',
+      chainKind: 'vehicles_and_props_chain',
+      nodeKind: 'vehicle_or_prop',
+      entityKey: 'prop:kit_objetos_narrativos',
+      upstreamRefIds: [],
+    },
+  ]
+
+  const nodes: Record<string, VisualReferenceDependencyNode> = {}
+  const tagToRefId = new Map<string, string>()
+
+  for (const def of rawDefs) {
+    const isPerm = Boolean(def.permanentFile)
+    if (def.bracketTag) {
+      tagToRefId.set(def.bracketTag, def.refId)
+    }
+    nodes[def.refId] = {
+      refId: def.refId,
+      bracketTag: def.bracketTag,
+      label: def.label,
+      chainKind: def.chainKind,
+      nodeKind: def.nodeKind,
+      entityKey: def.entityKey,
+      upstreamRefIds: [...def.upstreamRefIds],
+      dependentRefIds: [],
+      dependentSceneIds: [],
+      status: isPerm ? 'permanent_registered' : 'planned',
+      visuallyApprovedByHuman: isPerm,
+      lockedByHuman: isPerm,
+      currentVersion: isPerm ? 1 : 0,
+      currentLocalPath: def.permanentFile?.localPath ?? null,
+      currentRelativePath: null,
+      currentSha256: def.permanentFile?.sha256 ?? null,
+      currentFileSize: def.permanentFile?.fileSize ?? null,
+      currentMimeType: def.permanentFile?.mimeType ?? null,
+      flowImageMetaId: null,
+      externalJobId: null,
+      sourceOrigins: [],
+      versionHistory: [],
+      staleUpstream: false,
+      staleNotices: [],
+      updatedAt: now,
+    }
+  }
+
+  for (const node of Object.values(nodes)) {
+    for (const parentId of node.upstreamRefIds) {
+      if (nodes[parentId] && !nodes[parentId]!.dependentRefIds.includes(node.refId)) {
+        nodes[parentId]!.dependentRefIds.push(node.refId)
+      }
+    }
+  }
+
+  const scenes: Record<string, DependentSceneInvalidationState> = {}
+  for (const sc of input.storyboardScenes ?? []) {
+    const reqRefIds = new Set<string>()
+    for (const tag of sc.plannedReferences) {
+      const mapped = tagToRefId.get(tag)
+      if (mapped) {
+        reqRefIds.add(mapped)
+        // Toda cena do cantor exige também o Character Sheet consolidado na cadeia Identidade -> Figurino -> Character Sheet -> Cena!
+        if (mapped === 'ref-01-cantor') {
+          reqRefIds.add('ref-02-cantor-character-sheet')
+        }
+      }
+    }
+    const reqList = [...reqRefIds]
+    scenes[sc.sceneId] = {
+      sceneId: sc.sceneId,
+      requiredRefIds: reqList,
+      staleUpstream: false,
+      staleReferenceIds: [],
+      approvedMaterialPreserved: true,
+      lastFlaggedAt: null,
+      reason: null,
+    }
+    for (const rId of reqList) {
+      if (nodes[rId] && !nodes[rId]!.dependentSceneIds.includes(sc.sceneId)) {
+        nodes[rId]!.dependentSceneIds.push(sc.sceneId)
+      }
+    }
+  }
+
+  return {
+    projectId: input.projectId,
+    runId: input.runId,
+    schemaVersion: '1.0.0',
+    nodes,
+    scenes,
+    updatedAt: now,
+  }
+}
