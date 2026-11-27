@@ -99,6 +99,148 @@ export function isVerifiedLtx23ModelUrl(url: string): boolean {
   return VERIFIED_HF_PREFIXES.some((prefix) => trimmed.startsWith(prefix))
 }
 
+export const LTX_2_3_OFFICIAL_DOCKER_IMAGE = 'runpod/comfyui:2.4.1-comfyuiv0.44.0-cuda13.2'
+export const LTX_2_3_TEMPORARY_POD_NAME_PREFIX = 'atlas-pilot-temp-ltx23-'
+export const LTX_2_3_BOOTSTRAP_LOG_PATH = '/workspace/atlas-ltx23-bootstrap.log'
+export const LTX_2_3_DEFAULT_TEMP_GPU_PRIORITY: readonly string[] = [
+  'NVIDIA RTX PRO 4500 Blackwell',
+  'NVIDIA RTX PRO 4500 Blackwell Server Edition',
+  'NVIDIA RTX 6000 Ada Generation',
+]
+
+export function isTemporaryPilotPodName(name: string | null | undefined): boolean {
+  return String(name ?? '').trim().startsWith(LTX_2_3_TEMPORARY_POD_NAME_PREFIX)
+}
+
+export type TemporaryPodGpuOption = {
+  gpuId: string
+  displayName: string
+  memoryGb: number | null
+  costPerHr: number
+  availability: string
+  selectionReason: string
+}
+
+/**
+ * Seleciona e ordena GPUs permitidas para criação de 1 Pod temporário LTX-2.3.
+ * Prioriza Blackwell 32 GB pelo menor custo/h quando disponível; cai para RTX 6000 Ada 48 GB se necessário.
+ * Nunca inclui GPUs fora da lista autorizada (ex.: L40S removida).
+ */
+export function selectBestTemporaryPodGpuCandidates(
+  catalog: RunpodGpuCatalogEntry[],
+  options: {
+    allowedGpuIds?: readonly string[]
+    maxCostPerHr?: number | null
+    preferredCloud?: 'SECURE' | 'COMMUNITY'
+  } = {},
+): TemporaryPodGpuOption[] {
+  const allowlist =
+    options.allowedGpuIds && options.allowedGpuIds.length > 0
+      ? options.allowedGpuIds
+      : LTX_2_3_DEFAULT_TEMP_GPU_PRIORITY
+  const cloud = options.preferredCloud ?? 'SECURE'
+  const out: TemporaryPodGpuOption[] = []
+
+  const availabilityRank = (raw: string | null | undefined): number => {
+    const up = String(raw ?? '').toUpperCase()
+    if (up === 'HIGH') return 3
+    if (up === 'MEDIUM') return 2
+    if (up === 'LOW') return 1
+    if (up === 'NONE' || up === 'UNAVAILABLE') return 0
+    return 1
+  }
+
+  for (let i = 0; i < allowlist.length; i += 1) {
+    const targetId = allowlist[i]!.trim()
+    if (!targetId) continue
+    const hit = catalog.find(
+      (g) => g.id.toLowerCase() === targetId.toLowerCase() || (g.name ?? '').toLowerCase() === targetId.toLowerCase(),
+    )
+    if (catalog.length > 0 && !hit) continue
+    const avail = String(hit?.availability ?? 'UNKNOWN').toUpperCase()
+    if (avail === 'NONE' || avail === 'UNAVAILABLE') continue
+    const price =
+      cloud === 'COMMUNITY'
+        ? (hit?.communityPrice ?? hit?.securePrice ?? (/4500/i.test(targetId) ? 0.72 : 1.09))
+        : (hit?.securePrice ?? hit?.communityPrice ?? (/4500/i.test(targetId) ? 0.72 : 1.09))
+    if (options.maxCostPerHr != null && price > options.maxCostPerHr) continue
+    const vramGb = hit?.memoryGb ?? inferVramFromGpuName(targetId)
+    if (vramGb != null && vramGb < 24) continue
+
+    out.push({
+      gpuId: hit?.id ?? targetId,
+      displayName: hit?.name || targetId,
+      memoryGb: vramGb,
+      costPerHr: price,
+      availability: avail,
+      selectionReason: `${hit?.name || targetId} (${vramGb ?? '?'} GB · US$ ${price.toFixed(2)}/h · disp. ${avail})`,
+    })
+  }
+
+  // Prioriza Blackwell (menor custo) quando tem disponibilidade >= MEDIUM ou igual à Ada;
+  // caso contrário ordena por maior disponibilidade primeiro, depois menor custo.
+  out.sort((a, b) => {
+    const aBlackwell = /4500|blackwell/i.test(a.gpuId)
+    const bBlackwell = /4500|blackwell/i.test(b.gpuId)
+    const avA = availabilityRank(a.availability)
+    const avB = availabilityRank(b.availability)
+    if (aBlackwell && !bBlackwell && avA >= 2) return -1
+    if (bBlackwell && !aBlackwell && avB >= 2) return 1
+    if (avB !== avA) return avB - avA
+    return a.costPerHr - b.costPerHr
+  })
+
+  return out
+}
+
+/**
+ * Gera comando de inicialização seguro para o Pod temporário `runpod/comfyui`:
+ * - Executa o `/start.sh` oficial em primeiro plano sem alterar o ComfyUI nativo.
+ * - Em segundo plano, localiza a pasta real `models/` do ComfyUI, registra `df`/`nvidia-smi`,
+ *   reutiliza arquivos já completos e baixa em 2 fluxos paralelos apenas os 5 modelos oficiais
+ *   verificados (`Lightricks/*` e `Comfy-Org/*`) com rename atômico `.part` e checagem de tamanho.
+ * - Usa `$HF_TOKEN` apenas via env do container, sem jamais imprimir credenciais em log.
+ */
+export function buildLtx23VerifiedBootstrapCommand(): string {
+  const minBytes = (expected: number) => Math.floor(expected * 0.99)
+  const ckpt = LTX_2_3_VERIFIED_MODEL_MANIFEST[0]!
+  const others = LTX_2_3_VERIFIED_MODEL_MANIFEST.slice(1)
+  const otherCalls = others
+    .map((m) => `dl ${m.folder} ${m.filename} "${m.url}" ${minBytes(m.expectedSizeBytes)}`)
+    .join(' && ')
+
+  return [
+    '(',
+    `LOG=${LTX_2_3_BOOTSTRAP_LOG_PATH};`,
+    'echo "[ATLAS-LTX23] BOOTSTRAP_START $(date -Is)" > "$LOG";',
+    'df -BG /workspace >> "$LOG" 2>&1 || true;',
+    'nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv >> "$LOG" 2>&1 || true;',
+    'M=""; for i in $(seq 1 120); do for d in /workspace/runpod-slim/ComfyUI/models /workspace/ComfyUI/models /ComfyUI/models /opt/ComfyUI/models; do if [ -d "$d" ]; then M="$d"; break 2; fi; done; sleep 2; done;',
+    'if [ -z "$M" ]; then echo "[ATLAS-LTX23] BOOTSTRAP_FAILED models_dir_not_found" >> "$LOG"; exit 1; fi;',
+    'echo "[ATLAS-LTX23] MODELS_DIR=$M" >> "$LOG";',
+    'dl(){ mkdir -p "$M/$1"; f="$M/$1/$2"; minb="$4";',
+    'if [ -s "$f" ]; then sz=$(stat -c%s "$f" 2>/dev/null || echo 0); if [ "$sz" -ge "$minb" ]; then echo "[ATLAS-LTX23] REUSED $1/$2 ($sz)" >> "$LOG"; return 0; fi; fi;',
+    'echo "[ATLAS-LTX23] DOWNLOADING $1/$2" >> "$LOG";',
+    'if command -v aria2c >/dev/null 2>&1; then',
+    'if [ -n "$HF_TOKEN" ]; then aria2c -x 16 -s 16 -k 4M --file-allocation=none --console-log-level=warn --summary-interval=0 --header="Authorization: Bearer $HF_TOKEN" -d "$M/$1" -o "$2.part" "$3" >> "$LOG" 2>&1;',
+    'else aria2c -x 16 -s 16 -k 4M --file-allocation=none --console-log-level=warn --summary-interval=0 -d "$M/$1" -o "$2.part" "$3" >> "$LOG" 2>&1; fi;',
+    'else',
+    'if [ -n "$HF_TOKEN" ]; then curl -fL --retry 3 --retry-delay 2 -sS -H "Authorization: Bearer $HF_TOKEN" "$3" -o "$f.part" >> "$LOG" 2>&1;',
+    'else curl -fL --retry 3 --retry-delay 2 -sS "$3" -o "$f.part" >> "$LOG" 2>&1; fi;',
+    'fi;',
+    'sz=$(stat -c%s "$f.part" 2>/dev/null || echo 0);',
+    'if [ "$sz" -ge "$minb" ]; then mv -f "$f.part" "$f"; echo "[ATLAS-LTX23] VERIFIED $1/$2 ($sz)" >> "$LOG"; return 0;',
+    'else rm -f "$f.part"; echo "[ATLAS-LTX23] INTEGRITY_FAIL $1/$2 ($sz < $minb)" >> "$LOG"; return 1; fi;',
+    '};',
+    `(dl ${ckpt.folder} ${ckpt.filename} "${ckpt.url}" ${minBytes(ckpt.expectedSizeBytes)}) & p1=$!;`,
+    `(${otherCalls}) & p2=$!;`,
+    'wait $p1; r1=$?; wait $p2; r2=$?;',
+    'if [ "$r1" -eq 0 ] && [ "$r2" -eq 0 ]; then echo "[ATLAS-LTX23] ALL_MODELS_READY" >> "$LOG"; else echo "[ATLAS-LTX23] BOOTSTRAP_FAILED r1=$r1 r2=$r2" >> "$LOG"; fi',
+    ') &',
+    'for s in /start.sh /entrypoint.sh /init; do if [ -x "$s" ]; then exec "$s"; fi; done; exec sleep infinity',
+  ].join(' ')
+}
+
 export function findVerifiedLtx23AssetByFilename(filename: string): Ltx23VerifiedModelAsset | null {
   const clean = filename.trim().split(/[\\/]/).pop() ?? ''
   return LTX_2_3_VERIFIED_MODEL_MANIFEST.find((item) => item.filename === clean) ?? null

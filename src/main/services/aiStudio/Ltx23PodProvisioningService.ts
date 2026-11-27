@@ -2,12 +2,14 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { ComfyApiWorkflow } from '../../../shared/comfy'
 import {
+  LTX_2_3_BOOTSTRAP_LOG_PATH,
   LTX_2_3_VERIFIED_MODEL_MANIFEST,
   findVerifiedLtx23AssetByFilename,
   isVerifiedLtx23ModelUrl,
   type Ltx23VerifiedModelAsset,
 } from '../../../shared/aiStudio/ltx23Provisioning'
 import { ComfyUnreachableError, type ComfyClient } from '../comfy/ComfyClient'
+import type { RunpodPodExecResult } from '../comfy/runpod/RunpodClientV2'
 import { resolveHuggingFaceSignedUrl } from '../comfy/ltx25AutoProvisioner'
 import { inspectComfyPodReadOnly, type ComfyPodInventoryResult } from '../comfy/runpod/comfyPodInventory'
 
@@ -49,6 +51,8 @@ export type Ltx23ProvisioningResult = {
   downloadedModels: string[]
   missingModelsAfter: string[]
   missingClassTypes: string[]
+  cudaProbe?: string | null
+  bootstrapLogTail?: string | null
 }
 
 export type Ltx23ProvisionClient = Pick<
@@ -170,6 +174,8 @@ export async function inspectAndProvisionLtx23Pod(input: {
   fetchFn?: typeof fetch
   pollIntervalMs?: number
   timeoutMs?: number
+  bootstrapManagedByContainer?: boolean
+  execInPod?: (command: string[]) => Promise<RunpodPodExecResult | null>
   checkBudgetOk?: () => { ok: boolean; message?: string }
   onProgress?: (update: {
     stageLabel: string
@@ -182,6 +188,31 @@ export async function inspectAndProvisionLtx23Pod(input: {
   const inventory = await inspectComfyPodReadOnly(input.baseUrl, input.workflow, {
     createClient: () => input.client,
   })
+
+  // Sondagem real de CUDA + espaço livre em /workspace + log do bootstrap (quando execInPod está disponível)
+  let cudaProbe: string | null = null
+  let execFreeBytes: number | null = null
+  let bootstrapLogTail: string | null = null
+  const probeContainerRuntime = async () => {
+    if (!input.execInPod) return
+    try {
+      const res = await input.execInPod([
+        'sh',
+        '-c',
+        `echo "CUDA:$(nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader 2>/dev/null | head -n 1)"; echo "DF:$(df -B1 /workspace 2>/dev/null | tail -n 1 | awk '{print $4}')"; echo "LOG_START"; tail -n 15 ${LTX_2_3_BOOTSTRAP_LOG_PATH} 2>/dev/null || true`,
+      ])
+      const out = String(res?.stdout ?? '')
+      const cudaLine = out.match(/^CUDA:(.*)$/m)?.[1]?.trim()
+      if (cudaLine) cudaProbe = cudaLine
+      const dfLine = out.match(/^DF:(\d+)/m)?.[1]
+      if (dfLine && Number.isFinite(Number(dfLine))) execFreeBytes = Number(dfLine)
+      const logIdx = out.indexOf('LOG_START')
+      if (logIdx >= 0) bootstrapLogTail = out.slice(logIdx + 9).trim()
+    } catch {
+      /* execPod opcional — fallback gracioso via HTTP ComfyUI */
+    }
+  }
+  await probeContainerRuntime()
 
   if (!inventory.accessible) {
     return {
@@ -285,8 +316,32 @@ export async function inspectAndProvisionLtx23Pod(input: {
     }
   }
 
-  // 4. Verifica espaço em disco antes de iniciar downloads
-  const diskSpace = await checkPodDiskSpace(input.client, missingVerifiedAssets)
+  // 4. Verifica espaço em disco antes de iniciar downloads (combinando execInPod real + HTTP)
+  let diskSpace = await checkPodDiskSpace(input.client, missingVerifiedAssets)
+  if (diskSpace.freeBytes == null && execFreeBytes != null && !input.bootstrapManagedByContainer) {
+    const needed = diskSpace.requiredMissingBytes + DISK_SAFETY_MARGIN_BYTES
+    diskSpace =
+      execFreeBytes < needed
+        ? {
+            ...diskSpace,
+            status: 'insufficient',
+            freeBytes: execFreeBytes,
+            message: `Espaço em disco insuficiente em /workspace: livre ${formatGib(execFreeBytes)}, necessário ${formatGib(needed)}.`,
+          }
+        : {
+            ...diskSpace,
+            status: 'sufficient',
+            freeBytes: execFreeBytes,
+            message: `Espaço em disco verificado em /workspace: ${formatGib(execFreeBytes)} livres para ${formatGib(diskSpace.requiredMissingBytes)} ausentes.`,
+          }
+  } else if (execFreeBytes != null && input.bootstrapManagedByContainer) {
+    diskSpace = {
+      ...diskSpace,
+      status: 'sufficient',
+      freeBytes: execFreeBytes,
+      message: `Bootstrap ativo em /workspace (${formatGib(execFreeBytes)} livres no momento).`,
+    }
+  }
   if (diskSpace.status === 'insufficient') {
     return {
       ok: false,
@@ -298,6 +353,8 @@ export async function inspectAndProvisionLtx23Pod(input: {
       downloadedModels: [],
       missingModelsAfter: missingVerifiedAssets.map((m) => m.filename),
       missingClassTypes: [],
+      cudaProbe,
+      bootstrapLogTail,
     }
   }
 
@@ -313,60 +370,80 @@ export async function inspectAndProvisionLtx23Pod(input: {
       downloadedModels: [],
       missingModelsAfter: missingVerifiedAssets.map((m) => m.filename),
       missingClassTypes: [],
+      cudaProbe,
+      bootstrapLogTail,
     }
   }
 
-  // 5. Enfileira download automático dos modelos ausentes via ComfyUI-Manager a partir de fontes oficiais verificadas
+  // 5. Se o container temporário já está baixando os 5 modelos verificados via bootstrap paralelo,
+  // acompanha sem duplicar downloads; caso contrário, usa ComfyUI-Manager.
   const totalRequired = LTX_2_3_VERIFIED_MODEL_MANIFEST.length
   const hfToken = (input.hfToken ?? '').trim()
   const fetchFn = input.fetchFn ?? fetch
+  const bootstrapActive =
+    Boolean(input.bootstrapManagedByContainer) &&
+    !(bootstrapLogTail && /BOOTSTRAP_FAILED/i.test(bootstrapLogTail))
 
-  await input.onProgress?.({
-    stageLabel: `Provisionando ${missingVerifiedAssets.length} modelo(s) LTX-2.3 verificados (${reusedModels.length}/${totalRequired} reutilizados)`,
-    progressPercent: 28,
-    presentCount: reusedModels.length,
-    totalRequired,
-    missingNames: missingVerifiedAssets.map((m) => m.filename),
-  })
+  if (!bootstrapActive) {
+    await input.onProgress?.({
+      stageLabel: `Provisionando ${missingVerifiedAssets.length} modelo(s) LTX-2.3 verificados (${reusedModels.length}/${totalRequired} reutilizados)`,
+      progressPercent: 28,
+      presentCount: reusedModels.length,
+      totalRequired,
+      missingNames: missingVerifiedAssets.map((m) => m.filename),
+    })
 
-  try {
-    for (const asset of missingVerifiedAssets) {
-      const downloadUrl = await resolveHuggingFaceSignedUrl(asset.url, hfToken, fetchFn).catch(() => asset.url)
-      await input.client.queueManagerModelInstall({
-        name: asset.name,
-        type: asset.folder,
-        base: 'LTX-2.3',
-        save_path: asset.folder,
-        description: `LTX-2.3 official verified model (${asset.verifiedSource})`,
-        reference: `https://huggingface.co/${asset.hfRepo}`,
-        filename: asset.filename,
-        url: downloadUrl,
-      })
+    try {
+      for (const asset of missingVerifiedAssets) {
+        const downloadUrl = await resolveHuggingFaceSignedUrl(asset.url, hfToken, fetchFn).catch(() => asset.url)
+        await input.client.queueManagerModelInstall({
+          name: asset.name,
+          type: asset.folder,
+          base: 'LTX-2.3',
+          save_path: asset.folder,
+          description: `LTX-2.3 official verified model (${asset.verifiedSource})`,
+          reference: `https://huggingface.co/${asset.hfRepo}`,
+          filename: asset.filename,
+          url: downloadUrl,
+        })
+      }
+      await input.client.startManagerQueue()
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      return {
+        ok: false,
+        failureCode: 'MANAGER_DOWNLOAD_UNAVAILABLE',
+        message: `Não foi possível baixar automaticamente os modelos LTX-2.3 ausentes neste Pod (${msg}).`,
+        inventory,
+        diskSpace,
+        reusedModels,
+        downloadedModels: [],
+        missingModelsAfter: missingVerifiedAssets.map((m) => m.filename),
+        missingClassTypes: [],
+        cudaProbe,
+        bootstrapLogTail,
+      }
     }
-    await input.client.startManagerQueue()
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err)
-    return {
-      ok: false,
-      failureCode: 'MANAGER_DOWNLOAD_UNAVAILABLE',
-      message: `Não foi possível baixar automaticamente os modelos LTX-2.3 ausentes neste Pod (${msg}).`,
-      inventory,
-      diskSpace,
-      reusedModels,
-      downloadedModels: [],
-      missingModelsAfter: missingVerifiedAssets.map((m) => m.filename),
-      missingClassTypes: [],
-    }
+  } else {
+    await input.onProgress?.({
+      stageLabel: `Bootstrap oficial baixando ${missingVerifiedAssets.length} modelo(s) LTX-2.3 verificados (${reusedModels.length}/${totalRequired} prontos)`,
+      progressPercent: 28,
+      presentCount: reusedModels.length,
+      totalRequired,
+      missingNames: missingVerifiedAssets.map((m) => m.filename),
+    })
   }
 
-  // 6. Aguarda conclusão dos downloads monitorando modelos presentes + orçamento cumulativo
+  // 6. Aguarda conclusão dos downloads monitorando modelos presentes + integridade + orçamento cumulativo
   const pollMs = input.pollIntervalMs ?? 5_000
   const deadline = Date.now() + (input.timeoutMs ?? 18 * 60_000)
   let consecutiveErrors = 0
+  let pollCount = 0
   let lastMissing = missingVerifiedAssets
 
   while (Date.now() <= deadline) {
     await new Promise((r) => setTimeout(r, pollMs))
+    pollCount += 1
     const budgetCheck = input.checkBudgetOk?.()
     if (budgetCheck && !budgetCheck.ok) {
       return {
@@ -381,6 +458,28 @@ export async function inspectAndProvisionLtx23Pod(input: {
           .map((m) => m.filename),
         missingModelsAfter: lastMissing.map((m) => m.filename),
         missingClassTypes: [],
+        cudaProbe,
+        bootstrapLogTail,
+      }
+    }
+
+    if (bootstrapActive && pollCount % 3 === 0) {
+      await probeContainerRuntime()
+      const currentLogTail = bootstrapLogTail as string | null
+      if (currentLogTail && /BOOTSTRAP_FAILED/i.test(currentLogTail)) {
+        return {
+          ok: false,
+          failureCode: 'MANAGER_DOWNLOAD_UNAVAILABLE',
+          message: `Bootstrap LTX-2.3 reportou falha no container: ${currentLogTail.slice(-300)}`,
+          inventory,
+          diskSpace,
+          reusedModels,
+          downloadedModels: [],
+          missingModelsAfter: lastMissing.map((m) => m.filename),
+          missingClassTypes: [],
+          cudaProbe,
+          bootstrapLogTail: currentLogTail,
+        }
       }
     }
 
@@ -397,9 +496,10 @@ export async function inspectAndProvisionLtx23Pod(input: {
         missingNames: state.missing.map((m) => m.filename),
       })
       if (state.missing.length === 0) {
+        if (bootstrapActive) await probeContainerRuntime()
         return {
           ok: true,
-          message: `Provisionamento LTX-2.3 concluído: ${reusedModels.length} reutilizado(s) + ${missingVerifiedAssets.length} baixado(s) de fontes verificadas.`,
+          message: `Provisionamento LTX-2.3 concluído: ${reusedModels.length} reutilizado(s) + ${missingVerifiedAssets.length} baixado(s) e validados de fontes oficiais.`,
           inventory: {
             ...inventory,
             models: inventory.models.map((m) => ({ ...m, present: true })),
@@ -409,6 +509,8 @@ export async function inspectAndProvisionLtx23Pod(input: {
           downloadedModels: missingVerifiedAssets.map((m) => m.filename),
           missingModelsAfter: [],
           missingClassTypes: [],
+          cudaProbe,
+          bootstrapLogTail,
         }
       }
     } catch (err) {
@@ -432,6 +534,8 @@ export async function inspectAndProvisionLtx23Pod(input: {
       .map((m) => m.filename),
     missingModelsAfter: lastMissing.map((m) => m.filename),
     missingClassTypes: [],
+    cudaProbe,
+    bootstrapLogTail,
   }
 }
 

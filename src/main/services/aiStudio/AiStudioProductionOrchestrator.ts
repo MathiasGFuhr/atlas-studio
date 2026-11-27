@@ -950,6 +950,9 @@ export class AiStudioProductionOrchestrator {
       downloadQuality?: 'original' | '1080p' | '4k'
       authorizePaidUpscale?: boolean
       allowPilotQcDelegation?: boolean
+      allowTemporaryPodCreation?: boolean
+      temporaryPodGpuAllowlist?: string[]
+      terminateTemporaryPodOnFinish?: boolean
     },
   ): { queuedTaskId: string; requestId: string; queue: ProviderQueueKind } {
     const run = this.assertRunAccess(runId, ownerUserId)
@@ -1055,6 +1058,11 @@ export class AiStudioProductionOrchestrator {
                 audioDurationSec: resolvedAudioDurationSec,
                 ...(resolvedWorkflowSelection ? { workflowSelection: resolvedWorkflowSelection } : {}),
                 allowPilotQcDelegation: input.allowPilotQcDelegation ?? false,
+                allowTemporaryPodCreation: input.allowTemporaryPodCreation === true,
+                ...(input.temporaryPodGpuAllowlist
+                  ? { temporaryPodGpuAllowlist: input.temporaryPodGpuAllowlist }
+                  : {}),
+                terminateTemporaryPodOnFinish: input.terminateTemporaryPodOnFinish !== false,
               },
             },
             { authenticatedUserId: ownerUserId, authVerified: true },

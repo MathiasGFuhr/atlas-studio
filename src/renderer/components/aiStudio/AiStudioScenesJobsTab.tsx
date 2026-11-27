@@ -54,6 +54,7 @@ export function AiStudioScenesJobsTab({
   // Qualidade econômica de download dos B-rolls Veo (padrão 720p original = 0 cr. de upscale)
   const [brollDownloadQuality, setBrollDownloadQuality] = useState<FlowVideoDownloadQuality>('original')
   const [authorizePaidUpscale, setAuthorizePaidUpscale] = useState(false)
+  const [allowTempRunpodPod, setAllowTempRunpodPod] = useState(false)
   const selectedQualityMeta = FLOW_VIDEO_DOWNLOAD_QUALITY_META[brollDownloadQuality]
 
   const activeApproval = snapshot.approvals.find((a) => a.status === 'active') ?? null
@@ -235,6 +236,17 @@ export function AiStudioScenesJobsTab({
               authorizePaidUpscale: selectedQualityMeta.requiresExplicitUpscaleAuthorization
                 ? authorizePaidUpscale
                 : false,
+            }
+          : {}),
+        ...(kind === 'lipsync_video' && allowTempRunpodPod
+          ? {
+              allowTemporaryPodCreation: true,
+              temporaryPodGpuAllowlist: [
+                'NVIDIA RTX PRO 4500 Blackwell',
+                'NVIDIA RTX PRO 4500 Blackwell Server Edition',
+                'NVIDIA RTX 6000 Ada Generation',
+              ],
+              terminateTemporaryPodOnFinish: true,
             }
           : {}),
         allowPilotQcDelegation: activeApproval.approval.allowPilotQcDelegation,
@@ -600,6 +612,26 @@ export function AiStudioScenesJobsTab({
               Custo extra de upscale: <strong>0 créditos</strong> (modo econômico padrão).
             </span>
           )}
+        </div>
+
+        {/* Controle explícito de provisionamento temporário RunPod para LipSync LTX-2.3 */}
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-violet-500/20 bg-violet-500/[0.05] px-3.5 py-2 text-xs">
+          <label className="flex items-center gap-2 text-[11px] text-violet-200">
+            <input
+              type="checkbox"
+              data-testid="allow-temp-runpod-pod"
+              checked={allowTempRunpodPod}
+              onChange={(e) => setAllowTempRunpodPod(e.target.checked)}
+              className="h-3.5 w-3.5 accent-violet-400"
+            />
+            <span>
+              Permitir criar <strong>1 Pod temporário LTX-2.3</strong> (Blackwell 32 GB ou RTX 6000 Ada 48 GB) se
+              os hosts existentes estiverem lotados — <em>exclui só o temporário ao concluir</em>
+            </span>
+          </label>
+          <span className="text-[10px] text-slate-400">
+            Pods antigos e LTX-2.5 manual permanecem intactos · Zero Network Volume novo
+          </span>
         </div>
 
         <div className="mt-4 space-y-3">

@@ -89,6 +89,9 @@ const EnqueueGenSchema = z.object({
   downloadQuality: z.enum(['original', '1080p', '4k']).optional(),
   authorizePaidUpscale: z.boolean().optional(),
   allowPilotQcDelegation: z.boolean().optional(),
+  allowTemporaryPodCreation: z.boolean().optional(),
+  temporaryPodGpuAllowlist: z.array(z.string().trim().min(1)).optional(),
+  terminateTemporaryPodOnFinish: z.boolean().optional(),
 })
 
 let singletonOrchestrator: AiStudioProductionOrchestrator | null = null

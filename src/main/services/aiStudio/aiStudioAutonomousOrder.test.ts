@@ -30,8 +30,10 @@ import { ComfyLipsyncExecutionService } from './ComfyLipsyncExecutionService'
 import { ComfyUnreachableError } from '../comfy/ComfyClient'
 import {
   LTX_2_3_VERIFIED_MODEL_MANIFEST,
+  isTemporaryPilotPodName,
   isVerifiedLtx23ModelUrl,
   rankCompatibleRunpodPodsForLipsync,
+  selectBestTemporaryPodGpuCandidates,
 } from '../../../shared/aiStudio/ltx23Provisioning'
 import { getBuiltInComfyWorkflow } from '../../../shared/comfy'
 import { workflowRequiredClassTypes } from '../../../shared/runpodLtxCompat'
@@ -1354,5 +1356,148 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     expect(data.provisioningReport.reusedModels).toHaveLength(3)
     expect(data.provisioningReport.downloadedModels).toHaveLength(2)
     expect(data.podStopReport.stopVerified).toBe(true)
+  })
+
+  it('cria no máximo 1 Pod temporário Blackwell 32 GB (excluindo L40S), preserva Pods antigos e exclui apenas o temporário ao concluir', async () => {
+    const tempChoices = selectBestTemporaryPodGpuCandidates([
+      { id: 'NVIDIA L40S', name: 'L40S', memoryGb: 48, securePrice: 1.09, communityPrice: 0.79, availability: 'HIGH' },
+      { id: 'NVIDIA RTX 6000 Ada Generation', name: 'RTX 6000 Ada', memoryGb: 48, securePrice: 1.09, communityPrice: 0.74, availability: 'LOW' },
+      { id: 'NVIDIA RTX PRO 4500 Blackwell', name: 'RTX PRO 4500', memoryGb: 32, securePrice: 0.72, communityPrice: 0.34, availability: 'MEDIUM' },
+    ])
+    expect(tempChoices.map((c) => c.gpuId)).toEqual([
+      'NVIDIA RTX PRO 4500 Blackwell',
+      'NVIDIA RTX 6000 Ada Generation',
+    ])
+    expect(tempChoices.some((c) => /L40S/i.test(c.gpuId))).toBe(false)
+
+    const wavPath = path.join(tmpDir, 'proj', 'master.wav')
+    const approval = aiStudioRepository.createApproval({
+      ownerUserId: owner,
+      projectId,
+      runId,
+      scope: 'paid_generation',
+      allowPaidGeneration: true,
+      maxFlowCredits: 0,
+      maxGeneratedImages: 0,
+      maxVeoVideos: 0,
+      maxComfyJobs: 4,
+      maxRunpodUsd: 3.0,
+      allowedTools: ['comfy_generate_lipsync', 'runpod_start'],
+    })
+
+    const requiredClasses = workflowRequiredClassTypes(getBuiltInComfyWorkflow('ltx-2.3').workflow)
+    const createdPods: Array<{ name: string; gpu: string; image?: string }> = []
+    const terminatedPods: string[] = []
+    let tempStatus = 'RUNNING'
+    const watchdog = new RunpodPilotWatchdog({ verifyIntervalMs: 5 })
+
+    const svc = new ComfyLipsyncExecutionService({
+      getRunpodApiKey: () => 'rpa_test_key',
+      getComfyAuthToken: () => '',
+      getHfToken: () => '',
+      watchdog,
+      bootPollIntervalMs: 5,
+      pollIntervalMs: 5,
+      provisionPollIntervalMs: 5,
+      createRunpodClient: () =>
+        ({
+          listPods: async () => [
+            {
+              id: 'existing-pod-keep',
+              name: 'changing_yellow_rooster-migration-4',
+              status: 'EXITED',
+              ports: ['8188/http'],
+              gpu: { id: 'NVIDIA RTX PRO 4500 Blackwell Server Edition', count: 1, memory: 94 },
+              cost: 0.72,
+              actions: ['start', 'terminate'],
+            },
+          ],
+          listGpuTypes: async () => [
+            { id: 'NVIDIA L40S', name: 'L40S', memory: 48, price: { secure: 1.09 }, availability: 'HIGH' },
+            { id: 'NVIDIA RTX PRO 4500 Blackwell', name: 'RTX PRO 4500', memory: 32, price: { secure: 0.72 }, availability: 'MEDIUM' },
+            { id: 'NVIDIA RTX 6000 Ada Generation', name: 'RTX 6000 Ada', memory: 48, price: { secure: 1.09 }, availability: 'LOW' },
+          ],
+          startPod: async () => {
+            throw new Error('Não há GPU livre na máquina física deste Pod (host sem capacidade).')
+          },
+          createPod: async (body: { name: string; gpu: { id: string }; image?: string }) => {
+            createdPods.push({ name: body.name, gpu: body.gpu.id, image: body.image })
+            return {
+              id: 'temp-pod-999',
+              name: body.name,
+              status: 'RUNNING',
+              ports: ['8188/http'],
+              gpu: { id: body.gpu.id, count: 1, memory: 32 },
+              cost: 0.72,
+            }
+          },
+          execPod: async () => ({
+            stdout: 'CUDA:NVIDIA RTX PRO 4500 Blackwell, 570.12, 32768 MiB\nDF:85899345920\nLOG_START\n[ATLAS-LTX23] ALL_MODELS_READY',
+            stderr: '',
+            exitCode: 0,
+          }),
+          stopPod: async (id: string) => {
+            if (id === 'temp-pod-999') tempStatus = 'EXITED'
+            return { id, name: id, status: 'EXITED' }
+          },
+          terminatePod: async (id: string) => {
+            terminatedPods.push(id)
+            if (id === 'temp-pod-999') tempStatus = 'TERMINATED'
+            return { id, name: id, status: 'TERMINATED' }
+          },
+          getPod: async (id: string) => ({ id, name: id, status: id === 'temp-pod-999' ? tempStatus : 'EXITED' }),
+          listPodBilling: async () => ({ records: [{ podId: 'temp-pod-999', gpu: 0.05, disk: 0.01, total: 0.06 }] }),
+        }) as unknown as import('../comfy/runpod/RunpodClientV2').RunpodClientV2,
+      createComfyClient: () =>
+        ({
+          systemStatsRaw: async () => ({
+            system: { comfyui_version: '0.44.0', pytorch_version: '2.7.0', python_version: '3.12' },
+            devices: [{ name: 'NVIDIA RTX PRO 4500 Blackwell', vram_total: 32 * 1024 ** 3 }],
+          }),
+          listObjectInfoClassTypes: async () => requiredClasses,
+          listModelFolders: async () => ['checkpoints', 'loras', 'text_encoders', 'latent_upscale_models'],
+          listModels: async (folder: string) =>
+            LTX_2_3_VERIFIED_MODEL_MANIFEST.filter((m) => m.folder === folder).map((m) => m.filename),
+          queueManagerModelInstall: async () => undefined,
+          startManagerQueue: async () => undefined,
+          upload: async (_local: string, remoteName: string) => remoteName,
+          queuePrompt: async () => 'prompt-temp-v03',
+          history: async () => ({
+            status: { status_str: 'success', completed: true },
+            outputs: { '341': { videos: [{ filename: 'temp_v03.mp4', subfolder: 'atlas', type: 'output' }] } },
+          }),
+          download: async (_file: unknown, dest: string) => {
+            fs.writeFileSync(dest, Buffer.from('TEMP_POD_V03_MP4'))
+            return dest
+          },
+        }) as unknown as import('../comfy/ComfyClient').ComfyClient,
+    })
+
+    const res = await svc.executeLipsyncGeneration({
+      requestId: 'req-v03-temp-pod-1',
+      ownerUserId: owner,
+      projectId,
+      runId,
+      approval,
+      sceneNumber: 3,
+      sceneId: 'V03',
+      prompt: 'Steady backward tracking shot while singing.',
+      imagePath: dummyRef1Path,
+      audioPath: wavPath,
+      audioDurationSec: 9.96,
+      workflowSelection: { preset: 'ltx-2.3' },
+      allowTemporaryPodCreation: true,
+      terminateTemporaryPodOnFinish: true,
+    })
+
+    expect(res.status).toBe('ok')
+    expect(createdPods).toHaveLength(1)
+    expect(isTemporaryPilotPodName(createdPods[0]!.name)).toBe(true)
+    expect(createdPods[0]!.gpu).toBe('NVIDIA RTX PRO 4500 Blackwell')
+    // Exclui EXCLUSIVAMENTE o pod temporário — pod pré-existente JAMAIS é tocado
+    expect(terminatedPods).toEqual(['temp-pod-999'])
+    const data = res.data as { tempPodCleanup: { terminated: boolean; verified: boolean } | null }
+    expect(data.tempPodCleanup?.terminated).toBe(true)
+    expect(data.tempPodCleanup?.verified).toBe(true)
   })
 })

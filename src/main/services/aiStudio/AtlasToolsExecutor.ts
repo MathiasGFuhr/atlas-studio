@@ -3184,6 +3184,11 @@ export class AtlasToolsExecutor {
           typeof input.payload?.preferredPodId === 'string'
             ? input.payload.preferredPodId
             : undefined,
+        allowTemporaryPodCreation: input.payload?.allowTemporaryPodCreation === true,
+        temporaryPodGpuAllowlist: Array.isArray(input.payload?.temporaryPodGpuAllowlist)
+          ? input.payload.temporaryPodGpuAllowlist.map(String)
+          : undefined,
+        terminateTemporaryPodOnFinish: input.payload?.terminateTemporaryPodOnFinish !== false,
         comfyBaseUrlOverride:
           typeof input.payload?.comfyBaseUrlOverride === 'string'
             ? input.payload.comfyBaseUrlOverride

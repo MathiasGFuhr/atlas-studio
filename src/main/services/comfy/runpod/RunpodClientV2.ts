@@ -339,9 +339,67 @@ export class RunpodClientV2 {
     if (!body.gpu?.id?.trim()) throw new Error('Informe o tipo de GPU.')
     return this.requestJson<RunpodV2Pod>('POST', '/v2/pods', body, { allowRetry: false })
   }
+
+  /** POST /v2/pods/{id}/exec — executa um comando argv dentro do container sem SSH (OpenAPI v2). */
+  async execPod(
+    id: string,
+    body: {
+      command: string[]
+      timeoutSeconds?: number
+      cwd?: string
+      env?: Record<string, string>
+    },
+  ): Promise<RunpodPodExecResult> {
+    const podId = id.trim()
+    if (!podId) throw new Error('Informe o ID do pod.')
+    return this.requestJson<RunpodPodExecResult>(
+      'POST',
+      `/v2/pods/${encodeURIComponent(podId)}/exec`,
+      body,
+      { allowRetry: false },
+    )
+  }
+
+  /** GET /v2/billing/pods — consulta histórico real de cobrança por Pod (somente leitura). */
+  async listPodBilling(options?: {
+    podId?: string
+    lastN?: number
+    bucketSize?: 'hour' | 'day' | 'month'
+  }): Promise<RunpodPodBillingResponse> {
+    const params = new URLSearchParams()
+    if (options?.podId?.trim()) params.set('podId', options.podId.trim())
+    if (options?.lastN != null && options.lastN > 0) params.set('lastN', String(Math.floor(options.lastN)))
+    if (options?.bucketSize) params.set('bucketSize', options.bucketSize)
+    const qs = params.toString()
+    return this.getJson<RunpodPodBillingResponse>(`/v2/billing/pods${qs ? `?${qs}` : ''}`)
+  }
 }
 
-/** Corpo mínimo alinhado a CreatePodRequest (OpenAPI v2). */
+export type RunpodPodExecResult = {
+  stdout?: string
+  stderr?: string
+  exitCode?: number | null
+  timedOut?: boolean
+  truncated?: boolean
+}
+
+export type RunpodPodBillingRecord = {
+  podId: string
+  startTime?: string
+  endTime?: string
+  gpu?: number
+  cpu?: number
+  disk?: number
+  total?: number
+  [key: string]: unknown
+}
+
+export type RunpodPodBillingResponse = {
+  records?: RunpodPodBillingRecord[]
+  metadata?: Record<string, unknown>
+}
+
+/** Corpo alinhado a CreatePodRequest (OpenAPI v2). */
 export type RunpodCreatePodRequest = {
   name: string
   image?: string
@@ -351,8 +409,12 @@ export type RunpodCreatePodRequest = {
   gpu: { id: string; count?: number }
   ports?: string[]
   disk?: number
+  args?: string
+  entrypoint?: string[]
+  cmd?: string[]
   env?: Record<string, string>
   mounts?: {
+    persistent?: { size: number; path: string }
     network?: Array<{ volumeId: string; path: string }>
   }
 }

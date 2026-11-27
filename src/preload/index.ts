@@ -1280,6 +1280,9 @@ const api = {
       downloadQuality?: 'original' | '1080p' | '4k'
       authorizePaidUpscale?: boolean
       allowPilotQcDelegation?: boolean
+      allowTemporaryPodCreation?: boolean
+      temporaryPodGpuAllowlist?: string[]
+      terminateTemporaryPodOnFinish?: boolean
     }) =>
       ipcRenderer.invoke(IPC.aiStudio.enqueueGeneration, input) as Promise<{
         queuedTaskId: string
