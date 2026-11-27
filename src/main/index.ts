@@ -34,19 +34,58 @@ let splashController: SplashController | null = null
 
 registerAtlasMediaScheme()
 
-// Isolamento completo de userData (SQLite + cache Chromium) quando ATLAS_USER_DATA_DIR é informado.
+// Nome exibido + pasta userData correta no Windows (não o slug npm).
+if (app.isPackaged) {
+  app.setName('Atlas Studio')
+}
+
+// Isolamento completo de userData (SQLite + cache Chromium + lock de instância única por perfil)
+// quando ATLAS_USER_DATA_DIR é informado. Deve rodar ANTES de requestSingleInstanceLock().
 if (process.env.ATLAS_USER_DATA_DIR?.trim()) {
   const isolatedUserData = path.resolve(process.env.ATLAS_USER_DATA_DIR.trim())
   fs.mkdirSync(isolatedUserData, { recursive: true })
   app.setPath('userData', isolatedUserData)
 }
 
-// Nome exibido + pasta userData correta no Windows (não o slug npm).
-if (app.isPackaged) {
-  app.setName('Atlas Studio')
-}
 if (process.platform === 'win32') {
   app.setAppUserModelId('com.atlasstudio.app')
+}
+
+function focusExistingMainWindow() {
+  const win = getMainWindow() ?? BrowserWindow.getAllWindows().find((w) => !w.isDestroyed()) ?? null
+  if (!win || win.isDestroyed()) return
+  if (win.isMinimized()) {
+    win.restore()
+  }
+  if (!win.isVisible()) {
+    win.show()
+  }
+  if (process.platform === 'win32') {
+    const wasOnTop = win.isAlwaysOnTop()
+    win.setAlwaysOnTop(true)
+    win.focus()
+    if (!wasOnTop) {
+      win.setAlwaysOnTop(false)
+    }
+  } else {
+    win.focus()
+  }
+}
+
+// Trava nativa de instância única escopada ao userData ativo:
+// - Mesmo perfil (ex.: Beta + Beta ou Produção + Produção): restaura e foca a janela existente
+//   sem abrir segundo escritor SQLite nem disparar UNCOORDINATED_SECOND_DB_WRITER_BLOCKED.
+// - Perfis distintos (Beta isolado vs. Produção): locks independentes, preservação integral do isolamento.
+const hasSingleInstanceLock = app.requestSingleInstanceLock()
+
+if (!hasSingleInstanceLock) {
+  console.log('[atlas] instância já aberta neste perfil — encaminhando foco para a janela existente.')
+  app.quit()
+} else {
+  app.on('second-instance', () => {
+    console.log('[atlas] segunda tentativa no mesmo perfil — restaurando janela existente em primeiro plano.')
+    focusExistingMainWindow()
+  })
 }
 
 function resolveAppIcon(): string | undefined {
@@ -175,48 +214,51 @@ function resolvePreloadPath(): string {
   return candidates[0]
 }
 
-app.whenReady().then(async () => {
-  try {
-    if (isSplashEnabled()) {
-      splashController = new SplashController()
-      if (!splashController.start(resolveAppIcon())) {
-        splashController = null
+if (hasSingleInstanceLock) {
+  app.whenReady().then(async () => {
+    try {
+      if (isSplashEnabled()) {
+        splashController = new SplashController()
+        if (!splashController.start(resolveAppIcon())) {
+          splashController = null
+        }
       }
-    }
 
-    const { codexService } = await bootAtlasApp()
+      const { codexService } = await bootAtlasApp()
 
-    if (process.env.ATLAS_STATUS_CHECK === '1') {
-      try {
-        const status = await codexService.connect()
-        console.log('[atlas-status]', JSON.stringify(status))
-        app.exit(status.connected ? 0 : 1)
-      } catch (error) {
-        console.error('[atlas-status] failed', error)
-        app.exit(1)
+      if (process.env.ATLAS_STATUS_CHECK === '1') {
+        try {
+          const status = await codexService.connect()
+          console.log('[atlas-status]', JSON.stringify(status))
+          app.exit(status.connected ? 0 : 1)
+        } catch (error) {
+          console.error('[atlas-status] failed', error)
+          app.exit(1)
+        }
+        return
       }
-      return
+
+      createWindow()
+      startAppUpdateService({ getWindow: getMainWindow })
+      remapActiveComfyOutputDirs()
+      comfyQueueService.resumeOnBoot()
+
+      app.on('activate', () => {
+        if (BrowserWindow.getAllWindows().length === 0) createWindow()
+      })
+    } catch (error) {
+      console.error('[atlas] falha ao preparar o workspace', error)
+      splashController?.dispose()
+      splashController = null
+      const message = error instanceof Error ? error.message : String(error)
+      dialog.showErrorBox('Atlas Studio', `Não foi possível preparar o workspace.\n\n${message}`)
+      app.exit(1)
     }
-
-    createWindow()
-    startAppUpdateService({ getWindow: getMainWindow })
-    remapActiveComfyOutputDirs()
-    comfyQueueService.resumeOnBoot()
-
-    app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) createWindow()
-    })
-  } catch (error) {
-    console.error('[atlas] falha ao preparar o workspace', error)
-    splashController?.dispose()
-    splashController = null
-    const message = error instanceof Error ? error.message : String(error)
-    dialog.showErrorBox('Atlas Studio', `Não foi possível preparar o workspace.\n\n${message}`)
-    app.exit(1)
-  }
-})
+  })
+}
 
 app.on('window-all-closed', () => {
+  if (!hasSingleInstanceLock) return
   if (process.platform !== 'darwin') {
     void getCodexService()?.disconnect()
     void getRuntimeManager()?.shutdown()
@@ -225,6 +267,7 @@ app.on('window-all-closed', () => {
 })
 
 app.on('before-quit', () => {
+  if (!hasSingleInstanceLock) return
   void stopElectronInProcessCentralBroker().catch(() => undefined)
   try {
     flushDatabasePersist()
