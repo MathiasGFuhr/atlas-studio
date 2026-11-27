@@ -436,6 +436,7 @@ export class ComfyLipsyncExecutionService {
     }
 
     let startedPodId: string | null = null
+    let dispatchedPromptId: string | null = null
     let comfyUrl = input.comfyBaseUrlOverride?.trim() || preflight.pod?.comfyUrl || ''
     let cleanupUploadPath: string | null = null
 
@@ -550,6 +551,7 @@ export class ComfyLipsyncExecutionService {
       const finalCompiled = buildComfySceneWorkflow(profile.template, profile.mapping, finalSceneInput)
 
       const promptId = await client.queuePrompt(finalCompiled, `atlas-ai-studio-${input.runId}`)
+      dispatchedPromptId = promptId
       await jobManager.recordCheckpoint({
         jobId: asyncJob.jobId,
         status: 'awaiting_provider',
@@ -759,12 +761,14 @@ export class ComfyLipsyncExecutionService {
       }
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error)
+      const noProviderBillableDispatch = !startedPodId && !dispatchedPromptId
       await withSerializedDbMutation(() => {
         aiStudioRepository.updateCostLedgerEntryStatus({
           requestId: input.requestId,
-          status: 'uncertain_needs_reconciliation',
+          status: noProviderBillableDispatch ? 'released' : 'uncertain_needs_reconciliation',
+          ...(noProviderBillableDispatch ? { actualCredits: 0, actualUsd: 0, comfyJobsCount: 0 } : {}),
           errorCode: 'COMFY_LIPSYNC_FAILED',
-          metadataPatch: { error: msg },
+          metadataPatch: { error: msg, releasedBeforeStart: noProviderBillableDispatch },
         })
       })
       await jobManager.failJob({ jobId: asyncJob.jobId, errorCode: 'COMFY_LIPSYNC_FAILED', errorMessage: msg })

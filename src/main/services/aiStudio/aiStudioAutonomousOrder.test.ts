@@ -1087,5 +1087,50 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     expect(data.asset.modelUsed).toBe('ltx-2.3')
     expect(fs.existsSync(data.asset.localPath)).toBe(true)
     expect(data.podStopReport?.stopVerified).toBe(true)
+
+    // Se o startPod falhar com HTTP 400 (host sem GPU livre) antes de ligar a GPU, a reserva é liberada automaticamente ($0 / 0 jobs)
+    const capSvc = new ComfyLipsyncExecutionService({
+      getRunpodApiKey: () => 'rpa_test_key',
+      getComfyAuthToken: () => '',
+      watchdog,
+      createRunpodClient: () =>
+        ({
+          listPods: async () => [
+            {
+              id: 'pod-full-1',
+              name: 'Blackwell-1',
+              status: 'EXITED',
+              ports: ['8188/http'],
+              gpu: { id: 'NVIDIA RTX PRO 4500 Blackwell Server Edition', count: 1, memory: 32 },
+              cost: 0.72,
+            },
+          ],
+          startPod: async () => {
+            throw new Error('Não há GPU livre na máquina física deste Pod (host sem capacidade).')
+          },
+          stopPod: async () => ({ id: 'pod-full-1', name: 'Blackwell-1', status: 'EXITED' }),
+          getPod: async () => ({ id: 'pod-full-1', name: 'Blackwell-1', status: 'EXITED' }),
+        }) as unknown as import('../comfy/runpod/RunpodClientV2').RunpodClientV2,
+    })
+    const beforeSummary = aiStudioRepository.getApprovalLedgerSummary(approval.id)
+    const capFail = await capSvc.executeLipsyncGeneration({
+      requestId: 'req-v03-host-full-1',
+      ownerUserId: owner,
+      projectId,
+      runId,
+      approval,
+      sceneNumber: 3,
+      sceneId: 'V03',
+      prompt: 'Steady backward tracking shot while singing.',
+      imagePath: dummyRef1Path,
+      audioPath: wavPath,
+      audioDurationSec: 9.96,
+      workflowSelection: { preset: 'ltx-2.3' },
+    })
+    expect(capFail.status).toBe('retryable_error')
+    const afterSummary = aiStudioRepository.getApprovalLedgerSummary(approval.id)
+    expect(afterSummary.totalComfyJobsCount).toBe(beforeSummary.totalComfyJobsCount)
+    expect(afterSummary.committedOrReservedUsd).toBe(beforeSummary.committedOrReservedUsd)
+    expect(afterSummary.uncertainEntries.length).toBe(0)
   })
 })
