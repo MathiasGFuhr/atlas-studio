@@ -95,6 +95,15 @@ describe('Atlas Flow Compatibility Engine', () => {
     expect(transformFlowPilotModuleSource('file:///FP/dist/flow/selectors.js', sample)).toContain('{ name: "Agent", exact: true }')
     process.env[FLOW_COMPAT_REVISION_ENV] = 'selector-v6'
     expect(transformFlowPilotModuleSource('file:///FP/dist/flow/selectors.js', sample)).toContain('flow-agent-mode-switch')
+
+    // Patch attachedReferences no FlowPilot v0.1.5 para reconhecer /asb/ + img.chip-image + alt="Ingredient image"
+    const v015Selectors = `    attachedReferences: {
+        locate: (page) => page.locator('flow-prompt-box img[src*="flow-content.google/image/"], flow-prompt-box img[alt="Character ingredient image"]'),
+    },`
+    const patchedSelectors = transformFlowPilotModuleSource('file:///FP/dist/flow/selectors.js', v015Selectors)
+    expect(patchedSelectors).toContain('flow-prompt-box img[src*="/asb/"]')
+    expect(patchedSelectors).toContain('flow-prompt-box img.chip-image')
+    expect(patchedSelectors).toContain('flow-prompt-box img[alt="Ingredient image"]')
   })
 
   it('classifica sem presumir atualização do Flow: sessão, navegação, carregamento, composer e seletor', () => {

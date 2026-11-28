@@ -398,12 +398,33 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
 
   if (normalizedUrl.endsWith('/dist/flow/selectors.js')) {
     let next = normalizedLf
-    const hasTarget = next.includes('name: /ingredient/i')
-    recordRuleOutcome('selectors.js', 'selectors.ingredientChipsNoPlusCollision', hasTarget)
-    if (hasTarget) {
+    const hasLegacyIngredientRe = next.includes('name: /ingredient/i')
+    const hasV015IngredientRe = next.includes('name: /ingredient$/i')
+    recordRuleOutcome(
+      'selectors.js',
+      'selectors.ingredientChipsNoPlusCollision',
+      hasLegacyIngredientRe || hasV015IngredientRe,
+    )
+    if (hasLegacyIngredientRe) {
       next = next.replace(
         'name: /ingredient/i',
         'name: /^(?!add\\s+ingredients?\\b).*(?:ingredient|remove\\s+(?:reference|image|asset|media))/i',
+      )
+    }
+    // Google Flow passou a servir miniaturas de ingredientes em /asb/... com class="chip-image" e alt="Ingredient image".
+    const attachedRefLegacy =
+      'flow-prompt-box img[src*="flow-content.google/image/"], flow-prompt-box img[alt="Character ingredient image"]'
+    const attachedRefPatched =
+      'flow-prompt-box img[src*="flow-content.google/image/"], flow-prompt-box img[src*="/asb/"], flow-prompt-box img.chip-image, flow-prompt-box img[alt="Ingredient image"], flow-prompt-box img[alt="Character ingredient image"]'
+    if (next.includes(attachedRefLegacy)) {
+      next = next.replace(attachedRefLegacy, attachedRefPatched)
+    } else if (
+      next.includes('flow-prompt-box img[src*="flow-content.google/image/"]') &&
+      !next.includes('flow-prompt-box img.chip-image')
+    ) {
+      next = next.replace(
+        'flow-prompt-box img[src*="flow-content.google/image/"]',
+        'flow-prompt-box img[src*="flow-content.google/image/"], flow-prompt-box img[src*="/asb/"], flow-prompt-box img.chip-image, flow-prompt-box img[alt="Ingredient image"]',
       )
     }
     if (ruleEnabled('selectors.agentToggleFlowAgentLabel')) {
@@ -411,7 +432,7 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
       recordRuleOutcome('selectors.js', 'selectors.agentToggleFlowAgentLabel', hasAgentToggle)
       if (hasAgentToggle) next = next.replace(AGENT_TOGGLE_LOCATE_SNIPPET, AGENT_TOGGLE_LOCATE_PATCHED)
     }
-    return next === normalizedLf && !hasTarget ? source : next
+    return next === normalizedLf && !hasLegacyIngredientRe ? source : next
   }
 
   if (normalizedUrl.endsWith('/dist/flow/settings-apply.js')) {
@@ -442,13 +463,23 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
     }
 
     const hasBeforeCount = next.includes(PICK_FRAME_BEFORE_COUNT_SNIPPET)
-    recordRuleOutcome('references.js', 'references.clearSearchBeforeUploadCount', hasBeforeCount)
+    const hasV015SearchFill = next.includes('await framePanelSearch(page)')
+    recordRuleOutcome(
+      'references.js',
+      'references.clearSearchBeforeUploadCount',
+      hasBeforeCount || hasV015SearchFill,
+    )
     if (hasBeforeCount) {
       next = next.replace(PICK_FRAME_BEFORE_COUNT_SNIPPET, PICK_FRAME_BEFORE_COUNT_PATCHED)
     }
 
     const hasAutoAttach = next.includes(PICK_FRAME_AUTO_ATTACH_SNIPPET)
-    recordRuleOutcome('references.js', 'references.closePopoverOnAutoAttach', hasAutoAttach)
+    const hasV015AutoAttach = next.includes('Selecting the asset usually attaches it')
+    recordRuleOutcome(
+      'references.js',
+      'references.closePopoverOnAutoAttach',
+      hasAutoAttach || hasV015AutoAttach,
+    )
     if (hasAutoAttach) {
       next = next.replace(PICK_FRAME_AUTO_ATTACH_SNIPPET, PICK_FRAME_AUTO_ATTACH_PATCHED)
     }

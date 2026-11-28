@@ -1473,10 +1473,16 @@ export class ComfyLipsyncExecutionService {
 
         // Provisionamento autorizado de NO MÁXIMO 1 Pod temporário quando todos os hosts existentes estão ocupados
         if (!readyCandidate && input.allowTemporaryPodCreation) {
+          const volumePref = this.resolveNetworkVolumePreference()
+          const effectiveUseNetworkVolume =
+            input.useNetworkVolume !== undefined ? Boolean(input.useNetworkVolume) : volumePref.useNetworkVolume
+          const configuredVolumeName = volumePref.volumeName || LTX_2_5_PERSISTENT_VOLUME_NAME
           const remainingUsd = Number((maxRunpodUsd - priorCommittedUsd - accruedUsdAcrossAttempts).toFixed(4))
-          if (remainingUsd < 0.4) {
+          // Com Network Volume persistente (modelos já instalados, zero downloads), US$ 0,15 já cobre 1 job (~US$ 0,08).
+          const minTempPodUsd = effectiveUseNetworkVolume ? 0.15 : 0.4
+          if (remainingUsd < minTempPodUsd) {
             throw new Error(
-              `Saldo restante RunPod insuficiente para provisionar Pod temporário (US$ ${remainingUsd.toFixed(2)}).`,
+              `Saldo restante RunPod insuficiente para provisionar Pod temporário (US$ ${remainingUsd.toFixed(2)}; mínimo US$ ${minTempPodUsd.toFixed(2)}).`,
             )
           }
           await jobManager.recordCheckpoint({
@@ -1513,10 +1519,6 @@ export class ComfyLipsyncExecutionService {
               '[HF_TOKEN_REQUIRED_FOR_LTX25] HF_TOKEN obrigatório nas Configurações do ComfyUI para baixar/validar os 6 modelos oficiais LTX-2.5 (abortado antes de criar GPU).',
             )
           }
-          const volumePref = this.resolveNetworkVolumePreference()
-          const effectiveUseNetworkVolume =
-            input.useNetworkVolume !== undefined ? Boolean(input.useNetworkVolume) : volumePref.useNetworkVolume
-          const configuredVolumeName = volumePref.volumeName || LTX_2_5_PERSISTENT_VOLUME_NAME
 
           // Pre-flight gratuito (sem criar Pod nem gastar créditos): valida credenciais RunPod e TODOS os 6 modelos LTX-2.5 no Hugging Face
           if (targetPreset === 'ltx-2.5' && !this.deps.skipProvisioning && !this.deps.createRunpodClient) {
@@ -1725,7 +1727,7 @@ export class ComfyLipsyncExecutionService {
             podName: tempPodName,
             startedByPilot: true,
             costPerHr: tempCostPerHr,
-            maxUsd: Math.max(0.4, remainingUsd),
+            maxUsd: Math.max(0.15, remainingUsd),
             maxMinutes: conservativeMaxMin,
             client: rp,
           })
