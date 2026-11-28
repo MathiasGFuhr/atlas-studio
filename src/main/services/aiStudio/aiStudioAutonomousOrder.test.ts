@@ -1868,6 +1868,81 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     expect(missingNodesProv.ok).toBe(false)
     expect(missingNodesProv.failureCode).toBe('MISSING_CUSTOM_NODES')
     expect(missingNodesProv.message).toMatch(/sem fallback silencioso para LTX-2\.3/i)
+
+    // Regressão: quando 5/6 modelos LTX-2.5 já estão no Network Volume e falta apenas o 6º
+    // (`gemma4_e2b_it_int8_convrot.safetensors`, omitido pelo inventário por estar sob Prompt Enhance),
+    // deve reutilizar os 5 e enfileirar exclusivamente o 6º, concluindo sem deadlock.
+    const installedByFolder: Record<string, string[]> = {
+      diffusion_models: ['ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors'],
+      text_encoders: ['gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors'],
+      vae: ['ltx-2.5-video-vae-bf16.safetensors', 'ltx-2.5-audio-vae-bf16.safetensors'],
+      latent_upscale_models: ['ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors'],
+    }
+    const queuedSixth: string[] = []
+    const sixthModelProv = await inspectAndProvisionLtxPod({
+      preset: 'ltx-2.5',
+      baseUrl: 'https://pod-ltx25-vol-8188.proxy.runpod.net',
+      workflow: defProfile.template,
+      hfToken: 'hf_test_token',
+      pollIntervalMs: 5,
+      client: {
+        systemStatsRaw: async () => ({
+          system: { comfyui_version: '0.45.0', pytorch_version: '2.13.0+cu132', python_version: '3.12' },
+          devices: [{ name: 'NVIDIA RTX PRO 4500 Blackwell', vram_total: 32 * 1024 ** 3 }],
+        }),
+        listObjectInfoClassTypes: async () => ltx25Classes,
+        listModelFolders: async () => Object.keys(installedByFolder),
+        listModels: async (folder) => [...(installedByFolder[folder] ?? [])],
+        queueManagerModelInstall: async (m) => {
+          queuedSixth.push(m.filename)
+        },
+        startManagerQueue: async () => {
+          installedByFolder.text_encoders.push('gemma4_e2b_it_int8_convrot.safetensors')
+        },
+        getManagerQueueStatus: async () => ({
+          totalCount: 0,
+          doneCount: 1,
+          inProgressCount: 0,
+          isProcessing: false,
+        }),
+      },
+    })
+    expect(sixthModelProv.ok).toBe(true)
+    expect(sixthModelProv.reusedModels).toHaveLength(5)
+    expect(queuedSixth).toEqual(['gemma4_e2b_it_int8_convrot.safetensors'])
+    expect(sixthModelProv.downloadedModels).toEqual(['gemma4_e2b_it_int8_convrot.safetensors'])
+
+    // Regressão fail-fast: se a fila do Manager terminar ociosa ainda faltando modelo, aborta imediatamente
+    const failFastProv = await inspectAndProvisionLtxPod({
+      preset: 'ltx-2.5',
+      baseUrl: 'https://pod-ltx25-stuck-8188.proxy.runpod.net',
+      workflow: defProfile.template,
+      hfToken: 'hf_test_token',
+      pollIntervalMs: 5,
+      timeoutMs: 60_000,
+      client: {
+        systemStatsRaw: async () => ({
+          system: { comfyui_version: '0.45.0', pytorch_version: '2.13.0+cu132', python_version: '3.12' },
+          devices: [{ name: 'NVIDIA RTX PRO 4500 Blackwell', vram_total: 32 * 1024 ** 3 }],
+        }),
+        listObjectInfoClassTypes: async () => ltx25Classes,
+        listModelFolders: async () => Object.keys(installedByFolder),
+        listModels: async (folder) =>
+          folder === 'text_encoders'
+            ? ['gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors']
+            : [...(installedByFolder[folder] ?? [])],
+        queueManagerModelInstall: async () => undefined,
+        startManagerQueue: async () => undefined,
+        getManagerQueueStatus: async () => ({
+          totalCount: 0,
+          doneCount: 1,
+          inProgressCount: 0,
+          isProcessing: false,
+        }),
+      },
+    })
+    expect(failFastProv.ok).toBe(false)
+    expect(failFastProv.failureCode).toBe('MANAGER_DOWNLOAD_UNAVAILABLE')
   })
 
   it('executa lote multi-cena LTX-2.5 na MESMA sessão de GPU (1 criação/provisionamento, 2 cenas, 1 parada/exclusão) e respeita revogação mid-batch', async () => {

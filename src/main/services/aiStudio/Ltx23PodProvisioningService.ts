@@ -288,14 +288,17 @@ export async function inspectAndProvisionLtxPod(
     }
   }
 
-  // 2. Verifica todos os modelos referenciados no workflow contra o manifesto oficial verificado do preset ativo
+  // 2. Verifica todos os modelos referenciados no workflow + TODOS os modelos oficiais do manifesto
+  // do preset ativo (ex.: garante os 6/6 modelos LTX-2.5, inclusive `gemma4_e2b_it_int8_convrot.safetensors`
+  // usado pelo CLIPLoader mesmo com Prompt Enhance desativado, mantendo paridade absoluta entre
+  // modelos enfileirados e modelos aguardados).
   const missingNonVerified: string[] = []
   const missingVerifiedAssets: LtxVerifiedModelAsset[] = []
   const reusedModels: string[] = []
 
   for (const row of inventory.models) {
     if (row.present === true) {
-      reusedModels.push(row.expectedFileName)
+      if (!reusedModels.includes(row.expectedFileName)) reusedModels.push(row.expectedFileName)
       continue
     }
     const verified = findVerifiedLtxAssetByFilename(row.expectedFileName, preset)
@@ -303,6 +306,22 @@ export async function inspectAndProvisionLtxPod(
       missingNonVerified.push(row.expectedFileName)
     } else if (!missingVerifiedAssets.some((a) => a.filename === verified.filename)) {
       missingVerifiedAssets.push(verified)
+    }
+  }
+
+  const manifestPresence = await listPresentVerifiedModels(input.client, manifest)
+  for (const presentAsset of manifestPresence.present) {
+    if (!reusedModels.includes(presentAsset.filename)) {
+      reusedModels.push(presentAsset.filename)
+    }
+  }
+  for (const missingAsset of manifestPresence.missing) {
+    if (!isVerifiedLtxModelUrl(missingAsset.url)) {
+      if (!missingNonVerified.includes(missingAsset.filename)) {
+        missingNonVerified.push(missingAsset.filename)
+      }
+    } else if (!missingVerifiedAssets.some((a) => a.filename === missingAsset.filename)) {
+      missingVerifiedAssets.push(missingAsset)
     }
   }
 
@@ -524,6 +543,7 @@ export async function inspectAndProvisionLtxPod(
   const pollMs = input.pollIntervalMs ?? 5_000
   const deadline = Date.now() + (input.timeoutMs ?? 24 * 60_000)
   let consecutiveErrors = 0
+  let consecutiveIdleWithMissing = 0
   let pollCount = 0
   let lastMissing = missingVerifiedAssets
 
@@ -609,6 +629,31 @@ export async function inspectAndProvisionLtxPod(
           cudaProbe,
           bootstrapLogTail,
         }
+      }
+      // Fail-fast: se a fila do ComfyUI-Manager já terminou/ociosa por 4 sondagens seguidas mas ainda
+      // faltam arquivos obrigatórios, aborta imediatamente para não desperdiçar GPU aguardando fila vazia.
+      if (!bootstrapActive && managerQueue && !managerStillDownloading && state.missing.length > 0) {
+        consecutiveIdleWithMissing += 1
+        if (consecutiveIdleWithMissing >= 4) {
+          return {
+            ok: false,
+            preset,
+            failureCode: 'MANAGER_DOWNLOAD_UNAVAILABLE',
+            message: `Fila do ComfyUI-Manager concluiu (${managerQueue.doneCount}/${Math.max(managerQueue.totalCount, missingVerifiedAssets.length)}), mas ainda faltam modelo(s) ${presetLabel}: ${state.missing.map((m) => m.filename).join(', ')}. Abortado imediatamente para economizar GPU.`,
+            inventory,
+            diskSpace,
+            reusedModels,
+            downloadedModels: missingVerifiedAssets
+              .filter((m) => !state.missing.some((l) => l.filename === m.filename))
+              .map((m) => m.filename),
+            missingModelsAfter: state.missing.map((m) => m.filename),
+            missingClassTypes: [],
+            cudaProbe,
+            bootstrapLogTail,
+          }
+        }
+      } else {
+        consecutiveIdleWithMissing = 0
       }
     } catch (err) {
       if (err instanceof ComfyUnreachableError && consecutiveErrors < 12) {
