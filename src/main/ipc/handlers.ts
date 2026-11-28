@@ -58,6 +58,7 @@ import {
   startComfyBatch,
   startRunpodExistingPod,
   testComfyConnection,
+  validateComfyCredentials,
   validateLtxPhase4Environment,
 } from '../services/comfy'
 import {
@@ -1541,6 +1542,7 @@ export function registerIpcHandlers(deps: {
 
   ipcMain.handle(IPC.comfy.getConfig, () => getComfyConfig())
   ipcMain.handle(IPC.comfy.saveConfig, (_e, patch: ComfyConfigPatch) => saveComfyConfig(patch))
+  ipcMain.handle(IPC.comfy.validateCredentials, () => validateComfyCredentials())
   ipcMain.handle(IPC.comfy.importWorkflow, async () => {
     const win = getMainWindow()
     const result = await dialog.showOpenDialog(win ?? undefined!, {

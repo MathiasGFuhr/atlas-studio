@@ -3203,6 +3203,10 @@ export class AtlasToolsExecutor {
           ? input.payload.temporaryPodGpuAllowlist.map(String)
           : undefined,
         terminateTemporaryPodOnFinish: input.payload?.terminateTemporaryPodOnFinish !== false,
+        useNetworkVolume:
+          typeof input.payload?.useNetworkVolume === 'boolean'
+            ? input.payload.useNetworkVolume
+            : undefined,
         networkVolumeId:
           typeof input.payload?.networkVolumeId === 'string'
             ? input.payload.networkVolumeId

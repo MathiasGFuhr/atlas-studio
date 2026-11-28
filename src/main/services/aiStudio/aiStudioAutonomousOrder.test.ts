@@ -2266,5 +2266,31 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     expect(billing.manualPodsTotalUsd).toBe(1.5)
     expect(billing.podsClassification['0cull3ur3dk6ty']).toBe('manual_or_other')
     expect(billing.podsClassification['temp-isolated-v03']).toBe('ai_studio_automated')
-  })
+
+    // 5. Modo configurável SEM Network Volume (`useNetworkVolume: false`): cria Pod com disco local efêmero sem alterar código
+    const resNoVol = await svc.executeLipsyncGeneration({
+      requestId: 'req-v03-isolated-novol-2',
+      ownerUserId: owner,
+      projectId,
+      runId,
+      approval,
+      sceneNumber: 3,
+      sceneId: 'V03',
+      prompt: 'Fixed 35mm medium shot on covered porch.',
+      imagePath: dummyRef1Path,
+      audioPath: wavPath,
+      audioDurationSec: 9.96,
+      workflowSelection: { preset: 'ltx-2.5' },
+      allowTemporaryPodCreation: true,
+      terminateTemporaryPodOnFinish: true,
+      useNetworkVolume: false,
+    })
+    expect(resNoVol.status).toBe('ok')
+    expect(createdPods).toHaveLength(2)
+    expect(createdPods[1]?.mounts).toEqual({
+      persistent: { size: 70, path: '/workspace' },
+    })
+    const noVolTelemetry = (resNoVol.data as { telemetry?: { storage?: { volumeMode?: string } } })?.telemetry
+    expect(noVolTelemetry?.storage?.volumeMode).toBe('ephemeral_local_disk')
+  }, 20_000)
 })

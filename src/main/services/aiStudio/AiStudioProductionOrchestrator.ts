@@ -982,6 +982,7 @@ export class AiStudioProductionOrchestrator {
       allowTemporaryPodCreation?: boolean
       temporaryPodGpuAllowlist?: string[]
       terminateTemporaryPodOnFinish?: boolean
+      useNetworkVolume?: boolean
     },
   ): { queuedTaskId: string; requestId: string; queue: ProviderQueueKind } {
     const run = this.assertRunAccess(runId, ownerUserId)
@@ -1092,6 +1093,7 @@ export class AiStudioProductionOrchestrator {
                   ? { temporaryPodGpuAllowlist: input.temporaryPodGpuAllowlist }
                   : {}),
                 terminateTemporaryPodOnFinish: input.terminateTemporaryPodOnFinish !== false,
+                ...(input.useNetworkVolume !== undefined ? { useNetworkVolume: input.useNetworkVolume } : {}),
               },
             },
             { authenticatedUserId: ownerUserId, authVerified: true },
@@ -1142,6 +1144,7 @@ export class AiStudioProductionOrchestrator {
       allowTemporaryPodCreation?: boolean
       temporaryPodGpuAllowlist?: string[]
       terminateTemporaryPodOnFinish?: boolean
+      useNetworkVolume?: boolean
       networkVolumeId?: string
       dataCenterIds?: string[]
     },
@@ -1245,6 +1248,7 @@ export class AiStudioProductionOrchestrator {
           allowTemporaryPodCreation: input.allowTemporaryPodCreation === true,
           temporaryPodGpuAllowlist: input.temporaryPodGpuAllowlist,
           terminateTemporaryPodOnFinish: input.terminateTemporaryPodOnFinish !== false,
+          useNetworkVolume: input.useNetworkVolume,
           networkVolumeId: input.networkVolumeId,
           dataCenterIds: input.dataCenterIds,
         })

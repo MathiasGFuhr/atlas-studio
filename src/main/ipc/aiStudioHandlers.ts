@@ -92,6 +92,7 @@ const EnqueueGenSchema = z.object({
   allowTemporaryPodCreation: z.boolean().optional(),
   temporaryPodGpuAllowlist: z.array(z.string().trim().min(1)).optional(),
   terminateTemporaryPodOnFinish: z.boolean().optional(),
+  useNetworkVolume: z.boolean().optional(),
 })
 
 let singletonOrchestrator: AiStudioProductionOrchestrator | null = null
@@ -327,6 +328,7 @@ export function registerAiStudioHandlers() {
         allowTemporaryPodCreation: z.boolean().optional(),
         temporaryPodGpuAllowlist: z.array(z.string().trim().min(1)).optional(),
         terminateTemporaryPodOnFinish: z.boolean().optional(),
+        useNetworkVolume: z.boolean().optional(),
         networkVolumeId: z.string().trim().optional(),
         dataCenterIds: z.array(z.string().trim().min(1)).optional(),
       })

@@ -114,6 +114,7 @@ import type {
   ComfyConfig,
   ComfyConfigPatch,
   ComfyConnectionInfo,
+  ComfyCredentialsValidationReport,
   ComfyDiscoverResult,
   ComfyStartResult,
 } from '../shared/comfy'
@@ -754,6 +755,8 @@ const api = {
     getConfig: () => ipcRenderer.invoke(IPC.comfy.getConfig) as Promise<ComfyConfig>,
     saveConfig: (patch: ComfyConfigPatch) =>
       ipcRenderer.invoke(IPC.comfy.saveConfig, patch) as Promise<ComfyConfig>,
+    validateCredentials: () =>
+      ipcRenderer.invoke(IPC.comfy.validateCredentials) as Promise<ComfyCredentialsValidationReport>,
     importWorkflow: () => ipcRenderer.invoke(IPC.comfy.importWorkflow) as Promise<ComfyConfig | null>,
     testConnection: (baseUrl?: string) =>
       ipcRenderer.invoke(IPC.comfy.testConnection, baseUrl) as Promise<ComfyConnectionInfo>,
@@ -1283,6 +1286,7 @@ const api = {
       allowTemporaryPodCreation?: boolean
       temporaryPodGpuAllowlist?: string[]
       terminateTemporaryPodOnFinish?: boolean
+      useNetworkVolume?: boolean
     }) =>
       ipcRenderer.invoke(IPC.aiStudio.enqueueGeneration, input) as Promise<{
         queuedTaskId: string
@@ -1296,6 +1300,7 @@ const api = {
       allowTemporaryPodCreation?: boolean
       temporaryPodGpuAllowlist?: string[]
       terminateTemporaryPodOnFinish?: boolean
+      useNetworkVolume?: boolean
       networkVolumeId?: string
       dataCenterIds?: string[]
     }) =>

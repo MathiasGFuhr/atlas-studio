@@ -5,6 +5,7 @@ import type {
   ComfyConfig,
   ComfyConfigPatch,
   ComfyConnectionInfo,
+  ComfyCredentialsValidationReport,
   ComfyDiscoverResult,
   ComfyStartResult,
 } from '../../../shared/comfy'
@@ -33,6 +34,7 @@ import { logger } from '../logging/logger'
 import { ComfyClient, clearComfyAuthModeCache } from './ComfyClient'
 import { ComfyQueueService } from './ComfyQueueService'
 import { ensureLtx25ModelsInstalled } from './ltx25AutoProvisioner'
+import { validateComfyIntegrationCredentials } from './credentialValidator'
 import { sqliteComfyStore } from './comfyStore'
 import { coerceComfyDownloadDir, ensureComfyDownloadDir } from './outputDir'
 import { createRunpodClient, listRunpodPods, resolveRunpodComfyUrl } from './runpod'
@@ -239,8 +241,29 @@ export function saveComfyConfig(patch: ComfyConfigPatch) {
           : current.runpodPreferredPodId,
       runpodDryRunStarts:
         patch.runpodDryRunStarts !== undefined ? patch.runpodDryRunStarts : current.runpodDryRunStarts,
+      runpodUseNetworkVolume:
+        patch.runpodUseNetworkVolume !== undefined
+          ? patch.runpodUseNetworkVolume
+          : current.runpodUseNetworkVolume,
+      runpodNetworkVolumeName:
+        patch.runpodNetworkVolumeName !== undefined
+          ? patch.runpodNetworkVolumeName
+          : current.runpodNetworkVolumeName,
     }),
   )
+}
+
+/**
+ * Valida gratuitamente as credenciais salvas de RunPod e Hugging Face (6/6 modelos oficiais LTX-2.5)
+ * sem criar Pods, ligar GPUs ou consumir créditos.
+ */
+export async function validateComfyCredentials(): Promise<ComfyCredentialsValidationReport> {
+  const cfg = sqliteComfyStore.getConfig()
+  return validateComfyIntegrationCredentials({
+    runpodApiKey: sqliteComfyStore.getRunpodApiKey(),
+    hfToken: sqliteComfyStore.getHfTokenSafe(),
+    networkVolumeName: cfg.runpodNetworkVolumeName,
+  })
 }
 
 export function importComfyWorkflow(filePath: string): ComfyConfig {

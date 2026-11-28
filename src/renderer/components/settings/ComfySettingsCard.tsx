@@ -1,12 +1,19 @@
-import { useEffect, useState } from 'react'
-import { Clapperboard, Copy, FileJson, PlugZap, Save } from 'lucide-react'
-import type { ComfyBuiltInPreset, ComfyConfig, ComfyConnectionInfo } from '@shared/comfy'
+import { useCallback, useEffect, useState } from 'react'
+import { Clapperboard, Copy, FileJson, HardDrive, PlugZap, Save, ShieldCheck } from 'lucide-react'
+import type {
+  ComfyBuiltInPreset,
+  ComfyConfig,
+  ComfyConnectionInfo,
+  ComfyCredentialsValidationReport,
+  IntegrationCredentialStatus,
+} from '@shared/comfy'
 import {
   COMFY_BUILT_IN_PRESETS,
   COMFY_DURATION_PADDING_MAX,
   COMFY_QUEUE_SIZE_MAX,
   COMFY_WORKFLOW_PRESET_LABELS,
   DEFAULT_COMFY_CONFIG,
+  INTEGRATION_CREDENTIAL_STATUS_LABELS,
 } from '@shared/comfy'
 import { buildLtx25RunpodStartCommand } from '@shared/ltx25Provisioning'
 import { Button } from '../Button'
@@ -17,6 +24,21 @@ import { useToast } from '../Toast'
 import { useComfyQueue } from '../../hooks/useComfyQueue'
 import { cn } from '../../lib/utils'
 
+function credentialBadgeClass(status: IntegrationCredentialStatus): string {
+  switch (status) {
+    case 'connected_authorized':
+      return 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+    case 'license_pending':
+    case 'insufficient_permissions':
+      return 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+    case 'invalid_token':
+    case 'service_unavailable':
+      return 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+    default:
+      return 'border-border bg-bg/50 text-muted'
+  }
+}
+
 export function ComfySettingsCard() {
   const api = getAtlasApi()
   const { push, pushError } = useToast()
@@ -26,7 +48,11 @@ export function ComfySettingsCard() {
   const [queueSize, setQueueSize] = useState(String(DEFAULT_COMFY_CONFIG.queueSize))
   const [padding, setPadding] = useState(String(DEFAULT_COMFY_CONFIG.durationPadding))
   const [trimToAudio, setTrimToAudio] = useState(DEFAULT_COMFY_CONFIG.trimToAudio)
+  const [useNetworkVolume, setUseNetworkVolume] = useState(DEFAULT_COMFY_CONFIG.runpodUseNetworkVolume)
+  const [networkVolumeName, setNetworkVolumeName] = useState(DEFAULT_COMFY_CONFIG.runpodNetworkVolumeName)
   const [connection, setConnection] = useState<ComfyConnectionInfo | null>(null)
+  const [credStatus, setCredStatus] = useState<ComfyCredentialsValidationReport | null>(null)
+  const [validatingCreds, setValidatingCreds] = useState(false)
   const [runpodApiKey, setRunpodApiKey] = useState('')
   const [comfyAuthToken, setComfyAuthToken] = useState('')
   const [hfToken, setHfToken] = useState('')
@@ -38,17 +64,39 @@ export function ComfySettingsCard() {
     setQueueSize(String(next.queueSize))
     setPadding(String(next.durationPadding))
     setTrimToAudio(next.trimToAudio)
+    setUseNetworkVolume(next.runpodUseNetworkVolume)
+    setNetworkVolumeName(next.runpodNetworkVolumeName)
   }
 
-  useEffect(() => {
-    void api.comfy.getConfig().then(apply)
+  const refreshCredentials = useCallback(async () => {
+    setValidatingCreds(true)
+    try {
+      const report = await api.comfy.validateCredentials()
+      setCredStatus(report)
+      return report
+    } catch {
+      return null
+    } finally {
+      setValidatingCreds(false)
+    }
   }, [api])
+
+  useEffect(() => {
+    void api.comfy.getConfig().then((cfg) => {
+      apply(cfg)
+      if (cfg.hasRunpodApiKey || cfg.hasHfToken) {
+        void refreshCredentials()
+      }
+    })
+  }, [api, refreshCredentials])
 
   const dirty =
     baseUrl.trim() !== config.baseUrl ||
     Number(queueSize) !== config.queueSize ||
     Number(padding) !== config.durationPadding ||
-    trimToAudio !== config.trimToAudio
+    trimToAudio !== config.trimToAudio ||
+    useNetworkVolume !== config.runpodUseNetworkVolume ||
+    networkVolumeName.trim() !== config.runpodNetworkVolumeName
 
   async function save(): Promise<ComfyConfig | null> {
     try {
@@ -57,6 +105,8 @@ export function ComfySettingsCard() {
         queueSize: Number(queueSize),
         durationPadding: Number(padding),
         trimToAudio,
+        runpodUseNetworkVolume: useNetworkVolume,
+        runpodNetworkVolumeName: networkVolumeName.trim() || DEFAULT_COMFY_CONFIG.runpodNetworkVolumeName,
         ...(runpodApiKey.trim() ? { runpodApiKey: runpodApiKey.trim() } : {}),
         ...(comfyAuthToken.trim() ? { comfyAuthToken: comfyAuthToken.trim() } : {}),
         ...(hfToken.trim() ? { hfToken: hfToken.trim() } : {}),
@@ -66,6 +116,8 @@ export function ComfySettingsCard() {
       setHfToken('')
       apply(next)
       queue.setConfig(next)
+      // Validação gratuita e automática de RunPod + Hugging Face (6/6 modelos LTX-2.5) ao salvar
+      void refreshCredentials()
       return next
     } catch (error) {
       pushError(error, 'Não foi possível salvar a configuração do ComfyUI.')
@@ -233,6 +285,111 @@ export function ComfySettingsCard() {
             no segundo zero do boot, adicione <span className="font-mono">HF_TOKEN</span> nas Environment Variables
             do seu Template e cole o <strong>Start Command</strong>.
           </p>
+        </div>
+
+        {/* Status real e gratuito das integrações RunPod e Hugging Face (sem criar Pods nem gastar créditos) */}
+        <div className="rounded-xl border border-border bg-bg/35 p-3 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <ShieldCheck className="h-3.5 w-3.5 text-accent" />
+              <p className="text-xs font-semibold text-text">
+                Validação automática das credenciais (sem criar Pods ou consumir créditos)
+              </p>
+            </div>
+            <Button
+              variant="secondary"
+              className="h-7 px-2.5 py-0 text-[11px]"
+              disabled={busy || validatingCreds}
+              onClick={() => void refreshCredentials()}
+            >
+              {validatingCreds ? 'Validando…' : 'Validar credenciais'}
+            </Button>
+          </div>
+
+          <div className="grid gap-2 sm:grid-cols-2">
+            <div className="rounded-lg border border-border/70 bg-bg/40 p-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-text">RunPod API</span>
+                <span
+                  className={cn(
+                    'rounded-full border px-2 py-0.5 text-[10px] font-semibold',
+                    credentialBadgeClass(credStatus?.runpod.status ?? (config.hasRunpodApiKey ? 'service_unavailable' : 'not_configured')),
+                  )}
+                >
+                  {validatingCreds && !credStatus
+                    ? 'Verificando…'
+                    : credStatus?.runpod.statusLabel ??
+                      INTEGRATION_CREDENTIAL_STATUS_LABELS[config.hasRunpodApiKey ? 'not_configured' : 'not_configured']}
+                </span>
+              </div>
+              <p className="mt-1 text-[11px] leading-snug text-muted-2">
+                {credStatus?.runpod.message ??
+                  (config.hasRunpodApiKey
+                    ? 'Clique em "Validar credenciais" ou "Salvar" para verificar a chave RunPod.'
+                    : 'Nenhuma chave RunPod salva.')}
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-border/70 bg-bg/40 p-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-text">
+                  Hugging Face (LTX-2.5
+                  {credStatus?.huggingFace.modelsCheckedCount
+                    ? ` · ${credStatus.huggingFace.modelsAuthorizedCount}/${credStatus.huggingFace.modelsCheckedCount}`
+                    : ''}
+                  )
+                </span>
+                <span
+                  className={cn(
+                    'rounded-full border px-2 py-0.5 text-[10px] font-semibold',
+                    credentialBadgeClass(credStatus?.huggingFace.status ?? 'not_configured'),
+                  )}
+                >
+                  {validatingCreds && !credStatus
+                    ? 'Verificando…'
+                    : credStatus?.huggingFace.statusLabel ?? INTEGRATION_CREDENTIAL_STATUS_LABELS.not_configured}
+                </span>
+              </div>
+              <p className="mt-1 text-[11px] leading-snug text-muted-2">
+                {credStatus?.huggingFace.message ??
+                  (config.hasHfToken
+                    ? 'Clique em "Validar credenciais" ou "Salvar" para conferir os 6 modelos LTX-2.5.'
+                    : 'Nenhum HF_TOKEN salvo.')}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* Modo de armazenamento do AI Studio: operar COM ou SEM Network Volume sem alterar código */}
+        <div className="rounded-xl border border-border bg-bg/30 p-3 space-y-2.5">
+          <div className="flex items-center gap-1.5">
+            <HardDrive className="h-3.5 w-3.5 text-accent" />
+            <p className="text-xs font-semibold text-text">Armazenamento automatizado LTX-2.5 (RunPod)</p>
+          </div>
+          <label className="flex cursor-pointer items-start gap-2 text-xs text-text">
+            <input
+              type="checkbox"
+              className="mt-0.5 h-4 w-4 shrink-0 accent-accent"
+              checked={useNetworkVolume}
+              onChange={(event) => setUseNetworkVolume(event.target.checked)}
+            />
+            <span>
+              Utilizar Network Volume persistente nas execuções do AI Studio
+              <span className="mt-0.5 block text-[11px] font-normal text-muted-2">
+                Ligado: reutiliza os 6 modelos LTX-2.5 no volume persistente configurado sem novos downloads. Desligado:
+                opera sem Network Volume usando disco local efêmero do Pod temporário (sem alterar código).
+              </span>
+            </span>
+          </label>
+          {useNetworkVolume ? (
+            <Input
+              label="Nome do Network Volume persistente"
+              value={networkVolumeName}
+              onChange={(event) => setNetworkVolumeName(event.target.value)}
+              placeholder="AtlasStudio-LTX25"
+              spellCheck={false}
+            />
+          ) : null}
         </div>
 
         <div className="grid grid-cols-2 gap-3">

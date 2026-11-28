@@ -77,6 +77,14 @@ export type ComfyConfig = {
    * Desligue explicitamente + confirme custo para start real.
    */
   runpodDryRunStarts: boolean
+  /**
+   * Quando true (padrão), o AI Studio monta e reutiliza o Network Volume persistente configurado
+   * (ex.: `AtlasStudio-LTX25`). Quando false, opera sem Network Volume usando disco local do Pod
+   * temporário, permitindo alternar o modo diretamente nas configurações sem alterar código.
+   */
+  runpodUseNetworkVolume: boolean
+  /** Nome do Network Volume persistente reutilizado no RunPod quando `runpodUseNetworkVolume` está ativo. */
+  runpodNetworkVolumeName: string
 }
 
 export type ComfyConfigPatch = Partial<
@@ -90,6 +98,8 @@ export type ComfyConfigPatch = Partial<
     | 'runpodAutoInfraEnabled'
     | 'runpodPreferredPodId'
     | 'runpodDryRunStarts'
+    | 'runpodUseNetworkVolume'
+    | 'runpodNetworkVolumeName'
   >
 > & {
   /** Vazio remove a chave salva. `undefined` não mexe. */
@@ -98,6 +108,68 @@ export type ComfyConfigPatch = Partial<
   comfyAuthToken?: string
   /** Token do Hugging Face (`hf_...`) para baixar modelos gated (LTX 2.5) automaticamente. Vazio remove. */
   hfToken?: string
+}
+
+export type IntegrationCredentialStatus =
+  | 'connected_authorized'
+  | 'invalid_token'
+  | 'insufficient_permissions'
+  | 'license_pending'
+  | 'service_unavailable'
+  | 'not_configured'
+
+export const INTEGRATION_CREDENTIAL_STATUS_LABELS: Record<IntegrationCredentialStatus, string> = {
+  connected_authorized: 'Conectado e autorizado',
+  invalid_token: 'Token inválido ou revogado',
+  insufficient_permissions: 'Permissões insuficientes',
+  license_pending: 'Licença do modelo pendente',
+  service_unavailable: 'Serviço indisponível',
+  not_configured: 'Não configurado',
+}
+
+export type HuggingFaceModelAccessItem = {
+  id: string
+  filename: string
+  hfRepo: string
+  gated: boolean
+  ok: boolean
+  httpStatus: number | null
+  errorCode: string | null
+}
+
+export type HuggingFaceCredentialValidation = {
+  configured: boolean
+  ok: boolean
+  status: IntegrationCredentialStatus
+  statusLabel: string
+  accountName: string | null
+  tokenType: string | null
+  modelsCheckedCount: number
+  modelsAuthorizedCount: number
+  models: HuggingFaceModelAccessItem[]
+  message: string
+  checkedAt: string
+}
+
+export type RunpodCredentialValidation = {
+  configured: boolean
+  ok: boolean
+  status: IntegrationCredentialStatus
+  statusLabel: string
+  httpStatus: number | null
+  podsCount: number | null
+  networkVolumesCount: number | null
+  atlasVolumeFound: boolean
+  atlasVolumeSummary: string | null
+  message: string
+  checkedAt: string
+}
+
+export type ComfyCredentialsValidationReport = {
+  checkedAt: string
+  runpod: RunpodCredentialValidation
+  huggingFace: HuggingFaceCredentialValidation
+  allReadyForLtx25: boolean
 }
 
 export const COMFY_RUNPOD_PORT = 8188
@@ -138,6 +210,8 @@ export const DEFAULT_COMFY_CONFIG: ComfyConfig = {
   runpodAutoInfraEnabled: false,
   runpodPreferredPodId: '',
   runpodDryRunStarts: true,
+  runpodUseNetworkVolume: true,
+  runpodNetworkVolumeName: 'AtlasStudio-LTX25',
 }
 
 export type ComfyJobStatus =
@@ -306,6 +380,10 @@ export function normalizeComfyConfig(input: Partial<ComfyConfig> | null | undefi
     runpodPreferredPodId: String(input?.runpodPreferredPodId ?? '').trim(),
     // Padrão seguro: dry-run ligado se o campo ainda não existir no JSON antigo.
     runpodDryRunStarts: input?.runpodDryRunStarts === undefined ? true : Boolean(input.runpodDryRunStarts),
+    runpodUseNetworkVolume:
+      input?.runpodUseNetworkVolume === undefined ? true : Boolean(input.runpodUseNetworkVolume),
+    runpodNetworkVolumeName:
+      String(input?.runpodNetworkVolumeName ?? '').trim() || DEFAULT_COMFY_CONFIG.runpodNetworkVolumeName,
   }
 }
 

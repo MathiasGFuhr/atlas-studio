@@ -45,7 +45,11 @@ import {
   type Ltx25NetworkVolumePlan,
   type RankedRunpodPodCandidate,
 } from '../../../shared/aiStudio/ltx23Provisioning'
-import { normalizeHfToken, resolveHuggingFaceSignedUrl } from '../comfy/ltx25AutoProvisioner'
+import { normalizeHfToken } from '../comfy/ltx25AutoProvisioner'
+import {
+  validateHuggingFaceLtx25Credentials,
+  validateRunpodCredentials,
+} from '../comfy/credentialValidator'
 import {
   inspectAndProvisionLtxPod,
   podInventoryCacheKey,
@@ -150,6 +154,7 @@ export type ExecuteLipsyncBatchInput = {
   allowTemporaryPodCreation?: boolean
   temporaryPodGpuAllowlist?: string[]
   terminateTemporaryPodOnFinish?: boolean
+  useNetworkVolume?: boolean
   networkVolumeId?: string
   dataCenterIds?: string[]
   comfyBaseUrlOverride?: string
@@ -294,6 +299,21 @@ export class ComfyLipsyncExecutionService {
       return normalizeHfToken(sqliteComfyStore.getHfTokenSafe())
     } catch {
       return normalizeHfToken(process.env.HF_TOKEN ?? '')
+    }
+  }
+
+  private resolveNetworkVolumePreference(): { useNetworkVolume: boolean; volumeName: string } {
+    try {
+      const cfg = sqliteComfyStore.getConfig()
+      return {
+        useNetworkVolume: cfg.runpodUseNetworkVolume !== false,
+        volumeName: cfg.runpodNetworkVolumeName?.trim() || LTX_2_5_PERSISTENT_VOLUME_NAME,
+      }
+    } catch {
+      return {
+        useNetworkVolume: true,
+        volumeName: LTX_2_5_PERSISTENT_VOLUME_NAME,
+      }
     }
   }
 
@@ -812,6 +832,7 @@ export class ComfyLipsyncExecutionService {
     allowTemporaryPodCreation?: boolean
     temporaryPodGpuAllowlist?: string[]
     terminateTemporaryPodOnFinish?: boolean
+    useNetworkVolume?: boolean
     networkVolumeId?: string
     dataCenterIds?: string[]
     /**
@@ -1046,6 +1067,19 @@ export class ComfyLipsyncExecutionService {
     }
     let tempPodCleanup: TempPodCleanupReport | null = null as TempPodCleanupReport | null
     let runpodBillingSnapshot: RunpodPodBillingResponse | null = null
+    let attachedPersistentVolumeInfo: {
+      mode: 'network_volume' | 'ephemeral_local_disk'
+      id: string | null
+      name: string | null
+      sizeGb: number | null
+      dataCenter: string | null
+    } = {
+      mode: 'ephemeral_local_disk',
+      id: null,
+      name: null,
+      sizeGb: null,
+      dataCenter: null,
+    }
     let dispatchedPromptId: string | null = null
     let comfyUrl = reusedSession?.comfyUrl || input.comfyBaseUrlOverride?.trim() || preflight.pod?.comfyUrl || ''
     const activeHfToken = this.resolveHfToken()
@@ -1476,21 +1510,36 @@ export class ComfyLipsyncExecutionService {
           const hfToken = activeHfToken
           if (targetPreset === 'ltx-2.5' && !this.deps.skipProvisioning && !hfToken) {
             throw new Error(
-              '[HF_TOKEN_REQUIRED_FOR_LTX25] HF_TOKEN obrigatório nas Configurações do ComfyUI para baixar/validar os 5 modelos oficiais Lightricks/LTX-2.5 (abortado antes de criar GPU).',
+              '[HF_TOKEN_REQUIRED_FOR_LTX25] HF_TOKEN obrigatório nas Configurações do ComfyUI para baixar/validar os 6 modelos oficiais LTX-2.5 (abortado antes de criar GPU).',
             )
           }
-          // Validação gratuita (HEAD sem download) de acesso ao repo gated Lightricks/LTX-2.5 antes de criar GPU paga
-          if (
-            targetPreset === 'ltx-2.5' &&
-            !this.deps.skipProvisioning &&
-            hfToken &&
-            !this.deps.createRunpodClient
-          ) {
-            await resolveHuggingFaceSignedUrl(
-              LTX_2_5_VERIFIED_MODEL_MANIFEST[0]!.url,
-              hfToken,
-              this.deps.fetchFn ?? fetch,
-            )
+          const volumePref = this.resolveNetworkVolumePreference()
+          const effectiveUseNetworkVolume =
+            input.useNetworkVolume !== undefined ? Boolean(input.useNetworkVolume) : volumePref.useNetworkVolume
+          const configuredVolumeName = volumePref.volumeName || LTX_2_5_PERSISTENT_VOLUME_NAME
+
+          // Pre-flight gratuito (sem criar Pod nem gastar créditos): valida credenciais RunPod e TODOS os 6 modelos LTX-2.5 no Hugging Face
+          if (targetPreset === 'ltx-2.5' && !this.deps.skipProvisioning && !this.deps.createRunpodClient) {
+            await jobManager.recordCheckpoint({
+              jobId: asyncJob.jobId,
+              status: 'running',
+              progressPercent: 16,
+              stageLabel: 'Validando credenciais RunPod e acesso aos 6 modelos LTX-2.5 no Hugging Face (custo zero)',
+              checkpoint: 'validating_credentials_preflight',
+            })
+            const [rpCred, hfCred] = await Promise.all([
+              validateRunpodCredentials(apiKey, {
+                networkVolumeName: configuredVolumeName,
+                fetchFn: this.deps.fetchFn ?? fetch,
+              }),
+              validateHuggingFaceLtx25Credentials(hfToken, this.deps.fetchFn ?? fetch),
+            ])
+            if (!rpCred.ok) {
+              throw new Error(`[RUNPOD_${rpCred.status.toUpperCase()}] ${rpCred.statusLabel}: ${rpCred.message}`)
+            }
+            if (!hfCred.ok) {
+              throw new Error(`[HF_${hfCred.status.toUpperCase()}] ${hfCred.statusLabel}: ${hfCred.message}`)
+            }
           }
 
           const generatedPassword = generateSecureComfyPassword(28)
@@ -1503,22 +1552,27 @@ export class ComfyLipsyncExecutionService {
           const tempComfyAuthToken = `Bearer ${generatedPassword}`
           const tempPodName = `${tempPodPrefix}${input.sceneId}-${crypto.randomBytes(2).toString('hex')}`
 
-          // Descoberta e reutilização automática do Network Volume permanente `AtlasStudio-LTX25`
-          // nas produções LTX-2.5 (jamais cria ou exclui volume automaticamente).
-          let networkVolumeId = input.networkVolumeId?.trim() || ''
+          // Modo configurável: opera COM Network Volume persistente (padrão) OU SEM Network Volume (disco local efêmero),
+          // controlado pelas Configurações do ComfyUI ou por parâmetro da requisição, sem alterar código.
+          let networkVolumeId = effectiveUseNetworkVolume ? (input.networkVolumeId?.trim() || '') : ''
           let dataCenterIds =
             Array.isArray(input.dataCenterIds) && input.dataCenterIds.length > 0
               ? input.dataCenterIds.map((d) => d.trim()).filter(Boolean)
               : undefined
-          let attachedPersistentVolumeInfo: { id: string; name: string; sizeGb: number | null; dataCenter: string | null } | null = null
-          if (targetPreset === 'ltx-2.5' && typeof rp.listNetworkVolumes === 'function') {
+          attachedPersistentVolumeInfo = {
+            mode: 'ephemeral_local_disk',
+            id: null,
+            name: null,
+            sizeGb: 70,
+            dataCenter: null,
+          }
+          if (effectiveUseNetworkVolume && targetPreset === 'ltx-2.5' && typeof rp.listNetworkVolumes === 'function') {
             try {
               const vols = await rp.listNetworkVolumes()
               const matchedVol = networkVolumeId
                 ? vols.find((v) => v.id === networkVolumeId)
                 : vols.find(
-                    (v) =>
-                      String(v.name ?? '').trim().toLowerCase() === LTX_2_5_PERSISTENT_VOLUME_NAME.toLowerCase(),
+                    (v) => String(v.name ?? '').trim().toLowerCase() === configuredVolumeName.toLowerCase(),
                   )
               if (matchedVol) {
                 networkVolumeId = matchedVol.id
@@ -1526,8 +1580,9 @@ export class ComfyLipsyncExecutionService {
                   dataCenterIds = [matchedVol.dataCenter]
                 }
                 attachedPersistentVolumeInfo = {
+                  mode: 'network_volume',
                   id: matchedVol.id,
-                  name: matchedVol.name?.trim() || LTX_2_5_PERSISTENT_VOLUME_NAME,
+                  name: matchedVol.name?.trim() || configuredVolumeName,
                   sizeGb: matchedVol.size ?? null,
                   dataCenter: matchedVol.dataCenter ?? null,
                 }
@@ -1597,7 +1652,7 @@ export class ComfyLipsyncExecutionService {
               jobId: asyncJob.jobId,
               status: 'running',
               progressPercent: 17,
-              stageLabel: `Criando Pod temporário isolado ${targetPresetLabel}${attachedPersistentVolumeInfo ? ` + ${attachedPersistentVolumeInfo.name} (${attachedPersistentVolumeInfo.dataCenter ?? ''})` : ''} (${gpuOpt.selectionReason})`,
+              stageLabel: `Criando Pod temporário isolado ${targetPresetLabel}${attachedPersistentVolumeInfo.mode === 'network_volume' ? ` + ${attachedPersistentVolumeInfo.name} (${attachedPersistentVolumeInfo.dataCenter ?? ''})` : ' (disco local efêmero)'} (${gpuOpt.selectionReason})`,
               checkpoint: 'creating_temp_runpod_pod',
             })
             try {
@@ -1831,6 +1886,26 @@ export class ComfyLipsyncExecutionService {
       }
       const finalCompiled = buildComfySceneWorkflow(profile.template, profile.mapping, finalSceneInput)
 
+      const extractVramSample = (stats: Awaited<ReturnType<ComfyClient['systemStatsRaw']>> | null) => {
+        const dev = stats?.devices?.[0]
+        if (!dev) return { totalGb: null, freeGb: null, usedGb: null, torchTotalGb: null, torchFreeGb: null }
+        const toGb = (n: unknown) =>
+          typeof n === 'number' && Number.isFinite(n) && n > 0 ? Number((n / 1024 ** 3).toFixed(2)) : null
+        const totalGb = toGb(dev.vram_total)
+        const freeGb = toGb(dev.vram_free)
+        const usedGb = totalGb != null && freeGb != null ? Number(Math.max(0, totalGb - freeGb).toFixed(2)) : null
+        return {
+          totalGb,
+          freeGb,
+          usedGb,
+          torchTotalGb: toGb(dev.torch_vram_total),
+          torchFreeGb: toGb(dev.torch_vram_free),
+        }
+      }
+      const vramBeforeRender = extractVramSample(
+        typeof client.systemStatsRaw === 'function' ? await client.systemStatsRaw().catch(() => null) : null,
+      )
+
       renderStartedAtMs = Date.now()
       const promptId = await client.queuePrompt(finalCompiled, `atlas-ai-studio-${input.runId}`)
       dispatchedPromptId = promptId
@@ -1854,6 +1929,7 @@ export class ComfyLipsyncExecutionService {
       let outputFile = null as ReturnType<typeof pickComfyVideoOutput>
       let pollTick = 0
       let consecutivePollErrors = 0
+      let peakVramUsedGb: number | null = vramBeforeRender.usedGb
       while (Date.now() < pollDeadline) {
         pollTick += 1
         let entry = null as Awaited<ReturnType<ComfyClient['history']>>
@@ -1884,6 +1960,12 @@ export class ComfyLipsyncExecutionService {
           if (outputFile) break
         }
         if (pollTick % 5 === 0) {
+          if (typeof client.systemStatsRaw === 'function') {
+            const sample = extractVramSample(await client.systemStatsRaw().catch(() => null))
+            if (sample.usedGb != null && (peakVramUsedGb == null || sample.usedGb > peakVramUsedGb)) {
+              peakVramUsedGb = sample.usedGb
+            }
+          }
           await jobManager.recordCheckpoint({
             jobId: asyncJob.jobId,
             status: 'awaiting_provider',
@@ -1900,6 +1982,12 @@ export class ComfyLipsyncExecutionService {
         throw new Error(`Tempo limite aguardando renderização ComfyUI para ${input.sceneId} (${promptId}).`)
       }
       renderFinishedAtMs = Date.now()
+      const vramAfterRender = extractVramSample(
+        typeof client.systemStatsRaw === 'function' ? await client.systemStatsRaw().catch(() => null) : null,
+      )
+      if (vramAfterRender.usedGb != null && (peakVramUsedGb == null || vramAfterRender.usedGb > peakVramUsedGb)) {
+        peakVramUsedGb = vramAfterRender.usedGb
+      }
 
       await jobManager.recordCheckpoint({
         jobId: asyncJob.jobId,
@@ -1936,15 +2024,44 @@ export class ComfyLipsyncExecutionService {
       const probe = await probeVideo(absPath).catch(() => null)
 
       // Limpeza automática de arquivos temporários no Pod/Network Volume após download e SHA-256 confirmados
-      // (remove apenas inputs/outputs temporários e .part; preserva 100% dos modelos .safetensors instalados).
+      // (remove apenas inputs/outputs temporários e .part; preserva 100% dos modelos .safetensors instalados)
+      // + sondagem final de armazenamento utilizado em /workspace.
       let tempWorkspaceCleanupSummary: string | null = null
+      let workspaceStorageTelemetry: {
+        workspaceTotalBytes: number | null
+        workspaceUsedBytes: number | null
+        workspaceFreeBytes: number | null
+        modelsDirUsedBytes: number | null
+        verifiedModelsTotalGib: number
+      } = {
+        workspaceTotalBytes: null,
+        workspaceUsedBytes: null,
+        workspaceFreeBytes: provisioningReport?.diskSpace.freeBytes ?? null,
+        modelsDirUsedBytes: null,
+        verifiedModelsTotalGib: Number(
+          (LTX_2_5_VERIFIED_MODEL_MANIFEST.reduce((s, m) => s + m.expectedSizeBytes, 0) / 1024 ** 3).toFixed(2),
+        ),
+      }
       if (activeRunpodClient && startedPodId && typeof activeRunpodClient.execPod === 'function') {
         try {
           const cleanRes = await activeRunpodClient.execPod(startedPodId, {
-            command: ['bash', '-c', buildLtx25TempCleanupCommand('atlas_')],
+            command: [
+              'bash',
+              '-c',
+              `${buildLtx25TempCleanupCommand('atlas_')} && df -B1 /workspace 2>/dev/null | tail -n 1 | awk '{print "DF_TOTAL:"$2" DF_USED:"$3" DF_FREE:"$4}' && du -sb /workspace/runpod-slim/ComfyUI/models /workspace/ComfyUI/models 2>/dev/null | head -n 1 | awk '{print "MODELS_BYTES:"$1}'`,
+            ],
             timeoutSeconds: 20,
           })
-          tempWorkspaceCleanupSummary = String(cleanRes?.stdout ?? '').trim() || 'temp_cleanup_executed'
+          const out = String(cleanRes?.stdout ?? '').trim()
+          tempWorkspaceCleanupSummary = out || 'temp_cleanup_executed'
+          const dfTotal = Number(out.match(/DF_TOTAL:(\d+)/)?.[1] ?? NaN)
+          const dfUsed = Number(out.match(/DF_USED:(\d+)/)?.[1] ?? NaN)
+          const dfFree = Number(out.match(/DF_FREE:(\d+)/)?.[1] ?? NaN)
+          const modelsBytes = Number(out.match(/MODELS_BYTES:(\d+)/)?.[1] ?? NaN)
+          if (Number.isFinite(dfTotal) && dfTotal > 0) workspaceStorageTelemetry.workspaceTotalBytes = dfTotal
+          if (Number.isFinite(dfUsed) && dfUsed >= 0) workspaceStorageTelemetry.workspaceUsedBytes = dfUsed
+          if (Number.isFinite(dfFree) && dfFree >= 0) workspaceStorageTelemetry.workspaceFreeBytes = dfFree
+          if (Number.isFinite(modelsBytes) && modelsBytes >= 0) workspaceStorageTelemetry.modelsDirUsedBytes = modelsBytes
         } catch {
           tempWorkspaceCleanupSummary = 'temp_cleanup_skipped_exec_unavailable'
         }
@@ -1992,6 +2109,29 @@ export class ComfyLipsyncExecutionService {
             ? Number(((renderFinishedAtMs - renderStartedAtMs) / 1000).toFixed(1))
             : null,
         totalDurationSec: Number(((Date.now() - jobStartedAtMs) / 1000).toFixed(1)),
+      }
+
+      const telemetry = {
+        ...timings,
+        vram: {
+          totalGb: vramBeforeRender.totalGb ?? vramAfterRender.totalGb ?? provisioningReport?.inventory.system.vramTotalGb ?? selectedPod?.vramGb ?? null,
+          freeBeforeRenderGb: vramBeforeRender.freeGb,
+          usedBeforeRenderGb: vramBeforeRender.usedGb,
+          freeAfterRenderGb: vramAfterRender.freeGb,
+          usedAfterRenderGb: vramAfterRender.usedGb,
+          peakUsedEstimateGb: peakVramUsedGb,
+          torchTotalAfterRenderGb: vramAfterRender.torchTotalGb,
+        },
+        storage: {
+          ...workspaceStorageTelemetry,
+          volumeMode: attachedPersistentVolumeInfo.mode,
+          networkVolumeId: attachedPersistentVolumeInfo.id,
+          networkVolumeName: attachedPersistentVolumeInfo.name,
+          networkVolumeSizeGb: attachedPersistentVolumeInfo.sizeGb,
+          dataCenter: attachedPersistentVolumeInfo.dataCenter,
+          modelsReusedCount: provisioningReport?.reusedModels.length ?? 0,
+          modelsDownloadedCount: provisioningReport?.downloadedModels.length ?? 0,
+        },
       }
 
       const leaseSnapshot =
@@ -2048,6 +2188,8 @@ export class ComfyLipsyncExecutionService {
               }
               : null,
             podStopReport,
+            tempPodCleanup: cleanupSnapshot,
+            telemetry,
           },
         })
         return aiStudioRepository.saveSceneAsset({
@@ -2084,6 +2226,8 @@ export class ComfyLipsyncExecutionService {
             selectedPodId: selectedPod?.id ?? null,
             selectedGpuType: selectedPod?.gpuType ?? null,
             podStopVerified: podStopReport?.stopVerified ?? null,
+            tempPodTerminated: cleanupSnapshot?.verified ?? null,
+            telemetry,
           },
           approvalStatus: 'pending',
           pilotQcAccepted: false,
@@ -2102,6 +2246,7 @@ export class ComfyLipsyncExecutionService {
           selectedPod,
           jobComfyUrl: comfyUrl,
           timings,
+          telemetry,
           attemptHistory,
           provisioningReport,
           podStopReport,
@@ -2122,6 +2267,7 @@ export class ComfyLipsyncExecutionService {
           durationSec: savedAsset.durationSec,
           actualUsd,
           timings,
+          telemetry,
           selectedPodId: selectedPod?.id ?? null,
           selectedGpuType: selectedPod?.gpuType ?? null,
           podStopVerified: podStopReport?.stopVerified ?? null,
@@ -2138,6 +2284,7 @@ export class ComfyLipsyncExecutionService {
           asset: savedAsset,
           probe,
           timings,
+          telemetry,
           selectedPod,
           attemptHistory,
           provisioningReport,
@@ -2344,6 +2491,7 @@ export class ComfyLipsyncExecutionService {
           allowTemporaryPodCreation: input.allowTemporaryPodCreation,
           temporaryPodGpuAllowlist: input.temporaryPodGpuAllowlist,
           terminateTemporaryPodOnFinish: false,
+          useNetworkVolume: input.useNetworkVolume,
           networkVolumeId: input.networkVolumeId,
           dataCenterIds: input.dataCenterIds,
           comfyBaseUrlOverride: input.comfyBaseUrlOverride,

@@ -809,6 +809,7 @@ export const IPC = {
   comfy: {
     getConfig: 'comfy:getConfig',
     saveConfig: 'comfy:saveConfig',
+    validateCredentials: 'comfy:validateCredentials',
     importWorkflow: 'comfy:importWorkflow',
     testConnection: 'comfy:testConnection',
     discoverUrl: 'comfy:discoverUrl',
