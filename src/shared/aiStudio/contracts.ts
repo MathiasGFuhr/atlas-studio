@@ -256,6 +256,7 @@ export const ValidateScenePromptsInputSchema = z.object({
         sceneNumber: z.number().int().positive(),
         sceneKind: z.enum(['vocal_lipsync', 'broll']),
         requiresLipSync: z.boolean(),
+        performanceMode: z.enum(['vocal_lipsync', 'instrumental_performance', 'broll']).optional(),
         observableAction: z.string().trim().min(3),
         framing: z.string().trim().min(2),
         cameraMotion: z.string().trim().min(2),

@@ -20,7 +20,15 @@ export interface SpecialistDefinition {
   outputArtifacts: string[]
   recommendedEffort: 'low' | 'medium' | 'high'
   recommendedPrintTimeout: string
+  /** Diretrizes permanentes obrigatórias injetadas junto ao bundle do especialista (v2.3.0). */
+  mandatoryDirectives?: readonly string[]
 }
+
+export const PERMANENT_LIPSYNC_FRAMING_DIRECTIVE =
+  'REGRA PERMANENTE DE ENQUADRAMENTO LIPSYNC: Em todas as cenas com requiresLipSync=true (incluindo o frame inicial no Google Flow), priorizar Medium Close-Up (peito para cima), Medium Shot (cintura para cima) e Close-Up em momentos emocionalmente importantes; manter rosto e boca claramente visíveis; variar ângulos mantendo continuidade espacial; evitar planos distantes, corpo inteiro, costas, afastamentos excessivos e aproximações agressivas que deformem rosto ou alterem tatuagens. Planos gerais apenas em cenas complementares (requiresLipSync=false).'
+
+export const PERMANENT_INSTRUMENTAL_LTX25_DIRECTIVE =
+  'REGRA PERMANENTE DE PERFORMANCE INSTRUMENTAL LTX-2.5: Gerar toda execução instrumental dos músicos exclusivamente no ComfyUI LTX-2.5 (proibido Veo 3), com enquadramento profissional evidenciando braços, mãos, baquetas/dedos, pratos/cordas/teclas e pedais coerentes com o ritmo real, boca naturalmente fechada e sem autoaprovar sincronismo apenas porque o workflow aceita áudio.'
 
 export interface SpecialistTelemetryRecord {
   specialistId: SpecialistRoleId
@@ -100,6 +108,10 @@ export const AI_STUDIO_SPECIALISTS: Record<SpecialistRoleId, SpecialistDefinitio
     outputArtifacts: ['03_Direcao/concept-slot-*.json'],
     recommendedEffort: 'medium',
     recommendedPrintTimeout: '3m',
+    mandatoryDirectives: [
+      PERMANENT_LIPSYNC_FRAMING_DIRECTIVE,
+      PERMANENT_INSTRUMENTAL_LTX25_DIRECTIVE,
+    ],
   },
   art_direction: {
     id: 'art_direction',
@@ -118,6 +130,7 @@ export const AI_STUDIO_SPECIALISTS: Record<SpecialistRoleId, SpecialistDefinitio
     outputArtifacts: ['03_Direcao/visual-bible-v*.json', '04_Referencias/planned-references.json'],
     recommendedEffort: 'medium',
     recommendedPrintTimeout: '3m',
+    mandatoryDirectives: [PERMANENT_LIPSYNC_FRAMING_DIRECTIVE],
   },
   storyboard: {
     id: 'storyboard',
@@ -133,6 +146,10 @@ export const AI_STUDIO_SPECIALISTS: Record<SpecialistRoleId, SpecialistDefinitio
     outputArtifacts: ['03_Direcao/storyboard-complete.json'],
     recommendedEffort: 'medium',
     recommendedPrintTimeout: '3m',
+    mandatoryDirectives: [
+      PERMANENT_LIPSYNC_FRAMING_DIRECTIVE,
+      PERMANENT_INSTRUMENTAL_LTX25_DIRECTIVE,
+    ],
   },
   prompt_engineering: {
     id: 'prompt_engineering',
@@ -144,6 +161,10 @@ export const AI_STUDIO_SPECIALISTS: Record<SpecialistRoleId, SpecialistDefinitio
     outputArtifacts: ['05_Prompts/scene-prompts.json', '05_Prompts/scene-prompts-all.txt'],
     recommendedEffort: 'medium',
     recommendedPrintTimeout: '3m',
+    mandatoryDirectives: [
+      PERMANENT_LIPSYNC_FRAMING_DIRECTIVE,
+      PERMANENT_INSTRUMENTAL_LTX25_DIRECTIVE,
+    ],
   },
   quality_control: {
     id: 'quality_control',
@@ -164,6 +185,10 @@ export const AI_STUDIO_SPECIALISTS: Record<SpecialistRoleId, SpecialistDefinitio
     outputArtifacts: ['10_Controle/creative-and-technical-audit.json'],
     recommendedEffort: 'low',
     recommendedPrintTimeout: '2m',
+    mandatoryDirectives: [
+      PERMANENT_LIPSYNC_FRAMING_DIRECTIVE,
+      PERMANENT_INSTRUMENTAL_LTX25_DIRECTIVE,
+    ],
   },
   editing_planning: {
     id: 'editing_planning',
@@ -193,11 +218,16 @@ export function buildCompactSpecialistContext(
 } {
   const definition = AI_STUDIO_SPECIALISTS[role]
   const bundle = loadKnowledgeBundle(definition.knowledgePhase, options)
+  const directivesBlock =
+    definition.mandatoryDirectives && definition.mandatoryDirectives.length > 0
+      ? `\n\n=== DIRETRIZES PERMANENTES DO ESPECIALISTA (${definition.id}) ===\n${definition.mandatoryDirectives.map((d) => `- ${d}`).join('\n')}`
+      : ''
+  const knowledgePrompt = `${bundle.combinedPromptText}${directivesBlock}`
   return {
     definition,
     knowledgeBundleHash: bundle.bundleHash,
-    knowledgePrompt: bundle.combinedPromptText,
-    knowledgeChars: bundle.combinedPromptText.length,
+    knowledgePrompt,
+    knowledgeChars: knowledgePrompt.length,
   }
 }
 

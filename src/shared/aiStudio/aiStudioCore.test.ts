@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { alignLyricsToAudioCues, parseSunoLyrics } from './lyricAlignment'
 import { planNaturalMusicCuts } from './cutPlanner'
-import { auditLtx25CinematicPrompt, validateScenePromptsBatch } from './promptValidators'
+import {
+  auditLtx25CinematicPrompt,
+  auditLtx25InstrumentalPrompt,
+  validateScenePromptsBatch,
+} from './promptValidators'
 import {
   applyTimelinePatchOperations,
   validateTimelineAgainstMaster,
@@ -210,15 +214,100 @@ describe('AI Studio — Lyric Alignment, Cut Planner, Prompt Validators & Timeli
     expect(driftBatch.passed).toBe(false)
     expect(driftBatch.issues.map((i) => i.code)).toContain('LTX25_IDENTITY_DRIFT_CAMERA_RISK')
 
-    // Prompt cinematográfico completo LTX-2.5 (7/7 eixos + cláusula negativa segura sem falso positivo)
+    // Prompt cinematográfico completo LTX-2.5 (7/7 eixos + enquadramento LipSync Medium Shot cintura para cima)
     const richLtx25Prompt =
-      'Cinematic 16:9 medium-full shot on a fixed 35mm prime lens at f/2.2, smooth backward dolly tracking strictly matched to the singer’s unhurried walking speed at a constant camera-to-subject distance without zoom or aggressive push-in. On the covered rural porch with exposed rustic timber roof rafters, smooth warm-gray concrete floor, weathered ochre pillars on the left opening to an overcast green street, and three tall wooden French doors lit by warm 2700K wall sconces on the right, the Brazilian male singer preserves his exact facial identity, dark brown shoulder-length wavy hair, neat short full beard with natural subtle gray threads, and small simple fine-line black cross tattoo on the anatomical left side of his neck unmirrored and sharp. He wears an unbuttoned matte rust-burgundy twill overshirt over a matte ice-gray open-crewneck cotton t-shirt, dark charcoal jeans, and worn brown leather boots, fabric moving with natural gravity. Soft diffused cool overcast daylight balances the warm interior practicals with authentic skin texture. He walks forward with relaxed shoulders and arms at his sides, performing with natural audio-driven lip synchronization, organic jaw articulation, steady breath, and sincere understated eye emotion.'
+      'Cinematic 16:9 medium shot from the waist up on a fixed 50mm prime lens at f/2.2, smooth backward dolly tracking strictly matched to the singer’s unhurried walking speed at a constant camera-to-subject distance without zoom, pull-back, or aggressive push-in. On the covered rural porch with exposed rustic timber roof rafters, smooth warm-gray concrete floor, weathered ochre pillars on the left opening to an overcast green street, and three tall wooden French doors lit by warm 2700K wall sconces on the right, the Brazilian male singer preserves his exact facial identity, dark brown shoulder-length wavy hair, neat short full beard with natural subtle gray threads, and small simple fine-line black cross tattoo on the anatomical left side of his neck unmirrored and sharp. He wears an unbuttoned matte rust-burgundy twill overshirt over a matte ice-gray open-crewneck cotton t-shirt, dark charcoal jeans, and worn brown leather boots, fabric moving with natural gravity. Soft diffused cool overcast daylight balances the warm interior practicals with authentic skin texture. He walks forward with relaxed shoulders and arms at his sides, performing with natural audio-driven lip synchronization, organic jaw articulation, steady breath, and sincere understated eye emotion.'
     const audit = auditLtx25CinematicPrompt(richLtx25Prompt, {
       distinctiveMarks: ['Pequena tatuagem discreta de cruz preta no lado esquerdo do pescoço'],
     })
     expect(audit.passed).toBe(true)
     expect(audit.score).toBe(7)
     expect(audit.hasIdentityDriftCameraRisk).toBe(false)
+    expect(audit.hasDistantLipSyncFramingRisk).toBe(false)
+  })
+
+  it('impõe Regra Permanente de Enquadramento LipSync (MCU/MS/CU; bloqueia planos distantes/corpo inteiro/costas; permite planos gerais só como complementares) e valida performance instrumental LTX-2.5', () => {
+    const distantLipSync = validateScenePromptsBatch({
+      format: 'hybrid',
+      linkedTagNames: ['cantor', 'cenario_alpendre_a'],
+      scenes: [
+        {
+          sceneNumber: 1,
+          sceneKind: 'vocal_lipsync',
+          requiresLipSync: true,
+          observableAction: 'Singer walking on porch',
+          framing: 'wide shot full body',
+          cameraMotion: 'static wide',
+          flowPrompt:
+            'Wide shot full-body frame of [cantor] walking on [cenario_alpendre_a] from behind.',
+          ltxPrompt:
+            'Wide shot capturing the singer full body walking down the porch with distant framing and natural lip synchronization.',
+        },
+        {
+          sceneNumber: 2,
+          sceneKind: 'broll',
+          requiresLipSync: false,
+          observableAction: 'Establishing view of community house and street',
+          framing: 'wide shot',
+          cameraMotion: 'slow static wide',
+          flowPrompt: 'Wide establishing shot of [cenario_alpendre_a] in soft morning overcast light.',
+          veoPrompt: 'Wide establishing shot of the quiet rural porch and street with gentle breeze in the trees.',
+        },
+      ],
+    })
+    expect(distantLipSync.passed).toBe(false)
+    const distantCodes = distantLipSync.issues.map((i) => i.code)
+    expect(distantCodes).toContain('LIPSYNC_FRAMING_TOO_DISTANT')
+    expect(distantCodes).toContain('FLOW_INITIAL_FRAME_TOO_DISTANT_FOR_LIPSYNC')
+    expect(distantCodes).toContain('LTX_LIPSYNC_FRAMING_TOO_DISTANT')
+    // Cena 2 (plano geral complementar sem lipsync) não recebe nenhum erro de enquadramento!
+    expect(distantLipSync.issues.filter((i) => i.sceneNumber === 2 && i.severity === 'error')).toHaveLength(0)
+
+    // Performance instrumental (baterista) em LTX-2.5: proíbe Veo 3 e exige 7/7 eixos de biomecânica
+    const badInstrumental = validateScenePromptsBatch({
+      format: 'hybrid',
+      linkedTagNames: ['baterista', 'cenario_salao_b'],
+      scenes: [
+        {
+          sceneNumber: 17,
+          sceneKind: 'vocal_lipsync',
+          requiresLipSync: false,
+          performanceMode: 'instrumental_performance',
+          observableAction: 'Drummer playing chorus groove on acoustic kit',
+          framing: 'medium three-quarter shot',
+          cameraMotion: 'steady locked 50mm',
+          veoPrompt: 'Drummer playing drums in community hall.',
+          ltxPrompt: 'Drummer singing into mic while hitting drums.',
+        },
+      ],
+    })
+    expect(badInstrumental.passed).toBe(false)
+    expect(badInstrumental.issues.map((i) => i.code)).toContain('VEO_INSTRUMENTAL_PERFORMANCE_FORBIDDEN')
+    expect(badInstrumental.issues.map((i) => i.code)).toContain('LTX25_INSTRUMENTAL_SINGING_FORBIDDEN')
+
+    const richDrummerPrompt =
+      'Cinematic 16:9 medium three-quarter shot on a fixed 50mm prime lens at f/2.2, locked camera at a constant camera-to-subject distance without zoom or rapid push-in. Inside the matte cream mineral-plaster community hall with warm 2700K wall sconces, pale timber ceiling, and cool 5600K overcast daylight streaming from the front wooden French doors onto the burnished concrete floor, the 47-year-old Brazilian male drummer preserves his exact facial identity, short salt-and-pepper hair, sculpted gray goatee, and black-and-gray upper-arm tattoos visible below the rolled sleeves of his open dark pine-green matte twill shirt worn over a heather-gray cotton t-shirt and charcoal twill trousers. Seated behind his dark brown wood-finish acoustic drum kit with cream resonant bass drum head, snare drum, rack tom, floor tom, chrome stands, hi-hat, and bronze crash and ride cymbals, he plays organically in rhythm with the instrumental audio track, showing realistic alternating motion of arms, forearms, wrists, hands, and wooden drumsticks rebounding crisply off the snare and hi-hat, natural bronze cymbal sway and specular shimmer on strikes, and coordinated right-foot kick pedal and left-foot hi-hat pedal ankle motion, with natural shoulder groove and focused musical expression, mouth naturally closed.'
+    const instAudit = auditLtx25InstrumentalPrompt(richDrummerPrompt, {
+      instrumentKeywords: ['drum', 'cymbal', 'pedal'],
+    })
+    expect(instAudit.passed).toBe(true)
+    expect(instAudit.score).toBe(7)
+    expect(instAudit.hasIdentityDriftCameraRisk).toBe(false)
+    expect(instAudit.hasUnwantedSingingCue).toBe(false)
+
+    // Lista negada com múltiplos itens separados por vírgula ("without zoom, pull-back, or rapid push-in") não gera falso positivo
+    const negatedListAudit = auditLtx25InstrumentalPrompt(
+      richDrummerPrompt.replace('without zoom or rapid push-in', 'without zoom, pull-back, or rapid push-in'),
+    )
+    expect(negatedListAudit.passed).toBe(true)
+    expect(negatedListAudit.hasIdentityDriftCameraRisk).toBe(false)
+
+    // Oração positiva de risco após negação distinta ("no blur, rapid push-in") continua bloqueada
+    const realDriftAfterNegation = auditLtx25CinematicPrompt(
+      'Medium close-up on 50mm lens, no blur, rapid push-in into an extreme close-up on the singer.',
+    )
+    expect(realDriftAfterNegation.hasIdentityDriftCameraRisk).toBe(true)
+    expect(realDriftAfterNegation.passed).toBe(false)
   })
 
   it('monta piloto de 36s (4 vocais com syncOffsetSec + 4 B-rolls) sem lacunas, protege clipe bloqueado e preserva compatibilidade com Editor manual (G5 & G7)', () => {

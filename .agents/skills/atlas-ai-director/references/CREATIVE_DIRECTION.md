@@ -1,6 +1,6 @@
 # CREATIVE_DIRECTION — Direção Cinematográfica, Participação Contextualizada do Intérprete, Atores e B-Roll
 
-- **Versão:** `2.2.0` (Revisão 27/11/2026 — Migração definitiva para LTX-2.5 e proteção de identidade óptica)
+- **Versão:** `2.3.0` (Revisão 28/11/2026 — Regra permanente de enquadramento LipSync e direção instrumental LTX-2.5)
 - **Escopo:** Conhecimento profissional compartilhado universal
 - **Alinhamento com Documento Mestre:** Seções `02`, `07`, `11`
 
@@ -36,6 +36,16 @@ Toda proposta criativa ou revisão condicionada de conceito (`save_creative_conc
    - Deslocamento ativo **não significa** acrobacia de câmera: em todo corte vocal sincronizado (`requiresLipSync: true`), o deslocamento deve ser **um único movimento físico calmo e contínuo por corte** (passo sereno constante, leve rotação de tronco em 3/4, mudança natural de postura ou gesto contextualizado sem cruzar a frente da boca), mantendo rosto nítido, boca 100% visível e iluminação consistente do início ao fim do corte.
    - **Proibição de aproximações que distorçam identidade ou tatuagens:** nunca ordenar *push-in* agressivo, zoom óptico/digital ou transição brusca de plano médio para close extremo durante o mesmo take vocal. Manter distância câmera-sujeito constante (lente fixa especificada, ex.: `35mm` ou `50mm`), garantindo integridade milimétrica do `CharacterSheet` (fisionomia, cabelo, barba e tatuagens/marcas sem espelhamento ou engrossamento).
    - Transições espaciais maiores entre setores da locação devem ocorrer **entre cortes** (cobrindo a passagem com um corte instrumental da banda ou um B-roll em `Veo3`), respeitando a geografia real da Bíblia Visual.
+3. **Regra Permanente de Enquadramento para Todas as Cenas de LipSync (`requiresLipSync: true`):**
+   - **Priorizar Medium Close-Up (peito para cima)** como enquadramento principal de leitura labial e expressão emocional.
+   - **Priorizar Medium Shot (cintura para cima)** quando a cena exigir postura corporal ativa, deslocamento suave ou contexto imediato do cenário/banda.
+   - **Utilizar Close-Up** nos momentos emocionalmente mais importantes da canção (sem aproximações bruscas durante o take).
+   - **Manter rosto e boca claramente visíveis** e livres de obstruções (microfone sempre abaixo/lateral à linha labial; mãos e objetos fora da frente da boca).
+   - **Permitir diferentes ângulos de câmera** (frontal, 3/4 esquerdo/direito, leve variação de altura de olho) mantendo rigorosa continuidade espacial com a planta baixa da Bíblia Visual.
+   - **Evitar rigorosamente** planos distantes (*Wide Shot*, *Long Shot*, *Establishing*), corpo inteiro (*Full Body* / *Full Shot* / *Medium-Full* distante), costas (*Back View* / *From Behind*) e afastamentos excessivos durante a geração.
+   - **Evitar** aproximações agressivas (*push-in* rápido, *crash zoom*, *dolly zoom*) que deformem o rosto ou alterem/espelhem tatuagens.
+   - **Frame inicial obrigatório adequado:** o próprio frame inicial gerado no Google Flow (`flowPrompt`) já deve nascer em enquadramento compatível com LipSync (peito para cima, cintura para cima ou close emocional) — nunca esperar que o motor de vídeo aproxime a partir de um plano distante.
+   - **Planos gerais:** permitidos apenas como cenas complementares (`requiresLipSync: false` / B-roll de atmosfera ou contexto espacial), **nunca** como base principal de sincronização labial.
 
 ---
 
@@ -46,8 +56,9 @@ Toda proposta criativa ou revisão condicionada de conceito (`save_creative_conc
    - Dirigir atores por **ações físicas verificáveis e subtexto contido** (postura corporal, pausa antes de agir, troca de olhar, gesto concreto de cuidado ou restituição), evitando melodrama exagerado, choro teatral constante ou gestos genéricos de comercial.
 2. **Uma Intenção Dramática Principal por Corte:**
    - Cada corte de `4 s` a `9 s` executa uma ação contínua legível do primeiro ao último quadro, sem empilhar 4 ou 5 micro-eventos apressados no mesmo take.
-3. **Coerência Instrumental e Corporal da Banda:**
+3. **Coerência Instrumental e Corporal da Banda (`ComfyUI LTX-2.5` Exclusivo):**
    - Cada músico presente em cena toca o instrumento exato que soa naquele trecho do áudio real, mantendo postura orgânica de escuta/repouso nos compassos em que seu instrumento silencia.
+   - Toda performance instrumental sincronizada (bateria, guitarra, violão, baixo, piano/teclado) deve ser dirigida para **`ComfyUI LTX-2.5`** (jamais `Veo 3`), com enquadramento profissional que evidencie simultaneamente o rosto/postura do músico e a biomecânica real do instrumento (ex.: na bateria — braços, punhos, mãos, baquetas, caixa/tons, oscilação real dos pratos e ação coordenada dos pedais de bumbo/chimbal), mantendo boca naturalmente fechada (sem simular canto) e continuidade total de cenário, figurino e iluminação.
 
 ---
 

@@ -1,8 +1,8 @@
 # PROMPT_ENGINE — Engenharia Determinística para Google Flow, ComfyUI LTX-2.5 e Veo3
 
-- **Versão:** `2.2.0` (Revisão 27/11/2026 — Padrão definitivo ComfyUI LTX-2.5 com 7 eixos cinematográficos)
+- **Versão:** `2.3.0` (Revisão 28/11/2026 — Enquadramento permanente LipSync + Prompts instrumentais LTX-2.5)
 - **Escopo:** Conhecimento profissional compartilhado universal
-- **Alinhamento com Documento Mestre:** Seções `09`, `10`, `11` + Validadores determinísticos em código (`auditLtx25CinematicPrompt`)
+- **Alinhamento com Documento Mestre:** Seções `09`, `10`, `11` + Validadores determinísticos em código (`auditLtx25CinematicPrompt`, `auditLtx25InstrumentalPrompt`)
 
 ---
 
@@ -32,7 +32,10 @@ Antes dos prompts das cenas, redigir prompts dedicados em inglês para criar as 
   - Citar **apenas** tags `[tag]` declaradas em `linkedReferences` daquela cena.
   - **Zero `negative prompt`** (`Negative:`, `--no`, `avoid ...` como bloco negativo).
   - **Zero tipografia/texto diegético** (sem letreiros com nomes, títulos, marcas d'água ou estampas escritas).
-  - Nas cenas vocais (`vocal_lipsync`), rosto e lábios 100% livres (microfone posicionado abaixo/lateralmente à linha labial; mãos fora da frente da boca).
+  - **Regra Permanente de Enquadramento no Frame Inicial de LipSync (`requiresLipSync: true`):**
+    - Declarar explicitamente no `flowPrompt` um enquadramento de proximidade adequado: **Medium Close-Up (chest up)**, **Medium Shot (waist up)** ou **Close-Up** (em picos emocionais).
+    - Rosto e lábios 100% livres e legíveis (microfone posicionado abaixo/lateralmente à linha labial; mãos fora da frente da boca), permitindo ângulos variados que preservem a continuidade espacial da planta baixa.
+    - **PROIBIDO** usar *wide shot*, *long shot*, *establishing shot*, *full-body* / corpo inteiro, *medium-full* distante ou vista de costas no frame inicial de cenas de LipSync (`FLOW_INITIAL_FRAME_TOO_DISTANT_FOR_LIPSYNC`). Planos gerais são permitidos apenas em cenas complementares (`requiresLipSync: false`).
 
 ### 2.3. ComfyUI LTX-2.5 — Prompt Cinematográfico de Animação Sincronizada ao Áudio (`ltxPrompt`)
 - **Idioma e Profundidade:** Inglês cinematográfico altamente detalhado (`120–240` palavras em **um único parágrafo contínuo no tempo presente**), escrito especificamente para o pipeline **LTX-2.5 IA2V** (`Enable Prompt Enhance: false`), descrevendo com riqueza física e óptica a continuidade exata a partir do frame inicial aprovado.
@@ -42,18 +45,34 @@ Antes dos prompts das cenas, redigir prompts dedicados em inglês para criar as 
   3. **Iluminação Motivada e Atmosfera (`lighting`):** fontes físicas reais, temperatura de cor (`Kelvin`), direção da luz principal, práticos de fundo e ausência de brilho plástico/HDR.
   4. **Interpretação Vocal e Microexpressões (`vocalExpression`):** sincronização labial natural conduzida exclusivamente pelo áudio, abertura orgânica de mandíbula/lábios, respiração no tórax/pescoço, foco emocional verdadeiro do olhar e microexpressões sutis.
   5. **Movimentação Corporal Natural (`bodyMotion`):** único deslocamento ou mudança postural orgânica por corte (cadência do passo, peso corporal, ombros/mãos relaxados, ritmo natural de cabeça) sem gestos mecânicos ou mãos cruzando a boca.
-  6. **Enquadramento, Lente e Movimento Controlado de Câmera (`cameraAndLensSafety`):** distância focal fixa explícita (ex.: `35mm prime lens at f/2.2`), escala de plano estável e movimento suave rigorosamente controlado (ex.: *steady backward dolly matching walking pace at constant camera-to-subject distance*), **proibindo expressamente aproximações bruscas, zooms, órbitas ou mudanças de escala que distorçam o rosto ou tatuagens**.
+  6. **Enquadramento LipSync, Lente e Movimento Controlado de Câmera (`cameraAndLensSafety`):** para cenas vocais (`requiresLipSync: true`), manter obrigatoriamente **Medium Close-Up (chest up)**, **Medium Shot (waist up)** ou **Close-Up** (em momentos emocionalmente marcantes), com distância focal fixa explícita (ex.: `50mm prime lens at f/2.2` ou `35mm` próximo), rosto e boca claramente visíveis, ângulos variados com continuidade espacial e distância câmera-sujeito constante — **proibindo expressamente planos distantes, corpo inteiro, costas, afastamentos excessivos (`zoom out`/`pull back`) e aproximações bruscas (`rapid push-in`/`crash zoom`) que deformem o rosto ou alterem/espelhem tatuagens**.
   7. **Fidelidade Absoluta ao `CharacterSheet` (`characterSheetIdentity`):** preservação integral de traços faciais, cabelo, barba/fios grisalhos e marcas permanentes/tatuagens no lado anatômico exato (jamais espelhadas, estilizadas, engrossadas ou borradas).
 - **Ordem Estrutural Abstrata (Corte Vocal LTX-2.5):**
   ```text
   [SINTAXE ABSTRATA]
-  <SHOT_SCALE_AND_FIXED_LENS_WITH_CONTROLLED_CAMERA_BEHAVIOR_AT_CONSTANT_DISTANCE> capturing the singer (<CHARACTER_SHEET_FACE_HAIR_BEARD_AND_EXACT_UNMIRRORED_DISTINCTIVE_MARKS>) in <EXACT_SETTING_MATERIALS_AND_DEPTH_FROM_INITIAL_FRAME>, wearing <COMPLETE_APPROVED_WARDROBE_AND_FABRIC_INERTIA>. <MOTIVATED_NATURAL_AND_PRACTICAL_LIGHTING_WITH_KELVIN_AND_REAL_SHADOWS>. He performs with natural, accurate audio-driven lip synchronization, realistic jaw articulation, visible breath, authentic eye emotion, and restrained facial micro-expressions while <SINGLE_NATURAL_CONTINUOUS_BODY_MOTION_AND_RELAXED_POSTURE>. Preserve strict facial likeness, hair, beard, and anatomical mark fidelity from first frame to last with organic cinema grain and realistic skin texture, keeping stable framing without zoom, rapid push-in, or horizontal mirroring.
+  <LIPSYNC_FRAMING_MCU_MS_OR_EMOTIONAL_CU_AND_FIXED_LENS_AT_CONSTANT_DISTANCE> capturing the singer (<CHARACTER_SHEET_FACE_HAIR_BEARD_AND_EXACT_UNMIRRORED_DISTINCTIVE_MARKS>) in <EXACT_SETTING_MATERIALS_AND_DEPTH_FROM_INITIAL_FRAME>, wearing <COMPLETE_APPROVED_WARDROBE_AND_FABRIC_INERTIA>. <MOTIVATED_NATURAL_AND_PRACTICAL_LIGHTING_WITH_KELVIN_AND_REAL_SHADOWS>. He performs with natural, accurate audio-driven lip synchronization, clearly visible unobstructed face and mouth, realistic jaw articulation, visible breath, authentic eye emotion, and restrained facial micro-expressions while <SINGLE_NATURAL_CONTINUOUS_BODY_MOTION_AND_RELAXED_POSTURE>. Preserve strict facial likeness, hair, beard, and anatomical mark fidelity from first frame to last with organic cinema grain and realistic skin texture, keeping stable framing without zoom, rapid push-in, pull-back, or horizontal mirroring.
   ```
 - **Proibições Determinísticas Absolutas no LTX-2.5:**
   1. **PROIBIDO qualquer colchete `[` ou `]`** (`[cantor]`, `[cenario]`, `[Verse]`, etc.).
   2. **PROIBIDO transcrever letra, palavras cantadas, título da música, fonemas ou sílabas** — o áudio WAV do corte (`genStart..genEnd`) é o único condutor fonético.
   3. **PROIBIDO `negative prompt`**.
-  4. **PROIBIDO movimento de câmera agressivo ou que cause *identity drift*** (`crash zoom`, `dolly zoom`, `rapid push-in`, `aggressive close-up`, órbitas 360°). A câmera jamais deve aproximar o suficiente para distorcer rosto, barba ou tatuagens.
+  4. **PROIBIDO movimento de câmera agressivo ou que cause *identity drift*** (`crash zoom`, `dolly zoom`, `rapid push-in`, `aggressive close-up`, órbitas 360°) e **PROIBIDO enquadramento distante/corpo inteiro/costas** em cenas de LipSync (`LTX_LIPSYNC_FRAMING_TOO_DISTANT`).
+
+### 2.3.B. ComfyUI LTX-2.5 — Prompt Cinematográfico de Performance Instrumental (`auditLtx25InstrumentalPrompt`)
+- **Motor Exclusivo:** Toda performance instrumental sincronizada (bateria, guitarra, violão, baixo, teclas) utiliza exclusivamente **`ComfyUI LTX-2.5`** (com faixa isolada do instrumento quando disponível ou trecho instrumental limpo preservando duração e timestamps originais). **Proibido usar `Veo 3` para performances instrumentais (`VEO_INSTRUMENTAL_PERFORMANCE_FORBIDDEN`).**
+- **7 Eixos Obrigatórios em Todo Prompt Instrumental LTX-2.5 (`auditLtx25InstrumentalPrompt` — meta `7/7`):**
+  1. **Cenário e Arquitetura (`setting`):** espaço físico real consistente com a Bíblia Visual e o frame inicial.
+  2. **Figurino e Caimento (`wardrobe`):** vestimenta completa do músico respondendo organicamente ao esforço físico da execução.
+  3. **Iluminação Motivada (`lighting`):** fontes reais, temperatura de cor (`Kelvin`), reflexos metálicos/madeira naturais no instrumento sem HDR artificial.
+  4. **Anatomia Real do Instrumento (`instrumentDetails`):** peças físicas exatas (ex.: bateria — caixa, tons, surdo, bumbo, estantes cromadas, chimbal, pratos de ataque/condução, baquetas de madeira e pedais).
+  5. **Biomecânica Musical Sincronizada (`musicianKinematics`):** movimentos naturais, fisicamente plausíveis e rítmicos de braços, punhos, mãos, dedos/baquetas, impacto/oscilação real dos pratos e ação coordenada de pés/tornozelos nos pedais, acompanhando o pulso musical do áudio.
+  6. **Óptica e Estabilidade de Câmera (`cameraAndLensSafety`):** lente fixa explícita (`50mm`/`35mm`), enquadramento profissional que mostre músico + zonas ativas do instrumento sem cortes abruptos, sem zoom, sem *rapid push-in* e sem órbita 360°.
+  7. **Identidade Permanente do Músico (`musicianIdentity`):** preservação rigorosa da fisionomia, idade, cabelo, barba/cavanhaque e tatuagens da referência permanente da banda, com expressão musical concentrada e **boca naturalmente fechada (sem cantar ou dublar voz)**.
+- **Ordem Estrutural Abstrata (Performance Instrumental LTX-2.5):**
+  ```text
+  [SINTAXE ABSTRATA]
+  <PROFESSIONAL_INSTRUMENTAL_FRAMING_AND_FIXED_LENS_AT_CONSTANT_DISTANCE> capturing the <MUSICIAN_ROLE> (<PERMANENT_BAND_MEMBER_FACE_HAIR_FACIAL_HAIR_AND_TATTOOS>) seated/positioned at <EXACT_INSTRUMENT_FINISH_AND_COMPONENTS> inside <APPROVED_LOCATION_SECTOR>, wearing <APPROVED_BAND_WARDROBE>. <MOTIVATED_LIGHTING_WITH_KELVIN_AND_REAL_METAL_WOOD_SPECULARITY>. He plays in organic rhythmic coordination with the audio track, showing realistic alternating motion of arms, wrists, hands, <STICKS_OR_FINGERS>, natural rebound on <DRUMHEADS_OR_STRINGS_OR_KEYS>, subtle bronze shimmer and physical sway of struck cymbals, and coordinated foot/ankle motion on the pedals, with subtle torso groove and focused musical expression, mouth naturally closed without singing. Preserve exact musician identity, tattoos, wardrobe inertia, and instrument geometry at constant distance without zoom or aggressive push-in.
+  ```
 
 ### 2.4. Google Flow Veo3 — Prompt de Animação de B-Roll (`veoPrompt`)
 - **Aplicação:** A partir do frame inicial de B-roll gerado no Flow (`image-to-video`) ou descrição autônoma coerente com a Bíblia Visual, para planos de `4 s` a `8 s`.

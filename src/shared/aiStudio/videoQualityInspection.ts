@@ -170,10 +170,38 @@ export function buildNotEvaluatedLipSyncRecord(): LipSyncEvaluationRecord {
   }
 }
 
+export interface InstrumentalSyncEvaluationRecord {
+  status: 'not_evaluated' | 'evaluated'
+  /** Invariante: aceitar áudio no workflow LTX-2.5 JAMAIS aprova automaticamente a sincronização instrumental. */
+  autoApprovedByAudioAcceptance: false
+  instrumentRole: string
+  evaluatorKind: 'multimodal_video_model' | 'human_review' | null
+  domainCaveat: string
+  checkedKinematics: string[]
+  evidenceClipPaths: string[]
+}
+
+export const DEFAULT_INSTRUMENTAL_SYNC_CAVEAT =
+  'Aceitar uma faixa de áudio no workflow ComfyUI LTX-2.5 ou coincidir o envelope RMS com o master NÃO comprova sincronização instrumental nem realismo físico. Aprovação depende de inspeção multimodal em movimento (braços, mãos, baquetas/dedos, pratos/cordas e pedais) e revisão humana.'
+
+export function buildNotEvaluatedInstrumentalSyncRecord(
+  instrumentRole = 'bateria',
+): InstrumentalSyncEvaluationRecord {
+  return {
+    status: 'not_evaluated',
+    autoApprovedByAudioAcceptance: false,
+    instrumentRole,
+    evaluatorKind: null,
+    domainCaveat: DEFAULT_INSTRUMENTAL_SYNC_CAVEAT,
+    checkedKinematics: [],
+    evidenceClipPaths: [],
+  }
+}
+
 export const VIDEO_QC_LIMITATIONS: readonly string[] = [
   'Resolução, duração correta, FPS e ausência de quadros congelados comprovam apenas integridade técnica, não qualidade artística.',
-  'Correlação RMS e deslocamento medem alinhamento do áudio com o master, não sincronismo labial.',
-  'Qualidade artística e sincronismo labial só são estabelecidos por avaliador audiovisual especializado e revisão humana sobre o vídeo em movimento.',
+  'Correlação RMS e deslocamento medem alinhamento do áudio com o master, não sincronismo labial nem sincronismo instrumental.',
+  'Qualidade artística, sincronismo labial e coerência rítmica instrumental (braços, mãos, baquetas, pratos e pedais) só são estabelecidos por inspeção multimodal em movimento e revisão humana — jamais autoaprovados apenas porque o workflow aceita áudio.',
 ]
 
 export interface CompleteVideoQualityInspectionReport {
@@ -184,6 +212,7 @@ export interface CompleteVideoQualityInspectionReport {
   automatedMetrics: AutomatedVideoTechnicalMetrics
   subjectiveAiAssessment: StructuredMultimodalVideoAssessment | null
   lipSyncEvaluation: LipSyncEvaluationRecord
+  instrumentalSyncEvaluation?: InstrumentalSyncEvaluationRecord | null
   qualityClaimsPolicy: {
     technicalIntegrityOnly: boolean
     artisticQualityEstablished: false

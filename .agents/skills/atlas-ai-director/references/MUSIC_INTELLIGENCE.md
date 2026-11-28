@@ -1,6 +1,6 @@
 # MUSIC_INTELLIGENCE — Análise Acústica Real, Auditoria Instrumental, Legendas e Cortes
 
-- **Versão:** `2.1.0` (Revisão 25/11/2026)
+- **Versão:** `2.3.0` (Revisão 28/11/2026 — LTX-2.5 e preparo de áudio instrumental/stems)
 - **Escopo:** Conhecimento profissional compartilhado universal
 - **Alinhamento com Documento Mestre:** Seções `04`, `05`, `12`, `15` (Gate `G2`)
 
@@ -42,8 +42,9 @@ Antes que a Direção Criativa defina quem participa da performance musical:
 ## 4. Cortes Naturais e Invariante Matemática de Sincronismo (`syncOffsetSec`)
 
 1. **Fronteiras Naturais:** Cortar em respirações, finais completos de frase, quedas/subidas de RMS e transições de seção musical — nunca em grade mecânica fixa que decepe palavras.
-2. **Duração Compatível com LipSync (`ComfyUI LTX-2.3`):**
-   - Takes vocais sincronizados devem priorizar janelas editoriais de **`3.5 s` a `10.0 s`** (`editDuration`), evitando deriva temporal em takes longos demais e evitando cortes picotados (`< 2.5 s`) incompatíveis com baladas ou linhas vocais expressivas.
+2. **Duração Compatível com LipSync e Performance Instrumental (`ComfyUI LTX-2.5`):**
+   - Takes vocais ou instrumentais sincronizados devem priorizar janelas editoriais de **`3.5 s` a `10.0 s`** (`editDuration`), evitando deriva temporal em takes longos demais e evitando cortes picotados (`< 2.5 s`) incompatíveis com baladas ou linhas expressivas.
+   - Para **performances instrumentais** (ex.: bateria), utilizar preferencialmente a **faixa isolada (*stem*) do instrumento** quando disponível no projeto/separador; quando indisponível, extrair trecho instrumental limpo (sem vazamento vocal) diretamente do master, preservando obrigatoriamente taxa de amostragem, duração e timestamps originais.
 3. **Separação Estrita entre Janela Editorial e Janela de Geração:**
    - **Janela Editorial (`editStart .. editEnd`):** Partição contínua e exata de `[0, masterDuration]` (`editStart[1] = 0`, `editStart[i] = editEnd[i-1]`, última cena encerrando em `masterDuration`, `gapCount = 0`).
    - **Janela de Geração (`genStart .. genEnd`):** Expansão com margem fonética configurável limitada a `[0, masterDuration]`:

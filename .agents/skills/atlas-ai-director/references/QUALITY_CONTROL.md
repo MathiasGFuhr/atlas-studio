@@ -1,6 +1,6 @@
 # QUALITY_CONTROL — Auditoria Técnica, Visual, Editorial e de Originalidade Semântica
 
-- **Versão:** `2.1.1` (Revisão 25/11/2026)
+- **Versão:** `2.3.0` (Revisão 28/11/2026 — QC de enquadramento LipSync e verificação não-automática de sincronismo instrumental)
 - **Escopo:** Conhecimento profissional compartilhado universal
 - **Alinhamento com Documento Mestre:** Seções `04`, `06`, `10`, `13`, `14`, `15`
 
@@ -25,17 +25,18 @@ Executada obrigatoriamente sobre conceitos, Bíblia Visual e Storyboard antes de
 1. **Originalidade Semântica:** Ausência de colisão estrutural com conceitos/cenários/figurinos/roteiros/B-rolls anteriores do canal, cenas rejeitadas pelo usuário e exemplos ilustrativos dos documentos de conhecimento.
 2. **Coerência Instrumental:** Conformidade entre os integrantes da banda escalados e os instrumentos efetivamente presentes no áudio/Style da música.
 3. **Dinamismo Cinematográfico do Intérprete:** Verificação de que o cantor possui progressão espacial e ações naturais contextualizadas ao longo dos atos (não ficando engessado em pose única do início ao fim), respeitando a estabilidade exigida nos takes de LipSync.
-4. **Conformidade Gramatical de Prompts:** Zero colchetes ou letras no LTX-2.3, zero *negative prompts*, zero tags não vinculadas no Flow, zero canto em B-rolls Veo3 e diversidade mínima entre cenas consecutivas.
+4. **Conformidade Gramatical e Óptica de Prompts:** Zero colchetes ou letras no `LTX-2.5`, zero *negative prompts*, zero tags não vinculadas no Flow, zero canto em B-rolls `Veo3`, zero `Veo3` em performances instrumentais, conformidade estrita com a **Regra Permanente de Enquadramento para LipSync** (Medium Close-Up peito para cima, Medium Shot cintura para cima ou Close-Up emocional já garantidos desde o frame inicial; proibidos planos distantes/corpo inteiro/costas em LipSync) e diversidade mínima entre cenas consecutivas.
 5. **Cobertura Temporal Exata:** Partição contínua de `[0, masterDuration]` sem buracos (`gapCount === 0`) e `syncOffsetSec = round3(editStart - genStart)` válido em todos os cortes.
 
 ### Nível 1 — Inspeção Técnica de Mídia (Pós-Geração / Importação)
 Existência em disco dentro do diretório confinado do projeto, integridade de container (`ffprobe`), resolução/proporção corretas, FPS estável, `sha256` e duração suficiente (`videoDuration >= syncOffsetSec + editDuration - 0.04`).
 
 ### Nível 2 — Inspeção Visual e Temporal em Múltiplos Quadros
-Comparação de frames em `0%`, `25%`, `50%`, `75%` e `100%` contra as referências travadas: preservação de fisionomia e marcas permanentes sem espelhamento indevido, anatomia correta de mãos/instrumentos, lábios livres de obstrução por microfone/mãos e estabilidade luminosa sem virada para HDR plástico.
+Comparação de frames em `0%`, `25%`, `50%`, `75%` e `100%` + trechos em movimento contra as referências travadas: preservação de fisionomia e marcas permanentes sem espelhamento indevido, anatomia correta de mãos/instrumentos/baquetas/pratos/pedais, enquadramento LipSync sem afastamento excessivo nem distorção por aproximação agressiva, lábios livres de obstrução e estabilidade luminosa sem virada para HDR plástico.
 
-### Nível 3 — Inspeção Editorial e Musical
-Sincronismo labial real frente ao master, repouso coerente de músicos silenciosos, pertinência dramática muda dos B-rolls e fluidez da montagem paralela.
+### Nível 3 — Inspeção Editorial, Vocal e Instrumental (Sem Autoaprovação)
+Sincronismo labial real frente ao master, coerência rítmica visual da execução instrumental, repouso coerente de músicos silenciosos, pertinência dramática muda dos B-rolls e fluidez da montagem paralela.
+- **Regra Inegociável para Performance Instrumental:** **JAMAIS considerar a sincronização instrumental automaticamente aprovada apenas porque o workflow `LTX-2.5` aceita áudio ou porque o envelope RMS do arquivo bate com o master.** A validação exige inspeção multimodal de múltiplos quadros/trechos em movimento (braços, mãos, baquetas/dedos, pratos e pedais comparados aos ataques rítmicos reais) e aprovação humana obrigatória (`pending_human_and_multimodal_review`).
 
 ---
 

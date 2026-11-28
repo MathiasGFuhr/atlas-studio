@@ -822,6 +822,12 @@ export class AiStudioProductionOrchestrator {
         sceneNumber: s.sceneNumber,
         sceneKind: s.sceneKind,
         requiresLipSync: s.requiresLipSync,
+        performanceMode:
+          s.attributes?.performanceMode === 'instrumental_performance' ||
+          s.attributes?.performanceMode === 'vocal_lipsync' ||
+          s.attributes?.performanceMode === 'broll'
+            ? s.attributes.performanceMode
+            : undefined,
         observableAction: String(s.attributes?.physicalAction || s.attributes?.observableAction || 'Ação observável descrita'),
         framing: String(s.attributes?.framing || 'Plano médio'),
         cameraMotion: String(s.attributes?.cameraMotion || 'Câmera estável'),

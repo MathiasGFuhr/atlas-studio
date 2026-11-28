@@ -1,6 +1,6 @@
 # CONTINUITY_ENGINE — Identidade Permanente, CharacterSheet por Artista, Bíblia Visual e Planta Espacial
 
-- **Versão:** `2.2.0` (Revisão 27/11/2026 — CharacterSheet permanente obrigatório por artista)
+- **Versão:** `2.3.0` (Revisão 28/11/2026 — Continuidade espacial em múltiplos ângulos de LipSync)
 - **Escopo:** Conhecimento profissional compartilhado universal
 - **Alinhamento com Documento Mestre:** Seções `07`, `08`, `13`, `14`
 
@@ -37,6 +37,7 @@
    - Se o cantor realizar deslocamentos naturais entre seções da música (ex.: Setor A externo/limiar → Setor B interno junto à banda), a planta baixa deve mostrar a conexão física plausível entre Setor A e Setor B.
 2. **Derivação Óptica ao Trocar de Câmera:**
    - Ao alternar entre posições de câmera (`C1`, `C2`, `C3`, ...), o fundo visível atrás do sujeito deve corresponder rigorosamente à projeção óptica da planta baixa fixa — nunca reposicionar músicos ou janelas arbitrariamente a cada corte.
+   - Em cenas de LipSync (`requiresLipSync: true`), variar ângulos entre câmeras preservando sempre a **Regra Permanente de Enquadramento** (Medium Close-Up peito para cima, Medium Shot cintura para cima ou Close-Up emocional, mantendo rosto/boca visíveis e evitando planos distantes/corpo inteiro/costas).
    - Distinguir sempre **esquerda/direita do quadro** de **esquerda/direita anatômica do personagem**.
 
 ---
