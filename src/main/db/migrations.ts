@@ -338,6 +338,12 @@ const SCHEMA_STEPS: SchemaStep[] = [
     backup: true,
     up: applyAiStudioRunpodTempPods,
   },
+  {
+    version: 69,
+    name: 'ai-studio-production-queues-and-flow-bindings',
+    backup: true,
+    up: applyAiStudioProductionQueuesAndFlowBindings,
+  },
 ]
 
 /** Versão lógica do schema: sempre o último passo de SCHEMA_STEPS. */
@@ -2338,6 +2344,68 @@ function applyAiStudioRunpodTempPods(database: AppDatabase): SchemaStepResult {
     );
     CREATE INDEX IF NOT EXISTS idx_ai_studio_runpod_temp_pods_state
       ON ai_studio_runpod_temp_pods(state, last_activity_at);
+  `)
+  return { historyCreated: 0, musicCreated: 0 }
+}
+
+/**
+ * Migração v69 (Aditiva, backup: true):
+ * 1. Cria `ai_studio_production_queues` para persistir filas globais multiprojeto (pedidos manuais Flow
+ *    e lotes de renderização ComfyUI/RunPod com preset LTX, compatibilidade de GPU/Volume, prioridade e
+ *    autorização explícita), sobrevivendo a reinicializações do Atlas sem duplicação.
+ * 2. Cria `ai_studio_flow_project_bindings` para registrar a associação inequívoca entre cada produção local
+ *    e seu projeto remoto no Google Flow (ID, URL, conta vinculada, configuração de modelo e histórico).
+ */
+function applyAiStudioProductionQueuesAndFlowBindings(database: AppDatabase): SchemaStepResult {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS ai_studio_production_queues (
+      id TEXT PRIMARY KEY,
+      queue_kind TEXT NOT NULL,
+      owner_user_id TEXT NOT NULL DEFAULT 'local_default',
+      project_id TEXT NOT NULL,
+      run_id TEXT NOT NULL,
+      job_id TEXT,
+      request_id TEXT,
+      target_key TEXT,
+      priority INTEGER NOT NULL DEFAULT 100,
+      status TEXT NOT NULL DEFAULT 'queued',
+      workflow_preset TEXT,
+      compatibility_key TEXT,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      max_attempts INTEGER NOT NULL DEFAULT 3,
+      next_attempt_at TEXT,
+      last_error TEXT,
+      payload_json TEXT NOT NULL DEFAULT '{}',
+      result_json TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      started_at TEXT,
+      finished_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_studio_prod_queues_kind_status
+      ON ai_studio_production_queues(queue_kind, status, priority ASC, created_at ASC);
+    CREATE INDEX IF NOT EXISTS idx_ai_studio_prod_queues_run
+      ON ai_studio_production_queues(run_id, status);
+
+    CREATE TABLE IF NOT EXISTS ai_studio_flow_project_bindings (
+      run_id TEXT PRIMARY KEY,
+      owner_user_id TEXT NOT NULL DEFAULT 'local_default',
+      project_id TEXT NOT NULL,
+      flow_project_id TEXT,
+      flow_project_url TEXT,
+      flow_project_title TEXT,
+      account_id TEXT,
+      model_config_json TEXT NOT NULL DEFAULT '{}',
+      job_ids_json TEXT NOT NULL DEFAULT '[]',
+      media_ids_json TEXT NOT NULL DEFAULT '[]',
+      history_json TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_studio_flow_bindings_project
+      ON ai_studio_flow_project_bindings(project_id, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_ai_studio_flow_bindings_remote
+      ON ai_studio_flow_project_bindings(flow_project_id);
   `)
   return { historyCreated: 0, musicCreated: 0 }
 }

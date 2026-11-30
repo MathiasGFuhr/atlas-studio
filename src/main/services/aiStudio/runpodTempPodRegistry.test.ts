@@ -154,4 +154,29 @@ describe('Registro persistente de Pods temporários (proteção contra órfãos)
   it('recusa registrar nome fora do prefixo temporário do Atlas', () => {
     expect(() => registry.recordCreating({ ...base, podName: 'pod-qualquer' })).toThrow(/inválido/)
   })
+
+  it('extendLifetimeForReuse renova expires_at respeitando teto absoluto e registra o próximo lote da fila multiprojeto', () => {
+    registry.recordCreating({ ...base, podName: `${TEMP}MP-0001`, costPerHr: 0.64, maxLifetimeMinutes: 180 })
+    registry.markRunning(`${TEMP}MP-0001`, { podId: 'pod-mp-1' })
+    const initial = registry.getByPodId('pod-mp-1')!
+    const createdMs = Date.parse(initial.createdAt)
+    nowMs += 150 * 60_000
+    const extended = registry.extendLifetimeForReuse('pod-mp-1', {
+      nextBatchRequestId: 'batch-proj-2',
+      extraMinutes: 120,
+      maxTotalLifetimeMinutes: 360,
+    })!
+    expect(extended.jobs).toContain('batch-proj-2')
+    expect(Date.parse(extended.expiresAt)).toBe(createdMs + 270 * 60_000)
+
+    // Mesmo tentando estender além de 360 min, o teto absoluto de proteção contra órfãos é respeitado
+    nowMs += 200 * 60_000
+    const capped = registry.extendLifetimeForReuse('pod-mp-1', {
+      nextBatchRequestId: 'batch-proj-3',
+      extraMinutes: 200,
+      maxTotalLifetimeMinutes: 360,
+    })!
+    expect(capped.jobs).toEqual(['batch-proj-2', 'batch-proj-3'])
+    expect(Date.parse(capped.expiresAt)).toBe(createdMs + 360 * 60_000)
+  })
 })

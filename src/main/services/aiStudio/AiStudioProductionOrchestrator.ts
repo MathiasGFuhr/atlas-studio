@@ -26,9 +26,11 @@ import type {
   FlowAccountCapabilitiesSnapshot,
   InterpretArtistSheetInput,
   ReferenceBatchApprovalMode,
+  ReferenceBatchRecord,
   RemoveExtractedSheetCropInput,
   SaveArtistIdentityInput,
   SaveManualSheetCropInput,
+  SceneFrameBatchRecord,
   UploadArtistIdentityImageInput,
   AiStudioPerformanceBatchPlan,
 } from '../../../shared/aiStudio/ipcTypes'
@@ -149,15 +151,34 @@ import {
   writeAtomicJsonArtifact,
   writeAtomicTextArtifact,
 } from './projectWorkspaceLayout'
+import { classifyFlowError, computeFlowRetryDelayMs } from '../flow/flowErrorTaxonomy'
+import {
+  FlowDispatchAbortedError,
+  FlowDispatchGovernor,
+  getSharedFlowDispatchGovernor,
+  flowTargetKey,
+  type FlowDispatchLease,
+  type FlowWorkPriority,
+} from '../flow/FlowDispatchGovernor'
+import { invalidateFlowPreflightCache } from '../flow/flowPreflightCache'
+import {
+  ComfyMultiProjectQueueCoordinator,
+  normalizeLtxWorkflowPreset,
+  type ComfyMultiProjectQueueSnapshot,
+} from './ComfyMultiProjectQueueCoordinator'
+import { persistentProductionQueueStore } from './PersistentProductionQueueStore'
 
 export type ProviderQueueKind = 'flow_image' | 'flow_video' | 'comfy_lipsync'
 
 interface QueuedTask {
   id: string
   jobId?: string
+  requestId?: string
   runId: string
   ownerUserId: string
   queue: ProviderQueueKind
+  kind?: 'reference_image' | 'scene_frame' | 'broll_video' | 'lipsync_video'
+  priority?: FlowWorkPriority
   targetRefId?: string
   sceneNumber?: number
   cancelled: boolean
@@ -235,6 +256,8 @@ export class AiStudioProductionOrchestrator {
   private readonly hasInjectedStoryboardService: boolean
   private readonly referenceBatchService: ReferenceBatchService
   private readonly sceneFrameBatchService: SceneFrameBatchService
+  private readonly flowGovernor: FlowDispatchGovernor
+  private readonly comfyCoordinator: ComfyMultiProjectQueueCoordinator
   private readonly storyboardPlanningByRun = new Map<string, StoryboardPlanningProgress>()
   /** Em testes o avanço automático só roda quando habilitado explicitamente. */
   autonomousAdvanceEnabledInTests = false
@@ -288,9 +311,82 @@ export class AiStudioProductionOrchestrator {
       flowCapabilitiesCacheFilePath?: string | null
       /** Esperas do lote de referências após indisponibilidade de infraestrutura (testes usam valores curtos). */
       referenceBatchInfraRetry?: { baseDelayMs?: number; maxDelayMs?: number; maxRetriesPerItem?: number }
+      /** Governador global de despacho Flow (injetável em testes para isolamento determinístico). */
+      flowGovernor?: FlowDispatchGovernor
+      /** Coordenador global multiprojeto ComfyUI/RunPod (injetável em testes). */
+      comfyCoordinator?: ComfyMultiProjectQueueCoordinator
+      /** Máximo de referências independentes em pipeline simultânea no lote. */
+      referenceBatchMaxParallelItems?: number
     } = {},
   ) {
     this.executor = opts.executor ?? new AtlasToolsExecutor()
+    if (opts.flowGovernor) {
+      this.flowGovernor = opts.flowGovernor
+    } else if (process.env.VITEST === 'true') {
+      const rlBase = opts.sceneFrameRateLimitBaseBackoffMs ?? opts.referenceBatchInfraRetry?.baseDelayMs
+      this.flowGovernor = new FlowDispatchGovernor({
+        minCapacity: 1,
+        maxCapacity: 2,
+        initialCapacity: 1,
+        ...(rlBase != null
+          ? {
+              cooldownMsByCategory: {
+                rate_limit: Math.max(10, rlBase),
+                temporarily_unavailable: Math.max(10, rlBase),
+                connection_failure: Math.max(10, rlBase),
+              },
+            }
+          : {}),
+      })
+    } else {
+      this.flowGovernor = getSharedFlowDispatchGovernor()
+    }
+    this.comfyCoordinator =
+      opts.comfyCoordinator ??
+      new ComfyMultiProjectQueueCoordinator({
+        callbacks: {
+          onRunUpdated: (runId, ownerUserId, nextState) => {
+            this.emitRunUpdated(runId, ownerUserId, nextState as AiStudioProductionState | undefined)
+          },
+          onItemStatusChanged: (item, batchRes) => {
+            if (item.status === 'running') {
+              aiStudioRepository.updateRunStatus(item.runId, {
+                status: 'producing',
+                productionState: 'generating',
+                lastCheckpointStep: `executing_lipsync_batch_${item.workflowPreset ?? 'ltx-2.5'}`,
+              })
+              this.emitJobUpdated(
+                item.runId,
+                item.id,
+                'running',
+                `Processando lote de ${item.payload.scenes.length} cenas na GPU (${(item.workflowPreset ?? 'ltx-2.5').toUpperCase()})`,
+              )
+            } else if (item.status === 'completed' || item.status === 'partial_error') {
+              this.emitJobUpdated(
+                item.runId,
+                item.id,
+                item.status === 'completed' ? 'completed' : 'failed',
+                `Lote ${(item.workflowPreset ?? 'ltx-2.5').toUpperCase()}: ${batchRes?.completedCount ?? 0}/${batchRes?.totalRequested ?? item.payload.scenes.length} concluída(s) na GPU`,
+              )
+            } else if (item.status === 'failed') {
+              this.emitJobUpdated(
+                item.runId,
+                item.id,
+                'failed',
+                item.lastError || 'Falha no lote multi-cena ComfyUI.',
+              )
+            }
+          },
+          onPerformancesFinished: (runId, ownerUserId, res) => {
+            if (res.status === 'ok' || res.completedCount > 0) {
+              this.emitRunUpdated(runId, ownerUserId, 'quality_review')
+              this.scheduleAutonomousAdvance(runId, ownerUserId, 'performances_batch_finished')
+            } else {
+              this.emitRunUpdated(runId, ownerUserId)
+            }
+          },
+        },
+      })
     this.flowModelsProbeProvider = opts.flowModelsProbeProvider
     this.callbacks = opts.callbacks ?? {}
     this.transcribeAudio = opts.transcribeAudio ?? transcribeLocalAudio
@@ -378,6 +474,8 @@ export class AiStudioProductionOrchestrator {
     this.referenceBatchService = new ReferenceBatchService({
       executor: this.executor,
       visualQc: opts.visualQcService,
+      governor: this.flowGovernor,
+      maxParallelItems: opts.referenceBatchMaxParallelItems,
       infraRetryBaseDelayMs: opts.referenceBatchInfraRetry?.baseDelayMs,
       infraRetryMaxDelayMs: opts.referenceBatchInfraRetry?.maxDelayMs,
       maxInfraRetriesPerItem: opts.referenceBatchInfraRetry?.maxRetriesPerItem,
@@ -393,12 +491,15 @@ export class AiStudioProductionOrchestrator {
         syncOfficialSingerSheet: (runId, projectId, channelId, ownerUserId) =>
           this.syncPermanentSingerRootWithOfficialSheet(runId, projectId, channelId, ownerUserId),
         refreshAccountCapabilitiesBeforeBatch,
+        isTargetClaimedExternally: (runId, refId) =>
+          Boolean(this.findActiveOrQueuedTaskForTarget(runId, 'reference_image', refId, undefined)),
       },
     })
 
     this.sceneFrameBatchService = new SceneFrameBatchService({
       executor: this.executor,
       sceneFrameQc: opts.sceneFrameQcService,
+      governor: this.flowGovernor,
       callbacks: {
         onBatchUpdated: (batch) => {
           this.emitRunUpdated(batch.runId, batch.ownerUserId)
@@ -412,12 +513,18 @@ export class AiStudioProductionOrchestrator {
           this.ensureProjectWorkspaceFolder(projectId, runId),
         syncOfficialSingerSheet: (runId, projectId, channelId, ownerUserId) =>
           this.syncPermanentSingerRootWithOfficialSheet(runId, projectId, channelId, ownerUserId),
-        isAnotherFlowImageFlowActive: (runId) =>
-          this.referenceBatchService.isBatchRunning(runId) ||
-          this.runningQueues.flow_image ||
-          this.runningQueues.flow_video ||
-          this.queues.flow_image.some((t) => t.runId === runId && !t.cancelled) ||
-          this.queues.flow_video.some((t) => t.runId === runId && !t.cancelled),
+        // Isolamento por produção: tarefas manuais ou lotes de OUTRAS produções jamais bloqueiam
+        // o início/retomada deste lote (o FlowDispatchGovernor coordena a fila global com justiça).
+        isAnotherFlowImageFlowActive: (runId) => this.referenceBatchService.isBatchRunning(runId),
+        isTargetClaimedExternally: (runId, kind, sceneNumber) =>
+          Boolean(
+            this.findActiveOrQueuedTaskForTarget(
+              runId,
+              kind === 'video' ? 'broll_video' : 'scene_frame',
+              undefined,
+              sceneNumber,
+            ),
+          ),
         refreshAccountCapabilitiesBeforeBatch,
         interSceneDelayMs: opts.sceneFrameInterSceneDelayMs,
         rateLimitBaseBackoffMs: opts.sceneFrameRateLimitBaseBackoffMs,
@@ -458,6 +565,7 @@ export class AiStudioProductionOrchestrator {
 
   invalidateFlowAccountCapabilitiesCache(reason = 'account_switch'): void {
     this.flowAccountCapabilitiesService.invalidateCache(reason)
+    invalidateFlowPreflightCache(reason, { includeSelftest: reason === 'account_switch' })
     this.lastFlowImageModelsCatalog = []
   }
 
@@ -550,23 +658,35 @@ export class AiStudioProductionOrchestrator {
     return false
   }
 
-  private hasActiveOrQueuedTaskForTarget(
+  private findActiveOrQueuedTaskForTarget(
     runId: string,
+    kind?: 'reference_image' | 'scene_frame' | 'broll_video' | 'lipsync_video',
     targetRefId?: string,
     sceneNumber?: number,
-  ): boolean {
+  ): QueuedTask | null {
     const matches = (t: QueuedTask) => {
       if (t.cancelled || t.runId !== runId) return false
+      if (kind && t.kind && t.kind !== kind) return false
       if (targetRefId && t.targetRefId === targetRefId) return true
       if (sceneNumber != null && t.sceneNumber === sceneNumber) return true
       return false
     }
     for (const q of ['flow_image', 'flow_video', 'comfy_lipsync'] as ProviderQueueKind[]) {
       const active = this.activeTaskByQueue[q]
-      if (active && matches(active)) return true
-      if (this.queues[q].some(matches)) return true
+      if (active && matches(active)) return active
+      const queued = this.queues[q].find(matches)
+      if (queued) return queued
     }
-    return false
+    return null
+  }
+
+  private hasActiveOrQueuedTaskForTarget(
+    runId: string,
+    targetRefId?: string,
+    sceneNumber?: number,
+    kind?: 'reference_image' | 'scene_frame' | 'broll_video' | 'lipsync_video',
+  ): boolean {
+    return Boolean(this.findActiveOrQueuedTaskForTarget(runId, kind, targetRefId, sceneNumber))
   }
 
   private ensureProjectWorkspaceFolder(projectId: string, runId?: string): string {
@@ -1193,8 +1313,113 @@ export class AiStudioProductionOrchestrator {
       queueStatus: {
         flow_image: { queued: this.queues.flow_image.length, running: this.runningQueues.flow_image },
         flow_video: { queued: this.queues.flow_video.length, running: this.runningQueues.flow_video },
-        comfy_lipsync: { queued: this.queues.comfy_lipsync.length, running: this.runningQueues.comfy_lipsync },
+        comfy_lipsync: {
+          queued:
+            this.queues.comfy_lipsync.length +
+            this.comfyCoordinator.getSnapshot().items.filter((i) => i.status === 'queued').length,
+          running: this.runningQueues.comfy_lipsync || this.comfyCoordinator.isRunning(),
+        },
       },
+      factoryTelemetry: this.buildFactoryTelemetryForRun(run.id, referenceBatch, sceneFrameBatch, graphRec),
+    }
+  }
+
+  private buildFactoryTelemetryForRun(
+    runId: string,
+    referenceBatch: ReferenceBatchRecord | null,
+    sceneFrameBatch: SceneFrameBatchRecord | null,
+    graphRec: ReturnType<typeof aiStudioRepository.getVisualDependencyGraph>,
+  ): NonNullable<AiStudioIpcWorkspaceSnapshot['factoryTelemetry']> {
+    const gov = this.flowGovernor.getSnapshot()
+    const comfy = this.comfyCoordinator.getSnapshot()
+    const binding = persistentProductionQueueStore.getFlowProjectBinding(runId)
+
+    const refItems = referenceBatch ? Object.values(referenceBatch.items) : []
+    const frameItems = sceneFrameBatch ? Object.values(sceneFrameBatch.items) : []
+
+    const pendingImages =
+      refItems.filter((i) => i.status === 'pending' || i.status === 'waiting_dependencies').length +
+      frameItems.filter((i) => i.status === 'pending').length
+    const generatingImages =
+      refItems.filter((i) => i.status === 'generating').length +
+      frameItems.filter((i) => i.status === 'generating').length
+    const qcEvaluatingImages =
+      refItems.filter((i) => i.status === 'qc_reviewing').length +
+      frameItems.filter((i) => i.status === 'qc_reviewing' || i.status === 'evaluating_existing').length
+    const approvedImages =
+      refItems.filter((i) => i.status === 'approved' || i.status === 'skipped_already_approved').length +
+      frameItems.filter((i) => i.status === 'approved' || i.status === 'skipped_already_approved').length
+    const regeneratingImages =
+      refItems.filter((i) => i.status === 'pending' && i.attempts > 0).length +
+      frameItems.filter((i) => i.status === 'pending' && i.attempts > 0).length
+
+    const totalElapsedMs = (referenceBatch?.elapsedMs ?? 0) + (sceneFrameBatch?.elapsedMs ?? 0)
+    const totalGen = (referenceBatch?.imagesGeneratedInBatch ?? 0) + (sceneFrameBatch?.imagesGeneratedInBatch ?? 0)
+    const avgImageSeconds =
+      gov.metrics.avgHoldMsImage != null
+        ? Number((gov.metrics.avgHoldMsImage / 1000).toFixed(1))
+        : totalGen > 0 && totalElapsedMs > 0
+          ? Number((totalElapsedMs / totalGen / 1000).toFixed(1))
+          : null
+    const approvedImagesPerHour =
+      approvedImages > 0 && totalElapsedMs >= 10_000
+        ? Number(((approvedImages * 3_600_000) / totalElapsedMs).toFixed(1))
+        : null
+    const transientFailuresRecovered =
+      (referenceBatch?.transientFailuresRecovered ?? 0) +
+      (sceneFrameBatch?.transientFailuresRecovered ?? 0) +
+      gov.metrics.transientFailures
+
+    return {
+      flowGovernor: {
+        capacity: gov.capacity,
+        minCapacity: gov.minCapacity,
+        maxCapacity: gov.maxCapacity,
+        inFlightCount: gov.inFlight.length,
+        waitingCount: gov.waiting.length,
+        providerCooldownUntilMs: gov.providerCooldownUntilMs,
+        providerCooldownReason: gov.providerCooldownReason,
+        avgWaitMs: gov.metrics.avgWaitMs,
+        avgHoldMsImage: gov.metrics.avgHoldMsImage,
+        avgHoldMsVideo: gov.metrics.avgHoldMsVideo,
+        transientFailures: gov.metrics.transientFailures,
+      },
+      productionPipeline: {
+        pendingImages,
+        generatingImages,
+        qcEvaluatingImages,
+        approvedImages,
+        regeneratingImages,
+        avgImageSeconds,
+        approvedImagesPerHour,
+        transientFailuresRecovered,
+      },
+      comfyQueue: {
+        running: comfy.running,
+        activeRunId: comfy.activeRunId,
+        activePodId: comfy.activePodId,
+        reusedPodTransitions: comfy.reusedPodTransitions,
+        queuedCount: comfy.items.filter((i) => i.status === 'queued').length,
+        items: comfy.items.slice(0, 25).map((i) => ({
+          id: i.id,
+          runId: i.runId,
+          projectId: i.projectId,
+          projectName: i.projectName,
+          workflowPreset: i.workflowPreset,
+          priority: i.priority,
+          status: i.status,
+          sceneCount: i.sceneCount,
+        })),
+      },
+      flowBinding:
+        binding || graphRec?.flowProjectId
+          ? {
+              flowProjectId: binding?.flowProjectId ?? graphRec?.flowProjectId ?? null,
+              flowProjectUrl: binding?.flowProjectUrl ?? null,
+              flowProjectTitle: binding?.flowProjectTitle ?? graphRec?.flowProjectTitle ?? null,
+              accountId: binding?.accountId ?? null,
+            }
+          : null,
     }
   }
 
@@ -2975,8 +3200,21 @@ export class AiStudioProductionOrchestrator {
       temporaryPodGpuAllowlist?: string[]
       terminateTemporaryPodOnFinish?: boolean
       useNetworkVolume?: boolean
+      /** Prioridade explícita na fila global do provedor (padrão `manual` para solicitações individuais). */
+      priority?: FlowWorkPriority
+      /** Quando true, agenda uma nova versão distinta mesmo se já houver geração ativa para o mesmo alvo. */
+      requestNewVersion?: boolean
     },
-  ): Promise<{ queuedTaskId: string; requestId: string; queue: ProviderQueueKind }> {
+  ): Promise<{
+    queuedTaskId: string
+    requestId: string
+    queue: ProviderQueueKind
+    attachedToExisting?: boolean
+    status?: 'queued' | 'already_in_progress' | 'scheduled_new_version'
+    priority?: FlowWorkPriority
+    coexistingWithBatch?: boolean
+    message?: string
+  }> {
     const run = this.assertRunAccess(runId, ownerUserId)
     const project = projectRepository.get(run.projectId)
     if (!project) {
@@ -3146,25 +3384,40 @@ export class AiStudioProductionOrchestrator {
       }
     }
 
-    // Trava antiduplicação: bloqueia novo envio se já há job ativo na fila/DB, lote ativo ou estado incerto para o mesmo alvo
-    if (input.kind === 'reference_image' && this.referenceBatchService.isBatchRunningInProcess(run.id)) {
-      throw new Error(
-        'Há um lote automático de referências em execução para esta produção. Pause o lote antes de disparar gerações individuais manualmente.',
-      )
-    }
-    if (
-      (input.kind === 'scene_frame' || input.kind === 'reference_image' || input.kind === 'broll_video') &&
-      this.sceneFrameBatchService.isBatchRunning(run.id)
-    ) {
-      throw new Error(
-        'Há um lote automático de frames/B-roll em execução para esta produção. Pause o lote antes de disparar gerações individuais manualmente.',
-      )
-    }
-    if (this.hasActiveOrQueuedTaskForTarget(run.id, input.referenceId, input.sceneNumber)) {
-      throw new Error(
-        `Já existe uma geração ativa na fila para "${input.referenceId || `Cena #${input.sceneNumber ?? '-'}`}". Aguarde a conclusão antes de disparar novamente.`,
-      )
-    }
+    // Agendamento seguro sem bloqueio global de lote (Seção 3):
+    // 1-2. Projeto, alvo e coexistência com lotes automáticos identificados.
+    const refBatchActive = this.referenceBatchService.isBatchRunningInProcess(run.id)
+    const frameBatchActive = this.sceneFrameBatchService.isBatchRunning(run.id)
+    const coexistingWithBatch = refBatchActive || frameBatchActive
+    const effectivePriority: FlowWorkPriority = input.priority ?? 'manual'
+    const targetLabel = targetRefNode?.label || input.referenceId || input.sceneId || `Cena #${input.sceneNumber ?? '-'}`
+    const targetKey =
+      input.kind === 'reference_image' && input.referenceId
+        ? flowTargetKey.reference(run.id, input.referenceId)
+        : input.kind === 'broll_video' && input.sceneNumber != null
+          ? flowTargetKey.broll(run.id, input.sceneNumber)
+          : input.kind === 'scene_frame' && input.sceneNumber != null
+            ? flowTargetKey.frame(run.id, input.sceneNumber)
+            : `${run.id}:${input.kind}:${input.referenceId ?? input.sceneNumber ?? 'item'}`
+
+    // 3-4. Exclusão mútua POR ALVO (nunca por produção inteira):
+    // verifica fila manual, lote de referências em voo, lote de frames/B-roll em voo e jobs ativos no SQLite.
+    const existingManualTask = this.findActiveOrQueuedTaskForTarget(
+      run.id,
+      input.kind,
+      input.referenceId,
+      input.sceneNumber,
+    )
+    const existingInRefBatch =
+      input.kind === 'reference_image' &&
+      Boolean(input.referenceId && this.referenceBatchService.isRefInFlight(run.id, input.referenceId))
+    const existingInFrameBatch =
+      (input.kind === 'scene_frame' &&
+        input.sceneNumber != null &&
+        this.sceneFrameBatchService.isSceneImageInFlightForRun(run.id, input.sceneNumber)) ||
+      (input.kind === 'broll_video' &&
+        input.sceneNumber != null &&
+        this.sceneFrameBatchService.isSceneVideoInFlightForRun(run.id, input.sceneNumber))
     const existingActiveDbJob = defaultAiStudioAsyncJobManager
       .listJobsByRun(run.id, ownerUserId)
       .find(
@@ -3177,24 +3430,45 @@ export class AiStudioProductionOrchestrator {
           ((input.referenceId && j.targetRefId === input.referenceId) ||
             (input.sceneNumber != null && j.sceneNumber === input.sceneNumber && j.toolName === toolName)),
       )
-    if (existingActiveDbJob) {
-      throw new Error(
-        `Já existe o job assíncrono "${existingActiveDbJob.jobId}" (${existingActiveDbJob.status}) em andamento para este item. Aguarde ou reconcilie antes de reenviar.`,
-      )
+
+    const sameTargetAlreadyInProgress = Boolean(
+      existingManualTask || existingInRefBatch || existingInFrameBatch || existingActiveDbJob,
+    )
+    if (sameTargetAlreadyInProgress && input.requestNewVersion !== true) {
+      // Associa a solicitação ao job existente sem duplicar geração e sem bloquear o fluxo.
+      const attachJobId = existingActiveDbJob?.jobId ?? existingManualTask?.jobId ?? existingManualTask?.id ?? `active-${targetKey}`
+      const attachReqId = existingActiveDbJob?.requestId ?? existingManualTask?.requestId ?? attachJobId
+      return {
+        queuedTaskId: attachJobId,
+        requestId: attachReqId,
+        queue,
+        attachedToExisting: true,
+        status: 'already_in_progress',
+        priority: effectivePriority,
+        coexistingWithBatch,
+        message: `Já existe uma geração em andamento para "${targetLabel}"${coexistingWithBatch ? ' (lote automático ativo)' : ''}; solicitação associada ao job existente sem duplicar.`,
+      }
     }
+
     const blockingUncertain = aiStudioRepository.findBlockingUncertainJob({
       runId: run.id,
       toolName,
       sceneNumber: input.sceneNumber ?? null,
       referenceId: input.referenceId ?? null,
     })
+    let reconcileRequestId: string | null = null
     if (blockingUncertain) {
-      throw new Error(
-        `Existe uma tentativa anterior em estado incerto (${blockingUncertain.requestId}) para este item. Reconcilie o job antes de gerar novamente para evitar cobrança duplicada.`,
-      )
+      if (blockingUncertain.providerJobId?.trim()) {
+        // Reconciliar com o MESMO requestId em vez de bloquear cegamente ou duplicar pedido.
+        reconcileRequestId = blockingUncertain.requestId
+      } else {
+        throw new Error(
+          `Existe uma tentativa anterior em estado incerto (${blockingUncertain.requestId}) sem identificador remoto para este item. Reconcilie o job antes de gerar novamente para evitar cobrança duplicada.`,
+        )
+      }
     }
 
-    // Validação ao vivo obrigatória de modelos e custos reais antes de iniciar qualquer geração Google Flow (nunca confia em cache antigo)
+    // Validação de modelos e custos da conta Google Flow (reutiliza verificação ao vivo recente sem tempestade de probes)
     const isFlowGenerationKind =
       input.kind === 'reference_image' || input.kind === 'scene_frame' || input.kind === 'broll_video'
     const shouldValidateLiveBeforeEnqueue =
@@ -3204,7 +3478,7 @@ export class AiStudioProductionOrchestrator {
     if (shouldValidateLiveBeforeEnqueue) {
       const liveCaps = await this.getFlowAccountCapabilities({
         trigger: 'pre_generation',
-        forceRefresh: true,
+        forceRefresh: false,
         requireFreshLiveValidation: true,
       })
       if (!isFlowAccountSnapshotUsableForGeneration(liveCaps)) {
@@ -3242,10 +3516,11 @@ export class AiStudioProductionOrchestrator {
       }
     }
 
-    const requestId = `ui-${input.kind}-${input.referenceId || input.sceneId || input.sceneNumber || 'job'}-${Date.now()}`
-    const targetLabel = targetRefNode?.label || input.referenceId || input.sceneId || `Cena #${input.sceneNumber ?? '-'}`
+    const requestId =
+      reconcileRequestId ??
+      `ui-${input.kind}-${input.referenceId || input.sceneId || input.sceneNumber || 'job'}${input.requestNewVersion ? '-vnew' : ''}-${Date.now()}`
 
-    // Persiste o job no SQLite ANTES de confirmar enfileiramento à interface
+    // Persiste o job no SQLite + fila global persistente ANTES de confirmar enfileiramento à interface
     defaultAiStudioAsyncJobManager.clearRunCancellationFlag(run.id)
     const persistedJob = await defaultAiStudioAsyncJobManager.createOrResumeJob({
       requestId,
@@ -3255,13 +3530,42 @@ export class AiStudioProductionOrchestrator {
       toolName,
       targetRefId: input.referenceId ?? null,
       sceneNumber: input.sceneNumber ?? null,
-      initialStageLabel: `Na fila (${queue}) — ${targetLabel}`,
+      initialStageLabel: coexistingWithBatch
+        ? `Na fila (${effectivePriority}, lote ativo) — ${targetLabel}`
+        : `Na fila (${queue}) — ${targetLabel}`,
     })
     const taskId = persistedJob.jobId
+    const queuePriorityNum = effectivePriority === 'manual' ? 10 : effectivePriority === 'batch' ? 100 : 200
+    persistentProductionQueueStore.enqueueItem({
+      id: taskId,
+      queueKind: queue,
+      ownerUserId,
+      projectId: run.projectId,
+      runId: run.id,
+      jobId: taskId,
+      requestId,
+      targetKey,
+      priority: queuePriorityNum,
+      status: 'queued',
+      workflowPreset: input.kind === 'lipsync_video' ? normalizeLtxWorkflowPreset(run.lipsyncWorkflowPreset) : null,
+      payload: {
+        kind: input.kind,
+        referenceId: input.referenceId ?? null,
+        sceneNumber: input.sceneNumber ?? null,
+        sceneId: input.sceneId ?? null,
+        requestNewVersion: Boolean(input.requestNewVersion),
+        priority: effectivePriority,
+      },
+    })
 
     const settleRunAfterTask = (outcome: 'ok' | 'failed', errCode?: string, errMsg?: string) => {
+      // Se um lote automático ainda está em andamento para esta produção, NÃO altera o estado geral
+      // nem derruba o lote: ele continua avançando normalmente.
+      const batchStillRunning =
+        this.referenceBatchService.isBatchRunningInProcess(run.id) ||
+        this.sceneFrameBatchService.isBatchRunning(run.id)
       const hasOtherTasks = this.hasActiveOrQueuedTaskForRun(run.id, taskId)
-      if (hasOtherTasks) {
+      if (hasOtherTasks || batchStillRunning) {
         this.emitRunUpdated(run.id, ownerUserId, 'generating')
         return
       }
@@ -3292,14 +3596,22 @@ export class AiStudioProductionOrchestrator {
     const task: QueuedTask = {
       id: taskId,
       jobId: taskId,
+      requestId,
       runId: run.id,
       ownerUserId,
       queue,
+      kind: input.kind,
+      priority: effectivePriority,
       targetRefId: input.referenceId,
       sceneNumber: input.sceneNumber,
       cancelled: false,
       fn: async () => {
         if (task.cancelled || this.pausedRuns.has(run.id)) {
+          persistentProductionQueueStore.updateItem(taskId, {
+            status: 'cancelled',
+            finishedAt: new Date().toISOString(),
+            lastError: 'JOB_CANCELLED_OR_PAUSED',
+          })
           await defaultAiStudioAsyncJobManager.failJob({
             jobId: taskId,
             errorCode: 'JOB_CANCELLED_OR_PAUSED',
@@ -3309,6 +3621,10 @@ export class AiStudioProductionOrchestrator {
           return
         }
 
+        persistentProductionQueueStore.updateItem(taskId, {
+          status: 'running',
+          startedAt: new Date().toISOString(),
+        })
         aiStudioRepository.updateRunStatus(run.id, {
           status: 'producing',
           productionState: 'generating',
@@ -3320,11 +3636,11 @@ export class AiStudioProductionOrchestrator {
           status: 'running',
           checkpoint: `executing_${input.kind}`,
           progressPercent: 5,
-          stageLabel: `Iniciando execução no provedor (${targetLabel})`,
+          stageLabel: `Aguardando provedor (${effectivePriority}) — ${targetLabel}`,
         })
         this.emitRunUpdated(run.id, ownerUserId, 'generating')
 
-        const maxAttempts = 2
+        const maxAttempts = isFlowGenerationKind ? 4 : 2
         let attempt = 0
         const taskStartedAtMs = Date.now()
         let resolvedImagePath = input.imagePath?.trim() || undefined
@@ -3362,14 +3678,43 @@ export class AiStudioProductionOrchestrator {
             const genDur = Number((scene.genEndSec - scene.genStartSec).toFixed(3))
             if (Number.isFinite(genDur) && genDur > 0.2) resolvedAudioDurationSec = genDur
           }
-          const presetRaw = (run.lipsyncWorkflowPreset || 'ltx-2.5').toLowerCase()
           resolvedWorkflowSelection = {
-            preset: presetRaw.includes('2.3') || presetRaw.includes('23') ? 'ltx-2.3' : 'ltx-2.5',
+            preset: normalizeLtxWorkflowPreset(run.lipsyncWorkflowPreset),
           }
         }
 
         while (attempt < maxAttempts) {
           attempt += 1
+          persistentProductionQueueStore.updateItem(taskId, { attempts: attempt })
+
+          // Adquire slot no governador global Flow com prioridade (ex.: `manual` > `batch`, com exclusão mútua por alvo).
+          let governorLease: FlowDispatchLease | null = null
+          if (isFlowGenerationKind && !input.mockMode) {
+            try {
+              governorLease = await this.flowGovernor.acquire({
+                runId: run.id,
+                kind: input.kind === 'broll_video' ? 'video' : 'image',
+                priority: effectivePriority,
+                targetKey,
+                label: targetLabel,
+                signal: {
+                  get aborted() {
+                    return task.cancelled
+                  },
+                },
+              })
+            } catch (abortErr) {
+              if (abortErr instanceof FlowDispatchAbortedError) {
+                persistentProductionQueueStore.updateItem(taskId, {
+                  status: 'cancelled',
+                  finishedAt: new Date().toISOString(),
+                })
+                return
+              }
+              throw abortErr
+            }
+          }
+
           let res: Awaited<ReturnType<AtlasToolsExecutor['execute']>>
           try {
             res = await this.executor.execute(
@@ -3422,6 +3767,7 @@ export class AiStudioProductionOrchestrator {
             )
           } catch (execErr) {
             const errMsg = execErr instanceof Error ? execErr.message : String(execErr)
+            governorLease?.release({ ok: false, category: classifyFlowError({ message: errMsg }).category })
             logger.error('ai_studio.generation.unhandled_exception', {
               runId: run.id,
               taskId,
@@ -3429,6 +3775,11 @@ export class AiStudioProductionOrchestrator {
               toolName,
               referenceId: input.referenceId ?? null,
               error: errMsg,
+            })
+            persistentProductionQueueStore.updateItem(taskId, {
+              status: 'failed',
+              lastError: errMsg,
+              finishedAt: new Date().toISOString(),
             })
             const curJob = defaultAiStudioAsyncJobManager.getJob(taskId)
             if (curJob && curJob.status !== 'failed' && curJob.status !== 'completed') {
@@ -3444,8 +3795,7 @@ export class AiStudioProductionOrchestrator {
           }
 
           if (res.status === 'ok' || res.status === 'accepted') {
-            // Uma geração REAL só é concluída quando a mídia correspondente existe e foi registrada nesta tarefa.
-            // `accepted` (resposta de reserva/simulação) nunca conclui uma geração real.
+            governorLease?.release({ ok: true })
             const mediaCheck = input.mockMode
               ? { ok: true as const }
               : res.status === 'accepted'
@@ -3463,6 +3813,11 @@ export class AiStudioProductionOrchestrator {
                 toolName,
                 status: res.status,
                 errorCode: mediaCheck.code,
+              })
+              persistentProductionQueueStore.updateItem(taskId, {
+                status: 'failed',
+                lastError: `[${mediaCheck.code}] ${mediaCheck.message}`,
+                finishedAt: new Date().toISOString(),
               })
               const curJobMissing = defaultAiStudioAsyncJobManager.getJob(taskId)
               if (curJobMissing && curJobMissing.status !== 'failed' && curJobMissing.status !== 'completed') {
@@ -3485,6 +3840,12 @@ export class AiStudioProductionOrchestrator {
                 result: (res.data as Record<string, unknown>) ?? { status: res.status },
               })
             }
+            persistentProductionQueueStore.updateItem(taskId, {
+              status: 'completed',
+              lastError: null,
+              finishedAt: new Date().toISOString(),
+              result: { providerJobId: res.jobId ?? null, confirmedCredits: res.cost?.confirmedCredits ?? null },
+            })
             logger.info('ai_studio.generation.completed', {
               runId: run.id,
               taskId,
@@ -3500,9 +3861,11 @@ export class AiStudioProductionOrchestrator {
 
           const errCode = res.error?.code ?? 'GENERATION_FAILED'
           const errMsg = res.error?.message || 'Falha na geração'
+          const errCls = classifyFlowError({ code: errCode, message: errMsg })
+          governorLease?.release({ ok: false, category: errCls.category })
           const canRetry =
-            res.status === 'retryable_error' &&
-            errCode === 'FLOW_SESSION_BUSY' &&
+            !errCls.permanent &&
+            (res.status === 'retryable_error' || errCls.infrastructure) &&
             attempt < maxAttempts
           if (!canRetry) {
             logger.error('ai_studio.generation.failed', {
@@ -3514,6 +3877,12 @@ export class AiStudioProductionOrchestrator {
               status: res.status,
               errorCode: errCode,
               errorMessage: errMsg,
+              category: errCls.category,
+            })
+            persistentProductionQueueStore.updateItem(taskId, {
+              status: 'failed',
+              lastError: `[${errCode}] ${errMsg}`,
+              finishedAt: new Date().toISOString(),
             })
             const curJob = defaultAiStudioAsyncJobManager.getJob(taskId)
             if (curJob && curJob.status !== 'failed' && curJob.status !== 'completed') {
@@ -3528,22 +3897,50 @@ export class AiStudioProductionOrchestrator {
             this.emitJobUpdated(run.id, taskId, 'failed', `[${errCode}] ${errMsg}`)
             return
           }
+          const retryWaitMs = process.env.VITEST === 'true'
+            ? Math.min(80, computeFlowRetryDelayMs(errCls.category, attempt) / 200)
+            : computeFlowRetryDelayMs(errCls.category, attempt)
+          persistentProductionQueueStore.updateItem(taskId, {
+            status: 'waiting_retry',
+            nextAttemptAt: new Date(Date.now() + retryWaitMs).toISOString(),
+            lastError: `[${errCode}] ${errMsg}`,
+          })
           await defaultAiStudioAsyncJobManager.recordCheckpoint({
             jobId: taskId,
             status: 'running',
-            checkpoint: 'retry_after_session_busy',
+            checkpoint: `retry_${errCls.category}`,
             progressPercent: 10,
-            stageLabel: `Sessão Flow ocupada — nova tentativa (${attempt + 1}/${maxAttempts})`,
+            stageLabel: `${errCls.userLabel} — nova tentativa (${attempt + 1}/${maxAttempts})`,
           })
-          await new Promise((r) => setTimeout(r, 2_500))
+          await new Promise((r) => setTimeout(r, Math.max(5, Math.round(retryWaitMs))))
         }
       },
     }
 
-    this.queues[queue].push(task)
+    // Prioridade na fila: pedidos manuais entram à frente de tarefas batch/background.
+    if (effectivePriority === 'manual') {
+      const insertAt = this.queues[queue].findIndex((t) => t.priority !== 'manual')
+      if (insertAt === -1) this.queues[queue].push(task)
+      else this.queues[queue].splice(insertAt, 0, task)
+    } else {
+      this.queues[queue].push(task)
+    }
     this.emitRunUpdated(run.id, ownerUserId, 'generating')
     void this.drainQueue(queue)
-    return { queuedTaskId: taskId, requestId, queue }
+    return {
+      queuedTaskId: taskId,
+      requestId,
+      queue,
+      attachedToExisting: false,
+      status: input.requestNewVersion ? 'scheduled_new_version' : 'queued',
+      priority: effectivePriority,
+      coexistingWithBatch,
+      message: input.requestNewVersion
+        ? `Nova versão agendada para "${targetLabel}" sem sobrescrever a versão ativa.`
+        : coexistingWithBatch
+          ? `"${targetLabel}" enfileirado com prioridade ${effectivePriority} — o lote automático continua em execução.`
+          : `"${targetLabel}" enfileirado para geração.`,
+    }
   }
 
   /**
@@ -3562,12 +3959,21 @@ export class AiStudioProductionOrchestrator {
       useNetworkVolume?: boolean
       networkVolumeId?: string
       dataCenterIds?: string[]
+      /** Versão LTX explícita; quando omitida usa `run.lipsyncWorkflowPreset` (padrão `ltx-2.5`, sem fallback silencioso). */
+      workflowPreset?: 'ltx-2.3' | 'ltx-2.5'
+      /** Prioridade na fila global multiprojeto ComfyUI (menor número = maior prioridade; padrão 100). */
+      priority?: number
+      /** Registro explícito da confirmação de custo de GPU paga. */
+      confirmPaidGpuCost?: boolean
+      estimatedGpuMinutes?: number | null
+      estimatedCostUsd?: number | null
+      gpuLabel?: string | null
     },
-  ): { queuedTaskId: string; batchRequestId: string; sceneCount: number; queue: ProviderQueueKind } {
+  ): { queuedTaskId: string; batchRequestId: string; sceneCount: number; queue: ProviderQueueKind; workflowPreset: 'ltx-2.3' | 'ltx-2.5' } {
     const run = this.assertRunAccess(runId, ownerUserId)
     const project = projectRepository.get(run.projectId)
     if (!project) throw new Error('Projeto não encontrado.')
-    const approval = aiStudioRepository.ensureRunExecutionLedgerAnchor({
+    aiStudioRepository.ensureRunExecutionLedgerAnchor({
       ownerUserId,
       projectId: run.projectId,
       runId: run.id,
@@ -3645,75 +4051,47 @@ export class AiStudioProductionOrchestrator {
       }
     })
 
-    // Clipe com IA usa exclusivamente LTX-2.5 (nunca LTX-2.3 como fallback; 2.3 fica no módulo manual).
-    const workflowSelection: { preset: 'ltx-2.5' | 'ltx-2.3' } = { preset: 'ltx-2.5' }
-    const taskId = crypto.randomUUID()
-    const task: QueuedTask = {
-      id: taskId,
-      runId: run.id,
+    // Preserva o preset LTX da produção (congelado no item da fila; sem fallback silencioso entre versões).
+    const workflowPreset = normalizeLtxWorkflowPreset(input.workflowPreset ?? run.lipsyncWorkflowPreset)
+    const queuedItem = this.comfyCoordinator.enqueueProjectBatch({
+      batchRequestId,
       ownerUserId,
-      queue: 'comfy_lipsync',
-      cancelled: false,
-      fn: async () => {
-        if (task.cancelled || this.pausedRuns.has(run.id)) return
-        aiStudioRepository.updateRunStatus(run.id, {
-          status: 'producing',
-          productionState: 'generating',
-          lastCheckpointStep: `executing_lipsync_batch_${workflowSelection.preset}`,
-        })
-        this.emitJobUpdated(
-          run.id,
-          taskId,
-          'running',
-          `Processando lote de ${batchScenes.length} cenas na mesma GPU (${workflowSelection.preset.toUpperCase()})`,
-        )
-        const res = await defaultComfyLipsyncService.executeLipsyncBatch({
-          batchRequestId,
-          ownerUserId,
-          projectId: run.projectId,
-          runId: run.id,
-          approval,
-          scenes: batchScenes,
-          workflowSelection,
-          allowTemporaryPodCreation: input.allowTemporaryPodCreation === true,
-          temporaryPodGpuAllowlist: input.temporaryPodGpuAllowlist,
-          terminateTemporaryPodOnFinish: input.terminateTemporaryPodOnFinish !== false,
-          useNetworkVolume: input.useNetworkVolume,
-          networkVolumeId: input.networkVolumeId,
-          dataCenterIds: input.dataCenterIds,
-          autonomousApproval: run.autonomyLevel === 'autonomous_bounded',
-          maxQcRegenerationsPerScene: 1,
-        })
-        if (res.status === 'ok' || res.completedCount > 0) {
-          this.emitJobUpdated(
-            run.id,
-            taskId,
-            res.status === 'ok' ? 'completed' : 'failed',
-            `Lote ${workflowSelection.preset.toUpperCase()}: ${res.completedCount}/${res.totalRequested} concluída(s) na mesma sessão GPU`,
-          )
-          this.emitRunUpdated(run.id, ownerUserId, 'quality_review')
-          this.scheduleAutonomousAdvance(run.id, ownerUserId, 'performances_batch_finished')
-        } else {
-          this.emitJobUpdated(
-            run.id,
-            taskId,
-            'failed',
-            res.sceneResults[0]?.errorMessage || 'Falha no lote multi-cena ComfyUI.',
-          )
-          this.emitRunUpdated(run.id, ownerUserId)
-        }
+      projectId: run.projectId,
+      runId: run.id,
+      projectName: project.name,
+      workflowPreset,
+      gpuAllowlist: input.temporaryPodGpuAllowlist,
+      useNetworkVolume: input.useNetworkVolume,
+      networkVolumeId: input.networkVolumeId,
+      dataCenterIds: input.dataCenterIds,
+      allowTemporaryPodCreation: input.allowTemporaryPodCreation === true,
+      terminateTemporaryPodOnFinish: input.terminateTemporaryPodOnFinish !== false,
+      authorization: {
+        authorizationId: input.authorizationId ?? null,
+        confirmedPaidGpuCost: input.confirmPaidGpuCost ?? input.allowTemporaryPodCreation === true,
+        confirmedAtIso: new Date().toISOString(),
+        estimatedGpuMinutes: input.estimatedGpuMinutes ?? null,
+        estimatedCostUsd: input.estimatedCostUsd ?? null,
+        gpuLabel: input.gpuLabel ?? null,
       },
-    }
-
-    this.queues.comfy_lipsync.push(task)
+      autonomousApproval: run.autonomyLevel === 'autonomous_bounded',
+      maxQcRegenerationsPerScene: 1,
+      priority: input.priority,
+      scenes: batchScenes,
+    })
     this.emitJobUpdated(
       run.id,
-      taskId,
+      queuedItem.id,
       'queued',
-      `Lote de ${batchScenes.length} cenas na fila comfy_lipsync (${workflowSelection.preset.toUpperCase()})`,
+      `Lote de ${batchScenes.length} cenas na fila global ComfyUI (${workflowPreset.toUpperCase()})`,
     )
-    void this.drainQueue('comfy_lipsync')
-    return { queuedTaskId: taskId, batchRequestId, sceneCount: batchScenes.length, queue: 'comfy_lipsync' }
+    return {
+      queuedTaskId: queuedItem.id,
+      batchRequestId,
+      sceneCount: batchScenes.length,
+      queue: 'comfy_lipsync',
+      workflowPreset,
+    }
   }
 
   /**
@@ -3854,6 +4232,10 @@ export class AiStudioProductionOrchestrator {
       useNetworkVolume: input.useNetworkVolume,
       networkVolumeId: input.networkVolumeId,
       dataCenterIds: input.dataCenterIds,
+      confirmPaidGpuCost: true,
+      estimatedGpuMinutes: plan.estimate.estimatedGpuMinutes,
+      estimatedCostUsd: plan.estimate.gpu?.estimatedCostUsd ?? null,
+      gpuLabel: plan.estimate.gpu?.selected?.gpuId ?? null,
     })
     return { plan, queued }
   }
@@ -3962,7 +4344,10 @@ export class AiStudioProductionOrchestrator {
         return { action: 'waiting_broll', detail: missingBroll.map((s) => String(s.attributes?.sceneId || s.sceneNumber)).join(', ') }
       }
       if (missingPerformances.length > 0) {
-        if (this.queues.comfy_lipsync.some((t) => t.runId === run.id && !t.cancelled) || this.runningQueues.comfy_lipsync) {
+        if (
+          this.queues.comfy_lipsync.some((t) => t.runId === run.id && !t.cancelled) ||
+          this.comfyCoordinator.hasPendingOrRunningForRun(run.id)
+        ) {
           return { action: 'waiting_performances' }
         }
         aiStudioRepository.updateRunStatus(run.id, {
@@ -4064,6 +4449,8 @@ export class AiStudioProductionOrchestrator {
   pauseRun(runId: string, ownerUserId: string) {
     this.assertRunAccess(runId, ownerUserId)
     this.pausedRuns.add(runId)
+    this.flowGovernor.pauseRun(runId)
+    this.comfyCoordinator.pauseRun(runId)
     if (this.referenceBatchService.isBatchRunning(runId)) {
       this.referenceBatchService.pauseBatch(runId, ownerUserId)
     }
@@ -4078,6 +4465,8 @@ export class AiStudioProductionOrchestrator {
   resumeRun(runId: string, ownerUserId: string) {
     this.assertRunAccess(runId, ownerUserId)
     this.pausedRuns.delete(runId)
+    this.flowGovernor.resumeRun(runId)
+    this.comfyCoordinator.resumeRun(runId)
     aiStudioRepository.updateRunStatus(runId, { productionState: 'generating', lastCheckpointStep: 'resumed_by_user' })
     this.emitRunUpdated(runId, ownerUserId, 'generating')
     for (const q of ['flow_image', 'flow_video', 'comfy_lipsync'] as ProviderQueueKind[]) {
@@ -4093,10 +4482,17 @@ export class AiStudioProductionOrchestrator {
       this.sceneFrameBatchService.cancelBatch(runId, ownerUserId)
       cancelledCount += 1
     }
+    cancelledCount += this.flowGovernor.cancelWaiting(runId)
+    cancelledCount += this.comfyCoordinator.cancelRun(runId)
     for (const q of ['flow_image', 'flow_video', 'comfy_lipsync'] as ProviderQueueKind[]) {
       for (const task of this.queues[q]) {
         if (task.runId === runId && !task.cancelled) {
           task.cancelled = true
+          persistentProductionQueueStore.updateItem(task.id, {
+            status: 'cancelled',
+            finishedAt: new Date().toISOString(),
+            lastError: 'Cancelado pelo usuário.',
+          })
           cancelledCount += 1
         }
       }
@@ -4104,6 +4500,96 @@ export class AiStudioProductionOrchestrator {
     }
     this.emitRunUpdated(runId, ownerUserId)
     return { cancelledCount, snapshot: this.getWorkspaceSnapshot(runId, ownerUserId) }
+  }
+
+  /** Estado global da fábrica multiprojeto (governador Flow + fila persistente ComfyUI/RunPod). */
+  getFactoryStatus(): {
+    flowGovernor: ReturnType<FlowDispatchGovernor['getSnapshot']>
+    comfyQueue: ComfyMultiProjectQueueSnapshot
+  } {
+    return {
+      flowGovernor: this.flowGovernor.getSnapshot(),
+      comfyQueue: this.comfyCoordinator.getSnapshot(),
+    }
+  }
+
+  setComfyQueuePriority(itemId: string, priority: number) {
+    return this.comfyCoordinator.setPriority(itemId, priority)
+  }
+
+  cancelComfyQueueItem(itemId: string): boolean {
+    return this.comfyCoordinator.cancelItem(itemId)
+  }
+
+  /**
+   * Recuperação automática no boot (Seção 18):
+   * 1. Restaura itens `running` das filas persistentes sem duplicar gerações já concluídas;
+   * 2. Reconcilia lotes de referências e frames interrompidos por reinicialização (`pauseReason === 'restart_interrupted'`
+   *    ou `'provider_unavailable'`) e retoma produções autorizadas;
+   * 3. IGNORA produções pausadas explicitamente pelo usuário (`pauseReason === 'user'` ou `paused_by_user`).
+   */
+  async restorePersistedQueuesOnBoot(opts: { autoResumeInterruptedBatches?: boolean } = {}): Promise<{
+    recoveredComfyItems: number
+    resumedReferenceBatches: string[]
+    resumedSceneFrameBatches: string[]
+    skippedUserPausedRuns: string[]
+  }> {
+    const recoveredComfy = this.comfyCoordinator.recoverOnBoot({ autoStart: true })
+    persistentProductionQueueStore.recoverRunningItemsOnBoot('flow_image')
+    persistentProductionQueueStore.recoverRunningItemsOnBoot('flow_video')
+
+    const resumedReferenceBatches: string[] = []
+    const resumedSceneFrameBatches: string[] = []
+    const skippedUserPausedRuns: string[] = []
+
+    if (opts.autoResumeInterruptedBatches !== false) {
+      const runs = persistentProductionQueueStore.listRecentRunsForBootRecovery(50)
+      for (const run of runs) {
+        if (run.productionState === 'paused' || run.lastCheckpointStep === 'paused_by_user') {
+          skippedUserPausedRuns.push(run.id)
+          continue
+        }
+        const refBatch = this.referenceBatchService.getReconciledBatch(run.id, run.ownerUserId)
+        if (
+          refBatch &&
+          refBatch.status === 'paused' &&
+          (refBatch.pauseReason === 'restart_interrupted' || refBatch.pauseReason === 'provider_unavailable')
+        ) {
+          try {
+            await this.referenceBatchService.resumeBatch(run.id, run.ownerUserId)
+            resumedReferenceBatches.push(run.id)
+          } catch (err) {
+            logger.warn('ai_studio.boot_recovery.ref_batch_resume_deferred', {
+              runId: run.id,
+              error: err instanceof Error ? err.message : String(err),
+            })
+          }
+        }
+        const frameBatch = this.sceneFrameBatchService.getReconciledBatch(run.id, run.ownerUserId)
+        if (
+          frameBatch &&
+          frameBatch.status === 'paused' &&
+          (frameBatch.pauseReason === 'restart_interrupted' || frameBatch.pauseReason === 'provider_unavailable')
+        ) {
+          try {
+            await this.sceneFrameBatchService.resumeBatch(run.id, run.ownerUserId)
+            resumedSceneFrameBatches.push(run.id)
+          } catch (err) {
+            logger.warn('ai_studio.boot_recovery.frame_batch_resume_deferred', {
+              runId: run.id,
+              error: err instanceof Error ? err.message : String(err),
+            })
+          }
+        }
+      }
+    }
+
+    return {
+      recoveredComfyItems: recoveredComfy.length,
+      resumedReferenceBatches,
+      resumedSceneFrameBatches,
+      skippedUserPausedRuns,
+    }
   }
 
   async reconcileExternalJob(

@@ -1395,12 +1395,15 @@ describe('SceneFrameBatchService — Geração automática em lote de todos os f
     await orchestrator.resumeSceneFrameBatch(run.id, owner)
     await secondSubmitEnteredPromise
 
-    await expect(
-      orchestrator.enqueueGeneration(run.id, owner, {
-        kind: 'scene_frame',
-        sceneNumber: 2,
-      }),
-    ).rejects.toThrow(/lote automático de frames/i)
+    // Seção 3: solicitação manual para o MESMO alvo já em execução no lote não bloqueia com erro
+    // "Pause o lote" — associa-se ao trabalho existente sem duplicar submissões (capturedSubmits permanece 1).
+    const attachedFrame = await orchestrator.enqueueGeneration(run.id, owner, {
+      kind: 'scene_frame',
+      sceneNumber: 2,
+    })
+    expect(attachedFrame.attachedToExisting).toBe(true)
+    expect(attachedFrame.status).toBe('already_in_progress')
+    expect(attachedFrame.coexistingWithBatch).toBe(true)
 
     releaseSecondSubmit()
 
@@ -2448,13 +2451,14 @@ describe('SceneFrameBatchService — Geração automática em lote de todos os f
     await orchestrator.resumeSceneFrameBatch(run.id, owner)
     await videoEnteredPromise
 
-    // 3. Enquanto o lote automático roda, enfileiramento manual paralelo de broll_video é bloqueado!
-    await expect(
-      orchestrator.enqueueGeneration(run.id, owner, {
-        kind: 'broll_video',
-        sceneNumber: 2,
-      }),
-    ).rejects.toThrow(/lote automático/i)
+    // 3. Seção 3: solicitação manual para o MESMO B-roll em execução no lote associa-se sem duplicar nem bloquear!
+    const attachedBroll = await orchestrator.enqueueGeneration(run.id, owner, {
+      kind: 'broll_video',
+      sceneNumber: 2,
+    })
+    expect(attachedBroll.attachedToExisting).toBe(true)
+    expect(attachedBroll.status).toBe('already_in_progress')
+    expect(attachedBroll.coexistingWithBatch).toBe(true)
 
     releaseVideoGate()
 

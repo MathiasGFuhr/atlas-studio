@@ -197,6 +197,18 @@ export type ExecuteLipsyncBatchInput = {
    * `null` desativa explicitamente (aprovação apenas técnica).
    */
   performanceMultimodalReviewer?: PerformanceMultimodalReviewer | null
+  /**
+   * Sessão GPU já provisionada e compatível vinda da fila global multiprojeto (reaproveitamento
+   * de Pod/GPU/Network Volume entre produções consecutivas sem recriar Pod nem redownload de modelos).
+   */
+  initialSession?: ActiveLipsyncGpuSession | null
+  /**
+   * Avaliado ao final do lote, antes do `finally`: se devolver `true` (há outra produção compatível
+   * e autorizada pronta na fila agora), mantém o Pod vivo e devolve `retainedSession` ao coordenador
+   * multiprojeto, que assume a obrigação de encerramento em `finally`. Quando `false` ou ausente, o
+   * Pod temporário é encerrado imediatamente (nunca fica ocioso).
+   */
+  shouldKeepSessionAlive?: (session: ActiveLipsyncGpuSession) => boolean
 }
 
 export type ComfyLipsyncBatchResult = {
@@ -234,9 +246,11 @@ export type ComfyLipsyncBatchResult = {
     detail: string
   } | null
   runpodBillingSnapshot?: RunpodPodBillingResponse | null
+  /** Presente apenas quando `shouldKeepSessionAlive` retornou `true` para handoff ao próximo projeto compatível. */
+  retainedSession?: ActiveLipsyncGpuSession | null
 }
 
-type ActiveLipsyncGpuSession = {
+export type ActiveLipsyncGpuSession = {
   comfyUrl: string
   /** Token mantido exclusivamente em RAM durante a sessão multi-cena; jamais serializado. */
   authToken: string
@@ -1733,12 +1747,17 @@ export class ComfyLipsyncExecutionService {
           let chosenGpuOption = gpuOptions[0]!
           let createError: unknown = null
 
-          // Higiene preventiva: remove exclusivamente eventuais Pods temporários órfãos de tentativas anteriores
-          // (`atlas-pilot-temp-*` em `EXITED`). JAMAIS toca em Pods manuais/pré-existentes do usuário.
+          // Higiene preventiva: remove exclusivamente eventuais Pods temporários órfãos registrados por este perfil
+          // (`atlas-pilot-temp-*` em `EXITED` sem lease ativa no watchdog). JAMAIS toca em Pods manuais ou em uso.
           try {
             const existingAll = await rp.listPods()
             for (const orphan of existingAll) {
-              if (isTemporaryPilotPodName(orphan.name) && String(orphan.status ?? '').toUpperCase() === 'EXITED') {
+              if (
+                isTemporaryPilotPodName(orphan.name) &&
+                String(orphan.status ?? '').toUpperCase() === 'EXITED' &&
+                !watchdog.listLeases().some((l) => l.podId === orphan.id && !l.stoppedAtIso) &&
+                Boolean(this.tempPodRegistry.get(orphan.name) || this.tempPodRegistry.getByPodId(orphan.id))
+              ) {
                 await rp.terminatePod(orphan.id).catch(() => undefined)
               }
             }
@@ -2516,7 +2535,8 @@ export class ComfyLipsyncExecutionService {
       }
     }
 
-    let activeSession: ActiveLipsyncGpuSession | null = null
+    let activeSession: ActiveLipsyncGpuSession | null = input.initialSession ?? null
+    let retainedSession: ActiveLipsyncGpuSession | null = null
     let stopReport: ReturnType<RunpodPilotWatchdog['listLeases']>[number] | null = null
     let tempPodCleanup: ComfyLipsyncBatchResult['tempPodCleanup'] = null
     let runpodBillingSnapshot: RunpodPodBillingResponse | null = null
@@ -2685,61 +2705,19 @@ export class ComfyLipsyncExecutionService {
       }
     } finally {
       const sess = activeSession as ActiveLipsyncGpuSession | null
-      if (sess?.startedPodId) {
-        stopReport = await watchdog
-          .stopPilotPod(sess.startedPodId, `lipsync_batch_${input.batchRequestId}_finished`)
-          .catch(() => null)
-      }
-      if (
-        sess?.createdTempPodId &&
-        sess.createdTempPodName &&
-        isTemporaryPilotPodName(sess.createdTempPodName) &&
-        input.terminateTemporaryPodOnFinish !== false &&
-        sess.runpodClient
-      ) {
-        const podId = sess.createdTempPodId
-        const podName = sess.createdTempPodName
-        try {
-          await sess.runpodClient.terminatePod(podId)
-          let verified = false
-          for (let attempt = 0; attempt < 8; attempt += 1) {
-            try {
-              const p = await sess.runpodClient.getPod(podId)
-              if (String(p?.status ?? '').toUpperCase() === 'TERMINATED') {
-                verified = true
-                break
-              }
-            } catch {
-              verified = true
-              break
-            }
-            await new Promise((r) => setTimeout(r, 2_000))
-          }
-          tempPodCleanup = {
-            podId,
-            podName,
-            terminated: true,
-            verified,
-            detail: verified
-              ? `Pod temporário ${podName} (${podId}) excluído e confirmado após lote multi-cena.`
-              : `Exclusão do Pod temporário ${podName} (${podId}) solicitada após lote multi-cena.`,
-          }
-          this.tempPodRegistry.markFinished(podId, { verified, detail: tempPodCleanup.detail })
-        } catch (err) {
-          tempPodCleanup = {
-            podId,
-            podName,
-            terminated: false,
-            verified: false,
-            detail: `Falha ao excluir Pod temporário ${podId}: ${err instanceof Error ? err.message : String(err)}`,
-          }
-          this.tempPodRegistry.markFinished(podId, { verified: false, detail: tempPodCleanup.detail })
-        }
-      }
-      if (sess?.runpodClient && typeof sess.runpodClient.listPodBilling === 'function') {
-        runpodBillingSnapshot = await sess.runpodClient
-          .listPodBilling({ lastN: 24, bucketSize: 'hour' })
-          .catch(() => null)
+      const keepAliveForNextProject = Boolean(
+        sess?.comfyUrl && input.shouldKeepSessionAlive?.(sess) === true,
+      )
+      if (keepAliveForNextProject && sess) {
+        retainedSession = sess
+      } else if (sess) {
+        const teardown = await this.teardownRetainedSession(sess, {
+          reason: `lipsync_batch_${input.batchRequestId}_finished`,
+          terminateTemporaryPod: input.terminateTemporaryPodOnFinish !== false,
+        })
+        stopReport = teardown.stopReport
+        tempPodCleanup = teardown.tempPodCleanup
+        runpodBillingSnapshot = teardown.runpodBillingSnapshot
       }
     }
 
@@ -2761,7 +2739,7 @@ export class ComfyLipsyncExecutionService {
       completedCount,
       failedCount,
       skippedCount,
-      reusedSingleGpuSession: completedCount > 1 && Boolean(finalSess?.comfyUrl),
+      reusedSingleGpuSession: (completedCount > 1 || Boolean(input.initialSession)) && Boolean(finalSess?.comfyUrl),
       podId: finalSess?.selectedPod?.id ?? null,
       podName: finalSess?.selectedPod?.name ?? null,
       gpuType: finalSess?.selectedPod?.gpuType ?? null,
@@ -2772,7 +2750,82 @@ export class ComfyLipsyncExecutionService {
       stopReport,
       tempPodCleanup,
       runpodBillingSnapshot,
+      retainedSession,
     }
+  }
+
+  /**
+   * Encerra com segurança uma sessão GPU retida (stop via watchdog + terminate verificado apenas para
+   * Pods temporários `atlas-pilot-temp-*` de propriedade comprovada; Pods manuais nunca são terminados).
+   */
+  async teardownRetainedSession(
+    sess: ActiveLipsyncGpuSession,
+    opts: { reason: string; terminateTemporaryPod?: boolean },
+  ): Promise<{
+    stopReport: ReturnType<RunpodPilotWatchdog['listLeases']>[number] | null
+    tempPodCleanup: ComfyLipsyncBatchResult['tempPodCleanup']
+    runpodBillingSnapshot: RunpodPodBillingResponse | null
+  }> {
+    const watchdog = this.deps.watchdog ?? defaultRunpodPilotWatchdog
+    let stopReport: ReturnType<RunpodPilotWatchdog['listLeases']>[number] | null = null
+    let tempPodCleanup: ComfyLipsyncBatchResult['tempPodCleanup'] = null
+    let runpodBillingSnapshot: RunpodPodBillingResponse | null = null
+
+    if (sess.startedPodId) {
+      stopReport = await watchdog.stopPilotPod(sess.startedPodId, opts.reason).catch(() => null)
+    }
+    if (
+      sess.createdTempPodId &&
+      sess.createdTempPodName &&
+      isTemporaryPilotPodName(sess.createdTempPodName) &&
+      opts.terminateTemporaryPod !== false &&
+      sess.runpodClient
+    ) {
+      const podId = sess.createdTempPodId
+      const podName = sess.createdTempPodName
+      try {
+        await sess.runpodClient.terminatePod(podId)
+        let verified = false
+        for (let attempt = 0; attempt < 8; attempt += 1) {
+          try {
+            const p = await sess.runpodClient.getPod(podId)
+            if (String(p?.status ?? '').toUpperCase() === 'TERMINATED') {
+              verified = true
+              break
+            }
+          } catch {
+            verified = true
+            break
+          }
+          await new Promise((r) => setTimeout(r, 2_000))
+        }
+        tempPodCleanup = {
+          podId,
+          podName,
+          terminated: true,
+          verified,
+          detail: verified
+            ? `Pod temporário ${podName} (${podId}) excluído e confirmado (${opts.reason}).`
+            : `Exclusão do Pod temporário ${podName} (${podId}) solicitada (${opts.reason}).`,
+        }
+        this.tempPodRegistry.markFinished(podId, { verified, detail: tempPodCleanup.detail })
+      } catch (err) {
+        tempPodCleanup = {
+          podId,
+          podName,
+          terminated: false,
+          verified: false,
+          detail: `Falha ao excluir Pod temporário ${podId}: ${err instanceof Error ? err.message : String(err)}`,
+        }
+        this.tempPodRegistry.markFinished(podId, { verified: false, detail: tempPodCleanup.detail })
+      }
+    }
+    if (sess.runpodClient && typeof sess.runpodClient.listPodBilling === 'function') {
+      runpodBillingSnapshot = await sess.runpodClient
+        .listPodBilling({ lastN: 24, bucketSize: 'hour' })
+        .catch(() => null)
+    }
+    return { stopReport, tempPodCleanup, runpodBillingSnapshot }
   }
 }
 

@@ -78,6 +78,8 @@ const EnqueueGenSchema = z.object({
   temporaryPodGpuAllowlist: z.array(z.string().trim().min(1)).optional(),
   terminateTemporaryPodOnFinish: z.boolean().optional(),
   useNetworkVolume: z.boolean().optional(),
+  priority: z.enum(['manual', 'batch', 'background']).optional(),
+  requestNewVersion: z.boolean().optional(),
 })
 
 let singletonOrchestrator: AiStudioProductionOrchestrator | null = null
@@ -473,9 +475,29 @@ export function registerAiStudioHandlers() {
         useNetworkVolume: z.boolean().optional(),
         networkVolumeId: z.string().trim().optional(),
         dataCenterIds: z.array(z.string().trim().min(1)).optional(),
+        workflowPreset: z.enum(['ltx-2.3', 'ltx-2.5']).optional(),
+        priority: z.number().int().min(1).max(1000).optional(),
+        confirmPaidGpuCost: z.boolean().optional(),
       })
       .parse(rawInput)
     return orchestrator.enqueueLipsyncBatch(input.runId, ownerUserId, input)
+  })
+
+  ipcMain.handle(IPC.aiStudio.getFactoryStatus, async () => {
+    await resolveAuthenticatedOwnerUserId()
+    return orchestrator.getFactoryStatus()
+  })
+
+  ipcMain.handle(IPC.aiStudio.setComfyQueuePriority, async (_e, rawInput: unknown) => {
+    await resolveAuthenticatedOwnerUserId()
+    const input = z.object({ itemId: z.string().trim().min(1), priority: z.number().int().min(1).max(1000) }).parse(rawInput)
+    return orchestrator.setComfyQueuePriority(input.itemId, input.priority)
+  })
+
+  ipcMain.handle(IPC.aiStudio.cancelComfyQueueItem, async (_e, rawInput: unknown) => {
+    await resolveAuthenticatedOwnerUserId()
+    const input = z.object({ itemId: z.string().trim().min(1) }).parse(rawInput)
+    return { cancelled: orchestrator.cancelComfyQueueItem(input.itemId) }
   })
 
   ipcMain.handle(IPC.aiStudio.ensurePersistentLtx25Volume, async (_e, rawInput: unknown) => {
@@ -868,7 +890,7 @@ export function registerAiStudioHandlers() {
 
   aiStudioHandlersRegistered = true
 
-  // Descoberta automática inicial da conta Google Flow conectada ao iniciar o Atlas (silenciosa, deduplicada e com recuperação automática)
+  // Descoberta automática inicial da conta Google Flow e restauração de filas persistentes (nunca retoma produções pausadas pelo usuário)
   if (process.env.VITEST !== 'true' && process.env.NODE_ENV !== 'test') {
     setTimeout(() => {
       void orchestrator
@@ -879,5 +901,8 @@ export function registerAiStudioHandlers() {
         })
         .catch(() => undefined)
     }, 5_000)
+    setTimeout(() => {
+      void orchestrator.restorePersistedQueuesOnBoot().catch(() => undefined)
+    }, 8_000)
   }
 }

@@ -310,16 +310,21 @@ export function StudioReferencesModule({
     }
   }
 
-  async function handleGenerateSingleRef(node: VisualReferenceDependencyNode) {
+  async function handleGenerateSingleRef(node: VisualReferenceDependencyNode, requestNewVersion = false) {
     setNodeActionBusy(node.refId)
     try {
-      await api.aiStudio.enqueueGeneration({
+      const queued = await api.aiStudio.enqueueGeneration({
         runId: snapshot.run.id,
         kind: 'reference_image',
         referenceId: node.refId,
         prompt: node.plannedPrompt || undefined,
+        priority: 'manual',
+        requestNewVersion,
       })
-      onNotify(`Referência "${node.label}" enviada para geração no Google Flow.`)
+      onNotify(
+        queued?.message ||
+          `Referência "${node.label}" enfileirada com prioridade manual no Google Flow.`,
+      )
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), 'error')
     } finally {
@@ -399,6 +404,26 @@ export function StudioReferencesModule({
                   ? 'Identidade, figurinos, banda e cenários travados e prontos para o Storyboard.'
                   : 'As referências são geradas na ordem correta de dependências para preservar identidade facial e continuidade.'}
             </p>
+            {snapshot.factoryTelemetry ? (
+              <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted">
+                <span>Pendentes: <strong className="text-text">{snapshot.factoryTelemetry.productionPipeline.pendingImages}</strong></span>
+                <span>Gerando: <strong className="text-text">{snapshot.factoryTelemetry.productionPipeline.generatingImages}</strong></span>
+                <span>Avaliando QC: <strong className="text-text">{snapshot.factoryTelemetry.productionPipeline.qcEvaluatingImages}</strong></span>
+                <span>Aprovadas: <strong className="text-text">{snapshot.factoryTelemetry.productionPipeline.approvedImages}</strong></span>
+                {snapshot.factoryTelemetry.productionPipeline.regeneratingImages > 0 ? (
+                  <span>Regenerando: <strong className="text-text">{snapshot.factoryTelemetry.productionPipeline.regeneratingImages}</strong></span>
+                ) : null}
+                {snapshot.factoryTelemetry.productionPipeline.avgImageSeconds != null ? (
+                  <span>Média/img: <strong className="text-text">{snapshot.factoryTelemetry.productionPipeline.avgImageSeconds}s</strong></span>
+                ) : null}
+                {snapshot.factoryTelemetry.productionPipeline.approvedImagesPerHour != null ? (
+                  <span>Ritmo: <strong className="text-text">{snapshot.factoryTelemetry.productionPipeline.approvedImagesPerHour}/h</strong></span>
+                ) : null}
+                {snapshot.factoryTelemetry.productionPipeline.transientFailuresRecovered > 0 ? (
+                  <span>Recuperadas auto: <strong className="text-text">{snapshot.factoryTelemetry.productionPipeline.transientFailuresRecovered}</strong></span>
+                ) : null}
+              </div>
+            ) : null}
           </div>
 
           {/* Controles unificados */}
