@@ -1028,11 +1028,61 @@ function isVideoPerScenePauseError(code: string): boolean {
  * - Nunca cancela nem duplica um job ainda em execução ou já concluído remotamente (ex.: Veo Lower Priority).
  * - Recupera downloads pendentes automaticamente e reconcilia o ledger de custo.
  */
+/** Envios de vídeo B-roll aceitos e nunca renderizados pelo Flow antes de retirar a cena da fila. */
+export const MAX_BROLL_VIDEO_NOT_RENDERED_STRIKES = 2
+
 export class SceneFrameBatchService {
   private readonly executor: AtlasToolsExecutor
   private readonly sceneFrameQcOverride?: SceneFrameVisualQcEvaluator | null
   private readonly callbacks: SceneFrameBatchCallbacks
   private readonly activeRunners = new Map<string, { pauseRequested: boolean; cancelRequested: boolean }>()
+  /**
+   * Envios ao provedor em andamento, compartilhados entre executores do mesmo lote. Um executor encerrado
+   * (pausa, erro, reativação) pode deixar um envio `void` ainda em voo; sem este registro o executor seguinte
+   * via a cena como pronta e enviava de novo (B02 de "Abba, Pai": tentativas 7, 8 e 9 duplicadas).
+   */
+  private readonly providerDispatchesInFlight = new Map<string, Promise<void>>()
+  /** Produções com início/retomada de lote em andamento (entre o clique e o executor estar ativo). */
+  private readonly runsBeingLaunched = new Set<string>()
+
+  private dispatchKey(runId: string, kind: 'image' | 'video', sceneNum: number): string {
+    return `${runId}:${kind}:${sceneNum}`
+  }
+
+  private isProviderDispatchInFlight(runId: string, kind: 'image' | 'video', sceneNum: number): boolean {
+    return this.providerDispatchesInFlight.has(this.dispatchKey(runId, kind, sceneNum))
+  }
+
+  /** Registra o envio; devolve null quando outro executor já está enviando a mesma cena. */
+  private claimProviderDispatch(
+    runId: string,
+    kind: 'image' | 'video',
+    sceneNum: number,
+  ): { release: () => void } | null {
+    const key = this.dispatchKey(runId, kind, sceneNum)
+    if (this.providerDispatchesInFlight.has(key)) return null
+    let release!: () => void
+    const settled = new Promise<void>((resolve) => {
+      release = () => {
+        if (this.providerDispatchesInFlight.get(key) === settled) this.providerDispatchesInFlight.delete(key)
+        resolve()
+      }
+    })
+    this.providerDispatchesInFlight.set(key, settled)
+    return { release }
+  }
+
+  /** Aguarda envios ainda em voo de executores anteriores antes de reconciliar (o ID remoto já estará gravado). */
+  private async waitForRunDispatchesToSettle(runId: string, maxWaitMs = 180_000): Promise<void> {
+    const pending = [...this.providerDispatchesInFlight.entries()]
+      .filter(([key]) => key.startsWith(`${runId}:`))
+      .map(([, p]) => p)
+    if (pending.length === 0) return
+    await Promise.race([
+      Promise.allSettled(pending),
+      new Promise<void>((resolve) => setTimeout(resolve, maxWaitMs)),
+    ])
+  }
 
   constructor(opts: {
     executor: AtlasToolsExecutor
@@ -1259,7 +1309,19 @@ export class SceneFrameBatchService {
     return batch
   }
 
-  async startBatch(input: {
+  async startBatch(input: Parameters<SceneFrameBatchService['startBatchUnlocked']>[0]): Promise<SceneFrameBatchRecord> {
+    if (this.runsBeingLaunched.has(input.runId)) {
+      throw new Error('Já existe um lote automático de frames/B-roll sendo iniciado para esta produção.')
+    }
+    this.runsBeingLaunched.add(input.runId)
+    try {
+      return await this.startBatchUnlocked(input)
+    } finally {
+      this.runsBeingLaunched.delete(input.runId)
+    }
+  }
+
+  private async startBatchUnlocked(input: {
     runId: string
     ownerUserId: string
     approvalMode?: ReferenceBatchApprovalMode
@@ -1320,6 +1382,7 @@ export class SceneFrameBatchService {
     })
 
     // 1. Reconciliação prévia obrigatória de jobs pendentes/incertos no FlowPilot antes de qualquer reenvio ou validação
+    await this.waitForRunDispatchesToSettle(run.id)
     const preStartReconciliation = await this.executor
       .getFlowSceneService()
       .reconcilePendingLedgerEntriesWithRemoteJobs(run.id)
@@ -1569,7 +1632,25 @@ export class SceneFrameBatchService {
     return batch
   }
 
+  /**
+   * Início/retomada são assíncronos (reconciliação + validação da conta levam segundos). Dois cliques em
+   * "Retomar" nesse intervalo criavam dois executores do mesmo lote, cada um enviando a mesma cena
+   * (B02 de "Abba, Pai", 2026-11-30). A segunda chamada agora apenas devolve o estado atual.
+   */
   async resumeBatch(runId: string, ownerUserId: string): Promise<SceneFrameBatchRecord> {
+    if (this.runsBeingLaunched.has(runId)) {
+      const cur = aiStudioRepository.getLatestSceneFrameBatchByRun(runId, ownerUserId)
+      if (cur) return cur
+    }
+    this.runsBeingLaunched.add(runId)
+    try {
+      return await this.resumeBatchUnlocked(runId, ownerUserId)
+    } finally {
+      this.runsBeingLaunched.delete(runId)
+    }
+  }
+
+  private async resumeBatchUnlocked(runId: string, ownerUserId: string): Promise<SceneFrameBatchRecord> {
     if (this.activeRunners.has(runId)) {
       const cur = aiStudioRepository.getLatestSceneFrameBatchByRun(runId, ownerUserId)
       if (cur) return cur
@@ -1597,6 +1678,10 @@ export class SceneFrameBatchService {
       projectId: run.projectId,
       runId,
     })
+
+    // 0. Envios de um executor anterior ainda em voo terminam antes da reconciliação, para que o job remoto
+    // já esteja gravado no ledger e seja monitorado em vez de reenviado.
+    await this.waitForRunDispatchesToSettle(runId)
 
     // 1. Reconciliação prévia obrigatória contra `GET /jobs` do FlowPilot ANTES da validação ao vivo e de qualquer reenvio:
     // vincula jobs que perderam providerJobId, identifica jobs já concluídos/ativos e impede duplicações!
@@ -1776,6 +1861,11 @@ export class SceneFrameBatchService {
   }
 
   private launchRunnerLoop(batch: SceneFrameBatchRecord): void {
+    if (this.activeRunners.has(batch.runId)) {
+      // Nunca dois executores para o mesmo lote: o existente continua dono das filas e dos watchdogs.
+      logger.warn('ai_studio.scene_frame_batch.second_runner_prevented', { batchId: batch.batchId, runId: batch.runId })
+      return
+    }
     const control = { pauseRequested: false, cancelRequested: false }
     this.activeRunners.set(batch.runId, control)
 
@@ -1948,6 +2038,7 @@ export class SceneFrameBatchService {
     }
 
     const isSceneImageInFlight = (sceneNum: number): boolean =>
+      this.isProviderDispatchInFlight(runId, 'image', sceneNum) ||
       runtime.submittingImageScenes.has(sceneNum) ||
       runtime.activeQcScenes.has(sceneNum) ||
       [...runtime.watchdogJobs.values()].some(
@@ -1968,6 +2059,7 @@ export class SceneFrameBatchService {
       )
 
     const isSceneVideoInFlight = (sceneNum: number): boolean =>
+      this.isProviderDispatchInFlight(runId, 'video', sceneNum) ||
       runtime.submittingVideoScenes.has(sceneNum) ||
       [...runtime.watchdogJobs.values()].some(
         (j) => j.kind === 'broll_video' && j.sceneNumber === sceneNum,
@@ -2263,13 +2355,40 @@ export class SceneFrameBatchService {
 
       if (reconciled.outcome === 'not_found_released') {
         runtime.reconciliationTargets.delete(entry.requestId)
+        // Job antigo/obsoleto: a cena já tem outro envio ativo; não reabre a cena (senão gera um envio paralelo).
+        const isStaleVideoJob =
+          isVideo &&
+          Boolean(item.videoProviderJobId) &&
+          item.videoProviderJobId !== providerJobId &&
+          item.videoStatus === 'generating'
+        if (isStaleVideoJob) {
+          item.updatedAt = nowIso
+          pushActivity(batch, {
+            sceneNumber: sceneNum,
+            sceneId: item.sceneId,
+            phase: 'watchdog_reconciling',
+            message: `Job antigo ${providerJobId} de ${item.sceneId} confirmado ausente no Google Flow; envio atual ${item.videoProviderJobId} segue monitorado (sem reenvio).`,
+          })
+          return
+        }
         if (isVideo) {
-          if (isFrameApprovedAndValid(latestFrames.get(sceneNum)) && autoChain) {
-            item.videoStatus = 'ready_to_generate'
+          const strikes = (item.videoNotRenderedStrikes ?? 0) + 1
+          item.videoNotRenderedStrikes = strikes
+          if (strikes >= MAX_BROLL_VIDEO_NOT_RENDERED_STRIKES) {
+            // O Flow aceitou e nunca renderizou esta cena repetidas vezes (ex.: B02 de "Abba, Pai": 9 timeouts).
+            // Reenviar o mesmo frame/prompt indefinidamente prende a fila de vídeo da produção inteira.
+            item.videoStatus = 'error'
+            item.videoProviderJobId = null
+            item.lastVideoErrorCode = 'BROLL_VIDEO_NEVER_RENDERED'
+            item.lastVideoError = `O Google Flow aceitou e não renderizou ${item.sceneId} em ${strikes} envios seguidos (timeout de 30 min e ausência confirmada). A cena saiu da fila para não bloquear as demais; revise o prompt ou o frame antes de reenviar.`
+          } else {
+            if (isFrameApprovedAndValid(latestFrames.get(sceneNum)) && autoChain) {
+              item.videoStatus = 'ready_to_generate'
+            }
+            item.videoProviderJobId = null
+            item.lastVideoError = null
+            item.lastVideoErrorCode = null
           }
-          item.videoProviderJobId = null
-          item.lastVideoError = null
-          item.lastVideoErrorCode = null
         } else {
           item.status = 'pending'
           item.providerJobId = null
@@ -3555,6 +3674,11 @@ export class SceneFrameBatchService {
       const item = batch.items[String(sceneNum)]
       const sceneRow = getScenesMap().get(sceneNum)
       if (!item || !sceneRow) return
+      const dispatchClaim = this.claimProviderDispatch(runId, 'image', sceneNum)
+      if (!dispatchClaim) {
+        logger.warn('ai_studio.scene_frame_batch.duplicate_dispatch_prevented', { runId, sceneNumber: sceneNum, kind: 'image' })
+        return
+      }
 
       runtime.submittingImageScenes.add(sceneNum)
       try {
@@ -3792,6 +3916,7 @@ export class SceneFrameBatchService {
         syncAndPersist(true)
       } finally {
         runtime.submittingImageScenes.delete(sceneNum)
+        dispatchClaim.release()
         wakeCoordinator()
       }
     }
@@ -3821,6 +3946,11 @@ export class SceneFrameBatchService {
       const item = batch.items[String(sceneNum)]
       const sceneRow = getScenesMap().get(sceneNum)
       if (!item || !sceneRow) return
+      const dispatchClaim = this.claimProviderDispatch(runId, 'video', sceneNum)
+      if (!dispatchClaim) {
+        logger.warn('ai_studio.scene_frame_batch.duplicate_dispatch_prevented', { runId, sceneNumber: sceneNum, kind: 'video' })
+        return
+      }
 
       runtime.submittingVideoScenes.add(sceneNum)
       try {
@@ -4111,6 +4241,7 @@ export class SceneFrameBatchService {
         syncAndPersist(true)
       } finally {
         runtime.submittingVideoScenes.delete(sceneNum)
+        dispatchClaim.release()
         wakeCoordinator()
       }
     }

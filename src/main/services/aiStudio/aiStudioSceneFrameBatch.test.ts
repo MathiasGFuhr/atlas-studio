@@ -1415,6 +1415,238 @@ describe('SceneFrameBatchService — Geração automática em lote de todos os f
     expect(doneSnap.sceneFrameBatch?.imagesGeneratedInBatch).toBe(2)
   })
 
+  it('dois cliques em Retomar nunca criam dois executores nem reenviam a mesma cena (duplicação B02 de Abba, Pai)', async () => {
+    const owner = 'user-batch-4-race'
+    const { project, run, projDir } = seedProductionWithReferences(tempRoot, owner)
+
+    aiStudioRepository.saveStoryboardScenes({
+      ownerUserId: owner,
+      projectId: project.id,
+      runId: run.id,
+      scenes: [
+        {
+          sceneId: 'B01',
+          sceneNumber: 1,
+          sceneKind: 'broll',
+          intervalClass: 'instrumental_or_gap',
+          requiresLipSync: false,
+          editStartSec: 0,
+          editEndSec: 5,
+          genStartSec: 0,
+          genEndSec: 5,
+          syncOffsetSec: 0,
+          flowPrompt: 'B-roll 1 studio light.',
+          ltxPrompt: 'Light.',
+          attributes: {
+            sceneId: 'B01',
+            category: 'NARRATIVE_BROLL',
+            participants: [],
+            instruments: [],
+            referenceIds: ['ref-broll-janela'],
+          },
+        },
+        {
+          sceneId: 'B02',
+          sceneNumber: 2,
+          sceneKind: 'broll',
+          intervalClass: 'instrumental_or_gap',
+          requiresLipSync: false,
+          editStartSec: 5,
+          editEndSec: 10,
+          genStartSec: 5,
+          genEndSec: 10,
+          syncOffsetSec: 0,
+          flowPrompt: 'B-roll 2 studio rain.',
+          ltxPrompt: 'Rain.',
+          attributes: {
+            sceneId: 'B02',
+            category: 'NARRATIVE_BROLL',
+            participants: [],
+            instruments: [],
+            referenceIds: ['ref-broll-janela'],
+          },
+        },
+      ],
+    })
+
+    const b01File = writeUniquePng(path.join(projDir, '06_Imagens', 'B01_frame_v1.png'), 'b01-done')
+    const b01Asset = aiStudioRepository.saveSceneAsset({
+      ownerUserId: owner,
+      projectId: project.id,
+      runId: run.id,
+      sceneNumber: 1,
+      sceneId: 'B01',
+      assetRole: 'frame_image',
+      version: 1,
+      localPath: b01File.filePath,
+      relativePath: '06_Imagens/B01_frame_v1.png',
+      sha256: b01File.sha256,
+      fileSize: fs.statSync(b01File.filePath).size,
+      mimeType: 'image/png',
+      provider: 'flowpilot',
+      modelUsed: 'Nano Banana 2.1',
+      promptUsed: 'B-roll 1',
+      approvalStatus: 'approved',
+      pilotQcAccepted: true,
+      qcReport: {
+        decision: 'approved',
+        overallScore: 95,
+        artistDecharacterized: false,
+        blocksLtx25: false,
+        summary: 'OK',
+        rejectionReasons: [],
+      },
+    })
+
+    const now = new Date().toISOString()
+    aiStudioRepository.saveSceneFrameBatch({
+      batchId: 'framebatch_dispatch_race',
+      ownerUserId: owner,
+      projectId: project.id,
+      runId: run.id,
+      authorizationId: 'auth-test',
+      approvalMode: 'autonomous',
+      autoChainBrollVideos: false,
+      status: 'running',
+      currentPhase: 'generating',
+      currentSceneNumber: 2,
+      currentSceneId: 'B02',
+      nextSceneNumber: null,
+      nextSceneId: null,
+      currentStageLabel: 'Gerando B02 antes do reinício...',
+      maxRetriesPerScene: 3,
+      orderedSceneNumbers: [1, 2],
+      items: {
+        '1': {
+          sceneNumber: 1,
+          sceneId: 'B01',
+          category: 'NARRATIVE_BROLL',
+          orderIndex: 0,
+          status: 'approved',
+          attempts: 1,
+          maxAttempts: 3,
+          currentJobId: null,
+          providerJobId: null,
+          latestAssetId: b01Asset.id,
+          latestVersion: 1,
+          lastError: null,
+          lastQcScore: 95,
+          lastQcSummary: 'OK',
+          lastQcRejectionReasons: [],
+          promptRevisedCount: 0,
+          updatedAt: now,
+        },
+        '2': {
+          sceneNumber: 2,
+          sceneId: 'B02',
+          category: 'NARRATIVE_BROLL',
+          orderIndex: 1,
+          status: 'generating',
+          attempts: 0,
+          maxAttempts: 3,
+          currentJobId: null,
+          providerJobId: null,
+          latestAssetId: null,
+          latestVersion: 0,
+          lastError: null,
+          lastQcScore: null,
+          lastQcSummary: null,
+          lastQcRejectionReasons: [],
+          promptRevisedCount: 0,
+          updatedAt: now,
+        },
+      },
+      totalTargets: 2,
+      completedCount: 1,
+      generatedCount: 1,
+      approvedCount: 1,
+      rejectedCount: 0,
+      pendingCount: 1,
+      creditsUsedInBatch: 2,
+      imagesGeneratedInBatch: 1,
+      startedWithFreeModality: false,
+      startedAt: now,
+      elapsedMs: 4200,
+      lastResumedAt: now,
+      pausedAt: null,
+      finishedAt: null,
+      errorMessage: null,
+      recentActivity: [],
+      updatedAt: now,
+    })
+
+    const capturedSubmits: FlowImageSubmitRequest[] = []
+    let releaseSecondSubmit!: () => void
+    const secondSubmitGate = new Promise<void>((resolve) => {
+      releaseSecondSubmit = resolve
+    })
+    let secondSubmitEntered!: () => void
+    const secondSubmitEnteredPromise = new Promise<void>((resolve) => {
+      secondSubmitEntered = resolve
+    })
+
+    const mockProvider = createDynamicMockFlowProvider({
+      capturedSubmits,
+      onSubmit: async () => {
+        secondSubmitEntered()
+        await secondSubmitGate
+      },
+    })
+    const approvingQc: SceneFrameVisualQcEvaluator = {
+      async evaluateSceneFrameImage(input) {
+        return {
+          report: {
+            inspectedAt: new Date().toISOString(),
+            sceneId: input.sceneId,
+            sceneNumber: input.sceneNumber,
+            sceneCategory: input.sceneCategory,
+            inspectedVersion: input.version,
+            inspectedSha256: input.generatedSha256,
+            decision: 'approved',
+            overallScore: 95,
+            artistDecharacterized: false,
+            blocksLtx25: false,
+            summary: 'OK',
+            rejectionReasons: [],
+            checkedCriteria: [],
+            recommendedPromptPatch: null,
+            inspectedBy: 'antigravity_multimodal_scene_qc',
+            comparedReferences: [],
+          },
+          correctedPrompt: null,
+        }
+      },
+    }
+
+    const { orchestrator } = makeOrchestratorWithMocks({
+      mockProvider,
+      sceneFrameQc: approvingQc,
+    })
+
+    const recoveredSnap = orchestrator.getWorkspaceSnapshot(run.id, owner)
+    expect(recoveredSnap.sceneFrameBatch?.status).toBe('paused')
+    expect(recoveredSnap.sceneFrameBatch?.items['1']?.status).toBe('approved')
+    expect(recoveredSnap.sceneFrameBatch?.items['2']?.status).toBe('pending')
+
+    // Dois cliques em "Retomar" antes de o primeiro terminar a reconciliação e a validação da conta.
+    const [first, second] = await Promise.all([
+      orchestrator.resumeSceneFrameBatch(run.id, owner),
+      orchestrator.resumeSceneFrameBatch(run.id, owner),
+    ])
+    expect(first.sceneFrameBatch).toBeTruthy()
+    expect(second.sceneFrameBatch).toBeTruthy()
+    await secondSubmitEnteredPromise
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    releaseSecondSubmit()
+
+    await waitForBatch(() => {
+      const snap = orchestrator.getWorkspaceSnapshot(run.id, owner)
+      return Boolean(snap.sceneFrameBatch && snap.sceneFrameBatch.status !== 'running')
+    })
+
+    expect(capturedSubmits).toHaveLength(1)
+  })
+
   it('pausa sem consumir créditos se modalidade gratuita virar paga no meio do lote e aplica backoff em rate limit 429', async () => {
     const owner = 'user-batch-5'
     const { project, run } = seedProductionWithReferences(tempRoot, owner)

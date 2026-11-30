@@ -158,6 +158,8 @@ export class ReferenceBatchService {
   private readonly visualQc: ReferenceVisualQcEvaluator
   private readonly callbacks: ReferenceBatchCallbacks
   private readonly activeRunners = new Map<string, { pauseRequested: boolean; cancelRequested: boolean }>()
+  /** Início/retomada em andamento: a validação da conta leva segundos e um segundo clique criava outro executor. */
+  private readonly runsBeingLaunched = new Set<string>()
 
   constructor(opts: {
     executor: AtlasToolsExecutor
@@ -298,7 +300,19 @@ export class ReferenceBatchService {
     return batch
   }
 
-  async startBatch(input: {
+  async startBatch(input: Parameters<ReferenceBatchService['startBatchUnlocked']>[0]): Promise<ReferenceBatchRecord> {
+    if (this.runsBeingLaunched.has(input.runId)) {
+      throw new Error('Já existe um lote de geração de referências sendo iniciado para esta produção.')
+    }
+    this.runsBeingLaunched.add(input.runId)
+    try {
+      return await this.startBatchUnlocked(input)
+    } finally {
+      this.runsBeingLaunched.delete(input.runId)
+    }
+  }
+
+  private async startBatchUnlocked(input: {
     runId: string
     ownerUserId: string
     approvalMode?: ReferenceBatchApprovalMode
@@ -474,6 +488,19 @@ export class ReferenceBatchService {
   }
 
   async resumeBatch(runId: string, ownerUserId: string): Promise<ReferenceBatchRecord> {
+    if (this.runsBeingLaunched.has(runId)) {
+      const cur = aiStudioRepository.getLatestReferenceBatchByRun(runId, ownerUserId)
+      if (cur) return cur
+    }
+    this.runsBeingLaunched.add(runId)
+    try {
+      return await this.resumeBatchUnlocked(runId, ownerUserId)
+    } finally {
+      this.runsBeingLaunched.delete(runId)
+    }
+  }
+
+  private async resumeBatchUnlocked(runId: string, ownerUserId: string): Promise<ReferenceBatchRecord> {
     if (this.activeRunners.has(runId)) {
       const cur = aiStudioRepository.getLatestReferenceBatchByRun(runId, ownerUserId)
       if (cur) return cur
@@ -598,6 +625,10 @@ export class ReferenceBatchService {
   }
 
   private launchRunnerLoop(batch: ReferenceBatchRecord): void {
+    if (this.activeRunners.has(batch.runId)) {
+      logger.warn('ai_studio.reference_batch.second_runner_prevented', { batchId: batch.batchId, runId: batch.runId })
+      return
+    }
     const control = { pauseRequested: false, cancelRequested: false }
     this.activeRunners.set(batch.runId, control)
 

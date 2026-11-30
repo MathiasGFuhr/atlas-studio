@@ -6,6 +6,9 @@ export default defineConfig({
     environment: 'node',
     include: ['src/**/*.test.ts'],
     setupFiles: ['src/test/isolatedProfile.setup.ts'],
+    // Testes de integração do lote (SQLite + filas + watchdog) levam 2–4 s isolados; com todos os workers em
+    // paralelo numa máquina que também roda o Atlas/FlowPilot, o limite padrão de 5 s gerava falsos timeouts.
+    testTimeout: 20_000,
   },
   resolve: {
     alias: {

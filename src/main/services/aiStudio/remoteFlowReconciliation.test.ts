@@ -31,6 +31,7 @@ import { transformFlowPilotModuleSource } from './flowPilotSelectorCompatHooks'
 import { FlowSceneAndBrollService } from './FlowSceneAndBrollService'
 import { AtlasToolsExecutor } from './AtlasToolsExecutor'
 import { AiStudioProductionOrchestrator } from './AiStudioProductionOrchestrator'
+import { MAX_BROLL_VIDEO_NOT_RENDERED_STRIKES } from './SceneFrameBatchService'
 import { getDefaultFlowCompatStore } from './flowCompat/flowCompatDefaultStore'
 import type { SceneFrameVisualQcEvaluator } from './ReferenceVisualQcService'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
@@ -1100,6 +1101,234 @@ describe('Reconciliação Automática de Jobs Remotos no Google Flow', () => {
     expect(restartedSnap.sceneFrameBatch?.brollVideosCompletedCount).toBe(2)
     expect(restartedSnap.sceneFrameBatch?.items['3']?.videoFlowProjectId).toBe(flowProjectId)
     expect(restartedSnap.sceneFrameBatch?.items['3']?.videoRemoteMediaId).toBe('media-fp-vid-resubmit-1')
+  }, 15_000)
+
+  it('cena que o Flow aceita e nunca renderiza (B02 de Abba, Pai: 9 timeouts) sai da fila após o limite, sem reenviar para sempre, e B03 conclui', async () => {
+    const owner = 'user-never-rendered-b02'
+    const flowProjectId = '0e285bdc-ed3f-46b3-b57f-66a3cc08905a'
+    const b01MediaId = '5d2bbafa-4e98-45f2-9acc-09a19a0f6229'
+    const { project, run, projDir } = seedBrollProduction(tempRoot, owner, flowProjectId)
+
+    aiStudioRepository.saveStoryboardScenes({
+      ownerUserId: owner,
+      projectId: project.id,
+      runId: run.id,
+      scenes: [
+        {
+          sceneId: 'B02',
+          sceneNumber: 3,
+          sceneKind: 'broll',
+          intervalClass: 'instrumental_or_gap',
+          requiresLipSync: false,
+          editStartSec: 0,
+          editEndSec: 6,
+          genStartSec: 0,
+          genEndSec: 6,
+          syncOffsetSec: 0,
+          flowPrompt: 'B02 atelier wide.',
+          ltxPrompt: '',
+          veoPrompt: 'Daniel de Jesus seated on freijo wood stool in atelier library.',
+          attributes: { sceneId: 'B02', category: 'NARRATIVE_BROLL', participants: [], instruments: [], referenceIds: ['ref-broll-janela'] },
+        },
+        {
+          sceneId: 'B03',
+          sceneNumber: 17,
+          sceneKind: 'broll',
+          intervalClass: 'instrumental_or_gap',
+          requiresLipSync: false,
+          editStartSec: 6,
+          editEndSec: 12,
+          genStartSec: 6,
+          genEndSec: 12,
+          syncOffsetSec: 0,
+          flowPrompt: 'B03 window.',
+          ltxPrompt: '',
+          veoPrompt: 'Raindrops on glass window.',
+          attributes: { sceneId: 'B03', category: 'NARRATIVE_BROLL', participants: [], instruments: [], referenceIds: ['ref-broll-janela'] },
+        },
+      ],
+    })
+
+    for (const [sceneNum, sceneId] of [[3, 'B02'], [17, 'B03']] as const) {
+      const f = writeUniquePng(path.join(projDir, '06_Imagens', `${sceneId}_frame_v1.png`), `nf-${sceneId}`)
+      aiStudioRepository.saveSceneAsset({
+        ownerUserId: owner,
+        projectId: project.id,
+        runId: run.id,
+        sceneNumber: sceneNum,
+        sceneId,
+        assetRole: 'frame_image',
+        version: 1,
+        localPath: f.filePath,
+        relativePath: `06_Imagens/${sceneId}_frame_v1.png`,
+        sha256: f.sha256,
+        fileSize: fs.statSync(f.filePath).size,
+        mimeType: 'image/png',
+        provider: 'google_flow_flowpilot',
+        modelUsed: 'Nano Banana 2.1',
+        promptUsed: sceneId,
+        approvalStatus: 'approved',
+        pilotQcAccepted: true,
+        qcReport: { decision: 'approved', overallScore: 95, artistDecharacterized: false, blocksLtx25: false },
+      })
+    }
+
+    // Simula entrada legada exatamente como em Abba, Pai (sem flowProjectId salvo inicialmente no metadata!)
+    const anchor = aiStudioRepository.ensureRunExecutionLedgerAnchor({ ownerUserId: owner, projectId: project.id, runId: run.id })
+    aiStudioRepository.reserveCostLedgerEntry({
+      ownerUserId: owner,
+      projectId: project.id,
+      runId: run.id,
+      approvalId: anchor.id,
+      requestId: 'brollvid-abba-b02-legacy',
+      toolName: 'flow_generate_broll',
+      sceneNumber: 3,
+      referenceId: 'B02',
+      generatedVideosCount: 1,
+      providerQuotedCredits: 0,
+      isMock: false,
+      reservedCredits: 0,
+      reservedUsd: 0,
+      initialStatus: 'uncertain_needs_reconciliation',
+      providerJobId: '20261130-020246508-9b81',
+      errorCode: 'FLOW_GENERATION_TIMEOUT_EXISTS_IN_FLOW',
+      metadata: {
+        sceneId: 'B02',
+        model: 'Veo 3.1 - Lite [Lower Priority]',
+        duration: 6,
+        submittedAt: '2026-11-30T02:02:46.508Z',
+      },
+    })
+
+    const capturedVideos: FlowVideoSubmitRequest[] = []
+    const mockProvider = {
+      id: 'flowpilot-nf-mock',
+      kind: 'local_http' as const,
+      isMock: false,
+      label: 'FlowPilot NF Mock',
+      async getHealth() {
+        const rev = getDefaultFlowCompatStore().getActiveRevision()
+        return { ok: true, version: '0.1.5', compatHeader: rev, atlasCompat: { hookVersion: '6.3.0', headerValue: rev, appliedRules: ['r1'], unmatchedRules: [] } }
+      },
+      async runSelftest() { return { passed: true, checks: [{ name: 'ok', passed: true }] } },
+      async runDoctor() { return { chromeRunning: true, connected: true, signedIn: true, profileDir: null, message: 'OK', acceptUploadRights: false } },
+      async ensureSafeAcceptUploadRightsFalse() { return false },
+      async getCredits() { return { flowBalance: { credits: 11801 } } },
+      async capabilities() {
+        const imgModels = [{ id: 'Nano Banana 2.1', label: 'Nano Banana 2.1', supportsImage: true, credits: 0, pricingStatus: 'confirmed_free' as const, aspectRatios: ['16:9'], discoveredFromProvider: true }]
+        const vidModels = [{ id: 'Veo 3.1 - Lite [Lower Priority]', label: 'Veo 3.1 - Lite [Lower Priority]', supportsVideo: true, credits: 0, pricingStatus: 'confirmed_free' as const, durations: [6, 8], aspectRatios: ['16:9'], resolutions: ['720p'], discoveredFromProvider: true }]
+        return {
+          providerId: 'flowpilot', providerKind: 'local_http' as const, providerLabel: 'Mock', isMock: false,
+          connected: true, authenticated: true, requiresFlowProjectSelection: true, requiresUploadRightsConsent: true,
+          acceptUploadRights: false, busyWithRunningJob: false, chromeRunning: true, flowPilotVersion: '0.1.5',
+          flowProjects: [{ id: flowProjectId, title: 'Atlas AI Studio — Abba, Pai' }],
+          credits: { flowBalance: { credits: 11801 } },
+          maxConcurrency: 1, maxReferenceImages: 10, maxReferenceSizeBytes: 25 * 1024 * 1024,
+          supportedReferenceMimeTypes: ['image/png', 'image/jpeg'], supportsPriority: false, priorities: [],
+          directVideo: { supported: true, supportsReferenceImages: false, models: vidModels, discoveredModels: vidModels, durations: [6, 8], aspectRatios: ['16:9'], resolutions: ['720p'] },
+          image: { supported: true, supportsReferenceImages: true, models: imgModels, discoveredModels: imgModels, aspectRatios: ['16:9'], maxVariants: 4 },
+          imageToVideo: { supported: true, supportsReferenceImages: false, models: vidModels, discoveredModels: vidModels, durations: [6, 8], aspectRatios: ['16:9'], resolutions: ['720p'] },
+          discoveredAt: new Date().toISOString(), error: null,
+        }
+      },
+      async listJobs() {
+        return [
+          {
+            externalJobId: '20261130-020100107-23aa',
+            status: 'completed' as const,
+            flowProjectId,
+            createdAt: '2026-11-30T02:01:00.107Z',
+            finishedAt: '2026-11-30T02:02:22.990Z',
+            assets: [{ id: b01MediaId, uri: '/jobs/b01/files/0', mimeType: 'video/mp4', metadata: { mediaId: b01MediaId } }],
+          },
+        ]
+      },
+      async getJob(id: string) {
+        if (id === '20261130-020246508-9b81' || id.startsWith('fp-vid-resubmit-') && capturedVideos[Number(id.split('-').pop()) - 1]?.sceneId === 'B02') {
+          return {
+            externalJobId: id,
+            status: 'failed' as const,
+            errorCode: 'generation_timeout',
+            errorMessage: `Flow did not finish the generation in 30 minutes. It exists in Flow: https://flow.google.com/project/${flowProjectId}?hl=en`,
+            flowProjectId,
+            startFrameFileName: 'B02_frame_v2_05984a20b384_2560px_q2.jpg',
+            createdAt: '2026-11-30T02:02:46.508Z',
+          }
+        }
+        return {
+          externalJobId: id,
+          status: 'completed' as const,
+          creditsUsed: 0,
+          modelUsed: 'Veo 3.1 - Lite [Lower Priority]',
+          assets: [{ id: `media-${id}`, uri: `/jobs/${id}/files/0`, mimeType: 'video/mp4', metadata: { mediaId: `media-${id}` } }],
+        }
+      },
+      async inspectProjectMedia(projId: string): Promise<FlowProjectMediaInspection> {
+        return {
+          projectId: projId,
+          media: [
+            { mediaId: 'img-recent', type: 'image', title: 'Singer rising from wooden stool' },
+            { mediaId: 'baf283ae-c570-4f7d-a1d8-f1e5c8900305', type: 'image', title: 'B02_frame_v2_05984a20b384_2560px_q2.jpg' },
+            { mediaId: b01MediaId, type: 'video', title: 'Rain falling on glass window' },
+          ],
+          reachedEnd: true,
+          queued: false,
+          gridState: { inProgressCount: 0, failedTileCount: 0, failedMessages: [], videoTileCount: 1, checkedAt: new Date().toISOString() },
+        }
+      },
+      async submitImage() { throw new Error('unexpected image submit') },
+      async submitVideo(req: FlowVideoSubmitRequest) {
+        capturedVideos.push(req)
+        return { externalJobId: `fp-vid-resubmit-${capturedVideos.length}`, acceptedAt: new Date().toISOString(), resolvedFlowProjectId: flowProjectId }
+      },
+      async downloadAsset(assetRef: { id: string; mimeType: string }, destPath: string) {
+        fs.mkdirSync(path.dirname(destPath), { recursive: true })
+        const mp4 = makeMinimalMp4(assetRef.id)
+        fs.writeFileSync(destPath, mp4)
+        return { filePath: destPath, mimeType: 'video/mp4', fileSize: mp4.length }
+      },
+    }
+
+    const flowService = new FlowSceneAndBrollService({
+      provider: mockProvider as unknown as never,
+      serviceManager: {
+        isHealthy: async () => true,
+        ensureStarted: async () => ({ started: false, alreadyRunning: true, installDir: null, logPath: null }),
+        stopService: async () => undefined,
+      },
+      sceneFrameQc: approvingQc,
+      pollIntervalMs: 15,
+      remoteReconciliationGraceOverrideMs: { lowerPriorityVideoMs: 10 },
+    })
+    const executor = new AtlasToolsExecutor({ flowSceneService: flowService })
+    const orchestrator = new AiStudioProductionOrchestrator({
+      executor,
+      sceneFrameQcService: approvingQc,
+      sceneFrameInterSceneDelayMs: 0,
+      sceneFrameRemoteReconciliationIntervalMs: 40,
+      flowModelsProbeProvider: mockProvider as unknown as never,
+      flowCapabilitiesCacheFilePath: null,
+    })
+
+    await orchestrator.startSceneFrameBatch(run.id, owner, { approvalMode: 'autonomous', scope: 'broll_only' })
+
+    await waitForCondition(() => {
+      const snap = orchestrator.getWorkspaceSnapshot(run.id, owner)
+      const b02Status = snap.sceneFrameBatch?.items['3']?.videoStatus
+      const b03Status = snap.sceneFrameBatch?.items['17']?.videoStatus
+      return b02Status === 'error' && b03Status === 'completed'
+    }, 10_000)
+
+    const snap = orchestrator.getWorkspaceSnapshot(run.id, owner)
+    const b02 = snap.sceneFrameBatch?.items['3']
+    // B02 nunca renderiza: sai da fila com motivo explícito depois do limite (o job legado conta como o 1º envio).
+    expect(b02?.videoStatus).toBe('error')
+    expect(b02?.lastVideoErrorCode).toBe('BROLL_VIDEO_NEVER_RENDERED')
+    expect(b02?.videoNotRenderedStrikes).toBe(MAX_BROLL_VIDEO_NOT_RENDERED_STRIKES)
+    expect(capturedVideos.filter((v) => v.sceneId === 'B02')).toHaveLength(MAX_BROLL_VIDEO_NOT_RENDERED_STRIKES - 1)
+    // B03 não fica preso atrás da B02.
+    expect(capturedVideos.filter((v) => v.sceneId === 'B03')).toHaveLength(1)
+    expect(snap.sceneFrameBatch?.items['17']?.videoStatus).toBe('completed')
   }, 15_000)
 
   it('quando resultado no Google Flow é ambíguo (fail-closed), mantém proteção contra duplicidade de B02 sem bloquear B03 na fila Veo', async () => {

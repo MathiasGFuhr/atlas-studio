@@ -400,6 +400,8 @@ export interface SceneFrameBatchItemState {
   videoStatus?: BrollVideoBatchItemStatus
   videoAttempts?: number
   maxVideoAttempts?: number
+  /** Envios confirmados como nunca renderizados pelo Flow (timeout + ausência confirmada); não consomem tentativa, mas têm limite. */
+  videoNotRenderedStrikes?: number
   currentVideoJobId?: string | null
   videoProviderJobId?: string | null
   /** Identificadores remotos persistidos do vídeo B-roll para reconciliação após reinício. */

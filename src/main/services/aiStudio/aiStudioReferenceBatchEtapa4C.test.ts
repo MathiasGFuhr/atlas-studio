@@ -1230,6 +1230,35 @@ describe('Etapa 4C — Geração Automática de Referências Visuais em Lote + Q
     expect(batch.currentStageLabel ?? '').not.toMatch(/agente de QC/i)
   })
 
+  it('Dois cliques em "Gerar todas as referências" não criam dois executores nem enviam a mesma referência duas vezes', async () => {
+    const fixture = setupAbbaPaiFixture(tmpDir, owner)
+    const { service: mockFlow, submitted } = createMockFlowRefService({ creditsPerImage: 5 })
+    const orchestrator = new AiStudioProductionOrchestrator({
+      executor: new AtlasToolsExecutor({ flowRefService: mockFlow }),
+      artDirectionService: new AiStudioArtDirectionService(makeFakeAntigravityForArtDirection()),
+      visualQcService: {
+        async evaluateReferenceImage() {
+          throw new Error('QC autônomo não deve rodar no Modo Guiado')
+        },
+      },
+    })
+    await orchestrator.approveConcept(fixture.run.id, owner, fixture.concept.id, 'Aprovado')
+    const results = await Promise.allSettled([
+      orchestrator.startReferenceBatch(fixture.run.id, owner, {}),
+      orchestrator.startReferenceBatch(fixture.run.id, owner, {}),
+    ])
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1)
+    const rejected = results.find((r) => r.status === 'rejected') as PromiseRejectedResult
+    expect(String(rejected.reason?.message ?? rejected.reason)).toMatch(/sendo iniciado|em execução/i)
+
+    const snap = await waitForBatchIdle(orchestrator, fixture.run.id, owner)
+    const items = Object.values(snap.referenceBatch!.items)
+    // Cada referência tem prompt próprio: prompts repetidos indicariam a mesma referência enviada duas vezes.
+    const submittedPrompts = submitted.map((call) => call.prompt)
+    expect(new Set(submittedPrompts).size).toBe(submittedPrompts.length)
+    expect(submitted.length).toBe(items.filter((i) => i.status === 'waiting_human_approval').length)
+  })
+
   it('Proteção contra race condition: aprovação humana concorrente durante avaliação assíncrona do QC não é sobrescrita por grafo obsoleto', async () => {
     const fixture = setupAbbaPaiFixture(tmpDir, owner)
     const { service: mockFlow } = createMockFlowRefService({ creditsPerImage: 5 })
