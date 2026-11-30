@@ -82,6 +82,26 @@ Atualizado: 2026-11-30 ~21:40 UTC · branch `feat/atlas-ai-studio` · baseline p
 3. (antigo) No primeiro ponto seguro: fechar o Beta com `taskkill /PID <pid>` (sem /F), `npm run build`, `node scripts/check-build-freshness.mjs`, reabrir com `scripts/launch-beta-pilot.ps1 -RemoteDebuggingPort 9333`.
 3. Com frames e áudios prontos: `preparePerformanceBatch` → apresentar GPU, preço/h, cenas vocais/instrumentais, tempos, custo, Network Volume e workflow ao usuário. Gerar só após autorização (1 vocal + 1 instrumental primeiro, mesma GPU).
 
+## Motor de Produção Multiprojeto (branch `feat/multiproject-factory` — worktree `C:\Projetos\AtlasStudio-wt-fabrica`)
+- Atualizado: 2026-11-30 ~23:57 UTC · base `f061788` (tag protegida `baseline-2026-11-30` preservada; `C:\Projetos\AtlasStudio` intacto para não colidir com o trabalho paralelo de Lipsync QC do Claude Code).
+- **Commits locais agrupados (sem push):**
+  - `572a19c` `feat(flow): unified error taxonomy, adaptive dispatch governor and preflight cache`
+  - `a30dc14` `perf(db): group-commit mutation serializer, bounded checkpoints and SQL role filter`
+  - `32afba7` `fix(flow): strict project isolation, evidence-based reconciliation and recoverable downloads`
+  - `94d5b6d` `feat(batches): parallel reference DAG pipeline, QC evaluator resilience and non-blocking B-roll priority`
+  - `e38b49f` `feat(factory): remove manual generation block, persistent multi-project queues and ComfyUI Pod reuse`
+- **Capacidade real auditada do FlowPilot 0.1.5:** concorrência efetiva = `1` (imagem + vídeo compartilham `core/queue.ts` + lock `onPage`/`asJob` em aba única durante todo o render remoto). O `FlowDispatchGovernor` respeita essa capacidade real (inicia em `1`, adapta até `2` somente com evidência estável / suporte reportado, reduz e aplica cooldown em `rate_limit` / `session_busy` / `temporarily_unavailable`), prioriza `manual > batch > background` com aging anti-starvation, faz round-robin justo por projeto e impede que vídeos Veo de até 30 min travem imagens prontas (anti-starvation libera vídeo a cada 8 imagens ou 15 min).
+- **Bloqueio de gerações individuais eliminado:** removidas as travas `"Pause o lote antes de disparar gerações individuais manualmente"` no orquestrador e UI; solicitações manuais durante lotes ativos passam por agendamento seguro em 8 passos (exclusão mútua por alvo, associação ao job ativo quando já em andamento sem duplicar, e `requestNewVersion: true` para regeneração explícita preservando a versão ativa).
+- **Isolamento, reconciliação e recuperação:** migração aditiva v69 (`ai_studio_production_queues`, `ai_studio_flow_project_bindings`), erro fatal `FLOW_PROJECT_MISMATCH` e remoção do fallback `afterProjects[0]` e da recuperação por contagem; reconciliação por evidência real; `FLOW_DOWNLOAD_FAILED` rebaixa sem novo `POST /jobs`; falhas transitórias e falhas do avaliador de QC (`evaluatorFailure`) não consomem tentativas artísticas nem derrubam o lote.
+- **ComfyUI/RunPod multiprojeto (`ComfyMultiProjectQueueCoordinator`):** fila global persistente e sequencial com contratos congelados `ltx-2.3` vs `ltx-2.5` (sem fallback silencioso), reaproveitamento controlado de Pod/GPU/Network Volume entre projetos consecutivos compatíveis (`extendLifetimeForReuse` com teto absoluto), encerramento imediato ao esvaziar a fila elegível e preservação integral de Pods manuais.
+- **Validações concluídas (distinção simulado vs real):**
+  - `npm run typecheck` (node, web, extensão): **0 erros**.
+  - Suíte Vitest completa (`npx vitest run --maxWorkers=4` + `aiStudioOriginalityAndBroker.test.ts` após build MCP): **187/187 arquivos ativos passando (1.231 testes passando, 0 falhas, 3 opcionais de mídia real pulados)**.
+  - Benchmarks **simulados** medidos em testes automatizados: chamadas HTTP/imagem `22–24 → 12 cold / 6 cache HIT`; SQLite burst (DB 10,22 MB) `18 → 1` exportações em disco (`6.148 ms → 372 ms`); pipeline paralelo de 4 referências (Flow×QC com `peakFlowInFlight=1`) `1.134 ms → 647 ms` (−42,9%).
+  - Build rastreável **real** (`npm run build` + `build-ai-studio-mcp.mjs` + `check-build-freshness.mjs`): `commit=e38b49f`, `source=ed582bd7ca12`, `bundle=24c011bb21bf`, `fresh: true`.
+  - Smoke **real** no Electron Beta Isolado (perfil descartável `%TEMP%`, porta CDP `9339`, sem tocar Piloto/Produção): boot limpo (`build e38b49f`), banco v69 criado (`872 KB`), ponte `window.atlas.aiStudio.getFactoryStatus()` validada via IPC real sem erros.
+- **Integração segura com `feat/atlas-ai-studio`:** quando o Claude Code concluir/commitar as alterações pendentes em `C:\Projetos\AtlasStudio`, revisar o merge de `feat/multiproject-factory` (atenção aos 2 arquivos com edições simultâneas: `ComfyLipsyncExecutionService.ts` e `ReferenceVisualQcService.ts`, ambos aditivos), rodar `typecheck` + `vitest` + `build` num ponto seguro (sem produções ativas).
+
 ## Como retomar
 1. `git log --oneline baseline-2026-11-30..HEAD`.
 2. `npm run typecheck`, `npx vitest run`, `npm run build`; `node scripts/check-build-freshness.mjs`.
