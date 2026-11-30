@@ -1,4 +1,4 @@
-import { type SpawnOptions } from 'node:child_process'
+import { spawn, type SpawnOptions } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -8,7 +8,6 @@ import { getDefaultFlowCompatStore } from '../../aiStudio/flowCompat/flowCompatD
 import { FLOW_COMPAT_REVISION_ENV } from '../../aiStudio/flowCompat/flowCompatRegistry'
 import {
   silentProcessManager,
-  type ManagedProcessHandle,
 } from '../../process/SilentProcessManager'
 
 export interface FlowPilotEnsureStartResult {
@@ -54,6 +53,89 @@ export function resolveFlowPilotDataDir(): string {
 
 export function resolveFlowPilotLogPath(): string {
   return path.join(resolveFlowPilotDataDir(), 'logs', 'service-stdout.log')
+}
+
+/**
+ * Inicialização INDEPENDENTE do serviço FlowPilot (compartilhado entre perfis e instâncias do Atlas).
+ *
+ * O Atlas inicia um `cmd.exe` oculto (CREATE_NO_WINDOW) que executa `start "" /b node main.js >> log`:
+ * - o `node` vira neto do Atlas e fica fora do job object do libuv (breakaway silencioso), então
+ *   sobrevive ao fechamento de qualquer instância do Atlas e nunca é morto pelo `shutdownAll`;
+ * - ele herda o console OCULTO do cmd, então os `powershell.exe`/`taskkill` que o FlowPilot chama
+ *   também não abrem janelas (com `detached: true` puro ficariam sem console e abririam janelas);
+ * - stdout/stderr vão direto para o arquivo de log, sem depender de pipe com o Atlas.
+ */
+export function buildFlowPilotDetachedLaunch(input: {
+  nodeCommand: string
+  entry: string
+  logPath: string
+  comSpec?: string
+}): { command: string; args: string[]; options: SpawnOptions } {
+  const q = (v: string) => `"${v.replace(/"/g, '')}"`
+  const inner = `start "" /b ${q(input.nodeCommand)} ${q(input.entry)} >> ${q(input.logPath)} 2>&1`
+  return {
+    command: input.comSpec || process.env.ComSpec || 'cmd.exe',
+    args: ['/d', '/s', '/c', `"${inner}"`],
+    options: {
+      windowsHide: true,
+      windowsVerbatimArguments: true,
+      detached: false,
+      shell: false,
+      stdio: 'ignore',
+    },
+  }
+}
+
+export function resolveFlowPilotStartLockPath(): string {
+  return path.join(resolveFlowPilotDataDir(), 'atlas-service-start.lock')
+}
+
+const START_LOCK_STALE_MS = 90_000
+
+/** Trava entre processos (perfis/instâncias do Atlas) para nunca iniciar dois FlowPilot ao mesmo tempo. */
+function tryAcquireStartLock(lockPath: string): boolean {
+  try {
+    fs.mkdirSync(path.dirname(lockPath), { recursive: true })
+  } catch {
+    /* ignore */
+  }
+  try {
+    const fd = fs.openSync(lockPath, 'wx')
+    fs.writeSync(fd, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }))
+    fs.closeSync(fd)
+    return true
+  } catch {
+    try {
+      const st = fs.statSync(lockPath)
+      if (Date.now() - st.mtimeMs > START_LOCK_STALE_MS) {
+        fs.rmSync(lockPath, { force: true })
+        return tryAcquireStartLock(lockPath)
+      }
+    } catch {
+      return tryAcquireStartLock(lockPath)
+    }
+    return false
+  }
+}
+
+function releaseStartLock(lockPath: string): void {
+  try {
+    const raw = fs.readFileSync(lockPath, 'utf8')
+    if ((JSON.parse(raw) as { pid?: number }).pid === process.pid) fs.rmSync(lockPath, { force: true })
+  } catch {
+    /* ignore */
+  }
+}
+
+/** PID registrado pelo próprio FlowPilot em service.json (usado só como último recurso no encerramento explícito). */
+export function readFlowPilotServicePid(): number | null {
+  try {
+    const raw = fs.readFileSync(path.join(resolveFlowPilotDataDir(), 'service.json'), 'utf8')
+    const pid = Number((JSON.parse(raw) as { pid?: number }).pid)
+    return Number.isInteger(pid) && pid > 0 ? pid : null
+  } catch {
+    return null
+  }
 }
 
 export function resolveFlowPilotConfigDir(): string {
@@ -448,6 +530,8 @@ export interface FlowPilotServiceDeps {
   resolveNode?: () => NodeRuntimeSpec
   openExternalUrl?: (url: string) => Promise<void>
   logPath?: string
+  /** Trava de início entre processos (testes usam pasta temporária). */
+  startLockPath?: string
 }
 
 export class FlowPilotServiceManager {
@@ -457,8 +541,8 @@ export class FlowPilotServiceManager {
   private readonly resolveNode: () => NodeRuntimeSpec
   private readonly openExternalUrl?: (url: string) => Promise<void>
   private readonly customLogPath?: string
+  private readonly startLockPath?: string
   private inFlightStart: Promise<FlowPilotEnsureStartResult> | null = null
-  private supervisedServiceHandle: ManagedProcessHandle | null = null
 
   constructor(deps: FlowPilotServiceDeps = {}) {
     this.fetchImpl = deps.fetchImpl ?? fetch
@@ -467,6 +551,7 @@ export class FlowPilotServiceManager {
     this.resolveNode = deps.resolveNode ?? resolveNodeRuntimeWithCompatHook
     this.openExternalUrl = deps.openExternalUrl
     this.customLogPath = deps.logPath
+    this.startLockPath = deps.startLockPath
   }
 
   detectInstallDir(explicitDir?: string | null): string | null {
@@ -549,63 +634,39 @@ export class FlowPilotServiceManager {
 
     const entry = path.join(installDir, 'dist', 'server', 'main.js')
     const runtime = this.resolveNode()
-    let logStream: fs.WriteStream | null = null
     try {
-      try {
-        fs.mkdirSync(path.dirname(logPath), { recursive: true })
-        logStream = fs.createWriteStream(logPath, { flags: 'a' })
-      } catch {
-        logPath = path.join(os.tmpdir(), 'atlas-flowpilot-service.log')
-        logStream = fs.createWriteStream(logPath, { flags: 'a' })
-      }
-      logStream.on('error', () => undefined)
+      fs.mkdirSync(path.dirname(logPath), { recursive: true })
+    } catch {
+      logPath = path.join(os.tmpdir(), 'atlas-flowpilot-service.log')
+    }
 
-      // Execução supervisionada e 100% silenciosa (detached: false, windowsHide: true, shell: false):
-      // garante herança de CREATE_NO_WINDOW aos processos filhos e encerramento limpo pelo Atlas.
-      const handle = silentProcessManager.spawnManaged({
-        command: runtime.command,
-        args: [entry],
-        cwd: installDir,
-        env: runtime.extraEnv ? { ...process.env, ...runtime.extraEnv } : process.env,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        category: 'flowpilot',
-        label: 'FlowPilot — Serviço Local Google Flow',
-        agentOrService: 'FlowPilot',
-        stageLabel: 'Iniciando servidor local silencioso...',
-        cancellable: true,
-        spawnImpl: this.customSpawnImpl,
-        onStdoutChunk: (chunk) => {
-          try {
-            logStream?.write(chunk)
-          } catch {
-            /* ignore */
-          }
-        },
-        onStderrChunk: (chunk) => {
-          try {
-            logStream?.write(chunk)
-          } catch {
-            /* ignore */
-          }
-        },
-      })
-      this.supervisedServiceHandle = handle
-      handle.child.on('close', () => {
-        if (this.supervisedServiceHandle?.id === handle.id) {
-          this.supervisedServiceHandle = null
-        }
-        try {
-          logStream?.end()
-        } catch {
-          /* ignore */
-        }
-      })
-    } catch (error) {
-      try {
-        logStream?.end()
-      } catch {
-        /* ignore */
+    // Outra instância/perfil do Atlas pode estar iniciando o mesmo serviço agora: espera por ele em vez de duplicar.
+    const lockPath = this.startLockPath ?? resolveFlowPilotStartLockPath()
+    const ownsStartLock = tryAcquireStartLock(lockPath)
+    try {
+      if (ownsStartLock && !(await this.isHealthy(opts.httpUrl))) {
+        const launch =
+          process.platform === 'win32'
+            ? buildFlowPilotDetachedLaunch({ nodeCommand: runtime.command, entry, logPath })
+            : (() => {
+                const fd = fs.openSync(logPath, 'a')
+                return {
+                  command: runtime.command,
+                  args: [entry],
+                  options: { detached: true, stdio: ['ignore', fd, fd] } as SpawnOptions,
+                }
+              })()
+        const spawner = this.customSpawnImpl ?? spawn
+        const launcher = spawner(launch.command, launch.args, {
+          ...launch.options,
+          cwd: installDir,
+          env: runtime.extraEnv ? { ...process.env, ...runtime.extraEnv } : process.env,
+        })
+        launcher.on?.('error', () => undefined)
+        ;(launcher as { unref?: () => void }).unref?.()
       }
+    } catch (error) {
+      releaseStartLock(lockPath)
       return {
         started: false,
         alreadyRunning: false,
@@ -619,12 +680,17 @@ export class FlowPilotServiceManager {
     }
 
     const deadline = Date.now() + (opts.timeoutMs ?? 12_000)
-    while (Date.now() < deadline) {
-      if (await this.isHealthy(opts.httpUrl, 800)) {
-        this.supervisedServiceHandle?.updateProgress('Online em segundo plano (loopback local)', null)
-        return { started: true, alreadyRunning: false, installDir, logPath }
+    try {
+      while (Date.now() < deadline) {
+        if (await this.isHealthy(opts.httpUrl, 800)) {
+          return ownsStartLock
+            ? { started: true, alreadyRunning: false, installDir, logPath }
+            : { started: false, alreadyRunning: true, installDir, logPath }
+        }
+        await new Promise((r) => setTimeout(r, 250))
       }
-      await new Promise((r) => setTimeout(r, 250))
+    } finally {
+      if (ownsStartLock) releaseStartLock(lockPath)
     }
 
     const waitSec = Math.max(1, Math.round((opts.timeoutMs ?? 12_000) / 1000))
@@ -656,15 +722,19 @@ export class FlowPilotServiceManager {
       const deadline = Date.now() + 5_000
       while (Date.now() < deadline) {
         if (!(await this.isHealthy(opts.httpUrl, 400))) {
-          this.supervisedServiceHandle = null
           this.repairChromeProfiles()
           return { stopped: true, wasRunning: true }
         }
         await new Promise((r) => setTimeout(r, 200))
       }
-      if (this.supervisedServiceHandle?.isRunning()) {
-        this.supervisedServiceHandle.cancel('Encerrando FlowPilot após timeout do /shutdown.')
-        this.supervisedServiceHandle = null
+      // Encerramento EXPLÍCITO que não respondeu ao /shutdown: último recurso pelo PID registrado pelo FlowPilot.
+      const pid = readFlowPilotServicePid()
+      if (pid) {
+        try {
+          process.kill(pid)
+        } catch {
+          /* já encerrado */
+        }
       }
       this.repairChromeProfiles()
       return { stopped: true, wasRunning: true }

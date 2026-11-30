@@ -68,6 +68,8 @@ import {
   FLOWPILOT_IDLE_DEFAULT_POLL_MS,
   FLOWPILOT_QUEUED_HARD_CAP_MS,
   waitForFlowPilotIdle,
+  isFlowPilotProvablyIdle,
+  type FlowPilotJobListerLike,
 } from '../flow/flowPilotIdleGate'
 import {
   DEFAULT_FLOWPILOT_HTTP_URL,
@@ -1326,7 +1328,9 @@ export class FlowSceneAndBrollService {
       !this.deps.serviceManager &&
       resolveSelectorCompatRegisterPath() &&
       !(await this.hasSelectorCompatActive()) &&
-      mgr.stopService
+      mgr.stopService &&
+      // Nunca derruba jobs de outra produção/perfil para trocar o hook de compatibilidade.
+      (await isFlowPilotProvablyIdle(this.getProvider() as unknown as FlowPilotJobListerLike))
     ) {
       const { token } = resolveFlowPilotToken()
       await mgr.stopService({ httpUrl, token }).catch(() => undefined)

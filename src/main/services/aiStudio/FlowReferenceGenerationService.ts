@@ -80,6 +80,8 @@ import {
   isFlowSelftestPassCached,
   markFlowSelftestPass,
   waitForFlowPilotIdle,
+  isFlowPilotProvablyIdle,
+  type FlowPilotJobListerLike,
 } from '../flow/flowPilotIdleGate'
 import {
   buildDefaultAiStudioProjectDir,
@@ -784,7 +786,9 @@ export class FlowReferenceGenerationService {
         !this.usesCustomServiceManager &&
         resolveSelectorCompatRegisterPath() &&
         !(await this.hasSelectorCompatActive()) &&
-        this.serviceManager.stopService
+        this.serviceManager.stopService &&
+        // Nunca derruba jobs de outra produção/perfil para trocar o hook de compatibilidade.
+        (await isFlowPilotProvablyIdle(this.provider as unknown as FlowPilotJobListerLike))
       ) {
         const { token } = resolveFlowPilotToken()
         await this.serviceManager.stopService({ httpUrl: this.httpUrl, token }).catch(() => undefined)

@@ -147,3 +147,18 @@ export function isFlowPreDispatchTransientError(code: string | null | undefined)
 
 /** Teto absoluto de espera por um job enfileirado no FlowPilot (o prazo de execução só corre após sair da fila). */
 export const FLOWPILOT_QUEUED_HARD_CAP_MS = 3 * 60 * 60_000
+
+/**
+ * O FlowPilot é compartilhado entre produções e perfis: só pode ser reiniciado automaticamente quando
+ * está comprovadamente ocioso (GET /jobs respondeu e não há job em execução nem na fila).
+ * Erro de consulta = não comprovado = não reinicia.
+ */
+export async function isFlowPilotProvablyIdle(provider: Partial<FlowPilotJobListerLike> | null | undefined): Promise<boolean> {
+  if (!provider?.listJobs) return false
+  try {
+    const jobs = await provider.listJobs({ limit: 100 })
+    return !jobs.some((j) => j.status === 'running' || j.status === 'queued')
+  } catch {
+    return false
+  }
+}

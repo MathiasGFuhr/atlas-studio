@@ -36,7 +36,7 @@ describe('FlowPilotServiceManager', () => {
     expect(runtime.command).toBeTruthy()
   })
 
-  it('recusa URL não-loopback e inicia serviço com lock single-flight e windowsHide', async () => {
+  it('recusa URL não-loopback e inicia serviço independente (cmd oculto + start /b) com lock single-flight', async () => {
     const dir = makeInstallDir()
     let healthy = false
     let spawnCount = 0
@@ -45,18 +45,27 @@ describe('FlowPilotServiceManager', () => {
       detectDir: () => dir,
       resolveNode: () => ({ command: 'C:\\Program Files\\nodejs\\node.exe' }),
       logPath: path.join(dir, 'service-stdout.log'),
+      startLockPath: path.join(dir, 'start.lock'),
       fetchImpl: async (url) => {
         if (String(url).endsWith('/health') && healthy) {
           return new Response(JSON.stringify({ ok: true, version: '0.1.5' }), { status: 200 })
         }
         return new Response('down', { status: 503 })
       },
-      spawnImpl: (_cmd, args, opts) => {
+      spawnImpl: (cmd, args, opts) => {
         spawnCount += 1
-        expect(opts.detached).toBe(false)
-        expect(opts.windowsHide).toBe(true)
-        expect(opts.shell).toBe(false)
-        expect(String(args[0])).toContain(path.join('dist', 'server', 'main.js'))
+        if (process.platform === 'win32') {
+          // Launcher cmd oculto: o node vira neto (fora do job do Atlas) e herda o console oculto.
+          expect(String(cmd).toLowerCase()).toContain('cmd')
+          expect(opts.windowsHide).toBe(true)
+          expect(opts.windowsVerbatimArguments).toBe(true)
+          expect(opts.detached).toBe(false)
+          expect(opts.stdio).toBe('ignore')
+          const inner = String(args[args.length - 1])
+          expect(inner).toContain('start "" /b')
+          expect(inner).toContain(path.join('dist', 'server', 'main.js'))
+          expect(inner).toContain('service-stdout.log')
+        }
         setTimeout(() => {
           healthy = true
         }, 60)
@@ -81,6 +90,34 @@ describe('FlowPilotServiceManager', () => {
     const already = await manager.ensureStarted({ httpUrl: 'http://127.0.0.1:47820' })
     expect(already.alreadyRunning).toBe(true)
     expect(spawnCount).toBe(1)
+  })
+
+  it('não inicia um segundo FlowPilot quando outra instância/perfil do Atlas já está iniciando (trava entre processos)', async () => {
+    const dir = makeInstallDir()
+    const lockPath = path.join(dir, 'start.lock')
+    fs.writeFileSync(lockPath, JSON.stringify({ pid: 999_999, at: new Date().toISOString() }))
+    let healthy = false
+    let spawnCount = 0
+    setTimeout(() => {
+      healthy = true
+    }, 80)
+    const manager = new FlowPilotServiceManager({
+      detectDir: () => dir,
+      resolveNode: () => ({ command: 'node' }),
+      logPath: path.join(dir, 'service-stdout.log'),
+      startLockPath: lockPath,
+      fetchImpl: async () =>
+        healthy ? new Response('{}', { status: 200 }) : new Response('down', { status: 503 }),
+      spawnImpl: () => {
+        spawnCount += 1
+        throw new Error('não deveria iniciar outro processo')
+      },
+    })
+    const res = await manager.ensureStarted({ httpUrl: 'http://127.0.0.1:47820', timeoutMs: 3000 })
+    expect(spawnCount).toBe(0)
+    expect(res.alreadyRunning).toBe(true)
+    // A trava pertence à outra instância e é preservada.
+    expect(fs.existsSync(lockPath)).toBe(true)
   })
 
   it('dispara login Chrome pelo CLI oculto e envia POST /shutdown no stopService', async () => {

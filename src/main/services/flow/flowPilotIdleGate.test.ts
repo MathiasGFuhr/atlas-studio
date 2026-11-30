@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  isFlowPilotProvablyIdle,
   isFlowPreDispatchTransientError,
   isFlowSelftestPassCached,
   markFlowSelftestPass,
@@ -100,5 +101,16 @@ describe('flowSessionArbitrator — lease por portador', () => {
     brollPolling.release()
     expect(inspectFlowSessionArbitration().owner).toBe('none')
     resetFlowSessionProbesForTest()
+  })
+
+  it('reinício automático do FlowPilot só com ociosidade comprovada (nunca derruba job de outra produção)', async () => {
+    const lister = (jobs: Array<{ status: string }>) => ({
+      listJobs: async () => jobs.map((j, i) => ({ externalJobId: `j${i}`, status: j.status })),
+    })
+    expect(await isFlowPilotProvablyIdle(lister([{ status: 'completed' }, { status: 'failed' }]))).toBe(true)
+    expect(await isFlowPilotProvablyIdle(lister([{ status: 'running' }]))).toBe(false)
+    expect(await isFlowPilotProvablyIdle(lister([{ status: 'queued' }]))).toBe(false)
+    expect(await isFlowPilotProvablyIdle({ listJobs: async () => { throw new Error('ECONNREFUSED') } })).toBe(false)
+    expect(await isFlowPilotProvablyIdle(null)).toBe(false)
   })
 })
