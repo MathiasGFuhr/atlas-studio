@@ -46,6 +46,56 @@ export interface AiStudioAsyncJobRecord {
 
 export type AsyncJobUpdateListener = (job: AiStudioAsyncJobRecord) => void
 
+/**
+ * Limite de checkpoints persistidos por job. Antes o array crescia sem limite (até ~20 KB por job com o
+ * polling do ComfyLipsync a cada 15 s) e era relido/re-serializado a cada checkpoint.
+ * O PRIMEIRO checkpoint (criação/fila) é sempre preservado na posição 0 para manter a auditoria do início.
+ */
+export const MAX_PERSISTED_JOB_CHECKPOINTS = 60
+
+/** Quantos checkpoints recentes seguem no broadcast IPC (o renderer usa apenas runId/status/stageLabel). */
+export const BROADCAST_JOB_CHECKPOINTS = 10
+
+const TERMINAL_OR_RECOVERY_STATUSES: ReadonlySet<AiStudioAsyncJobStatus> = new Set([
+  'completed',
+  'failed',
+  'cancelled',
+  'interrupted_recoverable',
+])
+
+/** Acrescenta um checkpoint mantendo o primeiro (criação) + os mais recentes até o limite. */
+export function appendBoundedCheckpoint(
+  checkpoints: AiStudioAsyncJobCheckpoint[],
+  entry: AiStudioAsyncJobCheckpoint,
+  max = MAX_PERSISTED_JOB_CHECKPOINTS,
+): AiStudioAsyncJobCheckpoint[] {
+  const next = [...checkpoints, entry]
+  if (next.length <= max) return next
+  return [next[0], ...next.slice(next.length - (max - 1))]
+}
+
+/** Cópia enxuta para IPC: todos os campos do job, mas só os últimos checkpoints. */
+export function toBroadcastJobRecord(job: AiStudioAsyncJobRecord): AiStudioAsyncJobRecord {
+  if (job.checkpoints.length <= BROADCAST_JOB_CHECKPOINTS) return job
+  return { ...job, checkpoints: job.checkpoints.slice(-BROADCAST_JOB_CHECKPOINTS) }
+}
+
+/**
+ * Um checkpoint só de progresso (mesmo status, mesmo providerJobId) não precisa de flush durável imediato:
+ * segue o debounce normal do banco. Transições de status, estados terminais/recuperáveis e o primeiro
+ * registro do providerJobId mantêm o flush padrão (group commit).
+ */
+export function isProgressOnlyCheckpoint(
+  current: Pick<AiStudioAsyncJobRecord, 'status' | 'providerJobId'>,
+  input: { status?: AiStudioAsyncJobStatus; providerJobId?: string | null },
+): boolean {
+  const nextStatus = input.status ?? current.status
+  if (nextStatus !== current.status) return false
+  if (TERMINAL_OR_RECOVERY_STATUSES.has(nextStatus)) return false
+  if (input.providerJobId !== undefined && input.providerJobId !== current.providerJobId) return false
+  return true
+}
+
 function parseJsonSafe<T>(raw: unknown, fallback: T): T {
   if (typeof raw !== 'string' || !raw.trim()) return fallback
   try {
@@ -90,6 +140,11 @@ function mapJobRow(row: Record<string, unknown>): AiStudioAsyncJobRecord {
 export class AiStudioAsyncJobManager {
   private readonly listeners = new Set<AsyncJobUpdateListener>()
   private readonly cancelledRuns = new Set<string>()
+  /** Último status/providerJobId observado por job (só para escolher a política de flush). */
+  private readonly lastKnownJobState = new Map<
+    string,
+    Pick<AiStudioAsyncJobRecord, 'status' | 'providerJobId'>
+  >()
 
   subscribe(listener: AsyncJobUpdateListener): () => void {
     this.listeners.add(listener)
@@ -98,7 +153,18 @@ export class AiStudioAsyncJobManager {
     }
   }
 
+  private rememberJobState(job: AiStudioAsyncJobRecord): void {
+    if (TERMINAL_OR_RECOVERY_STATUSES.has(job.status)) {
+      this.lastKnownJobState.delete(job.jobId)
+      return
+    }
+    if (this.lastKnownJobState.size >= 5000) this.lastKnownJobState.clear()
+    this.lastKnownJobState.set(job.jobId, { status: job.status, providerJobId: job.providerJobId })
+  }
+
   private emitUpdate(job: AiStudioAsyncJobRecord): void {
+    this.rememberJobState(job)
+    // Listeners no processo recebem o registro completo (sem custo de IPC).
     for (const listener of this.listeners) {
       try {
         listener(job)
@@ -111,9 +177,12 @@ export class AiStudioAsyncJobManager {
         BrowserWindow?: { getAllWindows?: () => Array<{ isDestroyed: () => boolean; webContents: { send: (ch: string, p: unknown) => void } }> }
       }
       const wins = electronMod?.BrowserWindow?.getAllWindows?.() ?? []
+      if (wins.length === 0) return
+      // IPC estruturado-clona o payload por janela: envia só os checkpoints recentes.
+      const payload = toBroadcastJobRecord(job)
       for (const win of wins) {
         if (!win.isDestroyed()) {
-          win.webContents.send('aiStudio:asyncJobUpdated', job)
+          win.webContents.send('aiStudio:asyncJobUpdated', payload)
         }
       }
     } catch {
@@ -189,7 +258,7 @@ export class AiStudioAsyncJobManager {
             progressPercent: existing.progressPercent,
             detail: 'Retomando reconciliação segura após interrupção sem duplicar submissão.',
           }
-          const nextCheckpoints = [...existing.checkpoints, cp]
+          const nextCheckpoints = appendBoundedCheckpoint(existing.checkpoints, cp)
           getDb()
             .prepare(
               `UPDATE ai_studio_async_jobs
@@ -250,41 +319,72 @@ export class AiStudioAsyncJobManager {
     detail?: string
     providerJobId?: string | null
   }): Promise<AiStudioAsyncJobRecord | null> {
-    const updated = await withSerializedDbMutation(() => {
-      const current = this.getJob(input.jobId)
-      if (!current) return null
-      const now = new Date().toISOString()
-      const boundedProgress = Math.max(0, Math.min(100, Number(input.progressPercent.toFixed(1))))
-      const entry: AiStudioAsyncJobCheckpoint = {
-        step: input.checkpoint,
-        atIso: now,
-        progressPercent: boundedProgress,
-        detail: input.detail,
-      }
-      const nextCheckpoints = [...current.checkpoints, entry]
-      const nextStatus = input.status ?? current.status
-      const nextProviderId =
-        input.providerJobId !== undefined ? input.providerJobId : current.providerJobId
+    // Decide a política de flush antes de entrar no lock. Usa o último estado conhecido em memória
+    // (atualizado a cada emitUpdate) para não reler/re-parsear o job inteiro no caminho quente;
+    // o estado real é revalidado dentro do lock.
+    const preview = this.lastKnownJobState.get(input.jobId.trim()) ?? this.getJob(input.jobId)
+    if (!preview) return null
+    const progressOnly = isProgressOnlyCheckpoint(preview, input)
+    let durabilityEscalationNeeded = false
 
-      getDb()
-        .prepare(
-          `UPDATE ai_studio_async_jobs
-           SET status = ?, progress_percent = ?, stage_label = ?, last_checkpoint = ?,
-               checkpoints_json = ?, provider_job_id = ?, updated_at = ?
-           WHERE job_id = ?`,
-        )
-        .run(
-          nextStatus,
-          boundedProgress,
-          input.stageLabel,
-          input.checkpoint,
-          JSON.stringify(nextCheckpoints),
-          nextProviderId,
-          now,
-          current.jobId,
-        )
-      return this.getJob(current.jobId)
-    })
+    const updated = await withSerializedDbMutation(
+      () => {
+        const current = this.getJob(input.jobId)
+        if (!current) return null
+        // Estado mudou entre a prévia e o lock: se agora for transição, garante flush durável logo abaixo.
+        if (progressOnly && !isProgressOnlyCheckpoint(current, input)) {
+          durabilityEscalationNeeded = true
+        }
+        const now = new Date().toISOString()
+        const boundedProgress = Math.max(0, Math.min(100, Number(input.progressPercent.toFixed(1))))
+        const entry: AiStudioAsyncJobCheckpoint = {
+          step: input.checkpoint,
+          atIso: now,
+          progressPercent: boundedProgress,
+          detail: input.detail,
+        }
+        const nextCheckpoints = appendBoundedCheckpoint(current.checkpoints, entry)
+        const nextStatus = input.status ?? current.status
+        const nextProviderId =
+          input.providerJobId !== undefined ? input.providerJobId : current.providerJobId
+
+        getDb()
+          .prepare(
+            `UPDATE ai_studio_async_jobs
+             SET status = ?, progress_percent = ?, stage_label = ?, last_checkpoint = ?,
+                 checkpoints_json = ?, provider_job_id = ?, updated_at = ?
+             WHERE job_id = ?`,
+          )
+          .run(
+            nextStatus,
+            boundedProgress,
+            input.stageLabel,
+            input.checkpoint,
+            JSON.stringify(nextCheckpoints),
+            nextProviderId,
+            now,
+            current.jobId,
+          )
+        // Monta o registro em memória (evita reler + re-parsear o JSON inteiro logo após o UPDATE).
+        const next: AiStudioAsyncJobRecord = {
+          ...current,
+          status: nextStatus,
+          progressPercent: boundedProgress,
+          stageLabel: input.stageLabel,
+          lastCheckpoint: input.checkpoint,
+          checkpoints: nextCheckpoints,
+          providerJobId: nextProviderId,
+          updatedAt: now,
+        }
+        return next
+      },
+      progressOnly ? { flush: false } : {},
+    )
+
+    if (durabilityEscalationNeeded) {
+      // Pede o group commit padrão (no-op de dados) para a transição detectada tardiamente.
+      await withSerializedDbMutation(() => undefined)
+    }
 
     if (updated) this.emitUpdate(updated)
     return updated
@@ -317,7 +417,7 @@ export class AiStudioAsyncJobManager {
         )
         .run(
           cp.step,
-          JSON.stringify([...current.checkpoints, cp]),
+          JSON.stringify(appendBoundedCheckpoint(current.checkpoints, cp)),
           input.providerJobId ?? null,
           input.result ? JSON.stringify(input.result) : null,
           input.reconciled ? now : null,
@@ -362,7 +462,7 @@ export class AiStudioAsyncJobManager {
           nextStatus,
           input.recoverable ? 'Aguardando reconciliação/recuperação' : 'Falhou',
           cp.step,
-          JSON.stringify([...current.checkpoints, cp]),
+          JSON.stringify(appendBoundedCheckpoint(current.checkpoints, cp)),
           input.providerJobId ?? null,
           input.errorCode,
           input.errorMessage,
@@ -409,7 +509,7 @@ export class AiStudioAsyncJobManager {
                    error_code = 'CANCELLED_BY_USER', error_message = ?, updated_at = ?
                WHERE job_id = ?`,
             )
-            .run(cp.step, JSON.stringify([...job.checkpoints, cp]), now, reason, now, job.jobId)
+            .run(cp.step, JSON.stringify(appendBoundedCheckpoint(job.checkpoints, cp)), now, reason, now, job.jobId)
           const fresh = this.getJob(job.jobId)
           if (fresh) cancelledJobs.push(fresh)
         } else if (
@@ -478,7 +578,7 @@ export class AiStudioAsyncJobManager {
                stage_label = 'Interrompido na reinicialização — pronto para reconciliar',
                last_checkpoint = ?, checkpoints_json = ?, updated_at = ?
            WHERE job_id = ?`,
-        ).run(cp.step, JSON.stringify([...job.checkpoints, cp]), now, job.jobId)
+        ).run(cp.step, JSON.stringify(appendBoundedCheckpoint(job.checkpoints, cp)), now, job.jobId)
         const fresh = this.getJob(job.jobId)
         if (fresh) updatedJobs.push(fresh)
       }

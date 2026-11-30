@@ -2609,6 +2609,36 @@ export const aiStudioRepository = {
     }
   },
 
+  /**
+   * Leitura enxuta para chamadores quentes: filtra papel (e opcionalmente cena) no SQL em vez de
+   * carregar e mapear TODOS os assets da run (`listSceneAssetsByRun`) para filtrar em memória.
+   * Mesma ordenação de `listSceneAssetsByRun` (scene_number ASC, version ASC).
+   */
+  listSceneAssetsByRunAndRole(
+    runId: string,
+    ownerUserId: string,
+    role: AiStudioSceneAssetRole | AiStudioSceneAssetRole[],
+    sceneNumber?: number,
+  ): AiStudioSceneAssetRecord[] {
+    const roles = (Array.isArray(role) ? role : [role]).map((r) => String(r).trim()).filter(Boolean)
+    if (roles.length === 0) return []
+    try {
+      const params: unknown[] = [runId.trim(), ownerUserId.trim() || 'local_default', ...roles]
+      let sql = `SELECT * FROM ai_studio_scene_assets
+                 WHERE run_id = ? AND COALESCE(owner_user_id, 'local_default') = ?
+                   AND asset_role IN (${roles.map(() => '?').join(', ')})`
+      if (sceneNumber !== undefined && sceneNumber !== null && Number.isFinite(sceneNumber)) {
+        sql += ' AND scene_number = ?'
+        params.push(Math.trunc(sceneNumber))
+      }
+      sql += ' ORDER BY scene_number ASC, version ASC'
+      const rows = getDb().prepare(sql).all(...params) as Array<Record<string, unknown>>
+      return rows.map(mapSceneAssetRow)
+    } catch {
+      return []
+    }
+  },
+
   updateSceneAssetReview(input: {
     assetId: string
     approvalStatus?: 'pending' | 'approved' | 'rejected'
