@@ -153,6 +153,10 @@ function recomputeBatchCounters(batch: ReferenceBatchRecord, graph: VisualDepend
  * - Nunca regenera referências já aprovadas, impede duplicação, respeita o orçamento autorizado
  *   e recupera estado com segurança após reinicialização do Atlas.
  */
+/** Instrução anexada aos prompts de perspectiva de cenário (idempotente). */
+export const SCENARIO_PERSPECTIVE_VIEWPOINT_GUARD =
+  'The attached reference image shows this same location from the MAIN establishing camera position: use it ONLY for architecture, materials, rock textures, lighting and color palette. Do NOT reproduce its framing, camera height, viewing direction or composition; render the new camera position described above as a clearly different viewpoint of the same place.'
+
 export class ReferenceBatchService {
   private readonly executor: AtlasToolsExecutor
   private readonly visualQc: ReferenceVisualQcEvaluator
@@ -875,7 +879,13 @@ export class ReferenceBatchService {
         }
 
         const run = aiStudioRepository.getRun(runId)!
-        const promptToUse = targetNode.plannedPrompt?.trim() || ''
+        const basePrompt = targetNode.plannedPrompt?.trim() || ''
+        // Perspectivas de cenário: a referência anexada (cenário principal) serve só para arquitetura, materiais e
+        // luz. Sem esta instrução o modelo copia o enquadramento dela (reprovado 2x em "A morte perdeu o trono").
+        const promptToUse =
+          targetNode.roleCategory === 'scenario_perspective' && basePrompt && !basePrompt.includes(SCENARIO_PERSPECTIVE_VIEWPOINT_GUARD)
+            ? `${basePrompt} ${SCENARIO_PERSPECTIVE_VIEWPOINT_GUARD}`
+            : basePrompt
         if (promptToUse.length < 15) {
           targetItem.status = 'failed'
           targetItem.lastError = 'Prompt preparado ausente ou muito curto para esta referência.'
@@ -944,7 +954,11 @@ export class ReferenceBatchService {
               aspectRatio: resolvedAspectRatio,
               imageModel: run.imageModel?.trim() || targetNode.plannedModel?.trim() || DEFAULT_AI_STUDIO_IMAGE_MODEL,
               uploadRightsConsented: true,
-              editExistingVersion: targetNode.currentVersion >= 1 && targetNode.status === 'revision_required',
+              // Perspectiva reprovada nunca é "editada" a partir de si mesma: isso ancora o mesmo enquadramento reprovado.
+              editExistingVersion:
+                targetNode.roleCategory !== 'scenario_perspective' &&
+                targetNode.currentVersion >= 1 &&
+                targetNode.status === 'revision_required',
               includeUpstreamIngredients: true,
               includeComplementaryFaceReinforcement: Boolean(targetItem.useFaceReinforcementOnRetry),
               requireProviderQuotedCost: true,

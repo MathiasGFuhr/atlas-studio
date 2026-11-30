@@ -1,4 +1,5 @@
 import crypto from 'node:crypto'
+import { SCENARIO_PERSPECTIVE_VIEWPOINT_GUARD } from './ReferenceBatchService'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -665,6 +666,70 @@ describe('Etapa 4C — Geração Automática de Referências Visuais em Lote + Q
     // === Sub-teste: Execução Autônoma Completa Sem Tetos Manuais + Telemetria Completa ===
     expect(finalSnap.consumptionSummary?.imagesGeneratedCount).toBe(batch.totalTargets + 1)
     expect(finalSnap.consumptionSummary?.flowCreditsConsumed).toBeGreaterThan(0)
+  })
+
+  it('Perspectiva de cenário reprovada por copiar o enquadramento do cenário principal: retentativa sem editar a versão reprovada e com instrução de novo ponto de vista', async () => {
+    const fixture = setupAbbaPaiFixture(tmpDir, owner)
+    const { service: mockFlow } = createMockFlowRefService({ creditsPerImage: 0 })
+    const perspCalls: Array<{ prompt: string; editExistingVersion?: boolean }> = []
+    const realExecute = mockFlow.executeAuthorizedReferenceGeneration.bind(mockFlow)
+    mockFlow.executeAuthorizedReferenceGeneration = async (input) => {
+      if (input.referenceId === 'ref-cenario-persp-1') {
+        perspCalls.push({ prompt: input.prompt, editExistingVersion: input.editExistingVersion })
+      }
+      return realExecute(input)
+    }
+    const approve = (input: ReferenceVisualQcInput): ReferenceVisualQcResult => ({
+      report: {
+        inspectedAt: new Date().toISOString(),
+        inspectedVersion: input.node.currentVersion,
+        inspectedSha256: input.generatedSha256,
+        decision: 'approved',
+        overallScore: 92,
+        summary: 'ok',
+        rejectionReasons: [],
+        checkedCriteria: ALL_9_QC_CATEGORIES.map((category) => ({ category, applicable: true, passed: true, notes: 'ok' })),
+        inspectedBy: 'antigravity_multimodal_qc',
+        attemptNumber: input.attemptNumber,
+      },
+      correctedPrompt: null,
+    })
+    const mockQc: ReferenceVisualQcEvaluator = {
+      async evaluateReferenceImage(input) {
+        if (input.node.refId === 'ref-cenario-persp-1' && input.attemptNumber === 1) {
+          return {
+            report: {
+              ...approve(input).report,
+              decision: 'rejected',
+              overallScore: 40,
+              summary: 'Cópia do enquadramento do cenário principal.',
+              rejectionReasons: ['A imagem é praticamente uma cópia do enquadramento do cenário principal.'],
+            },
+            correctedPrompt: 'Empty library studio seen from a completely different low frontal camera position at chest height, photorealistic, no people, no text, 35mm.',
+          }
+        }
+        return approve(input)
+      },
+    }
+    const orchestrator = new AiStudioProductionOrchestrator({
+      executor: new AtlasToolsExecutor({ flowRefService: mockFlow }),
+      artDirectionService: new AiStudioArtDirectionService(makeFakeAntigravityForArtDirection()),
+      visualQcService: mockQc,
+    })
+    await orchestrator.approveConcept(fixture.run.id, owner, fixture.concept.id, 'Aprovado')
+    orchestrator.updateRunSettings(fixture.run.id, owner, { autonomyLevel: 'autonomous_bounded' })
+    await orchestrator.startReferenceBatch(fixture.run.id, owner, { maxRetriesPerRef: 2 })
+    const snap = await waitForBatchIdle(orchestrator, fixture.run.id, owner)
+
+    expect(snap.referenceBatch!.items['ref-cenario-persp-1']?.status).toBe('approved')
+    expect(perspCalls).toHaveLength(2)
+    // Todas as tentativas levam a instrução de novo ponto de vista (idempotente: aparece uma única vez).
+    for (const call of perspCalls) {
+      expect(call.prompt.split(SCENARIO_PERSPECTIVE_VIEWPOINT_GUARD)).toHaveLength(2)
+    }
+    // A retentativa nunca usa a própria versão reprovada como base de edição.
+    expect(perspCalls[1]!.editExistingVersion).toBe(false)
+    expect(perspCalls[1]!.prompt).toMatch(/completely different low frontal camera position/)
   })
 
   it('Persistência SQLite, recuperação segura após reinicialização do Atlas, cancelar e QC Visual fail-closed', async () => {
