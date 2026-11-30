@@ -2698,9 +2698,9 @@ export class AiStudioProductionOrchestrator {
   }
 
   async resumeSceneFrameBatch(runId: string, ownerUserId: string): Promise<AiStudioIpcWorkspaceSnapshot> {
-    const run = this.assertRunAccess(runId, ownerUserId)
-    // Retomada explícita do usuário numa produção do Modo Autônomo: a partir daqui o lote é conduzido sozinho.
-    if (run.autonomyLevel === 'autonomous_bounded') this.markFrameBatchAutonomouslyOwned(runId, ownerUserId)
+    this.assertRunAccess(runId, ownerUserId)
+    // Retomada manual NÃO transfere o lote ao orquestrador: só lotes iniciados por ele são retomados sozinhos
+    // (evita reativar automaticamente produções que o usuário conduz à mão, como "Abba, Pai").
     await this.sceneFrameBatchService.resumeBatch(runId, ownerUserId)
     return this.getWorkspaceSnapshot(runId, ownerUserId)
   }
@@ -3863,13 +3863,6 @@ export class AiStudioProductionOrchestrator {
   private readonly autonomousAdvanceTimers = new Map<string, ReturnType<typeof setTimeout>>()
   /** Intervalo antes de retomar sozinho um lote parado (filas gratuitas do Flow costumam destravar depois). */
   autonomousFrameResumeCooldownMs = 40 * 60_000
-
-  private markFrameBatchAutonomouslyOwned(runId: string, ownerUserId: string): void {
-    const latest = aiStudioRepository.getLatestSceneFrameBatchByRun(runId, ownerUserId)
-    if (latest && !latest.autonomousAdvancerOwned) {
-      aiStudioRepository.saveSceneFrameBatch({ ...latest, autonomousAdvancerOwned: true })
-    }
-  }
 
   /** Um único temporizador por produção (nunca acumula reagendamentos). */
   private scheduleAutonomousAdvanceAt(runId: string, ownerUserId: string, trigger: string, delayMs: number): void {
