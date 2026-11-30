@@ -104,18 +104,19 @@ if (Test-Path $ownerLockPath) {
       if ($existingProc -and -not $existingProc.HasExited -and $existingProc.ProcessName -match 'electron|atlas') {
         $restored = Restore-ExistingWindowByPid -TargetPid $lockPid
         if ($restored) {
-          Write-Host "[Atlas Studio · $profileLabel] Instância já aberta neste perfil (PID $lockPid). Janela restaurada em primeiro plano."
           exit 0
         }
         # Fallback nativo: se a janela estiver oculta/minimizada ou em outro contexto de foco Win32,
         # aciona o lock single-instance do próprio Electron, que dispara 'second-instance' no PID dono
-        # para restaurar e focar a BrowserWindow sem abrir segundo escritor SQLite.
+        # para restaurar e focar a BrowserWindow sem abrir segundo escritor SQLite nem terminal visível.
         $electronSignalExe = Join-Path $appRoot 'node_modules\electron\dist\electron.exe'
         if (Test-Path $electronSignalExe) {
-          Start-Process -FilePath $electronSignalExe -ArgumentList '.' -WorkingDirectory $appRoot -Wait
+          Start-Process -FilePath $electronSignalExe -ArgumentList '.' -WorkingDirectory $appRoot -WindowStyle Hidden -Wait
         }
-        Write-Host "[Atlas Studio · $profileLabel] Instância já aberta neste perfil (PID $lockPid). Foco encaminhado via trava nativa single-instance do Electron."
         exit 0
+      } else {
+        # Lock órfão de processo já encerrado: remove com segurança antes de iniciar nova instância
+        Remove-Item -Path $ownerLockPath -Force -ErrorAction SilentlyContinue
       }
     }
   } catch {
@@ -128,12 +129,12 @@ if (-not (Test-Path $electronExe)) {
   throw "Electron não encontrado em $electronExe"
 }
 
-$argsList = @('.')
+$argsList = @()
 if ($RemoteDebuggingPort -gt 0) {
   $argsList += "--remote-debugging-port=$RemoteDebuggingPort"
 }
+$argsList += '.'
 
-Write-Host "[Atlas Studio · $profileLabel] Iniciando em $targetUserDataDir com sandbox normal e trava de instância única..."
 if ($Wait) {
   Start-Process -FilePath $electronExe -ArgumentList $argsList -WorkingDirectory $appRoot -Wait
 } else {

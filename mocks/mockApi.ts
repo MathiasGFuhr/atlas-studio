@@ -1709,6 +1709,22 @@ export const mockApi = {
     },
     readText: async () => navigator.clipboard.readText(),
     openPath: async () => true,
+    listProcesses: async () => ({
+      developerDiagnosticsMode: false,
+      activeCount: 0,
+      orphanWarnings: [],
+      processes: [],
+      updatedAt: new Date().toISOString(),
+    }),
+    cancelProcess: async () => false,
+    clearProcessHistory: async () => ({
+      developerDiagnosticsMode: false,
+      activeCount: 0,
+      orphanWarnings: [],
+      processes: [],
+      updatedAt: new Date().toISOString(),
+    }),
+    onProcessesUpdated: () => () => undefined,
   },
   updates: {
     status: async () => ({
@@ -2476,7 +2492,13 @@ export const mockApi = {
     getWorkspace: async () => {
       throw new Error('AI Studio indisponível no modo mock. Execute o aplicativo Electron.')
     },
+    syncWorkspace: async () => {
+      throw new Error('AI Studio indisponível no modo mock. Execute o aplicativo Electron.')
+    },
     runMusicAnalysis: async () => {
+      throw new Error('AI Studio indisponível no modo mock.')
+    },
+    generateCreativeConcepts: async () => {
       throw new Error('AI Studio indisponível no modo mock.')
     },
     updateCaptionCue: async () => {
@@ -2488,10 +2510,37 @@ export const mockApi = {
     approveConcept: async () => {
       throw new Error('AI Studio indisponível no modo mock.')
     },
-    authorizePaidStage: async () => {
+    runArtDirection: async () => {
       throw new Error('AI Studio indisponível no modo mock.')
     },
-    revokeAuthorization: async () => {
+    planStoryboard: async () => {
+      throw new Error('AI Studio indisponível no modo mock.')
+    },
+    updateReferencePrompt: async () => {
+      throw new Error('AI Studio indisponível no modo mock.')
+    },
+    startReferenceBatch: async () => {
+      throw new Error('AI Studio indisponível no modo mock.')
+    },
+    pauseReferenceBatch: async () => {
+      throw new Error('AI Studio indisponível no modo mock.')
+    },
+    resumeReferenceBatch: async () => {
+      throw new Error('AI Studio indisponível no modo mock.')
+    },
+    cancelReferenceBatch: async () => {
+      throw new Error('AI Studio indisponível no modo mock.')
+    },
+    startSceneFrameBatch: async () => {
+      throw new Error('AI Studio indisponível no modo mock.')
+    },
+    pauseSceneFrameBatch: async () => {
+      throw new Error('AI Studio indisponível no modo mock.')
+    },
+    resumeSceneFrameBatch: async () => {
+      throw new Error('AI Studio indisponível no modo mock.')
+    },
+    cancelSceneFrameBatch: async () => {
       throw new Error('AI Studio indisponível no modo mock.')
     },
     approveAndLockReference: async () => {
@@ -2514,6 +2563,12 @@ export const mockApi = {
       throw new Error('AI Studio indisponível no modo mock.')
     },
     enqueueGeneration: async () => {
+      throw new Error('AI Studio indisponível no modo mock.')
+    },
+    enqueueLipsyncBatch: async () => {
+      throw new Error('AI Studio indisponível no modo mock.')
+    },
+    ensurePersistentLtx25Volume: async () => {
       throw new Error('AI Studio indisponível no modo mock.')
     },
     pauseRun: async () => {
@@ -2554,13 +2609,123 @@ export const mockApi = {
       },
       antigravity: { available: false, note: 'Modo mock' },
     }),
+    listFlowImageModels: async () => ({
+      connected: false,
+      authenticated: false,
+      discoveredLive: false,
+      defaultModel: 'Nano Banana Pro',
+      flowBalanceCredits: null,
+      models: [
+        {
+          id: 'Nano Banana Pro',
+          label: 'Nano Banana Pro',
+          credits: null,
+          estimatedCredits: null,
+          creditsSource: 'unknown' as const,
+          pricingStatus: 'unknown' as const,
+          aspectRatios: ['16:9', '9:16', '4:3', '1:1', '3:4'],
+          availableInFlow: false,
+          discoveredFromFlowPilot: false,
+          description: 'Máxima fidelidade facial, detalhes finos, tatuagens e consistência visual.',
+        },
+        {
+          id: 'Nano Banana 2.1',
+          label: 'Nano Banana 2.1',
+          credits: null,
+          estimatedCredits: null,
+          creditsSource: 'unknown' as const,
+          pricingStatus: 'unknown' as const,
+          aspectRatios: ['16:9', '9:16', '4:3', '1:1', '3:4'],
+          availableInFlow: false,
+          discoveredFromFlowPilot: false,
+          description: 'Nova geração ágil do Google Flow com equilíbrio entre fidelidade e velocidade.',
+        },
+      ],
+      checkedAt: new Date().toISOString(),
+      warning: 'Modo mock — custo desconhecido até conectar ao FlowPilot.',
+    }),
+    getFlowAccountCapabilities: async () => ({
+      checkedAt: new Date().toISOString(),
+      lastVerifiedAt: null,
+      sourceStatus: 'unverified' as const,
+      fromCache: false,
+      refreshingInBackground: false,
+      liveVerificationError: null,
+      staleAgeSec: null,
+      trigger: 'manual_refresh' as const,
+      connected: false,
+      authenticated: false,
+      discoveredLive: false,
+      accountLabel: 'Desconectada (modo mock)',
+      profileDir: null,
+      accountFingerprint: null,
+      accountChangedSinceLastCheck: false,
+      flowPilotVersion: null,
+      flowBalanceCredits: null,
+      flowBalanceReadAt: null,
+      limits: {
+        maxConcurrency: 1,
+        maxReferenceImages: 10,
+        maxOutputsPerJob: 4,
+        maxCreditsPerJob: null,
+        monthlyCreditLimit: null,
+        monthTotalCredits: null,
+        remainingMonthlyCredits: null,
+      },
+      imageModels: [],
+      videoModels: [],
+      benefits: {
+        lowerPriorityAvailable: false,
+        lowerPriorityModels: [],
+        lowerPriorityFreeModels: [],
+        omniAvailable: false,
+        omniModels: [],
+        hasConfirmedFreeImageModels: false,
+        hasConfirmedFreeVideoModels: false,
+        freeModalities: [],
+        paidModalities: [],
+        unknownCostModalities: [],
+      },
+      resolutions: {
+        imageAspectRatios: [],
+        videoResolutions: [],
+        upscaleOptions: [],
+      },
+      warning: 'Modo mock',
+    }),
     updateRunSettings: async () => {
       throw new Error('AI Studio indisponível no modo mock.')
     },
     reviewMemory: async () => {
       throw new Error('AI Studio indisponível no modo mock.')
     },
+    listArtistIdentities: async () => [],
+    getArtistIdentity: async () => {
+      throw new Error('Identidade visual do artista indisponível no modo mock.')
+    },
+    saveArtistIdentity: async () => {
+      throw new Error('Identidade visual do artista indisponível no modo mock.')
+    },
+    uploadArtistIdentityImage: async () => {
+      throw new Error('Identidade visual do artista indisponível no modo mock.')
+    },
+    interpretArtistSheet: async () => {
+      throw new Error('Interpretação de pranchas indisponível no modo mock.')
+    },
+    saveManualSheetCrop: async () => {
+      throw new Error('Recorte manual indisponível no modo mock.')
+    },
+    removeExtractedSheetCrop: async () => {
+      throw new Error('Remoção de recorte indisponível no modo mock.')
+    },
+    removeArtistReferenceImage: async () => {
+      throw new Error('Identidade visual do artista indisponível no modo mock.')
+    },
+    reviewArtistMemory: async () => {
+      throw new Error('Identidade visual do artista indisponível no modo mock.')
+    },
     onRunUpdated: () => () => undefined,
     onAsyncJobUpdated: () => () => undefined,
+    onFlowAccountCapabilitiesUpdated: () => () => undefined,
   },
 }

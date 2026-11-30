@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Atlas Flow LipSync</title>
+    <link rel="stylesheet" href="sidepanel.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="header">
+        <div class="brand">
+          <span class="brand-dot" id="atlasDot"></span>
+          <div>
+            <h1>Atlas Flow</h1>
+            <p class="subtitle" id="projectSubtitle">Conectando ao Atlas Studio…</p>
+          </div>
+        </div>
+        <button type="button" class="icon-btn" id="btnToggleSettings" title="Configurar conexão">
+          ⚙
+        </button>
+      </header>
+
+      <section class="settings-panel hidden" id="settingsPanel">
+        <div class="field-row">
+          <label for="inputPort">Porta local</label>
+          <input id="inputPort" type="number" min="1024" max="65535" value="47821" />
+        </div>
+        <div class="field-row">
+          <label for="inputToken">Token do Atlas</label>
+          <input id="inputToken" type="password" placeholder="Cole o código de conexão do Atlas" />
+        </div>
+        <div class="btn-row">
+          <button type="button" class="btn btn-primary" id="btnSaveConfig">Salvar e conectar</button>
+          <button type="button" class="btn btn-ghost" id="btnCloseSettings">Fechar</button>
+        </div>
+        <p class="hint">
+          No Atlas Studio, abra a aba <strong>Flow</strong> e clique em <strong>Conectar Extensão</strong> para copiar o token.
+        </p>
+      </section>
+
+      <section class="status-strip">
+        <div class="pill" id="pillFolder">Pasta: —</div>
+        <div class="pill" id="pillFlow">Flow: verificando…</div>
+        <button type="button" class="pill pill-btn" id="btnDiagnose">Testar</button>
+      </section>
+
+      <div class="banner banner-warn hidden" id="blockerBanner">
+        <div class="banner-text" id="blockerText"></div>
+        <button type="button" class="btn btn-primary btn-sm hidden" id="btnResumeBlocker">Retomar</button>
+      </div>
+
+      <nav class="tabs">
+        <button type="button" class="tab active" data-tab="queue" id="tabQueue">
+          1. Fila LipSync <span class="count" id="queueCount">0</span>
+        </button>
+        <button type="button" class="tab" data-tab="download" id="tabDownload">
+          2. Baixar 4K <span class="count" id="downloadCount">0</span>
+        </button>
+      </nav>
+
+      <!-- TAB 1: FILA DESLIZANTE DE ENVIO -->
+      <main class="tab-content" id="viewQueue">
+        <div class="card">
+          <div class="checklist">
+            No Google Flow, deixe selecionado <strong>Imagem · 3 versões</strong> antes de iniciar.
+          </div>
+          <div class="controls-grid">
+            <label class="mini-field">
+              <span>Simultâneos</span>
+              <select id="selectConcurrency">
+                <option value="1">1 por vez</option>
+                <option value="2">2 em paralelo</option>
+                <option value="3" selected>3 em paralelo</option>
+              </select>
+            </label>
+            <label class="mini-field">
+              <span>Intervalo</span>
+              <select id="selectDelay">
+                <option value="1500">1,5s</option>
+                <option value="2500" selected>2,5s</option>
+                <option value="4500">4,5s</option>
+                <option value="6000">6s</option>
+              </select>
+            </label>
+          </div>
+          <div class="btn-row">
+            <button type="button" class="btn btn-secondary flex-1" id="btnPreloadRefs">
+              1. Subir referências (0)
+            </button>
+          </div>
+          <div class="btn-row">
+            <button type="button" class="btn btn-primary flex-1" id="btnStartQueue">2. Iniciar Fila</button>
+            <button type="button" class="btn btn-secondary hidden" id="btnPauseQueue">Pausar</button>
+            <button type="button" class="btn btn-ghost hidden" id="btnStopQueue">Parar</button>
+          </div>
+          <div class="meta-line" id="queueMeta">Fila parada · 0 em andamento no Flow</div>
+        </div>
+
+        <div class="scene-list" id="sceneList"></div>
+      </main>
+
+      <!-- TAB 2: SELECIONAR MELHORES & BAIXAR EM 4K -->
+      <main class="tab-content hidden" id="viewDownload">
+        <div class="card">
+          <p class="checklist">
+            Ative a seleção, clique nas melhores imagens no Flow (<strong>#1, #2, #3…</strong>) e clique em
+            <strong>Baixar em 4K</strong>. Cada arquivo vai numerado direto para a pasta raiz da música.
+          </p>
+          <div class="btn-row">
+            <button type="button" class="btn btn-secondary flex-1" id="btnToggleSelect">
+              Ativar seleção no Flow
+            </button>
+            <button type="button" class="btn btn-ghost" id="btnClearSelect" title="Limpar seleções">
+              Limpar
+            </button>
+          </div>
+          <div class="meta-line" id="selectionMeta">
+            Próximo clique no Flow marca: <strong>#1</strong>
+          </div>
+        </div>
+
+        <div class="slot-grid" id="slotGrid"></div>
+
+        <div class="card">
+          <div class="btn-row">
+            <button type="button" class="btn btn-primary flex-1" id="btnStartDownload4k">
+              Baixar selecionadas em 4K
+            </button>
+            <button type="button" class="btn btn-ghost hidden" id="btnStopDownload4k">Parar</button>
+          </div>
+          <button type="button" class="btn btn-secondary btn-full" id="btnManualCaptureToggle">
+            Captura manual 4K (próximo clique em Baixar = #1)
+          </button>
+          <div class="meta-line" id="downloadProgressMeta">Nenhuma transferência ativa.</div>
+        </div>
+      </main>
+
+      <footer class="footer" id="footerLog">Pronto.</footer>
+    </div>
+
+    <script type="module" src="sidepanel.js"></script>
+  </body>
+</html>
