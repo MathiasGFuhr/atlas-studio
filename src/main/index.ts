@@ -12,6 +12,7 @@ import {
   setMainWindow,
 } from './boot'
 import { flushDatabasePersist } from './db/database'
+import { describeBuild, getBuildInfo, verifyBundleFreshness } from './buildIdentity'
 import { stopElectronInProcessCentralBroker } from './services/aiStudio/mcp/atlasCentralBroker'
 import { killActiveFfmpegProcesses } from './services/audio/ffmpeg'
 import { killActiveTranscribeProcesses } from './services/shorts/transcribeLocal'
@@ -38,6 +39,12 @@ registerAtlasMediaScheme()
 // Nome exibido + pasta userData correta no Windows (não o slug npm).
 if (app.isPackaged) {
   app.setName('Atlas Studio')
+}
+
+// Execuções NÃO empacotadas (npm run dev, electron . sem launcher) nunca abrem o perfil de produção por acidente:
+// sem ATLAS_USER_DATA_DIR e sem ATLAS_PROFILE=production explícito, usam um perfil de desenvolvimento isolado.
+if (!app.isPackaged && !process.env.ATLAS_USER_DATA_DIR?.trim() && process.env.ATLAS_PROFILE !== 'production') {
+  process.env.ATLAS_USER_DATA_DIR = path.join(app.getPath('appData'), 'Atlas Studio Dev')
 }
 
 // Isolamento completo de userData (SQLite + cache Chromium + lock de instância única por perfil)
@@ -112,7 +119,9 @@ function createWindow() {
     minWidth: 1280,
     minHeight: 720,
     backgroundColor: APP_BACKGROUND,
-    title: isIsolatedProfile ? 'Atlas Studio · BETA PILOTO ISOLADO' : 'Atlas Studio',
+    title: `${isIsolatedProfile ? 'Atlas Studio · BETA PILOTO ISOLADO' : 'Atlas Studio'}${
+      getBuildInfo()?.commitShort ? ` · build ${getBuildInfo()!.commitShort}${getBuildInfo()!.dirty ? '+' : ''}` : ''
+    }`,
     icon: resolveAppIcon(),
     show: false,
     webPreferences: {
@@ -224,6 +233,16 @@ if (hasSingleInstanceLock) {
         if (!splashController.start(resolveAppIcon())) {
           splashController = null
         }
+      }
+
+      const freshness = await verifyBundleFreshness()
+      console.log('[atlas] build:', describeBuild(), freshness.ok ? '' : `(DESATUALIZADO: ${freshness.reason})`)
+      if (!freshness.ok) {
+        splashController?.dispose()
+        splashController = null
+        dialog.showErrorBox('Atlas Studio — build desatualizado', freshness.message)
+        app.exit(2)
+        return
       }
 
       const { codexService } = await bootAtlasApp()

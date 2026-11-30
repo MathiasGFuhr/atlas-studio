@@ -15,6 +15,8 @@ if ($Production) {
   Remove-Item Env:ATLAS_USER_DATA_DIR -ErrorAction SilentlyContinue
   Remove-Item Env:ATLAS_AUTHENTICATED_USER_ID -ErrorAction SilentlyContinue
   $targetUserDataDir = Join-Path $env:APPDATA 'Atlas Studio'
+  # Execuções não empacotadas só abrem o perfil de produção com declaração explícita.
+  $env:ATLAS_PROFILE = 'production'
   $profileLabel = 'PRODUÇÃO'
 } else {
   $targetUserDataDir = 'C:\Projetos\AtlasStudio-Piloto\user-data'
@@ -127,6 +129,30 @@ if (Test-Path $ownerLockPath) {
 $electronExe = Join-Path $appRoot 'node_modules\electron\dist\electron.exe'
 if (-not (Test-Path $electronExe)) {
   throw "Electron não encontrado em $electronExe"
+}
+
+# Garante que o Electron execute exatamente o código-fonte atual (nunca um bundle desatualizado).
+function Show-AtlasLaunchError([string]$Message) {
+  try {
+    Add-Type -AssemblyName PresentationFramework -ErrorAction Stop
+    [System.Windows.MessageBox]::Show($Message, 'Atlas Studio — build') | Out-Null
+  } catch {
+    Write-Error $Message
+  }
+}
+$buildLog = Join-Path $appRoot 'dist-electron-build.log'
+& node (Join-Path $appRoot 'scripts\check-build-freshness.mjs') | Out-Null
+if ($LASTEXITCODE -ne 0) {
+  & cmd.exe /c "npm run build > `"$buildLog`" 2>&1"
+  if ($LASTEXITCODE -ne 0) {
+    Show-AtlasLaunchError "O build do Atlas Studio falhou e o aplicativo não foi aberto para evitar executar uma versão desatualizada.`n`nVeja o log: $buildLog"
+    exit 1
+  }
+  & node (Join-Path $appRoot 'scripts\check-build-freshness.mjs') | Out-Null
+  if ($LASTEXITCODE -ne 0) {
+    Show-AtlasLaunchError "O build foi concluído, mas a verificação de versão falhou. O Atlas Studio não foi aberto.`n`nVeja o log: $buildLog"
+    exit 1
+  }
 }
 
 $argsList = @()

@@ -4,6 +4,8 @@ import os from 'node:os'
 import path from 'node:path'
 
 const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-userdata-'))
+// O perfil isolado global da suíte (ATLAS_USER_DATA_DIR) tem precedência sobre app.getPath: alinha ao mock.
+process.env.ATLAS_USER_DATA_DIR = userData
 
 vi.mock('electron', () => ({
   app: {

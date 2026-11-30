@@ -66,3 +66,4 @@ ehthumbs.db
 
 # Local screenshots / generated assets not part of the source
 /ChatGPT Image*.png
+dist-electron-build.log
