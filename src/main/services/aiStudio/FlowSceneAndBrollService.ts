@@ -69,10 +69,28 @@ import {
   FLOWPILOT_IDLE_DEFAULT_MAX_WAIT_MS,
   FLOWPILOT_IDLE_DEFAULT_POLL_MS,
   FLOWPILOT_QUEUED_HARD_CAP_MS,
-  waitForFlowPilotIdle,
+  isFlowSelftestPassCached,
+  markFlowSelftestPass,
+  withFlowPilotPreflightLock,
   isFlowPilotProvablyIdle,
   type FlowPilotJobListerLike,
 } from '../flow/flowPilotIdleGate'
+import { classifyFlowError } from '../flow/flowErrorTaxonomy'
+import {
+  buildFlowPreflightCacheKey,
+  buildIngredientUploadCacheKey,
+  extractFlowAccountIdentity,
+  getCachedIngredientTransport,
+  getObservedFlowAccountId,
+  getValidFlowPreflight,
+  invalidateFlowPreflightCache,
+  invalidateFlowPreflightForError,
+  isFlowSessionBusyError,
+  observeFlowPilotInstance,
+  recordFlowPreflightSuccess,
+  runDedupedFlowPreflight,
+  setCachedIngredientTransport,
+} from '../flow/flowPreflightCache'
 import {
   DEFAULT_FLOWPILOT_HTTP_URL,
   FlowPilotHttpError,
@@ -104,6 +122,7 @@ import {
 import {
   extractBinaryImageDimensions,
   prepareAuditedReferenceTransport,
+  type ReferenceTransportAuditRecord,
   type ReferenceTransportConfig,
 } from './referenceTransportOptimizer'
 import {
@@ -299,6 +318,7 @@ export interface SubmittedSceneFrameJobContext {
   matchedModelId: string
   quotedCredits: number
   creditsBefore: number | null
+  expectedFreeOnly?: boolean
   autoApproveOnQcPass: boolean
 }
 
@@ -323,6 +343,7 @@ export interface SubmittedBrollVideoJobContext {
   estimatedUpscaleCredits: number
   totalQuotedCredits: number
   creditsBefore: number | null
+  expectedFreeOnly?: boolean
   sourceOrigins: Array<Record<string, unknown>>
   autoApproveVideoOnComplete: boolean
   flowProjectId?: string | null
@@ -481,15 +502,60 @@ function buildFlowSettings(input: {
   }
 }
 
+const sbInjectedProviderScopeIds = new WeakMap<object, number>()
+let nextSbInjectedProviderScopeId = 1
+
+function resolveSbPreflightScope(
+  httpUrl: string,
+  provider: object,
+  usesCustomProvider: boolean,
+): string {
+  const normUrl = httpUrl.replace(/\/+$/, '').toLowerCase()
+  if (!usesCustomProvider || provider instanceof FlowPilotHttpProvider) {
+    return `http:${normUrl}`
+  }
+  let id = sbInjectedProviderScopeIds.get(provider)
+  if (!id) {
+    id = nextSbInjectedProviderScopeId++
+    sbInjectedProviderScopeIds.set(provider, id)
+  }
+  return `injected:${id}:${normUrl}`
+}
+
+interface SceneImagePreflightPayload {
+  matchedModelId: string
+  quotedCredits: number
+  providerMaxRefs: number
+  creditsBefore: number | null
+  compatRevision: string
+  accountId: string
+}
+
+interface SceneVideoPreflightPayload {
+  matchedModelId: string
+  duration: number
+  supportedDurations: number[]
+  baseQuotedCredits: number
+  creditsBefore: number | null
+  compatRevision: string
+  accountId: string
+}
+
+function sbTransportConfigSignature(cfg?: ReferenceTransportConfig): string {
+  if (!cfg) return 'default'
+  return `${cfg.visualComplexity ?? ''}:${cfg.maxLongEdgePx ?? ''}:${cfg.optimizeThresholdBytes ?? ''}:${cfg.providerMaxBytes ?? ''}:${cfg.ffmpegQscale ?? ''}`
+}
+
 export class FlowSceneAndBrollService {
   private readonly deps: FlowSceneAndBrollDeps
   private defaultProviderInstance: FlowPilotHttpProvider | null = null
-  private lastSelftestPassedAt = 0
-  private lastSelftestRevision = ''
-  private static readonly SELFTEST_CACHE_TTL_MS = 5 * 60_000
 
   constructor(deps: FlowSceneAndBrollDeps = {}) {
     this.deps = deps
+  }
+
+  private getPreflightScope(provider: FlowPilotHttpProvider): string {
+    return resolveSbPreflightScope(this.getHttpUrl(), provider, Boolean(this.deps.provider))
   }
 
   getPollIntervalMs(): number {
@@ -806,12 +872,25 @@ export class FlowSceneAndBrollService {
     for (const row of ledgerRows) {
       if (row.requestId === input.excludeRequestId) continue
       const meta = (row.metadata ?? {}) as Record<string, unknown>
-      const rid = typeof meta.remoteMediaId === 'string' ? meta.remoteMediaId.trim() : ''
-      if (rid) {
-        claimedMediaIds.add(rid)
-        const rowMs = Date.parse(row.updatedAt || row.createdAt)
-        if (Number.isFinite(submittedAtMs) && Number.isFinite(rowMs) && rowMs < submittedAtMs) {
-          priorMediaIds.add(rid)
+      const rowMs = Date.parse(row.updatedAt || row.createdAt)
+      const isPrior = Number.isFinite(submittedAtMs) && Number.isFinite(rowMs) && rowMs < submittedAtMs
+      const recordMediaId = (rawId: unknown) => {
+        const clean = typeof rawId === 'string' ? rawId.trim() : ''
+        if (!clean) return
+        claimedMediaIds.add(clean)
+        if (isPrior) priorMediaIds.add(clean)
+      }
+      recordMediaId(meta.remoteMediaId)
+      if (Array.isArray(meta.remoteMediaIds)) {
+        for (const item of meta.remoteMediaIds) recordMediaId(item)
+      }
+      // Coleta `metadata.downloadedFiles[].remoteMediaId` gravado por FlowReferenceGenerationService
+      // para que imagens de referência nunca sejam classificadas como frames de cena não reivindicados.
+      if (Array.isArray(meta.downloadedFiles)) {
+        for (const item of meta.downloadedFiles) {
+          if (item && typeof item === 'object') {
+            recordMediaId((item as { remoteMediaId?: unknown }).remoteMediaId)
+          }
         }
       }
     }
@@ -1306,9 +1385,15 @@ export class FlowSceneAndBrollService {
   private async ensureCompatibleFlowPilot(
     provider: FlowPilotHttpProvider,
     verifyDomSelectors = true,
-    opts?: { allowBusyRemoteJob?: boolean; forceSelftest?: boolean },
+    opts?: { allowBusyRemoteJob?: boolean; forceSelftest?: boolean; skipSelftest?: boolean },
   ): Promise<
-    | { ok: true; revision: string; selftestDeferredDueToBusyJob?: boolean }
+    | {
+        ok: true
+        revision: string
+        version: string | null
+        health: { ok: boolean; version: string | null } | null
+        selftestDeferredDueToBusyJob?: boolean
+      }
     | { ok: false; code: string; message: string }
   > {
     const compatStore = getDefaultFlowCompatStore()
@@ -1323,21 +1408,38 @@ export class FlowSceneAndBrollService {
     const expectedRevision = compatStore.getActiveRevision()
     const mgr = this.getServiceManager()
     const httpUrl = this.getHttpUrl()
+    const scope = this.getPreflightScope(provider)
 
-    let healthy = await mgr.isHealthy(httpUrl)
+    // Colapsa múltiplas chamadas GET /health (isHealthy + hasSelectorCompatActive + getHealth) em UMA única consulta.
+    let health: Awaited<ReturnType<FlowPilotHttpProvider['getHealth']>> | null = null
+    let healthy = false
+    if (typeof provider.getHealth === 'function') {
+      try {
+        health = await provider.getHealth()
+        healthy = Boolean(health?.ok)
+      } catch {
+        health = null
+        healthy = false
+      }
+    } else {
+      healthy = await mgr.isHealthy(httpUrl)
+    }
+
     if (
       healthy &&
       !this.deps.serviceManager &&
       resolveSelectorCompatRegisterPath() &&
-      !(await this.hasSelectorCompatActive()) &&
+      (health ? health.compatHeader !== expectedRevision : !(await this.hasSelectorCompatActive())) &&
       mgr.stopService &&
       // Nunca derruba jobs de outra produção/perfil para trocar o hook de compatibilidade.
       (await isFlowPilotProvablyIdle(this.getProvider() as unknown as FlowPilotJobListerLike))
     ) {
       const { token } = resolveFlowPilotToken()
       await mgr.stopService({ httpUrl, token }).catch(() => undefined)
-      healthy = await mgr.isHealthy(httpUrl)
+      healthy = false
+      health = null
     }
+    let startedNow = false
     if (!healthy) {
       const startRes = await mgr.ensureStarted({ httpUrl })
       if (!startRes.started && !startRes.alreadyRunning) {
@@ -1347,10 +1449,18 @@ export class FlowSceneAndBrollService {
           message: startRes.error || 'Não foi possível iniciar o FlowPilot com hook compatível.',
         }
       }
+      startedNow = Boolean(startRes.started)
+      if (!health && typeof provider.getHealth === 'function') {
+        health = await provider.getHealth().catch(() => null)
+      }
     }
 
-    if (typeof provider.getHealth === 'function') {
-      const health = await provider.getHealth()
+    observeFlowPilotInstance(scope, {
+      version: health?.version ?? null,
+      startedNow,
+    })
+
+    if (health) {
       const structuralCompat = evaluateFlowPilotCompatibility({
         flowPilotVersion: health.version,
         compatHeaderValue: health.compatHeader ?? null,
@@ -1359,53 +1469,59 @@ export class FlowSceneAndBrollService {
         selftestReport: null,
       })
       if (!structuralCompat.compatible) {
+        const errCode = structuralCompat.errorCode ?? 'FLOWPILOT_COMPAT_HOOK_INACTIVE'
+        invalidateFlowPreflightForError(errCode, null, structuralCompat.message)
         return {
           ok: false,
-          code: structuralCompat.errorCode ?? 'FLOWPILOT_COMPAT_HOOK_INACTIVE',
+          code: errCode,
           message: structuralCompat.message,
         }
       }
 
-      const selftestCacheValid =
-        !opts?.forceSelftest &&
-        this.lastSelftestPassedAt > 0 &&
-        this.lastSelftestRevision === expectedRevision &&
-        Date.now() - this.lastSelftestPassedAt < FlowSceneAndBrollService.SELFTEST_CACHE_TTL_MS
+      // Cache de selftest unificado com GATE (`${version}|${compatRevision}`, TTL 30 min compartilhado com REF).
+      const selftestCacheKey = `${health.version ?? 'unknown'}|${expectedRevision || 'none'}`
+      const selftestCacheValid = !opts?.forceSelftest && isFlowSelftestPassCached(selftestCacheKey)
 
       let selftest: FlowPilotSelftestReport | null = null
-      if (verifyDomSelectors && !selftestCacheValid && typeof provider.runSelftest === 'function') {
+      if (
+        verifyDomSelectors &&
+        !opts?.skipSelftest &&
+        !selftestCacheValid &&
+        typeof provider.runSelftest === 'function'
+      ) {
         const maxSelftestAttempts = 3
         for (let attempt = 1; attempt <= maxSelftestAttempts; attempt += 1) {
-          // Sessão FlowPilot única e compartilhada (todas as produções/perfis): aguarda o job em andamento
-          // terminar antes do selftest, sem consumir tentativas de geração.
-          if (typeof provider.listJobs === 'function') {
-            const listJobs = provider.listJobs.bind(provider)
-            await waitForFlowPilotIdle({
-              provider: { listJobs: (filter) => listJobs(filter) },
-              maxWaitMs: this.deps.flowPilotIdleMaxWaitMs ?? FLOWPILOT_IDLE_DEFAULT_MAX_WAIT_MS,
-              pollMs: this.deps.flowPilotIdlePollMs ?? FLOWPILOT_IDLE_DEFAULT_POLL_MS,
-            })
-          }
           try {
             selftest = await provider.runSelftest()
           } catch (stErr) {
-            const stMsg = stErr instanceof Error ? stErr.message : String(stErr ?? '')
-            const isTransient =
-              /abort|timeout|timed?\s*out|excedeu\s+o\s+tempo\s+limite|fetch\s+failed|econnrefused|econnreset|socket|502|503|504/i.test(
-                stMsg,
-              )
-            if (isTransient) {
+            if (isFlowSessionBusyError(stErr)) {
               selftest = {
                 passed: false,
-                transientError: true,
+                busyWithRunningJob: true,
                 checks: [],
-                message: `Falha temporária de comunicação durante verificação DOM (${stMsg || 'tempo limite'}).`,
+                message:
+                  stErr instanceof Error
+                    ? stErr.message
+                    : 'Sessão do Google Flow ocupada executando outro job.',
               }
             } else {
-              throw stErr
+              const stMsg = stErr instanceof Error ? stErr.message : String(stErr ?? '')
+              const isTransient =
+                /abort|timeout|timed?\s*out|excedeu\s+o\s+tempo\s+limite|fetch\s+failed|econnrefused|econnreset|socket|502|503|504/i.test(
+                  stMsg,
+                )
+              if (isTransient) {
+                selftest = {
+                  passed: false,
+                  transientError: true,
+                  checks: [],
+                  message: `Falha temporária de comunicação durante verificação DOM (${stMsg || 'tempo limite'}).`,
+                }
+              } else {
+                throw stErr
+              }
             }
           }
-          if (selftest.busyWithRunningJob && attempt < maxSelftestAttempts) continue
           if (selftest.passed || selftest.busyWithRunningJob) break
           const isRetryableSelftest = Boolean(selftest.transientError)
           if (!isRetryableSelftest || attempt >= maxSelftestAttempts) break
@@ -1415,8 +1531,7 @@ export class FlowSceneAndBrollService {
       }
 
       if (selftest?.passed) {
-        this.lastSelftestPassedAt = Date.now()
-        this.lastSelftestRevision = expectedRevision
+        markFlowSelftestPass(selftestCacheKey)
       }
 
       const compat = evaluateFlowPilotCompatibility({
@@ -1429,28 +1544,43 @@ export class FlowSceneAndBrollService {
 
       if (!compat.compatible) {
         // HTTP 409 `job_running` no `/selftest` NÃO é incompatibilidade DOM:
-        // se o hook estrutural em `/health` já está saudável e o chamador permite fila concorrente (ou selftest já passou nesta sessão), libera com segurança!
+        // se o hook estrutural em `/health` já está saudável e o chamador permite fila concorrente (ou selftest já passou), libera com segurança!
         if (
           compat.errorCode === 'FLOW_SESSION_BUSY' &&
-          (opts?.allowBusyRemoteJob ||
-            (this.lastSelftestPassedAt > 0 && this.lastSelftestRevision === expectedRevision))
+          (opts?.allowBusyRemoteJob || isFlowSelftestPassCached(selftestCacheKey))
         ) {
           return {
             ok: true,
             revision: health.compatHeader ?? FLOWPILOT_COMPAT_HEADER_VALUE,
+            version: health.version ?? null,
+            health: { ok: health.ok, version: health.version },
             selftestDeferredDueToBusyJob: true,
           }
         }
+        const errCode = compat.errorCode ?? 'GOOGLE_FLOW_DOM_SELECTOR_INCOMPATIBLE'
+        if (errCode !== 'FLOW_SESSION_BUSY' && errCode !== 'FLOW_SELFTEST_TRANSIENT_ERROR') {
+          invalidateFlowPreflightForError(errCode, null, compat.message)
+        }
         return {
           ok: false,
-          code: compat.errorCode ?? 'GOOGLE_FLOW_DOM_SELECTOR_INCOMPATIBLE',
+          code: errCode,
           message: compat.message,
         }
       }
-      return { ok: true, revision: health.compatHeader ?? FLOWPILOT_COMPAT_HEADER_VALUE }
+      return {
+        ok: true,
+        revision: health.compatHeader ?? FLOWPILOT_COMPAT_HEADER_VALUE,
+        version: health.version ?? null,
+        health: { ok: health.ok, version: health.version },
+      }
     }
 
-    return { ok: true, revision: expectedRevision || FLOWPILOT_COMPAT_HEADER_VALUE }
+    return {
+      ok: true,
+      revision: expectedRevision || FLOWPILOT_COMPAT_HEADER_VALUE,
+      version: null,
+      health: null,
+    }
   }
 
   /**
@@ -1969,14 +2099,19 @@ export class FlowSceneAndBrollService {
 
     if (plan.graphSynced) {
       await withSerializedDbMutation(() => {
-        aiStudioRepository.saveVisualDependencyGraph({
-          ownerUserId: input.ownerUserId,
-          projectId: input.projectId,
-          runId: input.runId,
-          graph: graphRecord.graph,
-          flowProjectId: graphRecord.flowProjectId,
-          flowProjectTitle: graphRecord.flowProjectTitle,
-        })
+        const freshRec = aiStudioRepository.getVisualDependencyGraph(input.runId, input.ownerUserId)
+        if (!freshRec) return
+        const freshSync = syncPermanentIdentityRootsInGraph(freshRec.graph, selectedArtistProfile)
+        if (freshSync.changed) {
+          aiStudioRepository.saveVisualDependencyGraph({
+            ownerUserId: input.ownerUserId,
+            projectId: input.projectId,
+            runId: input.runId,
+            graph: freshRec.graph,
+            flowProjectId: freshRec.flowProjectId,
+            flowProjectTitle: freshRec.flowProjectTitle,
+          })
+        }
       })
     }
 
@@ -2024,19 +2159,28 @@ export class FlowSceneAndBrollService {
         checkpoint: 'preflight_flowpilot',
       })
 
-      const compatRes = await this.ensureCompatibleFlowPilot(
+      const preflightScope = this.getPreflightScope(provider)
+      const runRec = aiStudioRepository.getRun(input.runId)
+      const requestedModel =
+        input.imageModel?.trim() || runRec?.imageModel?.trim() || DEFAULT_AI_STUDIO_IMAGE_MODEL
+      const expectedFreeOnly = Boolean(input.expectedFreeOnly)
+      const preflightModelKey = `image:${requestedModel}`
+
+      // 1º passo leve: /health + compatibilidade estrutural (pula /selftest se preflight já estiver em cache válido!)
+      const activeRevision = getDefaultFlowCompatStore().getActiveRevision()
+      const precheckHealthCompat = await this.ensureCompatibleFlowPilot(
         provider,
-        input.verifyDomSelectors ?? this.deps.verifyDomSelectorsOnStart ?? true,
-        { allowBusyRemoteJob: input.allowBusyRemoteJob },
+        false,
+        { allowBusyRemoteJob: input.allowBusyRemoteJob, skipSelftest: true },
       )
-      if (!compatRes.ok) {
+      if (!precheckHealthCompat.ok) {
         const isRetryableCompat =
-          compatRes.code === 'FLOW_SESSION_BUSY' ||
-          compatRes.code === 'FLOW_SELFTEST_TRANSIENT_ERROR'
+          precheckHealthCompat.code === 'FLOW_SESSION_BUSY' ||
+          precheckHealthCompat.code === 'FLOW_SELFTEST_TRANSIENT_ERROR'
         await jobManager.failJob({
           jobId: asyncJob.jobId,
-          errorCode: compatRes.code,
-          errorMessage: compatRes.message,
+          errorCode: precheckHealthCompat.code,
+          errorMessage: precheckHealthCompat.message,
         })
         return {
           ok: false,
@@ -2044,104 +2188,337 @@ export class FlowSceneAndBrollService {
             status: isRetryableCompat ? 'retryable_error' : 'fatal_error',
             requestId: input.requestId,
             jobId: asyncJob.jobId,
-            error: { code: compatRes.code, message: compatRes.message },
+            error: { code: precheckHealthCompat.code, message: precheckHealthCompat.message },
           },
         }
       }
 
-      // Validação ao vivo de modelos e sessão sem thrashing duplicado de /doctor + /projects em cada cena:
-      // usa `quick` + `skipProjects` primeiro; só aciona `runDoctor` / `full` se sessão ou modelos não forem confirmados ao vivo!
-      let caps = await provider.capabilities({ forceRefresh: true, probeMode: 'quick', skipProjects: true })
-      if ((caps.image.discoveredModels?.length ?? 0) === 0 && (caps.image.models?.length ?? 0) === 0) {
-        caps = await provider.capabilities({ forceRefresh: true, probeMode: 'full', skipProjects: true })
-      }
-      if (!caps.authenticated && typeof provider.runDoctor === 'function') {
-        const doc = await provider.runDoctor()
-        if (!doc.connected || !doc.signedIn) {
-          const authMsg =
-            doc.message || 'Sessão do Google Flow não autenticada no perfil dedicado do FlowPilot.'
+      const buildSceneImgPreflightKeyInput = () => ({
+        scope: preflightScope,
+        flowPilotVersion: precheckHealthCompat.version,
+        compatRevision: activeRevision,
+        accountId: getObservedFlowAccountId(preflightScope),
+        modelId: preflightModelKey,
+        expectedFreeOnly,
+      })
+
+      let scenePreflight: SceneImagePreflightPayload | null =
+        getValidFlowPreflight<SceneImagePreflightPayload>(buildSceneImgPreflightKeyInput())?.payload ?? null
+      let scenePreflightCacheHit = scenePreflight !== null
+
+      // Proteção estrita da modalidade gratuita (Seções 12 e 21): em cache HIT com `expectedFreeOnly`,
+      // confere a cotação leve (`/models` sem `/doctor`/`/selftest`) para jamais enviar se passou a cobrar.
+      if (scenePreflight && expectedFreeOnly) {
+        let quickCaps: FlowProviderCapabilities | null = null
+        try {
+          const capFn = provider.capabilities.bind(provider) as (opts: {
+            forceRefresh?: boolean
+            probeMode?: 'quick' | 'full'
+            skipProjects?: boolean
+            skipDoctor?: boolean
+            knownHealth?: { ok: boolean; version: string | null } | null
+          }) => Promise<FlowProviderCapabilities>
+          quickCaps = await capFn({
+            forceRefresh: false,
+            probeMode: 'quick',
+            skipProjects: true,
+            skipDoctor: true,
+            knownHealth: precheckHealthCompat.health ?? {
+              ok: true,
+              version: precheckHealthCompat.version ?? null,
+            },
+          })
+        } catch {
+          /* Se ocupado (409), segue com cache HIT e valida `creditsUsed` no download. */
+          quickCaps = null
+        }
+        const matched = quickCaps?.image?.models?.find(
+          (m) => m.id.toLowerCase() === scenePreflight!.matchedModelId.toLowerCase(),
+        )
+        if (matched && typeof matched.credits === 'number' && matched.credits > 0) {
+          const becamePaidMsg = `O modelo "${matched.id}" passou a cobrar ${matched.credits} crédito(s) no Google Flow — envio gratuito interrompido antes de consumir créditos.`
+          invalidateFlowPreflightForError('FREE_MODALITY_BECAME_PAID', null, becamePaidMsg)
           await jobManager.failJob({
             jobId: asyncJob.jobId,
-            errorCode: 'FLOW_SESSION_NOT_AUTHENTICATED',
-            errorMessage: authMsg,
+            errorCode: 'FREE_MODALITY_BECAME_PAID',
+            errorMessage: becamePaidMsg,
           })
           return {
             ok: false,
             envelope: {
-              status: 'auth_expired',
+              status: 'needs_approval',
               requestId: input.requestId,
               jobId: asyncJob.jobId,
-              error: { code: 'FLOW_SESSION_NOT_AUTHENTICATED', message: authMsg },
-              data: { doctor: doc },
+              error: { code: 'FREE_MODALITY_BECAME_PAID', message: becamePaidMsg },
             },
           }
         }
       }
-      const discoveredImageModels =
-        caps.image.discoveredModels && caps.image.discoveredModels.length > 0
-          ? caps.image.discoveredModels
-          : caps.image.models ?? []
 
-      const runRec = aiStudioRepository.getRun(input.runId)
-      const requestedModel =
-        input.imageModel?.trim() || runRec?.imageModel?.trim() || DEFAULT_AI_STUDIO_IMAGE_MODEL
-      const strictModel = resolveStrictRequestedImageModel(requestedModel, discoveredImageModels, {
-        requireConfirmedCost: true,
-        expectedFreeOnly: Boolean(input.expectedFreeOnly),
-      })
+      if (!scenePreflight) {
+        type SceneImgPreflightOutcome =
+          | { ok: true; payload: SceneImagePreflightPayload; cacheHit: boolean }
+          | { ok: false; envelope: ToolResultEnvelope }
 
-      if (!strictModel.ok) {
-        await jobManager.failJob({
-          jobId: asyncJob.jobId,
-          errorCode: strictModel.code,
-          errorMessage: strictModel.message,
+        const outcome: SceneImgPreflightOutcome = await withFlowPilotPreflightLock(async () => {
+          const rechecked = getValidFlowPreflight<SceneImagePreflightPayload>(buildSceneImgPreflightKeyInput())
+          if (rechecked) return { ok: true as const, payload: rechecked.payload, cacheHit: true }
+
+          const dedupeKey = buildFlowPreflightCacheKey(buildSceneImgPreflightKeyInput())
+          return runDedupedFlowPreflight<SceneImgPreflightOutcome>(dedupeKey, async () => {
+            const shouldVerifyDom = input.verifyDomSelectors ?? this.deps.verifyDomSelectorsOnStart ?? true
+            const compatRes = shouldVerifyDom
+              ? await this.ensureCompatibleFlowPilot(provider, true, {
+                  allowBusyRemoteJob: input.allowBusyRemoteJob,
+                })
+              : precheckHealthCompat
+            if (!compatRes.ok) {
+              const isRetryableCompat =
+                compatRes.code === 'FLOW_SESSION_BUSY' ||
+                compatRes.code === 'FLOW_SELFTEST_TRANSIENT_ERROR'
+              return {
+                ok: false as const,
+                envelope: {
+                  status: isRetryableCompat ? 'retryable_error' : 'fatal_error',
+                  requestId: input.requestId,
+                  jobId: asyncJob.jobId,
+                  error: { code: compatRes.code, message: compatRes.message },
+                },
+              }
+            }
+
+            let caps: FlowProviderCapabilities
+            try {
+              const capFn = provider.capabilities.bind(provider) as (opts: {
+                forceRefresh?: boolean
+                probeMode?: 'quick' | 'full'
+                skipProjects?: boolean
+                skipDoctor?: boolean
+                knownHealth?: { ok: boolean; version: string | null } | null
+              }) => Promise<FlowProviderCapabilities>
+              caps = await capFn({
+                forceRefresh: true,
+                probeMode: 'quick',
+                skipProjects: true,
+                knownHealth: compatRes.health,
+              })
+              if (
+                !caps.busyWithRunningJob &&
+                (caps.image.discoveredModels?.length ?? 0) === 0 &&
+                (caps.image.models?.length ?? 0) === 0
+              ) {
+                caps = await capFn({
+                  forceRefresh: true,
+                  probeMode: 'full',
+                  skipProjects: true,
+                  knownHealth: compatRes.health,
+                })
+              }
+            } catch (capsErr) {
+              if (isFlowSessionBusyError(capsErr)) {
+                return {
+                  ok: false as const,
+                  envelope: {
+                    status: 'retryable_error',
+                    requestId: input.requestId,
+                    jobId: asyncJob.jobId,
+                    error: {
+                      code: 'FLOW_SESSION_BUSY',
+                      message:
+                        capsErr instanceof Error
+                          ? capsErr.message
+                          : 'Sessão do Google Flow ocupada consultando modelos.',
+                    },
+                  },
+                }
+              }
+              throw capsErr
+            }
+
+            let doctorRes: Awaited<ReturnType<FlowPilotHttpProvider['runDoctor']>> | null = null
+            if (!caps.authenticated && !caps.busyWithRunningJob && typeof provider.runDoctor === 'function') {
+              try {
+                doctorRes = await provider.runDoctor()
+              } catch (docErr) {
+                if (isFlowSessionBusyError(docErr)) {
+                  return {
+                    ok: false as const,
+                    envelope: {
+                      status: 'retryable_error',
+                      requestId: input.requestId,
+                      jobId: asyncJob.jobId,
+                      error: {
+                        code: 'FLOW_SESSION_BUSY',
+                        message:
+                          docErr instanceof Error
+                            ? docErr.message
+                            : 'Sessão do Google Flow ocupada executando outro job.',
+                      },
+                    },
+                  }
+                }
+                throw docErr
+              }
+              if (!doctorRes.connected || !doctorRes.signedIn) {
+                const authMsg =
+                  doctorRes.message ||
+                  'Sessão do Google Flow não autenticada no perfil dedicado do FlowPilot.'
+                invalidateFlowPreflightForError('FLOW_SESSION_NOT_AUTHENTICATED', 'signed_out', authMsg)
+                return {
+                  ok: false as const,
+                  envelope: {
+                    status: 'auth_expired',
+                    requestId: input.requestId,
+                    jobId: asyncJob.jobId,
+                    error: { code: 'FLOW_SESSION_NOT_AUTHENTICATED', message: authMsg },
+                    data: { doctor: doctorRes },
+                  },
+                }
+              }
+            }
+
+            if (caps.busyWithRunningJob && (caps.image.discoveredModels?.length ?? 0) === 0) {
+              return {
+                ok: false as const,
+                envelope: {
+                  status: 'retryable_error',
+                  requestId: input.requestId,
+                  jobId: asyncJob.jobId,
+                  error: {
+                    code: 'FLOW_SESSION_BUSY',
+                    message:
+                      'Sessão do Google Flow ocupada executando outro job (/models retornou job_running).',
+                  },
+                },
+              }
+            }
+
+            const discoveredImageModels =
+              caps.image.discoveredModels && caps.image.discoveredModels.length > 0
+                ? caps.image.discoveredModels
+                : caps.image.models ?? []
+
+            const strictModel = resolveStrictRequestedImageModel(requestedModel, discoveredImageModels, {
+              requireConfirmedCost: true,
+              expectedFreeOnly,
+            })
+
+            if (!strictModel.ok) {
+              invalidateFlowPreflightForError(strictModel.code, null, strictModel.message)
+              return {
+                ok: false as const,
+                envelope: {
+                  status:
+                    strictModel.code === 'FREE_MODALITY_BECAME_PAID' ? 'needs_approval' : 'fatal_error',
+                  requestId: input.requestId,
+                  jobId: asyncJob.jobId,
+                  error: { code: strictModel.code, message: strictModel.message },
+                  data: {
+                    requestedModel: strictModel.requestedModel,
+                    availableImageModels: strictModel.availableModels,
+                    quotedCredits: strictModel.quotedCredits ?? null,
+                    noAutomaticFallbackApplied: true,
+                  },
+                },
+              }
+            }
+
+            const matchedModel = strictModel.model
+            const quotedCredits = quoteModelCredits(matchedModel.credits)
+            if (quotedCredits == null) {
+              invalidateFlowPreflightForError(
+                'PROVIDER_COST_NOT_IDENTIFIED',
+                null,
+                'Tarifa de imagem não identificada pelo provedor.',
+              )
+              return {
+                ok: false as const,
+                envelope: {
+                  status: 'fatal_error',
+                  requestId: input.requestId,
+                  jobId: asyncJob.jobId,
+                  error: {
+                    code: 'PROVIDER_COST_NOT_IDENTIFIED',
+                    message: 'Tarifa de imagem não identificada em /models.',
+                  },
+                },
+              }
+            }
+
+            const freshCachedBalance = caps.credits?.flowBalance?.credits ?? null
+            const liveCreditsRes =
+              freshCachedBalance != null
+                ? caps.credits
+                : typeof provider.getCredits === 'function'
+                  ? await provider.getCredits(true).catch(() => caps.credits)
+                  : caps.credits
+            const creditsBeforeVal = liveCreditsRes?.flowBalance?.credits ?? freshCachedBalance
+
+            const detectedAccountId =
+              extractFlowAccountIdentity(doctorRes, liveCreditsRes, caps) ??
+              getObservedFlowAccountId(preflightScope)
+            const resolvedVer = compatRes.version ?? caps.flowPilotVersion ?? null
+            observeFlowPilotInstance(preflightScope, {
+              version: resolvedVer,
+              accountId: detectedAccountId,
+            })
+
+            const payload: SceneImagePreflightPayload = {
+              matchedModelId: matchedModel.id,
+              quotedCredits,
+              providerMaxRefs:
+                typeof caps.maxReferenceImages === 'number' && caps.maxReferenceImages > 0
+                  ? caps.maxReferenceImages
+                  : DEFAULT_FLOW_IMAGE_MAX_INGREDIENTS,
+              creditsBefore: creditsBeforeVal,
+              compatRevision: compatRes.revision,
+              accountId: detectedAccountId,
+            }
+            recordFlowPreflightSuccess(
+              {
+                scope: preflightScope,
+                flowPilotVersion: resolvedVer,
+                compatRevision: activeRevision,
+                accountId: detectedAccountId,
+                modelId: preflightModelKey,
+                expectedFreeOnly,
+              },
+              payload,
+            )
+            return { ok: true as const, payload, cacheHit: false }
+          })
         })
-        return {
-          ok: false,
-          envelope: {
-            status: strictModel.code === 'FREE_MODALITY_BECAME_PAID' ? 'needs_approval' : 'fatal_error',
-            requestId: input.requestId,
-            jobId: asyncJob.jobId,
-            error: { code: strictModel.code, message: strictModel.message },
-            data: {
-              requestedModel: strictModel.requestedModel,
-              availableImageModels: strictModel.availableModels,
-              quotedCredits: strictModel.quotedCredits ?? null,
-              noAutomaticFallbackApplied: true,
-            },
-          },
+
+        if (!outcome.ok) {
+          if (outcome.envelope.error) {
+            await jobManager.failJob({
+              jobId: asyncJob.jobId,
+              errorCode: outcome.envelope.error.code,
+              errorMessage: outcome.envelope.error.message,
+            })
+          }
+          return { ok: false, envelope: outcome.envelope }
         }
+        scenePreflight = outcome.payload
+        scenePreflightCacheHit = outcome.cacheHit
       }
 
-      const matchedModel = strictModel.model
-      const quotedCredits = quoteModelCredits(matchedModel.credits)
-      if (quotedCredits == null) {
-        await jobManager.failJob({
-          jobId: asyncJob.jobId,
-          errorCode: 'PROVIDER_COST_NOT_IDENTIFIED',
-          errorMessage: 'Tarifa de imagem não identificada pelo provedor.',
-        })
-        return {
-          ok: false,
-          envelope: {
-            status: 'fatal_error',
-            requestId: input.requestId,
-            jobId: asyncJob.jobId,
-            error: {
-              code: 'PROVIDER_COST_NOT_IDENTIFIED',
-              message: 'Tarifa de imagem não identificada em /models.',
-            },
-          },
+      const compatRes = { revision: scenePreflight.compatRevision }
+      const matchedModel = { id: scenePreflight.matchedModelId }
+      const quotedCredits = scenePreflight.quotedCredits
+      const providerMaxRefs = scenePreflight.providerMaxRefs
+      let creditsBefore = scenePreflight.creditsBefore
+      if (scenePreflightCacheHit && quotedCredits > 0 && typeof provider.getCredits === 'function') {
+        const refreshed = await provider.getCredits(false).catch(() => null)
+        if (typeof refreshed?.flowBalance?.credits === 'number') {
+          creditsBefore = refreshed.flowBalance.credits
         }
       }
+      const observedAccountId = scenePreflight.accountId || getObservedFlowAccountId(preflightScope)
 
       const projectRootDir = project.projectFolderPath
         ? path.resolve(project.projectFolderPath)
         : path.join(process.cwd(), 'workspace', 'projects', project.id)
-      const providerMaxRefs =
-        typeof caps.maxReferenceImages === 'number' && caps.maxReferenceImages > 0
-          ? caps.maxReferenceImages
-          : DEFAULT_FLOW_IMAGE_MAX_INGREDIENTS
       const finalSelectedSceneRefs = selectedIngredients.slice(0, providerMaxRefs)
       const deferredByProviderCap = selectedIngredients.slice(providerMaxRefs)
       const runtimeWarnings = [...warnings]
@@ -2273,14 +2650,35 @@ export class FlowSceneAndBrollService {
         seenTransportSha.add(liveSha)
 
         const nodeKind = ref.normalizedNodeKind
-        const transport = await prepareAuditedReferenceTransport({
-          sourceRefId: ref.refId,
-          sourceNodeKind: nodeKind,
-          canonicalPath: ref.localPath,
-          expectedCanonicalSha256: liveSha,
-          projectRootDir,
-          transportConfig: input.transportConfig ?? { maxLongEdgePx: 2560, ffmpegQscale: 2 },
+        const effectiveFlowProjForCache = input.flowProjectId ?? graphRecord.flowProjectId ?? null
+        const sceneTrCfg: ReferenceTransportConfig =
+          input.transportConfig ?? { maxLongEdgePx: 2560, ffmpegQscale: 2 }
+        const sceneTrSig = sbTransportConfigSignature(sceneTrCfg)
+        const uploadCacheKey = buildIngredientUploadCacheKey({
+          sha256: liveSha,
+          refId: ref.refId,
+          version: ref.version,
+          flowProjectId: effectiveFlowProjForCache,
+          accountId: observedAccountId,
         })
+        const cachedTransport = getCachedIngredientTransport<ReferenceTransportAuditRecord>(
+          uploadCacheKey,
+          sceneTrSig,
+        )
+        const transport =
+          cachedTransport &&
+          cachedTransport.originalSha256 === liveSha &&
+          fs.existsSync(cachedTransport.dispatchedToProvider.filePath)
+            ? cachedTransport
+            : await prepareAuditedReferenceTransport({
+                sourceRefId: ref.refId,
+                sourceNodeKind: nodeKind,
+                canonicalPath: ref.localPath,
+                expectedCanonicalSha256: liveSha,
+                projectRootDir,
+                transportConfig: sceneTrCfg,
+              })
+        setCachedIngredientTransport(uploadCacheKey, transport, sceneTrSig)
         if (!fs.existsSync(transport.dispatchedToProvider.filePath)) {
           const trErr = `Arquivo de transporte CDP não foi gravado para "${ref.alias}" (${ref.refId}).`
           await jobManager.failJob({
@@ -2364,6 +2762,7 @@ export class FlowSceneAndBrollService {
           sentFilePath: transport.dispatchedToProvider.filePath,
           sentSha256: transport.dispatchedToProvider.sha256,
           usedCdpDerivative: transport.dispatchedToProvider.usedDerivative,
+          uploadCacheKey,
           pilotQcAcceptedOnly: Boolean(boundEntry?.pilotQcAcceptedOnly),
         })
         sentReferencesAudit.push({
@@ -2423,11 +2822,6 @@ export class FlowSceneAndBrollService {
         }
       }
 
-      const freshCachedBalance = caps.credits?.flowBalance?.credits ?? null
-      const creditsBefore =
-        quotedCredits === 0 && freshCachedBalance != null
-          ? freshCachedBalance
-          : (await provider.getCredits(true))?.flowBalance?.credits ?? freshCachedBalance
       if (quotedCredits > 0 && creditsBefore != null && creditsBefore < quotedCredits) {
         const balMsg = `Saldo real insuficiente no Google Flow (${creditsBefore} créditos disponíveis, necessários ${quotedCredits} para o frame da cena "${input.sceneId}" em "${matchedModel.id}").`
         await jobManager.failJob({
@@ -2447,38 +2841,52 @@ export class FlowSceneAndBrollService {
         }
       }
 
-      await withSerializedDbMutation(() => {
-        aiStudioRepository.reserveCostLedgerEntry({
-          ownerUserId: input.ownerUserId,
-          projectId: input.projectId,
-          runId: input.runId,
-          approvalId: ledgerAnchor.id,
-          requestId: input.requestId,
-          toolName: 'flow_generate_image',
-          sceneNumber: input.sceneNumber,
-          referenceId: input.sceneId,
-          generatedImagesCount: 1,
-          providerQuotedCredits: quotedCredits,
-          isMock: false,
-          reservedCredits: quotedCredits,
-          reservedUsd: 0,
-          initialStatus: 'reserved',
-          metadata: {
-            sceneId: input.sceneId,
-            sceneCategory: resolvedSceneCategory,
-            model: matchedModel.id,
-            flowBalanceBefore: creditsBefore,
-            compatRevision: compatRes.revision,
-            ingredientCount: flowRefs.length,
-            ingredientAliases: sentReferencesAudit.map((s) => s.alias ?? s.refId),
-            sentReferencesAudit,
-          },
-        })
-      })
-
       const boundFlowProjectId = input.flowProjectId ?? graphRecord.flowProjectId ?? undefined
       const desiredFlowProjectTitle =
         graphRecord.flowProjectTitle?.trim() || `Atlas AI Studio — ${project.name}`
+
+      await withSerializedDbMutation(
+        () => {
+          aiStudioRepository.reserveCostLedgerEntry({
+            ownerUserId: input.ownerUserId,
+            projectId: input.projectId,
+            runId: input.runId,
+            approvalId: ledgerAnchor.id,
+            requestId: input.requestId,
+            toolName: 'flow_generate_image',
+            sceneNumber: input.sceneNumber,
+            referenceId: input.sceneId,
+            generatedImagesCount: 1,
+            providerQuotedCredits: quotedCredits,
+            isMock: false,
+            reservedCredits: quotedCredits,
+            reservedUsd: 0,
+            initialStatus: 'reserved',
+            metadata: {
+              sceneId: input.sceneId,
+              sceneCategory: resolvedSceneCategory,
+              model: matchedModel.id,
+              flowBalanceBefore: creditsBefore,
+              flowProjectId: boundFlowProjectId ?? null,
+              flowProjectUrl: buildFlowProjectUrl(boundFlowProjectId ?? null),
+              accountId: observedAccountId,
+              compatRevision: compatRes.revision,
+              ingredientCount: flowRefs.length,
+              ingredientAliases: sentReferencesAudit.map((s) => s.alias ?? s.refId),
+              ingredientUploadCacheKeys: sourceOrigins.map((o) => ({
+                refId: o.refId,
+                version: o.version,
+                sha256: o.originalSha256,
+                flowProjectId: boundFlowProjectId ?? null,
+                accountId: observedAccountId,
+                uploadCacheKey: o.uploadCacheKey,
+              })),
+              sentReferencesAudit,
+            },
+          })
+        },
+        { flush: 'immediate' },
+      )
 
       await jobManager.recordCheckpoint({
         jobId: asyncJob.jobId,
@@ -2541,19 +2949,22 @@ export class FlowSceneAndBrollService {
           checkpoint: 'polling_provider',
           providerJobId: submittedJobId,
         })
-        await withSerializedDbMutation(() => {
-          aiStudioRepository.updateCostLedgerEntryStatus({
-            requestId: input.requestId,
-            status: 'reserved',
-            providerJobId: submittedJobId,
-            metadataPatch: {
-              flowProjectId: resolvedBoundFlowProjectId,
-              flowProjectUrl: buildFlowProjectUrl(resolvedBoundFlowProjectId),
-              submittedAt: new Date().toISOString(),
-              promptFingerprint: finalPromptBinding.boundPrompt.slice(0, 280),
-            },
-          })
-        })
+        await withSerializedDbMutation(
+          () => {
+            aiStudioRepository.updateCostLedgerEntryStatus({
+              requestId: input.requestId,
+              status: 'reserved',
+              providerJobId: submittedJobId,
+              metadataPatch: {
+                flowProjectId: resolvedBoundFlowProjectId,
+                flowProjectUrl: buildFlowProjectUrl(resolvedBoundFlowProjectId),
+                submittedAt: new Date().toISOString(),
+                promptFingerprint: finalPromptBinding.boundPrompt.slice(0, 280),
+              },
+            })
+          },
+          { flush: 'immediate' },
+        )
       } catch (submitErr) {
         const msg = submitErr instanceof Error ? submitErr.message : String(submitErr)
         const isAmbiguousTimeout = /abort|timed?\s*out|timeout|econnreset|socket hang up/i.test(msg)
@@ -2626,6 +3037,7 @@ export class FlowSceneAndBrollService {
           matchedModelId: matchedModel.id,
           quotedCredits,
           creditsBefore,
+          expectedFreeOnly,
           autoApproveOnQcPass: Boolean(input.autoApproveOnQcPass),
         },
       }
@@ -2657,23 +3069,65 @@ export class FlowSceneAndBrollService {
     try {
       if (finalJob.status !== 'completed' || !finalJob.assets || finalJob.assets.length === 0) {
         const errText = finalJob.errorMessage || `Job ${finalJob.status}`
-        const isAttachmentFailure = /references_not_attached|anexad|upload.*ingred/i.test(errText)
-        const code = isAttachmentFailure
-          ? 'FLOW_INGREDIENTS_ATTACHMENT_FAILED'
-          : finalJob.status === 'failed'
-            ? 'FLOW_GENERATION_FAILED'
-            : 'FLOW_POLL_TIMEOUT'
-        const statusNext = finalJob.status === 'failed' ? 'released' : 'uncertain_needs_reconciliation'
-        await withSerializedDbMutation(() => {
-          aiStudioRepository.updateCostLedgerEntryStatus({
-            requestId: ctx.requestId,
-            status: statusNext,
-            actualCredits: statusNext === 'released' ? 0 : null,
-            generatedImagesCount: statusNext === 'released' ? 0 : 1,
-            errorCode: code,
-            metadataPatch: { providerErrorMessage: errText },
-          })
+        const rawProvCode = (finalJob.errorCode ?? '').trim().toLowerCase()
+        const cls = classifyFlowError({
+          providerErrorCode: finalJob.errorCode,
+          message: errText,
         })
+        const isTimeoutOrUncertain =
+          finalJob.status !== 'failed' ||
+          rawProvCode === 'generation_timeout' ||
+          isFlowTimeoutOrPostSubmitUncertainError(finalJob.errorCode, errText) ||
+          cls.requiresReconciliation
+        let code = isTimeoutOrUncertain ? 'FLOW_POLL_TIMEOUT' : 'FLOW_GENERATION_FAILED'
+        let envelopeStatus: ToolResultEnvelope['status'] = isTimeoutOrUncertain
+          ? 'retryable_error'
+          : 'fatal_error'
+        const isAttachmentFailure =
+          rawProvCode === 'references_not_attached' ||
+          cls.category === 'upload_failure' ||
+          /references_not_attached|anexad|upload.*ingred/i.test(errText)
+
+        if (!isTimeoutOrUncertain) {
+          if (rawProvCode === 'rate_limited' || cls.category === 'rate_limit') {
+            code = 'FLOW_RATE_LIMITED'
+            envelopeStatus = 'retryable_error'
+          } else if (rawProvCode === 'credits_over_job_limit') {
+            code = 'CREDITS_OVER_JOB_LIMIT'
+            envelopeStatus = 'fatal_error'
+            invalidateFlowPreflightCache('error:CREDITS_OVER_JOB_LIMIT')
+          } else if (rawProvCode === 'option_not_available' || cls.category === 'model_unavailable') {
+            code = 'FLOW_IMAGE_MODEL_UNAVAILABLE'
+            envelopeStatus = 'fatal_error'
+            invalidateFlowPreflightForError(code, finalJob.errorCode, errText)
+          } else if (isAttachmentFailure) {
+            code = 'FLOW_INGREDIENTS_ATTACHMENT_FAILED'
+            envelopeStatus = 'retryable_error'
+          } else if (rawProvCode === 'signed_out' || cls.category === 'auth_error') {
+            code = 'FLOW_SESSION_NOT_AUTHENTICATED'
+            envelopeStatus = 'auth_expired'
+            invalidateFlowPreflightForError(code, finalJob.errorCode, errText)
+          } else {
+            invalidateFlowPreflightForError(code, finalJob.errorCode, errText)
+          }
+        }
+        const statusNext = isTimeoutOrUncertain ? 'uncertain_needs_reconciliation' : 'released'
+        await withSerializedDbMutation(
+          () => {
+            aiStudioRepository.updateCostLedgerEntryStatus({
+              requestId: ctx.requestId,
+              status: statusNext,
+              actualCredits: statusNext === 'released' ? 0 : null,
+              generatedImagesCount: statusNext === 'released' ? 0 : 1,
+              errorCode: code,
+              metadataPatch: {
+                providerErrorCode: finalJob.errorCode ?? null,
+                providerErrorMessage: errText,
+              },
+            })
+          },
+          { flush: statusNext === 'uncertain_needs_reconciliation' ? 'immediate' : true },
+        )
         await jobManager.failJob({
           jobId: ctx.jobId,
           errorCode: code,
@@ -2681,7 +3135,7 @@ export class FlowSceneAndBrollService {
           providerJobId: ctx.submittedJobId,
         })
         return {
-          status: statusNext === 'released' ? 'fatal_error' : 'retryable_error',
+          status: envelopeStatus,
           requestId: ctx.requestId,
           jobId: ctx.jobId,
           error: {
@@ -2689,6 +3143,60 @@ export class FlowSceneAndBrollService {
             message: isAttachmentFailure
               ? `Falha ao anexar/selecionar os ${ctx.flowRefs.length} ingrediente(s) visual(is) no Google Flow antes da submissão: ${errText}`
               : finalJob.errorMessage || `Geração do frame ${ctx.sceneId} não concluída.`,
+          },
+        }
+      }
+
+      // Isolamento entre produções: nunca importa mídia se o job completou em outro projeto Flow!
+      const reportedFlowProjectId =
+        finalJob.flowProjectId?.trim() || finalJob.resolvedFlowProjectId?.trim() || null
+      if (
+        ctx.resolvedBoundFlowProjectId &&
+        reportedFlowProjectId &&
+        reportedFlowProjectId.toLowerCase() !== ctx.resolvedBoundFlowProjectId.toLowerCase()
+      ) {
+        const mismatchMsg = `Isolamento entre produções violado no frame ${ctx.sceneId}: esperado projeto Flow "${ctx.resolvedBoundFlowProjectId}", mas job "${ctx.submittedJobId}" reportou "${reportedFlowProjectId}". Mídia rejeitada sem importação.`
+        logger.error('ai_studio.scene_frame.project_mismatch', {
+          runId: ctx.runId,
+          projectId: ctx.projectId,
+          sceneId: ctx.sceneId,
+          requestId: ctx.requestId,
+          submittedJobId: ctx.submittedJobId,
+          expectedFlowProjectId: ctx.resolvedBoundFlowProjectId,
+          reportedFlowProjectId,
+        })
+        const billed = typeof finalJob.creditsUsed === 'number' && finalJob.creditsUsed > 0 ? finalJob.creditsUsed : 0
+        await withSerializedDbMutation(
+          () => {
+            aiStudioRepository.updateCostLedgerEntryStatus({
+              requestId: ctx.requestId,
+              status: billed > 0 ? 'committed' : 'released',
+              actualCredits: billed,
+              generatedImagesCount: 0,
+              providerJobId: ctx.submittedJobId,
+              errorCode: 'FLOW_PROJECT_MISMATCH',
+              metadataPatch: {
+                expectedFlowProjectId: ctx.resolvedBoundFlowProjectId,
+                reportedFlowProjectId,
+              },
+            })
+          },
+          { flush: 'immediate' },
+        )
+        await jobManager.failJob({
+          jobId: ctx.jobId,
+          errorCode: 'FLOW_PROJECT_MISMATCH',
+          errorMessage: mismatchMsg,
+          providerJobId: ctx.submittedJobId,
+        })
+        return {
+          status: 'fatal_error',
+          requestId: ctx.requestId,
+          jobId: ctx.jobId,
+          error: { code: 'FLOW_PROJECT_MISMATCH', message: mismatchMsg },
+          data: {
+            expectedFlowProjectId: ctx.resolvedBoundFlowProjectId,
+            reportedFlowProjectId,
           },
         }
       }
@@ -2710,131 +3218,171 @@ export class FlowSceneAndBrollService {
       const initialExt = extFromImageMime(firstAssetRef.mimeType)
       const relPath = path.join('06_Imagens', `${ctx.sceneId}_frame_v${nextVersion}${initialExt}`)
       const absPath = resolveSafeProjectPath(ctx.projectRootDir, relPath)
-      let downloaded = await provider.downloadAsset(firstAssetRef, absPath)
+      const ownJobMediaIds = new Set<string>(
+        (finalJob.assets ?? [])
+          .map((a) =>
+            (typeof a.metadata?.mediaId === 'string' && a.metadata.mediaId.trim()) ||
+            (a.id && !a.id.includes(':') ? a.id.trim() : ''),
+          )
+          .filter(Boolean),
+      )
+
+      let downloaded: { filePath: string; mimeType: string; fileSize?: number }
       let remoteMediaId =
         typeof firstAssetRef.metadata?.mediaId === 'string'
           ? firstAssetRef.metadata.mediaId
           : firstAssetRef.id
+      let buf: Buffer
+      let integrity: ReturnType<typeof validateDownloadedMediaBuffer>
 
-      // Pré-inspeção do arquivo baixado (SHA-256 + dimensões reais) antes de acionar varredura remota de rail:
-      // Nano Banana 2.1 entrega imagens 4K/5K (ex.: 5504×3072) como JPEG — nunca disparar `GET /media` em loop
-      // quando o arquivo baixado NÃO coincide com nenhum ingrediente enviado e já excede o limite CDP (2560px)!
-      const initialBuf = fs.readFileSync(downloaded.filePath)
-      const initialSha = sha256Buffer(initialBuf)
-      const initialDims = extractBinaryImageDimensions(initialBuf)
-      const uploadedIngredientShas = new Set<string>(
-        ctx.sentReferencesAudit.flatMap((s) =>
-          [s.originalSha256, s.dispatchedSha256].filter((h): h is string => Boolean(h)),
-        ),
-      )
-      const downloadedMatchesUploadedIngredient = uploadedIngredientShas.has(initialSha)
-      const looksLikeSmallJpegUploadRace =
-        initialExt !== '.png' &&
-        (downloadedMatchesUploadedIngredient ||
-          (initialDims.width != null &&
-            initialDims.height != null &&
-            initialDims.width > 0 &&
-            initialDims.height > 0 &&
-            Math.max(initialDims.width, initialDims.height) <= 2560 &&
-            initialBuf.length <= 3_500_000))
+      try {
+        downloaded = await provider.downloadAsset(firstAssetRef, absPath)
 
-      // Defesa em profundidade contra corrida de upload no grid (apenas quando há evidência real de colisão!)
-      if (
-        looksLikeSmallJpegUploadRace &&
-        ctx.flowRefs.length > 0 &&
-        ctx.resolvedBoundFlowProjectId &&
-        typeof provider.listProjectMedia === 'function' &&
-        typeof provider.downloadExistingMedia === 'function'
-      ) {
-        const uploadedNames = new Set(
-          ctx.dispatchedTransportFileNames.flatMap((fn) => [
-            fn.toLowerCase(),
-            path.parse(fn).name.toLowerCase(),
-          ]),
-        )
-        const knownGraphIds = new Set(
-          Object.values(ctx.graphRecord.graph.nodes).flatMap((n) =>
-            (n.versionHistory ?? [])
-              .map((vh) => (vh as { remoteMediaId?: string | null }).remoteMediaId)
-              .filter((id): id is string => Boolean(id)),
+        // Pré-inspeção do arquivo baixado (SHA-256 + dimensões reais) antes de acionar varredura remota de rail:
+        // Nano Banana 2.1 entrega imagens 4K/5K (ex.: 5504×3072) como JPEG — nunca disparar `GET /media` em loop
+        // quando o arquivo baixado NÃO coincide com nenhum ingrediente enviado e já excede o limite CDP (2560px)!
+        const initialBuf = fs.readFileSync(downloaded.filePath)
+        const initialSha = sha256Buffer(initialBuf)
+        const initialDims = extractBinaryImageDimensions(initialBuf)
+        const uploadedIngredientShas = new Set<string>(
+          ctx.sentReferencesAudit.flatMap((s) =>
+            [s.originalSha256, s.dispatchedSha256].filter((h): h is string => Boolean(h)),
           ),
         )
-        const isUploadTitle = (title: string | undefined) => {
-          const clean = (title ?? '').trim().toLowerCase()
-          if (!clean) return false
-          for (const u of uploadedNames) {
-            if (clean === u || clean.startsWith(u)) return true
+        const downloadedMatchesUploadedIngredient = uploadedIngredientShas.has(initialSha)
+        const looksLikeSmallJpegUploadRace =
+          initialExt !== '.png' &&
+          (downloadedMatchesUploadedIngredient ||
+            (initialDims.width != null &&
+              initialDims.height != null &&
+              initialDims.width > 0 &&
+              initialDims.height > 0 &&
+              Math.max(initialDims.width, initialDims.height) <= 2560 &&
+              initialBuf.length <= 3_500_000))
+
+        // Defesa contra corrida de upload no grid: restringe ESTRITAMENTE a mediaIds pertencentes a ESTE job!
+        if (
+          looksLikeSmallJpegUploadRace &&
+          ctx.flowRefs.length > 0 &&
+          ctx.resolvedBoundFlowProjectId &&
+          ownJobMediaIds.size > 0 &&
+          typeof provider.listProjectMedia === 'function' &&
+          typeof provider.downloadExistingMedia === 'function'
+        ) {
+          const uploadedNames = new Set(
+            ctx.dispatchedTransportFileNames.flatMap((fn) => [
+              fn.toLowerCase(),
+              path.parse(fn).name.toLowerCase(),
+            ]),
+          )
+          const knownGraphIds = new Set(
+            Object.values(ctx.graphRecord.graph.nodes).flatMap((n) =>
+              (n.versionHistory ?? [])
+                .map((vh) => (vh as { remoteMediaId?: string | null }).remoteMediaId)
+                .filter((id): id is string => Boolean(id)),
+            ),
+          )
+          const isUploadTitle = (title: string | undefined) => {
+            const clean = (title ?? '').trim().toLowerCase()
+            if (!clean) return false
+            for (const u of uploadedNames) {
+              if (clean === u || clean.startsWith(u)) return true
+            }
+            return false
           }
-          return false
-        }
-        for (let attempt = 0; attempt < 3; attempt += 1) {
           const cloudItems = await provider
             .listProjectMedia(ctx.resolvedBoundFlowProjectId, 10)
             .catch(() => [] as FlowPilotMediaItem[])
           const getItemId = (m: FlowPilotMediaItem) =>
             ((m as { id?: string }).id || m.mediaId || '').trim()
           const matchedReturned = cloudItems.find((m) => getItemId(m) === remoteMediaId)
-          if (matchedReturned && !isUploadTitle(matchedReturned.title)) {
-            break
-          }
-          const realGenerated = cloudItems.find((m) => {
-            const cid = getItemId(m)
-            const mType = (
-              (m as { type?: string; kind?: string }).type ||
-              (m as { kind?: string }).kind ||
-              'image'
-            ).toLowerCase()
-            return (
-              Boolean(cid) &&
-              cid !== remoteMediaId &&
-              mType === 'image' &&
-              !isUploadTitle(m.title) &&
-              !knownGraphIds.has(cid)
-            )
-          })
-          if (realGenerated) {
-            const newMediaId = getItemId(realGenerated)
-            const pngRelPath = path.join('06_Imagens', `${ctx.sceneId}_frame_v${nextVersion}.png`)
-            const pngAbsPath = resolveSafeProjectPath(ctx.projectRootDir, pngRelPath)
-            const redownloaded = await provider.downloadExistingMedia(
-              newMediaId,
-              ctx.resolvedBoundFlowProjectId,
-              pngAbsPath,
-              '4k',
-            )
-            if (pngAbsPath !== downloaded.filePath && fs.existsSync(downloaded.filePath)) {
-              await fs.promises.unlink(downloaded.filePath).catch(() => undefined)
+          if (!matchedReturned || isUploadTitle(matchedReturned.title)) {
+            const realGenerated = cloudItems.find((m) => {
+              const cid = getItemId(m)
+              const mType = (
+                (m as { type?: string; kind?: string }).type ||
+                (m as { kind?: string }).kind ||
+                'image'
+              ).toLowerCase()
+              return (
+                Boolean(cid) &&
+                cid !== remoteMediaId &&
+                ownJobMediaIds.has(cid) &&
+                mType === 'image' &&
+                !isUploadTitle(m.title) &&
+                !knownGraphIds.has(cid)
+              )
+            })
+            if (realGenerated) {
+              const newMediaId = getItemId(realGenerated)
+              const pngRelPath = path.join('06_Imagens', `${ctx.sceneId}_frame_v${nextVersion}.png`)
+              const pngAbsPath = resolveSafeProjectPath(ctx.projectRootDir, pngRelPath)
+              const redownloaded = await provider.downloadExistingMedia(
+                newMediaId,
+                ctx.resolvedBoundFlowProjectId,
+                pngAbsPath,
+                '4k',
+              )
+              if (pngAbsPath !== downloaded.filePath && fs.existsSync(downloaded.filePath)) {
+                await fs.promises.unlink(downloaded.filePath).catch(() => undefined)
+              }
+              downloaded = redownloaded
+              remoteMediaId = newMediaId
             }
-            downloaded = redownloaded
-            remoteMediaId = newMediaId
-            break
           }
-          await new Promise((r) => setTimeout(r, 3_000))
         }
-      }
 
-      const buf = fs.readFileSync(downloaded.filePath)
-      const integrity = validateDownloadedMediaBuffer(buf, downloaded.mimeType, 'image')
-      if (!integrity.valid) {
-        const integrityErr = `Falha de integridade na imagem baixada do frame ${ctx.sceneId}: ${integrity.reason ?? 'assinatura inválida'}`
+        buf = fs.readFileSync(downloaded.filePath)
+        integrity = validateDownloadedMediaBuffer(buf, downloaded.mimeType, 'image')
+        if (!integrity.valid) {
+          throw new Error(
+            `Falha de integridade na imagem baixada do frame ${ctx.sceneId}: ${integrity.reason ?? 'assinatura inválida'}`,
+          )
+        }
+      } catch (downloadErr) {
+        const dlMsg = downloadErr instanceof Error ? downloadErr.message : String(downloadErr)
+        const remoteMediaIdsList = [...ownJobMediaIds]
+        await withSerializedDbMutation(
+          () => {
+            aiStudioRepository.updateCostLedgerEntryStatus({
+              requestId: ctx.requestId,
+              status: 'uncertain_needs_reconciliation',
+              providerJobId: ctx.submittedJobId,
+              errorCode: 'FLOW_DOWNLOAD_FAILED',
+              metadataPatch: {
+                recoverableDownload: true,
+                downloadFailedAt: new Date().toISOString(),
+                downloadError: dlMsg,
+                ...(ctx.resolvedBoundFlowProjectId ? { flowProjectId: ctx.resolvedBoundFlowProjectId } : {}),
+                ...(remoteMediaId ? { remoteMediaId } : {}),
+                remoteMediaIds: remoteMediaIdsList,
+              },
+            })
+          },
+          { flush: 'immediate' },
+        )
         await jobManager.failJob({
           jobId: ctx.jobId,
-          errorCode: 'DOWNLOADED_FRAME_INTEGRITY_FAILED',
-          errorMessage: integrityErr,
+          errorCode: 'FLOW_DOWNLOAD_FAILED',
+          errorMessage: dlMsg,
+          recoverable: true,
           providerJobId: ctx.submittedJobId,
         })
         return {
-          status: 'fatal_error',
+          status: 'retryable_error',
           requestId: ctx.requestId,
           jobId: ctx.jobId,
-          error: { code: 'DOWNLOADED_FRAME_INTEGRITY_FAILED', message: integrityErr },
+          error: { code: 'FLOW_DOWNLOAD_FAILED', message: dlMsg },
         }
       }
 
       const dims = extractBinaryImageDimensions(buf)
       const sha256 = sha256Buffer(buf)
-      const actualCredits =
-        typeof finalJob.creditsUsed === 'number' ? finalJob.creditsUsed : ctx.quotedCredits
+      const jobReportedCredits =
+        typeof finalJob.creditsUsed === 'number' && Number.isFinite(finalJob.creditsUsed)
+          ? finalJob.creditsUsed
+          : null
+      const actualCredits = jobReportedCredits != null ? jobReportedCredits : ctx.quotedCredits
       const actualModelUsed =
         (typeof finalJob.modelUsed === 'string' && finalJob.modelUsed.trim()
           ? finalJob.modelUsed.trim()
@@ -2845,7 +3393,48 @@ export class FlowSceneAndBrollService {
           : null) ??
         ctx.matchedModelId
       const creditsAfter =
-        (await provider.getCredits(false).catch(() => null))?.flowBalance?.credits ?? null
+        jobReportedCredits == null
+          ? ((await provider.getCredits(false).catch(() => null))?.flowBalance?.credits ?? null)
+          : typeof firstAssetRef.metadata?.flowBalanceAfter === 'number'
+            ? (firstAssetRef.metadata.flowBalanceAfter as number)
+            : null
+
+      if (ctx.expectedFreeOnly && actualCredits > 0) {
+        const paidMsg = `A modalidade "${actualModelUsed}" cobrou ${actualCredits} crédito(s) no Google Flow para o frame ${ctx.sceneId} apesar de esperada gratuita (0 cr.). Cache invalidado e fila pausada.`
+        invalidateFlowPreflightForError('FREE_MODALITY_BECAME_PAID', null, paidMsg)
+        await withSerializedDbMutation(
+          () => {
+            aiStudioRepository.updateCostLedgerEntryStatus({
+              requestId: ctx.requestId,
+              status: 'committed',
+              actualCredits,
+              actualUsd: 0,
+              generatedImagesCount: 1,
+              providerJobId: ctx.submittedJobId,
+              errorCode: 'FREE_MODALITY_BECAME_PAID',
+              metadataPatch: {
+                model: actualModelUsed,
+                remoteMediaId: remoteMediaId || null,
+                flowBalanceAfter: creditsAfter,
+              },
+            })
+          },
+          { flush: 'immediate' },
+        )
+        await jobManager.failJob({
+          jobId: ctx.jobId,
+          errorCode: 'FREE_MODALITY_BECAME_PAID',
+          errorMessage: paidMsg,
+          providerJobId: ctx.submittedJobId,
+        })
+        return {
+          status: 'needs_approval',
+          requestId: ctx.requestId,
+          jobId: ctx.jobId,
+          cost: { estimatedCredits: ctx.quotedCredits, confirmedCredits: actualCredits, mock: false },
+          error: { code: 'FREE_MODALITY_BECAME_PAID', message: paidMsg },
+        }
+      }
       const runRec = aiStudioRepository.getRun(ctx.runId)
 
       let qcReport: SceneFrameVisualQcReport | null = null
@@ -2939,18 +3528,18 @@ export class FlowSceneAndBrollService {
           : 'pending'
 
       const savedAsset = await withSerializedDbMutation(() => {
-        if (
-          ctx.resolvedBoundFlowProjectId &&
-          ctx.resolvedBoundFlowProjectId !== ctx.graphRecord.flowProjectId
-        ) {
-          aiStudioRepository.saveVisualDependencyGraph({
-            ownerUserId: ctx.ownerUserId,
-            projectId: ctx.projectId,
-            runId: ctx.runId,
-            graph: ctx.graphRecord.graph,
-            flowProjectId: ctx.resolvedBoundFlowProjectId,
-            flowProjectTitle: ctx.graphRecord.flowProjectTitle ?? ctx.desiredFlowProjectTitle,
-          })
+        if (ctx.resolvedBoundFlowProjectId) {
+          const freshGraphRec = aiStudioRepository.getVisualDependencyGraph(ctx.runId, ctx.ownerUserId)
+          if (freshGraphRec && freshGraphRec.flowProjectId !== ctx.resolvedBoundFlowProjectId) {
+            aiStudioRepository.saveVisualDependencyGraph({
+              ownerUserId: ctx.ownerUserId,
+              projectId: ctx.projectId,
+              runId: ctx.runId,
+              graph: freshGraphRec.graph,
+              flowProjectId: ctx.resolvedBoundFlowProjectId,
+              flowProjectTitle: freshGraphRec.flowProjectTitle ?? ctx.desiredFlowProjectTitle,
+            })
+          }
         }
         aiStudioRepository.updateCostLedgerEntryStatus({
           requestId: ctx.requestId,
@@ -3674,19 +4263,27 @@ export class FlowSceneAndBrollService {
 
     let submittedSuccessfully = false
     try {
-      const compatRes = await this.ensureCompatibleFlowPilot(
+      const preflightScope = this.getPreflightScope(provider)
+      const runRec = aiStudioRepository.getRun(input.runId)
+      const requestedModel = input.videoModel?.trim() || runRec?.brollModel?.trim() || undefined
+      const requestedDuration = input.durationSec ?? 8
+      const expectedFreeOnly = Boolean(input.expectedFreeOnly)
+      const preflightModelKey = `video:${requestedModel || 'default'}|dur=${requestedDuration}|res=${input.resolution ?? ''}`
+
+      const activeRevision = getDefaultFlowCompatStore().getActiveRevision()
+      const precheckHealthCompat = await this.ensureCompatibleFlowPilot(
         provider,
-        input.verifyDomSelectors ?? this.deps.verifyDomSelectorsOnStart ?? true,
-        { allowBusyRemoteJob: input.allowBusyRemoteJob },
+        false,
+        { allowBusyRemoteJob: input.allowBusyRemoteJob, skipSelftest: true },
       )
-      if (!compatRes.ok) {
+      if (!precheckHealthCompat.ok) {
         const isRetryableCompat =
-          compatRes.code === 'FLOW_SESSION_BUSY' ||
-          compatRes.code === 'FLOW_SELFTEST_TRANSIENT_ERROR'
+          precheckHealthCompat.code === 'FLOW_SESSION_BUSY' ||
+          precheckHealthCompat.code === 'FLOW_SELFTEST_TRANSIENT_ERROR'
         await jobManager.failJob({
           jobId: asyncJob.jobId,
-          errorCode: compatRes.code,
-          errorMessage: compatRes.message,
+          errorCode: precheckHealthCompat.code,
+          errorMessage: precheckHealthCompat.message,
         })
         return {
           ok: false,
@@ -3694,110 +4291,275 @@ export class FlowSceneAndBrollService {
             status: isRetryableCompat ? 'retryable_error' : 'fatal_error',
             requestId: input.requestId,
             jobId: asyncJob.jobId,
-            error: { code: compatRes.code, message: compatRes.message },
+            error: { code: precheckHealthCompat.code, message: precheckHealthCompat.message },
           },
         }
       }
 
-      let caps = await provider.capabilities({ forceRefresh: true, probeMode: 'quick', skipProjects: true })
-      const hasAnyVideoModel =
-        (caps.imageToVideo.discoveredModels?.length ?? 0) > 0 ||
-        (caps.directVideo.discoveredModels?.length ?? 0) > 0 ||
-        (caps.imageToVideo.models?.length ?? 0) > 0 ||
-        (caps.directVideo.models?.length ?? 0) > 0
-      if (!hasAnyVideoModel) {
-        caps = await provider.capabilities({ forceRefresh: true, probeMode: 'full', skipProjects: true })
-      }
-      const availableVideoModels =
-        caps.imageToVideo.discoveredModels && caps.imageToVideo.discoveredModels.length > 0
-          ? caps.imageToVideo.discoveredModels
-          : caps.directVideo.discoveredModels && caps.directVideo.discoveredModels.length > 0
-            ? caps.directVideo.discoveredModels
-            : caps.imageToVideo.models.length > 0
-              ? caps.imageToVideo.models
-              : caps.directVideo.models
+      const buildVideoPreflightKeyInput = () => ({
+        scope: preflightScope,
+        flowPilotVersion: precheckHealthCompat.version,
+        compatRevision: activeRevision,
+        accountId: getObservedFlowAccountId(preflightScope),
+        modelId: preflightModelKey,
+        expectedFreeOnly,
+      })
 
-      const runRec = aiStudioRepository.getRun(input.runId)
-      const requestedModel = input.videoModel?.trim() || runRec?.brollModel?.trim() || undefined
-      const requestedDuration = input.durationSec ?? 8
+      let videoPreflight: SceneVideoPreflightPayload | null =
+        getValidFlowPreflight<SceneVideoPreflightPayload>(buildVideoPreflightKeyInput())?.payload ?? null
+      let videoPreflightCacheHit = videoPreflight !== null
 
-      const strictVideoModel = resolveStrictVideoModelForAccount(
-        requestedModel,
-        availableVideoModels,
-        {
-          durationSec: requestedDuration,
-          resolution: input.resolution ?? undefined,
-          expectedFreeOnly: Boolean(input.expectedFreeOnly),
-        },
-      )
-      if (!strictVideoModel.ok) {
-        await jobManager.failJob({
-          jobId: asyncJob.jobId,
-          errorCode: strictVideoModel.code,
-          errorMessage: strictVideoModel.message,
+      if (!videoPreflight) {
+        type VideoPreflightOutcome =
+          | { ok: true; payload: SceneVideoPreflightPayload; cacheHit: boolean }
+          | { ok: false; envelope: ToolResultEnvelope }
+
+        const outcome: VideoPreflightOutcome = await withFlowPilotPreflightLock(async () => {
+          const rechecked = getValidFlowPreflight<SceneVideoPreflightPayload>(buildVideoPreflightKeyInput())
+          if (rechecked) return { ok: true as const, payload: rechecked.payload, cacheHit: true }
+
+          const dedupeKey = buildFlowPreflightCacheKey(buildVideoPreflightKeyInput())
+          return runDedupedFlowPreflight<VideoPreflightOutcome>(dedupeKey, async () => {
+            const shouldVerifyDom = input.verifyDomSelectors ?? this.deps.verifyDomSelectorsOnStart ?? true
+            const compatRes = shouldVerifyDom
+              ? await this.ensureCompatibleFlowPilot(provider, true, {
+                  allowBusyRemoteJob: input.allowBusyRemoteJob,
+                })
+              : precheckHealthCompat
+            if (!compatRes.ok) {
+              const isRetryableCompat =
+                compatRes.code === 'FLOW_SESSION_BUSY' ||
+                compatRes.code === 'FLOW_SELFTEST_TRANSIENT_ERROR'
+              return {
+                ok: false as const,
+                envelope: {
+                  status: isRetryableCompat ? 'retryable_error' : 'fatal_error',
+                  requestId: input.requestId,
+                  jobId: asyncJob.jobId,
+                  error: { code: compatRes.code, message: compatRes.message },
+                },
+              }
+            }
+
+            let caps: FlowProviderCapabilities
+            try {
+              const capFn = provider.capabilities.bind(provider) as (opts: {
+                forceRefresh?: boolean
+                probeMode?: 'quick' | 'full'
+                skipProjects?: boolean
+                skipDoctor?: boolean
+                knownHealth?: { ok: boolean; version: string | null } | null
+              }) => Promise<FlowProviderCapabilities>
+              caps = await capFn({
+                forceRefresh: true,
+                probeMode: 'quick',
+                skipProjects: true,
+                knownHealth: compatRes.health,
+              })
+              const hasAnyVideoModel =
+                (caps.imageToVideo.discoveredModels?.length ?? 0) > 0 ||
+                (caps.directVideo.discoveredModels?.length ?? 0) > 0 ||
+                (caps.imageToVideo.models?.length ?? 0) > 0 ||
+                (caps.directVideo.models?.length ?? 0) > 0
+              if (!caps.busyWithRunningJob && !hasAnyVideoModel) {
+                caps = await capFn({
+                  forceRefresh: true,
+                  probeMode: 'full',
+                  skipProjects: true,
+                  knownHealth: compatRes.health,
+                })
+              }
+            } catch (capsErr) {
+              if (isFlowSessionBusyError(capsErr)) {
+                return {
+                  ok: false as const,
+                  envelope: {
+                    status: 'retryable_error',
+                    requestId: input.requestId,
+                    jobId: asyncJob.jobId,
+                    error: {
+                      code: 'FLOW_SESSION_BUSY',
+                      message:
+                        capsErr instanceof Error
+                          ? capsErr.message
+                          : 'Sessão do Google Flow ocupada consultando modelos de vídeo.',
+                    },
+                  },
+                }
+              }
+              throw capsErr
+            }
+
+            const hasLiveVideoModels =
+              (caps.imageToVideo.discoveredModels?.length ?? 0) > 0 ||
+              (caps.directVideo.discoveredModels?.length ?? 0) > 0
+            if (caps.busyWithRunningJob && !hasLiveVideoModels) {
+              return {
+                ok: false as const,
+                envelope: {
+                  status: 'retryable_error',
+                  requestId: input.requestId,
+                  jobId: asyncJob.jobId,
+                  error: {
+                    code: 'FLOW_SESSION_BUSY',
+                    message:
+                      'Sessão do Google Flow ocupada executando outro job (/models retornou job_running).',
+                  },
+                },
+              }
+            }
+
+            const availableVideoModels =
+              caps.imageToVideo.discoveredModels && caps.imageToVideo.discoveredModels.length > 0
+                ? caps.imageToVideo.discoveredModels
+                : caps.directVideo.discoveredModels && caps.directVideo.discoveredModels.length > 0
+                  ? caps.directVideo.discoveredModels
+                  : caps.imageToVideo.models.length > 0
+                    ? caps.imageToVideo.models
+                    : caps.directVideo.models
+
+            const strictVideoModel = resolveStrictVideoModelForAccount(
+              requestedModel,
+              availableVideoModels,
+              {
+                durationSec: requestedDuration,
+                resolution: input.resolution ?? undefined,
+                expectedFreeOnly,
+              },
+            )
+            if (!strictVideoModel.ok) {
+              invalidateFlowPreflightForError(strictVideoModel.code, null, strictVideoModel.message)
+              return {
+                ok: false as const,
+                envelope: {
+                  status:
+                    strictVideoModel.code === 'FREE_MODALITY_BECAME_PAID' ||
+                    strictVideoModel.code === 'FREE_MODALITY_UNAVAILABLE'
+                      ? 'needs_approval'
+                      : 'fatal_error',
+                  requestId: input.requestId,
+                  jobId: asyncJob.jobId,
+                  error: { code: strictVideoModel.code, message: strictVideoModel.message },
+                  data: {
+                    requestedModel: strictVideoModel.requestedModel,
+                    availableVideoModels: strictVideoModel.availableModels,
+                    quotedCredits: strictVideoModel.quotedCredits ?? null,
+                    noAutomaticFallbackApplied: true,
+                  },
+                },
+              }
+            }
+
+            const matchedModelOpt = strictVideoModel.model
+            const supportedDurations = matchedModelOpt.durations ?? [8]
+            const resolvedDuration =
+              input.durationSec && supportedDurations.includes(input.durationSec)
+                ? input.durationSec
+                : supportedDurations.includes(8)
+                  ? 8
+                  : supportedDurations[0] ?? 8
+
+            const baseQuoted =
+              resolveVariantCreditQuote(matchedModelOpt.credits, {
+                durationSec: resolvedDuration,
+                resolution: input.resolution,
+              }) ??
+              quoteModelCredits(matchedModelOpt.credits, resolvedDuration) ??
+              strictVideoModel.quotedCredits
+
+            if (baseQuoted == null) {
+              const costMsg = `Tarifa real de vídeo não identificada pelo FlowPilot para "${matchedModelOpt.id}" (${resolvedDuration}s). Execução bloqueada até confirmação do custo.`
+              invalidateFlowPreflightForError('PROVIDER_COST_NOT_IDENTIFIED', null, costMsg)
+              return {
+                ok: false as const,
+                envelope: {
+                  status: 'fatal_error',
+                  requestId: input.requestId,
+                  jobId: asyncJob.jobId,
+                  error: {
+                    code: 'PROVIDER_COST_NOT_IDENTIFIED',
+                    message: `Tarifa real de vídeo não identificada para "${matchedModelOpt.id}" (${resolvedDuration}s).`,
+                  },
+                },
+              }
+            }
+
+            const freshVideoBalance = caps.credits?.flowBalance?.credits ?? null
+            const liveCreditsRes =
+              freshVideoBalance != null
+                ? caps.credits
+                : typeof provider.getCredits === 'function'
+                  ? await provider.getCredits(true).catch(() => caps.credits)
+                  : caps.credits
+            const creditsBeforeVal = liveCreditsRes?.flowBalance?.credits ?? freshVideoBalance
+
+            const detectedAccountId =
+              extractFlowAccountIdentity(liveCreditsRes, caps) ??
+              getObservedFlowAccountId(preflightScope)
+            const resolvedVer = compatRes.version ?? caps.flowPilotVersion ?? null
+            observeFlowPilotInstance(preflightScope, {
+              version: resolvedVer,
+              accountId: detectedAccountId,
+            })
+
+            const payload: SceneVideoPreflightPayload = {
+              matchedModelId: matchedModelOpt.id,
+              duration: resolvedDuration,
+              supportedDurations,
+              baseQuotedCredits: baseQuoted,
+              creditsBefore: creditsBeforeVal,
+              compatRevision: compatRes.revision,
+              accountId: detectedAccountId,
+            }
+            recordFlowPreflightSuccess(
+              {
+                scope: preflightScope,
+                flowPilotVersion: resolvedVer,
+                compatRevision: activeRevision,
+                accountId: detectedAccountId,
+                modelId: preflightModelKey,
+                expectedFreeOnly,
+              },
+              payload,
+            )
+            return { ok: true as const, payload, cacheHit: false }
+          })
         })
-        return {
-          ok: false,
-          envelope: {
-            status:
-              strictVideoModel.code === 'FREE_MODALITY_BECAME_PAID' ||
-              strictVideoModel.code === 'FREE_MODALITY_UNAVAILABLE'
-                ? 'needs_approval'
-                : 'fatal_error',
-            requestId: input.requestId,
-            jobId: asyncJob.jobId,
-            error: { code: strictVideoModel.code, message: strictVideoModel.message },
-            data: {
-              requestedModel: strictVideoModel.requestedModel,
-              availableVideoModels: strictVideoModel.availableModels,
-              quotedCredits: strictVideoModel.quotedCredits ?? null,
-              noAutomaticFallbackApplied: true,
-            },
-          },
+
+        if (!outcome.ok) {
+          if (outcome.envelope.error) {
+            await jobManager.failJob({
+              jobId: asyncJob.jobId,
+              errorCode: outcome.envelope.error.code,
+              errorMessage: outcome.envelope.error.message,
+            })
+          }
+          return { ok: false, envelope: outcome.envelope }
         }
+        videoPreflight = outcome.payload
+        videoPreflightCacheHit = outcome.cacheHit
       }
 
-      const matchedModel = strictVideoModel.model
-      const supportedDurations = matchedModel.durations ?? [8]
-      const duration =
-        input.durationSec && supportedDurations.includes(input.durationSec)
-          ? input.durationSec
-          : supportedDurations.includes(8)
-            ? 8
-            : supportedDurations[0] ?? 8
-
-      const baseQuotedCredits =
-        resolveVariantCreditQuote(matchedModel.credits, {
-          durationSec: duration,
-          resolution: input.resolution,
-        }) ??
-        quoteModelCredits(matchedModel.credits, duration) ??
-        strictVideoModel.quotedCredits
-
-      if (baseQuotedCredits == null) {
-        await jobManager.failJob({
-          jobId: asyncJob.jobId,
-          errorCode: 'PROVIDER_COST_NOT_IDENTIFIED',
-          errorMessage: `Tarifa real de vídeo não identificada pelo FlowPilot para "${matchedModel.id}" (${duration}s). Execução bloqueada até confirmação do custo.`,
-        })
-        return {
-          ok: false,
-          envelope: {
-            status: 'fatal_error',
-            requestId: input.requestId,
-            jobId: asyncJob.jobId,
-            error: {
-              code: 'PROVIDER_COST_NOT_IDENTIFIED',
-              message: `Tarifa real de vídeo não identificada para "${matchedModel.id}" (${duration}s).`,
-            },
-          },
-        }
+      const matchedModel = {
+        id: videoPreflight.matchedModelId,
+        durations: videoPreflight.supportedDurations,
       }
+      const duration = videoPreflight.duration
+      const baseQuotedCredits = videoPreflight.baseQuotedCredits
+      let creditsBefore = videoPreflight.creditsBefore
+      const observedAccountId = videoPreflight.accountId || getObservedFlowAccountId(preflightScope)
 
       const chosenDownloadQuality: FlowVideoDownloadQuality = input.downloadQuality ?? 'original'
       const downloadQualityMeta = FLOW_VIDEO_DOWNLOAD_QUALITY_META[chosenDownloadQuality]
       const estimatedUpscaleCredits = downloadQualityMeta.upscaleCreditsEstimate
       const totalQuotedCredits = baseQuotedCredits + estimatedUpscaleCredits
+
+      if (videoPreflightCacheHit && totalQuotedCredits > 0 && typeof provider.getCredits === 'function') {
+        const refreshed = await provider.getCredits(false).catch(() => null)
+        if (typeof refreshed?.flowBalance?.credits === 'number') {
+          creditsBefore = refreshed.flowBalance.credits
+        }
+      }
 
       if (
         downloadQualityMeta.requiresExplicitUpscaleAuthorization &&
@@ -3826,11 +4588,6 @@ export class FlowSceneAndBrollService {
         }
       }
 
-      const freshVideoBalance = caps.credits?.flowBalance?.credits ?? null
-      const creditsBefore =
-        totalQuotedCredits === 0 && freshVideoBalance != null
-          ? freshVideoBalance
-          : (await provider.getCredits(true))?.flowBalance?.credits ?? freshVideoBalance
       if (
         totalQuotedCredits > 0 &&
         creditsBefore !== null &&
@@ -3863,53 +4620,78 @@ export class FlowSceneAndBrollService {
           runId: input.runId,
         })
 
-      await withSerializedDbMutation(() => ({
-        ok: true,
-        entry: aiStudioRepository.reserveCostLedgerEntry({
-          ownerUserId: input.ownerUserId,
-          projectId: input.projectId,
-          runId: input.runId,
-          approvalId: ledgerAnchor.id,
-          requestId: input.requestId,
-          toolName: 'flow_generate_broll',
-          sceneNumber: input.sceneNumber,
-          referenceId: input.sceneId,
-          generatedVideosCount: 1,
-          providerQuotedCredits: totalQuotedCredits,
-          isMock: false,
-          reservedCredits: totalQuotedCredits,
-          reservedUsd: 0,
-          initialStatus: 'reserved',
-          metadata: {
-            sceneId: input.sceneId,
-            model: matchedModel.id,
-            duration,
-            downloadQuality: chosenDownloadQuality,
-            baseQuotedCredits,
-            estimatedUpscaleCredits,
-            flowBalanceBefore: creditsBefore,
-          },
-        }),
-      }))
-
       const projectRootDir = project.projectFolderPath
         ? path.resolve(project.projectFolderPath)
         : path.join(process.cwd(), 'workspace', 'projects', project.id)
       const graphRec = aiStudioRepository.getVisualDependencyGraph(input.runId, input.ownerUserId)
       const boundFlowProjectId = input.flowProjectId ?? graphRec?.flowProjectId ?? undefined
 
+      await withSerializedDbMutation(
+        () => ({
+          ok: true,
+          entry: aiStudioRepository.reserveCostLedgerEntry({
+            ownerUserId: input.ownerUserId,
+            projectId: input.projectId,
+            runId: input.runId,
+            approvalId: ledgerAnchor.id,
+            requestId: input.requestId,
+            toolName: 'flow_generate_broll',
+            sceneNumber: input.sceneNumber,
+            referenceId: input.sceneId,
+            generatedVideosCount: 1,
+            providerQuotedCredits: totalQuotedCredits,
+            isMock: false,
+            reservedCredits: totalQuotedCredits,
+            reservedUsd: 0,
+            initialStatus: 'reserved',
+            metadata: {
+              sceneId: input.sceneId,
+              model: matchedModel.id,
+              duration,
+              downloadQuality: chosenDownloadQuality,
+              baseQuotedCredits,
+              estimatedUpscaleCredits,
+              flowBalanceBefore: creditsBefore,
+              flowProjectId: boundFlowProjectId ?? null,
+              flowProjectUrl: buildFlowProjectUrl(boundFlowProjectId ?? null),
+              accountId: observedAccountId,
+            },
+          }),
+        }),
+        { flush: 'immediate' },
+      )
+
       let dispatchedStartFrame: string | null = null
       const sourceOrigins: Array<Record<string, unknown>> = []
       if (resolvedInitialFramePath && fs.existsSync(resolvedInitialFramePath)) {
         const frameBuf = fs.readFileSync(resolvedInitialFramePath)
         const frameSha = sha256Buffer(frameBuf)
-        const tr = await prepareAuditedReferenceTransport({
-          sourceRefId: `${input.sceneId}-startframe`,
-          canonicalPath: resolvedInitialFramePath,
-          expectedCanonicalSha256: frameSha,
-          projectRootDir,
-          transportConfig: { maxLongEdgePx: 2560, ffmpegQscale: 2 },
+        const startFrameTrCfg: ReferenceTransportConfig = { maxLongEdgePx: 2560, ffmpegQscale: 2 }
+        const startFrameTrSig = sbTransportConfigSignature(startFrameTrCfg)
+        const startFrameUploadCacheKey = buildIngredientUploadCacheKey({
+          sha256: frameSha,
+          refId: `${input.sceneId}-startframe`,
+          version: latestFrameAsset?.version ?? 1,
+          flowProjectId: boundFlowProjectId ?? null,
+          accountId: observedAccountId,
         })
+        const cachedStartTr = getCachedIngredientTransport<ReferenceTransportAuditRecord>(
+          startFrameUploadCacheKey,
+          startFrameTrSig,
+        )
+        const tr =
+          cachedStartTr &&
+          cachedStartTr.originalSha256 === frameSha &&
+          fs.existsSync(cachedStartTr.dispatchedToProvider.filePath)
+            ? cachedStartTr
+            : await prepareAuditedReferenceTransport({
+                sourceRefId: `${input.sceneId}-startframe`,
+                canonicalPath: resolvedInitialFramePath,
+                expectedCanonicalSha256: frameSha,
+                projectRootDir,
+                transportConfig: startFrameTrCfg,
+              })
+        setCachedIngredientTransport(startFrameUploadCacheKey, tr, startFrameTrSig)
         dispatchedStartFrame = tr.dispatchedToProvider.filePath
         await withSerializedDbMutation(() => {
           const origReg = flowImagesRegistry.registerImage({
@@ -3946,6 +4728,7 @@ export class FlowSceneAndBrollService {
           originalSha256: frameSha,
           sentFilePath: tr.dispatchedToProvider.filePath,
           sentSha256: tr.dispatchedToProvider.sha256,
+          uploadCacheKey: startFrameUploadCacheKey,
         })
       }
 
@@ -3996,20 +4779,23 @@ export class FlowSceneAndBrollService {
           checkpoint: 'polling_video',
           providerJobId: submittedJobId,
         })
-        await withSerializedDbMutation(() => {
-          aiStudioRepository.updateCostLedgerEntryStatus({
-            requestId: input.requestId,
-            status: 'reserved',
-            providerJobId: submittedJobId,
-            metadataPatch: {
-              flowProjectId: resolvedVideoFlowProjectId,
-              flowProjectUrl: buildFlowProjectUrl(resolvedVideoFlowProjectId),
-              startFrameFileName,
-              submittedAt: submittedAtIso,
-              promptFingerprint: input.prompt.slice(0, 280),
-            },
-          })
-        })
+        await withSerializedDbMutation(
+          () => {
+            aiStudioRepository.updateCostLedgerEntryStatus({
+              requestId: input.requestId,
+              status: 'reserved',
+              providerJobId: submittedJobId,
+              metadataPatch: {
+                flowProjectId: resolvedVideoFlowProjectId,
+                flowProjectUrl: buildFlowProjectUrl(resolvedVideoFlowProjectId),
+                startFrameFileName,
+                submittedAt: submittedAtIso,
+                promptFingerprint: input.prompt.slice(0, 280),
+              },
+            })
+          },
+          { flush: 'immediate' },
+        )
       } catch (submitErr) {
         const msg = submitErr instanceof Error ? submitErr.message : String(submitErr)
         const isAmbiguous = /abort|timed?\s*out|timeout|econnreset|socket hang up/i.test(msg)
@@ -4073,6 +4859,7 @@ export class FlowSceneAndBrollService {
           estimatedUpscaleCredits,
           totalQuotedCredits,
           creditsBefore,
+          expectedFreeOnly,
           sourceOrigins,
           autoApproveVideoOnComplete: Boolean(input.autoApproveVideoOnComplete),
           flowProjectId: resolvedVideoFlowProjectId,
@@ -4102,31 +4889,126 @@ export class FlowSceneAndBrollService {
     const jobManager = this.deps.asyncJobManager ?? defaultAiStudioAsyncJobManager
     try {
       if (finalJob.status !== 'completed' || !finalJob.assets || finalJob.assets.length === 0) {
-        const code =
-          finalJob.status === 'failed' ? 'FLOW_VIDEO_GENERATION_FAILED' : 'FLOW_VIDEO_POLL_TIMEOUT'
-        const statusNext = finalJob.status === 'failed' ? 'released' : 'uncertain_needs_reconciliation'
-        await withSerializedDbMutation(() => {
-          aiStudioRepository.updateCostLedgerEntryStatus({
-            requestId: ctx.requestId,
-            status: statusNext,
-            actualCredits: statusNext === 'released' ? 0 : null,
-            generatedVideosCount: statusNext === 'released' ? 0 : 1,
-            errorCode: code,
-          })
+        const errText = finalJob.errorMessage || `Vídeo ${finalJob.status}`
+        const rawProvCode = (finalJob.errorCode ?? '').trim().toLowerCase()
+        const cls = classifyFlowError({
+          providerErrorCode: finalJob.errorCode,
+          message: errText,
         })
+        const isTimeoutOrUncertain =
+          finalJob.status !== 'failed' ||
+          rawProvCode === 'generation_timeout' ||
+          isFlowTimeoutOrPostSubmitUncertainError(finalJob.errorCode, errText) ||
+          cls.requiresReconciliation
+        let code = isTimeoutOrUncertain ? 'FLOW_VIDEO_POLL_TIMEOUT' : 'FLOW_VIDEO_GENERATION_FAILED'
+        let envelopeStatus: ToolResultEnvelope['status'] = isTimeoutOrUncertain
+          ? 'retryable_error'
+          : 'fatal_error'
+
+        if (!isTimeoutOrUncertain) {
+          if (rawProvCode === 'rate_limited' || cls.category === 'rate_limit') {
+            code = 'FLOW_RATE_LIMITED'
+            envelopeStatus = 'retryable_error'
+          } else if (rawProvCode === 'credits_over_job_limit') {
+            code = 'CREDITS_OVER_JOB_LIMIT'
+            envelopeStatus = 'fatal_error'
+            invalidateFlowPreflightCache('error:CREDITS_OVER_JOB_LIMIT')
+          } else if (rawProvCode === 'option_not_available' || cls.category === 'model_unavailable') {
+            code = 'FLOW_VIDEO_MODEL_UNAVAILABLE'
+            envelopeStatus = 'fatal_error'
+            invalidateFlowPreflightForError(code, finalJob.errorCode, errText)
+          } else if (rawProvCode === 'signed_out' || cls.category === 'auth_error') {
+            code = 'FLOW_SESSION_NOT_AUTHENTICATED'
+            envelopeStatus = 'auth_expired'
+            invalidateFlowPreflightForError(code, finalJob.errorCode, errText)
+          } else {
+            invalidateFlowPreflightForError(code, finalJob.errorCode, errText)
+          }
+        }
+        const statusNext = isTimeoutOrUncertain ? 'uncertain_needs_reconciliation' : 'released'
+        await withSerializedDbMutation(
+          () => {
+            aiStudioRepository.updateCostLedgerEntryStatus({
+              requestId: ctx.requestId,
+              status: statusNext,
+              actualCredits: statusNext === 'released' ? 0 : null,
+              generatedVideosCount: statusNext === 'released' ? 0 : 1,
+              errorCode: code,
+              metadataPatch: {
+                providerErrorCode: finalJob.errorCode ?? null,
+                providerErrorMessage: errText,
+              },
+            })
+          },
+          { flush: statusNext === 'uncertain_needs_reconciliation' ? 'immediate' : true },
+        )
         await jobManager.failJob({
           jobId: ctx.jobId,
           errorCode: code,
-          errorMessage: finalJob.errorMessage || `Vídeo ${finalJob.status}`,
+          errorMessage: errText,
           providerJobId: ctx.submittedJobId,
         })
         return {
-          status: statusNext === 'released' ? 'fatal_error' : 'retryable_error',
+          status: envelopeStatus,
           requestId: ctx.requestId,
           jobId: ctx.jobId,
           error: {
             code,
             message: finalJob.errorMessage || `Geração de vídeo ${ctx.sceneId} não concluída.`,
+          },
+        }
+      }
+
+      // Isolamento entre produções: nunca importa vídeo de outro projeto Flow!
+      const reportedFlowProjectId =
+        finalJob.flowProjectId?.trim() || finalJob.resolvedFlowProjectId?.trim() || null
+      if (
+        ctx.flowProjectId &&
+        reportedFlowProjectId &&
+        reportedFlowProjectId.toLowerCase() !== ctx.flowProjectId.toLowerCase()
+      ) {
+        const mismatchMsg = `Isolamento entre produções violado no B-roll ${ctx.sceneId}: esperado projeto Flow "${ctx.flowProjectId}", mas job "${ctx.submittedJobId}" reportou "${reportedFlowProjectId}". Vídeo rejeitado sem importação.`
+        logger.error('ai_studio.broll_video.project_mismatch', {
+          runId: ctx.runId,
+          projectId: ctx.projectId,
+          sceneId: ctx.sceneId,
+          requestId: ctx.requestId,
+          submittedJobId: ctx.submittedJobId,
+          expectedFlowProjectId: ctx.flowProjectId,
+          reportedFlowProjectId,
+        })
+        const billed = typeof finalJob.creditsUsed === 'number' && finalJob.creditsUsed > 0 ? finalJob.creditsUsed : 0
+        await withSerializedDbMutation(
+          () => {
+            aiStudioRepository.updateCostLedgerEntryStatus({
+              requestId: ctx.requestId,
+              status: billed > 0 ? 'committed' : 'released',
+              actualCredits: billed,
+              generatedVideosCount: 0,
+              providerJobId: ctx.submittedJobId,
+              errorCode: 'FLOW_PROJECT_MISMATCH',
+              metadataPatch: {
+                expectedFlowProjectId: ctx.flowProjectId,
+                reportedFlowProjectId,
+              },
+            })
+          },
+          { flush: 'immediate' },
+        )
+        await jobManager.failJob({
+          jobId: ctx.jobId,
+          errorCode: 'FLOW_PROJECT_MISMATCH',
+          errorMessage: mismatchMsg,
+          providerJobId: ctx.submittedJobId,
+        })
+        return {
+          status: 'fatal_error',
+          requestId: ctx.requestId,
+          jobId: ctx.jobId,
+          error: { code: 'FLOW_PROJECT_MISMATCH', message: mismatchMsg },
+          data: {
+            expectedFlowProjectId: ctx.flowProjectId,
+            reportedFlowProjectId,
           },
         }
       }
@@ -4150,14 +5032,96 @@ export class FlowSceneAndBrollService {
       const remoteMediaId =
         (typeof firstVideoAssetRef.metadata?.mediaId === 'string' && firstVideoAssetRef.metadata.mediaId.trim()) ||
         (firstVideoAssetRef.id && !firstVideoAssetRef.id.includes(':') ? firstVideoAssetRef.id.trim() : null)
-      const downloaded = await provider.downloadAsset(firstVideoAssetRef, absPath)
-      const buf = fs.readFileSync(downloaded.filePath)
+
+      let downloaded: { filePath: string; mimeType: string; fileSize?: number }
+      let buf: Buffer
+      try {
+        downloaded = await provider.downloadAsset(firstVideoAssetRef, absPath)
+        buf = fs.readFileSync(downloaded.filePath)
+      } catch (downloadErr) {
+        const dlMsg = downloadErr instanceof Error ? downloadErr.message : String(downloadErr)
+        await withSerializedDbMutation(
+          () => {
+            aiStudioRepository.updateCostLedgerEntryStatus({
+              requestId: ctx.requestId,
+              status: 'uncertain_needs_reconciliation',
+              providerJobId: ctx.submittedJobId,
+              errorCode: 'FLOW_DOWNLOAD_FAILED',
+              metadataPatch: {
+                recoverableDownload: true,
+                downloadFailedAt: new Date().toISOString(),
+                downloadError: dlMsg,
+                ...(ctx.flowProjectId ? { flowProjectId: ctx.flowProjectId } : {}),
+                ...(remoteMediaId ? { remoteMediaId, remoteMediaIds: [remoteMediaId] } : {}),
+              },
+            })
+          },
+          { flush: 'immediate' },
+        )
+        await jobManager.failJob({
+          jobId: ctx.jobId,
+          errorCode: 'FLOW_DOWNLOAD_FAILED',
+          errorMessage: dlMsg,
+          recoverable: true,
+          providerJobId: ctx.submittedJobId,
+        })
+        return {
+          status: 'retryable_error',
+          requestId: ctx.requestId,
+          jobId: ctx.jobId,
+          error: { code: 'FLOW_DOWNLOAD_FAILED', message: dlMsg },
+        }
+      }
+
       const sha256 = sha256Buffer(buf)
       const probe = await probeVideo(downloaded.filePath).catch(() => null)
-      const actualCredits =
-        typeof finalJob.creditsUsed === 'number' ? finalJob.creditsUsed : ctx.totalQuotedCredits
+      const jobReportedCredits =
+        typeof finalJob.creditsUsed === 'number' && Number.isFinite(finalJob.creditsUsed)
+          ? finalJob.creditsUsed
+          : null
+      const actualCredits = jobReportedCredits != null ? jobReportedCredits : ctx.totalQuotedCredits
       const creditsAfter =
-        (await provider.getCredits(false).catch(() => null))?.flowBalance?.credits ?? null
+        jobReportedCredits == null
+          ? ((await provider.getCredits(false).catch(() => null))?.flowBalance?.credits ?? null)
+          : typeof firstVideoAssetRef.metadata?.flowBalanceAfter === 'number'
+            ? (firstVideoAssetRef.metadata.flowBalanceAfter as number)
+            : null
+
+      if (ctx.expectedFreeOnly && actualCredits > 0) {
+        const paidMsg = `A modalidade de vídeo "${ctx.matchedModelId}" cobrou ${actualCredits} crédito(s) no Google Flow para a cena ${ctx.sceneId} apesar de esperada gratuita (0 cr.). Cache invalidado e fila pausada.`
+        invalidateFlowPreflightForError('FREE_MODALITY_BECAME_PAID', null, paidMsg)
+        await withSerializedDbMutation(
+          () => {
+            aiStudioRepository.updateCostLedgerEntryStatus({
+              requestId: ctx.requestId,
+              status: 'committed',
+              actualCredits,
+              actualUsd: 0,
+              generatedVideosCount: 1,
+              providerJobId: ctx.submittedJobId,
+              errorCode: 'FREE_MODALITY_BECAME_PAID',
+              metadataPatch: {
+                flowBalanceAfter: creditsAfter,
+                ...(remoteMediaId ? { remoteMediaId } : {}),
+              },
+            })
+          },
+          { flush: 'immediate' },
+        )
+        await jobManager.failJob({
+          jobId: ctx.jobId,
+          errorCode: 'FREE_MODALITY_BECAME_PAID',
+          errorMessage: paidMsg,
+          providerJobId: ctx.submittedJobId,
+        })
+        return {
+          status: 'needs_approval',
+          requestId: ctx.requestId,
+          jobId: ctx.jobId,
+          cost: { estimatedCredits: ctx.totalQuotedCredits, confirmedCredits: actualCredits, mock: false },
+          error: { code: 'FREE_MODALITY_BECAME_PAID', message: paidMsg },
+        }
+      }
 
       const savedAsset = await withSerializedDbMutation(() => {
         aiStudioRepository.updateCostLedgerEntryStatus({
