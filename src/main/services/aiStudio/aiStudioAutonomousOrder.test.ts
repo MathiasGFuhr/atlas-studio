@@ -1274,6 +1274,94 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     ).rejects.toThrow(/PAID_GPU_AUTHORIZATION_REQUIRED/)
   }, 120_000)
 
+  it('orquestrador autônomo: storyboard → frames; para antes da GPU paga; com tudo aprovado monta e exporta sozinho', async () => {
+    const prodDir = path.join(tmpDir, 'producao-autonoma')
+    fs.mkdirSync(prodDir, { recursive: true })
+    const ff = async (args: string[]) => {
+      const res = await runFfmpegResult(['-hide_banner', '-loglevel', 'error', ...args], { timeoutMs: 120_000 })
+      expect(res.code, res.stderr).toBe(0)
+    }
+    const masterPath = path.join(prodDir, 'master.wav')
+    await ff(['-y', '-f', 'lavfi', '-i', 'sine=frequency=330:sample_rate=44100:duration=6', '-ac', '2', masterPath])
+    const created = await orchestrator.createProductionRun({
+      ownerUserId: owner,
+      projectName: 'Produção Autônoma E2E',
+      audioFilePath: masterPath,
+      officialLyrics: 'Linha um\nLinha dois',
+      language: 'pt-BR',
+      requestedFormat: 'hybrid',
+      aspectRatio: '16:9',
+      projectFolderPath: prodDir,
+      autonomyLevel: 'autonomous_bounded',
+    } as never)
+    const rid = created.run.id
+    const pid = created.project.id
+
+    // Sem storyboard: nada a fazer.
+    expect((await orchestrator.advanceAutonomousPipeline(rid, owner, 'test')).action).toBe('waiting_storyboard')
+
+    aiStudioRepository.saveStoryboardScenes({
+      ownerUserId: owner,
+      projectId: pid,
+      runId: rid,
+      scenes: [
+        { sceneId: 'V01', sceneNumber: 1, sceneKind: 'vocal', intervalClass: 'lead_vocal', requiresLipSync: true, editStartSec: 0, editEndSec: 2.5, genStartSec: 0, genEndSec: 3.5, syncOffsetSec: 0, flowPrompt: 'v', ltxPrompt: 'v', attributes: { sceneId: 'V01' } },
+        { sceneId: 'I01', sceneNumber: 2, sceneKind: 'band', intervalClass: 'instrumental', requiresLipSync: false, editStartSec: 2.5, editEndSec: 4.0, genStartSec: 1.5, genEndSec: 5.0, syncOffsetSec: 1.0, flowPrompt: 'b', ltxPrompt: 'b', attributes: { sceneId: 'I01' } },
+        { sceneId: 'B01', sceneNumber: 3, sceneKind: 'broll', intervalClass: 'instrumental_or_gap', requiresLipSync: false, editStartSec: 4.0, editEndSec: 6.0, genStartSec: 4.0, genEndSec: 6.0, syncOffsetSec: 0, flowPrompt: 'r', ltxPrompt: '', attributes: { sceneId: 'B01' } },
+      ],
+    } as never)
+
+    // Storyboard pronto e nenhum lote de frames: inicia o lote autônomo (Flow simulado aqui).
+    const startSpy = vi.spyOn(orchestrator, 'startSceneFrameBatch').mockResolvedValue({} as never)
+    expect((await orchestrator.advanceAutonomousPipeline(rid, owner, 'test')).action).toBe('frames_started')
+    expect(startSpy).toHaveBeenCalledWith(rid, owner, expect.objectContaining({ approvalMode: 'autonomous', autoChainBrollVideos: true }))
+    startSpy.mockRestore()
+
+    const now = new Date().toISOString()
+    aiStudioRepository.saveSceneFrameBatch({
+      batchId: 'framebatch_autonomo_concluido', ownerUserId: owner, projectId: pid, runId: rid, authorizationId: 'auth',
+      approvalMode: 'autonomous', status: 'completed', currentPhase: 'completed', currentSceneNumber: null, currentSceneId: null,
+      nextSceneNumber: null, nextSceneId: null, currentStageLabel: 'ok', maxRetriesPerScene: 2, orderedSceneNumbers: [1, 2, 3],
+      items: {}, totalTargets: 3, completedCount: 3, generatedCount: 3, approvedCount: 3, rejectedCount: 0, pendingCount: 0,
+      creditsUsedInBatch: 0, imagesGeneratedInBatch: 3, startedWithFreeModality: true, startedAt: now, elapsedMs: 1,
+      lastResumedAt: null, pausedAt: null, finishedAt: now, errorMessage: null, recentActivity: [], updatedAt: now,
+    } as never)
+
+    const fixtureVideo = async (name: string, color: string, dur: number) => {
+      const out = path.join(prodDir, '07_Videos', name)
+      fs.mkdirSync(path.dirname(out), { recursive: true })
+      await ff(['-y', '-f', 'lavfi', '-i', `color=c=${color}:s=640x360:r=24:d=${dur}`, '-pix_fmt', 'yuv420p', '-c:v', 'libx264', out])
+      return out
+    }
+    const saveVideo = (sceneNumber: number, sceneId: string, role: 'lipsync_video' | 'broll_video', file: string) =>
+      aiStudioRepository.saveSceneAsset({
+        ownerUserId: owner, projectId: pid, runId: rid, sceneNumber, sceneId, assetRole: role, version: 1, localPath: file,
+        relativePath: `07_Videos/${path.basename(file)}`, sha256: sceneId, fileSize: fs.statSync(file).size, mimeType: 'video/mp4',
+        provider: 'fixture_local', modelUsed: 'fixture', promptUsed: sceneId, approvalStatus: 'approved', width: 640, height: 360, fps: 24,
+      } as never)
+    saveVideo(3, 'B01', 'broll_video', await fixtureVideo('B01.mp4', 'blue', 2))
+
+    // B-roll pronto, performances pendentes: para e aguarda autorização de GPU (nenhum custo).
+    const gate = await orchestrator.advanceAutonomousPipeline(rid, owner, 'test')
+    expect(gate.action).toBe('awaiting_gpu_authorization')
+    expect(aiStudioRepository.getRun(rid)?.lastCheckpointStep).toBe('awaiting_gpu_authorization')
+
+    saveVideo(1, 'V01', 'lipsync_video', await fixtureVideo('V01.mp4', 'red', 3.5))
+    saveVideo(2, 'I01', 'lipsync_video', await fixtureVideo('I01.mp4', 'green', 3.5))
+
+    // Tudo aprovado: monta timeline e exporta o MP4 final verificado sozinho.
+    const done = await orchestrator.advanceAutonomousPipeline(rid, owner, 'test')
+    expect(done.action).toBe('exported')
+    expect(aiStudioRepository.getRun(rid)?.productionState).toBe('exported')
+    expect(fs.existsSync(path.join(prodDir, done.detail!))).toBe(true)
+    // Idempotente: não exporta de novo.
+    expect((await orchestrator.advanceAutonomousPipeline(rid, owner, 'test')).action).toBe('already_exported')
+  }, 120_000)
+
+  it('orquestrador autônomo ignora produções fora do Modo Autônomo', async () => {
+    expect((await orchestrator.advanceAutonomousPipeline(runId, owner, 'test')).action).toBe('not_autonomous')
+  })
+
   it('vincula registros bootstrap do piloto ao usuário autenticado real apenas em perfil isolado (sem afetar produção)', () => {
     const pilotRun = aiStudioRepository.createRun({
       ownerUserId: 'user_mathias_authenticated',

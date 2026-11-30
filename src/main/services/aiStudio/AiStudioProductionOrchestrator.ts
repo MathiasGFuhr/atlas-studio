@@ -232,6 +232,8 @@ export class AiStudioProductionOrchestrator {
   private readonly referenceBatchService: ReferenceBatchService
   private readonly sceneFrameBatchService: SceneFrameBatchService
   private readonly storyboardPlanningByRun = new Map<string, StoryboardPlanningProgress>()
+  /** Em testes o avanço automático só roda quando habilitado explicitamente. */
+  autonomousAdvanceEnabledInTests = false
   private readonly storyboardInFlight = new Map<string, Promise<AiStudioIpcWorkspaceSnapshot>>()
   private readonly musicAnalysisProgressByRun = new Map<string, AiStudioMusicAnalysisProgress>()
   private readonly musicQualityReportByRun = new Map<string, MusicQualityControlReport>()
@@ -396,6 +398,9 @@ export class AiStudioProductionOrchestrator {
       callbacks: {
         onBatchUpdated: (batch) => {
           this.emitRunUpdated(batch.runId, batch.ownerUserId)
+          if (batch.status === 'completed') {
+            this.scheduleAutonomousAdvance(batch.runId, batch.ownerUserId, 'frame_batch_completed')
+          }
         },
         ensureProjectWorkspaceFolder: (projectId, runId) =>
           this.ensureProjectWorkspaceFolder(projectId, runId),
@@ -2444,6 +2449,7 @@ export class AiStudioProductionOrchestrator {
         trigger,
       })
       this.emitRunUpdated(run.id, ownerUserId, 'planning')
+      this.scheduleAutonomousAdvance(run.id, ownerUserId, 'storyboard_planned')
       return this.getWorkspaceSnapshot(run.id, ownerUserId)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
@@ -3670,6 +3676,7 @@ export class AiStudioProductionOrchestrator {
             `Lote ${workflowSelection.preset.toUpperCase()}: ${res.completedCount}/${res.totalRequested} concluída(s) na mesma sessão GPU`,
           )
           this.emitRunUpdated(run.id, ownerUserId, 'quality_review')
+          this.scheduleAutonomousAdvance(run.id, ownerUserId, 'performances_batch_finished')
         } else {
           this.emitJobUpdated(
             run.id,
@@ -3805,6 +3812,101 @@ export class AiStudioProductionOrchestrator {
       dataCenterIds: input.dataCenterIds,
     })
     return { plan, queued }
+  }
+
+  private readonly autonomousAdvanceInFlight = new Set<string>()
+  private readonly autonomousAdvanceRetries = new Map<string, number>()
+
+  /** Agenda (sem bloquear quem chamou) o avanço autônomo; falhas transitórias são retentadas com limite. */
+  scheduleAutonomousAdvance(runId: string, ownerUserId: string, trigger: string): void {
+    if (process.env.VITEST && !this.autonomousAdvanceEnabledInTests) return
+    void this.advanceAutonomousPipeline(runId, ownerUserId, trigger).catch((err) => {
+      const attempts = (this.autonomousAdvanceRetries.get(runId) ?? 0) + 1
+      this.autonomousAdvanceRetries.set(runId, attempts)
+      logger.warn('ai_studio.autonomous_advance.failed', {
+        runId,
+        trigger,
+        attempts,
+        error: err instanceof Error ? err.message : String(err),
+      })
+      if (attempts <= 6) {
+        setTimeout(() => this.scheduleAutonomousAdvance(runId, ownerUserId, `${trigger}_retry_${attempts}`), 5 * 60_000).unref?.()
+      }
+    })
+  }
+
+  /**
+   * Orquestrador central do Modo Autônomo (`autonomous_bounded`): decide a próxima etapa a partir do estado
+   * PERSISTIDO (idempotente, seguro após reinício) e a inicia. Nunca provisiona GPU paga: performances LTX-2.5
+   * param em `awaiting_gpu_authorization` até a confirmação explícita de custo pelo usuário.
+   *
+   * Storyboard pronto sem lote de frames → lote autônomo de frames + B-roll (Flow gratuito).
+   * Frames/B-roll concluídos e performances pendentes → aguarda autorização de GPU.
+   * Todas as cenas com vídeo aprovado → monta a timeline nativa e exporta o MP4 final verificado.
+   */
+  async advanceAutonomousPipeline(
+    runId: string,
+    ownerUserId: string,
+    trigger: string,
+  ): Promise<{ action: string; detail?: string }> {
+    if (this.autonomousAdvanceInFlight.has(runId)) return { action: 'already_advancing' }
+    this.autonomousAdvanceInFlight.add(runId)
+    try {
+      const run = this.assertRunAccess(runId, ownerUserId)
+      if (run.autonomyLevel !== 'autonomous_bounded') return { action: 'not_autonomous' }
+      if (this.pausedRuns.has(run.id)) return { action: 'paused' }
+      if (run.productionState === 'exported') return { action: 'already_exported' }
+
+      const scenes = aiStudioRepository.listStoryboardScenes(run.id, ownerUserId)
+      if (scenes.length === 0) return { action: 'waiting_storyboard' }
+
+      const frameBatch = aiStudioRepository.getLatestSceneFrameBatchByRun(run.id, ownerUserId)
+      if (!frameBatch) {
+        await this.startSceneFrameBatch(run.id, ownerUserId, {
+          approvalMode: 'autonomous',
+          scope: 'all_scenes',
+          autoChainBrollVideos: true,
+        })
+        logger.info('ai_studio.autonomous_advance.frames_started', { runId, trigger })
+        return { action: 'frames_started' }
+      }
+      if (frameBatch.status !== 'completed') return { action: 'waiting_frames', detail: frameBatch.status }
+
+      const assets = aiStudioRepository.listSceneAssetsByRun(run.id, ownerUserId)
+      const hasApproved = (sceneNumber: number, role: string) =>
+        assets.some(
+          (a) => a.sceneNumber === sceneNumber && a.assetRole === role && a.approvalStatus === 'approved' && fs.existsSync(a.localPath),
+        )
+      const missingBroll = scenes.filter((s) => s.sceneKind === 'broll' && !hasApproved(s.sceneNumber, 'broll_video'))
+      const missingPerformances = scenes.filter((s) => s.sceneKind !== 'broll' && !hasApproved(s.sceneNumber, 'lipsync_video'))
+
+      if (missingBroll.length > 0) {
+        return { action: 'waiting_broll', detail: missingBroll.map((s) => String(s.attributes?.sceneId || s.sceneNumber)).join(', ') }
+      }
+      if (missingPerformances.length > 0) {
+        if (this.queues.comfy_lipsync.some((t) => t.runId === run.id && !t.cancelled) || this.runningQueues.comfy_lipsync) {
+          return { action: 'waiting_performances' }
+        }
+        aiStudioRepository.updateRunStatus(run.id, {
+          productionState: 'quality_review',
+          lastCheckpointStep: 'awaiting_gpu_authorization',
+          errorMessage: null,
+        })
+        this.emitRunUpdated(run.id, ownerUserId)
+        return {
+          action: 'awaiting_gpu_authorization',
+          detail: `${missingPerformances.length} performance(s) LTX-2.5 aguardam confirmação de custo de GPU.`,
+        }
+      }
+
+      this.assembleNativeTimeline(run.id, ownerUserId)
+      const exported = await this.exportLocalPreview(run.id, ownerUserId, { exportKind: 'final_approved' })
+      this.autonomousAdvanceRetries.delete(run.id)
+      logger.info('ai_studio.autonomous_advance.exported', { runId, trigger, output: exported.relativePath, mediaOrigin: exported.mediaOrigin })
+      return { action: 'exported', detail: exported.relativePath }
+    } finally {
+      this.autonomousAdvanceInFlight.delete(runId)
+    }
   }
 
   async ensurePersistentLtx25Volume(
