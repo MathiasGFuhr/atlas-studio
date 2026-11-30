@@ -145,6 +145,10 @@ async function runBootAtlasApp(): Promise<BootAtlasResult> {
   void defaultAiStudioAsyncJobManager.recoverInterruptedJobsOnBoot().catch(() => undefined)
   // Pods temporários registrados e ainda abertos são órfãos de uma execução anterior deste perfil.
   void defaultComfyLipsyncService.recoverOrphanTemporaryPods('boot').catch(() => undefined)
+  // Reconciliação periódica: Pods temporários com prazo de vida vencido e sem lote ativo neste processo.
+  setInterval(() => {
+    void defaultComfyLipsyncService.recoverOrphanTemporaryPods('expired').catch(() => undefined)
+  }, 10 * 60_000).unref()
 
   void runtimeManager
     .initialize()
