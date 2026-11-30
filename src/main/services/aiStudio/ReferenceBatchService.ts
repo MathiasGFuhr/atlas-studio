@@ -153,6 +153,9 @@ function recomputeBatchCounters(batch: ReferenceBatchRecord, graph: VisualDepend
  * - Nunca regenera referências já aprovadas, impede duplicação, respeita o orçamento autorizado
  *   e recupera estado com segurança após reinicialização do Atlas.
  */
+/** Referências cujo valor é a composição (ângulo/pose/enquadramento): retentativa gera do zero, sem editar a reprovada. */
+const COMPOSITION_DEFINED_ROLES = new Set<string>(['scenario_perspective', 'singer_sheet'])
+
 /** Instrução anexada aos prompts de perspectiva de cenário (idempotente). */
 export const SCENARIO_PERSPECTIVE_VIEWPOINT_GUARD =
   'The attached reference image shows this same location from the MAIN establishing camera position: use it ONLY for architecture, materials, rock textures, lighting and color palette. Do NOT reproduce its framing, camera height, viewing direction or composition; render the new camera position described above as a clearly different viewpoint of the same place.'
@@ -954,9 +957,10 @@ export class ReferenceBatchService {
               aspectRatio: resolvedAspectRatio,
               imageModel: run.imageModel?.trim() || targetNode.plannedModel?.trim() || DEFAULT_AI_STUDIO_IMAGE_MODEL,
               uploadRightsConsented: true,
-              // Perspectiva reprovada nunca é "editada" a partir de si mesma: isso ancora o mesmo enquadramento reprovado.
+              // Perspectiva/prancha de ângulos reprovada nunca é "editada" a partir de si mesma: isso ancora o mesmo
+              // enquadramento/pose reprovado (perspectivas e prancha do cantor reprovadas 2x em "A morte perdeu o trono").
               editExistingVersion:
-                targetNode.roleCategory !== 'scenario_perspective' &&
+                !COMPOSITION_DEFINED_ROLES.has(targetNode.roleCategory ?? '') &&
                 targetNode.currentVersion >= 1 &&
                 targetNode.status === 'revision_required',
               includeUpstreamIngredients: true,
