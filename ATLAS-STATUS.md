@@ -1,6 +1,6 @@
 # ATLAS-STATUS — Clipe com IA
 
-Atualizado: 2026-11-30 ~19:30 UTC · branch `feat/atlas-ai-studio` · baseline protegida: tag `baseline-2026-11-30` (`ca3e93e`) · backup E0: `C:\AtlasBackups\E0-2026-11-30`
+Atualizado: 2026-11-30 ~21:40 UTC · branch `feat/atlas-ai-studio` · baseline protegida: tag `baseline-2026-11-30` (`ca3e93e`) · backup E0: `C:\AtlasBackups\E0-2026-11-30`
 
 ## Estado atual (Missão Final — primeira produção real)
 - Beta piloto aberto com o build `6c30507` (limpo, sem mistura de chunks), depuração só em `127.0.0.1:9333`, PID 2020.
@@ -29,6 +29,11 @@ Atualizado: 2026-11-30 ~19:30 UTC · branch `feat/atlas-ai-studio` · baseline p
 - Agora: traços extraídos por visão da CharacterSheet oficial (cache por SHA-256, cadastro permanente intocado); trava de identidade no início de todo prompt do cantor (look = só roupa; prancha oficial vence conflito); bloco de identidade obrigatório no QC (semelhança, composição/look, cabelo, barba, olhos, cruz no pescoço, braços) com porta em código (mínimo 85, qualquer traço visível divergente reprova); imagem do cantor nunca editada a partir de versão derivada; aprovações autônomas antigas reabertas na retomada (versões preservadas); card mostra "ID nn" e o detalhe mostra identidade, composição/look e motivo.
 - Na produção real (20:52 UTC): a retomada reabriu `ref-01-cantor`, `ref-02-cantor-character-sheet` e `ref-plano-geral-palco` e está regenerando a partir da prancha oficial.
 
+## Backlog aprovado para DEPOIS de "A morte" (ordem combinada com o usuário)
+1. Fábrica multiprojeto: fila global persistente do Flow com prioridade; fila global ComfyUI/RunPod com reaproveitamento do Pod entre projetos e autorização conjunta; gerenciador central (filas, GPU, custos reais por projeto, ordem, pausar/retomar/cancelar/priorizar); validação com 3 produções de artistas diferentes. Hoje: filas do orquestrador só em memória, FIFO, sem prioridade; Pod criado/encerrado por lote; `listHub` lista produções sem filas/custos.
+2. Distribuição personalizável de cenas no formulário Nova produção: um controle deslizante "LipSync + Banda (ComfyUI LTX-2.5) × B-roll (Flow/Veo)" somando 100%, por QUANTIDADE de cenas (ex.: 40 cenas, 60/40 → 24/16), persistido por produção; o storyboard escolhe quais cenas viram B-roll sem alterar cortes nem reclassificar instrumental como canto; exibir total após a análise musical, distribuição planejada × efetiva e diferenças de arredondamento/restrição musical; não altera produções em andamento. Hoje existe `requested_broll_count` na produção, mas o storyboard não o usa.
+3. Refinamento da performance vocal LTX-2.5 (ver seção acima).
+
 ## Refinamento da performance vocal LTX-2.5 (planejado para DEPOIS da validação E2E)
 - Auditoria preliminar (só leitura, prompts reais de "Abba, Pai"): o `ltxPrompt` vocal tem ~1.600 caracteres, ~70% sobre cenário/figurino/luz/câmera; o canto é uma frase genérica ("lips articulate naturally"), sem o trecho da letra, sem pausas reais e sem ordem de cantar durante todo o intervalo vocal.
 - Duração: `duration = floor(áudio) + 1 s` enviado ao workflow (ex.: 6,62 s → 7 s); o vídeo é cortado na duração exata do áudio e a edição usa a janela a partir do `syncOffsetSec` (ex.: 0,65 s). O trecho final gerado não tem áudio condicionante e é descartado.
@@ -37,25 +42,17 @@ Atualizado: 2026-11-30 ~19:30 UTC · branch `feat/atlas-ai-studio` · baseline p
 - Defeito registrado: o FlowPilot lançado pelo Atlas herda handles do Electron (ex.: socket da porta de depuração 9333). Mitigação atual: Beta reaberto na porta 9334. Correção sugerida: lançar o FlowPilot sem herança de handles.
 - Incidente 20:53 UTC: o lote de frames de "Abba, Pai" foi retomado manualmente na interface (única origem possível no código; log `pre_resume_reconciliation`) e gerou o frame B07 + 1 vídeo Veo (0 créditos). Pausado por mim às 21:03 conforme a regra "não retomar Abba"; o vídeo B07 já enviado foi preservado no FlowPilot. Correção `9f72959`: retomada manual não habilita mais retomadas automáticas.
 
-## Avaliador SyncNet — levantamento (nada baixado)
-- SyncNet original (VGG/Oxford, Joon Son Chung): código MIT; pesos `syncnet_v2.model` ≈ 54,6 MB em robots.ox.ac.uk/~vgg/software/lipsync — termos: "research purposes under Creative Commons Attribution" (uso comercial NÃO claramente autorizado); detector S3FD `sfd_face.pth` ≈ 89,8 MB.
-- StableSyncNet (LatentSync/ByteDance): código Apache-2.0; pesos sob openrail++ (comercial permitido com restrições de uso); arquivo de mirror ≈ 1,49 GB (tamanho exato do `stable_syncnet.pt` não confirmado). Mais adequado a uso comercial; treinado em mais dados.
-- Python 3.12 + CPU: viável. Para converter uma vez para ONNX: torch CPU (~200 MB), opencv-python (~40 MB), numpy, scipy, python_speech_features. Em execução no Atlas: só onnxruntime (já instalado) + numpy + detector ONNX leve.
-- Antes de usar para reprovar: calibrar com V03 v1/v2, V04, V05 (Barulho) e as performances de "A morte" comparando áudio correto, deslocado (±0,5 s) e de outra cena; só ativar se separar os três casos.
-- Pendente: autorização para baixar os pesos (e escolha entre SyncNet-pesquisa e StableSyncNet-openrail++).
+## Atlas LipSync QC — tecnologia selecionada (30/11, nada baixado)
+- Documento completo: `docs/ATLAS_LIPSYNC_QC.md` (licenças verificadas nas fontes, tamanhos por HEAD real).
+- Excluídos por licença: VocaLiST (CC-BY-NC; o único treinado em canto), MTDVocaLiST (sem licença), SCRFD/InsightFace (modelos não comerciais). SyncNet v2 (54,6 MB, "research purposes") só como linha de base de calibração, se autorizado.
+- Selecionados: camada A = MediaPipe Face Landmarker (Apache-2.0, 3,76 MB) + voz isolada do master → boca congelada, articulação insuficiente, movimento em pausas, oclusão, perda de rosto; camada B = StableSyncNet do LatentSync-1.6 (openrail++, 1,61 GB) convertido para ONNX → offset e confiança por janela de 16 quadros.
+- Runtime: venv isolado em %APPDATA% (mediapipe 25,7 MB + opencv-contrib 59,3 MB + ≈12 MB) e onnxruntime já instalado; torch 126,7 MB só na conversão.
+- Estados: approved / rejected / inconclusive / not_evaluated / regenerating / evaluator_failed. Modo observação até a calibração (deslocamentos 100/200/500/1000 ms, áudio de outra cena, boca congelada, casos reais).
+- Pendente: autorização do usuário para os downloads (itens 1–4 e 5–7 da seção 3 do documento).
 
 ## Verificação do desenvolvimento (prioridade 4)
 - Tarefas com falha na sessão: (1) `ba9cr6tmp` saída 3 = vigia que termina de propósito quando o lote pede atenção (monitoramento, não defeito); (2) `brwmw0wgc` 127 = consulta CDP presa e encerrada por mim — causa real: o FlowPilot lançado pelo Atlas herdou o socket da porta de depuração do Electron (defeito do produto, só afeta depuração; registrado); (3) `bg4y5t46a` 1 = Beta aberto sem porta de depuração (operação); (4) `bohy0zw67` 1 = backup E0 com robocopy (código 1 = cópia OK; 9 em piloto/flowpilot-local = arquivos travados em uso; o banco piloto foi copiado à parte com SHA256); (5–6) execuções antigas da suíte com falhas (timeouts paralelos e o invariante de processos silenciosos) já corrigidas — as 4 últimas suítes completas passaram sem falhas.
 - Diff de +192.710 linhas: é `main...HEAD` (68 commits desde a Release 2.0.27, de 27 a 30/11) = o módulo Clipe com IA inteiro (≈148,8 mil código, ≈31,8 mil testes, ≈11,1 mil JSON de catálogo, ≈1 mil docs). Desde a baseline de hoje: +6.306/−218 em 63 arquivos (2.569 de testes). Nada a remover.
-
-## Avaliador especializado de lipsync — viabilidade (investigação, sem instalar nada)
-- Máquina: Python 3.12 com numpy e onnxruntime; sem torch/OpenCV/MediaPipe/dlib; GPU local GTX 1050 2 GB.
-- Caminho mais viável e leve: SyncNet (pesos públicos `syncnet_v2`, ~50 MB) convertido para ONNX e rodado no CPU via onnxruntime, com detector de rosto ONNX leve (ex.: UltraFace/SCRFD, 1–3 MB) e MFCC em numpy. Sem torch no runtime do Atlas; não altera o workflow LTX-2.5.
-- Exige BAIXAR os pesos (SyncNet + detector) → precisa de autorização explícita do usuário antes do download.
-- Limitações conhecidas para canto: treinado em fala (LRS2/VoxCeleb); vogais sustentadas, vibrato e melismas baixam a confiança; barba cerrada e microfone à frente da boca prejudicam o recorte; movimentos rápidos de cabeça/zoom (como no V03) exigem rastreamento do rosto por quadro; mixagem com instrumentos reduz o sinal — idealmente usar a voz isolada (DSP atual ou Demucs, não instalado).
-- Alternativa só com landmarks (abertura da boca × energia vocal) foi prototipada e não discrimina sem voz isolada (r 0,39 com áudio de outra cena).
-- Calibração disponível: V03 v1 (reprovado por humano), V03 v2, V04, V05 de "Barulho Que Ele Fez" + as 2 primeiras performances reais de "A morte" com avaliação humana.
-- Até lá: sincronia labial = NÃO avaliada automaticamente; a primeira validação humana serve de referência temporária.
 
 ## Evidência de continuidade (jobs reais do FlowPilot)
 - Cantor: ingrediente = CharacterSheet permanente `charactersheet-20261128150610-42e8a51b.jpg`.
