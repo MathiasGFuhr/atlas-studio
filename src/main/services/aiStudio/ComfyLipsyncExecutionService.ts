@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { AiStudioApproval } from '../../../shared/aiStudio/types'
 import type { ToolResultEnvelope } from '../../../shared/aiStudio/contracts'
+import { evaluateSceneFrameLtx25Eligibility } from '../../../shared/aiStudio/sceneFrameQcGate'
 import {
   buildComfySceneWorkflow,
   comfyOutputPrefix,
@@ -146,7 +147,8 @@ export type ExecuteLipsyncBatchInput = {
   ownerUserId: string
   projectId: string
   runId: string
-  approval: AiStudioApproval
+  /** Opcional/legado: apenas para telemetria; execução sem tetos financeiros manuais. */
+  approval?: AiStudioApproval | null
   scenes: ComfyLipsyncBatchSceneInput[]
   workflowSelection?: LipsyncWorkflowSelection
   preferredPodId?: string
@@ -595,15 +597,15 @@ export class ComfyLipsyncExecutionService {
 
     const chosenDc = input.dataCenter?.trim()
       ? snapshot.recommendedDataCenters.find((d) => d.id.toLowerCase() === input.dataCenter!.trim().toLowerCase()) ?? {
-          id: input.dataCenter.trim(),
-          name: input.dataCenter.trim(),
-          region: null,
-          supportsNetworkVolume: true,
-          blackwellAvailability: null,
-          blackwellServerAvailability: null,
-          ada6000Availability: null,
-          hasBothAuthorizedGpus: false,
-        }
+        id: input.dataCenter.trim(),
+        name: input.dataCenter.trim(),
+        region: null,
+        supportsNetworkVolume: true,
+        blackwellAvailability: null,
+        blackwellServerAvailability: null,
+        ada6000Availability: null,
+        hasBothAuthorizedGpus: false,
+      }
       : snapshot.recommendedDataCenters[0]
 
     if (!chosenDc?.id) {
@@ -819,7 +821,8 @@ export class ComfyLipsyncExecutionService {
     ownerUserId: string
     projectId: string
     runId: string
-    approval: AiStudioApproval
+    /** Opcional/legado: apenas para telemetria; execução sem tetos financeiros manuais. */
+    approval?: AiStudioApproval | null
     sceneNumber: number
     sceneId: string
     prompt: string
@@ -863,6 +866,36 @@ export class ComfyLipsyncExecutionService {
         status: 'fatal_error',
         requestId: input.requestId,
         error: { code: 'SCENE_AUDIO_MISSING', message: `Áudio WAV da cena não encontrado: ${input.audioPath}` },
+      }
+    }
+
+    // Bloqueio preventivo LTX-2.5 na camada de execução:
+    // um frame rejeitado (ex.: descaracterização do artista no QC multimodal) JAMAIS sobe para GPU/RunPod.
+    const registeredFrames = aiStudioRepository
+      .listSceneAssetsByRun(input.runId, input.ownerUserId)
+      .filter((a) => a.sceneNumber === input.sceneNumber && a.assetRole === 'frame_image')
+      .sort((a, b) => b.version - a.version)
+    if (registeredFrames.length > 0) {
+      const normInputImage = path.resolve(input.imagePath).toLowerCase()
+      const matchedFrame =
+        registeredFrames.find((a) => path.resolve(a.localPath).toLowerCase() === normInputImage) ??
+        registeredFrames[0]
+      const ltxEligibility = evaluateSceneFrameLtx25Eligibility(matchedFrame)
+      if (!ltxEligibility.allowed) {
+        return {
+          status: 'conflict',
+          requestId: input.requestId,
+          error: {
+            code: ltxEligibility.code ?? 'SCENE_FRAME_REJECTED_FOR_LTX25',
+            message:
+              ltxEligibility.reason ||
+              `Frame da cena ${input.sceneId} foi rejeitado no QC visual e está bloqueado para o LTX-2.5.`,
+          },
+          data: {
+            ltxEligibility,
+            blockedFrameAssetId: matchedFrame?.id ?? null,
+          },
+        }
       }
     }
 
@@ -949,29 +982,29 @@ export class ComfyLipsyncExecutionService {
         !(input.authorizedPodIds && input.authorizedPodIds.length > 0))
     const preflight = reusedSession
       ? {
-          runpodApiKeyAvailable: true,
-          comfyDirectUrlAvailable: true,
-          pod: reusedSession.selectedPod,
-          fallbackPods: [],
-          rankedCandidates: [],
-          comfyReachable: true,
-        }
+        runpodApiKeyAvailable: true,
+        comfyDirectUrlAvailable: true,
+        pod: reusedSession.selectedPod,
+        fallbackPods: [],
+        rankedCandidates: [],
+        comfyReachable: true,
+      }
       : isolatedAutomatedMode && !input.comfyBaseUrlOverride
         ? {
-            runpodApiKeyAvailable: Boolean(this.resolveApiKey()),
-            comfyDirectUrlAvailable: false,
-            pod: null,
-            fallbackPods: [],
-            rankedCandidates: [],
-            comfyReachable: false,
-          }
+          runpodApiKeyAvailable: Boolean(this.resolveApiKey()),
+          comfyDirectUrlAvailable: false,
+          pod: null,
+          fallbackPods: [],
+          rankedCandidates: [],
+          comfyReachable: false,
+        }
         : await this.preflightRunpodAndComfy({
-            targetPreset,
-            preferredPodId: input.preferredPodId,
-            authorizedPodIds: input.authorizedPodIds,
-            knownLtx23ReadyPodIds: knownReadyPodIds,
-            comfyBaseUrlOverride: input.comfyBaseUrlOverride,
-          })
+          targetPreset,
+          preferredPodId: input.preferredPodId,
+          authorizedPodIds: input.authorizedPodIds,
+          knownLtx23ReadyPodIds: knownReadyPodIds,
+          comfyBaseUrlOverride: input.comfyBaseUrlOverride,
+        })
     if (!preflight.comfyDirectUrlAvailable && !preflight.pod && !(input.allowTemporaryPodCreation && preflight.runpodApiKeyAvailable)) {
       const msg = preflight.error || `Nenhum Pod RunPod ou endpoint ComfyUI acessível para Lipsync ${targetPresetLabel}.`
       await jobManager.failJob({ jobId: asyncJob.jobId, errorCode: 'COMFY_RUNPOD_UNAVAILABLE', errorMessage: msg })
@@ -990,34 +1023,20 @@ export class ComfyLipsyncExecutionService {
         Number(((preflight.pod?.costPerHr ?? 0.72) * (reusedSession ? 0.1 : 0.25)).toFixed(4)),
       )
 
-    const reservation = await withSerializedDbMutation(() => {
-      const status = aiStudioRepository.getApprovalStatus(input.approval.id)
-      if (status === 'revoked' || status === 'expired') {
-        return { ok: false as const, code: `AUTHORIZATION_${status.toUpperCase()}`, message: `Autorização ${status}.` }
-      }
-      const summary = aiStudioRepository.getApprovalLedgerSummary(input.approval.id)
-      if (input.approval.maxComfyJobs != null && summary.totalComfyJobsCount + 1 > input.approval.maxComfyJobs) {
-        return {
-          ok: false as const,
-          code: 'BUDGET_COMFY_JOBS_EXCEEDED',
-          message: `Teto de jobs ComfyUI excedido (${summary.totalComfyJobsCount} + 1 > ${input.approval.maxComfyJobs}).`,
-        }
-      }
-      if (
-        input.approval.maxRunpodUsd != null &&
-        summary.committedOrReservedUsd + estimatedUsd > input.approval.maxRunpodUsd
-      ) {
-        return {
-          ok: false as const,
-          code: 'BUDGET_USD_EXCEEDED',
-          message: `Teto RunPod excedido (US$ ${summary.committedOrReservedUsd.toFixed(2)} + US$ ${estimatedUsd.toFixed(2)} > US$ ${input.approval.maxRunpodUsd.toFixed(2)}).`,
-        }
-      }
-      const entry = aiStudioRepository.reserveCostLedgerEntry({
+    const ledgerAnchor =
+      input.approval ??
+      aiStudioRepository.ensureRunExecutionLedgerAnchor({
         ownerUserId: input.ownerUserId,
         projectId: input.projectId,
         runId: input.runId,
-        approvalId: input.approval.id,
+      })
+
+    await withSerializedDbMutation(() => {
+      aiStudioRepository.reserveCostLedgerEntry({
+        ownerUserId: input.ownerUserId,
+        projectId: input.projectId,
+        runId: input.runId,
+        approvalId: ledgerAnchor.id,
         requestId: input.requestId,
         toolName: 'comfy_generate_lipsync',
         sceneNumber: input.sceneNumber,
@@ -1034,21 +1053,8 @@ export class ComfyLipsyncExecutionService {
           durationSec,
         },
       })
-      return { ok: true as const, entry, priorCommittedUsd: summary.committedOrReservedUsd }
     })
 
-    if (!reservation.ok) {
-      await jobManager.failJob({ jobId: asyncJob.jobId, errorCode: reservation.code, errorMessage: reservation.message })
-      return {
-        status: 'needs_approval',
-        requestId: input.requestId,
-        jobId: asyncJob.jobId,
-        error: { code: reservation.code, message: reservation.message },
-      }
-    }
-
-    const maxRunpodUsd = input.approval.maxRunpodUsd ?? 3.0
-    const priorCommittedUsd = reservation.priorCommittedUsd
     const jobStartedAtMs = Date.now()
     let provisioningStartedAtMs: number | null = null
     let provisioningFinishedAtMs: number | null = null
@@ -1281,12 +1287,6 @@ export class ComfyLipsyncExecutionService {
             })
             continue
           }
-          const remainingUsd = Number((maxRunpodUsd - priorCommittedUsd - accruedUsdAcrossAttempts).toFixed(4))
-          if (remainingUsd < 0.15) {
-            lastFailureMessage = `Teto cumulativo RunPod atingido (US$ ${(priorCommittedUsd + accruedUsdAcrossAttempts).toFixed(2)} / US$ ${maxRunpodUsd.toFixed(2)}).`
-            break
-          }
-
           const candStatusUpper = String(candidate.status ?? '').toUpperCase()
           const candNeedsStart = candStatusUpper !== 'RUNNING'
           let startedThisCandidate = false
@@ -1308,7 +1308,8 @@ export class ComfyLipsyncExecutionService {
                 podName: candidate.name,
                 startedByPilot: true,
                 costPerHr: candidate.costPerHr ?? 1.09,
-                maxUsd: Math.max(0.25, remainingUsd),
+                maxUsd: 250,
+                maxMinutes: 90,
                 client: rp,
               })
             } catch (startErr) {
@@ -1379,20 +1380,6 @@ export class ComfyLipsyncExecutionService {
                     ? (command, env) =>
                       rp.execPod(candidate.id, { command, timeoutSeconds: 20, ...(env ? { env } : {}) }).catch(() => null)
                     : undefined,
-                checkBudgetOk: () => {
-                  const activeLease = startedPodId
-                    ? watchdog.listLeases().find((l) => l.podId === startedPodId)
-                    : null
-                  const projected =
-                    priorCommittedUsd + accruedUsdAcrossAttempts + (activeLease?.estimatedUsdAccrued ?? 0)
-                  if (projected >= maxRunpodUsd * 0.88) {
-                    return {
-                      ok: false,
-                      message: `Teto financeiro preventivo atingido durante provisionamento (US$ ${projected.toFixed(2)} / US$ ${maxRunpodUsd.toFixed(2)}).`,
-                    }
-                  }
-                  return { ok: true }
-                },
                 onProgress: async (u) => {
                   await jobManager.recordCheckpoint({
                     jobId: asyncJob.jobId,
@@ -1471,20 +1458,12 @@ export class ComfyLipsyncExecutionService {
           }
         }
 
-        // Provisionamento autorizado de NO MÁXIMO 1 Pod temporário quando todos os hosts existentes estão ocupados
+        // Provisionamento operacional de NO MÁXIMO 1 Pod temporário quando todos os hosts existentes estão ocupados (sem teto manual local)
         if (!readyCandidate && input.allowTemporaryPodCreation) {
           const volumePref = this.resolveNetworkVolumePreference()
           const effectiveUseNetworkVolume =
             input.useNetworkVolume !== undefined ? Boolean(input.useNetworkVolume) : volumePref.useNetworkVolume
           const configuredVolumeName = volumePref.volumeName || LTX_2_5_PERSISTENT_VOLUME_NAME
-          const remainingUsd = Number((maxRunpodUsd - priorCommittedUsd - accruedUsdAcrossAttempts).toFixed(4))
-          // Com Network Volume persistente (modelos já instalados, zero downloads), US$ 0,15 já cobre 1 job (~US$ 0,08).
-          const minTempPodUsd = effectiveUseNetworkVolume ? 0.15 : 0.4
-          if (remainingUsd < minTempPodUsd) {
-            throw new Error(
-              `Saldo restante RunPod insuficiente para provisionar Pod temporário (US$ ${remainingUsd.toFixed(2)}; mínimo US$ ${minTempPodUsd.toFixed(2)}).`,
-            )
-          }
           await jobManager.recordCheckpoint({
             jobId: asyncJob.jobId,
             status: 'running',
@@ -1574,8 +1553,8 @@ export class ComfyLipsyncExecutionService {
               const matchedVol = networkVolumeId
                 ? vols.find((v) => v.id === networkVolumeId)
                 : vols.find(
-                    (v) => String(v.name ?? '').trim().toLowerCase() === configuredVolumeName.toLowerCase(),
-                  )
+                  (v) => String(v.name ?? '').trim().toLowerCase() === configuredVolumeName.toLowerCase(),
+                )
               if (matchedVol) {
                 networkVolumeId = matchedVol.id
                 if (!dataCenterIds?.length && matchedVol.dataCenter) {
@@ -1718,17 +1697,13 @@ export class ComfyLipsyncExecutionService {
           provisioningStartedAtMs = Date.now()
 
           const tempCostPerHr = createdPodSummary.costPerHr ?? chosenGpuOption.costPerHr
-          const conservativeMaxMin = Math.max(
-            12,
-            Math.min(35, Math.floor(((remainingUsd * 0.85) / Math.max(0.25, tempCostPerHr)) * 60)),
-          )
           watchdog.registerPod({
             podId: createdPodSummary.id,
             podName: tempPodName,
             startedByPilot: true,
             costPerHr: tempCostPerHr,
-            maxUsd: Math.max(0.15, remainingUsd),
-            maxMinutes: conservativeMaxMin,
+            maxUsd: 250,
+            maxMinutes: 90,
             client: rp,
           })
           emitSessionState()
@@ -1781,20 +1756,6 @@ export class ComfyLipsyncExecutionService {
                       .execPod(createdPodSummary!.id, { command, timeoutSeconds: 20, ...(env ? { env } : {}) })
                       .catch(() => null)
                   : undefined,
-              checkBudgetOk: () => {
-                const activeLease = startedPodId
-                  ? watchdog.listLeases().find((l) => l.podId === startedPodId)
-                  : null
-                const projected =
-                  priorCommittedUsd + accruedUsdAcrossAttempts + (activeLease?.estimatedUsdAccrued ?? 0)
-                if (projected >= maxRunpodUsd * 0.88) {
-                  return {
-                    ok: false,
-                    message: `Teto financeiro preventivo atingido durante provisionamento do Pod temporário (US$ ${projected.toFixed(2)} / US$ ${maxRunpodUsd.toFixed(2)}).`,
-                  }
-                }
-                return { ok: true }
-              },
               onProgress: async (u) => {
                 await jobManager.recordCheckpoint({
                   jobId: asyncJob.jobId,
@@ -2029,7 +1990,7 @@ export class ComfyLipsyncExecutionService {
       // (remove apenas inputs/outputs temporários e .part; preserva 100% dos modelos .safetensors instalados)
       // + sondagem final de armazenamento utilizado em /workspace.
       let tempWorkspaceCleanupSummary: string | null = null
-      let workspaceStorageTelemetry: {
+      const workspaceStorageTelemetry: {
         workspaceTotalBytes: number | null
         workspaceUsedBytes: number | null
         workspaceFreeBytes: number | null
@@ -2191,6 +2152,7 @@ export class ComfyLipsyncExecutionService {
               : null,
             podStopReport,
             tempPodCleanup: cleanupSnapshot,
+            gpuSeconds: Math.max(0, Math.round((Date.now() - jobStartedAtMs) / 1000)),
             telemetry,
           },
         })
@@ -2428,59 +2390,12 @@ export class ComfyLipsyncExecutionService {
       for (let i = 0; i < input.scenes.length; i += 1) {
         const scene = input.scenes[i]!
 
-        // Revalida autorização e teto cumulativo antes de CADA cena da sessão
-        const gateCheck = await withSerializedDbMutation(() => {
-          const status = aiStudioRepository.getApprovalStatus(input.approval.id)
-          if (status === 'revoked' || status === 'expired') {
-            return {
-              ok: false as const,
-              code: `AUTHORIZATION_${status.toUpperCase()}`,
-              message: `Lote interrompido antes de ${scene.sceneId}: autorização ${status}.`,
-            }
-          }
-          const summary = aiStudioRepository.getApprovalLedgerSummary(input.approval.id)
-          if (input.approval.maxComfyJobs != null && summary.totalComfyJobsCount + 1 > input.approval.maxComfyJobs) {
-            return {
-              ok: false as const,
-              code: 'BUDGET_COMFY_JOBS_EXCEEDED',
-              message: `Lote interrompido antes de ${scene.sceneId}: teto de jobs ComfyUI atingido (${summary.totalComfyJobsCount}/${input.approval.maxComfyJobs}).`,
-            }
-          }
-          if (
-            input.approval.maxRunpodUsd != null &&
-            summary.committedOrReservedUsd + (scene.estimatedUsd ?? 0.08) > input.approval.maxRunpodUsd
-          ) {
-            return {
-              ok: false as const,
-              code: 'BUDGET_USD_EXCEEDED',
-              message: `Lote interrompido antes de ${scene.sceneId}: teto RunPod atingido (US$ ${summary.committedOrReservedUsd.toFixed(2)} / US$ ${input.approval.maxRunpodUsd.toFixed(2)}).`,
-            }
-          }
-          return { ok: true as const }
-        })
-
-        if (!gateCheck.ok) {
-          skippedCount += input.scenes.length - i
-          for (let k = i; k < input.scenes.length; k += 1) {
-            const sk = input.scenes[k]!
-            sceneResults.push({
-              sceneNumber: sk.sceneNumber,
-              sceneId: sk.sceneId,
-              requestId: sk.requestId,
-              status: 'skipped',
-              errorCode: gateCheck.code,
-              errorMessage: gateCheck.message,
-            })
-          }
-          break
-        }
-
         const res = await this.executeLipsyncGeneration({
           requestId: scene.requestId,
           ownerUserId: input.ownerUserId,
           projectId: input.projectId,
           runId: input.runId,
-          approval: input.approval,
+          approval: input.approval ?? null,
           sceneNumber: scene.sceneNumber,
           sceneId: scene.sceneId,
           prompt: scene.prompt,
