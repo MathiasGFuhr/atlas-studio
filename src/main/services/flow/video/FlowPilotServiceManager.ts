@@ -532,6 +532,20 @@ export interface FlowPilotServiceDeps {
   logPath?: string
   /** Trava de início entre processos (testes usam pasta temporária). */
   startLockPath?: string
+  /** PID registrado em service.json pelo FlowPilot (testes injetam para não tocar no serviço real). */
+  readServicePid?: () => number | null
+  isPidAlive?: (pid: number) => boolean
+  /** Espera máxima pelo término real do processo anterior (o FlowPilot força a saída em 10 s). */
+  previousExitWaitMs?: number
+}
+
+function defaultIsPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM'
+  }
 }
 
 export class FlowPilotServiceManager {
@@ -542,6 +556,9 @@ export class FlowPilotServiceManager {
   private readonly openExternalUrl?: (url: string) => Promise<void>
   private readonly customLogPath?: string
   private readonly startLockPath?: string
+  private readonly readServicePid: () => number | null
+  private readonly isPidAlive: (pid: number) => boolean
+  private readonly previousExitWaitMs: number
   private inFlightStart: Promise<FlowPilotEnsureStartResult> | null = null
 
   constructor(deps: FlowPilotServiceDeps = {}) {
@@ -552,6 +569,24 @@ export class FlowPilotServiceManager {
     this.openExternalUrl = deps.openExternalUrl
     this.customLogPath = deps.logPath
     this.startLockPath = deps.startLockPath
+    this.readServicePid = deps.readServicePid ?? readFlowPilotServicePid
+    this.isPidAlive = deps.isPidAlive ?? defaultIsPidAlive
+    this.previousExitWaitMs = deps.previousExitWaitMs ?? 15_000
+  }
+
+  /**
+   * O /health do FlowPilot cai assim que o servidor HTTP fecha, mas o processo ainda encerra a fila e o Chrome
+   * (até 10 s). Iniciar outro nesse intervalo perde a corrida (porta/perfil ainda em uso) e o serviço some.
+   * Espera o processo registrado em service.json realmente terminar.
+   */
+  private async waitForPreviousServiceExit(pid: number | null = this.readServicePid()): Promise<boolean> {
+    if (!pid) return true
+    const deadline = Date.now() + this.previousExitWaitMs
+    while (Date.now() < deadline) {
+      if (!this.isPidAlive(pid) || this.readServicePid() !== pid) return true
+      await new Promise((r) => setTimeout(r, 200))
+    }
+    return !this.isPidAlive(pid)
   }
 
   detectInstallDir(explicitDir?: string | null): string | null {
@@ -643,9 +678,11 @@ export class FlowPilotServiceManager {
     // Outra instância/perfil do Atlas pode estar iniciando o mesmo serviço agora: espera por ele em vez de duplicar.
     const lockPath = this.startLockPath ?? resolveFlowPilotStartLockPath()
     const ownsStartLock = tryAcquireStartLock(lockPath)
-    try {
-      if (ownsStartLock && !(await this.isHealthy(opts.httpUrl))) {
-        const launch =
+    const launchService = async (): Promise<void> => {
+      // Processo anterior ainda encerrando (health já caiu): espera ele sair para não perder a corrida.
+      await this.waitForPreviousServiceExit()
+      if (await this.isHealthy(opts.httpUrl)) return
+      const launch =
           process.platform === 'win32'
             ? buildFlowPilotDetachedLaunch({ nodeCommand: runtime.command, entry, logPath })
             : (() => {
@@ -657,14 +694,18 @@ export class FlowPilotServiceManager {
                   options: { stdio: ['ignore', fd, fd] } as SpawnOptions,
                 }
               })()
-        const spawner = this.customSpawnImpl ?? spawn
-        const launcher = spawner(launch.command, launch.args, {
-          ...launch.options,
-          cwd: installDir,
-          env: runtime.extraEnv ? { ...process.env, ...runtime.extraEnv } : process.env,
-        })
-        launcher.on?.('error', () => undefined)
-        ;(launcher as { unref?: () => void }).unref?.()
+      const spawner = this.customSpawnImpl ?? spawn
+      const launcher = spawner(launch.command, launch.args, {
+        ...launch.options,
+        cwd: installDir,
+        env: runtime.extraEnv ? { ...process.env, ...runtime.extraEnv } : process.env,
+      })
+      launcher.on?.('error', () => undefined)
+      ;(launcher as { unref?: () => void }).unref?.()
+    }
+    try {
+      if (ownsStartLock && !(await this.isHealthy(opts.httpUrl))) {
+        await launchService()
       }
     } catch (error) {
       releaseStartLock(lockPath)
@@ -680,15 +721,32 @@ export class FlowPilotServiceManager {
       }
     }
 
-    const deadline = Date.now() + (opts.timeoutMs ?? 12_000)
-    try {
+    const waitHealthy = async (): Promise<boolean> => {
+      const deadline = Date.now() + (opts.timeoutMs ?? 12_000)
       while (Date.now() < deadline) {
-        if (await this.isHealthy(opts.httpUrl, 800)) {
-          return ownsStartLock
-            ? { started: true, alreadyRunning: false, installDir, logPath }
-            : { started: false, alreadyRunning: true, installDir, logPath }
-        }
+        if (await this.isHealthy(opts.httpUrl, 800)) return true
         await new Promise((r) => setTimeout(r, 250))
+      }
+      return false
+    }
+    try {
+      let healthyNow = await waitHealthy()
+      // Primeiro lançamento não subiu e nenhum FlowPilot vivo está registrado: relança UMA vez (sem duplicar).
+      if (!healthyNow && ownsStartLock) {
+        const pid = this.readServicePid()
+        if (!pid || !this.isPidAlive(pid)) {
+          try {
+            await launchService()
+            healthyNow = await waitHealthy()
+          } catch {
+            healthyNow = false
+          }
+        }
+      }
+      if (healthyNow) {
+        return ownsStartLock
+          ? { started: true, alreadyRunning: false, installDir, logPath }
+          : { started: false, alreadyRunning: true, installDir, logPath }
       }
     } finally {
       if (ownsStartLock) releaseStartLock(lockPath)
@@ -715,6 +773,7 @@ export class FlowPilotServiceManager {
       return { stopped: false, wasRunning: false }
     }
     try {
+      const servicePid = this.readServicePid()
       const base = opts.httpUrl.replace(/\/+$/, '')
       const url = new URL(base)
       const headers: Record<string, string> = { Host: url.host }
@@ -723,13 +782,15 @@ export class FlowPilotServiceManager {
       const deadline = Date.now() + 5_000
       while (Date.now() < deadline) {
         if (!(await this.isHealthy(opts.httpUrl, 400))) {
+          // O HTTP fechou, mas o processo ainda fecha fila e Chrome: só conclui quando ele terminar de fato.
+          await this.waitForPreviousServiceExit(servicePid)
           this.repairChromeProfiles()
           return { stopped: true, wasRunning: true }
         }
         await new Promise((r) => setTimeout(r, 200))
       }
       // Encerramento EXPLÍCITO que não respondeu ao /shutdown: último recurso pelo PID registrado pelo FlowPilot.
-      const pid = readFlowPilotServicePid()
+      const pid = servicePid ?? this.readServicePid()
       if (pid) {
         try {
           process.kill(pid)

@@ -46,6 +46,7 @@ describe('FlowPilotServiceManager', () => {
       resolveNode: () => ({ command: 'C:\\Program Files\\nodejs\\node.exe' }),
       logPath: path.join(dir, 'service-stdout.log'),
       startLockPath: path.join(dir, 'start.lock'),
+      readServicePid: () => null,
       fetchImpl: async (url) => {
         if (String(url).endsWith('/health') && healthy) {
           return new Response(JSON.stringify({ ok: true, version: '0.1.5' }), { status: 200 })
@@ -106,6 +107,7 @@ describe('FlowPilotServiceManager', () => {
       resolveNode: () => ({ command: 'node' }),
       logPath: path.join(dir, 'service-stdout.log'),
       startLockPath: lockPath,
+      readServicePid: () => null,
       fetchImpl: async () =>
         healthy ? new Response('{}', { status: 200 }) : new Response('down', { status: 503 }),
       spawnImpl: () => {
@@ -128,6 +130,7 @@ describe('FlowPilotServiceManager', () => {
     const manager = new FlowPilotServiceManager({
       detectDir: () => dir,
       resolveNode: () => ({ command: 'node' }),
+      readServicePid: () => null,
       fetchImpl: async (input, init) => {
         const pathname = new URL(String(input)).pathname
         calls.push(`${init?.method ?? 'GET'} ${pathname}`)
@@ -166,6 +169,95 @@ describe('FlowPilotServiceManager', () => {
     })
     expect(stopRes.stopped).toBe(true)
     expect(calls).toContain('POST /shutdown')
+  })
+
+  it('reinício seguro: stop espera o processo antigo sair e o novo só é lançado depois; relança uma vez se não subir', async () => {
+    const dir = makeInstallDir()
+    let oldAlive = true
+    let healthy = true
+    let servicePid: number | null = 4242
+    const events: string[] = []
+    let spawnCount = 0
+    const manager = new FlowPilotServiceManager({
+      detectDir: () => dir,
+      resolveNode: () => ({ command: 'node' }),
+      logPath: path.join(dir, 'service-stdout.log'),
+      startLockPath: path.join(dir, 'start.lock'),
+      readServicePid: () => servicePid,
+      isPidAlive: (pid) => (pid === 4242 ? oldAlive : pid === 5151),
+      previousExitWaitMs: 3000,
+      fetchImpl: async (input, init) => {
+        const pathname = new URL(String(input)).pathname
+        if (pathname === '/shutdown' && init?.method === 'POST') {
+          // HTTP fecha na hora, mas o processo ainda fecha o Chrome por ~300 ms.
+          healthy = false
+          setTimeout(() => {
+            oldAlive = false
+            servicePid = null
+            events.push('old_exited')
+          }, 300)
+          return new Response('{}', { status: 200 })
+        }
+        return healthy ? new Response('{}', { status: 200 }) : new Response('down', { status: 503 })
+      },
+      spawnImpl: () => {
+        spawnCount += 1
+        events.push(`spawn_${spawnCount}`)
+        // O primeiro lançamento morre em silêncio; o segundo sobe.
+        if (spawnCount === 2) {
+          setTimeout(() => {
+            servicePid = 5151
+            healthy = true
+          }, 50)
+        }
+        const fakeChild = new EventEmitter() as unknown as ReturnType<typeof import('node:child_process').spawn>
+        ;(fakeChild as { unref: () => void }).unref = () => undefined
+        return fakeChild
+      },
+    })
+
+    const stopRes = await manager.stopService({ httpUrl: 'http://127.0.0.1:47820' })
+    expect(stopRes.stopped).toBe(true)
+    // stopService só retorna depois que o processo antigo terminou de fato.
+    expect(events).toEqual(['old_exited'])
+
+    const res = await manager.ensureStarted({ httpUrl: 'http://127.0.0.1:47820', timeoutMs: 600 })
+    expect(res.started).toBe(true)
+    expect(spawnCount).toBe(2)
+    expect(events).toEqual(['old_exited', 'spawn_1', 'spawn_2'])
+  })
+
+  it('não lança um novo FlowPilot enquanto o anterior ainda está encerrando', async () => {
+    const dir = makeInstallDir()
+    let oldAlive = true
+    let healthy = false
+    const events: string[] = []
+    setTimeout(() => {
+      oldAlive = false
+      events.push('old_exited')
+    }, 250)
+    const manager = new FlowPilotServiceManager({
+      detectDir: () => dir,
+      resolveNode: () => ({ command: 'node' }),
+      logPath: path.join(dir, 'service-stdout.log'),
+      startLockPath: path.join(dir, 'start.lock'),
+      readServicePid: () => (oldAlive ? 4242 : null),
+      isPidAlive: () => oldAlive,
+      previousExitWaitMs: 3000,
+      fetchImpl: async () => (healthy ? new Response('{}', { status: 200 }) : new Response('down', { status: 503 })),
+      spawnImpl: () => {
+        events.push('spawn')
+        setTimeout(() => {
+          healthy = true
+        }, 30)
+        const fakeChild = new EventEmitter() as unknown as ReturnType<typeof import('node:child_process').spawn>
+        ;(fakeChild as { unref: () => void }).unref = () => undefined
+        return fakeChild
+      },
+    })
+    const res = await manager.ensureStarted({ httpUrl: 'http://127.0.0.1:47820', timeoutMs: 2000 })
+    expect(res.started).toBe(true)
+    expect(events).toEqual(['old_exited', 'spawn'])
   })
 
   it('limpa exit_type Crashed e exited_cleanly false do perfil Chrome para evitar balão Restaurar páginas', () => {
