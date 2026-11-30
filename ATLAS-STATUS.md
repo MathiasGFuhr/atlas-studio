@@ -1,6 +1,6 @@
 # ATLAS-STATUS — Clipe com IA
 
-Atualizado: 2026-11-30 ~16:20 UTC · branch `feat/atlas-ai-studio` · baseline protegida: tag `baseline-2026-11-30` (`ca3e93e`) · backup E0: `C:\AtlasBackups\E0-2026-11-30`
+Atualizado: 2026-11-30 ~16:30 UTC · branch `feat/atlas-ai-studio` · baseline protegida: tag `baseline-2026-11-30` (`ca3e93e`) · backup E0: `C:\AtlasBackups\E0-2026-11-30`
 
 ## Estado atual
 - Caminho crítico implementado localmente de ponta a ponta: análise musical → referências → storyboard → frames/B-roll → performances LTX-2.5 (com QC) → timeline → MP4 final verificado, encadeado pelo orquestrador autônomo.
@@ -22,7 +22,8 @@ Atualizado: 2026-11-30 ~16:20 UTC · branch `feat/atlas-ai-studio` · baseline p
 
 ## Testes
 - Typecheck node/web/extensão: OK.
-- Suíte completa antes das últimas mudanças: 1.148 testes, 0 falhas (ver seção "Última verificação").
+- Suíte completa (16:20 UTC, todos os conjuntos acima): 1.165 testes passando, 1 falha corrigida em seguida (`f2a62e2`: invariante de processos silenciosos); arquivos afetados reexecutados: 8/8.
+- Build do repositório: `f2a62e2` (fresco às 16:23 UTC). Como o Beta do usuário estava aberto, os chunks do build anterior (`816fac7`) foram recolocados em `dist/assets` ao lado dos novos para não quebrar a sessão; na próxima abertura o launcher detecta o bundle alterado e recompila limpo automaticamente.
 - Testes E2E locais com FFmpeg real (mídias de fixture identificadas, nunca contam como provedor real):
   - montagem + exportação final de 6 s com vocal, instrumental (offset) e B-roll;
   - orquestrador autônomo percorrendo toda a cadeia até `exported`;
