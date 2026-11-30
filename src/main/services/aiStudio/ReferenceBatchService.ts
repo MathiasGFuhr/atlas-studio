@@ -572,7 +572,11 @@ export class ReferenceBatchService {
         (item.status === 'rejected' && node.status === 'revision_required')
       ) {
         item.status = 'pending'
-        item.attempts = Math.min(item.attempts, Math.max(0, item.maxAttempts - 1))
+        // Falha de infraestrutura (sessão ocupada, serviço fora) nunca é tentativa de geração: devolve todas.
+        const lastErrCode = /^\[([A-Z0-9_]+)\]/.exec(item.lastError ?? '')?.[1] ?? null
+        item.attempts = isFlowPreDispatchTransientError(lastErrCode) || item.failureKind === 'infrastructure'
+          ? 0
+          : Math.min(item.attempts, Math.max(0, item.maxAttempts - 1))
         item.lastError = null
       } else if (
         batch.approvalMode === 'autonomous' &&
