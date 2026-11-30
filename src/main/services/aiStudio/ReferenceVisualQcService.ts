@@ -285,6 +285,7 @@ export class AntigravityReferenceVisualQcService
           checkedCriteria: [],
           inspectedBy: 'antigravity_multimodal_qc',
           attemptNumber: input.attemptNumber,
+          evaluatorFailure: true,
         },
         correctedPrompt: null,
       }
@@ -584,6 +585,7 @@ export class AntigravityReferenceVisualQcService
           checkedCriteria: [],
           inspectedBy: 'antigravity_multimodal_qc',
           attemptNumber: input.attemptNumber,
+          evaluatorFailure: true,
         },
         correctedPrompt: null,
       }

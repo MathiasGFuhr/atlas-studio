@@ -43,6 +43,14 @@ import {
   extractFlowProjectIdFromText,
 } from './remoteFlowReconciliation'
 import type { SceneFrameVisualQcEvaluator } from './ReferenceVisualQcService'
+import { classifyFlowError } from '../flow/flowErrorTaxonomy'
+import {
+  FlowDispatchAbortedError,
+  getSharedFlowDispatchGovernor,
+  flowTargetKey,
+  type FlowDispatchGovernor,
+  type FlowDispatchLease,
+} from '../flow/FlowDispatchGovernor'
 
 const DEFAULT_REMOTE_RECONCILIATION_INTERVAL_MS = 90_000
 const MAX_PROCESSING_RECONCILIATION_ATTEMPTS = 24
@@ -58,6 +66,8 @@ export interface SceneFrameBatchCallbacks {
     ownerUserId: string,
   ) => void
   isAnotherFlowImageFlowActive?: (runId: string) => boolean
+  /** Exclusão mútua fina por cena: evita duplicar quando uma solicitação manual está atendendo esta cena. */
+  isTargetClaimedExternally?: (runId: string, kind: 'image' | 'video', sceneNumber: number) => boolean
   refreshAccountCapabilitiesBeforeBatch?: () => Promise<FlowAccountCapabilitiesSnapshot | null>
   /** Delay entre submissões consecutivas ao Google Flow (ms) para respeitar rate limit real. */
   interSceneDelayMs?: number
@@ -112,6 +122,8 @@ interface TrackedWatchdogJob {
   frameContext?: SubmittedSceneFrameJobContext
   videoContext?: SubmittedBrollVideoJobContext
   ledgerEntry?: AiStudioCostLedgerEntry
+  /** Slot do governador global multiprojeto (liberado assim que o job remoto termina, ANTES de download e QC). */
+  dispatchLease?: FlowDispatchLease | null
 }
 
 type PendingDownloadTask =
@@ -1040,7 +1052,10 @@ export class SceneFrameBatchService {
   private readonly executor: AtlasToolsExecutor
   private readonly sceneFrameQcOverride?: SceneFrameVisualQcEvaluator | null
   private readonly callbacks: SceneFrameBatchCallbacks
+  private readonly governor: FlowDispatchGovernor
   private readonly activeRunners = new Map<string, { pauseRequested: boolean; cancelRequested: boolean }>()
+  /** Telemetria em voo por produção para exclusão mútua por cena com gerações manuais. */
+  private readonly activeRuntimes = new Map<string, MultiQueueRuntimeTelemetry>()
   /**
    * Envios ao provedor em andamento, compartilhados entre executores do mesmo lote. Um executor encerrado
    * (pausa, erro, reativação) pode deixar um envio `void` ainda em voo; sem este registro o executor seguinte
@@ -1093,14 +1108,53 @@ export class SceneFrameBatchService {
     executor: AtlasToolsExecutor
     sceneFrameQc?: SceneFrameVisualQcEvaluator | null
     callbacks: SceneFrameBatchCallbacks
+    governor?: FlowDispatchGovernor
   }) {
     this.executor = opts.executor
     this.sceneFrameQcOverride = opts.sceneFrameQc
     this.callbacks = opts.callbacks
+    this.governor = opts.governor ?? getSharedFlowDispatchGovernor()
   }
 
   isBatchRunning(runId: string): boolean {
     return this.activeRunners.has(runId)
+  }
+
+  /** Verifica se o frame desta cena específica está em geração/download/QC/watchdog dentro do lote. */
+  isSceneImageInFlightForRun(runId: string, sceneNumber: number): boolean {
+    if (this.isProviderDispatchInFlight(runId, 'image', sceneNumber)) return true
+    const rt = this.activeRuntimes.get(runId)
+    if (!rt) return false
+    return (
+      rt.submittingImageScenes.has(sceneNumber) ||
+      rt.activeQcScenes.has(sceneNumber) ||
+      [...rt.watchdogJobs.values()].some((j) => j.kind === 'frame_image' && j.sceneNumber === sceneNumber) ||
+      [...rt.reconciliationTargets.values()].some((t) => t.kind === 'frame_image' && t.sceneNumber === sceneNumber) ||
+      rt.downloadQueue.some(
+        (d) => (d.kind === 'frame_image' || d.kind === 'recovered_frame_image') && d.sceneNumber === sceneNumber,
+      ) ||
+      [...rt.activeDownloads.values()].some(
+        (d) => (d.kind === 'frame_image' || d.kind === 'recovered_frame_image') && d.sceneNumber === sceneNumber,
+      )
+    )
+  }
+
+  /** Verifica se o vídeo B-roll desta cena específica está em geração/download/watchdog dentro do lote. */
+  isSceneVideoInFlightForRun(runId: string, sceneNumber: number): boolean {
+    if (this.isProviderDispatchInFlight(runId, 'video', sceneNumber)) return true
+    const rt = this.activeRuntimes.get(runId)
+    if (!rt) return false
+    return (
+      rt.submittingVideoScenes.has(sceneNumber) ||
+      [...rt.watchdogJobs.values()].some((j) => j.kind === 'broll_video' && j.sceneNumber === sceneNumber) ||
+      [...rt.reconciliationTargets.values()].some((t) => t.kind === 'broll_video' && t.sceneNumber === sceneNumber) ||
+      rt.downloadQueue.some(
+        (d) => (d.kind === 'broll_video' || d.kind === 'recovered_broll_video') && d.sceneNumber === sceneNumber,
+      ) ||
+      [...rt.activeDownloads.values()].some(
+        (d) => (d.kind === 'broll_video' || d.kind === 'recovered_broll_video') && d.sceneNumber === sceneNumber,
+      )
+    )
   }
 
   private persistAndNotify(
@@ -1205,12 +1259,13 @@ export class SceneFrameBatchService {
         batch.elapsedMs += delta
       }
       batch.status = 'paused'
+      batch.pauseReason = 'restart_interrupted'
       batch.currentPhase = 'paused'
       batch.pausedAt = now
       batch.currentSceneNumber = null
       batch.currentSceneId = null
       batch.currentStageLabel =
-        'Lote pausado após reinicialização do Atlas. Clique em Retomar para o Watchdog reconciliar jobs remotos e continuar sem duplicar frames ou vídeos.'
+        'Lote pausado após reinicialização do Atlas. Será reconciliado e retomado automaticamente ou clique em Retomar sem duplicar frames ou vídeos.'
 
       for (const sceneNum of batch.orderedSceneNumbers) {
         const item = batch.items[String(sceneNum)]
@@ -1616,6 +1671,8 @@ export class SceneFrameBatchService {
     if (!batch) {
       throw new Error('Nenhum lote automático de frames/B-roll encontrado para pausar.')
     }
+    this.governor.pauseRun(runId)
+    this.governor.cancelWaiting(runId)
     const runner = this.activeRunners.get(runId)
     const latestFrames = getLatestFrameAssetMap(runId, ownerUserId)
     const latestVideos = getLatestBrollVideoAssetMap(runId, ownerUserId)
@@ -1624,12 +1681,14 @@ export class SceneFrameBatchService {
     )
     if (runner) {
       runner.pauseRequested = true
+      batch.pauseReason = 'user'
       batch.currentStageLabel =
         'Pausa solicitada — preservando jobs remotos no Google Flow e pausando novas submissões...'
       return this.persistAndNotify(batch, latestFrames, latestVideos, scenesByNum)
     }
     if (batch.status === 'running' || batch.status === 'waiting_human_approval') {
       batch.status = 'paused'
+      batch.pauseReason = 'user'
       batch.currentPhase = 'paused'
       batch.pausedAt = new Date().toISOString()
       batch.currentSceneNumber = null
@@ -1904,6 +1963,7 @@ export class SceneFrameBatchService {
       })
       .finally(() => {
         this.activeRunners.delete(batch.runId)
+        this.activeRuntimes.delete(batch.runId)
       })
   }
 
@@ -1950,6 +2010,8 @@ export class SceneFrameBatchService {
       .getProviderCapabilitiesSnapshot({ forceRefresh: false, probeMode: 'quick' })
       .catch(() => null)
     const providerMaxConcurrency = Math.max(1, capsSnapshot?.maxConcurrency ?? 1)
+    this.governor.resumeRun(runId)
+    this.governor.syncProviderReportedCapacity(providerMaxConcurrency)
 
     const runtime: MultiQueueRuntimeTelemetry = {
       submittingImageScenes: new Set<number>(),
@@ -1965,6 +2027,8 @@ export class SceneFrameBatchService {
       externalRemoteBusyCount: 0,
       ltxPrepActive: false,
     }
+    this.activeRuntimes.set(runId, runtime)
+    let imagesDispatchedSinceVideo = 0
 
     const rateLimitBackoffsByImageScene = new Map<number, number>()
     const rateLimitBackoffsByVideoScene = new Map<number, number>()
@@ -2899,14 +2963,16 @@ export class SceneFrameBatchService {
         })
         .catch((err) => {
           const msg = err instanceof Error ? err.message : String(err)
-          item.status = item.attempts < item.maxAttempts ? 'pending' : 'failed'
+          // Falha do AVALIADOR de QC é infraestrutura: reavalia a mesma imagem sem regenerar nem perder tentativas.
+          item.status = 'pending'
           item.lastError = `[QC_ERROR] ${msg}`
           item.updatedAt = new Date().toISOString()
+          batch.transientFailuresRecovered = (batch.transientFailuresRecovered ?? 0) + 1
           pushActivity(batch, {
             sceneNumber: sceneNum,
             sceneId: item.sceneId,
-            phase: 'failed',
-            message: `Erro no QC visual de ${item.sceneId}: ${msg}`,
+            phase: 'qc_reviewing',
+            message: `Avaliador de QC indisponível para ${item.sceneId}: ${msg} — reavaliação automática sem regenerar.`,
           })
         })
         .finally(() => {
@@ -3235,6 +3301,7 @@ export class SceneFrameBatchService {
           if (!pollRes.ok) {
             if (pollRes.notFound) {
               runtime.watchdogJobs.delete(wj.providerJobId)
+              wj.dispatchLease?.release({ ok: false, category: 'result_missing' })
               const isVideo = wj.kind === 'broll_video'
               await withSerializedDbMutation(() => {
                 aiStudioRepository.updateCostLedgerEntryStatus({
@@ -3279,6 +3346,8 @@ export class SceneFrameBatchService {
 
           if (remoteJob.status === 'completed' && remoteJob.assets && remoteJob.assets.length > 0) {
             runtime.watchdogJobs.delete(wj.providerJobId)
+            // Libera o provedor imediatamente antes do download local e do QC (pipeline paralela).
+            wj.dispatchLease?.release({ ok: true })
             if (wj.kind === 'frame_image') {
               if (wj.frameContext) {
                 runtime.downloadQueue.push({
@@ -3337,6 +3406,13 @@ export class SceneFrameBatchService {
             runtime.watchdogJobs.delete(wj.providerJobId)
             const isVideo = wj.kind === 'broll_video'
             const errText = remoteJob.errorMessage || `Job remoto ${remoteJob.status}`
+            wj.dispatchLease?.release({
+              ok: false,
+              category: classifyFlowError({
+                providerErrorCode: (remoteJob as { errorCode?: string | null }).errorCode ?? null,
+                message: errText,
+              }).category,
+            })
 
             if (
               remoteJob.status === 'failed' &&
@@ -3520,6 +3596,7 @@ export class SceneFrameBatchService {
           const elapsedMs = checkedMs - wj.submittedAtMs
           if (elapsedMs >= wj.timeoutMs) {
             runtime.watchdogJobs.delete(wj.providerJobId)
+            wj.dispatchLease?.release({ ok: false, category: 'remote_result_uncertain' })
             const isVideo = wj.kind === 'broll_video'
             const timeoutCode = isVideo ? 'FLOW_VIDEO_POLL_TIMEOUT' : 'FLOW_POLL_TIMEOUT'
             const resolvedFlowProjectId =
@@ -3662,6 +3739,7 @@ export class SceneFrameBatchService {
         if (isFrameApprovedAndValid(latestFrames.get(sceneNum))) continue
         if (isFramePendingOnDisk(latestFrames.get(sceneNum))) continue
         if (isSceneImageInFlight(sceneNum)) continue
+        if (this.callbacks.isTargetClaimedExternally?.(runId, 'image', sceneNum)) continue
         if (
           item.status === 'approved' ||
           item.status === 'skipped_already_approved' ||
@@ -3690,7 +3768,27 @@ export class SceneFrameBatchService {
       }
 
       runtime.submittingImageScenes.add(sceneNum)
+      let governorLease: FlowDispatchLease | null = null
+      let leaseTransferred = false
+      let submitFailureCategory: ReturnType<typeof classifyFlowError>['category'] | null = null
       try {
+        try {
+          governorLease = await this.governor.acquire({
+            runId,
+            kind: 'image',
+            priority: 'batch',
+            targetKey: flowTargetKey.frame(runId, sceneNum),
+            label: `Frame ${item.sceneId}`,
+            signal: {
+              get aborted() {
+                return control.pauseRequested || control.cancelRequested || hardPaused
+              },
+            },
+          })
+        } catch (err) {
+          if (err instanceof FlowDispatchAbortedError) return
+          throw err
+        }
         const uncertain = aiStudioRepository.findBlockingUncertainJob({
           runId,
           toolName: 'flow_generate_image',
@@ -3849,15 +3947,17 @@ export class SceneFrameBatchService {
           }
 
           if (isRateLimitOrTransientFlowError(errCode, errMsg)) {
+            submitFailureCategory = classifyFlowError({ code: errCode, message: errMsg }).category
             const rlCount = rateLimitBackoffsByImageScene.get(sceneNum) ?? 0
-            if (rlCount < 3) {
+            if (rlCount < 6) {
               rateLimitBackoffsByImageScene.set(sceneNum, rlCount + 1)
               item.attempts = Math.max(0, item.attempts - 1)
               item.status = 'pending'
               item.updatedAt = new Date().toISOString()
-              const waitMs = rateLimitBaseBackoffMs * (rlCount + 1)
+              const waitMs = Math.min(15 * 60_000, rateLimitBaseBackoffMs * 2 ** Math.min(4, rlCount))
               imageCooldownUntilByScene.set(sceneNum, Date.now() + waitMs)
               globalProviderCooldownUntilMs = Math.max(globalProviderCooldownUntilMs, Date.now() + waitMs)
+              batch.transientFailuresRecovered = (batch.transientFailuresRecovered ?? 0) + 1
               pushActivity(batch, {
                 sceneNumber: sceneNum,
                 sceneId: item.sceneId,
@@ -3872,15 +3972,17 @@ export class SceneFrameBatchService {
             item.lastError = `Rate limit persistente no Google Flow: ${errMsg}`
             hardPaused = true
             batch.status = 'paused'
+            batch.pauseReason = 'provider_unavailable'
             batch.currentPhase = 'paused'
             batch.pausedAt = new Date().toISOString()
             batch.errorMessage = errMsg
             batch.currentStageLabel =
-              'Lote pausado para respeitar limite do Google Flow. Retome em instantes.'
+              'Lote pausado temporariamente para respeitar limite persistente do Google Flow.'
             syncAndPersist(false)
             return
           }
 
+          submitFailureCategory = classifyFlowError({ code: errCode, message: errMsg }).category
           item.lastError = `[${errCode || 'GENERATION_FAILED'}] ${errMsg}`
           item.updatedAt = new Date().toISOString()
           item.status = item.attempts < item.maxAttempts ? 'pending' : 'failed'
@@ -3921,9 +4023,14 @@ export class SceneFrameBatchService {
           nextPollAtMs: Date.now(),
           consecutivePollErrors: 0,
           frameContext: ctx,
+          dispatchLease: governorLease,
         })
+        leaseTransferred = true
         syncAndPersist(true)
       } finally {
+        if (!leaseTransferred) {
+          governorLease?.release({ ok: submitFailureCategory === null, category: submitFailureCategory })
+        }
         runtime.submittingImageScenes.delete(sceneNum)
         dispatchClaim.release()
         wakeCoordinator()
@@ -3942,6 +4049,7 @@ export class SceneFrameBatchService {
         if (!item || !sceneRow || item.category !== 'NARRATIVE_BROLL') continue
         if (isBrollVideoCompletedOnDisk(latestVideos.get(sceneNum))) continue
         if (isSceneVideoInFlight(sceneNum)) continue
+        if (this.callbacks.isTargetClaimedExternally?.(runId, 'video', sceneNum)) continue
         if (!isFrameApprovedAndValid(latestFrames.get(sceneNum))) continue
         if (item.videoStatus !== 'ready_to_generate') continue
         const cooldownUntil = videoCooldownUntilByScene.get(sceneNum) ?? 0
@@ -3962,7 +4070,27 @@ export class SceneFrameBatchService {
       }
 
       runtime.submittingVideoScenes.add(sceneNum)
+      let governorLease: FlowDispatchLease | null = null
+      let leaseTransferred = false
+      let submitFailureCategory: ReturnType<typeof classifyFlowError>['category'] | null = null
       try {
+        try {
+          governorLease = await this.governor.acquire({
+            runId,
+            kind: 'video',
+            priority: 'batch',
+            targetKey: flowTargetKey.broll(runId, sceneNum),
+            label: `B-roll ${item.sceneId}`,
+            signal: {
+              get aborted() {
+                return control.pauseRequested || control.cancelRequested || hardPaused
+              },
+            },
+          })
+        } catch (err) {
+          if (err instanceof FlowDispatchAbortedError) return
+          throw err
+        }
         const latestFrames = getLatestFrameAssetMap(runId, ownerUserId)
         const latestVideos = getLatestBrollVideoAssetMap(runId, ownerUserId)
 
@@ -4154,6 +4282,8 @@ export class SceneFrameBatchService {
           }
 
           if (isRateLimitOrTransientFlowError(errCode, errMsg)) {
+            submitFailureCategory = classifyFlowError({ code: errCode, message: errMsg }).category
+            batch.transientFailuresRecovered = (batch.transientFailuresRecovered ?? 0) + 1
             const rlCount = rateLimitBackoffsByVideoScene.get(sceneNum) ?? 0
             if (rlCount < 3) {
               rateLimitBackoffsByVideoScene.set(sceneNum, rlCount + 1)
@@ -4246,9 +4376,14 @@ export class SceneFrameBatchService {
           nextPollAtMs: Date.now(),
           consecutivePollErrors: 0,
           videoContext: ctx,
+          dispatchLease: governorLease,
         })
+        leaseTransferred = true
         syncAndPersist(true)
       } finally {
+        if (!leaseTransferred) {
+          governorLease?.release({ ok: submitFailureCategory === null, category: submitFailureCategory })
+        }
         runtime.submittingVideoScenes.delete(sceneNum)
         dispatchClaim.release()
         wakeCoordinator()
@@ -4264,6 +4399,7 @@ export class SceneFrameBatchService {
 
     for (;;) {
       if (control.cancelRequested || batch.status === 'cancelled') {
+        for (const wj of runtime.watchdogJobs.values()) wj.dispatchLease?.release({ ok: true })
         this.addElapsedSlice(batch)
         batch.status = 'cancelled'
         batch.currentPhase = 'cancelled'
@@ -4293,6 +4429,7 @@ export class SceneFrameBatchService {
 
       if (control.pauseRequested || hardPaused) {
         if (activeLocalTasks === 0 && runtime.downloadQueue.length === 0) {
+          for (const wj of runtime.watchdogJobs.values()) wj.dispatchLease?.release({ ok: true })
           this.addElapsedSlice(batch)
           batch.status = 'paused'
           batch.currentPhase = 'paused'
@@ -4365,32 +4502,41 @@ export class SceneFrameBatchService {
               : runtime.providerMaxConcurrency
             let dispatchedNow = 0
             if (nextVidScene != null && activeVideoSlots < videoSlotCap) {
+              imagesDispatchedSinceVideo = 0
               void submitVideoScene(nextVidScene)
               dispatchedNow += 1
             }
             if (
               nextImgScene != null &&
-              pendingFrameDownloads === 0 &&
               totalProviderSlotsInUse + dispatchedNow < runtime.providerMaxConcurrency &&
               (dispatchedNow === 0 || interSceneDelayMs === 0)
             ) {
+              imagesDispatchedSinceVideo += 1
               void submitImageScene(nextImgScene)
             }
-          } else if (nextImgScene != null && nextVidScene != null && pendingFrameDownloads === 0) {
-            // Intercalação justa 1:1 para nunca deixar a fila Veo faminta atrás de dezenas de frames
-            if (lastSingleSlotDispatchedKind !== 'video') {
+          } else if (nextImgScene != null && nextVidScene != null && (!batch.startedWithFreeModality || pendingFrameDownloads === 0)) {
+            // Prioridade para imagens (frames/referências) enquanto houver imagens prontas: um vídeo Veo
+            // de até 30 min não deve prender dezenas de frames; anti-starvation libera vídeo a cada 8 imagens.
+            if (imagesDispatchedSinceVideo >= 8) {
+              imagesDispatchedSinceVideo = 0
               lastSingleSlotDispatchedKind = 'video'
               void submitVideoScene(nextVidScene)
             } else {
+              imagesDispatchedSinceVideo += 1
               lastSingleSlotDispatchedKind = 'image'
               void submitImageScene(nextImgScene)
             }
-          } else if (nextVidScene != null) {
-            lastSingleSlotDispatchedKind = 'video'
-            void submitVideoScene(nextVidScene)
-          } else if (nextImgScene != null && pendingFrameDownloads === 0) {
+          } else if (nextImgScene != null && (!batch.startedWithFreeModality || pendingFrameDownloads === 0)) {
+            imagesDispatchedSinceVideo += 1
             lastSingleSlotDispatchedKind = 'image'
             void submitImageScene(nextImgScene)
+          } else if (
+            nextVidScene != null &&
+            (!this.governor.hasPendingImageWork() || imagesDispatchedSinceVideo >= 8)
+          ) {
+            imagesDispatchedSinceVideo = 0
+            lastSingleSlotDispatchedKind = 'video'
+            void submitVideoScene(nextVidScene)
           }
         }
       }

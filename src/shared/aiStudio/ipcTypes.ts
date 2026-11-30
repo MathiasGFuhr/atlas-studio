@@ -197,6 +197,18 @@ export interface ReferenceBatchItemState {
   infraRetries?: number
   /** Natureza da última falha: infraestrutura nunca é reprovação artística do QC. */
   failureKind?: 'infrastructure' | 'qc_rejection' | 'technical' | null
+  /** Categoria da última falha (taxonomia única do Flow: session_busy, rate_limit, remote_result_uncertain…). */
+  lastFailureCategory?: string | null
+  /** Próxima tentativa automática (backoff adaptativo persistido; sobrevive a reinicializações). */
+  nextAttemptAt?: string | null
+  /** Retentativas técnicas (upload, erro temporário do provedor) — nunca consomem tentativas artísticas. */
+  technicalRetries?: number
+  /** requestId de um envio com resultado remoto incerto: reconciliar com ESTE id antes de qualquer reenvio. */
+  pendingReconcileRequestId?: string | null
+  /** Falhas do avaliador de QC (infraestrutura): reavaliar a MESMA imagem, sem regenerar. */
+  qcEvaluatorFailures?: number
+  /** Geração manual em andamento para este alvo (o lote não reenvia enquanto isso). */
+  externallyClaimed?: boolean
   updatedAt: string
 }
 
@@ -234,6 +246,12 @@ export interface ReferenceBatchRecord {
   finishedAt: string | null
   errorMessage: string | null
   recentActivity?: ReferenceBatchActivityEntry[]
+  /** Referências em processamento simultâneo (geração, fila do provedor ou QC) — pipeline paralela. */
+  inFlightRefIds?: string[]
+  /** Falhas transitórias recuperadas automaticamente neste lote (sem intervenção do usuário). */
+  transientFailuresRecovered?: number
+  /** Motivo da pausa: distingue pausa do usuário de interrupção por reinicialização (retomável sozinha). */
+  pauseReason?: 'user' | 'restart_interrupted' | 'provider_unavailable' | 'needs_attention' | null
   updatedAt: string
 }
 
@@ -495,6 +513,10 @@ export interface SceneFrameBatchRecord {
   autonomousAdvancerOwned?: boolean
   /** Rodadas de retomada automática já feitas (limite fixo, sem laço infinito). */
   autonomousResumeRounds?: number
+  /** Motivo da pausa: distingue pausa explícita do usuário de interrupção por reinício ou indisponibilidade. */
+  pauseReason?: 'user' | 'restart_interrupted' | 'provider_unavailable' | 'needs_attention' | null
+  /** Falhas transitórias recuperadas automaticamente neste lote sem intervenção humana. */
+  transientFailuresRecovered?: number
 }
 
 export interface AiStudioProductionConsumptionSummary {
@@ -723,6 +745,55 @@ export interface AiStudioIpcWorkspaceSnapshot {
     flow_image: { queued: number; running: boolean }
     flow_video: { queued: number; running: boolean }
     comfy_lipsync: { queued: number; running: boolean }
+  }
+  /** Telemetria consolidada da fábrica multiprojeto (Flow + QC + ComfyUI/RunPod + desempenho real). */
+  factoryTelemetry?: {
+    flowGovernor: {
+      capacity: number
+      minCapacity: number
+      maxCapacity: number
+      inFlightCount: number
+      waitingCount: number
+      providerCooldownUntilMs: number | null
+      providerCooldownReason: string | null
+      avgWaitMs: number | null
+      avgHoldMsImage: number | null
+      avgHoldMsVideo: number | null
+      transientFailures: number
+    }
+    productionPipeline: {
+      pendingImages: number
+      generatingImages: number
+      qcEvaluatingImages: number
+      approvedImages: number
+      regeneratingImages: number
+      avgImageSeconds: number | null
+      approvedImagesPerHour: number | null
+      transientFailuresRecovered: number
+    }
+    comfyQueue: {
+      running: boolean
+      activeRunId: string | null
+      activePodId: string | null
+      reusedPodTransitions: number
+      queuedCount: number
+      items: Array<{
+        id: string
+        runId: string
+        projectId: string
+        projectName?: string
+        workflowPreset: string | null
+        priority: number
+        status: string
+        sceneCount: number
+      }>
+    }
+    flowBinding: {
+      flowProjectId: string | null
+      flowProjectUrl: string | null
+      flowProjectTitle: string | null
+      accountId: string | null
+    } | null
   }
 }
 
