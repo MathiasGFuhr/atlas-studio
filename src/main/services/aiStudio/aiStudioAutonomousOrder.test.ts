@@ -22,6 +22,7 @@ vi.mock('../../paths', () => ({
   getDatabasePath: () => path.join(tempRoot || os.tmpdir(), 'atlas-test.db'),
 }))
 
+import { runFfmpegResult } from '../audio/ffmpeg'
 import { AtlasToolsExecutor } from './AtlasToolsExecutor'
 import { AiStudioProductionOrchestrator, type LocalAudioTranscriberFn } from './AiStudioProductionOrchestrator'
 import { FlowSceneAndBrollService } from './FlowSceneAndBrollService'
@@ -1135,6 +1136,89 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
       orchestrator.exportLocalPreview(createdSnap.run.id, owner, { exportKind: 'final_approved' }),
     ).rejects.toThrow(/Exportação final aprovada bloqueada/i)
   })
+
+  it('ponta a ponta local: vídeos aprovados de performance vocal, instrumental e B-roll viram timeline sem lacunas e MP4 final verificado (mídias de fixture identificadas)', async () => {
+    const prodDir = path.join(tmpDir, 'producao-e2e-local')
+    fs.mkdirSync(prodDir, { recursive: true })
+    const masterPath = path.join(prodDir, 'master.wav')
+    const ff = async (args: string[]) => {
+      const res = await runFfmpegResult(['-hide_banner', '-loglevel', 'error', ...args], { timeoutMs: 120_000 })
+      expect(res.code, res.stderr).toBe(0)
+    }
+    // Master de 6 s (música real seria o WAV importado; aqui um tom estéreo identificável).
+    await ff(['-y', '-f', 'lavfi', '-i', 'sine=frequency=330:sample_rate=44100:duration=6', '-ac', '2', masterPath])
+
+    const created = await orchestrator.createProductionRun({
+      ownerUserId: owner,
+      projectName: 'E2E Local Montagem e Exportação',
+      audioFilePath: masterPath,
+      officialLyrics: 'Quando o dia amanhecer\nEu vou cantar de novo',
+      language: 'pt-BR',
+      requestedFormat: 'hybrid',
+      aspectRatio: '16:9',
+      projectFolderPath: prodDir,
+    })
+    const rid = created.run.id
+    const pid = created.project.id
+
+    aiStudioRepository.saveStoryboardScenes({
+      ownerUserId: owner,
+      projectId: pid,
+      runId: rid,
+      scenes: [
+        { sceneId: 'V01', sceneNumber: 1, sceneKind: 'vocal', intervalClass: 'lead_vocal', requiresLipSync: true, editStartSec: 0, editEndSec: 2.5, genStartSec: 0, genEndSec: 3.5, syncOffsetSec: 0, flowPrompt: 'v', ltxPrompt: 'v', attributes: { sceneId: 'V01', category: 'VOCAL_PERFORMANCE' } },
+        { sceneId: 'I01', sceneNumber: 2, sceneKind: 'band', intervalClass: 'instrumental', requiresLipSync: false, editStartSec: 2.5, editEndSec: 4.0, genStartSec: 1.5, genEndSec: 5.0, syncOffsetSec: 1.0, flowPrompt: 'b', ltxPrompt: 'b', attributes: { sceneId: 'I01', category: 'INSTRUMENTAL_PERFORMANCE' } },
+        { sceneId: 'B01', sceneNumber: 3, sceneKind: 'broll', intervalClass: 'instrumental_or_gap', requiresLipSync: false, editStartSec: 4.0, editEndSec: 6.0, genStartSec: 4.0, genEndSec: 6.0, syncOffsetSec: 0, flowPrompt: 'r', ltxPrompt: '', attributes: { sceneId: 'B01', category: 'NARRATIVE_BROLL' } },
+      ],
+    } as never)
+
+    const fixtureVideo = async (name: string, color: string, dur: number) => {
+      const out = path.join(prodDir, '07_Videos', name)
+      fs.mkdirSync(path.dirname(out), { recursive: true })
+      await ff(['-y', '-f', 'lavfi', '-i', `color=c=${color}:s=640x360:r=24:d=${dur}`, '-pix_fmt', 'yuv420p', '-c:v', 'libx264', out])
+      return out
+    }
+    const assetsPlan = [
+      { sceneNumber: 1, sceneId: 'V01', role: 'lipsync_video' as const, file: await fixtureVideo('V01_ltx25.mp4', 'red', 3.5), dur: 3.5 },
+      { sceneNumber: 2, sceneId: 'I01', role: 'lipsync_video' as const, file: await fixtureVideo('I01_ltx25.mp4', 'green', 3.5), dur: 3.5 },
+      { sceneNumber: 3, sceneId: 'B01', role: 'broll_video' as const, file: await fixtureVideo('B01_veo.mp4', 'blue', 2.0), dur: 2.0 },
+    ]
+    for (const a of assetsPlan) {
+      // Versão antiga reprovada da mesma cena não pode bloquear nem entrar na exportação final.
+      if (a.sceneNumber === 1) {
+        aiStudioRepository.saveSceneAsset({
+          ownerUserId: owner, projectId: pid, runId: rid, sceneNumber: 1, sceneId: 'V01', assetRole: 'lipsync_video',
+          version: 1, localPath: a.file, relativePath: `07_Videos/V01_old.mp4`, sha256: 'old', fileSize: fs.statSync(a.file).size,
+          mimeType: 'video/mp4', provider: 'fixture_local', modelUsed: 'fixture', promptUsed: 'old', approvalStatus: 'rejected',
+        } as never)
+      }
+      aiStudioRepository.saveSceneAsset({
+        ownerUserId: owner, projectId: pid, runId: rid, sceneNumber: a.sceneNumber, sceneId: a.sceneId, assetRole: a.role,
+        version: 2, localPath: a.file, relativePath: `07_Videos/${path.basename(a.file)}`,
+        sha256: crypto.createHash('sha256').update(fs.readFileSync(a.file)).digest('hex'), fileSize: fs.statSync(a.file).size,
+        mimeType: 'video/mp4', provider: 'fixture_local', modelUsed: 'fixture-ffmpeg', promptUsed: a.sceneId,
+        approvalStatus: 'approved', durationSec: a.dur, width: 640, height: 360, fps: 24,
+      } as never)
+    }
+
+    const timeline = orchestrator.assembleNativeTimeline(rid, owner)
+    expect(timeline.placeholderClipsCount).toBe(0)
+    expect(timeline.realClipsCount).toBe(3)
+    expect(timeline.placements.map((p) => p.placementType)).toEqual(['real_lipsync_video', 'real_lipsync_video', 'real_broll_video'])
+
+    const exported = await orchestrator.exportLocalPreview(rid, owner, { exportKind: 'final_approved', outputFileName: 'e2e_final.mp4' })
+    expect(exported.verification.durationOk).toBe(true)
+    expect(exported.verification.hasAudio).toBe(true)
+    expect(exported.verification.resolutionOk).toBe(true)
+    expect(exported.verification.placeholderSegmentsCount).toBe(0)
+    expect(Math.abs(exported.probe.duration - 6)).toBeLessThanOrEqual(0.35)
+    // Exportação de teste é identificada: contém mídia de fixture, não de provedores reais.
+    expect(exported.mediaOrigin).toBe('contains_simulated_or_fixture_media')
+    // Offset de sincronização aplicado ao trecho instrumental (inPoint = syncOffsetSec).
+    const inst = exported.segments.find((seg: { sceneId: string }) => seg.sceneId === 'I01') as { inPoint: number } | undefined
+    expect(inst?.inPoint).toBeCloseTo(1.0, 3)
+    expect(fs.existsSync(exported.outputPath)).toBe(true)
+  }, 120_000)
 
   it('vincula registros bootstrap do piloto ao usuário autenticado real apenas em perfil isolado (sem afetar produção)', () => {
     const pilotRun = aiStudioRepository.createRun({

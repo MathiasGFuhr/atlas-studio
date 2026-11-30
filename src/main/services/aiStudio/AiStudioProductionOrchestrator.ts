@@ -4073,9 +4073,13 @@ export class AiStudioProductionOrchestrator {
 
     for (const s of scenes) {
       const sceneId = String(s.attributes?.sceneId || `S${String(s.sceneNumber).padStart(2, '0')}`)
+      // Mídia aprovada (humano ou QC autônomo) tem prioridade sobre versões mais novas ainda não aprovadas.
       const sceneAssetsForScene = assets
         .filter((a) => a.sceneNumber === s.sceneNumber && fs.existsSync(a.localPath))
-        .sort((a, b) => b.version - a.version)
+        .sort(
+          (a, b) =>
+            Number(b.approvalStatus === 'approved') - Number(a.approvalStatus === 'approved') || b.version - a.version,
+        )
 
       const lipsyncVid = sceneAssetsForScene.find((a) => a.assetRole === 'lipsync_video')
       const brollVid = sceneAssetsForScene.find((a) => a.assetRole === 'broll_video')
@@ -4348,7 +4352,10 @@ export class AiStudioProductionOrchestrator {
     const winStart = Math.max(0, opts.windowStartSec ?? 0)
     const winEnd = Math.min(
       masterInfo.masterDurationSec,
-      opts.windowEndSec ?? Math.min(masterInfo.masterDurationSec, winStart + 45),
+      opts.windowEndSec ??
+        (opts.exportKind === 'final_approved'
+          ? masterInfo.masterDurationSec
+          : Math.min(masterInfo.masterDurationSec, winStart + 45)),
     )
     const totalDuration = Number(Math.max(1, winEnd - winStart).toFixed(3))
 
@@ -4360,15 +4367,20 @@ export class AiStudioProductionOrchestrator {
     const assets = aiStudioRepository.listSceneAssetsByRun(run.id, ownerUserId)
     const graphRec = aiStudioRepository.getVisualDependencyGraph(run.id, ownerUserId)
 
-    if (opts.exportKind === 'final_approved') {
+    const isFinalExport = opts.exportKind === 'final_approved'
+    // Na exportação final só entram mídias aprovadas (por humano ou pelo QC no Modo Autônomo); versões antigas
+    // reprovadas da mesma cena não bloqueiam nem são usadas.
+    const usableForExport = (a: (typeof assets)[number]) => !isFinalExport || a.approvalStatus === 'approved'
+    if (isFinalExport) {
       const unapprovedRefs = graphRec
         ? Object.values(graphRec.graph.nodes).filter(
           (n) =>
             n.status !== 'permanent_registered' &&
-            (!n.visuallyApprovedByHuman || !n.lockedByHuman),
+            n.dependentSceneIds.length > 0 &&
+            !(n.lockedForProduction || (n.visuallyApprovedByHuman && n.lockedByHuman)),
         )
         : []
-      const unapprovedAssets = assets.filter((a) => a.approvalStatus !== 'approved')
+      const unapprovedAssets: typeof assets = []
       const missingVideoScenes = scenes.filter(
         (s) =>
           !assets.some(
@@ -4381,7 +4393,7 @@ export class AiStudioProductionOrchestrator {
       )
       if (unapprovedRefs.length > 0 || unapprovedAssets.length > 0 || missingVideoScenes.length > 0) {
         throw new Error(
-          `Exportação final aprovada bloqueada: ${missingVideoScenes.length} cena(s) sem vídeo aprovado, ${unapprovedRefs.length} referência(s) sem aprovação visual humana definitiva e ${unapprovedAssets.length} ativo(s) pendentes. Use "Exportar preview local".`,
+          `Exportação final aprovada bloqueada: ${missingVideoScenes.length} cena(s) sem vídeo aprovado (${missingVideoScenes.slice(0, 8).map((s) => String(s.attributes?.sceneId || s.sceneNumber)).join(', ')}), ${unapprovedRefs.length} referência(s) usada(s) por cenas sem aprovação para produção e ${unapprovedAssets.length} ativo(s) pendentes. Use "Exportar preview local".`,
         )
       }
     }
@@ -4430,7 +4442,7 @@ export class AiStudioProductionOrchestrator {
       }
       const segStart = Math.max(cursor, sStart)
       const sceneAssetsForScene = assets
-        .filter((a) => a.sceneNumber === s.sceneNumber && fs.existsSync(a.localPath))
+        .filter((a) => a.sceneNumber === s.sceneNumber && usableForExport(a) && fs.existsSync(a.localPath))
         .sort((a, b) => b.version - a.version)
       const lipsyncVid = sceneAssetsForScene.find((a) => a.assetRole === 'lipsync_video')
       const brollVid = sceneAssetsForScene.find((a) => a.assetRole === 'broll_video')
@@ -4500,7 +4512,7 @@ export class AiStudioProductionOrchestrator {
     let segments = [...linearBase]
     for (const br of brollScenes) {
       const brAssets = assets
-        .filter((a) => a.sceneNumber === br.sceneNumber && fs.existsSync(a.localPath))
+        .filter((a) => a.sceneNumber === br.sceneNumber && usableForExport(a) && fs.existsSync(a.localPath))
         .sort((a, b) => b.version - a.version)
       const brVid = brAssets.find((a) => a.assetRole === 'broll_video')
       const brFrame = brAssets.find((a) => a.assetRole === 'frame_image')
@@ -4685,6 +4697,29 @@ export class AiStudioProductionOrchestrator {
     const buf = fs.readFileSync(finalPath)
     const sha256 = crypto.createHash('sha256').update(buf).digest('hex')
 
+    // Integridade do MP4: duração = trecho da música, áudio presente, resolução escolhida, sem segmento faltando.
+    const durationDeltaSec = Number(Math.abs(probe.duration - totalDuration).toFixed(3))
+    const placeholderSegments = segments.filter((seg) => seg.kind === 'placeholder')
+    const usedAssetPaths = new Set(segments.map((seg) => seg.mediaPath).filter(Boolean) as string[])
+    const usedAssets = assets.filter((a) => usedAssetPaths.has(a.localPath))
+    const simulatedAssets = usedAssets.filter((a) => /mock|fixture|simulat|dry[-_]?run/i.test(`${a.provider} ${a.modelUsed ?? ''}`))
+    const verification = {
+      durationDeltaSec,
+      durationOk: durationDeltaSec <= 0.35,
+      hasAudio: probe.hasAudio,
+      resolutionOk: probe.width === width && probe.height === height,
+      placeholderSegmentsCount: placeholderSegments.length,
+      fileSizeOk: buf.length > 1024,
+    }
+    const verificationPassed =
+      verification.durationOk &&
+      verification.hasAudio &&
+      verification.resolutionOk &&
+      verification.fileSizeOk &&
+      (!isFinalExport || verification.placeholderSegmentsCount === 0)
+    const mediaOrigin =
+      simulatedAssets.length > 0 ? 'contains_simulated_or_fixture_media' : 'real_provider_media'
+
     const report = writeAtomicJsonArtifact(rootDir, '09_Exportacao', `${path.basename(outName, '.mp4')}-meta.json`, {
       exportKind: opts.exportKind,
       outputPath: finalPath,
@@ -4695,9 +4730,18 @@ export class AiStudioProductionOrchestrator {
       windowStartSec: winStart,
       windowEndSec: winEnd,
       expectedDurationSec: totalDuration,
+      verification,
+      verificationPassed,
+      mediaOrigin,
+      simulatedAssetIds: simulatedAssets.map((a) => a.id),
       segments,
       exportedAt: new Date().toISOString(),
     })
+    if (!verificationPassed) {
+      throw new Error(
+        `Exportação ${isFinalExport ? 'final' : 'de prévia'} reprovada na verificação de integridade: ${JSON.stringify(verification)}. Arquivo preservado em ${toProjectRelativePath(rootDir, finalPath)} para diagnóstico.`,
+      )
+    }
 
     aiStudioRepository.updateRunStatus(run.id, {
       productionState: opts.exportKind === 'final_approved' ? 'exported' : 'ready_for_review',
@@ -4713,6 +4757,8 @@ export class AiStudioProductionOrchestrator {
       sha256,
       fileSize: buf.length,
       probe,
+      verification,
+      mediaOrigin,
       segments,
       metaRelativePath: report.relativePath,
     }
