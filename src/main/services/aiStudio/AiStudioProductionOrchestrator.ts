@@ -79,6 +79,7 @@ import { inspectTrackMasterFirst } from '../../../shared/aiStudio/masterAudioIns
 import { alignLyricsToAudioCues, parseSunoLyrics, type LyricAlignmentReport } from '../../../shared/aiStudio/lyricAlignment'
 import {
   auditMusicAnalysisQuality,
+  resolveMusicVocalEntrySec,
   type MusicQualityControlReport,
 } from '../../../shared/aiStudio/musicQualityControl'
 import type {
@@ -1585,16 +1586,13 @@ export class AiStudioProductionOrchestrator {
     const baseAnalysisData = (analysis.data ?? {}) as Record<string, unknown>
     const epistemicRaw = (baseAnalysisData.epistemicSeparation ?? {}) as Record<string, unknown>
     const measuredRaw = (epistemicRaw.measuredFromRealAudio ?? {}) as Record<string, unknown>
-    const realFirstVocalSec =
-      finalCaptionsForDb.length > 0
-        ? finalCaptionsForDb[0]!.start
-        : pipelineResult.acousticVocalRegions[0]?.startSec ?? null
-    const realLastVocalSec =
-      finalCaptionsForDb.length > 0
-        ? finalCaptionsForDb[finalCaptionsForDb.length - 1]!.end
-        : pipelineResult.acousticVocalRegions.length > 0
-          ? pipelineResult.acousticVocalRegions[pipelineResult.acousticVocalRegions.length - 1]!.endSec
-          : null
+    // Entrada/saída vocal "acústica primeiro": legenda ausente nunca significa ausência de canto.
+    const vocalEntry = resolveMusicVocalEntrySec({
+      acousticVocalRegions: pipelineResult.acousticVocalRegions,
+      captions: finalCaptionsForDb,
+    })
+    const realFirstVocalSec = vocalEntry.entrySec
+    const realLastVocalSec = vocalEntry.exitSec
     const updatedAnalysisPayload = {
       ...baseAnalysisData,
       estimatedBpm: pipelineResult.estimatedBpm,
@@ -1609,6 +1607,10 @@ export class AiStudioProductionOrchestrator {
           estimatedBpm: pipelineResult.estimatedBpm,
           firstVocalEntrySec: realFirstVocalSec,
           lastVocalExitSec: realLastVocalSec,
+          vocalEntrySource: vocalEntry.source,
+          acousticVocalEntrySec: vocalEntry.acousticEntrySec,
+          firstCaptionSec: vocalEntry.captionEntrySec,
+          captionDelaySec: vocalEntry.captionDelaySec,
           acousticVocalRegionsCount: pipelineResult.acousticVocalRegions.length,
         },
         recognizedAudioCuesSample: finalCaptionsForDb.slice(0, 60),

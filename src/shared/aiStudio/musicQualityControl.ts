@@ -495,3 +495,90 @@ export function auditMusicAnalysisQuality(input: {
     summary,
   }
 }
+
+/** Limiar mínimo de confiança acústica para considerar uma região como canto real. */
+export const ACOUSTIC_VOCAL_MIN_SCORE = 0.56
+/** Duração mínima (s) de uma região acústica para marcar a entrada do canto (evita respiros/estalos). */
+export const ACOUSTIC_VOCAL_MIN_DURATION_SEC = 0.8
+/** Divergência (s) acima da qual a legenda é considerada atrasada em relação ao canto real. */
+export const VOCAL_ENTRY_CAPTION_TOLERANCE_SEC = 2.0
+
+export interface MusicVocalEntryResolution {
+  /** Entrada do canto adotada pelo Atlas (segundos), ou null se não há evidência de canto. */
+  entrySec: number | null
+  /** Saída do canto adotada (segundos). */
+  exitSec: number | null
+  source: 'acoustic' | 'caption_confirmed_by_acoustic' | 'caption_only' | 'none'
+  acousticEntrySec: number | null
+  captionEntrySec: number | null
+  /** Quanto a primeira legenda está atrasada em relação ao canto acústico (positivo = legenda atrasada). */
+  captionDelaySec: number | null
+  /** Janela onde há canto sem legenda no início (precisa de reanálise dirigida), se houver. */
+  uncaptionedOpeningWindow: { startSec: number; endSec: number } | null
+}
+
+/**
+ * Entrada/saída vocal "acústica primeiro": a ausência de legenda NUNCA é tratada como ausência de canto.
+ * - Se há canto acústico antes da primeira legenda (além da tolerância), vale o áudio.
+ * - Se legenda e áudio concordam, usa a legenda (timestamp por palavra é mais preciso).
+ * - Sem evidência acústica, cai para a legenda (marcado como 'caption_only').
+ */
+export function resolveMusicVocalEntrySec(input: {
+  acousticVocalRegions: IndependentVocalRegion[]
+  captions: MusicCaption[]
+}): MusicVocalEntryResolution {
+  const vocals = (input.acousticVocalRegions ?? [])
+    .filter(
+      (r) =>
+        Number.isFinite(r.startSec) &&
+        Number.isFinite(r.endSec) &&
+        r.endSec - r.startSec >= ACOUSTIC_VOCAL_MIN_DURATION_SEC &&
+        r.vocalScore >= ACOUSTIC_VOCAL_MIN_SCORE,
+    )
+    .sort((a, b) => a.startSec - b.startSec)
+  const caps = [...(input.captions ?? [])]
+    .filter((c) => Number.isFinite(c.start) && Number.isFinite(c.end) && c.end > c.start)
+    .sort((a, b) => a.start - b.start)
+
+  const acousticEntrySec = vocals.length > 0 ? roundTime(vocals[0]!.startSec, 3) : null
+  const acousticExitSec = vocals.length > 0 ? roundTime(Math.max(...vocals.map((v) => v.endSec)), 3) : null
+  const captionEntrySec = caps.length > 0 ? roundTime(caps[0]!.start, 3) : null
+  const captionExitSec = caps.length > 0 ? roundTime(Math.max(...caps.map((c) => c.end)), 3) : null
+  const captionDelaySec =
+    acousticEntrySec != null && captionEntrySec != null ? roundTime(captionEntrySec - acousticEntrySec, 3) : null
+
+  const exitSec =
+    acousticExitSec != null && captionExitSec != null
+      ? Math.max(acousticExitSec, captionExitSec)
+      : (acousticExitSec ?? captionExitSec)
+
+  if (acousticEntrySec == null && captionEntrySec == null) {
+    return { entrySec: null, exitSec: null, source: 'none', acousticEntrySec, captionEntrySec, captionDelaySec, uncaptionedOpeningWindow: null }
+  }
+  if (acousticEntrySec == null) {
+    return { entrySec: captionEntrySec, exitSec, source: 'caption_only', acousticEntrySec, captionEntrySec, captionDelaySec, uncaptionedOpeningWindow: null }
+  }
+  if (captionEntrySec == null || captionDelaySec! > VOCAL_ENTRY_CAPTION_TOLERANCE_SEC) {
+    return {
+      entrySec: acousticEntrySec,
+      exitSec,
+      source: 'acoustic',
+      acousticEntrySec,
+      captionEntrySec,
+      captionDelaySec,
+      uncaptionedOpeningWindow: {
+        startSec: acousticEntrySec,
+        endSec: captionEntrySec ?? acousticExitSec ?? acousticEntrySec,
+      },
+    }
+  }
+  return {
+    entrySec: Math.min(acousticEntrySec, captionEntrySec),
+    exitSec,
+    source: 'caption_confirmed_by_acoustic',
+    acousticEntrySec,
+    captionEntrySec,
+    captionDelaySec,
+    uncaptionedOpeningWindow: null,
+  }
+}
