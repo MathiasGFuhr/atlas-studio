@@ -1,14 +1,29 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import type { AiStudioApproval } from '../../../shared/aiStudio/types'
+import type { AiStudioApproval, SentFlowReferenceAuditEntry } from '../../../shared/aiStudio/types'
 import type { ToolResultEnvelope } from '../../../shared/aiStudio/contracts'
+import {
+  collectAllArtistImagePathKeys,
+  validateArtistBindingForImageGeneration,
+} from '../../../shared/aiStudio/artistIdentityContinuity'
+import {
+  DEFAULT_FLOW_IMAGE_MAX_INGREDIENTS,
+  selectFlowIngredientsWithHierarchy,
+  type SelectedFlowIngredient,
+} from '../../../shared/aiStudio/flowIngredientHierarchy'
+import {
+  DEFAULT_AI_STUDIO_IMAGE_MODEL,
+  resolveStrictRequestedImageModel,
+} from '../../../shared/aiStudio/flowImageModels'
 import {
   checkReferenceGenerationReadiness,
   recordGeneratedReferenceInGraph,
   validateVisualDependencyGraph,
   type ReferenceSourceProvenance,
+  type VisualReferenceNodeKind,
 } from '../../../shared/aiStudio/visualDependencyEngine'
+import { syncPermanentIdentityRootsInGraph } from './permanentIdentityGraphSync'
 import type {
   FlowImageApprovalStatus,
   FlowImageRefType,
@@ -19,6 +34,7 @@ import type {
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import { flowImagesRegistry } from '../../repositories/flowImagesRegistry'
 import { projectRepository } from '../../repositories/projectRepository'
+import { getUserDataPath } from '../../paths'
 import {
   acquireFlowSessionLease,
   inspectFlowSessionArbitration,
@@ -57,6 +73,8 @@ import {
 } from './AiStudioAsyncJobManager'
 import { withSerializedDbMutation } from './dbMutationSerializer'
 import {
+  buildDefaultAiStudioProjectDir,
+  ensureAiStudioProjectLayout,
   resolveSafeProjectPath,
   toProjectRelativePath,
   writeAtomicJsonArtifact,
@@ -87,7 +105,7 @@ function sha256File(filePath: string): { sha256: string; size: number } {
 function inferFlowRefTypeForNode(nodeKind: string): FlowImageRefType {
   if (nodeKind.includes('singer')) return 'cantor'
   if (nodeKind.includes('band') || nodeKind.includes('musician')) return 'banda'
-  if (nodeKind.includes('architecture')) return 'cenario'
+  if (nodeKind.includes('architecture') || nodeKind === 'stage_master_composition') return 'cenario'
   if (nodeKind.includes('narrative_character')) return 'personagem'
   if (nodeKind === 'vehicle_or_prop') return 'objeto'
   return 'outro'
@@ -149,7 +167,8 @@ export interface ExecuteRealFlowReferenceInput {
   ownerUserId: string
   projectId: string
   runId: string
-  approval: AiStudioApproval
+  /** Opcional/legado: apenas para telemetria; a execução não depende mais de autorização financeira nem aplica tetos manuais. */
+  approval?: AiStudioApproval | null
   referenceId: string
   prompt: string
   variants?: number
@@ -167,10 +186,18 @@ export interface ExecuteRealFlowReferenceInput {
   includeUpstreamIngredients?: boolean
   /** Motivo humano da revisão (registrado como `revision_requested` no histórico de decisões). */
   revisionReason?: string
-  /** Interrompe com `PROVIDER_COST_NOT_IDENTIFIED` quando o provedor não cotar custo numérico antes da submissão. */
+  /** Interrompe com `PROVIDER_COST_NOT_IDENTIFIED` quando o provedor não cotar custo numérico antes da submissão (padrão: `true` — custo desconhecido ≠ 0). */
   requireProviderQuotedCost?: boolean
+  /** Quando `true` (ou teto financeiro = 0), bloqueia se a modalidade deixar de ser gratuita (0 créditos) sem fallback para paga. */
+  expectedFreeOnly?: boolean
   /** Teto adicional de créditos por job aplicado no FlowPilot (menor valor entre este e o saldo da autorização). */
   maxCreditsPerJob?: number
+  /** Quando true, exige cadastro explícito em `artist_profiles` além dos nós permanentes do grafo. */
+  requireArtistRegistryProfile?: boolean
+  /** Teto explícito de ingredientes aceitos pelo Google Flow nesta chamada (padrão: 10 para imagens). */
+  maxIngredients?: number
+  /** Quando true, anexa recorte facial como reforço complementar além do CharacterSheet completo. */
+  includeComplementaryFaceReinforcement?: boolean
 }
 
 /**
@@ -185,6 +212,7 @@ export interface ExecuteRealFlowReferenceInput {
 export class FlowReferenceGenerationService {
   private readonly httpUrl: string
   private readonly usesCustomServiceManager: boolean
+  private readonly usesCustomProvider: boolean
   private readonly serviceManager: Pick<FlowPilotServiceManager, 'ensureStarted' | 'isHealthy'> & {
     stopService?: FlowPilotServiceManager['stopService']
   }
@@ -200,6 +228,7 @@ export class FlowReferenceGenerationService {
     this.maxPollTimeoutMs = deps.maxPollTimeoutMs ?? 240_000
     this.verifyDomSelectorsOnStart = deps.verifyDomSelectorsOnStart ?? true
     this.usesCustomServiceManager = Boolean(deps.serviceManager)
+    this.usesCustomProvider = Boolean(deps.provider)
     this.asyncJobManager = deps.asyncJobManager ?? defaultAiStudioAsyncJobManager
     this.serviceManager =
       deps.serviceManager ??
@@ -213,6 +242,14 @@ export class FlowReferenceGenerationService {
         timeoutMs: 45_000,
         isAllowedLocalFile: (candidatePath) => flowImagesRegistry.isKnownImagePath(candidatePath),
       }))
+  }
+
+  usesInjectedProvider(): boolean {
+    return this.usesCustomProvider
+  }
+
+  getProvider(): NonNullable<FlowReferenceGenerationDeps['provider']> {
+    return this.provider
   }
 
   private async hasSelectorCompatActive(): Promise<boolean> {
@@ -250,75 +287,49 @@ export class FlowReferenceGenerationService {
       }
     }
 
-    const project = projectRepository.get(input.projectId)
-    if (!project || !project.projectFolderPath?.trim()) {
+    let project = projectRepository.get(input.projectId)
+    if (!project) {
       return {
         status: 'fatal_error',
         requestId: input.requestId,
         error: {
           code: 'PROJECT_WORKSPACE_NOT_FOUND',
-          message: 'Projeto ou diretório isolado do projeto não encontrado para persistir referências.',
+          message: 'Projeto musical não encontrado para persistir referências.',
         },
       }
     }
-    const projectRootDir = path.resolve(project.projectFolderPath)
+    if (!project.projectFolderPath?.trim()) {
+      const autoRoot = buildDefaultAiStudioProjectDir(getUserDataPath(), project.id, project.name)
+      ensureAiStudioProjectLayout(autoRoot)
+      project = projectRepository.update(project.id, { projectFolderPath: autoRoot }) ?? {
+        ...project,
+        projectFolderPath: autoRoot,
+      }
+      aiStudioRepository.updateRunStatus(input.runId, { workspaceFolderPath: autoRoot })
+    } else {
+      ensureAiStudioProjectLayout(project.projectFolderPath)
+    }
+    const projectRootDir = path.resolve(project.projectFolderPath!)
 
     // Verificar se esta exata requisição já possui job submetido em estado 'reserved' ou 'uncertain_needs_reconciliation'
     const existingLedgerForRequest = aiStudioRepository.getCostLedgerByRequestId(input.requestId)
     const isReconcilingInFlightRequest = Boolean(
       existingLedgerForRequest &&
-        existingLedgerForRequest.runId === input.runId &&
-        existingLedgerForRequest.referenceId === refId &&
-        (existingLedgerForRequest.status === 'reserved' ||
-          existingLedgerForRequest.status === 'uncertain_needs_reconciliation') &&
-        existingLedgerForRequest.providerJobId,
+      existingLedgerForRequest.runId === input.runId &&
+      existingLedgerForRequest.referenceId === refId &&
+      (existingLedgerForRequest.status === 'reserved' ||
+        existingLedgerForRequest.status === 'uncertain_needs_reconciliation') &&
+      existingLedgerForRequest.providerJobId,
     )
 
-    // 1. Verificar limites estritos de referências e imagens totais da autorização
-    const allowedRefs = input.approval.allowedReferenceIds ?? []
-    if (allowedRefs.length > 0 && !allowedRefs.includes(refId)) {
-      return {
-        status: 'needs_approval',
-        requestId: input.requestId,
-        error: {
-          code: 'REFERENCE_NOT_AUTHORIZED_IN_STAGE',
-          message: `A referência "${refId}" não está entre as referências autorizadas desta etapa (${allowedRefs.join(', ')}).`,
-        },
-      }
-    }
-
-    const ledgerSummaryBefore = aiStudioRepository.getApprovalLedgerSummary(input.approval.id)
-    const isNewDistinctRef = !ledgerSummaryBefore.distinctReferenceIds.includes(refId)
-    if (
-      !isReconcilingInFlightRequest &&
-      input.approval.maxReferences != null &&
-      isNewDistinctRef &&
-      ledgerSummaryBefore.distinctReferencesCount + 1 > input.approval.maxReferences
-    ) {
-      return {
-        status: 'needs_approval',
-        requestId: input.requestId,
-        error: {
-          code: 'MAX_REFERENCES_LIMIT_REACHED',
-          message: `Limite máximo de ${input.approval.maxReferences} referências iniciais atingido (${ledgerSummaryBefore.distinctReferencesCount} já utilizadas). Interrompendo conforme regras da etapa.`,
-        },
-      }
-    }
-
-    if (
-      !isReconcilingInFlightRequest &&
-      input.approval.maxGeneratedImages != null &&
-      ledgerSummaryBefore.totalGeneratedImagesCount + variants > input.approval.maxGeneratedImages
-    ) {
-      return {
-        status: 'needs_approval',
-        requestId: input.requestId,
-        error: {
-          code: 'MAX_GENERATED_IMAGES_LIMIT_REACHED',
-          message: `Solicitação de ${variants} imagem(ns) somada às ${ledgerSummaryBefore.totalGeneratedImagesCount} já geradas excede o teto máximo de ${input.approval.maxGeneratedImages} imagens da etapa.`,
-        },
-      }
-    }
+    // 1. Garante âncora interna de telemetria financeira no ledger (sem tetos manuais de quantidade ou créditos)
+    const ledgerAnchor =
+      input.approval ??
+      aiStudioRepository.ensureRunExecutionLedgerAnchor({
+        ownerUserId: input.ownerUserId,
+        projectId: input.projectId,
+        runId: input.runId,
+      })
 
     // 2. Validar Motor de Dependências Visuais
     const graphRecord = aiStudioRepository.getVisualDependencyGraph(input.runId, input.ownerUserId)
@@ -347,6 +358,63 @@ export class FlowReferenceGenerationService {
       }
     }
 
+    // 2.2 Defesa em profundidade: bloquear contaminação cruzada de OUTRO artista já presente no grafo ANTES de sincronizar pranchas
+    const selectedArtistProfilePre = project.channelId
+      ? aiStudioRepository.getArtistProfileByChannel(project.channelId, input.ownerUserId)
+      : null
+    const allArtistProfilesPre = aiStudioRepository.listAllArtistProfiles(input.ownerUserId)
+    const otherArtistProfilesPre = allArtistProfilesPre.filter(
+      (p) => !project.channelId || p.channelId !== project.channelId,
+    )
+    const rawTargetNodePre = graphRecord.graph.nodes[refId]
+    if (rawTargetNodePre && otherArtistProfilesPre.length > 0) {
+      const rawPathsPre = rawTargetNodePre.upstreamRefIds
+        .map((uid) => graphRecord.graph.nodes[uid]?.currentLocalPath)
+        .filter((p): p is string => Boolean(p?.trim()))
+      const preContamCheck = validateArtistBindingForImageGeneration({
+        selectedChannelId: project.channelId ?? null,
+        selectedArtistProfile: selectedArtistProfilePre,
+        otherArtistProfiles: otherArtistProfilesPre,
+        targetKind: 'reference_image',
+        targetNodeKind: rawTargetNodePre.nodeKind,
+        requiresSingerIdentity: false,
+        requiresBandIdentity: false,
+        candidateIngredientPaths: rawPathsPre,
+        promptText: prompt,
+        fileExistsFn: (p) => fs.existsSync(p),
+      })
+      if (!preContamCheck.allowed) {
+        return {
+          status: 'conflict',
+          requestId: input.requestId,
+          error: {
+            code: preContamCheck.errorCode ?? 'CROSS_ARTIST_REFERENCE_CONTAMINATION_BLOCKED',
+            message: preContamCheck.message,
+          },
+          data: {
+            missingReferences: preContamCheck.missingReferences,
+            contaminatedPaths: preContamCheck.contaminatedPaths,
+            channelId: project.channelId ?? null,
+          },
+        }
+      }
+    }
+
+    // Sincronizar TODAS as raízes permanentes (CharacterSheet do cantor, CharacterSheets individuais dos músicos e BandSheet consolidada)
+    const permSync = syncPermanentIdentityRootsInGraph(graphRecord.graph, selectedArtistProfilePre)
+    if (permSync.changed) {
+      await withSerializedDbMutation(() => {
+        aiStudioRepository.saveVisualDependencyGraph({
+          ownerUserId: input.ownerUserId,
+          projectId: input.projectId,
+          runId: input.runId,
+          graph: graphRecord.graph,
+          flowProjectId: graphRecord.flowProjectId,
+          flowProjectTitle: graphRecord.flowProjectTitle,
+        })
+      })
+    }
+
     const readiness = checkReferenceGenerationReadiness(
       graphRecord.graph,
       refId,
@@ -370,16 +438,95 @@ export class FlowReferenceGenerationService {
       }
     }
 
-    if (readiness.requiredIngredientSources.length > 0 && input.uploadRightsConsented === false) {
+    // 2.4 Aplicar hierarquia obrigatória de ingredientes (CharacterSheet cantor/músico > BandSheet coletiva > novos looks > reforço)
+    const targetNodeForBinding = graphRecord.graph.nodes[refId]!
+    const selectedArtistProfile = project.channelId
+      ? aiStudioRepository.getArtistProfileByChannel(project.channelId, input.ownerUserId)
+      : null
+
+    const ingredientSelection = selectFlowIngredientsWithHierarchy({
+      targetKind: 'reference_image',
+      targetRefId: refId,
+      targetNodeKind: targetNodeForBinding.nodeKind,
+      graph: graphRecord.graph,
+      artistProfile: selectedArtistProfile,
+      rawUpstreamSources: readiness.requiredIngredientSources,
+      editExistingVersion: input.editExistingVersion,
+      promptText: prompt,
+      maxIngredients: input.maxIngredients ?? DEFAULT_FLOW_IMAGE_MAX_INGREDIENTS,
+      includeComplementaryFaceReinforcement: input.includeComplementaryFaceReinforcement ?? false,
+      fileExistsFn: (p) => fs.existsSync(p),
+    })
+
+    if (ingredientSelection.selected.length > 0 && input.uploadRightsConsented === false) {
       return {
         status: 'needs_approval',
         requestId: input.requestId,
         error: {
           code: 'UPLOAD_RIGHTS_CONSENT_REQUIRED',
-          message: `A referência "${refId}" exige upload de ${readiness.requiredIngredientSources.length} arquivo(s) de origem e requer consentimento explícito de direitos de upload.`,
+          message: `A referência "${refId}" exige upload de ${ingredientSelection.selected.length} arquivo(s) de origem e requer consentimento explícito de direitos de upload.`,
         },
       }
     }
+
+    // 2.5 Vinculação obrigatória ao cadastro do artista selecionado + proteção contra mistura de artistas (Seção 5)
+    const requiresSingerIdentity =
+      targetNodeForBinding.nodeKind === 'singer_wardrobe' ||
+      targetNodeForBinding.nodeKind === 'singer_character_sheet'
+    const requiresBandIdentity =
+      targetNodeForBinding.nodeKind === 'musician_wardrobe' ||
+      targetNodeForBinding.nodeKind === 'band_ensemble'
+    const allArtistProfiles = aiStudioRepository.listAllArtistProfiles(input.ownerUserId)
+    const otherArtistProfiles = allArtistProfiles.filter(
+      (p) => !project.channelId || p.channelId !== project.channelId,
+    )
+    const candidateIngredientPaths = ingredientSelection.selected.map((s) => s.localPath)
+    const hasGraphPermanentFileFallback =
+      !selectedArtistProfile &&
+      !input.requireArtistRegistryProfile &&
+      ingredientSelection.selected.some(
+        (s) =>
+          (s.sourceNodeKind === 'permanent_singer_identity' ||
+            s.sourceNodeKind === 'permanent_band_identity' ||
+            input.editExistingVersion === true) &&
+          fs.existsSync(s.localPath),
+      )
+
+    const artistBindingCheck = validateArtistBindingForImageGeneration({
+      selectedChannelId: project.channelId ?? null,
+      selectedArtistProfile,
+      otherArtistProfiles,
+      targetKind: 'reference_image',
+      targetNodeKind: targetNodeForBinding.nodeKind,
+      requiresSingerIdentity: requiresSingerIdentity && !hasGraphPermanentFileFallback,
+      requiresBandIdentity: requiresBandIdentity && !hasGraphPermanentFileFallback,
+      candidateIngredientPaths,
+      promptText: prompt,
+      fileExistsFn: (p) => fs.existsSync(p),
+    })
+
+    if (!artistBindingCheck.allowed) {
+      return {
+        status:
+          artistBindingCheck.errorCode === 'CROSS_ARTIST_REFERENCE_CONTAMINATION_BLOCKED'
+            ? 'conflict'
+            : 'needs_approval',
+        requestId: input.requestId,
+        error: {
+          code: artistBindingCheck.errorCode ?? 'MANDATORY_ARTIST_REFERENCE_MISSING',
+          message: artistBindingCheck.message,
+        },
+        data: {
+          missingReferences: artistBindingCheck.missingReferences,
+          contaminatedPaths: artistBindingCheck.contaminatedPaths,
+          channelId: project.channelId ?? null,
+        },
+      }
+    }
+
+    const selectedArtistOfficialKeys = selectedArtistProfile
+      ? collectAllArtistImagePathKeys(selectedArtistProfile)
+      : new Set<string>()
 
     // Criar ou retomar Job Assíncrono Persistente (Seção 7)
     let asyncJobId: string | null = null
@@ -412,25 +559,32 @@ export class FlowReferenceGenerationService {
     }
 
     // Conferir integridade SHA-256 em disco e preparar transporte ASSÍNCRONO auditado (Seção 3)
-    const verifiedIngredients: Array<
-      ReferenceSourceProvenance & {
-        uploadTransportPath: string
-        uploadTransportSha256: string
-        uploadTransportBytes: number
-        optimizedForCdp: boolean
-        transportAudit: ReferenceTransportAuditRecord
-      }
-    > = []
+    type VerifiedFlowIngredientItem = ReferenceSourceProvenance & {
+      label: string
+      fileName: string
+      ingredientType: SelectedFlowIngredient['ingredientType']
+      origin: SelectedFlowIngredient['origin']
+      hierarchyPriority: number
+      mandatoryOfficialIdentity: boolean
+      selectionReason: string
+      uploadTransportPath: string
+      uploadTransportSha256: string
+      uploadTransportBytes: number
+      optimizedForCdp: boolean
+      transportAudit: ReferenceTransportAuditRecord
+    }
+    const verifiedIngredients: VerifiedFlowIngredientItem[] = []
+    const seenIngredientSha = new Set<string>()
 
     const targetNode = graphRecord.graph.nodes[refId]!
-    for (const src of readiness.requiredIngredientSources) {
-      const diskInfo = sha256File(src.localPath)
-      if (diskInfo.sha256 !== src.sha256) {
+    for (const sel of ingredientSelection.selected) {
+      const diskInfo = sha256File(sel.localPath)
+      if (sel.expectedSha256 && diskInfo.sha256 !== sel.expectedSha256) {
         if (asyncJobId) {
           await this.asyncJobManager.failJob({
             jobId: asyncJobId,
             errorCode: 'UPSTREAM_SOURCE_HASH_MISMATCH',
-            errorMessage: `Hash divergente em ${path.basename(src.localPath)}`,
+            errorMessage: `Hash divergente em ${path.basename(sel.localPath)}`,
           })
         }
         return {
@@ -438,15 +592,28 @@ export class FlowReferenceGenerationService {
           requestId: input.requestId,
           error: {
             code: 'UPSTREAM_SOURCE_HASH_MISMATCH',
-            message: `O arquivo de origem "${path.basename(src.localPath)}" (${src.sourceRefId}) foi modificado em disco (hash esperado ${src.sha256.slice(0, 12)}, atual ${diskInfo.sha256.slice(0, 12)}).`,
+            message: `O arquivo de origem "${path.basename(sel.localPath)}" (${sel.refId}) foi modificado em disco (hash esperado ${sel.expectedSha256.slice(0, 12)}, atual ${diskInfo.sha256.slice(0, 12)}).`,
           },
         }
       }
+      if (seenIngredientSha.has(diskInfo.sha256)) {
+        continue
+      }
+      seenIngredientSha.add(diskInfo.sha256)
+
+      const normalizedNodeKind: VisualReferenceNodeKind =
+        sel.sourceNodeKind === 'official_artist_asset'
+          ? sel.ingredientType.startsWith('singer_')
+            ? 'permanent_singer_identity'
+            : sel.ingredientType === 'official_instrument' || sel.ingredientType === 'official_microphone'
+              ? 'vehicle_or_prop'
+              : 'permanent_band_identity'
+          : sel.sourceNodeKind
 
       const transportAudit = await prepareAuditedReferenceTransport({
-        sourceRefId: src.sourceRefId,
-        sourceNodeKind: src.sourceNodeKind,
-        canonicalPath: src.localPath,
+        sourceRefId: sel.refId,
+        sourceNodeKind: normalizedNodeKind,
+        canonicalPath: sel.localPath,
         expectedCanonicalSha256: diskInfo.sha256,
         projectRootDir,
         transportConfig: input.transportConfig,
@@ -455,26 +622,27 @@ export class FlowReferenceGenerationService {
       await withSerializedDbMutation(() => {
         const regItem = flowImagesRegistry.registerImage({
           projectId: input.projectId,
-          localPath: src.localPath,
-          name: `${src.sourceRefId} (v${src.version})`,
+          localPath: sel.localPath,
+          name: `${sel.refId} (v${sel.version})`,
           tagKey: null,
-          type: inferFlowRefTypeForNode(src.sourceNodeKind),
+          type: inferFlowRefTypeForNode(normalizedNodeKind),
           origin: 'flow_tag',
           approvalStatus:
-            src.sourceNodeKind === 'permanent_singer_identity' ||
-            src.sourceNodeKind === 'permanent_band_identity'
+            sel.origin === 'user_official' ||
+              normalizedNodeKind === 'permanent_singer_identity' ||
+              normalizedNodeKind === 'permanent_band_identity'
               ? 'approved'
               : 'pending',
           reusable: true,
         })
         flowImagesRegistry.updateImageMeta(regItem.id, { uploadRightsConsented: true })
-        if (transportAudit.dispatchedToProvider.filePath !== path.resolve(src.localPath)) {
+        if (transportAudit.dispatchedToProvider.filePath !== path.resolve(sel.localPath)) {
           const regTransport = flowImagesRegistry.registerImage({
             projectId: input.projectId,
             localPath: transportAudit.dispatchedToProvider.filePath,
-            name: `${src.sourceRefId} (v${src.version} CDP transport)`,
+            name: `${sel.refId} (v${sel.version} CDP transport)`,
             tagKey: null,
-            type: inferFlowRefTypeForNode(src.sourceNodeKind),
+            type: inferFlowRefTypeForNode(normalizedNodeKind),
             origin: 'flow_tag',
             approvalStatus: 'pending',
             reusable: false,
@@ -484,8 +652,19 @@ export class FlowReferenceGenerationService {
       })
 
       verifiedIngredients.push({
-        ...src,
+        sourceRefId: sel.refId,
+        sourceNodeKind: normalizedNodeKind,
+        localPath: sel.localPath,
+        sha256: diskInfo.sha256,
+        version: sel.version,
         uploadRightsConsented: true,
+        label: sel.label,
+        fileName: sel.fileName,
+        ingredientType: sel.ingredientType,
+        origin: sel.origin,
+        hierarchyPriority: sel.hierarchyPriority,
+        mandatoryOfficialIdentity: sel.mandatoryOfficialIdentity,
+        selectionReason: sel.selectionReason,
         uploadTransportPath: transportAudit.dispatchedToProvider.filePath,
         uploadTransportSha256: transportAudit.dispatchedToProvider.sha256,
         uploadTransportBytes: transportAudit.dispatchedToProvider.bytes,
@@ -571,9 +750,9 @@ export class FlowReferenceGenerationService {
       const ensureRes = alreadyHealthy
         ? { started: false, alreadyRunning: true, installDir: null, logPath: null }
         : await this.serviceManager.ensureStarted({
-            httpUrl: this.httpUrl,
-            timeoutMs: 60_000,
-          })
+          httpUrl: this.httpUrl,
+          timeoutMs: 60_000,
+        })
       if (!ensureRes.started && !ensureRes.alreadyRunning) {
         const unavailMsg =
           ensureRes.error || 'Serviço FlowPilot local não respondeu em 127.0.0.1:47820.'
@@ -603,10 +782,36 @@ export class FlowReferenceGenerationService {
           !isReconcilingInFlightRequest &&
           Boolean(this.provider.runSelftest) &&
           (input.verifyDomSelectors ?? this.verifyDomSelectorsOnStart)
-        const selftestReport =
-          shouldRunSelftest && this.provider.runSelftest
-            ? await this.provider.runSelftest()
-            : null
+        let selftestReport: FlowPilotSelftestReport | null = null
+        if (shouldRunSelftest && this.provider.runSelftest) {
+          for (let attempt = 1; attempt <= 3; attempt += 1) {
+            try {
+              selftestReport = await this.provider.runSelftest()
+            } catch (stErr) {
+              const stMsg = stErr instanceof Error ? stErr.message : String(stErr ?? '')
+              if (
+                /abort|timeout|timed?\s*out|excedeu\s+o\s+tempo\s+limite|fetch\s+failed|econnrefused|econnreset|socket|502|503|504/i.test(
+                  stMsg,
+                )
+              ) {
+                selftestReport = {
+                  passed: false,
+                  transientError: true,
+                  checks: [],
+                  message: `Falha temporária de comunicação durante verificação DOM (${stMsg || 'tempo limite'}).`,
+                }
+              } else {
+                throw stErr
+              }
+            }
+            if (selftestReport.passed || selftestReport.busyWithRunningJob || !selftestReport.transientError) {
+              break
+            }
+            if (attempt < 3) {
+              await new Promise((r) => setTimeout(r, 1_500 * attempt))
+            }
+          }
+        }
 
         const activeRevision = compatStore.getActiveRevision()
         const compatCheck = evaluateFlowPilotCompatibility({
@@ -617,29 +822,50 @@ export class FlowReferenceGenerationService {
           selftestReport,
         })
 
+        const isTransientOrBusyCompat =
+          compatCheck.errorCode === 'FLOW_SESSION_BUSY' ||
+          compatCheck.errorCode === 'FLOW_SELFTEST_TRANSIENT_ERROR'
+
         const selftestLike = selftestReport
           ? {
-              passed: selftestReport.passed,
-              checks: selftestReport.checks.map((c) => ({ name: c.name, passed: c.passed, detail: c.detail })),
-            }
+            passed: selftestReport.passed,
+            checks: selftestReport.checks.map((c) => ({ name: c.name, passed: c.passed, detail: c.detail })),
+          }
           : null
         const domClassification: FlowFailureClassification | null = selftestLike
           ? classifyFlowSelftest(selftestLike)
           : null
-        if (!compatCheck.compatible || selftestLike) {
+        if ((!compatCheck.compatible && !isTransientOrBusyCompat) || (selftestLike && !isTransientOrBusyCompat)) {
           compatStore.recordCheck({
             compatible: compatCheck.compatible,
             category: compatCheck.compatible
               ? 'none'
               : (domClassification && domClassification.category !== 'none'
-                  ? domClassification.category
-                  : 'selector_incompatibility'),
+                ? domClassification.category
+                : 'selector_incompatibility'),
             failedChecks: domClassification?.failedChecks ?? compatCheck.details.unmatchedRules,
             revision: activeRevision,
           })
         }
 
         if (!compatCheck.compatible) {
+          if (isTransientOrBusyCompat) {
+            if (asyncJobId) {
+              await this.asyncJobManager.failJob({
+                jobId: asyncJobId,
+                errorCode: compatCheck.errorCode!,
+                errorMessage: compatCheck.message,
+              })
+            }
+            return {
+              status: 'retryable_error',
+              requestId: input.requestId,
+              error: {
+                code: compatCheck.errorCode!,
+                message: compatCheck.message,
+              },
+            }
+          }
           let briefPath: string | null = null
           try {
             const dir = path.join(compatStore.getDir(), 'diagnostics')
@@ -693,13 +919,13 @@ export class FlowReferenceGenerationService {
       const doctor = this.provider.runDoctor
         ? await this.provider.runDoctor()
         : {
-            chromeRunning: true,
-            connected: true,
-            signedIn: true,
-            profileDir: null,
-            message: 'OK',
-            acceptUploadRights: false,
-          }
+          chromeRunning: true,
+          connected: true,
+          signedIn: true,
+          profileDir: null,
+          message: 'OK',
+          acceptUploadRights: false,
+        }
 
       if (!doctor.connected || !doctor.signedIn) {
         const authMsg =
@@ -738,20 +964,109 @@ export class FlowReferenceGenerationService {
       if ((caps.image.models?.length ?? 0) === 0) {
         caps = await this.provider.capabilities({ forceRefresh: true, probeMode: 'quick' })
       }
+      // Se o provedor declarar um teto menor de ingredientes (ex.: 4 ou 3), aplica por relevância SEM descartar identidade oficial silenciosamente
+      const providerMaxRefs =
+        typeof caps.maxReferenceImages === 'number' && caps.maxReferenceImages > 0
+          ? caps.maxReferenceImages
+          : null
+      if (providerMaxRefs != null && verifiedIngredients.length > providerMaxRefs) {
+        const dropped = verifiedIngredients.splice(providerMaxRefs)
+        for (const d of dropped) {
+          if (d.mandatoryOfficialIdentity) {
+            ingredientSelection.officialIdentityPreserved = false
+          }
+          ingredientSelection.deferredByLimit.push({
+            refId: d.sourceRefId,
+            label: d.label,
+            fileName: d.fileName,
+            ingredientType: d.ingredientType,
+            origin: d.origin,
+            originalPath: d.localPath,
+            mandatoryOfficialIdentity: d.mandatoryOfficialIdentity,
+            deferReason: `Limite do provedor Google Flow (${providerMaxRefs} ingredientes) aplicado mantendo identidades oficiais prioritárias.`,
+          })
+        }
+        ingredientSelection.maxIngredientsApplied = providerMaxRefs
+        ingredientSelection.warnings.push(
+          `FLOW_PROVIDER_INGREDIENT_CAP_APPLIED: Limite de ${providerMaxRefs} ingredientes aplicado; ${dropped.length} item(ns) secundário(s) adiado(s) (${dropped.map((x) => x.fileName).join(', ')}).`,
+        )
+      }
       const creditsSnapshot = this.provider.getCredits ? await this.provider.getCredits(true) : caps.credits
       const priorFlowBalanceBefore =
         isReconcilingInFlightRequest &&
-        typeof existingLedgerForRequest?.metadata?.flowBalanceBefore === 'number'
+          typeof existingLedgerForRequest?.metadata?.flowBalanceBefore === 'number'
           ? existingLedgerForRequest.metadata.flowBalanceBefore
           : null
       const flowBalanceBefore =
         priorFlowBalanceBefore ?? creditsSnapshot?.flowBalance?.credits ?? null
 
-      const availableImageModels = caps.image.models ?? []
-      const chosenModelOption = input.imageModel
-        ? availableImageModels.find((m) => m.id === input.imageModel || m.label === input.imageModel)
-        : (availableImageModels.find((m) => /nano banana pro|nano banana 2\.1/i.test(m.id)) ??
-          availableImageModels[0])
+      const liveDiscoveredImageModels =
+        caps.image.discoveredModels && caps.image.discoveredModels.length > 0
+          ? caps.image.discoveredModels
+          : (caps.image.models ?? [])
+      const explicitRequestedModel = input.imageModel?.trim() || ''
+      const requireQuotedCost = input.requireProviderQuotedCost !== false
+      const effectiveExpectedFreeOnly = Boolean(input.expectedFreeOnly)
+
+      let chosenModelOption: (typeof liveDiscoveredImageModels)[number] | undefined
+      if (explicitRequestedModel) {
+        const strictRes = resolveStrictRequestedImageModel(
+          explicitRequestedModel,
+          liveDiscoveredImageModels,
+          {
+            requireConfirmedCost: requireQuotedCost && !isReconcilingInFlightRequest,
+            expectedFreeOnly: effectiveExpectedFreeOnly && !isReconcilingInFlightRequest,
+          },
+        )
+        if (!strictRes.ok) {
+          if (asyncJobId) {
+            await this.asyncJobManager.failJob({
+              jobId: asyncJobId,
+              errorCode: strictRes.code,
+              errorMessage: strictRes.message,
+            })
+          }
+          return {
+            status: strictRes.code === 'FREE_MODALITY_BECAME_PAID' ? 'needs_approval' : 'fatal_error',
+            requestId: input.requestId,
+            error: {
+              code: strictRes.code,
+              message: strictRes.message,
+            },
+            data: {
+              requestedModel: strictRes.requestedModel,
+              availableImageModels: strictRes.availableModels,
+              quotedCredits: strictRes.quotedCredits ?? null,
+              noAutomaticFallbackApplied: true,
+            },
+          }
+        }
+        chosenModelOption = strictRes.model
+      } else {
+        chosenModelOption =
+          liveDiscoveredImageModels.find(
+            (m) => m.id.toLowerCase() === DEFAULT_AI_STUDIO_IMAGE_MODEL.toLowerCase(),
+          ) ??
+          liveDiscoveredImageModels.find((m) => /nano banana pro|nano banana 2\.1/i.test(m.id)) ??
+          liveDiscoveredImageModels[0]
+        if (!chosenModelOption) {
+          const noModelMsg =
+            'Nenhum modelo de imagem está disponível no Google Flow / FlowPilot no momento. Nenhuma geração foi enviada.'
+          if (asyncJobId) {
+            await this.asyncJobManager.failJob({
+              jobId: asyncJobId,
+              errorCode: 'FLOW_IMAGE_MODEL_UNAVAILABLE',
+              errorMessage: noModelMsg,
+            })
+          }
+          return {
+            status: 'fatal_error',
+            requestId: input.requestId,
+            error: { code: 'FLOW_IMAGE_MODEL_UNAVAILABLE', message: noModelMsg },
+          }
+        }
+      }
+      const availableImageModels = liveDiscoveredImageModels
 
       let providerQuotedPerImage: number | null = null
       if (chosenModelOption && typeof chosenModelOption.credits === 'number') {
@@ -768,11 +1083,11 @@ export class FlowReferenceGenerationService {
       }
 
       if (
-        input.requireProviderQuotedCost &&
+        requireQuotedCost &&
         !isReconcilingInFlightRequest &&
         (providerQuotedPerImage == null || !Number.isFinite(providerQuotedPerImage))
       ) {
-        const unknownCostMsg = `Custo por imagem do modelo "${chosenModelOption?.id ?? input.imageModel ?? 'padrão'}" não foi identificado pelo provedor antes da submissão. Geração interrompida sem reservar créditos nem clicar no Google Flow.`
+        const unknownCostMsg = `Custo por imagem do modelo "${chosenModelOption?.id ?? input.imageModel ?? 'padrão'}" não pôde ser verificado no FlowPilot (custo desconhecido ≠ gratuito). Geração bloqueada sem reservar créditos nem clicar no Google Flow.`
         if (asyncJobId) {
           await this.asyncJobManager.failJob({
             jobId: asyncJobId,
@@ -793,47 +1108,43 @@ export class FlowReferenceGenerationService {
         }
       }
 
-      const effectiveUnitReserve =
-        providerQuotedPerImage != null
-          ? providerQuotedPerImage
-          : (input.fallbackCreditsPerImageIfUnquoted ?? 5)
-      const reservedCreditsForJob = isReconcilingInFlightRequest
-        ? (existingLedgerForRequest?.reservedCredits ?? Number((effectiveUnitReserve * variants).toFixed(4)))
-        : Number((effectiveUnitReserve * variants).toFixed(4))
-
-      const freshSummary = aiStudioRepository.getApprovalLedgerSummary(input.approval.id)
-      const projectedCredits = isReconcilingInFlightRequest
-        ? freshSummary.committedOrReservedCredits
-        : Number((freshSummary.committedOrReservedCredits + reservedCreditsForJob).toFixed(4))
-
       if (
-        input.approval.maxFlowCredits != null &&
-        projectedCredits > input.approval.maxFlowCredits
+        effectiveExpectedFreeOnly &&
+        !isReconcilingInFlightRequest &&
+        providerQuotedPerImage != null &&
+        providerQuotedPerImage > 0
       ) {
-        const budgetMsg = `Custo consultado no provedor (${reservedCreditsForJob} créditos para ${variants} imagem(ns)) somado ao acumulado (${freshSummary.committedOrReservedCredits} créditos) excede o teto autorizado de ${input.approval.maxFlowCredits} créditos. Produção interrompida sem aumento automático de orçamento.`
+        const becamePaidMsg = `A modalidade "${chosenModelOption?.id ?? input.imageModel ?? 'imagem'}" deixou de ser gratuita no Google Flow (custo atual: ${providerQuotedPerImage} créditos/imagem) e a autorização atual não permite cobrança. Fila pausada sem consumir créditos.`
         if (asyncJobId) {
           await this.asyncJobManager.failJob({
             jobId: asyncJobId,
-            errorCode: 'BUDGET_CREDITS_EXCEEDED',
-            errorMessage: budgetMsg,
+            errorCode: 'FREE_MODALITY_BECAME_PAID',
+            errorMessage: becamePaidMsg,
           })
         }
         return {
           status: 'needs_approval',
           requestId: input.requestId,
-          error: {
-            code: 'BUDGET_CREDITS_EXCEEDED',
-            message: budgetMsg,
-          },
-          cost: {
-            estimatedCredits: reservedCreditsForJob,
-            cumulativeReservedCredits: freshSummary.committedOrReservedCredits,
+          error: { code: 'FREE_MODALITY_BECAME_PAID', message: becamePaidMsg },
+          data: {
+            requestedModel: chosenModelOption?.id ?? input.imageModel ?? null,
+            quotedCredits: providerQuotedPerImage,
+            noAutomaticFallbackApplied: true,
           },
         }
       }
 
+      const effectiveUnitReserve =
+        providerQuotedPerImage != null
+          ? providerQuotedPerImage
+          : (input.fallbackCreditsPerImageIfUnquoted ?? 0)
+      const reservedCreditsForJob = isReconcilingInFlightRequest
+        ? (existingLedgerForRequest?.reservedCredits ?? Number((effectiveUnitReserve * variants).toFixed(4)))
+        : Number((effectiveUnitReserve * variants).toFixed(4))
+
       if (
         !isReconcilingInFlightRequest &&
+        reservedCreditsForJob > 0 &&
         flowBalanceBefore != null &&
         flowBalanceBefore < reservedCreditsForJob
       ) {
@@ -864,7 +1175,7 @@ export class FlowReferenceGenerationService {
       const desiredNewProjectTitle =
         input.flowNewProjectTitle?.trim() ||
         graphRecord.flowProjectTitle ||
-        'Atlas PoC-4A Isolated — Barulho Que Ele Fez'
+        `Atlas AI Studio — ${project.name}`
 
       const projectsBeforeIds = new Set<string>()
       if (!boundFlowProjectId && this.provider.listFlowProjects) {
@@ -937,7 +1248,7 @@ export class FlowReferenceGenerationService {
           this.provider.listProjectMedia &&
           this.provider.downloadExistingMedia
         ) {
-          const allLedgerRows = aiStudioRepository.listCostLedgerByApproval(input.approval.id)
+          const allLedgerRows = aiStudioRepository.listCostLedgerByRun(input.runId)
           const alreadyClaimedMediaIds = new Set<string>()
           for (const row of allLedgerRows) {
             if (row.status !== 'committed') continue
@@ -1006,66 +1317,15 @@ export class FlowReferenceGenerationService {
       }
 
       if (!isReconcilingInFlightRequest) {
-        // 7. Reservar créditos e contagem de imagens atomicamente no ledger ANTES de POST /jobs
+        // 7. Registra a operação atomicamente no ledger de monitoramento financeiro ANTES de POST /jobs (sem tetos manuais)
         const atomicReservation = await withSerializedDbMutation(() => {
-          // A revogação/expiração é aplicada na MESMA fila serializada do controle de orçamento
-          const approvalStateNow = aiStudioRepository.getApprovalStatus(input.approval.id)
-          if (approvalStateNow === 'revoked' || approvalStateNow === 'expired') {
-            return {
-              ok: false as const,
-              code: approvalStateNow === 'revoked' ? 'AUTHORIZATION_REVOKED' : 'AUTHORIZATION_EXPIRED',
-              message: `A autorização ${input.approval.id} está ${approvalStateNow === 'revoked' ? 'revogada' : 'expirada'}; nenhuma nova reserva financeira é permitida.`,
-            }
-          }
-          const latestSummary = aiStudioRepository.getApprovalLedgerSummary(input.approval.id)
-          if (
-            input.approval.maxReferences != null &&
-            !latestSummary.distinctReferenceIds.includes(refId) &&
-            latestSummary.distinctReferencesCount + 1 > input.approval.maxReferences
-          ) {
-            return {
-              ok: false as const,
-              code: 'MAX_REFERENCES_LIMIT_REACHED',
-              message: `Limite máximo de ${input.approval.maxReferences} referências atingido.`,
-            }
-          }
-          if (
-            input.approval.maxGeneratedImages != null &&
-            latestSummary.totalGeneratedImagesCount + variants > input.approval.maxGeneratedImages
-          ) {
-            return {
-              ok: false as const,
-              code: 'MAX_GENERATED_IMAGES_LIMIT_REACHED',
-              message: `Teto máximo de ${input.approval.maxGeneratedImages} imagens atingido.`,
-            }
-          }
-          const latestProjected = Number(
-            (latestSummary.committedOrReservedCredits + reservedCreditsForJob).toFixed(4),
-          )
-          if (
-            input.approval.maxFlowCredits != null &&
-            latestProjected > input.approval.maxFlowCredits
-          ) {
-            return {
-              ok: false as const,
-              code: 'BUDGET_CREDITS_EXCEEDED',
-              message: `Teto máximo de ${input.approval.maxFlowCredits} créditos atingido.`,
-            }
-          }
-
-          const maxRemainingCredits =
-            input.approval.maxFlowCredits != null
-              ? Math.max(
-                  1,
-                  Math.floor(input.approval.maxFlowCredits - latestSummary.committedOrReservedCredits),
-                )
-              : 20
+          const maxRemainingCredits = Math.max(20, Math.ceil(reservedCreditsForJob))
 
           aiStudioRepository.reserveCostLedgerEntry({
             ownerUserId: input.ownerUserId,
             projectId: input.projectId,
             runId: input.runId,
-            approvalId: input.approval.id,
+            approvalId: ledgerAnchor.id,
             requestId: input.requestId,
             toolName: 'flow_generate_image',
             referenceId: refId,
@@ -1089,24 +1349,6 @@ export class FlowReferenceGenerationService {
 
           return { ok: true as const, maxRemainingCredits }
         })
-
-        if (!atomicReservation.ok) {
-          if (asyncJobId) {
-            await this.asyncJobManager.failJob({
-              jobId: asyncJobId,
-              errorCode: atomicReservation.code,
-              errorMessage: atomicReservation.message,
-            })
-          }
-          return {
-            status: 'needs_approval',
-            requestId: input.requestId,
-            error: {
-              code: atomicReservation.code,
-              message: atomicReservation.message,
-            },
-          }
-        }
         ledgerReserved = true
 
         if (asyncJobId) {
@@ -1420,8 +1662,10 @@ export class FlowReferenceGenerationService {
           dlInfo = await this.provider.downloadAsset(assetRef, absTarget)
           remoteMediaId =
             typeof assetRef.metadata?.mediaId === 'string' ? assetRef.metadata.mediaId : assetRef.id
-          if (typeof assetRef.metadata?.modelUsed === 'string') {
-            itemModelUsed = assetRef.metadata.modelUsed
+          if (typeof finalJob?.modelUsed === 'string' && finalJob.modelUsed.trim()) {
+            itemModelUsed = finalJob.modelUsed.trim()
+          } else if (typeof assetRef.metadata?.modelUsed === 'string' && assetRef.metadata.modelUsed.trim()) {
+            itemModelUsed = assetRef.metadata.modelUsed.trim()
           }
 
           // Defesa em profundidade contra corrida de upload no grid: um arquivo enviado pelo usuário não tem menu 4K
@@ -1561,14 +1805,22 @@ export class FlowReferenceGenerationService {
           ? Math.max(0, flowBalanceBefore - flowBalanceAfter)
           : null
 
-      const actualCreditsConsumed =
-        finalJob && typeof finalJob.creditsUsed === 'number'
+      const jobReportedCredits =
+        finalJob && typeof finalJob.creditsUsed === 'number' && Number.isFinite(finalJob.creditsUsed)
           ? finalJob.creditsUsed
-          : providerQuotedPerImage != null
-            ? Number((providerQuotedPerImage * downloadedRecords.length).toFixed(4))
-            : balanceDelta != null
-              ? balanceDelta
-              : reservedCreditsForJob
+          : null
+      const actualCreditsConsumed =
+        jobReportedCredits != null && jobReportedCredits > 0
+          ? jobReportedCredits
+          : balanceDelta != null && balanceDelta > 0
+            ? balanceDelta
+            : jobReportedCredits != null
+              ? jobReportedCredits
+              : providerQuotedPerImage != null
+                ? Number((providerQuotedPerImage * downloadedRecords.length).toFixed(4))
+                : balanceDelta != null
+                  ? balanceDelta
+                  : reservedCreditsForJob
 
       const primaryImg = downloadedRecords[0]!
       const lineageUpdate = recordGeneratedReferenceInGraph(graphRecord.graph, {
@@ -1610,6 +1862,37 @@ export class FlowReferenceGenerationService {
 
       const processingDurationMs = Date.now() - startedAtMs
 
+      const sentReferencesAudit: SentFlowReferenceAuditEntry[] = verifiedIngredients.map((s) => {
+        const normOrig = path.resolve(s.localPath).replace(/\//g, '\\').replace(/\\+/g, '\\').toLowerCase()
+        const isOfficial =
+          s.origin === 'user_official' ||
+          s.sourceNodeKind === 'permanent_singer_identity' ||
+          s.sourceNodeKind === 'permanent_band_identity' ||
+          selectedArtistOfficialKeys.has(normOrig)
+        return {
+          refId: s.sourceRefId,
+          label: s.label || graphRecord.graph.nodes[s.sourceRefId]?.label || s.sourceRefId,
+          fileName: s.fileName || path.basename(s.localPath),
+          ingredientType: s.ingredientType,
+          sourceRole: s.sourceNodeKind,
+          origin: isOfficial ? 'user_official' : 'project_derived',
+          hierarchyPriority: s.hierarchyPriority,
+          mandatoryOfficialIdentity: s.mandatoryOfficialIdentity,
+          selectionReason: s.selectionReason,
+          belongsToChannelId: project.channelId ?? null,
+          originalPath: s.localPath,
+          originalSha256: s.sha256,
+          dispatchedPath: s.uploadTransportPath,
+          dispatchedSha256: s.uploadTransportSha256,
+          usedCdpDerivative: s.optimizedForCdp,
+        }
+      })
+
+      const combinedAuditWarnings = [
+        ...artistBindingCheck.warnings,
+        ...ingredientSelection.warnings,
+      ]
+
       const updatedSummary = await withSerializedDbMutation(
         () => {
           aiStudioRepository.saveVisualDependencyGraph({
@@ -1619,6 +1902,22 @@ export class FlowReferenceGenerationService {
             graph: lineageUpdate.nextGraph,
             flowProjectId: boundFlowProjectId,
             flowProjectTitle: desiredNewProjectTitle,
+          })
+
+          aiStudioRepository.saveGenerationReferenceAudit({
+            ownerUserId: input.ownerUserId,
+            projectId: input.projectId,
+            runId: input.runId,
+            channelId: project.channelId ?? null,
+            artistProfileId: selectedArtistProfile?.id ?? null,
+            requestId: input.requestId,
+            targetKind: 'reference_image',
+            targetRefOrSceneId: refId,
+            provider: 'google_flow_flowpilot',
+            referencesSent: sentReferencesAudit,
+            crossArtistCheckPassed: true,
+            officialPriorityEnforced: ingredientSelection.officialIdentityPreserved,
+            missingMandatoryWarnings: combinedAuditWarnings,
           })
 
           if (input.editExistingVersion || input.revisionReason) {
@@ -1663,6 +1962,9 @@ export class FlowReferenceGenerationService {
               recoveredFromCloudMedia,
               jobReportedCredits: finalJob?.creditsUsed ?? null,
               processingDurationMs,
+              sentReferencesAudit,
+              artistChannelId: project.channelId ?? null,
+              artistProfileId: selectedArtistProfile?.id ?? null,
               transportAudits: verifiedIngredients.map((s) => s.transportAudit),
               downloadedFiles: downloadedRecords.map((d) => ({
                 relativePath: d.relativePath,
@@ -1676,7 +1978,7 @@ export class FlowReferenceGenerationService {
             },
           })
 
-          return aiStudioRepository.getApprovalLedgerSummary(input.approval.id)
+          return aiStudioRepository.getApprovalLedgerSummary(ledgerAnchor.id)
         },
         { flush: true },
       )
@@ -1727,7 +2029,13 @@ export class FlowReferenceGenerationService {
           uploadedIngredients: verifiedIngredients.map((s) => ({
             sourceRefId: s.sourceRefId,
             sourceNodeKind: s.sourceNodeKind,
-            fileName: path.basename(s.localPath),
+            label: s.label,
+            fileName: s.fileName || path.basename(s.localPath),
+            ingredientType: s.ingredientType,
+            origin: s.origin,
+            hierarchyPriority: s.hierarchyPriority,
+            mandatoryOfficialIdentity: s.mandatoryOfficialIdentity,
+            selectionReason: s.selectionReason,
             localPath: s.localPath,
             sha256: s.sha256,
             version: s.version,
@@ -1738,6 +2046,12 @@ export class FlowReferenceGenerationService {
             uploadTransportBytes: s.uploadTransportBytes,
             transportAudit: s.transportAudit,
           })),
+          ingredientSelectionAudit: {
+            maxIngredientsApplied: ingredientSelection.maxIngredientsApplied,
+            officialIdentityPreserved: ingredientSelection.officialIdentityPreserved,
+            deferredByLimit: ingredientSelection.deferredByLimit,
+            warnings: combinedAuditWarnings,
+          },
           generatedImages: downloadedRecords,
           humanApprovalGovernance: {
             approvalStatus: 'pending',

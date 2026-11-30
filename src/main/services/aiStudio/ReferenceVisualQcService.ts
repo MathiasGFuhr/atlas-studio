@@ -1,0 +1,834 @@
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import type {
+  ArtistIdentityProfile,
+  VisualBibleDocument,
+} from '../../../shared/aiStudio/types'
+import type {
+  ReferenceVisualQcCheckCategory,
+  ReferenceVisualQcCriterionResult,
+  ReferenceVisualQcReport,
+  VisualDependencyGraphState,
+  VisualReferenceDependencyNode,
+} from '../../../shared/aiStudio/visualDependencyEngine'
+import {
+  DEFAULT_FLOW_IMAGE_MAX_INGREDIENTS,
+  selectFlowIngredientsWithHierarchy,
+  type SceneIngredientCategory,
+  type SelectedFlowIngredient,
+} from '../../../shared/aiStudio/flowIngredientHierarchy'
+import { AntigravityService } from '../antigravity/AntigravityService'
+import { logger } from '../logging/logger'
+import { ensureAiStudioProjectLayout, resolveSafeProjectPath } from './projectWorkspaceLayout'
+
+export interface ReferenceVisualQcInput {
+  projectRootDir: string
+  runId: string
+  node: VisualReferenceDependencyNode
+  graph: VisualDependencyGraphState
+  visualBible: VisualBibleDocument | null
+  artistProfile: ArtistIdentityProfile | null
+  generatedImagePath: string
+  generatedSha256: string
+  attemptNumber: number
+}
+
+export interface ReferenceVisualQcResult {
+  report: ReferenceVisualQcReport
+  correctedPrompt: string | null
+}
+
+export interface ReferenceVisualQcEvaluator {
+  evaluateReferenceImage(input: ReferenceVisualQcInput): Promise<ReferenceVisualQcResult>
+}
+
+export type SceneFrameVisualQcCheckCategory =
+  | 'facial_identity_hair_beard'
+  | 'tattoos_and_anatomy'
+  | 'wardrobe_continuity'
+  | 'scenario_and_perspective'
+  | 'microphone_and_instruments'
+  | 'positioning_and_framing'
+  | 'artifacts_and_unwanted_characters'
+
+export interface SceneFrameVisualQcCriterionResult {
+  category: SceneFrameVisualQcCheckCategory
+  applicable: boolean
+  passed: boolean
+  notes: string
+}
+
+export interface SceneFrameVisualQcReport {
+  inspectedAt: string
+  sceneId: string
+  sceneNumber: number
+  sceneCategory: SceneIngredientCategory
+  inspectedVersion: number
+  inspectedSha256: string
+  decision: 'approved' | 'rejected'
+  overallScore: number
+  artistDecharacterized: boolean
+  blocksLtx25: boolean
+  summary: string
+  rejectionReasons: string[]
+  checkedCriteria: SceneFrameVisualQcCriterionResult[]
+  recommendedPromptPatch?: string | null
+  inspectedBy: 'antigravity_multimodal_scene_qc'
+  comparedReferences: Array<{
+    refId: string
+    alias: string
+    fileName: string
+    ingredientType: string
+  }>
+}
+
+export interface SceneFrameVisualQcInput {
+  projectRootDir: string
+  runId: string
+  sceneId: string
+  sceneNumber: number
+  sceneCategory: SceneIngredientCategory
+  version: number
+  generatedImagePath: string
+  generatedSha256: string
+  promptUsed: string
+  framing?: string
+  cameraAngle?: string
+  spatialPosition?: string
+  participants?: string[]
+  instruments?: string[]
+  sceneQcCriteria?: string[]
+  referenceIngredients: SelectedFlowIngredient[]
+  visualBible: VisualBibleDocument | null
+  artistProfile: ArtistIdentityProfile | null
+}
+
+export interface SceneFrameVisualQcResult {
+  report: SceneFrameVisualQcReport
+  correctedPrompt: string | null
+}
+
+export interface SceneFrameVisualQcEvaluator {
+  evaluateSceneFrameImage(input: SceneFrameVisualQcInput): Promise<SceneFrameVisualQcResult>
+}
+
+const SCENE_FRAME_QC_CATEGORIES: SceneFrameVisualQcCheckCategory[] = [
+  'facial_identity_hair_beard',
+  'tattoos_and_anatomy',
+  'wardrobe_continuity',
+  'scenario_and_perspective',
+  'microphone_and_instruments',
+  'positioning_and_framing',
+  'artifacts_and_unwanted_characters',
+]
+
+const SCENE_FRAME_QC_JSON_SCHEMA = {
+  type: 'object',
+  properties: {
+    decision: { type: 'string', enum: ['approved', 'rejected'] },
+    overallScore: { type: 'number' },
+    artistDecharacterized: { type: 'boolean' },
+    summary: { type: 'string' },
+    rejectionReasons: { type: 'array', items: { type: 'string' } },
+    checkedCriteria: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          category: { type: 'string', enum: SCENE_FRAME_QC_CATEGORIES },
+          applicable: { type: 'boolean' },
+          passed: { type: 'boolean' },
+          notes: { type: 'string' },
+        },
+        required: ['category', 'applicable', 'passed', 'notes'],
+      },
+    },
+    correctedPrompt: { type: 'string' },
+  },
+  required: [
+    'decision',
+    'overallScore',
+    'artistDecharacterized',
+    'summary',
+    'rejectionReasons',
+    'checkedCriteria',
+  ],
+}
+
+const QC_CATEGORIES: ReferenceVisualQcCheckCategory[] = [
+  'facial_identity',
+  'tattoos_and_anatomy',
+  'wardrobe_bible_fidelity',
+  'official_instruments',
+  'custom_microphone',
+  'scenario_architecture',
+  'four_perspectives_continuity',
+  'stage_master_positioning',
+  'artifacts_and_unwanted_characters',
+]
+
+const VISUAL_QC_JSON_SCHEMA = {
+  type: 'object',
+  properties: {
+    decision: { type: 'string', enum: ['approved', 'rejected'] },
+    overallScore: { type: 'number' },
+    summary: { type: 'string' },
+    rejectionReasons: { type: 'array', items: { type: 'string' } },
+    checkedCriteria: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          category: { type: 'string', enum: QC_CATEGORIES },
+          applicable: { type: 'boolean' },
+          passed: { type: 'boolean' },
+          notes: { type: 'string' },
+        },
+        required: ['category', 'applicable', 'passed', 'notes'],
+      },
+    },
+    correctedPrompt: { type: 'string' },
+    recommendedIngredientAdjustments: { type: 'array', items: { type: 'string' } },
+  },
+  required: ['decision', 'overallScore', 'summary', 'rejectionReasons', 'checkedCriteria'],
+}
+
+function clampText(text: string, maxLen: number): string {
+  const clean = text.trim()
+  if (clean.length <= maxLen) return clean
+  return `${clean.slice(0, Math.max(0, maxLen - 3))}...`
+}
+
+function sanitizeSlug(raw: string): string {
+  return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48) || 'ref'
+}
+
+/**
+ * Agente real de Controle de Qualidade Visual Multimodal (Etapa 4C):
+ * - Inspeciona visualmente a imagem gerada em disco comparando-a lado a lado com as referências oficiais
+ *   (CharacterSheet, BandSheet, ancestrais aprovados e perspectivas irmãs) e com a Bíblia Visual.
+ * - Utiliza staging temporário isolado dentro do diretório do projeto (somente leitura nos arquivos oficiais),
+ *   apagado automaticamente no `finally`.
+ * - Fail-closed: NUNCA aprova com base apenas na existência do arquivo ou em caso de falha da inspeção visual.
+ */
+export class AntigravityReferenceVisualQcService
+  implements ReferenceVisualQcEvaluator, SceneFrameVisualQcEvaluator
+{
+  private readonly agy: AntigravityService
+
+  constructor(agy?: AntigravityService) {
+    this.agy = agy ?? new AntigravityService()
+  }
+
+  async evaluateReferenceImage(input: ReferenceVisualQcInput): Promise<ReferenceVisualQcResult> {
+    const inspectedAt = new Date().toISOString()
+    const resolvedGenerated = path.resolve(input.generatedImagePath)
+    if (!fs.existsSync(resolvedGenerated)) {
+      return {
+        report: {
+          inspectedAt,
+          inspectedVersion: input.node.currentVersion,
+          inspectedSha256: input.generatedSha256,
+          decision: 'rejected',
+          overallScore: 0,
+          summary: 'Arquivo da imagem gerada não encontrado em disco para inspeção visual.',
+          rejectionReasons: ['Arquivo de imagem ausente em disco — impossível aprovar sem análise visual real.'],
+          checkedCriteria: [],
+          inspectedBy: 'antigravity_multimodal_qc',
+          attemptNumber: input.attemptNumber,
+        },
+        correctedPrompt: null,
+      }
+    }
+
+    const status = await this.agy.initialize()
+    if (!status.authenticated || !status.connected) {
+      return {
+        report: {
+          inspectedAt,
+          inspectedVersion: input.node.currentVersion,
+          inspectedSha256: input.generatedSha256,
+          decision: 'rejected',
+          overallScore: 0,
+          summary: 'Antigravity CLI não autenticado para inspeção visual multimodal.',
+          rejectionReasons: [
+            'Não foi possível executar análise visual real porque o Antigravity não está conectado. Revise manualmente ou reconecte em Configurações.',
+          ],
+          checkedCriteria: [],
+          inspectedBy: 'antigravity_multimodal_qc',
+          attemptNumber: input.attemptNumber,
+        },
+        correctedPrompt: null,
+      }
+    }
+
+    const layout = ensureAiStudioProjectLayout(input.projectRootDir)
+    const stagingDir = resolveSafeProjectPath(
+      layout.rootDir,
+      path.join(
+        '04_Referencias',
+        '_qc_staging',
+        `${sanitizeSlug(input.node.refId)}_v${input.node.currentVersion}_${crypto.randomUUID().slice(0, 6)}`,
+      ),
+    )
+    fs.mkdirSync(stagingDir, { recursive: true })
+
+    try {
+      const genExt = path.extname(resolvedGenerated) || '.png'
+      const stagedGenerated = path.join(stagingDir, `00_IMAGEM_GERADA_AVALIAR${genExt}`)
+      fs.copyFileSync(resolvedGenerated, stagedGenerated)
+
+      const stagedRefsDescription: string[] = [
+        `- IMAGEM GERADA A AVALIAR: "${stagedGenerated}" (refId="${input.node.refId}", label="${input.node.label}", kind="${input.node.nodeKind}", versão v${input.node.currentVersion})`,
+      ]
+
+      // Copiar ingredientes hierárquicos oficiais (CharacterSheet cantor/músico, BandSheet e ancestrais aprovados — somente leitura nos originais!)
+      const seenPaths = new Set<string>([resolvedGenerated.toLowerCase()])
+      let refIdx = 1
+      const rawUpstreams = input.node.upstreamRefIds
+        .map((upId) => input.graph.nodes[upId])
+        .filter((p): p is VisualReferenceDependencyNode => Boolean(p?.currentLocalPath && fs.existsSync(p.currentLocalPath)))
+        .map((p) => ({
+          sourceRefId: p.refId,
+          sourceNodeKind: p.nodeKind,
+          localPath: p.currentLocalPath!,
+          sha256: p.currentSha256 ?? '',
+          version: p.currentVersion,
+          uploadRightsConsented: true,
+        }))
+      const prioritizedQcRefs = selectFlowIngredientsWithHierarchy({
+        targetKind: 'reference_image',
+        targetRefId: input.node.refId,
+        targetNodeKind: input.node.nodeKind,
+        graph: input.graph,
+        artistProfile: input.artistProfile,
+        rawUpstreamSources: rawUpstreams,
+        maxIngredients: DEFAULT_FLOW_IMAGE_MAX_INGREDIENTS,
+        fileExistsFn: (p) => fs.existsSync(p),
+      })
+
+      for (const sel of prioritizedQcRefs.selected) {
+        if (!fs.existsSync(sel.localPath)) continue
+        const pResolved = path.resolve(sel.localPath)
+        if (seenPaths.has(pResolved.toLowerCase())) continue
+        seenPaths.add(pResolved.toLowerCase())
+        const ext = path.extname(pResolved) || '.png'
+        const stagedPath = path.join(
+          stagingDir,
+          `${String(refIdx).padStart(2, '0')}_REF_${sanitizeSlug(sel.ingredientType)}_${sanitizeSlug(sel.refId)}${ext}`,
+        )
+        fs.copyFileSync(pResolved, stagedPath)
+        stagedRefsDescription.push(
+          `- REFERÊNCIA OBRIGATÓRIA (${sel.refId} · ${sel.ingredientType} · ${sel.origin}): "${stagedPath}" — ${sel.label} [${sel.selectionReason}]`,
+        )
+        refIdx += 1
+      }
+
+      // Se for perspectiva complementar, incluir também perspectivas irmãs já aprovadas para auditar continuidade 4 ângulos
+      if (input.node.nodeKind === 'complementary_architecture') {
+        const siblings = Object.values(input.graph.nodes).filter(
+          (n) =>
+            n.refId !== input.node.refId &&
+            n.nodeKind === 'complementary_architecture' &&
+            n.status === 'approved' &&
+            n.currentLocalPath &&
+            fs.existsSync(n.currentLocalPath),
+        )
+        for (const sib of siblings.slice(0, 3)) {
+          const sResolved = path.resolve(sib.currentLocalPath!)
+          if (seenPaths.has(sResolved.toLowerCase())) continue
+          seenPaths.add(sResolved.toLowerCase())
+          const ext = path.extname(sResolved) || '.png'
+          const stagedSib = path.join(
+            stagingDir,
+            `${String(refIdx).padStart(2, '0')}_PERSP_IRMA_${sanitizeSlug(sib.refId)}${ext}`,
+          )
+          fs.copyFileSync(sResolved, stagedSib)
+          stagedRefsDescription.push(
+            `- PERSPECTIVA IRMÃ JÁ APROVADA (${sib.refId}): "${stagedSib}" — ${sib.label}`,
+          )
+          refIdx += 1
+        }
+      }
+
+      const tattoosDesc =
+        (input.artistProfile?.tattoos ?? [])
+          .map((t) => `${t.description} (${t.anatomicalLocation}, lado=${t.anatomicalSide}, NUNCA espelhar)`)
+          .join('; ') ||
+        input.artistProfile?.distinctiveMarks ||
+        'Preservar marcas anatômicas da CharacterSheet sem espelhamento'
+
+      const bibleSummary = input.visualBible
+        ? [
+            `Conceito Visual: ${clampText(input.visualBible.visualConceptSummary || '', 400)}`,
+            `Cenário & Planta: ${clampText(input.visualBible.geographyAndFloorPlan || '', 550)}`,
+            `Iluminação: ${clampText(input.visualBible.lightingDirection || '', 320)}`,
+            `Materiais & Paleta: ${(input.visualBible.materialsAndPalette || []).join(', ')}`,
+            `Figurinos da Bíblia: ${clampText(
+              Object.entries(input.visualBible.wardrobeByRole || {})
+                .map(([r, l]) => `${r}: ${l}`)
+                .join(' | '),
+              750,
+            )}`,
+            `Microfone: ${clampText(input.visualBible.microphoneSpec || '', 260)}`,
+            `Posicionamento espacial: ${clampText(input.visualBible.stagePositionsRule || '', 420)}`,
+            `Instrumentos & Banda: ${clampText(input.visualBible.instrumentsAndLineupNote || '', 340)}`,
+            `Regras de continuidade: ${(input.visualBible.continuityRules || []).slice(0, 6).join(' | ')}`,
+          ].join('\n')
+        : '(Bíblia Visual indisponível — validar contra prompt e referências ancestrais)'
+
+      const prompt = [
+        'Você é o Agente de Controle de Qualidade Visual Multimodal do Atlas AI Studio (Etapa 4C).',
+        'INSPECIONE VISUALMENTE a imagem gerada e TODAS as referências ancestrais listadas abaixo abrindo os arquivos de imagem no diretório permitido.',
+        'NUNCA aprove uma imagem apenas porque o arquivo existe: avalie visualmente pixel a pixel cada critério aplicável.',
+        '',
+        '=== ARQUIVOS PARA INSPEÇÃO VISUAL ===',
+        ...stagedRefsDescription,
+        '',
+        '=== CONTEXTO DA REFERÊNCIA ===',
+        `refId: ${input.node.refId} | tipo: ${input.node.nodeKind} | categoria: ${input.node.roleCategory ?? 'n/a'} | aspectRatio: ${input.node.aspectRatio ?? '16:9'}`,
+        `Objetivo (PT): ${input.node.plannedPromptPtSummary || input.node.label}`,
+        `Prompt usado na geração (EN): ${clampText(input.node.plannedPrompt || '', 1200)}`,
+        `Regras específicas deste nó: ${(input.node.continuityRules || []).join(' | ') || 'Seguir Bíblia Visual'}`,
+        `Tatuagens e marcas imutáveis do artista: ${clampText(tattoosDesc, 320)}`,
+        '',
+        '=== BÍBLIA VISUAL DA PRODUÇÃO ===',
+        bibleSummary,
+        '',
+        '=== 9 CRITÉRIOS OBRIGATÓRIOS DE CONTROLE DE QUALIDADE ===',
+        'Retorne os 9 itens em `checkedCriteria` (marque `applicable: false, passed: true` APENAS se o critério não se aplicar a este tipo de nó, ex.: microfone em cenário vazio; para todo critério aplicável, seja rigoroso!):',
+        '1. `facial_identity`: Identidade facial fiel do cantor e/ou dos músicos oficiais comparada às imagens ancestrais (CharacterSheet/BandSheet).',
+        '2. `tattoos_and_anatomy`: Tatuagens corretas na posição/lado anatômico exato (NUNCA espelhadas!) e anatomia humana sem mãos/dedos/rosto distorcidos.',
+        '3. `wardrobe_bible_fidelity`: Figurino exato definido na Bíblia Visual desta produção (e NÃO o figurino antigo da prancha de referência).',
+        '4. `official_instruments`: Instrumentos musicais oficiais corretos (modelo, cor, acabamento e anatomia sem cordas/braços tortos).',
+        '5. `custom_microphone`: Microfone personalizado e pedestal exatamente conforme especificado, sem obstruir boca/rosto/tatuagem.',
+        '6. `scenario_architecture`: Consistência arquitetônica do cenário (materiais, ripado, piso, janelas, móveis, iluminação motivada e ausência de pessoas em cenários vazios).',
+        '7. `four_perspectives_continuity`: Continuidade espacial/arquitetônica entre o cenário principal e as quatro perspectivas (mesmo ambiente visto de ângulos diferentes).',
+        '8. `stage_master_positioning`: Posicionamento espacial correto e escala realista do cantor e dos músicos oficiais no plano geral do palco.',
+        '9. `artifacts_and_unwanted_characters`: Ausência de deformações, texto/legendas/bordas indesejadas, marcas d\'água ou personagens extras/não cadastrados.',
+        '',
+        'REGRAS DE DECISÃO:',
+        '- Aprove (`decision: "approved"`) SOMENTE se TODOS os critérios aplicáveis passarem (`passed: true`) e `overallScore >= 75`.',
+        '- Reprove (`decision: "rejected"`) se houver QUALQUER falha em identidade facial, tatuagem espelhada/ausente, figurino errado, cenário vazio com pessoas, personagem extra não cadastrado, deformação anatômica ou quebra arquitetônica grave.',
+        '- Se reprovar: preencha `rejectionReasons` com frases claras em Português explicando exatamente o que falhou, E escreva em `correctedPrompt` um prompt COMPLETO revisado em INGLÊS (80-140 palavras) corrigindo diretamente a causa raiz da reprovação para a próxima tentativa no Google Flow.',
+        '- Retorne EXCLUSIVAMENTE JSON válido no schema solicitado.',
+      ].join('\n')
+
+      const startedMs = Date.now()
+      const raw = await this.agy.runAiStudioStructuredStep({
+        schemaFile: 'ai-studio-reference-visual-qc-schema.json',
+        schema: VISUAL_QC_JSON_SCHEMA,
+        prompt,
+        invalidMessage: 'Agente de QC Visual não retornou veredito JSON válido.',
+        allowedProjectRoot: layout.rootDir,
+        inspectSubdirs: [stagingDir],
+        timeoutMs: 120_000,
+        printTimeout: '2m',
+        effort: 'low',
+      })
+
+      const rawCriteria = Array.isArray(raw.checkedCriteria)
+        ? (raw.checkedCriteria as Array<Record<string, unknown>>)
+        : []
+      const checkedCriteria: ReferenceVisualQcCriterionResult[] = rawCriteria
+        .map((c) => {
+          const cat = String(c.category ?? '') as ReferenceVisualQcCheckCategory
+          if (!QC_CATEGORIES.includes(cat)) return null
+          return {
+            category: cat,
+            applicable: Boolean(c.applicable),
+            passed: Boolean(c.passed),
+            notes: String(c.notes ?? '').trim() || 'Verificado visualmente.',
+          }
+        })
+        .filter((x): x is ReferenceVisualQcCriterionResult => Boolean(x))
+
+      const failedApplicable = checkedCriteria.filter((c) => c.applicable && !c.passed)
+      const scoreRaw = typeof raw.overallScore === 'number' && Number.isFinite(raw.overallScore)
+        ? Math.max(0, Math.min(100, Math.round(raw.overallScore)))
+        : failedApplicable.length === 0
+          ? 85
+          : 45
+
+      const rawDecision = raw.decision === 'approved' ? 'approved' : 'rejected'
+      const strictDecision: 'approved' | 'rejected' =
+        rawDecision === 'approved' && failedApplicable.length === 0 && scoreRaw >= 75
+          ? 'approved'
+          : 'rejected'
+
+      const rejectionReasons = Array.isArray(raw.rejectionReasons)
+        ? raw.rejectionReasons.map((s) => String(s ?? '').trim()).filter(Boolean)
+        : []
+      if (strictDecision === 'rejected' && rejectionReasons.length === 0) {
+        for (const f of failedApplicable) {
+          rejectionReasons.push(`${f.category}: ${f.notes}`)
+        }
+        if (rejectionReasons.length === 0) {
+          rejectionReasons.push(
+            String(raw.summary ?? '').trim() || `Pontuação visual insuficiente (${scoreRaw}/100).`,
+          )
+        }
+      }
+
+      const correctedPromptRaw = typeof raw.correctedPrompt === 'string' ? raw.correctedPrompt.trim() : ''
+      const correctedPrompt =
+        strictDecision === 'rejected' && correctedPromptRaw.length >= 40 ? correctedPromptRaw : null
+
+      const recommendedIngredientAdjustments = Array.isArray(raw.recommendedIngredientAdjustments)
+        ? raw.recommendedIngredientAdjustments.map((s) => String(s ?? '').trim()).filter(Boolean)
+        : []
+
+      const report: ReferenceVisualQcReport = {
+        inspectedAt,
+        inspectedVersion: input.node.currentVersion,
+        inspectedSha256: input.generatedSha256,
+        decision: strictDecision,
+        overallScore: scoreRaw,
+        summary:
+          String(raw.summary ?? '').trim() ||
+          (strictDecision === 'approved'
+            ? `Referência aprovada na inspeção visual multimodal (${scoreRaw}/100).`
+            : `Referência reprovada na inspeção visual multimodal (${scoreRaw}/100).`),
+        rejectionReasons,
+        checkedCriteria,
+        recommendedPromptPatch: correctedPrompt,
+        recommendedIngredientAdjustments,
+        inspectedBy: 'antigravity_multimodal_qc',
+        attemptNumber: input.attemptNumber,
+      }
+
+      logger.info('ai_studio.visual_qc.evaluated', {
+        runId: input.runId,
+        refId: input.node.refId,
+        decision: report.decision,
+        overallScore: report.overallScore,
+        failedCount: failedApplicable.length,
+        durationMs: Date.now() - startedMs,
+      })
+
+      return { report, correctedPrompt }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      logger.error('ai_studio.visual_qc.failed', {
+        runId: input.runId,
+        refId: input.node.refId,
+        error: msg,
+      })
+      return {
+        report: {
+          inspectedAt,
+          inspectedVersion: input.node.currentVersion,
+          inspectedSha256: input.generatedSha256,
+          decision: 'rejected',
+          overallScore: 0,
+          summary: 'Falha técnica durante a inspeção visual multimodal (aprovação automática bloqueada por segurança).',
+          rejectionReasons: [`Inspeção visual não pôde ser concluída: ${msg}`],
+          checkedCriteria: [],
+          inspectedBy: 'antigravity_multimodal_qc',
+          attemptNumber: input.attemptNumber,
+        },
+        correctedPrompt: null,
+      }
+    } finally {
+      try {
+        fs.rmSync(stagingDir, { recursive: true, force: true })
+      } catch {
+        /* ignore cleanup error */
+      }
+    }
+  }
+
+  /**
+   * Controle de Qualidade Visual Multimodal para Frames Iniciais das Cenas (Seção 6):
+   * - Inspeciona visualmente o frame gerado lado a lado com os ingredientes reais enviados ao Google Flow
+   *   (CharacterSheet oficial, look aprovado, prancha de continuidade, BandSheet, cenário/perspectiva, microfone/instrumentos).
+   * - Verifica identidade facial, cabelo, barba, tatuagens (sem espelhamento), figurino, cenário,
+   *   microfone, instrumentos, posicionamento espacial e enquadramento.
+   * - Fail-closed: qualquer descaracterização do artista ou falha de inspeção rejeita automaticamente
+   *   e marca `blocksLtx25: true` para impedir liberação ao LTX-2.5.
+   */
+  async evaluateSceneFrameImage(input: SceneFrameVisualQcInput): Promise<SceneFrameVisualQcResult> {
+    const inspectedAt = new Date().toISOString()
+    const resolvedGenerated = path.resolve(input.generatedImagePath)
+    const comparedReferences = input.referenceIngredients.map((r) => ({
+      refId: r.refId,
+      alias: r.alias,
+      fileName: r.fileName,
+      ingredientType: r.ingredientType,
+    }))
+
+    const makeRejected = (
+      summary: string,
+      reasons: string[],
+      artistDecharacterized = false,
+      checkedCriteria: SceneFrameVisualQcCriterionResult[] = [],
+      score = 0,
+      correctedPrompt: string | null = null,
+    ): SceneFrameVisualQcResult => ({
+      report: {
+        inspectedAt,
+        sceneId: input.sceneId,
+        sceneNumber: input.sceneNumber,
+        sceneCategory: input.sceneCategory,
+        inspectedVersion: input.version,
+        inspectedSha256: input.generatedSha256,
+        decision: 'rejected',
+        overallScore: score,
+        artistDecharacterized,
+        blocksLtx25: true,
+        summary,
+        rejectionReasons: reasons,
+        checkedCriteria,
+        recommendedPromptPatch: correctedPrompt,
+        inspectedBy: 'antigravity_multimodal_scene_qc',
+        comparedReferences,
+      },
+      correctedPrompt,
+    })
+
+    if (!fs.existsSync(resolvedGenerated)) {
+      return makeRejected(
+        `Frame da cena ${input.sceneId} não encontrado em disco para inspeção visual.`,
+        ['Arquivo do frame ausente em disco — impossível liberar para o LTX-2.5 sem análise visual real.'],
+      )
+    }
+
+    const status = await this.agy.initialize()
+    if (!status.authenticated || !status.connected) {
+      return makeRejected(
+        'Antigravity CLI não autenticado para inspeção visual multimodal do frame.',
+        [
+          'Não foi possível executar análise visual multimodal porque o Antigravity não está conectado. Frame bloqueado preventivamente para o LTX-2.5 até inspeção.',
+        ],
+      )
+    }
+
+    const layout = ensureAiStudioProjectLayout(input.projectRootDir)
+    const stagingDir = resolveSafeProjectPath(
+      layout.rootDir,
+      path.join(
+        '06_Imagens',
+        '_qc_staging',
+        `${sanitizeSlug(input.sceneId)}_v${input.version}_${crypto.randomUUID().slice(0, 6)}`,
+      ),
+    )
+    fs.mkdirSync(stagingDir, { recursive: true })
+
+    try {
+      const genExt = path.extname(resolvedGenerated) || '.png'
+      const stagedGenerated = path.join(stagingDir, `00_FRAME_CENA_${sanitizeSlug(input.sceneId)}${genExt}`)
+      fs.copyFileSync(resolvedGenerated, stagedGenerated)
+
+      const stagedDescriptions: string[] = [
+        `- FRAME DA CENA A AVALIAR: "${stagedGenerated}" (sceneId="${input.sceneId}", cena #${input.sceneNumber}, categoria="${input.sceneCategory}", versão v${input.version})`,
+      ]
+
+      const seenPaths = new Set<string>([resolvedGenerated.toLowerCase()])
+      let refIdx = 1
+      for (const ing of input.referenceIngredients) {
+        if (!ing.localPath || !fs.existsSync(ing.localPath)) continue
+        const resolvedRef = path.resolve(ing.localPath)
+        if (seenPaths.has(resolvedRef.toLowerCase())) continue
+        seenPaths.add(resolvedRef.toLowerCase())
+        const ext = path.extname(resolvedRef) || '.png'
+        const stagedPath = path.join(
+          stagingDir,
+          `${String(refIdx).padStart(2, '0')}_REF_${sanitizeSlug(ing.alias)}_${sanitizeSlug(ing.refId)}${ext}`,
+        )
+        fs.copyFileSync(resolvedRef, stagedPath)
+        stagedDescriptions.push(
+          `- REFERÊNCIA OFICIAL/APROVADA ${ing.alias} (${ing.refId} · ${ing.ingredientType} · ${ing.origin}): "${stagedPath}" — ${ing.label}`,
+        )
+        refIdx += 1
+      }
+
+      const tattoosDesc =
+        (input.artistProfile?.tattoos ?? [])
+          .map((t) => `${t.description} (${t.anatomicalLocation}, lado=${t.anatomicalSide}, NUNCA espelhar)`)
+          .join('; ') ||
+        input.artistProfile?.distinctiveMarks ||
+        'Preservar marcas anatômicas da CharacterSheet sem espelhamento'
+
+      const bibleSummary = input.visualBible
+        ? [
+            `Conceito Visual: ${clampText(input.visualBible.visualConceptSummary || '', 360)}`,
+            `Cenário & Planta: ${clampText(input.visualBible.geographyAndFloorPlan || '', 480)}`,
+            `Iluminação: ${clampText(input.visualBible.lightingDirection || '', 300)}`,
+            `Figurinos da Bíblia: ${clampText(
+              Object.entries(input.visualBible.wardrobeByRole || {})
+                .map(([r, l]) => `${r}: ${l}`)
+                .join(' | '),
+              650,
+            )}`,
+            `Microfone: ${clampText(input.visualBible.microphoneSpec || '', 240)}`,
+            `Posicionamento espacial: ${clampText(input.visualBible.stagePositionsRule || '', 380)}`,
+            `Instrumentos & Banda: ${clampText(input.visualBible.instrumentsAndLineupNote || '', 300)}`,
+          ].join('\n')
+        : '(Bíblia Visual indisponível — validar contra prompt e referências anexadas)'
+
+      const prompt = [
+        'Você é o Agente de Controle de Qualidade Visual Multimodal para Frames de Cena do Atlas AI Studio.',
+        'INSPECIONE VISUALMENTE o frame gerado e TODAS as referências visuais anexadas abrindo cada arquivo de imagem no diretório permitido.',
+        'NUNCA aprove uma imagem apenas porque existe em disco. Qualquer descaracterização do artista (rosto, cabelo, barba, etnia, idade ou tatuagens diferentes da CharacterSheet) EXIGE REPROVAÇÃO AUTOMÁTICA.',
+        '',
+        '=== ARQUIVOS PARA INSPEÇÃO VISUAL ===',
+        ...stagedDescriptions,
+        '',
+        '=== CONTEXTO DA CENA ===',
+        `Cena: ${input.sceneId} (#${input.sceneNumber}) | Categoria: ${input.sceneCategory}`,
+        `Artista principal: ${input.artistProfile?.stageName || 'n/a'}`,
+        `Participantes planejados: ${(input.participants ?? []).join(', ') || 'nenhum'}`,
+        `Instrumentos planejados: ${(input.instruments ?? []).join(', ') || 'nenhum'}`,
+        `Posição espacial planejada: ${input.spatialPosition || 'conforme Bíblia Visual'}`,
+        `Enquadramento planejado: ${input.framing || 'conforme prompt'}`,
+        `Ângulo de câmera planejado: ${input.cameraAngle || 'conforme prompt'}`,
+        `Tatuagens e marcas imutáveis (NUNCA espelhar): ${clampText(tattoosDesc, 320)}`,
+        `Critérios específicos da cena: ${(input.sceneQcCriteria ?? []).join(' | ') || 'Seguir Bíblia Visual'}`,
+        `Prompt submetido ao Google Flow: ${clampText(input.promptUsed, 1200)}`,
+        '',
+        '=== BÍBLIA VISUAL DA PRODUÇÃO ===',
+        bibleSummary,
+        '',
+        '=== 7 CRITÉRIOS OBRIGATÓRIOS DE QC DO FRAME ===',
+        'Retorne os 7 critérios em `checkedCriteria` (marque `applicable: false, passed: true` SOMENTE se o critério realmente não se aplicar, ex.: microfone/rosto em B-roll de cenário vazio):',
+        '1. `facial_identity_hair_beard`: Identidade facial exata, formato do rosto, olhos, cabelo e barba do cantor e/ou músicos oficiais comparados à CharacterSheet/BandSheet. Se parecer outra pessoa, reprove e marque `artistDecharacterized: true`!',
+        '2. `tattoos_and_anatomy`: Tatuagens na posição e lado anatômico exatos (NUNCA espelhadas!) e anatomia natural sem distorções de mãos/dedos/rosto/boca.',
+        '3. `wardrobe_continuity`: Figurino idêntico ao look aprovado da produção (NUNCA a roupa antiga da prancha permanente).',
+        '4. `scenario_and_perspective`: Arquitetura, materiais, iluminação e perspectiva espacial coerentes com a câmera planejada.',
+        '5. `microphone_and_instruments`: Microfone aprovado posicionado corretamente SEM obstruir boca/lábios (em cenas vocais) e instrumentos oficiais fiéis.',
+        '6. `positioning_and_framing`: Posicionamento espacial fiel ao plano geral e enquadramento adequado (em cena vocal LipSync: Medium Close-Up, Medium Shot ou Close-Up com rosto e boca 100% visíveis e nítidos).',
+        '7. `artifacts_and_unwanted_characters`: Ausência de artefatos, textos/legendas, marcas d\'água ou pessoas extras não cadastradas.',
+        '',
+        'REGRAS ESTRITAS DE DECISÃO:',
+        '- Aprove (`decision: "approved"`) SOMENTE se `artistDecharacterized === false`, TODOS os critérios aplicáveis tiverem `passed: true` e `overallScore >= 75`.',
+        '- Reprove (`decision: "rejected"`) imediatamente diante de QUALQUER descaracterização facial, cabelo/barba incorretos, tatuagem errada/espelhada, figurino incorreto, boca obstruída pelo microfone, instrumento errado, enquadramento impróprio para LipSync ou pessoa extra.',
+        '- Se reprovar: preencha `rejectionReasons` em Português detalhando exatamente o que falhou e forneça em `correctedPrompt` um prompt corrigido em Inglês mantendo os aliases `[tag]` das referências anexadas.',
+        '- Retorne EXCLUSIVAMENTE JSON válido no schema solicitado.',
+      ].join('\n')
+
+      const startedMs = Date.now()
+      const raw = await this.agy.runAiStudioStructuredStep({
+        schemaFile: 'ai-studio-scene-frame-visual-qc-schema.json',
+        schema: SCENE_FRAME_QC_JSON_SCHEMA,
+        prompt,
+        invalidMessage: 'Agente de QC Visual de Frame não retornou veredito JSON válido.',
+        allowedProjectRoot: layout.rootDir,
+        inspectSubdirs: [stagingDir],
+        timeoutMs: 120_000,
+        printTimeout: '2m',
+        effort: 'low',
+      })
+
+      const rawCriteria = Array.isArray(raw.checkedCriteria)
+        ? (raw.checkedCriteria as Array<Record<string, unknown>>)
+        : []
+      const checkedCriteria: SceneFrameVisualQcCriterionResult[] = rawCriteria
+        .map((c) => {
+          const cat = String(c.category ?? '') as SceneFrameVisualQcCheckCategory
+          if (!SCENE_FRAME_QC_CATEGORIES.includes(cat)) return null
+          return {
+            category: cat,
+            applicable: Boolean(c.applicable),
+            passed: Boolean(c.passed),
+            notes: String(c.notes ?? '').trim() || 'Verificado visualmente.',
+          }
+        })
+        .filter((x): x is SceneFrameVisualQcCriterionResult => Boolean(x))
+
+      const failedApplicable = checkedCriteria.filter((c) => c.applicable && !c.passed)
+      const facialFailed = failedApplicable.some((c) => c.category === 'facial_identity_hair_beard')
+      const artistDecharacterized = Boolean(raw.artistDecharacterized) || facialFailed
+      const scoreRaw =
+        typeof raw.overallScore === 'number' && Number.isFinite(raw.overallScore)
+          ? Math.max(0, Math.min(100, Math.round(raw.overallScore)))
+          : failedApplicable.length === 0 && !artistDecharacterized
+            ? 85
+            : 35
+
+      const strictDecision: 'approved' | 'rejected' =
+        raw.decision === 'approved' &&
+        !artistDecharacterized &&
+        failedApplicable.length === 0 &&
+        scoreRaw >= 75
+          ? 'approved'
+          : 'rejected'
+
+      const rejectionReasons = Array.isArray(raw.rejectionReasons)
+        ? raw.rejectionReasons.map((s) => String(s ?? '').trim()).filter(Boolean)
+        : []
+      if (strictDecision === 'rejected' && rejectionReasons.length === 0) {
+        if (artistDecharacterized) {
+          rejectionReasons.push('Descaracterização do artista detectada (rosto, cabelo ou barba incompatíveis com a CharacterSheet oficial).')
+        }
+        for (const f of failedApplicable) {
+          rejectionReasons.push(`${f.category}: ${f.notes}`)
+        }
+        if (rejectionReasons.length === 0) {
+          rejectionReasons.push(
+            String(raw.summary ?? '').trim() || `Pontuação visual insuficiente (${scoreRaw}/100).`,
+          )
+        }
+      }
+
+      const correctedPromptRaw = typeof raw.correctedPrompt === 'string' ? raw.correctedPrompt.trim() : ''
+      const correctedPrompt =
+        strictDecision === 'rejected' && correctedPromptRaw.length >= 40 ? correctedPromptRaw : null
+
+      const report: SceneFrameVisualQcReport = {
+        inspectedAt,
+        sceneId: input.sceneId,
+        sceneNumber: input.sceneNumber,
+        sceneCategory: input.sceneCategory,
+        inspectedVersion: input.version,
+        inspectedSha256: input.generatedSha256,
+        decision: strictDecision,
+        overallScore: scoreRaw,
+        artistDecharacterized,
+        blocksLtx25: strictDecision === 'rejected',
+        summary:
+          String(raw.summary ?? '').trim() ||
+          (strictDecision === 'approved'
+            ? `Frame ${input.sceneId} aprovado na inspeção visual multimodal (${scoreRaw}/100).`
+            : `Frame ${input.sceneId} REJEITADO na inspeção visual multimodal (${scoreRaw}/100) — bloqueado para LTX-2.5.`),
+        rejectionReasons,
+        checkedCriteria,
+        recommendedPromptPatch: correctedPrompt,
+        inspectedBy: 'antigravity_multimodal_scene_qc',
+        comparedReferences,
+      }
+
+      logger.info('ai_studio.scene_frame_qc.evaluated', {
+        runId: input.runId,
+        sceneId: input.sceneId,
+        sceneNumber: input.sceneNumber,
+        decision: report.decision,
+        artistDecharacterized: report.artistDecharacterized,
+        overallScore: report.overallScore,
+        failedCount: failedApplicable.length,
+        durationMs: Date.now() - startedMs,
+      })
+
+      return { report, correctedPrompt }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      logger.error('ai_studio.scene_frame_qc.failed', {
+        runId: input.runId,
+        sceneId: input.sceneId,
+        error: msg,
+      })
+      return makeRejected(
+        'Falha técnica durante a inspeção visual multimodal do frame (bloqueado preventivamente para o LTX-2.5).',
+        [`Inspeção visual do frame não pôde ser concluída: ${msg}`],
+      )
+    } finally {
+      try {
+        fs.rmSync(stagingDir, { recursive: true, force: true })
+      } catch {
+        /* ignore cleanup error */
+      }
+    }
+  }
+}
+
+export const defaultReferenceVisualQcService = new AntigravityReferenceVisualQcService()
