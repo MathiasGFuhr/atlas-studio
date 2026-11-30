@@ -1,3 +1,4 @@
+import { logger } from '../logging/logger'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -66,6 +67,7 @@ import {
 } from './AiStudioAsyncJobManager'
 import { withSerializedDbMutation } from './dbMutationSerializer'
 import { defaultRunpodTempPodRegistry, type RunpodTempPodRegistry } from './RunpodTempPodRegistry'
+import { inspectPerformanceVideo, type PerformanceVideoQcResult } from './performanceVideoQc'
 import {
   resolveSafeProjectPath,
   toProjectRelativePath,
@@ -146,6 +148,15 @@ export type ComfyLipsyncBatchSceneInput = {
   audioPath: string
   audioDurationSec: number
   estimatedUsd?: number
+  /** Janelas da cena para o QC audiovisual automático após o download (ausente = sem QC no lote). */
+  qc?: {
+    editStartSec: number
+    editEndSec: number
+    genStartSec: number
+    genEndSec: number
+    syncOffsetSec: number
+    framesOutputDir: string
+  }
 }
 
 export type ExecuteLipsyncBatchInput = {
@@ -166,6 +177,12 @@ export type ExecuteLipsyncBatchInput = {
   networkVolumeId?: string
   dataCenterIds?: string[]
   comfyBaseUrlOverride?: string
+  /** Regenerações por cena reprovada no QC técnico, na mesma sessão de GPU (padrão 1). */
+  maxQcRegenerationsPerScene?: number
+  /** Modo Autônomo: cena aprovada no QC técnico vira `approved` (com limitações registradas). */
+  autonomousApproval?: boolean
+  /** Injeção para testes (padrão: motor real de inspeção). */
+  performanceQc?: typeof inspectPerformanceVideo
 }
 
 export type ComfyLipsyncBatchResult = {
@@ -2442,8 +2459,9 @@ export class ComfyLipsyncExecutionService {
       for (let i = 0; i < input.scenes.length; i += 1) {
         const scene = input.scenes[i]!
 
-        const res = await this.executeLipsyncGeneration({
-          requestId: scene.requestId,
+        const generateScene = (requestId: string) =>
+          this.executeLipsyncGeneration({
+          requestId,
           ownerUserId: input.ownerUserId,
           projectId: input.projectId,
           runId: input.runId,
@@ -2472,6 +2490,68 @@ export class ComfyLipsyncExecutionService {
             activeSession = sess
           },
         })
+
+        // Gera, baixa e inspeciona; reprovada no QC técnico é regenerada na MESMA sessão de GPU com limite.
+        const maxRegen = Math.max(0, input.maxQcRegenerationsPerScene ?? 1)
+        const runQc = input.performanceQc ?? inspectPerformanceVideo
+        let res = await generateScene(scene.requestId)
+        let qcResult: PerformanceVideoQcResult | null = null
+        for (let regen = 0; ; regen += 1) {
+          const genAsset = (res.data as { asset?: { id?: string; localPath?: string } } | undefined)?.asset
+          if (res.status !== 'ok' || !scene.qc || !genAsset?.id || !genAsset.localPath) break
+          qcResult = await runQc({
+            videoPath: genAsset.localPath,
+            sceneId: scene.sceneId,
+            sceneNumber: scene.sceneNumber,
+            generationWavPath: scene.audioPath,
+            framesOutputDir: scene.qc.framesOutputDir,
+            editStartSec: scene.qc.editStartSec,
+            editEndSec: scene.qc.editEndSec,
+            genStartSec: scene.qc.genStartSec,
+            genEndSec: scene.qc.genEndSec,
+            syncOffsetSec: scene.qc.syncOffsetSec,
+          }).catch((err) => {
+            logger.warn('ai_studio.performance_qc.failed_to_run', {
+              sceneId: scene.sceneId,
+              error: err instanceof Error ? err.message : String(err),
+            })
+            return null
+          })
+          if (!qcResult) break
+          const approved = qcResult.decision === 'approved_technical'
+          const current = aiStudioRepository.getSceneAsset(genAsset.id)
+          aiStudioRepository.updateSceneAssetReview({
+            assetId: genAsset.id,
+            approvalStatus: approved ? (input.autonomousApproval ? 'approved' : 'pending') : 'rejected',
+            qcReport: {
+              ...((current?.qcReport as Record<string, unknown> | null) ?? {}),
+              performanceQc: {
+                decision: qcResult.decision,
+                approvalSource: approved && input.autonomousApproval ? 'autonomous_technical_qc' : null,
+                failingCodes: qcResult.failingCodes,
+                notEvaluatedCriteria: qcResult.notEvaluatedCriteria,
+                limitations: qcResult.limitations,
+                overallGateStatus: qcResult.report.overallGateStatus,
+                automatedMetrics: qcResult.report.automatedMetrics,
+                regenerationIndex: regen,
+              },
+            },
+          })
+          if (approved || regen >= maxRegen) break
+          const sessNow = activeSession as ActiveLipsyncGpuSession | null
+          if (!sessNow?.comfyUrl) break
+          res = await generateScene(`${scene.requestId}-qc${regen + 1}`)
+        }
+        if (res.status === 'ok' && qcResult && qcResult.decision !== 'approved_technical') {
+          res = {
+            ...res,
+            status: 'retryable_error',
+            error: {
+              code: 'PERFORMANCE_QC_REJECTED',
+              message: `QC técnico reprovou ${scene.sceneId} após ${maxRegen + 1} geração(ões): ${qcResult.failingCodes.join(', ')}`,
+            },
+          }
+        }
 
         const sessAfterScene = activeSession as ActiveLipsyncGpuSession | null
         if (sessAfterScene?.createdTempPodId) {
