@@ -191,6 +191,32 @@ export function normalizeWhisperLanguage(raw: string | null | undefined): MusicC
   return 'pt'
 }
 
+/** Validade de uma verificação AO VIVO da conta Flow quando o FlowPilot está ocupado com job de outra produção. */
+const FLOW_ACCOUNT_BUSY_REUSE_MAX_AGE_MS = 6 * 60 * 60_000
+
+/**
+ * A conta pode gerar quando a validação ao vivo acabou de passar, OU quando o FlowPilot está apenas ocupado
+ * (job de outra produção/perfil) e existe validação ao vivo recente da MESMA conta com modelos descobertos.
+ * Sessão ocupada não é conta inválida: o envio entra na fila serial do FlowPilot.
+ */
+export function isFlowAccountSnapshotUsableForGeneration(
+  snap: FlowAccountCapabilitiesSnapshot,
+  nowMs = Date.now(),
+): boolean {
+  if (snap.connected && snap.authenticated && snap.discoveredLive && !snap.fromCache) return true
+  const busy = Boolean(snap.validationDiagnostics?.stages?.some((st) => st.errorCode === 'FLOW_SESSION_BUSY'))
+  const verifiedAtMs = Date.parse(snap.lastVerifiedAt ?? '')
+  return (
+    busy &&
+    snap.connected &&
+    snap.authenticated &&
+    !snap.accountChangedSinceLastCheck &&
+    snap.imageModels.length > 0 &&
+    Number.isFinite(verifiedAtMs) &&
+    nowMs - verifiedAtMs <= FLOW_ACCOUNT_BUSY_REUSE_MAX_AGE_MS
+  )
+}
+
 export class AiStudioProductionOrchestrator {
   private readonly executor: AtlasToolsExecutor
   private readonly callbacks: OrchestratorEventCallbacks
@@ -325,7 +351,7 @@ export class AiStudioProductionOrchestrator {
       })
       if (
         shouldEnforceLive &&
-        (!snap.connected || !snap.authenticated || !snap.discoveredLive || snap.fromCache)
+        !isFlowAccountSnapshotUsableForGeneration(snap)
       ) {
         const diag = snap.validationDiagnostics
         const failedStageInfo = diag?.failedStage
@@ -3159,7 +3185,7 @@ export class AiStudioProductionOrchestrator {
         forceRefresh: true,
         requireFreshLiveValidation: true,
       })
-      if (!liveCaps.connected || !liveCaps.authenticated || !liveCaps.discoveredLive || liveCaps.fromCache) {
+      if (!isFlowAccountSnapshotUsableForGeneration(liveCaps)) {
         const diag = liveCaps.validationDiagnostics
         const failedStageInfo = diag?.failedStage
           ? diag.stages.find((s) => s.stage === diag.failedStage)
