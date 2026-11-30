@@ -67,7 +67,12 @@ import {
 } from './AiStudioAsyncJobManager'
 import { withSerializedDbMutation } from './dbMutationSerializer'
 import { defaultRunpodTempPodRegistry, type RunpodTempPodRegistry } from './RunpodTempPodRegistry'
-import { inspectPerformanceVideo, type PerformanceVideoQcResult } from './performanceVideoQc'
+import { inspectPerformanceVideo, isPerformanceQcApproved, type PerformanceVideoQcResult } from './performanceVideoQc'
+import {
+  createAgyPerformanceMultimodalReviewer,
+  type PerformanceMultimodalReviewer,
+  type PerformanceSceneKind,
+} from './performanceMultimodalReview'
 import {
   resolveSafeProjectPath,
   toProjectRelativePath,
@@ -156,6 +161,10 @@ export type ComfyLipsyncBatchSceneInput = {
     genEndSec: number
     syncOffsetSec: number
     framesOutputDir: string
+    /** Vocal (lipsync) ou instrumental: muda os critérios da revisão visual. */
+    sceneKind?: PerformanceSceneKind
+    /** Frame inicial aprovado e referências oficiais usadas na revisão visual em movimento. */
+    referenceImagePaths?: string[]
   }
 }
 
@@ -183,6 +192,11 @@ export type ExecuteLipsyncBatchInput = {
   autonomousApproval?: boolean
   /** Injeção para testes (padrão: motor real de inspeção). */
   performanceQc?: typeof inspectPerformanceVideo
+  /**
+   * Revisão visual multimodal em movimento (padrão: agente Antigravity já integrado, ~1 quadro/s).
+   * `null` desativa explicitamente (aprovação apenas técnica).
+   */
+  performanceMultimodalReviewer?: PerformanceMultimodalReviewer | null
 }
 
 export type ComfyLipsyncBatchResult = {
@@ -292,6 +306,7 @@ async function trimVideoToExactDuration(videoPath: string, targetDurationSec: nu
 }
 
 export class ComfyLipsyncExecutionService {
+  private defaultMultimodalReviewer: PerformanceMultimodalReviewer | null = null
   private readonly deps: ComfyLipsyncDeps
 
   constructor(deps: ComfyLipsyncDeps = {}) {
@@ -2494,6 +2509,12 @@ export class ComfyLipsyncExecutionService {
         // Gera, baixa e inspeciona; reprovada no QC técnico é regenerada na MESMA sessão de GPU com limite.
         const maxRegen = Math.max(0, input.maxQcRegenerationsPerScene ?? 1)
         const runQc = input.performanceQc ?? inspectPerformanceVideo
+        const multimodalReviewer =
+          input.performanceMultimodalReviewer !== undefined
+            ? input.performanceMultimodalReviewer
+            : process.env.VITEST
+              ? null
+              : (this.defaultMultimodalReviewer ??= createAgyPerformanceMultimodalReviewer())
         let res = await generateScene(scene.requestId)
         let qcResult: PerformanceVideoQcResult | null = null
         for (let regen = 0; ; regen += 1) {
@@ -2510,6 +2531,9 @@ export class ComfyLipsyncExecutionService {
             genStartSec: scene.qc.genStartSec,
             genEndSec: scene.qc.genEndSec,
             syncOffsetSec: scene.qc.syncOffsetSec,
+            sceneKind: scene.qc.sceneKind,
+            referenceImagePaths: scene.qc.referenceImagePaths ?? [scene.imagePath],
+            multimodalReviewer,
           }).catch((err) => {
             logger.warn('ai_studio.performance_qc.failed_to_run', {
               sceneId: scene.sceneId,
@@ -2518,7 +2542,7 @@ export class ComfyLipsyncExecutionService {
             return null
           })
           if (!qcResult) break
-          const approved = qcResult.decision === 'approved_technical'
+          const approved = isPerformanceQcApproved(qcResult.decision)
           const current = aiStudioRepository.getSceneAsset(genAsset.id)
           aiStudioRepository.updateSceneAssetReview({
             assetId: genAsset.id,
@@ -2527,9 +2551,17 @@ export class ComfyLipsyncExecutionService {
               ...((current?.qcReport as Record<string, unknown> | null) ?? {}),
               performanceQc: {
                 decision: qcResult.decision,
-                approvalSource: approved && input.autonomousApproval ? 'autonomous_technical_qc' : null,
+                approvalSource:
+                  approved && input.autonomousApproval
+                    ? qcResult.decision === 'approved_technical_and_visual'
+                      ? 'autonomous_technical_and_visual_qc'
+                      : 'autonomous_technical_qc'
+                    : null,
                 failingCodes: qcResult.failingCodes,
                 notEvaluatedCriteria: qcResult.notEvaluatedCriteria,
+                evaluatedCriteria: qcResult.evaluatedCriteria,
+                multimodalReview: qcResult.multimodalReview,
+                subjectiveAiAssessment: qcResult.report.subjectiveAiAssessment,
                 limitations: qcResult.limitations,
                 overallGateStatus: qcResult.report.overallGateStatus,
                 automatedMetrics: qcResult.report.automatedMetrics,
@@ -2542,7 +2574,7 @@ export class ComfyLipsyncExecutionService {
           if (!sessNow?.comfyUrl) break
           res = await generateScene(`${scene.requestId}-qc${regen + 1}`)
         }
-        if (res.status === 'ok' && qcResult && qcResult.decision !== 'approved_technical') {
+        if (res.status === 'ok' && qcResult && !isPerformanceQcApproved(qcResult.decision)) {
           res = {
             ...res,
             status: 'retryable_error',

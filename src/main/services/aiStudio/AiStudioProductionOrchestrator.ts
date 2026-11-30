@@ -3625,6 +3625,8 @@ export class AiStudioProductionOrchestrator {
             '10_Controle',
             'performance_qc',
           ),
+          sceneKind: scene.requiresLipSync === false ? ('instrumental' as const) : ('vocal' as const),
+          referenceImagePaths: [latestFrame.localPath],
         },
       }
     })
