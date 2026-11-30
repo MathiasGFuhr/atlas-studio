@@ -8,6 +8,7 @@ import {
   type FlowAccountProbeProvider,
 } from './FlowAccountCapabilitiesService'
 import type { FlowProviderCapabilities } from '../flow/video/FlowProvider'
+import { isFlowAccountSnapshotUsableForGeneration } from './AiStudioProductionOrchestrator'
 
 function makeVerifiedCapabilities(opts?: {
   balance?: number
@@ -621,5 +622,59 @@ describe('FlowAccountCapabilitiesService — Estabilidade, Cache Persistente, De
     )
     expect(serviceSource).not.toMatch(/stopService|restartService|killFlowPilot/)
     expect(vi).toBeDefined()
+  })
+
+  it('8. Pré-lote com FlowPilot ocupado por outra produção reutiliza a validação ao vivo recente do mesmo perfil; troca de conta continua exigindo validação real', async () => {
+    let busy = false
+    const busyCaps = (): FlowProviderCapabilities => {
+      const caps = makeVerifiedCapabilities({ balance: 12_314 })
+      return {
+        ...caps,
+        busyWithRunningJob: true,
+        credits: undefined,
+        image: { ...caps.image, models: [], discoveredModels: [] },
+        imageToVideo: { ...caps.imageToVideo, models: [], discoveredModels: [] },
+        directVideo: { ...caps.directVideo, models: [], discoveredModels: [] },
+      } as FlowProviderCapabilities
+    }
+    const provider: FlowAccountProbeProvider = {
+      getHealth: async () => ({ ok: true, version: '0.1.5' }),
+      capabilities: async () => (busy ? busyCaps() : makeVerifiedCapabilities({ balance: 12_314 })),
+    }
+    const service = new FlowAccountCapabilitiesService({
+      getInjectedProvider: () => provider,
+      cacheFilePath,
+      persistCache: true,
+      freshTtlMs: 60_000,
+      maxTransientRetries: 2,
+      retryDelayMs: 5,
+    })
+
+    const warm = await service.getCapabilities({ trigger: 'startup', forceRefresh: true })
+    expect(warm.discoveredLive).toBe(true)
+
+    busy = true
+    const preBatch = await service.getCapabilities({
+      trigger: 'pre_batch',
+      forceRefresh: true,
+      requireFreshLiveValidation: true,
+    })
+    expect(preBatch.fromCache).toBe(true)
+    expect(preBatch.connected).toBe(true)
+    expect(preBatch.authenticated).toBe(true)
+    expect(preBatch.imageModels.map((m) => m.id)).toContain('Nano Banana 2.1')
+    expect(preBatch.lastVerifiedAt).toBe(warm.lastVerifiedAt)
+    expect(preBatch.validationDiagnostics?.stages.some((s) => s.errorCode === 'FLOW_SESSION_BUSY')).toBe(true)
+    expect(isFlowAccountSnapshotUsableForGeneration(preBatch)).toBe(true)
+    // Validação com mais de 6 h não é reutilizada.
+    expect(isFlowAccountSnapshotUsableForGeneration(preBatch, Date.parse(warm.lastVerifiedAt!) + 7 * 3_600_000)).toBe(false)
+
+    const accountSwitch = await service.getCapabilities({
+      trigger: 'account_switch',
+      forceRefresh: true,
+      requireFreshLiveValidation: true,
+    })
+    expect(accountSwitch.fromCache).toBe(false)
+    expect(accountSwitch.discoveredLive).toBe(false)
   })
 })

@@ -109,6 +109,14 @@ export function computeProgressiveBackoffMs(
   return Math.min(safeMax, Math.round(safeBase * Math.pow(2, safeAttempt - 1)))
 }
 
+/** Perfil do Chrome do FlowPilot inalterado (o probe ocupado pode não informar o perfil; nesse caso não há troca detectável). */
+function isSameFlowProfile(live: string | null | undefined, verified: string | null | undefined): boolean {
+  const norm = (p: string | null | undefined) => (p ? p.trim().replace(/[\\/]+$/, '').toLowerCase() : '')
+  const a = norm(live)
+  const b = norm(verified)
+  return !a || !b || a === b
+}
+
 function isVerifiedSnapshot(snap: FlowAccountCapabilitiesSnapshot | null | undefined): boolean {
   if (!snap) return false
   return Boolean(
@@ -731,6 +739,34 @@ export class FlowAccountCapabilitiesService {
           })
           await new Promise((resolve) => setTimeout(resolve, delayMs))
           continue
+        }
+
+        // FlowPilot autenticado, porém ocupado com a geração de outra produção (o /models responde 409 job_running):
+        // reutiliza a última validação ao vivo do MESMO perfil do Chrome. A idade máxima é imposta por
+        // `isFlowAccountSnapshotUsableForGeneration`; troca de conta continua exigindo validação ao vivo real.
+        const lastVerified = this.lastVerifiedSnapshot
+        if (
+          params.requireFreshLiveValidation &&
+          (params.trigger === 'pre_batch' || params.trigger === 'pre_generation') &&
+          lastVerified &&
+          annotated.connected &&
+          annotated.authenticated &&
+          tracker.stages.some((s) => s.errorCode === 'FLOW_SESSION_BUSY') &&
+          isSameFlowProfile(annotated.profileDir, lastVerified.profileDir)
+        ) {
+          logger.info('ai_studio.flow_account_probe.busy_reused_last_verified', {
+            trigger: params.trigger,
+            attempts: attempt,
+            lastVerifiedAt: lastVerified.lastVerifiedAt ?? lastVerified.checkedAt,
+          })
+          return buildCachedLastVerifiedFallbackSnapshot({
+            lastVerified,
+            trigger: params.trigger,
+            liveConnected: true,
+            liveVerificationError:
+              'FlowPilot ocupado com outra geração; usando a última validação ao vivo desta mesma conta.',
+            validationDiagnostics: diagnostics,
+          })
         }
 
         // Probe concluiu sem erro de rede, mas FlowPilot está offline, desautenticado ou sem modelos ainda:
