@@ -1,7 +1,10 @@
-import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { FlowProviderCapabilities } from '../../../../shared/flowVideo'
+import {
+  killProcessTreeSilently,
+  silentProcessManager,
+} from '../../process/SilentProcessManager'
 import type {
   FlowDownloadedAssetInfo,
   FlowImageSubmitRequest,
@@ -590,10 +593,16 @@ export class McpFlowProvider implements FlowProvider {
         reject(new Error('Comando MCP não configurado.'))
         return
       }
-      const child = spawn(cmd, cfg.mcpArgs, {
+      const handle = silentProcessManager.spawnManaged({
+        command: cmd,
+        args: cfg.mcpArgs,
         stdio: ['pipe', 'pipe', 'pipe'],
-        windowsHide: true,
+        category: 'mcp',
+        label: `Servidor MCP (${path.basename(cmd)})`,
+        agentOrService: 'Servidor MCP',
+        stageLabel: 'Executando sessão JSON-RPC MCP...',
       })
+      const child = handle.child
 
       let stdoutBuf = ''
       let stderrBuf = ''
@@ -604,11 +613,7 @@ export class McpFlowProvider implements FlowProvider {
         if (settled) return
         settled = true
         clearTimeout(timer)
-        try {
-          child.kill()
-        } catch {
-          /* ignore */
-        }
+        killProcessTreeSilently(child.pid, child)
         if (err) {
           reject(err)
           return
@@ -626,10 +631,10 @@ export class McpFlowProvider implements FlowProvider {
       }, cfg.timeoutMs ?? 15_000)
 
       child.on('error', (err) => finish(err))
-      child.stderr.on('data', (chunk) => {
+      child.stderr?.on('data', (chunk) => {
         stderrBuf = (stderrBuf + chunk.toString('utf8')).slice(-4096)
       })
-      child.stdout.on('data', (chunk) => {
+      child.stdout?.on('data', (chunk) => {
         stdoutBuf += chunk.toString('utf8')
         const lines = stdoutBuf.split(/\r?\n/)
         stdoutBuf = lines.pop() ?? ''
@@ -656,9 +661,9 @@ export class McpFlowProvider implements FlowProvider {
 
       requests.forEach((req, idx) => {
         const frame = JSON.stringify({ jsonrpc: '2.0', id: idx + 1, method: req.method, params: req.params })
-        child.stdin.write(`${frame}\n`)
+        child.stdin?.write(`${frame}\n`)
       })
-      child.stdin.end()
+      child.stdin?.end()
     })
   }
 }

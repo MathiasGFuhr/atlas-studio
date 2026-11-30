@@ -1,32 +1,83 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import type { AiStudioApproval, AiStudioSceneAssetRecord } from '../../../shared/aiStudio/types'
+import type {
+  AiStudioApproval,
+  AiStudioCostLedgerEntry,
+  AiStudioSceneAssetRecord,
+  ArtistIdentityProfile,
+  SentFlowReferenceAuditEntry,
+} from '../../../shared/aiStudio/types'
 import type { ToolResultEnvelope } from '../../../shared/aiStudio/contracts'
 import {
+  collectAllArtistImagePathKeys,
+  validateArtistBindingForImageGeneration,
+} from '../../../shared/aiStudio/artistIdentityContinuity'
+import {
+  DEFAULT_FLOW_IMAGE_MAX_INGREDIENTS,
+  selectFlowIngredientsWithHierarchy,
+  type SceneIngredientCategory,
+  type SceneMandatoryIngredientAudit,
+  type SelectedFlowIngredient,
+} from '../../../shared/aiStudio/flowIngredientHierarchy'
+import {
+  bindFlowScenePromptWithLoadedAliases,
+  type BindFlowScenePromptResult,
+} from '../../../shared/aiStudio/flowScenePromptBinder'
+import {
+  DEFAULT_AI_STUDIO_IMAGE_MODEL,
+  resolveStrictRequestedImageModel,
+} from '../../../shared/aiStudio/flowImageModels'
+import {
+  resolveStrictVideoModelForAccount,
+  resolveVariantCreditQuote,
+} from '../../../shared/aiStudio/flowAccountCapabilities'
+import { syncPermanentIdentityRootsInGraph } from './permanentIdentityGraphSync'
+import {
   FLOW_VIDEO_DOWNLOAD_QUALITY_META,
+  type FlowImageRefType,
+  type FlowPilotMediaItem,
+  type FlowPilotSelftestReport,
+  type FlowProjectMediaInspection,
+  type FlowProviderCapabilities,
   type FlowRefSnapshot,
   type FlowVideoDownloadQuality,
   type FlowVideoGenerationSettings,
 } from '../../../shared/flowVideo'
+import type { RemoteFlowJobReconciliationState } from '../../../shared/aiStudio/ipcTypes'
+import type { FlowProviderJobResult, FlowRemoteAssetRef } from '../flow/video/FlowProvider'
+import {
+  buildFlowProjectUrl,
+  classifyRemoteFlowJobFromProjectInspection,
+  extractFlowProjectIdFromText,
+  isFlowTimeoutOrPostSubmitUncertainError,
+} from './remoteFlowReconciliation'
 import {
   checkSceneGenerationReadiness,
+  isReferenceApprovedForProduction,
   type BoundSceneReferenceToken,
+  type VisualReferenceNodeKind,
 } from '../../../shared/aiStudio/visualDependencyEngine'
+import { evaluateSceneFrameLtx25Eligibility } from '../../../shared/aiStudio/sceneFrameQcGate'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
+import { flowImagesRegistry } from '../../repositories/flowImagesRegistry'
 import { projectRepository } from '../../repositories/projectRepository'
 import { acquireFlowSessionLease } from '../flow/flowSessionArbitrator'
 import {
   DEFAULT_FLOWPILOT_HTTP_URL,
+  FlowPilotHttpError,
   FlowPilotHttpProvider,
   resolveFlowPilotToken,
+  validateDownloadedMediaBuffer,
 } from '../flow/video/FlowPilotHttpProvider'
 import {
   FlowPilotServiceManager,
   resolveNodeRuntimeWithCompatHook,
+  resolveSelectorCompatRegisterPath,
 } from '../flow/video/FlowPilotServiceManager'
 import {
   evaluateFlowPilotCompatibility,
+  FLOWPILOT_COMPAT_HEADER_NAME,
   FLOWPILOT_COMPAT_HEADER_VALUE,
 } from './flowPilotSelectorCompatHooks'
 import { getDefaultFlowCompatStore } from './flowCompat/flowCompatDefaultStore'
@@ -45,19 +96,339 @@ import {
   prepareAuditedReferenceTransport,
   type ReferenceTransportConfig,
 } from './referenceTransportOptimizer'
+import {
+  defaultReferenceVisualQcService,
+  type SceneFrameVisualQcEvaluator,
+  type SceneFrameVisualQcReport,
+} from './ReferenceVisualQcService'
+import { logger } from '../logging/logger'
 import { probeVideo } from '../media/ffmpegVideo'
 
 export interface FlowSceneAndBrollDeps {
   provider?: FlowPilotHttpProvider
   serviceManager?: Pick<FlowPilotServiceManager, 'ensureStarted' | 'isHealthy' | 'stopService'>
   asyncJobManager?: AiStudioAsyncJobManager
+  sceneFrameQc?: SceneFrameVisualQcEvaluator | null
   httpUrl?: string
   pollIntervalMs?: number
   maxPollTimeoutMs?: number
+  verifyDomSelectorsOnStart?: boolean
+  /** Sobrescrita opcional das janelas de graça de reconciliação remota (usada em testes). */
+  remoteReconciliationGraceOverrideMs?: {
+    lowerPriorityVideoMs?: number
+    standardVideoMs?: number
+    imageMs?: number
+  }
 }
+
+export interface PreparedSceneFrameIngredient extends SelectedFlowIngredient {
+  diskSha256: string
+  normalizedNodeKind: VisualReferenceNodeKind
+}
+
+export interface SceneFrameDispatchPlanBlocked {
+  allowed: false
+  status: 'fatal_error' | 'needs_approval' | 'conflict'
+  errorCode: string
+  message: string
+  data?: Record<string, unknown>
+}
+
+export interface SceneFrameDispatchPlanReady {
+  allowed: true
+  project: NonNullable<ReturnType<typeof projectRepository.get>>
+  graphRecord: NonNullable<ReturnType<typeof aiStudioRepository.getVisualDependencyGraph>>
+  graphSynced: boolean
+  selectedArtistProfile: ArtistIdentityProfile | null
+  linkedRefIdsInDb: string[]
+  boundRefs: BoundSceneReferenceToken[]
+  resolvedSceneCategory: SceneIngredientCategory
+  mandatoryAudit: SceneMandatoryIngredientAudit
+  selectedIngredients: PreparedSceneFrameIngredient[]
+  deferredByLimit: ReturnType<typeof selectFlowIngredientsWithHierarchy>['deferredByLimit']
+  officialIdentityPreserved: boolean
+  warnings: string[]
+  promptBinding: BindFlowScenePromptResult
+  sceneMeta: {
+    storyboardCategory?: 'VOCAL_PERFORMANCE' | 'INSTRUMENTAL_PERFORMANCE' | 'NARRATIVE_BROLL'
+    participants: string[]
+    instruments: string[]
+    framing: string
+    cameraAngle: string
+    spatialPosition: string
+    sceneQcCriteria: string[]
+  }
+}
+
+export type SceneFrameDispatchPlanResult =
+  | SceneFrameDispatchPlanBlocked
+  | SceneFrameDispatchPlanReady
+
+export const DEFAULT_FLOW_VIDEO_TIMEOUT_MS = 15 * 60_000
+/** Veo Lower Priority pode levar 15-30 min no Google Flow (alinhado ao `results.js` do FlowPilot v0.1.5). */
+export const DEFAULT_FLOW_LOWER_PRIORITY_VIDEO_TIMEOUT_MS = 30 * 60_000
+export const DEFAULT_FLOW_IMAGE_TIMEOUT_MS = 15 * 60_000
+
+export function isLowerPriorityVideoModel(modelId?: string | null): boolean {
+  return /lower\s*priority/i.test(modelId ?? '')
+}
+
+export function resolveFlowVideoPollTimeoutMs(
+  modelId?: string | null,
+  overrideMs?: number,
+): number {
+  if (typeof overrideMs === 'number' && Number.isFinite(overrideMs) && overrideMs > 0) {
+    return overrideMs
+  }
+  return isLowerPriorityVideoModel(modelId)
+    ? DEFAULT_FLOW_LOWER_PRIORITY_VIDEO_TIMEOUT_MS
+    : DEFAULT_FLOW_VIDEO_TIMEOUT_MS
+}
+
+export function resolveFlowImagePollTimeoutMs(overrideMs?: number): number {
+  if (typeof overrideMs === 'number' && Number.isFinite(overrideMs) && overrideMs > 0) {
+    return overrideMs
+  }
+  return DEFAULT_FLOW_IMAGE_TIMEOUT_MS
+}
+
+export interface GenerateSceneInitialFrameInput {
+  requestId: string
+  ownerUserId: string
+  projectId: string
+  runId: string
+  /** Opcional/legado: apenas âncora de telemetria; a execução não depende de autorização nem aplica tetos manuais. */
+  approval?: AiStudioApproval | null
+  sceneNumber: number
+  sceneId: string
+  prompt: string
+  pertinentRefIds?: string[]
+  sceneCategory?: 'VOCAL_PERFORMANCE' | 'INSTRUMENTAL_PERFORMANCE' | 'NARRATIVE_BROLL'
+  participants?: string[]
+  instruments?: string[]
+  includeCharacterSheet?: boolean
+  imageModel?: string
+  aspectRatio?: '16:9' | '9:16' | '1:1'
+  flowProjectId?: string
+  uploadRightsConsented?: boolean
+  transportConfig?: ReferenceTransportConfig
+  allowPilotQcDelegation?: boolean
+  isolatedWorkspaceVerified?: boolean
+  verifyDomSelectors?: boolean
+  requireArtistRegistryProfile?: boolean
+  expectedFreeOnly?: boolean
+  autoApproveOnQcPass?: boolean
+  /** Permite deferir `/selftest` quando um job remoto já está ativo e `/health` + `atlasCompat` estão saudáveis. */
+  allowBusyRemoteJob?: boolean
+}
+
+export interface GenerateBrollVideoInput {
+  requestId: string
+  ownerUserId: string
+  projectId: string
+  runId: string
+  /** Opcional/legado: apenas âncora de telemetria; a execução não depende de autorização nem aplica tetos manuais. */
+  approval?: AiStudioApproval | null
+  sceneNumber: number
+  sceneId: string
+  prompt: string
+  initialFramePath?: string | null
+  videoModel?: string
+  durationSec?: number
+  aspectRatio?: '16:9' | '9:16'
+  /** Resolução desejada (ex.: `720p`, `1080p`), quando suportada pelo modelo real da conta. */
+  resolution?: string
+  /** Qualidade de download/upscale Veo. Padrão econômico: `original` (720p, 0 cr. de upscale). */
+  downloadQuality?: FlowVideoDownloadQuality
+  /** Exigido explicitamente para upscale pago (`1080p` ou `4k`). Nunca habilitado automaticamente. */
+  authorizePaidUpscale?: boolean
+  flowProjectId?: string
+  uploadRightsConsented?: boolean
+  verifyDomSelectors?: boolean
+  /** Trava de modalidade gratuita: bloqueia sem gastar créditos caso o modelo gratuito passe a cobrar créditos. */
+  expectedFreeOnly?: boolean
+  /** Exige frame inicial aprovado e não rejeitado em disco antes de gerar vídeo B-roll (padrão: true). */
+  requireApprovedFrame?: boolean
+  /** Quando true (cadeia automática B-roll), salva o vídeo concluído como aprovado após validação técnica. */
+  autoApproveVideoOnComplete?: boolean
+  /** Permite deferir `/selftest` quando um job remoto já está ativo e `/health` + `atlasCompat` estão saudáveis. */
+  allowBusyRemoteJob?: boolean
+}
+
+export interface SubmittedSceneFrameJobContext {
+  requestId: string
+  jobId: string
+  submittedJobId: string
+  submittedAt: string
+  timeoutMs: number
+  ownerUserId: string
+  projectId: string
+  runId: string
+  sceneNumber: number
+  sceneId: string
+  project: NonNullable<ReturnType<typeof projectRepository.get>>
+  projectRootDir: string
+  graphRecord: NonNullable<ReturnType<typeof aiStudioRepository.getVisualDependencyGraph>>
+  desiredFlowProjectTitle: string
+  resolvedBoundFlowProjectId: string | null
+  selectedArtistProfile: ArtistIdentityProfile | null
+  resolvedSceneCategory: SceneIngredientCategory
+  mandatoryAudit: SceneMandatoryIngredientAudit
+  finalSelectedSceneRefs: PreparedSceneFrameIngredient[]
+  finalPromptBinding: BindFlowScenePromptResult
+  flowRefs: FlowRefSnapshot[]
+  dispatchedTransportFileNames: string[]
+  sourceOrigins: Array<Record<string, unknown>>
+  sentReferencesAudit: SentFlowReferenceAuditEntry[]
+  officialIdentityPreserved: boolean
+  runtimeWarnings: string[]
+  sceneMeta: SceneFrameDispatchPlanReady['sceneMeta']
+  matchedModelId: string
+  quotedCredits: number
+  creditsBefore: number | null
+  autoApproveOnQcPass: boolean
+}
+
+export interface SubmittedBrollVideoJobContext {
+  requestId: string
+  jobId: string
+  submittedJobId: string
+  submittedAt: string
+  timeoutMs: number
+  isLowerPriority: boolean
+  ownerUserId: string
+  projectId: string
+  runId: string
+  sceneNumber: number
+  sceneId: string
+  prompt: string
+  projectRootDir: string
+  matchedModelId: string
+  duration: number
+  chosenDownloadQuality: FlowVideoDownloadQuality
+  baseQuotedCredits: number
+  estimatedUpscaleCredits: number
+  totalQuotedCredits: number
+  creditsBefore: number | null
+  sourceOrigins: Array<Record<string, unknown>>
+  autoApproveVideoOnComplete: boolean
+  flowProjectId?: string | null
+  flowProjectUrl?: string | null
+  startFrameFileName?: string | null
+}
+
+export type RemoteFlowJobPollResult =
+  | { ok: true; job: FlowProviderJobResult }
+  | {
+    ok: false
+    notFound: boolean
+    rateLimited: boolean
+    transient: boolean
+    errorCode: string
+    errorMessage: string
+  }
+
+export type ReconciledLedgerFlowJobOutcome =
+  | {
+    outcome: 'still_running'
+    reconciliationState: 'processing'
+    providerJobId: string
+    flowProjectId: string | null
+    flowProjectUrl: string | null
+    startFrameFileName: string | null
+    remoteJob: FlowProviderJobResult
+    summary: string
+  }
+  | {
+    outcome: 'processing_in_flow'
+    reconciliationState: 'processing'
+    providerJobId: string
+    flowProjectId: string | null
+    flowProjectUrl: string | null
+    startFrameFileName: string | null
+    supportsProjectInspection: boolean
+    summary: string
+    errorMessage: string
+  }
+  | {
+    outcome: 'ready_for_download'
+    reconciliationState: 'completed'
+    providerJobId: string
+    flowProjectId: string | null
+    flowProjectUrl: string | null
+    startFrameFileName: string | null
+    remoteJob: FlowProviderJobResult
+    recoveredRemoteMediaId?: string | null
+    recoverySource: 'flowpilot_job' | 'google_flow_project_media'
+    summary: string
+  }
+  | {
+    outcome: 'timed_out_remote_exists'
+    reconciliationState: 'indeterminate'
+    providerJobId: string
+    flowProjectId: string | null
+    flowProjectUrl: string | null
+    startFrameFileName: string | null
+    supportsProjectInspection: boolean
+    summary: string
+    errorMessage: string
+  }
+  | {
+    outcome: 'not_found_released'
+    reconciliationState: 'not_found'
+    providerJobId: string
+    flowProjectId: string | null
+    flowProjectUrl: string | null
+    startFrameFileName: string | null
+    summary: string
+    errorMessage: string
+  }
+  | {
+    outcome: 'failed_released'
+    reconciliationState: 'definitively_failed'
+    providerJobId: string
+    flowProjectId: string | null
+    flowProjectUrl: string | null
+    startFrameFileName: string | null
+    summary: string
+    errorMessage: string
+  }
+  | {
+    outcome: 'transient_error'
+    reconciliationState: 'indeterminate'
+    providerJobId: string
+    flowProjectId: string | null
+    flowProjectUrl: string | null
+    startFrameFileName: string | null
+    rateLimited: boolean
+    supportsProjectInspection: boolean
+    summary: string
+    errorMessage: string
+  }
 
 function sha256Buffer(buf: Buffer): string {
   return crypto.createHash('sha256').update(buf).digest('hex')
+}
+
+function inferFlowRefTypeForNode(nodeKind: string): FlowImageRefType {
+  if (nodeKind.includes('singer')) return 'cantor'
+  if (nodeKind.includes('band') || nodeKind.includes('musician')) return 'banda'
+  if (nodeKind.includes('architecture') || nodeKind === 'stage_master_composition') return 'cenario'
+  if (nodeKind.includes('narrative_character')) return 'personagem'
+  if (nodeKind === 'vehicle_or_prop') return 'objeto'
+  return 'outro'
+}
+
+function extFromImageMime(mimeType?: string): string {
+  const m = (mimeType ?? '').toLowerCase()
+  if (m.includes('jpeg') || m.includes('jpg')) return '.jpg'
+  if (m.includes('webp')) return '.webp'
+  return '.png'
+}
+
+function asStringList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  return raw.map((v) => String(v ?? '').trim()).filter(Boolean)
 }
 
 function quoteModelCredits(
@@ -99,9 +470,67 @@ function buildFlowSettings(input: {
 
 export class FlowSceneAndBrollService {
   private readonly deps: FlowSceneAndBrollDeps
+  private defaultProviderInstance: FlowPilotHttpProvider | null = null
+  private lastSelftestPassedAt = 0
+  private lastSelftestRevision = ''
+  private static readonly SELFTEST_CACHE_TTL_MS = 5 * 60_000
 
   constructor(deps: FlowSceneAndBrollDeps = {}) {
     this.deps = deps
+  }
+
+  getPollIntervalMs(): number {
+    return this.deps.pollIntervalMs ?? 2_000
+  }
+
+  getVideoPollIntervalMs(): number {
+    return this.deps.pollIntervalMs ?? 3_000
+  }
+
+  getMaxPollTimeoutOverrideMs(): number | undefined {
+    return this.deps.maxPollTimeoutMs
+  }
+
+  supportsRemoteProjectInspection(): boolean {
+    const provider = this.getProvider()
+    return (
+      typeof provider.inspectProjectMedia === 'function' ||
+      typeof provider.listProjectMedia === 'function'
+    )
+  }
+
+  async inspectRemoteFlowProject(
+    flowProjectId: string,
+    opts: { limit?: number; stopAfterTitle?: string } = {},
+  ): Promise<FlowProjectMediaInspection | null> {
+    const cleanId = flowProjectId.trim()
+    if (!cleanId) return null
+    const provider = this.getProvider()
+    const limit = Math.max(1, Math.min(100, Math.floor(opts.limit ?? 100)))
+    try {
+      if (typeof provider.inspectProjectMedia === 'function') {
+        return await provider.inspectProjectMedia(cleanId, {
+          limit,
+          stopAfterTitle: opts.stopAfterTitle,
+        })
+      }
+      if (typeof provider.listProjectMedia === 'function') {
+        const media = await provider.listProjectMedia(cleanId, limit)
+        return {
+          projectId: cleanId,
+          media,
+          reachedEnd: media.length < limit,
+          queued: false,
+          gridState: null,
+        }
+      }
+    } catch (err) {
+      logger.warn('ai_studio.remote_reconciliation.shared_project_inspection_failed', {
+        flowProjectId: cleanId,
+        error: err instanceof Error ? err.message : String(err),
+      })
+    }
+    return null
   }
 
   private getHttpUrl(): string {
@@ -110,12 +539,728 @@ export class FlowSceneAndBrollService {
 
   private getProvider(): FlowPilotHttpProvider {
     if (this.deps.provider) return this.deps.provider
-    const httpUrl = this.getHttpUrl()
-    return new FlowPilotHttpProvider(() => ({
-      httpUrl,
-      authToken: resolveFlowPilotToken().token,
-      timeoutMs: 60_000,
-    }))
+    if (!this.defaultProviderInstance) {
+      const httpUrl = this.getHttpUrl()
+      this.defaultProviderInstance = new FlowPilotHttpProvider(() => ({
+        httpUrl,
+        authToken: resolveFlowPilotToken().token,
+        timeoutMs: 60_000,
+        isAllowedLocalFile: (candidatePath) => flowImagesRegistry.isKnownImagePath(candidatePath),
+      }))
+    }
+    return this.defaultProviderInstance
+  }
+
+  async getProviderCapabilitiesSnapshot(
+    opts: { forceRefresh?: boolean; probeMode?: 'quick' | 'full' } = {},
+  ): Promise<FlowProviderCapabilities | null> {
+    const provider = this.getProvider()
+    if (typeof provider.capabilities !== 'function') return null
+    try {
+      return await provider.capabilities({
+        forceRefresh: opts.forceRefresh ?? false,
+        probeMode: opts.probeMode ?? 'quick',
+      })
+    } catch {
+      return typeof provider.getCachedCapabilities === 'function'
+        ? provider.getCachedCapabilities()
+        : null
+    }
+  }
+
+  async listActiveRemoteFlowJobs(): Promise<FlowProviderJobResult[]> {
+    const provider = this.getProvider()
+    if (typeof provider.listJobs !== 'function') return []
+    try {
+      const jobs = await provider.listJobs({ limit: 50 })
+      return jobs.filter((j) => j.status === 'queued' || j.status === 'running')
+    } catch {
+      return []
+    }
+  }
+
+  /**
+   * Reconciliação prévia somente-leitura contra `GET /jobs` do FlowPilot (nunca bloqueada por jobs ativos):
+   * - Vincula entradas `reserved` / `uncertain_needs_reconciliation` que perderam `providerJobId` por falha de rede
+   *   a jobs remotos correspondentes (evitando qualquer reenvio duplicado!).
+   * - Relata quantos jobs remotos desta produção estão ativos, concluídos aguardando download ou excedidos.
+   */
+  async reconcilePendingLedgerEntriesWithRemoteJobs(runId: string): Promise<{
+    checkedLedgerCount: number
+    linkedMissingProviderJobIds: number
+    activeRemoteJobsCount: number
+    completedRecoverableCount: number
+    timedOutRemoteExistsCount: number
+    remoteReachable: boolean
+  }> {
+    const provider = this.getProvider()
+    const openEntries = aiStudioRepository
+      .listCostLedgerByRun(runId)
+      .filter(
+        (entry) =>
+          (entry.status === 'reserved' || entry.status === 'uncertain_needs_reconciliation') &&
+          (entry.toolName === 'flow_generate_image' || entry.toolName === 'flow_generate_broll'),
+      )
+
+    if (typeof provider.listJobs !== 'function') {
+      return {
+        checkedLedgerCount: openEntries.length,
+        linkedMissingProviderJobIds: 0,
+        activeRemoteJobsCount: 0,
+        completedRecoverableCount: 0,
+        timedOutRemoteExistsCount: 0,
+        remoteReachable: false,
+      }
+    }
+
+    let remoteJobs: FlowProviderJobResult[] = []
+    try {
+      remoteJobs = await provider.listJobs({ limit: 80 })
+    } catch {
+      return {
+        checkedLedgerCount: openEntries.length,
+        linkedMissingProviderJobIds: 0,
+        activeRemoteJobsCount: 0,
+        completedRecoverableCount: 0,
+        timedOutRemoteExistsCount: 0,
+        remoteReachable: false,
+      }
+    }
+
+    const byId = new Map(remoteJobs.map((j) => [j.externalJobId, j]))
+    const alreadyLinkedIds = new Set(
+      aiStudioRepository
+        .listCostLedgerByRun(runId)
+        .map((e) => e.providerJobId?.trim())
+        .filter((id): id is string => Boolean(id)),
+    )
+
+    let linkedMissingProviderJobIds = 0
+    let activeRemoteJobsCount = 0
+    let completedRecoverableCount = 0
+    let timedOutRemoteExistsCount = 0
+
+    for (const entry of openEntries) {
+      let providerJobId = entry.providerJobId?.trim() || ''
+      let matched = providerJobId ? byId.get(providerJobId) ?? null : null
+
+      // Se a submissão sofreu timeout de transporte antes de salvar `providerJobId`,
+      // procura no histórico recente do FlowPilot um job da mesma modalidade e janela temporal para evitar duplicação!
+      if (!matched && !providerJobId) {
+        const entryMs = Date.parse(entry.createdAt)
+        const expectedType = entry.toolName === 'flow_generate_broll' ? 'video' : 'image'
+        const candidate = remoteJobs.find((rj) => {
+          if (alreadyLinkedIds.has(rj.externalJobId)) return false
+          const jobType =
+            rj.requestType === 'video' || rj.requestType === 'image'
+              ? rj.requestType
+              : rj.assets?.[0]?.mimeType?.startsWith('video/')
+                ? 'video'
+                : (rj.stageLabel ?? '').toLowerCase().includes('vídeo')
+                  ? 'video'
+                  : 'image'
+          const tsRaw = rj.createdAt ?? rj.startedAt ?? ''
+          const jobMs = tsRaw ? Date.parse(tsRaw) : NaN
+          const withinWindow =
+            Number.isFinite(entryMs) &&
+            Number.isFinite(jobMs) &&
+            jobMs >= entryMs - 15_000 &&
+            jobMs <= entryMs + 120_000
+          if (!withinWindow) return false
+          return expectedType === jobType || rj.status === 'queued' || rj.status === 'running'
+        })
+        if (candidate) {
+          providerJobId = candidate.externalJobId
+          matched = candidate
+          alreadyLinkedIds.add(providerJobId)
+          linkedMissingProviderJobIds += 1
+          await withSerializedDbMutation(() => {
+            aiStudioRepository.updateCostLedgerEntryStatus({
+              requestId: entry.requestId,
+              status: entry.status,
+              providerJobId,
+              metadataPatch: {
+                reconciledMissingProviderJobIdAt: new Date().toISOString(),
+              },
+            })
+          })
+        }
+      }
+
+      if (!matched) continue
+      if (matched.status === 'queued' || matched.status === 'running') {
+        activeRemoteJobsCount += 1
+      } else if (matched.status === 'completed' && matched.assets && matched.assets.length > 0) {
+        completedRecoverableCount += 1
+      } else if (
+        matched.status === 'failed' &&
+        /generation_timeout|did\s+not\s+finish.*30\s+minutes|exists\s+in\s+flow/i.test(
+          matched.errorMessage ?? '',
+        )
+      ) {
+        timedOutRemoteExistsCount += 1
+      }
+    }
+
+    const totalRemoteActive = remoteJobs.filter(
+      (j) => j.status === 'queued' || j.status === 'running',
+    ).length
+
+    return {
+      checkedLedgerCount: openEntries.length,
+      linkedMissingProviderJobIds,
+      activeRemoteJobsCount: Math.max(activeRemoteJobsCount, totalRemoteActive),
+      completedRecoverableCount,
+      timedOutRemoteExistsCount,
+      remoteReachable: true,
+    }
+  }
+
+  /**
+   * Consulta o status real de um job remoto no FlowPilot (`GET /jobs/:id`) sem travar o navegador nem o lease de sessão.
+   */
+  async pollRemoteFlowJob(providerJobId: string): Promise<RemoteFlowJobPollResult> {
+    const provider = this.getProvider()
+    try {
+      const job = await provider.getJob(providerJobId)
+      return { ok: true, job }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      const isHttp = error instanceof FlowPilotHttpError
+      const notFound =
+        (isHttp && (error.status === 404 || error.code === 'job_not_found' || error.code === 'not_found')) ||
+        /\b404\b|job_not_found|n[aã]o\s+encontrado/i.test(msg)
+      const rateLimited =
+        (isHttp && error.status === 429) || /\b429\b|rate\s*limit|too\s*many\s*requests/i.test(msg)
+      return {
+        ok: false,
+        notFound,
+        rateLimited,
+        transient: !notFound,
+        errorCode: isHttp && error.code ? error.code : rateLimited ? 'FLOW_RATE_LIMITED' : notFound ? 'FLOW_JOB_NOT_FOUND' : 'FLOW_POLL_TRANSPORT_ERROR',
+        errorMessage: msg,
+      }
+    }
+  }
+
+  /**
+   * Coleta IDs de mídia já vinculados a outras cenas/assets/jobs da produção para impedir
+   * associação cruzada e fornecer âncoras cronológicas ao classificador de reconciliação remota.
+   */
+  private async collectRunClaimedAndPriorMediaIds(input: {
+    runId: string
+    ownerUserId: string
+    excludeRequestId: string
+    excludeProviderJobId: string
+    submittedAtIso: string | null
+    flowProjectId: string | null
+  }): Promise<{
+    claimedMediaIds: Set<string>
+    priorMediaIds: Set<string>
+  }> {
+    const claimedMediaIds = new Set<string>()
+    const priorMediaIds = new Set<string>()
+    const submittedAtMs = input.submittedAtIso ? Date.parse(input.submittedAtIso) : NaN
+
+    const assets = aiStudioRepository.listSceneAssetsByRun(input.runId, input.ownerUserId)
+    for (const asset of assets) {
+      if (asset.externalJobId && asset.externalJobId === input.excludeProviderJobId) continue
+      const qc =
+        asset.qcReport && typeof asset.qcReport === 'object'
+          ? (asset.qcReport as Record<string, unknown>)
+          : null
+      const fromQc = typeof qc?.remoteMediaId === 'string' ? qc.remoteMediaId.trim() : ''
+      if (fromQc) {
+        claimedMediaIds.add(fromQc)
+        const createdMs = Date.parse(asset.createdAt)
+        if (Number.isFinite(submittedAtMs) && Number.isFinite(createdMs) && createdMs < submittedAtMs) {
+          priorMediaIds.add(fromQc)
+        }
+      }
+      if (Array.isArray(asset.sourceOrigins)) {
+        for (const origin of asset.sourceOrigins) {
+          if (origin && typeof origin === 'object') {
+            const rid = typeof (origin as Record<string, unknown>).remoteMediaId === 'string'
+              ? String((origin as Record<string, unknown>).remoteMediaId).trim()
+              : ''
+            if (rid) claimedMediaIds.add(rid)
+          }
+        }
+      }
+    }
+
+    const ledgerRows = aiStudioRepository.listCostLedgerByRun(input.runId)
+    for (const row of ledgerRows) {
+      if (row.requestId === input.excludeRequestId) continue
+      const meta = (row.metadata ?? {}) as Record<string, unknown>
+      const rid = typeof meta.remoteMediaId === 'string' ? meta.remoteMediaId.trim() : ''
+      if (rid) {
+        claimedMediaIds.add(rid)
+        const rowMs = Date.parse(row.updatedAt || row.createdAt)
+        if (Number.isFinite(submittedAtMs) && Number.isFinite(rowMs) && rowMs < submittedAtMs) {
+          priorMediaIds.add(rid)
+        }
+      }
+    }
+
+    const provider = this.getProvider()
+    if (typeof provider.listJobs === 'function') {
+      const jobs = await provider.listJobs({ limit: 200 }).catch(() => [] as FlowProviderJobResult[])
+      for (const job of jobs) {
+        if (job.externalJobId === input.excludeProviderJobId) continue
+        if (
+          input.flowProjectId &&
+          job.flowProjectId &&
+          job.flowProjectId !== input.flowProjectId
+        ) {
+          continue
+        }
+        if (job.status !== 'completed' || !job.assets || job.assets.length === 0) continue
+        const refTs = Date.parse(job.finishedAt ?? job.createdAt ?? '')
+        for (const asset of job.assets) {
+          const mid =
+            (typeof asset.metadata?.mediaId === 'string' && asset.metadata.mediaId.trim()) ||
+            (asset.id && !asset.id.includes(':') ? asset.id.trim() : '')
+          if (!mid) continue
+          claimedMediaIds.add(mid)
+          if (Number.isFinite(submittedAtMs) && Number.isFinite(refTs) && refTs < submittedAtMs) {
+            priorMediaIds.add(mid)
+          }
+        }
+      }
+    }
+
+    return { claimedMediaIds, priorMediaIds }
+  }
+
+  /**
+   * Watchdog / reconciliação automática profunda de um job remoto persistido no ledger
+   * (`uncertain_needs_reconciliation` ou `reserved`).
+   */
+  async recoverOrReconcileLedgerFlowJob(input: {
+    ledgerEntry: AiStudioCostLedgerEntry
+    jobId?: string | null
+    allowGoogleFlowProjectInspection?: boolean
+    preloadedProjectInspection?: FlowProjectMediaInspection | null
+  }): Promise<ReconciledLedgerFlowJobOutcome> {
+    const providerJobId = input.ledgerEntry.providerJobId?.trim() || ''
+    const isVideo = input.ledgerEntry.toolName === 'flow_generate_broll'
+    const existingMeta = (input.ledgerEntry.metadata ?? {}) as Record<string, unknown>
+    const graphRec = aiStudioRepository.getVisualDependencyGraph(
+      input.ledgerEntry.runId,
+      input.ledgerEntry.ownerUserId,
+    )
+    const supportsProjectInspection = this.supportsRemoteProjectInspection()
+
+    const initialFlowProjectId =
+      (typeof existingMeta.flowProjectId === 'string' && existingMeta.flowProjectId.trim()) ||
+      extractFlowProjectIdFromText(
+        typeof existingMeta.flowProjectUrl === 'string' ? existingMeta.flowProjectUrl : null,
+      ) ||
+      extractFlowProjectIdFromText(
+        typeof existingMeta.remoteErrorMessage === 'string' ? existingMeta.remoteErrorMessage : null,
+      ) ||
+      graphRec?.flowProjectId?.trim() ||
+      null
+    const initialStartFrame =
+      typeof existingMeta.startFrameFileName === 'string' && existingMeta.startFrameFileName.trim()
+        ? existingMeta.startFrameFileName.trim()
+        : null
+
+    if (!providerJobId) {
+      return {
+        outcome: 'transient_error',
+        reconciliationState: 'indeterminate',
+        providerJobId: '',
+        flowProjectId: initialFlowProjectId,
+        flowProjectUrl: buildFlowProjectUrl(initialFlowProjectId),
+        startFrameFileName: initialStartFrame,
+        rateLimited: false,
+        supportsProjectInspection,
+        summary: `Entrada de ledger ${input.ledgerEntry.requestId} sem providerJobId para consulta remota.`,
+        errorMessage: `Entrada de ledger ${input.ledgerEntry.requestId} sem providerJobId para consulta remota.`,
+      }
+    }
+
+    const poll = await this.pollRemoteFlowJob(providerJobId)
+    const checkedAt = new Date().toISOString()
+    const prevAttempts =
+      typeof existingMeta.reconciliationAttempts === 'number' &&
+      Number.isFinite(existingMeta.reconciliationAttempts)
+        ? existingMeta.reconciliationAttempts
+        : 0
+    const nextAttempts = prevAttempts + 1
+
+    if (!poll.ok && !poll.notFound) {
+      return {
+        outcome: 'transient_error',
+        reconciliationState: 'indeterminate',
+        providerJobId,
+        flowProjectId: initialFlowProjectId,
+        flowProjectUrl: buildFlowProjectUrl(initialFlowProjectId),
+        startFrameFileName: initialStartFrame,
+        rateLimited: poll.rateLimited,
+        supportsProjectInspection,
+        summary: `Falha temporária ao consultar status remoto de ${providerJobId}: ${poll.errorMessage}`,
+        errorMessage: poll.errorMessage,
+      }
+    }
+
+    const remoteJob = poll.ok ? poll.job : null
+    const flowPilotNotFound = !poll.ok && poll.notFound
+
+    const resolvedFlowProjectId =
+      remoteJob?.flowProjectId?.trim() ||
+      remoteJob?.resolvedFlowProjectId?.trim() ||
+      extractFlowProjectIdFromText(remoteJob?.errorMessage) ||
+      initialFlowProjectId
+    const resolvedFlowProjectUrl = buildFlowProjectUrl(resolvedFlowProjectId)
+    const resolvedStartFrame =
+      remoteJob?.startFrameFileName?.trim() || initialStartFrame || null
+    const submittedAtIso =
+      remoteJob?.createdAt?.trim() ||
+      (typeof existingMeta.submittedAt === 'string' && existingMeta.submittedAt.trim()) ||
+      input.ledgerEntry.createdAt
+    const modelStr =
+      remoteJob?.modelUsed?.trim() ||
+      (typeof existingMeta.model === 'string' && existingMeta.model.trim()
+        ? existingMeta.model.trim()
+        : null)
+    const isLowerPriority = isVideo && isLowerPriorityVideoModel(modelStr)
+
+    const needsProjectInspection =
+      flowPilotNotFound ||
+      Boolean(
+        remoteJob &&
+        remoteJob.status === 'failed' &&
+        isFlowTimeoutOrPostSubmitUncertainError(remoteJob.errorCode, remoteJob.errorMessage),
+      )
+
+    let inspection: FlowProjectMediaInspection | null = null
+    if (
+      needsProjectInspection &&
+      input.allowGoogleFlowProjectInspection !== false &&
+      resolvedFlowProjectId &&
+      supportsProjectInspection
+    ) {
+      if (
+        input.preloadedProjectInspection &&
+        input.preloadedProjectInspection.projectId === resolvedFlowProjectId
+      ) {
+        inspection = input.preloadedProjectInspection
+      } else {
+        const provider = this.getProvider()
+        try {
+          if (typeof provider.inspectProjectMedia === 'function') {
+            inspection = await provider.inspectProjectMedia(resolvedFlowProjectId, {
+              limit: 100,
+              stopAfterTitle: resolvedStartFrame ?? undefined,
+            })
+          } else if (typeof provider.listProjectMedia === 'function') {
+            const media = await provider.listProjectMedia(resolvedFlowProjectId, 100)
+            inspection = {
+              projectId: resolvedFlowProjectId,
+              media,
+              reachedEnd: media.length < 100,
+              queued: false,
+              gridState: null,
+            }
+          }
+        } catch (inspectErr) {
+          logger.warn('ai_studio.remote_reconciliation.project_inspection_failed', {
+            runId: input.ledgerEntry.runId,
+            providerJobId,
+            flowProjectId: resolvedFlowProjectId,
+            error: inspectErr instanceof Error ? inspectErr.message : String(inspectErr),
+          })
+          inspection = null
+        }
+      }
+    }
+
+    const sceneRow =
+      input.ledgerEntry.sceneNumber != null
+        ? aiStudioRepository
+          .listStoryboardScenes(input.ledgerEntry.runId, input.ledgerEntry.ownerUserId)
+          .find((s) => s.sceneNumber === input.ledgerEntry.sceneNumber)
+        : null
+    const scenePrompt =
+      remoteJob?.promptText?.trim() ||
+      (isVideo
+        ? sceneRow?.veoPrompt?.trim() || sceneRow?.flowPrompt?.trim()
+        : sceneRow?.flowPrompt?.trim()) ||
+      (typeof existingMeta.promptFingerprint === 'string' ? existingMeta.promptFingerprint : '') ||
+      ''
+
+    const { claimedMediaIds, priorMediaIds } = needsProjectInspection
+      ? await this.collectRunClaimedAndPriorMediaIds({
+        runId: input.ledgerEntry.runId,
+        ownerUserId: input.ledgerEntry.ownerUserId,
+        excludeRequestId: input.ledgerEntry.requestId,
+        excludeProviderJobId: providerJobId,
+        submittedAtIso,
+        flowProjectId: resolvedFlowProjectId,
+      })
+      : { claimedMediaIds: new Set<string>(), priorMediaIds: new Set<string>() }
+
+    const otherUncertainSameKindCount = needsProjectInspection
+      ? aiStudioRepository
+        .listCostLedgerByRun(input.ledgerEntry.runId)
+        .filter(
+          (e) =>
+            e.requestId !== input.ledgerEntry.requestId &&
+            e.toolName === input.ledgerEntry.toolName &&
+            e.status === 'uncertain_needs_reconciliation',
+        ).length
+      : 0
+
+    const expectedRemoteMediaId =
+      typeof existingMeta.remoteMediaId === 'string' && existingMeta.remoteMediaId.trim()
+        ? existingMeta.remoteMediaId.trim()
+        : null
+
+    const classification = classifyRemoteFlowJobFromProjectInspection({
+      expectedKind: isVideo ? 'video' : 'image',
+      providerJobId,
+      submittedAtIso,
+      isLowerPriority,
+      remoteJob,
+      flowPilotNotFound,
+      flowProjectId: resolvedFlowProjectId,
+      scenePrompt,
+      startFrameFileName: resolvedStartFrame,
+      expectedRemoteMediaId,
+      claimedMediaIds,
+      priorMediaIds,
+      otherUncertainSameKindCount,
+      inspection,
+      graceWindowOverrideMs: this.deps.remoteReconciliationGraceOverrideMs,
+    })
+
+    const persistMetaPatch: Record<string, unknown> = {
+      ...(resolvedFlowProjectId ? { flowProjectId: resolvedFlowProjectId } : {}),
+      ...(resolvedFlowProjectUrl ? { flowProjectUrl: resolvedFlowProjectUrl } : {}),
+      ...(resolvedStartFrame ? { startFrameFileName: resolvedStartFrame } : {}),
+      ...(submittedAtIso ? { submittedAt: submittedAtIso } : {}),
+      reconciliationState: classification.state as RemoteFlowJobReconciliationState,
+      reconciliationReasonCode: classification.reasonCode,
+      reconciliationSummary: classification.summary,
+      reconciliationAttempts: nextAttempts,
+      reconciledAt: checkedAt,
+      ...(classification.matchedMediaId ? { remoteMediaId: classification.matchedMediaId } : {}),
+      ...(remoteJob ? { remoteStatus: remoteJob.status } : {}),
+      ...(remoteJob?.errorMessage ? { remoteErrorMessage: remoteJob.errorMessage } : {}),
+    }
+
+    if (
+      classification.state === 'processing' &&
+      classification.reasonCode === 'REMOTE_JOB_RUNNING_IN_FLOWPILOT' &&
+      remoteJob
+    ) {
+      await withSerializedDbMutation(() => {
+        aiStudioRepository.updateCostLedgerEntryStatus({
+          requestId: input.ledgerEntry.requestId,
+          status: input.ledgerEntry.status,
+          providerJobId,
+          metadataPatch: persistMetaPatch,
+        })
+      })
+      return {
+        outcome: 'still_running',
+        reconciliationState: 'processing',
+        providerJobId,
+        flowProjectId: resolvedFlowProjectId,
+        flowProjectUrl: resolvedFlowProjectUrl,
+        startFrameFileName: resolvedStartFrame,
+        remoteJob,
+        summary: classification.summary,
+      }
+    }
+
+    if (classification.state === 'processing') {
+      await withSerializedDbMutation(() => {
+        aiStudioRepository.updateCostLedgerEntryStatus({
+          requestId: input.ledgerEntry.requestId,
+          status: 'uncertain_needs_reconciliation',
+          actualCredits: null,
+          errorCode: 'FLOW_GENERATION_TIMEOUT_EXISTS_IN_FLOW',
+          metadataPatch: persistMetaPatch,
+        })
+      })
+      return {
+        outcome: 'processing_in_flow',
+        reconciliationState: 'processing',
+        providerJobId,
+        flowProjectId: resolvedFlowProjectId,
+        flowProjectUrl: resolvedFlowProjectUrl,
+        startFrameFileName: resolvedStartFrame,
+        supportsProjectInspection,
+        summary: classification.summary,
+        errorMessage: classification.summary,
+      }
+    }
+
+    if (classification.state === 'completed') {
+      await withSerializedDbMutation(() => {
+        aiStudioRepository.updateCostLedgerEntryStatus({
+          requestId: input.ledgerEntry.requestId,
+          status: input.ledgerEntry.status,
+          providerJobId,
+          metadataPatch: persistMetaPatch,
+        })
+      })
+      if (classification.source === 'flowpilot_job' && remoteJob) {
+        return {
+          outcome: 'ready_for_download',
+          reconciliationState: 'completed',
+          providerJobId,
+          flowProjectId: resolvedFlowProjectId,
+          flowProjectUrl: resolvedFlowProjectUrl,
+          startFrameFileName: resolvedStartFrame,
+          remoteJob,
+          recoveredRemoteMediaId: classification.matchedMediaId ?? null,
+          recoverySource: 'flowpilot_job',
+          summary: classification.summary,
+        }
+      }
+      const recoveredMediaId = classification.matchedMediaId ?? ''
+      const recoveredSyntheticJob: FlowProviderJobResult = {
+        externalJobId: providerJobId,
+        status: 'completed',
+        creditsUsed:
+          typeof remoteJob?.creditsUsed === 'number'
+            ? remoteJob.creditsUsed
+            : input.ledgerEntry.reservedCredits,
+        modelUsed: modelStr,
+        flowProjectId: resolvedFlowProjectId,
+        assets: [
+          {
+            id: recoveredMediaId,
+            uri: resolvedFlowProjectId
+              ? `flow-project://${resolvedFlowProjectId}/media/${recoveredMediaId}`
+              : `flow-media://${recoveredMediaId}`,
+            mimeType: isVideo ? 'video/mp4' : 'image/png',
+            fileName: classification.matchedMedia?.title || undefined,
+            metadata: {
+              mediaId: recoveredMediaId,
+              flowProjectId: resolvedFlowProjectId,
+              recoveredFromGoogleFlowProject: true,
+              modelUsed: modelStr,
+            },
+          },
+        ],
+      }
+      return {
+        outcome: 'ready_for_download',
+        reconciliationState: 'completed',
+        providerJobId,
+        flowProjectId: resolvedFlowProjectId,
+        flowProjectUrl: resolvedFlowProjectUrl,
+        startFrameFileName: resolvedStartFrame,
+        remoteJob: recoveredSyntheticJob,
+        recoveredRemoteMediaId: recoveredMediaId,
+        recoverySource: 'google_flow_project_media',
+        summary: classification.summary,
+      }
+    }
+
+    if (classification.state === 'not_found') {
+      await withSerializedDbMutation(() => {
+        aiStudioRepository.updateCostLedgerEntryStatus({
+          requestId: input.ledgerEntry.requestId,
+          status: 'released',
+          actualCredits: 0,
+          ...(isVideo ? { generatedVideosCount: 0 } : { generatedImagesCount: 0 }),
+          errorCode: 'FLOW_REMOTE_JOB_CONFIRMED_NOT_FOUND',
+          metadataPatch: {
+            ...persistMetaPatch,
+            reconciledNotFoundAt: checkedAt,
+          },
+        })
+      })
+      if (input.jobId) {
+        const jobManager = this.deps.asyncJobManager ?? defaultAiStudioAsyncJobManager
+        await jobManager
+          .failJob({
+            jobId: input.jobId,
+            errorCode: 'FLOW_REMOTE_JOB_CONFIRMED_NOT_FOUND',
+            errorMessage: classification.summary,
+            providerJobId,
+          })
+          .catch(() => undefined)
+      }
+      return {
+        outcome: 'not_found_released',
+        reconciliationState: 'not_found',
+        providerJobId,
+        flowProjectId: resolvedFlowProjectId,
+        flowProjectUrl: resolvedFlowProjectUrl,
+        startFrameFileName: resolvedStartFrame,
+        summary: classification.summary,
+        errorMessage: classification.summary,
+      }
+    }
+
+    if (classification.state === 'definitively_failed') {
+      const errCode =
+        remoteJob?.status === 'cancelled'
+          ? 'FLOW_REMOTE_JOB_CANCELLED'
+          : 'FLOW_REMOTE_JOB_FAILED'
+      await withSerializedDbMutation(() => {
+        aiStudioRepository.updateCostLedgerEntryStatus({
+          requestId: input.ledgerEntry.requestId,
+          status: 'released',
+          actualCredits: 0,
+          ...(isVideo ? { generatedVideosCount: 0 } : { generatedImagesCount: 0 }),
+          errorCode: errCode,
+          metadataPatch: persistMetaPatch,
+        })
+      })
+      if (input.jobId) {
+        const jobManager = this.deps.asyncJobManager ?? defaultAiStudioAsyncJobManager
+        await jobManager
+          .failJob({
+            jobId: input.jobId,
+            errorCode: errCode,
+            errorMessage: classification.summary,
+            providerJobId,
+          })
+          .catch(() => undefined)
+      }
+      return {
+        outcome: 'failed_released',
+        reconciliationState: 'definitively_failed',
+        providerJobId,
+        flowProjectId: resolvedFlowProjectId,
+        flowProjectUrl: resolvedFlowProjectUrl,
+        startFrameFileName: resolvedStartFrame,
+        summary: classification.summary,
+        errorMessage: classification.summary,
+      }
+    }
+
+    const rawErr = remoteJob?.errorMessage ?? classification.summary
+    await withSerializedDbMutation(() => {
+      aiStudioRepository.updateCostLedgerEntryStatus({
+        requestId: input.ledgerEntry.requestId,
+        status: 'uncertain_needs_reconciliation',
+        actualCredits: null,
+        errorCode: 'FLOW_GENERATION_TIMEOUT_EXISTS_IN_FLOW',
+        metadataPatch: persistMetaPatch,
+      })
+    })
+    return {
+      outcome: 'timed_out_remote_exists',
+      reconciliationState: 'indeterminate',
+      providerJobId,
+      flowProjectId: resolvedFlowProjectId,
+      flowProjectUrl: resolvedFlowProjectUrl,
+      startFrameFileName: resolvedStartFrame,
+      supportsProjectInspection,
+      summary: classification.summary,
+      errorMessage:
+        `Job remoto ${providerJobId} excedeu 30 min no FlowPilot e aguarda confirmação no Google Flow (não duplicado automaticamente): ${rawErr}`,
+    }
   }
 
   private getServiceManager() {
@@ -125,16 +1270,59 @@ export class FlowSceneAndBrollService {
     })
   }
 
+  private getSceneFrameQc(): SceneFrameVisualQcEvaluator | null {
+    if (this.deps.sceneFrameQc === null) return null
+    return this.deps.sceneFrameQc ?? defaultReferenceVisualQcService
+  }
+
+  private async hasSelectorCompatActive(): Promise<boolean> {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 2_500)
+    try {
+      const base = this.getHttpUrl().replace(/\/+$/, '')
+      const res = await fetch(`${base}/health`, { method: 'GET', signal: controller.signal })
+      if (!res.ok) return false
+      return res.headers.get(FLOWPILOT_COMPAT_HEADER_NAME) === getDefaultFlowCompatStore().getActiveRevision()
+    } catch {
+      return false
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
   private async ensureCompatibleFlowPilot(
     provider: FlowPilotHttpProvider,
     verifyDomSelectors = true,
-  ): Promise<{ ok: true; revision: string } | { ok: false; code: string; message: string }> {
+    opts?: { allowBusyRemoteJob?: boolean; forceSelftest?: boolean },
+  ): Promise<
+    | { ok: true; revision: string; selftestDeferredDueToBusyJob?: boolean }
+    | { ok: false; code: string; message: string }
+  > {
     const compatStore = getDefaultFlowCompatStore()
+    const persistentBlock = compatStore.isBlocked()
+    if (persistentBlock) {
+      return {
+        ok: false,
+        code: 'FLOW_COMPAT_BLOCKED_PERSISTENT',
+        message: `Integração com o Google Flow bloqueada por incompatibilidade persistente desde ${persistentBlock.since} (${persistentBlock.reason}).`,
+      }
+    }
     const expectedRevision = compatStore.getActiveRevision()
     const mgr = this.getServiceManager()
     const httpUrl = this.getHttpUrl()
 
-    const healthy = await mgr.isHealthy(httpUrl)
+    let healthy = await mgr.isHealthy(httpUrl)
+    if (
+      healthy &&
+      !this.deps.serviceManager &&
+      resolveSelectorCompatRegisterPath() &&
+      !(await this.hasSelectorCompatActive()) &&
+      mgr.stopService
+    ) {
+      const { token } = resolveFlowPilotToken()
+      await mgr.stopService({ httpUrl, token }).catch(() => undefined)
+      healthy = await mgr.isHealthy(httpUrl)
+    }
     if (!healthy) {
       const startRes = await mgr.ensureStarted({ httpUrl })
       if (!startRes.started && !startRes.alreadyRunning) {
@@ -146,137 +1334,622 @@ export class FlowSceneAndBrollService {
       }
     }
 
-    const health = await provider.getHealth()
-    const selftest = verifyDomSelectors ? await provider.runSelftest() : null
-    const compat = evaluateFlowPilotCompatibility({
-      flowPilotVersion: health.version,
-      compatHeaderValue: health.compatHeader ?? null,
-      expectedRevision,
-      compatDiagnostics: health.atlasCompat ?? null,
-      selftestReport: selftest,
-    })
-
-    if (!compat.compatible) {
-      return {
-        ok: false,
-        code: compat.errorCode ?? 'GOOGLE_FLOW_DOM_SELECTOR_INCOMPATIBLE',
-        message: compat.message,
+    if (typeof provider.getHealth === 'function') {
+      const health = await provider.getHealth()
+      const structuralCompat = evaluateFlowPilotCompatibility({
+        flowPilotVersion: health.version,
+        compatHeaderValue: health.compatHeader ?? null,
+        expectedRevision,
+        compatDiagnostics: health.atlasCompat ?? null,
+        selftestReport: null,
+      })
+      if (!structuralCompat.compatible) {
+        return {
+          ok: false,
+          code: structuralCompat.errorCode ?? 'FLOWPILOT_COMPAT_HOOK_INACTIVE',
+          message: structuralCompat.message,
+        }
       }
+
+      const selftestCacheValid =
+        !opts?.forceSelftest &&
+        this.lastSelftestPassedAt > 0 &&
+        this.lastSelftestRevision === expectedRevision &&
+        Date.now() - this.lastSelftestPassedAt < FlowSceneAndBrollService.SELFTEST_CACHE_TTL_MS
+
+      let selftest: FlowPilotSelftestReport | null = null
+      if (verifyDomSelectors && !selftestCacheValid && typeof provider.runSelftest === 'function') {
+        const maxSelftestAttempts = 3
+        for (let attempt = 1; attempt <= maxSelftestAttempts; attempt += 1) {
+          try {
+            selftest = await provider.runSelftest()
+          } catch (stErr) {
+            const stMsg = stErr instanceof Error ? stErr.message : String(stErr ?? '')
+            const isTransient =
+              /abort|timeout|timed?\s*out|excedeu\s+o\s+tempo\s+limite|fetch\s+failed|econnrefused|econnreset|socket|502|503|504/i.test(
+                stMsg,
+              )
+            if (isTransient) {
+              selftest = {
+                passed: false,
+                transientError: true,
+                checks: [],
+                message: `Falha temporária de comunicação durante verificação DOM (${stMsg || 'tempo limite'}).`,
+              }
+            } else {
+              throw stErr
+            }
+          }
+          if (selftest.passed || selftest.busyWithRunningJob) break
+          const isRetryableSelftest = Boolean(selftest.transientError)
+          if (!isRetryableSelftest || attempt >= maxSelftestAttempts) break
+          const backoffMs = 1_500 * attempt
+          await new Promise((r) => setTimeout(r, backoffMs))
+        }
+      }
+
+      if (selftest?.passed) {
+        this.lastSelftestPassedAt = Date.now()
+        this.lastSelftestRevision = expectedRevision
+      }
+
+      const compat = evaluateFlowPilotCompatibility({
+        flowPilotVersion: health.version,
+        compatHeaderValue: health.compatHeader ?? null,
+        expectedRevision,
+        compatDiagnostics: health.atlasCompat ?? null,
+        selftestReport: selftest,
+      })
+
+      if (!compat.compatible) {
+        // HTTP 409 `job_running` no `/selftest` NÃO é incompatibilidade DOM:
+        // se o hook estrutural em `/health` já está saudável e o chamador permite fila concorrente (ou selftest já passou nesta sessão), libera com segurança!
+        if (
+          compat.errorCode === 'FLOW_SESSION_BUSY' &&
+          (opts?.allowBusyRemoteJob ||
+            (this.lastSelftestPassedAt > 0 && this.lastSelftestRevision === expectedRevision))
+        ) {
+          return {
+            ok: true,
+            revision: health.compatHeader ?? FLOWPILOT_COMPAT_HEADER_VALUE,
+            selftestDeferredDueToBusyJob: true,
+          }
+        }
+        return {
+          ok: false,
+          code: compat.errorCode ?? 'GOOGLE_FLOW_DOM_SELECTOR_INCOMPATIBLE',
+          message: compat.message,
+        }
+      }
+      return { ok: true, revision: health.compatHeader ?? FLOWPILOT_COMPAT_HEADER_VALUE }
     }
-    return { ok: true, revision: health.compatHeader ?? FLOWPILOT_COMPAT_HEADER_VALUE }
+
+    return { ok: true, revision: expectedRevision || FLOWPILOT_COMPAT_HEADER_VALUE }
   }
 
-  async generateSceneInitialFrame(input: {
-    requestId: string
+  /**
+   * Auditoria e preparação determinística (somente leitura) dos ingredientes, hashes,
+   * aliases `[tag]` e bloqueios preventivos para geração de frame inicial de qualquer cena.
+   * Reutilizada diretamente por `generateSceneInitialFrame` (fonte única da verdade) e
+   * disponível para inspeção prévia sem disparar rede, navegador ou consumo de créditos.
+   */
+  prepareSceneFrameDispatchPlan(input: {
     ownerUserId: string
     projectId: string
     runId: string
-    approval: AiStudioApproval
     sceneNumber: number
     sceneId: string
     prompt: string
-    pertinentRefIds: string[]
+    pertinentRefIds?: string[]
+    sceneCategory?: 'VOCAL_PERFORMANCE' | 'INSTRUMENTAL_PERFORMANCE' | 'NARRATIVE_BROLL'
+    participants?: string[]
+    instruments?: string[]
     includeCharacterSheet?: boolean
-    imageModel?: string
-    aspectRatio?: '16:9' | '9:16' | '1:1'
-    flowProjectId?: string
-    uploadRightsConsented?: boolean
-    transportConfig?: ReferenceTransportConfig
+    maxIngredients?: number
     allowPilotQcDelegation?: boolean
+    approvalId?: string
     isolatedWorkspaceVerified?: boolean
-    verifyDomSelectors?: boolean
-  }): Promise<ToolResultEnvelope> {
+    requireArtistRegistryProfile?: boolean
+  }): SceneFrameDispatchPlanResult {
     const project = projectRepository.get(input.projectId)
     if (!project) {
       return {
+        allowed: false,
         status: 'fatal_error',
-        requestId: input.requestId,
-        error: { code: 'PROJECT_NOT_FOUND', message: 'Projeto não encontrado.' },
+        errorCode: 'PROJECT_NOT_FOUND',
+        message: 'Projeto não encontrado.',
       }
     }
 
     const graphRecord = aiStudioRepository.getVisualDependencyGraph(input.runId, input.ownerUserId)
     if (!graphRecord) {
       return {
+        allowed: false,
         status: 'fatal_error',
-        requestId: input.requestId,
-        error: { code: 'VISUAL_DEPENDENCY_GRAPH_MISSING', message: 'Grafo visual não encontrado para esta execução.' },
+        errorCode: 'VISUAL_DEPENDENCY_GRAPH_MISSING',
+        message: 'Grafo visual não encontrado para esta execução.',
       }
     }
 
+    // 1. Resolver metadados e referências vinculadas da cena no SQLite (`ai_studio_scenes`), mesmo se o chamador omitiu `pertinentRefIds`!
+    const allStoryboardScenes = aiStudioRepository.listStoryboardScenes(input.runId, input.ownerUserId)
+    const storyboardScene =
+      allStoryboardScenes.find((s) => s.sceneNumber === input.sceneNumber) ??
+      allStoryboardScenes.find(
+        (s) => String(s.attributes?.sceneId ?? '').trim().toLowerCase() === input.sceneId.trim().toLowerCase(),
+      ) ??
+      null
+    const sceneAttrs = (storyboardScene?.attributes ?? {}) as Record<string, unknown>
+
+    const rawStoryboardCategory = String(sceneAttrs.category ?? '').trim().toUpperCase()
+    const storyboardCategory:
+      | 'VOCAL_PERFORMANCE'
+      | 'INSTRUMENTAL_PERFORMANCE'
+      | 'NARRATIVE_BROLL'
+      | undefined =
+      input.sceneCategory ??
+      (rawStoryboardCategory === 'VOCAL_PERFORMANCE' ||
+        rawStoryboardCategory === 'INSTRUMENTAL_PERFORMANCE' ||
+        rawStoryboardCategory === 'NARRATIVE_BROLL'
+        ? rawStoryboardCategory
+        : storyboardScene
+          ? storyboardScene.sceneKind === 'broll'
+            ? 'NARRATIVE_BROLL'
+            : storyboardScene.requiresLipSync
+              ? 'VOCAL_PERFORMANCE'
+              : 'INSTRUMENTAL_PERFORMANCE'
+          : undefined)
+
+    const participants =
+      input.participants && input.participants.length > 0
+        ? input.participants
+        : asStringList(sceneAttrs.participants)
+    const instruments =
+      input.instruments && input.instruments.length > 0
+        ? input.instruments
+        : asStringList(sceneAttrs.instruments)
+    const dbRefIds = asStringList(sceneAttrs.referenceIds)
+    const graphSceneRefIds = graphRecord.graph.scenes[input.sceneId]?.requiredRefIds ?? []
+    const explicitRefIds = (input.pertinentRefIds ?? []).map((s) => s.trim()).filter(Boolean)
+
+    const mergedRefIds: string[] = []
+    for (const id of [...explicitRefIds, ...dbRefIds, ...graphSceneRefIds]) {
+      if (id && !mergedRefIds.includes(id)) {
+        mergedRefIds.push(id)
+      }
+    }
+
+    const effectivePrompt = input.prompt?.trim() || storyboardScene?.flowPrompt?.trim() || ''
+    if (!effectivePrompt || effectivePrompt.length < 10) {
+      return {
+        allowed: false,
+        status: 'fatal_error',
+        errorCode: 'INVALID_SCENE_PROMPT',
+        message: `Prompt ausente ou muito curto para gerar o frame da cena "${input.sceneId}".`,
+      }
+    }
+
+    // 2. Sincronizar raízes permanentes do cadastro oficial do artista (in-memory; persistido em generateSceneInitialFrame)
+    const selectedArtistProfile = project.channelId
+      ? aiStudioRepository.getArtistProfileByChannel(project.channelId, input.ownerUserId)
+      : null
+    const syncedRoots = syncPermanentIdentityRootsInGraph(graphRecord.graph, selectedArtistProfile)
+
     const pilotDelegationEnabled = Boolean(
-      input.allowPilotQcDelegation &&
-        input.approval.allowPilotQcDelegation &&
-        input.isolatedWorkspaceVerified,
+      input.allowPilotQcDelegation && input.isolatedWorkspaceVerified && input.approvalId,
     )
 
+    // 3. Validar prontidão, existência em disco e aprovação de TODAS as referências vinculadas à cena
     let boundRefs: BoundSceneReferenceToken[] = []
     if (graphRecord.graph.scenes[input.sceneId]) {
       const readiness = checkSceneGenerationReadiness(graphRecord.graph, {
         sceneId: input.sceneId,
-        pertinentRefIds: input.pertinentRefIds,
+        pertinentRefIds: mergedRefIds.length > 0 ? mergedRefIds : undefined,
         includeCharacterSheetWhenPertinent: input.includeCharacterSheet ?? true,
         fileExistsFn: (p) => fs.existsSync(p),
         pilotQcDelegation: {
           enabled: pilotDelegationEnabled,
-          authorizationId: input.approval.id,
+          authorizationId: input.approvalId ?? '',
           isolatedWorkspaceVerified: Boolean(input.isolatedWorkspaceVerified),
         },
       })
       if (!readiness.ready) {
         return {
+          allowed: false,
           status: 'needs_approval',
-          requestId: input.requestId,
-          error: {
-            code: readiness.errorCode ?? 'SCENE_REFERENCES_NOT_READY',
-            message: readiness.message,
-          },
+          errorCode: readiness.errorCode ?? 'SCENE_REFERENCES_NOT_READY',
+          message: readiness.message,
           data: { unapprovedOrMissingRefIds: readiness.unapprovedOrMissingRefIds },
         }
       }
       boundRefs = readiness.boundReferences
     } else {
-      for (const refId of input.pertinentRefIds) {
+      for (const refId of mergedRefIds) {
         const node = graphRecord.graph.nodes[refId]
-        if (!node || !node.currentLocalPath || !node.currentSha256 || !fs.existsSync(node.currentLocalPath)) {
+        if (!node || !node.currentLocalPath || !fs.existsSync(node.currentLocalPath)) {
           return {
+            allowed: false,
             status: 'needs_approval',
-            requestId: input.requestId,
-            error: {
-              code: 'REFERENCE_NOT_GENERATED',
-              message: `Referência obrigatória "${refId}" ausente em disco para a cena ${input.sceneId}.`,
-            },
+            errorCode: 'REFERENCE_NOT_GENERATED',
+            message: `Referência obrigatória "${refId}" ausente em disco para a cena ${input.sceneId}.`,
+            data: { missingRefId: refId },
           }
         }
-        const humanOk = node.visuallyApprovedByHuman && node.status === 'approved'
+        if (node.status === 'revision_required' || node.status === 'rejected' || node.staleUpstream) {
+          return {
+            allowed: false,
+            status: 'needs_approval',
+            errorCode: 'UPSTREAM_REFERENCE_STALE_OR_REVISION_REQUIRED',
+            message: `Referência "${refId}" está sinalizada para revisão ou desatualizada para a cena ${input.sceneId}.`,
+            data: { staleRefId: refId },
+          }
+        }
+        const isPermanent =
+          node.nodeKind === 'permanent_singer_identity' ||
+          node.nodeKind === 'permanent_band_identity' ||
+          node.status === 'permanent_registered'
+        const approvedForProd = isReferenceApprovedForProduction(node)
         const pilotOk =
+          !approvedForProd &&
           pilotDelegationEnabled &&
           Boolean(node.pilotQcAcceptance?.accepted) &&
           node.pilotQcAcceptance?.criticalDefectsCount === 0 &&
           node.pilotQcAcceptance?.verifiedSha256 === node.currentSha256 &&
-          node.pilotQcAcceptance?.authorizationId === input.approval.id
-        if (!humanOk && !pilotOk) {
+          node.pilotQcAcceptance?.authorizationId === input.approvalId
+        if (!approvedForProd && !pilotOk) {
           return {
+            allowed: false,
             status: 'needs_approval',
-            requestId: input.requestId,
-            error: {
-              code: 'REFERENCE_AWAITING_HUMAN_VISUAL_APPROVAL',
-              message: `Referência "${refId}" aguarda aprovação visual humana (ou aceite experimental pilot_qc_accepted válido).`,
-            },
+            errorCode: 'REFERENCE_AWAITING_HUMAN_VISUAL_APPROVAL',
+            message: `Referência "${refId}" aguarda aprovação visual humana (ou aprovação autônoma da IA válida).`,
+            data: { unapprovedRefId: refId },
           }
         }
+        const resolvedSha =
+          node.currentSha256?.trim() || sha256Buffer(fs.readFileSync(node.currentLocalPath))
         boundRefs.push({
           refId: node.refId,
           bracketTag: node.bracketTag ?? `[${node.refId}]`,
           nodeKind: node.nodeKind,
           localPath: node.currentLocalPath,
-          sha256: node.currentSha256,
+          sha256: resolvedSha,
           version: node.currentVersion,
-          visuallyApprovedByHuman: node.visuallyApprovedByHuman,
-          ...(pilotOk && !humanOk ? { pilotQcAcceptedOnly: true } : {}),
+          visuallyApprovedByHuman: node.visuallyApprovedByHuman || isPermanent,
+          ...(node.autoApprovedByVisualQc ? { approvedByAutonomousAiQc: true } : {}),
+          ...(pilotOk && !approvedForProd ? { pilotQcAcceptedOnly: true } : {}),
         })
       }
     }
+
+    // 4. Reutilizar exatamente a mesma hierarquia oficial de ingredientes das referências visuais
+    const sceneIngredientSelection = selectFlowIngredientsWithHierarchy({
+      targetKind: 'scene_frame',
+      targetRefId: input.sceneId,
+      graph: graphRecord.graph,
+      artistProfile: selectedArtistProfile,
+      rawUpstreamSources: boundRefs.map((r) => ({
+        sourceRefId: r.refId,
+        sourceNodeKind: r.nodeKind,
+        localPath: r.localPath,
+        sha256: r.sha256,
+        version: r.version,
+        uploadRightsConsented: true,
+      })),
+      promptText: effectivePrompt,
+      sceneCategory: storyboardCategory,
+      participants,
+      instruments,
+      maxIngredients: input.maxIngredients ?? DEFAULT_FLOW_IMAGE_MAX_INGREDIENTS,
+      fileExistsFn: (p) => fs.existsSync(p),
+    })
+
+    const resolvedSceneCategory: SceneIngredientCategory =
+      sceneIngredientSelection.resolvedSceneCategory ?? 'broll'
+    const mandatoryAudit: SceneMandatoryIngredientAudit =
+      sceneIngredientSelection.mandatoryAudit ?? {
+        category: resolvedSceneCategory,
+        passed: sceneIngredientSelection.selected.length > 0,
+        requiresVisualIdentity: resolvedSceneCategory !== 'broll',
+        checks: [],
+        missingRequirements:
+          sceneIngredientSelection.selected.length === 0
+            ? ['Nenhum ingrediente visual selecionado para a cena.']
+            : [],
+      }
+
+    // 5. BLOQUEIO PREVENTIVO: proibido gerar somente por texto quando há identidade visual obrigatória ou referências ausentes!
+    if (mandatoryAudit.requiresVisualIdentity && sceneIngredientSelection.selected.length === 0) {
+      return {
+        allowed: false,
+        status: 'needs_approval',
+        errorCode: 'TEXT_ONLY_PERFORMANCE_GENERATION_FORBIDDEN',
+        message: `Geração bloqueada para a cena ${input.sceneId} (${resolvedSceneCategory}): geração somente por texto é proibida em cenas que exigem identidade visual. Nenhum ingrediente visual válido foi carregado.`,
+        data: {
+          sceneCategory: resolvedSceneCategory,
+          linkedRefIdsInDb: mergedRefIds,
+          mandatoryAudit,
+        },
+      }
+    }
+
+    if (mergedRefIds.length > 0 && sceneIngredientSelection.selected.length === 0) {
+      return {
+        allowed: false,
+        status: 'needs_approval',
+        errorCode: 'SCENE_LINKED_REFERENCES_NOT_RESOLVED',
+        message: `Geração bloqueada para a cena ${input.sceneId}: havia ${mergedRefIds.length} referência(s) vinculada(s) no banco (${mergedRefIds.join(', ')}), mas 0 ingrediente(s) foram resolvidos para envio ao Google Flow.`,
+        data: {
+          sceneCategory: resolvedSceneCategory,
+          linkedRefIdsInDb: mergedRefIds,
+          mandatoryAudit,
+        },
+      }
+    }
+
+    if (!mandatoryAudit.passed) {
+      return {
+        allowed: false,
+        status: 'needs_approval',
+        errorCode: 'MANDATORY_SCENE_REFERENCE_MISSING',
+        message: `Geração bloqueada antes da submissão para a cena ${input.sceneId} (${resolvedSceneCategory}): referência(s) obrigatória(s) ausente(s) ou não aprovada(s) — ${mandatoryAudit.missingRequirements.join(' | ')}`,
+        data: {
+          sceneCategory: resolvedSceneCategory,
+          linkedRefIdsInDb: mergedRefIds,
+          missingRequirements: mandatoryAudit.missingRequirements,
+          mandatoryAudit,
+        },
+      }
+    }
+
+    // 6. Validação de vinculação ao artista selecionado e bloqueio contra contaminação cruzada
+    const otherArtistProfiles = aiStudioRepository
+      .listAllArtistProfiles(input.ownerUserId)
+      .filter((p) => !project.channelId || p.channelId !== project.channelId)
+    const sceneNeedsSinger =
+      resolvedSceneCategory === 'singer_solo' ||
+      resolvedSceneCategory === 'singer_with_band' ||
+      sceneIngredientSelection.selected.some(
+        (r) =>
+          r.sourceNodeKind === 'permanent_singer_identity' ||
+          r.sourceNodeKind === 'singer_wardrobe' ||
+          r.sourceNodeKind === 'singer_character_sheet' ||
+          r.ingredientType.startsWith('singer_'),
+      )
+    const sceneNeedsBand =
+      resolvedSceneCategory === 'musician_solo' ||
+      resolvedSceneCategory === 'band_full' ||
+      resolvedSceneCategory === 'singer_with_band' ||
+      sceneIngredientSelection.selected.some(
+        (r) =>
+          r.sourceNodeKind === 'permanent_band_identity' ||
+          r.sourceNodeKind === 'musician_wardrobe' ||
+          r.sourceNodeKind === 'band_ensemble' ||
+          r.ingredientType === 'band_sheet_consolidated' ||
+          r.ingredientType.startsWith('musician_'),
+      )
+    const hasGraphFallbackForScene =
+      !selectedArtistProfile && !input.requireArtistRegistryProfile && sceneIngredientSelection.selected.length > 0
+
+    const sceneBindingCheck = validateArtistBindingForImageGeneration({
+      selectedChannelId: project.channelId ?? null,
+      selectedArtistProfile,
+      otherArtistProfiles,
+      targetKind: 'scene_frame',
+      requiresSingerIdentity: sceneNeedsSinger && !hasGraphFallbackForScene,
+      requiresBandIdentity: sceneNeedsBand && !hasGraphFallbackForScene,
+      candidateIngredientPaths: sceneIngredientSelection.selected.map((r) => r.localPath),
+      promptText: effectivePrompt,
+      fileExistsFn: (p) => fs.existsSync(p),
+    })
+
+    if (!sceneBindingCheck.allowed) {
+      return {
+        allowed: false,
+        status:
+          sceneBindingCheck.errorCode === 'CROSS_ARTIST_REFERENCE_CONTAMINATION_BLOCKED'
+            ? 'conflict'
+            : 'needs_approval',
+        errorCode: sceneBindingCheck.errorCode ?? 'MANDATORY_ARTIST_REFERENCE_MISSING',
+        message: sceneBindingCheck.message,
+        data: {
+          missingReferences: sceneBindingCheck.missingReferences,
+          contaminatedPaths: sceneBindingCheck.contaminatedPaths,
+          channelId: project.channelId ?? null,
+        },
+      }
+    }
+
+    // 7. Conferir integridade SHA-256 em disco de CADA ingrediente selecionado (idêntico a FlowReferenceGenerationService)
+    const preparedIngredients: PreparedSceneFrameIngredient[] = []
+    const seenSha = new Set<string>()
+    for (const sel of sceneIngredientSelection.selected) {
+      if (!fs.existsSync(sel.localPath)) {
+        return {
+          allowed: false,
+          status: 'needs_approval',
+          errorCode: 'MANDATORY_SCENE_REFERENCE_MISSING',
+          message: `Arquivo de ingrediente "${sel.fileName}" (${sel.refId}) não encontrado em disco.`,
+          data: { missingRefId: sel.refId, localPath: sel.localPath },
+        }
+      }
+      const diskSha = sha256Buffer(fs.readFileSync(sel.localPath))
+      if (sel.expectedSha256 && diskSha !== sel.expectedSha256) {
+        return {
+          allowed: false,
+          status: 'conflict',
+          errorCode: 'UPSTREAM_SOURCE_HASH_MISMATCH',
+          message: `O arquivo de referência "${sel.fileName}" (${sel.refId}) foi modificado em disco (hash esperado ${sel.expectedSha256.slice(0, 12)}, atual ${diskSha.slice(0, 12)}).`,
+          data: { refId: sel.refId, expectedSha256: sel.expectedSha256, actualSha256: diskSha },
+        }
+      }
+      if (seenSha.has(diskSha)) continue
+      seenSha.add(diskSha)
+      const normalizedNodeKind: VisualReferenceNodeKind =
+        sel.sourceNodeKind === 'official_artist_asset'
+          ? sel.ingredientType.startsWith('singer_')
+            ? 'permanent_singer_identity'
+            : sel.ingredientType === 'official_instrument' || sel.ingredientType === 'official_microphone'
+              ? 'vehicle_or_prop'
+              : 'permanent_band_identity'
+          : sel.sourceNodeKind
+      preparedIngredients.push({
+        ...sel,
+        diskSha256: diskSha,
+        normalizedNodeKind,
+      })
+    }
+
+    // 8. Engenharia de prompt com aliases reais `[tag]` correspondentes aos ingredientes carregados
+    const promptBinding = bindFlowScenePromptWithLoadedAliases({
+      rawPrompt: effectivePrompt,
+      loadedIngredients: preparedIngredients,
+      sceneCategory: resolvedSceneCategory,
+      artistProfile: selectedArtistProfile,
+    })
+
+    if (
+      preparedIngredients.length > 0 &&
+      (!promptBinding.allLoadedAliasesReferenced || !promptBinding.everyPromptAliasBackedByLoadedIngredient)
+    ) {
+      return {
+        allowed: false,
+        status: 'conflict',
+        errorCode: 'PROMPT_ALIAS_MISMATCH_BLOCKED',
+        message: `Inconsistência entre aliases do prompt e ingredientes carregados para a cena ${input.sceneId}. Geração bloqueada preventivamente.`,
+        data: { promptBinding },
+      }
+    }
+
+    const warnings = [...sceneBindingCheck.warnings, ...sceneIngredientSelection.warnings]
+    if (promptBinding.orphanAliasesRemoved.length > 0) {
+      warnings.push(
+        `ORPHAN_PROMPT_ALIASES_SANITIZED: Removidos aliases sem ingrediente anexado (${promptBinding.orphanAliasesRemoved.join(', ')}).`,
+      )
+    }
+
+    return {
+      allowed: true,
+      project,
+      graphRecord,
+      graphSynced: syncedRoots.changed,
+      selectedArtistProfile,
+      linkedRefIdsInDb: mergedRefIds,
+      boundRefs,
+      resolvedSceneCategory,
+      mandatoryAudit,
+      selectedIngredients: preparedIngredients,
+      deferredByLimit: sceneIngredientSelection.deferredByLimit,
+      officialIdentityPreserved: sceneIngredientSelection.officialIdentityPreserved,
+      warnings,
+      promptBinding,
+      sceneMeta: {
+        storyboardCategory,
+        participants,
+        instruments,
+        framing: String(sceneAttrs.framing ?? '').trim(),
+        cameraAngle: String(sceneAttrs.cameraAngle ?? '').trim(),
+        spatialPosition: String(sceneAttrs.spatialPosition ?? '').trim(),
+        sceneQcCriteria: asStringList(sceneAttrs.qcCriteria),
+      },
+    }
+  }
+
+  /**
+   * Etapa 1 não-bloqueante de geração de frame: prepara plano, valida ingredientes oficiais,
+   * adquire lease curto apenas para preflight/submissão no FlowPilot, libera o lease imediatamente
+   * após obter `providerJobId` e retorna o contexto para monitoramento remoto e download independente.
+   */
+  async submitSceneInitialFrameAsync(
+    input: GenerateSceneInitialFrameInput,
+  ): Promise<
+    | { ok: true; context: SubmittedSceneFrameJobContext }
+    | { ok: false; envelope: ToolResultEnvelope }
+  > {
+    const ledgerAnchor =
+      input.approval ??
+      aiStudioRepository.ensureRunExecutionLedgerAnchor({
+        ownerUserId: input.ownerUserId,
+        projectId: input.projectId,
+        runId: input.runId,
+      })
+
+    const plan = this.prepareSceneFrameDispatchPlan({
+      ownerUserId: input.ownerUserId,
+      projectId: input.projectId,
+      runId: input.runId,
+      sceneNumber: input.sceneNumber,
+      sceneId: input.sceneId,
+      prompt: input.prompt,
+      pertinentRefIds: input.pertinentRefIds,
+      sceneCategory: input.sceneCategory,
+      participants: input.participants,
+      instruments: input.instruments,
+      includeCharacterSheet: input.includeCharacterSheet,
+      allowPilotQcDelegation: Boolean(
+        input.allowPilotQcDelegation && ledgerAnchor.allowPilotQcDelegation,
+      ),
+      approvalId: ledgerAnchor.id,
+      isolatedWorkspaceVerified: input.isolatedWorkspaceVerified,
+      requireArtistRegistryProfile: input.requireArtistRegistryProfile,
+    })
+
+    if (!plan.allowed) {
+      return {
+        ok: false,
+        envelope: {
+          status: plan.status,
+          requestId: input.requestId,
+          error: {
+            code: plan.errorCode,
+            message: plan.message,
+          },
+          ...(plan.data ? { data: plan.data } : {}),
+        },
+      }
+    }
+
+    const {
+      project,
+      graphRecord,
+      selectedArtistProfile,
+      boundRefs,
+      resolvedSceneCategory,
+      mandatoryAudit,
+      selectedIngredients,
+      warnings,
+      sceneMeta,
+    } = plan
+
+    if (selectedIngredients.length > 0 && input.uploadRightsConsented === false) {
+      return {
+        ok: false,
+        envelope: {
+          status: 'needs_approval',
+          requestId: input.requestId,
+          error: {
+            code: 'UPLOAD_RIGHTS_CONSENT_REQUIRED',
+            message: `A cena "${input.sceneId}" exige upload de ${selectedIngredients.length} ingrediente(s) visual(is) e requer consentimento explícito de direitos de upload.`,
+          },
+        },
+      }
+    }
+
+    if (plan.graphSynced) {
+      await withSerializedDbMutation(() => {
+        aiStudioRepository.saveVisualDependencyGraph({
+          ownerUserId: input.ownerUserId,
+          projectId: input.projectId,
+          runId: input.runId,
+          graph: graphRecord.graph,
+          flowProjectId: graphRecord.flowProjectId,
+          flowProjectTitle: graphRecord.flowProjectTitle,
+        })
+      })
+    }
+
+    const selectedArtistOfficialKeys = selectedArtistProfile
+      ? collectAllArtistImagePathKeys(selectedArtistProfile)
+      : new Set<string>()
 
     const jobManager = this.deps.asyncJobManager ?? defaultAiStudioAsyncJobManager
     const asyncJob = await jobManager.createOrResumeJob({
@@ -291,20 +1964,24 @@ export class FlowSceneAndBrollService {
     })
 
     const provider = this.getProvider()
-    let lease: { leaseId: string; release: () => void }
+    let lease: ReturnType<typeof acquireFlowSessionLease> | null = null
     try {
-      lease = acquireFlowSessionLease('video_queue', 300_000)
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Sessão Chrome ocupada.'
+      lease = acquireFlowSessionLease('video_queue', 60_000)
+    } catch (leaseErr) {
+      const msg = leaseErr instanceof Error ? leaseErr.message : 'Sessão Chrome ocupada.'
       await jobManager.failJob({ jobId: asyncJob.jobId, errorCode: 'FLOW_SESSION_BUSY', errorMessage: msg })
       return {
-        status: 'retryable_error',
-        requestId: input.requestId,
-        jobId: asyncJob.jobId,
-        error: { code: 'FLOW_SESSION_BUSY', message: msg },
+        ok: false,
+        envelope: {
+          status: 'retryable_error',
+          requestId: input.requestId,
+          jobId: asyncJob.jobId,
+          error: { code: 'FLOW_SESSION_BUSY', message: msg },
+        },
       }
     }
 
+    let submittedSuccessfully = false
     try {
       await jobManager.recordCheckpoint({
         jobId: asyncJob.jobId,
@@ -314,36 +1991,96 @@ export class FlowSceneAndBrollService {
         checkpoint: 'preflight_flowpilot',
       })
 
-      const preflight = await this.ensureCompatibleFlowPilot(provider, input.verifyDomSelectors ?? true)
-      if (!preflight.ok) {
-        await jobManager.failJob({ jobId: asyncJob.jobId, errorCode: preflight.code, errorMessage: preflight.message })
-        return {
-          status: 'fatal_error',
-          requestId: input.requestId,
-          jobId: asyncJob.jobId,
-          error: { code: preflight.code, message: preflight.message },
-        }
-      }
-
-      const caps = await provider.capabilities({ forceRefresh: true, probeMode: 'full' })
-      const requestedModel = input.imageModel?.trim() || 'Nano Banana Pro'
-      const matchedModel =
-        caps.image.models.find((m) => m.id.toLowerCase() === requestedModel.toLowerCase()) ??
-        caps.image.models[0]
-      if (!matchedModel) {
+      const compatRes = await this.ensureCompatibleFlowPilot(
+        provider,
+        input.verifyDomSelectors ?? this.deps.verifyDomSelectorsOnStart ?? true,
+        { allowBusyRemoteJob: input.allowBusyRemoteJob },
+      )
+      if (!compatRes.ok) {
+        const isRetryableCompat =
+          compatRes.code === 'FLOW_SESSION_BUSY' ||
+          compatRes.code === 'FLOW_SELFTEST_TRANSIENT_ERROR'
         await jobManager.failJob({
           jobId: asyncJob.jobId,
-          errorCode: 'FLOW_IMAGE_MODEL_UNAVAILABLE',
-          errorMessage: 'Nenhum modelo de imagem disponível no Flow.',
+          errorCode: compatRes.code,
+          errorMessage: compatRes.message,
         })
         return {
-          status: 'fatal_error',
-          requestId: input.requestId,
-          jobId: asyncJob.jobId,
-          error: { code: 'FLOW_IMAGE_MODEL_UNAVAILABLE', message: 'Nenhum modelo de imagem retornado por /models.' },
+          ok: false,
+          envelope: {
+            status: isRetryableCompat ? 'retryable_error' : 'fatal_error',
+            requestId: input.requestId,
+            jobId: asyncJob.jobId,
+            error: { code: compatRes.code, message: compatRes.message },
+          },
         }
       }
 
+      // Validação ao vivo de modelos e sessão sem thrashing duplicado de /doctor + /projects em cada cena:
+      // usa `quick` + `skipProjects` primeiro; só aciona `runDoctor` / `full` se sessão ou modelos não forem confirmados ao vivo!
+      let caps = await provider.capabilities({ forceRefresh: true, probeMode: 'quick', skipProjects: true })
+      if ((caps.image.discoveredModels?.length ?? 0) === 0 && (caps.image.models?.length ?? 0) === 0) {
+        caps = await provider.capabilities({ forceRefresh: true, probeMode: 'full', skipProjects: true })
+      }
+      if (!caps.authenticated && typeof provider.runDoctor === 'function') {
+        const doc = await provider.runDoctor()
+        if (!doc.connected || !doc.signedIn) {
+          const authMsg =
+            doc.message || 'Sessão do Google Flow não autenticada no perfil dedicado do FlowPilot.'
+          await jobManager.failJob({
+            jobId: asyncJob.jobId,
+            errorCode: 'FLOW_SESSION_NOT_AUTHENTICATED',
+            errorMessage: authMsg,
+          })
+          return {
+            ok: false,
+            envelope: {
+              status: 'auth_expired',
+              requestId: input.requestId,
+              jobId: asyncJob.jobId,
+              error: { code: 'FLOW_SESSION_NOT_AUTHENTICATED', message: authMsg },
+              data: { doctor: doc },
+            },
+          }
+        }
+      }
+      const discoveredImageModels =
+        caps.image.discoveredModels && caps.image.discoveredModels.length > 0
+          ? caps.image.discoveredModels
+          : caps.image.models ?? []
+
+      const runRec = aiStudioRepository.getRun(input.runId)
+      const requestedModel =
+        input.imageModel?.trim() || runRec?.imageModel?.trim() || DEFAULT_AI_STUDIO_IMAGE_MODEL
+      const strictModel = resolveStrictRequestedImageModel(requestedModel, discoveredImageModels, {
+        requireConfirmedCost: true,
+        expectedFreeOnly: Boolean(input.expectedFreeOnly),
+      })
+
+      if (!strictModel.ok) {
+        await jobManager.failJob({
+          jobId: asyncJob.jobId,
+          errorCode: strictModel.code,
+          errorMessage: strictModel.message,
+        })
+        return {
+          ok: false,
+          envelope: {
+            status: strictModel.code === 'FREE_MODALITY_BECAME_PAID' ? 'needs_approval' : 'fatal_error',
+            requestId: input.requestId,
+            jobId: asyncJob.jobId,
+            error: { code: strictModel.code, message: strictModel.message },
+            data: {
+              requestedModel: strictModel.requestedModel,
+              availableImageModels: strictModel.availableModels,
+              quotedCredits: strictModel.quotedCredits ?? null,
+              noAutomaticFallbackApplied: true,
+            },
+          },
+        }
+      }
+
+      const matchedModel = strictModel.model
       const quotedCredits = quoteModelCredits(matchedModel.credits)
       if (quotedCredits == null) {
         await jobManager.failJob({
@@ -352,49 +2089,337 @@ export class FlowSceneAndBrollService {
           errorMessage: 'Tarifa de imagem não identificada pelo provedor.',
         })
         return {
-          status: 'fatal_error',
-          requestId: input.requestId,
-          jobId: asyncJob.jobId,
-          error: { code: 'PROVIDER_COST_NOT_IDENTIFIED', message: 'Tarifa de imagem não identificada em /models.' },
+          ok: false,
+          envelope: {
+            status: 'fatal_error',
+            requestId: input.requestId,
+            jobId: asyncJob.jobId,
+            error: {
+              code: 'PROVIDER_COST_NOT_IDENTIFIED',
+              message: 'Tarifa de imagem não identificada em /models.',
+            },
+          },
         }
       }
 
-      const creditsBefore = (await provider.getCredits(true))?.flowBalance?.credits ?? null
       const projectRootDir = project.projectFolderPath
         ? path.resolve(project.projectFolderPath)
         : path.join(process.cwd(), 'workspace', 'projects', project.id)
+      const providerMaxRefs =
+        typeof caps.maxReferenceImages === 'number' && caps.maxReferenceImages > 0
+          ? caps.maxReferenceImages
+          : DEFAULT_FLOW_IMAGE_MAX_INGREDIENTS
+      const finalSelectedSceneRefs = selectedIngredients.slice(0, providerMaxRefs)
+      const deferredByProviderCap = selectedIngredients.slice(providerMaxRefs)
+      const runtimeWarnings = [...warnings]
 
-      const reservation = await withSerializedDbMutation(() => {
-        const status = aiStudioRepository.getApprovalStatus(input.approval.id)
-        if (status === 'revoked' || status === 'expired') {
-          return { ok: false as const, code: `AUTHORIZATION_${status.toUpperCase()}`, message: `Autorização ${status}.` }
-        }
-        const summary = aiStudioRepository.getApprovalLedgerSummary(input.approval.id)
-        if (
-          input.approval.maxGeneratedImages != null &&
-          summary.totalGeneratedImagesCount + 1 > input.approval.maxGeneratedImages
-        ) {
+      if (deferredByProviderCap.length > 0) {
+        const selectedIds = new Set(finalSelectedSceneRefs.map((r) => r.refId))
+        const droppedMandatoryOfficial = deferredByProviderCap.filter(
+          (r) => r.mandatoryOfficialIdentity,
+        )
+        const droppedRequiredChecks = mandatoryAudit.checks.filter(
+          (chk) =>
+            chk.required &&
+            chk.satisfied &&
+            chk.matchedRefIds.length > 0 &&
+            !chk.matchedRefIds.some((id) => selectedIds.has(id)),
+        )
+        if (droppedMandatoryOfficial.length > 0 || droppedRequiredChecks.length > 0) {
+          const droppedNames = [
+            ...droppedMandatoryOfficial.map((d) => `${d.alias} (${d.fileName})`),
+            ...droppedRequiredChecks.map((d) => d.requirement),
+          ]
+          const capMsg = `Limite de ingredientes do provedor (${providerMaxRefs}) descartaria referência(s) obrigatória(s) da cena ${input.sceneId} (${droppedNames.join('; ')}). Geração bloqueada preventivamente sem consumir créditos.`
+          await jobManager.failJob({
+            jobId: asyncJob.jobId,
+            errorCode: 'MANDATORY_INGREDIENT_DROPPED_BY_PROVIDER_CAP',
+            errorMessage: capMsg,
+          })
           return {
-            ok: false as const,
-            code: 'BUDGET_IMAGES_EXCEEDED',
-            message: `Teto de imagens excedido (${summary.totalGeneratedImagesCount} + 1 > ${input.approval.maxGeneratedImages}).`,
+            ok: false,
+            envelope: {
+              status: 'conflict',
+              requestId: input.requestId,
+              jobId: asyncJob.jobId,
+              error: {
+                code: 'MANDATORY_INGREDIENT_DROPPED_BY_PROVIDER_CAP',
+                message: capMsg,
+              },
+              data: {
+                providerMaxRefs,
+                droppedMandatoryOfficial: droppedMandatoryOfficial.map((d) => d.refId),
+                droppedRequiredChecks,
+              },
+            },
           }
         }
-        if (
-          input.approval.maxFlowCredits != null &&
-          summary.committedOrReservedCredits + quotedCredits > input.approval.maxFlowCredits
-        ) {
+        runtimeWarnings.push(
+          `FLOW_PROVIDER_INGREDIENT_CAP_APPLIED: Limite de ${providerMaxRefs} ingredientes na cena; adiados: ${deferredByProviderCap.map((d) => d.fileName).join(', ')}.`,
+        )
+      }
+
+      const finalPromptBinding =
+        deferredByProviderCap.length > 0
+          ? bindFlowScenePromptWithLoadedAliases({
+            rawPrompt: plan.promptBinding.boundPrompt,
+            loadedIngredients: finalSelectedSceneRefs,
+            sceneCategory: resolvedSceneCategory,
+            artistProfile: selectedArtistProfile,
+          })
+          : plan.promptBinding
+
+      if (
+        finalSelectedSceneRefs.length > 0 &&
+        (!finalPromptBinding.allLoadedAliasesReferenced ||
+          !finalPromptBinding.everyPromptAliasBackedByLoadedIngredient)
+      ) {
+        const bindErr = `Prompt da cena ${input.sceneId} não corresponde 1-para-1 aos ingredientes efetivamente preparados (${finalSelectedSceneRefs.map((r) => r.alias).join(', ')}). Geração bloqueada antes da submissão.`
+        await jobManager.failJob({
+          jobId: asyncJob.jobId,
+          errorCode: 'PROMPT_ALIAS_MISMATCH_BLOCKED',
+          errorMessage: bindErr,
+        })
+        return {
+          ok: false,
+          envelope: {
+            status: 'conflict',
+            requestId: input.requestId,
+            jobId: asyncJob.jobId,
+            error: { code: 'PROMPT_ALIAS_MISMATCH_BLOCKED', message: bindErr },
+            data: { finalPromptBinding },
+          },
+        }
+      }
+
+      const boundByRefId = new Map(boundRefs.map((b) => [b.refId, b]))
+      const flowRefs: FlowRefSnapshot[] = []
+      const sourceOrigins: Array<Record<string, unknown>> = []
+      const sentReferencesAudit: SentFlowReferenceAuditEntry[] = []
+      const dispatchedTransportFileNames: string[] = []
+      const seenTransportSha = new Set<string>()
+
+      for (let idx = 0; idx < finalSelectedSceneRefs.length; idx += 1) {
+        const ref = finalSelectedSceneRefs[idx]!
+        if (!fs.existsSync(ref.localPath)) {
+          const missMsg = `Arquivo do ingrediente "${ref.alias}" (${ref.refId}) desapareceu do disco antes do envio: ${ref.localPath}`
+          await jobManager.failJob({
+            jobId: asyncJob.jobId,
+            errorCode: 'SCENE_INGREDIENT_FILE_MISSING_BEFORE_SUBMIT',
+            errorMessage: missMsg,
+          })
           return {
-            ok: false as const,
-            code: 'BUDGET_CREDITS_EXCEEDED',
-            message: `Teto de créditos excedido (${summary.committedOrReservedCredits} + ${quotedCredits} > ${input.approval.maxFlowCredits}).`,
+            ok: false,
+            envelope: {
+              status: 'conflict',
+              requestId: input.requestId,
+              jobId: asyncJob.jobId,
+              error: { code: 'SCENE_INGREDIENT_FILE_MISSING_BEFORE_SUBMIT', message: missMsg },
+            },
           }
         }
-        const entry = aiStudioRepository.reserveCostLedgerEntry({
+        const liveSha = sha256Buffer(fs.readFileSync(ref.localPath))
+        if (liveSha !== ref.diskSha256) {
+          const hashErr = `Hash SHA-256 do ingrediente "${ref.alias}" (${ref.fileName}) alterou em disco entre validação e envio.`
+          await jobManager.failJob({
+            jobId: asyncJob.jobId,
+            errorCode: 'UPSTREAM_SOURCE_HASH_MISMATCH',
+            errorMessage: hashErr,
+          })
+          return {
+            ok: false,
+            envelope: {
+              status: 'conflict',
+              requestId: input.requestId,
+              jobId: asyncJob.jobId,
+              error: { code: 'UPSTREAM_SOURCE_HASH_MISMATCH', message: hashErr },
+            },
+          }
+        }
+        if (seenTransportSha.has(liveSha)) continue
+        seenTransportSha.add(liveSha)
+
+        const nodeKind = ref.normalizedNodeKind
+        const transport = await prepareAuditedReferenceTransport({
+          sourceRefId: ref.refId,
+          sourceNodeKind: nodeKind,
+          canonicalPath: ref.localPath,
+          expectedCanonicalSha256: liveSha,
+          projectRootDir,
+          transportConfig: input.transportConfig ?? { maxLongEdgePx: 2560, ffmpegQscale: 2 },
+        })
+        if (!fs.existsSync(transport.dispatchedToProvider.filePath)) {
+          const trErr = `Arquivo de transporte CDP não foi gravado para "${ref.alias}" (${ref.refId}).`
+          await jobManager.failJob({
+            jobId: asyncJob.jobId,
+            errorCode: 'SCENE_INGREDIENT_TRANSPORT_MISSING',
+            errorMessage: trErr,
+          })
+          return {
+            ok: false,
+            envelope: {
+              status: 'conflict',
+              requestId: input.requestId,
+              jobId: asyncJob.jobId,
+              error: { code: 'SCENE_INGREDIENT_TRANSPORT_MISSING', message: trErr },
+            },
+          }
+        }
+
+        const normPathKey = path.resolve(ref.localPath).replace(/\//g, '\\').replace(/\\+/g, '\\').toLowerCase()
+        const isOfficial =
+          ref.origin === 'user_official' ||
+          nodeKind === 'permanent_singer_identity' ||
+          nodeKind === 'permanent_band_identity' ||
+          selectedArtistOfficialKeys.has(normPathKey)
+        const boundEntry = boundByRefId.get(ref.refId)
+        const flowRefType = inferFlowRefTypeForNode(nodeKind)
+
+        await withSerializedDbMutation(() => {
+          const canonicalImg = flowImagesRegistry.registerImage({
+            projectId: input.projectId,
+            localPath: ref.localPath,
+            name: `${ref.refId} (v${ref.version})`,
+            tagKey: ref.alias.replace(/^\[|\]$/g, ''),
+            type: flowRefType,
+            origin: 'flow_tag',
+            approvalStatus: 'approved',
+            reusable: true,
+          })
+          flowImagesRegistry.updateImageMeta(canonicalImg.id, { uploadRightsConsented: true })
+          if (path.resolve(transport.dispatchedToProvider.filePath) !== path.resolve(ref.localPath)) {
+            const cdpImg = flowImagesRegistry.registerImage({
+              projectId: input.projectId,
+              localPath: transport.dispatchedToProvider.filePath,
+              name: `${ref.refId} (v${ref.version} CDP transport)`,
+              tagKey: ref.alias.replace(/^\[|\]$/g, ''),
+              type: flowRefType,
+              origin: 'flow_tag',
+              approvalStatus: 'pending',
+              reusable: false,
+            })
+            flowImagesRegistry.updateImageMeta(cdpImg.id, { uploadRightsConsented: true })
+          }
+        })
+
+        dispatchedTransportFileNames.push(transport.dispatchedToProvider.fileName)
+        flowRefs.push({
+          id: `ing-${idx + 1}-${ref.refId}`,
+          name: ref.alias.replace(/^\[|\]$/g, ''),
+          type: flowRefType,
+          origin: 'project_folder',
+          localPath: transport.dispatchedToProvider.filePath,
+          fileHash: transport.dispatchedToProvider.sha256,
+          approvalStatus: 'approved',
+          reusable: true,
+          uploadRightsConsented: true,
+        })
+        sourceOrigins.push({
+          refId: ref.refId,
+          alias: ref.alias,
+          label: ref.label || graphRecord.graph.nodes[ref.refId]?.label || ref.refId,
+          fileName: ref.fileName,
+          ingredientType: ref.ingredientType,
+          hierarchyPriority: ref.hierarchyPriority,
+          mandatoryOfficialIdentity: ref.mandatoryOfficialIdentity,
+          selectionReason: ref.selectionReason,
+          version: ref.version,
+          origin: isOfficial ? 'user_official' : 'project_derived',
+          belongsToChannelId: project.channelId ?? null,
+          originalPath: ref.localPath,
+          originalSha256: liveSha,
+          sentFilePath: transport.dispatchedToProvider.filePath,
+          sentSha256: transport.dispatchedToProvider.sha256,
+          usedCdpDerivative: transport.dispatchedToProvider.usedDerivative,
+          pilotQcAcceptedOnly: Boolean(boundEntry?.pilotQcAcceptedOnly),
+        })
+        sentReferencesAudit.push({
+          refId: ref.refId,
+          alias: ref.alias,
+          label: ref.label || graphRecord.graph.nodes[ref.refId]?.label || ref.refId,
+          fileName: ref.fileName,
+          ingredientType: ref.ingredientType,
+          sourceRole: nodeKind,
+          origin: isOfficial ? 'user_official' : 'project_derived',
+          hierarchyPriority: ref.hierarchyPriority,
+          mandatoryOfficialIdentity: ref.mandatoryOfficialIdentity,
+          selectionReason: ref.selectionReason,
+          belongsToChannelId: project.channelId ?? null,
+          originalPath: ref.localPath,
+          originalSha256: liveSha,
+          dispatchedPath: transport.dispatchedToProvider.filePath,
+          dispatchedSha256: transport.dispatchedToProvider.sha256,
+          usedCdpDerivative: transport.dispatchedToProvider.usedDerivative,
+        })
+      }
+
+      if (mandatoryAudit.requiresVisualIdentity && flowRefs.length === 0) {
+        const blockMsg = `Bloqueio preventivo: cena "${input.sceneId}" (${resolvedSceneCategory}) exige identidade visual real e não pode ser submetida ao Google Flow somente por texto (0 ingredientes preparados).`
+        await jobManager.failJob({
+          jobId: asyncJob.jobId,
+          errorCode: 'TEXT_ONLY_PERFORMANCE_GENERATION_FORBIDDEN',
+          errorMessage: blockMsg,
+        })
+        return {
+          ok: false,
+          envelope: {
+            status: 'conflict',
+            requestId: input.requestId,
+            jobId: asyncJob.jobId,
+            error: { code: 'TEXT_ONLY_PERFORMANCE_GENERATION_FORBIDDEN', message: blockMsg },
+            data: { resolvedSceneCategory, mandatoryAudit },
+          },
+        }
+      }
+
+      if (flowRefs.length !== finalSelectedSceneRefs.length) {
+        const misMsg = `Inconsistência antes do envio: ${finalSelectedSceneRefs.length} ingrediente(s) planejado(s), mas apenas ${flowRefs.length} preparado(s) para upload.`
+        await jobManager.failJob({
+          jobId: asyncJob.jobId,
+          errorCode: 'SCENE_INGREDIENTS_PREPARE_MISMATCH',
+          errorMessage: misMsg,
+        })
+        return {
+          ok: false,
+          envelope: {
+            status: 'conflict',
+            requestId: input.requestId,
+            jobId: asyncJob.jobId,
+            error: { code: 'SCENE_INGREDIENTS_PREPARE_MISMATCH', message: misMsg },
+          },
+        }
+      }
+
+      const freshCachedBalance = caps.credits?.flowBalance?.credits ?? null
+      const creditsBefore =
+        quotedCredits === 0 && freshCachedBalance != null
+          ? freshCachedBalance
+          : (await provider.getCredits(true))?.flowBalance?.credits ?? freshCachedBalance
+      if (quotedCredits > 0 && creditsBefore != null && creditsBefore < quotedCredits) {
+        const balMsg = `Saldo real insuficiente no Google Flow (${creditsBefore} créditos disponíveis, necessários ${quotedCredits} para o frame da cena "${input.sceneId}" em "${matchedModel.id}").`
+        await jobManager.failJob({
+          jobId: asyncJob.jobId,
+          errorCode: 'INSUFFICIENT_PROVIDER_BALANCE',
+          errorMessage: balMsg,
+        })
+        return {
+          ok: false,
+          envelope: {
+            status: 'needs_approval',
+            requestId: input.requestId,
+            jobId: asyncJob.jobId,
+            error: { code: 'INSUFFICIENT_PROVIDER_BALANCE', message: balMsg },
+            data: { creditsBefore, quotedCredits, model: matchedModel.id },
+          },
+        }
+      }
+
+      await withSerializedDbMutation(() => {
+        aiStudioRepository.reserveCostLedgerEntry({
           ownerUserId: input.ownerUserId,
           projectId: input.projectId,
           runId: input.runId,
-          approvalId: input.approval.id,
+          approvalId: ledgerAnchor.id,
           requestId: input.requestId,
           toolName: 'flow_generate_image',
           sceneNumber: input.sceneNumber,
@@ -407,75 +2432,59 @@ export class FlowSceneAndBrollService {
           initialStatus: 'reserved',
           metadata: {
             sceneId: input.sceneId,
+            sceneCategory: resolvedSceneCategory,
             model: matchedModel.id,
             flowBalanceBefore: creditsBefore,
-            compatRevision: preflight.revision,
+            compatRevision: compatRes.revision,
+            ingredientCount: flowRefs.length,
+            ingredientAliases: sentReferencesAudit.map((s) => s.alias ?? s.refId),
+            sentReferencesAudit,
           },
         })
-        return { ok: true as const, entry }
       })
 
-      if (!reservation.ok) {
-        await jobManager.failJob({ jobId: asyncJob.jobId, errorCode: reservation.code, errorMessage: reservation.message })
-        return {
-          status: 'needs_approval',
-          requestId: input.requestId,
-          jobId: asyncJob.jobId,
-          error: { code: reservation.code, message: reservation.message },
-        }
-      }
+      const boundFlowProjectId = input.flowProjectId ?? graphRecord.flowProjectId ?? undefined
+      const desiredFlowProjectTitle =
+        graphRecord.flowProjectTitle?.trim() || `Atlas AI Studio — ${project.name}`
 
-      const flowRefs: FlowRefSnapshot[] = []
-      const sourceOrigins: Array<Record<string, unknown>> = []
-      for (const ref of boundRefs) {
-        const transport = await prepareAuditedReferenceTransport({
-          sourceRefId: ref.refId,
-          sourceNodeKind: ref.nodeKind,
-          canonicalPath: ref.localPath,
-          expectedCanonicalSha256: ref.sha256,
-          projectRootDir,
-          transportConfig: input.transportConfig ?? { maxLongEdgePx: 2560, ffmpegQscale: 2 },
-        })
-        flowRefs.push({
-          id: ref.refId,
-          name: ref.bracketTag.replace(/^\[|\]$/g, ''),
-          type: ref.nodeKind.includes('architecture') ? 'cenario' : 'personagem',
-          origin: 'project_folder',
-          localPath: transport.dispatchedToProvider.filePath,
-          fileHash: transport.dispatchedToProvider.sha256,
-          approvalStatus: ref.visuallyApprovedByHuman ? 'approved' : 'pending',
-          reusable: true,
-          uploadRightsConsented: true,
-        })
-        sourceOrigins.push({
-          refId: ref.refId,
-          version: ref.version,
-          originalPath: ref.localPath,
-          originalSha256: ref.sha256,
-          sentFilePath: transport.dispatchedToProvider.filePath,
-          sentSha256: transport.dispatchedToProvider.sha256,
-          pilotQcAcceptedOnly: Boolean(ref.pilotQcAcceptedOnly),
-        })
-      }
-
-      const flowProjectId = input.flowProjectId ?? graphRecord.flowProjectId ?? undefined
       await jobManager.recordCheckpoint({
         jobId: asyncJob.jobId,
         status: 'awaiting_provider',
         progressPercent: 32,
-        stageLabel: `Submetendo frame ${input.sceneId} (${matchedModel.id})`,
+        stageLabel: `Submetendo frame ${input.sceneId} (${matchedModel.id} · ${flowRefs.length} ingrediente(s))`,
         checkpoint: 'submit_image',
       })
 
+      logger.info('ai_studio.scene_frame.submitting_with_ingredients', {
+        projectId: input.projectId,
+        runId: input.runId,
+        sceneId: input.sceneId,
+        sceneNumber: input.sceneNumber,
+        sceneCategory: resolvedSceneCategory,
+        model: matchedModel.id,
+        ingredientCount: flowRefs.length,
+        usedAliases: finalPromptBinding.usedAliases,
+        ingredients: sentReferencesAudit.map((s) => ({
+          refId: s.refId,
+          alias: s.alias ?? null,
+          fileName: s.fileName,
+          ingredientType: s.ingredientType,
+          originalSha256: s.originalSha256,
+          dispatchedSha256: s.dispatchedSha256,
+          usedCdpDerivative: s.usedCdpDerivative,
+        })),
+      })
+
       let submittedJobId = ''
+      let resolvedBoundFlowProjectId: string | null = boundFlowProjectId ?? null
       try {
-        const sub = await provider.submitImage({
+        const submitResult = await provider.submitImage({
           idempotencyKey: input.requestId,
           projectId: input.projectId,
           batchId: input.runId,
           sceneId: input.sceneId,
           sceneNumber: input.sceneNumber,
-          prompt: input.prompt,
+          prompt: finalPromptBinding.boundPrompt,
           variants: 1,
           references: flowRefs,
           settings: buildFlowSettings({
@@ -483,15 +2492,19 @@ export class FlowSceneAndBrollService {
             aspectRatio: input.aspectRatio ?? '16:9',
             variants: 1,
           }),
-          flowProjectId,
-          uploadRightsConsented: input.uploadRightsConsented ?? true,
+          flowProjectId: boundFlowProjectId,
+          flowNewProjectTitle: boundFlowProjectId ? null : desiredFlowProjectTitle,
+          uploadRightsConsented: flowRefs.length > 0,
         })
-        submittedJobId = sub.externalJobId
+        submittedJobId = submitResult.externalJobId
+        if (!resolvedBoundFlowProjectId && submitResult.resolvedFlowProjectId) {
+          resolvedBoundFlowProjectId = submitResult.resolvedFlowProjectId
+        }
         await jobManager.recordCheckpoint({
           jobId: asyncJob.jobId,
           status: 'awaiting_provider',
           progressPercent: 45,
-          stageLabel: `Aguardando Flow (${submittedJobId})`,
+          stageLabel: `Aguardando Flow (${submittedJobId} · ${flowRefs.length} ingrediente(s))`,
           checkpoint: 'polling_provider',
           providerJobId: submittedJobId,
         })
@@ -500,133 +2513,560 @@ export class FlowSceneAndBrollService {
             requestId: input.requestId,
             status: 'reserved',
             providerJobId: submittedJobId,
+            metadataPatch: {
+              flowProjectId: resolvedBoundFlowProjectId,
+              flowProjectUrl: buildFlowProjectUrl(resolvedBoundFlowProjectId),
+              submittedAt: new Date().toISOString(),
+              promptFingerprint: finalPromptBinding.boundPrompt.slice(0, 280),
+            },
           })
         })
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err)
+      } catch (submitErr) {
+        const msg = submitErr instanceof Error ? submitErr.message : String(submitErr)
+        const isAmbiguousTimeout = /abort|timed?\s*out|timeout|econnreset|socket hang up/i.test(msg)
+        const isRateLimit = /\b429\b|rate\s*limit|too\s*many\s*requests/i.test(msg)
+        const errCode = isAmbiguousTimeout
+          ? 'SUBMIT_TRANSPORT_ERROR'
+          : isRateLimit
+            ? 'FLOW_RATE_LIMITED'
+            : 'FLOWPILOT_SUBMIT_REJECTED'
         await withSerializedDbMutation(() => {
           aiStudioRepository.updateCostLedgerEntryStatus({
             requestId: input.requestId,
-            status: 'uncertain_needs_reconciliation',
-            errorCode: 'SUBMIT_TRANSPORT_ERROR',
+            status: isAmbiguousTimeout ? 'uncertain_needs_reconciliation' : 'released',
+            actualCredits: isAmbiguousTimeout ? null : 0,
+            generatedImagesCount: isAmbiguousTimeout ? 1 : 0,
+            errorCode: errCode,
             metadataPatch: { submitError: msg },
-          })
-        })
-        await jobManager.failJob({ jobId: asyncJob.jobId, errorCode: 'SUBMIT_TRANSPORT_ERROR', errorMessage: msg })
-        return {
-          status: 'retryable_error',
-          requestId: input.requestId,
-          jobId: asyncJob.jobId,
-          error: { code: 'SUBMIT_TRANSPORT_ERROR', message: msg },
-        }
-      }
-
-      const pollMs = this.deps.pollIntervalMs ?? 2_000
-      const deadline = Date.now() + (this.deps.maxPollTimeoutMs ?? 300_000)
-      let finalJob = await provider.getJob(submittedJobId)
-      while (
-        Date.now() < deadline &&
-        finalJob.status !== 'completed' &&
-        finalJob.status !== 'failed' &&
-        finalJob.status !== 'cancelled'
-      ) {
-        await new Promise((r) => setTimeout(r, pollMs))
-        finalJob = await provider.getJob(submittedJobId)
-      }
-
-      if (finalJob.status !== 'completed' || !finalJob.assets || finalJob.assets.length === 0) {
-        const code = finalJob.status === 'failed' ? 'FLOW_GENERATION_FAILED' : 'FLOW_POLL_TIMEOUT'
-        const statusNext = finalJob.status === 'failed' ? 'released' : 'uncertain_needs_reconciliation'
-        await withSerializedDbMutation(() => {
-          aiStudioRepository.updateCostLedgerEntryStatus({
-            requestId: input.requestId,
-            status: statusNext,
-            actualCredits: statusNext === 'released' ? 0 : null,
-            generatedImagesCount: statusNext === 'released' ? 0 : 1,
-            errorCode: code,
           })
         })
         await jobManager.failJob({
           jobId: asyncJob.jobId,
-          errorCode: code,
-          errorMessage: finalJob.errorMessage || `Job ${finalJob.status}`,
+          errorCode: errCode,
+          errorMessage: msg,
         })
         return {
-          status: statusNext === 'released' ? 'fatal_error' : 'retryable_error',
-          requestId: input.requestId,
-          jobId: asyncJob.jobId,
-          error: { code, message: finalJob.errorMessage || `Geração do frame ${input.sceneId} não concluída.` },
+          ok: false,
+          envelope: {
+            status: isAmbiguousTimeout || isRateLimit ? 'retryable_error' : 'fatal_error',
+            requestId: input.requestId,
+            jobId: asyncJob.jobId,
+            error: {
+              code: errCode,
+              message: msg,
+            },
+          },
         }
       }
 
-      await jobManager.recordCheckpoint({
-        jobId: asyncJob.jobId,
-        status: 'downloading',
-        progressPercent: 80,
-        stageLabel: `Baixando frame ${input.sceneId}`,
-        checkpoint: 'downloading_asset',
-      })
-      const existingAssets = aiStudioRepository
-        .listSceneAssetsByRun(input.runId, input.ownerUserId)
-        .filter((a) => a.sceneNumber === input.sceneNumber && a.assetRole === 'frame_image')
-      const nextVersion = existingAssets.reduce((m, a) => Math.max(m, a.version), 0) + 1
-      const relPath = path.join('06_Imagens', `${input.sceneId}_frame_v${nextVersion}.png`)
-      const absPath = resolveSafeProjectPath(projectRootDir, relPath)
-      const downloaded = await provider.downloadAsset(finalJob.assets[0]!, absPath)
-      const buf = fs.readFileSync(downloaded.filePath)
-      const dims = extractBinaryImageDimensions(buf)
-      const sha256 = sha256Buffer(buf)
-      const actualCredits = typeof finalJob.creditsUsed === 'number' ? finalJob.creditsUsed : quotedCredits
-      const creditsAfter = (await provider.getCredits(true))?.flowBalance?.credits ?? null
-
-      const savedAsset = await withSerializedDbMutation(() => {
-        aiStudioRepository.updateCostLedgerEntryStatus({
+      submittedSuccessfully = true
+      return {
+        ok: true,
+        context: {
           requestId: input.requestId,
-          status: 'committed',
-          actualCredits,
-          actualUsd: 0,
-          generatedImagesCount: 1,
-          providerJobId: submittedJobId,
-          metadataPatch: { flowBalanceAfter: creditsAfter, sha256, width: dims.width, height: dims.height },
-        })
-        return aiStudioRepository.saveSceneAsset({
+          jobId: asyncJob.jobId,
+          submittedJobId,
+          submittedAt: new Date().toISOString(),
+          timeoutMs: resolveFlowImagePollTimeoutMs(this.deps.maxPollTimeoutMs),
           ownerUserId: input.ownerUserId,
           projectId: input.projectId,
           runId: input.runId,
           sceneNumber: input.sceneNumber,
           sceneId: input.sceneId,
+          project,
+          projectRootDir,
+          graphRecord,
+          desiredFlowProjectTitle,
+          resolvedBoundFlowProjectId,
+          selectedArtistProfile,
+          resolvedSceneCategory,
+          mandatoryAudit,
+          finalSelectedSceneRefs,
+          finalPromptBinding,
+          flowRefs,
+          dispatchedTransportFileNames,
+          sourceOrigins,
+          sentReferencesAudit,
+          officialIdentityPreserved: plan.officialIdentityPreserved,
+          runtimeWarnings,
+          sceneMeta,
+          matchedModelId: matchedModel.id,
+          quotedCredits,
+          creditsBefore,
+          autoApproveOnQcPass: Boolean(input.autoApproveOnQcPass),
+        },
+      }
+    } finally {
+      if (!submittedSuccessfully) {
+        await provider.ensureSafeAcceptUploadRightsFalse().catch(() => undefined)
+      }
+      // Libera o lease da sessão imediatamente após submissão (nunca bloqueia durante polling remoto, download ou QC!)
+      lease?.release()
+      lease = null
+    }
+  }
+
+  /**
+   * Etapa 2 independente (Fila de Download e Validação de Imagens):
+   * baixa a imagem concluída sem segurar lease de sessão, valida integridade binária/dimensões,
+   * consolida o ledger/auditoria e opcionalmente roda QC inline (modo single-scene) ou entrega
+   * o asset como `pending` para a Fila de QC independente (modo multi-fila).
+   */
+  async completeSceneInitialFrameDownload(
+    ctx: SubmittedSceneFrameJobContext,
+    finalJob: FlowProviderJobResult,
+    opts?: { runInlineQc?: boolean; autoApproveOnQcPass?: boolean },
+  ): Promise<ToolResultEnvelope> {
+    const provider = this.getProvider()
+    const jobManager = this.deps.asyncJobManager ?? defaultAiStudioAsyncJobManager
+    const runInlineQc = opts?.runInlineQc !== false
+
+    try {
+      if (finalJob.status !== 'completed' || !finalJob.assets || finalJob.assets.length === 0) {
+        const errText = finalJob.errorMessage || `Job ${finalJob.status}`
+        const isAttachmentFailure = /references_not_attached|anexad|upload.*ingred/i.test(errText)
+        const code = isAttachmentFailure
+          ? 'FLOW_INGREDIENTS_ATTACHMENT_FAILED'
+          : finalJob.status === 'failed'
+            ? 'FLOW_GENERATION_FAILED'
+            : 'FLOW_POLL_TIMEOUT'
+        const statusNext = finalJob.status === 'failed' ? 'released' : 'uncertain_needs_reconciliation'
+        await withSerializedDbMutation(() => {
+          aiStudioRepository.updateCostLedgerEntryStatus({
+            requestId: ctx.requestId,
+            status: statusNext,
+            actualCredits: statusNext === 'released' ? 0 : null,
+            generatedImagesCount: statusNext === 'released' ? 0 : 1,
+            errorCode: code,
+            metadataPatch: { providerErrorMessage: errText },
+          })
+        })
+        await jobManager.failJob({
+          jobId: ctx.jobId,
+          errorCode: code,
+          errorMessage: errText,
+          providerJobId: ctx.submittedJobId,
+        })
+        return {
+          status: statusNext === 'released' ? 'fatal_error' : 'retryable_error',
+          requestId: ctx.requestId,
+          jobId: ctx.jobId,
+          error: {
+            code,
+            message: isAttachmentFailure
+              ? `Falha ao anexar/selecionar os ${ctx.flowRefs.length} ingrediente(s) visual(is) no Google Flow antes da submissão: ${errText}`
+              : finalJob.errorMessage || `Geração do frame ${ctx.sceneId} não concluída.`,
+          },
+        }
+      }
+
+      await jobManager.recordCheckpoint({
+        jobId: ctx.jobId,
+        status: 'downloading',
+        progressPercent: 78,
+        stageLabel: `Baixando e validando frame ${ctx.sceneId}`,
+        checkpoint: 'downloading_asset',
+        providerJobId: ctx.submittedJobId,
+      })
+
+      const existingAssets = aiStudioRepository
+        .listSceneAssetsByRun(ctx.runId, ctx.ownerUserId)
+        .filter((a) => a.sceneNumber === ctx.sceneNumber && a.assetRole === 'frame_image')
+      const nextVersion = existingAssets.reduce((m, a) => Math.max(m, a.version), 0) + 1
+      const firstAssetRef = finalJob.assets[0]!
+      const initialExt = extFromImageMime(firstAssetRef.mimeType)
+      const relPath = path.join('06_Imagens', `${ctx.sceneId}_frame_v${nextVersion}${initialExt}`)
+      const absPath = resolveSafeProjectPath(ctx.projectRootDir, relPath)
+      let downloaded = await provider.downloadAsset(firstAssetRef, absPath)
+      let remoteMediaId =
+        typeof firstAssetRef.metadata?.mediaId === 'string'
+          ? firstAssetRef.metadata.mediaId
+          : firstAssetRef.id
+
+      // Pré-inspeção do arquivo baixado (SHA-256 + dimensões reais) antes de acionar varredura remota de rail:
+      // Nano Banana 2.1 entrega imagens 4K/5K (ex.: 5504×3072) como JPEG — nunca disparar `GET /media` em loop
+      // quando o arquivo baixado NÃO coincide com nenhum ingrediente enviado e já excede o limite CDP (2560px)!
+      const initialBuf = fs.readFileSync(downloaded.filePath)
+      const initialSha = sha256Buffer(initialBuf)
+      const initialDims = extractBinaryImageDimensions(initialBuf)
+      const uploadedIngredientShas = new Set<string>(
+        ctx.sentReferencesAudit.flatMap((s) =>
+          [s.originalSha256, s.dispatchedSha256].filter((h): h is string => Boolean(h)),
+        ),
+      )
+      const downloadedMatchesUploadedIngredient = uploadedIngredientShas.has(initialSha)
+      const looksLikeSmallJpegUploadRace =
+        initialExt !== '.png' &&
+        (downloadedMatchesUploadedIngredient ||
+          (initialDims.width != null &&
+            initialDims.height != null &&
+            initialDims.width > 0 &&
+            initialDims.height > 0 &&
+            Math.max(initialDims.width, initialDims.height) <= 2560 &&
+            initialBuf.length <= 3_500_000))
+
+      // Defesa em profundidade contra corrida de upload no grid (apenas quando há evidência real de colisão!)
+      if (
+        looksLikeSmallJpegUploadRace &&
+        ctx.flowRefs.length > 0 &&
+        ctx.resolvedBoundFlowProjectId &&
+        typeof provider.listProjectMedia === 'function' &&
+        typeof provider.downloadExistingMedia === 'function'
+      ) {
+        const uploadedNames = new Set(
+          ctx.dispatchedTransportFileNames.flatMap((fn) => [
+            fn.toLowerCase(),
+            path.parse(fn).name.toLowerCase(),
+          ]),
+        )
+        const knownGraphIds = new Set(
+          Object.values(ctx.graphRecord.graph.nodes).flatMap((n) =>
+            (n.versionHistory ?? [])
+              .map((vh) => (vh as { remoteMediaId?: string | null }).remoteMediaId)
+              .filter((id): id is string => Boolean(id)),
+          ),
+        )
+        const isUploadTitle = (title: string | undefined) => {
+          const clean = (title ?? '').trim().toLowerCase()
+          if (!clean) return false
+          for (const u of uploadedNames) {
+            if (clean === u || clean.startsWith(u)) return true
+          }
+          return false
+        }
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          const cloudItems = await provider
+            .listProjectMedia(ctx.resolvedBoundFlowProjectId, 10)
+            .catch(() => [] as FlowPilotMediaItem[])
+          const getItemId = (m: FlowPilotMediaItem) =>
+            ((m as { id?: string }).id || m.mediaId || '').trim()
+          const matchedReturned = cloudItems.find((m) => getItemId(m) === remoteMediaId)
+          if (matchedReturned && !isUploadTitle(matchedReturned.title)) {
+            break
+          }
+          const realGenerated = cloudItems.find((m) => {
+            const cid = getItemId(m)
+            const mType = (
+              (m as { type?: string; kind?: string }).type ||
+              (m as { kind?: string }).kind ||
+              'image'
+            ).toLowerCase()
+            return (
+              Boolean(cid) &&
+              cid !== remoteMediaId &&
+              mType === 'image' &&
+              !isUploadTitle(m.title) &&
+              !knownGraphIds.has(cid)
+            )
+          })
+          if (realGenerated) {
+            const newMediaId = getItemId(realGenerated)
+            const pngRelPath = path.join('06_Imagens', `${ctx.sceneId}_frame_v${nextVersion}.png`)
+            const pngAbsPath = resolveSafeProjectPath(ctx.projectRootDir, pngRelPath)
+            const redownloaded = await provider.downloadExistingMedia(
+              newMediaId,
+              ctx.resolvedBoundFlowProjectId,
+              pngAbsPath,
+              '4k',
+            )
+            if (pngAbsPath !== downloaded.filePath && fs.existsSync(downloaded.filePath)) {
+              await fs.promises.unlink(downloaded.filePath).catch(() => undefined)
+            }
+            downloaded = redownloaded
+            remoteMediaId = newMediaId
+            break
+          }
+          await new Promise((r) => setTimeout(r, 3_000))
+        }
+      }
+
+      const buf = fs.readFileSync(downloaded.filePath)
+      const integrity = validateDownloadedMediaBuffer(buf, downloaded.mimeType, 'image')
+      if (!integrity.valid) {
+        const integrityErr = `Falha de integridade na imagem baixada do frame ${ctx.sceneId}: ${integrity.reason ?? 'assinatura inválida'}`
+        await jobManager.failJob({
+          jobId: ctx.jobId,
+          errorCode: 'DOWNLOADED_FRAME_INTEGRITY_FAILED',
+          errorMessage: integrityErr,
+          providerJobId: ctx.submittedJobId,
+        })
+        return {
+          status: 'fatal_error',
+          requestId: ctx.requestId,
+          jobId: ctx.jobId,
+          error: { code: 'DOWNLOADED_FRAME_INTEGRITY_FAILED', message: integrityErr },
+        }
+      }
+
+      const dims = extractBinaryImageDimensions(buf)
+      const sha256 = sha256Buffer(buf)
+      const actualCredits =
+        typeof finalJob.creditsUsed === 'number' ? finalJob.creditsUsed : ctx.quotedCredits
+      const actualModelUsed =
+        (typeof finalJob.modelUsed === 'string' && finalJob.modelUsed.trim()
+          ? finalJob.modelUsed.trim()
+          : null) ??
+        (typeof firstAssetRef.metadata?.modelUsed === 'string' &&
+          firstAssetRef.metadata.modelUsed.trim()
+          ? firstAssetRef.metadata.modelUsed.trim()
+          : null) ??
+        ctx.matchedModelId
+      const creditsAfter =
+        (await provider.getCredits(false).catch(() => null))?.flowBalance?.credits ?? null
+      const runRec = aiStudioRepository.getRun(ctx.runId)
+
+      let qcReport: SceneFrameVisualQcReport | null = null
+      let qcCorrectedPrompt: string | null = null
+
+      if (runInlineQc) {
+        const sceneFrameQcEvaluator = this.getSceneFrameQc()
+        if (sceneFrameQcEvaluator) {
+          await jobManager.recordCheckpoint({
+            jobId: ctx.jobId,
+            status: 'running',
+            progressPercent: 88,
+            stageLabel: `Executando QC visual multimodal do frame ${ctx.sceneId}`,
+            checkpoint: 'visual_qc_scene_frame',
+            providerJobId: ctx.submittedJobId,
+          })
+          try {
+            const qcOutcome = await sceneFrameQcEvaluator.evaluateSceneFrameImage({
+              projectRootDir: ctx.projectRootDir,
+              runId: ctx.runId,
+              sceneId: ctx.sceneId,
+              sceneNumber: ctx.sceneNumber,
+              sceneCategory: ctx.resolvedSceneCategory,
+              version: nextVersion,
+              generatedImagePath: downloaded.filePath,
+              generatedSha256: sha256,
+              promptUsed: ctx.finalPromptBinding.boundPrompt,
+              framing: ctx.sceneMeta.framing,
+              cameraAngle: ctx.sceneMeta.cameraAngle,
+              spatialPosition: ctx.sceneMeta.spatialPosition,
+              participants: ctx.sceneMeta.participants,
+              instruments: ctx.sceneMeta.instruments,
+              sceneQcCriteria: ctx.sceneMeta.sceneQcCriteria,
+              referenceIngredients: ctx.finalSelectedSceneRefs,
+              visualBible: aiStudioRepository.getLatestVisualBible(ctx.runId),
+              artistProfile: ctx.selectedArtistProfile,
+            })
+            qcReport = qcOutcome.report
+            qcCorrectedPrompt = qcOutcome.correctedPrompt ?? qcOutcome.report.recommendedPromptPatch ?? null
+          } catch (qcErr) {
+            const qcErrMsg = qcErr instanceof Error ? qcErr.message : String(qcErr)
+            qcReport = {
+              inspectedAt: new Date().toISOString(),
+              sceneId: ctx.sceneId,
+              sceneNumber: ctx.sceneNumber,
+              sceneCategory: ctx.resolvedSceneCategory,
+              inspectedVersion: nextVersion,
+              inspectedSha256: sha256,
+              decision: 'rejected',
+              overallScore: 0,
+              artistDecharacterized: true,
+              blocksLtx25: true,
+              summary: `QC visual multimodal falhou de forma segura (fail-closed) para ${ctx.sceneId}: ${qcErrMsg}`,
+              rejectionReasons: [
+                `Falha técnica na auditoria visual multimodal (${qcErrMsg}). Frame bloqueado para LTX-2.5.`,
+              ],
+              checkedCriteria: [
+                {
+                  category: 'facial_identity_hair_beard',
+                  applicable: true,
+                  passed: false,
+                  notes: `Não foi possível auditar visualmente o frame: ${qcErrMsg}`,
+                },
+              ],
+              recommendedPromptPatch: null,
+              inspectedBy: 'antigravity_multimodal_scene_qc',
+              comparedReferences: ctx.finalSelectedSceneRefs.map((s) => ({
+                refId: s.refId,
+                alias: s.alias,
+                fileName: s.fileName,
+                ingredientType: s.ingredientType,
+              })),
+            }
+          }
+        }
+      }
+
+      const qcRejected = Boolean(
+        qcReport && (qcReport.decision === 'rejected' || qcReport.artistDecharacterized || qcReport.blocksLtx25),
+      )
+      const qcApproved = Boolean(qcReport && qcReport.decision === 'approved' && !qcRejected)
+      const shouldAutoApprove = Boolean(
+        runInlineQc &&
+        qcApproved &&
+        ((opts?.autoApproveOnQcPass ?? ctx.autoApproveOnQcPass) || runRec?.autonomyLevel === 'autonomous_bounded'),
+      )
+      const persistedApprovalStatus: 'approved' | 'rejected' | 'pending' = qcRejected
+        ? 'rejected'
+        : shouldAutoApprove
+          ? 'approved'
+          : 'pending'
+
+      const savedAsset = await withSerializedDbMutation(() => {
+        if (
+          ctx.resolvedBoundFlowProjectId &&
+          ctx.resolvedBoundFlowProjectId !== ctx.graphRecord.flowProjectId
+        ) {
+          aiStudioRepository.saveVisualDependencyGraph({
+            ownerUserId: ctx.ownerUserId,
+            projectId: ctx.projectId,
+            runId: ctx.runId,
+            graph: ctx.graphRecord.graph,
+            flowProjectId: ctx.resolvedBoundFlowProjectId,
+            flowProjectTitle: ctx.graphRecord.flowProjectTitle ?? ctx.desiredFlowProjectTitle,
+          })
+        }
+        aiStudioRepository.updateCostLedgerEntryStatus({
+          requestId: ctx.requestId,
+          status: 'committed',
+          actualCredits,
+          actualUsd: 0,
+          generatedImagesCount: 1,
+          providerJobId: ctx.submittedJobId,
+          metadataPatch: {
+            model: actualModelUsed,
+            modelUsed: actualModelUsed,
+            sceneCategory: ctx.resolvedSceneCategory,
+            flowProjectId: ctx.resolvedBoundFlowProjectId,
+            flowProjectUrl: buildFlowProjectUrl(ctx.resolvedBoundFlowProjectId),
+            remoteMediaId: remoteMediaId || null,
+            reconciliationState: 'completed',
+            flowBalanceAfter: creditsAfter,
+            sha256,
+            width: dims.width,
+            height: dims.height,
+            ingredientCount: ctx.sentReferencesAudit.length,
+            usedAliases: ctx.finalPromptBinding.usedAliases,
+            sentReferencesAudit: ctx.sentReferencesAudit,
+            qcDecision: qcReport?.decision ?? (runInlineQc ? 'skipped' : 'queued_for_qc'),
+            artistDecharacterized: qcReport?.artistDecharacterized ?? false,
+            blocksLtx25: qcRejected,
+            artistChannelId: ctx.project.channelId ?? null,
+            artistProfileId: ctx.selectedArtistProfile?.id ?? null,
+          },
+        })
+        aiStudioRepository.saveGenerationReferenceAudit({
+          ownerUserId: ctx.ownerUserId,
+          projectId: ctx.projectId,
+          runId: ctx.runId,
+          channelId: ctx.project.channelId ?? null,
+          artistProfileId: ctx.selectedArtistProfile?.id ?? null,
+          requestId: ctx.requestId,
+          targetKind: 'scene_frame',
+          targetRefOrSceneId: ctx.sceneId,
+          provider: 'google_flow_flowpilot',
+          referencesSent: ctx.sentReferencesAudit,
+          crossArtistCheckPassed: true,
+          officialPriorityEnforced: ctx.officialIdentityPreserved,
+          missingMandatoryWarnings: ctx.runtimeWarnings,
+        })
+        const assetRow = aiStudioRepository.saveSceneAsset({
+          ownerUserId: ctx.ownerUserId,
+          projectId: ctx.projectId,
+          runId: ctx.runId,
+          sceneNumber: ctx.sceneNumber,
+          sceneId: ctx.sceneId,
           assetRole: 'frame_image',
           version: nextVersion,
           localPath: downloaded.filePath,
-          relativePath: toProjectRelativePath(projectRootDir, downloaded.filePath),
+          relativePath: toProjectRelativePath(ctx.projectRootDir, downloaded.filePath),
           sha256,
           fileSize: buf.length,
-          mimeType: downloaded.mimeType,
+          mimeType: integrity.mimeType,
           width: dims.width,
           height: dims.height,
           provider: 'google_flow_flowpilot',
-          modelUsed: matchedModel.id,
-          externalJobId: submittedJobId,
-          promptUsed: input.prompt,
+          modelUsed: actualModelUsed,
+          externalJobId: ctx.submittedJobId,
+          promptUsed: ctx.finalPromptBinding.boundPrompt,
           creditsUsed: actualCredits,
           usdUsed: 0,
-          sourceOrigins,
-          approvalStatus: 'pending',
-          pilotQcAccepted: false,
+          sourceOrigins: ctx.sourceOrigins,
+          qcReport: (qcReport as unknown as Record<string, unknown>) || null,
+          approvalStatus: persistedApprovalStatus,
+          pilotQcAccepted: qcApproved,
           lockedByHuman: false,
         })
+        if (qcRejected && qcReport) {
+          aiStudioRepository.recordDecisionEvent({
+            ownerUserId: ctx.ownerUserId,
+            projectId: ctx.projectId,
+            runId: ctx.runId,
+            channelId: ctx.project.channelId ?? null,
+            targetKind: 'scene',
+            targetId: `${ctx.sceneId}_frame_v${nextVersion}`,
+            decision: 'rejected',
+            reason: qcReport.summary || qcReport.rejectionReasons.join(' | '),
+            diff: {
+              sceneId: ctx.sceneId,
+              sceneNumber: ctx.sceneNumber,
+              assetId: assetRow.id,
+              artistDecharacterized: qcReport.artistDecharacterized,
+              blocksLtx25: true,
+              rejectionReasons: qcReport.rejectionReasons,
+            },
+            actor: 'delegated_ai',
+          })
+        }
+        return assetRow
       })
 
       writeAtomicJsonArtifact(
-        projectRootDir,
+        ctx.projectRootDir,
         '10_Controle',
-        `frame-${input.sceneId}-v${nextVersion}-meta.json`,
-        { asset: savedAsset, flowBalanceBefore: creditsBefore, flowBalanceAfter: creditsAfter },
+        `frame-${ctx.sceneId}-v${nextVersion}-meta.json`,
+        {
+          asset: savedAsset,
+          modelUsed: actualModelUsed,
+          sceneCategory: ctx.resolvedSceneCategory,
+          mandatoryAudit: ctx.mandatoryAudit,
+          ingredientCount: ctx.sentReferencesAudit.length,
+          usedAliases: ctx.finalPromptBinding.usedAliases,
+          sentReferencesAudit: ctx.sentReferencesAudit,
+          qcReport,
+          blocksLtx25: qcRejected,
+          flowBalanceBefore: ctx.creditsBefore,
+          flowBalanceAfter: creditsAfter,
+        },
       )
 
+      if (qcRejected && qcReport) {
+        const rejectMsg = `Frame ${ctx.sceneId} v${nextVersion} rejeitado automaticamente pelo QC visual multimodal e bloqueado para o LTX-2.5: ${qcReport.summary || qcReport.rejectionReasons.join('; ')}`
+        await jobManager.failJob({
+          jobId: ctx.jobId,
+          errorCode: 'SCENE_FRAME_VISUAL_QC_REJECTED',
+          errorMessage: rejectMsg,
+          providerJobId: ctx.submittedJobId,
+        })
+        return {
+          status: 'conflict',
+          requestId: ctx.requestId,
+          jobId: ctx.jobId,
+          cost: { estimatedCredits: ctx.quotedCredits, confirmedCredits: actualCredits, mock: false },
+          error: {
+            code: 'SCENE_FRAME_VISUAL_QC_REJECTED',
+            message: rejectMsg,
+          },
+          data: {
+            asset: savedAsset,
+            qcReport,
+            qcCorrectedPrompt,
+            blocksLtx25: true,
+            sentReferencesAudit: ctx.sentReferencesAudit,
+            usedAliases: ctx.finalPromptBinding.usedAliases,
+            resolvedSceneCategory: ctx.resolvedSceneCategory,
+            flowBalanceBefore: ctx.creditsBefore,
+            flowBalanceAfter: creditsAfter,
+          },
+        }
+      }
+
       await jobManager.completeJob({
-        jobId: asyncJob.jobId,
-        providerJobId: submittedJobId,
+        jobId: ctx.jobId,
+        providerJobId: ctx.submittedJobId,
         result: {
           assetId: savedAsset.id,
           localPath: savedAsset.localPath,
@@ -634,49 +3074,534 @@ export class FlowSceneAndBrollService {
           width: dims.width,
           height: dims.height,
           actualCredits,
+          modelUsed: actualModelUsed,
+          ingredientCount: ctx.sentReferencesAudit.length,
+          usedAliases: ctx.finalPromptBinding.usedAliases,
+          qcDecision: qcReport?.decision ?? (runInlineQc ? 'skipped' : 'queued_for_qc'),
         },
       })
 
       return {
         status: 'ok',
-        requestId: input.requestId,
-        jobId: asyncJob.jobId,
-        cost: { estimatedCredits: quotedCredits, confirmedCredits: actualCredits, mock: false },
-        data: { asset: savedAsset, flowBalanceBefore: creditsBefore, flowBalanceAfter: creditsAfter },
+        requestId: ctx.requestId,
+        jobId: ctx.jobId,
+        cost: { estimatedCredits: ctx.quotedCredits, confirmedCredits: actualCredits, mock: false },
+        data: {
+          asset: savedAsset,
+          qcReport,
+          qcCorrectedPrompt,
+          blocksLtx25: false,
+          sentReferencesAudit: ctx.sentReferencesAudit,
+          usedAliases: ctx.finalPromptBinding.usedAliases,
+          resolvedSceneCategory: ctx.resolvedSceneCategory,
+          flowBalanceBefore: ctx.creditsBefore,
+          flowBalanceAfter: creditsAfter,
+        },
       }
     } finally {
       await provider.ensureSafeAcceptUploadRightsFalse().catch(() => undefined)
-      lease.release()
     }
   }
 
-  async generateBrollVideo(input: {
-    requestId: string
+  /**
+   * Recupera e baixa um frame inicial cujo job remoto já concluiu no FlowPilot após reinício ou timeout incerto.
+   */
+  async completeRecoveredSceneFrameDownload(input: {
     ownerUserId: string
     projectId: string
     runId: string
-    approval: AiStudioApproval
     sceneNumber: number
     sceneId: string
-    prompt: string
-    initialFramePath?: string | null
-    videoModel?: string
-    durationSec?: number
-    aspectRatio?: '16:9' | '9:16'
-    /** Qualidade de download/upscale Veo. Padrão econômico: `original` (720p, 0 cr. de upscale). */
-    downloadQuality?: FlowVideoDownloadQuality
-    /** Exigido explicitamente para upscale pago (`1080p` ou `4k`). Nunca habilitado automaticamente. */
-    authorizePaidUpscale?: boolean
-    flowProjectId?: string
-    uploadRightsConsented?: boolean
-    verifyDomSelectors?: boolean
-  }): Promise<ToolResultEnvelope> {
+    ledgerEntry: AiStudioCostLedgerEntry
+    remoteJob: FlowProviderJobResult
+    recoveredRemoteMediaId?: string | null
+    flowProjectId?: string | null
+    jobId?: string | null
+  }): Promise<{ asset: AiStudioSceneAssetRecord; actualCredits: number; remoteMediaId: string | null }> {
+    const provider = this.getProvider()
+    const project = projectRepository.get(input.projectId)
+    const projectRootDir = project?.projectFolderPath
+      ? path.resolve(project.projectFolderPath)
+      : path.join(process.cwd(), 'workspace', 'projects', input.projectId)
+
+    const existingAssets = aiStudioRepository
+      .listSceneAssetsByRun(input.runId, input.ownerUserId)
+      .filter((a) => a.sceneNumber === input.sceneNumber && a.assetRole === 'frame_image')
+    const nextVersion = existingAssets.reduce((m, a) => Math.max(m, a.version), 0) + 1
+    const firstAssetRef = input.remoteJob.assets?.[0] ?? null
+    const ledgerMeta = (input.ledgerEntry.metadata ?? {}) as Record<string, unknown>
+    const resolvedFlowProjectId =
+      input.flowProjectId?.trim() ||
+      (typeof ledgerMeta.flowProjectId === 'string' && ledgerMeta.flowProjectId.trim()) ||
+      input.remoteJob.flowProjectId?.trim() ||
+      null
+    const recoveredMediaId =
+      input.recoveredRemoteMediaId?.trim() ||
+      (typeof firstAssetRef?.metadata?.mediaId === 'string' && firstAssetRef.metadata.mediaId.trim()) ||
+      (firstAssetRef?.id && !firstAssetRef.id.includes(':') ? firstAssetRef.id.trim() : null)
+    const downloadFromFlowProject = Boolean(
+      input.recoveredRemoteMediaId?.trim() &&
+      firstAssetRef?.metadata?.recoveredFromGoogleFlowProject === true &&
+      typeof provider.downloadExistingMedia === 'function',
+    )
+    const ext = downloadFromFlowProject ? '.png' : extFromImageMime(firstAssetRef?.mimeType)
+    const relPath = path.join('06_Imagens', `${input.sceneId}_frame_v${nextVersion}${ext}`)
+    const absPath = resolveSafeProjectPath(projectRootDir, relPath)
+    const downloaded = downloadFromFlowProject
+      ? await provider.downloadExistingMedia!(
+        input.recoveredRemoteMediaId!.trim(),
+        resolvedFlowProjectId ?? undefined,
+        absPath,
+        '4k',
+      )
+      : await provider.downloadAsset(firstAssetRef!, absPath)
+    const buf = fs.readFileSync(downloaded.filePath)
+    const integrity = validateDownloadedMediaBuffer(buf, downloaded.mimeType, 'image')
+    if (!integrity.valid) {
+      throw new Error(
+        `Falha de integridade no frame recuperado ${input.sceneId}: ${integrity.reason ?? 'assinatura inválida'}`,
+      )
+    }
+
+    const dims = extractBinaryImageDimensions(buf)
+    const sha256 = sha256Buffer(buf)
+    const actualCredits =
+      typeof input.remoteJob.creditsUsed === 'number'
+        ? input.remoteJob.creditsUsed
+        : input.ledgerEntry.reservedCredits
+    const fallbackModel =
+      typeof input.ledgerEntry.metadata?.model === 'string'
+        ? input.ledgerEntry.metadata.model
+        : DEFAULT_AI_STUDIO_IMAGE_MODEL
+    const modelUsed = input.remoteJob.modelUsed?.trim() || fallbackModel
+    const sceneRow = aiStudioRepository
+      .listStoryboardScenes(input.runId, input.ownerUserId)
+      .find((s) => s.sceneNumber === input.sceneNumber)
+
+    const savedAsset = await withSerializedDbMutation(() => {
+      aiStudioRepository.updateCostLedgerEntryStatus({
+        requestId: input.ledgerEntry.requestId,
+        status: 'committed',
+        actualCredits,
+        actualUsd: 0,
+        generatedImagesCount: 1,
+        providerJobId: input.remoteJob.externalJobId,
+        metadataPatch: {
+          recoveredByWatchdogAt: new Date().toISOString(),
+          reconciliationState: 'completed',
+          ...(resolvedFlowProjectId ? { flowProjectId: resolvedFlowProjectId } : {}),
+          ...(recoveredMediaId ? { remoteMediaId: recoveredMediaId } : {}),
+          recoveredFromGoogleFlowProject: downloadFromFlowProject,
+          sha256,
+          width: dims.width,
+          height: dims.height,
+        },
+      })
+      return aiStudioRepository.saveSceneAsset({
+        ownerUserId: input.ownerUserId,
+        projectId: input.projectId,
+        runId: input.runId,
+        sceneNumber: input.sceneNumber,
+        sceneId: input.sceneId,
+        assetRole: 'frame_image',
+        version: nextVersion,
+        localPath: downloaded.filePath,
+        relativePath: toProjectRelativePath(projectRootDir, downloaded.filePath),
+        sha256,
+        fileSize: buf.length,
+        mimeType: integrity.mimeType,
+        width: dims.width,
+        height: dims.height,
+        provider: 'google_flow_flowpilot',
+        modelUsed,
+        externalJobId: input.remoteJob.externalJobId,
+        promptUsed: sceneRow?.flowPrompt || '',
+        creditsUsed: actualCredits,
+        usdUsed: 0,
+        sourceOrigins: recoveredMediaId
+          ? [
+            {
+              role: 'google_flow_recovered_media',
+              remoteMediaId: recoveredMediaId,
+              flowProjectId: resolvedFlowProjectId,
+              providerJobId: input.remoteJob.externalJobId,
+            },
+          ]
+          : [],
+        qcReport: null,
+        approvalStatus: 'pending',
+        pilotQcAccepted: false,
+        lockedByHuman: false,
+      })
+    })
+
+    if (input.jobId) {
+      await (this.deps.asyncJobManager ?? defaultAiStudioAsyncJobManager)
+        .completeJob({
+          jobId: input.jobId,
+          providerJobId: input.remoteJob.externalJobId,
+          result: {
+            assetId: savedAsset.id,
+            localPath: savedAsset.localPath,
+            sha256,
+            actualCredits,
+            remoteMediaId: recoveredMediaId,
+            flowProjectId: resolvedFlowProjectId,
+            recoveredByWatchdog: true,
+            recoveredFromGoogleFlowProject: downloadFromFlowProject,
+          },
+        })
+        .catch(() => undefined)
+    }
+
+    return { asset: savedAsset, actualCredits, remoteMediaId: recoveredMediaId }
+  }
+
+  async generateSceneInitialFrame(
+    input: GenerateSceneInitialFrameInput,
+  ): Promise<ToolResultEnvelope> {
+    const submitted = await this.submitSceneInitialFrameAsync(input)
+    if (!submitted.ok) {
+      return submitted.envelope
+    }
+    const ctx = submitted.context
+    const provider = this.getProvider()
+    const pollMs = this.deps.pollIntervalMs ?? 2_000
+    const deadline = Date.now() + ctx.timeoutMs
+    let finalJob = await provider.getJob(ctx.submittedJobId)
+    while (
+      Date.now() < deadline &&
+      finalJob.status !== 'completed' &&
+      finalJob.status !== 'failed' &&
+      finalJob.status !== 'cancelled'
+    ) {
+      await new Promise((r) => setTimeout(r, pollMs))
+      finalJob = await provider.getJob(ctx.submittedJobId)
+    }
+    return this.completeSceneInitialFrameDownload(ctx, finalJob, {
+      runInlineQc: true,
+      autoApproveOnQcPass: input.autoApproveOnQcPass,
+    })
+  }
+
+  /**
+   * Avalia um frame inicial já existente em disco (ex.: pendente de revisão) usando o mesmo
+   * agente de QC visual multimodal e as mesmas referências oficiais/aprovadas da cena.
+   * Permite ao lote automático aprovar frames já bons sem desperdício de geração,
+   * ou rejeitar e preparar o reparo de prompt para regeneração controlada.
+   */
+  async evaluateExistingSceneFrameQc(input: {
+    ownerUserId: string
+    projectId: string
+    runId: string
+    sceneNumber: number
+    sceneId: string
+    asset: AiStudioSceneAssetRecord
+    promptUsed?: string
+    pertinentRefIds?: string[]
+    sceneCategory?: 'VOCAL_PERFORMANCE' | 'INSTRUMENTAL_PERFORMANCE' | 'NARRATIVE_BROLL'
+    participants?: string[]
+    instruments?: string[]
+    autoApproveOnQcPass?: boolean
+    sceneFrameQcOverride?: SceneFrameVisualQcEvaluator | null
+  }): Promise<{
+    decision: 'approved' | 'rejected'
+    report: SceneFrameVisualQcReport
+    correctedPrompt: string | null
+    updatedAsset: AiStudioSceneAssetRecord
+  }> {
+    const plan = this.prepareSceneFrameDispatchPlan({
+      ownerUserId: input.ownerUserId,
+      projectId: input.projectId,
+      runId: input.runId,
+      sceneNumber: input.sceneNumber,
+      sceneId: input.sceneId,
+      prompt: input.promptUsed || input.asset.promptUsed || '',
+      pertinentRefIds: input.pertinentRefIds,
+      sceneCategory: input.sceneCategory,
+      participants: input.participants,
+      instruments: input.instruments,
+    })
+    const evaluator =
+      input.sceneFrameQcOverride !== undefined ? input.sceneFrameQcOverride : this.getSceneFrameQc()
+    const project = projectRepository.get(input.projectId)
+    const projectRootDir = project?.projectFolderPath
+      ? path.resolve(project.projectFolderPath)
+      : path.join(process.cwd(), 'workspace', 'projects', input.projectId)
+    const fallbackCategory: SceneIngredientCategory = plan.allowed
+      ? plan.resolvedSceneCategory
+      : input.sceneCategory === 'NARRATIVE_BROLL'
+        ? 'broll'
+        : input.sceneCategory === 'INSTRUMENTAL_PERFORMANCE'
+          ? 'musician_solo'
+          : 'singer_solo'
+    const selectedRefs = plan.allowed ? plan.selectedIngredients : []
+
+    let report: SceneFrameVisualQcReport
+    let correctedPrompt: string | null = null
+
+    if (!evaluator) {
+      report = {
+        inspectedAt: new Date().toISOString(),
+        sceneId: input.sceneId,
+        sceneNumber: input.sceneNumber,
+        sceneCategory: fallbackCategory,
+        inspectedVersion: input.asset.version,
+        inspectedSha256: input.asset.sha256,
+        decision: 'rejected',
+        overallScore: 0,
+        artistDecharacterized: false,
+        blocksLtx25: true,
+        summary: 'Avaliador de QC visual multimodal indisponível para inspecionar frame existente.',
+        rejectionReasons: ['Serviço de QC visual multimodal não configurado.'],
+        checkedCriteria: [],
+        recommendedPromptPatch: null,
+        inspectedBy: 'antigravity_multimodal_scene_qc',
+        comparedReferences: [],
+      }
+    } else if (!plan.allowed) {
+      report = {
+        inspectedAt: new Date().toISOString(),
+        sceneId: input.sceneId,
+        sceneNumber: input.sceneNumber,
+        sceneCategory: fallbackCategory,
+        inspectedVersion: input.asset.version,
+        inspectedSha256: input.asset.sha256,
+        decision: 'rejected',
+        overallScore: 0,
+        artistDecharacterized: false,
+        blocksLtx25: true,
+        summary: `Não foi possível validar continuidade visual da cena ${input.sceneId}: ${plan.message}`,
+        rejectionReasons: [plan.message],
+        checkedCriteria: [],
+        recommendedPromptPatch: null,
+        inspectedBy: 'antigravity_multimodal_scene_qc',
+        comparedReferences: [],
+      }
+    } else {
+      const outcome = await evaluator.evaluateSceneFrameImage({
+        projectRootDir,
+        runId: input.runId,
+        sceneId: input.sceneId,
+        sceneNumber: input.sceneNumber,
+        sceneCategory: plan.resolvedSceneCategory,
+        version: input.asset.version,
+        generatedImagePath: input.asset.localPath,
+        generatedSha256: input.asset.sha256,
+        promptUsed: input.asset.promptUsed || plan.promptBinding.boundPrompt,
+        framing: plan.sceneMeta.framing,
+        cameraAngle: plan.sceneMeta.cameraAngle,
+        spatialPosition: plan.sceneMeta.spatialPosition,
+        participants: plan.sceneMeta.participants,
+        instruments: plan.sceneMeta.instruments,
+        sceneQcCriteria: plan.sceneMeta.sceneQcCriteria,
+        referenceIngredients: selectedRefs,
+        visualBible: aiStudioRepository.getLatestVisualBible(input.runId),
+        artistProfile: plan.selectedArtistProfile,
+      })
+      report = outcome.report
+      correctedPrompt = outcome.correctedPrompt ?? outcome.report.recommendedPromptPatch ?? null
+    }
+
+    const qcRejected =
+      report.decision === 'rejected' || report.artistDecharacterized || report.blocksLtx25
+    const qcApproved = report.decision === 'approved' && !qcRejected
+    const nextApprovalStatus: 'approved' | 'rejected' | 'pending' = qcRejected
+      ? 'rejected'
+      : qcApproved && input.autoApproveOnQcPass
+        ? 'approved'
+        : 'pending'
+
+    const updatedAsset =
+      (await withSerializedDbMutation(() => {
+        const reviewed = aiStudioRepository.updateSceneAssetReview({
+          assetId: input.asset.id,
+          approvalStatus: nextApprovalStatus,
+          pilotQcAccepted: qcApproved,
+          qcReport: report as unknown as Record<string, unknown>,
+        })
+        aiStudioRepository.recordDecisionEvent({
+          ownerUserId: input.ownerUserId,
+          projectId: input.projectId,
+          runId: input.runId,
+          channelId: project?.channelId ?? null,
+          targetKind: 'scene',
+          targetId: `${input.sceneId}_frame_v${input.asset.version}`,
+          decision: qcApproved ? 'approved' : 'rejected',
+          reason: qcApproved
+            ? `QC Visual Multimodal (${report.overallScore}/100) aprovou frame existente: ${report.summary}`
+            : `QC Visual Multimodal reprovou frame existente (${report.overallScore}/100): ${report.rejectionReasons.join(' | ')}`,
+          diff: {
+            sceneId: input.sceneId,
+            sceneNumber: input.sceneNumber,
+            assetId: input.asset.id,
+            overallScore: report.overallScore,
+            artistDecharacterized: report.artistDecharacterized,
+            blocksLtx25: qcRejected,
+          },
+          actor: 'delegated_ai',
+        })
+        return reviewed
+      })) ?? {
+        ...input.asset,
+        approvalStatus: nextApprovalStatus,
+        pilotQcAccepted: qcApproved,
+        qcReport: report as unknown as Record<string, unknown>,
+      }
+
+    return {
+      decision: qcApproved ? 'approved' : 'rejected',
+      report,
+      correctedPrompt,
+      updatedAsset,
+    }
+  }
+
+  /**
+   * Etapa 1 não-bloqueante de vídeo B-roll no Veo/Google Flow:
+   * valida frame aprovado, referências obrigatórias, modelo/modalidade gratuita e saldo,
+   * adquire lease curto apenas para preflight + submissão, libera o lease imediatamente após receber
+   * `providerJobId` e retorna contexto + timeout adequado (30 min para Veo Lower Priority / 15 min padrão).
+   */
+  async submitBrollVideoAsync(
+    input: GenerateBrollVideoInput,
+  ): Promise<
+    | { ok: true; context: SubmittedBrollVideoJobContext }
+    | { ok: false; envelope: ToolResultEnvelope }
+  > {
     const project = projectRepository.get(input.projectId)
     if (!project) {
       return {
-        status: 'fatal_error',
-        requestId: input.requestId,
-        error: { code: 'PROJECT_NOT_FOUND', message: 'Projeto não encontrado.' },
+        ok: false,
+        envelope: {
+          status: 'fatal_error',
+          requestId: input.requestId,
+          error: { code: 'PROJECT_NOT_FOUND', message: 'Projeto não encontrado.' },
+        },
+      }
+    }
+
+    let resolvedInitialFramePath = input.initialFramePath?.trim() || null
+    const requireApprovedFrame = input.requireApprovedFrame !== false
+    const latestFrameAsset =
+      aiStudioRepository
+        .listSceneAssetsByRun(input.runId, input.ownerUserId)
+        .filter((a) => a.sceneNumber === input.sceneNumber && a.assetRole === 'frame_image')
+        .sort((a, b) => b.version - a.version || b.createdAt.localeCompare(a.createdAt))[0] ?? null
+
+    if (requireApprovedFrame) {
+      if (!latestFrameAsset || !latestFrameAsset.localPath || !fs.existsSync(latestFrameAsset.localPath)) {
+        return {
+          ok: false,
+          envelope: {
+            status: 'needs_approval',
+            requestId: input.requestId,
+            error: {
+              code: 'BROLL_APPROVED_FRAME_REQUIRED',
+              message: `Vídeo B-roll bloqueado para a cena ${input.sceneId}: gere e aprove o frame inicial antes de gerar o vídeo.`,
+            },
+          },
+        }
+      }
+      const frameEligibility = evaluateSceneFrameLtx25Eligibility(latestFrameAsset)
+      if (latestFrameAsset.approvalStatus === 'rejected' || !frameEligibility.allowed) {
+        return {
+          ok: false,
+          envelope: {
+            status: 'conflict',
+            requestId: input.requestId,
+            error: {
+              code: 'BROLL_FRAME_REJECTED_BLOCKED',
+              message: `Vídeo B-roll bloqueado para a cena ${input.sceneId}: o frame inicial foi reprovado (${frameEligibility.reason || 'rejeitado no QC'}). Regenere e aprove o frame antes de gerar o vídeo.`,
+            },
+            data: { frameAssetId: latestFrameAsset.id, frameEligibility },
+          },
+        }
+      }
+      if (latestFrameAsset.approvalStatus !== 'approved') {
+        return {
+          ok: false,
+          envelope: {
+            status: 'needs_approval',
+            requestId: input.requestId,
+            error: {
+              code: 'BROLL_APPROVED_FRAME_REQUIRED',
+              message: `Vídeo B-roll bloqueado para a cena ${input.sceneId}: o frame inicial ainda aguarda aprovação/QC antes de liberar o vídeo.`,
+            },
+            data: { frameAssetId: latestFrameAsset.id, approvalStatus: latestFrameAsset.approvalStatus },
+          },
+        }
+      }
+      resolvedInitialFramePath = latestFrameAsset.localPath
+    }
+
+    const sceneRow = aiStudioRepository
+      .listStoryboardScenes(input.runId, input.ownerUserId)
+      .find((s) => s.sceneNumber === input.sceneNumber)
+    const sceneAttrs =
+      sceneRow?.attributes && typeof sceneRow.attributes === 'object'
+        ? (sceneRow.attributes as Record<string, unknown>)
+        : {}
+    const sceneRefIds = Array.isArray(sceneAttrs.referenceIds)
+      ? sceneAttrs.referenceIds.map((v) => String(v ?? '').trim()).filter(Boolean)
+      : []
+
+    if (sceneRefIds.length > 0) {
+      const refPlan = this.prepareSceneFrameDispatchPlan({
+        ownerUserId: input.ownerUserId,
+        projectId: input.projectId,
+        runId: input.runId,
+        sceneNumber: input.sceneNumber,
+        sceneId: input.sceneId,
+        prompt: sceneRow?.flowPrompt || input.prompt,
+        pertinentRefIds: sceneRefIds,
+        sceneCategory: 'NARRATIVE_BROLL',
+      })
+      if (!refPlan.allowed) {
+        return {
+          ok: false,
+          envelope: {
+            status: refPlan.status,
+            requestId: input.requestId,
+            error: {
+              code: refPlan.errorCode,
+              message: `Vídeo B-roll bloqueado para a cena ${input.sceneId}: referências visuais obrigatórias inválidas ou ausentes — ${refPlan.message}`,
+            },
+            data: refPlan.data,
+          },
+        }
+      }
+    }
+
+    const selectedArtistProfile = project.channelId
+      ? aiStudioRepository.getArtistProfileByChannel(project.channelId, input.ownerUserId)
+      : null
+    const otherArtistProfiles = aiStudioRepository
+      .listAllArtistProfiles(input.ownerUserId)
+      .filter((p) => !project.channelId || p.channelId !== project.channelId)
+    const bindingCheck = validateArtistBindingForImageGeneration({
+      selectedChannelId: project.channelId ?? null,
+      selectedArtistProfile,
+      otherArtistProfiles,
+      targetKind: 'scene_frame',
+      requiresSingerIdentity: false,
+      requiresBandIdentity: false,
+      candidateIngredientPaths: resolvedInitialFramePath ? [resolvedInitialFramePath] : [],
+      promptText: input.prompt,
+      fileExistsFn: (p) => fs.existsSync(p),
+    })
+    if (!bindingCheck.allowed) {
+      return {
+        ok: false,
+        envelope: {
+          status: 'conflict',
+          requestId: input.requestId,
+          error: {
+            code: bindingCheck.errorCode ?? 'CROSS_ARTIST_REFERENCE_CONTAMINATION_BLOCKED',
+            message: bindingCheck.message,
+          },
+          data: { contaminatedPaths: bindingCheck.contaminatedPaths },
+        },
       }
     }
 
@@ -693,145 +3618,221 @@ export class FlowSceneAndBrollService {
     })
 
     const provider = this.getProvider()
-    let lease: { leaseId: string; release: () => void }
+    let lease: ReturnType<typeof acquireFlowSessionLease> | null = null
     try {
-      lease = acquireFlowSessionLease('video_queue', 480_000)
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Sessão Flow ocupada.'
+      lease = acquireFlowSessionLease('video_queue', 60_000)
+    } catch (leaseErr) {
+      const msg = leaseErr instanceof Error ? leaseErr.message : 'Sessão Flow ocupada.'
       await jobManager.failJob({ jobId: asyncJob.jobId, errorCode: 'FLOW_SESSION_BUSY', errorMessage: msg })
       return {
-        status: 'retryable_error',
-        requestId: input.requestId,
-        jobId: asyncJob.jobId,
-        error: { code: 'FLOW_SESSION_BUSY', message: msg },
+        ok: false,
+        envelope: {
+          status: 'retryable_error',
+          requestId: input.requestId,
+          jobId: asyncJob.jobId,
+          error: { code: 'FLOW_SESSION_BUSY', message: msg },
+        },
       }
     }
 
+    let submittedSuccessfully = false
     try {
-      const preflight = await this.ensureCompatibleFlowPilot(provider, input.verifyDomSelectors ?? true)
-      if (!preflight.ok) {
-        await jobManager.failJob({ jobId: asyncJob.jobId, errorCode: preflight.code, errorMessage: preflight.message })
-        return {
-          status: 'fatal_error',
-          requestId: input.requestId,
-          jobId: asyncJob.jobId,
-          error: { code: preflight.code, message: preflight.message },
-        }
-      }
-
-      const caps = await provider.capabilities({ forceRefresh: true, probeMode: 'full' })
-      const videoModels = caps.imageToVideo.models.length > 0 ? caps.imageToVideo.models : caps.directVideo.models
-      const preferredOrder = [
-        input.videoModel?.trim(),
-        'Veo 3.1 - Lite [Lower Priority]',
-        'Veo 3.1 - Lite',
-        'Veo 3.1 - Fast Leaving Dec 5',
-      ].filter((x): x is string => Boolean(x))
-
-      let matchedModel = videoModels.find(
-        (m) => preferredOrder[0] && m.id.toLowerCase() === preferredOrder[0].toLowerCase(),
+      const compatRes = await this.ensureCompatibleFlowPilot(
+        provider,
+        input.verifyDomSelectors ?? this.deps.verifyDomSelectorsOnStart ?? true,
+        { allowBusyRemoteJob: input.allowBusyRemoteJob },
       )
-      if (!matchedModel) {
-        for (const name of preferredOrder) {
-          matchedModel = videoModels.find((m) => m.id.toLowerCase() === name.toLowerCase())
-          if (matchedModel) break
-        }
-      }
-      if (!matchedModel) {
+      if (!compatRes.ok) {
+        const isRetryableCompat =
+          compatRes.code === 'FLOW_SESSION_BUSY' ||
+          compatRes.code === 'FLOW_SELFTEST_TRANSIENT_ERROR'
         await jobManager.failJob({
           jobId: asyncJob.jobId,
-          errorCode: 'FLOW_VIDEO_MODEL_UNAVAILABLE',
-          errorMessage: 'Nenhum modelo Veo compatível disponível em /models.',
+          errorCode: compatRes.code,
+          errorMessage: compatRes.message,
         })
         return {
-          status: 'fatal_error',
-          requestId: input.requestId,
-          jobId: asyncJob.jobId,
-          error: { code: 'FLOW_VIDEO_MODEL_UNAVAILABLE', message: 'Nenhum modelo Veo disponível dentro do teto.' },
-        }
-      }
-
-      const availDurations = matchedModel.durations ?? [8]
-      const duration =
-        input.durationSec && availDurations.includes(input.durationSec)
-          ? input.durationSec
-          : availDurations.includes(8)
-            ? 8
-            : availDurations[0] ?? 8
-      const baseQuotedCredits = quoteModelCredits(matchedModel.credits, duration)
-      if (baseQuotedCredits == null) {
-        await jobManager.failJob({
-          jobId: asyncJob.jobId,
-          errorCode: 'PROVIDER_COST_NOT_IDENTIFIED',
-          errorMessage: `Tarifa de vídeo não identificada para ${matchedModel.id}.`,
-        })
-        return {
-          status: 'fatal_error',
-          requestId: input.requestId,
-          jobId: asyncJob.jobId,
-          error: { code: 'PROVIDER_COST_NOT_IDENTIFIED', message: `Tarifa não identificada para ${matchedModel.id}.` },
-        }
-      }
-
-      const chosenDownloadQuality: FlowVideoDownloadQuality = input.downloadQuality ?? 'original'
-      const qualityMeta = FLOW_VIDEO_DOWNLOAD_QUALITY_META[chosenDownloadQuality]
-      const estimatedUpscaleCredits = qualityMeta.upscaleCreditsEstimate
-      const totalQuotedCredits = baseQuotedCredits + estimatedUpscaleCredits
-
-      // Proteção financeira: NUNCA consome créditos de upscale (1080p/4K) sem autorização explícita.
-      if (qualityMeta.requiresExplicitUpscaleAuthorization && !input.authorizePaidUpscale) {
-        const msg = `Upscale de vídeo para ${qualityMeta.shortLabel} tem custo adicional estimado de +${estimatedUpscaleCredits} crédito(s) (total estimado: ${totalQuotedCredits} cr.). Exige autorização explícita (authorizePaidUpscale=true) ou use 720p Original (0 cr. de upscale).`
-        await jobManager.failJob({
-          jobId: asyncJob.jobId,
-          errorCode: 'VIDEO_UPSCALE_AUTHORIZATION_REQUIRED',
-          errorMessage: msg,
-        })
-        return {
-          status: 'needs_approval',
-          requestId: input.requestId,
-          jobId: asyncJob.jobId,
-          error: { code: 'VIDEO_UPSCALE_AUTHORIZATION_REQUIRED', message: msg },
-          data: {
-            downloadQuality: chosenDownloadQuality,
-            baseQuotedCredits,
-            estimatedUpscaleCredits,
-            totalQuotedCredits,
+          ok: false,
+          envelope: {
+            status: isRetryableCompat ? 'retryable_error' : 'fatal_error',
+            requestId: input.requestId,
+            jobId: asyncJob.jobId,
+            error: { code: compatRes.code, message: compatRes.message },
           },
         }
       }
 
-      const creditsBefore = (await provider.getCredits(true))?.flowBalance?.credits ?? null
-      const reservation = await withSerializedDbMutation(() => {
-        const status = aiStudioRepository.getApprovalStatus(input.approval.id)
-        if (status === 'revoked' || status === 'expired') {
-          return { ok: false as const, code: `AUTHORIZATION_${status.toUpperCase()}`, message: `Autorização ${status}.` }
+      let caps = await provider.capabilities({ forceRefresh: true, probeMode: 'quick', skipProjects: true })
+      const hasAnyVideoModel =
+        (caps.imageToVideo.discoveredModels?.length ?? 0) > 0 ||
+        (caps.directVideo.discoveredModels?.length ?? 0) > 0 ||
+        (caps.imageToVideo.models?.length ?? 0) > 0 ||
+        (caps.directVideo.models?.length ?? 0) > 0
+      if (!hasAnyVideoModel) {
+        caps = await provider.capabilities({ forceRefresh: true, probeMode: 'full', skipProjects: true })
+      }
+      const availableVideoModels =
+        caps.imageToVideo.discoveredModels && caps.imageToVideo.discoveredModels.length > 0
+          ? caps.imageToVideo.discoveredModels
+          : caps.directVideo.discoveredModels && caps.directVideo.discoveredModels.length > 0
+            ? caps.directVideo.discoveredModels
+            : caps.imageToVideo.models.length > 0
+              ? caps.imageToVideo.models
+              : caps.directVideo.models
+
+      const runRec = aiStudioRepository.getRun(input.runId)
+      const requestedModel = input.videoModel?.trim() || runRec?.brollModel?.trim() || undefined
+      const requestedDuration = input.durationSec ?? 8
+
+      const strictVideoModel = resolveStrictVideoModelForAccount(
+        requestedModel,
+        availableVideoModels,
+        {
+          durationSec: requestedDuration,
+          resolution: input.resolution ?? undefined,
+          expectedFreeOnly: Boolean(input.expectedFreeOnly),
+        },
+      )
+      if (!strictVideoModel.ok) {
+        await jobManager.failJob({
+          jobId: asyncJob.jobId,
+          errorCode: strictVideoModel.code,
+          errorMessage: strictVideoModel.message,
+        })
+        return {
+          ok: false,
+          envelope: {
+            status:
+              strictVideoModel.code === 'FREE_MODALITY_BECAME_PAID' ||
+              strictVideoModel.code === 'FREE_MODALITY_UNAVAILABLE'
+                ? 'needs_approval'
+                : 'fatal_error',
+            requestId: input.requestId,
+            jobId: asyncJob.jobId,
+            error: { code: strictVideoModel.code, message: strictVideoModel.message },
+            data: {
+              requestedModel: strictVideoModel.requestedModel,
+              availableVideoModels: strictVideoModel.availableModels,
+              quotedCredits: strictVideoModel.quotedCredits ?? null,
+              noAutomaticFallbackApplied: true,
+            },
+          },
         }
-        const summary = aiStudioRepository.getApprovalLedgerSummary(input.approval.id)
-        if (
-          input.approval.maxVeoVideos != null &&
-          summary.totalGeneratedVideosCount + 1 > input.approval.maxVeoVideos
-        ) {
-          return {
-            ok: false as const,
-            code: 'BUDGET_VEO_VIDEOS_EXCEEDED',
-            message: `Teto de vídeos Veo excedido (${summary.totalGeneratedVideosCount} + 1 > ${input.approval.maxVeoVideos}).`,
-          }
+      }
+
+      const matchedModel = strictVideoModel.model
+      const supportedDurations = matchedModel.durations ?? [8]
+      const duration =
+        input.durationSec && supportedDurations.includes(input.durationSec)
+          ? input.durationSec
+          : supportedDurations.includes(8)
+            ? 8
+            : supportedDurations[0] ?? 8
+
+      const baseQuotedCredits =
+        resolveVariantCreditQuote(matchedModel.credits, {
+          durationSec: duration,
+          resolution: input.resolution,
+        }) ??
+        quoteModelCredits(matchedModel.credits, duration) ??
+        strictVideoModel.quotedCredits
+
+      if (baseQuotedCredits == null) {
+        await jobManager.failJob({
+          jobId: asyncJob.jobId,
+          errorCode: 'PROVIDER_COST_NOT_IDENTIFIED',
+          errorMessage: `Tarifa real de vídeo não identificada pelo FlowPilot para "${matchedModel.id}" (${duration}s). Execução bloqueada até confirmação do custo.`,
+        })
+        return {
+          ok: false,
+          envelope: {
+            status: 'fatal_error',
+            requestId: input.requestId,
+            jobId: asyncJob.jobId,
+            error: {
+              code: 'PROVIDER_COST_NOT_IDENTIFIED',
+              message: `Tarifa real de vídeo não identificada para "${matchedModel.id}" (${duration}s).`,
+            },
+          },
         }
-        if (
-          input.approval.maxFlowCredits != null &&
-          summary.committedOrReservedCredits + totalQuotedCredits > input.approval.maxFlowCredits
-        ) {
-          return {
-            ok: false as const,
-            code: 'BUDGET_CREDITS_EXCEEDED',
-            message: `Teto de créditos excedido (${summary.committedOrReservedCredits} + ${totalQuotedCredits} [${baseQuotedCredits} geração + ${estimatedUpscaleCredits} upscale ${qualityMeta.shortLabel}] > ${input.approval.maxFlowCredits}).`,
-          }
+      }
+
+      const chosenDownloadQuality: FlowVideoDownloadQuality = input.downloadQuality ?? 'original'
+      const downloadQualityMeta = FLOW_VIDEO_DOWNLOAD_QUALITY_META[chosenDownloadQuality]
+      const estimatedUpscaleCredits = downloadQualityMeta.upscaleCreditsEstimate
+      const totalQuotedCredits = baseQuotedCredits + estimatedUpscaleCredits
+
+      if (
+        downloadQualityMeta.requiresExplicitUpscaleAuthorization &&
+        input.authorizePaidUpscale === false
+      ) {
+        const upMsg = `Upscale de vídeo para ${downloadQualityMeta.shortLabel} (+${estimatedUpscaleCredits} cr.) desabilitado explicitamente (authorizePaidUpscale=false). Use 720p Original (0 cr. de upscale) ou habilite upscale.`
+        await jobManager.failJob({
+          jobId: asyncJob.jobId,
+          errorCode: 'VIDEO_UPSCALE_DISABLED',
+          errorMessage: upMsg,
+        })
+        return {
+          ok: false,
+          envelope: {
+            status: 'fatal_error',
+            requestId: input.requestId,
+            jobId: asyncJob.jobId,
+            error: { code: 'VIDEO_UPSCALE_DISABLED', message: upMsg },
+            data: {
+              downloadQuality: chosenDownloadQuality,
+              baseQuotedCredits,
+              estimatedUpscaleCredits,
+              totalQuotedCredits,
+            },
+          },
         }
-        const entry = aiStudioRepository.reserveCostLedgerEntry({
+      }
+
+      const freshVideoBalance = caps.credits?.flowBalance?.credits ?? null
+      const creditsBefore =
+        totalQuotedCredits === 0 && freshVideoBalance != null
+          ? freshVideoBalance
+          : (await provider.getCredits(true))?.flowBalance?.credits ?? freshVideoBalance
+      if (
+        totalQuotedCredits > 0 &&
+        creditsBefore !== null &&
+        Number.isFinite(creditsBefore) &&
+        creditsBefore < totalQuotedCredits
+      ) {
+        const balMsg = `Saldo insuficiente na conta Google Flow para gerar vídeo B-roll da cena ${input.sceneId}: saldo disponível ${creditsBefore} cr., custo necessário ${totalQuotedCredits} cr. (${matchedModel.id}).`
+        await jobManager.failJob({
+          jobId: asyncJob.jobId,
+          errorCode: 'INSUFFICIENT_PROVIDER_BALANCE',
+          errorMessage: balMsg,
+        })
+        return {
+          ok: false,
+          envelope: {
+            status: 'needs_approval',
+            requestId: input.requestId,
+            jobId: asyncJob.jobId,
+            error: { code: 'INSUFFICIENT_PROVIDER_BALANCE', message: balMsg },
+            data: { creditsBefore, totalQuotedCredits, model: matchedModel.id },
+          },
+        }
+      }
+
+      const ledgerAnchor =
+        input.approval ??
+        aiStudioRepository.ensureRunExecutionLedgerAnchor({
           ownerUserId: input.ownerUserId,
           projectId: input.projectId,
           runId: input.runId,
-          approvalId: input.approval.id,
+        })
+
+      await withSerializedDbMutation(() => ({
+        ok: true,
+        entry: aiStudioRepository.reserveCostLedgerEntry({
+          ownerUserId: input.ownerUserId,
+          projectId: input.projectId,
+          runId: input.runId,
+          approvalId: ledgerAnchor.id,
           requestId: input.requestId,
           toolName: 'flow_generate_broll',
           sceneNumber: input.sceneNumber,
@@ -851,45 +3852,63 @@ export class FlowSceneAndBrollService {
             estimatedUpscaleCredits,
             flowBalanceBefore: creditsBefore,
           },
-        })
-        return { ok: true as const, entry }
-      })
-
-      if (!reservation.ok) {
-        await jobManager.failJob({ jobId: asyncJob.jobId, errorCode: reservation.code, errorMessage: reservation.message })
-        return {
-          status: 'needs_approval',
-          requestId: input.requestId,
-          jobId: asyncJob.jobId,
-          error: { code: reservation.code, message: reservation.message },
-        }
-      }
+        }),
+      }))
 
       const projectRootDir = project.projectFolderPath
         ? path.resolve(project.projectFolderPath)
         : path.join(process.cwd(), 'workspace', 'projects', project.id)
-      const graphRecord = aiStudioRepository.getVisualDependencyGraph(input.runId, input.ownerUserId)
-      const flowProjectId = input.flowProjectId ?? graphRecord?.flowProjectId ?? undefined
+      const graphRec = aiStudioRepository.getVisualDependencyGraph(input.runId, input.ownerUserId)
+      const boundFlowProjectId = input.flowProjectId ?? graphRec?.flowProjectId ?? undefined
 
-      let startImageTransportPath: string | null = null
+      let dispatchedStartFrame: string | null = null
       const sourceOrigins: Array<Record<string, unknown>> = []
-      if (input.initialFramePath && fs.existsSync(input.initialFramePath)) {
-        const frameBuf = fs.readFileSync(input.initialFramePath)
+      if (resolvedInitialFramePath && fs.existsSync(resolvedInitialFramePath)) {
+        const frameBuf = fs.readFileSync(resolvedInitialFramePath)
         const frameSha = sha256Buffer(frameBuf)
-        const transport = await prepareAuditedReferenceTransport({
+        const tr = await prepareAuditedReferenceTransport({
           sourceRefId: `${input.sceneId}-startframe`,
-          canonicalPath: input.initialFramePath,
+          canonicalPath: resolvedInitialFramePath,
           expectedCanonicalSha256: frameSha,
           projectRootDir,
           transportConfig: { maxLongEdgePx: 2560, ffmpegQscale: 2 },
         })
-        startImageTransportPath = transport.dispatchedToProvider.filePath
+        dispatchedStartFrame = tr.dispatchedToProvider.filePath
+        await withSerializedDbMutation(() => {
+          const origReg = flowImagesRegistry.registerImage({
+            projectId: input.projectId,
+            localPath: resolvedInitialFramePath!,
+            name: `${input.sceneId} start frame`,
+            tagKey: `${input.sceneId.toLowerCase()}_start_frame`,
+            type: 'cenario',
+            origin: 'project_folder',
+            approvalStatus: 'approved',
+            reusable: true,
+          })
+          flowImagesRegistry.updateImageMeta(origReg.id, { uploadRightsConsented: true })
+          if (
+            dispatchedStartFrame &&
+            path.resolve(dispatchedStartFrame) !== path.resolve(resolvedInitialFramePath!)
+          ) {
+            const cdpReg = flowImagesRegistry.registerImage({
+              projectId: input.projectId,
+              localPath: dispatchedStartFrame,
+              name: `${input.sceneId} start frame CDP transport`,
+              tagKey: `${input.sceneId.toLowerCase()}_start_frame`,
+              type: 'cenario',
+              origin: 'project_folder',
+              approvalStatus: 'approved',
+              reusable: false,
+            })
+            flowImagesRegistry.updateImageMeta(cdpReg.id, { uploadRightsConsented: true })
+          }
+        })
         sourceOrigins.push({
           role: 'initial_frame',
-          originalPath: input.initialFramePath,
+          originalPath: resolvedInitialFramePath,
           originalSha256: frameSha,
-          sentFilePath: transport.dispatchedToProvider.filePath,
-          sentSha256: transport.dispatchedToProvider.sha256,
+          sentFilePath: tr.dispatchedToProvider.filePath,
+          sentSha256: tr.dispatchedToProvider.sha256,
         })
       }
 
@@ -901,35 +3920,37 @@ export class FlowSceneAndBrollService {
         checkpoint: 'submit_video',
       })
 
-      // Google Flow para Veo 3.1 Lite não expõe chip de resolução no popover de settings
-      // ("Available: none"); omitir `resolution` evita rejeição `option_not_available`.
-      const chosenResolution = ''
-      const supportedDurations = matchedModel.durations ?? []
-      const chosenDurationForApi = supportedDurations.length > 0 ? duration : 0
-
+      const resolutionForFlow = ''
+      const durationForFlow = (matchedModel.durations ?? []).length > 0 ? duration : 0
+      const startFrameFileName = dispatchedStartFrame ? path.basename(dispatchedStartFrame) : null
       let submittedJobId = ''
+      let resolvedVideoFlowProjectId: string | null = boundFlowProjectId ?? null
+      const submittedAtIso = new Date().toISOString()
       try {
-        const sub = await provider.submitVideo({
+        const submitResult = await provider.submitVideo({
           idempotencyKey: input.requestId,
           projectId: input.projectId,
           batchId: input.runId,
           sceneId: input.sceneId,
           sceneNumber: input.sceneNumber,
-          mode: startImageTransportPath ? 'image_to_video' : 'direct_video',
+          mode: dispatchedStartFrame ? 'image_to_video' : 'direct_video',
           prompt: input.prompt,
-          sourceImagePath: startImageTransportPath,
+          sourceImagePath: dispatchedStartFrame,
           references: [],
           settings: buildFlowSettings({
             videoModel: matchedModel.id,
             aspectRatio: input.aspectRatio ?? '16:9',
-            durationSec: chosenDurationForApi,
-            resolution: chosenResolution,
+            durationSec: durationForFlow,
+            resolution: resolutionForFlow,
             videoDownloadQuality: chosenDownloadQuality,
           }),
-          flowProjectId,
+          flowProjectId: boundFlowProjectId,
           uploadRightsConsented: input.uploadRightsConsented ?? true,
         })
-        submittedJobId = sub.externalJobId
+        submittedJobId = submitResult.externalJobId
+        if (!resolvedVideoFlowProjectId && submitResult.resolvedFlowProjectId) {
+          resolvedVideoFlowProjectId = submitResult.resolvedFlowProjectId
+        }
         await jobManager.recordCheckpoint({
           jobId: asyncJob.jobId,
           status: 'awaiting_provider',
@@ -943,46 +3964,113 @@ export class FlowSceneAndBrollService {
             requestId: input.requestId,
             status: 'reserved',
             providerJobId: submittedJobId,
+            metadataPatch: {
+              flowProjectId: resolvedVideoFlowProjectId,
+              flowProjectUrl: buildFlowProjectUrl(resolvedVideoFlowProjectId),
+              startFrameFileName,
+              submittedAt: submittedAtIso,
+              promptFingerprint: input.prompt.slice(0, 280),
+            },
           })
         })
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err)
+      } catch (submitErr) {
+        const msg = submitErr instanceof Error ? submitErr.message : String(submitErr)
+        const isAmbiguous = /abort|timed?\s*out|timeout|econnreset|socket hang up/i.test(msg)
+        const isRateLimit = /\b429\b|rate\s*limit|too\s*many\s*requests/i.test(msg)
+        const errCode = isAmbiguous
+          ? 'SUBMIT_VIDEO_TRANSPORT_ERROR'
+          : isRateLimit
+            ? 'FLOW_RATE_LIMITED'
+            : 'FLOWPILOT_VIDEO_SUBMIT_REJECTED'
         await withSerializedDbMutation(() => {
           aiStudioRepository.updateCostLedgerEntryStatus({
             requestId: input.requestId,
-            status: 'uncertain_needs_reconciliation',
-            errorCode: 'SUBMIT_VIDEO_TRANSPORT_ERROR',
-            metadataPatch: { submitError: msg },
+            status: isAmbiguous ? 'uncertain_needs_reconciliation' : 'released',
+            actualCredits: isAmbiguous ? null : 0,
+            generatedVideosCount: isAmbiguous ? 1 : 0,
+            errorCode: errCode,
+            metadataPatch: {
+              submitError: msg,
+              flowProjectId: resolvedVideoFlowProjectId,
+              flowProjectUrl: buildFlowProjectUrl(resolvedVideoFlowProjectId),
+              startFrameFileName,
+              submittedAt: submittedAtIso,
+              promptFingerprint: input.prompt.slice(0, 280),
+            },
           })
         })
-        await jobManager.failJob({ jobId: asyncJob.jobId, errorCode: 'SUBMIT_VIDEO_TRANSPORT_ERROR', errorMessage: msg })
+        await jobManager.failJob({ jobId: asyncJob.jobId, errorCode: errCode, errorMessage: msg })
         return {
-          status: 'retryable_error',
-          requestId: input.requestId,
-          jobId: asyncJob.jobId,
-          error: { code: 'SUBMIT_VIDEO_TRANSPORT_ERROR', message: msg },
+          ok: false,
+          envelope: {
+            status: isAmbiguous || isRateLimit ? 'retryable_error' : 'fatal_error',
+            requestId: input.requestId,
+            jobId: asyncJob.jobId,
+            error: { code: errCode, message: msg },
+          },
         }
       }
 
-      const pollMs = this.deps.pollIntervalMs ?? 3_000
-      const deadline = Date.now() + (this.deps.maxPollTimeoutMs ?? 480_000)
-      let finalJob = await provider.getJob(submittedJobId)
-      while (
-        Date.now() < deadline &&
-        finalJob.status !== 'completed' &&
-        finalJob.status !== 'failed' &&
-        finalJob.status !== 'cancelled'
-      ) {
-        await new Promise((r) => setTimeout(r, pollMs))
-        finalJob = await provider.getJob(submittedJobId)
+      const timeoutMs = resolveFlowVideoPollTimeoutMs(matchedModel.id, this.deps.maxPollTimeoutMs)
+      submittedSuccessfully = true
+      return {
+        ok: true,
+        context: {
+          requestId: input.requestId,
+          jobId: asyncJob.jobId,
+          submittedJobId,
+          submittedAt: submittedAtIso,
+          timeoutMs,
+          isLowerPriority: isLowerPriorityVideoModel(matchedModel.id),
+          ownerUserId: input.ownerUserId,
+          projectId: input.projectId,
+          runId: input.runId,
+          sceneNumber: input.sceneNumber,
+          sceneId: input.sceneId,
+          prompt: input.prompt,
+          projectRootDir,
+          matchedModelId: matchedModel.id,
+          duration,
+          chosenDownloadQuality,
+          baseQuotedCredits,
+          estimatedUpscaleCredits,
+          totalQuotedCredits,
+          creditsBefore,
+          sourceOrigins,
+          autoApproveVideoOnComplete: Boolean(input.autoApproveVideoOnComplete),
+          flowProjectId: resolvedVideoFlowProjectId,
+          flowProjectUrl: buildFlowProjectUrl(resolvedVideoFlowProjectId),
+          startFrameFileName,
+        },
       }
+    } finally {
+      if (!submittedSuccessfully) {
+        await provider.ensureSafeAcceptUploadRightsFalse().catch(() => undefined)
+      }
+      lease?.release()
+      lease = null
+    }
+  }
 
+  /**
+   * Etapa 2 independente (Fila de Download e Validação de Vídeos Veo):
+   * baixa o MP4 concluído sem segurar lease de sessão, valida via `ffprobe`,
+   * salva `broll_video` no SQLite e consolida o ledger de custo.
+   */
+  async completeBrollVideoDownload(
+    ctx: SubmittedBrollVideoJobContext,
+    finalJob: FlowProviderJobResult,
+  ): Promise<ToolResultEnvelope> {
+    const provider = this.getProvider()
+    const jobManager = this.deps.asyncJobManager ?? defaultAiStudioAsyncJobManager
+    try {
       if (finalJob.status !== 'completed' || !finalJob.assets || finalJob.assets.length === 0) {
-        const code = finalJob.status === 'failed' ? 'FLOW_VIDEO_GENERATION_FAILED' : 'FLOW_VIDEO_POLL_TIMEOUT'
+        const code =
+          finalJob.status === 'failed' ? 'FLOW_VIDEO_GENERATION_FAILED' : 'FLOW_VIDEO_POLL_TIMEOUT'
         const statusNext = finalJob.status === 'failed' ? 'released' : 'uncertain_needs_reconciliation'
         await withSerializedDbMutation(() => {
           aiStudioRepository.updateCostLedgerEntryStatus({
-            requestId: input.requestId,
+            requestId: ctx.requestId,
             status: statusNext,
             actualCredits: statusNext === 'released' ? 0 : null,
             generatedVideosCount: statusNext === 'released' ? 0 : 1,
@@ -990,138 +4078,365 @@ export class FlowSceneAndBrollService {
           })
         })
         await jobManager.failJob({
-          jobId: asyncJob.jobId,
+          jobId: ctx.jobId,
           errorCode: code,
           errorMessage: finalJob.errorMessage || `Vídeo ${finalJob.status}`,
+          providerJobId: ctx.submittedJobId,
         })
         return {
           status: statusNext === 'released' ? 'fatal_error' : 'retryable_error',
-          requestId: input.requestId,
-          jobId: asyncJob.jobId,
-          error: { code, message: finalJob.errorMessage || `Geração de vídeo ${input.sceneId} não concluída.` },
+          requestId: ctx.requestId,
+          jobId: ctx.jobId,
+          error: {
+            code,
+            message: finalJob.errorMessage || `Geração de vídeo ${ctx.sceneId} não concluída.`,
+          },
         }
       }
 
       await jobManager.recordCheckpoint({
-        jobId: asyncJob.jobId,
+        jobId: ctx.jobId,
         status: 'downloading',
         progressPercent: 82,
-        stageLabel: `Baixando MP4 Veo ${input.sceneId}`,
+        stageLabel: `Baixando MP4 Veo ${ctx.sceneId}`,
         checkpoint: 'downloading_video',
+        providerJobId: ctx.submittedJobId,
       })
-      const existingAssets = aiStudioRepository
-        .listSceneAssetsByRun(input.runId, input.ownerUserId)
-        .filter((a) => a.sceneNumber === input.sceneNumber && a.assetRole === 'broll_video')
-      const nextVersion = existingAssets.reduce((m, a) => Math.max(m, a.version), 0) + 1
-      const relPath = path.join('07_Videos', `${input.sceneId}_broll_v${nextVersion}.mp4`)
-      const absPath = resolveSafeProjectPath(projectRootDir, relPath)
-      const downloaded = await provider.downloadAsset(finalJob.assets[0]!, absPath)
+
+      const existing = aiStudioRepository
+        .listSceneAssetsByRun(ctx.runId, ctx.ownerUserId)
+        .filter((a) => a.sceneNumber === ctx.sceneNumber && a.assetRole === 'broll_video')
+      const nextVersion = existing.reduce((m, a) => Math.max(m, a.version), 0) + 1
+      const relPath = path.join('07_Videos', `${ctx.sceneId}_broll_v${nextVersion}.mp4`)
+      const absPath = resolveSafeProjectPath(ctx.projectRootDir, relPath)
+      const firstVideoAssetRef = finalJob.assets[0]!
+      const remoteMediaId =
+        (typeof firstVideoAssetRef.metadata?.mediaId === 'string' && firstVideoAssetRef.metadata.mediaId.trim()) ||
+        (firstVideoAssetRef.id && !firstVideoAssetRef.id.includes(':') ? firstVideoAssetRef.id.trim() : null)
+      const downloaded = await provider.downloadAsset(firstVideoAssetRef, absPath)
       const buf = fs.readFileSync(downloaded.filePath)
       const sha256 = sha256Buffer(buf)
       const probe = await probeVideo(downloaded.filePath).catch(() => null)
-      const actualCredits = typeof finalJob.creditsUsed === 'number' ? finalJob.creditsUsed : totalQuotedCredits
-      const creditsAfter = (await provider.getCredits(true))?.flowBalance?.credits ?? null
+      const actualCredits =
+        typeof finalJob.creditsUsed === 'number' ? finalJob.creditsUsed : ctx.totalQuotedCredits
+      const creditsAfter =
+        (await provider.getCredits(false).catch(() => null))?.flowBalance?.credits ?? null
 
-      const savedAsset: AiStudioSceneAssetRecord = await withSerializedDbMutation(() => {
+      const savedAsset = await withSerializedDbMutation(() => {
         aiStudioRepository.updateCostLedgerEntryStatus({
-          requestId: input.requestId,
+          requestId: ctx.requestId,
           status: 'committed',
           actualCredits,
           actualUsd: 0,
           generatedVideosCount: 1,
-          providerJobId: submittedJobId,
+          providerJobId: ctx.submittedJobId,
           metadataPatch: {
             flowBalanceAfter: creditsAfter,
             sha256,
             probe,
-            downloadQuality: chosenDownloadQuality,
-            baseQuotedCredits,
-            estimatedUpscaleCredits,
+            downloadQuality: ctx.chosenDownloadQuality,
+            baseQuotedCredits: ctx.baseQuotedCredits,
+            estimatedUpscaleCredits: ctx.estimatedUpscaleCredits,
+            ...(ctx.flowProjectId ? { flowProjectId: ctx.flowProjectId } : {}),
+            ...(ctx.flowProjectUrl ? { flowProjectUrl: ctx.flowProjectUrl } : {}),
+            ...(remoteMediaId ? { remoteMediaId } : {}),
+            reconciliationState: 'completed',
           },
         })
         return aiStudioRepository.saveSceneAsset({
-          ownerUserId: input.ownerUserId,
-          projectId: input.projectId,
-          runId: input.runId,
-          sceneNumber: input.sceneNumber,
-          sceneId: input.sceneId,
+          ownerUserId: ctx.ownerUserId,
+          projectId: ctx.projectId,
+          runId: ctx.runId,
+          sceneNumber: ctx.sceneNumber,
+          sceneId: ctx.sceneId,
           assetRole: 'broll_video',
           version: nextVersion,
           localPath: downloaded.filePath,
-          relativePath: toProjectRelativePath(projectRootDir, downloaded.filePath),
+          relativePath: toProjectRelativePath(ctx.projectRootDir, downloaded.filePath),
           sha256,
           fileSize: buf.length,
           mimeType: downloaded.mimeType || 'video/mp4',
           width: probe?.width ?? null,
           height: probe?.height ?? null,
-          durationSec: probe?.duration ?? duration,
+          durationSec: probe?.duration ?? ctx.duration,
           fps: probe?.fps ?? null,
           provider: 'google_flow_veo',
-          modelUsed: matchedModel.id,
-          externalJobId: submittedJobId,
-          promptUsed: input.prompt,
+          modelUsed: ctx.matchedModelId,
+          externalJobId: ctx.submittedJobId,
+          promptUsed: ctx.prompt,
           creditsUsed: actualCredits,
           usdUsed: 0,
-          sourceOrigins,
+          sourceOrigins: ctx.sourceOrigins,
           qcReport: {
             technicalProbe: probe,
             audioWillBeMutedInTimeline: true,
-            downloadQuality: chosenDownloadQuality,
-            estimatedUpscaleCredits,
+            downloadQuality: ctx.chosenDownloadQuality,
+            estimatedUpscaleCredits: ctx.estimatedUpscaleCredits,
+            ...(remoteMediaId ? { remoteMediaId } : {}),
+            ...(ctx.flowProjectId ? { flowProjectId: ctx.flowProjectId } : {}),
           },
-          approvalStatus: 'pending',
-          pilotQcAccepted: false,
+          approvalStatus: ctx.autoApproveVideoOnComplete ? 'approved' : 'pending',
+          pilotQcAccepted: Boolean(ctx.autoApproveVideoOnComplete),
           lockedByHuman: false,
         })
       })
 
       writeAtomicJsonArtifact(
-        projectRootDir,
+        ctx.projectRootDir,
         '10_Controle',
-        `broll-${input.sceneId}-v${nextVersion}-meta.json`,
+        `broll-${ctx.sceneId}-v${nextVersion}-meta.json`,
         {
           asset: savedAsset,
           probe,
-          downloadQuality: chosenDownloadQuality,
-          baseQuotedCredits,
-          estimatedUpscaleCredits,
-          flowBalanceBefore: creditsBefore,
+          downloadQuality: ctx.chosenDownloadQuality,
+          baseQuotedCredits: ctx.baseQuotedCredits,
+          estimatedUpscaleCredits: ctx.estimatedUpscaleCredits,
+          flowBalanceBefore: ctx.creditsBefore,
           flowBalanceAfter: creditsAfter,
         },
       )
 
       await jobManager.completeJob({
-        jobId: asyncJob.jobId,
-        providerJobId: submittedJobId,
+        jobId: ctx.jobId,
+        providerJobId: ctx.submittedJobId,
         result: {
           assetId: savedAsset.id,
           localPath: savedAsset.localPath,
           sha256,
           durationSec: savedAsset.durationSec,
-          downloadQuality: chosenDownloadQuality,
+          downloadQuality: ctx.chosenDownloadQuality,
           actualCredits,
         },
       })
 
       return {
         status: 'ok',
-        requestId: input.requestId,
-        jobId: asyncJob.jobId,
-        cost: { estimatedCredits: totalQuotedCredits, confirmedCredits: actualCredits, mock: false },
+        requestId: ctx.requestId,
+        jobId: ctx.jobId,
+        cost: { estimatedCredits: ctx.totalQuotedCredits, confirmedCredits: actualCredits, mock: false },
         data: {
           asset: savedAsset,
           probe,
-          downloadQuality: chosenDownloadQuality,
-          baseQuotedCredits,
-          estimatedUpscaleCredits,
-          flowBalanceBefore: creditsBefore,
+          downloadQuality: ctx.chosenDownloadQuality,
+          baseQuotedCredits: ctx.baseQuotedCredits,
+          estimatedUpscaleCredits: ctx.estimatedUpscaleCredits,
+          flowBalanceBefore: ctx.creditsBefore,
           flowBalanceAfter: creditsAfter,
         },
       }
     } finally {
       await provider.ensureSafeAcceptUploadRightsFalse().catch(() => undefined)
-      lease.release()
     }
+  }
+
+  /**
+   * Recupera e baixa um vídeo B-roll cujo job remoto no FlowPilot concluiu após timeout incerto ou reinício
+   * (ex.: B02 em Veo Lower Priority), consolidando o ledger `uncertain_needs_reconciliation` -> `committed` sem duplicação!
+   */
+  async completeRecoveredBrollVideoDownload(input: {
+    ownerUserId: string
+    projectId: string
+    runId: string
+    sceneNumber: number
+    sceneId: string
+    ledgerEntry: AiStudioCostLedgerEntry
+    remoteJob: FlowProviderJobResult
+    recoveredRemoteMediaId?: string | null
+    flowProjectId?: string | null
+    autoApproveVideoOnComplete?: boolean
+    jobId?: string | null
+  }): Promise<{ asset: AiStudioSceneAssetRecord; actualCredits: number; remoteMediaId: string | null }> {
+    const provider = this.getProvider()
+    const project = projectRepository.get(input.projectId)
+    const projectRootDir = project?.projectFolderPath
+      ? path.resolve(project.projectFolderPath)
+      : path.join(process.cwd(), 'workspace', 'projects', input.projectId)
+
+    const existing = aiStudioRepository
+      .listSceneAssetsByRun(input.runId, input.ownerUserId)
+      .filter((a) => a.sceneNumber === input.sceneNumber && a.assetRole === 'broll_video')
+    const nextVersion = existing.reduce((m, a) => Math.max(m, a.version), 0) + 1
+    const relPath = path.join('07_Videos', `${input.sceneId}_broll_v${nextVersion}.mp4`)
+    const absPath = resolveSafeProjectPath(projectRootDir, relPath)
+    const meta = (input.ledgerEntry.metadata ?? {}) as Record<string, unknown>
+    const downloadQualityRaw = typeof meta.downloadQuality === 'string' ? meta.downloadQuality : 'original'
+    const downloadQuality: FlowVideoDownloadQuality =
+      downloadQualityRaw === '1080p' || downloadQualityRaw === '4k' ? downloadQualityRaw : 'original'
+    const firstAssetRef = input.remoteJob.assets?.[0] ?? null
+    const resolvedFlowProjectId =
+      input.flowProjectId?.trim() ||
+      (typeof meta.flowProjectId === 'string' && meta.flowProjectId.trim()) ||
+      input.remoteJob.flowProjectId?.trim() ||
+      null
+    const recoveredMediaId =
+      input.recoveredRemoteMediaId?.trim() ||
+      (typeof firstAssetRef?.metadata?.mediaId === 'string' && firstAssetRef.metadata.mediaId.trim()) ||
+      (firstAssetRef?.id && !firstAssetRef.id.includes(':') ? firstAssetRef.id.trim() : null)
+    const downloadFromFlowProject = Boolean(
+      input.recoveredRemoteMediaId?.trim() &&
+      firstAssetRef?.metadata?.recoveredFromGoogleFlowProject === true &&
+      typeof provider.downloadExistingMedia === 'function',
+    )
+
+    const downloaded = downloadFromFlowProject
+      ? await provider.downloadExistingMedia!(
+        input.recoveredRemoteMediaId!.trim(),
+        resolvedFlowProjectId ?? undefined,
+        absPath,
+        downloadQuality,
+      )
+      : await provider.downloadAsset(firstAssetRef!, absPath)
+    const buf = fs.readFileSync(downloaded.filePath)
+    const integrity = validateDownloadedMediaBuffer(buf, downloaded.mimeType, 'video')
+    if (!integrity.valid) {
+      throw new Error(
+        `Falha de integridade no vídeo B-roll recuperado ${input.sceneId}: ${integrity.reason ?? 'assinatura inválida'}`,
+      )
+    }
+    const sha256 = sha256Buffer(buf)
+    const probe = await probeVideo(downloaded.filePath).catch(() => null)
+    const actualCredits =
+      typeof input.remoteJob.creditsUsed === 'number'
+        ? input.remoteJob.creditsUsed
+        : input.ledgerEntry.reservedCredits
+    const modelUsed =
+      input.remoteJob.modelUsed?.trim() ||
+      (typeof meta.model === 'string' && meta.model.trim()
+        ? meta.model.trim()
+        : 'Veo 3.1 - Lite [Lower Priority]')
+    const durationFallback = typeof meta.duration === 'number' ? meta.duration : 6
+    const sceneRow = aiStudioRepository
+      .listStoryboardScenes(input.runId, input.ownerUserId)
+      .find((s) => s.sceneNumber === input.sceneNumber)
+    const promptUsed = sceneRow?.veoPrompt?.trim() || sceneRow?.flowPrompt?.trim() || ''
+
+    const savedAsset = await withSerializedDbMutation(() => {
+      aiStudioRepository.updateCostLedgerEntryStatus({
+        requestId: input.ledgerEntry.requestId,
+        status: 'committed',
+        actualCredits,
+        actualUsd: 0,
+        generatedVideosCount: 1,
+        providerJobId: input.remoteJob.externalJobId,
+        metadataPatch: {
+          recoveredByWatchdogAt: new Date().toISOString(),
+          reconciliationState: 'completed',
+          ...(resolvedFlowProjectId ? { flowProjectId: resolvedFlowProjectId } : {}),
+          ...(recoveredMediaId ? { remoteMediaId: recoveredMediaId } : {}),
+          recoveredFromGoogleFlowProject: downloadFromFlowProject,
+          sha256,
+          probe,
+          downloadQuality,
+        },
+      })
+      return aiStudioRepository.saveSceneAsset({
+        ownerUserId: input.ownerUserId,
+        projectId: input.projectId,
+        runId: input.runId,
+        sceneNumber: input.sceneNumber,
+        sceneId: input.sceneId,
+        assetRole: 'broll_video',
+        version: nextVersion,
+        localPath: downloaded.filePath,
+        relativePath: toProjectRelativePath(projectRootDir, downloaded.filePath),
+        sha256,
+        fileSize: buf.length,
+        mimeType: integrity.mimeType || downloaded.mimeType || 'video/mp4',
+        width: probe?.width ?? null,
+        height: probe?.height ?? null,
+        durationSec: probe?.duration ?? durationFallback,
+        fps: probe?.fps ?? null,
+        provider: 'google_flow_veo',
+        modelUsed,
+        externalJobId: input.remoteJob.externalJobId,
+        promptUsed,
+        creditsUsed: actualCredits,
+        usdUsed: 0,
+        sourceOrigins: recoveredMediaId
+          ? [
+            {
+              role: 'google_flow_recovered_media',
+              remoteMediaId: recoveredMediaId,
+              flowProjectId: resolvedFlowProjectId,
+              providerJobId: input.remoteJob.externalJobId,
+            },
+          ]
+          : [],
+        qcReport: {
+          technicalProbe: probe,
+          audioWillBeMutedInTimeline: true,
+          downloadQuality,
+          recoveredByWatchdog: true,
+          recoveredFromGoogleFlowProject: downloadFromFlowProject,
+          ...(recoveredMediaId ? { remoteMediaId: recoveredMediaId } : {}),
+          ...(resolvedFlowProjectId ? { flowProjectId: resolvedFlowProjectId } : {}),
+        },
+        approvalStatus: input.autoApproveVideoOnComplete ? 'approved' : 'pending',
+        pilotQcAccepted: Boolean(input.autoApproveVideoOnComplete),
+        lockedByHuman: false,
+      })
+    })
+
+    writeAtomicJsonArtifact(
+      projectRootDir,
+      '10_Controle',
+      `broll-${input.sceneId}-v${nextVersion}-meta.json`,
+      {
+        asset: savedAsset,
+        probe,
+        downloadQuality,
+        recoveredByWatchdog: true,
+        recoveredFromGoogleFlowProject: downloadFromFlowProject,
+        remoteMediaId: recoveredMediaId,
+        flowProjectId: resolvedFlowProjectId,
+        providerJobId: input.remoteJob.externalJobId,
+      },
+    )
+
+    if (input.jobId) {
+      await (this.deps.asyncJobManager ?? defaultAiStudioAsyncJobManager)
+        .completeJob({
+          jobId: input.jobId,
+          providerJobId: input.remoteJob.externalJobId,
+          result: {
+            assetId: savedAsset.id,
+            localPath: savedAsset.localPath,
+            sha256,
+            durationSec: savedAsset.durationSec,
+            downloadQuality,
+            actualCredits,
+            remoteMediaId: recoveredMediaId,
+            flowProjectId: resolvedFlowProjectId,
+            recoveredByWatchdog: true,
+            recoveredFromGoogleFlowProject: downloadFromFlowProject,
+          },
+        })
+        .catch(() => undefined)
+    }
+
+    return { asset: savedAsset, actualCredits, remoteMediaId: recoveredMediaId }
+  }
+
+  async generateBrollVideo(input: GenerateBrollVideoInput): Promise<ToolResultEnvelope> {
+    const submitted = await this.submitBrollVideoAsync(input)
+    if (!submitted.ok) {
+      return submitted.envelope
+    }
+    const ctx = submitted.context
+    const provider = this.getProvider()
+    const pollMs = this.deps.pollIntervalMs ?? 3_000
+    const deadline = Date.now() + ctx.timeoutMs
+    let finalJob = await provider.getJob(ctx.submittedJobId)
+    while (
+      Date.now() < deadline &&
+      finalJob.status !== 'completed' &&
+      finalJob.status !== 'failed' &&
+      finalJob.status !== 'cancelled'
+    ) {
+      await new Promise((r) => setTimeout(r, pollMs))
+      finalJob = await provider.getJob(ctx.submittedJobId)
+    }
+    return this.completeBrollVideoDownload(ctx, finalJob)
   }
 }
 

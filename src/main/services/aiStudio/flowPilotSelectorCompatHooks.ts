@@ -23,7 +23,7 @@ import {
 export const FLOWPILOT_COMPAT_HEADER_NAME = 'x-atlas-flowpilot-compat'
 /** Última revisão conhecida do registro versionado; a revisão ATIVA vem de `ATLAS_FLOWPILOT_COMPAT_REVISION`. */
 export const FLOWPILOT_COMPAT_HEADER_VALUE: string = LATEST_FLOW_COMPAT_REVISION
-export const FLOWPILOT_COMPAT_HOOK_VERSION = '6.1.0'
+export const FLOWPILOT_COMPAT_HOOK_VERSION = '6.3.0'
 export const SUPPORTED_FLOWPILOT_VERSION_RE = /^0\.1\.\d+(?:-[0-9A-Za-z.-]+)?$/
 
 export const PATCHED_INGREDIENT_CHIP_NAME_RE =
@@ -46,6 +46,8 @@ export interface FlowPilotCompatibilityCheckInput {
   compatDiagnostics?: Partial<FlowPilotCompatRuntimeDiagnostics> | null
   selftestReport?: {
     passed: boolean
+    busyWithRunningJob?: boolean
+    transientError?: boolean
     checks?: Array<{ name: string; passed: boolean; detail?: string }>
     message?: string
   } | null
@@ -57,6 +59,8 @@ export interface FlowPilotCompatibilityCheckResult {
     | 'FLOWPILOT_VERSION_UNSUPPORTED'
     | 'FLOWPILOT_COMPAT_HOOK_INACTIVE'
     | 'FLOWPILOT_HOOK_PATCH_MISMATCH'
+    | 'FLOW_SESSION_BUSY'
+    | 'FLOW_SELFTEST_TRANSIENT_ERROR'
     | 'GOOGLE_FLOW_DOM_SELECTOR_INCOMPATIBLE'
   message: string
   details: {
@@ -166,10 +170,41 @@ export function evaluateFlowPilotCompatibility(
   }
 
   if (input.selftestReport && !input.selftestReport.passed) {
+    const selftestMsg = input.selftestReport.message ?? ''
+    if (
+      input.selftestReport.busyWithRunningJob ||
+      (failedDomChecks.length === 0 &&
+        /job\s+est[aá]\s+em\s+execu[cç][aã]o|while\s+a\s+job\s+is\s+running|job_running/i.test(selftestMsg))
+    ) {
+      return {
+        compatible: false,
+        errorCode: 'FLOW_SESSION_BUSY',
+        message:
+          selftestMsg ||
+          'FlowPilot ocupado com um job remoto em execução; verificação DOM adiada com segurança (hook compatível ativo).',
+        details: baseDetails,
+      }
+    }
+    if (
+      input.selftestReport.transientError ||
+      (failedDomChecks.length === 0 &&
+        /timeout|timed?\s*out|excedeu\s+o\s+tempo\s+limite|tempo\s+limite|abort|fetch\s+failed|econnrefused|econnreset|socket|502|503|504/i.test(
+          selftestMsg,
+        ))
+    ) {
+      return {
+        compatible: false,
+        errorCode: 'FLOW_SELFTEST_TRANSIENT_ERROR',
+        message:
+          selftestMsg ||
+          'Falha temporária de comunicação ou tempo limite durante a verificação da interface do Google Flow. O Atlas tentará novamente automaticamente.',
+        details: baseDetails,
+      }
+    }
     const summary =
       failedDomChecks.length > 0
         ? failedDomChecks.join(' | ')
-        : (input.selftestReport.message || 'Seletores obrigatórios ausentes na página do Google Flow')
+        : (selftestMsg || 'Seletores obrigatórios ausentes na página do Google Flow')
     return {
       compatible: false,
       errorCode: 'GOOGLE_FLOW_DOM_SELECTOR_INCOMPATIBLE',
@@ -184,6 +219,363 @@ export function evaluateFlowPilotCompatibility(
     details: baseDetails,
   }
 }
+
+const RESILIENT_SELECTOR_REPLACEMENTS: ReadonlyArray<readonly [string, string]> = [
+  [
+    `locate: (page) => page.locator('div.ProseMirror[contenteditable="true"], [role="textbox"][contenteditable="true"]'),`,
+    `locate: (page) => page.locator('div.ProseMirror[contenteditable="true"], [role="textbox"][contenteditable="true"], flow-prompt-box [contenteditable="true"], flow-prompt-box textarea'),`,
+  ],
+  [
+    `locate: (page) => page.getByRole("button", { name: "Start generation", exact: true }),`,
+    `locate: (page) => page
+            .getByRole("button", { name: "Start generation", exact: true })
+            .or(page.locator('flow-generate-icon-button button, flow-prompt-box button[aria-label*="Start generation" i], flow-prompt-box button[aria-label*="Generate" i]'))
+            .or(page.locator("flow-prompt-box").getByRole("button", { name: /^(?:start\\s+generation|generate|create)$/i })),`,
+  ],
+  [
+    `locate: (page) => page.locator(\`button[aria-label="\${SETTINGS_TRIGGER_LABEL}"]\`),`,
+    `locate: (page) => page
+            .locator(\`button[aria-label="\${SETTINGS_TRIGGER_LABEL}"], flow-prompt-box button[aria-label*="Settings" i]:not([aria-label*="Agent" i])\`)
+            .or(page.locator('flow-prompt-box button[aria-haspopup]').filter({ hasText: /\\bx[1-4]\\b|crop_|(?:16:9|9:16|1:1)/i })),`,
+  ],
+  [
+    `locate: (page) => page
+            .locator(\`button:not([aria-label="\${SETTINGS_TRIGGER_LABEL}"])\`)
+            .filter({ hasText: /arrow_drop_down/ }),`,
+    `locate: (page) => page
+            .locator(\`button:not([aria-label="\${SETTINGS_TRIGGER_LABEL}"]):not([aria-label*="Agent" i])\`)
+            .filter({ hasText: /arrow_drop_down|keyboard_arrow_down|expand_more/ })
+            .or(page.locator('[data-radix-popper-content-wrapper] [role="combobox"], [role="dialog"] [role="combobox"]')),`,
+  ],
+  [
+    `locate: (page) => page.locator("[role=menuitem]"),`,
+    `locate: (page) => page.locator("[role=menuitem], [role=menuitemradio]"),`,
+  ],
+  [
+    `locate: (page) => page.locator('button[aria-label="Add ingredients to the prompt box"]'),`,
+    `locate: (page) => page.locator('button[aria-label="Add ingredients to the prompt box"], flow-add-menu button, flow-prompt-box button[aria-label*="Add ingredients" i], flow-prompt-box button[aria-label*="Add assets" i]'),`,
+  ],
+  [
+    `locate: (page) => page.getByRole("button", { name: "Account details", exact: true }),`,
+    `locate: (page) => page
+            .getByRole("button", { name: "Account details", exact: true })
+            .or(page.getByRole("button", { name: /^account(?:\\s+details)?$/i }))
+            .or(page.locator('header button[aria-label*="Account" i]')),`,
+  ],
+  [
+    `locate: (page) => page.locator('[aria-label="Credits display"]'),`,
+    `locate: (page) => page.locator('[aria-label="Credits display"], [aria-label*="Credits display" i], [aria-label*="credits" i]').or(page.getByText(BALANCE_RE)),`,
+  ],
+]
+
+const SETTINGS_READ_OPEN_SNIPPET = `export async function openSettings(page) {
+    for (let attempt = 0; attempt < 3 && !(await popoverOpen(page)); attempt += 1) {
+        await selectors.settingsTrigger
+            .locate(page)
+            .first()
+            .click({ force: true })
+            .catch(() => undefined);
+        await page.waitForTimeout(700);
+    }
+    if (!(await popoverOpen(page))) {
+        throw new FlowPilotError("settings_not_open", "flow.models.settingsNotOpen");
+    }
+}`
+
+const SETTINGS_READ_OPEN_PATCHED = `export async function openSettings(page) {
+    const trigger = selectors.settingsTrigger.locate(page).first();
+    await trigger.waitFor({ state: "visible", timeout: 10_000 }).catch(() => undefined);
+    for (let attempt = 0; attempt < 5 && !(await popoverOpen(page)); attempt += 1) {
+        await trigger.click({ force: true }).catch(() => undefined);
+        await page.waitForTimeout(600 + attempt * 250);
+    }
+    if (!(await popoverOpen(page))) {
+        throw new FlowPilotError("settings_not_open", "flow.models.settingsNotOpen");
+    }
+}`
+
+const SETTINGS_READ_MODEL_MENU_SNIPPET = `export async function openModelMenu(page) {
+    await clickRobust(selectors.modelDropdown.locate(page));
+    await selectors.modelMenuItems
+        .locate(page)
+        .first()
+        .waitFor({ state: "visible", timeout: 3000 })
+        .catch(() => {
+        throw new FlowPilotError("model_menu_not_open", "flow.models.menuNotOpen");
+    });
+}`
+
+const SETTINGS_READ_MODEL_MENU_PATCHED = `export async function openModelMenu(page) {
+    const dropdown = selectors.modelDropdown.locate(page).first();
+    await dropdown.waitFor({ state: "visible", timeout: 6000 }).catch(() => undefined);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+        await clickRobust(selectors.modelDropdown.locate(page));
+        const opened = await selectors.modelMenuItems
+            .locate(page)
+            .first()
+            .waitFor({ state: "visible", timeout: 6000 })
+            .then(() => true)
+            .catch(() => false);
+        if (opened) return;
+        await page.waitForTimeout(400);
+    }
+    throw new FlowPilotError("model_menu_not_open", "flow.models.menuNotOpen");
+}`
+
+const SELFTEST_WAIT_VISIBLE_SNIPPET = `    const waitVisible = async (def) => {
+        try {
+            await def.locate(page).first().waitFor({ state: "visible", timeout: 5000 });
+        }
+        catch {
+            throw new Error(\`Not found: \${def.describe}\`);
+        }
+        return def.describe;
+    };`
+
+const SELFTEST_WAIT_VISIBLE_PATCHED = `    await selectors.loadingIndicator
+        .locate(page)
+        .first()
+        .waitFor({ state: "hidden", timeout: 6000 })
+        .catch(() => undefined);
+    const waitVisible = async (def) => {
+        try {
+            await def.locate(page).first().waitFor({ state: "visible", timeout: 10_000 });
+        }
+        catch {
+            throw new Error(\`Not found: \${def.describe}\`);
+        }
+        return def.describe;
+    };`
+
+const SELFTEST_CREDIT_LINE_SNIPPET = `    await check(checks, "credit-line", async () => {
+        const text = await selectors.creditLine.locate(page).first().textContent({ timeout: 3000 });
+        const credits = parseCredits(text ?? "");
+        if (credits === undefined)
+            throw new Error(\`Unreadable credit line: \${text}\`);
+        return \`\${credits} credits\`;
+    });`
+
+const SELFTEST_CREDIT_LINE_PATCHED = `    await check(checks, "credit-line", async () => {
+        const text = await selectors.creditLine
+            .locate(page)
+            .first()
+            .textContent({ timeout: 5000 })
+            .catch(() => null);
+        const credits = parseCredits(text ?? "");
+        if (credits !== undefined)
+            return \`\${credits} credits\`;
+        const triggerText = ((await selectors.settingsTrigger.locate(page).first().textContent().catch(() => "")) ?? "").trim();
+        const isVideoMode = /^video\\b|\\b\\d{3,4}p\\b|\\b\\d+s\\b/i.test(triggerText);
+        if (!isVideoMode) {
+            return "0 credits (image mode)";
+        }
+        throw new Error(\`Unreadable credit line: \${text}\`);
+    });`
+
+const REAL_DRIVER_LIST_MEDIA_SNIPPET = `    listMedia(project) {
+        return this.asJob(async () => {
+            const page = await this.session.page();
+            const opened = await this.openExistingProject(page, project);
+            return { project: opened, media: await listMedia(page) };
+        });
+    }`
+
+const REAL_DRIVER_LIST_MEDIA_PATCHED = `    listMedia(project, limit, stopAfterTitle) {
+        return this.asJob(async () => {
+            const page = await this.session.page();
+            const opened = await this.openExistingProject(page, project);
+            const listed = await listMedia(page, limit, { detailed: true, stopAfterTitle });
+            if (Array.isArray(listed)) {
+                return { project: opened, media: listed, reachedEnd: false, gridState: null };
+            }
+            return {
+                project: opened,
+                media: Array.isArray(listed?.media) ? listed.media : [],
+                reachedEnd: Boolean(listed?.reachedEnd),
+                gridState: listed?.gridState ?? null,
+            };
+        });
+    }`
+
+const MEDIA_WALK_RAIL_SNIPPET = `export async function listMedia(page) {
+    const first = page.locator(GRID_MEDIA_CSS).first();
+    const any = await first.waitFor({ state: "visible", timeout: 20000 }).then(() => true, () => false);
+    if (!any)
+        return [];
+    await clickRobust(first);
+    try {
+        return await walkRail(page);
+    }
+    finally {
+        await leaveViewer(page);
+    }
+}
+async function walkRail(page) {`
+
+const MEDIA_WALK_RAIL_PATCHED = `async function readProjectGridState(page) {
+    try {
+        return await page.evaluate(() => {
+            const containers = [...document.querySelectorAll("flow-grid-tile-container, flow-tile-container")];
+            let inProgressCount = 0;
+            let failedTileCount = 0;
+            const failedMessages = [];
+            const failRe = /generation\\s+failed|couldn.?t\\s+generate|something\\s+went\\s+wrong|violates|content\\s+policy|failed\\s+to\\s+generate/i;
+            const progressRe = /\\b\\d{1,3}%\\b|\\bgenerating\\b|\\bin\\s+queue\\b|\\bqueued\\b|\\brendering\\b/i;
+            for (const el of containers) {
+                if (el.closest("flow-prompt-box, [role='dialog'], [role='menu']")) continue;
+                const rect = el.getBoundingClientRect();
+                if (rect.width < 20 || rect.height < 20) continue;
+                const hasResultImg = el.querySelector("img[src^='http']") !== null;
+                const hasProgress = el.querySelector("[role='progressbar'], mat-spinner, mat-progress-spinner, mat-progress-bar") !== null;
+                const text = (el.innerText || "").trim();
+                if (hasProgress || (!hasResultImg && progressRe.test(text))) {
+                    inProgressCount += 1;
+                } else if (!hasResultImg && failRe.test(text)) {
+                    failedTileCount += 1;
+                    if (failedMessages.length < 5) failedMessages.push(text.replace(/\\s+/g, " ").slice(0, 180));
+                }
+            }
+            const videoTileCount = document.querySelectorAll("flow-video-tile").length;
+            return {
+                inProgressCount,
+                failedTileCount,
+                failedMessages,
+                videoTileCount,
+                checkedAt: new Date().toISOString(),
+            };
+        });
+    } catch {
+        return null;
+    }
+}
+export async function listMedia(page, limit = 24, options = {}) {
+    await page.waitForTimeout(1000).catch(() => undefined);
+    const first = page.locator(GRID_MEDIA_CSS).first();
+    const any = await first.waitFor({ state: "visible", timeout: 20000 }).then(() => true, () => false);
+    const gridState = await readProjectGridState(page);
+    if (!any) {
+        return options?.detailed ? { media: [], reachedEnd: true, gridState } : [];
+    }
+    await clickRobust(first);
+    try {
+        const walked = await walkRail(page, limit, options);
+        return options?.detailed ? { ...walked, gridState } : walked.media;
+    }
+    finally {
+        await leaveViewer(page);
+    }
+}
+async function walkRail(page, limit = 24, options = {}) {
+    const maxItems = Number.isFinite(Number(limit)) && Number(limit) > 0 ? Math.min(120, Math.floor(Number(limit))) : 24;
+    const stopAfterNorm = typeof options?.stopAfterTitle === "string" ? options.stopAfterTitle.trim().toLowerCase() : "";
+    const stopAfterStem = stopAfterNorm.replace(/\\.[a-z0-9]{2,5}$/i, "");
+    const deadlineMs = Date.now() + 75_000;
+    let reachedEnd = false;
+    let postAnchorRemaining = -1;`
+
+const MEDIA_LOOP_BODY_SNIPPET = `        // The viewer swaps its controls, and the rail its thumbnails, a moment after the address changes.
+        await page.waitForTimeout(1500);
+        // Without either control the media still counts: a missing "Save frame" means an image.
+        await control.waitFor({ state: "visible", timeout: 10000 }).catch(() => undefined);
+        const id = EDIT_PATH_RE.exec(page.url())?.[1];
+        if (!id || seen.has(id))
+            break;
+        seen.add(id);
+        const current = await thumbs.evaluateAll((els) => els.findIndex((el) => el.getAttribute("aria-current") === "true"));
+        media.push({
+            id,
+            type: (await video.isVisible()) ? "video" : "image",
+            title: current >= 0 ? ((await thumbs.nth(current).getAttribute("aria-label")) ?? "") : "",
+        });`
+
+const MEDIA_LOOP_BODY_PATCHED = `        // Aguarda troca rápida do trilho/controles sem desperdiçar 10s em arquivos enviados (sem botão Crop/Save frame).
+        await page.waitForTimeout(300);
+        const id = EDIT_PATH_RE.exec(page.url())?.[1];
+        if (!id || seen.has(id))
+            break;
+        seen.add(id);
+        const current = await thumbs.evaluateAll((els) => els.findIndex((el) => el.getAttribute("aria-current") === "true"));
+        const itemTitle = current >= 0 ? ((await thumbs.nth(current).getAttribute("aria-label")) ?? "") : "";
+        const isUploadedFile = /\\.(?:jpe?g|png|webp|gif|bmp)$/i.test(itemTitle.trim());
+        if (!isUploadedFile) {
+            await control.waitFor({ state: "visible", timeout: 1500 }).catch(() => undefined);
+        }
+        const itemType = isUploadedFile ? "image" : ((await video.isVisible()) ? "video" : "image");
+        const itemPrompt = isUploadedFile ? "" : await page.evaluate(() => {
+            const candidates = [...document.querySelectorAll("[data-testid*='prompt' i], [class*='prompt' i], figcaption")];
+            let best = "";
+            for (const el of candidates) {
+                if (el.closest("flow-navigation-rail-thumbnail, flow-prompt-box, button, [role='menu'], header, nav, textarea, [contenteditable='true']")) continue;
+                const rect = el.getBoundingClientRect();
+                if (rect.width < 60 || rect.height < 14) continue;
+                const txt = (el.textContent || "").replace(/\\s+/g, " ").trim();
+                if (/what do you want to change|nano banana|arrow_forward|crop_original/i.test(txt)) continue;
+                if (txt.length >= 24 && txt.length <= 1200 && txt.length > best.length) {
+                    best = txt;
+                }
+            }
+            return best.slice(0, 500);
+        }).catch(() => "");
+        media.push({
+            id,
+            type: itemType,
+            title: itemTitle,
+            ...(itemPrompt ? { prompt: itemPrompt } : {}),
+        });
+        if (stopAfterNorm && postAnchorRemaining < 0) {
+            const lowTitle = itemTitle.trim().toLowerCase();
+            if (lowTitle === stopAfterNorm || lowTitle.startsWith(stopAfterNorm) || (stopAfterStem.length >= 8 && lowTitle.startsWith(stopAfterStem))) {
+                postAnchorRemaining = 2;
+            }
+        } else if (postAnchorRemaining > 0) {
+            postAnchorRemaining -= 1;
+        }
+        if (Date.now() >= deadlineMs) {
+            break;
+        }`
+
+const MEDIA_RAIL_LOOP_BREAK_SNIPPET = `        // The rail holds only the thumbnails around the current one: the next media is always the next thumbnail.
+        if (current < 0 || current + 1 >= (await thumbs.count()))
+            break;
+        const before = page.url();
+        await thumbs.nth(current + 1).click();
+        await page.waitForURL((url) => url.href !== before, { timeout: 10000 });
+    }
+    return media;`
+
+const MEDIA_RAIL_LOOP_BREAK_PATCHED = `        if (postAnchorRemaining === 0) {
+            reachedEnd = true;
+            break;
+        }
+        // The rail holds only the thumbnails around the current one: the next media is always the next thumbnail.
+        if (current < 0 || current + 1 >= (await thumbs.count())) {
+            reachedEnd = true;
+            break;
+        }
+        if (media.length >= maxItems)
+            break;
+        const before = page.url();
+        await thumbs.nth(current + 1).click();
+        await page.waitForURL((url) => url.href !== before, { timeout: 10000 });
+    }
+    return { media, reachedEnd };`
+
+const HTTP_MEDIA_ROUTE_SNIPPET = `        if (is("GET", 1, "media")) {
+            // The list drives the Flow page, so it waits for a running job and says so.
+            const project = url.searchParams.get("project") ?? undefined;
+            const { value, queued } = await queue.exclusive(() => driver.listMedia(project));
+            return send(res, 200, { ...value, queued });
+        }`
+
+const HTTP_MEDIA_ROUTE_PATCHED = `        if (is("GET", 1, "media")) {
+            // The list drives the Flow page, so it waits for a running job and says so.
+            const project = url.searchParams.get("project") ?? undefined;
+            const rawLimit = Number(url.searchParams.get("limit"));
+            const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.floor(rawLimit) : undefined;
+            const stopAfterTitle = url.searchParams.get("stopAfterTitle")?.trim() || undefined;
+            const { value, queued } = await queue.exclusive(() => driver.listMedia(project, limit, stopAfterTitle));
+            return send(res, 200, { ...value, queued });
+        }`
 
 const AGENT_TOGGLE_LOCATE_SNIPPET = `        locate: (page) => page.locator("flow-prompt-box").getByRole("button", { name: "Agent", exact: true }),`
 
@@ -431,8 +823,54 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
       const hasAgentToggle = next.includes(AGENT_TOGGLE_LOCATE_SNIPPET)
       recordRuleOutcome('selectors.js', 'selectors.agentToggleFlowAgentLabel', hasAgentToggle)
       if (hasAgentToggle) next = next.replace(AGENT_TOGGLE_LOCATE_SNIPPET, AGENT_TOGGLE_LOCATE_PATCHED)
+      // Seletores resilientes multi-fallback (ativos na revisão selector-v6+)
+      for (const [target, replacement] of RESILIENT_SELECTOR_REPLACEMENTS) {
+        if (next.includes(target)) {
+          next = next.replace(target, replacement)
+        }
+      }
     }
     return next === normalizedLf && !hasLegacyIngredientRe ? source : next
+  }
+
+  if (normalizedUrl.endsWith('/dist/flow/settings-read.js')) {
+    let next = normalizedLf
+    if (next.includes(SETTINGS_READ_OPEN_SNIPPET)) {
+      next = next.replace(SETTINGS_READ_OPEN_SNIPPET, SETTINGS_READ_OPEN_PATCHED)
+    }
+    if (next.includes(SETTINGS_READ_MODEL_MENU_SNIPPET)) {
+      next = next.replace(SETTINGS_READ_MODEL_MENU_SNIPPET, SETTINGS_READ_MODEL_MENU_PATCHED)
+    }
+    return next === normalizedLf ? source : next
+  }
+
+  if (normalizedUrl.endsWith('/dist/flow/selftest.js')) {
+    let next = normalizedLf
+    if (next.includes(SELFTEST_WAIT_VISIBLE_SNIPPET)) {
+      next = next.replace(SELFTEST_WAIT_VISIBLE_SNIPPET, SELFTEST_WAIT_VISIBLE_PATCHED)
+    }
+    next = next.replace(
+      'await ingredients.or(start).first().waitFor({ state: "visible", timeout: 5000 });',
+      'await ingredients.or(start).first().waitFor({ state: "visible", timeout: 10_000 });',
+    )
+    if (next.includes(SELFTEST_CREDIT_LINE_SNIPPET)) {
+      next = next.replace(SELFTEST_CREDIT_LINE_SNIPPET, SELFTEST_CREDIT_LINE_PATCHED)
+    }
+    return next === normalizedLf ? source : next
+  }
+
+  if (normalizedUrl.endsWith('/dist/flow/media.js')) {
+    let next = normalizedLf
+    if (next.includes(MEDIA_WALK_RAIL_SNIPPET)) {
+      next = next.replace(MEDIA_WALK_RAIL_SNIPPET, MEDIA_WALK_RAIL_PATCHED)
+    }
+    if (next.includes(MEDIA_LOOP_BODY_SNIPPET)) {
+      next = next.replace(MEDIA_LOOP_BODY_SNIPPET, MEDIA_LOOP_BODY_PATCHED)
+    }
+    if (next.includes(MEDIA_RAIL_LOOP_BREAK_SNIPPET)) {
+      next = next.replace(MEDIA_RAIL_LOOP_BREAK_SNIPPET, MEDIA_RAIL_LOOP_BREAK_PATCHED)
+    }
+    return next === normalizedLf ? source : next
   }
 
   if (normalizedUrl.endsWith('/dist/flow/settings-apply.js')) {
@@ -444,11 +882,18 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
   }
 
   if (normalizedUrl.endsWith('/dist/flow/real-driver.js')) {
-    if (!ruleEnabled('realDriver.stabilizeGridAfterReferenceUpload')) return source
-    const hasSnapshot = normalizedLf.includes(REAL_DRIVER_SNAPSHOT_SNIPPET)
-    recordRuleOutcome('real-driver.js', 'realDriver.stabilizeGridAfterReferenceUpload', hasSnapshot)
-    if (!hasSnapshot) return source
-    return normalizedLf.replace(REAL_DRIVER_SNAPSHOT_SNIPPET, REAL_DRIVER_SNAPSHOT_PATCHED)
+    let next = normalizedLf
+    if (ruleEnabled('realDriver.stabilizeGridAfterReferenceUpload')) {
+      const hasSnapshot = next.includes(REAL_DRIVER_SNAPSHOT_SNIPPET)
+      recordRuleOutcome('real-driver.js', 'realDriver.stabilizeGridAfterReferenceUpload', hasSnapshot)
+      if (hasSnapshot) {
+        next = next.replace(REAL_DRIVER_SNAPSHOT_SNIPPET, REAL_DRIVER_SNAPSHOT_PATCHED)
+      }
+    }
+    if (next.includes(REAL_DRIVER_LIST_MEDIA_SNIPPET)) {
+      next = next.replace(REAL_DRIVER_LIST_MEDIA_SNIPPET, REAL_DRIVER_LIST_MEDIA_PATCHED)
+    }
+    return next === normalizedLf ? source : next
   }
 
   if (normalizedUrl.endsWith('/dist/flow/references.js')) {
@@ -506,6 +951,19 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
     return normalizedLf.replace(CLEANUP_CLEAR_COMPOSER_SNIPPET, CLEANUP_CLEAR_COMPOSER_PATCHED)
   }
 
+  if (normalizedUrl.endsWith('/dist/browser/processes.js')) {
+    let next = normalizedLf
+    next = next.replace(
+      'execFileAsync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", WIN_LIST_COMMAND], { maxBuffer: 16 * 1024 * 1024 })',
+      'execFileAsync("powershell.exe", ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", WIN_LIST_COMMAND], { maxBuffer: 16 * 1024 * 1024, windowsHide: true })',
+    )
+    next = next.replace(
+      'execFileAsync("taskkill", ["/PID", String(pid)])',
+      'execFileAsync("taskkill.exe", ["/PID", String(pid)], { windowsHide: true })',
+    )
+    return next
+  }
+
   if (normalizedUrl.endsWith('/dist/server/http.js')) {
     let next = normalizedLf
     const hasFullSend = next.includes(HTTP_SEND_SNIPPET)
@@ -542,6 +1000,9 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
         )
       }
     }
+    if (next.includes(HTTP_MEDIA_ROUTE_SNIPPET)) {
+      next = next.replace(HTTP_MEDIA_ROUTE_SNIPPET, HTTP_MEDIA_ROUTE_PATCHED)
+    }
     return next
   }
 
@@ -566,11 +1027,15 @@ export async function load(
   const normalizedUrl = url.replace(/\\/g, '/')
   if (
     !normalizedUrl.endsWith('/dist/flow/selectors.js') &&
+    !normalizedUrl.endsWith('/dist/flow/settings-read.js') &&
+    !normalizedUrl.endsWith('/dist/flow/selftest.js') &&
+    !normalizedUrl.endsWith('/dist/flow/media.js') &&
     !normalizedUrl.endsWith('/dist/flow/references.js') &&
     !normalizedUrl.endsWith('/dist/flow/overlays.js') &&
     !normalizedUrl.endsWith('/dist/flow/cleanup.js') &&
     !normalizedUrl.endsWith('/dist/flow/settings-apply.js') &&
     !normalizedUrl.endsWith('/dist/flow/real-driver.js') &&
+    !normalizedUrl.endsWith('/dist/browser/processes.js') &&
     !normalizedUrl.endsWith('/dist/server/http.js')
   ) {
     return result

@@ -100,6 +100,8 @@ async function validate(store: FlowCompatStore): Promise<number> {
       cwd: flowPilotDir,
       stdio: ['ignore', childLogFd, childLogFd],
       windowsHide: true,
+      shell: false,
+      detached: false,
       env: {
         ...process.env,
         NODE_OPTIONS: [process.env.NODE_OPTIONS, importFlag].filter(Boolean).join(' '),

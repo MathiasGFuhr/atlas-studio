@@ -1,4 +1,4 @@
-import { spawn, type SpawnOptions } from 'node:child_process'
+import { type SpawnOptions } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -6,6 +6,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isLoopbackHttpUrl } from './McpFlowProvider'
 import { getDefaultFlowCompatStore } from '../../aiStudio/flowCompat/flowCompatDefaultStore'
 import { FLOW_COMPAT_REVISION_ENV } from '../../aiStudio/flowCompat/flowCompatRegistry'
+import {
+  silentProcessManager,
+  type ManagedProcessHandle,
+} from '../../process/SilentProcessManager'
 
 export interface FlowPilotEnsureStartResult {
   started: boolean
@@ -439,7 +443,7 @@ export interface FlowPilotServiceDeps {
     command: string,
     args: readonly string[],
     options: SpawnOptions,
-  ) => ReturnType<typeof spawn>
+  ) => import('node:child_process').ChildProcess
   detectDir?: (explicitDir?: string | null) => string | null
   resolveNode?: () => NodeRuntimeSpec
   openExternalUrl?: (url: string) => Promise<void>
@@ -448,16 +452,17 @@ export interface FlowPilotServiceDeps {
 
 export class FlowPilotServiceManager {
   private readonly fetchImpl: typeof fetch
-  private readonly spawnImpl: NonNullable<FlowPilotServiceDeps['spawnImpl']>
+  private readonly customSpawnImpl?: FlowPilotServiceDeps['spawnImpl']
   private readonly detectDir: (explicitDir?: string | null) => string | null
   private readonly resolveNode: () => NodeRuntimeSpec
   private readonly openExternalUrl?: (url: string) => Promise<void>
   private readonly customLogPath?: string
   private inFlightStart: Promise<FlowPilotEnsureStartResult> | null = null
+  private supervisedServiceHandle: ManagedProcessHandle | null = null
 
   constructor(deps: FlowPilotServiceDeps = {}) {
     this.fetchImpl = deps.fetchImpl ?? fetch
-    this.spawnImpl = deps.spawnImpl ?? spawn
+    this.customSpawnImpl = deps.spawnImpl
     this.detectDir = deps.detectDir ?? detectFlowPilotInstallDir
     this.resolveNode = deps.resolveNode ?? resolveNodeRuntimeWithCompatHook
     this.openExternalUrl = deps.openExternalUrl
@@ -544,25 +549,63 @@ export class FlowPilotServiceManager {
 
     const entry = path.join(installDir, 'dist', 'server', 'main.js')
     const runtime = this.resolveNode()
-    let fd: number | undefined
+    let logStream: fs.WriteStream | null = null
     try {
       try {
         fs.mkdirSync(path.dirname(logPath), { recursive: true })
-        fd = fs.openSync(logPath, 'a')
+        logStream = fs.createWriteStream(logPath, { flags: 'a' })
       } catch {
         logPath = path.join(os.tmpdir(), 'atlas-flowpilot-service.log')
-        fd = fs.openSync(logPath, 'a')
+        logStream = fs.createWriteStream(logPath, { flags: 'a' })
       }
-      const child = this.spawnImpl(runtime.command, [entry], {
+      logStream.on('error', () => undefined)
+
+      // Execução supervisionada e 100% silenciosa (detached: false, windowsHide: true, shell: false):
+      // garante herança de CREATE_NO_WINDOW aos processos filhos e encerramento limpo pelo Atlas.
+      const handle = silentProcessManager.spawnManaged({
+        command: runtime.command,
+        args: [entry],
         cwd: installDir,
-        detached: true,
-        windowsHide: true,
-        stdio: ['ignore', fd, fd],
         env: runtime.extraEnv ? { ...process.env, ...runtime.extraEnv } : process.env,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        category: 'flowpilot',
+        label: 'FlowPilot — Serviço Local Google Flow',
+        agentOrService: 'FlowPilot',
+        stageLabel: 'Iniciando servidor local silencioso...',
+        cancellable: true,
+        spawnImpl: this.customSpawnImpl,
+        onStdoutChunk: (chunk) => {
+          try {
+            logStream?.write(chunk)
+          } catch {
+            /* ignore */
+          }
+        },
+        onStderrChunk: (chunk) => {
+          try {
+            logStream?.write(chunk)
+          } catch {
+            /* ignore */
+          }
+        },
       })
-      child.on('error', () => undefined)
-      child.unref()
+      this.supervisedServiceHandle = handle
+      handle.child.on('close', () => {
+        if (this.supervisedServiceHandle?.id === handle.id) {
+          this.supervisedServiceHandle = null
+        }
+        try {
+          logStream?.end()
+        } catch {
+          /* ignore */
+        }
+      })
     } catch (error) {
+      try {
+        logStream?.end()
+      } catch {
+        /* ignore */
+      }
       return {
         started: false,
         alreadyRunning: false,
@@ -573,19 +616,12 @@ export class FlowPilotServiceManager {
             ? `Não foi possível iniciar o FlowPilot: ${error.message}`
             : 'Não foi possível iniciar o FlowPilot em segundo plano.',
       }
-    } finally {
-      if (fd !== undefined) {
-        try {
-          fs.closeSync(fd)
-        } catch {
-          /* ignore */
-        }
-      }
     }
 
     const deadline = Date.now() + (opts.timeoutMs ?? 12_000)
     while (Date.now() < deadline) {
       if (await this.isHealthy(opts.httpUrl, 800)) {
+        this.supervisedServiceHandle?.updateProgress('Online em segundo plano (loopback local)', null)
         return { started: true, alreadyRunning: false, installDir, logPath }
       }
       await new Promise((r) => setTimeout(r, 250))
@@ -620,10 +656,15 @@ export class FlowPilotServiceManager {
       const deadline = Date.now() + 5_000
       while (Date.now() < deadline) {
         if (!(await this.isHealthy(opts.httpUrl, 400))) {
+          this.supervisedServiceHandle = null
           this.repairChromeProfiles()
           return { stopped: true, wasRunning: true }
         }
         await new Promise((r) => setTimeout(r, 200))
+      }
+      if (this.supervisedServiceHandle?.isRunning()) {
+        this.supervisedServiceHandle.cancel('Encerrando FlowPilot após timeout do /shutdown.')
+        this.supervisedServiceHandle = null
       }
       this.repairChromeProfiles()
       return { stopped: true, wasRunning: true }
@@ -647,12 +688,19 @@ export class FlowPilotServiceManager {
         let stdout = ''
         let stderr = ''
         let settled = false
-        const child = this.spawnImpl(runtime.command, [cliEntry, 'login', '--json'], {
+        const handle = silentProcessManager.spawnManaged({
+          command: runtime.command,
+          args: [cliEntry, 'login', '--json'],
           cwd: installDir,
-          windowsHide: true,
           stdio: ['ignore', 'pipe', 'pipe'],
           env: runtime.extraEnv ? { ...process.env, ...runtime.extraEnv } : process.env,
+          category: 'flowpilot',
+          label: 'FlowPilot — Abrir Login Google Flow',
+          agentOrService: 'FlowPilot',
+          stageLabel: 'Abrindo Chrome no perfil dedicado do FlowPilot...',
+          spawnImpl: this.customSpawnImpl,
         })
+        const child = handle.child
         const finish = (res: FlowPilotOpenLoginResult) => {
           if (settled) return
           settled = true

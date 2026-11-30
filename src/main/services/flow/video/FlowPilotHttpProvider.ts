@@ -13,6 +13,8 @@ import {
   type FlowPilotMediaItem,
   type FlowPilotProjectSummary,
   type FlowPilotSelftestReport,
+  type FlowProjectGridTelemetry,
+  type FlowProjectMediaInspection,
   type FlowProviderCapabilities,
   type FlowProviderModelOption,
 } from '../../../../shared/flowVideo'
@@ -167,6 +169,7 @@ export function mapFlowPilotModelDto(m: FlowPilotModelDto): FlowProviderModelOpt
           : 1,
     credits: m.credits,
     audio: Boolean(m.audio),
+    discoveredFromProvider: true,
   }
 }
 
@@ -181,12 +184,60 @@ type FlowPilotDoctorDto = {
 type FlowPilotJobDto = {
   id?: string
   status?: string
+  createdAt?: string
+  startedAt?: string
+  finishedAt?: string
+  request?: {
+    type?: string
+    model?: string
+    prompt?: string
+    project?: string
+    startFrame?: string
+  }
   credits?: number
   balance?: number
   modelUsed?: string
   note?: string
   results?: Array<{ path?: string; type?: string; mediaId?: string }>
   error?: { code?: string; message?: string; detail?: string }
+}
+
+const FLOW_PROJECT_ID_IN_URL_RE = /\/project\/([0-9a-f-]{8,})/i
+
+function extractFlowProjectIdFromDto(job?: FlowPilotJobDto | null): string | null {
+  const fromReq = job?.request?.project?.trim()
+  if (fromReq) return fromReq
+  const fromErr = FLOW_PROJECT_ID_IN_URL_RE.exec(job?.error?.message ?? '')?.[1]?.trim()
+  if (fromErr) return fromErr
+  return null
+}
+
+function extractStartFrameBaseName(startFrame?: string | null): string | null {
+  const clean = startFrame?.trim()
+  if (!clean) return null
+  return path.basename(clean) || null
+}
+
+function normalizeFlowPilotMediaItem(raw: unknown): FlowPilotMediaItem | null {
+  if (!raw || typeof raw !== 'object') return null
+  const obj = raw as Record<string, unknown>
+  const mediaId = String(obj.mediaId ?? obj.id ?? '').trim()
+  if (!mediaId) return null
+  const rawType = String(obj.type ?? obj.kind ?? 'image').trim().toLowerCase()
+  const type: 'image' | 'video' = rawType === 'video' ? 'video' : 'image'
+  const title = typeof obj.title === 'string' ? obj.title : undefined
+  const prompt = typeof obj.prompt === 'string' && obj.prompt.trim() ? obj.prompt.trim() : undefined
+  const createdAt = typeof obj.createdAt === 'string' ? obj.createdAt : undefined
+  const thumbnailUrl = typeof obj.thumbnailUrl === 'string' ? obj.thumbnailUrl : undefined
+  return {
+    mediaId,
+    id: mediaId,
+    type,
+    ...(title !== undefined ? { title } : {}),
+    ...(prompt !== undefined ? { prompt } : {}),
+    ...(createdAt !== undefined ? { createdAt } : {}),
+    ...(thumbnailUrl !== undefined ? { thumbnailUrl } : {}),
+  }
 }
 
 /**
@@ -261,7 +312,9 @@ export function translateFlowPilotError(
     case 'character_not_found':
       return `Falha ao anexar imagem/referência no Google Flow: ${message || code}. Confirme se o Chrome do FlowPilot está na tela de criação de um projeto (e se o modelo/modo atual aceita referências anexadas).`
     case 'generation_timeout':
-      return 'Tempo limite excedido aguardando a geração no Google Flow.'
+      return message?.trim()
+        ? `Tempo limite excedido aguardando a geração no Google Flow (generation_timeout): ${message.trim()}`
+        : 'Tempo limite excedido aguardando a geração no Google Flow (generation_timeout).'
     case 'generation_failed':
       return `O Google Flow falhou ao gerar o resultado: ${message || 'erro desconhecido'}`
     default:
@@ -388,7 +441,7 @@ function emptyDisconnectedCapabilities(error: string): FlowProviderCapabilities 
   }
 }
 
-class FlowPilotHttpError extends Error {
+export class FlowPilotHttpError extends Error {
   constructor(
     readonly status: number,
     readonly code: string | null,
@@ -581,7 +634,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
   }> {
     const base = this.getValidatedBaseUrl()
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 3_000)
+    const timer = setTimeout(() => controller.abort(), 4_000)
     try {
       const res = await this.fetchImpl(`${base.origin}/health`, {
         method: 'GET',
@@ -598,17 +651,17 @@ export class FlowPilotHttpProvider implements FlowProvider {
       }
       const parsed = rawText
         ? (JSON.parse(rawText) as {
-            ok?: boolean
-            version?: string
-            atlasCompat?: {
-              hookVersion?: string
-              headerValue?: string
-              patchedModules?: string[]
-              appliedRules?: string[]
-              unmatchedRules?: string[]
-              healthy?: boolean
-            } | null
-          })
+          ok?: boolean
+          version?: string
+          atlasCompat?: {
+            hookVersion?: string
+            headerValue?: string
+            patchedModules?: string[]
+            appliedRules?: string[]
+            unmatchedRules?: string[]
+            healthy?: boolean
+          } | null
+        })
         : null
       return {
         ok: Boolean(parsed?.ok),
@@ -641,7 +694,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
     }
   }
 
-  async runSelftest(): Promise<FlowPilotSelftestReport> {
+  async runSelftest(timeoutMs = 75_000): Promise<FlowPilotSelftestReport> {
     try {
       const res = await this.requestJson<{
         ok?: boolean
@@ -650,14 +703,14 @@ export class FlowPilotHttpProvider implements FlowProvider {
         message?: string
       }>('/selftest', {
         method: 'POST',
-        timeoutMs: 90_000,
+        timeoutMs: Math.max(15_000, timeoutMs),
       })
       const checks = Array.isArray(res?.checks)
         ? res.checks.map((c) => ({
-            name: String(c.name ?? 'check'),
-            passed: Boolean(c.passed ?? c.ok),
-            detail: c.detail ?? c.message,
-          }))
+          name: String(c.name ?? 'check'),
+          passed: Boolean(c.passed ?? c.ok),
+          detail: c.detail ?? c.message,
+        }))
         : []
       return {
         passed: Boolean(res?.passed ?? res?.ok ?? (checks.length > 0 && checks.every((c) => c.passed))),
@@ -668,8 +721,23 @@ export class FlowPilotHttpProvider implements FlowProvider {
       if (error instanceof FlowPilotHttpError && error.code === 'job_running') {
         return {
           passed: false,
+          busyWithRunningJob: true,
           checks: [],
           message: 'Selftest indisponível enquanto um job está em execução no FlowPilot.',
+        }
+      }
+      const msg = error instanceof Error ? error.message : String(error ?? '')
+      const isTransient =
+        (error instanceof FlowPilotHttpError && (error.status === 502 || error.status === 503 || error.status === 504)) ||
+        /abort|timeout|timed?\s*out|excedeu\s+o\s+tempo\s+limite|fetch\s+failed|econnrefused|econnreset|etimedout|socket/i.test(
+          msg,
+        )
+      if (isTransient) {
+        return {
+          passed: false,
+          transientError: true,
+          checks: [],
+          message: `Falha temporária de comunicação ao verificar a interface do Google Flow (${msg || 'tempo limite excedido'}).`,
         }
       }
       throw error
@@ -679,7 +747,10 @@ export class FlowPilotHttpProvider implements FlowProvider {
   async getCredits(readFlowBalance = false): Promise<FlowPilotCreditsSummary | null> {
     try {
       const route = readFlowBalance ? '/credits?flow=1' : '/credits'
-      const raw = await this.requestJson<FlowPilotCreditsSummary>(route, { timeoutMs: 15_000 })
+      const timeoutMs = readFlowBalance
+        ? Math.max(this.getConfig().timeoutMs ?? 25_000, 25_000)
+        : 15_000
+      const raw = await this.requestJson<FlowPilotCreditsSummary>(route, { timeoutMs })
       this.cachedCredits = raw
       return raw
     } catch (error) {
@@ -716,17 +787,83 @@ export class FlowPilotHttpProvider implements FlowProvider {
   }
 
   async listProjectMedia(flowProjectId: string, limit = 20): Promise<FlowPilotMediaItem[]> {
+    const inspected = await this.inspectProjectMedia(flowProjectId, { limit })
+    return inspected.media
+  }
+
+  async inspectProjectMedia(
+    flowProjectId: string,
+    opts: { limit?: number; stopAfterTitle?: string } = {},
+  ): Promise<FlowProjectMediaInspection> {
+    const limit = Math.max(1, Math.min(100, Math.floor(opts.limit ?? 24)))
     const qs = new URLSearchParams({ project: flowProjectId, limit: String(limit) })
+    if (opts.stopAfterTitle?.trim()) {
+      qs.set('stopAfterTitle', opts.stopAfterTitle.trim())
+    }
+    const timeoutMs = Math.min(150_000, Math.max(60_000, limit * 2_500))
     const res = await this.requestJson<
-      { items?: FlowPilotMediaItem[]; media?: FlowPilotMediaItem[] } | FlowPilotMediaItem[]
-    >(`/media?${qs.toString()}`, { timeoutMs: 90_000 })
-    return Array.isArray(res)
-      ? res
-      : Array.isArray(res?.media)
-        ? res.media
-        : Array.isArray(res?.items)
-          ? res.items
-          : []
+      | {
+        project?: { id?: string; name?: string } | string
+        items?: unknown[]
+        media?: unknown[]
+        reachedEnd?: boolean
+        queued?: boolean
+        gridState?: FlowProjectGridTelemetry | null
+      }
+      | unknown[]
+    >(`/media?${qs.toString()}`, { timeoutMs })
+
+    if (Array.isArray(res)) {
+      const media = res
+        .map(normalizeFlowPilotMediaItem)
+        .filter((item): item is FlowPilotMediaItem => Boolean(item))
+      return {
+        projectId: flowProjectId,
+        media,
+        reachedEnd: media.length < limit,
+        queued: false,
+        gridState: null,
+      }
+    }
+
+    const rawList = Array.isArray(res?.media)
+      ? res.media
+      : Array.isArray(res?.items)
+        ? res.items
+        : []
+    const media = rawList
+      .map(normalizeFlowPilotMediaItem)
+      .filter((item): item is FlowPilotMediaItem => Boolean(item))
+
+    const projObj = res?.project && typeof res.project === 'object' ? res.project : null
+    const resolvedProjectId = projObj?.id?.trim() || flowProjectId
+    const projectName = projObj?.name?.trim() || undefined
+    const reachedEnd =
+      typeof res?.reachedEnd === 'boolean' ? res.reachedEnd : media.length < limit
+    const gridState: FlowProjectGridTelemetry | null =
+      res?.gridState && typeof res.gridState === 'object'
+        ? {
+          inProgressCount: Math.max(0, Number(res.gridState.inProgressCount) || 0),
+          failedTileCount: Math.max(0, Number(res.gridState.failedTileCount) || 0),
+          failedMessages: Array.isArray(res.gridState.failedMessages)
+            ? res.gridState.failedMessages.map(String).filter(Boolean).slice(0, 6)
+            : [],
+          videoTileCount: Math.max(0, Number(res.gridState.videoTileCount) || 0),
+          checkedAt:
+            typeof res.gridState.checkedAt === 'string'
+              ? res.gridState.checkedAt
+              : new Date().toISOString(),
+        }
+        : null
+
+    return {
+      projectId: resolvedProjectId,
+      ...(projectName ? { projectName } : {}),
+      media,
+      reachedEnd,
+      queued: Boolean(res?.queued),
+      gridState,
+    }
   }
 
   async downloadExistingMedia(
@@ -765,7 +902,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
         if (jobState.status === 'failed' || jobState.status === 'cancelled') {
           throw new Error(
             jobState.errorMessage ||
-              `Download assíncrono da mídia "${mediaId}" falhou no FlowPilot (${jobState.status}).`,
+            `Download assíncrono da mídia "${mediaId}" falhou no FlowPilot (${jobState.status}).`,
           )
         }
         await new Promise((r) => setTimeout(r, 1_200))
@@ -813,7 +950,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
   }
 
   async capabilities(
-    options: { forceRefresh?: boolean; probeMode?: 'quick' | 'full' } = {},
+    options: { forceRefresh?: boolean; probeMode?: 'quick' | 'full'; skipProjects?: boolean } = {},
   ): Promise<FlowProviderCapabilities> {
     const now = Date.now()
     if (
@@ -823,12 +960,14 @@ export class FlowPilotHttpProvider implements FlowProvider {
     ) {
       return this.lastCapabilities
     }
-    if (this.capabilitiesInFlight && !options.forceRefresh) {
+    // Single-flight estrito: mesmo com forceRefresh, nunca dispara duas sondagens concorrentes na mesma aba do Chrome
+    if (this.capabilitiesInFlight) {
       return this.capabilitiesInFlight
     }
 
     const probeMode = options.probeMode ?? 'full'
-    const promise = this.fetchCapabilitiesFresh(probeMode).finally(() => {
+    const skipProjects = Boolean(options.skipProjects)
+    const promise = this.fetchCapabilitiesFresh(probeMode, skipProjects).finally(() => {
       if (this.capabilitiesInFlight === promise) {
         this.capabilitiesInFlight = null
       }
@@ -837,7 +976,10 @@ export class FlowPilotHttpProvider implements FlowProvider {
     return promise
   }
 
-  private async fetchCapabilitiesFresh(probeMode: 'quick' | 'full'): Promise<FlowProviderCapabilities> {
+  private async fetchCapabilitiesFresh(
+    probeMode: 'quick' | 'full',
+    skipProjects = false,
+  ): Promise<FlowProviderCapabilities> {
     const donePerf = startFlowPerfTimer(`flowpilot.capabilities.${probeMode}`)
     try {
       try {
@@ -886,42 +1028,64 @@ export class FlowPilotHttpProvider implements FlowProvider {
       let signedOutError: string | null = null
 
       if (probeMode === 'quick') {
-        const probeBrowserSequential = async () => {
-          const modelsOutcome = await this.requestJson<unknown>('/models', {
-            timeoutMs: 15_000,
-          }).then(
-            (value) => ({ ok: true as const, value }),
-            (reason) => ({ ok: false as const, reason }),
+        // /config não usa Chrome; todas as consultas que tocam a página do Flow (/models, /credits, /projects)
+        // rodam ESTRITAMENTE SEQUENCIAIS para evitar contenção na fila única `onPage` do FlowPilot!
+        acceptUploadRights = await this.ensureSafeAcceptUploadRightsFalse().catch(() => false)
+
+        const configuredTimeout = this.getConfig().timeoutMs
+        const modelsTimeoutMs =
+          typeof configuredTimeout === 'number' && Number.isFinite(configuredTimeout) && configuredTimeout > 0
+            ? configuredTimeout
+            : 55_000
+        let modelsTransportError: Error | null = null
+
+        const modelsOutcome = await this.requestJson<unknown>('/models', {
+          timeoutMs: modelsTimeoutMs,
+        }).then(
+          (value) => ({ ok: true as const, value }),
+          (reason) => ({ ok: false as const, reason }),
+        )
+        if (modelsOutcome.ok) {
+          const parsedModels = normalizeFlowPilotModelsPayload(modelsOutcome.value)
+          if (parsedModels.length > 0) {
+            this.cachedModels = parsedModels
+          }
+        } else if (modelsOutcome.reason instanceof FlowPilotHttpError) {
+          if (modelsOutcome.reason.code === 'job_running') busyWithRunningJob = true
+          else if (modelsOutcome.reason.code === 'signed_out') {
+            signedOutError = modelsOutcome.reason.message
+          }
+        } else {
+          const reasonErr =
+            modelsOutcome.reason instanceof Error
+              ? modelsOutcome.reason
+              : new Error(String(modelsOutcome.reason ?? 'Falha transitória ao consultar /models'))
+          modelsTransportError = reasonErr
+        }
+
+        // Se /models sofreu timeout/abort sem cache de modelos, evita empilhar /doctor + 2ª chamada /models
+        // sobre a fila única `onPage` do Chrome — propaga o erro transitório para backoff progressivo!
+        if (modelsTransportError && this.cachedModels.length === 0) {
+          const rawReason = modelsTransportError.message || 'timeout'
+          const isAbort =
+            modelsTransportError.name === 'AbortError' || /abort|timeout|timed?\s*out/i.test(rawReason)
+          throw new Error(
+            isAbort
+              ? `Consulta de modelos do Google Flow (/models) excedeu o tempo limite (${Math.round(modelsTimeoutMs / 1000)}s).`
+              : `Falha temporária de comunicação ao consultar modelos do Google Flow (/models): ${rawReason}`,
           )
+        }
+
+        if (!signedOutError) {
+          const freshCredits = await this.getCredits(false).catch(() => null)
+          if (freshCredits) credits = freshCredits
+        }
+
+        if (!skipProjects && !signedOutError && !busyWithRunningJob) {
           const projectsOutcome = await this.listFlowProjects().then(
             (value) => ({ ok: true as const, value }),
             (reason) => ({ ok: false as const, reason }),
           )
-          return { modelsOutcome, projectsOutcome }
-        }
-
-        const [rightsRes, browserRes, creditsRes] = await Promise.allSettled([
-          this.ensureSafeAcceptUploadRightsFalse().catch(() => false),
-          probeBrowserSequential(),
-          this.getCredits(false),
-        ])
-        if (rightsRes.status === 'fulfilled') acceptUploadRights = rightsRes.value
-        if (creditsRes.status === 'fulfilled') credits = creditsRes.value
-
-        if (browserRes.status === 'fulfilled') {
-          const { modelsOutcome, projectsOutcome } = browserRes.value
-          if (modelsOutcome.ok) {
-            const parsedModels = normalizeFlowPilotModelsPayload(modelsOutcome.value)
-            if (parsedModels.length > 0) {
-              this.cachedModels = parsedModels
-            }
-          } else if (modelsOutcome.reason instanceof FlowPilotHttpError) {
-            if (modelsOutcome.reason.code === 'job_running') busyWithRunningJob = true
-            else if (modelsOutcome.reason.code === 'signed_out') {
-              signedOutError = modelsOutcome.reason.message
-            }
-          }
-
           if (!projectsOutcome.ok && projectsOutcome.reason instanceof FlowPilotHttpError) {
             if (projectsOutcome.reason.code === 'job_running') busyWithRunningJob = true
             else if (projectsOutcome.reason.code === 'signed_out' && !signedOutError) {
@@ -938,18 +1102,22 @@ export class FlowPilotHttpProvider implements FlowProvider {
           try {
             doctor = await this.requestJson<FlowPilotDoctorDto>('/doctor', {
               method: 'POST',
-              timeoutMs: 25_000,
+              timeoutMs: Math.max(25_000, Math.min(modelsTimeoutMs, 45_000)),
             })
             this.lastDoctor = doctor
             if (doctor?.signedIn && this.cachedModels.length === 0) {
               const rawModels = await this.requestJson<unknown>('/models', {
-                timeoutMs: 15_000,
+                timeoutMs: modelsTimeoutMs,
               }).catch(() => null)
               const parsedModels = normalizeFlowPilotModelsPayload(rawModels)
               if (parsedModels.length > 0) {
                 this.cachedModels = parsedModels
               }
-              await this.listFlowProjects().catch(() => undefined)
+              if (!skipProjects) {
+                await this.listFlowProjects().catch(() => undefined)
+              }
+              const postDoctorCredits = await this.getCredits(false).catch(() => null)
+              if (postDoctorCredits) credits = postDoctorCredits
             }
           } catch {
             /* mantém status rápido sem travar UI */
@@ -1028,85 +1196,89 @@ export class FlowPilotHttpProvider implements FlowProvider {
         }
       }
 
-    const mappedModels: FlowProviderModelOption[] = this.cachedModels
-      .map(mapFlowPilotModelDto)
-      .filter((m): m is FlowProviderModelOption => Boolean(m))
+      const mappedModels: FlowProviderModelOption[] = this.cachedModels
+        .map(mapFlowPilotModelDto)
+        .filter((m): m is FlowProviderModelOption => Boolean(m))
 
-    const discoveredVideoModels = mappedModels.filter((m) => m.supportsVideo)
-    const discoveredImageModels = mappedModels.filter((m) => m.supportsImage)
+      const discoveredVideoModels = mappedModels.filter((m) => m.supportsVideo)
+      const discoveredImageModels = mappedModels.filter((m) => m.supportsImage)
 
-    const videoModels = mergeUniqueModelOptions(
-      discoveredVideoModels,
-      GOOGLE_FLOW_FALLBACK_VIDEO_MODELS,
-    )
-    const imageModels = mergeUniqueModelOptions(
-      discoveredImageModels,
-      GOOGLE_FLOW_FALLBACK_IMAGE_MODELS,
-    )
+      const videoModels = mergeUniqueModelOptions(
+        discoveredVideoModels,
+        GOOGLE_FLOW_FALLBACK_VIDEO_MODELS,
+      )
+      const imageModels = mergeUniqueModelOptions(
+        discoveredImageModels,
+        GOOGLE_FLOW_FALLBACK_IMAGE_MODELS,
+      )
 
-    const unionNums = (lists: Array<number[] | undefined>) =>
-      [...new Set(lists.flatMap((l) => l ?? []))].sort((a, b) => a - b)
-    const unionStrs = (lists: Array<string[] | undefined>, fallback: string[]) => {
-      const merged = [...new Set(lists.flatMap((l) => l ?? []))]
-      return merged.length > 0 ? merged : fallback
-    }
+      const unionNums = (lists: Array<number[] | undefined>) =>
+        [...new Set(lists.flatMap((l) => l ?? []))].sort((a, b) => a - b)
+      const unionStrs = (lists: Array<string[] | undefined>, fallback: string[]) => {
+        const merged = [...new Set(lists.flatMap((l) => l ?? []))]
+        return merged.length > 0 ? merged : fallback
+      }
 
-    const signedIn = Boolean(doctor?.signedIn)
-    const caps: FlowProviderCapabilities = {
-      providerId: this.id,
-      providerKind: this.kind,
-      providerLabel: this.label,
-      isMock: false,
-      connected: Boolean(health.ok && (doctor?.connected || signedIn)),
-      authenticated: signedIn,
-      authHint: signedIn
-        ? doctor?.message || `Google Flow conectado via FlowPilot (v${health.version ?? '0.1.x'}).`
-        : doctor?.message ||
+      const signedIn = Boolean(doctor?.signedIn)
+      const caps: FlowProviderCapabilities = {
+        providerId: this.id,
+        providerKind: this.kind,
+        providerLabel: this.label,
+        isMock: false,
+        connected: Boolean(health.ok && (doctor?.connected || signedIn)),
+        authenticated: signedIn,
+        authHint: signedIn
+          ? doctor?.message || `Google Flow conectado via FlowPilot (v${health.version ?? '0.1.x'}).`
+          : doctor?.message ||
           'Chrome do FlowPilot sem sessão autenticada no Google Flow. Faça login manualmente pelo FlowPilot antes de gerar.',
-      supportsCancelJob: true,
-      supportsQueuedCancelOnly: true,
-      requiresFlowProjectSelection: true,
-      requiresUploadRightsConsent: true,
-      acceptUploadRights,
-      busyWithRunningJob,
-      chromeRunning: Boolean(doctor?.chromeRunning),
-      flowPilotVersion: health.version,
-      flowProjects: this.cachedProjects,
-      credits,
-      maxConcurrency: 1,
-      maxReferenceImages: 4,
-      maxReferenceSizeBytes: 25 * 1024 * 1024,
-      supportedReferenceMimeTypes: ['image/png', 'image/jpeg', 'image/webp'],
-      supportsPriority: false,
-      priorities: [],
-      directVideo: {
-        supported: signedIn,
-        supportsReferenceImages: true,
-        models: videoModels,
-        durations: unionNums(videoModels.map((m) => m.durations)),
-        aspectRatios: unionStrs(videoModels.map((m) => m.aspectRatios), ['16:9', '9:16']),
-        resolutions: unionStrs(videoModels.map((m) => m.resolutions), ['720p', '1080p']),
-      },
-      image: {
-        supported: signedIn,
-        supportsReferenceImages: true,
-        models: imageModels,
-        aspectRatios: unionStrs(imageModels.map((m) => m.aspectRatios), ['16:9', '9:16', '1:1']),
-        maxVariants: 4,
-      },
-      imageToVideo: {
-        supported: signedIn,
-        models: videoModels,
-        durations: unionNums(videoModels.map((m) => m.durations)),
-        aspectRatios: unionStrs(videoModels.map((m) => m.aspectRatios), ['16:9', '9:16']),
-        resolutions: unionStrs(videoModels.map((m) => m.resolutions), ['720p', '1080p']),
-      },
-      discoveredAt: new Date().toISOString(),
-      error: signedIn ? null : doctor?.message || 'Login no Google Flow necessário no FlowPilot.',
-    }
-    this.lastCapabilities = caps
-    this.lastCapabilitiesAt = Date.now()
-    return caps
+        supportsCancelJob: true,
+        supportsQueuedCancelOnly: true,
+        requiresFlowProjectSelection: true,
+        requiresUploadRightsConsent: true,
+        acceptUploadRights,
+        busyWithRunningJob,
+        chromeRunning: Boolean(doctor?.chromeRunning),
+        profileDir: doctor?.profileDir ?? this.getLastKnownProfileDir() ?? null,
+        flowPilotVersion: health.version,
+        flowProjects: this.cachedProjects,
+        credits,
+        maxConcurrency: 1,
+        maxReferenceImages: 10,
+        maxReferenceSizeBytes: 25 * 1024 * 1024,
+        supportedReferenceMimeTypes: ['image/png', 'image/jpeg', 'image/webp'],
+        supportsPriority: false,
+        priorities: [],
+        directVideo: {
+          supported: signedIn,
+          supportsReferenceImages: true,
+          models: videoModels,
+          discoveredModels: discoveredVideoModels,
+          durations: unionNums(videoModels.map((m) => m.durations)),
+          aspectRatios: unionStrs(videoModels.map((m) => m.aspectRatios), ['16:9', '9:16']),
+          resolutions: unionStrs(videoModels.map((m) => m.resolutions), ['720p', '1080p']),
+        },
+        image: {
+          supported: signedIn,
+          supportsReferenceImages: true,
+          models: imageModels,
+          discoveredModels: discoveredImageModels,
+          aspectRatios: unionStrs(imageModels.map((m) => m.aspectRatios), ['16:9', '9:16', '1:1']),
+          maxVariants: 4,
+        },
+        imageToVideo: {
+          supported: signedIn,
+          models: videoModels,
+          discoveredModels: discoveredVideoModels,
+          durations: unionNums(videoModels.map((m) => m.durations)),
+          aspectRatios: unionStrs(videoModels.map((m) => m.aspectRatios), ['16:9', '9:16']),
+          resolutions: unionStrs(videoModels.map((m) => m.resolutions), ['720p', '1080p']),
+        },
+        discoveredAt: new Date().toISOString(),
+        error: signedIn ? null : doctor?.message || 'Login no Google Flow necessário no FlowPilot.',
+      }
+      this.lastCapabilities = caps
+      this.lastCapabilitiesAt = Date.now()
+      return caps
     } finally {
       donePerf()
     }
@@ -1322,27 +1494,140 @@ export class FlowPilotHttpProvider implements FlowProvider {
     }
   }
 
+  async listJobs(filter?: { status?: string; limit?: number }): Promise<FlowProviderJobResult[]> {
+    const qs = new URLSearchParams()
+    if (filter?.status) qs.set('status', filter.status)
+    if (typeof filter?.limit === 'number' && filter.limit > 0) qs.set('limit', String(filter.limit))
+    const query = qs.toString()
+    const raw = await this.requestJson<
+      FlowPilotJobDto[] | { jobs?: FlowPilotJobDto[]; items?: FlowPilotJobDto[] }
+    >(`/jobs${query ? `?${query}` : ''}`, { timeoutMs: 15_000 })
+    const dtos = Array.isArray(raw)
+      ? raw
+      : Array.isArray(raw?.jobs)
+        ? raw.jobs
+        : Array.isArray(raw?.items)
+          ? raw.items
+          : []
+    return dtos
+      .filter((j) => Boolean(j?.id))
+      .map((j) => {
+        const rawStatus = (j.status ?? '').toLowerCase()
+        const status: FlowProviderJobResult['status'] =
+          rawStatus === 'queued'
+            ? 'queued'
+            : rawStatus === 'running' || rawStatus === 'downloading'
+              ? 'running'
+              : rawStatus === 'done'
+                ? 'completed'
+                : rawStatus === 'cancelled'
+                  ? 'cancelled'
+                  : 'failed'
+        const externalJobId = String(j.id)
+        const assets: FlowRemoteAssetRef[] | undefined =
+          status === 'completed' && Array.isArray(j.results) && j.results.length > 0
+            ? j.results.map((r, index) => {
+                const isImg = r.type === 'image'
+                const ext = path.extname(r.path ?? '').toLowerCase()
+                const mimeType = isImg
+                  ? ext === '.jpg' || ext === '.jpeg'
+                    ? 'image/jpeg'
+                    : ext === '.webp'
+                      ? 'image/webp'
+                      : 'image/png'
+                  : ext === '.webm'
+                    ? 'video/webm'
+                    : 'video/mp4'
+                return {
+                  id: r.mediaId || `${externalJobId}:${index}`,
+                  uri: `/jobs/${encodeURIComponent(externalJobId)}/files/${index}`,
+                  mimeType,
+                  fileName: r.path ? path.basename(r.path) : undefined,
+                  metadata: {
+                    flowpilotJobId: externalJobId,
+                    fileIndex: index,
+                    mediaId: r.mediaId ?? null,
+                    remoteFlowPilotPath: r.path ?? null,
+                    modelUsed: j.modelUsed ?? null,
+                    creditsUsed: j.credits ?? null,
+                  },
+                }
+              })
+            : undefined
+        const reqTypeRaw = (j.request?.type ?? '').toLowerCase()
+        const requestType: FlowProviderJobResult['requestType'] =
+          reqTypeRaw === 'image' || reqTypeRaw === 'video' || reqTypeRaw === 'download'
+            ? reqTypeRaw
+            : null
+        return {
+          externalJobId,
+          status,
+          stageLabel:
+            rawStatus === 'downloading'
+              ? 'Baixando mídia do Flow'
+              : rawStatus === 'running'
+                ? 'Gerando no Google Flow'
+                : rawStatus === 'queued'
+                  ? 'Na fila do FlowPilot'
+                  : null,
+          ...(assets ? { assets } : {}),
+          creditsUsed: typeof j.credits === 'number' ? j.credits : null,
+          modelUsed: typeof j.modelUsed === 'string' && j.modelUsed.trim() ? j.modelUsed.trim() : null,
+          flowProjectId: extractFlowProjectIdFromDto(j),
+          startFrameFileName: extractStartFrameBaseName(j.request?.startFrame),
+          promptText: typeof j.request?.prompt === 'string' && j.request.prompt.trim() ? j.request.prompt.trim() : null,
+          createdAt: typeof j.createdAt === 'string' ? j.createdAt : null,
+          startedAt: typeof j.startedAt === 'string' ? j.startedAt : null,
+          finishedAt: typeof j.finishedAt === 'string' ? j.finishedAt : null,
+          requestType,
+          errorCode: status === 'failed' ? (j.error?.code ?? null) : null,
+          errorMessage:
+            status === 'failed'
+              ? translateFlowPilotError(j.error?.code, j.error?.message, undefined)
+              : null,
+        }
+      })
+  }
+
   async getJob(externalJobId: string): Promise<FlowProviderJobResult> {
     const job = await this.requestJson<FlowPilotJobDto>(
       `/jobs/${encodeURIComponent(externalJobId)}`,
       { timeoutMs: 20_000 },
     )
     const rawStatus = (job?.status ?? '').toLowerCase()
+    const commonMeta = {
+      flowProjectId: extractFlowProjectIdFromDto(job),
+      startFrameFileName: extractStartFrameBaseName(job?.request?.startFrame),
+      promptText:
+        typeof job?.request?.prompt === 'string' && job.request.prompt.trim()
+          ? job.request.prompt.trim()
+          : null,
+      createdAt: typeof job?.createdAt === 'string' ? job.createdAt : null,
+      startedAt: typeof job?.startedAt === 'string' ? job.startedAt : null,
+      finishedAt: typeof job?.finishedAt === 'string' ? job.finishedAt : null,
+      modelUsed:
+        typeof job?.modelUsed === 'string' && job.modelUsed.trim()
+          ? job.modelUsed.trim()
+          : typeof job?.request?.model === 'string' && job.request.model.trim()
+            ? job.request.model.trim()
+            : null,
+    }
 
     if (rawStatus === 'queued') {
-      return { externalJobId, status: 'queued', stageLabel: 'Na fila do FlowPilot' }
+      return { externalJobId, status: 'queued', stageLabel: 'Na fila do FlowPilot', ...commonMeta }
     }
     if (rawStatus === 'running' || rawStatus === 'downloading') {
       return {
         externalJobId,
         status: 'running',
         stageLabel: rawStatus === 'downloading' ? 'Baixando mídia do Flow' : 'Gerando no Google Flow',
+        ...commonMeta,
       }
     }
     if (rawStatus === 'cancelled') {
       this.activeConsentedJobIds.delete(externalJobId)
       await this.ensureSafeAcceptUploadRightsFalse()
-      return { externalJobId, status: 'cancelled' }
+      return { externalJobId, status: 'cancelled', ...commonMeta }
     }
     if (rawStatus === 'done') {
       this.activeConsentedJobIds.delete(externalJobId)
@@ -1381,6 +1666,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
         status: 'completed',
         assets,
         creditsUsed: typeof job.credits === 'number' ? job.credits : null,
+        ...commonMeta,
       }
     }
 
@@ -1389,7 +1675,9 @@ export class FlowPilotHttpProvider implements FlowProvider {
     return {
       externalJobId,
       status: 'failed',
+      errorCode: job?.error?.code ?? null,
       errorMessage: translateFlowPilotError(job?.error?.code, job?.error?.message, undefined),
+      ...commonMeta,
     }
   }
 

@@ -1,0 +1,4430 @@
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import type {
+  AiStudioIpcStoryboardScene,
+  BrollVideoBatchItemStatus,
+  FlowAccountCapabilitiesSnapshot,
+  ReferenceBatchApprovalMode,
+  RemoteFlowJobReconciliationState,
+  RemoteJobReconciliationSnapshot,
+  SceneFrameBatchItemState,
+  SceneFrameBatchLivePhase,
+  SceneFrameBatchQueueName,
+  SceneFrameBatchQueueState,
+  SceneFrameBatchRecord,
+  SceneFrameBatchScope,
+  SceneFrameBatchWatchdogJob,
+} from '../../../shared/aiStudio/ipcTypes'
+import { DEFAULT_AI_STUDIO_IMAGE_MODEL } from '../../../shared/aiStudio/flowImageModels'
+import { evaluateSceneFrameLtx25Eligibility } from '../../../shared/aiStudio/sceneFrameQcGate'
+import {
+  resolveStoryboardSceneCategory,
+  type StoryboardSceneCategory,
+} from '../../../shared/aiStudio/storyboardEngine'
+import type { AiStudioCostLedgerEntry, AiStudioSceneAssetRecord } from '../../../shared/aiStudio/types'
+import { aiStudioRepository } from '../../repositories/aiStudioRepository'
+import { projectRepository } from '../../repositories/projectRepository'
+import { logger } from '../logging/logger'
+import type { FlowProviderJobResult } from '../flow/video/FlowProvider'
+import type { FlowProjectMediaInspection } from '../../../shared/flowVideo'
+import { defaultAiStudioAsyncJobManager } from './AiStudioAsyncJobManager'
+import type { AtlasToolsExecutor } from './AtlasToolsExecutor'
+import { withSerializedDbMutation } from './dbMutationSerializer'
+import {
+  isLowerPriorityVideoModel,
+  resolveFlowImagePollTimeoutMs,
+  resolveFlowVideoPollTimeoutMs,
+  type ReconciledLedgerFlowJobOutcome,
+  type SubmittedBrollVideoJobContext,
+  type SubmittedSceneFrameJobContext,
+} from './FlowSceneAndBrollService'
+import {
+  buildFlowProjectUrl,
+  extractFlowProjectIdFromText,
+} from './remoteFlowReconciliation'
+import type { SceneFrameVisualQcEvaluator } from './ReferenceVisualQcService'
+
+const DEFAULT_REMOTE_RECONCILIATION_INTERVAL_MS = 90_000
+const MAX_PROCESSING_RECONCILIATION_ATTEMPTS = 24
+const MAX_INDETERMINATE_RECONCILIATION_ATTEMPTS_WHEN_IDLE = 2
+
+export interface SceneFrameBatchCallbacks {
+  onBatchUpdated?: (batch: SceneFrameBatchRecord) => void
+  ensureProjectWorkspaceFolder: (projectId: string, runId: string) => string
+  syncOfficialSingerSheet: (
+    runId: string,
+    projectId: string,
+    channelId: string | null,
+    ownerUserId: string,
+  ) => void
+  isAnotherFlowImageFlowActive?: (runId: string) => boolean
+  refreshAccountCapabilitiesBeforeBatch?: () => Promise<FlowAccountCapabilitiesSnapshot | null>
+  /** Delay entre submissões consecutivas ao Google Flow (ms) para respeitar rate limit real. */
+  interSceneDelayMs?: number
+  /** Backoff inicial (ms) para erros transitórios / rate limit 429 (sobrescrevível em testes). */
+  rateLimitBaseBackoffMs?: number
+  /** Intervalo de polling do Watchdog para jobs remotos (ms; sobrescrevível em testes). */
+  watchdogPollIntervalMs?: number
+  /** Intervalo de consulta periódica ao projeto Google Flow para reconciliação pós-timeout (ms; sobrescrevível em testes). */
+  remoteReconciliationIntervalMs?: number
+}
+
+interface TrackedReconciliationTarget {
+  requestId: string
+  providerJobId: string
+  jobId: string | null
+  kind: 'frame_image' | 'broll_video'
+  sceneNumber: number
+  sceneId: string
+  flowProjectId: string | null
+  flowProjectUrl: string | null
+  startFrameFileName: string | null
+  model: string | null
+  isLowerPriority: boolean
+  submittedAt: string
+  lastCheckedAt: string
+  nextCheckAtMs: number
+  attempts: number
+  lastState: RemoteFlowJobReconciliationState
+  summary: string
+  supportsProjectInspection: boolean
+  ledgerEntry: AiStudioCostLedgerEntry
+}
+
+interface TrackedWatchdogJob {
+  providerJobId: string
+  requestId: string
+  jobId: string | null
+  kind: 'frame_image' | 'broll_video'
+  sceneNumber: number
+  sceneId: string
+  model: string | null
+  isLowerPriority: boolean
+  status: SceneFrameBatchWatchdogJob['status']
+  submittedAt: string
+  submittedAtMs: number
+  lastCheckedAt: string | null
+  timeoutMs: number
+  recoveredFromUncertain: boolean
+  stageLabel: string
+  nextPollAtMs: number
+  consecutivePollErrors: number
+  frameContext?: SubmittedSceneFrameJobContext
+  videoContext?: SubmittedBrollVideoJobContext
+  ledgerEntry?: AiStudioCostLedgerEntry
+}
+
+type PendingDownloadTask =
+  | {
+    id: string
+    kind: 'frame_image'
+    sceneNumber: number
+    sceneId: string
+    providerJobId: string
+    remoteJob: FlowProviderJobResult
+    context: SubmittedSceneFrameJobContext
+    attempts: number
+  }
+  | {
+    id: string
+    kind: 'broll_video'
+    sceneNumber: number
+    sceneId: string
+    providerJobId: string
+    remoteJob: FlowProviderJobResult
+    context: SubmittedBrollVideoJobContext
+    attempts: number
+  }
+  | {
+    id: string
+    kind: 'recovered_frame_image'
+    sceneNumber: number
+    sceneId: string
+    providerJobId: string
+    remoteJob: FlowProviderJobResult
+    recoveredRemoteMediaId?: string | null
+    flowProjectId?: string | null
+    ledgerEntry: AiStudioCostLedgerEntry
+    jobId: string | null
+    attempts: number
+  }
+  | {
+    id: string
+    kind: 'recovered_broll_video'
+    sceneNumber: number
+    sceneId: string
+    providerJobId: string
+    remoteJob: FlowProviderJobResult
+    recoveredRemoteMediaId?: string | null
+    flowProjectId?: string | null
+    ledgerEntry: AiStudioCostLedgerEntry
+    jobId: string | null
+    attempts: number
+  }
+
+interface MultiQueueRuntimeTelemetry {
+  submittingImageScenes: Set<number>
+  submittingVideoScenes: Set<number>
+  activeQcScenes: Set<number>
+  watchdogJobs: Map<string, TrackedWatchdogJob>
+  reconciliationTargets: Map<string, TrackedReconciliationTarget>
+  reconciliationInProgress: boolean
+  downloadQueue: PendingDownloadTask[]
+  activeDownloads: Map<string, PendingDownloadTask>
+  downloadFailedCount: number
+  providerMaxConcurrency: number
+  externalRemoteBusyCount: number
+  ltxPrepActive: boolean
+}
+
+function asStringList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  return raw.map((v) => String(v ?? '').trim()).filter(Boolean)
+}
+
+function resolveSceneCode(scene: AiStudioIpcStoryboardScene, category: StoryboardSceneCategory): string {
+  const fromAttr = typeof scene.attributes?.sceneId === 'string' ? scene.attributes.sceneId.trim() : ''
+  if (fromAttr) return fromAttr
+  const prefix =
+    category === 'NARRATIVE_BROLL' ? 'B' : category === 'INSTRUMENTAL_PERFORMANCE' ? 'I' : 'V'
+  return `${prefix}${String(scene.sceneNumber).padStart(2, '0')}`
+}
+
+function formatShortElapsed(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds))
+  const m = Math.floor(safe / 60)
+  const s = safe % 60
+  if (m <= 0) return `${s}s`
+  return `${m}m ${String(s).padStart(2, '0')}s`
+}
+
+function getLatestFrameAssetMap(
+  runId: string,
+  ownerUserId: string,
+): Map<number, AiStudioSceneAssetRecord> {
+  const assets = aiStudioRepository
+    .listSceneAssetsByRun(runId, ownerUserId)
+    .filter((a) => a.assetRole === 'frame_image')
+    .sort((a, b) => b.version - a.version || b.createdAt.localeCompare(a.createdAt))
+  const map = new Map<number, AiStudioSceneAssetRecord>()
+  for (const a of assets) {
+    if (!map.has(a.sceneNumber)) {
+      map.set(a.sceneNumber, a)
+    }
+  }
+  return map
+}
+
+function getLatestBrollVideoAssetMap(
+  runId: string,
+  ownerUserId: string,
+): Map<number, AiStudioSceneAssetRecord> {
+  const assets = aiStudioRepository
+    .listSceneAssetsByRun(runId, ownerUserId)
+    .filter((a) => a.assetRole === 'broll_video')
+    .sort((a, b) => b.version - a.version || b.createdAt.localeCompare(a.createdAt))
+  const map = new Map<number, AiStudioSceneAssetRecord>()
+  for (const a of assets) {
+    if (!map.has(a.sceneNumber)) {
+      map.set(a.sceneNumber, a)
+    }
+  }
+  return map
+}
+
+function isFrameApprovedAndValid(asset: AiStudioSceneAssetRecord | null | undefined): boolean {
+  if (!asset || asset.approvalStatus !== 'approved') return false
+  if (!asset.localPath || !fs.existsSync(asset.localPath)) return false
+  return evaluateSceneFrameLtx25Eligibility(asset).allowed
+}
+
+function isFramePendingOnDisk(asset: AiStudioSceneAssetRecord | null | undefined): boolean {
+  if (!asset || asset.approvalStatus !== 'pending') return false
+  return Boolean(asset.localPath && fs.existsSync(asset.localPath))
+}
+
+function isBrollVideoCompletedOnDisk(asset: AiStudioSceneAssetRecord | null | undefined): boolean {
+  if (!asset || asset.approvalStatus === 'rejected') return false
+  return Boolean(asset.localPath && fs.existsSync(asset.localPath))
+}
+
+function isVideoDoneStatus(status?: BrollVideoBatchItemStatus): boolean {
+  return status === 'completed' || status === 'skipped_already_completed'
+}
+
+function isFrameDoneStatus(status: SceneFrameBatchItemState['status']): boolean {
+  return status === 'approved' || status === 'skipped_already_approved'
+}
+
+function buildSceneFramePromptRepair(
+  originalPrompt: string,
+  rejectionReasons: string[],
+  correctedPromptFromQc?: string | null,
+): string {
+  const qcPrompt = correctedPromptFromQc?.trim() || ''
+  if (qcPrompt.length >= 40) return qcPrompt
+
+  const cleanReasons = rejectionReasons
+    .map((r) => r.trim())
+    .filter(Boolean)
+    .slice(0, 3)
+    .join('; ')
+  if (!cleanReasons) return originalPrompt
+  const base = originalPrompt.replace(/\s*CRITICAL FRAME QC CORRECTION:.*$/i, '').trim()
+  return `${base} CRITICAL FRAME QC CORRECTION: strictly fix prior defects (${cleanReasons}); keep exact facial identity, hair, beard, non-mirrored tattoos from official CharacterSheet, Visual Bible wardrobe, official microphone/instruments and clean LipSync-safe framing.`
+}
+
+function pushActivity(
+  batch: SceneFrameBatchRecord,
+  entry: { sceneNumber: number | null; sceneId: string; phase: SceneFrameBatchLivePhase; message: string },
+): void {
+  const list = [...(batch.recentActivity ?? [])]
+  list.unshift({
+    atIso: new Date().toISOString(),
+    ...entry,
+  })
+  batch.recentActivity = list.slice(0, 30)
+}
+
+function findNextQueuedScene(
+  batch: SceneFrameBatchRecord,
+  latestFrames: Map<number, AiStudioSceneAssetRecord>,
+  latestVideos: Map<number, AiStudioSceneAssetRecord>,
+  excludeSceneNumber?: number | null,
+): { sceneNumber: number; sceneId: string; kind: 'broll_video' | 'frame' } | null {
+  const autoChain = batch.autoChainBrollVideos !== false
+
+  // 1. Próxima cena pendente de frame (prioridade anti-starvation sobre vídeos Veo lentos)
+  for (const sceneNum of batch.orderedSceneNumbers) {
+    if (excludeSceneNumber != null && sceneNum === excludeSceneNumber) continue
+    const item = batch.items[String(sceneNum)]
+    if (!item) continue
+    if (isFrameApprovedAndValid(latestFrames.get(sceneNum))) continue
+    if (
+      item.status === 'approved' ||
+      item.status === 'skipped_already_approved' ||
+      item.status === 'cancelled' ||
+      item.status === 'rejected' ||
+      item.status === 'failed' ||
+      (batch.approvalMode === 'guided' && item.status === 'waiting_human_approval')
+    ) {
+      continue
+    }
+    return { sceneNumber: sceneNum, sceneId: item.sceneId, kind: 'frame' }
+  }
+
+  // 2. Próxima cena B-roll cujo frame já foi aprovado e está pronta para vídeo Veo
+  if (autoChain) {
+    for (const sceneNum of batch.orderedSceneNumbers) {
+      if (excludeSceneNumber != null && sceneNum === excludeSceneNumber) continue
+      const item = batch.items[String(sceneNum)]
+      if (!item || item.category !== 'NARRATIVE_BROLL') continue
+      if (isBrollVideoCompletedOnDisk(latestVideos.get(sceneNum))) continue
+      if (
+        isFrameApprovedAndValid(latestFrames.get(sceneNum)) &&
+        item.videoStatus === 'ready_to_generate'
+      ) {
+        return { sceneNumber: sceneNum, sceneId: item.sceneId, kind: 'broll_video' }
+      }
+    }
+  }
+  return null
+}
+
+function serializeWatchdogJobs(
+  watchdogJobs?: Map<string, TrackedWatchdogJob>,
+): SceneFrameBatchWatchdogJob[] {
+  if (!watchdogJobs || watchdogJobs.size === 0) return []
+  const nowMs = Date.now()
+  return [...watchdogJobs.values()].map((j) => ({
+    providerJobId: j.providerJobId,
+    requestId: j.requestId,
+    jobId: j.jobId,
+    kind: j.kind,
+    sceneNumber: j.sceneNumber,
+    sceneId: j.sceneId,
+    model: j.model,
+    isLowerPriority: j.isLowerPriority,
+    status: j.status,
+    submittedAt: j.submittedAt,
+    lastCheckedAt: j.lastCheckedAt,
+    timeoutMs: j.timeoutMs,
+    elapsedSec: Math.max(0, Math.round((nowMs - j.submittedAtMs) / 1000)),
+    recoveredFromUncertain: j.recoveredFromUncertain,
+    stageLabel: j.stageLabel,
+  }))
+}
+
+function serializeReconcilingJobs(
+  targets?: Map<string, TrackedReconciliationTarget>,
+): RemoteJobReconciliationSnapshot[] {
+  if (!targets || targets.size === 0) return []
+  return [...targets.values()].map((t) => ({
+    state: t.lastState,
+    kind: t.kind,
+    sceneNumber: t.sceneNumber,
+    sceneId: t.sceneId,
+    providerJobId: t.providerJobId,
+    requestId: t.requestId,
+    flowProjectId: t.flowProjectId,
+    flowProjectUrl: t.flowProjectUrl,
+    remoteMediaId: null,
+    startFrameFileName: t.startFrameFileName,
+    lastCheckedAt: t.lastCheckedAt,
+    nextCheckAt: Number.isFinite(t.nextCheckAtMs) ? new Date(t.nextCheckAtMs).toISOString() : null,
+    attempts: t.attempts,
+    summary: t.summary,
+    canSafelyResubmit: false,
+  }))
+}
+
+function buildQueuesSnapshot(
+  batch: SceneFrameBatchRecord,
+  latestFrames: Map<number, AiStudioSceneAssetRecord>,
+  runtime?: MultiQueueRuntimeTelemetry,
+): Record<SceneFrameBatchQueueName, SceneFrameBatchQueueState> {
+  const nowIso = new Date().toISOString()
+  const autoChain = batch.autoChainBrollVideos !== false
+  const isRunning = batch.status === 'running'
+  const isPaused = batch.status === 'paused' || batch.status === 'waiting_human_approval'
+
+  const watchdogList: Array<{
+    kind: 'frame_image' | 'broll_video'
+    sceneNumber: number
+    sceneId: string
+    isLowerPriority: boolean
+    submittedAtMs: number
+    timeoutMs: number
+  }> = runtime
+    ? [...runtime.watchdogJobs.values()]
+    : (batch.remoteWatchdogJobs ?? []).map((wj) => ({
+      kind: wj.kind,
+      sceneNumber: wj.sceneNumber,
+      sceneId: wj.sceneId,
+      isLowerPriority: wj.isLowerPriority,
+      submittedAtMs: Number.isFinite(Date.parse(wj.submittedAt))
+        ? Date.parse(wj.submittedAt)
+        : Date.now() - wj.elapsedSec * 1000,
+      timeoutMs: wj.timeoutMs,
+    }))
+  const activeImageWatchdog = watchdogList.filter((j) => j.kind === 'frame_image')
+  const activeVideoWatchdog = watchdogList.filter((j) => j.kind === 'broll_video')
+
+  const activeImageSceneIds: string[] = []
+  if (runtime) {
+    for (const num of runtime.submittingImageScenes) {
+      const id = batch.items[String(num)]?.sceneId
+      if (id && !activeImageSceneIds.includes(id)) activeImageSceneIds.push(id)
+    }
+    for (const j of activeImageWatchdog) {
+      if (!activeImageSceneIds.includes(j.sceneId)) activeImageSceneIds.push(j.sceneId)
+    }
+  } else {
+    for (const num of batch.orderedSceneNumbers) {
+      const it = batch.items[String(num)]
+      if (it?.status === 'generating') activeImageSceneIds.push(it.sceneId)
+    }
+  }
+
+  let queuedImagesCount = 0
+  let queuedQcCount = 0
+  let readyVideosCount = 0
+  let waitingFrameVideosCount = 0
+  let ltxTotalPerf = 0
+  let ltxReadyPerf = 0
+  let ltxBlockedPerf = 0
+  let ltxWaitingPerf = 0
+
+  for (const num of batch.orderedSceneNumbers) {
+    const it = batch.items[String(num)]
+    if (!it) continue
+    const latestFrame = latestFrames.get(num) ?? null
+    const inActiveImage =
+      runtime?.submittingImageScenes.has(num) ||
+      activeImageWatchdog.some((j) => j.sceneNumber === num)
+    const inActiveQc = runtime?.activeQcScenes.has(num) ?? false
+    const inFrameDownload = runtime
+      ? runtime.downloadQueue.some(
+        (d) =>
+          (d.kind === 'frame_image' || d.kind === 'recovered_frame_image') &&
+          d.sceneNumber === num,
+      ) ||
+      [...runtime.activeDownloads.values()].some(
+        (d) =>
+          (d.kind === 'frame_image' || d.kind === 'recovered_frame_image') &&
+          d.sceneNumber === num,
+      )
+      : false
+
+    if (
+      !isFrameDoneStatus(it.status) &&
+      it.status !== 'rejected' &&
+      it.status !== 'failed' &&
+      it.status !== 'cancelled' &&
+      !(batch.approvalMode === 'guided' && it.status === 'waiting_human_approval')
+    ) {
+      if (isFramePendingOnDisk(latestFrame)) {
+        if (!inActiveQc) queuedQcCount += 1
+      } else if (!inActiveImage && !inFrameDownload) {
+        queuedImagesCount += 1
+      }
+    }
+
+    if (it.category === 'NARRATIVE_BROLL' && autoChain) {
+      if (it.videoStatus === 'ready_to_generate') readyVideosCount += 1
+      else if (it.videoStatus === 'waiting_approved_frame') waitingFrameVideosCount += 1
+    }
+
+    if (it.category === 'VOCAL_PERFORMANCE' || it.category === 'INSTRUMENTAL_PERFORMANCE') {
+      ltxTotalPerf += 1
+      if (it.ltxPrepStatus === 'ready') ltxReadyPerf += 1
+      else if (it.ltxPrepStatus === 'blocked') ltxBlockedPerf += 1
+      else ltxWaitingPerf += 1
+    }
+  }
+
+  const activeQcSceneIds = runtime
+    ? [...runtime.activeQcScenes]
+      .map((n) => batch.items[String(n)]?.sceneId)
+      .filter((v): v is string => Boolean(v))
+    : batch.orderedSceneNumbers
+      .map((n) => batch.items[String(n)])
+      .filter((it): it is SceneFrameBatchItemState =>
+        Boolean(it && (it.status === 'qc_reviewing' || it.status === 'evaluating_existing')),
+      )
+      .map((it) => it.sceneId)
+
+  const activeVideoSceneIds: string[] = []
+  if (runtime) {
+    for (const num of runtime.submittingVideoScenes) {
+      const id = batch.items[String(num)]?.sceneId
+      if (id && !activeVideoSceneIds.includes(id)) activeVideoSceneIds.push(id)
+    }
+    for (const j of activeVideoWatchdog) {
+      if (!activeVideoSceneIds.includes(j.sceneId)) activeVideoSceneIds.push(j.sceneId)
+    }
+  } else {
+    for (const num of batch.orderedSceneNumbers) {
+      const it = batch.items[String(num)]
+      if (it?.category === 'NARRATIVE_BROLL' && it.videoStatus === 'generating') {
+        activeVideoSceneIds.push(it.sceneId)
+      }
+    }
+  }
+
+  const activeDownloadSceneIds = runtime
+    ? [...runtime.activeDownloads.values()].map((d) => d.sceneId)
+    : []
+  const queuedDownloadsCount = runtime?.downloadQueue.length ?? 0
+  const activeDownloadsCount = runtime?.activeDownloads.size ?? 0
+  const downloadedMediaCount = batch.downloadedMediaCount ?? 0
+
+  const singleSlotBlockedByVideo =
+    Boolean(runtime) &&
+    (runtime?.providerMaxConcurrency ?? 1) <= 1 &&
+    (activeVideoWatchdog.length > 0 || (runtime?.externalRemoteBusyCount ?? 0) > 0) &&
+    activeImageSceneIds.length === 0 &&
+    queuedImagesCount > 0
+
+  const imagesStatus: SceneFrameBatchQueueState['status'] =
+    activeImageSceneIds.length > 0
+      ? 'active'
+      : isRunning && singleSlotBlockedByVideo
+        ? 'waiting_provider'
+        : batch.approvedCount >= batch.totalTargets && batch.totalTargets > 0
+          ? 'completed'
+          : isPaused && queuedImagesCount > 0
+            ? 'paused'
+            : batch.rejectedCount > 0 && queuedImagesCount === 0
+              ? 'error'
+              : queuedImagesCount > 0 && isRunning
+                ? 'active'
+                : 'idle'
+
+  const imagesDetail =
+    activeImageSceneIds.length > 0
+      ? `Gerando ${activeImageSceneIds.join(', ')} no Google Flow`
+      : singleSlotBlockedByVideo && isRunning
+        ? `Aguardando liberação da sessão FlowPilot (${activeVideoWatchdog.map((v) => v.sceneId).join(', ') || 'job remoto'} ativo) · ${queuedImagesCount} na fila`
+        : batch.approvedCount >= batch.totalTargets && batch.totalTargets > 0
+          ? `${batch.approvedCount}/${batch.totalTargets} frames concluídos`
+          : queuedImagesCount > 0
+            ? `${queuedImagesCount} frame(s) aguardando geração (${batch.generatedCount}/${batch.totalTargets} gerados)`
+            : `${batch.generatedCount}/${batch.totalTargets} frames gerados`
+
+  const qcStatus: SceneFrameBatchQueueState['status'] =
+    activeQcSceneIds.length > 0
+      ? 'active'
+      : batch.approvedCount >= batch.totalTargets && batch.totalTargets > 0
+        ? 'completed'
+        : isPaused && queuedQcCount > 0
+          ? 'paused'
+          : batch.rejectedCount > 0 && queuedQcCount === 0 && queuedImagesCount === 0
+            ? 'error'
+            : 'idle'
+
+  const qcDetail =
+    activeQcSceneIds.length > 0
+      ? `Avaliando qualidade visual de ${activeQcSceneIds.join(', ')} em paralelo`
+      : queuedQcCount > 0
+        ? `${queuedQcCount} frame(s) em disco aguardando inspeção QC`
+        : batch.approvedCount >= batch.totalTargets && batch.totalTargets > 0
+          ? `Todos os ${batch.approvedCount} frames aprovados`
+          : `${batch.approvedCount}/${batch.totalTargets} aprovados${batch.rejectedCount > 0 ? ` · ${batch.rejectedCount} reprovado(s)` : ''}`
+
+  const totalBroll = autoChain ? (batch.brollTotalScenes ?? 0) : 0
+  const completedVideos = batch.brollVideosCompletedCount ?? 0
+  const pausedVideos = batch.brollVideosPausedCount ?? 0
+  const errorVideos = batch.brollVideosErrorCount ?? 0
+
+  const reconcilingVideoTargets = runtime
+    ? [...runtime.reconciliationTargets.values()].filter((t) => t.kind === 'broll_video')
+    : (batch.remoteReconcilingJobs ?? []).filter(
+      (r) => r.kind === 'broll_video' && (r.state === 'processing' || r.state === 'indeterminate'),
+    )
+  const reconcilingVideosCount = reconcilingVideoTargets.length
+  const reconcilingVideoSceneIds = reconcilingVideoTargets.map((t) => t.sceneId)
+  const singleSlotBusyWithImageForVideo =
+    Boolean(runtime) &&
+    (runtime?.providerMaxConcurrency ?? 1) <= 1 &&
+    (activeImageSceneIds.length > 0 ||
+      runtime?.reconciliationInProgress ||
+      (runtime?.externalRemoteBusyCount ?? 0) > 0) &&
+    activeVideoWatchdog.length === 0 &&
+    (runtime?.submittingVideoScenes.size ?? 0) === 0 &&
+    readyVideosCount > 0
+
+  const brollVideosStatus: SceneFrameBatchQueueState['status'] =
+    !autoChain || totalBroll === 0
+      ? 'idle'
+      : runtime && runtime.submittingVideoScenes.size > 0
+        ? 'active'
+        : activeVideoWatchdog.length > 0 ||
+            (isRunning && (singleSlotBusyWithImageForVideo || reconcilingVideosCount > 0))
+          ? 'waiting_provider'
+          : completedVideos >= totalBroll
+            ? 'completed'
+            : isPaused && completedVideos < totalBroll
+              ? 'paused'
+              : isRunning && readyVideosCount > 0
+                ? 'active'
+                : isRunning && waitingFrameVideosCount > 0
+                  ? 'idle'
+                  : pausedVideos > 0 && completedVideos < totalBroll
+                    ? 'paused'
+                    : errorVideos > 0 && readyVideosCount === 0
+                      ? 'error'
+                      : 'idle'
+
+  const firstActiveVideoWatch = activeVideoWatchdog[0] ?? null
+  const nonReconcilingPausedVideos = Math.max(0, pausedVideos - reconcilingVideosCount)
+  const brollVideosDetail = !autoChain
+    ? 'Encadeamento automático desativado'
+    : totalBroll === 0
+      ? 'Sem cenas B-roll narrativas no escopo'
+      : firstActiveVideoWatch
+        ? `Aguardando Veo${firstActiveVideoWatch.isLowerPriority ? ' Lower Priority' : ''} (${firstActiveVideoWatch.sceneId} · ${formatShortElapsed(Math.round((Date.now() - firstActiveVideoWatch.submittedAtMs) / 1000))} / máx. ${Math.round(firstActiveVideoWatch.timeoutMs / 60_000)}m)`
+        : runtime && runtime.submittingVideoScenes.size > 0
+          ? `Submetendo ${activeVideoSceneIds.join(', ')} ao Google Flow`
+          : completedVideos >= totalBroll
+            ? `${completedVideos}/${totalBroll} vídeos B-roll concluídos`
+            : isRunning && runtime?.reconciliationInProgress && reconcilingVideoSceneIds.length > 0
+              ? `Reconciliando ${reconcilingVideoSceneIds.join(', ')} no Google Flow · ${completedVideos}/${totalBroll} concluídos${readyVideosCount > 0 ? ` · ${readyVideosCount} pronto(s)` : ''}`
+              : isRunning && singleSlotBusyWithImageForVideo
+                ? `${completedVideos}/${totalBroll} concluídos · ${readyVideosCount} pronto(s) (intercalando c/ Imagens)${waitingFrameVideosCount > 0 ? ` · ${waitingFrameVideosCount} aguardando frame` : ''}${reconcilingVideosCount > 0 ? ` · ${reconcilingVideosCount} reconciliando` : nonReconcilingPausedVideos > 0 ? ` · ${nonReconcilingPausedVideos} pausado(s)` : ''}`
+                : `${completedVideos}/${totalBroll} concluídos${readyVideosCount > 0 ? ` · ${readyVideosCount} pronto(s)` : ''}${waitingFrameVideosCount > 0 ? ` · ${waitingFrameVideosCount} aguardando frame` : ''}${reconcilingVideosCount > 0 ? ` · ${reconcilingVideosCount} reconciliando` : ''}${nonReconcilingPausedVideos > 0 ? ` · ${nonReconcilingPausedVideos} pausado(s)` : ''}`
+
+  const downloadsStatus: SceneFrameBatchQueueState['status'] =
+    activeDownloadsCount > 0 || queuedDownloadsCount > 0
+      ? 'active'
+      : batch.status === 'completed'
+        ? 'completed'
+        : (runtime?.downloadFailedCount ?? 0) > 0
+          ? 'error'
+          : 'idle'
+
+  const downloadsDetail =
+    activeDownloadSceneIds.length > 0
+      ? `Baixando e validando ${activeDownloadSceneIds.join(', ')}`
+      : queuedDownloadsCount > 0
+        ? `${queuedDownloadsCount} mídia(s) aguardando download`
+        : `${downloadedMediaCount} mídia(s) validada(s)${(batch.recoveredJobsCount ?? 0) > 0 ? ` · ${batch.recoveredJobsCount} recuperado(s) pelo Watchdog` : ''}`
+
+  const ltxStatus: SceneFrameBatchQueueState['status'] =
+    runtime?.ltxPrepActive
+      ? 'active'
+      : ltxTotalPerf === 0
+        ? 'idle'
+        : ltxReadyPerf >= ltxTotalPerf
+          ? 'completed'
+          : ltxBlockedPerf > 0 && ltxWaitingPerf === 0
+            ? 'error'
+            : 'idle'
+
+  const ltxDetail =
+    ltxTotalPerf === 0
+      ? 'Sem cenas de performance no escopo'
+      : `${ltxReadyPerf}/${ltxTotalPerf} performance(s) pronta(s) p/ LTX-2.5${ltxBlockedPerf > 0 ? ` · ${ltxBlockedPerf} bloqueada(s)` : ''}`
+
+  return {
+    images: {
+      name: 'images',
+      label: 'Geração de imagens',
+      status: imagesStatus,
+      activeCount: activeImageSceneIds.length,
+      queuedCount: queuedImagesCount,
+      completedCount: batch.generatedCount,
+      failedCount: batch.rejectedCount,
+      pausedCount: 0,
+      totalCount: batch.totalTargets,
+      currentSceneIds: activeImageSceneIds,
+      detailLabel: imagesDetail,
+      updatedAt: nowIso,
+    },
+    qc: {
+      name: 'qc',
+      label: 'Controle de qualidade',
+      status: qcStatus,
+      activeCount: activeQcSceneIds.length,
+      queuedCount: queuedQcCount,
+      completedCount: batch.approvedCount,
+      failedCount: batch.rejectedCount,
+      pausedCount: 0,
+      totalCount: batch.totalTargets,
+      currentSceneIds: activeQcSceneIds,
+      detailLabel: qcDetail,
+      updatedAt: nowIso,
+    },
+    brollVideos: {
+      name: 'brollVideos',
+      label: 'Vídeos Veo (B-roll)',
+      status: brollVideosStatus,
+      activeCount: activeVideoSceneIds.length,
+      queuedCount: readyVideosCount + waitingFrameVideosCount,
+      completedCount: completedVideos,
+      failedCount: errorVideos,
+      pausedCount: pausedVideos,
+      totalCount: totalBroll,
+      currentSceneIds: activeVideoSceneIds,
+      detailLabel: brollVideosDetail,
+      updatedAt: nowIso,
+    },
+    downloads: {
+      name: 'downloads',
+      label: 'Download e validação',
+      status: downloadsStatus,
+      activeCount: activeDownloadsCount,
+      queuedCount: queuedDownloadsCount,
+      completedCount: downloadedMediaCount,
+      failedCount: runtime?.downloadFailedCount ?? 0,
+      pausedCount: 0,
+      totalCount: Math.max(
+        downloadedMediaCount + activeDownloadsCount + queuedDownloadsCount,
+        batch.totalTargets + totalBroll,
+      ),
+      currentSceneIds: activeDownloadSceneIds,
+      detailLabel: downloadsDetail,
+      updatedAt: nowIso,
+    },
+    ltxPrep: {
+      name: 'ltxPrep',
+      label: 'Preparo LTX-2.5',
+      status: ltxStatus,
+      activeCount: runtime?.ltxPrepActive ? 1 : 0,
+      queuedCount: ltxWaitingPerf,
+      completedCount: ltxReadyPerf,
+      failedCount: ltxBlockedPerf,
+      pausedCount: 0,
+      totalCount: ltxTotalPerf,
+      currentSceneIds: [],
+      detailLabel: ltxDetail,
+      updatedAt: nowIso,
+    },
+  }
+}
+
+function recomputeFrameBatchCounters(
+  batch: SceneFrameBatchRecord,
+  latestFrames: Map<number, AiStudioSceneAssetRecord>,
+  latestVideos: Map<number, AiStudioSceneAssetRecord>,
+  scenesByNum?: Map<number, AiStudioIpcStoryboardScene>,
+  runtime?: MultiQueueRuntimeTelemetry,
+): void {
+  const autoChain = batch.autoChainBrollVideos !== false
+  let completedCount = 0
+  let generatedCount = 0
+  let approvedCount = 0
+  let rejectedCount = 0
+  let pendingCount = 0
+
+  let brollTotalScenes = 0
+  let brollFramesPendingCount = 0
+  let brollFramesApprovedCount = 0
+  let brollVideosGeneratingCount = 0
+  let brollVideosCompletedCount = 0
+  let brollVideosErrorCount = 0
+  let brollVideosPausedCount = 0
+
+  let ltxReadyScenesCount = 0
+  let ltxTotalPerformanceScenes = 0
+
+  for (const sceneNum of batch.orderedSceneNumbers) {
+    const item = batch.items[String(sceneNum)]
+    if (!item) continue
+    const latest = latestFrames.get(sceneNum) ?? null
+    const latestVideo = latestVideos.get(sceneNum) ?? null
+    const sceneRow = scenesByNum?.get(sceneNum) ?? null
+
+    if (latest) {
+      item.latestAssetId = latest.id
+      item.latestVersion = latest.version
+      const qc =
+        latest.qcReport && typeof latest.qcReport === 'object'
+          ? (latest.qcReport as Record<string, unknown>)
+          : null
+      if (typeof qc?.overallScore === 'number') {
+        item.lastQcScore = Math.round(qc.overallScore)
+      }
+      if (typeof qc?.summary === 'string' && qc.summary.trim()) {
+        item.lastQcSummary = qc.summary.trim()
+      }
+      if (Array.isArray(qc?.rejectionReasons)) {
+        item.lastQcRejectionReasons = qc.rejectionReasons
+          .map((r) => String(r ?? '').trim())
+          .filter(Boolean)
+      }
+
+      // Sincroniza decisões manuais feitas diretamente nos cartões do Storyboard
+      if (isFrameApprovedAndValid(latest) && item.status !== 'skipped_already_approved') {
+        item.status = 'approved'
+        item.lastError = null
+      } else if (
+        latest.approvalStatus === 'rejected' &&
+        (item.status === 'waiting_human_approval' ||
+          item.status === 'approved' ||
+          item.status === 'skipped_already_approved')
+      ) {
+        item.status = 'rejected'
+      }
+    }
+
+    if (latest && latest.localPath && fs.existsSync(latest.localPath)) {
+      generatedCount += 1
+    }
+
+    // Fila 5: Preparação não-bloqueante para LTX-2.5 (performances vocais/instrumentais)
+    if (item.category === 'VOCAL_PERFORMANCE' || item.category === 'INSTRUMENTAL_PERFORMANCE') {
+      ltxTotalPerformanceScenes += 1
+      if (isFrameApprovedAndValid(latest)) {
+        const durSec =
+          sceneRow && sceneRow.editEndSec > sceneRow.editStartSec
+            ? Number((sceneRow.editEndSec - sceneRow.editStartSec).toFixed(1))
+            : null
+        item.ltxPrepStatus = 'ready'
+        item.ltxPrepNote =
+          durSec != null
+            ? `Frame travado · recorte de áudio ${durSec}s pronto para LTX-2.5`
+            : 'Frame travado e pronto para LTX-2.5'
+        ltxReadyScenesCount += 1
+      } else if (item.status === 'rejected' || latest?.approvalStatus === 'rejected') {
+        item.ltxPrepStatus = 'blocked'
+        item.ltxPrepNote = 'Bloqueada: frame reprovado no QC visual'
+      } else {
+        item.ltxPrepStatus = 'waiting_frame'
+        item.ltxPrepNote = 'Aguardando frame inicial aprovado'
+      }
+    } else {
+      item.ltxPrepStatus = 'not_applicable'
+      item.ltxPrepNote = null
+    }
+
+    // Sincronização do estado de vídeo B-roll (Frame B-roll → QC → Vídeo B-roll)
+    if (item.category === 'NARRATIVE_BROLL') {
+      brollTotalScenes += 1
+      if (latestVideo) {
+        item.latestVideoAssetId = latestVideo.id
+        item.latestVideoVersion = latestVideo.version
+      }
+
+      const frameApprovedNow = isFrameApprovedAndValid(latest) || isFrameDoneStatus(item.status)
+      const videoCompletedNow = isBrollVideoCompletedOnDisk(latestVideo)
+
+      if (videoCompletedNow) {
+        if (item.videoStatus !== 'skipped_already_completed') {
+          item.videoStatus = 'completed'
+        }
+        item.videoDownloadStatus = 'downloaded'
+        item.lastVideoError = null
+        item.lastVideoErrorCode = null
+        item.videoReconciliation = null
+        const qc =
+          latestVideo?.qcReport && typeof latestVideo.qcReport === 'object'
+            ? (latestVideo.qcReport as Record<string, unknown>)
+            : null
+        if (typeof qc?.remoteMediaId === 'string' && qc.remoteMediaId.trim()) {
+          item.videoRemoteMediaId = qc.remoteMediaId.trim()
+        }
+        if (typeof qc?.flowProjectId === 'string' && qc.flowProjectId.trim()) {
+          item.videoFlowProjectId = qc.flowProjectId.trim()
+        }
+      } else if (
+        item.videoStatus !== 'generating' &&
+        item.videoStatus !== 'error' &&
+        item.videoStatus !== 'paused_needs_intervention' &&
+        item.videoStatus !== 'cancelled'
+      ) {
+        if (autoChain && frameApprovedNow) {
+          item.videoStatus = 'ready_to_generate'
+          if (
+            (item.videoAttempts ?? 0) === 0 &&
+            (item.lastVideoErrorCode === 'GOOGLE_FLOW_DOM_SELECTOR_INCOMPATIBLE' ||
+              item.lastVideoErrorCode === 'FLOW_SESSION_BUSY' ||
+              item.lastVideoErrorCode === 'FLOW_SELFTEST_TRANSIENT_ERROR')
+          ) {
+            item.lastVideoError = null
+            item.lastVideoErrorCode = null
+          }
+        } else {
+          item.videoStatus = 'waiting_approved_frame'
+        }
+      }
+
+      if (frameApprovedNow) {
+        brollFramesApprovedCount += 1
+      } else {
+        brollFramesPendingCount += 1
+      }
+
+      if (item.videoStatus === 'generating') {
+        brollVideosGeneratingCount += 1
+      } else if (isVideoDoneStatus(item.videoStatus)) {
+        brollVideosCompletedCount += 1
+      } else if (item.videoStatus === 'error') {
+        brollVideosErrorCount += 1
+      } else if (item.videoStatus === 'paused_needs_intervention') {
+        brollVideosPausedCount += 1
+      }
+    } else if (!item.videoStatus) {
+      item.videoStatus = 'not_applicable'
+    }
+
+    if (item.status === 'approved' || item.status === 'skipped_already_approved') {
+      approvedCount += 1
+      const brollNeedsVideo = item.category === 'NARRATIVE_BROLL' && autoChain
+      if (!brollNeedsVideo || isVideoDoneStatus(item.videoStatus)) {
+        completedCount += 1
+      }
+    } else if (item.status === 'waiting_human_approval') {
+      completedCount += 1
+    } else if (item.status === 'rejected' || item.status === 'failed') {
+      rejectedCount += 1
+    } else if (
+      item.status === 'pending' ||
+      item.status === 'evaluating_existing' ||
+      item.status === 'generating' ||
+      item.status === 'qc_reviewing'
+    ) {
+      pendingCount += 1
+    }
+  }
+
+  batch.totalTargets = batch.orderedSceneNumbers.length
+  batch.completedCount = completedCount
+  batch.generatedCount = generatedCount
+  batch.approvedCount = approvedCount
+  batch.rejectedCount = rejectedCount
+  batch.pendingCount = pendingCount
+
+  batch.brollTotalScenes = brollTotalScenes
+  batch.brollFramesPendingCount = brollFramesPendingCount
+  batch.brollFramesApprovedCount = brollFramesApprovedCount
+  batch.brollVideosGeneratingCount = brollVideosGeneratingCount
+  batch.brollVideosCompletedCount = brollVideosCompletedCount
+  batch.brollVideosErrorCount = brollVideosErrorCount
+  batch.brollVideosPausedCount = brollVideosPausedCount
+
+  batch.ltxReadyScenesCount = ltxReadyScenesCount
+  batch.ltxTotalPerformanceScenes = ltxTotalPerformanceScenes
+  if (runtime) {
+    batch.providerMaxConcurrency = runtime.providerMaxConcurrency
+    batch.remoteWatchdogJobs = serializeWatchdogJobs(runtime.watchdogJobs)
+    batch.remoteReconcilingJobs = serializeReconcilingJobs(runtime.reconciliationTargets)
+  }
+  batch.queues = buildQueuesSnapshot(batch, latestFrames, runtime)
+}
+
+function isRateLimitOrTransientFlowError(code: string, message: string): boolean {
+  if (
+    code === 'FLOW_SESSION_BUSY' ||
+    code === 'FLOW_SELFTEST_TRANSIENT_ERROR' ||
+    code === 'FLOW_RATE_LIMITED' ||
+    code === 'RATE_LIMITED' ||
+    code === 'FLOW_POLL_TRANSPORT_ERROR'
+  ) {
+    return true
+  }
+  return /\b429\b|rate\s*limit|too\s*many\s*requests|temporarily\s*unavailable|quota\s*exceeded|sess[aã]o\s*(?:chrome|flow)\s*ocupada|job_running|job\s+est[aá]\s+em\s+execu[cç][aã]o|falha\s+tempor[aá]ria\s+de\s+comunica[cç][aã]o/i.test(
+    message,
+  )
+}
+
+function isAccountOrHardPauseError(code: string): boolean {
+  return (
+    code === 'FLOW_IMAGE_MODEL_UNAVAILABLE' ||
+    code === 'FREE_MODALITY_UNAVAILABLE' ||
+    code === 'FREE_MODALITY_BECAME_PAID' ||
+    code === 'PROVIDER_COST_NOT_IDENTIFIED' ||
+    code === 'INSUFFICIENT_PROVIDER_BALANCE' ||
+    code === 'FLOW_SESSION_NOT_AUTHENTICATED' ||
+    code === 'FLOWPILOT_INCOMPATIBILITY_DETECTED' ||
+    code === 'FLOW_COMPAT_BLOCKED_PERSISTENT' ||
+    code === 'GOOGLE_FLOW_DOM_SELECTOR_INCOMPATIBLE' ||
+    code === 'FLOWPILOT_START_FAILED'
+  )
+}
+
+function isVideoGlobalSessionError(code: string): boolean {
+  return (
+    code === 'FLOW_SESSION_NOT_AUTHENTICATED' ||
+    code === 'FLOWPILOT_INCOMPATIBILITY_DETECTED' ||
+    code === 'FLOW_COMPAT_BLOCKED_PERSISTENT' ||
+    code === 'GOOGLE_FLOW_DOM_SELECTOR_INCOMPATIBLE' ||
+    code === 'FLOWPILOT_START_FAILED'
+  )
+}
+
+function isVideoPerScenePauseError(code: string): boolean {
+  return (
+    code === 'BROLL_APPROVED_FRAME_REQUIRED' ||
+    code === 'BROLL_FRAME_REJECTED_BLOCKED' ||
+    code === 'FLOW_VIDEO_MODEL_UNAVAILABLE' ||
+    code === 'FREE_MODALITY_UNAVAILABLE' ||
+    code === 'FREE_MODALITY_BECAME_PAID' ||
+    code === 'PROVIDER_COST_NOT_IDENTIFIED' ||
+    code === 'INSUFFICIENT_PROVIDER_BALANCE' ||
+    code === 'VIDEO_UPSCALE_AUTHORIZATION_REQUIRED' ||
+    code === 'VIDEO_UPSCALE_DISABLED' ||
+    code === 'UNCERTAIN_REMOTE_JOB_NEEDS_RECONCILIATION' ||
+    code === 'MANDATORY_SCENE_REFERENCE_MISSING' ||
+    code === 'TEXT_ONLY_PERFORMANCE_GENERATION_FORBIDDEN' ||
+    code === 'SCENE_LINKED_REFERENCES_NOT_RESOLVED' ||
+    code === 'REFERENCE_AWAITING_HUMAN_VISUAL_APPROVAL' ||
+    code === 'CROSS_ARTIST_REFERENCE_CONTAMINATION_BLOCKED'
+  )
+}
+
+/**
+ * Motor persistente multi-fila (não-bloqueante) de Geração Automática do Storyboard + B-roll + Watchdog:
+ *
+ * Separa operacionalmente 5 filas independentes:
+ * 1. `images`: Geração de imagens/frames iniciais (com hierarquia de ingredientes oficiais e anti-starvation).
+ * 2. `qc`: Controle de qualidade visual multimodal (roda em paralelo sem depender do FlowPilot/Chrome).
+ * 3. `brollVideos`: Geração de vídeos B-roll no Veo/Google Flow (timeout 30 min Lower Priority, monitoramento assíncrono).
+ * 4. `downloads`: Download, validação técnica (`ffprobe`/binário) e recuperação automática de mídias concluídas.
+ * 5. `ltxPrep`: Preparação não-bloqueante das performances vocais/instrumentais para ComfyUI LTX-2.5.
+ *
+ * Watchdog & Reconciliação Automática:
+ * - Consulta o status real remoto (`GET /jobs/:id`) antes de qualquer retentativa.
+ * - Nunca cancela nem duplica um job ainda em execução ou já concluído remotamente (ex.: Veo Lower Priority).
+ * - Recupera downloads pendentes automaticamente e reconcilia o ledger de custo.
+ */
+export class SceneFrameBatchService {
+  private readonly executor: AtlasToolsExecutor
+  private readonly sceneFrameQcOverride?: SceneFrameVisualQcEvaluator | null
+  private readonly callbacks: SceneFrameBatchCallbacks
+  private readonly activeRunners = new Map<string, { pauseRequested: boolean; cancelRequested: boolean }>()
+
+  constructor(opts: {
+    executor: AtlasToolsExecutor
+    sceneFrameQc?: SceneFrameVisualQcEvaluator | null
+    callbacks: SceneFrameBatchCallbacks
+  }) {
+    this.executor = opts.executor
+    this.sceneFrameQcOverride = opts.sceneFrameQc
+    this.callbacks = opts.callbacks
+  }
+
+  isBatchRunning(runId: string): boolean {
+    return this.activeRunners.has(runId)
+  }
+
+  private persistAndNotify(
+    batch: SceneFrameBatchRecord,
+    latestFrames: Map<number, AiStudioSceneAssetRecord>,
+    latestVideos: Map<number, AiStudioSceneAssetRecord>,
+    scenesByNum?: Map<number, AiStudioIpcStoryboardScene>,
+    runtime?: MultiQueueRuntimeTelemetry,
+  ): SceneFrameBatchRecord {
+    batch.updatedAt = new Date().toISOString()
+    recomputeFrameBatchCounters(batch, latestFrames, latestVideos, scenesByNum, runtime)
+    aiStudioRepository.saveSceneFrameBatch(batch)
+    try {
+      this.callbacks.onBatchUpdated?.(batch)
+    } catch {
+      /* ignore listener errors */
+    }
+    return batch
+  }
+
+  /**
+   * Reconcilia o lote persistido em SQLite com os assets reais (frames e vídeos B-roll)
+   * e recupera com segurança caso o Atlas tenha sido reiniciado durante uma execução em andamento,
+   * preservando qualquer `providerJobId` ativo para reconciliação pelo Watchdog sem duplicação.
+   */
+  getReconciledBatch(runId: string, ownerUserId: string): SceneFrameBatchRecord | null {
+    const batch = aiStudioRepository.getLatestSceneFrameBatchByRun(runId, ownerUserId)
+    if (!batch) return null
+
+    if (batch.autoChainBrollVideos === undefined) {
+      batch.autoChainBrollVideos = true
+    }
+    if (!batch.scope) {
+      batch.scope = 'all_scenes'
+    }
+
+    const latestFrames = getLatestFrameAssetMap(runId, ownerUserId)
+    const latestVideos = getLatestBrollVideoAssetMap(runId, ownerUserId)
+    const allScenes = aiStudioRepository.listStoryboardScenes(runId, ownerUserId)
+    const scenesByNum = new Map(allScenes.map((s) => [s.sceneNumber, s]))
+    let mutated = false
+
+    // Hidratar identificadores remotos persistidos do ledger para sobreviver a reinícios do Atlas
+    const openLedgerEntries = aiStudioRepository
+      .listCostLedgerByRun(runId)
+      .filter(
+        (e) =>
+          (e.status === 'uncertain_needs_reconciliation' || e.status === 'reserved') &&
+          e.sceneNumber != null &&
+          (e.toolName === 'flow_generate_broll' || e.toolName === 'flow_generate_image'),
+      )
+    const graphRec = aiStudioRepository.getVisualDependencyGraph(runId, ownerUserId)
+    for (const entry of openLedgerEntries) {
+      const item = batch.items[String(entry.sceneNumber!)]
+      if (!item) continue
+      const meta = (entry.metadata ?? {}) as Record<string, unknown>
+      const persistedFlowProjectId =
+        (typeof meta.flowProjectId === 'string' && meta.flowProjectId.trim()) ||
+        extractFlowProjectIdFromText(
+          typeof meta.remoteErrorMessage === 'string' ? meta.remoteErrorMessage : null,
+        ) ||
+        graphRec?.flowProjectId?.trim() ||
+        null
+      const persistedRemoteMediaId =
+        typeof meta.remoteMediaId === 'string' && meta.remoteMediaId.trim()
+          ? meta.remoteMediaId.trim()
+          : null
+      if (entry.toolName === 'flow_generate_broll') {
+        if (entry.providerJobId && !item.videoProviderJobId) {
+          item.videoProviderJobId = entry.providerJobId
+          mutated = true
+        }
+        if (persistedFlowProjectId && !item.videoFlowProjectId) {
+          item.videoFlowProjectId = persistedFlowProjectId
+          mutated = true
+        }
+        if (persistedRemoteMediaId && !item.videoRemoteMediaId) {
+          item.videoRemoteMediaId = persistedRemoteMediaId
+          mutated = true
+        }
+      } else {
+        if (entry.providerJobId && !item.providerJobId) {
+          item.providerJobId = entry.providerJobId
+          mutated = true
+        }
+        if (persistedFlowProjectId && !item.frameFlowProjectId) {
+          item.frameFlowProjectId = persistedFlowProjectId
+          mutated = true
+        }
+        if (persistedRemoteMediaId && !item.frameRemoteMediaId) {
+          item.frameRemoteMediaId = persistedRemoteMediaId
+          mutated = true
+        }
+      }
+    }
+
+    if (batch.status === 'running' && !this.activeRunners.has(runId)) {
+      const now = new Date().toISOString()
+      const refTime = batch.lastResumedAt ?? batch.startedAt
+      const delta = Math.max(0, Date.now() - Date.parse(refTime || now))
+      if (Number.isFinite(delta) && delta < 86_400_000) {
+        batch.elapsedMs += delta
+      }
+      batch.status = 'paused'
+      batch.currentPhase = 'paused'
+      batch.pausedAt = now
+      batch.currentSceneNumber = null
+      batch.currentSceneId = null
+      batch.currentStageLabel =
+        'Lote pausado após reinicialização do Atlas. Clique em Retomar para o Watchdog reconciliar jobs remotos e continuar sem duplicar frames ou vídeos.'
+
+      for (const sceneNum of batch.orderedSceneNumbers) {
+        const item = batch.items[String(sceneNum)]
+        if (!item) continue
+        if (
+          item.status === 'generating' ||
+          item.status === 'qc_reviewing' ||
+          item.status === 'evaluating_existing'
+        ) {
+          const latest = latestFrames.get(sceneNum)
+          if (isFrameApprovedAndValid(latest)) {
+            item.status = 'approved'
+          } else if (batch.approvalMode === 'guided' && isFramePendingOnDisk(latest)) {
+            item.status = 'waiting_human_approval'
+          } else {
+            item.status = 'pending'
+          }
+          item.updatedAt = now
+        }
+        if (item.category === 'NARRATIVE_BROLL' && item.videoStatus === 'generating') {
+          const latestVid = latestVideos.get(sceneNum)
+          const latestFrame = latestFrames.get(sceneNum)
+          if (isBrollVideoCompletedOnDisk(latestVid)) {
+            item.videoStatus = 'completed'
+          } else if (isFrameApprovedAndValid(latestFrame) && batch.autoChainBrollVideos !== false) {
+            item.videoStatus = 'ready_to_generate'
+          } else {
+            item.videoStatus = 'waiting_approved_frame'
+          }
+          item.updatedAt = now
+        }
+      }
+      mutated = true
+    }
+
+    const beforeSig = JSON.stringify({
+      approved: batch.approvedCount,
+      generated: batch.generatedCount,
+      rejected: batch.rejectedCount,
+      pending: batch.pendingCount,
+      brollCompleted: batch.brollVideosCompletedCount ?? 0,
+      brollPaused: batch.brollVideosPausedCount ?? 0,
+      brollError: batch.brollVideosErrorCount ?? 0,
+      hasQueues: Boolean(batch.queues),
+      statuses: batch.orderedSceneNumbers.map((n) => [
+        batch.items[String(n)]?.status,
+        batch.items[String(n)]?.videoStatus,
+        batch.items[String(n)]?.ltxPrepStatus,
+      ]),
+    })
+
+    recomputeFrameBatchCounters(batch, latestFrames, latestVideos, scenesByNum)
+
+    const allFramesApproved =
+      batch.orderedSceneNumbers.length > 0 && batch.approvedCount === batch.orderedSceneNumbers.length
+    const allBrollVideosCompleted =
+      batch.autoChainBrollVideos === false ||
+      (batch.brollTotalScenes ?? 0) === (batch.brollVideosCompletedCount ?? 0)
+
+    if (
+      (batch.status === 'waiting_human_approval' || batch.status === 'paused') &&
+      allFramesApproved &&
+      allBrollVideosCompleted
+    ) {
+      batch.status = 'completed'
+      batch.currentPhase = 'completed'
+      batch.finishedAt = new Date().toISOString()
+      batch.currentSceneNumber = null
+      batch.currentSceneId = null
+      batch.nextSceneNumber = null
+      batch.nextSceneId = null
+      batch.currentStageLabel =
+        (batch.brollTotalScenes ?? 0) > 0 && batch.autoChainBrollVideos !== false
+          ? `Concluído: ${batch.approvedCount}/${batch.totalTargets} frames aprovados e ${batch.brollVideosCompletedCount}/${batch.brollTotalScenes} vídeos B-roll concluídos.`
+          : `Todos os ${batch.totalTargets} frames do storyboard estão concluídos e aprovados.`
+      recomputeFrameBatchCounters(batch, latestFrames, latestVideos, scenesByNum)
+      mutated = true
+    }
+
+    const afterSig = JSON.stringify({
+      approved: batch.approvedCount,
+      generated: batch.generatedCount,
+      rejected: batch.rejectedCount,
+      pending: batch.pendingCount,
+      brollCompleted: batch.brollVideosCompletedCount ?? 0,
+      brollPaused: batch.brollVideosPausedCount ?? 0,
+      brollError: batch.brollVideosErrorCount ?? 0,
+      hasQueues: Boolean(batch.queues),
+      statuses: batch.orderedSceneNumbers.map((n) => [
+        batch.items[String(n)]?.status,
+        batch.items[String(n)]?.videoStatus,
+        batch.items[String(n)]?.ltxPrepStatus,
+      ]),
+    })
+
+    if (mutated || beforeSig !== afterSig) {
+      batch.updatedAt = new Date().toISOString()
+      aiStudioRepository.saveSceneFrameBatch(batch)
+    }
+
+    return batch
+  }
+
+  async startBatch(input: {
+    runId: string
+    ownerUserId: string
+    approvalMode?: ReferenceBatchApprovalMode
+    maxRetriesPerScene?: number
+    scope?: SceneFrameBatchScope
+    autoChainBrollVideos?: boolean
+    brollDownloadQuality?: 'original' | '1080p' | '4k'
+  }): Promise<SceneFrameBatchRecord> {
+    if (this.activeRunners.has(input.runId)) {
+      throw new Error('Já existe um lote automático de frames/B-roll em execução para esta produção.')
+    }
+    if (this.callbacks.isAnotherFlowImageFlowActive?.(input.runId)) {
+      throw new Error(
+        'Já existe outra fila do Google Flow em execução para esta produção. Aguarde ou pause antes de iniciar o lote automático.',
+      )
+    }
+
+    const run = aiStudioRepository.getRun(input.runId)
+    if (!run || run.ownerUserId !== input.ownerUserId) {
+      throw new Error('Produção AI Studio não encontrada ou inacessível.')
+    }
+    const project = projectRepository.get(run.projectId)
+    if (!project) throw new Error('Projeto musical não encontrado.')
+
+    this.callbacks.ensureProjectWorkspaceFolder(project.id, run.id)
+    this.callbacks.syncOfficialSingerSheet(run.id, project.id, project.channelId, input.ownerUserId)
+
+    const allScenes = aiStudioRepository
+      .listStoryboardScenes(run.id, input.ownerUserId)
+      .sort((a, b) => a.sceneNumber - b.sceneNumber || a.editStartSec - b.editStartSec)
+
+    const scope: SceneFrameBatchScope = input.scope ?? 'all_scenes'
+    const autoChainBrollVideos = input.autoChainBrollVideos !== false
+    const brollDownloadQuality = input.brollDownloadQuality ?? 'original'
+
+    const scenes =
+      scope === 'broll_only'
+        ? allScenes.filter((s) => resolveStoryboardSceneCategory(s) === 'NARRATIVE_BROLL')
+        : allScenes
+
+    if (scenes.length === 0) {
+      throw new Error(
+        scope === 'broll_only'
+          ? 'Nenhuma cena B-roll narrativo planejada no storyboard desta produção.'
+          : 'Nenhuma cena planejada no storyboard. Planeje o storyboard antes de gerar os frames.',
+      )
+    }
+
+    const graphRec = aiStudioRepository.getVisualDependencyGraph(run.id, input.ownerUserId)
+    if (!graphRec) {
+      throw new Error('Mapa de referências visuais não encontrado para esta produção.')
+    }
+
+    const ledgerAnchor = aiStudioRepository.ensureRunExecutionLedgerAnchor({
+      ownerUserId: input.ownerUserId,
+      projectId: project.id,
+      runId: run.id,
+    })
+
+    // 1. Reconciliação prévia obrigatória de jobs pendentes/incertos no FlowPilot antes de qualquer reenvio ou validação
+    const preStartReconciliation = await this.executor
+      .getFlowSceneService()
+      .reconcilePendingLedgerEntriesWithRemoteJobs(run.id)
+      .catch(() => null)
+    if (preStartReconciliation && preStartReconciliation.checkedLedgerCount > 0) {
+      logger.info('ai_studio.scene_frame_batch.pre_start_reconciliation', {
+        runId: run.id,
+        ...preStartReconciliation,
+      })
+    }
+
+    // 2. Validação ao vivo obrigatória de modelos (imagem e vídeo) e custos na conta Google Flow antes do lote
+    const preBatchCaps = await this.callbacks.refreshAccountCapabilitiesBeforeBatch?.().catch((err) => {
+      const msg = err instanceof Error ? err.message : String(err ?? '')
+      if (
+        msg.includes('FLOW_ACCOUNT_LIVE_VALIDATION_REQUIRED') ||
+        msg.includes('FLOW_MODEL_UNAVAILABLE_LIVE')
+      ) {
+        throw err
+      }
+      return null
+    })
+    const chosenRunModel = (run.imageModel?.trim() || DEFAULT_AI_STUDIO_IMAGE_MODEL).toLowerCase()
+    const matchedPreBatchModel = preBatchCaps?.discoveredLive
+      ? preBatchCaps.imageModels.find((m) => m.id.toLowerCase() === chosenRunModel) ?? null
+      : null
+    const startedWithFreeModality = Boolean(
+      matchedPreBatchModel?.pricingStatus === 'confirmed_free',
+    )
+
+    const chosenVideoModel = (run.brollModel?.trim() || '').toLowerCase()
+    const matchedPreBatchVideoModel = preBatchCaps?.discoveredLive
+      ? (chosenVideoModel
+        ? preBatchCaps.videoModels.find(
+          (m) =>
+            m.id.toLowerCase() === chosenVideoModel || m.label.toLowerCase() === chosenVideoModel,
+        )
+        : preBatchCaps.videoModels.find((m) => m.pricingStatus === 'confirmed_free')) ?? null
+      : null
+    const startedWithFreeVideoModality = Boolean(
+      matchedPreBatchVideoModel?.pricingStatus === 'confirmed_free',
+    )
+
+    const approvalMode: ReferenceBatchApprovalMode = input.approvalMode ?? 'autonomous'
+    const maxRetriesPerScene = Math.max(1, Math.min(4, Math.floor(input.maxRetriesPerScene ?? 3)))
+    const maxVideoAttempts = 2
+    const latestFrames = getLatestFrameAssetMap(run.id, input.ownerUserId)
+    const latestVideos = getLatestBrollVideoAssetMap(run.id, input.ownerUserId)
+    const scenesByNum = new Map(scenes.map((s) => [s.sceneNumber, s]))
+    const now = new Date().toISOString()
+
+    const items: Record<string, SceneFrameBatchItemState> = {}
+    let hasAnyWork = false
+
+    scenes.forEach((scene, idx) => {
+      const category = resolveStoryboardSceneCategory(scene)
+      const sceneId = resolveSceneCode(scene, category)
+      const latest = latestFrames.get(scene.sceneNumber) ?? null
+      const latestVid = latestVideos.get(scene.sceneNumber) ?? null
+      const alreadyApproved = isFrameApprovedAndValid(latest)
+      const videoAlreadyDone = category === 'NARRATIVE_BROLL' && isBrollVideoCompletedOnDisk(latestVid)
+      const pendingEligibleGuided =
+        approvalMode === 'guided' &&
+        isFramePendingOnDisk(latest) &&
+        evaluateSceneFrameLtx25Eligibility(latest).qcDecision === 'approved'
+
+      let initialVideoStatus: BrollVideoBatchItemStatus = 'not_applicable'
+      if (category === 'NARRATIVE_BROLL') {
+        if (videoAlreadyDone) {
+          initialVideoStatus = 'skipped_already_completed'
+        } else if (autoChainBrollVideos && alreadyApproved) {
+          initialVideoStatus = 'ready_to_generate'
+          hasAnyWork = true
+        } else {
+          initialVideoStatus = 'waiting_approved_frame'
+        }
+      }
+
+      if (!alreadyApproved && !pendingEligibleGuided) {
+        hasAnyWork = true
+      }
+
+      const qc =
+        latest?.qcReport && typeof latest.qcReport === 'object'
+          ? (latest.qcReport as Record<string, unknown>)
+          : null
+
+      items[String(scene.sceneNumber)] = {
+        sceneNumber: scene.sceneNumber,
+        sceneId,
+        category,
+        orderIndex: idx,
+        status: alreadyApproved
+          ? 'skipped_already_approved'
+          : pendingEligibleGuided
+            ? 'waiting_human_approval'
+            : 'pending',
+        attempts: 0,
+        maxAttempts: maxRetriesPerScene,
+        currentJobId: null,
+        providerJobId: null,
+        latestAssetId: latest?.id ?? null,
+        latestVersion: latest?.version ?? 0,
+        lastError: null,
+        lastQcScore: typeof qc?.overallScore === 'number' ? Math.round(qc.overallScore) : null,
+        lastQcSummary: typeof qc?.summary === 'string' ? qc.summary.trim() : null,
+        lastQcRejectionReasons: Array.isArray(qc?.rejectionReasons)
+          ? qc.rejectionReasons.map((r) => String(r ?? '').trim()).filter(Boolean)
+          : [],
+        promptRevisedCount: 0,
+        frameDownloadStatus: latest ? 'downloaded' : 'idle',
+        videoStatus: initialVideoStatus,
+        videoAttempts: 0,
+        maxVideoAttempts,
+        currentVideoJobId: null,
+        videoProviderJobId: null,
+        latestVideoAssetId: latestVid?.id ?? null,
+        latestVideoVersion: latestVid?.version ?? 0,
+        lastVideoError: null,
+        lastVideoErrorCode: null,
+        videoDownloadStatus: videoAlreadyDone ? 'downloaded' : 'idle',
+        ltxPrepStatus:
+          category === 'NARRATIVE_BROLL'
+            ? 'not_applicable'
+            : alreadyApproved
+              ? 'ready'
+              : 'waiting_frame',
+        ltxPrepNote: null,
+        updatedAt: now,
+      }
+    })
+
+    const hasBrollScenes = scenes.some((s) => resolveStoryboardSceneCategory(s) === 'NARRATIVE_BROLL')
+    const batch: SceneFrameBatchRecord = {
+      batchId: `framebatch_${crypto.randomUUID()}`,
+      ownerUserId: input.ownerUserId,
+      projectId: project.id,
+      runId: run.id,
+      authorizationId: ledgerAnchor.id,
+      approvalMode,
+      scope,
+      autoChainBrollVideos,
+      brollDownloadQuality,
+      status: hasAnyWork ? 'running' : 'waiting_human_approval',
+      currentPhase: hasAnyWork ? 'generating' : 'waiting_human_approval',
+      currentSceneNumber: null,
+      currentSceneId: null,
+      nextSceneNumber: null,
+      nextSceneId: null,
+      currentStageLabel: hasAnyWork
+        ? hasBrollScenes && autoChainBrollVideos
+          ? 'Iniciando filas independentes: Imagens · QC paralelo · Vídeos Veo · Downloads · Preparo LTX-2.5...'
+          : `Iniciando geração automática em filas independentes (${approvalMode === 'autonomous' ? 'Modo Autônomo · QC Visual IA' : 'Modo Guiado'})...`
+        : 'Todos os frames disponíveis já foram gerados e aguardam revisão humana.',
+      maxRetriesPerScene,
+      orderedSceneNumbers: scenes.map((s) => s.sceneNumber),
+      items,
+      totalTargets: scenes.length,
+      completedCount: 0,
+      generatedCount: 0,
+      approvedCount: 0,
+      rejectedCount: 0,
+      pendingCount: 0,
+      brollTotalScenes: 0,
+      brollFramesPendingCount: 0,
+      brollFramesApprovedCount: 0,
+      brollVideosGeneratingCount: 0,
+      brollVideosCompletedCount: 0,
+      brollVideosErrorCount: 0,
+      brollVideosPausedCount: 0,
+      videosGeneratedInBatch: 0,
+      creditsUsedInBatch: 0,
+      imagesGeneratedInBatch: 0,
+      downloadedMediaCount: 0,
+      recoveredJobsCount: 0,
+      ltxReadyScenesCount: 0,
+      ltxTotalPerformanceScenes: 0,
+      remoteWatchdogJobs: [],
+      startedWithFreeModality,
+      startedWithFreeVideoModality,
+      startedAt: now,
+      elapsedMs: 0,
+      lastResumedAt: now,
+      pausedAt: null,
+      finishedAt: null,
+      errorMessage: null,
+      recentActivity: [],
+      updatedAt: now,
+    }
+
+    recomputeFrameBatchCounters(batch, latestFrames, latestVideos, scenesByNum)
+    const allFramesDone = batch.approvedCount === batch.totalTargets
+    const allBrollVideosDone =
+      !autoChainBrollVideos ||
+      (batch.brollTotalScenes ?? 0) === (batch.brollVideosCompletedCount ?? 0)
+
+    if (allFramesDone && allBrollVideosDone) {
+      batch.status = 'completed'
+      batch.currentPhase = 'completed'
+      batch.finishedAt = now
+      batch.currentStageLabel =
+        (batch.brollTotalScenes ?? 0) > 0 && autoChainBrollVideos
+          ? `Todos os ${batch.totalTargets} frames e ${batch.brollTotalScenes} vídeo(s) B-roll já estão concluídos. Nenhuma geração necessária.`
+          : `Todos os ${batch.totalTargets} frames do storyboard já estão aprovados. Nenhuma geração necessária.`
+      return this.persistAndNotify(batch, latestFrames, latestVideos, scenesByNum)
+    }
+
+    const firstNext = findNextQueuedScene(batch, latestFrames, latestVideos)
+    batch.nextSceneNumber = firstNext?.sceneNumber ?? null
+    batch.nextSceneId = firstNext?.sceneId ?? null
+
+    this.persistAndNotify(batch, latestFrames, latestVideos, scenesByNum)
+
+    if (batch.status === 'running') {
+      this.launchRunnerLoop(batch)
+    }
+
+    return batch
+  }
+
+  pauseBatch(runId: string, ownerUserId: string): SceneFrameBatchRecord {
+    const batch = this.getReconciledBatch(runId, ownerUserId)
+    if (!batch) {
+      throw new Error('Nenhum lote automático de frames/B-roll encontrado para pausar.')
+    }
+    const runner = this.activeRunners.get(runId)
+    const latestFrames = getLatestFrameAssetMap(runId, ownerUserId)
+    const latestVideos = getLatestBrollVideoAssetMap(runId, ownerUserId)
+    const scenesByNum = new Map(
+      aiStudioRepository.listStoryboardScenes(runId, ownerUserId).map((s) => [s.sceneNumber, s]),
+    )
+    if (runner) {
+      runner.pauseRequested = true
+      batch.currentStageLabel =
+        'Pausa solicitada — preservando jobs remotos no Google Flow e pausando novas submissões...'
+      return this.persistAndNotify(batch, latestFrames, latestVideos, scenesByNum)
+    }
+    if (batch.status === 'running' || batch.status === 'waiting_human_approval') {
+      batch.status = 'paused'
+      batch.currentPhase = 'paused'
+      batch.pausedAt = new Date().toISOString()
+      batch.currentSceneNumber = null
+      batch.currentSceneId = null
+      batch.currentStageLabel = 'Lote pausado pelo usuário.'
+      return this.persistAndNotify(batch, latestFrames, latestVideos, scenesByNum)
+    }
+    return batch
+  }
+
+  async resumeBatch(runId: string, ownerUserId: string): Promise<SceneFrameBatchRecord> {
+    if (this.activeRunners.has(runId)) {
+      const cur = aiStudioRepository.getLatestSceneFrameBatchByRun(runId, ownerUserId)
+      if (cur) return cur
+    }
+    if (this.callbacks.isAnotherFlowImageFlowActive?.(runId)) {
+      throw new Error(
+        'Já existe outra fila do Google Flow em execução para esta produção. Pause-a antes de retomar o lote.',
+      )
+    }
+    const batch = this.getReconciledBatch(runId, ownerUserId)
+    if (!batch) {
+      throw new Error('Nenhum lote salvo encontrado para retomar.')
+    }
+    if (batch.status === 'completed') return batch
+    if (batch.status === 'cancelled') {
+      throw new Error(
+        'Este lote foi cancelado. Clique em "Gerar todos os frames automaticamente" para iniciar um novo lote.',
+      )
+    }
+
+    const run = aiStudioRepository.getRun(runId)
+    if (!run) throw new Error('Produção não encontrada para retomar lote.')
+    const ledgerAnchor = aiStudioRepository.ensureRunExecutionLedgerAnchor({
+      ownerUserId,
+      projectId: run.projectId,
+      runId,
+    })
+
+    // 1. Reconciliação prévia obrigatória contra `GET /jobs` do FlowPilot ANTES da validação ao vivo e de qualquer reenvio:
+    // vincula jobs que perderam providerJobId, identifica jobs já concluídos/ativos e impede duplicações!
+    const preResumeReconciliation = await this.executor
+      .getFlowSceneService()
+      .reconcilePendingLedgerEntriesWithRemoteJobs(runId)
+      .catch(() => null)
+    if (preResumeReconciliation && (preResumeReconciliation.checkedLedgerCount > 0 || preResumeReconciliation.activeRemoteJobsCount > 0)) {
+      logger.info('ai_studio.scene_frame_batch.pre_resume_reconciliation', {
+        runId,
+        ...preResumeReconciliation,
+      })
+    }
+
+    // 2. Validação ao vivo obrigatória de modelos, benefícios, saldo e custos reais da conta conectada
+    const preResumeCaps = await this.callbacks.refreshAccountCapabilitiesBeforeBatch?.().catch((err) => {
+      const msg = err instanceof Error ? err.message : String(err ?? '')
+      if (
+        msg.includes('FLOW_ACCOUNT_LIVE_VALIDATION_REQUIRED') ||
+        msg.includes('FLOW_MODEL_UNAVAILABLE_LIVE')
+      ) {
+        throw err
+      }
+      return null
+    })
+    const chosenRunModel = (run.imageModel?.trim() || DEFAULT_AI_STUDIO_IMAGE_MODEL).toLowerCase()
+    const matchedResumeModel = preResumeCaps?.discoveredLive
+      ? preResumeCaps.imageModels.find((m) => m.id.toLowerCase() === chosenRunModel) ?? null
+      : null
+    if (matchedResumeModel?.pricingStatus === 'confirmed_free') {
+      batch.startedWithFreeModality = true
+    } else if (batch.startedWithFreeModality && matchedResumeModel?.pricingStatus === 'confirmed_paid') {
+      batch.startedWithFreeModality = false
+    }
+
+    const chosenVideoModel = (run.brollModel?.trim() || '').toLowerCase()
+    const matchedResumeVideoModel = preResumeCaps?.discoveredLive
+      ? (chosenVideoModel
+        ? preResumeCaps.videoModels.find(
+          (m) =>
+            m.id.toLowerCase() === chosenVideoModel || m.label.toLowerCase() === chosenVideoModel,
+        )
+        : preResumeCaps.videoModels.find((m) => m.pricingStatus === 'confirmed_free')) ?? null
+      : null
+    if (matchedResumeVideoModel?.pricingStatus === 'confirmed_free') {
+      batch.startedWithFreeVideoModality = true
+    } else if (
+      batch.startedWithFreeVideoModality &&
+      matchedResumeVideoModel?.pricingStatus === 'confirmed_paid'
+    ) {
+      batch.startedWithFreeVideoModality = false
+    }
+
+    const latestFrames = getLatestFrameAssetMap(runId, ownerUserId)
+    const latestVideos = getLatestBrollVideoAssetMap(runId, ownerUserId)
+    const scenesByNum = new Map(
+      aiStudioRepository.listStoryboardScenes(runId, ownerUserId).map((s) => [s.sceneNumber, s]),
+    )
+    const autoChain = batch.autoChainBrollVideos !== false
+    const now = new Date().toISOString()
+
+    batch.authorizationId = ledgerAnchor.id
+    batch.status = 'running'
+    batch.currentPhase = 'watchdog_reconciling'
+    batch.pausedAt = null
+    batch.finishedAt = null
+    batch.errorMessage = null
+    batch.lastResumedAt = now
+    batch.currentStageLabel =
+      'Retomando filas independentes e reconciliando jobs remotos no Google Flow sem duplicação...'
+
+    for (const sceneNum of batch.orderedSceneNumbers) {
+      const item = batch.items[String(sceneNum)]
+      if (!item) continue
+      const latest = latestFrames.get(sceneNum) ?? null
+      const latestVid = latestVideos.get(sceneNum) ?? null
+
+      if (isFrameApprovedAndValid(latest)) {
+        item.status =
+          item.status === 'skipped_already_approved' ? 'skipped_already_approved' : 'approved'
+      } else if (
+        item.status === 'failed' ||
+        item.status === 'rejected' ||
+        (batch.approvalMode === 'autonomous' && item.status === 'waiting_human_approval')
+      ) {
+        item.status = 'pending'
+        item.attempts = Math.min(item.attempts, Math.max(0, item.maxAttempts - 1))
+        item.lastError = null
+      }
+
+      if (item.category === 'NARRATIVE_BROLL') {
+        if (isBrollVideoCompletedOnDisk(latestVid)) {
+          item.videoStatus =
+            item.videoStatus === 'skipped_already_completed'
+              ? 'skipped_already_completed'
+              : 'completed'
+          item.lastVideoError = null
+          item.lastVideoErrorCode = null
+        } else if (
+          autoChain &&
+          isFrameApprovedAndValid(latest) &&
+          (item.videoStatus === 'paused_needs_intervention' ||
+            item.videoStatus === 'error' ||
+            item.videoStatus === 'waiting_approved_frame' ||
+            !item.videoStatus)
+        ) {
+          item.videoStatus = 'ready_to_generate'
+          item.videoAttempts = Math.min(
+            item.videoAttempts ?? 0,
+            Math.max(0, (item.maxVideoAttempts ?? 2) - 1),
+          )
+          item.lastVideoError = null
+          item.lastVideoErrorCode = null
+        }
+      }
+      item.updatedAt = now
+    }
+
+    this.persistAndNotify(batch, latestFrames, latestVideos, scenesByNum)
+    this.launchRunnerLoop(batch)
+    return batch
+  }
+
+  cancelBatch(runId: string, ownerUserId: string): SceneFrameBatchRecord {
+    const batch = this.getReconciledBatch(runId, ownerUserId)
+    if (!batch) {
+      throw new Error('Nenhum lote encontrado para cancelar.')
+    }
+    const runner = this.activeRunners.get(runId)
+    if (runner) {
+      runner.cancelRequested = true
+    }
+    const now = new Date().toISOString()
+    if (batch.lastResumedAt && batch.status === 'running') {
+      const delta = Math.max(0, Date.now() - Date.parse(batch.lastResumedAt))
+      if (Number.isFinite(delta)) batch.elapsedMs += delta
+    }
+    batch.status = 'cancelled'
+    batch.currentPhase = 'cancelled'
+    batch.currentSceneNumber = null
+    batch.currentSceneId = null
+    batch.nextSceneNumber = null
+    batch.nextSceneId = null
+    batch.finishedAt = now
+    batch.currentStageLabel =
+      'Lote cancelado pelo usuário. Frames já aprovados e vídeos concluídos foram preservados.'
+
+    for (const sceneNum of batch.orderedSceneNumbers) {
+      const item = batch.items[String(sceneNum)]
+      if (!item) continue
+      if (
+        item.status === 'pending' ||
+        item.status === 'evaluating_existing' ||
+        item.status === 'generating' ||
+        item.status === 'qc_reviewing'
+      ) {
+        item.status = 'cancelled'
+        item.updatedAt = now
+      }
+      if (
+        item.category === 'NARRATIVE_BROLL' &&
+        (item.videoStatus === 'waiting_approved_frame' ||
+          item.videoStatus === 'ready_to_generate' ||
+          item.videoStatus === 'generating')
+      ) {
+        item.videoStatus = 'cancelled'
+        item.updatedAt = now
+      }
+    }
+
+    const latestFrames = getLatestFrameAssetMap(runId, ownerUserId)
+    const latestVideos = getLatestBrollVideoAssetMap(runId, ownerUserId)
+    const scenesByNum = new Map(
+      aiStudioRepository.listStoryboardScenes(runId, ownerUserId).map((s) => [s.sceneNumber, s]),
+    )
+    return this.persistAndNotify(batch, latestFrames, latestVideos, scenesByNum)
+  }
+
+  private launchRunnerLoop(batch: SceneFrameBatchRecord): void {
+    const control = { pauseRequested: false, cancelRequested: false }
+    this.activeRunners.set(batch.runId, control)
+
+    void this.runMultiQueueCoordinator(batch.batchId, batch.runId, batch.ownerUserId, control)
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err)
+        logger.error('ai_studio.scene_frame_batch.crashed', {
+          batchId: batch.batchId,
+          runId: batch.runId,
+          error: msg,
+        })
+        const latest = aiStudioRepository.getSceneFrameBatch(batch.batchId)
+        if (latest && latest.status === 'running') {
+          latest.status = 'failed'
+          latest.currentPhase = 'failed'
+          latest.errorMessage = msg
+          latest.currentSceneNumber = null
+          latest.currentSceneId = null
+          latest.currentStageLabel = `Erro inesperado no lote: ${msg}`
+          latest.finishedAt = new Date().toISOString()
+          this.persistAndNotify(
+            latest,
+            getLatestFrameAssetMap(batch.runId, batch.ownerUserId),
+            getLatestBrollVideoAssetMap(batch.runId, batch.ownerUserId),
+          )
+        }
+      })
+      .finally(() => {
+        this.activeRunners.delete(batch.runId)
+      })
+  }
+
+  private addElapsedSlice(batch: SceneFrameBatchRecord): void {
+    if (!batch.lastResumedAt) return
+    const nowMs = Date.now()
+    const fromMs = Date.parse(batch.lastResumedAt)
+    if (Number.isFinite(fromMs) && nowMs >= fromMs) {
+      batch.elapsedMs += nowMs - fromMs
+    }
+    batch.lastResumedAt = new Date(nowMs).toISOString()
+  }
+
+  /**
+   * Coordenador multi-fila não-bloqueante:
+   * - Fila 1: `images` (submissão assíncrona de frames no FlowPilot, sem travar durante polling/download/QC)
+   * - Fila 2: `qc` (avaliação visual multimodal paralela de frames pendentes em disco ou recém-baixados)
+   * - Fila 3: `brollVideos` (submissão assíncrona de vídeos B-roll no Veo com timeout 30 min Lower Priority)
+   * - Fila 4: `downloads` (download, validação `ffprobe`/binária e recuperação automática de mídias)
+   * - Fila 5: `ltxPrep` (preparação contínua das performances vocais/instrumentais para LTX-2.5)
+   * - Watchdog: reconciliação prévia obrigatória + monitoramento individual de cada job remoto sem duplicação.
+   */
+  private async runMultiQueueCoordinator(
+    batchId: string,
+    runId: string,
+    ownerUserId: string,
+    control: { pauseRequested: boolean; cancelRequested: boolean },
+  ): Promise<void> {
+    const batch = aiStudioRepository.getSceneFrameBatch(batchId)
+    if (!batch) return
+
+    const flowSceneService = this.executor.getFlowSceneService()
+    const autoChain = batch.autoChainBrollVideos !== false
+    const interSceneDelayMs = this.callbacks.interSceneDelayMs ?? 1_500
+    const rateLimitBaseBackoffMs = this.callbacks.rateLimitBaseBackoffMs ?? 12_000
+    const watchdogPollIntervalMs =
+      this.callbacks.watchdogPollIntervalMs ?? Math.min(flowSceneService.getPollIntervalMs(), 2_500)
+    const remoteReconciliationIntervalMs = Math.max(
+      20,
+      this.callbacks.remoteReconciliationIntervalMs ?? DEFAULT_REMOTE_RECONCILIATION_INTERVAL_MS,
+    )
+
+    const capsSnapshot = await flowSceneService
+      .getProviderCapabilitiesSnapshot({ forceRefresh: false, probeMode: 'quick' })
+      .catch(() => null)
+    const providerMaxConcurrency = Math.max(1, capsSnapshot?.maxConcurrency ?? 1)
+
+    const runtime: MultiQueueRuntimeTelemetry = {
+      submittingImageScenes: new Set<number>(),
+      submittingVideoScenes: new Set<number>(),
+      activeQcScenes: new Set<number>(),
+      watchdogJobs: new Map<string, TrackedWatchdogJob>(),
+      reconciliationTargets: new Map<string, TrackedReconciliationTarget>(),
+      reconciliationInProgress: false,
+      downloadQueue: [],
+      activeDownloads: new Map<string, PendingDownloadTask>(),
+      downloadFailedCount: 0,
+      providerMaxConcurrency,
+      externalRemoteBusyCount: 0,
+      ltxPrepActive: false,
+    }
+
+    const rateLimitBackoffsByImageScene = new Map<number, number>()
+    const rateLimitBackoffsByVideoScene = new Map<number, number>()
+    const imageCooldownUntilByScene = new Map<number, number>()
+    const videoCooldownUntilByScene = new Map<number, number>()
+
+    let globalProviderCooldownUntilMs = 0
+    let lastProviderSubmitAtMs = 0
+    let lastSingleSlotDispatchedKind: 'image' | 'video' | null = null
+    let hardPaused = false
+    let wakeResolve: (() => void) | null = null
+
+    const wakeCoordinator = () => {
+      if (wakeResolve) {
+        const fn = wakeResolve
+        wakeResolve = null
+        fn()
+      }
+    }
+
+    const getScenesMap = () =>
+      new Map(
+        aiStudioRepository.listStoryboardScenes(runId, ownerUserId).map((s) => [s.sceneNumber, s]),
+      )
+
+    const syncAndPersist = (updateStageLabel = false) => {
+      this.addElapsedSlice(batch)
+      const latestFrames = getLatestFrameAssetMap(runId, ownerUserId)
+      const latestVideos = getLatestBrollVideoAssetMap(runId, ownerUserId)
+      const scenesByNum = getScenesMap()
+
+      if (updateStageLabel && batch.status === 'running') {
+        const parts: string[] = []
+        if (runtime.submittingImageScenes.size > 0) {
+          const ids = [...runtime.submittingImageScenes]
+            .map((n) => batch.items[String(n)]?.sceneId)
+            .filter(Boolean)
+          parts.push(`Imagens: ${ids.join(', ')}`)
+        } else {
+          const imgWatch = [...runtime.watchdogJobs.values()].filter((w) => w.kind === 'frame_image')
+          if (imgWatch.length > 0) {
+            parts.push(`Imagens: ${imgWatch.map((w) => w.sceneId).join(', ')}`)
+          }
+        }
+        if (runtime.activeQcScenes.size > 0) {
+          const ids = [...runtime.activeQcScenes]
+            .map((n) => batch.items[String(n)]?.sceneId)
+            .filter(Boolean)
+          parts.push(`QC: ${ids.join(', ')}`)
+        }
+        const vidWatch = [...runtime.watchdogJobs.values()].filter((w) => w.kind === 'broll_video')
+        if (vidWatch.length > 0 || runtime.submittingVideoScenes.size > 0) {
+          const ids = [
+            ...[...runtime.submittingVideoScenes].map((n) => batch.items[String(n)]?.sceneId),
+            ...vidWatch.map((w) => w.sceneId),
+          ].filter(Boolean)
+          parts.push(`Veo: ${[...new Set(ids)].join(', ')}`)
+        }
+        if (runtime.activeDownloads.size > 0) {
+          const ids = [...runtime.activeDownloads.values()].map((d) => d.sceneId)
+          parts.push(`Download: ${ids.join(', ')}`)
+        }
+        if (runtime.reconciliationInProgress || runtime.reconciliationTargets.size > 0) {
+          const ids = [...runtime.reconciliationTargets.values()].map((t) => t.sceneId)
+          if (ids.length > 0) {
+            parts.push(`Reconciliação Flow: ${[...new Set(ids)].join(', ')}`)
+          } else if (runtime.reconciliationInProgress) {
+            parts.push('Reconciliação Flow')
+          }
+        }
+        if (parts.length > 0) {
+          batch.currentStageLabel = `Filas ativas — ${parts.join(' · ')}`
+        }
+      }
+
+      const nextPlanned = findNextQueuedScene(batch, latestFrames, latestVideos, batch.currentSceneNumber)
+      batch.nextSceneNumber = nextPlanned?.sceneNumber ?? null
+      batch.nextSceneId = nextPlanned?.sceneId ?? null
+      this.persistAndNotify(batch, latestFrames, latestVideos, scenesByNum, runtime)
+    }
+
+    const isSceneImageInFlight = (sceneNum: number): boolean =>
+      runtime.submittingImageScenes.has(sceneNum) ||
+      runtime.activeQcScenes.has(sceneNum) ||
+      [...runtime.watchdogJobs.values()].some(
+        (j) => j.kind === 'frame_image' && j.sceneNumber === sceneNum,
+      ) ||
+      [...runtime.reconciliationTargets.values()].some(
+        (t) => t.kind === 'frame_image' && t.sceneNumber === sceneNum,
+      ) ||
+      runtime.downloadQueue.some(
+        (d) =>
+          (d.kind === 'frame_image' || d.kind === 'recovered_frame_image') &&
+          d.sceneNumber === sceneNum,
+      ) ||
+      [...runtime.activeDownloads.values()].some(
+        (d) =>
+          (d.kind === 'frame_image' || d.kind === 'recovered_frame_image') &&
+          d.sceneNumber === sceneNum,
+      )
+
+    const isSceneVideoInFlight = (sceneNum: number): boolean =>
+      runtime.submittingVideoScenes.has(sceneNum) ||
+      [...runtime.watchdogJobs.values()].some(
+        (j) => j.kind === 'broll_video' && j.sceneNumber === sceneNum,
+      ) ||
+      [...runtime.reconciliationTargets.values()].some(
+        (t) => t.kind === 'broll_video' && t.sceneNumber === sceneNum,
+      ) ||
+      runtime.downloadQueue.some(
+        (d) =>
+          (d.kind === 'broll_video' || d.kind === 'recovered_broll_video') &&
+          d.sceneNumber === sceneNum,
+      ) ||
+      [...runtime.activeDownloads.values()].some(
+        (d) =>
+          (d.kind === 'broll_video' || d.kind === 'recovered_broll_video') &&
+          d.sceneNumber === sceneNum,
+      )
+
+    const markBrollReadyIfEligible = (
+      item: SceneFrameBatchItemState,
+      latestVideos: Map<number, AiStudioSceneAssetRecord>,
+    ): boolean => {
+      if (!autoChain || item.category !== 'NARRATIVE_BROLL') return false
+      if (isBrollVideoCompletedOnDisk(latestVideos.get(item.sceneNumber))) {
+        item.videoStatus = 'completed'
+        return false
+      }
+      if (
+        item.videoStatus === 'generating' ||
+        item.videoStatus === 'paused_needs_intervention' ||
+        item.videoStatus === 'error'
+      ) {
+        return false
+      }
+      item.videoStatus = 'ready_to_generate'
+      item.lastVideoError = null
+      item.lastVideoErrorCode = null
+      return true
+    }
+
+    const hasOtherPendingBatchWork = (excludeSceneNum?: number, excludeKind?: 'frame_image' | 'broll_video'): boolean => {
+      if (
+        runtime.submittingImageScenes.size > 0 ||
+        runtime.submittingVideoScenes.size > 0 ||
+        runtime.activeQcScenes.size > 0 ||
+        runtime.watchdogJobs.size > 0 ||
+        runtime.downloadQueue.length > 0 ||
+        runtime.activeDownloads.size > 0
+      ) {
+        return true
+      }
+      const latestFrames = getLatestFrameAssetMap(runId, ownerUserId)
+      const latestVideos = getLatestBrollVideoAssetMap(runId, ownerUserId)
+      for (const n of batch.orderedSceneNumbers) {
+        const it = batch.items[String(n)]
+        if (!it) continue
+        if (!(excludeSceneNum === n && excludeKind === 'frame_image')) {
+          if (
+            !isFrameApprovedAndValid(latestFrames.get(n)) &&
+            it.status !== 'approved' &&
+            it.status !== 'skipped_already_approved' &&
+            it.status !== 'cancelled' &&
+            it.status !== 'rejected' &&
+            it.status !== 'failed' &&
+            !(batch.approvalMode === 'guided' && it.status === 'waiting_human_approval')
+          ) {
+            return true
+          }
+        }
+        if (
+          autoChain &&
+          it.category === 'NARRATIVE_BROLL' &&
+          !(excludeSceneNum === n && excludeKind === 'broll_video')
+        ) {
+          if (
+            !isBrollVideoCompletedOnDisk(latestVideos.get(n)) &&
+            isFrameApprovedAndValid(latestFrames.get(n)) &&
+            it.videoStatus === 'ready_to_generate'
+          ) {
+            return true
+          }
+        }
+      }
+      return false
+    }
+
+    const applyReconciliationOutcome = (params: {
+      entry: AiStudioCostLedgerEntry
+      item: SceneFrameBatchItemState
+      sceneNum: number
+      isVideo: boolean
+      matchedJobId: string | null
+      reconciled: ReconciledLedgerFlowJobOutcome
+      latestFrames: Map<number, AiStudioSceneAssetRecord>
+      isPeriodicCheck?: boolean
+    }): void => {
+      const { entry, item, sceneNum, isVideo, matchedJobId, reconciled, latestFrames } = params
+      const providerJobId = reconciled.providerJobId
+      const nowMs = Date.now()
+      const nowIso = new Date(nowMs).toISOString()
+      const existingTarget = runtime.reconciliationTargets.get(entry.requestId) ?? null
+      const modelStr =
+        typeof entry.metadata?.model === 'string' && entry.metadata.model.trim()
+          ? entry.metadata.model.trim()
+          : null
+      const createdAtMs = Number.isFinite(Date.parse(entry.createdAt))
+        ? Date.parse(entry.createdAt)
+        : nowMs
+      const timeoutMs = isVideo
+        ? resolveFlowVideoPollTimeoutMs(modelStr, flowSceneService.getMaxPollTimeoutOverrideMs())
+        : resolveFlowImagePollTimeoutMs(flowSceneService.getMaxPollTimeoutOverrideMs())
+      const resolvedFlowProjectId =
+        reconciled.flowProjectId ||
+        existingTarget?.flowProjectId ||
+        (isVideo ? item.videoFlowProjectId : item.frameFlowProjectId) ||
+        null
+      const resolvedFlowProjectUrl =
+        reconciled.flowProjectUrl ||
+        existingTarget?.flowProjectUrl ||
+        buildFlowProjectUrl(resolvedFlowProjectId)
+      const resolvedStartFrameFileName =
+        reconciled.startFrameFileName || existingTarget?.startFrameFileName || null
+
+      if (resolvedFlowProjectId) {
+        if (isVideo) item.videoFlowProjectId = resolvedFlowProjectId
+        else item.frameFlowProjectId = resolvedFlowProjectId
+      }
+
+      const makeSnapshot = (
+        state: RemoteFlowJobReconciliationState,
+        attempts: number,
+        nextCheckAt: string | null,
+        summary: string,
+        remoteMediaId: string | null = null,
+      ): RemoteJobReconciliationSnapshot => ({
+        requestId: entry.requestId,
+        providerJobId,
+        kind: isVideo ? 'broll_video' : 'frame_image',
+        sceneNumber: sceneNum,
+        sceneId: item.sceneId,
+        flowProjectId: resolvedFlowProjectId,
+        flowProjectUrl: resolvedFlowProjectUrl,
+        startFrameFileName: resolvedStartFrameFileName,
+        state,
+        attempts,
+        lastCheckedAt: nowIso,
+        nextCheckAt,
+        summary,
+        remoteMediaId,
+        canSafelyResubmit: state === 'not_found' || state === 'definitively_failed',
+      })
+
+      const setItemSnapshot = (snap: RemoteJobReconciliationSnapshot | null) => {
+        if (isVideo) item.videoReconciliation = snap
+        else item.frameReconciliation = snap
+      }
+
+      if (
+        reconciled.outcome === 'still_running' ||
+        (reconciled.outcome === 'transient_error' && entry.status === 'reserved' && !existingTarget)
+      ) {
+        runtime.reconciliationTargets.delete(entry.requestId)
+        const isLowerPriority = isVideo && isLowerPriorityVideoModel(modelStr)
+        runtime.watchdogJobs.set(providerJobId, {
+          providerJobId,
+          requestId: entry.requestId,
+          jobId: matchedJobId,
+          kind: isVideo ? 'broll_video' : 'frame_image',
+          sceneNumber: sceneNum,
+          sceneId: item.sceneId,
+          model: modelStr,
+          isLowerPriority,
+          status: reconciled.outcome === 'still_running' ? 'running' : 'recovering',
+          submittedAt: entry.createdAt,
+          submittedAtMs: createdAtMs,
+          lastCheckedAt: nowIso,
+          timeoutMs,
+          recoveredFromUncertain: true,
+          stageLabel: isVideo
+            ? `Monitorando vídeo ${item.sceneId} ativo remotamente no Veo${isLowerPriority ? ' Lower Priority' : ''} (${providerJobId})`
+            : `Monitorando imagem ${item.sceneId} ativa remotamente no Flow (${providerJobId})`,
+          nextPollAtMs: nowMs + watchdogPollIntervalMs,
+          consecutivePollErrors: reconciled.outcome === 'transient_error' ? 1 : 0,
+          ledgerEntry: entry,
+        })
+        if (isVideo) {
+          item.videoStatus = 'generating'
+          item.videoProviderJobId = providerJobId
+          item.lastVideoError = null
+          item.lastVideoErrorCode = null
+        } else {
+          item.status = 'generating'
+          item.providerJobId = providerJobId
+          item.lastError = null
+        }
+        setItemSnapshot(
+          makeSnapshot(
+            reconciled.outcome === 'still_running' ? 'processing' : 'indeterminate',
+            (existingTarget?.attempts ?? 0) + 1,
+            null,
+            reconciled.summary,
+          ),
+        )
+        item.updatedAt = nowIso
+        batch.currentPhase = 'watchdog_reconciling'
+        pushActivity(batch, {
+          sceneNumber: sceneNum,
+          sceneId: item.sceneId,
+          phase: 'watchdog_reconciling',
+          message: `Watchdog detectou job remoto ativo (${providerJobId}) para ${item.sceneId} — acompanhando sem cancelar nem duplicar.`,
+        })
+        return
+      }
+
+      if (reconciled.outcome === 'ready_for_download') {
+        runtime.reconciliationTargets.delete(entry.requestId)
+        batch.recoveredJobsCount = (batch.recoveredJobsCount ?? 0) + 1
+        const recoveredMediaId =
+          reconciled.recoveredRemoteMediaId ??
+          (typeof reconciled.remoteJob.assets?.[0]?.metadata?.mediaId === 'string'
+            ? reconciled.remoteJob.assets[0].metadata.mediaId
+            : null)
+        if (isVideo) {
+          item.videoStatus = 'generating'
+          item.videoProviderJobId = providerJobId
+          if (recoveredMediaId) item.videoRemoteMediaId = recoveredMediaId
+          item.videoDownloadStatus = 'downloading'
+          item.lastVideoError = null
+          item.lastVideoErrorCode = null
+          setItemSnapshot(
+            makeSnapshot(
+              'completed',
+              (existingTarget?.attempts ?? 0) + 1,
+              null,
+              reconciled.summary,
+              recoveredMediaId,
+            ),
+          )
+          runtime.downloadQueue.push({
+            id: `dl-rec-vid-${providerJobId}`,
+            kind: 'recovered_broll_video',
+            sceneNumber: sceneNum,
+            sceneId: item.sceneId,
+            providerJobId,
+            remoteJob: reconciled.remoteJob,
+            recoveredRemoteMediaId: recoveredMediaId,
+            flowProjectId: resolvedFlowProjectId,
+            ledgerEntry: entry,
+            jobId: matchedJobId,
+            attempts: 0,
+          })
+        } else {
+          item.status = 'generating'
+          item.providerJobId = providerJobId
+          if (recoveredMediaId) item.frameRemoteMediaId = recoveredMediaId
+          item.frameDownloadStatus = 'downloading'
+          item.lastError = null
+          setItemSnapshot(
+            makeSnapshot(
+              'completed',
+              (existingTarget?.attempts ?? 0) + 1,
+              null,
+              reconciled.summary,
+              recoveredMediaId,
+            ),
+          )
+          runtime.downloadQueue.push({
+            id: `dl-rec-img-${providerJobId}`,
+            kind: 'recovered_frame_image',
+            sceneNumber: sceneNum,
+            sceneId: item.sceneId,
+            providerJobId,
+            remoteJob: reconciled.remoteJob,
+            recoveredRemoteMediaId: recoveredMediaId,
+            flowProjectId: resolvedFlowProjectId,
+            ledgerEntry: entry,
+            jobId: matchedJobId,
+            attempts: 0,
+          })
+        }
+        item.updatedAt = nowIso
+        pushActivity(batch, {
+          sceneNumber: sceneNum,
+          sceneId: item.sceneId,
+          phase: 'watchdog_reconciling',
+          message:
+            reconciled.recoverySource === 'google_flow_project_media'
+              ? `Reconciliação localizou mídia concluída no Google Flow (${recoveredMediaId ?? providerJobId}) para ${item.sceneId} — enfileirada para download automático sem duplicação.`
+              : `Watchdog recuperou job remoto já concluído (${providerJobId}) para ${item.sceneId} — enfileirado para download automático sem duplicação.`,
+        })
+        return
+      }
+
+      if (reconciled.outcome === 'not_found_released') {
+        runtime.reconciliationTargets.delete(entry.requestId)
+        if (isVideo) {
+          if (isFrameApprovedAndValid(latestFrames.get(sceneNum)) && autoChain) {
+            item.videoStatus = 'ready_to_generate'
+          }
+          item.videoProviderJobId = null
+          item.lastVideoError = null
+          item.lastVideoErrorCode = null
+        } else {
+          item.status = 'pending'
+          item.providerJobId = null
+          item.lastError = null
+        }
+        setItemSnapshot(
+          makeSnapshot(
+            'not_found',
+            (existingTarget?.attempts ?? 0) + 1,
+            null,
+            reconciled.summary,
+          ),
+        )
+        item.updatedAt = nowIso
+        pushActivity(batch, {
+          sceneNumber: sceneNum,
+          sceneId: item.sceneId,
+          phase: 'watchdog_reconciling',
+          message: `Reconciliação confirmou ausência do job ${providerJobId} no Google Flow para ${item.sceneId} — reserva liberada (0 cr.) e cena reenfileirada para reenvio seguro.`,
+        })
+        return
+      }
+
+      if (reconciled.outcome === 'failed_released') {
+        runtime.reconciliationTargets.delete(entry.requestId)
+        if (isVideo) {
+          if (isFrameApprovedAndValid(latestFrames.get(sceneNum)) && autoChain) {
+            item.videoStatus = 'ready_to_generate'
+          }
+          item.videoProviderJobId = null
+          item.lastVideoError = null
+          item.lastVideoErrorCode = null
+        } else {
+          item.status = 'pending'
+          item.providerJobId = null
+          item.lastError = null
+        }
+        setItemSnapshot(
+          makeSnapshot(
+            'definitively_failed',
+            (existingTarget?.attempts ?? 0) + 1,
+            null,
+            reconciled.summary,
+          ),
+        )
+        item.updatedAt = nowIso
+        pushActivity(batch, {
+          sceneNumber: sceneNum,
+          sceneId: item.sceneId,
+          phase: 'watchdog_reconciling',
+          message: `Reconciliação confirmou falha/cancelamento definitivo do job remoto (${providerJobId}) para ${item.sceneId} — reserva liberada (0 cr.) para nova tentativa segura.`,
+        })
+        return
+      }
+
+      if (reconciled.outcome === 'processing_in_flow') {
+        const attempts = (existingTarget?.attempts ?? 0) + 1
+        const canContinuePolling =
+          reconciled.supportsProjectInspection && attempts < MAX_PROCESSING_RECONCILIATION_ATTEMPTS
+        const nextCheckAtMs = nowMs + remoteReconciliationIntervalMs
+        const nextCheckAtIso = canContinuePolling ? new Date(nextCheckAtMs).toISOString() : null
+        const state: RemoteFlowJobReconciliationState = canContinuePolling
+          ? 'processing'
+          : 'indeterminate'
+        if (canContinuePolling) {
+          runtime.reconciliationTargets.set(entry.requestId, {
+            requestId: entry.requestId,
+            providerJobId,
+            jobId: matchedJobId,
+            kind: isVideo ? 'broll_video' : 'frame_image',
+            sceneNumber: sceneNum,
+            sceneId: item.sceneId,
+            flowProjectId: resolvedFlowProjectId,
+            flowProjectUrl: resolvedFlowProjectUrl,
+            startFrameFileName: resolvedStartFrameFileName,
+            model: modelStr,
+            isLowerPriority: isVideo && isLowerPriorityVideoModel(modelStr),
+            submittedAt: entry.createdAt,
+            lastCheckedAt: nowIso,
+            nextCheckAtMs,
+            attempts,
+            lastState: 'processing',
+            summary: reconciled.summary,
+            supportsProjectInspection: reconciled.supportsProjectInspection,
+            ledgerEntry: entry,
+          })
+        } else {
+          runtime.reconciliationTargets.delete(entry.requestId)
+        }
+        if (isVideo) {
+          item.videoStatus = 'paused_needs_intervention'
+          item.videoProviderJobId = providerJobId
+          item.lastVideoErrorCode = 'FLOW_GENERATION_TIMEOUT_EXISTS_IN_FLOW'
+          item.lastVideoError = reconciled.summary
+        } else {
+          item.status = 'failed'
+          item.providerJobId = providerJobId
+          item.lastError = `[FLOW_GENERATION_TIMEOUT_EXISTS_IN_FLOW] ${reconciled.summary}`
+        }
+        setItemSnapshot(makeSnapshot(state, attempts, nextCheckAtIso, reconciled.summary))
+        item.updatedAt = nowIso
+        if (!existingTarget || existingTarget.lastState !== state) {
+          pushActivity(batch, {
+            sceneNumber: sceneNum,
+            sceneId: item.sceneId,
+            phase: 'watchdog_reconciling',
+            message: canContinuePolling
+              ? `Reconciliação detectou ${item.sceneId} ainda em processamento no Google Flow (${providerJobId}) — nova verificação automática agendada sem bloquear a fila Veo.`
+              : `Reconciliação preservou ${item.sceneId} sem duplicar após ${attempts} verificações (${providerJobId}).`,
+          })
+        }
+        return
+      }
+
+      // timed_out_remote_exists ou transient_error pós-timeout -> fail-closed (indeterminate)
+      const attempts = (existingTarget?.attempts ?? 0) + 1
+      const otherWorkRemaining = hasOtherPendingBatchWork(
+        sceneNum,
+        isVideo ? 'broll_video' : 'frame_image',
+      )
+      const shouldScheduleRecheck =
+        reconciled.supportsProjectInspection &&
+        (otherWorkRemaining || attempts < MAX_INDETERMINATE_RECONCILIATION_ATTEMPTS_WHEN_IDLE) &&
+        attempts < MAX_PROCESSING_RECONCILIATION_ATTEMPTS
+      const nextCheckAtMs = nowMs + remoteReconciliationIntervalMs
+      const nextCheckAtIso = shouldScheduleRecheck ? new Date(nextCheckAtMs).toISOString() : null
+      if (shouldScheduleRecheck) {
+        runtime.reconciliationTargets.set(entry.requestId, {
+          requestId: entry.requestId,
+          providerJobId,
+          jobId: matchedJobId,
+          kind: isVideo ? 'broll_video' : 'frame_image',
+          sceneNumber: sceneNum,
+          sceneId: item.sceneId,
+          flowProjectId: resolvedFlowProjectId,
+          flowProjectUrl: resolvedFlowProjectUrl,
+          startFrameFileName: resolvedStartFrameFileName,
+          model: modelStr,
+          isLowerPriority: isVideo && isLowerPriorityVideoModel(modelStr),
+          submittedAt: entry.createdAt,
+          lastCheckedAt: nowIso,
+          nextCheckAtMs,
+          attempts,
+          lastState: 'indeterminate',
+          summary: reconciled.summary,
+          supportsProjectInspection: reconciled.supportsProjectInspection,
+          ledgerEntry: entry,
+        })
+      } else {
+        runtime.reconciliationTargets.delete(entry.requestId)
+      }
+
+      if (isVideo) {
+        item.videoStatus = 'paused_needs_intervention'
+        item.videoProviderJobId = providerJobId
+        item.lastVideoErrorCode = 'FLOW_GENERATION_TIMEOUT_EXISTS_IN_FLOW'
+        item.lastVideoError = reconciled.errorMessage
+      } else {
+        item.status = 'failed'
+        item.providerJobId = providerJobId
+        item.lastError = `[FLOW_GENERATION_TIMEOUT_EXISTS_IN_FLOW] ${reconciled.errorMessage}`
+      }
+      setItemSnapshot(makeSnapshot('indeterminate', attempts, nextCheckAtIso, reconciled.summary))
+      item.updatedAt = nowIso
+      if (!existingTarget) {
+        pushActivity(batch, {
+          sceneNumber: sceneNum,
+          sceneId: item.sceneId,
+          phase: isVideo ? 'broll_video_paused' : 'failed',
+          message: shouldScheduleRecheck
+            ? `Reconciliação preservou ${item.sceneId} sem duplicar (${providerJobId}) e agendou nova verificação no Google Flow — demais cenas e filas continuam.`
+            : `Watchdog preservou ${item.sceneId} sem duplicar (timeout no FlowPilot; resultado pode existir no Google Flow) — demais filas continuam.`,
+        })
+      }
+    }
+
+    const reconcileUncertainAndReservedJobsOnBoot = async () => {
+      // Primeiro vincula eventuais entradas sem providerJobId usando GET /jobs (evita duplicações após timeout de submit)
+      await flowSceneService
+        .reconcilePendingLedgerEntriesWithRemoteJobs(runId)
+        .catch(() => undefined)
+      const latestFrames = getLatestFrameAssetMap(runId, ownerUserId)
+      const latestVideos = getLatestBrollVideoAssetMap(runId, ownerUserId)
+      const candidates = aiStudioRepository
+        .listCostLedgerByRun(runId)
+        .filter(
+          (entry) =>
+            (entry.status === 'uncertain_needs_reconciliation' || entry.status === 'reserved') &&
+            Boolean(entry.providerJobId?.trim()) &&
+            (entry.toolName === 'flow_generate_broll' || entry.toolName === 'flow_generate_image') &&
+            entry.sceneNumber != null &&
+            batch.orderedSceneNumbers.includes(entry.sceneNumber),
+        )
+      const asyncJobs = defaultAiStudioAsyncJobManager.listJobsByRun(runId, ownerUserId)
+      const seenProviderJobIds = new Set<string>()
+
+      runtime.reconciliationInProgress = candidates.length > 0
+      try {
+        // Quando há >= 2 jobs incertos no mesmo projeto Google Flow, faz uma única inspeção compartilhada
+        // para não enfileirar várias navegações sequenciais no Chrome do FlowPilot durante o boot.
+        const sharedInspectionByProject = new Map<string, FlowProjectMediaInspection>()
+        const failedSharedInspectionProjects = new Set<string>()
+        if (flowSceneService.supportsRemoteProjectInspection()) {
+          const graphRec = aiStudioRepository.getVisualDependencyGraph(runId, ownerUserId)
+          const uncertainCountByProject = new Map<string, number>()
+          for (const entry of candidates) {
+            if (entry.status !== 'uncertain_needs_reconciliation') continue
+            const meta = (entry.metadata ?? {}) as Record<string, unknown>
+            const projId =
+              (typeof meta.flowProjectId === 'string' && meta.flowProjectId.trim()) ||
+              extractFlowProjectIdFromText(
+                typeof meta.providerErrorMessage === 'string' ? meta.providerErrorMessage : null,
+              ) ||
+              graphRec?.flowProjectId?.trim() ||
+              null
+            if (!projId) continue
+            uncertainCountByProject.set(projId, (uncertainCountByProject.get(projId) ?? 0) + 1)
+          }
+          for (const [projId, count] of uncertainCountByProject.entries()) {
+            if (count >= 2) {
+              const inspected = await flowSceneService.inspectRemoteFlowProject(projId, {
+                limit: 100,
+              })
+              if (inspected) {
+                sharedInspectionByProject.set(projId, inspected)
+              } else {
+                failedSharedInspectionProjects.add(projId)
+              }
+            }
+          }
+        }
+
+        for (const entry of candidates) {
+          const providerJobId = entry.providerJobId!.trim()
+          if (!providerJobId || seenProviderJobIds.has(providerJobId)) continue
+          seenProviderJobIds.add(providerJobId)
+
+          const sceneNum = entry.sceneNumber!
+          const item = batch.items[String(sceneNum)]
+          if (!item) continue
+          const isVideo = entry.toolName === 'flow_generate_broll'
+          if (
+            (isVideo && isBrollVideoCompletedOnDisk(latestVideos.get(sceneNum))) ||
+            (!isVideo && isFrameApprovedAndValid(latestFrames.get(sceneNum)))
+          ) {
+            continue
+          }
+
+          const matchedAsyncJob = asyncJobs.find((j) => j.requestId === entry.requestId) ?? null
+          const entryMeta = (entry.metadata ?? {}) as Record<string, unknown>
+          const entryProjId =
+            (typeof entryMeta.flowProjectId === 'string' && entryMeta.flowProjectId.trim()) ||
+            (isVideo ? item.videoFlowProjectId : item.frameFlowProjectId) ||
+            aiStudioRepository.getVisualDependencyGraph(runId, ownerUserId)?.flowProjectId?.trim() ||
+            null
+          const preloadedProjectInspection = entryProjId
+            ? sharedInspectionByProject.get(entryProjId) ?? null
+            : null
+          const reconciled = await flowSceneService.recoverOrReconcileLedgerFlowJob({
+            ledgerEntry: entry,
+            jobId: matchedAsyncJob?.jobId ?? null,
+            allowGoogleFlowProjectInspection:
+              !entryProjId || !failedSharedInspectionProjects.has(entryProjId),
+            preloadedProjectInspection,
+          })
+          applyReconciliationOutcome({
+            entry,
+            item,
+            sceneNum,
+            isVideo,
+            matchedJobId: matchedAsyncJob?.jobId ?? null,
+            reconciled,
+            latestFrames,
+          })
+        }
+      } finally {
+        runtime.reconciliationInProgress = false
+      }
+
+      if (candidates.length > 0) {
+        syncAndPersist(true)
+      }
+    }
+
+    const runDuePeriodicReconciliations = async (): Promise<boolean> => {
+      if (
+        control.cancelRequested ||
+        control.pauseRequested ||
+        hardPaused ||
+        runtime.reconciliationInProgress ||
+        runtime.reconciliationTargets.size === 0
+      ) {
+        return false
+      }
+      const nowMs = Date.now()
+      const dueTargets = [...runtime.reconciliationTargets.values()].filter(
+        (t) => nowMs >= t.nextCheckAtMs,
+      )
+      if (dueTargets.length === 0) return false
+
+      runtime.reconciliationInProgress = true
+      let checkedAny = false
+      try {
+        const latestFrames = getLatestFrameAssetMap(runId, ownerUserId)
+        const latestVideos = getLatestBrollVideoAssetMap(runId, ownerUserId)
+        const sharedInspectionByProject = new Map<string, FlowProjectMediaInspection>()
+        const failedSharedInspectionProjects = new Set<string>()
+        if (dueTargets.length >= 2 && flowSceneService.supportsRemoteProjectInspection()) {
+          const countByProj = new Map<string, number>()
+          for (const t of dueTargets) {
+            if (t.flowProjectId) {
+              countByProj.set(t.flowProjectId, (countByProj.get(t.flowProjectId) ?? 0) + 1)
+            }
+          }
+          for (const [projId, count] of countByProj.entries()) {
+            if (count >= 2) {
+              const inspected = await flowSceneService.inspectRemoteFlowProject(projId, {
+                limit: 100,
+              })
+              if (inspected) sharedInspectionByProject.set(projId, inspected)
+              else failedSharedInspectionProjects.add(projId)
+            }
+          }
+        }
+        for (const target of dueTargets) {
+          if (control.cancelRequested || control.pauseRequested || hardPaused) break
+          const freshEntry = aiStudioRepository.getCostLedgerByRequestId(target.requestId)
+          if (
+            !freshEntry ||
+            (freshEntry.status !== 'uncertain_needs_reconciliation' &&
+              freshEntry.status !== 'reserved')
+          ) {
+            runtime.reconciliationTargets.delete(target.requestId)
+            continue
+          }
+          const item = batch.items[String(target.sceneNumber)]
+          if (!item) {
+            runtime.reconciliationTargets.delete(target.requestId)
+            continue
+          }
+          const isVideo = target.kind === 'broll_video'
+          if (
+            (isVideo && isBrollVideoCompletedOnDisk(latestVideos.get(target.sceneNumber))) ||
+            (!isVideo && isFrameApprovedAndValid(latestFrames.get(target.sceneNumber)))
+          ) {
+            runtime.reconciliationTargets.delete(target.requestId)
+            continue
+          }
+          checkedAny = true
+          const preloadedProjectInspection = target.flowProjectId
+            ? sharedInspectionByProject.get(target.flowProjectId) ?? null
+            : null
+          const reconciled = await flowSceneService.recoverOrReconcileLedgerFlowJob({
+            ledgerEntry: freshEntry,
+            jobId: target.jobId,
+            allowGoogleFlowProjectInspection:
+              !target.flowProjectId || !failedSharedInspectionProjects.has(target.flowProjectId),
+            preloadedProjectInspection,
+          })
+          applyReconciliationOutcome({
+            entry: freshEntry,
+            item,
+            sceneNum: target.sceneNumber,
+            isVideo,
+            matchedJobId: target.jobId,
+            reconciled,
+            latestFrames,
+            isPeriodicCheck: true,
+          })
+        }
+      } finally {
+        runtime.reconciliationInProgress = false
+      }
+
+      if (checkedAny) {
+        syncAndPersist(true)
+      }
+      return checkedAny
+    }
+
+    const launchQcEvaluation = (sceneNum: number, asset: AiStudioSceneAssetRecord) => {
+      const item = batch.items[String(sceneNum)]
+      const sceneRow = getScenesMap().get(sceneNum)
+      if (!item || !sceneRow) return
+
+      runtime.activeQcScenes.add(sceneNum)
+      const isExistingPreCheck = item.attempts === 0
+      item.status = isExistingPreCheck ? 'evaluating_existing' : 'qc_reviewing'
+      item.updatedAt = new Date().toISOString()
+      batch.currentPhase = isExistingPreCheck ? 'evaluating_existing' : 'qc_reviewing'
+      batch.currentSceneNumber = sceneNum
+      batch.currentSceneId = item.sceneId
+      pushActivity(batch, {
+        sceneNumber: sceneNum,
+        sceneId: item.sceneId,
+        phase: item.status,
+        message: isExistingPreCheck
+          ? `QC avaliando frame existente v${asset.version} em paralelo antes de decidir por regeneração.`
+          : `QC avaliando frame recém-gerado v${asset.version} em paralelo.`,
+      })
+      syncAndPersist(true)
+
+      const attrs = sceneRow.attributes ?? {}
+      const pertinentRefIds = asStringList(attrs.referenceIds)
+      const participants = asStringList(attrs.participants)
+      const instruments = asStringList(attrs.instruments)
+
+      void flowSceneService
+        .evaluateExistingSceneFrameQc({
+          ownerUserId,
+          projectId: batch.projectId,
+          runId,
+          sceneNumber: sceneNum,
+          sceneId: item.sceneId,
+          asset,
+          promptUsed: sceneRow.flowPrompt || asset.promptUsed,
+          pertinentRefIds,
+          sceneCategory: item.category,
+          participants,
+          instruments,
+          autoApproveOnQcPass: batch.approvalMode === 'autonomous',
+          sceneFrameQcOverride: this.sceneFrameQcOverride,
+        })
+        .then(async (qcResult) => {
+          item.lastQcScore = qcResult.report.overallScore
+          item.lastQcSummary = qcResult.report.summary
+          item.lastQcRejectionReasons = qcResult.report.rejectionReasons
+          item.updatedAt = new Date().toISOString()
+          const latestVideos = getLatestBrollVideoAssetMap(runId, ownerUserId)
+
+          if (qcResult.decision === 'approved') {
+            item.status = batch.approvalMode === 'autonomous' ? 'approved' : 'waiting_human_approval'
+            item.lastError = null
+            const unlockedBroll =
+              batch.approvalMode === 'autonomous' && markBrollReadyIfEligible(item, latestVideos)
+            batch.currentPhase = unlockedBroll
+              ? 'ready_for_broll_video'
+              : batch.approvalMode === 'autonomous'
+                ? 'auto_approved'
+                : 'waiting_human_approval'
+            pushActivity(batch, {
+              sceneNumber: sceneNum,
+              sceneId: item.sceneId,
+              phase: batch.currentPhase,
+              message: unlockedBroll
+                ? `Frame ${item.sceneId} aprovado pelo QC (${qcResult.report.overallScore}/100) — liberado para fila de vídeos Veo.`
+                : batch.approvalMode === 'autonomous'
+                  ? `Frame ${item.sceneId} aprovado pelo QC (${qcResult.report.overallScore}/100) e travado.`
+                  : `Frame ${item.sceneId} aprovado pelo QC (${qcResult.report.overallScore}/100) — aguardando revisão humana.`,
+            })
+            return
+          }
+
+          const refreshedScene = getScenesMap().get(sceneNum) ?? sceneRow
+          const repairedPrompt = buildSceneFramePromptRepair(
+            refreshedScene.flowPrompt || '',
+            qcResult.report.rejectionReasons,
+            qcResult.correctedPrompt ?? qcResult.report.recommendedPromptPatch ?? null,
+          )
+          if (repairedPrompt && repairedPrompt !== (refreshedScene.flowPrompt || '').trim()) {
+            await withSerializedDbMutation(() => {
+              aiStudioRepository.updateStoryboardScenePrompt({
+                runId,
+                sceneNumber: sceneNum,
+                flowPrompt: repairedPrompt,
+              })
+            })
+            item.promptRevisedCount += 1
+          }
+
+          if (item.attempts < item.maxAttempts) {
+            item.status = 'pending'
+            item.lastError =
+              item.attempts === 0
+                ? `Frame existente reprovado pelo QC (${qcResult.report.overallScore}/100) — regenerando com ingredientes oficiais.`
+                : `QC reprovou tentativa ${item.attempts}/${item.maxAttempts}: ${qcResult.report.rejectionReasons.join('; ')}`
+            batch.currentPhase = 'retrying_after_rejection'
+            pushActivity(batch, {
+              sceneNumber: sceneNum,
+              sceneId: item.sceneId,
+              phase: 'retrying_after_rejection',
+              message: `Cena ${item.sceneId} reprovada pelo QC (${qcResult.report.overallScore}/100) — prompt corrigido e reenfileirada (${item.attempts + 1}/${item.maxAttempts}).`,
+            })
+          } else {
+            item.status = 'rejected'
+            item.lastError = `Reprovada pelo QC após ${item.attempts} tentativa(s): ${qcResult.report.rejectionReasons.join(' | ')}`
+            if (item.category === 'NARRATIVE_BROLL') {
+              item.videoStatus = 'waiting_approved_frame'
+              item.lastVideoErrorCode = 'BROLL_FRAME_REJECTED_BLOCKED'
+              item.lastVideoError = 'Vídeo B-roll bloqueado: frame inicial reprovado pelo QC visual.'
+            }
+            pushActivity(batch, {
+              sceneNumber: sceneNum,
+              sceneId: item.sceneId,
+              phase: 'waiting_human_approval',
+              message: `Cena ${item.sceneId} reprovada definitivamente após ${item.attempts} tentativa(s) — vídeo/LTX bloqueado; demais filas continuam.`,
+            })
+          }
+        })
+        .catch((err) => {
+          const msg = err instanceof Error ? err.message : String(err)
+          item.status = item.attempts < item.maxAttempts ? 'pending' : 'failed'
+          item.lastError = `[QC_ERROR] ${msg}`
+          item.updatedAt = new Date().toISOString()
+          pushActivity(batch, {
+            sceneNumber: sceneNum,
+            sceneId: item.sceneId,
+            phase: 'failed',
+            message: `Erro no QC visual de ${item.sceneId}: ${msg}`,
+          })
+        })
+        .finally(() => {
+          runtime.activeQcScenes.delete(sceneNum)
+          syncAndPersist(true)
+          wakeCoordinator()
+        })
+    }
+
+    const drainQcQueue = () => {
+      if (control.cancelRequested) return
+      const latestFrames = getLatestFrameAssetMap(runId, ownerUserId)
+      const latestVideos = getLatestBrollVideoAssetMap(runId, ownerUserId)
+      const maxParallelQc = 2
+
+      for (const sceneNum of batch.orderedSceneNumbers) {
+        if (runtime.activeQcScenes.size >= maxParallelQc) break
+        const item = batch.items[String(sceneNum)]
+        if (
+          !item ||
+          runtime.activeQcScenes.has(sceneNum) ||
+          runtime.submittingImageScenes.has(sceneNum) ||
+          [...runtime.watchdogJobs.values()].some(
+            (w) => w.kind === 'frame_image' && w.sceneNumber === sceneNum,
+          ) ||
+          item.status === 'approved' ||
+          item.status === 'skipped_already_approved' ||
+          item.status === 'cancelled' ||
+          item.status === 'rejected' ||
+          item.status === 'failed' ||
+          (batch.approvalMode === 'guided' && item.status === 'waiting_human_approval')
+        ) {
+          continue
+        }
+
+        const latestFrame = latestFrames.get(sceneNum) ?? null
+        if (!isFramePendingOnDisk(latestFrame) || !latestFrame) continue
+
+        const eligibility = evaluateSceneFrameLtx25Eligibility(latestFrame)
+        if (batch.approvalMode === 'autonomous' && eligibility.qcDecision === 'approved' && eligibility.allowed) {
+          aiStudioRepository.updateSceneAssetReview({
+            assetId: latestFrame.id,
+            approvalStatus: 'approved',
+            pilotQcAccepted: true,
+          })
+          item.status = 'approved'
+          item.lastError = null
+          item.updatedAt = new Date().toISOString()
+          const unlockedBroll = markBrollReadyIfEligible(item, latestVideos)
+          pushActivity(batch, {
+            sceneNumber: sceneNum,
+            sceneId: item.sceneId,
+            phase: unlockedBroll ? 'ready_for_broll_video' : 'auto_approved',
+            message: `Frame existente ${item.sceneId} já aprovado pelo QC — travado automaticamente.`,
+          })
+          syncAndPersist(true)
+          continue
+        }
+
+        if (eligibility.qcDecision === 'missing') {
+          launchQcEvaluation(sceneNum, latestFrame)
+        }
+      }
+    }
+
+    const runDownloadTask = async (task: PendingDownloadTask) => {
+      const item = batch.items[String(task.sceneNumber)]
+      if (!item) return
+      runtime.activeDownloads.set(task.id, task)
+      const isFrame = task.kind === 'frame_image' || task.kind === 'recovered_frame_image'
+      if (isFrame) {
+        item.frameDownloadStatus = 'downloading'
+        batch.currentPhase = 'downloading_frame'
+      } else {
+        item.videoDownloadStatus = 'downloading'
+        batch.currentPhase = 'downloading_broll_video'
+      }
+      item.updatedAt = new Date().toISOString()
+      syncAndPersist(true)
+
+      try {
+        if (task.kind === 'frame_image') {
+          const env = await flowSceneService.completeSceneInitialFrameDownload(
+            task.context,
+            task.remoteJob,
+            { runInlineQc: false },
+          )
+          const data = (env.data ?? {}) as { asset?: AiStudioSceneAssetRecord }
+          if (env.status !== 'ok' || !data.asset) {
+            throw new Error(env.error?.message || 'Falha ao baixar/validar frame gerado.')
+          }
+          if (typeof env.cost?.confirmedCredits === 'number') {
+            batch.creditsUsedInBatch = Number(
+              (batch.creditsUsedInBatch + env.cost.confirmedCredits).toFixed(4),
+            )
+          }
+          batch.imagesGeneratedInBatch += 1
+          batch.downloadedMediaCount = (batch.downloadedMediaCount ?? 0) + 1
+          item.latestAssetId = data.asset.id
+          item.latestVersion = data.asset.version
+          item.providerJobId = task.providerJobId
+          if (task.context.resolvedBoundFlowProjectId) {
+            item.frameFlowProjectId = task.context.resolvedBoundFlowProjectId
+          }
+          const frameMediaId =
+            (typeof task.remoteJob.assets?.[0]?.metadata?.mediaId === 'string' &&
+              task.remoteJob.assets[0].metadata.mediaId.trim()) ||
+            null
+          if (frameMediaId) item.frameRemoteMediaId = frameMediaId
+          item.frameReconciliation = null
+          item.frameDownloadStatus = 'downloaded'
+          item.status = 'qc_reviewing'
+          item.updatedAt = new Date().toISOString()
+          rateLimitBackoffsByImageScene.delete(task.sceneNumber)
+          pushActivity(batch, {
+            sceneNumber: task.sceneNumber,
+            sceneId: item.sceneId,
+            phase: 'downloading_frame',
+            message: `Frame ${item.sceneId} v${data.asset.version} baixado e validado — enviado para a fila de QC paralelo.`,
+          })
+          runtime.activeDownloads.delete(task.id)
+          syncAndPersist(true)
+          drainQcQueue()
+          wakeCoordinator()
+          return
+        }
+
+        if (task.kind === 'recovered_frame_image') {
+          const rec = await flowSceneService.completeRecoveredSceneFrameDownload({
+            ownerUserId,
+            projectId: batch.projectId,
+            runId,
+            sceneNumber: task.sceneNumber,
+            sceneId: item.sceneId,
+            ledgerEntry: task.ledgerEntry,
+            remoteJob: task.remoteJob,
+            recoveredRemoteMediaId: task.recoveredRemoteMediaId ?? null,
+            flowProjectId: task.flowProjectId ?? null,
+            jobId: task.jobId,
+          })
+          batch.creditsUsedInBatch = Number(
+            (batch.creditsUsedInBatch + rec.actualCredits).toFixed(4),
+          )
+          batch.imagesGeneratedInBatch += 1
+          batch.downloadedMediaCount = (batch.downloadedMediaCount ?? 0) + 1
+          item.latestAssetId = rec.asset.id
+          item.latestVersion = rec.asset.version
+          item.providerJobId = task.providerJobId
+          if (task.flowProjectId) item.frameFlowProjectId = task.flowProjectId
+          if (rec.remoteMediaId ?? task.recoveredRemoteMediaId) {
+            item.frameRemoteMediaId = rec.remoteMediaId ?? task.recoveredRemoteMediaId ?? null
+          }
+          item.frameReconciliation = null
+          item.frameDownloadStatus = 'downloaded'
+          item.status = 'qc_reviewing'
+          item.updatedAt = new Date().toISOString()
+          pushActivity(batch, {
+            sceneNumber: task.sceneNumber,
+            sceneId: item.sceneId,
+            phase: 'downloading_frame',
+            message: `Frame ${item.sceneId} recuperado pelo Watchdog e baixado — enviado para fila de QC.`,
+          })
+          runtime.activeDownloads.delete(task.id)
+          syncAndPersist(true)
+          drainQcQueue()
+          wakeCoordinator()
+          return
+        }
+
+        if (task.kind === 'broll_video') {
+          const env = await flowSceneService.completeBrollVideoDownload(task.context, task.remoteJob)
+          const data = (env.data ?? {}) as { asset?: AiStudioSceneAssetRecord }
+          if (env.status !== 'ok' || !data.asset) {
+            throw new Error(env.error?.message || 'Falha ao baixar/validar vídeo B-roll.')
+          }
+          if (typeof env.cost?.confirmedCredits === 'number') {
+            batch.creditsUsedInBatch = Number(
+              (batch.creditsUsedInBatch + env.cost.confirmedCredits).toFixed(4),
+            )
+          }
+          batch.videosGeneratedInBatch = (batch.videosGeneratedInBatch ?? 0) + 1
+          batch.downloadedMediaCount = (batch.downloadedMediaCount ?? 0) + 1
+          item.latestVideoAssetId = data.asset.id
+          item.latestVideoVersion = data.asset.version
+          item.videoProviderJobId = task.providerJobId
+          const vidFlowProjectId =
+            task.context.flowProjectId ||
+            (typeof data.asset.qcReport?.flowProjectId === 'string' &&
+              data.asset.qcReport.flowProjectId.trim()) ||
+            null
+          if (vidFlowProjectId) item.videoFlowProjectId = vidFlowProjectId
+          const vidRemoteMediaId =
+            (typeof data.asset.qcReport?.remoteMediaId === 'string' &&
+              data.asset.qcReport.remoteMediaId.trim()) ||
+            (typeof task.remoteJob.assets?.[0]?.metadata?.mediaId === 'string' &&
+              task.remoteJob.assets[0].metadata.mediaId.trim()) ||
+            null
+          if (vidRemoteMediaId) item.videoRemoteMediaId = vidRemoteMediaId
+          item.videoReconciliation = null
+          item.videoDownloadStatus = 'downloaded'
+          item.videoStatus = 'completed'
+          item.lastVideoError = null
+          item.lastVideoErrorCode = null
+          item.updatedAt = new Date().toISOString()
+          rateLimitBackoffsByVideoScene.delete(task.sceneNumber)
+          batch.currentPhase = 'broll_video_completed'
+          pushActivity(batch, {
+            sceneNumber: task.sceneNumber,
+            sceneId: item.sceneId,
+            phase: 'broll_video_completed',
+            message: `Vídeo B-roll ${item.sceneId} v${data.asset.version} baixado e validado tecnicamente.`,
+          })
+          return
+        }
+
+        if (task.kind === 'recovered_broll_video') {
+          const rec = await flowSceneService.completeRecoveredBrollVideoDownload({
+            ownerUserId,
+            projectId: batch.projectId,
+            runId,
+            sceneNumber: task.sceneNumber,
+            sceneId: item.sceneId,
+            ledgerEntry: task.ledgerEntry,
+            remoteJob: task.remoteJob,
+            recoveredRemoteMediaId: task.recoveredRemoteMediaId ?? null,
+            flowProjectId: task.flowProjectId ?? null,
+            autoApproveVideoOnComplete: batch.approvalMode === 'autonomous',
+            jobId: task.jobId,
+          })
+          batch.creditsUsedInBatch = Number(
+            (batch.creditsUsedInBatch + rec.actualCredits).toFixed(4),
+          )
+          batch.videosGeneratedInBatch = (batch.videosGeneratedInBatch ?? 0) + 1
+          batch.downloadedMediaCount = (batch.downloadedMediaCount ?? 0) + 1
+          item.latestVideoAssetId = rec.asset.id
+          item.latestVideoVersion = rec.asset.version
+          item.videoProviderJobId = task.providerJobId
+          const recFlowProjectId =
+            task.flowProjectId ||
+            (typeof rec.asset.qcReport?.flowProjectId === 'string' &&
+              rec.asset.qcReport.flowProjectId.trim()) ||
+            null
+          if (recFlowProjectId) item.videoFlowProjectId = recFlowProjectId
+          if (rec.remoteMediaId ?? task.recoveredRemoteMediaId) {
+            item.videoRemoteMediaId = rec.remoteMediaId ?? task.recoveredRemoteMediaId ?? null
+          }
+          item.videoReconciliation = null
+          item.videoDownloadStatus = 'downloaded'
+          item.videoStatus = 'completed'
+          item.lastVideoError = null
+          item.lastVideoErrorCode = null
+          item.updatedAt = new Date().toISOString()
+          batch.currentPhase = 'broll_video_completed'
+          pushActivity(batch, {
+            sceneNumber: task.sceneNumber,
+            sceneId: item.sceneId,
+            phase: 'broll_video_completed',
+            message: `Vídeo B-roll ${item.sceneId} recuperado pelo Watchdog (${task.providerJobId}), baixado e validado sem duplicação!`,
+          })
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        task.attempts += 1
+        if (task.attempts < 3 && !control.cancelRequested) {
+          pushActivity(batch, {
+            sceneNumber: task.sceneNumber,
+            sceneId: item.sceneId,
+            phase: isFrame ? 'downloading_frame' : 'downloading_broll_video',
+            message: `Falha transitória no download de ${item.sceneId} (tentativa ${task.attempts}/3) — retentando download sem regerar mídia: ${msg}`,
+          })
+          setTimeout(() => {
+            if (!control.cancelRequested) {
+              runtime.downloadQueue.push(task)
+              wakeCoordinator()
+            }
+          }, Math.min(2_000, rateLimitBaseBackoffMs > 0 ? 1_000 : 25))
+        } else {
+          runtime.downloadFailedCount += 1
+          if (isFrame) {
+            item.frameDownloadStatus = 'error'
+            item.status = 'failed'
+            item.lastError = `[DOWNLOAD_FAILED] ${msg}`
+          } else {
+            item.videoDownloadStatus = 'error'
+            item.videoStatus = 'paused_needs_intervention'
+            item.lastVideoErrorCode = 'DOWNLOAD_FAILED'
+            item.lastVideoError = `Vídeo gerado remotamente (${task.providerJobId}), mas download falhou após 3 tentativas: ${msg}`
+          }
+          item.updatedAt = new Date().toISOString()
+          pushActivity(batch, {
+            sceneNumber: task.sceneNumber,
+            sceneId: item.sceneId,
+            phase: 'failed',
+            message: `Falha definitiva no download de ${item.sceneId} (${task.providerJobId}): ${msg}`,
+          })
+        }
+      } finally {
+        runtime.activeDownloads.delete(task.id)
+        syncAndPersist(true)
+        wakeCoordinator()
+      }
+    }
+
+    const drainDownloadQueue = () => {
+      if (control.cancelRequested) return
+      const maxParallelDownloads = 2
+      while (runtime.downloadQueue.length > 0 && runtime.activeDownloads.size < maxParallelDownloads) {
+        const task = runtime.downloadQueue.shift()!
+        void runDownloadTask(task)
+      }
+    }
+
+    const pollWatchdogJobs = async () => {
+      if (runtime.watchdogJobs.size === 0) return
+      const nowMs = Date.now()
+      const dueJobs = [...runtime.watchdogJobs.values()].filter((w) => nowMs >= w.nextPollAtMs)
+      if (dueJobs.length === 0) return
+
+      await Promise.all(
+        dueJobs.map(async (wj) => {
+          const item = batch.items[String(wj.sceneNumber)]
+          const pollRes = await flowSceneService.pollRemoteFlowJob(wj.providerJobId)
+          const checkedMs = Date.now()
+          wj.lastCheckedAt = new Date(checkedMs).toISOString()
+
+          if (!pollRes.ok) {
+            if (pollRes.notFound) {
+              runtime.watchdogJobs.delete(wj.providerJobId)
+              const isVideo = wj.kind === 'broll_video'
+              await withSerializedDbMutation(() => {
+                aiStudioRepository.updateCostLedgerEntryStatus({
+                  requestId: wj.requestId,
+                  status: 'released',
+                  actualCredits: 0,
+                  ...(isVideo ? { generatedVideosCount: 0 } : { generatedImagesCount: 0 }),
+                  errorCode: 'FLOW_JOB_NOT_FOUND',
+                })
+              })
+              if (item) {
+                if (isVideo) {
+                  item.videoStatus =
+                    (item.videoAttempts ?? 1) < (item.maxVideoAttempts ?? 2)
+                      ? 'ready_to_generate'
+                      : 'error'
+                  item.lastVideoErrorCode = 'FLOW_JOB_NOT_FOUND'
+                  item.lastVideoError = `Job remoto ${wj.providerJobId} não encontrado no FlowPilot.`
+                } else {
+                  item.status = item.attempts < item.maxAttempts ? 'pending' : 'failed'
+                  item.lastError = `[FLOW_JOB_NOT_FOUND] Job remoto ${wj.providerJobId} não encontrado.`
+                }
+                item.updatedAt = wj.lastCheckedAt
+              }
+              return
+            }
+
+            wj.consecutivePollErrors += 1
+            const backoffMs = Math.min(
+              30_000,
+              Math.max(watchdogPollIntervalMs, 1_000) * Math.min(6, wj.consecutivePollErrors),
+            )
+            wj.nextPollAtMs = checkedMs + backoffMs
+            wj.stageLabel = pollRes.rateLimited
+              ? `Rate limit ao consultar ${wj.sceneId} (${wj.providerJobId}) — aguardando ${Math.round(backoffMs / 1000)}s`
+              : `Reconectando consulta remota de ${wj.sceneId} (${wj.providerJobId})`
+            return
+          }
+
+          wj.consecutivePollErrors = 0
+          const remoteJob = pollRes.job
+
+          if (remoteJob.status === 'completed' && remoteJob.assets && remoteJob.assets.length > 0) {
+            runtime.watchdogJobs.delete(wj.providerJobId)
+            if (wj.kind === 'frame_image') {
+              if (wj.frameContext) {
+                runtime.downloadQueue.push({
+                  id: `dl-img-${wj.providerJobId}`,
+                  kind: 'frame_image',
+                  sceneNumber: wj.sceneNumber,
+                  sceneId: wj.sceneId,
+                  providerJobId: wj.providerJobId,
+                  remoteJob,
+                  context: wj.frameContext,
+                  attempts: 0,
+                })
+              } else if (wj.ledgerEntry) {
+                runtime.downloadQueue.push({
+                  id: `dl-rec-img-${wj.providerJobId}`,
+                  kind: 'recovered_frame_image',
+                  sceneNumber: wj.sceneNumber,
+                  sceneId: wj.sceneId,
+                  providerJobId: wj.providerJobId,
+                  remoteJob,
+                  ledgerEntry: wj.ledgerEntry,
+                  jobId: wj.jobId,
+                  attempts: 0,
+                })
+              }
+            } else if (wj.videoContext) {
+              runtime.downloadQueue.push({
+                id: `dl-vid-${wj.providerJobId}`,
+                kind: 'broll_video',
+                sceneNumber: wj.sceneNumber,
+                sceneId: wj.sceneId,
+                providerJobId: wj.providerJobId,
+                remoteJob,
+                context: wj.videoContext,
+                attempts: 0,
+              })
+            } else if (wj.ledgerEntry) {
+              runtime.downloadQueue.push({
+                id: `dl-rec-vid-${wj.providerJobId}`,
+                kind: 'recovered_broll_video',
+                sceneNumber: wj.sceneNumber,
+                sceneId: wj.sceneId,
+                providerJobId: wj.providerJobId,
+                remoteJob,
+                ledgerEntry: wj.ledgerEntry,
+                jobId: wj.jobId,
+                attempts: 0,
+              })
+            }
+            drainDownloadQueue()
+            wakeCoordinator()
+            return
+          }
+
+          if (remoteJob.status === 'failed' || remoteJob.status === 'cancelled') {
+            runtime.watchdogJobs.delete(wj.providerJobId)
+            const isVideo = wj.kind === 'broll_video'
+            const errText = remoteJob.errorMessage || `Job remoto ${remoteJob.status}`
+
+            if (
+              remoteJob.status === 'failed' &&
+              /generation_timeout|did\s+not\s+finish.*30\s+minutes|exists\s+in\s+flow/i.test(errText)
+            ) {
+              const timeoutExistsCode = 'FLOW_GENERATION_TIMEOUT_EXISTS_IN_FLOW'
+              const resolvedFlowProjectId =
+                remoteJob.flowProjectId?.trim() ||
+                wj.videoContext?.flowProjectId?.trim() ||
+                wj.frameContext?.resolvedBoundFlowProjectId?.trim() ||
+                extractFlowProjectIdFromText(errText) ||
+                (isVideo ? item?.videoFlowProjectId : item?.frameFlowProjectId) ||
+                null
+              const resolvedFlowProjectUrl = buildFlowProjectUrl(resolvedFlowProjectId)
+              const resolvedStartFrameFileName =
+                remoteJob.startFrameFileName?.trim() ||
+                wj.videoContext?.startFrameFileName?.trim() ||
+                null
+              const supportsInspection = flowSceneService.supportsRemoteProjectInspection()
+              await withSerializedDbMutation(() => {
+                aiStudioRepository.updateCostLedgerEntryStatus({
+                  requestId: wj.requestId,
+                  status: 'uncertain_needs_reconciliation',
+                  actualCredits: null,
+                  ...(isVideo ? { generatedVideosCount: 1 } : { generatedImagesCount: 1 }),
+                  errorCode: timeoutExistsCode,
+                  metadataPatch: {
+                    providerErrorMessage: errText,
+                    ...(resolvedFlowProjectId ? { flowProjectId: resolvedFlowProjectId } : {}),
+                    ...(resolvedFlowProjectUrl ? { flowProjectUrl: resolvedFlowProjectUrl } : {}),
+                    ...(resolvedStartFrameFileName
+                      ? { startFrameFileName: resolvedStartFrameFileName }
+                      : {}),
+                    reconciliationState: supportsInspection ? 'processing' : 'indeterminate',
+                    reconciliationLastCheckedAt: wj.lastCheckedAt,
+                  },
+                })
+              })
+              if (wj.jobId) {
+                await defaultAiStudioAsyncJobManager
+                  .failJob({
+                    jobId: wj.jobId,
+                    errorCode: timeoutExistsCode,
+                    errorMessage: errText,
+                    providerJobId: wj.providerJobId,
+                  })
+                  .catch(() => undefined)
+              }
+              if (item) {
+                const nextCheckAtMs = checkedMs + remoteReconciliationIntervalMs
+                const nextCheckAtIso = supportsInspection
+                  ? new Date(nextCheckAtMs).toISOString()
+                  : null
+                const summary = supportsInspection
+                  ? `Timeout de 30 min no FlowPilot (${wj.providerJobId}). Atlas consultará automaticamente o projeto no Google Flow para recuperar ou liberar sem duplicar.`
+                  : `Tempo limite de 30 min no FlowPilot (vídeo pode já existir no Google Flow; não duplicado): ${errText}`
+                const snap: RemoteJobReconciliationSnapshot = {
+                  requestId: wj.requestId,
+                  providerJobId: wj.providerJobId,
+                  kind: wj.kind,
+                  sceneNumber: wj.sceneNumber,
+                  sceneId: wj.sceneId,
+                  flowProjectId: resolvedFlowProjectId,
+                  flowProjectUrl: resolvedFlowProjectUrl,
+                  startFrameFileName: resolvedStartFrameFileName,
+                  state: supportsInspection ? 'processing' : 'indeterminate',
+                  attempts: 0,
+                  lastCheckedAt: wj.lastCheckedAt,
+                  nextCheckAt: nextCheckAtIso,
+                  summary,
+                  remoteMediaId: null,
+                  canSafelyResubmit: false,
+                }
+                if (isVideo) {
+                  item.videoStatus = 'paused_needs_intervention'
+                  if (resolvedFlowProjectId) item.videoFlowProjectId = resolvedFlowProjectId
+                  item.videoReconciliation = snap
+                  item.lastVideoErrorCode = timeoutExistsCode
+                  item.lastVideoError = summary
+                } else {
+                  item.status = 'failed'
+                  if (resolvedFlowProjectId) item.frameFlowProjectId = resolvedFlowProjectId
+                  item.frameReconciliation = snap
+                  item.lastError = `[${timeoutExistsCode}] ${summary}`
+                }
+                if (supportsInspection) {
+                  const freshLedger = aiStudioRepository.getCostLedgerByRequestId(wj.requestId)
+                  if (freshLedger) {
+                    runtime.reconciliationTargets.set(wj.requestId, {
+                      requestId: wj.requestId,
+                      providerJobId: wj.providerJobId,
+                      jobId: wj.jobId,
+                      kind: wj.kind,
+                      sceneNumber: wj.sceneNumber,
+                      sceneId: wj.sceneId,
+                      flowProjectId: resolvedFlowProjectId,
+                      flowProjectUrl: resolvedFlowProjectUrl,
+                      startFrameFileName: resolvedStartFrameFileName,
+                      model: wj.model,
+                      isLowerPriority: wj.isLowerPriority,
+                      submittedAt: wj.submittedAt,
+                      lastCheckedAt: wj.lastCheckedAt,
+                      nextCheckAtMs,
+                      attempts: 0,
+                      lastState: 'processing',
+                      summary,
+                      supportsProjectInspection: true,
+                      ledgerEntry: freshLedger,
+                    })
+                  }
+                }
+                item.updatedAt = wj.lastCheckedAt
+                pushActivity(batch, {
+                  sceneNumber: wj.sceneNumber,
+                  sceneId: wj.sceneId,
+                  phase: supportsInspection
+                    ? 'watchdog_reconciling'
+                    : isVideo
+                      ? 'broll_video_paused'
+                      : 'failed',
+                  message: supportsInspection
+                    ? `Timeout de 30 min em ${wj.sceneId} (${wj.providerJobId}) — reconciliação automática no Google Flow agendada sem bloquear a fila Veo.`
+                    : `Watchdog pausou apenas ${wj.sceneId} sem duplicar (timeout 30 min no FlowPilot) — demais filas continuam.`,
+                })
+              }
+              wakeCoordinator()
+              return
+            }
+
+            const isAttachmentFailure =
+              !isVideo && /references_not_attached|anexad|upload.*ingred/i.test(errText)
+            const errCode = isVideo
+              ? 'FLOW_VIDEO_GENERATION_FAILED'
+              : isAttachmentFailure
+                ? 'FLOW_INGREDIENTS_ATTACHMENT_FAILED'
+                : 'FLOW_GENERATION_FAILED'
+            await withSerializedDbMutation(() => {
+              aiStudioRepository.updateCostLedgerEntryStatus({
+                requestId: wj.requestId,
+                status: 'released',
+                actualCredits: 0,
+                ...(isVideo ? { generatedVideosCount: 0 } : { generatedImagesCount: 0 }),
+                errorCode: errCode,
+                metadataPatch: { providerErrorMessage: errText },
+              })
+            })
+            if (wj.jobId) {
+              await defaultAiStudioAsyncJobManager
+                .failJob({
+                  jobId: wj.jobId,
+                  errorCode: errCode,
+                  errorMessage: errText,
+                  providerJobId: wj.providerJobId,
+                })
+                .catch(() => undefined)
+            }
+            if (item) {
+              if (isVideo) {
+                item.lastVideoErrorCode = errCode
+                item.lastVideoError = `[${errCode}] ${errText}`
+                item.videoStatus =
+                  (item.videoAttempts ?? 1) < (item.maxVideoAttempts ?? 2)
+                    ? 'ready_to_generate'
+                    : 'error'
+              } else {
+                item.lastError = `[${errCode}] ${errText}`
+                item.status = item.attempts < item.maxAttempts ? 'pending' : 'failed'
+              }
+              item.updatedAt = wj.lastCheckedAt
+              pushActivity(batch, {
+                sceneNumber: wj.sceneNumber,
+                sceneId: wj.sceneId,
+                phase: 'failed',
+                message: `Falha remota em ${wj.sceneId} (${wj.providerJobId}): ${errText} — demais filas continuam.`,
+              })
+            }
+            wakeCoordinator()
+            return
+          }
+
+          const elapsedMs = checkedMs - wj.submittedAtMs
+          if (elapsedMs >= wj.timeoutMs) {
+            runtime.watchdogJobs.delete(wj.providerJobId)
+            const isVideo = wj.kind === 'broll_video'
+            const timeoutCode = isVideo ? 'FLOW_VIDEO_POLL_TIMEOUT' : 'FLOW_POLL_TIMEOUT'
+            const resolvedFlowProjectId =
+              remoteJob.flowProjectId?.trim() ||
+              wj.videoContext?.flowProjectId?.trim() ||
+              wj.frameContext?.resolvedBoundFlowProjectId?.trim() ||
+              (isVideo ? item?.videoFlowProjectId : item?.frameFlowProjectId) ||
+              null
+            const resolvedFlowProjectUrl = buildFlowProjectUrl(resolvedFlowProjectId)
+            const resolvedStartFrameFileName =
+              remoteJob.startFrameFileName?.trim() ||
+              wj.videoContext?.startFrameFileName?.trim() ||
+              null
+            const supportsInspection = flowSceneService.supportsRemoteProjectInspection()
+            const timeoutMsg = `Tempo limite (${Math.max(1, Math.round(wj.timeoutMs / 60_000))} min) atingido para ${wj.sceneId} (${wj.providerJobId}). Job remoto preservado para reconciliação automática sem duplicação.`
+            await withSerializedDbMutation(() => {
+              aiStudioRepository.updateCostLedgerEntryStatus({
+                requestId: wj.requestId,
+                status: 'uncertain_needs_reconciliation',
+                actualCredits: null,
+                ...(isVideo ? { generatedVideosCount: 1 } : { generatedImagesCount: 1 }),
+                errorCode: timeoutCode,
+                metadataPatch: {
+                  watchdogTimeoutAt: wj.lastCheckedAt,
+                  timeoutMs: wj.timeoutMs,
+                  ...(resolvedFlowProjectId ? { flowProjectId: resolvedFlowProjectId } : {}),
+                  ...(resolvedFlowProjectUrl ? { flowProjectUrl: resolvedFlowProjectUrl } : {}),
+                  ...(resolvedStartFrameFileName
+                    ? { startFrameFileName: resolvedStartFrameFileName }
+                    : {}),
+                  reconciliationState: supportsInspection ? 'processing' : 'indeterminate',
+                  reconciliationLastCheckedAt: wj.lastCheckedAt,
+                },
+              })
+            })
+            if (wj.jobId) {
+              await defaultAiStudioAsyncJobManager
+                .failJob({
+                  jobId: wj.jobId,
+                  errorCode: timeoutCode,
+                  errorMessage: timeoutMsg,
+                  providerJobId: wj.providerJobId,
+                })
+                .catch(() => undefined)
+            }
+            if (item) {
+              const nextCheckAtMs = checkedMs + remoteReconciliationIntervalMs
+              const snap: RemoteJobReconciliationSnapshot = {
+                requestId: wj.requestId,
+                providerJobId: wj.providerJobId,
+                kind: wj.kind,
+                sceneNumber: wj.sceneNumber,
+                sceneId: wj.sceneId,
+                flowProjectId: resolvedFlowProjectId,
+                flowProjectUrl: resolvedFlowProjectUrl,
+                startFrameFileName: resolvedStartFrameFileName,
+                state: supportsInspection ? 'processing' : 'indeterminate',
+                attempts: 0,
+                lastCheckedAt: wj.lastCheckedAt,
+                nextCheckAt: supportsInspection ? new Date(nextCheckAtMs).toISOString() : null,
+                summary: timeoutMsg,
+                remoteMediaId: null,
+                canSafelyResubmit: false,
+              }
+              if (isVideo) {
+                item.videoStatus = 'paused_needs_intervention'
+                if (resolvedFlowProjectId) item.videoFlowProjectId = resolvedFlowProjectId
+                item.videoReconciliation = snap
+                item.lastVideoErrorCode = timeoutCode
+                item.lastVideoError = timeoutMsg
+              } else {
+                item.status = 'failed'
+                if (resolvedFlowProjectId) item.frameFlowProjectId = resolvedFlowProjectId
+                item.frameReconciliation = snap
+                item.lastError = `[${timeoutCode}] ${timeoutMsg}`
+              }
+              if (supportsInspection) {
+                const freshLedger = aiStudioRepository.getCostLedgerByRequestId(wj.requestId)
+                if (freshLedger) {
+                  runtime.reconciliationTargets.set(wj.requestId, {
+                    requestId: wj.requestId,
+                    providerJobId: wj.providerJobId,
+                    jobId: wj.jobId,
+                    kind: wj.kind,
+                    sceneNumber: wj.sceneNumber,
+                    sceneId: wj.sceneId,
+                    flowProjectId: resolvedFlowProjectId,
+                    flowProjectUrl: resolvedFlowProjectUrl,
+                    startFrameFileName: resolvedStartFrameFileName,
+                    model: wj.model,
+                    isLowerPriority: wj.isLowerPriority,
+                    submittedAt: wj.submittedAt,
+                    lastCheckedAt: wj.lastCheckedAt,
+                    nextCheckAtMs,
+                    attempts: 0,
+                    lastState: 'processing',
+                    summary: timeoutMsg,
+                    supportsProjectInspection: true,
+                    ledgerEntry: freshLedger,
+                  })
+                }
+              }
+              item.updatedAt = wj.lastCheckedAt
+              pushActivity(batch, {
+                sceneNumber: wj.sceneNumber,
+                sceneId: wj.sceneId,
+                phase: supportsInspection
+                  ? 'watchdog_reconciling'
+                  : isVideo
+                    ? 'broll_video_paused'
+                    : 'failed',
+                message: timeoutMsg,
+              })
+            }
+            wakeCoordinator()
+            return
+          }
+
+          wj.status = remoteJob.status === 'queued' ? 'queued' : 'running'
+          wj.stageLabel =
+            remoteJob.stageLabel ||
+            (wj.kind === 'broll_video'
+              ? `Veo${wj.isLowerPriority ? ' Lower Priority' : ''} processando ${wj.sceneId} (${formatShortElapsed(elapsedMs / 1000)})`
+              : `Google Flow gerando frame ${wj.sceneId} (${formatShortElapsed(elapsedMs / 1000)})`)
+          wj.nextPollAtMs = checkedMs + watchdogPollIntervalMs
+        }),
+      )
+
+      syncAndPersist(true)
+    }
+
+    const pickNextImageSceneToSubmit = (): number | null => {
+      const nowMs = Date.now()
+      const latestFrames = getLatestFrameAssetMap(runId, ownerUserId)
+      const scenesByNum = getScenesMap()
+      for (const sceneNum of batch.orderedSceneNumbers) {
+        const item = batch.items[String(sceneNum)]
+        const sceneRow = scenesByNum.get(sceneNum)
+        if (!item || !sceneRow) continue
+        if (isFrameApprovedAndValid(latestFrames.get(sceneNum))) continue
+        if (isFramePendingOnDisk(latestFrames.get(sceneNum))) continue
+        if (isSceneImageInFlight(sceneNum)) continue
+        if (
+          item.status === 'approved' ||
+          item.status === 'skipped_already_approved' ||
+          item.status === 'cancelled' ||
+          item.status === 'rejected' ||
+          item.status === 'failed' ||
+          (batch.approvalMode === 'guided' && item.status === 'waiting_human_approval')
+        ) {
+          continue
+        }
+        const cooldownUntil = imageCooldownUntilByScene.get(sceneNum) ?? 0
+        if (nowMs < cooldownUntil) continue
+        return sceneNum
+      }
+      return null
+    }
+
+    const submitImageScene = async (sceneNum: number) => {
+      const item = batch.items[String(sceneNum)]
+      const sceneRow = getScenesMap().get(sceneNum)
+      if (!item || !sceneRow) return
+
+      runtime.submittingImageScenes.add(sceneNum)
+      try {
+        const uncertain = aiStudioRepository.findBlockingUncertainJob({
+          runId,
+          toolName: 'flow_generate_image',
+          sceneNumber: sceneNum,
+        })
+        if (uncertain) {
+          if (uncertain.providerJobId?.trim()) {
+            const latestFrames = getLatestFrameAssetMap(runId, ownerUserId)
+            const rec = await flowSceneService.recoverOrReconcileLedgerFlowJob({
+              ledgerEntry: uncertain,
+              allowGoogleFlowProjectInspection: true,
+            })
+            applyReconciliationOutcome({
+              entry: uncertain,
+              item,
+              sceneNum,
+              isVideo: false,
+              matchedJobId: null,
+              reconciled: rec,
+              latestFrames,
+            })
+            if (rec.outcome === 'ready_for_download') {
+              drainDownloadQueue()
+              syncAndPersist(true)
+              return
+            }
+            if (rec.outcome !== 'failed_released' && rec.outcome !== 'not_found_released') {
+              syncAndPersist(true)
+              return
+            }
+          } else {
+            item.status = 'failed'
+            item.lastError = `Job anterior incerto (${uncertain.requestId}) impede reenvio duplicado; reconcilie antes.`
+            item.updatedAt = new Date().toISOString()
+            syncAndPersist(true)
+            return
+          }
+        }
+
+        const attrs = sceneRow.attributes ?? {}
+        const pertinentRefIds = asStringList(attrs.referenceIds)
+        const participants = asStringList(attrs.participants)
+        const instruments = asStringList(attrs.instruments)
+
+        const prePlan = flowSceneService.prepareSceneFrameDispatchPlan({
+          ownerUserId,
+          projectId: batch.projectId,
+          runId,
+          sceneNumber: sceneNum,
+          sceneId: item.sceneId,
+          prompt: sceneRow.flowPrompt || '',
+          pertinentRefIds,
+          sceneCategory: item.category,
+          participants,
+          instruments,
+        })
+        if (!prePlan.allowed) {
+          item.status = 'failed'
+          item.lastError = `[${prePlan.errorCode}] ${prePlan.message}`
+          if (item.category === 'NARRATIVE_BROLL') {
+            item.videoStatus = 'waiting_approved_frame'
+            item.lastVideoErrorCode = prePlan.errorCode
+            item.lastVideoError = `Vídeo bloqueado: ${prePlan.message}`
+          }
+          item.updatedAt = new Date().toISOString()
+          pushActivity(batch, {
+            sceneNumber: sceneNum,
+            sceneId: item.sceneId,
+            phase: 'failed',
+            message: `Bloqueio preventivo de continuidade visual: ${prePlan.message}`,
+          })
+          syncAndPersist(true)
+          return
+        }
+
+        const run = aiStudioRepository.getRun(runId)!
+        const resolvedAspectRatio =
+          run.aspectRatio === '9:16' || run.aspectRatio === '1:1' ? run.aspectRatio : '16:9'
+        const selectedModel = run.imageModel?.trim() || DEFAULT_AI_STUDIO_IMAGE_MODEL
+
+        item.attempts += 1
+        item.status = 'generating'
+        item.frameDownloadStatus = 'idle'
+        item.lastError = null
+        item.updatedAt = new Date().toISOString()
+        batch.currentSceneNumber = sceneNum
+        batch.currentSceneId = item.sceneId
+        batch.currentPhase = item.attempts > 1 ? 'retrying_after_rejection' : 'generating'
+        pushActivity(batch, {
+          sceneNumber: sceneNum,
+          sceneId: item.sceneId,
+          phase: batch.currentPhase,
+          message: `Submetendo frame ${item.sceneId} com ${prePlan.selectedIngredients.length} ingrediente(s) (${prePlan.selectedIngredients.map((i) => i.alias).join(', ')}) — tentativa ${item.attempts}/${item.maxAttempts}.`,
+        })
+        syncAndPersist(true)
+
+        const requestId = `framebatch-${batch.batchId.slice(0, 12)}-s${sceneNum}-a${item.attempts}-${Date.now()}`
+        defaultAiStudioAsyncJobManager.clearRunCancellationFlag(runId)
+        aiStudioRepository.updateRunStatus(runId, {
+          status: 'producing',
+          productionState: 'generating',
+          lastCheckpointStep: `frame_batch_generating_${item.sceneId}`,
+          errorMessage: null,
+        })
+        lastProviderSubmitAtMs = Date.now()
+
+        const submitRes = await flowSceneService.submitSceneInitialFrameAsync({
+          requestId,
+          ownerUserId,
+          projectId: batch.projectId,
+          runId,
+          sceneNumber: sceneNum,
+          sceneId: item.sceneId,
+          prompt: sceneRow.flowPrompt,
+          pertinentRefIds,
+          sceneCategory: item.category,
+          participants,
+          instruments,
+          imageModel: selectedModel,
+          aspectRatio: resolvedAspectRatio,
+          uploadRightsConsented: true,
+          expectedFreeOnly: Boolean(batch.startedWithFreeModality),
+          autoApproveOnQcPass: batch.approvalMode === 'autonomous',
+          allowBusyRemoteJob: runtime.providerMaxConcurrency > 1,
+        })
+
+        if (!submitRes.ok) {
+          const errCode = submitRes.envelope.error?.code ?? ''
+          const errMsg = submitRes.envelope.error?.message ?? ''
+          if (submitRes.envelope.jobId) item.currentJobId = submitRes.envelope.jobId
+
+          if (isAccountOrHardPauseError(errCode)) {
+            item.attempts = Math.max(0, item.attempts - 1)
+            item.status = 'pending'
+            item.lastError = `[${errCode}] ${errMsg}`
+            item.updatedAt = new Date().toISOString()
+            hardPaused = true
+            batch.status = 'paused'
+            batch.currentPhase = 'paused'
+            batch.currentSceneNumber = null
+            batch.currentSceneId = null
+            batch.pausedAt = new Date().toISOString()
+            batch.errorMessage = `[${errCode}] ${errMsg}`
+            batch.currentStageLabel =
+              errCode === 'FREE_MODALITY_BECAME_PAID' || errCode === 'FREE_MODALITY_UNAVAILABLE'
+                ? `Modalidade gratuita indisponível ou alterada — lote pausado sem consumir créditos: ${errMsg}`
+                : `Lote pausado para preservar sua conta Google Flow: ${errMsg}`
+            pushActivity(batch, {
+              sceneNumber: sceneNum,
+              sceneId: item.sceneId,
+              phase: 'paused',
+              message: batch.currentStageLabel,
+            })
+            syncAndPersist(false)
+            return
+          }
+
+          if (isRateLimitOrTransientFlowError(errCode, errMsg)) {
+            const rlCount = rateLimitBackoffsByImageScene.get(sceneNum) ?? 0
+            if (rlCount < 3) {
+              rateLimitBackoffsByImageScene.set(sceneNum, rlCount + 1)
+              item.attempts = Math.max(0, item.attempts - 1)
+              item.status = 'pending'
+              item.updatedAt = new Date().toISOString()
+              const waitMs = rateLimitBaseBackoffMs * (rlCount + 1)
+              imageCooldownUntilByScene.set(sceneNum, Date.now() + waitMs)
+              globalProviderCooldownUntilMs = Math.max(globalProviderCooldownUntilMs, Date.now() + waitMs)
+              pushActivity(batch, {
+                sceneNumber: sceneNum,
+                sceneId: item.sceneId,
+                phase: 'generating',
+                message: `Rate limit/sessão ocupada em ${item.sceneId} — aguardando ${Math.round(waitMs / 1000)}s antes de tentar novamente.`,
+              })
+              syncAndPersist(true)
+              return
+            }
+            item.attempts = Math.max(0, item.attempts - 1)
+            item.status = 'pending'
+            item.lastError = `Rate limit persistente no Google Flow: ${errMsg}`
+            hardPaused = true
+            batch.status = 'paused'
+            batch.currentPhase = 'paused'
+            batch.pausedAt = new Date().toISOString()
+            batch.errorMessage = errMsg
+            batch.currentStageLabel =
+              'Lote pausado para respeitar limite do Google Flow. Retome em instantes.'
+            syncAndPersist(false)
+            return
+          }
+
+          item.lastError = `[${errCode || 'GENERATION_FAILED'}] ${errMsg}`
+          item.updatedAt = new Date().toISOString()
+          item.status = item.attempts < item.maxAttempts ? 'pending' : 'failed'
+          pushActivity(batch, {
+            sceneNumber: sceneNum,
+            sceneId: item.sceneId,
+            phase: 'failed',
+            message: item.lastError,
+          })
+          syncAndPersist(true)
+          return
+        }
+
+        const ctx = submitRes.context
+        item.currentJobId = ctx.jobId
+        item.providerJobId = ctx.submittedJobId
+        if (ctx.resolvedBoundFlowProjectId) {
+          item.frameFlowProjectId = ctx.resolvedBoundFlowProjectId
+        }
+        item.frameReconciliation = null
+        item.updatedAt = new Date().toISOString()
+        runtime.watchdogJobs.set(ctx.submittedJobId, {
+          providerJobId: ctx.submittedJobId,
+          requestId: ctx.requestId,
+          jobId: ctx.jobId,
+          kind: 'frame_image',
+          sceneNumber: sceneNum,
+          sceneId: item.sceneId,
+          model: ctx.matchedModelId,
+          isLowerPriority: false,
+          status: 'queued',
+          submittedAt: ctx.submittedAt,
+          submittedAtMs: Date.now(),
+          lastCheckedAt: null,
+          timeoutMs: ctx.timeoutMs,
+          recoveredFromUncertain: false,
+          stageLabel: `Google Flow gerando frame ${item.sceneId} (${ctx.submittedJobId})`,
+          nextPollAtMs: Date.now(),
+          consecutivePollErrors: 0,
+          frameContext: ctx,
+        })
+        syncAndPersist(true)
+      } finally {
+        runtime.submittingImageScenes.delete(sceneNum)
+        wakeCoordinator()
+      }
+    }
+
+    const pickNextVideoSceneToSubmit = (): number | null => {
+      if (!autoChain) return null
+      const nowMs = Date.now()
+      const latestFrames = getLatestFrameAssetMap(runId, ownerUserId)
+      const latestVideos = getLatestBrollVideoAssetMap(runId, ownerUserId)
+      const scenesByNum = getScenesMap()
+      for (const sceneNum of batch.orderedSceneNumbers) {
+        const item = batch.items[String(sceneNum)]
+        const sceneRow = scenesByNum.get(sceneNum)
+        if (!item || !sceneRow || item.category !== 'NARRATIVE_BROLL') continue
+        if (isBrollVideoCompletedOnDisk(latestVideos.get(sceneNum))) continue
+        if (isSceneVideoInFlight(sceneNum)) continue
+        if (!isFrameApprovedAndValid(latestFrames.get(sceneNum))) continue
+        if (item.videoStatus !== 'ready_to_generate') continue
+        const cooldownUntil = videoCooldownUntilByScene.get(sceneNum) ?? 0
+        if (nowMs < cooldownUntil) continue
+        return sceneNum
+      }
+      return null
+    }
+
+    const submitVideoScene = async (sceneNum: number) => {
+      const item = batch.items[String(sceneNum)]
+      const sceneRow = getScenesMap().get(sceneNum)
+      if (!item || !sceneRow) return
+
+      runtime.submittingVideoScenes.add(sceneNum)
+      try {
+        const latestFrames = getLatestFrameAssetMap(runId, ownerUserId)
+        const latestVideos = getLatestBrollVideoAssetMap(runId, ownerUserId)
+
+        if (isBrollVideoCompletedOnDisk(latestVideos.get(sceneNum))) {
+          item.videoStatus = 'completed'
+          item.lastVideoError = null
+          item.lastVideoErrorCode = null
+          item.updatedAt = new Date().toISOString()
+          syncAndPersist(true)
+          return
+        }
+
+        const latestFrame = latestFrames.get(sceneNum) ?? null
+        if (!isFrameApprovedAndValid(latestFrame)) {
+          item.videoStatus = 'waiting_approved_frame'
+          item.lastVideoErrorCode = 'BROLL_APPROVED_FRAME_REQUIRED'
+          item.lastVideoError = 'Vídeo B-roll aguardando frame inicial aprovado e validado pelo QC.'
+          item.updatedAt = new Date().toISOString()
+          syncAndPersist(true)
+          return
+        }
+
+        const uncertain = aiStudioRepository.findBlockingUncertainJob({
+          runId,
+          toolName: 'flow_generate_broll',
+          sceneNumber: sceneNum,
+        })
+        if (uncertain) {
+          if (uncertain.providerJobId?.trim()) {
+            const rec = await flowSceneService.recoverOrReconcileLedgerFlowJob({
+              ledgerEntry: uncertain,
+              allowGoogleFlowProjectInspection: true,
+            })
+            applyReconciliationOutcome({
+              entry: uncertain,
+              item,
+              sceneNum,
+              isVideo: true,
+              matchedJobId: null,
+              reconciled: rec,
+              latestFrames,
+            })
+            if (rec.outcome === 'ready_for_download') {
+              drainDownloadQueue()
+              syncAndPersist(true)
+              return
+            }
+            if (rec.outcome !== 'failed_released' && rec.outcome !== 'not_found_released') {
+              syncAndPersist(true)
+              return
+            }
+          } else {
+            item.videoStatus = 'paused_needs_intervention'
+            item.lastVideoErrorCode = 'UNCERTAIN_REMOTE_JOB_NEEDS_RECONCILIATION'
+            item.lastVideoError = `Job de vídeo anterior incerto (${uncertain.requestId}) sem ID remoto impede reenvio duplicado; reconcilie antes.`
+            item.updatedAt = new Date().toISOString()
+            pushActivity(batch, {
+              sceneNumber: sceneNum,
+              sceneId: item.sceneId,
+              phase: 'broll_video_paused',
+              message: `Vídeo B-roll ${item.sceneId} pausado: ${item.lastVideoError}`,
+            })
+            syncAndPersist(true)
+            return
+          }
+        }
+
+        const attrs = sceneRow.attributes ?? {}
+        const pertinentRefIds = asStringList(attrs.referenceIds)
+        if (pertinentRefIds.length > 0) {
+          const refPlan = flowSceneService.prepareSceneFrameDispatchPlan({
+            ownerUserId,
+            projectId: batch.projectId,
+            runId,
+            sceneNumber: sceneNum,
+            sceneId: item.sceneId,
+            prompt: sceneRow.flowPrompt || sceneRow.veoPrompt || '',
+            pertinentRefIds,
+            sceneCategory: 'NARRATIVE_BROLL',
+          })
+          if (!refPlan.allowed) {
+            item.videoStatus = 'paused_needs_intervention'
+            item.lastVideoErrorCode = refPlan.errorCode
+            item.lastVideoError = `Referências visuais obrigatórias inválidas para vídeo B-roll: ${refPlan.message}`
+            item.updatedAt = new Date().toISOString()
+            pushActivity(batch, {
+              sceneNumber: sceneNum,
+              sceneId: item.sceneId,
+              phase: 'broll_video_paused',
+              message: `Vídeo B-roll ${item.sceneId} pausado (${refPlan.errorCode}): ${refPlan.message}`,
+            })
+            syncAndPersist(true)
+            return
+          }
+        }
+
+        const run = aiStudioRepository.getRun(runId)!
+        const resolvedAspect = run.aspectRatio === '9:16' ? '9:16' : '16:9'
+        const durationSec = Math.max(
+          4,
+          Math.min(
+            8,
+            Math.round(
+              Math.max(
+                sceneRow.genEndSec - sceneRow.genStartSec,
+                sceneRow.editEndSec - sceneRow.editStartSec,
+              ) || 6,
+            ),
+          ),
+        )
+        const videoPrompt = sceneRow.veoPrompt?.trim() || sceneRow.flowPrompt?.trim() || ''
+        const maxVideoAttempts = item.maxVideoAttempts ?? 2
+
+        item.videoAttempts = (item.videoAttempts ?? 0) + 1
+        item.videoStatus = 'generating'
+        item.videoDownloadStatus = 'idle'
+        item.lastVideoError = null
+        item.lastVideoErrorCode = null
+        item.updatedAt = new Date().toISOString()
+        batch.currentSceneNumber = sceneNum
+        batch.currentSceneId = item.sceneId
+        batch.currentPhase = 'generating_broll_video'
+        pushActivity(batch, {
+          sceneNumber: sceneNum,
+          sceneId: item.sceneId,
+          phase: 'generating_broll_video',
+          message: `Submetendo vídeo B-roll ${item.sceneId} no Veo (${run.brollModel || 'modelo da conta'} · tentativa ${item.videoAttempts}/${maxVideoAttempts}).`,
+        })
+        syncAndPersist(true)
+
+        const requestId = `brollvid-${batch.batchId.slice(0, 12)}-s${sceneNum}-a${item.videoAttempts}-${Date.now()}`
+        defaultAiStudioAsyncJobManager.clearRunCancellationFlag(runId)
+        aiStudioRepository.updateRunStatus(runId, {
+          status: 'producing',
+          productionState: 'generating',
+          lastCheckpointStep: `broll_video_generating_${item.sceneId}`,
+          errorMessage: null,
+        })
+        lastProviderSubmitAtMs = Date.now()
+
+        const submitRes = await flowSceneService.submitBrollVideoAsync({
+          requestId,
+          ownerUserId,
+          projectId: batch.projectId,
+          runId,
+          sceneNumber: sceneNum,
+          sceneId: item.sceneId,
+          prompt: videoPrompt,
+          initialFramePath: latestFrame!.localPath,
+          videoModel: run.brollModel?.trim() || undefined,
+          durationSec,
+          aspectRatio: resolvedAspect,
+          downloadQuality: batch.brollDownloadQuality ?? 'original',
+          authorizePaidUpscale: false,
+          uploadRightsConsented: true,
+          expectedFreeOnly: Boolean(batch.startedWithFreeVideoModality),
+          requireApprovedFrame: true,
+          autoApproveVideoOnComplete: batch.approvalMode === 'autonomous',
+          allowBusyRemoteJob: runtime.providerMaxConcurrency > 1,
+        })
+
+        if (!submitRes.ok) {
+          const errCode = submitRes.envelope.error?.code ?? ''
+          const errMsg = submitRes.envelope.error?.message ?? ''
+          if (submitRes.envelope.jobId) item.currentVideoJobId = submitRes.envelope.jobId
+
+          if (isVideoGlobalSessionError(errCode)) {
+            item.videoAttempts = Math.max(0, (item.videoAttempts ?? 1) - 1)
+            item.videoStatus = 'ready_to_generate'
+            item.lastVideoErrorCode = errCode
+            item.lastVideoError = errMsg
+            item.updatedAt = new Date().toISOString()
+            hardPaused = true
+            batch.status = 'paused'
+            batch.currentPhase = 'paused'
+            batch.currentSceneNumber = null
+            batch.currentSceneId = null
+            batch.pausedAt = new Date().toISOString()
+            batch.errorMessage = `[${errCode}] ${errMsg}`
+            batch.currentStageLabel = `Lote pausado por indisponibilidade na sessão do Google Flow: ${errMsg}`
+            pushActivity(batch, {
+              sceneNumber: sceneNum,
+              sceneId: item.sceneId,
+              phase: 'paused',
+              message: batch.currentStageLabel,
+            })
+            syncAndPersist(false)
+            return
+          }
+
+          if (isRateLimitOrTransientFlowError(errCode, errMsg)) {
+            const rlCount = rateLimitBackoffsByVideoScene.get(sceneNum) ?? 0
+            if (rlCount < 3) {
+              rateLimitBackoffsByVideoScene.set(sceneNum, rlCount + 1)
+              item.videoAttempts = Math.max(0, (item.videoAttempts ?? 1) - 1)
+              item.videoStatus = 'ready_to_generate'
+              item.updatedAt = new Date().toISOString()
+              const waitMs = rateLimitBaseBackoffMs * (rlCount + 1)
+              videoCooldownUntilByScene.set(sceneNum, Date.now() + waitMs)
+              globalProviderCooldownUntilMs = Math.max(globalProviderCooldownUntilMs, Date.now() + waitMs)
+              pushActivity(batch, {
+                sceneNumber: sceneNum,
+                sceneId: item.sceneId,
+                phase: 'generating_broll_video',
+                message: `Sessão ocupada/rate limit ao enviar vídeo ${item.sceneId} — aguardando ${Math.round(waitMs / 1000)}s.`,
+              })
+              syncAndPersist(true)
+              return
+            }
+            item.videoAttempts = Math.max(0, (item.videoAttempts ?? 1) - 1)
+            item.videoStatus = 'paused_needs_intervention'
+            item.lastVideoErrorCode = errCode || 'FLOW_RATE_LIMITED'
+            item.lastVideoError = `Rate limit persistente no Veo/Google Flow: ${errMsg}`
+            item.updatedAt = new Date().toISOString()
+            pushActivity(batch, {
+              sceneNumber: sceneNum,
+              sceneId: item.sceneId,
+              phase: 'broll_video_paused',
+              message: `Vídeo B-roll ${item.sceneId} pausado por rate limit — demais filas continuam.`,
+            })
+            syncAndPersist(true)
+            return
+          }
+
+          if (isVideoPerScenePauseError(errCode)) {
+            item.videoAttempts = Math.max(0, (item.videoAttempts ?? 1) - 1)
+            item.videoStatus = 'paused_needs_intervention'
+            item.lastVideoErrorCode = errCode
+            item.lastVideoError = errMsg
+            item.updatedAt = new Date().toISOString()
+            batch.currentPhase = 'broll_video_paused'
+            pushActivity(batch, {
+              sceneNumber: sceneNum,
+              sceneId: item.sceneId,
+              phase: 'broll_video_paused',
+              message: `Vídeo B-roll ${item.sceneId} pausado (${errCode}): ${errMsg} — demais filas continuam.`,
+            })
+            syncAndPersist(true)
+            return
+          }
+
+          item.lastVideoErrorCode = errCode || 'BROLL_VIDEO_GENERATION_FAILED'
+          item.lastVideoError = `[${item.lastVideoErrorCode}] ${errMsg}`
+          item.updatedAt = new Date().toISOString()
+          item.videoStatus =
+            (item.videoAttempts ?? 1) < maxVideoAttempts ? 'ready_to_generate' : 'error'
+          pushActivity(batch, {
+            sceneNumber: sceneNum,
+            sceneId: item.sceneId,
+            phase: 'failed',
+            message: item.lastVideoError,
+          })
+          syncAndPersist(true)
+          return
+        }
+
+        const ctx = submitRes.context
+        item.currentVideoJobId = ctx.jobId
+        item.videoProviderJobId = ctx.submittedJobId
+        if (ctx.flowProjectId) {
+          item.videoFlowProjectId = ctx.flowProjectId
+        }
+        item.videoReconciliation = null
+        item.updatedAt = new Date().toISOString()
+        runtime.watchdogJobs.set(ctx.submittedJobId, {
+          providerJobId: ctx.submittedJobId,
+          requestId: ctx.requestId,
+          jobId: ctx.jobId,
+          kind: 'broll_video',
+          sceneNumber: sceneNum,
+          sceneId: item.sceneId,
+          model: ctx.matchedModelId,
+          isLowerPriority: ctx.isLowerPriority,
+          status: 'queued',
+          submittedAt: ctx.submittedAt,
+          submittedAtMs: Date.now(),
+          lastCheckedAt: null,
+          timeoutMs: ctx.timeoutMs,
+          recoveredFromUncertain: false,
+          stageLabel: `Veo${ctx.isLowerPriority ? ' Lower Priority' : ''} processando ${item.sceneId} (${ctx.submittedJobId})`,
+          nextPollAtMs: Date.now(),
+          consecutivePollErrors: 0,
+          videoContext: ctx,
+        })
+        syncAndPersist(true)
+      } finally {
+        runtime.submittingVideoScenes.delete(sceneNum)
+        wakeCoordinator()
+      }
+    }
+
+    await reconcileUncertainAndReservedJobsOnBoot()
+    drainDownloadQueue()
+    if (runtime.providerMaxConcurrency === 1 && runtime.watchdogJobs.size === 0) {
+      const externalJobs = await flowSceneService.listActiveRemoteFlowJobs().catch(() => [])
+      runtime.externalRemoteBusyCount = externalJobs.length
+    }
+
+    for (;;) {
+      if (control.cancelRequested || batch.status === 'cancelled') {
+        this.addElapsedSlice(batch)
+        batch.status = 'cancelled'
+        batch.currentPhase = 'cancelled'
+        batch.currentSceneNumber = null
+        batch.currentSceneId = null
+        batch.nextSceneNumber = null
+        batch.nextSceneId = null
+        batch.finishedAt = new Date().toISOString()
+        batch.currentStageLabel =
+          'Lote cancelado pelo usuário. Frames aprovados, vídeos concluídos e jobs remotos existentes preservados.'
+        syncAndPersist(false)
+        return
+      }
+
+      drainDownloadQueue()
+      drainQcQueue()
+      await pollWatchdogJobs()
+      drainDownloadQueue()
+      drainQcQueue()
+
+      const activeLocalTasks =
+        runtime.submittingImageScenes.size +
+        runtime.submittingVideoScenes.size +
+        runtime.activeQcScenes.size +
+        runtime.activeDownloads.size +
+        (runtime.reconciliationInProgress ? 1 : 0)
+
+      if (control.pauseRequested || hardPaused) {
+        if (activeLocalTasks === 0 && runtime.downloadQueue.length === 0) {
+          this.addElapsedSlice(batch)
+          batch.status = 'paused'
+          batch.currentPhase = 'paused'
+          batch.currentSceneNumber = null
+          batch.currentSceneId = null
+          batch.pausedAt = batch.pausedAt ?? new Date().toISOString()
+          if (!hardPaused) {
+            batch.currentStageLabel =
+              runtime.watchdogJobs.size > 0 || runtime.reconciliationTargets.size > 0
+                ? `Lote pausado pelo usuário. ${runtime.watchdogJobs.size + runtime.reconciliationTargets.size} job(s) remoto(s) preservado(s) no Google Flow para reconciliação ao retomar.`
+                : 'Lote pausado pelo usuário. Clique em Retomar para continuar de onde parou.'
+          }
+          syncAndPersist(false)
+          return
+        }
+      } else {
+        const nowMs = Date.now()
+        const nextImgScene = pickNextImageSceneToSubmit()
+        const nextVidScene = pickNextVideoSceneToSubmit()
+
+        if (
+          runtime.providerMaxConcurrency === 1 &&
+          runtime.watchdogJobs.size === 0 &&
+          runtime.externalRemoteBusyCount > 0
+        ) {
+          const externalJobs = await flowSceneService.listActiveRemoteFlowJobs().catch(() => [])
+          runtime.externalRemoteBusyCount = externalJobs.length
+        }
+
+        const pendingFrameDownloads =
+          runtime.downloadQueue.filter(
+            (d) => d.kind === 'frame_image' || d.kind === 'recovered_frame_image',
+          ).length +
+          [...runtime.activeDownloads.values()].filter(
+            (d) => d.kind === 'frame_image' || d.kind === 'recovered_frame_image',
+          ).length
+
+        const totalProviderSlotsInUse =
+          runtime.submittingImageScenes.size +
+          runtime.submittingVideoScenes.size +
+          runtime.watchdogJobs.size +
+          runtime.externalRemoteBusyCount +
+          (runtime.reconciliationInProgress ? 1 : 0)
+
+        const hasDueReconciliation = [...runtime.reconciliationTargets.values()].some(
+          (t) => nowMs >= t.nextCheckAtMs,
+        )
+        if (totalProviderSlotsInUse === 0 && hasDueReconciliation) {
+          const ranReconciliation = await runDuePeriodicReconciliations()
+          if (ranReconciliation) {
+            drainDownloadQueue()
+            continue
+          }
+        }
+
+        if (
+          nowMs >= globalProviderCooldownUntilMs &&
+          (lastProviderSubmitAtMs === 0 || nowMs - lastProviderSubmitAtMs >= interSceneDelayMs) &&
+          totalProviderSlotsInUse < runtime.providerMaxConcurrency
+        ) {
+          const activeVideoSlots =
+            runtime.submittingVideoScenes.size +
+            [...runtime.watchdogJobs.values()].filter((w) => w.kind === 'broll_video').length
+          const hasImageWorkPending =
+            nextImgScene != null || runtime.activeQcScenes.size > 0 || pendingFrameDownloads > 0
+
+          if (runtime.providerMaxConcurrency > 1) {
+            const videoSlotCap = hasImageWorkPending
+              ? Math.max(1, runtime.providerMaxConcurrency - 1)
+              : runtime.providerMaxConcurrency
+            let dispatchedNow = 0
+            if (nextVidScene != null && activeVideoSlots < videoSlotCap) {
+              void submitVideoScene(nextVidScene)
+              dispatchedNow += 1
+            }
+            if (
+              nextImgScene != null &&
+              pendingFrameDownloads === 0 &&
+              totalProviderSlotsInUse + dispatchedNow < runtime.providerMaxConcurrency &&
+              (dispatchedNow === 0 || interSceneDelayMs === 0)
+            ) {
+              void submitImageScene(nextImgScene)
+            }
+          } else if (nextImgScene != null && nextVidScene != null && pendingFrameDownloads === 0) {
+            // Intercalação justa 1:1 para nunca deixar a fila Veo faminta atrás de dezenas de frames
+            if (lastSingleSlotDispatchedKind !== 'video') {
+              lastSingleSlotDispatchedKind = 'video'
+              void submitVideoScene(nextVidScene)
+            } else {
+              lastSingleSlotDispatchedKind = 'image'
+              void submitImageScene(nextImgScene)
+            }
+          } else if (nextVidScene != null) {
+            lastSingleSlotDispatchedKind = 'video'
+            void submitVideoScene(nextVidScene)
+          } else if (nextImgScene != null && pendingFrameDownloads === 0) {
+            lastSingleSlotDispatchedKind = 'image'
+            void submitImageScene(nextImgScene)
+          }
+        }
+      }
+
+      const checkNowMs = Date.now()
+      const hasPendingCooldown =
+        checkNowMs < globalProviderCooldownUntilMs ||
+        [...imageCooldownUntilByScene.values()].some((t) => checkNowMs < t) ||
+        [...videoCooldownUntilByScene.values()].some((t) => checkNowMs < t)
+      const hasActiveReconciliationWork =
+        !control.pauseRequested &&
+        !hardPaused &&
+        (runtime.reconciliationInProgress || runtime.reconciliationTargets.size > 0)
+      const hasAnyInFlight =
+        runtime.submittingImageScenes.size > 0 ||
+        runtime.submittingVideoScenes.size > 0 ||
+        runtime.activeQcScenes.size > 0 ||
+        runtime.watchdogJobs.size > 0 ||
+        runtime.downloadQueue.length > 0 ||
+        runtime.activeDownloads.size > 0 ||
+        runtime.externalRemoteBusyCount > 0 ||
+        hasActiveReconciliationWork
+      const hasMoreWork =
+        !control.pauseRequested &&
+        !hardPaused &&
+        (pickNextImageSceneToSubmit() != null || pickNextVideoSceneToSubmit() != null)
+
+      if (!hasAnyInFlight && !hasPendingCooldown && !hasMoreWork) {
+        drainQcQueue()
+        if (runtime.activeQcScenes.size > 0) {
+          await new Promise<void>((resolve) => {
+            wakeResolve = resolve
+            setTimeout(() => wakeCoordinator(), 50)
+          })
+          continue
+        }
+
+        const latestFrames = getLatestFrameAssetMap(runId, ownerUserId)
+        const latestVideos = getLatestBrollVideoAssetMap(runId, ownerUserId)
+        const scenesByNum = getScenesMap()
+        this.addElapsedSlice(batch)
+        batch.currentSceneNumber = null
+        batch.currentSceneId = null
+        batch.nextSceneNumber = null
+        batch.nextSceneId = null
+        recomputeFrameBatchCounters(batch, latestFrames, latestVideos, scenesByNum, runtime)
+
+        const hasWaitingHuman = batch.orderedSceneNumbers.some(
+          (n) => batch.items[String(n)]?.status === 'waiting_human_approval',
+        )
+        const failedOrRejectedFrames = batch.orderedSceneNumbers
+          .map((n) => batch.items[String(n)])
+          .filter((it): it is SceneFrameBatchItemState =>
+            Boolean(it && (it.status === 'rejected' || it.status === 'failed')),
+          )
+        const pausedOrErrorVideos = batch.orderedSceneNumbers
+          .map((n) => batch.items[String(n)])
+          .filter((it): it is SceneFrameBatchItemState =>
+            Boolean(
+              it &&
+                it.category === 'NARRATIVE_BROLL' &&
+                autoChain &&
+                (it.videoStatus === 'error' || it.videoStatus === 'paused_needs_intervention'),
+            ),
+          )
+        const allFramesApproved = batch.approvedCount === batch.totalTargets
+        const allBrollVideosDone =
+          !autoChain ||
+          (batch.brollTotalScenes ?? 0) === (batch.brollVideosCompletedCount ?? 0)
+
+        if (allFramesApproved && allBrollVideosDone) {
+          batch.status = 'completed'
+          batch.currentPhase = 'completed'
+          batch.finishedAt = new Date().toISOString()
+          batch.currentStageLabel =
+            (batch.brollTotalScenes ?? 0) > 0 && autoChain
+              ? `Lote concluído: ${batch.approvedCount}/${batch.totalTargets} frames aprovados e ${batch.brollVideosCompletedCount}/${batch.brollTotalScenes} vídeo(s) B-roll concluído(s).`
+              : `Lote concluído: todos os ${batch.totalTargets} frames do storyboard foram aprovados e travados.`
+          pushActivity(batch, {
+            sceneNumber: null,
+            sceneId: 'Lote completo',
+            phase: 'completed',
+            message: batch.currentStageLabel,
+          })
+        } else if (hasWaitingHuman) {
+          batch.status = 'waiting_human_approval'
+          batch.currentPhase = 'waiting_human_approval'
+          batch.pausedAt = new Date().toISOString()
+          batch.currentStageLabel =
+            'Frames gerados aguardam sua revisão visual. Aprove os frames prontos ou clique em Retomar.'
+        } else if (failedOrRejectedFrames.length > 0 || pausedOrErrorVideos.length > 0) {
+          batch.status = 'waiting_human_approval'
+          batch.currentPhase = 'waiting_human_approval'
+          batch.pausedAt = new Date().toISOString()
+          const attentionParts: string[] = []
+          if (failedOrRejectedFrames.length > 0) {
+            attentionParts.push(
+              `${failedOrRejectedFrames.length} frame(s) (${failedOrRejectedFrames
+                .map((f) => f.sceneId)
+                .slice(0, 4)
+                .join(', ')})`,
+            )
+          }
+          if (pausedOrErrorVideos.length > 0) {
+            attentionParts.push(
+              `${pausedOrErrorVideos.length} vídeo(s) B-roll pausado(s)/com erro (${pausedOrErrorVideos
+                .map((v) => v.sceneId)
+                .slice(0, 4)
+                .join(', ')})`,
+            )
+          }
+          batch.currentStageLabel = `Lote concluído com ${batch.approvedCount}/${batch.totalTargets} frames aprovados${(batch.brollTotalScenes ?? 0) > 0 && autoChain ? ` e ${batch.brollVideosCompletedCount}/${batch.brollTotalScenes} vídeo(s) B-roll concluído(s)` : ''}. Requer atenção: ${attentionParts.join(' e ')}.`
+          const firstAttention = pausedOrErrorVideos[0] ?? failedOrRejectedFrames[0]!
+          pushActivity(batch, {
+            sceneNumber: firstAttention.sceneNumber,
+            sceneId: firstAttention.sceneId,
+            phase: 'waiting_human_approval',
+            message: batch.currentStageLabel,
+          })
+        } else {
+          batch.status = 'completed'
+          batch.currentPhase = 'completed'
+          batch.finishedAt = new Date().toISOString()
+          batch.currentStageLabel = `Lote finalizado com ${batch.approvedCount}/${batch.totalTargets} frames aprovados.`
+        }
+
+        aiStudioRepository.updateRunStatus(runId, {
+          status: 'producing',
+          productionState: batch.status === 'completed' ? 'generating' : 'quality_review',
+          lastCheckpointStep:
+            batch.status === 'completed'
+              ? 'scene_frame_batch_completed'
+              : `scene_frame_batch_${batch.status}`,
+          errorMessage: batch.errorMessage,
+        })
+        this.persistAndNotify(batch, latestFrames, latestVideos, scenesByNum, runtime)
+        return
+      }
+
+      const sleepMs = (() => {
+        let nextMs = Math.max(15, Math.min(watchdogPollIntervalMs, 1_000))
+        const now = Date.now()
+        if (globalProviderCooldownUntilMs > now) {
+          nextMs = Math.min(nextMs, Math.max(15, globalProviderCooldownUntilMs - now))
+        }
+        if (lastProviderSubmitAtMs > 0 && interSceneDelayMs > 0) {
+          const remainingDelay = lastProviderSubmitAtMs + interSceneDelayMs - now
+          if (remainingDelay > 0) {
+            nextMs = Math.min(nextMs, Math.max(15, remainingDelay))
+          }
+        }
+        for (const until of imageCooldownUntilByScene.values()) {
+          if (until > now) nextMs = Math.min(nextMs, Math.max(15, until - now))
+        }
+        for (const until of videoCooldownUntilByScene.values()) {
+          if (until > now) nextMs = Math.min(nextMs, Math.max(15, until - now))
+        }
+        for (const wj of runtime.watchdogJobs.values()) {
+          const rem = wj.nextPollAtMs - now
+          if (rem <= 0) return 10
+          nextMs = Math.min(nextMs, Math.max(15, rem))
+        }
+        for (const target of runtime.reconciliationTargets.values()) {
+          const rem = target.nextCheckAtMs - now
+          if (rem <= 0) return 10
+          nextMs = Math.min(nextMs, Math.max(15, rem))
+        }
+        return nextMs
+      })()
+
+      await new Promise<void>((resolve) => {
+        wakeResolve = resolve
+        setTimeout(() => wakeCoordinator(), sleepMs)
+      })
+    }
+  }
+}

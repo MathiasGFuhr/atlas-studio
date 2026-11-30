@@ -53,8 +53,9 @@ describe('FlowPilotServiceManager', () => {
       },
       spawnImpl: (_cmd, args, opts) => {
         spawnCount += 1
-        expect(opts.detached).toBe(true)
+        expect(opts.detached).toBe(false)
         expect(opts.windowsHide).toBe(true)
+        expect(opts.shell).toBe(false)
         expect(String(args[0])).toContain(path.join('dist', 'server', 'main.js'))
         setTimeout(() => {
           healthy = true

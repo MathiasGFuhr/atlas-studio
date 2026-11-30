@@ -1,4 +1,6 @@
 import type {
+  FlowPilotMediaItem,
+  FlowProjectMediaInspection,
   FlowProviderCapabilities,
   FlowProviderKind,
   FlowRefSnapshot,
@@ -61,9 +63,18 @@ export type FlowProviderJobResult = {
   stageLabel?: string | null
   assets?: FlowRemoteAssetRef[]
   errorMessage?: string | null
+  errorCode?: string | null
   /** Consumo real retornado pelo provedor, se disponível. Nunca estimado artificialmente. */
   creditsUsed?: number | null
+  modelUsed?: string | null
   resolvedFlowProjectId?: string | null
+  flowProjectId?: string | null
+  startFrameFileName?: string | null
+  promptText?: string | null
+  createdAt?: string | null
+  startedAt?: string | null
+  finishedAt?: string | null
+  requestType?: 'image' | 'video' | 'download' | null
 }
 
 export type FlowDownloadedAssetInfo = {
@@ -92,12 +103,25 @@ export interface FlowProvider {
   capabilities(options?: {
     forceRefresh?: boolean
     probeMode?: 'quick' | 'full'
+    skipProjects?: boolean
   }): Promise<FlowProviderCapabilities>
   getCachedCapabilities?(): FlowProviderCapabilities | null
   invalidateCapabilitiesCache?(): void
   submitImage(req: FlowImageSubmitRequest): Promise<FlowJobSubmission>
   submitVideo(req: FlowVideoSubmitRequest): Promise<FlowJobSubmission>
   getJob(externalJobId: string): Promise<FlowProviderJobResult>
+  listJobs?(filter?: { status?: string; limit?: number }): Promise<FlowProviderJobResult[]>
+  listProjectMedia?(flowProjectId: string, limit?: number): Promise<FlowPilotMediaItem[]>
+  inspectProjectMedia?(
+    flowProjectId: string,
+    opts?: { limit?: number; stopAfterTitle?: string },
+  ): Promise<FlowProjectMediaInspection>
+  downloadExistingMedia?(
+    mediaId: string,
+    flowProjectId: string | undefined,
+    destPath: string,
+    upscale?: 'original' | '1080p' | '4k',
+  ): Promise<FlowDownloadedAssetInfo>
   downloadAsset(assetRef: FlowRemoteAssetRef, destPath: string): Promise<FlowDownloadedAssetInfo>
   cancelJob?(externalJobId: string): Promise<boolean>
 }

@@ -76,6 +76,10 @@ export type FlowPilotDoctorReport = {
 
 export type FlowPilotSelftestReport = {
   passed: boolean
+  /** `true` quando o FlowPilot recusou `/selftest` com HTTP 409 `job_running` por já existir um job ativo no navegador (não indica incompatibilidade DOM). */
+  busyWithRunningJob?: boolean
+  /** `true` quando `/selftest` sofreu erro transitório de comunicação ou timeout (não indica mudança nos seletores DOM). */
+  transientError?: boolean
   checks: Array<{
     name: string
     passed: boolean
@@ -86,11 +90,29 @@ export type FlowPilotSelftestReport = {
 
 export type FlowPilotMediaItem = {
   mediaId: string
+  id?: string
   type: 'image' | 'video'
   title?: string
   prompt?: string
   createdAt?: string
   thumbnailUrl?: string
+}
+
+export type FlowProjectGridTelemetry = {
+  inProgressCount: number
+  failedTileCount: number
+  failedMessages: string[]
+  videoTileCount: number
+  checkedAt: string
+}
+
+export type FlowProjectMediaInspection = {
+  projectId: string
+  projectName?: string
+  media: FlowPilotMediaItem[]
+  reachedEnd: boolean
+  queued: boolean
+  gridState: FlowProjectGridTelemetry | null
 }
 
 export type FlowProviderModelOption = {
@@ -107,9 +129,29 @@ export type FlowProviderModelOption = {
   maxImageVariants?: number
   credits?: number | Record<string, number>
   audio?: boolean
+  /** `true` quando descoberto ao vivo em `GET /models` do provedor (não fallback estático). */
+  discoveredFromProvider?: boolean
 }
 
 export const GOOGLE_FLOW_FALLBACK_IMAGE_MODELS: FlowProviderModelOption[] = [
+  {
+    id: 'Nano Banana Pro',
+    label: 'Nano Banana Pro',
+    supportsImage: true,
+    supportsReferenceImages: true,
+    aspectRatios: ['16:9', '9:16', '4:3', '1:1', '3:4'],
+    maxImageVariants: 4,
+    discoveredFromProvider: false,
+  },
+  {
+    id: 'Nano Banana 2.1',
+    label: 'Nano Banana 2.1',
+    supportsImage: true,
+    supportsReferenceImages: true,
+    aspectRatios: ['16:9', '9:16', '4:3', '1:1', '3:4'],
+    maxImageVariants: 4,
+    discoveredFromProvider: false,
+  },
   {
     id: 'Nano Banana 2',
     label: 'Nano Banana 2',
@@ -117,14 +159,7 @@ export const GOOGLE_FLOW_FALLBACK_IMAGE_MODELS: FlowProviderModelOption[] = [
     supportsReferenceImages: true,
     aspectRatios: ['16:9', '9:16', '1:1'],
     maxImageVariants: 4,
-  },
-  {
-    id: 'Nano Banana Pro',
-    label: 'Nano Banana Pro',
-    supportsImage: true,
-    supportsReferenceImages: true,
-    aspectRatios: ['16:9', '9:16', '1:1'],
-    maxImageVariants: 4,
+    discoveredFromProvider: false,
   },
   {
     id: 'Imagen 4',
@@ -133,6 +168,7 @@ export const GOOGLE_FLOW_FALLBACK_IMAGE_MODELS: FlowProviderModelOption[] = [
     supportsReferenceImages: true,
     aspectRatios: ['16:9', '9:16', '1:1'],
     maxImageVariants: 4,
+    discoveredFromProvider: false,
   },
 ]
 
@@ -236,6 +272,7 @@ export type FlowProviderCapabilities = {
   acceptUploadRights?: boolean | null
   busyWithRunningJob?: boolean
   chromeRunning?: boolean
+  profileDir?: string | null
   flowPilotVersion?: string | null
   flowProjects?: FlowPilotProjectSummary[]
   credits?: FlowPilotCreditsSummary | null
@@ -249,6 +286,8 @@ export type FlowProviderCapabilities = {
     supported: boolean
     supportsReferenceImages: boolean
     models: FlowProviderModelOption[]
+    /** Somente modelos de vídeo efetivamente descobertos ao vivo em `GET /models` (sem fallbacks). */
+    discoveredModels?: FlowProviderModelOption[]
     durations: number[]
     aspectRatios: string[]
     resolutions: string[]
@@ -257,12 +296,16 @@ export type FlowProviderCapabilities = {
     supported: boolean
     supportsReferenceImages: boolean
     models: FlowProviderModelOption[]
+    /** Somente os modelos efetivamente descobertos ao vivo em `GET /models` do provedor (sem fallbacks estáticos). */
+    discoveredModels?: FlowProviderModelOption[]
     aspectRatios: string[]
     maxVariants: number
   }
   imageToVideo: {
     supported: boolean
     models: FlowProviderModelOption[]
+    /** Somente modelos image-to-video efetivamente descobertos ao vivo em `GET /models` (sem fallbacks). */
+    discoveredModels?: FlowProviderModelOption[]
     durations: number[]
     aspectRatios: string[]
     resolutions: string[]
@@ -680,8 +723,8 @@ export function resolveScopedReferences(input: {
       : hasExplicitTargeting
         ? []
         : input.projectImages
-            .filter((img) => img.origin === 'flow_tag' && isAutoEligibleReference(img))
-            .map((img) => img.id)
+          .filter((img) => img.origin === 'flow_tag' && isAutoEligibleReference(img))
+          .map((img) => img.id)
 
   for (const id of projectDefaults) {
     const item = byId.get(id)
