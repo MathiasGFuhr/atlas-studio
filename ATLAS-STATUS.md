@@ -30,6 +30,7 @@ Atualizado: 2026-11-30 ~16:30 UTC · branch `feat/atlas-ai-studio` · baseline p
   - QC real aprovando vídeo em movimento e reprovando congelado/curto;
   - lote de performances com GPU simulada: regeneração só da reprovada, limite respeitado.
 - Regressão com áudio real de "A morte" (opt-in): passa.
+- Boot E2E no Electron real (worktree, commit `d5f8e66`): perfil descartável com banco SQLite em arquivo, migrações até v68, `ai_studio_runpod_temp_pods` criada, `integrity_check ok`; FlowPilot existente reaproveitado (sem processo duplicado). Banco de produção inalterado (sha256 `a48421f5…`).
 
 ## Validações externas ainda necessárias
 1. Referências de "A morte" no Google Flow real: retomar o lote (`resumeReferenceBatch`) quando o FlowPilot estiver livre de "Abba, Pai". Os 10 itens falharam só por sessão ocupada no build antigo; a retomada agora devolve as tentativas.
