@@ -646,6 +646,9 @@ describe('FlowAccountCapabilitiesService — Estabilidade, Cache Persistente, De
       cacheFilePath,
       persistCache: true,
       freshTtlMs: 60_000,
+      // Atualizado: `pre_batch`/`pre_generation` agora reaproveitam snapshots ao vivo <= 5 min sem sondar /models.
+      // Definimos `preGenerationFreshTtlMs: 0` aqui para exercitar especificamente o fallback ocupado (<= 6h) na 1ª tentativa.
+      preGenerationFreshTtlMs: 0,
       maxTransientRetries: 2,
       retryDelayMs: 5,
     })

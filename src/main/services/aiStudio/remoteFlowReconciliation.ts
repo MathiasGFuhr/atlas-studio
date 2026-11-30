@@ -354,8 +354,10 @@ export function classifyRemoteFlowJobFromProjectInspection(
 
   if (scoredCandidates.length === 1) {
     const only = scoredCandidates[0]!
+    // Sem âncora cronológica (nem mediaId explícito), uma única mídia não vinculada
+    // NÃO pode ser classificada como 'completed' sem correspondência de prompt — mantém fail-closed ('indeterminate').
     const safeToAssociate =
-      otherUncertainCount === 0 && (anchorMatched || inspection.reachedEnd || only.score >= 0.2)
+      otherUncertainCount === 0 && (anchorMatched || only.score >= 0.2)
     if (safeToAssociate) {
       return {
         state: 'completed',
@@ -374,7 +376,9 @@ export function classifyRemoteFlowJobFromProjectInspection(
       reasonCode: 'REMOTE_MATCH_AMBIGUOUS',
       anchorMatched,
       summary:
-        'Existe mídia não vinculada no Google Flow, mas há múltiplos jobs pendentes simultâneos; associação automática mantida em espera segura.',
+        otherUncertainCount > 0
+          ? 'Existe mídia não vinculada no Google Flow, mas há múltiplos jobs pendentes simultâneos; associação automática mantida em espera segura.'
+          : 'Existe mídia não vinculada no Google Flow sem âncora cronológica nem correspondência de prompt; associação mantida incerta para evitar contaminação.',
     }
   }
 
@@ -425,15 +429,16 @@ export function classifyRemoteFlowJobFromProjectInspection(
     }
   }
 
-  // 2D. Verificar se o grid do Google Flow exibe falha explícita (sem tiles em processamento)
-  if (grid && grid.failedTileCount > 0 && grid.inProgressCount === 0 && (anchorMatched || inspection.reachedEnd)) {
+  // 2D. Falhas no grid do projeto (`gridState.failedTileCount`) são globais ao projeto Flow:
+  // outro job falho no mesmo projeto NÃO prova que ESTE job falhou e NUNCA pode liberar `canSafelyResubmit = true`.
+  if (grid && grid.failedTileCount > 0 && grid.inProgressCount === 0) {
     const detail = grid.failedMessages.slice(0, 2).join(' | ')
     return {
-      state: 'definitively_failed',
-      canSafelyResubmit: true,
-      reasonCode: 'REMOTE_TILE_DEFINITIVELY_FAILED_GOOGLE_FLOW',
+      state: 'indeterminate',
+      canSafelyResubmit: false,
+      reasonCode: 'REMOTE_MATCH_AMBIGUOUS',
       anchorMatched,
-      summary: `Google Flow confirmou falha definitiva na geração do projeto${detail ? ` (${detail})` : ''}. Reserva liberada para reenvio seguro.`,
+      summary: `Google Flow exibe ${grid.failedTileCount} tile(s) com falha no grid do projeto${detail ? ` (${detail})` : ''}, sem prova vinculada a este job específico; proteção contra reenvio duplicado mantida.`,
     }
   }
 

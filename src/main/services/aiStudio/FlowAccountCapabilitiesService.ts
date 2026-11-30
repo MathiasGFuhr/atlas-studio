@@ -8,6 +8,10 @@ import {
   resolveFlowPilotToken,
 } from '../flow/video/FlowPilotHttpProvider'
 import {
+  invalidateFlowPreflightCache,
+  isFlowSessionBusyError,
+} from '../flow/flowPreflightCache'
+import {
   buildCachedLastVerifiedFallbackSnapshot,
   buildFlowAccountCapabilitiesSnapshot,
   type FlowAccountCapabilitiesRequestOptions,
@@ -43,6 +47,8 @@ export interface FlowAccountCapabilitiesServiceOptions {
   persistCache?: boolean
   /** TTL em ms durante o qual leituras normais servem o cache imediatamente sem reconsultar o FlowPilot. */
   freshTtlMs?: number
+  /** TTL em ms durante o qual `pre_generation` / `pre_batch` reaproveitam verificação ao vivo recente após confirmar `/health` (padrão: 5 min). */
+  preGenerationFreshTtlMs?: number
   /** Intervalo mínimo em ms entre duas consultas silenciosas em segundo plano (anti-spam). */
   backgroundRefreshCooldownMs?: number
   /** Prazo máximo global em ms para uma tentativa de consulta ao vivo (configurável; padrão: 75000 ms). */
@@ -66,6 +72,8 @@ interface PersistedFlowCapabilitiesEnvelope {
 }
 
 const DEFAULT_FRESH_TTL_MS = 60_000
+const DEFAULT_PRE_GENERATION_FRESH_TTL_MS = 5 * 60_000
+const FLOW_ACCOUNT_BUSY_REUSE_MAX_AGE_MS = 6 * 60 * 60_000
 const DEFAULT_BG_COOLDOWN_MS = 15_000
 const DEFAULT_OVERALL_TIMEOUT_MS = 75_000
 const DEFAULT_HTTP_TIMEOUT_MS = 60_000
@@ -251,6 +259,7 @@ export class FlowAccountCapabilitiesService {
   private readonly persistCache: boolean
   private readonly customCacheFilePath?: string | null
   private readonly freshTtlMs: number
+  private readonly preGenerationFreshTtlMs: number
   private readonly bgCooldownMs: number
   private readonly explicitOverallTimeoutMs?: number
   private readonly explicitHttpTimeoutMs?: number
@@ -279,6 +288,10 @@ export class FlowAccountCapabilitiesService {
     this.persistCache = opts.persistCache ?? true
     this.customCacheFilePath = opts.cacheFilePath
     this.freshTtlMs = Math.max(5_000, opts.freshTtlMs ?? DEFAULT_FRESH_TTL_MS)
+    this.preGenerationFreshTtlMs = Math.max(
+      0,
+      opts.preGenerationFreshTtlMs ?? DEFAULT_PRE_GENERATION_FRESH_TTL_MS,
+    )
     this.bgCooldownMs = Math.max(2_000, opts.backgroundRefreshCooldownMs ?? DEFAULT_BG_COOLDOWN_MS)
     this.explicitOverallTimeoutMs =
       opts.overallTimeoutMs !== undefined ? clampTimeoutMs(opts.overallTimeoutMs) : undefined
@@ -478,6 +491,7 @@ export class FlowAccountCapabilitiesService {
     this.lastLiveAttemptFinishedAtMs = 0
     this.sharedHttpProvider = null
     this.removeDiskCache()
+    invalidateFlowPreflightCache(`account_capabilities:${reason}`)
     logger.info('ai_studio.flow_account_cache.invalidated', { reason })
     return prevFingerprint
   }
@@ -544,6 +558,55 @@ export class FlowAccountCapabilitiesService {
     if (isAccountSwitch) {
       const prevBeforeClear = this.invalidateCache('account_switch')
       previousFingerprint = prevBeforeClear ?? previousFingerprint
+    }
+
+    // 1B. Em pre_generation / pre_batch: se já existe validação ao vivo recente (<= 5 min, mesma conta, não invalidada)
+    // e o FlowPilot responde /health na mesma versão, reaproveita sem forçar sonda multi-retry no Chrome a cada clique.
+    if (
+      (trigger === 'pre_generation' || trigger === 'pre_batch') &&
+      !isAccountSwitch &&
+      this.preGenerationFreshTtlMs > 0 &&
+      this.lastVerifiedSnapshot &&
+      isVerifiedSnapshot(this.lastVerifiedSnapshot) &&
+      !this.lastVerifiedSnapshot.accountChangedSinceLastCheck
+    ) {
+      const verifiedAt = this.lastVerifiedSnapshot.lastVerifiedAt ?? this.lastVerifiedSnapshot.checkedAt
+      const ageMs = Date.now() - Date.parse(verifiedAt)
+      if (Number.isFinite(ageMs) && ageMs >= 0 && ageMs < this.preGenerationFreshTtlMs) {
+        const provider = this.getProvider(timing.httpTimeoutMs)
+        let healthOk = true
+        let healthVersion: string | null = this.lastVerifiedSnapshot.flowPilotVersion ?? null
+        if (provider.getHealth) {
+          try {
+            const health = await provider.getHealth()
+            healthOk = Boolean(health.ok)
+            healthVersion = health.version ?? healthVersion
+          } catch {
+            healthOk = false
+          }
+        }
+        const versionMatches =
+          !this.lastVerifiedSnapshot.flowPilotVersion ||
+          !healthVersion ||
+          healthVersion === this.lastVerifiedSnapshot.flowPilotVersion
+        if (healthOk && versionMatches) {
+          const reused: FlowAccountCapabilitiesSnapshot = {
+            ...this.lastVerifiedSnapshot,
+            trigger,
+            connected: true,
+            authenticated: true,
+            discoveredLive: true,
+            fromCache: false,
+            sourceStatus: 'live',
+            lastVerifiedAt: verifiedAt,
+            staleAgeSec: Math.round(ageMs / 1000),
+            refreshingInBackground: false,
+            liveVerificationError: null,
+          }
+          this.emit(reused)
+          return reused
+        }
+      }
     }
 
     // 2. Caminho instantâneo (cache verificado dentro do TTL) quando não é refresh forçado nem validação pré-geração
@@ -707,8 +770,48 @@ export class FlowAccountCapabilitiesService {
           return annotated
         }
 
+        // FlowPilot autenticado, porém ocupado com a geração de outra produção (o /models responde 409 job_running):
+        // se já existe validação ao vivo recente (<= 6h, mesma conta), retorna IMEDIATAMENTE na 1ª tentativa
+        // sem queimar 3 retentativas + backoff progressivo! Troca de conta continua exigindo validação ao vivo real.
+        const lastVerified = this.lastVerifiedSnapshot
+        const lastVerifiedAtMs = lastVerified
+          ? Date.parse(lastVerified.lastVerifiedAt ?? lastVerified.checkedAt)
+          : NaN
+        const hasRecentVerifiedForBusy = Boolean(
+          lastVerified &&
+            isVerifiedSnapshot(lastVerified) &&
+            !lastVerified.accountChangedSinceLastCheck &&
+            Number.isFinite(lastVerifiedAtMs) &&
+            Date.now() - lastVerifiedAtMs <= FLOW_ACCOUNT_BUSY_REUSE_MAX_AGE_MS &&
+            isSameFlowProfile(annotated.profileDir, lastVerified.profileDir),
+        )
+        if (
+          params.requireFreshLiveValidation &&
+          (params.trigger === 'pre_batch' || params.trigger === 'pre_generation') &&
+          hasRecentVerifiedForBusy &&
+          lastVerified &&
+          annotated.connected &&
+          annotated.authenticated &&
+          tracker.stages.some((s) => s.errorCode === 'FLOW_SESSION_BUSY')
+        ) {
+          logger.info('ai_studio.flow_account_probe.busy_reused_last_verified', {
+            trigger: params.trigger,
+            attempts: attempt,
+            lastVerifiedAt: lastVerified.lastVerifiedAt ?? lastVerified.checkedAt,
+          })
+          return buildCachedLastVerifiedFallbackSnapshot({
+            lastVerified,
+            trigger: params.trigger,
+            liveConnected: true,
+            liveVerificationError:
+              'FlowPilot ocupado com outra geração; usando a última validação ao vivo desta mesma conta.',
+            validationDiagnostics: diagnostics,
+          })
+        }
+
         // Em validação pré-geração/lote, se o FlowPilot está temporariamente ocupado (`busyWithRunningJob`)
-        // ou os modelos ainda não responderam apesar de autenticado, tenta recuperar com backoff progressivo!
+        // sem snapshot recente reutilizável, ou os modelos ainda não responderam apesar de autenticado,
+        // tenta recuperar com backoff progressivo!
         const retryableUnverified =
           params.requireFreshLiveValidation &&
           attempt < maxAttempts &&
@@ -739,34 +842,6 @@ export class FlowAccountCapabilitiesService {
           })
           await new Promise((resolve) => setTimeout(resolve, delayMs))
           continue
-        }
-
-        // FlowPilot autenticado, porém ocupado com a geração de outra produção (o /models responde 409 job_running):
-        // reutiliza a última validação ao vivo do MESMO perfil do Chrome. A idade máxima é imposta por
-        // `isFlowAccountSnapshotUsableForGeneration`; troca de conta continua exigindo validação ao vivo real.
-        const lastVerified = this.lastVerifiedSnapshot
-        if (
-          params.requireFreshLiveValidation &&
-          (params.trigger === 'pre_batch' || params.trigger === 'pre_generation') &&
-          lastVerified &&
-          annotated.connected &&
-          annotated.authenticated &&
-          tracker.stages.some((s) => s.errorCode === 'FLOW_SESSION_BUSY') &&
-          isSameFlowProfile(annotated.profileDir, lastVerified.profileDir)
-        ) {
-          logger.info('ai_studio.flow_account_probe.busy_reused_last_verified', {
-            trigger: params.trigger,
-            attempts: attempt,
-            lastVerifiedAt: lastVerified.lastVerifiedAt ?? lastVerified.checkedAt,
-          })
-          return buildCachedLastVerifiedFallbackSnapshot({
-            lastVerified,
-            trigger: params.trigger,
-            liveConnected: true,
-            liveVerificationError:
-              'FlowPilot ocupado com outra geração; usando a última validação ao vivo desta mesma conta.',
-            validationDiagnostics: diagnostics,
-          })
         }
 
         // Probe concluiu sem erro de rede, mas FlowPilot está offline, desautenticado ou sem modelos ainda:
@@ -804,15 +879,56 @@ export class FlowAccountCapabilitiesService {
         lastError = err
         const errMsg = err instanceof Error ? err.message : String(err ?? 'erro desconhecido')
         const activeStage = tracker.currentStage ?? 'service_health'
+        const isBusyErr = isFlowSessionBusyError(err)
         tracker.recordStage(
           activeStage,
-          'failed',
+          isBusyErr ? 'warning' : 'failed',
           Date.now() - tracker.currentStageStartedAtMs,
           errMsg,
-          /excedeu o tempo limite|timeout|timed?\s*out|abort/i.test(errMsg)
-            ? 'PROBE_STAGE_TIMEOUT'
-            : 'PROBE_STAGE_COMMUNICATION_ERROR',
+          isBusyErr
+            ? 'FLOW_SESSION_BUSY'
+            : /excedeu o tempo limite|timeout|timed?\s*out|abort/i.test(errMsg)
+              ? 'PROBE_STAGE_TIMEOUT'
+              : 'PROBE_STAGE_COMMUNICATION_ERROR',
         )
+
+        const lastVerified = this.lastVerifiedSnapshot
+        const lastVerifiedAtMs = lastVerified
+          ? Date.parse(lastVerified.lastVerifiedAt ?? lastVerified.checkedAt)
+          : NaN
+        if (
+          isBusyErr &&
+          params.requireFreshLiveValidation &&
+          (params.trigger === 'pre_batch' || params.trigger === 'pre_generation') &&
+          lastVerified &&
+          isVerifiedSnapshot(lastVerified) &&
+          !lastVerified.accountChangedSinceLastCheck &&
+          Number.isFinite(lastVerifiedAtMs) &&
+          Date.now() - lastVerifiedAtMs <= FLOW_ACCOUNT_BUSY_REUSE_MAX_AGE_MS
+        ) {
+          const busyDiagnostics: FlowAccountValidationDiagnostics = {
+            attempts: attempt,
+            maxAttempts,
+            totalDurationMs: Math.max(0, Date.now() - cycleStartMs),
+            timeoutConfigMs: params.timing.overallTimeoutMs,
+            recoveredFromTransientError: false,
+            failedStage: null,
+            stages: [...tracker.stages],
+          }
+          logger.info('ai_studio.flow_account_probe.busy_error_reused_last_verified', {
+            trigger: params.trigger,
+            attempts: attempt,
+            lastVerifiedAt: lastVerified.lastVerifiedAt ?? lastVerified.checkedAt,
+          })
+          return buildCachedLastVerifiedFallbackSnapshot({
+            lastVerified,
+            trigger: params.trigger,
+            liveConnected: true,
+            liveVerificationError:
+              'FlowPilot ocupado com outra geração; usando a última validação ao vivo desta mesma conta.',
+            validationDiagnostics: busyDiagnostics,
+          })
+        }
 
         const canRetry = attempt < maxAttempts && isTransientProbeError(err)
         if (canRetry) {
@@ -1008,6 +1124,7 @@ export class FlowAccountCapabilitiesService {
           forceRefresh: params.forceRefresh,
           probeMode: 'quick',
           skipProjects: true,
+          knownHealth: health,
         })
       : null
     const modelsDurationMs = Date.now() - modelsStart

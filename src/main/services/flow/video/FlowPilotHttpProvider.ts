@@ -315,6 +315,10 @@ export function translateFlowPilotError(
       return message?.trim()
         ? `Tempo limite excedido aguardando a geração no Google Flow (generation_timeout): ${message.trim()}`
         : 'Tempo limite excedido aguardando a geração no Google Flow (generation_timeout).'
+    case 'rate_limited':
+      return message?.trim()
+        ? `Limite temporário de requisições no Google Flow (rate_limited): ${message.trim()}`
+        : 'Limite temporário de requisições no Google Flow (rate_limited). Aguarde antes de tentar novamente.'
     case 'generation_failed':
       return `O Google Flow falhou ao gerar o resultado: ${message || 'erro desconhecido'}`
     default:
@@ -451,6 +455,52 @@ export class FlowPilotHttpError extends Error {
   }
 }
 
+interface SharedConsentedJobsBucket {
+  pendingSubmits: number
+  activeJobIds: Set<string>
+}
+
+/**
+ * Rastreamento em nível de módulo (compartilhado entre TODAS as instâncias de `FlowPilotHttpProvider` no processo),
+ * indexado pela URL normalizada do FlowPilot. Impede que uma instância resete `acceptUploadRights=false`
+ * enquanto outra fila/produção possui um job consentido pendente ou ativo no mesmo endpoint.
+ */
+const sharedConsentedJobsByUrl = new Map<string, SharedConsentedJobsBucket>()
+
+export function normalizeFlowPilotHttpUrlKey(rawUrl: string): string {
+  const clean = (rawUrl || DEFAULT_FLOWPILOT_HTTP_URL).trim()
+  try {
+    const parsed = new URL(clean)
+    const host = parsed.hostname.toLowerCase() === 'localhost' ? '127.0.0.1' : parsed.hostname.toLowerCase()
+    const port = parsed.port ? `:${parsed.port}` : ''
+    const pathname = parsed.pathname.replace(/\/+$/, '')
+    return `${parsed.protocol}//${host}${port}${pathname}`
+  } catch {
+    return clean.replace(/\/+$/, '').toLowerCase()
+  }
+}
+
+function getSharedConsentedBucket(rawUrl: string): SharedConsentedJobsBucket {
+  const key = normalizeFlowPilotHttpUrlKey(rawUrl)
+  let bucket = sharedConsentedJobsByUrl.get(key)
+  if (!bucket) {
+    bucket = { pendingSubmits: 0, activeJobIds: new Set<string>() }
+    sharedConsentedJobsByUrl.set(key, bucket)
+  }
+  return bucket
+}
+
+export function hasPendingConsentedFlowJobs(httpUrl: string = DEFAULT_FLOWPILOT_HTTP_URL): boolean {
+  const bucket = sharedConsentedJobsByUrl.get(normalizeFlowPilotHttpUrlKey(httpUrl))
+  if (!bucket) return false
+  return bucket.pendingSubmits > 0 || bucket.activeJobIds.size > 0
+}
+
+/** Somente testes: limpa o rastreamento compartilhado de jobs consentidos. */
+export function resetSharedConsentedFlowJobsForTests(): void {
+  sharedConsentedJobsByUrl.clear()
+}
+
 /**
  * Provedor real do módulo Atlas Flow conectado ao FlowPilot local via HTTP loopback (127.0.0.1:47820).
  * - Nunca expõe Bearer token no renderer, logs ou erros.
@@ -472,10 +522,12 @@ export class FlowPilotHttpProvider implements FlowProvider {
   private lastCapabilities: FlowProviderCapabilities | null = null
   private lastCapabilitiesAt = 0
   private capabilitiesInFlight: Promise<FlowProviderCapabilities> | null = null
-  private readonly activeConsentedJobIds = new Set<string>()
-  private pendingConsentedSubmits = 0
 
   private static readonly CAPABILITIES_CACHE_TTL_MS = 20_000
+
+  private getConsentedBucket(): SharedConsentedJobsBucket {
+    return getSharedConsentedBucket(this.getConfig().httpUrl || DEFAULT_FLOWPILOT_HTTP_URL)
+  }
 
   getCachedCapabilities(): FlowProviderCapabilities | null {
     return this.lastCapabilities
@@ -593,9 +645,13 @@ export class FlowPilotHttpProvider implements FlowProvider {
     }
   }
 
-  /** Garante que `acceptUploadRights` permaneça false no FlowPilot quando não houver job consentido em execução. */
-  async ensureSafeAcceptUploadRightsFalse(force = false): Promise<boolean> {
-    if (!force && (this.pendingConsentedSubmits > 0 || this.activeConsentedJobIds.size > 0)) {
+  /**
+   * Garante que `acceptUploadRights` permaneça false no FlowPilot quando não houver job consentido
+   * pendente/ativo em NENHUMA instância deste processo para o mesmo endpoint (mesmo com `force=true`).
+   */
+  async ensureSafeAcceptUploadRightsFalse(_force = false): Promise<boolean> {
+    const bucket = this.getConsentedBucket()
+    if (bucket.pendingSubmits > 0 || bucket.activeJobIds.size > 0) {
       return true
     }
     try {
@@ -675,21 +731,19 @@ export class FlowPilotHttpProvider implements FlowProvider {
   }
 
   async runDoctor(): Promise<FlowPilotDoctorReport> {
-    await this.ensureSafeAcceptUploadRightsFalse()
+    const acceptUploadRights = await this.ensureSafeAcceptUploadRightsFalse()
     const doc = await this.requestJson<FlowPilotDoctorDto>('/doctor', {
       method: 'POST',
       timeoutMs: Math.max(this.getConfig().timeoutMs ?? 0, 60_000),
     })
     this.lastDoctor = doc
-    const cfg = await this.requestJson<Record<string, unknown>>('/config').catch(() => null)
     return {
       chromeRunning: Boolean(doc?.chromeRunning),
       connected: Boolean(doc?.connected),
       signedIn: Boolean(doc?.signedIn),
       profileDir: doc?.profileDir ?? null,
       message: doc?.message || (doc?.signedIn ? 'Sessão Google Flow pronta.' : 'Login Google necessário.'),
-      acceptUploadRights:
-        cfg?.acceptUploadRights === true || cfg?.acceptUploadRights === 'true',
+      acceptUploadRights,
       flowpilotVersion: null,
     }
   }
@@ -950,7 +1004,13 @@ export class FlowPilotHttpProvider implements FlowProvider {
   }
 
   async capabilities(
-    options: { forceRefresh?: boolean; probeMode?: 'quick' | 'full'; skipProjects?: boolean } = {},
+    options: {
+      forceRefresh?: boolean
+      probeMode?: 'quick' | 'full'
+      skipProjects?: boolean
+      skipDoctor?: boolean
+      knownHealth?: { ok: boolean; version: string | null } | null
+    } = {},
   ): Promise<FlowProviderCapabilities> {
     const now = Date.now()
     if (
@@ -967,7 +1027,9 @@ export class FlowPilotHttpProvider implements FlowProvider {
 
     const probeMode = options.probeMode ?? 'full'
     const skipProjects = Boolean(options.skipProjects)
-    const promise = this.fetchCapabilitiesFresh(probeMode, skipProjects).finally(() => {
+    const skipDoctor = Boolean(options.skipDoctor)
+    const knownHealth = options.knownHealth ?? null
+    const promise = this.fetchCapabilitiesFresh(probeMode, skipProjects, skipDoctor, knownHealth).finally(() => {
       if (this.capabilitiesInFlight === promise) {
         this.capabilitiesInFlight = null
       }
@@ -979,6 +1041,8 @@ export class FlowPilotHttpProvider implements FlowProvider {
   private async fetchCapabilitiesFresh(
     probeMode: 'quick' | 'full',
     skipProjects = false,
+    skipDoctor = false,
+    knownHealth: { ok: boolean; version: string | null } | null = null,
   ): Promise<FlowProviderCapabilities> {
     const donePerf = startFlowPerfTimer(`flowpilot.capabilities.${probeMode}`)
     try {
@@ -992,15 +1056,19 @@ export class FlowPilotHttpProvider implements FlowProvider {
       }
 
       let health: { ok: boolean; version: string | null }
-      try {
-        health = await this.getHealth()
-      } catch {
-        const caps = emptyDisconnectedCapabilities(
-          'Serviço FlowPilot local não está respondendo em 127.0.0.1:47820. Inicie o serviço FlowPilot antes de conectar.',
-        )
-        this.lastCapabilities = caps
-        this.lastCapabilitiesAt = Date.now()
-        return caps
+      if (knownHealth && knownHealth.ok) {
+        health = knownHealth
+      } else {
+        try {
+          health = await this.getHealth()
+        } catch {
+          const caps = emptyDisconnectedCapabilities(
+            'Serviço FlowPilot local não está respondendo em 127.0.0.1:47820. Inicie o serviço FlowPilot antes de conectar.',
+          )
+          this.lastCapabilities = caps
+          this.lastCapabilitiesAt = Date.now()
+          return caps
+        }
       }
 
       if (!health.ok) {
@@ -1133,28 +1201,45 @@ export class FlowPilotHttpProvider implements FlowProvider {
           this.lastDoctor = doctor
         }
       } else {
-        const [rightsVal, doctorResult] = await Promise.all([
-          this.ensureSafeAcceptUploadRightsFalse().catch(() => false),
-          this.requestJson<FlowPilotDoctorDto>('/doctor', {
-            method: 'POST',
-            timeoutMs: this.getConfig().timeoutMs ?? 45_000,
-          })
-            .then((doc) => ({ ok: true as const, doc }))
-            .catch((error) => ({ ok: false as const, error })),
-        ])
-        acceptUploadRights = rightsVal
-
-        if (doctorResult.ok) {
-          doctor = doctorResult.doc
-          this.lastDoctor = doctor
-        } else if (doctorResult.error instanceof FlowPilotHttpError) {
-          const caps = emptyDisconnectedCapabilities(doctorResult.error.message)
-          caps.flowPilotVersion = health.version
-          this.lastCapabilities = caps
-          this.lastCapabilitiesAt = Date.now()
-          return caps
-        } else {
+        if (skipDoctor && this.lastDoctor?.signedIn) {
           doctor = this.lastDoctor
+          acceptUploadRights = hasPendingConsentedFlowJobs(
+            this.getConfig().httpUrl || DEFAULT_FLOWPILOT_HTTP_URL,
+          )
+        } else {
+          const [rightsVal, doctorResult] = await Promise.all([
+            this.ensureSafeAcceptUploadRightsFalse().catch(() => false),
+            this.requestJson<FlowPilotDoctorDto>('/doctor', {
+              method: 'POST',
+              timeoutMs: this.getConfig().timeoutMs ?? 45_000,
+            })
+              .then((doc) => ({ ok: true as const, doc }))
+              .catch((error) => ({ ok: false as const, error })),
+          ])
+          acceptUploadRights = rightsVal
+
+          if (doctorResult.ok) {
+            doctor = doctorResult.doc
+            this.lastDoctor = doctor
+          } else if (doctorResult.error instanceof FlowPilotHttpError) {
+            if (doctorResult.error.code === 'job_running' || doctorResult.error.status === 409) {
+              busyWithRunningJob = true
+              doctor = this.lastDoctor ?? {
+                chromeRunning: true,
+                connected: true,
+                signedIn: true,
+                message: doctorResult.error.message,
+              }
+            } else {
+              const caps = emptyDisconnectedCapabilities(doctorResult.error.message)
+              caps.flowPilotVersion = health.version
+              this.lastCapabilities = caps
+              this.lastCapabilitiesAt = Date.now()
+              return caps
+            }
+          } else {
+            doctor = this.lastDoctor
+          }
         }
 
         if (doctor?.signedIn) {
@@ -1168,15 +1253,17 @@ export class FlowPilotHttpProvider implements FlowProvider {
                 this.cachedModels = parsedModels
               }
             } catch (err) {
-              if (err instanceof FlowPilotHttpError && err.code === 'job_running') {
+              if (err instanceof FlowPilotHttpError && (err.code === 'job_running' || err.status === 409)) {
                 busyWithRunningJob = true
               }
             }
-            try {
-              await this.listFlowProjects()
-            } catch (err) {
-              if (err instanceof FlowPilotHttpError && err.code === 'job_running') {
-                busyWithRunningJob = true
+            if (!skipProjects) {
+              try {
+                await this.listFlowProjects()
+              } catch (err) {
+                if (err instanceof FlowPilotHttpError && (err.code === 'job_running' || err.status === 409)) {
+                  busyWithRunningJob = true
+                }
               }
             }
           }
@@ -1327,21 +1414,26 @@ export class FlowPilotHttpProvider implements FlowProvider {
       )
     }
 
-    await this.ensureSafeAcceptUploadRightsFalse()
     const projectField = this.buildProjectFields(req.flowProjectId, req.flowNewProjectTitle)
+    const bucket = this.getConsentedBucket()
 
     // Só ativa temporariamente durante o envio/execução do job se TODAS as referências tiverem consentimento explícito;
-    // mantém ativo enquanto o job roda no FlowPilot e restaura para false ao concluir/falhar.
+    // mantém ativo enquanto o job roda no FlowPilot e restaura para false ao concluir/falhar (quando nenhum outro job consentido estiver ativo).
     let temporarilyAcceptedRights = false
+    let pendingSlotClaimed = false
     if (ingredientPaths.length > 0 && req.uploadRightsConsented) {
-      this.pendingConsentedSubmits += 1
+      bucket.pendingSubmits += 1
+      pendingSlotClaimed = true
       try {
         await this.setAcceptUploadRightsForConsentedUpload(true)
         temporarilyAcceptedRights = true
       } catch (err) {
-        this.pendingConsentedSubmits = Math.max(0, this.pendingConsentedSubmits - 1)
+        bucket.pendingSubmits = Math.max(0, bucket.pendingSubmits - 1)
+        pendingSlotClaimed = false
         throw err
       }
+    } else {
+      await this.ensureSafeAcceptUploadRightsFalse()
     }
 
     try {
@@ -1367,7 +1459,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
       }
 
       if (temporarilyAcceptedRights) {
-        this.activeConsentedJobIds.add(job.id)
+        bucket.activeJobIds.add(job.id)
       }
 
       return {
@@ -1377,19 +1469,25 @@ export class FlowPilotHttpProvider implements FlowProvider {
         resolvedFlowProjectTitle: projectField.newProject ?? null,
       }
     } catch (error) {
+      if (pendingSlotClaimed) {
+        bucket.pendingSubmits = Math.max(0, bucket.pendingSubmits - 1)
+        pendingSlotClaimed = false
+      }
       if (temporarilyAcceptedRights) {
         await this.ensureSafeAcceptUploadRightsFalse()
       }
       throw error
     } finally {
-      if (temporarilyAcceptedRights) {
-        this.pendingConsentedSubmits = Math.max(0, this.pendingConsentedSubmits - 1)
+      if (pendingSlotClaimed) {
+        bucket.pendingSubmits = Math.max(0, bucket.pendingSubmits - 1)
+        pendingSlotClaimed = false
       }
     }
   }
 
   async submitVideo(req: FlowVideoSubmitRequest): Promise<FlowJobSubmission> {
     const projectField = this.buildProjectFields(req.flowProjectId, req.flowNewProjectTitle)
+    const bucket = this.getConsentedBucket()
 
     let startFramePath: string | undefined
     let ingredientPaths: string[] = []
@@ -1425,18 +1523,21 @@ export class FlowPilotHttpProvider implements FlowProvider {
       needsUploadRightsConsent = true
     }
 
-    await this.ensureSafeAcceptUploadRightsFalse()
-
     let temporarilyAcceptedRights = false
+    let pendingSlotClaimed = false
     if (needsUploadRightsConsent && req.uploadRightsConsented) {
-      this.pendingConsentedSubmits += 1
+      bucket.pendingSubmits += 1
+      pendingSlotClaimed = true
       try {
         await this.setAcceptUploadRightsForConsentedUpload(true)
         temporarilyAcceptedRights = true
       } catch (err) {
-        this.pendingConsentedSubmits = Math.max(0, this.pendingConsentedSubmits - 1)
+        bucket.pendingSubmits = Math.max(0, bucket.pendingSubmits - 1)
+        pendingSlotClaimed = false
         throw err
       }
+    } else {
+      await this.ensureSafeAcceptUploadRightsFalse()
     }
 
     try {
@@ -1473,7 +1574,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
       }
 
       if (temporarilyAcceptedRights) {
-        this.activeConsentedJobIds.add(job.id)
+        bucket.activeJobIds.add(job.id)
       }
 
       return {
@@ -1483,13 +1584,18 @@ export class FlowPilotHttpProvider implements FlowProvider {
         resolvedFlowProjectTitle: projectField.newProject ?? null,
       }
     } catch (error) {
+      if (pendingSlotClaimed) {
+        bucket.pendingSubmits = Math.max(0, bucket.pendingSubmits - 1)
+        pendingSlotClaimed = false
+      }
       if (temporarilyAcceptedRights) {
         await this.ensureSafeAcceptUploadRightsFalse()
       }
       throw error
     } finally {
-      if (temporarilyAcceptedRights) {
-        this.pendingConsentedSubmits = Math.max(0, this.pendingConsentedSubmits - 1)
+      if (pendingSlotClaimed) {
+        bucket.pendingSubmits = Math.max(0, bucket.pendingSubmits - 1)
+        pendingSlotClaimed = false
       }
     }
   }
@@ -1625,13 +1731,13 @@ export class FlowPilotHttpProvider implements FlowProvider {
       }
     }
     if (rawStatus === 'cancelled') {
-      this.activeConsentedJobIds.delete(externalJobId)
-      await this.ensureSafeAcceptUploadRightsFalse()
+      const wasConsented = this.getConsentedBucket().activeJobIds.delete(externalJobId)
+      if (wasConsented) await this.ensureSafeAcceptUploadRightsFalse()
       return { externalJobId, status: 'cancelled', ...commonMeta }
     }
     if (rawStatus === 'done') {
-      this.activeConsentedJobIds.delete(externalJobId)
-      await this.ensureSafeAcceptUploadRightsFalse()
+      const wasConsented = this.getConsentedBucket().activeJobIds.delete(externalJobId)
+      if (wasConsented) await this.ensureSafeAcceptUploadRightsFalse()
       const assets: FlowRemoteAssetRef[] = (job.results ?? []).map((r, index) => {
         const isImg = r.type === 'image'
         const ext = path.extname(r.path ?? '').toLowerCase()
@@ -1670,8 +1776,8 @@ export class FlowPilotHttpProvider implements FlowProvider {
       }
     }
 
-    this.activeConsentedJobIds.delete(externalJobId)
-    await this.ensureSafeAcceptUploadRightsFalse()
+    const wasConsented = this.getConsentedBucket().activeJobIds.delete(externalJobId)
+    if (wasConsented) await this.ensureSafeAcceptUploadRightsFalse()
     return {
       externalJobId,
       status: 'failed',
@@ -1757,7 +1863,9 @@ export class FlowPilotHttpProvider implements FlowProvider {
         fs.renameSync(tmpDest, destPath)
       }
 
-      this.lastCapabilitiesAt = 0
+      // Limpa o cache de saldo local após o download (o catálogo de modelos/capabilities
+      // respeita CAPABILITIES_CACHE_TTL_MS de 20s e continua podendo ser forçado com forceRefresh: true).
+      this.cachedCredits = null
       return {
         filePath: destPath,
         mimeType,
@@ -1774,8 +1882,8 @@ export class FlowPilotHttpProvider implements FlowProvider {
         method: 'DELETE',
         timeoutMs: 10_000,
       })
-      this.activeConsentedJobIds.delete(externalJobId)
-      await this.ensureSafeAcceptUploadRightsFalse()
+      const wasConsented = this.getConsentedBucket().activeJobIds.delete(externalJobId)
+      if (wasConsented) await this.ensureSafeAcceptUploadRightsFalse()
       return true
     } catch (error) {
       if (error instanceof FlowPilotHttpError && error.code === 'job_not_cancellable') {
