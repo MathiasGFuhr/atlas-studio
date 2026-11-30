@@ -23,6 +23,7 @@ import { logger } from '../logging/logger'
 import { defaultAiStudioAsyncJobManager } from './AiStudioAsyncJobManager'
 import type { AtlasToolsExecutor } from './AtlasToolsExecutor'
 import { withSerializedDbMutation } from './dbMutationSerializer'
+import { isFlowPreDispatchTransientError } from '../flow/flowPilotIdleGate'
 import {
   defaultReferenceVisualQcService,
   type ReferenceVisualQcEvaluator,
@@ -162,10 +163,33 @@ export class ReferenceBatchService {
     executor: AtlasToolsExecutor
     visualQc?: ReferenceVisualQcEvaluator
     callbacks: ReferenceBatchCallbacks
+    /** Espera base/máxima entre retomadas após indisponibilidade de infraestrutura (sem consumir tentativas). */
+    infraRetryBaseDelayMs?: number
+    infraRetryMaxDelayMs?: number
+    maxInfraRetriesPerItem?: number
   }) {
     this.executor = opts.executor
     this.visualQc = opts.visualQc ?? defaultReferenceVisualQcService
     this.callbacks = opts.callbacks
+    this.infraRetryBaseDelayMs = opts.infraRetryBaseDelayMs ?? 15_000
+    this.infraRetryMaxDelayMs = opts.infraRetryMaxDelayMs ?? 120_000
+    this.maxInfraRetriesPerItem = opts.maxInfraRetriesPerItem ?? 6
+  }
+
+  private readonly infraRetryBaseDelayMs: number
+  private readonly infraRetryMaxDelayMs: number
+  private readonly maxInfraRetriesPerItem: number
+
+  /** Espera em fatias curtas, respeitando pausa/cancelamento solicitados durante a espera. */
+  private async sleepRespectingControl(
+    ms: number,
+    control: { pauseRequested: boolean; cancelRequested: boolean },
+  ): Promise<void> {
+    const until = Date.now() + Math.max(0, ms)
+    while (Date.now() < until) {
+      if (control.pauseRequested || control.cancelRequested) return
+      await new Promise((r) => setTimeout(r, Math.min(500, Math.max(1, until - Date.now()))))
+    }
   }
 
   isBatchRunningInProcess(runId: string): boolean {
@@ -742,8 +766,23 @@ export class ReferenceBatchService {
           batch.status = 'waiting_human_approval'
           batch.currentPhase = 'waiting_human_approval'
           batch.pausedAt = new Date().toISOString()
-          const names = unresolvedRejected.map((u) => u.label).slice(0, 2).join(', ')
-          batch.currentStageLabel = `Intervenção humana solicitada: o agente de QC não conseguiu aprovar automaticamente ${unresolvedRejected.length} referência(s) (${names}) após as tentativas configuradas. Revise os motivos e clique em Retomar.`
+          // Diagnóstico honesto: só é "reprovação do QC" o que o QC efetivamente reprovou.
+          const qcRejected = unresolvedRejected.filter((u) => u.status === 'rejected')
+          const technicalFailed = unresolvedRejected.filter((u) => u.status !== 'rejected')
+          const namesOf = (list: typeof unresolvedRejected) => list.map((u) => u.label).slice(0, 2).join(', ')
+          const parts: string[] = []
+          if (qcRejected.length > 0) {
+            parts.push(
+              `o agente de QC não aprovou ${qcRejected.length} referência(s) (${namesOf(qcRejected)}) após as tentativas configuradas`,
+            )
+          }
+          if (technicalFailed.length > 0) {
+            const lastErr = technicalFailed[0]?.lastError ? ` — último erro: ${technicalFailed[0].lastError}` : ''
+            parts.push(
+              `${technicalFailed.length} referência(s) (${namesOf(technicalFailed)}) falharam por erro técnico de geração, não por reprovação visual${lastErr}`,
+            )
+          }
+          batch.currentStageLabel = `Intervenção humana solicitada: ${parts.join('; ')}. Revise e clique em Retomar.`
           pushBatchActivity(batch, {
             refId: unresolvedRejected[0]!.refId,
             label: unresolvedRejected[0]!.label,
@@ -897,6 +936,44 @@ export class ReferenceBatchService {
           }
           targetItem.providerJobId = execRes.jobId ?? targetItem.providerJobId
           targetItem.lastError = `[${errCode}] ${errMsg}`
+
+          // Infraestrutura indisponível ANTES do envio (sessão FlowPilot ocupada por outra produção/perfil,
+          // serviço reiniciando, selftest transitório): nada foi gerado nem cobrado. Não consome tentativa,
+          // não é reprovação artística e o lote aguarda com backoff em vez de pular para a próxima referência.
+          if (isFlowPreDispatchTransientError(errCode)) {
+            targetItem.attempts = Math.max(0, targetItem.attempts - 1)
+            targetItem.infraRetries = (targetItem.infraRetries ?? 0) + 1
+            targetItem.failureKind = 'infrastructure'
+            targetItem.status = 'pending'
+            targetItem.updatedAt = new Date().toISOString()
+            if (targetItem.infraRetries <= this.maxInfraRetriesPerItem) {
+              const waitMs = Math.min(
+                this.infraRetryMaxDelayMs,
+                this.infraRetryBaseDelayMs * 2 ** (targetItem.infraRetries - 1),
+              )
+              batch.currentPhase = 'generating'
+              batch.currentStageLabel = `Google Flow ocupado ou indisponível (${errCode}) — aguardando ${Math.round(waitMs / 1000)}s para retomar "${targetNode.label}". Nenhuma tentativa consumida.`
+              pushBatchActivity(batch, {
+                refId: nextRefId,
+                label: targetNode.label,
+                phase: 'generating',
+                message: `Infraestrutura indisponível (${errCode}); nova tentativa automática em ${Math.round(waitMs / 1000)}s sem consumir tentativas.`,
+              })
+              this.persistAndNotify(batch, freshGraphAfterGen)
+              await this.sleepRespectingControl(waitMs, control)
+              continue
+            }
+            batch.status = 'paused'
+            batch.currentPhase = 'paused'
+            batch.currentRefId = null
+            batch.pausedAt = new Date().toISOString()
+            batch.errorMessage = `[${errCode}] ${errMsg}`
+            batch.currentStageLabel = `Lote pausado: o Google Flow/FlowPilot permaneceu indisponível (${errCode}). Nenhuma referência foi reprovada e nenhuma tentativa foi consumida — clique em Retomar quando a sessão estiver livre.`
+            this.persistAndNotify(batch, freshGraphAfterGen)
+            return
+          }
+          targetItem.failureKind = 'technical'
+
           const isAccountOrModelPauseCode =
             errCode === 'FLOW_IMAGE_MODEL_UNAVAILABLE' ||
             errCode === 'FREE_MODALITY_UNAVAILABLE' ||
@@ -1133,6 +1210,7 @@ export class ReferenceBatchService {
           })
         } else {
           targetItem.status = 'rejected'
+          targetItem.failureKind = 'qc_rejection'
           targetItem.lastError = `Reprovada após ${targetItem.attempts} tentativa(s): ${qcOutcome.report.rejectionReasons.join(' | ')}`
           batch.currentPhase = 'retrying_after_rejection'
           batch.currentStageLabel = `QC Visual reprovou "${latestNode.label}" após ${targetItem.attempts} tentativa(s) — seguindo para próximas referências independentes.`

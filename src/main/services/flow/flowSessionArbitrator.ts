@@ -22,6 +22,8 @@ type ActiveLease = {
   leaseId: string
   owner: Exclude<FlowSessionOwner, 'none'>
   expiresAtMs: number
+  /** Portadores ativos do mesmo dono: a sessão só é liberada quando o ÚLTIMO portador libera (ou o TTL expira). */
+  holders: Set<string>
 }
 
 let probes: ArbitratorProbes = {}
@@ -118,12 +120,15 @@ export function acquireFlowSessionLease(
 ): { leaseId: string; release: () => void } {
   assertFlowSessionAvailableFor(requester)
   const now = Date.now()
+  pruneExpiredLease(now)
+  const holderId = randomUUID()
   if (activeLease && activeLease.owner === requester) {
     activeLease.expiresAtMs = Math.max(activeLease.expiresAtMs, now + Math.max(1000, ttlMs))
+    activeLease.holders.add(holderId)
     const currentId = activeLease.leaseId
     return {
       leaseId: currentId,
-      release: () => releaseFlowSessionLease(currentId),
+      release: () => releaseFlowSessionHolder(currentId, holderId),
     }
   }
   const leaseId = randomUUID()
@@ -131,11 +136,21 @@ export function acquireFlowSessionLease(
     leaseId,
     owner: requester,
     expiresAtMs: now + Math.max(1000, ttlMs),
+    holders: new Set([holderId]),
   }
   return {
     leaseId,
-    release: () => releaseFlowSessionLease(leaseId),
+    release: () => releaseFlowSessionHolder(leaseId, holderId),
   }
+}
+
+/** Libera apenas um portador; a sessão continua reservada enquanto outros portadores do mesmo dono existirem. */
+function releaseFlowSessionHolder(leaseId: string, holderId: string): boolean {
+  pruneExpiredLease()
+  if (!activeLease || activeLease.leaseId !== leaseId) return false
+  activeLease.holders.delete(holderId)
+  if (activeLease.holders.size === 0) activeLease = null
+  return true
 }
 
 export function releaseFlowSessionLease(leaseId: string): boolean {

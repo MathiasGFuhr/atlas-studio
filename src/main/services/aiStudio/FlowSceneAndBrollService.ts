@@ -64,6 +64,12 @@ import { flowImagesRegistry } from '../../repositories/flowImagesRegistry'
 import { projectRepository } from '../../repositories/projectRepository'
 import { acquireFlowSessionLease } from '../flow/flowSessionArbitrator'
 import {
+  FLOWPILOT_IDLE_DEFAULT_MAX_WAIT_MS,
+  FLOWPILOT_IDLE_DEFAULT_POLL_MS,
+  FLOWPILOT_QUEUED_HARD_CAP_MS,
+  waitForFlowPilotIdle,
+} from '../flow/flowPilotIdleGate'
+import {
   DEFAULT_FLOWPILOT_HTTP_URL,
   FlowPilotHttpError,
   FlowPilotHttpProvider,
@@ -111,6 +117,9 @@ export interface FlowSceneAndBrollDeps {
   sceneFrameQc?: SceneFrameVisualQcEvaluator | null
   httpUrl?: string
   pollIntervalMs?: number
+  /** Espera máxima pela sessão FlowPilot ociosa antes do selftest (padrão 45 min). */
+  flowPilotIdleMaxWaitMs?: number
+  flowPilotIdlePollMs?: number
   maxPollTimeoutMs?: number
   verifyDomSelectorsOnStart?: boolean
   /** Sobrescrita opcional das janelas de graça de reconciliação remota (usada em testes). */
@@ -1361,6 +1370,16 @@ export class FlowSceneAndBrollService {
       if (verifyDomSelectors && !selftestCacheValid && typeof provider.runSelftest === 'function') {
         const maxSelftestAttempts = 3
         for (let attempt = 1; attempt <= maxSelftestAttempts; attempt += 1) {
+          // Sessão FlowPilot única e compartilhada (todas as produções/perfis): aguarda o job em andamento
+          // terminar antes do selftest, sem consumir tentativas de geração.
+          if (typeof provider.listJobs === 'function') {
+            const listJobs = provider.listJobs.bind(provider)
+            await waitForFlowPilotIdle({
+              provider: { listJobs: (filter) => listJobs(filter) },
+              maxWaitMs: this.deps.flowPilotIdleMaxWaitMs ?? FLOWPILOT_IDLE_DEFAULT_MAX_WAIT_MS,
+              pollMs: this.deps.flowPilotIdlePollMs ?? FLOWPILOT_IDLE_DEFAULT_POLL_MS,
+            })
+          }
           try {
             selftest = await provider.runSelftest()
           } catch (stErr) {
@@ -1380,6 +1399,7 @@ export class FlowSceneAndBrollService {
               throw stErr
             }
           }
+          if (selftest.busyWithRunningJob && attempt < maxSelftestAttempts) continue
           if (selftest.passed || selftest.busyWithRunningJob) break
           const isRetryableSelftest = Boolean(selftest.transientError)
           if (!isRetryableSelftest || attempt >= maxSelftestAttempts) break
@@ -3267,14 +3287,18 @@ export class FlowSceneAndBrollService {
     const ctx = submitted.context
     const provider = this.getProvider()
     const pollMs = this.deps.pollIntervalMs ?? 2_000
-    const deadline = Date.now() + ctx.timeoutMs
+    // O prazo só corre enquanto o job está de fato executando: enquanto aguarda na fila serial do FlowPilot
+    // (atrás de jobs de outra produção/perfil), o prazo é renovado, limitado por um teto absoluto.
+    const hardDeadline = Date.now() + FLOWPILOT_QUEUED_HARD_CAP_MS
+    let deadline = Date.now() + ctx.timeoutMs
     let finalJob = await provider.getJob(ctx.submittedJobId)
     while (
-      Date.now() < deadline &&
+      Date.now() < Math.min(deadline, hardDeadline) &&
       finalJob.status !== 'completed' &&
       finalJob.status !== 'failed' &&
       finalJob.status !== 'cancelled'
     ) {
+      if (finalJob.status === 'queued') deadline = Math.max(deadline, Date.now() + ctx.timeoutMs)
       await new Promise((r) => setTimeout(r, pollMs))
       finalJob = await provider.getJob(ctx.submittedJobId)
     }
@@ -4425,14 +4449,18 @@ export class FlowSceneAndBrollService {
     const ctx = submitted.context
     const provider = this.getProvider()
     const pollMs = this.deps.pollIntervalMs ?? 3_000
-    const deadline = Date.now() + ctx.timeoutMs
+    // O prazo só corre enquanto o job está de fato executando: enquanto aguarda na fila serial do FlowPilot
+    // (atrás de jobs de outra produção/perfil), o prazo é renovado, limitado por um teto absoluto.
+    const hardDeadline = Date.now() + FLOWPILOT_QUEUED_HARD_CAP_MS
+    let deadline = Date.now() + ctx.timeoutMs
     let finalJob = await provider.getJob(ctx.submittedJobId)
     while (
-      Date.now() < deadline &&
+      Date.now() < Math.min(deadline, hardDeadline) &&
       finalJob.status !== 'completed' &&
       finalJob.status !== 'failed' &&
       finalJob.status !== 'cancelled'
     ) {
+      if (finalJob.status === 'queued') deadline = Math.max(deadline, Date.now() + ctx.timeoutMs)
       await new Promise((r) => setTimeout(r, pollMs))
       finalJob = await provider.getJob(ctx.submittedJobId)
     }

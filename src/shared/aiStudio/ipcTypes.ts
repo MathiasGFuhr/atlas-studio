@@ -193,6 +193,10 @@ export interface ReferenceBatchItemState {
   promptRevisedCount: number
   /** Quando true, anexa reforço facial complementar na nova tentativa após reprovação facial. */
   useFaceReinforcementOnRetry?: boolean
+  /** Esperas por indisponibilidade de infraestrutura (não consomem tentativas de geração). */
+  infraRetries?: number
+  /** Natureza da última falha: infraestrutura nunca é reprovação artística do QC. */
+  failureKind?: 'infrastructure' | 'qc_rejection' | 'technical' | null
   updatedAt: string
 }
 

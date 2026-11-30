@@ -252,6 +252,8 @@ export class AiStudioProductionOrchestrator {
       > & { runDoctor?: FlowPilotHttpProvider['runDoctor'] }
       flowAccountCapabilitiesService?: FlowAccountCapabilitiesService
       flowCapabilitiesCacheFilePath?: string | null
+      /** Esperas do lote de referências após indisponibilidade de infraestrutura (testes usam valores curtos). */
+      referenceBatchInfraRetry?: { baseDelayMs?: number; maxDelayMs?: number; maxRetriesPerItem?: number }
     } = {},
   ) {
     this.executor = opts.executor ?? new AtlasToolsExecutor()
@@ -342,6 +344,9 @@ export class AiStudioProductionOrchestrator {
     this.referenceBatchService = new ReferenceBatchService({
       executor: this.executor,
       visualQc: opts.visualQcService,
+      infraRetryBaseDelayMs: opts.referenceBatchInfraRetry?.baseDelayMs,
+      infraRetryMaxDelayMs: opts.referenceBatchInfraRetry?.maxDelayMs,
+      maxInfraRetriesPerItem: opts.referenceBatchInfraRetry?.maxRetriesPerItem,
       callbacks: {
         onBatchUpdated: (batch) => {
           this.emitRunUpdated(batch.runId, batch.ownerUserId)

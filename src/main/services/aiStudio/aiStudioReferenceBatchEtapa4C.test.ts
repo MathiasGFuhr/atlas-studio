@@ -1182,6 +1182,54 @@ describe('Etapa 4C — Geração Automática de Referências Visuais em Lote + Q
     expect(endSnap.dependencyGraph!.graph.nodes['ref-03-banda']?.status).toBe('approved')
   })
 
+  it('Sessão FlowPilot ocupada (FLOW_SESSION_BUSY) não consome tentativas, não vira reprovação do QC e o lote retoma sozinho', async () => {
+    const fixture = setupAbbaPaiFixture(tmpDir, owner)
+    const { service: mockFlow, submitted } = createMockFlowRefService({ creditsPerImage: 5 })
+    // Simula outra produção/perfil ocupando a sessão única do FlowPilot nas 4 primeiras chamadas (antes do envio).
+    const realExecute = mockFlow.executeAuthorizedReferenceGeneration.bind(mockFlow)
+    let busyResponses = 4
+    mockFlow.executeAuthorizedReferenceGeneration = async (input) => {
+      if (busyResponses > 0) {
+        busyResponses -= 1
+        return {
+          status: 'retryable_error',
+          requestId: input.requestId,
+          error: { code: 'FLOW_SESSION_BUSY', message: 'Selftest indisponível enquanto um job está em execução no FlowPilot.' },
+        }
+      }
+      return realExecute(input)
+    }
+    const orchestrator = new AiStudioProductionOrchestrator({
+      executor: new AtlasToolsExecutor({ flowRefService: mockFlow }),
+      artDirectionService: new AiStudioArtDirectionService(makeFakeAntigravityForArtDirection()),
+      visualQcService: {
+        async evaluateReferenceImage() {
+          throw new Error('QC autônomo não deve rodar no Modo Guiado')
+        },
+      },
+      referenceBatchInfraRetry: { baseDelayMs: 5, maxDelayMs: 20, maxRetriesPerItem: 6 },
+    })
+    await orchestrator.approveConcept(fixture.run.id, owner, fixture.concept.id, 'Aprovado')
+    await orchestrator.startReferenceBatch(fixture.run.id, owner, {})
+    const snap = await waitForBatchIdle(orchestrator, fixture.run.id, owner)
+    const batch = snap.referenceBatch!
+
+    expect(busyResponses).toBe(0)
+    expect(batch.status).toBe('waiting_human_approval')
+    const items = Object.values(batch.items)
+    // Nenhuma referência reprovada ou falha por causa da sessão ocupada
+    expect(items.filter((i) => i.status === 'failed' || i.status === 'rejected')).toEqual([])
+    // A referência que esperou a sessão foi gerada com UMA tentativa contabilizada
+    const waited = items.filter((i) => (i.infraRetries ?? 0) > 0)
+    expect(waited.length).toBeGreaterThan(0)
+    for (const item of waited) {
+      expect(item.attempts).toBe(1)
+      expect(item.status).toBe('waiting_human_approval')
+    }
+    expect(submitted.length).toBe(items.filter((i) => i.status === 'waiting_human_approval').length)
+    expect(batch.currentStageLabel ?? '').not.toMatch(/agente de QC/i)
+  })
+
   it('Proteção contra race condition: aprovação humana concorrente durante avaliação assíncrona do QC não é sobrescrita por grafo obsoleto', async () => {
     const fixture = setupAbbaPaiFixture(tmpDir, owner)
     const { service: mockFlow } = createMockFlowRefService({ creditsPerImage: 5 })

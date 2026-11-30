@@ -73,6 +73,14 @@ import {
 } from './AiStudioAsyncJobManager'
 import { withSerializedDbMutation } from './dbMutationSerializer'
 import {
+  FLOWPILOT_IDLE_DEFAULT_MAX_WAIT_MS,
+  FLOWPILOT_IDLE_DEFAULT_POLL_MS,
+  FLOWPILOT_QUEUED_HARD_CAP_MS,
+  isFlowSelftestPassCached,
+  markFlowSelftestPass,
+  waitForFlowPilotIdle,
+} from '../flow/flowPilotIdleGate'
+import {
   buildDefaultAiStudioProjectDir,
   ensureAiStudioProjectLayout,
   resolveSafeProjectPath,
@@ -160,6 +168,9 @@ export interface FlowReferenceGenerationDeps {
   pollIntervalMs?: number
   maxPollTimeoutMs?: number
   verifyDomSelectorsOnStart?: boolean
+  /** Espera máxima pela sessão FlowPilot ociosa antes das verificações prévias (padrão 45 min). */
+  flowPilotIdleMaxWaitMs?: number
+  flowPilotIdlePollMs?: number
 }
 
 export interface ExecuteRealFlowReferenceInput {
@@ -212,6 +223,8 @@ export interface ExecuteRealFlowReferenceInput {
 export class FlowReferenceGenerationService {
   private readonly httpUrl: string
   private readonly usesCustomServiceManager: boolean
+  private readonly flowPilotIdleMaxWaitMs: number
+  private readonly flowPilotIdlePollMs: number
   private readonly usesCustomProvider: boolean
   private readonly serviceManager: Pick<FlowPilotServiceManager, 'ensureStarted' | 'isHealthy'> & {
     stopService?: FlowPilotServiceManager['stopService']
@@ -227,6 +240,8 @@ export class FlowReferenceGenerationService {
     this.pollIntervalMs = deps.pollIntervalMs ?? 2_500
     this.maxPollTimeoutMs = deps.maxPollTimeoutMs ?? 240_000
     this.verifyDomSelectorsOnStart = deps.verifyDomSelectorsOnStart ?? true
+    this.flowPilotIdleMaxWaitMs = deps.flowPilotIdleMaxWaitMs ?? FLOWPILOT_IDLE_DEFAULT_MAX_WAIT_MS
+    this.flowPilotIdlePollMs = deps.flowPilotIdlePollMs ?? FLOWPILOT_IDLE_DEFAULT_POLL_MS
     this.usesCustomServiceManager = Boolean(deps.serviceManager)
     this.usesCustomProvider = Boolean(deps.provider)
     this.asyncJobManager = deps.asyncJobManager ?? defaultAiStudioAsyncJobManager
@@ -242,6 +257,33 @@ export class FlowReferenceGenerationService {
         timeoutMs: 45_000,
         isAllowedLocalFile: (candidatePath) => flowImagesRegistry.isKnownImagePath(candidatePath),
       }))
+  }
+
+  /**
+   * Aguarda a sessão FlowPilot compartilhada ficar ociosa (sem jobs em execução/fila de QUALQUER produção ou perfil).
+   * Não falha nem consome tentativas: ao exceder o limite, as verificações seguintes tratam o estado normalmente.
+   */
+  private async waitForFlowPilotSessionIdle(asyncJobId: string | null | undefined): Promise<void> {
+    const listJobs = this.provider.listJobs?.bind(this.provider)
+    if (!listJobs) return
+    let lastRecordedMinute = -1
+    await waitForFlowPilotIdle({
+      provider: { listJobs: (filter) => listJobs(filter) },
+      maxWaitMs: this.flowPilotIdleMaxWaitMs,
+      pollMs: this.flowPilotIdlePollMs,
+      onWaiting: async (info) => {
+        const minute = Math.floor(info.waitedMs / 60_000)
+        if (!asyncJobId || minute === lastRecordedMinute) return
+        lastRecordedMinute = minute
+        await this.asyncJobManager.recordCheckpoint({
+          jobId: asyncJobId,
+          status: 'running',
+          checkpoint: 'waiting_flowpilot_session',
+          progressPercent: 18,
+          stageLabel: `Aguardando a sessão do Google Flow concluir outro job (${info.runningJobs} em execução, ${info.queuedJobs} na fila) — nenhuma tentativa consumida`,
+        })
+      },
+    })
   }
 
   usesInjectedProvider(): boolean {
@@ -783,8 +825,14 @@ export class FlowReferenceGenerationService {
           Boolean(this.provider.runSelftest) &&
           (input.verifyDomSelectors ?? this.verifyDomSelectorsOnStart)
         let selftestReport: FlowPilotSelftestReport | null = null
-        if (shouldRunSelftest && this.provider.runSelftest) {
+        // Selftest DOM com validade: não repete a cada imagem (P6). Chave = versão do FlowPilot + revisão ativa.
+        const selftestCacheKey = `${healthReport.version ?? 'unknown'}|${compatStore.getActiveRevision() ?? 'none'}`
+        const selftestCachedPass = isFlowSelftestPassCached(selftestCacheKey)
+        if (shouldRunSelftest && this.provider.runSelftest && !selftestCachedPass) {
           for (let attempt = 1; attempt <= 3; attempt += 1) {
+            // A sessão FlowPilot é única e compartilhada por todas as produções/perfis: aguarda o job em
+            // andamento terminar em vez de falhar com FLOW_SESSION_BUSY (não consome tentativas de geração).
+            await this.waitForFlowPilotSessionIdle(asyncJobId)
             try {
               selftestReport = await this.provider.runSelftest()
             } catch (stErr) {
@@ -804,7 +852,12 @@ export class FlowReferenceGenerationService {
                 throw stErr
               }
             }
+            if (selftestReport.busyWithRunningJob && attempt < 3) {
+              // Outro job ocupou a sessão entre a espera e o selftest: volta a aguardar.
+              continue
+            }
             if (selftestReport.passed || selftestReport.busyWithRunningJob || !selftestReport.transientError) {
+              if (selftestReport.passed) markFlowSelftestPass(selftestCacheKey)
               break
             }
             if (attempt < 3) {
@@ -916,6 +969,7 @@ export class FlowReferenceGenerationService {
         }
       }
 
+      if (this.provider.runDoctor) await this.waitForFlowPilotSessionIdle(asyncJobId)
       const doctor = this.provider.runDoctor
         ? await this.provider.runDoctor()
         : {
@@ -1215,11 +1269,14 @@ export class FlowReferenceGenerationService {
           })
         }
 
-        const pollDeadline = Date.now() + this.maxPollTimeoutMs
+        const pollHardDeadline = Date.now() + FLOWPILOT_QUEUED_HARD_CAP_MS
+        let pollDeadline = Date.now() + this.maxPollTimeoutMs
         let lastStageKey = ''
-        while (Date.now() < pollDeadline) {
+        while (Date.now() < Math.min(pollDeadline, pollHardDeadline)) {
           acquireFlowSessionLease('video_queue', 120_000)
           const jobState = await this.provider.getJob(externalJobId)
+          // Na fila serial do FlowPilot (atrás de outra produção/perfil) o prazo de execução ainda não corre.
+          if (jobState.status === 'queued') pollDeadline = Math.max(pollDeadline, Date.now() + this.maxPollTimeoutMs)
           const stageKey = `${jobState.status}:${jobState.stageLabel ?? ''}`
           if (stageKey !== lastStageKey) {
             pollStages.push({
@@ -1484,12 +1541,15 @@ export class FlowReferenceGenerationService {
         }
 
         // 9. Monitorar progresso até conclusão (FORA do lock de banco — 0ms de bloqueio da UI/Broker!)
-        const pollDeadline = Date.now() + this.maxPollTimeoutMs
+        const pollHardDeadline = Date.now() + FLOWPILOT_QUEUED_HARD_CAP_MS
+        let pollDeadline = Date.now() + this.maxPollTimeoutMs
         let lastStageKey = ''
 
-        while (Date.now() < pollDeadline) {
+        while (Date.now() < Math.min(pollDeadline, pollHardDeadline)) {
           acquireFlowSessionLease('video_queue', 120_000)
           const jobState = await this.provider.getJob(externalJobId)
+          // Na fila serial do FlowPilot (atrás de outra produção/perfil) o prazo de execução ainda não corre.
+          if (jobState.status === 'queued') pollDeadline = Math.max(pollDeadline, Date.now() + this.maxPollTimeoutMs)
           const stageKey = `${jobState.status}:${jobState.stageLabel ?? ''}`
           if (stageKey !== lastStageKey) {
             pollStages.push({
