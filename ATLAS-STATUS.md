@@ -24,6 +24,15 @@ Atualizado: 2026-11-30 ~19:30 UTC · branch `feat/atlas-ai-studio` · baseline p
 - Medição determinística boca × voz prototipada e descartada: áudio de outra cena correlacionou tanto quanto o real (r 0,39 vs 0,15–0,23). Precisaria de detector de pontos faciais e voz isolada.
 - Validado sobre clipes LTX reais de "Barulho Que Ele Fez" (V03 v1/v2): 10 quadros, 3 trechos, observações concretas. Ponto de calibração: V03 v1 foi reprovado por humano antes e passa no visual → o motivo humano deve ser lipsync, que este avaliador não enxerga.
 
+## Avaliador especializado de lipsync — viabilidade (investigação, sem instalar nada)
+- Máquina: Python 3.12 com numpy e onnxruntime; sem torch/OpenCV/MediaPipe/dlib; GPU local GTX 1050 2 GB.
+- Caminho mais viável e leve: SyncNet (pesos públicos `syncnet_v2`, ~50 MB) convertido para ONNX e rodado no CPU via onnxruntime, com detector de rosto ONNX leve (ex.: UltraFace/SCRFD, 1–3 MB) e MFCC em numpy. Sem torch no runtime do Atlas; não altera o workflow LTX-2.5.
+- Exige BAIXAR os pesos (SyncNet + detector) → precisa de autorização explícita do usuário antes do download.
+- Limitações conhecidas para canto: treinado em fala (LRS2/VoxCeleb); vogais sustentadas, vibrato e melismas baixam a confiança; barba cerrada e microfone à frente da boca prejudicam o recorte; movimentos rápidos de cabeça/zoom (como no V03) exigem rastreamento do rosto por quadro; mixagem com instrumentos reduz o sinal — idealmente usar a voz isolada (DSP atual ou Demucs, não instalado).
+- Alternativa só com landmarks (abertura da boca × energia vocal) foi prototipada e não discrimina sem voz isolada (r 0,39 com áudio de outra cena).
+- Calibração disponível: V03 v1 (reprovado por humano), V03 v2, V04, V05 de "Barulho Que Ele Fez" + as 2 primeiras performances reais de "A morte" com avaliação humana.
+- Até lá: sincronia labial = NÃO avaliada automaticamente; a primeira validação humana serve de referência temporária.
+
 ## Evidência de continuidade (jobs reais do FlowPilot)
 - Cantor: ingrediente = CharacterSheet permanente `charactersheet-20261128150610-42e8a51b.jpg`.
 - Felipe Rocha, Marcelo Alves, Rodrigo Lima: fichas oficiais de músico de cada um.

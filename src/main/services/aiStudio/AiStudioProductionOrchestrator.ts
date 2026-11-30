@@ -2673,9 +2673,13 @@ export class AiStudioProductionOrchestrator {
       autonomousAdvancerOwned?: boolean
     } = {},
   ): Promise<AiStudioIpcWorkspaceSnapshot> {
-    this.assertRunAccess(runId, ownerUserId)
+    const run = this.assertRunAccess(runId, ownerUserId)
+    // Início explícito de um lote autônomo numa produção do Modo Autônomo: o orquestrador passa a conduzi-lo.
+    const owned =
+      input.autonomousAdvancerOwned ??
+      (run.autonomyLevel === 'autonomous_bounded' && (input.approvalMode ?? 'autonomous') === 'autonomous')
     await this.sceneFrameBatchService.startBatch({
-      autonomousAdvancerOwned: input.autonomousAdvancerOwned,
+      autonomousAdvancerOwned: owned,
       runId,
       ownerUserId,
       approvalMode: input.approvalMode,

@@ -1030,6 +1030,11 @@ function isVideoPerScenePauseError(code: string): boolean {
  */
 /** Envios de vídeo B-roll aceitos e nunca renderizados pelo Flow antes de retirar a cena da fila. */
 export const MAX_BROLL_VIDEO_NOT_RENDERED_STRIKES = 2
+/**
+ * Teto TOTAL (persistido no item, sobrevive a retomadas e reinícios) de envios aceitos e nunca renderizados
+ * pelo Flow para o mesmo B-roll. Retomadas manuais ou automáticas não reabrem a cena além deste limite.
+ */
+export const MAX_BROLL_VIDEO_TOTAL_NOT_RENDERED_STRIKES = 4
 
 export class SceneFrameBatchService {
   private readonly executor: AtlasToolsExecutor
@@ -1786,6 +1791,7 @@ export class SceneFrameBatchService {
         } else if (
           autoChain &&
           isFrameApprovedAndValid(latest) &&
+          (item.videoNotRenderedStrikes ?? 0) < MAX_BROLL_VIDEO_TOTAL_NOT_RENDERED_STRIKES &&
           (item.videoStatus === 'paused_needs_intervention' ||
             item.videoStatus === 'error' ||
             item.videoStatus === 'waiting_approved_frame' ||

@@ -31,7 +31,7 @@ import { transformFlowPilotModuleSource } from './flowPilotSelectorCompatHooks'
 import { FlowSceneAndBrollService } from './FlowSceneAndBrollService'
 import { AtlasToolsExecutor } from './AtlasToolsExecutor'
 import { AiStudioProductionOrchestrator } from './AiStudioProductionOrchestrator'
-import { MAX_BROLL_VIDEO_NOT_RENDERED_STRIKES } from './SceneFrameBatchService'
+import { MAX_BROLL_VIDEO_NOT_RENDERED_STRIKES, MAX_BROLL_VIDEO_TOTAL_NOT_RENDERED_STRIKES } from './SceneFrameBatchService'
 import { getDefaultFlowCompatStore } from './flowCompat/flowCompatDefaultStore'
 import type { SceneFrameVisualQcEvaluator } from './ReferenceVisualQcService'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
@@ -1329,7 +1329,21 @@ describe('Reconciliação Automática de Jobs Remotos no Google Flow', () => {
     // B03 não fica preso atrás da B02.
     expect(capturedVideos.filter((v) => v.sceneId === 'B03')).toHaveLength(1)
     expect(snap.sceneFrameBatch?.items['17']?.videoStatus).toBe('completed')
-  }, 15_000)
+
+    // Retomadas (manuais ou do Modo Autônomo) reabrem a B02 só até o teto TOTAL persistido no item.
+    for (let round = 0; round < 4; round += 1) {
+      await waitForCondition(() => orchestrator.getWorkspaceSnapshot(run.id, owner).sceneFrameBatch?.status !== 'running', 10_000)
+      await orchestrator.resumeSceneFrameBatch(run.id, owner)
+      await waitForCondition(() => {
+        const s2 = orchestrator.getWorkspaceSnapshot(run.id, owner).sceneFrameBatch
+        return s2?.items['3']?.videoStatus === 'error' && s2.status !== 'running'
+      }, 10_000)
+    }
+    const b02After = orchestrator.getWorkspaceSnapshot(run.id, owner).sceneFrameBatch?.items['3']
+    expect(b02After?.videoNotRenderedStrikes).toBe(MAX_BROLL_VIDEO_TOTAL_NOT_RENDERED_STRIKES)
+    expect(capturedVideos.filter((v) => v.sceneId === 'B02')).toHaveLength(MAX_BROLL_VIDEO_TOTAL_NOT_RENDERED_STRIKES - 1)
+    expect(capturedVideos.filter((v) => v.sceneId === 'B03')).toHaveLength(1)
+  }, 60_000)
 
   it('quando resultado no Google Flow é ambíguo (fail-closed), mantém proteção contra duplicidade de B02 sem bloquear B03 na fila Veo', async () => {
     const owner = 'user-ambiguous-nonblocking-3'
