@@ -18,6 +18,15 @@ import {
   type SceneIngredientCategory,
   type SelectedFlowIngredient,
 } from '../../../shared/aiStudio/flowIngredientHierarchy'
+import {
+  SINGER_IDENTITY_QC_SCHEMA,
+  buildSingerIdentityQcInstructions,
+  evaluateSingerIdentityGate,
+  referenceNodeInvolvesSinger,
+  type OfficialSingerIdentityTraits,
+  type SingerIdentityGateResult,
+} from '../../../shared/aiStudio/singerIdentityLock'
+import { defaultSingerIdentityTraitsService, type SingerIdentityTraitsService } from './singerIdentityTraits'
 import { AntigravityService } from '../antigravity/AntigravityService'
 import { logger } from '../logging/logger'
 import { ensureAiStudioProjectLayout, resolveSafeProjectPath } from './projectWorkspaceLayout'
@@ -75,6 +84,8 @@ export interface SceneFrameVisualQcReport {
   checkedCriteria: SceneFrameVisualQcCriterionResult[]
   recommendedPromptPatch?: string | null
   inspectedBy: 'antigravity_multimodal_scene_qc'
+  /** Porta de identidade do cantor; presente quando a cena contém o cantor. */
+  singerIdentityGate?: SingerIdentityGateResult | null
   comparedReferences: Array<{
     refId: string
     alias: string
@@ -194,6 +205,14 @@ const VISUAL_QC_JSON_SCHEMA = {
   required: ['decision', 'overallScore', 'summary', 'rejectionReasons', 'checkedCriteria'],
 }
 
+function withSingerIdentitySchema<T extends { properties: Record<string, unknown>; required: string[] }>(schema: T): T {
+  return {
+    ...schema,
+    properties: { ...schema.properties, singerIdentity: SINGER_IDENTITY_QC_SCHEMA },
+    required: [...schema.required, 'singerIdentity'],
+  }
+}
+
 function clampText(text: string, maxLen: number): string {
   const clean = text.trim()
   if (clean.length <= maxLen) return clean
@@ -216,9 +235,17 @@ export class AntigravityReferenceVisualQcService
   implements ReferenceVisualQcEvaluator, SceneFrameVisualQcEvaluator
 {
   private readonly agy: AntigravityService
+  private readonly identityTraits: Pick<SingerIdentityTraitsService, 'getTraits'> | null
 
-  constructor(agy?: AntigravityService) {
+  constructor(agy?: AntigravityService, identityTraits?: Pick<SingerIdentityTraitsService, 'getTraits'> | null) {
     this.agy = agy ?? new AntigravityService()
+    this.identityTraits =
+      identityTraits !== undefined ? identityTraits : process.env.VITEST ? null : defaultSingerIdentityTraitsService
+  }
+
+  private async singerTraits(profile: ArtistIdentityProfile | null | undefined): Promise<OfficialSingerIdentityTraits | null> {
+    if (!this.identityTraits) return null
+    return this.identityTraits.getTraits(profile).catch(() => null)
   }
 
   async evaluateReferenceImage(input: ReferenceVisualQcInput): Promise<ReferenceVisualQcResult> {
@@ -378,6 +405,8 @@ export class AntigravityReferenceVisualQcService
           ].join('\n')
         : '(Bíblia Visual indisponível — validar contra prompt e referências ancestrais)'
 
+      const involvesSinger = referenceNodeInvolvesSinger(input.node.nodeKind)
+      const singerTraitsForQc = involvesSinger ? await this.singerTraits(input.artistProfile) : null
       const prompt = [
         'Você é o Agente de Controle de Qualidade Visual Multimodal do Atlas AI Studio (Etapa 4C).',
         'INSPECIONE VISUALMENTE a imagem gerada e TODAS as referências ancestrais listadas abaixo abrindo os arquivos de imagem no diretório permitido.',
@@ -408,6 +437,7 @@ export class AntigravityReferenceVisualQcService
         '8. `stage_master_positioning`: Posicionamento espacial correto e escala realista do cantor e dos músicos oficiais no plano geral do palco.',
         '9. `artifacts_and_unwanted_characters`: Ausência de deformações, texto/legendas/bordas indesejadas, marcas d\'água ou personagens extras/não cadastrados.',
         '',
+        ...(involvesSinger ? ['', buildSingerIdentityQcInstructions({ stageName: input.artistProfile?.stageName || 'o cantor', traits: singerTraitsForQc }), ''] : []),
         'REGRAS DE DECISÃO:',
         '- Aprove (`decision: "approved"`) SOMENTE se TODOS os critérios aplicáveis passarem (`passed: true`) e `overallScore >= 75`.',
         '- Reprove (`decision: "rejected"`) se houver QUALQUER falha em identidade facial, tatuagem espelhada/ausente, figurino errado, cenário vazio com pessoas, personagem extra não cadastrado, deformação anatômica ou quebra arquitetônica grave.',
@@ -417,8 +447,8 @@ export class AntigravityReferenceVisualQcService
 
       const startedMs = Date.now()
       const raw = await this.agy.runAiStudioStructuredStep({
-        schemaFile: 'ai-studio-reference-visual-qc-schema.json',
-        schema: VISUAL_QC_JSON_SCHEMA,
+        schemaFile: involvesSinger ? 'ai-studio-reference-visual-qc-singer-schema.json' : 'ai-studio-reference-visual-qc-schema.json',
+        schema: involvesSinger ? withSingerIdentitySchema(VISUAL_QC_JSON_SCHEMA) : VISUAL_QC_JSON_SCHEMA,
         prompt,
         invalidMessage: 'Agente de QC Visual não retornou veredito JSON válido.',
         allowedProjectRoot: layout.rootDir,
@@ -451,15 +481,38 @@ export class AntigravityReferenceVisualQcService
           ? 85
           : 45
 
+      // Identidade do cantor decidida em CÓDIGO: falhou → reprova, mesmo com composição, luz e roupa boas.
+      const singerIdentityGate = involvesSinger ? evaluateSingerIdentityGate(raw.singerIdentity) : null
+      if (singerIdentityGate && !singerIdentityGate.passed) {
+        const facial = checkedCriteria.find((c) => c.category === 'facial_identity')
+        const note = singerIdentityGate.reasons.join(' ')
+        if (facial) {
+          facial.applicable = true
+          facial.passed = false
+          facial.notes = note
+        } else {
+          checkedCriteria.push({ category: 'facial_identity', applicable: true, passed: false, notes: note })
+        }
+        if (!failedApplicable.some((c) => c.category === 'facial_identity')) {
+          failedApplicable.push(checkedCriteria.find((c) => c.category === 'facial_identity')!)
+        }
+      }
+
       const rawDecision = raw.decision === 'approved' ? 'approved' : 'rejected'
       const strictDecision: 'approved' | 'rejected' =
-        rawDecision === 'approved' && failedApplicable.length === 0 && scoreRaw >= 75
+        rawDecision === 'approved' &&
+        failedApplicable.length === 0 &&
+        scoreRaw >= 75 &&
+        (!singerIdentityGate || singerIdentityGate.passed)
           ? 'approved'
           : 'rejected'
 
-      const rejectionReasons = Array.isArray(raw.rejectionReasons)
-        ? raw.rejectionReasons.map((s) => String(s ?? '').trim()).filter(Boolean)
-        : []
+      const rejectionReasons = [
+        ...(singerIdentityGate && !singerIdentityGate.passed ? singerIdentityGate.reasons : []),
+        ...(Array.isArray(raw.rejectionReasons)
+          ? raw.rejectionReasons.map((s) => String(s ?? '').trim()).filter(Boolean)
+          : []),
+      ]
       if (strictDecision === 'rejected' && rejectionReasons.length === 0) {
         for (const f of failedApplicable) {
           rejectionReasons.push(`${f.category}: ${f.notes}`)
@@ -493,9 +546,13 @@ export class AntigravityReferenceVisualQcService
         rejectionReasons,
         checkedCriteria,
         recommendedPromptPatch: correctedPrompt,
-        recommendedIngredientAdjustments,
+        recommendedIngredientAdjustments:
+          singerIdentityGate && !singerIdentityGate.passed
+            ? ['Reforçar o rosto oficial: CharacterSheet do cantor como ingrediente principal', ...recommendedIngredientAdjustments]
+            : recommendedIngredientAdjustments,
         inspectedBy: 'antigravity_multimodal_qc',
         attemptNumber: input.attemptNumber,
+        singerIdentityGate,
       }
 
       logger.info('ai_studio.visual_qc.evaluated', {
@@ -667,6 +724,11 @@ export class AntigravityReferenceVisualQcService
           ].join('\n')
         : '(Bíblia Visual indisponível — validar contra prompt e referências anexadas)'
 
+      const sceneInvolvesSinger =
+        input.sceneCategory === 'singer_solo' ||
+        input.sceneCategory === 'singer_with_band' ||
+        input.referenceIngredients.some((r) => String(r.ingredientType).startsWith('singer_'))
+      const sceneSingerTraits = sceneInvolvesSinger ? await this.singerTraits(input.artistProfile) : null
       const prompt = [
         'Você é o Agente de Controle de Qualidade Visual Multimodal para Frames de Cena do Atlas AI Studio.',
         'INSPECIONE VISUALMENTE o frame gerado e TODAS as referências visuais anexadas abrindo cada arquivo de imagem no diretório permitido.',
@@ -700,6 +762,7 @@ export class AntigravityReferenceVisualQcService
         '6. `positioning_and_framing`: Posicionamento espacial fiel ao plano geral e enquadramento adequado (em cena vocal LipSync: Medium Close-Up, Medium Shot ou Close-Up com rosto e boca 100% visíveis e nítidos).',
         '7. `artifacts_and_unwanted_characters`: Ausência de artefatos, textos/legendas, marcas d\'água ou pessoas extras não cadastradas.',
         '',
+        ...(sceneInvolvesSinger ? ['', buildSingerIdentityQcInstructions({ stageName: input.artistProfile?.stageName || 'o cantor', traits: sceneSingerTraits }), ''] : []),
         'REGRAS ESTRITAS DE DECISÃO:',
         '- Aprove (`decision: "approved"`) SOMENTE se `artistDecharacterized === false`, TODOS os critérios aplicáveis tiverem `passed: true` e `overallScore >= 75`.',
         '- Reprove (`decision: "rejected"`) imediatamente diante de QUALQUER descaracterização facial, cabelo/barba incorretos, tatuagem errada/espelhada, figurino incorreto, boca obstruída pelo microfone, instrumento errado, enquadramento impróprio para LipSync ou pessoa extra.',
@@ -709,8 +772,8 @@ export class AntigravityReferenceVisualQcService
 
       const startedMs = Date.now()
       const raw = await this.agy.runAiStudioStructuredStep({
-        schemaFile: 'ai-studio-scene-frame-visual-qc-schema.json',
-        schema: SCENE_FRAME_QC_JSON_SCHEMA,
+        schemaFile: sceneInvolvesSinger ? 'ai-studio-scene-frame-visual-qc-singer-schema.json' : 'ai-studio-scene-frame-visual-qc-schema.json',
+        schema: sceneInvolvesSinger ? withSingerIdentitySchema(SCENE_FRAME_QC_JSON_SCHEMA) : SCENE_FRAME_QC_JSON_SCHEMA,
         prompt,
         invalidMessage: 'Agente de QC Visual de Frame não retornou veredito JSON válido.',
         allowedProjectRoot: layout.rootDir,
@@ -736,6 +799,18 @@ export class AntigravityReferenceVisualQcService
         })
         .filter((x): x is SceneFrameVisualQcCriterionResult => Boolean(x))
 
+      const sceneIdentityGate = sceneInvolvesSinger ? evaluateSingerIdentityGate(raw.singerIdentity) : null
+      if (sceneIdentityGate && !sceneIdentityGate.passed) {
+        const facial = checkedCriteria.find((c) => c.category === 'facial_identity_hair_beard')
+        const note = sceneIdentityGate.reasons.join(' ')
+        if (facial) {
+          facial.applicable = true
+          facial.passed = false
+          facial.notes = note
+        } else {
+          checkedCriteria.push({ category: 'facial_identity_hair_beard', applicable: true, passed: false, notes: note })
+        }
+      }
       const failedApplicable = checkedCriteria.filter((c) => c.applicable && !c.passed)
       const facialFailed = failedApplicable.some((c) => c.category === 'facial_identity_hair_beard')
       const artistDecharacterized = Boolean(raw.artistDecharacterized) || facialFailed
@@ -754,9 +829,12 @@ export class AntigravityReferenceVisualQcService
           ? 'approved'
           : 'rejected'
 
-      const rejectionReasons = Array.isArray(raw.rejectionReasons)
-        ? raw.rejectionReasons.map((s) => String(s ?? '').trim()).filter(Boolean)
-        : []
+      const rejectionReasons = [
+        ...(sceneIdentityGate && !sceneIdentityGate.passed ? sceneIdentityGate.reasons : []),
+        ...(Array.isArray(raw.rejectionReasons)
+          ? raw.rejectionReasons.map((s) => String(s ?? '').trim()).filter(Boolean)
+          : []),
+      ]
       if (strictDecision === 'rejected' && rejectionReasons.length === 0) {
         if (artistDecharacterized) {
           rejectionReasons.push('Descaracterização do artista detectada (rosto, cabelo ou barba incompatíveis com a CharacterSheet oficial).')
@@ -796,6 +874,7 @@ export class AntigravityReferenceVisualQcService
         recommendedPromptPatch: correctedPrompt,
         inspectedBy: 'antigravity_multimodal_scene_qc',
         comparedReferences,
+        singerIdentityGate: sceneIdentityGate,
       }
 
       logger.info('ai_studio.scene_frame_qc.evaluated', {

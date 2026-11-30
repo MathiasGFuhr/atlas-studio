@@ -1,4 +1,6 @@
 import crypto from 'node:crypto'
+import { applySingerIdentityLock, referenceNodeInvolvesSinger, type OfficialSingerIdentityTraits } from '../../../shared/aiStudio/singerIdentityLock'
+import { defaultSingerIdentityTraitsService, type SingerIdentityTraitsService } from './singerIdentityTraits'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { AiStudioApproval, SentFlowReferenceAuditEntry } from '../../../shared/aiStudio/types'
@@ -130,6 +132,8 @@ function extFromMime(mimeType: string): string {
 }
 
 export interface FlowReferenceGenerationDeps {
+  /** Traços oficiais do cantor extraídos da CharacterSheet (testes injetam; padrão: visão + cache). */
+  singerIdentityTraits?: Pick<SingerIdentityTraitsService, 'getTraits'>
   provider?: FlowProvider & {
     getHealth?: () => Promise<{
       ok: boolean
@@ -240,7 +244,18 @@ export class FlowReferenceGenerationService {
   private readonly maxPollTimeoutMs: number
   private readonly verifyDomSelectorsOnStart: boolean
 
+  private readonly singerIdentityTraits?: Pick<SingerIdentityTraitsService, 'getTraits'>
+
+  private async resolveSingerIdentityTraits(
+    profile: Parameters<SingerIdentityTraitsService['getTraits']>[0],
+  ): Promise<OfficialSingerIdentityTraits | null> {
+    const svc = this.singerIdentityTraits ?? (process.env.VITEST ? null : defaultSingerIdentityTraitsService)
+    if (!svc) return null
+    return svc.getTraits(profile).catch(() => null)
+  }
+
   constructor(deps: FlowReferenceGenerationDeps = {}) {
+    this.singerIdentityTraits = deps.singerIdentityTraits
     this.httpUrl = (deps.httpUrl || DEFAULT_FLOWPILOT_HTTP_URL).trim()
     this.pollIntervalMs = deps.pollIntervalMs ?? 2_500
     this.maxPollTimeoutMs = deps.maxPollTimeoutMs ?? 240_000
@@ -321,7 +336,7 @@ export class FlowReferenceGenerationService {
     const variants = Math.max(1, Math.min(4, Math.floor(input.variants ?? 1)))
     const aspectRatio = input.aspectRatio ?? '16:9'
     const refId = input.referenceId.trim()
-    const prompt = input.prompt.trim()
+    let prompt = input.prompt.trim()
 
     if (!prompt || prompt.length < 15) {
       return {
@@ -414,6 +429,15 @@ export class FlowReferenceGenerationService {
       (p) => !project.channelId || p.channelId !== project.channelId,
     )
     const rawTargetNodePre = graphRecord.graph.nodes[refId]
+    // Hierarquia de identidade: em toda referência que contém o cantor, a CharacterSheet oficial vem antes do
+    // look, da roupa e da composição (traços extraídos da prancha oficial atual, nunca do texto legado do cadastro).
+    if (rawTargetNodePre && referenceNodeInvolvesSinger(rawTargetNodePre.nodeKind)) {
+      const traits = await this.resolveSingerIdentityTraits(selectedArtistProfilePre)
+      prompt = applySingerIdentityLock(prompt, {
+        stageName: selectedArtistProfilePre?.stageName || 'The singer',
+        traits,
+      })
+    }
     if (rawTargetNodePre && otherArtistProfilesPre.length > 0) {
       const rawPathsPre = rawTargetNodePre.upstreamRefIds
         .map((uid) => graphRecord.graph.nodes[uid]?.currentLocalPath)

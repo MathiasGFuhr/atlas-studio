@@ -68,13 +68,13 @@ function describeIngredientRoleEn(
   switch (item.ingredientType) {
     case 'singer_character_sheet':
     case 'singer_primary_official':
-      return `${item.alias} = official permanent identity of ${stageName} (exact face, eyes, hairline, hair, beard, skin tone, and unmirrored tattoos)`
+      return `${item.alias} = OFFICIAL permanent identity of ${stageName}, highest priority over every other reference (exact face, eyes, hairline, hair length, beard, skin tone, and unmirrored tattoos)`
     case 'singer_face_reinforcement':
       return `${item.alias} = complementary facial reinforcement of ${stageName}`
     case 'singer_production_look':
-      return `${item.alias} = approved production wardrobe look of ${stageName}`
+      return `${item.alias} = production WARDROBE ONLY for ${stageName} (clothing, styling, palette; never his face, hair, beard or body — those come only from the official identity)`
     case 'singer_production_sheet':
-      return `${item.alias} = approved multi-angle continuity sheet of ${stageName} wearing the production wardrobe`
+      return `${item.alias} = multi-angle WARDROBE continuity sheet of ${stageName} (clothing only; his identity always comes from the official CharacterSheet)`
     case 'band_sheet_consolidated':
       return `${item.alias} = official permanent BandSheet preserving exact faces, hair, beards, and official instruments of every registered musician`
     case 'band_ensemble_production':

@@ -685,6 +685,15 @@ export function StudioReferencesModule({
                           QC {qc.overallScore}%
                         </span>
                       ) : null}
+                      {qc?.singerIdentityGate ? (
+                        <span
+                          data-testid="singer-identity-score"
+                          title={qc.singerIdentityGate.reasonShort ?? 'Identidade oficial confirmada'}
+                          className={qc.singerIdentityGate.passed ? 'text-success font-medium' : 'text-danger font-medium'}
+                        >
+                          ID {qc.singerIdentityGate.identityScore}
+                        </span>
+                      ) : null}
                       <span>v{Math.max(1, node.currentVersion)}</span>
                     </div>
                   </div>
@@ -1001,6 +1010,21 @@ export function StudioReferencesModule({
                     tone={selectedNode.latestVisualQc.decision === 'approved' ? 'success' : 'danger'}
                   />
                 </div>
+                {selectedNode.latestVisualQc.singerIdentityGate ? (
+                  <div className="mt-2 space-y-0.5 text-[11px] tabular-nums" data-testid="singer-identity-gate">
+                    <div className={selectedNode.latestVisualQc.singerIdentityGate.passed ? 'text-success' : 'text-danger'}>
+                      Identidade do cantor: {selectedNode.latestVisualQc.singerIdentityGate.identityScore}/100 (mínimo{' '}
+                      {selectedNode.latestVisualQc.singerIdentityGate.minLikeness})
+                    </div>
+                    <div className="text-muted">
+                      Composição/look:{' '}
+                      {selectedNode.latestVisualQc.singerIdentityGate.compositionLookScore ?? '—'}/100
+                    </div>
+                    {selectedNode.latestVisualQc.singerIdentityGate.reasonShort ? (
+                      <div className="text-danger">{selectedNode.latestVisualQc.singerIdentityGate.reasonShort}</div>
+                    ) : null}
+                  </div>
+                ) : null}
                 <p className="mt-2 text-xs leading-relaxed text-muted">
                   {selectedNode.latestVisualQc.summary}
                 </p>

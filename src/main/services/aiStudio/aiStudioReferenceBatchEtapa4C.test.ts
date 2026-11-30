@@ -732,6 +732,166 @@ describe('Etapa 4C — Geração Automática de Referências Visuais em Lote + Q
     expect(perspCalls[1]!.prompt).toMatch(/completely different low frontal camera position/)
   })
 
+  it('Identidade do cantor acima do look: reprovação de identidade regenera SÓ a imagem defeituosa, do zero e com a trava da CharacterSheet', async () => {
+    const fixture = setupAbbaPaiFixture(tmpDir, owner)
+    const { service: mockFlow, submitted } = createMockFlowRefService({ creditsPerImage: 0 })
+    const calls: Array<{ refId: string; prompt: string; editExistingVersion?: boolean }> = []
+    const realExecute = mockFlow.executeAuthorizedReferenceGeneration.bind(mockFlow)
+    mockFlow.executeAuthorizedReferenceGeneration = async (input) => {
+      calls.push({ refId: input.referenceId, prompt: input.prompt, editExistingVersion: input.editExistingVersion })
+      return realExecute(input)
+    }
+    const gate = (passed: boolean) => ({
+      passed,
+      identityScore: passed ? 92 : 55,
+      compositionLookScore: 95,
+      failedTraits: passed ? [] : ['beard'],
+      reasons: passed ? [] : ['Reprovada: rosto não corresponde ao CharacterSheet oficial (semelhança 55/100, mínimo 85).'],
+      reasonShort: passed ? null : 'Reprovada: rosto não corresponde ao CharacterSheet oficial (semelhança 55/100, mínimo 85)',
+      checks: {} as never,
+      minLikeness: 85,
+    })
+    const report = (input: ReferenceVisualQcInput, approved: boolean, withGate: boolean): ReferenceVisualQcResult => ({
+      report: {
+        inspectedAt: new Date().toISOString(),
+        inspectedVersion: input.node.currentVersion,
+        inspectedSha256: input.generatedSha256,
+        decision: approved ? 'approved' : 'rejected',
+        overallScore: approved ? 93 : 55,
+        summary: approved ? 'ok' : 'Identidade divergente da CharacterSheet oficial.',
+        rejectionReasons: approved ? [] : ['Reprovada: rosto não corresponde ao CharacterSheet oficial.'],
+        checkedCriteria: ALL_9_QC_CATEGORIES.map((category) => ({
+          category,
+          applicable: true,
+          passed: approved || category !== 'facial_identity',
+          notes: 'ok',
+        })),
+        inspectedBy: 'antigravity_multimodal_qc',
+        attemptNumber: input.attemptNumber,
+        ...(withGate ? { singerIdentityGate: gate(approved) } : {}),
+      },
+      correctedPrompt: null,
+    })
+    const isSinger = (kind: string) => ['singer_wardrobe', 'singer_character_sheet', 'stage_master_composition'].includes(kind)
+    const mockQc: ReferenceVisualQcEvaluator = {
+      async evaluateReferenceImage(input) {
+        const singer = isSinger(input.node.nodeKind)
+        if (input.node.refId === 'ref-01-cantor' && input.attemptNumber === 1) return report(input, false, true)
+        return report(input, true, singer)
+      },
+    }
+    const orchestrator = new AiStudioProductionOrchestrator({
+      executor: new AtlasToolsExecutor({ flowRefService: mockFlow }),
+      artDirectionService: new AiStudioArtDirectionService(makeFakeAntigravityForArtDirection()),
+      visualQcService: mockQc,
+    })
+    await orchestrator.approveConcept(fixture.run.id, owner, fixture.concept.id, 'Aprovado')
+    orchestrator.updateRunSettings(fixture.run.id, owner, { autonomyLevel: 'autonomous_bounded' })
+    await orchestrator.startReferenceBatch(fixture.run.id, owner, { maxRetriesPerRef: 2 })
+    const snap = await waitForBatchIdle(orchestrator, fixture.run.id, owner)
+    const batch = snap.referenceBatch!
+    expect(batch.status).toBe('completed')
+
+    // Só a imagem com identidade reprovada foi regenerada; o lote não travou.
+    const perRef = new Map<string, number>()
+    for (const c of calls) perRef.set(c.refId, (perRef.get(c.refId) ?? 0) + 1)
+    expect(perRef.get('ref-01-cantor')).toBe(2)
+    for (const [refId, n] of perRef) if (refId !== 'ref-01-cantor') expect(n, refId).toBe(1)
+
+    // Regeneração a partir da CharacterSheet oficial (nunca editando a versão que derivou).
+    const cantorCalls = calls.filter((c) => c.refId === 'ref-01-cantor')
+    expect(cantorCalls[1]!.editExistingVersion).toBe(false)
+
+    // Toda imagem do cantor sai com a trava de identidade no INÍCIO do prompt; cenário vazio não.
+    // (prompt efetivamente enviado ao provedor, na mesma ordem das chamadas)
+    const graph = snap.dependencyGraph!.graph
+    expect(submitted).toHaveLength(calls.length)
+    calls.forEach((c, i) => {
+      const kind = graph.nodes[c.refId]!.nodeKind
+      expect(submitted[i]!.prompt.startsWith('OFFICIAL SINGER IDENTITY LOCK'), `${c.refId} (${kind})`).toBe(isSinger(kind))
+    })
+    expect(graph.nodes['ref-01-cantor']!.latestVisualQc?.singerIdentityGate?.passed).toBe(true)
+  })
+
+  it('Aprovações AUTÔNOMAS antigas do cantor sem porta de identidade são reverificadas na retomada; humanas e não-cantor ficam intactas', async () => {
+    const fixture = setupAbbaPaiFixture(tmpDir, owner)
+    const { service: mockFlow } = createMockFlowRefService({ creditsPerImage: 0 })
+    const calls: string[] = []
+    const realExecute = mockFlow.executeAuthorizedReferenceGeneration.bind(mockFlow)
+    mockFlow.executeAuthorizedReferenceGeneration = async (input) => {
+      calls.push(input.referenceId)
+      return realExecute(input)
+    }
+    let legacyQc = true
+    const mockQc: ReferenceVisualQcEvaluator = {
+      async evaluateReferenceImage(input) {
+        // Na 1ª rodada (QC antigo) uma perspectiva esgota as tentativas para o lote parar antes de concluir.
+        const rejectPersp = legacyQc && input.node.refId === 'ref-cenario-persp-1'
+        return {
+          report: {
+            inspectedAt: new Date().toISOString(),
+            inspectedVersion: input.node.currentVersion,
+            inspectedSha256: input.generatedSha256,
+            decision: rejectPersp ? 'rejected' : 'approved',
+            overallScore: rejectPersp ? 40 : 92,
+            summary: 'ok',
+            rejectionReasons: rejectPersp ? ['cópia do enquadramento'] : [],
+            checkedCriteria: ALL_9_QC_CATEGORIES.map((category) => ({ category, applicable: true, passed: !rejectPersp, notes: 'ok' })),
+            inspectedBy: 'antigravity_multimodal_qc',
+            attemptNumber: input.attemptNumber,
+            ...(legacyQc
+              ? {}
+              : {
+                  singerIdentityGate: {
+                    passed: true,
+                    identityScore: 91,
+                    compositionLookScore: 90,
+                    failedTraits: [],
+                    reasons: [],
+                    reasonShort: null,
+                    checks: {} as never,
+                    minLikeness: 85,
+                  },
+                }),
+          },
+          correctedPrompt: null,
+        }
+      },
+    }
+    const orchestrator = new AiStudioProductionOrchestrator({
+      executor: new AtlasToolsExecutor({ flowRefService: mockFlow }),
+      artDirectionService: new AiStudioArtDirectionService(makeFakeAntigravityForArtDirection()),
+      visualQcService: mockQc,
+    })
+    await orchestrator.approveConcept(fixture.run.id, owner, fixture.concept.id, 'Aprovado')
+    orchestrator.updateRunSettings(fixture.run.id, owner, { autonomyLevel: 'autonomous_bounded' })
+    await orchestrator.startReferenceBatch(fixture.run.id, owner, { maxRetriesPerRef: 2 })
+    const first = await waitForBatchIdle(orchestrator, fixture.run.id, owner)
+    expect(first.referenceBatch!.status).toBe('waiting_human_approval')
+    const g1 = first.dependencyGraph!.graph
+    const singerApproved = Object.values(g1.nodes)
+      .filter((n) => ['singer_wardrobe', 'singer_character_sheet', 'stage_master_composition'].includes(n.nodeKind) && n.status === 'approved')
+      .map((n) => n.refId)
+    expect(singerApproved.length).toBeGreaterThan(0)
+    const versionsBefore = Object.fromEntries(singerApproved.map((id) => [id, g1.nodes[id]!.currentVersion]))
+
+    calls.length = 0
+    legacyQc = false
+    await orchestrator.resumeReferenceBatch(fixture.run.id, owner)
+    const second = await waitForBatchIdle(orchestrator, fixture.run.id, owner)
+    const g2 = second.dependencyGraph!.graph
+    expect(second.referenceBatch!.status).toBe('completed')
+    for (const id of singerApproved) {
+      // Versão anterior preservada; nova versão gerada e aprovada COM a porta de identidade.
+      expect(g2.nodes[id]!.currentVersion, id).toBe(versionsBefore[id]! + 1)
+      expect(g2.nodes[id]!.versionHistory.length, id).toBeGreaterThanOrEqual(versionsBefore[id]!)
+      expect(g2.nodes[id]!.latestVisualQc?.singerIdentityGate?.passed, id).toBe(true)
+    }
+    // Referências sem o cantor já aprovadas não foram regeneradas.
+    const nonSingerRegenerated = calls.filter((id) => !singerApproved.includes(id) && id !== 'ref-cenario-persp-1')
+    expect(nonSingerRegenerated).toEqual([])
+  })
+
   it('Persistência SQLite, recuperação segura após reinicialização do Atlas, cancelar e QC Visual fail-closed', async () => {
     const fixture = setupAbbaPaiFixture(tmpDir, owner)
     const { service: mockFlow, submitted } = createMockFlowRefService({ creditsPerImage: 5 })

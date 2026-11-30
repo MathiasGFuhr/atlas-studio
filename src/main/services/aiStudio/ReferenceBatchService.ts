@@ -10,12 +10,14 @@ import type {
 } from '../../../shared/aiStudio/ipcTypes'
 import {
   checkReferenceGenerationReadiness,
+  flagReferenceForRevisionInGraph,
   isReferenceApprovedForProduction,
   recordVisualQcEvaluationInGraph,
   validateVisualDependencyGraph,
   type VisualDependencyGraphState,
   type VisualReferenceDependencyNode,
 } from '../../../shared/aiStudio/visualDependencyEngine'
+import { referenceNodeInvolvesSinger } from '../../../shared/aiStudio/singerIdentityLock'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import { projectRepository } from '../../repositories/projectRepository'
 import { DEFAULT_AI_STUDIO_IMAGE_MODEL } from '../../../shared/aiStudio/flowImageModels'
@@ -570,6 +572,43 @@ export class ReferenceBatchService {
         ? 'Retomando fila persistida em Modo Autônomo (QC Visual IA) sem regenerar aprovadas...'
         : 'Retomando fila persistida em Modo Guiado sem regenerar aprovadas...'
 
+    // Reverificação de identidade do cantor: aprovações AUTÔNOMAS feitas antes da porta de identidade (CharacterSheet
+    // oficial > look) são reabertas de forma não destrutiva (versões preservadas) e regeneradas a partir da prancha oficial.
+    // Aprovações humanas nunca são tocadas.
+    const reverifyRefIds: string[] = []
+    let resumeGraph = graphRec.graph
+    for (const refId of batch.orderedRefIds) {
+      const node = resumeGraph.nodes[refId]
+      const item = batch.items[refId]
+      if (!node || !item || !referenceNodeInvolvesSinger(node.nodeKind)) continue
+      if (node.status !== 'approved' || node.lockedByHuman || node.visuallyApprovedByHuman) continue
+      if (node.approvalSource !== 'autonomous_ai_qc') continue
+      const lastQc = (node.qcHistory ?? []).slice(-1)[0]
+      if (lastQc?.singerIdentityGate?.passed === true) continue
+      resumeGraph = flagReferenceForRevisionInGraph(resumeGraph, {
+        refId,
+        reason: 'reverificação obrigatória da identidade oficial do cantor (CharacterSheet acima do look)',
+        nowIso: now,
+      }).nextGraph
+      item.status = 'rejected'
+      item.attempts = 0
+      reverifyRefIds.push(refId)
+    }
+    if (reverifyRefIds.length > 0) {
+      await withSerializedDbMutation(() => {
+        aiStudioRepository.saveVisualDependencyGraph({
+          ownerUserId,
+          projectId: batch.projectId,
+          runId,
+          graph: resumeGraph,
+          flowProjectId: graphRec.flowProjectId,
+          flowProjectTitle: graphRec.flowProjectTitle,
+        })
+      })
+      graphRec.graph = resumeGraph
+      logger.info('ai_studio.reference_batch.singer_identity_reverify', { runId, refIds: reverifyRefIds })
+    }
+
     // Reabilita nós rejeitados/falhos que o usuário corrigiu/desbloqueou ou pendentes que agora podem avançar
     for (const refId of batch.orderedRefIds) {
       const item = batch.items[refId]
@@ -975,8 +1014,11 @@ export class ReferenceBatchService {
               uploadRightsConsented: true,
               // Perspectiva/prancha de ângulos reprovada nunca é "editada" a partir de si mesma: isso ancora o mesmo
               // enquadramento/pose reprovado (perspectivas e prancha do cantor reprovadas 2x em "A morte perdeu o trono").
+              // Imagens do cantor são sempre regeneradas a partir da CharacterSheet oficial (nunca editadas de uma
+              // versão que pode ter derivado da identidade).
               editExistingVersion:
                 !COMPOSITION_DEFINED_ROLES.has(targetNode.roleCategory ?? '') &&
+                !referenceNodeInvolvesSinger(targetNode.nodeKind) &&
                 targetNode.currentVersion >= 1 &&
                 targetNode.status === 'revision_required',
               includeUpstreamIngredients: !useSiblingPerspectives,

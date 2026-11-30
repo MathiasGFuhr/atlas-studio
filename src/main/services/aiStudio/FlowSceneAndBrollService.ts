@@ -1,4 +1,6 @@
 import crypto from 'node:crypto'
+import { applySingerIdentityLock } from '../../../shared/aiStudio/singerIdentityLock'
+import { defaultSingerIdentityTraitsService } from './singerIdentityTraits'
 import fs from 'node:fs'
 import path from 'node:path'
 import type {
@@ -1824,8 +1826,15 @@ export class FlowSceneAndBrollService {
     }
 
     // 8. Engenharia de prompt com aliases reais `[tag]` correspondentes aos ingredientes carregados
+    // Hierarquia de identidade: cena com o cantor recebe a trava da CharacterSheet oficial antes de tudo.
+    const identityLockedPrompt = sceneNeedsSinger
+      ? applySingerIdentityLock(effectivePrompt, {
+          stageName: selectedArtistProfile?.stageName || 'The singer',
+          traits: process.env.VITEST ? null : defaultSingerIdentityTraitsService.getCachedTraitsSync(selectedArtistProfile),
+        })
+      : effectivePrompt
     const promptBinding = bindFlowScenePromptWithLoadedAliases({
-      rawPrompt: effectivePrompt,
+      rawPrompt: identityLockedPrompt,
       loadedIngredients: preparedIngredients,
       sceneCategory: resolvedSceneCategory,
       artistProfile: selectedArtistProfile,

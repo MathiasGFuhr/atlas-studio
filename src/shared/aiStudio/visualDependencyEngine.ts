@@ -1,3 +1,4 @@
+import type { SingerIdentityGateResult } from './singerIdentityLock'
 export type VisualDependencyChainKind =
   | 'singer_chain'
   | 'band_chain'
@@ -119,6 +120,8 @@ export interface ReferenceVisualQcReport {
   recommendedIngredientAdjustments?: string[]
   inspectedBy: 'antigravity_multimodal_qc'
   attemptNumber: number
+  /** Porta de identidade do cantor (CharacterSheet oficial > look). Presente quando a referência contém o cantor. */
+  singerIdentityGate?: SingerIdentityGateResult | null
 }
 
 export interface VisualReferenceDependencyNode {
