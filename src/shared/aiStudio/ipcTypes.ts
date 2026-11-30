@@ -605,7 +605,24 @@ export interface AiStudioPerformanceBatchPlan {
   blocked: Array<{ sceneNumber: number; sceneId: string; reason: string }>
   alreadyDone: string[]
   preparedAudioCount: number
-  estimate: { scenes: number; estimatedGpuMinutes: number; assumptions: string }
+  estimate: {
+    scenes: number
+    vocalScenes: number
+    instrumentalScenes: number
+    provisioningMinutes: number
+    renderMinutes: number
+    estimatedGpuMinutes: number
+    assumptions: string
+    /** Cotação real (somente leitura) da RunPod; nula quando indisponível. */
+    gpu: {
+      selected: { gpuId: string; memoryGb: number | null; costPerHr: number; availability: string } | null
+      alternatives: Array<{ gpuId: string; memoryGb: number | null; costPerHr: number; availability: string }>
+      estimatedCostUsd: number | null
+      networkVolume: { id: string; name: string; sizeGb: number | null; dataCenter: string | null } | null
+      useNetworkVolume: boolean
+      error: string | null
+    } | null
+  }
 }
 
 export interface AiStudioIpcWorkspaceSnapshot {

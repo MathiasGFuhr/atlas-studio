@@ -265,7 +265,15 @@ export function StudioMediaProductionModule({
         [
           `Gerar ${plan.ready.length} performance(s) LTX-2.5 (${vocal} vocal, ${instrumental} instrumental) em UMA sessão de GPU RunPod.`,
           plan.blocked.length > 0 ? `${plan.blocked.length} cena(s) bloqueada(s) ficarão de fora.` : '',
-          `Tempo estimado de GPU: ~${plan.estimate.estimatedGpuMinutes} min. ${plan.estimate.assumptions}`,
+          `Tempo estimado de GPU: ~${plan.estimate.estimatedGpuMinutes} min (${plan.estimate.provisioningMinutes} provisionamento + ${plan.estimate.renderMinutes} renderização). ${plan.estimate.assumptions}`,
+          plan.estimate.gpu?.selected
+            ? `GPU: ${plan.estimate.gpu.selected.gpuId} (${plan.estimate.gpu.selected.memoryGb ?? '?'} GB, disponibilidade ${plan.estimate.gpu.selected.availability}) a US$ ${plan.estimate.gpu.selected.costPerHr.toFixed(2)}/h → custo estimado ~US$ ${plan.estimate.gpu.estimatedCostUsd?.toFixed(2)}.`
+            : `Cotação de GPU indisponível${plan.estimate.gpu?.error ? `: ${plan.estimate.gpu.error}` : ''}.`,
+          plan.estimate.gpu
+            ? plan.estimate.gpu.useNetworkVolume && plan.estimate.gpu.networkVolume
+              ? `Network Volume: ${plan.estimate.gpu.networkVolume.name} (${plan.estimate.gpu.networkVolume.dataCenter ?? 'datacenter ?'}).`
+              : 'Sem Network Volume: disco local efêmero (modelos baixados nesta sessão).'
+            : '',
           'Este passo tem CUSTO REAL na RunPod. O Pod temporário é encerrado ao final. Confirmar?',
         ]
           .filter(Boolean)

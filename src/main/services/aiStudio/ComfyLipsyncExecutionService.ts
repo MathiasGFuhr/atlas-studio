@@ -710,6 +710,62 @@ export class ComfyLipsyncExecutionService {
     }
   }
 
+  /**
+   * Cotação SOMENTE LEITURA da sessão temporária LTX-2.5 (nada é criado): catálogo de GPUs autorizadas com
+   * preço/h e disponibilidade reais na RunPod, na mesma ordem de escolha usada na criação, e o Network Volume
+   * persistente que seria anexado.
+   */
+  async quoteLtx25TemporaryGpuSession(input?: { useNetworkVolume?: boolean }): Promise<{
+    runpodApiKeyAvailable: boolean
+    gpuOptions: Array<{ gpuId: string; memoryGb: number | null; costPerHr: number; availability: string }>
+    networkVolume: { id: string; name: string; sizeGb: number | null; dataCenter: string | null } | null
+    useNetworkVolume: boolean
+    error?: string
+  }> {
+    const volumePref = this.resolveNetworkVolumePreference()
+    const useNetworkVolume = input?.useNetworkVolume ?? volumePref.useNetworkVolume
+    const apiKey = this.resolveApiKey()
+    if (!apiKey) {
+      return { runpodApiKeyAvailable: false, gpuOptions: [], networkVolume: null, useNetworkVolume, error: 'Chave API RunPod indisponível.' }
+    }
+    try {
+      const rp = this.deps.createRunpodClient?.(apiKey) ?? new RunpodClientV2({ apiKey })
+      const [catalogRaw, vols] = await Promise.all([
+        typeof rp.listGpuTypes === 'function' ? rp.listGpuTypes({ includeAvailability: true }) : Promise.resolve([]),
+        useNetworkVolume && typeof rp.listNetworkVolumes === 'function'
+          ? rp.listNetworkVolumes().catch(() => [])
+          : Promise.resolve([]),
+      ])
+      const options = selectBestTemporaryPodGpuCandidates(catalogRaw.map((g) => summarizeGpuType(g)), {
+        allowedGpuIds: LTX_2_5_ALLOWED_GPU_PRIORITY,
+        preferredCloud: 'SECURE',
+      })
+      const volumeName = (volumePref.volumeName || LTX_2_5_PERSISTENT_VOLUME_NAME).toLowerCase()
+      const vol = vols.find((v) => String(v.name ?? '').trim().toLowerCase() === volumeName) ?? null
+      return {
+        runpodApiKeyAvailable: true,
+        gpuOptions: options.map((o) => ({
+          gpuId: o.gpuId,
+          memoryGb: o.memoryGb,
+          costPerHr: o.costPerHr,
+          availability: o.availability,
+        })),
+        networkVolume: vol
+          ? { id: vol.id, name: vol.name?.trim() || vol.id, sizeGb: vol.size ?? null, dataCenter: vol.dataCenter ?? null }
+          : null,
+        useNetworkVolume,
+      }
+    } catch (err) {
+      return {
+        runpodApiKeyAvailable: true,
+        gpuOptions: [],
+        networkVolume: null,
+        useNetworkVolume,
+        error: sanitizeSecretsFromText(err instanceof Error ? err.message : String(err), [apiKey]),
+      }
+    }
+  }
+
   async preflightRunpodAndComfy(input?: {
     targetPreset?: 'ltx-2.5' | 'ltx-2.3'
     preferredPodId?: string

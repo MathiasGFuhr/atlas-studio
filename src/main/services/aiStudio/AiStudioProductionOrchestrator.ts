@@ -30,6 +30,7 @@ import type {
   SaveArtistIdentityInput,
   SaveManualSheetCropInput,
   UploadArtistIdentityImageInput,
+  AiStudioPerformanceBatchPlan,
 } from '../../../shared/aiStudio/ipcTypes'
 import { getSemanticCategoryMeta } from '../../../shared/aiStudio/characterSheetSemanticAnalyzer'
 import {
@@ -3761,9 +3762,32 @@ export class AiStudioProductionOrchestrator {
     }
 
     // Estimativa operacional (não é teto financeiro): provisionamento único + render sequencial por cena.
-    const provisioningMinutes = 12
+    const provisioningMinutes = ready.length > 0 ? 12 : 0
     const renderMinutesPerScene = 4
-    const estimatedGpuMinutes = ready.length > 0 ? provisioningMinutes + ready.length * renderMinutesPerScene : 0
+    const renderMinutes = ready.length * renderMinutesPerScene
+    const estimatedGpuMinutes = provisioningMinutes + renderMinutes
+    const vocalScenes = ready.filter((r) => r.kind === 'vocal').length
+
+    // Cotação real e somente leitura da RunPod (nenhum Pod é criado aqui).
+    let gpu: AiStudioPerformanceBatchPlan['estimate']['gpu'] = null
+    if (ready.length > 0 && !process.env.VITEST) {
+      const quote = await defaultComfyLipsyncService.quoteLtx25TemporaryGpuSession().catch((err) => ({
+        runpodApiKeyAvailable: false,
+        gpuOptions: [],
+        networkVolume: null,
+        useNetworkVolume: true,
+        error: err instanceof Error ? err.message : String(err),
+      }))
+      const selected = quote.gpuOptions[0] ?? null
+      gpu = {
+        selected,
+        alternatives: quote.gpuOptions.slice(1),
+        estimatedCostUsd: selected ? Number(((estimatedGpuMinutes / 60) * selected.costPerHr).toFixed(2)) : null,
+        networkVolume: quote.networkVolume,
+        useNetworkVolume: quote.useNetworkVolume,
+        error: quote.error ?? null,
+      }
+    }
     return {
       runId: run.id,
       workflow: 'ltx-2.5' as const,
@@ -3773,8 +3797,13 @@ export class AiStudioProductionOrchestrator {
       preparedAudioCount,
       estimate: {
         scenes: ready.length,
+        vocalScenes,
+        instrumentalScenes: ready.length - vocalScenes,
+        provisioningMinutes,
+        renderMinutes,
         estimatedGpuMinutes,
-        assumptions: `${provisioningMinutes} min de provisionamento único + ~${renderMinutesPerScene} min por cena; GPUs permitidas: RTX PRO 4500 Blackwell 32 GB (preferida, mais barata disponível) ou RTX 6000 Ada 48 GB.`,
+        assumptions: `${provisioningMinutes} min de provisionamento único + ~${renderMinutesPerScene} min por cena (inclui QC e até 1 regeneração ocasional); GPUs permitidas: RTX PRO 4500 Blackwell 32 GB (preferida) ou RTX 6000 Ada 48 GB.`,
+        gpu,
       },
     }
   }
