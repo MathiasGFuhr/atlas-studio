@@ -382,7 +382,7 @@ export function StudioMusicAnalysisModule({
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), 'error')
       try {
-        const refreshed = await api.aiStudio.getWorkspaceSnapshot(snapshot.run.id)
+        const refreshed = await api.aiStudio.getWorkspace(snapshot.run.id)
         onSnapshotChange(refreshed)
       } catch {
         // Ignora erro secundário de refresh

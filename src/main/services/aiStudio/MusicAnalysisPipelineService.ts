@@ -18,6 +18,7 @@ import {
   type MusicQualityControlReport,
 } from '../../../shared/aiStudio/musicQualityControl'
 import { runAcousticAnalysis } from '../../../shared/musicIntelligence/acousticEngine'
+import { buildVocalAlignment } from '../../../shared/musicIntelligence/lyricAlignmentEngine'
 import { buildSrt } from '../../../shared/shortsExport'
 import { getUserDataPath } from '../../paths'
 import { logger } from '../logging/logger'
@@ -324,8 +325,14 @@ export async function runRobustMusicTranscriptionAndAlignment(
           accompanimentStem: stems?.accompanimentStem ?? null,
           stemSeparationMode: stems?.mode ?? (pcmChannels >= 2 ? 'stereo_spectral_dsp' : 'mono_spectral_dsp'),
         },
-        alignment: undefined,
-        maxBreathPauseMs: 900,
+        // Detecção vocal ACÚSTICA independente: alinhamento neutro (sem legendas/letra), para que a
+        // ausência de legenda do Whisper nunca seja interpretada como ausência de canto.
+        alignment: buildVocalAlignment({
+          durationSec,
+          sampleRate: pcmSampleRate,
+          totalSamples: totalSamplesPerChannel,
+          captions: [],
+        }),
       })
       estimatedBpm = acoustic.estimatedBpm
       acousticVocalRegions = acoustic.regions
