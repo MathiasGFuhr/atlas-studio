@@ -486,7 +486,9 @@ export class AiStudioAsyncJobManager {
       const reservedWithProvider = db
         .prepare(
           `SELECT request_id FROM ai_studio_cost_ledger
-           WHERE status = 'reserved' AND provider_job_id IS NOT NULL AND TRIM(provider_job_id) != ''`,
+           WHERE status = 'reserved' AND provider_job_id IS NOT NULL AND TRIM(provider_job_id) != ''
+             AND COALESCE(is_mock, 0) = 0
+             AND provider_job_id NOT LIKE 'dryrun-%' AND provider_job_id NOT LIKE 'mock-%'`,
         )
         .all() as Array<{ request_id: string }>
 

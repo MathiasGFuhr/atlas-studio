@@ -37,6 +37,7 @@ import { projectRepository } from '../../repositories/projectRepository'
 import { getUserDataPath } from '../../paths'
 import {
   acquireFlowSessionLease,
+  renewFlowSessionLease,
   inspectFlowSessionArbitration,
 } from '../flow/flowSessionArbitrator'
 import {
@@ -1273,7 +1274,7 @@ export class FlowReferenceGenerationService {
         let pollDeadline = Date.now() + this.maxPollTimeoutMs
         let lastStageKey = ''
         while (Date.now() < Math.min(pollDeadline, pollHardDeadline)) {
-          acquireFlowSessionLease('video_queue', 120_000)
+          renewFlowSessionLease('video_queue', 120_000)
           const jobState = await this.provider.getJob(externalJobId)
           // Na fila serial do FlowPilot (atrás de outra produção/perfil) o prazo de execução ainda não corre.
           if (jobState.status === 'queued') pollDeadline = Math.max(pollDeadline, Date.now() + this.maxPollTimeoutMs)
@@ -1546,7 +1547,7 @@ export class FlowReferenceGenerationService {
         let lastStageKey = ''
 
         while (Date.now() < Math.min(pollDeadline, pollHardDeadline)) {
-          acquireFlowSessionLease('video_queue', 120_000)
+          renewFlowSessionLease('video_queue', 120_000)
           const jobState = await this.provider.getJob(externalJobId)
           // Na fila serial do FlowPilot (atrás de outra produção/perfil) o prazo de execução ainda não corre.
           if (jobState.status === 'queued') pollDeadline = Math.max(pollDeadline, Date.now() + this.maxPollTimeoutMs)

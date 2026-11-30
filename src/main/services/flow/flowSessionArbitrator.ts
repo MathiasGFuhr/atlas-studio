@@ -144,6 +144,24 @@ export function acquireFlowSessionLease(
   }
 }
 
+/**
+ * Renova a reserva da sessão durante polling (sem criar novo portador). Se não houver reserva ativa do mesmo
+ * dono, cria uma reserva somente por TTL, que expira sozinha.
+ */
+export function renewFlowSessionLease(
+  requester: 'extension_bridge' | 'video_queue',
+  ttlMs = DEFAULT_LEASE_TTL_MS,
+): void {
+  assertFlowSessionAvailableFor(requester)
+  const now = Date.now()
+  pruneExpiredLease(now)
+  if (activeLease && activeLease.owner === requester) {
+    activeLease.expiresAtMs = Math.max(activeLease.expiresAtMs, now + Math.max(1000, ttlMs))
+    return
+  }
+  activeLease = { leaseId: randomUUID(), owner: requester, expiresAtMs: now + Math.max(1000, ttlMs), holders: new Set() }
+}
+
 /** Libera apenas um portador; a sessão continua reservada enquanto outros portadores do mesmo dono existirem. */
 function releaseFlowSessionHolder(leaseId: string, holderId: string): boolean {
   pruneExpiredLease()

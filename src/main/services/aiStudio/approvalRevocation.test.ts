@@ -233,6 +233,30 @@ describe('Revogação de autorizações financeiras (persistente, auditável, id
     expect(aiStudioRepository.getRunConsumptionSummary(run.id).legacyAuditApprovalsCount).toBe(1)
   })
 
+  it('pedido REAL sem alvo válido nunca vira "accepted" (modo seco): falha explícita sem reservar nada', async () => {
+    const owner = 'user-real-no-target'
+    const { proj, run } = makeProject(owner, 'realnotarget')
+    const executor = new AtlasToolsExecutor()
+    const auth = { authenticatedUserId: owner, authVerified: true }
+    for (const toolName of ['flow_generate_broll', 'comfy_generate_lipsync', 'flow_generate_image'] as const) {
+      const res = await executor.execute(
+        toolName,
+        {
+          projectId: proj.id,
+          requestId: `req-real-no-target-${toolName}`,
+          runId: run.id,
+          sceneNumber: 3,
+          mockMode: false,
+          payload: { prompt: 'x'.repeat(30) },
+        },
+        auth,
+      )
+      expect(res.status).toBe('fatal_error')
+      expect(res.error?.code).toBe('REAL_REQUEST_MISSING_TARGET')
+      expect(aiStudioRepository.getCostLedgerByRequestId(`req-real-no-target-${toolName}`)).toBeFalsy()
+    }
+  })
+
   it('deriva os estados active, exhausted, expired e revoked com precedência correta (auditoria histórica preservada)', async () => {
     const owner = 'user-state'
     const { proj, run } = makeProject(owner, 'state')

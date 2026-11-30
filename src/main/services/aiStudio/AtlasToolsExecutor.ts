@@ -1,3 +1,4 @@
+import { logger } from '../logging/logger'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -3679,6 +3680,27 @@ export class AtlasToolsExecutor {
         keepPodAliveForBatch: input.payload?.keepPodAliveForBatch === true,
         estimatedUsd: input.estimatedUsd,
       })
+    }
+
+    // Pedido REAL que não atende a nenhum caminho real (ex.: sem referência ou sem sceneId/sceneNumber):
+    // antes caía no "modo seco" e devolvia `accepted`, que era registrado como geração concluída sem mídia.
+    if (!isMock && !input.simulateTransportTimeoutAfterDispatch) {
+      logger.error('ai_studio.paid_gate.real_request_without_target', {
+        toolName,
+        requestId: input.requestId,
+        runId: input.runId,
+        referenceId: resolvedRefId,
+        sceneNumber: input.sceneNumber ?? null,
+        sceneId: sceneIdFromPayload,
+      })
+      return {
+        status: 'fatal_error',
+        requestId: input.requestId,
+        error: {
+          code: 'REAL_REQUEST_MISSING_TARGET',
+          message: `Pedido real de "${toolName}" sem alvo válido (referência, ou cena com sceneId e número). Nenhuma geração foi executada e nada foi reservado.`,
+        },
+      }
     }
 
     return await withSerializedDbMutation(() => {

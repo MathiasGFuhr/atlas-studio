@@ -450,6 +450,54 @@ export class AiStudioProductionOrchestrator {
     return run
   }
 
+  /**
+   * Confirma que a geração real produziu e importou a mídia esperada: arquivo existente, não vazio e registrado
+   * a partir do início desta tarefa (referência no grafo visual ou asset da cena com o papel correspondente).
+   */
+  private verifyGeneratedMediaForTask(
+    runId: string,
+    ownerUserId: string,
+    input: { kind: 'reference_image' | 'scene_frame' | 'broll_video' | 'lipsync_video'; referenceId?: string; sceneNumber?: number },
+    taskStartedAtMs: number,
+  ): { ok: true } | { ok: false; code: string; message: string } {
+    const fileOk = (p: string | null | undefined) => {
+      if (!p) return false
+      try {
+        return fs.statSync(p).size > 0
+      } catch {
+        return false
+      }
+    }
+    if (input.kind === 'reference_image') {
+      const node = input.referenceId
+        ? aiStudioRepository.getVisualDependencyGraph(runId, ownerUserId)?.graph.nodes[input.referenceId]
+        : null
+      if (node?.currentLocalPath && fileOk(node.currentLocalPath)) return { ok: true }
+      return {
+        ok: false,
+        code: 'GENERATED_MEDIA_MISSING',
+        message: `A referência "${input.referenceId ?? ''}" foi reportada como gerada, mas a imagem não existe no projeto.`,
+      }
+    }
+    const role = input.kind === 'scene_frame' ? 'frame_image' : input.kind === 'broll_video' ? 'broll_video' : 'lipsync_video'
+    const toleranceMs = 5_000
+    const produced = aiStudioRepository
+      .listSceneAssetsByRun(runId, ownerUserId)
+      .filter(
+        (a) =>
+          a.sceneNumber === input.sceneNumber &&
+          a.assetRole === role &&
+          Date.parse(a.createdAt) >= taskStartedAtMs - toleranceMs &&
+          fileOk(a.localPath),
+      )
+    if (produced.length > 0) return { ok: true }
+    return {
+      ok: false,
+      code: 'GENERATED_MEDIA_MISSING',
+      message: `A cena ${input.sceneNumber ?? '-'} foi reportada como concluída, mas nenhum arquivo de ${role} desta execução foi encontrado.`,
+    }
+  }
+
   private hasActiveOrQueuedTaskForRun(runId: string, excludeTaskId?: string): boolean {
     for (const q of ['flow_image', 'flow_video', 'comfy_lipsync'] as ProviderQueueKind[]) {
       const active = this.activeTaskByQueue[q]
@@ -3230,6 +3278,7 @@ export class AiStudioProductionOrchestrator {
 
         const maxAttempts = 2
         let attempt = 0
+        const taskStartedAtMs = Date.now()
         let resolvedImagePath = input.imagePath?.trim() || undefined
         let resolvedAudioPath = input.audioPath?.trim() || undefined
         let resolvedAudioDurationSec = input.audioDurationSec
@@ -3347,6 +3396,39 @@ export class AiStudioProductionOrchestrator {
           }
 
           if (res.status === 'ok' || res.status === 'accepted') {
+            // Uma geração REAL só é concluída quando a mídia correspondente existe e foi registrada nesta tarefa.
+            // `accepted` (resposta de reserva/simulação) nunca conclui uma geração real.
+            const mediaCheck = input.mockMode
+              ? { ok: true as const }
+              : res.status === 'accepted'
+                ? {
+                  ok: false as const,
+                  code: 'REAL_GENERATION_NOT_EXECUTED',
+                  message: 'O provedor apenas aceitou/reservou o pedido; nenhuma mídia real foi gerada e importada.',
+                }
+                : this.verifyGeneratedMediaForTask(run.id, ownerUserId, input, taskStartedAtMs)
+            if (!mediaCheck.ok) {
+              logger.error('ai_studio.generation.media_missing', {
+                runId: run.id,
+                taskId,
+                requestId,
+                toolName,
+                status: res.status,
+                errorCode: mediaCheck.code,
+              })
+              const curJobMissing = defaultAiStudioAsyncJobManager.getJob(taskId)
+              if (curJobMissing && curJobMissing.status !== 'failed' && curJobMissing.status !== 'completed') {
+                await defaultAiStudioAsyncJobManager.failJob({
+                  jobId: taskId,
+                  errorCode: mediaCheck.code,
+                  errorMessage: mediaCheck.message,
+                  providerJobId: res.jobId ?? curJobMissing.providerJobId,
+                })
+              }
+              settleRunAfterTask('failed', mediaCheck.code, mediaCheck.message)
+              this.emitJobUpdated(run.id, taskId, 'failed', `[${mediaCheck.code}] ${mediaCheck.message}`)
+              return
+            }
             const curJob = defaultAiStudioAsyncJobManager.getJob(taskId)
             if (curJob && curJob.status !== 'completed') {
               await defaultAiStudioAsyncJobManager.completeJob({
