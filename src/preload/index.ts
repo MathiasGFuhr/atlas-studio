@@ -63,6 +63,7 @@ import type {
   AiStudioIpcProvidersHealth,
   AiStudioIpcRunUpdatedEvent,
   AiStudioIpcWorkspaceSnapshot,
+  AiStudioPerformanceBatchPlan,
 } from '../shared/aiStudio/ipcTypes'
 import type { AudioExportFormat, Mp3Bitrate } from '../shared/audio/audioExport'
 import type {
@@ -1345,6 +1346,19 @@ const api = {
         batchRequestId: string
         sceneCount: number
         queue: 'flow_image' | 'flow_video' | 'comfy_lipsync'
+      }>,
+    preparePerformanceBatch: (runId: string) =>
+      ipcRenderer.invoke(IPC.aiStudio.preparePerformanceBatch, { runId }) as Promise<AiStudioPerformanceBatchPlan>,
+    enqueueAllPerformances: (input: {
+      runId: string
+      confirmPaidGpuCost: boolean
+      useNetworkVolume?: boolean
+      networkVolumeId?: string
+      dataCenterIds?: string[]
+    }) =>
+      ipcRenderer.invoke(IPC.aiStudio.enqueueAllPerformances, input) as Promise<{
+        plan: AiStudioPerformanceBatchPlan
+        queued: { queuedTaskId: string; batchRequestId: string; sceneCount: number; queue: string }
       }>,
     ensurePersistentLtx25Volume: (input: {
       runId: string

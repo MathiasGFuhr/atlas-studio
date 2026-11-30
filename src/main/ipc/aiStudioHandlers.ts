@@ -440,6 +440,26 @@ export function registerAiStudioHandlers() {
     return orchestrator.enqueueGeneration(input.runId, ownerUserId, input)
   })
 
+  ipcMain.handle(IPC.aiStudio.preparePerformanceBatch, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const input = z.object({ runId: z.string().trim().min(1) }).parse(rawInput)
+    return orchestrator.preparePerformanceBatchPlan(input.runId, ownerUserId)
+  })
+
+  ipcMain.handle(IPC.aiStudio.enqueueAllPerformances, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const input = z
+      .object({
+        runId: z.string().trim().min(1),
+        confirmPaidGpuCost: z.boolean(),
+        useNetworkVolume: z.boolean().optional(),
+        networkVolumeId: z.string().trim().optional(),
+        dataCenterIds: z.array(z.string().trim().min(1)).optional(),
+      })
+      .parse(rawInput)
+    return orchestrator.enqueueAllPerformances(input.runId, ownerUserId, input)
+  })
+
   ipcMain.handle(IPC.aiStudio.enqueueLipsyncBatch, async (_e, rawInput: unknown) => {
     const ownerUserId = await resolveAuthenticatedOwnerUserId()
     const input = z

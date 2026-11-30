@@ -597,6 +597,17 @@ export interface AiStudioIpcApprovalLedger {
   uncertainCount: number
 }
 
+/** Plano sem custo de "Gerar todas as performances" (LTX-2.5, sessão única de GPU). */
+export interface AiStudioPerformanceBatchPlan {
+  runId: string
+  workflow: 'ltx-2.5'
+  ready: Array<{ sceneNumber: number; sceneId: string; kind: 'vocal' | 'instrumental'; genDurationSec: number }>
+  blocked: Array<{ sceneNumber: number; sceneId: string; reason: string }>
+  alreadyDone: string[]
+  preparedAudioCount: number
+  estimate: { scenes: number; estimatedGpuMinutes: number; assumptions: string }
+}
+
 export interface AiStudioIpcWorkspaceSnapshot {
   run: AiStudioRun
   project: {

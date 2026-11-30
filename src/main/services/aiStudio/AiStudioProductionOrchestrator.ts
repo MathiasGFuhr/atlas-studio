@@ -1,3 +1,5 @@
+import { LTX_2_5_ALLOWED_GPU_PRIORITY } from '../../../shared/aiStudio/ltx23Provisioning'
+import os from 'node:os'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -3569,7 +3571,10 @@ export class AiStudioProductionOrchestrator {
       const sceneId = String(scene.attributes?.sceneId || `S${String(sceneNumber).padStart(2, '0')}`)
       const latestFrame = allAssets
         .filter((a) => a.sceneNumber === sceneNumber && a.assetRole === 'frame_image' && fs.existsSync(a.localPath))
-        .sort((a, b) => b.version - a.version)[0]
+        .sort(
+          (a, b) =>
+            Number(b.approvalStatus === 'approved') - Number(a.approvalStatus === 'approved') || b.version - a.version,
+        )[0]
       if (!latestFrame) {
         throw new Error(`Cena ${sceneId} (#${sceneNumber}) não possui frame inicial em disco.`)
       }
@@ -3603,13 +3608,23 @@ export class AiStudioProductionOrchestrator {
         imagePath: latestFrame.localPath,
         audioPath,
         audioDurationSec: genDur,
+        qc: {
+          editStartSec: scene.editStartSec,
+          editEndSec: scene.editEndSec,
+          genStartSec: scene.genStartSec,
+          genEndSec: scene.genEndSec,
+          syncOffsetSec: scene.syncOffsetSec,
+          framesOutputDir: path.join(
+            project.projectFolderPath ? path.resolve(project.projectFolderPath) : os.tmpdir(),
+            '10_Controle',
+            'performance_qc',
+          ),
+        },
       }
     })
 
-    const presetRaw = (run.lipsyncWorkflowPreset || 'ltx-2.5').toLowerCase()
-    const workflowSelection: { preset: 'ltx-2.5' | 'ltx-2.3' } = {
-      preset: presetRaw.includes('2.3') || presetRaw.includes('23') ? 'ltx-2.3' : 'ltx-2.5',
-    }
+    // Clipe com IA usa exclusivamente LTX-2.5 (nunca LTX-2.3 como fallback; 2.3 fica no módulo manual).
+    const workflowSelection: { preset: 'ltx-2.5' | 'ltx-2.3' } = { preset: 'ltx-2.5' }
     const taskId = crypto.randomUUID()
     const task: QueuedTask = {
       id: taskId,
@@ -3644,6 +3659,8 @@ export class AiStudioProductionOrchestrator {
           useNetworkVolume: input.useNetworkVolume,
           networkVolumeId: input.networkVolumeId,
           dataCenterIds: input.dataCenterIds,
+          autonomousApproval: run.autonomyLevel === 'autonomous_bounded',
+          maxQcRegenerationsPerScene: 1,
         })
         if (res.status === 'ok' || res.completedCount > 0) {
           this.emitJobUpdated(
@@ -3674,6 +3691,120 @@ export class AiStudioProductionOrchestrator {
     )
     void this.drainQueue('comfy_lipsync')
     return { queuedTaskId: taskId, batchRequestId, sceneCount: batchScenes.length, queue: 'comfy_lipsync' }
+  }
+
+  /**
+   * Prepara "Gerar todas as performances" SEM custo: identifica as cenas vocais e instrumentais pendentes
+   * (sem vídeo aprovado), valida o frame aprovado para LTX-2.5, gera os WAVs de geração que faltam a partir do
+   * master e devolve cenas prontas, bloqueadas (com motivo) e a estimativa de tempo de GPU.
+   */
+  async preparePerformanceBatchPlan(runId: string, ownerUserId: string) {
+    const run = this.assertRunAccess(runId, ownerUserId)
+    const project = projectRepository.get(run.projectId)
+    const track = musicRepository.list({ projectId: run.projectId })[0]
+    if (!project || !track) throw new Error('Projeto ou faixa master não encontrados.')
+    if (!project.projectFolderPath) throw new Error('Produção sem pasta de trabalho definida.')
+    const rootDir = path.resolve(project.projectFolderPath)
+    const audioDir = path.join(rootDir, '01_Audio')
+    fs.mkdirSync(audioDir, { recursive: true })
+
+    const scenes = aiStudioRepository
+      .listStoryboardScenes(run.id, ownerUserId)
+      .filter((s) => s.sceneKind !== 'broll')
+      .sort((a, b) => a.sceneNumber - b.sceneNumber)
+    const assets = aiStudioRepository.listSceneAssetsByRun(run.id, ownerUserId)
+    const ready: Array<{ sceneNumber: number; sceneId: string; kind: 'vocal' | 'instrumental'; genDurationSec: number }> = []
+    const blocked: Array<{ sceneNumber: number; sceneId: string; reason: string }> = []
+    const alreadyDone: string[] = []
+    let preparedAudioCount = 0
+
+    for (const s of scenes) {
+      const sceneId = String(s.attributes?.sceneId || `S${String(s.sceneNumber).padStart(2, '0')}`)
+      const sceneAssets = assets.filter((a) => a.sceneNumber === s.sceneNumber && fs.existsSync(a.localPath))
+      if (sceneAssets.some((a) => a.assetRole === 'lipsync_video' && a.approvalStatus === 'approved')) {
+        alreadyDone.push(sceneId)
+        continue
+      }
+      const frame = sceneAssets
+        .filter((a) => a.assetRole === 'frame_image' && a.approvalStatus === 'approved')
+        .sort((a, b) => b.version - a.version)[0]
+      if (!frame) {
+        blocked.push({ sceneNumber: s.sceneNumber, sceneId, reason: 'Sem frame inicial aprovado.' })
+        continue
+      }
+      const eligibility = evaluateSceneFrameLtx25Eligibility(frame)
+      if (!eligibility.allowed) {
+        blocked.push({ sceneNumber: s.sceneNumber, sceneId, reason: eligibility.reason ?? 'Frame bloqueado para LTX-2.5.' })
+        continue
+      }
+      const pad2 = String(s.sceneNumber).padStart(2, '0')
+      const wavPath = path.join(audioDir, `${pad2}_scene_${pad2}_gen.wav`)
+      if (!fs.existsSync(wavPath)) {
+        await musicRepository.exportSegment(track.id, s.genStartSec, s.genEndSec, wavPath, 'wav', 320)
+        preparedAudioCount += 1
+      }
+      ready.push({
+        sceneNumber: s.sceneNumber,
+        sceneId,
+        kind: s.requiresLipSync ? 'vocal' : 'instrumental',
+        genDurationSec: Number(Math.max(1, s.genEndSec - s.genStartSec).toFixed(3)),
+      })
+    }
+
+    // Estimativa operacional (não é teto financeiro): provisionamento único + render sequencial por cena.
+    const provisioningMinutes = 12
+    const renderMinutesPerScene = 4
+    const estimatedGpuMinutes = ready.length > 0 ? provisioningMinutes + ready.length * renderMinutesPerScene : 0
+    return {
+      runId: run.id,
+      workflow: 'ltx-2.5' as const,
+      ready,
+      blocked,
+      alreadyDone,
+      preparedAudioCount,
+      estimate: {
+        scenes: ready.length,
+        estimatedGpuMinutes,
+        assumptions: `${provisioningMinutes} min de provisionamento único + ~${renderMinutesPerScene} min por cena; GPUs permitidas: RTX PRO 4500 Blackwell 32 GB (preferida, mais barata disponível) ou RTX 6000 Ada 48 GB.`,
+      },
+    }
+  }
+
+  /**
+   * "Gerar todas as performances": exige confirmação explícita de custo (GPU paga). Usa um único Pod temporário
+   * para todas as cenas prontas, LTX-2.5 exclusivo, QC audiovisual com regeneração limitada e encerramento seguro.
+   */
+  async enqueueAllPerformances(
+    runId: string,
+    ownerUserId: string,
+    input: {
+      confirmPaidGpuCost: boolean
+      useNetworkVolume?: boolean
+      networkVolumeId?: string
+      dataCenterIds?: string[]
+    },
+  ) {
+    if (input.confirmPaidGpuCost !== true) {
+      throw new Error('PAID_GPU_AUTHORIZATION_REQUIRED: confirme o custo estimado antes de provisionar a GPU.')
+    }
+    const plan = await this.preparePerformanceBatchPlan(runId, ownerUserId)
+    if (plan.ready.length === 0) {
+      throw new Error(
+        plan.blocked.length > 0
+          ? `Nenhuma performance pronta: ${plan.blocked.map((b) => `${b.sceneId} (${b.reason})`).join('; ')}`
+          : 'Todas as performances já têm vídeo aprovado.',
+      )
+    }
+    const queued = this.enqueueLipsyncBatch(runId, ownerUserId, {
+      sceneNumbers: plan.ready.map((r) => r.sceneNumber),
+      allowTemporaryPodCreation: true,
+      temporaryPodGpuAllowlist: [...LTX_2_5_ALLOWED_GPU_PRIORITY],
+      terminateTemporaryPodOnFinish: true,
+      useNetworkVolume: input.useNetworkVolume,
+      networkVolumeId: input.networkVolumeId,
+      dataCenterIds: input.dataCenterIds,
+    })
+    return { plan, queued }
   }
 
   async ensurePersistentLtx25Volume(

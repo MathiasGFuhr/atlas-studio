@@ -1220,6 +1220,60 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     expect(fs.existsSync(exported.outputPath)).toBe(true)
   }, 120_000)
 
+  it('"Gerar todas as performances": plano sem custo prepara áudios, bloqueia cena sem frame aprovado e exige confirmação de custo', async () => {
+    const prodDir = path.join(tmpDir, 'producao-plano-performances')
+    fs.mkdirSync(prodDir, { recursive: true })
+    const masterPath = path.join(prodDir, 'master.wav')
+    const ffRes = await runFfmpegResult(['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'sine=frequency=330:sample_rate=44100:duration=8', '-ac', '2', masterPath], { timeoutMs: 60_000 })
+    expect(ffRes.code, ffRes.stderr).toBe(0)
+    const created = await orchestrator.createProductionRun({
+      ownerUserId: owner,
+      projectName: 'Plano de Performances',
+      audioFilePath: masterPath,
+      officialLyrics: 'Linha um\nLinha dois',
+      language: 'pt-BR',
+      requestedFormat: 'hybrid',
+      aspectRatio: '16:9',
+      projectFolderPath: prodDir,
+    })
+    const rid = created.run.id
+    const pid = created.project.id
+    aiStudioRepository.saveStoryboardScenes({
+      ownerUserId: owner,
+      projectId: pid,
+      runId: rid,
+      scenes: [
+        { sceneId: 'V01', sceneNumber: 1, sceneKind: 'vocal', intervalClass: 'lead_vocal', requiresLipSync: true, editStartSec: 0, editEndSec: 3, genStartSec: 0, genEndSec: 4, syncOffsetSec: 0, flowPrompt: 'v', ltxPrompt: 'v', attributes: { sceneId: 'V01' } },
+        { sceneId: 'I01', sceneNumber: 2, sceneKind: 'band', intervalClass: 'instrumental', requiresLipSync: false, editStartSec: 3, editEndSec: 6, genStartSec: 2, genEndSec: 7, syncOffsetSec: 1, flowPrompt: 'b', ltxPrompt: 'b', attributes: { sceneId: 'I01' } },
+        { sceneId: 'B01', sceneNumber: 3, sceneKind: 'broll', intervalClass: 'instrumental_or_gap', requiresLipSync: false, editStartSec: 6, editEndSec: 8, genStartSec: 6, genEndSec: 8, syncOffsetSec: 0, flowPrompt: 'r', ltxPrompt: '', attributes: { sceneId: 'B01' } },
+      ],
+    } as never)
+    // V01 tem frame aprovado pelo QC; I01 não tem frame aprovado.
+    aiStudioRepository.saveSceneAsset({
+      ownerUserId: owner, projectId: pid, runId: rid, sceneNumber: 1, sceneId: 'V01', assetRole: 'frame_image', version: 1,
+      localPath: dummyRef1Path, relativePath: '06_Imagens/V01.png', sha256: 'f1', fileSize: 10, mimeType: 'image/png',
+      provider: 'fixture_local', modelUsed: 'fixture', promptUsed: 'v', approvalStatus: 'approved',
+      qcReport: { decision: 'approved', overallScore: 95, artistDecharacterized: false, blocksLtx25: false },
+    } as never)
+
+    const plan = await orchestrator.preparePerformanceBatchPlan(rid, owner)
+    expect(plan.workflow).toBe('ltx-2.5')
+    expect(plan.ready.map((r) => [r.sceneId, r.kind])).toEqual([['V01', 'vocal']])
+    expect(plan.blocked.map((b) => b.sceneId)).toEqual(['I01'])
+    expect(plan.preparedAudioCount).toBe(1)
+    const wav = path.join(prodDir, '01_Audio', '01_scene_01_gen.wav')
+    expect(fs.existsSync(wav)).toBe(true)
+    expect(plan.estimate.estimatedGpuMinutes).toBeGreaterThan(0)
+
+    // Segunda preparação reaproveita o WAV (idempotente).
+    expect((await orchestrator.preparePerformanceBatchPlan(rid, owner)).preparedAudioCount).toBe(0)
+
+    // Sem confirmação explícita de custo nunca provisiona GPU.
+    await expect(
+      orchestrator.enqueueAllPerformances(rid, owner, { confirmPaidGpuCost: false }),
+    ).rejects.toThrow(/PAID_GPU_AUTHORIZATION_REQUIRED/)
+  }, 120_000)
+
   it('vincula registros bootstrap do piloto ao usuário autenticado real apenas em perfil isolado (sem afetar produção)', () => {
     const pilotRun = aiStudioRepository.createRun({
       ownerUserId: 'user_mathias_authenticated',

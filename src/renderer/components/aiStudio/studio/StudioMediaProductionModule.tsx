@@ -242,6 +242,49 @@ export function StudioMediaProductionModule({
     }
   }
 
+  /**
+   * "Gerar todas as performances": prepara sem custo (cenas pendentes, frames, áudios, estimativa),
+   * pede confirmação explícita do custo de GPU e só então provisiona UMA sessão LTX-2.5 para todas as cenas.
+   */
+  async function handleGenerateAllPerformances() {
+    setBusyAction('ltx-all')
+    try {
+      const plan = await api.aiStudio.preparePerformanceBatch(snapshot.run.id)
+      if (plan.ready.length === 0) {
+        onNotify(
+          plan.blocked.length > 0
+            ? `Nenhuma performance pronta. Bloqueadas: ${plan.blocked.map((b) => `${b.sceneId} (${b.reason})`).join('; ')}`
+            : 'Todas as performances já têm vídeo aprovado.',
+          plan.blocked.length > 0 ? 'error' : undefined,
+        )
+        return
+      }
+      const vocal = plan.ready.filter((r) => r.kind === 'vocal').length
+      const instrumental = plan.ready.length - vocal
+      const confirmed = window.confirm(
+        [
+          `Gerar ${plan.ready.length} performance(s) LTX-2.5 (${vocal} vocal, ${instrumental} instrumental) em UMA sessão de GPU RunPod.`,
+          plan.blocked.length > 0 ? `${plan.blocked.length} cena(s) bloqueada(s) ficarão de fora.` : '',
+          `Tempo estimado de GPU: ~${plan.estimate.estimatedGpuMinutes} min. ${plan.estimate.assumptions}`,
+          'Este passo tem CUSTO REAL na RunPod. O Pod temporário é encerrado ao final. Confirmar?',
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
+      )
+      if (!confirmed) return
+      const res = await api.aiStudio.enqueueAllPerformances({
+        runId: snapshot.run.id,
+        confirmPaidGpuCost: true,
+        useNetworkVolume,
+      })
+      onNotify(`Lote LTX-2.5 iniciado: ${res.queued.sceneCount} performance(s) na mesma sessão de GPU, com QC audiovisual.`)
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setBusyAction(null)
+    }
+  }
+
   async function handleEnqueueBrolls() {
     await handleStartUnifiedFrameBatch('broll_only')
   }
@@ -577,6 +620,16 @@ export function StudioMediaProductionModule({
               <span>Usar Network Volume persistente</span>
             </label>
           </div>
+          <StudioButton
+            variant="primary"
+            size="xs"
+            data-testid="generate-all-performances"
+            loading={busyAction === 'ltx-all'}
+            onClick={() => void handleGenerateAllPerformances()}
+          >
+            <Cpu className="h-3 w-3" />
+            Gerar todas as performances
+          </StudioButton>
 
           <div className="flex items-center gap-2">
             <span className="text-[11px] text-muted">Download B-roll:</span>
