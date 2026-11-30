@@ -1,0 +1,754 @@
+import { useEffect, useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  Clock,
+  Film,
+  FolderOpen,
+  LayoutGrid,
+  List,
+  Music2,
+  Pause,
+  Play,
+  Plus,
+  RefreshCw,
+  Search,
+  Sparkles,
+  UserCheck,
+} from 'lucide-react'
+import type {
+  AiStudioIpcCreateRunInput,
+  AiStudioIpcHubData,
+  AiStudioIpcRunSummary,
+  AiStudioIpcWorkspaceSnapshot,
+  ArtistIdentitySummaryCard,
+} from '@shared/aiStudio/ipcTypes'
+import { getAtlasApi } from '../../../lib/api'
+import { LocalImageThumb } from '../AiStudioMediaPreview'
+import {
+  StudioButton,
+  StudioDropdownMenu,
+  StudioEmptyState,
+  StudioProgressBar,
+  StudioSegmentedControl,
+  StudioStatusBadge,
+} from './studioDesign'
+import {
+  classifyHubRunBucket,
+  computeProductionProgress,
+  estimateHubRunProgress,
+  formatCredits,
+  formatElapsedFromIso,
+  formatTimecode,
+  formatUsd,
+  pickProductionThumbnailPath,
+  translateProductionState,
+  type HubStatusBucket,
+} from './studioDomain'
+import { StudioCreationWizardModal } from './StudioCreationWizardModal'
+
+interface EnrichedRunMeta {
+  thumbnailPath: string | null
+  overallPercent: number
+  currentStageDetail: string
+  refsApproved: number
+  refsTotal: number
+  framesDone: number
+  videosDone: number
+  scenesTotal: number
+}
+
+const enrichedCache = new Map<string, EnrichedRunMeta>()
+
+const BUCKET_OPTIONS: Array<{ id: HubStatusBucket; label: string }> = [
+  { id: 'all', label: 'Todas' },
+  { id: 'in_progress', label: 'Em andamento' },
+  { id: 'queued', label: 'Na fila' },
+  { id: 'paused', label: 'Pausadas' },
+  { id: 'needs_review', label: 'Aguardando revisão' },
+  { id: 'completed', label: 'Concluídas' },
+  { id: 'error', label: 'Com erros' },
+]
+
+type SortMode = 'recent' | 'name' | 'progress' | 'duration'
+
+export function StudioHubView({
+  hub,
+  loading,
+  onRefresh,
+  onOpenRun,
+  onCreateRun,
+  onNotify,
+}: {
+  hub: AiStudioIpcHubData | null
+  loading: boolean
+  onRefresh: () => void
+  onOpenRun: (runId: string) => void
+  onCreateRun: (input: AiStudioIpcCreateRunInput) => Promise<void>
+  onNotify: (msg: string, tone?: 'ok' | 'error') => void
+}) {
+  const api = getAtlasApi()
+  const navigate = useNavigate()
+
+  const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid')
+  const [bucket, setBucket] = useState<HubStatusBucket>('all')
+  const [artistFilter, setArtistFilter] = useState<string>('all')
+  const [sortMode, setSortMode] = useState<SortMode>('recent')
+  const [query, setQuery] = useState('')
+  const [wizardOpen, setWizardOpen] = useState(false)
+  const [busyRunId, setBusyRunId] = useState<string | null>(null)
+  const [artistsMap, setArtistsMap] = useState<Record<string, ArtistIdentitySummaryCard>>({})
+  const [enrichedByRun, setEnrichedByRun] = useState<Record<string, EnrichedRunMeta>>(() => {
+    const init: Record<string, EnrichedRunMeta> = {}
+    for (const [k, v] of enrichedCache.entries()) init[k] = v
+    return init
+  })
+
+  // Carrega cartões de identidade dos artistas uma vez para thumbnails oficiais
+  useEffect(() => {
+    let cancelled = false
+    void api.aiStudio
+      .listArtistIdentities()
+      .then((cards) => {
+        if (cancelled) return
+        const map: Record<string, ArtistIdentitySummaryCard> = {}
+        for (const c of cards) map[c.channelId] = c
+        setArtistsMap(map)
+      })
+      .catch(() => {
+        /* fallback silencioso */
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [api])
+
+  // Enriquece em segundo plano (somente leitura) thumbnail e progresso real das produções visíveis
+  useEffect(() => {
+    const runs = hub?.runs ?? []
+    if (runs.length === 0) return
+    let cancelled = false
+
+    const toFetch = runs.slice(0, 18).filter((item) => !enrichedCache.has(item.run.id))
+    if (toFetch.length === 0) return
+
+    void (async () => {
+      for (const item of toFetch) {
+        if (cancelled) return
+        try {
+          const ws: AiStudioIpcWorkspaceSnapshot = await api.aiStudio.getWorkspace(item.run.id)
+          if (cancelled) return
+          const progress = computeProductionProgress(ws)
+          const artistCard = ws.project.channelId ? artistsMap[ws.project.channelId] : null
+          const meta: EnrichedRunMeta = {
+            thumbnailPath: pickProductionThumbnailPath(ws, artistCard),
+            overallPercent: progress.overallPercent,
+            currentStageDetail:
+              progress.totalScenesCount > 0
+                ? `${progress.approvedRefsCount}/${progress.totalGeneratableRefsCount} refs · ${progress.framesDoneCount}/${progress.totalScenesCount} frames`
+                : progress.totalGeneratableRefsCount > 0
+                  ? `${progress.approvedRefsCount}/${progress.totalGeneratableRefsCount} referências`
+                  : translateProductionState(ws.run.productionState).shortLabel,
+            refsApproved: progress.approvedRefsCount,
+            refsTotal: progress.totalGeneratableRefsCount,
+            framesDone: progress.framesDoneCount,
+            videosDone: progress.videosDoneCount,
+            scenesTotal: progress.totalScenesCount,
+          }
+          enrichedCache.set(item.run.id, meta)
+          setEnrichedByRun((prev) => ({ ...prev, [item.run.id]: meta }))
+        } catch {
+          /* ignora erro pontual de leitura */
+        }
+      }
+    })()
+
+    return () => {
+      cancelled = true
+    }
+  }, [api, hub?.runs, artistsMap])
+
+  const runs = useMemo(() => hub?.runs ?? [], [hub?.runs])
+
+  const bucketCounts = useMemo(() => {
+    const counts: Record<HubStatusBucket, number> = {
+      all: runs.length,
+      in_progress: 0,
+      queued: 0,
+      paused: 0,
+      needs_review: 0,
+      completed: 0,
+      error: 0,
+    }
+    for (const r of runs) {
+      counts[classifyHubRunBucket(r)] += 1
+    }
+    return counts
+  }, [runs])
+
+  const artistOptions = useMemo(() => {
+    const seen = new Map<string, string>()
+    for (const r of runs) {
+      if (r.run.channelId && r.artistName) {
+        seen.set(r.run.channelId, r.artistName)
+      }
+    }
+    for (const a of hub?.artists ?? []) {
+      if (!seen.has(a.id)) seen.set(a.id, a.name)
+    }
+    return Array.from(seen.entries()).sort((a, b) => a[1].localeCompare(b[1], 'pt-BR'))
+  }, [runs, hub?.artists])
+
+  const filteredRuns = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    const list = runs.filter((item) => {
+      if (bucket !== 'all' && classifyHubRunBucket(item) !== bucket) return false
+      if (artistFilter !== 'all' && item.run.channelId !== artistFilter) return false
+      if (q) {
+        const hay = `${item.projectName} ${item.artistName ?? ''} ${item.trackName ?? ''}`.toLowerCase()
+        if (!hay.includes(q)) return false
+      }
+      return true
+    })
+
+    const getPct = (item: AiStudioIpcRunSummary) =>
+      enrichedByRun[item.run.id]?.overallPercent ?? estimateHubRunProgress(item)
+
+    return [...list].sort((a, b) => {
+      switch (sortMode) {
+        case 'name':
+          return a.projectName.localeCompare(b.projectName, 'pt-BR')
+        case 'progress':
+          return getPct(b) - getPct(a)
+        case 'duration':
+          return (b.trackDurationSec ?? 0) - (a.trackDurationSec ?? 0)
+        case 'recent':
+        default:
+          return b.run.updatedAt.localeCompare(a.run.updatedAt)
+      }
+    })
+  }, [runs, bucket, artistFilter, query, sortMode, enrichedByRun])
+
+  async function handleTogglePause(item: AiStudioIpcRunSummary) {
+    setBusyRunId(item.run.id)
+    try {
+      if (item.run.productionState === 'paused') {
+        await api.aiStudio.resumeRun(item.run.id)
+        onNotify(`Produção "${item.projectName}" retomada.`)
+      } else {
+        await api.aiStudio.pauseRun(item.run.id)
+        onNotify(`Produção "${item.projectName}" pausada.`)
+      }
+      enrichedCache.delete(item.run.id)
+      onRefresh()
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setBusyRunId(null)
+    }
+  }
+
+  function buildSecondaryItems(item: AiStudioIpcRunSummary) {
+    const isPaused = item.run.productionState === 'paused'
+    const canPauseOrResume =
+      isPaused ||
+      item.run.productionState === 'generating' ||
+      item.run.productionState === 'analyzing' ||
+      item.run.productionState === 'planning' ||
+      item.activeJobsCount > 0
+
+    return [
+      ...(item.projectFolderPath
+        ? [
+            {
+              id: 'open-folder',
+              label: 'Abrir pasta da produção',
+              icon: <FolderOpen className="h-3.5 w-3.5" />,
+              onSelect: () => {
+                if (item.projectFolderPath) void api.system.openPath(item.projectFolderPath)
+              },
+            },
+          ]
+        : []),
+      ...(canPauseOrResume
+        ? [
+            {
+              id: 'toggle-pause',
+              label: isPaused ? 'Retomar produção' : 'Pausar produção',
+              icon: isPaused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />,
+              disabled: busyRunId === item.run.id,
+              onSelect: () => void handleTogglePause(item),
+            },
+          ]
+        : []),
+      ...(item.run.channelId
+        ? [
+            {
+              id: 'artist-identity',
+              label: 'Identidade do artista',
+              icon: <UserCheck className="h-3.5 w-3.5" />,
+              onSelect: () => navigate(`/canais/${item.run.channelId}/identidade`),
+            },
+          ]
+        : []),
+      ...(item.editorProjectId
+        ? [
+            {
+              id: 'open-editor',
+              label: 'Abrir no Editor nativo',
+              icon: <Film className="h-3.5 w-3.5" />,
+              onSelect: () => navigate(`/editor/${item.editorProjectId}`),
+            },
+          ]
+        : []),
+    ]
+  }
+
+  return (
+    <div className="mx-auto flex w-full max-w-[1600px] min-w-0 flex-col gap-5 px-5 pb-20 pt-5 lg:px-7">
+      {/* Cabeçalho principal */}
+      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-border-soft pb-4">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2.5">
+            <h1 className="text-xl font-semibold tracking-tight text-text">Clipe com IA</h1>
+            {hub?.activeProfile?.isIsolated ? (
+              <span
+                title={`Perfil isolado: ${hub.activeProfile.databasePath}`}
+                className="rounded-md border border-border-soft bg-elevated px-2 py-0.5 text-[10px] font-medium text-muted"
+              >
+                Ambiente isolado
+              </span>
+            ) : null}
+          </div>
+          <p className="mt-1 text-xs text-muted">
+            Central de produções musicais assistidas por IA — acompanhe progresso, mídias, custos e fila de execução.
+          </p>
+        </div>
+
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <StudioButton
+            variant="subtle"
+            size="md"
+            loading={loading}
+            onClick={() => {
+              enrichedCache.clear()
+              onRefresh()
+            }}
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            Atualizar
+          </StudioButton>
+          <StudioButton
+            variant="primary"
+            size="md"
+            testId="btn-new-production"
+            onClick={() => setWizardOpen(true)}
+          >
+            <Plus className="h-4 w-4" />
+            Nova produção
+          </StudioButton>
+        </div>
+      </header>
+
+      {/* Resumo de fila contínua / estado operacional */}
+      <section className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+        {(
+          [
+            ['in_progress', 'Em andamento', bucketCounts.in_progress, 'text-accent'],
+            ['queued', 'Na fila', bucketCounts.queued, 'text-info'],
+            ['needs_review', 'Aguardando revisão', bucketCounts.needs_review, 'text-warning'],
+            ['paused', 'Pausadas', bucketCounts.paused, 'text-muted'],
+            ['completed', 'Concluídas', bucketCounts.completed, 'text-success'],
+            ['error', 'Com erros', bucketCounts.error, 'text-danger'],
+          ] as const
+        ).map(([id, label, count, color]) => {
+          const active = bucket === id
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setBucket(active ? 'all' : id)}
+              className={`flex flex-col rounded-xl border px-3.5 py-2.5 text-left transition-colors ${
+                active
+                  ? 'border-accent/60 bg-accent-subtle/40'
+                  : 'border-border-soft bg-card hover:border-border hover:bg-elevated/60'
+              }`}
+            >
+              <span className="truncate text-[11px] font-medium text-muted">{label}</span>
+              <span className={`mt-1 text-lg font-semibold tabular-nums ${count > 0 ? color : 'text-muted-2'}`}>
+                {count}
+              </span>
+            </button>
+          )
+        })}
+      </section>
+
+      {/* Barra de pesquisa, filtros, ordenação e alternância Grade/Lista */}
+      <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border-soft bg-card px-3.5 py-2.5">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2.5">
+          <div className="relative min-w-[200px] flex-1 max-w-sm">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-2" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Pesquisar música ou artista..."
+              className="h-8 w-full rounded-lg border border-border-soft bg-input pl-8 pr-3 text-xs text-text placeholder:text-muted-2 focus:border-accent"
+            />
+          </div>
+
+          <select
+            aria-label="Filtrar por artista"
+            value={artistFilter}
+            onChange={(e) => setArtistFilter(e.target.value)}
+            className="h-8 rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text focus:border-accent"
+          >
+            <option value="all">Todos os artistas</option>
+            {artistOptions.map(([id, name]) => (
+              <option key={id} value={id}>
+                {name}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filtrar por status"
+            value={bucket}
+            onChange={(e) => setBucket(e.target.value as HubStatusBucket)}
+            className="h-8 rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text focus:border-accent"
+          >
+            {BUCKET_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label} ({bucketCounts[opt.id]})
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Ordenar produções"
+            value={sortMode}
+            onChange={(e) => setSortMode(e.target.value as SortMode)}
+            className="h-8 rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text focus:border-accent"
+          >
+            <option value="recent">Mais recentes</option>
+            <option value="name">Nome (A–Z)</option>
+            <option value="progress">Maior progresso</option>
+            <option value="duration">Duração da música</option>
+          </select>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          <StudioSegmentedControl
+            size="xs"
+            value={viewMode}
+            onChange={setViewMode}
+            options={[
+              { value: 'grid', label: 'Grade', icon: <LayoutGrid className="h-3.5 w-3.5" /> },
+              { value: 'list', label: 'Lista', icon: <List className="h-3.5 w-3.5" /> },
+            ]}
+          />
+        </div>
+      </section>
+
+      {/* Lista / Grade de produções */}
+      {loading && runs.length === 0 ? (
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+          {[1, 2, 3].map((k) => (
+            <div
+              key={k}
+              className="h-64 animate-pulse rounded-xl border border-border-soft bg-card/70"
+            />
+          ))}
+        </div>
+      ) : filteredRuns.length === 0 ? (
+        <StudioEmptyState
+          icon={<Sparkles className="h-5 w-5 text-accent" />}
+          title={
+            runs.length === 0
+              ? 'Nenhuma produção criada ainda'
+              : 'Nenhuma produção corresponde aos filtros'
+          }
+          description={
+            runs.length === 0
+              ? 'Crie sua primeira produção musical guiada para analisar o áudio, aprovar a direção artística e gerar o clipe completo.'
+              : 'Limpe os filtros ativos ou altere o termo de busca para visualizar suas produções.'
+          }
+          action={
+            runs.length === 0 ? (
+              <StudioButton variant="primary" onClick={() => setWizardOpen(true)}>
+                <Plus className="h-4 w-4" />
+                Criar primeira produção
+              </StudioButton>
+            ) : (
+              <StudioButton
+                variant="secondary"
+                onClick={() => {
+                  setBucket('all')
+                  setArtistFilter('all')
+                  setQuery('')
+                }}
+              >
+                Limpar filtros
+              </StudioButton>
+            )
+          }
+        />
+      ) : viewMode === 'grid' ? (
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+          {filteredRuns.map((item) => {
+            const stateMeta = translateProductionState(item.run.productionState)
+            const enriched = enrichedByRun[item.run.id]
+            const artistCard = item.run.channelId ? artistsMap[item.run.channelId] : null
+            const thumbPath =
+              enriched?.thumbnailPath ??
+              artistCard?.primaryOfficialImagePath ??
+              artistCard?.permanentCharacterSheetPath ??
+              null
+            const progressPct = enriched?.overallPercent ?? estimateHubRunProgress(item)
+            const isActive = item.activeJobsCount > 0 || stateMeta.tone === 'active'
+            const elapsed = formatElapsedFromIso(item.run.createdAt, item.run.updatedAt, isActive)
+            const credits = item.consumption?.flowCreditsConsumed ?? 0
+            const runpodUsd = item.consumption?.runpodUsdConsumed ?? 0
+            const imagesCount = item.consumption?.imagesGeneratedCount ?? 0
+            const videosCount = item.consumption?.videosGeneratedCount ?? 0
+
+            return (
+              <article
+                key={item.run.id}
+                onClick={() => onOpenRun(item.run.id)}
+                className="group flex cursor-pointer flex-col overflow-hidden rounded-xl border border-border-soft bg-card shadow-card transition-colors duration-150 hover:border-border-strong hover:bg-elevated/40"
+              >
+                {/* Capa / Thumbnail */}
+                <div className="relative aspect-[16/9] w-full overflow-hidden border-b border-border-soft bg-topbar">
+                  {thumbPath ? (
+                    <LocalImageThumb
+                      filePath={thumbPath}
+                      alt={item.projectName}
+                      thumbWidth={480}
+                      className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
+                    />
+                  ) : (
+                    <div className="flex h-full w-full flex-col items-center justify-center gap-2 text-muted-2">
+                      <Music2 className="h-8 w-8 opacity-45" />
+                      <span className="text-[11px]">Capa disponível após geração visual</span>
+                    </div>
+                  )}
+
+                  {/* Status sobreposto discreto */}
+                  <div className="absolute left-3 top-3">
+                    <StudioStatusBadge
+                      label={stateMeta.shortLabel}
+                      tone={stateMeta.tone}
+                      pulsing={isActive}
+                    />
+                  </div>
+                  {item.trackDurationSec ? (
+                    <span className="absolute bottom-2.5 right-2.5 rounded-md bg-overlay/85 px-2 py-0.5 text-[11px] font-medium tabular-nums text-text backdrop-blur-sm">
+                      {formatTimecode(item.trackDurationSec)}
+                    </span>
+                  ) : null}
+                </div>
+
+                {/* Corpo do card */}
+                <div className="flex flex-1 flex-col gap-3 p-4">
+                  <div className="min-w-0">
+                    <h2 className="truncate text-[14px] font-semibold text-text group-hover:text-accent transition-colors">
+                      {item.projectName}
+                    </h2>
+                    <div className="mt-0.5 flex items-center gap-2 truncate text-xs text-muted">
+                      <span className="truncate">{item.artistName || 'Sem artista vinculado'}</span>
+                      <span className="text-muted-2">·</span>
+                      <span className="shrink-0 tabular-nums text-muted-2">
+                        {item.scenesCount > 0 ? `${item.scenesCount} cenas` : stateMeta.shortLabel}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Progresso real */}
+                  <StudioProgressBar
+                    percent={progressPct}
+                    tone={
+                      stateMeta.tone === 'danger'
+                        ? 'danger'
+                        : progressPct >= 100
+                          ? 'success'
+                          : 'active'
+                    }
+                    label={enriched?.currentStageDetail || stateMeta.label}
+                    valueLabel={`${progressPct}%`}
+                  />
+
+                  {/* Métricas operacionais compactas */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-soft pt-2.5 text-[11px] text-muted">
+                    <span className="inline-flex items-center gap-1 tabular-nums">
+                      <Clock className="h-3 w-3 text-muted-2" />
+                      {elapsed}
+                    </span>
+                    <span className="truncate tabular-nums text-muted-2">
+                      {formatCredits(credits)}
+                      {imagesCount > 0 ? ` · ${imagesCount} img` : ''}
+                      {videosCount > 0 ? ` · ${videosCount} víd` : ''}
+                      {runpodUsd > 0 ? ` · ${formatUsd(runpodUsd)}` : ''}
+                    </span>
+                  </div>
+
+                  {item.run.errorMessage ? (
+                    <div className="flex items-start gap-1.5 rounded-lg border border-danger/30 bg-danger-subtle/60 px-2.5 py-1.5 text-[11px] text-danger">
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      <span className="line-clamp-2">
+                        {item.run.errorMessage.replace(/^\[[A-Z0-9_]+\]\s*/i, '').trim()}
+                      </span>
+                    </div>
+                  ) : null}
+
+                  {/* Ações */}
+                  <div className="mt-auto flex items-center justify-between gap-2 pt-1">
+                    <StudioButton
+                      variant="primary"
+                      size="sm"
+                      className="flex-1"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        onOpenRun(item.run.id)
+                      }}
+                    >
+                      Abrir produção
+                      <ArrowUpRight className="h-3.5 w-3.5" />
+                    </StudioButton>
+                    <StudioDropdownMenu items={buildSecondaryItems(item)} />
+                  </div>
+                </div>
+              </article>
+            )
+          })}
+        </div>
+      ) : (
+        /* Visualização em lista densa (estilo gerenciador profissional desktop) */
+        <div className="overflow-hidden rounded-xl border border-border-soft bg-card shadow-card">
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[780px] border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-border-soft bg-topbar text-[11px] font-medium text-muted">
+                  <th className="px-4 py-2.5">Produção</th>
+                  <th className="px-3 py-2.5">Status</th>
+                  <th className="px-3 py-2.5">Progresso</th>
+                  <th className="px-3 py-2.5">Duração</th>
+                  <th className="px-3 py-2.5">Decorrido</th>
+                  <th className="px-3 py-2.5">Recursos</th>
+                  <th className="px-4 py-2.5 text-right">Ações</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border-soft">
+                {filteredRuns.map((item) => {
+                  const stateMeta = translateProductionState(item.run.productionState)
+                  const enriched = enrichedByRun[item.run.id]
+                  const artistCard = item.run.channelId ? artistsMap[item.run.channelId] : null
+                  const thumbPath =
+                    enriched?.thumbnailPath ??
+                    artistCard?.primaryOfficialImagePath ??
+                    artistCard?.permanentCharacterSheetPath ??
+                    null
+                  const progressPct = enriched?.overallPercent ?? estimateHubRunProgress(item)
+                  const isActive = item.activeJobsCount > 0 || stateMeta.tone === 'active'
+                  const elapsed = formatElapsedFromIso(item.run.createdAt, item.run.updatedAt, isActive)
+                  const credits = item.consumption?.flowCreditsConsumed ?? 0
+                  const runpodUsd = item.consumption?.runpodUsdConsumed ?? 0
+
+                  return (
+                    <tr
+                      key={item.run.id}
+                      onClick={() => onOpenRun(item.run.id)}
+                      className="cursor-pointer transition-colors hover:bg-hover/40"
+                    >
+                      <td className="px-4 py-3">
+                        <div className="flex items-center gap-3">
+                          <div className="h-10 w-16 shrink-0 overflow-hidden rounded-md border border-border-soft bg-topbar">
+                            {thumbPath ? (
+                              <LocalImageThumb
+                                filePath={thumbPath}
+                                alt={item.projectName}
+                                thumbWidth={200}
+                                className="h-full w-full object-cover"
+                              />
+                            ) : (
+                              <div className="flex h-full w-full items-center justify-center text-muted-2">
+                                <Music2 className="h-4 w-4 opacity-50" />
+                              </div>
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="truncate font-semibold text-text">{item.projectName}</div>
+                            <div className="truncate text-[11px] text-muted">
+                              {item.artistName || 'Sem artista'} ·{' '}
+                              {enriched?.currentStageDetail || stateMeta.shortLabel}
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="px-3 py-3">
+                        <StudioStatusBadge
+                          label={stateMeta.shortLabel}
+                          tone={stateMeta.tone}
+                          pulsing={isActive}
+                          compact
+                        />
+                      </td>
+                      <td className="w-40 px-3 py-3">
+                        <StudioProgressBar
+                          percent={progressPct}
+                          tone={stateMeta.tone === 'danger' ? 'danger' : 'active'}
+                          size="xs"
+                          valueLabel={`${progressPct}%`}
+                        />
+                      </td>
+                      <td className="px-3 py-3 tabular-nums text-muted">
+                        {item.trackDurationSec ? formatTimecode(item.trackDurationSec) : '—'}
+                      </td>
+                      <td className="px-3 py-3 tabular-nums text-muted">{elapsed}</td>
+                      <td className="px-3 py-3 tabular-nums text-muted">
+                        <div>{formatCredits(credits)}</div>
+                        <div className="text-[10px] text-muted-2">
+                          {item.consumption?.imagesGeneratedCount ?? 0} img ·{' '}
+                          {item.consumption?.videosGeneratedCount ?? 0} víd
+                          {runpodUsd > 0 ? ` · ${formatUsd(runpodUsd)}` : ''}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          <StudioButton
+                            variant="secondary"
+                            size="xs"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              onOpenRun(item.run.id)
+                            }}
+                          >
+                            Abrir
+                          </StudioButton>
+                          <StudioDropdownMenu items={buildSecondaryItems(item)} />
+                        </div>
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Assistente de criação em 4 etapas */}
+      <StudioCreationWizardModal
+        open={wizardOpen}
+        hub={hub}
+        onClose={() => setWizardOpen(false)}
+        onCreateRun={async (payload) => {
+          await onCreateRun(payload)
+          setWizardOpen(false)
+        }}
+        onNotify={onNotify}
+      />
+    </div>
+  )
+}

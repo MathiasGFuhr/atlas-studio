@@ -1,0 +1,1160 @@
+import { useEffect, useMemo, useState } from 'react'
+import {
+  ArrowRight,
+  Check,
+  CheckCircle2,
+  GitBranch,
+  Images,
+  LayoutGrid,
+  List,
+  Lock,
+  Maximize2,
+  Pause,
+  Play,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  Sparkles,
+  Square,
+  Upload,
+  XCircle,
+} from 'lucide-react'
+import type { AiStudioIpcWorkspaceSnapshot } from '@shared/aiStudio/ipcTypes'
+import type { VisualReferenceDependencyNode } from '@shared/aiStudio/visualDependencyEngine'
+import { getAtlasApi } from '../../../lib/api'
+import { useFlowAccountCapabilities } from '../../../lib/flowAccountCapabilitiesStore'
+import { ImageZoomCompareModal, LocalImageThumb } from '../AiStudioMediaPreview'
+import {
+  StudioButton,
+  StudioCollapsible,
+  StudioDrawer,
+  StudioDropdownMenu,
+  StudioEmptyState,
+  StudioProgressBar,
+  StudioSegmentedControl,
+  StudioStatusBadge,
+} from './studioDesign'
+import {
+  REFERENCE_CATEGORY_LABELS,
+  classifyReferenceCategory,
+  fileBasename,
+  translateReferenceStatus,
+  type ReferenceCategoryKey,
+} from './studioDomain'
+
+type RefViewMode = 'grid' | 'list' | 'dependencies'
+type RefStatusFilter = 'all' | 'approved' | 'pending_review' | 'planned' | 'rejected'
+
+export function StudioReferencesModule({
+  snapshot,
+  onSnapshotChange,
+  onNotify,
+  onOpenStoryboard,
+}: {
+  snapshot: AiStudioIpcWorkspaceSnapshot
+  onSnapshotChange: (next: AiStudioIpcWorkspaceSnapshot) => void
+  onNotify: (msg: string, tone?: 'ok' | 'error') => void
+  onOpenStoryboard: () => void
+}) {
+  const api = getAtlasApi()
+
+  const [viewMode, setViewMode] = useState<RefViewMode>('grid')
+  const [categoryFilter, setCategoryFilter] = useState<ReferenceCategoryKey>('all')
+  const [statusFilter, setStatusFilter] = useState<RefStatusFilter>('all')
+  const [searchQuery, setSearchQuery] = useState('')
+  const [selectedRefId, setSelectedRefId] = useState<string | null>(null)
+  const [approvalMode, setApprovalMode] = useState<'guided' | 'autonomous'>(() =>
+    snapshot.referenceBatch?.approvalMode ??
+    (snapshot.run.autonomyLevel === 'autonomous_bounded' ? 'autonomous' : 'guided'),
+  )
+
+  const [batchBusy, setBatchBusy] = useState(false)
+  const [nodeActionBusy, setNodeActionBusy] = useState<string | null>(null)
+  const [editingPrompt, setEditingPrompt] = useState('')
+  const [savingPrompt, setSavingPrompt] = useState(false)
+  const [rejectReason, setRejectReason] = useState('')
+  const [showRejectBox, setShowRejectBox] = useState(false)
+  const [zoomState, setZoomState] = useState<{
+    open: boolean
+    title: string
+    primaryPath: string | null
+    primaryLabel?: string
+    secondaryPath?: string | null
+    secondaryLabel?: string
+  }>({ open: false, title: '', primaryPath: null })
+
+  const { imageModelsResponse } = useFlowAccountCapabilities({
+    autoLoad: true,
+    selectedImageModelId: snapshot.run.imageModel,
+  })
+  const availableImageModels = useMemo(
+    () => imageModelsResponse.models.filter((m) => m.availableInFlow),
+    [imageModelsResponse.models],
+  )
+
+  const orderedNodes = useMemo(() => {
+    const graph = snapshot.dependencyGraph?.graph
+    if (!graph) return []
+    const topo = snapshot.dependencyGraph?.validation.topologicalOrder ?? []
+    const list = Object.values(graph.nodes)
+    const orderMap = new Map(topo.map((id, idx) => [id, idx]))
+    return [...list].sort((a, b) => {
+      const ia = orderMap.get(a.refId) ?? 9999
+      const ib = orderMap.get(b.refId) ?? 9999
+      return ia - ib || a.label.localeCompare(b.label, 'pt-BR')
+    })
+  }, [snapshot.dependencyGraph])
+
+  const generatableNodes = useMemo(
+    () =>
+      orderedNodes.filter(
+        (n) => n.nodeKind !== 'permanent_singer_identity' && n.nodeKind !== 'permanent_band_identity',
+      ),
+    [orderedNodes],
+  )
+
+  const approvedCount = useMemo(
+    () => generatableNodes.filter((n) => n.status === 'approved').length,
+    [generatableNodes],
+  )
+
+  const categoryCounts = useMemo(() => {
+    const counts: Partial<Record<ReferenceCategoryKey, number>> = { all: orderedNodes.length }
+    for (const n of orderedNodes) {
+      const cat = classifyReferenceCategory(n)
+      counts[cat] = (counts[cat] ?? 0) + 1
+    }
+    return counts
+  }, [orderedNodes])
+
+  const visibleCategories = useMemo(() => {
+    const order: ReferenceCategoryKey[] = [
+      'all',
+      'official_identity',
+      'singer',
+      'musicians',
+      'full_band',
+      'wardrobe',
+      'instruments',
+      'microphone',
+      'scenarios',
+      'perspectives',
+      'stage_master',
+      'narrative',
+    ]
+    return order.filter((k) => k === 'all' || (categoryCounts[k] ?? 0) > 0)
+  }, [categoryCounts])
+
+  const filteredNodes = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    return orderedNodes.filter((node) => {
+      if (categoryFilter !== 'all' && classifyReferenceCategory(node) !== categoryFilter) {
+        return false
+      }
+      if (statusFilter === 'approved' && node.status !== 'approved' && node.status !== 'permanent_registered') {
+        return false
+      }
+      if (
+        statusFilter === 'pending_review' &&
+        node.status !== 'generated_pending_human_review' &&
+        node.status !== 'revision_required'
+      ) {
+        return false
+      }
+      if (statusFilter === 'planned' && node.status !== 'planned') return false
+      if (statusFilter === 'rejected' && node.status !== 'rejected') return false
+      if (q) {
+        const hay = `${node.label} ${node.refId} ${node.plannedPromptPtSummary ?? ''}`.toLowerCase()
+        if (!hay.includes(q)) return false
+      }
+      return true
+    })
+  }, [orderedNodes, categoryFilter, statusFilter, searchQuery])
+
+  const selectedNode = useMemo(
+    () => (selectedRefId ? snapshot.dependencyGraph?.graph.nodes[selectedRefId] ?? null : null),
+    [selectedRefId, snapshot.dependencyGraph],
+  )
+
+  const selectedIndex = useMemo(
+    () => (selectedRefId ? filteredNodes.findIndex((n) => n.refId === selectedRefId) : -1),
+    [filteredNodes, selectedRefId],
+  )
+
+  useEffect(() => {
+    setEditingPrompt(selectedNode?.plannedPrompt ?? '')
+    setShowRejectBox(false)
+    setRejectReason('')
+  }, [selectedNode?.refId, selectedNode?.plannedPrompt])
+
+  const selectedNodeAudits = useMemo(() => {
+    if (!selectedNode) return []
+    return snapshot.generationReferenceAudits
+      .filter((a) => a.targetKind === 'reference_image' && a.targetRefOrSceneId === selectedNode.refId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+  }, [selectedNode, snapshot.generationReferenceAudits])
+
+  const batch = snapshot.referenceBatch
+  const batchRunning = batch?.status === 'running'
+  const batchPaused = batch?.status === 'paused' || batch?.status === 'waiting_human_approval'
+  const progressPct =
+    generatableNodes.length > 0
+      ? Math.round((approvedCount / generatableNodes.length) * 100)
+      : 0
+
+  async function handleStartBatch() {
+    setBatchBusy(true)
+    try {
+      const next = await api.aiStudio.startReferenceBatch({
+        runId: snapshot.run.id,
+        approvalMode,
+      })
+      onSnapshotChange(next)
+      onNotify(
+        approvalMode === 'autonomous'
+          ? 'Lote automático de referências iniciado com validação visual por IA.'
+          : 'Lote guiado de referências iniciado.',
+      )
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setBatchBusy(false)
+    }
+  }
+
+  async function handlePauseBatch() {
+    setBatchBusy(true)
+    try {
+      const next = await api.aiStudio.pauseReferenceBatch(snapshot.run.id)
+      onSnapshotChange(next)
+      onNotify('Lote de referências pausado.')
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setBatchBusy(false)
+    }
+  }
+
+  async function handleResumeBatch() {
+    setBatchBusy(true)
+    try {
+      const next = await api.aiStudio.resumeReferenceBatch(snapshot.run.id)
+      onSnapshotChange(next)
+      onNotify('Lote de referências retomado.')
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setBatchBusy(false)
+    }
+  }
+
+  async function handleCancelBatch() {
+    setBatchBusy(true)
+    try {
+      const next = await api.aiStudio.cancelReferenceBatch(snapshot.run.id)
+      onSnapshotChange(next)
+      onNotify('Lote de referências cancelado.')
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setBatchBusy(false)
+    }
+  }
+
+  async function handleChangeImageModel(modelId: string) {
+    try {
+      const next = await api.aiStudio.updateRunSettings({
+        runId: snapshot.run.id,
+        imageModel: modelId,
+      })
+      onSnapshotChange(next)
+      onNotify(`Modelo de imagem atualizado para ${modelId}.`)
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    }
+  }
+
+  async function handleApproveNode(node: VisualReferenceDependencyNode) {
+    setNodeActionBusy(node.refId)
+    try {
+      const next = await api.aiStudio.approveAndLockReference({
+        runId: snapshot.run.id,
+        referenceId: node.refId,
+        humanNote: 'Aprovada e travada pela revisão visual.',
+      })
+      onSnapshotChange(next)
+      onNotify(`Referência "${node.label}" aprovada e travada.`)
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setNodeActionBusy(null)
+    }
+  }
+
+  async function handleRejectNode(node: VisualReferenceDependencyNode, reason: string) {
+    setNodeActionBusy(node.refId)
+    try {
+      const next = await api.aiStudio.rejectReference({
+        runId: snapshot.run.id,
+        referenceId: node.refId,
+        reason: reason.trim() || 'Solicitada nova versão na revisão visual.',
+      })
+      onSnapshotChange(next)
+      setShowRejectBox(false)
+      setRejectReason('')
+      onNotify(`Referência "${node.label}" marcada para revisão.`)
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setNodeActionBusy(null)
+    }
+  }
+
+  async function handleGenerateSingleRef(node: VisualReferenceDependencyNode) {
+    setNodeActionBusy(node.refId)
+    try {
+      await api.aiStudio.enqueueGeneration({
+        runId: snapshot.run.id,
+        kind: 'reference_image',
+        referenceId: node.refId,
+        prompt: node.plannedPrompt || undefined,
+      })
+      onNotify(`Referência "${node.label}" enviada para geração no Google Flow.`)
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setNodeActionBusy(null)
+    }
+  }
+
+  async function handleImportManual(node: VisualReferenceDependencyNode) {
+    const filePath = await api.dialog.selectImage()
+    if (!filePath) return
+    setNodeActionBusy(node.refId)
+    try {
+      const next = await api.aiStudio.importManualReference({
+        runId: snapshot.run.id,
+        referenceId: node.refId,
+        sourceFilePath: filePath,
+      })
+      onSnapshotChange(next)
+      onNotify(`Imagem importada manualmente para "${node.label}".`)
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setNodeActionBusy(null)
+    }
+  }
+
+  async function handleSavePrompt() {
+    if (!selectedNode) return
+    setSavingPrompt(true)
+    try {
+      const next = await api.aiStudio.updateReferencePrompt({
+        runId: snapshot.run.id,
+        referenceId: selectedNode.refId,
+        plannedPrompt: editingPrompt,
+      })
+      onSnapshotChange(next)
+      onNotify('Prompt da referência atualizado.')
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setSavingPrompt(false)
+    }
+  }
+
+  if (orderedNodes.length === 0) {
+    return (
+      <StudioEmptyState
+        icon={<Images className="h-5 w-5 text-accent" />}
+        title="Mapa de referências visuais ainda não planejado"
+        description="Aprovar um conceito criativo e gerar a Bíblia Visual cria automaticamente o conjunto de referências de identidade, figurino, banda, microfone e cenário."
+      />
+    )
+  }
+
+  return (
+    <div className="flex flex-col gap-4">
+      {/* Barra única de controle de geração em lote */}
+      <section className="rounded-xl border border-border-soft bg-card p-4 shadow-card">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h2 className="text-sm font-semibold text-text">
+                Referências Visuais ({approvedCount}/{generatableNodes.length} aprovadas)
+              </h2>
+              {batchRunning ? (
+                <StudioStatusBadge compact label="Gerando em lote" tone="active" pulsing />
+              ) : approvedCount === generatableNodes.length && generatableNodes.length > 0 ? (
+                <StudioStatusBadge compact label="Todas aprovadas" tone="success" />
+              ) : null}
+            </div>
+            <p className="mt-1 text-xs text-muted">
+              {batchRunning && batch?.currentRefId
+                ? `Em execução: ${
+                    snapshot.dependencyGraph?.graph.nodes[batch.currentRefId]?.label || batch.currentRefId
+                  }${batch.nextRefLabel ? ` · Próxima: ${batch.nextRefLabel}` : ''}`
+                : approvedCount === generatableNodes.length
+                  ? 'Identidade, figurinos, banda e cenários travados e prontos para o Storyboard.'
+                  : 'As referências são geradas na ordem correta de dependências para preservar identidade facial e continuidade.'}
+            </p>
+          </div>
+
+          {/* Controles unificados */}
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Modelo de imagem Google Flow"
+              value={snapshot.run.imageModel || ''}
+              onChange={(e) => void handleChangeImageModel(e.target.value)}
+              className="h-8 rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text focus:border-accent"
+            >
+              {availableImageModels.length > 0 ? (
+                availableImageModels.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label}
+                    {m.pricingStatus === 'confirmed_free'
+                      ? ' (Gratuito)'
+                      : m.credits != null
+                        ? ` (${m.credits} créd.)`
+                        : ''}
+                  </option>
+                ))
+              ) : (
+                <option value={snapshot.run.imageModel || 'Nano Banana Pro'}>
+                  {snapshot.run.imageModel || 'Nano Banana Pro'}
+                </option>
+              )}
+            </select>
+
+            <StudioSegmentedControl
+              size="xs"
+              value={approvalMode}
+              onChange={setApprovalMode}
+              options={[
+                { value: 'guided', label: 'Guiado' },
+                { value: 'autonomous', label: 'Autônomo' },
+              ]}
+            />
+
+            {batchRunning ? (
+              <>
+                <StudioButton variant="secondary" size="sm" loading={batchBusy} onClick={() => void handlePauseBatch()}>
+                  <Pause className="h-3.5 w-3.5" />
+                  Pausar
+                </StudioButton>
+                <StudioButton variant="danger" size="sm" loading={batchBusy} onClick={() => void handleCancelBatch()}>
+                  <Square className="h-3 w-3" />
+                  Cancelar
+                </StudioButton>
+              </>
+            ) : batchPaused ? (
+              <>
+                <StudioButton variant="primary" size="sm" loading={batchBusy} onClick={() => void handleResumeBatch()}>
+                  <Play className="h-3.5 w-3.5" />
+                  Retomar lote
+                </StudioButton>
+                <StudioButton variant="danger" size="sm" loading={batchBusy} onClick={() => void handleCancelBatch()}>
+                  Cancelar
+                </StudioButton>
+              </>
+            ) : approvedCount < generatableNodes.length ? (
+              <StudioButton
+                variant="primary"
+                size="sm"
+                loading={batchBusy}
+                testId="btn-generate-all-references"
+                onClick={() => void handleStartBatch()}
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                Gerar referências pendentes
+              </StudioButton>
+            ) : (
+              <StudioButton variant="primary" size="sm" onClick={onOpenStoryboard}>
+                Avançar para Storyboard
+                <ArrowRight className="h-3.5 w-3.5" />
+              </StudioButton>
+            )}
+          </div>
+        </div>
+
+        <div className="mt-3">
+          <StudioProgressBar
+            percent={progressPct}
+            tone={progressPct >= 100 ? 'success' : 'active'}
+            size="xs"
+          />
+        </div>
+      </section>
+
+      {/* Filtros por categoria + pesquisa + modos de visualização */}
+      <section className="flex flex-col gap-2.5 rounded-xl border border-border-soft bg-card px-3.5 py-3">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {visibleCategories.map((cat) => {
+            const active = categoryFilter === cat
+            return (
+              <button
+                key={cat}
+                type="button"
+                onClick={() => setCategoryFilter(cat)}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                  active
+                    ? 'bg-accent text-on-accent'
+                    : 'bg-elevated/60 text-muted hover:bg-hover hover:text-text'
+                }`}
+              >
+                <span>{REFERENCE_CATEGORY_LABELS[cat]}</span>
+                <span className={`tabular-nums text-[10px] ${active ? 'opacity-80' : 'text-muted-2'}`}>
+                  {categoryCounts[cat] ?? 0}
+                </span>
+              </button>
+            )
+          })}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-border-soft pt-2.5">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+            <div className="relative min-w-[180px] max-w-xs flex-1">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-2" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Buscar referência..."
+                className="h-8 w-full rounded-lg border border-border-soft bg-input pl-8 pr-3 text-xs text-text focus:border-accent"
+              />
+            </div>
+
+            <select
+              aria-label="Filtrar referências por status"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as RefStatusFilter)}
+              className="h-8 rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text focus:border-accent"
+            >
+              <option value="all">Todos os status</option>
+              <option value="approved">Aprovadas e oficiais</option>
+              <option value="pending_review">Aguardando revisão</option>
+              <option value="planned">Planejadas</option>
+              <option value="rejected">Rejeitadas</option>
+            </select>
+          </div>
+
+          <StudioSegmentedControl
+            size="xs"
+            value={viewMode}
+            onChange={setViewMode}
+            options={[
+              { value: 'grid', label: 'Grade', icon: <LayoutGrid className="h-3.5 w-3.5" /> },
+              { value: 'list', label: 'Lista', icon: <List className="h-3.5 w-3.5" /> },
+              { value: 'dependencies', label: 'Dependências', icon: <GitBranch className="h-3.5 w-3.5" /> },
+            ]}
+          />
+        </div>
+      </section>
+
+      {/* VISUALIZAÇÃO EM GRADE */}
+      {viewMode === 'grid' ? (
+        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          {filteredNodes.map((node) => {
+            const st = translateReferenceStatus(node)
+            const cat = classifyReferenceCategory(node)
+            const isPermanent =
+              node.nodeKind === 'permanent_singer_identity' ||
+              node.nodeKind === 'permanent_band_identity'
+            const isSelected = selectedRefId === node.refId
+            const qc = node.latestVisualQc
+
+            return (
+              <article
+                key={node.refId}
+                onClick={() => setSelectedRefId(node.refId)}
+                className={`group flex cursor-pointer flex-col overflow-hidden rounded-xl border bg-card shadow-card transition-colors ${
+                  isSelected
+                    ? 'border-accent ring-1 ring-accent/40'
+                    : 'border-border-soft hover:border-border-strong'
+                }`}
+              >
+                {/* Imagem completa sem cortes */}
+                <div className="relative aspect-[16/10] w-full overflow-hidden border-b border-border-soft bg-[#090e13]">
+                  {node.currentLocalPath ? (
+                    <LocalImageThumb
+                      filePath={node.currentLocalPath}
+                      alt={node.label}
+                      thumbWidth={420}
+                      className="aspect-[16/10] h-full w-full object-contain"
+                      onClick={undefined}
+                    />
+                  ) : (
+                    <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 text-muted-2">
+                      <Images className="h-6 w-6 opacity-40" />
+                      <span className="text-[11px]">Ainda não gerada</span>
+                    </div>
+                  )}
+
+                  <div className="absolute left-2.5 top-2.5">
+                    <StudioStatusBadge compact label={st.label} tone={st.tone} />
+                  </div>
+                  {node.currentLocalPath ? (
+                    <button
+                      type="button"
+                      title="Ampliar imagem"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        setZoomState({
+                          open: true,
+                          title: node.label,
+                          primaryPath: node.currentLocalPath,
+                          primaryLabel: `${node.label} · v${node.currentVersion}`,
+                        })
+                      }}
+                      className="absolute right-2.5 top-2.5 rounded-md bg-overlay/80 p-1.5 text-text opacity-0 transition-opacity group-hover:opacity-100 hover:bg-overlay"
+                    >
+                      <Maximize2 className="h-3.5 w-3.5" />
+                    </button>
+                  ) : null}
+                </div>
+
+                {/* Metadados essenciais apenas */}
+                <div className="flex flex-1 flex-col gap-2 p-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-semibold text-text">{node.label}</div>
+                      <div className="mt-0.5 truncate text-[11px] text-muted">
+                        {REFERENCE_CATEGORY_LABELS[cat]}
+                      </div>
+                    </div>
+                    <StudioDropdownMenu
+                      items={[
+                        ...(node.currentLocalPath
+                          ? [
+                              {
+                                id: 'zoom',
+                                label: 'Ampliar imagem',
+                                icon: <Maximize2 className="h-3.5 w-3.5" />,
+                                onSelect: () =>
+                                  setZoomState({
+                                    open: true,
+                                    title: node.label,
+                                    primaryPath: node.currentLocalPath,
+                                    primaryLabel: `${node.label} · v${node.currentVersion}`,
+                                  }),
+                              },
+                            ]
+                          : []),
+                        ...(!isPermanent
+                          ? [
+                              {
+                                id: 'generate',
+                                label: node.currentLocalPath ? 'Regenerar imagem' : 'Gerar imagem',
+                                icon: <RefreshCw className="h-3.5 w-3.5" />,
+                                onSelect: () => void handleGenerateSingleRef(node),
+                              },
+                              ...(node.currentLocalPath && node.status !== 'approved'
+                                ? [
+                                    {
+                                      id: 'approve',
+                                      label: 'Aprovar e travar',
+                                      icon: <Check className="h-3.5 w-3.5" />,
+                                      onSelect: () => void handleApproveNode(node),
+                                    },
+                                  ]
+                                : []),
+                              {
+                                id: 'import',
+                                label: 'Importar imagem manual',
+                                icon: <Upload className="h-3.5 w-3.5" />,
+                                onSelect: () => void handleImportManual(node),
+                              },
+                            ]
+                          : []),
+                      ]}
+                    />
+                  </div>
+
+                  <div className="mt-auto flex items-center justify-between gap-2 border-t border-border-soft pt-2 text-[10px] text-muted-2">
+                    <span className="truncate">
+                      {node.lastModelUsed || node.plannedModel || (isPermanent ? 'Arquivo oficial' : '—')}
+                    </span>
+                    <div className="flex shrink-0 items-center gap-1.5 tabular-nums">
+                      {qc ? (
+                        <span
+                          className={
+                            qc.decision === 'approved' ? 'text-success font-medium' : 'text-danger font-medium'
+                          }
+                        >
+                          QC {qc.overallScore}%
+                        </span>
+                      ) : null}
+                      <span>v{Math.max(1, node.currentVersion)}</span>
+                    </div>
+                  </div>
+                </div>
+              </article>
+            )
+          })}
+        </div>
+      ) : viewMode === 'list' ? (
+        /* VISUALIZAÇÃO EM LISTA */
+        <div className="overflow-hidden rounded-xl border border-border-soft bg-card shadow-card">
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[720px] border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-border-soft bg-topbar text-[11px] font-medium text-muted">
+                  <th className="px-4 py-2.5">Referência</th>
+                  <th className="px-3 py-2.5">Categoria</th>
+                  <th className="px-3 py-2.5">Status</th>
+                  <th className="px-3 py-2.5">QC</th>
+                  <th className="px-3 py-2.5">Modelo</th>
+                  <th className="px-3 py-2.5">Versão</th>
+                  <th className="px-4 py-2.5 text-right">Inspecionar</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border-soft">
+                {filteredNodes.map((node) => {
+                  const st = translateReferenceStatus(node)
+                  const cat = classifyReferenceCategory(node)
+                  return (
+                    <tr
+                      key={node.refId}
+                      onClick={() => setSelectedRefId(node.refId)}
+                      className="cursor-pointer transition-colors hover:bg-hover/40"
+                    >
+                      <td className="px-4 py-2.5">
+                        <div className="flex items-center gap-3">
+                          <div className="h-10 w-14 shrink-0 overflow-hidden rounded border border-border-soft bg-[#090e13]">
+                            {node.currentLocalPath ? (
+                              <LocalImageThumb
+                                filePath={node.currentLocalPath}
+                                alt={node.label}
+                                thumbWidth={160}
+                                className="h-full w-full object-contain"
+                              />
+                            ) : (
+                              <div className="flex h-full w-full items-center justify-center text-muted-2">
+                                <Images className="h-3.5 w-3.5 opacity-40" />
+                              </div>
+                            )}
+                          </div>
+                          <span className="font-medium text-text">{node.label}</span>
+                        </div>
+                      </td>
+                      <td className="px-3 py-2.5 text-muted">{REFERENCE_CATEGORY_LABELS[cat]}</td>
+                      <td className="px-3 py-2.5">
+                        <StudioStatusBadge compact label={st.label} tone={st.tone} />
+                      </td>
+                      <td className="px-3 py-2.5 tabular-nums">
+                        {node.latestVisualQc ? (
+                          <span
+                            className={
+                              node.latestVisualQc.decision === 'approved'
+                                ? 'text-success'
+                                : 'text-danger'
+                            }
+                          >
+                            {node.latestVisualQc.overallScore}%
+                          </span>
+                        ) : (
+                          <span className="text-muted-2">—</span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5 text-muted">
+                        {node.lastModelUsed || node.plannedModel || '—'}
+                      </td>
+                      <td className="px-3 py-2.5 tabular-nums text-muted">
+                        v{Math.max(1, node.currentVersion)}
+                      </td>
+                      <td className="px-4 py-2.5 text-right">
+                        <StudioButton variant="subtle" size="xs">
+                          Abrir inspetor
+                        </StudioButton>
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : (
+        /* VISUALIZAÇÃO TÉCNICA DE DEPENDÊNCIAS (OPCIONAL) */
+        <div className="rounded-xl border border-border-soft bg-card p-4 shadow-card">
+          <p className="mb-3 text-xs text-muted">
+            Ordem topológica real usada para garantir que cada imagem herde a identidade oficial e as referências antecessoras aprovadas.
+          </p>
+          <div className="space-y-2">
+            {filteredNodes.map((node, idx) => {
+              const st = translateReferenceStatus(node)
+              return (
+                <div
+                  key={node.refId}
+                  onClick={() => setSelectedRefId(node.refId)}
+                  className="flex cursor-pointer flex-wrap items-center justify-between gap-3 rounded-lg border border-border-soft bg-elevated/40 px-3.5 py-2.5 hover:border-border-strong"
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded bg-input text-[10px] font-semibold tabular-nums text-muted">
+                      {idx + 1}
+                    </span>
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-semibold text-text">{node.label}</div>
+                      <div className="truncate text-[11px] text-muted-2">
+                        {node.upstreamRefIds.length > 0
+                          ? `Depende de: ${node.upstreamRefIds
+                              .map((id) => snapshot.dependencyGraph?.graph.nodes[id]?.label || id)
+                              .join(', ')}`
+                          : 'Raiz independente'}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] tabular-nums text-muted-2">
+                      {node.dependentSceneIds.length > 0
+                        ? `${node.dependentSceneIds.length} cenas`
+                        : `${node.dependentRefIds.length} derivadas`}
+                    </span>
+                    <StudioStatusBadge compact label={st.label} tone={st.tone} />
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* INSPETOR LATERAL DE REFERÊNCIA */}
+      <StudioDrawer
+        open={Boolean(selectedNode)}
+        onClose={() => setSelectedRefId(null)}
+        testId="reference-inspector-drawer"
+        title={selectedNode?.label ?? 'Referência'}
+        subtitle={
+          selectedNode
+            ? `${REFERENCE_CATEGORY_LABELS[classifyReferenceCategory(selectedNode)]} · Versão ${Math.max(
+                1,
+                selectedNode.currentVersion,
+              )}${selectedNode.lastModelUsed ? ` · ${selectedNode.lastModelUsed}` : ''}`
+            : undefined
+        }
+        badge={
+          selectedNode ? (
+            <StudioStatusBadge
+              compact
+              label={translateReferenceStatus(selectedNode).label}
+              tone={translateReferenceStatus(selectedNode).tone}
+            />
+          ) : undefined
+        }
+        hasPrev={selectedIndex > 0}
+        hasNext={selectedIndex >= 0 && selectedIndex < filteredNodes.length - 1}
+        positionLabel={
+          selectedIndex >= 0 ? `${selectedIndex + 1} / ${filteredNodes.length}` : undefined
+        }
+        onPrev={() => {
+          if (selectedIndex > 0) setSelectedRefId(filteredNodes[selectedIndex - 1]!.refId)
+        }}
+        onNext={() => {
+          if (selectedIndex >= 0 && selectedIndex < filteredNodes.length - 1) {
+            setSelectedRefId(filteredNodes[selectedIndex + 1]!.refId)
+          }
+        }}
+        footer={
+          selectedNode &&
+          selectedNode.nodeKind !== 'permanent_singer_identity' &&
+          selectedNode.nodeKind !== 'permanent_band_identity' ? (
+            <>
+              <div className="flex items-center gap-2">
+                <StudioButton
+                  variant="subtle"
+                  size="xs"
+                  loading={nodeActionBusy === selectedNode.refId}
+                  onClick={() => void handleImportManual(selectedNode)}
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  Importar
+                </StudioButton>
+                <StudioButton
+                  variant="secondary"
+                  size="xs"
+                  loading={nodeActionBusy === selectedNode.refId}
+                  onClick={() => void handleGenerateSingleRef(selectedNode)}
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  {selectedNode.currentLocalPath ? 'Regenerar' : 'Gerar'}
+                </StudioButton>
+              </div>
+              <div className="flex items-center gap-2">
+                {selectedNode.currentLocalPath ? (
+                  <>
+                    <StudioButton
+                      variant="danger"
+                      size="xs"
+                      onClick={() => setShowRejectBox((v) => !v)}
+                    >
+                      <XCircle className="h-3.5 w-3.5" />
+                      Rejeitar
+                    </StudioButton>
+                    <StudioButton
+                      variant="primary"
+                      size="xs"
+                      loading={nodeActionBusy === selectedNode.refId}
+                      disabled={selectedNode.status === 'approved' && selectedNode.lockedByHuman}
+                      onClick={() => void handleApproveNode(selectedNode)}
+                    >
+                      <Lock className="h-3.5 w-3.5" />
+                      {selectedNode.status === 'approved' ? 'Aprovada' : 'Aprovar e travar'}
+                    </StudioButton>
+                  </>
+                ) : null}
+              </div>
+            </>
+          ) : undefined
+        }
+      >
+        {selectedNode ? (
+          <div className="space-y-4">
+            {/* Imagem ampliada completa sem corte */}
+            <div className="overflow-hidden rounded-xl border border-border-soft bg-[#090e13]">
+              {selectedNode.currentLocalPath ? (
+                <div className="relative">
+                  <LocalImageThumb
+                    filePath={selectedNode.currentLocalPath}
+                    alt={selectedNode.label}
+                    className="max-h-[300px] w-full object-contain"
+                    onClick={() =>
+                      setZoomState({
+                        open: true,
+                        title: selectedNode.label,
+                        primaryPath: selectedNode.currentLocalPath,
+                        primaryLabel: `${selectedNode.label} · v${selectedNode.currentVersion}`,
+                        secondaryPath:
+                          selectedNode.versionHistory.length > 1
+                            ? selectedNode.versionHistory[selectedNode.versionHistory.length - 2]?.localPath ?? null
+                            : null,
+                        secondaryLabel:
+                          selectedNode.versionHistory.length > 1
+                            ? `Versão anterior (v${selectedNode.versionHistory[selectedNode.versionHistory.length - 2]?.version})`
+                            : undefined,
+                      })
+                    }
+                  />
+                </div>
+              ) : (
+                <div className="flex h-44 items-center justify-center text-xs text-muted-2">
+                  Imagem ainda não gerada para esta referência.
+                </div>
+              )}
+            </div>
+
+            {/* Motivo de rejeição inline */}
+            {showRejectBox ? (
+              <div className="space-y-2 rounded-lg border border-danger/35 bg-danger-subtle/50 p-3">
+                <label className="block text-xs font-medium text-danger">
+                  Motivo da rejeição (orientará a próxima geração):
+                </label>
+                <textarea
+                  rows={2}
+                  value={rejectReason}
+                  onChange={(e) => setRejectReason(e.target.value)}
+                  placeholder="Ex.: O rosto perdeu fidelidade ao CharacterSheet / o figurino não bate com a Bíblia..."
+                  className="w-full rounded-lg border border-border-soft bg-input p-2 text-xs text-text"
+                />
+                <div className="flex justify-end gap-2">
+                  <StudioButton variant="ghost" size="xs" onClick={() => setShowRejectBox(false)}>
+                    Cancelar
+                  </StudioButton>
+                  <StudioButton
+                    variant="danger"
+                    size="xs"
+                    loading={nodeActionBusy === selectedNode.refId}
+                    onClick={() => void handleRejectNode(selectedNode, rejectReason)}
+                  >
+                    Confirmar rejeição
+                  </StudioButton>
+                </div>
+              </div>
+            ) : null}
+
+            {/* Objetivo visual em português */}
+            {selectedNode.plannedPromptPtSummary ? (
+              <div className="rounded-lg border border-border-soft bg-elevated/45 p-3">
+                <div className="text-[11px] font-semibold text-text">Objetivo visual</div>
+                <p className="mt-1 text-xs leading-relaxed text-muted">
+                  {selectedNode.plannedPromptPtSummary}
+                </p>
+              </div>
+            ) : null}
+
+            {/* Controle de qualidade visual multimodal */}
+            {selectedNode.latestVisualQc ? (
+              <div className="rounded-lg border border-border-soft bg-elevated/45 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-text">
+                    <ShieldCheck className="h-3.5 w-3.5 text-accent" />
+                    Auditoria de Controle de Qualidade
+                  </span>
+                  <StudioStatusBadge
+                    compact
+                    label={
+                      selectedNode.latestVisualQc.decision === 'approved'
+                        ? `Aprovado (${selectedNode.latestVisualQc.overallScore}%)`
+                        : `Reprovado (${selectedNode.latestVisualQc.overallScore}%)`
+                    }
+                    tone={selectedNode.latestVisualQc.decision === 'approved' ? 'success' : 'danger'}
+                  />
+                </div>
+                <p className="mt-2 text-xs leading-relaxed text-muted">
+                  {selectedNode.latestVisualQc.summary}
+                </p>
+                {selectedNode.latestVisualQc.rejectionReasons.length > 0 ? (
+                  <ul className="mt-2 space-y-1 text-[11px] text-danger">
+                    {selectedNode.latestVisualQc.rejectionReasons.map((r, i) => (
+                      <li key={i}>• {r}</li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
+            ) : null}
+
+            {/* Prompt técnico editável */}
+            {selectedNode.nodeKind !== 'permanent_singer_identity' &&
+            selectedNode.nodeKind !== 'permanent_band_identity' ? (
+              <StudioCollapsible title="Prompt enviado ao Google Flow" defaultOpen={false}>
+                <textarea
+                  rows={5}
+                  value={editingPrompt}
+                  onChange={(e) => setEditingPrompt(e.target.value)}
+                  className="w-full rounded-lg border border-border-soft bg-input p-2.5 font-mono text-[11px] leading-relaxed text-text focus:border-accent"
+                />
+                <div className="mt-2 flex justify-end">
+                  <StudioButton
+                    variant="secondary"
+                    size="xs"
+                    loading={savingPrompt}
+                    onClick={() => void handleSavePrompt()}
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Salvar prompt
+                  </StudioButton>
+                </div>
+              </StudioCollapsible>
+            ) : null}
+
+            {/* Ingredientes efetivamente enviados */}
+            {selectedNodeAudits.length > 0 ? (
+              <StudioCollapsible
+                title="Ingredientes visuais enviados na última geração"
+                badge={
+                  <StudioStatusBadge
+                    compact
+                    label={`${selectedNodeAudits[0]!.referencesSent.length} arquivos`}
+                    tone="info"
+                  />
+                }
+              >
+                <div className="space-y-1.5">
+                  {selectedNodeAudits[0]!.referencesSent.map((entry, idx) => (
+                    <div
+                      key={`${entry.refId}-${idx}`}
+                      className="flex items-center justify-between gap-2 rounded-md border border-border-soft bg-input/60 px-2.5 py-1.5 text-[11px]"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate font-medium text-text">
+                          {entry.alias ? `${entry.alias} · ` : ''}
+                          {entry.label}
+                        </div>
+                        <div className="truncate text-[10px] text-muted-2">
+                          {entry.fileName || fileBasename(entry.originalPath)}
+                        </div>
+                      </div>
+                      <StudioStatusBadge
+                        compact
+                        label={entry.origin === 'user_official' ? 'Oficial' : 'Derivada'}
+                        tone={entry.origin === 'user_official' ? 'info' : 'neutral'}
+                      />
+                    </div>
+                  ))}
+                </div>
+              </StudioCollapsible>
+            ) : null}
+
+            {/* Dependências e histórico de versões */}
+            <StudioCollapsible
+              title="Dependências e histórico de versões"
+              subtitle={`${selectedNode.upstreamRefIds.length} origem(ns) · ${selectedNode.versionHistory.length} versão(ões)`}
+            >
+              <div className="space-y-3 text-xs">
+                {selectedNode.upstreamRefIds.length > 0 ? (
+                  <div>
+                    <div className="mb-1 text-[11px] font-medium text-muted">Referências de origem</div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {selectedNode.upstreamRefIds.map((uid) => {
+                        const up = snapshot.dependencyGraph?.graph.nodes[uid]
+                        return (
+                          <button
+                            key={uid}
+                            type="button"
+                            onClick={() => setSelectedRefId(uid)}
+                            className="rounded-md border border-border-soft bg-elevated px-2 py-1 text-[11px] text-text hover:border-accent"
+                          >
+                            {up?.label || uid}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                ) : null}
+
+                {selectedNode.versionHistory.length > 0 ? (
+                  <div>
+                    <div className="mb-1 text-[11px] font-medium text-muted">Versões geradas</div>
+                    <div className="space-y-1.5">
+                      {[...selectedNode.versionHistory].reverse().map((v) => (
+                        <div
+                          key={v.version}
+                          className="flex items-center justify-between gap-2 rounded-md border border-border-soft bg-input/60 px-2.5 py-1.5 text-[11px]"
+                        >
+                          <div className="min-w-0">
+                            <span className="font-semibold text-text">v{v.version}</span>
+                            <span className="ml-2 text-muted-2">
+                              {v.modelUsed || 'Google Flow'}
+                            </span>
+                          </div>
+                          <StudioButton
+                            variant="ghost"
+                            size="xs"
+                            onClick={() =>
+                              setZoomState({
+                                open: true,
+                                title: `${selectedNode.label} — Comparação`,
+                                primaryPath: selectedNode.currentLocalPath,
+                                primaryLabel: `Atual (v${selectedNode.currentVersion})`,
+                                secondaryPath: v.localPath,
+                                secondaryLabel: `Versão v${v.version}`,
+                              })
+                            }
+                          >
+                            Comparar
+                          </StudioButton>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            </StudioCollapsible>
+          </div>
+        ) : null}
+      </StudioDrawer>
+
+      {/* Modal de zoom / comparação em tela cheia */}
+      <ImageZoomCompareModal
+        open={zoomState.open}
+        title={zoomState.title}
+        primaryPath={zoomState.primaryPath}
+        primaryLabel={zoomState.primaryLabel}
+        secondaryPath={zoomState.secondaryPath}
+        secondaryLabel={zoomState.secondaryLabel}
+        onClose={() => setZoomState((prev) => ({ ...prev, open: false }))}
+      />
+    </div>
+  )
+}

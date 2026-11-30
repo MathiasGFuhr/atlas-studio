@@ -1,7 +1,9 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import {
   Clock,
   FolderOpen,
+  Image as ImageIcon,
   Music,
   Play,
   Plus,
@@ -9,17 +11,20 @@ import {
   ShieldCheck,
   Sparkles,
   User,
+  UserCheck,
 } from 'lucide-react'
 import type {
   AiStudioIpcCreateRunInput,
   AiStudioIpcHubData,
 } from '@shared/aiStudio/ipcTypes'
+import { DEFAULT_AI_STUDIO_IMAGE_MODEL } from '@shared/aiStudio/flowImageModels'
 import type {
   AiStudioAutonomyLevel,
   AiStudioProductionFormat,
   AiStudioProductionState,
 } from '@shared/aiStudio/types'
 import { getAtlasApi } from '../../lib/api'
+import { useFlowAccountCapabilities } from '../../lib/flowAccountCapabilitiesStore'
 
 const STATE_LABELS: Record<AiStudioProductionState, { label: string; tone: string }> = {
   draft: { label: 'Rascunho', tone: 'bg-slate-500/20 text-slate-300 border-slate-500/30' },
@@ -58,6 +63,7 @@ export function AiStudioProjectHub({
   onCreateRun: (input: AiStudioIpcCreateRunInput) => Promise<void>
 }) {
   const api = getAtlasApi()
+  const navigate = useNavigate()
   const [wizardOpen, setWizardOpen] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -75,6 +81,25 @@ export function AiStudioProjectHub({
   const [language, setLanguage] = useState('pt-BR')
   const [autonomyLevel, setAutonomyLevel] = useState<AiStudioAutonomyLevel>('concept_and_refs')
   const [lipsyncWorkflowPreset, setLipsyncWorkflowPreset] = useState('ltx-2.5')
+  const [imageModel, setImageModel] = useState(
+    hub?.defaultImageModel?.trim() || DEFAULT_AI_STUDIO_IMAGE_MODEL,
+  )
+  const [imageModelTouched, setImageModelTouched] = useState(false)
+
+  const {
+    loading: loadingFlowModels,
+    imageModelsResponse: flowImageModels,
+  } = useFlowAccountCapabilities({
+    autoLoad: wizardOpen,
+    selectedImageModelId: imageModel,
+    defaultImageModel: hub?.defaultImageModel,
+  })
+
+  useEffect(() => {
+    if (!imageModelTouched && hub?.defaultImageModel?.trim()) {
+      setImageModel(hub.defaultImageModel.trim())
+    }
+  }, [hub?.defaultImageModel, imageModelTouched])
 
   async function pickAudio() {
     const file = await api.dialog.selectAudio()
@@ -109,6 +134,7 @@ export function AiStudioProjectHub({
         language,
         autonomyLevel,
         lipsyncWorkflowPreset,
+        imageModel: imageModel.trim() || DEFAULT_AI_STUDIO_IMAGE_MODEL,
       })
       setWizardOpen(false)
     } catch (err) {
@@ -134,11 +160,10 @@ export function AiStudioProjectHub({
           {hub?.activeProfile ? (
             <div className="mt-2 inline-flex flex-wrap items-center gap-2 rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-1 text-[11px] text-slate-300">
               <span
-                className={`rounded-full px-2 py-0.5 font-semibold ${
-                  hub.activeProfile.isIsolated
-                    ? 'bg-emerald-500/20 text-emerald-300'
-                    : 'bg-sky-500/20 text-sky-300'
-                }`}
+                className={`rounded-full px-2 py-0.5 font-semibold ${hub.activeProfile.isIsolated
+                  ? 'bg-emerald-500/20 text-emerald-300'
+                  : 'bg-sky-500/20 text-sky-300'
+                  }`}
               >
                 {hub.activeProfile.isIsolated ? 'Perfil Beta Isolado' : 'Perfil Produção'}
               </span>
@@ -219,18 +244,31 @@ export function AiStudioProjectHub({
 
             <label className="flex flex-col gap-1.5 text-xs text-slate-300">
               <span>Artista / Canal</span>
-              <select
-                value={channelId}
-                onChange={(e) => setChannelId(e.target.value)}
-                className="rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-sm text-white outline-none focus:border-emerald-500"
-              >
-                <option value="">Selecionar depois</option>
-                {(hub?.artists ?? []).map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.name} {a.hasPermanentIdentity ? '✓ Identidade permanente' : ''}
-                  </option>
-                ))}
-              </select>
+              <div className="flex gap-2">
+                <select
+                  value={channelId}
+                  onChange={(e) => setChannelId(e.target.value)}
+                  className="min-w-0 flex-1 rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-sm text-white outline-none focus:border-emerald-500"
+                >
+                  <option value="">Selecionar depois</option>
+                  {(hub?.artists ?? []).map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name} {a.hasPermanentIdentity ? '✓ Identidade permanente' : ''}
+                    </option>
+                  ))}
+                </select>
+                {channelId ? (
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/canais/${channelId}/identidade`)}
+                    title="Abrir identidade visual permanente do artista"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-2 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/20"
+                  >
+                    <UserCheck className="h-3.5 w-3.5" />
+                    Identidade
+                  </button>
+                ) : null}
+              </div>
             </label>
 
             <div className="flex flex-col gap-1.5 text-xs text-slate-300">
@@ -330,6 +368,85 @@ export function AiStudioProjectHub({
                 <option value="ltx-2.3">LTX-2.3 · Histórico PoC-4C (descontinuado)</option>
               </select>
             </label>
+
+            {(() => {
+              const catalog = flowImageModels?.models ?? [
+                {
+                  id: 'Nano Banana Pro',
+                  label: 'Nano Banana Pro',
+                  credits: null,
+                  estimatedCredits: null,
+                  creditsSource: 'unknown' as const,
+                  pricingStatus: 'unknown' as const,
+                  aspectRatios: ['16:9', '9:16', '1:1'],
+                  availableInFlow: false,
+                  discoveredFromFlowPilot: false,
+                },
+                {
+                  id: 'Nano Banana 2.1',
+                  label: 'Nano Banana 2.1',
+                  credits: null,
+                  estimatedCredits: null,
+                  creditsSource: 'unknown' as const,
+                  pricingStatus: 'unknown' as const,
+                  aspectRatios: ['16:9', '9:16', '1:1'],
+                  availableInFlow: false,
+                  discoveredFromFlowPilot: false,
+                },
+              ]
+              const selectedMeta = catalog.find(
+                (m) => m.id.toLowerCase() === imageModel.trim().toLowerCase(),
+              )
+              return (
+                <label className="flex flex-col gap-1.5 text-xs text-slate-300">
+                  <span className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1">
+                      <ImageIcon className="h-3.5 w-3.5 text-emerald-400" />
+                      Modelo de imagem (Google Flow)
+                    </span>
+                    {loadingFlowModels ? (
+                      <span className="text-[10px] text-slate-400">Consultando FlowPilot...</span>
+                    ) : flowImageModels?.discoveredLive ? (
+                      <span className="text-[10px] text-emerald-300">FlowPilot ao vivo</span>
+                    ) : null}
+                  </span>
+                  <select
+                    data-testid="create-run-image-model"
+                    value={imageModel}
+                    onChange={(e) => {
+                      setImageModelTouched(true)
+                      setImageModel(e.target.value)
+                    }}
+                    className="rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-sm text-white outline-none focus:border-emerald-500"
+                  >
+                    {catalog.map((m) => (
+                      <option
+                        key={m.id}
+                        value={m.id}
+                        disabled={Boolean(flowImageModels?.discoveredLive && !m.availableInFlow)}
+                      >
+                        {m.label} —{' '}
+                        {m.pricingStatus === 'confirmed_free'
+                          ? '0 créd./img (gratuito confirmado)'
+                          : m.pricingStatus === 'confirmed_paid' && m.estimatedCredits != null
+                            ? `${m.estimatedCredits} créd./img`
+                            : 'Custo desconhecido (verificar FlowPilot)'}
+                        {flowImageModels?.discoveredLive && !m.availableInFlow
+                          ? ' [Indisponível nesta conta]'
+                          : ''}
+                      </option>
+                    ))}
+                  </select>
+                  {flowImageModels?.discoveredLive && selectedMeta && !selectedMeta.availableInFlow ? (
+                    <span className="text-[10px] text-rose-300">
+                      Indisponível na conta Google Flow atual — o Atlas não substitui automaticamente.
+                    </span>
+                  ) : selectedMeta?.description ? (
+                    <span className="text-[10px] text-slate-400">{selectedMeta.description}</span>
+                  ) : null}
+                </label>
+              )
+            })()}
           </div>
 
           <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -405,6 +522,15 @@ export function AiStudioProjectHub({
                         <Clock className="h-3.5 w-3.5" />
                         {formatDuration(item.trackDurationSec)}
                       </span>
+                      {item.run.imageModel ? (
+                        <>
+                          <span>·</span>
+                          <span className="inline-flex items-center gap-1 text-indigo-300">
+                            <ImageIcon className="h-3 w-3" />
+                            {item.run.imageModel}
+                          </span>
+                        </>
+                      ) : null}
                     </div>
                   </div>
                   <span className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${badge.tone}`}>
@@ -427,24 +553,22 @@ export function AiStudioProjectHub({
                   </div>
                 </div>
 
-                {item.activeApproval ? (
-                  <div className="mt-3 rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-[11px] text-slate-300">
-                    <div className="flex items-center justify-between">
-                      <span className="inline-flex items-center gap-1 font-medium">
-                        <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
-                        Autorização ({item.activeApproval.status})
-                      </span>
-                      <span className="tabular-nums text-slate-400">
-                        {item.activeApproval.usedCredits}/{item.activeApproval.maxFlowCredits ?? '∞'} créd ·{' '}
-                        {item.activeApproval.usedImages}/{item.activeApproval.maxGeneratedImages ?? '∞'} imgs
-                      </span>
-                    </div>
+                <div className="mt-3 rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-[11px] text-slate-300">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1 font-medium text-emerald-300">
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                      Consumo da produção
+                    </span>
+                    <span className="tabular-nums text-slate-300">
+                      {item.consumption?.flowCreditsConsumed ?? 0} créd ·{' '}
+                      {item.consumption?.imagesGeneratedCount ?? 0} imgs ·{' '}
+                      {item.consumption?.videosGeneratedCount ?? 0} víd
+                      {(item.consumption?.runpodUsdConsumed ?? 0) > 0
+                        ? ` · $${(item.consumption?.runpodUsdConsumed ?? 0).toFixed(2)}`
+                        : ''}
+                    </span>
                   </div>
-                ) : (
-                  <div className="mt-3 rounded-xl border border-white/5 bg-white/[0.02] px-3 py-2 text-[11px] text-slate-400">
-                    Nenhuma autorização financeira ativa (custo externo bloqueado).
-                  </div>
-                )}
+                </div>
               </div>
 
               <div className="mt-4 flex items-center justify-between gap-2 border-t border-white/5 pt-3">

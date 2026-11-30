@@ -4,6 +4,7 @@ import { GlobalSearch } from './GlobalSearch'
 import { HeaderChannelSwitcher } from './HeaderChannelSwitcher'
 import { NewMenuButton } from './NewMenuButton'
 import { NotificationBell } from './NotificationBell'
+import { InternalProcessMonitorButton } from './InternalProcessMonitor'
 import type { AppSettings } from '@shared/types'
 
 export function TopBar({ settings }: { settings: AppSettings | null }) {
@@ -29,6 +30,7 @@ export function TopBar({ settings }: { settings: AppSettings | null }) {
       </div>
 
       <div className="flex shrink-0 items-center gap-1.5 sm:gap-3">
+        <InternalProcessMonitorButton />
         <NewMenuButton />
         <NotificationBell />
 

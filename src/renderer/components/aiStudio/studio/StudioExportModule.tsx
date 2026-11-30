@@ -1,0 +1,333 @@
+import { useMemo, useState } from 'react'
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Download,
+  ExternalLink,
+  Film,
+  FolderOpen,
+  Play,
+  Sparkles,
+} from 'lucide-react'
+import type { AiStudioIpcWorkspaceSnapshot } from '@shared/aiStudio/ipcTypes'
+import { getAtlasApi } from '../../../lib/api'
+import { toLocalAtlasMediaUrl } from '../AiStudioMediaPreview'
+import {
+  StudioButton,
+  StudioPanel,
+  StudioStatusBadge,
+} from './studioDesign'
+import { buildSceneViewModels, fileBasename, formatTimecode } from './studioDomain'
+
+function sanitizeExportBaseName(name: string): string {
+  const clean = name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+  return clean || 'clipe_atlas_studio'
+}
+
+export function StudioExportModule({
+  snapshot,
+  onNotify,
+  onSync,
+}: {
+  snapshot: AiStudioIpcWorkspaceSnapshot
+  onNotify: (msg: string, tone?: 'ok' | 'error') => void
+  onSync: () => void
+}) {
+  const api = getAtlasApi()
+  const isVertical = snapshot.run.aspectRatio === '9:16'
+
+  const [fileName, setFileName] = useState(
+    () => `${sanitizeExportBaseName(snapshot.project.name)}_final.mp4`,
+  )
+  const [resolutionPreset, setResolutionPreset] = useState<'1080p' | '720p'>('1080p')
+  const [exportingKind, setExportingKind] = useState<'preview_experimental' | 'final_approved' | null>(
+    null,
+  )
+  const [lastExportResult, setLastExportResult] = useState<{
+    exportKind: 'preview_experimental' | 'final_approved'
+    outputPath: string
+    relativePath: string
+    fileSize: number
+  } | null>(null)
+
+  const sceneVms = useMemo(() => buildSceneViewModels(snapshot), [snapshot])
+  const videosDone = useMemo(
+    () => sceneVms.filter((s) => Boolean(s.latestVideo)).length,
+    [sceneVms],
+  )
+  const approvedVideos = useMemo(
+    () => sceneVms.filter((s) => s.videoStatus === 'approved').length,
+    [sceneVms],
+  )
+
+  const exportHistory = useMemo(
+    () =>
+      snapshot.sceneAssets
+        .filter((a) => a.assetRole === 'preview_export')
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    [snapshot.sceneAssets],
+  )
+
+  const dimensions = useMemo(() => {
+    if (resolutionPreset === '720p') {
+      return isVertical ? { width: 720, height: 1280 } : { width: 1280, height: 720 }
+    }
+    return isVertical ? { width: 1080, height: 1920 } : { width: 1920, height: 1080 }
+  }, [resolutionPreset, isVertical])
+
+  const exportFolderPath = snapshot.run.workspaceFolderPath
+    ? `${snapshot.run.workspaceFolderPath}\\09_Exportacao`
+    : null
+
+  const masterDurationSec = snapshot.track?.duration ?? 0
+  const readyForFinalExport =
+    Boolean(snapshot.editorProject) && sceneVms.length > 0 && videosDone === sceneVms.length
+
+  async function handleExport(kind: 'preview_experimental' | 'final_approved') {
+    setExportingKind(kind)
+    try {
+      const targetName =
+        kind === 'preview_experimental' && fileName.endsWith('_final.mp4')
+          ? fileName.replace(/_final\.mp4$/i, '_preview.mp4')
+          : fileName
+      const res = await api.aiStudio.exportLocalPreview({
+        runId: snapshot.run.id,
+        exportKind: kind,
+        outputFileName: targetName.trim() || undefined,
+        width: dimensions.width,
+        height: dimensions.height,
+      })
+      setLastExportResult({
+        exportKind: res.exportKind,
+        outputPath: res.outputPath,
+        relativePath: res.relativePath,
+        fileSize: res.fileSize,
+      })
+      onNotify(`Vídeo exportado com sucesso em ${res.relativePath}.`)
+      onSync()
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setExportingKind(null)
+    }
+  }
+
+  const activePreviewPath = lastExportResult?.outputPath ?? exportHistory[0]?.localPath ?? null
+
+  return (
+    <div className="flex flex-col gap-5">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+        {/* Configurações e ficha técnica da exportação */}
+        <div className="lg:col-span-7">
+          <StudioPanel
+            title={
+              <span className="inline-flex items-center gap-2">
+                <Download className="h-4 w-4 text-accent" />
+                Configurações de Exportação
+              </span>
+            }
+            subtitle="Renderização local via FFmpeg nativo do Atlas Studio com áudio master sem recompressão desnecessária."
+            actions={
+              exportFolderPath ? (
+                <StudioButton
+                  variant="subtle"
+                  size="xs"
+                  onClick={() => void api.system.openPath(exportFolderPath)}
+                >
+                  <FolderOpen className="h-3.5 w-3.5" />
+                  Abrir pasta 09_Exportacao
+                </StudioButton>
+              ) : undefined
+            }
+          >
+            <div className="space-y-4 text-xs">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1.5 block font-medium text-text">Nome do arquivo</label>
+                  <input
+                    type="text"
+                    value={fileName}
+                    onChange={(e) => setFileName(e.target.value)}
+                    className="h-9 w-full rounded-lg border border-border-soft bg-input px-3 text-xs text-text focus:border-accent"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1.5 block font-medium text-text">Resolução</label>
+                  <select
+                    value={resolutionPreset}
+                    onChange={(e) => setResolutionPreset(e.target.value as '1080p' | '720p')}
+                    className="h-9 w-full rounded-lg border border-border-soft bg-input px-3 text-xs text-text focus:border-accent"
+                  >
+                    <option value="1080p">
+                      Full HD ({isVertical ? '1080×1920' : '1920×1080'}) — Recomendado
+                    </option>
+                    <option value="720p">
+                      HD ({isVertical ? '720×1280' : '1280×720'}) — Prévia rápida
+                    </option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Ficha técnica */}
+              <dl className="grid grid-cols-2 gap-3 rounded-xl border border-border-soft bg-elevated/40 p-3.5 sm:grid-cols-3">
+                <div>
+                  <dt className="text-[11px] text-muted">Proporção</dt>
+                  <dd className="mt-0.5 font-semibold tabular-nums text-text">
+                    {snapshot.run.aspectRatio}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] text-muted">FPS</dt>
+                  <dd className="mt-0.5 font-semibold tabular-nums text-text">30 fps</dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] text-muted">Codec</dt>
+                  <dd className="mt-0.5 font-semibold text-text">H.264 (MP4) / AAC</dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] text-muted">Duração total</dt>
+                  <dd className="mt-0.5 font-semibold tabular-nums text-text">
+                    {formatTimecode(masterDurationSec)}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] text-muted">Vídeos prontos</dt>
+                  <dd className="mt-0.5 font-semibold tabular-nums text-text">
+                    {videosDone} / {sceneVms.length} ({approvedVideos} aprovados)
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] text-muted">Pasta de destino</dt>
+                  <dd className="mt-0.5 truncate font-medium text-text" title={exportFolderPath ?? ''}>
+                    09_Exportacao
+                  </dd>
+                </div>
+              </dl>
+
+              {!readyForFinalExport ? (
+                <div className="flex items-start gap-2 rounded-lg border border-warning/35 bg-warning-subtle/55 p-3 text-[11px] text-warning">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>
+                    A exportação final aprovada exige todas as cenas com vídeos finalizados e timeline montada. Enquanto houver cenas pendentes, você pode gerar uma <strong>prévia local</strong> para revisar ritmo e sincronia.
+                  </span>
+                </div>
+              ) : (
+                <div className="flex items-center gap-2 rounded-lg border border-success/30 bg-accent-subtle/40 p-3 text-[11px] text-success">
+                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  Todas as mídias e a timeline estão prontas para exportação final.
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-end gap-2.5 border-t border-border-soft pt-3">
+                <StudioButton
+                  variant="secondary"
+                  size="md"
+                  loading={exportingKind === 'preview_experimental'}
+                  disabled={!snapshot.editorProject || exportingKind != null}
+                  onClick={() => void handleExport('preview_experimental')}
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  Exportar prévia MP4
+                </StudioButton>
+                <StudioButton
+                  variant="primary"
+                  size="md"
+                  loading={exportingKind === 'final_approved'}
+                  disabled={!readyForFinalExport || exportingKind != null}
+                  onClick={() => void handleExport('final_approved')}
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Exportar clipe final
+                </StudioButton>
+              </div>
+            </div>
+          </StudioPanel>
+        </div>
+
+        {/* Preview do último arquivo exportado */}
+        <div className="lg:col-span-5">
+          <StudioPanel
+            title="Vídeo exportado"
+            subtitle={activePreviewPath ? fileBasename(activePreviewPath) : 'Nenhuma exportação gerada ainda'}
+            actions={
+              activePreviewPath ? (
+                <StudioButton
+                  variant="secondary"
+                  size="xs"
+                  onClick={() => void api.system.openPath(activePreviewPath)}
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  Abrir arquivo
+                </StudioButton>
+              ) : undefined
+            }
+          >
+            {activePreviewPath ? (
+              <div className="space-y-3">
+                <div className="overflow-hidden rounded-lg border border-border-soft bg-black">
+                  <video
+                    key={activePreviewPath}
+                    src={toLocalAtlasMediaUrl(activePreviewPath)}
+                    controls
+                    className="aspect-[16/9] w-full object-contain"
+                  />
+                </div>
+                <div className="truncate font-mono text-[10px] text-muted-2" title={activePreviewPath}>
+                  {activePreviewPath}
+                </div>
+              </div>
+            ) : (
+              <div className="flex aspect-[16/9] flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border bg-elevated/30 text-center text-xs text-muted">
+                <Film className="h-6 w-6 opacity-45" />
+                <span>O arquivo renderizado aparecerá aqui para reprodução imediata.</span>
+              </div>
+            )}
+          </StudioPanel>
+        </div>
+      </div>
+
+      {/* Histórico de exportações */}
+      {exportHistory.length > 0 ? (
+        <StudioPanel title={`Exportações anteriores (${exportHistory.length})`} flush>
+          <div className="divide-y divide-border-soft">
+            {exportHistory.map((item) => (
+              <div
+                key={item.id}
+                className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="truncate font-medium text-text">
+                      {fileBasename(item.localPath)}
+                    </span>
+                    <StudioStatusBadge
+                      compact
+                      label={item.approvalStatus === 'approved' ? 'Final' : 'Prévia'}
+                      tone={item.approvalStatus === 'approved' ? 'success' : 'info'}
+                    />
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-muted-2">
+                    {(item.fileSize / (1024 * 1024)).toFixed(1)} MB ·{' '}
+                    {new Date(item.createdAt).toLocaleString('pt-BR')}
+                  </div>
+                </div>
+                <StudioButton
+                  variant="subtle"
+                  size="xs"
+                  onClick={() => void api.system.openPath(item.localPath)}
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  Abrir
+                </StudioButton>
+              </div>
+            ))}
+          </div>
+        </StudioPanel>
+      ) : null}
+    </div>
+  )
+}

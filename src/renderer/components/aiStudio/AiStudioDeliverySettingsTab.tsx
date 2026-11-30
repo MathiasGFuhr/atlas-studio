@@ -18,7 +18,12 @@ import type {
   AiStudioIpcProvidersHealth,
   AiStudioIpcWorkspaceSnapshot,
 } from '@shared/aiStudio/ipcTypes'
+import { DEFAULT_AI_STUDIO_IMAGE_MODEL } from '@shared/aiStudio/flowImageModels'
+import { formatFlowModalityCostLabel } from '@shared/aiStudio/flowAccountCapabilities'
 import { getAtlasApi } from '../../lib/api'
+import { useFlowAccountCapabilities } from '../../lib/flowAccountCapabilitiesStore'
+import { FlowAccountCapabilitiesPanel } from './FlowAccountCapabilitiesPanel'
+import { InternalProcessMonitorList } from '../InternalProcessMonitor'
 
 export function AiStudioDeliverySettingsTab({
   snapshot,
@@ -42,13 +47,51 @@ export function AiStudioDeliverySettingsTab({
   const [ltxPreset, setLtxPreset] = useState(
     snapshot.run.lipsyncWorkflowPreset?.toLowerCase().includes('2.3') ? 'ltx-2.3' : 'ltx-2.5',
   )
-  const [imageModel, setImageModel] = useState(snapshot.run.imageModel || 'Nano Banana Pro')
-  const [brollModel, setBrollModel] = useState(snapshot.run.brollModel || 'Veo 3.1 - Lite [Lower Priority]')
+  const [imageModel, setImageModel] = useState(snapshot.run.imageModel || DEFAULT_AI_STUDIO_IMAGE_MODEL)
+  const [brollModel, setBrollModel] = useState(snapshot.run.brollModel || '')
 
-  async function refreshHealth() {
+  const {
+    capabilities: accountCaps,
+    loading: loadingAccountCaps,
+    refreshingInBackground: refreshingAccountBg,
+    imageModelsResponse: flowImageModels,
+    refresh: refreshFlowAccount,
+  } = useFlowAccountCapabilities({
+    selectedImageModelId: snapshot.run.imageModel || DEFAULT_AI_STUDIO_IMAGE_MODEL,
+  })
+  const isImageGenActive =
+    snapshot.referenceBatch?.status === 'running' ||
+    snapshot.asyncJobs.some(
+      (j) =>
+        j.toolName === 'flow_generate_image' &&
+        (j.status === 'queued' ||
+          j.status === 'running' ||
+          j.status === 'awaiting_provider' ||
+          j.status === 'downloading' ||
+          j.status === 'reconciling'),
+    )
+
+  useEffect(() => {
+    setImageModel(snapshot.run.imageModel || DEFAULT_AI_STUDIO_IMAGE_MODEL)
+  }, [snapshot.run.imageModel])
+
+  useEffect(() => {
+    setBrollModel(snapshot.run.brollModel || '')
+  }, [snapshot.run.brollModel])
+
+  async function refreshHealth(forceFlowRefresh = false) {
     setCheckingHealth(true)
     try {
-      setHealth(await api.aiStudio.checkProvidersHealth())
+      // Execução sequencial controlada: se solicitado refresh explícito, atualiza Flow primeiro e depois saúde geral sem corrida paralela
+      if (forceFlowRefresh) {
+        await refreshFlowAccount({
+          trigger: 'manual_refresh',
+          forceRefresh: true,
+          allowStaleWhileRevalidate: false,
+        })
+      }
+      const h = await api.aiStudio.checkProvidersHealth()
+      setHealth(h)
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), 'error')
     } finally {
@@ -57,7 +100,7 @@ export function AiStudioDeliverySettingsTab({
   }
 
   useEffect(() => {
-    void refreshHealth()
+    void refreshHealth(false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -231,6 +274,20 @@ export function AiStudioDeliverySettingsTab({
         </div>
       </section>
 
+      {/* Perfil Dinâmico da Conta Google Flow (Modelos, Custos e Benefícios Reais) */}
+      <FlowAccountCapabilitiesPanel
+        capabilities={accountCaps}
+        loading={loadingAccountCaps}
+        refreshingInBackground={refreshingAccountBg}
+        onRefresh={() =>
+          void refreshFlowAccount({
+            trigger: 'manual_refresh',
+            forceRefresh: true,
+            allowStaleWhileRevalidate: false,
+          })
+        }
+      />
+
       {/* Saúde dos Provedores & Configurações por Execução */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <section className="rounded-2xl border border-white/10 bg-[#0b1216] p-5">
@@ -241,7 +298,7 @@ export function AiStudioDeliverySettingsTab({
             </h2>
             <button
               type="button"
-              onClick={() => void refreshHealth()}
+              onClick={() => void refreshHealth(true)}
               disabled={checkingHealth}
               className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-slate-300 hover:bg-white/10"
             >
@@ -331,22 +388,94 @@ export function AiStudioDeliverySettingsTab({
             </label>
             <label className="block text-slate-300">
               Modelo de Imagem Google Flow
-              <input
+              <select
                 value={imageModel}
+                disabled={isImageGenActive}
                 onChange={(e) => setImageModel(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-white"
-              />
+                title={
+                  isImageGenActive
+                    ? 'Bloqueado enquanto há lote ou geração de imagem em andamento.'
+                    : 'Selecionar modelo de imagem Google Flow para esta produção'
+                }
+                className="mt-1 w-full rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-white disabled:opacity-50"
+              >
+                {(
+                  flowImageModels?.models ?? [
+                    {
+                      id: 'Nano Banana Pro',
+                      label: 'Nano Banana Pro',
+                      estimatedCredits: null,
+                      creditsSource: 'unknown' as const,
+                      pricingStatus: 'unknown' as const,
+                      availableInFlow: false,
+                    },
+                    {
+                      id: 'Nano Banana 2.1',
+                      label: 'Nano Banana 2.1',
+                      estimatedCredits: null,
+                      creditsSource: 'unknown' as const,
+                      pricingStatus: 'unknown' as const,
+                      availableInFlow: false,
+                    },
+                  ]
+                ).map((m) => (
+                  <option
+                    key={m.id}
+                    value={m.id}
+                    disabled={Boolean(flowImageModels?.discoveredLive && !m.availableInFlow)}
+                  >
+                    {m.label} —{' '}
+                    {m.pricingStatus === 'confirmed_free'
+                      ? '0 créd./img (gratuito confirmado)'
+                      : m.pricingStatus === 'confirmed_paid' && m.estimatedCredits != null
+                        ? `${m.estimatedCredits} créd./img (FlowPilot)`
+                        : 'Custo desconhecido (verificar FlowPilot)'}
+                    {flowImageModels?.discoveredLive && !m.availableInFlow
+                      ? ' [Indisponível nesta conta]'
+                      : ''}
+                  </option>
+                ))}
+              </select>
+              {isImageGenActive ? (
+                <span className="mt-1 block text-[11px] text-amber-300">
+                  Alteração bloqueada durante lote/geração em andamento.
+                </span>
+              ) : null}
             </label>
             <label className="block text-slate-300">
-              Modelo de B-roll Veo (prioriza Lower Priority quando disponível)
-              <input
-                value={brollModel}
-                onChange={(e) => setBrollModel(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-white"
-              />
+              Modelo de Vídeo / B-roll (Google Flow — conforme benefícios da sua conta)
+              {accountCaps?.discoveredLive && accountCaps.videoModels.length > 0 ? (
+                <select
+                  value={brollModel}
+                  onChange={(e) => setBrollModel(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-white"
+                >
+                  <option value="">Selecionar modelo de vídeo disponível na conta...</option>
+                  {brollModel &&
+                  !accountCaps.videoModels.some(
+                    (vm) => vm.id.toLowerCase() === brollModel.toLowerCase(),
+                  ) ? (
+                    <option value={brollModel} disabled>
+                      {brollModel} [Indisponível nesta conta]
+                    </option>
+                  ) : null}
+                  {accountCaps.videoModels.map((vm) => (
+                    <option key={vm.id} value={vm.id}>
+                      {vm.label} — {formatFlowModalityCostLabel(vm)}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  value={brollModel}
+                  onChange={(e) => setBrollModel(e.target.value)}
+                  placeholder="Conecte o FlowPilot para listar modelos reais da sua conta"
+                  className="mt-1 w-full rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-white"
+                />
+              )}
               <span className="mt-1 block text-[11px] text-slate-400">
-                Download padrão econômico: <strong>720p Original (0 cr. de upscale)</strong>. Opções 1080p e
-                4K (+50 cr.) exigem autorização explícita na aba Cenas & Jobs.
+                Download padrão: <strong>Original (0 cr. de upscale confirmado)</strong>. Upscale 1080p/4K exige
+                autorização explícita na aba Cenas & Jobs e nunca há fallback automático de gratuito para pago.
               </span>
             </label>
             <button
@@ -417,6 +546,10 @@ export function AiStudioDeliverySettingsTab({
             <div className="text-xs text-slate-500">Nenhuma preferência/memória registrada neste escopo.</div>
           ) : null}
         </div>
+      </section>
+      {/* Monitor em Tempo Real de Processos e Agentes Silenciosos */}
+      <section className="rounded-2xl border border-white/10 bg-[#0b1216] p-5">
+        <InternalProcessMonitorList compact maxItems={12} />
       </section>
     </div>
   )

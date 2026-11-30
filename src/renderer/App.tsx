@@ -63,6 +63,7 @@ const pageLoaders = {
   projects: () => import('./pages/ProjectsPage'),
   projectDetail: () => import('./pages/ProjectDetailPage'),
   channels: () => import('./pages/ChannelsPage'),
+  artistIdentity: () => import('./pages/ArtistIdentityPage'),
   channelCalendar: () => import('./pages/ChannelCalendarPage'),
   channelAgenda: () => import('./pages/ChannelAgendaPage'),
   channelPublished: () => import('./pages/ChannelPublishedVideosPage'),
@@ -133,6 +134,9 @@ const ProjectDetailPage = lazy(() =>
   pageLoaders.projectDetail().then((m) => ({ default: m.ProjectDetailPage })),
 )
 const ChannelsPage = lazy(() => pageLoaders.channels().then((m) => ({ default: m.ChannelsPage })))
+const ArtistIdentityPage = lazy(() =>
+  pageLoaders.artistIdentity().then((m) => ({ default: m.ArtistIdentityPage })),
+)
 const ChannelCalendarPage = lazy(() =>
   pageLoaders.channelCalendar().then((m) => ({ default: m.ChannelCalendarPage })),
 )
@@ -398,6 +402,7 @@ export default function App() {
                 <Route path="/canais" element={<ChannelsPage />} />
                 <Route path="/canais/agenda" element={<ChannelAgendaPage />} />
                 <Route path="/canais/publicados" element={<ChannelPublishedVideosPage />} />
+                <Route path="/canais/:id/identidade" element={<ArtistIdentityPage />} />
                 <Route path="/canais/:id/videos/:videoId" element={<ChannelCalendarPage />} />
                 <Route path="/canais/:id" element={<ChannelCalendarPage />} />
                 <Route path="/shorts" element={<ShortsProjectsPage />} />

@@ -48,8 +48,9 @@ describe('flowDesignHelpers model resolution', () => {
   it('retorna catálogo Google Flow quando capabilities é null ou flowpilot sem modelos descobertos', () => {
     const nullImgModels = resolveModelsForMode(null, 'image_only')
     expect(nullImgModels.map((m) => m.id)).toEqual([
-      'Nano Banana 2',
       'Nano Banana Pro',
+      'Nano Banana 2.1',
+      'Nano Banana 2',
       'Imagen 4',
     ])
 

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { CalendarDays, Check, CheckCircle2, ChevronLeft, ChevronRight, Copy, FolderOpen, FolderSearch, ImagePlus, Music2, Plus, Sparkles, Trash2 } from 'lucide-react'
+import { CalendarDays, Check, CheckCircle2, ChevronLeft, ChevronRight, Copy, FolderOpen, FolderSearch, ImagePlus, Music2, Plus, Sparkles, Trash2, UserCheck } from 'lucide-react'
 import type { Channel, ChannelVideo, ChannelVideoStatus, TitleStrengthAnalysis } from '@shared/types'
 import { channelCalendarPath, channelVideoPath, sortPublishedChannelVideos, toDateKey, todayDateKey } from '@shared/channelVideos'
 import { PageHeader } from '../components/PageHeader'
@@ -629,6 +629,16 @@ export function ChannelCalendarPage() {
                 {publishedVideos.length}
               </span>
             ) : null}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={false}
+            className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-muted transition-colors hover:text-text"
+            onClick={() => navigate(`/canais/${channel.id}/identidade`)}
+          >
+            <UserCheck className="h-3.5 w-3.5" />
+            Identidade Visual
           </button>
         </div>
         {publishedTab ? null : (

@@ -1,7 +1,8 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Monitor, Bot, Save, LogOut, Link as LinkIcon, RefreshCw, User, Sparkles, LogIn, LayoutGrid, ExternalLink, Compass } from 'lucide-react'
+import { Monitor, Bot, Save, LogOut, Link as LinkIcon, RefreshCw, User, Sparkles, LogIn, LayoutGrid, ExternalLink, Compass, Image as ImageIcon } from 'lucide-react'
 import type { AntigravityStatus, AppSettings } from '@shared/types'
+import { DEFAULT_AI_STUDIO_IMAGE_MODEL } from '@shared/aiStudio/flowImageModels'
 import { PageHeader } from '../components/PageHeader'
 import { PageShell } from '../components/PageShell'
 import { Card } from '../components/Card'
@@ -11,7 +12,9 @@ import { Select } from '../components/Select'
 import { ConfirmDialog } from '../components/Modal'
 import { AntigravityLinkModal } from '../components/AntigravityLinkModal'
 import { UpdatesSettingsCard } from '../components/UpdatesSettingsCard'
+import { InternalProcessMonitorList } from '../components/InternalProcessMonitor'
 import { getAtlasApi } from '../lib/api'
+import { useFlowAccountCapabilities } from '../lib/flowAccountCapabilitiesStore'
 import { useToast } from '../components/Toast'
 import type { CodexAuth } from '../hooks/useCodexAuth'
 import { notifySettingsChanged } from '../lib/settingsEvents'
@@ -46,6 +49,15 @@ export function SettingsPage({
   const aiHighlight = section === 'ia'
   const agentModels = useAgentModels()
 
+  const {
+    loading: loadingFlowModels,
+    imageModelsResponse: flowImageModels,
+    refresh: refreshFlowAccount,
+  } = useFlowAccountCapabilities({
+    selectedImageModelId: settings?.defaultAiStudioImageModel ?? DEFAULT_AI_STUDIO_IMAGE_MODEL,
+    defaultImageModel: settings?.defaultAiStudioImageModel ?? DEFAULT_AI_STUDIO_IMAGE_MODEL,
+  })
+
   useEffect(() => {
     void (async () => {
       const [s, agy] = await Promise.all([
@@ -56,6 +68,29 @@ export function SettingsPage({
       setAntigravity(agy)
     })().catch((error) => pushError(error, 'Não foi possível carregar as configurações.'))
   }, [api, pushError])
+
+  async function refreshFlowImageModels() {
+    try {
+      const caps = await refreshFlowAccount({
+        trigger: 'manual_refresh',
+        forceRefresh: true,
+        allowStaleWhileRevalidate: false,
+      })
+      if (caps?.discoveredLive && !caps.fromCache) {
+        push(
+          `Modelos do Google Flow atualizados via FlowPilot (${caps.imageModels.filter((m) => m.availableInAccount).length} disponíveis).`,
+          'success',
+        )
+      } else {
+        push(
+          caps?.liveVerificationError || caps?.warning || 'FlowPilot indisponível no momento. Últimos dados preservados.',
+          'default',
+        )
+      }
+    } catch (error) {
+      pushError(error, 'Não foi possível consultar os modelos no FlowPilot.')
+    }
+  }
 
   useEffect(() => {
     return api.antigravity.onAuthStateChanged((next) => {
@@ -628,10 +663,104 @@ export function SettingsPage({
           />
         </SettingsCard>
 
+        <SettingsCard title="Geração de Imagens — Google Flow (Clipe com IA)" icon={ImageIcon}>
+          <p className="text-xs leading-relaxed text-muted">
+            Define o modelo padrão aplicado às novas produções do Clipe com IA (referências visuais e frames iniciais).
+            Você pode alterar o modelo individualmente em cada produção antes de iniciar a geração.
+          </p>
+          {(() => {
+            const currentDefault =
+              settings.defaultAiStudioImageModel?.trim() || DEFAULT_AI_STUDIO_IMAGE_MODEL
+            const catalog = flowImageModels?.models ?? [
+              {
+                id: 'Nano Banana Pro',
+                label: 'Nano Banana Pro',
+                credits: null,
+                estimatedCredits: null,
+                creditsSource: 'unknown' as const,
+                pricingStatus: 'unknown' as const,
+                aspectRatios: ['16:9', '9:16', '1:1'],
+                availableInFlow: false,
+                discoveredFromFlowPilot: false,
+              },
+              {
+                id: 'Nano Banana 2.1',
+                label: 'Nano Banana 2.1',
+                credits: null,
+                estimatedCredits: null,
+                creditsSource: 'unknown' as const,
+                pricingStatus: 'unknown' as const,
+                aspectRatios: ['16:9', '9:16', '1:1'],
+                availableInFlow: false,
+                discoveredFromFlowPilot: false,
+              },
+            ]
+            const selectedMeta = catalog.find(
+              (m) => m.id.toLowerCase() === currentDefault.toLowerCase(),
+            )
+            return (
+              <>
+                <Row
+                  label="Modelo padrão"
+                  control={
+                    <div className="flex gap-2">
+                      <Select
+                        data-testid="settings-default-image-model"
+                        value={currentDefault}
+                        onChange={(e) =>
+                          setSettings({
+                            ...settings,
+                            defaultAiStudioImageModel: e.target.value,
+                          })
+                        }
+                        options={catalog.map((m) => ({
+                          value: m.id,
+                          label: `${m.label} — ${
+                            m.pricingStatus === 'confirmed_free'
+                              ? '0 créd./img (gratuito confirmado)'
+                              : m.pricingStatus === 'confirmed_paid' && m.estimatedCredits != null
+                                ? `${m.estimatedCredits} créd./img (FlowPilot)`
+                                : 'Custo desconhecido (consultar FlowPilot)'
+                          }${flowImageModels?.discoveredLive && !m.availableInFlow ? ' [Indisponível nesta conta]' : ''}`,
+                        }))}
+                      />
+                      <Button
+                        variant="secondary"
+                        className="h-11 shrink-0"
+                        icon={<RefreshCw className={`h-4 w-4 ${loadingFlowModels ? 'animate-spin' : ''}`} />}
+                        onClick={() => void refreshFlowImageModels()}
+                        disabled={loadingFlowModels}
+                        title="Consultar modelos disponíveis diretamente no FlowPilot (somente leitura)"
+                      >
+                        Atualizar
+                      </Button>
+                    </div>
+                  }
+                />
+                {selectedMeta?.description ? (
+                  <p className="text-xs text-muted-2">{selectedMeta.description}</p>
+                ) : null}
+                <p className="text-xs text-muted-2">
+                  {flowImageModels?.discoveredLive
+                    ? `Descoberta real via FlowPilot: ${catalog.filter((m) => m.availableInFlow).map((m) => m.id).join(', ')}.`
+                    : flowImageModels?.warning || 'Catálogo padrão (Nano Banana Pro e Nano Banana 2.1).'}
+                  {' '}O Atlas nunca substitui o modelo automaticamente caso o escolhido esteja indisponível.
+                </p>
+                {selectedMeta && !selectedMeta.availableInFlow ? (
+                  <p className="rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">
+                    O modelo "{selectedMeta.id}" não está disponível no Google Flow atual. Escolha um modelo
+                    disponível para evitar bloqueio ao gerar.
+                  </p>
+                ) : null}
+              </>
+            )
+          })()}
+        </SettingsCard>
+
         <ComfySettingsCard />
       </div>
 
-      <div className="mt-5">
+      <div className="mt-5 space-y-4">
         <p className="mb-3 text-xs font-semibold uppercase tracking-wide text-muted">Sistema</p>
         <UpdatesSettingsCard
           settings={settings}
@@ -641,6 +770,52 @@ export function SettingsPage({
             onSettingsSaved?.(next)
           }}
         />
+
+        <SettingsCard
+          icon={Monitor}
+          title="Execução Silenciosa & Diagnóstico Técnico"
+        >
+          <p className="text-xs text-muted-2">
+            Todos os processos internos (Antigravity, Codex, FlowPilot, MCP, FFmpeg, Whisper e OCR) executam em
+            segundo plano sem abrir janelas de PowerShell ou CMD.
+          </p>
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border-soft bg-surface/60 px-3.5 py-3">
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-semibold text-text">
+                Modo de diagnóstico para desenvolvedores (opcional)
+              </div>
+              <div className="mt-0.5 text-[11px] text-muted">
+                Desativado por padrão. Quando ativado, exibe PIDs, sondagens rápidas do sistema e expande
+                automaticamente os logs técnicos (stdout/stderr) dentro da interface — sem abrir terminais externos.
+              </div>
+            </div>
+            <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-text">
+              <input
+                type="checkbox"
+                data-testid="toggle-developer-diagnostics-mode"
+                checked={Boolean(settings.developerDiagnosticsMode)}
+                onChange={async (e) => {
+                  const enabled = e.target.checked
+                  const next = await api.settings.update({ developerDiagnosticsMode: enabled })
+                  setSettings(next)
+                  onSettingsSaved?.(next)
+                  notifySettingsChanged()
+                  push(
+                    enabled
+                      ? 'Modo de diagnóstico para desenvolvedores ativado na interface.'
+                      : 'Modo de diagnóstico para desenvolvedores desativado.',
+                  )
+                }}
+                className="h-4 w-4 rounded border-border accent-accent"
+              />
+              {settings.developerDiagnosticsMode ? 'Ativado' : 'Desativado'}
+            </label>
+          </div>
+
+          <div className="mt-3">
+            <InternalProcessMonitorList compact maxItems={12} />
+          </div>
+        </SettingsCard>
       </div>
 
       <div className="mt-5 flex justify-end gap-3">

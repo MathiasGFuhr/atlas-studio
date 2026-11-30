@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { CalendarDays, CheckCircle2, FolderOpen, MessageSquareText, Plus, Search, Trash2, Tv } from 'lucide-react'
+import { CalendarDays, CheckCircle2, FolderOpen, Layers, MessageSquareText, Plus, Search, ShieldCheck, Trash2, Tv, UserCheck, Users } from 'lucide-react'
 import type { Channel } from '@shared/types'
+import type { ArtistIdentitySummaryCard } from '@shared/aiStudio/ipcTypes'
 import { PROJECT_TYPE_LABEL } from '@shared/types'
+import { LocalImageThumb } from '../components/aiStudio/AiStudioMediaPreview'
 import { channelAgendaPath, channelPublishedPath } from '@shared/channelVideos'
 import { PageHeader } from '../components/PageHeader'
 import { PageShell } from '../components/PageShell'
@@ -37,6 +39,7 @@ export function ChannelsPage() {
   const navigate = useNavigate()
   const { push, pushError } = useToast()
   const [channels, setChannels] = useState<Channel[]>([])
+  const [identityMap, setIdentityMap] = useState<Record<string, ArtistIdentitySummaryCard>>({})
   const [query, setQuery] = useState('')
   const [modalOpen, setModalOpen] = useState(false)
   const [editing, setEditing] = useState<Channel | null>(null)
@@ -49,8 +52,16 @@ export function ChannelsPage() {
 
   async function load() {
     const seq = ++loadSeq.current
-    const list = await api.channels.list({ query: searchQuery || undefined })
-    if (seq === loadSeq.current) setChannels(list)
+    const [list, summaries] = await Promise.all([
+      api.channels.list({ query: searchQuery || undefined }),
+      api.aiStudio.listArtistIdentities().catch(() => [] as ArtistIdentitySummaryCard[]),
+    ])
+    if (seq === loadSeq.current) {
+      setChannels(list)
+      const map: Record<string, ArtistIdentitySummaryCard> = {}
+      for (const s of summaries) map[s.channelId] = s
+      setIdentityMap(map)
+    }
   }
 
   useEffect(() => {
@@ -239,7 +250,9 @@ export function ChannelsPage() {
         </Card>
       ) : (
         <div className="grid min-w-0 w-full grid-cols-[repeat(auto-fill,minmax(min(100%,22rem),1fr))] gap-4">
-          {channels.map((channel) => (
+          {channels.map((channel) => {
+            const identity = identityMap[channel.id] ?? null
+            return (
             <Card key={channel.id} className="flex min-w-0 w-full flex-col gap-4 transition-colors hover:border-border-strong">
               <div className="flex min-w-0 gap-3">
                 <div
@@ -248,6 +261,13 @@ export function ChannelsPage() {
                 >
                   {channel.avatarDataUrl ? (
                     <img src={channel.avatarDataUrl} alt="" className="h-full w-full object-cover" />
+                  ) : identity?.primaryOfficialImagePath || identity?.permanentCharacterSheetPath ? (
+                    <LocalImageThumb
+                      filePath={identity.primaryOfficialImagePath || identity.permanentCharacterSheetPath}
+                      alt={channel.name}
+                      thumbWidth={360}
+                      className="h-16 w-16 object-cover"
+                    />
                   ) : (
                     <div className="flex h-full w-full items-center justify-center">
                       <Tv className="h-6 w-6" style={{ color: channel.color }} />
@@ -262,6 +282,42 @@ export function ChannelsPage() {
                     {channel.description || 'Sem descrição'}
                   </p>
                 </div>
+              </div>
+
+              {/* Resumo de Identidade Visual Permanente (Etapa 4A) */}
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-medium ${
+                    identity?.readyForPaidGeneration
+                      ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300'
+                      : 'border-amber-500/35 bg-amber-500/15 text-amber-200'
+                  }`}
+                >
+                  <ShieldCheck className="h-3 w-3" />
+                  {identity?.readyForPaidGeneration
+                    ? 'Identidade oficial pronta'
+                    : identity?.hasPermanentProfile
+                      ? `${identity.missingMandatoryCount} ref(s) pendente(s)`
+                      : 'Identidade não configurada'}
+                </span>
+                {identity?.hasPermanentCharacterSheet ? (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-sky-500/30 bg-sky-500/15 px-2 py-0.5 text-sky-300">
+                    <Layers className="h-3 w-3" />
+                    CharacterSheet
+                  </span>
+                ) : null}
+                {identity?.hasPermanentBandSheet ? (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-violet-500/30 bg-violet-500/15 px-2 py-0.5 text-violet-300">
+                    <Users className="h-3 w-3" />
+                    BandSheet
+                  </span>
+                ) : null}
+                {identity && identity.bandMembersCount > 0 ? (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-border bg-elevated px-2 py-0.5 text-muted">
+                    <Users className="h-3 w-3" />
+                    {identity.bandMembersCount} músico{identity.bandMembersCount === 1 ? '' : 's'}
+                  </span>
+                ) : null}
               </div>
 
               <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-muted">
@@ -320,6 +376,14 @@ export function ChannelsPage() {
                     Editar
                   </Button>
                   <Button
+                    variant="secondary"
+                    className="h-9 shrink-0 px-3 text-xs"
+                    icon={<UserCheck className="h-3.5 w-3.5" />}
+                    onClick={() => navigate(`/canais/${channel.id}/identidade`)}
+                  >
+                    Identidade Visual
+                  </Button>
+                  <Button
                     className="h-9 shrink-0 px-3 text-xs"
                     icon={<CalendarDays className="h-3.5 w-3.5" />}
                     onClick={() => navigate(`/canais/${channel.id}`)}
@@ -329,7 +393,8 @@ export function ChannelsPage() {
                 </div>
               </div>
             </Card>
-          ))}
+            )
+          })}
         </div>
       )}
 

@@ -1,38 +1,18 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import {
-  ArrowLeft,
-  Clapperboard,
-  Compass,
-  Film,
-  Images,
-  Loader2,
-  RefreshCw,
-  Sparkles,
-} from 'lucide-react'
+import { Loader2 } from 'lucide-react'
 import { MUSIC_AI_STUDIO_PATH } from '@shared/workspaceCapabilities'
+import { formatAiStudioUserFacingError } from '@shared/userFacingError'
 import type {
   AiStudioIpcCreateRunInput,
   AiStudioIpcHubData,
   AiStudioIpcWorkspaceSnapshot,
 } from '@shared/aiStudio/ipcTypes'
 import { getAtlasApi } from '../lib/api'
-import { AiStudioProjectHub } from '../components/aiStudio/AiStudioProjectHub'
-import { AiStudioDirectionTab } from '../components/aiStudio/AiStudioDirectionTab'
-import { AiStudioReferencesTab } from '../components/aiStudio/AiStudioReferencesTab'
-import { AiStudioScenesJobsTab } from '../components/aiStudio/AiStudioScenesJobsTab'
-import { AiStudioDeliverySettingsTab } from '../components/aiStudio/AiStudioDeliverySettingsTab'
-
-type StudioTab = 'direction' | 'references' | 'scenes' | 'delivery'
-
-const WORKFLOW_STEPS = [
-  { id: 'draft', label: '1. Projeto' },
-  { id: 'analyzing', label: '2. Análise' },
-  { id: 'concept_review', label: '3. Conceito' },
-  { id: 'reference_review', label: '4. Referências' },
-  { id: 'generating', label: '5. Cenas & Mídia' },
-  { id: 'ready_for_review', label: '6. Editor & Entrega' },
-]
+import { StudioHubView } from '../components/aiStudio/studio/StudioHubView'
+import { StudioWorkspaceShell } from '../components/aiStudio/studio/StudioWorkspaceShell'
+import { StudioButton } from '../components/aiStudio/studio/studioDesign'
+import { isJobActiveStatus } from '../components/aiStudio/studio/studioDomain'
 
 export function AiStudioPage() {
   const api = getAtlasApi()
@@ -41,17 +21,18 @@ export function AiStudioPage() {
 
   const [hub, setHub] = useState<AiStudioIpcHubData | null>(null)
   const [snapshot, setSnapshot] = useState<AiStudioIpcWorkspaceSnapshot | null>(null)
-  const [activeTab, setActiveTab] = useState<StudioTab>('direction')
   const [loading, setLoading] = useState(true)
   const [toast, setToast] = useState<{ msg: string; tone: 'ok' | 'error' } | null>(null)
+  const scrollContainerRef = useRef<HTMLDivElement>(null)
 
   const notify = useCallback((msg: string, tone: 'ok' | 'error' = 'ok') => {
-    setToast({ msg, tone })
+    const safeMsg = tone === 'error' ? formatAiStudioUserFacingError(msg) : msg
+    setToast({ msg: safeMsg, tone })
   }, [])
 
   useEffect(() => {
     if (!toast) return
-    const t = setTimeout(() => setToast(null), 5000)
+    const t = setTimeout(() => setToast(null), toast.tone === 'error' ? 9000 : 5000)
     return () => clearTimeout(t)
   }, [toast])
 
@@ -67,13 +48,33 @@ export function AiStudioPage() {
   }, [api, notify])
 
   const loadRun = useCallback(
-    async (id: string) => {
-      setLoading(true)
+    async (id: string, opts?: { silent?: boolean }) => {
+      if (!opts?.silent) setLoading(true)
       try {
         setSnapshot(await api.aiStudio.getWorkspace(id))
       } catch (err) {
         notify(err instanceof Error ? err.message : String(err), 'error')
-        setSnapshot(null)
+        if (!opts?.silent) setSnapshot(null)
+      } finally {
+        if (!opts?.silent) setLoading(false)
+      }
+    },
+    [api, notify],
+  )
+
+  const syncRun = useCallback(
+    async (id: string) => {
+      setLoading(true)
+      try {
+        const synced = await api.aiStudio.syncWorkspace(id)
+        setSnapshot(synced)
+        if (synced.run.errorMessage) {
+          notify(synced.run.errorMessage, 'error')
+        } else {
+          notify('Estado da produção sincronizado.')
+        }
+      } catch (err) {
+        notify(err instanceof Error ? err.message : String(err), 'error')
       } finally {
         setLoading(false)
       }
@@ -93,49 +94,87 @@ export function AiStudioPage() {
   useEffect(() => {
     const offRun = api.aiStudio.onRunUpdated((ev) => {
       if (runId && ev.runId === runId) {
-        void loadRun(runId)
+        void loadRun(runId, { silent: true })
       } else if (!runId) {
         void loadHub()
       }
     })
     const offJob = api.aiStudio.onAsyncJobUpdated((ev) => {
       if (runId && ev.runId === runId) {
-        void loadRun(runId)
+        void loadRun(runId, { silent: true })
+        if (ev.status === 'failed') {
+          notify(ev.stageLabel || 'Falha durante a geração de mídia.', 'error')
+        } else if (ev.status === 'completed') {
+          notify(ev.stageLabel || 'Mídia gerada e incorporada à produção.')
+        }
       }
     })
     return () => {
       offRun()
       offJob()
     }
-  }, [api, runId, loadHub, loadRun])
+  }, [api, runId, loadHub, loadRun, notify])
+
+  // Atualização contínua automática somente enquanto houver processamento ativo
+  const hasActiveAsyncWork = Boolean(
+    snapshot &&
+      (snapshot.run.productionState === 'generating' ||
+        snapshot.run.productionState === 'analyzing' ||
+        snapshot.run.productionState === 'planning' ||
+        Boolean(snapshot.storyboardPlanning?.active) ||
+        snapshot.referenceBatch?.status === 'running' ||
+        snapshot.sceneFrameBatch?.status === 'running' ||
+        snapshot.queueStatus.flow_image.running ||
+        snapshot.queueStatus.flow_image.queued > 0 ||
+        snapshot.queueStatus.flow_video.running ||
+        snapshot.queueStatus.flow_video.queued > 0 ||
+        snapshot.queueStatus.comfy_lipsync.running ||
+        snapshot.queueStatus.comfy_lipsync.queued > 0 ||
+        snapshot.asyncJobs.some((j) => isJobActiveStatus(j.status))),
+  )
+
+  useEffect(() => {
+    if (!runId || !hasActiveAsyncWork) return
+    const timer = setInterval(() => {
+      void loadRun(runId, { silent: true })
+    }, 2500)
+    return () => clearInterval(timer)
+  }, [runId, hasActiveAsyncWork, loadRun])
 
   async function handleCreateRun(input: AiStudioIpcCreateRunInput) {
     const created = await api.aiStudio.createRun(input)
     setSnapshot(created)
     navigate(`${MUSIC_AI_STUDIO_PATH}/${created.run.id}`)
-    notify(`Produção "${created.project.name}" criada no Atlas AI Studio.`)
+    notify(`Produção "${created.project.name}" criada com sucesso.`)
   }
+
+  const toastBanner = toast ? (
+    <div
+      role="status"
+      className={`fixed right-6 top-16 z-50 max-w-md rounded-xl border px-4 py-2.5 text-xs font-medium shadow-popover ${
+        toast.tone === 'error'
+          ? 'border-danger/45 bg-danger-subtle text-danger'
+          : 'border-accent/40 bg-elevated text-text'
+      }`}
+    >
+      {toast.msg}
+    </div>
+  ) : null
 
   if (!runId) {
     return (
-      <div className="min-h-full">
-        {toast ? (
-          <div
-            className={`fixed right-6 top-16 z-50 rounded-xl border px-4 py-2.5 text-xs font-medium shadow-xl ${
-              toast.tone === 'error'
-                ? 'border-rose-500/40 bg-rose-950/95 text-rose-100'
-                : 'border-emerald-500/40 bg-emerald-950/95 text-emerald-100'
-            }`}
-          >
-            {toast.msg}
-          </div>
-        ) : null}
-        <AiStudioProjectHub
+      <div
+        data-testid="ai-studio-hub-scroll"
+        className="h-full min-h-0 w-full min-w-0 overflow-x-hidden overflow-y-auto"
+      >
+        {toastBanner}
+        <StudioHubView
           hub={hub}
           loading={loading}
           onRefresh={() => void loadHub()}
           onOpenRun={(id) => navigate(`${MUSIC_AI_STUDIO_PATH}/${id}`)}
           onCreateRun={handleCreateRun}
+          onNotify={notify}
         />
       </div>
     )
@@ -143,155 +182,49 @@ export function AiStudioPage() {
 
   if (loading && !snapshot) {
     return (
-      <div className="flex h-96 flex-col items-center justify-center gap-3 text-xs text-slate-400">
-        <Loader2 className="h-6 w-6 animate-spin text-emerald-400" />
-        Carregando estúdio de produção...
+      <div className="flex h-full min-h-0 w-full flex-col items-center justify-center gap-3 text-xs text-muted">
+        <Loader2 className="h-5 w-5 animate-spin text-accent" />
+        Carregando workspace de produção...
       </div>
     )
   }
 
   if (!snapshot) {
     return (
-      <div className="mx-auto max-w-2xl p-8 text-center">
-        <p className="text-sm text-slate-300">Produção não encontrada ou inacessível.</p>
-        <button
-          type="button"
-          onClick={() => navigate(MUSIC_AI_STUDIO_PATH)}
-          className="mt-4 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950"
-        >
-          Voltar ao hub Clipe com IA
-        </button>
+      <div className="flex h-full min-h-0 w-full items-center justify-center p-8">
+        <div className="max-w-md rounded-xl border border-border-soft bg-card p-6 text-center shadow-card">
+          <p className="text-sm font-medium text-text">Produção não encontrada ou inacessível.</p>
+          <p className="mt-1 text-xs text-muted">
+            Verifique se o projeto existe neste perfil do Atlas Studio.
+          </p>
+          <div className="mt-4">
+            <StudioButton variant="primary" onClick={() => navigate(MUSIC_AI_STUDIO_PATH)}>
+              Voltar para Clipe com IA
+            </StudioButton>
+          </div>
+        </div>
       </div>
     )
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-7xl flex-col gap-5 p-6">
-      {toast ? (
-        <div
-          className={`fixed right-6 top-16 z-50 rounded-xl border px-4 py-2.5 text-xs font-medium shadow-xl ${
-            toast.tone === 'error'
-              ? 'border-rose-500/40 bg-rose-950/95 text-rose-100'
-              : 'border-emerald-500/40 bg-emerald-950/95 text-emerald-100'
-          }`}
-        >
-          {toast.msg}
-        </div>
-      ) : null}
-
-      {/* Cabeçalho do Workspace */}
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-white/10 bg-[#0b1216] p-4">
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={() => navigate(MUSIC_AI_STUDIO_PATH)}
-            className="rounded-xl border border-white/10 bg-white/5 p-2 text-slate-300 hover:bg-white/10 hover:text-white"
-            title="Voltar para lista de produções"
-          >
-            <ArrowLeft className="h-4 w-4" />
-          </button>
-          <div>
-            <div className="flex items-center gap-2">
-              <Sparkles className="h-4 w-4 text-emerald-400" />
-              <h1 className="text-lg font-bold text-white">{snapshot.project.name}</h1>
-              <span className="rounded-full border border-emerald-500/30 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300">
-                {snapshot.run.productionState}
-              </span>
-            </div>
-            <div className="mt-0.5 text-xs text-slate-400">
-              {snapshot.project.channelName || 'Artista'} · {snapshot.run.requestedFormat} ·{' '}
-              {snapshot.run.aspectRatio} · Checkpoint: {snapshot.run.lastCheckpointStep || 'início'}
-            </div>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => void loadRun(snapshot.run.id)}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-slate-200 hover:bg-white/10"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-          Sincronizar
-        </button>
-      </div>
-
-      {/* Barra de Progresso das Etapas */}
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
-        {WORKFLOW_STEPS.map((st) => {
-          const active = snapshot.run.productionState === st.id
-          return (
-            <div
-              key={st.id}
-              className={`rounded-xl border px-3 py-2 text-center text-[11px] font-medium ${
-                active
-                  ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-200'
-                  : 'border-white/5 bg-white/[0.02] text-slate-400'
-              }`}
-            >
-              {st.label}
-            </div>
-          )
-        })}
-      </div>
-
-      {/* Abas Principais */}
-      <div className="flex flex-wrap gap-2 border-b border-white/10 pb-3">
-        {(
-          [
-            ['direction', 'Análise, Conceitos & Direção', Compass],
-            ['references', `Referências (${Object.keys(snapshot.dependencyGraph?.graph.nodes ?? {}).length})`, Images],
-            ['scenes', `Cenas, Prompts & Jobs (${snapshot.storyboardScenes.length})`, Clapperboard],
-            ['delivery', 'Editor, Entrega & Provedores', Film],
-          ] as const
-        ).map(([id, label, Icon]) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => setActiveTab(id)}
-            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition ${
-              activeTab === id
-                ? 'bg-emerald-500 text-slate-950 shadow-md shadow-emerald-500/20'
-                : 'border border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/[0.07]'
-            }`}
-          >
-            <Icon className="h-3.5 w-3.5" />
-            {label}
-          </button>
-        ))}
-      </div>
-
-      {/* Conteúdo da Aba Ativa */}
-      {activeTab === 'direction' ? (
-        <AiStudioDirectionTab
-          snapshot={snapshot}
-          onSnapshotChange={setSnapshot}
-          onNotify={notify}
-        />
-      ) : null}
-
-      {activeTab === 'references' ? (
-        <AiStudioReferencesTab
-          snapshot={snapshot}
-          onSnapshotChange={setSnapshot}
-          onNotify={notify}
-        />
-      ) : null}
-
-      {activeTab === 'scenes' ? (
-        <AiStudioScenesJobsTab
-          snapshot={snapshot}
-          onSnapshotChange={setSnapshot}
-          onNotify={notify}
-        />
-      ) : null}
-
-      {activeTab === 'delivery' ? (
-        <AiStudioDeliverySettingsTab
-          snapshot={snapshot}
-          onSnapshotChange={setSnapshot}
-          onNotify={notify}
-        />
-      ) : null}
+    <div
+      ref={scrollContainerRef}
+      data-testid="ai-studio-workspace-scroll"
+      className="h-full min-h-0 w-full min-w-0 overflow-x-hidden overflow-y-auto"
+    >
+      {toastBanner}
+      <StudioWorkspaceShell
+        snapshot={snapshot}
+        loading={loading}
+        onSnapshotChange={setSnapshot}
+        onSync={() => void syncRun(snapshot.run.id)}
+        onNotify={notify}
+        onScrollTop={() => {
+          const el = scrollContainerRef.current
+          if (el && el.scrollTop > 120) el.scrollTo({ top: 0, behavior: 'smooth' })
+        }}
+      />
     </div>
   )
 }
