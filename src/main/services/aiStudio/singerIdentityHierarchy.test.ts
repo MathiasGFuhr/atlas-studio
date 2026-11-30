@@ -237,6 +237,46 @@ describe('QC de identidade do cantor (porta decidida em código)', () => {
     expect(out.report.rejectionReasons[0]).toMatch(/avaliação de identidade do cantor ausente/)
   })
 
+  it('falha da ferramenta de QC (sem JSON / tempo esgotado) repete a mesma avaliação em vez de reprovar a imagem', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-singer-qc-retry-'))
+    dirs.push(root)
+    const gen = path.join(root, 'gerada.png')
+    fs.writeFileSync(gen, 'png')
+    const calls: Array<{ timeoutMs?: number; printTimeout?: string }> = []
+    const agy = {
+      initialize: async () => ({ connected: true, authenticated: true }),
+      runAiStudioStructuredStep: async (opts: { timeoutMs?: number; printTimeout?: string }) => {
+        calls.push({ timeoutMs: opts.timeoutMs, printTimeout: opts.printTimeout })
+        if (calls.length === 1) throw new Error('Agente de QC Visual não retornou veredito JSON válido.')
+        return {
+          decision: 'approved',
+          overallScore: 94,
+          summary: 'ok',
+          rejectionReasons: [],
+          checkedCriteria: allCriteriaPass,
+          singerIdentity: identityBlock(),
+        }
+      },
+    } as unknown as AntigravityService
+    const service = new AntigravityReferenceVisualQcService(agy, { getTraits: async () => TRAITS })
+    const now = new Date().toISOString()
+    const node = {
+      refId: 'ref-01-cantor', nodeKind: 'singer_wardrobe', label: 'Look', status: 'generated_pending_human_review',
+      upstreamRefIds: [], dependentRefIds: [], dependentSceneIds: [], currentVersion: 1, currentLocalPath: gen,
+      currentSha256: 'sha', visuallyApprovedByHuman: false, lockedByHuman: false, versionHistory: [], staleNotices: [], updatedAt: now,
+    }
+    const out = await service.evaluateReferenceImage({
+      projectRootDir: root, runId: 'r', node: node as never,
+      graph: { schemaVersion: 1, projectId: 'p', runId: 'r', nodes: { [node.refId]: node }, scenes: {}, updatedAt: now } as never,
+      visualBible: null, artistProfile: { stageName: 'Daniel de Jesus', tattoos: [], bandMembers: [] } as never,
+      generatedImagePath: gen, generatedSha256: 'sha', attemptNumber: 1,
+    })
+    expect(out.report.decision).toBe('approved')
+    expect(calls).toHaveLength(2)
+    expect(calls[0]!.printTimeout).toBe('3m')
+    expect(calls[1]!.printTimeout).toBe('4m')
+  })
+
   it('cenário vazio não exige bloco de identidade', async () => {
     const { run, calls } = setup(
       {

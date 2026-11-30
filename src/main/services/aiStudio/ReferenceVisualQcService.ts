@@ -243,6 +243,27 @@ export class AntigravityReferenceVisualQcService
       identityTraits !== undefined ? identityTraits : process.env.VITEST ? null : defaultSingerIdentityTraitsService
   }
 
+  /**
+   * Falha da FERRAMENTA de QC (sem JSON, tempo esgotado) não é reprovação da imagem: repete a mesma avaliação
+   * uma vez, com mais tempo, antes de cair no fail-closed (que consumiria uma tentativa de geração).
+   */
+  private async runQcStepWithRetry(
+    opts: Parameters<AntigravityService['runAiStudioStructuredStep']>[0],
+  ): Promise<Record<string, unknown>> {
+    try {
+      return await this.agy.runAiStudioStructuredStep(opts)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      if (/login|autentica|não encontrado/i.test(msg)) throw err
+      logger.warn('ai_studio.visual_qc.tool_retry', { schemaFile: opts.schemaFile, error: msg })
+      return this.agy.runAiStudioStructuredStep({
+        ...opts,
+        timeoutMs: Math.max(opts.timeoutMs ?? 120_000, 240_000),
+        printTimeout: '4m',
+      })
+    }
+  }
+
   private async singerTraits(profile: ArtistIdentityProfile | null | undefined): Promise<OfficialSingerIdentityTraits | null> {
     if (!this.identityTraits) return null
     return this.identityTraits.getTraits(profile).catch(() => null)
@@ -446,15 +467,15 @@ export class AntigravityReferenceVisualQcService
       ].join('\n')
 
       const startedMs = Date.now()
-      const raw = await this.agy.runAiStudioStructuredStep({
+      const raw = await this.runQcStepWithRetry({
         schemaFile: involvesSinger ? 'ai-studio-reference-visual-qc-singer-schema.json' : 'ai-studio-reference-visual-qc-schema.json',
         schema: involvesSinger ? withSingerIdentitySchema(VISUAL_QC_JSON_SCHEMA) : VISUAL_QC_JSON_SCHEMA,
         prompt,
         invalidMessage: 'Agente de QC Visual não retornou veredito JSON válido.',
         allowedProjectRoot: layout.rootDir,
         inspectSubdirs: [stagingDir],
-        timeoutMs: 120_000,
-        printTimeout: '2m',
+        timeoutMs: involvesSinger ? 200_000 : 120_000,
+        printTimeout: involvesSinger ? '3m' : '2m',
         effort: 'low',
       })
 
@@ -771,15 +792,15 @@ export class AntigravityReferenceVisualQcService
       ].join('\n')
 
       const startedMs = Date.now()
-      const raw = await this.agy.runAiStudioStructuredStep({
+      const raw = await this.runQcStepWithRetry({
         schemaFile: sceneInvolvesSinger ? 'ai-studio-scene-frame-visual-qc-singer-schema.json' : 'ai-studio-scene-frame-visual-qc-schema.json',
         schema: sceneInvolvesSinger ? withSingerIdentitySchema(SCENE_FRAME_QC_JSON_SCHEMA) : SCENE_FRAME_QC_JSON_SCHEMA,
         prompt,
         invalidMessage: 'Agente de QC Visual de Frame não retornou veredito JSON válido.',
         allowedProjectRoot: layout.rootDir,
         inspectSubdirs: [stagingDir],
-        timeoutMs: 120_000,
-        printTimeout: '2m',
+        timeoutMs: sceneInvolvesSinger ? 200_000 : 120_000,
+        printTimeout: sceneInvolvesSinger ? '3m' : '2m',
         effort: 'low',
       })
 
