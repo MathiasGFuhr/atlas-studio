@@ -154,7 +154,7 @@ function recomputeBatchCounters(batch: ReferenceBatchRecord, graph: VisualDepend
  *   e recupera estado com segurança após reinicialização do Atlas.
  */
 /** Referências cujo valor é a composição (ângulo/pose/enquadramento): retentativa gera do zero, sem editar a reprovada. */
-const COMPOSITION_DEFINED_ROLES = new Set<string>(['scenario_perspective', 'singer_sheet'])
+const COMPOSITION_DEFINED_ROLES = new Set<string>(['scenario_perspective', 'singer_sheet', 'stage_wide_shot'])
 
 /** Instrução anexada aos prompts de perspectiva de cenário (idempotente). */
 export const SCENARIO_PERSPECTIVE_VIEWPOINT_GUARD =
