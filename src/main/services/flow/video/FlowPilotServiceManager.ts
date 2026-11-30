@@ -653,7 +653,8 @@ export class FlowPilotServiceManager {
                 return {
                   command: runtime.command,
                   args: [entry],
-                  options: { detached: true, stdio: ['ignore', fd, fd] } as SpawnOptions,
+                  // Fora do Windows (não suportado oficialmente) mantém o processo filho, com saída direta no log.
+                  options: { stdio: ['ignore', fd, fd] } as SpawnOptions,
                 }
               })()
         const spawner = this.customSpawnImpl ?? spawn
