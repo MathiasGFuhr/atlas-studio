@@ -332,6 +332,12 @@ const SCHEMA_STEPS: SchemaStep[] = [
     backup: true,
     up: applyAiStudioSceneFrameBatches,
   },
+  {
+    version: 68,
+    name: 'ai-studio-runpod-temp-pods',
+    backup: true,
+    up: applyAiStudioRunpodTempPods,
+  },
 ]
 
 /** Versão lógica do schema: sempre o último passo de SCHEMA_STEPS. */
@@ -2298,6 +2304,40 @@ function applyAiStudioSceneFrameBatches(database: AppDatabase): SchemaStepResult
     );
     CREATE INDEX IF NOT EXISTS idx_ai_studio_scene_frame_batches_run
       ON ai_studio_scene_frame_batches(owner_user_id, run_id, updated_at DESC);
+  `)
+  return { historyCreated: 0, musicCreated: 0 }
+}
+
+/**
+ * Migração v68 (Aditiva, backup: true):
+ * Cria `ai_studio_runpod_temp_pods`, o registro persistente dos Pods temporários criados pelo Atlas.
+ * O registro é gravado ANTES da criação (nome único) e atualizado com o ID, heartbeat e encerramento,
+ * permitindo reconhecer e encerrar com segurança Pods órfãos após queda ou reinício do Atlas
+ * (somente Pods cuja propriedade está comprovada por este registro; Pods manuais nunca são tocados).
+ */
+function applyAiStudioRunpodTempPods(database: AppDatabase): SchemaStepResult {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS ai_studio_runpod_temp_pods (
+      pod_name TEXT PRIMARY KEY,
+      pod_id TEXT,
+      owner_user_id TEXT NOT NULL DEFAULT 'local_default',
+      project_id TEXT,
+      run_id TEXT,
+      batch_request_id TEXT,
+      gpu_type TEXT,
+      cost_per_hr REAL,
+      state TEXT NOT NULL DEFAULT 'creating',
+      jobs_json TEXT NOT NULL DEFAULT '[]',
+      atlas_pid INTEGER,
+      created_at TEXT NOT NULL,
+      last_activity_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      finished_at TEXT,
+      estimated_usd REAL NOT NULL DEFAULT 0,
+      detail TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_studio_runpod_temp_pods_state
+      ON ai_studio_runpod_temp_pods(state, last_activity_at);
   `)
   return { historyCreated: 0, musicCreated: 0 }
 }

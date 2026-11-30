@@ -16,6 +16,7 @@ import { flowStudioService } from './services/flow'
 import { flowVideoQueueService } from './services/flow/video/FlowVideoQueueService'
 import { startElectronInProcessCentralBroker } from './services/aiStudio/mcp/atlasCentralBroker'
 import { defaultAiStudioAsyncJobManager } from './services/aiStudio/AiStudioAsyncJobManager'
+import { defaultComfyLipsyncService } from './services/aiStudio/ComfyLipsyncExecutionService'
 import { silentProcessManager } from './services/process/SilentProcessManager'
 
 let mainWindow: BrowserWindow | null = null
@@ -142,6 +143,8 @@ async function runBootAtlasApp(): Promise<BootAtlasResult> {
   void flowVideoQueueService.reconcileOnBoot().catch(() => undefined)
   flowVideoQueueService.autoStartFlowPilotOnBoot()
   void defaultAiStudioAsyncJobManager.recoverInterruptedJobsOnBoot().catch(() => undefined)
+  // Pods temporários registrados e ainda abertos são órfãos de uma execução anterior deste perfil.
+  void defaultComfyLipsyncService.recoverOrphanTemporaryPods('boot').catch(() => undefined)
 
   void runtimeManager
     .initialize()

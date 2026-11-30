@@ -65,6 +65,7 @@ import {
   defaultAiStudioAsyncJobManager,
 } from './AiStudioAsyncJobManager'
 import { withSerializedDbMutation } from './dbMutationSerializer'
+import { defaultRunpodTempPodRegistry, type RunpodTempPodRegistry } from './RunpodTempPodRegistry'
 import {
   resolveSafeProjectPath,
   toProjectRelativePath,
@@ -89,7 +90,12 @@ export interface ComfyLipsyncDeps {
   provisionTimeoutMs?: number
   fetchFn?: typeof fetch
   skipProvisioning?: boolean
+  /** Registro persistente dos Pods temporários (proteção contra órfãos). */
+  tempPodRegistry?: RunpodTempPodRegistry
 }
+
+/** Prazo máximo de vida de um Pod temporário do Atlas; passado esse prazo ele é tratado como órfão. */
+export const TEMP_POD_MAX_LIFETIME_MINUTES = 180
 
 export type PodAttemptRecord = {
   podId: string
@@ -273,6 +279,28 @@ export class ComfyLipsyncExecutionService {
 
   constructor(deps: ComfyLipsyncDeps = {}) {
     this.deps = deps
+  }
+
+  private get tempPodRegistry(): RunpodTempPodRegistry {
+    return this.deps.tempPodRegistry ?? defaultRunpodTempPodRegistry
+  }
+
+  /**
+   * Encerra Pods temporários órfãos cuja propriedade está comprovada pelo registro persistente.
+   * `boot`: chamado na abertura do Atlas (nenhum lote deste perfil está ativo). `expired`: periódico,
+   * só Pods com prazo de vida vencido e sem lote ativo neste processo. Sem chave RunPod, não faz nada.
+   */
+  async recoverOrphanTemporaryPods(reason: 'boot' | 'expired') {
+    if (this.tempPodRegistry.listOpen().length === 0) return []
+    const apiKey = this.resolveApiKey()
+    if (!apiKey) return []
+    const rp = this.deps.createRunpodClient?.(apiKey) ?? new RunpodClientV2({ apiKey })
+    const watchdog = this.deps.watchdog ?? defaultRunpodPilotWatchdog
+    return this.tempPodRegistry.recoverOrphans({
+      client: rp,
+      reason,
+      isPodInUse: (podId) => watchdog.listLeases().some((l) => l.podId === podId && !l.stopVerified),
+    })
   }
 
   private resolveApiKey(): string {
@@ -1155,6 +1183,7 @@ export class ComfyLipsyncExecutionService {
             ? `Pod temporário ${podName} (${podId}) excluído e confirmado (${reason}); recursos pré-existentes intactos.`
             : `Exclusão do Pod temporário ${podName} (${podId}) solicitada (${reason}).`,
         }
+        this.tempPodRegistry.markFinished(podId, { verified, detail: tempPodCleanup.detail })
       } catch (termErr) {
         tempPodCleanup = {
           podId,
@@ -1163,6 +1192,7 @@ export class ComfyLipsyncExecutionService {
           verified: false,
           detail: `Falha ao excluir Pod temporário ${podId}: ${termErr instanceof Error ? termErr.message : String(termErr)}`,
         }
+        this.tempPodRegistry.markFinished(podId, { verified: false, detail: tempPodCleanup.detail })
       }
     }
 
@@ -1628,6 +1658,18 @@ export class ComfyLipsyncExecutionService {
             /* best-effort */
           }
 
+          // Registro persistente ANTES de criar: se o Atlas cair durante a criação, o nome único identifica o Pod.
+          this.tempPodRegistry.recordCreating({
+            podName: tempPodName,
+            ownerUserId: input.ownerUserId,
+            projectId: input.projectId ?? null,
+            runId: input.runId ?? null,
+            batchRequestId: input.requestId,
+            gpuType: gpuOptions[0]?.gpuId ?? null,
+            costPerHr: gpuOptions[0]?.costPerHr ?? null,
+            maxLifetimeMinutes: TEMP_POD_MAX_LIFETIME_MINUTES,
+          })
+
           for (const gpuOpt of gpuOptions) {
             await jobManager.recordCheckpoint({
               jobId: asyncJob.jobId,
@@ -1680,12 +1722,17 @@ export class ComfyLipsyncExecutionService {
                 stopVerified: null,
               })
               if (!/sem capacidade|free gpu|no instances|400|indisponível|available/i.test(msg)) {
+                this.tempPodRegistry.markNeverCreated(tempPodName, msg)
                 throw err
               }
             }
           }
 
           if (!createdPodSummary) {
+            this.tempPodRegistry.markNeverCreated(
+              tempPodName,
+              sanitizeText(createError instanceof Error ? createError.message : String(createError ?? 'sem GPU')),
+            )
             throw createError instanceof Error
               ? createError
               : new Error('Não foi possível alocar Pod temporário em nenhuma GPU autorizada.')
@@ -1697,6 +1744,11 @@ export class ComfyLipsyncExecutionService {
           provisioningStartedAtMs = Date.now()
 
           const tempCostPerHr = createdPodSummary.costPerHr ?? chosenGpuOption.costPerHr
+          this.tempPodRegistry.markRunning(tempPodName, {
+            podId: createdPodSummary.id,
+            gpuType: chosenGpuOption.gpuId,
+            costPerHr: tempCostPerHr,
+          })
           watchdog.registerPod({
             podId: createdPodSummary.id,
             podName: tempPodName,
@@ -2421,6 +2473,10 @@ export class ComfyLipsyncExecutionService {
           },
         })
 
+        const sessAfterScene = activeSession as ActiveLipsyncGpuSession | null
+        if (sessAfterScene?.createdTempPodId) {
+          this.tempPodRegistry.heartbeat(sessAfterScene.createdTempPodId, scene.requestId)
+        }
         const dataObj = (res.data ?? {}) as { asset?: { id?: string; localPath?: string } }
         const confirmedUsd = res.cost?.confirmedUsd ?? 0
         totalEstimatedUsd = Number((totalEstimatedUsd + (confirmedUsd ?? 0)).toFixed(4))
@@ -2500,6 +2556,7 @@ export class ComfyLipsyncExecutionService {
               ? `Pod temporário ${podName} (${podId}) excluído e confirmado após lote multi-cena.`
               : `Exclusão do Pod temporário ${podName} (${podId}) solicitada após lote multi-cena.`,
           }
+          this.tempPodRegistry.markFinished(podId, { verified, detail: tempPodCleanup.detail })
         } catch (err) {
           tempPodCleanup = {
             podId,
@@ -2508,6 +2565,7 @@ export class ComfyLipsyncExecutionService {
             verified: false,
             detail: `Falha ao excluir Pod temporário ${podId}: ${err instanceof Error ? err.message : String(err)}`,
           }
+          this.tempPodRegistry.markFinished(podId, { verified: false, detail: tempPodCleanup.detail })
         }
       }
       if (sess?.runpodClient && typeof sess.runpodClient.listPodBilling === 'function') {
