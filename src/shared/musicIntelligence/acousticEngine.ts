@@ -1057,7 +1057,7 @@ export function runAcousticAnalysis(input: {
       if (hasWordlessVocal) wordlessVocalRegionCount += 1
 
       let subtype: VocalSubtype = 'LEAD_VOCAL'
-      let vocalizationScore = hasWordlessVocal ? round3(clamp01(avgVocal * 0.8 + avgHarm * 0.2)) : 0.15
+      const vocalizationScore = hasWordlessVocal ? round3(clamp01(avgVocal * 0.8 + avgHarm * 0.2)) : 0.15
 
       if (hasWordlessVocal) {
         if (avgChoir >= 0.42 && (hasStereo ? avgCenter < 0.65 : avgRms >= rmsP85 * 0.85)) {

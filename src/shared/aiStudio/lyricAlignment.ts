@@ -1,11 +1,25 @@
 import type { MusicCaption } from '../musicAnalysis'
 import { roundTime } from '../audio/time'
 
+export interface RecognizedAudioWord {
+  word: string
+  start: number
+  end: number
+  probability?: number | null
+}
+
 export interface ParsedSunoLyricLine {
   lineNumber: number
   sectionTag: string
   text: string
   isInstrumentalMarker: boolean
+}
+
+export interface AlignedLyricWord {
+  word: string
+  start: number
+  end: number
+  probability: number
 }
 
 export interface AlignedLyricLine {
@@ -19,6 +33,7 @@ export interface AlignedLyricLine {
   confidence: number
   needsHumanReview: boolean
   reviewReason?: string
+  words?: AlignedLyricWord[]
 }
 
 export interface LyricAlignmentReport {
@@ -27,6 +42,7 @@ export interface LyricAlignmentReport {
   averageConfidence: number
   lowConfidenceCount: number
   unmatchedLineCount: number
+  alignmentMode?: 'word_level' | 'cue_level'
 }
 
 const SECTION_HEADER_REGEX = /^\s*\[([^\]]+)\]\s*$/
@@ -42,34 +58,419 @@ function foldTokens(text: string): string[] {
     .filter(Boolean)
 }
 
+/** Chave fonética simplificada para português/multilíngue cantado (lida com elisões, s/z/ç, ch/x, h mudo, nasais). */
+function phoneticKey(token: string): string {
+  if (!token) return ''
+  let k = token
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '')
+  k = k
+    .replace(/^h/, '')
+    .replace(/ch/g, 'x')
+    .replace(/lh/g, 'l')
+    .replace(/nh/g, 'n')
+    .replace(/qu/g, 'k')
+    .replace(/c([ei])/g, 's$1')
+    .replace(/c/g, 'k')
+    .replace(/ss/g, 's')
+    .replace(/z/g, 's')
+    .replace(/g([ei])/g, 'j$1')
+    .replace(/y/g, 'i')
+    .replace(/w/g, 'v')
+    .replace(/ph/g, 'f')
+    .replace(/ou/g, 'o')
+    .replace(/ei/g, 'e')
+    .replace(/m$/g, 'n')
+    .replace(/(.)\1+/g, '$1')
+  return k
+}
+
+function normalizedLevenshtein(a: string, b: string): number {
+  if (a === b) return 1
+  if (!a || !b) return 0
+  const la = a.length
+  const lb = b.length
+  const maxLen = Math.max(la, lb)
+  if (Math.abs(la - lb) > Math.ceil(maxLen * 0.55)) return 0
+  const prev = new Int32Array(lb + 1)
+  const curr = new Int32Array(lb + 1)
+  for (let j = 0; j <= lb; j += 1) prev[j] = j
+  for (let i = 1; i <= la; i += 1) {
+    curr[0] = i
+    const ca = a.charCodeAt(i - 1)
+    for (let j = 1; j <= lb; j += 1) {
+      const cost = ca === b.charCodeAt(j - 1) ? 0 : 1
+      curr[j] = Math.min(prev[j]! + 1, curr[j - 1]! + 1, prev[j - 1]! + cost)
+    }
+    for (let j = 0; j <= lb; j += 1) prev[j] = curr[j]!
+  }
+  return Math.max(0, 1 - prev[lb]! / maxLen)
+}
+
+function tokenPairSimilarity(aFold: string, aPhon: string, bFold: string, bPhon: string): number {
+  if (!aFold || !bFold) return 0
+  if (aFold === bFold) return 1.0
+  if (aPhon && bPhon && aPhon === bPhon) return 0.92
+  // Lida com variações cantadas frequentes (ex.: "chama" vs "chamar", "povo" vs "pó", "clono" vs "trono", "cito" vs "ressuscitou")
+  if (aFold.length >= 3 && bFold.length >= 3) {
+    if (aFold.startsWith(bFold) || bFold.startsWith(aFold)) {
+      const ratio = Math.min(aFold.length, bFold.length) / Math.max(aFold.length, bFold.length)
+      if (ratio >= 0.5) return Math.max(0.74, ratio)
+    }
+    if (aFold.endsWith(bFold) || bFold.endsWith(aFold)) {
+      const minLen = Math.min(aFold.length, bFold.length)
+      if (minLen >= 4) return 0.72
+    }
+  }
+  const levFold = normalizedLevenshtein(aFold, bFold)
+  const levPhon = aPhon && bPhon ? normalizedLevenshtein(aPhon, bPhon) : 0
+  const best = Math.max(levFold, levPhon * 0.96)
+  if (best >= 0.62) return best
+  // Palavras curtas de 2 letras com prefixo igual (ex.: "pó" vs "povo")
+  if (Math.min(aFold.length, bFold.length) === 2 && (aFold.startsWith(bFold) || bFold.startsWith(aFold))) {
+    return 0.64
+  }
+  return 0
+}
+
 function tokenOverlapScore(official: string[], recognized: string[]): number {
   if (official.length === 0 || recognized.length === 0) return 0
-  const recCounts = new Map<string, number>()
-  for (const tok of recognized) {
-    recCounts.set(tok, (recCounts.get(tok) ?? 0) + 1)
-  }
+  const recMeta = recognized.map((t) => ({ fold: t, phon: phoneticKey(t), used: false }))
   let matched = 0
   for (const tok of official) {
-    const avail = recCounts.get(tok) ?? 0
-    if (avail > 0) {
-      matched += 1
-      recCounts.set(tok, avail - 1)
-      continue
-    }
-    // Partial prefix/stem match for sung inflections (e.g., "caminhando" vs "caminhar")
-    if (tok.length >= 5) {
-      const stem = tok.slice(0, 4)
-      const fuzzyKey = [...recCounts.keys()].find((k) => k.length >= 4 && k.startsWith(stem) && (recCounts.get(k) ?? 0) > 0)
-      if (fuzzyKey) {
-        matched += 0.75
-        recCounts.set(fuzzyKey, (recCounts.get(fuzzyKey) ?? 1) - 1)
+    const phon = phoneticKey(tok)
+    let bestIdx = -1
+    let bestSim = 0
+    for (let j = 0; j < recMeta.length; j += 1) {
+      if (recMeta[j]!.used) continue
+      const sim = tokenPairSimilarity(tok, phon, recMeta[j]!.fold, recMeta[j]!.phon)
+      if (sim > bestSim) {
+        bestSim = sim
+        bestIdx = j
       }
+    }
+    if (bestIdx >= 0 && bestSim >= 0.62) {
+      matched += bestSim
+      recMeta[bestIdx]!.used = true
     }
   }
   const precision = matched / Math.max(1, recognized.length)
   const recall = matched / Math.max(1, official.length)
   if (precision + recall === 0) return 0
   return (2 * precision * recall) / (precision + recall)
+}
+
+/**
+ * Seleciona o cluster contíguo mais denso de palavras alinhadas de uma mesma frase,
+ * descartando eventuais correspondências isoladas distantes (> 9s) que inflariam o span de um verso.
+ */
+function pruneOutlierLineWordMatches<T extends { word: AlignedLyricWord; sim: number }>(
+  matches: T[],
+  maxLineSpanSec = 11.5,
+): T[] {
+  if (matches.length <= 1) return matches
+  const sorted = [...matches].sort((a, b) => a.word.start - b.word.start)
+  if (sorted[sorted.length - 1]!.word.end - sorted[0]!.word.start <= maxLineSpanSec) {
+    return sorted
+  }
+  let bestCluster: T[] = []
+  let bestScore = -1
+  for (let i = 0; i < sorted.length; i += 1) {
+    const cluster: T[] = []
+    let score = 0
+    const anchorStart = sorted[i]!.word.start
+    for (let j = i; j < sorted.length; j += 1) {
+      if (sorted[j]!.word.end - anchorStart > maxLineSpanSec) break
+      cluster.push(sorted[j]!)
+      score += sorted[j]!.sim
+    }
+    if (score > bestScore || (score === bestScore && cluster.length > bestCluster.length)) {
+      bestScore = score
+      bestCluster = cluster
+    }
+  }
+  return bestCluster
+}
+
+function alignVocalLinesToWords(input: {
+  vocalLines: ParsedSunoLyricLine[]
+  words: RecognizedAudioWord[]
+  threshold: number
+}): LyricAlignmentReport {
+  const { vocalLines, threshold } = input
+  const cleanWords: Array<AlignedLyricWord & { fold: string; phon: string }> = []
+  for (const w of input.words) {
+    const start = Number(w.start)
+    const end = Number(w.end)
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue
+    const tokens = foldTokens(w.word)
+    if (tokens.length === 0) continue
+    const rawProb = Number(w.probability)
+    const probability = Number.isFinite(rawProb) ? Math.max(0, Math.min(1, rawProb)) : 0.78
+    if (tokens.length === 1) {
+      const fold = tokens[0]!
+      cleanWords.push({
+        word: w.word.trim(),
+        start: roundTime(start, 3),
+        end: roundTime(end, 3),
+        probability: roundTime(probability, 3),
+        fold,
+        phon: phoneticKey(fold),
+      })
+    } else {
+      // Se o Whisper agrupou duas palavras num token (ex.: "pra-enterrar"), divide proporcionalmente pelo tempo real desse token
+      const dur = end - start
+      const totalChars = Math.max(1, tokens.reduce((acc, t) => acc + t.length, 0))
+      let cur = start
+      for (const tok of tokens) {
+        const slice = (dur * tok.length) / totalChars
+        const nextEnd = Math.min(end, cur + Math.max(0.02, slice))
+        cleanWords.push({
+          word: tok,
+          start: roundTime(cur, 3),
+          end: roundTime(Math.max(cur + 0.01, nextEnd), 3),
+          probability: roundTime(probability, 3),
+          fold: tok,
+          phon: phoneticKey(tok),
+        })
+        cur = nextEnd
+      }
+    }
+  }
+  cleanWords.sort((a, b) => a.start - b.start || a.end - b.end)
+
+  if (cleanWords.length === 0) {
+    const emptyLines: AlignedLyricLine[] = vocalLines.map((line) => ({
+      lineNumber: line.lineNumber,
+      sectionTag: line.sectionTag,
+      officialText: line.text,
+      matchedRecognizedText: '',
+      start: null,
+      end: null,
+      confidence: 0,
+      needsHumanReview: true,
+      reviewReason: 'Nenhuma palavra acústica reconhecida para alinhar esta frase.',
+    }))
+    return {
+      lines: emptyLines,
+      captions: [],
+      averageConfidence: 0,
+      lowConfidenceCount: emptyLines.length,
+      unmatchedLineCount: emptyLines.length,
+      alignmentMode: 'word_level',
+    }
+  }
+
+  interface OfficialTokenNode {
+    lineIdx: number
+    fold: string
+    phon: string
+  }
+  const officialTokens: OfficialTokenNode[] = []
+  const lineTokenCounts: number[] = []
+  for (let lineIdx = 0; lineIdx < vocalLines.length; lineIdx += 1) {
+    const toks = foldTokens(vocalLines[lineIdx]!.text)
+    lineTokenCounts.push(toks.length)
+    for (const tok of toks) {
+      officialTokens.push({ lineIdx, fold: tok, phon: phoneticKey(tok) })
+    }
+  }
+
+  const N = officialTokens.length
+  const M = cleanWords.length
+  const stride = M + 1
+  const dp = new Float32Array((N + 1) * stride)
+  // 0 = skip_official, 1 = skip_word, 2 = match
+  const trace = new Uint8Array((N + 1) * stride)
+
+  const SKIP_OFFICIAL_PENALTY = 0.65
+  const SKIP_WORD_PENALTY = 0.28
+
+  for (let i = 1; i <= N; i += 1) {
+    dp[i * stride] = -i * SKIP_OFFICIAL_PENALTY
+    trace[i * stride] = 0
+  }
+  for (let j = 1; j <= M; j += 1) {
+    dp[j] = -j * SKIP_WORD_PENALTY
+    trace[j] = 1
+  }
+
+  for (let i = 1; i <= N; i += 1) {
+    const ot = officialTokens[i - 1]!
+    const rowOff = i * stride
+    const prevOff = (i - 1) * stride
+    for (let j = 1; j <= M; j += 1) {
+      const cw = cleanWords[j - 1]!
+      let best = dp[prevOff + j]! - SKIP_OFFICIAL_PENALTY
+      let choice = 0
+
+      const skipWordScore = dp[rowOff + j - 1]! - SKIP_WORD_PENALTY
+      if (skipWordScore > best) {
+        best = skipWordScore
+        choice = 1
+      }
+
+      const sim = tokenPairSimilarity(ot.fold, ot.phon, cw.fold, cw.phon)
+      if (sim >= 0.62) {
+        const matchScore = dp[prevOff + j - 1]! + sim * 2.35
+        if (matchScore > best) {
+          best = matchScore
+          choice = 2
+        }
+      }
+
+      dp[rowOff + j] = best
+      trace[rowOff + j] = choice
+    }
+  }
+
+  // Backtrack monotonic word alignments
+  const matchesByLine = new Map<number, Array<{ word: AlignedLyricWord; sim: number; wordIdx: number }>>()
+  let ci = N
+  let cj = M
+  while (ci > 0 && cj > 0) {
+    const choice = trace[ci * stride + cj]!
+    if (choice === 2) {
+      const ot = officialTokens[ci - 1]!
+      const cw = cleanWords[cj - 1]!
+      const sim = tokenPairSimilarity(ot.fold, ot.phon, cw.fold, cw.phon)
+      const list = matchesByLine.get(ot.lineIdx) ?? []
+      list.push({
+        word: { word: cw.word, start: cw.start, end: cw.end, probability: cw.probability },
+        sim,
+        wordIdx: cj - 1,
+      })
+      matchesByLine.set(ot.lineIdx, list)
+      ci -= 1
+      cj -= 1
+    } else if (choice === 1) {
+      cj -= 1
+    } else {
+      ci -= 1
+    }
+  }
+
+  const alignedLines: AlignedLyricLine[] = []
+  const finalCaptions: MusicCaption[] = []
+  let confSum = 0
+  let lowConfidenceCount = 0
+  let unmatchedLineCount = 0
+  let prevEndSec = 0
+
+  for (let lineIdx = 0; lineIdx < vocalLines.length; lineIdx += 1) {
+    const line = vocalLines[lineIdx]!
+    const totalTokens = Math.max(1, lineTokenCounts[lineIdx] ?? 1)
+    const rawMatches = matchesByLine.get(lineIdx) ?? []
+    const clustered = pruneOutlierLineWordMatches(rawMatches, 11.5)
+    const matchedSimSum = clustered.reduce((acc, m) => acc + m.sim, 0)
+    const recall = matchedSimSum / totalTokens
+    const minMatchedWords = totalTokens <= 2 ? 1 : Math.max(2, Math.ceil(totalTokens * 0.35))
+
+    if (clustered.length < minMatchedWords || recall < 0.34) {
+      unmatchedLineCount += 1
+      lowConfidenceCount += 1
+      alignedLines.push({
+        lineNumber: line.lineNumber,
+        sectionTag: line.sectionTag,
+        officialText: line.text,
+        matchedRecognizedText: clustered.map((m) => m.word.word).join(' '),
+        start: null,
+        end: null,
+        confidence: roundTime(Math.min(0.35, recall), 3),
+        needsHumanReview: true,
+        reviewReason:
+          'Verso não localizado com evidência acústica suficiente na faixa vocal (elegível para retranscrição direcionada).',
+      })
+      continue
+    }
+
+    const firstWordIdx = clustered[0]!.wordIdx
+    const lastWordIdx = clustered[clustered.length - 1]!.wordIdx
+    const spanWords = cleanWords
+      .slice(firstWordIdx, lastWordIdx + 1)
+      .map((w) => ({ word: w.word, start: w.start, end: w.end, probability: w.probability }))
+
+    let start = spanWords[0]!.start
+    let end = spanWords[spanWords.length - 1]!.end
+
+    // Proteção universal contra estiramento DTW de artigo/partícula curta inicial após pausa instrumental
+    const firstTokFold = foldTokens(spanWords[0]!.word)[0] ?? ''
+    if (
+      firstTokFold.length <= 3 &&
+      spanWords[0]!.end - spanWords[0]!.start > 0.65 &&
+      start - prevEndSec >= 0.75
+    ) {
+      start = roundTime(Math.max(start, spanWords[0]!.end - 0.38), 3)
+    }
+
+    // Garante monotonicidade estrita sem sobreposição indevida de legendas
+    if (finalCaptions.length > 0 && start < prevEndSec) {
+      const prevCap = finalCaptions[finalCaptions.length - 1]!
+      const prevAligned = [...alignedLines].reverse().find((l) => l.end != null)
+      if (prevEndSec - start <= 0.35) {
+        const mid = roundTime((prevEndSec + start) / 2, 3)
+        if (mid > prevCap.start + 0.1 && end > mid + 0.1) {
+          prevCap.end = mid
+          if (prevAligned) prevAligned.end = mid
+          start = mid
+        } else {
+          start = roundTime(prevEndSec, 3)
+        }
+      } else {
+        start = roundTime(prevEndSec, 3)
+      }
+    }
+    if (end <= start + 0.08) {
+      end = roundTime(start + Math.max(0.25, spanWords[spanWords.length - 1]!.end - spanWords[0]!.start), 3)
+    }
+
+    start = roundTime(start, 3)
+    end = roundTime(end, 3)
+    prevEndSec = end
+
+    const recognizedText = spanWords.map((w) => w.word).join(' ').trim()
+    const spanPrecision = Math.min(1, matchedSimSum / Math.max(1, spanWords.length))
+    const avgWordProb =
+      clustered.reduce((acc, m) => acc + m.word.probability, 0) / Math.max(1, clustered.length)
+    const f1 =
+      recall + spanPrecision > 0 ? (2 * recall * spanPrecision) / (recall + spanPrecision) : recall
+    const confidence = roundTime(Math.min(1, Math.max(0, f1 * 0.82 + avgWordProb * 0.18)), 3)
+    const low = confidence < threshold
+    if (low) lowConfidenceCount += 1
+    confSum += confidence
+
+    alignedLines.push({
+      lineNumber: line.lineNumber,
+      sectionTag: line.sectionTag,
+      officialText: line.text,
+      matchedRecognizedText: recognizedText,
+      start,
+      end,
+      confidence,
+      needsHumanReview: low,
+      reviewReason: low
+        ? `Confiança acústica baixa (${Math.round(confidence * 100)}%); elegível para revisão/retranscrição direcionada.`
+        : undefined,
+      words: spanWords,
+    })
+
+    finalCaptions.push({
+      start,
+      end,
+      text: line.text,
+    })
+  }
+
+  return {
+    lines: alignedLines,
+    captions: finalCaptions,
+    averageConfidence: vocalLines.length > 0 ? roundTime(confSum / vocalLines.length, 3) : 0,
+    lowConfidenceCount,
+    unmatchedLineCount,
+    alignmentMode: 'word_level',
+  }
 }
 
 /**
@@ -112,13 +513,16 @@ export function parseSunoLyrics(rawLyrics: string): ParsedSunoLyricLine[] {
 
 /**
  * Alinhamento forçado monotônico (Programação Dinâmica) entre as linhas oficiais da letra
- * e os cues acústicos reconhecidos pelo faster-whisper.
- * - Preserva a grafia oficial da letra fornecida pelo usuário nas legendas finais.
+ * e os timestamps por palavra (ou cues acústicos) reconhecidos pelo faster-whisper.
+ * - Quando `recognizedWords` está presente, alinha palavra-a-palavra permitindo dividir cues multi-verso
+ *   com precisão exata e preservando repetições de refrão.
+ * - Preserva 100% da grafia oficial da letra fornecida pelo usuário nas legendas finais.
  * - Nunca inventa timestamps quando uma linha não possui correspondência acústica; marca `needsHumanReview: true`.
  */
 export function alignLyricsToAudioCues(input: {
   officialLyrics: string
   recognizedCues: MusicCaption[]
+  recognizedWords?: RecognizedAudioWord[] | null
   lowConfidenceThreshold?: number
 }): LyricAlignmentReport {
   const threshold = input.lowConfidenceThreshold ?? 0.52
@@ -135,7 +539,17 @@ export function alignLyricsToAudioCues(input: {
       averageConfidence: cues.length > 0 ? 0.7 : 0,
       lowConfidenceCount: 0,
       unmatchedLineCount: 0,
+      alignmentMode: 'cue_level',
     }
+  }
+
+  // Modo preferencial: alinhamento palavra-a-palavra usando timestamps reais medidos pelo faster-whisper!
+  if (input.recognizedWords && input.recognizedWords.length > 0) {
+    return alignVocalLinesToWords({
+      vocalLines,
+      words: input.recognizedWords,
+      threshold,
+    })
   }
 
   if (cues.length === 0) {
@@ -156,10 +570,12 @@ export function alignLyricsToAudioCues(input: {
       averageConfidence: 0,
       lowConfidenceCount: emptyLines.length,
       unmatchedLineCount: emptyLines.length,
+      alignmentMode: 'cue_level',
     }
   }
 
-  // Monotonic DP allowing 1 line -> 1 or 2 consecutive cues, or skipping unmatched line/cue
+  // Fallback cue-level: também suporta dividir um único cue multi-verso (ex.: 2 versos juntos no mesmo cue)
+  // quando não há timestamps individuais por palavra.
   const n = vocalLines.length
   const m = cues.length
   const lineTokens = vocalLines.map((l) => foldTokens(l.text))
@@ -169,7 +585,8 @@ export function alignLyricsToAudioCues(input: {
     | { kind: 'skip_line' }
     | { kind: 'skip_cue' }
     | { kind: 'match_1'; score: number }
-    | { kind: 'match_2'; score: number }
+    | { kind: 'match_2_cues'; score: number }
+    | { kind: 'match_2_lines_1_cue'; score: number }
 
   const dp: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(-1e9))
   const trace: StepChoice[][] = Array.from({ length: n + 1 }, () =>
@@ -199,7 +616,7 @@ export function alignLyricsToAudioCues(input: {
 
       const sim1 = tokenOverlapScore(lineTokens[i - 1]!, cueTokens[j - 1]!)
       const cand1 = dp[i - 1]![j - 1]! + sim1
-      if (sim1 >= 0.2 && cand1 > best) {
+      if (sim1 >= 0.22 && cand1 > best) {
         best = cand1
         bestChoice = { kind: 'match_1', score: sim1 }
       }
@@ -212,8 +629,19 @@ export function alignLyricsToAudioCues(input: {
           const cand2 = dp[i - 1]![j - 2]! + sim2 * 1.05
           if (sim2 >= 0.25 && cand2 > best) {
             best = cand2
-            bestChoice = { kind: 'match_2', score: sim2 }
+            bestChoice = { kind: 'match_2_cues', score: sim2 }
           }
+        }
+      }
+
+      // 2 versos oficiais consecutivos dentro de 1 único cue longo (ex.: "Mostraste as mãos aos teus e as marcas ainda estavam lá")
+      if (i >= 2 && cueTokens[j - 1]!.length >= 5) {
+        const twoLinesTokens = [...lineTokens[i - 2]!, ...lineTokens[i - 1]!]
+        const simSplit = tokenOverlapScore(twoLinesTokens, cueTokens[j - 1]!)
+        const candSplit = dp[i - 2]![j - 1]! + simSplit * 1.95
+        if (simSplit >= 0.52 && candSplit > best) {
+          best = candSplit
+          bestChoice = { kind: 'match_2_lines_1_cue', score: simSplit }
         }
       }
 
@@ -222,7 +650,10 @@ export function alignLyricsToAudioCues(input: {
     }
   }
 
-  const matchedByLine = new Map<number, { cueIndices: number[]; score: number }>()
+  const matchedByLine = new Map<
+    number,
+    { start: number; end: number; recognizedText: string; score: number }
+  >()
   let ci = n
   let cj = m
   while (ci > 0 || cj > 0) {
@@ -236,13 +667,46 @@ export function alignLyricsToAudioCues(input: {
     }
     const step = trace[ci]![cj]!
     if (step.kind === 'match_1') {
-      matchedByLine.set(ci - 1, { cueIndices: [cj - 1], score: step.score })
+      const c = cues[cj - 1]!
+      matchedByLine.set(ci - 1, {
+        start: c.start,
+        end: c.end,
+        recognizedText: c.text.trim(),
+        score: step.score,
+      })
       ci -= 1
       cj -= 1
-    } else if (step.kind === 'match_2') {
-      matchedByLine.set(ci - 1, { cueIndices: [cj - 2, cj - 1], score: step.score })
+    } else if (step.kind === 'match_2_cues') {
+      const c1 = cues[cj - 2]!
+      const c2 = cues[cj - 1]!
+      matchedByLine.set(ci - 1, {
+        start: c1.start,
+        end: c2.end,
+        recognizedText: `${c1.text.trim()} ${c2.text.trim()}`,
+        score: step.score,
+      })
       ci -= 1
       cj -= 2
+    } else if (step.kind === 'match_2_lines_1_cue') {
+      const c = cues[cj - 1]!
+      const lenA = Math.max(1, lineTokens[ci - 2]!.join('').length)
+      const lenB = Math.max(1, lineTokens[ci - 1]!.join('').length)
+      const ratioA = lenA / (lenA + lenB)
+      const mid = roundTime(c.start + (c.end - c.start) * ratioA, 3)
+      matchedByLine.set(ci - 2, {
+        start: c.start,
+        end: Math.max(c.start + 0.1, mid),
+        recognizedText: c.text.trim(),
+        score: step.score,
+      })
+      matchedByLine.set(ci - 1, {
+        start: Math.max(c.start + 0.1, mid),
+        end: c.end,
+        recognizedText: c.text.trim(),
+        score: step.score,
+      })
+      ci -= 2
+      cj -= 1
     } else if (step.kind === 'skip_cue') {
       cj -= 1
     } else {
@@ -259,7 +723,7 @@ export function alignLyricsToAudioCues(input: {
   for (let idx = 0; idx < vocalLines.length; idx += 1) {
     const line = vocalLines[idx]!
     const match = matchedByLine.get(idx)
-    if (!match || match.cueIndices.length === 0) {
+    if (!match) {
       unmatchedLineCount += 1
       lowConfidenceCount += 1
       alignedLines.push({
@@ -276,22 +740,19 @@ export function alignLyricsToAudioCues(input: {
       continue
     }
 
-    const firstCue = cues[match.cueIndices[0]!]!
-    const lastCue = cues[match.cueIndices[match.cueIndices.length - 1]!]!
-    const recognizedText = match.cueIndices.map((k) => cues[k]!.text.trim()).join(' ')
     const confidence = roundTime(Math.min(1, Math.max(0, match.score)), 3)
     const low = confidence < threshold
     if (low) lowConfidenceCount += 1
     confSum += confidence
 
-    const start = roundTime(firstCue.start, 3)
-    const end = roundTime(lastCue.end, 3)
+    const start = roundTime(match.start, 3)
+    const end = roundTime(match.end, 3)
 
     alignedLines.push({
       lineNumber: line.lineNumber,
       sectionTag: line.sectionTag,
       officialText: line.text,
-      matchedRecognizedText: recognizedText,
+      matchedRecognizedText: match.recognizedText,
       start,
       end,
       confidence,
@@ -314,5 +775,6 @@ export function alignLyricsToAudioCues(input: {
     averageConfidence: vocalLines.length > 0 ? roundTime(confSum / vocalLines.length, 3) : 0,
     lowConfidenceCount,
     unmatchedLineCount,
+    alignmentMode: 'cue_level',
   }
 }

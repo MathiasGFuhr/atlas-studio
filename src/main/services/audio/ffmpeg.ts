@@ -1,8 +1,11 @@
 import { createRequire } from 'node:module'
-import { spawn, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { app } from 'electron'
+import {
+  silentProcessManager,
+  type ManagedProcessHandle,
+} from '../process/SilentProcessManager'
 
 const require = createRequire(import.meta.url)
 
@@ -28,18 +31,18 @@ export function resolveFfmpegPath(): string {
   return process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'
 }
 
-const activeChildren = new Set<ChildProcess>()
+const activeHandles = new Set<ManagedProcessHandle>()
 
 /** Encerra exportações/análises em andamento para não deixar ffmpeg.exe órfão ao sair. */
 export function killActiveFfmpegProcesses() {
-  for (const child of activeChildren) {
+  for (const handle of activeHandles) {
     try {
-      child.kill()
+      handle.cancel('Encerrando FFmpeg ao fechar o Atlas Studio.')
     } catch {
       /* processo já encerrado */
     }
   }
-  activeChildren.clear()
+  activeHandles.clear()
 }
 
 export type FfmpegRunOptions = {
@@ -48,6 +51,7 @@ export type FfmpegRunOptions = {
   failMessage?: string
   allowNonZero?: boolean
   onStderr?: (chunk: string) => void
+  label?: string
 }
 
 const MAX_STDIO_CHARS = 256 * 1024
@@ -64,11 +68,19 @@ export function runFfmpegResult(
   const binary = resolveFfmpegPath()
   const timeoutMs = options.timeoutMs ?? 120_000
   return new Promise((resolve, reject) => {
-    const child = spawn(binary, args, { windowsHide: true })
-    activeChildren.add(child)
+    const handle = silentProcessManager.spawnManaged({
+      command: binary,
+      args,
+      category: 'ffmpeg',
+      label: options.label || 'FFmpeg · Processamento de Mídia',
+      agentOrService: 'FFmpeg',
+      stageLabel: 'Processando mídia silenciosamente...',
+    })
+    const child = handle.child
+    activeHandles.add(handle)
     let settled = false
     const cleanup = () => {
-      activeChildren.delete(child)
+      activeHandles.delete(handle)
       clearTimeout(timer)
     }
     let stdout = ''
@@ -77,15 +89,7 @@ export function runFfmpegResult(
       if (settled) return
       settled = true
       cleanup()
-      try {
-        child.kill('SIGKILL')
-      } catch {
-        try {
-          child.kill()
-        } catch {
-          /* ignore */
-        }
-      }
+      handle.cancel(options.timeoutMessage || 'O FFmpeg excedeu o tempo limite configurado.')
       reject(new Error(options.timeoutMessage || 'O FFmpeg demorou demais para cortar o áudio.'))
     }, timeoutMs)
     child.stdout?.on('data', (buf: Buffer) => {

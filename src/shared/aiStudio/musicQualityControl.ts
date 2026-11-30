@@ -1,0 +1,497 @@
+import type { MusicCaption } from '../musicAnalysis'
+import { roundTime } from '../audio/time'
+import type { AlignedLyricLine, LyricAlignmentReport } from './lyricAlignment'
+import type { PlannedMusicCut } from './cutPlanner'
+
+export interface IndependentVocalRegion {
+  startSec: number
+  endSec: number
+  vocalScore: number
+  bandScore?: number
+  subtype?: string
+  hasWordlessVocal?: boolean
+}
+
+export type MusicQcIssueCode =
+  | 'LOW_LYRICS_COVERAGE'
+  | 'MISSING_OPENING_LYRICS'
+  | 'MISSING_CLOSING_LYRICS'
+  | 'OMITTED_CHORUS_OR_SECTION'
+  | 'VOCAL_ACTIVITY_WITHOUT_CAPTIONS'
+  | 'INTRO_VOCAL_MISMATCH'
+  | 'ENDING_VOCAL_MISMATCH'
+  | 'TIMESTAMP_OVERLAP'
+  | 'TIMESTAMP_OUT_OF_BOUNDS'
+  | 'NON_MONOTONIC_TIMESTAMPS'
+  | 'VOCAL_CLASSIFIED_AS_INSTRUMENTAL'
+  | 'CUT_TEMPORAL_DISCONTINUITY'
+  | 'HIGH_LOW_CONFIDENCE_RATIO'
+
+export interface MusicQcIssue {
+  code: MusicQcIssueCode
+  severity: 'error' | 'warning'
+  startSec?: number
+  endSec?: number
+  lineNumbers?: number[]
+  message: string
+}
+
+export interface MusicQcRetryWindow {
+  startSec: number
+  endSec: number
+  reason: string
+  expectedLines: string[]
+  useVocalIsolation: boolean
+  preferHighAccuracyModel: boolean
+  fullTrackEscalation?: boolean
+}
+
+export interface MusicQualityControlReport {
+  passed: boolean
+  score: number
+  masterDurationSec: number
+  totalOfficialLines: number
+  matchedLinesCount: number
+  unmatchedLinesCount: number
+  lowConfidenceLinesCount: number
+  lyricsCoverageRatio: number
+  firstCaptionStartSec: number | null
+  lastCaptionEndSec: number | null
+  firstAcousticVocalSec: number | null
+  lastAcousticVocalSec: number | null
+  uncaptionedVocalWindows: Array<{
+    startSec: number
+    endSec: number
+    vocalScore: number
+    reason: string
+  }>
+  issues: MusicQcIssue[]
+  recommendedRetryWindows: MusicQcRetryWindow[]
+  retryAttemptsExecuted?: number
+  modelUsed?: string | null
+  vocalSeparationMode?: string | null
+  summary: string
+}
+
+function overlapSec(aStart: number, aEnd: number, bStart: number, bEnd: number): number {
+  return Math.max(0, Math.min(aEnd, bEnd) - Math.max(aStart, bStart))
+}
+
+function mergeRetryWindows(windows: MusicQcRetryWindow[], durationSec: number): MusicQcRetryWindow[] {
+  if (windows.length === 0) return []
+  const sorted = [...windows]
+    .map((w) => ({
+      ...w,
+      startSec: roundTime(Math.max(0, w.startSec), 2),
+      endSec: roundTime(Math.min(durationSec, w.endSec), 2),
+    }))
+    .filter((w) => w.endSec - w.startSec >= 1.5)
+    .sort((a, b) => a.startSec - b.startSec || a.endSec - b.endSec)
+
+  const merged: MusicQcRetryWindow[] = []
+  for (const w of sorted) {
+    const prev = merged[merged.length - 1]
+    if (prev && w.startSec <= prev.endSec + 2.5) {
+      prev.endSec = Math.max(prev.endSec, w.endSec)
+      prev.expectedLines = [...new Set([...prev.expectedLines, ...w.expectedLines])]
+      prev.useVocalIsolation = prev.useVocalIsolation || w.useVocalIsolation
+      prev.preferHighAccuracyModel = prev.preferHighAccuracyModel || w.preferHighAccuracyModel
+      prev.fullTrackEscalation = prev.fullTrackEscalation || w.fullTrackEscalation
+      if (!prev.reason.includes(w.reason)) {
+        prev.reason = `${prev.reason}; ${w.reason}`
+      }
+    } else {
+      merged.push({ ...w })
+    }
+  }
+  return merged
+}
+
+/**
+ * Agente determinístico de Controle de Qualidade Musical (Seção 4).
+ *
+ * Audita integralmente:
+ * - Cobertura da letra oficial (versos ausentes e refrões/seções omitidas)
+ * - Correspondência entre atividade vocal independente e legendas
+ * - Duração real da introdução vs. entrada vocal medida
+ * - Presença de canto até o encerramento da música
+ * - Consistência temporal, monotonicidade e ausência de sobreposições indevidas
+ * - Trechos vocais classificados indevidamente como instrumentais
+ * - Continuidade temporal dos cortes naturais
+ *
+ * Jamais inventa letras ou timestamps — quando encontra falhas recuperáveis, produz
+ * `recommendedRetryWindows` exatas para retranscrição automática direcionada.
+ */
+export function auditMusicAnalysisQuality(input: {
+  masterDurationSec: number
+  officialLyrics: string
+  alignment: LyricAlignmentReport
+  captions: MusicCaption[]
+  acousticVocalRegions?: IndependentVocalRegion[] | null
+  plannedCuts?: PlannedMusicCut[] | null
+  retryAttemptsExecuted?: number
+  modelUsed?: string | null
+  vocalSeparationMode?: string | null
+}): MusicQualityControlReport {
+  const duration = Math.max(0.1, Number(input.masterDurationSec) || 0.1)
+  const lines = input.alignment.lines
+  const totalOfficialLines = lines.length
+  const hasOfficialLyrics = totalOfficialLines > 0
+  const captions = [...input.captions].sort((a, b) => a.start - b.start || a.end - b.end)
+  const acousticVocals = (input.acousticVocalRegions ?? [])
+    .filter((r) => r.endSec > r.startSec && r.vocalScore >= 0.56)
+    .sort((a, b) => a.startSec - b.startSec)
+
+  const issues: MusicQcIssue[] = []
+  const retryWindows: MusicQcRetryWindow[] = []
+  const uncaptionedVocalWindows: MusicQualityControlReport['uncaptionedVocalWindows'] = []
+
+  const matchedLines = lines.filter((l) => l.start != null && l.end != null)
+  const unmatchedLines = lines.filter((l) => l.start == null || l.end == null)
+  const lowConfMatchedLines = matchedLines.filter((l) => l.needsHumanReview)
+  const lyricsCoverageRatio = hasOfficialLyrics
+    ? roundTime(matchedLines.length / totalOfficialLines, 4)
+    : captions.length > 0
+      ? 1
+      : 0
+
+  const firstCaptionStartSec = captions.length > 0 ? roundTime(captions[0]!.start, 3) : null
+  const lastCaptionEndSec = captions.length > 0 ? roundTime(captions[captions.length - 1]!.end, 3) : null
+  const firstAcousticVocalSec =
+    acousticVocals.length > 0 ? roundTime(acousticVocals[0]!.startSec, 3) : null
+  const lastAcousticVocalSec =
+    acousticVocals.length > 0
+      ? roundTime(acousticVocals[acousticVocals.length - 1]!.endSec, 3)
+      : null
+
+  // 1. Auditoria de consistência temporal das legendas (limites, monotonicidade, sobreposição)
+  let overlapCount = 0
+  let outOfBoundsCount = 0
+  let nonMonotonicCount = 0
+  for (let i = 0; i < captions.length; i += 1) {
+    const c = captions[i]!
+    if (!Number.isFinite(c.start) || !Number.isFinite(c.end) || c.start < -0.02 || c.end > duration + 0.25 || c.end <= c.start) {
+      outOfBoundsCount += 1
+    }
+    if (i > 0) {
+      const prev = captions[i - 1]!
+      if (c.start < prev.start - 0.01) nonMonotonicCount += 1
+      if (c.start < prev.end - 0.08) overlapCount += 1
+    }
+  }
+  if (outOfBoundsCount > 0) {
+    issues.push({
+      code: 'TIMESTAMP_OUT_OF_BOUNDS',
+      severity: 'error',
+      message: `${outOfBoundsCount} legenda(s) possuem timestamps inválidos ou fora da duração real (${duration.toFixed(2)}s).`,
+    })
+  }
+  if (nonMonotonicCount > 0) {
+    issues.push({
+      code: 'NON_MONOTONIC_TIMESTAMPS',
+      severity: 'error',
+      message: `${nonMonotonicCount} legenda(s) quebram a ordem cronológica estrita.`,
+    })
+  }
+  if (overlapCount > 0) {
+    issues.push({
+      code: 'TIMESTAMP_OVERLAP',
+      severity: 'warning',
+      message: `${overlapCount} sobreposição(ões) temporal(is) entre legendas consecutivas.`,
+    })
+  }
+
+  // 2. Auditoria de cobertura da letra oficial + blocos contíguos de versos ausentes (introdução, meio, refrões, final)
+  if (hasOfficialLyrics) {
+    // Agrupa blocos contíguos de linhas ausentes para derivar janelas reais de busca entre âncoras vizinhas
+    let idx = 0
+    while (idx < lines.length) {
+      if (lines[idx]!.start != null && lines[idx]!.end != null) {
+        idx += 1
+        continue
+      }
+      const blockStartIdx = idx
+      while (idx < lines.length && (lines[idx]!.start == null || lines[idx]!.end == null)) {
+        idx += 1
+      }
+      const blockEndIdx = idx - 1
+      const missingBlock = lines.slice(blockStartIdx, blockEndIdx + 1)
+      const prevAnchored: AlignedLyricLine | null =
+        blockStartIdx > 0 ? lines[blockStartIdx - 1]! : null
+      const nextAnchored: AlignedLyricLine | null =
+        blockEndIdx + 1 < lines.length ? lines[blockEndIdx + 1]! : null
+
+      const winStart = prevAnchored?.end != null ? Math.max(0, prevAnchored.end - 1.5) : 0
+      const winEnd =
+        nextAnchored?.start != null ? Math.min(duration, nextAnchored.start + 1.5) : duration
+      const blockLineNums = missingBlock.map((l) => l.lineNumber)
+      const expectedTexts = missingBlock.map((l) => l.officialText)
+      const isOpeningBlock = blockStartIdx === 0
+      const isClosingBlock = blockEndIdx === lines.length - 1
+      const sectionsInBlock = [...new Set(missingBlock.map((l) => l.sectionTag).filter(Boolean))]
+      const mentionsChorus = sectionsInBlock.some((s) => /chorus|refr[aã]o|repeat|final/i.test(s))
+
+      if (isOpeningBlock) {
+        issues.push({
+          code: 'MISSING_OPENING_LYRICS',
+          severity: 'error',
+          startSec: roundTime(winStart, 2),
+          endSec: roundTime(winEnd, 2),
+          lineNumbers: blockLineNums,
+          message: `${missingBlock.length} verso(s) iniciais da letra oficial (${sectionsInBlock.join(', ') || 'abertura'}) não foram encontrados antes de ${nextAnchored?.start != null ? `${nextAnchored.start.toFixed(1)}s` : 'o fim da faixa'}.`,
+        })
+      } else if (isClosingBlock) {
+        issues.push({
+          code: 'MISSING_CLOSING_LYRICS',
+          severity: 'error',
+          startSec: roundTime(winStart, 2),
+          endSec: roundTime(winEnd, 2),
+          lineNumbers: blockLineNums,
+          message: `${missingBlock.length} verso(s) finais da letra oficial (${sectionsInBlock.join(', ') || 'encerramento'}) não foram encontrados após ${prevAnchored?.end != null ? `${prevAnchored.end.toFixed(1)}s` : '0s'}.`,
+        })
+      } else if (mentionsChorus || missingBlock.length >= 2) {
+        issues.push({
+          code: 'OMITTED_CHORUS_OR_SECTION',
+          severity: 'error',
+          startSec: roundTime(winStart, 2),
+          endSec: roundTime(winEnd, 2),
+          lineNumbers: blockLineNums,
+          message: `Bloco ausente de ${missingBlock.length} verso(s) (${sectionsInBlock.join(', ') || 'seção intermediária'}) entre ${winStart.toFixed(1)}s e ${winEnd.toFixed(1)}s.`,
+        })
+      }
+
+      if (winEnd - winStart >= 1.5) {
+        retryWindows.push({
+          startSec: winStart,
+          endSec: winEnd,
+          reason: isOpeningBlock
+            ? `Recuperar ${missingBlock.length} verso(s) iniciais ausentes antes de ${winEnd.toFixed(1)}s`
+            : isClosingBlock
+              ? `Recuperar ${missingBlock.length} verso(s) finais ausentes após ${winStart.toFixed(1)}s`
+              : `Recuperar ${missingBlock.length} verso(s) ausentes em ${winStart.toFixed(1)}s–${winEnd.toFixed(1)}s`,
+          expectedLines: expectedTexts,
+          useVocalIsolation: true,
+          preferHighAccuracyModel: true,
+        })
+      }
+    }
+
+    // Verifica linhas alinhadas porém com baixa confiança (candidatas a refinamento direcionado)
+    if (lowConfMatchedLines.length > 0) {
+      for (const lc of lowConfMatchedLines) {
+        if (lc.start != null && lc.end != null) {
+          retryWindows.push({
+            startSec: Math.max(0, lc.start - 2.5),
+            endSec: Math.min(duration, lc.end + 2.5),
+            reason: `Refinar verso #${lc.lineNumber} com confiança baixa (${Math.round(lc.confidence * 100)}%)`,
+            expectedLines: [lc.officialText],
+            useVocalIsolation: true,
+            preferHighAccuracyModel: true,
+          })
+        }
+      }
+    }
+
+    if (lyricsCoverageRatio < 0.85) {
+      issues.push({
+        code: 'LOW_LYRICS_COVERAGE',
+        severity: 'error',
+        message: `Cobertura da letra oficial insuficiente: ${matchedLines.length}/${totalOfficialLines} versos alinhados (${Math.round(lyricsCoverageRatio * 100)}%, mínimo esperado 85%).`,
+      })
+    } else if (unmatchedLines.length > 0) {
+      issues.push({
+        code: 'LOW_LYRICS_COVERAGE',
+        severity: 'warning',
+        message: `${unmatchedLines.length} de ${totalOfficialLines} verso(s) da letra oficial ficaram sem correspondência acústica direta.`,
+      })
+    }
+
+    if (
+      matchedLines.length > 0 &&
+      lowConfMatchedLines.length / matchedLines.length > 0.35
+    ) {
+      issues.push({
+        code: 'HIGH_LOW_CONFIDENCE_RATIO',
+        severity: 'warning',
+        message: `${lowConfMatchedLines.length}/${matchedLines.length} versos alinhados apresentam confiança reduzida.`,
+      })
+    }
+  }
+
+  // 3. Correspondência entre atividade vocal independente (acústica) e legendas
+  for (const vreg of acousticVocals) {
+    const regDur = vreg.endSec - vreg.startSec
+    if (regDur < 2.2) continue
+    let coveredByCap = 0
+    for (const c of captions) {
+      coveredByCap += overlapSec(vreg.startSec, vreg.endSec, c.start, c.end)
+    }
+    const coverageRatio = coveredByCap / Math.max(0.1, regDur)
+    // Região vocal acústica forte (>= 2.5s, score >= 0.64) quase totalmente sem legendas!
+    if (coverageRatio < 0.25 && vreg.vocalScore >= 0.64 && regDur >= 2.5 && !vreg.hasWordlessVocal) {
+      const reason = `Atividade vocal acústica forte (${Math.round(vreg.vocalScore * 100)}%) detectada entre ${vreg.startSec.toFixed(1)}s e ${vreg.endSec.toFixed(1)}s sem legendas alinhadas.`
+      uncaptionedVocalWindows.push({
+        startSec: roundTime(vreg.startSec, 2),
+        endSec: roundTime(vreg.endSec, 2),
+        vocalScore: roundTime(vreg.vocalScore, 3),
+        reason,
+      })
+      issues.push({
+        code: 'VOCAL_ACTIVITY_WITHOUT_CAPTIONS',
+        severity: hasOfficialLyrics && unmatchedLines.length > 0 ? 'error' : 'warning',
+        startSec: roundTime(vreg.startSec, 2),
+        endSec: roundTime(vreg.endSec, 2),
+        message: reason,
+      })
+      retryWindows.push({
+        startSec: Math.max(0, vreg.startSec - 2.0),
+        endSec: Math.min(duration, vreg.endSec + 2.0),
+        reason,
+        expectedLines: unmatchedLines.slice(0, 8).map((l) => l.officialText),
+        useVocalIsolation: true,
+        preferHighAccuracyModel: true,
+      })
+    }
+  }
+
+  // 4. Duração real da introdução vs. entrada vocal medida
+  if (
+    firstAcousticVocalSec != null &&
+    firstCaptionStartSec != null &&
+    firstCaptionStartSec - firstAcousticVocalSec >= 6.0 &&
+    (unmatchedLines.some((l) => l.lineNumber <= 5) ||
+      uncaptionedVocalWindows.some((w) => w.startSec < firstCaptionStartSec - 2.0))
+  ) {
+    issues.push({
+      code: 'INTRO_VOCAL_MISMATCH',
+      severity: 'error',
+      startSec: Math.max(0, firstAcousticVocalSec - 2.0),
+      endSec: firstCaptionStartSec,
+      message: `Início do canto desalinhado: atividade vocal acústica começa em ~${firstAcousticVocalSec.toFixed(1)}s, mas a primeira legenda só aparece em ${firstCaptionStartSec.toFixed(1)}s.`,
+    })
+  }
+
+  // 5. Presença de canto até o encerramento da música
+  if (
+    lastAcousticVocalSec != null &&
+    lastCaptionEndSec != null &&
+    lastAcousticVocalSec - lastCaptionEndSec >= 6.0 &&
+    unmatchedLines.some((l) => l.lineNumber >= Math.max(1, totalOfficialLines - 4))
+  ) {
+    issues.push({
+      code: 'ENDING_VOCAL_MISMATCH',
+      severity: 'error',
+      startSec: lastCaptionEndSec,
+      endSec: Math.min(duration, lastAcousticVocalSec + 2.0),
+      message: `Canto próximo ao final (~${lastAcousticVocalSec.toFixed(1)}s) sem legendas alinhadas após ${lastCaptionEndSec.toFixed(1)}s.`,
+    })
+  }
+
+  // 6. Auditoria de cortes naturais (trechos vocais classificados como instrumentais + continuidade temporal)
+  const plannedCuts = input.plannedCuts ?? []
+  if (plannedCuts.length > 0) {
+    let totalCovered = 0
+    for (let i = 0; i < plannedCuts.length; i += 1) {
+      const cut = plannedCuts[i]!
+      totalCovered += Math.max(0, cut.editEndSec - cut.editStartSec)
+      if (i > 0 && Math.abs(cut.editStartSec - plannedCuts[i - 1]!.editEndSec) > 0.08) {
+        issues.push({
+          code: 'CUT_TEMPORAL_DISCONTINUITY',
+          severity: 'error',
+          startSec: plannedCuts[i - 1]!.editEndSec,
+          endSec: cut.editStartSec,
+          message: `Descontinuidade temporal entre corte #${i} (${plannedCuts[i - 1]!.editEndSec.toFixed(2)}s) e corte #${i + 1} (${cut.editStartSec.toFixed(2)}s).`,
+        })
+      }
+      if (!cut.requiresLipSync) {
+        // Verifica se corte classificado como instrumental na verdade contém legenda ou atividade vocal forte
+        const cutDur = Math.max(0.1, cut.editEndSec - cut.editStartSec)
+        const capOverlap = captions.reduce(
+          (acc, c) => acc + overlapSec(cut.editStartSec, cut.editEndSec, c.start, c.end),
+          0,
+        )
+        const vocalOverlap = acousticVocals.reduce(
+          (acc, v) =>
+            v.vocalScore >= 0.68
+              ? acc + overlapSec(cut.editStartSec, cut.editEndSec, v.startSec, v.endSec)
+              : acc,
+          0,
+        )
+        if (capOverlap >= 1.2 || vocalOverlap / cutDur >= 0.55) {
+          issues.push({
+            code: 'VOCAL_CLASSIFIED_AS_INSTRUMENTAL',
+            severity: capOverlap >= 1.2 ? 'error' : 'warning',
+            startSec: cut.editStartSec,
+            endSec: cut.editEndSec,
+            message: `Corte #${cut.sceneNumber} (${cut.editStartSec.toFixed(1)}s–${cut.editEndSec.toFixed(1)}s) foi classificado como instrumental, mas apresenta atividade vocal relevante.`,
+          })
+        }
+      }
+    }
+    if (Math.abs(duration - totalCovered) > 0.15) {
+      issues.push({
+        code: 'CUT_TEMPORAL_DISCONTINUITY',
+        severity: 'error',
+        message: `Cortes cobrem ${totalCovered.toFixed(2)}s de ${duration.toFixed(2)}s totais da faixa master.`,
+      })
+    }
+  }
+
+  // Escalonamento para faixa completa se a cobertura geral for muito baixa (< 65%)
+  const mergedRetries = mergeRetryWindows(retryWindows, duration)
+  if (hasOfficialLyrics && lyricsCoverageRatio < 0.65) {
+    mergedRetries.unshift({
+      startSec: 0,
+      endSec: duration,
+      reason: `Cobertura global baixa (${Math.round(lyricsCoverageRatio * 100)}%) — escalonando retranscrição completa em alta precisão com isolamento vocal.`,
+      expectedLines: unmatchedLines.map((l) => l.officialText),
+      useVocalIsolation: true,
+      preferHighAccuracyModel: true,
+      fullTrackEscalation: true,
+    })
+  }
+
+  const errorCount = issues.filter((i) => i.severity === 'error').length
+  const warningCount = issues.filter((i) => i.severity === 'warning').length
+  const passed = errorCount === 0
+
+  let score = 100
+  if (hasOfficialLyrics) {
+    score -= Math.round((1 - lyricsCoverageRatio) * 55)
+  }
+  score -= errorCount * 14
+  score -= warningCount * 4
+  score = Math.max(0, Math.min(100, score))
+
+  const summary = passed
+    ? hasOfficialLyrics
+      ? `QC musical aprovado (${score}/100): ${matchedLines.length}/${totalOfficialLines} versos alinhados (${Math.round(lyricsCoverageRatio * 100)}%), início vocal em ${firstCaptionStartSec != null ? `${firstCaptionStartSec.toFixed(2)}s` : '—'}.`
+      : `QC musical aprovado (${score}/100): ${captions.length} trecho(s) transcritos com continuidade validada.`
+    : `QC musical detectou ${errorCount} inconsistência(s) crítica(s) (${matchedLines.length}/${totalOfficialLines} versos alinhados · ${Math.round(lyricsCoverageRatio * 100)}%): ${issues
+      .filter((i) => i.severity === 'error')
+      .slice(0, 3)
+      .map((i) => i.message)
+      .join(' ')}`
+
+  return {
+    passed,
+    score,
+    masterDurationSec: roundTime(duration, 3),
+    totalOfficialLines,
+    matchedLinesCount: matchedLines.length,
+    unmatchedLinesCount: unmatchedLines.length,
+    lowConfidenceLinesCount: lowConfMatchedLines.length,
+    lyricsCoverageRatio,
+    firstCaptionStartSec,
+    lastCaptionEndSec,
+    firstAcousticVocalSec,
+    lastAcousticVocalSec,
+    uncaptionedVocalWindows,
+    issues,
+    recommendedRetryWindows: mergedRetries,
+    retryAttemptsExecuted: input.retryAttemptsExecuted ?? 0,
+    modelUsed: input.modelUsed ?? null,
+    vocalSeparationMode: input.vocalSeparationMode ?? null,
+    summary,
+  }
+}

@@ -1,13 +1,22 @@
 import type { MusicAnalysis, MusicCaption } from '../musicAnalysis'
-import { autoCutByVocals } from '../audio/vocalAutoCut'
+import { autoCutByVocals, type AcousticVocalEvidenceRegion } from '../audio/vocalAutoCut'
 import { clampTime, roundTime } from '../audio/time'
 import type { AiStudioIntervalClass } from './types'
+
+export type PlannedCutRecommendedVideoEngine =
+  | 'comfy_ltx_lipsync'
+  | 'comfy_ltx_band'
+  | 'google_flow_veo'
 
 export interface PlannedMusicCut {
   sceneNumber: number
   label: string
   intervalClass: AiStudioIntervalClass
   requiresLipSync: boolean
+  /** Motor de vídeo recomendado conforme a classificação musical (Canto -> LTX LipSync, Instrumental -> LTX Banda, Pausa/B-roll -> Flow/Veo). */
+  recommendedVideoEngine?: PlannedCutRecommendedVideoEngine
+  /** Evidência acústica vocal independente medida neste intervalo (0..1). */
+  acousticVocalScore?: number
   /** Fronteira exata na timeline principal (soma cobre [0, masterDurationSec] sem lacunas). */
   editStart: number
   editEnd: number
@@ -214,6 +223,7 @@ export function planNaturalMusicCuts(input: {
   analysis: MusicAnalysis
   masterDurationSec?: number
   captions?: MusicCaption[]
+  acousticVocalRegions?: AcousticVocalEvidenceRegion[] | null
   samples?: Float32Array | null
   minCutSec?: number
   maxCutSec?: number
@@ -238,6 +248,7 @@ export function planNaturalMusicCuts(input: {
   const maxSec = Math.max(minSec + 1, input.maxCutSec ?? 12)
   const maxMargin = clampTime(input.generationMarginSec ?? 1.15, 0, 3)
   const captions = input.captions ?? []
+  const acousticVocalRegions = input.acousticVocalRegions ?? []
 
   const effectiveAnalysis: MusicAnalysis =
     input.analysis.duration === duration
@@ -248,6 +259,7 @@ export function planNaturalMusicCuts(input: {
     minSec,
     maxSec,
     captions,
+    acousticVocalRegions,
     samples: input.samples ?? null,
   })
 
@@ -278,7 +290,23 @@ export function planNaturalMusicCuts(input: {
     const editorialSet = new Set(effectiveEditorialCues)
     const editorialLyricExcerpt = effectiveEditorialCues.map((c) => c.text.trim()).join('\n')
     const lyricExcerpt = editorialLyricExcerpt
-    const markedVocal = /\bcanto\b/i.test(seg.label) || overlappingCues.length > 0
+
+    // Avalia atividade vocal acústica independente neste corte — ausência de legenda não implica ausência de canto!
+    let weightedAcousticVocal = 0
+    let strongAcousticVocalSec = 0
+    for (const vr of acousticVocalRegions) {
+      const ov = Math.max(0, Math.min(editEnd, vr.endSec) - Math.max(editStart, vr.startSec))
+      if (ov > 0) {
+        weightedAcousticVocal += ov * vr.vocalScore
+        if (vr.vocalScore >= 0.64) strongAcousticVocalSec += ov
+      }
+    }
+    const acousticVocalScore = roundTime(
+      Math.min(1, weightedAcousticVocal / Math.max(0.05, editDuration)),
+      3,
+    )
+    const strongAcousticVocal = strongAcousticVocalSec / Math.max(0.05, editDuration) >= 0.42
+    const markedVocal = /\bcanto\b/i.test(seg.label) || overlappingCues.length > 0 || strongAcousticVocal
 
     const silenceSec = effectiveAnalysis.silence.reduce((acc, s) => {
       return acc + Math.max(0, Math.min(editEnd, s.end) - Math.max(editStart, s.start))
@@ -293,6 +321,11 @@ export function planNaturalMusicCuts(input: {
     }
 
     const requiresLipSync = intervalClass === 'lead_vocal'
+    const recommendedVideoEngine: PlannedCutRecommendedVideoEngine = requiresLipSync
+      ? 'comfy_ltx_lipsync'
+      : intervalClass === 'silence_ambience'
+        ? 'google_flow_veo'
+        : 'comfy_ltx_band'
     if (requiresLipSync) vocalCutCount += 1
     else instrumentalCount += 1
 
@@ -317,9 +350,14 @@ export function planNaturalMusicCuts(input: {
 
     cuts.push({
       sceneNumber: i + 1,
-      label: seg.label || `Corte ${i + 1}`,
+      label:
+        requiresLipSync && !/\bcanto\b/i.test(seg.label || '')
+          ? `Trecho ${i + 1} · Canto`
+          : seg.label || `Corte ${i + 1}`,
       intervalClass,
       requiresLipSync,
+      recommendedVideoEngine,
+      acousticVocalScore,
       editStart,
       editEnd,
       editDuration,

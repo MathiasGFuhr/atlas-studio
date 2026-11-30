@@ -194,7 +194,12 @@ export function analyzeMusic(samples: Float32Array, sampleRate: number): MusicAn
   })
 
   const sorted = [...smoothed].sort((a, b) => a - b)
-  const silenceThreshold = Math.max(0.008, percentile(sorted, 0.12) * 1.8)
+  const p10 = percentile(sorted, 0.1)
+  const p90 = percentile(sorted, 0.9)
+  // Silêncio real nunca ultrapassa ~-31 dBFS (0.026 RMS) em masters musicais;
+  // evita classificar uma introdução ou verso inteiro de banda cheia (~0.08–0.11 RMS) como "silêncio".
+  const maxTrueSilenceRms = Math.min(0.026, Math.max(0.01, p90 * 0.12))
+  const silenceThreshold = Math.max(0.006, Math.min(maxTrueSilenceRms, p10 * 1.45))
   const frameDuration = frameSize / sampleRate
   const duration = samples.length / sampleRate
 

@@ -1,4 +1,3 @@
-import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -11,6 +10,7 @@ import { logger } from '../logging/logger'
 import { resolveFfmpegPath } from '../audio/ffmpeg'
 import { decodeWavPcmStereoAndMono } from './AudioIngestionService'
 import type { AntigravityService } from '../antigravity/AntigravityService'
+import { silentProcessManager } from '../process/SilentProcessManager'
 
 /**
  * Serviço de Separação de Fontes e Diagnóstico de Ambiente Windows (Seções 7, 26 e 27).
@@ -31,53 +31,25 @@ export interface SeparatedStemsResult {
   detail: string
 }
 
-function runQuickCommand(
+async function runQuickCommand(
   cmd: string,
   args: string[],
   timeoutMs = 10_000,
   signal?: AbortSignal,
 ): Promise<{ code: number | null; stdout: string; stderr: string }> {
-  return new Promise((resolve) => {
-    if (signal?.aborted) {
-      resolve({ code: 1, stdout: '', stderr: 'aborted' })
-      return
-    }
-    const child = spawn(cmd, args, { windowsHide: true, shell: false })
-    let settled = false
-    let stdout = ''
-    let stderr = ''
-    const finish = (code: number | null) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      signal?.removeEventListener('abort', onAbort)
-      resolve({ code, stdout, stderr })
-    }
-    const onAbort = () => {
-      try {
-        child.kill('SIGKILL')
-      } catch {
-        try {
-          child.kill()
-        } catch {
-          /* ignore */
-        }
-      }
-      finish(1)
-    }
-    signal?.addEventListener('abort', onAbort, { once: true })
-    const timer = setTimeout(() => {
-      onAbort()
-    }, timeoutMs)
-    child.stdout?.on('data', (b: Buffer) => {
-      if (stdout.length < 64_000) stdout += b.toString('utf8')
-    })
-    child.stderr?.on('data', (b: Buffer) => {
-      if (stderr.length < 64_000) stderr += b.toString('utf8')
-    })
-    child.on('error', () => finish(1))
-    child.on('close', (code) => finish(code))
+  const isDemucs = args.some((a) => /demucs/i.test(a))
+  const res = await silentProcessManager.runManaged({
+    command: cmd,
+    args,
+    timeoutMs,
+    signal,
+    category: isDemucs ? 'python' : /ffmpeg/i.test(cmd) ? 'ffmpeg' : 'python',
+    label: isDemucs ? 'Python · Separação Demucs' : `Diagnóstico Ambiente (${path.basename(cmd)})`,
+    agentOrService: isDemucs ? 'Python / Demucs' : 'Diagnóstico Local',
+    trackInMonitor: isDemucs,
+    maxCaptureChars: 64_000,
   })
+  return { code: res.code, stdout: res.stdout, stderr: res.stderr }
 }
 
 async function resolvePythonExecutable(): Promise<{ command: string; prefix: string[]; path: string } | null> {
@@ -92,19 +64,17 @@ async function resolvePythonExecutable(): Promise<{ command: string; prefix: str
     }
   }
 
-  // 2) Verifica Python do sistema via `where` (ignorando stub da Microsoft Store)
-  const finder = process.platform === 'win32' ? 'where' : 'which'
+  // 2) Verifica Python do sistema via `where.exe` silencioso (ignorando stub da Microsoft Store)
   for (const [name, prefix] of [
     ['py', ['-3']],
     ['python', []],
     ['python3', []],
   ] as const) {
-    const res = await runQuickCommand(finder, [name], 5_000)
-    const found = res.stdout
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .find((l) => Boolean(l) && !l.toLowerCase().includes('windowsapps'))
-    if (res.code === 0 && found) {
+    const found = await silentProcessManager.findExecutableOnPath([name], {
+      timeoutMs: 5_000,
+      ignoreWindowsApps: true,
+    })
+    if (found) {
       return { command: found, prefix: [...prefix], path: found }
     }
   }

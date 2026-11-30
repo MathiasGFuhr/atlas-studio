@@ -61,7 +61,7 @@ export interface VocalAlignmentResult {
 
 const HALLUCINATION_REGEX =
   /amara\.org|legendas?\s+(pela|por)|subtitles?\s+by|thanks\s+for\s+watching|obrigad[oa]\s+por\s+assistir|inscreva-se|www\.|transcri[çc][ãa]o\s+e\s+pela/i
-const NON_LYRIC_ONLY_REGEX = /^[\s♪♫♬♩\[\]()*_.,!?:;-]*(m[uú]sica|music|instrumental|aplausos|applause|sil[eê]ncio|silence)?[\s♪♫♬♩\[\]()*_.,!?:;-]*$/i
+const NON_LYRIC_ONLY_REGEX = /^[\s♪♫♬♩[\]()*_.,!?:;-]*(m[uú]sica|music|instrumental|aplausos|applause|sil[eê]ncio|silence)?[\s♪♫♬♩[\]()*_.,!?:;-]*$/i
 const VOCALIZATION_TEXT_REGEX = /\b(o+h+|a+h+|u+h+|e+h+|y+e+a+h+|w+o+a+h+|h+e+y+|l+a+|n+a+|aleluia|hallelujah|am[eé]m|amen|gl[oó]ria)\b/i
 
 export function sanitizeMusicCaptions(captions: MusicCaption[], durationSec: number): MusicCaption[] {
