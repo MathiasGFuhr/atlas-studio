@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import path from 'node:path'
 import { getDb } from '../db/database'
 import type {
   AiStudioApproval,
@@ -6,6 +7,7 @@ import type {
   AiStudioAutonomyLevel,
   AiStudioCostLedgerEntry,
   AiStudioDecisionEvent,
+  AiStudioGenerationReferenceAuditRecord,
   AiStudioMemoryItem,
   AiStudioProductionFormat,
   AiStudioProductionState,
@@ -14,16 +16,35 @@ import type {
   AiStudioSceneAssetRecord,
   AiStudioSceneAssetRole,
   ArtistBandMember,
+  ArtistEquipmentReference,
+  ArtistFormationType,
   ArtistIdentityProfile,
+  ArtistMusicalIdentity,
+  ArtistProductionEvaluation,
+  ArtistReferenceAssetRecord,
+  ArtistSheetInterpretationReport,
+  ArtistTattooSpec,
+  ArtistWardrobePreferences,
   CostLedgerStatus,
   CreativeConceptProposal,
   PersonalMemoryScope,
   PersonalMemoryStatus,
   ResearchReferenceRecord,
+  SentFlowReferenceAuditEntry,
   VisualBibleDocument,
 } from '../../shared/aiStudio/types'
 import { mapRunStatusToProductionState } from '../../shared/aiStudio/types'
+import {
+  collectAllArtistImagePathKeys,
+  enforcePermanentCharacterSheetProtection,
+  normalizeArtistIdentityProfile,
+} from '../../shared/aiStudio/artistIdentityContinuity'
 import type { VisualDependencyGraphState } from '../../shared/aiStudio/visualDependencyEngine'
+import type {
+  AiStudioProductionConsumptionSummary,
+  ReferenceBatchRecord,
+  SceneFrameBatchRecord,
+} from '../../shared/aiStudio/ipcTypes'
 import type { EditorAspect, EditorTimeline } from '../../shared/editor/types'
 import { normalizeTimeline } from '../../shared/editor/timelineOps'
 
@@ -110,9 +131,33 @@ export const aiStudioRepository = {
     ownerUserId?: string
     channelId: string
     stageName: string
+    formationType?: ArtistFormationType
+    primaryOfficialImagePath?: string | null
+    permanentCharacterSheetPath?: string | null
+    permanentCharacterSheetLocked?: boolean
+    permanentCharacterSheetHistory?: ArtistReferenceAssetRecord[]
+    permanentBandSheetPath?: string | null
+    permanentBandSheetLocked?: boolean
+    permanentBandSheetHistory?: ArtistReferenceAssetRecord[]
+    characterSheetAnalysis?: ArtistSheetInterpretationReport | null
+    bandSheetAnalysis?: ArtistSheetInterpretationReport | null
+    explicitUserCharacterSheetReplace?: boolean
+    explicitUserBandSheetReplace?: boolean
+    actor?: 'user' | 'automated_pipeline'
+    facialReferencePaths?: string[]
+    bodyReferencePaths?: string[]
+    bandGroupReferencePaths?: string[]
     facialIdentityNotes?: string
     bodyAndAgeNotes?: string
+    immutablePhysicalTraits?: string
     distinctiveMarks?: string
+    tattoos?: ArtistTattooSpec[]
+    musicalIdentity?: ArtistMusicalIdentity
+    wardrobePreferences?: ArtistWardrobePreferences
+    referenceInstruments?: ArtistEquipmentReference[]
+    referenceMicrophones?: ArtistEquipmentReference[]
+    officialReferenceAssets?: ArtistReferenceAssetRecord[]
+    productionEvaluations?: ArtistProductionEvaluation[]
     basePhotoPaths?: string[]
     bandMembers?: ArtistBandMember[]
     durablePreferences?: string[]
@@ -120,11 +165,118 @@ export const aiStudioRepository = {
     const db = getDb()
     const now = new Date().toISOString()
     const owner = input.ownerUserId?.trim() || 'local_default'
-    const existing = db
-      .prepare('SELECT id, created_at FROM artist_profiles WHERE channel_id = ?')
-      .get(input.channelId.trim()) as { id: string; created_at: string } | undefined
-    const id = existing?.id ?? randomUUID()
-    const createdAt = existing?.created_at ?? now
+    const existingRow = db
+      .prepare('SELECT * FROM artist_profiles WHERE channel_id = ?')
+      .get(input.channelId.trim()) as Record<string, unknown> | undefined
+    const existingProfile = existingRow ? mapArtistProfileRow(existingRow) : null
+    const id = existingProfile?.id ?? randomUUID()
+    const createdAt = existingProfile?.createdAt ?? now
+
+    const mergedRaw: ArtistIdentityProfile = {
+      id,
+      ownerUserId: owner,
+      channelId: input.channelId.trim(),
+      stageName: input.stageName.trim(),
+      formationType: input.formationType ?? existingProfile?.formationType,
+      primaryOfficialImagePath:
+        input.primaryOfficialImagePath !== undefined
+          ? input.primaryOfficialImagePath
+          : existingProfile?.primaryOfficialImagePath,
+      permanentCharacterSheetPath:
+        input.permanentCharacterSheetPath !== undefined
+          ? input.permanentCharacterSheetPath
+          : existingProfile?.permanentCharacterSheetPath,
+      permanentCharacterSheetLocked:
+        input.permanentCharacterSheetLocked ?? existingProfile?.permanentCharacterSheetLocked,
+      permanentCharacterSheetHistory:
+        input.permanentCharacterSheetHistory ?? existingProfile?.permanentCharacterSheetHistory ?? [],
+      permanentBandSheetPath:
+        input.permanentBandSheetPath !== undefined
+          ? input.permanentBandSheetPath
+          : existingProfile?.permanentBandSheetPath,
+      permanentBandSheetLocked:
+        input.permanentBandSheetLocked ?? existingProfile?.permanentBandSheetLocked,
+      permanentBandSheetHistory:
+        input.permanentBandSheetHistory ?? existingProfile?.permanentBandSheetHistory ?? [],
+      characterSheetAnalysis:
+        input.characterSheetAnalysis !== undefined
+          ? input.characterSheetAnalysis
+          : (existingProfile?.characterSheetAnalysis ?? null),
+      bandSheetAnalysis:
+        input.bandSheetAnalysis !== undefined
+          ? input.bandSheetAnalysis
+          : (existingProfile?.bandSheetAnalysis ?? null),
+      referenceWardrobeIsPermanent: false,
+      facialReferencePaths: input.facialReferencePaths ?? existingProfile?.facialReferencePaths ?? [],
+      bodyReferencePaths: input.bodyReferencePaths ?? existingProfile?.bodyReferencePaths ?? [],
+      bandGroupReferencePaths:
+        input.bandGroupReferencePaths ?? existingProfile?.bandGroupReferencePaths ?? [],
+      facialIdentityNotes:
+        input.facialIdentityNotes !== undefined
+          ? input.facialIdentityNotes.trim()
+          : (existingProfile?.facialIdentityNotes ?? ''),
+      bodyAndAgeNotes:
+        input.bodyAndAgeNotes !== undefined
+          ? input.bodyAndAgeNotes.trim()
+          : (existingProfile?.bodyAndAgeNotes ?? ''),
+      immutablePhysicalTraits:
+        input.immutablePhysicalTraits !== undefined
+          ? input.immutablePhysicalTraits.trim()
+          : existingProfile?.immutablePhysicalTraits,
+      distinctiveMarks:
+        input.distinctiveMarks !== undefined
+          ? input.distinctiveMarks.trim()
+          : (existingProfile?.distinctiveMarks ?? ''),
+      tattoos: input.tattoos ?? existingProfile?.tattoos,
+      musicalIdentity: input.musicalIdentity ?? existingProfile?.musicalIdentity,
+      wardrobePreferences: input.wardrobePreferences ?? existingProfile?.wardrobePreferences,
+      referenceInstruments: input.referenceInstruments ?? existingProfile?.referenceInstruments ?? [],
+      referenceMicrophones: input.referenceMicrophones ?? existingProfile?.referenceMicrophones ?? [],
+      officialReferenceAssets:
+        input.officialReferenceAssets ?? existingProfile?.officialReferenceAssets ?? [],
+      productionEvaluations:
+        input.productionEvaluations ?? existingProfile?.productionEvaluations ?? [],
+      basePhotoPaths: input.basePhotoPaths ?? existingProfile?.basePhotoPaths ?? [],
+      bandMembers: input.bandMembers ?? existingProfile?.bandMembers ?? [],
+      durablePreferences: input.durablePreferences ?? existingProfile?.durablePreferences ?? [],
+      createdAt,
+      updatedAt: now,
+    }
+
+    const guarded = enforcePermanentCharacterSheetProtection(existingProfile, mergedRaw, {
+      explicitUserCharacterSheetReplace: input.explicitUserCharacterSheetReplace,
+      explicitUserBandSheetReplace: input.explicitUserBandSheetReplace,
+      actor: input.actor,
+    })
+    if (guarded.blockedAutoReplace && input.actor === 'automated_pipeline') {
+      throw new Error(guarded.reason || 'CHARACTER_SHEET_AUTO_REPLACE_FORBIDDEN')
+    }
+    const finalProfile = guarded.profile
+
+    const extendedPayload = {
+      formationType: finalProfile.formationType,
+      primaryOfficialImagePath: finalProfile.primaryOfficialImagePath ?? null,
+      permanentCharacterSheetPath: finalProfile.permanentCharacterSheetPath ?? null,
+      permanentCharacterSheetLocked: finalProfile.permanentCharacterSheetLocked ?? false,
+      permanentCharacterSheetHistory: finalProfile.permanentCharacterSheetHistory ?? [],
+      permanentBandSheetPath: finalProfile.permanentBandSheetPath ?? null,
+      permanentBandSheetLocked: finalProfile.permanentBandSheetLocked ?? false,
+      permanentBandSheetHistory: finalProfile.permanentBandSheetHistory ?? [],
+      characterSheetAnalysis: finalProfile.characterSheetAnalysis ?? null,
+      bandSheetAnalysis: finalProfile.bandSheetAnalysis ?? null,
+      referenceWardrobeIsPermanent: false as const,
+      facialReferencePaths: finalProfile.facialReferencePaths ?? [],
+      bodyReferencePaths: finalProfile.bodyReferencePaths ?? [],
+      bandGroupReferencePaths: finalProfile.bandGroupReferencePaths ?? [],
+      immutablePhysicalTraits: finalProfile.immutablePhysicalTraits ?? '',
+      tattoos: finalProfile.tattoos ?? [],
+      musicalIdentity: finalProfile.musicalIdentity,
+      wardrobePreferences: finalProfile.wardrobePreferences,
+      referenceInstruments: finalProfile.referenceInstruments ?? [],
+      referenceMicrophones: finalProfile.referenceMicrophones ?? [],
+      officialReferenceAssets: finalProfile.officialReferenceAssets ?? [],
+      productionEvaluations: finalProfile.productionEvaluations ?? [],
+    }
 
     db.prepare(
       `INSERT OR REPLACE INTO artist_profiles (
@@ -133,19 +285,27 @@ export const aiStudioRepository = {
          created_at, updated_at
        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
-      id,
+      finalProfile.id,
       owner,
-      input.channelId.trim(),
-      input.stageName.trim(),
-      input.facialIdentityNotes?.trim() ?? '',
-      input.bodyAndAgeNotes?.trim() ?? '',
-      input.distinctiveMarks?.trim() ?? '',
-      JSON.stringify(input.basePhotoPaths ?? []),
-      JSON.stringify(input.bandMembers ?? []),
-      JSON.stringify(input.durablePreferences ?? []),
+      finalProfile.channelId,
+      finalProfile.stageName,
+      finalProfile.facialIdentityNotes,
+      finalProfile.bodyAndAgeNotes,
+      finalProfile.distinctiveMarks,
+      JSON.stringify(finalProfile.basePhotoPaths),
+      JSON.stringify(finalProfile.bandMembers),
+      JSON.stringify(finalProfile.durablePreferences),
       createdAt,
       now,
     )
+    try {
+      db.prepare('UPDATE artist_profiles SET identity_payload_json = ? WHERE id = ?').run(
+        JSON.stringify(extendedPayload),
+        finalProfile.id,
+      )
+    } catch {
+      /* compatibilidade com bancos anteriores à v65 */
+    }
     db.persist()
     return this.getArtistProfileByChannel(input.channelId, owner)!
   },
@@ -162,19 +322,221 @@ export const aiStudioRepository = {
       )
       .get(channelId.trim(), owner) as Record<string, unknown> | undefined
     if (!row) return null
+    return mapArtistProfileRow(row)
+  },
+
+  listAllArtistProfiles(ownerUserId?: string): ArtistIdentityProfile[] {
+    const rows = (
+      ownerUserId
+        ? getDb()
+          .prepare(
+            `SELECT * FROM artist_profiles
+               WHERE COALESCE(owner_user_id, 'local_default') = ?
+               ORDER BY stage_name ASC`,
+          )
+          .all(ownerUserId.trim() || 'local_default')
+        : getDb().prepare('SELECT * FROM artist_profiles ORDER BY stage_name ASC').all()
+    ) as Array<Record<string, unknown>>
+    return rows.map(mapArtistProfileRow)
+  },
+
+  isKnownArtistIdentityImagePath(candidatePath: string): boolean {
+    if (!candidatePath?.trim()) return false
+    const target = path.resolve(candidatePath).replace(/\//g, '\\').replace(/\\+/g, '\\').toLowerCase()
+    try {
+      const profiles = this.listAllArtistProfiles()
+      for (const profile of profiles) {
+        if (collectAllArtistImagePathKeys(profile).has(target)) return true
+      }
+      const channels = getDb()
+        .prepare('SELECT folder_path FROM channels WHERE folder_path IS NOT NULL AND TRIM(folder_path) != ""')
+        .all() as Array<{ folder_path: string }>
+      for (const ch of channels) {
+        const root = path.resolve(ch.folder_path).replace(/\//g, '\\').replace(/\\+/g, '\\').toLowerCase() + '\\'
+        if (target.startsWith(root)) return true
+      }
+    } catch {
+      /* tabela ainda não inicializada */
+    }
+    return false
+  },
+
+  saveGenerationReferenceAudit(input: {
+    ownerUserId?: string
+    projectId: string
+    runId: string
+    channelId?: string | null
+    artistProfileId?: string | null
+    requestId: string
+    targetKind: 'reference_image' | 'scene_frame'
+    targetRefOrSceneId: string
+    provider?: string
+    referencesSent: SentFlowReferenceAuditEntry[]
+    crossArtistCheckPassed: boolean
+    officialPriorityEnforced: boolean
+    missingMandatoryWarnings?: string[]
+  }): AiStudioGenerationReferenceAuditRecord {
+    const db = getDb()
+    const id = `refaud_${randomUUID()}`
+    const now = new Date().toISOString()
+    const owner = input.ownerUserId?.trim() || 'local_default'
+    try {
+      db.prepare(
+        `INSERT INTO ai_studio_generation_reference_audits (
+           id, owner_user_id, project_id, run_id, channel_id, artist_profile_id, request_id,
+           target_kind, target_ref_or_scene_id, provider, references_sent_json,
+           cross_artist_check_passed, official_priority_enforced, missing_mandatory_warnings_json, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        id,
+        owner,
+        input.projectId.trim(),
+        input.runId.trim(),
+        input.channelId?.trim() || null,
+        input.artistProfileId?.trim() || null,
+        input.requestId.trim(),
+        input.targetKind,
+        input.targetRefOrSceneId.trim(),
+        input.provider?.trim() || 'google_flow_flowpilot',
+        JSON.stringify(input.referencesSent ?? []),
+        input.crossArtistCheckPassed ? 1 : 0,
+        input.officialPriorityEnforced ? 1 : 0,
+        JSON.stringify(input.missingMandatoryWarnings ?? []),
+        now,
+      )
+      db.persist()
+    } catch {
+      /* compatibilidade com bancos anteriores à v65 */
+    }
     return {
-      id: String(row.id),
-      ownerUserId: String(row.owner_user_id ?? 'local_default'),
-      channelId: String(row.channel_id),
-      stageName: String(row.stage_name ?? ''),
-      facialIdentityNotes: String(row.facial_identity_notes ?? ''),
-      bodyAndAgeNotes: String(row.body_and_age_notes ?? ''),
-      distinctiveMarks: String(row.distinctive_marks ?? ''),
-      basePhotoPaths: parseJson<string[]>(String(row.base_photo_paths_json ?? '[]'), []),
-      bandMembers: parseJson<ArtistBandMember[]>(String(row.band_members_json ?? '[]'), []),
-      durablePreferences: parseJson<string[]>(String(row.durable_preferences_json ?? '[]'), []),
-      createdAt: String(row.created_at),
-      updatedAt: String(row.updated_at),
+      id,
+      ownerUserId: owner,
+      projectId: input.projectId.trim(),
+      runId: input.runId.trim(),
+      channelId: input.channelId?.trim() || null,
+      artistProfileId: input.artistProfileId?.trim() || null,
+      requestId: input.requestId.trim(),
+      targetKind: input.targetKind,
+      targetRefOrSceneId: input.targetRefOrSceneId.trim(),
+      provider: input.provider?.trim() || 'google_flow_flowpilot',
+      referencesSent: input.referencesSent ?? [],
+      crossArtistCheckPassed: input.crossArtistCheckPassed,
+      officialPriorityEnforced: input.officialPriorityEnforced,
+      missingMandatoryWarnings: input.missingMandatoryWarnings ?? [],
+      createdAt: now,
+    }
+  },
+
+  listGenerationReferenceAudits(filters: {
+    ownerUserId?: string
+    runId?: string
+    channelId?: string
+    limit?: number
+  }): AiStudioGenerationReferenceAuditRecord[] {
+    try {
+      const clauses: string[] = ['1=1']
+      const params: unknown[] = []
+      if (filters.ownerUserId) {
+        clauses.push("COALESCE(owner_user_id, 'local_default') = ?")
+        params.push(filters.ownerUserId.trim() || 'local_default')
+      }
+      if (filters.runId) {
+        clauses.push('run_id = ?')
+        params.push(filters.runId.trim())
+      }
+      if (filters.channelId) {
+        clauses.push('channel_id = ?')
+        params.push(filters.channelId.trim())
+      }
+      const limit = Math.max(1, Math.min(filters.limit ?? 50, 200))
+      const rows = getDb()
+        .prepare(
+          `SELECT * FROM ai_studio_generation_reference_audits
+           WHERE ${clauses.join(' AND ')}
+           ORDER BY created_at DESC
+           LIMIT ?`,
+        )
+        .all(...params, limit) as Array<Record<string, unknown>>
+      return rows.map((row) => ({
+        id: String(row.id),
+        ownerUserId: String(row.owner_user_id ?? 'local_default'),
+        projectId: String(row.project_id),
+        runId: String(row.run_id),
+        channelId: row.channel_id ? String(row.channel_id) : null,
+        artistProfileId: row.artist_profile_id ? String(row.artist_profile_id) : null,
+        requestId: String(row.request_id),
+        targetKind: row.target_kind === 'scene_frame' ? 'scene_frame' : 'reference_image',
+        targetRefOrSceneId: String(row.target_ref_or_scene_id ?? ''),
+        provider: String(row.provider ?? 'google_flow_flowpilot'),
+        referencesSent: parseJson<SentFlowReferenceAuditEntry[]>(
+          String(row.references_sent_json ?? '[]'),
+          [],
+        ),
+        crossArtistCheckPassed: Boolean(row.cross_artist_check_passed),
+        officialPriorityEnforced: Boolean(row.official_priority_enforced),
+        missingMandatoryWarnings: parseJson<string[]>(
+          String(row.missing_mandatory_warnings_json ?? '[]'),
+          [],
+        ),
+        createdAt: String(row.created_at),
+      }))
+    } catch {
+      return []
+    }
+  },
+
+  listArtistVisualBibles(channelId: string, ownerUserId = 'local_default'): VisualBibleDocument[] {
+    const owner = ownerUserId.trim() || 'local_default'
+    try {
+      const rows = getDb()
+        .prepare(
+          `SELECT vb.*
+           FROM ai_studio_visual_bibles vb
+           INNER JOIN ai_studio_runs r ON r.id = vb.run_id
+           LEFT JOIN projects p ON p.id = vb.project_id
+           WHERE (r.channel_id = ? OR p.channel_id = ?)
+             AND COALESCE(vb.owner_user_id, 'local_default') = ?
+           ORDER BY vb.created_at DESC
+           LIMIT 50`,
+        )
+        .all(channelId.trim(), channelId.trim(), owner) as Array<Record<string, unknown>>
+      return rows.map((row) => {
+        const parsed = parseJson<Partial<VisualBibleDocument>>(String(row.payload_json ?? '{}'), {})
+        return {
+          id: String(row.id),
+          ownerUserId: String(row.owner_user_id ?? owner),
+          runId: String(row.run_id),
+          projectId: String(row.project_id),
+          version: Number(row.version) || 1,
+          visualConceptSummary: typeof parsed.visualConceptSummary === 'string' ? parsed.visualConceptSummary : undefined,
+          geographyAndFloorPlan: String(parsed.geographyAndFloorPlan ?? row.geography_and_floor_plan ?? ''),
+          materialsAndPalette: Array.isArray(parsed.materialsAndPalette) ? parsed.materialsAndPalette : [],
+          lightingDirection: String(parsed.lightingDirection ?? row.lighting_direction ?? ''),
+          plausibleOpticsAndFramings: Array.isArray(parsed.plausibleOpticsAndFramings)
+            ? parsed.plausibleOpticsAndFramings
+            : [],
+          wardrobeByRole:
+            parsed.wardrobeByRole && typeof parsed.wardrobeByRole === 'object' ? parsed.wardrobeByRole : {},
+          microphoneSpec: typeof parsed.microphoneSpec === 'string' ? parsed.microphoneSpec : undefined,
+          instrumentsAndLineupNote:
+            typeof parsed.instrumentsAndLineupNote === 'string' ? parsed.instrumentsAndLineupNote : undefined,
+          stagePositionsRule: String(parsed.stagePositionsRule ?? ''),
+          cameraRules: Array.isArray(parsed.cameraRules) ? parsed.cameraRules : [],
+          continuityRules: Array.isArray(parsed.continuityRules) ? parsed.continuityRules : undefined,
+          estimatedReferenceCreditsTotal:
+            typeof parsed.estimatedReferenceCreditsTotal === 'number'
+              ? parsed.estimatedReferenceCreditsTotal
+              : null,
+          plannedReferencesCount:
+            typeof parsed.plannedReferencesCount === 'number' ? parsed.plannedReferencesCount : undefined,
+          lockedReferenceIds: parseJson<string[]>(String(row.locked_reference_ids_json ?? '[]'), []),
+          approvedBy:
+            row.approved_by === 'user' || row.approved_by === 'delegated_ai' ? row.approved_by : null,
+          createdAt: String(row.created_at),
+        }
+      })
+    } catch {
+      return []
     }
   },
 
@@ -269,7 +631,7 @@ export const aiStudioRepository = {
         input.productionState ?? 'draft',
         input.lipsyncWorkflowPreset?.trim() || 'ltx-2.3',
         input.imageModel?.trim() || 'Nano Banana Pro',
-        input.brollModel?.trim() || 'Veo 3.1 - Lite [Lower Priority]',
+        input.brollModel !== undefined ? input.brollModel.trim() : '',
         input.officialLyrics ?? '',
         input.language?.trim() || 'pt',
         input.pilotMode ? 1 : 0,
@@ -308,7 +670,7 @@ export const aiStudioRepository = {
         : mapRunStatusToProductionState(status),
       lipsyncWorkflowPreset: row.lipsync_workflow_preset ? String(row.lipsync_workflow_preset) : 'ltx-2.3',
       imageModel: row.image_model ? String(row.image_model) : 'Nano Banana Pro',
-      brollModel: row.broll_model ? String(row.broll_model) : 'Veo 3.1 - Lite [Lower Priority]',
+      brollModel: row.broll_model ? String(row.broll_model) : '',
       officialLyrics: row.official_lyrics ? String(row.official_lyrics) : '',
       language: row.language ? String(row.language) : 'pt',
       pilotMode: Boolean(row.pilot_mode),
@@ -330,12 +692,12 @@ export const aiStudioRepository = {
     const rows = (
       ownerUserId
         ? getDb()
-            .prepare(
-              `SELECT id FROM ai_studio_runs
+          .prepare(
+            `SELECT id FROM ai_studio_runs
                WHERE COALESCE(owner_user_id, 'local_default') = ?
                ORDER BY updated_at DESC`,
-            )
-            .all(ownerUserId.trim())
+          )
+          .all(ownerUserId.trim())
         : getDb().prepare('SELECT id FROM ai_studio_runs ORDER BY updated_at DESC').all()
     ) as Array<{ id: string }>
     return rows.map((r) => this.getRun(r.id)).filter((r): r is AiStudioRun => Boolean(r))
@@ -371,6 +733,7 @@ export const aiStudioRepository = {
       'ai_studio_reference_graphs',
       'ai_studio_async_jobs',
       'ai_studio_scene_assets',
+      'ai_studio_generation_reference_audits',
     ] as const
     try {
       const db = getDb()
@@ -429,6 +792,9 @@ export const aiStudioRepository = {
   updateRunStatus(
     runId: string,
     patch: {
+      channelId?: string | null
+      trackId?: string | null
+      autonomyLevel?: AiStudioAutonomyLevel
       status?: AiStudioRunStatus
       productionState?: AiStudioProductionState
       lipsyncWorkflowPreset?: string
@@ -438,6 +804,7 @@ export const aiStudioRepository = {
       editorProjectId?: string | null
       approvedConceptId?: string | null
       activeVisualBibleVersion?: number | null
+      workspaceFolderPath?: string | null
       lastCheckpointStep?: string | null
       agentConversationId?: string | null
       errorMessage?: string | null
@@ -453,16 +820,22 @@ export const aiStudioRepository = {
     getDb()
       .prepare(
         `UPDATE ai_studio_runs
-         SET status = ?, approved_concept_id = ?, active_visual_bible_version = ?,
-             last_checkpoint_step = ?, agent_conversation_id = ?, error_message = ?, updated_at = ?
+         SET channel_id = ?, track_id = ?, autonomy_level = ?, status = ?, approved_concept_id = ?, active_visual_bible_version = ?,
+             workspace_folder_path = ?, last_checkpoint_step = ?, agent_conversation_id = ?, error_message = ?, updated_at = ?
          WHERE id = ?`,
       )
       .run(
+        patch.channelId !== undefined ? patch.channelId : current.channelId,
+        patch.trackId !== undefined ? patch.trackId : current.trackId,
+        patch.autonomyLevel !== undefined ? patch.autonomyLevel : current.autonomyLevel,
         nextStatus,
         patch.approvedConceptId !== undefined ? patch.approvedConceptId : current.approvedConceptId,
         patch.activeVisualBibleVersion !== undefined
           ? patch.activeVisualBibleVersion
           : current.activeVisualBibleVersion,
+        patch.workspaceFolderPath !== undefined
+          ? patch.workspaceFolderPath
+          : current.workspaceFolderPath,
         patch.lastCheckpointStep !== undefined
           ? patch.lastCheckpointStep
           : current.lastCheckpointStep,
@@ -485,7 +858,7 @@ export const aiStudioRepository = {
           nextProdState,
           patch.lipsyncWorkflowPreset ?? current.lipsyncWorkflowPreset ?? 'ltx-2.3',
           patch.imageModel ?? current.imageModel ?? 'Nano Banana Pro',
-          patch.brollModel ?? current.brollModel ?? 'Veo 3.1 - Lite [Lower Priority]',
+          patch.brollModel !== undefined ? patch.brollModel : (current.brollModel ?? ''),
           patch.officialLyrics !== undefined ? patch.officialLyrics : (current.officialLyrics ?? ''),
           patch.editorProjectId !== undefined ? patch.editorProjectId : (current.editorProjectId ?? null),
           runId,
@@ -698,13 +1071,19 @@ export const aiStudioRepository = {
     ownerUserId?: string
     runId: string
     projectId: string
+    visualConceptSummary?: string
     geographyAndFloorPlan: string
     materialsAndPalette: string[]
     lightingDirection: string
     plausibleOpticsAndFramings: string[]
     wardrobeByRole: Record<string, string>
+    microphoneSpec?: string
+    instrumentsAndLineupNote?: string
     stagePositionsRule?: string
     cameraRules?: string[]
+    continuityRules?: string[]
+    estimatedReferenceCreditsTotal?: number | null
+    plannedReferencesCount?: number
     lockedReferenceIds?: string[]
     approvedBy?: 'user' | 'delegated_ai' | null
   }): VisualBibleDocument {
@@ -722,13 +1101,25 @@ export const aiStudioRepository = {
       runId: input.runId,
       projectId: input.projectId,
       version,
+      ...(input.visualConceptSummary ? { visualConceptSummary: input.visualConceptSummary } : {}),
       geographyAndFloorPlan: input.geographyAndFloorPlan,
       materialsAndPalette: input.materialsAndPalette,
       lightingDirection: input.lightingDirection,
       plausibleOpticsAndFramings: input.plausibleOpticsAndFramings,
       wardrobeByRole: input.wardrobeByRole,
+      ...(input.microphoneSpec ? { microphoneSpec: input.microphoneSpec } : {}),
+      ...(input.instrumentsAndLineupNote ? { instrumentsAndLineupNote: input.instrumentsAndLineupNote } : {}),
       stagePositionsRule: input.stagePositionsRule ?? '',
       cameraRules: input.cameraRules ?? [],
+      ...(input.continuityRules && input.continuityRules.length > 0
+        ? { continuityRules: input.continuityRules }
+        : {}),
+      ...(input.estimatedReferenceCreditsTotal !== undefined
+        ? { estimatedReferenceCreditsTotal: input.estimatedReferenceCreditsTotal }
+        : {}),
+      ...(input.plannedReferencesCount !== undefined
+        ? { plannedReferencesCount: input.plannedReferencesCount }
+        : {}),
       lockedReferenceIds: input.lockedReferenceIds ?? [],
       approvedBy: input.approvedBy ?? null,
       createdAt: now,
@@ -902,19 +1293,153 @@ export const aiStudioRepository = {
     }
   },
 
-  listApprovalsByRun(runId: string, ownerUserId?: string): AiStudioApproval[] {
+  /**
+   * Garante um registro técnico interno (sem tetos financeiros ou limites manuais de quantidade)
+   * apenas para satisfazer a chave estrangeira `ai_studio_cost_ledger.approval_id` e manter 100%
+   * da telemetria financeira funcionando sem alterar registros históricos antigos de auditoria.
+   */
+  ensureRunExecutionLedgerAnchor(input: {
+    ownerUserId?: string
+    projectId: string
+    runId: string
+  }): AiStudioApproval {
+    const anchorId = `auto_ledger_${input.runId.trim()}`
+    const existing = this.getApproval(anchorId)
+    if (existing) return existing
+
+    const db = getDb()
+    const now = new Date().toISOString()
+    const owner = input.ownerUserId?.trim() || 'local_default'
+    db.prepare(
+      `INSERT OR IGNORE INTO ai_studio_approvals (
+         id, owner_user_id, run_id, project_id, concept_id, scope, allow_paid_generation,
+         max_flow_credits, max_runpod_usd, max_references, max_generated_images,
+         allowed_reference_ids_json, max_retries_per_scene, allowed_tools_json,
+         approved_by, created_at, revoked_at
+       ) VALUES (?, ?, ?, ?, NULL, 'full_pipeline', 1, NULL, NULL, NULL, NULL, '[]', 2, '["*"]', 'atlas_autonomous_telemetry', ?, NULL)`,
+    ).run(anchorId, owner, input.runId.trim(), input.projectId.trim(), now)
+    try {
+      db.prepare(
+        'UPDATE ai_studio_approvals SET max_veo_videos = NULL, max_comfy_jobs = NULL, allow_pilot_qc_delegation = 1 WHERE id = ?',
+      ).run(anchorId)
+    } catch {
+      /* compatibilidade anterior à v64 */
+    }
+    db.persist()
+    return this.getApproval(anchorId)!
+  },
+
+  listApprovalsByRun(
+    runId: string,
+    ownerUserId?: string,
+    opts?: { includeInternalTelemetry?: boolean },
+  ): AiStudioApproval[] {
+    const includeInternal = Boolean(opts?.includeInternalTelemetry)
+    const internalFilter = includeInternal ? '' : " AND COALESCE(approved_by, 'user') != 'atlas_autonomous_telemetry'"
     const rows = ownerUserId
       ? (getDb()
-          .prepare(
-            `SELECT id FROM ai_studio_approvals
-             WHERE run_id = ? AND COALESCE(owner_user_id, 'local_default') = ?
+        .prepare(
+          `SELECT id FROM ai_studio_approvals
+             WHERE run_id = ? AND COALESCE(owner_user_id, 'local_default') = ?${internalFilter}
              ORDER BY created_at ASC`,
-          )
-          .all(runId.trim(), ownerUserId.trim()) as Array<{ id: string }>)
+        )
+        .all(runId.trim(), ownerUserId.trim()) as Array<{ id: string }>)
       : (getDb()
-          .prepare('SELECT id FROM ai_studio_approvals WHERE run_id = ? ORDER BY created_at ASC')
-          .all(runId.trim()) as Array<{ id: string }>)
+        .prepare(
+          `SELECT id FROM ai_studio_approvals
+             WHERE run_id = ?${internalFilter}
+             ORDER BY created_at ASC`,
+        )
+        .all(runId.trim()) as Array<{ id: string }>)
     return rows.map((r) => this.getApproval(String(r.id))!).filter(Boolean)
+  },
+
+  /**
+   * Resumo consolidado de monitoramento financeiro e recursos de toda a produção (inclui histórico legado + novas gerações).
+   * Usado estritamente para telemetria e visibilidade ao usuário — nunca como teto artificial de bloqueio.
+   */
+  getRunConsumptionSummary(
+    runId: string,
+    opts?: { flowBalanceCredits?: number | null; regenerationsCount?: number },
+  ): AiStudioProductionConsumptionSummary {
+    const entries = this.listCostLedgerByRun(runId)
+    const legacyAuditApprovalsCount = this.listApprovalsByRun(runId, undefined, {
+      includeInternalTelemetry: false,
+    }).length
+
+    let flowCreditsConsumed = 0
+    let flowCreditsReserved = 0
+    let flowUpscaleCredits = 0
+    let imagesGeneratedCount = 0
+    let videosGeneratedCount = 0
+    let comfyJobsCount = 0
+    let gpuSecondsTotal = 0
+    let runpodUsdConsumed = 0
+    let runpodUsdReserved = 0
+    let uncertainJobsCount = 0
+    let ledgerRegenerationsCount = 0
+
+    for (const entry of entries) {
+      if (entry.status === 'released') continue
+      const credits = entry.actualCredits ?? entry.reservedCredits ?? 0
+      const usd = entry.actualUsd ?? entry.reservedUsd ?? 0
+      const meta = (entry.metadata ?? {}) as Record<string, unknown>
+      if (meta.isRegeneration === true || Number(meta.attemptNumber ?? 0) > 1) {
+        ledgerRegenerationsCount += 1
+      }
+
+      if (entry.status === 'committed') {
+        flowCreditsConsumed += credits
+        runpodUsdConsumed += usd
+      } else {
+        flowCreditsReserved += credits
+        runpodUsdReserved += usd
+      }
+      if (entry.status === 'uncertain_needs_reconciliation') {
+        uncertainJobsCount += 1
+      }
+
+      const rawUpscale = Number(meta.actualUpscaleCredits ?? meta.upscaleCredits ?? meta.estimatedUpscaleCredits ?? 0)
+      if (Number.isFinite(rawUpscale) && rawUpscale > 0) {
+        flowUpscaleCredits += rawUpscale
+      }
+
+      const rawGpuSec = Number(meta.gpuSeconds ?? meta.gpuRuntimeSec ?? meta.runtimeSec ?? 0)
+      if (Number.isFinite(rawGpuSec) && rawGpuSec > 0) {
+        gpuSecondsTotal += rawGpuSec
+      }
+
+      if (entry.toolName === 'flow_generate_image') {
+        imagesGeneratedCount += Math.max(1, entry.generatedImagesCount || 0)
+      } else if (entry.toolName === 'flow_generate_broll') {
+        videosGeneratedCount += Math.max(1, entry.generatedVideosCount || 0)
+      } else if (entry.toolName === 'comfy_generate_lipsync') {
+        comfyJobsCount += Math.max(1, entry.comfyJobsCount || 0)
+      } else {
+        imagesGeneratedCount += Math.max(0, entry.generatedImagesCount || 0)
+        videosGeneratedCount += Math.max(0, entry.generatedVideosCount || 0)
+        comfyJobsCount += Math.max(0, entry.comfyJobsCount || 0)
+      }
+    }
+
+    return {
+      flowBalanceCredits: opts?.flowBalanceCredits ?? null,
+      flowCreditsConsumed: Number(flowCreditsConsumed.toFixed(4)),
+      flowCreditsReserved: Number(flowCreditsReserved.toFixed(4)),
+      flowUpscaleCredits: Number(flowUpscaleCredits.toFixed(4)),
+      imagesGeneratedCount,
+      videosGeneratedCount,
+      comfyJobsCount,
+      regenerationsCount: Math.max(
+        ledgerRegenerationsCount,
+        Math.max(0, Math.floor(opts?.regenerationsCount ?? 0)),
+      ),
+      gpuSecondsTotal: Number(gpuSecondsTotal.toFixed(1)),
+      runpodUsdConsumed: Number(runpodUsdConsumed.toFixed(4)),
+      runpodUsdReserved: Number(runpodUsdReserved.toFixed(4)),
+      uncertainJobsCount,
+      legacyAuditApprovalsCount,
+    }
   },
 
   /**
@@ -1000,19 +1525,19 @@ export const aiStudioRepository = {
     reason: string
   }):
     | {
-        ok: true
-        approval: AiStudioApproval
-        alreadyRevoked: boolean
-        inFlightEntries: AiStudioCostLedgerEntry[]
-        ledgerSummary: {
-          committedOrReservedCredits: number
-          committedOrReservedUsd: number
-          totalGeneratedImagesCount: number
-          distinctReferenceIds: string[]
-          distinctReferencesCount: number
-          uncertainEntries: AiStudioCostLedgerEntry[]
-        }
+      ok: true
+      approval: AiStudioApproval
+      alreadyRevoked: boolean
+      inFlightEntries: AiStudioCostLedgerEntry[]
+      ledgerSummary: {
+        committedOrReservedCredits: number
+        committedOrReservedUsd: number
+        totalGeneratedImagesCount: number
+        distinctReferenceIds: string[]
+        distinctReferencesCount: number
+        uncertainEntries: AiStudioCostLedgerEntry[]
       }
+    }
     | { ok: false; code: 'APPROVAL_NOT_FOUND' | 'APPROVAL_SCOPE_MISMATCH'; message: string } {
     const current = this.getApproval(input.approvalId)
     if (!current) {
@@ -1170,7 +1695,7 @@ export const aiStudioRepository = {
     ownerUserId?: string
     projectId: string
     runId: string
-    approvalId: string
+    approvalId?: string | null
     requestId: string
     toolName: string
     sceneNumber?: number | null
@@ -1187,17 +1712,13 @@ export const aiStudioRepository = {
     providerJobId?: string | null
     errorCode?: string | null
   }): AiStudioCostLedgerEntry {
-    // Backstop atômico (mesma fila de mutações do controle de orçamento): autorização revogada/expirada
-    // nunca recebe novas reservas, independentemente do provedor que originou a chamada.
-    const reservationStatus = input.initialStatus ?? 'reserved'
-    if (reservationStatus === 'reserved' || reservationStatus === 'uncertain_needs_reconciliation') {
-      const approvalState = this.getApprovalStatus(input.approvalId)
-      if (approvalState === 'revoked' || approvalState === 'expired') {
-        throw new Error(
-          `APPROVAL_${approvalState.toUpperCase()}: a autorização ${input.approvalId} está ${approvalState === 'revoked' ? 'revogada' : 'expirada'}; nenhuma nova reserva financeira é permitida.`,
-        )
-      }
-    }
+    const resolvedApprovalId =
+      input.approvalId?.trim() ||
+      this.ensureRunExecutionLedgerAnchor({
+        ownerUserId: input.ownerUserId,
+        projectId: input.projectId,
+        runId: input.runId,
+      }).id
     const db = getDb()
     const id = randomUUID()
     const now = new Date().toISOString()
@@ -1215,7 +1736,7 @@ export const aiStudioRepository = {
       owner,
       input.projectId.trim(),
       input.runId.trim(),
-      input.approvalId.trim(),
+      resolvedApprovalId,
       input.requestId.trim(),
       input.toolName.trim(),
       input.sceneNumber ?? null,
@@ -1419,17 +1940,17 @@ export const aiStudioRepository = {
       input.decision === 'deleted'
         ? {}
         : {
-            ...existing.memoryValue,
-            ...(input.updatedMemoryValue ?? {}),
-            ...(input.version ? { version: input.version } : {}),
-            ...(input.origin ? { origin: input.origin } : {}),
-            ...(input.humanAuthorization
-              ? { humanAuthorization: input.humanAuthorization }
-              : {}),
-            reviewDecision: input.decision,
-            reviewedByActor: 'user',
-            reviewedAt: now,
-          }
+          ...existing.memoryValue,
+          ...(input.updatedMemoryValue ?? {}),
+          ...(input.version ? { version: input.version } : {}),
+          ...(input.origin ? { origin: input.origin } : {}),
+          ...(input.humanAuthorization
+            ? { humanAuthorization: input.humanAuthorization }
+            : {}),
+          reviewDecision: input.decision,
+          reviewedByActor: 'user',
+          reviewedAt: now,
+        }
     getDb()
       .prepare(
         `UPDATE ai_studio_memory_items
@@ -1521,7 +2042,13 @@ export const aiStudioRepository = {
     const savedIds: string[] = []
 
     for (const sc of input.scenes) {
-      const id = sc.sceneId?.trim() || randomUUID()
+      const displaySceneId = sc.sceneId?.trim() || `S${String(sc.sceneNumber).padStart(2, '0')}`
+      // Chave primária isolada por run_id evita colisão UNIQUE entre produções distintas (ex.: V01/B01 em dois clipes)
+      const id = `${input.runId.trim().slice(0, 8)}:${displaySceneId}:${sc.sceneNumber}`
+      const payloadAttrs =
+        sc.attributes && typeof sc.attributes === 'object'
+          ? { ...sc.attributes, sceneId: sc.attributes.sceneId || displaySceneId }
+          : { sceneId: displaySceneId }
       if (sc.sceneKind === 'vocal_lipsync') vocalCount += 1
       else brollCount += 1
       stmt.run(
@@ -1538,7 +2065,7 @@ export const aiStudioRepository = {
         sc.genStartSec,
         sc.genEndSec,
         sc.syncOffsetSec,
-        JSON.stringify(sc.attributes),
+        JSON.stringify(payloadAttrs),
         sc.flowPrompt ?? '',
         sc.ltxPrompt ?? '',
         sc.veoPrompt ?? '',
@@ -1565,7 +2092,7 @@ export const aiStudioRepository = {
       .prepare(
         `SELECT * FROM ai_studio_scenes
          WHERE run_id = ? AND COALESCE(owner_user_id, 'local_default') = ?
-         ORDER BY scene_kind DESC, scene_number ASC`,
+         ORDER BY scene_number ASC, edit_start ASC`,
       )
       .all(runId.trim(), ownerUserId.trim() || 'local_default') as Array<Record<string, unknown>>
     return rows.map((r) => ({
@@ -1693,12 +2220,12 @@ export const aiStudioRepository = {
       )
       .get(editorProjectId.trim()) as
       | {
-          id: string
-          timeline_json: string | null
-          timeline_version: number
-          music_project_id: string | null
-          music_track_id: string | null
-        }
+        id: string
+        timeline_json: string | null
+        timeline_version: number
+        music_project_id: string | null
+        music_track_id: string | null
+      }
       | undefined
     if (!row) return null
     return {
@@ -1900,21 +2427,46 @@ export const aiStudioRepository = {
       )
       .get(runId.trim()) as Record<string, unknown> | undefined
     if (!row) return null
+    const parsed = parseJson<Partial<VisualBibleDocument>>(String(row.payload_json ?? '{}'), {})
     return {
       id: String(row.id),
       ownerUserId: String(row.owner_user_id ?? 'local_default'),
       runId: String(row.run_id),
       projectId: String(row.project_id),
       version: Number(row.version) || 1,
-      geographyAndFloorPlan: String(row.geography_and_floor_plan ?? ''),
-      materialsAndPalette: parseJson<string[]>(String(row.materials_and_palette_json ?? '[]'), []),
-      lightingDirection: String(row.lighting_direction ?? ''),
-      plausibleOpticsAndFramings: parseJson<string[]>(String(row.plausible_optics_json ?? '[]'), []),
-      wardrobeByRole: parseJson<Record<string, string>>(String(row.wardrobe_by_role_json ?? '{}'), {}),
-      stagePositionsRule: String(row.stage_positions_rule ?? ''),
-      cameraRules: parseJson<string[]>(String(row.camera_rules_json ?? '[]'), []),
+      visualConceptSummary:
+        typeof parsed.visualConceptSummary === 'string' ? parsed.visualConceptSummary : undefined,
+      geographyAndFloorPlan: String(
+        parsed.geographyAndFloorPlan ?? row.geography_and_floor_plan ?? '',
+      ),
+      materialsAndPalette: Array.isArray(parsed.materialsAndPalette)
+        ? parsed.materialsAndPalette
+        : parseJson<string[]>(String(row.materials_and_palette_json ?? '[]'), []),
+      lightingDirection: String(parsed.lightingDirection ?? row.lighting_direction ?? ''),
+      plausibleOpticsAndFramings: Array.isArray(parsed.plausibleOpticsAndFramings)
+        ? parsed.plausibleOpticsAndFramings
+        : parseJson<string[]>(String(row.plausible_optics_json ?? '[]'), []),
+      wardrobeByRole:
+        parsed.wardrobeByRole && typeof parsed.wardrobeByRole === 'object'
+          ? parsed.wardrobeByRole
+          : parseJson<Record<string, string>>(String(row.wardrobe_by_role_json ?? '{}'), {}),
+      microphoneSpec: typeof parsed.microphoneSpec === 'string' ? parsed.microphoneSpec : undefined,
+      instrumentsAndLineupNote:
+        typeof parsed.instrumentsAndLineupNote === 'string' ? parsed.instrumentsAndLineupNote : undefined,
+      stagePositionsRule: String(parsed.stagePositionsRule ?? row.stage_positions_rule ?? ''),
+      cameraRules: Array.isArray(parsed.cameraRules)
+        ? parsed.cameraRules
+        : parseJson<string[]>(String(row.camera_rules_json ?? '[]'), []),
+      continuityRules: Array.isArray(parsed.continuityRules) ? parsed.continuityRules : undefined,
+      estimatedReferenceCreditsTotal:
+        typeof parsed.estimatedReferenceCreditsTotal === 'number'
+          ? parsed.estimatedReferenceCreditsTotal
+          : null,
+      plannedReferencesCount:
+        typeof parsed.plannedReferencesCount === 'number' ? parsed.plannedReferencesCount : undefined,
       lockedReferenceIds: parseJson<string[]>(String(row.locked_reference_ids_json ?? '[]'), []),
-      approvedBy: row.approved_by === 'user' || row.approved_by === 'delegated_ai' ? row.approved_by : null,
+      approvedBy:
+        row.approved_by === 'user' || row.approved_by === 'delegated_ai' ? row.approved_by : null,
       createdAt: String(row.created_at),
     }
   },
@@ -2039,17 +2591,17 @@ export const aiStudioRepository = {
       const rows = (
         ownerUserId
           ? getDb()
-              .prepare(
-                `SELECT * FROM ai_studio_scene_assets
+            .prepare(
+              `SELECT * FROM ai_studio_scene_assets
                  WHERE run_id = ? AND COALESCE(owner_user_id, 'local_default') = ?
                  ORDER BY scene_number ASC, version ASC`,
-              )
-              .all(runId.trim(), ownerUserId.trim())
+            )
+            .all(runId.trim(), ownerUserId.trim())
           : getDb()
-              .prepare(
-                'SELECT * FROM ai_studio_scene_assets WHERE run_id = ? ORDER BY scene_number ASC, version ASC',
-              )
-              .all(runId.trim())
+            .prepare(
+              'SELECT * FROM ai_studio_scene_assets WHERE run_id = ? ORDER BY scene_number ASC, version ASC',
+            )
+            .all(runId.trim())
       ) as Array<Record<string, unknown>>
       return rows.map(mapSceneAssetRow)
     } catch {
@@ -2122,6 +2674,182 @@ export const aiStudioRepository = {
     }
     return [...ids]
   },
+
+  saveReferenceBatch(batch: ReferenceBatchRecord): ReferenceBatchRecord {
+    const db = getDb()
+    db.prepare(
+      `INSERT INTO ai_studio_reference_batches (
+         batch_id, owner_user_id, project_id, run_id, authorization_id,
+         approval_mode, status, current_ref_id, current_stage_label,
+         payload_json, started_at, updated_at, finished_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(batch_id) DO UPDATE SET
+         authorization_id = excluded.authorization_id,
+         approval_mode = excluded.approval_mode,
+         status = excluded.status,
+         current_ref_id = excluded.current_ref_id,
+         current_stage_label = excluded.current_stage_label,
+         payload_json = excluded.payload_json,
+         updated_at = excluded.updated_at,
+         finished_at = excluded.finished_at`,
+    ).run(
+      batch.batchId,
+      batch.ownerUserId,
+      batch.projectId,
+      batch.runId,
+      batch.authorizationId ?? '',
+      batch.approvalMode,
+      batch.status,
+      batch.currentRefId,
+      batch.currentStageLabel,
+      JSON.stringify(batch),
+      batch.startedAt,
+      batch.updatedAt,
+      batch.finishedAt,
+    )
+    db.persist()
+    return batch
+  },
+
+  getReferenceBatch(batchId: string): ReferenceBatchRecord | null {
+    try {
+      const row = getDb()
+        .prepare('SELECT payload_json FROM ai_studio_reference_batches WHERE batch_id = ?')
+        .get(batchId.trim()) as { payload_json?: string } | undefined
+      if (!row?.payload_json) return null
+      return parseJson<ReferenceBatchRecord | null>(row.payload_json, null)
+    } catch {
+      return null
+    }
+  },
+
+  getLatestReferenceBatchByRun(runId: string, ownerUserId = 'local_default'): ReferenceBatchRecord | null {
+    try {
+      const row = getDb()
+        .prepare(
+          `SELECT payload_json FROM ai_studio_reference_batches
+           WHERE run_id = ? AND COALESCE(owner_user_id, 'local_default') = ?
+           ORDER BY updated_at DESC
+           LIMIT 1`,
+        )
+        .get(runId.trim(), ownerUserId.trim() || 'local_default') as { payload_json?: string } | undefined
+      if (!row?.payload_json) return null
+      return parseJson<ReferenceBatchRecord | null>(row.payload_json, null)
+    } catch {
+      return null
+    }
+  },
+
+  saveSceneFrameBatch(batch: SceneFrameBatchRecord): SceneFrameBatchRecord {
+    const db = getDb()
+    db.prepare(
+      `INSERT INTO ai_studio_scene_frame_batches (
+         batch_id, owner_user_id, project_id, run_id, authorization_id,
+         approval_mode, status, current_scene_number, current_scene_id, current_stage_label,
+         payload_json, started_at, updated_at, finished_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(batch_id) DO UPDATE SET
+         authorization_id = excluded.authorization_id,
+         approval_mode = excluded.approval_mode,
+         status = excluded.status,
+         current_scene_number = excluded.current_scene_number,
+         current_scene_id = excluded.current_scene_id,
+         current_stage_label = excluded.current_stage_label,
+         payload_json = excluded.payload_json,
+         updated_at = excluded.updated_at,
+         finished_at = excluded.finished_at`,
+    ).run(
+      batch.batchId,
+      batch.ownerUserId,
+      batch.projectId,
+      batch.runId,
+      batch.authorizationId ?? '',
+      batch.approvalMode,
+      batch.status,
+      batch.currentSceneNumber,
+      batch.currentSceneId,
+      batch.currentStageLabel,
+      JSON.stringify(batch),
+      batch.startedAt,
+      batch.updatedAt,
+      batch.finishedAt,
+    )
+    db.persist()
+    return batch
+  },
+
+  getSceneFrameBatch(batchId: string): SceneFrameBatchRecord | null {
+    try {
+      const row = getDb()
+        .prepare('SELECT payload_json FROM ai_studio_scene_frame_batches WHERE batch_id = ?')
+        .get(batchId.trim()) as { payload_json?: string } | undefined
+      if (!row?.payload_json) return null
+      return parseJson<SceneFrameBatchRecord | null>(row.payload_json, null)
+    } catch {
+      return null
+    }
+  },
+
+  getLatestSceneFrameBatchByRun(runId: string, ownerUserId = 'local_default'): SceneFrameBatchRecord | null {
+    try {
+      const row = getDb()
+        .prepare(
+          `SELECT payload_json FROM ai_studio_scene_frame_batches
+           WHERE run_id = ? AND COALESCE(owner_user_id, 'local_default') = ?
+           ORDER BY updated_at DESC
+           LIMIT 1`,
+        )
+        .get(runId.trim(), ownerUserId.trim() || 'local_default') as { payload_json?: string } | undefined
+      if (!row?.payload_json) return null
+      return parseJson<SceneFrameBatchRecord | null>(row.payload_json, null)
+    } catch {
+      return null
+    }
+  },
+}
+
+function mapArtistProfileRow(row: Record<string, unknown>): ArtistIdentityProfile {
+  const ext = parseJson<Partial<ArtistIdentityProfile>>(
+    row.identity_payload_json ? String(row.identity_payload_json) : '{}',
+    {},
+  )
+  const raw: ArtistIdentityProfile = {
+    id: String(row.id),
+    ownerUserId: String(row.owner_user_id ?? 'local_default'),
+    channelId: String(row.channel_id),
+    stageName: String(row.stage_name ?? ''),
+    formationType: ext.formationType,
+    primaryOfficialImagePath: ext.primaryOfficialImagePath,
+    permanentCharacterSheetPath: ext.permanentCharacterSheetPath,
+    permanentCharacterSheetLocked: ext.permanentCharacterSheetLocked,
+    permanentCharacterSheetHistory: ext.permanentCharacterSheetHistory,
+    permanentBandSheetPath: ext.permanentBandSheetPath,
+    permanentBandSheetLocked: ext.permanentBandSheetLocked,
+    permanentBandSheetHistory: ext.permanentBandSheetHistory,
+    characterSheetAnalysis: ext.characterSheetAnalysis ?? null,
+    bandSheetAnalysis: ext.bandSheetAnalysis ?? null,
+    referenceWardrobeIsPermanent: false,
+    facialReferencePaths: ext.facialReferencePaths,
+    bodyReferencePaths: ext.bodyReferencePaths,
+    bandGroupReferencePaths: ext.bandGroupReferencePaths,
+    facialIdentityNotes: String(row.facial_identity_notes ?? ''),
+    bodyAndAgeNotes: String(row.body_and_age_notes ?? ''),
+    immutablePhysicalTraits: ext.immutablePhysicalTraits,
+    distinctiveMarks: String(row.distinctive_marks ?? ''),
+    tattoos: ext.tattoos,
+    musicalIdentity: ext.musicalIdentity,
+    wardrobePreferences: ext.wardrobePreferences,
+    referenceInstruments: ext.referenceInstruments,
+    referenceMicrophones: ext.referenceMicrophones,
+    officialReferenceAssets: ext.officialReferenceAssets,
+    productionEvaluations: ext.productionEvaluations,
+    basePhotoPaths: parseJson<string[]>(String(row.base_photo_paths_json ?? '[]'), []),
+    bandMembers: parseJson<ArtistBandMember[]>(String(row.band_members_json ?? '[]'), []),
+    durablePreferences: parseJson<string[]>(String(row.durable_preferences_json ?? '[]'), []),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  }
+  return normalizeArtistIdentityProfile(raw)
 }
 
 function mapSceneAssetRow(row: Record<string, unknown>): AiStudioSceneAssetRecord {

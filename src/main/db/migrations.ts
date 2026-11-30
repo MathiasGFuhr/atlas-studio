@@ -314,6 +314,24 @@ const SCHEMA_STEPS: SchemaStep[] = [
     backup: true,
     up: applyAiStudioProductionOrchestratorAndCaps,
   },
+  {
+    version: 65,
+    name: 'ai-studio-permanent-artist-identity',
+    backup: true,
+    up: applyAiStudioPermanentArtistIdentity,
+  },
+  {
+    version: 66,
+    name: 'ai-studio-reference-batches',
+    backup: true,
+    up: applyAiStudioReferenceBatches,
+  },
+  {
+    version: 67,
+    name: 'ai-studio-scene-frame-batches',
+    backup: true,
+    up: applyAiStudioSceneFrameBatches,
+  },
 ]
 
 /** Versão lógica do schema: sempre o último passo de SCHEMA_STEPS. */
@@ -2177,5 +2195,109 @@ function applyAiStudioProductionOrchestratorAndCaps(database: AppDatabase): Sche
       ON ai_studio_scene_assets(owner_user_id, project_id, run_id, scene_number, asset_role);
   `)
 
+  return { historyCreated: 0, musicCreated: 0 }
+}
+
+/**
+ * Migração v65 (Aditiva, backup: true):
+ * 1. Estende `artist_profiles` com `identity_payload_json` preservando 100% dos registros existentes
+ *    (CharacterSheet permanente protegido, fotos oficiais faciais/corporais, tatuagens estruturadas,
+ *    identidade musical, preferências de figurino, instrumentos, microfones, formação e avaliações).
+ * 2. Cria `ai_studio_generation_reference_audits` para auditar todas as referências efetivamente
+ *    enviadas ao Google Flow por geração, impedindo mistura entre artistas e preservando linhagem.
+ */
+function applyAiStudioPermanentArtistIdentity(database: AppDatabase): SchemaStepResult {
+  const tables = database
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+    .all() as Array<{ name: string }>
+  const names = new Set(tables.map((t) => t.name))
+
+  if (names.has('artist_profiles')) {
+    ensureColumn(database, 'artist_profiles', 'identity_payload_json', "TEXT NOT NULL DEFAULT '{}'")
+  }
+
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS ai_studio_generation_reference_audits (
+      id TEXT PRIMARY KEY,
+      owner_user_id TEXT NOT NULL DEFAULT 'local_default',
+      project_id TEXT NOT NULL,
+      run_id TEXT NOT NULL,
+      channel_id TEXT,
+      artist_profile_id TEXT,
+      request_id TEXT NOT NULL,
+      target_kind TEXT NOT NULL,
+      target_ref_or_scene_id TEXT NOT NULL,
+      provider TEXT NOT NULL DEFAULT 'google_flow_flowpilot',
+      references_sent_json TEXT NOT NULL DEFAULT '[]',
+      cross_artist_check_passed INTEGER NOT NULL DEFAULT 1,
+      official_priority_enforced INTEGER NOT NULL DEFAULT 1,
+      missing_mandatory_warnings_json TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_studio_gen_ref_audits_run
+      ON ai_studio_generation_reference_audits(owner_user_id, run_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_ai_studio_gen_ref_audits_channel
+      ON ai_studio_generation_reference_audits(owner_user_id, channel_id, created_at DESC);
+  `)
+
+  return { historyCreated: 0, musicCreated: 0 }
+}
+
+/**
+ * Migração v66 (Aditiva, backup: true):
+ * Cria `ai_studio_reference_batches` para persistência da fila de geração automática de referências
+ * em lote (Etapa 4C), permitindo pausar, retomar após reinicialização do Atlas, cancelar e auditar
+ * progresso/reprovações sem duplicar gerações já concluídas ou aprovadas.
+ */
+function applyAiStudioReferenceBatches(database: AppDatabase): SchemaStepResult {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS ai_studio_reference_batches (
+      batch_id TEXT PRIMARY KEY,
+      owner_user_id TEXT NOT NULL DEFAULT 'local_default',
+      project_id TEXT NOT NULL,
+      run_id TEXT NOT NULL,
+      authorization_id TEXT NOT NULL,
+      approval_mode TEXT NOT NULL DEFAULT 'guided',
+      status TEXT NOT NULL DEFAULT 'running',
+      current_ref_id TEXT,
+      current_stage_label TEXT NOT NULL DEFAULT '',
+      payload_json TEXT NOT NULL DEFAULT '{}',
+      started_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      finished_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_studio_ref_batches_run
+      ON ai_studio_reference_batches(owner_user_id, run_id, updated_at DESC);
+  `)
+  return { historyCreated: 0, musicCreated: 0 }
+}
+
+/**
+ * Migração v67 (Aditiva, backup: true):
+ * Cria `ai_studio_scene_frame_batches` para persistência da fila de geração automática
+ * de todos os frames iniciais do storyboard, permitindo pausar, retomar após reinicialização,
+ * cancelar e auditar QC/retentativas sem duplicar gerações já aprovadas.
+ */
+function applyAiStudioSceneFrameBatches(database: AppDatabase): SchemaStepResult {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS ai_studio_scene_frame_batches (
+      batch_id TEXT PRIMARY KEY,
+      owner_user_id TEXT NOT NULL DEFAULT 'local_default',
+      project_id TEXT NOT NULL,
+      run_id TEXT NOT NULL,
+      authorization_id TEXT NOT NULL DEFAULT '',
+      approval_mode TEXT NOT NULL DEFAULT 'autonomous',
+      status TEXT NOT NULL DEFAULT 'running',
+      current_scene_number INTEGER,
+      current_scene_id TEXT,
+      current_stage_label TEXT NOT NULL DEFAULT '',
+      payload_json TEXT NOT NULL DEFAULT '{}',
+      started_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      finished_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_studio_scene_frame_batches_run
+      ON ai_studio_scene_frame_batches(owner_user_id, run_id, updated_at DESC);
+  `)
   return { historyCreated: 0, musicCreated: 0 }
 }

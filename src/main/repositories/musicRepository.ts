@@ -6,6 +6,8 @@ import { getUserDataPath } from '../paths'
 import type { MusicCaption, MusicTrack } from '../../shared/musicAnalysis'
 import { parseMusicCutsJson, serializeMusicCutsJson } from '../../shared/audio/persist'
 import { runFfmpeg } from '../services/audio/ffmpeg'
+import { probeAudioDuration } from '../services/audio/audioProbe'
+import { inspectTrackMasterFirst } from '../../shared/aiStudio/masterAudioInspector'
 import { buildFfmpegExportArgs, type AudioExportFormat, type Mp3Bitrate } from '../../shared/audio/audioExport'
 
 type TrackRow = {
@@ -174,6 +176,38 @@ export const musicRepository = {
 
     await runFfmpeg(['-y', '-i', originalPath, '-ac', '1', '-ar', '22050', '-c:a', 'pcm_s16le', previewPath])
 
+    const measuredMaster = inspectTrackMasterFirst({
+      originalPath,
+      previewPath,
+      dbDurationSec: 0,
+    })
+    let measuredDuration =
+      Number.isFinite(measuredMaster.masterDurationSec) && measuredMaster.masterDurationSec > 0
+        ? measuredMaster.masterDurationSec
+        : 0
+    if (measuredDuration <= 0) {
+      const probedOrig = await probeAudioDuration(originalPath)
+      if (probedOrig && probedOrig > 0) {
+        measuredDuration = probedOrig
+      }
+    }
+    if (measuredDuration <= 0) {
+      const probedPreview = await probeAudioDuration(previewPath)
+      if (probedPreview && probedPreview > 0) {
+        measuredDuration = probedPreview
+      }
+    }
+    if (!Number.isFinite(measuredDuration) || measuredDuration <= 0) {
+      try {
+        fs.rmSync(destDir, { recursive: true, force: true })
+      } catch {
+        /* ignore cleanup */
+      }
+      throw new Error(
+        'Não foi possível medir a duração real do arquivo de áudio importado. Verifique se o WAV/MP3 está íntegro.',
+      )
+    }
+
     const timestamp = new Date().toISOString()
     getDb()
       .prepare(
@@ -188,7 +222,7 @@ export const musicRepository = {
         name,
         originalPath,
         previewPath,
-        0,
+        Number(measuredDuration.toFixed(3)),
         'automatico',
         '[]',
         timestamp,

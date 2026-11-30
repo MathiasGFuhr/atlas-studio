@@ -5,6 +5,7 @@ import { CHAT_DOCK_DEFAULT_HEIGHT, CHAT_DOCK_DEFAULT_WIDTH } from '../../shared/
 import { normalizeNotificationReadKeys } from '../../shared/notifications'
 import { DEFAULT_WORLD_CLOCKS, normalizeWorldClocks } from '../../shared/worldClocks'
 import { motionModelMetaById, normalizeSavedPresets, validateMotionModelId } from '../../shared/editor/atlasMotion'
+import { DEFAULT_AI_STUDIO_IMAGE_MODEL } from '../../shared/aiStudio/flowImageModels'
 import {
   isRealCodexModelId,
   readConfiguredEffort,
@@ -48,6 +49,10 @@ const DEFAULTS: AppSettings = {
   defaultCodexEffort: '',
   defaultAntigravityModel: '',
   defaultAntigravityEffort: '',
+  defaultAiStudioImageModel: DEFAULT_AI_STUDIO_IMAGE_MODEL,
+  flowAccountProbeTimeoutMs: 75_000,
+  flowAccountProbeMaxRetries: 2,
+  developerDiagnosticsMode: false,
   allowExternalVideoAnalysis: false,
   autoApproval: false,
   backupEnabled: true,
@@ -113,6 +118,19 @@ export const settingsRepository = {
     }
     settings.defaultAntigravityModel = String(settings.defaultAntigravityModel || '')
     settings.defaultAntigravityEffort = String(settings.defaultAntigravityEffort || '')
+    settings.defaultAiStudioImageModel =
+      String(settings.defaultAiStudioImageModel || '').trim() || DEFAULT_AI_STUDIO_IMAGE_MODEL
+    const rawProbeTimeout = Number(settings.flowAccountProbeTimeoutMs)
+    settings.flowAccountProbeTimeoutMs =
+      Number.isFinite(rawProbeTimeout) && rawProbeTimeout >= 5_000
+        ? Math.min(180_000, Math.round(rawProbeTimeout))
+        : 75_000
+    const rawProbeRetries = Number(settings.flowAccountProbeMaxRetries)
+    settings.flowAccountProbeMaxRetries =
+      Number.isFinite(rawProbeRetries) && rawProbeRetries >= 0
+        ? Math.min(5, Math.floor(rawProbeRetries))
+        : 2
+    settings.developerDiagnosticsMode = Boolean(settings.developerDiagnosticsMode)
     settings.allowExternalVideoAnalysis = Boolean(settings.allowExternalVideoAnalysis)
 
     settings.accountPhotoDataUrl = readImageDataUrl(String(settings.accountPhotoPath || ''))
