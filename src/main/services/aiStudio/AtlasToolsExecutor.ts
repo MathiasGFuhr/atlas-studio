@@ -3426,6 +3426,9 @@ export class AtlasToolsExecutor {
         transportConfig,
         editExistingVersion: input.payload?.editExistingVersion === true,
         includeUpstreamIngredients: input.payload?.includeUpstreamIngredients !== false,
+        additionalApprovedIngredientRefIds: Array.isArray(input.payload?.additionalApprovedIngredientRefIds)
+          ? (input.payload.additionalApprovedIngredientRefIds as unknown[]).filter((v): v is string => typeof v === 'string')
+          : undefined,
         revisionReason:
           typeof input.payload?.revisionReason === 'string'
             ? input.payload.revisionReason

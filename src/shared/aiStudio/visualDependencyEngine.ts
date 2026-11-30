@@ -245,6 +245,11 @@ export interface GenerationReadinessOptions {
   /** Quando `false`, envia apenas a base de edição (sem ingredientes ancestrais). Padrão: `true`. */
   includeUpstreamIngredients?: boolean
   /**
+   * Referências JÁ APROVADAS (ex.: perspectivas irmãs do mesmo cenário) anexadas como ingredientes extras.
+   * Ignora as que não estão aprovadas ou não existem em disco; nunca inclui a própria referência.
+   */
+  additionalApprovedRefIds?: string[]
+  /**
    * Quando `true` (lote automático Etapa 4C), só libera a referência derivada se todas as dependências
    * não permanentes já estiverem aprovadas (pelo usuário no modo guiado ou pelo agente QC visual no modo autônomo).
    */
@@ -594,6 +599,29 @@ export function checkReferenceGenerationReadiness(
       localPath: parent.currentLocalPath,
       sha256: parent.currentSha256,
       version: parent.currentVersion,
+      uploadRightsConsented: true,
+    })
+  }
+
+  for (const extraId of options.additionalApprovedRefIds ?? []) {
+    const extra = graph.nodes[extraId]
+    if (
+      !extra ||
+      extraId === refId ||
+      extra.status !== 'approved' ||
+      !extra.currentLocalPath ||
+      !extra.currentSha256 ||
+      !fileExistsFn(extra.currentLocalPath) ||
+      requiredIngredientSources.some((s) => s.sourceRefId === extraId)
+    ) {
+      continue
+    }
+    requiredIngredientSources.push({
+      sourceRefId: extra.refId,
+      sourceNodeKind: extra.nodeKind,
+      localPath: extra.currentLocalPath,
+      sha256: extra.currentSha256,
+      version: extra.currentVersion,
       uploadRightsConsented: true,
     })
   }

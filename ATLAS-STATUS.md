@@ -48,9 +48,16 @@ Atualizado: 2026-11-30 ~19:30 UTC · branch `feat/atlas-ai-studio` · baseline p
 - Os commits `06011aa`, `0e0b36d`, `3da6a50` ainda NÃO estão no build em execução (`6c30507`). Recompilar só num ponto seguro (nada rodando), por exemplo no portão `awaiting_gpu_authorization`.
 - Performances LTX-2.5 exigem autorização de custo do usuário.
 
+## Estado em 20:20 UTC (Missão Operacional)
+- Build em execução: `0fc0ddc` (suíte completa 1.178 OK antes do build; fingerprint fresco; Beta PID 13560, depuração 127.0.0.1:9333).
+- Referências de "A morte": 16/17 aprovadas, 0 créditos. Pendente só `ref-cenario-persp-2` (lateral esquerda): o Nano Banana copia o enquadramento do cenário principal e inventa monólitos (4 reprovações legítimas do QC).
+- Correção commitada e AINDA NÃO compilada: retentativa de perspectiva usa as perspectivas irmãs aprovadas como ingredientes, sem o cenário principal.
+- Correções reais desta rodada: perspectivas/prancha/plano geral reprovados não são mais "editados" a partir da versão reprovada (`ef945fe`, `ab94843`, `0fc0ddc`); teto total persistente de B-roll nunca renderizado (`dd8ebbc`).
+
 ## Próxima tarefa exata
-1. Acompanhar referências → storyboard automático → lote de frames/B-roll de "A morte".
-2. No primeiro ponto seguro: fechar o Beta com `taskkill /PID <pid>` (sem /F), `npm run build`, `node scripts/check-build-freshness.mjs`, reabrir com `scripts/launch-beta-pilot.ps1 -RemoteDebuggingPort 9333`.
+1. Lote de referências está parado (waiting_human_approval, nada rodando no FlowPilot) = ponto seguro: fechar o Beta (`taskkill /PID 13560`, sem /F), `npm run build`, freshness, reabrir com `-RemoteDebuggingPort 9333`, retomar `resumeReferenceBatch` (scratchpad `expr-resume-refs.js`). Com 17/17 o storyboard e os frames seguem sozinhos.
+2. Verificar o storyboard com `expr-verify-storyboard.js` (cobertura, lacunas, classes, ângulos, identidade).
+3. (antigo) No primeiro ponto seguro: fechar o Beta com `taskkill /PID <pid>` (sem /F), `npm run build`, `node scripts/check-build-freshness.mjs`, reabrir com `scripts/launch-beta-pilot.ps1 -RemoteDebuggingPort 9333`.
 3. Com frames e áudios prontos: `preparePerformanceBatch` → apresentar GPU, preço/h, cenas vocais/instrumentais, tempos, custo, Network Volume e workflow ao usuário. Gerar só após autorização (1 vocal + 1 instrumental primeiro, mesma GPU).
 
 ## Como retomar

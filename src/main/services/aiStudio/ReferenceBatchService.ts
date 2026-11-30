@@ -156,6 +156,10 @@ function recomputeBatchCounters(batch: ReferenceBatchRecord, graph: VisualDepend
 /** Referências cujo valor é a composição (ângulo/pose/enquadramento): retentativa gera do zero, sem editar a reprovada. */
 const COMPOSITION_DEFINED_ROLES = new Set<string>(['scenario_perspective', 'singer_sheet', 'stage_wide_shot'])
 
+/** Instrução para retentativa de perspectiva com as perspectivas irmãs aprovadas como ingredientes. */
+export const SCENARIO_PERSPECTIVE_SIBLINGS_GUARD =
+  'The attached reference images show this same location from OTHER approved camera positions: use them ONLY for architecture, the exact number and placement of the monoliths, materials, rock textures, lighting and color palette. Do NOT reproduce any of their framings; render the camera position described above as a new, clearly different viewpoint of the same place.'
+
 /** Instrução anexada aos prompts de perspectiva de cenário (idempotente). */
 export const SCENARIO_PERSPECTIVE_VIEWPOINT_GUARD =
   'The attached reference image shows this same location from the MAIN establishing camera position: use it ONLY for architecture, materials, rock textures, lighting and color palette. Do NOT reproduce its framing, camera height, viewing direction or composition; render the new camera position described above as a clearly different viewpoint of the same place.'
@@ -883,12 +887,24 @@ export class ReferenceBatchService {
 
         const run = aiStudioRepository.getRun(runId)!
         const basePrompt = targetNode.plannedPrompt?.trim() || ''
-        // Perspectivas de cenário: a referência anexada (cenário principal) serve só para arquitetura, materiais e
-        // luz. Sem esta instrução o modelo copia o enquadramento dela (reprovado 2x em "A morte perdeu o trono").
+        // Perspectiva já reprovada: em vez de reenviar só o cenário principal (que o modelo copia), usa as
+        // perspectivas IRMÃS já aprovadas — vários pontos de vista do mesmo lugar, nenhum para ser copiado.
+        const isPerspective = targetNode.roleCategory === 'scenario_perspective'
+        const approvedSiblingPerspectives = isPerspective && targetNode.currentVersion >= 1
+          ? Object.values(graphRec.graph.nodes)
+              .filter((n) => n.refId !== nextRefId && n.roleCategory === 'scenario_perspective' && n.status === 'approved')
+              .map((n) => n.refId)
+          : []
+        const useSiblingPerspectives = approvedSiblingPerspectives.length >= 2
+        const viewpointGuard = useSiblingPerspectives ? SCENARIO_PERSPECTIVE_SIBLINGS_GUARD : SCENARIO_PERSPECTIVE_VIEWPOINT_GUARD
+        // Perspectivas de cenário: as referências anexadas servem só para arquitetura, materiais e luz. Sem esta
+        // instrução o modelo copia o enquadramento delas (reprovado 2x em "A morte perdeu o trono").
+        const promptWithoutGuards = basePrompt
+          .replace(SCENARIO_PERSPECTIVE_VIEWPOINT_GUARD, '')
+          .replace(SCENARIO_PERSPECTIVE_SIBLINGS_GUARD, '')
+          .trim()
         const promptToUse =
-          targetNode.roleCategory === 'scenario_perspective' && basePrompt && !basePrompt.includes(SCENARIO_PERSPECTIVE_VIEWPOINT_GUARD)
-            ? `${basePrompt} ${SCENARIO_PERSPECTIVE_VIEWPOINT_GUARD}`
-            : basePrompt
+          isPerspective && promptWithoutGuards ? `${promptWithoutGuards} ${viewpointGuard}` : basePrompt
         if (promptToUse.length < 15) {
           targetItem.status = 'failed'
           targetItem.lastError = 'Prompt preparado ausente ou muito curto para esta referência.'
@@ -963,7 +979,8 @@ export class ReferenceBatchService {
                 !COMPOSITION_DEFINED_ROLES.has(targetNode.roleCategory ?? '') &&
                 targetNode.currentVersion >= 1 &&
                 targetNode.status === 'revision_required',
-              includeUpstreamIngredients: true,
+              includeUpstreamIngredients: !useSiblingPerspectives,
+              ...(useSiblingPerspectives ? { additionalApprovedIngredientRefIds: approvedSiblingPerspectives } : {}),
               includeComplementaryFaceReinforcement: Boolean(targetItem.useFaceReinforcementOnRetry),
               requireProviderQuotedCost: true,
               expectedFreeOnly: Boolean(batch.startedWithFreeModality),

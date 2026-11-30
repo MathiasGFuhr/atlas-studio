@@ -212,6 +212,8 @@ export interface ExecuteRealFlowReferenceInput {
   maxIngredients?: number
   /** Quando true, anexa recorte facial como reforço complementar além do CharacterSheet completo. */
   includeComplementaryFaceReinforcement?: boolean
+  /** Referências já aprovadas anexadas como ingredientes extras (ex.: perspectivas irmãs). */
+  additionalApprovedIngredientRefIds?: string[]
 }
 
 /**
@@ -467,6 +469,7 @@ export class FlowReferenceGenerationService {
       {
         editExistingVersion: input.editExistingVersion,
         includeUpstreamIngredients: input.includeUpstreamIngredients,
+        additionalApprovedRefIds: input.additionalApprovedIngredientRefIds,
       },
     )
     if (!readiness.ready) {
