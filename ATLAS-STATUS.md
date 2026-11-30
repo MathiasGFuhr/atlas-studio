@@ -24,6 +24,22 @@ Atualizado: 2026-11-30 ~19:30 UTC · branch `feat/atlas-ai-studio` · baseline p
 - Medição determinística boca × voz prototipada e descartada: áudio de outra cena correlacionou tanto quanto o real (r 0,39 vs 0,15–0,23). Precisaria de detector de pontos faciais e voz isolada.
 - Validado sobre clipes LTX reais de "Barulho Que Ele Fez" (V03 v1/v2): 10 quadros, 3 trechos, observações concretas. Ponto de calibração: V03 v1 foi reprovado por humano antes e passa no visual → o motivo humano deve ser lipsync, que este avaliador não enxerga.
 
+## Identidade do cantor — correção sistêmica (`7528621`)
+- Causa raiz: prompts e QC usavam o texto legado do cadastro ("barba cheia curta bem aparada", "cabelo levemente ondulado"), que contradiz a CharacterSheet oficial atual (cabelo longo ondulado, barba cheia, olhos verdes, cruz no pescoço esquerdo, tatuagens religiosas nos antebraços). O look entrava como ingrediente sem papel declarado e o QC julgava "identidade" com um único booleano contra o prompt contaminado (aprovava com nota 75).
+- Agora: traços extraídos por visão da CharacterSheet oficial (cache por SHA-256, cadastro permanente intocado); trava de identidade no início de todo prompt do cantor (look = só roupa; prancha oficial vence conflito); bloco de identidade obrigatório no QC (semelhança, composição/look, cabelo, barba, olhos, cruz no pescoço, braços) com porta em código (mínimo 85, qualquer traço visível divergente reprova); imagem do cantor nunca editada a partir de versão derivada; aprovações autônomas antigas reabertas na retomada (versões preservadas); card mostra "ID nn" e o detalhe mostra identidade, composição/look e motivo.
+- Na produção real (20:52 UTC): a retomada reabriu `ref-01-cantor`, `ref-02-cantor-character-sheet` e `ref-plano-geral-palco` e está regenerando a partir da prancha oficial.
+
+## Avaliador SyncNet — levantamento (nada baixado)
+- SyncNet original (VGG/Oxford, Joon Son Chung): código MIT; pesos `syncnet_v2.model` ≈ 54,6 MB em robots.ox.ac.uk/~vgg/software/lipsync — termos: "research purposes under Creative Commons Attribution" (uso comercial NÃO claramente autorizado); detector S3FD `sfd_face.pth` ≈ 89,8 MB.
+- StableSyncNet (LatentSync/ByteDance): código Apache-2.0; pesos sob openrail++ (comercial permitido com restrições de uso); arquivo de mirror ≈ 1,49 GB (tamanho exato do `stable_syncnet.pt` não confirmado). Mais adequado a uso comercial; treinado em mais dados.
+- Python 3.12 + CPU: viável. Para converter uma vez para ONNX: torch CPU (~200 MB), opencv-python (~40 MB), numpy, scipy, python_speech_features. Em execução no Atlas: só onnxruntime (já instalado) + numpy + detector ONNX leve.
+- Antes de usar para reprovar: calibrar com V03 v1/v2, V04, V05 (Barulho) e as performances de "A morte" comparando áudio correto, deslocado (±0,5 s) e de outra cena; só ativar se separar os três casos.
+- Pendente: autorização para baixar os pesos (e escolha entre SyncNet-pesquisa e StableSyncNet-openrail++).
+
+## Verificação do desenvolvimento (prioridade 4)
+- Tarefas com falha na sessão: (1) `ba9cr6tmp` saída 3 = vigia que termina de propósito quando o lote pede atenção (monitoramento, não defeito); (2) `brwmw0wgc` 127 = consulta CDP presa e encerrada por mim — causa real: o FlowPilot lançado pelo Atlas herdou o socket da porta de depuração do Electron (defeito do produto, só afeta depuração; registrado); (3) `bg4y5t46a` 1 = Beta aberto sem porta de depuração (operação); (4) `bohy0zw67` 1 = backup E0 com robocopy (código 1 = cópia OK; 9 em piloto/flowpilot-local = arquivos travados em uso; o banco piloto foi copiado à parte com SHA256); (5–6) execuções antigas da suíte com falhas (timeouts paralelos e o invariante de processos silenciosos) já corrigidas — as 4 últimas suítes completas passaram sem falhas.
+- Diff de +192.710 linhas: é `main...HEAD` (68 commits desde a Release 2.0.27, de 27 a 30/11) = o módulo Clipe com IA inteiro (≈148,8 mil código, ≈31,8 mil testes, ≈11,1 mil JSON de catálogo, ≈1 mil docs). Desde a baseline de hoje: +6.306/−218 em 63 arquivos (2.569 de testes). Nada a remover.
+
 ## Avaliador especializado de lipsync — viabilidade (investigação, sem instalar nada)
 - Máquina: Python 3.12 com numpy e onnxruntime; sem torch/OpenCV/MediaPipe/dlib; GPU local GTX 1050 2 GB.
 - Caminho mais viável e leve: SyncNet (pesos públicos `syncnet_v2`, ~50 MB) convertido para ONNX e rodado no CPU via onnxruntime, com detector de rosto ONNX leve (ex.: UltraFace/SCRFD, 1–3 MB) e MFCC em numpy. Sem torch no runtime do Atlas; não altera o workflow LTX-2.5.
