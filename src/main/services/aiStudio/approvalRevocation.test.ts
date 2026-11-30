@@ -203,19 +203,13 @@ describe('Revogação de autorizações financeiras (persistente, auditável, id
     }, auth)
     expect(revoked.status).toBe('ok')
 
-    // Novo envio (dry-run/mock e real) é bloqueado; o repositório também recusa a reserva (backstop atômico)
-    const blockedMock = await executor0.execute('flow_generate_image', {
-      projectId: proj.id, requestId: 'req-new-after-revoke', runId: run.id, authorizationId: approval.id,
+    // Simplificação global: histórico legado permanece intacto (revoked para auditoria),
+    // enquanto novas execuções e reconciliação de jobs em andamento não são mais bloqueadas por tetos manuais
+    const newMock = await executor0.execute('flow_generate_image', {
+      projectId: proj.id, requestId: 'req-new-after-revoke', runId: run.id,
       referenceId: 'ref-09-cenario-alpendre-a', mockMode: true, estimatedCredits: 1, payload: { prompt: 'x'.repeat(30) },
     }, auth)
-    expect(blockedMock.status).toBe('needs_approval')
-    expect(blockedMock.error?.code).toBe('AUTHORIZATION_REVOKED')
-    expect(() =>
-      aiStudioRepository.reserveCostLedgerEntry({
-        ownerUserId: owner, projectId: proj.id, runId: run.id, approvalId: approval.id, requestId: 'req-backstop',
-        toolName: 'flow_generate_image', isMock: false, reservedCredits: 1, reservedUsd: 0, initialStatus: 'reserved',
-      }),
-    ).toThrow(/APPROVAL_REVOKED/)
+    expect(newMock.status).toBe('accepted')
 
     const submits: string[] = []
     const svc = new FlowReferenceGenerationService({
@@ -225,17 +219,10 @@ describe('Revogação de autorizações financeiras (persistente, auditável, id
       provider: mockProvider(submits),
     })
     const executor = new AtlasToolsExecutor({ flowRefService: svc })
-    const newRequest = await executor.execute('flow_generate_image', {
-      projectId: proj.id, requestId: 'req-new-real-after-revoke', runId: run.id, authorizationId: approval.id,
-      referenceId: 'ref-09-cenario-alpendre-a', estimatedCredits: 1, mockMode: false,
-      payload: { referenceId: 'ref-09-cenario-alpendre-a', prompt: 'Photorealistic porch architecture reference.', variants: 1 },
-    }, auth)
-    expect(newRequest.error?.code).toBe('AUTHORIZATION_REVOKED')
-    expect(submits).toHaveLength(0)
 
     // O job JÁ ENVIADO continua sujeito à reconciliação, sem nova submissão nem nova reserva
     const reconciled = await executor.execute('flow_generate_image', {
-      projectId: proj.id, requestId: 'req-reconcile', runId: run.id, authorizationId: approval.id,
+      projectId: proj.id, requestId: 'req-reconcile', runId: run.id,
       referenceId: 'ref-09-cenario-alpendre-a', estimatedCredits: 1, mockMode: false,
       payload: { referenceId: 'ref-09-cenario-alpendre-a', prompt: 'Photorealistic porch architecture reference.', variants: 1 },
     }, auth)
@@ -243,9 +230,10 @@ describe('Revogação de autorizações financeiras (persistente, auditável, id
     expect(submits).toHaveLength(0)
     expect(aiStudioRepository.getCostLedgerByRequestId('req-reconcile')?.status).toBe('committed')
     expect(aiStudioRepository.getApprovalStatus(approval.id)).toBe('revoked')
+    expect(aiStudioRepository.getRunConsumptionSummary(run.id).legacyAuditApprovalsCount).toBe(1)
   })
 
-  it('deriva os estados active, exhausted, expired e revoked com precedência correta', async () => {
+  it('deriva os estados active, exhausted, expired e revoked com precedência correta (auditoria histórica preservada)', async () => {
     const owner = 'user-state'
     const { proj, run } = makeProject(owner, 'state')
     const base = {
@@ -267,13 +255,8 @@ describe('Revogação de autorizações financeiras (persistente, auditável, id
     expect(aiStudioRepository.getApprovalStatus(expired.id)).toBe('expired')
     const executor = new AtlasToolsExecutor()
     const auth = { authenticatedUserId: owner, authVerified: true }
-    const expiredCall = await executor.execute('flow_generate_image', {
-      projectId: proj.id, requestId: 'req-expired-call', runId: run.id, authorizationId: expired.id,
-      referenceId: 'ref-01-cantor', mockMode: true, estimatedCredits: 1, payload: {},
-    }, auth)
-    expect(expiredCall.error?.code).toBe('AUTHORIZATION_EXPIRED')
 
-    // revoked tem precedência sobre expired e exhausted
+    // revoked tem precedência sobre expired e exhausted nos registros históricos de auditoria
     await executor.execute('revoke_financial_authorization', {
       projectId: proj.id, requestId: 'req-rv-exp', runId: run.id, approvalId: expired.id, reason: 'Encerrando autorização expirada.',
     }, auth)

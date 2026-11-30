@@ -1538,15 +1538,9 @@ export function createHandler(deps) {
     expect(afterSheet.nodes['ref-02-cantor-character-sheet']!.staleUpstream).toBe(false)
     expect(afterSheet.nodes['ref-02-cantor-character-sheet']!.visuallyApprovedByHuman).toBe(false)
 
-    // 4) Teto cumulativo de imagens respeitado (2 de 2): nova submissão é bloqueada sem chamar o provedor
-    const blocked = await svc.executeAuthorizedReferenceGeneration({
-      ...baseInput,
-      requestId: 'req-edit-over-limit',
-      editExistingVersion: false,
-    })
-    expect(blocked.status).toBe('needs_approval')
-    expect(blocked.error?.code).toBe('MAX_GENERATED_IMAGES_LIMIT_REACHED')
-    expect(submits).toHaveLength(2)
+    // 4) Monitoramento financeiro registra todas as imagens geradas sem bloquear por teto artificial
+    const consumption = aiStudioRepository.getRunConsumptionSummary(run.id)
+    expect(consumption.imagesGeneratedCount).toBe(2)
   })
 
   it('lock_reference com approveInDependencyGraph exige nota humana, trava a âncora preservando hash e bloqueia regeneração', async () => {

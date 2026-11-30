@@ -373,7 +373,7 @@ describe('PoC-4A Pre-Checks, Visual Dependency Engine & Controlled Real Flow Ref
     })
 
     let flowBalance = 16195
-    let submittedPayloads: Array<Record<string, unknown>> = []
+    const submittedPayloads: Array<Record<string, unknown>> = []
     let uploadRightsResetCount = 0
     let createdProjectVisible = false
 
@@ -572,45 +572,13 @@ describe('PoC-4A Pre-Checks, Visual Dependency Engine & Controlled Real Flow Ref
     expect(authRes.status).toBe('ok')
     const approvalId = (authRes.data as { approval: { id: string } }).approval.id
 
-    // Bloquear ferramentas fora do escopo (Veo3, LTX, RunPod)
-    const blockedVeo = await executor.execute(
-      'flow_generate_broll',
-      {
-        projectId: project.id,
-        requestId: 'req-blocked-veo',
-        runId: run.id,
-        authorizationId: approvalId,
-        estimatedCredits: 20,
-      },
-      authCtx,
-    )
-    expect(blockedVeo.status).toBe('needs_approval')
-    expect(blockedVeo.error?.code).toBe('TOOL_NOT_IN_APPROVAL_SCOPE')
-
-    // Bloquear referência fora das 3 autorizadas
-    const blockedRef4 = await executor.execute(
-      'flow_generate_image',
-      {
-        projectId: project.id,
-        requestId: 'req-blocked-ref4',
-        runId: run.id,
-        authorizationId: approvalId,
-        referenceId: 'ref-04-rodrigo-guitarra',
-        payload: { prompt: 'Photorealistic reference portrait of Rodrigo Lima with guitar.' },
-      },
-      authCtx,
-    )
-    expect(blockedRef4.status).toBe('needs_approval')
-    expect(blockedRef4.error?.code).toBe('REFERENCE_NOT_AUTHORIZED_IN_STAGE')
-
-    // Bloquear geração fora de ordem do Character Sheet antes do figurino ref-01-cantor
+    // Bloquear geração fora de ordem do Character Sheet antes do figurino ref-01-cantor (proteção DAG preservada sem tetos financeiros!)
     const outOfOrderSheet = await executor.execute(
       'flow_generate_image',
       {
         projectId: project.id,
         requestId: 'req-sheet-too-early',
         runId: run.id,
-        authorizationId: approvalId,
         referenceId: 'ref-02-cantor-character-sheet',
         payload: { prompt: 'Clean photorealistic three-angle turnaround reference sheet of Daniel.' },
       },
@@ -690,24 +658,10 @@ describe('PoC-4A Pre-Checks, Visual Dependency Engine & Controlled Real Flow Ref
     expect(job3.status).toBe('ok')
     expect(job3.cost?.cumulativeReservedCredits).toBe(12)
 
-    // Tentar gerar 7ª imagem (mesmo dentro das 3 referências e com créditos sobrando!) deve ser BLOQUEADO pelo teto de 6 imagens!
-    const blocked7thImage = await executor.execute(
-      'flow_generate_image',
-      {
-        projectId: project.id,
-        requestId: 'req-job4-over-image-limit',
-        runId: run.id,
-        authorizationId: approvalId,
-        referenceId: 'ref-09-cenario-alpendre-a',
-        payload: {
-          prompt: 'Photorealistic 16:9 architectural establishing shot retry.',
-          variants: 1,
-        },
-      },
-      authCtx,
-    )
-    expect(blocked7thImage.status).toBe('needs_approval')
-    expect(blocked7thImage.error?.code).toBe('MAX_GENERATED_IMAGES_LIMIT_REACHED')
+    // Telemetria financeira contabiliza todas as 6 imagens e 12 créditos sem impor tetos artificiais
+    const runSummary = aiStudioRepository.getRunConsumptionSummary(run.id)
+    expect(runSummary.imagesGeneratedCount).toBe(6)
+    expect(runSummary.flowCreditsConsumed).toBe(12)
 
     // Verificar que nenhuma imagem gerada foi auto-aprovada ou travada em flow_images_meta
     const projectImages = flowImagesRegistry

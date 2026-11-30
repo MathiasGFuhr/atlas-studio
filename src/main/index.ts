@@ -15,6 +15,7 @@ import { flushDatabasePersist } from './db/database'
 import { stopElectronInProcessCentralBroker } from './services/aiStudio/mcp/atlasCentralBroker'
 import { killActiveFfmpegProcesses } from './services/audio/ffmpeg'
 import { killActiveTranscribeProcesses } from './services/shorts/transcribeLocal'
+import { silentProcessManager } from './services/process/SilentProcessManager'
 import { teamChatService } from './services/teamChat/teamChatService'
 import { comfyQueueService, remapActiveComfyOutputDirs } from './services/comfy'
 import { flowStudioService } from './services/flow'
@@ -285,4 +286,5 @@ app.on('before-quit', () => {
   killActiveTranscribeProcesses()
   void getCodexService()?.disconnect()
   void getRuntimeManager()?.shutdown()
+  silentProcessManager.shutdownAll()
 })

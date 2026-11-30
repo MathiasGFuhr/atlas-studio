@@ -55,27 +55,12 @@ const CreateRunSchema = z.object({
   projectFolderPath: z.string().trim().nullable().optional(),
 })
 
-const AuthorizeSchema = z.object({
-  runId: z.string().trim().min(1),
-  scope: z.enum(['references_only', 'paid_generation', 'full_pipeline']).optional(),
-  maxReferences: z.number().int().nonnegative().max(32),
-  maxGeneratedImages: z.number().int().nonnegative().max(72),
-  maxFlowCredits: z.number().nonnegative(),
-  maxVeoVideos: z.number().int().nonnegative().max(24).optional(),
-  maxComfyJobs: z.number().int().nonnegative().max(48).optional(),
-  maxRunpodUsd: z.number().nonnegative().optional(),
-  allowPilotQcDelegation: z.boolean().optional(),
-  allowedReferenceIds: z.array(z.string().trim().min(1)).optional(),
-  allowedTools: z.array(z.string().trim().min(1)).optional(),
-  humanAuthorizationNote: z.string().trim().min(5),
-  supersedesApprovalId: z.string().trim().optional(),
-})
-
 const EnqueueGenSchema = z.object({
   runId: z.string().trim().min(1),
-  authorizationId: z.string().trim().min(1),
+  authorizationId: z.string().trim().optional(),
   kind: z.enum(['reference_image', 'scene_frame', 'broll_video', 'lipsync_video']),
   referenceId: z.string().trim().optional(),
+  pertinentRefIds: z.array(z.string().trim().min(1)).optional(),
   sceneNumber: z.number().int().positive().optional(),
   sceneId: z.string().trim().optional(),
   prompt: z.string().optional(),
@@ -97,6 +82,7 @@ const EnqueueGenSchema = z.object({
 
 let singletonOrchestrator: AiStudioProductionOrchestrator | null = null
 let asyncJobBridgeRegistered = false
+let aiStudioHandlersRegistered = false
 
 export function getAiStudioOrchestrator(): AiStudioProductionOrchestrator {
   if (!singletonOrchestrator) {
@@ -105,6 +91,8 @@ export function getAiStudioOrchestrator(): AiStudioProductionOrchestrator {
       callbacks: {
         onRunUpdated: (ev) => broadcastToRenderers(IPC.aiStudio.runUpdated, ev),
         onAsyncJobUpdated: (ev) => broadcastToRenderers(IPC.aiStudio.asyncJobUpdated, ev),
+        onFlowAccountCapabilitiesUpdated: (snapshot) =>
+          broadcastToRenderers(IPC.aiStudio.flowAccountCapabilitiesUpdated, snapshot),
       },
     })
   }
@@ -122,7 +110,23 @@ export function getAiStudioOrchestrator(): AiStudioProductionOrchestrator {
   return singletonOrchestrator
 }
 
+export function triggerFlowAccountCapabilitiesRefresh(
+  trigger: 'startup' | 'account_switch' | 'pre_batch' | 'pre_generation' | 'manual_refresh' | 'health_check',
+  forceRefresh = true,
+) {
+  if (process.env.VITEST === 'true' || process.env.NODE_ENV === 'test') return
+  const orch = getAiStudioOrchestrator()
+  void orch
+    .getFlowAccountCapabilities({
+      trigger,
+      forceRefresh,
+      requireFreshLiveValidation: trigger === 'account_switch' || trigger === 'pre_batch' || trigger === 'pre_generation',
+    })
+    .catch(() => undefined)
+}
+
 export function registerAiStudioHandlers() {
+  if (aiStudioHandlersRegistered) return
   const orchestrator = getAiStudioOrchestrator()
 
   ipcMain.handle(IPC.aiStudio.listHub, async () => {
@@ -141,9 +145,27 @@ export function registerAiStudioHandlers() {
     return orchestrator.getWorkspaceSnapshot(z.string().trim().min(1).parse(runId), ownerUserId)
   })
 
+  ipcMain.handle(IPC.aiStudio.syncWorkspace, async (_e, runId: string) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    return orchestrator.syncWorkspace(z.string().trim().min(1).parse(runId), ownerUserId)
+  })
+
   ipcMain.handle(IPC.aiStudio.runMusicAnalysis, async (_e, runId: string) => {
     const ownerUserId = await resolveAuthenticatedOwnerUserId()
     return orchestrator.runMusicAnalysis(z.string().trim().min(1).parse(runId), ownerUserId)
+  })
+
+  ipcMain.handle(IPC.aiStudio.generateCreativeConcepts, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const input = z
+      .object({
+        runId: z.string().trim().min(1),
+        forceRegenerate: z.boolean().optional(),
+      })
+      .parse(rawInput)
+    return orchestrator.generateCreativeConcepts(input.runId, ownerUserId, {
+      forceRegenerate: input.forceRegenerate,
+    })
   })
 
   ipcMain.handle(IPC.aiStudio.updateCaptionCue, async (_e, rawInput: unknown) => {
@@ -187,22 +209,122 @@ export function registerAiStudioHandlers() {
     return orchestrator.approveConcept(input.runId, ownerUserId, input.conceptId, input.humanNote)
   })
 
-  ipcMain.handle(IPC.aiStudio.authorizePaidStage, async (_e, rawInput: unknown) => {
-    const ownerUserId = await resolveAuthenticatedOwnerUserId()
-    const input = AuthorizeSchema.parse(rawInput)
-    return orchestrator.authorizePaidStage(input.runId, ownerUserId, input)
-  })
-
-  ipcMain.handle(IPC.aiStudio.revokeAuthorization, async (_e, rawInput: unknown) => {
+  ipcMain.handle(IPC.aiStudio.runArtDirection, async (_e, rawInput: unknown) => {
     const ownerUserId = await resolveAuthenticatedOwnerUserId()
     const input = z
       .object({
         runId: z.string().trim().min(1),
-        approvalId: z.string().trim().min(1),
-        reason: z.string().trim().min(5),
+        forceRegenerate: z.boolean().optional(),
       })
       .parse(rawInput)
-    return orchestrator.revokeAuthorization(input.runId, ownerUserId, input.approvalId, input.reason)
+    return orchestrator.runArtDirection(input.runId, ownerUserId, {
+      forceRegenerate: input.forceRegenerate,
+    })
+  })
+
+  ipcMain.handle(IPC.aiStudio.planStoryboard, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const input = z
+      .object({
+        runId: z.string().trim().min(1),
+        forceRegenerate: z.boolean().optional(),
+      })
+      .parse(rawInput)
+    return orchestrator.planStoryboardAutomatically(input.runId, ownerUserId, {
+      forceRegenerate: input.forceRegenerate,
+      trigger: input.forceRegenerate ? 'replan_ui' : 'manual_ui',
+    })
+  })
+
+  ipcMain.handle(IPC.aiStudio.updateReferencePrompt, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const input = z
+      .object({
+        runId: z.string().trim().min(1),
+        referenceId: z.string().trim().min(1),
+        plannedPrompt: z.string().trim().min(10),
+      })
+      .parse(rawInput)
+    return orchestrator.updateReferencePrompt(
+      input.runId,
+      ownerUserId,
+      input.referenceId,
+      input.plannedPrompt,
+    )
+  })
+
+  ipcMain.handle(IPC.aiStudio.startReferenceBatch, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const input = z
+      .object({
+        runId: z.string().trim().min(1),
+        approvalMode: z.enum(['guided', 'autonomous']).optional(),
+        maxRetriesPerRef: z.number().int().min(1).max(3).optional(),
+        authorizationId: z.string().trim().min(1).optional(),
+      })
+      .parse(rawInput)
+    return orchestrator.startReferenceBatch(input.runId, ownerUserId, {
+      approvalMode: input.approvalMode,
+      maxRetriesPerRef: input.maxRetriesPerRef,
+      authorizationId: input.authorizationId,
+    })
+  })
+
+  ipcMain.handle(IPC.aiStudio.pauseReferenceBatch, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const { runId } = z.object({ runId: z.string().trim().min(1) }).parse(rawInput)
+    return orchestrator.pauseReferenceBatch(runId, ownerUserId)
+  })
+
+  ipcMain.handle(IPC.aiStudio.resumeReferenceBatch, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const { runId } = z.object({ runId: z.string().trim().min(1) }).parse(rawInput)
+    return orchestrator.resumeReferenceBatch(runId, ownerUserId)
+  })
+
+  ipcMain.handle(IPC.aiStudio.cancelReferenceBatch, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const { runId } = z.object({ runId: z.string().trim().min(1) }).parse(rawInput)
+    return orchestrator.cancelReferenceBatch(runId, ownerUserId)
+  })
+
+  ipcMain.handle(IPC.aiStudio.startSceneFrameBatch, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const input = z
+      .object({
+        runId: z.string().trim().min(1),
+        approvalMode: z.enum(['guided', 'autonomous']).optional(),
+        maxRetriesPerScene: z.number().int().min(1).max(4).optional(),
+        scope: z.enum(['all_scenes', 'broll_only']).optional(),
+        autoChainBrollVideos: z.boolean().optional(),
+        brollDownloadQuality: z.enum(['original', '1080p', '4k']).optional(),
+      })
+      .parse(rawInput)
+    return orchestrator.startSceneFrameBatch(input.runId, ownerUserId, {
+      approvalMode: input.approvalMode,
+      maxRetriesPerScene: input.maxRetriesPerScene,
+      scope: input.scope,
+      autoChainBrollVideos: input.autoChainBrollVideos,
+      brollDownloadQuality: input.brollDownloadQuality,
+    })
+  })
+
+  ipcMain.handle(IPC.aiStudio.pauseSceneFrameBatch, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const { runId } = z.object({ runId: z.string().trim().min(1) }).parse(rawInput)
+    return orchestrator.pauseSceneFrameBatch(runId, ownerUserId)
+  })
+
+  ipcMain.handle(IPC.aiStudio.resumeSceneFrameBatch, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const { runId } = z.object({ runId: z.string().trim().min(1) }).parse(rawInput)
+    return orchestrator.resumeSceneFrameBatch(runId, ownerUserId)
+  })
+
+  ipcMain.handle(IPC.aiStudio.cancelSceneFrameBatch, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const { runId } = z.object({ runId: z.string().trim().min(1) }).parse(rawInput)
+    return orchestrator.cancelSceneFrameBatch(runId, ownerUserId)
   })
 
   ipcMain.handle(IPC.aiStudio.approveAndLockReference, async (_e, rawInput: unknown) => {
@@ -323,7 +445,7 @@ export function registerAiStudioHandlers() {
     const input = z
       .object({
         runId: z.string().trim().min(1),
-        authorizationId: z.string().trim().min(1),
+        authorizationId: z.string().trim().optional(),
         sceneNumbers: z.array(z.number().int().positive()).min(1).max(24),
         allowTemporaryPodCreation: z.boolean().optional(),
         temporaryPodGpuAllowlist: z.array(z.string().trim().min(1)).optional(),
@@ -416,6 +538,39 @@ export function registerAiStudioHandlers() {
     return orchestrator.checkProvidersHealth()
   })
 
+  ipcMain.handle(IPC.aiStudio.listFlowImageModels, async (_e, rawInput?: unknown) => {
+    const parsed = z
+      .object({
+        forceRefresh: z.boolean().optional(),
+        selectedModelId: z.string().trim().nullable().optional(),
+      })
+      .optional()
+      .parse(rawInput)
+    return orchestrator.listAvailableFlowImageModels(parsed)
+  })
+
+  ipcMain.handle(IPC.aiStudio.getFlowAccountCapabilities, async (_e, rawInput?: unknown) => {
+    const parsed = z
+      .object({
+        trigger: z
+          .enum([
+            'startup',
+            'account_switch',
+            'pre_batch',
+            'pre_generation',
+            'manual_refresh',
+            'health_check',
+          ])
+          .optional(),
+        forceRefresh: z.boolean().optional(),
+        requireFreshLiveValidation: z.boolean().optional(),
+        allowStaleWhileRevalidate: z.boolean().optional(),
+      })
+      .optional()
+      .parse(rawInput)
+    return orchestrator.getFlowAccountCapabilities(parsed)
+  })
+
   ipcMain.handle(IPC.aiStudio.updateRunSettings, async (_e, rawInput: unknown) => {
     const ownerUserId = await resolveAuthenticatedOwnerUserId()
     const input = z
@@ -441,4 +596,268 @@ export function registerAiStudioHandlers() {
       .parse(rawInput)
     return orchestrator.reviewMemory(input.runId, ownerUserId, input.memoryId, input.decision)
   })
+
+  // --- Etapa 4A: Identidade Visual Permanente do Artista e da Banda ---
+  const TattooSchema = z.object({
+    id: z.string().trim().min(1),
+    description: z.string().trim().min(1),
+    anatomicalLocation: z.string().trim().min(1),
+    anatomicalSide: z.enum(['left', 'right', 'center', 'bilateral']),
+    visibilityNotes: z.string().optional(),
+    neverMirror: z.boolean().default(true),
+    referenceImagePath: z.string().trim().nullable().optional(),
+  })
+
+  const EquipmentSchema = z.object({
+    id: z.string().trim().min(1),
+    kind: z.enum(['instrument', 'microphone']),
+    name: z.string().trim().min(1),
+    category: z.string().trim().default(''),
+    description: z.string().default(''),
+    ownerRole: z.string().optional(),
+    referenceImagePath: z.string().trim().nullable().optional(),
+    isPrimary: z.boolean().optional(),
+    notes: z.string().optional(),
+  })
+
+  const BandMemberSchema = z.object({
+    id: z.string().trim().min(1),
+    name: z.string().trim().min(1),
+    musicalRole: z.string().optional(),
+    instrument: z.string().default(''),
+    officialInstrument: z.string().optional(),
+    instrumentReferenceImagePath: z.string().trim().nullable().optional(),
+    primaryImagePath: z.string().trim().nullable().optional(),
+    characterSheetPath: z.string().trim().nullable().optional(),
+    characterSheetLocked: z.boolean().optional(),
+    extractedFaceCropPath: z.string().trim().nullable().optional(),
+    extractedBodyInstrumentCropPath: z.string().trim().nullable().optional(),
+    sheetSlotIndex: z.number().int().nonnegative().nullable().optional(),
+    physicalCharacteristics: z.string().optional(),
+    tattoos: z.array(TattooSchema).optional(),
+    wardrobePreferences: z.string().optional(),
+    basePhotoPaths: z.array(z.string()).default([]),
+    additionalReferencePaths: z.array(z.string()).optional(),
+    activeInDefaultLineup: z.boolean().optional(),
+    notes: z.string().optional(),
+  })
+
+  const RefRoleEnum = z.enum([
+    'primary_official',
+    'character_sheet',
+    'band_sheet',
+    'facial',
+    'body',
+    'tattoo',
+    'band_group',
+    'musician_primary',
+    'musician_character_sheet',
+    'musician_additional',
+    'instrument',
+    'microphone',
+  ])
+
+  ipcMain.handle(IPC.aiStudio.listArtistIdentities, async () => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    return orchestrator.listArtistIdentitySummaries(ownerUserId)
+  })
+
+  ipcMain.handle(IPC.aiStudio.getArtistIdentity, async (_e, channelId: string) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    return orchestrator.getArtistIdentityWorkspace(z.string().trim().min(1).parse(channelId), ownerUserId)
+  })
+
+  ipcMain.handle(IPC.aiStudio.saveArtistIdentity, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const input = z
+      .object({
+        channelId: z.string().trim().min(1),
+        stageName: z.string().trim().min(1).max(160),
+        formationType: z.enum(['solo', 'duo', 'band', 'ensemble', 'variable']).optional(),
+        primaryOfficialImagePath: z.string().trim().nullable().optional(),
+        permanentCharacterSheetPath: z.string().trim().nullable().optional(),
+        permanentBandSheetPath: z.string().trim().nullable().optional(),
+        explicitUserCharacterSheetReplace: z.boolean().optional(),
+        explicitUserBandSheetReplace: z.boolean().optional(),
+        facialReferencePaths: z.array(z.string()).optional(),
+        bodyReferencePaths: z.array(z.string()).optional(),
+        bandGroupReferencePaths: z.array(z.string()).optional(),
+        facialIdentityNotes: z.string().optional(),
+        bodyAndAgeNotes: z.string().optional(),
+        immutablePhysicalTraits: z.string().optional(),
+        distinctiveMarks: z.string().optional(),
+        tattoos: z.array(TattooSchema).optional(),
+        musicalIdentity: z
+          .object({
+            genres: z.array(z.string()),
+            vocalProfile: z.string(),
+            artisticPersona: z.string(),
+            visualSignature: z.string(),
+            avoidVisualElements: z.array(z.string()),
+          })
+          .optional(),
+        wardrobePreferences: z
+          .object({
+            preferredStyles: z.array(z.string()),
+            preferredFabricsAndPalette: z.array(z.string()),
+            avoidStyles: z.array(z.string()),
+            notes: z.string(),
+          })
+          .optional(),
+        referenceInstruments: z.array(EquipmentSchema).optional(),
+        referenceMicrophones: z.array(EquipmentSchema).optional(),
+        bandMembers: z.array(BandMemberSchema).optional(),
+        durablePreferences: z.array(z.string()).optional(),
+        productionEvaluations: z
+          .array(
+            z.object({
+              id: z.string().trim().min(1),
+              projectId: z.string().nullable().optional(),
+              runId: z.string().nullable().optional(),
+              productionTitle: z.string().trim().min(1),
+              wardrobeSummary: z.string().default(''),
+              scenarioSummary: z.string().optional(),
+              rating: z.number().int().min(1).max(5).nullable().optional(),
+              notes: z.string().default(''),
+              createdAt: z.string().trim().min(4),
+            }),
+          )
+          .optional(),
+      })
+      .parse(rawInput)
+    return orchestrator.saveArtistIdentityProfile(ownerUserId, input)
+  })
+
+  ipcMain.handle(IPC.aiStudio.uploadArtistIdentityImage, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const input = z
+      .object({
+        channelId: z.string().trim().min(1),
+        sourceFilePath: z.string().trim().min(3),
+        role: RefRoleEnum,
+        memberId: z.string().trim().nullable().optional(),
+        equipmentId: z.string().trim().nullable().optional(),
+        label: z.string().trim().max(180).optional(),
+        explicitUserCharacterSheetReplace: z.boolean().optional(),
+        explicitUserBandSheetReplace: z.boolean().optional(),
+        autoInterpretSheet: z.boolean().optional(),
+      })
+      .parse(rawInput)
+    return orchestrator.uploadArtistIdentityImage(ownerUserId, input)
+  })
+
+  const SemanticCategoryEnum = z.enum([
+    'face_front',
+    'face_three_quarter_left',
+    'face_three_quarter_right',
+    'face_profile_left',
+    'face_profile_right',
+    'face_closeup',
+    'face_expression',
+    'detail_eyes',
+    'detail_beard',
+    'detail_skin',
+    'detail_hair',
+    'tattoo_neck',
+    'tattoo_right_arm',
+    'tattoo_left_arm',
+    'tattoo_other',
+    'body_front',
+    'body_side',
+    'body_back',
+    'body_full',
+    'band_ensemble',
+    'musician_face',
+    'musician_body_instrument',
+    'unclassified',
+  ])
+
+  ipcMain.handle(IPC.aiStudio.interpretArtistSheet, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const input = z
+      .object({
+        channelId: z.string().trim().min(1),
+        sheetRole: z.enum(['character_sheet', 'band_sheet']),
+        expectedCount: z.number().int().min(1).max(12).nullable().optional(),
+        useSemanticVision: z.boolean().optional(),
+      })
+      .parse(rawInput)
+    return orchestrator.interpretArtistSheet(ownerUserId, input)
+  })
+
+  ipcMain.handle(IPC.aiStudio.saveManualSheetCrop, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const input = z
+      .object({
+        channelId: z.string().trim().min(1),
+        sheetRole: z.enum(['character_sheet', 'band_sheet']),
+        cropBox: z.object({
+          x: z.number().min(0).max(1),
+          y: z.number().min(0).max(1),
+          width: z.number().gt(0).max(1),
+          height: z.number().gt(0).max(1),
+        }),
+        semanticCategory: SemanticCategoryEnum,
+        label: z.string().trim().min(1).max(160),
+        replaceCropId: z.string().trim().nullable().optional(),
+        memberId: z.string().trim().nullable().optional(),
+      })
+      .parse(rawInput)
+    return orchestrator.saveManualSheetCrop(ownerUserId, input)
+  })
+
+  ipcMain.handle(IPC.aiStudio.removeExtractedSheetCrop, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const input = z
+      .object({
+        channelId: z.string().trim().min(1),
+        sheetRole: z.enum(['character_sheet', 'band_sheet']),
+        cropId: z.string().trim().min(1),
+      })
+      .parse(rawInput)
+    return orchestrator.removeExtractedSheetCrop(ownerUserId, input)
+  })
+
+  ipcMain.handle(IPC.aiStudio.removeArtistReferenceImage, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const input = z
+      .object({
+        channelId: z.string().trim().min(1),
+        role: RefRoleEnum,
+        localPath: z.string().trim().min(3),
+        memberId: z.string().trim().nullable().optional(),
+        equipmentId: z.string().trim().nullable().optional(),
+        explicitUserCharacterSheetReplace: z.boolean().optional(),
+        explicitUserBandSheetReplace: z.boolean().optional(),
+      })
+      .parse(rawInput)
+    return orchestrator.removeArtistReferenceImage(ownerUserId, input)
+  })
+
+  ipcMain.handle(IPC.aiStudio.reviewArtistMemory, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const input = z
+      .object({
+        channelId: z.string().trim().min(1),
+        memoryId: z.string().trim().min(1),
+        decision: z.enum(['confirmed', 'dismissed', 'deleted']),
+      })
+      .parse(rawInput)
+    return orchestrator.reviewArtistMemory(ownerUserId, input.channelId, input.memoryId, input.decision)
+  })
+
+  aiStudioHandlersRegistered = true
+
+  // Descoberta automática inicial da conta Google Flow conectada ao iniciar o Atlas (silenciosa, deduplicada e com recuperação automática)
+  if (process.env.VITEST !== 'true' && process.env.NODE_ENV !== 'test') {
+    setTimeout(() => {
+      void orchestrator
+        .getFlowAccountCapabilities({
+          trigger: 'startup',
+          forceRefresh: false,
+          allowStaleWhileRevalidate: true,
+        })
+        .catch(() => undefined)
+    }, 5_000)
+  }
 }

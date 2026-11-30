@@ -39,16 +39,29 @@ import {
 } from '../../../shared/aiStudio/contracts'
 import {
   approveAndLockReferenceInGraph,
+  buildArtistProjectDependencyGraph,
   buildBarulhoQueEleFezDependencyGraph,
   recordPilotQcAcceptanceInGraph,
   validateVisualDependencyGraph,
 } from '../../../shared/aiStudio/visualDependencyEngine'
 import {
+  auditArtistIdentityReadiness,
+  auditVisualContinuity,
+  PERMANENT_IDENTITY_ELEMENTS,
+  REFERENCE_WARDROBE_POLICY,
+  resolvePrioritizedArtistReferences,
+  SUGGESTED_CONSOLIDATED_SHEET_FILENAMES,
+  VARIABLE_PRODUCTION_ELEMENTS,
+} from '../../../shared/aiStudio/artistIdentityContinuity'
+import {
   auditCreativeOriginality,
   isGenericHomepageUrl,
 } from '../../../shared/aiStudio/originalityComparator'
 import { inspectTrackMasterFirst } from '../../../shared/aiStudio/masterAudioInspector'
-import { alignLyricsToAudioCues } from '../../../shared/aiStudio/lyricAlignment'
+import { evaluateSceneFrameLtx25Eligibility } from '../../../shared/aiStudio/sceneFrameQcGate'
+import { alignLyricsToAudioCues, type RecognizedAudioWord } from '../../../shared/aiStudio/lyricAlignment'
+import { buildSrt } from '../../../shared/shortsExport'
+import type { AcousticVocalEvidenceRegion } from '../../../shared/audio/vocalAutoCut'
 import { planNaturalMusicCuts } from '../../../shared/aiStudio/cutPlanner'
 import { validateScenePromptsBatch } from '../../../shared/aiStudio/promptValidators'
 import {
@@ -67,6 +80,7 @@ import { editorRepository } from '../../repositories/editorRepository'
 import { flowImagesRegistry } from '../../repositories/flowImagesRegistry'
 import { musicRepository } from '../../repositories/musicRepository'
 import { projectRepository } from '../../repositories/projectRepository'
+import { probeAudioDuration } from '../audio/audioProbe'
 import {
   resolveSafeProjectPath,
   toProjectRelativePath,
@@ -128,6 +142,18 @@ export class AtlasToolsExecutor {
 
   listDescriptors() {
     return ATLAS_MCP_TOOL_DESCRIPTORS
+  }
+
+  /**
+   * Retorna o provedor Flow injetado (ex.: mocks de teste ou instância compartilhada)
+   * quando configurado explicitamente no `FlowReferenceGenerationService`.
+   */
+  getInjectedFlowProvider() {
+    return this.flowRefService.usesInjectedProvider() ? this.flowRefService.getProvider() : null
+  }
+
+  getFlowSceneService(): FlowSceneAndBrollService {
+    return this.flowSceneService
   }
 
   private enforceAuthenticatedIsolation(
@@ -277,7 +303,7 @@ export class AtlasToolsExecutor {
         case 'get_artist_history':
           return this.handleGetArtistHistory(requestId, safeInput)
         case 'analyze_music_track':
-          return this.handleAnalyzeMusicTrack(requestId, safeInput)
+          return await this.handleAnalyzeMusicTrack(requestId, safeInput)
         case 'save_research_sources':
           return this.handleSaveResearchSources(safeInput)
         case 'list_memory_items':
@@ -474,18 +500,34 @@ export class AtlasToolsExecutor {
       }
     }
     const profile = aiStudioRepository.getArtistProfileByChannel(channel.id, input.ownerUserId)
-    const safePhotos =
-      profile && channel.folderPath
-        ? profile.basePhotoPaths
-            .map((p) => {
-              try {
-                return toProjectRelativePath(channel.folderPath!, p)
-              } catch {
-                return path.basename(p)
-              }
-            })
-            .filter((p): p is string => Boolean(p))
-        : []
+    const toSafeRefPath = (p: string | null | undefined): string | null => {
+      if (!p?.trim()) return null
+      if (channel.folderPath) {
+        try {
+          return toProjectRelativePath(channel.folderPath, p)
+        } catch {
+          return path.basename(p)
+        }
+      }
+      return path.basename(p)
+    }
+    const safePhotos = profile
+      ? profile.basePhotoPaths.map((p) => toSafeRefPath(p)).filter((p): p is string => Boolean(p))
+      : []
+    const readiness = auditArtistIdentityReadiness(profile, (p) => fs.existsSync(p))
+    const prioritizedOfficialRefs = profile
+      ? resolvePrioritizedArtistReferences(profile).map((r) => ({
+        role: r.role,
+        label: r.label,
+        origin: r.origin,
+        priorityRank: r.priorityRank,
+        fileName: toSafeRefPath(r.localPath) ?? path.basename(r.localPath),
+        existsOnDisk: fs.existsSync(r.localPath),
+        memberId: r.memberId ?? null,
+        equipmentId: r.equipmentId ?? null,
+      }))
+      : []
+
     return {
       status: 'ok',
       requestId,
@@ -493,37 +535,121 @@ export class AtlasToolsExecutor {
         channelId: channel.id,
         name: channel.name,
         description: channel.description,
+        readiness,
+        separationContract: {
+          permanentElements: PERMANENT_IDENTITY_ELEMENTS,
+          variableProductionElements: VARIABLE_PRODUCTION_ELEMENTS,
+          neverAutoOverwritePermanentCharacterSheet: true,
+          neverAutoOverwritePermanentBandSheet: true,
+          userOfficialReferencesPriorityOverAi: true,
+          consolidatedSheetsStandard: {
+            suggestedFilenames: SUGGESTED_CONSOLIDATED_SHEET_FILENAMES,
+            filenamesAreSuggestedNotMandatory: true,
+            roleDefinedByAtlasRegistration: true,
+            originalsPreservedIntact: true,
+          },
+          referenceWardrobePolicy: REFERENCE_WARDROBE_POLICY,
+        },
         permanentCharacterSheet: profile
           ? {
-              artistProfileId: profile.id,
-              channelId: channel.id,
-              stageName: profile.stageName,
-              independentOfProjects: true,
-              mandatoryForAllAgents: true,
-              facialIdentityNotes: profile.facialIdentityNotes,
-              bodyAndAgeNotes: profile.bodyAndAgeNotes,
-              distinctiveMarks: profile.distinctiveMarks,
-              characterSheetAndBasePhotos: safePhotos,
-              bandMembersCount: profile.bandMembers.length,
-            }
+            artistProfileId: profile.id,
+            channelId: channel.id,
+            stageName: profile.stageName,
+            formationType: profile.formationType ?? 'solo',
+            independentOfProjects: true,
+            mandatoryForAllAgents: true,
+            lockedFromAutoReplace: profile.permanentCharacterSheetLocked !== false,
+            primaryOfficialImage: toSafeRefPath(profile.primaryOfficialImagePath),
+            characterSheetFile: toSafeRefPath(profile.permanentCharacterSheetPath),
+            bandSheetFile: toSafeRefPath(profile.permanentBandSheetPath),
+            characterSheetExtractedCrops:
+              profile.characterSheetAnalysis?.crops.map((c) => ({
+                id: c.id,
+                kind: c.kind,
+                label: c.label,
+                fileName: toSafeRefPath(c.cropPath) ?? path.basename(c.cropPath),
+              })) ?? [],
+            bandSheetAnalysisSummary: profile.bandSheetAnalysis
+              ? {
+                layoutKind: profile.bandSheetAnalysis.layoutKind,
+                detectedSubjectsCount: profile.bandSheetAnalysis.detectedSubjectsCount,
+                ocrUsed: profile.bandSheetAnalysis.ocrUsed,
+                cropsCount: profile.bandSheetAnalysis.crops.length,
+              }
+              : null,
+            facialIdentityNotes: profile.facialIdentityNotes,
+            bodyAndAgeNotes: profile.bodyAndAgeNotes,
+            immutablePhysicalTraits: profile.immutablePhysicalTraits ?? '',
+            distinctiveMarks: profile.distinctiveMarks,
+            tattoos: profile.tattoos ?? [],
+            characterSheetAndBasePhotos: safePhotos,
+            bandMembersCount: profile.bandMembers.length,
+          }
           : null,
         permanentIdentity: profile
           ? {
-              stageName: profile.stageName,
-              facialIdentityNotes: profile.facialIdentityNotes,
-              bodyAndAgeNotes: profile.bodyAndAgeNotes,
-              distinctiveMarks: profile.distinctiveMarks,
-              relativeBasePhotos: safePhotos,
-              bandMembers: profile.bandMembers.map((m) => ({
-                id: m.id,
-                name: m.name,
-                instrument: m.instrument,
-                hasBasePhoto: m.basePhotoPaths.length > 0,
-                relativeBasePhotos: m.basePhotoPaths.map((bp) => path.basename(bp)),
-                notes: m.notes ?? '',
-              })),
-              durablePreferences: profile.durablePreferences,
-            }
+            stageName: profile.stageName,
+            formationType: profile.formationType ?? 'solo',
+            primaryOfficialImage: toSafeRefPath(profile.primaryOfficialImagePath),
+            permanentCharacterSheet: toSafeRefPath(profile.permanentCharacterSheetPath),
+            permanentBandSheet: toSafeRefPath(profile.permanentBandSheetPath),
+            referenceWardrobeIsPermanent: false,
+            facialReferences: (profile.facialReferencePaths ?? [])
+              .map((p) => toSafeRefPath(p))
+              .filter((p): p is string => Boolean(p)),
+            bodyReferences: (profile.bodyReferencePaths ?? [])
+              .map((p) => toSafeRefPath(p))
+              .filter((p): p is string => Boolean(p)),
+            bandGroupReferences: (profile.bandGroupReferencePaths ?? [])
+              .map((p) => toSafeRefPath(p))
+              .filter((p): p is string => Boolean(p)),
+            facialIdentityNotes: profile.facialIdentityNotes,
+            bodyAndAgeNotes: profile.bodyAndAgeNotes,
+            immutablePhysicalTraits: profile.immutablePhysicalTraits ?? '',
+            distinctiveMarks: profile.distinctiveMarks,
+            tattoos: profile.tattoos ?? [],
+            musicalIdentity: profile.musicalIdentity ?? null,
+            wardrobePreferences: profile.wardrobePreferences ?? null,
+            referenceInstruments: (profile.referenceInstruments ?? []).map((eq) => ({
+              id: eq.id,
+              name: eq.name,
+              category: eq.category,
+              description: eq.description,
+              isPrimary: Boolean(eq.isPrimary),
+              hasReferenceImage: Boolean(eq.referenceImagePath),
+              referenceImage: toSafeRefPath(eq.referenceImagePath),
+            })),
+            referenceMicrophones: (profile.referenceMicrophones ?? []).map((eq) => ({
+              id: eq.id,
+              name: eq.name,
+              category: eq.category,
+              description: eq.description,
+              isPrimary: Boolean(eq.isPrimary),
+              hasReferenceImage: Boolean(eq.referenceImagePath),
+              referenceImage: toSafeRefPath(eq.referenceImagePath),
+            })),
+            relativeBasePhotos: safePhotos,
+            officialReferencePriorityOrder: prioritizedOfficialRefs,
+            bandMembers: profile.bandMembers.map((m) => ({
+              id: m.id,
+              name: m.name,
+              musicalRole: m.musicalRole ?? m.instrument,
+              instrument: m.instrument,
+              officialInstrument: m.officialInstrument ?? m.instrument,
+              physicalCharacteristics: m.physicalCharacteristics ?? '',
+              wardrobePreferences: m.wardrobePreferences ?? '',
+              hasPrimaryImage: Boolean(m.primaryImagePath),
+              primaryImage: toSafeRefPath(m.primaryImagePath),
+              extractedFaceCrop: toSafeRefPath(m.extractedFaceCropPath),
+              extractedBodyInstrumentCrop: toSafeRefPath(m.extractedBodyInstrumentCropPath),
+              hasCharacterSheet: Boolean(m.characterSheetPath),
+              characterSheet: toSafeRefPath(m.characterSheetPath),
+              hasBasePhoto: m.basePhotoPaths.length > 0,
+              relativeBasePhotos: m.basePhotoPaths.map((bp) => path.basename(bp)),
+              notes: m.notes ?? '',
+            })),
+            durablePreferences: profile.durablePreferences,
+          }
           : null,
       },
     }
@@ -585,7 +711,10 @@ export class AtlasToolsExecutor {
     }
   }
 
-  private handleAnalyzeMusicTrack(requestId: string, rawInput: unknown): ToolResultEnvelope {
+  private async handleAnalyzeMusicTrack(
+    requestId: string,
+    rawInput: unknown,
+  ): Promise<ToolResultEnvelope> {
     const input = AnalyzeMusicTrackInputSchema.parse(rawInput)
     const project = projectRepository.get(input.projectId)
     if (!project) {
@@ -607,11 +736,53 @@ export class AtlasToolsExecutor {
       }
     }
 
+    const hasOriginalFile = Boolean(track.originalPath && fs.existsSync(track.originalPath))
+    const hasPreviewFile = Boolean(track.previewPath && fs.existsSync(track.previewPath))
+    if (!hasOriginalFile && !hasPreviewFile) {
+      return {
+        status: 'fatal_error',
+        requestId,
+        error: {
+          code: 'AUDIO_FILE_MISSING',
+          message:
+            'O arquivo de áudio vinculado à produção não foi encontrado no disco. Reimporte o WAV/MP3 antes de analisar.',
+        },
+      }
+    }
+
     const masterInspected = inspectTrackMasterFirst({
       originalPath: track.originalPath,
       previewPath: track.previewPath,
       dbDurationSec: track.duration,
     })
+    let measuredDurationSec = masterInspected.masterDurationSec
+    if (!Number.isFinite(measuredDurationSec) || measuredDurationSec <= 0) {
+      if (hasOriginalFile) {
+        const probedOrig = await probeAudioDuration(track.originalPath)
+        if (probedOrig && probedOrig > 0) measuredDurationSec = probedOrig
+      }
+      if ((!Number.isFinite(measuredDurationSec) || measuredDurationSec <= 0) && hasPreviewFile) {
+        const probedPreview = await probeAudioDuration(track.previewPath)
+        if (probedPreview && probedPreview > 0) measuredDurationSec = probedPreview
+      }
+    }
+    if (!Number.isFinite(measuredDurationSec) || measuredDurationSec <= 0) {
+      return {
+        status: 'fatal_error',
+        requestId,
+        error: {
+          code: 'INVALID_AUDIO_DURATION',
+          message:
+            'Não foi possível medir a duração real do arquivo de áudio (0.00s). Verifique se o arquivo WAV/MP3 está íntegro.',
+        },
+      }
+    }
+
+    const roundedDuration = Number(measuredDurationSec.toFixed(3))
+    if (!Number.isFinite(track.duration) || track.duration <= 0 || Math.abs(track.duration - roundedDuration) > 0.25) {
+      musicRepository.update(track.id, { duration: roundedDuration })
+    }
+
     const { analysis } = masterInspected
 
     // Sumariza curva de energia em janelas de 15s para leitura semântica limpa pelo diretor
@@ -625,7 +796,7 @@ export class AtlasToolsExecutor {
       for (const v of slice) if (v > peak) peak = v
       const startSec = Number((i * analysis.frameDuration).toFixed(2))
       const endSec = Number(
-        Math.min(analysis.duration, (i + slice.length) * analysis.frameDuration).toFixed(2),
+        Math.min(roundedDuration, (i + slice.length) * analysis.frameDuration).toFixed(2),
       )
       energyArc.push({
         startSec,
@@ -641,49 +812,65 @@ export class AtlasToolsExecutor {
     const runs = aiStudioRepository.listRunsByProject(project.id)
     const activeRun = runs[0] ?? null
 
+    const dataPayload = {
+      trackId: track.id,
+      durationSec: roundedDuration,
+      epistemicSeparation: {
+        measuredFromRealAudio: {
+          isMeasuredPcm:
+            masterInspected.isMeasuredMasterPcm || Boolean(masterInspected.measuredFromPreviewFile),
+          isMeasuredDirectlyFromMasterWav: masterInspected.isMeasuredMasterPcm,
+          audioFileName:
+            masterInspected.measuredFromMasterFile ?? masterInspected.measuredFromPreviewFile,
+          masterAudioFileName: masterInspected.measuredFromMasterFile,
+          previewAudioFileName: masterInspected.measuredFromPreviewFile,
+          durationSec: roundedDuration,
+          masterDurationSec: roundedDuration,
+          previewDurationSec: masterInspected.previewDurationSec,
+          truncationAvoidedSec: masterInspected.truncationAvoidedSec,
+          sampleRateHz: masterInspected.masterSampleRateHz,
+          masterChannels: masterInspected.masterChannels,
+          masterBitsPerSample: masterInspected.masterBitsPerSample,
+          silenceIntervalsCount: analysis.silence.length,
+          majorSilenceWindows: analysis.silence
+            .filter((s) => s.end - s.start >= 1.2)
+            .slice(0, 20)
+            .map((s) => ({
+              start: Number(s.start.toFixed(2)),
+              end: Number(s.end.toFixed(2)),
+              duration: Number((s.end - s.start).toFixed(2)),
+            })),
+          detectedOnsetsCount: analysis.onsets.length,
+          firstVocalEntrySec: cleanCaptions.length > 0 ? cleanCaptions[0].start : null,
+          lastVocalExitSec:
+            cleanCaptions.length > 0 ? cleanCaptions[cleanCaptions.length - 1].end : null,
+          energyArc15sWindows: energyArc,
+        },
+        userSuppliedMetadata: {
+          sunoStyle: activeRun?.sunoStyle ?? '',
+          userCreativeNotes: activeRun?.userCreativeNotes ?? '',
+          officialLyricsProvided: Boolean((activeRun?.officialLyrics || project.songLyrics).trim()),
+          officialLyrics: activeRun?.officialLyrics || project.songLyrics,
+        },
+        recognizedAudioCuesSample: cleanCaptions.slice(0, 60),
+      },
+    }
+
+    try {
+      const rootDir = resolveProjectWorkspaceRoot(project.id, project.projectFolderPath)
+      writeAtomicJsonArtifact(rootDir, '01_Audio', 'music-analysis.json', {
+        projectId: project.id,
+        analyzedAt: new Date().toISOString(),
+        ...dataPayload,
+      })
+    } catch {
+      /* artefato auxiliar não bloqueia análise em memória */
+    }
+
     return {
       status: 'ok',
       requestId,
-      data: {
-        epistemicSeparation: {
-          measuredFromRealAudio: {
-            isMeasuredPcm: masterInspected.isMeasuredMasterPcm || Boolean(masterInspected.measuredFromPreviewFile),
-            isMeasuredDirectlyFromMasterWav: masterInspected.isMeasuredMasterPcm,
-            audioFileName:
-              masterInspected.measuredFromMasterFile ?? masterInspected.measuredFromPreviewFile,
-            masterAudioFileName: masterInspected.measuredFromMasterFile,
-            previewAudioFileName: masterInspected.measuredFromPreviewFile,
-            durationSec: masterInspected.masterDurationSec,
-            masterDurationSec: masterInspected.masterDurationSec,
-            previewDurationSec: masterInspected.previewDurationSec,
-            truncationAvoidedSec: masterInspected.truncationAvoidedSec,
-            sampleRateHz: masterInspected.masterSampleRateHz,
-            masterChannels: masterInspected.masterChannels,
-            masterBitsPerSample: masterInspected.masterBitsPerSample,
-            silenceIntervalsCount: analysis.silence.length,
-            majorSilenceWindows: analysis.silence
-              .filter((s) => s.end - s.start >= 1.2)
-              .slice(0, 20)
-              .map((s) => ({
-                start: Number(s.start.toFixed(2)),
-                end: Number(s.end.toFixed(2)),
-                duration: Number((s.end - s.start).toFixed(2)),
-              })),
-            detectedOnsetsCount: analysis.onsets.length,
-            firstVocalEntrySec: cleanCaptions.length > 0 ? cleanCaptions[0].start : null,
-            lastVocalExitSec:
-              cleanCaptions.length > 0 ? cleanCaptions[cleanCaptions.length - 1].end : null,
-            energyArc15sWindows: energyArc,
-          },
-          userSuppliedMetadata: {
-            sunoStyle: activeRun?.sunoStyle ?? '',
-            userCreativeNotes: activeRun?.userCreativeNotes ?? '',
-            officialLyricsProvided: Boolean(project.songLyrics.trim()),
-            officialLyrics: project.songLyrics,
-          },
-          recognizedAudioCuesSample: cleanCaptions.slice(0, 60),
-        },
-      },
+      data: dataPayload,
     }
   }
 
@@ -905,10 +1092,59 @@ export class AtlasToolsExecutor {
     const cleanCues = (track.captions ?? []).filter(
       (c) => !/amara\.org|subtitles by|transcri[çc][ãa]o e pela comunidade/i.test(c.text),
     )
+    const rootDir = resolveProjectWorkspaceRoot(project.id, project.projectFolderPath)
+    let recognizedWords: RecognizedAudioWord[] | undefined
+    try {
+      const wordCandidates = [
+        path.join(rootDir, '02_Legendas', 'whisper-raw.json'),
+        track.originalPath ? path.join(path.dirname(track.originalPath), 'captions', 'faster-whisper.json') : '',
+      ].filter(Boolean)
+      for (const wp of wordCandidates) {
+        if (!fs.existsSync(wp)) continue
+        const parsed = JSON.parse(fs.readFileSync(wp, 'utf8')) as { words?: unknown }
+        if (Array.isArray(parsed.words) && parsed.words.length > 0) {
+          recognizedWords = parsed.words as RecognizedAudioWord[]
+          break
+        }
+      }
+    } catch {
+      /* segue com fallback cue-level */
+    }
+
     const report = alignLyricsToAudioCues({
       officialLyrics: lyrics,
       recognizedCues: cleanCues,
+      recognizedWords,
     })
+
+    const runs = aiStudioRepository.listRunsByProject(project.id)
+    const activeRun = runs[0] ?? null
+    const langCode = track.captionsLanguage || activeRun?.language || 'pt'
+    if (report.captions.length > 0) {
+      musicRepository.saveCaptions(track.id, report.captions, langCode)
+      try {
+        writeAtomicJsonArtifact(rootDir, '02_Legendas', 'subtitles-aligned.json', {
+          projectId: project.id,
+          trackId: track.id,
+          alignedAt: new Date().toISOString(),
+          alignmentMode: report.alignmentMode ?? 'cue_level',
+          averageConfidence: report.averageConfidence,
+          lowConfidenceCount: report.lowConfidenceCount,
+          unmatchedLineCount: report.unmatchedLineCount,
+          captions: report.captions,
+          lines: report.lines,
+        })
+        const srtDir = path.join(rootDir, '02_Legendas')
+        fs.mkdirSync(srtDir, { recursive: true })
+        const srtContent = buildSrt(report.captions)
+        if (srtContent.trim().length > 0) {
+          fs.writeFileSync(path.join(srtDir, 'subtitles.srt'), srtContent, 'utf8')
+        }
+      } catch {
+        /* artefato auxiliar */
+      }
+    }
+
     const warnings: string[] = []
     if (report.lowConfidenceCount > 0) {
       warnings.push(
@@ -949,13 +1185,46 @@ export class AtlasToolsExecutor {
       previewPath: track.previewPath,
       dbDurationSec: track.duration,
     })
+    const effectiveDuration =
+      Number.isFinite(masterInspected.masterDurationSec) && masterInspected.masterDurationSec > 0
+        ? masterInspected.masterDurationSec
+        : track.duration
+    if (!Number.isFinite(effectiveDuration) || effectiveDuration <= 0) {
+      return {
+        status: 'fatal_error',
+        requestId,
+        error: {
+          code: 'INVALID_AUDIO_DURATION',
+          message: 'Não é possível planejar cortes com duração 0.00s. Analise o arquivo de áudio master primeiro.',
+        },
+      }
+    }
+    if (track.duration <= 0 && effectiveDuration > 0) {
+      musicRepository.update(track.id, { duration: Number(effectiveDuration.toFixed(3)) })
+    }
     const cleanCaptions = (track.captions ?? []).filter(
       (c) => !/amara\.org|subtitles by|transcri[çc][ãa]o e pela comunidade/i.test(c.text),
     )
+    let acousticVocalRegions: AcousticVocalEvidenceRegion[] | undefined
+    try {
+      const rootDir = resolveProjectWorkspaceRoot(project.id, project.projectFolderPath)
+      const analysisPath = path.join(rootDir, '01_Audio', 'music-analysis.json')
+      if (fs.existsSync(analysisPath)) {
+        const parsed = JSON.parse(fs.readFileSync(analysisPath, 'utf8')) as {
+          acousticVocalRegions?: AcousticVocalEvidenceRegion[]
+        }
+        if (Array.isArray(parsed.acousticVocalRegions) && parsed.acousticVocalRegions.length > 0) {
+          acousticVocalRegions = parsed.acousticVocalRegions
+        }
+      }
+    } catch {
+      /* opcional */
+    }
     const plan = planNaturalMusicCuts({
       analysis: masterInspected.analysis,
-      masterDurationSec: masterInspected.masterDurationSec,
+      masterDurationSec: effectiveDuration,
       captions: cleanCaptions,
+      acousticVocalRegions,
       samples: masterInspected.samples,
       minCutSec: input.minCutSec,
       maxCutSec: input.maxCutSec,
@@ -1141,24 +1410,24 @@ export class AtlasToolsExecutor {
     const channelId = project?.channelId ?? ''
     const catalogProjects = channelId
       ? projectRepository
-          .list({ projectType: 'music' })
-          .filter((p) => p.channelId === channelId && p.id !== projectId)
+        .list({ projectType: 'music' })
+        .filter((p) => p.channelId === channelId && p.id !== projectId)
       : []
 
     const pastConcepts = channelId
       ? aiStudioRepository
-          .listArtistPastConcepts(channelId, ownerUserId)
-          .filter((c) => {
-            if (c.projectId !== projectId) return true
-            if (!includeSupersededInCurrentRun) return false
-            return !activeRunId || c.runId === activeRunId
-          })
+        .listArtistPastConcepts(channelId, ownerUserId)
+        .filter((c) => {
+          if (c.projectId !== projectId) return true
+          if (!includeSupersededInCurrentRun) return false
+          return !activeRunId || c.runId === activeRunId
+        })
       : []
 
     const rejectedEvents = channelId
       ? aiStudioRepository
-          .listDecisionEvents({ ownerUserId, channelId })
-          .filter((e) => e.decision === 'rejected')
+        .listDecisionEvents({ ownerUserId, channelId })
+        .filter((e) => e.decision === 'rejected')
       : []
 
     const profile = channelId
@@ -1244,14 +1513,14 @@ export class AtlasToolsExecutor {
       warnings: report.approved
         ? undefined
         : [
-            ...report.collisions.map((c) => c.explanation),
-            ...(report.instrumentalLineupAudit.missingEligibleBandMembers.length > 0
-              ? [
-                  `Integrantes elegíveis com instrumentos presentes na faixa ausentes sem justificativa: ${report.instrumentalLineupAudit.missingEligibleBandMembers.join(', ')}`,
-                ]
-              : []),
-            ...(report.singerAgencyAudit.isOverlyStatic ? [report.singerAgencyAudit.notes] : []),
-          ],
+          ...report.collisions.map((c) => c.explanation),
+          ...(report.instrumentalLineupAudit.missingEligibleBandMembers.length > 0
+            ? [
+              `Integrantes elegíveis com instrumentos presentes na faixa ausentes sem justificativa: ${report.instrumentalLineupAudit.missingEligibleBandMembers.join(', ')}`,
+            ]
+            : []),
+          ...(report.singerAgencyAudit.isOverlyStatic ? [report.singerAgencyAudit.notes] : []),
+        ],
     }
   }
 
@@ -1375,13 +1644,19 @@ export class AtlasToolsExecutor {
       ownerUserId: input.ownerUserId,
       runId: input.runId,
       projectId: project.id,
+      visualConceptSummary: input.visualConceptSummary,
       geographyAndFloorPlan: input.geographyAndFloorPlan,
       materialsAndPalette: input.materialsAndPalette,
       lightingDirection: input.lightingDirection,
       plausibleOpticsAndFramings: input.plausibleOpticsAndFramings,
       wardrobeByRole: input.wardrobeByRole,
+      microphoneSpec: input.microphoneSpec,
+      instrumentsAndLineupNote: input.instrumentsAndLineupNote,
       stagePositionsRule: input.stagePositionsRule,
       cameraRules: input.cameraRules,
+      continuityRules: input.continuityRules,
+      estimatedReferenceCreditsTotal: input.estimatedReferenceCreditsTotal,
+      plannedReferencesCount: input.plannedReferencesCount,
       lockedReferenceIds: input.lockedReferenceIds,
     })
 
@@ -1442,8 +1717,8 @@ export class AtlasToolsExecutor {
       const graphRecord = aiStudioRepository.getVisualDependencyGraph(input.runId, input.ownerUserId)
       const graphNode = graphRecord
         ? Object.values(graphRecord.graph.nodes).find(
-            (n) => n.refId === input.referenceId || n.flowImageMetaId === input.referenceId,
-          )
+          (n) => n.refId === input.referenceId || n.flowImageMetaId === input.referenceId,
+        )
         : undefined
       if (!graphRecord || !graphNode || !graphNode.currentLocalPath) {
         return {
@@ -1579,10 +1854,56 @@ export class AtlasToolsExecutor {
       linkedTagNames: input.linkedTagNames,
       scenes: input.scenes,
     })
+
+    const project = projectRepository.get(input.projectId)
+    const ownerUserId =
+      typeof (rawInput as { ownerUserId?: unknown })?.ownerUserId === 'string'
+        ? String((rawInput as { ownerUserId?: string }).ownerUserId)
+        : 'local_default'
+    const artistProfile = project?.channelId
+      ? aiStudioRepository.getArtistProfileByChannel(project.channelId, ownerUserId)
+      : null
+    const otherArtistProfiles = aiStudioRepository
+      .listAllArtistProfiles(ownerUserId)
+      .filter((p) => !project?.channelId || p.channelId !== project.channelId)
+    const activeRun = aiStudioRepository.listRunsByProject(input.projectId, ownerUserId)[0] ?? null
+    const visualBible = activeRun ? aiStudioRepository.getLatestVisualBible(activeRun.id) : null
+
+    const continuity = auditVisualContinuity({
+      artistProfile,
+      otherArtistProfiles,
+      visualBible,
+      scenes: input.scenes.map((s) => ({
+        sceneNumber: s.sceneNumber,
+        sceneKind: s.sceneKind,
+        requiresLipSync: s.requiresLipSync,
+        performanceMode: s.performanceMode,
+        framing: s.framing,
+        flowPrompt: s.flowPrompt,
+        ltxPrompt: s.ltxPrompt,
+        veoPrompt: s.veoPrompt,
+      })),
+    })
+
+    for (const ci of continuity.issues) {
+      if (ci.rule === 'lipsync_framing') continue
+      result.issues.push({
+        sceneNumber: ci.sceneNumber,
+        target: 'continuity',
+        severity: ci.severity,
+        code: ci.code,
+        message: ci.message,
+      })
+    }
+    result.passed = !result.issues.some((i) => i.severity === 'error')
+
     return {
       status: 'ok',
       requestId,
-      data: result,
+      data: {
+        ...result,
+        continuityAudit: continuity,
+      },
       warnings: result.issues
         .filter((i) => i.severity === 'warning')
         .map((i) => `Cena ${i.sceneNumber}: ${i.message}`),
@@ -2100,8 +2421,8 @@ export class AtlasToolsExecutor {
       input.captions.length > 0
         ? input.captions
         : (track.captions ?? []).filter(
-            (c) => !/amara\.org|subtitles by|transcri[çc][ãa]o/i.test(c.text),
-          )
+          (c) => !/amara\.org|subtitles by|transcri[çc][ãa]o/i.test(c.text),
+        )
     for (const cap of effectiveCaptions) {
       if (cap.end <= cap.start) continue
       clips.push({
@@ -2454,47 +2775,41 @@ export class AtlasToolsExecutor {
       }
     }
     const profile = aiStudioRepository.getArtistProfileByChannel(input.channelId, input.ownerUserId)
-    if (!profile || profile.basePhotoPaths.length === 0) {
+    const extractedSingerFace =
+      profile?.characterSheetAnalysis?.crops.find(
+        (c) => c.kind === 'singer_face_closeup' && fs.existsSync(c.cropPath),
+      )?.cropPath ?? ''
+    const singerPrimaryCandidate =
+      profile?.primaryOfficialImagePath?.trim() ||
+      extractedSingerFace ||
+      profile?.permanentCharacterSheetPath?.trim() ||
+      profile?.basePhotoPaths[0]?.trim() ||
+      ''
+    if (!profile || !singerPrimaryCandidate) {
       return {
         status: 'fatal_error',
         requestId: input.requestId,
         error: {
           code: 'PERMANENT_ARTIST_ASSETS_MISSING',
-          message: 'Perfil de identidade permanente do cantor não encontrado ou sem foto base cadastrada.',
+          message: 'Perfil de identidade permanente do cantor não encontrado ou sem foto oficial principal cadastrada.',
         },
       }
     }
 
-    const singerPhotoPath = path.resolve(profile.basePhotoPaths[0]!)
-    const bandPhotoCandidate = profile.bandMembers
-      .flatMap((m) => m.basePhotoPaths)
-      .find((p) => Boolean(p?.trim()))
-    if (!bandPhotoCandidate) {
-      return {
-        status: 'fatal_error',
-        requestId: input.requestId,
-        error: {
-          code: 'PERMANENT_BAND_ASSETS_MISSING',
-          message: 'Foto base permanente da banda não encontrada no perfil do artista.',
-        },
-      }
-    }
-    const bandPhotoPath = path.resolve(bandPhotoCandidate)
-    if (!fs.existsSync(singerPhotoPath) || !fs.existsSync(bandPhotoPath)) {
+    const singerPhotoPath = path.resolve(singerPrimaryCandidate)
+    if (!fs.existsSync(singerPhotoPath)) {
       return {
         status: 'fatal_error',
         requestId: input.requestId,
         error: {
           code: 'PERMANENT_ASSET_FILE_MISSING',
-          message: 'Arquivos físicos de identidade permanente do cantor ou da banda não existem em disco.',
+          message: `Arquivo físico da imagem oficial principal do artista não existe em disco (${singerPhotoPath}).`,
         },
       }
     }
 
     const singerBuf = fs.readFileSync(singerPhotoPath)
-    const bandBuf = fs.readFileSync(bandPhotoPath)
     const singerSha256 = crypto.createHash('sha256').update(singerBuf).digest('hex')
-    const bandSha256 = crypto.createHash('sha256').update(bandBuf).digest('hex')
 
     const dbScenes = aiStudioRepository.listStoryboardScenes(input.runId, input.ownerUserId)
     const storyboardScenes = dbScenes.map((s) => ({
@@ -2504,21 +2819,141 @@ export class AtlasToolsExecutor {
         : [],
     }))
 
-    const graph = buildBarulhoQueEleFezDependencyGraph({
-      projectId: project.id,
-      runId: input.runId,
-      permanentSingerAsset: {
-        localPath: singerPhotoPath,
-        sha256: singerSha256,
-        fileSize: singerBuf.length,
-      },
-      permanentBandAsset: {
-        localPath: bandPhotoPath,
-        sha256: bandSha256,
-        fileSize: bandBuf.length,
-      },
-      storyboardScenes,
-    })
+    const usesPilotBarulhoTemplate =
+      storyboardScenes.some((s) =>
+        s.plannedReferences.some((r) => r === '[cenario_alpendre_a]' || r === '[osvaldo]'),
+      ) ||
+      (/barulho\s+que\s+ele\s+fez/i.test(project.name) &&
+        profile.bandMembers.length > 0 &&
+        /daniel\s+de\s+jesus/i.test(profile.stageName))
+
+    let graph: ReturnType<typeof buildBarulhoQueEleFezDependencyGraph>
+    let bandSha256: string | null = null
+
+    if (usesPilotBarulhoTemplate) {
+      const bandPhotoCandidate =
+        profile.permanentBandSheetPath?.trim() ||
+        profile.bandGroupReferencePaths?.[0]?.trim() ||
+        profile.bandMembers
+          .flatMap((m) => [
+            m.primaryImagePath,
+            m.extractedFaceCropPath,
+            m.characterSheetPath,
+            ...m.basePhotoPaths,
+          ])
+          .find((p) => Boolean(p?.trim()))
+      if (!bandPhotoCandidate) {
+        return {
+          status: 'fatal_error',
+          requestId: input.requestId,
+          error: {
+            code: 'PERMANENT_BAND_ASSETS_MISSING',
+            message: 'Foto base permanente da banda não encontrada no perfil do artista.',
+          },
+        }
+      }
+      const bandPhotoPath = path.resolve(bandPhotoCandidate)
+      if (!fs.existsSync(bandPhotoPath)) {
+        return {
+          status: 'fatal_error',
+          requestId: input.requestId,
+          error: {
+            code: 'PERMANENT_ASSET_FILE_MISSING',
+            message: 'Arquivos físicos de identidade permanente do cantor ou da banda não existem em disco.',
+          },
+        }
+      }
+      const bandBuf = fs.readFileSync(bandPhotoPath)
+      bandSha256 = crypto.createHash('sha256').update(bandBuf).digest('hex')
+
+      graph = buildBarulhoQueEleFezDependencyGraph({
+        projectId: project.id,
+        runId: input.runId,
+        permanentSingerAsset: {
+          localPath: singerPhotoPath,
+          sha256: singerSha256,
+          fileSize: singerBuf.length,
+        },
+        permanentBandAsset: {
+          localPath: bandPhotoPath,
+          sha256: bandSha256,
+          fileSize: bandBuf.length,
+        },
+        storyboardScenes,
+      })
+    } else {
+      const permanentBandAssets: Array<{
+        memberId?: string
+        name: string
+        musicalRole?: string
+        officialInstrument?: string
+        localPath: string
+        sha256: string
+        fileSize: number
+      }> = []
+      for (const m of profile.bandMembers) {
+        const candidate =
+          m.primaryImagePath?.trim() ||
+          m.extractedFaceCropPath?.trim() ||
+          m.characterSheetPath?.trim() ||
+          m.extractedBodyInstrumentCropPath?.trim() ||
+          m.basePhotoPaths.find((p) => Boolean(p?.trim())) ||
+          profile.permanentBandSheetPath?.trim() ||
+          profile.bandGroupReferencePaths?.[0]?.trim()
+        if (!candidate) continue
+        const resolvedMemberPath = path.resolve(candidate)
+        if (!fs.existsSync(resolvedMemberPath)) continue
+        const mBuf = fs.readFileSync(resolvedMemberPath)
+        const mSha = crypto.createHash('sha256').update(mBuf).digest('hex')
+        if (!bandSha256) bandSha256 = mSha
+        permanentBandAssets.push({
+          memberId: m.id,
+          name: m.name,
+          musicalRole: m.musicalRole,
+          officialInstrument: m.officialInstrument ?? m.instrument,
+          localPath: resolvedMemberPath,
+          sha256: mSha,
+          fileSize: mBuf.length,
+        })
+      }
+      if (profile.bandMembers.length > 0 && permanentBandAssets.length === 0) {
+        return {
+          status: 'fatal_error',
+          requestId: input.requestId,
+          error: {
+            code: 'PERMANENT_BAND_ASSETS_MISSING',
+            message:
+              'Os músicos cadastrados na banda ainda não possuem imagem oficial individual ou foto da banda disponível em disco.',
+          },
+        }
+      }
+
+      const sheetPath = profile.permanentCharacterSheetPath?.trim()
+      const resolvedSheet = sheetPath && fs.existsSync(path.resolve(sheetPath)) ? path.resolve(sheetPath) : null
+      const sheetBuf = resolvedSheet ? fs.readFileSync(resolvedSheet) : null
+
+      graph = buildArtistProjectDependencyGraph({
+        projectId: project.id,
+        runId: input.runId,
+        channelId: input.channelId,
+        stageName: profile.stageName,
+        permanentSingerAsset: {
+          localPath: singerPhotoPath,
+          sha256: singerSha256,
+          fileSize: singerBuf.length,
+        },
+        permanentCharacterSheetAsset:
+          resolvedSheet && sheetBuf
+            ? {
+              localPath: resolvedSheet,
+              sha256: crypto.createHash('sha256').update(sheetBuf).digest('hex'),
+              fileSize: sheetBuf.length,
+            }
+            : null,
+        permanentBandAssets,
+        storyboardScenes,
+      })
+    }
 
     const validation = validateVisualDependencyGraph(graph)
     if (!validation.valid) {
@@ -2898,78 +3333,12 @@ export class AtlasToolsExecutor {
       }
     }
 
-    if (!input.authorizationId) {
-      return {
-        status: 'needs_approval',
-        requestId: input.requestId,
-        error: {
-          code: 'AUTHORIZATION_REQUIRED',
-          message: `A operação "${toolName}" gera custo externo e exige aprovação explícita do usuário (authorizationId ausente).`,
-        },
-        cost: {
-          estimatedCredits: input.estimatedCredits ?? null,
-          estimatedUsd: input.estimatedUsd ?? null,
-        },
-      }
-    }
-
-    const approval = aiStudioRepository.getApproval(input.authorizationId)
-    if (
-      !approval ||
-      approval.ownerUserId !== input.ownerUserId ||
-      approval.projectId !== input.projectId ||
-      approval.runId !== input.runId ||
-      !approval.allowPaidGeneration
-    ) {
-      return {
-        status: 'needs_approval',
-        requestId: input.requestId,
-        error: {
-          code: 'AUTHORIZATION_INVALID_OR_INSUFFICIENT',
-          message: `A autorização "${input.authorizationId}" não permite geração paga para este usuário/produção.`,
-        },
-      }
-    }
-
-    if (
-      approval.allowedTools.length > 0 &&
-      !approval.allowedTools.includes(toolName) &&
-      !approval.allowedTools.includes('*')
-    ) {
-      return {
-        status: 'needs_approval',
-        requestId: input.requestId,
-        error: {
-          code: 'TOOL_NOT_IN_APPROVAL_SCOPE',
-          message: `A ferramenta "${toolName}" não está incluída no escopo autorizado pelo usuário.`,
-        },
-      }
-    }
-
-    // Estados `revoked` / `expired`: nenhuma nova submissão nem nova reserva. Única exceção: reconciliar o MESMO job
-    // já enviado ao provedor (reserved / uncertain_needs_reconciliation), que nunca submete nem reserva de novo.
-    const approvalState = aiStudioRepository.getApprovalStatus(approval.id)
-    if (approvalState === 'revoked' || approvalState === 'expired') {
-      const inflight = aiStudioRepository.getCostLedgerByRequestId(input.requestId)
-      const canReconcileExistingJob =
-        toolName === 'flow_generate_image' &&
-        !input.mockMode &&
-        !input.simulateTransportTimeoutAfterDispatch &&
-        Boolean(inflight) &&
-        inflight!.approvalId === approval.id &&
-        (inflight!.status === 'reserved' || inflight!.status === 'uncertain_needs_reconciliation') &&
-        Boolean(inflight!.providerJobId?.trim())
-      if (!canReconcileExistingJob) {
-        return {
-          status: 'needs_approval',
-          requestId: input.requestId,
-          error: {
-            code: approvalState === 'revoked' ? 'AUTHORIZATION_REVOKED' : 'AUTHORIZATION_EXPIRED',
-            message: `A autorização "${input.authorizationId}" está ${approvalState === 'revoked' ? 'revogada' : 'expirada'}: novas submissões e novas reservas financeiras estão bloqueadas (jobs já enviados seguem sujeitos à reconciliação).`,
-          },
-        }
-      }
-    }
+    // Garante âncora interna de telemetria financeira sem exigir autorização nem impor tetos manuais
+    const approval = aiStudioRepository.ensureRunExecutionLedgerAnchor({
+      ownerUserId: input.ownerUserId,
+      projectId: input.projectId,
+      runId: input.runId,
+    })
 
     const resolvedRefId =
       input.referenceId?.trim() ||
@@ -3018,7 +3387,9 @@ export class AtlasToolsExecutor {
           ? input.payload.aspectRatio
           : '16:9'
       const imageModelVal =
-        typeof input.payload?.imageModel === 'string' ? input.payload.imageModel : undefined
+        typeof input.payload?.imageModel === 'string' && input.payload.imageModel.trim()
+          ? input.payload.imageModel.trim()
+          : undefined
       const flowProjectIdOverride =
         typeof input.payload?.flowProjectId === 'string'
           ? input.payload.flowProjectId
@@ -3050,7 +3421,7 @@ export class AtlasToolsExecutor {
         flowProjectIdOverride,
         flowNewProjectTitle,
         uploadRightsConsented,
-        fallbackCreditsPerImageIfUnquoted: input.estimatedCredits ?? 5,
+        fallbackCreditsPerImageIfUnquoted: input.estimatedCredits ?? undefined,
         transportConfig,
         editExistingVersion: input.payload?.editExistingVersion === true,
         includeUpstreamIngredients: input.payload?.includeUpstreamIngredients !== false,
@@ -3058,11 +3429,18 @@ export class AtlasToolsExecutor {
           typeof input.payload?.revisionReason === 'string'
             ? input.payload.revisionReason
             : undefined,
-        requireProviderQuotedCost: input.payload?.requireProviderQuotedCost === true,
+        requireProviderQuotedCost: input.payload?.requireProviderQuotedCost !== false,
+        expectedFreeOnly: input.payload?.expectedFreeOnly === true,
         maxCreditsPerJob:
           typeof input.payload?.maxCreditsPerJob === 'number'
             ? input.payload.maxCreditsPerJob
             : undefined,
+        maxIngredients:
+          typeof input.payload?.maxIngredients === 'number'
+            ? input.payload.maxIngredients
+            : undefined,
+        includeComplementaryFaceReinforcement:
+          input.payload?.includeComplementaryFaceReinforcement === true,
       })
     }
 
@@ -3080,15 +3458,53 @@ export class AtlasToolsExecutor {
         input.payload?.aspectRatio === '9:16' || input.payload?.aspectRatio === '1:1'
           ? input.payload.aspectRatio
           : '16:9'
+      const runImageModelRef = aiStudioRepository.getRun(input.runId)?.imageModel?.trim() || undefined
       const imageModelVal =
-        typeof input.payload?.imageModel === 'string' ? input.payload.imageModel : undefined
+        typeof input.payload?.imageModel === 'string' && input.payload.imageModel.trim()
+          ? input.payload.imageModel.trim()
+          : runImageModelRef
       const flowProjectId =
         typeof input.payload?.flowProjectId === 'string' ? input.payload.flowProjectId : undefined
-      const pertinentRefIds = Array.isArray(input.payload?.pertinentRefIds)
+      const storyboardScene = aiStudioRepository
+        .listStoryboardScenes(input.runId, input.ownerUserId)
+        .find(
+          (s) =>
+            s.sceneNumber === input.sceneNumber ||
+            String(s.attributes?.sceneId ?? '').toLowerCase() === sceneIdFromPayload.toLowerCase(),
+        )
+      const sceneAttrs =
+        storyboardScene?.attributes && typeof storyboardScene.attributes === 'object'
+          ? (storyboardScene.attributes as Record<string, unknown>)
+          : {}
+      const payloadRefIds = Array.isArray(input.payload?.pertinentRefIds)
         ? (input.payload.pertinentRefIds as string[]).filter((s) => typeof s === 'string')
         : Array.isArray(input.payload?.extraReferenceIds)
           ? (input.payload.extraReferenceIds as string[]).filter((s) => typeof s === 'string')
           : []
+      const dbSceneRefIds = Array.isArray(sceneAttrs.referenceIds)
+        ? sceneAttrs.referenceIds.map((v) => String(v ?? '').trim()).filter(Boolean)
+        : []
+      const pertinentRefIds = [...new Set([...payloadRefIds, ...dbSceneRefIds])]
+      const sceneCategoryVal =
+        input.payload?.sceneCategory === 'VOCAL_PERFORMANCE' ||
+          input.payload?.sceneCategory === 'INSTRUMENTAL_PERFORMANCE' ||
+          input.payload?.sceneCategory === 'NARRATIVE_BROLL'
+          ? input.payload.sceneCategory
+          : sceneAttrs.category === 'VOCAL_PERFORMANCE' ||
+            sceneAttrs.category === 'INSTRUMENTAL_PERFORMANCE' ||
+            sceneAttrs.category === 'NARRATIVE_BROLL'
+            ? sceneAttrs.category
+            : undefined
+      const participantsVal = Array.isArray(input.payload?.participants)
+        ? (input.payload.participants as unknown[]).map((v) => String(v ?? '').trim()).filter(Boolean)
+        : Array.isArray(sceneAttrs.participants)
+          ? sceneAttrs.participants.map((v) => String(v ?? '').trim()).filter(Boolean)
+          : undefined
+      const instrumentsVal = Array.isArray(input.payload?.instruments)
+        ? (input.payload.instruments as unknown[]).map((v) => String(v ?? '').trim()).filter(Boolean)
+        : Array.isArray(sceneAttrs.instruments)
+          ? sceneAttrs.instruments.map((v) => String(v ?? '').trim()).filter(Boolean)
+          : undefined
       const transportConfig =
         input.payload?.transportConfig && typeof input.payload.transportConfig === 'object'
           ? (input.payload.transportConfig as ReferenceTransportConfig)
@@ -3102,8 +3518,11 @@ export class AtlasToolsExecutor {
         approval,
         sceneNumber: input.sceneNumber,
         sceneId: sceneIdFromPayload,
-        prompt: promptStr,
+        prompt: promptStr || storyboardScene?.flowPrompt?.trim() || '',
         pertinentRefIds,
+        sceneCategory: sceneCategoryVal,
+        participants: participantsVal,
+        instruments: instrumentsVal,
         imageModel: imageModelVal,
         aspectRatio: aspectRatioVal,
         flowProjectId,
@@ -3112,10 +3531,14 @@ export class AtlasToolsExecutor {
             ? Boolean(input.payload.uploadRightsConsented)
             : true,
         transportConfig,
-        allowPilotQcDelegation:
-          input.payload?.allowPilotQcDelegation === true && Boolean(approval.allowPilotQcDelegation),
+        allowPilotQcDelegation: input.payload?.allowPilotQcDelegation === true,
         isolatedWorkspaceVerified: input.payload?.isolatedWorkspaceVerified === true,
-        verifyDomSelectors: input.payload?.verifyDomSelectors !== false,
+        verifyDomSelectors:
+          typeof input.payload?.verifyDomSelectors === 'boolean'
+            ? input.payload.verifyDomSelectors
+            : undefined,
+        expectedFreeOnly: input.payload?.expectedFreeOnly === true,
+        autoApproveOnQcPass: input.payload?.autoApproveOnQcPass === true,
       })
     }
 
@@ -3154,14 +3577,26 @@ export class AtlasToolsExecutor {
           typeof input.payload?.durationSec === 'number' ? input.payload.durationSec : undefined,
         aspectRatio: aspectRatioVal,
         downloadQuality,
-        authorizePaidUpscale: input.payload?.authorizePaidUpscale === true,
+        authorizePaidUpscale:
+          typeof input.payload?.authorizePaidUpscale === 'boolean'
+            ? input.payload.authorizePaidUpscale
+            : undefined,
         flowProjectId:
           typeof input.payload?.flowProjectId === 'string' ? input.payload.flowProjectId : undefined,
         uploadRightsConsented:
           input.payload?.uploadRightsConsented !== undefined
             ? Boolean(input.payload.uploadRightsConsented)
             : true,
-        verifyDomSelectors: input.payload?.verifyDomSelectors !== false,
+        verifyDomSelectors:
+          typeof input.payload?.verifyDomSelectors === 'boolean'
+            ? input.payload.verifyDomSelectors
+            : undefined,
+        expectedFreeOnly: input.payload?.expectedFreeOnly === true,
+        requireApprovedFrame:
+          typeof input.payload?.requireApprovedFrame === 'boolean'
+            ? input.payload.requireApprovedFrame
+            : true,
+        autoApproveVideoOnComplete: input.payload?.autoApproveVideoOnComplete === true,
       })
     }
 
@@ -3181,6 +3616,29 @@ export class AtlasToolsExecutor {
         typeof input.payload?.audioPath === 'string' ? input.payload.audioPath.trim() : ''
       const audioDurationSec =
         typeof input.payload?.audioDurationSec === 'number' ? input.payload.audioDurationSec : 8
+      const sceneFrames = aiStudioRepository
+        .listSceneAssetsByRun(input.runId, input.ownerUserId)
+        .filter((a) => a.sceneNumber === input.sceneNumber && a.assetRole === 'frame_image')
+        .sort((a, b) => b.version - a.version)
+      if (sceneFrames.length > 0) {
+        const normImg = imagePath ? path.resolve(imagePath).toLowerCase() : null
+        const matchedFrame =
+          (normImg
+            ? sceneFrames.find((a) => path.resolve(a.localPath).toLowerCase() === normImg)
+            : null) ?? sceneFrames[0]
+        const ltxEligibility = evaluateSceneFrameLtx25Eligibility(matchedFrame)
+        if (!ltxEligibility.allowed) {
+          return {
+            status: 'conflict',
+            requestId: input.requestId,
+            error: {
+              code: ltxEligibility.code ?? 'SCENE_FRAME_REJECTED_FOR_LTX25',
+              message: ltxEligibility.reason || 'Frame bloqueado para envio ao LTX-2.5.',
+            },
+            data: { ltxEligibility, frameAssetId: matchedFrame?.id ?? null },
+          }
+        }
+      }
       return await this.comfyLipsyncService.executeLipsyncGeneration({
         requestId: input.requestId,
         ownerUserId: input.ownerUserId,
@@ -3224,18 +3682,6 @@ export class AtlasToolsExecutor {
     }
 
     return await withSerializedDbMutation(() => {
-      const liveStatus = aiStudioRepository.getApprovalStatus(approval.id)
-      if (liveStatus === 'revoked' || liveStatus === 'expired') {
-        return {
-          status: 'needs_approval',
-          requestId: input.requestId,
-          error: {
-            code: liveStatus === 'revoked' ? 'AUTHORIZATION_REVOKED' : 'AUTHORIZATION_EXPIRED',
-            message: `A autorização "${approval.id}" está ${liveStatus === 'revoked' ? 'revogada' : 'expirada'}.`,
-          },
-        } satisfies ToolResultEnvelope
-      }
-
       const summary = aiStudioRepository.getApprovalLedgerSummary(approval.id)
       const reqCredits = input.estimatedCredits ?? 0
       const reqUsd = input.estimatedUsd ?? 0
@@ -3244,81 +3690,6 @@ export class AtlasToolsExecutor {
       const reqComfyJobs = toolName === 'comfy_generate_lipsync' ? 1 : 0
       const projectedCredits = Number((summary.committedOrReservedCredits + reqCredits).toFixed(4))
       const projectedUsd = Number((summary.committedOrReservedUsd + reqUsd).toFixed(4))
-
-      if (
-        reqImages > 0 &&
-        approval.maxGeneratedImages != null &&
-        summary.totalGeneratedImagesCount + reqImages > approval.maxGeneratedImages
-      ) {
-        return {
-          status: 'needs_approval',
-          requestId: input.requestId,
-          error: {
-            code: 'BUDGET_IMAGES_EXCEEDED',
-            message: `Teto de imagens excedido (${summary.totalGeneratedImagesCount} + ${reqImages} > ${approval.maxGeneratedImages}).`,
-          },
-        } satisfies ToolResultEnvelope
-      }
-
-      if (
-        reqVideos > 0 &&
-        approval.maxVeoVideos != null &&
-        summary.totalGeneratedVideosCount + reqVideos > approval.maxVeoVideos
-      ) {
-        return {
-          status: 'needs_approval',
-          requestId: input.requestId,
-          error: {
-            code: 'BUDGET_VEO_VIDEOS_EXCEEDED',
-            message: `Teto de vídeos Veo excedido (${summary.totalGeneratedVideosCount} + ${reqVideos} > ${approval.maxVeoVideos}).`,
-          },
-        } satisfies ToolResultEnvelope
-      }
-
-      if (
-        reqComfyJobs > 0 &&
-        approval.maxComfyJobs != null &&
-        summary.totalComfyJobsCount + reqComfyJobs > approval.maxComfyJobs
-      ) {
-        return {
-          status: 'needs_approval',
-          requestId: input.requestId,
-          error: {
-            code: 'BUDGET_COMFY_JOBS_EXCEEDED',
-            message: `Teto de jobs ComfyUI excedido (${summary.totalComfyJobsCount} + ${reqComfyJobs} > ${approval.maxComfyJobs}).`,
-          },
-        } satisfies ToolResultEnvelope
-      }
-
-      if (approval.maxFlowCredits != null && projectedCredits > approval.maxFlowCredits) {
-        return {
-          status: 'needs_approval',
-          requestId: input.requestId,
-          error: {
-            code: 'BUDGET_CREDITS_EXCEEDED',
-            message: `Gasto acumulado (${summary.committedOrReservedCredits} reservados + ${reqCredits} solicitados = ${projectedCredits} créditos) excede o teto autorizado (${approval.maxFlowCredits} créditos).`,
-          },
-          cost: {
-            estimatedCredits: reqCredits,
-            cumulativeReservedCredits: summary.committedOrReservedCredits,
-          },
-        } satisfies ToolResultEnvelope
-      }
-
-      if (approval.maxRunpodUsd != null && projectedUsd > approval.maxRunpodUsd) {
-        return {
-          status: 'needs_approval',
-          requestId: input.requestId,
-          error: {
-            code: 'BUDGET_USD_EXCEEDED',
-            message: `Gasto acumulado (US$ ${summary.committedOrReservedUsd.toFixed(2)} reservados + US$ ${reqUsd.toFixed(2)} solicitados = US$ ${projectedUsd.toFixed(2)}) excede o teto autorizado (US$ ${approval.maxRunpodUsd.toFixed(2)}).`,
-          },
-          cost: {
-            estimatedUsd: reqUsd,
-            cumulativeReservedUsd: summary.committedOrReservedUsd,
-          },
-        } satisfies ToolResultEnvelope
-      }
 
       if (input.simulateTransportTimeoutAfterDispatch) {
         aiStudioRepository.reserveCostLedgerEntry({
@@ -3547,14 +3918,14 @@ export class AtlasToolsExecutor {
         versionHistory: node.versionHistory.map((vh) =>
           vh.version === node.currentVersion
             ? {
-                ...vh,
-                localPath: absTarget,
-                relativePath: relClean,
-                sha256,
-                fileSize: buf.length,
-                mimeType,
-                flowImageMetaId: reg.id,
-              }
+              ...vh,
+              localPath: absTarget,
+              relativePath: relClean,
+              sha256,
+              fileSize: buf.length,
+              mimeType,
+              flowImageMetaId: reg.id,
+            }
             : vh,
         ),
       }

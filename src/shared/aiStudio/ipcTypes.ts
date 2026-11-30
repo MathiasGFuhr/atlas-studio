@@ -3,17 +3,92 @@ import type {
   AiStudioApprovalStatus,
   AiStudioAutonomyLevel,
   AiStudioCostLedgerEntry,
+  AiStudioGenerationReferenceAuditRecord,
   AiStudioMemoryItem,
   AiStudioProductionFormat,
   AiStudioProductionState,
   AiStudioRun,
   AiStudioSceneAssetRecord,
+  ArtistBandMember,
+  ArtistEquipmentReference,
+  ArtistFormationType,
   ArtistIdentityProfile,
+  ArtistMusicalIdentity,
+  ArtistProductionEvaluation,
+  ArtistReferenceRole,
+  ArtistTattooSpec,
+  ArtistWardrobePreferences,
+  CharacterSheetSemanticCategory,
   CreativeConceptProposal,
+  NormalizedSheetCropBox,
   ResearchReferenceRecord,
   VisualBibleDocument,
 } from './types'
 import type { VisualDependencyGraphState } from './visualDependencyEngine'
+import type { ArtistIdentityReadinessReport } from './artistIdentityContinuity'
+export type {
+  AiStudioFlowImageModelOption,
+  AiStudioIpcFlowImageModelsResponse,
+} from './flowImageModels'
+export type {
+  FlowAccountCapabilitiesRequestOptions,
+  FlowAccountCapabilitiesSnapshot,
+  FlowAccountCapabilitiesSourceStatus,
+  FlowAccountDiscoveryTrigger,
+  FlowAccountUpscaleOption,
+  FlowDiscoveredModalityOption,
+  FlowModelPricingStatus,
+} from './flowAccountCapabilities'
+export type {
+  StoryboardEmotionalIntensity,
+  StoryboardPlanningProgress,
+  StoryboardProductionEstimates,
+  StoryboardSceneCategory,
+  StoryboardSceneSpec,
+  StoryboardValidationIssue,
+  StoryboardValidationReport,
+  StoryboardVideoEngine,
+} from './storyboardEngine'
+export type { RunGenerationCountersReconciliation } from './generationCountersReconciliation'
+import type {
+  StoryboardPlanningProgress,
+  StoryboardProductionEstimates,
+  StoryboardValidationReport,
+} from './storyboardEngine'
+export type {
+  MusicQcIssue,
+  MusicQcIssueCode,
+  MusicQcRetryWindow,
+  MusicQualityControlReport,
+} from './musicQualityControl'
+import type { RunGenerationCountersReconciliation } from './generationCountersReconciliation'
+import type { MusicQualityControlReport } from './musicQualityControl'
+
+export type AiStudioMusicAnalysisStage =
+  | 'analyzing_audio'
+  | 'detecting_vocal_activity'
+  | 'separating_vocals'
+  | 'transcribing_music'
+  | 'aligning_lyrics'
+  | 'verifying_sync'
+  | 'repairing_inconsistent_segments'
+  | 'planning_cuts'
+  | 'completed'
+  | 'failed'
+
+export interface AiStudioMusicAnalysisProgress {
+  stage: AiStudioMusicAnalysisStage
+  label: string
+  detail: string
+  stepIndex: number
+  stepCount: number
+  percent: number
+  startedAt: string
+  updatedAt: string
+  completedStages: AiStudioMusicAnalysisStage[]
+  usedVocalSeparation?: boolean
+  usedRetryRepair?: boolean
+}
 
 export interface AiStudioIpcStoryboardScene {
   id: string
@@ -57,6 +132,387 @@ export interface AiStudioIpcAsyncJob {
   updatedAt: string
 }
 
+export type ReferenceBatchApprovalMode = 'guided' | 'autonomous'
+
+export type ReferenceBatchStatus =
+  | 'idle'
+  | 'running'
+  | 'paused'
+  | 'waiting_human_approval'
+  | 'completed'
+  | 'cancelled'
+  | 'failed'
+  | 'budget_exhausted'
+
+export type ReferenceBatchItemStatus =
+  | 'pending'
+  | 'waiting_dependencies'
+  | 'generating'
+  | 'qc_reviewing'
+  | 'waiting_human_approval'
+  | 'approved'
+  | 'rejected'
+  | 'failed'
+  | 'skipped_already_approved'
+  | 'cancelled'
+
+export type ReferenceBatchLivePhase =
+  | 'idle'
+  | 'generating'
+  | 'qc_reviewing'
+  | 'auto_approved'
+  | 'retrying_after_rejection'
+  | 'waiting_human_approval'
+  | 'paused'
+  | 'completed'
+  | 'cancelled'
+  | 'failed'
+  | 'budget_exhausted'
+
+export interface ReferenceBatchActivityEntry {
+  atIso: string
+  refId: string
+  label: string
+  phase: ReferenceBatchLivePhase
+  message: string
+}
+
+export interface ReferenceBatchItemState {
+  refId: string
+  label: string
+  topoIndex: number
+  status: ReferenceBatchItemStatus
+  attempts: number
+  maxAttempts: number
+  currentJobId: string | null
+  providerJobId: string | null
+  lastError: string | null
+  lastQcScore: number | null
+  lastQcSummary: string | null
+  lastQcRejectionReasons: string[]
+  promptRevisedCount: number
+  /** Quando true, anexa reforço facial complementar na nova tentativa após reprovação facial. */
+  useFaceReinforcementOnRetry?: boolean
+  updatedAt: string
+}
+
+export interface ReferenceBatchRecord {
+  batchId: string
+  ownerUserId: string
+  projectId: string
+  runId: string
+  authorizationId?: string | null
+  approvalMode: ReferenceBatchApprovalMode
+  status: ReferenceBatchStatus
+  /** Fase detalhada em tempo real para feedback explícito no Modo Autônomo. */
+  currentPhase?: ReferenceBatchLivePhase
+  currentRefId: string | null
+  /** Próxima referência elegível na fila topológica (exibida durante execução contínua). */
+  nextRefId?: string | null
+  nextRefLabel?: string | null
+  currentStageLabel: string
+  maxRetriesPerRef: number
+  orderedRefIds: string[]
+  items: Record<string, ReferenceBatchItemState>
+  totalTargets: number
+  completedCount: number
+  approvedCount: number
+  rejectedCount: number
+  pendingCount: number
+  creditsUsedInBatch: number
+  imagesGeneratedInBatch: number
+  /** `true` quando o lote iniciou com modalidade confirmada em 0 créditos (bloqueia cobrança surpresa no meio do lote). */
+  startedWithFreeModality?: boolean
+  startedAt: string
+  elapsedMs: number
+  lastResumedAt: string | null
+  pausedAt: string | null
+  finishedAt: string | null
+  errorMessage: string | null
+  recentActivity?: ReferenceBatchActivityEntry[]
+  updatedAt: string
+}
+
+export type SceneFrameBatchScope = 'all_scenes' | 'broll_only'
+
+export type BrollVideoBatchItemStatus =
+  | 'not_applicable'
+  | 'waiting_approved_frame'
+  | 'ready_to_generate'
+  | 'generating'
+  | 'completed'
+  | 'error'
+  | 'paused_needs_intervention'
+  | 'skipped_already_completed'
+  | 'cancelled'
+
+export type SceneFrameBatchStatus =
+  | 'idle'
+  | 'running'
+  | 'paused'
+  | 'waiting_human_approval'
+  | 'completed'
+  | 'cancelled'
+  | 'failed'
+
+export type SceneFrameBatchItemStatus =
+  | 'pending'
+  | 'evaluating_existing'
+  | 'generating'
+  | 'qc_reviewing'
+  | 'waiting_human_approval'
+  | 'approved'
+  | 'rejected'
+  | 'failed'
+  | 'skipped_already_approved'
+  | 'cancelled'
+
+export type SceneFrameBatchLivePhase =
+  | 'idle'
+  | 'evaluating_existing'
+  | 'generating'
+  | 'downloading_frame'
+  | 'qc_reviewing'
+  | 'auto_approved'
+  | 'retrying_after_rejection'
+  | 'ready_for_broll_video'
+  | 'generating_broll_video'
+  | 'downloading_broll_video'
+  | 'broll_video_completed'
+  | 'broll_video_paused'
+  | 'watchdog_reconciling'
+  | 'preparing_ltx'
+  | 'waiting_human_approval'
+  | 'paused'
+  | 'completed'
+  | 'cancelled'
+  | 'failed'
+
+export type SceneFrameBatchQueueName =
+  | 'images'
+  | 'qc'
+  | 'brollVideos'
+  | 'downloads'
+  | 'ltxPrep'
+
+export type SceneFrameBatchQueueStatus =
+  | 'idle'
+  | 'active'
+  | 'waiting_provider'
+  | 'paused'
+  | 'completed'
+  | 'error'
+
+export interface SceneFrameBatchQueueState {
+  name: SceneFrameBatchQueueName
+  label: string
+  status: SceneFrameBatchQueueStatus
+  activeCount: number
+  queuedCount: number
+  completedCount: number
+  failedCount: number
+  pausedCount: number
+  totalCount: number
+  currentSceneIds: string[]
+  detailLabel: string
+  updatedAt: string
+}
+
+export type RemoteFlowJobReconciliationState =
+  | 'processing'
+  | 'completed'
+  | 'not_found'
+  | 'definitively_failed'
+  | 'indeterminate'
+
+export interface RemoteJobReconciliationSnapshot {
+  state: RemoteFlowJobReconciliationState
+  kind: 'frame_image' | 'broll_video'
+  sceneNumber: number
+  sceneId: string
+  providerJobId: string | null
+  requestId: string
+  flowProjectId: string | null
+  flowProjectUrl: string | null
+  remoteMediaId: string | null
+  startFrameFileName?: string | null
+  lastCheckedAt: string
+  nextCheckAt: string | null
+  attempts: number
+  summary: string
+  canSafelyResubmit: boolean
+}
+
+export interface SceneFrameBatchWatchdogJob {
+  providerJobId: string
+  requestId: string
+  jobId: string | null
+  kind: 'frame_image' | 'broll_video'
+  sceneNumber: number
+  sceneId: string
+  model: string | null
+  isLowerPriority: boolean
+  status: 'queued' | 'running' | 'downloading' | 'recovering' | 'completed' | 'failed' | 'timed_out'
+  submittedAt: string
+  lastCheckedAt: string | null
+  timeoutMs: number
+  elapsedSec: number
+  recoveredFromUncertain?: boolean
+  stageLabel: string
+}
+
+export interface SceneFrameBatchActivityEntry {
+  atIso: string
+  sceneNumber: number | null
+  sceneId: string
+  phase: SceneFrameBatchLivePhase
+  message: string
+}
+
+export interface SceneFrameBatchItemState {
+  sceneNumber: number
+  sceneId: string
+  category: 'VOCAL_PERFORMANCE' | 'INSTRUMENTAL_PERFORMANCE' | 'NARRATIVE_BROLL'
+  orderIndex: number
+  status: SceneFrameBatchItemStatus
+  attempts: number
+  maxAttempts: number
+  currentJobId: string | null
+  providerJobId: string | null
+  latestAssetId: string | null
+  latestVersion: number
+  lastError: string | null
+  lastQcScore: number | null
+  lastQcSummary: string | null
+  lastQcRejectionReasons: string[]
+  promptRevisedCount: number
+  /** Estado do download/validação do frame inicial. */
+  frameDownloadStatus?: 'idle' | 'downloading' | 'downloaded' | 'error'
+  /** Identificadores remotos persistidos do frame para reconciliação após reinício. */
+  frameFlowProjectId?: string | null
+  frameRemoteMediaId?: string | null
+  frameReconciliation?: RemoteJobReconciliationSnapshot | null
+  /** Estado do vídeo B-roll encadeado automaticamente (Frame B-roll → QC → Vídeo B-roll). */
+  videoStatus?: BrollVideoBatchItemStatus
+  videoAttempts?: number
+  maxVideoAttempts?: number
+  currentVideoJobId?: string | null
+  videoProviderJobId?: string | null
+  /** Identificadores remotos persistidos do vídeo B-roll para reconciliação após reinício. */
+  videoFlowProjectId?: string | null
+  videoRemoteMediaId?: string | null
+  videoReconciliation?: RemoteJobReconciliationSnapshot | null
+  latestVideoAssetId?: string | null
+  latestVideoVersion?: number
+  lastVideoError?: string | null
+  lastVideoErrorCode?: string | null
+  /** Estado do download/validação técnica (ffprobe) do vídeo B-roll. */
+  videoDownloadStatus?: 'idle' | 'downloading' | 'downloaded' | 'error'
+  /** Preparação não-bloqueante para ComfyUI LTX-2.5 (cenas vocais/instrumentais). */
+  ltxPrepStatus?: 'not_applicable' | 'waiting_frame' | 'ready' | 'blocked'
+  ltxPrepNote?: string | null
+  updatedAt: string
+}
+
+export interface SceneFrameBatchRecord {
+  batchId: string
+  ownerUserId: string
+  projectId: string
+  runId: string
+  authorizationId?: string | null
+  approvalMode: ReferenceBatchApprovalMode
+  /** Escopo do lote: todas as cenas do storyboard (com encadeamento B-roll) ou exclusivamente a cadeia B-roll. */
+  scope?: SceneFrameBatchScope
+  /** Quando true (padrão), cenas B-roll com frame aprovado disparam automaticamente o vídeo B-roll no Veo/Google Flow. */
+  autoChainBrollVideos?: boolean
+  /** Qualidade de download Veo (padrão econômico: 'original' 720p sem upscale pago). */
+  brollDownloadQuality?: 'original' | '1080p' | '4k'
+  status: SceneFrameBatchStatus
+  currentPhase?: SceneFrameBatchLivePhase
+  currentSceneNumber: number | null
+  currentSceneId: string | null
+  nextSceneNumber?: number | null
+  nextSceneId?: string | null
+  currentStageLabel: string
+  maxRetriesPerScene: number
+  orderedSceneNumbers: number[]
+  items: Record<string, SceneFrameBatchItemState>
+  totalTargets: number
+  completedCount: number
+  generatedCount: number
+  approvedCount: number
+  rejectedCount: number
+  pendingCount: number
+  /** Contadores específicos da cadeia completa B-roll: Frame B-roll → QC → Vídeo B-roll. */
+  brollTotalScenes?: number
+  brollFramesPendingCount?: number
+  brollFramesApprovedCount?: number
+  brollVideosGeneratingCount?: number
+  brollVideosCompletedCount?: number
+  brollVideosErrorCount?: number
+  brollVideosPausedCount?: number
+  videosGeneratedInBatch?: number
+  creditsUsedInBatch: number
+  imagesGeneratedInBatch: number
+  /** Telemetria independente por fila operacional (Imagens, QC, Vídeos Veo, Downloads, Preparo LTX-2.5). */
+  queues?: Record<SceneFrameBatchQueueName, SceneFrameBatchQueueState>
+  /** Jobs remotos atualmente monitorados pelo Watchdog no Google Flow / FlowPilot (sem duplicação). */
+  remoteWatchdogJobs?: SceneFrameBatchWatchdogJob[]
+  /** Jobs remotos em reconciliação automática periódica no Google Flow (sem travar as demais cenas). */
+  remoteReconcilingJobs?: RemoteJobReconciliationSnapshot[]
+  /** Capacidade real de concorrência detectada do provedor FlowPilot/Flow (ex.: 1 no FlowPilot local Chrome). */
+  providerMaxConcurrency?: number
+  /** Total de mídias (frames + vídeos) baixadas e validadas tecnicamente pela fila de downloads. */
+  downloadedMediaCount?: number
+  /** Total de jobs remotos reconciliados/recuperados automaticamente pelo Watchdog sem duplicação. */
+  recoveredJobsCount?: number
+  /** Cenas vocais/instrumentais com frame aprovado + recorte de áudio pronto para LTX-2.5. */
+  ltxReadyScenesCount?: number
+  /** Total de cenas de performance (vocal + instrumental) no lote. */
+  ltxTotalPerformanceScenes?: number
+  /** `true` quando o lote iniciou com modalidade de imagem confirmada em 0 créditos. */
+  startedWithFreeModality?: boolean
+  /** `true` quando o lote iniciou com modalidade de vídeo B-roll confirmada em 0 créditos (bloqueia cobrança surpresa no meio do lote). */
+  startedWithFreeVideoModality?: boolean
+  startedAt: string
+  elapsedMs: number
+  lastResumedAt: string | null
+  pausedAt: string | null
+  finishedAt: string | null
+  errorMessage: string | null
+  recentActivity?: SceneFrameBatchActivityEntry[]
+  updatedAt: string
+}
+
+export interface AiStudioProductionConsumptionSummary {
+  /** Saldo real atual do Google Flow (via FlowPilot / cache verificado). */
+  flowBalanceCredits: number | null
+  /** Créditos Google Flow efetivamente consumidos (confirmados) nesta produção. */
+  flowCreditsConsumed: number
+  /** Créditos Google Flow reservados em jobs ativos / aguardando reconciliação. */
+  flowCreditsReserved: number
+  /** Créditos de upscale (1080p/4K) consumidos ou reservados nesta produção. */
+  flowUpscaleCredits: number
+  /** Quantidade de imagens geradas (referências + frames iniciais, incluindo regenerações). */
+  imagesGeneratedCount: number
+  /** Quantidade de vídeos Google Flow (B-roll) gerados. */
+  videosGeneratedCount: number
+  /** Quantidade de jobs ComfyUI / Lipsync executados. */
+  comfyJobsCount: number
+  /** Quantidade de regenerações realizadas nesta produção. */
+  regenerationsCount: number
+  /** Tempo acumulado de GPU (em segundos) nos jobs ComfyUI / RunPod. */
+  gpuSecondsTotal: number
+  /** Custo real acumulado no RunPod (US$). */
+  runpodUsdConsumed: number
+  /** Custo reservado no RunPod em jobs em execução / incertos (US$). */
+  runpodUsdReserved: number
+  /** Jobs externos em estado incerto aguardando reconciliação operacional. */
+  uncertainJobsCount: number
+  /** Registros históricos de autorizações legadas preservados exclusivamente para auditoria. */
+  legacyAuditApprovalsCount: number
+}
+
 export interface AiStudioIpcRunSummary {
   run: AiStudioRun
   projectName: string
@@ -67,7 +523,15 @@ export interface AiStudioIpcRunSummary {
   conceptsCount: number
   scenesCount: number
   assetsCount: number
-  activeApproval: {
+  consumption?: {
+    flowCreditsConsumed: number
+    imagesGeneratedCount: number
+    videosGeneratedCount: number
+    comfyJobsCount: number
+    runpodUsdConsumed: number
+  }
+  /** Preservado apenas para auditoria histórica legada; não impõe tetos operacionais. */
+  activeApproval?: {
     id: string
     status: AiStudioApprovalStatus
     maxFlowCredits: number | null
@@ -89,6 +553,8 @@ export interface AiStudioIpcHubData {
   runs: AiStudioIpcRunSummary[]
   musicProjects: Array<{ id: string; name: string; channelId: string | null; channelName: string | null }>
   artists: Array<{ id: string; name: string; hasPermanentIdentity: boolean }>
+  /** Modelo padrão de geração de imagens configurado nas Configurações do Atlas. */
+  defaultImageModel?: string
   activeProfile?: {
     isIsolated: boolean
     databasePath: string
@@ -142,11 +608,23 @@ export interface AiStudioIpcWorkspaceSnapshot {
     name: string
     originalPath: string
     previewPath: string
+    audioAvailable: boolean
     duration: number
     captions: Array<{ start: number; end: number; text: string }>
-    cuts: Array<{ id: string; start: number; end: number; label: string; kind?: string }>
+    cuts: Array<{
+      id: string
+      start: number
+      end: number
+      label: string
+      kind?: string
+      subtype?: string
+      lipSyncEligible?: boolean
+    }>
     lowConfidenceCueCount: number
+    musicQualityReport?: MusicQualityControlReport | null
+    estimatedBpm?: number | null
   } | null
+  musicAnalysisProgress?: AiStudioMusicAnalysisProgress | null
   concepts: CreativeConceptProposal[]
   researchSources: ResearchReferenceRecord[]
   visualBible: VisualBibleDocument | null
@@ -157,6 +635,12 @@ export interface AiStudioIpcWorkspaceSnapshot {
     validation: { valid: boolean; topologicalOrder: string[]; issues: Array<{ code: string; message: string }> }
   } | null
   storyboardScenes: AiStudioIpcStoryboardScene[]
+  storyboardPlanning?: StoryboardPlanningProgress
+  storyboardValidation?: StoryboardValidationReport | null
+  storyboardEstimates?: StoryboardProductionEstimates | null
+  generationCounters?: RunGenerationCountersReconciliation
+  /** Monitoramento financeiro e de recursos da produção (sem tetos artificiais de bloqueio). */
+  consumptionSummary?: AiStudioProductionConsumptionSummary
   sceneAssets: AiStudioSceneAssetRecord[]
   approvals: Array<{
     approval: AiStudioApproval
@@ -165,6 +649,9 @@ export interface AiStudioIpcWorkspaceSnapshot {
   }>
   costLedger: AiStudioCostLedgerEntry[]
   asyncJobs: AiStudioIpcAsyncJob[]
+  generationReferenceAudits: AiStudioGenerationReferenceAuditRecord[]
+  referenceBatch: ReferenceBatchRecord | null
+  sceneFrameBatch?: SceneFrameBatchRecord | null
   memories: AiStudioMemoryItem[]
   editorProject: {
     id: string
@@ -306,4 +793,119 @@ export interface AiStudioIpcAsyncJobUpdatedEvent {
   jobId: string
   status: string
   stageLabel: string
+}
+
+export interface ArtistIdentitySummaryCard {
+  channelId: string
+  stageName: string
+  formationType: ArtistFormationType
+  hasPermanentProfile: boolean
+  hasPrimaryOfficialImage: boolean
+  hasPermanentCharacterSheet: boolean
+  hasPermanentBandSheet: boolean
+  characterSheetExtractedCount: number
+  bandSheetExtractedCount: number
+  primaryOfficialImagePath: string | null
+  permanentCharacterSheetPath: string | null
+  permanentBandSheetPath: string | null
+  bandMembersCount: number
+  instrumentsCount: number
+  microphonesCount: number
+  readyForPaidGeneration: boolean
+  missingMandatoryCount: number
+}
+
+export interface ArtistProductionHistoryEntry {
+  projectId: string
+  projectName: string
+  runId: string | null
+  productionState: string | null
+  createdAt: string
+  wardrobeByRole: Record<string, string>
+  wardrobeLooks: string[]
+  locations: string[]
+  decisionsCount: number
+  referencesSentCount: number
+}
+
+export interface ArtistIdentityWorkspaceSnapshot {
+  channel: {
+    id: string
+    name: string
+    description: string
+    avatarPath: string
+    avatarDataUrl: string | null
+    folderPath: string | null
+    color: string
+    active: boolean
+  }
+  profile: ArtistIdentityProfile
+  readiness: ArtistIdentityReadinessReport
+  artistMemories: AiStudioMemoryItem[]
+  productionHistory: ArtistProductionHistoryEntry[]
+  recentGenerationAudits: AiStudioGenerationReferenceAuditRecord[]
+}
+
+export interface SaveArtistIdentityInput {
+  channelId: string
+  stageName: string
+  formationType?: ArtistFormationType
+  primaryOfficialImagePath?: string | null
+  permanentCharacterSheetPath?: string | null
+  permanentBandSheetPath?: string | null
+  explicitUserCharacterSheetReplace?: boolean
+  explicitUserBandSheetReplace?: boolean
+  facialReferencePaths?: string[]
+  bodyReferencePaths?: string[]
+  bandGroupReferencePaths?: string[]
+  facialIdentityNotes?: string
+  bodyAndAgeNotes?: string
+  immutablePhysicalTraits?: string
+  distinctiveMarks?: string
+  tattoos?: ArtistTattooSpec[]
+  musicalIdentity?: ArtistMusicalIdentity
+  wardrobePreferences?: ArtistWardrobePreferences
+  referenceInstruments?: ArtistEquipmentReference[]
+  referenceMicrophones?: ArtistEquipmentReference[]
+  bandMembers?: ArtistBandMember[]
+  durablePreferences?: string[]
+  productionEvaluations?: ArtistProductionEvaluation[]
+}
+
+export interface UploadArtistIdentityImageInput {
+  channelId: string
+  sourceFilePath: string
+  role: ArtistReferenceRole
+  memberId?: string | null
+  equipmentId?: string | null
+  label?: string
+  explicitUserCharacterSheetReplace?: boolean
+  explicitUserBandSheetReplace?: boolean
+  /** Quando true (padrão para CharacterSheet e BandSheet), interpreta e extrai os recortes automaticamente logo após o upload. */
+  autoInterpretSheet?: boolean
+}
+
+export interface InterpretArtistSheetInput {
+  channelId: string
+  sheetRole: 'character_sheet' | 'band_sheet'
+  /** Opcional: dica manual de quantidade de integrantes/ângulos caso a prancha não tenha divisórias visíveis. */
+  expectedCount?: number | null
+  /** Opcional: ativa análise visual semântica multimodal (Antigravity) quando conectada para refinar classificações/regiões sem legendas. */
+  useSemanticVision?: boolean
+}
+
+export interface SaveManualSheetCropInput {
+  channelId: string
+  sheetRole: 'character_sheet' | 'band_sheet'
+  cropBox: NormalizedSheetCropBox
+  semanticCategory: CharacterSheetSemanticCategory
+  label: string
+  replaceCropId?: string | null
+  memberId?: string | null
+}
+
+export interface RemoveExtractedSheetCropInput {
+  channelId: string
+  sheetRole: 'character_sheet' | 'band_sheet'
+  cropId: string
 }

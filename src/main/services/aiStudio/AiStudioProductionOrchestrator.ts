@@ -10,16 +10,64 @@ import type {
 } from '../../../shared/aiStudio/types'
 import { mapRunStatusToProductionState } from '../../../shared/aiStudio/types'
 import type {
+  AiStudioFlowImageModelOption,
   AiStudioIpcCreateRunInput,
+  AiStudioIpcFlowImageModelsResponse,
   AiStudioIpcHubData,
   AiStudioIpcProvidersHealth,
   AiStudioIpcRunSummary,
   AiStudioIpcWorkspaceSnapshot,
+  ArtistIdentitySummaryCard,
+  ArtistIdentityWorkspaceSnapshot,
+  ArtistProductionHistoryEntry,
+  FlowAccountCapabilitiesRequestOptions,
+  FlowAccountCapabilitiesSnapshot,
+  InterpretArtistSheetInput,
+  ReferenceBatchApprovalMode,
+  RemoveExtractedSheetCropInput,
+  SaveArtistIdentityInput,
+  SaveManualSheetCropInput,
+  UploadArtistIdentityImageInput,
 } from '../../../shared/aiStudio/ipcTypes'
+import { getSemanticCategoryMeta } from '../../../shared/aiStudio/characterSheetSemanticAnalyzer'
 import {
+  auditArtistIdentityReadiness,
+  auditVisualContinuity,
+  normalizeArtistIdentityProfile,
+} from '../../../shared/aiStudio/artistIdentityContinuity'
+import { importArtistIdentityImage } from '../storage/artistIdentityMedia'
+import { defaultArtistSheetInterpreterService } from './ArtistSheetInterpreterService'
+import {
+  checkReferenceGenerationReadiness,
+  updatePlannedImageModelInGraph,
   validateVisualDependencyGraph,
   type VisualDependencyGraphState,
 } from '../../../shared/aiStudio/visualDependencyEngine'
+import { evaluateSceneFrameLtx25Eligibility } from '../../../shared/aiStudio/sceneFrameQcGate'
+import {
+  buildAiStudioImageModelCatalog,
+  DEFAULT_AI_STUDIO_IMAGE_MODEL,
+  estimateCreditsPerImageForModel,
+} from '../../../shared/aiStudio/flowImageModels'
+import {
+  FlowAccountCapabilitiesService,
+  type FlowAccountProbeProvider,
+} from './FlowAccountCapabilitiesService'
+import {
+  computeStoryboardProductionEstimates,
+  engineForStoryboardCategory,
+  formatAudioWindowLabel,
+  resolveStoryboardSceneCategory,
+  validateStoryboardPlan,
+  type StoryboardEmotionalIntensity,
+  type StoryboardPlanningProgress,
+  type StoryboardSceneSpec,
+} from '../../../shared/aiStudio/storyboardEngine'
+import { computeRunGenerationCountersReconciliation } from '../../../shared/aiStudio/generationCountersReconciliation'
+import {
+  defaultAiStudioStoryboardService,
+  type StoryboardGenerator,
+} from './AiStudioStoryboardService'
 import {
   EDITOR_DEFAULT_CLIP_ANIMATION,
   type EditorClip,
@@ -28,7 +76,22 @@ import {
 import { createEditorId, makeTrack } from '../../../shared/editor/timelineOps'
 import { validateTimelineAgainstMaster } from '../../../shared/aiStudio/timelinePatchOps'
 import { inspectTrackMasterFirst } from '../../../shared/aiStudio/masterAudioInspector'
-import { alignLyricsToAudioCues } from '../../../shared/aiStudio/lyricAlignment'
+import { alignLyricsToAudioCues, parseSunoLyrics, type LyricAlignmentReport } from '../../../shared/aiStudio/lyricAlignment'
+import {
+  auditMusicAnalysisQuality,
+  type MusicQualityControlReport,
+} from '../../../shared/aiStudio/musicQualityControl'
+import type {
+  AiStudioMusicAnalysisProgress,
+  AiStudioMusicAnalysisStage,
+} from '../../../shared/aiStudio/ipcTypes'
+import type { PlannedMusicCut } from '../../../shared/aiStudio/cutPlanner'
+import {
+  MUSIC_ANALYSIS_STAGE_LABELS,
+  runRobustMusicTranscriptionAndAlignment,
+  type MusicSourceSeparatorFn,
+} from './MusicAnalysisPipelineService'
+import type { MusicCaptionLanguage, MusicSegment } from '../../../shared/musicAnalysis'
 import { auditLtx25CinematicPrompt, validateScenePromptsBatch } from '../../../shared/aiStudio/promptValidators'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import { channelRepository } from '../../repositories/channelRepository'
@@ -36,12 +99,31 @@ import { editorRepository } from '../../repositories/editorRepository'
 import { flowImagesRegistry } from '../../repositories/flowImagesRegistry'
 import { musicRepository } from '../../repositories/musicRepository'
 import { projectRepository } from '../../repositories/projectRepository'
-import { getDatabasePath } from '../../paths'
+import { settingsRepository } from '../../repositories/settingsRepository'
+import { getDatabasePath, getUserDataPath } from '../../paths'
+import { logger } from '../logging/logger'
 import { runFfmpegResult } from '../audio/ffmpeg'
+import { probeAudioDuration } from '../audio/audioProbe'
 import { probeVideo } from '../media/ffmpegVideo'
+import { transcribeLocalAudio } from '../shorts/transcribeLocal'
 import { extractBinaryImageDimensions } from './referenceTransportOptimizer'
+import { syncPermanentIdentityRootsInGraph } from './permanentIdentityGraphSync'
 import { defaultAiStudioAsyncJobManager } from './AiStudioAsyncJobManager'
 import { AtlasToolsExecutor } from './AtlasToolsExecutor'
+import {
+  defaultAiStudioCreativeConceptService,
+  type CreativeConceptGenerator,
+} from './AiStudioCreativeConceptService'
+import {
+  defaultAiStudioArtDirectionService,
+  type ArtDirectionGenerator,
+} from './AiStudioArtDirectionService'
+import { ReferenceBatchService } from './ReferenceBatchService'
+import { SceneFrameBatchService } from './SceneFrameBatchService'
+import type {
+  ReferenceVisualQcEvaluator,
+  SceneFrameVisualQcEvaluator,
+} from './ReferenceVisualQcService'
 import { defaultComfyLipsyncService } from './ComfyLipsyncExecutionService'
 import { defaultRunpodPilotWatchdog } from './RunpodPilotWatchdog'
 import { sqliteComfyStore } from '../comfy/comfyStore'
@@ -50,9 +132,13 @@ import { getDefaultFlowCompatStore } from './flowCompat/flowCompatDefaultStore'
 import {
   DEFAULT_FLOWPILOT_HTTP_URL,
   FlowPilotHttpProvider,
-  resolveFlowPilotToken,
 } from '../flow/video/FlowPilotHttpProvider'
 import {
+  FlowPilotServiceManager,
+  resolveNodeRuntimeWithCompatHook,
+} from '../flow/video/FlowPilotServiceManager'
+import {
+  buildDefaultAiStudioProjectDir,
   ensureAiStudioProjectLayout,
   resolveSafeProjectPath,
   toProjectRelativePath,
@@ -64,9 +150,12 @@ export type ProviderQueueKind = 'flow_image' | 'flow_video' | 'comfy_lipsync'
 
 interface QueuedTask {
   id: string
+  jobId?: string
   runId: string
   ownerUserId: string
   queue: ProviderQueueKind
+  targetRefId?: string
+  sceneNumber?: number
   cancelled: boolean
   fn: () => Promise<void>
 }
@@ -74,6 +163,7 @@ interface QueuedTask {
 export interface OrchestratorEventCallbacks {
   onRunUpdated?: (payload: { runId: string; ownerUserId: string; productionState: AiStudioProductionState }) => void
   onAsyncJobUpdated?: (payload: { runId: string; jobId: string; status: string; stageLabel: string }) => void
+  onFlowAccountCapabilitiesUpdated?: (snapshot: FlowAccountCapabilitiesSnapshot) => void
 }
 
 function formatSrtTime(sec: number): string {
@@ -85,9 +175,38 @@ function formatSrtTime(sec: number): string {
   return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')},${String(Math.min(999, ms)).padStart(3, '0')}`
 }
 
+export type LocalAudioTranscriberFn = typeof transcribeLocalAudio
+
+export function normalizeWhisperLanguage(raw: string | null | undefined): MusicCaptionLanguage {
+  const clean = String(raw ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/_/g, '-')
+  if (clean.startsWith('en') || clean.includes('english') || clean.includes('ingles')) return 'en'
+  if (clean.startsWith('es') || clean.includes('espan') || clean.includes('spanish')) return 'es'
+  if (clean.startsWith('de') || clean.includes('deutsch') || clean.includes('german') || clean.includes('alema')) {
+    return 'de'
+  }
+  return 'pt'
+}
+
 export class AiStudioProductionOrchestrator {
   private readonly executor: AtlasToolsExecutor
   private readonly callbacks: OrchestratorEventCallbacks
+  private readonly transcribeAudio: LocalAudioTranscriberFn
+  private readonly separateMusicSources?: MusicSourceSeparatorFn
+  private readonly musicCachedModelsOverride?: string[]
+  private readonly creativeConceptService: CreativeConceptGenerator
+  private readonly artDirectionService: ArtDirectionGenerator
+  private readonly storyboardService: StoryboardGenerator
+  private readonly hasInjectedStoryboardService: boolean
+  private readonly referenceBatchService: ReferenceBatchService
+  private readonly sceneFrameBatchService: SceneFrameBatchService
+  private readonly storyboardPlanningByRun = new Map<string, StoryboardPlanningProgress>()
+  private readonly storyboardInFlight = new Map<string, Promise<AiStudioIpcWorkspaceSnapshot>>()
+  private readonly musicAnalysisProgressByRun = new Map<string, AiStudioMusicAnalysisProgress>()
+  private readonly musicQualityReportByRun = new Map<string, MusicQualityControlReport>()
+  private readonly estimatedBpmByRun = new Map<string, number | null>()
   private readonly queues: Record<ProviderQueueKind, QueuedTask[]> = {
     flow_image: [],
     flow_video: [],
@@ -98,11 +217,203 @@ export class AiStudioProductionOrchestrator {
     flow_video: false,
     comfy_lipsync: false,
   }
+  private readonly activeTaskByQueue: Record<ProviderQueueKind, QueuedTask | null> = {
+    flow_image: null,
+    flow_video: null,
+    comfy_lipsync: null,
+  }
   private readonly pausedRuns = new Set<string>()
+  private readonly flowModelsProbeProvider?: Pick<
+    FlowPilotHttpProvider,
+    'getHealth' | 'capabilities' | 'getCredits'
+  > & { runDoctor?: FlowPilotHttpProvider['runDoctor'] }
+  private readonly flowAccountCapabilitiesService: FlowAccountCapabilitiesService
+  private lastFlowImageModelsCatalog: AiStudioFlowImageModelOption[] = []
 
-  constructor(opts: { executor?: AtlasToolsExecutor; callbacks?: OrchestratorEventCallbacks } = {}) {
+  constructor(
+    opts: {
+      executor?: AtlasToolsExecutor
+      callbacks?: OrchestratorEventCallbacks
+      transcribeAudio?: LocalAudioTranscriberFn
+      separateMusicSources?: MusicSourceSeparatorFn
+      musicCachedModelsOverride?: string[]
+      creativeConceptService?: CreativeConceptGenerator
+      artDirectionService?: ArtDirectionGenerator
+      storyboardService?: StoryboardGenerator
+      visualQcService?: ReferenceVisualQcEvaluator
+      sceneFrameQcService?: SceneFrameVisualQcEvaluator | null
+      sceneFrameInterSceneDelayMs?: number
+      sceneFrameRateLimitBaseBackoffMs?: number
+      sceneFrameRemoteReconciliationIntervalMs?: number
+      flowModelsProbeProvider?: Pick<
+        FlowPilotHttpProvider,
+        'getHealth' | 'capabilities' | 'getCredits'
+      > & { runDoctor?: FlowPilotHttpProvider['runDoctor'] }
+      flowAccountCapabilitiesService?: FlowAccountCapabilitiesService
+      flowCapabilitiesCacheFilePath?: string | null
+    } = {},
+  ) {
     this.executor = opts.executor ?? new AtlasToolsExecutor()
+    this.flowModelsProbeProvider = opts.flowModelsProbeProvider
     this.callbacks = opts.callbacks ?? {}
+    this.transcribeAudio = opts.transcribeAudio ?? transcribeLocalAudio
+    this.separateMusicSources = opts.separateMusicSources
+    this.musicCachedModelsOverride = opts.musicCachedModelsOverride
+    this.creativeConceptService = opts.creativeConceptService ?? defaultAiStudioCreativeConceptService
+    this.artDirectionService = opts.artDirectionService ?? defaultAiStudioArtDirectionService
+    this.storyboardService = opts.storyboardService ?? defaultAiStudioStoryboardService
+    this.hasInjectedStoryboardService = Boolean(opts.storyboardService)
+    const flowPilotServiceManagerForProbe = new FlowPilotServiceManager({
+      resolveNode: () => resolveNodeRuntimeWithCompatHook(),
+    })
+    this.flowAccountCapabilitiesService =
+      opts.flowAccountCapabilitiesService ??
+      new FlowAccountCapabilitiesService({
+        getInjectedProvider: () =>
+        (this.flowModelsProbeProvider ??
+          (this.executor.getInjectedFlowProvider() as FlowAccountProbeProvider | null) ??
+          null),
+        ensureServiceReady:
+          process.env.VITEST === 'true'
+            ? undefined
+            : async () => {
+                const startRes = await flowPilotServiceManagerForProbe.ensureStarted({
+                  httpUrl: DEFAULT_FLOWPILOT_HTTP_URL,
+                  timeoutMs: 25_000,
+                })
+                return {
+                  ready: Boolean(startRes.started || startRes.alreadyRunning),
+                  started: startRes.started,
+                  error: startRes.error,
+                }
+              },
+        getTimeoutConfig: () => {
+          try {
+            const cfg = settingsRepository.get()
+            return {
+              overallTimeoutMs: cfg.flowAccountProbeTimeoutMs,
+              maxTransientRetries: cfg.flowAccountProbeMaxRetries,
+            }
+          } catch {
+            return null
+          }
+        },
+        persistCache:
+          opts.flowCapabilitiesCacheFilePath !== undefined
+            ? Boolean(opts.flowCapabilitiesCacheFilePath)
+            : process.env.VITEST !== 'true',
+        cacheFilePath: opts.flowCapabilitiesCacheFilePath,
+        onSnapshotUpdated: (snapshot) => {
+          this.syncFlowImageModelsCatalogFromSnapshot(snapshot)
+          try {
+            this.callbacks.onFlowAccountCapabilitiesUpdated?.(snapshot)
+          } catch {
+            /* ignore */
+          }
+        },
+      })
+    const refreshAccountCapabilitiesBeforeBatch = async () => {
+      const shouldEnforceLive =
+        process.env.VITEST !== 'true' || Boolean(this.flowModelsProbeProvider)
+      const snap = await this.getFlowAccountCapabilities({
+        trigger: 'pre_batch',
+        forceRefresh: true,
+        requireFreshLiveValidation: true,
+      })
+      if (
+        shouldEnforceLive &&
+        (!snap.connected || !snap.authenticated || !snap.discoveredLive || snap.fromCache)
+      ) {
+        const diag = snap.validationDiagnostics
+        const failedStageInfo = diag?.failedStage
+          ? diag.stages.find((s) => s.stage === diag.failedStage)
+          : null
+        const detail = failedStageInfo
+          ? `Etapa "${failedStageInfo.label}": ${failedStageInfo.message}${diag && diag.attempts > 1 ? ` (após ${diag.attempts} tentativas)` : ''}`
+          : snap.warning || 'FlowPilot indisponível ou sessão não autenticada'
+        throw new Error(
+          `FLOW_ACCOUNT_LIVE_VALIDATION_REQUIRED: Não foi possível validar ao vivo modelos, benefícios e custos da conta Google Flow antes de continuar (${detail}).`,
+        )
+      }
+      return snap
+    }
+
+    this.referenceBatchService = new ReferenceBatchService({
+      executor: this.executor,
+      visualQc: opts.visualQcService,
+      callbacks: {
+        onBatchUpdated: (batch) => {
+          this.emitRunUpdated(batch.runId, batch.ownerUserId)
+        },
+        onAllReferencesApproved: (runId, ownerUserId) => {
+          this.maybeTriggerAutoStoryboardAfterReferences(runId, ownerUserId)
+        },
+        ensureProjectWorkspaceFolder: (projectId, runId) =>
+          this.ensureProjectWorkspaceFolder(projectId, runId),
+        syncOfficialSingerSheet: (runId, projectId, channelId, ownerUserId) =>
+          this.syncPermanentSingerRootWithOfficialSheet(runId, projectId, channelId, ownerUserId),
+        refreshAccountCapabilitiesBeforeBatch,
+      },
+    })
+
+    this.sceneFrameBatchService = new SceneFrameBatchService({
+      executor: this.executor,
+      sceneFrameQc: opts.sceneFrameQcService,
+      callbacks: {
+        onBatchUpdated: (batch) => {
+          this.emitRunUpdated(batch.runId, batch.ownerUserId)
+        },
+        ensureProjectWorkspaceFolder: (projectId, runId) =>
+          this.ensureProjectWorkspaceFolder(projectId, runId),
+        syncOfficialSingerSheet: (runId, projectId, channelId, ownerUserId) =>
+          this.syncPermanentSingerRootWithOfficialSheet(runId, projectId, channelId, ownerUserId),
+        isAnotherFlowImageFlowActive: (runId) =>
+          this.referenceBatchService.isBatchRunning(runId) ||
+          this.runningQueues.flow_image ||
+          this.runningQueues.flow_video ||
+          this.queues.flow_image.some((t) => t.runId === runId && !t.cancelled) ||
+          this.queues.flow_video.some((t) => t.runId === runId && !t.cancelled),
+        refreshAccountCapabilitiesBeforeBatch,
+        interSceneDelayMs: opts.sceneFrameInterSceneDelayMs,
+        rateLimitBaseBackoffMs: opts.sceneFrameRateLimitBaseBackoffMs,
+        remoteReconciliationIntervalMs: opts.sceneFrameRemoteReconciliationIntervalMs,
+      },
+    })
+  }
+
+  private getCachedFlowAccountCapabilities(): FlowAccountCapabilitiesSnapshot | null {
+    const cached = this.flowAccountCapabilitiesService.getCachedSnapshot()
+    if (cached && this.lastFlowImageModelsCatalog.length === 0) {
+      this.syncFlowImageModelsCatalogFromSnapshot(cached)
+    }
+    return cached
+  }
+
+  private syncFlowImageModelsCatalogFromSnapshot(
+    accountSnap: FlowAccountCapabilitiesSnapshot | null,
+    selectedModelId?: string | null,
+  ): AiStudioFlowImageModelOption[] {
+    if (!accountSnap) return this.lastFlowImageModelsCatalog
+    const liveAsProviderOpts = accountSnap.imageModels.map((m) => ({
+      id: m.id,
+      label: m.label,
+      supportsImage: true,
+      supportsVideo: false,
+      aspectRatios: m.aspectRatios,
+      credits: m.confirmedCredits ?? undefined,
+      discoveredFromProvider: m.discoveredLive,
+    }))
+    const models = buildAiStudioImageModelCatalog(liveAsProviderOpts, {
+      discoveredLive: accountSnap.discoveredLive,
+      selectedModelId: selectedModelId ?? undefined,
+    })
+    this.lastFlowImageModelsCatalog = models
+    return models
+  }
+
+  invalidateFlowAccountCapabilitiesCache(reason = 'account_switch'): void {
+    this.flowAccountCapabilitiesService.invalidateCache(reason)
+    this.lastFlowImageModelsCatalog = []
   }
 
   private emitRunUpdated(runId: string, ownerUserId: string, state?: AiStudioProductionState) {
@@ -133,6 +444,156 @@ export class AiStudioProductionOrchestrator {
     return run
   }
 
+  private hasActiveOrQueuedTaskForRun(runId: string, excludeTaskId?: string): boolean {
+    for (const q of ['flow_image', 'flow_video', 'comfy_lipsync'] as ProviderQueueKind[]) {
+      const active = this.activeTaskByQueue[q]
+      if (active && active.runId === runId && active.id !== excludeTaskId && !active.cancelled) {
+        return true
+      }
+      if (this.queues[q].some((t) => t.runId === runId && t.id !== excludeTaskId && !t.cancelled)) {
+        return true
+      }
+    }
+    return false
+  }
+
+  private hasActiveOrQueuedTaskForTarget(
+    runId: string,
+    targetRefId?: string,
+    sceneNumber?: number,
+  ): boolean {
+    const matches = (t: QueuedTask) => {
+      if (t.cancelled || t.runId !== runId) return false
+      if (targetRefId && t.targetRefId === targetRefId) return true
+      if (sceneNumber != null && t.sceneNumber === sceneNumber) return true
+      return false
+    }
+    for (const q of ['flow_image', 'flow_video', 'comfy_lipsync'] as ProviderQueueKind[]) {
+      const active = this.activeTaskByQueue[q]
+      if (active && matches(active)) return true
+      if (this.queues[q].some(matches)) return true
+    }
+    return false
+  }
+
+  private ensureProjectWorkspaceFolder(projectId: string, runId?: string): string {
+    const project = projectRepository.get(projectId)
+    if (!project) throw new Error(`Projeto "${projectId}" não encontrado.`)
+    let folder = project.projectFolderPath?.trim() || ''
+    if (!folder) {
+      folder = buildDefaultAiStudioProjectDir(getUserDataPath(), project.id, project.name)
+      ensureAiStudioProjectLayout(folder)
+      projectRepository.update(project.id, { projectFolderPath: folder })
+    } else {
+      ensureAiStudioProjectLayout(folder)
+    }
+    if (runId) {
+      const run = aiStudioRepository.getRun(runId)
+      if (run && run.workspaceFolderPath !== folder) {
+        aiStudioRepository.updateRunStatus(runId, { workspaceFolderPath: folder })
+      }
+    }
+    return path.resolve(folder)
+  }
+
+  private syncPermanentSingerRootWithOfficialSheet(
+    runId: string,
+    projectId: string,
+    channelId: string | null,
+    ownerUserId: string,
+  ): void {
+    if (!channelId) return
+    const profile = aiStudioRepository.getArtistProfileByChannel(channelId, ownerUserId)
+    if (!profile) return
+    const graphRec = aiStudioRepository.getVisualDependencyGraph(runId, ownerUserId)
+    if (!graphRec) return
+    const synced = syncPermanentIdentityRootsInGraph(graphRec.graph, profile)
+    if (synced.changed) {
+      aiStudioRepository.saveVisualDependencyGraph({
+        ownerUserId,
+        projectId,
+        runId,
+        graph: graphRec.graph,
+        flowProjectId: graphRec.flowProjectId,
+        flowProjectTitle: graphRec.flowProjectTitle,
+      })
+    }
+  }
+
+  private reconcileStaleGeneratingRun(
+    run: AiStudioRun,
+    ownerUserId: string,
+    opts?: { aggressive?: boolean },
+  ): AiStudioRun {
+    // Reconcilia erros legados de teto financeiro local anteriores à remoção dos tetos artificiais
+    if (
+      (run.status === 'recoverable_error' || run.productionState === 'failed') &&
+      run.errorMessage &&
+      /\bBUDGET_(?:CREDITS|IMAGES|VIDEOS|USD|COMFY_JOBS)_EXCEEDED\b|Teto\s+de\s+cr[eé]ditos\s+excedido/i.test(
+        run.errorMessage,
+      )
+    ) {
+      const hasGraph = Boolean(aiStudioRepository.getVisualDependencyGraph(run.id, ownerUserId))
+      const hasBible = Boolean(aiStudioRepository.getLatestVisualBible(run.id))
+      const healedState: AiStudioProductionState = hasGraph && hasBible ? 'reference_review' : 'draft'
+      aiStudioRepository.updateRunStatus(run.id, {
+        status: 'producing',
+        productionState: healedState,
+        lastCheckpointStep: 'reconciled_legacy_budget_cap_error',
+        errorMessage: null,
+      })
+      this.emitRunUpdated(run.id, ownerUserId, healedState)
+      return aiStudioRepository.getRun(run.id) ?? run
+    }
+
+    if (run.productionState !== 'generating') return run
+    const looksLikeStaleExecution =
+      opts?.aggressive === true ||
+      Boolean(run.lastCheckpointStep && run.lastCheckpointStep.startsWith('executing_'))
+    if (!looksLikeStaleExecution) return run
+    if (this.hasActiveOrQueuedTaskForRun(run.id) || this.referenceBatchService.isBatchRunningInProcess(run.id)) {
+      return run
+    }
+
+    const asyncJobs = defaultAiStudioAsyncJobManager.listJobsByRun(run.id, ownerUserId)
+    const hasActiveDbJob = asyncJobs.some(
+      (j) =>
+        j.status === 'queued' ||
+        j.status === 'running' ||
+        j.status === 'awaiting_provider' ||
+        j.status === 'downloading' ||
+        j.status === 'reconciling',
+    )
+    if (hasActiveDbJob) return run
+
+    const costEntries = aiStudioRepository.listCostLedgerByRun(run.id)
+    const uncertainEntry = costEntries.find((c) => c.status === 'uncertain_needs_reconciliation')
+    const latestFailedJob = [...asyncJobs].reverse().find((j) => j.status === 'failed')
+    const hasGraph = Boolean(aiStudioRepository.getVisualDependencyGraph(run.id, ownerUserId))
+    const hasBible = Boolean(aiStudioRepository.getLatestVisualBible(run.id))
+    const targetState: AiStudioProductionState =
+      hasGraph && hasBible && run.lastCheckpointStep === 'executing_reference_image'
+        ? 'reference_review'
+        : hasGraph && hasBible && !uncertainEntry
+          ? 'reference_review'
+          : 'failed'
+
+    const diagnosticMessage = uncertainEntry
+      ? `Existe job em estado incerto (${uncertainEntry.requestId}) aguardando reconciliação antes de qualquer reenvio.`
+      : latestFailedJob?.errorMessage
+        ? `Última tentativa falhou: ${latestFailedJob.errorCode ? `[${latestFailedJob.errorCode}] ` : ''}${latestFailedJob.errorMessage}`
+        : 'Tentativa anterior interrompida antes de chegar ao provedor (nenhum job ativo na fila e 0 créditos consumidos). Estado reconciliado automaticamente — pronto para gerar novamente.'
+
+    aiStudioRepository.updateRunStatus(run.id, {
+      status: targetState === 'reference_review' ? 'producing' : 'recoverable_error',
+      productionState: targetState,
+      lastCheckpointStep: 'reconciled_idle_generating_state',
+      errorMessage: run.errorMessage || diagnosticMessage,
+    })
+    this.emitRunUpdated(run.id, ownerUserId, targetState)
+    return aiStudioRepository.getRun(run.id) ?? run
+  }
+
   listHubData(ownerUserId: string): AiStudioIpcHubData {
     const runsRaw = aiStudioRepository.listAllRuns(ownerUserId)
     const runs: AiStudioIpcRunSummary[] = runsRaw.map((run) => {
@@ -142,15 +603,7 @@ export class AiStudioProductionOrchestrator {
       const concepts = aiStudioRepository.listConcepts(run.id)
       const scenes = aiStudioRepository.listStoryboardScenes(run.id, ownerUserId)
       const assets = aiStudioRepository.listSceneAssetsByRun(run.id, ownerUserId)
-      const approvals = aiStudioRepository.listApprovalsByRun(run.id, ownerUserId)
-      const activeApp =
-        approvals.find((a) => aiStudioRepository.getApprovalStatus(a.id) === 'active') ??
-        approvals[0] ??
-        null
-      const activeStatus: AiStudioApprovalStatus = activeApp
-        ? aiStudioRepository.getApprovalStatus(activeApp.id) ?? 'revoked'
-        : 'revoked'
-      const ledger = activeApp ? aiStudioRepository.getApprovalLedgerSummary(activeApp.id) : null
+      const consumption = aiStudioRepository.getRunConsumptionSummary(run.id)
       const jobs = defaultAiStudioAsyncJobManager.listJobsByRun(run.id, ownerUserId)
       const activeJobsCount = jobs.filter(
         (j) =>
@@ -175,23 +628,14 @@ export class AiStudioProductionOrchestrator {
         conceptsCount: concepts.length,
         scenesCount: scenes.length,
         assetsCount: assets.length,
-        activeApproval:
-          activeApp && ledger
-            ? {
-                id: activeApp.id,
-                status: activeStatus,
-                maxFlowCredits: activeApp.maxFlowCredits ?? null,
-                maxGeneratedImages: activeApp.maxGeneratedImages ?? null,
-                maxVeoVideos: activeApp.maxVeoVideos ?? null,
-                maxComfyJobs: activeApp.maxComfyJobs ?? null,
-                maxRunpodUsd: activeApp.maxRunpodUsd ?? null,
-                usedCredits: ledger.committedOrReservedCredits,
-                usedImages: ledger.totalGeneratedImagesCount,
-                usedVideos: ledger.totalGeneratedVideosCount,
-                usedComfyJobs: ledger.totalComfyJobsCount,
-                usedUsd: ledger.committedOrReservedUsd,
-              }
-            : null,
+        consumption: {
+          flowCreditsConsumed: consumption.flowCreditsConsumed,
+          imagesGeneratedCount: consumption.imagesGeneratedCount,
+          videosGeneratedCount: consumption.videosGeneratedCount,
+          comfyJobsCount: consumption.comfyJobsCount,
+          runpodUsdConsumed: consumption.runpodUsdConsumed,
+        },
+        activeApproval: null,
         activeJobsCount,
         editorProjectId: editorProj?.id ?? run.editorProjectId ?? null,
       }
@@ -210,10 +654,14 @@ export class AiStudioProductionOrchestrator {
       hasPermanentIdentity: Boolean(aiStudioRepository.getArtistProfileByChannel(ch.id, ownerUserId)),
     }))
 
+    const defaultImageModel =
+      settingsRepository.get().defaultAiStudioImageModel?.trim() || DEFAULT_AI_STUDIO_IMAGE_MODEL
+
     return {
       runs,
       musicProjects,
       artists,
+      defaultImageModel,
       activeProfile: {
         isIsolated: Boolean(process.env.ATLAS_USER_DATA_DIR?.trim()),
         databasePath: getDatabasePath(),
@@ -244,25 +692,56 @@ export class AiStudioProductionOrchestrator {
     if (input.officialLyrics?.trim()) {
       projectRepository.update(project.id, { songLyrics: input.officialLyrics.trim() })
     }
-    if (project.projectFolderPath) {
-      ensureAiStudioProjectLayout(project.projectFolderPath)
-    }
+    const workspaceRoot = this.ensureProjectWorkspaceFolder(project.id)
 
-    if (input.audioFilePath?.trim() && fs.existsSync(input.audioFilePath.trim())) {
+    let linkedTrackId: string | null = null
+    if (input.audioFilePath?.trim()) {
       const audioSrc = path.resolve(input.audioFilePath.trim())
+      if (!fs.existsSync(audioSrc)) {
+        throw new Error(`Arquivo de áudio não encontrado no caminho informado: ${audioSrc}`)
+      }
       const existingTracks = musicRepository.list({ projectId: project.id })
-      if (!existingTracks.some((t) => path.resolve(t.originalPath).toLowerCase() === audioSrc.toLowerCase())) {
+      const alreadyImported = existingTracks.find(
+        (t) => path.resolve(t.originalPath).toLowerCase() === audioSrc.toLowerCase(),
+      )
+      if (alreadyImported) {
+        linkedTrackId = alreadyImported.id
+        if (!Number.isFinite(alreadyImported.duration) || alreadyImported.duration <= 0) {
+          await this.repairTrackDurationIfNeeded(alreadyImported.id)
+        }
+      } else {
         const imported = await musicRepository.importFromFile(audioSrc, project.id, project.channelId)
-        const probe = await probeVideo(audioSrc).catch(() => null)
-        if (probe?.duration && probe.duration > 0) {
-          musicRepository.update(imported.id, { duration: probe.duration })
+        linkedTrackId = imported.id
+        if (!Number.isFinite(imported.duration) || imported.duration <= 0) {
+          await this.repairTrackDurationIfNeeded(imported.id)
+        }
+      }
+    } else {
+      const existingTracks = musicRepository.list({ projectId: project.id })
+      if (existingTracks[0]) {
+        linkedTrackId = existingTracks[0].id
+        if (!Number.isFinite(existingTracks[0].duration) || existingTracks[0].duration <= 0) {
+          await this.repairTrackDurationIfNeeded(existingTracks[0].id)
         }
       }
     }
 
+    // Selecionar modelo padrão de vídeo/B-roll dinamicamente a partir das modalidades efetivamente disponíveis na conta
+    const cachedAccountCaps = this.getCachedFlowAccountCapabilities()
+    const discoveredVideos = cachedAccountCaps?.discoveredLive ? cachedAccountCaps.videoModels : []
+    const dynamicDefaultBrollModel =
+      input.brollModel?.trim() ||
+      cachedAccountCaps?.benefits.lowerPriorityFreeModels[0] ||
+      discoveredVideos.find((m) => m.pricingStatus === 'confirmed_free')?.id ||
+      discoveredVideos[0]?.id ||
+      ''
+
     const run = aiStudioRepository.createRun({
       ownerUserId: input.ownerUserId,
       projectId: project.id,
+      channelId: project.channelId ?? input.channelId ?? null,
+      trackId: linkedTrackId,
+      workspaceFolderPath: workspaceRoot,
       sunoStyle: input.sunoStyle ?? '',
       userCreativeNotes: input.userCreativeNotes ?? '',
       requestedFormat: input.requestedFormat ?? 'hybrid',
@@ -270,8 +749,12 @@ export class AiStudioProductionOrchestrator {
       autonomyLevel: input.autonomyLevel ?? 'concept_and_refs',
       productionState: 'draft',
       lipsyncWorkflowPreset: input.lipsyncWorkflowPreset ?? 'ltx-2.5',
-      imageModel: input.imageModel ?? 'Nano Banana Pro',
-      brollModel: input.brollModel ?? 'Veo 3.1 - Lite [Lower Priority]',
+      imageModel:
+        input.imageModel?.trim() ||
+        settingsRepository.get().defaultAiStudioImageModel?.trim() ||
+        cachedAccountCaps?.imageModels[0]?.id ||
+        DEFAULT_AI_STUDIO_IMAGE_MODEL,
+      brollModel: dynamicDefaultBrollModel,
       officialLyrics: input.officialLyrics ?? project.songLyrics ?? '',
       language: input.language ?? 'pt-BR',
       pilotMode: false,
@@ -281,10 +764,47 @@ export class AiStudioProductionOrchestrator {
     return this.getWorkspaceSnapshot(run.id, input.ownerUserId)
   }
 
+  private async repairTrackDurationIfNeeded(trackId: string): Promise<number> {
+    const track = musicRepository.get(trackId)
+    if (!track) return 0
+    if (Number.isFinite(track.duration) && track.duration > 0) return track.duration
+    const hasOrig = Boolean(track.originalPath && fs.existsSync(track.originalPath))
+    const hasPrev = Boolean(track.previewPath && fs.existsSync(track.previewPath))
+    if (!hasOrig && !hasPrev) return 0
+
+    const inspected = inspectTrackMasterFirst({
+      originalPath: track.originalPath,
+      previewPath: track.previewPath,
+      dbDurationSec: track.duration,
+    })
+    let measured =
+      Number.isFinite(inspected.masterDurationSec) && inspected.masterDurationSec > 0
+        ? inspected.masterDurationSec
+        : 0
+    if (measured <= 0 && hasOrig) {
+      const probed = await probeAudioDuration(track.originalPath)
+      if (probed && probed > 0) measured = probed
+    }
+    if (measured <= 0 && hasPrev) {
+      const probed = await probeAudioDuration(track.previewPath)
+      if (probed && probed > 0) measured = probed
+    }
+    if (measured > 0) {
+      const rounded = Number(measured.toFixed(3))
+      musicRepository.update(track.id, { duration: rounded })
+      return rounded
+    }
+    return 0
+  }
+
   getWorkspaceSnapshot(runId: string, ownerUserId: string): AiStudioIpcWorkspaceSnapshot {
-    const run = this.assertRunAccess(runId, ownerUserId)
+    let run = this.assertRunAccess(runId, ownerUserId)
     const project = projectRepository.get(run.projectId)
     if (!project) throw new Error(`Projeto "${run.projectId}" associado à execução não existe.`)
+
+    // Reconcilia automaticamente estado `generating` órfão (ex.: falha antes de criar job) e sincroniza CharacterSheet oficial
+    run = this.reconcileStaleGeneratingRun(run, ownerUserId, { aggressive: false })
+    this.syncPermanentSingerRootWithOfficialSheet(run.id, project.id, project.channelId, ownerUserId)
 
     const tracks = musicRepository.list({ projectId: project.id })
     const trackRaw = tracks[0] ?? null
@@ -293,7 +813,48 @@ export class AiStudioProductionOrchestrator {
       : null
 
     let lowConfidenceCueCount = 0
-    if (trackRaw && trackRaw.captions.length > 0 && (run.officialLyrics || project.songLyrics).trim()) {
+    let persistedMusicQualityReport: MusicQualityControlReport | null =
+      this.musicQualityReportByRun.get(run.id) ?? null
+    let persistedEstimatedBpm: number | null = this.estimatedBpmByRun.get(run.id) ?? null
+    const rootDirForMeta = project.projectFolderPath
+      ? path.resolve(project.projectFolderPath)
+      : path.join(process.cwd(), 'workspace', 'projects', project.id)
+    if (!persistedMusicQualityReport) {
+      try {
+        const alignedPath = path.join(rootDirForMeta, '02_Legendas', 'subtitles-aligned.json')
+        if (fs.existsSync(alignedPath)) {
+          const parsed = JSON.parse(fs.readFileSync(alignedPath, 'utf8')) as {
+            qualityControl?: MusicQualityControlReport | null
+          }
+          if (parsed.qualityControl && typeof parsed.qualityControl === 'object') {
+            persistedMusicQualityReport = parsed.qualityControl
+          }
+        }
+      } catch {
+        /* opcional */
+      }
+    }
+    if (persistedEstimatedBpm == null) {
+      try {
+        const analysisPath = path.join(rootDirForMeta, '01_Audio', 'music-analysis.json')
+        if (fs.existsSync(analysisPath)) {
+          const parsed = JSON.parse(fs.readFileSync(analysisPath, 'utf8')) as {
+            estimatedBpm?: number | null
+          }
+          if (typeof parsed.estimatedBpm === 'number' && Number.isFinite(parsed.estimatedBpm)) {
+            persistedEstimatedBpm = parsed.estimatedBpm
+          }
+        }
+      } catch {
+        /* opcional */
+      }
+    }
+
+    if (persistedMusicQualityReport) {
+      lowConfidenceCueCount =
+        persistedMusicQualityReport.unmatchedLinesCount +
+        persistedMusicQualityReport.lowConfidenceLinesCount
+    } else if (trackRaw && trackRaw.captions.length > 0 && (run.officialLyrics || project.songLyrics).trim()) {
       const aligned = alignLyricsToAudioCues({
         officialLyrics: run.officialLyrics || project.songLyrics,
         recognizedCues: trackRaw.captions,
@@ -328,15 +889,22 @@ export class AiStudioProductionOrchestrator {
     })
     const costLedger = aiStudioRepository.listCostLedgerByRun(run.id)
     const asyncJobs = defaultAiStudioAsyncJobManager.listJobsByRun(run.id, ownerUserId)
+    const generationReferenceAudits = aiStudioRepository.listGenerationReferenceAudits({
+      ownerUserId,
+      runId: run.id,
+      limit: 200,
+    })
+    const referenceBatch = this.referenceBatchService.getReconciledBatch(run.id, ownerUserId)
+    const sceneFrameBatch = this.sceneFrameBatchService.getReconciledBatch(run.id, ownerUserId)
     const memories = [
       ...aiStudioRepository.listMemoryItems({ ownerUserId, scope: 'user', includeCandidates: true }),
       ...(project.channelId
         ? aiStudioRepository.listMemoryItems({
-            ownerUserId,
-            scope: 'artist',
-            channelId: project.channelId,
-            includeCandidates: true,
-          })
+          ownerUserId,
+          scope: 'artist',
+          channelId: project.channelId,
+          includeCandidates: true,
+        })
         : []),
       ...aiStudioRepository.listMemoryItems({
         ownerUserId,
@@ -371,6 +939,106 @@ export class AiStudioProductionOrchestrator {
       }
     }
 
+    const generationCounters = computeRunGenerationCountersReconciliation({
+      graph: graphRec?.graph ?? null,
+      costLedger,
+      asyncJobs,
+      approvals,
+    })
+
+    const storyboardPlanning: StoryboardPlanningProgress =
+      this.storyboardPlanningByRun.get(run.id) ?? {
+        active: false,
+        stage: storyboardScenes.length > 0 ? 'completed' : 'idle',
+        stageLabel:
+          storyboardScenes.length > 0
+            ? `Storyboard pronto com ${storyboardScenes.length} cenas planejadas.`
+            : 'Aguardando planejamento do storyboard.',
+        progressPercent: storyboardScenes.length > 0 ? 100 : 0,
+        activeSpecialists: [],
+        startedAt: null,
+        completedAt: null,
+        errorMessage: null,
+      }
+
+    const mappedStoryboardSpecs: StoryboardSceneSpec[] = storyboardScenes.map((sc) => {
+      const cat = resolveStoryboardSceneCategory(sc)
+      const attrs = sc.attributes ?? {}
+      const editDur = Number(Math.max(0, sc.editEndSec - sc.editStartSec).toFixed(3))
+      const genDur = Number(Math.max(0, sc.genEndSec - sc.genStartSec).toFixed(3))
+      return {
+        sceneId: String(attrs.sceneId || `S${String(sc.sceneNumber).padStart(2, '0')}`),
+        sceneNumber: sc.sceneNumber,
+        category: cat,
+        videoEngine: engineForStoryboardCategory(cat),
+        sceneKind: sc.sceneKind,
+        intervalClass: (sc.intervalClass || 'lead_vocal') as StoryboardSceneSpec['intervalClass'],
+        requiresLipSync: sc.requiresLipSync,
+        editStartSec: sc.editStartSec,
+        editEndSec: sc.editEndSec,
+        editDurationSec: editDur,
+        genStartSec: sc.genStartSec,
+        genEndSec: sc.genEndSec,
+        generationDurationSec: genDur,
+        syncOffsetSec: sc.syncOffsetSec,
+        audioWindowLabel:
+          typeof attrs.audioWindowLabel === 'string' && attrs.audioWindowLabel
+            ? attrs.audioWindowLabel
+            : formatAudioWindowLabel(sc.genStartSec, sc.genEndSec, sc.syncOffsetSec),
+        musicalSection: String(attrs.musicalSection || ''),
+        emotionalIntensity: (String(attrs.emotionalIntensity || 'building') as StoryboardEmotionalIntensity),
+        lyricExcerpt: String(attrs.lyricExcerpt ?? attrs.songExcerpt ?? ''),
+        participants: Array.isArray(attrs.participants) ? attrs.participants.map(String) : [],
+        instruments: Array.isArray(attrs.instruments) ? attrs.instruments.map(String) : [],
+        referenceIds: Array.isArray(attrs.referenceIds) ? attrs.referenceIds.map(String) : [],
+        referenceLabels: Array.isArray(attrs.referenceLabels) ? attrs.referenceLabels.map(String) : [],
+        spatialPosition: String(attrs.spatialPosition || ''),
+        framing: String(attrs.framing || ''),
+        cameraAngle: String(attrs.cameraAngle || ''),
+        focalLength: String(attrs.focalLength || ''),
+        cameraMotion: String(attrs.cameraMotion || ''),
+        bodyMotion: String(attrs.bodyMotion || ''),
+        emotionalExpression: String(attrs.emotionalExpression || ''),
+        lighting: String(attrs.lighting || ''),
+        flowPrompt: sc.flowPrompt,
+        ltxPrompt: sc.ltxPrompt,
+        veoPrompt: sc.veoPrompt,
+        qcCriteria: Array.isArray(attrs.qcCriteria) ? attrs.qcCriteria.map(String) : [],
+        editorialJustification: String(attrs.editorialJustification || ''),
+        editorialTransitionNote:
+          typeof attrs.editorialTransitionNote === 'string' ? attrs.editorialTransitionNote : undefined,
+      }
+    })
+
+    const approvedConceptForSnap =
+      concepts.find((c) => c.id === run.approvedConceptId || c.status === 'approved') ?? null
+    const storyboardValidation =
+      mappedStoryboardSpecs.length > 0
+        ? validateStoryboardPlan({
+          scenes: mappedStoryboardSpecs,
+          masterDurationSec: trackRaw?.duration ?? 0,
+          format: approvedConceptForSnap?.format ?? 'hybrid',
+          validReferenceIds: graphRec ? new Set(Object.keys(graphRec.graph.nodes)) : undefined,
+          distinctiveMarks: artistProfile?.distinctiveMarks
+            ? [artistProfile.distinctiveMarks]
+            : undefined,
+        })
+        : null
+    const cachedFlowCaps = this.getCachedFlowAccountCapabilities()
+    const storyboardEstimates =
+      mappedStoryboardSpecs.length > 0
+        ? computeStoryboardProductionEstimates({
+          scenes: mappedStoryboardSpecs,
+          imageModelId: run.imageModel?.trim() || DEFAULT_AI_STUDIO_IMAGE_MODEL,
+          brollModelId: run.brollModel?.trim() || '',
+          accountCapabilities: cachedFlowCaps,
+        })
+        : null
+    const consumptionSummary = aiStudioRepository.getRunConsumptionSummary(run.id, {
+      flowBalanceCredits: cachedFlowCaps?.flowBalanceCredits ?? null,
+      regenerationsCount: generationCounters.totalRegenerationsCount,
+    })
+
     return {
       run,
       project: {
@@ -385,32 +1053,47 @@ export class AiStudioProductionOrchestrator {
       artistProfile,
       track: trackRaw
         ? {
-            id: trackRaw.id,
-            name: trackRaw.name,
-            originalPath: trackRaw.originalPath,
-            previewPath: trackRaw.previewPath,
-            duration: trackRaw.duration,
-            captions: trackRaw.captions,
-            cuts: trackRaw.cuts,
-            lowConfidenceCueCount,
-          }
+          id: trackRaw.id,
+          name: trackRaw.name,
+          originalPath: trackRaw.originalPath,
+          previewPath: trackRaw.previewPath,
+          audioAvailable: Boolean(
+            (trackRaw.originalPath && fs.existsSync(trackRaw.originalPath)) ||
+            (trackRaw.previewPath && fs.existsSync(trackRaw.previewPath)),
+          ),
+          duration: trackRaw.duration,
+          captions: trackRaw.captions,
+          cuts: trackRaw.cuts,
+          lowConfidenceCueCount,
+          musicQualityReport: persistedMusicQualityReport,
+          estimatedBpm: persistedEstimatedBpm,
+        }
         : null,
+      musicAnalysisProgress: this.musicAnalysisProgressByRun.get(run.id) ?? null,
       concepts,
       researchSources,
       visualBible,
       dependencyGraph: graphRec
         ? {
-            graph: graphRec.graph,
-            flowProjectId: graphRec.flowProjectId,
-            flowProjectTitle: graphRec.flowProjectTitle,
-            validation: validateVisualDependencyGraph(graphRec.graph),
-          }
+          graph: graphRec.graph,
+          flowProjectId: graphRec.flowProjectId,
+          flowProjectTitle: graphRec.flowProjectTitle,
+          validation: validateVisualDependencyGraph(graphRec.graph),
+        }
         : null,
       storyboardScenes,
+      storyboardPlanning,
+      storyboardValidation,
+      storyboardEstimates,
+      generationCounters,
+      consumptionSummary,
       sceneAssets,
       approvals,
       costLedger,
       asyncJobs,
+      generationReferenceAudits,
+      referenceBatch,
+      sceneFrameBatch,
       memories,
       editorProject: editorSummary,
       watchdogLeases: defaultRunpodPilotWatchdog.listLeases(),
@@ -422,41 +1105,559 @@ export class AiStudioProductionOrchestrator {
     }
   }
 
-  async runMusicAnalysis(runId: string, ownerUserId: string) {
+  async syncWorkspace(runId: string, ownerUserId: string): Promise<AiStudioIpcWorkspaceSnapshot> {
     const run = this.assertRunAccess(runId, ownerUserId)
+    const project = projectRepository.get(run.projectId)
+    if (!project) throw new Error(`Projeto "${run.projectId}" associado à execução não existe.`)
+
+    this.ensureProjectWorkspaceFolder(project.id, run.id)
+    this.syncPermanentSingerRootWithOfficialSheet(run.id, project.id, project.channelId, ownerUserId)
+
+    const tracks = musicRepository.list({ projectId: project.id })
+    const primaryTrack = tracks[0] ?? null
+
+    const runLinkPatch: { channelId?: string | null; trackId?: string | null } = {}
+    if (!run.channelId && project.channelId) runLinkPatch.channelId = project.channelId
+    if (!run.trackId && primaryTrack) runLinkPatch.trackId = primaryTrack.id
+    if (runLinkPatch.channelId !== undefined || runLinkPatch.trackId !== undefined) {
+      aiStudioRepository.updateRunStatus(run.id, runLinkPatch)
+    }
+
+    if (primaryTrack && (!Number.isFinite(primaryTrack.duration) || primaryTrack.duration <= 0)) {
+      await this.repairTrackDurationIfNeeded(primaryTrack.id)
+    }
+
+    // Integridade de etapa: nunca manter `concept_review` se faltam outputs obrigatórios (sem conceito aprovado).
+    const freshRun = aiStudioRepository.getRun(run.id) ?? run
+    const freshTrack = primaryTrack ? musicRepository.get(primaryTrack.id) : null
+    const concepts = aiStudioRepository.listConcepts(run.id)
+    const officialLyrics = (freshRun.officialLyrics || project.songLyrics || '').trim()
+    const hasVocalLyrics = parseSunoLyrics(officialLyrics).some((l) => !l.isInstrumentalMarker)
+
+    if (freshRun.productionState === 'concept_review' && !freshRun.approvedConceptId) {
+      const missingReasons: string[] = []
+      if (!freshTrack || !Number.isFinite(freshTrack.duration) || freshTrack.duration <= 0) {
+        missingReasons.push('duração real do áudio (0.00s)')
+      }
+      if (hasVocalLyrics && (!freshTrack || freshTrack.captions.length === 0)) {
+        missingReasons.push('letra alinhada (0 cues)')
+      }
+      if (concepts.length < 3) {
+        missingReasons.push(`3 conceitos criativos (atual: ${concepts.length})`)
+      }
+      if (missingReasons.length > 0) {
+        aiStudioRepository.updateRunStatus(run.id, {
+          status: 'draft',
+          productionState: 'draft',
+          lastCheckpointStep: 'pending_music_analysis_and_concepts',
+          errorMessage: `Etapa inconsistente corrigida na sincronização: faltam ${missingReasons.join(', ')}. Execute "Analisar música e alinhar letra" para processar o áudio e gerar os 3 conceitos.`,
+        })
+        this.emitRunUpdated(run.id, ownerUserId, 'draft')
+      }
+    }
+
+    if (freshRun.productionState === 'reference_review' && freshRun.approvedConceptId) {
+      const vb = aiStudioRepository.getLatestVisualBible(run.id)
+      const graphRec = aiStudioRepository.getVisualDependencyGraph(run.id, ownerUserId)
+      const nodeCount = graphRec ? Object.keys(graphRec.graph.nodes).length : 0
+      if (!vb || !graphRec || nodeCount === 0) {
+        const missingArt: string[] = []
+        if (!vb) missingArt.push('Bíblia Visual')
+        if (!graphRec || nodeCount === 0) missingArt.push('árvore de dependências visuais (0 nós)')
+        aiStudioRepository.updateRunStatus(run.id, {
+          status: 'planning',
+          productionState: 'planning',
+          lastCheckpointStep: 'art_direction_pending',
+          errorMessage: `Conceito aprovado preservado, porém a Direção de Arte automática ainda precisa ser executada: faltam ${missingArt.join(' e ')}. Clique em "Executar Direção de Arte Automática".`,
+        })
+        this.emitRunUpdated(run.id, ownerUserId, 'planning')
+      }
+    }
+
+    const latestRunForReconcile = aiStudioRepository.getRun(run.id) ?? freshRun
+    this.reconcileStaleGeneratingRun(latestRunForReconcile, ownerUserId, { aggressive: true })
+
+    return this.getWorkspaceSnapshot(run.id, ownerUserId)
+  }
+
+  private failRunStep(
+    runId: string,
+    ownerUserId: string,
+    checkpointStep: string,
+    message: string,
+  ): never {
+    aiStudioRepository.updateRunStatus(runId, {
+      status: 'recoverable_error',
+      productionState: 'failed',
+      lastCheckpointStep: checkpointStep,
+      errorMessage: message,
+    })
+    this.emitRunUpdated(runId, ownerUserId, 'failed')
+    throw new Error(message)
+  }
+
+  private mapPlannedCutsToMusicSegments(plannedCuts: PlannedMusicCut[]): MusicSegment[] {
+    return plannedCuts.map((cut) => ({
+      id: `cut-${cut.sceneNumber}-${Math.round(cut.editStartSec * 100)}`,
+      start: cut.editStartSec,
+      end: cut.editEndSec,
+      label: cut.label,
+      source: 'auto',
+      reason: cut.reason,
+      confidence: cut.confidence,
+      kind: cut.requiresLipSync ? 'canto' : 'banda',
+      subtype: cut.intervalClass,
+      requiresReview: cut.needsHumanReview,
+      lipSyncEligible: cut.requiresLipSync,
+    }))
+  }
+
+  private async runCreativeAgentsAndPersist(
+    runId: string,
+    ownerUserId: string,
+    measuredSummary?: {
+      durationSec: number
+      firstVocalEntrySec: number | null
+      lastVocalExitSec: number | null
+      majorSilenceWindows: Array<{ start: number; end: number; duration: number }>
+      energyArc15sWindows: Array<{ startSec: number; endSec: number; avgRms: number; peakRms: number }>
+      detectedOnsetsCount: number
+    },
+  ) {
+    const run = this.assertRunAccess(runId, ownerUserId)
+    const project = projectRepository.get(run.projectId)
+    if (!project) throw new Error('Projeto musical não encontrado.')
+    const tracks = musicRepository.list({ projectId: project.id })
+    const track = (run.trackId ? tracks.find((t) => t.id === run.trackId) : null) ?? tracks[0] ?? null
+    if (!track || !Number.isFinite(track.duration) || track.duration <= 0) {
+      throw new Error(
+        'Não é possível gerar os 3 conceitos criativos sem duração válida da música. Execute a análise musical primeiro.',
+      )
+    }
+
+    let summary = measuredSummary
+    if (!summary) {
+      const analysisRes = await this.executor.execute(
+        'analyze_music_track',
+        {
+          projectId: project.id,
+          trackId: track.id,
+          ownerUserId,
+          requestId: `analyze-for-concepts-${run.id}-${Date.now()}`,
+        },
+        { authenticatedUserId: ownerUserId, authVerified: true },
+      )
+      if (analysisRes.status !== 'ok') {
+        throw new Error(analysisRes.error?.message || 'Falha ao ler análise musical para os agentes criativos.')
+      }
+      const sep = (analysisRes.data as {
+        epistemicSeparation?: {
+          measuredFromRealAudio?: {
+            durationSec?: number
+            firstVocalEntrySec?: number | null
+            lastVocalExitSec?: number | null
+            majorSilenceWindows?: Array<{ start: number; end: number; duration: number }>
+            energyArc15sWindows?: Array<{ startSec: number; endSec: number; avgRms: number; peakRms: number }>
+            detectedOnsetsCount?: number
+          }
+        }
+      })?.epistemicSeparation?.measuredFromRealAudio
+      summary = {
+        durationSec: sep?.durationSec ?? track.duration,
+        firstVocalEntrySec: sep?.firstVocalEntrySec ?? (track.captions[0]?.start ?? null),
+        lastVocalExitSec:
+          sep?.lastVocalExitSec ??
+          (track.captions.length > 0 ? track.captions[track.captions.length - 1]!.end : null),
+        majorSilenceWindows: sep?.majorSilenceWindows ?? [],
+        energyArc15sWindows: sep?.energyArc15sWindows ?? [],
+        detectedOnsetsCount: sep?.detectedOnsetsCount ?? 0,
+      }
+    }
+
+    const artistProfile = project.channelId
+      ? aiStudioRepository.getArtistProfileByChannel(project.channelId, ownerUserId)
+      : null
+    const existingResearch = aiStudioRepository.listResearchSources(run.id, ownerUserId)
+
+    return this.creativeConceptService.generateResearchAndThreeConcepts(
+      {
+        ownerUserId,
+        projectId: project.id,
+        projectName: project.name,
+        projectDescription: project.description,
+        channelId: project.channelId,
+        channelName: project.channelName ?? artistProfile?.stageName ?? null,
+        run,
+        durationSec: summary.durationSec,
+        officialLyrics: (run.officialLyrics || project.songLyrics || '').trim(),
+        alignedCaptions: track.captions,
+        cutsCount: track.cuts.length,
+        measuredAudioSummary: summary,
+        artistProfile,
+        existingResearchSources: existingResearch,
+        onProgress: (stage) => {
+          aiStudioRepository.updateRunStatus(run.id, {
+            status: 'analyzing',
+            productionState: 'analyzing',
+            lastCheckpointStep: stage,
+            errorMessage: null,
+          })
+          this.emitRunUpdated(run.id, ownerUserId, 'analyzing')
+        },
+      },
+      this.executor,
+    )
+  }
+
+  async generateCreativeConcepts(
+    runId: string,
+    ownerUserId: string,
+    options?: { forceRegenerate?: boolean },
+  ): Promise<AiStudioIpcWorkspaceSnapshot> {
+    const run = this.assertRunAccess(runId, ownerUserId)
+    const project = projectRepository.get(run.projectId)
+    if (!project) throw new Error('Projeto musical não encontrado.')
+
+    const tracks = musicRepository.list({ projectId: project.id })
+    const track = (run.trackId ? tracks.find((t) => t.id === run.trackId) : null) ?? tracks[0] ?? null
+    if (!track) {
+      this.failRunStep(
+        run.id,
+        ownerUserId,
+        'concepts_blocked_missing_track',
+        'Nenhuma faixa de áudio vinculada ao projeto. Importe o áudio antes de gerar conceitos criativos.',
+      )
+    }
+
+    if (!Number.isFinite(track.duration) || track.duration <= 0) {
+      await this.repairTrackDurationIfNeeded(track.id)
+    }
+    const refreshedTrack = musicRepository.get(track.id)
+    if (!refreshedTrack || !Number.isFinite(refreshedTrack.duration) || refreshedTrack.duration <= 0) {
+      this.failRunStep(
+        run.id,
+        ownerUserId,
+        'concepts_blocked_zero_duration',
+        'A duração real da música ainda é 0.00s. Execute "Analisar música e alinhar letra" primeiro.',
+      )
+    }
+
+    const officialLyrics = (run.officialLyrics || project.songLyrics || '').trim()
+    const hasVocalLyrics = parseSunoLyrics(officialLyrics).some((l) => !l.isInstrumentalMarker)
+    if (hasVocalLyrics && refreshedTrack.captions.length === 0) {
+      this.failRunStep(
+        run.id,
+        ownerUserId,
+        'concepts_blocked_unaligned_lyrics',
+        'A letra ainda não foi alinhada ao áudio (0 cues). Execute "Analisar música e alinhar letra" antes de gerar os conceitos.',
+      )
+    }
+
+    const existingConcepts = aiStudioRepository.listConcepts(run.id)
+    if (!options?.forceRegenerate && existingConcepts.length >= 3) {
+      const nextState: AiStudioProductionState = run.approvedConceptId ? 'planning' : 'concept_review'
+      aiStudioRepository.updateRunStatus(run.id, {
+        status: run.approvedConceptId ? 'planning' : 'awaiting_approval',
+        productionState: nextState,
+        lastCheckpointStep: 'concepts_ready_for_review',
+        errorMessage: null,
+      })
+      this.emitRunUpdated(run.id, ownerUserId, nextState)
+      return this.getWorkspaceSnapshot(run.id, ownerUserId)
+    }
+
     aiStudioRepository.updateRunStatus(run.id, {
       status: 'analyzing',
       productionState: 'analyzing',
-      lastCheckpointStep: 'music_analysis_running',
+      lastCheckpointStep: 'generating_research',
+      errorMessage: null,
     })
     this.emitRunUpdated(run.id, ownerUserId, 'analyzing')
 
+    try {
+      await this.runCreativeAgentsAndPersist(run.id, ownerUserId)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      this.failRunStep(run.id, ownerUserId, 'music_analysis_ok_concepts_failed', msg)
+    }
+
+    const finalConcepts = aiStudioRepository.listConcepts(run.id)
+    if (finalConcepts.length < 3) {
+      this.failRunStep(
+        run.id,
+        ownerUserId,
+        'concepts_incomplete',
+        `Apenas ${finalConcepts.length} de 3 conceitos criativos foram persistidos. A produção não avançou para revisão.`,
+      )
+    }
+
+    const nextState: AiStudioProductionState = run.approvedConceptId ? 'planning' : 'concept_review'
+    aiStudioRepository.updateRunStatus(run.id, {
+      status: run.approvedConceptId ? 'planning' : 'awaiting_approval',
+      productionState: nextState,
+      lastCheckpointStep: 'concepts_ready_for_review',
+      errorMessage: null,
+    })
+    this.emitRunUpdated(run.id, ownerUserId, nextState)
+    return this.getWorkspaceSnapshot(run.id, ownerUserId)
+  }
+
+  async runMusicAnalysis(runId: string, ownerUserId: string) {
+    const run = this.assertRunAccess(runId, ownerUserId)
+    const project = projectRepository.get(run.projectId)
+    if (!project) {
+      throw new Error(`Projeto "${run.projectId}" não encontrado.`)
+    }
+
+    const tracks = musicRepository.list({ projectId: project.id })
+    const track = (run.trackId ? tracks.find((t) => t.id === run.trackId) : null) ?? tracks[0] ?? null
+    if (!track) {
+      this.failRunStep(
+        run.id,
+        ownerUserId,
+        'music_analysis_missing_track',
+        'Nenhuma faixa de áudio vinculada a esta produção. Importe o arquivo WAV/MP3 antes de analisar.',
+      )
+    }
+
+    const hasOriginal = Boolean(track.originalPath && fs.existsSync(track.originalPath))
+    const hasPreview = Boolean(track.previewPath && fs.existsSync(track.previewPath))
+    if (!hasOriginal && !hasPreview) {
+      this.failRunStep(
+        run.id,
+        ownerUserId,
+        'music_analysis_missing_audio_file',
+        `Arquivo de áudio ausente no disco (${track.originalPath || track.previewPath || 'sem caminho'}). Reimporte o áudio antes de analisar.`,
+      )
+    }
+
+    const analysisStartedAt = new Date().toISOString()
+    const progressCompletedStages: AiStudioMusicAnalysisStage[] = []
+    const setMusicProgress = (
+      stage: AiStudioMusicAnalysisStage,
+      detail: string,
+      percent: number,
+      extra?: Partial<AiStudioMusicAnalysisProgress>,
+    ) => {
+      const stageOrder: AiStudioMusicAnalysisStage[] = [
+        'analyzing_audio',
+        'detecting_vocal_activity',
+        'separating_vocals',
+        'transcribing_music',
+        'aligning_lyrics',
+        'verifying_sync',
+        'repairing_inconsistent_segments',
+        'planning_cuts',
+        'completed',
+      ]
+      const idx = Math.max(0, stageOrder.indexOf(stage))
+      const progress: AiStudioMusicAnalysisProgress = {
+        stage,
+        label: MUSIC_ANALYSIS_STAGE_LABELS[stage],
+        detail,
+        stepIndex: idx + 1,
+        stepCount: stageOrder.length,
+        percent: Math.max(0, Math.min(100, Math.round(percent))),
+        startedAt: analysisStartedAt,
+        updatedAt: new Date().toISOString(),
+        completedStages: extra?.completedStages ?? [...progressCompletedStages],
+        usedVocalSeparation: extra?.usedVocalSeparation,
+        usedRetryRepair: extra?.usedRetryRepair,
+      }
+      this.musicAnalysisProgressByRun.set(run.id, progress)
+      this.emitRunUpdated(run.id, ownerUserId, stage === 'failed' ? 'failed' : 'analyzing')
+    }
+
+    aiStudioRepository.updateRunStatus(run.id, {
+      channelId: run.channelId || project.channelId || null,
+      trackId: track.id,
+      status: 'analyzing',
+      productionState: 'analyzing',
+      lastCheckpointStep: 'music_analysis_running',
+      errorMessage: null,
+    })
+    setMusicProgress('analyzing_audio', 'Inspecionando áudio master original sem perdas...', 6)
+
+    // 1. Análise real do áudio master + persistência de duração no SQLite (preserva master 100% intacto)
     const analysis = await this.executor.execute(
       'analyze_music_track',
-      { projectId: run.projectId, ownerUserId, requestId: `analyze-${run.id}-${Date.now()}` },
+      {
+        projectId: run.projectId,
+        trackId: track.id,
+        ownerUserId,
+        requestId: `analyze-${run.id}-${Date.now()}`,
+      },
       { authenticatedUserId: ownerUserId, authVerified: true },
     )
     if (analysis.status !== 'ok') {
-      aiStudioRepository.updateRunStatus(run.id, { productionState: 'failed' })
-      this.emitRunUpdated(run.id, ownerUserId, 'failed')
-      throw new Error(analysis.error?.message || 'Falha na análise musical.')
+      setMusicProgress('failed', analysis.error?.message || 'Falha na análise do áudio master.', 100)
+      this.failRunStep(
+        run.id,
+        ownerUserId,
+        'music_analysis_failed',
+        analysis.error?.message || 'Falha na análise do arquivo de áudio master.',
+      )
     }
 
-    const aligned = await this.executor.execute(
-      'align_lyrics',
-      {
-        projectId: run.projectId,
-        officialLyrics: run.officialLyrics || undefined,
+    const trackAfterProbe = musicRepository.get(track.id)
+    if (!trackAfterProbe || !Number.isFinite(trackAfterProbe.duration) || trackAfterProbe.duration <= 0) {
+      setMusicProgress('failed', 'Duração válida (0.00s) não encontrada no arquivo de áudio.', 100)
+      this.failRunStep(
+        run.id,
         ownerUserId,
-        requestId: `align-${run.id}-${Date.now()}`,
+        'music_analysis_zero_duration',
+        'A análise terminou sem duração válida (0.00s) persistida no banco. Verifique o arquivo de áudio.',
+      )
+    }
+    progressCompletedStages.push('analyzing_audio')
+
+    // 2. Pipeline robusto de análise musical:
+    //    VAD independente + separação vocal temporária (Demucs/DSP) + Faster Whisper especializado em música
+    //    + timestamps por palavra + alinhamento monotônico + QC musical automático com retentativa direcionada + SRT/JSON.
+    const officialLyrics = (run.officialLyrics || project.songLyrics || '').trim()
+    const hasVocalLyrics = parseSunoLyrics(officialLyrics).some((l) => !l.isInstrumentalMarker)
+    const whisperLang = normalizeWhisperLanguage(run.language)
+    const audioPath = hasOriginal ? trackAfterProbe.originalPath : trackAfterProbe.previewPath
+    const captionsDir = path.join(path.dirname(audioPath), 'captions')
+    const rootDir = project.projectFolderPath
+      ? path.resolve(project.projectFolderPath)
+      : path.join(process.cwd(), 'workspace', 'projects', project.id)
+
+    aiStudioRepository.updateRunStatus(run.id, {
+      status: 'analyzing',
+      productionState: 'analyzing',
+      lastCheckpointStep: 'transcribing_audio',
+      errorMessage: null,
+    })
+
+    const pipelineResult = await runRobustMusicTranscriptionAndAlignment({
+      projectId: project.id,
+      trackId: track.id,
+      audioPath,
+      masterDurationSec: trackAfterProbe.duration,
+      officialLyrics,
+      language: whisperLang,
+      captionsDir,
+      workspaceRootDir: rootDir,
+      transcribeAudio: this.transcribeAudio,
+      separateSources: this.separateMusicSources,
+      cachedModelsOverride: this.musicCachedModelsOverride,
+      onProgress: (prog) => {
+        this.musicAnalysisProgressByRun.set(run.id, prog)
+        aiStudioRepository.updateRunStatus(run.id, {
+          status: 'analyzing',
+          productionState: 'analyzing',
+          lastCheckpointStep: prog.stage,
+          errorMessage: null,
+        })
+        this.emitRunUpdated(run.id, ownerUserId, 'analyzing')
       },
-      { authenticatedUserId: ownerUserId, authVerified: true },
+    })
+
+    if (pipelineResult.cues.length === 0 && pipelineResult.words.length === 0) {
+      if (hasVocalLyrics) {
+        const failDetail =
+          pipelineResult.detail ||
+          'A transcrição local do áudio (faster-whisper) retornou 0 trechos vocais. Não é possível alinhar a letra nem avançar sem cues válidos.'
+        setMusicProgress('failed', failDetail, 100)
+        this.failRunStep(run.id, ownerUserId, 'transcription_failed', failDetail)
+      }
+    }
+
+    // Persiste as legendas finais alinhadas no SQLite (e mantém o relatório de alinhamento completo)
+    const finalCaptionsForDb =
+      pipelineResult.alignment.captions.length > 0
+        ? pipelineResult.alignment.captions
+        : pipelineResult.cues
+    if (finalCaptionsForDb.length > 0) {
+      musicRepository.saveCaptions(track.id, finalCaptionsForDb, pipelineResult.language || whisperLang)
+    }
+
+    const alignedReport: LyricAlignmentReport = pipelineResult.alignment
+    const trackAfterAlign = musicRepository.get(track.id)
+    if (hasVocalLyrics && (!trackAfterAlign || trackAfterAlign.captions.length === 0)) {
+      const msg = `O alinhamento da letra não produziu nenhum cue válido (${alignedReport?.unmatchedLineCount ?? 0} linhas sem correspondência acústica). A etapa não foi concluída.`
+      setMusicProgress('failed', msg, 100)
+      this.failRunStep(run.id, ownerUserId, 'lyric_alignment_empty', msg)
+    }
+
+    // Atualiza music-analysis.json com entrada/saída vocal REAL, BPM acústico, regiões vocais independentes e QC
+    const baseAnalysisData = (analysis.data ?? {}) as Record<string, unknown>
+    const epistemicRaw = (baseAnalysisData.epistemicSeparation ?? {}) as Record<string, unknown>
+    const measuredRaw = (epistemicRaw.measuredFromRealAudio ?? {}) as Record<string, unknown>
+    const realFirstVocalSec =
+      finalCaptionsForDb.length > 0
+        ? finalCaptionsForDb[0]!.start
+        : pipelineResult.acousticVocalRegions[0]?.startSec ?? null
+    const realLastVocalSec =
+      finalCaptionsForDb.length > 0
+        ? finalCaptionsForDb[finalCaptionsForDb.length - 1]!.end
+        : pipelineResult.acousticVocalRegions.length > 0
+          ? pipelineResult.acousticVocalRegions[pipelineResult.acousticVocalRegions.length - 1]!.endSec
+          : null
+    const updatedAnalysisPayload = {
+      ...baseAnalysisData,
+      estimatedBpm: pipelineResult.estimatedBpm,
+      vocalSeparationMode: pipelineResult.vocalSeparationMode,
+      transcriptionModelUsed: pipelineResult.modelUsed,
+      acousticVocalRegions: pipelineResult.acousticVocalRegions,
+      qualityControl: pipelineResult.qualityReport,
+      epistemicSeparation: {
+        ...epistemicRaw,
+        measuredFromRealAudio: {
+          ...measuredRaw,
+          estimatedBpm: pipelineResult.estimatedBpm,
+          firstVocalEntrySec: realFirstVocalSec,
+          lastVocalExitSec: realLastVocalSec,
+          acousticVocalRegionsCount: pipelineResult.acousticVocalRegions.length,
+        },
+        recognizedAudioCuesSample: finalCaptionsForDb.slice(0, 60),
+      },
+    }
+    try {
+      writeAtomicJsonArtifact(rootDir, '01_Audio', 'music-analysis.json', {
+        projectId: project.id,
+        analyzedAt: new Date().toISOString(),
+        ...updatedAnalysisPayload,
+      })
+    } catch {
+      /* artefato auxiliar */
+    }
+    this.estimatedBpmByRun.set(run.id, pipelineResult.estimatedBpm)
+
+    // 4. Plano natural de cortes musicais (usando legendas + atividade vocal independente) + persistência no SQLite
+    aiStudioRepository.updateRunStatus(run.id, {
+      status: 'analyzing',
+      productionState: 'analyzing',
+      lastCheckpointStep: 'planning_cuts',
+      errorMessage: null,
+    })
+    setMusicProgress(
+      'planning_cuts',
+      'Planejando cortes naturais com classificação vocal (LipSync), instrumental (Banda) e B-roll...',
+      88,
+      {
+        completedStages: [
+          'analyzing_audio',
+          'detecting_vocal_activity',
+          'separating_vocals',
+          'transcribing_music',
+          'aligning_lyrics',
+          'verifying_sync',
+          ...(pipelineResult.retryAttemptsExecuted > 0
+            ? (['repairing_inconsistent_segments'] as AiStudioMusicAnalysisStage[])
+            : []),
+        ],
+        usedVocalSeparation: pipelineResult.vocalSeparationMode !== 'none',
+        usedRetryRepair: pipelineResult.retryAttemptsExecuted > 0,
+      },
     )
 
     const cutPlan = await this.executor.execute(
       'preview_cut_plan',
       {
         projectId: run.projectId,
+        trackId: track.id,
         minCutSec: 5,
         maxCutSec: 14,
         generationMarginSec: 1,
@@ -465,19 +1666,186 @@ export class AiStudioProductionOrchestrator {
       },
       { authenticatedUserId: ownerUserId, authVerified: true },
     )
+    if (cutPlan.status !== 'ok') {
+      setMusicProgress('failed', cutPlan.error?.message || 'Falha ao planejar cortes naturais.', 100)
+      this.failRunStep(
+        run.id,
+        ownerUserId,
+        'cut_plan_failed',
+        cutPlan.error?.message || 'Falha ao calcular o plano natural de cortes musicais.',
+      )
+    }
+
+    const plannedCuts = ((cutPlan.data as { cuts?: PlannedMusicCut[] })?.cuts ?? [])
+    if (plannedCuts.length === 0) {
+      setMusicProgress('failed', 'Plano natural retornou 0 cortes válidos.', 100)
+      this.failRunStep(
+        run.id,
+        ownerUserId,
+        'cut_plan_empty',
+        'O plano natural de cortes retornou 0 segmentos válidos para a faixa.',
+      )
+    }
+
+    // Auditoria final do Agente de Controle de Qualidade Musical incluindo os cortes planejados!
+    const finalQualityReport = auditMusicAnalysisQuality({
+      masterDurationSec: trackAfterProbe.duration,
+      officialLyrics,
+      alignment: alignedReport,
+      captions: finalCaptionsForDb,
+      acousticVocalRegions: pipelineResult.acousticVocalRegions,
+      plannedCuts,
+      retryAttemptsExecuted: pipelineResult.retryAttemptsExecuted,
+      modelUsed: pipelineResult.modelUsed,
+      vocalSeparationMode: pipelineResult.vocalSeparationMode,
+    })
+    this.musicQualityReportByRun.set(run.id, finalQualityReport)
+
+    const hasManualCuts = (trackAfterAlign?.cuts ?? []).some((c) => c.source === 'manual')
+    if (!hasManualCuts) {
+      musicRepository.update(track.id, {
+        cuts: this.mapPlannedCutsToMusicSegments(plannedCuts),
+      })
+    }
+    try {
+      writeAtomicJsonArtifact(rootDir, '01_Audio', 'cuts-plan-preview.json', {
+        projectId: project.id,
+        trackId: track.id,
+        generatedAt: new Date().toISOString(),
+        ...(cutPlan.data as Record<string, unknown>),
+      })
+      writeAtomicJsonArtifact(rootDir, '02_Legendas', 'subtitles-aligned.json', {
+        projectId: project.id,
+        trackId: track.id,
+        alignedAt: new Date().toISOString(),
+        alignmentMode: alignedReport.alignmentMode ?? 'word_level',
+        averageConfidence: alignedReport.averageConfidence,
+        lowConfidenceCount: alignedReport.lowConfidenceCount,
+        unmatchedLineCount: alignedReport.unmatchedLineCount,
+        qualityControl: finalQualityReport,
+        captions: finalCaptionsForDb,
+        lines: alignedReport.lines,
+      })
+      writeAtomicJsonArtifact(rootDir, '01_Audio', 'music-analysis.json', {
+        projectId: project.id,
+        analyzedAt: new Date().toISOString(),
+        ...updatedAnalysisPayload,
+        qualityControl: finalQualityReport,
+      })
+    } catch {
+      /* artefato auxiliar */
+    }
+
+    // Gate do Agente de Controle de Qualidade Musical: impede avanço para Direção Criativa com dados incorretos
+    if (hasVocalLyrics && !finalQualityReport.passed) {
+      setMusicProgress('failed', finalQualityReport.summary, 100, {
+        usedVocalSeparation: pipelineResult.vocalSeparationMode !== 'none',
+        usedRetryRepair: pipelineResult.retryAttemptsExecuted > 0,
+      })
+      this.failRunStep(
+        run.id,
+        ownerUserId,
+        'music_qc_failed',
+        `Controle de qualidade musical bloqueou o avanço após ${pipelineResult.retryAttemptsExecuted} tentativa(s) automática(s) de correção. ${finalQualityReport.summary}`,
+      )
+    }
+
+    // 5. Agentes Criativos automáticos (Pesquisa Audiovisual + 3 Conceitos Criativos Originais)
+    const measuredAudio = (updatedAnalysisPayload.epistemicSeparation as {
+      measuredFromRealAudio?: {
+        durationSec?: number
+        firstVocalEntrySec?: number | null
+        lastVocalExitSec?: number | null
+        majorSilenceWindows?: Array<{ start: number; end: number; duration: number }>
+        energyArc15sWindows?: Array<{ startSec: number; endSec: number; avgRms: number; peakRms: number }>
+        detectedOnsetsCount?: number
+      }
+    })?.measuredFromRealAudio
+
+    const existingConcepts = aiStudioRepository.listConcepts(run.id)
+    if (existingConcepts.length < 3) {
+      try {
+        await this.runCreativeAgentsAndPersist(run.id, ownerUserId, {
+          durationSec: trackAfterProbe.duration,
+          firstVocalEntrySec: realFirstVocalSec,
+          lastVocalExitSec: realLastVocalSec,
+          majorSilenceWindows: measuredAudio?.majorSilenceWindows ?? [],
+          energyArc15sWindows: measuredAudio?.energyArc15sWindows ?? [],
+          detectedOnsetsCount: measuredAudio?.detectedOnsetsCount ?? 0,
+        })
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err)
+        this.failRunStep(
+          run.id,
+          ownerUserId,
+          'music_analysis_ok_concepts_failed',
+          `A análise musical (${trackAfterProbe.duration.toFixed(2)}s, ${trackAfterAlign?.captions.length ?? 0} cues) foi salva, mas a geração automática dos 3 conceitos criativos falhou: ${reason}`,
+        )
+      }
+    }
+
+    // 6. Gate rígido de validação antes de sinalizar sucesso ou avançar para `concept_review`
+    const finalTrack = musicRepository.get(track.id)
+    const finalConcepts = aiStudioRepository.listConcepts(run.id)
+    const finalResearch = aiStudioRepository.listResearchSources(run.id, ownerUserId)
+
+    const validationFailures: string[] = []
+    if (!finalTrack || !Number.isFinite(finalTrack.duration) || finalTrack.duration <= 0) {
+      validationFailures.push('duração real do áudio não persistida (0.00s)')
+    }
+    if (hasVocalLyrics && (!finalTrack || finalTrack.captions.length === 0)) {
+      validationFailures.push('letra não alinhada (0 cues persistidos)')
+    }
+    if (!finalTrack || finalTrack.cuts.length === 0) {
+      validationFailures.push('nenhum corte musical persistido')
+    }
+    if (finalConcepts.length < 3) {
+      validationFailures.push(`apenas ${finalConcepts.length} de 3 conceitos criativos persistidos`)
+    }
+    if (validationFailures.length > 0) {
+      setMusicProgress('failed', validationFailures.join('; '), 100)
+      this.failRunStep(
+        run.id,
+        ownerUserId,
+        'music_analysis_validation_failed',
+        `A produção não pode avançar para revisão porque faltam resultados válidos: ${validationFailures.join('; ')}.`,
+      )
+    }
+
+    setMusicProgress('completed', finalQualityReport.summary, 100, {
+      completedStages: [
+        'analyzing_audio',
+        'detecting_vocal_activity',
+        'separating_vocals',
+        'transcribing_music',
+        'aligning_lyrics',
+        'verifying_sync',
+        ...(pipelineResult.retryAttemptsExecuted > 0
+          ? (['repairing_inconsistent_segments'] as AiStudioMusicAnalysisStage[])
+          : []),
+        'planning_cuts',
+        'completed',
+      ],
+      usedVocalSeparation: pipelineResult.vocalSeparationMode !== 'none',
+      usedRetryRepair: pipelineResult.retryAttemptsExecuted > 0,
+    })
 
     const nextState: AiStudioProductionState = run.approvedConceptId ? 'planning' : 'concept_review'
     aiStudioRepository.updateRunStatus(run.id, {
       status: run.approvedConceptId ? 'planning' : 'awaiting_approval',
       productionState: nextState,
-      lastCheckpointStep: 'music_analysis_completed',
+      lastCheckpointStep: 'concepts_ready_for_review',
+      errorMessage: null,
     })
     this.emitRunUpdated(run.id, ownerUserId, nextState)
 
     return {
-      analysis: analysis.data,
-      alignment: aligned.data,
+      analysis: updatedAnalysisPayload,
+      alignment: alignedReport,
       cutPlan: cutPlan.data,
+      qualityReport: finalQualityReport,
+      researchCount: finalResearch.length,
+      conceptsCount: finalConcepts.length,
       snapshot: this.getWorkspaceSnapshot(run.id, ownerUserId),
     }
   }
@@ -498,10 +1866,10 @@ export class AiStudioProductionOrchestrator {
     const nextCaptions = track.captions.map((c, idx) =>
       idx === cueIndex
         ? {
-            start: typeof patch.start === 'number' && Number.isFinite(patch.start) ? Math.max(0, patch.start) : c.start,
-            end: typeof patch.end === 'number' && Number.isFinite(patch.end) ? Math.max(0.05, patch.end) : c.end,
-            text: typeof patch.text === 'string' ? patch.text : c.text,
-          }
+          start: typeof patch.start === 'number' && Number.isFinite(patch.start) ? Math.max(0, patch.start) : c.start,
+          end: typeof patch.end === 'number' && Number.isFinite(patch.end) ? Math.max(0.05, patch.end) : c.end,
+          text: typeof patch.text === 'string' ? patch.text : c.text,
+        }
         : c,
     )
     musicRepository.saveCaptions(track.id, nextCaptions, track.captionsLanguage ?? run.language ?? 'pt')
@@ -550,8 +1918,231 @@ export class AiStudioProductionOrchestrator {
       { authenticatedUserId: ownerUserId, authVerified: true },
     )
     if (res.status !== 'ok') throw new Error(res.error?.message || 'Falha ao aprovar conceito.')
-    aiStudioRepository.updateRunStatus(run.id, { productionState: 'reference_review' })
+    aiStudioRepository.updateRunStatus(run.id, {
+      status: 'planning',
+      productionState: 'planning',
+      lastCheckpointStep: 'concept_approved_starting_art_direction',
+      errorMessage: null,
+    })
+    this.emitRunUpdated(run.id, ownerUserId, 'planning')
+
+    return this.runArtDirection(run.id, ownerUserId, { forceRegenerate: true })
+  }
+
+  async runArtDirection(
+    runId: string,
+    ownerUserId: string,
+    options?: { forceRegenerate?: boolean },
+  ): Promise<AiStudioIpcWorkspaceSnapshot> {
+    const run = this.assertRunAccess(runId, ownerUserId)
+    const project = projectRepository.get(run.projectId)
+    if (!project) throw new Error('Projeto musical não encontrado.')
+
+    if (!run.approvedConceptId) {
+      throw new Error('Aprove um conceito criativo antes de executar a Direção de Arte.')
+    }
+    const concepts = aiStudioRepository.listConcepts(run.id)
+    const approvedConcept =
+      concepts.find((c) => c.id === run.approvedConceptId) ??
+      concepts.find((c) => c.status === 'approved') ??
+      null
+    if (!approvedConcept) {
+      throw new Error('Conceito criativo aprovado não encontrado no banco de dados.')
+    }
+
+    const existingBible = aiStudioRepository.getLatestVisualBible(run.id)
+    const existingGraph = aiStudioRepository.getVisualDependencyGraph(run.id, ownerUserId)
+    const existingNodes = existingGraph ? Object.values(existingGraph.graph.nodes) : []
+    const existingGeneratable = existingNodes.filter(
+      (n) => n.nodeKind !== 'permanent_singer_identity' && n.nodeKind !== 'permanent_band_identity',
+    )
+    if (
+      !options?.forceRegenerate &&
+      existingBible &&
+      existingGraph &&
+      existingGeneratable.length > 0 &&
+      existingGeneratable.every((n) => Boolean(n.plannedPrompt && n.plannedPrompt.trim().length >= 40))
+    ) {
+      aiStudioRepository.updateRunStatus(run.id, {
+        status: 'planning',
+        productionState: 'reference_review',
+        lastCheckpointStep: 'art_direction_ready',
+        errorMessage: null,
+      })
+      this.emitRunUpdated(run.id, ownerUserId, 'reference_review')
+      return this.getWorkspaceSnapshot(run.id, ownerUserId)
+    }
+
+    if (
+      existingGraph &&
+      Object.values(existingGraph.graph.nodes).some(
+        (n) =>
+          n.nodeKind !== 'permanent_singer_identity' &&
+          n.nodeKind !== 'permanent_band_identity' &&
+          Boolean(n.currentLocalPath),
+      )
+    ) {
+      throw new Error(
+        'Já existem referências visuais geradas/importadas neste projeto. Revise-as na aba Referências para evitar sobrescrever imagens já produzidas.',
+      )
+    }
+
+    const channelId = run.channelId || project.channelId
+    if (!channelId) {
+      this.failRunStep(
+        run.id,
+        ownerUserId,
+        'art_direction_missing_artist',
+        'Vincule um artista com CharacterSheet oficial cadastrada antes de executar a Direção de Arte automática.',
+      )
+    }
+
+    const artistProfile = aiStudioRepository.getArtistProfileByChannel(channelId, ownerUserId)
+    if (!artistProfile) {
+      this.failRunStep(
+        run.id,
+        ownerUserId,
+        'art_direction_missing_artist_profile',
+        'Perfil de Identidade Visual Permanente do artista não encontrado. Cadastre a CharacterSheet oficial antes da Direção de Arte.',
+      )
+    }
+
+    const tracks = musicRepository.list({ projectId: project.id })
+    const track = (run.trackId ? tracks.find((t) => t.id === run.trackId) : null) ?? tracks[0] ?? null
+    const durationSec = track?.duration ?? 0
+
+    aiStudioRepository.updateRunStatus(run.id, {
+      channelId,
+      trackId: run.trackId ?? track?.id ?? null,
+      status: 'planning',
+      productionState: 'planning',
+      lastCheckpointStep: 'art_direction_bible',
+      errorMessage: null,
+    })
+    this.emitRunUpdated(run.id, ownerUserId, 'planning')
+
+    try {
+      await this.artDirectionService.generateVisualBibleAndDependencyGraph(
+        {
+          ownerUserId,
+          projectId: project.id,
+          projectName: project.name,
+          projectFolderPath: project.projectFolderPath,
+          channelId,
+          channelName: project.channelName ?? artistProfile.stageName,
+          run,
+          approvedConcept,
+          artistProfile,
+          durationSec,
+          officialLyrics: (run.officialLyrics || project.songLyrics || '').trim(),
+          knownUnitImageCredits: estimateCreditsPerImageForModel(
+            run.imageModel,
+            this.lastFlowImageModelsCatalog,
+          ).creditsPerImage,
+          onProgress: (stage) => {
+            aiStudioRepository.updateRunStatus(run.id, {
+              status: 'planning',
+              productionState: 'planning',
+              lastCheckpointStep: stage,
+              errorMessage: null,
+            })
+            this.emitRunUpdated(run.id, ownerUserId, 'planning')
+          },
+        },
+        this.executor,
+      )
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err)
+      this.failRunStep(
+        run.id,
+        ownerUserId,
+        'art_direction_failed',
+        `Conceito aprovado preservado, mas a Direção de Arte automática falhou: ${reason}`,
+      )
+    }
+
+    const savedBible = aiStudioRepository.getLatestVisualBible(run.id)
+    const savedGraphRec = aiStudioRepository.getVisualDependencyGraph(run.id, ownerUserId)
+    const graphValidation = savedGraphRec ? validateVisualDependencyGraph(savedGraphRec.graph) : null
+    const generatableAfter = savedGraphRec
+      ? Object.values(savedGraphRec.graph.nodes).filter(
+        (n) => n.nodeKind !== 'permanent_singer_identity' && n.nodeKind !== 'permanent_band_identity',
+      )
+      : []
+    const missingPrompts = generatableAfter.filter((n) => !n.plannedPrompt || n.plannedPrompt.trim().length < 20)
+
+    const failures: string[] = []
+    if (!savedBible) failures.push('Bíblia Visual não persistida')
+    if (!savedGraphRec || generatableAfter.length === 0) failures.push('árvore de dependências visuais vazia')
+    if (graphValidation && !graphValidation.valid) {
+      failures.push(`grafo inválido (${graphValidation.issues.map((i) => i.message).join('; ')})`)
+    }
+    if (missingPrompts.length > 0) {
+      failures.push(`${missingPrompts.length} referência(s) sem prompt preparado`)
+    }
+    if (failures.length > 0) {
+      this.failRunStep(
+        run.id,
+        ownerUserId,
+        'art_direction_validation_failed',
+        `A Direção de Arte não pôde avançar para Revisão de Referências: ${failures.join('; ')}.`,
+      )
+    }
+
+    aiStudioRepository.updateRunStatus(run.id, {
+      status: 'planning',
+      productionState: 'reference_review',
+      lastCheckpointStep: 'art_direction_ready',
+      errorMessage: null,
+    })
     this.emitRunUpdated(run.id, ownerUserId, 'reference_review')
+    return this.getWorkspaceSnapshot(run.id, ownerUserId)
+  }
+
+  updateReferencePrompt(
+    runId: string,
+    ownerUserId: string,
+    referenceId: string,
+    plannedPrompt: string,
+  ): AiStudioIpcWorkspaceSnapshot {
+    const run = this.assertRunAccess(runId, ownerUserId)
+    const graphRec = aiStudioRepository.getVisualDependencyGraph(run.id, ownerUserId)
+    if (!graphRec || !graphRec.graph.nodes[referenceId]) {
+      throw new Error(`Referência "${referenceId}" não encontrada no grafo desta produção.`)
+    }
+    const node = graphRec.graph.nodes[referenceId]!
+    if (
+      node.nodeKind === 'permanent_singer_identity' ||
+      node.nodeKind === 'permanent_band_identity'
+    ) {
+      throw new Error('Referências oficiais permanentes não possuem prompt editável.')
+    }
+    const cleanPrompt = plannedPrompt.trim()
+    if (cleanPrompt.length < 10) {
+      throw new Error('Informe um prompt com pelo menos 10 caracteres.')
+    }
+    const nowIso = new Date().toISOString()
+    const nextGraph: VisualDependencyGraphState = {
+      ...graphRec.graph,
+      nodes: {
+        ...graphRec.graph.nodes,
+        [referenceId]: {
+          ...node,
+          plannedPrompt: cleanPrompt,
+          updatedAt: nowIso,
+        },
+      },
+      updatedAt: nowIso,
+    }
+    aiStudioRepository.saveVisualDependencyGraph({
+      ownerUserId,
+      projectId: run.projectId,
+      runId: run.id,
+      graph: nextGraph,
+      flowProjectId: graphRec.flowProjectId,
+      flowProjectTitle: graphRec.flowProjectTitle,
+    })
+    this.emitRunUpdated(run.id, ownerUserId)
     return this.getWorkspaceSnapshot(run.id, ownerUserId)
   }
 
@@ -578,7 +2169,215 @@ export class AiStudioProductionOrchestrator {
     )
     if (res.status !== 'ok') throw new Error(res.error?.message || 'Falha ao aprovar/travar referência.')
     this.emitRunUpdated(run.id, ownerUserId)
+    this.maybeTriggerAutoStoryboardAfterReferences(run.id, ownerUserId)
     return this.getWorkspaceSnapshot(run.id, ownerUserId)
+  }
+
+  /**
+   * Acionamento automático da Etapa 5 ao concluir e travar TODAS as referências visuais da produção.
+   * Executa em background de forma idempotente (single-flight), sem jamais consumir créditos ou alterar referências.
+   */
+  maybeTriggerAutoStoryboardAfterReferences(runId: string, ownerUserId: string): void {
+    if (process.env.VITEST && !this.hasInjectedStoryboardService) {
+      return
+    }
+    if (this.storyboardInFlight.has(runId)) return
+    const existingScenes = aiStudioRepository.listStoryboardScenes(runId, ownerUserId)
+    if (existingScenes.length > 0) return
+
+    const graphRec = aiStudioRepository.getVisualDependencyGraph(runId, ownerUserId)
+    if (!graphRec) return
+    const generatable = Object.values(graphRec.graph.nodes).filter(
+      (n) =>
+        n.nodeKind !== 'permanent_singer_identity' &&
+        n.nodeKind !== 'permanent_band_identity' &&
+        n.status !== 'permanent_registered',
+    )
+    if (generatable.length === 0 || !generatable.every((n) => n.status === 'approved')) {
+      return
+    }
+
+    void this.planStoryboardAutomatically(runId, ownerUserId, {
+      forceRegenerate: false,
+      trigger: 'auto_after_references',
+    }).catch((err) => {
+      logger.warn('ai_studio.storyboard.auto_trigger_failed', {
+        runId,
+        error: err instanceof Error ? err.message : String(err),
+      })
+    })
+  }
+
+  /**
+   * Etapa 5 — Storyboard, Direção Cinematográfica e Planejamento Automático das Cenas:
+   * Aciona os especialistas via Antigravity CLI (sem comandos manuais no IDE),
+   * cria storyboard completo cobrindo 100% da música sem lacunas, sem gerar mídia paga nem alterar referências.
+   */
+  async planStoryboardAutomatically(
+    runId: string,
+    ownerUserId: string,
+    options?: {
+      forceRegenerate?: boolean
+      trigger?: 'auto_after_references' | 'manual_ui' | 'replan_ui'
+    },
+  ): Promise<AiStudioIpcWorkspaceSnapshot> {
+    const existingFlight = this.storyboardInFlight.get(runId)
+    if (existingFlight) return existingFlight
+
+    const promise = this.executeStoryboardPlanning(runId, ownerUserId, options).finally(() => {
+      this.storyboardInFlight.delete(runId)
+    })
+    this.storyboardInFlight.set(runId, promise)
+    return promise
+  }
+
+  private async executeStoryboardPlanning(
+    runId: string,
+    ownerUserId: string,
+    options?: {
+      forceRegenerate?: boolean
+      trigger?: 'auto_after_references' | 'manual_ui' | 'replan_ui'
+    },
+  ): Promise<AiStudioIpcWorkspaceSnapshot> {
+    const run = this.assertRunAccess(runId, ownerUserId)
+    const project = projectRepository.get(run.projectId)
+    if (!project) throw new Error('Projeto musical não encontrado.')
+
+    const existingScenes = aiStudioRepository.listStoryboardScenes(run.id, ownerUserId)
+    if (existingScenes.length > 0 && !options?.forceRegenerate) {
+      return this.getWorkspaceSnapshot(run.id, ownerUserId)
+    }
+
+    const graphRec = aiStudioRepository.getVisualDependencyGraph(run.id, ownerUserId)
+    if (!graphRec) {
+      throw new Error(
+        'O grafo de referências visuais ainda não foi inicializado. Conclua a Direção de Arte e as referências primeiro.',
+      )
+    }
+    const generatable = Object.values(graphRec.graph.nodes).filter(
+      (n) =>
+        n.nodeKind !== 'permanent_singer_identity' &&
+        n.nodeKind !== 'permanent_band_identity' &&
+        n.status !== 'permanent_registered',
+    )
+    const unapproved = generatable.filter((n) => n.status !== 'approved')
+    if (generatable.length === 0 || unapproved.length > 0) {
+      throw new Error(
+        `Todas as referências visuais precisam estar aprovadas e travadas antes de planejar o storyboard (${generatable.length - unapproved.length}/${generatable.length} aprovadas).`,
+      )
+    }
+
+    const visualBible = aiStudioRepository.getLatestVisualBible(run.id)
+    if (!visualBible) {
+      throw new Error('Bíblia Visual aprovada não encontrada. Execute a Direção de Arte primeiro.')
+    }
+
+    const concepts = aiStudioRepository.listConcepts(run.id)
+    const approvedConcept =
+      concepts.find((c) => c.id === run.approvedConceptId || c.status === 'approved') ?? null
+    if (!approvedConcept) {
+      throw new Error('Nenhum conceito criativo aprovado encontrado para esta produção.')
+    }
+
+    const tracks = musicRepository.list({ projectId: project.id })
+    const track = tracks[0] ?? null
+    if (!track || !Number.isFinite(track.duration) || track.duration <= 0) {
+      throw new Error('Faixa de áudio master com duração válida (> 0s) não encontrada.')
+    }
+
+    const workspaceRoot = this.ensureProjectWorkspaceFolder(project.id, run.id)
+    const artistProfile = project.channelId
+      ? aiStudioRepository.getArtistProfileByChannel(project.channelId, ownerUserId)
+      : null
+
+    const startedAt = new Date().toISOString()
+    const trigger = options?.trigger ?? 'manual_ui'
+
+    this.storyboardPlanningByRun.set(run.id, {
+      active: true,
+      stage: 'storyboard_musical_analysis',
+      stageLabel: 'Iniciando especialistas de Direção Cinematográfica, Fotografia, Performance e Edição...',
+      progressPercent: 5,
+      activeSpecialists: ['Inteligência Musical', 'Direção Cinematográfica', 'Edição Audiovisual'],
+      startedAt,
+      completedAt: null,
+      errorMessage: null,
+      trigger,
+    })
+    this.emitRunUpdated(run.id, ownerUserId)
+
+    // Sonda silenciosamente (somente leitura, deduplicada e com cache persistente) capacidades da conta Google Flow para estimativas dinâmicas reais
+    const cachedCapsBeforeStoryboard = this.getCachedFlowAccountCapabilities()
+    const shouldProbeFlowCaps =
+      !cachedCapsBeforeStoryboard?.discoveredLive &&
+      (!process.env.VITEST || Boolean(this.flowModelsProbeProvider))
+    if (shouldProbeFlowCaps) {
+      await Promise.race([
+        this.getFlowAccountCapabilities({
+          trigger: 'health_check',
+          forceRefresh: false,
+          allowStaleWhileRevalidate: true,
+        }).catch(() => null),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
+      ])
+    }
+
+    try {
+      const result = await this.storyboardService.generateCompleteStoryboard({
+        ownerUserId,
+        projectId: project.id,
+        projectName: project.name,
+        projectFolderPath: workspaceRoot,
+        run,
+        track,
+        approvedConcept,
+        visualBible,
+        artistProfile,
+        dependencyGraph: graphRec.graph,
+        accountCapabilities: this.getCachedFlowAccountCapabilities(),
+        trigger,
+        onProgress: (progress) => {
+          this.storyboardPlanningByRun.set(run.id, progress)
+          this.emitRunUpdated(run.id, ownerUserId)
+        },
+      })
+
+      aiStudioRepository.updateRunStatus(run.id, {
+        status: 'producing',
+        productionState: 'planning',
+        lastCheckpointStep: 'storyboard_planned_awaiting_frame_authorization',
+        errorMessage: null,
+      })
+
+      this.storyboardPlanningByRun.set(run.id, {
+        active: false,
+        stage: 'completed',
+        stageLabel: `Storyboard completo (${result.scenes.length} cenas: ${result.estimates.vocalPerformanceCount} Cantor · ${result.estimates.instrumentalPerformanceCount} Banda · ${result.estimates.narrativeBrollCount} B-roll) — aguardando autorização para frames iniciais.`,
+        progressPercent: 100,
+        activeSpecialists: [],
+        startedAt,
+        completedAt: new Date().toISOString(),
+        errorMessage: null,
+        trigger,
+      })
+      this.emitRunUpdated(run.id, ownerUserId, 'planning')
+      return this.getWorkspaceSnapshot(run.id, ownerUserId)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      this.storyboardPlanningByRun.set(run.id, {
+        active: false,
+        stage: 'failed',
+        stageLabel: 'Falha ao planejar storyboard automaticamente.',
+        progressPercent: 0,
+        activeSpecialists: [],
+        startedAt,
+        completedAt: new Date().toISOString(),
+        errorMessage: message,
+        trigger,
+      })
+      this.emitRunUpdated(run.id, ownerUserId)
+      throw error
+    }
   }
 
   rejectReference(runId: string, ownerUserId: string, referenceId: string, reason: string) {
@@ -598,6 +2397,9 @@ export class AiStudioProductionOrchestrator {
           status: 'revision_required',
           visuallyApprovedByHuman: false,
           lockedByHuman: false,
+          autoApprovedByVisualQc: false,
+          lockedForProduction: false,
+          approvalSource: null,
           updatedAt: nowIso,
         },
       },
@@ -677,6 +2479,9 @@ export class AiStudioProductionOrchestrator {
           flowImageMetaId: reg.id,
           visuallyApprovedByHuman: false,
           lockedByHuman: false,
+          autoApprovedByVisualQc: false,
+          lockedForProduction: false,
+          approvalSource: null,
           updatedAt: nowIso,
           versionHistory: [
             ...node.versionHistory,
@@ -713,70 +2518,94 @@ export class AiStudioProductionOrchestrator {
     return this.getWorkspaceSnapshot(run.id, ownerUserId)
   }
 
-  async authorizePaidStage(
+  async startReferenceBatch(
     runId: string,
     ownerUserId: string,
     input: {
-      scope?: 'references_only' | 'paid_generation' | 'full_pipeline'
-      maxReferences: number
-      maxGeneratedImages: number
-      maxFlowCredits: number
-      maxVeoVideos?: number
-      maxComfyJobs?: number
-      maxRunpodUsd?: number
-      allowPilotQcDelegation?: boolean
-      allowedReferenceIds?: string[]
-      allowedTools?: string[]
-      humanAuthorizationNote: string
-      supersedesApprovalId?: string
-    },
-  ) {
-    const run = this.assertRunAccess(runId, ownerUserId)
-    const res = await this.executor.execute(
-      'authorize_paid_reference_stage',
-      {
-        projectId: run.projectId,
-        runId: run.id,
-        conceptId: run.approvedConceptId ?? undefined,
-        scope: input.scope ?? 'paid_generation',
-        maxReferences: input.maxReferences,
-        maxGeneratedImages: input.maxGeneratedImages,
-        maxFlowCredits: input.maxFlowCredits,
-        maxVeoVideos: input.maxVeoVideos,
-        maxComfyJobs: input.maxComfyJobs,
-        maxRunpodUsd: input.maxRunpodUsd ?? 0,
-        allowPilotQcDelegation: input.allowPilotQcDelegation ?? false,
-        allowedReferenceIds: input.allowedReferenceIds ?? [],
-        allowedTools: input.allowedTools ?? ['flow_generate_image', 'flow_generate_broll', 'comfy_generate_lipsync'],
-        humanAuthorizationNote: input.humanAuthorizationNote,
-        supersedesApprovalId: input.supersedesApprovalId,
-        ownerUserId,
-        requestId: `auth-${run.id}-${Date.now()}`,
-      },
-      { authenticatedUserId: ownerUserId, authVerified: true },
-    )
-    if (res.status !== 'ok') throw new Error(res.error?.message || 'Falha ao autorizar etapa paga.')
-    this.emitRunUpdated(run.id, ownerUserId, 'generating')
-    return this.getWorkspaceSnapshot(run.id, ownerUserId)
+      approvalMode?: ReferenceBatchApprovalMode
+      maxRetriesPerRef?: number
+      authorizationId?: string
+    } = {},
+  ): Promise<AiStudioIpcWorkspaceSnapshot> {
+    this.assertRunAccess(runId, ownerUserId)
+    if (this.sceneFrameBatchService.isBatchRunning(runId)) {
+      throw new Error(
+        'Há um lote automático de frames do storyboard em execução. Pause ou aguarde a conclusão antes de iniciar um lote de referências.',
+      )
+    }
+    await this.referenceBatchService.startBatch({
+      runId,
+      ownerUserId,
+      approvalMode: input.approvalMode,
+      maxRetriesPerRef: input.maxRetriesPerRef,
+      authorizationId: input.authorizationId,
+    })
+    return this.getWorkspaceSnapshot(runId, ownerUserId)
   }
 
-  async revokeAuthorization(runId: string, ownerUserId: string, approvalId: string, reason: string) {
-    const run = this.assertRunAccess(runId, ownerUserId)
-    const res = await this.executor.execute(
-      'revoke_financial_authorization',
-      {
-        projectId: run.projectId,
-        runId: run.id,
-        approvalId,
-        reason,
-        ownerUserId,
-        requestId: `revoke-${approvalId}-${Date.now()}`,
-      },
-      { authenticatedUserId: ownerUserId, authVerified: true },
-    )
-    if (res.status !== 'ok') throw new Error(res.error?.message || 'Falha ao revogar autorização.')
-    this.emitRunUpdated(run.id, ownerUserId)
-    return this.getWorkspaceSnapshot(run.id, ownerUserId)
+  pauseReferenceBatch(runId: string, ownerUserId: string): AiStudioIpcWorkspaceSnapshot {
+    this.assertRunAccess(runId, ownerUserId)
+    this.referenceBatchService.pauseBatch(runId, ownerUserId)
+    return this.getWorkspaceSnapshot(runId, ownerUserId)
+  }
+
+  async resumeReferenceBatch(runId: string, ownerUserId: string): Promise<AiStudioIpcWorkspaceSnapshot> {
+    this.assertRunAccess(runId, ownerUserId)
+    if (this.sceneFrameBatchService.isBatchRunning(runId)) {
+      throw new Error(
+        'Há um lote automático de frames do storyboard em execução. Pause-o antes de retomar o lote de referências.',
+      )
+    }
+    await this.referenceBatchService.resumeBatch(runId, ownerUserId)
+    return this.getWorkspaceSnapshot(runId, ownerUserId)
+  }
+
+  cancelReferenceBatch(runId: string, ownerUserId: string): AiStudioIpcWorkspaceSnapshot {
+    this.assertRunAccess(runId, ownerUserId)
+    this.referenceBatchService.cancelBatch(runId, ownerUserId)
+    return this.getWorkspaceSnapshot(runId, ownerUserId)
+  }
+
+  async startSceneFrameBatch(
+    runId: string,
+    ownerUserId: string,
+    input: {
+      approvalMode?: ReferenceBatchApprovalMode
+      maxRetriesPerScene?: number
+      scope?: 'all_scenes' | 'broll_only'
+      autoChainBrollVideos?: boolean
+      brollDownloadQuality?: 'original' | '1080p' | '4k'
+    } = {},
+  ): Promise<AiStudioIpcWorkspaceSnapshot> {
+    this.assertRunAccess(runId, ownerUserId)
+    await this.sceneFrameBatchService.startBatch({
+      runId,
+      ownerUserId,
+      approvalMode: input.approvalMode,
+      maxRetriesPerScene: input.maxRetriesPerScene,
+      scope: input.scope,
+      autoChainBrollVideos: input.autoChainBrollVideos,
+      brollDownloadQuality: input.brollDownloadQuality,
+    })
+    return this.getWorkspaceSnapshot(runId, ownerUserId)
+  }
+
+  pauseSceneFrameBatch(runId: string, ownerUserId: string): AiStudioIpcWorkspaceSnapshot {
+    this.assertRunAccess(runId, ownerUserId)
+    this.sceneFrameBatchService.pauseBatch(runId, ownerUserId)
+    return this.getWorkspaceSnapshot(runId, ownerUserId)
+  }
+
+  async resumeSceneFrameBatch(runId: string, ownerUserId: string): Promise<AiStudioIpcWorkspaceSnapshot> {
+    this.assertRunAccess(runId, ownerUserId)
+    await this.sceneFrameBatchService.resumeBatch(runId, ownerUserId)
+    return this.getWorkspaceSnapshot(runId, ownerUserId)
+  }
+
+  cancelSceneFrameBatch(runId: string, ownerUserId: string): AiStudioIpcWorkspaceSnapshot {
+    this.assertRunAccess(runId, ownerUserId)
+    this.sceneFrameBatchService.cancelBatch(runId, ownerUserId)
+    return this.getWorkspaceSnapshot(runId, ownerUserId)
   }
 
   updateScenePrompt(
@@ -803,8 +2632,8 @@ export class AiStudioProductionOrchestrator {
     const graphRec = aiStudioRepository.getVisualDependencyGraph(run.id, ownerUserId)
     const linkedTags = graphRec
       ? Object.values(graphRec.graph.nodes)
-          .map((n) => (n.bracketTag ? n.bracketTag.replace(/^\[|\]$/g, '') : null))
-          .filter((x): x is string => Boolean(x))
+        .map((n) => (n.bracketTag ? n.bracketTag.replace(/^\[|\]$/g, '') : null))
+        .filter((x): x is string => Boolean(x))
       : []
 
     const format: Exclude<AiStudioProductionFormat, 'ai_decides'> =
@@ -824,8 +2653,8 @@ export class AiStudioProductionOrchestrator {
         requiresLipSync: s.requiresLipSync,
         performanceMode:
           s.attributes?.performanceMode === 'instrumental_performance' ||
-          s.attributes?.performanceMode === 'vocal_lipsync' ||
-          s.attributes?.performanceMode === 'broll'
+            s.attributes?.performanceMode === 'vocal_lipsync' ||
+            s.attributes?.performanceMode === 'broll'
             ? s.attributes.performanceMode
             : undefined,
         observableAction: String(s.attributes?.physicalAction || s.attributes?.observableAction || 'Ação observável descrita'),
@@ -857,6 +2686,59 @@ export class AiStudioProductionOrchestrator {
         }
       }
     }
+
+    // Auditoria completa de continuidade visual nos 7 eixos obrigatórios (Seção 6)
+    const otherArtists = aiStudioRepository
+      .listAllArtistProfiles(ownerUserId)
+      .filter((p) => !project?.channelId || p.channelId !== project.channelId)
+    const visualBible = aiStudioRepository.getLatestVisualBible(run.id)
+    const continuityAudit = auditVisualContinuity({
+      artistProfile,
+      otherArtistProfiles: otherArtists,
+      visualBible,
+      scenes: scenes.map((s) => ({
+        sceneNumber: s.sceneNumber,
+        sceneKind: s.sceneKind,
+        requiresLipSync: s.requiresLipSync,
+        performanceMode:
+          s.attributes?.performanceMode === 'instrumental_performance' ||
+            s.attributes?.performanceMode === 'vocal_lipsync' ||
+            s.attributes?.performanceMode === 'broll'
+            ? s.attributes.performanceMode
+            : undefined,
+        framing: String(s.attributes?.framing || 'Plano médio'),
+        location: typeof s.attributes?.location === 'string' ? s.attributes.location : undefined,
+        wardrobe: typeof s.attributes?.wardrobe === 'string' ? s.attributes.wardrobe : undefined,
+        singerPosition:
+          typeof s.attributes?.singerPosition === 'string' ? s.attributes.singerPosition : undefined,
+        charactersPosition:
+          typeof s.attributes?.charactersPosition === 'string'
+            ? s.attributes.charactersPosition
+            : undefined,
+        presentCharacters: Array.isArray(s.attributes?.charactersPresent)
+          ? (s.attributes.charactersPresent as string[])
+          : undefined,
+        initialState:
+          typeof s.attributes?.initialState === 'string' ? s.attributes.initialState : undefined,
+        finalState:
+          typeof s.attributes?.finalState === 'string' ? s.attributes.finalState : undefined,
+        flowPrompt: s.flowPrompt,
+        ltxPrompt: s.ltxPrompt,
+        veoPrompt: s.veoPrompt,
+      })),
+    })
+
+    for (const issue of continuityAudit.issues) {
+      if (issue.rule === 'lipsync_framing') continue
+      baseResult.issues.push({
+        sceneNumber: issue.sceneNumber,
+        target: 'continuity',
+        severity: issue.severity,
+        code: issue.code,
+        message: issue.message,
+      })
+    }
+    baseResult.passed = !baseResult.issues.some((i) => i.severity === 'error')
 
     return baseResult
   }
@@ -965,13 +2847,14 @@ export class AiStudioProductionOrchestrator {
     return this.getWorkspaceSnapshot(runId, ownerUserId)
   }
 
-  enqueueGeneration(
+  async enqueueGeneration(
     runId: string,
     ownerUserId: string,
     input: {
-      authorizationId: string
+      authorizationId?: string
       kind: 'reference_image' | 'scene_frame' | 'broll_video' | 'lipsync_video'
       referenceId?: string
+      pertinentRefIds?: string[]
       sceneNumber?: number
       sceneId?: string
       prompt?: string
@@ -990,8 +2873,48 @@ export class AiStudioProductionOrchestrator {
       terminateTemporaryPodOnFinish?: boolean
       useNetworkVolume?: boolean
     },
-  ): { queuedTaskId: string; requestId: string; queue: ProviderQueueKind } {
+  ): Promise<{ queuedTaskId: string; requestId: string; queue: ProviderQueueKind }> {
     const run = this.assertRunAccess(runId, ownerUserId)
+    const project = projectRepository.get(run.projectId)
+    if (!project) {
+      throw new Error(`Projeto "${run.projectId}" não encontrado para enfileirar geração.`)
+    }
+
+    if (
+      !input.mockMode &&
+      (input.kind === 'reference_image' || input.kind === 'scene_frame')
+    ) {
+      if (project.channelId) {
+        const artistProfile = aiStudioRepository.getArtistProfileByChannel(
+          project.channelId,
+          ownerUserId,
+        )
+        const readiness = auditArtistIdentityReadiness(artistProfile, (p) => fs.existsSync(p))
+        const graphRec = aiStudioRepository.getVisualDependencyGraph(run.id, ownerUserId)
+        const refNode = input.referenceId ? graphRec?.graph.nodes[input.referenceId] : null
+        const involvesSingerOrBand =
+          input.kind === 'scene_frame' ||
+          !refNode ||
+          refNode.nodeKind === 'singer_wardrobe' ||
+          refNode.nodeKind === 'singer_character_sheet' ||
+          refNode.nodeKind === 'musician_wardrobe' ||
+          refNode.nodeKind === 'band_ensemble' ||
+          refNode.nodeKind === 'stage_master_composition'
+        if (involvesSingerOrBand && !readiness.readyForPaidGeneration) {
+          const blockingReasons = readiness.items
+            .filter((i) => i.severity === 'error')
+            .map((i) => i.message)
+          throw new Error(
+            `MANDATORY_ARTIST_REFERENCE_MISSING: Não é possível iniciar geração paga antes de completar a identidade visual do artista: ${blockingReasons.join(' | ')}`,
+          )
+        }
+      }
+    }
+
+    // Garante pasta isolada do projeto em disco + sincroniza CharacterSheet oficial antes de aceitar o job
+    this.ensureProjectWorkspaceFolder(run.projectId, run.id)
+    this.syncPermanentSingerRootWithOfficialSheet(run.id, run.projectId, project.channelId, ownerUserId)
+
     const queue: ProviderQueueKind =
       input.kind === 'broll_video'
         ? 'flow_video'
@@ -1006,23 +2929,297 @@ export class AiStudioProductionOrchestrator {
           ? 'comfy_generate_lipsync'
           : 'flow_generate_image'
 
+    const graphRecNow =
+      input.kind === 'reference_image'
+        ? aiStudioRepository.getVisualDependencyGraph(run.id, ownerUserId)
+        : null
+    const targetRefNode =
+      input.kind === 'reference_image' && input.referenceId
+        ? graphRecNow?.graph.nodes[input.referenceId] ?? null
+        : null
+
+    const storyboardSceneForEnqueue =
+      (input.kind === 'scene_frame' || input.kind === 'lipsync_video' || input.kind === 'broll_video') &&
+        (input.sceneNumber != null || input.sceneId)
+        ? aiStudioRepository
+          .listStoryboardScenes(run.id, ownerUserId)
+          .find(
+            (s) =>
+              (input.sceneNumber != null && s.sceneNumber === input.sceneNumber) ||
+              (input.sceneId &&
+                String(s.attributes?.sceneId ?? '').toLowerCase() === input.sceneId.toLowerCase()),
+          ) ?? null
+        : null
+
+    const storyboardSceneAttrs =
+      storyboardSceneForEnqueue?.attributes && typeof storyboardSceneForEnqueue.attributes === 'object'
+        ? (storyboardSceneForEnqueue.attributes as Record<string, unknown>)
+        : {}
+    const storyboardSceneRefIds = Array.isArray(storyboardSceneAttrs.referenceIds)
+      ? storyboardSceneAttrs.referenceIds.map((v) => String(v ?? '').trim()).filter(Boolean)
+      : []
+    const resolvedPertinentRefIds = [
+      ...new Set([
+        ...(input.pertinentRefIds ?? []).map((v) => v.trim()).filter(Boolean),
+        ...storyboardSceneRefIds,
+      ]),
+    ]
+    const resolvedSceneCategoryAttr =
+      storyboardSceneAttrs.category === 'VOCAL_PERFORMANCE' ||
+        storyboardSceneAttrs.category === 'INSTRUMENTAL_PERFORMANCE' ||
+        storyboardSceneAttrs.category === 'NARRATIVE_BROLL'
+        ? storyboardSceneAttrs.category
+        : undefined
+    const resolvedSceneParticipants = Array.isArray(storyboardSceneAttrs.participants)
+      ? storyboardSceneAttrs.participants.map((v) => String(v ?? '').trim()).filter(Boolean)
+      : undefined
+    const resolvedSceneInstruments = Array.isArray(storyboardSceneAttrs.instruments)
+      ? storyboardSceneAttrs.instruments.map((v) => String(v ?? '').trim()).filter(Boolean)
+      : undefined
+
+    const resolvedRefPrompt =
+      input.prompt?.trim() ||
+      targetRefNode?.plannedPrompt?.trim() ||
+      (input.kind === 'scene_frame' ? storyboardSceneForEnqueue?.flowPrompt?.trim() : '') ||
+      (input.kind === 'lipsync_video' ? storyboardSceneForEnqueue?.ltxPrompt?.trim() : '') ||
+      (input.kind === 'broll_video' ? storyboardSceneForEnqueue?.veoPrompt?.trim() : '') ||
+      ''
+
+    // Bloqueio preventivo LTX-2.5 e Veo B-roll: jamais liberar vídeo sem frame aprovado ou com frame rejeitado
+    if ((input.kind === 'lipsync_video' || input.kind === 'broll_video') && !input.mockMode && input.sceneNumber) {
+      const sceneFrames = aiStudioRepository
+        .listSceneAssetsByRun(run.id, ownerUserId)
+        .filter((a) => a.sceneNumber === input.sceneNumber && a.assetRole === 'frame_image')
+        .sort((a, b) => b.version - a.version)
+      const normImg = (input.imagePath?.trim() || input.initialFramePath?.trim())
+        ? path.resolve((input.imagePath?.trim() || input.initialFramePath?.trim())!).toLowerCase()
+        : null
+      const matchedFrame =
+        (normImg
+          ? sceneFrames.find((a) => path.resolve(a.localPath).toLowerCase() === normImg)
+          : null) ?? sceneFrames[0] ?? null
+      const frameElig = evaluateSceneFrameLtx25Eligibility(matchedFrame)
+      if (!frameElig.allowed) {
+        throw new Error(
+          `${frameElig.code ?? 'SCENE_FRAME_REJECTED_FOR_VIDEO'}: ${frameElig.reason}`,
+        )
+      }
+      if (input.kind === 'broll_video' && (!matchedFrame || matchedFrame.approvalStatus !== 'approved')) {
+        throw new Error(
+          'BROLL_APPROVED_FRAME_REQUIRED: Aprove o frame inicial da cena B-roll antes de gerar o vídeo no Veo.',
+        )
+      }
+    }
+
+    const resolvedAspectRatio =
+      targetRefNode?.aspectRatio === '1:1' ||
+        targetRefNode?.aspectRatio === '9:16' ||
+        targetRefNode?.aspectRatio === '16:9'
+        ? targetRefNode.aspectRatio
+        : run.aspectRatio === '9:16' || run.aspectRatio === '1:1'
+          ? run.aspectRatio
+          : '16:9'
+
+    if (input.kind === 'reference_image' && !input.mockMode) {
+      if (!input.referenceId || !graphRecNow || !targetRefNode) {
+        throw new Error(
+          `Referência "${input.referenceId ?? ''}" não encontrada no grafo de dependências desta produção.`,
+        )
+      }
+      if (resolvedRefPrompt.length < 15) {
+        throw new Error(
+          `Prompt preparado ausente ou muito curto para "${targetRefNode.label}". Edite o prompt ou reexecute a Direção de Arte.`,
+        )
+      }
+      const refReadiness = checkReferenceGenerationReadiness(
+        graphRecNow.graph,
+        input.referenceId,
+        (p) => fs.existsSync(p),
+      )
+      if (!refReadiness.ready) {
+        throw new Error(
+          `${refReadiness.errorCode ?? 'DEPENDENCY_NOT_READY'}: ${refReadiness.message}`,
+        )
+      }
+    }
+
+    // Trava antiduplicação: bloqueia novo envio se já há job ativo na fila/DB, lote ativo ou estado incerto para o mesmo alvo
+    if (input.kind === 'reference_image' && this.referenceBatchService.isBatchRunningInProcess(run.id)) {
+      throw new Error(
+        'Há um lote automático de referências em execução para esta produção. Pause o lote antes de disparar gerações individuais manualmente.',
+      )
+    }
+    if (
+      (input.kind === 'scene_frame' || input.kind === 'reference_image' || input.kind === 'broll_video') &&
+      this.sceneFrameBatchService.isBatchRunning(run.id)
+    ) {
+      throw new Error(
+        'Há um lote automático de frames/B-roll em execução para esta produção. Pause o lote antes de disparar gerações individuais manualmente.',
+      )
+    }
+    if (this.hasActiveOrQueuedTaskForTarget(run.id, input.referenceId, input.sceneNumber)) {
+      throw new Error(
+        `Já existe uma geração ativa na fila para "${input.referenceId || `Cena #${input.sceneNumber ?? '-'}`}". Aguarde a conclusão antes de disparar novamente.`,
+      )
+    }
+    const existingActiveDbJob = defaultAiStudioAsyncJobManager
+      .listJobsByRun(run.id, ownerUserId)
+      .find(
+        (j) =>
+          (j.status === 'queued' ||
+            j.status === 'running' ||
+            j.status === 'awaiting_provider' ||
+            j.status === 'downloading' ||
+            j.status === 'reconciling') &&
+          ((input.referenceId && j.targetRefId === input.referenceId) ||
+            (input.sceneNumber != null && j.sceneNumber === input.sceneNumber && j.toolName === toolName)),
+      )
+    if (existingActiveDbJob) {
+      throw new Error(
+        `Já existe o job assíncrono "${existingActiveDbJob.jobId}" (${existingActiveDbJob.status}) em andamento para este item. Aguarde ou reconcilie antes de reenviar.`,
+      )
+    }
+    const blockingUncertain = aiStudioRepository.findBlockingUncertainJob({
+      runId: run.id,
+      toolName,
+      sceneNumber: input.sceneNumber ?? null,
+      referenceId: input.referenceId ?? null,
+    })
+    if (blockingUncertain) {
+      throw new Error(
+        `Existe uma tentativa anterior em estado incerto (${blockingUncertain.requestId}) para este item. Reconcilie o job antes de gerar novamente para evitar cobrança duplicada.`,
+      )
+    }
+
+    // Validação ao vivo obrigatória de modelos e custos reais antes de iniciar qualquer geração Google Flow (nunca confia em cache antigo)
+    const isFlowGenerationKind =
+      input.kind === 'reference_image' || input.kind === 'scene_frame' || input.kind === 'broll_video'
+    const shouldValidateLiveBeforeEnqueue =
+      !input.mockMode &&
+      isFlowGenerationKind &&
+      (process.env.VITEST !== 'true' || Boolean(this.flowModelsProbeProvider))
+    if (shouldValidateLiveBeforeEnqueue) {
+      const liveCaps = await this.getFlowAccountCapabilities({
+        trigger: 'pre_generation',
+        forceRefresh: true,
+        requireFreshLiveValidation: true,
+      })
+      if (!liveCaps.connected || !liveCaps.authenticated || !liveCaps.discoveredLive || liveCaps.fromCache) {
+        const diag = liveCaps.validationDiagnostics
+        const failedStageInfo = diag?.failedStage
+          ? diag.stages.find((s) => s.stage === diag.failedStage)
+          : null
+        const detail = failedStageInfo
+          ? `Etapa "${failedStageInfo.label}": ${failedStageInfo.message}${diag && diag.attempts > 1 ? ` (após ${diag.attempts} tentativas)` : ''}`
+          : liveCaps.warning || 'FlowPilot indisponível ou sessão não autenticada'
+        throw new Error(
+          `FLOW_ACCOUNT_LIVE_VALIDATION_REQUIRED: Não foi possível validar ao vivo os modelos e custos da conta Google Flow via FlowPilot antes de iniciar a geração (${detail}).`,
+        )
+      }
+      const targetModelId =
+        input.kind === 'broll_video'
+          ? input.modelOverride?.trim() || run.brollModel?.trim() || ''
+          : input.modelOverride?.trim() || run.imageModel?.trim() || DEFAULT_AI_STUDIO_IMAGE_MODEL
+      if (targetModelId) {
+        const targetCatalog = input.kind === 'broll_video' ? liveCaps.videoModels : liveCaps.imageModels
+        const matchedLiveModel = targetCatalog.find(
+          (m) => m.id.toLowerCase() === targetModelId.toLowerCase(),
+        )
+        if (!matchedLiveModel || !matchedLiveModel.availableInAccount) {
+          const availableList = targetCatalog
+            .filter((m) => m.availableInAccount)
+            .map((m) => m.id)
+            .join(', ')
+          const errCode =
+            input.kind === 'broll_video' ? 'FLOW_VIDEO_MODEL_UNAVAILABLE' : 'FLOW_IMAGE_MODEL_UNAVAILABLE'
+          throw new Error(
+            `${errCode}: O modelo selecionado "${targetModelId}" não está disponível na validação ao vivo desta conta Google Flow (disponíveis: ${availableList || 'nenhum'}). Selecione um modelo disponível antes de gerar.`,
+          )
+        }
+      }
+    }
+
     const requestId = `ui-${input.kind}-${input.referenceId || input.sceneId || input.sceneNumber || 'job'}-${Date.now()}`
-    const taskId = crypto.randomUUID()
+    const targetLabel = targetRefNode?.label || input.referenceId || input.sceneId || `Cena #${input.sceneNumber ?? '-'}`
+
+    // Persiste o job no SQLite ANTES de confirmar enfileiramento à interface
+    defaultAiStudioAsyncJobManager.clearRunCancellationFlag(run.id)
+    const persistedJob = await defaultAiStudioAsyncJobManager.createOrResumeJob({
+      requestId,
+      ownerUserId,
+      projectId: run.projectId,
+      runId: run.id,
+      toolName,
+      targetRefId: input.referenceId ?? null,
+      sceneNumber: input.sceneNumber ?? null,
+      initialStageLabel: `Na fila (${queue}) — ${targetLabel}`,
+    })
+    const taskId = persistedJob.jobId
+
+    const settleRunAfterTask = (outcome: 'ok' | 'failed', errCode?: string, errMsg?: string) => {
+      const hasOtherTasks = this.hasActiveOrQueuedTaskForRun(run.id, taskId)
+      if (hasOtherTasks) {
+        this.emitRunUpdated(run.id, ownerUserId, 'generating')
+        return
+      }
+      if (outcome === 'ok') {
+        const nextState: AiStudioProductionState =
+          input.kind === 'reference_image' ? 'reference_review' : 'quality_review'
+        aiStudioRepository.updateRunStatus(run.id, {
+          status: 'producing',
+          productionState: nextState,
+          lastCheckpointStep: `completed_${input.kind}`,
+          errorMessage: null,
+        })
+        this.emitRunUpdated(run.id, ownerUserId, nextState)
+      } else {
+        const nextState: AiStudioProductionState =
+          input.kind === 'reference_image' ? 'reference_review' : 'failed'
+        const formattedErr = errCode ? `[${errCode}] ${errMsg || 'Falha na geração'}` : errMsg || 'Falha na geração'
+        aiStudioRepository.updateRunStatus(run.id, {
+          status: 'recoverable_error',
+          productionState: nextState,
+          lastCheckpointStep: `failed_${input.kind}`,
+          errorMessage: formattedErr,
+        })
+        this.emitRunUpdated(run.id, ownerUserId, nextState)
+      }
+    }
 
     const task: QueuedTask = {
       id: taskId,
+      jobId: taskId,
       runId: run.id,
       ownerUserId,
       queue,
+      targetRefId: input.referenceId,
+      sceneNumber: input.sceneNumber,
       cancelled: false,
       fn: async () => {
-        if (task.cancelled || this.pausedRuns.has(run.id)) return
+        if (task.cancelled || this.pausedRuns.has(run.id)) {
+          await defaultAiStudioAsyncJobManager.failJob({
+            jobId: taskId,
+            errorCode: 'JOB_CANCELLED_OR_PAUSED',
+            errorMessage: 'Execução cancelada ou pausada antes do envio ao provedor.',
+          })
+          settleRunAfterTask('failed', 'JOB_CANCELLED_OR_PAUSED', 'Execução cancelada ou pausada.')
+          return
+        }
+
         aiStudioRepository.updateRunStatus(run.id, {
           status: 'producing',
           productionState: 'generating',
           lastCheckpointStep: `executing_${input.kind}`,
+          errorMessage: null,
         })
-        this.emitJobUpdated(run.id, taskId, 'running', `Executando ${input.kind}`)
+        await defaultAiStudioAsyncJobManager.recordCheckpoint({
+          jobId: taskId,
+          status: 'running',
+          checkpoint: `executing_${input.kind}`,
+          progressPercent: 5,
+          stageLabel: `Iniciando execução no provedor (${targetLabel})`,
+        })
+        this.emitRunUpdated(run.id, ownerUserId, 'generating')
 
         const maxAttempts = 2
         let attempt = 0
@@ -1032,7 +3229,7 @@ export class AiStudioProductionOrchestrator {
         let resolvedWorkflowSelection: { preset: 'ltx-2.3' | 'ltx-2.5' } | undefined
 
         if (input.kind === 'lipsync_video' && input.sceneNumber) {
-          const project = projectRepository.get(run.projectId)
+          const freshProj = projectRepository.get(run.projectId)
           const scene = aiStudioRepository
             .listStoryboardScenes(run.id, ownerUserId)
             .find((s) => s.sceneNumber === input.sceneNumber)
@@ -1045,8 +3242,8 @@ export class AiStudioProductionOrchestrator {
               resolvedImagePath = latestFrame.localPath
             }
           }
-          if (!resolvedAudioPath && project?.projectFolderPath) {
-            const audioDir = path.join(path.resolve(project.projectFolderPath), '01_Audio')
+          if (!resolvedAudioPath && freshProj?.projectFolderPath) {
+            const audioDir = path.join(path.resolve(freshProj.projectFolderPath), '01_Audio')
             const pad2 = String(input.sceneNumber).padStart(2, '0')
             const directCand = path.join(audioDir, `${pad2}_scene_${pad2}_gen.wav`)
             if (fs.existsSync(directCand)) {
@@ -1069,83 +3266,158 @@ export class AiStudioProductionOrchestrator {
 
         while (attempt < maxAttempts) {
           attempt += 1
-          const res = await this.executor.execute(
-            toolName,
-            {
-              projectId: run.projectId,
-              runId: run.id,
-              authorizationId: input.authorizationId,
-              requestId,
-              ownerUserId,
-              referenceId: input.referenceId,
-              sceneNumber: input.sceneNumber,
-              mockMode: input.mockMode ?? false,
-              payload: {
-                sceneId: input.sceneId,
-                prompt: input.prompt,
-                imageModel: input.modelOverride || run.imageModel || undefined,
-                videoModel: input.modelOverride || run.brollModel || undefined,
-                durationSec: input.durationSec,
-                downloadQuality: input.downloadQuality ?? 'original',
-                authorizePaidUpscale: input.authorizePaidUpscale === true,
-                initialFramePath: input.initialFramePath,
-                imagePath: resolvedImagePath,
-                audioPath: resolvedAudioPath,
-                audioDurationSec: resolvedAudioDurationSec,
-                ...(resolvedWorkflowSelection ? { workflowSelection: resolvedWorkflowSelection } : {}),
-                allowPilotQcDelegation: input.allowPilotQcDelegation ?? false,
-                allowTemporaryPodCreation: input.allowTemporaryPodCreation === true,
-                ...(input.temporaryPodGpuAllowlist
-                  ? { temporaryPodGpuAllowlist: input.temporaryPodGpuAllowlist }
-                  : {}),
-                terminateTemporaryPodOnFinish: input.terminateTemporaryPodOnFinish !== false,
-                ...(input.useNetworkVolume !== undefined ? { useNetworkVolume: input.useNetworkVolume } : {}),
+          let res: Awaited<ReturnType<AtlasToolsExecutor['execute']>>
+          try {
+            res = await this.executor.execute(
+              toolName,
+              {
+                projectId: run.projectId,
+                runId: run.id,
+                authorizationId: input.authorizationId,
+                requestId,
+                ownerUserId,
+                referenceId: input.referenceId,
+                sceneNumber: input.sceneNumber,
+                mockMode: input.mockMode ?? false,
+                payload: {
+                  sceneId: input.sceneId,
+                  prompt: resolvedRefPrompt,
+                  ...(resolvedPertinentRefIds.length > 0
+                    ? { pertinentRefIds: resolvedPertinentRefIds }
+                    : {}),
+                  ...(resolvedSceneCategoryAttr ? { sceneCategory: resolvedSceneCategoryAttr } : {}),
+                  ...(resolvedSceneParticipants?.length
+                    ? { participants: resolvedSceneParticipants }
+                    : {}),
+                  ...(resolvedSceneInstruments?.length
+                    ? { instruments: resolvedSceneInstruments }
+                    : {}),
+                  aspectRatio: resolvedAspectRatio,
+                  imageModel: input.modelOverride || run.imageModel || undefined,
+                  videoModel: input.modelOverride || run.brollModel || undefined,
+                  durationSec: input.durationSec,
+                  downloadQuality: input.downloadQuality ?? 'original',
+                  ...(input.authorizePaidUpscale !== undefined
+                    ? { authorizePaidUpscale: input.authorizePaidUpscale }
+                    : {}),
+                  initialFramePath: input.initialFramePath,
+                  imagePath: resolvedImagePath,
+                  audioPath: resolvedAudioPath,
+                  audioDurationSec: resolvedAudioDurationSec,
+                  ...(resolvedWorkflowSelection ? { workflowSelection: resolvedWorkflowSelection } : {}),
+                  allowPilotQcDelegation: input.allowPilotQcDelegation ?? false,
+                  allowTemporaryPodCreation: input.allowTemporaryPodCreation === true,
+                  ...(input.temporaryPodGpuAllowlist
+                    ? { temporaryPodGpuAllowlist: input.temporaryPodGpuAllowlist }
+                    : {}),
+                  terminateTemporaryPodOnFinish: input.terminateTemporaryPodOnFinish !== false,
+                  ...(input.useNetworkVolume !== undefined ? { useNetworkVolume: input.useNetworkVolume } : {}),
+                },
               },
-            },
-            { authenticatedUserId: ownerUserId, authVerified: true },
-          )
-
-          if (res.status === 'ok' || res.status === 'accepted') {
-            this.emitJobUpdated(run.id, res.jobId ?? taskId, 'completed', 'Concluído')
-            this.emitRunUpdated(run.id, ownerUserId, 'quality_review')
+              { authenticatedUserId: ownerUserId, authVerified: true },
+            )
+          } catch (execErr) {
+            const errMsg = execErr instanceof Error ? execErr.message : String(execErr)
+            logger.error('ai_studio.generation.unhandled_exception', {
+              runId: run.id,
+              taskId,
+              requestId,
+              toolName,
+              referenceId: input.referenceId ?? null,
+              error: errMsg,
+            })
+            const curJob = defaultAiStudioAsyncJobManager.getJob(taskId)
+            if (curJob && curJob.status !== 'failed' && curJob.status !== 'completed') {
+              await defaultAiStudioAsyncJobManager.failJob({
+                jobId: taskId,
+                errorCode: 'GENERATION_EXECUTION_EXCEPTION',
+                errorMessage: errMsg,
+              })
+            }
+            settleRunAfterTask('failed', 'GENERATION_EXECUTION_EXCEPTION', errMsg)
+            this.emitJobUpdated(run.id, taskId, 'failed', errMsg)
             return
           }
 
-          const errCode = res.error?.code ?? ''
+          if (res.status === 'ok' || res.status === 'accepted') {
+            const curJob = defaultAiStudioAsyncJobManager.getJob(taskId)
+            if (curJob && curJob.status !== 'completed') {
+              await defaultAiStudioAsyncJobManager.completeJob({
+                jobId: taskId,
+                providerJobId: res.jobId ?? curJob.providerJobId,
+                result: (res.data as Record<string, unknown>) ?? { status: res.status },
+              })
+            }
+            logger.info('ai_studio.generation.completed', {
+              runId: run.id,
+              taskId,
+              requestId,
+              providerJobId: res.jobId ?? null,
+              referenceId: input.referenceId ?? null,
+              confirmedCredits: res.cost?.confirmedCredits ?? null,
+            })
+            settleRunAfterTask('ok')
+            this.emitJobUpdated(run.id, taskId, 'completed', `Concluído: ${targetLabel}`)
+            return
+          }
+
+          const errCode = res.error?.code ?? 'GENERATION_FAILED'
+          const errMsg = res.error?.message || 'Falha na geração'
           const canRetry =
             res.status === 'retryable_error' &&
             errCode === 'FLOW_SESSION_BUSY' &&
             attempt < maxAttempts
           if (!canRetry) {
-            this.emitJobUpdated(
-              run.id,
-              res.jobId ?? taskId,
-              'failed',
-              res.error?.message || 'Falha na geração',
-            )
-            this.emitRunUpdated(run.id, ownerUserId)
+            logger.error('ai_studio.generation.failed', {
+              runId: run.id,
+              taskId,
+              requestId,
+              toolName,
+              referenceId: input.referenceId ?? null,
+              status: res.status,
+              errorCode: errCode,
+              errorMessage: errMsg,
+            })
+            const curJob = defaultAiStudioAsyncJobManager.getJob(taskId)
+            if (curJob && curJob.status !== 'failed' && curJob.status !== 'completed') {
+              await defaultAiStudioAsyncJobManager.failJob({
+                jobId: taskId,
+                errorCode: errCode,
+                errorMessage: errMsg,
+                providerJobId: res.jobId ?? curJob.providerJobId,
+              })
+            }
+            settleRunAfterTask('failed', errCode, errMsg)
+            this.emitJobUpdated(run.id, taskId, 'failed', `[${errCode}] ${errMsg}`)
             return
           }
+          await defaultAiStudioAsyncJobManager.recordCheckpoint({
+            jobId: taskId,
+            status: 'running',
+            checkpoint: 'retry_after_session_busy',
+            progressPercent: 10,
+            stageLabel: `Sessão Flow ocupada — nova tentativa (${attempt + 1}/${maxAttempts})`,
+          })
           await new Promise((r) => setTimeout(r, 2_500))
         }
       },
     }
 
     this.queues[queue].push(task)
-    this.emitJobUpdated(run.id, taskId, 'queued', `Na fila ${queue}`)
+    this.emitRunUpdated(run.id, ownerUserId, 'generating')
     void this.drainQueue(queue)
     return { queuedTaskId: taskId, requestId, queue }
   }
 
   /**
    * Enfileira um lote multi-cena LTX-2.5 dentro da MESMA sessão de GPU (sem reinstalar ou baixar
-   * modelos entre cenas). Revalida aprovação ativa e garante desligamento confirmado ao final.
+   * modelos entre cenas). Garante desligamento e exclusão do Pod temporário ao concluir.
    */
   enqueueLipsyncBatch(
     runId: string,
     ownerUserId: string,
     input: {
-      authorizationId: string
+      authorizationId?: string
       sceneNumbers: number[]
       allowTemporaryPodCreation?: boolean
       temporaryPodGpuAllowlist?: string[]
@@ -1158,17 +3430,11 @@ export class AiStudioProductionOrchestrator {
     const run = this.assertRunAccess(runId, ownerUserId)
     const project = projectRepository.get(run.projectId)
     if (!project) throw new Error('Projeto não encontrado.')
-    const approval = aiStudioRepository
-      .listApprovalsByRun(run.id, ownerUserId)
-      .find((a) => a.id === input.authorizationId)
-    if (!approval) throw new Error(`Autorização financeira "${input.authorizationId}" não encontrada.`)
-    const appStatus = aiStudioRepository.getApprovalStatus(approval.id)
-    if (appStatus !== 'active') {
-      throw new Error(`Autorização "${approval.id}" está ${appStatus ?? 'inativa'}.`)
-    }
-    if (!approval.allowedTools.includes('comfy_generate_lipsync')) {
-      throw new Error('Autorização ativa não inclui geração ComfyUI LipSync.')
-    }
+    const approval = aiStudioRepository.ensureRunExecutionLedgerAnchor({
+      ownerUserId,
+      projectId: run.projectId,
+      runId: run.id,
+    })
 
     const uniqueNums = [...new Set(input.sceneNumbers.filter((n) => Number.isInteger(n) && n > 0))]
     if (uniqueNums.length === 0) {
@@ -1191,6 +3457,12 @@ export class AiStudioProductionOrchestrator {
         .sort((a, b) => b.version - a.version)[0]
       if (!latestFrame) {
         throw new Error(`Cena ${sceneId} (#${sceneNumber}) não possui frame inicial em disco.`)
+      }
+      const ltxEligibility = evaluateSceneFrameLtx25Eligibility(latestFrame)
+      if (!ltxEligibility.allowed) {
+        throw new Error(
+          `${ltxEligibility.code ?? 'SCENE_FRAME_REJECTED_FOR_LTX25'}: Cena ${sceneId} (#${sceneNumber}) bloqueada para LTX-2.5 — ${ltxEligibility.reason}`,
+        )
       }
       let audioPath: string | null = null
       if (audioDir && fs.existsSync(audioDir)) {
@@ -1322,18 +3594,43 @@ export class AiStudioProductionOrchestrator {
         if (nextIdx === -1) break
         const [task] = this.queues[queue].splice(nextIdx, 1)
         if (!task) break
+        this.activeTaskByQueue[queue] = task
         try {
           await task.fn()
         } catch (err) {
-          this.emitJobUpdated(
-            task.runId,
-            task.id,
-            'failed',
-            err instanceof Error ? err.message : String(err),
-          )
+          const errMsg = err instanceof Error ? err.message : String(err)
+          logger.error('ai_studio.queue.task_crashed', {
+            queue,
+            runId: task.runId,
+            taskId: task.id,
+            error: errMsg,
+          })
+          if (task.jobId) {
+            const cur = defaultAiStudioAsyncJobManager.getJob(task.jobId)
+            if (cur && cur.status !== 'failed' && cur.status !== 'completed') {
+              await defaultAiStudioAsyncJobManager
+                .failJob({
+                  jobId: task.jobId,
+                  errorCode: 'QUEUE_TASK_CRASHED',
+                  errorMessage: errMsg,
+                })
+                .catch(() => undefined)
+            }
+          }
+          aiStudioRepository.updateRunStatus(task.runId, {
+            status: 'recoverable_error',
+            productionState: task.targetRefId ? 'reference_review' : 'failed',
+            lastCheckpointStep: 'queue_task_crashed',
+            errorMessage: errMsg,
+          })
+          this.emitJobUpdated(task.runId, task.id, 'failed', errMsg)
+          this.emitRunUpdated(task.runId, task.ownerUserId)
+        } finally {
+          this.activeTaskByQueue[queue] = null
         }
       }
     } finally {
+      this.activeTaskByQueue[queue] = null
       this.runningQueues[queue] = false
     }
   }
@@ -1341,6 +3638,12 @@ export class AiStudioProductionOrchestrator {
   pauseRun(runId: string, ownerUserId: string) {
     this.assertRunAccess(runId, ownerUserId)
     this.pausedRuns.add(runId)
+    if (this.referenceBatchService.isBatchRunning(runId)) {
+      this.referenceBatchService.pauseBatch(runId, ownerUserId)
+    }
+    if (this.sceneFrameBatchService.isBatchRunning(runId)) {
+      this.sceneFrameBatchService.pauseBatch(runId, ownerUserId)
+    }
     aiStudioRepository.updateRunStatus(runId, { productionState: 'paused', lastCheckpointStep: 'paused_by_user' })
     this.emitRunUpdated(runId, ownerUserId, 'paused')
     return this.getWorkspaceSnapshot(runId, ownerUserId)
@@ -1360,6 +3663,10 @@ export class AiStudioProductionOrchestrator {
   cancelPendingJobs(runId: string, ownerUserId: string) {
     this.assertRunAccess(runId, ownerUserId)
     let cancelledCount = 0
+    if (this.sceneFrameBatchService.isBatchRunning(runId)) {
+      this.sceneFrameBatchService.cancelBatch(runId, ownerUserId)
+      cancelledCount += 1
+    }
     for (const q of ['flow_image', 'flow_video', 'comfy_lipsync'] as ProviderQueueKind[]) {
       for (const task of this.queues[q]) {
         if (task.runId === runId && !task.cancelled) {
@@ -1417,12 +3724,69 @@ export class AiStudioProductionOrchestrator {
       autonomyLevel?: AiStudioAutonomyLevel
     },
   ) {
-    this.assertRunAccess(runId, ownerUserId)
+    const currentRun = this.assertRunAccess(runId, ownerUserId)
+    const nextImageModel = patch.imageModel?.trim() || undefined
+
+    // Proteção obrigatória: nunca alterar o modelo de um lote em andamento ou com geração de imagem ativa
+    if (nextImageModel && nextImageModel !== (currentRun.imageModel || '').trim()) {
+      const latestBatch = aiStudioRepository.getLatestReferenceBatchByRun(runId, ownerUserId)
+      const latestFrameBatch = aiStudioRepository.getLatestSceneFrameBatchByRun(runId, ownerUserId)
+      const batchActive =
+        this.referenceBatchService.isBatchRunning(runId) ||
+        latestBatch?.status === 'running' ||
+        this.sceneFrameBatchService.isBatchRunning(runId) ||
+        latestFrameBatch?.status === 'running'
+      const activeImageJobs = defaultAiStudioAsyncJobManager
+        .listJobsByRun(runId, ownerUserId)
+        .filter(
+          (j) =>
+            j.toolName === 'flow_generate_image' &&
+            (j.status === 'queued' ||
+              j.status === 'running' ||
+              j.status === 'awaiting_provider' ||
+              j.status === 'downloading' ||
+              j.status === 'reconciling'),
+        )
+      if (batchActive || activeImageJobs.length > 0 || this.runningQueues.flow_image) {
+        throw new Error(
+          'Não é possível alterar o modelo de geração de imagens enquanto há um lote ou geração em andamento. Pause ou aguarde a conclusão antes de trocar o modelo.',
+        )
+      }
+    }
+
     aiStudioRepository.updateRunStatus(runId, {
       lipsyncWorkflowPreset: patch.lipsyncWorkflowPreset ?? undefined,
-      imageModel: patch.imageModel ?? undefined,
+      imageModel: nextImageModel,
       brollModel: patch.brollModel ?? undefined,
+      autonomyLevel: patch.autonomyLevel ?? undefined,
     })
+
+    // Atualizar modelo planejado e estimativa de créditos apenas nas referências pendentes (jamais regenerar ou alterar imagens existentes)
+    if (nextImageModel) {
+      const graphRec = aiStudioRepository.getVisualDependencyGraph(runId, ownerUserId)
+      if (graphRec) {
+        const unitEstimate = estimateCreditsPerImageForModel(
+          nextImageModel,
+          this.lastFlowImageModelsCatalog,
+        ).creditsPerImage
+        const { nextGraph, updatedRefIds } = updatePlannedImageModelInGraph(graphRec.graph, {
+          imageModel: nextImageModel,
+          estimatedCreditsPerImage: unitEstimate,
+        })
+        if (updatedRefIds.length > 0) {
+          aiStudioRepository.saveVisualDependencyGraph({
+            ownerUserId,
+            projectId: currentRun.projectId,
+            runId,
+            graph: nextGraph,
+            flowProjectId: graphRec.flowProjectId,
+            flowProjectTitle: graphRec.flowProjectTitle,
+          })
+        }
+      }
+    }
+
+    this.emitRunUpdated(runId, ownerUserId)
     return this.getWorkspaceSnapshot(runId, ownerUserId)
   }
 
@@ -1884,10 +4248,10 @@ export class AiStudioProductionOrchestrator {
     if (opts.exportKind === 'final_approved') {
       const unapprovedRefs = graphRec
         ? Object.values(graphRec.graph.nodes).filter(
-            (n) =>
-              n.status !== 'permanent_registered' &&
-              (!n.visuallyApprovedByHuman || !n.lockedByHuman),
-          )
+          (n) =>
+            n.status !== 'permanent_registered' &&
+            (!n.visuallyApprovedByHuman || !n.lockedByHuman),
+        )
         : []
       const unapprovedAssets = assets.filter((a) => a.approvalStatus !== 'approved')
       const missingVideoScenes = scenes.filter(
@@ -2239,6 +4603,42 @@ export class AiStudioProductionOrchestrator {
     }
   }
 
+  async getFlowAccountCapabilities(
+    opts?: FlowAccountCapabilitiesRequestOptions,
+  ): Promise<FlowAccountCapabilitiesSnapshot> {
+    const snap = await this.flowAccountCapabilitiesService.getCapabilities(opts ?? {})
+    this.syncFlowImageModelsCatalogFromSnapshot(snap)
+    return snap
+  }
+
+  async listAvailableFlowImageModels(
+    opts?: { forceRefresh?: boolean; selectedModelId?: string | null },
+  ): Promise<AiStudioIpcFlowImageModelsResponse> {
+    const defaultModel =
+      settingsRepository.get().defaultAiStudioImageModel?.trim() || DEFAULT_AI_STUDIO_IMAGE_MODEL
+    const accountSnap = await this.getFlowAccountCapabilities({
+      trigger: opts?.forceRefresh ? 'manual_refresh' : 'health_check',
+      forceRefresh: Boolean(opts?.forceRefresh),
+      allowStaleWhileRevalidate: !opts?.forceRefresh,
+    })
+
+    const models = this.syncFlowImageModelsCatalogFromSnapshot(
+      accountSnap,
+      opts?.selectedModelId ?? defaultModel,
+    )
+
+    return {
+      connected: accountSnap.connected,
+      authenticated: accountSnap.authenticated,
+      discoveredLive: accountSnap.discoveredLive,
+      defaultModel,
+      flowBalanceCredits: accountSnap.flowBalanceCredits,
+      models,
+      checkedAt: accountSnap.checkedAt,
+      warning: accountSnap.warning ?? accountSnap.liveVerificationError ?? null,
+    }
+  }
+
   async checkProvidersHealth(): Promise<AiStudioIpcProvidersHealth> {
     const flowHealth: AiStudioIpcProvidersHealth['flowPilot'] = {
       healthy: false,
@@ -2255,21 +4655,25 @@ export class AiStudioProductionOrchestrator {
       /* ignore */
     }
     try {
-      const provider = new FlowPilotHttpProvider(() => ({
-        httpUrl: DEFAULT_FLOWPILOT_HTTP_URL,
-        authToken: resolveFlowPilotToken().token,
-        timeoutMs: 8_000,
+      // Reaproveita estritamente o serviço centralizado e deduplicado (nunca abre 2ª corrida paralela no FlowPilot)
+      const accountSnap = await this.getFlowAccountCapabilities({
+        trigger: 'health_check',
+        forceRefresh: false,
+        allowStaleWhileRevalidate: true,
+      })
+      flowHealth.healthy = accountSnap.connected
+      flowHealth.imageModels = accountSnap.imageModels.map((m) => ({
+        id: m.id,
+        credits: m.confirmedCredits ?? undefined,
       }))
-      const h = await provider.getHealth()
-      flowHealth.healthy = h.ok
-      if (h.ok) {
-        const caps = await provider.capabilities({ forceRefresh: false, probeMode: 'quick' })
-        flowHealth.imageModels = caps.image.models.map((m) => ({ id: m.id, credits: m.credits }))
-        flowHealth.videoModels = (
-          caps.imageToVideo.models.length > 0 ? caps.imageToVideo.models : caps.directVideo.models
-        ).map((m) => ({ id: m.id, credits: m.credits, durations: m.durations ?? [] }))
-        const creds = await provider.getCredits(false)
-        flowHealth.flowBalanceCredits = creds?.flowBalance?.credits ?? null
+      flowHealth.videoModels = accountSnap.videoModels.map((m) => ({
+        id: m.id,
+        credits: m.confirmedCredits ?? undefined,
+        durations: m.durations ?? [],
+      }))
+      flowHealth.flowBalanceCredits = accountSnap.flowBalanceCredits
+      if (!accountSnap.connected && (accountSnap.warning || accountSnap.liveVerificationError)) {
+        flowHealth.error = accountSnap.liveVerificationError || accountSnap.warning || undefined
       }
     } catch (err) {
       flowHealth.error = err instanceof Error ? err.message : String(err)
@@ -2322,6 +4726,886 @@ export class AiStudioProductionOrchestrator {
         note: 'Integração MCP local ativa (Atlas AI Studio Tools).',
       },
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Etapa 4A — Identidade Visual Permanente do Artista e da Banda (UI + Governança)
+  // ---------------------------------------------------------------------------
+
+  listArtistIdentitySummaries(ownerUserId: string): ArtistIdentitySummaryCard[] {
+    const channels = channelRepository.list({ channelType: 'music' })
+    return channels.map((ch) => {
+      const profile = aiStudioRepository.getArtistProfileByChannel(ch.id, ownerUserId)
+      const readiness = auditArtistIdentityReadiness(profile, (p) => fs.existsSync(p))
+      const missingMandatoryCount = readiness.items.filter((i) => i.severity === 'error').length
+      return {
+        channelId: ch.id,
+        stageName: profile?.stageName || ch.name,
+        formationType: profile?.formationType ?? 'solo',
+        hasPermanentProfile: Boolean(profile),
+        hasPrimaryOfficialImage: readiness.hasPrimaryOfficialImage,
+        hasPermanentCharacterSheet: readiness.hasPermanentCharacterSheet,
+        hasPermanentBandSheet: readiness.hasPermanentBandSheet,
+        primaryOfficialImagePath: profile?.primaryOfficialImagePath ?? null,
+        permanentCharacterSheetPath: profile?.permanentCharacterSheetPath ?? null,
+        permanentBandSheetPath: profile?.permanentBandSheetPath ?? null,
+        characterSheetExtractedCount: profile?.characterSheetAnalysis?.crops.length ?? 0,
+        bandSheetExtractedCount: profile?.bandSheetAnalysis?.detectedSubjectsCount ?? 0,
+        bandMembersCount: profile?.bandMembers.length ?? 0,
+        instrumentsCount: profile?.referenceInstruments?.length ?? 0,
+        microphonesCount: profile?.referenceMicrophones?.length ?? 0,
+        readyForPaidGeneration: readiness.readyForPaidGeneration,
+        missingMandatoryCount,
+      }
+    })
+  }
+
+  getArtistIdentityWorkspace(
+    channelId: string,
+    ownerUserId: string,
+  ): ArtistIdentityWorkspaceSnapshot {
+    const channel = channelRepository.get(channelId.trim())
+    if (!channel) {
+      throw new Error('Artista/canal não encontrado.')
+    }
+    let profile = aiStudioRepository.getArtistProfileByChannel(channel.id, ownerUserId)
+    if (!profile) {
+      const now = new Date().toISOString()
+      profile = normalizeArtistIdentityProfile({
+        id: '',
+        ownerUserId,
+        channelId: channel.id,
+        stageName: channel.name,
+        formationType: 'solo',
+        primaryOfficialImagePath: channel.avatarPath?.trim() || null,
+        permanentCharacterSheetPath: null,
+        permanentCharacterSheetLocked: false,
+        permanentCharacterSheetHistory: [],
+        permanentBandSheetPath: null,
+        permanentBandSheetLocked: false,
+        permanentBandSheetHistory: [],
+        characterSheetAnalysis: null,
+        bandSheetAnalysis: null,
+        referenceWardrobeIsPermanent: false,
+        facialReferencePaths: [],
+        bodyReferencePaths: [],
+        bandGroupReferencePaths: [],
+        facialIdentityNotes: '',
+        bodyAndAgeNotes: '',
+        immutablePhysicalTraits: '',
+        distinctiveMarks: '',
+        tattoos: [],
+        musicalIdentity: {
+          genres: [],
+          vocalProfile: '',
+          artisticPersona: channel.description || '',
+          visualSignature: '',
+          avoidVisualElements: [],
+        },
+        wardrobePreferences: {
+          preferredStyles: [],
+          preferredFabricsAndPalette: [],
+          avoidStyles: [],
+          notes: '',
+        },
+        referenceInstruments: [],
+        referenceMicrophones: [],
+        officialReferenceAssets: [],
+        productionEvaluations: [],
+        basePhotoPaths: channel.avatarPath?.trim() ? [channel.avatarPath.trim()] : [],
+        bandMembers: [],
+        durablePreferences: [],
+        createdAt: now,
+        updatedAt: now,
+      })
+    }
+
+    const readiness = auditArtistIdentityReadiness(
+      profile.id ? profile : null,
+      (p) => fs.existsSync(p),
+    )
+
+    const artistMemories = aiStudioRepository.listMemoryItems({
+      ownerUserId,
+      scope: 'artist',
+      channelId: channel.id,
+      includeCandidates: true,
+    })
+
+    const recentGenerationAudits = aiStudioRepository.listGenerationReferenceAudits({
+      ownerUserId,
+      channelId: channel.id,
+      limit: 40,
+    })
+
+    const artistProjects = projectRepository
+      .list({ projectType: 'music' })
+      .filter((p) => p.channelId === channel.id)
+    const pastConcepts = aiStudioRepository.listArtistPastConcepts(channel.id, ownerUserId)
+    const visualBibles = aiStudioRepository.listArtistVisualBibles(channel.id, ownerUserId)
+    const decisions = aiStudioRepository.listDecisionEvents({ ownerUserId, channelId: channel.id })
+    const allRuns = aiStudioRepository.listAllRuns(ownerUserId)
+
+    const productionHistory: ArtistProductionHistoryEntry[] = artistProjects.map((proj) => {
+      const projRuns = allRuns.filter((r) => r.projectId === proj.id)
+      const latestRun = projRuns[0] ?? null
+      const projConcepts = pastConcepts.filter((c) => c.projectId === proj.id)
+      const latestBible =
+        visualBibles.find((b) => latestRun && b.runId === latestRun.id) ??
+        visualBibles.find((b) => b.projectId === proj.id) ??
+        null
+      const projDecisions = decisions.filter((d) => d.projectId === proj.id)
+      const projAudits = recentGenerationAudits.filter((a) => a.projectId === proj.id)
+
+      const wardrobeLooks = [...new Set(projConcepts.flatMap((c) => c.wardrobeLooks))]
+      const locations = [...new Set(projConcepts.flatMap((c) => c.locations))]
+      return {
+        projectId: proj.id,
+        projectName: proj.name,
+        runId: latestRun?.id ?? null,
+        productionState: latestRun?.productionState ?? latestRun?.status ?? null,
+        createdAt: proj.createdAt,
+        wardrobeByRole: latestBible?.wardrobeByRole ?? {},
+        wardrobeLooks,
+        locations,
+        decisionsCount: projDecisions.length,
+        referencesSentCount: projAudits.reduce((sum, a) => sum + a.referencesSent.length, 0),
+      }
+    })
+
+    return {
+      channel: {
+        id: channel.id,
+        name: channel.name,
+        description: channel.description,
+        avatarPath: channel.avatarPath,
+        avatarDataUrl: channel.avatarDataUrl ?? null,
+        folderPath: channel.folderPath ?? null,
+        color: channel.color,
+        active: channel.active,
+      },
+      profile,
+      readiness,
+      artistMemories,
+      productionHistory,
+      recentGenerationAudits,
+    }
+  }
+
+  saveArtistIdentityProfile(
+    ownerUserId: string,
+    input: SaveArtistIdentityInput,
+  ): ArtistIdentityWorkspaceSnapshot {
+    const channel = channelRepository.get(input.channelId.trim())
+    if (!channel) {
+      throw new Error('Artista/canal não encontrado.')
+    }
+    aiStudioRepository.upsertArtistProfile({
+      ownerUserId,
+      channelId: channel.id,
+      stageName: input.stageName.trim() || channel.name,
+      formationType: input.formationType,
+      primaryOfficialImagePath: input.primaryOfficialImagePath,
+      permanentCharacterSheetPath: input.permanentCharacterSheetPath,
+      permanentBandSheetPath: input.permanentBandSheetPath,
+      explicitUserCharacterSheetReplace: input.explicitUserCharacterSheetReplace,
+      explicitUserBandSheetReplace: input.explicitUserBandSheetReplace,
+      actor: 'user',
+      facialReferencePaths: input.facialReferencePaths,
+      bodyReferencePaths: input.bodyReferencePaths,
+      bandGroupReferencePaths: input.bandGroupReferencePaths,
+      facialIdentityNotes: input.facialIdentityNotes,
+      bodyAndAgeNotes: input.bodyAndAgeNotes,
+      immutablePhysicalTraits: input.immutablePhysicalTraits,
+      distinctiveMarks: input.distinctiveMarks,
+      tattoos: input.tattoos,
+      musicalIdentity: input.musicalIdentity,
+      wardrobePreferences: input.wardrobePreferences,
+      referenceInstruments: input.referenceInstruments,
+      referenceMicrophones: input.referenceMicrophones,
+      bandMembers: input.bandMembers,
+      durablePreferences: input.durablePreferences,
+      productionEvaluations: input.productionEvaluations,
+    })
+    return this.getArtistIdentityWorkspace(channel.id, ownerUserId)
+  }
+
+  async uploadArtistIdentityImage(
+    ownerUserId: string,
+    input: UploadArtistIdentityImageInput,
+  ): Promise<ArtistIdentityWorkspaceSnapshot> {
+    const channel = channelRepository.get(input.channelId.trim())
+    if (!channel) {
+      throw new Error('Artista/canal não encontrado.')
+    }
+    const workspaceBefore = this.getArtistIdentityWorkspace(channel.id, ownerUserId)
+    const current = workspaceBefore.profile
+
+    if (
+      input.role === 'character_sheet' &&
+      current.permanentCharacterSheetPath &&
+      !input.explicitUserCharacterSheetReplace
+    ) {
+      throw new Error(
+        'CHARACTER_SHEET_REPLACE_CONFIRMATION_REQUIRED: O CharacterSheet permanente já existe e nunca é substituído automaticamente. Confirme explicitamente a substituição na interface.',
+      )
+    }
+
+    if (
+      input.role === 'band_sheet' &&
+      current.permanentBandSheetPath &&
+      !input.explicitUserBandSheetReplace &&
+      !input.explicitUserCharacterSheetReplace
+    ) {
+      throw new Error(
+        'BAND_SHEET_REPLACE_CONFIRMATION_REQUIRED: A BandSheet permanente já existe e nunca é substituída automaticamente. Confirme explicitamente a substituição na interface.',
+      )
+    }
+
+    if (input.role === 'musician_character_sheet' && input.memberId) {
+      const existingMember = current.bandMembers.find((m) => m.id === input.memberId)
+      if (existingMember?.characterSheetPath && !input.explicitUserCharacterSheetReplace) {
+        throw new Error(
+          `MUSICIAN_CHARACTER_SHEET_REPLACE_CONFIRMATION_REQUIRED: O CharacterSheet permanente de "${existingMember.name}" já existe. Confirme explicitamente a substituição.`,
+        )
+      }
+    }
+
+    const imported = importArtistIdentityImage({
+      sourceFilePath: input.sourceFilePath,
+      channelId: channel.id,
+      role: input.role,
+      memberId: input.memberId,
+      equipmentId: input.equipmentId,
+    })
+
+    const next: SaveArtistIdentityInput & {
+      officialReferenceAssets?: ArtistIdentityWorkspaceSnapshot['profile']['officialReferenceAssets']
+    } = {
+      channelId: channel.id,
+      stageName: current.stageName || channel.name,
+      formationType: current.formationType,
+      primaryOfficialImagePath: current.primaryOfficialImagePath,
+      permanentCharacterSheetPath: current.permanentCharacterSheetPath,
+      permanentBandSheetPath: current.permanentBandSheetPath,
+      explicitUserCharacterSheetReplace: input.explicitUserCharacterSheetReplace,
+      explicitUserBandSheetReplace:
+        input.explicitUserBandSheetReplace ?? input.explicitUserCharacterSheetReplace,
+      facialReferencePaths: [...(current.facialReferencePaths ?? [])],
+      bodyReferencePaths: [...(current.bodyReferencePaths ?? [])],
+      bandGroupReferencePaths: [...(current.bandGroupReferencePaths ?? [])],
+      facialIdentityNotes: current.facialIdentityNotes,
+      bodyAndAgeNotes: current.bodyAndAgeNotes,
+      immutablePhysicalTraits: current.immutablePhysicalTraits,
+      distinctiveMarks: current.distinctiveMarks,
+      tattoos: [...(current.tattoos ?? [])],
+      musicalIdentity: current.musicalIdentity,
+      wardrobePreferences: current.wardrobePreferences,
+      referenceInstruments: [...(current.referenceInstruments ?? [])],
+      referenceMicrophones: [...(current.referenceMicrophones ?? [])],
+      bandMembers: current.bandMembers.map((m) => ({
+        ...m,
+        basePhotoPaths: [...m.basePhotoPaths],
+        additionalReferencePaths: [...(m.additionalReferencePaths ?? [])],
+      })),
+      durablePreferences: [...current.durablePreferences],
+      productionEvaluations: [...(current.productionEvaluations ?? [])],
+    }
+
+    switch (input.role) {
+      case 'primary_official':
+        next.primaryOfficialImagePath = imported.localPath
+        break
+      case 'character_sheet':
+        next.permanentCharacterSheetPath = imported.localPath
+        break
+      case 'band_sheet':
+        next.permanentBandSheetPath = imported.localPath
+        next.bandGroupReferencePaths = [
+          imported.localPath,
+          ...(next.bandGroupReferencePaths ?? []).filter(
+            (p) => path.resolve(p).toLowerCase() !== path.resolve(imported.localPath).toLowerCase(),
+          ),
+        ]
+        break
+      case 'facial':
+        next.facialReferencePaths = [...(next.facialReferencePaths ?? []), imported.localPath]
+        break
+      case 'body':
+        next.bodyReferencePaths = [...(next.bodyReferencePaths ?? []), imported.localPath]
+        break
+      case 'band_group':
+        next.bandGroupReferencePaths = [...(next.bandGroupReferencePaths ?? []), imported.localPath]
+        break
+      case 'tattoo': {
+        const idx = next.tattoos?.findIndex((t) => t.id === input.equipmentId) ?? -1
+        if (idx >= 0 && next.tattoos) {
+          next.tattoos[idx] = { ...next.tattoos[idx]!, referenceImagePath: imported.localPath }
+        }
+        break
+      }
+      case 'musician_primary':
+      case 'musician_character_sheet':
+      case 'musician_additional': {
+        const member = next.bandMembers?.find((m) => m.id === input.memberId)
+        if (!member) throw new Error('Integrante da banda não encontrado para vincular imagem.')
+        if (input.role === 'musician_primary') {
+          member.primaryImagePath = imported.localPath
+        } else if (input.role === 'musician_character_sheet') {
+          member.characterSheetPath = imported.localPath
+          member.characterSheetLocked = true
+        } else {
+          member.additionalReferencePaths = [...(member.additionalReferencePaths ?? []), imported.localPath]
+        }
+        break
+      }
+      case 'instrument': {
+        if (input.memberId) {
+          const member = next.bandMembers?.find((m) => m.id === input.memberId)
+          if (member) member.instrumentReferenceImagePath = imported.localPath
+        } else if (input.equipmentId && next.referenceInstruments) {
+          const eq = next.referenceInstruments.find((i) => i.id === input.equipmentId)
+          if (eq) eq.referenceImagePath = imported.localPath
+        }
+        break
+      }
+      case 'microphone': {
+        if (input.equipmentId && next.referenceMicrophones) {
+          const eq = next.referenceMicrophones.find((i) => i.id === input.equipmentId)
+          if (eq) eq.referenceImagePath = imported.localPath
+        }
+        break
+      }
+    }
+
+    const updatedAssets = [
+      ...(current.officialReferenceAssets ?? []),
+      {
+        id: `asset-${crypto.randomUUID().slice(0, 8)}`,
+        role: input.role,
+        label: input.label?.trim() || path.basename(imported.localPath),
+        localPath: imported.localPath,
+        sha256: imported.sha256,
+        width: imported.width,
+        height: imported.height,
+        fileSize: imported.fileSize,
+        origin: 'user_official' as const,
+        priorityRank:
+          input.role === 'primary_official'
+            ? 1
+            : input.role === 'character_sheet'
+              ? 2
+              : input.role === 'band_sheet'
+                ? 3
+                : 10,
+        lockedFromAutoReplace: true,
+        memberId: input.memberId ?? null,
+        equipmentId: input.equipmentId ?? null,
+        addedAt: new Date().toISOString(),
+      },
+    ]
+
+    aiStudioRepository.upsertArtistProfile({
+      ownerUserId,
+      ...next,
+      officialReferenceAssets: updatedAssets,
+      actor: 'user',
+    })
+
+    // Padrão definitivo de duas pranchas: interpreta automaticamente CharacterSheet e BandSheet após o upload
+    // sem jamais alterar ou substituir o arquivo original fornecido pelo usuário.
+    if (
+      (input.role === 'character_sheet' || input.role === 'band_sheet') &&
+      input.autoInterpretSheet !== false
+    ) {
+      try {
+        return await this.interpretArtistSheet(ownerUserId, {
+          channelId: channel.id,
+          sheetRole: input.role,
+        })
+      } catch {
+        // Caso o arquivo seja sintético/ilegível para recorte automático, preserva a prancha importada normalmente
+      }
+    }
+
+    return this.getArtistIdentityWorkspace(channel.id, ownerUserId)
+  }
+
+  async interpretArtistSheet(
+    ownerUserId: string,
+    input: InterpretArtistSheetInput,
+  ): Promise<ArtistIdentityWorkspaceSnapshot> {
+    const channel = channelRepository.get(input.channelId.trim())
+    if (!channel) {
+      throw new Error('Artista/canal não encontrado.')
+    }
+    const workspace = this.getArtistIdentityWorkspace(channel.id, ownerUserId)
+    const current = workspace.profile
+
+    if (input.sheetRole === 'character_sheet') {
+      const sheetPath = current.permanentCharacterSheetPath?.trim()
+      if (!sheetPath || !fs.existsSync(sheetPath)) {
+        throw new Error(
+          'Nenhuma prancha CharacterSheet encontrada no cadastro deste artista para interpretação.',
+        )
+      }
+      const res = await defaultArtistSheetInterpreterService.interpretCharacterSheet({
+        channelId: channel.id,
+        sourcePath: sheetPath,
+        expectedPoses: input.expectedCount ?? null,
+        useSemanticVision: input.useSemanticVision,
+        preserveManualCrops: current.characterSheetAnalysis?.crops ?? [],
+      })
+
+      const isOldCharCrop = (p: string) =>
+        p.toLowerCase().includes(`${path.sep}extracted-crops${path.sep}character-sheet-`) ||
+        p.toLowerCase().includes(`${path.sep}extracted-crops${path.sep}manual-character_sheet-`)
+      const manualFacial = (current.facialReferencePaths ?? []).filter((p) => !isOldCharCrop(p))
+      const manualBody = (current.bodyReferencePaths ?? []).filter((p) => !isOldCharCrop(p))
+
+      // Preserva foto principal manual caso o usuário já tenha enviado uma imagem própria separada;
+      // caso contrário, promove o melhor recorte facial limpo extraído da CharacterSheet!
+      const prevPrimary = current.primaryOfficialImagePath?.trim() || null
+      const prevPrimaryIsSheetOrExtracted =
+        !prevPrimary ||
+        path.resolve(prevPrimary).toLowerCase() === path.resolve(sheetPath).toLowerCase() ||
+        isOldCharCrop(prevPrimary)
+      const nextPrimary =
+        prevPrimaryIsSheetOrExtracted && res.primaryFaceCropPath
+          ? res.primaryFaceCropPath
+          : prevPrimary
+
+      // Vincula automaticamente recortes de tatuagem detectados (pescoço, braço direito, braço esquerdo)
+      // sem jamais sobrescrever fotos de tatuagem enviadas manualmente pelo usuário.
+      const nextTattoos = [...(current.tattoos ?? [])]
+      for (const tc of res.tattooCropPaths) {
+        const expectedSide =
+          tc.category === 'tattoo_right_arm'
+            ? 'right'
+            : tc.category === 'tattoo_left_arm' || tc.category === 'tattoo_neck'
+              ? 'left'
+              : 'center'
+        const locationKeyword =
+          tc.category === 'tattoo_neck'
+            ? /pesco[çc]o|neck/i
+            : tc.category === 'tattoo_right_arm'
+              ? /bra[çc]o.*direit|antebra[çc]o.*direit|right.*arm/i
+              : tc.category === 'tattoo_left_arm'
+                ? /bra[çc]o.*esquerd|antebra[çc]o.*esquerd|left.*arm/i
+                : null
+        const existingIdx = locationKeyword
+          ? nextTattoos.findIndex((t) => locationKeyword.test(t.anatomicalLocation) || locationKeyword.test(t.description))
+          : -1
+        if (existingIdx >= 0) {
+          const prevRef = nextTattoos[existingIdx]!.referenceImagePath
+          if (!prevRef || isOldCharCrop(prevRef)) {
+            nextTattoos[existingIdx] = {
+              ...nextTattoos[existingIdx]!,
+              referenceImagePath: tc.cropPath,
+            }
+          }
+        } else if (
+          tc.category === 'tattoo_neck' ||
+          tc.category === 'tattoo_right_arm' ||
+          tc.category === 'tattoo_left_arm'
+        ) {
+          const anatomicalLocation =
+            tc.category === 'tattoo_neck'
+              ? 'Pescoço (lado esquerdo)'
+              : tc.category === 'tattoo_right_arm'
+                ? 'Braço / antebraço direito'
+                : 'Braço / antebraço esquerdo'
+          nextTattoos.push({
+            id: `tattoo-auto-${tc.category}`,
+            description: tc.label,
+            anatomicalLocation,
+            anatomicalSide: expectedSide,
+            visibilityNotes: 'Recorte extraído automaticamente da CharacterSheet oficial (nunca espelhar).',
+            neverMirror: true,
+            referenceImagePath: tc.cropPath,
+          })
+        }
+      }
+
+      aiStudioRepository.upsertArtistProfile({
+        ownerUserId,
+        channelId: channel.id,
+        stageName: current.stageName || channel.name,
+        primaryOfficialImagePath: nextPrimary,
+        facialReferencePaths: [...manualFacial, ...res.facialCropPaths],
+        bodyReferencePaths: [...manualBody, ...res.bodyCropPaths],
+        tattoos: nextTattoos,
+        characterSheetAnalysis: res.report,
+        actor: 'user',
+      })
+      return this.getArtistIdentityWorkspace(channel.id, ownerUserId)
+    }
+
+    const bandSheetPath = current.permanentBandSheetPath?.trim()
+    if (!bandSheetPath || !fs.existsSync(bandSheetPath)) {
+      throw new Error(
+        'Nenhuma prancha BandSheet encontrada no cadastro deste artista para interpretação.',
+      )
+    }
+    const res = await defaultArtistSheetInterpreterService.interpretBandSheet({
+      channelId: channel.id,
+      sourcePath: bandSheetPath,
+      existingMembers: current.bandMembers,
+      expectedCount: input.expectedCount ?? null,
+    })
+
+    const isOldBandCrop = (p: string) =>
+      p.toLowerCase().includes(`${path.sep}extracted-crops${path.sep}band-sheet-`)
+    const manualBandGroup = (current.bandGroupReferencePaths ?? []).filter((p) => !isOldBandCrop(p))
+    const nextBandGroup = [
+      ...(res.ensembleCleanPath ? [res.ensembleCleanPath] : []),
+      bandSheetPath,
+      ...manualBandGroup,
+    ]
+    const nextFormation =
+      current.formationType === 'solo' && res.mergedMembers.length > 0
+        ? res.inferredFormationType
+        : current.formationType
+
+    aiStudioRepository.upsertArtistProfile({
+      ownerUserId,
+      channelId: channel.id,
+      stageName: current.stageName || channel.name,
+      formationType: nextFormation,
+      bandGroupReferencePaths: nextBandGroup,
+      bandMembers: res.mergedMembers,
+      bandSheetAnalysis: res.report,
+      actor: 'user',
+    })
+    return this.getArtistIdentityWorkspace(channel.id, ownerUserId)
+  }
+
+  async saveManualSheetCrop(
+    ownerUserId: string,
+    input: SaveManualSheetCropInput,
+  ): Promise<ArtistIdentityWorkspaceSnapshot> {
+    const channel = channelRepository.get(input.channelId.trim())
+    if (!channel) {
+      throw new Error('Artista/canal não encontrado.')
+    }
+    const workspace = this.getArtistIdentityWorkspace(channel.id, ownerUserId)
+    const current = workspace.profile
+    const sourcePath =
+      input.sheetRole === 'character_sheet'
+        ? current.permanentCharacterSheetPath?.trim()
+        : current.permanentBandSheetPath?.trim()
+    if (!sourcePath || !fs.existsSync(sourcePath)) {
+      throw new Error(
+        `Nenhuma prancha ${input.sheetRole === 'character_sheet' ? 'CharacterSheet' : 'BandSheet'} encontrada para recorte manual.`,
+      )
+    }
+
+    const crop = await defaultArtistSheetInterpreterService.extractManualSheetCrop({
+      channelId: channel.id,
+      sheetRole: input.sheetRole,
+      sourcePath,
+      cropBox: input.cropBox,
+      semanticCategory: input.semanticCategory,
+      label: input.label,
+      memberId: input.memberId ?? null,
+    })
+
+    const now = new Date().toISOString()
+    if (input.sheetRole === 'character_sheet') {
+      const prevReport = current.characterSheetAnalysis
+      const prevCrops = prevReport?.crops ?? []
+      const nextCrops = input.replaceCropId
+        ? prevCrops.map((c) => (c.id === input.replaceCropId ? crop : c))
+        : [crop, ...prevCrops]
+      if (input.replaceCropId && !prevCrops.some((c) => c.id === input.replaceCropId)) {
+        nextCrops.unshift(crop)
+      }
+
+      const nextReport = prevReport
+        ? {
+          ...prevReport,
+          crops: nextCrops,
+          detectedSubjectsCount: nextCrops.length,
+          analyzedAt: now,
+        }
+        : {
+          sheetRole: 'character_sheet' as const,
+          sourcePath,
+          sourceSha256: crop.sourceSheetSha256,
+          sourceWidth: Math.round(crop.pixelBox.width / Math.max(0.01, crop.cropBox.width)),
+          sourceHeight: Math.round(crop.pixelBox.height / Math.max(0.01, crop.cropBox.height)),
+          layoutKind: 'editorial_grid' as const,
+          analysisMethod: 'manual_only' as const,
+          detectedSubjectsCount: nextCrops.length,
+          ocrUsed: false,
+          visionAiUsed: false,
+          crops: nextCrops,
+          rejectedCropsCount: 0,
+          warnings: [],
+          analyzedAt: now,
+        }
+
+      const meta = getSemanticCategoryMeta(crop.semanticCategory)
+      const nextFacial = [...(current.facialReferencePaths ?? [])]
+      const nextBody = [...(current.bodyReferencePaths ?? [])]
+      if (meta.referenceBucket === 'facial' || crop.semanticCategory === 'tattoo_neck') {
+        if (!nextFacial.includes(crop.cropPath)) nextFacial.unshift(crop.cropPath)
+      } else {
+        if (!nextBody.includes(crop.cropPath)) nextBody.unshift(crop.cropPath)
+      }
+
+      const nextPrimary =
+        !current.primaryOfficialImagePath &&
+          (crop.semanticCategory === 'face_front' || crop.semanticCategory === 'face_closeup')
+          ? crop.cropPath
+          : current.primaryOfficialImagePath
+
+      aiStudioRepository.upsertArtistProfile({
+        ownerUserId,
+        channelId: channel.id,
+        stageName: current.stageName || channel.name,
+        primaryOfficialImagePath: nextPrimary,
+        facialReferencePaths: nextFacial,
+        bodyReferencePaths: nextBody,
+        characterSheetAnalysis: nextReport,
+        actor: 'user',
+      })
+      return this.getArtistIdentityWorkspace(channel.id, ownerUserId)
+    }
+
+    // BandSheet recorte manual
+    const prevReport = current.bandSheetAnalysis
+    const prevCrops = prevReport?.crops ?? []
+    const nextCrops = input.replaceCropId
+      ? prevCrops.map((c) => (c.id === input.replaceCropId ? crop : c))
+      : [crop, ...prevCrops]
+    const nextReport = prevReport
+      ? {
+        ...prevReport,
+        crops: nextCrops,
+        analyzedAt: now,
+      }
+      : {
+        sheetRole: 'band_sheet' as const,
+        sourcePath,
+        sourceSha256: crop.sourceSheetSha256,
+        sourceWidth: Math.round(crop.pixelBox.width / Math.max(0.01, crop.cropBox.width)),
+        sourceHeight: Math.round(crop.pixelBox.height / Math.max(0.01, crop.cropBox.height)),
+        layoutKind: 'grid_cards' as const,
+        analysisMethod: 'manual_only' as const,
+        detectedSubjectsCount: nextCrops.length,
+        ocrUsed: false,
+        visionAiUsed: false,
+        crops: nextCrops,
+        rejectedCropsCount: 0,
+        warnings: [],
+        analyzedAt: now,
+      }
+
+    const nextBandMembers = current.bandMembers.map((m) => {
+      if (!input.memberId || m.id !== input.memberId) return m
+      if (crop.semanticCategory === 'musician_face') {
+        return { ...m, primaryImagePath: crop.cropPath, extractedFaceCropPath: crop.cropPath }
+      }
+      if (crop.semanticCategory === 'musician_body_instrument') {
+        return {
+          ...m,
+          extractedBodyInstrumentCropPath: crop.cropPath,
+          additionalReferencePaths: [...new Set([crop.cropPath, ...(m.additionalReferencePaths ?? [])])],
+        }
+      }
+      return m
+    })
+
+    const nextBandGroup =
+      crop.semanticCategory === 'band_ensemble'
+        ? [crop.cropPath, ...(current.bandGroupReferencePaths ?? [])]
+        : current.bandGroupReferencePaths
+
+    aiStudioRepository.upsertArtistProfile({
+      ownerUserId,
+      channelId: channel.id,
+      stageName: current.stageName || channel.name,
+      bandGroupReferencePaths: nextBandGroup,
+      bandMembers: nextBandMembers,
+      bandSheetAnalysis: nextReport,
+      actor: 'user',
+    })
+    return this.getArtistIdentityWorkspace(channel.id, ownerUserId)
+  }
+
+  removeExtractedSheetCrop(
+    ownerUserId: string,
+    input: RemoveExtractedSheetCropInput,
+  ): ArtistIdentityWorkspaceSnapshot {
+    const workspace = this.getArtistIdentityWorkspace(input.channelId, ownerUserId)
+    const current = workspace.profile
+
+    if (input.sheetRole === 'character_sheet' && current.characterSheetAnalysis) {
+      const target = current.characterSheetAnalysis.crops.find((c) => c.id === input.cropId)
+      const nextCrops = current.characterSheetAnalysis.crops.filter((c) => c.id !== input.cropId)
+      const targetNorm = target ? path.resolve(target.cropPath).toLowerCase() : null
+      const keepPath = (p: string) => !targetNorm || path.resolve(p).toLowerCase() !== targetNorm
+      aiStudioRepository.upsertArtistProfile({
+        ownerUserId,
+        channelId: current.channelId,
+        stageName: current.stageName,
+        primaryOfficialImagePath:
+          current.primaryOfficialImagePath && !keepPath(current.primaryOfficialImagePath)
+            ? nextCrops[0]?.cropPath ?? null
+            : current.primaryOfficialImagePath,
+        facialReferencePaths: (current.facialReferencePaths ?? []).filter(keepPath),
+        bodyReferencePaths: (current.bodyReferencePaths ?? []).filter(keepPath),
+        characterSheetAnalysis: {
+          ...current.characterSheetAnalysis,
+          crops: nextCrops,
+          detectedSubjectsCount: nextCrops.length,
+        },
+        actor: 'user',
+      })
+    } else if (input.sheetRole === 'band_sheet' && current.bandSheetAnalysis) {
+      const target = current.bandSheetAnalysis.crops.find((c) => c.id === input.cropId)
+      const nextCrops = current.bandSheetAnalysis.crops.filter((c) => c.id !== input.cropId)
+      const targetNorm = target ? path.resolve(target.cropPath).toLowerCase() : null
+      const keepPath = (p: string) => !targetNorm || path.resolve(p).toLowerCase() !== targetNorm
+      aiStudioRepository.upsertArtistProfile({
+        ownerUserId,
+        channelId: current.channelId,
+        stageName: current.stageName,
+        bandGroupReferencePaths: (current.bandGroupReferencePaths ?? []).filter(keepPath),
+        bandSheetAnalysis: {
+          ...current.bandSheetAnalysis,
+          crops: nextCrops,
+        },
+        actor: 'user',
+      })
+    }
+
+    return this.getArtistIdentityWorkspace(current.channelId, ownerUserId)
+  }
+
+  removeArtistReferenceImage(
+    ownerUserId: string,
+    input: {
+      channelId: string
+      role: UploadArtistIdentityImageInput['role']
+      localPath: string
+      memberId?: string | null
+      equipmentId?: string | null
+      explicitUserCharacterSheetReplace?: boolean
+      explicitUserBandSheetReplace?: boolean
+    },
+  ): ArtistIdentityWorkspaceSnapshot {
+    const workspace = this.getArtistIdentityWorkspace(input.channelId, ownerUserId)
+    const current = workspace.profile
+    const targetNorm = path.resolve(input.localPath).toLowerCase()
+    const keep = (p: string) => path.resolve(p).toLowerCase() !== targetNorm
+
+    if (
+      (input.role === 'character_sheet' || input.role === 'musician_character_sheet') &&
+      !input.explicitUserCharacterSheetReplace
+    ) {
+      throw new Error(
+        'CHARACTER_SHEET_REMOVE_CONFIRMATION_REQUIRED: Remover o CharacterSheet permanente exige confirmação explícita do usuário.',
+      )
+    }
+    if (
+      input.role === 'band_sheet' &&
+      !input.explicitUserBandSheetReplace &&
+      !input.explicitUserCharacterSheetReplace
+    ) {
+      throw new Error(
+        'BAND_SHEET_REMOVE_CONFIRMATION_REQUIRED: Remover a BandSheet permanente exige confirmação explícita do usuário.',
+      )
+    }
+
+    const patch: SaveArtistIdentityInput = {
+      channelId: current.channelId,
+      stageName: current.stageName,
+      formationType: current.formationType,
+      primaryOfficialImagePath:
+        input.role === 'primary_official' ? null : current.primaryOfficialImagePath,
+      permanentCharacterSheetPath:
+        input.role === 'character_sheet' ? null : current.permanentCharacterSheetPath,
+      permanentBandSheetPath:
+        input.role === 'band_sheet' ? null : current.permanentBandSheetPath,
+      explicitUserCharacterSheetReplace: input.explicitUserCharacterSheetReplace,
+      explicitUserBandSheetReplace:
+        input.explicitUserBandSheetReplace ?? input.explicitUserCharacterSheetReplace,
+      facialReferencePaths:
+        input.role === 'facial'
+          ? (current.facialReferencePaths ?? []).filter(keep)
+          : current.facialReferencePaths,
+      bodyReferencePaths:
+        input.role === 'body'
+          ? (current.bodyReferencePaths ?? []).filter(keep)
+          : current.bodyReferencePaths,
+      bandGroupReferencePaths:
+        input.role === 'band_group' || input.role === 'band_sheet'
+          ? (current.bandGroupReferencePaths ?? []).filter(keep)
+          : current.bandGroupReferencePaths,
+      facialIdentityNotes: current.facialIdentityNotes,
+      bodyAndAgeNotes: current.bodyAndAgeNotes,
+      immutablePhysicalTraits: current.immutablePhysicalTraits,
+      distinctiveMarks: current.distinctiveMarks,
+      tattoos: (current.tattoos ?? []).map((t) =>
+        input.role === 'tattoo' && t.id === input.equipmentId ? { ...t, referenceImagePath: null } : t,
+      ),
+      musicalIdentity: current.musicalIdentity,
+      wardrobePreferences: current.wardrobePreferences,
+      referenceInstruments: (current.referenceInstruments ?? []).map((eq) =>
+        input.role === 'instrument' && eq.id === input.equipmentId
+          ? { ...eq, referenceImagePath: null }
+          : eq,
+      ),
+      referenceMicrophones: (current.referenceMicrophones ?? []).map((eq) =>
+        input.role === 'microphone' && eq.id === input.equipmentId
+          ? { ...eq, referenceImagePath: null }
+          : eq,
+      ),
+      bandMembers: current.bandMembers.map((m) => {
+        if (!input.memberId || m.id !== input.memberId) return m
+        return {
+          ...m,
+          primaryImagePath: input.role === 'musician_primary' ? null : m.primaryImagePath,
+          characterSheetPath: input.role === 'musician_character_sheet' ? null : m.characterSheetPath,
+          instrumentReferenceImagePath:
+            input.role === 'instrument' ? null : m.instrumentReferenceImagePath,
+          additionalReferencePaths:
+            input.role === 'musician_additional'
+              ? (m.additionalReferencePaths ?? []).filter(keep)
+              : m.additionalReferencePaths,
+          basePhotoPaths: m.basePhotoPaths.filter(keep),
+        }
+      }),
+      durablePreferences: current.durablePreferences,
+      productionEvaluations: current.productionEvaluations,
+    }
+
+    aiStudioRepository.upsertArtistProfile({
+      ownerUserId,
+      ...patch,
+      characterSheetAnalysis:
+        input.role === 'character_sheet' ? null : current.characterSheetAnalysis,
+      bandSheetAnalysis: input.role === 'band_sheet' ? null : current.bandSheetAnalysis,
+      basePhotoPaths: current.basePhotoPaths.filter(keep),
+      actor: 'user',
+    })
+    return this.getArtistIdentityWorkspace(current.channelId, ownerUserId)
+  }
+
+  reviewArtistMemory(
+    ownerUserId: string,
+    channelId: string,
+    memoryId: string,
+    decision: 'confirmed' | 'dismissed' | 'deleted',
+  ): ArtistIdentityWorkspaceSnapshot {
+    const owner = aiStudioRepository.getMemoryOwnerUserId(memoryId)
+    if (!owner || owner !== ownerUserId) {
+      throw new Error('Memória artística não encontrada para este usuário.')
+    }
+    aiStudioRepository.reviewMemoryItem({ memoryId, ownerUserId, decision })
+    return this.getArtistIdentityWorkspace(channelId, ownerUserId)
   }
 }
 

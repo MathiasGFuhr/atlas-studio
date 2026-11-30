@@ -82,11 +82,212 @@ export type AiStudioSceneKind = 'vocal_lipsync' | 'broll'
 
 export type ResearchAccessMode = 'visual_inspected' | 'metadata_or_article_verified'
 
+export type ArtistFormationType = 'solo' | 'duo' | 'band' | 'ensemble' | 'variable'
+
+export type ArtistReferenceOrigin = 'user_official' | 'ai_generated'
+
+export type ArtistReferenceRole =
+  | 'primary_official'
+  | 'character_sheet'
+  | 'band_sheet'
+  | 'facial'
+  | 'body'
+  | 'tattoo'
+  | 'band_group'
+  | 'musician_primary'
+  | 'musician_character_sheet'
+  | 'musician_additional'
+  | 'instrument'
+  | 'microphone'
+
+export interface NormalizedSheetCropBox {
+  /** Coordenadas normalizadas (0..1) relativas às dimensões originais da prancha. */
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export type CharacterSheetSemanticCategory =
+  | 'face_front'
+  | 'face_three_quarter_left'
+  | 'face_three_quarter_right'
+  | 'face_profile_left'
+  | 'face_profile_right'
+  | 'face_closeup'
+  | 'face_expression'
+  | 'detail_eyes'
+  | 'detail_beard'
+  | 'detail_skin'
+  | 'detail_hair'
+  | 'tattoo_neck'
+  | 'tattoo_right_arm'
+  | 'tattoo_left_arm'
+  | 'tattoo_other'
+  | 'body_front'
+  | 'body_side'
+  | 'body_back'
+  | 'body_full'
+  | 'band_ensemble'
+  | 'musician_face'
+  | 'musician_body_instrument'
+  | 'unclassified'
+
+export interface ExtractedSheetCropItem {
+  id: string
+  kind:
+    | 'singer_pose'
+    | 'singer_face_closeup'
+    | 'band_ensemble_clean'
+    | 'musician_face_portrait'
+    | 'musician_body_instrument'
+  /** Categoria semântica fina da região extraída (rosto frontal, 3/4, perfil, olhos, barba, cabelo, tatuagens, corpo etc.). */
+  semanticCategory?: CharacterSheetSemanticCategory
+  /** Título da seção de origem detectada na prancha (ex.: ROSTO - VISTAS, DETALHES, TATUAGENS - BRAÇOS). */
+  sectionLabel?: string | null
+  label: string
+  sourceSheetRole: 'character_sheet' | 'band_sheet'
+  sourceSheetPath: string
+  sourceSheetSha256: string
+  cropPath: string
+  cropBox: NormalizedSheetCropBox
+  pixelBox: { x: number; y: number; width: number; height: number }
+  /** Origem do recorte: semântico local, visão multimodal IA ou seleção manual do usuário. */
+  origin?: 'auto_semantic' | 'auto_vision_ai' | 'manual_user_crop'
+  /** Confiança semântica estimada (0..1). */
+  confidence?: number
+  /** Resultado da validação pré-geração (recortes rejeitados nunca vão para o Google Flow). */
+  validationStatus?: 'validated' | 'warning' | 'rejected'
+  validationNotes?: string[]
+  ocrHeaderText?: string | null
+  ocrCaptionText?: string | null
+  memberId?: string | null
+  detectedName?: string | null
+  detectedRole?: string | null
+  detectedInstrument?: string | null
+  extractedAt: string
+}
+
+export interface ArtistSheetInterpretationReport {
+  sheetRole: 'character_sheet' | 'band_sheet'
+  sourcePath: string
+  sourceSha256: string
+  sourceWidth: number
+  sourceHeight: number
+  layoutKind:
+    | 'editorial_grid'
+    | 'horizontal_poses'
+    | 'split_ensemble_and_portraits'
+    | 'horizontal_musicians_row'
+    | 'grid_cards'
+    | 'single_subject'
+  analysisMethod?: 'layout_ocr_semantic' | 'hybrid_vision_ai' | 'manual_only'
+  detectedSubjectsCount: number
+  ocrUsed: boolean
+  visionAiUsed?: boolean
+  crops: ExtractedSheetCropItem[]
+  rejectedCropsCount?: number
+  rejectedCrops?: ExtractedSheetCropItem[]
+  warnings: string[]
+  analyzedAt: string
+}
+
+export interface ArtistReferenceAssetRecord {
+  id: string
+  role: ArtistReferenceRole
+  label: string
+  localPath: string
+  sha256?: string | null
+  width?: number | null
+  height?: number | null
+  fileSize?: number | null
+  origin: ArtistReferenceOrigin
+  /** Quanto menor o número, maior a prioridade. Referências oficiais do usuário sempre precedem imagens de IA. */
+  priorityRank: number
+  /** CharacterSheets permanentes têm trava obrigatória contra substituição automática. */
+  lockedFromAutoReplace: boolean
+  memberId?: string | null
+  equipmentId?: string | null
+  notes?: string
+  addedAt: string
+  replacedAt?: string | null
+}
+
+export interface ArtistTattooSpec {
+  id: string
+  description: string
+  anatomicalLocation: string
+  anatomicalSide: 'left' | 'right' | 'center' | 'bilateral'
+  visibilityNotes?: string
+  /** Invariante de continuidade: nunca espelhar horizontalmente quando houver tatuagens cadastradas. */
+  neverMirror: boolean
+  referenceImagePath?: string | null
+}
+
+export interface ArtistMusicalIdentity {
+  genres: string[]
+  vocalProfile: string
+  artisticPersona: string
+  visualSignature: string
+  avoidVisualElements: string[]
+}
+
+export interface ArtistWardrobePreferences {
+  preferredStyles: string[]
+  preferredFabricsAndPalette: string[]
+  avoidStyles: string[]
+  notes: string
+}
+
+export interface ArtistEquipmentReference {
+  id: string
+  kind: 'instrument' | 'microphone'
+  name: string
+  category: string
+  description: string
+  ownerRole?: string
+  referenceImagePath?: string | null
+  isPrimary?: boolean
+  notes?: string
+}
+
+export interface ArtistProductionEvaluation {
+  id: string
+  projectId?: string | null
+  runId?: string | null
+  productionTitle: string
+  wardrobeSummary: string
+  scenarioSummary?: string
+  rating?: number | null
+  notes: string
+  createdAt: string
+}
+
 export interface ArtistBandMember {
   id: string
   name: string
+  /** Função musical (ex.: Guitarrista, Baterista, Violonista, Baixista, Dupla vocal). */
+  musicalRole?: string
+  /** Mantido sincronizado com `officialInstrument` para compatibilidade legada. */
   instrument: string
+  officialInstrument?: string
+  instrumentReferenceImagePath?: string | null
+  primaryImagePath?: string | null
+  characterSheetPath?: string | null
+  characterSheetLocked?: boolean
+  /** Recorte facial limpo (sem barras de texto) extraído automaticamente da BandSheet. */
+  extractedFaceCropPath?: string | null
+  /** Recorte de corpo + instrumento extraído automaticamente da BandSheet. */
+  extractedBodyInstrumentCropPath?: string | null
+  /** Índice posicional (da esquerda para a direita) na BandSheet original. */
+  sheetSlotIndex?: number | null
+  physicalCharacteristics?: string
+  tattoos?: ArtistTattooSpec[]
+  wardrobePreferences?: string
+  /** Mantido sincronizado com imagem principal, CharacterSheet e referências adicionais para compatibilidade legada. */
   basePhotoPaths: string[]
+  additionalReferencePaths?: string[]
+  activeInDefaultLineup?: boolean
   notes?: string
 }
 
@@ -95,14 +296,118 @@ export interface ArtistIdentityProfile {
   ownerUserId: string
   channelId: string
   stageName: string
+  formationType?: ArtistFormationType
+  /** Imagem principal oficial do artista (opcional quando já há CharacterSheet consolidado; prioridade absoluta sobre IA). */
+  primaryOfficialImagePath?: string | null
+  /** Prancha consolidada oficial do cantor (nome sugerido: CharacterSheet.png; função definida pelo cadastro, nunca auto-substituída). */
+  permanentCharacterSheetPath?: string | null
+  permanentCharacterSheetLocked?: boolean
+  permanentCharacterSheetHistory?: ArtistReferenceAssetRecord[]
+  /** Prancha consolidada oficial da banda (nome sugerido: BandSheet.png; função definida pelo cadastro, nunca auto-substituída). */
+  permanentBandSheetPath?: string | null
+  permanentBandSheetLocked?: boolean
+  permanentBandSheetHistory?: ArtistReferenceAssetRecord[]
+  /** Resultado da interpretação automática da prancha do cantor (recortes limpos sem alterar o original). */
+  characterSheetAnalysis?: ArtistSheetInterpretationReport | null
+  /** Resultado da interpretação automática da prancha da banda (recortes individuais + visão de conjunto limpa + OCR). */
+  bandSheetAnalysis?: ArtistSheetInterpretationReport | null
+  /** Figurinos presentes nas pranchas oficiais NÃO são permanentes — o figurinista cria looks novos por produção. */
+  referenceWardrobeIsPermanent?: false
+  facialReferencePaths?: string[]
+  bodyReferencePaths?: string[]
+  bandGroupReferencePaths?: string[]
   facialIdentityNotes: string
   bodyAndAgeNotes: string
+  /** Características físicas imutáveis consolidadas. */
+  immutablePhysicalTraits?: string
   distinctiveMarks: string
+  tattoos?: ArtistTattooSpec[]
+  musicalIdentity?: ArtistMusicalIdentity
+  wardrobePreferences?: ArtistWardrobePreferences
+  referenceInstruments?: ArtistEquipmentReference[]
+  referenceMicrophones?: ArtistEquipmentReference[]
+  officialReferenceAssets?: ArtistReferenceAssetRecord[]
+  productionEvaluations?: ArtistProductionEvaluation[]
   basePhotoPaths: string[]
   bandMembers: ArtistBandMember[]
   durablePreferences: string[]
   createdAt: string
   updatedAt: string
+}
+
+export type FlowReferenceIngredientType =
+  | 'singer_character_sheet'
+  | 'singer_primary_official'
+  | 'singer_face_reinforcement'
+  | 'musician_character_sheet'
+  | 'musician_body_instrument_crop'
+  | 'musician_face_reinforcement'
+  | 'band_sheet_consolidated'
+  | 'official_instrument'
+  | 'official_microphone'
+  | 'singer_production_look'
+  | 'singer_production_sheet'
+  | 'musician_production_look'
+  | 'band_ensemble_production'
+  | 'stage_wide_master'
+  | 'scenario_primary'
+  | 'scenario_perspective'
+  | 'production_microphone_or_prop'
+  | 'edit_base_version'
+  | 'other_derived'
+
+export interface SentFlowReferenceAuditEntry {
+  refId: string
+  /** Alias explícito vinculado no prompt do Google Flow (ex.: [cantor], [cantor_character_sheet], [microfone]). */
+  alias?: string
+  label: string
+  /** Nome exato do arquivo de referência utilizado/enviado. */
+  fileName?: string
+  /** Tipo semântico na hierarquia de referências (CharacterSheet, BandSheet, look da produção, reforço facial, etc.). */
+  ingredientType?: FlowReferenceIngredientType
+  sourceRole: string
+  origin: ArtistReferenceOrigin | 'project_derived'
+  /** Prioridade aplicada pelo seletor hierárquico (1 = mais alta). */
+  hierarchyPriority?: number
+  /** Indica se este ingrediente representa identidade oficial obrigatória (nunca descartável silenciosamente). */
+  mandatoryOfficialIdentity?: boolean
+  /** Justificativa auditável da seleção deste ingrediente. */
+  selectionReason?: string
+  belongsToChannelId: string | null
+  originalPath: string
+  originalSha256: string
+  dispatchedPath: string
+  dispatchedSha256: string
+  usedCdpDerivative: boolean
+}
+
+export interface AiStudioDeferredFlowReferenceEntry {
+  refId: string
+  label: string
+  fileName: string
+  ingredientType: FlowReferenceIngredientType
+  origin: ArtistReferenceOrigin | 'project_derived'
+  originalPath: string
+  deferReason: string
+  mandatoryOfficialIdentity: boolean
+}
+
+export interface AiStudioGenerationReferenceAuditRecord {
+  id: string
+  ownerUserId: string
+  projectId: string
+  runId: string
+  channelId: string | null
+  artistProfileId: string | null
+  requestId: string
+  targetKind: 'reference_image' | 'scene_frame'
+  targetRefOrSceneId: string
+  provider: string
+  referencesSent: SentFlowReferenceAuditEntry[]
+  crossArtistCheckPassed: boolean
+  officialPriorityEnforced: boolean
+  missingMandatoryWarnings: string[]
+  createdAt: string
 }
 
 export interface ResearchReferenceRecord {
@@ -157,13 +462,24 @@ export interface VisualBibleDocument {
   runId: string
   projectId: string
   version: number
+  /** Resumo detalhado do conceito visual / direção de arte da produção. */
+  visualConceptSummary?: string
   geographyAndFloorPlan: string
   materialsAndPalette: string[]
   lightingDirection: string
   plausibleOpticsAndFramings: string[]
   wardrobeByRole: Record<string, string>
+  /** Especificação do microfone personalizado e regras de posicionamento sem obstrução labial. */
+  microphoneSpec?: string
+  /** Auditoria de instrumentos da faixa vs músicos oficialmente cadastrados na BandSheet. */
+  instrumentsAndLineupNote?: string
   stagePositionsRule: string
   cameraRules: string[]
+  /** Regras obrigatórias de continuidade visual desta produção. */
+  continuityRules?: string[]
+  /** Estimativa de créditos Google Flow para gerar todas as referências planejadas (0 gasto até autorização). */
+  estimatedReferenceCreditsTotal?: number | null
+  plannedReferencesCount?: number
   lockedReferenceIds: string[]
   approvedBy: 'user' | 'delegated_ai' | null
   createdAt: string

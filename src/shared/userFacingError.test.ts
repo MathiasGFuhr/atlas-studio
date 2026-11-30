@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   extractErrorMessage,
+  formatAiStudioUserFacingError,
   stripTechnicalErrorWrappers,
   toUserFacingError,
 } from './userFacingError'
@@ -45,5 +46,39 @@ describe('toUserFacingError', () => {
     const result = toUserFacingError(long)
     expect(result.endsWith('…')).toBe(true)
     expect(result.length).toBeLessThanOrEqual(180)
+  })
+})
+
+describe('formatAiStudioUserFacingError', () => {
+  it('remove wrapper IPC bruto do Electron e códigos internos mantendo diagnóstico claro em português', () => {
+    const raw =
+      "Error invoking remote method 'aiStudio:resumeSceneFrameBatch': Error: FLOW_ACCOUNT_LIVE_VALIDATION_REQUIRED: Não foi possível validar ao vivo modelos, benefícios e custos da conta Google Flow antes de continuar (Etapa \"Descoberta de modelos e custos\": tempo limite excedido)."
+    const formatted = formatAiStudioUserFacingError(raw)
+    expect(formatted).not.toMatch(/Error invoking remote method/i)
+    expect(formatted).not.toContain('FLOW_ACCOUNT_LIVE_VALIDATION_REQUIRED')
+    expect(formatted).toContain('Não foi possível validar ao vivo modelos')
+    expect(formatted).toContain('Descoberta de modelos e custos')
+  })
+
+  it('remove códigos internos entre parênteses/colchetes e traduz erros de transporte em inglês', () => {
+    const domLegacy =
+      'Lote pausado por indisponibilidade da sessão Google Flow (GOOGLE_FLOW_DOM_SELECTOR_INCOMPATIBLE): Atualização de seletores detectada.'
+    const formattedDom = formatAiStudioUserFacingError(domLegacy)
+    expect(formattedDom).not.toContain('GOOGLE_FLOW_DOM_SELECTOR_INCOMPATIBLE')
+    expect(formattedDom).toContain('Lote pausado')
+
+    const fetchErr = formatAiStudioUserFacingError(
+      "Error invoking remote method 'aiStudio:getFlowAccountCapabilities': Error: fetch failed",
+    )
+    expect(fetchErr).not.toMatch(/Error invoking remote method|fetch failed/i)
+    expect(fetchErr).toMatch(/FlowPilot/i)
+
+    const abortErr = formatAiStudioUserFacingError('AbortError: This operation was aborted')
+    expect(abortErr).not.toMatch(/AbortError/i)
+    expect(abortErr).toMatch(/tempo limite/i)
+
+    const busyErr = formatAiStudioUserFacingError('job_running')
+    expect(busyErr).not.toContain('job_running')
+    expect(busyErr).toMatch(/FlowPilot/i)
   })
 })

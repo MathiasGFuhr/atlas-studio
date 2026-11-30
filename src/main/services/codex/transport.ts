@@ -1,10 +1,14 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { CodexStatus } from '../../../shared/types'
 import { logger } from '../logging/logger'
+import {
+  killProcessTreeSilently,
+  silentProcessManager,
+} from '../process/SilentProcessManager'
 
 export type CodexTransportMode = 'app-server' | 'cli-exec' | 'unavailable'
 
@@ -46,11 +50,8 @@ async function resolveCodexBinary(): Promise<string | null> {
 
   for (const candidate of candidates) {
     if (candidate === 'codex') {
-      const which = await runCapture(process.platform === 'win32' ? 'where' : 'which', ['codex'], 3000)
-      if (which.code === 0) {
-        const first = which.stdout.split(/\r?\n/).map((l) => l.trim()).find(Boolean)
-        if (first) return first
-      }
+      const found = await silentProcessManager.findExecutableOnPath(['codex'], { timeoutMs: 3000 })
+      if (found) return found
       continue
     }
     if (existsSync(candidate)) return candidate
@@ -155,32 +156,24 @@ async function runCliExec(options: {
 
   try {
     const stdout = await new Promise<string>((resolve, reject) => {
-      const child = spawn(options.binaryPath, args, {
+      const handle = silentProcessManager.spawnManaged({
+        command: options.binaryPath,
+        args,
         cwd: options.cwd,
         env: { ...process.env },
-        windowsHide: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        category: 'codex',
+        label: `Codex Exec (${options.model?.trim() || 'padrão'})`,
+        agentOrService: 'Codex CLI',
+        stageLabel: 'Gerando resposta com Codex em segundo plano...',
       })
+      const child = handle.child as ChildProcessWithoutNullStreams
 
       let stdoutBuf = ''
       let stderrBuf = ''
       let settled = false
       const killTree = () => {
-        try {
-          if (process.platform === 'win32' && child.pid) {
-            spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
-              windowsHide: true,
-              stdio: 'ignore',
-            })
-          } else {
-            child.kill('SIGTERM')
-          }
-        } catch {
-          try {
-            child.kill()
-          } catch {
-            /* ignore */
-          }
-        }
+        handle.cancel('Cancelado ou tempo limite atingido.')
       }
       const finish = (err?: Error) => {
         if (settled) return
@@ -286,12 +279,18 @@ async function runAppServerTurn(options: {
   signal?: AbortSignal
 }): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn(options.binaryPath, ['app-server'], {
+    const handle = silentProcessManager.spawnManaged({
+      command: options.binaryPath,
+      args: ['app-server'],
       cwd: options.cwd,
       env: { ...process.env },
-      windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
-    }) as ChildProcessWithoutNullStreams
+      category: 'codex',
+      label: 'Codex App Server Turn',
+      agentOrService: 'Codex CLI',
+      stageLabel: 'Executando turno Codex em segundo plano...',
+    })
+    const child = handle.child as ChildProcessWithoutNullStreams
 
     let buffer = ''
     let finalText = ''
@@ -306,11 +305,7 @@ async function runAppServerTurn(options: {
         appServerTimer = null
       }
       options.signal?.removeEventListener('abort', onAbort)
-      try {
-        child.kill()
-      } catch {
-        /* ignore */
-      }
+      killProcessTreeSilently(child.pid, child)
       if (err) reject(err)
       else resolve(finalText.trim())
     }
@@ -403,36 +398,19 @@ async function runAppServerTurn(options: {
   })
 }
 
-function runCapture(
+async function runCapture(
   command: string,
   args: string[],
   timeoutMs: number,
 ): Promise<{ code: number | null; stdout: string; stderr: string }> {
-  return new Promise((resolve) => {
-    const child = spawn(command, args, {
-      windowsHide: true,
-      shell: process.platform === 'win32' && command === 'where',
-    })
-    let stdout = ''
-    let stderr = ''
-    const timer = setTimeout(() => {
-      child.kill()
-      resolve({ code: null, stdout, stderr })
-    }, timeoutMs)
-
-    child.stdout?.on('data', (b: Buffer) => {
-      stdout += b.toString('utf8')
-    })
-    child.stderr?.on('data', (b: Buffer) => {
-      stderr += b.toString('utf8')
-    })
-    child.on('error', () => {
-      clearTimeout(timer)
-      resolve({ code: 1, stdout, stderr })
-    })
-    child.on('close', (code) => {
-      clearTimeout(timer)
-      resolve({ code, stdout, stderr })
-    })
+  const res = await silentProcessManager.runManaged({
+    command,
+    args,
+    timeoutMs,
+    category: 'codex',
+    label: `Codex Probe (${args[0] || command})`,
+    agentOrService: 'Codex CLI',
+    trackInMonitor: false,
   })
+  return { code: res.code, stdout: res.stdout, stderr: res.stderr }
 }

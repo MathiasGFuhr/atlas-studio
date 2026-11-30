@@ -4,6 +4,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { BrowserWindow } from 'electron'
+import { silentProcessManager } from '../process/SilentProcessManager'
+import type { InternalProcessCategory } from '../../../shared/processSupervisor'
 import type {
   AnalyzeQuickPromptRequest,
   AnalyzeQuickPromptResult,
@@ -1383,25 +1385,7 @@ export class AntigravityService {
   }
 
   private findInPath(): Promise<string | null> {
-    const cmd = process.platform === 'win32' ? 'where' : 'which'
-    return new Promise((resolve) => {
-      const child = spawn(cmd, ['agy'], {
-        windowsHide: true,
-        shell: process.platform === 'win32',
-      })
-      let stdout = ''
-      child.stdout?.on('data', (b: Buffer) => {
-        stdout += b.toString('utf8')
-      })
-      child.on('error', () => resolve(null))
-      child.on('close', (code) => {
-        if (code === 0) {
-          resolve(stdout.split(/\r?\n/).map((line) => line.trim()).find(Boolean) || null)
-        } else {
-          resolve(null)
-        }
-      })
-    })
+    return silentProcessManager.findExecutableOnPath(['agy'])
   }
 
   private async readVersion(binary: string): Promise<string | null> {
@@ -1461,46 +1445,58 @@ export class AntigravityService {
     }
   }
 
-  private runAgy(
+  private describeAgyInvocation(args: string[]): {
+    category: InternalProcessCategory
+    label: string
+    trackInMonitor: boolean
+  } {
+    const first = (args[0] || '').toLowerCase()
+    const joined = args.join(' ').toLowerCase()
+    if (first === '--version' || first === 'models' || first === '--help') {
+      return { category: 'antigravity', label: `Antigravity CLI (${first})`, trackInMonitor: false }
+    }
+    if (first === 'mcp') {
+      return { category: 'mcp', label: `Antigravity MCP (${args[1] || 'config'})`, trackInMonitor: true }
+    }
+    if (joined.includes('visual-qc') || joined.includes('reference-qc')) {
+      return { category: 'qc_agent', label: 'Antigravity · QC Visual IA', trackInMonitor: true }
+    }
+    if (joined.includes('art-direction')) {
+      return { category: 'antigravity', label: 'Antigravity · Direção de Arte', trackInMonitor: true }
+    }
+    if (joined.includes('concept')) {
+      return { category: 'antigravity', label: 'Antigravity · Conceitos Criativos', trackInMonitor: true }
+    }
+    if (joined.includes('sheet-vision')) {
+      return { category: 'antigravity', label: 'Antigravity · Análise Semântica de Prancha', trackInMonitor: true }
+    }
+    if (joined.includes('responda exatamente: ok')) {
+      return { category: 'antigravity', label: 'Antigravity · Verificação de Sessão', trackInMonitor: false }
+    }
+    return { category: 'antigravity', label: 'Antigravity · Agente IA', trackInMonitor: true }
+  }
+
+  private async runAgy(
     binary: string,
     args: string[],
     timeoutMs: number,
     cwd?: string,
   ): Promise<{ code: number | null; stdout: string; stderr: string }> {
-    return new Promise((resolve) => {
-      const child = spawn(binary, args, {
-        windowsHide: true,
-        cwd: cwd || os.homedir(),
-        env: this.agyEnv(),
-      })
-      let stdout = ''
-      let stderr = ''
-      let done = false
-      const finish = (code: number | null) => {
-        if (done) return
-        done = true
-        resolve({ code, stdout, stderr })
-      }
-      child.stdout?.on('data', (b: Buffer) => {
-        stdout += b.toString('utf8')
-      })
-      child.stderr?.on('data', (b: Buffer) => {
-        stderr += b.toString('utf8')
-      })
-      child.on('error', (error) => {
-        stderr += error.message
-        finish(1)
-      })
-      child.on('close', (code) => finish(code))
-      setTimeout(() => {
-        try {
-          child.kill()
-        } catch {
-          /* ignore */
-        }
-        finish(1)
-      }, timeoutMs)
+    const meta = this.describeAgyInvocation(args)
+    const res = await silentProcessManager.runManaged({
+      command: binary,
+      args,
+      cwd: cwd || os.homedir(),
+      env: this.agyEnv(),
+      timeoutMs,
+      category: meta.category,
+      label: meta.label,
+      agentOrService: 'Antigravity CLI',
+      stageLabel: 'Executando agente em segundo plano...',
+      trackInMonitor: meta.trackInMonitor,
+      maxCaptureChars: 2 * 1024 * 1024,
     })
+    return { code: res.code, stdout: res.stdout, stderr: res.stderr }
   }
 
   private buildStatus(partial: Partial<AntigravityStatus> & { authState: AntigravityStatus['authState'] }): AntigravityStatus {

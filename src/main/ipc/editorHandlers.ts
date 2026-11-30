@@ -146,7 +146,10 @@ function safeFileName(name: string): string {
   return printable.replace(/[<>:"/\\|?*]/g, ' ').replace(/\s+/g, ' ').trim() || 'video'
 }
 
+let editorHandlersRegistered = false
+
 export function registerEditorHandlers(getMainWindow: () => BrowserWindow | null) {
+  if (editorHandlersRegistered) return
   onEditorAssetChanged((asset) => {
     const win = getMainWindow()
     if (win && !win.isDestroyed()) win.webContents.send(IPC.editor.assetChanged, asset)
@@ -486,6 +489,8 @@ export function registerEditorHandlers(getMainWindow: () => BrowserWindow | null
       reservedShortPaths.delete(reservedKey)
     }
   })
+
+  editorHandlersRegistered = true
 }
 
 function resolveEditorProjectFolder(project: EditorProject): string {

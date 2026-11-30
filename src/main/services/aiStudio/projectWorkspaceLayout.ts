@@ -10,6 +10,31 @@ export interface ProjectWorkspacePaths {
 }
 
 /**
+ * Gera um diretório isolado determinístico dentro do `userData` do perfil ativo
+ * para produções criadas pela interface sem pasta manual pré-selecionada.
+ */
+export function buildDefaultAiStudioProjectDir(
+  userDataDir: string,
+  projectId: string,
+  projectName: string,
+): string {
+  const slug =
+    projectName
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 42) || 'producao'
+  const shortId =
+    projectId
+      .replace(/[^a-zA-Z0-9]/g, '')
+      .slice(0, 8)
+      .toLowerCase() || 'proj'
+  return path.join(path.resolve(userDataDir), 'ai-studio-projects', `${slug}-${shortId}`)
+}
+
+/**
  * Inicializa a árvore 01_Audio..10_Controle apenas para produções novas do AI Studio,
  * sem alterar nem mover arquivos na raiz de projetos manuais existentes.
  */

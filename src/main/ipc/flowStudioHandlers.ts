@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import { BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { IPC } from '../../shared/types'
+import { triggerFlowAccountCapabilitiesRefresh } from './aiStudioHandlers'
 import type { FlowBridgeCommand, FlowSceneStatus } from '../../shared/flowStudio'
 import type {
   FlowBatchImportEntry,
@@ -20,7 +21,10 @@ import { flowStudioRepository } from '../repositories/flowStudioRepository'
 import { flowStudioService, resolveFlowExtensionDir } from '../services/flow'
 import { flowVideoQueueService } from '../services/flow/video/FlowVideoQueueService'
 
+let flowStudioHandlersRegistered = false
+
 export function registerFlowStudioHandlers() {
+  if (flowStudioHandlersRegistered) return
   ipcMain.handle(IPC.flowStudio.getStatus, () => flowStudioService.getStatus())
 
   ipcMain.handle(IPC.flowStudio.regenerateToken, () => flowStudioService.regenerateToken())
@@ -208,11 +212,17 @@ export function registerFlowStudioHandlers() {
   ipcMain.handle(IPC.flowVideo.stopFlowPilot, () =>
     flowVideoQueueService.stopFlowPilotService(),
   )
-  ipcMain.handle(IPC.flowVideo.openFlowLogin, () =>
-    flowVideoQueueService.openFlowPilotLogin(),
-  )
+  ipcMain.handle(IPC.flowVideo.openFlowLogin, async () => {
+    const res = await flowVideoQueueService.openFlowPilotLogin()
+    triggerFlowAccountCapabilitiesRefresh('account_switch', true)
+    return res
+  })
 
-  ipcMain.handle(IPC.flowVideo.runDoctor, () => flowVideoQueueService.runFlowPilotDoctor())
+  ipcMain.handle(IPC.flowVideo.runDoctor, async () => {
+    const res = await flowVideoQueueService.runFlowPilotDoctor()
+    triggerFlowAccountCapabilitiesRefresh('account_switch', true)
+    return res
+  })
   ipcMain.handle(IPC.flowVideo.runSelftest, () => flowVideoQueueService.runFlowPilotSelftest())
   ipcMain.handle(IPC.flowVideo.listFlowProjects, () => flowVideoQueueService.listFlowPilotProjects())
   ipcMain.handle(IPC.flowVideo.getCredits, (_e, readFlowBalance?: boolean) =>
@@ -505,4 +515,6 @@ export function registerFlowStudioHandlers() {
     (_e, input: { projectId: string; assetId: string }) =>
       flowVideoQueueService.purgeAsset(input.projectId, input.assetId),
   )
+
+  flowStudioHandlersRegistered = true
 }

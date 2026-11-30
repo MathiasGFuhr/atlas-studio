@@ -48,6 +48,113 @@ function clampMessage(text: string, maxLength: number): string {
   return `${text.slice(0, maxLength - 1).trimEnd()}…`
 }
 
+const KNOWN_AI_STUDIO_CODE_RE =
+  /^\[?([A-Z][A-Z0-9_]{3,})\]?\s*[:\-–—]\s*/
+const INLINE_MACHINE_CODE_RE =
+  /\s*(?:\(([A-Z][A-Z0-9_]{5,})\)|\[([A-Z][A-Z0-9_]{5,})\])/g
+
+const AI_STUDIO_CODE_FALLBACKS: Record<string, string> = {
+  FLOW_ACCOUNT_LIVE_VALIDATION_REQUIRED:
+    'Não foi possível validar ao vivo os modelos, benefícios e custos da conta Google Flow via FlowPilot. Verifique a conexão e tente novamente.',
+  GOOGLE_FLOW_DOM_SELECTOR_INCOMPATIBLE:
+    'A interface do Google Flow não respondeu aos seletores esperados. A geração foi interrompida com segurança sem consumir créditos.',
+  FLOW_SESSION_NOT_AUTHENTICATED:
+    'A sessão do Google Flow não está autenticada no navegador do FlowPilot. Faça login novamente e tente retomar.',
+  FLOW_SESSION_BUSY:
+    'O FlowPilot está concluindo outra tarefa no navegador Google Flow. O Atlas aguardará a liberação automaticamente.',
+  FLOW_SELFTEST_TRANSIENT_ERROR:
+    'Falha temporária de comunicação ao verificar o Google Flow. O Atlas tentará reconectar automaticamente.',
+  FLOWPILOT_START_FAILED:
+    'Não foi possível iniciar o serviço local FlowPilot. Verifique se ele está configurado corretamente e tente novamente.',
+  FLOWPILOT_SERVICE_UNAVAILABLE:
+    'O serviço local FlowPilot não respondeu no momento. Verifique se o FlowPilot está ativo e tente novamente.',
+  FLOW_VIDEO_POLL_TIMEOUT:
+    'A geração de vídeo no Google Flow demorou mais que o esperado. O resultado remoto foi preservado para reconciliação sem duplicar.',
+  FLOW_GENERATION_TIMEOUT_EXISTS_IN_FLOW:
+    'O tempo de espera no FlowPilot expirou, mas a geração já foi enviada ao Google Flow e está em reconciliação automática sem duplicação.',
+  FLOW_REMOTE_JOB_CONFIRMED_NOT_FOUND:
+    'Confirmado que o job anterior não existe no Google Flow; a cena foi liberada para reenvio seguro.',
+  FLOW_REMOTE_JOB_FAILED:
+    'O job remoto falhou definitivamente no Google Flow; a cena foi liberada para nova tentativa segura.',
+  UNCERTAIN_REMOTE_JOB_NEEDS_RECONCILIATION:
+    'Aguardando confirmação do estado real do job anterior no Google Flow para evitar geração duplicada.',
+  FREE_MODALITY_BECAME_PAID:
+    'A modalidade gratuita selecionada passou a cobrar créditos nesta conta. O lote foi pausado automaticamente sem consumir créditos.',
+  FREE_MODALITY_UNAVAILABLE:
+    'A modalidade gratuita configurada não está disponível nesta conta Google Flow no momento.',
+  PROVIDER_COST_NOT_IDENTIFIED:
+    'Não foi possível confirmar o custo real em créditos deste modelo na conta Google Flow. A execução foi pausada com segurança.',
+  INSUFFICIENT_PROVIDER_BALANCE:
+    'Saldo insuficiente de créditos na conta Google Flow conectada para esta geração.',
+}
+
+/**
+ * Formata erros da camada AI Studio / FlowPilot para exibição amigável em português,
+ * removendo wrappers IPC brutos do Electron (`Error invoking remote method ...`)
+ * e códigos técnicos internos sem perder o diagnóstico útil.
+ */
+export function formatAiStudioUserFacingError(
+  error: unknown,
+  fallback: string = 'Não foi possível concluir a operação no Clipe com IA. Tente novamente.',
+  maxLength = 320,
+): string {
+  const raw = extractErrorMessage(error)
+  if (!raw.trim()) return fallback
+
+  let cleaned = stripTechnicalErrorWrappers(raw)
+  if (!cleaned) return fallback
+
+  let detectedCode: string | null = null
+  const codeMatch = KNOWN_AI_STUDIO_CODE_RE.exec(cleaned)
+  if (codeMatch) {
+    detectedCode = codeMatch[1] ?? null
+    cleaned = cleaned.slice(codeMatch[0].length).trim()
+  }
+
+  // Remove códigos internos em caixa alta entre parênteses/colchetes que poluam a leitura do usuário
+  cleaned = cleaned.replace(INLINE_MACHINE_CODE_RE, (full, p1?: string, p2?: string) => {
+    const code = p1 || p2 || ''
+    if (!detectedCode && code) detectedCode = code
+    return ''
+  })
+  cleaned = cleaned.replace(/\s{2,}/g, ' ').replace(/\s+([.,;:])/g, '$1').trim()
+
+  // Traduz falhas técnicas de rede/transporte em inglês para português claro
+  if (/\bfetch failed\b|ECONNREFUSED/i.test(cleaned)) {
+    return clampMessage(
+      'Não foi possível se comunicar com o serviço local FlowPilot. Aguarde alguns instantes ou verifique se o FlowPilot está ativo.',
+      maxLength,
+    )
+  }
+  if (/\bAbortError\b|This operation was aborted|ETIMEDOUT/i.test(cleaned)) {
+    return clampMessage(
+      'A comunicação com o Google Flow via FlowPilot excedeu o tempo limite. O Atlas preserva todo o progresso — tente retomar em instantes.',
+      maxLength,
+    )
+  }
+  if (/\bjob_running\b/i.test(cleaned)) {
+    return clampMessage(
+      AI_STUDIO_CODE_FALLBACKS.FLOW_SESSION_BUSY,
+      maxLength,
+    )
+  }
+  if (/\bsigned_out\b/i.test(cleaned)) {
+    return clampMessage(
+      AI_STUDIO_CODE_FALLBACKS.FLOW_SESSION_NOT_AUTHENTICATED,
+      maxLength,
+    )
+  }
+
+  if (!cleaned || looksLikeTechnicalNoise(cleaned)) {
+    if (detectedCode && AI_STUDIO_CODE_FALLBACKS[detectedCode]) {
+      return clampMessage(AI_STUDIO_CODE_FALLBACKS[detectedCode], maxLength)
+    }
+    return fallback
+  }
+
+  return clampMessage(cleaned, maxLength)
+}
+
 /**
  * Converte qualquer erro (incl. wrappers IPC do Electron) em texto seguro para UI.
  */

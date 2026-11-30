@@ -1,9 +1,13 @@
-import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import crypto from 'node:crypto'
 import { existsSync, readdirSync } from 'node:fs'
 import path from 'node:path'
 import { shell, type BrowserWindow } from 'electron'
 import { EventEmitter } from 'node:events'
+import {
+  killProcessTreeSilently,
+  silentProcessManager,
+} from '../process/SilentProcessManager'
 import type {
   CodexAuthState,
   CodexAccountInfo,
@@ -322,12 +326,17 @@ export class CodexRuntimeManager extends EventEmitter {
     }
 
     return new Promise<CodexLoginStartResult>((resolve, reject) => {
-      const child = spawn(this.binaryPath!, args, {
-        windowsHide: true,
+      const handle = silentProcessManager.spawnManaged({
+        command: this.binaryPath!,
+        args,
         stdio: ['ignore', 'pipe', 'pipe'],
         env: { ...process.env },
-        shell: false,
+        category: 'codex',
+        label: 'Codex CLI — Autenticação ChatGPT',
+        agentOrService: 'Codex CLI',
+        stageLabel: 'Aguardando vinculação no navegador...',
       })
+      const child = handle.child
 
       this.loginProcess = child
       let stdout = ''
@@ -540,11 +549,17 @@ export class CodexRuntimeManager extends EventEmitter {
     if (!this.binaryPath) throw new Error('Codex binary not found')
 
     return new Promise((resolve, reject) => {
-      const child = spawn(this.binaryPath!, ['app-server'], {
-        windowsHide: true,
+      const handle = silentProcessManager.spawnManaged({
+        command: this.binaryPath!,
+        args: ['app-server'],
         stdio: ['pipe', 'pipe', 'pipe'],
         env: { ...process.env },
+        category: 'codex',
+        label: 'Codex App Server (JSON-RPC)',
+        agentOrService: 'Codex CLI',
+        stageLabel: 'Servidor local Codex ativo em segundo plano',
       })
+      const child = handle.child as ChildProcessWithoutNullStreams
 
       this.appServerProcess = child
       this.buffer = ''
@@ -701,22 +716,7 @@ export class CodexRuntimeManager extends EventEmitter {
 
   private killLoginProcess(): void {
     if (!this.loginProcess) return
-    try {
-      if (process.platform === 'win32' && this.loginProcess.pid) {
-        spawn('taskkill', ['/pid', String(this.loginProcess.pid), '/T', '/F'], {
-          windowsHide: true,
-          stdio: 'ignore',
-        })
-      } else {
-        this.loginProcess.kill('SIGTERM')
-      }
-    } catch {
-      try {
-        this.loginProcess.kill()
-      } catch {
-        /* ignore */
-      }
-    }
+    killProcessTreeSilently(this.loginProcess.pid, this.loginProcess)
     this.loginProcess = null
   }
 
@@ -804,29 +804,7 @@ export class CodexRuntimeManager extends EventEmitter {
   }
 
   private async findInPath(): Promise<string | null> {
-    const cmd = process.platform === 'win32' ? 'where' : 'which'
-    return new Promise((resolve) => {
-      const child = spawn(cmd, ['codex'], {
-        windowsHide: true,
-        shell: process.platform === 'win32',
-      })
-      let stdout = ''
-      child.stdout?.on('data', (b: Buffer) => {
-        stdout += b.toString('utf8')
-      })
-      child.on('error', () => resolve(null))
-      child.on('close', (code) => {
-        if (code === 0) {
-          resolve(stdout.split(/\r?\n/).map((l) => l.trim()).find(Boolean) || null)
-        } else {
-          resolve(null)
-        }
-      })
-      setTimeout(() => {
-        child.kill()
-        resolve(null)
-      }, 5000)
-    })
+    return silentProcessManager.findExecutableOnPath(['codex'], { timeoutMs: 5000 })
   }
 
   private async probeVersion(binary: string): Promise<boolean> {
@@ -853,66 +831,30 @@ export class CodexRuntimeManager extends EventEmitter {
     return this.runCliOn(this.binaryPath, args, timeoutMs)
   }
 
-  private runCliOn(
+  private async runCliOn(
     binary: string,
     args: string[],
     timeoutMs: number,
   ): Promise<{ code: number | null; stdout: string; stderr: string }> {
-    return new Promise((resolve) => {
-      const child = spawn(binary, args, {
-        windowsHide: true,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        env: { ...process.env },
-      })
-      let stdout = ''
-      let stderr = ''
-      let settled = false
-
-      const finish = (code: number | null) => {
-        if (settled) return
-        settled = true
-        resolve({ code, stdout, stderr })
-      }
-
-      child.stdout?.on('data', (b: Buffer) => {
-        stdout += b.toString('utf8')
-      })
-      child.stderr?.on('data', (b: Buffer) => {
-        stderr += b.toString('utf8')
-      })
-      child.on('error', () => finish(1))
-      child.on('close', (code) => finish(code))
-      setTimeout(() => {
-        try {
-          child.kill()
-        } catch {
-          /* ignore */
-        }
-        finish(1)
-      }, timeoutMs)
+    const first = (args[0] || '').toLowerCase()
+    const res = await silentProcessManager.runManaged({
+      command: binary,
+      args,
+      timeoutMs,
+      env: { ...process.env },
+      category: 'codex',
+      label: `Codex CLI (${args.slice(0, 2).join(' ') || 'comando'})`,
+      agentOrService: 'Codex CLI',
+      trackInMonitor: first !== '--version' && first !== 'login',
     })
+    return { code: res.code, stdout: res.stdout, stderr: res.stderr }
   }
 
   // ──────────────────── Private — app-server management ────────────────────
 
   private killAppServer(): void {
     if (!this.appServerProcess || this.appServerProcess.killed) return
-    try {
-      if (process.platform === 'win32' && this.appServerProcess.pid) {
-        spawn('taskkill', ['/pid', String(this.appServerProcess.pid), '/T', '/F'], {
-          windowsHide: true,
-          stdio: 'ignore',
-        })
-      } else {
-        this.appServerProcess.kill('SIGTERM')
-      }
-    } catch {
-      try {
-        this.appServerProcess.kill()
-      } catch {
-        /* ignore */
-      }
-    }
+    killProcessTreeSilently(this.appServerProcess.pid, this.appServerProcess)
     this.appServerProcess = null
     this.rejectAllPending(new Error('App server killed'))
   }

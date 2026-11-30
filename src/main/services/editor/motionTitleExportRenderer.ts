@@ -221,6 +221,8 @@ function buildWorkerHtml(input: {
 
       const ff = spawn(payload.ffmpegPath, ffArgs, {
         windowsHide: true,
+        shell: false,
+        detached: false,
         stdio: ['pipe', 'ignore', 'pipe'],
       });
 

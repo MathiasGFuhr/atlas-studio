@@ -19,6 +19,7 @@ import type {
   VideoListFilters,
 } from '../../shared/types'
 import { projectRepository } from '../repositories/projectRepository'
+import { silentProcessManager } from '../services/process/SilentProcessManager'
 import type { ComfyConfigPatch } from '../../shared/comfy'
 import type { RunpodStartPodRequest, RunpodStopPodRequest } from '../../shared/runpod'
 import type { ComfyConnectConfirmRequest } from '../../shared/comfyConnect'
@@ -205,6 +206,8 @@ function channelFolderPath(channelId: string | null | undefined): string | null 
   return channelRepository.get(channelId)?.folderPath ?? null
 }
 
+let ipcHandlersRegistered = false
+
 export function registerIpcHandlers(deps: {
   codexService: CodexService
   runtimeManager: CodexRuntimeManager
@@ -213,6 +216,7 @@ export function registerIpcHandlers(deps: {
   agentModelCatalog: AgentModelCatalog
   getMainWindow: () => BrowserWindow | null
 }) {
+  if (ipcHandlersRegistered) return
   const {
     codexService,
     runtimeManager,
@@ -1316,6 +1320,7 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle(IPC.settings.update, (_e, patch: Partial<AppSettings>) => {
     const next = settingsRepository.update(patch)
     if (patch.autoCheckUpdates !== undefined) scheduleAutoCheck()
+    if (patch.developerDiagnosticsMode !== undefined) silentProcessManager.notifySettingsChanged()
     return next
   })
   ipcMain.handle(IPC.settings.setProfilePhoto, (_e, sourcePath: string) => {
@@ -1726,6 +1731,16 @@ export function registerIpcHandlers(deps: {
 
   ipcMain.handle(IPC.system.readText, () => clipboard.readText())
 
+  ipcMain.handle(IPC.system.listProcesses, () => silentProcessManager.getSnapshot())
+
+  ipcMain.handle(IPC.system.cancelProcess, (_e, processId: string) => {
+    const cleanId = String(processId ?? '').trim()
+    if (!cleanId) return false
+    return silentProcessManager.cancelProcess(cleanId)
+  })
+
+  ipcMain.handle(IPC.system.clearProcessHistory, () => silentProcessManager.clearHistory())
+
   const BLOCKED_OPEN_EXTS = new Set([
     '.exe',
     '.bat',
@@ -1778,4 +1793,5 @@ export function registerIpcHandlers(deps: {
   registerEditorHandlers(getMainWindow)
   registerFlowStudioHandlers()
   registerAiStudioHandlers()
+  ipcHandlersRegistered = true
 }

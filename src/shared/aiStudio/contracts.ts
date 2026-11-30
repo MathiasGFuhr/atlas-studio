@@ -154,13 +154,19 @@ export const CheckCreativeOriginalityInputSchema = z.object({
 
 export const SaveVisualBibleInputSchema = ToolCallMetaSchema.extend({
   runId: z.string().trim().min(1),
+  visualConceptSummary: z.string().trim().optional(),
   geographyAndFloorPlan: z.string().trim().min(5),
   materialsAndPalette: z.array(z.string().trim().min(1)).min(1),
   lightingDirection: z.string().trim().min(3),
   plausibleOpticsAndFramings: z.array(z.string().trim().min(1)).min(1),
   wardrobeByRole: z.record(z.string(), z.string()),
+  microphoneSpec: z.string().trim().optional(),
+  instrumentsAndLineupNote: z.string().trim().optional(),
   stagePositionsRule: z.string().trim().default(''),
   cameraRules: z.array(z.string().trim().min(1)).default([]),
+  continuityRules: z.array(z.string().trim().min(1)).optional(),
+  estimatedReferenceCreditsTotal: z.number().nonnegative().nullable().optional(),
+  plannedReferencesCount: z.number().int().nonnegative().optional(),
   lockedReferenceIds: z.array(z.string().trim().min(1)).default([]),
 })
 
@@ -1311,44 +1317,6 @@ export const ATLAS_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
     },
   },
   {
-    name: 'authorize_paid_reference_stage',
-    description:
-      'Registra autorização humana controlada para geração real de referências no Google Flow (com limites estritos de referências, imagens totais, créditos Flow e US$ 0 RunPod).',
-    readOnly: false,
-    paidExternal: false,
-    inputJsonSchema: {
-      type: 'object',
-      properties: {
-        projectId: { type: 'string' },
-        requestId: { type: 'string' },
-        runId: { type: 'string' },
-        conceptId: { type: 'string' },
-        maxReferences: { type: 'number' },
-        maxGeneratedImages: { type: 'number' },
-        maxFlowCredits: { type: 'number' },
-        maxVeoVideos: { type: 'number' },
-        maxComfyJobs: { type: 'number' },
-        maxRunpodUsd: { type: 'number' },
-        allowPilotQcDelegation: { type: 'boolean' },
-        scope: { type: 'string', enum: ['references_only', 'paid_generation', 'full_pipeline'] },
-        allowedReferenceIds: { type: 'array', items: { type: 'string' } },
-        allowedTools: { type: 'array', items: { type: 'string' } },
-        humanAuthorizationNote: { type: 'string' },
-        supersedesApprovalId: { type: 'string' },
-        expiresAt: { type: 'string' },
-      },
-      required: [
-        'projectId',
-        'requestId',
-        'runId',
-        'maxReferences',
-        'maxGeneratedImages',
-        'maxFlowCredits',
-        'humanAuthorizationNote',
-      ],
-    },
-  },
-  {
     name: 'record_pilot_qc_acceptance',
     description:
       'Registra aceitação experimental de QC visual delegado (`pilot_qc_accepted`) para referência do projeto piloto sem alterar `visuallyApprovedByHuman` nem `lockedByHuman`.',
@@ -1382,27 +1350,9 @@ export const ATLAS_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
     },
   },
   {
-    name: 'revoke_financial_authorization',
-    description:
-      'Revoga de forma persistente, auditável, idempotente e não destrutiva uma autorização financeira do usuário autenticado (projeto e execução vinculados). Impede novas submissões e reservas; jobs já enviados continuam sujeitos à reconciliação.',
-    readOnly: false,
-    paidExternal: false,
-    inputJsonSchema: {
-      type: 'object',
-      properties: {
-        projectId: { type: 'string' },
-        requestId: { type: 'string' },
-        runId: { type: 'string' },
-        approvalId: { type: 'string' },
-        reason: { type: 'string' },
-      },
-      required: ['projectId', 'requestId', 'runId', 'approvalId', 'reason'],
-    },
-  },
-  {
     name: 'flow_generate_image',
     description:
-      'Submete geração paga de imagem no Flow via FlowPilot real (ou mockMode=true para testes sem cobrança), validando árvore de dependências, consentimento de upload, saldo/custo real do provedor e tetos cumulativos.',
+      'Submete geração de imagem no Google Flow via FlowPilot real (ou mockMode=true para testes), validando árvore de dependências, disponibilidade/custo real do provedor, proteção contra troca silenciosa gratuito->pago e controle antiduplicação.',
     readOnly: false,
     paidExternal: true,
     inputJsonSchema: {
@@ -1411,7 +1361,6 @@ export const ATLAS_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
         projectId: { type: 'string' },
         requestId: { type: 'string' },
         runId: { type: 'string' },
-        authorizationId: { type: 'string' },
         referenceId: { type: 'string' },
         sceneNumber: { type: 'number' },
         estimatedCredits: { type: 'number' },
@@ -1424,7 +1373,7 @@ export const ATLAS_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
   {
     name: 'flow_generate_broll',
     description:
-      'Submete geração paga de B-roll Veo no Flow (suporta mockMode=true para testes sem cobrança) — BLOQUEADO sem authorizationId válido e saldo no ledger.',
+      'Submete geração de B-roll Veo no Google Flow conforme o modelo e resolução escolhidos na produção, validando disponibilidade real, saldo do provedor, proteção contra troca gratuito->pago e registro de telemetria financeira.',
     readOnly: false,
     paidExternal: true,
     inputJsonSchema: {
@@ -1433,7 +1382,6 @@ export const ATLAS_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
         projectId: { type: 'string' },
         requestId: { type: 'string' },
         runId: { type: 'string' },
-        authorizationId: { type: 'string' },
         sceneNumber: { type: 'number' },
         estimatedCredits: { type: 'number' },
         mockMode: { type: 'boolean' },
@@ -1445,7 +1393,7 @@ export const ATLAS_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
   {
     name: 'comfy_generate_lipsync',
     description:
-      'Submete geração de LipSync LTX-2.3 no ComfyUI (suporta mockMode=true) — BLOQUEADO sem authorizationId válido e saldo no ledger.',
+      'Submete geração de LipSync LTX-2.5/LTX-2.3 no ComfyUI / RunPod com proteção de Pods manuais, Network Volume, desligamento automático de Pod temporário ao concluir e registro real de tempo de GPU e custo.',
     readOnly: false,
     paidExternal: true,
     inputJsonSchema: {
@@ -1454,7 +1402,6 @@ export const ATLAS_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
         projectId: { type: 'string' },
         requestId: { type: 'string' },
         runId: { type: 'string' },
-        authorizationId: { type: 'string' },
         sceneNumber: { type: 'number' },
         estimatedUsd: { type: 'number' },
         mockMode: { type: 'boolean' },
@@ -1466,7 +1413,7 @@ export const ATLAS_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
   {
     name: 'runpod_start',
     description:
-      'Solicita inicialização de GPU RunPod (suporta mockMode=true) — BLOQUEADO sem authorizationId válido e saldo no ledger.',
+      'Solicita inicialização controlada de GPU RunPod temporária com proteção de Pods manuais, Network Volume e registro de telemetria financeira.',
     readOnly: false,
     paidExternal: true,
     inputJsonSchema: {
@@ -1475,7 +1422,6 @@ export const ATLAS_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
         projectId: { type: 'string' },
         requestId: { type: 'string' },
         runId: { type: 'string' },
-        authorizationId: { type: 'string' },
         estimatedUsd: { type: 'number' },
         mockMode: { type: 'boolean' },
         payload: GENERIC_METADATA_OBJECT_JSON_SCHEMA,

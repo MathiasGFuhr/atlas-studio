@@ -501,6 +501,14 @@ export interface AppSettings {
   defaultCodexEffort: string
   defaultAntigravityModel: string
   defaultAntigravityEffort: string
+  /** Modelo padrão de geração de imagens do Google Flow no Clipe com IA (ex.: Nano Banana Pro ou Nano Banana 2.1). */
+  defaultAiStudioImageModel?: string
+  /** Tempo limite configurável (ms) para validação ao vivo da conta Google Flow via FlowPilot (padrão: 75000 ms). */
+  flowAccountProbeTimeoutMs?: number
+  /** Quantidade máxima de retentativas automáticas com backoff progressivo na validação da conta Flow (padrão: 2). */
+  flowAccountProbeMaxRetries?: number
+  /** Modo de diagnóstico técnico opcional para desenvolvedores (desativado por padrão; nunca abre janelas de terminal). */
+  developerDiagnosticsMode?: boolean
   /** Consentimento explícito para enviar o proxy de vídeo ao provedor de IA. */
   allowExternalVideoAnalysis: boolean
   autoApproval: boolean
@@ -998,6 +1006,10 @@ export const IPC = {
     copyText: 'system:copyText',
     readText: 'system:readText',
     openPath: 'system:openPath',
+    listProcesses: 'system:listProcesses',
+    cancelProcess: 'system:cancelProcess',
+    clearProcessHistory: 'system:clearProcessHistory',
+    processesUpdated: 'system:processesUpdated',
   },
   ideas: {
     list: 'ideas:list',
@@ -1107,12 +1119,23 @@ export const IPC = {
     listHub: 'aiStudio:listHub',
     createRun: 'aiStudio:createRun',
     getWorkspace: 'aiStudio:getWorkspace',
+    syncWorkspace: 'aiStudio:syncWorkspace',
     runMusicAnalysis: 'aiStudio:runMusicAnalysis',
+    generateCreativeConcepts: 'aiStudio:generateCreativeConcepts',
     updateCaptionCue: 'aiStudio:updateCaptionCue',
     exportCaptions: 'aiStudio:exportCaptions',
     approveConcept: 'aiStudio:approveConcept',
-    authorizePaidStage: 'aiStudio:authorizePaidStage',
-    revokeAuthorization: 'aiStudio:revokeAuthorization',
+    runArtDirection: 'aiStudio:runArtDirection',
+    planStoryboard: 'aiStudio:planStoryboard',
+    updateReferencePrompt: 'aiStudio:updateReferencePrompt',
+    startReferenceBatch: 'aiStudio:startReferenceBatch',
+    pauseReferenceBatch: 'aiStudio:pauseReferenceBatch',
+    resumeReferenceBatch: 'aiStudio:resumeReferenceBatch',
+    cancelReferenceBatch: 'aiStudio:cancelReferenceBatch',
+    startSceneFrameBatch: 'aiStudio:startSceneFrameBatch',
+    pauseSceneFrameBatch: 'aiStudio:pauseSceneFrameBatch',
+    resumeSceneFrameBatch: 'aiStudio:resumeSceneFrameBatch',
+    cancelSceneFrameBatch: 'aiStudio:cancelSceneFrameBatch',
     approveAndLockReference: 'aiStudio:approveAndLockReference',
     rejectReference: 'aiStudio:rejectReference',
     importManualReference: 'aiStudio:importManualReference',
@@ -1130,9 +1153,21 @@ export const IPC = {
     assembleNativeTimeline: 'aiStudio:assembleNativeTimeline',
     exportLocalPreview: 'aiStudio:exportLocalPreview',
     checkProvidersHealth: 'aiStudio:checkProvidersHealth',
+    listFlowImageModels: 'aiStudio:listFlowImageModels',
+    getFlowAccountCapabilities: 'aiStudio:getFlowAccountCapabilities',
     updateRunSettings: 'aiStudio:updateRunSettings',
     reviewMemory: 'aiStudio:reviewMemory',
+    listArtistIdentities: 'aiStudio:listArtistIdentities',
+    getArtistIdentity: 'aiStudio:getArtistIdentity',
+    saveArtistIdentity: 'aiStudio:saveArtistIdentity',
+    uploadArtistIdentityImage: 'aiStudio:uploadArtistIdentityImage',
+    interpretArtistSheet: 'aiStudio:interpretArtistSheet',
+    saveManualSheetCrop: 'aiStudio:saveManualSheetCrop',
+    removeExtractedSheetCrop: 'aiStudio:removeExtractedSheetCrop',
+    removeArtistReferenceImage: 'aiStudio:removeArtistReferenceImage',
+    reviewArtistMemory: 'aiStudio:reviewArtistMemory',
     runUpdated: 'aiStudio:runUpdated',
     asyncJobUpdated: 'aiStudio:asyncJobUpdated',
+    flowAccountCapabilitiesUpdated: 'aiStudio:flowAccountCapabilitiesUpdated',
   },
 } as const

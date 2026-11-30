@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { IdeaItem, IdeaKind } from '../shared/ideas'
+import type { InternalProcessSnapshot } from '../shared/processSupervisor'
 import type {
   AdjustScriptRequest,
   AppSettings,
@@ -394,19 +395,19 @@ const api = {
     mutateIntelligenceReport: (payload: {
       trackId: string
       action:
-        | {
-            kind: 'update_classification'
-            segmentId: string
-            type: MusicSegmentType
-            subtype: MusicSegmentSubtype
-            label?: string
-            markReviewed?: boolean
-          }
-        | { kind: 'restore_auto_classification'; segmentId: string }
-        | { kind: 'merge_next'; segmentIndex: number }
-        | { kind: 'split'; segmentId: string; splitSample: number }
-        | { kind: 'reanalyze_segment'; segmentId: string }
-        | { kind: 'apply_to_timeline' }
+      | {
+        kind: 'update_classification'
+        segmentId: string
+        type: MusicSegmentType
+        subtype: MusicSegmentSubtype
+        label?: string
+        markReviewed?: boolean
+      }
+      | { kind: 'restore_auto_classification'; segmentId: string }
+      | { kind: 'merge_next'; segmentIndex: number }
+      | { kind: 'split'; segmentId: string; splitSample: number }
+      | { kind: 'reanalyze_segment'; segmentId: string }
+      | { kind: 'apply_to_timeline' }
     }) => ipcRenderer.invoke(IPC.music.mutateIntelligenceReport, payload) as Promise<MusicIntelligenceReport>,
     environmentDiagnostics: (forceRefresh?: boolean) =>
       ipcRenderer.invoke(IPC.music.environmentDiagnostics, forceRefresh) as Promise<MusicEnvironmentDiagnostics>,
@@ -923,6 +924,19 @@ const api = {
     readText: () => ipcRenderer.invoke(IPC.system.readText) as Promise<string>,
     openPath: (targetPath: string) =>
       ipcRenderer.invoke(IPC.system.openPath, targetPath) as Promise<boolean>,
+    listProcesses: () =>
+      ipcRenderer.invoke(IPC.system.listProcesses) as Promise<InternalProcessSnapshot>,
+    cancelProcess: (processId: string) =>
+      ipcRenderer.invoke(IPC.system.cancelProcess, processId) as Promise<boolean>,
+    clearProcessHistory: () =>
+      ipcRenderer.invoke(IPC.system.clearProcessHistory) as Promise<InternalProcessSnapshot>,
+    onProcessesUpdated: (callback: (snapshot: InternalProcessSnapshot) => void) => {
+      const listener = (_: Electron.IpcRendererEvent, data: InternalProcessSnapshot) => callback(data)
+      ipcRenderer.on(IPC.system.processesUpdated, listener)
+      return () => {
+        ipcRenderer.removeListener(IPC.system.processesUpdated, listener)
+      }
+    },
   },
   updates: {
     status: () => ipcRenderer.invoke(IPC.updates.status) as Promise<AppUpdateStatus>,
@@ -1194,13 +1208,19 @@ const api = {
       ipcRenderer.invoke(IPC.aiStudio.createRun, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
     getWorkspace: (runId: string) =>
       ipcRenderer.invoke(IPC.aiStudio.getWorkspace, runId) as Promise<AiStudioIpcWorkspaceSnapshot>,
+    syncWorkspace: (runId: string) =>
+      ipcRenderer.invoke(IPC.aiStudio.syncWorkspace, runId) as Promise<AiStudioIpcWorkspaceSnapshot>,
     runMusicAnalysis: (runId: string) =>
       ipcRenderer.invoke(IPC.aiStudio.runMusicAnalysis, runId) as Promise<{
         analysis: unknown
         alignment: unknown
         cutPlan: unknown
+        researchCount: number
+        conceptsCount: number
         snapshot: AiStudioIpcWorkspaceSnapshot
       }>,
+    generateCreativeConcepts: (input: { runId: string; forceRegenerate?: boolean }) =>
+      ipcRenderer.invoke(IPC.aiStudio.generateCreativeConcepts, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
     updateCaptionCue: (input: {
       runId: string
       cueIndex: number
@@ -1218,23 +1238,38 @@ const api = {
       }>,
     approveConcept: (input: { runId: string; conceptId: string; humanNote: string }) =>
       ipcRenderer.invoke(IPC.aiStudio.approveConcept, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
-    authorizePaidStage: (input: {
+    runArtDirection: (input: { runId: string; forceRegenerate?: boolean }) =>
+      ipcRenderer.invoke(IPC.aiStudio.runArtDirection, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
+    planStoryboard: (input: { runId: string; forceRegenerate?: boolean }) =>
+      ipcRenderer.invoke(IPC.aiStudio.planStoryboard, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
+    updateReferencePrompt: (input: { runId: string; referenceId: string; plannedPrompt: string }) =>
+      ipcRenderer.invoke(IPC.aiStudio.updateReferencePrompt, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
+    startReferenceBatch: (input: {
       runId: string
-      scope?: 'references_only' | 'paid_generation' | 'full_pipeline'
-      maxReferences: number
-      maxGeneratedImages: number
-      maxFlowCredits: number
-      maxVeoVideos?: number
-      maxComfyJobs?: number
-      maxRunpodUsd?: number
-      allowPilotQcDelegation?: boolean
-      allowedReferenceIds?: string[]
-      allowedTools?: string[]
-      humanAuthorizationNote: string
-      supersedesApprovalId?: string
-    }) => ipcRenderer.invoke(IPC.aiStudio.authorizePaidStage, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
-    revokeAuthorization: (input: { runId: string; approvalId: string; reason: string }) =>
-      ipcRenderer.invoke(IPC.aiStudio.revokeAuthorization, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
+      approvalMode?: 'guided' | 'autonomous'
+      maxRetriesPerRef?: number
+      authorizationId?: string
+    }) => ipcRenderer.invoke(IPC.aiStudio.startReferenceBatch, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
+    pauseReferenceBatch: (runId: string) =>
+      ipcRenderer.invoke(IPC.aiStudio.pauseReferenceBatch, { runId }) as Promise<AiStudioIpcWorkspaceSnapshot>,
+    resumeReferenceBatch: (runId: string) =>
+      ipcRenderer.invoke(IPC.aiStudio.resumeReferenceBatch, { runId }) as Promise<AiStudioIpcWorkspaceSnapshot>,
+    cancelReferenceBatch: (runId: string) =>
+      ipcRenderer.invoke(IPC.aiStudio.cancelReferenceBatch, { runId }) as Promise<AiStudioIpcWorkspaceSnapshot>,
+    startSceneFrameBatch: (input: {
+      runId: string
+      approvalMode?: 'guided' | 'autonomous'
+      maxRetriesPerScene?: number
+      scope?: 'all_scenes' | 'broll_only'
+      autoChainBrollVideos?: boolean
+      brollDownloadQuality?: 'original' | '1080p' | '4k'
+    }) => ipcRenderer.invoke(IPC.aiStudio.startSceneFrameBatch, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
+    pauseSceneFrameBatch: (runId: string) =>
+      ipcRenderer.invoke(IPC.aiStudio.pauseSceneFrameBatch, { runId }) as Promise<AiStudioIpcWorkspaceSnapshot>,
+    resumeSceneFrameBatch: (runId: string) =>
+      ipcRenderer.invoke(IPC.aiStudio.resumeSceneFrameBatch, { runId }) as Promise<AiStudioIpcWorkspaceSnapshot>,
+    cancelSceneFrameBatch: (runId: string) =>
+      ipcRenderer.invoke(IPC.aiStudio.cancelSceneFrameBatch, { runId }) as Promise<AiStudioIpcWorkspaceSnapshot>,
     approveAndLockReference: (input: { runId: string; referenceId: string; humanNote: string }) =>
       ipcRenderer.invoke(IPC.aiStudio.approveAndLockReference, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
     rejectReference: (input: { runId: string; referenceId: string; reason: string }) =>
@@ -1267,9 +1302,10 @@ const api = {
     }) => ipcRenderer.invoke(IPC.aiStudio.reviewSceneAsset, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
     enqueueGeneration: (input: {
       runId: string
-      authorizationId: string
+      authorizationId?: string
       kind: 'reference_image' | 'scene_frame' | 'broll_video' | 'lipsync_video'
       referenceId?: string
+      pertinentRefIds?: string[]
       sceneNumber?: number
       sceneId?: string
       prompt?: string
@@ -1295,7 +1331,7 @@ const api = {
       }>,
     enqueueLipsyncBatch: (input: {
       runId: string
-      authorizationId: string
+      authorizationId?: string
       sceneNumbers: number[]
       allowTemporaryPodCreation?: boolean
       temporaryPodGpuAllowlist?: string[]
@@ -1378,6 +1414,16 @@ const api = {
       }>,
     checkProvidersHealth: () =>
       ipcRenderer.invoke(IPC.aiStudio.checkProvidersHealth) as Promise<AiStudioIpcProvidersHealth>,
+    listFlowImageModels: (input?: { forceRefresh?: boolean; selectedModelId?: string | null }) =>
+      ipcRenderer.invoke(IPC.aiStudio.listFlowImageModels, input) as Promise<
+        import('../shared/aiStudio/ipcTypes').AiStudioIpcFlowImageModelsResponse
+      >,
+    getFlowAccountCapabilities: (
+      input?: import('../shared/aiStudio/ipcTypes').FlowAccountCapabilitiesRequestOptions,
+    ) =>
+      ipcRenderer.invoke(IPC.aiStudio.getFlowAccountCapabilities, input) as Promise<
+        import('../shared/aiStudio/ipcTypes').FlowAccountCapabilitiesSnapshot
+      >,
     updateRunSettings: (input: {
       runId: string
       lipsyncWorkflowPreset?: string | null
@@ -1390,6 +1436,62 @@ const api = {
       memoryId: string
       decision: 'confirmed' | 'dismissed' | 'deleted'
     }) => ipcRenderer.invoke(IPC.aiStudio.reviewMemory, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
+    listArtistIdentities: () =>
+      ipcRenderer.invoke(IPC.aiStudio.listArtistIdentities) as Promise<
+        import('../shared/aiStudio/ipcTypes').ArtistIdentitySummaryCard[]
+      >,
+    getArtistIdentity: (channelId: string) =>
+      ipcRenderer.invoke(IPC.aiStudio.getArtistIdentity, channelId) as Promise<
+        import('../shared/aiStudio/ipcTypes').ArtistIdentityWorkspaceSnapshot
+      >,
+    saveArtistIdentity: (input: import('../shared/aiStudio/ipcTypes').SaveArtistIdentityInput) =>
+      ipcRenderer.invoke(IPC.aiStudio.saveArtistIdentity, input) as Promise<
+        import('../shared/aiStudio/ipcTypes').ArtistIdentityWorkspaceSnapshot
+      >,
+    uploadArtistIdentityImage: (
+      input: import('../shared/aiStudio/ipcTypes').UploadArtistIdentityImageInput,
+    ) =>
+      ipcRenderer.invoke(IPC.aiStudio.uploadArtistIdentityImage, input) as Promise<
+        import('../shared/aiStudio/ipcTypes').ArtistIdentityWorkspaceSnapshot
+      >,
+    interpretArtistSheet: (
+      input: import('../shared/aiStudio/ipcTypes').InterpretArtistSheetInput,
+    ) =>
+      ipcRenderer.invoke(IPC.aiStudio.interpretArtistSheet, input) as Promise<
+        import('../shared/aiStudio/ipcTypes').ArtistIdentityWorkspaceSnapshot
+      >,
+    saveManualSheetCrop: (
+      input: import('../shared/aiStudio/ipcTypes').SaveManualSheetCropInput,
+    ) =>
+      ipcRenderer.invoke(IPC.aiStudio.saveManualSheetCrop, input) as Promise<
+        import('../shared/aiStudio/ipcTypes').ArtistIdentityWorkspaceSnapshot
+      >,
+    removeExtractedSheetCrop: (
+      input: import('../shared/aiStudio/ipcTypes').RemoveExtractedSheetCropInput,
+    ) =>
+      ipcRenderer.invoke(IPC.aiStudio.removeExtractedSheetCrop, input) as Promise<
+        import('../shared/aiStudio/ipcTypes').ArtistIdentityWorkspaceSnapshot
+      >,
+    removeArtistReferenceImage: (input: {
+      channelId: string
+      role: import('../shared/aiStudio/types').ArtistReferenceRole
+      localPath: string
+      memberId?: string | null
+      equipmentId?: string | null
+      explicitUserCharacterSheetReplace?: boolean
+      explicitUserBandSheetReplace?: boolean
+    }) =>
+      ipcRenderer.invoke(IPC.aiStudio.removeArtistReferenceImage, input) as Promise<
+        import('../shared/aiStudio/ipcTypes').ArtistIdentityWorkspaceSnapshot
+      >,
+    reviewArtistMemory: (input: {
+      channelId: string
+      memoryId: string
+      decision: 'confirmed' | 'dismissed' | 'deleted'
+    }) =>
+      ipcRenderer.invoke(IPC.aiStudio.reviewArtistMemory, input) as Promise<
+        import('../shared/aiStudio/ipcTypes').ArtistIdentityWorkspaceSnapshot
+      >,
     onRunUpdated: (callback: (event: AiStudioIpcRunUpdatedEvent) => void) => {
       const listener = (_: Electron.IpcRendererEvent, data: AiStudioIpcRunUpdatedEvent) => callback(data)
       ipcRenderer.on(IPC.aiStudio.runUpdated, listener)
@@ -1403,6 +1505,18 @@ const api = {
       ipcRenderer.on(IPC.aiStudio.asyncJobUpdated, listener)
       return () => {
         ipcRenderer.removeListener(IPC.aiStudio.asyncJobUpdated, listener)
+      }
+    },
+    onFlowAccountCapabilitiesUpdated: (
+      callback: (snapshot: import('../shared/aiStudio/ipcTypes').FlowAccountCapabilitiesSnapshot) => void,
+    ) => {
+      const listener = (
+        _: Electron.IpcRendererEvent,
+        data: import('../shared/aiStudio/ipcTypes').FlowAccountCapabilitiesSnapshot,
+      ) => callback(data)
+      ipcRenderer.on(IPC.aiStudio.flowAccountCapabilitiesUpdated, listener)
+      return () => {
+        ipcRenderer.removeListener(IPC.aiStudio.flowAccountCapabilitiesUpdated, listener)
       }
     },
   },

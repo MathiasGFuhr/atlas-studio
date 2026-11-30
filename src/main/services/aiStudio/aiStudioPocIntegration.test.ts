@@ -311,7 +311,8 @@ describe('AI Studio PoC-1 & PoC-2 Integration (Gate G1 — MCP, Idempotency, Pai
     expect(aiStudioRepository.isReferenceLocked(project.id, registeredRef.id)).toBe(true)
 
     // 5. Gate estrito de gastos externos (flow_generate_image sem autorização -> needs_approval)
-    const unauthFlow = await mcp.handleMessage({
+    // Execução direta sem exigir authorizationId ou teto financeiro local (registrando consumo no ledger)
+    const directFlow = await mcp.handleMessage({
       jsonrpc: '2.0',
       id: 7,
       method: 'tools/call',
@@ -319,31 +320,19 @@ describe('AI Studio PoC-1 & PoC-2 Integration (Gate G1 — MCP, Idempotency, Pai
         name: 'flow_generate_image',
         arguments: {
           projectId: project.id,
-          requestId: 'req-paid-no-auth',
+          requestId: 'req-paid-direct',
           runId: run.id,
           estimatedCredits: 20,
+          mockMode: true,
         },
       },
     })
-    const unauthEnv = (
-      unauthFlow?.result as { structuredContent: { status: string; error?: { code: string } } }
+    const directEnv = (
+      directFlow?.result as { structuredContent: { status: string; error?: { code: string } } }
     ).structuredContent
-    expect(unauthEnv.status).toBe('needs_approval')
-    expect(unauthEnv.error?.code).toBe('AUTHORIZATION_REQUIRED')
+    expect(directEnv.status).toBe('accepted')
 
-    // Autorização com teto de 50 créditos bloqueia pedido de 80 créditos, mas aceita pedido de 20 créditos
-    const approval = aiStudioRepository.createApproval({
-      runId: run.id,
-      projectId: project.id,
-      conceptId: env1.data.id,
-      scope: 'paid_generation',
-      allowPaidGeneration: true,
-      maxFlowCredits: 50,
-      maxRunpodUsd: 1.5,
-      allowedTools: ['flow_generate_image'],
-    })
-
-    const overBudget = await mcp.handleMessage({
+    const secondFlow = await mcp.handleMessage({
       jsonrpc: '2.0',
       id: 8,
       method: 'tools/call',
@@ -351,36 +340,17 @@ describe('AI Studio PoC-1 & PoC-2 Integration (Gate G1 — MCP, Idempotency, Pai
         name: 'flow_generate_image',
         arguments: {
           projectId: project.id,
-          requestId: 'req-paid-over',
+          requestId: 'req-paid-second',
           runId: run.id,
-          authorizationId: approval.id,
           estimatedCredits: 80,
+          mockMode: true,
         },
       },
     })
     expect(
-      (overBudget?.result as { structuredContent: { error?: { code: string } } }).structuredContent
-        .error?.code,
-    ).toBe('BUDGET_CREDITS_EXCEEDED')
-
-    const withinBudget = await mcp.handleMessage({
-      jsonrpc: '2.0',
-      id: 9,
-      method: 'tools/call',
-      params: {
-        name: 'flow_generate_image',
-        arguments: {
-          projectId: project.id,
-          requestId: 'req-paid-ok',
-          runId: run.id,
-          authorizationId: approval.id,
-          estimatedCredits: 20,
-        },
-      },
-    })
-    expect(
-      (withinBudget?.result as { structuredContent: { status: string } }).structuredContent.status,
+      (secondFlow?.result as { structuredContent: { status: string } }).structuredContent.status,
     ).toBe('accepted')
+    expect(aiStudioRepository.getRunConsumptionSummary(run.id).imagesGeneratedCount).toBe(2)
 
     // 6. Controle otimista de versão na timeline (conflito quando usuário edita manualmente!)
     const edProj = editorRepository.createProject({
@@ -828,8 +798,8 @@ describe('AI Studio PoC-1 & PoC-2 Integration (Gate G1 — MCP, Idempotency, Pai
         .structuredContent.error?.code,
     ).toBe('UNCERTAIN_REMOTE_JOB_NEEDS_RECONCILIATION')
 
-    // 3ª chamada em outra cena (cena 3) pedindo 20 créditos estoura o teto acumulado (20 + 20 incertos + 20 = 60 > 50)!
-    const g3OverCumulative = await mcp.handleMessage({
+    // 3ª chamada em outra cena (cena 3) executa normalmente (sem teto artificial BUDGET_CREDITS_EXCEEDED) enquanto cena 2 continua protegida até reconciliação!
+    const g3OtherScene = await mcp.handleMessage({
       jsonrpc: '2.0',
       id: 'g3',
       method: 'tools/call',
@@ -838,19 +808,17 @@ describe('AI Studio PoC-1 & PoC-2 Integration (Gate G1 — MCP, Idempotency, Pai
         arguments: {
           projectId: proj.id,
           ownerUserId: 'user_alpha',
-          requestId: 'req-ledger-3-over',
+          requestId: 'req-ledger-3-scene3',
           runId: run.id,
           sceneNumber: 3,
-          authorizationId: approval.id,
           estimatedCredits: 20,
           mockMode: true,
         },
       },
     })
     expect(
-      (g3OverCumulative?.result as { structuredContent: { error?: { code: string } } })
-        .structuredContent.error?.code,
-    ).toBe('BUDGET_CREDITS_EXCEEDED')
+      (g3OtherScene?.result as { structuredContent: { status: string } }).structuredContent.status,
+    ).toBe('accepted')
 
     // Reconcilia req-ledger-2-timeout confirmando que nunca chegou ao provedor -> libera os 20 créditos reservados!
     const recon = await mcp.handleMessage({

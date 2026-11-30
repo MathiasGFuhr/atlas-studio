@@ -9,13 +9,14 @@ import { AntigravityService } from './services/antigravity/AntigravityService'
 import { createAtlasActionRegistry } from './services/actions/registerAtlasActions'
 import { ChatService } from './services/chat/ChatService'
 import { createAgentModelCatalog } from './services/agents/createAgentModelCatalog'
-import { getWorkspaceRoot } from './paths'
+import { getDatabasePath, getWorkspaceRoot } from './paths'
 import { settingsRepository } from './repositories/settingsRepository'
 import { registerAtlasMediaProtocol } from './services/media/atlasMediaProtocol'
 import { flowStudioService } from './services/flow'
 import { flowVideoQueueService } from './services/flow/video/FlowVideoQueueService'
 import { startElectronInProcessCentralBroker } from './services/aiStudio/mcp/atlasCentralBroker'
 import { defaultAiStudioAsyncJobManager } from './services/aiStudio/AiStudioAsyncJobManager'
+import { silentProcessManager } from './services/process/SilentProcessManager'
 
 let mainWindow: BrowserWindow | null = null
 let codexService: CodexService | null = null
@@ -64,14 +65,32 @@ function migratePackagedPaths(workspaceRoot: string) {
   }
 }
 
-export async function bootAtlasApp(): Promise<{
+type BootAtlasResult = {
   workspaceRoot: string
   codexService: CodexService
   runtimeManager: CodexRuntimeManager
   antigravityService: AntigravityService
-}> {
+}
+
+let bootPromise: Promise<BootAtlasResult> | null = null
+
+export async function bootAtlasApp(): Promise<BootAtlasResult> {
+  if (bootPromise) return bootPromise
+  bootPromise = runBootAtlasApp().catch((error) => {
+    bootPromise = null
+    throw error
+  })
+  return bootPromise
+}
+
+async function runBootAtlasApp(): Promise<BootAtlasResult> {
   const workspaceRoot = getWorkspaceRoot()
+  silentProcessManager.inspectStaleLocksOnStartup([`${getDatabasePath()}.owner.lock`])
   await initDatabase(workspaceRoot)
+  silentProcessManager.attachWindow(
+    getMainWindow,
+    () => Boolean(settingsRepository.get().developerDiagnosticsMode),
+  )
   if (process.env.ATLAS_DISABLE_INPROCESS_BROKER !== '1') {
     await startElectronInProcessCentralBroker()
   }

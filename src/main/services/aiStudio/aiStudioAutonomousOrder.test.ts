@@ -48,11 +48,13 @@ import { workflowRequiredClassTypes } from '../../../shared/runpodLtxCompat'
 import { getDefaultFlowCompatStore } from './flowCompat/flowCompatDefaultStore'
 import { FlowPilotHttpProvider } from '../flow/video/FlowPilotHttpProvider'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
+import { channelRepository } from '../../repositories/channelRepository'
 import { projectRepository } from '../../repositories/projectRepository'
 import { musicRepository } from '../../repositories/musicRepository'
 import { editorRepository } from '../../repositories/editorRepository'
 import {
   buildBarulhoQueEleFezDependencyGraph,
+  buildDynamicProductionDependencyGraph,
   checkSceneGenerationReadiness,
   recordPilotQcAcceptanceInGraph,
 } from '../../../shared/aiStudio/visualDependencyEngine'
@@ -73,7 +75,161 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     tempRoot = tmpDir
     activeDb = await createIsolatedTestDb()
     executor = new AtlasToolsExecutor()
-    orchestrator = new AiStudioProductionOrchestrator({ executor })
+    orchestrator = new AiStudioProductionOrchestrator({
+      executor,
+      creativeConceptService: {
+        async generateResearchAndThreeConcepts(ctx, ex) {
+          const auth = { authenticatedUserId: ctx.ownerUserId, authVerified: true }
+          await ex.execute(
+            'save_research_sources',
+            {
+              projectId: ctx.projectId,
+              runId: ctx.run.id,
+              ownerUserId: ctx.ownerUserId,
+              requestId: `stub-res-${ctx.run.id}-${Date.now()}`,
+              sources: [
+                {
+                  title: 'StudioBinder — Acoustic Narrative Lighting Reference',
+                  url: 'https://www.studiobinder.com/blog/motivated-lighting-definition-examples/',
+                  accessedAt: new Date().toISOString(),
+                  visuallyInspected: false,
+                  accessMode: 'metadata_or_article_verified',
+                  observation: 'Iluminação motivada natural destacando expressão vocal.',
+                  originalAdaptation: 'Luz quente lateral no alpendre ao amanhecer.',
+                },
+              ],
+            },
+            auth,
+          )
+          const formats = ['hybrid', 'acoustic', 'narrative'] as const
+          for (let i = 0; i < 3; i += 1) {
+            await ex.execute(
+              'save_creative_concept',
+              {
+                projectId: ctx.projectId,
+                runId: ctx.run.id,
+                ownerUserId: ctx.ownerUserId,
+                requestId: `stub-concept-${ctx.run.id}-${i + 1}-${Date.now()}`,
+                slotIndex: i + 1,
+                title: `Proposta Teste ${i + 1}`,
+                format: formats[i]!,
+                musicalJustification: 'Acústico intimista com crescente emocional medido.',
+                summaryScript: 'Cantor em movimento natural conectado à curva musical.',
+                locations: [`Locação Teste ${i + 1}`],
+                wardrobeLooks: [`Figurino Novo ${i + 1}`],
+                bandAndMicSetup: 'Violão acústico e microfone condensador discreto',
+                cinematographyLanguage: 'Luz natural dourada e câmera estável',
+                artistMovementDirection: 'Deslocamento natural pelo ambiente acompanhando a música',
+                editingStrategy: 'Cortes suaves acompanhando a frase vocal',
+                researchReferences: [],
+                estimatedResources: {
+                  vocalScenes: 2,
+                  brollScenes: 2,
+                  estimatedFlowCredits: null,
+                  estimatedGpuMinutes: null,
+                },
+              },
+              auth,
+            )
+          }
+          return {
+            researchSources: aiStudioRepository.listResearchSources(ctx.run.id, ctx.ownerUserId),
+            concepts: aiStudioRepository.listConcepts(ctx.run.id),
+            originalityReports: [],
+          }
+        },
+      },
+      artDirectionService: {
+        async generateVisualBibleAndDependencyGraph(ctx, ex) {
+          const auth = { authenticatedUserId: ctx.ownerUserId, authVerified: true }
+          await ex.execute(
+            'save_visual_bible',
+            {
+              projectId: ctx.projectId,
+              runId: ctx.run.id,
+              ownerUserId: ctx.ownerUserId,
+              requestId: `stub-vb-${ctx.run.id}-${Date.now()}`,
+              visualConceptSummary: `Direção de arte para ${ctx.approvedConcept.title}`,
+              geographyAndFloorPlan: 'Alpendre de madeira natural cercado por vegetação ao amanhecer.',
+              materialsAndPalette: ['madeira natural', 'linho cru', 'luz dourada suave'],
+              lightingDirection: 'Luz solar matinal motivada lateralmente com contraste suave.',
+              plausibleOpticsAndFramings: ['35mm Medium Shot', '50mm Medium Close-Up LipSync'],
+              wardrobeByRole: { Cantor: 'Camisa de linho claro inédita' },
+              stagePositionsRule: 'Cantor no eixo central do alpendre com microfone discreto abaixo da boca.',
+              cameraRules: ['Priorizar MCU/MS em cenas LipSync com rosto e boca visíveis'],
+              continuityRules: ['Preservar rosto e tatuagens sem espelhamento'],
+              estimatedReferenceCreditsTotal: 35,
+              plannedReferencesCount: 7,
+              lockedReferenceIds: [],
+            },
+            auth,
+          )
+          const singerSha = crypto.createHash('sha256').update(fs.readFileSync(dummySingerPath)).digest('hex')
+          const g = buildDynamicProductionDependencyGraph({
+            projectId: ctx.projectId,
+            runId: ctx.run.id,
+            nodeSpecs: [
+              {
+                refId: 'perm-cantor-teste',
+                bracketTag: null,
+                label: 'Identidade Oficial',
+                chainKind: 'singer_chain',
+                nodeKind: 'permanent_singer_identity',
+                roleCategory: 'permanent_identity',
+                entityKey: 'person:teste',
+                upstreamRefIds: [],
+                permanentFile: { localPath: dummySingerPath, sha256: singerSha, fileSize: 67, mimeType: 'image/png' },
+              },
+              {
+                refId: 'ref-01-cantor',
+                bracketTag: '[cantor]',
+                label: 'Look Cantor',
+                chainKind: 'singer_chain',
+                nodeKind: 'singer_wardrobe',
+                roleCategory: 'singer_look',
+                entityKey: 'person:teste',
+                upstreamRefIds: ['perm-cantor-teste'],
+                plannedPrompt: 'Photorealistic 35mm portrait of singer in new natural linen outfit preserving exact facial identity.',
+                plannedPromptPtSummary: 'Look inédito do cantor.',
+                continuityRules: ['Preservar rosto'],
+                aspectRatio: '1:1',
+                plannedModel: 'Nano Banana Pro',
+                estimatedCredits: 5,
+              },
+              {
+                refId: 'ref-cenario-principal',
+                bracketTag: '[cenario_principal]',
+                label: 'Cenário Principal',
+                chainKind: 'architecture_chain',
+                nodeKind: 'primary_architecture',
+                roleCategory: 'scenario_primary',
+                entityKey: 'arch:teste',
+                upstreamRefIds: [],
+                plannedPrompt: 'Empty wooden veranda at golden sunrise, photorealistic architectural cinema plate, no people.',
+                plannedPromptPtSummary: 'Cenário vazio.',
+                continuityRules: ['Sem pessoas'],
+                aspectRatio: '16:9',
+                plannedModel: 'Nano Banana Pro',
+                estimatedCredits: 5,
+              },
+            ],
+          })
+          aiStudioRepository.saveVisualDependencyGraph({
+            ownerUserId: ctx.ownerUserId,
+            projectId: ctx.projectId,
+            runId: ctx.run.id,
+            graph: g,
+          })
+          return {
+            visualBible: aiStudioRepository.getLatestVisualBible(ctx.run.id)!,
+            dependencyGraph: g,
+            topologicalOrder: Object.keys(g.nodes),
+            plannedReferencesCount: 2,
+            estimatedReferenceCreditsTotal: 10,
+          }
+        },
+      },
+    })
 
     const projectDir = path.join(tmpDir, 'proj')
     fs.mkdirSync(path.join(projectDir, '04_Referencias', 'generated'), { recursive: true })
@@ -162,13 +318,12 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     expect(authRes.status).toBe('ok')
     const approvalId = (authRes.data as { approval: { id: string } }).approval.id
 
-    // 1ª imagem passa
+    // 1ª imagem passa e contabiliza telemetria no ledger (sem teto artificial de bloqueio)
     const img1 = await executor.execute(
       'flow_generate_image',
       {
         projectId,
         runId,
-        authorizationId: approvalId,
         requestId: 'img-req-1',
         ownerUserId: owner,
         sceneNumber: 1,
@@ -179,13 +334,12 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     )
     expect(img1.status).toBe('accepted')
 
-    // 2ª imagem estoura maxGeneratedImages (1)
+    // 2ª imagem também executa sem bloqueio artificial BUDGET_IMAGES_EXCEEDED
     const img2 = await executor.execute(
       'flow_generate_image',
       {
         projectId,
         runId,
-        authorizationId: approvalId,
         requestId: 'img-req-2',
         ownerUserId: owner,
         sceneNumber: 2,
@@ -194,16 +348,14 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
       },
       { authenticatedUserId: owner, authVerified: true },
     )
-    expect(img2.status).toBe('needs_approval')
-    expect(img2.error?.code).toBe('BUDGET_IMAGES_EXCEEDED')
+    expect(img2.status).toBe('accepted')
 
-    // 1º vídeo Veo passa
+    // Vídeos Veo executam sem bloqueio artificial BUDGET_VEO_VIDEOS_EXCEEDED
     const veo1 = await executor.execute(
       'flow_generate_broll',
       {
         projectId,
         runId,
-        authorizationId: approvalId,
         requestId: 'veo-req-1',
         ownerUserId: owner,
         sceneNumber: 28,
@@ -214,13 +366,11 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     )
     expect(veo1.status).toBe('accepted')
 
-    // 2º vídeo Veo estoura maxVeoVideos (1)
     const veo2 = await executor.execute(
       'flow_generate_broll',
       {
         projectId,
         runId,
-        authorizationId: approvalId,
         requestId: 'veo-req-2',
         ownerUserId: owner,
         sceneNumber: 29,
@@ -229,16 +379,14 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
       },
       { authenticatedUserId: owner, authVerified: true },
     )
-    expect(veo2.status).toBe('needs_approval')
-    expect(veo2.error?.code).toBe('BUDGET_VEO_VIDEOS_EXCEEDED')
+    expect(veo2.status).toBe('accepted')
 
-    // 1º job ComfyUI passa
+    // Jobs ComfyUI executam sem bloqueio artificial BUDGET_COMFY_JOBS_EXCEEDED e registram US$ na telemetria
     const comfy1 = await executor.execute(
       'comfy_generate_lipsync',
       {
         projectId,
         runId,
-        authorizationId: approvalId,
         requestId: 'comfy-req-1',
         ownerUserId: owner,
         sceneNumber: 3,
@@ -249,13 +397,11 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     )
     expect(comfy1.status).toBe('accepted')
 
-    // 2º job ComfyUI estoura maxComfyJobs (1)
     const comfy2 = await executor.execute(
       'comfy_generate_lipsync',
       {
         projectId,
         runId,
-        authorizationId: approvalId,
         requestId: 'comfy-req-2',
         ownerUserId: owner,
         sceneNumber: 4,
@@ -264,8 +410,15 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
       },
       { authenticatedUserId: owner, authVerified: true },
     )
-    expect(comfy2.status).toBe('needs_approval')
-    expect(comfy2.error?.code).toBe('BUDGET_COMFY_JOBS_EXCEEDED')
+    expect(comfy2.status).toBe('accepted')
+
+    // Monitoramento financeiro contabiliza tudo com precisão sem impor tetos de bloqueio
+    const consumption = aiStudioRepository.getRunConsumptionSummary(runId)
+    expect(consumption.imagesGeneratedCount).toBe(2)
+    expect(consumption.videosGeneratedCount).toBe(2)
+    expect(consumption.comfyJobsCount).toBe(2)
+    expect(consumption.flowCreditsConsumed + consumption.flowCreditsReserved).toBe(10)
+    expect(consumption.runpodUsdConsumed + consumption.runpodUsdReserved).toBeCloseTo(1.2, 2)
 
     // Replay da mesma requestId retorna resposta idempotente sem cobrar de novo
     const replay = await executor.execute(
@@ -273,7 +426,6 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
       {
         projectId,
         runId,
-        authorizationId: approvalId,
         requestId: 'img-req-1',
         ownerUserId: owner,
         sceneNumber: 1,
@@ -341,28 +493,13 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     expect(dupBlocked.status).toBe('conflict')
     expect(dupBlocked.error?.code).toBe('UNCERTAIN_REMOTE_JOB_NEEDS_RECONCILIATION')
 
-    // Revogação bloqueia qualquer novo envio preservando o ledger
-    const rev = await executor.execute(
-      'revoke_financial_authorization',
-      {
-        projectId,
-        runId,
-        approvalId,
-        requestId: 'revoke-1',
-        ownerUserId: owner,
-        reason: 'Encerramento imediato pelo usuário.',
-      },
-      { authenticatedUserId: owner, authVerified: true },
-    )
-    expect(rev.status).toBe('ok')
-
-    const afterRevoke = await executor.execute(
+    // Outro alvo (cena 4) continua liberado sem bloqueio de autorização legada, enquanto cena 2 segue protegida contra duplicidade
+    const otherSceneOk = await executor.execute(
       'flow_generate_image',
       {
         projectId,
         runId,
-        authorizationId: approvalId,
-        requestId: 'post-revoke-req',
+        requestId: 'other-scene-req',
         ownerUserId: owner,
         sceneNumber: 4,
         estimatedCredits: 5,
@@ -370,10 +507,9 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
       },
       { authenticatedUserId: owner, authVerified: true },
     )
-    expect(afterRevoke.status).toBe('needs_approval')
-    expect(afterRevoke.error?.code).toBe('AUTHORIZATION_REVOKED')
+    expect(otherSceneOk.status).toBe('accepted')
 
-    // Reconciliação continua permitida mesmo após revogação
+    // Reconciliação libera a cena 2 com segurança
     const rec = await executor.execute(
       'reconcile_external_job',
       {
@@ -670,6 +806,33 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
       approvedBy: 'user',
     })
 
+    // Registra frames iniciais aprovados em disco para B01, B02 e B03 (respeitando o gate estrito BROLL_APPROVED_FRAME_REQUIRED)
+    const dummyFramePath = path.join(tmpDir, 'broll-approved-frame.png')
+    fs.writeFileSync(dummyFramePath, Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]))
+    for (const [sceneNumber, sceneId] of [
+      [1, 'B01'],
+      [2, 'B02'],
+      [3, 'B03'],
+    ] as const) {
+      aiStudioRepository.saveSceneAsset({
+        ownerUserId: owner,
+        projectId,
+        runId,
+        sceneNumber,
+        sceneId,
+        assetRole: 'frame_image',
+        version: 1,
+        localPath: dummyFramePath,
+        sha256: `sha-broll-frame-${sceneNumber}`,
+        fileSize: 12,
+        mimeType: 'image/png',
+        provider: 'google_flow',
+        modelUsed: 'Nano Banana 2.1',
+        approvalStatus: 'approved',
+        lockedByHuman: true,
+      })
+    }
+
     // 1. Padrão omitido -> envia upscale='original' (720p, 0 cr.) em Veo 3.1 Lite Lower Priority
     const econRes = await svc.generateBrollVideo({
       requestId: 'broll-econ-default-1',
@@ -690,62 +853,42 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     expect(submittedBodies[0]?.model).toBe('Veo 3.1 - Lite [Lower Priority]')
     expect((econRes.data as { estimatedUpscaleCredits: number }).estimatedUpscaleCredits).toBe(0)
 
-    // 2. Upscale 4K sem autorização explícita -> BLOQUEADO antes de chamar FlowPilot!
-    const blocked4k = await svc.generateBrollVideo({
-      requestId: 'broll-4k-unauth-2',
+    // 2. Upscale 4K explicitamente desabilitado (authorizePaidUpscale=false) -> bloqueia sem chamar FlowPilot
+    const disabled4k = await svc.generateBrollVideo({
+      requestId: 'broll-4k-disabled-2',
       ownerUserId: owner,
       projectId,
       runId,
-      approval,
       sceneNumber: 2,
       sceneId: 'B02',
       prompt: 'Detalhe de gotas de orvalho na madeira',
       downloadQuality: '4k',
+      authorizePaidUpscale: false,
       flowProjectId: 'fp-econ',
       verifyDomSelectors: false,
     })
-    expect(blocked4k.status).toBe('needs_approval')
-    expect(blocked4k.error?.code).toBe('VIDEO_UPSCALE_AUTHORIZATION_REQUIRED')
-    expect(submittedBodies).toHaveLength(1) // Nenhuma requisição enviada!
-
-    // 3. Upscale 4K COM autorização explícita mas acima do teto maxFlowCredits=30 (+50 > 30) -> BLOQUEADO pelo teto!
-    const overCap4k = await svc.generateBrollVideo({
-      requestId: 'broll-4k-overcap-3',
-      ownerUserId: owner,
-      projectId,
-      runId,
-      approval,
-      sceneNumber: 2,
-      sceneId: 'B02',
-      prompt: 'Detalhe de gotas de orvalho na madeira',
-      downloadQuality: '4k',
-      authorizePaidUpscale: true,
-      flowProjectId: 'fp-econ',
-      verifyDomSelectors: false,
-    })
-    expect(overCap4k.status).toBe('needs_approval')
-    expect(overCap4k.error?.code).toBe('BUDGET_CREDITS_EXCEEDED')
+    expect(disabled4k.status).toBe('fatal_error')
+    expect(disabled4k.error?.code).toBe('VIDEO_UPSCALE_DISABLED')
     expect(submittedBodies).toHaveLength(1)
 
-    // 4. Upscale 1080p (+20 cr. <= 30) COM autorização explícita -> enviado com upscale='1080p'!
-    const auth1080 = await svc.generateBrollVideo({
-      requestId: 'broll-1080-auth-4',
+    // 3. Upscale 1080p escolhido pelo usuário executa diretamente (sem teto manual ou checkbox repetitivo) e registra custo de upscale!
+    const selected1080 = await svc.generateBrollVideo({
+      requestId: 'broll-1080-selected-3',
       ownerUserId: owner,
       projectId,
       runId,
-      approval,
       sceneNumber: 3,
       sceneId: 'B03',
       prompt: 'Plano geral de estrada de terra ao entardecer',
       downloadQuality: '1080p',
-      authorizePaidUpscale: true,
       flowProjectId: 'fp-econ',
       verifyDomSelectors: false,
     })
-    expect(auth1080.status).toBe('ok')
+    expect(selected1080.status).toBe('ok')
     expect(submittedBodies).toHaveLength(2)
     expect(submittedBodies[1]?.upscale).toBe('1080p')
-    expect((auth1080.data as { estimatedUpscaleCredits: number }).estimatedUpscaleCredits).toBe(20)
+    expect((selected1080.data as { estimatedUpscaleCredits: number }).estimatedUpscaleCredits).toBe(20)
+    expect(aiStudioRepository.getRunConsumptionSummary(runId).flowUpscaleCredits).toBe(20)
   })
 
   it('Prioridade 6: valida fluxo beta completo de uma produção NOVA via interface Clipe com IA (importação → editor nativo)', async () => {
@@ -772,9 +915,25 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     fs.writeFileSync(newWavPath, Buffer.concat([hdr, Buffer.alloc(dataBytes)]))
 
     // 1. Criar nova produção diretamente pelo orquestrador usado pela UI `Clipe com IA`
+    const betaChannel = channelRepository.create({
+      name: 'Cantor Beta Teste',
+      description: 'Canal de teste beta',
+      channelType: 'music',
+    })
+    aiStudioRepository.upsertArtistProfile({
+      ownerUserId: owner,
+      channelId: betaChannel.id,
+      stageName: 'Cantor Beta Teste',
+      formationType: 'solo',
+      primaryOfficialImagePath: dummySingerPath,
+      permanentCharacterSheetPath: dummySingerPath,
+      facialIdentityNotes: 'Identidade de teste',
+    })
+
     const createdSnap = await orchestrator.createProductionRun({
       ownerUserId: owner,
       projectName: 'Nova Produção Beta Clipe com IA',
+      channelId: betaChannel.id,
       audioFilePath: newWavPath,
       officialLyrics: 'Quando o dia amanhecer\nEu vou cantar de novo',
       sunoStyle: 'acoustic folk warm storytelling',
@@ -2098,13 +2257,12 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     expect(batchRes.stopVerified).toBe(true)
     expect(batchRes.tempPodTerminated).toBe(true)
 
-    // Valida interrupção segura mid-batch ao atingir teto de jobs ComfyUI (restam 2 de 4, lote pede 3)
-    const tightRes = await svc.executeLipsyncBatch({
-      batchRequestId: 'batch-ltx25-cap-stop',
+    // Segundo lote multi-cena completa TODAS as 3 cenas sem teto artificial BUDGET_COMFY_JOBS_EXCEEDED e desliga/exclui o Pod temporário ao final
+    const secondBatchRes = await svc.executeLipsyncBatch({
+      batchRequestId: 'batch-ltx25-uncapped',
       ownerUserId: owner,
       projectId,
       runId,
-      approval,
       allowTemporaryPodCreation: true,
       terminateTemporaryPodOnFinish: true,
       scenes: [
@@ -2113,12 +2271,11 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
         { requestId: 'req-cap-3', sceneNumber: 7, sceneId: 'V07', prompt: 'Shot 3', imagePath: dummyRef1Path, audioPath: wavPath, audioDurationSec: 6 },
       ],
     })
-    expect(tightRes.completedCount).toBe(2)
-    expect(tightRes.skippedCount).toBe(1)
-    expect(tightRes.sceneResults[2]?.status).toBe('skipped')
-    expect(tightRes.sceneResults[2]?.errorCode).toBe('BUDGET_COMFY_JOBS_EXCEEDED')
-    expect(tightRes.stopVerified).toBe(true)
-    expect(tightRes.tempPodTerminated).toBe(true)
+    expect(secondBatchRes.completedCount).toBe(3)
+    expect(secondBatchRes.skippedCount).toBe(0)
+    expect(secondBatchRes.stopVerified).toBe(true)
+    expect(secondBatchRes.tempPodTerminated).toBe(true)
+    expect(aiStudioRepository.getRunConsumptionSummary(runId).comfyJobsCount).toBe(5)
   })
 
   it('protege integralmente Pod manual RUNNING (ex.: 0cull3ur3dk6ty), reutiliza AtlasStudio-LTX25 (70 GB / US$ 4,90), limpa temporários e separa billing', async () => {

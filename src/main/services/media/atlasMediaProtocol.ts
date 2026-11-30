@@ -12,6 +12,7 @@ import { editorRepository } from '../../repositories/editorRepository'
 import { flowStudioRepository } from '../../repositories/flowStudioRepository'
 import { flowImagesRegistry } from '../../repositories/flowImagesRegistry'
 import { flowVideoRepository } from '../../repositories/flowVideoRepository'
+import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import { isInsideEditorRoot } from '../editor/editorMedia'
 import { getUserDataPath } from '../../paths'
 import { ATLAS_MEDIA_SCHEME, isAllowedImagePath } from './localImageUrl'
@@ -41,7 +42,11 @@ const MEDIA_TYPES: Record<string, string> = {
   '.webp': 'image/webp',
 }
 
+let atlasMediaSchemeRegistered = false
+let atlasMediaProtocolRegistered = false
+
 export function registerAtlasMediaScheme() {
+  if (atlasMediaSchemeRegistered) return
   protocol.registerSchemesAsPrivileged([
     {
       scheme: ATLAS_MEDIA_SCHEME,
@@ -55,6 +60,7 @@ export function registerAtlasMediaScheme() {
       },
     },
   ])
+  atlasMediaSchemeRegistered = true
 }
 
 function shortsRoot() {
@@ -166,7 +172,9 @@ function isAllowedMediaPath(resolved: string): boolean {
         editorRepository.isKnownSourcePath(resolved) ||
         flowStudioRepository.isKnownImagePath(resolved) ||
         flowImagesRegistry.isKnownImagePath(resolved) ||
-        flowVideoRepository.isKnownAssetPath(resolved)
+        flowVideoRepository.isKnownAssetPath(resolved) ||
+        (THUMB_ELIGIBLE_EXT.has(path.extname(resolved).toLowerCase()) &&
+          aiStudioRepository.isKnownArtistIdentityImagePath(resolved))
       ) {
         allowed = true
       }
@@ -252,6 +260,7 @@ function serveLocalFile(filePath: string, size: number, request: Request, cacheC
 }
 
 export function registerAtlasMediaProtocol() {
+  if (atlasMediaProtocolRegistered) return
   protocol.handle(ATLAS_MEDIA_SCHEME, async (request) => {
     const filePath = filePathFromAtlasMediaUrl(request.url)
     const stats = filePath ? statFile(filePath) : null
@@ -272,4 +281,5 @@ export function registerAtlasMediaProtocol() {
       return net.fetch(pathToFileURL(filePath).href)
     }
   })
+  atlasMediaProtocolRegistered = true
 }
