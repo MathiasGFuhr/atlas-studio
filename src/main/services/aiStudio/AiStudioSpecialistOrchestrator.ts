@@ -30,6 +30,9 @@ export const PERMANENT_LIPSYNC_FRAMING_DIRECTIVE =
 export const PERMANENT_INSTRUMENTAL_LTX25_DIRECTIVE =
   'REGRA PERMANENTE DE PERFORMANCE INSTRUMENTAL LTX-2.5: Gerar toda execução instrumental dos músicos exclusivamente no ComfyUI LTX-2.5 (proibido Veo 3), com enquadramento profissional evidenciando braços, mãos, baquetas/dedos, pratos/cordas/teclas e pedais coerentes com o ritmo real, boca naturalmente fechada e sem autoaprovar sincronismo apenas porque o workflow aceita áudio.'
 
+export const PERMANENT_ARTIST_IDENTITY_CONTINUITY_DIRECTIVE =
+  'REGRA PERMANENTE DE IDENTIDADE VISUAL E CONTINUIDADE: Consultar obrigatoriamente `get_artist_references` do artista selecionado antes de planejar ou gerar; utilizar o padrão consolidado de duas pranchas oficiais (CharacterSheet do cantor e BandSheet da banda, com recortes individuais limpos extraídos automaticamente sem alterar os originais); dar prioridade absoluta às imagens oficiais fornecidas pelo usuário como ingredientes reais no Google Flow (nunca depender só de texto); jamais misturar referências de artistas diferentes; jamais substituir automaticamente a CharacterSheet ou a BandSheet permanentes; ATENÇÃO AO FIGURINISTA: os figurinos visíveis nas pranchas de referência NÃO são permanentes — criar novos looks originais coerentes com cada produção preservando 100% da identidade física (rosto, corpo, cabelo, barba e tatuagens sem espelhamento), consistência de figurinos dentro da mesma produção, instrumentos corretos por músico, microfone correto sem obstruir a boca, arquitetura do cenário e posicionamento espacial do cantor e da banda.'
+
 export interface SpecialistTelemetryRecord {
   specialistId: SpecialistRoleId
   startedAt: string
@@ -109,6 +112,7 @@ export const AI_STUDIO_SPECIALISTS: Record<SpecialistRoleId, SpecialistDefinitio
     recommendedEffort: 'medium',
     recommendedPrintTimeout: '3m',
     mandatoryDirectives: [
+      PERMANENT_ARTIST_IDENTITY_CONTINUITY_DIRECTIVE,
       PERMANENT_LIPSYNC_FRAMING_DIRECTIVE,
       PERMANENT_INSTRUMENTAL_LTX25_DIRECTIVE,
     ],
@@ -130,7 +134,10 @@ export const AI_STUDIO_SPECIALISTS: Record<SpecialistRoleId, SpecialistDefinitio
     outputArtifacts: ['03_Direcao/visual-bible-v*.json', '04_Referencias/planned-references.json'],
     recommendedEffort: 'medium',
     recommendedPrintTimeout: '3m',
-    mandatoryDirectives: [PERMANENT_LIPSYNC_FRAMING_DIRECTIVE],
+    mandatoryDirectives: [
+      PERMANENT_ARTIST_IDENTITY_CONTINUITY_DIRECTIVE,
+      PERMANENT_LIPSYNC_FRAMING_DIRECTIVE,
+    ],
   },
   storyboard: {
     id: 'storyboard',
@@ -147,6 +154,7 @@ export const AI_STUDIO_SPECIALISTS: Record<SpecialistRoleId, SpecialistDefinitio
     recommendedEffort: 'medium',
     recommendedPrintTimeout: '3m',
     mandatoryDirectives: [
+      PERMANENT_ARTIST_IDENTITY_CONTINUITY_DIRECTIVE,
       PERMANENT_LIPSYNC_FRAMING_DIRECTIVE,
       PERMANENT_INSTRUMENTAL_LTX25_DIRECTIVE,
     ],
@@ -162,6 +170,7 @@ export const AI_STUDIO_SPECIALISTS: Record<SpecialistRoleId, SpecialistDefinitio
     recommendedEffort: 'medium',
     recommendedPrintTimeout: '3m',
     mandatoryDirectives: [
+      PERMANENT_ARTIST_IDENTITY_CONTINUITY_DIRECTIVE,
       PERMANENT_LIPSYNC_FRAMING_DIRECTIVE,
       PERMANENT_INSTRUMENTAL_LTX25_DIRECTIVE,
     ],
@@ -186,6 +195,7 @@ export const AI_STUDIO_SPECIALISTS: Record<SpecialistRoleId, SpecialistDefinitio
     recommendedEffort: 'low',
     recommendedPrintTimeout: '2m',
     mandatoryDirectives: [
+      PERMANENT_ARTIST_IDENTITY_CONTINUITY_DIRECTIVE,
       PERMANENT_LIPSYNC_FRAMING_DIRECTIVE,
       PERMANENT_INSTRUMENTAL_LTX25_DIRECTIVE,
     ],

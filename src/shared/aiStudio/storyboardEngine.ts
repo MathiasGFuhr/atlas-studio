@@ -1,0 +1,720 @@
+import type { FlowAccountCapabilitiesSnapshot } from './flowAccountCapabilities'
+import {
+  auditLtx25CinematicPrompt,
+  auditLtx25InstrumentalPrompt,
+  hasDistantOrBackLipSyncFraming,
+  hasIdentityDriftCameraRisk,
+  hasLipSyncAppropriateFraming,
+  validateScenePromptsBatch,
+} from './promptValidators'
+import type { AiStudioIntervalClass, AiStudioProductionFormat } from './types'
+
+export type StoryboardSceneCategory =
+  | 'VOCAL_PERFORMANCE'
+  | 'INSTRUMENTAL_PERFORMANCE'
+  | 'NARRATIVE_BROLL'
+
+export type StoryboardVideoEngine = 'comfy_ltx25' | 'flow_veo3'
+
+export type StoryboardEmotionalIntensity =
+  | 'intimate'
+  | 'building'
+  | 'peak'
+  | 'reflective'
+  | 'resolution'
+
+export interface StoryboardSceneSpec {
+  sceneId: string
+  sceneNumber: number
+  category: StoryboardSceneCategory
+  videoEngine: StoryboardVideoEngine
+  sceneKind: 'vocal_lipsync' | 'broll'
+  intervalClass: AiStudioIntervalClass
+  requiresLipSync: boolean
+  editStartSec: number
+  editEndSec: number
+  editDurationSec: number
+  genStartSec: number
+  genEndSec: number
+  generationDurationSec: number
+  syncOffsetSec: number
+  audioWindowLabel: string
+  musicalSection: string
+  emotionalIntensity: StoryboardEmotionalIntensity
+  lyricExcerpt: string
+  participants: string[]
+  instruments: string[]
+  referenceIds: string[]
+  referenceLabels: string[]
+  spatialPosition: string
+  framing: string
+  cameraAngle: string
+  focalLength: string
+  cameraMotion: string
+  bodyMotion: string
+  emotionalExpression: string
+  lighting: string
+  flowPrompt: string
+  ltxPrompt: string
+  veoPrompt: string
+  qcCriteria: string[]
+  editorialJustification: string
+  editorialTransitionNote?: string
+}
+
+export interface StoryboardValidationIssue {
+  sceneNumber: number | null
+  sceneId?: string
+  severity: 'error' | 'warning'
+  code: string
+  message: string
+}
+
+export interface StoryboardValidationReport {
+  valid: boolean
+  coverageOk: boolean
+  continuityOk: boolean
+  promptsOk: boolean
+  masterDurationSec: number
+  plannedEditorialDurationSec: number
+  coverageGapSec: number
+  overlapSec: number
+  errorCount: number
+  warningCount: number
+  issues: StoryboardValidationIssue[]
+}
+
+export interface StoryboardProductionEstimates {
+  totalScenes: number
+  vocalPerformanceCount: number
+  instrumentalPerformanceCount: number
+  narrativeBrollCount: number
+  totalEditorialDurationSec: number
+  totalGenerationDurationSec: number
+  framesToGenerateCount: number
+  ltxVideosToGenerateCount: number
+  veoVideosToGenerateCount: number
+  estimatedGpuMinutes: number
+  imageModelId: string
+  imageUnitCredits: number | null
+  imagePricingStatus: 'confirmed_free' | 'confirmed_paid' | 'unknown'
+  estimatedFramesCredits: number | null
+  videoModelId: string
+  videoUnitCredits: number | null
+  videoPricingStatus: 'confirmed_free' | 'confirmed_paid' | 'unknown'
+  estimatedVeoCredits: number | null
+  totalEstimatedFlowCredits: number | null
+  allFlowConfirmedFree: boolean
+  hasUnknownFlowCost: boolean
+  flowCostSummaryLabel: string
+}
+
+export interface StoryboardPlanningProgress {
+  active: boolean
+  stage:
+    | 'idle'
+    | 'storyboard_musical_analysis'
+    | 'storyboard_editorial_architecture'
+    | 'storyboard_prompts'
+    | 'storyboard_validation'
+    | 'completed'
+    | 'failed'
+  stageLabel: string
+  progressPercent: number
+  activeSpecialists: string[]
+  startedAt: string | null
+  completedAt: string | null
+  errorMessage: string | null
+  trigger?: 'auto_after_references' | 'manual_ui' | 'replan_ui'
+}
+
+export const STORYBOARD_CATEGORY_META: Record<
+  StoryboardSceneCategory,
+  {
+    label: string
+    shortLabel: string
+    filterLabel: string
+    engineLabel: string
+    videoEngine: StoryboardVideoEngine
+  }
+> = {
+  VOCAL_PERFORMANCE: {
+    label: 'Performance Vocal (Cantor)',
+    shortLabel: 'VOCAL_PERFORMANCE',
+    filterLabel: 'Cantor',
+    engineLabel: 'ComfyUI LTX-2.5 (LipSync)',
+    videoEngine: 'comfy_ltx25',
+  },
+  INSTRUMENTAL_PERFORMANCE: {
+    label: 'Performance Instrumental (Banda)',
+    shortLabel: 'INSTRUMENTAL_PERFORMANCE',
+    filterLabel: 'Banda',
+    engineLabel: 'ComfyUI LTX-2.5 (Instrumental)',
+    videoEngine: 'comfy_ltx25',
+  },
+  NARRATIVE_BROLL: {
+    label: 'B-roll Narrativo / Atmosférico',
+    shortLabel: 'NARRATIVE_BROLL',
+    filterLabel: 'B-roll',
+    engineLabel: 'Google Flow Veo 3',
+    videoEngine: 'flow_veo3',
+  },
+}
+
+/**
+ * Resolve a categoria oficial da Etapa 5 a partir de qualquer cena persistida (nova ou legada).
+ */
+export function resolveStoryboardSceneCategory(scene: {
+  sceneKind: 'vocal_lipsync' | 'broll'
+  requiresLipSync: boolean
+  attributes?: Record<string, unknown>
+}): StoryboardSceneCategory {
+  const rawCat = String(scene.attributes?.category ?? '').trim().toUpperCase()
+  if (
+    rawCat === 'VOCAL_PERFORMANCE' ||
+    rawCat === 'INSTRUMENTAL_PERFORMANCE' ||
+    rawCat === 'NARRATIVE_BROLL'
+  ) {
+    return rawCat
+  }
+  const perfMode = String(scene.attributes?.performanceMode ?? '').trim().toLowerCase()
+  if (perfMode === 'instrumental_performance') return 'INSTRUMENTAL_PERFORMANCE'
+  if (scene.sceneKind === 'broll' || perfMode === 'broll') return 'NARRATIVE_BROLL'
+  return scene.requiresLipSync ? 'VOCAL_PERFORMANCE' : 'INSTRUMENTAL_PERFORMANCE'
+}
+
+export function engineForStoryboardCategory(category: StoryboardSceneCategory): StoryboardVideoEngine {
+  return category === 'NARRATIVE_BROLL' ? 'flow_veo3' : 'comfy_ltx25'
+}
+
+export function formatAudioWindowLabel(
+  genStartSec: number,
+  genEndSec: number,
+  syncOffsetSec: number,
+): string {
+  const dur = Math.max(0, genEndSec - genStartSec)
+  const sign = syncOffsetSec >= 0 ? '+' : ''
+  return `${genStartSec.toFixed(2)}s → ${genEndSec.toFixed(2)}s (${dur.toFixed(2)}s · sync ${sign}${syncOffsetSec.toFixed(2)}s)`
+}
+
+/**
+ * Valida determinística e integralmente o storyboard planejado (Etapa 5):
+ * - Cobertura temporal integral [0, masterDurationSec] sem lacunas nem sobreposições.
+ * - Separação estrita das 3 categorias (`VOCAL_PERFORMANCE` -> LTX-2.5 LipSync,
+ *   `INSTRUMENTAL_PERFORMANCE` -> LTX-2.5 Instrumental, `NARRATIVE_BROLL` -> Veo 3).
+ * - Proibição absoluta de Veo 3 em performances da banda e de planos distantes/costas em LipSync.
+ * - Variedade cinematográfica entre cenas vocais consecutivas e existência real das referências vinculadas.
+ */
+export function validateStoryboardPlan(input: {
+  scenes: StoryboardSceneSpec[]
+  masterDurationSec: number
+  format?: Exclude<AiStudioProductionFormat, 'ai_decides'>
+  validReferenceIds?: Set<string>
+  distinctiveMarks?: string[]
+}): StoryboardValidationReport {
+  const issues: StoryboardValidationIssue[] = []
+  const sorted = [...input.scenes].sort((a, b) => a.sceneNumber - b.sceneNumber || a.editStartSec - b.editStartSec)
+  const masterDur = Math.max(0, Number(input.masterDurationSec) || 0)
+
+  if (sorted.length === 0) {
+    issues.push({
+      sceneNumber: null,
+      severity: 'error',
+      code: 'STORYBOARD_EMPTY',
+      message: 'Nenhuma cena planejada no storyboard.',
+    })
+  }
+
+  let plannedEditorialDurationSec = 0
+  let coverageGapSec = 0
+  let overlapSec = 0
+  const seenIds = new Set<string>()
+  const validRefs = input.validReferenceIds
+
+  if (sorted.length > 0 && masterDur > 0) {
+    if (sorted[0]!.editStartSec > 0.08) {
+      coverageGapSec += sorted[0]!.editStartSec
+      issues.push({
+        sceneNumber: sorted[0]!.sceneNumber,
+        sceneId: sorted[0]!.sceneId,
+        severity: 'error',
+        code: 'TIMELINE_START_GAP',
+        message: `A primeira cena começa em ${sorted[0]!.editStartSec.toFixed(2)}s em vez de 0.00s.`,
+      })
+    }
+    const last = sorted[sorted.length - 1]!
+    if (masterDur - last.editEndSec > 0.12) {
+      coverageGapSec += masterDur - last.editEndSec
+      issues.push({
+        sceneNumber: last.sceneNumber,
+        sceneId: last.sceneId,
+        severity: 'error',
+        code: 'TIMELINE_END_GAP',
+        message: `A última cena termina em ${last.editEndSec.toFixed(2)}s, deixando ${(masterDur - last.editEndSec).toFixed(2)}s sem cobertura até ${masterDur.toFixed(2)}s.`,
+      })
+    }
+  }
+
+  let prevVocal: StoryboardSceneSpec | null = null
+
+  for (let i = 0; i < sorted.length; i += 1) {
+    const sc = sorted[i]!
+    const editDur = sc.editEndSec - sc.editStartSec
+    if (editDur > 0) plannedEditorialDurationSec += editDur
+
+    if (!sc.sceneId.trim() || seenIds.has(sc.sceneId)) {
+      issues.push({
+        sceneNumber: sc.sceneNumber,
+        sceneId: sc.sceneId,
+        severity: 'error',
+        code: 'DUPLICATE_OR_EMPTY_SCENE_ID',
+        message: `Identificador de cena ausente ou duplicado: "${sc.sceneId}".`,
+      })
+    }
+    seenIds.add(sc.sceneId)
+
+    if (editDur <= 0.25) {
+      issues.push({
+        sceneNumber: sc.sceneNumber,
+        sceneId: sc.sceneId,
+        severity: 'error',
+        code: 'INVALID_SCENE_DURATION',
+        message: `Duração editorial inválida (${editDur.toFixed(2)}s).`,
+      })
+    }
+
+    if (i > 0) {
+      const prev = sorted[i - 1]!
+      const delta = sc.editStartSec - prev.editEndSec
+      if (delta > 0.06) {
+        coverageGapSec += delta
+        issues.push({
+          sceneNumber: sc.sceneNumber,
+          sceneId: sc.sceneId,
+          severity: 'error',
+          code: 'TIMELINE_COVERAGE_GAP',
+          message: `Lacuna editorial de ${delta.toFixed(2)}s entre ${prev.sceneId} (${prev.editEndSec.toFixed(2)}s) e ${sc.sceneId} (${sc.editStartSec.toFixed(2)}s).`,
+        })
+      } else if (delta < -0.06) {
+        overlapSec += Math.abs(delta)
+        issues.push({
+          sceneNumber: sc.sceneNumber,
+          sceneId: sc.sceneId,
+          severity: 'error',
+          code: 'TIMELINE_OVERLAP',
+          message: `Sobreposição editorial de ${Math.abs(delta).toFixed(2)}s entre ${prev.sceneId} e ${sc.sceneId}.`,
+        })
+      }
+    }
+
+    // Integridade da janela de geração e syncOffsetSec
+    if (sc.genStartSec > sc.editStartSec + 0.02 || sc.genEndSec < sc.editEndSec - 0.02) {
+      issues.push({
+        sceneNumber: sc.sceneNumber,
+        sceneId: sc.sceneId,
+        severity: 'error',
+        code: 'GEN_WINDOW_SHORTER_THAN_EDIT',
+        message: `Janela de geração [${sc.genStartSec.toFixed(2)}s, ${sc.genEndSec.toFixed(2)}s] não contém integralmente a janela editorial [${sc.editStartSec.toFixed(2)}s, ${sc.editEndSec.toFixed(2)}s].`,
+      })
+    }
+    const expectedOffset = Number((sc.editStartSec - sc.genStartSec).toFixed(3))
+    if (Math.abs(expectedOffset - sc.syncOffsetSec) > 0.03) {
+      issues.push({
+        sceneNumber: sc.sceneNumber,
+        sceneId: sc.sceneId,
+        severity: 'warning',
+        code: 'SYNC_OFFSET_MISMATCH',
+        message: `syncOffsetSec (${sc.syncOffsetSec.toFixed(3)}s) difere de editStart - genStart (${expectedOffset.toFixed(3)}s).`,
+      })
+    }
+
+    // Separação obrigatória dos 3 tipos de cena e motores
+    if (sc.category === 'VOCAL_PERFORMANCE') {
+      if (sc.videoEngine !== 'comfy_ltx25' || !sc.requiresLipSync) {
+        issues.push({
+          sceneNumber: sc.sceneNumber,
+          sceneId: sc.sceneId,
+          severity: 'error',
+          code: 'VOCAL_MUST_USE_LTX25',
+          message: 'Cena VOCAL_PERFORMANCE deve usar ComfyUI LTX-2.5 com requiresLipSync=true.',
+        })
+      }
+      if (sc.veoPrompt.trim()) {
+        issues.push({
+          sceneNumber: sc.sceneNumber,
+          sceneId: sc.sceneId,
+          severity: 'error',
+          code: 'VOCAL_FORBIDS_VEO3',
+          message: 'Cena VOCAL_PERFORMANCE não deve conter prompt Veo 3.',
+        })
+      }
+      if (hasDistantOrBackLipSyncFraming(sc.framing) || hasDistantOrBackLipSyncFraming(sc.flowPrompt)) {
+        issues.push({
+          sceneNumber: sc.sceneNumber,
+          sceneId: sc.sceneId,
+          severity: 'error',
+          code: 'LIPSYNC_DISTANT_OR_BACK_FRAMING',
+          message: `Enquadramento "${sc.framing}" compromete o lipsync (proibido plano distante/corpo inteiro/costas).`,
+        })
+      }
+      if (!hasLipSyncAppropriateFraming(`${sc.framing} ${sc.flowPrompt}`)) {
+        issues.push({
+          sceneNumber: sc.sceneNumber,
+          sceneId: sc.sceneId,
+          severity: 'warning',
+          code: 'LIPSYNC_FRAMING_UNSPECIFIED',
+          message: `Explicite Medium Shot, Medium Close-Up ou Close-Up em "${sc.framing}".`,
+        })
+      }
+      if (sc.ltxPrompt.trim()) {
+        const audit = auditLtx25CinematicPrompt(sc.ltxPrompt, {
+          distinctiveMarks: input.distinctiveMarks,
+        })
+        if (audit.hasIdentityDriftCameraRisk) {
+          issues.push({
+            sceneNumber: sc.sceneNumber,
+            sceneId: sc.sceneId,
+            severity: 'error',
+            code: 'LTX_CAMERA_DRIFT_RISK',
+            message: 'Movimento de câmera agressivo detectado no prompt LTX-2.5 de performance vocal.',
+          })
+        }
+        if (audit.missingAxes.length > 1) {
+          issues.push({
+            sceneNumber: sc.sceneNumber,
+            sceneId: sc.sceneId,
+            severity: 'warning',
+            code: 'LTX_VOCAL_AXES_INCOMPLETE',
+            message: `Prompt LTX-2.5 vocal com eixos pendentes: ${audit.missingAxes.join(', ')}.`,
+          })
+        }
+      } else {
+        issues.push({
+          sceneNumber: sc.sceneNumber,
+          sceneId: sc.sceneId,
+          severity: 'error',
+          code: 'MISSING_LTX_PROMPT',
+          message: 'Prompt LTX-2.5 obrigatório ausente em cena VOCAL_PERFORMANCE.',
+        })
+      }
+
+      // Variedade cinematográfica entre cenas vocais consecutivas
+      if (
+        prevVocal &&
+        prevVocal.framing.trim().toLowerCase() === sc.framing.trim().toLowerCase() &&
+        prevVocal.cameraAngle.trim().toLowerCase() === sc.cameraAngle.trim().toLowerCase() &&
+        prevVocal.focalLength.trim().toLowerCase() === sc.focalLength.trim().toLowerCase()
+      ) {
+        issues.push({
+          sceneNumber: sc.sceneNumber,
+          sceneId: sc.sceneId,
+          severity: 'warning',
+          code: 'REPETITIVE_VOCAL_FRAMING',
+          message: `Cena vocal ${sc.sceneId} repete o mesmo enquadramento, ângulo e lente da cena vocal anterior (${prevVocal.sceneId}).`,
+        })
+      }
+      prevVocal = sc
+    } else if (sc.category === 'INSTRUMENTAL_PERFORMANCE') {
+      if (sc.videoEngine !== 'comfy_ltx25' || sc.requiresLipSync) {
+        issues.push({
+          sceneNumber: sc.sceneNumber,
+          sceneId: sc.sceneId,
+          severity: 'error',
+          code: 'INSTRUMENTAL_MUST_USE_LTX25',
+          message: 'Cena INSTRUMENTAL_PERFORMANCE deve usar exclusivamente ComfyUI LTX-2.5 (proibido Veo 3) e requiresLipSync=false.',
+        })
+      }
+      if (sc.veoPrompt.trim()) {
+        issues.push({
+          sceneNumber: sc.sceneNumber,
+          sceneId: sc.sceneId,
+          severity: 'error',
+          code: 'VEO3_FORBIDDEN_FOR_BAND_PERFORMANCE',
+          message: 'Proibido utilizar Veo 3 em performance instrumental da banda.',
+        })
+      }
+      if (!sc.ltxPrompt.trim()) {
+        issues.push({
+          sceneNumber: sc.sceneNumber,
+          sceneId: sc.sceneId,
+          severity: 'error',
+          code: 'MISSING_INSTRUMENTAL_LTX_PROMPT',
+          message: 'Prompt LTX-2.5 obrigatório ausente em cena INSTRUMENTAL_PERFORMANCE.',
+        })
+      } else {
+        const instAudit = auditLtx25InstrumentalPrompt(sc.ltxPrompt)
+        if (instAudit.hasUnwantedSingingCue) {
+          issues.push({
+            sceneNumber: sc.sceneNumber,
+            sceneId: sc.sceneId,
+            severity: 'error',
+            code: 'INSTRUMENTAL_SINGING_CUE',
+            message: 'Cena instrumental não deve conter instruções de canto/lipsync.',
+          })
+        }
+        if (instAudit.missingAxes.length > 1) {
+          issues.push({
+            sceneNumber: sc.sceneNumber,
+            sceneId: sc.sceneId,
+            severity: 'warning',
+            code: 'LTX_INSTRUMENTAL_AXES_INCOMPLETE',
+            message: `Prompt LTX-2.5 instrumental com eixos pendentes: ${instAudit.missingAxes.join(', ')}.`,
+          })
+        }
+      }
+    } else {
+      // NARRATIVE_BROLL
+      if (sc.videoEngine !== 'flow_veo3' || sc.requiresLipSync) {
+        issues.push({
+          sceneNumber: sc.sceneNumber,
+          sceneId: sc.sceneId,
+          severity: 'error',
+          code: 'BROLL_MUST_USE_VEO3',
+          message: 'Cena NARRATIVE_BROLL deve usar Google Flow Veo 3 com requiresLipSync=false.',
+        })
+      }
+      if (!sc.veoPrompt.trim()) {
+        issues.push({
+          sceneNumber: sc.sceneNumber,
+          sceneId: sc.sceneId,
+          severity: 'error',
+          code: 'MISSING_VEO_PROMPT',
+          message: 'Prompt cinematográfico Veo 3 obrigatório ausente em cena NARRATIVE_BROLL.',
+        })
+      }
+      if (hasIdentityDriftCameraRisk(sc.veoPrompt)) {
+        issues.push({
+          sceneNumber: sc.sceneNumber,
+          sceneId: sc.sceneId,
+          severity: 'warning',
+          code: 'VEO_IMPOSSIBLE_CAMERA',
+          message: 'Movimento de câmera extremo ou fisicamente implausível no prompt Veo 3.',
+        })
+      }
+    }
+
+    if (!sc.flowPrompt.trim()) {
+      issues.push({
+        sceneNumber: sc.sceneNumber,
+        sceneId: sc.sceneId,
+        severity: 'error',
+        code: 'MISSING_FLOW_PROMPT',
+        message: 'Prompt de imagem inicial (Google Flow) obrigatório ausente.',
+      })
+    }
+
+    if (!sc.editorialJustification.trim()) {
+      issues.push({
+        sceneNumber: sc.sceneNumber,
+        sceneId: sc.sceneId,
+        severity: 'warning',
+        code: 'MISSING_EDITORIAL_JUSTIFICATION',
+        message: 'Justificativa editorial ausente na cena.',
+      })
+    }
+
+    if (sc.qcCriteria.length === 0) {
+      issues.push({
+        sceneNumber: sc.sceneNumber,
+        sceneId: sc.sceneId,
+        severity: 'warning',
+        code: 'MISSING_QC_CRITERIA',
+        message: 'Critérios individuais de controle de qualidade ausentes na cena.',
+      })
+    }
+
+    if (validRefs && sc.referenceIds.length > 0) {
+      const unknownRefs = sc.referenceIds.filter((id) => !validRefs.has(id))
+      if (unknownRefs.length > 0) {
+        issues.push({
+          sceneNumber: sc.sceneNumber,
+          sceneId: sc.sceneId,
+          severity: 'warning',
+          code: 'UNKNOWN_SCENE_REFERENCE_ID',
+          message: `Referência(s) não localizada(s) no grafo aprovado: ${unknownRefs.join(', ')}.`,
+        })
+      }
+    }
+  }
+
+  // Reaproveita validador determinístico existente de prompts (PROMPT_ENGINE)
+  const batchCheck = validateScenePromptsBatch({
+    format: input.format ?? 'hybrid',
+    linkedTagNames: [],
+    scenes: sorted.map((sc) => ({
+      sceneNumber: sc.sceneNumber,
+      sceneKind: sc.sceneKind,
+      requiresLipSync: sc.requiresLipSync,
+      performanceMode:
+        sc.category === 'VOCAL_PERFORMANCE'
+          ? 'vocal_lipsync'
+          : sc.category === 'INSTRUMENTAL_PERFORMANCE'
+            ? 'instrumental_performance'
+            : 'broll',
+      observableAction: sc.bodyMotion,
+      framing: sc.framing,
+      cameraMotion: sc.cameraMotion,
+      lyricExcerpt: sc.lyricExcerpt,
+      flowPrompt: sc.flowPrompt,
+      ltxPrompt: sc.ltxPrompt,
+      veoPrompt: sc.veoPrompt,
+    })),
+  })
+  for (const issue of batchCheck.issues) {
+    // Evita duplicar erros de tag [ref] quando a cena usa ingredientes reais via referenceIds em vez de [tags] textuais
+    if (issue.code === 'FLOW_UNLINKED_REFERENCE_TAG') continue
+    const duplicate = issues.some(
+      (existing) => existing.sceneNumber === issue.sceneNumber && existing.code === issue.code,
+    )
+    if (!duplicate) {
+      issues.push({
+        sceneNumber: issue.sceneNumber,
+        severity: issue.severity,
+        code: issue.code,
+        message: issue.message,
+      })
+    }
+  }
+
+  const errorCount = issues.filter((i) => i.severity === 'error').length
+  const warningCount = issues.filter((i) => i.severity === 'warning').length
+  const coverageOk = coverageGapSec <= 0.15 && overlapSec <= 0.1 && sorted.length > 0
+  const continuityOk = !issues.some(
+    (i) =>
+      i.severity === 'error' &&
+      (i.code.includes('FRAMING') || i.code.includes('FORBIDDEN') || i.code.includes('VEO3')),
+  )
+  const promptsOk = !issues.some(
+    (i) => i.severity === 'error' && (i.code.includes('PROMPT') || i.code.includes('LTX') || i.code.includes('VEO')),
+  )
+
+  return {
+    valid: errorCount === 0,
+    coverageOk,
+    continuityOk,
+    promptsOk,
+    masterDurationSec: Number(masterDur.toFixed(3)),
+    plannedEditorialDurationSec: Number(plannedEditorialDurationSec.toFixed(3)),
+    coverageGapSec: Number(coverageGapSec.toFixed(3)),
+    overlapSec: Number(overlapSec.toFixed(3)),
+    errorCount,
+    warningCount,
+    issues,
+  }
+}
+
+/**
+ * Calcula estimativas dinâmicas de produção do storyboard SEM tabelas fixas de preço:
+ * - Imagens e vídeos Veo consultam exclusivamente os custos reais descobertos na conta Google Flow.
+ * - Tempo de GPU (LTX-2.5) calculado proporcionalmente à duração real das janelas de geração LTX.
+ */
+export function computeStoryboardProductionEstimates(input: {
+  scenes: StoryboardSceneSpec[]
+  imageModelId: string
+  brollModelId: string
+  accountCapabilities?: FlowAccountCapabilitiesSnapshot | null
+}): StoryboardProductionEstimates {
+  const vocal = input.scenes.filter((s) => s.category === 'VOCAL_PERFORMANCE')
+  const instrumental = input.scenes.filter((s) => s.category === 'INSTRUMENTAL_PERFORMANCE')
+  const broll = input.scenes.filter((s) => s.category === 'NARRATIVE_BROLL')
+
+  const totalEditorialDurationSec = Number(
+    input.scenes.reduce((acc, s) => acc + Math.max(0, s.editEndSec - s.editStartSec), 0).toFixed(2),
+  )
+  const totalGenerationDurationSec = Number(
+    input.scenes.reduce((acc, s) => acc + Math.max(0, s.genEndSec - s.genStartSec), 0).toFixed(2),
+  )
+
+  const framesToGenerateCount = input.scenes.length
+  const ltxVideosToGenerateCount = vocal.length + instrumental.length
+  const veoVideosToGenerateCount = broll.length
+
+  // Estimativa realista de GPU ComfyUI LTX-2.5 (Blackwell 32GB / RTX 6000 Ada 48GB): ~1.35 min por 8s gerados + warm-up
+  const totalLtxGenSec = [...vocal, ...instrumental].reduce(
+    (acc, s) => acc + Math.max(2, s.genEndSec - s.genStartSec),
+    0,
+  )
+  const estimatedGpuMinutes =
+    ltxVideosToGenerateCount > 0
+      ? Number(((totalLtxGenSec / 8) * 1.35 + 2.5).toFixed(1))
+      : 0
+
+  const caps = input.accountCapabilities ?? null
+  const imgModelMatch = caps?.discoveredLive
+    ? caps.imageModels.find(
+        (m) => m.id.toLowerCase() === input.imageModelId.trim().toLowerCase(),
+      ) ?? null
+    : null
+  const vidModelMatch = caps?.discoveredLive
+    ? caps.videoModels.find(
+        (m) => m.id.toLowerCase() === input.brollModelId.trim().toLowerCase(),
+      ) ?? null
+    : null
+
+  const imageUnitCredits = imgModelMatch?.confirmedCredits ?? null
+  const imagePricingStatus = imgModelMatch?.pricingStatus ?? 'unknown'
+  const videoUnitCredits =
+    vidModelMatch?.confirmedCredits ??
+    (vidModelMatch?.minCredits != null && vidModelMatch.minCredits === vidModelMatch.maxCredits
+      ? vidModelMatch.minCredits
+      : vidModelMatch?.maxCredits ?? null)
+  const videoPricingStatus = vidModelMatch?.pricingStatus ?? 'unknown'
+
+  const estimatedFramesCredits =
+    framesToGenerateCount === 0
+      ? 0
+      : imagePricingStatus !== 'unknown' && imageUnitCredits != null
+        ? Number((framesToGenerateCount * imageUnitCredits).toFixed(2))
+        : null
+
+  const estimatedVeoCredits =
+    veoVideosToGenerateCount === 0
+      ? 0
+      : videoPricingStatus !== 'unknown' && videoUnitCredits != null
+        ? Number((veoVideosToGenerateCount * videoUnitCredits).toFixed(2))
+        : null
+
+  const hasUnknownFlowCost =
+    (framesToGenerateCount > 0 && estimatedFramesCredits == null) ||
+    (veoVideosToGenerateCount > 0 && estimatedVeoCredits == null)
+
+  const totalEstimatedFlowCredits = hasUnknownFlowCost
+    ? null
+    : Number(((estimatedFramesCredits ?? 0) + (estimatedVeoCredits ?? 0)).toFixed(2))
+
+  const allFlowConfirmedFree = !hasUnknownFlowCost && totalEstimatedFlowCredits === 0
+
+  let flowCostSummaryLabel: string
+  if (hasUnknownFlowCost) {
+    flowCostSummaryLabel = 'Custo Google Flow desconhecido (conectar FlowPilot para confirmar)'
+  } else if (allFlowConfirmedFree) {
+    flowCostSummaryLabel = '0 créd. Google Flow (gratuito confirmado na conta)'
+  } else {
+    flowCostSummaryLabel = `${totalEstimatedFlowCredits} créd. Google Flow (confirmado na conta)`
+  }
+
+  return {
+    totalScenes: input.scenes.length,
+    vocalPerformanceCount: vocal.length,
+    instrumentalPerformanceCount: instrumental.length,
+    narrativeBrollCount: broll.length,
+    totalEditorialDurationSec,
+    totalGenerationDurationSec,
+    framesToGenerateCount,
+    ltxVideosToGenerateCount,
+    veoVideosToGenerateCount,
+    estimatedGpuMinutes,
+    imageModelId: input.imageModelId,
+    imageUnitCredits,
+    imagePricingStatus,
+    estimatedFramesCredits,
+    videoModelId: input.brollModelId,
+    videoUnitCredits,
+    videoPricingStatus,
+    estimatedVeoCredits,
+    totalEstimatedFlowCredits,
+    allFlowConfirmedFree,
+    hasUnknownFlowCost,
+    flowCostSummaryLabel,
+  }
+}
