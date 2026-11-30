@@ -23,7 +23,7 @@ vi.mock('../../paths', () => ({
 }))
 
 import { AtlasToolsExecutor } from './AtlasToolsExecutor'
-import { AiStudioProductionOrchestrator } from './AiStudioProductionOrchestrator'
+import { AiStudioProductionOrchestrator, type LocalAudioTranscriberFn } from './AiStudioProductionOrchestrator'
 import { FlowSceneAndBrollService } from './FlowSceneAndBrollService'
 import { RunpodPilotWatchdog } from './RunpodPilotWatchdog'
 import { ComfyLipsyncExecutionService } from './ComfyLipsyncExecutionService'
@@ -59,6 +59,32 @@ import {
   recordPilotQcAcceptanceInGraph,
 } from '../../../shared/aiStudio/visualDependencyEngine'
 
+
+/** Whisper simulado para a produção nova do fluxo beta (Prioridade 6): ouve os dois versos oficiais. */
+const betaFlowTranscriber: LocalAudioTranscriberFn = async () => {
+  const lines: Array<[string, number, number]> = [
+    ['Quando o dia amanhecer', 0.2, 1.4],
+    ['Eu vou cantar de novo', 1.5, 2.8],
+  ]
+  return {
+    source: 'whisper',
+    language: 'pt',
+    modelUsed: 'small',
+    detail: null,
+    cues: lines.map(([text, start, end]) => ({ start, end, text })),
+    words: lines.flatMap(([text, start, end]) => {
+      const tokens = text.split(/\s+/)
+      const step = (end - start) / tokens.length
+      return tokens.map((word, i) => ({
+        word,
+        start: Number((start + i * step).toFixed(2)),
+        end: Number((start + (i + 1) * step).toFixed(2)),
+        probability: 0.93,
+      }))
+    }),
+  }
+}
+
 describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchdog, Pilot QC & Orquestrador)', () => {
   let tmpDir: string
   let executor: AtlasToolsExecutor
@@ -77,6 +103,9 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     executor = new AtlasToolsExecutor()
     orchestrator = new AiStudioProductionOrchestrator({
       executor,
+      // A análise musical sempre retranscreve o áudio; este transcritor determinístico ocupa o lugar do
+      // Whisper local para que a suíte não dependa de modelo instalado nem de um WAV sintético mudo.
+      transcribeAudio: betaFlowTranscriber,
       creativeConceptService: {
         async generateResearchAndThreeConcepts(ctx, ex) {
           const auth = { authenticatedUserId: ctx.ownerUserId, authVerified: true }
@@ -953,15 +982,7 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     const hub = orchestrator.listHubData(owner)
     expect(hub.runs.some((r) => r.run.id === createdSnap.run.id)).toBe(true)
 
-    // 2. Análise musical + edição e exportação de legendas (SRT e JSON)
-    musicRepository.saveCaptions(
-      createdSnap.track!.id,
-      [
-        { start: 0.2, end: 1.4, text: 'Quando o dia amanhecer' },
-        { start: 1.5, end: 2.8, text: 'Eu vou cantar de novo' },
-      ],
-      'pt',
-    )
+    // 2. Análise musical (transcreve o áudio) + edição e exportação de legendas (SRT e JSON)
     const analysisRes = await orchestrator.runMusicAnalysis(createdSnap.run.id, owner)
     expect(analysisRes.snapshot.run.productionState).toBe('concept_review')
 

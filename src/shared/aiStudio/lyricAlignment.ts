@@ -135,8 +135,8 @@ function tokenPairSimilarity(aFold: string, aPhon: string, bFold: string, bPhon:
   return 0
 }
 
-function tokenOverlapScore(official: string[], recognized: string[]): number {
-  if (official.length === 0 || recognized.length === 0) return 0
+/** Soma das similaridades dos tokens oficiais encontrados (cada token reconhecido usado no máximo uma vez). */
+function matchedTokenSimilarity(official: string[], recognized: string[]): number {
   const recMeta = recognized.map((t) => ({ fold: t, phon: phoneticKey(t), used: false }))
   let matched = 0
   for (const tok of official) {
@@ -156,6 +156,18 @@ function tokenOverlapScore(official: string[], recognized: string[]): number {
       recMeta[bestIdx]!.used = true
     }
   }
+  return matched
+}
+
+/** Fração dos tokens do verso oficial com evidência no texto reconhecido. */
+function tokenRecallScore(official: string[], recognized: string[]): number {
+  if (official.length === 0 || recognized.length === 0) return 0
+  return matchedTokenSimilarity(official, recognized) / official.length
+}
+
+function tokenOverlapScore(official: string[], recognized: string[]): number {
+  if (official.length === 0 || recognized.length === 0) return 0
+  const matched = matchedTokenSimilarity(official, recognized)
   const precision = matched / Math.max(1, recognized.length)
   const recall = matched / Math.max(1, official.length)
   if (precision + recall === 0) return 0
@@ -639,7 +651,12 @@ export function alignLyricsToAudioCues(input: {
         const twoLinesTokens = [...lineTokens[i - 2]!, ...lineTokens[i - 1]!]
         const simSplit = tokenOverlapScore(twoLinesTokens, cueTokens[j - 1]!)
         const candSplit = dp[i - 2]![j - 1]! + simSplit * 1.95
-        if (simSplit >= 0.52 && candSplit > best) {
+        // Cada verso precisa ter evidência própria no cue: um verso omitido no áudio nunca "pega carona"
+        // no verso vizinho só porque o texto combinado ainda se parece com o cue.
+        const eachLineHeard =
+          tokenRecallScore(lineTokens[i - 2]!, cueTokens[j - 1]!) >= 0.5 &&
+          tokenRecallScore(lineTokens[i - 1]!, cueTokens[j - 1]!) >= 0.5
+        if (simSplit >= 0.52 && eachLineHeard && candSplit > best) {
           best = candSplit
           bestChoice = { kind: 'match_2_lines_1_cue', score: simSplit }
         }

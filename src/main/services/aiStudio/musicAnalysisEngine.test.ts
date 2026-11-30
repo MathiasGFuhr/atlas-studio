@@ -98,39 +98,28 @@ describe('Motor de Transcrição, Alinhamento, QC Musical e Classificação de C
   })
 
   it('não classifica faixa cheia (0.08-0.16 RMS) como silence_ambience, mas detecta silêncio real (0.002 RMS)', () => {
-    const hopSec = 0.05
-    const totalFrames = Math.round(60 / hopSec) // 60s
-    const rmsLoud = new Float32Array(totalFrames)
-    const flux = new Float32Array(totalFrames)
-    for (let i = 0; i < totalFrames; i += 1) {
+    const sampleRate = 8000
+    const durationSec = 60
+    const total = sampleRate * durationSec
+    // Seno com amplitude A tem RMS = A / sqrt(2).
+    const toneSample = (i: number, rms: number) => Math.sin((2 * Math.PI * 220 * i) / sampleRate) * rms * Math.SQRT2
+    const loud = new Float32Array(total)
+    for (let i = 0; i < total; i += 1) {
       // Intro cheia (0.09 RMS) e refrão (0.15 RMS) — nunca silêncio!
-      rmsLoud[i] = i < 400 ? 0.09 : 0.15
-      flux[i] = 0.04
+      loud[i] = toneSample(i, i < 20 * sampleRate ? 0.09 : 0.15)
     }
-    const loudAnalysis = analyzeMusic({
-      durationSec: 60,
-      sampleRate: 22050,
-      rmsFrames: rmsLoud,
-      spectralFluxFrames: flux,
-      hopSec,
-    })
-    expect(loudAnalysis.silenceSegments.length).toBe(0)
+    const loudAnalysis = analyzeMusic(loud, sampleRate)
+    expect(loudAnalysis.silence.length).toBe(0)
 
     // Agora insere pausa real de 3.2 segundos (20s..23.2s) com 0.002 RMS
-    const rmsWithGap = new Float32Array(rmsLoud)
-    for (let i = 400; i < 464; i += 1) {
-      rmsWithGap[i] = 0.002
+    const withGap = new Float32Array(loud)
+    for (let i = 20 * sampleRate; i < Math.round(23.2 * sampleRate); i += 1) {
+      withGap[i] = toneSample(i, 0.002)
     }
-    const gapAnalysis = analyzeMusic({
-      durationSec: 60,
-      sampleRate: 22050,
-      rmsFrames: rmsWithGap,
-      spectralFluxFrames: flux,
-      hopSec,
-    })
-    expect(gapAnalysis.silenceSegments.length).toBeGreaterThanOrEqual(1)
-    expect(gapAnalysis.silenceSegments[0]!.start).toBeGreaterThanOrEqual(19.5)
-    expect(gapAnalysis.silenceSegments[0]!.end).toBeLessThanOrEqual(24.0)
+    const gapAnalysis = analyzeMusic(withGap, sampleRate)
+    expect(gapAnalysis.silence.length).toBeGreaterThanOrEqual(1)
+    expect(gapAnalysis.silence[0]!.start).toBeGreaterThanOrEqual(19.5)
+    expect(gapAnalysis.silence[0]!.end).toBeLessThanOrEqual(24.0)
   })
 
   it('alinha por palavra dividindo cue multi-verso, preservando refrões repetidos e corrigindo artigo inicial esticado', () => {
@@ -177,8 +166,8 @@ describe('Motor de Transcrição, Alinhamento, QC Musical e Classificação de C
     })
 
     expect(report.alignmentMode).toBe('word_level')
-    expect(report.matchedLinesCount).toBe(8)
-    expect(report.unmatchedLinesCount).toBe(0)
+    expect(report.lines.filter((l) => l.start != null).length).toBe(8)
+    expect(report.unmatchedLineCount).toBe(0)
     // Artigo inicial esticado (14.64 -> 16.04s) foi aparado próximo a ~15.66s (universal, sem valor fixo)
     expect(report.captions[0]!.text).toBe('A morte perdeu o trono')
     expect(report.captions[0]!.start).toBeGreaterThan(15.3)
@@ -225,8 +214,8 @@ describe('Motor de Transcrição, Alinhamento, QC Musical e Classificação de C
     })
 
     // Não inventou timestamps para os 6 versos perdidos
-    expect(alignment.matchedLinesCount).toBe(2)
-    expect(alignment.unmatchedLinesCount).toBe(6)
+    expect(alignment.lines.filter((l) => l.start != null).length).toBe(2)
+    expect(alignment.unmatchedLineCount).toBe(6)
     expect(alignment.captions.length).toBe(2)
 
     const qc = auditMusicAnalysisQuality({
@@ -296,7 +285,10 @@ describe('Motor de Transcrição, Alinhamento, QC Musical e Classificação de C
         }
       }
 
-      // Passada 2 (re-análise automática direcionada): recupera o bloco inicial aos ~16s!
+      // Reparo: o pipeline retranscreve a faixa inteira com modelo mais preciso (sem janela), e o modelo
+      // melhor recupera o bloco inicial aos ~16s mantendo os versos já ouvidos. Se um dia o reparo voltar a ser
+      // por janela (startSec definido), só o trecho reparado volta e o pipeline precisa mesclar com a passada 1.
+      const openingOnly = options?.startSec != null
       return {
         source: 'whisper',
         language: 'pt',
@@ -308,22 +300,36 @@ describe('Motor de Transcrição, Alinhamento, QC Musical e Classificação de C
           { start: 18.8, end: 21.2, text: 'Jesus ressuscitou' },
           { start: 21.8, end: 24.9, text: 'A morte perdeu o trono' },
           { start: 25.3, end: 28.4, text: 'Só Jesus é Senhor' },
+          ...(openingOnly
+            ? []
+            : [
+                { start: 47.26, end: 51.0, text: 'No terceiro dia a morte perdeu o seu poder' },
+                { start: 51.2, end: 54.0, text: 'A pedra rolou e o Rei voltou a viver' },
+              ]),
         ],
         words: [
           ...makeWordsFromSentence('A morte perdeu o trono', 15.8, 18.6),
           ...makeWordsFromSentence('Jesus ressuscitou', 18.8, 21.2),
           ...makeWordsFromSentence('A morte perdeu o trono', 21.8, 24.9),
           ...makeWordsFromSentence('Só Jesus é Senhor', 25.3, 28.4),
+          ...(openingOnly
+            ? []
+            : [
+                ...makeWordsFromSentence('No terceiro dia a morte perdeu o seu poder', 47.26, 51.0),
+                ...makeWordsFromSentence('A pedra rolou e o Rei voltou a viver', 51.2, 54.0),
+              ]),
         ],
       }
     }
 
     const stagesSeen: string[] = []
     const res = await runRobustMusicTranscriptionAndAlignment({
+      projectId: 'project-test-repair',
       trackId: 'track-test-repair',
       audioPath: wavPath,
       captionsDir,
-      durationSec: 70.0,
+      workspaceRootDir: tmpDir,
+      masterDurationSec: 70.0,
       officialLyrics,
       language: 'pt',
       transcribeAudio: simulatedTranscriber,
@@ -343,18 +349,23 @@ describe('Motor de Transcrição, Alinhamento, QC Musical e Classificação de C
     expect(callHistory.length).toBeGreaterThanOrEqual(2)
     expect(res.retryAttemptsExecuted).toBeGreaterThanOrEqual(1)
     expect(stagesSeen).toContain('repairing_inconsistent_segments')
-    expect(res.alignment.matchedLinesCount).toBe(6)
-    expect(res.alignment.unmatchedLinesCount).toBe(0)
-    expect(res.captions[0]!.text).toBe('A morte perdeu o trono')
-    expect(res.captions[0]!.start).toBeGreaterThanOrEqual(15.5)
-    expect(res.captions[0]!.start).toBeLessThanOrEqual(16.5)
+    expect(res.qualityReport.matchedLinesCount).toBe(6)
+    expect(res.qualityReport.unmatchedLinesCount).toBe(0)
+    expect(res.alignment.unmatchedLineCount).toBe(0)
+    expect(res.alignment.captions.length).toBe(6)
+    expect(res.alignment.captions[0]!.text).toBe('A morte perdeu o trono')
+    expect(res.alignment.captions[0]!.start).toBeGreaterThanOrEqual(15.5)
+    expect(res.alignment.captions[0]!.start).toBeLessThanOrEqual(16.5)
     expect(res.qualityReport.passed).toBe(true)
     // SRT completo foi gravado automaticamente no disco
     expect(res.srtPath).toBeTruthy()
     expect(fs.existsSync(res.srtPath!)).toBe(true)
     const srtText = fs.readFileSync(res.srtPath!, 'utf8')
-    expect(srtText).toContain('A morte perdeu o trono')
-    expect(srtText).toContain('A pedra rolou e o Rei voltou a viver')
+    // O SRT quebra versos longos em duas linhas; confere os 6 blocos e o texto integral de cada verso.
+    expect(srtText.match(/-->/g)?.length).toBe(6)
+    const srtFlat = srtText.replace(/\s+/g, ' ')
+    expect(srtFlat).toContain('A morte perdeu o trono')
+    expect(srtFlat).toContain('A pedra rolou e o Rei voltou a viver')
     // Áudio master 100% preservado byte-a-byte
     expect(Buffer.compare(fs.readFileSync(wavPath), masterBefore)).toBe(0)
   })
@@ -396,7 +407,7 @@ describe('Motor de Transcrição, Alinhamento, QC Musical e Classificação de C
 
     await expect(
       orchestrator.runMusicAnalysis(created.run.id, 'user-qc-gate-test'),
-    ).rejects.toThrow(/Controle de qualidade musical reprovou/i)
+    ).rejects.toThrow(/Controle de qualidade musical bloqueou o avanço/i)
 
     const snap = orchestrator.getWorkspaceSnapshot(created.run.id, 'user-qc-gate-test')
     expect(snap.run.productionState).toBe('failed')
@@ -407,13 +418,21 @@ describe('Motor de Transcrição, Alinhamento, QC Musical e Classificação de C
 
   it('classifica corretamente motores de vídeo (LipSync / Banda / B-roll) e não marca canto sem legenda como instrumental', () => {
     const plan = planNaturalMusicCuts({
-      durationSec: 40,
+      analysis: {
+        duration: 40,
+        sampleRate: 22050,
+        energy: [],
+        frameDuration: 0.046,
+        // Pausa real 33.5..40s (o planejador não cria cortes < 5 s; uma pausa curta é absorvida pelo corte vizinho)
+        silence: [{ start: 33.5, end: 40 }],
+        onsets: [],
+      },
+      masterDurationSec: 40,
       // Apenas o trecho 16..26 tem legenda; 26..33 tem forte atividade vocal acústica (ex: vocalize/coro sem legenda)
       captions: [
         { start: 16.0, end: 20.5, text: 'A morte perdeu o trono' },
         { start: 20.8, end: 25.6, text: 'Jesus ressuscitou!' },
       ],
-      silenceSegments: [{ start: 33.5, end: 36.5 }],
       acousticVocalRegions: [
         { startSec: 15.8, endSec: 25.8, vocalScore: 0.88 },
         { startSec: 26.2, endSec: 33.0, vocalScore: 0.82 },
@@ -421,24 +440,25 @@ describe('Motor de Transcrição, Alinhamento, QC Musical e Classificação de C
     })
 
     expect(plan.cuts.length).toBeGreaterThanOrEqual(4)
+    expect(plan.coverageGapSec).toBe(0)
     // Intro 0..~16s -> instrumental (banda)
-    const intro = plan.cuts.find((c) => c.start < 2)
-    expect(intro?.kind).toBe('instrumental')
+    const intro = plan.cuts.find((c) => c.editStartSec < 2)
+    expect(intro?.intervalClass).toBe('instrumental')
     expect(intro?.recommendedVideoEngine).toBe('comfy_ltx_band')
 
     // Canto legendado 16..25.6s -> vocal (LipSync)
-    const sung = plan.cuts.find((c) => c.start >= 14 && c.start <= 18 && c.end >= 20)
-    expect(sung?.kind).toBe('vocal')
-    expect(sung?.lipSyncEligible).toBe(true)
+    const sung = plan.cuts.find((c) => c.editStartSec >= 14 && c.editStartSec <= 18 && c.editEndSec >= 20)
+    expect(sung?.intervalClass).toBe('lead_vocal')
+    expect(sung?.requiresLipSync).toBe(true)
     expect(sung?.recommendedVideoEngine).toBe('comfy_ltx_lipsync')
 
     // Trecho 26..33s SEM legenda mas COM atividade vocal acústica forte (0.82) -> NÃO pode ser classificado como instrumental!
-    const acousticVocalCut = plan.cuts.find((c) => c.start < 31 && c.end > 28 && c.start >= 25)
-    expect(acousticVocalCut?.kind).toBe('vocal')
+    const acousticVocalCut = plan.cuts.find((c) => c.editStartSec < 31 && c.editEndSec > 28 && c.editStartSec >= 25)
+    expect(acousticVocalCut?.intervalClass).toBe('lead_vocal')
     expect(acousticVocalCut?.recommendedVideoEngine).toBe('comfy_ltx_lipsync')
 
-    // Pausa real 33.5..36.5s -> B-roll (google_flow_veo)
-    const pauseCut = plan.cuts.find((c) => c.subtype === 'silence_ambience')
+    // Pausa real 33.5..40s -> B-roll (google_flow_veo)
+    const pauseCut = plan.cuts.find((c) => c.intervalClass === 'silence_ambience')
     expect(pauseCut?.recommendedVideoEngine).toBe('google_flow_veo')
   })
 })
