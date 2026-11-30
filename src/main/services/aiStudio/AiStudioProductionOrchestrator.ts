@@ -220,6 +220,9 @@ export function isFlowAccountSnapshotUsableForGeneration(
   )
 }
 
+/** Rodadas máximas de retomada automática de um lote de frames/B-roll parado no Modo Autônomo. */
+export const AUTONOMOUS_FRAME_RESUME_MAX_ROUNDS = 4
+
 export class AiStudioProductionOrchestrator {
   private readonly executor: AtlasToolsExecutor
   private readonly callbacks: OrchestratorEventCallbacks
@@ -401,6 +404,8 @@ export class AiStudioProductionOrchestrator {
           this.emitRunUpdated(batch.runId, batch.ownerUserId)
           if (batch.status === 'completed') {
             this.scheduleAutonomousAdvance(batch.runId, batch.ownerUserId, 'frame_batch_completed')
+          } else if (batch.status === 'waiting_human_approval' && batch.autonomousAdvancerOwned) {
+            this.scheduleAutonomousAdvance(batch.runId, batch.ownerUserId, 'frame_batch_needs_attention')
           }
         },
         ensureProjectWorkspaceFolder: (projectId, runId) =>
@@ -2665,10 +2670,12 @@ export class AiStudioProductionOrchestrator {
       scope?: 'all_scenes' | 'broll_only'
       autoChainBrollVideos?: boolean
       brollDownloadQuality?: 'original' | '1080p' | '4k'
+      autonomousAdvancerOwned?: boolean
     } = {},
   ): Promise<AiStudioIpcWorkspaceSnapshot> {
     this.assertRunAccess(runId, ownerUserId)
     await this.sceneFrameBatchService.startBatch({
+      autonomousAdvancerOwned: input.autonomousAdvancerOwned,
       runId,
       ownerUserId,
       approvalMode: input.approvalMode,
@@ -2687,7 +2694,9 @@ export class AiStudioProductionOrchestrator {
   }
 
   async resumeSceneFrameBatch(runId: string, ownerUserId: string): Promise<AiStudioIpcWorkspaceSnapshot> {
-    this.assertRunAccess(runId, ownerUserId)
+    const run = this.assertRunAccess(runId, ownerUserId)
+    // Retomada explícita do usuário numa produção do Modo Autônomo: a partir daqui o lote é conduzido sozinho.
+    if (run.autonomyLevel === 'autonomous_bounded') this.markFrameBatchAutonomouslyOwned(runId, ownerUserId)
     await this.sceneFrameBatchService.resumeBatch(runId, ownerUserId)
     return this.getWorkspaceSnapshot(runId, ownerUserId)
   }
@@ -3847,6 +3856,28 @@ export class AiStudioProductionOrchestrator {
 
   private readonly autonomousAdvanceInFlight = new Set<string>()
   private readonly autonomousAdvanceRetries = new Map<string, number>()
+  private readonly autonomousAdvanceTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  /** Intervalo antes de retomar sozinho um lote parado (filas gratuitas do Flow costumam destravar depois). */
+  autonomousFrameResumeCooldownMs = 40 * 60_000
+
+  private markFrameBatchAutonomouslyOwned(runId: string, ownerUserId: string): void {
+    const latest = aiStudioRepository.getLatestSceneFrameBatchByRun(runId, ownerUserId)
+    if (latest && !latest.autonomousAdvancerOwned) {
+      aiStudioRepository.saveSceneFrameBatch({ ...latest, autonomousAdvancerOwned: true })
+    }
+  }
+
+  /** Um único temporizador por produção (nunca acumula reagendamentos). */
+  private scheduleAutonomousAdvanceAt(runId: string, ownerUserId: string, trigger: string, delayMs: number): void {
+    if (process.env.VITEST && !this.autonomousAdvanceEnabledInTests) return
+    if (this.autonomousAdvanceTimers.has(runId)) return
+    const timer = setTimeout(() => {
+      this.autonomousAdvanceTimers.delete(runId)
+      this.scheduleAutonomousAdvance(runId, ownerUserId, trigger)
+    }, Math.max(1_000, delayMs))
+    timer.unref?.()
+    this.autonomousAdvanceTimers.set(runId, timer)
+  }
 
   /** Agenda (sem bloquear quem chamou) o avanço autônomo; falhas transitórias são retentadas com limite. */
   scheduleAutonomousAdvance(runId: string, ownerUserId: string, trigger: string): void {
@@ -3897,9 +3928,28 @@ export class AiStudioProductionOrchestrator {
           approvalMode: 'autonomous',
           scope: 'all_scenes',
           autoChainBrollVideos: true,
+          autonomousAdvancerOwned: true,
         })
         logger.info('ai_studio.autonomous_advance.frames_started', { runId, trigger })
         return { action: 'frames_started' }
+      }
+      if (frameBatch.status === 'waiting_human_approval' && frameBatch.autonomousAdvancerOwned) {
+        // Frames/B-roll que esgotaram as tentativas (ex.: Veo Lower Priority preso na fila do Flow): nova rodada
+        // após um intervalo, com limite fixo. A retomada reconcilia com o FlowPilot antes de reenviar.
+        const rounds = frameBatch.autonomousResumeRounds ?? 0
+        if (rounds >= AUTONOMOUS_FRAME_RESUME_MAX_ROUNDS) {
+          return { action: 'needs_attention', detail: `Limite de ${AUTONOMOUS_FRAME_RESUME_MAX_ROUNDS} retomadas automáticas atingido.` }
+        }
+        const stoppedAtMs = Date.parse(frameBatch.pausedAt ?? frameBatch.updatedAt) || Date.now()
+        const waitMs = this.autonomousFrameResumeCooldownMs - (Date.now() - stoppedAtMs)
+        if (waitMs > 0) {
+          this.scheduleAutonomousAdvanceAt(run.id, ownerUserId, 'frame_batch_resume_cooldown', waitMs)
+          return { action: 'resume_scheduled', detail: `Nova rodada em ~${Math.ceil(waitMs / 60_000)} min.` }
+        }
+        aiStudioRepository.saveSceneFrameBatch({ ...frameBatch, autonomousResumeRounds: rounds + 1 })
+        await this.sceneFrameBatchService.resumeBatch(run.id, ownerUserId)
+        logger.info('ai_studio.autonomous_advance.frames_resumed', { runId, trigger, round: rounds + 1 })
+        return { action: 'frames_resumed', detail: `Rodada ${rounds + 1}/${AUTONOMOUS_FRAME_RESUME_MAX_ROUNDS}` }
       }
       if (frameBatch.status !== 'completed') return { action: 'waiting_frames', detail: frameBatch.status }
 

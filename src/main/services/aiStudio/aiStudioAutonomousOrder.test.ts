@@ -1358,6 +1358,69 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     expect((await orchestrator.advanceAutonomousPipeline(rid, owner, 'test')).action).toBe('already_exported')
   }, 120_000)
 
+  it('Modo Autônomo retoma sozinho um lote parado (B-roll preso no Flow) após intervalo, com limite; lote não conduzido nunca é retomado', async () => {
+    const prodDir = path.join(tmpDir, 'producao-retomada-autonoma')
+    fs.mkdirSync(prodDir, { recursive: true })
+    const masterPath = path.join(prodDir, 'master.wav')
+    const ffRes = await runFfmpegResult(['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'sine=frequency=330:sample_rate=44100:duration=4', '-ac', '2', masterPath], { timeoutMs: 60_000 })
+    expect(ffRes.code, ffRes.stderr).toBe(0)
+    const created = await orchestrator.createProductionRun({
+      ownerUserId: owner,
+      projectName: 'Retomada Autônoma',
+      audioFilePath: masterPath,
+      officialLyrics: 'Linha um',
+      language: 'pt-BR',
+      requestedFormat: 'hybrid',
+      aspectRatio: '16:9',
+      projectFolderPath: prodDir,
+      autonomyLevel: 'autonomous_bounded',
+    } as never)
+    const rid = created.run.id
+    const pid = created.project.id
+    aiStudioRepository.saveStoryboardScenes({
+      ownerUserId: owner, projectId: pid, runId: rid,
+      scenes: [{ sceneId: 'B01', sceneNumber: 1, sceneKind: 'broll', intervalClass: 'instrumental_or_gap', requiresLipSync: false, editStartSec: 0, editEndSec: 4, genStartSec: 0, genEndSec: 4, syncOffsetSec: 0, flowPrompt: 'r', ltxPrompt: '', attributes: { sceneId: 'B01' } }],
+    } as never)
+    const now = new Date().toISOString()
+    const baseBatch = {
+      batchId: 'framebatch_retomada', ownerUserId: owner, projectId: pid, runId: rid, authorizationId: 'auth',
+      approvalMode: 'autonomous', status: 'waiting_human_approval', currentPhase: 'waiting_human_approval', currentSceneNumber: null, currentSceneId: null,
+      nextSceneNumber: null, nextSceneId: null, currentStageLabel: 'B01 preso', maxRetriesPerScene: 2, orderedSceneNumbers: [1],
+      items: {}, totalTargets: 1, completedCount: 0, generatedCount: 1, approvedCount: 1, rejectedCount: 0, pendingCount: 0,
+      creditsUsedInBatch: 0, imagesGeneratedInBatch: 1, startedWithFreeModality: true, startedAt: now, elapsedMs: 1,
+      lastResumedAt: null, pausedAt: now, finishedAt: null, errorMessage: null, recentActivity: [], updatedAt: now,
+    }
+    const svc = (orchestrator as unknown as { sceneFrameBatchService: { resumeBatch: (r: string, o: string) => Promise<unknown> } }).sceneFrameBatchService
+    const resumeSpy = vi.spyOn(svc, 'resumeBatch').mockResolvedValue({} as never)
+    const prevCooldown = orchestrator.autonomousFrameResumeCooldownMs
+    try {
+      // Lote que o Modo Autônomo não conduz (ex.: retomado manualmente no build antigo): nunca é retomado sozinho.
+      aiStudioRepository.saveSceneFrameBatch(baseBatch as never)
+      expect((await orchestrator.advanceAutonomousPipeline(rid, owner, 'test')).action).toBe('waiting_frames')
+      expect(resumeSpy).not.toHaveBeenCalled()
+
+      // Conduzido pelo orquestrador: antes do intervalo só agenda.
+      aiStudioRepository.saveSceneFrameBatch({ ...baseBatch, autonomousAdvancerOwned: true } as never)
+      expect((await orchestrator.advanceAutonomousPipeline(rid, owner, 'test')).action).toBe('resume_scheduled')
+      expect(resumeSpy).not.toHaveBeenCalled()
+
+      // Após o intervalo: retoma e conta a rodada.
+      orchestrator.autonomousFrameResumeCooldownMs = 0
+      const first = await orchestrator.advanceAutonomousPipeline(rid, owner, 'test')
+      expect(first.action).toBe('frames_resumed')
+      expect(resumeSpy).toHaveBeenCalledTimes(1)
+      expect(aiStudioRepository.getLatestSceneFrameBatchByRun(rid, owner)?.autonomousResumeRounds).toBe(1)
+
+      // Limite fixo: sem laço infinito.
+      aiStudioRepository.saveSceneFrameBatch({ ...baseBatch, autonomousAdvancerOwned: true, autonomousResumeRounds: 4 } as never)
+      expect((await orchestrator.advanceAutonomousPipeline(rid, owner, 'test')).action).toBe('needs_attention')
+      expect(resumeSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      orchestrator.autonomousFrameResumeCooldownMs = prevCooldown
+      resumeSpy.mockRestore()
+    }
+  }, 120_000)
+
   it('orquestrador autônomo ignora produções fora do Modo Autônomo', async () => {
     expect((await orchestrator.advanceAutonomousPipeline(runId, owner, 'test')).action).toBe('not_autonomous')
   })

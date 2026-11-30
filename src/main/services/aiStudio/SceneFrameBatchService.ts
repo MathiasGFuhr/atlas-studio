@@ -1329,6 +1329,8 @@ export class SceneFrameBatchService {
     scope?: SceneFrameBatchScope
     autoChainBrollVideos?: boolean
     brollDownloadQuality?: 'original' | '1080p' | '4k'
+    /** Lote conduzido pelo orquestrador do Modo Autônomo (pode ser retomado sozinho, com limite). */
+    autonomousAdvancerOwned?: boolean
   }): Promise<SceneFrameBatchRecord> {
     if (this.activeRunners.has(input.runId)) {
       throw new Error('Já existe um lote automático de frames/B-roll em execução para esta produção.')
@@ -1517,6 +1519,7 @@ export class SceneFrameBatchService {
 
     const hasBrollScenes = scenes.some((s) => resolveStoryboardSceneCategory(s) === 'NARRATIVE_BROLL')
     const batch: SceneFrameBatchRecord = {
+      ...(input.autonomousAdvancerOwned ? { autonomousAdvancerOwned: true } : {}),
       batchId: `framebatch_${crypto.randomUUID()}`,
       ownerUserId: input.ownerUserId,
       projectId: project.id,

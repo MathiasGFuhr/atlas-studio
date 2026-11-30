@@ -488,6 +488,13 @@ export interface SceneFrameBatchRecord {
   errorMessage: string | null
   recentActivity?: SceneFrameBatchActivityEntry[]
   updatedAt: string
+  /**
+   * Lote conduzido pelo Modo Autônomo (iniciado pelo orquestrador ou retomado explicitamente pelo usuário):
+   * só esses lotes são retomados sozinhos quando param aguardando atenção.
+   */
+  autonomousAdvancerOwned?: boolean
+  /** Rodadas de retomada automática já feitas (limite fixo, sem laço infinito). */
+  autonomousResumeRounds?: number
 }
 
 export interface AiStudioProductionConsumptionSummary {
