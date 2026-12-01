@@ -131,6 +131,16 @@
         "to": "ffmpeg.exe"
       },
       {
+        "from": "resources/lipsync-qc",
+        "to": "lipsync-qc",
+        "filter": [
+          "*.py",
+          "*.txt",
+          "models.lock.json",
+          "README.md"
+        ]
+      },
+      {
         "from": "extensions/atlas-flow-lipsync/dist",
         "to": "flow-extension"
       }

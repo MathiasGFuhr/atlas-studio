@@ -1,0 +1,6 @@
+# Ambiente DESCARTAVEL so para converter stable_syncnet.pt em ONNX (nao vai para o runtime do Atlas).
+# Use um caminho curto (ex.: C:/atlas-qc-convert): o torch excede o limite de caminho do Windows em pastas longas.
+torch==2.15.0
+onnx==1.23.2
+onnxruntime==1.32.0
+numpy==2.5.5

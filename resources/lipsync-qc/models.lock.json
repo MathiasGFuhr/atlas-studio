@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "installRoot": "%LOCALAPPDATA%/AtlasStudio/lipsync-qc (sobrescrevível por ATLAS_LIPSYNC_QC_HOME)",
+  "downloadedFiles": [
+    {
+      "file": "models/face_landmarker.task",
+      "url": "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/latest/face_landmarker.task",
+      "bytes": 3758596,
+      "sha256": "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff",
+      "license": "Apache-2.0 (pacote MediaPipe no PyPI; confirmar no model card do .task antes de redistribuir)",
+      "redistributedByAtlas": false
+    },
+    {
+      "file": "source/stable_syncnet.pt",
+      "url": "https://huggingface.co/ByteDance/LatentSync-1.6/resolve/main/stable_syncnet.pt",
+      "bytes": 1605328746,
+      "sha256": "77678d13861a02d6e83d0b169962175b6266be773f1f6f85fda2b0182e225118",
+      "license": "openrail++ (uso comercial permitido; restrições de uso nocivo acompanham qualquer redistribuição)",
+      "redistributedByAtlas": false
+    },
+    {
+      "file": "source/LatentSync (git clone --depth 1)",
+      "url": "https://github.com/bytedance/LatentSync",
+      "commit": "a229c3948406bc2cf6eaf4873e662e70c6a04746",
+      "license": "Apache-2.0",
+      "note": "Só referência para a arquitetura; o conversor do Atlas reimplementa as classes e carrega os pesos em modo estrito."
+    }
+  ],
+  "derivedFiles": [
+    {
+      "file": "models/stable_syncnet_audio.onnx",
+      "bytes": 536031707,
+      "sha256": "7369ac6ca09fc8c0f38fb334916e8db9b7c8b84272aacc78a1dcba0bb77a5db5",
+      "producedBy": "convert_stable_syncnet.py com requirements-convert.txt (hash pode variar com outra versão do torch; o manifesto gerado registra o novo hash)"
+    },
+    {
+      "file": "models/stable_syncnet_visual.onnx",
+      "bytes": 1069436768,
+      "sha256": "671ae564555d51a795ab58c826776b85538f5164238f1b75bba3b239dddc090f",
+      "producedBy": "convert_stable_syncnet.py"
+    }
+  ],
+  "excluded": {
+    "VocaLiST": "código CC-BY-NC (não comercial)",
+    "MTDVocaLiST": "repositório sem licença",
+    "SCRFD/InsightFace": "modelos só para pesquisa não comercial",
+    "syncnet_v2.model (VGG)": "pesos 'research purposes'; não baixado"
+  }
+}
