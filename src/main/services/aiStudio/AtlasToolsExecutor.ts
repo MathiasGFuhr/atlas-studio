@@ -3652,6 +3652,10 @@ export class AtlasToolsExecutor {
         sceneNumber: input.sceneNumber,
         sceneId: sceneIdFromPayload,
         prompt: promptStr,
+        promptProvenance:
+          input.payload?.promptProvenance && typeof input.payload.promptProvenance === 'object'
+            ? (input.payload.promptProvenance as Record<string, unknown>)
+            : null,
         imagePath,
         audioPath,
         audioDurationSec,

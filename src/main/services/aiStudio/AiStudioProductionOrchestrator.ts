@@ -99,6 +99,7 @@ import {
 } from './MusicAnalysisPipelineService'
 import type { MusicCaptionLanguage, MusicSegment } from '../../../shared/musicAnalysis'
 import { auditLtx25CinematicPrompt, validateScenePromptsBatch } from '../../../shared/aiStudio/promptValidators'
+import { ltxPromptProvenance, resolveLtxDispatchPrompt } from '../../../shared/aiStudio/ltxDispatchPrompt'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import { channelRepository } from '../../repositories/channelRepository'
 import { editorRepository } from '../../repositories/editorRepository'
@@ -3822,7 +3823,19 @@ export class AiStudioProductionOrchestrator {
       ? storyboardSceneAttrs.instruments.map((v) => String(v ?? '').trim()).filter(Boolean)
       : undefined
 
+    // Performance LTX: o motor especializado é aplicado no despacho sobre o prompt armazenado (produções antigas
+    // incluídas); prompt editado pelo usuário segue como está. Storyboard, frame e áudio não são alterados.
+    const lipsyncDispatchPrompt =
+      input.kind === 'lipsync_video' && storyboardSceneForEnqueue
+        ? resolveLtxDispatchPrompt({
+          scene: storyboardSceneForEnqueue,
+          workflowPreset: run.lipsyncWorkflowPreset,
+          captions: musicRepository.list({ projectId: run.projectId })[0]?.captions ?? [],
+          requestedPrompt: input.prompt,
+        })
+        : null
     const resolvedRefPrompt =
+      lipsyncDispatchPrompt?.prompt ||
       input.prompt?.trim() ||
       targetRefNode?.plannedPrompt?.trim() ||
       (input.kind === 'scene_frame' ? storyboardSceneForEnqueue?.flowPrompt?.trim() : '') ||
@@ -4235,6 +4248,7 @@ export class AiStudioProductionOrchestrator {
                 payload: {
                   sceneId: input.sceneId,
                   prompt: resolvedRefPrompt,
+                  ...(lipsyncDispatchPrompt ? { promptProvenance: ltxPromptProvenance(lipsyncDispatchPrompt) } : {}),
                   ...(resolvedPertinentRefIds.length > 0
                     ? { pertinentRefIds: resolvedPertinentRefIds }
                     : {}),
@@ -4495,6 +4509,8 @@ export class AiStudioProductionOrchestrator {
       : null
 
     const batchRequestId = `ui-lipsync-batch-${Date.now()}`
+    const dispatchCaptions = musicRepository.list({ projectId: project.id })[0]?.captions ?? []
+    const dispatchWorkflowPreset = input.workflowPreset ?? run.lipsyncWorkflowPreset
     const batchScenes = uniqueNums.map((sceneNumber) => {
       const scene = allScenes.find((s) => s.sceneNumber === sceneNumber)
       if (!scene) throw new Error(`Cena #${sceneNumber} não encontrada no storyboard.`)
@@ -4530,11 +4546,17 @@ export class AiStudioProductionOrchestrator {
         throw new Error(`Áudio WAV de geração da cena ${sceneId} (#${sceneNumber}) não encontrado em 01_Audio.`)
       }
       const genDur = Number(Math.max(1, scene.genEndSec - scene.genStartSec).toFixed(3))
+      const dispatchPrompt = resolveLtxDispatchPrompt({
+        scene,
+        workflowPreset: dispatchWorkflowPreset,
+        captions: dispatchCaptions,
+      })
       return {
         requestId: `${batchRequestId}-${sceneId}`,
         sceneNumber,
         sceneId,
-        prompt: (scene.ltxPrompt || scene.flowPrompt || '').trim(),
+        prompt: dispatchPrompt.prompt,
+        promptProvenance: ltxPromptProvenance(dispatchPrompt),
         imagePath: latestFrame.localPath,
         audioPath,
         audioDurationSec: genDur,

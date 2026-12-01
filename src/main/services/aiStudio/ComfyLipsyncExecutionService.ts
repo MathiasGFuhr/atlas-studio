@@ -154,6 +154,10 @@ export type ComfyLipsyncBatchSceneInput = {
   audioPath: string
   audioDurationSec: number
   estimatedUsd?: number
+  /** Origem do prompt enviado (motor especializado no despacho, armazenado ou edição manual); gravada no asset. */
+  promptProvenance?: Record<string, unknown> | null
+  /** Seed fixa para comparação controlada; ausente = aleatória. */
+  seedOverride?: number | null
   /** Janelas da cena para o QC audiovisual automático após o download (ausente = sem QC no lote). */
   qc?: {
     editStartSec: number
@@ -962,6 +966,10 @@ export class ComfyLipsyncExecutionService {
     sceneNumber: number
     sceneId: string
     prompt: string
+    /** Origem do prompt enviado; gravada em `qcReport.promptProvenance` do asset. */
+    promptProvenance?: Record<string, unknown> | null
+    /** Seed fixa (experimento controlado: mesmo frame, áudio e seed entre variantes). Ausente = seed aleatória. */
+    seedOverride?: number | null
     imagePath: string
     audioPath: string
     audioDurationSec: number
@@ -1054,7 +1062,10 @@ export class ComfyLipsyncExecutionService {
     const tempPodPrefix =
       targetPreset === 'ltx-2.5' ? LTX_2_5_TEMPORARY_POD_NAME_PREFIX : LTX_2_3_TEMPORARY_POD_NAME_PREFIX
     const durationSec = comfyDurationSeconds(input.audioDurationSec, 1) ?? Math.max(2, Math.ceil(input.audioDurationSec))
-    const seed = randomComfySeed()
+    const seed =
+      typeof input.seedOverride === 'number' && Number.isInteger(input.seedOverride) && input.seedOverride >= 0
+        ? input.seedOverride
+        : randomComfySeed()
     const batchKey = input.runId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 8) || 'pilot'
     const uploadImgName = comfyUploadName(batchKey, input.sceneNumber, path.extname(input.imagePath) || '.png')
     const uploadAudName = comfyUploadName(batchKey, input.sceneNumber, path.extname(input.audioPath) || '.wav')
@@ -2358,6 +2369,7 @@ export class ComfyLipsyncExecutionService {
             seed: finalSceneInput.seed,
             injectedDurationSec: finalSceneInput.duration,
             audioConditioningMode: 'master_mix',
+            promptProvenance: input.promptProvenance ?? null,
             selectedPodId: selectedPod?.id ?? null,
             selectedGpuType: selectedPod?.gpuType ?? null,
             podStopVerified: podStopReport?.stopVerified ?? null,
@@ -2572,6 +2584,8 @@ export class ComfyLipsyncExecutionService {
           sceneNumber: scene.sceneNumber,
           sceneId: scene.sceneId,
           prompt: scene.prompt,
+          promptProvenance: scene.promptProvenance ?? null,
+          seedOverride: scene.seedOverride ?? null,
           imagePath: scene.imagePath,
           audioPath: scene.audioPath,
           audioDurationSec: scene.audioDurationSec,
