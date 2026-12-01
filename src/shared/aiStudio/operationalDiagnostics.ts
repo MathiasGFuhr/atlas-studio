@@ -106,7 +106,12 @@ export function classifyOperationalFailure(
   })
 
   // 1. Falha de espaço em disco / armazenamento (infraestrutura local)
-  if (/\b(enospc|no space left|disk full|storage_insufficient|espaco em disco|espaço em disco|baixo espaço)\b/.test(hay)) {
+  if (
+    input.stage === 'storage' ||
+    /\b(enospc|no space left|disk full|storage_insufficient)\b|espa[cç]o\s+(em\s+disco|cr[ií]tico|baixo|insuficiente)/i.test(
+      hay,
+    )
+  ) {
     return build({
       service: 'storage',
       failureDomain: 'storage',
