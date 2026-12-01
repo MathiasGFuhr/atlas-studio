@@ -144,7 +144,15 @@ export function registerAiStudioHandlers() {
 
   ipcMain.handle(IPC.aiStudio.getWorkspace, async (_e, runId: string) => {
     const ownerUserId = await resolveAuthenticatedOwnerUserId()
-    return orchestrator.getWorkspaceSnapshot(z.string().trim().min(1).parse(runId), ownerUserId)
+    const id = z.string().trim().min(1).parse(runId)
+    const snapshot = orchestrator.getWorkspaceSnapshot(id, ownerUserId)
+    // Atlas LipSync QC (CPU local, observação) para performances vocais existentes ainda sem avaliação.
+    try {
+      orchestrator.enqueuePendingLipSyncQc(id, ownerUserId)
+    } catch {
+      /* nunca bloqueia a abertura do workspace */
+    }
+    return snapshot
   })
 
   ipcMain.handle(IPC.aiStudio.syncWorkspace, async (_e, runId: string) => {

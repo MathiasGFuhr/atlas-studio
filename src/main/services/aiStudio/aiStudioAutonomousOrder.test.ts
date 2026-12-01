@@ -1487,6 +1487,26 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     expect(v02.approvalStatus).toBe('rejected')
     // Idempotente: já na regra atual, não reavalia de novo.
     expect(await orchestrator.requalifyPerformancesRejectedByOutdatedRules(rid, owner)).toEqual([])
+
+    // Atlas LipSync QC pendente: só a performance vocal requalificada (V01) entra na fila local; a reprovada no QC
+    // técnico (V02) não é avaliada; com avaliação gravada, não reenfileira.
+    const jobs: Array<{ sceneId: string; referenceAudioPath: string; referenceAudioOffsetSec: number; videoModel?: string | null }> = []
+    const enqueue = (job: (typeof jobs)[number]) => {
+      jobs.push(job)
+      return true
+    }
+    expect(orchestrator.enqueuePendingLipSyncQc(rid, owner, { force: true, enqueue: enqueue as never })).toBe(1)
+    expect(jobs).toEqual([
+      expect.objectContaining({ sceneId: 'V01', referenceAudioPath: genWav, referenceAudioOffsetSec: 0 }),
+    ])
+    // Varredura limitada no tempo (chamada pela abertura do workspace).
+    expect(orchestrator.enqueuePendingLipSyncQc(rid, owner, { enqueue: enqueue as never })).toBe(0)
+    aiStudioRepository.updateSceneAssetReview({
+      assetId: v01.id,
+      qcReport: { ...(v01.qcReport as Record<string, unknown>), lipSyncQc: { status: 'not_evaluated', queueState: 'queued' } },
+    })
+    expect(orchestrator.enqueuePendingLipSyncQc(rid, owner, { force: true, enqueue: enqueue as never })).toBe(0)
+    expect(jobs).toHaveLength(1)
   }, 180_000)
 
   it('orquestrador autônomo ignora produções fora do Modo Autônomo', async () => {

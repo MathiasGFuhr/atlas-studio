@@ -107,6 +107,7 @@ import {
 import type { MusicCaptionLanguage, MusicSegment } from '../../../shared/musicAnalysis'
 import { auditLtx25CinematicPrompt, validateScenePromptsBatch } from '../../../shared/aiStudio/promptValidators'
 import { ltxPromptProvenance, resolveLtxDispatchPrompt } from '../../../shared/aiStudio/ltxDispatchPrompt'
+import { enqueueLipSyncQc, type LipSyncQcJobInput } from '../lipsyncQc'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import { channelRepository } from '../../repositories/channelRepository'
 import { editorRepository } from '../../repositories/editorRepository'
@@ -4938,6 +4939,62 @@ export class AiStudioProductionOrchestrator {
     } finally {
       this.autonomousAdvanceInFlight.delete(runId)
     }
+  }
+
+  private lipSyncQcBackfillAtMs = new Map<string, number>()
+
+  /**
+   * Atlas LipSync QC para performances vocais já existentes que ainda não têm avaliação (geradas antes do QC, pela
+   * regeneração individual ou reavaliadas sem GPU). Fila local em CPU, baixa prioridade, cache por hash e sem
+   * duplicatas; em modo observação só grava `qcReport.lipSyncQc`. Vídeo reprovado no QC técnico não é avaliado.
+   * Limitado a uma varredura a cada 10 min por produção.
+   */
+  enqueuePendingLipSyncQc(
+    runId: string,
+    ownerUserId: string,
+    opts: { force?: boolean; enqueue?: (job: LipSyncQcJobInput) => boolean } = {},
+  ): number {
+    const now = Date.now()
+    if (!opts.force && now - (this.lipSyncQcBackfillAtMs.get(runId) ?? 0) < 10 * 60_000) return 0
+    this.lipSyncQcBackfillAtMs.set(runId, now)
+    const run = this.assertRunAccess(runId, ownerUserId)
+    const project = projectRepository.get(run.projectId)
+    if (!project?.projectFolderPath) return 0
+    const rootDir = path.resolve(project.projectFolderPath)
+    const vocalScenes = new Map(
+      aiStudioRepository
+        .listStoryboardScenes(run.id, ownerUserId)
+        .filter((sc) => sc.sceneKind !== 'broll' && sc.requiresLipSync !== false)
+        .map((sc) => [sc.sceneNumber, sc] as const),
+    )
+    const enqueue = opts.enqueue ?? enqueueLipSyncQc
+    let queued = 0
+    for (const a of aiStudioRepository.listSceneAssetsByRun(run.id, ownerUserId)) {
+      if (a.assetRole !== 'lipsync_video' || !vocalScenes.has(a.sceneNumber) || !fs.existsSync(a.localPath)) continue
+      const qc = (a.qcReport as Record<string, unknown> | null) ?? {}
+      if (qc.lipSyncQc) continue
+      const pq = qc.performanceQc as { decision?: string } | undefined
+      if (pq?.decision === 'rejected_technical') continue
+      const pad2 = String(a.sceneNumber).padStart(2, '0')
+      const genWav = path.join(rootDir, '01_Audio', `${pad2}_scene_${pad2}_gen.wav`)
+      if (!fs.existsSync(genWav)) continue
+      const ok = enqueue({
+        projectId: run.projectId,
+        runId: run.id,
+        sceneId: a.sceneId,
+        sceneNumber: a.sceneNumber,
+        assetId: a.id,
+        assetVersion: a.version,
+        videoPath: a.localPath,
+        referenceAudioPath: genWav,
+        // O vídeo LTX começa no mesmo instante do WAV de geração (recorte do master).
+        referenceAudioOffsetSec: 0,
+        videoModel: typeof qc.workflowPreset === 'string' ? qc.workflowPreset : normalizeLtxWorkflowPreset(run.lipsyncWorkflowPreset),
+      })
+      if (ok) queued += 1
+    }
+    if (queued > 0) logger.info('ai_studio.lipsync_qc.backfill_enqueued', { runId, queued })
+    return queued
   }
 
   /**
