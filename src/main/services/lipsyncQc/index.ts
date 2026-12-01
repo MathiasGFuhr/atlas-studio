@@ -6,6 +6,7 @@ import {
   type LipSyncQcMode,
 } from '../../../shared/aiStudio/lipSyncQc'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
+import { flushDatabasePersist } from '../../db/database'
 import { getUserDataPath } from '../../paths'
 import { withSerializedDbMutation } from '../aiStudio/dbMutationSerializer'
 import { logger } from '../logging/logger'
@@ -25,19 +26,25 @@ export function resolveLipSyncQcMode(): LipSyncQcMode {
   return 'observe'
 }
 
-async function writeAssetRecord(assetId: string, record: LipSyncQcAssetRecord): Promise<void> {
+async function writeAssetRecord(job: LipSyncQcJob, record: LipSyncQcAssetRecord): Promise<void> {
+  const done = record.queueState === 'done'
   await withSerializedDbMutation(() => {
-    const current = aiStudioRepository.getSceneAsset(assetId)
-    if (!current) return
+    const current = aiStudioRepository.getSceneAsset(job.assetId)
+    if (!current || current.projectId !== job.projectId || current.runId !== job.runId || current.version !== job.assetVersion) {
+      // A versão foi removida/substituída enquanto o worker executava.
+      return
+    }
     const qc = (current.qcReport as Record<string, unknown> | null) ?? {}
     const enforceReject = record.queueState === 'done' && record.mode === 'enforce' && record.status === 'rejected'
     aiStudioRepository.updateSceneAssetReview({
-      assetId,
+      assetId: job.assetId,
       // Em `enforce`, falha comprovada de lipsync reprova mesmo com visual aprovado (nota visual não compensa).
       approvalStatus: enforceReject && !current.lockedByHuman ? 'rejected' : undefined,
       qcReport: { ...qc, lipSyncQc: record },
     })
-  })
+    // O flush agrupado pode absorver erros de disco. Aqui a fila precisa receber a falha para manter o journal.
+    if (done) flushDatabasePersist()
+  }, { flush: !done })
 }
 
 let singleton: LipSyncQcQueue | null = null
@@ -50,9 +57,9 @@ export function getLipSyncQcQueue(): LipSyncQcQueue {
     profile: LIPSYNC_QC_ACTIVE_PROFILE,
     mode,
     onStateChange: (job: LipSyncQcJob, state) =>
-      writeAssetRecord(job.assetId, { status: 'not_evaluated', queueState: state, updatedAtIso: new Date().toISOString(), mode }),
+      writeAssetRecord(job, { status: 'not_evaluated', queueState: state, updatedAtIso: new Date().toISOString(), mode }),
     onResult: async (job: LipSyncQcJob, evaluation: LipSyncQcEvaluation) => {
-      await writeAssetRecord(job.assetId, { ...evaluation, queueState: 'done', updatedAtIso: new Date().toISOString() })
+      await writeAssetRecord(job, { ...evaluation, queueState: 'done', updatedAtIso: evaluation.evaluatedAtIso })
       logger.info('lipsync_qc.evaluated', {
         projectId: job.projectId,
         sceneId: job.sceneId,

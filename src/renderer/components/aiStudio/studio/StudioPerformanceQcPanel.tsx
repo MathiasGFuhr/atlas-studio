@@ -97,8 +97,14 @@ export function StudioPerformanceQcPanel({ sceneVms }: { sceneVms: StudioSceneVi
     <StudioCollapsible
       testId="performance-qc-panel"
       title="QC das performances vocais"
-      subtitle={`${rows.length} cena(s) · lipsync avaliado em ${summary.evaluated}${summary.pending ? ` · ${summary.pending} na fila` : ''}`}
-      badge={summary.rejected > 0 ? <StudioStatusBadge compact label={`${summary.rejected} com falha de lipsync`} tone="warning" /> : undefined}
+      subtitle={[
+        `${rows.length} cena(s)`, `lipsync medido em ${summary.evaluated}`,
+        summary.partial ? `${summary.partial} parcial(is)` : null,
+        summary.inconclusive ? `${summary.inconclusive} inconclusivo(s)` : null,
+        summary.evaluatorFailed ? `${summary.evaluatorFailed} falha(s) do avaliador` : null,
+        summary.pending ? `${summary.pending} na fila` : null,
+      ].filter(Boolean).join(' · ')}
+      badge={summary.rejected > 0 ? <StudioStatusBadge compact label={`${summary.rejected} reprovada(s) em lipsync`} tone="warning" /> : undefined}
     >
       <div className="divide-y divide-border-soft">
         {rows.map((r) => (

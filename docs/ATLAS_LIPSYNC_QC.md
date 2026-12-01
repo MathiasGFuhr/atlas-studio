@@ -1,6 +1,6 @@
 # Atlas LipSync QC — seleção de tecnologia, dependências e arquitetura
 
-**Data:** 30/11/2026 · **Status:** dependências A e B autorizadas e instaladas; avaliador integrado em **modo observação** (registra, não bloqueia). Resultados de calibração na seção 7.
+**Data:** 30/11/2026 · **Status:** dependências A e B autorizadas e instaladas. Avaliador integrado em **modo observação**. Resultados de calibração na seção 8.
 Substitui a recomendação da seção 4 de `QUALIDADE_AVALIADOR_LIPSYNC_VIABILIDADE.md` (o estudo continua válido como histórico).
 
 ## 1. O que já existe no Atlas (verificado no código)

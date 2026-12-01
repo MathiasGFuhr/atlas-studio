@@ -74,12 +74,22 @@ describe('QC das performances — visão', () => {
     expect(visualBadge({ decision: 'rejected_technical' }).detail).toMatch(/QC técnico/)
   })
 
-  it('resumo conta avaliadas, falhas (inclusive as que o modo enforce reprovaria) e fila', () => {
+  it('resumo separa avaliadas, reprovadas, parciais, inconclusivas, falhas do avaliador e fila', () => {
     const rows = buildPerformanceQcRows([
       vm('V01', 'VOCAL_PERFORMANCE', [asset(1, { lipSyncQc: evaluation({ status: 'inconclusive', wouldRejectInEnforce: true }) })]),
       vm('V02', 'VOCAL_PERFORMANCE', [asset(1, { lipSyncQc: { status: 'not_evaluated', queueState: 'queued', updatedAtIso: 'x', mode: 'observe' } })]),
-      vm('V03', 'VOCAL_PERFORMANCE', [asset(1, { lipSyncQc: evaluation({}) })]),
+      vm('V03', 'VOCAL_PERFORMANCE', [asset(1, { lipSyncQc: evaluation({ status: 'approved' }) })]),
+      vm('V04', 'VOCAL_PERFORMANCE', [asset(1, { lipSyncQc: evaluation({ status: 'partial_sync' }) })]),
+      vm('V05', 'VOCAL_PERFORMANCE', [asset(1, { lipSyncQc: evaluation({ status: 'rejected', mode: 'observe' }) })]),
+      vm('V06', 'VOCAL_PERFORMANCE', [asset(1, { lipSyncQc: evaluation({ status: 'evaluator_failed', error: 'venv ausente' }) })]),
     ])
-    expect(summarizeLipSyncRows(rows)).toEqual({ evaluated: 2, rejected: 1, pending: 1 })
+    expect(summarizeLipSyncRows(rows)).toEqual({
+      evaluated: 4,
+      rejected: 1,
+      partial: 1,
+      inconclusive: 1,
+      evaluatorFailed: 1,
+      pending: 1,
+    })
   })
 })

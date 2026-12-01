@@ -14,6 +14,7 @@
 
 export type LipSyncQcStatus =
   | 'approved'
+  | 'partial_sync'
   | 'rejected'
   | 'inconclusive'
   | 'not_evaluated'
@@ -24,6 +25,7 @@ export type LipSyncQcMode = 'observe' | 'enforce'
 
 export const LIPSYNC_QC_STATUS_LABEL: Record<LipSyncQcStatus, string> = {
   approved: 'Aprovado',
+  partial_sync: 'Sincronização parcial',
   rejected: 'Reprovado',
   inconclusive: 'Inconclusivo',
   not_evaluated: 'Não avaliado',
@@ -55,6 +57,7 @@ export interface LipSyncWorkerOutput {
     referenceAudioPath: string
     referenceAudioSha256: string
     vocalStemPath?: string | null
+    vocalStemSha256?: string | null
     referenceAudioOffsetSec: number
     analysisStartSec: number
     analysisEndSec: number
@@ -72,6 +75,9 @@ export interface LipSyncWorkerOutput {
     jawOpen: Array<number | null>
     mouthWidth: Array<number | null>
     faces: number[]
+    repeatedFrame?: boolean[]
+    /** Ocultação confirmada por uma fonte visual explícita. Face Landmarker sozinho não preenche este sinal. */
+    mouthOccluded?: boolean[]
   }
   syncWindows?: LipSyncWorkerSyncWindow[]
   globalOffsetCurve?: { offsetsFrames: number[]; meanSim: Array<number | null> }
@@ -135,15 +141,15 @@ export interface LipSyncQcCalibrationProfile {
 /**
  * Perfil efetivo para o modelo que gerou o vídeo. Um modelo fora de `calibratedForModels` (ex.: LTX-2.3 com o perfil
  * calibrado em LTX-2.5) recebe as mesmas medições, mas sem calibração: nunca aprova nem reprova.
- * Modelo desconhecido (jobs antigos, anteriores à seleção LTX) = o modelo de calibração.
+ * Ausência de procedência do modelo também deixa o veredito sem calibração.
  */
 export function lipSyncQcProfileForModel(profile: LipSyncQcCalibrationProfile, videoModel: string | null | undefined): LipSyncQcCalibrationProfile {
-  if (!videoModel || profile.calibratedForModels.includes(videoModel)) return profile
+  if (videoModel && profile.calibratedForModels.includes(videoModel)) return profile
   return {
     ...profile,
     calibratedAtIso: null,
     enforcementValidated: false,
-    basis: `${profile.basis} Vídeo gerado com ${videoModel}, fora dos modelos calibrados (${profile.calibratedForModels.join(', ')}).`,
+    basis: `${profile.basis} Modelo do vídeo: ${videoModel || 'não identificado'}. Modelos calibrados: ${profile.calibratedForModels.join(', ')}.`,
   }
 }
 
@@ -157,6 +163,9 @@ export type LipSyncQcFindingCode =
   | 'MOUTH_FROZEN_WHILE_SINGING'
   | 'LIP_MOTION_DURING_PAUSE'
   | 'FACE_LOST'
+  | 'MULTIPLE_FACES'
+  | 'MOUTH_OCCLUDED'
+  | 'MOUTH_VISIBILITY_UNVERIFIED'
   | 'NO_VOCAL_ACTIVITY'
 
 export interface LipSyncQcFinding {
@@ -214,10 +223,11 @@ export function diagnoseLipSyncFindings(findings: LipSyncQcFinding[], status: Li
       probableCause: 'singer_not_singing',
       recommendedAction: 'Regenerar reforçando no prompt que o cantor canta durante todos os intervalos vocais, com a boca visivelmente articulando.',
     }
-  if (status === 'inconclusive' && findings.some((f) => f.code === 'FACE_LOST'))
+  if ((status === 'inconclusive' || status === 'partial_sync') && findings.some((f) =>
+    f.code === 'FACE_LOST' || f.code === 'MULTIPLE_FACES' || f.code === 'MOUTH_OCCLUDED' || f.code === 'MOUTH_VISIBILITY_UNVERIFIED'))
     return {
       probableCause: 'mouth_hidden_or_face_lost',
-      recommendedAction: 'Rever enquadramento: rosto em perfil acentuado ou boca encoberta pelo microfone/mão; posicionar o microfone abaixo do queixo.',
+      recommendedAction: 'Rever a identidade do rosto rastreado e a visibilidade dos lábios no intervalo marcado.',
     }
   if (codes.has('NO_AUDIOVISUAL_CORRESPONDENCE'))
     return {
@@ -255,6 +265,15 @@ export type LipSyncQcAssetRecord =
   | { status: 'not_evaluated'; queueState: 'queued' | 'running'; updatedAtIso: string; mode: LipSyncQcMode }
   | (LipSyncQcEvaluation & { queueState: 'done'; updatedAtIso: string })
 
+/** Resultados históricos com avisos de perda local nunca aparecem como aprovação integral. */
+export function effectiveLipSyncQcStatus(evaluation: Pick<LipSyncQcEvaluation, 'status' | 'findings'>): LipSyncQcStatus {
+  if (evaluation.status !== 'approved') return evaluation.status
+  return evaluation.findings?.some((finding) =>
+    finding.code === 'PARTIAL_SYNC' || finding.code === 'LOCAL_SYNC_LOSS' || finding.code === 'FACE_LOST' ||
+    finding.code === 'MULTIPLE_FACES' || finding.code === 'MOUTH_OCCLUDED' || finding.code === 'MOUTH_VISIBILITY_UNVERIFIED',
+  ) ? 'partial_sync' : 'approved'
+}
+
 export const LIPSYNC_QC_LIMITATIONS: readonly string[] = [
   'O avaliador audiovisual (StableSyncNet, LatentSync 1.6) foi treinado em fala, não em canto; os limiares vêm da calibração com performances reais do Atlas.',
   'A voz é isolada por DSP de canal central (não neural); instrumentos centrais podem vazar para a referência.',
@@ -270,7 +289,7 @@ export const LIPSYNC_QC_ACTIVE_PROFILE: LipSyncQcCalibrationProfile = {
   id: 'ltx25-singing-v1',
   calibratedAtIso: '2026-11-30T23:00:00.000Z',
   basis:
-    'Calibrado em 12 performances LTX-2.5 reais de "Abba, Pai" × 6–8 variantes (áudio deslocado 100/200/500/1000 ms, áudio de outra cena, vídeo congelado); validado em "Barulho Que Ele Fez" sem reajuste. Originais sem rótulo humano de lipsync: modo observação até revisão humana.',
+    'Calibração exploratória com 12 originais de "Abba, Pai" e comparação sem reajuste em 4 de "Barulho Que Ele Fez". O único negativo original rotulado por humano usa LTX-2.3. Modo observação até validação independente com canto real.',
   enforcementValidated: false,
   calibratedForModels: ['ltx-2.5'],
   thresholds: {
@@ -416,9 +435,12 @@ export function classifyLipSyncMeasurement(input: {
   const n = s.face.length
   const vocal = detectVocalActivity(s.vocalDb.slice(0, n), fps, t)
   const hasFace = s.face.map((f) => f === 1)
+  const usableFace = hasFace.map((found, i) => found && (s.faces[i] ?? 1) <= 1 &&
+    !s.mouthOccluded?.[i] && s.lipGap[i] != null && s.mouthWidth[i] != null)
   const vocalFrames = vocal.filter(Boolean).length
   const vocalFaceFrames = vocal.filter((v, i) => v && hasFace[i]).length
   const faceCoverage = vocalFrames > 0 ? vocalFaceFrames / vocalFrames : 0
+  const usableFaceFrames = vocal.filter((v, i) => v && usableFace[i]).length
 
   const findings: LipSyncQcFinding[] = []
 
@@ -430,8 +452,20 @@ export function classifyLipSyncMeasurement(input: {
         severity: 'info',
         startSec: sec(r.start, startSec, fps),
         endSec: sec(r.end, startSec, fps),
-        message: 'Rosto não rastreado durante a voz (perfil acentuado, oclusão por microfone/mão ou saída de quadro).',
+        message: 'Rosto não identificado durante a voz. Rever o enquadramento neste intervalo.',
       })
+    }
+  }
+
+  const visibilityFindings = [
+    { code: 'MULTIPLE_FACES', flags: vocal.map((v, i) => v && (s.faces[i] ?? 0) > 1), message: 'Há múltiplos rostos durante a voz. A identidade do cantor rastreado não está confirmada.' },
+    { code: 'MOUTH_OCCLUDED', flags: vocal.map((v, i) => v && s.mouthOccluded?.[i] === true), message: 'Boca ocluída durante a voz.' },
+    { code: 'MOUTH_VISIBILITY_UNVERIFIED', flags: vocal.map((v, i) => v && hasFace[i] && !s.mouthOccluded?.[i] && (s.lipGap[i] == null || s.mouthWidth[i] == null)), message: 'Rosto detectado, mas a boca não pôde ser medida. A causa exige revisão visual.' },
+  ] as const
+  for (const { code, flags, message } of visibilityFindings) {
+    for (const r of runsOf(flags)) {
+      if (r.end - r.start < 16) continue // mínimo de uma janela de medição visual
+      findings.push({ code, severity: 'info', startSec: sec(r.start, startSec, fps), endSec: sec(r.end, startSec, fps), message })
     }
   }
 
@@ -439,11 +473,11 @@ export function classifyLipSyncMeasurement(input: {
   const vocalFinite = s.vocalDb.slice(0, n).filter((x) => x > -119)
   const strongThr = (percentile(vocalFinite, 0.95) ?? 0) - t.strongVocalRangeDb
   const strong = vocal.map((v, i) => v && (s.vocalDb[i] ?? -120) >= strongThr)
-  const gapsInVocal = s.lipGap.filter((g, i) => vocal[i] && hasFace[i] && g != null) as number[]
+  const gapsInVocal = s.lipGap.filter((g, i) => vocal[i] && usableFace[i] && g != null) as number[]
   const lipP90 = percentile(gapsInVocal, 0.9)
   const lipP10 = percentile(gapsInVocal, 0.1)
   const minClosed = Math.round(t.minClosedMouthSec * fps)
-  const closedFlags = s.lipGap.map((g, i) => strong[i] && hasFace[i] && g != null && g < t.closedMouthLipGapP90)
+  const closedFlags = s.lipGap.map((g, i) => strong[i] && usableFace[i] && g != null && g < t.closedMouthLipGapP90)
   for (const r of runsOf(closedFlags)) {
     if (r.end - r.start >= minClosed) {
       const seg = s.lipGap.slice(r.start, r.end).filter((g): g is number => g != null)
@@ -466,7 +500,7 @@ export function classifyLipSyncMeasurement(input: {
     const jaw: number[] = []
     for (let k = i; k < i + frozenLen; k += 1) {
       const g = s.lipGap[k]
-      if (!strong[k] || !hasFace[k] || g == null) {
+      if (!strong[k] || !usableFace[k] || g == null) {
         ok = false
         break
       }
@@ -479,7 +513,10 @@ export function classifyLipSyncMeasurement(input: {
     // Sem blendshape (jawOpen ausente) não há como separar nota sustentada de quadro congelado: não marca.
     if (jaw.length < seg.length * 0.8) continue
     const jawRange = (percentile(jaw, 0.9) ?? 0) - (percentile(jaw, 0.1) ?? 0)
-    if (range < t.frozenMouthLipGapRange && jawRange < t.frozenMouthJawOpenRange)
+    const closed = seg.every((gap) => gap < t.closedMouthLipGapP90)
+    const repeated = s.repeatedFrame?.length === n && s.repeatedFrame.slice(i + 1, i + frozenLen).every(Boolean)
+    // Uma boca aberta pode ficar estável numa vogal sustentada. Exige evidência de quadro repetido nesse caso.
+    if ((closed || repeated) && range < t.frozenMouthLipGapRange && jawRange < t.frozenMouthJawOpenRange)
       for (let k = i; k < i + frozenLen; k += 1) frozenFlags[k] = true
   }
   for (const r of runsOf(frozenFlags)) {
@@ -488,7 +525,7 @@ export function classifyLipSyncMeasurement(input: {
       severity: 'fail',
       startSec: sec(r.start, startSec, fps),
       endSec: sec(r.end, startSec, fps),
-      message: 'Boca imóvel enquanto a voz canta (sem a micro-variação de uma nota sustentada real).',
+      message: 'Boca imóvel durante voz forte, com fechamento persistente ou repetição de quadros confirmada.',
       metrics: { threshold: t.frozenMouthLipGapRange },
     })
   }
@@ -515,7 +552,10 @@ export function classifyLipSyncMeasurement(input: {
     const a = w.startFrame
     const b = Math.min(n, a + 16)
     let v = 0
-    for (let i = a; i < b; i += 1) if (vocal[i]) v += 1
+    for (let i = a; i < b; i += 1) {
+      if (!usableFace[i]) return false
+      if (vocal[i]) v += 1
+    }
     return v >= 8
   })
   // Decisão dentro da faixa calibrada (±searchOffsetFrames); a faixa estendida do worker serve só ao diagnóstico.
@@ -586,7 +626,7 @@ export function classifyLipSyncMeasurement(input: {
   const reasons: string[] = []
   const evaluable =
     vocalFrames / fps >= t.minEvaluableVocalSec &&
-    faceCoverage >= t.minFaceCoverageInVocal &&
+    usableFaceFrames / Math.max(vocalFrames, 1) >= t.minFaceCoverageInVocal &&
     vocalWindows.length >= 3
 
   if (vocalFrames === 0) {
@@ -672,19 +712,21 @@ export function classifyLipSyncMeasurement(input: {
   if (articulationFail) failing = true
 
   let status: LipSyncQcStatus
-  if (!evaluable && !articulationFail) {
+  if (!evaluable) {
     status = 'inconclusive'
     if (vocalFrames / fps < t.minEvaluableVocalSec) reasons.push('Voz insuficiente na janela para avaliar sincronia.')
     if (faceCoverage < t.minFaceCoverageInVocal)
       reasons.push(`Rosto rastreado em só ${Math.round(faceCoverage * 100)}% dos quadros com voz.`)
+    else if (usableFaceFrames / Math.max(vocalFrames, 1) < t.minFaceCoverageInVocal)
+      reasons.push('Visibilidade ou identidade do rosto insuficiente durante a voz.')
     if (vocalWindows.length < 3) reasons.push('Menos de 3 janelas de 0,64 s com voz e rosto.')
   } else {
-    status = failing ? 'rejected' : 'approved'
+    status = failing ? 'rejected' : effectiveLipSyncQcStatus({ status: 'approved', findings })
   }
   for (const f of findings) if (f.severity === 'fail') reasons.push(`${f.message} (${f.startSec}–${f.endSec} s)`)
 
   const wouldReject = status === 'rejected'
-  if (!base.profileCalibrated && (status === 'approved' || status === 'rejected')) {
+  if (!base.profileCalibrated && status !== 'inconclusive') {
     reasons.push('Perfil sem calibração: o resultado é apenas registrado.')
     status = 'inconclusive'
   }

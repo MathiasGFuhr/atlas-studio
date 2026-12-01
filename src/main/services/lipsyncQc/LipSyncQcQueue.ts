@@ -1,8 +1,8 @@
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import {
   classifyLipSyncMeasurement,
-  lipSyncQcCacheKey,
   lipSyncQcProfileForModel,
   type LipSyncQcCalibrationProfile,
   type LipSyncQcEvaluation,
@@ -10,7 +10,13 @@ import {
   type LipSyncWorkerOutput,
 } from '../../../shared/aiStudio/lipSyncQc'
 import { logger } from '../logging/logger'
-import { runLipSyncWorker, sha256File, type LipSyncWorkerRunner } from './lipSyncQcRuntime'
+import {
+  resolveLipSyncQcRuntime,
+  runLipSyncWorker,
+  sha256File,
+  type LipSyncQcRuntime,
+  type LipSyncWorkerRunner,
+} from './lipSyncQcRuntime'
 
 /**
  * Fila independente do Atlas LipSync QC.
@@ -18,8 +24,8 @@ import { runLipSyncWorker, sha256File, type LipSyncWorkerRunner } from './lipSyn
  * - Uma avaliação por vez, na CPU local, em prioridade baixa: não bloqueia Flow, análise musical, referências,
  *   exportação nem outros projetos, e nunca segura a sessão de GPU (é enfileirada depois do download).
  * - Persistida em disco: jobs pendentes voltam após reinicialização.
- * - Sem duplicatas: um job por `assetId`; resultado reaproveitado quando hash do vídeo + hash do áudio +
- *   versão do avaliador + perfil de calibração são iguais.
+ * - Sem duplicatas: um job por `assetId`; cache distingue mídia, janela, perfil, worker e pesos.
+ * - Resultado journalizado antes da gravação no banco. Uma falha de gravação deixa o job recuperável.
  * - Falha do avaliador tem no máximo `maxAttempts` tentativas; nunca entra em laço.
  */
 
@@ -34,19 +40,29 @@ export interface LipSyncQcJob {
   videoPath: string
   referenceAudioPath: string
   referenceAudioOffsetSec: number
+  referenceAudioSha256?: string | null
+  videoSha256?: string | null
+  analysisStartSec?: number | null
+  analysisEndSec?: number | null
+  vocalStemPath?: string | null
+  audioOverrideSource?: 'mix' | 'vocal'
   /** Modelo que gerou o vídeo (ex.: 'ltx-2.5', 'ltx-2.3'); decide se o perfil calibrado se aplica. */
   videoModel?: string | null
   enqueuedAtIso: string
   attempts: number
+  pendingResult?: LipSyncQcEvaluation
 }
 
-export type LipSyncQcJobInput = Omit<LipSyncQcJob, 'jobId' | 'enqueuedAtIso' | 'attempts'>
+export type LipSyncQcJobInput = Omit<LipSyncQcJob, 'jobId' | 'enqueuedAtIso' | 'attempts' | 'pendingResult'>
 
 export interface LipSyncQcQueueOptions {
   stateDir: string
   profile: LipSyncQcCalibrationProfile
   mode: LipSyncQcMode
   runner?: LipSyncWorkerRunner
+  resolveRuntime?: () => Promise<LipSyncQcRuntime>
+  /** Identidade explícita de runner injetado. Sem identidade, o runner de teste não acessa cache. */
+  runnerFingerprint?: string
   maxAttempts?: number
   onStateChange?: (job: LipSyncQcJob, state: 'queued' | 'running') => void | Promise<void>
   onResult: (job: LipSyncQcJob, evaluation: LipSyncQcEvaluation) => void | Promise<void>
@@ -66,6 +82,7 @@ export class LipSyncQcQueue {
   private readonly cacheDir: string
   private readonly workDir: string
   private readonly runner: LipSyncWorkerRunner
+  private readonly resolveRuntime?: () => Promise<LipSyncQcRuntime>
   private readonly maxAttempts: number
 
   constructor(private readonly opts: LipSyncQcQueueOptions) {
@@ -73,6 +90,7 @@ export class LipSyncQcQueue {
     this.cacheDir = path.join(opts.stateDir, 'cache')
     this.workDir = path.join(opts.stateDir, 'work')
     this.runner = opts.runner ?? runLipSyncWorker
+    this.resolveRuntime = opts.resolveRuntime ?? (opts.runner ? undefined : resolveLipSyncQcRuntime)
     this.maxAttempts = Math.max(1, opts.maxAttempts ?? 2)
     fs.mkdirSync(this.cacheDir, { recursive: true })
     this.jobs = this.load()
@@ -88,16 +106,18 @@ export class LipSyncQcQueue {
 
   /** Enfileira (idempotente por assetId). Devolve `false` se já estava na fila ou em execução. */
   enqueue(input: LipSyncQcJobInput): boolean {
-    if (this.running?.assetId === input.assetId || this.jobs.some((j) => j.assetId === input.assetId)) return false
+    if (this.running?.assetId === input.assetId || this.jobs.some((j) => j.assetId === input.assetId)) {
+      this.kick()
+      return false
+    }
     const job: LipSyncQcJob = {
       ...input,
       jobId: `lsqc_${input.assetId}`,
       enqueuedAtIso: (this.opts.now?.() ?? new Date()).toISOString(),
       attempts: 0,
     }
-    this.jobs.push(job)
-    this.persist()
-    void Promise.resolve(this.opts.onStateChange?.(job, 'queued')).catch(() => undefined)
+    this.commitJobs([...this.jobs, job])
+    void Promise.resolve().then(() => this.opts.onStateChange?.(job, 'queued')).catch(() => undefined)
     this.kick()
     return true
   }
@@ -121,113 +141,148 @@ export class LipSyncQcQueue {
   }
 
   private async drain(): Promise<void> {
-    while (this.jobs.length > 0) {
-      const job = this.jobs[0]!
+    const deferred = new Set<string>()
+    for (;;) {
+      const job = this.jobs.find((candidate) => !deferred.has(candidate.jobId))
+      if (!job) return
       this.running = job
       try {
-        await Promise.resolve(this.opts.onStateChange?.(job, 'running')).catch(() => undefined)
-        const evaluation = await this.evaluate(job)
-        if (evaluation.status === 'evaluator_failed' && job.attempts + 1 < this.maxAttempts) {
-          job.attempts += 1
-          this.jobs.push(this.jobs.shift()!)
-          this.persist()
-          continue
+        let evaluation = job.pendingResult
+        if (!evaluation) {
+          await Promise.resolve().then(() => this.opts.onStateChange?.(job, 'running')).catch(() => undefined)
+          evaluation = await this.evaluate(job)
+          if (evaluation.status === 'evaluator_failed' && job.attempts + 1 < this.maxAttempts) {
+            this.commitJobs([...this.jobs.filter((j) => j.jobId !== job.jobId), { ...job, attempts: job.attempts + 1 }])
+            continue
+          }
+          const withResult = { ...job, pendingResult: evaluation }
+          this.commitJobs(this.jobs.map((j) => j.jobId === job.jobId ? withResult : j))
         }
         await this.opts.onResult(job, evaluation)
+        this.commitJobs(this.jobs.filter((j) => j.jobId !== job.jobId))
       } catch (err) {
         logger.warn('lipsync_qc.job_failed', { assetId: job.assetId, error: err instanceof Error ? err.message : String(err) })
+        // O próximo resume (boot, abertura do workspace ou novo job) tenta novamente. Outros takes continuam.
+        deferred.add(job.jobId)
       } finally {
         this.running = null
       }
-      this.jobs = this.jobs.filter((j) => j.jobId !== job.jobId)
-      this.persist()
     }
   }
 
   private async evaluate(job: LipSyncQcJob): Promise<LipSyncQcEvaluation> {
     const nowIso = (this.opts.now?.() ?? new Date()).toISOString()
     const profile = lipSyncQcProfileForModel(this.opts.profile, job.videoModel)
-    let videoSha: string
-    let audioSha: string
+    let runtime: LipSyncQcRuntime | undefined
     try {
-      ;[videoSha, audioSha] = await Promise.all([sha256File(job.videoPath), sha256File(job.referenceAudioPath)])
-    } catch (err) {
-      const output: LipSyncWorkerOutput = {
-        schemaVersion: 1,
-        workerVersion: 'atlas-lipsync-qc-worker/unknown',
-        status: 'evaluator_failed',
-        error: `Arquivo de entrada inacessível: ${err instanceof Error ? err.message : String(err)}`,
+      if (!Number.isFinite(job.referenceAudioOffsetSec) ||
+          (job.analysisStartSec != null && (!Number.isFinite(job.analysisStartSec) || job.analysisStartSec < 0)) ||
+          (job.analysisEndSec != null && (!Number.isFinite(job.analysisEndSec) || job.analysisEndSec <= (job.analysisStartSec ?? 0)))) {
+        throw new Error('Offset ou janela de análise inválida.')
       }
-      return classifyLipSyncMeasurement({ output, profile, mode: this.opts.mode, nowIso })
-    }
-    const cached = this.readCache(videoSha, audioSha)
-    if (cached) return classifyLipSyncMeasurement({ output: cached, profile, mode: this.opts.mode, nowIso })
-    const output = await this.runner(
-      {
+      const [videoSha256, referenceAudioSha256, vocalStemSha256] = await Promise.all([
+        sha256File(job.videoPath), sha256File(job.referenceAudioPath),
+        job.vocalStemPath ? sha256File(job.vocalStemPath) : null,
+      ])
+      if (job.referenceAudioSha256 && job.referenceAudioSha256 !== referenceAudioSha256) throw new Error('O WAV diverge da origem registrada para esta versão.')
+      if (job.videoSha256 && job.videoSha256 !== videoSha256) throw new Error('O vídeo diverge do hash registrado para esta versão.')
+      runtime = await this.resolveRuntime?.()
+      const fingerprint = runtime?.fingerprint ?? this.opts.runnerFingerprint
+      const cacheKey = fingerprint ? crypto.createHash('sha256').update(JSON.stringify({
+        cacheVersion: 2,
+        fingerprint,
+        videoSha256,
+        referenceAudioSha256,
+        vocalStemSha256,
+        referenceAudioOffsetSec: job.referenceAudioOffsetSec,
+        analysisStartSec: job.analysisStartSec ?? null,
+        analysisEndSec: job.analysisEndSec ?? null,
+        audioOverrideSource: job.audioOverrideSource ?? 'vocal',
+        videoModel: job.videoModel ?? null,
+        profile,
+      })).digest('hex') : null
+      const compatibleOutput = (output: LipSyncWorkerOutput) =>
+        output.status === 'measured' &&
+        output.schemaVersion === 1 && !!output.series && !!output.syncWindows && !!output.globalOffsetCurve &&
+        output.inputs?.videoSha256 === videoSha256 &&
+        output.inputs.referenceAudioSha256 === referenceAudioSha256 &&
+        (output.inputs.vocalStemSha256 ?? null) === vocalStemSha256 &&
+        output.inputs.referenceAudioOffsetSec === job.referenceAudioOffsetSec &&
+        (!runtime || runtime.workerVersion === output.workerVersion)
+      const cached = cacheKey ? this.readCache(cacheKey) : null
+      const output = cached && compatibleOutput(cached) ? cached : await this.runner({
         videoPath: job.videoPath,
         referenceAudioPath: job.referenceAudioPath,
         referenceAudioOffsetSec: job.referenceAudioOffsetSec,
-        evidenceDir: path.join(this.workDir, 'evidence', job.assetId),
-      },
-      { workDir: this.workDir },
-    )
-    if (output.status === 'measured') this.writeCache(output)
-    return classifyLipSyncMeasurement({ output, profile, mode: this.opts.mode, nowIso })
+        analysisStartSec: job.analysisStartSec,
+        analysisEndSec: job.analysisEndSec,
+        vocalStemPath: job.vocalStemPath,
+        audioOverrideSource: job.audioOverrideSource,
+        evidenceDir: path.join(this.workDir, 'evidence', cacheKey ?? job.assetId),
+      }, { workDir: this.workDir, runtime })
+      if (output.status === 'measured') {
+        if (!compatibleOutput(output)) throw new Error('A origem ou a versão informada pelo worker mudou durante a avaliação.')
+        if (cacheKey && output !== cached) this.writeCache(cacheKey, output)
+        output.inputs = { ...output.inputs!, videoPath: job.videoPath, referenceAudioPath: job.referenceAudioPath, vocalStemPath: job.vocalStemPath }
+      }
+      const evaluation = classifyLipSyncMeasurement({ output, profile, mode: this.opts.mode, nowIso })
+      return { ...evaluation, cacheKey: output.status === 'measured' ? cacheKey : null }
+    } catch (err) {
+      const output: LipSyncWorkerOutput = {
+        schemaVersion: 1,
+        workerVersion: runtime?.workerVersion ?? 'atlas-lipsync-qc-worker/unknown',
+        status: 'evaluator_failed',
+        error: err instanceof Error ? err.message : String(err),
+      }
+      return classifyLipSyncMeasurement({ output, profile, mode: this.opts.mode, nowIso })
+    }
   }
 
-  private cacheFile(videoSha: string, audioSha: string): string {
-    return path.join(this.cacheDir, `${videoSha.slice(0, 32)}_${audioSha.slice(0, 32)}.json`)
+  private cacheFile(key: string): string {
+    return path.join(this.cacheDir, `v2_${key}.json`)
   }
 
-  private readCache(videoSha: string, audioSha: string): LipSyncWorkerOutput | null {
+  private readCache(key: string): LipSyncWorkerOutput | null {
     try {
-      const file = this.cacheFile(videoSha, audioSha)
-      if (!fs.existsSync(file)) return null
-      const out = JSON.parse(fs.readFileSync(file, 'utf8')) as LipSyncWorkerOutput
-      if (out.status !== 'measured' || out.inputs?.videoSha256 !== videoSha || out.inputs.referenceAudioSha256 !== audioSha) return null
-      return out
+      return JSON.parse(fs.readFileSync(this.cacheFile(key), 'utf8')) as LipSyncWorkerOutput
     } catch {
       return null
     }
   }
 
-  private writeCache(output: LipSyncWorkerOutput): void {
-    if (!output.inputs) return
+  private writeCache(key: string, output: LipSyncWorkerOutput): void {
     try {
-      fs.writeFileSync(this.cacheFile(output.inputs.videoSha256, output.inputs.referenceAudioSha256), JSON.stringify(output), 'utf8')
+      this.writeAtomic(this.cacheFile(key), output)
     } catch {
       /* cache é otimização */
     }
   }
 
   private load(): LipSyncQcJob[] {
-    try {
-      const data = JSON.parse(fs.readFileSync(this.queueFile, 'utf8')) as PersistedQueue
-      return Array.isArray(data.jobs) ? data.jobs : []
-    } catch {
-      return []
-    }
+    if (!fs.existsSync(this.queueFile)) return []
+    const data = JSON.parse(fs.readFileSync(this.queueFile, 'utf8')) as PersistedQueue
+    if (data.version !== 1 || !Array.isArray(data.jobs)) throw new Error('Formato da fila LipSync QC desconhecido.')
+    return data.jobs
   }
 
-  private persist(): void {
+  private writeAtomic(filename: string, value: unknown): void {
+    const tmp = `${filename}.tmp`
+    const fd = fs.openSync(tmp, 'w')
     try {
-      fs.mkdirSync(path.dirname(this.queueFile), { recursive: true })
-      const tmp = `${this.queueFile}.tmp`
-      // O job em execução continua em `jobs[0]` até concluir: uma reinicialização no meio o retoma.
-      fs.writeFileSync(tmp, JSON.stringify({ version: 1, jobs: this.jobs } satisfies PersistedQueue), 'utf8')
-      fs.renameSync(tmp, this.queueFile)
-    } catch (err) {
-      logger.warn('lipsync_qc.persist_failed', { error: err instanceof Error ? err.message : String(err) })
+      fs.writeFileSync(fd, JSON.stringify(value), 'utf8')
+      fs.fsyncSync(fd)
+    } finally {
+      fs.closeSync(fd)
     }
+    fs.renameSync(tmp, filename)
+  }
+
+  private commitJobs(jobs: LipSyncQcJob[]): void {
+    this.writeAtomic(this.queueFile, { version: 1, jobs } satisfies PersistedQueue)
+    this.jobs = jobs
   }
 }
 
 export function cacheKeyForEvaluation(evaluation: LipSyncQcEvaluation): string | null {
-  if (!evaluation.inputs) return null
-  return lipSyncQcCacheKey({
-    videoSha256: evaluation.inputs.videoSha256,
-    referenceAudioSha256: evaluation.inputs.referenceAudioSha256,
-    evaluatorVersion: evaluation.evaluatorVersion,
-    profileId: evaluation.profileId,
-  })
+  return evaluation.cacheKey
 }

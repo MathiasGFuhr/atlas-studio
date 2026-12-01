@@ -29,7 +29,7 @@ from pathlib import Path
 
 import numpy as np
 
-WORKER_VERSION = "atlas-lipsync-qc-worker/1.0.0"
+WORKER_VERSION = "atlas-lipsync-qc-worker/1.1.0"
 FPS = 25
 SR = 16000
 SYNC_FRAMES = 16
@@ -403,14 +403,17 @@ def main_measure(req: dict) -> dict:
     crops: list[np.ndarray | None] = []
     per_frame: list[dict] = []
     smooth_pts = None
+    previous_rgb = None
     t_face = time.time()
     for i, rgb in enumerate(iter_video_frames(ffmpeg, video, start, end, int(req.get("maxDecodeWidth") or 1920))):
         if i >= n_expected:
             break
+        repeated = previous_rgb is not None and np.array_equal(previous_rgb, rgb)
+        previous_rgb = rgb
         found = tracker(rgb, int(round(i * 1000 / FPS)))
         if found is None:
             crops.append(None)
-            per_frame.append({"face": False})
+            per_frame.append({"face": False, "repeatedFrame": repeated})
             smooth_pts = None
             continue
         pts, blend, n_faces = found
@@ -423,11 +426,11 @@ def main_measure(req: dict) -> dict:
         per_frame.append({
             "face": True,
             "faces": n_faces,
+            "repeatedFrame": repeated,
             "iodPx": round(iod, 2),
             "lipGap": round(gap, 4),
             "mouthWidth": round(width, 4),
-            "jawOpen": round(blend.get("jawOpen", float("nan")), 4),
-            "mouthClose": round(blend.get("mouthClose", float("nan")), 4),
+            "jawOpen": round(blend["jawOpen"], 4) if math.isfinite(blend.get("jawOpen", math.nan)) else None,
         })
     tracker.close()
     tracking_modes = dict(tracker.mode_counts)
@@ -518,6 +521,7 @@ def main_measure(req: dict) -> dict:
             "referenceAudioPath": ref_audio,
             "referenceAudioSha256": sha256_file(ref_audio),
             "vocalStemPath": req.get("vocalStemPath"),
+            "vocalStemSha256": sha256_file(req["vocalStemPath"]) if req.get("vocalStemPath") else None,
             "referenceAudioOffsetSec": ref_offset,
             "analysisStartSec": round(start, 3),
             "analysisEndSec": round(end, 3),
@@ -539,6 +543,7 @@ def main_measure(req: dict) -> dict:
             "jawOpen": [f.get("jawOpen") for f in per_frame],
             "mouthWidth": [f.get("mouthWidth") for f in per_frame],
             "faces": [f.get("faces", 0) for f in per_frame],
+            "repeatedFrame": [f["repeatedFrame"] for f in per_frame],
         },
         "syncWindows": windows,
         "globalOffsetCurve": {"offsetsFrames": offsets, "meanSim": curve},
@@ -584,15 +589,40 @@ def lower_own_priority() -> None:
 def main() -> int:
     lower_own_priority()
     ap = argparse.ArgumentParser()
-    ap.add_argument("--request", required=True)
-    ap.add_argument("--output", required=True)
+    ap.add_argument("--request")
+    ap.add_argument("--output")
+    ap.add_argument("--probe", action="store_true")
     args = ap.parse_args()
+    if args.probe:
+        import cv2
+        import mediapipe as mp
+        import onnxruntime as ort
+        from mediapipe.tasks.python import BaseOptions, vision
+
+        if "CPUExecutionProvider" not in ort.get_available_providers():
+            raise RuntimeError("ONNX Runtime sem CPUExecutionProvider")
+        if not (BaseOptions and vision.FaceLandmarker and vision.FaceLandmarkerOptions):
+            raise RuntimeError("MediaPipe sem suporte ao Face Landmarker")
+        print(json.dumps({
+            "schemaVersion": 1,
+            "workerVersion": WORKER_VERSION,
+            "pythonVersion": sys.version.split()[0],
+            "onnxRuntimeVersion": ort.__version__,
+            "mediaPipeVersion": mp.__version__,
+            "opencvVersion": cv2.__version__,
+            "numpyVersion": np.__version__,
+        }))
+        return 0
+    if not args.request or not args.output:
+        ap.error("--request e --output são obrigatórios para medir")
     req = json.loads(Path(args.request).read_text(encoding="utf-8"))
     try:
         result = main_measure(req)
+        text = json.dumps(result, ensure_ascii=False, allow_nan=False)
     except Exception as exc:  # falha do avaliador ≠ falha do vídeo
         result = {"schemaVersion": 1, "workerVersion": WORKER_VERSION, "status": "evaluator_failed", "error": f"{type(exc).__name__}: {exc}"}
-    Path(args.output).write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+        text = json.dumps(result, ensure_ascii=False, allow_nan=False)
+    Path(args.output).write_text(text, encoding="utf-8")
     return 0 if result.get("status") == "measured" else 2
 
 

@@ -34,6 +34,7 @@ function makeOutput(opts: {
   peakOffset?: number | null
   windowPeak?: (startFrame: number) => number | null
   jawOpen?: (i: number) => number
+  repeatedFrame?: (i: number) => boolean
 } = {}): LipSyncWorkerOutput {
   const n = opts.frames ?? 150
   const vocal = opts.vocal ?? ((i: number) => i >= 10 && i < 140)
@@ -85,6 +86,7 @@ function makeOutput(opts: {
       jawOpen: Array.from({ length: n }, (_, i) => (opts.jawOpen ? opts.jawOpen(i) : 0.2 + 0.1 * Math.sin(i / 3))),
       mouthWidth: Array.from({ length: n }, () => 1),
       faces: Array.from({ length: n }, () => 1),
+      ...(opts.repeatedFrame ? { repeatedFrame: Array.from({ length: n }, (_, i) => opts.repeatedFrame!(i)) } : {}),
     },
     syncWindows: windows,
     globalOffsetCurve: { offsetsFrames: OFFSETS, meanSim: meanCurve },
@@ -165,11 +167,20 @@ describe('Atlas LipSync QC — classificação', () => {
     expect(r.findings.map((f) => f.code)).not.toContain('MOUTH_FROZEN_WHILE_SINGING')
   })
 
-  it('reprova boca imóvel (quadro congelado) mesmo aberta', () => {
-    const r = classify(makeOutput({ lipGap: () => 0.25, jawOpen: () => 0.3 }))
+  it('reprova boca imóvel (quadro congelado) mesmo aberta quando há repetição de quadros', () => {
+    const r = classify(makeOutput({ lipGap: () => 0.25, jawOpen: () => 0.3, repeatedFrame: (i) => i >= 10 && i < 140 }))
     expect(r.status).toBe('rejected')
     expect(r.findings.map((f) => f.code)).toContain('MOUTH_FROZEN_WHILE_SINGING')
     expect(r.diagnosis?.probableCause).toBe('singer_not_singing')
+  })
+
+  it('não reprova vogal sustentada aberta sem quadros repetidos e separa sincronização parcial de aprovação integral', () => {
+    const sustained = classify(makeOutput({ lipGap: () => 0.25, jawOpen: () => 0.3, repeatedFrame: () => false }))
+    expect(sustained.findings.map((f) => f.code)).not.toContain('MOUTH_FROZEN_WHILE_SINGING')
+
+    const partial = classify(makeOutput({ windowPeak: (s) => (s >= 60 && s < 100 ? null : T.baselineOffsetFrames) }))
+    expect(partial.status).toBe('partial_sync')
+    expect(partial.findings.map((f) => f.code)).toContain('LOCAL_SYNC_LOSS')
   })
 
   it('aponta perda local de sincronia por intervalo', () => {
@@ -219,9 +230,12 @@ describe('Atlas LipSync QC — classificação', () => {
     expect(lipSyncBlocksArtisticApproval(enforced)).toBe(true)
   })
 
-  it('perfil calibrado em LTX-2.5 não dá veredito para vídeo LTX-2.3 (medições preservadas)', () => {
+  it('perfil calibrado em LTX-2.5 não dá veredito para vídeo LTX-2.3 ou modelo não identificado (medições preservadas)', () => {
     expect(lipSyncQcProfileForModel(CALIBRATED, 'ltx-2.5')).toBe(CALIBRATED)
-    expect(lipSyncQcProfileForModel(CALIBRATED, null)).toBe(CALIBRATED)
+    const unknown = lipSyncQcProfileForModel(CALIBRATED, null)
+    expect(unknown.calibratedAtIso).toBeNull()
+    expect(unknown.enforcementValidated).toBe(false)
+    expect(unknown.basis).toMatch(/não identificado/)
     const ltx23 = lipSyncQcProfileForModel(CALIBRATED, 'ltx-2.3')
     expect(ltx23.calibratedAtIso).toBeNull()
     expect(ltx23.enforcementValidated).toBe(false)

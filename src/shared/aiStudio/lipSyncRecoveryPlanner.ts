@@ -15,7 +15,7 @@
  */
 
 import type { LipSyncQcEvaluation, LipSyncQcFindingCode, LipSyncQcProbableCause, LipSyncQcStatus } from './lipSyncQc'
-import { diagnoseLipSyncFindings } from './lipSyncQc'
+import { diagnoseLipSyncFindings, effectiveLipSyncQcStatus } from './lipSyncQc'
 
 export type LipSyncRecoveryStrategy =
   /** Aplica o motor especializado de performance (o prompt atual ainda é o antigo) + nova seed. */
@@ -135,7 +135,7 @@ export function planLipSyncRecovery(input: {
   const maxAttempts = input.maxAttempts ?? LIPSYNC_RECOVERY_DEFAULT_MAX_ATTEMPTS
   const attemptsUsed = input.previousAttempts.filter((a) => a.strategy !== 'initial').length
   const ev = input.evaluation
-  const status: LipSyncQcStatus = ev?.status ?? 'not_evaluated'
+  const status: LipSyncQcStatus = ev ? effectiveLipSyncQcStatus(ev) : 'not_evaluated'
   const findings = ev?.findings ?? []
   const diagnosis = ev?.diagnosis ?? diagnoseLipSyncFindings(findings, status)
   const problematicIntervals = findings

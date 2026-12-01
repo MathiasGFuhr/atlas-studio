@@ -24,7 +24,7 @@ function media(name: string, content: string): string {
 }
 
 function job(over: Partial<LipSyncQcJobInput> & { assetId: string; videoPath: string; referenceAudioPath: string }): LipSyncQcJobInput {
-  return { projectId: 'p1', runId: 'r1', sceneId: 'V01', sceneNumber: 4, assetVersion: 1, referenceAudioOffsetSec: 0, ...over }
+  return { projectId: 'p1', runId: 'r1', sceneId: 'V01', sceneNumber: 4, assetVersion: 1, referenceAudioOffsetSec: 0, videoModel: 'ltx-2.5', ...over }
 }
 
 /** Runner falso que devolve uma medição mínima com os hashes reais dos arquivos (para o cache funcionar). */
@@ -41,9 +41,10 @@ function fakeRunner(calls: string[], status: 'measured' | 'evaluator_failed' = '
         videoSha256: await sha256File(req.videoPath),
         referenceAudioPath: req.referenceAudioPath,
         referenceAudioSha256: await sha256File(req.referenceAudioPath),
-        referenceAudioOffsetSec: 0,
-        analysisStartSec: 0,
-        analysisEndSec: 1,
+        referenceAudioOffsetSec: req.referenceAudioOffsetSec ?? 0,
+        vocalStemSha256: req.vocalStemPath ? await sha256File(req.vocalStemPath) : null,
+        analysisStartSec: req.analysisStartSec ?? 0,
+        analysisEndSec: req.analysisEndSec ?? 1,
       },
       fps: 25,
       series: { mixDb: [], vocalDb: [], face: [], lipGap: [], jawOpen: [], mouthWidth: [], faces: [] },
@@ -60,6 +61,7 @@ function makeQueue(runner: LipSyncWorkerRunner, results: Array<{ job: LipSyncQcJ
     profile: LIPSYNC_QC_ACTIVE_PROFILE,
     mode: 'observe',
     runner,
+    runnerFingerprint: 'fixture-worker-weights-1',
     maxAttempts,
     onResult: (j, ev) => {
       results.push({ job: j, ev })
@@ -93,6 +95,54 @@ describe('Atlas LipSync QC — fila', () => {
     expect(calls).toHaveLength(1)
     expect(results.map((r) => r.job.assetId)).toEqual(['as1', 'as2'])
     expect(results[1]!.ev.inputs?.videoSha256).toBe(results[0]!.ev.inputs?.videoSha256)
+  })
+
+  it('não reaproveita cache se janela, offset, stem ou versão do ambiente mudar', async () => {
+    const calls: string[] = []
+    const runner = fakeRunner(calls)
+    const q = makeQueue(runner, [])
+    const v = media('v.mp4', 'video')
+    const a = media('a.wav', 'mix')
+    const stem = media('stem.wav', 'voz')
+    const base = { videoPath: v, referenceAudioPath: a }
+    const variants = [
+      { assetId: 'original' },
+      { assetId: 'offset', referenceAudioOffsetSec: 0.15 },
+      { assetId: 'janela', analysisStartSec: 0.2, analysisEndSec: 0.9 },
+      { assetId: 'stem', vocalStemPath: stem },
+      { assetId: 'mix', audioOverrideSource: 'mix' as const },
+      { assetId: 'mesmo-stem', vocalStemPath: stem },
+    ]
+    for (const variant of variants) q.enqueue(job({ ...base, ...variant }))
+    await q.idle()
+    expect(calls).toHaveLength(5)
+    const newRuntime = new LipSyncQcQueue({
+      stateDir: dir, profile: LIPSYNC_QC_ACTIVE_PROFILE, mode: 'observe', runner,
+      runnerFingerprint: 'fixture-worker-weights-2', onResult: () => undefined,
+    })
+    newRuntime.enqueue(job({ ...base, assetId: 'novos-pesos' }))
+    await newRuntime.idle()
+    expect(calls).toHaveLength(6)
+  })
+
+  it('recupera gravação falha por journal após reiniciar sem medir o vídeo de novo', async () => {
+    const calls: string[] = []
+    const v = media('v.mp4', 'video')
+    const a = media('a.wav', 'mix')
+    const q = new LipSyncQcQueue({
+      stateDir: dir, profile: LIPSYNC_QC_ACTIVE_PROFILE, mode: 'observe', runner: fakeRunner(calls),
+      onResult: () => { throw new Error('disco indisponível') },
+    })
+    q.enqueue(job({ assetId: 'duravel', videoPath: v, referenceAudioPath: a }))
+    await q.idle()
+    expect(JSON.parse(fs.readFileSync(path.join(dir, 'queue.json'), 'utf8')).jobs[0].pendingResult.schemaVersion).toBe(1)
+    const results: Array<{ job: LipSyncQcJob; ev: LipSyncQcEvaluation }> = []
+    const recovered = makeQueue(fakeRunner(calls), results)
+    expect(recovered.resume()).toBe(1)
+    await recovered.idle()
+    expect(calls).toHaveLength(1)
+    expect(results[0]?.job.assetId).toBe('duravel')
+    expect(recovered.snapshot().queued).toEqual([])
   })
 
   it('retoma jobs pendentes após reinicialização', async () => {

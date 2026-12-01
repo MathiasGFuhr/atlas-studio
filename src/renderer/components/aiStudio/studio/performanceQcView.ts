@@ -1,6 +1,7 @@
 import type { AiStudioSceneAssetRecord } from '@shared/aiStudio/types'
 import {
   LIPSYNC_QC_STATUS_LABEL,
+  effectiveLipSyncQcStatus,
   type LipSyncQcAssetRecord,
   type LipSyncQcEvaluation,
   type LipSyncQcStatus,
@@ -74,6 +75,7 @@ export function visualBadge(qc: PerformanceQcReport | null): QcBadge {
 
 const LIPSYNC_TONE: Record<LipSyncQcStatus, StudioTone> = {
   approved: 'success',
+  partial_sync: 'warning',
   rejected: 'danger',
   inconclusive: 'warning',
   not_evaluated: 'neutral',
@@ -89,13 +91,29 @@ export function lipSyncBadge(record: LipSyncRecord | null): QcBadge {
       : { label: 'Avaliando', tone: 'active', pulsing: true, detail: 'Medindo boca × voz na CPU local.' }
   }
   const ev = record
-  const observeReject = ev.mode === 'observe' && ev.status === 'rejected'
-  const label = observeReject ? 'Reprovado (observação)' : LIPSYNC_QC_STATUS_LABEL[ev.status]
-  const tone = observeReject ? 'warning' : LIPSYNC_TONE[ev.status]
+  const status = effectiveLipSyncQcStatus(ev)
+  const observeReject = ev.mode === 'observe' && status === 'rejected'
+  const visualLimitation = status === 'inconclusive' ? ev.findings.find((finding) =>
+    finding.code === 'MOUTH_OCCLUDED' || finding.code === 'FACE_LOST' ||
+    finding.code === 'MULTIPLE_FACES' || finding.code === 'MOUTH_VISIBILITY_UNVERIFIED',
+  ) : undefined
+  const limitationLabels = {
+    MOUTH_OCCLUDED: 'Boca ocluída',
+    FACE_LOST: 'Rosto não identificado',
+    MULTIPLE_FACES: 'Identidade do rosto incerta',
+    MOUTH_VISIBILITY_UNVERIFIED: 'Visibilidade da boca incerta',
+  } as const
+  const label = observeReject ? 'Reprovado (observação)' :
+    (visualLimitation && visualLimitation.code in limitationLabels ? limitationLabels[visualLimitation.code as keyof typeof limitationLabels] : LIPSYNC_QC_STATUS_LABEL[status])
+  const tone = observeReject ? 'warning' : LIPSYNC_TONE[status]
   const detail =
-    ev.status === 'inconclusive' && ev.wouldRejectInEnforce
+    status === 'evaluator_failed' ? ev.error ?? 'Falha ao executar o avaliador local.' :
+      visualLimitation ? visualLimitation.message :
+      status === 'inconclusive' && ev.wouldRejectInEnforce
       ? `Sem calibração ativa; as medições indicariam reprovação. ${ev.reasons.join(' ')}`
-      : ev.reasons.join(' ') || (ev.status === 'approved' ? 'Boca corresponde à voz no deslocamento calibrado.' : '')
+      : ev.reasons.join(' ') || (status === 'approved'
+        ? 'Boca corresponde à voz no deslocamento calibrado.'
+        : status === 'partial_sync' ? 'Há trechos com perda de correspondência ou cobertura insuficiente. Verifique os intervalos do relatório.' : '')
   return { label, tone, detail }
 }
 
@@ -129,15 +147,20 @@ export function buildPerformanceQcRows(sceneVms: StudioSceneViewModel[]): Perfor
     .filter((r): r is PerformanceQcSceneRow => r != null)
 }
 
-export function summarizeLipSyncRows(rows: PerformanceQcSceneRow[]): { evaluated: number; rejected: number; pending: number } {
-  let evaluated = 0
-  let rejected = 0
-  let pending = 0
+export function summarizeLipSyncRows(rows: PerformanceQcSceneRow[]) {
+  const summary = { evaluated: 0, rejected: 0, pending: 0, partial: 0, inconclusive: 0, evaluatorFailed: 0 }
   for (const r of rows) {
     const ev = r.current.lipSyncEvaluation
-    if (ev) evaluated += 1
-    else if (r.current.lipSync.label === 'Na fila' || r.current.lipSync.label === 'Avaliando') pending += 1
-    if (ev && (ev.status === 'rejected' || ev.wouldRejectInEnforce)) rejected += 1
+    if (!ev) {
+      if (r.current.lipSync.label === 'Na fila' || r.current.lipSync.label === 'Avaliando') summary.pending += 1
+      continue
+    }
+    const status = effectiveLipSyncQcStatus(ev)
+    if (status === 'evaluator_failed') summary.evaluatorFailed += 1
+    else summary.evaluated += 1
+    if (status === 'rejected') summary.rejected += 1
+    if (status === 'partial_sync') summary.partial += 1
+    if (status === 'inconclusive') summary.inconclusive += 1
   }
-  return { evaluated, rejected, pending }
+  return summary
 }
