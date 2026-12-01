@@ -1,5 +1,9 @@
 import crypto from 'node:crypto'
-import { applySingerIdentityLock } from '../../../shared/aiStudio/singerIdentityLock'
+import {
+  applyMusicianIdentityLock,
+  applySingerIdentityLock,
+} from '../../../shared/aiStudio/singerIdentityLock'
+import { sharedFlowStageTimings } from '../flow/flowStageTimings'
 import { defaultSingerIdentityTraitsService } from './singerIdentityTraits'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -1956,18 +1960,50 @@ export class FlowSceneAndBrollService {
     }
 
     // 8. Engenharia de prompt com aliases reais `[tag]` correspondentes aos ingredientes carregados
-    // Hierarquia de identidade: cena com o cantor recebe a trava da CharacterSheet oficial antes de tudo.
-    const identityLockedPrompt = sceneNeedsSinger
+    // Hierarquia de identidade: cena com cantor e/ou músicos recebe a trava da CharacterSheet/BandSheet oficial antes de tudo.
+    const promptPrepStartMs = Date.now()
+    let identityLockedPrompt = sceneNeedsSinger
       ? applySingerIdentityLock(effectivePrompt, {
           stageName: selectedArtistProfile?.stageName || 'The singer',
           traits: process.env.VITEST ? null : defaultSingerIdentityTraitsService.getCachedTraitsSync(selectedArtistProfile),
         })
       : effectivePrompt
+    if (
+      (resolvedSceneCategory === 'band_only' ||
+        resolvedSceneCategory === 'band_member_solo' ||
+        resolvedSceneCategory === 'singer_with_band') &&
+      (selectedArtistProfile?.bandMembers?.length ?? 0) > 0
+    ) {
+      const allMembers = selectedArtistProfile!.bandMembers
+      const participantTokens = (input.participants ?? []).map((p) => p.toLowerCase())
+      const matchedMembers =
+        participantTokens.length > 0
+          ? allMembers.filter((m) =>
+              participantTokens.some((tok) => tok.includes(m.name.toLowerCase()) || m.name.toLowerCase().includes(tok)),
+            )
+          : allMembers
+      const membersToLock = matchedMembers.length > 0 ? matchedMembers : allMembers
+      identityLockedPrompt = applyMusicianIdentityLock(identityLockedPrompt, {
+        members: membersToLock.map((m) => ({
+          name: m.name,
+          musicalRole: m.musicalRole,
+          officialInstrument: m.officialInstrument || m.instrument,
+          physicalCharacteristics: m.physicalCharacteristics,
+        })),
+        bandLabel: `${selectedArtistProfile?.stageName || 'Artist'} band`,
+      })
+    }
     const promptBinding = bindFlowScenePromptWithLoadedAliases({
       rawPrompt: identityLockedPrompt,
       loadedIngredients: preparedIngredients,
       sceneCategory: resolvedSceneCategory,
       artistProfile: selectedArtistProfile,
+    })
+    sharedFlowStageTimings.record({
+      runId: input.runId,
+      targetKind: 'frame',
+      targetId: input.sceneId,
+      promptPrepMs: Date.now() - promptPrepStartMs,
     })
 
     if (

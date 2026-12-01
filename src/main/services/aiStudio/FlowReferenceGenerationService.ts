@@ -1,5 +1,12 @@
 import crypto from 'node:crypto'
-import { applySingerIdentityLock, referenceNodeInvolvesSinger, type OfficialSingerIdentityTraits } from '../../../shared/aiStudio/singerIdentityLock'
+import {
+  applyMusicianIdentityLock,
+  applySingerIdentityLock,
+  referenceNodeInvolvesMusician,
+  referenceNodeInvolvesSinger,
+  type OfficialSingerIdentityTraits,
+} from '../../../shared/aiStudio/singerIdentityLock'
+import { sharedFlowStageTimings } from '../flow/flowStageTimings'
 import { defaultSingerIdentityTraitsService, type SingerIdentityTraitsService } from './singerIdentityTraits'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -470,8 +477,9 @@ export class FlowReferenceGenerationService {
       (p) => !project.channelId || p.channelId !== project.channelId,
     )
     const rawTargetNodePre = graphRecord.graph.nodes[refId]
-    // Hierarquia de identidade: em toda referência que contém o cantor, a CharacterSheet oficial vem antes do
-    // look, da roupa e da composição (traços extraídos da prancha oficial atual, nunca do texto legado do cadastro).
+    const promptPrepStartedAt = Date.now()
+    // Hierarquia de identidade: em toda referência que contém o cantor ou músicos oficiais, a CharacterSheet/BandSheet
+    // oficial vem antes do look, da roupa e da composição (genérico para qualquer artista/banda).
     if (rawTargetNodePre && referenceNodeInvolvesSinger(rawTargetNodePre.nodeKind)) {
       const traits = await this.resolveSingerIdentityTraits(selectedArtistProfilePre)
       prompt = applySingerIdentityLock(prompt, {
@@ -479,6 +487,38 @@ export class FlowReferenceGenerationService {
         traits,
       })
     }
+    if (
+      rawTargetNodePre &&
+      referenceNodeInvolvesMusician(rawTargetNodePre.nodeKind) &&
+      (selectedArtistProfilePre?.bandMembers?.length ?? 0) > 0
+    ) {
+      const allMembers = selectedArtistProfilePre!.bandMembers
+      const matchedMembers =
+        rawTargetNodePre.nodeKind === 'musician_wardrobe'
+          ? allMembers.filter(
+              (m) =>
+                rawTargetNodePre.label.toLowerCase().includes(m.name.toLowerCase()) ||
+                rawTargetNodePre.refId.toLowerCase().includes(m.id.toLowerCase()),
+            )
+          : allMembers
+      const membersToLock = matchedMembers.length > 0 ? matchedMembers : allMembers
+      prompt = applyMusicianIdentityLock(prompt, {
+        members: membersToLock.map((m) => ({
+          name: m.name,
+          musicalRole: m.musicalRole,
+          officialInstrument: m.officialInstrument || m.instrument,
+          physicalCharacteristics: m.physicalCharacteristics,
+        })),
+        bandLabel: `${selectedArtistProfilePre?.stageName || 'Artist'} band`,
+      })
+    }
+    const promptPrepMs = Date.now() - promptPrepStartedAt
+    sharedFlowStageTimings.record({
+      runId: input.runId,
+      targetKind: 'reference',
+      targetId: refId,
+      promptPrepMs,
+    })
     if (rawTargetNodePre && otherArtistProfilesPre.length > 0) {
       const rawPathsPre = rawTargetNodePre.upstreamRefIds
         .map((uid) => graphRecord.graph.nodes[uid]?.currentLocalPath)
@@ -2027,6 +2067,7 @@ export class FlowReferenceGenerationService {
         }
 
         // 8. Submeter geração ao Google Flow via FlowPilot (FORA do lock de banco!)
+        const uploadSubmitStartedAt = Date.now()
         let submission: Awaited<ReturnType<FlowProvider['submitImage']>>
         try {
           submission = await this.provider.submitImage({
@@ -2192,6 +2233,10 @@ export class FlowReferenceGenerationService {
         }
 
         // 9. Monitorar progresso até conclusão (FORA do lock de banco — 0ms de bloqueio da UI/Broker!)
+        sharedFlowStageTimings.patchLatest(input.runId, 'reference', refId, {
+          uploadMs: Date.now() - uploadSubmitStartedAt,
+        })
+        const remoteGenStartedAt = Date.now()
         const pollHardDeadline = Date.now() + FLOWPILOT_QUEUED_HARD_CAP_MS
         let pollDeadline = Date.now() + this.maxPollTimeoutMs
         let lastStageKey = ''
@@ -2266,6 +2311,9 @@ export class FlowReferenceGenerationService {
         }
 
         const settledJob = finalJob
+        sharedFlowStageTimings.patchLatest(input.runId, 'reference', refId, {
+          generationMs: Date.now() - remoteGenStartedAt,
+        })
         if (settledJob.status !== 'completed' || !settledJob.assets || settledJob.assets.length === 0) {
           const rawProviderErrCode = (settledJob.errorCode ?? '').trim().toLowerCase()
           const errMessage =
@@ -2541,6 +2589,7 @@ export class FlowReferenceGenerationService {
         if (mid) ownJobMediaIds.add(mid)
       }
 
+      const downloadStageStartedAt = Date.now()
       try {
         for (let i = 0; i < totalDownloadItems; i += 1) {
           const suffix = totalDownloadItems > 1 ? `_var${i + 1}` : ''
@@ -2935,6 +2984,10 @@ export class FlowReferenceGenerationService {
 
       // 14. Re-lê o grafo FRESCO DENTRO de `withSerializedDbMutation` para nunca sobrescrever
       // aprovações humanas ou gerações concorrentes em outras referências!
+      sharedFlowStageTimings.patchLatest(input.runId, 'reference', refId, {
+        downloadMs: Date.now() - downloadStageStartedAt,
+      })
+      const persistStageStartedAt = Date.now()
       const {
         updatedSummary,
         lineageUpdate,
@@ -3088,6 +3141,10 @@ export class FlowReferenceGenerationService {
         },
         { flush: true },
       )
+      sharedFlowStageTimings.patchLatest(input.runId, 'reference', refId, {
+        persistMs: Date.now() - persistStageStartedAt,
+        totalMs: processingDurationMs,
+      })
 
       const acceptUploadRightsAfter = this.provider.ensureSafeAcceptUploadRightsFalse
         ? await this.provider.ensureSafeAcceptUploadRightsFalse(false)

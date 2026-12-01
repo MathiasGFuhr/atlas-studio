@@ -4,10 +4,15 @@ import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   SINGER_IDENTITY_MIN_LIKENESS,
+  applyMusicianIdentityLock,
   applySingerIdentityLock,
+  evaluateMusicianIdentityGate,
   evaluateSingerIdentityGate,
+  hasMusicianIdentityLock,
   hasSingerIdentityLock,
+  referenceNodeInvolvesMusician,
   referenceNodeInvolvesSinger,
+  stripMusicianIdentityLock,
   stripSingerIdentityLock,
   type OfficialSingerIdentityTraits,
 } from '../../../shared/aiStudio/singerIdentityLock'
@@ -252,5 +257,78 @@ describe('QC de identidade do cantor (porta decidida em código)', () => {
     expect(out.report.decision).toBe('approved')
     expect(out.report.singerIdentityGate ?? null).toBeNull()
     expect(calls[0]!.schema.required).not.toContain('singerIdentity')
+  })
+
+  it('genérico para outros artistas (ex.: cantora feminina sem barba nem tatuagens): nunca herda traços do Daniel e reprova marca inventada', () => {
+    const femaleTraits: OfficialSingerIdentityTraits = {
+      sheetSha256: 'sha-clara',
+      faceSummary: 'warm oval face, soft cheekbones, 28 years old, olive skin',
+      hair: 'long curly dark-brown hair',
+      beard: 'none (no facial hair)',
+      eyes: 'hazel brown eyes',
+      neckTattoo: { description: '', anatomicalSide: 'none' },
+      armTattoos: [],
+      extractedAt: '2026-11-30T21:00:00.000Z',
+      extractedBy: 'test',
+    }
+    const locked = applySingerIdentityLock('Portrait of Clara Mendes in emerald satin dress.', {
+      stageName: 'Clara Mendes',
+      traits: femaleTraits,
+    })
+    expect(locked).toContain('Clara Mendes')
+    expect(locked).toContain('clean skin with NO neck tattoo')
+    expect(locked).toContain('no beard — do NOT add facial hair')
+    expect(locked).not.toMatch(/Daniel|cross|cruz/i)
+
+    const gate = evaluateSingerIdentityGate(
+      identityBlock({ neckCrossTattoo: { status: 'mismatch', note: 'inventou tatuagem no pescoço' } }),
+      SINGER_IDENTITY_MIN_LIKENESS,
+      { traits: femaleTraits },
+    )
+    expect(gate.passed).toBe(false)
+    expect(gate.reasons.join(' ')).not.toMatch(/cruz/i)
+    expect(gate.reasons.join(' ')).toMatch(/marca ou tatuagem indevida no pescoço/i)
+  })
+
+  it('hierarquia de identidade de músicos oficiais e instrumentos: aplica trava sem sobrepor cantor e reprova rosto/instrumento errado mesmo com composição 98', () => {
+    expect(referenceNodeInvolvesMusician('musician_wardrobe')).toBe(true)
+    expect(referenceNodeInvolvesMusician('band_ensemble')).toBe(true)
+    expect(referenceNodeInvolvesMusician('stage_master_composition')).toBe(true)
+    expect(referenceNodeInvolvesMusician('primary_architecture')).toBe(false)
+
+    const locked = applyMusicianIdentityLock('Drummer playing on warm wooden stage.', {
+      members: [
+        {
+          name: 'Marina Costa',
+          musicalRole: 'Baterista',
+          officialInstrument: 'Bateria Acústica Maple Vintage',
+          physicalCharacteristics: 'short dark bob hair',
+        },
+      ],
+    })
+    expect(hasMusicianIdentityLock(locked)).toBe(true)
+    expect(locked).toContain('Marina Costa')
+    expect(locked).toContain('Bateria Acústica Maple Vintage')
+    expect(stripMusicianIdentityLock(locked)).toBe('Drummer playing on warm wooden stage.')
+
+    const badInstr = evaluateMusicianIdentityGate({
+      likenessScore: 92,
+      compositionLookScore: 98,
+      facialMatch: { status: 'match', note: 'ok' },
+      instrumentMatch: { status: 'mismatch', note: 'trocou bateria acústica maple por kit eletrônico preto' },
+      summary: 'Instrumento incorreto',
+    })
+    expect(badInstr.passed).toBe(false)
+    expect(badInstr.reasons[0]).toMatch(/instrumento oficial incorreto/i)
+
+    const badFace = evaluateMusicianIdentityGate({
+      likenessScore: 61,
+      compositionLookScore: 99,
+      facialMatch: { status: 'mismatch', note: 'outro músico' },
+      instrumentMatch: { status: 'match', note: 'ok' },
+      summary: 'Rosto errado',
+    })
+    expect(badFace.passed).toBe(false)
+    expect(badFace.reasons[0]).toMatch(/identidade visual do músico não corresponde/i)
   })
 })

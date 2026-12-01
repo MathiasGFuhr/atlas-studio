@@ -161,6 +161,7 @@ import {
   type FlowWorkPriority,
 } from '../flow/FlowDispatchGovernor'
 import { invalidateFlowPreflightCache } from '../flow/flowPreflightCache'
+import { sharedFlowStageTimings, type FlowStageTimingsSnapshot } from '../flow/flowStageTimings'
 import {
   ComfyMultiProjectQueueCoordinator,
   normalizeLtxWorkflowPreset,
@@ -4502,14 +4503,16 @@ export class AiStudioProductionOrchestrator {
     return { cancelledCount, snapshot: this.getWorkspaceSnapshot(runId, ownerUserId) }
   }
 
-  /** Estado global da fábrica multiprojeto (governador Flow + fila persistente ComfyUI/RunPod). */
+  /** Estado global da fábrica multiprojeto (governador Flow + fila persistente ComfyUI/RunPod + tempos por etapa). */
   getFactoryStatus(): {
     flowGovernor: ReturnType<FlowDispatchGovernor['getSnapshot']>
     comfyQueue: ComfyMultiProjectQueueSnapshot
+    flowStageTimings: FlowStageTimingsSnapshot
   } {
     return {
       flowGovernor: this.flowGovernor.getSnapshot(),
       comfyQueue: this.comfyCoordinator.getSnapshot(),
+      flowStageTimings: sharedFlowStageTimings.getSnapshot(),
     }
   }
 
