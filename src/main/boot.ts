@@ -17,6 +17,7 @@ import { flowVideoQueueService } from './services/flow/video/FlowVideoQueueServi
 import { startElectronInProcessCentralBroker } from './services/aiStudio/mcp/atlasCentralBroker'
 import { defaultAiStudioAsyncJobManager } from './services/aiStudio/AiStudioAsyncJobManager'
 import { defaultComfyLipsyncService } from './services/aiStudio/ComfyLipsyncExecutionService'
+import { getLipSyncQcQueue } from './services/lipsyncQc'
 import { silentProcessManager } from './services/process/SilentProcessManager'
 
 let mainWindow: BrowserWindow | null = null
@@ -145,6 +146,14 @@ async function runBootAtlasApp(): Promise<BootAtlasResult> {
   void defaultAiStudioAsyncJobManager.recoverInterruptedJobsOnBoot().catch(() => undefined)
   // Pods temporários registrados e ainda abertos são órfãos de uma execução anterior deste perfil.
   void defaultComfyLipsyncService.recoverOrphanTemporaryPods('boot').catch(() => undefined)
+  // Atlas LipSync QC: retoma avaliações locais pendentes (fila persistida; CPU, prioridade baixa).
+  setTimeout(() => {
+    try {
+      getLipSyncQcQueue().resume()
+    } catch {
+      /* avaliador opcional */
+    }
+  }, 30_000).unref()
   // Reconciliação periódica: Pods temporários com prazo de vida vencido e sem lote ativo neste processo.
   setInterval(() => {
     void defaultComfyLipsyncService.recoverOrphanTemporaryPods('expired').catch(() => undefined)

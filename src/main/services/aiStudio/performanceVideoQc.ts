@@ -64,7 +64,7 @@ const MULTIMODAL_ONLY_CODES = new Set([
 export const PERFORMANCE_QC_NOT_EVALUATED_CRITERIA = [
   'identidade facial (início/meio/fim)',
   'deriva de identidade ao longo do tempo',
-  'sincronia voz-boca e articulação labial (sem avaliador especializado)',
+  'sincronia voz-boca e articulação labial (avaliada à parte pelo Atlas LipSync QC)',
   'anatomia (dentes, mãos) e deformações',
   'figurino, tatuagens e instrumentos',
   'continuidade espacial e naturalidade dos movimentos',

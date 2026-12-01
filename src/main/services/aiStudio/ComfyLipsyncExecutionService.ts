@@ -68,6 +68,7 @@ import {
 import { withSerializedDbMutation } from './dbMutationSerializer'
 import { defaultRunpodTempPodRegistry, type RunpodTempPodRegistry } from './RunpodTempPodRegistry'
 import { inspectPerformanceVideo, isPerformanceQcApproved, type PerformanceVideoQcResult } from './performanceVideoQc'
+import { enqueueLipSyncQc, type LipSyncQcJobInput } from '../lipsyncQc'
 import {
   createAgyPerformanceMultimodalReviewer,
   type PerformanceMultimodalReviewer,
@@ -197,6 +198,11 @@ export type ExecuteLipsyncBatchInput = {
    * `null` desativa explicitamente (aprovação apenas técnica).
    */
   performanceMultimodalReviewer?: PerformanceMultimodalReviewer | null
+  /**
+   * Enfileira o Atlas LipSync QC (fila local independente, CPU) para cada versão vocal baixada.
+   * Padrão: fila real fora de testes; `null` desativa. Nunca segura a sessão de GPU.
+   */
+  lipSyncQcEnqueue?: ((job: LipSyncQcJobInput) => boolean) | null
 }
 
 export type ComfyLipsyncBatchResult = {
@@ -2625,6 +2631,23 @@ export class ComfyLipsyncExecutionService {
               },
             },
           })
+          // Lipsync: avaliado à parte (fila local), só em performance vocal com vídeo tecnicamente íntegro.
+          if ((scene.qc.sceneKind ?? 'vocal') === 'vocal' && qcResult.decision !== 'rejected_technical') {
+            const enqueueLipSync =
+              input.lipSyncQcEnqueue !== undefined ? input.lipSyncQcEnqueue : process.env.VITEST ? null : enqueueLipSyncQc
+            enqueueLipSync?.({
+              projectId: input.projectId,
+              runId: input.runId,
+              sceneId: scene.sceneId,
+              sceneNumber: scene.sceneNumber,
+              assetId: genAsset.id,
+              assetVersion: current?.version ?? 0,
+              videoPath: genAsset.localPath,
+              referenceAudioPath: scene.audioPath,
+              // O vídeo LTX começa no mesmo instante do WAV de geração (recorte do master).
+              referenceAudioOffsetSec: 0,
+            })
+          }
           if (approved || regen >= maxRegen) break
           const sessNow = activeSession as ActiveLipsyncGpuSession | null
           if (!sessNow?.comfyUrl) break

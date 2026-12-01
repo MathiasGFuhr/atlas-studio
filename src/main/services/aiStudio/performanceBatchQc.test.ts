@@ -123,4 +123,42 @@ describe('Lote de performances LTX-2.5 com QC audiovisual (GPU simulada)', () =>
     })
     expect(aiStudioRepository.listSceneAssetsByRun('r2')[0]?.approvalStatus).toBe('pending')
   })
+
+  it('enfileira o LipSync QC só para versões vocais íntegras, com projeto/cena/versão/áudio de geração', async () => {
+    const svc = new SimulatedGpuLipsyncService({ watchdog: { stopPilotPod: async () => null, listLeases: () => [] } as never })
+    const enqueued: Array<Record<string, unknown>> = []
+    const verdicts: Record<string, PerformanceVideoQcResult[]> = {
+      V01: [qc('rejected_technical', ['FPS_MISMATCH']), qc('approved_technical')],
+      I01: [qc('approved_technical')],
+    }
+    await svc.executeLipsyncBatch({
+      batchRequestId: 'b3',
+      ownerUserId: 'u1',
+      projectId: 'p-abba',
+      runId: 'r3',
+      autonomousApproval: true,
+      maxQcRegenerationsPerScene: 1,
+      performanceQc: async (i) => verdicts[i.sceneId]!.shift()!,
+      lipSyncQcEnqueue: (job) => {
+        enqueued.push(job as unknown as Record<string, unknown>)
+        return true
+      },
+      scenes: [
+        { requestId: 'req-V01', sceneNumber: 4, sceneId: 'V01', prompt: 'p', imagePath: 'x', audioPath: 'C:/04_gen.wav', audioDurationSec: 4, qc: { ...sceneQc, sceneKind: 'vocal' as const } },
+        { requestId: 'req-I01', sceneNumber: 2, sceneId: 'I01', prompt: 'p', imagePath: 'x', audioPath: 'C:/02_gen.wav', audioDurationSec: 4, qc: { ...sceneQc, sceneKind: 'instrumental' as const } },
+      ],
+    })
+    // Versão tecnicamente reprovada e cena instrumental não entram; a regenerada aprovada entra uma vez.
+    expect(enqueued).toHaveLength(1)
+    expect(enqueued[0]).toMatchObject({
+      projectId: 'p-abba',
+      runId: 'r3',
+      sceneId: 'V01',
+      sceneNumber: 4,
+      assetVersion: 2,
+      videoPath: 'C:/simulado/req-V01-qc1.mp4',
+      referenceAudioPath: 'C:/04_gen.wav',
+      referenceAudioOffsetSec: 0,
+    })
+  })
 })
