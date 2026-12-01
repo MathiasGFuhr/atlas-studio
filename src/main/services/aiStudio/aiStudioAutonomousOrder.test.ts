@@ -1437,6 +1437,58 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     }
   }, 120_000)
 
+  it('reavalia SEM GPU performance reprovada só pela regra antiga de desvio de áudio; não toca nas reprovadas por outro motivo', async () => {
+    const prodDir = path.join(tmpDir, 'producao-requalify')
+    fs.mkdirSync(path.join(prodDir, '01_Audio'), { recursive: true })
+    const ff = async (args: string[]) => {
+      const res = await runFfmpegResult(['-hide_banner', '-loglevel', 'error', ...args], { timeoutMs: 120_000 })
+      expect(res.code, res.stderr).toBe(0)
+    }
+    const masterPath = path.join(prodDir, 'master.wav')
+    await ff(['-y', '-f', 'lavfi', '-i', 'sine=frequency=220:sample_rate=16000:duration=6', '-af', 'volume=0.6*abs(sin(2*PI*1.3*t)):eval=frame', '-ac', '2', masterPath])
+    const created = await orchestrator.createProductionRun({
+      ownerUserId: owner, projectName: 'Requalificação', audioFilePath: masterPath, officialLyrics: 'Linha', language: 'pt-BR',
+      requestedFormat: 'hybrid', aspectRatio: '16:9', projectFolderPath: prodDir, autonomyLevel: 'autonomous_bounded',
+    } as never)
+    const rid = created.run.id
+    const pid = created.project.id
+    aiStudioRepository.saveStoryboardScenes({
+      ownerUserId: owner, projectId: pid, runId: rid,
+      scenes: [
+        { sceneId: 'V01', sceneNumber: 1, sceneKind: 'vocal', intervalClass: 'lead_vocal', requiresLipSync: true, editStartSec: 0, editEndSec: 4, genStartSec: 0, genEndSec: 5, syncOffsetSec: 0, flowPrompt: 'v', ltxPrompt: 'v', attributes: { sceneId: 'V01' } },
+        { sceneId: 'V02', sceneNumber: 2, sceneKind: 'vocal', intervalClass: 'lead_vocal', requiresLipSync: true, editStartSec: 4, editEndSec: 6, genStartSec: 4, genEndSec: 6, syncOffsetSec: 0, flowPrompt: 'v', ltxPrompt: 'v', attributes: { sceneId: 'V02' } },
+      ],
+    } as never)
+    const genWav = path.join(prodDir, '01_Audio', '01_scene_01_gen.wav')
+    await ff(['-y', '-f', 'lavfi', '-i', 'sine=frequency=220:sample_rate=16000:duration=5', '-af', 'volume=0.6*abs(sin(2*PI*1.3*t)):eval=frame', genWav])
+    const moving = path.join(prodDir, 'V01_lipsync_v1.mp4')
+    await ff(['-y', '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=24:duration=5', '-i', genWav, '-shortest', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', moving])
+    const frozen = path.join(prodDir, 'V02_lipsync_v1.mp4')
+    await ff(['-y', '-f', 'lavfi', '-i', 'color=c=gray:s=640x360:r=24:d=2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', frozen])
+    const saveLip = (n: number, id: string, file: string, codes: string[], version?: number) =>
+      aiStudioRepository.saveSceneAsset({
+        ownerUserId: owner, projectId: pid, runId: rid, sceneNumber: n, sceneId: id, assetRole: 'lipsync_video', version: 1,
+        localPath: file, relativePath: `07_Videos/${path.basename(file)}`, sha256: id, fileSize: fs.statSync(file).size, mimeType: 'video/mp4',
+        provider: 'comfyui_runpod', modelUsed: 'ltx-2.5', promptUsed: id, approvalStatus: 'rejected',
+        qcReport: { performanceQc: { decision: 'rejected_technical', failingCodes: codes, ...(version ? { qcRuleVersion: version } : {}) } },
+      } as never)
+    saveLip(1, 'V01', moving, ['MASTER_TEMPORAL_DRIFT_EXCEEDED'])
+    saveLip(2, 'V02', frozen, ['AUTOMATED_FROZEN_VIDEO_DETECTED'])
+
+    const done = await orchestrator.requalifyPerformancesRejectedByOutdatedRules(rid, owner)
+    expect(done).toEqual(['V01'])
+    const assets = aiStudioRepository.listSceneAssetsByRun(rid, owner)
+    const v01 = assets.find((a) => a.sceneId === 'V01' && a.assetRole === 'lipsync_video')!
+    const v02 = assets.find((a) => a.sceneId === 'V02' && a.assetRole === 'lipsync_video')!
+    expect(v01.approvalStatus).toBe('approved')
+    const pq = (v01.qcReport as { performanceQc: Record<string, unknown> }).performanceQc
+    expect(pq.qcRuleVersion).toBe(2)
+    expect(pq.requalifiedFromCodes).toEqual(['MASTER_TEMPORAL_DRIFT_EXCEEDED'])
+    expect(v02.approvalStatus).toBe('rejected')
+    // Idempotente: já na regra atual, não reavalia de novo.
+    expect(await orchestrator.requalifyPerformancesRejectedByOutdatedRules(rid, owner)).toEqual([])
+  }, 180_000)
+
   it('orquestrador autônomo ignora produções fora do Modo Autônomo', async () => {
     expect((await orchestrator.advanceAutonomousPipeline(runId, owner, 'test')).action).toBe('not_autonomous')
   })

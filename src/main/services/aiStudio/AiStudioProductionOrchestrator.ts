@@ -1,4 +1,11 @@
 import { LTX_2_5_ALLOWED_GPU_PRIORITY } from '../../../shared/aiStudio/ltx23Provisioning'
+import {
+  PERFORMANCE_QC_REQUALIFIABLE_CODES,
+  PERFORMANCE_QC_RULE_VERSION,
+  inspectPerformanceVideo,
+  isPerformanceQcApproved,
+} from './performanceVideoQc'
+import { createAgyPerformanceMultimodalReviewer, type PerformanceMultimodalReviewer } from './performanceMultimodalReview'
 import os from 'node:os'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -3960,6 +3967,14 @@ export class AiStudioProductionOrchestrator {
         logger.info('ai_studio.autonomous_advance.frames_resumed', { runId, trigger, round: rounds + 1 })
         return { action: 'frames_resumed', detail: `Rodada ${rounds + 1}/${AUTONOMOUS_FRAME_RESUME_MAX_ROUNDS}` }
       }
+      // Performances reprovadas só por uma regra técnica já corrigida são reavaliadas no arquivo existente
+      // (sem GPU) antes de decidir o próximo passo — regenerar não mudaria um desvio determinístico do áudio.
+      await this.requalifyPerformancesRejectedByOutdatedRules(run.id, ownerUserId).catch((err) => {
+        logger.warn('ai_studio.performance_requalify.failed', {
+          runId,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      })
       const assets = aiStudioRepository.listSceneAssetsByRun(run.id, ownerUserId)
       const hasApproved = (sceneNumber: number, role: string) =>
         assets.some(
@@ -4017,6 +4032,99 @@ export class AiStudioProductionOrchestrator {
       this.autonomousAdvanceInFlight.delete(runId)
     }
   }
+
+  /**
+   * Reavalia (sem GPU, no vídeo já gerado) performances cuja ÚNICA reprovação veio de uma regra técnica que mudou
+   * de versão (ex.: desvio de áudio medido em degraus de 40 ms com tolerância de 45 ms). Aprovação continua exigindo
+   * o QC completo atual; nada é aprovado sem nova avaliação.
+   */
+  async requalifyPerformancesRejectedByOutdatedRules(runId: string, ownerUserId: string): Promise<string[]> {
+    const run = this.assertRunAccess(runId, ownerUserId)
+    const project = projectRepository.get(run.projectId)
+    if (!project?.projectFolderPath) return []
+    const rootDir = path.resolve(project.projectFolderPath)
+    const scenes = aiStudioRepository.listStoryboardScenes(run.id, ownerUserId).filter((sc) => sc.sceneKind !== 'broll')
+    const assets = aiStudioRepository.listSceneAssetsByRun(run.id, ownerUserId)
+    const requalified: string[] = []
+    for (const sc of scenes) {
+      const lips = assets
+        .filter((a) => a.sceneNumber === sc.sceneNumber && a.assetRole === 'lipsync_video' && fs.existsSync(a.localPath))
+        .sort((a, b) => b.version - a.version)
+      if (lips.some((a) => a.approvalStatus === 'approved')) continue
+      const latest = lips[0]
+      if (!latest || latest.approvalStatus !== 'rejected') continue
+      const pq = ((latest.qcReport as Record<string, unknown> | null)?.performanceQc ?? null) as
+        | { failingCodes?: string[]; qcRuleVersion?: number }
+        | null
+      const codes = pq?.failingCodes ?? []
+      if (!pq || (pq.qcRuleVersion ?? 1) >= PERFORMANCE_QC_RULE_VERSION) continue
+      if (codes.length === 0 || !codes.every((c) => PERFORMANCE_QC_REQUALIFIABLE_CODES.has(c))) continue
+      const pad2 = String(sc.sceneNumber).padStart(2, '0')
+      const genWav = path.join(rootDir, '01_Audio', `${pad2}_scene_${pad2}_gen.wav`)
+      const frame = assets
+        .filter((a) => a.sceneNumber === sc.sceneNumber && a.assetRole === 'frame_image' && a.approvalStatus === 'approved' && fs.existsSync(a.localPath))
+        .sort((a, b) => b.version - a.version)[0]
+      const qc = await inspectPerformanceVideo({
+        videoPath: latest.localPath,
+        sceneId: latest.sceneId,
+        sceneNumber: sc.sceneNumber,
+        generationWavPath: fs.existsSync(genWav) ? genWav : null,
+        editStartSec: sc.editStartSec,
+        editEndSec: sc.editEndSec,
+        genStartSec: sc.genStartSec,
+        genEndSec: sc.genEndSec,
+        syncOffsetSec: sc.syncOffsetSec,
+        framesOutputDir: path.join(rootDir, '10_Controle', 'performance_qc'),
+        sceneKind: sc.requiresLipSync === false ? 'instrumental' : 'vocal',
+        referenceImagePaths: frame ? [frame.localPath] : [],
+        multimodalReviewer: process.env.VITEST ? this.requalifyReviewerForTests : (this.requalifyReviewer ??= createAgyPerformanceMultimodalReviewer()),
+      })
+      const approved = isPerformanceQcApproved(qc.decision)
+      const autonomous = run.autonomyLevel === 'autonomous_bounded'
+      aiStudioRepository.updateSceneAssetReview({
+        assetId: latest.id,
+        approvalStatus: approved ? (autonomous ? 'approved' : 'pending') : 'rejected',
+        qcReport: {
+          ...((latest.qcReport as Record<string, unknown> | null) ?? {}),
+          performanceQc: {
+            decision: qc.decision,
+            approvalSource:
+              approved && autonomous
+                ? qc.decision === 'approved_technical_and_visual'
+                  ? 'autonomous_technical_and_visual_qc'
+                  : 'autonomous_technical_qc'
+                : null,
+            failingCodes: qc.failingCodes,
+            notEvaluatedCriteria: qc.notEvaluatedCriteria,
+            evaluatedCriteria: qc.evaluatedCriteria,
+            multimodalReview: qc.multimodalReview,
+            subjectiveAiAssessment: qc.report.subjectiveAiAssessment,
+            limitations: qc.limitations,
+            overallGateStatus: qc.report.overallGateStatus,
+            automatedMetrics: qc.report.automatedMetrics,
+            qcRuleVersion: PERFORMANCE_QC_RULE_VERSION,
+            requalifiedAt: new Date().toISOString(),
+            requalifiedFromCodes: codes,
+          },
+        },
+      })
+      logger.info('ai_studio.performance_requalify.done', {
+        runId,
+        sceneId: latest.sceneId,
+        version: latest.version,
+        previousCodes: codes,
+        decision: qc.decision,
+        failingCodes: qc.failingCodes,
+      })
+      requalified.push(latest.sceneId)
+    }
+    if (requalified.length > 0) this.emitRunUpdated(run.id, ownerUserId)
+    return requalified
+  }
+
+  private requalifyReviewer: PerformanceMultimodalReviewer | null = null
+  /** Testes injetam um revisor (padrão em testes: nenhum). */
+  requalifyReviewerForTests: PerformanceMultimodalReviewer | null = null
 
   async ensurePersistentLtx25Volume(
     runId: string,

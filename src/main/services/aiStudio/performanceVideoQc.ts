@@ -50,6 +50,12 @@ export type PerformanceVideoQcResult = {
   report: CompleteVideoQualityInspectionReport
 }
 
+/** Versão das regras técnicas do QC de performance (2 = desvio fino de 10 ms e tolerância de 2 quadros). */
+export const PERFORMANCE_QC_RULE_VERSION = 2
+
+/** Códigos técnicos que mudaram de regra: reprovações só por eles podem ser reavaliadas sem gerar de novo. */
+export const PERFORMANCE_QC_REQUALIFIABLE_CODES = new Set(['MASTER_TEMPORAL_DRIFT_EXCEEDED'])
+
 export function isPerformanceQcApproved(decision: PerformanceVideoQcDecision): boolean {
   return decision === 'approved_technical' || decision === 'approved_technical_and_visual'
 }
