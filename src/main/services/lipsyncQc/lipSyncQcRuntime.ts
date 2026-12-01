@@ -10,9 +10,13 @@ import { silentProcessManager } from '../process/SilentProcessManager'
 /**
  * Ambiente local do Atlas LipSync QC.
  *
- * Instalado fora do userData de produção, em `%LOCALAPPDATA%\AtlasStudio\lipsync-qc` (compartilhado entre Beta e
- * produção, sem relação com banco): `venv\` (mediapipe, onnxruntime, numpy) e `models\` (face_landmarker.task,
- * stable_syncnet_{audio,visual}.onnx + manifesto). Sobrescrevível por `ATLAS_LIPSYNC_QC_HOME`.
+ * Instalado fora do userData de produção (compartilhado entre Beta e produção, sem relação com banco): `venv\`
+ * (mediapipe, onnxruntime, numpy) e `models\` (face_landmarker.task, stable_syncnet_{audio,visual}.onnx + manifesto).
+ * Sobrescrevível por `ATLAS_LIPSYNC_QC_HOME`.
+ *
+ * Local preferido: `%USERPROFILE%\.atlas-studio\lipsync-qc`. `%LOCALAPPDATA%` fica como alternativa, mas pode ser
+ * virtualizado: um instalador rodando dentro de um app empacotado (MSIX) grava no armazenamento do pacote, invisível
+ * para o Atlas aberto fora dele — o avaliador aparecia como "não instalado" no Beta real.
  */
 
 export const LIPSYNC_QC_REQUIRED_MODELS = [
@@ -22,11 +26,21 @@ export const LIPSYNC_QC_REQUIRED_MODELS = [
   'stable_syncnet_manifest.json',
 ] as const
 
-export function resolveLipSyncQcHome(): string {
+function venvPython(home: string): string {
+  return process.platform === 'win32' ? path.join(home, 'venv', 'Scripts', 'python.exe') : path.join(home, 'venv', 'bin', 'python')
+}
+
+export function lipSyncQcHomeCandidates(): string[] {
   const env = process.env.ATLAS_LIPSYNC_QC_HOME?.trim()
-  if (env) return path.resolve(env)
-  const base = process.env.LOCALAPPDATA?.trim() || path.join(os.homedir(), 'AppData', 'Local')
-  return path.join(base, 'AtlasStudio', 'lipsync-qc')
+  if (env) return [path.resolve(env)]
+  const local = process.env.LOCALAPPDATA?.trim() || path.join(os.homedir(), 'AppData', 'Local')
+  return [path.join(os.homedir(), '.atlas-studio', 'lipsync-qc'), path.join(local, 'AtlasStudio', 'lipsync-qc')]
+}
+
+/** Primeiro local candidato com o Python do venv presente; senão o preferido (para a mensagem de "não instalado"). */
+export function resolveLipSyncQcHome(): string {
+  const candidates = lipSyncQcHomeCandidates()
+  return candidates.find((home) => fs.existsSync(venvPython(home))) ?? candidates[0]!
 }
 
 export function resolveLipSyncWorkerScript(): string {
@@ -51,7 +65,7 @@ export interface LipSyncQcAvailability {
 export function checkLipSyncQcAvailability(): LipSyncQcAvailability {
   const home = resolveLipSyncQcHome()
   const pythonPath =
-    process.platform === 'win32' ? path.join(home, 'venv', 'Scripts', 'python.exe') : path.join(home, 'venv', 'bin', 'python')
+    venvPython(home)
   const modelsDir = path.join(home, 'models')
   const workerScript = resolveLipSyncWorkerScript()
   const ffmpegPath = resolveFfmpegPath()

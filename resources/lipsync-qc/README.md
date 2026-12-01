@@ -1,10 +1,14 @@
 # Atlas LipSync QC — instalação reproduzível
 
 Nada daqui é baixado automaticamente pelo Atlas. Pesos e ambientes ficam FORA do Git e fora do instalador
-(`%LOCALAPPDATA%\AtlasStudio\lipsync-qc`, ou `ATLAS_LIPSYNC_QC_HOME`). Licenças e hashes: `models.lock.json`.
+(`%USERPROFILE%\.atlas-studio\lipsync-qc`, ou `ATLAS_LIPSYNC_QC_HOME`). Licenças e hashes: `models.lock.json`.
+
+Não instale em `%LOCALAPPDATA%` a partir de um terminal de app empacotado (ex.: Claude desktop): o Windows grava no
+armazenamento virtual do pacote e o Atlas aberto normalmente não enxerga os arquivos (avaliador "não instalado").
+O Atlas ainda procura em `%LOCALAPPDATA%\AtlasStudio\lipsync-qc` como alternativa.
 
 ```powershell
-$QC = "$env:LOCALAPPDATA\AtlasStudio\lipsync-qc"
+$QC = "$env:USERPROFILE\.atlas-studio\lipsync-qc"
 New-Item -ItemType Directory -Force "$QC\models","$QC\source" | Out-Null
 # 1) Runtime (Python 3.12)
 py -3.12 -m venv "$QC\venv"
