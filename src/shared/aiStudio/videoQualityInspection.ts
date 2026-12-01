@@ -498,14 +498,18 @@ export function evaluateCompleteVideoQualityReport(input: {
     })
   }
 
+  // O áudio embutido no vídeo LTX chega com um atraso determinístico de algumas dezenas de ms em relação ao WAV
+  // de geração (medido igual em gerações independentes da mesma cena): regenerar não muda isso. Até 2 quadros é
+  // tolerado; acima disso indica janela de áudio errada e reprova.
+  const driftToleranceMs = Math.round((2 / targetFps) * 1000)
   if (
     m.masterAlignment.estimatedMasterTemporalDriftMs != null &&
-    Math.abs(m.masterAlignment.estimatedMasterTemporalDriftMs) > 45
+    Math.abs(m.masterAlignment.estimatedMasterTemporalDriftMs) > driftToleranceMs
   ) {
     issues.push({
       layer: 'automated_metric',
       code: 'MASTER_TEMPORAL_DRIFT_EXCEEDED',
-      message: `Deslocamento temporal estimado em relação ao master (${m.masterAlignment.estimatedMasterTemporalDriftMs.toFixed(1)} ms) excede a tolerância de ±45 ms (~1 frame a 24fps).`,
+      message: `Deslocamento temporal estimado em relação ao master (${m.masterAlignment.estimatedMasterTemporalDriftMs.toFixed(1)} ms) excede a tolerância de ±${driftToleranceMs} ms (2 quadros a ${targetFps} fps).`,
     })
   }
 

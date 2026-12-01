@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { runFfmpegResult } from '../audio/ffmpeg'
+import { evaluateCompleteVideoQualityReport } from '../../../shared/aiStudio/videoQualityInspection'
 import { inspectPerformanceVideo } from './performanceVideoQc'
 
 /**
@@ -72,6 +73,23 @@ describe('QC audiovisual das performances (motor real sobre fixtures locais)', (
     expect(res.decision).toBe('rejected_technical')
     expect(res.failingCodes).toContain('AUTOMATED_FROZEN_VIDEO_DETECTED')
   }, 120_000)
+
+  it('tolerância de desvio de áudio = 2 quadros (83 ms a 24 fps): 80 ms passa, 90 ms reprova', () => {
+    const base = {
+      measurementKind: 'deterministic_automated', fileExists: true, sha256: 'x', realDurationSec: 5, nominalFps: 24,
+      masterAlignment: { coversEditorialWindowWithSyncOffset: true, expectedSyncOffsetSec: 0, expectedEditDurationSec: 4, durationShortfallSec: 0, estimatedMasterTemporalDriftMs: 80 },
+      temporalSignalStability: { sampledFramesCount: 8, automatedFlickerDetected: false, automatedFreezeDetected: false },
+      extractedInspectionFrames: [], extractedMotionClips: [],
+    }
+    const codes = (drift: number) =>
+      evaluateCompleteVideoQualityReport({
+        sceneId: 'V', sceneNumber: 1, targetFps: 24,
+        automatedMetrics: { ...base, masterAlignment: { ...base.masterAlignment, estimatedMasterTemporalDriftMs: drift } } as never,
+      }).issues.map((i) => i.code)
+    expect(codes(80)).not.toContain('MASTER_TEMPORAL_DRIFT_EXCEEDED')
+    expect(codes(-65)).not.toContain('MASTER_TEMPORAL_DRIFT_EXCEEDED')
+    expect(codes(90)).toContain('MASTER_TEMPORAL_DRIFT_EXCEEDED')
+  })
 
   it('reprova vídeo que não cobre a janela editorial com o offset de sincronia', async () => {
     const res = await inspectPerformanceVideo({

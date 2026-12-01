@@ -217,8 +217,10 @@ export async function runAutomatedVideoInspectionOnFile(input: {
         const ref16kWav = path.join(tempWork, 'ref_gen_16k.wav')
         await extractAudioWav(input.referenceGenWavPath, ref16kWav)
         const refWavBuf = await fs.promises.readFile(ref16kWav)
-        const refRms = computePcm16MonoRmsEnvelope(refWavBuf, 0.04)
-        const drift = estimateEnvelopeCorrelationAndDriftMs(videoRms, refRms, 0.04, 8)
+        // Desvio com resolução de 10 ms (janelas de 40 ms só mediam em degraus de 40 ms).
+        const refRmsFine = computePcm16MonoRmsEnvelope(refWavBuf, 0.01)
+        const videoRmsFine = computePcm16MonoRmsEnvelope(videoWavBuf, 0.01)
+        const drift = estimateEnvelopeCorrelationAndDriftMs(videoRmsFine, refRmsFine, 0.01, 30)
         masterCorrelation = drift.correlation
         masterDriftMs = drift.driftMs
       }

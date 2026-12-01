@@ -67,7 +67,12 @@ import {
 } from './AiStudioAsyncJobManager'
 import { withSerializedDbMutation } from './dbMutationSerializer'
 import { defaultRunpodTempPodRegistry, type RunpodTempPodRegistry } from './RunpodTempPodRegistry'
-import { inspectPerformanceVideo, isPerformanceQcApproved, type PerformanceVideoQcResult } from './performanceVideoQc'
+import {
+  PERFORMANCE_QC_RULE_VERSION,
+  inspectPerformanceVideo,
+  isPerformanceQcApproved,
+  type PerformanceVideoQcResult,
+} from './performanceVideoQc'
 import { enqueueLipSyncQc, type LipSyncQcJobInput } from '../lipsyncQc'
 import {
   createAgyPerformanceMultimodalReviewer,
@@ -2668,6 +2673,7 @@ export class ComfyLipsyncExecutionService {
                 overallGateStatus: qcResult.report.overallGateStatus,
                 automatedMetrics: qcResult.report.automatedMetrics,
                 regenerationIndex: regen,
+                qcRuleVersion: PERFORMANCE_QC_RULE_VERSION,
               },
             },
           })
