@@ -30,6 +30,7 @@ const LOCKUP = path.resolve(opt('lockup'))
 const PLATE = opt('plate') ? path.resolve(opt('plate')) : null
 const STILLS = opt('stills') ? opt('stills').split(',').map(Number) : null
 const PREFIX = opt('prefix', 'f')
+const AMBIENT = args.includes('--ambient')
 // Fonte local (OFL) empacotada no repositório: a renderização não depende da internet.
 const FONT_DIR = path.resolve(__dirname, '../../../src/renderer/assets/fonts/instrument-serif')
 const FONT_ITALIC = path.join(FONT_DIR, 'InstrumentSerif-Italic.ttf')
@@ -51,7 +52,7 @@ const lockup = await load(${JSON.stringify(pathToFileURL(LOCKUP).href)});
 const plate = ${PLATE ? `await load(${JSON.stringify(pathToFileURL(PLATE).href)})` : 'null'};
 try { await document.fonts.load('italic 48px "Instrument Serif"'); } catch {}
 const fontOk = document.fonts.check('italic 48px "Instrument Serif"');
-const card = createEndCard({ lockup, plate });
+const card = createEndCard({ lockup, plate }, { ambientOnly: ${AMBIENT ? 'true' : 'false'} });
 const ctx = document.getElementById('c').getContext('2d');
 window.renderAt = (u) => { card.render(ctx, u); return document.getElementById('c').toDataURL('image/png'); };
 window.ready = { fontOk };

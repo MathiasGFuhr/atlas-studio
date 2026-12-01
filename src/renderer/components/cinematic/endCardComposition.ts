@@ -28,6 +28,8 @@ export type EndCardOptions = {
   taglineFont?: string
   /** Desliga o pó em suspensão (movimento reduzido). */
   reducedMotion?: boolean
+  /** Desenha só o ambiente (plate, pó, vinheta): é o fundo da Sala de Estreia, idêntico ao do último quadro. */
+  ambientOnly?: boolean
 }
 
 export const END_CARD_DURATION = 4.5
@@ -67,6 +69,22 @@ function mulberry32(seed: number) {
 
 type Dust = { x: number; y: number; r: number; a: number; vx: number; vy: number; tw: number }
 
+/**
+ * Geometria do lockup e da tagline no quadro (pura). O app usa a mesma função para posicionar o logo de interface
+ * exatamente sobre o logo do último quadro do vídeo, e a troca vídeo → interface fica invisível.
+ */
+export function endCardLayout(w: number, h: number) {
+  const portrait = h > w
+  const lockH = portrait ? w * 0.52 : h * 0.4
+  const s = lockH / LOCKUP.h
+  const lockW = LOCKUP.w * s
+  const tagSize = Math.max(14, portrait ? w * 0.062 : h * 0.042)
+  const gap = tagSize * 1.35
+  const blockH = lockH + gap + tagSize
+  const top = h / 2 - blockH / 2 - (portrait ? 0 : h * 0.02)
+  return { s, x: w / 2 - lockW / 2, y: top, lockW, lockH, tagSize, tagY: top + lockH + gap + tagSize * 0.8 }
+}
+
 export function createEndCard(assets: EndCardAssets, options: EndCardOptions = {}) {
   const tagline = options.tagline ?? 'Toda música merece um filme.'
   const taglineFont = options.taglineFont ?? '"Instrument Serif", "Times New Roman", serif'
@@ -98,18 +116,7 @@ export function createEndCard(assets: EndCardAssets, options: EndCardOptions = {
     return c
   }
 
-  /** Geometria do lockup no quadro: centralizado, ~40% da menor dimensão de altura. */
-  function layout(w: number, h: number) {
-    const portrait = h > w
-    const lockH = portrait ? w * 0.52 : h * 0.4
-    const s = lockH / LOCKUP.h
-    const lockW = LOCKUP.w * s
-    const tagSize = Math.max(14, (portrait ? w * 0.062 : h * 0.042))
-    const gap = tagSize * 1.35
-    const blockH = lockH + gap + tagSize
-    const top = h / 2 - blockH / 2 - (portrait ? 0 : h * 0.02)
-    return { s, x: w / 2 - lockW / 2, y: top, lockW, lockH, tagSize, tagY: top + lockH + gap + tagSize * 0.8 }
-  }
+  const layout = endCardLayout
 
   function background(ctx: CanvasRenderingContext2D, w: number, h: number, u: number) {
     ctx.fillStyle = C.night
@@ -397,6 +404,11 @@ export function createEndCard(assets: EndCardAssets, options: EndCardOptions = {
     ctx.setTransform(1, 0, 0, 1, 0, 0)
     background(ctx, w, h, u)
     drawDust(ctx, w, h, u)
+    if (options.ambientOnly) {
+      vignette(ctx, w, h)
+      ctx.restore()
+      return
+    }
     // Aproximação de câmera que assenta na posição final exata (onde a interface assume o logo).
     const push = options.reducedMotion ? 1 : 1 + 0.06 * (1 - ease(ramp(u, 0, END_CARD_DURATION)))
     const cx = w / 2

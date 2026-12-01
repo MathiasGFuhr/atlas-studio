@@ -36,8 +36,34 @@ e `film-edl-vertical.json` (9:16).
 - Versão ampliada 4x por reamostragem fiel (`scripts/cinematic/brand/upscale_logo.py`), sem IA e sem redesenho;
   usada no filme. Aguarda aprovação do usuário como arquivo oficial de alta resolução.
 
+## Experiência no app (filme v1 aprovado em 01/12)
+- `src/renderer/components/cinematic/CinematicFirstExperience.tsx` + `cinematic.css`: filme → passagem → Sala de Estreia.
+  - Filme: som ligado por padrão (preferência lembrada, tecla M), "Pular" visível desde o 1º quadro (Esc, Enter, Espaço),
+    barra de progresso discreta. Nasce da cor de fundo da janela (#0D1218); o plate da sala fica por baixo desde o início.
+  - Passagem: o último quadro vira interface (plate + logo + tagline em DOM, posicionados por `endCardLayout`, a mesma
+    geometria da composição); o vídeo dissolve e o som baixa em 450 ms; o logo voa para o cabeçalho.
+  - Sala de Estreia: programa em três atos (Produzir com IA, Produzir à mão, Apresentar um artista), "Ficha técnica"
+    com as integrações detectadas somente leitura (Codex, Antigravity, Google Flow, RunPod: "Pronto" ou "Configurar"),
+    "Em cartaz" com até 3 projetos recentes, "Conhecer o Atlas em 2 minutos" (tour existente), "Entrar no Atlas".
+  - Alternativas: movimento reduzido → imagem final estática com "Assistir abertura"/"Entrar"; erro, codec ausente,
+    travamento de 1,5 s ou vídeo que não começa em 2,5 s → passagem estática e sala. O Atlas nunca fica preso.
+- `src/renderer/lib/firstExperience.ts` (+ 6 testes): uma vez por perfil, inclusive existentes (chave local por usuário,
+  nenhum banco alterado); som; geometria `cover`; detector de travamento.
+- `App.tsx`: precedência sobre a première 2.0, a saudação do dia, o tour e o modal do Codex; ao sair marca a abertura,
+  a première e a saudação do dia como vistas; o tour só abre se escolhido na sala.
+- Configurações → Introdução → "Rever a abertura".
+- Assets offline (`src/renderer/assets/intro`): filme H.264 1080p 16,7 MB, quadro final 108 KB, plate 77 KB,
+  lockup WebP 254 KB; fonte Instrument Serif local (OFL).
+
+## Verificação
+- Prévia no navegador (API simulada): filme, passagem e sala em 800×692, 1366×768 e 1440×900; encaixe do logo DOM sobre o
+  último quadro conferido com contorno calculado; movimento reduzido; falha de reprodução → sala em 0,75 s.
+- Electron 37 (Chromium 138): H.264 1920×1080 com 0 quadros perdidos, AAC decodificado, autoplay com som permitido.
+- App com **perfil descartável** (pasta temporária): tela de login utilizável em 2,8–3,1 s, 0 erros de console.
+  O filme em si só aparece depois do login (conta Supabase), que não foi automatizado: não digito senhas.
+- Bundle principal do renderer: 548.781 bytes (build unificada: 548.729). A abertura é um chunk à parte (10 KB JS + 8 KB CSS).
+
 ## Pendências
-- Aprovação do filme v1 e da ampliação do logo.
-- Implementação da experiência no app (filme, transição para a Sala de Estreia, integrações detectadas, rever nas
-  configurações, movimento reduzido, fallback) e teste com perfil descartável.
-- Trilha: refinar a mixagem sobre a imagem final, se o usuário pedir.
+- Teste logado final pelo usuário num perfil descartável (instruções na resposta da sessão).
+- Aprovação da ampliação 4x do logo como arquivo oficial.
+- Integração da proteção de custo real ao pipeline de produção do Flow (decisão separada).
