@@ -27,6 +27,12 @@ import type {
   VisualDependencyGraphState,
   VisualReferenceDependencyNode,
 } from '../../../shared/aiStudio/visualDependencyEngine'
+import {
+  buildSpecializedLtxPerformancePrompt,
+  inferLtxPerformanceMode,
+  normalizeLtxVersion,
+  type LtxRelativeInterval,
+} from '../../../shared/aiStudio/ltxPerformancePromptEngine'
 import { AntigravityService } from '../antigravity/AntigravityService'
 import {
   PERMANENT_ARTIST_IDENTITY_CONTINUITY_DIRECTIVE,
@@ -984,10 +990,57 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
       for (const sc of slice) {
         const res = bySceneId.get(sc.sceneId)
         sc.flowPrompt = String(res?.flowPrompt ?? '').trim()
-        sc.ltxPrompt =
+        const rawLtxPrompt =
           sc.category === 'NARRATIVE_BROLL'
             ? ''
             : String(res?.ltxPrompt ?? '').trim()
+        if (sc.category !== 'NARRATIVE_BROLL' && rawLtxPrompt) {
+          const ltxVersion = normalizeLtxVersion(ctx.run.lipsyncWorkflowPreset)
+          const ltxMode = inferLtxPerformanceMode({
+            category: sc.category,
+            intervalClass: sc.intervalClass,
+            instruments: sc.instruments,
+            participants: sc.participants,
+            lyricExcerpt: sc.lyricExcerpt,
+          })
+          const relVocalIntervals: LtxRelativeInterval[] = cuesOverlappingWindow(
+            ctx.track.captions ?? [],
+            sc.genStartSec,
+            sc.genEndSec,
+          ).map((c) => ({
+            startSec: Math.max(0, roundTime(c.start - sc.genStartSec, 2)),
+            endSec: Math.min(sc.generationDurationSec, roundTime(c.end - sc.genStartSec, 2)),
+          }))
+          const needsPerformanceSpecialization =
+            /\blips\s+articulate\s+naturally\b/i.test(rawLtxPrompt) ||
+            (sc.category === 'VOCAL_PERFORMANCE' &&
+              !/\b(VOCAL PERFORMANCE PRIORITY|actively singing|jaw drops|jaw movement)\b/i.test(rawLtxPrompt)) ||
+            (sc.category === 'INSTRUMENTAL_PERFORMANCE' &&
+              !/\b(INSTRUMENTAL PRIORITY|biomechanics|mouth closed)\b/i.test(rawLtxPrompt))
+          if (needsPerformanceSpecialization) {
+            const specialized = buildSpecializedLtxPerformancePrompt({
+              mode: ltxMode,
+              workflowPreset: ltxVersion,
+              baseVisualPrompt: rawLtxPrompt,
+              vocalIntervals: relVocalIntervals,
+              generationDurationSec: sc.generationDurationSec,
+              intensity: sc.emotionalIntensity,
+              emotion: sc.emotionalExpression,
+              cameraMotion: sc.cameraMotion,
+              bodyMotion: sc.bodyMotion,
+              performerName: sc.participants[0] ?? singerName,
+              partnerPerformerName: sc.participants[1] ?? null,
+              instrumentName: sc.instruments[0] ?? null,
+              lyricExcerpt: sc.lyricExcerpt,
+              experimentalIncludeLyrics: false,
+            })
+            sc.ltxPrompt = specialized.prompt
+          } else {
+            sc.ltxPrompt = rawLtxPrompt
+          }
+        } else {
+          sc.ltxPrompt = ''
+        }
         sc.veoPrompt =
           sc.category === 'NARRATIVE_BROLL'
             ? String(res?.veoPrompt ?? '').trim()
