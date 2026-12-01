@@ -1359,6 +1359,15 @@ const api = {
         workflowPreset?: 'ltx-2.3' | 'ltx-2.5'
       }>,
     getFactoryStatus: () => ipcRenderer.invoke(IPC.aiStudio.getFactoryStatus),
+    listSceneAssetVersions: (input: {
+      runId: string
+      sceneNumber: number
+      assetRole: 'frame_image' | 'lipsync_video' | 'broll_video'
+    }) => ipcRenderer.invoke(IPC.aiStudio.listSceneAssetVersions, input),
+    selectSceneAssetVersion: (input: { runId: string; assetId: string; syncTimeline?: boolean }) =>
+      ipcRenderer.invoke(IPC.aiStudio.selectSceneAssetVersion, input),
+    previewLocalizedInvalidation: (input: Record<string, unknown>) =>
+      ipcRenderer.invoke(IPC.aiStudio.previewLocalizedInvalidation, input),
     setComfyQueuePriority: (input: { itemId: string; priority: number }) =>
       ipcRenderer.invoke(IPC.aiStudio.setComfyQueuePriority, input),
     cancelComfyQueueItem: (input: { itemId: string }) =>

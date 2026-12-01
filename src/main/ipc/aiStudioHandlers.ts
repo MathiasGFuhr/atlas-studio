@@ -488,6 +488,78 @@ export function registerAiStudioHandlers() {
     return orchestrator.getFactoryStatus()
   })
 
+  ipcMain.handle(IPC.aiStudio.listSceneAssetVersions, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const input = z
+      .object({
+        runId: z.string().trim().min(1),
+        sceneNumber: z.number().int().positive(),
+        assetRole: z.enum(['frame_image', 'lipsync_video', 'broll_video']),
+      })
+      .parse(rawInput)
+    return orchestrator.listSceneAssetVersions(input.runId, ownerUserId, input.sceneNumber, input.assetRole)
+  })
+
+  ipcMain.handle(IPC.aiStudio.selectSceneAssetVersion, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const input = z
+      .object({
+        runId: z.string().trim().min(1),
+        assetId: z.string().trim().min(1),
+        syncTimeline: z.boolean().optional(),
+      })
+      .parse(rawInput)
+    return orchestrator.selectSceneAssetVersion(input.runId, ownerUserId, input.assetId, {
+      syncTimeline: input.syncTimeline,
+    })
+  })
+
+  ipcMain.handle(IPC.aiStudio.previewLocalizedInvalidation, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const parsed = z
+      .object({
+        runId: z.string().trim().min(1),
+        kind: z.enum(['video_prompt_only', 'frame_prompt_changed', 'wardrobe_changed', 'music_analysis_changed']),
+        sceneNumber: z.number().int().positive().optional(),
+        nextPrompt: z.string().optional(),
+        targetRoleKey: z.string().optional(),
+        nextWardrobeValue: z.string().optional(),
+        nextCuts: z
+          .array(
+            z.object({
+              sceneNumber: z.number().int().positive(),
+              sceneId: z.string().optional(),
+              editStartSec: z.number(),
+              editEndSec: z.number(),
+              genStartSec: z.number(),
+              genEndSec: z.number(),
+              syncOffsetSec: z.number(),
+              lyricExcerpt: z.string().optional(),
+            }),
+          )
+          .optional(),
+      })
+      .parse(rawInput)
+    if (parsed.kind === 'video_prompt_only' || parsed.kind === 'frame_prompt_changed') {
+      return orchestrator.previewLocalizedInvalidation(parsed.runId, ownerUserId, {
+        kind: parsed.kind,
+        sceneNumber: parsed.sceneNumber ?? 1,
+        nextPrompt: parsed.nextPrompt ?? '',
+      })
+    }
+    if (parsed.kind === 'wardrobe_changed') {
+      return orchestrator.previewLocalizedInvalidation(parsed.runId, ownerUserId, {
+        kind: 'wardrobe_changed',
+        targetRoleKey: parsed.targetRoleKey ?? '',
+        nextWardrobeValue: parsed.nextWardrobeValue ?? '',
+      })
+    }
+    return orchestrator.previewLocalizedInvalidation(parsed.runId, ownerUserId, {
+      kind: 'music_analysis_changed',
+      nextCuts: parsed.nextCuts ?? [],
+    })
+  })
+
   ipcMain.handle(IPC.aiStudio.setComfyQueuePriority, async (_e, rawInput: unknown) => {
     await resolveAuthenticatedOwnerUserId()
     const input = z.object({ itemId: z.string().trim().min(1), priority: z.number().int().min(1).max(1000) }).parse(rawInput)

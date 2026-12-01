@@ -166,6 +166,11 @@ import {
   getLtxVersionSpec,
   listOperationalLtxVersions,
 } from '../../../shared/aiStudio/ltxVersionCatalog'
+import {
+  computeLocalizedInvalidationPlan,
+  type CutHashDescriptor,
+  type LocalizedInvalidationPlan,
+} from '../../../shared/aiStudio/dependencyInvalidation'
 import { normalizeSceneDistributionPercentages } from '../../../shared/aiStudio/sceneDistribution'
 import { sharedFlowStageTimings, type FlowStageTimingsSnapshot } from '../flow/flowStageTimings'
 import {
@@ -2960,6 +2965,9 @@ export class AiStudioProductionOrchestrator {
     patch: { flowPrompt?: string; ltxPrompt?: string; veoPrompt?: string },
   ) {
     this.assertRunAccess(runId, ownerUserId)
+    const beforeScene = aiStudioRepository
+      .listStoryboardScenes(runId, ownerUserId)
+      .find((s) => s.sceneNumber === sceneNumber)
     const updated = aiStudioRepository.updateStoryboardScenePrompt({
       runId,
       sceneNumber,
@@ -2968,6 +2976,44 @@ export class AiStudioProductionOrchestrator {
       veoPrompt: patch.veoPrompt,
     })
     if (!updated) throw new Error(`Cena #${sceneNumber} não encontrada.`)
+    if (beforeScene) {
+      const flowChanged =
+        patch.flowPrompt !== undefined && patch.flowPrompt.trim() !== beforeScene.flowPrompt.trim()
+      const videoChanged =
+        (patch.ltxPrompt !== undefined && patch.ltxPrompt.trim() !== beforeScene.ltxPrompt.trim()) ||
+        (patch.veoPrompt !== undefined && patch.veoPrompt.trim() !== beforeScene.veoPrompt.trim())
+      if (videoChanged && !flowChanged) {
+        const plan = computeLocalizedInvalidationPlan({
+          kind: 'video_prompt_only',
+          sceneNumber,
+          sceneId: String(beforeScene.attributes?.sceneId ?? ''),
+          prevPrompt: `${beforeScene.ltxPrompt}\n${beforeScene.veoPrompt}`,
+          nextPrompt: `${patch.ltxPrompt ?? beforeScene.ltxPrompt}\n${patch.veoPrompt ?? beforeScene.veoPrompt}`,
+        })
+        logger.info('ai_studio.invalidation.localized', {
+          runId,
+          sceneNumber,
+          changeKind: plan.changeKind,
+          invalidatedFrames: plan.invalidatedFrameSceneNumbers,
+          invalidatedVideos: plan.invalidatedVideoSceneNumbers,
+        })
+      } else if (flowChanged) {
+        const plan = computeLocalizedInvalidationPlan({
+          kind: 'frame_prompt_changed',
+          sceneNumber,
+          sceneId: String(beforeScene.attributes?.sceneId ?? ''),
+          prevPrompt: beforeScene.flowPrompt,
+          nextPrompt: patch.flowPrompt ?? beforeScene.flowPrompt,
+        })
+        logger.info('ai_studio.invalidation.localized', {
+          runId,
+          sceneNumber,
+          changeKind: plan.changeKind,
+          invalidatedFrames: plan.invalidatedFrameSceneNumbers,
+          invalidatedVideos: plan.invalidatedVideoSceneNumbers,
+        })
+      }
+    }
     return this.getWorkspaceSnapshot(runId, ownerUserId)
   }
 
@@ -3178,7 +3224,7 @@ export class AiStudioProductionOrchestrator {
     decision: 'approved' | 'rejected' | 'pending',
     lockedByHuman?: boolean,
   ) {
-    this.assertRunAccess(runId, ownerUserId)
+    const run = this.assertRunAccess(runId, ownerUserId)
     const existing = aiStudioRepository.getSceneAsset(assetId)
     if (!existing || existing.ownerUserId !== ownerUserId || existing.runId !== runId) {
       throw new Error('Asset de cena não encontrado para este usuário/execução.')
@@ -3188,8 +3234,214 @@ export class AiStudioProductionOrchestrator {
       approvalStatus: decision,
       lockedByHuman: decision === 'approved' ? Boolean(lockedByHuman) : false,
     })
+    // Se uma nova versão de vídeo foi aprovada e a timeline nativa já existe, atualiza automaticamente preservando áudio/offsets
+    if (
+      decision === 'approved' &&
+      (existing.assetRole === 'lipsync_video' || existing.assetRole === 'broll_video') &&
+      run.editorProjectId
+    ) {
+      try {
+        this.assembleNativeTimeline(runId, ownerUserId)
+      } catch (err) {
+        logger.warn('ai_studio.review_asset.timeline_autosync_skipped', {
+          runId,
+          assetId,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
+    }
     this.emitRunUpdated(runId, ownerUserId)
     return this.getWorkspaceSnapshot(runId, ownerUserId)
+  }
+
+  /**
+   * Lista todas as versões preservadas de um alvo individual (frame, B-roll ou performance)
+   * permitindo comparação lado a lado com histórico de QC, hashes e versão ativa (Seção 6).
+   */
+  listSceneAssetVersions(
+    runId: string,
+    ownerUserId: string,
+    sceneNumber: number,
+    assetRole: 'frame_image' | 'lipsync_video' | 'broll_video',
+  ) {
+    this.assertRunAccess(runId, ownerUserId)
+    const versions = aiStudioRepository
+      .listSceneAssetsByRun(runId, ownerUserId)
+      .filter((a) => a.sceneNumber === sceneNumber && a.assetRole === assetRole)
+      .sort((a, b) => b.version - a.version)
+    const activeVersion =
+      versions.find((v) => v.approvalStatus === 'approved' && v.lockedByHuman) ??
+      versions.find((v) => v.approvalStatus === 'approved') ??
+      versions[0] ??
+      null
+    return {
+      runId,
+      sceneNumber,
+      assetRole,
+      activeAssetId: activeVersion?.id ?? null,
+      versions,
+    }
+  }
+
+  /**
+   * Seleciona/promove qualquer versão existente (inclusive versão anterior) como versão ativa de uma cena,
+   * preservando integralmente versões anteriores, áudio, timestamps, offsets, histórico de QC e configuração
+   * do artista. Atualiza automaticamente a timeline nativa quando o editor já existir e calcula invalidação
+   * localizada por hash quando um frame inicial é substituído (Seções 6 e 7).
+   */
+  selectSceneAssetVersion(
+    runId: string,
+    ownerUserId: string,
+    assetId: string,
+    opts: { syncTimeline?: boolean } = {},
+  ): {
+    selectedAssetId: string
+    sceneNumber: number
+    assetRole: string
+    selectedVersion: number
+    preservedSiblingVersionsCount: number
+    timelineAutoUpdated: boolean
+    invalidationPlan: LocalizedInvalidationPlan | null
+    snapshot: AiStudioIpcWorkspaceSnapshot
+  } {
+    const run = this.assertRunAccess(runId, ownerUserId)
+    const target = aiStudioRepository.getSceneAsset(assetId)
+    if (!target || target.ownerUserId !== ownerUserId || target.runId !== runId) {
+      throw new Error('Versão de cena não encontrada para esta produção.')
+    }
+    if (!fs.existsSync(target.localPath)) {
+      throw new Error(`Arquivo da versão v${target.version} não existe mais em disco: ${target.localPath}`)
+    }
+
+    const siblings = aiStudioRepository
+      .listSceneAssetsByRun(runId, ownerUserId)
+      .filter((a) => a.sceneNumber === target.sceneNumber && a.assetRole === target.assetRole)
+    const previousActive =
+      siblings.find((s) => s.id !== target.id && s.approvalStatus === 'approved' && s.lockedByHuman) ??
+      siblings.find((s) => s.id !== target.id && s.approvalStatus === 'approved') ??
+      null
+
+    // Preserva todas as versões anteriores intactas (nunca exclui), apenas desativa aprovação/trava das irmãs
+    for (const sib of siblings) {
+      if (sib.id === target.id) continue
+      if (sib.approvalStatus === 'approved' || sib.lockedByHuman) {
+        aiStudioRepository.updateSceneAssetReview({
+          assetId: sib.id,
+          approvalStatus: 'pending',
+          lockedByHuman: false,
+        })
+      }
+    }
+
+    aiStudioRepository.updateSceneAssetReview({
+      assetId: target.id,
+      approvalStatus: 'approved',
+      lockedByHuman: true,
+    })
+
+    let invalidationPlan: LocalizedInvalidationPlan | null = null
+    if (target.assetRole === 'frame_image') {
+      invalidationPlan = computeLocalizedInvalidationPlan({
+        kind: 'frame_changed',
+        sceneNumber: target.sceneNumber,
+        sceneId: target.sceneId ?? undefined,
+        prevFrameSha256: previousActive?.sha256 ?? null,
+        nextFrameSha256: target.sha256,
+      })
+    }
+
+    let timelineAutoUpdated = false
+    const shouldSyncTimeline =
+      opts.syncTimeline !== false &&
+      Boolean(run.editorProjectId) &&
+      (target.assetRole === 'lipsync_video' || target.assetRole === 'broll_video' || target.assetRole === 'frame_image')
+    if (shouldSyncTimeline) {
+      try {
+        this.assembleNativeTimeline(runId, ownerUserId)
+        timelineAutoUpdated = true
+      } catch (err) {
+        logger.warn('ai_studio.select_version.timeline_autosync_skipped', {
+          runId,
+          assetId,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
+    }
+
+    this.emitRunUpdated(runId, ownerUserId)
+    return {
+      selectedAssetId: target.id,
+      sceneNumber: target.sceneNumber,
+      assetRole: target.assetRole,
+      selectedVersion: target.version,
+      preservedSiblingVersionsCount: Math.max(0, siblings.length - 1),
+      timelineAutoUpdated,
+      invalidationPlan,
+      snapshot: this.getWorkspaceSnapshot(runId, ownerUserId),
+    }
+  }
+
+  /**
+   * Simula/calcula o impacto cirúrgico de uma alteração localizada (prompt de vídeo, frame, figurino ou
+   * análise musical) sem excluir arquivos nem invalidar o resto da produção (Seção 7).
+   */
+  previewLocalizedInvalidation(
+    runId: string,
+    ownerUserId: string,
+    input:
+      | { kind: 'video_prompt_only'; sceneNumber: number; nextPrompt: string }
+      | { kind: 'frame_prompt_changed'; sceneNumber: number; nextPrompt: string }
+      | { kind: 'wardrobe_changed'; targetRoleKey: string; nextWardrobeValue: string }
+      | { kind: 'music_analysis_changed'; nextCuts: CutHashDescriptor[] },
+  ): LocalizedInvalidationPlan {
+    this.assertRunAccess(runId, ownerUserId)
+    const scenes = aiStudioRepository.listStoryboardScenes(runId, ownerUserId)
+    if (input.kind === 'video_prompt_only') {
+      const sc = scenes.find((s) => s.sceneNumber === input.sceneNumber)
+      return computeLocalizedInvalidationPlan({
+        kind: 'video_prompt_only',
+        sceneNumber: input.sceneNumber,
+        sceneId: String(sc?.attributes?.sceneId ?? ''),
+        prevPrompt: sc ? `${sc.ltxPrompt}\n${sc.veoPrompt}` : '',
+        nextPrompt: input.nextPrompt,
+      })
+    }
+    if (input.kind === 'frame_prompt_changed') {
+      const sc = scenes.find((s) => s.sceneNumber === input.sceneNumber)
+      return computeLocalizedInvalidationPlan({
+        kind: 'frame_prompt_changed',
+        sceneNumber: input.sceneNumber,
+        sceneId: String(sc?.attributes?.sceneId ?? ''),
+        prevPrompt: sc?.flowPrompt ?? '',
+        nextPrompt: input.nextPrompt,
+      })
+    }
+    if (input.kind === 'wardrobe_changed') {
+      const graphRec = aiStudioRepository.getVisualDependencyGraph(runId, ownerUserId)
+      const bible = aiStudioRepository.getLatestVisualBible(runId)
+      return computeLocalizedInvalidationPlan({
+        kind: 'wardrobe_changed',
+        targetRoleKey: input.targetRoleKey,
+        prevWardrobeValue: bible?.wardrobeByRole?.[input.targetRoleKey] ?? null,
+        nextWardrobeValue: input.nextWardrobeValue,
+        graph: graphRec?.graph ?? null,
+        scenes,
+      })
+    }
+    return computeLocalizedInvalidationPlan({
+      kind: 'music_analysis_changed',
+      previousCuts: scenes.map((s) => ({
+        sceneNumber: s.sceneNumber,
+        sceneId: String(s.attributes?.sceneId ?? ''),
+        editStartSec: s.editStartSec,
+        editEndSec: s.editEndSec,
+        genStartSec: s.genStartSec,
+        genEndSec: s.genEndSec,
+        syncOffsetSec: s.syncOffsetSec,
+        lyricExcerpt: String(s.attributes?.lyricExcerpt ?? s.attributes?.songExcerpt ?? ''),
+      })),
+      nextCuts: input.nextCuts,
+    })
   }
 
   async enqueueGeneration(
