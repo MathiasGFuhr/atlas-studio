@@ -1969,8 +1969,8 @@ export class FlowSceneAndBrollService {
         })
       : effectivePrompt
     if (
-      (resolvedSceneCategory === 'band_only' ||
-        resolvedSceneCategory === 'band_member_solo' ||
+      (resolvedSceneCategory === 'band_full' ||
+        resolvedSceneCategory === 'musician_solo' ||
         resolvedSceneCategory === 'singer_with_band') &&
       (selectedArtistProfile?.bandMembers?.length ?? 0) > 0
     ) {

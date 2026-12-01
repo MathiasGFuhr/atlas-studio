@@ -80,6 +80,8 @@ export interface ArtisticDirectionPresetOption {
   | 'studio_performance'
   | 'outdoor_performance'
   | 'worship'
+  | 'narrative_clip'
+  | 'hybrid_clip'
   | 'cinematic_music_video'
   | 'custom'
   label: string
@@ -98,15 +100,15 @@ export const ARTISTIC_DIRECTION_PRESETS: readonly ArtisticDirectionPresetOption[
   },
   {
     id: 'live_big_stage',
-    label: 'Show ao vivo em grande palco',
-    description: 'Estrutura de concerto em larga escala, iluminação cênica marcante e cobertura multicâmera.',
+    label: 'Show ao vivo',
+    description: 'Estrutura de concerto ao vivo, iluminação cênica marcante e cobertura multicâmera.',
     mappedFormat: 'live_show',
     supportsStageOptions: true,
   },
   {
     id: 'cinematic_dvd',
-    label: 'DVD musical cinematográfico',
-    description: 'Estética de gravação de DVD premium, fotografia polida, palco cenográfico e cortes musicais.',
+    label: 'DVD',
+    description: 'Estética de gravação de DVD musical premium, fotografia polida, palco cenográfico e cortes musicais.',
     mappedFormat: 'live_show',
     supportsStageOptions: true,
   },
@@ -125,13 +127,6 @@ export const ARTISTIC_DIRECTION_PRESETS: readonly ArtisticDirectionPresetOption[
     supportsStageOptions: true,
   },
   {
-    id: 'outdoor_performance',
-    label: 'Performance ao ar livre',
-    description: 'Locação externa natural ou urbana com luz atmosférica e amplitude cinematográfica.',
-    mappedFormat: 'cinematic',
-    supportsStageOptions: true,
-  },
-  {
     id: 'worship',
     label: 'Worship',
     description: 'Atmosfera congregacional e contemplativa, luz volumétrica suave e foco na entrega vocal.',
@@ -139,15 +134,36 @@ export const ARTISTIC_DIRECTION_PRESETS: readonly ArtisticDirectionPresetOption[
     supportsStageOptions: true,
   },
   {
+    id: 'narrative_clip',
+    label: 'Clipe narrativo',
+    description: 'História visual cinematográfica conectada à letra e à emoção da música.',
+    mappedFormat: 'narrative',
+    supportsStageOptions: false,
+  },
+  {
+    id: 'hybrid_clip',
+    label: 'Clipe híbrido',
+    description: 'Equilíbrio entre performance musical do artista/banda e cenas narrativas ou atmosféricas.',
+    mappedFormat: 'hybrid',
+    supportsStageOptions: true,
+  },
+  {
     id: 'cinematic_music_video',
-    label: 'Videoclipe cinematográfico',
+    label: 'Cinematográfico',
     description: 'Linguagem de cinema com direção de arte autoral, lentes anamórficas e narrativa visual.',
     mappedFormat: 'cinematic',
     supportsStageOptions: false,
   },
   {
+    id: 'outdoor_performance',
+    label: 'Performance ao ar livre',
+    description: 'Locação externa natural ou urbana com luz atmosférica e amplitude cinematográfica.',
+    mappedFormat: 'cinematic',
+    supportsStageOptions: true,
+  },
+  {
     id: 'custom',
-    label: 'Direção artística personalizada',
+    label: 'Personalizado',
     description: 'Defina livremente a estética, locações, figurino e atmosfera desejada nas observações.',
     mappedFormat: 'hybrid',
     supportsStageOptions: true,
@@ -195,9 +211,13 @@ export interface StudioCreationDefaults {
   aiOrchestrator: 'antigravity' | 'codex'
   imageModel: string
   brollModel: string
+  flowModality: 'auto' | 'free_only' | 'allow_paid'
   flowDownloadQuality: 'original' | '1080p' | '4k'
+  lipsyncWorkflowPreset: 'ltx-2.5' | 'ltx-2.3'
+  comfyScenePercent: number
   useNetworkVolume: boolean
   autoTemporaryPod: boolean
+  preferredGpuId: string
   autonomyLevel: AiStudioAutonomyLevel
 }
 
@@ -216,9 +236,13 @@ export const DEFAULT_CREATION_PREFERENCES: StudioCreationDefaults = {
   aiOrchestrator: 'antigravity',
   imageModel: 'Nano Banana Pro',
   brollModel: '',
+  flowModality: 'auto',
   flowDownloadQuality: 'original',
+  lipsyncWorkflowPreset: 'ltx-2.5',
+  comfyScenePercent: 80,
   useNetworkVolume: true,
   autoTemporaryPod: false,
+  preferredGpuId: '',
   autonomyLevel: 'concept_and_refs',
 }
 
@@ -328,6 +352,13 @@ export function buildCreateRunPayload(input: {
   aspectRatio: '16:9' | '9:16'
   imageModel: string
   brollModel: string
+  lipsyncWorkflowPreset?: 'ltx-2.5' | 'ltx-2.3'
+  comfyScenePercent?: number
+  flowModality?: 'auto' | 'free_only' | 'allow_paid'
+  flowDownloadQuality?: 'original' | '1080p' | '4k'
+  useNetworkVolume?: boolean
+  autoTemporaryPod?: boolean
+  preferredGpuId?: string | null
   autonomyLevel: AiStudioAutonomyLevel
 }): AiStudioIpcCreateRunInput {
   const direction = buildArtisticDirectionBrief({
@@ -336,6 +367,11 @@ export function buildCreateRunPayload(input: {
     stageOptions: input.stageOptions,
     customNotes: input.customNotes,
   })
+  const comfyPct =
+    typeof input.comfyScenePercent === 'number' && Number.isFinite(input.comfyScenePercent)
+      ? Math.max(0, Math.min(100, Math.round(input.comfyScenePercent)))
+      : 80
+  const brollPct = 100 - comfyPct
   return {
     projectId: input.projectId || null,
     projectName: input.projectId ? undefined : input.projectName.trim() || undefined,
@@ -347,10 +383,21 @@ export function buildCreateRunPayload(input: {
     requestedFormat: direction.requestedFormat,
     aspectRatio: input.aspectRatio,
     autonomyLevel: input.autonomyLevel,
-    lipsyncWorkflowPreset: 'ltx-2.5',
+    lipsyncWorkflowPreset: input.lipsyncWorkflowPreset ?? 'ltx-2.5',
     imageModel: input.imageModel.trim() || undefined,
     brollModel: input.brollModel.trim() || undefined,
     projectFolderPath: input.projectFolderPath?.trim() || null,
+    requestedComfyScenePercent: comfyPct,
+    requestedBrollScenePercent: brollPct,
+    productionConfig: {
+      presentationStyle: input.presentationStyle,
+      editorialFormat: input.editorialFormat,
+      flowModality: input.flowModality ?? 'auto',
+      flowDownloadQuality: input.flowDownloadQuality ?? 'original',
+      useNetworkVolume: input.useNetworkVolume ?? true,
+      autoTemporaryPod: input.autoTemporaryPod ?? false,
+      preferredGpuId: input.preferredGpuId?.trim() || null,
+    },
   }
 }
 

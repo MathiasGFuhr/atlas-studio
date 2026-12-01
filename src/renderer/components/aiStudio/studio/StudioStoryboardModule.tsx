@@ -551,6 +551,17 @@ export function StudioStoryboardModule({
                 tone={snapshot.storyboardValidation.coverageOk ? 'success' : 'warning'}
               />
             ) : null}
+            {snapshot.storyboardEstimates?.distributionReport ? (
+              <StudioStatusBadge
+                compact
+                label={
+                  snapshot.storyboardEstimates.distributionReport.requestedComfyPercent != null
+                    ? `Meta ${snapshot.storyboardEstimates.distributionReport.requestedComfyPercent}/${snapshot.storyboardEstimates.distributionReport.requestedBrollPercent}% · Efetivo ${snapshot.storyboardEstimates.distributionReport.effectiveComfyScenes} ComfyUI (${snapshot.storyboardEstimates.distributionReport.effectiveComfyPercent}%) / ${snapshot.storyboardEstimates.distributionReport.effectiveBrollScenes} B-roll (${snapshot.storyboardEstimates.distributionReport.effectiveBrollPercent}%)`
+                    : `${snapshot.storyboardEstimates.distributionReport.effectiveComfyScenes} ComfyUI (${snapshot.storyboardEstimates.distributionReport.effectiveComfyPercent}%) / ${snapshot.storyboardEstimates.distributionReport.effectiveBrollScenes} B-roll (${snapshot.storyboardEstimates.distributionReport.effectiveBrollPercent}%)`
+                }
+                tone={snapshot.storyboardEstimates.distributionReport.exactMatch ? 'info' : 'warning'}
+              />
+            ) : null}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {frameBatchRunning ? (

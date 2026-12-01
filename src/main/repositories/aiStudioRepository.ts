@@ -687,7 +687,7 @@ export const aiStudioRepository = {
       requestedBrollScenePercent:
         row.requested_broll_scene_percent != null ? Number(row.requested_broll_scene_percent) : null,
       productionConfig: row.production_config_json
-        ? safeParseJson<AiStudioProductionConfig | null>(String(row.production_config_json), null)
+        ? parseJson<AiStudioProductionConfig | null>(String(row.production_config_json), null)
         : null,
       status,
       productionState: row.production_state

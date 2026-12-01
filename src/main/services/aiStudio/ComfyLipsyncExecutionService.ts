@@ -2350,7 +2350,7 @@ export class ComfyLipsyncExecutionService {
             workflowTemplateSha256: profile.templateSha256,
             fixedParametersDigest: profile.fixedParametersDigest,
             seed: finalSceneInput.seed,
-            injectedDurationSec: finalSceneInput.durationSec,
+            injectedDurationSec: finalSceneInput.duration,
             audioConditioningMode: 'master_mix',
             selectedPodId: selectedPod?.id ?? null,
             selectedGpuType: selectedPod?.gpuType ?? null,

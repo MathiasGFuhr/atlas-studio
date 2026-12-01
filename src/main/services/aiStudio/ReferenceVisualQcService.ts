@@ -789,11 +789,11 @@ export class AntigravityReferenceVisualQcService
         input.sceneCategory === 'singer_with_band' ||
         input.referenceIngredients.some((r) => String(r.ingredientType).startsWith('singer_'))
       const sceneInvolvesMusician =
-        (input.sceneCategory === 'band_only' ||
-          input.sceneCategory === 'band_member_solo' ||
+        (input.sceneCategory === 'band_full' ||
+          input.sceneCategory === 'musician_solo' ||
           input.sceneCategory === 'singer_with_band' ||
           input.referenceIngredients.some((r) =>
-            String(r.ingredientType).startsWith('musician_') || r.ingredientType === 'band_sheet',
+            String(r.ingredientType).startsWith('musician_') || String(r.ingredientType).startsWith('band_'),
           )) &&
         (input.artistProfile?.bandMembers?.length ?? 0) > 0
       const sceneMusicianMembers = sceneInvolvesMusician
