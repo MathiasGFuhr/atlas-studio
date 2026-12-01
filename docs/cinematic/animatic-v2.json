@@ -1,0 +1,102 @@
+{
+  "out": "C:\\Projetos\\AtlasStudio-Brand\\animatic\\a-primeira-nota_animatic-v2.mp4",
+  "audio": "C:\\Projetos\\AtlasStudio-Brand\\audio\\provisional\\a-primeira-nota_trilha-provisoria_master.wav",
+  "endcard_frames": "C:\\Projetos\\AtlasStudio-Brand\\brand\\endcard\\frames_plate",
+  "duration": 24.0,
+  "endcard_start": 19.5,
+  "outro_line_from": 18.85,
+  "shots": [
+    {
+      "id": "S1a",
+      "img": "C:\\Projetos\\AtlasStudio-Brand\\keyframes\\r1\\K01-nota\\K01-nota_v4.png",
+      "t0": 0.0,
+      "t1": 1.1,
+      "z0": 1.0,
+      "z1": 1.05,
+      "cx0": 0.5,
+      "cy0": 0.5,
+      "cx1": 0.5,
+      "cy1": 0.52,
+      "fade_from_black": 0.6
+    },
+    {
+      "id": "S1b",
+      "img": "C:\\Projetos\\AtlasStudio-Brand\\keyframes\\r1\\K01-nota\\K01b-cimatica_v1.png",
+      "t0": 1.1,
+      "t1": 3.0,
+      "z0": 1.0,
+      "z1": 1.14,
+      "cx0": 0.5,
+      "cy0": 0.55,
+      "cx1": 0.5,
+      "cy1": 0.6,
+      "in": "flash:0.18"
+    },
+    {
+      "id": "S2",
+      "img": "C:\\Projetos\\AtlasStudio-Brand\\keyframes\\r1\\K02-dunas\\K02-dunas_v3.jpg",
+      "t0": 3.0,
+      "t1": 6.0,
+      "z0": 1.0,
+      "z1": 1.16,
+      "cx0": 0.5,
+      "cy0": 0.62,
+      "cx1": 0.5,
+      "cy1": 0.5,
+      "in": "fade:0.7"
+    },
+    {
+      "id": "S3",
+      "img": "C:\\Projetos\\AtlasStudio-Brand\\keyframes\\r1\\K03-fresnel\\K03-fresnel_v2.png",
+      "t0": 6.0,
+      "t1": 9.5,
+      "z0": 1.0,
+      "z1": 1.12,
+      "cx0": 0.45,
+      "cy0": 0.5,
+      "cx1": 0.58,
+      "cy1": 0.55,
+      "in": "fade:0.35"
+    },
+    {
+      "id": "S4",
+      "img": "C:\\Projetos\\AtlasStudio-Brand\\keyframes\\r1\\K04-revelador\\K04-revelador_v4.jpg",
+      "t0": 9.5,
+      "t1": 12.5,
+      "z0": 1.0,
+      "z1": 1.12,
+      "cx0": 0.5,
+      "cy0": 0.5,
+      "cx1": 0.5,
+      "cy1": 0.45,
+      "in": "fade:0.5"
+    },
+    {
+      "id": "S5",
+      "img": "C:\\Projetos\\AtlasStudio-Brand\\keyframes\\r1\\K05-performance\\K05-performance_v3.jpg",
+      "t0": 12.5,
+      "t1": 16.0,
+      "z0": 1.04,
+      "z1": 1.16,
+      "cx0": 0.5,
+      "cy0": 0.45,
+      "cx1": 0.52,
+      "cy1": 0.42,
+      "in": "flash:0.15"
+    },
+    {
+      "id": "S6",
+      "img": "C:\\Projetos\\AtlasStudio-Brand\\keyframes\\r1\\K06-cinema\\K06-cinema_v3.jpg",
+      "t0": 16.0,
+      "t1": 19.5,
+      "z0": 3.6,
+      "z1": 1.0,
+      "cx0": 0.5,
+      "cy0": 0.47,
+      "cx1": 0.5,
+      "cy1": 0.5,
+      "in": "cut"
+    }
+  ],
+  "line_y": 0.371
+}

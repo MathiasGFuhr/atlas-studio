@@ -123,7 +123,7 @@ def main(plan_path):
             img = img * ease(min(1, (t - cur["t0"]) / cur["fade_from_black"]))
         img = grade(img, t)
         if t >= line_from:
-            img = flare_line(img, ease(min(1, (t - line_from) / (end_start - line_from))))
+            img = flare_line(img, ease(min(1, (t - line_from) / (end_start - line_from))), plan.get("line_y", 0.43))
         proc.stdin.write((img * 255 + 0.5).astype(np.uint8).tobytes())
         if i % 48 == 0:
             print(f"{t:5.1f}s", flush=True)

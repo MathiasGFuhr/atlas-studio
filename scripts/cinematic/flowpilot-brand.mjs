@@ -173,6 +173,16 @@ async function status() {
   }
 }
 
+async function flowBalance() {
+  try {
+    const c = await api('/credits?flow=1', { timeoutMs: 90_000 })
+    const v = c?.flowBalance?.credits
+    return typeof v === 'number' ? v : null
+  } catch {
+    return null
+  }
+}
+
 async function download(jobId, files, outDir, baseName) {
   fs.mkdirSync(outDir, { recursive: true })
   const saved = []
@@ -224,6 +234,14 @@ async function run(planPath, only, allowCredits) {
       continue
     }
     await waitIdle()
+    // Trava de saldo real: o catálogo do FlowPilot pode dizer "0 crédito" e o Flow cobrar mesmo assim
+    // (medido em 01/12: Nano Banana Pro com 4 saídas baixou ~5 créditos por job). Lê o saldo do painel do Flow
+    // antes do job e compara depois; qualquer queda além do teto autorizado interrompe o plano.
+    const before = await flowBalance()
+    if (before == null) {
+      log(`${job.id}: não consegui ler o saldo real do Flow; parando por segurança.`)
+      break
+    }
     const payload = {
       type: job.type || 'image',
       prompt: [job.prompt, plan.styleSuffix].filter(Boolean).join(' '),
@@ -302,7 +320,16 @@ async function run(planPath, only, allowCredits) {
     } else {
       log(`${job.id}: terminou como ${final?.status} ${JSON.stringify(final?.error ?? '').slice(0, 200)}`)
     }
+    const after = final?.balance ?? (await flowBalance())
+    entry.balanceBefore = before
+    entry.balanceAfter = after
+    entry.realCost = after != null ? before - after : null
     fs.appendFileSync(ledgerPath, JSON.stringify(entry) + '\n')
+    log(`${job.id}: saldo ${before} → ${after} (custo real ${entry.realCost ?? '?'}).`)
+    if (after == null || before - after > maxCredits) {
+      log(`${job.id}: custo real acima do autorizado (${maxCredits}); plano interrompido.`)
+      break
+    }
   }
   log('Plano concluído.')
 }
