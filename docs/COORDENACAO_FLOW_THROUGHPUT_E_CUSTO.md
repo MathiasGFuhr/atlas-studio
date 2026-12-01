@@ -23,6 +23,12 @@ As 4 produções foram PAUSADAS pelo usuário às 21:50 UTC — **não retomar a
 Replay dos 117 jobs reais de 01/12: 355 dos 385 créditos atribuídos por produção (hoje: 16 de 46 débitos);
 custo real aprendido = 5 por imagem (Nano Banana 2.1 e Pro).
 
+## Calibração real (22:11–22:32 UTC, autorizada, 0 crédito gasto)
+`docs/FLOW_CONCURRENCY_CALIBRATION_2026-12-01.md`: 55 → 32 s/imagem com 2 raias em regime; proporção e modelo
+corretos em 6/6 com 2 abas gerando juntas. Defeito encontrado e corrigido (`6e3af73`): com raia aberta, selftest e
+exclusão respondem "ocupado" — o item 5 abaixo (selftest ocupado ≠ falha do job) passa a ser OBRIGATÓRIO antes de ligar
+as raias em produção. FlowPilot restaurado ao hook da linha unificada, 1 raia.
+
 ## O que falta e está nos arquivos do Codex (pedido de integração)
 1. **Inicialização** (onde o governador compartilhado é usado pelo orquestrador): criar
    `createFlowCreditGateRuntime({ storePath: <userData>/flow-credit-ledger.json, readBalance })`, com
