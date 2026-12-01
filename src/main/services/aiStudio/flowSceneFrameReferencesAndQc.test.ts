@@ -944,7 +944,9 @@ describe('FlowSceneAndBrollService — Referências Visuais Obrigatórias, Alias
       pertinentRefIds: ['ref-01-cantor', 'ref-02-cantor-character-sheet', 'ref-microfone', 'ref-cenario-persp-1'],
       verifyDomSelectors: false,
     })
-    expect(attachRes.status).toBe('fatal_error')
+    // flowErrorTaxonomy classifica references_not_attached (FLOW_INGREDIENTS_ATTACHMENT_FAILED) como
+    // falha de infraestrutura/upload retentável (upload_failure, permanent=false), liberando 0 créditos.
+    expect(attachRes.status).toBe('retryable_error')
     expect(attachRes.error?.code).toBe('FLOW_INGREDIENTS_ATTACHMENT_FAILED')
     expect(aiStudioRepository.getApprovalLedgerSummary(fx.approval.id).committedOrReservedCredits).toBe(0)
 

@@ -655,13 +655,16 @@ describe('Etapa 4B — Direção de Arte Automática, Bíblia Visual e Árvore d
     const persistedJobsNow = defaultAiStudioAsyncJobManager.listJobsByRun(run.id, owner)
     expect(persistedJobsNow.some((j) => j.jobId === queued.queuedTaskId)).toBe(true)
 
-    // Trava antiduplicação DEVE rejeitar segundo clique simultâneo em ref-01-cantor
-    await expect(
-      orchestrator.enqueueGeneration(run.id, owner, {
-        kind: 'reference_image',
-        referenceId: 'ref-01-cantor',
-      }),
-    ).rejects.toThrow(/já existe/i)
+    // Seção 3 (eliminação de bloqueio): segundo clique simultâneo no MESMO alvo sem `requestNewVersion`
+    // associa-se ao job ativo sem duplicar gerações nem lançar erro bloqueante na interface.
+    const secondClick = await orchestrator.enqueueGeneration(run.id, owner, {
+      kind: 'reference_image',
+      referenceId: 'ref-01-cantor',
+    })
+    expect(secondClick.attachedToExisting).toBe(true)
+    expect(secondClick.status).toBe('already_in_progress')
+    expect(secondClick.queuedTaskId).toBe(queued.queuedTaskId)
+    expect(defaultAiStudioAsyncJobManager.listJobsByRun(run.id, owner).length).toBe(persistedJobsNow.length)
 
     // Libera conclusão do FlowPilot mock e aguarda término do worker
     releaseSubmitGate!()

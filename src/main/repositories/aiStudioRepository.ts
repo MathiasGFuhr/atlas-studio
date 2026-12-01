@@ -9,6 +9,7 @@ import type {
   AiStudioDecisionEvent,
   AiStudioGenerationReferenceAuditRecord,
   AiStudioMemoryItem,
+  AiStudioProductionConfig,
   AiStudioProductionFormat,
   AiStudioProductionState,
   AiStudioRun,
@@ -583,6 +584,9 @@ export const aiStudioRepository = {
     aspectRatio?: EditorAspect
     autonomyLevel?: AiStudioAutonomyLevel
     requestedBrollCount?: number | null
+    requestedComfyScenePercent?: number | null
+    requestedBrollScenePercent?: number | null
+    productionConfig?: AiStudioProductionConfig | null
     workspaceFolderPath?: string | null
     knowledgeBundleHash?: string | null
     productionState?: AiStudioProductionState
@@ -641,6 +645,20 @@ export const aiStudioRepository = {
     } catch {
       /* compatibilidade com bancos anteriores à v64 */
     }
+    try {
+      db.prepare(
+        `UPDATE ai_studio_runs
+         SET requested_comfy_scene_percent = ?, requested_broll_scene_percent = ?, production_config_json = ?
+         WHERE id = ?`,
+      ).run(
+        input.requestedComfyScenePercent ?? null,
+        input.requestedBrollScenePercent ?? null,
+        input.productionConfig ? JSON.stringify(input.productionConfig) : null,
+        id,
+      )
+    } catch {
+      /* compatibilidade com bancos anteriores à v70 */
+    }
     db.persist()
     return this.getRun(id)!
   },
@@ -664,6 +682,13 @@ export const aiStudioRepository = {
       autonomyLevel: (row.autonomy_level as AiStudioAutonomyLevel) || 'concept_and_refs',
       requestedBrollCount:
         row.requested_broll_count != null ? Number(row.requested_broll_count) : null,
+      requestedComfyScenePercent:
+        row.requested_comfy_scene_percent != null ? Number(row.requested_comfy_scene_percent) : null,
+      requestedBrollScenePercent:
+        row.requested_broll_scene_percent != null ? Number(row.requested_broll_scene_percent) : null,
+      productionConfig: row.production_config_json
+        ? parseJson<AiStudioProductionConfig | null>(String(row.production_config_json), null)
+        : null,
       status,
       productionState: row.production_state
         ? (String(row.production_state) as AiStudioProductionState)
@@ -2603,6 +2628,36 @@ export const aiStudioRepository = {
             )
             .all(runId.trim())
       ) as Array<Record<string, unknown>>
+      return rows.map(mapSceneAssetRow)
+    } catch {
+      return []
+    }
+  },
+
+  /**
+   * Leitura enxuta para chamadores quentes: filtra papel (e opcionalmente cena) no SQL em vez de
+   * carregar e mapear TODOS os assets da run (`listSceneAssetsByRun`) para filtrar em memória.
+   * Mesma ordenação de `listSceneAssetsByRun` (scene_number ASC, version ASC).
+   */
+  listSceneAssetsByRunAndRole(
+    runId: string,
+    ownerUserId: string,
+    role: AiStudioSceneAssetRole | AiStudioSceneAssetRole[],
+    sceneNumber?: number,
+  ): AiStudioSceneAssetRecord[] {
+    const roles = (Array.isArray(role) ? role : [role]).map((r) => String(r).trim()).filter(Boolean)
+    if (roles.length === 0) return []
+    try {
+      const params: unknown[] = [runId.trim(), ownerUserId.trim() || 'local_default', ...roles]
+      let sql = `SELECT * FROM ai_studio_scene_assets
+                 WHERE run_id = ? AND COALESCE(owner_user_id, 'local_default') = ?
+                   AND asset_role IN (${roles.map(() => '?').join(', ')})`
+      if (sceneNumber !== undefined && sceneNumber !== null && Number.isFinite(sceneNumber)) {
+        sql += ' AND scene_number = ?'
+        params.push(Math.trunc(sceneNumber))
+      }
+      sql += ' ORDER BY scene_number ASC, version ASC'
+      const rows = getDb().prepare(sql).all(...params) as Array<Record<string, unknown>>
       return rows.map(mapSceneAssetRow)
     } catch {
       return []

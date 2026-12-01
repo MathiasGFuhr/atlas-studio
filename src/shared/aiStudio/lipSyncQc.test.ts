@@ -5,6 +5,7 @@ import {
   detectVocalActivity,
   lipSyncBlocksArtisticApproval,
   lipSyncQcCacheKey,
+  lipSyncQcProfileForModel,
   type LipSyncQcCalibrationProfile,
   type LipSyncWorkerOutput,
 } from './lipSyncQc'
@@ -216,6 +217,18 @@ describe('Atlas LipSync QC — classificação', () => {
     expect(lipSyncBlocksArtisticApproval(observed)).toBe(false)
     const enforced = classify(makeOutput({ peakOffset: null }), CALIBRATED, 'enforce')
     expect(lipSyncBlocksArtisticApproval(enforced)).toBe(true)
+  })
+
+  it('perfil calibrado em LTX-2.5 não dá veredito para vídeo LTX-2.3 (medições preservadas)', () => {
+    expect(lipSyncQcProfileForModel(CALIBRATED, 'ltx-2.5')).toBe(CALIBRATED)
+    expect(lipSyncQcProfileForModel(CALIBRATED, null)).toBe(CALIBRATED)
+    const ltx23 = lipSyncQcProfileForModel(CALIBRATED, 'ltx-2.3')
+    expect(ltx23.calibratedAtIso).toBeNull()
+    expect(ltx23.enforcementValidated).toBe(false)
+    const r = classify(makeOutput({ peakOffset: null }), ltx23)
+    expect(r.status).toBe('inconclusive')
+    expect(r.wouldRejectInEnforce).toBe(true)
+    expect(r.metrics?.globalProminence).not.toBeNull()
   })
 
   it('chave de cache depende de vídeo, áudio, versão do avaliador e perfil', () => {

@@ -122,6 +122,12 @@ export interface ReferenceVisualQcReport {
   attemptNumber: number
   /** Porta de identidade do cantor (CharacterSheet oficial > look). Presente quando a referência contém o cantor. */
   singerIdentityGate?: SingerIdentityGateResult | null
+  /**
+   * O AVALIADOR falhou (Antigravity desconectado, timeout, JSON inválido): a imagem NÃO foi avaliada.
+   * A decisão continua 'rejected' (fail-closed, nunca aprova), mas a falha é de infraestrutura: a mesma imagem
+   * deve ser reavaliada, sem regenerar e sem consumir tentativa artística.
+   */
+  evaluatorFailure?: boolean
 }
 
 export interface VisualReferenceDependencyNode {

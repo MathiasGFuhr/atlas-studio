@@ -387,18 +387,23 @@ export function StudioStoryboardModule({
     }
   }
 
-  async function handleGenerateFrame(vm: StudioSceneViewModel) {
+  async function handleGenerateFrame(vm: StudioSceneViewModel, requestNewVersion = false) {
     setSceneBusy(`frame-${vm.sceneNumber}`)
     try {
-      await api.aiStudio.enqueueGeneration({
+      const queued = await api.aiStudio.enqueueGeneration({
         runId: snapshot.run.id,
         kind: 'scene_frame',
         sceneNumber: vm.sceneNumber,
         sceneId: vm.sceneId,
         pertinentRefIds: vm.referenceIds,
         prompt: vm.scene.flowPrompt || undefined,
+        priority: 'manual',
+        requestNewVersion,
       })
-      onNotify(`Frame inicial da cena ${vm.sceneId} enviado para geração no Google Flow.`)
+      onNotify(
+        queued?.message ||
+          `Frame inicial da cena ${vm.sceneId} enfileirado com prioridade manual no Google Flow.`,
+      )
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), 'error')
     } finally {
@@ -410,7 +415,7 @@ export function StudioStoryboardModule({
     setSceneBusy(`video-${vm.sceneNumber}`)
     try {
       if (vm.videoEngine === 'flow_veo3') {
-        await api.aiStudio.enqueueGeneration({
+        const queued = await api.aiStudio.enqueueGeneration({
           runId: snapshot.run.id,
           kind: 'broll_video',
           sceneNumber: vm.sceneNumber,
@@ -418,8 +423,9 @@ export function StudioStoryboardModule({
           initialFramePath: vm.latestFrame?.localPath,
           prompt: vm.scene.veoPrompt || undefined,
           durationSec: Math.max(4, Math.min(8, Math.round(vm.genDurationSec || 6))),
+          priority: 'manual',
         })
-        onNotify(`B-roll da cena ${vm.sceneId} enfileirado no Google Flow Veo.`)
+        onNotify(queued?.message || `B-roll da cena ${vm.sceneId} enfileirado no Google Flow Veo.`)
       } else {
         if (!vm.frameEligibility.allowed || !vm.latestFrame?.localPath) {
           onNotify(
@@ -429,7 +435,7 @@ export function StudioStoryboardModule({
           )
           return
         }
-        await api.aiStudio.enqueueGeneration({
+        const queued = await api.aiStudio.enqueueGeneration({
           runId: snapshot.run.id,
           kind: 'lipsync_video',
           sceneNumber: vm.sceneNumber,
@@ -437,8 +443,9 @@ export function StudioStoryboardModule({
           imagePath: vm.latestFrame.localPath,
           prompt: vm.scene.ltxPrompt || undefined,
           audioDurationSec: vm.genDurationSec,
+          priority: 'manual',
         })
-        onNotify(`Performance da cena ${vm.sceneId} enviada ao ComfyUI LTX-2.5.`)
+        onNotify(queued?.message || `Performance da cena ${vm.sceneId} enviada ao ComfyUI.`)
       }
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), 'error')
@@ -542,6 +549,17 @@ export function StudioStoryboardModule({
                     : 'Revisar cobertura'
                 }
                 tone={snapshot.storyboardValidation.coverageOk ? 'success' : 'warning'}
+              />
+            ) : null}
+            {snapshot.storyboardEstimates?.distributionReport ? (
+              <StudioStatusBadge
+                compact
+                label={
+                  snapshot.storyboardEstimates.distributionReport.requestedComfyPercent != null
+                    ? `Meta ${snapshot.storyboardEstimates.distributionReport.requestedComfyPercent}/${snapshot.storyboardEstimates.distributionReport.requestedBrollPercent}% · Efetivo ${snapshot.storyboardEstimates.distributionReport.effectiveComfyScenes} ComfyUI (${snapshot.storyboardEstimates.distributionReport.effectiveComfyPercent}%) / ${snapshot.storyboardEstimates.distributionReport.effectiveBrollScenes} B-roll (${snapshot.storyboardEstimates.distributionReport.effectiveBrollPercent}%)`
+                    : `${snapshot.storyboardEstimates.distributionReport.effectiveComfyScenes} ComfyUI (${snapshot.storyboardEstimates.distributionReport.effectiveComfyPercent}%) / ${snapshot.storyboardEstimates.distributionReport.effectiveBrollScenes} B-roll (${snapshot.storyboardEstimates.distributionReport.effectiveBrollPercent}%)`
+                }
+                tone={snapshot.storyboardEstimates.distributionReport.exactMatch ? 'info' : 'warning'}
               />
             ) : null}
           </div>

@@ -78,6 +78,8 @@ const EnqueueGenSchema = z.object({
   temporaryPodGpuAllowlist: z.array(z.string().trim().min(1)).optional(),
   terminateTemporaryPodOnFinish: z.boolean().optional(),
   useNetworkVolume: z.boolean().optional(),
+  priority: z.enum(['manual', 'batch', 'background']).optional(),
+  requestNewVersion: z.boolean().optional(),
 })
 
 let singletonOrchestrator: AiStudioProductionOrchestrator | null = null
@@ -473,9 +475,126 @@ export function registerAiStudioHandlers() {
         useNetworkVolume: z.boolean().optional(),
         networkVolumeId: z.string().trim().optional(),
         dataCenterIds: z.array(z.string().trim().min(1)).optional(),
+        workflowPreset: z.enum(['ltx-2.3', 'ltx-2.5']).optional(),
+        priority: z.number().int().min(1).max(1000).optional(),
+        confirmPaidGpuCost: z.boolean().optional(),
       })
       .parse(rawInput)
     return orchestrator.enqueueLipsyncBatch(input.runId, ownerUserId, input)
+  })
+
+  ipcMain.handle(IPC.aiStudio.getFactoryStatus, async () => {
+    await resolveAuthenticatedOwnerUserId()
+    return orchestrator.getFactoryStatus()
+  })
+
+  ipcMain.handle(IPC.aiStudio.getStorageOverview, async () => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    return orchestrator.getStorageOverview(ownerUserId)
+  })
+
+  ipcMain.handle(IPC.aiStudio.getOperationalDiagnostics, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const input = z
+      .object({
+        runId: z.string().trim().optional(),
+        sceneId: z.string().trim().optional(),
+        jobId: z.string().trim().optional(),
+        limit: z.number().int().min(1).max(200).optional(),
+      })
+      .optional()
+      .parse(rawInput ?? {})
+    return orchestrator.getOperationalDiagnostics(ownerUserId, input ?? {})
+  })
+
+  ipcMain.handle(IPC.aiStudio.getProductionFinalReport, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const input = z.object({ runId: z.string().trim().min(1) }).parse(rawInput)
+    return orchestrator.getProductionFinalReport(input.runId, ownerUserId)
+  })
+
+  ipcMain.handle(IPC.aiStudio.listSceneAssetVersions, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const input = z
+      .object({
+        runId: z.string().trim().min(1),
+        sceneNumber: z.number().int().positive(),
+        assetRole: z.enum(['frame_image', 'lipsync_video', 'broll_video']),
+      })
+      .parse(rawInput)
+    return orchestrator.listSceneAssetVersions(input.runId, ownerUserId, input.sceneNumber, input.assetRole)
+  })
+
+  ipcMain.handle(IPC.aiStudio.selectSceneAssetVersion, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const input = z
+      .object({
+        runId: z.string().trim().min(1),
+        assetId: z.string().trim().min(1),
+        syncTimeline: z.boolean().optional(),
+      })
+      .parse(rawInput)
+    return orchestrator.selectSceneAssetVersion(input.runId, ownerUserId, input.assetId, {
+      syncTimeline: input.syncTimeline,
+    })
+  })
+
+  ipcMain.handle(IPC.aiStudio.previewLocalizedInvalidation, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const parsed = z
+      .object({
+        runId: z.string().trim().min(1),
+        kind: z.enum(['video_prompt_only', 'frame_prompt_changed', 'wardrobe_changed', 'music_analysis_changed']),
+        sceneNumber: z.number().int().positive().optional(),
+        nextPrompt: z.string().optional(),
+        targetRoleKey: z.string().optional(),
+        nextWardrobeValue: z.string().optional(),
+        nextCuts: z
+          .array(
+            z.object({
+              sceneNumber: z.number().int().positive(),
+              sceneId: z.string().optional(),
+              editStartSec: z.number(),
+              editEndSec: z.number(),
+              genStartSec: z.number(),
+              genEndSec: z.number(),
+              syncOffsetSec: z.number(),
+              lyricExcerpt: z.string().optional(),
+            }),
+          )
+          .optional(),
+      })
+      .parse(rawInput)
+    if (parsed.kind === 'video_prompt_only' || parsed.kind === 'frame_prompt_changed') {
+      return orchestrator.previewLocalizedInvalidation(parsed.runId, ownerUserId, {
+        kind: parsed.kind,
+        sceneNumber: parsed.sceneNumber ?? 1,
+        nextPrompt: parsed.nextPrompt ?? '',
+      })
+    }
+    if (parsed.kind === 'wardrobe_changed') {
+      return orchestrator.previewLocalizedInvalidation(parsed.runId, ownerUserId, {
+        kind: 'wardrobe_changed',
+        targetRoleKey: parsed.targetRoleKey ?? '',
+        nextWardrobeValue: parsed.nextWardrobeValue ?? '',
+      })
+    }
+    return orchestrator.previewLocalizedInvalidation(parsed.runId, ownerUserId, {
+      kind: 'music_analysis_changed',
+      nextCuts: parsed.nextCuts ?? [],
+    })
+  })
+
+  ipcMain.handle(IPC.aiStudio.setComfyQueuePriority, async (_e, rawInput: unknown) => {
+    await resolveAuthenticatedOwnerUserId()
+    const input = z.object({ itemId: z.string().trim().min(1), priority: z.number().int().min(1).max(1000) }).parse(rawInput)
+    return orchestrator.setComfyQueuePriority(input.itemId, input.priority)
+  })
+
+  ipcMain.handle(IPC.aiStudio.cancelComfyQueueItem, async (_e, rawInput: unknown) => {
+    await resolveAuthenticatedOwnerUserId()
+    const input = z.object({ itemId: z.string().trim().min(1) }).parse(rawInput)
+    return { cancelled: orchestrator.cancelComfyQueueItem(input.itemId) }
   })
 
   ipcMain.handle(IPC.aiStudio.ensurePersistentLtx25Volume, async (_e, rawInput: unknown) => {
@@ -868,7 +987,7 @@ export function registerAiStudioHandlers() {
 
   aiStudioHandlersRegistered = true
 
-  // Descoberta automática inicial da conta Google Flow conectada ao iniciar o Atlas (silenciosa, deduplicada e com recuperação automática)
+  // Descoberta automática inicial da conta Google Flow e restauração de filas persistentes (nunca retoma produções pausadas pelo usuário)
   if (process.env.VITEST !== 'true' && process.env.NODE_ENV !== 'test') {
     setTimeout(() => {
       void orchestrator
@@ -879,5 +998,8 @@ export function registerAiStudioHandlers() {
         })
         .catch(() => undefined)
     }, 5_000)
+    setTimeout(() => {
+      void orchestrator.restorePersistedQueuesOnBoot().catch(() => undefined)
+    }, 8_000)
   }
 }

@@ -52,6 +52,15 @@ export function StudioExportModule({
     outputPath: string
     relativePath: string
     fileSize: number
+    previewTierLabel?: string
+    previewDescription?: string
+    staticFrameSubstitutedSceneIds?: string[]
+    placeholderSceneIds?: string[]
+    technicalPassed?: boolean
+    artisticStatus?: string
+    lipSyncNote?: string
+    unassessedLimitations?: string[]
+    reportRelativePath?: string
   } | null>(null)
 
   const sceneVms = useMemo(() => buildSceneViewModels(snapshot), [snapshot])
@@ -94,20 +103,49 @@ export function StudioExportModule({
         kind === 'preview_experimental' && fileName.endsWith('_final.mp4')
           ? fileName.replace(/_final\.mp4$/i, '_preview.mp4')
           : fileName
-      const res = await api.aiStudio.exportLocalPreview({
+      const res = (await api.aiStudio.exportLocalPreview({
         runId: snapshot.run.id,
         exportKind: kind,
         outputFileName: targetName.trim() || undefined,
         width: dimensions.width,
         height: dimensions.height,
-      })
+      })) as {
+        exportKind: 'preview_experimental' | 'final_approved'
+        outputPath: string
+        relativePath: string
+        fileSize: number
+        previewClassification?: {
+          labelPt?: string
+          descriptionPt?: string
+          staticFrameSubstitutedSceneIds?: string[]
+          placeholderSceneIds?: string[]
+        }
+        finalQcReport?: {
+          technicalApproval?: { passed?: boolean }
+          artisticApproval?: { status?: string }
+          lipSyncEvaluation?: { note?: string }
+          unassessedLimitations?: string[]
+        }
+        productionFinalReportRelativePath?: string
+      }
       setLastExportResult({
         exportKind: res.exportKind,
         outputPath: res.outputPath,
         relativePath: res.relativePath,
         fileSize: res.fileSize,
+        previewTierLabel: res.previewClassification?.labelPt,
+        previewDescription: res.previewClassification?.descriptionPt,
+        staticFrameSubstitutedSceneIds: res.previewClassification?.staticFrameSubstitutedSceneIds ?? [],
+        placeholderSceneIds: res.previewClassification?.placeholderSceneIds ?? [],
+        technicalPassed: res.finalQcReport?.technicalApproval?.passed,
+        artisticStatus: res.finalQcReport?.artisticApproval?.status,
+        lipSyncNote: res.finalQcReport?.lipSyncEvaluation?.note,
+        unassessedLimitations: res.finalQcReport?.unassessedLimitations ?? [],
+        reportRelativePath: res.productionFinalReportRelativePath,
       })
-      onNotify(`Vídeo exportado com sucesso em ${res.relativePath}.`)
+      onNotify(
+        `Vídeo exportado (${res.previewClassification?.labelPt ?? res.exportKind}) em ${res.relativePath}.`,
+      )
       onSync()
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), 'error')
@@ -221,6 +259,41 @@ export function StudioExportModule({
                   Todas as mídias e a timeline estão prontas para exportação final.
                 </div>
               )}
+
+              {lastExportResult?.previewTierLabel ? (
+                <div className="space-y-1.5 rounded-xl border border-border-soft bg-elevated/50 p-3 text-[11px]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-text">
+                      Classificação da prévia: {lastExportResult.previewTierLabel}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {lastExportResult.technicalPassed !== undefined ? (
+                        <StudioStatusBadge
+                          label={lastExportResult.technicalPassed ? 'QC Técnico: Aprovado' : 'QC Técnico: Pendências'}
+                          tone={lastExportResult.technicalPassed ? 'success' : 'warning'}
+                        />
+                      ) : null}
+                      {lastExportResult.artisticStatus ? (
+                        <StudioStatusBadge
+                          label={`QC Artístico: ${lastExportResult.artisticStatus === 'approved' ? 'Aprovado' : 'Revisão humana'}`}
+                          tone={lastExportResult.artisticStatus === 'approved' ? 'success' : 'neutral'}
+                        />
+                      ) : null}
+                    </div>
+                  </div>
+                  {lastExportResult.previewDescription ? (
+                    <p className="text-muted">{lastExportResult.previewDescription}</p>
+                  ) : null}
+                  {lastExportResult.lipSyncNote ? (
+                    <p className="text-muted-2">LipSync: {lastExportResult.lipSyncNote}</p>
+                  ) : null}
+                  {lastExportResult.reportRelativePath ? (
+                    <p className="text-muted-2">
+                      Relatório final persistido: <code>{lastExportResult.reportRelativePath}</code>
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
 
               <div className="flex flex-wrap items-center justify-end gap-2.5 border-t border-border-soft pt-3">
                 <StudioButton

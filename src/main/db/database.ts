@@ -38,6 +38,57 @@ export function flushDatabasePersist() {
   flushPendingPersist?.()
 }
 
+/**
+ * Métricas leves da persistência integral (export do sql.js + gravação/fsync do arquivo).
+ * Cada `writeToDisk` exporta o banco INTEIRO de forma síncrona no processo principal; estas métricas
+ * permitem observar quantas vezes isso ocorre e quanto custa, sem alterar o comportamento.
+ */
+export interface DatabasePersistMetrics {
+  /** Execuções bem-sucedidas de `writeToDisk` (export integral + gravação). */
+  writeToDiskCount: number
+  /** Execuções que lançaram erro (export ou gravação). */
+  writeToDiskFailures: number
+  /** Soma de ms de export+gravação (inclui fsync/rename). */
+  totalPersistMs: number
+  /** Maior duração individual observada (ms). */
+  maxPersistMs: number
+  /** Duração da última gravação (ms). */
+  lastPersistMs: number
+  /** Soma de ms gastos apenas em `database.export()`. */
+  totalExportMs: number
+  /** Tamanho em bytes do último export gravado. */
+  lastDbByteSize: number
+  /** ISO da última gravação bem-sucedida. */
+  lastPersistAtIso: string | null
+}
+
+const persistMetrics: DatabasePersistMetrics = {
+  writeToDiskCount: 0,
+  writeToDiskFailures: 0,
+  totalPersistMs: 0,
+  maxPersistMs: 0,
+  lastPersistMs: 0,
+  totalExportMs: 0,
+  lastDbByteSize: 0,
+  lastPersistAtIso: null,
+}
+
+export function getDatabasePersistMetrics(): DatabasePersistMetrics {
+  return { ...persistMetrics }
+}
+
+/** Somente testes/benchmarks. */
+export function resetDatabasePersistMetricsForTests(): void {
+  persistMetrics.writeToDiskCount = 0
+  persistMetrics.writeToDiskFailures = 0
+  persistMetrics.totalPersistMs = 0
+  persistMetrics.maxPersistMs = 0
+  persistMetrics.lastPersistMs = 0
+  persistMetrics.totalExportMs = 0
+  persistMetrics.lastDbByteSize = 0
+  persistMetrics.lastPersistAtIso = null
+}
+
 function resolveWasmPath(): string {
   let sqlJsDist = ''
   try {
@@ -402,7 +453,25 @@ function wrapDatabase(database: SqlJsDatabase): AppDatabase {
   const MAX_PERSIST_BACKOFF_MS = 30_000
 
   const writeToDisk = () => {
+    const startedAt = performance.now()
+    try {
+      writeToDiskUnmeasured(startedAt)
+    } catch (error) {
+      persistMetrics.writeToDiskFailures += 1
+      throw error
+    }
+    const elapsed = performance.now() - startedAt
+    persistMetrics.writeToDiskCount += 1
+    persistMetrics.totalPersistMs += elapsed
+    persistMetrics.lastPersistMs = elapsed
+    if (elapsed > persistMetrics.maxPersistMs) persistMetrics.maxPersistMs = elapsed
+    persistMetrics.lastPersistAtIso = new Date().toISOString()
+  }
+
+  const writeToDiskUnmeasured = (startedAt: number) => {
     const data = Buffer.from(database.export())
+    persistMetrics.totalExportMs += performance.now() - startedAt
+    persistMetrics.lastDbByteSize = data.length
     const tmpPath = `${dbFilePath}.tmp`
     // Grava num temporário e troca de uma vez: um crash no meio nunca deixa o .db truncado.
     const fd = fs.openSync(tmpPath, 'w')

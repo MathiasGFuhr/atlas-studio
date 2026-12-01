@@ -1,0 +1,217 @@
+import { describe, expect, it } from 'vitest'
+import { FlowDispatchAbortedError, FlowDispatchGovernor, flowTargetKey } from './FlowDispatchGovernor'
+import { classifyFlowError, computeFlowRetryDelayMs, extractFlowErrorCode } from './flowErrorTaxonomy'
+
+function makeClock(start = 1_000_000) {
+  let t = start
+  const timers: Array<{ at: number; fn: () => void }> = []
+  return {
+    now: () => t,
+    setTimer: (fn: () => void, ms: number) => {
+      timers.push({ at: t + ms, fn })
+      return null
+    },
+    advance(ms: number) {
+      t += ms
+      const due = timers.filter((x) => x.at <= t)
+      for (const d of due) timers.splice(timers.indexOf(d), 1)
+      for (const d of due) d.fn()
+    },
+  }
+}
+
+const flush = () => new Promise((r) => setTimeout(r, 0))
+
+describe('FlowDispatchGovernor', () => {
+  it('starts at capacity 1 and only grows after consecutive stable successes', async () => {
+    const clock = makeClock()
+    const g = new FlowDispatchGovernor({ minCapacity: 1, maxCapacity: 2, successesToGrow: 2, now: clock.now, setTimer: clock.setTimer })
+    expect(g.getCapacity()).toBe(1)
+    for (let i = 0; i < 2; i += 1) {
+      const lease = await g.acquire({ runId: 'r1', kind: 'image', priority: 'batch', targetKey: `k${i}` })
+      lease.release({ ok: true })
+    }
+    expect(g.getCapacity()).toBe(2)
+  })
+
+  it('shrinks to minimum and cools the provider down on rate limit, without rejecting waiters', async () => {
+    const clock = makeClock()
+    const g = new FlowDispatchGovernor({ minCapacity: 1, maxCapacity: 2, initialCapacity: 2, now: clock.now, setTimer: clock.setTimer })
+    const a = await g.acquire({ runId: 'r1', kind: 'image', priority: 'batch', targetKey: 'a' })
+    a.release({ ok: false, category: 'rate_limit' })
+    expect(g.getCapacity()).toBe(1)
+    let granted = false
+    void g.acquire({ runId: 'r2', kind: 'image', priority: 'batch', targetKey: 'b' }).then(() => {
+      granted = true
+    })
+    await flush()
+    expect(granted).toBe(false)
+    expect(g.getSnapshot().providerCooldownReason).toBe('rate_limit')
+    clock.advance(91_000)
+    await flush()
+    expect(granted).toBe(true)
+  })
+
+  it('manual priority goes ahead of batch work without cancelling the batch (rule 18)', async () => {
+    const g = new FlowDispatchGovernor({ maxCapacity: 1 })
+    const first = await g.acquire({ runId: 'r1', kind: 'image', priority: 'batch', targetKey: 'b1' })
+    const order: string[] = []
+    const pBatch = g.acquire({ runId: 'r1', kind: 'image', priority: 'batch', targetKey: 'b2' }).then((l) => {
+      order.push('batch')
+      return l
+    })
+    const pManual = g.acquire({ runId: 'r1', kind: 'image', priority: 'manual', targetKey: 'm1' }).then((l) => {
+      order.push('manual')
+      return l
+    })
+    first.release({ ok: true })
+    const m = await pManual
+    m.release({ ok: true })
+    const b = await pBatch
+    b.release({ ok: true })
+    expect(order).toEqual(['manual', 'batch'])
+  })
+
+  it('aging prevents starvation of batch work under a stream of manual requests', async () => {
+    const clock = makeClock()
+    const g = new FlowDispatchGovernor({ maxCapacity: 1, agingStepMs: 60_000, now: clock.now, setTimer: clock.setTimer })
+    let lease = await g.acquire({ runId: 'r1', kind: 'image', priority: 'manual', targetKey: 'm0' })
+    let batchGranted = false
+    void g.acquire({ runId: 'r2', kind: 'image', priority: 'batch', targetKey: 'b' }).then((l) => {
+      batchGranted = true
+      l.release({ ok: true })
+    })
+    for (let i = 1; i <= 5 && !batchGranted; i += 1) {
+      const next = g.acquire({ runId: 'r1', kind: 'image', priority: 'manual', targetKey: `m${i}` })
+      clock.advance(70_000)
+      lease.release({ ok: true })
+      await flush()
+      if (batchGranted) break
+      lease = await next
+    }
+    expect(batchGranted).toBe(true)
+  })
+
+  it('round-robins fairly between productions with the same priority', async () => {
+    const g = new FlowDispatchGovernor({ maxCapacity: 1 })
+    const hold = await g.acquire({ runId: 'x', kind: 'image', priority: 'batch', targetKey: 'h' })
+    const order: string[] = []
+    const ps = [
+      g.acquire({ runId: 'A', kind: 'image', priority: 'batch', targetKey: 'a1' }),
+      g.acquire({ runId: 'A', kind: 'image', priority: 'batch', targetKey: 'a2' }),
+      g.acquire({ runId: 'B', kind: 'image', priority: 'batch', targetKey: 'b1' }),
+    ]
+    ps.forEach((p) =>
+      void p.then((l) => {
+        order.push(l.targetKey)
+        setTimeout(() => l.release({ ok: true }), 0)
+      }),
+    )
+    hold.release({ ok: true })
+    await Promise.all(ps)
+    await flush()
+    expect(order[0]).toBe('a1')
+    expect(order[1]).toBe('b1')
+    expect(order[2]).toBe('a2')
+  })
+
+  it('holds a Veo video while images are ready, then releases it (rule 13 / test 12)', async () => {
+    const clock = makeClock()
+    const g = new FlowDispatchGovernor({ maxCapacity: 1, videoAfterImages: 2, videoMaxHoldMs: 10 * 60_000, now: clock.now, setTimer: clock.setTimer })
+    const hold = await g.acquire({ runId: 'A', kind: 'image', priority: 'batch', targetKey: 'h' })
+    const order: string[] = []
+    const video = g.acquire({ runId: 'A', kind: 'video', priority: 'batch', targetKey: 'v' })
+    const img1 = g.acquire({ runId: 'B', kind: 'image', priority: 'batch', targetKey: 'i1' })
+    const img2 = g.acquire({ runId: 'B', kind: 'image', priority: 'batch', targetKey: 'i2' })
+    for (const p of [video, img1, img2]) {
+      void p.then((l) => {
+        order.push(l.targetKey)
+        setTimeout(() => l.release({ ok: true }), 0)
+      })
+    }
+    hold.release({ ok: true })
+    await Promise.all([video, img1, img2])
+    await flush()
+    expect(order.indexOf('v')).toBeGreaterThan(order.indexOf('i1'))
+    expect(order).toContain('v')
+  })
+
+  it('a paused production does not block others and its waiters resume later (test 20)', async () => {
+    const g = new FlowDispatchGovernor({ maxCapacity: 1 })
+    g.pauseRun('P')
+    let pausedGranted = false
+    const pPaused = g.acquire({ runId: 'P', kind: 'image', priority: 'manual', targetKey: 'p1' }).then((l) => {
+      pausedGranted = true
+      return l
+    })
+    const other = await g.acquire({ runId: 'Q', kind: 'image', priority: 'batch', targetKey: 'q1' })
+    expect(pausedGranted).toBe(false)
+    other.release({ ok: true })
+    await flush()
+    expect(pausedGranted).toBe(false)
+    g.resumeRun('P')
+    const l = await pPaused
+    expect(l.runId).toBe('P')
+  })
+
+  it('never grants two concurrent dispatches for the same target', async () => {
+    const g = new FlowDispatchGovernor({ maxCapacity: 2, initialCapacity: 2 })
+    const a = await g.acquire({ runId: 'r', kind: 'image', priority: 'batch', targetKey: 'same' })
+    let second = false
+    const p = g.acquire({ runId: 'r', kind: 'image', priority: 'manual', targetKey: 'same' }).then((l) => {
+      second = true
+      return l
+    })
+    await flush()
+    expect(second).toBe(false)
+    expect(g.isTargetBusy('same')).toBe(true)
+    a.release({ ok: true })
+    ;(await p).release({ ok: true })
+    expect(second).toBe(true)
+  })
+
+  it('aborted waiters are rejected with FlowDispatchAbortedError', async () => {
+    const g = new FlowDispatchGovernor({ maxCapacity: 1 })
+    const hold = await g.acquire({ runId: 'r', kind: 'image', priority: 'batch', targetKey: 'h' })
+    const p = g.acquire({ runId: 'r', kind: 'image', priority: 'batch', targetKey: 'x' })
+    expect(g.cancelWaiting('r')).toBe(1)
+    await expect(p).rejects.toBeInstanceOf(FlowDispatchAbortedError)
+    hold.release({ ok: true })
+  })
+
+  it('canonical target keys are identical for batch and manual paths', () => {
+    expect(flowTargetKey.reference('run1', 'ref-01')).toBe('run1:ref:ref-01')
+    expect(flowTargetKey.frame('run1', 3)).toBe('run1:frame:3')
+    expect(flowTargetKey.broll('run1', 3)).toBe('run1:broll:3')
+  })
+})
+
+describe('flowErrorTaxonomy', () => {
+  it('maps session busy / rate limit / timeouts / permanent restrictions', () => {
+    expect(classifyFlowError({ code: 'FLOW_SESSION_BUSY' })).toMatchObject({ category: 'session_busy', infrastructure: true, consumesArtisticAttempt: false })
+    expect(classifyFlowError({ providerErrorCode: 'rate_limited' })).toMatchObject({ category: 'rate_limit', scope: 'provider' })
+    expect(classifyFlowError({ code: 'FLOWPILOT_POLL_TIMEOUT' })).toMatchObject({ category: 'remote_result_uncertain', requiresReconciliation: true })
+    expect(classifyFlowError({ code: 'FREE_MODALITY_BECAME_PAID' })).toMatchObject({ permanent: true })
+    expect(classifyFlowError({ code: 'FLOW_SESSION_NOT_AUTHENTICATED' })).toMatchObject({ category: 'auth_error', permanent: true })
+    expect(classifyFlowError({ code: 'QC_EVALUATOR_FAILED' })).toMatchObject({ consumesArtisticAttempt: false, infrastructure: true })
+    expect(classifyFlowError({ code: 'QC_REJECTED' })).toMatchObject({ consumesArtisticAttempt: true })
+  })
+
+  it('falls back to message heuristics and code extraction', () => {
+    expect(extractFlowErrorCode('[FLOW_RATE_LIMITED] x')).toBe('FLOW_RATE_LIMITED')
+    expect(extractFlowErrorCode('FLOW_SESSION_BUSY: y')).toBe('FLOW_SESSION_BUSY')
+    expect(classifyFlowError({ message: 'HTTP 409: A job is using Flow right now' }).category).toBe('session_busy')
+    expect(classifyFlowError({ message: 'Request failed: 429 Too Many Requests' }).category).toBe('rate_limit')
+    expect(classifyFlowError({ message: 'fetch failed ECONNREFUSED' }).category).toBe('connection_failure')
+    expect(classifyFlowError({ message: 'algo inesperado' }).category).toBe('unknown')
+  })
+
+  it('backoff is exponential, capped and jittered', () => {
+    const mid = () => 0.5
+    expect(computeFlowRetryDelayMs('session_busy', 1, mid)).toBe(10_000)
+    expect(computeFlowRetryDelayMs('session_busy', 2, mid)).toBe(20_000)
+    expect(computeFlowRetryDelayMs('session_busy', 20, mid)).toBe(90_000)
+    expect(computeFlowRetryDelayMs('rate_limit', 1, () => 1)).toBeLessThanOrEqual(15 * 60_000)
+    expect(computeFlowRetryDelayMs('rate_limit', 1, () => 0)).toBeGreaterThanOrEqual(72_000)
+  })
+})

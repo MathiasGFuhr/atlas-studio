@@ -138,11 +138,11 @@ export class SingerIdentityTraitsService {
           prompt: [
             `Abra a CharacterSheet oficial "${staged}" de ${stageName} e descreva, em INGLÊS curto e objetivo, APENAS o que é visível nela (é a autoridade de identidade):`,
             '- faceSummary: formato do rosto, nariz, idade aparente, pele (1 frase).',
-            '- hair: comprimento (ex.: shoulder-length/long), textura (wavy/straight), volume e cor.',
-            '- beard: densidade e comprimento (ex.: full thick beard / short trimmed beard) e cor.',
+            '- hair: comprimento (ex.: shoulder-length/long/short), textura (wavy/curly/straight), volume e cor.',
+            '- beard: densidade e comprimento (ex.: full thick beard / short trimmed beard / "none" para artistas sem barba ou artistas femininas).',
             '- eyes: cor dos olhos.',
-            '- neckTattooDescription + neckTattooSide: tatuagem no pescoço e o lado ANATÔMICO do próprio artista (left/right/none).',
-            '- armTattoos: cada tatuagem de braço/antebraço com o braço (ex.: "right forearm: the word Faith with a cross").',
+            '- neckTattooDescription + neckTattooSide: tatuagem/marca no pescoço e lado ANATÔMICO do artista (left/right/none; use "none" se não houver).',
+            '- armTattoos: cada tatuagem de braço/antebraço com o braço (ou lista vazia [] se não houver).',
             'Não invente nada que não esteja na prancha. Retorne somente JSON no schema.',
           ].join('\n'),
           invalidMessage: 'Extração de traços da CharacterSheet não retornou JSON válido.',
@@ -152,20 +152,20 @@ export class SingerIdentityTraitsService {
           printTimeout: '2m',
           effort: 'low',
         })
-        const side = raw.neckTattooSide === 'right' || raw.neckTattooSide === 'none' ? raw.neckTattooSide : 'left'
+        const side = raw.neckTattooSide === 'right' || raw.neckTattooSide === 'left' ? raw.neckTattooSide : 'none'
         const str = (v: unknown) => String(v ?? '').trim()
         const traits: OfficialSingerIdentityTraits = {
           sheetSha256: sha,
           faceSummary: str(raw.faceSummary),
           hair: str(raw.hair),
-          beard: str(raw.beard),
-          eyes: str(raw.eyes),
+          beard: str(raw.beard) || 'none (no facial hair)',
+          eyes: str(raw.eyes) || 'as shown in official CharacterSheet',
           neckTattoo: { description: str(raw.neckTattooDescription), anatomicalSide: side },
           armTattoos: Array.isArray(raw.armTattoos) ? raw.armTattoos.map(str).filter(Boolean) : [],
           extractedAt: new Date().toISOString(),
           extractedBy: 'antigravity_vision_from_official_character_sheet',
         }
-        if (!traits.hair || !traits.beard || !traits.faceSummary) return null
+        if (!traits.hair || !traits.faceSummary) return null
         return traits
       } finally {
         fs.rmSync(staging, { recursive: true, force: true })

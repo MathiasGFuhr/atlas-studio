@@ -425,8 +425,10 @@ describe('Reconciliação Automática de Jobs Remotos no Google Flow', () => {
     expect(resNotFound.state).toBe('not_found')
     expect(resNotFound.canSafelyResubmit).toBe(true)
 
-    // 4. DEFINITIVAMENTE FALHO: card de falha explícita no grid do Google Flow (sem tiles em andamento)
-    const resDefinitivelyFailed = classifyRemoteFlowJobFromProjectInspection({
+    // 4. FAIL-CLOSED EM FALHA GLOBAL DE GRID: `gridState.failedTileCount > 0` é global ao projeto Flow
+    // (pode pertencer a outro job concorrente) e NÃO pode sozinho liberar `canSafelyResubmit = true`.
+    // Atualizado porque o comportamento antigo confiava em `failedTileCount` global como prova de falha deste job.
+    const resProjectWideGridFailed = classifyRemoteFlowJobFromProjectInspection({
       expectedKind: 'video',
       providerJobId: timeoutRemoteJob.externalJobId,
       submittedAtIso: submittedOld,
@@ -455,8 +457,8 @@ describe('Reconciliação Automática de Jobs Remotos no Google Flow', () => {
         },
       },
     })
-    expect(resDefinitivelyFailed.state).toBe('definitively_failed')
-    expect(resDefinitivelyFailed.canSafelyResubmit).toBe(true)
+    expect(resProjectWideGridFailed.state).toBe('indeterminate')
+    expect(resProjectWideGridFailed.canSafelyResubmit).toBe(false)
 
     // 5. INDETERMINADO (FAIL-CLOSED): múltiplos vídeos não vinculados sem correspondência única -> NUNCA duplica nem associa errado!
     const resAmbiguous = classifyRemoteFlowJobFromProjectInspection({

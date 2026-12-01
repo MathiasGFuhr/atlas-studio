@@ -194,6 +194,52 @@ export class RunpodTempPodRegistry {
       .run(this.iso(), JSON.stringify(jobs), estimatedUsd, podId)
   }
 
+  /**
+   * Estende com segurança o prazo de vida de um Pod temporário quando ele é reaproveitado
+   * legitimamente pelo próximo projeto compatível na fila global ComfyUI, respeitando um
+   * teto absoluto de vida total (`maxTotalLifetimeMinutes`, padrão 360 min) para manter a
+   * proteção contra Pods órfãos/esquecidos.
+   */
+  extendLifetimeForReuse(
+    podId: string,
+    input: {
+      nextBatchRequestId: string
+      nextProjectId?: string | null
+      nextRunId?: string | null
+      extraMinutes: number
+      maxTotalLifetimeMinutes?: number
+    },
+  ): RunpodTempPodRecord | null {
+    const rec = this.getByPodId(podId)
+    if (!rec || rec.state !== 'running') return null
+    const nowMs = this.now()
+    const createdMs = Date.parse(rec.createdAt) || nowMs
+    const maxTotalMin = Math.max(60, Math.min(720, Math.floor(input.maxTotalLifetimeMinutes ?? 360)))
+    const absoluteCapMs = createdMs + maxTotalMin * 60_000
+    const currentExpiresMs = Date.parse(rec.expiresAt) || nowMs
+    const proposedMs = Math.max(currentExpiresMs, nowMs + Math.max(10, input.extraMinutes) * 60_000)
+    const nextExpiresMs = Math.min(absoluteCapMs, proposedMs)
+    const jobs = rec.jobs.includes(input.nextBatchRequestId) ? rec.jobs : [...rec.jobs, input.nextBatchRequestId]
+    const elapsedHr = Math.max(0, (nowMs - createdMs) / 3_600_000)
+    const estimatedUsd = rec.costPerHr != null ? Number((elapsedHr * rec.costPerHr).toFixed(4)) : rec.estimatedUsd
+    getDb()
+      .prepare(
+        `UPDATE ai_studio_runpod_temp_pods
+         SET last_activity_at = ?, expires_at = ?, jobs_json = ?, estimated_usd = ?,
+             detail = ?
+         WHERE pod_id = ?`,
+      )
+      .run(
+        this.iso(nowMs),
+        this.iso(nextExpiresMs),
+        JSON.stringify(jobs),
+        estimatedUsd,
+        `Reaproveitado pela fila multiprojeto (${jobs.length} lote(s); último: ${input.nextBatchRequestId})`.slice(0, 500),
+        podId,
+      )
+    return this.getByPodId(podId)
+  }
+
   markFinished(podId: string, input: { verified: boolean; detail: string; orphan?: boolean }): void {
     const state: RunpodTempPodState = input.verified
       ? input.orphan

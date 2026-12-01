@@ -128,6 +128,23 @@ export interface LipSyncQcCalibrationProfile {
   thresholds: LipSyncQcThresholds
   /** Só um perfil validado em conjunto separado libera o modo `enforce`. */
   enforcementValidated: boolean
+  /** Modelos de vídeo com que o perfil foi calibrado; outro modelo recebe as medições sem veredito calibrado. */
+  calibratedForModels: readonly string[]
+}
+
+/**
+ * Perfil efetivo para o modelo que gerou o vídeo. Um modelo fora de `calibratedForModels` (ex.: LTX-2.3 com o perfil
+ * calibrado em LTX-2.5) recebe as mesmas medições, mas sem calibração: nunca aprova nem reprova.
+ * Modelo desconhecido (jobs antigos, anteriores à seleção LTX) = o modelo de calibração.
+ */
+export function lipSyncQcProfileForModel(profile: LipSyncQcCalibrationProfile, videoModel: string | null | undefined): LipSyncQcCalibrationProfile {
+  if (!videoModel || profile.calibratedForModels.includes(videoModel)) return profile
+  return {
+    ...profile,
+    calibratedAtIso: null,
+    enforcementValidated: false,
+    basis: `${profile.basis} Vídeo gerado com ${videoModel}, fora dos modelos calibrados (${profile.calibratedForModels.join(', ')}).`,
+  }
 }
 
 export type LipSyncQcFindingCode =
@@ -255,6 +272,7 @@ export const LIPSYNC_QC_ACTIVE_PROFILE: LipSyncQcCalibrationProfile = {
   basis:
     'Calibrado em 12 performances LTX-2.5 reais de "Abba, Pai" × 6–8 variantes (áudio deslocado 100/200/500/1000 ms, áudio de outra cena, vídeo congelado); validado em "Barulho Que Ele Fez" sem reajuste. Originais sem rótulo humano de lipsync: modo observação até revisão humana.',
   enforcementValidated: false,
+  calibratedForModels: ['ltx-2.5'],
   thresholds: {
     vocalDynamicRangeDb: 20,
     vocalAbsoluteFloorDb: -50,

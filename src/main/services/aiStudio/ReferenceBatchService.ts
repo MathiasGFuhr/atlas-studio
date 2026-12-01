@@ -26,6 +26,14 @@ import { defaultAiStudioAsyncJobManager } from './AiStudioAsyncJobManager'
 import type { AtlasToolsExecutor } from './AtlasToolsExecutor'
 import { withSerializedDbMutation } from './dbMutationSerializer'
 import { isFlowPreDispatchTransientError } from '../flow/flowPilotIdleGate'
+import { classifyFlowError, computeFlowRetryDelayMs, type FlowErrorCategory } from '../flow/flowErrorTaxonomy'
+import {
+  FlowDispatchAbortedError,
+  getSharedFlowDispatchGovernor,
+  flowTargetKey,
+  type FlowDispatchGovernor,
+  type FlowDispatchLease,
+} from '../flow/FlowDispatchGovernor'
 import {
   defaultReferenceVisualQcService,
   type ReferenceVisualQcEvaluator,
@@ -88,6 +96,8 @@ export interface ReferenceBatchCallbacks {
   syncOfficialSingerSheet: (runId: string, projectId: string, channelId: string | null, ownerUserId: string) => void
   /** Atualiza capacidades, custos e benefícios da conta Google Flow antes de iniciar/retomar um lote (somente leitura). */
   refreshAccountCapabilitiesBeforeBatch?: () => Promise<FlowAccountCapabilitiesSnapshot | null>
+  /** Indica se uma geração manual está em andamento/enfileirada para o mesmo alvo (evita duplicar). */
+  isTargetClaimedExternally?: (runId: string, refId: string) => boolean
 }
 
 function isPermanentNode(node: VisualReferenceDependencyNode): boolean {
@@ -166,34 +176,96 @@ export const SCENARIO_PERSPECTIVE_SIBLINGS_GUARD =
 export const SCENARIO_PERSPECTIVE_VIEWPOINT_GUARD =
   'The attached reference image shows this same location from the MAIN establishing camera position: use it ONLY for architecture, materials, rock textures, lighting and color palette. Do NOT reproduce its framing, camera height, viewing direction or composition; render the new camera position described above as a clearly different viewpoint of the same place.'
 
+type BatchRunnerControl = {
+  pauseRequested: boolean
+  cancelRequested: boolean
+  hardPause?: {
+    pauseReason: 'needs_attention' | 'provider_unavailable'
+    errorMessage: string
+    stageLabel: string
+  } | null
+}
+
 export class ReferenceBatchService {
   private readonly executor: AtlasToolsExecutor
   private readonly visualQc: ReferenceVisualQcEvaluator
   private readonly callbacks: ReferenceBatchCallbacks
-  private readonly activeRunners = new Map<string, { pauseRequested: boolean; cancelRequested: boolean }>()
+  private readonly governor: FlowDispatchGovernor
+  private readonly activeRunners = new Map<string, BatchRunnerControl>()
+  /** Referências atualmente em geração/QC dentro de um lote em execução (exclusão mútua por alvo). */
+  private readonly activeRefsByRun = new Map<string, Set<string>>()
   /** Início/retomada em andamento: a validação da conta leva segundos e um segundo clique criava outro executor. */
   private readonly runsBeingLaunched = new Set<string>()
+  private readonly infraOutageByRun = new Map<string, { startedAtMs: number; lastAtMs: number }>()
+  private activeQcEvaluations = 0
 
   constructor(opts: {
     executor: AtlasToolsExecutor
     visualQc?: ReferenceVisualQcEvaluator
     callbacks: ReferenceBatchCallbacks
+    governor?: FlowDispatchGovernor
+    /** Quantas referências independentes podem avançar em pipeline (geração + QC sobrepostos). */
+    maxParallelItems?: number
+    /** Máximo de avaliações de QC de referência rodando em paralelo. */
+    maxQcParallel?: number
     /** Espera base/máxima entre retomadas após indisponibilidade de infraestrutura (sem consumir tentativas). */
     infraRetryBaseDelayMs?: number
     infraRetryMaxDelayMs?: number
     maxInfraRetriesPerItem?: number
+    /** Janela máxima de indisponibilidade contínua antes de pausar em `provider_unavailable`. */
+    maxInfraOutageMs?: number
+    maxTechnicalRetriesPerItem?: number
+    maxQcEvaluatorRetries?: number
   }) {
     this.executor = opts.executor
     this.visualQc = opts.visualQc ?? defaultReferenceVisualQcService
     this.callbacks = opts.callbacks
+    this.governor = opts.governor ?? getSharedFlowDispatchGovernor()
+    this.maxParallelItems = Math.max(1, Math.min(4, Math.floor(opts.maxParallelItems ?? 3)))
+    this.maxQcParallel = Math.max(1, Math.min(4, Math.floor(opts.maxQcParallel ?? 2)))
     this.infraRetryBaseDelayMs = opts.infraRetryBaseDelayMs ?? 15_000
     this.infraRetryMaxDelayMs = opts.infraRetryMaxDelayMs ?? 120_000
     this.maxInfraRetriesPerItem = opts.maxInfraRetriesPerItem ?? 6
+    this.maxInfraOutageMs = opts.maxInfraOutageMs ?? 30 * 60_000
+    this.maxTechnicalRetriesPerItem = Math.max(1, Math.min(5, Math.floor(opts.maxTechnicalRetriesPerItem ?? 2)))
+    this.maxQcEvaluatorRetries = Math.max(1, Math.min(4, Math.floor(opts.maxQcEvaluatorRetries ?? 2)))
   }
 
+  private readonly maxParallelItems: number
+  private readonly maxQcParallel: number
   private readonly infraRetryBaseDelayMs: number
   private readonly infraRetryMaxDelayMs: number
   private readonly maxInfraRetriesPerItem: number
+  private readonly maxInfraOutageMs: number
+  private readonly maxTechnicalRetriesPerItem: number
+  private readonly maxQcEvaluatorRetries: number
+
+  private isTargetClaimedExternally(runId: string, refId: string): boolean {
+    try {
+      return Boolean(this.callbacks.isTargetClaimedExternally?.(runId, refId))
+    } catch {
+      return false
+    }
+  }
+
+  /** Indica se esta referência específica está em processamento ativo no lote (geração ou QC). */
+  isRefInFlight(runId: string, refId: string): boolean {
+    return Boolean(this.activeRefsByRun.get(runId)?.has(refId))
+  }
+
+  private markRefInFlight(runId: string, refId: string, active: boolean): void {
+    let set = this.activeRefsByRun.get(runId)
+    if (active) {
+      if (!set) {
+        set = new Set<string>()
+        this.activeRefsByRun.set(runId, set)
+      }
+      set.add(refId)
+    } else if (set) {
+      set.delete(refId)
+      if (set.size === 0) this.activeRefsByRun.delete(runId)
+    }
+  }
 
   /** Espera em fatias curtas, respeitando pausa/cancelamento solicitados durante a espera. */
   private async sleepRespectingControl(
@@ -248,17 +320,27 @@ export class ReferenceBatchService {
         batch.elapsedMs += delta
       }
       batch.status = 'paused'
+      batch.pauseReason = 'restart_interrupted'
       batch.currentPhase = 'paused'
       batch.pausedAt = now
       batch.currentRefId = null
+      batch.inFlightRefIds = []
       batch.currentStageLabel =
-        'Lote pausado após reinicialização do Atlas. Clique em Retomar para continuar de onde parou sem duplicar referências já aprovadas.'
+        'Lote pausado após reinicialização do Atlas. Será retomado automaticamente ou clique em Retomar sem duplicar referências já aprovadas.'
 
       for (const refId of batch.orderedRefIds) {
         const item = batch.items[refId]
         if (!item) continue
         if (item.status === 'generating' || item.status === 'qc_reviewing') {
           const node = graph?.nodes[refId]
+          const uncertain = aiStudioRepository.findBlockingUncertainJob({
+            runId,
+            toolName: 'flow_generate_image',
+            referenceId: refId,
+          })
+          if (uncertain?.requestId && uncertain.providerJobId) {
+            item.pendingReconcileRequestId = uncertain.requestId
+          }
           if (node?.status === 'approved') {
             item.status = 'approved'
           } else if (node?.currentLocalPath && node.status === 'generated_pending_human_review') {
@@ -471,6 +553,8 @@ export class ReferenceBatchService {
     this.persistAndNotify(batch, graphRec.graph)
 
     if (batch.status === 'running') {
+      this.governor.resumeRun(input.runId)
+      this.infraOutageByRun.delete(input.runId)
       this.launchRunnerLoop(batch)
     }
 
@@ -482,17 +566,22 @@ export class ReferenceBatchService {
     if (!batch) {
       throw new Error('Nenhum lote de referências encontrado para pausar.')
     }
+    this.governor.pauseRun(runId)
+    this.governor.cancelWaiting(runId)
     const runner = this.activeRunners.get(runId)
     if (runner) {
       runner.pauseRequested = true
+      batch.pauseReason = 'user'
       batch.currentStageLabel =
-        'Pausa solicitada — aguardando a referência atual concluir com segurança antes de pausar...'
+        'Pausa solicitada — aguardando as referências em andamento concluírem com segurança antes de pausar...'
       const graphRec = aiStudioRepository.getVisualDependencyGraph(runId, ownerUserId)
       return this.persistAndNotify(batch, graphRec?.graph ?? null)
     }
     if (batch.status === 'running' || batch.status === 'waiting_human_approval') {
       batch.status = 'paused'
+      batch.pauseReason = 'user'
       batch.pausedAt = new Date().toISOString()
+      batch.inFlightRefIds = []
       batch.currentStageLabel = 'Lote pausado pelo usuário.'
       const graphRec = aiStudioRepository.getVisualDependencyGraph(runId, ownerUserId)
       return this.persistAndNotify(batch, graphRec?.graph ?? null)
@@ -560,8 +649,11 @@ export class ReferenceBatchService {
     }
 
     const now = new Date().toISOString()
+    this.governor.resumeRun(runId)
+    this.infraOutageByRun.delete(runId)
     batch.authorizationId = ledgerAnchor.id
     batch.status = 'running'
+    batch.pauseReason = null
     batch.currentPhase = 'generating'
     batch.pausedAt = null
     batch.finishedAt = null
@@ -576,36 +668,42 @@ export class ReferenceBatchService {
     // oficial > look) são reabertas de forma não destrutiva (versões preservadas) e regeneradas a partir da prancha oficial.
     // Aprovações humanas nunca são tocadas.
     const reverifyRefIds: string[] = []
-    let resumeGraph = graphRec.graph
     for (const refId of batch.orderedRefIds) {
-      const node = resumeGraph.nodes[refId]
+      const node = graphRec.graph.nodes[refId]
       const item = batch.items[refId]
       if (!node || !item || !referenceNodeInvolvesSinger(node.nodeKind)) continue
       if (node.status !== 'approved' || node.lockedByHuman || node.visuallyApprovedByHuman) continue
       if (node.approvalSource !== 'autonomous_ai_qc') continue
       const lastQc = (node.qcHistory ?? []).slice(-1)[0]
       if (lastQc?.singerIdentityGate?.passed === true) continue
-      resumeGraph = flagReferenceForRevisionInGraph(resumeGraph, {
-        refId,
-        reason: 'reverificação obrigatória da identidade oficial do cantor (CharacterSheet acima do look)',
-        nowIso: now,
-      }).nextGraph
       item.status = 'rejected'
       item.attempts = 0
       reverifyRefIds.push(refId)
     }
     if (reverifyRefIds.length > 0) {
-      await withSerializedDbMutation(() => {
+      const updatedResumeGraph = await withSerializedDbMutation(() => {
+        const freshRec = aiStudioRepository.getVisualDependencyGraph(runId, ownerUserId) ?? graphRec
+        let next = freshRec.graph
+        for (const refId of reverifyRefIds) {
+          const freshNode = next.nodes[refId]
+          if (!freshNode || freshNode.lockedByHuman || freshNode.visuallyApprovedByHuman) continue
+          next = flagReferenceForRevisionInGraph(next, {
+            refId,
+            reason: 'reverificação obrigatória da identidade oficial do cantor (CharacterSheet acima do look)',
+            nowIso: now,
+          }).nextGraph
+        }
         aiStudioRepository.saveVisualDependencyGraph({
           ownerUserId,
           projectId: batch.projectId,
           runId,
-          graph: resumeGraph,
-          flowProjectId: graphRec.flowProjectId,
-          flowProjectTitle: graphRec.flowProjectTitle,
+          graph: next,
+          flowProjectId: freshRec.flowProjectId,
+          flowProjectTitle: freshRec.flowProjectTitle,
         })
+        return next
       })
-      graphRec.graph = resumeGraph
+      graphRec.graph = updatedResumeGraph
       logger.info('ai_studio.reference_batch.singer_identity_reverify', { runId, refIds: reverifyRefIds })
     }
 
@@ -614,6 +712,9 @@ export class ReferenceBatchService {
       const item = batch.items[refId]
       const node = graphRec.graph.nodes[refId]
       if (!item || !node) continue
+      item.nextAttemptAt = null
+      item.technicalRetries = 0
+      item.qcEvaluatorFailures = 0
       if (node.status === 'approved' && node.currentLocalPath) {
         item.status = item.status === 'skipped_already_approved' ? 'skipped_already_approved' : 'approved'
       } else if (
@@ -683,7 +784,7 @@ export class ReferenceBatchService {
       logger.warn('ai_studio.reference_batch.second_runner_prevented', { batchId: batch.batchId, runId: batch.runId })
       return
     }
-    const control = { pauseRequested: false, cancelRequested: false }
+    const control: BatchRunnerControl = { pauseRequested: false, cancelRequested: false, hardPause: null }
     this.activeRunners.set(batch.runId, control)
 
     void this.runBatchLoop(batch.batchId, batch.runId, batch.ownerUserId, control)
@@ -707,6 +808,7 @@ export class ReferenceBatchService {
       })
       .finally(() => {
         this.activeRunners.delete(batch.runId)
+        this.activeRefsByRun.delete(batch.runId)
       })
   }
 
@@ -720,57 +822,115 @@ export class ReferenceBatchService {
     batch.lastResumedAt = new Date(nowMs).toISOString()
   }
 
+  /**
+   * Pipeline paralela do lote de referências.
+   *
+   * Antes: estritamente serial (gerar → baixar → QC de 38–55 s → próxima), com o FlowPilot ocioso ~50% do tempo
+   * (medido em "A morte perdeu o trono", 30/11/2026). Agora:
+   *  - referências INDEPENDENTES (sem dependência pendente no grafo) avançam ao mesmo tempo, até `maxParallelItems`;
+   *  - o envio ao Flow passa pelo governador global (capacidade real do FlowPilot, prioridade e justiça entre
+   *    produções); enquanto uma imagem está no QC, a próxima já está no provedor;
+   *  - dependentes são liberados assim que a dependência é aprovada (o laço acorda a cada conclusão);
+   *  - falhas transitórias ficam em espera recuperável com backoff persistido (`nextAttemptAt`), sem travar as
+   *    demais referências e sem consumir tentativas artísticas.
+   * A exclusão mútua por alvo é preservada: um mesmo refId nunca roda em duas pipelines, nem junto com uma
+   * geração manual (`isTargetClaimedExternally`).
+   */
   private async runBatchLoop(
     batchId: string,
     runId: string,
     ownerUserId: string,
-    control: { pauseRequested: boolean; cancelRequested: boolean },
+    control: BatchRunnerControl,
   ): Promise<void> {
+    const inFlight = new Map<string, Promise<void>>()
+    let completions = 0
+    let batch = aiStudioRepository.getReferenceBatch(batchId)
+    if (!batch) return
+    const settleInFlight = async () => {
+      await Promise.allSettled([...inFlight.values()])
+    }
+
     while (true) {
-      const batch = aiStudioRepository.getReferenceBatch(batchId)
-      if (!batch) return
+      if (inFlight.size === 0) {
+        const fresh = aiStudioRepository.getReferenceBatch(batchId)
+        if (!fresh) return
+        batch = fresh
+      }
       const graphRec = aiStudioRepository.getVisualDependencyGraph(runId, ownerUserId)
       if (!graphRec) {
+        await settleInFlight()
         batch.status = 'failed'
         batch.errorMessage = 'Grafo de dependências não encontrado durante execução do lote.'
         batch.currentRefId = null
+        batch.inFlightRefIds = []
         batch.finishedAt = new Date().toISOString()
         this.persistAndNotify(batch, null)
         return
       }
 
-      // Checar cancelamento / pausa antes do próximo item
+      // Checar cancelamento / pausa: aguarda as pipelines em voo terminarem com segurança (nada é abandonado no meio).
       if (control.cancelRequested || batch.status === 'cancelled') {
+        await settleInFlight()
+        const g = aiStudioRepository.getVisualDependencyGraph(runId, ownerUserId)?.graph ?? graphRec.graph
         this.addElapsedSlice(batch)
         batch.status = 'cancelled'
         batch.currentRefId = null
+        batch.inFlightRefIds = []
         batch.finishedAt = new Date().toISOString()
         batch.currentStageLabel = 'Lote cancelado pelo usuário.'
-        this.persistAndNotify(batch, graphRec.graph)
+        for (const refId of batch.orderedRefIds) {
+          const it = batch.items[refId]
+          if (it && (it.status === 'pending' || it.status === 'waiting_dependencies' || it.status === 'generating' || it.status === 'qc_reviewing')) {
+            it.status = 'cancelled'
+            it.updatedAt = new Date().toISOString()
+          }
+        }
+        this.activeRunners.delete(runId)
+        this.activeRefsByRun.delete(runId)
+        this.persistAndNotify(batch, g)
         return
       }
-      if (control.pauseRequested) {
+      if (control.pauseRequested || control.hardPause) {
+        await settleInFlight()
+        const g = aiStudioRepository.getVisualDependencyGraph(runId, ownerUserId)?.graph ?? graphRec.graph
         this.addElapsedSlice(batch)
         batch.status = 'paused'
+        batch.currentPhase = 'paused'
         batch.pausedAt = new Date().toISOString()
         batch.currentRefId = null
-        batch.currentStageLabel = 'Lote pausado pelo usuário. Clique em Retomar para continuar.'
-        this.persistAndNotify(batch, graphRec.graph)
+        batch.inFlightRefIds = []
+        batch.nextRefId = null
+        batch.nextRefLabel = null
+        if (control.hardPause) {
+          batch.pauseReason = control.hardPause.pauseReason
+          batch.errorMessage = control.hardPause.errorMessage
+          batch.currentStageLabel = control.hardPause.stageLabel
+        } else {
+          batch.pauseReason = 'user'
+          batch.currentStageLabel = 'Lote pausado pelo usuário. Clique em Retomar para continuar.'
+        }
+        this.activeRunners.delete(runId)
+        this.activeRefsByRun.delete(runId)
+        this.persistAndNotify(batch, g)
         return
       }
 
       // Atualizar status de cada item com base no grafo atual (sincronizando aprovações humanas!)
       recomputeBatchCounters(batch, graphRec.graph)
 
-      // Selecionar o próximo nó pronto em ORDEM TOPOLÓGICA
-      let nextRefId: string | null = null
+      const nowMs = Date.now()
+      const freeSlots = Math.max(0, this.maxParallelItems - inFlight.size)
+      const picks: string[] = []
       let anyWaitingDeps = false
       let anyWaitingHuman = false
+      let earliestDeferredMs = Number.POSITIVE_INFINITY
 
+      // Selecionar os próximos nós prontos em ORDEM TOPOLÓGICA (vários, se independentes)
       for (const refId of batch.orderedRefIds) {
         const item = batch.items[refId]
         const node = graphRec.graph.nodes[refId]
         if (!item || !node) continue
+        if (inFlight.has(refId)) continue
 
         if (node.status === 'approved' && node.currentLocalPath) {
           if (item.status !== 'skipped_already_approved') item.status = 'approved'
@@ -787,6 +947,21 @@ export class ReferenceBatchService {
           continue
         }
 
+        // Geração manual em andamento para o mesmo alvo: o lote não reenvia e retoma o alvo depois.
+        if (this.isTargetClaimedExternally(runId, refId)) {
+          item.externallyClaimed = true
+          earliestDeferredMs = Math.min(earliestDeferredMs, nowMs + 2_000)
+          continue
+        }
+        if (item.externallyClaimed) item.externallyClaimed = false
+
+        // Espera recuperável com backoff persistido (provedor indisponível, rate limit, reconciliação pendente).
+        const nextAt = item.nextAttemptAt ? Date.parse(item.nextAttemptAt) : Number.NaN
+        if (Number.isFinite(nextAt) && nextAt > nowMs) {
+          earliestDeferredMs = Math.min(earliestDeferredMs, nextAt)
+          continue
+        }
+
         // Em modo autônomo, se o nó já tem imagem gerada pendente de inspeção visual, inspecionar sem regenerar!
         if (
           batch.approvalMode === 'autonomous' &&
@@ -794,8 +969,8 @@ export class ReferenceBatchService {
           node.currentLocalPath &&
           fs.existsSync(node.currentLocalPath)
         ) {
-          nextRefId = refId
-          break
+          if (picks.length < freeSlots) picks.push(refId)
+          continue
         }
 
         const readiness = checkReferenceGenerationReadiness(
@@ -805,8 +980,8 @@ export class ReferenceBatchService {
           { requireApprovedUpstreams: true },
         )
         if (readiness.ready) {
-          nextRefId = refId
-          break
+          if (picks.length < freeSlots) picks.push(refId)
+          continue
         }
         if (
           readiness.errorCode === 'UPSTREAM_NOT_GENERATED' ||
@@ -817,21 +992,23 @@ export class ReferenceBatchService {
         }
       }
 
-      // Se nenhum nó está desbloqueado agora, decidir estado terminal/espera honesto
-      if (!nextRefId) {
+      // Nada em voo, nada pronto e nada em espera recuperável: decidir estado terminal/espera honesto
+      if (picks.length === 0 && inFlight.size === 0 && !Number.isFinite(earliestDeferredMs)) {
         this.addElapsedSlice(batch)
         batch.currentRefId = null
+        batch.inFlightRefIds = []
         batch.nextRefId = null
         batch.nextRefLabel = null
         recomputeBatchCounters(batch, graphRec.graph)
 
         const unresolvedRejected = batch.orderedRefIds
-          .map((id) => batch.items[id])
+          .map((id) => batch!.items[id])
           .filter((it): it is ReferenceBatchItemState => Boolean(it) && (it.status === 'rejected' || it.status === 'failed'))
 
         if (batch.approvedCount === batch.totalTargets) {
           batch.status = 'completed'
           batch.currentPhase = 'completed'
+          batch.pauseReason = null
           batch.finishedAt = new Date().toISOString()
           batch.currentStageLabel = `Lote concluído: todas as ${batch.totalTargets} referências estão aprovadas e travadas.`
           pushBatchActivity(batch, {
@@ -843,6 +1020,7 @@ export class ReferenceBatchService {
         } else if (anyWaitingHuman) {
           batch.status = 'waiting_human_approval'
           batch.currentPhase = 'waiting_human_approval'
+          batch.pauseReason = 'needs_attention'
           batch.pausedAt = new Date().toISOString()
           batch.currentStageLabel = anyWaitingDeps
             ? 'Referências desbloqueadas concluídas. Aprove as imagens pendentes para liberar automaticamente as próximas dependências e clique em Retomar.'
@@ -850,6 +1028,7 @@ export class ReferenceBatchService {
         } else if (batch.approvalMode === 'autonomous' && unresolvedRejected.length > 0) {
           batch.status = 'waiting_human_approval'
           batch.currentPhase = 'waiting_human_approval'
+          batch.pauseReason = 'needs_attention'
           batch.pausedAt = new Date().toISOString()
           // Diagnóstico honesto: só é "reprovação do QC" o que o QC efetivamente reprovou.
           const qcRejected = unresolvedRejected.filter((u) => u.status === 'rejected')
@@ -877,6 +1056,7 @@ export class ReferenceBatchService {
         } else {
           batch.status = 'paused'
           batch.currentPhase = 'paused'
+          batch.pauseReason = 'needs_attention'
           batch.pausedAt = new Date().toISOString()
           batch.currentStageLabel =
             'Lote pausado: há referências bloqueadas ou pendentes que exigem revisão antes de prosseguir.'
@@ -888,6 +1068,8 @@ export class ReferenceBatchService {
             batch.status === 'completed' ? 'reference_batch_completed' : `reference_batch_${batch.status}`,
           errorMessage: batch.errorMessage,
         })
+        this.activeRunners.delete(runId)
+        this.activeRefsByRun.delete(runId)
         this.persistAndNotify(batch, graphRec.graph)
         if (batch.status === 'completed') {
           try {
@@ -899,106 +1081,234 @@ export class ReferenceBatchService {
         return
       }
 
-      const targetItem = batch.items[nextRefId]!
-      const targetNode = graphRec.graph.nodes[nextRefId]!
-      const upcomingAfterTarget = findNextQueuedRef(batch, graphRec.graph, nextRefId)
-      batch.nextRefId = upcomingAfterTarget?.refId ?? null
-      batch.nextRefLabel = upcomingAfterTarget?.label ?? null
-      const alreadyNeedsOnlyAutonomousQc =
-        batch.approvalMode === 'autonomous' &&
-        targetNode.status === 'generated_pending_human_review' &&
-        Boolean(targetNode.currentLocalPath && fs.existsSync(targetNode.currentLocalPath))
-
-      if (!alreadyNeedsOnlyAutonomousQc) {
-        // Checar trava operacional antiduplicação (job incerto no mesmo refId)
-        const uncertain = aiStudioRepository.findBlockingUncertainJob({
-          runId,
-          toolName: 'flow_generate_image',
-          referenceId: nextRefId,
-        })
-        if (uncertain) {
-          targetItem.status = 'failed'
-          targetItem.lastError = `Job anterior incerto (${uncertain.requestId}) impede reenvio duplicado; reconcilie antes.`
-          targetItem.updatedAt = new Date().toISOString()
-          this.persistAndNotify(batch, graphRec.graph)
-          continue
+      // Despacha as pipelines das referências prontas (cada uma: envio → provedor → download → QC → grafo)
+      for (const refId of picks) {
+        const sharedBatch = batch
+        this.markRefInFlight(runId, refId, true)
+        const p = this.processBatchItem(sharedBatch, refId, runId, ownerUserId, control)
+          .catch((err) => {
+            const msg = err instanceof Error ? err.message : String(err)
+            logger.error('ai_studio.reference_batch.item_pipeline_crashed', { batchId, runId, refId, error: msg })
+            const it = sharedBatch.items[refId]
+            if (it) {
+              it.status = 'failed'
+              it.failureKind = 'technical'
+              it.lastError = `[REFERENCE_PIPELINE_CRASHED] ${msg}`
+              it.updatedAt = new Date().toISOString()
+            }
+          })
+          .finally(() => {
+            inFlight.delete(refId)
+            this.markRefInFlight(runId, refId, false)
+            completions += 1
+          })
+        inFlight.set(refId, p)
+      }
+      if (picks.length > 0 || batch.inFlightRefIds?.length !== inFlight.size) {
+        batch.inFlightRefIds = [...inFlight.keys()]
+        if (inFlight.size === 0 && Number.isFinite(earliestDeferredMs)) {
+          batch.currentPhase = 'generating'
+          const secs = Math.max(1, Math.round((earliestDeferredMs - Date.now()) / 1000))
+          batch.currentStageLabel = `Aguardando retomada automática (${secs}s) — falhas transitórias são recuperadas sem consumir tentativas.`
         }
+        this.persistAndNotify(batch, graphRec.graph)
+      }
 
-        const run = aiStudioRepository.getRun(runId)!
-        const basePrompt = targetNode.plannedPrompt?.trim() || ''
-        // Perspectiva já reprovada: em vez de reenviar só o cenário principal (que o modelo copia), usa as
-        // perspectivas IRMÃS já aprovadas — vários pontos de vista do mesmo lugar, nenhum para ser copiado.
-        const isPerspective = targetNode.roleCategory === 'scenario_perspective'
-        const approvedSiblingPerspectives = isPerspective && targetNode.currentVersion >= 1
-          ? Object.values(graphRec.graph.nodes)
-              .filter((n) => n.refId !== nextRefId && n.roleCategory === 'scenario_perspective' && n.status === 'approved')
-              .map((n) => n.refId)
-          : []
-        const useSiblingPerspectives = approvedSiblingPerspectives.length >= 2
-        const viewpointGuard = useSiblingPerspectives ? SCENARIO_PERSPECTIVE_SIBLINGS_GUARD : SCENARIO_PERSPECTIVE_VIEWPOINT_GUARD
-        // Perspectivas de cenário: as referências anexadas servem só para arquitetura, materiais e luz. Sem esta
-        // instrução o modelo copia o enquadramento delas (reprovado 2x em "A morte perdeu o trono").
-        const promptWithoutGuards = basePrompt
-          .replace(SCENARIO_PERSPECTIVE_VIEWPOINT_GUARD, '')
-          .replace(SCENARIO_PERSPECTIVE_SIBLINGS_GUARD, '')
-          .trim()
-        const promptToUse =
-          isPerspective && promptWithoutGuards ? `${promptWithoutGuards} ${viewpointGuard}` : basePrompt
-        if (promptToUse.length < 15) {
-          targetItem.status = 'failed'
-          targetItem.lastError = 'Prompt preparado ausente ou muito curto para esta referência.'
-          targetItem.updatedAt = new Date().toISOString()
-          this.persistAndNotify(batch, graphRec.graph)
-          continue
-        }
+      // Aguarda qualquer mudança: uma pipeline concluída, o fim de um backoff ou pausa/cancelamento.
+      const seenCompletions = completions
+      const waitUntil = Math.min(earliestDeferredMs, Date.now() + 30_000)
+      while (
+        completions === seenCompletions &&
+        Date.now() < waitUntil &&
+        !control.pauseRequested &&
+        !control.cancelRequested &&
+        !control.hardPause
+      ) {
+        await new Promise((r) => setTimeout(r, Math.min(25, Math.max(5, waitUntil - Date.now()))))
+      }
+    }
+  }
 
-        const resolvedAspectRatio =
-          targetNode.aspectRatio === '1:1' ||
-            targetNode.aspectRatio === '9:16' ||
-            targetNode.aspectRatio === '16:9'
-            ? targetNode.aspectRatio
-            : run.aspectRatio === '9:16' || run.aspectRatio === '1:1'
-              ? run.aspectRatio
-              : '16:9'
+  /** Atraso do backoff adaptativo por categoria, escalonável pelos parâmetros de infraestrutura (testes). */
+  private retryDelayMs(category: FlowErrorCategory, consecutive: number): number {
+    const scale = this.infraRetryBaseDelayMs / 15_000
+    return Math.max(1, Math.min(this.infraRetryMaxDelayMs, Math.round(computeFlowRetryDelayMs(category, consecutive) * scale)))
+  }
 
-        targetItem.attempts += 1
-        targetItem.status = 'generating'
-        targetItem.lastError = null
+  private async acquireQcSlot(control: { pauseRequested: boolean; cancelRequested: boolean }): Promise<() => void> {
+    while (this.activeQcEvaluations >= this.maxQcParallel && !control.cancelRequested) {
+      await new Promise((r) => setTimeout(r, 50))
+    }
+    this.activeQcEvaluations += 1
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      this.activeQcEvaluations = Math.max(0, this.activeQcEvaluations - 1)
+    }
+  }
+
+  /** Pipeline de UMA referência. Sempre deixa o item em um estado coerente e persistido ao retornar. */
+  private async processBatchItem(
+    batch: ReferenceBatchRecord,
+    nextRefId: string,
+    runId: string,
+    ownerUserId: string,
+    control: BatchRunnerControl,
+  ): Promise<void> {
+    const graphRec = aiStudioRepository.getVisualDependencyGraph(runId, ownerUserId)
+    if (!graphRec) return
+    const targetItem = batch.items[nextRefId]!
+    const targetNode = graphRec.graph.nodes[nextRefId]!
+    const upcomingAfterTarget = findNextQueuedRef(batch, graphRec.graph, nextRefId)
+    batch.nextRefId = upcomingAfterTarget?.refId ?? null
+    batch.nextRefLabel = upcomingAfterTarget?.label ?? null
+    const alreadyNeedsOnlyAutonomousQc =
+      batch.approvalMode === 'autonomous' &&
+      targetNode.status === 'generated_pending_human_review' &&
+      Boolean(targetNode.currentLocalPath && fs.existsSync(targetNode.currentLocalPath))
+
+    if (!alreadyNeedsOnlyAutonomousQc) {
+      // Reconciliação ANTES de reenviar: um envio anterior com resultado remoto incerto é verificado pelo MESMO
+      // requestId (o serviço de referências acompanha o job remoto e recupera a mídia com evidência do próprio job),
+      // nunca duplicado com um novo pedido.
+      const uncertain = aiStudioRepository.findBlockingUncertainJob({
+        runId,
+        toolName: 'flow_generate_image',
+        referenceId: nextRefId,
+      })
+      const pendingReconcileId = targetItem.pendingReconcileRequestId?.trim() || null
+      const pendingLedger = pendingReconcileId ? aiStudioRepository.getCostLedgerByRequestId(pendingReconcileId) : null
+      const reconcileRequestId =
+        uncertain?.requestId && uncertain.providerJobId
+          ? uncertain.requestId
+          : pendingLedger &&
+              pendingLedger.providerJobId &&
+              (pendingLedger.status === 'reserved' || pendingLedger.status === 'uncertain_needs_reconciliation')
+            ? pendingLedger.requestId
+            : null
+      if (!reconcileRequestId && pendingReconcileId) targetItem.pendingReconcileRequestId = null
+      if (uncertain && !reconcileRequestId) {
+        targetItem.status = 'failed'
+        targetItem.lastError = `Job anterior incerto (${uncertain.requestId}) sem identificador remoto impede reenvio duplicado; reconcilie antes.`
+        targetItem.lastFailureCategory = 'remote_result_uncertain'
         targetItem.updatedAt = new Date().toISOString()
-        batch.currentRefId = nextRefId
-        batch.currentPhase = 'generating'
-        batch.currentStageLabel = `Gerando imagem: "${targetNode.label}" (tentativa ${targetItem.attempts}/${targetItem.maxAttempts}) no Google Flow...`
-        pushBatchActivity(batch, {
-          refId: nextRefId,
-          label: targetNode.label,
-          phase: 'generating',
-          message: `Gerando imagem (tentativa ${targetItem.attempts}/${targetItem.maxAttempts})...`,
-        })
-        this.addElapsedSlice(batch)
         this.persistAndNotify(batch, graphRec.graph)
+        return
+      }
 
-        const requestId = `batch-${batch.batchId.slice(0, 12)}-${nextRefId}-a${targetItem.attempts}-${Date.now()}`
-        defaultAiStudioAsyncJobManager.clearRunCancellationFlag(runId)
-        const asyncJob = await defaultAiStudioAsyncJobManager.createOrResumeJob({
-          requestId,
-          ownerUserId,
-          projectId: batch.projectId,
-          runId,
-          toolName: 'flow_generate_image',
-          targetRefId: nextRefId,
-          initialStageLabel: `Lote · Gerando ${targetNode.label}`,
-        })
-        targetItem.currentJobId = asyncJob.jobId
+      const run = aiStudioRepository.getRun(runId)!
+      const basePrompt = targetNode.plannedPrompt?.trim() || ''
+      // Perspectiva já reprovada: em vez de reenviar só o cenário principal (que o modelo copia), usa as
+      // perspectivas IRMÃS já aprovadas — vários pontos de vista do mesmo lugar, nenhum para ser copiado.
+      const isPerspective = targetNode.roleCategory === 'scenario_perspective'
+      const approvedSiblingPerspectives = isPerspective && targetNode.currentVersion >= 1
+        ? Object.values(graphRec.graph.nodes)
+            .filter((n) => n.refId !== nextRefId && n.roleCategory === 'scenario_perspective' && n.status === 'approved')
+            .map((n) => n.refId)
+        : []
+      const useSiblingPerspectives = approvedSiblingPerspectives.length >= 2
+      const viewpointGuard = useSiblingPerspectives ? SCENARIO_PERSPECTIVE_SIBLINGS_GUARD : SCENARIO_PERSPECTIVE_VIEWPOINT_GUARD
+      // Perspectivas de cenário: as referências anexadas servem só para arquitetura, materiais e luz. Sem esta
+      // instrução o modelo copia o enquadramento delas (reprovado 2x em "A morte perdeu o trono").
+      const promptWithoutGuards = basePrompt
+        .replace(SCENARIO_PERSPECTIVE_VIEWPOINT_GUARD, '')
+        .replace(SCENARIO_PERSPECTIVE_SIBLINGS_GUARD, '')
+        .trim()
+      const promptToUse =
+        isPerspective && promptWithoutGuards ? `${promptWithoutGuards} ${viewpointGuard}` : basePrompt
+      if (promptToUse.length < 15) {
+        targetItem.status = 'failed'
+        targetItem.lastError = 'Prompt preparado ausente ou muito curto para esta referência.'
+        targetItem.updatedAt = new Date().toISOString()
         this.persistAndNotify(batch, graphRec.graph)
+        return
+      }
 
-        aiStudioRepository.updateRunStatus(runId, {
-          status: 'producing',
-          productionState: 'generating',
-          lastCheckpointStep: `batch_generating_${nextRefId}`,
-          errorMessage: null,
-        })
+      const resolvedAspectRatio =
+        targetNode.aspectRatio === '1:1' ||
+          targetNode.aspectRatio === '9:16' ||
+          targetNode.aspectRatio === '16:9'
+          ? targetNode.aspectRatio
+          : run.aspectRatio === '9:16' || run.aspectRatio === '1:1'
+            ? run.aspectRatio
+            : '16:9'
 
-        const execRes = await this.executor.execute(
+      // Slot do provedor (governador global): espera na fila justa entre produções, sem segurar nada local.
+      let lease: FlowDispatchLease | null = null
+      if (!reconcileRequestId) {
+        batch.currentStageLabel = `Na fila do Google Flow: "${targetNode.label}" (prioridade justa entre produções)...`
+        this.persistAndNotify(batch, graphRec.graph)
+        try {
+          lease = await this.governor.acquire({
+            runId,
+            kind: 'image',
+            priority: 'batch',
+            targetKey: flowTargetKey.reference(runId, nextRefId),
+            label: targetNode.label,
+            signal: {
+              get aborted() {
+                return control.pauseRequested || control.cancelRequested
+              },
+            },
+          })
+        } catch (err) {
+          if (err instanceof FlowDispatchAbortedError) {
+            targetItem.status = 'pending'
+            targetItem.updatedAt = new Date().toISOString()
+            return
+          }
+          throw err
+        }
+      }
+
+      const isReconcile = Boolean(reconcileRequestId)
+      if (!isReconcile) targetItem.attempts += 1
+      targetItem.status = 'generating'
+      targetItem.lastError = null
+      targetItem.nextAttemptAt = null
+      targetItem.updatedAt = new Date().toISOString()
+      batch.currentRefId = nextRefId
+      batch.currentPhase = 'generating'
+      batch.currentStageLabel = isReconcile
+        ? `Reconciliando envio anterior de "${targetNode.label}" no Google Flow (sem reenviar)...`
+        : `Gerando imagem: "${targetNode.label}" (tentativa ${targetItem.attempts}/${targetItem.maxAttempts}) no Google Flow...`
+      pushBatchActivity(batch, {
+        refId: nextRefId,
+        label: targetNode.label,
+        phase: 'generating',
+        message: isReconcile
+          ? 'Reconciliando resultado remoto incerto antes de qualquer reenvio...'
+          : `Gerando imagem (tentativa ${targetItem.attempts}/${targetItem.maxAttempts})...`,
+      })
+      this.addElapsedSlice(batch)
+      this.persistAndNotify(batch, graphRec.graph)
+
+      const requestId =
+        reconcileRequestId ?? `batch-${batch.batchId.slice(0, 12)}-${nextRefId}-a${targetItem.attempts}-${Date.now()}`
+      defaultAiStudioAsyncJobManager.clearRunCancellationFlag(runId)
+      const asyncJob = await defaultAiStudioAsyncJobManager.createOrResumeJob({
+        requestId,
+        ownerUserId,
+        projectId: batch.projectId,
+        runId,
+        toolName: 'flow_generate_image',
+        targetRefId: nextRefId,
+        initialStageLabel: isReconcile ? `Lote · Reconciliando ${targetNode.label}` : `Lote · Gerando ${targetNode.label}`,
+      })
+      targetItem.currentJobId = asyncJob.jobId
+      this.persistAndNotify(batch, graphRec.graph)
+
+      aiStudioRepository.updateRunStatus(runId, {
+        status: 'producing',
+        productionState: 'generating',
+        lastCheckpointStep: `batch_generating_${nextRefId}`,
+        errorMessage: null,
+      })
+
+      let execRes: Awaited<ReturnType<AtlasToolsExecutor['execute']>>
+      try {
+        execRes = await this.executor.execute(
           'flow_generate_image',
           {
             projectId: batch.projectId,
@@ -1030,161 +1340,227 @@ export class ReferenceBatchService {
           },
           { authenticatedUserId: ownerUserId, authVerified: true },
         )
+      } catch (err) {
+        if (!isReconcile) targetItem.attempts = Math.max(0, targetItem.attempts - 1)
+        lease?.release({ ok: false, category: 'unknown' })
+        throw err
+      }
 
-        const freshGraphAfterGen = aiStudioRepository.getVisualDependencyGraph(runId, ownerUserId)?.graph ?? graphRec.graph
-        this.addElapsedSlice(batch)
+      const freshGraphAfterGen = aiStudioRepository.getVisualDependencyGraph(runId, ownerUserId)?.graph ?? graphRec.graph
+      this.addElapsedSlice(batch)
 
-        if (execRes.status !== 'ok' && execRes.status !== 'accepted') {
-          const errCode = execRes.error?.code ?? 'GENERATION_FAILED'
-          const errMsg = execRes.error?.message ?? 'Falha ao gerar referência no Google Flow.'
-          const curJob = defaultAiStudioAsyncJobManager.getJob(asyncJob.jobId)
-          if (curJob && curJob.status !== 'failed' && curJob.status !== 'completed') {
-            await defaultAiStudioAsyncJobManager.failJob({
-              jobId: asyncJob.jobId,
-              errorCode: errCode,
-              errorMessage: errMsg,
-              providerJobId: execRes.jobId ?? curJob.providerJobId,
-            })
-          }
-          targetItem.providerJobId = execRes.jobId ?? targetItem.providerJobId
-          targetItem.lastError = `[${errCode}] ${errMsg}`
-
-          // Infraestrutura indisponível ANTES do envio (sessão FlowPilot ocupada por outra produção/perfil,
-          // serviço reiniciando, selftest transitório): nada foi gerado nem cobrado. Não consome tentativa,
-          // não é reprovação artística e o lote aguarda com backoff em vez de pular para a próxima referência.
-          if (isFlowPreDispatchTransientError(errCode)) {
-            targetItem.attempts = Math.max(0, targetItem.attempts - 1)
-            targetItem.infraRetries = (targetItem.infraRetries ?? 0) + 1
-            targetItem.failureKind = 'infrastructure'
-            targetItem.status = 'pending'
-            targetItem.updatedAt = new Date().toISOString()
-            if (targetItem.infraRetries <= this.maxInfraRetriesPerItem) {
-              const waitMs = Math.min(
-                this.infraRetryMaxDelayMs,
-                this.infraRetryBaseDelayMs * 2 ** (targetItem.infraRetries - 1),
-              )
-              batch.currentPhase = 'generating'
-              batch.currentStageLabel = `Google Flow ocupado ou indisponível (${errCode}) — aguardando ${Math.round(waitMs / 1000)}s para retomar "${targetNode.label}". Nenhuma tentativa consumida.`
-              pushBatchActivity(batch, {
-                refId: nextRefId,
-                label: targetNode.label,
-                phase: 'generating',
-                message: `Infraestrutura indisponível (${errCode}); nova tentativa automática em ${Math.round(waitMs / 1000)}s sem consumir tentativas.`,
-              })
-              this.persistAndNotify(batch, freshGraphAfterGen)
-              await this.sleepRespectingControl(waitMs, control)
-              continue
-            }
-            batch.status = 'paused'
-            batch.currentPhase = 'paused'
-            batch.currentRefId = null
-            batch.pausedAt = new Date().toISOString()
-            batch.errorMessage = `[${errCode}] ${errMsg}`
-            batch.currentStageLabel = `Lote pausado: o Google Flow/FlowPilot permaneceu indisponível (${errCode}). Nenhuma referência foi reprovada e nenhuma tentativa foi consumida — clique em Retomar quando a sessão estiver livre.`
-            this.persistAndNotify(batch, freshGraphAfterGen)
-            return
-          }
-          targetItem.failureKind = 'technical'
-
-          const isAccountOrModelPauseCode =
-            errCode === 'FLOW_IMAGE_MODEL_UNAVAILABLE' ||
-            errCode === 'FREE_MODALITY_UNAVAILABLE' ||
-            errCode === 'FREE_MODALITY_BECAME_PAID' ||
-            errCode === 'PROVIDER_COST_NOT_IDENTIFIED' ||
-            errCode === 'INSUFFICIENT_PROVIDER_BALANCE' ||
-            errCode === 'FLOW_SESSION_NOT_AUTHENTICATED' ||
-            errCode === 'FLOWPILOT_INCOMPATIBILITY_DETECTED'
-
-          targetItem.status = isAccountOrModelPauseCode ? 'pending' : 'failed'
-          targetItem.updatedAt = new Date().toISOString()
-
-          if (isAccountOrModelPauseCode) {
-            batch.status = 'paused'
-            batch.currentPhase = 'paused'
-            batch.currentRefId = null
-            batch.nextRefId = null
-            batch.nextRefLabel = null
-            batch.pausedAt = new Date().toISOString()
-            batch.errorMessage = `[${errCode}] ${errMsg}`
-            batch.currentStageLabel =
-              errCode === 'FREE_MODALITY_UNAVAILABLE' || errCode === 'FREE_MODALITY_BECAME_PAID'
-                ? `Modalidade gratuita indisponível/alterada — fila pausada sem consumir créditos: ${errMsg}`
-                : errCode === 'PROVIDER_COST_NOT_IDENTIFIED'
-                  ? `Custo real não confirmado pelo FlowPilot — fila pausada: ${errMsg}`
-                  : errCode === 'FLOW_IMAGE_MODEL_UNAVAILABLE'
-                    ? `Modelo indisponível na conta Google Flow: ${errMsg}`
-                    : `Lote pausado por erro de provedor: ${errMsg}`
-            this.persistAndNotify(batch, freshGraphAfterGen)
-            return
-          }
-
-          this.persistAndNotify(batch, freshGraphAfterGen)
-          continue
-        }
-
-        // Sucesso na geração + download + importação
+      if (execRes.status !== 'ok' && execRes.status !== 'accepted') {
+        const errCode = execRes.error?.code ?? 'GENERATION_FAILED'
+        const errMsg = execRes.error?.message ?? 'Falha ao gerar referência no Google Flow.'
+        const cls = classifyFlowError({ code: errCode, message: errMsg })
+        lease?.release({ ok: false, category: cls.category })
         const curJob = defaultAiStudioAsyncJobManager.getJob(asyncJob.jobId)
-        if (curJob && curJob.status !== 'completed') {
-          await defaultAiStudioAsyncJobManager.completeJob({
+        if (curJob && curJob.status !== 'failed' && curJob.status !== 'completed') {
+          await defaultAiStudioAsyncJobManager.failJob({
             jobId: asyncJob.jobId,
+            errorCode: errCode,
+            errorMessage: errMsg,
             providerJobId: execRes.jobId ?? curJob.providerJobId,
-            result: (execRes.data as Record<string, unknown>) ?? { status: 'ok' },
           })
         }
         targetItem.providerJobId = execRes.jobId ?? targetItem.providerJobId
-        batch.imagesGeneratedInBatch += 1
-        batch.creditsUsedInBatch = Number(
-          (batch.creditsUsedInBatch + (execRes.cost?.confirmedCredits ?? 0)).toFixed(4),
-        )
-        targetItem.updatedAt = new Date().toISOString()
-      }
+        targetItem.lastError = `[${errCode}] ${errMsg}`
+        targetItem.lastFailureCategory = cls.category
+        // Tentativa artística nunca é consumida por falha de infraestrutura ou técnica (só reprovação real do QC).
+        if (!isReconcile) targetItem.attempts = Math.max(0, targetItem.attempts - 1)
 
-      // Recarrega grafo após geração para decidir Modo Guiado vs Modo Autônomo (QC Visual real)
-      const latestGraphRec = aiStudioRepository.getVisualDependencyGraph(runId, ownerUserId)
-      const latestNode = latestGraphRec?.graph.nodes[nextRefId]
-      if (!latestGraphRec || !latestNode?.currentLocalPath || !latestNode.currentSha256) {
+        const isAccountOrModelPauseCode =
+          errCode === 'FLOW_IMAGE_MODEL_UNAVAILABLE' ||
+          errCode === 'FREE_MODALITY_UNAVAILABLE' ||
+          errCode === 'FREE_MODALITY_BECAME_PAID' ||
+          errCode === 'PROVIDER_COST_NOT_IDENTIFIED' ||
+          errCode === 'INSUFFICIENT_PROVIDER_BALANCE' ||
+          errCode === 'FLOW_SESSION_NOT_AUTHENTICATED' ||
+          errCode === 'FLOWPILOT_INCOMPATIBILITY_DETECTED' ||
+          (cls.permanent && cls.scope === 'provider')
+
+        if (isAccountOrModelPauseCode) {
+          // Bloqueador permanente do provedor/conta: pausa SÓ este lote com o motivo exato; outras produções seguem.
+          targetItem.failureKind = 'technical'
+          targetItem.status = 'pending'
+          targetItem.updatedAt = new Date().toISOString()
+          const stageLabel =
+            errCode === 'FREE_MODALITY_UNAVAILABLE' || errCode === 'FREE_MODALITY_BECAME_PAID'
+              ? `Modalidade gratuita indisponível/alterada — fila pausada sem consumir créditos: ${errMsg}`
+              : errCode === 'PROVIDER_COST_NOT_IDENTIFIED'
+                ? `Custo real não confirmado pelo FlowPilot — fila pausada: ${errMsg}`
+                : errCode === 'FLOW_IMAGE_MODEL_UNAVAILABLE'
+                  ? `Modelo indisponível na conta Google Flow: ${errMsg}`
+                  : `Lote pausado por bloqueador do provedor (${cls.userLabel}): ${errMsg}`
+          control.hardPause = {
+            pauseReason: 'needs_attention',
+            errorMessage: `[${errCode}] ${errMsg}`,
+            stageLabel,
+          }
+          control.pauseRequested = true
+          this.governor.cancelWaiting(runId)
+          return
+        }
+
+        if (cls.requiresReconciliation) {
+          // Resultado remoto incerto (timeout após envio, transporte, download): reconciliar com o MESMO requestId.
+          targetItem.failureKind = 'infrastructure'
+          targetItem.infraRetries = (targetItem.infraRetries ?? 0) + 1
+          targetItem.pendingReconcileRequestId = requestId
+          const waitMs = this.retryDelayMs(cls.category, targetItem.infraRetries)
+          targetItem.nextAttemptAt = new Date(Date.now() + waitMs).toISOString()
+          targetItem.status = 'pending'
+          targetItem.updatedAt = new Date().toISOString()
+          batch.transientFailuresRecovered = (batch.transientFailuresRecovered ?? 0) + 1
+          pushBatchActivity(batch, {
+            refId: nextRefId,
+            label: targetNode.label,
+            phase: 'generating',
+            message: `${cls.userLabel} (${errCode}); verificação automática em ${Math.round(waitMs / 1000)}s sem novo envio.`,
+          })
+          this.persistAndNotify(batch, freshGraphAfterGen)
+          return
+        }
+
+        if (cls.infrastructure && !cls.consumesTechnicalAttempt) {
+          // Infraestrutura indisponível (sessão ocupada, serviço fora, rate limit): nada foi gerado nem cobrado.
+          // Espera recuperável com backoff adaptativo; só pausa após indisponibilidade prolongada comprovada.
+          targetItem.infraRetries = (targetItem.infraRetries ?? 0) + 1
+          targetItem.failureKind = 'infrastructure'
+          targetItem.status = 'pending'
+          const waitMs = this.retryDelayMs(cls.category, targetItem.infraRetries)
+          const outageMs = this.noteInfraOutage(runId, waitMs)
+          targetItem.nextAttemptAt = new Date(Date.now() + waitMs).toISOString()
+          targetItem.updatedAt = new Date().toISOString()
+          batch.transientFailuresRecovered = (batch.transientFailuresRecovered ?? 0) + 1
+          if (outageMs > this.maxInfraOutageMs) {
+            control.hardPause = {
+              pauseReason: 'provider_unavailable',
+              errorMessage: `[${errCode}] ${errMsg}`,
+              stageLabel: `Lote pausado: o Google Flow/FlowPilot permaneceu indisponível por ${Math.round(outageMs / 60_000)} min (${errCode}). Nenhuma referência foi reprovada e nenhuma tentativa foi consumida.`,
+            }
+            control.pauseRequested = true
+            this.governor.cancelWaiting(runId)
+            return
+          }
+          batch.currentPhase = 'generating'
+          batch.currentStageLabel = `${cls.userLabel} (${errCode}) — retomada automática de "${targetNode.label}" em ${Math.round(waitMs / 1000)}s. Nenhuma tentativa consumida.`
+          pushBatchActivity(batch, {
+            refId: nextRefId,
+            label: targetNode.label,
+            phase: 'generating',
+            message: `Infraestrutura indisponível (${errCode}); nova tentativa automática em ${Math.round(waitMs / 1000)}s sem consumir tentativas.`,
+          })
+          this.persistAndNotify(batch, freshGraphAfterGen)
+          return
+        }
+
+        if (cls.consumesTechnicalAttempt && !cls.permanent) {
+          // Falha técnica recuperável (erro temporário do provedor, upload, resultado inexistente comprovado):
+          // retentativas técnicas limitadas e espaçadas, separadas das tentativas artísticas.
+          targetItem.technicalRetries = (targetItem.technicalRetries ?? 0) + 1
+          targetItem.pendingReconcileRequestId = null
+          if (targetItem.technicalRetries <= this.maxTechnicalRetriesPerItem) {
+            const waitMs = this.retryDelayMs(cls.category, targetItem.technicalRetries)
+            targetItem.failureKind = 'technical'
+            targetItem.status = 'pending'
+            targetItem.nextAttemptAt = new Date(Date.now() + waitMs).toISOString()
+            targetItem.updatedAt = new Date().toISOString()
+            batch.transientFailuresRecovered = (batch.transientFailuresRecovered ?? 0) + 1
+            pushBatchActivity(batch, {
+              refId: nextRefId,
+              label: targetNode.label,
+              phase: 'generating',
+              message: `${cls.userLabel} (${errCode}); retentativa técnica ${targetItem.technicalRetries}/${this.maxTechnicalRetriesPerItem} em ${Math.round(waitMs / 1000)}s.`,
+            })
+            this.persistAndNotify(batch, freshGraphAfterGen)
+            return
+          }
+        }
+
+        // Falha permanente do item (pedido inválido) ou retentativas técnicas esgotadas: bloqueador exato exibido.
+        targetItem.failureKind = 'technical'
         targetItem.status = 'failed'
-        targetItem.lastError = 'Imagem gerada não encontrada no grafo após importação.'
-        this.persistAndNotify(batch, latestGraphRec?.graph ?? null)
-        continue
-      }
-
-      if (batch.approvalMode === 'guided') {
-        targetItem.status = 'waiting_human_approval'
+        targetItem.pendingReconcileRequestId = null
         targetItem.updatedAt = new Date().toISOString()
-        batch.currentStageLabel = `"${latestNode.label}" gerada e importada (aguardando aprovação humana).`
-        this.persistAndNotify(batch, latestGraphRec.graph)
-        continue
+        this.persistAndNotify(batch, freshGraphAfterGen)
+        return
       }
 
-      // === MODO AUTÔNOMO: Inspeção Visual Multimodal Real (QC) ===
-      targetItem.status = 'qc_reviewing'
+      lease?.release({ ok: true })
+      this.infraOutageByRun.delete(runId)
+      // Sucesso na geração + download + importação
+      const curJob = defaultAiStudioAsyncJobManager.getJob(asyncJob.jobId)
+      if (curJob && curJob.status !== 'completed') {
+        await defaultAiStudioAsyncJobManager.completeJob({
+          jobId: asyncJob.jobId,
+          providerJobId: execRes.jobId ?? curJob.providerJobId,
+          result: (execRes.data as Record<string, unknown>) ?? { status: 'ok' },
+        })
+      }
+      if (isReconcile) {
+        // Reconciliação concluída com mídia recuperada: conta como a tentativa original (não duplica).
+        targetItem.attempts = Math.max(1, targetItem.attempts)
+      }
+      targetItem.pendingReconcileRequestId = null
+      targetItem.technicalRetries = 0
+      targetItem.providerJobId = execRes.jobId ?? targetItem.providerJobId
+      batch.imagesGeneratedInBatch += 1
+      batch.creditsUsedInBatch = Number(
+        (batch.creditsUsedInBatch + (execRes.cost?.confirmedCredits ?? 0)).toFixed(4),
+      )
       targetItem.updatedAt = new Date().toISOString()
-      batch.currentRefId = nextRefId
-      batch.currentPhase = 'qc_reviewing'
-      batch.currentStageLabel = `IA avaliando qualidade: "${latestNode.label}" (identidade, figurino, cenário e continuidade)...`
-      pushBatchActivity(batch, {
-        refId: nextRefId,
-        label: latestNode.label,
-        phase: 'qc_reviewing',
-        message: 'IA avaliando qualidade visual multimodal...',
-      })
-      aiStudioRepository.updateRunStatus(runId, {
-        status: 'producing',
-        productionState: 'generating',
-        lastCheckpointStep: `batch_qc_reviewing_${nextRefId}`,
-        errorMessage: null,
-      })
+    }
+
+    // Recarrega grafo após geração para decidir Modo Guiado vs Modo Autônomo (QC Visual real)
+    const latestGraphRec = aiStudioRepository.getVisualDependencyGraph(runId, ownerUserId)
+    const latestNode = latestGraphRec?.graph.nodes[nextRefId]
+    if (!latestGraphRec || !latestNode?.currentLocalPath || !latestNode.currentSha256) {
+      targetItem.status = 'failed'
+      targetItem.lastError = 'Imagem gerada não encontrada no grafo após importação.'
+      this.persistAndNotify(batch, latestGraphRec?.graph ?? null)
+      return
+    }
+
+    if (batch.approvalMode === 'guided') {
+      targetItem.status = 'waiting_human_approval'
+      targetItem.updatedAt = new Date().toISOString()
+      batch.currentStageLabel = `"${latestNode.label}" gerada e importada (aguardando aprovação humana).`
       this.persistAndNotify(batch, latestGraphRec.graph)
+      return
+    }
 
-      const project = projectRepository.get(batch.projectId)!
-      const projectRootDir = this.callbacks.ensureProjectWorkspaceFolder(project.id, runId)
-      const visualBible = aiStudioRepository.getLatestVisualBible(runId)
-      const artistProfile = project.channelId
-        ? aiStudioRepository.getArtistProfileByChannel(project.channelId, ownerUserId)
-        : null
+    // === MODO AUTÔNOMO: Inspeção Visual Multimodal Real (QC) — fora do slot do provedor ===
+    targetItem.status = 'qc_reviewing'
+    targetItem.updatedAt = new Date().toISOString()
+    batch.currentRefId = nextRefId
+    batch.currentPhase = 'qc_reviewing'
+    batch.currentStageLabel = `IA avaliando qualidade: "${latestNode.label}" (identidade, figurino, cenário e continuidade)...`
+    pushBatchActivity(batch, {
+      refId: nextRefId,
+      label: latestNode.label,
+      phase: 'qc_reviewing',
+      message: 'IA avaliando qualidade visual multimodal...',
+    })
+    aiStudioRepository.updateRunStatus(runId, {
+      status: 'producing',
+      productionState: 'generating',
+      lastCheckpointStep: `batch_qc_reviewing_${nextRefId}`,
+      errorMessage: null,
+    })
+    this.persistAndNotify(batch, latestGraphRec.graph)
 
-      const qcOutcome = await this.visualQc.evaluateReferenceImage({
+    const project = projectRepository.get(batch.projectId)!
+    const projectRootDir = this.callbacks.ensureProjectWorkspaceFolder(project.id, runId)
+    const visualBible = aiStudioRepository.getLatestVisualBible(runId)
+    const artistProfile = project.channelId
+      ? aiStudioRepository.getArtistProfileByChannel(project.channelId, ownerUserId)
+      : null
+
+    const releaseQc = await this.acquireQcSlot(control)
+    let qcOutcome: Awaited<ReturnType<ReferenceVisualQcEvaluator['evaluateReferenceImage']>>
+    try {
+      qcOutcome = await this.visualQc.evaluateReferenceImage({
         projectRootDir,
         runId,
         node: latestNode,
@@ -1195,148 +1571,192 @@ export class ReferenceBatchService {
         generatedSha256: latestNode.currentSha256,
         attemptNumber: Math.max(1, targetItem.attempts),
       })
+    } finally {
+      releaseQc()
+    }
 
-      // Preparar reparo automático de prompt e ingredientes se reprovada
-      const effectiveCorrectedPrompt =
-        qcOutcome.report.decision === 'rejected'
-          ? qcOutcome.correctedPrompt && qcOutcome.correctedPrompt.trim().length >= 30
-            ? qcOutcome.correctedPrompt.trim()
-            : buildFallbackPromptRepair(
-              latestNode.plannedPrompt || '',
-              qcOutcome.report.rejectionReasons,
-            )
-          : null
-      const shouldApplyPromptRepair =
-        qcOutcome.report.decision === 'rejected' &&
-        Boolean(effectiveCorrectedPrompt && effectiveCorrectedPrompt !== (latestNode.plannedPrompt || '').trim())
-
-      const needsFacialIngredientReinforcement =
-        qcOutcome.report.decision === 'rejected' &&
-        (qcOutcome.report.checkedCriteria.some(
-          (c) => c.category === 'facial_identity' && c.applicable && !c.passed,
-        ) ||
-          (qcOutcome.report.recommendedIngredientAdjustments ?? []).some((a) =>
-            /rosto|face|facial|identidade/i.test(a),
-          ))
-
-      // CRÍTICO (Anti-race-condition): Recarregar o grafo MAIS RECENTE do SQLite dentro da fila serializada
-      // para nunca sobrescrever aprovações/edições concorrentes feitas durante o tempo de execução do QC!
-      const { nextGraph, updatedNodeAfterQc, preservedHumanLock } = await withSerializedDbMutation(() => {
-        const freshGraphRec = aiStudioRepository.getVisualDependencyGraph(runId, ownerUserId) ?? latestGraphRec
-        const freshTarget = freshGraphRec.graph.nodes[nextRefId]
-        const wasLockedByHumanConcurrently = Boolean(
-          freshTarget?.visuallyApprovedByHuman && freshTarget?.lockedByHuman && freshTarget?.status === 'approved',
-        )
-        const evalRes = recordVisualQcEvaluationInGraph(freshGraphRec.graph, {
-          refId: nextRefId,
-          report: qcOutcome.report,
-          applyAutonomousApproval: true,
-          correctedPrompt: shouldApplyPromptRepair ? effectiveCorrectedPrompt : null,
-        })
-        aiStudioRepository.saveVisualDependencyGraph({
-          ownerUserId,
-          projectId: batch.projectId,
-          runId,
-          graph: evalRes.nextGraph,
-          flowProjectId: freshGraphRec.flowProjectId,
-          flowProjectTitle: freshGraphRec.flowProjectTitle,
-        })
-        aiStudioRepository.recordDecisionEvent({
-          ownerUserId,
-          projectId: batch.projectId,
-          runId,
-          targetKind: 'reference',
-          targetId: nextRefId,
-          decision: qcOutcome.report.decision === 'approved' ? 'approved' : 'rejected',
-          reason:
-            qcOutcome.report.decision === 'approved'
-              ? `QC Visual Multimodal (${qcOutcome.report.overallScore}/100) aprovou e travou para produção: ${qcOutcome.report.summary}`
-              : `QC Visual Multimodal reprovou (${qcOutcome.report.overallScore}/100): ${qcOutcome.report.rejectionReasons.join(' | ')}`,
-          diff: {
-            overallScore: qcOutcome.report.overallScore,
-            rejectionReasons: qcOutcome.report.rejectionReasons,
-            promptRepaired: shouldApplyPromptRepair,
-            facialReinforcementEnabled: needsFacialIngredientReinforcement,
-            preservedHumanLock: wasLockedByHumanConcurrently,
-            lockedForProduction: evalRes.updatedNode.lockedForProduction ?? false,
-            approvalSource: evalRes.updatedNode.approvalSource ?? null,
-          },
-          actor: 'delegated_ai',
-        })
-        return {
-          nextGraph: evalRes.nextGraph,
-          updatedNodeAfterQc: evalRes.updatedNode,
-          preservedHumanLock: wasLockedByHumanConcurrently,
-        }
-      })
-
-      targetItem.lastQcScore = qcOutcome.report.overallScore
+    // Falha do AVALIADOR (não da imagem): nada foi avaliado. Nunca aprova (fail-closed) e nunca regenera nem consome
+    // tentativa artística — a MESMA imagem é reavaliada depois com backoff; esgotado, pede revisão humana.
+    if (qcOutcome.report.evaluatorFailure) {
+      targetItem.qcEvaluatorFailures = (targetItem.qcEvaluatorFailures ?? 0) + 1
       targetItem.lastQcSummary = qcOutcome.report.summary
-      targetItem.lastQcRejectionReasons = qcOutcome.report.rejectionReasons
+      targetItem.lastFailureCategory = 'qc_evaluator_failure'
       targetItem.updatedAt = new Date().toISOString()
+      if (targetItem.qcEvaluatorFailures <= this.maxQcEvaluatorRetries) {
+        const waitMs = this.retryDelayMs('qc_evaluator_failure', targetItem.qcEvaluatorFailures)
+        targetItem.status = 'pending'
+        targetItem.nextAttemptAt = new Date(Date.now() + waitMs).toISOString()
+        targetItem.lastError = `Avaliador de QC indisponível (${qcOutcome.report.rejectionReasons.join('; ')}). Reavaliação automática da mesma imagem em ${Math.round(waitMs / 1000)}s.`
+        batch.transientFailuresRecovered = (batch.transientFailuresRecovered ?? 0) + 1
+      } else {
+        targetItem.status = 'waiting_human_approval'
+        targetItem.lastError = `Avaliador de QC indisponível após ${targetItem.qcEvaluatorFailures} tentativas: a imagem não foi avaliada e aguarda revisão humana.`
+      }
+      pushBatchActivity(batch, {
+        refId: nextRefId,
+        label: latestNode.label,
+        phase: 'qc_reviewing',
+        message: targetItem.lastError,
+      })
+      this.persistAndNotify(batch, latestGraphRec.graph)
+      return
+    }
+    targetItem.qcEvaluatorFailures = 0
 
-      const effectivelyApprovedNow =
-        updatedNodeAfterQc.status === 'approved' &&
-        (qcOutcome.report.decision === 'approved' || preservedHumanLock)
+    // Preparar reparo automático de prompt e ingredientes se reprovada
+    const effectiveCorrectedPrompt =
+      qcOutcome.report.decision === 'rejected'
+        ? qcOutcome.correctedPrompt && qcOutcome.correctedPrompt.trim().length >= 30
+          ? qcOutcome.correctedPrompt.trim()
+          : buildFallbackPromptRepair(
+            latestNode.plannedPrompt || '',
+            qcOutcome.report.rejectionReasons,
+          )
+        : null
+    const shouldApplyPromptRepair =
+      qcOutcome.report.decision === 'rejected' &&
+      Boolean(effectiveCorrectedPrompt && effectiveCorrectedPrompt !== (latestNode.plannedPrompt || '').trim())
 
-      if (effectivelyApprovedNow) {
-        targetItem.status = 'approved'
-        targetItem.lastError = null
-        targetItem.useFaceReinforcementOnRetry = false
-        const nextQueued = findNextQueuedRef(batch, nextGraph, nextRefId)
-        batch.nextRefId = nextQueued?.refId ?? null
-        batch.nextRefLabel = nextQueued?.label ?? null
-        batch.currentPhase = 'auto_approved'
-        batch.currentStageLabel = nextQueued
-          ? `Aprovada automaticamente pela IA (${qcOutcome.report.overallScore}/100) · Travada — iniciando próxima referência: "${nextQueued.label}"...`
-          : `Aprovada automaticamente pela IA (${qcOutcome.report.overallScore}/100) · Travada — finalizando verificação do lote...`
+    const needsFacialIngredientReinforcement =
+      qcOutcome.report.decision === 'rejected' &&
+      (qcOutcome.report.checkedCriteria.some(
+        (c) => c.category === 'facial_identity' && c.applicable && !c.passed,
+      ) ||
+        (qcOutcome.report.recommendedIngredientAdjustments ?? []).some((a) =>
+          /rosto|face|facial|identidade/i.test(a),
+        ))
+
+    // CRÍTICO (Anti-race-condition): Recarregar o grafo MAIS RECENTE do SQLite dentro da fila serializada
+    // para nunca sobrescrever aprovações/edições concorrentes feitas durante o tempo de execução do QC!
+    const { nextGraph, updatedNodeAfterQc, preservedHumanLock } = await withSerializedDbMutation(() => {
+      const freshGraphRec = aiStudioRepository.getVisualDependencyGraph(runId, ownerUserId) ?? latestGraphRec
+      const freshTarget = freshGraphRec.graph.nodes[nextRefId]
+      const wasLockedByHumanConcurrently = Boolean(
+        freshTarget?.visuallyApprovedByHuman && freshTarget?.lockedByHuman && freshTarget?.status === 'approved',
+      )
+      const evalRes = recordVisualQcEvaluationInGraph(freshGraphRec.graph, {
+        refId: nextRefId,
+        report: qcOutcome.report,
+        applyAutonomousApproval: true,
+        correctedPrompt: shouldApplyPromptRepair ? effectiveCorrectedPrompt : null,
+      })
+      aiStudioRepository.saveVisualDependencyGraph({
+        ownerUserId,
+        projectId: batch.projectId,
+        runId,
+        graph: evalRes.nextGraph,
+        flowProjectId: freshGraphRec.flowProjectId,
+        flowProjectTitle: freshGraphRec.flowProjectTitle,
+      })
+      aiStudioRepository.recordDecisionEvent({
+        ownerUserId,
+        projectId: batch.projectId,
+        runId,
+        targetKind: 'reference',
+        targetId: nextRefId,
+        decision: qcOutcome.report.decision === 'approved' ? 'approved' : 'rejected',
+        reason:
+          qcOutcome.report.decision === 'approved'
+            ? `QC Visual Multimodal (${qcOutcome.report.overallScore}/100) aprovou e travou para produção: ${qcOutcome.report.summary}`
+            : `QC Visual Multimodal reprovou (${qcOutcome.report.overallScore}/100): ${qcOutcome.report.rejectionReasons.join(' | ')}`,
+        diff: {
+          overallScore: qcOutcome.report.overallScore,
+          rejectionReasons: qcOutcome.report.rejectionReasons,
+          promptRepaired: shouldApplyPromptRepair,
+          facialReinforcementEnabled: needsFacialIngredientReinforcement,
+          preservedHumanLock: wasLockedByHumanConcurrently,
+          lockedForProduction: evalRes.updatedNode.lockedForProduction ?? false,
+          approvalSource: evalRes.updatedNode.approvalSource ?? null,
+        },
+        actor: 'delegated_ai',
+      })
+      return {
+        nextGraph: evalRes.nextGraph,
+        updatedNodeAfterQc: evalRes.updatedNode,
+        preservedHumanLock: wasLockedByHumanConcurrently,
+      }
+    })
+
+    targetItem.lastQcScore = qcOutcome.report.overallScore
+    targetItem.lastQcSummary = qcOutcome.report.summary
+    targetItem.lastQcRejectionReasons = qcOutcome.report.rejectionReasons
+    targetItem.updatedAt = new Date().toISOString()
+
+    const effectivelyApprovedNow =
+      updatedNodeAfterQc.status === 'approved' &&
+      (qcOutcome.report.decision === 'approved' || preservedHumanLock)
+
+    if (effectivelyApprovedNow) {
+      targetItem.status = 'approved'
+      targetItem.lastError = null
+      targetItem.nextAttemptAt = null
+      targetItem.useFaceReinforcementOnRetry = false
+      const nextQueued = findNextQueuedRef(batch, nextGraph, nextRefId)
+      batch.nextRefId = nextQueued?.refId ?? null
+      batch.nextRefLabel = nextQueued?.label ?? null
+      batch.currentPhase = 'auto_approved'
+      batch.currentStageLabel = nextQueued
+        ? `Aprovada automaticamente pela IA (${qcOutcome.report.overallScore}/100) · Travada — liberando dependentes e seguindo para "${nextQueued.label}"...`
+        : `Aprovada automaticamente pela IA (${qcOutcome.report.overallScore}/100) · Travada — finalizando verificação do lote...`
+      pushBatchActivity(batch, {
+        refId: nextRefId,
+        label: latestNode.label,
+        phase: 'auto_approved',
+        message: preservedHumanLock
+          ? `Aprovação humana preservada (QC IA: ${qcOutcome.report.overallScore}/100) — avançando automaticamente.`
+          : `Aprovada automaticamente pela IA (${qcOutcome.report.overallScore}/100) e travada para produção.`,
+      })
+    } else {
+      if (shouldApplyPromptRepair) {
+        targetItem.promptRevisedCount += 1
+      }
+      if (needsFacialIngredientReinforcement) {
+        targetItem.useFaceReinforcementOnRetry = true
+      }
+      const canAutoRetry = targetItem.attempts < targetItem.maxAttempts
+      if (canAutoRetry) {
+        targetItem.status = 'pending'
+        const repairNote = needsFacialIngredientReinforcement
+          ? 'Prompt e reforço facial ajustados para nova tentativa.'
+          : 'Prompt ajustado automaticamente para nova tentativa.'
+        targetItem.lastError = `Reprovada na tentativa ${targetItem.attempts} (${qcOutcome.report.rejectionReasons.join('; ')}). ${repairNote}`
+        batch.currentPhase = 'retrying_after_rejection'
+        batch.currentStageLabel = `Reprovada (${qcOutcome.report.overallScore}/100) — corrigindo e tentando novamente "${latestNode.label}" (${targetItem.attempts + 1}/${targetItem.maxAttempts})...`
         pushBatchActivity(batch, {
           refId: nextRefId,
           label: latestNode.label,
-          phase: 'auto_approved',
-          message: preservedHumanLock
-            ? `Aprovação humana preservada (QC IA: ${qcOutcome.report.overallScore}/100) — avançando automaticamente.`
-            : `Aprovada automaticamente pela IA (${qcOutcome.report.overallScore}/100) e travada para produção.`,
+          phase: 'retrying_after_rejection',
+          message: `Reprovada (${qcOutcome.report.overallScore}/100) — corrigindo e tentando novamente (${targetItem.attempts + 1}/${targetItem.maxAttempts}).`,
         })
       } else {
-        if (shouldApplyPromptRepair) {
-          targetItem.promptRevisedCount += 1
-        }
-        if (needsFacialIngredientReinforcement) {
-          targetItem.useFaceReinforcementOnRetry = true
-        }
-        const canAutoRetry = targetItem.attempts < targetItem.maxAttempts
-        if (canAutoRetry) {
-          targetItem.status = 'pending'
-          const repairNote = needsFacialIngredientReinforcement
-            ? 'Prompt e reforço facial ajustados para nova tentativa.'
-            : 'Prompt ajustado automaticamente para nova tentativa.'
-          targetItem.lastError = `Reprovada na tentativa ${targetItem.attempts} (${qcOutcome.report.rejectionReasons.join('; ')}). ${repairNote}`
-          batch.currentPhase = 'retrying_after_rejection'
-          batch.currentStageLabel = `Reprovada (${qcOutcome.report.overallScore}/100) — corrigindo e tentando novamente "${latestNode.label}" (${targetItem.attempts + 1}/${targetItem.maxAttempts})...`
-          pushBatchActivity(batch, {
-            refId: nextRefId,
-            label: latestNode.label,
-            phase: 'retrying_after_rejection',
-            message: `Reprovada (${qcOutcome.report.overallScore}/100) — corrigindo e tentando novamente (${targetItem.attempts + 1}/${targetItem.maxAttempts}).`,
-          })
-        } else {
-          targetItem.status = 'rejected'
-          targetItem.failureKind = 'qc_rejection'
-          targetItem.lastError = `Reprovada após ${targetItem.attempts} tentativa(s): ${qcOutcome.report.rejectionReasons.join(' | ')}`
-          batch.currentPhase = 'retrying_after_rejection'
-          batch.currentStageLabel = `QC Visual reprovou "${latestNode.label}" após ${targetItem.attempts} tentativa(s) — seguindo para próximas referências independentes.`
-          pushBatchActivity(batch, {
-            refId: nextRefId,
-            label: latestNode.label,
-            phase: 'waiting_human_approval',
-            message: `Reprovada após ${targetItem.attempts} tentativa(s) — exigirá revisão humana.`,
-          })
-        }
+        targetItem.status = 'rejected'
+        targetItem.failureKind = 'qc_rejection'
+        targetItem.lastFailureCategory = 'qc_rejection'
+        targetItem.lastError = `Reprovada após ${targetItem.attempts} tentativa(s): ${qcOutcome.report.rejectionReasons.join(' | ')}`
+        batch.currentPhase = 'retrying_after_rejection'
+        batch.currentStageLabel = `QC Visual reprovou "${latestNode.label}" após ${targetItem.attempts} tentativa(s) — seguindo para próximas referências independentes.`
+        pushBatchActivity(batch, {
+          refId: nextRefId,
+          label: latestNode.label,
+          phase: 'waiting_human_approval',
+          message: `Reprovada após ${targetItem.attempts} tentativa(s) — exigirá revisão humana.`,
+        })
       }
-
-      this.addElapsedSlice(batch)
-      this.persistAndNotify(batch, nextGraph)
     }
+
+    this.addElapsedSlice(batch)
+    this.persistAndNotify(batch, nextGraph)
+  }
+
+  /** Soma a janela de indisponibilidade contínua do provedor nesta produção (zerada a cada sucesso do lote). */
+  private noteInfraOutage(runId: string, waitMs: number): number {
+    const now = Date.now()
+    const cur = this.infraOutageByRun.get(runId)
+    if (!cur || now - cur.lastAtMs > Math.max(15 * 60_000, waitMs * 3)) {
+      this.infraOutageByRun.set(runId, { startedAtMs: now, lastAtMs: now })
+      return 0
+    }
+    cur.lastAtMs = now
+    return now - cur.startedAtMs
   }
 }

@@ -1,5 +1,14 @@
 import type { FlowAccountCapabilitiesSnapshot } from './flowAccountCapabilities'
 import {
+  buildSceneDistributionReportFromCounts,
+  type SceneDistributionReport,
+} from './sceneDistribution'
+export type { SceneDistributionReport } from './sceneDistribution'
+import {
+  auditCinematographyAndContinuity,
+  type StageSpatialMap,
+} from './cinematographyAndSpatialContinuity'
+import {
   auditLtx25CinematicPrompt,
   auditLtx25InstrumentalPrompt,
   hasDistantOrBackLipSyncFraming,
@@ -107,6 +116,8 @@ export interface StoryboardProductionEstimates {
   allFlowConfirmedFree: boolean
   hasUnknownFlowCost: boolean
   flowCostSummaryLabel: string
+  /** Relatório transparente da distribuição planejada × efetiva (ComfyUI vs B-roll por quantidade de cenas). */
+  distributionReport?: SceneDistributionReport | null
 }
 
 export interface StoryboardPlanningProgress {
@@ -211,6 +222,7 @@ export function validateStoryboardPlan(input: {
   format?: Exclude<AiStudioProductionFormat, 'ai_decides'>
   validReferenceIds?: Set<string>
   distinctiveMarks?: string[]
+  spatialMap?: StageSpatialMap | null
 }): StoryboardValidationReport {
   const issues: StoryboardValidationIssue[] = []
   const sorted = [...input.scenes].sort((a, b) => a.sceneNumber - b.sceneNumber || a.editStartSec - b.editStartSec)
@@ -576,6 +588,20 @@ export function validateStoryboardPlan(input: {
     }
   }
 
+  // Diretor de Fotografia + Continuidade Espacial + Ritmo Editorial Musical (Seções 2, 3 e 4)
+  const cinemaAudit = auditCinematographyAndContinuity({
+    scenes: sorted,
+    spatialMap: input.spatialMap ?? null,
+  })
+  for (const ci of cinemaAudit.issues) {
+    const duplicate = issues.some(
+      (existing) => existing.sceneNumber === ci.sceneNumber && existing.code === ci.code,
+    )
+    if (!duplicate) {
+      issues.push(ci)
+    }
+  }
+
   const errorCount = issues.filter((i) => i.severity === 'error').length
   const warningCount = issues.filter((i) => i.severity === 'warning').length
   const coverageOk = coverageGapSec <= 0.15 && overlapSec <= 0.1 && sorted.length > 0
@@ -613,6 +639,8 @@ export function computeStoryboardProductionEstimates(input: {
   imageModelId: string
   brollModelId: string
   accountCapabilities?: FlowAccountCapabilitiesSnapshot | null
+  requestedComfyScenePercent?: number | null
+  distributionNotes?: string[]
 }): StoryboardProductionEstimates {
   const vocal = input.scenes.filter((s) => s.category === 'VOCAL_PERFORMANCE')
   const instrumental = input.scenes.filter((s) => s.category === 'INSTRUMENTAL_PERFORMANCE')
@@ -693,6 +721,14 @@ export function computeStoryboardProductionEstimates(input: {
     flowCostSummaryLabel = `${totalEstimatedFlowCredits} créd. Google Flow (confirmado na conta)`
   }
 
+  const distributionReport = buildSceneDistributionReportFromCounts({
+    vocalScenes: vocal.length,
+    instrumentalScenes: instrumental.length,
+    brollScenes: broll.length,
+    requestedComfyPercent: input.requestedComfyScenePercent ?? null,
+    extraNotes: input.distributionNotes,
+  })
+
   return {
     totalScenes: input.scenes.length,
     vocalPerformanceCount: vocal.length,
@@ -716,5 +752,6 @@ export function computeStoryboardProductionEstimates(input: {
     allFlowConfirmedFree,
     hasUnknownFlowCost,
     flowCostSummaryLabel,
+    distributionReport,
   }
 }

@@ -74,13 +74,14 @@ export function StudioCreationWizardModal({
   const [sunoStyle, setSunoStyle] = useState('')
   const [projectFolderPath, setProjectFolderPath] = useState<string>('')
 
-  // Etapa B — Direção artística
+  // Etapa B — Direção artística e distribuição de cenas
   const [presentationStyle, setPresentationStyle] = useState<ArtisticDirectionPresetOption['id']>(
     savedDefaults.presentationStyle,
   )
   const [editorialFormat, setEditorialFormat] = useState<EditorialFormatChoice>(
     savedDefaults.editorialFormat,
   )
+  const [comfyScenePercent, setComfyScenePercent] = useState<number>(savedDefaults.comfyScenePercent)
   const [stageOptions, setStageOptions] = useState<StageDirectionOptions>(savedDefaults.stageOptions)
   const [aspectRatio, setAspectRatio] = useState<'16:9' | '9:16'>(savedDefaults.aspectRatio)
   const [customNotes, setCustomNotes] = useState('')
@@ -93,11 +94,18 @@ export function StudioCreationWizardModal({
     hub?.defaultImageModel || savedDefaults.imageModel,
   )
   const [brollModel, setBrollModel] = useState<string>(savedDefaults.brollModel)
+  const [flowModality, setFlowModality] = useState<'auto' | 'free_only' | 'allow_paid'>(
+    savedDefaults.flowModality,
+  )
   const [flowDownloadQuality, setFlowDownloadQuality] = useState<'original' | '1080p' | '4k'>(
     savedDefaults.flowDownloadQuality,
   )
+  const [lipsyncWorkflowPreset, setLipsyncWorkflowPreset] = useState<'ltx-2.5' | 'ltx-2.3'>(
+    savedDefaults.lipsyncWorkflowPreset,
+  )
   const [useNetworkVolume, setUseNetworkVolume] = useState<boolean>(savedDefaults.useNetworkVolume)
   const [autoTemporaryPod, setAutoTemporaryPod] = useState<boolean>(savedDefaults.autoTemporaryPod)
+  const [preferredGpuId, setPreferredGpuId] = useState<string>(savedDefaults.preferredGpuId)
   const [agentProviders, setAgentProviders] = useState<{
     antigravityReady: boolean
     antigravityNote: string
@@ -211,6 +219,19 @@ export function StudioCreationWizardModal({
     [availableVideoModels, brollModel],
   )
 
+  const operationalLtxVersions = useMemo(
+    () => (hub?.ltxVersions ?? []).filter((v) => v.operational),
+    [hub?.ltxVersions],
+  )
+  const selectedLtxVersion = useMemo(
+    () =>
+      operationalLtxVersions.find((v) => v.preset === lipsyncWorkflowPreset) ??
+      operationalLtxVersions[0] ??
+      null,
+    [operationalLtxVersions, lipsyncWorkflowPreset],
+  )
+  const brollScenePercent = 100 - comfyScenePercent
+
   const hasPaidSelection =
     selectedImageOption?.pricingStatus === 'confirmed_paid' ||
     selectedVideoOption?.pricingStatus === 'confirmed_paid' ||
@@ -258,9 +279,13 @@ export function StudioCreationWizardModal({
           aiOrchestrator,
           imageModel,
           brollModel,
+          flowModality,
           flowDownloadQuality,
+          lipsyncWorkflowPreset,
+          comfyScenePercent,
           useNetworkVolume,
           autoTemporaryPod,
+          preferredGpuId,
           autonomyLevel,
         })
       }
@@ -280,6 +305,13 @@ export function StudioCreationWizardModal({
         aspectRatio,
         imageModel,
         brollModel,
+        lipsyncWorkflowPreset,
+        comfyScenePercent,
+        flowModality,
+        flowDownloadQuality,
+        useNetworkVolume,
+        autoTemporaryPod,
+        preferredGpuId: preferredGpuId || null,
         autonomyLevel,
       })
 
@@ -628,6 +660,69 @@ export function StudioCreationWizardModal({
             </div>
           </div>
 
+          {/* Distribuição personalizada de cenas por QUANTIDADE DE CENAS (0%..100%, soma sempre 100%) */}
+          <div
+            data-testid="scene-distribution-control"
+            className="rounded-xl border border-border-soft bg-elevated/45 p-4"
+          >
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Sliders className="h-4 w-4 text-accent" />
+                <h3 className="text-xs font-semibold text-text">
+                  Distribuição de cenas (por quantidade de cenas)
+                </h3>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {([100, 80, 60, 50, 0] as const).map((pct) => (
+                  <button
+                    key={pct}
+                    type="button"
+                    onClick={() => setComfyScenePercent(pct)}
+                    className={`rounded-md border px-2 py-0.5 text-[10px] font-medium tabular-nums transition-colors ${
+                      comfyScenePercent === pct
+                        ? 'border-accent bg-accent-subtle text-accent'
+                        : 'border-border-soft bg-input/60 text-muted hover:text-text'
+                    }`}
+                  >
+                    {pct}% / {100 - pct}%
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 text-xs">
+              <div className="rounded-lg border border-border-soft bg-input/60 px-3 py-2">
+                <div className="text-[10px] text-muted">LipSync + Banda — ComfyUI ({lipsyncWorkflowPreset.toUpperCase()})</div>
+                <div className="mt-0.5 text-sm font-semibold tabular-nums text-accent">
+                  {comfyScenePercent}% das cenas
+                </div>
+              </div>
+              <div className="rounded-lg border border-border-soft bg-input/60 px-3 py-2 text-right">
+                <div className="text-[10px] text-muted">B-roll — Google Flow / Veo</div>
+                <div className="mt-0.5 text-sm font-semibold tabular-nums text-warning">
+                  {brollScenePercent}% das cenas
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-3">
+              <input
+                type="range"
+                min={0}
+                max={100}
+                step={5}
+                value={comfyScenePercent}
+                aria-label="Percentual de cenas ComfyUI LipSync + Banda"
+                onChange={(e) => setComfyScenePercent(Number(e.target.value))}
+                className="w-full accent-accent"
+              />
+            </div>
+
+            <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
+              A proporção é calculada sobre a <strong className="text-text">quantidade total de cenas</strong> identificada automaticamente na análise musical (ex.: 40 cenas em 60%/40% → 24 ComfyUI / 16 B-roll). A divisão interna entre cantor e banda é automática e o Atlas nunca força canto em trechos instrumentais.
+            </p>
+          </div>
+
           {selectedPreset.supportsStageOptions ? (
             <div className="rounded-xl border border-border-soft bg-elevated/40 p-3.5">
               <div className="mb-2.5 text-xs font-semibold text-text">
@@ -836,6 +931,37 @@ export function StudioCreationWizardModal({
               </div>
             </div>
 
+            {/* Modalidade de custo do Google Flow */}
+            <div className="mt-4">
+              <div className="mb-1.5 text-xs font-medium text-text">Modalidade de geração no Google Flow</div>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    ['auto', 'Automática da conta', 'Usa a modalidade confirmada do modelo escolhido'],
+                    ['free_only', 'Somente gratuita (0 créd.)', 'Pausa se o modelo passar a cobrar créditos'],
+                    ['allow_paid', 'Permitir paga', 'Autoriza modelos pagos conforme tarifa da conta'],
+                  ] as const
+                ).map(([mod, title, desc]) => {
+                  const active = flowModality === mod
+                  return (
+                    <button
+                      key={mod}
+                      type="button"
+                      onClick={() => setFlowModality(mod)}
+                      className={`rounded-lg border p-2.5 text-left transition-colors ${
+                        active
+                          ? 'border-accent bg-accent-subtle/40'
+                          : 'border-border-soft bg-input/60 hover:border-border'
+                      }`}
+                    >
+                      <div className="text-xs font-semibold text-text">{title}</div>
+                      <div className="mt-0.5 text-[10px] text-muted">{desc}</div>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+
             {/* Qualidade de download */}
             <div className="mt-4">
               <div className="mb-1.5 text-xs font-medium text-text">Qualidade de download dos vídeos</div>
@@ -868,17 +994,102 @@ export function StudioCreationWizardModal({
             </div>
           </div>
 
-          {/* ComfyUI LTX-2.5 — Performance Cantor e Banda */}
+          {/* ComfyUI LTX — Seleção individual LTX-2.3 ou LTX-2.5 por produção */}
           <div className="rounded-xl border border-border-soft bg-elevated/40 p-4">
             <div className="mb-2 flex items-center justify-between gap-2">
               <h3 className="text-xs font-semibold text-text">
-                ComfyUI LTX-2.5 — Performance Vocal e Banda
+                ComfyUI LTX — Performance Vocal e Banda
               </h3>
-              <StudioStatusBadge compact label="LTX-2.5 IA2V oficial" tone="info" />
+              <StudioStatusBadge
+                compact
+                label={`${lipsyncWorkflowPreset.toUpperCase()} IA2V (sem fallback)`}
+                tone="info"
+              />
             </div>
             <p className="mb-3 text-[11px] text-muted">
-              Usado automaticamente para cenas de canto sincronizado (LipSync) e performance instrumental da banda.
+              Escolha a versão LTX desta produção. Cada versão usa seu próprio workflow, modelos, Docker, GPUs compatíveis e prompts — sem fallback silencioso e sem alterar produções existentes.
             </p>
+
+            <div className="mb-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {(operationalLtxVersions.length > 0
+                ? operationalLtxVersions
+                : [
+                    {
+                      preset: 'ltx-2.5' as const,
+                      label: 'LTX-2.5 IA2V (Padrão)',
+                      shortLabel: 'LTX-2.5',
+                      description: '22B Distilled INT8 · 6 modelos (~41,8 GiB) · requer HF_TOKEN.',
+                      modelsTotalGib: 41.82,
+                      requiresGatedHfToken: true,
+                      compatibleGpus: ['NVIDIA RTX PRO 4500 Blackwell', 'NVIDIA RTX 6000 Ada Generation'],
+                      isDefault: true,
+                    },
+                    {
+                      preset: 'ltx-2.3' as const,
+                      label: 'LTX-2.3 IA2V (22B FP8 + LoRAs)',
+                      shortLabel: 'LTX-2.3',
+                      description: '22B Dev FP8 · 5 modelos (~43,0 GiB) · modelos públicos.',
+                      modelsTotalGib: 42.96,
+                      requiresGatedHfToken: false,
+                      compatibleGpus: ['NVIDIA RTX PRO 4500 Blackwell', 'NVIDIA RTX 6000 Ada Generation'],
+                      isDefault: false,
+                    },
+                  ]
+              ).map((ver) => {
+                const active = lipsyncWorkflowPreset === ver.preset
+                return (
+                  <button
+                    key={ver.preset}
+                    type="button"
+                    data-testid={`select-ltx-${ver.preset}`}
+                    onClick={() => setLipsyncWorkflowPreset(ver.preset)}
+                    className={`rounded-xl border p-3 text-left transition-colors ${
+                      active
+                        ? 'border-accent bg-accent-subtle/45'
+                        : 'border-border-soft bg-input/60 hover:border-border'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-text">{ver.label}</span>
+                      <StudioStatusBadge
+                        compact
+                        label={ver.isDefault ? 'Padrão' : 'Operacional'}
+                        tone={active ? 'active' : 'neutral'}
+                      />
+                    </div>
+                    <p className="mt-1 text-[11px] leading-snug text-muted">{ver.description}</p>
+                    <div className="mt-1.5 text-[10px] text-muted-2">
+                      {ver.modelsTotalGib} GiB · {ver.requiresGatedHfToken ? 'HF_TOKEN obrigatório' : 'Modelos públicos'}
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
+
+            <div className="mb-3">
+              <label className="mb-1 block text-xs font-medium text-text">
+                GPU preferencial (RunPod, opcional)
+              </label>
+              <select
+                value={preferredGpuId}
+                onChange={(e) => setPreferredGpuId(e.target.value)}
+                className="h-9 w-full rounded-lg border border-border-soft bg-input px-3 text-xs text-text focus:border-accent"
+              >
+                <option value="">Automática (melhor GPU compatível disponível)</option>
+                {(
+                  selectedLtxVersion?.compatibleGpus ?? [
+                    'NVIDIA RTX PRO 4500 Blackwell',
+                    'NVIDIA RTX PRO 4500 Blackwell Server Edition',
+                    'NVIDIA RTX 6000 Ada Generation',
+                  ]
+                ).map((gpu) => (
+                  <option key={gpu} value={gpu}>
+                    {gpu}
+                  </option>
+                ))}
+              </select>
+            </div>
+
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border-soft bg-input/60 p-3 text-xs">
                 <input
@@ -890,7 +1101,7 @@ export function StudioCreationWizardModal({
                 <span>
                   <span className="block font-medium text-text">Utilizar Network Volume persistente</span>
                   <span className="block text-[11px] text-muted">
-                    Mantém checkpoints LTX-2.5 armazenados no RunPod para inicialização rápida.
+                    Mantém checkpoints {lipsyncWorkflowPreset.toUpperCase()} armazenados no RunPod para inicialização rápida.
                   </span>
                 </span>
               </label>
@@ -904,7 +1115,7 @@ export function StudioCreationWizardModal({
                 <span>
                   <span className="block font-medium text-text">Gerenciamento automático de Pod temporário</span>
                   <span className="block text-[11px] text-muted">
-                    Sobe GPU sob demanda para o lote e encerra automaticamente ao finalizar.
+                    Sobe GPU sob demanda após autorização e encerra automaticamente ao finalizar.
                   </span>
                 </span>
               </label>
@@ -995,14 +1206,25 @@ export function StudioCreationWizardModal({
               <div>
                 <dt className="text-[11px] text-muted">Vídeo B-roll / Performance</dt>
                 <dd className="font-medium text-text">
-                  {brollModel || 'Automático Veo'} · ComfyUI LTX-2.5
+                  {brollModel || 'Automático Veo'} · ComfyUI {lipsyncWorkflowPreset.toUpperCase()}
                 </dd>
               </div>
               <div>
-                <dt className="text-[11px] text-muted">Proporção e qualidade</dt>
+                <dt className="text-[11px] text-muted">Distribuição de cenas</dt>
+                <dd className="font-medium tabular-nums text-text">
+                  {comfyScenePercent}% ComfyUI (LipSync + Banda) · {brollScenePercent}% B-roll (Flow/Veo)
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[11px] text-muted">Proporção, qualidade e modalidade</dt>
                 <dd className="font-medium text-text">
                   {aspectRatio} ·{' '}
-                  {flowDownloadQuality === 'original' ? '720p Original' : flowDownloadQuality.toUpperCase()}
+                  {flowDownloadQuality === 'original' ? '720p Original' : flowDownloadQuality.toUpperCase()} ·{' '}
+                  {flowModality === 'free_only'
+                    ? 'Flow gratuito'
+                    : flowModality === 'allow_paid'
+                      ? 'Flow pago autorizado'
+                      : 'Flow automático'}
                 </dd>
               </div>
               <div>

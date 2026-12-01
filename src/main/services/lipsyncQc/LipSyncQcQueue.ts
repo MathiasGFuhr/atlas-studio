@@ -3,6 +3,7 @@ import path from 'node:path'
 import {
   classifyLipSyncMeasurement,
   lipSyncQcCacheKey,
+  lipSyncQcProfileForModel,
   type LipSyncQcCalibrationProfile,
   type LipSyncQcEvaluation,
   type LipSyncQcMode,
@@ -33,6 +34,8 @@ export interface LipSyncQcJob {
   videoPath: string
   referenceAudioPath: string
   referenceAudioOffsetSec: number
+  /** Modelo que gerou o vídeo (ex.: 'ltx-2.5', 'ltx-2.3'); decide se o perfil calibrado se aplica. */
+  videoModel?: string | null
   enqueuedAtIso: string
   attempts: number
 }
@@ -143,6 +146,7 @@ export class LipSyncQcQueue {
 
   private async evaluate(job: LipSyncQcJob): Promise<LipSyncQcEvaluation> {
     const nowIso = (this.opts.now?.() ?? new Date()).toISOString()
+    const profile = lipSyncQcProfileForModel(this.opts.profile, job.videoModel)
     let videoSha: string
     let audioSha: string
     try {
@@ -154,10 +158,10 @@ export class LipSyncQcQueue {
         status: 'evaluator_failed',
         error: `Arquivo de entrada inacessível: ${err instanceof Error ? err.message : String(err)}`,
       }
-      return classifyLipSyncMeasurement({ output, profile: this.opts.profile, mode: this.opts.mode, nowIso })
+      return classifyLipSyncMeasurement({ output, profile, mode: this.opts.mode, nowIso })
     }
     const cached = this.readCache(videoSha, audioSha)
-    if (cached) return classifyLipSyncMeasurement({ output: cached, profile: this.opts.profile, mode: this.opts.mode, nowIso })
+    if (cached) return classifyLipSyncMeasurement({ output: cached, profile, mode: this.opts.mode, nowIso })
     const output = await this.runner(
       {
         videoPath: job.videoPath,
@@ -168,7 +172,7 @@ export class LipSyncQcQueue {
       { workDir: this.workDir },
     )
     if (output.status === 'measured') this.writeCache(output)
-    return classifyLipSyncMeasurement({ output, profile: this.opts.profile, mode: this.opts.mode, nowIso })
+    return classifyLipSyncMeasurement({ output, profile, mode: this.opts.mode, nowIso })
   }
 
   private cacheFile(videoSha: string, audioSha: string): string {

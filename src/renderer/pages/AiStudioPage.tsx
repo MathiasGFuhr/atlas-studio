@@ -47,19 +47,47 @@ export function AiStudioPage() {
     }
   }, [api, notify])
 
+  const loadRunInFlightRef = useRef<Promise<void> | null>(null)
+  const pendingEventRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
   const loadRun = useCallback(
     async (id: string, opts?: { silent?: boolean }) => {
+      // Single-flight em polling silencioso: evita empilhar chamadas IPC redundantes durante picos de carga.
+      if (opts?.silent && loadRunInFlightRef.current) {
+        return loadRunInFlightRef.current
+      }
       if (!opts?.silent) setLoading(true)
+      const job = (async () => {
+        try {
+          setSnapshot(await api.aiStudio.getWorkspace(id))
+        } catch (err) {
+          notify(err instanceof Error ? err.message : String(err), 'error')
+          if (!opts?.silent) setSnapshot(null)
+        } finally {
+          if (!opts?.silent) setLoading(false)
+        }
+      })()
+      loadRunInFlightRef.current = job
       try {
-        setSnapshot(await api.aiStudio.getWorkspace(id))
-      } catch (err) {
-        notify(err instanceof Error ? err.message : String(err), 'error')
-        if (!opts?.silent) setSnapshot(null)
+        await job
       } finally {
-        if (!opts?.silent) setLoading(false)
+        if (loadRunInFlightRef.current === job) {
+          loadRunInFlightRef.current = null
+        }
       }
     },
     [api, notify],
+  )
+
+  const scheduleCoalescedRunRefresh = useCallback(
+    (id: string) => {
+      if (pendingEventRefreshTimerRef.current) return
+      pendingEventRefreshTimerRef.current = setTimeout(() => {
+        pendingEventRefreshTimerRef.current = null
+        void loadRun(id, { silent: true })
+      }, 220)
+    },
+    [loadRun],
   )
 
   const syncRun = useCallback(
@@ -94,14 +122,14 @@ export function AiStudioPage() {
   useEffect(() => {
     const offRun = api.aiStudio.onRunUpdated((ev) => {
       if (runId && ev.runId === runId) {
-        void loadRun(runId, { silent: true })
+        scheduleCoalescedRunRefresh(runId)
       } else if (!runId) {
         void loadHub()
       }
     })
     const offJob = api.aiStudio.onAsyncJobUpdated((ev) => {
       if (runId && ev.runId === runId) {
-        void loadRun(runId, { silent: true })
+        scheduleCoalescedRunRefresh(runId)
         if (ev.status === 'failed') {
           notify(ev.stageLabel || 'Falha durante a geração de mídia.', 'error')
         } else if (ev.status === 'completed') {
@@ -112,8 +140,12 @@ export function AiStudioPage() {
     return () => {
       offRun()
       offJob()
+      if (pendingEventRefreshTimerRef.current) {
+        clearTimeout(pendingEventRefreshTimerRef.current)
+        pendingEventRefreshTimerRef.current = null
+      }
     }
-  }, [api, runId, loadHub, loadRun, notify])
+  }, [api, runId, loadHub, scheduleCoalescedRunRefresh, notify])
 
   // Atualização contínua automática somente enquanto houver processamento ativo
   const hasActiveAsyncWork = Boolean(
@@ -136,9 +168,23 @@ export function AiStudioPage() {
   useEffect(() => {
     if (!runId || !hasActiveAsyncWork) return
     const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return
       void loadRun(runId, { silent: true })
-    }, 2500)
-    return () => clearInterval(timer)
+    }, 3000)
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        void loadRun(runId, { silent: true })
+      }
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange)
+    }
+    return () => {
+      clearInterval(timer)
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange)
+      }
+    }
   }, [runId, hasActiveAsyncWork, loadRun])
 
   async function handleCreateRun(input: AiStudioIpcCreateRunInput) {

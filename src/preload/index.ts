@@ -1324,11 +1324,18 @@ const api = {
       temporaryPodGpuAllowlist?: string[]
       terminateTemporaryPodOnFinish?: boolean
       useNetworkVolume?: boolean
+      priority?: 'manual' | 'batch' | 'background'
+      requestNewVersion?: boolean
     }) =>
       ipcRenderer.invoke(IPC.aiStudio.enqueueGeneration, input) as Promise<{
         queuedTaskId: string
         requestId: string
         queue: 'flow_image' | 'flow_video' | 'comfy_lipsync'
+        attachedToExisting?: boolean
+        status?: 'queued' | 'already_in_progress' | 'scheduled_new_version'
+        priority?: 'manual' | 'batch' | 'background'
+        coexistingWithBatch?: boolean
+        message?: string
       }>,
     enqueueLipsyncBatch: (input: {
       runId: string
@@ -1340,13 +1347,36 @@ const api = {
       useNetworkVolume?: boolean
       networkVolumeId?: string
       dataCenterIds?: string[]
+      workflowPreset?: 'ltx-2.3' | 'ltx-2.5'
+      priority?: number
+      confirmPaidGpuCost?: boolean
     }) =>
       ipcRenderer.invoke(IPC.aiStudio.enqueueLipsyncBatch, input) as Promise<{
         queuedTaskId: string
         batchRequestId: string
         sceneCount: number
         queue: 'flow_image' | 'flow_video' | 'comfy_lipsync'
+        workflowPreset?: 'ltx-2.3' | 'ltx-2.5'
       }>,
+    getFactoryStatus: () => ipcRenderer.invoke(IPC.aiStudio.getFactoryStatus),
+    getStorageOverview: () => ipcRenderer.invoke(IPC.aiStudio.getStorageOverview),
+    getOperationalDiagnostics: (filter?: { runId?: string; sceneId?: string; jobId?: string; limit?: number }) =>
+      ipcRenderer.invoke(IPC.aiStudio.getOperationalDiagnostics, filter ?? {}),
+    getProductionFinalReport: (runId: string) =>
+      ipcRenderer.invoke(IPC.aiStudio.getProductionFinalReport, { runId }),
+    listSceneAssetVersions: (input: {
+      runId: string
+      sceneNumber: number
+      assetRole: 'frame_image' | 'lipsync_video' | 'broll_video'
+    }) => ipcRenderer.invoke(IPC.aiStudio.listSceneAssetVersions, input),
+    selectSceneAssetVersion: (input: { runId: string; assetId: string; syncTimeline?: boolean }) =>
+      ipcRenderer.invoke(IPC.aiStudio.selectSceneAssetVersion, input),
+    previewLocalizedInvalidation: (input: Record<string, unknown>) =>
+      ipcRenderer.invoke(IPC.aiStudio.previewLocalizedInvalidation, input),
+    setComfyQueuePriority: (input: { itemId: string; priority: number }) =>
+      ipcRenderer.invoke(IPC.aiStudio.setComfyQueuePriority, input),
+    cancelComfyQueueItem: (input: { itemId: string }) =>
+      ipcRenderer.invoke(IPC.aiStudio.cancelComfyQueueItem, input) as Promise<{ cancelled: boolean }>,
     preparePerformanceBatch: (runId: string) =>
       ipcRenderer.invoke(IPC.aiStudio.preparePerformanceBatch, { runId }) as Promise<AiStudioPerformanceBatchPlan>,
     enqueueAllPerformances: (input: {

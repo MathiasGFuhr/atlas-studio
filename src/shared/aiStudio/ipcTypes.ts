@@ -5,6 +5,7 @@ import type {
   AiStudioCostLedgerEntry,
   AiStudioGenerationReferenceAuditRecord,
   AiStudioMemoryItem,
+  AiStudioProductionConfig,
   AiStudioProductionFormat,
   AiStudioProductionState,
   AiStudioRun,
@@ -26,6 +27,9 @@ import type {
 } from './types'
 import type { VisualDependencyGraphState } from './visualDependencyEngine'
 import type { ArtistIdentityReadinessReport } from './artistIdentityContinuity'
+import type { LtxVersionCatalogEntry } from './ltxVersionCatalog'
+import type { OperationalDiagnosticRecord } from './operationalDiagnostics'
+export type { LtxVersionCatalogEntry } from './ltxVersionCatalog'
 export type {
   AiStudioFlowImageModelOption,
   AiStudioIpcFlowImageModelsResponse,
@@ -197,6 +201,18 @@ export interface ReferenceBatchItemState {
   infraRetries?: number
   /** Natureza da última falha: infraestrutura nunca é reprovação artística do QC. */
   failureKind?: 'infrastructure' | 'qc_rejection' | 'technical' | null
+  /** Categoria da última falha (taxonomia única do Flow: session_busy, rate_limit, remote_result_uncertain…). */
+  lastFailureCategory?: string | null
+  /** Próxima tentativa automática (backoff adaptativo persistido; sobrevive a reinicializações). */
+  nextAttemptAt?: string | null
+  /** Retentativas técnicas (upload, erro temporário do provedor) — nunca consomem tentativas artísticas. */
+  technicalRetries?: number
+  /** requestId de um envio com resultado remoto incerto: reconciliar com ESTE id antes de qualquer reenvio. */
+  pendingReconcileRequestId?: string | null
+  /** Falhas do avaliador de QC (infraestrutura): reavaliar a MESMA imagem, sem regenerar. */
+  qcEvaluatorFailures?: number
+  /** Geração manual em andamento para este alvo (o lote não reenvia enquanto isso). */
+  externallyClaimed?: boolean
   updatedAt: string
 }
 
@@ -234,6 +250,12 @@ export interface ReferenceBatchRecord {
   finishedAt: string | null
   errorMessage: string | null
   recentActivity?: ReferenceBatchActivityEntry[]
+  /** Referências em processamento simultâneo (geração, fila do provedor ou QC) — pipeline paralela. */
+  inFlightRefIds?: string[]
+  /** Falhas transitórias recuperadas automaticamente neste lote (sem intervenção do usuário). */
+  transientFailuresRecovered?: number
+  /** Motivo da pausa: distingue pausa do usuário de interrupção por reinicialização (retomável sozinha). */
+  pauseReason?: 'user' | 'restart_interrupted' | 'provider_unavailable' | 'needs_attention' | null
   updatedAt: string
 }
 
@@ -495,6 +517,10 @@ export interface SceneFrameBatchRecord {
   autonomousAdvancerOwned?: boolean
   /** Rodadas de retomada automática já feitas (limite fixo, sem laço infinito). */
   autonomousResumeRounds?: number
+  /** Motivo da pausa: distingue pausa explícita do usuário de interrupção por reinício ou indisponibilidade. */
+  pauseReason?: 'user' | 'restart_interrupted' | 'provider_unavailable' | 'needs_attention' | null
+  /** Falhas transitórias recuperadas automaticamente neste lote sem intervenção humana. */
+  transientFailuresRecovered?: number
 }
 
 export interface AiStudioProductionConsumptionSummary {
@@ -560,6 +586,38 @@ export interface AiStudioIpcRunSummary {
   } | null
   activeJobsCount: number
   editorProjectId: string | null
+  /** Progresso REAL calculado exclusivamente de estados e mídias persistidos no banco (Seção 8). */
+  progress?: {
+    overallPercent: number
+    stageSummary: string
+    refsApproved: number
+    refsTotal: number
+    framesDone: number
+    framesTotal: number
+    brollDone: number
+    brollTotal: number
+    performancesDone: number
+    performancesTotal: number
+    qcApprovedCount: number
+    qcRejectedCount: number
+    qcPendingCount: number
+    exportStatus: 'none' | 'preview_only' | 'final_ready'
+    finalMp4Path: string | null
+  }
+  /** Tempo decorrido real desde o início da produção (segundos). */
+  elapsedSec?: number
+  /** Posição real nas filas globais persistentes (Flow / ComfyUI). */
+  queuePosition?: {
+    flowImageRank: number | null
+    flowVideoRank: number | null
+    comfyRank: number | null
+    comfyItemId: string | null
+    comfyPriority: number | null
+  }
+  /** Bloqueadores reais identificados no estado persistido. */
+  blockers?: string[]
+  /** Diagnósticos estruturados correlacionados a esta produção (infra vs QC artístico). */
+  diagnostics?: OperationalDiagnosticRecord[]
 }
 
 export interface AiStudioIpcHubData {
@@ -568,6 +626,17 @@ export interface AiStudioIpcHubData {
   artists: Array<{ id: string; name: string; hasPermanentIdentity: boolean }>
   /** Modelo padrão de geração de imagens configurado nas Configurações do Atlas. */
   defaultImageModel?: string
+  /** Versões LTX efetivamente operacionais para escolha individual por produção (LTX-2.3 / LTX-2.5). */
+  ltxVersions?: LtxVersionCatalogEntry[]
+  /** Saúde real do volume de armazenamento padrão (Seção 10). */
+  storagePreflight?: {
+    targetDir: string
+    driveLetter: string | null
+    freeGb: number | null
+    totalGb: number | null
+    status: 'healthy' | 'warning_low_space' | 'critical_insufficient'
+    warningMessage: string | null
+  }
   activeProfile?: {
     isIsolated: boolean
     databasePath: string
@@ -591,6 +660,9 @@ export interface AiStudioIpcCreateRunInput {
   imageModel?: string
   brollModel?: string
   projectFolderPath?: string | null
+  requestedComfyScenePercent?: number | null
+  requestedBrollScenePercent?: number | null
+  productionConfig?: AiStudioProductionConfig | null
 }
 
 export interface AiStudioIpcApprovalLedger {
@@ -604,10 +676,11 @@ export interface AiStudioIpcApprovalLedger {
   uncertainCount: number
 }
 
-/** Plano sem custo de "Gerar todas as performances" (LTX-2.5, sessão única de GPU). */
+/** Plano sem custo de "Gerar todas as performances" (LTX-2.3 ou LTX-2.5 conforme a produção, sessão única de GPU). */
 export interface AiStudioPerformanceBatchPlan {
   runId: string
-  workflow: 'ltx-2.5'
+  workflow: 'ltx-2.3' | 'ltx-2.5'
+  versionSpec?: LtxVersionCatalogEntry
   ready: Array<{ sceneNumber: number; sceneId: string; kind: 'vocal' | 'instrumental'; genDurationSec: number }>
   blocked: Array<{ sceneNumber: number; sceneId: string; reason: string }>
   alreadyDone: string[]
@@ -723,6 +796,55 @@ export interface AiStudioIpcWorkspaceSnapshot {
     flow_image: { queued: number; running: boolean }
     flow_video: { queued: number; running: boolean }
     comfy_lipsync: { queued: number; running: boolean }
+  }
+  /** Telemetria consolidada da fábrica multiprojeto (Flow + QC + ComfyUI/RunPod + desempenho real). */
+  factoryTelemetry?: {
+    flowGovernor: {
+      capacity: number
+      minCapacity: number
+      maxCapacity: number
+      inFlightCount: number
+      waitingCount: number
+      providerCooldownUntilMs: number | null
+      providerCooldownReason: string | null
+      avgWaitMs: number | null
+      avgHoldMsImage: number | null
+      avgHoldMsVideo: number | null
+      transientFailures: number
+    }
+    productionPipeline: {
+      pendingImages: number
+      generatingImages: number
+      qcEvaluatingImages: number
+      approvedImages: number
+      regeneratingImages: number
+      avgImageSeconds: number | null
+      approvedImagesPerHour: number | null
+      transientFailuresRecovered: number
+    }
+    comfyQueue: {
+      running: boolean
+      activeRunId: string | null
+      activePodId: string | null
+      reusedPodTransitions: number
+      queuedCount: number
+      items: Array<{
+        id: string
+        runId: string
+        projectId: string
+        projectName?: string
+        workflowPreset: string | null
+        priority: number
+        status: string
+        sceneCount: number
+      }>
+    }
+    flowBinding: {
+      flowProjectId: string | null
+      flowProjectUrl: string | null
+      flowProjectTitle: string | null
+      accountId: string | null
+    } | null
   }
 }
 
