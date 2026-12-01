@@ -21,6 +21,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
+import { FlowRealCostGuard, emptyFlowCostStore } from '../../src/shared/flowRealCostGuard.ts'
 
 const BASE = 'http://127.0.0.1:47820'
 const LOCAL = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local')
@@ -203,23 +204,107 @@ async function download(jobId, files, outDir, baseName) {
   return saved
 }
 
-async function run(planPath, only, allowCredits) {
+const BRAND_ROOT = process.env.ATLAS_BRAND_ROOT || 'C:\\Projetos\\AtlasStudio-Brand'
+const BUDGET_PATH = path.join(BRAND_ROOT, 'flow-budget.json')
+const COST_STORE_PATH = path.join(BRAND_ROOT, 'flow-cost-store.json')
+
+function readBudget() {
+  try {
+    return JSON.parse(fs.readFileSync(BUDGET_PATH, 'utf8'))
+  } catch {
+    return { authorized: 0, spent: 0, history: [] }
+  }
+}
+
+function writeBudget(b) {
+  fs.mkdirSync(path.dirname(BUDGET_PATH), { recursive: true })
+  fs.writeFileSync(BUDGET_PATH, JSON.stringify(b, null, 2))
+}
+
+function fileCostStore() {
+  return {
+    load() {
+      try {
+        return JSON.parse(fs.readFileSync(COST_STORE_PATH, 'utf8'))
+      } catch {
+        return emptyFlowCostStore()
+      }
+    },
+    save(data) {
+      fs.mkdirSync(path.dirname(COST_STORE_PATH), { recursive: true })
+      fs.writeFileSync(COST_STORE_PATH, JSON.stringify(data, null, 2))
+    },
+  }
+}
+
+async function catalogCost(model, duration) {
+  try {
+    const list = await api('/models', { timeoutMs: 90_000 })
+    const all = Array.isArray(list) ? list : list?.models || []
+    const m = all.find((x) => x.name === model) || all.find((x) => x.name.startsWith(`${model} `))
+    if (!m) return null
+    if (typeof m.credits === 'number') return m.credits
+    if (m.credits && typeof m.credits === 'object') {
+      const keys = [duration ? `${duration}s` : '', duration ? `720p-${duration}s` : '', '720p', ...Object.keys(m.credits)].filter(Boolean)
+      for (const k of keys) if (typeof m.credits[k] === 'number') return m.credits[k]
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+async function setUploadRights(value) {
+  await api('/config/acceptUploadRights', { method: 'PUT', body: { value: value ? 'true' : 'false' } })
+}
+
+async function readUploadRights() {
+  try {
+    const cfg = await api('/config')
+    return cfg?.acceptUploadRights === true || cfg?.acceptUploadRights === 'true'
+  } catch {
+    return false
+  }
+}
+
+async function waitJob(jobId, label) {
+  let last = ''
+  const t0 = Date.now()
+  for (;;) {
+    await sleep(5000)
+    let j
+    try {
+      j = await api(`/jobs/${encodeURIComponent(jobId)}`)
+    } catch (e) {
+      log(`${label}: consulta falhou (${e.message}); tentando de novo.`)
+      continue
+    }
+    if (j.status !== last) {
+      last = j.status
+      log(`${label}: ${j.status}`)
+    }
+    if (FINAL.has(j.status)) return j
+    if (Date.now() - t0 > 45 * 60_000) {
+      log(`${label}: passou de 45 min; deixando no FlowPilot e seguindo.`)
+      return j
+    }
+  }
+}
+
+async function run(planPath, only) {
   const plan = JSON.parse(fs.readFileSync(planPath, 'utf8'))
   const outRoot = plan.outDir
   const ledgerPath = path.join(outRoot, 'ledger.jsonl')
   fs.mkdirSync(outRoot, { recursive: true })
   const done = new Set(
     fs.existsSync(ledgerPath)
-      ? fs
-          .readFileSync(ledgerPath, 'utf8')
-          .split('\n')
-          .filter(Boolean)
-          .map((l) => JSON.parse(l))
-          .filter((e) => e.status === 'completed')
-          .map((e) => e.id)
+      ? fs.readFileSync(ledgerPath, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.status === 'completed').map((e) => e.id)
       : [],
   )
   if (!(await start())) process.exit(2)
+  const budget = readBudget()
+  const guard = new FlowRealCostGuard({ readBalance: flowBalance, store: fileCostStore(), budget: { authorized: budget.authorized, spent: budget.spent } })
+  log(`Orçamento autorizado: ${budget.authorized} créditos; já gasto de verdade: ${budget.spent}; restante: ${guard.remaining}.`)
   let project = plan.project?.id ? { project: plan.project.id } : { newProject: plan.project.name }
   for (const job of plan.jobs) {
     if (only && !only.includes(job.id)) continue
@@ -227,108 +312,91 @@ async function run(planPath, only, allowCredits) {
       log(`${job.id}: já concluído, pulando.`)
       continue
     }
-    const isVideo = job.type === 'video'
-    const maxCredits = isVideo ? allowCredits : 0
-    if (isVideo && !allowCredits) {
-      log(`${job.id}: vídeo exige --allow-credits; pulando.`)
-      continue
-    }
+    const kind = job.type === 'video' ? 'video' : 'image'
+    const outputs = job.outputs ?? (kind === 'video' ? 1 : 4)
+    const key = { model: job.model, kind, outputs, durationSec: job.duration }
     await waitIdle()
-    // Trava de saldo real: o catálogo do FlowPilot pode dizer "0 crédito" e o Flow cobrar mesmo assim
-    // (medido em 01/12: Nano Banana Pro com 4 saídas baixou ~5 créditos por job). Lê o saldo do painel do Flow
-    // antes do job e compara depois; qualquer queda além do teto autorizado interrompe o plano.
-    const before = await flowBalance()
-    if (before == null) {
-      log(`${job.id}: não consegui ler o saldo real do Flow; parando por segurança.`)
+    const catalog = await catalogCost(job.model, job.duration)
+    const pre = await guard.preflight(key, catalog)
+    if (!pre.ok) {
+      log(`${job.id}: BLOQUEADO antes de enviar (${pre.reason}): ${pre.detail}`)
+      fs.appendFileSync(ledgerPath, JSON.stringify({ id: job.id, status: 'blocked', reason: pre.reason, detail: pre.detail, at: new Date().toISOString() }) + '\n')
       break
     }
+    log(`${job.id}: saldo real ${pre.balanceBefore}; custo esperado ${pre.expectedCost} (${pre.basis}; catálogo ${catalog ?? '?'}); restante autorizado ${guard.remaining}.`)
+    const uploads = [job.startFrame, job.endFrame, ...(job.ingredients || [])].filter(Boolean)
+    const rightsBefore = uploads.length ? await readUploadRights() : null
     const payload = {
-      type: job.type || 'image',
+      type: kind,
       prompt: [job.prompt, plan.styleSuffix].filter(Boolean).join(' '),
-      outputs: job.outputs ?? 4,
+      outputs,
       ratio: job.ratio ?? '16:9',
-      ...(job.model ? { model: job.model } : {}),
+      model: job.model,
       ...(job.ingredients?.length ? { ingredients: job.ingredients } : {}),
       ...(job.startFrame ? { startFrame: job.startFrame } : {}),
       ...(job.endFrame ? { endFrame: job.endFrame } : {}),
       ...(job.duration ? { duration: job.duration } : {}),
-      maxCredits,
+      ...(job.upscale ? { upscale: job.upscale } : {}),
+      // Teto do próprio FlowPilot: nunca acima do custo esperado nem do restante autorizado.
+      maxCredits: Math.min(Math.max(0, pre.expectedCost), guard.remaining),
       ...project,
     }
-    log(`${job.id}: enviando (${payload.model ?? 'modelo padrão'}, ${payload.outputs} saídas, teto ${maxCredits} créditos).`)
-    let submitted
+    let final = null
+    let jobId = null
+    const t0 = Date.now()
     try {
-      submitted = await api('/jobs', { method: 'POST', body: payload, timeoutMs: 60_000 })
+      // Uploads (quadro inicial/final/ingredientes) exigem o aceite de direitos do Flow. As imagens enviadas foram
+      // geradas para esta marca. Liga só durante este job e restaura o valor anterior logo depois.
+      if (uploads.length && !rightsBefore) await setUploadRights(true)
+      log(`${job.id}: enviando (${payload.model}, ${outputs} saída(s), teto FlowPilot ${payload.maxCredits}).`)
+      const submitted = await api('/jobs', { method: 'POST', body: payload, timeoutMs: 60_000 })
+      jobId = submitted.id
+      final = await waitJob(jobId, job.id)
     } catch (e) {
       log(`${job.id}: recusado → ${e.message}`)
-      fs.appendFileSync(ledgerPath, JSON.stringify({ id: job.id, status: 'rejected', error: e.message, at: new Date().toISOString() }) + '\n')
-      continue
-    }
-    const jobId = submitted.id
-    let last = ''
-    let final = null
-    const t0 = Date.now()
-    for (;;) {
-      await sleep(5000)
-      let j
-      try {
-        j = await api(`/jobs/${encodeURIComponent(jobId)}`)
-      } catch (e) {
-        log(`${job.id}: consulta falhou (${e.message}); tentando de novo.`)
-        continue
-      }
-      if (j.status !== last) {
-        last = j.status
-        log(`${job.id}: ${j.status}`)
-      }
-      if (FINAL.has(j.status)) {
-        final = j
-        break
-      }
-      if (Date.now() - t0 > 40 * 60_000) {
-        log(`${job.id}: passou de 40 min; deixando no FlowPilot e seguindo.`)
-        final = j
-        break
+    } finally {
+      if (uploads.length && !rightsBefore) {
+        try {
+          await setUploadRights(false)
+        } catch (e) {
+          log(`AVISO: não consegui restaurar acceptUploadRights=false: ${e.message}`)
+        }
       }
     }
-    // Depois do primeiro job, fixa o projeto criado para os próximos.
+    const settled = await guard.settle({ key, catalogCost: catalog, balanceBefore: pre.balanceBefore, jobId, balanceAfterHint: final?.balance ?? null })
+    const b = readBudget()
+    b.spent = guard.spent
+    b.history = [...(b.history || []), { id: job.id, jobId, model: job.model, realCost: settled.realCost, catalog, at: new Date().toISOString() }]
+    writeBudget(b)
     const dump = JSON.stringify(final ?? {})
-    const pid =
-      /\/project\/([0-9a-f-]{36})/i.exec(dump)?.[1] || /"project(?:Id)?":"([0-9a-f-]{36})"/i.exec(dump)?.[1]
+    const pid = /\/project\/([0-9a-f-]{36})/i.exec(dump)?.[1] || /"project(?:Id)?":"([0-9a-f-]{36})"/i.exec(dump)?.[1]
     if (project.newProject && pid) {
       project = { project: pid }
-      plan.project = { ...plan.project, id: project.project }
+      plan.project = { ...plan.project, id: pid }
       fs.writeFileSync(planPath, JSON.stringify(plan, null, 2))
-      log(`Projeto do Flow fixado: ${project.project}`)
     }
     const entry = {
-      id: job.id,
-      jobId,
-      status: final?.status,
-      model: final?.modelUsed ?? null,
-      credits: final?.credits ?? null,
-      balance: final?.balance ?? null,
-      error: final?.error ?? null,
-      seconds: Math.round((Date.now() - t0) / 1000),
-      at: new Date().toISOString(),
+      id: job.id, jobId, status: final?.status ?? 'rejected', model: final?.modelUsed ?? job.model,
+      flowpilotCredits: final?.credits ?? null, catalog, balanceBefore: pre.balanceBefore, balanceAfter: settled.balanceAfter,
+      realCost: settled.realCost, divergence: settled.divergence?.reason ?? null, error: final?.error ?? null,
+      seconds: Math.round((Date.now() - t0) / 1000), at: new Date().toISOString(),
     }
     if (SUCCESS.has(final?.status)) {
       entry.status = 'completed'
-      const files = final.results || final.result?.files || []
-      entry.files = await download(jobId, files, path.join(outRoot, job.dir || ''), job.id)
+      entry.files = await download(jobId, final.results || [], path.join(outRoot, job.dir || ''), job.id)
       log(`${job.id}: ${entry.files.length} arquivo(s) salvos.`)
-    } else {
-      log(`${job.id}: terminou como ${final?.status} ${JSON.stringify(final?.error ?? '').slice(0, 200)}`)
+    } else if (final) {
+      log(`${job.id}: terminou como ${final.status} ${JSON.stringify(final.error ?? '').slice(0, 200)}`)
     }
-    const after = final?.balance ?? (await flowBalance())
-    entry.balanceBefore = before
-    entry.balanceAfter = after
-    entry.realCost = after != null ? before - after : null
     fs.appendFileSync(ledgerPath, JSON.stringify(entry) + '\n')
-    log(`${job.id}: saldo ${before} → ${after} (custo real ${entry.realCost ?? '?'}).`)
-    if (after == null || before - after > maxCredits) {
-      log(`${job.id}: custo real acima do autorizado (${maxCredits}); plano interrompido.`)
+    log(`${job.id}: custo real ${settled.realCost ?? '?'} (catálogo ${catalog ?? '?'}${settled.divergence ? `, DIVERGÊNCIA ${settled.divergence.reason}` : ''}); gasto ${guard.spent}/${budget.authorized}.`)
+    if (settled.unverified || settled.overBudget) {
+      log(`${job.id}: ${settled.unverified ? 'custo não verificado' : 'orçamento autorizado excedido'}; plano interrompido.`)
       break
+    }
+    if (settled.divergence?.reason === 'catalog_understated') {
+      // O custo real aprendido passa a valer no próximo pré-envio, que bloqueia se não couber no orçamento.
+      log(`${job.id}: o Flow cobrou mais que o catálogo; custo real aprendido para os próximos envios.`)
     }
   }
   log('Plano concluído.')
@@ -343,8 +411,18 @@ if (cmd === 'start') await start()
 else if (cmd === 'status') await status()
 else if (cmd === 'run') {
   const only = flag('--only')?.split(',')
-  const allow = Number(flag('--allow-credits') || 0)
-  await run(path.resolve(arg), only, allow)
+  await run(path.resolve(arg), only)
+} else if (cmd === 'budget') {
+  // Registra o teto autorizado pelo usuário (créditos ADICIONAIS a partir de agora).
+  const b = readBudget()
+  if (arg) {
+    b.authorized = Number(arg)
+    b.spent = 0
+    b.authorizedAt = new Date().toISOString()
+    b.note = rest.join(' ') || null
+    writeBudget(b)
+  }
+  console.log(JSON.stringify(readBudget(), null, 2))
 } else {
-  console.log('uso: start | status | run <plano.json> [--only a,b] [--allow-credits N]')
+  console.log('uso: start | status | budget [N nota] | run <plano.json> [--only a,b]')
 }

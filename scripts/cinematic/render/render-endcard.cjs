@@ -30,13 +30,19 @@ const LOCKUP = path.resolve(opt('lockup'))
 const PLATE = opt('plate') ? path.resolve(opt('plate')) : null
 const STILLS = opt('stills') ? opt('stills').split(',').map(Number) : null
 const PREFIX = opt('prefix', 'f')
+// Fonte local (OFL) empacotada no repositório: a renderização não depende da internet.
+const FONT_DIR = path.resolve(__dirname, '../../../src/renderer/assets/fonts/instrument-serif')
+const FONT_ITALIC = path.join(FONT_DIR, 'InstrumentSerif-Italic.ttf')
+const FONT_REGULAR = path.join(FONT_DIR, 'InstrumentSerif-Regular.ttf')
 
 app.disableHardwareAcceleration()
 app.whenReady().then(async () => {
   fs.mkdirSync(OUT, { recursive: true })
   const html = `<!doctype html><html><head><meta charset="utf-8">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&display=swap">
-<style>html,body{margin:0;background:#030809}</style></head><body>
+<style>
+@font-face{font-family:"Instrument Serif";font-style:italic;src:url(${JSON.stringify(pathToFileURL(FONT_ITALIC).href)}) format("truetype")}
+@font-face{font-family:"Instrument Serif";font-style:normal;src:url(${JSON.stringify(pathToFileURL(FONT_REGULAR).href)}) format("truetype")}
+html,body{margin:0;background:#030809}</style></head><body>
 <canvas id="c" width="${W}" height="${H}"></canvas>
 <script type="module">
 import { createEndCard } from ${JSON.stringify(pathToFileURL(BUNDLE).href)};

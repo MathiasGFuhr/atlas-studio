@@ -1,0 +1,78 @@
+{
+  "project": {
+    "name": "Atlas Studio — Identidade · A Primeira Nota",
+    "id": "91eaae14-7944-47b3-982b-d76004062174"
+  },
+  "outDir": "C:\\Projetos\\AtlasStudio-Brand\\veo\\r1",
+  "styleSuffix": "Cinematic and photorealistic, shot like a prestige feature film on a large-format cinema camera with vintage anamorphic lenses, natural motion blur, 24 fps film look, shallow depth of field, physically accurate light and materials, the lighting, colors and composition stay perfectly consistent with the reference frame: brushed-gold tungsten key light, emerald green accents, deep teal-black shadows. Smooth professional camera movement, no camera shake, no cuts. No text, no letters, no logos, no subtitles, no watermarks, no UI.",
+  "jobs": [
+    {
+      "id": "V1-nota",
+      "dir": "V1",
+      "type": "video",
+      "model": "Veo 3.1 - Fast",
+      "duration": 8,
+      "outputs": 1,
+      "upscale": "original",
+      "startFrame": "C:\\Projetos\\AtlasStudio-Brand\\keyframes\\veo-frames\\S1_start.jpg",
+      "endFrame": "C:\\Projetos\\AtlasStudio-Brand\\keyframes\\veo-frames\\S1_end.jpg",
+      "prompt": "Extreme macro, ultra slow motion. The single droplet of molten gold light hanging above the perfectly still black liquid detaches and falls slowly; at the instant of impact a delicate crown of golden droplets rises and perfect concentric rings spread outward across the dark surface, thin gold light dancing on every crest. The camera is almost locked off, with an imperceptible slow push-in and a slight lowering toward the surface. Physically accurate fluid dynamics."
+    },
+    {
+      "id": "V2-dunas",
+      "dir": "V2",
+      "type": "video",
+      "model": "Veo 3.1 - Fast",
+      "duration": 8,
+      "outputs": 1,
+      "upscale": "original",
+      "startFrame": "C:\\Projetos\\AtlasStudio-Brand\\keyframes\\veo-frames\\S2_start.jpg",
+      "prompt": "A low aerial camera glides slowly forward just above an endless landscape of black sand dunes at night. The gold-lit dune crests pass beneath the lens in rhythmic concentric arcs like frozen sound waves, soft mist drifts through the valleys, a band of emerald twilight glows on the horizon under faint stars. Smooth, steady, majestic forward drone movement with a very gentle descent. No birds, no people, no vehicles."
+    },
+    {
+      "id": "V3-fresnel",
+      "dir": "V3",
+      "type": "video",
+      "model": "Veo 3.1 - Fast",
+      "duration": 8,
+      "outputs": 1,
+      "upscale": "original",
+      "startFrame": "C:\\Projetos\\AtlasStudio-Brand\\keyframes\\veo-frames\\S3_start.jpg",
+      "prompt": "Inside a vast hazy film soundstage. The hand slowly and precisely adjusts the black barn door of the vintage tungsten fresnel spotlight, shaping the beam; the lamp warms up and brightens; the shaped beam passes through the emerald glass and amber glass and cuts through the haze toward the empty wooden stage, where the lone vintage microphone stand waits in a pool of warm light. Dust motes drift slowly in the beam. Slow, elegant push-in along the beam toward the stage. Quiet anticipation."
+    },
+    {
+      "id": "V4-revelador",
+      "dir": "V4",
+      "type": "video",
+      "model": "Veo 3.1 - Fast",
+      "duration": 8,
+      "outputs": 1,
+      "upscale": "original",
+      "startFrame": "C:\\Projetos\\AtlasStudio-Brand\\keyframes\\veo-frames\\S4_start.jpg",
+      "prompt": "A photographic darkroom under warm amber safelight. The developer tray rocks very gently; soft concentric ripples cross the liquid over the submerged photographic paper; the black-and-white portrait of the woman slowly gains depth, contrast and detail as it develops. In the final two seconds, as if alive, the woman in the photograph slowly opens her eyes. Very slow push-in toward her face. Her face, hair and features stay exactly the same throughout, no distortion."
+    },
+    {
+      "id": "V5-performance",
+      "dir": "V5",
+      "type": "video",
+      "model": "Veo 3.1 - Fast",
+      "duration": 8,
+      "outputs": 1,
+      "upscale": "original",
+      "startFrame": "C:\\Projetos\\AtlasStudio-Brand\\keyframes\\veo-frames\\S5_start.jpg",
+      "prompt": "Concert stage at night, intimate close-up. The singer holds one long, powerful, sustained open note with deep emotion, her mouth staying on an open 'ah' vowel, chest rising, eyebrows lifting slightly as the note swells; her voluminous curls move gently in a soft stage breeze; strong gold tungsten backlight blooms through her hair, a thin emerald rim light traces her cheek, haze and floating dust glitter behind her. The camera slowly arcs around her from frontal toward a three-quarter angle in a smooth dolly move. Natural, restrained, goosebump performance. Her face and identity stay exactly the same."
+    },
+    {
+      "id": "V6-cinema",
+      "dir": "V6",
+      "type": "video",
+      "model": "Veo 3.1 - Fast",
+      "duration": 8,
+      "outputs": 1,
+      "upscale": "original",
+      "startFrame": "C:\\Projetos\\AtlasStudio-Brand\\keyframes\\veo-frames\\S6_start.jpg",
+      "endFrame": "C:\\Projetos\\AtlasStudio-Brand\\keyframes\\veo-frames\\S6_end.jpg",
+      "prompt": "Inside a grand old cinema palace. The shot starts tight on the giant glowing screen showing the singer in close-up, singing. The camera pulls back smoothly and continuously, gliding backward and slightly upward over rows of empty dark red velvet seats, revealing the ornate gilded auditorium, the balconies and the dusty projector beam crossing above the seats. One constant, steady backward dolly move, no cuts. The singer on the screen remains the same woman throughout."
+    }
+  ]
+}

@@ -34,7 +34,7 @@ export const END_CARD_DURATION = 4.5
 export const SIGNATURE_START = 0.25
 export const SIGNATURE_STEP = 7 / 24
 
-/** Faixas do lockup oficial (568×369 px). */
+/** Faixas do lockup oficial (568×369 px); arquivos ampliados mantêm a proporção e são reescalados por K(). */
 const LOCKUP = { w: 568, h: 369, symbol: [0, 238], atlas: [238, 339], studio: [339, 369] } as const
 /** Órbita do logo no espaço do lockup (ajustada à arte oficial). */
 const ORBIT = { cx: 296, cy: 130, rx: 186, ry: 58, rot: (-14 * Math.PI) / 180 }
@@ -80,6 +80,9 @@ export function createEndCard(assets: EndCardAssets, options: EndCardOptions = {
     vy: -0.002 - rand() * 0.006,
     tw: rand() * Math.PI * 2,
   }))
+
+  /** Escala do arquivo do lockup em relação ao oficial de 568 px (aceita a versão ampliada sem mudar a geometria). */
+  const K = () => assets.lockup.width / LOCKUP.w
 
   let scratch: HTMLCanvasElement | OffscreenCanvas | null = null
   function scratchCtx(w: number, h: number) {
@@ -225,7 +228,7 @@ export function createEndCard(assets: EndCardAssets, options: EndCardOptions = {
     ctx.save()
     ctx.globalAlpha = alpha
     if (opts.blur && opts.blur > 0.05) ctx.filter = `blur(${opts.blur}px)`
-    ctx.drawImage(assets.lockup, 0, y0, LOCKUP.w, y1 - y0, dx, dy, dw, dh)
+    ctx.drawImage(assets.lockup, 0, y0 * K(), LOCKUP.w * K(), (y1 - y0) * K(), dx, dy, dw, dh)
     ctx.restore()
   }
 
@@ -237,7 +240,7 @@ export function createEndCard(assets: EndCardAssets, options: EndCardOptions = {
     const sc = scratchCtx(w, h)
     const bx = L.x
     const bw = LOCKUP.w * L.s
-    sc.drawImage(assets.lockup, 0, 0, LOCKUP.w, LOCKUP.symbol[1], L.x, L.y, bw, LOCKUP.symbol[1] * L.s)
+    sc.drawImage(assets.lockup, 0, 0, LOCKUP.w * K(), LOCKUP.symbol[1] * K(), L.x, L.y, bw, LOCKUP.symbol[1] * L.s)
     sc.globalCompositeOperation = 'destination-in'
     const edge = bx - bw * 0.25 + reveal * bw * 1.5
     const g = sc.createLinearGradient(edge - bw * 0.35, 0, edge, 0)
@@ -258,7 +261,7 @@ export function createEndCard(assets: EndCardAssets, options: EndCardOptions = {
       ctx.globalCompositeOperation = 'lighter'
       ctx.globalAlpha = 0.35 * flash
       ctx.filter = `blur(${10 * (h / 1080)}px)`
-      ctx.drawImage(assets.lockup, 0, 0, LOCKUP.w, LOCKUP.symbol[1], L.x, L.y, bw, LOCKUP.symbol[1] * L.s)
+      ctx.drawImage(assets.lockup, 0, 0, LOCKUP.w * K(), LOCKUP.symbol[1] * K(), L.x, L.y, bw, LOCKUP.symbol[1] * L.s)
       ctx.restore()
     }
 
@@ -287,7 +290,7 @@ export function createEndCard(assets: EndCardAssets, options: EndCardOptions = {
     if (k <= 0 || k >= 1) return
     const L = layout(w, h)
     const sc = scratchCtx(w, h)
-    sc.drawImage(assets.lockup, 0, LOCKUP.atlas[0], LOCKUP.w, LOCKUP.atlas[1] - LOCKUP.atlas[0], L.x, L.y + LOCKUP.atlas[0] * L.s, L.lockW, (LOCKUP.atlas[1] - LOCKUP.atlas[0]) * L.s)
+    sc.drawImage(assets.lockup, 0, LOCKUP.atlas[0] * K(), LOCKUP.w * K(), (LOCKUP.atlas[1] - LOCKUP.atlas[0]) * K(), L.x, L.y + LOCKUP.atlas[0] * L.s, L.lockW, (LOCKUP.atlas[1] - LOCKUP.atlas[0]) * L.s)
     sc.globalCompositeOperation = 'source-in'
     const cx = L.x - L.lockW * 0.2 + easeInOut(k) * L.lockW * 1.4
     const g = sc.createLinearGradient(cx - L.lockW * 0.12, L.y, cx + L.lockW * 0.12, L.y + L.lockH)
@@ -319,6 +322,73 @@ export function createEndCard(assets: EndCardAssets, options: EndCardOptions = {
     ctx.restore()
   }
 
+  /** Pó dourado que espirala e converge para a órbita enquanto as notas soam (o som virando forma). */
+  const motes = Array.from({ length: 160 }, () => ({
+    theta: rand() * Math.PI * 2,
+    a0: rand() * Math.PI * 2,
+    r0: 0.35 + rand() * 0.55,
+    delay: rand() * 0.35,
+    size: 0.6 + rand() * 1.8,
+    spin: (rand() < 0.5 ? -1 : 1) * (1.6 + rand() * 1.4),
+  }))
+
+  function drawConverge(ctx: CanvasRenderingContext2D, w: number, h: number, u: number) {
+    if (options.reducedMotion) return
+    const L = layout(w, h)
+    ctx.save()
+    ctx.globalCompositeOperation = 'lighter'
+    for (const m of motes) {
+      const p = ease(ramp(u, SIGNATURE_START - 0.1 + m.delay, SIGNATURE_START + 0.85 + m.delay * 0.4))
+      if (p <= 0 || p >= 1) continue
+      const [tx, ty] = orbitPoint(m.theta, 1, L, w)
+      const ang = m.a0 + (1 - p) * m.spin
+      const rad = (1 - p) * m.r0 * Math.min(w, h)
+      const x = tx + Math.cos(ang) * rad
+      const y = ty + Math.sin(ang) * rad * 0.55
+      const a = Math.sin(Math.PI * p) * 0.75
+      const r = m.size * (h / 1080) * (1 + (1 - p) * 0.8)
+      const g = ctx.createRadialGradient(x, y, 0, x, y, r * 4)
+      g.addColorStop(0, `rgba(${C.ivory}, ${a})`)
+      g.addColorStop(0.3, `rgba(${C.goldHi}, ${a * 0.45})`)
+      g.addColorStop(1, 'rgba(0,0,0,0)')
+      ctx.fillStyle = g
+      ctx.fillRect(x - r * 4, y - r * 4, r * 8, r * 8)
+    }
+    ctx.restore()
+  }
+
+  /** Flare anamórfico que nasce na ponta da órbita na última nota da assinatura. */
+  function drawFlare(ctx: CanvasRenderingContext2D, w: number, h: number, u: number) {
+    const lastNote = SIGNATURE_START + 3 * SIGNATURE_STEP
+    const k = ramp(u, lastNote - 0.08, lastNote) * Math.exp(-Math.max(0, u - lastNote) * 1.1)
+    if (k < 0.01) return
+    const L = layout(w, h)
+    const x = L.x + 470 * L.s
+    const y = L.y + 84 * L.s
+    ctx.save()
+    ctx.globalCompositeOperation = 'lighter'
+    const span = w * (0.35 + 0.35 * k)
+    for (const [th, a, col] of [
+      [28, 0.10, C.gold],
+      [7, 0.28, C.goldHi],
+      [1.6, 0.85, C.ivory],
+    ] as const) {
+      const g = ctx.createLinearGradient(x - span, 0, x + span, 0)
+      g.addColorStop(0, 'rgba(0,0,0,0)')
+      g.addColorStop(0.5, `rgba(${col}, ${a * k})`)
+      g.addColorStop(1, 'rgba(0,0,0,0)')
+      ctx.fillStyle = g
+      const t = th * (h / 1080)
+      ctx.fillRect(x - span, y - t / 2, span * 2, t)
+    }
+    const bloom = ctx.createRadialGradient(x, y, 0, x, y, 60 * (h / 1080))
+    bloom.addColorStop(0, `rgba(${C.ivory}, ${0.7 * k})`)
+    bloom.addColorStop(1, 'rgba(0,0,0,0)')
+    ctx.fillStyle = bloom
+    ctx.fillRect(x - 60 * (h / 1080), y - 60 * (h / 1080), 120 * (h / 1080), 120 * (h / 1080))
+    ctx.restore()
+  }
+
   function render(ctx: CanvasRenderingContext2D, u: number) {
     const w = ctx.canvas.width
     const h = ctx.canvas.height
@@ -327,14 +397,24 @@ export function createEndCard(assets: EndCardAssets, options: EndCardOptions = {
     ctx.setTransform(1, 0, 0, 1, 0, 0)
     background(ctx, w, h, u)
     drawDust(ctx, w, h, u)
+    // Aproximação de câmera que assenta na posição final exata (onde a interface assume o logo).
+    const push = options.reducedMotion ? 1 : 1 + 0.06 * (1 - ease(ramp(u, 0, END_CARD_DURATION)))
+    const cx = w / 2
+    const cy = L.y + L.lockH / 2
+    ctx.translate(cx, cy)
+    ctx.scale(push, push)
+    ctx.translate(-cx, -cy)
+    drawConverge(ctx, w, h, u)
     drawSymbol(ctx, w, h, u)
     drawLightTrace(ctx, w, h, u)
+    drawFlare(ctx, w, h, u)
     const atlasK = ease(ramp(u, 1.15, 1.9))
     drawBand(ctx, LOCKUP.atlas, L, atlasK, { scaleX: 1.045 - 0.045 * atlasK, blur: (1 - atlasK) * 6 * (h / 1080) })
     drawSheen(ctx, w, h, u)
     const studioK = ease(ramp(u, 1.6, 2.3))
     drawBand(ctx, LOCKUP.studio, L, studioK, { scaleX: 1.08 - 0.08 * studioK })
     drawTagline(ctx, w, h, u)
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
     vignette(ctx, w, h)
     ctx.restore()
   }
