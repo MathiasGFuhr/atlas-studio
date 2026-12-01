@@ -1155,6 +1155,8 @@ export const IPC = {
     resumeRun: 'aiStudio:resumeRun',
     cancelPendingJobs: 'aiStudio:cancelPendingJobs',
     getFactoryStatus: 'aiStudio:getFactoryStatus',
+    getStorageOverview: 'aiStudio:getStorageOverview',
+    getOperationalDiagnostics: 'aiStudio:getOperationalDiagnostics',
     setComfyQueuePriority: 'aiStudio:setComfyQueuePriority',
     cancelComfyQueueItem: 'aiStudio:cancelComfyQueueItem',
     reconcileExternalJob: 'aiStudio:reconcileExternalJob',

@@ -213,7 +213,7 @@ export function StudioHubView({
     })
 
     const getPct = (item: AiStudioIpcRunSummary) =>
-      enrichedByRun[item.run.id]?.overallPercent ?? estimateHubRunProgress(item)
+      item.progress?.overallPercent ?? enrichedByRun[item.run.id]?.overallPercent ?? estimateHubRunProgress(item)
 
     return [...list].sort((a, b) => {
       switch (sortMode) {
@@ -249,6 +249,35 @@ export function StudioHubView({
     }
   }
 
+  async function handleBoostPriority(item: AiStudioIpcRunSummary) {
+    const comfyItemId = item.queuePosition?.comfyItemId
+    if (!comfyItemId) return
+    setBusyRunId(item.run.id)
+    try {
+      const nextPrio = Math.max(1, (item.queuePosition?.comfyPriority ?? 100) - 20)
+      await api.aiStudio.setComfyQueuePriority({ itemId: comfyItemId, priority: nextPrio })
+      onNotify(`Prioridade de "${item.projectName}" elevada na fila ComfyUI (prio ${nextPrio}).`)
+      onRefresh()
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setBusyRunId(null)
+    }
+  }
+
+  async function handleCancelPending(item: AiStudioIpcRunSummary) {
+    setBusyRunId(item.run.id)
+    try {
+      const res = await api.aiStudio.cancelPendingJobs(item.run.id)
+      onNotify(`${res.cancelledCount} tarefa(s) pendente(s) cancelada(s) em "${item.projectName}".`)
+      onRefresh()
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setBusyRunId(null)
+    }
+  }
+
   function buildSecondaryItems(item: AiStudioIpcRunSummary) {
     const isPaused = item.run.productionState === 'paused'
     const canPauseOrResume =
@@ -259,6 +288,29 @@ export function StudioHubView({
       item.activeJobsCount > 0
 
     return [
+      ...(item.progress?.finalMp4Path
+        ? [
+            {
+              id: 'open-final-mp4',
+              label: 'Abrir vídeo final (MP4)',
+              icon: <Play className="h-3.5 w-3.5" />,
+              onSelect: () => {
+                if (item.progress?.finalMp4Path) void api.system.openPath(item.progress.finalMp4Path)
+              },
+            },
+          ]
+        : []),
+      ...(item.queuePosition?.comfyItemId
+        ? [
+            {
+              id: 'boost-priority',
+              label: `Elevar prioridade na fila GPU (#${item.queuePosition.comfyRank ?? '?'})`,
+              icon: <Sparkles className="h-3.5 w-3.5" />,
+              disabled: busyRunId === item.run.id,
+              onSelect: () => void handleBoostPriority(item),
+            },
+          ]
+        : []),
       ...(item.projectFolderPath
         ? [
             {
@@ -279,6 +331,17 @@ export function StudioHubView({
               icon: isPaused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />,
               disabled: busyRunId === item.run.id,
               onSelect: () => void handleTogglePause(item),
+            },
+          ]
+        : []),
+      ...(item.activeJobsCount > 0
+        ? [
+            {
+              id: 'cancel-pending',
+              label: `Cancelar tarefas pendentes (${item.activeJobsCount})`,
+              icon: <AlertTriangle className="h-3.5 w-3.5" />,
+              disabled: busyRunId === item.run.id,
+              onSelect: () => void handleCancelPending(item),
             },
           ]
         : []),
@@ -318,6 +381,21 @@ export function StudioHubView({
                 className="rounded-md border border-border-soft bg-elevated px-2 py-0.5 text-[10px] font-medium text-muted"
               >
                 Ambiente isolado
+              </span>
+            ) : null}
+            {hub?.storagePreflight?.freeGb != null ? (
+              <span
+                title={hub.storagePreflight.warningMessage || `Volume ${hub.storagePreflight.targetDir}`}
+                className={`rounded-md border px-2 py-0.5 text-[10px] font-medium tabular-nums ${
+                  hub.storagePreflight.status === 'critical_insufficient'
+                    ? 'border-danger/40 bg-danger-subtle/60 text-danger'
+                    : hub.storagePreflight.status === 'warning_low_space'
+                      ? 'border-warning/40 bg-warning-subtle/60 text-warning'
+                      : 'border-border-soft bg-elevated text-muted'
+                }`}
+              >
+                Disco {hub.storagePreflight.driveLetter ? `${hub.storagePreflight.driveLetter}: ` : ''}
+                {hub.storagePreflight.freeGb.toFixed(1)} GB livres
               </span>
             ) : null}
           </div>
@@ -565,19 +643,46 @@ export function StudioHubView({
                     </div>
                   </div>
 
-                  {/* Progresso real */}
+                  {/* Progresso real (estados persistidos no banco — sem estimativa fictícia) */}
                   <StudioProgressBar
-                    percent={progressPct}
+                    percent={item.progress?.overallPercent ?? progressPct}
                     tone={
                       stateMeta.tone === 'danger'
                         ? 'danger'
-                        : progressPct >= 100
+                        : (item.progress?.overallPercent ?? progressPct) >= 100
                           ? 'success'
                           : 'active'
                     }
-                    label={enriched?.currentStageDetail || stateMeta.label}
-                    valueLabel={`${progressPct}%`}
+                    label={item.progress?.stageSummary || enriched?.currentStageDetail || stateMeta.label}
+                    valueLabel={`${item.progress?.overallPercent ?? progressPct}%`}
                   />
+
+                  {/* Fila real, QC e estado de exportação */}
+                  {(item.progress || item.queuePosition?.comfyRank || item.queuePosition?.flowImageRank != null) ? (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-muted-2">
+                      {item.progress && (item.progress.qcApprovedCount > 0 || item.progress.qcRejectedCount > 0) ? (
+                        <span className="rounded bg-elevated px-1.5 py-0.5 tabular-nums">
+                          QC: {item.progress.qcApprovedCount} ok
+                          {item.progress.qcRejectedCount > 0 ? ` · ${item.progress.qcRejectedCount} reprov.` : ''}
+                        </span>
+                      ) : null}
+                      {item.queuePosition?.comfyRank ? (
+                        <span className="rounded bg-elevated px-1.5 py-0.5 tabular-nums text-accent">
+                          Fila GPU #{item.queuePosition.comfyRank}
+                        </span>
+                      ) : null}
+                      {item.queuePosition?.flowImageRank != null ? (
+                        <span className="rounded bg-elevated px-1.5 py-0.5 tabular-nums">
+                          {item.queuePosition.flowImageRank === 0 ? 'Flow ativo' : `Fila Flow #${item.queuePosition.flowImageRank}`}
+                        </span>
+                      ) : null}
+                      {item.progress?.exportStatus === 'final_ready' ? (
+                        <span className="rounded bg-success-subtle/60 px-1.5 py-0.5 text-success">
+                          MP4 final pronto
+                        </span>
+                      ) : null}
+                    </div>
+                  ) : null}
 
                   {/* Métricas operacionais compactas */}
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-soft pt-2.5 text-[11px] text-muted">
@@ -593,7 +698,18 @@ export function StudioHubView({
                     </span>
                   </div>
 
-                  {item.run.errorMessage ? (
+                  {item.diagnostics && item.diagnostics.length > 0 ? (
+                    <div
+                      title={item.diagnostics[0]!.automaticActionTaken}
+                      className="flex items-start gap-1.5 rounded-lg border border-danger/30 bg-danger-subtle/60 px-2.5 py-1.5 text-[11px] text-danger"
+                    >
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      <span className="line-clamp-2">
+                        [{item.diagnostics[0]!.failureDomain === 'artistic_qc' ? 'QC Artístico' : 'Infra/Provedor'}]{' '}
+                        {item.diagnostics[0]!.provedOrProbableCause}
+                      </span>
+                    </div>
+                  ) : item.run.errorMessage ? (
                     <div className="flex items-start gap-1.5 rounded-lg border border-danger/30 bg-danger-subtle/60 px-2.5 py-1.5 text-[11px] text-danger">
                       <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                       <span className="line-clamp-2">

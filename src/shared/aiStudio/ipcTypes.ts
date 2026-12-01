@@ -28,6 +28,7 @@ import type {
 import type { VisualDependencyGraphState } from './visualDependencyEngine'
 import type { ArtistIdentityReadinessReport } from './artistIdentityContinuity'
 import type { LtxVersionCatalogEntry } from './ltxVersionCatalog'
+import type { OperationalDiagnosticRecord } from './operationalDiagnostics'
 export type { LtxVersionCatalogEntry } from './ltxVersionCatalog'
 export type {
   AiStudioFlowImageModelOption,
@@ -585,6 +586,38 @@ export interface AiStudioIpcRunSummary {
   } | null
   activeJobsCount: number
   editorProjectId: string | null
+  /** Progresso REAL calculado exclusivamente de estados e mídias persistidos no banco (Seção 8). */
+  progress?: {
+    overallPercent: number
+    stageSummary: string
+    refsApproved: number
+    refsTotal: number
+    framesDone: number
+    framesTotal: number
+    brollDone: number
+    brollTotal: number
+    performancesDone: number
+    performancesTotal: number
+    qcApprovedCount: number
+    qcRejectedCount: number
+    qcPendingCount: number
+    exportStatus: 'none' | 'preview_only' | 'final_ready'
+    finalMp4Path: string | null
+  }
+  /** Tempo decorrido real desde o início da produção (segundos). */
+  elapsedSec?: number
+  /** Posição real nas filas globais persistentes (Flow / ComfyUI). */
+  queuePosition?: {
+    flowImageRank: number | null
+    flowVideoRank: number | null
+    comfyRank: number | null
+    comfyItemId: string | null
+    comfyPriority: number | null
+  }
+  /** Bloqueadores reais identificados no estado persistido. */
+  blockers?: string[]
+  /** Diagnósticos estruturados correlacionados a esta produção (infra vs QC artístico). */
+  diagnostics?: OperationalDiagnosticRecord[]
 }
 
 export interface AiStudioIpcHubData {
@@ -595,6 +628,15 @@ export interface AiStudioIpcHubData {
   defaultImageModel?: string
   /** Versões LTX efetivamente operacionais para escolha individual por produção (LTX-2.3 / LTX-2.5). */
   ltxVersions?: LtxVersionCatalogEntry[]
+  /** Saúde real do volume de armazenamento padrão (Seção 10). */
+  storagePreflight?: {
+    targetDir: string
+    driveLetter: string | null
+    freeGb: number | null
+    totalGb: number | null
+    status: 'healthy' | 'warning_low_space' | 'critical_insufficient'
+    warningMessage: string | null
+  }
   activeProfile?: {
     isIsolated: boolean
     databasePath: string

@@ -488,6 +488,25 @@ export function registerAiStudioHandlers() {
     return orchestrator.getFactoryStatus()
   })
 
+  ipcMain.handle(IPC.aiStudio.getStorageOverview, async () => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    return orchestrator.getStorageOverview(ownerUserId)
+  })
+
+  ipcMain.handle(IPC.aiStudio.getOperationalDiagnostics, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const input = z
+      .object({
+        runId: z.string().trim().optional(),
+        sceneId: z.string().trim().optional(),
+        jobId: z.string().trim().optional(),
+        limit: z.number().int().min(1).max(200).optional(),
+      })
+      .optional()
+      .parse(rawInput ?? {})
+    return orchestrator.getOperationalDiagnostics(ownerUserId, input ?? {})
+  })
+
   ipcMain.handle(IPC.aiStudio.listSceneAssetVersions, async (_e, rawInput: unknown) => {
     const ownerUserId = await resolveAuthenticatedOwnerUserId()
     const input = z

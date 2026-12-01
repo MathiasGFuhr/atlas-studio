@@ -1359,6 +1359,9 @@ const api = {
         workflowPreset?: 'ltx-2.3' | 'ltx-2.5'
       }>,
     getFactoryStatus: () => ipcRenderer.invoke(IPC.aiStudio.getFactoryStatus),
+    getStorageOverview: () => ipcRenderer.invoke(IPC.aiStudio.getStorageOverview),
+    getOperationalDiagnostics: (filter?: { runId?: string; sceneId?: string; jobId?: string; limit?: number }) =>
+      ipcRenderer.invoke(IPC.aiStudio.getOperationalDiagnostics, filter ?? {}),
     listSceneAssetVersions: (input: {
       runId: string
       sceneNumber: number
