@@ -64,6 +64,6 @@ e `film-edl-vertical.json` (9:16).
 - Bundle principal do renderer: 548.781 bytes (build unificada: 548.729). A abertura é um chunk à parte (10 KB JS + 8 KB CSS).
 
 ## Pendências
-- Teste logado final pelo usuário num perfil descartável (instruções na resposta da sessão).
+- ~~Teste logado final pelo usuário num perfil descartável~~ — feito pelo usuário em 01/12: aprovado ("ficou ok").
 - Aprovação da ampliação 4x do logo como arquivo oficial.
 - Integração da proteção de custo real ao pipeline de produção do Flow (decisão separada).
