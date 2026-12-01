@@ -10,6 +10,14 @@ Atualizado: 2026-12-01 ~00:10 UTC · branch `feat/atlas-ai-studio` · baseline p
 - "Abba, Pai": lote de frames pausado desde 16:31 UTC (`FLOWPILOT_START_FAILED`), B02 em `paused_needs_intervention`. Não retomado. Nenhuma geração nova de Abba.
 - Banco de produção inalterado (sha256 `a48421f5…`).
 
+## 1ª validação real LTX-2.5 — 01/12 06:10–06:20 UTC (autorizada pelo usuário)
+- Sessão única: Pod temporário `atlas-pilot-temp-ltx25-V01-b155` (RTX PRO 4500 Blackwell, US$ 0,72/h, Network Volume `AtlasStudio-LTX25`); provisionamento ~1,5 min (modelos já no volume); V01 renderizado em ~4,5 min, I01 em ~1,5 min; Pod excluído e confirmado às 06:20:15; 9 min 22 s; custo registrado US$ 0,11.
+- QC: V01 e I01 `approved_technical_and_visual` (15 critérios avaliados; duração 11,0 s e 5,79 s; 24 fps; deriva de áudio 40 ms). NÃO avaliados: sincronia voz-boca e articulação labial (V01); sincronia rítmica instrumental (I01) — aguardam avaliação humana.
+- Inspeção visual (folha de quadros): V01 canta com articulação intensa, identidade oficial (cabelo longo, barba cheia, cruz no pescoço), microfone abaixo da boca, avanço de câmera plano aberto → close; I01 baixista e baterista tocando, câmera passando pela cabeça do baixo.
+- Arquivos: `C:\Projetos\AtlasStudio-Piloto\producoes\A Morte Perdeu o Trono_Videos\V01_lipsync_v1.mp4` e `I01_lipsync_v1.mp4`.
+- Estimativa revisada para o restante (17 cenas, ou 18 com V04): ~3,5 min/cena + ~2 min de provisionamento ≈ 62–66 min ≈ US$ 0,75–0,80.
+- Informação: em 30/11 20:59–22:17 UTC um lote LTX-2.5 de "Abba, Pai" (18 cenas) foi disparado pela interface do Beta (US$ 0,93), Pod encerrado e confirmado.
+
 ## Estado em 01/12 04:05 UTC — portão de GPU aberto (aguardando autorização)
 - Build em execução: worktree `C:\Projetos\AtlasStudio-wt-run` em `d538d11` (portão de GPU antecipado, cruz no pescoço por ângulo, QC repetido em falha de ferramenta, frames antes de vídeos Veo Lower Priority). Bundle MCP gerado e incluído no fingerprint.
 - Frames 26/27 aprovados (V04 v3 aprovado MANUALMENTE na interface às 22:39 UTC; o QC desse frame foi falha de ferramenta, por isso o plano o bloqueia). B-roll: 4/7 prontos (B01, B03, B04, B05); B02 em geração; B06/B07 nunca renderizados pelo Veo Lower Priority nesta madrugada.
