@@ -1,7 +1,17 @@
 import fs from 'node:fs'
-import type { AiStudioSceneAssetRecord, AiStudioStoryboardSceneRecord } from '../../../shared/aiStudio/types'
+import type { AiStudioSceneAssetRecord } from '../../../shared/aiStudio/types'
 import { runFfmpegResult } from '../audio/ffmpeg'
-import { probeVideo, type VideoProbeInfo } from '../media/ffmpegVideo'
+import { probeVideo } from '../media/ffmpegVideo'
+
+export type ProbedVideoInfo = Awaited<ReturnType<typeof probeVideo>>
+
+export interface FinalQcSceneInput {
+  sceneNumber: number
+  sceneKind: 'vocal_lipsync' | 'broll'
+  requiresLipSync: boolean
+  syncOffsetSec: number
+  attributes?: Record<string, unknown>
+}
 
 export type PreviewTierKind =
   | 'storyboard_preview'
@@ -42,7 +52,7 @@ export interface FinalExportBlackOrFreezeSpan {
 export interface FinalExportQualityReport {
   checkedAt: string
   outputPath: string
-  probe: VideoProbeInfo
+  probe: ProbedVideoInfo
   checks: {
     mp4IntegrityOk: boolean
     resolutionOk: boolean
@@ -231,7 +241,7 @@ export async function runFinalExportQualityGate(input: {
   expectedHeight: number
   expectedDurationSec: number
   masterAudioPath: string
-  scenes: AiStudioStoryboardSceneRecord[]
+  scenes: FinalQcSceneInput[]
   usedAssets: AiStudioSceneAssetRecord[]
   segments: ExportSegmentDescriptor[]
   isFinalExport: boolean

@@ -1,11 +1,11 @@
 import type {
   AiStudioRun,
   AiStudioSceneAssetRecord,
-  AiStudioStoryboardSceneRecord,
   CreativeConceptProposal,
 } from '../../../shared/aiStudio/types'
 import type {
   FinalExportQualityReport,
+  FinalQcSceneInput,
   PreviewTierClassification,
 } from './finalExportQcService'
 import { writeAtomicJsonArtifact } from './projectWorkspaceLayout'
@@ -76,7 +76,7 @@ export function buildAndPersistProductionFinalReport(input: {
   songTitle: string
   masterDurationSec: number
   approvedConcept: CreativeConceptProposal | null
-  scenes: AiStudioStoryboardSceneRecord[]
+  scenes: FinalQcSceneInput[]
   allRunAssets: AiStudioSceneAssetRecord[]
   consumption: {
     flowCreditsConsumed: number

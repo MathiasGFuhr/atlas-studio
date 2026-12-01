@@ -1,6 +1,12 @@
 import crypto from 'node:crypto'
-import type { AiStudioStoryboardSceneRecord } from './types'
 import type { VisualDependencyGraphState } from './visualDependencyEngine'
+
+export interface InvalidationSceneLike {
+  sceneNumber: number
+  sceneKind: 'vocal_lipsync' | 'broll'
+  requiresLipSync: boolean
+  attributes?: Record<string, unknown>
+}
 
 export type LocalizedChangeKind =
   | 'video_prompt_only'
@@ -48,7 +54,7 @@ export type LocalizedChangeInput =
       prevWardrobeValue?: string | null
       nextWardrobeValue: string
       graph: VisualDependencyGraphState | null
-      scenes: AiStudioStoryboardSceneRecord[]
+      scenes: InvalidationSceneLike[]
     }
   | {
       kind: 'music_analysis_changed'
@@ -185,14 +191,17 @@ export function computeLocalizedInvalidationPlan(input: LocalizedChangeInput): L
       for (const n of nodes) {
         // Nunca invalida identidades permanentes (CharacterSheet / BandSheet) nem cenários puros
         if (n.nodeKind === 'permanent_singer_identity' || n.nodeKind === 'permanent_band_identity') continue
-        if (n.roleCategory === 'scenario') continue
+        if (n.roleCategory === 'scenario_primary' || n.roleCategory === 'scenario_perspective') continue
         const hay = norm(`${n.refId} ${n.entityKey} ${n.label} ${n.roleCategory}`)
         const isSingerRole = /\b(cantor|singer|vocal|protagonist)\b/.test(roleNeedle)
         const isBandRole = /\b(banda|band|musico|musician|bater|guitarr|viol|baix|teclad)\b/.test(roleNeedle)
         const matched =
           (roleNeedle && hay.includes(roleNeedle)) ||
-          (isSingerRole && (n.roleCategory === 'singer_identity' || n.roleCategory === 'wardrobe' || /cantor|look/i.test(n.refId))) ||
-          (isBandRole && (n.roleCategory === 'band_member' || n.roleCategory === 'stage_master' || n.roleCategory === 'wardrobe'))
+          (isSingerRole && (n.roleCategory === 'singer_look' || n.roleCategory === 'singer_sheet' || /cantor|look/i.test(n.refId))) ||
+          (isBandRole &&
+            (n.roleCategory === 'band_member_look' ||
+              n.roleCategory === 'band_ensemble' ||
+              n.roleCategory === 'stage_wide_shot'))
         if (matched) {
           affectedRefIds.add(n.refId)
         }
@@ -202,7 +211,7 @@ export function computeLocalizedInvalidationPlan(input: LocalizedChangeInput): L
         const node = input.graph.nodes[id]
         for (const depId of node?.dependentRefIds ?? []) {
           const dep = input.graph.nodes[depId]
-          if (dep && dep.roleCategory !== 'scenario') {
+          if (dep && dep.roleCategory !== 'scenario_primary' && dep.roleCategory !== 'scenario_perspective') {
             affectedRefIds.add(depId)
           }
         }

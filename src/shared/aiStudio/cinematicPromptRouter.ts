@@ -1,8 +1,8 @@
-import type { LtxSupportedVersion } from './ltxVersionCatalog'
 import {
   buildSpecializedLtxPerformancePrompt,
   type LtxPerformanceMode,
-  type LtxVocalInterval,
+  type LtxRelativeInterval,
+  type LtxSupportedVersion,
 } from './ltxPerformancePromptEngine'
 import type { ShotCinematographyPlan } from './cinematographyAndSpatialContinuity'
 
@@ -41,7 +41,7 @@ export interface CinematicPromptContextInput {
   musicalContext?: string
   /** Apenas para fins LTX de performance vocal/instrumental. */
   generationDurationSec?: number
-  vocalIntervals?: LtxVocalInterval[]
+  vocalIntervals?: LtxRelativeInterval[]
   lyricExcerpt?: string
   enableExperimentalLyricInLtx?: boolean
   instrumentLabel?: string
@@ -212,17 +212,17 @@ export function composeModelAwareCinematicPrompt(
     workflowPreset,
     generationDurationSec: input.generationDurationSec ?? 6.5,
     vocalIntervals: input.vocalIntervals,
-    artistSummary: input.permanentArtistTraits ? cleanText(input.permanentArtistTraits) : undefined,
-    instrumentLabel: input.instrumentLabel ?? input.instruments?.[0],
-    cameraNote: c.cameraMotion ? `${cleanText(c.cameraMotion)}${c.shotType ? `, ${cleanText(c.shotType)}` : ''}` : undefined,
-    emotionNote: cleanText([input.emotion, input.musicalContext].filter(Boolean).join('; ')) || undefined,
-    environmentNote: cleanText([input.scenario, c.lighting].filter(Boolean).join(', ')) || undefined,
-    experimentalLyricExcerpt: input.lyricExcerpt,
-    enableExperimentalLyricSupport: Boolean(input.enableExperimentalLyricInLtx),
+    baseVisualPrompt: cleanText([input.permanentArtistTraits, input.scenario, c.lighting].filter(Boolean).join(', ')) || undefined,
+    performerName: input.artistName ?? null,
+    instrumentName: input.instrumentLabel ?? input.instruments?.[0] ?? null,
+    cameraMotion: c.cameraMotion ? `${cleanText(c.cameraMotion)}${c.shotType ? `, ${cleanText(c.shotType)}` : ''}` : undefined,
+    emotion: cleanText([input.emotion, input.musicalContext].filter(Boolean).join('; ')) || undefined,
+    lyricExcerpt: input.lyricExcerpt ?? null,
+    experimentalIncludeLyrics: Boolean(input.enableExperimentalLyricInLtx),
   })
 
   appliedRules.push(`ltx_specialized_${workflowPreset}`, `ltx_mode_${mode}`)
-  if (built.usedExperimentalLyricSupport) appliedRules.push('ltx_experimental_lyric_opt_in')
+  if (built.lyricsIncluded) appliedRules.push('ltx_experimental_lyric_opt_in')
 
   return {
     purpose: input.purpose,

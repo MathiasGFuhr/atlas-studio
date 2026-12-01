@@ -245,11 +245,16 @@ export function buildStageSpatialMap(input: {
 
   const nodes = input.graph ? Object.values(input.graph.nodes) : []
   const masterWideNode =
-    nodes.find((n) => n.roleCategory === 'stage_master' || /plano[-_]?geral|stage[-_]?master/i.test(n.refId)) ??
-    nodes.find((n) => n.roleCategory === 'scenario') ??
+    nodes.find((n) => n.roleCategory === 'stage_wide_shot' || /plano[-_]?geral|stage[-_]?master/i.test(n.refId)) ??
+    nodes.find((n) => n.roleCategory === 'scenario_primary') ??
     null
   const availablePerspectives = nodes
-    .filter((n) => n.roleCategory === 'scenario' || n.roleCategory === 'stage_master')
+    .filter(
+      (n) =>
+        n.roleCategory === 'scenario_primary' ||
+        n.roleCategory === 'scenario_perspective' ||
+        n.roleCategory === 'stage_wide_shot',
+    )
     .map((n) => ({ refId: n.refId, label: n.label }))
 
   const permanentEnvironmentElements = [

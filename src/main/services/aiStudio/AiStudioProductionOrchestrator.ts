@@ -983,28 +983,49 @@ export class AiStudioProductionOrchestrator {
               runId: run.id,
               projectId: run.projectId,
               projectName: project?.name ?? run.projectId,
-              stage: run.productionState === 'exporting' ? 'export' : 'generating' === run.productionState ? 'frames' : 'runtime',
+              stage:
+                run.productionState === 'exported'
+                  ? 'export'
+                  : run.productionState === 'generating'
+                    ? 'frames'
+                    : 'runtime',
               errorMessage: run.errorMessage,
             }),
           )
         }
       }
       if (run.productionState === 'paused') blockers.push('Produção pausada')
-      if (run.productionState === 'awaiting_gpu_authorization') blockers.push('Aguardando autorização explícita de GPU paga')
-      if (run.productionState === 'waiting_human_approval') blockers.push('Aguardando aprovação humana')
+      if (run.lastCheckpointStep?.includes('awaiting_gpu_authorization')) {
+        blockers.push('Aguardando autorização explícita de GPU paga')
+      }
+      if (
+        run.productionState === 'concept_review' ||
+        run.productionState === 'reference_review' ||
+        run.productionState === 'quality_review' ||
+        run.lastCheckpointStep?.includes('waiting_human_approval')
+      ) {
+        blockers.push('Aguardando aprovação humana')
+      }
 
       for (const j of jobs.filter((jj) => jj.status === 'failed').slice(0, 4)) {
         if (!j.errorMessage) continue
-        if (diagnostics.some((d) => d.jobId === j.id)) continue
+        if (diagnostics.some((d) => d.jobId === j.jobId)) continue
+        const toolLow = j.toolName.toLowerCase()
         diagnostics.push(
           classifyOperationalFailure({
             runId: run.id,
             projectId: run.projectId,
             projectName: project?.name ?? run.projectId,
-            stage: j.kind === 'reference_image' ? 'references' : j.kind === 'broll_video' ? 'broll' : j.kind === 'lipsync_video' ? 'performances' : 'frames',
+            stage: toolLow.includes('reference')
+              ? 'references'
+              : toolLow.includes('broll') || toolLow.includes('video')
+                ? 'broll'
+                : toolLow.includes('lipsync') || toolLow.includes('comfy')
+                  ? 'performances'
+                  : 'frames',
             sceneNumber: j.sceneNumber,
-            sceneId: j.sceneId,
-            jobId: j.id,
+            sceneId: j.targetRefId,
+            jobId: j.jobId,
             errorMessage: j.errorMessage,
           }),
         )
