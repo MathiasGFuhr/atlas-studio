@@ -33,7 +33,7 @@ import { withEnglishUi as __atlasWithEnglishUi } from "../browser/session.js";
 const __atlasGatePatched = __ATLAS_GATE_PATCHED__;
 const __atlasRequested = Math.floor(Number(process.env.${FLOWPILOT_MAX_CONCURRENCY_ENV} ?? "1"));
 const __atlasMax = __atlasGatePatched && Number.isFinite(__atlasRequested) ? Math.max(1, Math.min(${FLOWPILOT_MAX_CONCURRENCY_CAP}, __atlasRequested)) : 1;
-const __atlasLaneIdleMs = 10 * 60_000;
+const __atlasLaneIdleMs = 3 * 60_000;
 const __atlasAls = new __AtlasAls();
 const __atlasStats = {
     maxConcurrency: __atlasMax,
@@ -126,7 +126,7 @@ function __atlasInLane(driver, key, fn) {
     const lanes = __atlasLaneMap(driver);
     let lane = lanes.get(key);
     if (!lane) {
-        lane = { key, turn: Promise.resolve(), page: null, active: 0, timer: null };
+        lane = { key, turn: Promise.resolve(), page: null, active: 0, timer: null, lastUsedAt: 0 };
         lanes.set(key, lane);
     }
     const result = lane.turn.then(async () => {
@@ -141,6 +141,7 @@ function __atlasInLane(driver, key, fn) {
         finally {
             if (ctx.gateRelease) { const r = ctx.gateRelease; ctx.gateRelease = null; r(); }
             lane.active -= 1;
+            lane.lastUsedAt = Date.now();
             __atlasRefreshActive(lanes);
             lane.timer = setTimeout(() => {
                 if (lane.active > 0) return;
@@ -169,6 +170,35 @@ if (__atlasMax > 1) {
     RealFlowDriver.prototype.listMedia = function (project) {
         const key = project ? "p:" + String(project) : "default";
         return __atlasInLane(this, key, () => __atlasOrigListMedia.call(this, project));
+    };
+    // Calibração real 01/12/2026: com abas de raia abertas, a descoberta de modelos na aba de controle (que abre o
+    // projeto mais recente, possivelmente aberto numa raia) falhou a cada consulta até as raias fecharem. Enquanto há
+    // raia aberta, mantém a semântica ORIGINAL do FlowPilot durante um job: selftest/exclusão respondem "ocupado" e a
+    // lista de modelos vem do cache; sem cache, é lida DENTRO da raia mais recente (sem abrir projeto em outra aba).
+    const __atlasLaneOpen = (driver) => [...(driver.__atlasLanes?.values() ?? [])].some((l) => l.page && !l.page.isClosed());
+    const __atlasOrigSelftest = RealFlowDriver.prototype.selftest;
+    RealFlowDriver.prototype.selftest = async function () {
+        if (__atlasLaneOpen(this)) throw this.busy();
+        return __atlasOrigSelftest.call(this);
+    };
+    const __atlasOrigDeleteProject = RealFlowDriver.prototype.deleteProject;
+    RealFlowDriver.prototype.deleteProject = async function (ref) {
+        if (__atlasLaneOpen(this)) throw this.busy();
+        return __atlasOrigDeleteProject.call(this, ref);
+    };
+    const __atlasOrigListModels = RealFlowDriver.prototype.listModels;
+    RealFlowDriver.prototype.listModels = async function () {
+        if (!__atlasLaneOpen(this)) return __atlasOrigListModels.call(this);
+        if (this.models && Date.now() - this.models.at < MODEL_CACHE_MS) return this.models.list;
+        const lane = [...this.__atlasLanes.values()]
+            .filter((l) => l.page && !l.page.isClosed())
+            .sort((a, b) => b.lastUsedAt - a.lastUsedAt)[0];
+        return __atlasInLane(this, lane.key, async () => {
+            const page = await this.session.page();
+            const list = await discoverModels(page);
+            this.models = { at: Date.now(), list };
+            return list;
+        });
     };
     const __atlasOrigOpenProjectFor = RealFlowDriver.prototype.openProjectFor;
     RealFlowDriver.prototype.openProjectFor = async function (page, project, newProject) {
@@ -247,7 +277,11 @@ export function applyRealDriverConcurrencyPatch(source: string): ConcurrencyPatc
   if (source.includes('__atlasFlowPilotSubmitGate')) return { source, matched: true, detail: 'já aplicado' }
   const hasAcquire = source.split(GATE_ACQUIRE_SNIPPET).length === 2
   const hasRelease = source.split(GATE_RELEASE_SNIPPET).length === 2
-  const hasClass = source.includes('export class RealFlowDriver {') && source.includes('PROJECT_PATH_RE')
+  const hasClass =
+    source.includes('export class RealFlowDriver {') &&
+    source.includes('PROJECT_PATH_RE') &&
+    source.includes('MODEL_CACHE_MS') &&
+    source.includes('discoverModels')
   const gatePatched = hasAcquire && hasRelease && hasClass
   let next = source
   if (gatePatched) {

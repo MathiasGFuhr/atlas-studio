@@ -37,7 +37,9 @@ function runNode(root: string, script: string, env: Record<string, string>): unk
 
 describe('patch de concorrência do FlowPilot — texto', () => {
   it('sem os trechos esperados, a trava não é aplicada e o máximo efetivo vira 1', () => {
-    const r = applyRealDriverConcurrencyPatch('export class RealFlowDriver {}\nconst PROJECT_PATH_RE = /x/;\n')
+    const r = applyRealDriverConcurrencyPatch(
+      'export class RealFlowDriver {}\nconst PROJECT_PATH_RE = /x/; const MODEL_CACHE_MS = 1; discoverModels;\n',
+    )
     expect(r.matched).toBe(false)
     expect(r.source).toContain('const __atlasGatePatched = false;')
     expect(applyQueueConcurrencyPatch('class Outra {}').matched).toBe(false)
@@ -146,7 +148,12 @@ const job = (id, project) => ({ id, request: { type: "image", prompt: id, projec
 const controlDuringJobs = (async () => { await new Promise((r) => setTimeout(r, 30)); return (await d.session.page()).id; })();
 await Promise.all([d.run(job("a1", "A")), d.run(job("b1", "B")), d.run(job("c1", "C")), d.run(job("a2", "A"))]);
 const stats = globalThis.__atlasFlowPilotConcurrency;
-console.log(JSON.stringify({ gatePeak, genPeak, controlPageId: await controlDuringJobs, controlId: control.id, tabsA: [...used.A], tabsB: [...used.B], running: d.running, stats }));
+// Raias continuam abertas (ociosas): selftest responde "ocupado" e modelos vêm do cache, sem tocar a aba de controle.
+let selftestBusy = false;
+try { await d.selftest(); } catch (e) { selftestBusy = e.code === "job_running"; }
+d.models = { at: Date.now(), list: [{ name: "cache" }] };
+const models = await d.listModels();
+console.log(JSON.stringify({ selftestBusy, modelsFromCache: models[0]?.name === "cache", gatePeak, genPeak, controlPageId: await controlDuringJobs, controlId: control.id, tabsA: [...used.A], tabsB: [...used.B], running: d.running, stats }));
 `,
       { ATLAS_FLOWPILOT_MAX_CONCURRENCY: '3' },
     ) as {
@@ -157,6 +164,8 @@ console.log(JSON.stringify({ gatePeak, genPeak, controlPageId: await controlDuri
       tabsA: number[]
       tabsB: number[]
       running: boolean
+      selftestBusy: boolean
+      modelsFromCache: boolean
       stats: { maxConcurrency: number; peakLanes: number; gatePatched: boolean }
     }
     expect(r.stats.gatePatched).toBe(true)
@@ -167,5 +176,7 @@ console.log(JSON.stringify({ gatePeak, genPeak, controlPageId: await controlDuri
     expect(r.tabsA).toHaveLength(1) // mesmo projeto reaproveita a mesma aba
     expect(r.tabsA[0]).not.toBe(r.tabsB[0])
     expect(r.running).toBe(false)
+    expect(r.selftestBusy).toBe(true)
+    expect(r.modelsFromCache).toBe(true)
   })
 })
