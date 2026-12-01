@@ -185,6 +185,16 @@ import {
   evaluateAutonomousRuntimeReadiness,
   type AutonomousRuntimeReadinessReport,
 } from './autonomousRuntimeHealth'
+import {
+  classifyPreviewTier,
+  runFinalExportQualityGate,
+  type FinalExportQualityReport,
+  type PreviewTierClassification,
+} from './finalExportQcService'
+import {
+  buildAndPersistProductionFinalReport,
+  type ProductionFinalReport,
+} from './productionFinalReportService'
 import { normalizeSceneDistributionPercentages } from '../../../shared/aiStudio/sceneDistribution'
 import { sharedFlowStageTimings, type FlowStageTimingsSnapshot } from '../flow/flowStageTimings'
 import {
@@ -6032,6 +6042,59 @@ export class AiStudioProductionOrchestrator {
       (!isFinalExport || verification.placeholderSegmentsCount === 0)
     const mediaOrigin =
       simulatedAssets.length > 0 ? 'contains_simulated_or_fixture_media' : 'real_provider_media'
+    const isWindowedExport = winStart > 0.01 || winEnd < masterInfo.masterDurationSec - 0.05
+
+    const hasCharacterContinuityApproved = graphRec
+      ? Object.values(graphRec.graph.nodes)
+          .filter((n) => n.nodeKind !== 'permanent_singer_identity' && n.nodeKind !== 'permanent_band_identity' && n.dependentSceneIds.length > 0)
+          .every((n) => n.status === 'approved' || n.lockedForProduction || (n.visuallyApprovedByHuman && n.lockedByHuman))
+      : true
+
+    const finalQcReport: FinalExportQualityReport = await runFinalExportQualityGate({
+      outputPath: finalPath,
+      expectedWidth: width,
+      expectedHeight: height,
+      expectedDurationSec: totalDuration,
+      masterAudioPath: track.originalPath,
+      scenes,
+      usedAssets,
+      segments,
+      isFinalExport,
+      hasCharacterContinuityApproved,
+      treatSolidColorFixtureFreezeAsWarning: true,
+    })
+
+    const previewClassification: PreviewTierClassification = classifyPreviewTier({
+      exportKind: opts.exportKind,
+      isWindowed: isWindowedExport,
+      segments,
+      technicalQcPassed: verificationPassed && finalQcReport.technicalApproval.passed,
+    })
+
+    const concepts = aiStudioRepository.listConcepts(run.id)
+    const approvedConcept =
+      concepts.find((c) => c.id === run.approvedConceptId) ??
+      concepts.find((c) => c.status === 'approved') ??
+      null
+    const consumption = aiStudioRepository.getRunConsumptionSummary(run.id)
+    const { report: productionFinalReport, reportRelativePath: productionFinalReportRelativePath } =
+      buildAndPersistProductionFinalReport({
+        rootDir,
+        run,
+        artistName: project.channelName || 'Artista',
+        songTitle: project.name,
+        masterDurationSec: masterInfo.masterDurationSec,
+        approvedConcept,
+        scenes,
+        allRunAssets: assets,
+        consumption,
+        previewClassification,
+        finalQc: finalQcReport,
+        outputPath: finalPath,
+        relativePath: toProjectRelativePath(rootDir, finalPath),
+        sha256,
+        fileSizeBytes: buf.length,
+      })
 
     const report = writeAtomicJsonArtifact(rootDir, '09_Exportacao', `${path.basename(outName, '.mp4')}-meta.json`, {
       exportKind: opts.exportKind,
@@ -6047,6 +6110,9 @@ export class AiStudioProductionOrchestrator {
       verificationPassed,
       mediaOrigin,
       simulatedAssetIds: simulatedAssets.map((a) => a.id),
+      previewClassification,
+      finalQcReport,
+      productionFinalReportRelativePath,
       segments,
       exportedAt: new Date().toISOString(),
     })
@@ -6072,8 +6138,28 @@ export class AiStudioProductionOrchestrator {
       probe,
       verification,
       mediaOrigin,
+      previewClassification,
+      finalQcReport,
+      productionFinalReport,
+      productionFinalReportRelativePath,
       segments,
       metaRelativePath: report.relativePath,
+    }
+  }
+
+  /** Lê o Relatório Final de Produção persistido em disco (`09_Exportacao/PRODUCTION_FINAL_REPORT.json`), quando disponível (Seção 11). */
+  getProductionFinalReport(runId: string, ownerUserId: string): ProductionFinalReport | null {
+    const run = this.assertRunAccess(runId, ownerUserId)
+    const project = projectRepository.get(run.projectId)
+    const rootDir = project?.projectFolderPath
+      ? path.resolve(project.projectFolderPath)
+      : path.join(process.cwd(), 'workspace', 'projects', run.projectId)
+    const reportPath = resolveSafeProjectPath(rootDir, path.join('09_Exportacao', 'PRODUCTION_FINAL_REPORT.json'))
+    if (!fs.existsSync(reportPath)) return null
+    try {
+      return JSON.parse(fs.readFileSync(reportPath, 'utf8')) as ProductionFinalReport
+    } catch {
+      return null
     }
   }
 

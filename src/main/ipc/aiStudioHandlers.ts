@@ -507,6 +507,12 @@ export function registerAiStudioHandlers() {
     return orchestrator.getOperationalDiagnostics(ownerUserId, input ?? {})
   })
 
+  ipcMain.handle(IPC.aiStudio.getProductionFinalReport, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const input = z.object({ runId: z.string().trim().min(1) }).parse(rawInput)
+    return orchestrator.getProductionFinalReport(input.runId, ownerUserId)
+  })
+
   ipcMain.handle(IPC.aiStudio.listSceneAssetVersions, async (_e, rawInput: unknown) => {
     const ownerUserId = await resolveAuthenticatedOwnerUserId()
     const input = z

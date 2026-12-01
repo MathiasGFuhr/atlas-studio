@@ -1362,6 +1362,8 @@ const api = {
     getStorageOverview: () => ipcRenderer.invoke(IPC.aiStudio.getStorageOverview),
     getOperationalDiagnostics: (filter?: { runId?: string; sceneId?: string; jobId?: string; limit?: number }) =>
       ipcRenderer.invoke(IPC.aiStudio.getOperationalDiagnostics, filter ?? {}),
+    getProductionFinalReport: (runId: string) =>
+      ipcRenderer.invoke(IPC.aiStudio.getProductionFinalReport, { runId }),
     listSceneAssetVersions: (input: {
       runId: string
       sceneNumber: number

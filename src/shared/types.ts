@@ -1162,6 +1162,7 @@ export const IPC = {
     reconcileExternalJob: 'aiStudio:reconcileExternalJob',
     assembleNativeTimeline: 'aiStudio:assembleNativeTimeline',
     exportLocalPreview: 'aiStudio:exportLocalPreview',
+    getProductionFinalReport: 'aiStudio:getProductionFinalReport',
     checkProvidersHealth: 'aiStudio:checkProvidersHealth',
     listFlowImageModels: 'aiStudio:listFlowImageModels',
     getFlowAccountCapabilities: 'aiStudio:getFlowAccountCapabilities',
