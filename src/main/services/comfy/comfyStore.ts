@@ -349,7 +349,7 @@ export const sqliteComfyStore: ComfyStore & {
 
   getWorkflow() {
     const config = this.getConfig()
-    if (config.workflowPreset === 'ltx-2.3' || config.workflowPreset === 'ltx-2.5') {
+    if (config.workflowPreset === 'ltx-2.3-hq-a' || config.workflowPreset === 'ltx-2.3') {
       return getBuiltInComfyWorkflowTemplate(config.workflowPreset).workflow
     }
     const raw = readSetting(WORKFLOW_KEY)

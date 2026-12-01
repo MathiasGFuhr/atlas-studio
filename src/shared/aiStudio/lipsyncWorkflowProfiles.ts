@@ -16,11 +16,12 @@ import {
 /**
  * Perfis de workflow de lipsync do AI Studio.
  *
- * Padrão oficial definitivo: `ltx-2.5` (workflow manual LTX-2.5 IA2V como referência nativa).
- * `ltx-2.3` permanece apenas como referência histórica da PoC-4C — JAMAIS ocorre fallback
- * silencioso de `ltx-2.5` para `ltx-2.3`. A seleção é resolvida sobre os MESMOS templates
- * e o MESMO mapeador estrutural (`detectComfyWorkflowMapping`) usados pelo modo manual,
- * sem alterar a configuração manual salva do usuário (`comfyConfig`).
+ * Presets operacionais aprovados (família LTX-2.3):
+ * - `ltx-2.3-hq-a`: LTX-2.3 High Quality HQ-A (1600×896 · padrão aprovado)
+ * - `ltx-2.3`: LTX-2.3 Original (1280×704 · referência positiva de lipsync)
+ *
+ * A seleção é resolvida sobre os MESMOS templates e o MESMO mapeador estrutural
+ * (`detectComfyWorkflowMapping`) usados pelo modo manual, sem alterar a configuração manual salva.
  */
 
 export interface LipsyncWorkflowSelection {
@@ -29,11 +30,14 @@ export interface LipsyncWorkflowSelection {
   customWorkflowId?: string
 }
 
-/** Padrão oficial definitivo do Atlas AI Studio (migração permanente pós-PoC-4C). */
-export const DEFAULT_AI_STUDIO_LIPSYNC_WORKFLOW_SELECTION: LipsyncWorkflowSelection = { preset: 'ltx-2.5' }
+/** Padrão oficial aprovado do Atlas Studio: LTX-2.3 High Quality HQ-A (1600×896). */
+export const DEFAULT_AI_STUDIO_LIPSYNC_WORKFLOW_SELECTION: LipsyncWorkflowSelection = { preset: 'ltx-2.3-hq-a' }
 
-/** Referência histórica preservada exclusivamente para auditoria/testes da PoC-4C. */
-export const POC_4C_LIPSYNC_WORKFLOW_SELECTION: LipsyncWorkflowSelection = { preset: 'ltx-2.3' }
+/** Preset independente LTX-2.3 Original (1280×704 · referência positiva). */
+export const LTX_2_3_ORIGINAL_WORKFLOW_SELECTION: LipsyncWorkflowSelection = { preset: 'ltx-2.3' }
+
+/** Alias preservado para compatibilidade de testes/auditorias. */
+export const POC_4C_LIPSYNC_WORKFLOW_SELECTION: LipsyncWorkflowSelection = LTX_2_3_ORIGINAL_WORKFLOW_SELECTION
 
 export interface WorkflowFixedParameterSummary {
   checkpoints: string[]

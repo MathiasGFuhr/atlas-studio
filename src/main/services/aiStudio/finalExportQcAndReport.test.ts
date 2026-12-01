@@ -169,7 +169,7 @@ describe('Seções 11, 12 & 13 — Relatório Final Persistido, Prévia 5 Nívei
         projectName: 'Clipe Relatório Final',
         channelId: ch.id,
         audioFilePath: wavPath,
-        lipsyncWorkflowPreset: 'ltx-2.5',
+        lipsyncWorkflowPreset: 'ltx-2.3-hq-a',
         projectFolderPath: projDir,
       })
       const run = created.run

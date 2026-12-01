@@ -43,6 +43,7 @@ import {
   estimateHubRunProgress,
   formatCredits,
   formatElapsedFromIso,
+  formatLtxPresetShortLabel,
   formatTimecode,
   formatUsd,
   pickProductionThumbnailPath,
@@ -715,6 +716,13 @@ export function StudioHubView({
                       <span className="text-muted-2">·</span>
                       <span className="shrink-0 tabular-nums text-muted-2">
                         {item.scenesCount > 0 ? `${item.scenesCount} cenas` : stateMeta.shortLabel}
+                      </span>
+                      <span className="text-muted-2">·</span>
+                      <span
+                        title="Preset LTX-2.3 desta produção"
+                        className="shrink-0 rounded bg-elevated px-1.5 py-0.5 text-[10px] font-medium text-text"
+                      >
+                        {formatLtxPresetShortLabel(item.run.lipsyncWorkflowPreset)}
                       </span>
                     </div>
                   </div>

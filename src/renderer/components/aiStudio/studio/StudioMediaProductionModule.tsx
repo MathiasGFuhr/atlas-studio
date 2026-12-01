@@ -32,12 +32,15 @@ import {
 import {
   buildSceneViewModels,
   formatDurationHuman,
+  formatLtxPresetFullLabel,
+  formatLtxPresetShortLabel,
   isJobActiveStatus,
   translateJobStatus,
   translateJobToolName,
   translateLiveActivity,
   type StudioModuleId,
 } from './studioDomain'
+import { resolveProductionLtxPreset, type LtxOperationalPresetId } from '@shared/aiStudio/ltxVersionCatalog'
 import { StudioResourceMonitor } from './StudioResourceMonitor'
 import { StudioPerformanceQcPanel } from './StudioPerformanceQcPanel'
 import { StudioUnifiedBrollBatchPanel } from './StudioUnifiedBrollBatchPanel'
@@ -65,6 +68,28 @@ export function StudioMediaProductionModule({
   const [allowTempPod, setAllowTempPod] = useState(false)
   const [useNetworkVolume, setUseNetworkVolume] = useState(true)
   const [downloadQuality, setDownloadQuality] = useState<'original' | '1080p' | '4k'>('original')
+
+  const activeLtxPreset: LtxOperationalPresetId = resolveProductionLtxPreset(snapshot.run.lipsyncWorkflowPreset)
+  const activeLtxShortLabel = formatLtxPresetShortLabel(activeLtxPreset)
+
+  async function handleChangeLtxPreset(nextPreset: LtxOperationalPresetId) {
+    if (nextPreset === activeLtxPreset) return
+    setBusyAction('ltx-preset')
+    try {
+      const next = await api.aiStudio.updateRunSettings({
+        runId: snapshot.run.id,
+        lipsyncWorkflowPreset: nextPreset,
+      })
+      onSnapshotChange(next)
+      onNotify(
+        `Preset atualizado para ${formatLtxPresetFullLabel(nextPreset)}. Válido para futuras gerações e regenerações; mídias anteriores preservadas.`,
+      )
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setBusyAction(null)
+    }
+  }
 
   const sceneVms = useMemo(() => buildSceneViewModels(snapshot), [snapshot])
   const live = useMemo(() => translateLiveActivity(snapshot), [snapshot])
@@ -229,12 +254,13 @@ export function StudioMediaProductionModule({
       const res = await api.aiStudio.enqueueLipsyncBatch({
         runId: snapshot.run.id,
         sceneNumbers: targets.map((t) => t.sceneNumber),
+        workflowPreset: activeLtxPreset,
         allowTemporaryPodCreation: allowTempPod,
         terminateTemporaryPodOnFinish: allowTempPod,
         useNetworkVolume,
       })
       onNotify(
-        `Lote ComfyUI LTX-2.5 iniciado para ${res.sceneCount} cena(s) (${label}) na mesma sessão de GPU.`,
+        `Lote ComfyUI ${activeLtxShortLabel} iniciado para ${res.sceneCount} cena(s) (${label}) na mesma sessão de GPU.`,
       )
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), 'error')
@@ -245,7 +271,7 @@ export function StudioMediaProductionModule({
 
   /**
    * "Gerar todas as performances": prepara sem custo (cenas pendentes, frames, áudios, estimativa),
-   * pede confirmação explícita do custo de GPU e só então provisiona UMA sessão LTX-2.5 para todas as cenas.
+   * pede confirmação explícita do custo de GPU e só então provisiona UMA sessão LTX-2.3 para todas as cenas.
    */
   async function handleGenerateAllPerformances() {
     setBusyAction('ltx-all')
@@ -264,7 +290,7 @@ export function StudioMediaProductionModule({
       const instrumental = plan.ready.length - vocal
       const confirmed = window.confirm(
         [
-          `Gerar ${plan.ready.length} performance(s) LTX-2.5 (${vocal} vocal, ${instrumental} instrumental) em UMA sessão de GPU RunPod.`,
+          `Gerar ${plan.ready.length} performance(s) ${formatLtxPresetFullLabel(activeLtxPreset)} (${vocal} vocal, ${instrumental} instrumental) em UMA sessão de GPU RunPod.`,
           plan.blocked.length > 0 ? `${plan.blocked.length} cena(s) bloqueada(s) ficarão de fora.` : '',
           `Tempo estimado de GPU: ~${plan.estimate.estimatedGpuMinutes} min (${plan.estimate.provisioningMinutes} provisionamento + ${plan.estimate.renderMinutes} renderização). ${plan.estimate.assumptions}`,
           plan.estimate.gpu?.selected
@@ -286,7 +312,7 @@ export function StudioMediaProductionModule({
         confirmPaidGpuCost: true,
         useNetworkVolume,
       })
-      onNotify(`Lote LTX-2.5 iniciado: ${res.queued.sceneCount} performance(s) na mesma sessão de GPU, com QC audiovisual.`)
+      onNotify(`Lote ${activeLtxShortLabel} iniciado: ${res.queued.sceneCount} performance(s) na mesma sessão de GPU, com QC audiovisual.`)
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), 'error')
     } finally {
@@ -394,7 +420,7 @@ export function StudioMediaProductionModule({
     },
     {
       id: 'comfy_vocal',
-      title: 'ComfyUI LTX-2.5 — Performance vocal',
+      title: `ComfyUI ${activeLtxShortLabel} — Performance vocal`,
       icon: Mic,
       done: vocalDoneCount,
       total: vocalScenes.length,
@@ -428,7 +454,7 @@ export function StudioMediaProductionModule({
     },
     {
       id: 'comfy_band',
-      title: 'ComfyUI LTX-2.5 — Performance instrumental',
+      title: `ComfyUI ${activeLtxShortLabel} — Performance instrumental`,
       icon: Music,
       done: bandDoneCount,
       total: bandScenes.length,
@@ -617,7 +643,7 @@ export function StudioMediaProductionModule({
                 onChange={(e) => setAllowTempPod(e.target.checked)}
                 className="h-3.5 w-3.5 rounded accent-accent"
               />
-              <span>Permitir criar Pod temporário RunPod para lotes LTX-2.5</span>
+              <span>Permitir criar Pod temporário RunPod para lotes {activeLtxShortLabel}</span>
             </label>
             <label className="flex cursor-pointer items-center gap-2 text-muted hover:text-text">
               <input
@@ -627,6 +653,27 @@ export function StudioMediaProductionModule({
                 className="h-3.5 w-3.5 rounded accent-accent"
               />
               <span>Usar Network Volume persistente</span>
+            </label>
+            <label
+              className="flex items-center gap-2 text-muted"
+              title="Alterar o preset aplica-se apenas a futuras gerações e regenerações; mídias anteriores não são apagadas."
+            >
+              <span className="text-[11px] font-medium text-text">Preset LTX-2.3:</span>
+              <select
+                aria-label="Preset LTX-2.3 para futuras gerações"
+                data-testid="production-ltx-preset-select"
+                value={activeLtxPreset}
+                disabled={busyAction === 'ltx-preset'}
+                onChange={(e) =>
+                  void handleChangeLtxPreset(
+                    e.target.value === 'ltx-2.3' ? 'ltx-2.3' : 'ltx-2.3-hq-a',
+                  )
+                }
+                className="h-7 rounded-md border border-border-soft bg-input px-2 text-[11px] font-medium text-text focus:border-accent disabled:opacity-50"
+              >
+                <option value="ltx-2.3-hq-a">LTX-2.3 HQ-A (1600×896 · Padrão)</option>
+                <option value="ltx-2.3">LTX-2.3 Original (1280×704)</option>
+              </select>
             </label>
           </div>
           <StudioButton

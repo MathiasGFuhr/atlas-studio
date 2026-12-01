@@ -153,14 +153,14 @@ export const STORYBOARD_CATEGORY_META: Record<
     label: 'Performance Vocal (Cantor)',
     shortLabel: 'VOCAL_PERFORMANCE',
     filterLabel: 'Cantor',
-    engineLabel: 'ComfyUI LTX-2.5 (LipSync)',
+    engineLabel: 'ComfyUI LTX-2.3 (LipSync)',
     videoEngine: 'comfy_ltx25',
   },
   INSTRUMENTAL_PERFORMANCE: {
     label: 'Performance Instrumental (Banda)',
     shortLabel: 'INSTRUMENTAL_PERFORMANCE',
     filterLabel: 'Banda',
-    engineLabel: 'ComfyUI LTX-2.5 (Instrumental)',
+    engineLabel: 'ComfyUI LTX-2.3 (Instrumental)',
     videoEngine: 'comfy_ltx25',
   },
   NARRATIVE_BROLL: {

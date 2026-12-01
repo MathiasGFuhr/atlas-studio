@@ -11,7 +11,7 @@ import {
   StudioPanel,
   StudioStatusBadge,
 } from './studioDesign'
-import { formatDurationHuman, formatUsd } from './studioDomain'
+import { formatDurationHuman, formatLtxPresetFullLabel, formatLtxPresetShortLabel, formatUsd } from './studioDomain'
 
 export function StudioResourceMonitor({
   snapshot,
@@ -112,7 +112,11 @@ export function StudioResourceMonitor({
         <StudioMetricTile
           label="Custo RunPod (efetivo)"
           value={formatUsd(runpodUsd)}
-          hint={runpodReserved > 0 ? `+ ${formatUsd(runpodReserved)} em reserva` : 'ComfyUI LTX-2.5'}
+          hint={
+            runpodReserved > 0
+              ? `+ ${formatUsd(runpodReserved)} em reserva`
+              : `ComfyUI ${formatLtxPresetShortLabel(snapshot.run.lipsyncWorkflowPreset)}`
+          }
           tone={runpodUsd > 0 ? 'warning' : 'neutral'}
         />
         <StudioMetricTile
@@ -183,7 +187,7 @@ export function StudioResourceMonitor({
             <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-text">
               <span className="inline-flex items-center gap-1.5">
                 <Cpu className="h-3.5 w-3.5 text-info" />
-                GPU & ComfyUI LTX-2.5
+                GPU & ComfyUI LTX-2.3
               </span>
               <StudioStatusBadge
                 compact
@@ -205,7 +209,7 @@ export function StudioResourceMonitor({
               <div className="flex items-center justify-between gap-2">
                 <dt className="text-muted">Workflow:</dt>
                 <dd className="font-medium text-text">
-                  {snapshot.run.lipsyncWorkflowPreset || 'ltx-2.5'}
+                  {formatLtxPresetFullLabel(snapshot.run.lipsyncWorkflowPreset)}
                 </dd>
               </div>
             </dl>
@@ -278,7 +282,7 @@ export function StudioResourceMonitor({
               <div className="mt-3 border-t border-border-soft pt-3 text-[11px] text-muted">
                 <span className="font-medium text-text">Separação Previsão vs. Efetivo: </span>
                 {estimates.flowCostSummaryLabel} ({estimates.framesToGenerateCount} frames ·{' '}
-                {estimates.ltxVideosToGenerateCount} vídeos LTX-2.5 · {estimates.veoVideosToGenerateCount}{' '}
+                {estimates.ltxVideosToGenerateCount} vídeos LTX-2.3 · {estimates.veoVideosToGenerateCount}{' '}
                 B-rolls Veo).
               </div>
             ) : null}

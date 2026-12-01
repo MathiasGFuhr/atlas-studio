@@ -400,20 +400,20 @@ export class AiStudioProductionOrchestrator {
               aiStudioRepository.updateRunStatus(item.runId, {
                 status: 'producing',
                 productionState: 'generating',
-                lastCheckpointStep: `executing_lipsync_batch_${item.workflowPreset ?? 'ltx-2.5'}`,
+                lastCheckpointStep: `executing_lipsync_batch_${item.workflowPreset ?? 'ltx-2.3-hq-a'}`,
               })
               this.emitJobUpdated(
                 item.runId,
                 item.id,
                 'running',
-                `Processando lote de ${item.payload.scenes.length} cenas na GPU (${(item.workflowPreset ?? 'ltx-2.5').toUpperCase()})`,
+                `Processando lote de ${item.payload.scenes.length} cenas na GPU (${(item.workflowPreset ?? 'ltx-2.3-hq-a').toUpperCase()})`,
               )
             } else if (item.status === 'completed' || item.status === 'partial_error') {
               this.emitJobUpdated(
                 item.runId,
                 item.id,
                 item.status === 'completed' ? 'completed' : 'failed',
-                `Lote ${(item.workflowPreset ?? 'ltx-2.5').toUpperCase()}: ${batchRes?.completedCount ?? 0}/${batchRes?.totalRequested ?? item.payload.scenes.length} concluída(s) na GPU`,
+                `Lote ${(item.workflowPreset ?? 'ltx-2.3-hq-a').toUpperCase()}: ${batchRes?.completedCount ?? 0}/${batchRes?.totalRequested ?? item.payload.scenes.length} concluída(s) na GPU`,
               )
             } else if (item.status === 'failed') {
               this.emitJobUpdated(
@@ -4185,7 +4185,7 @@ export class AiStudioProductionOrchestrator {
         let resolvedImagePath = boundLtxImagePath || input.imagePath?.trim() || undefined
         let resolvedAudioPath = boundLtxInput?.audioPath || input.audioPath?.trim() || undefined
         let resolvedAudioDurationSec = boundLtxInput?.audioDurationSec ?? input.audioDurationSec
-        let resolvedWorkflowSelection: { preset: 'ltx-2.3' | 'ltx-2.5' } | undefined
+        let resolvedWorkflowSelection: { preset: 'ltx-2.3-hq-a' | 'ltx-2.3' } | undefined
 
         if (input.kind === 'lipsync_video' && input.sceneNumber && !boundLtxInput) {
           const freshProj = projectRepository.get(run.projectId)
@@ -4501,8 +4501,8 @@ export class AiStudioProductionOrchestrator {
       useNetworkVolume?: boolean
       networkVolumeId?: string
       dataCenterIds?: string[]
-      /** Versão LTX explícita; quando omitida usa `run.lipsyncWorkflowPreset` (padrão `ltx-2.5`, sem fallback silencioso). */
-      workflowPreset?: 'ltx-2.3' | 'ltx-2.5'
+      /** Versão LTX explícita; quando omitida usa `run.lipsyncWorkflowPreset` (padrão `ltx-2.3-hq-a`, sem fallback silencioso). */
+      workflowPreset?: 'ltx-2.3-hq-a' | 'ltx-2.3'
       /** Prioridade na fila global multiprojeto ComfyUI (menor número = maior prioridade; padrão 100). */
       priority?: number
       /** Registro explícito da confirmação de custo de GPU paga. */
@@ -4511,7 +4511,7 @@ export class AiStudioProductionOrchestrator {
       estimatedCostUsd?: number | null
       gpuLabel?: string | null
     },
-  ): Promise<{ queuedTaskId: string; batchRequestId: string; sceneCount: number; queue: ProviderQueueKind; workflowPreset: 'ltx-2.3' | 'ltx-2.5' }> {
+  ): Promise<{ queuedTaskId: string; batchRequestId: string; sceneCount: number; queue: ProviderQueueKind; workflowPreset: 'ltx-2.3-hq-a' | 'ltx-2.3' }> {
     const run = this.assertRunAccess(runId, ownerUserId)
     const project = projectRepository.get(run.projectId)
     if (!project) throw new Error('Projeto não encontrado.')
@@ -4552,7 +4552,7 @@ export class AiStudioProductionOrchestrator {
       const ltxEligibility = evaluateSceneFrameLtx25Eligibility(latestFrame)
       if (!ltxEligibility.allowed) {
         throw new Error(
-          `${ltxEligibility.code ?? 'SCENE_FRAME_REJECTED_FOR_LTX25'}: Cena ${sceneId} (#${sceneNumber}) bloqueada para LTX-2.5 — ${ltxEligibility.reason}`,
+          `${ltxEligibility.code ?? 'SCENE_FRAME_REJECTED_FOR_LTX25'}: Cena ${sceneId} (#${sceneNumber}) bloqueada para LTX-2.3 — ${ltxEligibility.reason}`,
         )
       }
       if (!rootDir || !track) throw new Error('LTX_MASTER_NOT_BOUND: produção ou faixa master sem vínculo válido.')
@@ -4671,7 +4671,7 @@ export class AiStudioProductionOrchestrator {
       }
       const eligibility = evaluateSceneFrameLtx25Eligibility(frame)
       if (!eligibility.allowed) {
-        blocked.push({ sceneNumber: s.sceneNumber, sceneId, reason: eligibility.reason ?? 'Frame bloqueado para LTX-2.5.' })
+        blocked.push({ sceneNumber: s.sceneNumber, sceneId, reason: eligibility.reason ?? 'Frame bloqueado para LTX-2.3.' })
         continue
       }
       try {
@@ -4921,7 +4921,7 @@ export class AiStudioProductionOrchestrator {
         }
         return {
           action: 'awaiting_gpu_authorization',
-          detail: `${missingPerformances.length} performance(s) LTX-2.5 aguardam confirmação de custo de GPU${missingBroll.length > 0 ? ` (B-roll segue no Flow: ${missingBroll.length} pendente(s))` : ''}.`,
+          detail: `${missingPerformances.length} performance(s) LTX-2.3 aguardam confirmação de custo de GPU${missingBroll.length > 0 ? ` (B-roll segue no Flow: ${missingBroll.length} pendente(s))` : ''}.`,
         }
       }
 
@@ -5615,8 +5615,14 @@ export class AiStudioProductionOrchestrator {
       }
     }
 
+    // Validação explícita do preset LTX-2.3 ao alterar configurações para futuras gerações (sem apagar mídias anteriores)
+    const nextLipsyncPreset =
+      patch.lipsyncWorkflowPreset !== undefined && patch.lipsyncWorkflowPreset !== null && String(patch.lipsyncWorkflowPreset).trim() !== ''
+        ? assertSupportedLtxPreset(patch.lipsyncWorkflowPreset)
+        : undefined
+
     aiStudioRepository.updateRunStatus(runId, {
-      lipsyncWorkflowPreset: patch.lipsyncWorkflowPreset ?? undefined,
+      lipsyncWorkflowPreset: nextLipsyncPreset,
       imageModel: nextImageModel,
       brollModel: patch.brollModel ?? undefined,
       autonomyLevel: patch.autonomyLevel ?? undefined,
@@ -6670,7 +6676,7 @@ export class AiStudioProductionOrchestrator {
 
     const knownAutomatedPodIds = aiStudioRepository.listAutomatedRunpodPodIds()
     const [comfyHealth, billingSnapshot, ltx25VolumePlan, hfLtx25Access] = await Promise.all([
-      defaultComfyLipsyncService.preflightRunpodAndComfy({ targetPreset: 'ltx-2.5' }).catch((err) => ({
+      defaultComfyLipsyncService.preflightRunpodAndComfy({ targetPreset: 'ltx-2.3-hq-a' }).catch((err) => ({
         runpodApiKeyAvailable: false,
         comfyDirectUrlAvailable: false,
         pod: null,

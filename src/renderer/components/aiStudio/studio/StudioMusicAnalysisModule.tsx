@@ -80,7 +80,7 @@ function classifyCutDisplay(cut: {
       isPause: false,
       badgeLabel: 'Vocal · LipSync',
       badgeTone: 'active',
-      engineHint: 'ComfyUI LTX-2.5 com LipSync',
+      engineHint: 'ComfyUI LTX-2.3 com LipSync',
     }
   }
 
@@ -111,7 +111,7 @@ function classifyCutDisplay(cut: {
       isPause: false,
       badgeLabel: 'Instrumental · Banda',
       badgeTone: 'info',
-      engineHint: 'ComfyUI LTX-2.5 (banda) ou Google Flow/Veo (B-roll)',
+      engineHint: 'ComfyUI LTX-2.3 (banda) ou Google Flow/Veo (B-roll)',
     }
   }
 
@@ -120,7 +120,7 @@ function classifyCutDisplay(cut: {
     isPause: false,
     badgeLabel: 'Vocal · LipSync',
     badgeTone: 'active',
-    engineHint: 'ComfyUI LTX-2.5 com LipSync',
+    engineHint: 'ComfyUI LTX-2.3 com LipSync',
   }
 }
 
@@ -837,13 +837,13 @@ export function StudioMusicAnalysisModule({
           label="Trechos vocais"
           value={cutsSummary.vocal}
           tone="active"
-          hint="ComfyUI LTX-2.5 · LipSync"
+          hint="ComfyUI LTX-2.3 · LipSync"
         />
         <StudioMetricTile
           label="Instrumentais / Pausa"
           value={cutsSummary.instrumental}
           tone="info"
-          hint="Banda LTX-2.5 e B-roll Veo"
+          hint="Banda LTX-2.3 e B-roll Veo"
         />
         <StudioMetricTile
           label="Letra alinhada"

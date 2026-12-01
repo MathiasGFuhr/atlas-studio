@@ -430,7 +430,7 @@ export function StudioStoryboardModule({
         if (!vm.frameEligibility.allowed || !vm.latestFrame?.localPath) {
           onNotify(
             vm.frameEligibility.reason ||
-              'Gere e valide o frame inicial antes de enviar ao ComfyUI LTX-2.5.',
+              'Gere e valide o frame inicial antes de enviar ao ComfyUI LTX-2.3.',
             'error',
           )
           return
@@ -669,13 +669,13 @@ export function StudioStoryboardModule({
           <StudioMetricTile
             label="Performance vocal"
             value={`${filterCounts.singer} cenas`}
-            hint="ComfyUI LTX-2.5"
+            hint="ComfyUI LTX-2.3"
             tone="active"
           />
           <StudioMetricTile
             label="Instrumental (Banda)"
             value={`${filterCounts.band} cenas`}
-            hint="ComfyUI LTX-2.5"
+            hint="ComfyUI LTX-2.3"
             tone="info"
           />
           <StudioMetricTile
@@ -843,7 +843,7 @@ export function StudioStoryboardModule({
 
                     <div className="mt-auto flex flex-wrap items-center justify-between gap-1.5 border-t border-border-soft pt-2 text-[10px]">
                       <span className="truncate text-muted-2">
-                        {vm.videoEngine === 'flow_veo3' ? 'Veo 3' : 'LTX-2.5'}
+                        {vm.videoEngine === 'flow_veo3' ? 'Veo 3' : 'LTX-2.3'}
                       </span>
                       <div className="flex flex-wrap items-center justify-end gap-1">
                         <StudioStatusBadge
@@ -966,7 +966,7 @@ export function StudioStoryboardModule({
                         </div>
                       </td>
                       <td className="px-3 py-2.5 text-muted">
-                        {vm.videoEngine === 'flow_veo3' ? 'Veo 3' : 'LTX-2.5'}
+                        {vm.videoEngine === 'flow_veo3' ? 'Veo 3' : 'LTX-2.3'}
                       </td>
                       <td className="px-3 py-2.5">
                         <StudioStatusBadge compact label={fUi.label} tone={fUi.tone} pulsing={fUi.pulsing} />
@@ -1276,7 +1276,7 @@ export function StudioStoryboardModule({
                 onClick={() => void handleGenerateVideo(selectedVm)}
               >
                 <Video className="h-3.5 w-3.5" />
-                {selectedVm.videoEngine === 'flow_veo3' ? 'Gerar B-roll (Veo)' : 'Animar (LTX-2.5)'}
+                {selectedVm.videoEngine === 'flow_veo3' ? 'Gerar B-roll (Veo)' : 'Animar (LTX-2.3)'}
               </StudioButton>
             </>
           ) : undefined
@@ -1416,7 +1416,7 @@ export function StudioStoryboardModule({
               </div>
             ) : null}
 
-            {/* Gate de Controle de Qualidade para LTX-2.5 */}
+            {/* Gate de Controle de Qualidade para LTX-2.3 */}
             {selectedVm.latestFrame ? (
               <div
                 className={`rounded-lg border p-3 text-xs ${
@@ -1582,7 +1582,7 @@ export function StudioStoryboardModule({
                   <label className="mb-1 block text-[11px] font-medium text-muted">
                     {selectedVm.videoEngine === 'flow_veo3'
                       ? 'Prompt de movimento B-roll (Veo 3)'
-                      : 'Prompt de animação e performance (ComfyUI LTX-2.5)'}
+                      : 'Prompt de animação e performance (ComfyUI LTX-2.3)'}
                   </label>
                   <textarea
                     rows={3}

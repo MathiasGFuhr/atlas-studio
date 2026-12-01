@@ -30,9 +30,8 @@ import { RunpodPilotWatchdog } from './RunpodPilotWatchdog'
 import { ComfyLipsyncExecutionService } from './ComfyLipsyncExecutionService'
 import { ComfyUnreachableError } from '../comfy/ComfyClient'
 import {
+  LTX_2_3_OFFICIAL_DOCKER_IMAGE,
   LTX_2_3_VERIFIED_MODEL_MANIFEST,
-  LTX_2_5_OFFICIAL_DOCKER_IMAGE,
-  LTX_2_5_VERIFIED_MODEL_MANIFEST,
   buildLtx25NetworkVolumePlan,
   isTemporaryPilotPodName,
   isVerifiedLtx23ModelUrl,
@@ -1260,7 +1259,7 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     } as never)
 
     const plan = await orchestrator.preparePerformanceBatchPlan(rid, owner)
-    expect(plan.workflow).toBe('ltx-2.5')
+    expect(plan.workflow).toBe('ltx-2.3-hq-a')
     expect(plan.ready.map((r) => [r.sceneId, r.kind])).toEqual([['V01', 'vocal']])
     expect(plan.blocked.map((b) => b.sceneId)).toEqual(['I01'])
     expect(plan.preparedAudioCount).toBe(1)
@@ -2296,31 +2295,20 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     expect(seenRequests.some((r) => r.url.endsWith('/v2/manager/queue/start') && r.method === 'POST')).toBe(true)
   })
 
-  it('define LTX-2.5 como padrão definitivo (6 modelos / 41,82 GiB, ComfyUI 0.45.0 / CUDA 13.2, sem fallback para LTX-2.3, plano Network Volume e bloqueio sem HF_TOKEN)', async () => {
+  it('define LTX-2.3 HQ-A (1600×896) como padrão definitivo (5 modelos públicos / 40,01 GiB, ComfyUI 0.44.0 / CUDA 12.8, sem HF_TOKEN obrigatório, plano Network Volume LTX-2.3)', async () => {
     const defProfile = resolveLipsyncWorkflowProfile()
-    expect(defProfile.profileId).toBe('ltx-2.5')
-    expect(defProfile.nodeCount).toBe(56)
-    expect(defProfile.fixedParameters.diffusionModels).toContain(
-      'ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors',
-    )
-    expect(defProfile.fixedParameters.vaes).toEqual(
-      expect.arrayContaining(['ltx-2.5-video-vae-bf16.safetensors', 'ltx-2.5-audio-vae-bf16.safetensors']),
-    )
+    expect(defProfile.profileId).toBe('ltx-2.3-hq-a')
+    expect(defProfile.nodeCount).toBe(55)
+    expect(defProfile.fixedParameters.checkpoints).toContain('ltx-2.3-22b-dev-fp8.safetensors')
     expect(defProfile.fixedParameters.textEncoders).toEqual(
-      expect.arrayContaining([
-        'gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors',
-        'gemma4_e2b_it_int8_convrot.safetensors',
-      ]),
+      expect.arrayContaining(['gemma_3_12B_it_fp4_mixed.safetensors']),
     )
-    expect(defProfile.fixedParameters.upscalers).toContain(
-      'ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors',
-    )
-    expect(defProfile.fixedParameters.loras).toHaveLength(0)
-    expect(defProfile.fixedParameters.resolutionSelector).toEqual({
-      aspectRatio: '16:9 (Widescreen)',
-      megapixels: 1.4,
-      multiple: 64,
-    })
+    expect(defProfile.fixedParameters.upscalers).toContain('ltx-2.3-spatial-upscaler-x2-1.1.safetensors')
+    expect(defProfile.fixedParameters.loras.length).toBeGreaterThanOrEqual(2)
+    expect(defProfile.template['340:330']?.inputs?.value).toBe(1600)
+    expect(defProfile.template['340:324']?.inputs?.value).toBe(896)
+    expect(defProfile.template['340:294']?.inputs?.longer_edge).toBe(1600)
+    expect(defProfile.template['340:316']?.class_type).toBe('VAEDecodeTiled')
 
     const compCheck = verifyWorkflowCompilationPreservesFixedParameters(defProfile, {
       imageName: 'v03.png',
@@ -2335,15 +2323,15 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     expect(compCheck.unexpectedChangedFieldPaths).toHaveLength(0)
 
     const volPlan = buildLtx25NetworkVolumePlan()
-    expect(volPlan.dockerImage).toBe(LTX_2_5_OFFICIAL_DOCKER_IMAGE)
-    expect(volPlan.modelsCount).toBe(6)
-    expect(volPlan.modelsTotalGib).toBeCloseTo(41.82, 1)
+    expect(volPlan.dockerImage).toBe(LTX_2_3_OFFICIAL_DOCKER_IMAGE)
+    expect(volPlan.modelsCount).toBe(5)
+    expect(volPlan.modelsTotalGib).toBeCloseTo(40.01, 1)
     expect(volPlan.recommendedSizeGb).toBe(80)
     expect(volPlan.estimatedMonthlyUsdRecommended).toBe(5.6)
     expect(volPlan.requiresExplicitUserApproval).toBe(true)
 
-    // Ranking padrão LTX-2.5 aceita SOMENTE Blackwell 32 GB ou RTX 6000 Ada 48 GB (exclui L40S)
-    const rankedLtx25 = rankCompatibleRunpodPodsForLipsync([
+    // Ranking padrão LTX-2.3 HQ-A aceita SOMENTE GPUs >= 32 GB (Blackwell 32 GB ou RTX 6000 Ada 48 GB; exclui L40S fora da allowlist)
+    const rankedHqA = rankCompatibleRunpodPodsForLipsync([
       {
         id: 'l40s-blocked',
         name: 'l40s-old',
@@ -2358,12 +2346,12 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
         comfyProxyUrl: 'https://l40s-blocked-8188.proxy.runpod.net',
         actions: ['stop'],
         locked: false,
-        image: LTX_2_5_OFFICIAL_DOCKER_IMAGE,
+        image: LTX_2_3_OFFICIAL_DOCKER_IMAGE,
         networkMounts: [],
       },
       {
         id: 'ada-ok',
-        name: 'ada-ltx25',
+        name: 'ada-ltx23',
         status: 'EXITED',
         gpuType: 'NVIDIA RTX 6000 Ada Generation',
         gpuMemoryGb: 48,
@@ -2375,12 +2363,12 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
         comfyProxyUrl: 'https://ada-ok-8188.proxy.runpod.net',
         actions: ['start'],
         locked: false,
-        image: LTX_2_5_OFFICIAL_DOCKER_IMAGE,
+        image: LTX_2_3_OFFICIAL_DOCKER_IMAGE,
         networkMounts: [{ volumeId: 'nv-1', path: '/workspace' }],
       },
       {
         id: 'bw-ok',
-        name: 'blackwell-ltx25',
+        name: 'blackwell-ltx23',
         status: 'EXITED',
         gpuType: 'NVIDIA RTX PRO 4500 Blackwell',
         gpuMemoryGb: 32,
@@ -2392,47 +2380,26 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
         comfyProxyUrl: 'https://bw-ok-8188.proxy.runpod.net',
         actions: ['start'],
         locked: false,
-        image: LTX_2_5_OFFICIAL_DOCKER_IMAGE,
+        image: LTX_2_3_OFFICIAL_DOCKER_IMAGE,
         networkMounts: [{ volumeId: 'nv-2', path: '/workspace' }],
       },
     ])
-    expect(rankedLtx25.map((r) => r.id)).toEqual(['bw-ok', 'ada-ok'])
-    expect(rankedLtx25.some((r) => r.id === 'l40s-blocked')).toBe(false)
+    expect(rankedHqA.map((r) => r.id)).toEqual(['bw-ok', 'ada-ok'])
+    expect(rankedHqA.some((r) => r.id === 'l40s-blocked')).toBe(false)
 
-    // Provisioner LTX-2.5 exige HF_TOKEN antes de baixar modelos gated (Lightricks/LTX-2.5)
-    const ltx25Classes = workflowRequiredClassTypes(defProfile.template)
-    const noTokenProv = await inspectAndProvisionLtxPod({
-      preset: 'ltx-2.5',
-      baseUrl: 'https://pod-ltx25-8188.proxy.runpod.net',
+    // Se faltarem nós nativos no ComfyUI (ex.: VAEDecodeTiled), falha explicitamente SEM fallback silencioso
+    const hqaClasses = workflowRequiredClassTypes(defProfile.template)
+    const missingNodesProv = await inspectAndProvisionLtxPod({
+      preset: 'ltx-2.3-hq-a',
+      baseUrl: 'https://pod-old-8188.proxy.runpod.net',
       workflow: defProfile.template,
       hfToken: '',
       client: {
         systemStatsRaw: async () => ({
-          system: { comfyui_version: '0.45.0', pytorch_version: '2.13.0+cu132', python_version: '3.12' },
+          system: { comfyui_version: '0.30.0', pytorch_version: '2.7.0', python_version: '3.12' },
           devices: [{ name: 'NVIDIA RTX PRO 4500 Blackwell', vram_total: 32 * 1024 ** 3 }],
         }),
-        listObjectInfoClassTypes: async () => ltx25Classes,
-        listModelFolders: async () => ['diffusion_models', 'text_encoders', 'vae', 'latent_upscale_models'],
-        listModels: async () => [],
-        queueManagerModelInstall: async () => undefined,
-        startManagerQueue: async () => undefined,
-      },
-    })
-    expect(noTokenProv.ok).toBe(false)
-    expect(noTokenProv.failureCode).toBe('HF_TOKEN_REQUIRED_FOR_LTX25')
-
-    // Se ComfyUI < 0.45.0 não tiver os nós nativos LTX-2.5, falha explicitamente SEM fallback silencioso para LTX-2.3
-    const missingNodesProv = await inspectAndProvisionLtxPod({
-      preset: 'ltx-2.5',
-      baseUrl: 'https://pod-old-8188.proxy.runpod.net',
-      workflow: defProfile.template,
-      hfToken: 'hf_test_token',
-      client: {
-        systemStatsRaw: async () => ({
-          system: { comfyui_version: '0.44.0', pytorch_version: '2.7.0', python_version: '3.12' },
-          devices: [{ name: 'NVIDIA RTX PRO 4500 Blackwell', vram_total: 32 * 1024 ** 3 }],
-        }),
-        listObjectInfoClassTypes: async () => ltx25Classes.filter((c) => c !== 'LTXVDualCFGGuider'),
+        listObjectInfoClassTypes: async () => hqaClasses.filter((c) => c !== 'VAEDecodeTiled'),
         listModelFolders: async () => [],
         listModels: async () => [],
         queueManagerModelInstall: async () => undefined,
@@ -2441,37 +2408,37 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     })
     expect(missingNodesProv.ok).toBe(false)
     expect(missingNodesProv.failureCode).toBe('MISSING_CUSTOM_NODES')
-    expect(missingNodesProv.message).toMatch(/sem fallback silencioso para LTX-2\.3/i)
 
-    // Regressão: quando 5/6 modelos LTX-2.5 já estão no Network Volume e falta apenas o 6º
-    // (`gemma4_e2b_it_int8_convrot.safetensors`, omitido pelo inventário por estar sob Prompt Enhance),
-    // deve reutilizar os 5 e enfileirar exclusivamente o 6º, concluindo sem deadlock.
+    // Quando 4/5 modelos públicos LTX-2.3 já estão no Volume e falta apenas o upscaler, reutiliza os 4 e baixa o 5º SEM exigir HF_TOKEN
     const installedByFolder: Record<string, string[]> = {
-      diffusion_models: ['ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors'],
-      text_encoders: ['gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors'],
-      vae: ['ltx-2.5-video-vae-bf16.safetensors', 'ltx-2.5-audio-vae-bf16.safetensors'],
-      latent_upscale_models: ['ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors'],
+      checkpoints: ['ltx-2.3-22b-dev-fp8.safetensors'],
+      loras: [
+        'ltx_2.3_22b_distilled_1.1_lora_dynamic_fro09_avg_rank_111_bf16.safetensors',
+        'gemma-3-12b-it-abliterated_lora_rank64_bf16.safetensors',
+      ],
+      text_encoders: ['gemma_3_12B_it_fp4_mixed.safetensors'],
+      latent_upscale_models: [],
     }
-    const queuedSixth: string[] = []
-    const sixthModelProv = await inspectAndProvisionLtxPod({
-      preset: 'ltx-2.5',
-      baseUrl: 'https://pod-ltx25-vol-8188.proxy.runpod.net',
+    const queuedFifth: string[] = []
+    const fifthModelProv = await inspectAndProvisionLtxPod({
+      preset: 'ltx-2.3-hq-a',
+      baseUrl: 'https://pod-ltx23-vol-8188.proxy.runpod.net',
       workflow: defProfile.template,
-      hfToken: 'hf_test_token',
+      hfToken: '',
       pollIntervalMs: 5,
       client: {
         systemStatsRaw: async () => ({
-          system: { comfyui_version: '0.45.0', pytorch_version: '2.13.0+cu132', python_version: '3.12' },
+          system: { comfyui_version: '0.44.0', pytorch_version: '2.7.0+cu128', python_version: '3.12' },
           devices: [{ name: 'NVIDIA RTX PRO 4500 Blackwell', vram_total: 32 * 1024 ** 3 }],
         }),
-        listObjectInfoClassTypes: async () => ltx25Classes,
+        listObjectInfoClassTypes: async () => hqaClasses,
         listModelFolders: async () => Object.keys(installedByFolder),
         listModels: async (folder) => [...(installedByFolder[folder] ?? [])],
         queueManagerModelInstall: async (m) => {
-          queuedSixth.push(m.filename)
+          queuedFifth.push(m.filename)
         },
         startManagerQueue: async () => {
-          installedByFolder.text_encoders.push('gemma4_e2b_it_int8_convrot.safetensors')
+          installedByFolder.latent_upscale_models.push('ltx-2.3-spatial-upscaler-x2-1.1.safetensors')
         },
         getManagerQueueStatus: async () => ({
           totalCount: 0,
@@ -2481,29 +2448,29 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
         }),
       },
     })
-    expect(sixthModelProv.ok).toBe(true)
-    expect(sixthModelProv.reusedModels).toHaveLength(5)
-    expect(queuedSixth).toEqual(['gemma4_e2b_it_int8_convrot.safetensors'])
-    expect(sixthModelProv.downloadedModels).toEqual(['gemma4_e2b_it_int8_convrot.safetensors'])
+    expect(fifthModelProv.ok).toBe(true)
+    expect(fifthModelProv.reusedModels).toHaveLength(4)
+    expect(queuedFifth).toEqual(['ltx-2.3-spatial-upscaler-x2-1.1.safetensors'])
+    expect(fifthModelProv.downloadedModels).toEqual(['ltx-2.3-spatial-upscaler-x2-1.1.safetensors'])
 
     // Regressão fail-fast: se a fila do Manager terminar ociosa ainda faltando modelo, aborta imediatamente
     const failFastProv = await inspectAndProvisionLtxPod({
-      preset: 'ltx-2.5',
-      baseUrl: 'https://pod-ltx25-stuck-8188.proxy.runpod.net',
+      preset: 'ltx-2.3-hq-a',
+      baseUrl: 'https://pod-ltx23-stuck-8188.proxy.runpod.net',
       workflow: defProfile.template,
-      hfToken: 'hf_test_token',
+      hfToken: '',
       pollIntervalMs: 5,
       timeoutMs: 60_000,
       client: {
         systemStatsRaw: async () => ({
-          system: { comfyui_version: '0.45.0', pytorch_version: '2.13.0+cu132', python_version: '3.12' },
+          system: { comfyui_version: '0.44.0', pytorch_version: '2.7.0+cu128', python_version: '3.12' },
           devices: [{ name: 'NVIDIA RTX PRO 4500 Blackwell', vram_total: 32 * 1024 ** 3 }],
         }),
-        listObjectInfoClassTypes: async () => ltx25Classes,
+        listObjectInfoClassTypes: async () => hqaClasses,
         listModelFolders: async () => Object.keys(installedByFolder),
         listModels: async (folder) =>
-          folder === 'text_encoders'
-            ? ['gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors']
+          folder === 'latent_upscale_models'
+            ? []
             : [...(installedByFolder[folder] ?? [])],
         queueManagerModelInstall: async () => undefined,
         startManagerQueue: async () => undefined,
@@ -2519,7 +2486,7 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     expect(failFastProv.failureCode).toBe('MANAGER_DOWNLOAD_UNAVAILABLE')
   })
 
-  it('executa lote multi-cena LTX-2.5 na MESMA sessão de GPU (1 criação/provisionamento, 2 cenas, 1 parada/exclusão) e respeita revogação mid-batch', async () => {
+  it('executa lote multi-cena LTX-2.3 HQ-A na MESMA sessão de GPU (1 criação/provisionamento, 2 cenas, 1 parada/exclusão) e permite trocar preset sem apagar mídias anteriores', async () => {
     const wavPath = path.join(tmpDir, 'proj', 'master.wav')
     const approval = aiStudioRepository.createApproval({
       ownerUserId: owner,
@@ -2535,8 +2502,8 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
       allowedTools: ['comfy_generate_lipsync', 'runpod_start'],
     })
 
-    const ltx25Profile = resolveLipsyncWorkflowProfile({ preset: 'ltx-2.5' })
-    const requiredClasses = workflowRequiredClassTypes(ltx25Profile.template)
+    const hqaProfile = resolveLipsyncWorkflowProfile({ preset: 'ltx-2.3-hq-a' })
+    const requiredClasses = workflowRequiredClassTypes(hqaProfile.template)
     const createPodBodies: Array<Record<string, unknown>> = []
     let objectInfoCalls = 0
     let queuedPrompts = 0
@@ -2548,7 +2515,7 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     const svc = new ComfyLipsyncExecutionService({
       getRunpodApiKey: () => 'rpa_test_key',
       getComfyAuthToken: () => '',
-      getHfToken: () => 'hf_valid_secret_token',
+      getHfToken: () => '',
       watchdog,
       bootPollIntervalMs: 5,
       pollIntervalMs: 5,
@@ -2562,7 +2529,7 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
           createPod: async (body: Record<string, unknown>) => {
             createPodBodies.push(body)
             return {
-              id: 'temp-ltx25-batch-1',
+              id: 'temp-ltx23-batch-1',
               name: String(body.name ?? ''),
               status: 'RUNNING',
               ports: ['8188/http'],
@@ -2587,47 +2554,47 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
       createComfyClient: () =>
         ({
           systemStatsRaw: async () => ({
-            system: { comfyui_version: '0.45.0', pytorch_version: '2.13.0+cu132', python_version: '3.12' },
+            system: { comfyui_version: '0.44.0', pytorch_version: '2.7.0+cu128', python_version: '3.12' },
             devices: [{ name: 'NVIDIA RTX PRO 4500 Blackwell', vram_total: 32 * 1024 ** 3 }],
           }),
           listObjectInfoClassTypes: async () => {
             objectInfoCalls += 1
             return requiredClasses
           },
-          listModelFolders: async () => ['diffusion_models', 'text_encoders', 'vae', 'latent_upscale_models'],
+          listModelFolders: async () => ['checkpoints', 'loras', 'text_encoders', 'latent_upscale_models'],
           listModels: async (folder: string) =>
-            LTX_2_5_VERIFIED_MODEL_MANIFEST.filter((m) => m.folder === folder).map((m) => m.filename),
+            LTX_2_3_VERIFIED_MODEL_MANIFEST.filter((m) => m.folder === folder).map((m) => m.filename),
           queueManagerModelInstall: async () => undefined,
           startManagerQueue: async () => undefined,
           upload: async (_local: string, remoteName: string) => remoteName,
           queuePrompt: async () => {
             queuedPrompts += 1
-            return `prompt-ltx25-batch-${queuedPrompts}`
+            return `prompt-ltx23-batch-${queuedPrompts}`
           },
           history: async (pid: string) => ({
             status: { status_str: 'success', completed: true },
             outputs: {
-              [ltx25Profile.mapping.saveNode]: {
+              [hqaProfile.mapping.saveNode]: {
                 videos: [{ filename: `${pid}.mp4`, subfolder: 'atlas', type: 'output' }],
               },
             },
           }),
           download: async (_file: unknown, dest: string) => {
-            fs.writeFileSync(dest, Buffer.from('LTX25_BATCH_MP4_BYTES'))
+            fs.writeFileSync(dest, Buffer.from('LTX23_HQA_BATCH_MP4_BYTES'))
             return dest
           },
         }) as unknown as import('../comfy/ComfyClient').ComfyClient,
     })
 
     const batchRes = await svc.executeLipsyncBatch({
-      batchRequestId: 'batch-ltx25-v03-v04',
+      batchRequestId: 'batch-ltx23-hqa-v03-v04',
       ownerUserId: owner,
       projectId,
       runId,
       approval,
       allowTemporaryPodCreation: true,
       terminateTemporaryPodOnFinish: true,
-      networkVolumeId: 'nv-ltx25-80gb',
+      networkVolumeId: 'nv-ltx23-80gb',
       dataCenterIds: ['US-KS-2'],
       scenes: [
         {
@@ -2652,29 +2619,40 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     })
 
     expect(batchRes.status).toBe('ok')
-    expect(batchRes.workflowProfileId).toBe('ltx-2.5')
+    expect(batchRes.workflowProfileId).toBe('ltx-2.3-hq-a')
     expect(batchRes.completedCount).toBe(2)
     expect(batchRes.reusedSingleGpuSession).toBe(true)
-    // Garante 1 única criação de Pod com imagem oficial 0.45.0 + CUDA 13.2 + Network Volume anexado
+    // Garante 1 única criação de Pod com imagem oficial LTX-2.3 0.44.0 + CUDA 12.8 + Network Volume anexado
     expect(createPodBodies).toHaveLength(1)
-    expect(createPodBodies[0]?.image).toBe(LTX_2_5_OFFICIAL_DOCKER_IMAGE)
-    expect(String(createPodBodies[0]?.name)).toMatch(/^atlas-pilot-temp-ltx25-/)
+    expect(createPodBodies[0]?.image).toBe(LTX_2_3_OFFICIAL_DOCKER_IMAGE)
+    expect(String(createPodBodies[0]?.name)).toMatch(/^atlas-pilot-temp-ltx23-/)
     expect(createPodBodies[0]?.mounts).toEqual({
-      network: [{ volumeId: 'nv-ltx25-80gb', path: '/workspace' }],
+      network: [{ volumeId: 'nv-ltx23-80gb', path: '/workspace' }],
     })
     expect(createPodBodies[0]?.dataCenterIds).toEqual(['US-KS-2'])
     // Provisionou UMA vez e executou 2 cenas na mesma sessão GPU
     expect(objectInfoCalls).toBe(1)
     expect(queuedPrompts).toBe(2)
     // Desligou e excluiu o Pod temporário UMA única vez ao concluir o lote
-    expect(stoppedPods).toEqual(['temp-ltx25-batch-1'])
-    expect(terminatedPods).toEqual(['temp-ltx25-batch-1'])
+    expect(stoppedPods).toEqual(['temp-ltx23-batch-1'])
+    expect(terminatedPods).toEqual(['temp-ltx23-batch-1'])
     expect(batchRes.stopVerified).toBe(true)
     expect(batchRes.tempPodTerminated).toBe(true)
 
+    // Troca não-destrutiva de preset em produção existente (HQ-A -> Original): preserva vídeos já gerados!
+    const assetsBeforeSwitch = aiStudioRepository.listSceneAssetsByRun(runId)
+    expect(assetsBeforeSwitch.length).toBeGreaterThanOrEqual(2)
+    const orchForSwitch = new AiStudioProductionOrchestrator({ executor: new AtlasToolsExecutor() })
+    const switchedSnap = orchForSwitch.updateRunSettings(runId, owner, { lipsyncWorkflowPreset: 'ltx-2.3' })
+    expect(switchedSnap.run.lipsyncWorkflowPreset).toBe('ltx-2.3')
+    expect(aiStudioRepository.listSceneAssetsByRun(runId)).toHaveLength(assetsBeforeSwitch.length)
+    expect(() => orchForSwitch.updateRunSettings(runId, owner, { lipsyncWorkflowPreset: 'ltx-2.5' })).toThrow(
+      /LTX_VERSION_REMOVED/,
+    )
+
     // Segundo lote multi-cena completa TODAS as 3 cenas sem teto artificial BUDGET_COMFY_JOBS_EXCEEDED e desliga/exclui o Pod temporário ao final
     const secondBatchRes = await svc.executeLipsyncBatch({
-      batchRequestId: 'batch-ltx25-uncapped',
+      batchRequestId: 'batch-ltx23-uncapped',
       ownerUserId: owner,
       projectId,
       runId,
@@ -2693,7 +2671,7 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     expect(aiStudioRepository.getRunConsumptionSummary(runId).comfyJobsCount).toBe(5)
   })
 
-  it('protege integralmente Pod manual RUNNING (ex.: 0cull3ur3dk6ty), reutiliza AtlasStudio-LTX25 (70 GB / US$ 4,90), limpa temporários e separa billing', async () => {
+  it('protege integralmente Pod manual RUNNING (ex.: 0cull3ur3dk6ty), reutiliza AtlasStudio-LTX23 (70 GB / US$ 4,90), limpa temporários e separa billing', async () => {
     const wavPath = path.join(tmpDir, 'proj', 'master.wav')
     const approval = aiStudioRepository.createApproval({
       ownerUserId: owner,
@@ -2709,8 +2687,8 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
       allowedTools: ['comfy_generate_lipsync', 'runpod_start'],
     })
 
-    const ltx25Profile = resolveLipsyncWorkflowProfile({ preset: 'ltx-2.5' })
-    const requiredClasses = workflowRequiredClassTypes(ltx25Profile.template)
+    const hqaProfile = resolveLipsyncWorkflowProfile({ preset: 'ltx-2.3-hq-a' })
+    const requiredClasses = workflowRequiredClassTypes(hqaProfile.template)
     const manualPodTouched: string[] = []
     const createdPods: Array<Record<string, unknown>> = []
     const execCommands: string[] = []
@@ -2722,7 +2700,7 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     const svc = new ComfyLipsyncExecutionService({
       getRunpodApiKey: () => 'rpa_test_key',
       getComfyAuthToken: () => '',
-      getHfToken: () => 'hf_valid_secret_token',
+      getHfToken: () => '',
       watchdog,
       bootPollIntervalMs: 5,
       pollIntervalMs: 5,
@@ -2817,13 +2795,13 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
         if (baseUrl.includes('0cull3ur3dk6ty')) manualPodTouched.push(`comfy:${baseUrl}`)
         return {
           systemStatsRaw: async () => ({
-            system: { comfyui_version: '0.45.0', pytorch_version: '2.13.0+cu132', python_version: '3.12' },
+            system: { comfyui_version: '0.44.0', pytorch_version: '2.7.0+cu128', python_version: '3.12' },
             devices: [{ name: 'NVIDIA RTX PRO 4500 Blackwell', vram_total: 32 * 1024 ** 3 }],
           }),
           listObjectInfoClassTypes: async () => requiredClasses,
-          listModelFolders: async () => ['diffusion_models', 'text_encoders', 'vae', 'latent_upscale_models'],
+          listModelFolders: async () => ['checkpoints', 'loras', 'text_encoders', 'latent_upscale_models'],
           listModels: async (folder: string) =>
-            LTX_2_5_VERIFIED_MODEL_MANIFEST.filter((m) => m.folder === folder).map((m) => m.filename),
+            LTX_2_3_VERIFIED_MODEL_MANIFEST.filter((m) => m.folder === folder).map((m) => m.filename),
           queueManagerModelInstall: async () => undefined,
           startManagerQueue: async () => undefined,
           upload: async (_local: string, remoteName: string) => remoteName,
@@ -2831,13 +2809,13 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
           history: async () => ({
             status: { status_str: 'success', completed: true },
             outputs: {
-              [ltx25Profile.mapping.saveNode]: {
-                videos: [{ filename: 'v03_ltx25.mp4', subfolder: 'atlas', type: 'output' }],
+              [hqaProfile.mapping.saveNode]: {
+                videos: [{ filename: 'v03_ltx23_hqa.mp4', subfolder: 'atlas', type: 'output' }],
               },
             },
           }),
           download: async (_file: unknown, dest: string) => {
-            fs.writeFileSync(dest, Buffer.from('ISOLATED_LTX25_MP4'))
+            fs.writeFileSync(dest, Buffer.from('ISOLATED_LTX23_HQA_MP4'))
             return dest
           },
         } as unknown as import('../comfy/ComfyClient').ComfyClient
@@ -2847,7 +2825,7 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     // 1. Bloqueia tentativa acima do limite de US$ 4,90/mês (ex.: 80 GB)
     await expect(
       svc.ensurePersistentLtx25NetworkVolume({
-        name: 'AtlasStudio-LTX25',
+        name: 'AtlasStudio-LTX23',
         sizeGb: 80,
         maxMonthlyUsd: 4.9,
         userAuthorizedExplicitly: true,
@@ -2856,18 +2834,18 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
 
     // 2. Cria 70 GB (US$ 4,90/mês) escolhendo o datacenter com AMBAS GPUs autorizadas (`US-DUAL-1`)
     const volRes = await svc.ensurePersistentLtx25NetworkVolume({
-      name: 'AtlasStudio-LTX25',
+      name: 'AtlasStudio-LTX23',
       sizeGb: 70,
       maxMonthlyUsd: 4.9,
       userAuthorizedExplicitly: true,
     })
     expect(volRes.created).toBe(true)
-    expect(volRes.volume).toEqual({ id: 'nv-atlas-70', name: 'AtlasStudio-LTX25', sizeGb: 70, dataCenter: 'US-DUAL-1' })
+    expect(volRes.volume).toEqual({ id: 'nv-atlas-70', name: 'AtlasStudio-LTX23', sizeGb: 70, dataCenter: 'US-DUAL-1' })
     expect(volRes.estimatedMonthlyUsd).toBe(4.9)
 
     // Idempotência: chamar de novo reutiliza sem recriar nem expandir
     const volReuse = await svc.ensurePersistentLtx25NetworkVolume({
-      name: 'AtlasStudio-LTX25',
+      name: 'AtlasStudio-LTX23',
       sizeGb: 70,
       maxMonthlyUsd: 4.9,
       userAuthorizedExplicitly: true,
@@ -2875,9 +2853,9 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     expect(volReuse.created).toBe(false)
     expect(createdVolumes).toHaveLength(1)
 
-    // 3. Executa V03 em modo LTX-2.5 isolado:
+    // 3. Executa V03 em modo LTX-2.3 HQ-A isolado:
     //    - NUNCA toca em `0cull3ur3dk6ty` (mesmo estando RUNNING!)
-    //    - Auto-descobre e anexa `AtlasStudio-LTX25` (`nv-atlas-70`) em `US-DUAL-1`
+    //    - Auto-descobre e anexa `AtlasStudio-LTX23` (`nv-atlas-70`) em `US-DUAL-1`
     //    - Limpa arquivos temporários após download preservando `.safetensors`
     const res = await svc.executeLipsyncGeneration({
       requestId: 'req-v03-isolated-protected-1',
@@ -2891,7 +2869,7 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
       imagePath: dummyRef1Path,
       audioPath: wavPath,
       audioDurationSec: 9.96,
-      workflowSelection: { preset: 'ltx-2.5' },
+      workflowSelection: { preset: 'ltx-2.3-hq-a' },
       allowTemporaryPodCreation: true,
       terminateTemporaryPodOnFinish: true,
     })
@@ -2935,7 +2913,7 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     expect(resNoVol.status).toBe('ok')
     expect(createdPods).toHaveLength(2)
     expect(createdPods[1]?.mounts).toEqual({
-      persistent: { size: 70, path: '/workspace' },
+      persistent: { size: 80, path: '/workspace' },
     })
     const noVolTelemetry = (resNoVol.data as { telemetry?: { storage?: { volumeMode?: string } } })?.telemetry
     expect(noVolTelemetry?.storage?.volumeMode).toBe('ephemeral_local_disk')

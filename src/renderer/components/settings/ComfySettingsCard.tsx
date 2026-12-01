@@ -15,7 +15,7 @@ import {
   DEFAULT_COMFY_CONFIG,
   INTEGRATION_CREDENTIAL_STATUS_LABELS,
 } from '@shared/comfy'
-import { buildLtx25RunpodStartCommand } from '@shared/ltx25Provisioning'
+import { buildLtx23RunpodStartCommand } from '@shared/ltx25Provisioning'
 import { Button } from '../Button'
 import { Card } from '../Card'
 import { Input } from '../Input'
@@ -116,7 +116,7 @@ export function ComfySettingsCard() {
       setHfToken('')
       apply(next)
       queue.setConfig(next)
-      // Validação gratuita e automática de RunPod + Hugging Face (6/6 modelos LTX-2.5) ao salvar
+      // Validação gratuita e automática de RunPod + Hugging Face (5/5 modelos públicos LTX-2.3) ao salvar
       void refreshCredentials()
       return next
     } catch (error) {
@@ -243,22 +243,22 @@ export function ComfySettingsCard() {
             ) : null}
           </div>
           <p className="text-[11px] text-muted-2">
-            O Atlas já autentica sozinho com <span className="font-mono">admin:comfyui_password</span> (padrão do
-            LTX 2.5) e também funciona em Pods sem senha. Só preencha se usar outro template com senha diferente.
+            O Atlas já autentica sozinho com <span className="font-mono">admin:comfyui_password</span> (padrão dos
+            templates ComfyUI LTX-2.3) e também funciona em Pods sem senha. Só preencha se usar outro template com senha diferente.
           </p>
         </div>
         <div className="space-y-1.5">
           <div className="flex flex-wrap items-end gap-2">
             <div className="min-w-[14rem] flex-1">
               <Input
-                label="Token Hugging Face (HF_TOKEN — auto-download dos modelos LTX 2.5)"
+                label="Token Hugging Face (HF_TOKEN — opcional para LTX-2.3)"
                 type="password"
                 value={hfToken}
                 onChange={(event) => setHfToken(event.target.value)}
                 placeholder={
                   config.hasHfToken
-                    ? 'Token HF salvo — auto-download LTX 2.5 ativo (cole outro para trocar)'
-                    : 'Cole seu hf_... uma vez para baixar os componentes LTX 2.5 automaticamente'
+                    ? 'Token HF salvo — opcional (cole outro para trocar)'
+                    : 'Opcional: os 5 modelos LTX-2.3 são públicos e não exigem HF_TOKEN'
                 }
                 autoComplete="off"
                 spellCheck={false}
@@ -269,10 +269,10 @@ export function ComfySettingsCard() {
               className="h-10 shrink-0 px-3 text-xs"
               icon={<Copy className="h-3.5 w-3.5" />}
               disabled={busy}
-              title="Copia o Container Start Command para baixar os 6 modelos LTX 2.5 automaticamente no boot do Template RunPod"
+              title="Copia o Container Start Command para baixar os 5 modelos públicos LTX-2.3 automaticamente no boot do Template RunPod"
               onClick={() => {
-                void api.system.copyText(buildLtx25RunpodStartCommand()).then(() => {
-                  push('Start Command de auto-download LTX 2.5 copiado.', 'success')
+                void api.system.copyText(buildLtx23RunpodStartCommand()).then(() => {
+                  push('Start Command de auto-download LTX-2.3 copiado.', 'success')
                 })
               }}
             >
@@ -280,10 +280,9 @@ export function ComfySettingsCard() {
             </Button>
           </div>
           <p className="text-[11px] text-muted-2">
-            Com o token salvo, ao clicar em <strong>Gerar no Comfy</strong> o Atlas verifica se faltam modelos do
-            LTX 2.5 no Pod e inicia o download sozinho antes da 1ª cena. Se preferir que o próprio RunPod já baixe
-            no segundo zero do boot, adicione <span className="font-mono">HF_TOKEN</span> nas Environment Variables
-            do seu Template e cole o <strong>Start Command</strong>.
+            Todos os 5 modelos oficiais do LTX-2.3 (compartilhados por <strong>LTX-2.3 HQ-A</strong> e <strong>LTX-2.3 Original</strong>)
+            são públicos. Ao clicar em <strong>Gerar no Comfy</strong> o Atlas verifica se falta algum modelo
+            no Pod e inicia o download automaticamente. Opcionalmente, você pode colar o <strong>Start Command</strong> no Template RunPod.
           </p>
         </div>
 
@@ -333,7 +332,7 @@ export function ComfySettingsCard() {
             <div className="rounded-lg border border-border/70 bg-bg/40 p-2.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-medium text-text">
-                  Hugging Face (LTX-2.5
+                  Hugging Face (LTX-2.3
                   {credStatus?.huggingFace.modelsCheckedCount
                     ? ` · ${credStatus.huggingFace.modelsAuthorizedCount}/${credStatus.huggingFace.modelsCheckedCount}`
                     : ''}
@@ -352,9 +351,7 @@ export function ComfySettingsCard() {
               </div>
               <p className="mt-1 text-[11px] leading-snug text-muted-2">
                 {credStatus?.huggingFace.message ??
-                  (config.hasHfToken
-                    ? 'Clique em "Validar credenciais" ou "Salvar" para conferir os 6 modelos LTX-2.5.'
-                    : 'Nenhum HF_TOKEN salvo.')}
+                  'Clique em "Validar credenciais" ou "Salvar" para conferir os 5 modelos públicos LTX-2.3 (HF_TOKEN opcional).'}
               </p>
             </div>
           </div>
@@ -364,7 +361,7 @@ export function ComfySettingsCard() {
         <div className="rounded-xl border border-border bg-bg/30 p-3 space-y-2.5">
           <div className="flex items-center gap-1.5">
             <HardDrive className="h-3.5 w-3.5 text-accent" />
-            <p className="text-xs font-semibold text-text">Armazenamento automatizado LTX-2.5 (RunPod)</p>
+            <p className="text-xs font-semibold text-text">Armazenamento automatizado LTX-2.3 (RunPod)</p>
           </div>
           <label className="flex cursor-pointer items-start gap-2 text-xs text-text">
             <input
@@ -376,7 +373,7 @@ export function ComfySettingsCard() {
             <span>
               Utilizar Network Volume persistente nas execuções do AI Studio
               <span className="mt-0.5 block text-[11px] font-normal text-muted-2">
-                Ligado: reutiliza os 6 modelos LTX-2.5 no volume persistente configurado sem novos downloads. Desligado:
+                Ligado: reutiliza os 5 modelos públicos LTX-2.3 no volume persistente configurado sem novos downloads. Desligado:
                 opera sem Network Volume usando disco local efêmero do Pod temporário (sem alterar código).
               </span>
             </span>
@@ -386,7 +383,7 @@ export function ComfySettingsCard() {
               label="Nome do Network Volume persistente"
               value={networkVolumeName}
               onChange={(event) => setNetworkVolumeName(event.target.value)}
-              placeholder="AtlasStudio-LTX25"
+              placeholder="AtlasStudio-LTX23"
               spellCheck={false}
             />
           ) : null}
@@ -484,7 +481,7 @@ export function ComfySettingsCard() {
             </ul>
           ) : (
             <p className="mt-2 text-[11px] text-muted-2">
-              Selecione LTX 2.3 ou LTX 2.5 acima, ou importe um JSON personalizado do ComfyUI.
+              Selecione LTX-2.3 HQ-A ou LTX-2.3 Original acima, ou importe um JSON personalizado do ComfyUI.
             </p>
           )}
         </div>

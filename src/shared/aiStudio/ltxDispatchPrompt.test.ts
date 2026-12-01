@@ -42,13 +42,13 @@ describe('resolveLtxDispatchPrompt', () => {
   it('especializa no despacho o prompt antigo de uma cena vocal, com as janelas vocais reais do WAV de geração', () => {
     const r = resolveLtxDispatchPrompt({
       scene: vocalScene(),
-      workflowPreset: 'ltx-2.5',
+      workflowPreset: 'ltx-2.3-hq-a',
       captions: CAPTIONS,
       requestedPrompt: STORED_LEGACY, // a interface envia o próprio prompt armazenado
     })
     expect(r.source).toBe('specialized_at_dispatch')
     expect(r.mode).toBe('singing')
-    expect(r.workflowPreset).toBe('ltx-2.5')
+    expect(r.workflowPreset).toBe('ltx-2.3-hq-a')
     // Performance primeiro, cenário preservado depois.
     expect(r.prompt.startsWith('VOCAL PERFORMANCE PRIORITY')).toBe(true)
     expect(r.prompt).toContain('actively singing')
@@ -135,12 +135,12 @@ describe('resolveLtxDispatchPrompt', () => {
   })
 
   it('proveniência registra origem, modo, janelas e que a letra não foi incluída', () => {
-    const r = resolveLtxDispatchPrompt({ scene: vocalScene(), workflowPreset: 'ltx-2.5', captions: CAPTIONS })
+    const r = resolveLtxDispatchPrompt({ scene: vocalScene(), workflowPreset: 'ltx-2.3-hq-a', captions: CAPTIONS })
     expect(ltxPromptProvenance(r)).toMatchObject({
       source: 'specialized_at_dispatch',
       engineId: 'ltxPerformancePromptEngine/v2',
       mode: 'singing',
-      workflowPreset: 'ltx-2.5',
+      workflowPreset: 'ltx-2.3-hq-a',
       vocalIntervalCount: 3,
       lyricsIncluded: false,
     })

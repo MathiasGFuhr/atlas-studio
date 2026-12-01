@@ -481,30 +481,32 @@ describe('ComfyQueueService', () => {
     expect(store.getBatch(batch.id)?.status).toBe('done')
   })
 
-  it('executa o mesmo fluxo ponta a ponta quando o usuário seleciona o workflow LTX 2.5', async () => {
-    const ltx25 = getBuiltInComfyWorkflow('ltx-2.5')
+  it('executa o mesmo fluxo ponta a ponta quando o usuário seleciona o workflow LTX-2.3 High Quality HQ-A', async () => {
+    const hqa = getBuiltInComfyWorkflow('ltx-2.3-hq-a')
     store.config = normalizeComfyConfig({
       baseUrl: 'https://pod-8188.proxy.runpod.net',
       queueSize: 5,
-      workflowPreset: 'ltx-2.5',
+      workflowPreset: 'ltx-2.3-hq-a',
     })
-    store.getWorkflow = () => ltx25.workflow
+    store.getWorkflow = () => hqa.workflow
 
-    const { batch } = service.startBatch({ projectId: 'p-ltx25', outputDir, scenes: scenes(2) })
+    const { batch } = service.startBatch({ projectId: 'p-ltx23-hqa', outputDir, scenes: scenes(2) })
     await cycle()
 
     expect(comfy.submitted).toHaveLength(2)
     const first = comfy.submitted[0].workflow
-    expect(first['395'].inputs.image).toBe(`atlas_${batch.id.slice(0, 8)}_cena-01.png`)
-    expect(first['405'].inputs.audio).toBe(`atlas_${batch.id.slice(0, 8)}_cena-01.mp3`)
-    expect(first['398:376'].inputs.value).toBe('Cena 1')
-    expect(first['398:362'].inputs.value).toBe(22)
-    expect(first['398:709'].inputs.value).toBe(22)
-    expect(first['398:383'].inputs.value).toBe(false)
+    expect(first['269'].inputs.image).toBe(`atlas_${batch.id.slice(0, 8)}_cena-01.png`)
+    expect(first['276'].inputs.audio).toBe(`atlas_${batch.id.slice(0, 8)}_cena-01.mp3`)
+    expect(first['340:319'].inputs.value).toBe('Cena 1')
+    expect(first['340:331'].inputs.value).toBe(22)
+    expect(first['340:349'].inputs.value).toBe(false)
+    expect(first['340:330'].inputs.value).toBe(1600)
+    expect(first['340:324'].inputs.value).toBe(896)
+    expect(first['340:316'].class_type).toBe('VAEDecodeTiled')
 
-    comfy.finishRunning('success', '75')
+    comfy.finishRunning('success', '341')
     await cycle()
-    comfy.finishRunning('success', '75')
+    comfy.finishRunning('success', '341')
     await cycle()
     await cycle()
 

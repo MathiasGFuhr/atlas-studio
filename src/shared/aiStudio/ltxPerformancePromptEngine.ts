@@ -14,10 +14,10 @@
 
 import type { AiStudioIntervalClass } from './types'
 import type { StoryboardEmotionalIntensity, StoryboardSceneCategory } from './storyboardEngine'
-import { assertSupportedLtxPreset } from './ltxVersionCatalog'
+import { resolveProductionLtxPreset } from './ltxVersionCatalog'
 import { hasDistantOrBackLipSyncFraming, hasIdentityDriftCameraRisk } from './promptValidators'
 
-export type LtxSupportedVersion = 'ltx-2.3' | 'ltx-2.5'
+export type LtxSupportedVersion = 'ltx-2.3-hq-a' | 'ltx-2.3'
 
 export type LtxPerformanceMode =
   | 'singing'
@@ -171,7 +171,7 @@ export function isInstrumentalLtxMode(mode: LtxPerformanceMode): boolean {
 }
 
 export function normalizeLtxVersion(raw: string | null | undefined): LtxSupportedVersion {
-  return assertSupportedLtxPreset(raw)
+  return resolveProductionLtxPreset(raw)
 }
 
 export function inferInstrumentLtxMode(instruments: string[] | null | undefined): LtxPerformanceMode {
@@ -303,14 +303,14 @@ function intensityCue(intensity: StoryboardEmotionalIntensity | undefined): stri
 
 function versionTailoringClause(version: LtxSupportedVersion, mode: LtxPerformanceMode): string {
   const instrumental = isInstrumentalLtxMode(mode)
-  if (version === 'ltx-2.3') {
+  if (version === 'ltx-2.3-hq-a') {
     return instrumental
-      ? 'LTX-2.3: one continuous take, with steady hand and arm motion locked to the beat and stable instrument geometry.'
-      : 'LTX-2.3: anchor one continuous take to the conditioned audio and opening frame. Favor steady front-to-three-quarter framing and one restrained optical move to preserve the mouth silhouette.'
+      ? 'LTX-2.3 HQ-A: maintain precise instrument contact and coherent finger, wrist and arm timing through the audio transients and refined high-definition second pass.'
+      : 'LTX-2.3 HQ-A: preserve fine facial and breath timing through note attacks, sustained vowels and releases. Maintain the same unobstructed face, crisp skin, beard and hair detail and stable lens across the refined high-definition second pass.'
   }
   return instrumental
-    ? 'LTX-2.5: maintain precise instrument contact and coherent finger, wrist and arm timing through the audio transients and refined second pass.'
-    : 'LTX-2.5: preserve fine facial and breath timing through note attacks, sustained vowels and releases. Maintain the same unobstructed face and stable lens across the refined second pass.'
+    ? 'LTX-2.3: one continuous take, with steady hand and arm motion locked to the beat and stable instrument geometry.'
+    : 'LTX-2.3: anchor one continuous take to the conditioned audio and opening frame. Favor steady front-to-three-quarter framing and one restrained optical move to preserve the mouth silhouette.'
 }
 
 const VOCAL_MOTION_CONFLICT =

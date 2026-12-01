@@ -220,9 +220,10 @@ export function AiStudioScenesJobsTab({
   const [selectedBatchScenes, setSelectedBatchScenes] = useState<number[]>([])
   const [showAllJobs, setShowAllJobs] = useState(false)
   const selectedQualityMeta = FLOW_VIDEO_DOWNLOAD_QUALITY_META[brollDownloadQuality]
-  const activeLipsyncLabel = snapshot.run.lipsyncWorkflowPreset?.toLowerCase().includes('2.3')
-    ? 'LTX-2.3 (Histórico)'
-    : 'LTX-2.5'
+  const activeLipsyncLabel =
+    snapshot.run.lipsyncWorkflowPreset?.trim().toLowerCase() === 'ltx-2.3'
+      ? 'LTX-2.3 Original'
+      : 'LTX-2.3 HQ-A'
 
   const activeApproval =
     snapshot.approvals.find((a) => a.status === 'active' && a.approval.allowPaidGeneration) ??
@@ -1067,7 +1068,7 @@ export function AiStudioScenesJobsTab({
                 <div className="mt-0.5 font-semibold tabular-nums text-white">
                   {liveStoryboardEstimates.vocalPerformanceCount} cenas
                 </div>
-                <div className="text-[10px] text-slate-400">ComfyUI LTX-2.5 LipSync</div>
+                <div className="text-[10px] text-slate-400">ComfyUI LTX-2.3 LipSync</div>
               </div>
 
               <div className="rounded-lg border border-amber-500/20 bg-amber-500/[0.06] px-3 py-2">
@@ -1077,7 +1078,7 @@ export function AiStudioScenesJobsTab({
                 <div className="mt-0.5 font-semibold tabular-nums text-white">
                   {liveStoryboardEstimates.instrumentalPerformanceCount} cenas
                 </div>
-                <div className="text-[10px] text-slate-400">ComfyUI LTX-2.5 (sem Veo)</div>
+                <div className="text-[10px] text-slate-400">ComfyUI LTX-2.3 (sem Veo)</div>
               </div>
 
               <div className="rounded-lg border border-sky-500/20 bg-sky-500/[0.06] px-3 py-2">
@@ -1123,7 +1124,7 @@ export function AiStudioScenesJobsTab({
 
               <div className="rounded-lg border border-white/10 bg-black/40 px-3 py-2">
                 <div className="flex items-center gap-1 text-[10px] text-slate-400">
-                  <Cpu className="h-3 w-3" /> Vídeos LTX-2.5
+                  <Cpu className="h-3 w-3" /> Vídeos LTX-2.3
                 </div>
                 <div className="mt-0.5 font-semibold tabular-nums text-white">
                   {liveStoryboardEstimates.ltxVideosToGenerateCount} clipes
@@ -1372,7 +1373,7 @@ export function AiStudioScenesJobsTab({
           )}
         </div>
 
-        {/* Controle explícito de provisionamento temporário RunPod + lote multi-cena na mesma GPU (LTX-2.5) */}
+        {/* Controle explícito de provisionamento temporário RunPod + lote multi-cena na mesma GPU (LTX-2.3) */}
         <div className="mt-2.5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-violet-500/20 bg-violet-500/[0.05] px-3.5 py-2 text-xs">
           <label className="flex items-center gap-2 text-[11px] text-violet-200">
             <input
@@ -1401,7 +1402,7 @@ export function AiStudioScenesJobsTab({
               </button>
             ) : null}
             <span className="text-[10px] text-slate-400">
-              Modo isolado: Pods manuais 100% protegidos · Reutiliza AtlasStudio-LTX25 automaticamente · Nunca exclui Network Volume
+              Modo isolado: Pods manuais 100% protegidos · Reutiliza AtlasStudio-LTX23 automaticamente · Nunca exclui Network Volume
             </span>
           </div>
         </div>
@@ -1446,8 +1447,8 @@ export function AiStudioScenesJobsTab({
                           disabled={!frameEligibility.allowed}
                           title={
                             frameEligibility.allowed
-                              ? 'Selecionar cena para lote na mesma sessão GPU (LTX-2.5)'
-                              : frameEligibility.reason || 'Frame bloqueado para LTX-2.5'
+                              ? `Selecionar cena para lote na mesma sessão GPU (${activeLipsyncLabel})`
+                              : frameEligibility.reason || 'Frame bloqueado para LTX-2.3'
                           }
                           checked={frameEligibility.allowed && selectedBatchScenes.includes(scene.sceneNumber)}
                           onChange={(e) =>
@@ -1586,10 +1587,10 @@ export function AiStudioScenesJobsTab({
                           !canGenerateLipsync
                             ? 'Desabilitado pela autorização atual (0 jobs ComfyUI autorizados)'
                             : !frameAsset
-                              ? 'Gere ou importe o frame inicial da cena antes de animar no ComfyUI LTX-2.5.'
+                              ? `Gere ou importe o frame inicial da cena antes de animar no ComfyUI ${activeLipsyncLabel}.`
                               : !frameEligibility.allowed
                                 ? frameEligibility.reason ||
-                                'Frame bloqueado para o LTX-2.5 até aprovação/regeneração válida.'
+                                'Frame bloqueado para o LTX-2.3 até aprovação/regeneração válida.'
                                 : spec.category === 'VOCAL_PERFORMANCE'
                                   ? `Disparar LipSync ComfyUI (${activeLipsyncLabel}) usando frame real + corte WAV`
                                   : `Disparar Performance Instrumental ComfyUI (${activeLipsyncLabel}) — proibido Veo 3`
@@ -1617,7 +1618,7 @@ export function AiStudioScenesJobsTab({
                         )}
                         {spec.category === 'VOCAL_PERFORMANCE'
                           ? 'Gerar LipSync'
-                          : 'Gerar LTX-2.5 (Banda)'}
+                          : 'Gerar LTX-2.3 (Banda)'}
                       </button>
                     ) : null}
                     {isVeoCategory ? (
@@ -1867,7 +1868,7 @@ export function AiStudioScenesJobsTab({
                               </span>
                             ) : frameEligibility.qcDecision === 'rejected' ? (
                               <span className="rounded-full border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-200">
-                                QC rejeitado · LTX-2.5 bloqueado
+                                QC rejeitado · LTX-2.3 bloqueado
                               </span>
                             ) : null}
                             <span className="text-slate-400">{frameAsset.approvalStatus}</span>
@@ -1892,7 +1893,7 @@ export function AiStudioScenesJobsTab({
                         ) : null}
                         {!frameEligibility.allowed && frameEligibility.reason ? (
                           <div className="mt-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[10px] text-rose-200">
-                            <strong className="font-semibold">Bloqueado para LTX-2.5:</strong>{' '}
+                            <strong className="font-semibold">Bloqueado para LTX-2.3:</strong>{' '}
                             {frameEligibility.reason}
                           </div>
                         ) : null}

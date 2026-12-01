@@ -61,14 +61,14 @@ describe('inspectComfyPodReadOnly', () => {
     expect(calls.every((route) => !/prompt|upload|interrupt/i.test(route))).toBe(true)
   })
 
-  it('inventaria modelos nativos do workflow LTX 2.5 nas pastas corretas sem exigir checkpoints do 2.3', async () => {
-    const ltx25 = getBuiltInComfyWorkflow('ltx-2.5')
-    const result = await inspectComfyPodReadOnly('https://comfy.example', ltx25.workflow, {
+  it('inventaria modelos nativos do workflow LTX-2.3 HQ-A nas pastas corretas', async () => {
+    const hqa = getBuiltInComfyWorkflow('ltx-2.3-hq-a')
+    const result = await inspectComfyPodReadOnly('https://comfy.example', hqa.workflow, {
       createClient: () => ({
         async systemStatsRaw() {
           return {
             system: {
-              comfyui_version: '0.30.0',
+              comfyui_version: '0.44.0',
               pytorch_version: '2.7.0',
               python_version: '3.12.0',
               os: 'linux',
@@ -77,23 +77,26 @@ describe('inspectComfyPodReadOnly', () => {
           }
         },
         async listObjectInfoClassTypes() {
-          return Object.values(ltx25.workflow).map((n) => n.class_type)
+          return Object.values(hqa.workflow).map((n) => n.class_type)
         },
         async listModelFolders() {
-          return ['diffusion_models', 'vae', 'text_encoders', 'latent_upscale_models']
+          return ['checkpoints', 'loras', 'text_encoders', 'latent_upscale_models']
         },
         async listModels(folder: string) {
-          if (folder === 'diffusion_models') {
-            return ['ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors']
+          if (folder === 'checkpoints') {
+            return ['ltx-2.3-22b-dev-fp8.safetensors']
           }
-          if (folder === 'vae') {
-            return ['ltx-2.5-video-vae-bf16.safetensors', 'ltx-2.5-audio-vae-bf16.safetensors']
+          if (folder === 'loras') {
+            return [
+              'ltx_2.3_22b_distilled_1.1_lora_dynamic_fro09_avg_rank_111_bf16.safetensors',
+              'gemma-3-12b-it-abliterated_lora_rank64_bf16.safetensors',
+            ]
           }
           if (folder === 'text_encoders') {
-            return ['gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors']
+            return ['gemma_3_12B_it_fp4_mixed.safetensors']
           }
           if (folder === 'latent_upscale_models') {
-            return ['ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors']
+            return ['ltx-2.3-spatial-upscaler-x2-1.1.safetensors']
           }
           return []
         },

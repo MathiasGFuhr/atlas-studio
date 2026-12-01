@@ -107,7 +107,7 @@ import {
 } from './ComfyLipsyncExecutionService'
 import type { ReferenceTransportConfig } from './referenceTransportOptimizer'
 import type { LipsyncWorkflowSelection } from '../../../shared/aiStudio/lipsyncWorkflowProfiles'
-import { assertSupportedLtxPreset } from '../../../shared/aiStudio/ltxVersionCatalog'
+import { resolveProductionLtxPreset } from '../../../shared/aiStudio/ltxVersionCatalog'
 import { ltxPromptProvenance, resolveLtxDispatchPrompt } from '../../../shared/aiStudio/ltxDispatchPrompt'
 import { bindLtxSceneInputs, getRunMasterTrack } from './ltxSceneInputBinding'
 
@@ -3659,9 +3659,9 @@ export class AtlasToolsExecutor {
         } }
       }
       const track = getRunMasterTrack(run)
-      const preset = assertSupportedLtxPreset(run.lipsyncWorkflowPreset)
+      const preset = resolveProductionLtxPreset(run.lipsyncWorkflowPreset)
       const requestedPreset = (input.payload?.workflowSelection as LipsyncWorkflowSelection | undefined)?.preset
-      if (!track || (requestedPreset && assertSupportedLtxPreset(requestedPreset) !== preset)) {
+      if (!track || (requestedPreset && resolveProductionLtxPreset(requestedPreset) !== preset)) {
         return { status: 'conflict', requestId: input.requestId, error: {
           code: 'LTX_RUN_CONFIGURATION_MISMATCH', message: 'Faixa master ou preset incompatível com o run.',
         } }

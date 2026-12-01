@@ -12,6 +12,22 @@ import {
   type SceneFrameLtx25Eligibility,
 } from '@shared/aiStudio/sceneFrameQcGate'
 import {
+  resolveProductionLtxPreset,
+  type LtxOperationalPresetId,
+} from '@shared/aiStudio/ltxVersionCatalog'
+
+export function formatLtxPresetShortLabel(preset?: string | null): string {
+  const resolved = resolveProductionLtxPreset(preset)
+  return resolved === 'ltx-2.3-hq-a' ? 'LTX-2.3 HQ-A' : 'LTX-2.3 Original'
+}
+
+export function formatLtxPresetFullLabel(preset?: string | null): string {
+  const resolved = resolveProductionLtxPreset(preset)
+  return resolved === 'ltx-2.3-hq-a'
+    ? 'LTX-2.3 High Quality HQ-A (1600×896)'
+    : 'LTX-2.3 Original (1280×704)'
+}
+import {
   engineForStoryboardCategory,
   resolveStoryboardSceneCategory,
   type StoryboardSceneCategory,
@@ -213,7 +229,7 @@ export interface StudioCreationDefaults {
   brollModel: string
   flowModality: 'auto' | 'free_only' | 'allow_paid'
   flowDownloadQuality: 'original' | '1080p' | '4k'
-  lipsyncWorkflowPreset: 'ltx-2.5' | 'ltx-2.3'
+  lipsyncWorkflowPreset: LtxOperationalPresetId
   comfyScenePercent: number
   useNetworkVolume: boolean
   autoTemporaryPod: boolean
@@ -238,7 +254,7 @@ export const DEFAULT_CREATION_PREFERENCES: StudioCreationDefaults = {
   brollModel: '',
   flowModality: 'auto',
   flowDownloadQuality: 'original',
-  lipsyncWorkflowPreset: 'ltx-2.5',
+  lipsyncWorkflowPreset: 'ltx-2.3-hq-a',
   comfyScenePercent: 80,
   useNetworkVolume: true,
   autoTemporaryPod: false,
@@ -257,10 +273,11 @@ export function loadCreationDefaults(): StudioCreationDefaults {
     if (!raw) {
       return { ...DEFAULT_CREATION_PREFERENCES, stageOptions: { ...DEFAULT_CREATION_PREFERENCES.stageOptions } }
     }
-    const parsed = JSON.parse(raw) as Partial<StudioCreationDefaults>
+    const parsed = JSON.parse(raw) as Partial<StudioCreationDefaults> & { lipsyncWorkflowPreset?: string }
     return {
       ...DEFAULT_CREATION_PREFERENCES,
       ...parsed,
+      lipsyncWorkflowPreset: resolveProductionLtxPreset(parsed.lipsyncWorkflowPreset),
       stageOptions: {
         ...DEFAULT_CREATION_PREFERENCES.stageOptions,
         ...(parsed.stageOptions ?? {}),
@@ -352,7 +369,7 @@ export function buildCreateRunPayload(input: {
   aspectRatio: '16:9' | '9:16'
   imageModel: string
   brollModel: string
-  lipsyncWorkflowPreset?: 'ltx-2.5' | 'ltx-2.3'
+  lipsyncWorkflowPreset?: LtxOperationalPresetId
   comfyScenePercent?: number
   flowModality?: 'auto' | 'free_only' | 'allow_paid'
   flowDownloadQuality?: 'original' | '1080p' | '4k'
@@ -383,7 +400,7 @@ export function buildCreateRunPayload(input: {
     requestedFormat: direction.requestedFormat,
     aspectRatio: input.aspectRatio,
     autonomyLevel: input.autonomyLevel,
-    lipsyncWorkflowPreset: input.lipsyncWorkflowPreset ?? 'ltx-2.5',
+    lipsyncWorkflowPreset: resolveProductionLtxPreset(input.lipsyncWorkflowPreset),
     imageModel: input.imageModel.trim() || undefined,
     brollModel: input.brollModel.trim() || undefined,
     projectFolderPath: input.projectFolderPath?.trim() || null,
@@ -484,7 +501,7 @@ export function translateJobToolName(toolName: string): string {
     case 'comfy_lipsync':
     case 'comfy_lipsync_batch':
     case 'comfy_generate_lipsync':
-      return 'Performance sincronizada (ComfyUI LTX-2.5)'
+      return 'Performance sincronizada (ComfyUI LTX-2.3)'
     default:
       return 'Tarefa de produção'
   }
@@ -678,7 +695,7 @@ export function translateLiveActivity(snapshot: AiStudioIpcWorkspaceSnapshot): L
         : ''
     const ltxSummary =
       (frameBatch.ltxTotalPerformanceScenes ?? 0) > 0
-        ? ` · ${frameBatch.ltxReadyScenesCount ?? 0}/${frameBatch.ltxTotalPerformanceScenes} LTX-2.5 prontas`
+        ? ` · ${frameBatch.ltxReadyScenesCount ?? 0}/${frameBatch.ltxTotalPerformanceScenes} LTX-2.3 prontas`
         : ''
     const nextHint = frameBatch.nextSceneId
       ? `Próxima cena: ${frameBatch.nextSceneId}.`
@@ -734,7 +751,7 @@ export function translateLiveActivity(snapshot: AiStudioIpcWorkspaceSnapshot): L
           ? cat === 'INSTRUMENTAL_PERFORMANCE'
             ? `Renderizando a performance instrumental da cena ${sceneCode} no ComfyUI.`
             : `Renderizando a performance vocal da cena ${sceneCode} no ComfyUI.`
-          : 'Renderizando performance musical no ComfyUI LTX-2.5.',
+          : 'Renderizando performance musical no ComfyUI LTX-2.3.',
         detail: `${translateJobStatus(activeJob.status).label} · ${activeJob.progressPercent}%`,
         isActive: true,
         tone: 'active',
@@ -855,7 +872,7 @@ export function translateLiveActivity(snapshot: AiStudioIpcWorkspaceSnapshot): L
   if (rejectedFrames > 0) {
     return {
       headline: `${rejectedFrames} frame${rejectedFrames > 1 ? 's' : ''} inicial${rejectedFrames > 1 ? 'is' : ''} precisa${rejectedFrames > 1 ? 'm' : ''} de regeneração após o controle de qualidade.`,
-      detail: 'Revise e regere os frames reprovados antes de iniciar a animação no LTX-2.5.',
+      detail: 'Revise e regere os frames reprovados antes de iniciar a animação no LTX-2.3.',
       isActive: false,
       tone: 'warning',
       nextActionLabel: 'Revisar Storyboard',
@@ -877,7 +894,7 @@ export function translateLiveActivity(snapshot: AiStudioIpcWorkspaceSnapshot): L
   if (videosReady < sceneVms.length) {
     return {
       headline: `Frames prontos. ${videosReady} de ${sceneVms.length} vídeos renderizados.`,
-      detail: 'Dispare as performances no ComfyUI LTX-2.5 e os B-rolls narrativos no Veo.',
+      detail: 'Dispare as performances no ComfyUI LTX-2.3 e os B-rolls narrativos no Veo.',
       isActive: false,
       tone: 'info',
       nextActionLabel: 'Produzir vídeos',

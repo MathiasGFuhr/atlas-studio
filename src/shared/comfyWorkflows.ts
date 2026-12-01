@@ -1,41 +1,56 @@
 import ltx23WorkflowJson from './workflows/ltx-2.3-ia2v.api.json'
-import ltx25WorkflowJson from './workflows/ltx-2.5-ia2v.api.json'
+import ltx23HqaWorkflowJson from './workflows/ltx-2.3-hq-a-ia2v.api.json'
 import type { ComfyApiNode, ComfyApiWorkflow } from './comfy'
 
-export type ComfyWorkflowPreset = 'ltx-2.3' | 'ltx-2.5' | 'custom'
+export type ComfyWorkflowPreset = 'ltx-2.3-hq-a' | 'ltx-2.3' | 'custom'
 
-export const COMFY_BUILT_IN_PRESETS = ['ltx-2.3', 'ltx-2.5'] as const
+export const COMFY_BUILT_IN_PRESETS = ['ltx-2.3-hq-a', 'ltx-2.3'] as const
 export type ComfyBuiltInPreset = (typeof COMFY_BUILT_IN_PRESETS)[number]
 
+export const DEFAULT_COMFY_WORKFLOW_PRESET: ComfyBuiltInPreset = 'ltx-2.3-hq-a'
+
 export const COMFY_WORKFLOW_PRESET_LABELS: Record<ComfyWorkflowPreset, string> = {
-  'ltx-2.3': 'LTX 2.3',
-  'ltx-2.5': 'LTX 2.5',
+  'ltx-2.3-hq-a': 'LTX-2.3 HQ-A (1600×896)',
+  'ltx-2.3': 'LTX-2.3 Original (1280×704)',
   custom: 'Personalizado',
 }
 
 export function isComfyWorkflowPreset(value: unknown): value is ComfyWorkflowPreset {
-  return value === 'ltx-2.3' || value === 'ltx-2.5' || value === 'custom'
+  return value === 'ltx-2.3-hq-a' || value === 'ltx-2.3' || value === 'custom'
+}
+
+export function isComfyBuiltInPreset(value: unknown): value is ComfyBuiltInPreset {
+  return value === 'ltx-2.3-hq-a' || value === 'ltx-2.3'
+}
+
+/**
+ * Normaliza presets persistidos em configurações anteriores (incluindo `ltx-2.5` legado)
+ * sem quebrar bancos SQLite existentes nem apagar mídias anteriores.
+ */
+export function normalizeComfyWorkflowPreset(value: unknown): ComfyWorkflowPreset {
+  if (value === 'ltx-2.3-hq-a' || value === 'ltx-2.3' || value === 'custom') return value
+  return DEFAULT_COMFY_WORKFLOW_PRESET
 }
 
 export const LTX_2_3_WORKFLOW = ltx23WorkflowJson as unknown as ComfyApiWorkflow
-export const LTX_2_5_WORKFLOW = ltx25WorkflowJson as unknown as ComfyApiWorkflow
+export const LTX_2_3_HQ_A_WORKFLOW = ltx23HqaWorkflowJson as unknown as ComfyApiWorkflow
 
 export function getBuiltInComfyWorkflowTemplate(preset: ComfyBuiltInPreset): {
   preset: ComfyBuiltInPreset
   name: string
   workflow: ComfyApiWorkflow
 } {
-  if (preset === 'ltx-2.5') {
+  if (preset === 'ltx-2.3') {
     return {
-      preset: 'ltx-2.5',
-      name: 'LTX 2.5 (IA2V)',
-      workflow: structuredClone(LTX_2_5_WORKFLOW),
+      preset: 'ltx-2.3',
+      name: 'LTX-2.3 Original (IA2V · 1280×704)',
+      workflow: structuredClone(LTX_2_3_WORKFLOW),
     }
   }
   return {
-    preset: 'ltx-2.3',
-    name: 'LTX 2.3 (IA2V)',
-    workflow: structuredClone(LTX_2_3_WORKFLOW),
+    preset: 'ltx-2.3-hq-a',
+    name: 'LTX-2.3 High Quality HQ-A (IA2V · 1600×896)',
+    workflow: structuredClone(LTX_2_3_HQ_A_WORKFLOW),
   }
 }
 

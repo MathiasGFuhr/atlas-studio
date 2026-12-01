@@ -161,19 +161,20 @@ async function verifyLtxModels(
   baseUrl: string,
   dryRun: boolean,
 ): Promise<{ ok: boolean; message: string }> {
+  const activePreset = deps.getConfig().workflowPreset
   const modelLabel =
-    deps.getConfig().workflowPreset === 'ltx-2.5'
-      ? 'LTX-2.5'
-      : deps.getConfig().workflowPreset === 'custom'
+    activePreset === 'ltx-2.3-hq-a'
+      ? 'LTX-2.3 HQ-A'
+      : activePreset === 'custom'
         ? 'do workflow'
         : 'LTX-2.3'
   if (dryRun) {
     return { ok: true, message: `Simulação: modelos ${modelLabel} tratados como presentes.` }
   }
-  if (deps.getConfig().workflowPreset === 'ltx-2.3' && deps.modelsPersistentlyVerified()) {
+  if ((activePreset === 'ltx-2.3' || activePreset === 'ltx-2.3-hq-a') && deps.modelsPersistentlyVerified()) {
     return {
       ok: true,
-      message: 'Modelos LTX-2.3 confirmados no snapshot salvo (Network Volume / detecção).',
+      message: `Modelos ${modelLabel} confirmados no snapshot salvo (Network Volume / detecção).`,
     }
   }
   const inspect = deps.inspectModels ?? inspectComfyPodReadOnly

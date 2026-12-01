@@ -1298,14 +1298,14 @@ export function createHandler(deps) {
     }
   })
 
-  it('Arquitetura de workflows: LTX-2.3, LTX-2.5 e personalizado são selecionáveis sobre os mesmos templates, preservam parâmetros fixos e detectam adulteração', () => {
+  it('Arquitetura de workflows: LTX-2.3 Original, LTX-2.3 HQ-A e personalizado são selecionáveis sobre os mesmos templates, preservam parâmetros fixos e detectam adulteração', () => {
     const p23 = resolveLipsyncWorkflowProfile({ preset: 'ltx-2.3' })
-    const p25 = resolveLipsyncWorkflowProfile({ preset: 'ltx-2.5' })
+    const pHqA = resolveLipsyncWorkflowProfile({ preset: 'ltx-2.3-hq-a' })
     expect(p23.profileId).toBe('ltx-2.3')
-    expect(p25.profileId).toBe('ltx-2.5')
+    expect(pHqA.profileId).toBe('ltx-2.3-hq-a')
     expect(p23.nodeCount).toBe(55)
-    expect(p25.nodeCount).toBe(56)
-    expect(p23.templateSha256).not.toBe(p25.templateSha256)
+    expect(pHqA.nodeCount).toBe(55)
+    expect(p23.templateSha256).not.toBe(pHqA.templateSha256)
 
     const scene = {
       imageName: 'a.png',
@@ -1315,7 +1315,7 @@ export function createHandler(deps) {
       seed: 7,
       outputPrefix: 'x/y',
     }
-    for (const profile of [p23, p25]) {
+    for (const profile of [p23, pHqA]) {
       const verification = verifyWorkflowCompilationPreservesFixedParameters(profile, scene)
       expect(verification.fixedParametersPreserved).toBe(true)
       expect(verification.unexpectedChangedFieldPaths).toEqual([])
@@ -1327,8 +1327,8 @@ export function createHandler(deps) {
     // Matemática de frames resolvida estruturalmente (sem IDs fixos) em ambos os workflows
     const fm23 = resolveWorkflowFrameMath(p23, 10)
     expect(fm23).toMatchObject({ resolved: true, computedFrames: 241, satisfies8nPlus1Rule: true, fps: 24 })
-    const fm25 = resolveWorkflowFrameMath(p25, 10)
-    expect(fm25).toMatchObject({ resolved: true, computedFrames: 241, satisfies8nPlus1Rule: true })
+    const fmHqA = resolveWorkflowFrameMath(pHqA, 10)
+    expect(fmHqA).toMatchObject({ resolved: true, computedFrames: 241, satisfies8nPlus1Rule: true, fps: 24 })
 
     // Workflow personalizado exige a definição e mantém digests distintos quando um parâmetro fixo muda
     expect(() => resolveLipsyncWorkflowProfile({ preset: 'custom' })).toThrow(/CUSTOM_WORKFLOW_REQUIRED/)
@@ -1343,16 +1343,16 @@ export function createHandler(deps) {
     expect(pc.fixedParametersDigest).not.toBe(p23.fixedParametersDigest)
     expect(pc.topologyDigest).toBe(p23.topologyDigest)
 
-    // O plano da PoC-4C usa LTX-2.3 explicitamente, mas aceita outra seleção sem duplicar lógica
+    // O plano da PoC-4C usa LTX-2.3 explicitamente, mas aceita LTX-2.3 HQ-A sem duplicar lógica
     const planDefault = buildPoc4cLipsyncV03PreparationPlan()
     expect(planDefault.workflowCompatibility.profileId).toBe('ltx-2.3')
     expect(planDefault.workflowCompatibility.originalParametersPreservedUnchanged).toBe(true)
     expect(planDefault.workflowCompatibility.selectionPolicy.aiStudioLockedToSingleWorkflow).toBe(false)
     expect(planDefault.workflowCompatibility.selectionPolicy.manualUserConfigurationTouched).toBe(false)
-    const plan25 = buildPoc4cLipsyncV03PreparationPlan({ workflowSelection: { preset: 'ltx-2.5' } })
-    expect(plan25.workflowCompatibility.profileId).toBe('ltx-2.5')
-    expect(plan25.workflowCompatibility.originalParametersPreservedUnchanged).toBe(true)
-    expect(plan25.workflowCompatibility.durationAndFrameMath.computedLatentFrames).toBe(241)
+    const planHqA = buildPoc4cLipsyncV03PreparationPlan({ workflowSelection: { preset: 'ltx-2.3-hq-a' } })
+    expect(planHqA.workflowCompatibility.profileId).toBe('ltx-2.3-hq-a')
+    expect(planHqA.workflowCompatibility.originalParametersPreservedUnchanged).toBe(true)
+    expect(planHqA.workflowCompatibility.durationAndFrameMath.computedLatentFrames).toBe(241)
   })
 
   it('Edição seletiva: ref-01 v1 -> v2 envia só a v1 como base, preserva v1, sinaliza Character Sheet e V03; ref-02 v2 usa foto permanente + ref-01 v2; custo não identificado e teto cumulativo interrompem', async () => {

@@ -403,7 +403,7 @@ describe('Seções 15 & 16 — Pipeline Completo E2E (FFmpeg real) + Estresse e 
       }
 
       const [prodA, prodB] = await Promise.all([
-        buildCompleteFixtureProduction('Alpha', 440, 'ltx-2.5', 67),
+        buildCompleteFixtureProduction('Alpha', 440, 'ltx-2.3-hq-a', 67),
         buildCompleteFixtureProduction('Beta', 528, 'ltx-2.3', 67),
       ])
 
@@ -467,7 +467,7 @@ describe('Seções 15 & 16 — Pipeline Completo E2E (FFmpeg real) + Estresse e 
           ownerUserId: owner,
           projectName: `Musica Stress ${i}`,
           channelId: ch.id,
-          lipsyncWorkflowPreset: i % 2 === 0 ? 'ltx-2.3' : 'ltx-2.5',
+          lipsyncWorkflowPreset: i % 2 === 0 ? 'ltx-2.3' : 'ltx-2.3-hq-a',
           requestedComfyScenePercent: i === 10 ? 0 : i === 9 ? 100 : 60,
           projectFolderPath: path.join(tempRoot, `stress-proj-${i}`),
         })
@@ -475,9 +475,9 @@ describe('Seções 15 & 16 — Pipeline Completo E2E (FFmpeg real) + Estresse e 
       }
       const hub = orchestrator.listHubData(owner)
       expect(hub.runs).toHaveLength(10)
-      expect(hub.ltxVersions?.map((v) => v.preset)).toEqual(['ltx-2.5', 'ltx-2.3'])
+      expect(hub.ltxVersions?.map((v) => v.preset)).toEqual(['ltx-2.3-hq-a', 'ltx-2.3'])
       expect(getLtxVersionSpec('ltx-2.3').operational).toBe(true)
-      expect(getLtxVersionSpec('ltx-2.5').operational).toBe(true)
+      expect(getLtxVersionSpec('ltx-2.3-hq-a').operational).toBe(true)
 
       // 2. Enfileirar 5 projetos simultaneamente no FlowDispatchGovernor (pausando o #3 — não bloqueia os demais!)
       governor.pauseRun(createdRunIds[2]!)
@@ -602,14 +602,14 @@ describe('Seções 15 & 16 — Pipeline Completo E2E (FFmpeg real) + Estresse e 
       expect(terminatedPods).toContain('pod-orphan-stress')
       expect(terminatedPods).not.toContain('pod-manual-user')
 
-      // 5b. Fila ComfyUI multiprojeto: 3 projetos (2x LTX-2.5 compatíveis reutilizam Pod; 3º LTX-2.3 força teardown + novo Pod)
+      // 5b. Fila ComfyUI multiprojeto: 3 projetos (2x LTX-2.3 HQ-A compatíveis reutilizam Pod; 3º LTX-2.3 Original força teardown + novo Pod)
       const comfyCoord = new ComfyMultiProjectQueueCoordinator({
         tempPodRegistry: podRegistry,
         runner: {
           executeLipsyncBatch: async (inp) => {
             await new Promise((r) => setTimeout(r, 15))
             const reused = Boolean(inp.initialSession)
-            const preset = inp.workflowSelection?.preset ?? 'ltx-2.5'
+            const preset = inp.workflowSelection?.preset ?? 'ltx-2.3-hq-a'
             const newId = `pod-stress-${reused ? sessionCounter : ++sessionCounter}`
             const session = inp.initialSession ?? {
               comfyUrl: `https://${newId}.proxy.runpod.net`,
@@ -620,7 +620,7 @@ describe('Seções 15 & 16 — Pipeline Completo E2E (FFmpeg real) + Estresse e 
               isTemporaryPod: true,
               createdByAtlas: true,
               workflowPreset: preset,
-              dockerImage: preset === 'ltx-2.3' ? 'img-23' : 'img-25',
+              dockerImage: 'runpod/comfyui:2.5.0-comfyuiv0.44.0-cuda12.8',
               networkVolumeId: inp.networkVolumeId ?? null,
               createdAtIso: nowIso,
             }
@@ -659,8 +659,8 @@ describe('Seções 15 & 16 — Pipeline Completo E2E (FFmpeg real) + Estresse e 
 
       comfyCoord.recoverOnBoot()
 
-      const p1 = aiStudioRepository.getRun(createdRunIds[0]!)! // ltx-2.5
-      const p3 = aiStudioRepository.getRun(createdRunIds[2]!)! // ltx-2.5
+      const p1 = aiStudioRepository.getRun(createdRunIds[0]!)! // ltx-2.3-hq-a
+      const p3 = aiStudioRepository.getRun(createdRunIds[2]!)! // ltx-2.3-hq-a
       const p2 = aiStudioRepository.getRun(createdRunIds[1]!)! // ltx-2.3
       const mockAuth = {
         confirmedPaidGpuCost: true as const,
@@ -673,7 +673,7 @@ describe('Seções 15 & 16 — Pipeline Completo E2E (FFmpeg real) + Estresse e 
         ownerUserId: owner,
         projectId: p1.projectId,
         runId: p1.id,
-        workflowPreset: 'ltx-2.5',
+        workflowPreset: 'ltx-2.3-hq-a',
         authorization: mockAuth,
         allowTemporaryPodCreation: true,
         useNetworkVolume: true,
@@ -684,7 +684,7 @@ describe('Seções 15 & 16 — Pipeline Completo E2E (FFmpeg real) + Estresse e 
         ownerUserId: owner,
         projectId: p3.projectId,
         runId: p3.id,
-        workflowPreset: 'ltx-2.5',
+        workflowPreset: 'ltx-2.3-hq-a',
         authorization: mockAuth,
         allowTemporaryPodCreation: true,
         useNetworkVolume: true,

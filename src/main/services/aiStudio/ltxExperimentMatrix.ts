@@ -7,7 +7,7 @@ import {
 import { comfyDurationSeconds } from '../../../shared/lipSyncRefs'
 import { sha256ExperimentInput, type ExperimentFile } from './ltxExperimentMedia'
 
-export const LTX_EXPERIMENT_PRESETS = ['ltx-2.3', 'ltx-2.5'] as const
+export const LTX_EXPERIMENT_PRESETS = ['ltx-2.3', 'ltx-2.3-hq-a'] as const
 type Preset = (typeof LTX_EXPERIMENT_PRESETS)[number]
 type CandidateArm = 'A' | 'B' | 'C' | 'D' | 'D_control'
 

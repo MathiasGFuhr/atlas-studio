@@ -20,9 +20,9 @@
 import crypto from 'node:crypto'
 import { getOfficialLtxDockerImage } from '../../../shared/aiStudio/ltx23Provisioning'
 import { resolveLipsyncWorkflowProfile } from '../../../shared/aiStudio/lipsyncWorkflowProfiles'
-import { assertSupportedLtxPreset } from '../../../shared/aiStudio/ltxVersionCatalog'
+import { resolveProductionLtxPreset } from '../../../shared/aiStudio/ltxVersionCatalog'
 
-export type LipsyncWorkflowPreset = 'ltx-2.3' | 'ltx-2.5'
+export type LipsyncWorkflowPreset = 'ltx-2.3-hq-a' | 'ltx-2.3'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import { logger } from '../logging/logger'
 import {
@@ -143,7 +143,7 @@ export function buildComfyCompatibilityKey(spec: ComfyProjectLtxSpec): string {
 }
 
 export function normalizeLtxWorkflowPreset(raw: string | null | undefined): LipsyncWorkflowPreset {
-  return assertSupportedLtxPreset(raw)
+  return resolveProductionLtxPreset(raw)
 }
 
 export class ComfyMultiProjectQueueCoordinator {

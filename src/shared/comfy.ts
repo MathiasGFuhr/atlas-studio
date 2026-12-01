@@ -2,10 +2,13 @@ import { comfyDurationSeconds } from './lipSyncRefs'
 import {
   COMFY_BUILT_IN_PRESETS,
   COMFY_WORKFLOW_PRESET_LABELS,
+  DEFAULT_COMFY_WORKFLOW_PRESET,
   LTX_2_3_WORKFLOW,
-  LTX_2_5_WORKFLOW,
+  LTX_2_3_HQ_A_WORKFLOW,
   getBuiltInComfyWorkflowTemplate,
+  isComfyBuiltInPreset,
   isComfyWorkflowPreset,
+  normalizeComfyWorkflowPreset,
   tryConvertComfyUiWorkflowToApi,
   type ComfyBuiltInPreset,
   type ComfyWorkflowPreset,
@@ -14,10 +17,13 @@ import {
 export {
   COMFY_BUILT_IN_PRESETS,
   COMFY_WORKFLOW_PRESET_LABELS,
+  DEFAULT_COMFY_WORKFLOW_PRESET,
   LTX_2_3_WORKFLOW,
-  LTX_2_5_WORKFLOW,
+  LTX_2_3_HQ_A_WORKFLOW,
   getBuiltInComfyWorkflowTemplate,
+  isComfyBuiltInPreset,
   isComfyWorkflowPreset,
+  normalizeComfyWorkflowPreset,
   tryConvertComfyUiWorkflowToApi,
   type ComfyBuiltInPreset,
   type ComfyWorkflowPreset,
@@ -55,7 +61,7 @@ export type ComfyConfig = {
   durationPadding: number
   /** Se true, o download corta o vídeo no tempo real do áudio. */
   trimToAudio: boolean
-  /** Qual workflow está ativo: LTX 2.3 nativo, LTX 2.5 nativo, ou JSON personalizado importado. */
+  /** Qual workflow está ativo: LTX-2.3 HQ-A (1600×896), LTX-2.3 Original (1280×704) ou JSON personalizado importado. */
   workflowPreset: ComfyWorkflowPreset
   workflowName: string
   workflowMapping: ComfyWorkflowMapping | null
@@ -201,8 +207,8 @@ export const DEFAULT_COMFY_CONFIG: ComfyConfig = {
   queueSize: COMFY_QUEUE_SIZE_DEFAULT,
   durationPadding: 1,
   trimToAudio: false,
-  workflowPreset: 'ltx-2.3',
-  workflowName: 'LTX 2.3 (IA2V)',
+  workflowPreset: DEFAULT_COMFY_WORKFLOW_PRESET,
+  workflowName: 'LTX-2.3 High Quality HQ-A (IA2V · 1600×896)',
   workflowMapping: null,
   hasRunpodApiKey: false,
   hasComfyAuth: false,
@@ -211,7 +217,7 @@ export const DEFAULT_COMFY_CONFIG: ComfyConfig = {
   runpodPreferredPodId: '',
   runpodDryRunStarts: true,
   runpodUseNetworkVolume: true,
-  runpodNetworkVolumeName: 'AtlasStudio-LTX25',
+  runpodNetworkVolumeName: 'AtlasStudio-LTX23',
 }
 
 export type ComfyJobStatus =
@@ -311,8 +317,10 @@ export function normalizeComfyBaseUrl(raw: string): string {
 }
 
 function inferPresetFromLegacyName(workflowName: string): ComfyWorkflowPreset {
-  if (!workflowName.trim() || /ltx[_\-\s.]*2[._]3/i.test(workflowName)) return 'ltx-2.3'
-  if (/ltx[_\-\s.]*2[._]5/i.test(workflowName)) return 'ltx-2.5'
+  if (!workflowName.trim()) return DEFAULT_COMFY_WORKFLOW_PRESET
+  if (/hq[-_\s]*a|1600/i.test(workflowName) && /ltx[_\-\s.]*2[._]3/i.test(workflowName)) return 'ltx-2.3-hq-a'
+  if (/ltx[_\-\s.]*2[._]3/i.test(workflowName)) return 'ltx-2.3'
+  if (/ltx[_\-\s.]*2[._]5/i.test(workflowName)) return DEFAULT_COMFY_WORKFLOW_PRESET
   return 'custom'
 }
 
@@ -333,13 +341,15 @@ export function normalizeComfyConfig(input: Partial<ComfyConfig> | null | undefi
   const queueSize = Math.round(Number(input?.queueSize))
   const padding = Math.round(Number(input?.durationPadding))
   const rawName = String(input?.workflowName ?? '')
+  const rawPresetStr = typeof input?.workflowPreset === 'string' ? input.workflowPreset.trim().toLowerCase() : ''
+  const isLegacyRemoved25 = rawPresetStr === 'ltx-2.5' || /ltx[_\-\s.]*2[._]5/i.test(rawName)
   const explicitPreset = isComfyWorkflowPreset(input?.workflowPreset) ? input.workflowPreset : undefined
 
   let workflowPreset: ComfyWorkflowPreset
   let workflowName: string
   let workflowMapping: ComfyWorkflowMapping | null
 
-  if (explicitPreset === 'ltx-2.3' || explicitPreset === 'ltx-2.5') {
+  if (explicitPreset === 'ltx-2.3-hq-a' || explicitPreset === 'ltx-2.3') {
     const builtIn = getBuiltInComfyWorkflow(explicitPreset)
     workflowPreset = explicitPreset
     workflowName = builtIn.name
@@ -348,13 +358,26 @@ export function normalizeComfyConfig(input: Partial<ComfyConfig> | null | undefi
     workflowPreset = 'custom'
     workflowName = rawName
     workflowMapping = input?.workflowMapping ?? null
+  } else if (isLegacyRemoved25) {
+    // Migração não-destrutiva de configurações salvas com LTX-2.5 removido → LTX-2.3 HQ-A aprovado
+    const builtIn = getBuiltInComfyWorkflow(DEFAULT_COMFY_WORKFLOW_PRESET)
+    workflowPreset = builtIn.preset
+    workflowName = builtIn.name
+    workflowMapping = builtIn.mapping
   } else if (input?.workflowMapping) {
     workflowPreset = inferPresetFromLegacyName(rawName)
-    workflowName = rawName || (workflowPreset === 'ltx-2.5' ? 'LTX 2.5 (IA2V)' : 'LTX 2.3 (IA2V)')
-    workflowMapping = input.workflowMapping
+    if (workflowPreset === 'ltx-2.3-hq-a' || workflowPreset === 'ltx-2.3') {
+      const builtIn = getBuiltInComfyWorkflow(workflowPreset)
+      workflowName = rawName || builtIn.name
+      workflowMapping = input.workflowMapping
+    } else {
+      workflowName = rawName
+      workflowMapping = input.workflowMapping
+    }
   } else {
+    const inferred = inferPresetFromLegacyName(rawName)
     const fallbackPreset: ComfyBuiltInPreset =
-      inferPresetFromLegacyName(rawName) === 'ltx-2.5' ? 'ltx-2.5' : 'ltx-2.3'
+      inferred === 'ltx-2.3' ? 'ltx-2.3' : DEFAULT_COMFY_WORKFLOW_PRESET
     const builtIn = getBuiltInComfyWorkflow(fallbackPreset)
     workflowPreset = builtIn.preset
     workflowName = builtIn.name
@@ -382,8 +405,11 @@ export function normalizeComfyConfig(input: Partial<ComfyConfig> | null | undefi
     runpodDryRunStarts: input?.runpodDryRunStarts === undefined ? true : Boolean(input.runpodDryRunStarts),
     runpodUseNetworkVolume:
       input?.runpodUseNetworkVolume === undefined ? true : Boolean(input.runpodUseNetworkVolume),
-    runpodNetworkVolumeName:
-      String(input?.runpodNetworkVolumeName ?? '').trim() || DEFAULT_COMFY_CONFIG.runpodNetworkVolumeName,
+    runpodNetworkVolumeName: (() => {
+      const name = String(input?.runpodNetworkVolumeName ?? '').trim()
+      if (!name || /^atlasstudio-ltx25$/i.test(name)) return DEFAULT_COMFY_CONFIG.runpodNetworkVolumeName
+      return name
+    })(),
   }
 }
 

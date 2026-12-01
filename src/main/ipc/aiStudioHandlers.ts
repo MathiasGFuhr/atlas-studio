@@ -479,7 +479,7 @@ export function registerAiStudioHandlers() {
         useNetworkVolume: z.boolean().optional(),
         networkVolumeId: z.string().trim().optional(),
         dataCenterIds: z.array(z.string().trim().min(1)).optional(),
-        workflowPreset: z.enum(['ltx-2.3', 'ltx-2.5']).optional(),
+        workflowPreset: z.enum(['ltx-2.3-hq-a', 'ltx-2.3']).optional(),
         priority: z.number().int().min(1).max(1000).optional(),
         confirmPaidGpuCost: z.boolean().optional(),
       })
@@ -606,7 +606,7 @@ export function registerAiStudioHandlers() {
     const input = z
       .object({
         runId: z.string().trim().min(1),
-        name: z.string().trim().min(3).max(80).default('AtlasStudio-LTX25'),
+        name: z.string().trim().min(3).max(80).default('AtlasStudio-LTX23'),
         sizeGb: z.number().int().min(70).max(100).default(70),
         maxMonthlyUsd: z.number().positive().max(7).default(4.9),
         dataCenter: z.string().trim().optional(),

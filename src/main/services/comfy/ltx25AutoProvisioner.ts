@@ -1,5 +1,5 @@
 import {
-  LTX_2_5_MODEL_MANIFEST,
+  LTX_2_3_MODEL_MANIFEST,
   type ComfyEnsureModelsResult,
   type Ltx25ModelAsset,
 } from '../../../shared/ltx25Provisioning'
@@ -52,84 +52,73 @@ export type HuggingFaceLtx25AccessCheck = {
 }
 
 /**
- * Diagnóstico gratuito e seguro (sem jamais expor o token) de acesso ao repositório gated
- * `Lightricks/LTX-2.5` via `whoami-v2` + `HEAD` de 1 arquivo oficial.
+ * Diagnóstico gratuito e seguro (sem jamais expor o token) de acesso aos repositórios públicos
+ * oficiais do LTX-2.3 via `HEAD` no checkpoint principal (`Lightricks/LTX-2.3-fp8`).
+ * `HF_TOKEN` é opcional para LTX-2.3; se presente, também valida `whoami-v2`.
  */
 export async function diagnoseHuggingFaceLtx25Access(
   hfToken: string,
   fetchFn: typeof fetch = fetch,
 ): Promise<HuggingFaceLtx25AccessCheck> {
   const token = normalizeHfToken(hfToken)
-  if (!token) {
-    return {
-      configured: false,
-      ok: false,
-      status: 'missing_token',
-      tokenLength: 0,
-      startsWithHfPrefix: false,
-      whoamiStatus: null,
-      whoamiAccountName: null,
-      gatedRepoStatus: null,
-      hfErrorCode: null,
-      hfErrorMessage: null,
-      message: 'Nenhum HF_TOKEN cadastrado em Configurações → ComfyUI.',
-    }
-  }
-
   const startsWithHfPrefix = token.startsWith('hf_')
-  const probeUrl = LTX_2_5_MODEL_MANIFEST[0]!.url
+  const probeUrl = LTX_2_3_MODEL_MANIFEST[0]!.url
   let whoamiStatus: number | null = null
   let whoamiAccountName: string | null = null
 
-  try {
-    const whoRes = await fetchFn('https://huggingface.co/api/whoami-v2', {
-      method: 'GET',
-      headers: { Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(12_000),
-    })
-    whoamiStatus = whoRes.status
-    if (whoRes.ok) {
-      const payload = (await whoRes.json().catch(() => null)) as { name?: string } | null
-      whoamiAccountName = typeof payload?.name === 'string' && payload.name.trim() ? payload.name.trim() : null
+  if (token) {
+    try {
+      const whoRes = await fetchFn('https://huggingface.co/api/whoami-v2', {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(12_000),
+      })
+      whoamiStatus = whoRes.status
+      if (whoRes.ok) {
+        const payload = (await whoRes.json().catch(() => null)) as { name?: string } | null
+        whoamiAccountName = typeof payload?.name === 'string' && payload.name.trim() ? payload.name.trim() : null
+      }
+    } catch (err) {
+      return {
+        configured: true,
+        ok: false,
+        status: 'network_error',
+        tokenLength: token.length,
+        startsWithHfPrefix,
+        whoamiStatus: null,
+        whoamiAccountName: null,
+        gatedRepoStatus: null,
+        hfErrorCode: null,
+        hfErrorMessage: err instanceof Error ? err.message : String(err),
+        message: `Não foi possível consultar o Hugging Face: ${err instanceof Error ? err.message : String(err)}`,
+      }
     }
-  } catch (err) {
-    return {
-      configured: true,
-      ok: false,
-      status: 'network_error',
-      tokenLength: token.length,
-      startsWithHfPrefix,
-      whoamiStatus: null,
-      whoamiAccountName: null,
-      gatedRepoStatus: null,
-      hfErrorCode: null,
-      hfErrorMessage: err instanceof Error ? err.message : String(err),
-      message: `Não foi possível consultar o Hugging Face: ${err instanceof Error ? err.message : String(err)}`,
+
+    if (whoamiStatus === 401) {
+      return {
+        configured: true,
+        ok: false,
+        status: 'invalid_token',
+        tokenLength: token.length,
+        startsWithHfPrefix,
+        whoamiStatus,
+        whoamiAccountName: null,
+        gatedRepoStatus: null,
+        hfErrorCode: 'InvalidToken',
+        hfErrorMessage: 'Invalid credentials in Authorization header',
+        message:
+          'O HF_TOKEN salvo neste perfil foi recusado pelo Hugging Face (HTTP 401). Para LTX-2.3 o token é opcional: você pode removê-lo ou atualizar em Configurações → ComfyUI.',
+      }
     }
   }
 
-  if (whoamiStatus === 401) {
-    return {
-      configured: true,
-      ok: false,
-      status: 'invalid_token',
-      tokenLength: token.length,
-      startsWithHfPrefix,
-      whoamiStatus,
-      whoamiAccountName: null,
-      gatedRepoStatus: null,
-      hfErrorCode: 'InvalidToken',
-      hfErrorMessage: 'Invalid credentials in Authorization header',
-      message:
-        'O HF_TOKEN salvo neste perfil foi recusado pelo Hugging Face (HTTP 401 — token inválido, expirado ou revogado). Gere um novo token Read em huggingface.co/settings/tokens e atualize em Configurações → ComfyUI.',
-    }
-  }
-
   try {
+    const headers: Record<string, string> = {}
+    if (token) headers.Authorization = `Bearer ${token}`
     const headRes = await fetchFn(probeUrl, {
       method: 'HEAD',
       redirect: 'manual',
-      headers: { Authorization: `Bearer ${token}` },
+      headers,
       signal: AbortSignal.timeout(15_000),
     })
     const gatedRepoStatus = headRes.status
@@ -138,7 +127,7 @@ export async function diagnoseHuggingFaceLtx25Access(
 
     if ((gatedRepoStatus >= 200 && gatedRepoStatus < 400) || gatedRepoStatus === 302) {
       return {
-        configured: true,
+        configured: Boolean(token),
         ok: true,
         status: 'ready',
         tokenLength: token.length,
@@ -148,12 +137,14 @@ export async function diagnoseHuggingFaceLtx25Access(
         gatedRepoStatus,
         hfErrorCode: null,
         hfErrorMessage: null,
-        message: `Acesso ao repositório gated Lightricks/LTX-2.5 validado${whoamiAccountName ? ` (conta ${whoamiAccountName})` : ''}.`,
+        message: token
+          ? `Acesso aos modelos oficiais LTX-2.3 validado${whoamiAccountName ? ` (conta ${whoamiAccountName})` : ''}.`
+          : 'Acesso público aos modelos oficiais LTX-2.3 validado (HF_TOKEN opcional).',
       }
     }
 
     return {
-      configured: true,
+      configured: Boolean(token),
       ok: false,
       status: gatedRepoStatus === 401 ? 'invalid_token' : 'license_or_permission_denied',
       tokenLength: token.length,
@@ -164,12 +155,12 @@ export async function diagnoseHuggingFaceLtx25Access(
       hfErrorCode,
       hfErrorMessage,
       message:
-        `Token Hugging Face autenticado${whoamiAccountName ? ` (${whoamiAccountName})` : ''}, mas o acesso a Lightricks/LTX-2.5 retornou HTTP ${gatedRepoStatus}` +
-        `${hfErrorCode ? ` (${hfErrorCode})` : ''}. Confirme a aceitação da licença em huggingface.co/Lightricks/LTX-2.5 e, se for token Fine-grained, habilite leitura de repositórios públicos gated.`,
+        `Acesso a Lightricks/LTX-2.3-fp8 retornou HTTP ${gatedRepoStatus}` +
+        `${hfErrorCode ? ` (${hfErrorCode})` : ''}.`,
     }
   } catch (err) {
     return {
-      configured: true,
+      configured: Boolean(token),
       ok: false,
       status: 'network_error',
       tokenLength: token.length,
@@ -179,15 +170,14 @@ export async function diagnoseHuggingFaceLtx25Access(
       gatedRepoStatus: null,
       hfErrorCode: null,
       hfErrorMessage: err instanceof Error ? err.message : String(err),
-      message: `Falha de rede ao testar Lightricks/LTX-2.5: ${err instanceof Error ? err.message : String(err)}`,
+      message: `Falha de rede ao testar Lightricks/LTX-2.3-fp8: ${err instanceof Error ? err.message : String(err)}`,
     }
   }
 }
 
 /**
  * Converte um link `/resolve/main/...` do Hugging Face na URL pré-assinada do CDN (302 Location),
- * permitindo que o ComfyUI-Manager no Pod baixe modelos gated (`Lightricks/LTX-2.5`) sem precisar
- * ter `HF_TOKEN` configurado nas variáveis de ambiente do container.
+ * permitindo que o ComfyUI-Manager no Pod baixe os modelos com máxima velocidade (com ou sem HF_TOKEN).
  */
 export async function resolveHuggingFaceSignedUrl(
   url: string,
@@ -213,7 +203,7 @@ export async function resolveHuggingFaceSignedUrl(
       const hfMsg = response.headers.get('x-error-message')
       const detail = [hfCode, hfMsg].filter(Boolean).join(': ')
       throw new Error(
-        `O Hugging Face recusou o acesso ao modelo (${response.status}${detail ? ` — ${detail}` : ''}). Confira o HF_TOKEN e aceite a licença em huggingface.co/Lightricks/LTX-2.5.`,
+        `O Hugging Face recusou o acesso ao modelo (${response.status}${detail ? ` — ${detail}` : ''}).`,
       )
     }
 
@@ -221,7 +211,6 @@ export async function resolveHuggingFaceSignedUrl(
       const location = response.headers.get('location')
       if (!location) break
       const resolved = new URL(location, current).toString()
-      // Assim que sair do domínio huggingface.co (ex.: *.cdn.hf.co / cas-bridge), a URL já está assinada.
       if (!/^https:\/\/([^/]+\.)?huggingface\.co\//i.test(resolved)) {
         return resolved
       }
@@ -237,7 +226,7 @@ export async function resolveHuggingFaceSignedUrl(
 
 export async function listMissingLtx25Models(
   client: Pick<ComfyClient, 'listModels'>,
-  manifest: readonly Ltx25ModelAsset[] = LTX_2_5_MODEL_MANIFEST,
+  manifest: readonly Ltx25ModelAsset[] = LTX_2_3_MODEL_MANIFEST,
 ): Promise<{ present: Ltx25ModelAsset[]; missing: Ltx25ModelAsset[] }> {
   const folders = [...new Set(manifest.map((item) => item.folder))]
   const byFolder = new Map<string, string[]>()
@@ -262,16 +251,16 @@ export async function listMissingLtx25Models(
 }
 
 /**
- * Garante que os 6 modelos do LTX 2.5 estejam instalados no Pod:
+ * Garante que os 5 modelos públicos do LTX-2.3 estejam instalados no Pod:
  * 1) Confere `GET /models/{pasta}`; se todos já estiverem lá, retorna em milissegundos.
- * 2) Para os ausentes, gera URLs pré-assinadas no Hugging Face com `hfToken` e enfileira no ComfyUI-Manager.
+ * 2) Para os ausentes, resolve URLs diretas no Hugging Face (HF_TOKEN opcional) e enfileira no ComfyUI-Manager.
  * 3) Dispara a fila do Manager e aguarda até todos aparecerem em `GET /models/{pasta}` (quando `wait=true`).
  */
 export async function ensureLtx25ModelsInstalled(
   client: Ltx25ProvisionClient,
   options: EnsureLtx25ModelsOptions & { waitForCompletion?: boolean },
 ): Promise<ComfyEnsureModelsResult> {
-  const total = LTX_2_5_MODEL_MANIFEST.length
+  const total = LTX_2_3_MODEL_MANIFEST.length
   const initial = await listMissingLtx25Models(client)
   if (initial.missing.length === 0) {
     return {
@@ -280,7 +269,7 @@ export async function ensureLtx25ModelsInstalled(
       queued: 0,
       total,
       missing: [],
-      message: `Todos os ${total} componentes do LTX 2.5 já estão prontos no Pod.`,
+      message: `Todos os ${total} componentes do LTX-2.3 já estão prontos no Pod.`,
     }
   }
 
@@ -292,12 +281,12 @@ export async function ensureLtx25ModelsInstalled(
       queued: 0,
       total,
       missing: initial.missing.map((m) => m.filename),
-      message: `Faltam ${initial.missing.length}/${total} modelos LTX 2.5 no Pod. Salve o Token Hugging Face (HF_TOKEN) em Configurações → ComfyUI para baixar sozinho.`,
+      message: `Faltam ${initial.missing.length}/${total} modelos LTX-2.3 no Pod.`,
     }
   }
 
   const fetchFn = options.fetchFn ?? fetch
-  options.log?.('comfy.ltx25.provision.start', {
+  options.log?.('comfy.ltx23.provision.start', {
     alreadyPresent: initial.present.length,
     missing: initial.missing.map((m) => m.filename),
   })
@@ -307,9 +296,9 @@ export async function ensureLtx25ModelsInstalled(
     await client.queueManagerModelInstall({
       name: asset.name,
       type: asset.folder,
-      base: 'LTX-2.5',
+      base: 'LTX-2.3',
       save_path: asset.folder,
-      description: 'LTX 2.5 auto-provisioned by Atlas Studio',
+      description: 'LTX-2.3 auto-provisioned by Atlas Studio',
       reference: `https://huggingface.co/${asset.hfRepo}`,
       filename: asset.filename,
       url: signedUrl,
@@ -325,7 +314,7 @@ export async function ensureLtx25ModelsInstalled(
       queued: initial.missing.length,
       total,
       missing: initial.missing.map((m) => m.filename),
-      message: `Download de ${initial.missing.length} componente(s) LTX 2.5 iniciado no Pod (${initial.present.length}/${total} já presentes).`,
+      message: `Download de ${initial.missing.length} componente(s) LTX-2.3 iniciado no Pod (${initial.present.length}/${total} já presentes).`,
     }
   }
 
@@ -348,14 +337,14 @@ export async function ensureLtx25ModelsInstalled(
       missing: check.missing.map((m) => m.filename),
     })
     if (check.missing.length === 0) {
-      options.log?.('comfy.ltx25.provision.done', { total })
+      options.log?.('comfy.ltx23.provision.done', { total })
       return {
         ok: true,
         alreadyPresent: initial.present.length,
         queued: initial.missing.length,
         total,
         missing: [],
-        message: `Todos os ${total} componentes do LTX 2.5 foram baixados e estão prontos!`,
+        message: `Todos os ${total} componentes do LTX-2.3 foram baixados e estão prontos!`,
       }
     }
   }
@@ -369,7 +358,7 @@ export async function ensureLtx25ModelsInstalled(
     missing: finalCheck.missing.map((m) => m.filename),
     message:
       finalCheck.missing.length === 0
-        ? `Todos os ${total} componentes do LTX 2.5 estão prontos!`
-        : `Tempo esgotado aguardando download no Pod. Ainda faltam: ${finalCheck.missing.map((m) => m.filename).join(', ')}.`,
+        ? `Todos os ${total} componentes do LTX-2.3 estão prontos!`
+        : `O download dos modelos LTX-2.3 ainda está em andamento no Pod (${finalCheck.present.length}/${total} prontos). A fila tentará novamente.`,
   }
 }

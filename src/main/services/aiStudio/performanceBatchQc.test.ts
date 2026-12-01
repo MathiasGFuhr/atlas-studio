@@ -159,7 +159,7 @@ describe('Lote de performances LTX-2.5 com QC audiovisual (GPU simulada)', () =>
       videoPath: 'C:/simulado/req-V01-qc1.mp4',
       referenceAudioPath: 'C:/04_gen.wav',
       referenceAudioOffsetSec: 0,
-      videoModel: 'ltx-2.5',
+      videoModel: 'ltx-2.3-hq-a',
     })
   })
 })

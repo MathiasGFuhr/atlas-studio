@@ -6,7 +6,7 @@ import {
   type IntegrationCredentialStatus,
   type RunpodCredentialValidation,
 } from '../../../shared/comfy'
-import { LTX_2_5_MODEL_MANIFEST } from '../../../shared/ltx25Provisioning'
+import { LTX_2_3_MODEL_MANIFEST } from '../../../shared/ltx25Provisioning'
 import { normalizeHfToken } from './ltx25AutoProvisioner'
 import { RUNPOD_API_V2_BASE } from './runpod/RunpodClientV2'
 
@@ -29,9 +29,9 @@ function statusLabel(status: IntegrationCredentialStatus): string {
 }
 
 /**
- * Validação gratuita (sem download, sem Pod e sem créditos) do token Hugging Face e do acesso
- * real aos 6 modelos oficiais do LTX-2.5 (5 gated em `Lightricks/LTX-2.5` + 1 público em `Comfy-Org/gemma-4`).
- * Jamais expõe o token em respostas ou mensagens de erro.
+ * Validação gratuita (sem download, sem Pod e sem créditos) do acesso aos 5 modelos públicos
+ * oficiais do LTX-2.3 (`Lightricks/LTX-2.3-fp8`, `Comfy-Org/ltx-2.3`, `Comfy-Org/ltx-2`, `Lightricks/LTX-2.3`).
+ * `HF_TOKEN` é opcional: se configurado, também valida `whoami-v2`; se ausente, verifica acesso público via `HEAD`.
  */
 export async function validateHuggingFaceLtx25Credentials(
   hfTokenRaw: string,
@@ -39,67 +39,71 @@ export async function validateHuggingFaceLtx25Credentials(
 ): Promise<HuggingFaceCredentialValidation> {
   const checkedAt = new Date().toISOString()
   const token = normalizeHfToken(hfTokenRaw)
-  if (!token) {
-    return {
-      configured: false,
-      ok: false,
-      status: 'not_configured',
-      statusLabel: statusLabel('not_configured'),
-      accountName: null,
-      tokenType: null,
-      modelsCheckedCount: 0,
-      modelsAuthorizedCount: 0,
-      models: [],
-      message: 'Nenhum token Hugging Face (HF_TOKEN) configurado em Configurações → ComfyUI.',
-      checkedAt,
-    }
-  }
 
   let accountName: string | null = null
   let tokenType: string | null = null
-  let fineGrainedCannotReadGated = false
 
-  try {
-    const whoRes = await fetchFn('https://huggingface.co/api/whoami-v2', {
-      method: 'GET',
-      headers: { Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(12_000),
-    })
+  if (token) {
+    try {
+      const whoRes = await fetchFn('https://huggingface.co/api/whoami-v2', {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(12_000),
+      })
 
-    if (whoRes.status === 401) {
-      return {
-        configured: true,
-        ok: false,
-        status: 'invalid_token',
-        statusLabel: statusLabel('invalid_token'),
-        accountName: null,
-        tokenType: null,
-        modelsCheckedCount: 0,
-        modelsAuthorizedCount: 0,
-        models: [],
-        message:
-          'O HF_TOKEN foi recusado pelo Hugging Face (HTTP 401). Gere um novo token Read em huggingface.co/settings/tokens.',
-        checkedAt,
+      if (whoRes.status === 401) {
+        return {
+          configured: true,
+          ok: false,
+          status: 'invalid_token',
+          statusLabel: statusLabel('invalid_token'),
+          accountName: null,
+          tokenType: null,
+          modelsCheckedCount: 0,
+          modelsAuthorizedCount: 0,
+          models: [],
+          message:
+            'O HF_TOKEN foi recusado pelo Hugging Face (HTTP 401). Para LTX-2.3 o token é opcional: você pode limpá-lo ou gerar um novo token Read em huggingface.co/settings/tokens.',
+          checkedAt,
+        }
       }
-    }
 
-    if (whoRes.status === 403) {
-      return {
-        configured: true,
-        ok: false,
-        status: 'insufficient_permissions',
-        statusLabel: statusLabel('insufficient_permissions'),
-        accountName: null,
-        tokenType: null,
-        modelsCheckedCount: 0,
-        modelsAuthorizedCount: 0,
-        models: [],
-        message: 'O HF_TOKEN não possui permissões suficientes na API do Hugging Face (HTTP 403).',
-        checkedAt,
+      if (whoRes.status === 403) {
+        return {
+          configured: true,
+          ok: false,
+          status: 'insufficient_permissions',
+          statusLabel: statusLabel('insufficient_permissions'),
+          accountName: null,
+          tokenType: null,
+          modelsCheckedCount: 0,
+          modelsAuthorizedCount: 0,
+          models: [],
+          message: 'O HF_TOKEN não possui permissões suficientes na API do Hugging Face (HTTP 403).',
+          checkedAt,
+        }
       }
-    }
 
-    if (whoRes.status >= 500 || !whoRes.ok) {
+      if (whoRes.status >= 500 || !whoRes.ok) {
+        return {
+          configured: true,
+          ok: false,
+          status: 'service_unavailable',
+          statusLabel: statusLabel('service_unavailable'),
+          accountName: null,
+          tokenType: null,
+          modelsCheckedCount: 0,
+          modelsAuthorizedCount: 0,
+          models: [],
+          message: `Serviço Hugging Face temporariamente indisponível (HTTP ${whoRes.status}).`,
+          checkedAt,
+        }
+      }
+
+      const whoJson = (await whoRes.json().catch(() => null)) as WhoAmIPayload | null
+      accountName = typeof whoJson?.name === 'string' && whoJson.name.trim() ? whoJson.name.trim() : null
+      tokenType = whoJson?.auth?.accessToken?.role?.trim() || whoJson?.auth?.type?.trim() || null
+    } catch (err) {
       return {
         configured: true,
         ok: false,
@@ -110,44 +114,22 @@ export async function validateHuggingFaceLtx25Credentials(
         modelsCheckedCount: 0,
         modelsAuthorizedCount: 0,
         models: [],
-        message: `Serviço Hugging Face temporariamente indisponível (HTTP ${whoRes.status}).`,
+        message: `Não foi possível conectar ao Hugging Face: ${err instanceof Error ? err.message : String(err)}`,
         checkedAt,
       }
     }
-
-    const whoJson = (await whoRes.json().catch(() => null)) as WhoAmIPayload | null
-    accountName = typeof whoJson?.name === 'string' && whoJson.name.trim() ? whoJson.name.trim() : null
-    tokenType = whoJson?.auth?.accessToken?.role?.trim() || whoJson?.auth?.type?.trim() || null
-    if (
-      tokenType === 'fineGrained' &&
-      whoJson?.auth?.accessToken?.fineGrained?.canReadGatedRepos === false
-    ) {
-      fineGrainedCannotReadGated = true
-    }
-  } catch (err) {
-    return {
-      configured: true,
-      ok: false,
-      status: 'service_unavailable',
-      statusLabel: statusLabel('service_unavailable'),
-      accountName: null,
-      tokenType: null,
-      modelsCheckedCount: 0,
-      modelsAuthorizedCount: 0,
-      models: [],
-      message: `Não foi possível conectar ao Hugging Face: ${err instanceof Error ? err.message : String(err)}`,
-      checkedAt,
-    }
   }
 
-  // Validação gratuita via HEAD (sem baixar nenhum byte) de TODOS os 6 modelos oficiais do LTX-2.5
+  // Validação gratuita via HEAD (sem baixar nenhum byte) dos 5 modelos públicos oficiais do LTX-2.3
   const models: HuggingFaceModelAccessItem[] = await Promise.all(
-    LTX_2_5_MODEL_MANIFEST.map(async (asset): Promise<HuggingFaceModelAccessItem> => {
+    LTX_2_3_MODEL_MANIFEST.map(async (asset): Promise<HuggingFaceModelAccessItem> => {
       try {
+        const headers: Record<string, string> = {}
+        if (token) headers.Authorization = `Bearer ${token}`
         const res = await fetchFn(asset.url, {
           method: 'HEAD',
           redirect: 'manual',
-          headers: { Authorization: `Bearer ${token}` },
+          headers,
           signal: AbortSignal.timeout(15_000),
         })
         const ok = res.status >= 200 && res.status < 400
@@ -177,7 +159,7 @@ export async function validateHuggingFaceLtx25Credentials(
   const authorizedCount = models.filter((m) => m.ok).length
   if (authorizedCount === models.length) {
     return {
-      configured: true,
+      configured: Boolean(token),
       ok: true,
       status: 'connected_authorized',
       statusLabel: statusLabel('connected_authorized'),
@@ -186,7 +168,9 @@ export async function validateHuggingFaceLtx25Credentials(
       modelsCheckedCount: models.length,
       modelsAuthorizedCount: authorizedCount,
       models,
-      message: `Conectado${accountName ? ` como ${accountName}` : ''} — acesso autorizado aos ${authorizedCount}/${models.length} modelos oficiais LTX-2.5.`,
+      message: token
+        ? `Conectado${accountName ? ` como ${accountName}` : ''} — acesso validado aos ${authorizedCount}/${models.length} modelos oficiais LTX-2.3.`
+        : `Modelos públicos LTX-2.3 acessíveis sem HF_TOKEN (${authorizedCount}/${models.length} validados). Token Hugging Face é opcional.`,
       checkedAt,
     }
   }
@@ -198,7 +182,7 @@ export async function validateHuggingFaceLtx25Credentials(
 
   if (has401) {
     return {
-      configured: true,
+      configured: Boolean(token),
       ok: false,
       status: 'invalid_token',
       statusLabel: statusLabel('invalid_token'),
@@ -207,31 +191,23 @@ export async function validateHuggingFaceLtx25Credentials(
       modelsCheckedCount: models.length,
       modelsAuthorizedCount: authorizedCount,
       models,
-      message: `Hugging Face retornou HTTP 401 ao validar os modelos LTX-2.5 (${authorizedCount}/${models.length} autorizados).`,
+      message: `Hugging Face retornou HTTP 401 ao validar os modelos LTX-2.3 (${authorizedCount}/${models.length} acessíveis).`,
       checkedAt,
     }
   }
 
   if (has403) {
-    const isPermissionIssue =
-      fineGrainedCannotReadGated ||
-      failed.some((m) => /permission|scope|fine[-_]?grained|insufficient/i.test(String(m.errorCode ?? '')))
-    const status: IntegrationCredentialStatus = isPermissionIssue
-      ? 'insufficient_permissions'
-      : 'license_pending'
     return {
-      configured: true,
+      configured: Boolean(token),
       ok: false,
-      status,
-      statusLabel: statusLabel(status),
+      status: 'insufficient_permissions',
+      statusLabel: statusLabel('insufficient_permissions'),
       accountName,
       tokenType,
       modelsCheckedCount: models.length,
       modelsAuthorizedCount: authorizedCount,
       models,
-      message: isPermissionIssue
-        ? `Token autenticado${accountName ? ` (${accountName})` : ''}, mas sem permissão de leitura para repositórios gated (${authorizedCount}/${models.length} modelos). Habilite "Read access to contents of all public gated repos you can access" ou use um token Read.`
-        : `Token autenticado${accountName ? ` (${accountName})` : ''}, mas a licença de Lightricks/LTX-2.5 está pendente (${authorizedCount}/${models.length} modelos). Aceite os termos em huggingface.co/Lightricks/LTX-2.5.`,
+      message: `Hugging Face retornou HTTP 403 ao validar os modelos LTX-2.3 (${authorizedCount}/${models.length} acessíveis).`,
       checkedAt,
     }
   }
@@ -240,7 +216,7 @@ export async function validateHuggingFaceLtx25Credentials(
     ? 'service_unavailable'
     : 'insufficient_permissions'
   return {
-    configured: true,
+    configured: Boolean(token),
     ok: false,
     status: fallbackStatus,
     statusLabel: statusLabel(fallbackStatus),
@@ -249,7 +225,7 @@ export async function validateHuggingFaceLtx25Credentials(
     modelsCheckedCount: models.length,
     modelsAuthorizedCount: authorizedCount,
     models,
-    message: `Nem todos os modelos LTX-2.5 responderam com acesso autorizado (${authorizedCount}/${models.length}).`,
+    message: `Nem todos os modelos LTX-2.3 responderam com acesso validado (${authorizedCount}/${models.length}).`,
     checkedAt,
   }
 }
@@ -286,7 +262,7 @@ export async function validateRunpodCredentials(
 
   const fetchFn = options?.fetchFn ?? fetch
   const base = (options?.baseUrl ?? RUNPOD_API_V2_BASE).replace(/\/+$/, '')
-  const expectedVolName = (options?.networkVolumeName ?? 'AtlasStudio-LTX25').trim().toLowerCase()
+  const expectedVolName = (options?.networkVolumeName ?? 'AtlasStudio-LTX23').trim().toLowerCase()
 
   try {
     const podsRes = await fetchFn(`${base}/v2/pods`, {
@@ -380,7 +356,7 @@ export async function validateRunpodCredentials(
         const match = vols.find((v) => String(v.name ?? '').trim().toLowerCase() === expectedVolName)
         if (match) {
           atlasVolumeFound = true
-          atlasVolumeSummary = `${match.name ?? 'AtlasStudio-LTX25'} (${match.size ?? '?'} GB · ${match.dataCenter ?? 'DC'})`
+          atlasVolumeSummary = `${match.name ?? 'AtlasStudio-LTX23'} (${match.size ?? '?'} GB · ${match.dataCenter ?? 'DC'})`
         }
       }
     } catch {

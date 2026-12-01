@@ -15,7 +15,10 @@ describe('Cotação somente leitura da sessão LTX-2.5 (RunPod)', () => {
       },
       listNetworkVolumes: async () => {
         calls.push('listNetworkVolumes')
-        return [{ id: 'vol-1', name: 'AtlasStudio-LTX25', size: 120, dataCenter: 'EU-RO-1' }]
+        return [
+          { id: 'vol-old-25', name: 'AtlasStudio-LTX25', size: 70, dataCenter: 'EU-RO-1' },
+          { id: 'vol-1', name: 'AtlasStudio-LTX23', size: 120, dataCenter: 'EU-RO-1' },
+        ]
       },
       createPod: async () => {
         throw new Error('a cotação nunca cria Pod')
@@ -29,7 +32,7 @@ describe('Cotação somente leitura da sessão LTX-2.5 (RunPod)', () => {
     expect(quote.runpodApiKeyAvailable).toBe(true)
     expect(quote.gpuOptions.map((g) => g.gpuId)).toEqual(['NVIDIA RTX PRO 4500 Blackwell', 'NVIDIA RTX 6000 Ada Generation'])
     expect(quote.gpuOptions[0]!.costPerHr).toBe(0.64)
-    expect(quote.networkVolume).toEqual({ id: 'vol-1', name: 'AtlasStudio-LTX25', sizeGb: 120, dataCenter: 'EU-RO-1' })
+    expect(quote.networkVolume).toEqual({ id: 'vol-1', name: 'AtlasStudio-LTX23', sizeGb: 120, dataCenter: 'EU-RO-1' })
     expect(calls.sort()).toEqual(['listGpuTypes', 'listNetworkVolumes'])
   })
 

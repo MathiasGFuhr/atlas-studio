@@ -63,8 +63,8 @@ export function evaluateSceneFrameLtx25Eligibility(
       reason:
         qcSummary ||
         (artistDecharacterized
-          ? 'Frame rejeitado automaticamente pelo QC visual multimodal por descaracterização do artista. Bloqueado para envio ao LTX-2.5.'
-          : 'Frame reprovado no controle de qualidade visual multimodal. Bloqueado para envio ao LTX-2.5.'),
+          ? 'Frame rejeitado automaticamente pelo QC visual multimodal por descaracterização do artista. Bloqueado para envio ao LTX-2.3.'
+          : 'Frame reprovado no controle de qualidade visual multimodal. Bloqueado para envio ao LTX-2.3.'),
       qcDecision: 'rejected',
       artistDecharacterized,
       sentIngredientsCount: sentOrigins.length,
@@ -80,7 +80,7 @@ export function evaluateSceneFrameLtx25Eligibility(
       code: 'SCENE_FRAME_REJECTED_FOR_LTX25',
       reason:
         qcSummary ||
-        'Frame rejeitado na revisão visual. Regenere o frame inicial antes de liberar para o LTX-2.5.',
+        'Frame rejeitado na revisão visual. Regenere o frame inicial antes de liberar para o LTX-2.3.',
       qcDecision,
       artistDecharacterized,
       sentIngredientsCount: sentOrigins.length,
@@ -100,7 +100,7 @@ export function evaluateSceneFrameLtx25Eligibility(
       allowed: false,
       code: 'SCENE_FRAME_MISSING_VISUAL_REFERENCES_FOR_LTX25',
       reason:
-        'Frame gerado sem ingredientes visuais auditados no Google Flow e sem aprovação visual/QC. Regenere o frame com referências válidas antes de enviar ao LTX-2.5.',
+        'Frame gerado sem ingredientes visuais auditados no Google Flow e sem aprovação visual/QC. Regenere o frame com referências válidas antes de enviar ao LTX-2.3.',
       qcDecision,
       artistDecharacterized,
       sentIngredientsCount: 0,

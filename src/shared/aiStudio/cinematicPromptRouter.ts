@@ -204,8 +204,8 @@ export function composeModelAwareCinematicPrompt(
     }
   }
 
-  // 3. Performances LTX-2.3 e LTX-2.5 (delegando ao motor especializado de 12 modos)
-  const workflowPreset: LtxSupportedVersion = input.targetModel === 'comfy_ltx_2_3' ? 'ltx-2.3' : 'ltx-2.5'
+  // 3. Performances LTX-2.3 (Original e HQ-A — delegando ao motor especializado de 12 modos)
+  const workflowPreset: LtxSupportedVersion = input.targetModel === 'comfy_ltx_2_3' ? 'ltx-2.3' : 'ltx-2.3-hq-a'
   const mode = purposeToLtxMode(input.purpose, input.instrumentLabel ?? input.instruments?.[0])
   const built = buildSpecializedLtxPerformancePrompt({
     mode,

@@ -181,7 +181,7 @@ export function StudioOverviewModule({
                     {rejectedFrames.length > 1 ? 's' : ''} pelo controle de qualidade:
                   </span>{' '}
                   <span className="text-muted">
-                    {rejectedFrames.map((s) => s.sceneId).join(', ')}. Bloqueados para o LTX-2.5 até regeneração.
+                    {rejectedFrames.map((s) => s.sceneId).join(', ')}. Bloqueados para o LTX-2.3 até regeneração.
                   </span>
                 </div>
                 <StudioButton

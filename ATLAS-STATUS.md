@@ -1,6 +1,19 @@
 # ATLAS-STATUS — Clipe com IA
 
-Atualizado: 2026-12-01 ~13:15 UTC · **branch do Beta unificado `integ/beta-unified` (worktree `C:\Projetos\AtlasStudio-wt-unified`)** · baseline protegida: tag `baseline-2026-11-30` (objeto da tag `503c4cf` → commit `ca3e93e`) · backup E0: `C:\AtlasBackups\E0-2026-11-30`
+Atualizado: 2026-12-01 ~16:15 UTC · **branch do Beta unificado `integ/beta-unified` (worktree `C:\Projetos\AtlasStudio-wt-unified`)** · baseline protegida: tag `baseline-2026-11-30` (objeto da tag `503c4cf` → commit `ca3e93e`) · backup E0: `C:\AtlasBackups\E0-2026-11-30`
+
+## Integração operacional LTX-2.3 HQ-A + LTX-2.3 Original e remoção definitiva do LTX-2.5 — CONCLUÍDA (01/12, local, sem push)
+- **Decisões humanas registradas em disco:**
+  - **LTX-2.3 Original (`ltx-2.3`, `1280×704`)**: aprovado como **referência positiva de lipsync** em `V02` e `V03`.
+  - **LTX-2.3 High Quality HQ-A (`ltx-2.3-hq-a`, `1600×896`, `VAEDecodeTiled 512/64/64/16`, pico real `31,05 GiB` VRAM)**: aprovado visualmente em `V02` e `V03` (`human-evaluation-approved-hqa.json`).
+  - **LTX-2.5 Oficial A2V (`1920×1088` INT8)**: validado em GPU (`Pod 8lhf9qe2erydwt`, USD 0,0848, encerrado e verificado), reprovado por lipsync (`human-evaluation-rejected-ltx25.json`) e **removido operacionalmente do sistema** por determinação explícita do usuário.
+- **Workflows e catálogo operacional:**
+  - Adicionado `src/shared/workflows/ltx-2.3-hq-a-ia2v.api.json`; preservado intacto `src/shared/workflows/ltx-2.3-ia2v.api.json`; removido `src/shared/workflows/ltx-2.5-ia2v.api.json` (backup preservado fora do repo em `migracao-ltx25-oficial-a2v-2026-12-01/backup/`).
+  - Expostos exclusivamente **`LTX-2.3 High Quality HQ-A`** (`ltx-2.3-hq-a`, padrão) e **`LTX-2.3 Original`** (`ltx-2.3`) em **Nova produção**, **Produção de Mídia**, **Configurações da Produção**, **Central Multiprojeto**, **Modo Manual (LipSync)** e **Configurações → ComfyUI**.
+  - **Compatibilidade não-destrutiva:** produções históricas salvas anteriormente com `ltx-2.5` continuam abrindo sem apagar nem substituir mídias anteriores e resolvem automaticamente para `ltx-2.3-hq-a` em futuras gerações; novas criações/atualizações com `ltx-2.5` são recusadas com `LTX_VERSION_REMOVED`.
+  - **Troca não-destrutiva de preset em produções existentes:** seletor direto em **Produção de Mídia** e **Configurações da execução** (`updateRunSettings`) alterna entre `LTX-2.3 HQ-A` e `LTX-2.3 Original` apenas para próximas gerações e regenerações.
+  - **Infraestrutura e validação automática:** 5 modelos públicos LTX-2.3 (`40,01 GiB`, **sem `HF_TOKEN` obrigatório**), imagem `runpod/comfyui:2.5.0-comfyuiv0.44.0-cuda12.8`, GPUs `>= 32 GB` para HQ-A (`RTX PRO 4500 Blackwell` / `RTX 6000 Ada`), volume `AtlasStudio-LTX23` (ou disco efêmero 80 GB — **nunca monta nem modifica `AtlasStudio-LTX25`**).
+- **Verificação técnica:** `npm run typecheck` **0 erros** (`node`, `web`, `extension`); suíte Vitest completa **207/207 arquivos ativos, 1.332 testes passaram, 0 falhas** (4 opcionais de mídia real pulados); build rastreável `fresh: true`; 0 GPUs ativas na RunPod; banco de produção `%APPDATA%\Atlas Studio` intocado.
 
 ## Reprovação humana do LipSync (`V02`/`V03`) e investigação forense do condicionamento audiovisual — CONCLUÍDA (01/12, USD 0,00)
 - **Registro formal de reprovação humana (`human-rejection-record.json`, independente do QC automatizado):** após assistir aos resultados de `V02` e `V03` (Fases 1 e 2B, 12 entradas com caminhos e SHA-256 completos), o usuário **reprovou** todas as variantes de `V02` e `V03`: embora o cantor movimente a boca e tenha expressão convincente, não há sincronização fonética/temporal com as palavras cantadas (`cantoVisualmenteConvincente = true`, `articulacaoFoneticamenteCorreta = false`, `sincronizacaoTemporalCorreta = false`). `V04` segue pendente de veredito humano explícito. Atlas LipSync QC mantido em modo `observe`.

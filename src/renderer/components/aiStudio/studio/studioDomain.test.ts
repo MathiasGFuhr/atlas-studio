@@ -393,7 +393,7 @@ describe('studioDomain — traduções, progresso e filtros do Clipe com IA', ()
       autonomyLevel: 'concept_and_refs',
     })
     expect(payload.requestedFormat).toBe('ai_decides')
-    expect(payload.lipsyncWorkflowPreset).toBe('ltx-2.5')
+    expect(payload.lipsyncWorkflowPreset).toBe('ltx-2.3-hq-a')
     expect(payload.imageModel).toBe('Nano Banana 2.1')
   })
 

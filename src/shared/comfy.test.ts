@@ -263,24 +263,23 @@ describe('buildComfySceneWorkflow', () => {
     expect(template['269'].inputs.image).toBe('cactus_man.png')
   })
 
-  it('preenche todos os campos do workflow nativo LTX 2.5 (incluindo duração de vídeo e de áudio)', () => {
-    const ltx25 = getBuiltInComfyWorkflow('ltx-2.5')
-    expect(ltx25.mapping).toEqual({
-      imageNode: '395',
-      audioNode: '405',
-      promptNode: '398:376',
+  it('preenche todos os campos do workflow nativo LTX-2.3 High Quality HQ-A (1600×896 + VAEDecodeTiled)', () => {
+    const hqa = getBuiltInComfyWorkflow('ltx-2.3-hq-a')
+    expect(hqa.mapping).toEqual({
+      imageNode: '269',
+      audioNode: '276',
+      promptNode: '340:319',
       promptField: 'value',
-      durationNode: '398:362',
-      extraDurationNodes: ['398:709'],
-      saveNode: '75',
+      durationNode: '340:331',
+      saveNode: '341',
       seedNodes: [
-        { node: '398:338', field: 'noise_seed' },
-        { node: '398:339', field: 'noise_seed' },
+        { node: '340:285', field: 'noise_seed' },
+        { node: '340:286', field: 'noise_seed' },
       ],
-      enhanceNode: '398:383',
+      enhanceNode: '340:349',
     })
 
-    const sceneWorkflow = buildComfySceneWorkflow(ltx25.workflow, ltx25.mapping, {
+    const sceneWorkflow = buildComfySceneWorkflow(hqa.workflow, hqa.mapping, {
       imageName: 'atlas_12345678_cena-04.jpg',
       audioName: 'atlas_12345678_cena-04.mp3',
       prompt: 'Cantor cantando com emoção e giro orbital',
@@ -289,23 +288,24 @@ describe('buildComfySceneWorkflow', () => {
       outputPrefix: 'atlas/12345678/cena-04',
     })
 
-    expect(sceneWorkflow['395'].inputs.image).toBe('atlas_12345678_cena-04.jpg')
-    expect(sceneWorkflow['405'].inputs.audio).toBe('atlas_12345678_cena-04.mp3')
-    expect(sceneWorkflow['398:376'].inputs.value).toBe('Cantor cantando com emoção e giro orbital')
-    expect(sceneWorkflow['398:362'].inputs.value).toBe(18)
-    expect(sceneWorkflow['398:709'].inputs.value).toBe(18)
-    expect(sceneWorkflow['398:706'].inputs.value).toEqual(['398:709', 0])
-    expect(sceneWorkflow['75'].inputs.filename_prefix).toBe('atlas/12345678/cena-04')
-    expect(sceneWorkflow['398:338'].inputs.noise_seed).toBe(5000)
-    expect(sceneWorkflow['398:339'].inputs.noise_seed).toBe(5001)
-    expect(sceneWorkflow['398:383'].inputs.value).toBe(false)
-    expect(sceneWorkflow['398:384'].inputs.unet_name).toBe(
-      'ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors',
-    )
-    expect(sceneWorkflow['403'].inputs).toEqual({
-      aspect_ratio: '16:9 (Widescreen)',
-      megapixels: 1.4,
-      multiple: 64,
+    expect(sceneWorkflow['269'].inputs.image).toBe('atlas_12345678_cena-04.jpg')
+    expect(sceneWorkflow['276'].inputs.audio).toBe('atlas_12345678_cena-04.mp3')
+    expect(sceneWorkflow['340:319'].inputs.value).toBe('Cantor cantando com emoção e giro orbital')
+    expect(sceneWorkflow['340:331'].inputs.value).toBe(18)
+    expect(sceneWorkflow['341'].inputs.filename_prefix).toBe('atlas/12345678/cena-04')
+    expect(sceneWorkflow['340:285'].inputs.noise_seed).toBe(5000)
+    expect(sceneWorkflow['340:286'].inputs.noise_seed).toBe(5001)
+    expect(sceneWorkflow['340:349'].inputs.value).toBe(false)
+    expect(sceneWorkflow['340:317'].inputs.ckpt_name).toBe('ltx-2.3-22b-dev-fp8.safetensors')
+    expect(sceneWorkflow['340:330'].inputs.value).toBe(1600)
+    expect(sceneWorkflow['340:324'].inputs.value).toBe(896)
+    expect(sceneWorkflow['340:294'].inputs.longer_edge).toBe(1600)
+    expect(sceneWorkflow['340:316'].class_type).toBe('VAEDecodeTiled')
+    expect(sceneWorkflow['340:316'].inputs).toMatchObject({
+      tile_size: 512,
+      overlap: 64,
+      temporal_size: 64,
+      temporal_overlap: 16,
     })
   })
 })
@@ -487,21 +487,25 @@ describe('normalizeComfyConfig', () => {
     expect(normalizeComfyConfig({ trimToAudio: true }).trimToAudio).toBe(true)
     expect(normalizeComfyConfig({ runpodAutoInfraEnabled: true }).runpodAutoInfraEnabled).toBe(true)
     expect(normalizeComfyConfig({ runpodDryRunStarts: false }).runpodDryRunStarts).toBe(false)
-    expect(normalizeComfyConfig({ workflowPreset: 'ltx-2.5' })).toMatchObject({
-      workflowPreset: 'ltx-2.5',
-      workflowName: 'LTX 2.5 (IA2V)',
+    expect(normalizeComfyConfig({ workflowPreset: 'ltx-2.3-hq-a' })).toMatchObject({
+      workflowPreset: 'ltx-2.3-hq-a',
+      workflowName: 'LTX-2.3 High Quality HQ-A (IA2V · 1600×896)',
       workflowMapping: expect.objectContaining({
-        imageNode: '395',
-        audioNode: '405',
-        promptNode: '398:376',
-        durationNode: '398:362',
-        extraDurationNodes: ['398:709'],
-        saveNode: '75',
+        imageNode: '269',
+        audioNode: '276',
+        promptNode: '340:319',
+        durationNode: '340:331',
+        saveNode: '341',
       }),
+    })
+    // Migração não-destrutiva de configurações legadas com ltx-2.5 → ltx-2.3-hq-a
+    expect(normalizeComfyConfig({ workflowPreset: 'ltx-2.5' as unknown as 'ltx-2.3-hq-a' })).toMatchObject({
+      workflowPreset: 'ltx-2.3-hq-a',
+      workflowName: 'LTX-2.3 High Quality HQ-A (IA2V · 1600×896)',
     })
     expect(normalizeComfyConfig({ workflowPreset: 'ltx-2.3' })).toMatchObject({
       workflowPreset: 'ltx-2.3',
-      workflowName: 'LTX 2.3 (IA2V)',
+      workflowName: 'LTX-2.3 Original (IA2V · 1280×704)',
       workflowMapping: expect.objectContaining({
         imageNode: '269',
         audioNode: '276',

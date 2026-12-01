@@ -44,8 +44,13 @@ export function AiStudioDeliverySettingsTab({
   const [windowStart, setWindowStart] = useState('7.46')
   const [windowEnd, setWindowEnd] = useState('43.84')
 
-  const [ltxPreset, setLtxPreset] = useState(
-    snapshot.run.lipsyncWorkflowPreset?.toLowerCase().includes('2.3') ? 'ltx-2.3' : 'ltx-2.5',
+  const resolvePreset = (raw?: string | null): 'ltx-2.3-hq-a' | 'ltx-2.3' => {
+    const norm = (raw ?? '').trim().toLowerCase()
+    if (norm === 'ltx-2.3' || norm === 'ltx-2.3-original' || norm === 'original') return 'ltx-2.3'
+    return 'ltx-2.3-hq-a'
+  }
+  const [ltxPreset, setLtxPreset] = useState<'ltx-2.3-hq-a' | 'ltx-2.3'>(
+    resolvePreset(snapshot.run.lipsyncWorkflowPreset),
   )
   const [imageModel, setImageModel] = useState(snapshot.run.imageModel || DEFAULT_AI_STUDIO_IMAGE_MODEL)
   const [brollModel, setBrollModel] = useState(snapshot.run.brollModel || '')
@@ -70,6 +75,10 @@ export function AiStudioDeliverySettingsTab({
           j.status === 'downloading' ||
           j.status === 'reconciling'),
     )
+
+  useEffect(() => {
+    setLtxPreset(resolvePreset(snapshot.run.lipsyncWorkflowPreset))
+  }, [snapshot.run.lipsyncWorkflowPreset])
 
   useEffect(() => {
     setImageModel(snapshot.run.imageModel || DEFAULT_AI_STUDIO_IMAGE_MODEL)
@@ -341,8 +350,8 @@ export function AiStudioDeliverySettingsTab({
                 {health.runpodComfy.ltx25VolumePlan ? (
                   <div className="mt-1.5 rounded-lg border border-emerald-500/20 bg-emerald-500/[0.05] px-2.5 py-1.5 text-[11px] text-emerald-200">
                     <div>
-                      <strong>LTX-2.5 ({health.runpodComfy.ltx25VolumePlan.volumePlan.dockerImage}):</strong>{' '}
-                      {health.runpodComfy.ltx25VolumePlan.volumePlan.modelsCount} modelos (
+                      <strong>LTX-2.3 ({health.runpodComfy.ltx25VolumePlan.volumePlan.dockerImage}):</strong>{' '}
+                      {health.runpodComfy.ltx25VolumePlan.volumePlan.modelsCount} modelos públicos (
                       {health.runpodComfy.ltx25VolumePlan.volumePlan.modelsTotalGib} GiB) · Volume planejado:{' '}
                       {health.runpodComfy.ltx25VolumePlan.volumePlan.recommendedSizeGb} GB (~US${' '}
                       {health.runpodComfy.ltx25VolumePlan.volumePlan.estimatedMonthlyUsdRecommended.toFixed(2)}/mês)
@@ -376,15 +385,18 @@ export function AiStudioDeliverySettingsTab({
           </h2>
           <div className="mt-3 space-y-3 text-xs">
             <label className="block text-slate-300">
-              Perfil Lipsync ComfyUI (por produção)
+              Perfil Lipsync ComfyUI (por produção — futuras gerações e regenerações)
               <select
                 value={ltxPreset}
-                onChange={(e) => setLtxPreset(e.target.value)}
+                onChange={(e) => setLtxPreset(resolvePreset(e.target.value))}
                 className="mt-1 w-full rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-white"
               >
-                <option value="ltx-2.5">LTX-2.5 · Padrão (ComfyUI 0.45.0 / CUDA 13.2 · Blackwell 32 GB ou RTX 6000 Ada 48 GB)</option>
-                <option value="ltx-2.3">LTX-2.3 · Referência histórica PoC-4C (sem fallback automático)</option>
+                <option value="ltx-2.3-hq-a">LTX-2.3 High Quality HQ-A · 1600×896 (Padrão aprovado · ComfyUI 0.44.0 / CUDA 12.8 · 32 GB+ VRAM)</option>
+                <option value="ltx-2.3">LTX-2.3 Original · 1280×704 (Referência Positiva · LipSync validado)</option>
               </select>
+              <span className="mt-1 block text-[10px] text-slate-400">
+                Alterar o preset afeta apenas próximas gerações e regenerações desta produção; mídias anteriores permanecem intactas.
+              </span>
             </label>
             <label className="block text-slate-300">
               Modelo de Imagem Google Flow

@@ -633,7 +633,7 @@ export const aiStudioRepository = {
          WHERE id = ?`,
       ).run(
         input.productionState ?? 'draft',
-        input.lipsyncWorkflowPreset?.trim() || 'ltx-2.3',
+        input.lipsyncWorkflowPreset?.trim() || 'ltx-2.3-hq-a',
         input.imageModel?.trim() || 'Nano Banana Pro',
         input.brollModel !== undefined ? input.brollModel.trim() : '',
         input.officialLyrics ?? '',

@@ -207,7 +207,7 @@ function buildFallbackQueues(
     },
     ltxPrep: {
       name: 'ltxPrep',
-      label: 'Preparo LTX-2.5',
+      label: 'Preparo LTX-2.3',
       status: ltxTotal === 0 ? 'idle' : ltxReady >= ltxTotal ? 'completed' : 'idle',
       activeCount: 0,
       queuedCount: Math.max(0, ltxTotal - ltxReady),
@@ -234,7 +234,7 @@ const QUEUE_ORDER: Array<{
     { key: 'qc', shortTitle: 'Qualidade (QC)', icon: (cls) => <ShieldCheck className={cls} /> },
     { key: 'brollVideos', shortTitle: 'Vídeos Veo', icon: (cls) => <Video className={cls} /> },
     { key: 'downloads', shortTitle: 'Downloads', icon: (cls) => <Download className={cls} /> },
-    { key: 'ltxPrep', shortTitle: 'Preparo LTX-2.5', icon: (cls) => <Mic className={cls} /> },
+    { key: 'ltxPrep', shortTitle: 'Preparo LTX-2.3', icon: (cls) => <Mic className={cls} /> },
   ]
 
 export function StudioUnifiedBrollBatchPanel({
@@ -342,7 +342,7 @@ export function StudioUnifiedBrollBatchPanel({
               <ArrowRight className="h-3 w-3 text-muted-2" />
               Download
               <ArrowRight className="h-3 w-3 text-muted-2" />
-              LTX-2.5
+              LTX-2.3
             </span>
             <StudioStatusBadge
               compact
@@ -361,12 +361,12 @@ export function StudioUnifiedBrollBatchPanel({
             title={
               batch?.currentStageLabel
                 ? formatAiStudioUserFacingError(batch.currentStageLabel, batch.currentStageLabel)
-                : 'Filas separadas permitem gerar imagens, avaliar qualidade (QC), monitorar vídeos Veo, baixar arquivos e preparar LTX-2.5 sem travar a produção.'
+                : 'Filas separadas permitem gerar imagens, avaliar qualidade (QC), monitorar vídeos Veo, baixar arquivos e preparar LTX-2.3 sem travar a produção.'
             }
           >
             {batch?.currentStageLabel
               ? formatAiStudioUserFacingError(batch.currentStageLabel, batch.currentStageLabel)
-              : `1 clique dispara filas independentes: frames pendentes, QC paralelo, vídeos Veo (${totalBroll} B-roll), downloads com Watchdog e preparo LTX-2.5.`}
+              : `1 clique dispara filas independentes: frames pendentes, QC paralelo, vídeos Veo (${totalBroll} B-roll), downloads com Watchdog e preparo LTX-2.3.`}
           </p>
         </div>
 

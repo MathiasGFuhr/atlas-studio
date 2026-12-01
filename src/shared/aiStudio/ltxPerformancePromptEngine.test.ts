@@ -28,7 +28,7 @@ describe('ltxPerformancePromptEngine — geradores especializados de performance
     for (const mode of modes) {
       const out = buildSpecializedLtxPerformancePrompt({
         mode,
-        workflowPreset: 'ltx-2.5',
+        workflowPreset: 'ltx-2.3-hq-a',
         baseVisualPrompt: 'Warm wooden stage with soft amber tungsten backlighting [cantor].',
         vocalIntervals: [{ startSec: 0.6, endSec: 5.4 }],
         generationDurationSec: 6.5,
@@ -50,7 +50,7 @@ describe('ltxPerformancePromptEngine — geradores especializados de performance
   it('coloca canto, articulação, mandíbula, respiração, vibrato e visibilidade da boca em 1º lugar e remove frase genérica fraca', () => {
     const out = buildSpecializedLtxPerformancePrompt({
       mode: 'singing',
-      workflowPreset: 'ltx-2.5',
+      workflowPreset: 'ltx-2.3-hq-a',
       baseVisualPrompt: 'Daniel stands on stage. Daniel\'s lips articulate naturally with emotion. Warm spotlight.',
       vocalIntervals: [
         { startSec: 0.6, endSec: 3.2 },
@@ -95,7 +95,7 @@ describe('ltxPerformancePromptEngine — geradores especializados de performance
     }
   })
 
-  it('infere corretamente instrumento e modo de performance + diferencia prompts LTX-2.3 vs LTX-2.5', () => {
+  it('infere corretamente instrumento e modo de performance + diferencia prompts LTX-2.3 Original vs LTX-2.3 HQ-A', () => {
     expect(inferInstrumentLtxMode(['Bateria Acústica Maple'])).toBe('drums')
     expect(inferInstrumentLtxMode(['Telecaster Sunburst'])).toBe('electric_guitar')
     expect(inferInstrumentLtxMode(['Violão Folk Nylon'])).toBe('acoustic_guitar')
@@ -116,19 +116,20 @@ describe('ltxPerformancePromptEngine — geradores especializados de performance
       workflowPreset: 'ltx-2.3',
       generationDurationSec: 6,
     })
-    const v25 = buildSpecializedLtxPerformancePrompt({
+    const v23HqA = buildSpecializedLtxPerformancePrompt({
       mode: 'singing',
-      workflowPreset: 'ltx-2.5',
+      workflowPreset: 'ltx-2.3-hq-a',
       generationDurationSec: 6,
     })
-    expect(v23.prompt).toContain('LTX-2.3')
-    expect(v25.prompt).toContain('LTX-2.5')
+    expect(v23.prompt).toContain('LTX-2.3:')
+    expect(v23HqA.prompt).toContain('LTX-2.3 HQ-A:')
+    expect(v23HqA.prompt).not.toContain('LTX-2.5')
   })
 
   it('audita condicionamento LTX e prepara plano controlado A/B/C/D aguardando autorização de GPU paga', () => {
     const weakAudit = auditLtxSceneConditioning({
       mode: 'singing',
-      workflowPreset: 'ltx-2.5',
+      workflowPreset: 'ltx-2.3-hq-a',
       prompt: 'Portrait in studio [cantor]. Lips articulate naturally.',
       audioConditioningMode: 'master_mix',
       audioDurationSec: 6.62,
@@ -142,7 +143,7 @@ describe('ltxPerformancePromptEngine — geradores especializados de performance
     const plan = buildLtxControlledAbcdPlan({
       sceneId: 'V03',
       sceneNumber: 3,
-      workflowPreset: 'ltx-2.5',
+      workflowPreset: 'ltx-2.3-hq-a',
       fixedSeed: 424242,
       startFramePath: 'C:/tmp/V03.png',
       currentPrompt: 'Warm stage with spotlight. Lips articulate naturally.',

@@ -174,7 +174,7 @@ export const comfyQueueService = new ComfyQueueService({
         waitForCompletion: true,
         log: (event, data) => logger.info(event, { baseUrl, ...(data ?? {}) }),
         onProgress: ({ present, total }) => {
-          onProgress(`Baixando componentes LTX 2.5 automaticamente no Pod (${present}/${total} prontos)…`)
+          onProgress(`Baixando componentes LTX-2.3 automaticamente no Pod (${present}/${total} prontos)…`)
         },
       },
     )
@@ -206,7 +206,7 @@ export function saveComfyConfig(patch: ComfyConfigPatch) {
   let workflowName = current.workflowName
   let workflowMapping = current.workflowMapping
 
-  if (patch.workflowPreset === 'ltx-2.3' || patch.workflowPreset === 'ltx-2.5') {
+  if (patch.workflowPreset === 'ltx-2.3-hq-a' || patch.workflowPreset === 'ltx-2.3') {
     const builtIn = getBuiltInComfyWorkflow(patch.workflowPreset)
     workflowPreset = builtIn.preset
     workflowName = builtIn.name

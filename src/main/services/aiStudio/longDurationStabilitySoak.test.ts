@@ -136,7 +136,7 @@ describe('Seção 15 — Testes de Longa Duração e Estabilidade Multiprojeto (
           projectName: `Musica Soak ${i}`,
           channelId: ch.id,
           audioFilePath: wavPath,
-          lipsyncWorkflowPreset: i % 2 === 0 ? 'ltx-2.3' : 'ltx-2.5',
+          lipsyncWorkflowPreset: i % 2 === 0 ? 'ltx-2.3' : 'ltx-2.3-hq-a',
           requestedComfyScenePercent: 50,
           projectFolderPath: projDir,
         })
@@ -252,13 +252,13 @@ describe('Seção 15 — Testes de Longa Duração e Estabilidade Multiprojeto (
               createdTempPodName: `atlas-pilot-temp-${podId}`,
               isTemporaryPod: true,
               createdByAtlas: true,
-              workflowPreset: inp.workflowSelection?.preset ?? 'ltx-2.5',
+              workflowPreset: inp.workflowSelection?.preset ?? 'ltx-2.3-hq-a',
             }
             const keepAlive = inp.shouldKeepSessionAlive?.(session) ?? false
             return {
               status: 'ok',
               batchRequestId: inp.batchRequestId,
-              workflowProfileId: inp.workflowSelection?.preset ?? 'ltx-2.5',
+              workflowProfileId: inp.workflowSelection?.preset ?? 'ltx-2.3-hq-a',
               totalRequested: inp.scenes.length,
               completedCount: inp.scenes.length,
               failedCount: 0,
@@ -293,7 +293,7 @@ describe('Seção 15 — Testes de Longa Duração e Estabilidade Multiprojeto (
         ownerUserId: owner,
         projectId: runs[0]!.projectId,
         runId: runs[0]!.runId,
-        workflowPreset: 'ltx-2.5',
+        workflowPreset: 'ltx-2.3-hq-a',
         authorization: mockAuth,
         allowTemporaryPodCreation: true,
         priority: 100,
@@ -303,7 +303,7 @@ describe('Seção 15 — Testes de Longa Duração e Estabilidade Multiprojeto (
         ownerUserId: owner,
         projectId: runs[2]!.projectId,
         runId: runs[2]!.runId,
-        workflowPreset: 'ltx-2.5',
+        workflowPreset: 'ltx-2.3-hq-a',
         authorization: mockAuth,
         allowTemporaryPodCreation: true,
         priority: 100,

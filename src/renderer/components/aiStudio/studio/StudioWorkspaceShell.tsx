@@ -28,6 +28,7 @@ import type {
   AiStudioIpcWorkspaceSnapshot,
 } from '@shared/aiStudio/ipcTypes'
 import type { AiStudioAutonomyLevel } from '@shared/aiStudio/types'
+import { resolveProductionLtxPreset, type LtxOperationalPresetId } from '@shared/aiStudio/ltxVersionCatalog'
 import { getAtlasApi } from '../../../lib/api'
 import { useFlowAccountCapabilities } from '../../../lib/flowAccountCapabilitiesStore'
 import { FlowAccountCapabilitiesPanel } from '../FlowAccountCapabilitiesPanel'
@@ -108,12 +109,21 @@ export function StudioWorkspaceShell({
   const [cfgImageModel, setCfgImageModel] = useState(snapshot.run.imageModel || '')
   const [cfgBrollModel, setCfgBrollModel] = useState(snapshot.run.brollModel || '')
   const [cfgAutonomy, setCfgAutonomy] = useState<AiStudioAutonomyLevel>(snapshot.run.autonomyLevel)
+  const [cfgLtxPreset, setCfgLtxPreset] = useState<LtxOperationalPresetId>(
+    resolveProductionLtxPreset(snapshot.run.lipsyncWorkflowPreset),
+  )
 
   useEffect(() => {
     setCfgImageModel(snapshot.run.imageModel || '')
     setCfgBrollModel(snapshot.run.brollModel || '')
     setCfgAutonomy(snapshot.run.autonomyLevel)
-  }, [snapshot.run.imageModel, snapshot.run.brollModel, snapshot.run.autonomyLevel])
+    setCfgLtxPreset(resolveProductionLtxPreset(snapshot.run.lipsyncWorkflowPreset))
+  }, [
+    snapshot.run.imageModel,
+    snapshot.run.brollModel,
+    snapshot.run.autonomyLevel,
+    snapshot.run.lipsyncWorkflowPreset,
+  ])
 
   const {
     capabilities,
@@ -200,6 +210,7 @@ export function StudioWorkspaceShell({
         imageModel: cfgImageModel.trim() || null,
         brollModel: cfgBrollModel.trim() || null,
         autonomyLevel: cfgAutonomy,
+        lipsyncWorkflowPreset: cfgLtxPreset,
       })
       onSnapshotChange(next)
       onNotify('Configurações da produção atualizadas.')
@@ -627,6 +638,30 @@ export function StudioWorkspaceShell({
             </div>
 
             <div>
+              <label className="mb-1 block text-[11px] text-muted">
+                Preset ComfyUI LTX-2.3 (futuras gerações e regenerações)
+              </label>
+              <select
+                data-testid="workspace-settings-ltx-preset"
+                value={cfgLtxPreset}
+                onChange={(e) =>
+                  setCfgLtxPreset(e.target.value === 'ltx-2.3' ? 'ltx-2.3' : 'ltx-2.3-hq-a')
+                }
+                className="h-8 w-full rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text"
+              >
+                <option value="ltx-2.3-hq-a">
+                  LTX-2.3 High Quality HQ-A · 1600×896 (Padrão aprovado · 32 GB+ VRAM)
+                </option>
+                <option value="ltx-2.3">
+                  LTX-2.3 Original · 1280×704 (Referência Positiva · LipSync validado)
+                </option>
+              </select>
+              <p className="mt-1 text-[10px] text-muted-2">
+                Alterar o preset afeta apenas próximas gerações e regenerações; mídias anteriores permanecem intactas.
+              </p>
+            </div>
+
+            <div>
               <label className="mb-1 block text-[11px] text-muted">Modo de automação</label>
               <select
                 value={cfgAutonomy}
@@ -675,7 +710,7 @@ export function StudioWorkspaceShell({
                 />
               </div>
               <div className="flex items-center justify-between">
-                <span className="text-muted">RunPod / ComfyUI LTX-2.5</span>
+                <span className="text-muted">RunPod / ComfyUI LTX-2.3</span>
                 <StudioStatusBadge
                   compact
                   label={

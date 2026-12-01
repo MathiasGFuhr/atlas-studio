@@ -3,11 +3,11 @@ import path from 'node:path'
 import type { ComfyApiWorkflow } from '../../../shared/comfy'
 import {
   LTX_2_3_BOOTSTRAP_LOG_PATH,
-  LTX_2_5_BOOTSTRAP_LOG_PATH,
   buildLtx23ExecDownloadCommand,
   findVerifiedLtxAssetByFilename,
   getVerifiedLtxModelManifest,
   isVerifiedLtxModelUrl,
+  type LtxPresetRuntimeId,
   type LtxVerifiedModelAsset,
 } from '../../../shared/aiStudio/ltx23Provisioning'
 import { ComfyUnreachableError, type ComfyClient } from '../comfy/ComfyClient'
@@ -17,7 +17,7 @@ import { inspectComfyPodReadOnly, type ComfyPodInventoryResult } from '../comfy/
 
 export type PodLtx23InventoryCacheEntry = {
   podId: string
-  preset?: 'ltx-2.5' | 'ltx-2.3'
+  preset?: LtxPresetRuntimeId
   checkedAtIso: string
   gpuName: string | null
   vramTotalGb: number | null
@@ -39,7 +39,7 @@ export type PodDiskSpaceReport = {
 
 export type Ltx23ProvisioningResult = {
   ok: boolean
-  preset?: 'ltx-2.5' | 'ltx-2.3'
+  preset?: LtxPresetRuntimeId
   failureCode?:
     | 'COMFY_UNREACHABLE'
     | 'MISSING_CUSTOM_NODES'
@@ -167,7 +167,7 @@ async function listPresentVerifiedModels(
 }
 
 export type InspectAndProvisionLtxPodInput = {
-  preset?: 'ltx-2.5' | 'ltx-2.3'
+  preset?: LtxPresetRuntimeId
   baseUrl: string
   workflow: ComfyApiWorkflow
   client: Ltx23ProvisionClient
@@ -188,18 +188,17 @@ export type InspectAndProvisionLtxPodInput = {
 }
 
 /**
- * Inspeciona completamente o Pod ComfyUI para o workflow LTX selecionado (`ltx-2.5` padrão ou
- * `ltx-2.3` histórico): valida nós nativos/custom nodes, reutiliza 100% dos modelos já instalados
- * e baixa apenas os ausentes de fontes oficiais verificadas (`Lightricks/*` / `Comfy-Org/*`),
- * usando `HF_TOKEN` para os modelos gated do LTX-2.5 sem jamais expor credenciais.
+ * Inspeciona completamente o Pod ComfyUI para o workflow LTX-2.3 selecionado (`ltx-2.3-hq-a` ou `ltx-2.3`):
+ * valida nós nativos/custom nodes, reutiliza 100% dos 5 modelos públicos já instalados e baixa apenas os
+ * ausentes de fontes oficiais verificadas (`Lightricks/*` / `Comfy-Org/*`), sem necessidade de `HF_TOKEN`.
  */
 export async function inspectAndProvisionLtxPod(
   input: InspectAndProvisionLtxPodInput,
 ): Promise<Ltx23ProvisioningResult> {
-  const preset: 'ltx-2.5' | 'ltx-2.3' = input.preset ?? 'ltx-2.5'
+  const preset: LtxPresetRuntimeId = input.preset ?? 'ltx-2.3-hq-a'
   const presetLabel = preset.toUpperCase()
   const manifest = getVerifiedLtxModelManifest(preset)
-  const bootstrapLogPath = preset === 'ltx-2.5' ? LTX_2_5_BOOTSTRAP_LOG_PATH : LTX_2_3_BOOTSTRAP_LOG_PATH
+  const bootstrapLogPath = LTX_2_3_BOOTSTRAP_LOG_PATH
 
   const inventory = await inspectComfyPodReadOnly(input.baseUrl, input.workflow, {
     createClient: () => input.client,
@@ -272,7 +271,7 @@ export async function inspectAndProvisionLtxPod(
       ok: false,
       preset,
       failureCode: 'MISSING_CUSTOM_NODES',
-      message: `Nós obrigatórios do ${presetLabel} ausentes neste ComfyUI (${inventory.system.comfyuiVersion ?? 'versão n/d'}): ${missingClassTypes.join(', ')}.${preset === 'ltx-2.5' ? ' O LTX-2.5 requer ComfyUI 0.45.0+ (sem fallback silencioso para LTX-2.3).' : ''}`,
+      message: `Nós obrigatórios do ${presetLabel} ausentes neste ComfyUI (${inventory.system.comfyuiVersion ?? 'versão n/d'}): ${missingClassTypes.join(', ')}. O ${presetLabel} requer ComfyUI 0.44.0+ com nós nativos LTX-2.3.`,
       inventory,
       diskSpace: {
         status: 'not_exposed_by_comfy_http',
@@ -691,7 +690,7 @@ export async function inspectAndProvisionLtx23Pod(
 
 const CACHE_FILE_NAME = 'pod-ltx23-inventory-cache.json'
 
-export function podInventoryCacheKey(podId: string, preset?: 'ltx-2.5' | 'ltx-2.3'): string {
+export function podInventoryCacheKey(podId: string, preset?: LtxPresetRuntimeId): string {
   return preset ? `${podId}:${preset}` : podId
 }
 

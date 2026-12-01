@@ -676,10 +676,10 @@ export interface AiStudioIpcApprovalLedger {
   uncertainCount: number
 }
 
-/** Plano sem custo de "Gerar todas as performances" (LTX-2.3 ou LTX-2.5 conforme a produção, sessão única de GPU). */
+/** Plano sem custo de "Gerar todas as performances" (LTX-2.3 HQ-A ou LTX-2.3 Original conforme a produção, sessão única de GPU). */
 export interface AiStudioPerformanceBatchPlan {
   runId: string
-  workflow: 'ltx-2.3' | 'ltx-2.5'
+  workflow: 'ltx-2.3-hq-a' | 'ltx-2.3'
   versionSpec?: LtxVersionCatalogEntry
   ready: Array<{ sceneNumber: number; sceneId: string; kind: 'vocal' | 'instrumental'; genDurationSec: number }>
   blocked: Array<{ sceneNumber: number; sceneId: string; reason: string }>
@@ -883,7 +883,7 @@ export interface AiStudioIpcProvidersHealth {
     ltx25VolumePlan?: {
       available: boolean
       volumePlan: {
-        preset: 'ltx-2.5'
+        preset: 'ltx-2.3-hq-a' | 'ltx-2.3'
         volumeName: string
         dockerImage: string
         mountPath: string

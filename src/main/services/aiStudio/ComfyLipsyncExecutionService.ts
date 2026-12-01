@@ -32,11 +32,10 @@ import { RunpodClientV2, type RunpodPodBillingResponse } from '../comfy/runpod/R
 import { summarizeGpuType, summarizeV2Pod } from '../comfy/runpod/mapRunpodV2'
 import {
   LTX_2_3_COMFY_PASSWORD_MIN_LENGTH,
+  LTX_2_3_DEFAULT_TEMP_GPU_PRIORITY,
+  LTX_2_3_PERSISTENT_VOLUME_NAME,
   LTX_2_3_TEMPORARY_POD_NAME_PREFIX,
-  LTX_2_5_ALLOWED_GPU_PRIORITY,
-  LTX_2_5_PERSISTENT_VOLUME_NAME,
-  LTX_2_5_TEMPORARY_POD_NAME_PREFIX,
-  LTX_2_5_VERIFIED_MODEL_MANIFEST,
+  LTX_2_3_VERIFIED_MODEL_MANIFEST,
   buildLtx25NetworkVolumePlan,
   buildLtx25TempCleanupCommand,
   detectFatalComfyContainerLogError,
@@ -48,11 +47,11 @@ import {
   sanitizeSecretsFromText,
   selectBestTemporaryPodGpuCandidates,
   type Ltx25NetworkVolumePlan,
+  type LtxPresetRuntimeId,
   type RankedRunpodPodCandidate,
 } from '../../../shared/aiStudio/ltx23Provisioning'
 import { normalizeHfToken } from '../comfy/ltx25AutoProvisioner'
 import {
-  validateHuggingFaceLtx25Credentials,
   validateRunpodCredentials,
 } from '../comfy/credentialValidator'
 import {
@@ -403,14 +402,18 @@ export class ComfyLipsyncExecutionService {
   private resolveNetworkVolumePreference(): { useNetworkVolume: boolean; volumeName: string } {
     try {
       const cfg = sqliteComfyStore.getConfig()
+      const savedName = cfg.runpodNetworkVolumeName?.trim() || ''
+      const safeName = !savedName || /^atlasstudio-ltx25$/i.test(savedName)
+        ? LTX_2_3_PERSISTENT_VOLUME_NAME
+        : savedName
       return {
         useNetworkVolume: cfg.runpodUseNetworkVolume !== false,
-        volumeName: cfg.runpodNetworkVolumeName?.trim() || LTX_2_5_PERSISTENT_VOLUME_NAME,
+        volumeName: safeName,
       }
     } catch {
       return {
         useNetworkVolume: true,
-        volumeName: LTX_2_5_PERSISTENT_VOLUME_NAME,
+        volumeName: LTX_2_3_PERSISTENT_VOLUME_NAME,
       }
     }
   }
@@ -614,7 +617,7 @@ export class ComfyLipsyncExecutionService {
       }))
       const existingAtlasVolume =
         existingNetworkVolumes.find(
-          (v) => String(v.name ?? '').trim().toLowerCase() === LTX_2_5_PERSISTENT_VOLUME_NAME.toLowerCase(),
+          (v) => String(v.name ?? '').trim().toLowerCase() === LTX_2_3_PERSISTENT_VOLUME_NAME.toLowerCase(),
         ) ?? null
 
       return {
@@ -658,7 +661,7 @@ export class ComfyLipsyncExecutionService {
     if (input.userAuthorizedExplicitly !== true) {
       throw new Error('NETWORK_VOLUME_AUTHORIZATION_REQUIRED: criação de Network Volume exige autorização explícita.')
     }
-    const name = (input.name?.trim() || LTX_2_5_PERSISTENT_VOLUME_NAME).trim()
+    const name = (input.name?.trim() || LTX_2_3_PERSISTENT_VOLUME_NAME).trim()
     const sizeGb = Math.floor(Number(input.sizeGb))
     const estimatedMonthlyUsd = Number((sizeGb * 0.07).toFixed(2))
     if (sizeGb < 70 || estimatedMonthlyUsd > input.maxMonthlyUsd + 0.001) {
@@ -773,10 +776,10 @@ export class ComfyLipsyncExecutionService {
           : Promise.resolve([]),
       ])
       const options = selectBestTemporaryPodGpuCandidates(catalogRaw.map((g) => summarizeGpuType(g)), {
-        allowedGpuIds: LTX_2_5_ALLOWED_GPU_PRIORITY,
+        allowedGpuIds: LTX_2_3_DEFAULT_TEMP_GPU_PRIORITY,
         preferredCloud: 'SECURE',
       })
-      const volumeName = (volumePref.volumeName || LTX_2_5_PERSISTENT_VOLUME_NAME).toLowerCase()
+      const volumeName = (volumePref.volumeName || LTX_2_3_PERSISTENT_VOLUME_NAME).toLowerCase()
       const vol = vols.find((v) => String(v.name ?? '').trim().toLowerCase() === volumeName) ?? null
       return {
         runpodApiKeyAvailable: true,
@@ -803,7 +806,7 @@ export class ComfyLipsyncExecutionService {
   }
 
   async preflightRunpodAndComfy(input?: {
-    targetPreset?: 'ltx-2.5' | 'ltx-2.3'
+    targetPreset?: LtxPresetRuntimeId
     preferredPodId?: string
     authorizedPodIds?: string[]
     knownLtx23ReadyPodIds?: string[]
@@ -892,7 +895,7 @@ export class ComfyLipsyncExecutionService {
         configuredPodId = null
       }
       const preferredId = input?.preferredPodId?.trim() || configuredPodId
-      const targetPreset = input?.targetPreset ?? 'ltx-2.5'
+      const targetPreset: LtxPresetRuntimeId = input?.targetPreset ?? 'ltx-2.3-hq-a'
       const ranked = rankCompatibleRunpodPodsForLipsync(summarized, {
         catalog,
         preferredPodId: preferredId,
@@ -1097,15 +1100,14 @@ export class ComfyLipsyncExecutionService {
       }
     }
 
-    // Padrão oficial definitivo: LTX-2.5. Jamais ocorre fallback silencioso para LTX-2.3.
+    // Padrão oficial aprovado: LTX-2.3 High Quality HQ-A (1600x896) ou LTX-2.3 Original (1280x704).
     const profile = resolveLipsyncWorkflowProfile(
       input.workflowSelection ?? DEFAULT_AI_STUDIO_LIPSYNC_WORKFLOW_SELECTION,
     )
-    const targetPreset: 'ltx-2.5' | 'ltx-2.3' = profile.selection.preset === 'ltx-2.3' ? 'ltx-2.3' : 'ltx-2.5'
+    const targetPreset: LtxPresetRuntimeId = profile.selection.preset === 'ltx-2.3' ? 'ltx-2.3' : 'ltx-2.3-hq-a'
     const targetPresetLabel = targetPreset.toUpperCase()
     const officialDockerImage = getOfficialLtxDockerImage(targetPreset)
-    const tempPodPrefix =
-      targetPreset === 'ltx-2.5' ? LTX_2_5_TEMPORARY_POD_NAME_PREFIX : LTX_2_3_TEMPORARY_POD_NAME_PREFIX
+    const tempPodPrefix = LTX_2_3_TEMPORARY_POD_NAME_PREFIX
     const measuredAudioDuration = binding?.audioDurationSec ?? input.audioDurationSec
     const durationSec = comfyDurationSeconds(measuredAudioDuration, 1) ?? Math.max(2, Math.ceil(measuredAudioDuration))
     const frameMath = resolveWorkflowFrameMath(profile, durationSec)
@@ -1176,8 +1178,7 @@ export class ComfyLipsyncExecutionService {
     // para Pods manuais do usuário (ex.: RTX 6000 Ada manual ligada).
     const isolatedAutomatedMode =
       input.isolatedAutomatedPodOnly ??
-      (targetPreset === 'ltx-2.5' &&
-        Boolean(input.allowTemporaryPodCreation) &&
+      (Boolean(input.allowTemporaryPodCreation) &&
         !(input.authorizedPodIds && input.authorizedPodIds.length > 0))
     const preflight = reusedSession
       ? {
@@ -1664,7 +1665,7 @@ export class ComfyLipsyncExecutionService {
           const volumePref = this.resolveNetworkVolumePreference()
           const effectiveUseNetworkVolume =
             input.useNetworkVolume !== undefined ? Boolean(input.useNetworkVolume) : volumePref.useNetworkVolume
-          const configuredVolumeName = volumePref.volumeName || LTX_2_5_PERSISTENT_VOLUME_NAME
+          const configuredVolumeName = volumePref.volumeName || LTX_2_3_PERSISTENT_VOLUME_NAME
           await jobManager.recordCheckpoint({
             jobId: asyncJob.jobId,
             status: 'running',
@@ -1679,48 +1680,37 @@ export class ComfyLipsyncExecutionService {
           const liveCatalog = liveCatalogRaw.map((g) => summarizeGpuType(g))
           const requestedAllowlist =
             input.temporaryPodGpuAllowlist && input.temporaryPodGpuAllowlist.length > 0
-              ? targetPreset === 'ltx-2.5'
+              ? targetPreset === 'ltx-2.3-hq-a'
                 ? input.temporaryPodGpuAllowlist.filter((g) => isAuthorizedLtx25GpuName(g))
                 : input.temporaryPodGpuAllowlist
-              : LTX_2_5_ALLOWED_GPU_PRIORITY
+              : LTX_2_3_DEFAULT_TEMP_GPU_PRIORITY
           const gpuOptions = selectBestTemporaryPodGpuCandidates(liveCatalog, {
-            allowedGpuIds: requestedAllowlist.length > 0 ? requestedAllowlist : LTX_2_5_ALLOWED_GPU_PRIORITY,
+            allowedGpuIds: requestedAllowlist.length > 0 ? requestedAllowlist : LTX_2_3_DEFAULT_TEMP_GPU_PRIORITY,
             preferredCloud: 'SECURE',
           })
           if (gpuOptions.length === 0) {
             throw new Error(
-              'Nenhuma das GPUs autorizadas (RTX PRO 4500 Blackwell 32 GB ou RTX 6000 Ada 48 GB) possui disponibilidade no catálogo RunPod.',
+              'Nenhuma das GPUs compatíveis (RTX PRO 4500 Blackwell 32 GB ou RTX 6000 Ada 48 GB) possui disponibilidade no catálogo RunPod.',
             )
           }
 
           const hfToken = activeHfToken
-          if (targetPreset === 'ltx-2.5' && !this.deps.skipProvisioning && !hfToken) {
-            throw new Error(
-              '[HF_TOKEN_REQUIRED_FOR_LTX25] HF_TOKEN obrigatório nas Configurações do ComfyUI para baixar/validar os 6 modelos oficiais LTX-2.5 (abortado antes de criar GPU).',
-            )
-          }
 
-          // Pre-flight gratuito (sem criar Pod nem gastar créditos): valida credenciais RunPod e TODOS os 6 modelos LTX-2.5 no Hugging Face
-          if (targetPreset === 'ltx-2.5' && !this.deps.skipProvisioning && !this.deps.createRunpodClient) {
+          // Pre-flight gratuito (sem criar Pod nem gastar créditos): valida credenciais RunPod (os 5 modelos LTX-2.3 são públicos, sem HF_TOKEN obrigatório)
+          if (!this.deps.skipProvisioning && !this.deps.createRunpodClient) {
             await jobManager.recordCheckpoint({
               jobId: asyncJob.jobId,
               status: 'running',
               progressPercent: 16,
-              stageLabel: 'Validando credenciais RunPod e acesso aos 6 modelos LTX-2.5 no Hugging Face (custo zero)',
+              stageLabel: `Validando credenciais RunPod e requisitos ${targetPresetLabel} (custo zero)`,
               checkpoint: 'validating_credentials_preflight',
             })
-            const [rpCred, hfCred] = await Promise.all([
-              validateRunpodCredentials(apiKey, {
-                networkVolumeName: configuredVolumeName,
-                fetchFn: this.deps.fetchFn ?? fetch,
-              }),
-              validateHuggingFaceLtx25Credentials(hfToken, this.deps.fetchFn ?? fetch),
-            ])
+            const rpCred = await validateRunpodCredentials(apiKey, {
+              networkVolumeName: configuredVolumeName,
+              fetchFn: this.deps.fetchFn ?? fetch,
+            })
             if (!rpCred.ok) {
               throw new Error(`[RUNPOD_${rpCred.status.toUpperCase()}] ${rpCred.statusLabel}: ${rpCred.message}`)
-            }
-            if (!hfCred.ok) {
-              throw new Error(`[HF_${hfCred.status.toUpperCase()}] ${hfCred.statusLabel}: ${hfCred.message}`)
             }
           }
 
@@ -1729,12 +1719,12 @@ export class ComfyLipsyncExecutionService {
             throw new Error('Falha ao gerar COMFYUI_PASSWORD com comprimento mínimo seguro (>= 12 caracteres).')
           }
           tempComfyPassword = generatedPassword
-          // A imagem oficial `runpod/comfyui:2.5.0-comfyuiv0.45.0-cuda13.2` (auth_proxy.py) aceita
+          // A imagem oficial `runpod/comfyui:2.5.0-comfyuiv0.44.0-cuda12.8` (auth_proxy.py) aceita
           // `Authorization: Bearer <COMFYUI_PASSWORD>` diretamente na porta 8188 sem expor segredos.
           const tempComfyAuthToken = `Bearer ${generatedPassword}`
           const tempPodName = `${tempPodPrefix}${input.sceneId}-${crypto.randomBytes(2).toString('hex')}`
 
-          // Modo configurável: opera COM Network Volume persistente (padrão) OU SEM Network Volume (disco local efêmero),
+          // Modo configurável: opera COM Network Volume persistente (padrão) OU SEM Network Volume (disco local efêmero 80 GB),
           // controlado pelas Configurações do ComfyUI ou por parâmetro da requisição, sem alterar código.
           let networkVolumeId = effectiveUseNetworkVolume ? (input.networkVolumeId?.trim() || '') : ''
           let dataCenterIds =
@@ -1745,10 +1735,10 @@ export class ComfyLipsyncExecutionService {
             mode: 'ephemeral_local_disk',
             id: null,
             name: null,
-            sizeGb: 70,
+            sizeGb: 80,
             dataCenter: null,
           }
-          if (effectiveUseNetworkVolume && targetPreset === 'ltx-2.5' && typeof rp.listNetworkVolumes === 'function') {
+          if (effectiveUseNetworkVolume && typeof rp.listNetworkVolumes === 'function') {
             try {
               const vols = await rp.listNetworkVolumes()
               const matchedVol = networkVolumeId
@@ -1874,7 +1864,7 @@ export class ComfyLipsyncExecutionService {
                 disk: 40,
                 mounts: networkVolumeId
                   ? { network: [{ volumeId: networkVolumeId, path: '/workspace' }] }
-                  : { persistent: { size: 70, path: '/workspace' } },
+                  : { persistent: { size: 80, path: '/workspace' } },
                 ports: ['8188/http'],
                 startJupyter: false,
                 startSsh: false,
@@ -2260,7 +2250,7 @@ export class ComfyLipsyncExecutionService {
         workspaceFreeBytes: provisioningReport?.diskSpace.freeBytes ?? null,
         modelsDirUsedBytes: null,
         verifiedModelsTotalGib: Number(
-          (LTX_2_5_VERIFIED_MODEL_MANIFEST.reduce((s, m) => s + m.expectedSizeBytes, 0) / 1024 ** 3).toFixed(2),
+          (LTX_2_3_VERIFIED_MODEL_MANIFEST.reduce((s, m) => s + m.expectedSizeBytes, 0) / 1024 ** 3).toFixed(2),
         ),
       }
       if (activeRunpodClient && startedPodId && typeof activeRunpodClient.execPod === 'function') {

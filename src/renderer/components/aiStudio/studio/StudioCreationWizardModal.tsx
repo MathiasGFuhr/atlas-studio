@@ -28,6 +28,8 @@ import {
   EDITORIAL_FORMAT_OPTIONS,
   buildCreateRunPayload,
   fileBasename,
+  formatLtxPresetFullLabel,
+  formatLtxPresetShortLabel,
   loadCreationDefaults,
   saveCreationDefaults,
   translateAutonomyLevel,
@@ -100,7 +102,7 @@ export function StudioCreationWizardModal({
   const [flowDownloadQuality, setFlowDownloadQuality] = useState<'original' | '1080p' | '4k'>(
     savedDefaults.flowDownloadQuality,
   )
-  const [lipsyncWorkflowPreset, setLipsyncWorkflowPreset] = useState<'ltx-2.5' | 'ltx-2.3'>(
+  const [lipsyncWorkflowPreset, setLipsyncWorkflowPreset] = useState<'ltx-2.3-hq-a' | 'ltx-2.3'>(
     savedDefaults.lipsyncWorkflowPreset,
   )
   const [useNetworkVolume, setUseNetworkVolume] = useState<boolean>(savedDefaults.useNetworkVolume)
@@ -692,7 +694,9 @@ export function StudioCreationWizardModal({
 
             <div className="grid grid-cols-2 gap-3 text-xs">
               <div className="rounded-lg border border-border-soft bg-input/60 px-3 py-2">
-                <div className="text-[10px] text-muted">LipSync + Banda — ComfyUI ({lipsyncWorkflowPreset.toUpperCase()})</div>
+                <div className="text-[10px] text-muted">
+                  LipSync + Banda — ComfyUI ({formatLtxPresetShortLabel(lipsyncWorkflowPreset)})
+                </div>
                 <div className="mt-0.5 text-sm font-semibold tabular-nums text-accent">
                   {comfyScenePercent}% das cenas
                 </div>
@@ -994,20 +998,20 @@ export function StudioCreationWizardModal({
             </div>
           </div>
 
-          {/* ComfyUI LTX — Seleção individual LTX-2.3 ou LTX-2.5 por produção */}
+          {/* ComfyUI LTX-2.3 — Seleção individual de preset validado por produção */}
           <div className="rounded-xl border border-border-soft bg-elevated/40 p-4">
             <div className="mb-2 flex items-center justify-between gap-2">
               <h3 className="text-xs font-semibold text-text">
-                ComfyUI LTX — Performance Vocal e Banda
+                ComfyUI LTX-2.3 — Performance Vocal e Banda
               </h3>
               <StudioStatusBadge
                 compact
-                label={`${lipsyncWorkflowPreset.toUpperCase()} IA2V (sem fallback)`}
+                label={`${formatLtxPresetShortLabel(lipsyncWorkflowPreset)} (sem fallback)`}
                 tone="info"
               />
             </div>
             <p className="mb-3 text-[11px] text-muted">
-              Escolha a versão LTX desta produção. Cada versão usa seu próprio workflow, modelos, Docker, GPUs compatíveis e prompts — sem fallback silencioso e sem alterar produções existentes.
+              Escolha o preset LTX-2.3 desta produção. Apenas workflows validados e aprovados ficam disponíveis — você também poderá alternar o preset para futuras gerações desta produção sem apagar mídias anteriores.
             </p>
 
             <div className="mb-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -1015,23 +1019,33 @@ export function StudioCreationWizardModal({
                 ? operationalLtxVersions
                 : [
                     {
-                      preset: 'ltx-2.5' as const,
-                      label: 'LTX-2.5 IA2V (Padrão)',
-                      shortLabel: 'LTX-2.5',
-                      description: '22B Distilled INT8 · 6 modelos (~41,8 GiB) · requer HF_TOKEN.',
-                      modelsTotalGib: 41.82,
-                      requiresGatedHfToken: true,
-                      compatibleGpus: ['NVIDIA RTX PRO 4500 Blackwell', 'NVIDIA RTX 6000 Ada Generation'],
+                      preset: 'ltx-2.3-hq-a' as const,
+                      label: 'LTX-2.3 High Quality HQ-A',
+                      shortLabel: 'LTX-2.3 HQ-A',
+                      description:
+                        '1600×896 (VAE Decode Tiled) · 22B Dev FP8 + LoRAs · alta definição facial e lipsync aprovado · 5 modelos públicos (~40,0 GiB).',
+                      modelsTotalGib: 40.01,
+                      requiresGatedHfToken: false,
+                      compatibleGpus: [
+                        'NVIDIA RTX PRO 4500 Blackwell',
+                        'NVIDIA RTX PRO 4500 Blackwell Server Edition',
+                        'NVIDIA RTX 6000 Ada Generation',
+                      ],
                       isDefault: true,
                     },
                     {
                       preset: 'ltx-2.3' as const,
-                      label: 'LTX-2.3 IA2V (22B FP8 + LoRAs)',
-                      shortLabel: 'LTX-2.3',
-                      description: '22B Dev FP8 · 5 modelos (~43,0 GiB) · modelos públicos.',
-                      modelsTotalGib: 42.96,
+                      label: 'LTX-2.3 Original',
+                      shortLabel: 'LTX-2.3 Original',
+                      description:
+                        '1280×704 · referência positiva de lipsync · 22B Dev FP8 + LoRAs · 5 modelos públicos (~40,0 GiB).',
+                      modelsTotalGib: 40.01,
                       requiresGatedHfToken: false,
-                      compatibleGpus: ['NVIDIA RTX PRO 4500 Blackwell', 'NVIDIA RTX 6000 Ada Generation'],
+                      compatibleGpus: [
+                        'NVIDIA RTX PRO 4500 Blackwell',
+                        'NVIDIA RTX PRO 4500 Blackwell Server Edition',
+                        'NVIDIA RTX 6000 Ada Generation',
+                      ],
                       isDefault: false,
                     },
                   ]
@@ -1053,13 +1067,13 @@ export function StudioCreationWizardModal({
                       <span className="text-xs font-semibold text-text">{ver.label}</span>
                       <StudioStatusBadge
                         compact
-                        label={ver.isDefault ? 'Padrão' : 'Operacional'}
+                        label={ver.isDefault ? 'Padrão · Aprovado' : 'Referência Positiva'}
                         tone={active ? 'active' : 'neutral'}
                       />
                     </div>
                     <p className="mt-1 text-[11px] leading-snug text-muted">{ver.description}</p>
                     <div className="mt-1.5 text-[10px] text-muted-2">
-                      {ver.modelsTotalGib} GiB · {ver.requiresGatedHfToken ? 'HF_TOKEN obrigatório' : 'Modelos públicos'}
+                      {ver.modelsTotalGib} GiB · Modelos públicos (sem HF_TOKEN obrigatório)
                     </div>
                   </button>
                 )
@@ -1101,7 +1115,7 @@ export function StudioCreationWizardModal({
                 <span>
                   <span className="block font-medium text-text">Utilizar Network Volume persistente</span>
                   <span className="block text-[11px] text-muted">
-                    Mantém checkpoints {lipsyncWorkflowPreset.toUpperCase()} armazenados no RunPod para inicialização rápida.
+                    Mantém checkpoints LTX-2.3 armazenados no RunPod para inicialização rápida ({formatLtxPresetShortLabel(lipsyncWorkflowPreset)}).
                   </span>
                 </span>
               </label>
@@ -1206,7 +1220,7 @@ export function StudioCreationWizardModal({
               <div>
                 <dt className="text-[11px] text-muted">Vídeo B-roll / Performance</dt>
                 <dd className="font-medium text-text">
-                  {brollModel || 'Automático Veo'} · ComfyUI {lipsyncWorkflowPreset.toUpperCase()}
+                  {brollModel || 'Automático Veo'} · ComfyUI {formatLtxPresetFullLabel(lipsyncWorkflowPreset)}
                 </dd>
               </div>
               <div>
