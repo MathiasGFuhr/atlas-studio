@@ -54,6 +54,8 @@ describe('Hierarquia de identidade do cantor: CharacterSheet oficial acima do lo
       expect(locked).toContain(trait)
     }
     expect(locked).toMatch(/production look reference defines ONLY wardrobe/)
+    // Em planos 3/4 ou de perfil, a cruz fica oculta em vez de trocar de lado.
+    expect(locked).toMatch(/turned away from the camera the tattoo is simply not visible — never move it to the other side/)
     expect(locked).toMatch(/the official CharacterSheet wins/)
     // Idempotente: reaplicar não duplica a trava e preserva o corpo do prompt.
     const twice = applySingerIdentityLock(locked, { stageName: 'Daniel de Jesus', traits: TRAITS })

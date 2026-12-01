@@ -53,7 +53,7 @@ export function buildSingerIdentityLockClause(input: {
         `beard: ${t.beard}`,
         `eyes: ${t.eyes}`,
         t.neckTattoo.anatomicalSide !== 'none'
-          ? `neck tattoo: ${t.neckTattoo.description} on his anatomical ${side} side of the neck (viewer's ${side === 'left' ? 'right' : 'left'}), never mirrored`
+          ? `neck tattoo: ${t.neckTattoo.description} ONLY on his anatomical ${side} side of the neck (viewer's ${side === 'left' ? 'right' : 'left'} when he faces the camera); when that side of his neck is turned away from the camera the tattoo is simply not visible — never move it to the other side and never mirror the image`
           : '',
         t.armTattoos.length > 0
           ? `arm tattoos (show them whenever the forearms are visible): ${t.armTattoos.join('; ')}`
@@ -214,7 +214,7 @@ export function buildSingerIdentityQcInstructions(input: {
     'Preencha `singerIdentity`:',
     '- `likenessScore` (0-100): semelhança facial GERAL com a prancha oficial (formato do rosto, nariz, olhos, testa, idade). Seja rigoroso: outra pessoa parecida não passa de 70.',
     '- `compositionLookScore` (0-100): qualidade da composição, luz e fidelidade do figurino (separado da identidade).',
-    '- `hair`, `beard`, `eyes`, `neckCrossTattoo`, `armTattoos`: `status` = `match` | `mismatch` | `not_visible` + `note` objetiva. Comprimento/volume do cabelo e densidade da barba contam. Tatuagem do pescoço no lado errado ou espelhada = `mismatch`. Braços cobertos = `not_visible`.',
+    '- `hair`, `beard`, `eyes`, `neckCrossTattoo`, `armTattoos`: `status` = `match` | `mismatch` | `not_visible` + `note` objetiva. Comprimento/volume do cabelo e densidade da barba contam. Tatuagem do pescoço no lado errado ou espelhada = `mismatch`; lado anatômico esquerdo do pescoço virado para longe da câmera (tatuagem corretamente oculta) = `not_visible`. Braços cobertos = `not_visible`.',
     `Uma imagem com composição, luz e roupa excelentes mas identidade divergente DEVE ser reprovada. Mínimo de semelhança: ${SINGER_IDENTITY_MIN_LIKENESS}.`,
   ].join('\n')
 }
