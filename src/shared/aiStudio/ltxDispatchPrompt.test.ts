@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 import {
-  ltxPromptNeedsPerformanceSpecialization,
   ltxPromptProvenance,
   relativeVocalIntervalsForWindow,
   resolveLtxDispatchPrompt,
@@ -52,7 +51,7 @@ describe('resolveLtxDispatchPrompt', () => {
     expect(r.workflowPreset).toBe('ltx-2.5')
     // Performance primeiro, cenário preservado depois.
     expect(r.prompt.startsWith('VOCAL PERFORMANCE PRIORITY')).toBe(true)
-    expect(r.prompt).toContain('never keep the mouth closed or merely nod the head')
+    expect(r.prompt).toContain('actively singing')
     expect(r.prompt).toContain('jaw drops')
     expect(r.prompt).toContain('vibrato')
     expect(r.prompt).toContain('breath')
@@ -70,22 +69,31 @@ describe('resolveLtxDispatchPrompt', () => {
     expect(r.prompt).not.toContain('perdeu o trono')
   })
 
-  it('prompt editado pelo usuário é enviado como está', () => {
+  it('aproveita a direção manual e elimina ações conflitantes com a voz', () => {
     const r = resolveLtxDispatchPrompt({
       scene: vocalScene(),
       workflowPreset: 'ltx-2.5',
       captions: CAPTIONS,
-      requestedPrompt: 'Prompt escrito à mão pelo usuário para esta versão.',
+      requestedPrompt: 'Cool blue side light. He keeps his mouth closed. The camera makes a sudden whip pan.',
     })
     expect(r.source).toBe('manual_override')
-    expect(r.prompt).toBe('Prompt escrito à mão pelo usuário para esta versão.')
+    expect(r.prompt).toContain('Cool blue side light')
+    expect(r.prompt).toContain('actively singing')
+    expect(r.prompt).not.toMatch(/mouth closed|whip pan/i)
   })
 
   it('não especializa de novo um prompt que já veio do motor no storyboard', () => {
-    const already = `VOCAL PERFORMANCE PRIORITY: The singer is actively singing on camera. ${STORED_LEGACY}`
-    const r = resolveLtxDispatchPrompt({ scene: vocalScene({ ltxPrompt: already }), workflowPreset: 'ltx-2.5', captions: CAPTIONS })
+    const scene = vocalScene({ ltxPrompt: 'He is actively singing. ' + STORED_LEGACY })
+    const original = resolveLtxDispatchPrompt({ scene, workflowPreset: 'ltx-2.5', captions: CAPTIONS })
+    expect(original.source).toBe('specialized_at_dispatch')
+    const persisted = { ...scene, ltxPrompt: original.prompt, attributes: { ...scene.attributes, ltxPromptProvenance: ltxPromptProvenance(original) } }
+    const r = resolveLtxDispatchPrompt({ scene: persisted, workflowPreset: 'ltx-2.5', captions: CAPTIONS })
     expect(r.source).toBe('stored_specialized')
-    expect(r.prompt).toBe(already)
+    expect(r.prompt).toBe(original.prompt)
+    const updated = resolveLtxDispatchPrompt({ scene: persisted, workflowPreset: 'ltx-2.5', captions: CAPTIONS.slice(2) })
+    expect(updated.source).toBe('specialized_at_dispatch')
+    expect(updated.inputSha256).not.toBe(original.inputSha256)
+    expect(updated.prompt.match(/VOCAL PERFORMANCE PRIORITY/g)).toHaveLength(1)
   })
 
   it('performance instrumental recebe diretiva de instrumento e boca fechada, sem janelas vocais', () => {
@@ -109,7 +117,6 @@ describe('resolveLtxDispatchPrompt', () => {
 
   it('o prompt antigo genérico "lips articulate naturally" é sempre especializado e a frase genérica removida', () => {
     const generic = 'Daniel sings on stage, lips articulate naturally with the music, warm light.'
-    expect(ltxPromptNeedsPerformanceSpecialization(generic, 'VOCAL_PERFORMANCE')).toBe(true)
     const r = resolveLtxDispatchPrompt({ scene: vocalScene({ ltxPrompt: generic }), workflowPreset: 'ltx-2.5', captions: [] })
     expect(r.source).toBe('specialized_at_dispatch')
     expect(r.prompt).not.toMatch(/lips articulate naturally/i)
@@ -124,14 +131,14 @@ describe('resolveLtxDispatchPrompt', () => {
       captions: CAPTIONS,
     })
     expect(r.source).toBe('stored_without_performance_data')
-    expect(r.prompt).toBe(STORED_LEGACY)
+    expect(r.prompt).toBe('')
   })
 
   it('proveniência registra origem, modo, janelas e que a letra não foi incluída', () => {
     const r = resolveLtxDispatchPrompt({ scene: vocalScene(), workflowPreset: 'ltx-2.5', captions: CAPTIONS })
     expect(ltxPromptProvenance(r)).toMatchObject({
       source: 'specialized_at_dispatch',
-      engineId: 'ltxPerformancePromptEngine/v1',
+      engineId: 'ltxPerformancePromptEngine/v2',
       mode: 'singing',
       workflowPreset: 'ltx-2.5',
       vocalIntervalCount: 3,
@@ -141,9 +148,70 @@ describe('resolveLtxDispatchPrompt', () => {
 })
 
 describe('relativeVocalIntervalsForWindow', () => {
-  it('ignora legendas fora da janela e com sobreposição desprezível', () => {
-    expect(relativeVocalIntervalsForWindow([{ start: 9, end: 10.1, text: 'x' }], 10, 15)).toEqual([])
+  it('preserva evidência vocal curta e recorta no intervalo do WAV', () => {
+    expect(relativeVocalIntervalsForWindow([{ start: 9, end: 10.1, text: 'x' }], 10, 15)).toEqual([{ startSec: 0, endSec: 0.1 }])
     expect(relativeVocalIntervalsForWindow([{ start: 9, end: 11, text: 'x' }], 10, 15)).toEqual([{ startSec: 0, endSec: 1 }])
     expect(relativeVocalIntervalsForWindow([{ start: 11, end: 12, text: '   ' }], 10, 15)).toEqual([])
+  })
+})
+
+describe('evidência vocal independente de legenda', () => {
+  it.each([
+    ['vocal sem excerpt', 'lead_vocal', '', 'singing'],
+    ['vocalização sem palavras', 'lead_vocal', 'Vocalização', 'vocalise'],
+    ['melisma', 'lead_vocal', 'Melisma', 'vocalise'],
+    ['refrão', 'lead_vocal', 'Refrão', 'singing'],
+    ['dueto', 'mixed', 'Dueto', 'duet'],
+    ['coral', 'choir', '', 'choir'],
+    ['fala', 'spoken', '', 'speech'],
+  ])('%s', (_name, intervalClass, musicalSection, expectedMode) => {
+    const res = resolveLtxDispatchPrompt({
+      scene: vocalScene({ intervalClass, attributes: { musicalSection } }),
+      workflowPreset: 'ltx23_rtx_pro_4500', captions: [],
+      acousticVocalIntervals: [{ startSec: 16, endSec: 20 }],
+    })
+    expect(res.mode).toBe(expectedMode)
+    expect(res.workflowPreset).toBe('ltx-2.3')
+    expect(res.vocalActivity).toBe('active')
+    expect(res.prompt).not.toMatch(/VOCAL PAUSE|no singing occurs/i)
+  })
+
+  it('usa cortes da faixa como evidência sem inventar timestamps de sílabas', () => {
+    const res = resolveLtxDispatchPrompt({
+      scene: vocalScene({ attributes: {} }), workflowPreset: 'ltx-2.5', captions: [],
+      cuts: [{ id: 'cut', start: 18, end: 21, kind: 'canto', subtype: 'VOCALISE', label: 'Vogal', source: 'auto' }],
+    })
+    expect(res.mode).toBe('vocalise')
+    expect(res.vocalIntervals).toEqual([{ startSec: 2.59, endSec: 5.59 }])
+  })
+
+  it('só usa pausa vocal real quando confirmada e sem evidência de canto', () => {
+    const scene = vocalScene({ intervalClass: 'silence_ambience', attributes: {} })
+    const params = { scene, workflowPreset: 'ltx-2.5', captions: [] }
+    expect(resolveLtxDispatchPrompt(params).mode).toBe('singing')
+    expect(resolveLtxDispatchPrompt({ ...params, vocalActivity: 'confirmed_pause' }).mode).toBe('vocal_pause')
+    expect(resolveLtxDispatchPrompt({ ...params, vocalActivity: 'confirmed_pause', captions: CAPTIONS }).mode).toBe('singing')
+  })
+
+  it('preserva pausas medidas entre frases e descarta repouso em conflito com voz', () => {
+    const res = resolveLtxDispatchPrompt({
+      scene: vocalScene({ attributes: {} }), workflowPreset: 'ltx-2.5', captions: [],
+      acousticVocalIntervals: [{ startSec: 16, endSec: 17 }, { startSec: 20, endSec: 21 }],
+      confirmedVocalRestIntervals: [{ startSec: 16, endSec: 18 }, { startSec: 18, endSec: 19 }],
+    })
+    expect(res.mode).toBe('singing')
+    expect(res.confirmedVocalRestIntervals).toEqual([{ startSec: 2.59, endSec: 3.59 }])
+    expect(res.prompt).toContain('confirmed vocal rests')
+    expect(res.prompt).toContain('If voice continues')
+  })
+
+  it('só usa letra experimental integralmente contida na janela e recusa preset desconhecido', () => {
+    const params = { scene: vocalScene({ attributes: {} }), workflowPreset: 'ltx-2.5' }
+    const captions = [{ start: 14, end: 16, text: 'Uma palavra truncada' }, { start: 17, end: 18, text: 'Frase inteira para teste' }]
+    const experimental = resolveLtxDispatchPrompt({ ...params, captions, experimentalIncludeLyrics: true })
+    expect(experimental.prompt).toContain('Frase inteira para teste')
+    expect(experimental.prompt).not.toContain('Uma palavra truncada')
+    expect(resolveLtxDispatchPrompt({ ...params, captions }).prompt).not.toContain('Frase inteira para teste')
+    expect(() => resolveLtxDispatchPrompt({ ...params, captions, workflowPreset: 'ltx-3.0' })).toThrow('LTX_VERSION_INVALID')
   })
 })

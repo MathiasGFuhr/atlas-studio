@@ -27,12 +27,8 @@ import type {
   VisualDependencyGraphState,
   VisualReferenceDependencyNode,
 } from '../../../shared/aiStudio/visualDependencyEngine'
-import {
-  buildSpecializedLtxPerformancePrompt,
-  inferLtxPerformanceMode,
-  normalizeLtxVersion,
-  type LtxRelativeInterval,
-} from '../../../shared/aiStudio/ltxPerformancePromptEngine'
+import { normalizeLtxVersion, withoutLtxLiteralLyric } from '../../../shared/aiStudio/ltxPerformancePromptEngine'
+import { isVocalMusicCut, ltxPromptProvenance, resolveLtxDispatchPrompt, vocalEvidenceForWindow } from '../../../shared/aiStudio/ltxDispatchPrompt'
 import {
   computeSceneDistributionTargets,
   normalizeSceneDistributionPercentages,
@@ -99,6 +95,8 @@ interface BackboneSegment {
   intervalClass: AiStudioIntervalClass
   lyricExcerpt: string
   hasLyrics: boolean
+  hasVocalActivity: boolean
+  knownInstrumental: boolean
 }
 
 const STORYBOARD_ARCHITECTURE_JSON_SCHEMA = {
@@ -276,7 +274,8 @@ export function buildMusicalTimelineBackbone(input: {
     if (cues.length > 0) {
       const lastCueEnd = cues[cues.length - 1]!.end
       const tailAfterLastCue = roundTime(seg.end - lastCueEnd, 3)
-      if (tailAfterLastCue >= 4.0 && lastCueEnd - seg.start >= 2.2) {
+      const hasVocalTail = existingCuts.some((c) => isVocalMusicCut(c) && c.start < seg.end && c.end > lastCueEnd)
+      if (!hasVocalTail && tailAfterLastCue >= 4.0 && lastCueEnd - seg.start >= 2.2) {
         const splitAt = roundTime(Math.min(seg.end - 3.5, lastCueEnd + 0.4), 3)
         workParts.push({ start: seg.start, end: splitAt, label: seg.label })
         workParts.push({ start: splitAt, end: seg.end, label: `${seg.label} · Respiro Instrumental` })
@@ -291,7 +290,8 @@ export function buildMusicalTimelineBackbone(input: {
       const partDur = roundTime(part.end - part.start, 3)
       if (partDur < 0.3) continue
       const partCues = cuesOverlappingWindow(captions, part.start, part.end)
-      const isVocal = partCues.length > 0
+      const isVocal = partCues.length > 0 ||
+        existingCuts.some((c) => isVocalMusicCut(c) && c.start < part.end && c.end > part.start)
       const preferVeoCeiling =
         typeof input.requestedBrollScenePercent === 'number' && input.requestedBrollScenePercent >= 80
       const maxAllowed = preferVeoCeiling ? 7.8 : isVocal ? 10.6 : 8.0
@@ -353,12 +353,18 @@ export function buildMusicalTimelineBackbone(input: {
     const cues = cuesOverlappingWindow(captions, editStartSec, editEndSec)
     const hasLyrics = cues.length > 0
     const lyricExcerpt = cues.map((c) => c.text.trim()).join(' / ')
+    const vocalEvidence = vocalEvidenceForWindow({ startSec: editStartSec, endSec: editEndSec, captions, cuts: existingCuts })
+    const hasVocalActivity = vocalEvidence.vocalActivity === 'active'
+    const knownInstrumental = !hasVocalActivity && existingCuts.some((c) =>
+      c.kind === 'banda' && c.requiresReview !== true && c.start <= editStartSec && c.end >= editEndSec)
+    const subtype = vocalEvidence.representativeCut?.subtype?.toLowerCase() ?? ''
 
     let suggestedCategory: StoryboardSceneCategory
     let intervalClass: AiStudioIntervalClass
-    if (hasLyrics) {
+    if (hasVocalActivity) {
       suggestedCategory = 'VOCAL_PERFORMANCE'
-      intervalClass = 'lead_vocal'
+      intervalClass = /spoken|fala/.test(subtype) ? 'spoken' : /choir|coral/.test(subtype) ? 'choir' :
+        /duet|dueto/.test(subtype) ? 'mixed' : 'lead_vocal'
     } else {
       intervalClass = 'instrumental'
       // Alterna sugestão inicial entre B-roll atmosférico e Performance Instrumental (a direção cinematográfica pode refinar)
@@ -400,6 +406,8 @@ export function buildMusicalTimelineBackbone(input: {
       intervalClass,
       lyricExcerpt,
       hasLyrics,
+      hasVocalActivity,
+      knownInstrumental,
     })
   }
 
@@ -669,7 +677,7 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
       const sliceSegmentsPayload = slice
         .map(
           (s) =>
-            `[Seg #${s.segmentIndex}] edit=${s.editStartSec.toFixed(2)}s->${s.editEndSec.toFixed(2)}s (${s.editDurationSec.toFixed(2)}s) | gen=${s.genStartSec.toFixed(2)}s->${s.genEndSec.toFixed(2)}s (syncOffset=${s.syncOffsetSec.toFixed(2)}s) | sugestao=${s.suggestedCategory} | letra=${s.lyricExcerpt ? `"${clampStr(s.lyricExcerpt, 160)}"` : '(instrumental/atmosférico)'}`,
+            `[Seg #${s.segmentIndex}] edit=${s.editStartSec.toFixed(2)}s->${s.editEndSec.toFixed(2)}s (${s.editDurationSec.toFixed(2)}s) | gen=${s.genStartSec.toFixed(2)}s->${s.genEndSec.toFixed(2)}s (syncOffset=${s.syncOffsetSec.toFixed(2)}s) | sugestao=${s.suggestedCategory} | atividade vocal=${s.hasVocalActivity ? s.intervalClass : s.knownInstrumental ? 'instrumental' : 'indeterminada'} | letra=${s.lyricExcerpt ? `"${clampStr(s.lyricExcerpt, 160)}"` : '(sem letra alinhada)'}`,
         )
         .join('\n')
 
@@ -731,7 +739,7 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
         '=== REGRAS OBRIGATÓRIAS INEGOCIÁVEIS ===',
         `1. Retorne EXATAMENTE ${slice.length} objetos em "scenes", um para cada segmentIndex de #${firstSeg.segmentIndex} até #${lastSeg.segmentIndex} em ordem crescente.`,
         '2. Separação obrigatória em 3 categorias:',
-        '   - VOCAL_PERFORMANCE: cantor interpretando trechos com letra (ComfyUI LTX-2.5, prioridade absoluta para lipsync). Mantenha rosto e boca 100% visíveis; use Medium Shot (cintura para cima), Medium Close-Up (peito para cima) ou Close-Up emocional; PROIBIDO plano distante, corpo inteiro ou costas.',
+        '   - VOCAL_PERFORMANCE: canto, vocalização ou fala identificados por cortes, atividade e alinhamento, inclusive sem palavras. Mantenha rosto e boca 100% visíveis; use Medium Shot (cintura para cima), Medium Close-Up (peito para cima) ou Close-Up emocional; PROIBIDO plano distante, corpo inteiro ou costas.',
         '   - INSTRUMENTAL_PERFORMANCE: músicos oficiais cadastrados executando seus instrumentos oficiais (EXCLUSIVAMENTE ComfyUI LTX-2.5 — PROIBIDO Veo 3 para performance da banda!). Distribua cortes musicais autênticos da banda ao longo do clipe (interlúdios, entradas instrumentais e contraplanos musicais sobre frases de transição enquanto o áudio master segue intacto — busque incluir todos os integrantes oficiais ao longo da música!).',
         '   - NARRATIVE_BROLL: cenas narrativas e atmosféricas ligadas à mensagem da música (Google Flow Veo 3, duração <= 8s, sem lipsync, sem substituir performance musical da banda; use em introduções atmosféricas, respiros contemplativos, detalhes de ambiente/chuva/luz/instrumentos em repouso ou encerramento poético, e ocasionais contraplanos poéticos <= 8s).',
         '3. VARIEDADE CINEMATOGRÁFICA REAL: NUNCA repita consecutivamente o mesmo enquadramento + ângulo + distância focal entre cenas vocais! Alterne Medium Shot, Medium Close-Up, Close-Up emocional, ângulos frontais e 3/4 esquerdo/direito, lentes (35mm, 50mm, 85mm, 100mm macro), movimentos suaves de câmera, deslocamentos naturais do cantor no espaço aprovado, cortes para músicos e B-roll narrativo acompanhando a progressão emocional (intimate → building → peak → reflective → resolution).',
@@ -795,7 +803,7 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
             : seg.suggestedCategory
         return {
           segmentIndex: seg.segmentIndex,
-          hasLyrics: seg.hasLyrics,
+          hasLyrics: seg.hasVocalActivity || (currentCategory === 'VOCAL_PERFORMANCE' && !seg.knownInstrumental),
           editDurationSec: seg.editDurationSec,
           currentCategory,
           isIntroOrOutro: idx === 0 || idx === backbone.length - 1,
@@ -814,6 +822,26 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
     let vSeq = 0
     let iSeq = 0
     let bSeq = 0
+    const ltxPromptRecords = new Map<number, Record<string, unknown>>()
+    const compileSceneLtxPrompt = (scene: StoryboardSceneSpec, raw: string) => {
+      const dispatch = resolveLtxDispatchPrompt({
+        scene: {
+          ...scene,
+          ltxPrompt: raw,
+          attributes: {
+            category: scene.category, musicalSection: scene.musicalSection, lyricExcerpt: scene.lyricExcerpt,
+            participants: scene.participants, instruments: scene.instruments, emotionalIntensity: scene.emotionalIntensity,
+            emotionalExpression: scene.emotionalExpression, cameraMotion: scene.cameraMotion, bodyMotion: scene.bodyMotion,
+            framing: scene.framing, cameraAngle: scene.cameraAngle, focalLength: scene.focalLength, lighting: scene.lighting,
+          },
+        },
+        workflowPreset: ctx.run.lipsyncWorkflowPreset,
+        captions: ctx.track.captions,
+        cuts: ctx.track.cuts,
+      })
+      scene.ltxPrompt = dispatch.prompt
+      ltxPromptRecords.set(scene.sceneNumber, ltxPromptProvenance(dispatch))
+    }
     const draftScenes: StoryboardSceneSpec[] = backbone.map((seg, idx) => {
       const planned = bySegIdx.get(seg.segmentIndex) ?? rawPlannedList[idx] ?? {}
       const rawCat = String(planned.category ?? seg.suggestedCategory).trim().toUpperCase()
@@ -828,10 +856,10 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
       // Invariante: segmento com letra longa sem músicos cadastrados não pode perder lipsync vocal sem justificativa;
       // se não houver banda cadastrada, não inventar INSTRUMENTAL_PERFORMANCE com músicos inexistentes
       if (category === 'INSTRUMENTAL_PERFORMANCE' && !hasBandMembers) {
-        category = seg.hasLyrics ? 'VOCAL_PERFORMANCE' : 'NARRATIVE_BROLL'
+        category = seg.hasVocalActivity ? 'VOCAL_PERFORMANCE' : 'NARRATIVE_BROLL'
       }
-      // Se não há letra alguma na janela, não pode ser VOCAL_PERFORMANCE com lipsync
-      if (category === 'VOCAL_PERFORMANCE' && !seg.hasLyrics) {
+      // A ausência de legendas não invalida uma cena vocal. Só um instrumental confirmado muda a classificação.
+      if (category === 'VOCAL_PERFORMANCE' && seg.knownInstrumental) {
         category = hasBandMembers ? 'INSTRUMENTAL_PERFORMANCE' : 'NARRATIVE_BROLL'
       }
       // Veo 3 suporta até 8s: se um segmento > 8.2s for marcado como B-roll, roteia para ComfyUI (exceto 100% B-roll)
@@ -840,7 +868,7 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
         seg.editDurationSec > 8.2 &&
         (requestedDistribution?.comfyPercent ?? 80) > 0
       ) {
-        category = seg.hasLyrics
+        category = seg.hasVocalActivity
           ? 'VOCAL_PERFORMANCE'
           : hasBandMembers
             ? 'INSTRUMENTAL_PERFORMANCE'
@@ -917,7 +945,9 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
         category,
         videoEngine,
         sceneKind,
-        intervalClass: category === 'VOCAL_PERFORMANCE' ? 'lead_vocal' : 'instrumental',
+        intervalClass: category === 'VOCAL_PERFORMANCE'
+          ? (seg.intervalClass === 'instrumental' ? 'lead_vocal' : seg.intervalClass)
+          : 'instrumental',
         requiresLipSync,
         editStartSec: seg.editStartSec,
         editEndSec: seg.editEndSec,
@@ -1072,61 +1102,19 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
 
       for (const sc of slice) {
         const res = bySceneId.get(sc.sceneId)
-        sc.flowPrompt = String(res?.flowPrompt ?? '').trim()
+        sc.flowPrompt = withoutLtxLiteralLyric(String(res?.flowPrompt ?? ''), sc.lyricExcerpt).trim()
         const rawLtxPrompt =
           sc.category === 'NARRATIVE_BROLL'
             ? ''
             : String(res?.ltxPrompt ?? '').trim()
-        if (sc.category !== 'NARRATIVE_BROLL' && rawLtxPrompt) {
-          const ltxVersion = normalizeLtxVersion(ctx.run.lipsyncWorkflowPreset)
-          const ltxMode = inferLtxPerformanceMode({
-            category: sc.category,
-            intervalClass: sc.intervalClass,
-            instruments: sc.instruments,
-            participants: sc.participants,
-            lyricExcerpt: sc.lyricExcerpt,
-          })
-          const relVocalIntervals: LtxRelativeInterval[] = cuesOverlappingWindow(
-            ctx.track.captions ?? [],
-            sc.genStartSec,
-            sc.genEndSec,
-          ).map((c) => ({
-            startSec: Math.max(0, roundTime(c.start - sc.genStartSec, 2)),
-            endSec: Math.min(sc.generationDurationSec, roundTime(c.end - sc.genStartSec, 2)),
-          }))
-          const needsPerformanceSpecialization =
-            /\blips\s+articulate\s+naturally\b/i.test(rawLtxPrompt) ||
-            (sc.category === 'VOCAL_PERFORMANCE' &&
-              !/\b(VOCAL PERFORMANCE PRIORITY|actively singing|jaw drops|jaw movement)\b/i.test(rawLtxPrompt)) ||
-            (sc.category === 'INSTRUMENTAL_PERFORMANCE' &&
-              !/\b(INSTRUMENTAL PRIORITY|biomechanics|mouth closed)\b/i.test(rawLtxPrompt))
-          if (needsPerformanceSpecialization) {
-            const specialized = buildSpecializedLtxPerformancePrompt({
-              mode: ltxMode,
-              workflowPreset: ltxVersion,
-              baseVisualPrompt: rawLtxPrompt,
-              vocalIntervals: relVocalIntervals,
-              generationDurationSec: sc.generationDurationSec,
-              intensity: sc.emotionalIntensity,
-              emotion: sc.emotionalExpression,
-              cameraMotion: sc.cameraMotion,
-              bodyMotion: sc.bodyMotion,
-              performerName: sc.participants[0] ?? singerName,
-              partnerPerformerName: sc.participants[1] ?? null,
-              instrumentName: sc.instruments[0] ?? null,
-              lyricExcerpt: sc.lyricExcerpt,
-              experimentalIncludeLyrics: false,
-            })
-            sc.ltxPrompt = specialized.prompt
-          } else {
-            sc.ltxPrompt = rawLtxPrompt
-          }
+        if (sc.category !== 'NARRATIVE_BROLL') {
+          compileSceneLtxPrompt(sc, rawLtxPrompt)
         } else {
           sc.ltxPrompt = ''
         }
         sc.veoPrompt =
           sc.category === 'NARRATIVE_BROLL'
-            ? String(res?.veoPrompt ?? '').trim()
+            ? withoutLtxLiteralLyric(String(res?.veoPrompt ?? ''), sc.lyricExcerpt).trim()
             : ''
         sc.qcCriteria = Array.isArray(res?.qcCriteria)
           ? res.qcCriteria.map((c) => String(c).trim()).filter(Boolean)
@@ -1210,17 +1198,17 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
           const target = draftScenes.find((s) => s.sceneId === String(item.sceneId ?? '').trim())
           if (!target) continue
           if (typeof item.flowPrompt === 'string' && item.flowPrompt.trim()) {
-            target.flowPrompt = item.flowPrompt.trim()
+            target.flowPrompt = withoutLtxLiteralLyric(item.flowPrompt, target.lyricExcerpt).trim()
           }
           if (target.category === 'NARRATIVE_BROLL') {
             target.ltxPrompt = ''
             if (typeof item.veoPrompt === 'string' && item.veoPrompt.trim()) {
-              target.veoPrompt = item.veoPrompt.trim()
+              target.veoPrompt = withoutLtxLiteralLyric(item.veoPrompt, target.lyricExcerpt).trim()
             }
           } else {
             target.veoPrompt = ''
             if (typeof item.ltxPrompt === 'string' && item.ltxPrompt.trim()) {
-              target.ltxPrompt = item.ltxPrompt.trim()
+              compileSceneLtxPrompt(target, item.ltxPrompt.trim())
             }
           }
           if (Array.isArray(item.qcCriteria) && item.qcCriteria.length > 0) {
@@ -1271,6 +1259,7 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
           sceneId: sc.sceneId,
           category: sc.category,
           videoEngine: sc.videoEngine,
+          ltxPromptProvenance: ltxPromptRecords.get(sc.sceneNumber) ?? null,
           performanceMode:
             sc.category === 'VOCAL_PERFORMANCE'
               ? 'vocal_lipsync'
@@ -1355,6 +1344,7 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
               referenceIds: s.referenceIds,
               flowPrompt: s.flowPrompt,
               ltxPrompt: s.ltxPrompt,
+              ltxPromptProvenance: ltxPromptRecords.get(s.sceneNumber) ?? null,
               veoPrompt: s.veoPrompt,
               qcCriteria: s.qcCriteria,
             })),

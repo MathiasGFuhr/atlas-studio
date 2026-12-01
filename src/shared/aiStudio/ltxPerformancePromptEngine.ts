@@ -14,6 +14,8 @@
 
 import type { AiStudioIntervalClass } from './types'
 import type { StoryboardEmotionalIntensity, StoryboardSceneCategory } from './storyboardEngine'
+import { assertSupportedLtxPreset } from './ltxVersionCatalog'
+import { hasDistantOrBackLipSyncFraming, hasIdentityDriftCameraRisk } from './promptValidators'
 
 export type LtxSupportedVersion = 'ltx-2.3' | 'ltx-2.5'
 
@@ -32,6 +34,7 @@ export type LtxPerformanceMode =
   | 'other_instrument'
 
 export type LtxAudioConditioningMode = 'master_mix' | 'isolated_vocal_stem'
+export type LtxVocalActivity = 'active' | 'confirmed_pause' | 'unknown'
 
 export interface LtxRelativeInterval {
   startSec: number
@@ -41,21 +44,28 @@ export interface LtxRelativeInterval {
 export interface LtxPerformancePromptInput {
   mode: LtxPerformanceMode
   workflowPreset?: LtxSupportedVersion
-  /** Prompt cinematográfico base (cenário, figurino, luz, câmera) — preservado após o núcleo de performance. */
+  /** Texto cinematográfico original, do qual são recuperadas somente as direções compatíveis. */
   baseVisualPrompt?: string
   /** Intervalos de atividade vocal relativos ao início (0.0s) do áudio enviado ao ComfyUI. */
   vocalIntervals?: LtxRelativeInterval[]
+  confirmedVocalRestIntervals?: readonly LtxRelativeInterval[]
   /** Duração total da janela de geração (s). */
   generationDurationSec: number
   intensity?: StoryboardEmotionalIntensity
   emotion?: string
   cameraMotion?: string
   bodyMotion?: string
+  framing?: string
+  cameraAngle?: string
+  focalLength?: string
+  lighting?: string
   performerName?: string | null
   partnerPerformerName?: string | null
   instrumentName?: string | null
   /** Trecho exato da letra nesta cena (usado APENAS quando `experimentalIncludeLyrics === true` em modos vocais). */
   lyricExcerpt?: string | null
+  /** Texto confirmado como integralmente contido na janela (experimento). */
+  experimentalLyricsText?: string | null
   /** Opt-in experimental: inclui letra em prompts vocais LTX (padrão false; bloqueado em instrumental/Veo/Flow). */
   experimentalIncludeLyrics?: boolean
 }
@@ -68,6 +78,7 @@ export interface LtxPerformancePromptOutput {
   lyricsIncluded: boolean
   activeVocalWindows: string
   vocalRestWindows: string
+  confirmedVocalRestWindows: string
 }
 
 export interface LtxConditioningAuditIssue {
@@ -160,8 +171,7 @@ export function isInstrumentalLtxMode(mode: LtxPerformanceMode): boolean {
 }
 
 export function normalizeLtxVersion(raw: string | null | undefined): LtxSupportedVersion {
-  const clean = String(raw ?? '').trim().toLowerCase()
-  return clean === 'ltx-2.3' || clean === 'ltx23' || clean === '2.3' ? 'ltx-2.3' : 'ltx-2.5'
+  return assertSupportedLtxPreset(raw)
 }
 
 export function inferInstrumentLtxMode(instruments: string[] | null | undefined): LtxPerformanceMode {
@@ -180,20 +190,37 @@ export function inferLtxPerformanceMode(input: {
   instruments?: string[]
   participants?: string[]
   lyricExcerpt?: string | null
+  musicalSection?: string | null
+  vocalSubtype?: string | null
+  vocalActivity?: LtxVocalActivity
+  vocalIntervals?: readonly LtxRelativeInterval[]
 }): LtxPerformanceMode {
   if (input.category === 'INSTRUMENTAL_PERFORMANCE') {
     return inferInstrumentLtxMode(input.instruments)
   }
-  const ic = input.intervalClass ?? 'lead_vocal'
-  if (ic === 'spoken') return 'speech'
-  if (ic === 'choir') return 'choir'
-  if (ic === 'silence_ambience') return 'vocal_pause'
+  const ic = input.intervalClass
+  const hasTimedVoice = (input.vocalIntervals ?? []).some(
+    ({ startSec, endSec }) => Number.isFinite(startSec) && Number.isFinite(endSec) && endSec > startSec,
+  )
   const lyric = String(input.lyricExcerpt ?? '').trim()
-  if (!lyric) return 'vocal_pause'
-  if (/^(o+h+|a+h+|u+h+|woah|yeah|la+|na+|hm+)([\s,./!-]+(o+h+|a+h+|u+h+|woah|yeah|la+|na+|hm+))*$/i.test(lyric)) {
+  if (input.vocalActivity === 'confirmed_pause' && !hasTimedVoice && !lyric) return 'vocal_pause'
+
+  const hint = [input.vocalSubtype, input.musicalSection]
+    .filter(Boolean)
+    .join(' ')
+    .normalize('NFD')
+    .replace(/\p{Diacritic}/gu, '')
+    .replaceAll('_', ' ')
+  if (ic === 'spoken' || /\b(spoken(?: word)?|fala|declamacao|narracao)\b/i.test(hint)) return 'speech'
+  if (ic === 'choir' || /\b(choir only|choir|coral|coro)\b/i.test(hint) && !/\b(lead with|com)\b/i.test(hint)) return 'choir'
+  if (/\b(duet|dueto)\b/i.test(hint) || (input.participants?.length ?? 0) >= 2 && ic === 'mixed') return 'duet'
+  if (
+    /\b(vocalization|vocalisation|vocalizacao|vocalise|melism[ae]|wordless)\b/i.test(hint) ||
+    /^(o+h*|a+h+|u+h+|woah|yeah|la+|na+|hm+)([\s,./!-]+(o+h*|a+h+|u+h+|woah|yeah|la+|na+|hm+))*$/i.test(lyric)
+  ) {
     return 'vocalise'
   }
-  if ((input.participants?.length ?? 0) >= 2 && ic === 'mixed') return 'duet'
+  // Activity without text may be singing, e.g. a held vowel or a missing alignment cue.
   return 'singing'
 }
 
@@ -274,15 +301,138 @@ function intensityCue(intensity: StoryboardEmotionalIntensity | undefined): stri
   }
 }
 
-function versionTailoringClause(version: LtxSupportedVersion, instrumental: boolean): string {
+function versionTailoringClause(version: LtxSupportedVersion, mode: LtxPerformanceMode): string {
+  const instrumental = isInstrumentalLtxMode(mode)
   if (version === 'ltx-2.3') {
     return instrumental
-      ? 'LTX-2.3 pacing: steady continuous single-shot rhythmic hand and arm motion locked to the beat, zero morphing or sudden cuts.'
-      : 'LTX-2.3 vocal sync priority: continuous clear frontal-to-three-quarter mouth articulation synchronized tightly to the conditioning audio track without abrupt head turns.'
+      ? 'LTX-2.3: one continuous take, with steady hand and arm motion locked to the beat and stable instrument geometry.'
+      : 'LTX-2.3: anchor one continuous take to the conditioned audio and opening frame. Favor steady front-to-three-quarter framing and one restrained optical move to preserve the mouth silhouette.'
   }
   return instrumental
-    ? 'LTX-2.5 temporal coherence: crisp physical instrument contact, natural finger-wrist-arm biomechanics synchronized to the audio transients, stable lens without whip pans.'
-    : 'LTX-2.5 audiovisual sync priority: frame-accurate lip, jaw, and breath articulation locked to the conditioning vocal audio across the entire sung phrase, stable camera with clear unobstructed mouth visibility.'
+    ? 'LTX-2.5: maintain precise instrument contact and coherent finger, wrist and arm timing through the audio transients and refined second pass.'
+    : 'LTX-2.5: preserve fine facial and breath timing through note attacks, sustained vowels and releases. Maintain the same unobstructed face and stable lens across the refined second pass.'
+}
+
+const VOCAL_MOTION_CONFLICT =
+  /\b(whip[- ]?pan|crash[- ]?zoom|360[° ]|extreme[- ]+(?:orbit|profile)|(?:rapid|sudden|quick|fast|violent|aggressive|exaggerated|excessive)\s+(?:\w+\s+){0,3}(?:walk|zoom|dolly|orb\w*|pan|turn|nod|head|gestur\w*|cut)|(?:vira|virada|giro|movimento)\s+(?:\w+\s+){0,2}(?:brusc\w*|rapido|exagerado)|(?:turns?|faces?)\s+(?:fully\s+)?away|(?:microphone|mic|hands?)\s+(?:directly\s+)?(?:covers?|hides?|obscures?|blocks?|in front of)\s+(?:the\s+|his\s+|her\s+)?(?:mouth|lips)|(?:mouth|lips)\s+(?:hidden|covered|obscured|blocked)\b)/i
+
+const CONTINUOUS_SILENCE_CONFLICT =
+  /\b(?:no singing|no one sings|never sings|(?:stops?|ceases?) singing|never opens?\s+(?:his |her |the )?mouth|(?:mouth|lips)\s+(?:(?:remains?|stays?|keeps?)\s+)?(?:entirely\s+|naturally\s+)?closed|(?:keeps?|holds?)\s+(?:(?:his|her|the)\s+)?(?:mouth|lips)\s+(?:naturally\s+)?closed|listens?\s+(?:to the music\s+)?silently|silently\s+(?:mouths?|listens?)|only\s+nods?|takes?\s+no\s+vocal\s+part|boca\s+(?:(?:fica|permanece)\s+)?fechada|sem\s+cantar|nao\s+canta)\b/i
+
+/** Uma contradição inequívoca não prevalece sobre a voz já identificada. */
+export function hasLtxVocalSilenceConflict(prompt: string): boolean {
+  return prompt.split(/(?<=[.!?;])\s+|\r?\n/).some((clause) => {
+    const normalized = clause.normalize('NFD').replace(/\p{Diacritic}/gu, '')
+    const affirmative = normalized.replace(/\bnever\s+(?:hold|keep)\s+[^;,]+(?:closed|still)\b/gi, '')
+    return CONTINUOUS_SILENCE_CONFLICT.test(affirmative) &&
+      !/\b(?:only (?:while|when|during)|during (?:confirmed )?(?:vocal rests?|breath|pauses?)|(?:when|while) the voice (?:actually )?pauses|nas pausas|durante as pausas)\b/i.test(affirmative)
+  })
+}
+
+/** O motor v1 anexava um parágrafo visual. Recupera essa fonte antes da reconstrução. */
+export function unwrapLegacyLtxVisualPrompt(prompt: string): string {
+  const legacyVisualLabel = 'Visual continuity (preserve exact artist identity, wardrobe, lighting and setting):'
+  const legacyIndex = prompt.indexOf(legacyVisualLabel)
+  return legacyIndex >= 0 ? prompt.slice(legacyIndex + legacyVisualLabel.length).trim() : prompt.trim()
+}
+
+function visualClauses(text: string | undefined): string[] {
+  return stripBracketsAndWeakPhrases(unwrapLegacyLtxVisualPrompt(text ?? ''))
+    .split(/(?<=[.!?])\s+|;\s*|\r?\n/)
+    .map((clause) => clause.trim())
+    .filter(Boolean)
+}
+
+function completeSentence(text: string): string {
+  return /[.!?]$/.test(text) ? text : text + '.'
+}
+
+function distinctClauses(clauses: Array<string | undefined>): string[] {
+  const seen = new Set<string>()
+  return clauses.flatMap((clause) => {
+    const clean = clause?.trim()
+    if (!clean) return []
+    const key = clean.toLowerCase().replace(/[.!?]$/, '')
+    if (seen.has(key)) return []
+    seen.add(key)
+    return [completeSentence(clean)]
+  })
+}
+
+export function withoutLtxLiteralLyric(text: string, lyric: string | null | undefined): string {
+  const phrases = String(lyric ?? '').split(/\s+\/\s+|\r?\n/).map(sanitizeExperimentalLyric)
+  return phrases.reduce((safe, phrase) => {
+    if (!phrase) return safe
+    const escaped = phrase.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&')
+    // Uma palavra isolada também pode ser parte da direção. Remova-a se estiver citada como texto.
+    const literal = /[\s]/.test(phrase)
+      ? '(?<![\\p{L}\\p{N}])["“]?' + escaped + '["”]?(?![\\p{L}\\p{N}])'
+      : '["“]' + escaped + '["”]'
+    return safe.replace(new RegExp(literal, 'giu'), '')
+  }, text)
+}
+
+function reconstructVisualDirection(input: LtxPerformancePromptInput, vocal: boolean) {
+  const isSafe = (clause: string) => {
+    const normalized = clause.normalize('NFD').replace(/\p{Diacritic}/gu, '')
+    return !hasIdentityDriftCameraRisk(clause) && !/\bnegative\s*prompt\b|--no\b/i.test(clause) &&
+      (!vocal || !hasDistantOrBackLipSyncFraming(clause) &&
+        !VOCAL_MOTION_CONFLICT.test(normalized) && !hasLtxVocalSilenceConflict(clause))
+  }
+  const clean = (text: string | undefined) => visualClauses(text)
+    .map((clause) => withoutLtxLiteralLyric(clause, input.lyricExcerpt).trim())
+    .filter((clause) => /\p{L}/u.test(clause) && isSafe(clause))
+  const identity: string[] = []
+  const setting: string[] = []
+  const camera: string[] = []
+  const body: string[] = []
+  const performanceCue = /\b(?:sing(?:s|ing)?|lip[-\s]?sync|mouth(?:s|ing)?|vocal|lyrics|breath|lips?)\b/i
+  for (const clause of clean(input.baseVisualPrompt)) {
+    if (/^(?:VOCAL PERFORMANCE PRIORITY|SPOKEN DELIVERY PRIORITY|VOCALISE \/ MELISMA PRIORITY|DUET VOCAL PRIORITY|CHOIR \/ ENSEMBLE VOCAL PRIORITY|VOCAL PAUSE \/ BREATH MOMENT|.*INSTRUMENTAL PRIORITY|Audio conditioning|Vocal interpretation|Instrumental interpretation|Model constraints)\s*[:(]/i.test(clause)) continue
+    if (/\b(?:wears?|wearing|wardrobe|jacket|shirt|outfit|beard|hair|tattoo|likeness|identity)\b/i.test(clause)) {
+      identity.push(clause)
+    } else if (/\b(?:camera|dolly|(?:prime |telephoto )?lens|pan|tracking|close[- ]?up|medium shot|tripod|focal length)\b/i.test(clause)) {
+      camera.push(clause)
+    } else if (/\b(?:walks?|steps?|gestures?|leans?|sways?|posture|weight shift|head turns?|stands? up)\b/i.test(clause) && !performanceCue.test(clause)) {
+      body.push(clause)
+    } else if (!performanceCue.test(clause) || /\b(?:stage|quarry|outdoor|studio|room|light|setting|background)\b/i.test(clause)) {
+      setting.push(clause)
+    }
+  }
+  const preferredCamera = clean(input.cameraMotion)[0] ?? camera[0]
+  const preferredBody = clean(input.bodyMotion)[0] ?? body[0]
+  const cameraMotion = preferredCamera && (!vocal || !/\b(?:orbit|orbital|arc|arco|pan|tilt|dolly|zoom|tracking)\b.*\b(?:orbit|orbital|arc|arco|pan|tilt|dolly|zoom|tracking)\b/i.test(preferredCamera))
+    ? preferredCamera
+    : vocal ? 'Hold a steady camera axis in one continuous take' : 'Use one smooth camera move with a stable lens'
+  const bodyMotion = preferredBody
+    ? completeSentence(preferredBody)
+    : vocal
+      ? 'Keep an organic posture, with natural breathing and measured shifts of weight timed to the phrase.'
+      : 'Let natural weight shifts support accurate playing and rhythmic instrument contact.'
+  return {
+    identity: distinctClauses([
+      'Preserve the performer’s facial identity, asymmetric features and approved wardrobe from the initial frame',
+      ...identity,
+    ]).join(' '),
+    setting: distinctClauses([
+      ...setting,
+      ...clean(input.lighting),
+      'Keep the setting and its motivated light consistent with the initial frame',
+    ]).join(' '),
+    body: [
+      bodyMotion,
+      vocal
+        ? 'Let the vocal line lead the posture and gestures. Keep gestures below the face and displacement smooth enough to preserve visible articulation.'
+        : '',
+    ].filter(Boolean).join(' '),
+    camera: [
+      ...distinctClauses([clean(input.framing)[0], clean(input.cameraAngle)[0], clean(input.focalLength)[0]]),
+      completeSentence(cameraMotion),
+      vocal
+        ? 'Keep the mouth unobstructed in soft three-quarter or frontal close, medium close or waist-up framing. Keep the microphone below or lateral to the lip line.'
+        : '',
+    ].filter(Boolean).join(' '),
+  }
 }
 
 /**
@@ -292,188 +442,171 @@ export function buildSpecializedLtxPerformancePrompt(
   input: LtxPerformancePromptInput,
 ): LtxPerformancePromptOutput {
   const version = normalizeLtxVersion(input.workflowPreset)
+  const mode = input.mode === 'vocal_pause' && input.vocalIntervals?.some((window) => window.endSec > window.startSec)
+    ? 'singing'
+    : input.mode
+  const instrumental = isInstrumentalLtxMode(mode)
   const { activeVocalWindows, vocalRestWindows } = computeRelativeVocalWindows(
     input.vocalIntervals,
     input.generationDurationSec,
   )
-  const restClause = vocalRestWindows
-    ? `During the vocal rests at ${vocalRestWindows}, lips close naturally and a visible, natural breath intake occurs before the next phrase.`
-    : ''
+  const confirmedVocalRestWindows = (input.confirmedVocalRestIntervals ?? [])
+    .filter((rest) =>
+      rest.startSec >= 0 && rest.endSec <= input.generationDurationSec && rest.endSec > rest.startSec &&
+      !(input.vocalIntervals ?? []).some((vocal) => rest.startSec < vocal.endSec && vocal.startSec < rest.endSec),
+    ).map((rest) => `${fmtSec(rest.startSec)}–${fmtSec(rest.endSec)}`).join(', ')
+  const restClause = confirmedVocalRestWindows
+    ? `During confirmed vocal rests at ${confirmedVocalRestWindows}, use a relaxed breath intake until the next phrase.`
+    : vocalRestWindows
+      ? `During the vocal rests at ${vocalRestWindows}, take a natural breath intake only if the conditioning voice actually pauses. Any audible vowel or vocalization outside the aligned words still receives visible articulation.`
+      : ''
 
+  const experimentalLyricsText = input.experimentalLyricsText ?? input.lyricExcerpt
   const canIncludeLyrics =
     Boolean(input.experimentalIncludeLyrics) &&
-    VOCAL_MODES_ALLOWING_EXPERIMENTAL_LYRICS.has(input.mode) &&
-    Boolean(input.lyricExcerpt?.trim())
-  const sanitizedLyric = canIncludeLyrics ? sanitizeExperimentalLyric(input.lyricExcerpt!) : ''
+    VOCAL_MODES_ALLOWING_EXPERIMENTAL_LYRICS.has(mode) &&
+    Boolean(experimentalLyricsText?.trim())
+  const sanitizedLyric = canIncludeLyrics ? sanitizeExperimentalLyric(experimentalLyricsText!) : ''
   const intensityText = intensityCue(input.intensity)
-  const emotionText = input.emotion?.trim() ? `Emotional tone: ${input.emotion.trim()}.` : ''
-  const cameraText = input.cameraMotion?.trim()
-    ? `Camera: ${input.cameraMotion.trim()}, keeping the face and mouth clearly framed and unobstructed (microphone positioned slightly below lip line).`
-    : 'Camera: gentle, stable cinema dolly with face and mouth clearly visible and unobstructed by the microphone.'
-  const bodyText = input.bodyMotion?.trim()
-    ? `Body motion: ${input.bodyMotion.trim()}, supporting the musical phrasing without replacing active singing.`
-    : ''
+  const emotionText = withoutLtxLiteralLyric(input.emotion?.trim() ?? '', input.lyricExcerpt).trim()
+  const emotion = hasLtxVocalSilenceConflict(emotionText) || VOCAL_MOTION_CONFLICT.test(emotionText) ? '' : emotionText
+  const visual = reconstructVisualDirection(input, !instrumental)
+  const audioConditioning = instrumental
+    ? 'Use audio rhythm and transients to pace visible physical contact with the instrument from the opening frame.'
+    : mode === 'vocal_pause'
+      ? 'Follow the confirmed audible rest while maintaining continuity with the opening frame.'
+      : `Use the supplied audio from the opening frame. Prioritize audible voice in ${activeVocalWindows}. If voice continues between those estimated windows, its phrasing governs the mouth movement.`
 
-  let performanceDirective = ''
-  switch (input.mode) {
+  let directives: string[]
+  switch (mode) {
     case 'singing':
-      performanceDirective = [
-        `VOCAL PERFORMANCE PRIORITY: The singer is actively singing on camera throughout the vocal intervals (${activeVocalWindows}), articulating every syllable in precise synchronization with the audio track.`,
-        'Clear, natural mouth and jaw mechanics: jaw drops smoothly on open vowels, lips round on sustained tones and press firmly together on bilabial consonants (m, b, p), teeth and tongue naturally visible on bright vowels, with authentic throat and jaw vibrato on held notes.',
+      directives = [
+        'VOCAL PERFORMANCE PRIORITY: The singer is actively singing on camera throughout the audible vocal phrases.',
+        'The jaw drops smoothly on open vowels, lips round on sustained tones and briefly meet for consonantal transitions. Sustain the vowel through melismas and let small jaw, cheek and breath changes follow note attacks, soft releases and natural vibrato on held notes.',
         `Delivery: ${intensityText}.`,
         restClause,
         sanitizedLyric ? `Exact sung lyric phrasing for articulation alignment: "${sanitizedLyric}".` : '',
-        'The mouth MUST actively sing during every sounding vocal segment — never keep the mouth closed or merely nod the head while the voice is heard.',
-        bodyText,
-        emotionText,
-        cameraText,
+        'Visible lip, cheek and jaw shapes carry the audible syllables while the head moves naturally.',
       ]
-        .filter(Boolean)
-        .join(' ')
       break
 
     case 'speech':
-      performanceDirective = [
-        `SPOKEN DELIVERY PRIORITY: The artist speaks directly on camera during ${activeVocalWindows} with crisp, natural conversational lip and jaw articulation synchronized to every spoken syllable.`,
+      directives = [
+        'SPOKEN DELIVERY PRIORITY: The artist speaks on camera in time with the audible voice.',
         'Natural jaw cadence, subtle eyebrow and eye engagement, clear mouth visibility without microphone obstruction.',
         restClause,
         sanitizedLyric ? `Exact spoken phrasing for articulation alignment: "${sanitizedLyric}".` : '',
-        emotionText,
-        cameraText,
       ]
-        .filter(Boolean)
-        .join(' ')
       break
 
     case 'vocalise':
-      performanceDirective = [
-        `VOCALISE / MELISMA PRIORITY: The singer performs an expressive wordless vocalise (open ah / oh melisma) during ${activeVocalWindows}.`,
-        'Mouth opens into a sustained rounded vowel shape that widens, narrows, and resonates dynamically with each pitch inflection and vibrato wave; jaw and chest expand naturally with breath support.',
+      directives = [
+        'VOCALISE / MELISMA PRIORITY: The singer sings the audible wordless vocalization.',
+        'Hold a readable open or rounded vowel across the melisma; change the mouth shape when the voice does. Show small natural shifts of jaw and breath support on sustained notes.',
         `Delivery: ${intensityText}.`,
         restClause,
-        cameraText,
       ]
-        .filter(Boolean)
-        .join(' ')
       break
 
     case 'duet': {
       const lead = input.performerName?.trim() || 'the lead vocalist'
       const partner = input.partnerPerformerName?.trim() || 'the duet partner'
-      performanceDirective = [
-        `DUET VOCAL PRIORITY: ${lead} actively sings on camera during ${activeVocalWindows} with clear jaw drop, lip articulation, breath, and vibrato locked to the vocal audio; ${partner} reacts expressively with lips naturally closed unless harmonizing.`,
+      directives = [
+        `DUET VOCAL PRIORITY: ${lead} and ${partner} sing their own audible parts on camera.`,
+        'Each vocalist articulates the vowel and consonant transitions of their own line. Mouth movements alternate on traded phrases and overlap on audible harmonies, with natural breath and expression between lines.',
         restClause,
         sanitizedLyric ? `Exact sung phrasing for ${lead}: "${sanitizedLyric}".` : '',
-        emotionText,
-        cameraText,
       ]
-        .filter(Boolean)
-        .join(' ')
       break
     }
 
     case 'choir':
-      performanceDirective = [
-        `CHOIR / ENSEMBLE VOCAL PRIORITY: Visible choir/backing vocalists sing together in unified rhythmic phrasing during ${activeVocalWindows}, with synchronized open vowels, coordinated breathing at phrase breaks, and warm expressive energy.`,
+      directives = [
+        'CHOIR / ENSEMBLE VOCAL PRIORITY: The visible choir sings the audible ensemble parts.',
+        'Coordinate vowel openings, consonant releases and breaths by musical section. Keep small individual differences in jaw movement and expression as the singers sustain common vowels and harmonies.',
         restClause,
-        emotionText,
-        cameraText,
       ]
-        .filter(Boolean)
-        .join(' ')
       break
 
     case 'vocal_pause':
-      performanceDirective = [
-        'VOCAL PAUSE / BREATH MOMENT: No singing occurs in this window; the singer holds lips naturally closed and relaxed, takes a calm visible breath, shifts gaze expressively, and moves subtly with the instrumental pulse.',
-        emotionText,
-        cameraText,
+      directives = [
+        'VOCAL PAUSE / BREATH MOMENT: The singer listens through the confirmed vocal rest and prepares the next breath.',
+        'Let the lips relax and the gaze settle. Follow the instrumental pulse with a small natural shift.',
       ]
-        .filter(Boolean)
-        .join(' ')
       break
 
     case 'drums':
-      performanceDirective = [
+      directives = [
         `DRUMS INSTRUMENTAL PRIORITY (${input.instrumentName?.trim() || 'acoustic drum kit'}): No one sings — the drummer keeps the mouth naturally closed and focused.`,
         'Authentic percussion biomechanics locked to the audio rhythm: wrists snap cleanly with stick rebound across snare, hi-hat, toms, and shimmering cymbals; shoulders and torso lean into accents while kick pedal footwork drives the tempo.',
-        cameraText,
       ]
-        .filter(Boolean)
-        .join(' ')
       break
 
     case 'electric_guitar':
-      performanceDirective = [
+      directives = [
         `ELECTRIC GUITAR INSTRUMENTAL PRIORITY (${input.instrumentName?.trim() || 'electric guitar'}): No one sings — the guitarist keeps the mouth closed and focused.`,
         'Authentic electric guitar biomechanics locked to the groove: fretting hand fingers press strings cleanly along the neck with subtle vibrato and slides; picking hand executes crisp strumming/alternate picking in exact rhythm with the audio transients.',
-        cameraText,
       ]
-        .filter(Boolean)
-        .join(' ')
       break
 
     case 'acoustic_guitar':
-      performanceDirective = [
+      directives = [
         `ACOUSTIC GUITAR INSTRUMENTAL PRIORITY (${input.instrumentName?.trim() || 'acoustic guitar'}): No one sings — the musician keeps the mouth closed and focused.`,
         'Authentic acoustic guitar biomechanics: fretting hand forms natural chord shapes smoothly along the fretboard while the strumming/fingerpicking hand glides rhythmically across the soundhole strings in time with the music.',
-        cameraText,
       ]
-        .filter(Boolean)
-        .join(' ')
       break
 
     case 'bass':
-      performanceDirective = [
+      directives = [
         `BASS INSTRUMENTAL PRIORITY (${input.instrumentName?.trim() || 'electric bass'}): No one sings — the bassist keeps the mouth closed and relaxed.`,
         'Authentic bass guitar biomechanics locked to the pocket: plucking fingers alternate smoothly across the thick strings while the fretting hand shifts steadily along the long scale neck with grounded rhythmic body groove.',
-        cameraText,
       ]
-        .filter(Boolean)
-        .join(' ')
       break
 
     case 'violin':
-      performanceDirective = [
+      directives = [
         `VIOLIN INSTRUMENTAL PRIORITY (${input.instrumentName?.trim() || 'acoustic violin'}): No one sings — the violinist keeps the mouth closed and composed.`,
         'Authentic string biomechanics: bow arm draws smooth, continuous weighted strokes across the strings near the bridge while the left-hand fingers articulate precise vibrato and expressive position shifts along the fingerboard.',
-        cameraText,
       ]
-        .filter(Boolean)
-        .join(' ')
       break
 
     case 'other_instrument':
     default: {
       const instr = input.instrumentName?.trim() || 'the official musical instrument'
-      performanceDirective = [
+      directives = [
         `INSTRUMENTAL PERFORMANCE PRIORITY (${instr}): No one sings — the musician keeps the mouth closed and focused.`,
         `Authentic musical biomechanics playing ${instr} in exact rhythmic lock with the audio: natural hand, finger, wrist, and arm interaction with the physical instrument, expressive posture, and zero anatomical distortion.`,
-        cameraText,
       ]
-        .filter(Boolean)
-        .join(' ')
       break
     }
   }
 
-  const versionClause = versionTailoringClause(version, isInstrumentalLtxMode(input.mode))
-  const cleanedBase = stripBracketsAndWeakPhrases(input.baseVisualPrompt ?? '')
-  // Performance primeiro; contexto visual/cenário/iluminação condensado em seguida para não diluir o condicionamento.
-  const visualContext = cleanedBase
-    ? `Visual continuity (preserve exact artist identity, wardrobe, lighting and setting): ${cleanedBase}`
-    : ''
-
-  const prompt = [performanceDirective, versionClause, visualContext].filter(Boolean).join(' ').trim()
+  const [action, ...interpretation] = directives
+  const performanceDirective = [
+    action,
+    'Audio conditioning: ' + audioConditioning,
+    (instrumental ? 'Instrumental interpretation: ' : 'Vocal interpretation: ') +
+      [...interpretation, emotion ? 'Emotional tone: ' + completeSentence(emotion) : ''].filter(Boolean).join(' '),
+  ].join(' ')
+  const prompt = [
+    performanceDirective,
+    'Body movement: ' + visual.body,
+    'Identity and appearance: ' + visual.identity,
+    'Environment: ' + visual.setting,
+    'Camera: ' + visual.camera,
+    'Continuity: Preserve facial proportions, anatomical asymmetries, wardrobe, lighting and scene geography through the take.',
+    versionTailoringClause(version, mode),
+  ].join(' ')
 
   return {
-    mode: input.mode,
+    mode,
     workflowPreset: version,
     prompt,
     performanceDirective,
     lyricsIncluded: canIncludeLyrics && Boolean(sanitizedLyric),
-    activeVocalWindows,
-    vocalRestWindows,
+    activeVocalWindows: instrumental || mode === 'vocal_pause' ? '' : activeVocalWindows,
+    vocalRestWindows: instrumental ? '' : mode === 'vocal_pause' ? '0.0s–' + fmtSec(input.generationDurationSec) : vocalRestWindows,
+    confirmedVocalRestWindows,
   }
 }
 

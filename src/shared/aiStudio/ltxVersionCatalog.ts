@@ -144,9 +144,9 @@ export function assertSupportedLtxPreset(raw: string | null | undefined): LtxSup
   if (raw == null || String(raw).trim() === '') return 'ltx-2.5'
   const clean = String(raw).trim().toLowerCase()
   let resolved: LtxSupportedVersion | null = null
-  if (clean === 'ltx-2.3' || clean === 'ltx23' || clean === 'ltx_23' || /^ltx[-_]?2[._]?3[_-][a-z0-9_-]+$/.test(clean)) {
+  if (clean === 'ltx-2.3' || clean === 'ltx23' || clean === 'ltx_23' || clean === '2.3' || /^ltx[-_]?2[._]?3[_-][a-z0-9_-]+$/.test(clean)) {
     resolved = 'ltx-2.3'
-  } else if (clean === 'ltx-2.5' || clean === 'ltx25' || clean === 'ltx_25' || /^ltx[-_]?2[._]?5[_-][a-z0-9_-]+$/.test(clean)) {
+  } else if (clean === 'ltx-2.5' || clean === 'ltx25' || clean === 'ltx_25' || clean === '2.5' || /^ltx[-_]?2[._]?5[_-][a-z0-9_-]+$/.test(clean)) {
     resolved = 'ltx-2.5'
   }
   if (resolved) {

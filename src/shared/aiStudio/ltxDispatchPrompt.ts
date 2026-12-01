@@ -1,29 +1,27 @@
-/**
- * Prompt LTX efetivamente enviado ao ComfyUI no momento do despacho (lote ou regeneração individual).
- *
- * O motor especializado (`ltxPerformancePromptEngine`) só rodava na criação do storyboard; produções criadas antes
- * dele continuavam enviando o prompt antigo (cenário em primeiro lugar, canto genérico). Aqui o mesmo motor é
- * aplicado sobre o prompt armazenado da cena, com as janelas vocais reais da letra alinhada, sem alterar o
- * storyboard, o frame, o áudio, os timestamps nem versões anteriores.
- *
- * Regras:
- * - Prompt editado pelo usuário (diferente do armazenado) é enviado como está (`manual_override`).
- * - Prompt armazenado já especializado não é especializado de novo (`stored_specialized`).
- * - Letra NUNCA entra no prompt de produção (opt-in experimental só no experimento controlado).
- */
-
+/** Resolução compartilhada entre storyboard, despacho e plano experimental. */
+import { createHash } from 'node:crypto'
+import type { MusicSegment } from '../musicAnalysis'
 import type { AiStudioIntervalClass } from './types'
 import type { StoryboardEmotionalIntensity, StoryboardSceneCategory } from './storyboardEngine'
 import {
   buildSpecializedLtxPerformancePrompt,
   inferLtxPerformanceMode,
   normalizeLtxVersion,
+  unwrapLegacyLtxVisualPrompt,
   type LtxPerformanceMode,
   type LtxRelativeInterval,
   type LtxSupportedVersion,
+  type LtxVocalActivity,
 } from './ltxPerformancePromptEngine'
 
-export const LTX_DISPATCH_PROMPT_ENGINE_ID = 'ltxPerformancePromptEngine/v1'
+export const LTX_DISPATCH_PROMPT_ENGINE_ID = 'ltxPerformancePromptEngine/v2'
+
+interface StoredLtxPromptProvenance {
+  engineId: typeof LTX_DISPATCH_PROMPT_ENGINE_ID
+  sourceVisualPrompt: string
+  promptSha256: string
+  inputSha256: string
+}
 
 export type LtxDispatchPromptSource =
   | 'manual_override'
@@ -58,26 +56,40 @@ export interface LtxDispatchPromptResult {
   vocalRestWindows: string | null
   /** Intervalos vocais relativos ao início do WAV de geração (0 s = genStartSec). */
   vocalIntervals: LtxRelativeInterval[]
+  vocalActivity: LtxVocalActivity
+  confirmedVocalRestIntervals: LtxRelativeInterval[]
+  lyricsIncluded: boolean
+  sourceVisualPrompt: string
+  promptSha256: string
+  inputSha256: string
   storedPromptChars: number
   promptChars: number
 }
 
-/** Mesmo critério usado pelo storyboard para decidir se o prompt ainda precisa do núcleo de performance. */
-export function ltxPromptNeedsPerformanceSpecialization(
-  prompt: string,
-  category: StoryboardSceneCategory,
-): boolean {
-  if (/\blips\s+articulate\s+naturally\b/i.test(prompt)) return true
-  if (category === 'VOCAL_PERFORMANCE')
-    return !/\b(VOCAL PERFORMANCE PRIORITY|SPOKEN DELIVERY PRIORITY|VOCALISE \/ MELISMA PRIORITY|DUET VOCAL PRIORITY|CHOIR \/ ENSEMBLE VOCAL PRIORITY|VOCAL PAUSE \/ BREATH MOMENT|actively singing|jaw drops|jaw movement)\b/i.test(
-      prompt,
-    )
-  if (category === 'INSTRUMENTAL_PERFORMANCE') return !/\b(INSTRUMENTAL PRIORITY|biomechanics|mouth closed)\b/i.test(prompt)
-  return false
+function sha256(text: string): string {
+  return createHash('sha256').update(text).digest('hex')
 }
 
-function round2(n: number): number {
-  return Math.round(n * 100) / 100
+function round3(n: number): number {
+  return Math.round(n * 1000) / 1000
+}
+
+function relativeIntervals(
+  intervals: readonly LtxRelativeInterval[],
+  start: number,
+  end: number,
+): LtxRelativeInterval[] {
+  const merged: LtxRelativeInterval[] = []
+  const clipped = intervals.filter((i) => Number.isFinite(i.startSec) && Number.isFinite(i.endSec))
+    .map((i) => ({ startSec: round3(Math.max(start, i.startSec) - start), endSec: round3(Math.min(end, i.endSec) - start) }))
+    .filter((i) => i.endSec > i.startSec)
+    .sort((a, b) => a.startSec - b.startSec || a.endSec - b.endSec)
+  for (const i of clipped) {
+    const last = merged.at(-1)
+    if (last && i.startSec <= last.endSec) last.endSec = Math.max(last.endSec, i.endSec)
+    else merged.push(i)
+  }
+  return merged
 }
 
 /** Legendas (letra alinhada ao master) que caem na janela de geração, relativas ao início do WAV enviado. */
@@ -86,17 +98,48 @@ export function relativeVocalIntervalsForWindow(
   genStartSec: number,
   genEndSec: number,
 ): LtxRelativeInterval[] {
-  const dur = Math.max(0, genEndSec - genStartSec)
-  return captions
-    .filter((c) => {
-      const overlap = Math.min(genEndSec, c.end) - Math.max(genStartSec, c.start)
-      return overlap >= 0.18 && String(c.text ?? '').trim().length > 0
-    })
-    .map((c) => ({
-      startSec: Math.max(0, round2(c.start - genStartSec)),
-      endSec: Math.min(round2(dur), round2(c.end - genStartSec)),
-    }))
-    .filter((i) => i.endSec > i.startSec)
+  return relativeIntervals(captions.filter((c) => c.text.trim()).map((c) => ({
+    startSec: c.start, endSec: c.end,
+  })), genStartSec, genEndSec)
+}
+
+export function isVocalMusicCut(cut: MusicSegment): boolean {
+  return cut.kind === 'canto' || cut.lipSyncEligible === true ||
+    /\b(?:LEAD VOCAL|CHOIR|CORAL|DUET|DUETO|SPOKEN|FALA|VOCALISE|VOCALIZATION|MELISMA|VOCALIZACAO)\b/i.test(
+      (cut.subtype ?? '').normalize('NFD').replace(/\p{Diacritic}/gu, '').replaceAll('_', ' '),
+    )
+}
+
+export function vocalEvidenceForWindow(input: {
+  startSec: number
+  endSec: number
+  captions: readonly LtxDispatchCaption[]
+  cuts?: readonly MusicSegment[]
+  acousticVocalIntervals?: readonly LtxRelativeInterval[]
+  confirmedVocalRestIntervals?: readonly LtxRelativeInterval[]
+  vocalActivity?: LtxVocalActivity
+}) {
+  const cuts = (input.cuts ?? []).filter((c) => c.start < input.endSec && c.end > input.startSec && isVocalMusicCut(c))
+  const precise = relativeIntervals([
+    ...(input.acousticVocalIntervals ?? []),
+    ...input.captions.filter((c) => c.text.trim()).map((c) => ({ startSec: c.start, endSec: c.end })),
+  ], input.startSec, input.endSec)
+  const vocalIntervals = precise.length ? precise : relativeIntervals(
+    cuts.map((c) => ({ startSec: c.start, endSec: c.end })), input.startSec, input.endSec,
+  )
+  const rests = (input.confirmedVocalRestIntervals ?? [])
+    .flatMap((rest) => relativeIntervals([rest], input.startSec, input.endSec))
+    .filter((r) => !vocalIntervals.some((v) => r.startSec < v.endSec && r.endSec > v.startSec))
+  const wholeWindowConfirmedRest = rests.length === 1 && rests[0]!.startSec === 0 &&
+    rests[0]!.endSec === round3(input.endSec - input.startSec)
+  const vocalActivity: LtxVocalActivity = vocalIntervals.length || input.vocalActivity === 'active'
+    ? 'active'
+    : input.vocalActivity === 'confirmed_pause' || wholeWindowConfirmedRest ? 'confirmed_pause' : 'unknown'
+  const representativeCut = cuts.slice().sort((a, b) =>
+    (Math.min(b.end, input.endSec) - Math.max(b.start, input.startSec)) -
+    (Math.min(a.end, input.endSec) - Math.max(a.start, input.startSec)),
+  )[0]
+  return { vocalIntervals, confirmedVocalRestIntervals: rests, vocalActivity, representativeCut }
 }
 
 function str(v: unknown): string {
@@ -109,9 +152,9 @@ function strList(v: unknown): string[] {
 
 function resolveCategory(scene: LtxDispatchSceneInput): StoryboardSceneCategory {
   const attr = str(scene.attributes?.category)
-  if (attr === 'VOCAL_PERFORMANCE' || attr === 'INSTRUMENTAL_PERFORMANCE' || attr === 'NARRATIVE_BROLL') return attr
   if (scene.sceneKind === 'broll') return 'NARRATIVE_BROLL'
-  return scene.requiresLipSync ? 'VOCAL_PERFORMANCE' : 'INSTRUMENTAL_PERFORMANCE'
+  if (scene.requiresLipSync || attr === 'VOCAL_PERFORMANCE') return 'VOCAL_PERFORMANCE'
+  return attr === 'NARRATIVE_BROLL' ? 'NARRATIVE_BROLL' : 'INSTRUMENTAL_PERFORMANCE'
 }
 
 const INTENSITIES = new Set(['intimate', 'building', 'peak', 'reflective', 'resolution'])
@@ -120,108 +163,123 @@ export function resolveLtxDispatchPrompt(input: {
   scene: LtxDispatchSceneInput
   workflowPreset: string | null | undefined
   captions: readonly LtxDispatchCaption[]
-  /** Prompt recebido do pedido (a interface envia o armazenado; diferente dele = edição manual). */
+  cuts?: readonly MusicSegment[]
+  acousticVocalIntervals?: readonly LtxRelativeInterval[]
+  confirmedVocalRestIntervals?: readonly LtxRelativeInterval[]
+  vocalActivity?: LtxVocalActivity
   requestedPrompt?: string | null
   fallbackPerformerName?: string | null
+  /** Apenas o planejador offline solicita a variante com letra. */
+  experimentalIncludeLyrics?: boolean
 }): LtxDispatchPromptResult {
   const version = normalizeLtxVersion(input.workflowPreset)
-  const stored = (input.scene.ltxPrompt || input.scene.flowPrompt || '').trim()
+  const stored = input.scene.ltxPrompt.trim()
   const requested = String(input.requestedPrompt ?? '').trim()
   const category = resolveCategory(input.scene)
+  const attrs = input.scene.attributes ?? {}
+  const previous = attrs.ltxPromptProvenance as Partial<StoredLtxPromptProvenance> | undefined
+  const verifiedPrevious = previous?.engineId === LTX_DISPATCH_PROMPT_ENGINE_ID &&
+    previous.promptSha256 === sha256(stored) && typeof previous.sourceVisualPrompt === 'string'
+  const manual = Boolean(requested && requested !== stored)
+  const sourceVisualPrompt = unwrapLegacyLtxVisualPrompt(
+    manual ? requested : verifiedPrevious ? previous.sourceVisualPrompt! : stored,
+  )
   const base = {
     workflowPreset: version,
     storedPromptChars: stored.length,
+    sourceVisualPrompt,
   }
-
-  if (requested && requested !== stored) {
+  if (category === 'NARRATIVE_BROLL') {
     return {
       ...base,
-      prompt: requested,
-      source: 'manual_override',
-      engineId: null,
-      mode: null,
-      activeVocalWindows: null,
-      vocalRestWindows: null,
-      vocalIntervals: [],
-      promptChars: requested.length,
-    }
-  }
-
-  if (!stored || category === 'NARRATIVE_BROLL') {
-    return {
-      ...base,
-      prompt: stored,
+      prompt: '',
       source: 'stored_without_performance_data',
       engineId: null,
       mode: null,
       activeVocalWindows: null,
       vocalRestWindows: null,
       vocalIntervals: [],
-      promptChars: stored.length,
+      vocalActivity: 'unknown',
+      confirmedVocalRestIntervals: [],
+      lyricsIncluded: false,
+      promptSha256: sha256(''),
+      inputSha256: sha256(category),
+      promptChars: 0,
     }
   }
-
-  if (!ltxPromptNeedsPerformanceSpecialization(stored, category)) {
-    return {
-      ...base,
-      prompt: stored,
-      source: 'stored_specialized',
-      engineId: LTX_DISPATCH_PROMPT_ENGINE_ID,
-      mode: null,
-      activeVocalWindows: null,
-      vocalRestWindows: null,
-      vocalIntervals: [],
-      promptChars: stored.length,
-    }
-  }
-
-  const attrs = input.scene.attributes ?? {}
-  const genDur = Math.max(0.5, input.scene.genEndSec - input.scene.genStartSec)
   const participants = strList(attrs.participants)
   const instruments = strList(attrs.instruments)
-  const lyricExcerpt = str(attrs.lyricExcerpt) || str(attrs.songExcerpt)
+  const alignedExcerpt = input.captions.filter((c) => c.start < input.scene.genEndSec && c.end > input.scene.genStartSec)
+    .map((c) => c.text.trim()).filter(Boolean).join(' / ')
+  const fullyContainedExcerpt = input.captions.filter((c) => c.start >= input.scene.genStartSec && c.end <= input.scene.genEndSec)
+    .map((c) => c.text.trim()).filter(Boolean).join(' / ')
+  const lyricExcerpt = alignedExcerpt || str(attrs.lyricExcerpt) || str(attrs.songExcerpt)
+  const { vocalIntervals, confirmedVocalRestIntervals, vocalActivity, representativeCut } = vocalEvidenceForWindow({
+    ...input, startSec: input.scene.genStartSec, endSec: input.scene.genEndSec,
+  })
   const mode = inferLtxPerformanceMode({
     category,
     intervalClass: (input.scene.intervalClass || null) as AiStudioIntervalClass | null,
     instruments,
     participants,
     lyricExcerpt,
+    vocalActivity,
+    vocalIntervals,
+    musicalSection: str(attrs.musicalSection) || representativeCut?.section,
+    vocalSubtype: str(attrs.vocalSubtype) || representativeCut?.subtype,
   })
-  const vocalIntervals =
-    category === 'VOCAL_PERFORMANCE'
-      ? relativeVocalIntervalsForWindow(input.captions, input.scene.genStartSec, input.scene.genEndSec)
-      : []
   const intensityRaw = str(attrs.emotionalIntensity)
-  const specialized = buildSpecializedLtxPerformancePrompt({
+  const promptInput: Parameters<typeof buildSpecializedLtxPerformancePrompt>[0] = {
     mode,
     workflowPreset: version,
-    baseVisualPrompt: stored,
-    vocalIntervals,
-    generationDurationSec: genDur,
+    baseVisualPrompt: sourceVisualPrompt,
+    vocalIntervals: category === 'VOCAL_PERFORMANCE' ? vocalIntervals : [],
+    confirmedVocalRestIntervals,
+    generationDurationSec: Math.max(0.5, input.scene.genEndSec - input.scene.genStartSec),
     intensity: INTENSITIES.has(intensityRaw) ? (intensityRaw as StoryboardEmotionalIntensity) : undefined,
     emotion: str(attrs.emotionalExpression) || undefined,
     cameraMotion: str(attrs.cameraMotion) || undefined,
     bodyMotion: str(attrs.bodyMotion) || undefined,
+    framing: str(attrs.framing) || undefined,
+    cameraAngle: str(attrs.cameraAngle) || undefined,
+    focalLength: str(attrs.focalLength) || undefined,
+    lighting: str(attrs.lighting) || undefined,
     performerName: participants[0] ?? input.fallbackPerformerName ?? null,
     partnerPerformerName: participants[1] ?? null,
     instrumentName: instruments[0] ?? null,
     lyricExcerpt,
-    experimentalIncludeLyrics: false,
-  })
+    experimentalLyricsText: fullyContainedExcerpt,
+    experimentalIncludeLyrics: category === 'VOCAL_PERFORMANCE' && input.experimentalIncludeLyrics === true && Boolean(fullyContainedExcerpt),
+  }
+  const inputSha256 = sha256(JSON.stringify({
+    engineId: LTX_DISPATCH_PROMPT_ENGINE_ID, genStartSec: input.scene.genStartSec, genEndSec: input.scene.genEndSec,
+    category, vocalActivity, promptInput,
+  }))
+  const specialized = buildSpecializedLtxPerformancePrompt(promptInput)
+  const promptSha256 = sha256(specialized.prompt)
+  const source: LtxDispatchPromptSource = manual ? 'manual_override'
+    : verifiedPrevious && previous.inputSha256 === inputSha256 && previous.promptSha256 === promptSha256
+      ? 'stored_specialized'
+      : 'specialized_at_dispatch'
   return {
     ...base,
     prompt: specialized.prompt,
-    source: 'specialized_at_dispatch',
+    source,
     engineId: LTX_DISPATCH_PROMPT_ENGINE_ID,
-    mode,
-    activeVocalWindows: specialized.activeVocalWindows,
-    vocalRestWindows: specialized.vocalRestWindows || null,
-    vocalIntervals,
+    mode: specialized.mode,
+    activeVocalWindows: specialized.activeVocalWindows || null,
+    vocalRestWindows: specialized.confirmedVocalRestWindows || specialized.vocalRestWindows || null,
+    vocalIntervals: promptInput.vocalIntervals ?? [],
+    confirmedVocalRestIntervals,
+    vocalActivity,
+    lyricsIncluded: specialized.lyricsIncluded,
+    inputSha256,
+    promptSha256,
     promptChars: specialized.prompt.length,
   }
 }
 
-/** Registro compacto gravado no asset (`qcReport.promptProvenance`) para auditoria do payload enviado. */
+/** Permite reconstituir o mesmo prompt ou recompilá-lo da origem se janelas/preset mudarem. */
 export function ltxPromptProvenance(result: LtxDispatchPromptResult): Record<string, unknown> {
   return {
     source: result.source,
@@ -231,7 +289,13 @@ export function ltxPromptProvenance(result: LtxDispatchPromptResult): Record<str
     activeVocalWindows: result.activeVocalWindows,
     vocalRestWindows: result.vocalRestWindows,
     vocalIntervalCount: result.vocalIntervals.length,
-    lyricsIncluded: false,
+    vocalIntervals: result.vocalIntervals,
+    confirmedVocalRestIntervals: result.confirmedVocalRestIntervals,
+    vocalActivity: result.vocalActivity,
+    lyricsIncluded: result.lyricsIncluded,
+    sourceVisualPrompt: result.sourceVisualPrompt,
+    promptSha256: result.promptSha256,
+    inputSha256: result.inputSha256,
     storedPromptChars: result.storedPromptChars,
     promptChars: result.promptChars,
   }
