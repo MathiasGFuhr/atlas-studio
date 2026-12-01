@@ -137,16 +137,24 @@ export function listOperationalLtxVersions(): LtxVersionCatalogEntry[] {
 
 /**
  * Valida explicitamente a escolha LTX de uma nova produção (sem fallback silencioso para outra versão).
+ * Aceita também slugs legados inequívocos da própria versão (ex.: `ltx23_rtx_pro_4500` → `ltx-2.3`),
+ * preservando retrocompatibilidade sem jamais trocar 2.3 por 2.5 ou vice-versa.
  */
 export function assertSupportedLtxPreset(raw: string | null | undefined): LtxSupportedVersion {
   if (raw == null || String(raw).trim() === '') return 'ltx-2.5'
   const clean = String(raw).trim().toLowerCase()
-  if (clean === 'ltx-2.3' || clean === 'ltx-2.5') {
-    const spec = getLtxVersionSpec(clean)
+  let resolved: LtxSupportedVersion | null = null
+  if (clean === 'ltx-2.3' || clean === 'ltx23' || clean === 'ltx_23' || /^ltx[-_]?2[._]?3[_-][a-z0-9_-]+$/.test(clean)) {
+    resolved = 'ltx-2.3'
+  } else if (clean === 'ltx-2.5' || clean === 'ltx25' || clean === 'ltx_25' || /^ltx[-_]?2[._]?5[_-][a-z0-9_-]+$/.test(clean)) {
+    resolved = 'ltx-2.5'
+  }
+  if (resolved) {
+    const spec = getLtxVersionSpec(resolved)
     if (!spec.operational) {
-      throw new Error(`LTX_VERSION_UNAVAILABLE: A versão "${clean}" não está operacional (${spec.operationalReason ?? 'integração ausente'}).`)
+      throw new Error(`LTX_VERSION_UNAVAILABLE: A versão "${resolved}" não está operacional (${spec.operationalReason ?? 'integração ausente'}).`)
     }
-    return clean
+    return resolved
   }
   throw new Error(
     `LTX_VERSION_INVALID: Versão LTX "${String(raw)}" não suportada. Escolha explicitamente "ltx-2.3" ou "ltx-2.5" (sem fallback silencioso).`,

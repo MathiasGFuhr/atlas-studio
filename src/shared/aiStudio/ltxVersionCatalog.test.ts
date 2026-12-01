@@ -34,6 +34,8 @@ describe('ltxVersionCatalog — seleção individual LTX-2.3 vs LTX-2.5 por prod
     expect(assertSupportedLtxPreset(undefined)).toBe('ltx-2.5')
     expect(assertSupportedLtxPreset('ltx-2.5')).toBe('ltx-2.5')
     expect(assertSupportedLtxPreset('ltx-2.3')).toBe('ltx-2.3')
+    expect(assertSupportedLtxPreset('ltx23_rtx_pro_4500')).toBe('ltx-2.3')
+    expect(assertSupportedLtxPreset('ltx25_blackwell')).toBe('ltx-2.5')
     expect(() => assertSupportedLtxPreset('ltx-9.9')).toThrow(/LTX_VERSION_INVALID/)
   })
 })
