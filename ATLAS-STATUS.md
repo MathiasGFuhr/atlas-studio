@@ -10,6 +10,14 @@ Atualizado: 2026-12-01 ~00:10 UTC · branch `feat/atlas-ai-studio` · baseline p
 - "Abba, Pai": lote de frames pausado desde 16:31 UTC (`FLOWPILOT_START_FAILED`), B02 em `paused_needs_intervention`. Não retomado. Nenhuma geração nova de Abba.
 - Banco de produção inalterado (sha256 `a48421f5…`).
 
+## Estado em 01/12 04:05 UTC — portão de GPU aberto (aguardando autorização)
+- Build em execução: worktree `C:\Projetos\AtlasStudio-wt-run` em `d538d11` (portão de GPU antecipado, cruz no pescoço por ângulo, QC repetido em falha de ferramenta, frames antes de vídeos Veo Lower Priority). Bundle MCP gerado e incluído no fingerprint.
+- Frames 26/27 aprovados (V04 v3 aprovado MANUALMENTE na interface às 22:39 UTC; o QC desse frame foi falha de ferramenta, por isso o plano o bloqueia). B-roll: 4/7 prontos (B01, B03, B04, B05); B02 em geração; B06/B07 nunca renderizados pelo Veo Lower Priority nesta madrugada.
+- Cotação real (RunPod, somente leitura): RTX PRO 4500 Blackwell 32 GB, US$ 0,72/h, disponibilidade MEDIUM; alternativas Blackwell Server Edition (0,72, LOW) e RTX 6000 Ada 48 GB (1,09, LOW). Network Volume `AtlasStudio-LTX25` (70 GB, EU-RO-1). Workflow LTX-2.5.
+- Lote preparado: 19 cenas (14 vocais, 5 instrumentais), 145,2 s de vídeo a gerar, 19 WAVs de geração criados em `01_Audio`. Estimativa: 12 min de provisionamento + ~76 min de renderização = ~88 min ≈ US$ 1,06 (estimativa operacional, sem teto).
+- Proposta da 1ª validação: V01 (vocal, 10,9 s) + I01 (instrumental, 5,7 s) numa única sessão; encerrar o Pod logo após (modelos ficam no Network Volume) para não cobrar durante a avaliação humana; depois o lote restante numa nova sessão.
+- Pendência: o build `npm run build` não gera `dist-electron/atlas-ai-studio-mcp.mjs` (script à parte) — incluir no build; teste dedicado da regra "frames antes de vídeos" ainda não escrito.
+
 ## Estado em 01/12 02:15 UTC — produção "A morte"
 - Beta rodando a partir da worktree limpa `C:\Projetos\AtlasStudio-wt-run` no build `30870ac` (PID 13368, depuração só 127.0.0.1:9334). Motivo: o checkout principal tem trabalho em andamento de outra sessão (Atlas LipSync QC, sem commit) — não compilar o checkout principal até ele ser commitado.
 - Referências 17/17 (identidade do cantor com porta nova: look 95, prancha 95, plano geral 90). Storyboard 27 cenas (15 vocais, 5 banda, 7 B-roll), cobertura 0–164,8 s sem lacunas.
