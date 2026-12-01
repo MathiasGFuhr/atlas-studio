@@ -1413,6 +1413,16 @@ const api = {
         cancelledCount: number
         snapshot: AiStudioIpcWorkspaceSnapshot
       }>,
+    deleteRun: (input: { runId: string; deleteDiskFolder?: boolean; deleteLinkedProject?: boolean }) =>
+      ipcRenderer.invoke(IPC.aiStudio.deleteRun, input) as Promise<{
+        deleted: boolean
+        runId: string
+        projectId: string
+        projectName: string
+        deletedLinkedProject: boolean
+        trashedDiskFolder: boolean
+        preservedArtistIdentity: true
+      }>,
     reconcileExternalJob: (input: {
       runId: string
       targetRequestId: string

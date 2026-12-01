@@ -15,6 +15,7 @@ import {
   RefreshCw,
   Search,
   Sparkles,
+  Trash2,
   UserCheck,
 } from 'lucide-react'
 import type {
@@ -30,6 +31,7 @@ import {
   StudioButton,
   StudioDropdownMenu,
   StudioEmptyState,
+  StudioModal,
   StudioProgressBar,
   StudioSegmentedControl,
   StudioStatusBadge,
@@ -98,6 +100,9 @@ export function StudioHubView({
   const [query, setQuery] = useState('')
   const [wizardOpen, setWizardOpen] = useState(false)
   const [busyRunId, setBusyRunId] = useState<string | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<AiStudioIpcRunSummary | null>(null)
+  const [deleteDiskFolder, setDeleteDiskFolder] = useState(false)
+  const [deletingRun, setDeletingRun] = useState(false)
   const [artistsMap, setArtistsMap] = useState<Record<string, ArtistIdentitySummaryCard>>({})
   const [enrichedByRun, setEnrichedByRun] = useState<Record<string, EnrichedRunMeta>>(() => {
     const init: Record<string, EnrichedRunMeta> = {}
@@ -278,6 +283,35 @@ export function StudioHubView({
     }
   }
 
+  async function handleConfirmDelete() {
+    if (!deleteTarget) return
+    setDeletingRun(true)
+    try {
+      const res = await api.aiStudio.deleteRun({
+        runId: deleteTarget.run.id,
+        deleteDiskFolder,
+      })
+      enrichedCache.delete(deleteTarget.run.id)
+      setEnrichedByRun((prev) => {
+        const next = { ...prev }
+        delete next[deleteTarget.run.id]
+        return next
+      })
+      setDeleteTarget(null)
+      setDeleteDiskFolder(false)
+      onNotify(
+        res.trashedDiskFolder
+          ? `Produção "${res.projectName}" excluída e pasta local enviada para a Lixeira.`
+          : `Produção "${res.projectName}" excluída (arquivos em disco e identidade do artista preservados).`,
+      )
+      onRefresh()
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setDeletingRun(false)
+    }
+  }
+
   function buildSecondaryItems(item: AiStudioIpcRunSummary) {
     const isPaused = item.run.productionState === 'paused'
     const canPauseOrResume =
@@ -365,16 +399,27 @@ export function StudioHubView({
             },
           ]
         : []),
+      {
+        id: 'delete-run',
+        label: 'Excluir produção',
+        icon: <Trash2 className="h-3.5 w-3.5" />,
+        danger: true,
+        disabled: busyRunId === item.run.id,
+        onSelect: () => {
+          setDeleteDiskFolder(false)
+          setDeleteTarget(item)
+        },
+      },
     ]
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-[1600px] min-w-0 flex-col gap-5 px-5 pb-20 pt-5 lg:px-7">
+    <div className="mx-auto flex w-full max-w-[1600px] min-w-0 flex-col gap-4 px-3 pb-20 pt-4 sm:gap-5 sm:px-5 sm:pt-5 lg:px-7">
       {/* Cabeçalho principal */}
-      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-border-soft pb-4">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2.5">
-            <h1 className="text-xl font-semibold tracking-tight text-text">Clipe com IA</h1>
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border-soft pb-4 sm:gap-4">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-lg font-semibold tracking-tight text-text sm:text-xl">Clipe com IA</h1>
             {hub?.activeProfile?.isIsolated ? (
               <span
                 title={`Perfil isolado: ${hub.activeProfile.databasePath}`}
@@ -430,7 +475,7 @@ export function StudioHubView({
       </header>
 
       {/* Resumo de fila contínua / estado operacional */}
-      <section className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+      <section className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,140px),1fr))] gap-2.5">
         {(
           [
             ['in_progress', 'Em andamento', bucketCounts.in_progress, 'text-accent'],
@@ -463,16 +508,16 @@ export function StudioHubView({
       </section>
 
       {/* Barra de pesquisa, filtros, ordenação e alternância Grade/Lista */}
-      <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border-soft bg-card px-3.5 py-2.5">
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2.5">
-          <div className="relative min-w-[200px] flex-1 max-w-sm">
+      <section className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-border-soft bg-card px-3 py-2.5 sm:gap-3 sm:px-3.5">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 sm:gap-2.5">
+          <div className="relative min-w-[180px] flex-1 sm:max-w-sm">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-2" />
             <input
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Pesquisar música ou artista..."
-              className="h-8 w-full rounded-lg border border-border-soft bg-input pl-8 pr-3 text-xs text-text placeholder:text-muted-2 focus:border-accent"
+              className="h-8 w-full min-w-0 rounded-lg border border-border-soft bg-input pl-8 pr-3 text-xs text-text placeholder:text-muted-2 focus:border-accent"
             />
           </div>
 
@@ -480,7 +525,7 @@ export function StudioHubView({
             aria-label="Filtrar por artista"
             value={artistFilter}
             onChange={(e) => setArtistFilter(e.target.value)}
-            className="h-8 rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text focus:border-accent"
+            className="h-8 min-w-0 max-w-full flex-1 rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text focus:border-accent sm:flex-initial"
           >
             <option value="all">Todos os artistas</option>
             {artistOptions.map(([id, name]) => (
@@ -494,7 +539,7 @@ export function StudioHubView({
             aria-label="Filtrar por status"
             value={bucket}
             onChange={(e) => setBucket(e.target.value as HubStatusBucket)}
-            className="h-8 rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text focus:border-accent"
+            className="h-8 min-w-0 max-w-full flex-1 rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text focus:border-accent sm:flex-initial"
           >
             {BUCKET_OPTIONS.map((opt) => (
               <option key={opt.id} value={opt.id}>
@@ -507,7 +552,7 @@ export function StudioHubView({
             aria-label="Ordenar produções"
             value={sortMode}
             onChange={(e) => setSortMode(e.target.value as SortMode)}
-            className="h-8 rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text focus:border-accent"
+            className="h-8 min-w-0 max-w-full flex-1 rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text focus:border-accent sm:flex-initial"
           >
             <option value="recent">Mais recentes</option>
             <option value="name">Nome (A–Z)</option>
@@ -531,7 +576,7 @@ export function StudioHubView({
 
       {/* Lista / Grade de produções */}
       {loading && runs.length === 0 ? (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,300px),1fr))] gap-4">
           {[1, 2, 3].map((k) => (
             <div
               key={k}
@@ -573,7 +618,7 @@ export function StudioHubView({
           }
         />
       ) : viewMode === 'grid' ? (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,300px),1fr))] gap-4">
           {filteredRuns.map((item) => {
             const stateMeta = translateProductionState(item.run.productionState)
             const enriched = enrichedByRun[item.run.id]
@@ -583,7 +628,8 @@ export function StudioHubView({
               artistCard?.primaryOfficialImagePath ??
               artistCard?.permanentCharacterSheetPath ??
               null
-            const progressPct = enriched?.overallPercent ?? estimateHubRunProgress(item)
+            const progressPct =
+              item.progress?.overallPercent ?? enriched?.overallPercent ?? estimateHubRunProgress(item)
             const isActive = item.activeJobsCount > 0 || stateMeta.tone === 'active'
             const elapsed = formatElapsedFromIso(item.run.createdAt, item.run.updatedAt, isActive)
             const credits = item.consumption?.flowCreditsConsumed ?? 0
@@ -595,10 +641,10 @@ export function StudioHubView({
               <article
                 key={item.run.id}
                 onClick={() => onOpenRun(item.run.id)}
-                className="group flex cursor-pointer flex-col overflow-hidden rounded-xl border border-border-soft bg-card shadow-card transition-colors duration-150 hover:border-border-strong hover:bg-elevated/40"
+                className="group flex min-w-0 cursor-pointer flex-col rounded-xl border border-border-soft bg-card shadow-card transition-colors duration-150 hover:border-border-strong hover:bg-elevated/40"
               >
                 {/* Capa / Thumbnail */}
-                <div className="relative aspect-[16/9] w-full overflow-hidden border-b border-border-soft bg-topbar">
+                <div className="relative aspect-[16/9] w-full overflow-hidden rounded-t-xl border-b border-border-soft bg-topbar">
                   {thumbPath ? (
                     <LocalImageThumb
                       filePath={thumbPath}
@@ -629,7 +675,7 @@ export function StudioHubView({
                 </div>
 
                 {/* Corpo do card */}
-                <div className="flex flex-1 flex-col gap-3 p-4">
+                <div className="flex min-w-0 flex-1 flex-col gap-3 p-3.5 sm:p-4">
                   <div className="min-w-0">
                     <h2 className="truncate text-[14px] font-semibold text-text group-hover:text-accent transition-colors">
                       {item.projectName}
@@ -684,13 +730,13 @@ export function StudioHubView({
                     </div>
                   ) : null}
 
-                  {/* Métricas operacionais compactas */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-soft pt-2.5 text-[11px] text-muted">
-                    <span className="inline-flex items-center gap-1 tabular-nums">
+                  {/* Métricas operacionais compactas (quebram linha com elegância sem cortar borda direita) */}
+                  <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-border-soft pt-2.5 text-[11px] text-muted">
+                    <span className="inline-flex shrink-0 items-center gap-1 tabular-nums">
                       <Clock className="h-3 w-3 text-muted-2" />
                       {elapsed}
                     </span>
-                    <span className="truncate tabular-nums text-muted-2">
+                    <span className="min-w-0 break-words text-right tabular-nums text-muted-2">
                       {formatCredits(credits)}
                       {imagesCount > 0 ? ` · ${imagesCount} img` : ''}
                       {videosCount > 0 ? ` · ${videosCount} víd` : ''}
@@ -719,18 +765,18 @@ export function StudioHubView({
                   ) : null}
 
                   {/* Ações */}
-                  <div className="mt-auto flex items-center justify-between gap-2 pt-1">
+                  <div className="mt-auto flex min-w-0 items-center justify-between gap-2 pt-1">
                     <StudioButton
                       variant="primary"
                       size="sm"
-                      className="flex-1"
+                      className="min-w-0 flex-1"
                       onClick={(e) => {
                         e.stopPropagation()
                         onOpenRun(item.run.id)
                       }}
                     >
-                      Abrir produção
-                      <ArrowUpRight className="h-3.5 w-3.5" />
+                      <span className="truncate">Abrir produção</span>
+                      <ArrowUpRight className="h-3.5 w-3.5 shrink-0" />
                     </StudioButton>
                     <StudioDropdownMenu items={buildSecondaryItems(item)} />
                   </div>
@@ -740,19 +786,19 @@ export function StudioHubView({
           })}
         </div>
       ) : (
-        /* Visualização em lista densa (estilo gerenciador profissional desktop) */
-        <div className="overflow-hidden rounded-xl border border-border-soft bg-card shadow-card">
+        /* Visualização em lista densa (responsiva em telas menores) */
+        <div className="min-w-0 overflow-hidden rounded-xl border border-border-soft bg-card shadow-card">
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[780px] border-collapse text-left text-xs">
+            <table className="w-full min-w-[620px] border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-border-soft bg-topbar text-[11px] font-medium text-muted">
-                  <th className="px-4 py-2.5">Produção</th>
+                  <th className="px-3 py-2.5 sm:px-4">Produção</th>
                   <th className="px-3 py-2.5">Status</th>
                   <th className="px-3 py-2.5">Progresso</th>
-                  <th className="px-3 py-2.5">Duração</th>
-                  <th className="px-3 py-2.5">Decorrido</th>
-                  <th className="px-3 py-2.5">Recursos</th>
-                  <th className="px-4 py-2.5 text-right">Ações</th>
+                  <th className="hidden px-3 py-2.5 md:table-cell">Duração</th>
+                  <th className="hidden px-3 py-2.5 lg:table-cell">Decorrido</th>
+                  <th className="hidden px-3 py-2.5 xl:table-cell">Recursos</th>
+                  <th className="px-3 py-2.5 text-right sm:px-4">Ações</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border-soft">
@@ -765,7 +811,8 @@ export function StudioHubView({
                     artistCard?.primaryOfficialImagePath ??
                     artistCard?.permanentCharacterSheetPath ??
                     null
-                  const progressPct = enriched?.overallPercent ?? estimateHubRunProgress(item)
+                  const progressPct =
+                    item.progress?.overallPercent ?? enriched?.overallPercent ?? estimateHubRunProgress(item)
                   const isActive = item.activeJobsCount > 0 || stateMeta.tone === 'active'
                   const elapsed = formatElapsedFromIso(item.run.createdAt, item.run.updatedAt, isActive)
                   const credits = item.consumption?.flowCreditsConsumed ?? 0
@@ -777,8 +824,8 @@ export function StudioHubView({
                       onClick={() => onOpenRun(item.run.id)}
                       className="cursor-pointer transition-colors hover:bg-hover/40"
                     >
-                      <td className="px-4 py-3">
-                        <div className="flex items-center gap-3">
+                      <td className="max-w-[260px] px-3 py-3 sm:px-4">
+                        <div className="flex min-w-0 items-center gap-3">
                           <div className="h-10 w-16 shrink-0 overflow-hidden rounded-md border border-border-soft bg-topbar">
                             {thumbPath ? (
                               <LocalImageThumb
@@ -797,7 +844,7 @@ export function StudioHubView({
                             <div className="truncate font-semibold text-text">{item.projectName}</div>
                             <div className="truncate text-[11px] text-muted">
                               {item.artistName || 'Sem artista'} ·{' '}
-                              {enriched?.currentStageDetail || stateMeta.shortLabel}
+                              {item.progress?.stageSummary || enriched?.currentStageDetail || stateMeta.shortLabel}
                             </div>
                           </div>
                         </div>
@@ -810,7 +857,7 @@ export function StudioHubView({
                           compact
                         />
                       </td>
-                      <td className="w-40 px-3 py-3">
+                      <td className="w-36 px-3 py-3">
                         <StudioProgressBar
                           percent={progressPct}
                           tone={stateMeta.tone === 'danger' ? 'danger' : 'active'}
@@ -818,11 +865,11 @@ export function StudioHubView({
                           valueLabel={`${progressPct}%`}
                         />
                       </td>
-                      <td className="px-3 py-3 tabular-nums text-muted">
+                      <td className="hidden px-3 py-3 tabular-nums text-muted md:table-cell">
                         {item.trackDurationSec ? formatTimecode(item.trackDurationSec) : '—'}
                       </td>
-                      <td className="px-3 py-3 tabular-nums text-muted">{elapsed}</td>
-                      <td className="px-3 py-3 tabular-nums text-muted">
+                      <td className="hidden px-3 py-3 tabular-nums text-muted lg:table-cell">{elapsed}</td>
+                      <td className="hidden px-3 py-3 tabular-nums text-muted xl:table-cell">
                         <div>{formatCredits(credits)}</div>
                         <div className="text-[10px] text-muted-2">
                           {item.consumption?.imagesGeneratedCount ?? 0} img ·{' '}
@@ -830,7 +877,7 @@ export function StudioHubView({
                           {runpodUsd > 0 ? ` · ${formatUsd(runpodUsd)}` : ''}
                         </div>
                       </td>
-                      <td className="px-4 py-3 text-right">
+                      <td className="px-3 py-3 text-right sm:px-4">
                         <div className="inline-flex items-center gap-1.5">
                           <StudioButton
                             variant="secondary"
@@ -865,6 +912,75 @@ export function StudioHubView({
         }}
         onNotify={onNotify}
       />
+
+      {/* Modal de confirmação segura para exclusão de produção */}
+      <StudioModal
+        open={Boolean(deleteTarget)}
+        testId="modal-delete-production"
+        maxWidth="max-w-lg"
+        title="Excluir produção"
+        subtitle={
+          deleteTarget
+            ? `${deleteTarget.projectName}${deleteTarget.artistName ? ` · ${deleteTarget.artistName}` : ''}`
+            : undefined
+        }
+        onClose={() => {
+          if (!deletingRun) setDeleteTarget(null)
+        }}
+        footer={
+          <div className="flex w-full flex-wrap items-center justify-end gap-2">
+            <StudioButton
+              variant="secondary"
+              size="sm"
+              disabled={deletingRun}
+              onClick={() => setDeleteTarget(null)}
+            >
+              Cancelar
+            </StudioButton>
+            <StudioButton
+              variant="danger"
+              size="sm"
+              testId="btn-confirm-delete-production"
+              loading={deletingRun}
+              onClick={() => void handleConfirmDelete()}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Excluir produção
+            </StudioButton>
+          </div>
+        }
+      >
+        {deleteTarget ? (
+          <div className="space-y-3.5 text-xs text-muted">
+            <p className="leading-relaxed text-text">
+              Esta ação remove a produção <strong>{deleteTarget.projectName}</strong> da Central de Produções,
+              incluindo seus conceitos, storyboard, filas pendentes e histórico no banco local.
+            </p>
+            <div className="rounded-lg border border-border-soft bg-elevated/60 p-3 text-[11px] leading-relaxed">
+              <strong className="text-text">Preservado com segurança:</strong> a identidade permanente do artista
+              (CharacterSheet, BandSheet e perfil do canal) <strong>nunca</strong> é excluída.
+            </div>
+            {deleteTarget.projectFolderPath ? (
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border-soft bg-input/60 p-3">
+                <input
+                  type="checkbox"
+                  checked={deleteDiskFolder}
+                  onChange={(e) => setDeleteDiskFolder(e.target.checked)}
+                  className="mt-0.5 h-3.5 w-3.5 accent-danger"
+                />
+                <span className="min-w-0 flex-1 space-y-1">
+                  <span className="block font-medium text-text">
+                    Também enviar a pasta local desta produção para a Lixeira
+                  </span>
+                  <span className="block break-all text-[11px] text-muted-2">
+                    {deleteTarget.projectFolderPath}
+                  </span>
+                </span>
+              </label>
+            ) : null}
+          </div>
+        ) : null}
+      </StudioModal>
     </div>
   )
 }

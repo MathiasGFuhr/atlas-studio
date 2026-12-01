@@ -5000,6 +5000,168 @@ export class AiStudioProductionOrchestrator {
     return { cancelledCount, snapshot: this.getWorkspaceSnapshot(runId, ownerUserId) }
   }
 
+  /**
+   * Exclui com segurança uma produção (`runId`) do banco local, cancelando filas pendentes e preservando
+   * integralmente identidades permanentes do artista (`CharacterSheet`/`BandSheet`).
+   * - Bloqueia exclusão caso haja um lote ComfyUI/GPU ativo em execução para esta produção (proteção contra Pod órfão).
+   * - Por padrão mantém os arquivos locais em disco intactos (`deleteDiskFolder = false`).
+   * - Quando o usuário solicita explicitamente `deleteDiskFolder: true`, valida guardas rígidos de caminho e envia
+   *   a pasta para a Lixeira do sistema (`shell.trashItem`), jamais usando exclusão irreversível.
+   */
+  async deleteProductionRun(
+    runId: string,
+    ownerUserId: string,
+    opts: {
+      deleteDiskFolder?: boolean
+      deleteLinkedProject?: boolean
+      trashFolder?: (targetPath: string) => Promise<void>
+    } = {},
+  ): Promise<{
+    deleted: boolean
+    runId: string
+    projectId: string
+    projectName: string
+    deletedLinkedProject: boolean
+    trashedDiskFolder: boolean
+    preservedArtistIdentity: true
+  }> {
+    const run = this.assertRunAccess(runId, ownerUserId)
+    const comfySnap = this.comfyCoordinator.getSnapshot()
+    if (comfySnap.running && comfySnap.activeRunId === runId) {
+      throw new Error(
+        'Não é possível excluir enquanto esta produção está renderizando ativamente em uma GPU ComfyUI/RunPod. Aguarde o término do lote ou cancele a GPU antes de excluir.',
+      )
+    }
+
+    const project = projectRepository.get(run.projectId)
+    const projectName = project?.name ?? run.projectId
+    const folderPath = project?.projectFolderPath?.trim() ? path.resolve(project.projectFolderPath) : null
+
+    // Cancela lotes locais e tarefas enfileiradas desta produção antes da remoção
+    try {
+      this.referenceBatchService.cancelBatch(runId, ownerUserId)
+    } catch {
+      /* sem lote de referências ativo */
+    }
+    try {
+      this.sceneFrameBatchService.cancelBatch(runId, ownerUserId)
+    } catch {
+      /* sem lote de frames ativo */
+    }
+    this.flowGovernor.pauseRun(runId)
+    this.comfyCoordinator.pauseRun(runId)
+    for (const item of comfySnap.items) {
+      if (item.runId === runId && (item.status === 'queued' || item.status === 'paused' || item.status === 'waiting_retry')) {
+        this.comfyCoordinator.cancelItem(item.id)
+      }
+    }
+    for (const q of Object.keys(this.queues) as ProviderQueueKind[]) {
+      for (const task of this.queues[q]) {
+        if (task.runId === runId) task.cancelled = true
+      }
+      this.queues[q] = this.queues[q].filter((t) => t.runId !== runId)
+    }
+    const timer = this.autonomousAdvanceTimers.get(runId)
+    if (timer) {
+      clearTimeout(timer)
+      this.autonomousAdvanceTimers.delete(runId)
+    }
+
+    const cascade = aiStudioRepository.deleteRunCascade(runId, ownerUserId)
+    if (!cascade.deleted) {
+      throw new Error('Produção não encontrada ou sem permissão para exclusão.')
+    }
+
+    let deletedLinkedProject = false
+    if (cascade.remainingProjectRuns === 0 && opts.deleteLinkedProject !== false) {
+      if (cascade.editorProjectId) {
+        try {
+          editorRepository.removeProject(cascade.editorProjectId)
+        } catch {
+          /* editor já removido */
+        }
+      }
+      try {
+        deletedLinkedProject = projectRepository.remove(run.projectId)
+      } catch {
+        deletedLinkedProject = false
+      }
+    }
+
+    let trashedDiskFolder = false
+    if (opts.deleteDiskFolder && folderPath && fs.existsSync(folderPath)) {
+      const normalized = path.resolve(folderPath).toLowerCase()
+      const segments = normalized.split(path.sep).filter(Boolean)
+      const protectedDirs = [
+        path.resolve(process.cwd()).toLowerCase(),
+        path.resolve(path.dirname(getDatabasePath())).toLowerCase(),
+        'c:\\projetos',
+        'c:\\projetos\\atlasstudio',
+        'c:\\projetos\\atlasstudio-piloto',
+        'c:\\projetos\\flowpilot-v015',
+      ]
+      const artistProfiles = aiStudioRepository.listAllArtistProfiles(ownerUserId)
+      const containsPermanentIdentity = artistProfiles.some((p) => {
+        const paths = [p.primaryOfficialImagePath, p.permanentCharacterSheetPath, p.permanentBandSheetPath].filter(Boolean) as string[]
+        return paths.some((img) => path.resolve(img).toLowerCase().startsWith(`${normalized}${path.sep}`))
+      })
+
+      const isSafe =
+        fs.statSync(folderPath).isDirectory() &&
+        segments.length >= 3 &&
+        !protectedDirs.some((pd) => normalized === pd || pd.startsWith(`${normalized}${path.sep}`)) &&
+        !containsPermanentIdentity
+
+      if (isSafe) {
+        try {
+          if (opts.trashFolder) {
+            await opts.trashFolder(folderPath)
+            trashedDiskFolder = true
+          } else {
+            const electronMod = await import('electron').catch(() => null)
+            if (electronMod?.shell?.trashItem) {
+              await electronMod.shell.trashItem(folderPath)
+              trashedDiskFolder = true
+            }
+          }
+        } catch (err) {
+          logger.warn('ai_studio.delete_run.trash_folder_failed', {
+            runId,
+            folderPath,
+            error: err instanceof Error ? err.message : String(err),
+          })
+        }
+      } else {
+        logger.warn('ai_studio.delete_run.trash_folder_blocked_safety', {
+          runId,
+          folderPath,
+          containsPermanentIdentity,
+        })
+      }
+    }
+
+    this.flowGovernor.resumeRun(runId)
+    this.comfyCoordinator.resumeRun(runId)
+    logger.info('ai_studio.run.deleted', {
+      runId,
+      projectId: run.projectId,
+      projectName,
+      deletedLinkedProject,
+      trashedDiskFolder,
+    })
+    this.emitRunUpdated(runId, ownerUserId, 'deleted')
+
+    return {
+      deleted: true,
+      runId,
+      projectId: run.projectId,
+      projectName,
+      deletedLinkedProject,
+      trashedDiskFolder,
+      preservedArtistIdentity: true,
+    }
+  }
+
   /** Estado global da fábrica multiprojeto (governador Flow + fila persistente ComfyUI/RunPod + tempos por etapa + autonomia do runtime). */
   getFactoryStatus(): {
     flowGovernor: ReturnType<FlowDispatchGovernor['getSnapshot']>
