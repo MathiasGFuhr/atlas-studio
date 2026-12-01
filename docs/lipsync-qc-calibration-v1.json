@@ -1,0 +1,1917 @@
+{
+  "report": {
+    "profileId": "ltx25-singing-v1",
+    "thresholds": {
+      "vocalDynamicRangeDb": 20,
+      "vocalAbsoluteFloorDb": -50,
+      "vocalGapFillSec": 0.3,
+      "minPauseSec": 0.6,
+      "minFaceCoverageInVocal": 0.6,
+      "minEvaluableVocalSec": 1.5,
+      "searchOffsetFrames": 15,
+      "minGlobalProminence": 0.1,
+      "baselineOffsetFrames": 2,
+      "offsetToleranceFrames": 2,
+      "minWindowProminence": 0.15,
+      "maxUnmatchedWindowFraction": 0.75,
+      "partialSyncWarnUnmatchedFraction": 0.5,
+      "strongVocalRangeDb": 12,
+      "closedMouthLipGapP90": 0.02,
+      "minClosedMouthSec": 1,
+      "frozenMouthLipGapRange": 0.02,
+      "frozenMouthJawOpenRange": 0.02,
+      "minFrozenMouthSec": 1.5,
+      "pauseMotionLipGapRange": 0.15
+    },
+    "calibration": {
+      "set": "calibration",
+      "total": 70,
+      "approvalsCorrect": 8,
+      "rejectionsCorrect": 62,
+      "falseApprovals": 0,
+      "falseRejections": 0,
+      "approvalPrecision": 1,
+      "rejectionPrecision": 1,
+      "inconclusiveRate": 0
+    },
+    "validation": {
+      "set": "validation",
+      "total": 24,
+      "approvalsCorrect": 3,
+      "rejectionsCorrect": 18,
+      "falseApprovals": 0,
+      "falseRejections": 0,
+      "approvalPrecision": 1,
+      "rejectionPrecision": 1,
+      "inconclusiveRate": 0.125
+    },
+    "offsetEstimationErrorMs": {
+      "n": 26,
+      "meanAbs": 10.76923076923077,
+      "max": 20
+    },
+    "cpuSecondsPerVideoSecond": {
+      "mean": 6.621200534427856,
+      "max": 27.036478745854687
+    },
+    "borderline": [
+      {
+        "id": "abba-V01-v1",
+        "status": "rejected",
+        "peak": 5
+      },
+      {
+        "id": "abba-V02-v1",
+        "status": "approved",
+        "peak": 4
+      }
+    ],
+    "unverifiedOriginals": [
+      {
+        "id": "abba-V03-v1",
+        "status": "rejected",
+        "codes": [
+          "NO_AUDIOVISUAL_CORRESPONDENCE"
+        ]
+      },
+      {
+        "id": "abba-V05-v1",
+        "status": "rejected",
+        "codes": [
+          "NO_AUDIOVISUAL_CORRESPONDENCE"
+        ]
+      },
+      {
+        "id": "abba-V09-v1",
+        "status": "rejected",
+        "codes": [
+          "MOUTH_CLOSED_WHILE_SINGING",
+          "MOUTH_FROZEN_WHILE_SINGING",
+          "NO_AUDIOVISUAL_CORRESPONDENCE"
+        ]
+      },
+      {
+        "id": "abba-V10-v1",
+        "status": "rejected",
+        "codes": [
+          "MOUTH_CLOSED_WHILE_SINGING",
+          "NO_AUDIOVISUAL_CORRESPONDENCE"
+        ]
+      }
+    ]
+  },
+  "rows": [
+    {
+      "id": "abba-V01-v1",
+      "set": "calibration",
+      "variant": "correct",
+      "expected": "approve",
+      "status": "approved",
+      "codes": [],
+      "prominence": 0.3,
+      "peakOffset": 2,
+      "matched": 0.632,
+      "faceCov": 0.729,
+      "lipP90": 0.147,
+      "windows": 19,
+      "cpuSec": 33.25,
+      "durationSec": 6.62
+    },
+    {
+      "id": "abba-V01-v1",
+      "set": "calibration",
+      "variant": "frozen_mouth",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "MOUTH_FROZEN_WHILE_SINGING",
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.028,
+      "peakOffset": -14,
+      "matched": 0.03,
+      "faceCov": 1,
+      "lipP90": 0.035,
+      "windows": 33,
+      "cpuSec": 51.16,
+      "durationSec": 6.62
+    },
+    {
+      "id": "abba-V01-v1",
+      "set": "calibration",
+      "variant": "other_scene",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.041,
+      "peakOffset": 8,
+      "matched": 0.048,
+      "faceCov": 0.737,
+      "lipP90": 0.186,
+      "windows": 21,
+      "cpuSec": 26.76,
+      "durationSec": 6.71
+    },
+    {
+      "id": "abba-V01-v1",
+      "set": "calibration",
+      "variant": "shift-200",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "LIPS_LATE"
+      ],
+      "prominence": 0.35,
+      "peakOffset": -3,
+      "matched": 0.059,
+      "faceCov": 0.705,
+      "lipP90": 0.137,
+      "windows": 17,
+      "cpuSec": 34.13,
+      "durationSec": 6.42
+    },
+    {
+      "id": "abba-V01-v1",
+      "set": "calibration",
+      "variant": "shift-500",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "LIPS_LATE"
+      ],
+      "prominence": 0.378,
+      "peakOffset": -10,
+      "matched": 0,
+      "faceCov": 0.659,
+      "lipP90": 0.147,
+      "windows": 14,
+      "cpuSec": 23.7,
+      "durationSec": 6.12
+    },
+    {
+      "id": "abba-V01-v1",
+      "set": "calibration",
+      "variant": "shift+100",
+      "expected": "borderline",
+      "status": "rejected",
+      "codes": [
+        "LIPS_EARLY"
+      ],
+      "prominence": 0.298,
+      "peakOffset": 5,
+      "matched": 0.25,
+      "faceCov": 0.748,
+      "lipP90": 0.156,
+      "windows": 20,
+      "cpuSec": 28.48,
+      "durationSec": 6.71
+    },
+    {
+      "id": "abba-V01-v1",
+      "set": "calibration",
+      "variant": "shift+1000",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "LIPS_LATE"
+      ],
+      "prominence": 0.183,
+      "peakOffset": -3,
+      "matched": 0.176,
+      "faceCov": 0.744,
+      "lipP90": 0.149,
+      "windows": 17,
+      "cpuSec": 26.85,
+      "durationSec": 6.71
+    },
+    {
+      "id": "abba-V01-v1",
+      "set": "calibration",
+      "variant": "shift+200",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "LIPS_EARLY"
+      ],
+      "prominence": 0.267,
+      "peakOffset": 7,
+      "matched": 0.095,
+      "faceCov": 0.759,
+      "lipP90": 0.171,
+      "windows": 21,
+      "cpuSec": 30.84,
+      "durationSec": 6.71
+    },
+    {
+      "id": "abba-V01-v1",
+      "set": "calibration",
+      "variant": "shift+500",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "LIPS_EARLY"
+      ],
+      "prominence": 0.319,
+      "peakOffset": 15,
+      "matched": 0,
+      "faceCov": 0.782,
+      "lipP90": 0.171,
+      "windows": 20,
+      "cpuSec": 26.21,
+      "durationSec": 6.71
+    },
+    {
+      "id": "abba-V02-v1",
+      "set": "calibration",
+      "variant": "correct",
+      "expected": "approve",
+      "status": "approved",
+      "codes": [],
+      "prominence": 0.248,
+      "peakOffset": 2,
+      "matched": 0.528,
+      "faceCov": 1,
+      "lipP90": 0.107,
+      "windows": 53,
+      "cpuSec": 62.74,
+      "durationSec": 9.64
+    },
+    {
+      "id": "abba-V02-v1",
+      "set": "calibration",
+      "variant": "frozen_mouth",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "MOUTH_CLOSED_WHILE_SINGING",
+        "MOUTH_CLOSED_WHILE_SINGING",
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.029,
+      "peakOffset": 15,
+      "matched": 0.045,
+      "faceCov": 1,
+      "lipP90": 0.013,
+      "windows": 44,
+      "cpuSec": 125.4,
+      "durationSec": 8
+    },
+    {
+      "id": "abba-V02-v1",
+      "set": "calibration",
+      "variant": "other_scene",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "MOUTH_CLOSED_WHILE_SINGING",
+        "MOUTH_FROZEN_WHILE_SINGING",
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.032,
+      "peakOffset": -8,
+      "matched": 0.035,
+      "faceCov": 1,
+      "lipP90": 0.106,
+      "windows": 57,
+      "cpuSec": 92.76,
+      "durationSec": 9.75
+    },
+    {
+      "id": "abba-V02-v1",
+      "set": "calibration",
+      "variant": "shift+100",
+      "expected": "borderline",
+      "status": "approved",
+      "codes": [],
+      "prominence": 0.24,
+      "peakOffset": 4,
+      "matched": 0.352,
+      "faceCov": 1,
+      "lipP90": 0.107,
+      "windows": 54,
+      "cpuSec": 73.03,
+      "durationSec": 9.74
+    },
+    {
+      "id": "abba-V02-v1",
+      "set": "calibration",
+      "variant": "shift+1000",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "LIPS_EARLY"
+      ],
+      "prominence": 0.127,
+      "peakOffset": 15,
+      "matched": 0.02,
+      "faceCov": 1,
+      "lipP90": 0.096,
+      "windows": 49,
+      "cpuSec": 87.73,
+      "durationSec": 9.75
+    },
+    {
+      "id": "abba-V02-v1",
+      "set": "calibration",
+      "variant": "shift+200",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "LIPS_EARLY"
+      ],
+      "prominence": 0.248,
+      "peakOffset": 7,
+      "matched": 0.111,
+      "faceCov": 1,
+      "lipP90": 0.107,
+      "windows": 54,
+      "cpuSec": 84.13,
+      "durationSec": 9.75
+    },
+    {
+      "id": "abba-V02-v1",
+      "set": "calibration",
+      "variant": "shift+500",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "LIPS_EARLY"
+      ],
+      "prominence": 0.325,
+      "peakOffset": 14,
+      "matched": 0.057,
+      "faceCov": 1,
+      "lipP90": 0.096,
+      "windows": 53,
+      "cpuSec": 71.47,
+      "durationSec": 9.75
+    },
+    {
+      "id": "abba-V03-v1",
+      "set": "calibration",
+      "variant": "correct",
+      "expected": "unverified",
+      "status": "rejected",
+      "codes": [
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.065,
+      "peakOffset": -8,
+      "matched": 0.182,
+      "faceCov": 1,
+      "lipP90": 0.247,
+      "windows": 33,
+      "cpuSec": 179.36,
+      "durationSec": 6.634
+    },
+    {
+      "id": "abba-V03-v1",
+      "set": "calibration",
+      "variant": "frozen_mouth",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.044,
+      "peakOffset": 15,
+      "matched": 0.061,
+      "faceCov": 1,
+      "lipP90": 0.026,
+      "windows": 33,
+      "cpuSec": 52.47,
+      "durationSec": 6.634
+    },
+    {
+      "id": "abba-V03-v1",
+      "set": "calibration",
+      "variant": "other_scene",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.092,
+      "peakOffset": 13,
+      "matched": 0.103,
+      "faceCov": 1,
+      "lipP90": 0.23,
+      "windows": 39,
+      "cpuSec": 103.45,
+      "durationSec": 6.75
+    },
+    {
+      "id": "abba-V03-v1",
+      "set": "calibration",
+      "variant": "shift+1000",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.064,
+      "peakOffset": 2,
+      "matched": 0.207,
+      "faceCov": 1,
+      "lipP90": 0.278,
+      "windows": 29,
+      "cpuSec": 52.21,
+      "durationSec": 6.75
+    },
+    {
+      "id": "abba-V03-v1",
+      "set": "calibration",
+      "variant": "shift+200",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.056,
+      "peakOffset": -15,
+      "matched": 0.088,
+      "faceCov": 1,
+      "lipP90": 0.247,
+      "windows": 34,
+      "cpuSec": 109.34,
+      "durationSec": 6.75
+    },
+    {
+      "id": "abba-V03-v1",
+      "set": "calibration",
+      "variant": "shift+500",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.056,
+      "peakOffset": -10,
+      "matched": 0,
+      "faceCov": 1,
+      "lipP90": 0.253,
+      "windows": 34,
+      "cpuSec": 118.81,
+      "durationSec": 6.75
+    },
+    {
+      "id": "abba-V04-v1",
+      "set": "calibration",
+      "variant": "correct",
+      "expected": "approve",
+      "status": "approved",
+      "codes": [],
+      "prominence": 0.303,
+      "peakOffset": 1,
+      "matched": 0.658,
+      "faceCov": 1,
+      "lipP90": 0.291,
+      "windows": 38,
+      "cpuSec": 70.1,
+      "durationSec": 6.634
+    },
+    {
+      "id": "abba-V04-v1",
+      "set": "calibration",
+      "variant": "frozen_mouth",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "MOUTH_FROZEN_WHILE_SINGING",
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.033,
+      "peakOffset": -15,
+      "matched": 0,
+      "faceCov": 1,
+      "lipP90": 0.105,
+      "windows": 38,
+      "cpuSec": 57.33,
+      "durationSec": 6.634
+    },
+    {
+      "id": "abba-V04-v1",
+      "set": "calibration",
+      "variant": "other_scene",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.079,
+      "peakOffset": -7,
+      "matched": 0.077,
+      "faceCov": 1,
+      "lipP90": 0.291,
+      "windows": 39,
+      "cpuSec": 64.68,
+      "durationSec": 6.75
+    },
+    {
+      "id": "abba-V04-v1",
+      "set": "calibration",
+      "variant": "shift+1000",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.092,
+      "peakOffset": 14,
+      "matched": 0.088,
+      "faceCov": 1,
+      "lipP90": 0.295,
+      "windows": 34,
+      "cpuSec": 69.16,
+      "durationSec": 6.75
+    },
+    {
+      "id": "abba-V04-v1",
+      "set": "calibration",
+      "variant": "shift+200",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "LIPS_EARLY"
+      ],
+      "prominence": 0.337,
+      "peakOffset": 6,
+      "matched": 0.026,
+      "faceCov": 1,
+      "lipP90": 0.291,
+      "windows": 39,
+      "cpuSec": 64.34,
+      "durationSec": 6.75
+    },
+    {
+      "id": "abba-V04-v1",
+      "set": "calibration",
+      "variant": "shift+500",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "LIPS_EARLY"
+      ],
+      "prominence": 0.363,
+      "peakOffset": 14,
+      "matched": 0.026,
+      "faceCov": 1,
+      "lipP90": 0.293,
+      "windows": 38,
+      "cpuSec": 68.1,
+      "durationSec": 6.75
+    },
+    {
+      "id": "abba-V05-v1",
+      "set": "calibration",
+      "variant": "correct",
+      "expected": "unverified",
+      "status": "rejected",
+      "codes": [
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.046,
+      "peakOffset": -4,
+      "matched": 0.098,
+      "faceCov": 1,
+      "lipP90": 0.216,
+      "windows": 41,
+      "cpuSec": 68.11,
+      "durationSec": 7.602
+    },
+    {
+      "id": "abba-V05-v1",
+      "set": "calibration",
+      "variant": "frozen_mouth",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "MOUTH_CLOSED_WHILE_SINGING",
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.012,
+      "peakOffset": -15,
+      "matched": 0,
+      "faceCov": 1,
+      "lipP90": 0.017,
+      "windows": 41,
+      "cpuSec": 81.81,
+      "durationSec": 7.602
+    },
+    {
+      "id": "abba-V05-v1",
+      "set": "calibration",
+      "variant": "other_scene",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.04,
+      "peakOffset": 4,
+      "matched": 0.067,
+      "faceCov": 1,
+      "lipP90": 0.216,
+      "windows": 45,
+      "cpuSec": 79.33,
+      "durationSec": 7.71
+    },
+    {
+      "id": "abba-V05-v1",
+      "set": "calibration",
+      "variant": "shift+1000",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.053,
+      "peakOffset": 5,
+      "matched": 0.125,
+      "faceCov": 1,
+      "lipP90": 0.22,
+      "windows": 40,
+      "cpuSec": 68.14,
+      "durationSec": 7.71
+    },
+    {
+      "id": "abba-V05-v1",
+      "set": "calibration",
+      "variant": "shift+200",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.088,
+      "peakOffset": -15,
+      "matched": 0.143,
+      "faceCov": 1,
+      "lipP90": 0.218,
+      "windows": 42,
+      "cpuSec": 69.76,
+      "durationSec": 7.71
+    },
+    {
+      "id": "abba-V05-v1",
+      "set": "calibration",
+      "variant": "shift+500",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.042,
+      "peakOffset": -8,
+      "matched": 0.075,
+      "faceCov": 1,
+      "lipP90": 0.221,
+      "windows": 40,
+      "cpuSec": 68.37,
+      "durationSec": 7.71
+    },
+    {
+      "id": "abba-V06-v1",
+      "set": "calibration",
+      "variant": "correct",
+      "expected": "approve",
+      "status": "approved",
+      "codes": [],
+      "prominence": 0.348,
+      "peakOffset": 2,
+      "matched": 0.571,
+      "faceCov": 0.996,
+      "lipP90": 0.313,
+      "windows": 63,
+      "cpuSec": 156.53,
+      "durationSec": 11.282
+    },
+    {
+      "id": "abba-V06-v1",
+      "set": "calibration",
+      "variant": "frozen_mouth",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "MOUTH_CLOSED_WHILE_SINGING",
+        "MOUTH_CLOSED_WHILE_SINGING",
+        "MOUTH_FROZEN_WHILE_SINGING",
+        "MOUTH_FROZEN_WHILE_SINGING",
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.01,
+      "peakOffset": 4,
+      "matched": 0.043,
+      "faceCov": 1,
+      "lipP90": 0.013,
+      "windows": 47,
+      "cpuSec": 54.1,
+      "durationSec": 8
+    },
+    {
+      "id": "abba-V06-v1",
+      "set": "calibration",
+      "variant": "other_scene",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.055,
+      "peakOffset": -15,
+      "matched": 0.049,
+      "faceCov": 1,
+      "lipP90": 0.278,
+      "windows": 41,
+      "cpuSec": 73.8,
+      "durationSec": 7.602
+    },
+    {
+      "id": "abba-V06-v1",
+      "set": "calibration",
+      "variant": "shift+1000",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.077,
+      "peakOffset": -13,
+      "matched": 0.034,
+      "faceCov": 0.996,
+      "lipP90": 0.317,
+      "windows": 59,
+      "cpuSec": 86.01,
+      "durationSec": 11.38
+    },
+    {
+      "id": "abba-V06-v1",
+      "set": "calibration",
+      "variant": "shift+200",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "LIPS_EARLY"
+      ],
+      "prominence": 0.356,
+      "peakOffset": 7,
+      "matched": 0.016,
+      "faceCov": 0.996,
+      "lipP90": 0.314,
+      "windows": 64,
+      "cpuSec": 173.61,
+      "durationSec": 11.38
+    },
+    {
+      "id": "abba-V06-v1",
+      "set": "calibration",
+      "variant": "shift+500",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "LIPS_EARLY"
+      ],
+      "prominence": 0.379,
+      "peakOffset": 15,
+      "matched": 0.032,
+      "faceCov": 0.996,
+      "lipP90": 0.316,
+      "windows": 63,
+      "cpuSec": 108.22,
+      "durationSec": 11.38
+    },
+    {
+      "id": "abba-V07-v1",
+      "set": "calibration",
+      "variant": "correct",
+      "expected": "approve",
+      "status": "approved",
+      "codes": [],
+      "prominence": 0.205,
+      "peakOffset": 2,
+      "matched": 0.333,
+      "faceCov": 0.813,
+      "lipP90": 0.214,
+      "windows": 30,
+      "cpuSec": 52.41,
+      "durationSec": 7.954
+    },
+    {
+      "id": "abba-V07-v1",
+      "set": "calibration",
+      "variant": "frozen_mouth",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "MOUTH_FROZEN_WHILE_SINGING",
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.012,
+      "peakOffset": -15,
+      "matched": 0.109,
+      "faceCov": 1,
+      "lipP90": 0.118,
+      "windows": 46,
+      "cpuSec": 43.06,
+      "durationSec": 7.954
+    },
+    {
+      "id": "abba-V07-v1",
+      "set": "calibration",
+      "variant": "other_scene",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.08,
+      "peakOffset": 15,
+      "matched": 0.185,
+      "faceCov": 0.807,
+      "lipP90": 0.214,
+      "windows": 27,
+      "cpuSec": 38.32,
+      "durationSec": 7.602
+    },
+    {
+      "id": "abba-V07-v1",
+      "set": "calibration",
+      "variant": "shift+1000",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "MOUTH_CLOSED_WHILE_SINGING",
+        "MOUTH_FROZEN_WHILE_SINGING",
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.052,
+      "peakOffset": -14,
+      "matched": 0.12,
+      "faceCov": 0.782,
+      "lipP90": 0.214,
+      "windows": 25,
+      "cpuSec": 34.43,
+      "durationSec": 8.04
+    },
+    {
+      "id": "abba-V07-v1",
+      "set": "calibration",
+      "variant": "shift+200",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "MOUTH_CLOSED_WHILE_SINGING",
+        "LIPS_EARLY"
+      ],
+      "prominence": 0.207,
+      "peakOffset": 7,
+      "matched": 0.1,
+      "faceCov": 0.8,
+      "lipP90": 0.214,
+      "windows": 30,
+      "cpuSec": 57.42,
+      "durationSec": 8.04
+    },
+    {
+      "id": "abba-V07-v1",
+      "set": "calibration",
+      "variant": "shift+500",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "MOUTH_CLOSED_WHILE_SINGING",
+        "MOUTH_FROZEN_WHILE_SINGING",
+        "LIPS_EARLY"
+      ],
+      "prominence": 0.205,
+      "peakOffset": 15,
+      "matched": 0,
+      "faceCov": 0.793,
+      "lipP90": 0.214,
+      "windows": 29,
+      "cpuSec": 39.11,
+      "durationSec": 8.04
+    },
+    {
+      "id": "abba-V08-v1",
+      "set": "calibration",
+      "variant": "correct",
+      "expected": "approve",
+      "status": "approved",
+      "codes": [],
+      "prominence": 0.562,
+      "peakOffset": 2,
+      "matched": 0.848,
+      "faceCov": 1,
+      "lipP90": 0.184,
+      "windows": 46,
+      "cpuSec": 43.59,
+      "durationSec": 7.986
+    },
+    {
+      "id": "abba-V08-v1",
+      "set": "calibration",
+      "variant": "frozen_mouth",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "MOUTH_FROZEN_WHILE_SINGING",
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.014,
+      "peakOffset": 12,
+      "matched": 0.109,
+      "faceCov": 1,
+      "lipP90": 0.032,
+      "windows": 46,
+      "cpuSec": 36.22,
+      "durationSec": 7.986
+    },
+    {
+      "id": "abba-V08-v1",
+      "set": "calibration",
+      "variant": "other_scene",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.066,
+      "peakOffset": 11,
+      "matched": 0.049,
+      "faceCov": 1,
+      "lipP90": 0.176,
+      "windows": 41,
+      "cpuSec": 35.17,
+      "durationSec": 7.602
+    },
+    {
+      "id": "abba-V08-v1",
+      "set": "calibration",
+      "variant": "shift+1000",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.098,
+      "peakOffset": 6,
+      "matched": 0.19,
+      "faceCov": 1,
+      "lipP90": 0.187,
+      "windows": 42,
+      "cpuSec": 37.82,
+      "durationSec": 8.04
+    },
+    {
+      "id": "abba-V08-v1",
+      "set": "calibration",
+      "variant": "shift+200",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "LIPS_EARLY"
+      ],
+      "prominence": 0.54,
+      "peakOffset": 7,
+      "matched": 0.021,
+      "faceCov": 1,
+      "lipP90": 0.184,
+      "windows": 47,
+      "cpuSec": 40.72,
+      "durationSec": 8.04
+    },
+    {
+      "id": "abba-V08-v1",
+      "set": "calibration",
+      "variant": "shift+500",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "LIPS_EARLY"
+      ],
+      "prominence": 0.57,
+      "peakOffset": 15,
+      "matched": 0,
+      "faceCov": 1,
+      "lipP90": 0.185,
+      "windows": 46,
+      "cpuSec": 44.46,
+      "durationSec": 8.04
+    },
+    {
+      "id": "abba-V08-v2",
+      "set": "calibration",
+      "variant": "correct",
+      "expected": "approve",
+      "status": "approved",
+      "codes": [],
+      "prominence": 0.59,
+      "peakOffset": 2,
+      "matched": 0.848,
+      "faceCov": 1,
+      "lipP90": 0.205,
+      "windows": 46,
+      "cpuSec": 36.01,
+      "durationSec": 7.986
+    },
+    {
+      "id": "abba-V08-v2",
+      "set": "calibration",
+      "variant": "frozen_mouth",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "MOUTH_FROZEN_WHILE_SINGING",
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.014,
+      "peakOffset": 12,
+      "matched": 0.087,
+      "faceCov": 1,
+      "lipP90": 0.057,
+      "windows": 46,
+      "cpuSec": 43.17,
+      "durationSec": 7.986
+    },
+    {
+      "id": "abba-V08-v2",
+      "set": "calibration",
+      "variant": "other_scene",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.084,
+      "peakOffset": 9,
+      "matched": 0.049,
+      "faceCov": 1,
+      "lipP90": 0.205,
+      "windows": 41,
+      "cpuSec": 42.68,
+      "durationSec": 7.602
+    },
+    {
+      "id": "abba-V08-v2",
+      "set": "calibration",
+      "variant": "shift+1000",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "LIPS_EARLY"
+      ],
+      "prominence": 0.104,
+      "peakOffset": 5,
+      "matched": 0.143,
+      "faceCov": 1,
+      "lipP90": 0.205,
+      "windows": 42,
+      "cpuSec": 41.59,
+      "durationSec": 8.04
+    },
+    {
+      "id": "abba-V08-v2",
+      "set": "calibration",
+      "variant": "shift+200",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "LIPS_EARLY"
+      ],
+      "prominence": 0.562,
+      "peakOffset": 7,
+      "matched": 0.043,
+      "faceCov": 1,
+      "lipP90": 0.205,
+      "windows": 47,
+      "cpuSec": 35.29,
+      "durationSec": 8.04
+    },
+    {
+      "id": "abba-V08-v2",
+      "set": "calibration",
+      "variant": "shift+500",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "LIPS_EARLY"
+      ],
+      "prominence": 0.576,
+      "peakOffset": 14,
+      "matched": 0,
+      "faceCov": 1,
+      "lipP90": 0.205,
+      "windows": 46,
+      "cpuSec": 44.24,
+      "durationSec": 8.04
+    },
+    {
+      "id": "abba-V09-v1",
+      "set": "calibration",
+      "variant": "correct",
+      "expected": "unverified",
+      "status": "rejected",
+      "codes": [
+        "MOUTH_CLOSED_WHILE_SINGING",
+        "MOUTH_FROZEN_WHILE_SINGING",
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.075,
+      "peakOffset": -15,
+      "matched": 0.083,
+      "faceCov": 0.793,
+      "lipP90": 0.151,
+      "windows": 48,
+      "cpuSec": 43,
+      "durationSec": 11.052
+    },
+    {
+      "id": "abba-V09-v1",
+      "set": "calibration",
+      "variant": "frozen_mouth",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "MOUTH_CLOSED_WHILE_SINGING",
+        "MOUTH_CLOSED_WHILE_SINGING",
+        "MOUTH_FROZEN_WHILE_SINGING",
+        "MOUTH_FROZEN_WHILE_SINGING",
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.02,
+      "peakOffset": -14,
+      "matched": 0.106,
+      "faceCov": 1,
+      "lipP90": 0.015,
+      "windows": 47,
+      "cpuSec": 41.89,
+      "durationSec": 8
+    },
+    {
+      "id": "abba-V09-v1",
+      "set": "calibration",
+      "variant": "other_scene",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.061,
+      "peakOffset": 15,
+      "matched": 0.125,
+      "faceCov": 0.676,
+      "lipP90": 0.053,
+      "windows": 24,
+      "cpuSec": 35.84,
+      "durationSec": 7.602
+    },
+    {
+      "id": "abba-V09-v1",
+      "set": "calibration",
+      "variant": "shift+1000",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "MOUTH_CLOSED_WHILE_SINGING",
+        "MOUTH_FROZEN_WHILE_SINGING",
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.043,
+      "peakOffset": -9,
+      "matched": 0.07,
+      "faceCov": 0.776,
+      "lipP90": 0.152,
+      "windows": 43,
+      "cpuSec": 43.46,
+      "durationSec": 11.17
+    },
+    {
+      "id": "abba-V09-v1",
+      "set": "calibration",
+      "variant": "shift+200",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "MOUTH_CLOSED_WHILE_SINGING",
+        "MOUTH_FROZEN_WHILE_SINGING",
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.094,
+      "peakOffset": -14,
+      "matched": 0.063,
+      "faceCov": 0.792,
+      "lipP90": 0.151,
+      "windows": 48,
+      "cpuSec": 42.84,
+      "durationSec": 11.17
+    },
+    {
+      "id": "abba-V09-v1",
+      "set": "calibration",
+      "variant": "shift+500",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "MOUTH_CLOSED_WHILE_SINGING",
+        "MOUTH_FROZEN_WHILE_SINGING",
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.064,
+      "peakOffset": -9,
+      "matched": 0.106,
+      "faceCov": 0.787,
+      "lipP90": 0.152,
+      "windows": 47,
+      "cpuSec": 42.37,
+      "durationSec": 11.17
+    },
+    {
+      "id": "abba-V09-v2",
+      "set": "calibration",
+      "variant": "correct",
+      "expected": "approve",
+      "status": "approved",
+      "codes": [],
+      "prominence": 0.168,
+      "peakOffset": 3,
+      "matched": 0.385,
+      "faceCov": 0.975,
+      "lipP90": 0.231,
+      "windows": 52,
+      "cpuSec": 61.61,
+      "durationSec": 11.052
+    },
+    {
+      "id": "abba-V09-v2",
+      "set": "calibration",
+      "variant": "frozen_mouth",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "MOUTH_FROZEN_WHILE_SINGING",
+        "MOUTH_FROZEN_WHILE_SINGING",
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.02,
+      "peakOffset": -14,
+      "matched": 0.085,
+      "faceCov": 1,
+      "lipP90": 0.023,
+      "windows": 47,
+      "cpuSec": 45.19,
+      "durationSec": 8
+    },
+    {
+      "id": "abba-V09-v2",
+      "set": "calibration",
+      "variant": "other_scene",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "LIPS_EARLY"
+      ],
+      "prominence": 0.139,
+      "peakOffset": 15,
+      "matched": 0.111,
+      "faceCov": 0.96,
+      "lipP90": 0.242,
+      "windows": 27,
+      "cpuSec": 39.13,
+      "durationSec": 7.602
+    },
+    {
+      "id": "abba-V09-v2",
+      "set": "calibration",
+      "variant": "shift+1000",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "MOUTH_CLOSED_WHILE_SINGING",
+        "MOUTH_FROZEN_WHILE_SINGING",
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.057,
+      "peakOffset": 7,
+      "matched": 0.043,
+      "faceCov": 0.972,
+      "lipP90": 0.237,
+      "windows": 47,
+      "cpuSec": 61.53,
+      "durationSec": 11.17
+    },
+    {
+      "id": "abba-V09-v2",
+      "set": "calibration",
+      "variant": "shift+200",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "LIPS_EARLY"
+      ],
+      "prominence": 0.121,
+      "peakOffset": 8,
+      "matched": 0.038,
+      "faceCov": 0.974,
+      "lipP90": 0.231,
+      "windows": 52,
+      "cpuSec": 58.54,
+      "durationSec": 11.17
+    },
+    {
+      "id": "abba-V09-v2",
+      "set": "calibration",
+      "variant": "shift+500",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "MOUTH_CLOSED_WHILE_SINGING",
+        "LIPS_EARLY"
+      ],
+      "prominence": 0.131,
+      "peakOffset": 15,
+      "matched": 0.059,
+      "faceCov": 0.974,
+      "lipP90": 0.234,
+      "windows": 51,
+      "cpuSec": 61.38,
+      "durationSec": 11.17
+    },
+    {
+      "id": "abba-V10-v1",
+      "set": "calibration",
+      "variant": "correct",
+      "expected": "unverified",
+      "status": "rejected",
+      "codes": [
+        "MOUTH_CLOSED_WHILE_SINGING",
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.059,
+      "peakOffset": 3,
+      "matched": 0.167,
+      "faceCov": 1,
+      "lipP90": 0.077,
+      "windows": 48,
+      "cpuSec": 40.77,
+      "durationSec": 8.318
+    },
+    {
+      "id": "abba-V10-v1",
+      "set": "calibration",
+      "variant": "frozen_mouth",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "MOUTH_FROZEN_WHILE_SINGING",
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.016,
+      "peakOffset": 10,
+      "matched": 0.085,
+      "faceCov": 1,
+      "lipP90": 0.065,
+      "windows": 47,
+      "cpuSec": 37.57,
+      "durationSec": 8
+    },
+    {
+      "id": "abba-V10-v1",
+      "set": "calibration",
+      "variant": "other_scene",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.029,
+      "peakOffset": 7,
+      "matched": 0.098,
+      "faceCov": 1,
+      "lipP90": 0.084,
+      "windows": 41,
+      "cpuSec": 36.6,
+      "durationSec": 7.602
+    },
+    {
+      "id": "abba-V10-v1",
+      "set": "calibration",
+      "variant": "shift+1000",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.054,
+      "peakOffset": 11,
+      "matched": 0.045,
+      "faceCov": 1,
+      "lipP90": 0.063,
+      "windows": 44,
+      "cpuSec": 39.67,
+      "durationSec": 8.42
+    },
+    {
+      "id": "abba-V10-v1",
+      "set": "calibration",
+      "variant": "shift+200",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "MOUTH_CLOSED_WHILE_SINGING",
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.068,
+      "peakOffset": 7,
+      "matched": 0.061,
+      "faceCov": 1,
+      "lipP90": 0.078,
+      "windows": 49,
+      "cpuSec": 37.78,
+      "durationSec": 8.42
+    },
+    {
+      "id": "abba-V10-v1",
+      "set": "calibration",
+      "variant": "shift+500",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.068,
+      "peakOffset": 15,
+      "matched": 0.064,
+      "faceCov": 1,
+      "lipP90": 0.073,
+      "windows": 47,
+      "cpuSec": 37.03,
+      "durationSec": 8.42
+    },
+    {
+      "id": "barulho-V03-v1",
+      "set": "validation",
+      "variant": "correct",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "MOUTH_CLOSED_WHILE_SINGING"
+      ],
+      "prominence": 0.43,
+      "peakOffset": 4,
+      "matched": 0.522,
+      "faceCov": 0.815,
+      "lipP90": 0.136,
+      "windows": 46,
+      "cpuSec": 47.81,
+      "durationSec": 9.96
+    },
+    {
+      "id": "barulho-V03-v1",
+      "set": "validation",
+      "variant": "frozen_mouth",
+      "expected": "reject",
+      "status": "inconclusive",
+      "codes": [],
+      "prominence": null,
+      "peakOffset": null,
+      "matched": null,
+      "faceCov": 0,
+      "lipP90": null,
+      "windows": 0,
+      "cpuSec": 28.49,
+      "durationSec": 8
+    },
+    {
+      "id": "barulho-V03-v1",
+      "set": "validation",
+      "variant": "other_scene",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.083,
+      "peakOffset": -6,
+      "matched": 0,
+      "faceCov": 0.812,
+      "lipP90": 0.136,
+      "windows": 46,
+      "cpuSec": 54.69,
+      "durationSec": 10.04
+    },
+    {
+      "id": "barulho-V03-v1",
+      "set": "validation",
+      "variant": "shift+1000",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.051,
+      "peakOffset": 2,
+      "matched": 0.217,
+      "faceCov": 0.902,
+      "lipP90": 0.136,
+      "windows": 46,
+      "cpuSec": 54.92,
+      "durationSec": 10.04
+    },
+    {
+      "id": "barulho-V03-v1",
+      "set": "validation",
+      "variant": "shift+200",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "MOUTH_CLOSED_WHILE_SINGING",
+        "LIPS_EARLY"
+      ],
+      "prominence": 0.446,
+      "peakOffset": 9,
+      "matched": 0.022,
+      "faceCov": 0.829,
+      "lipP90": 0.136,
+      "windows": 46,
+      "cpuSec": 48.12,
+      "durationSec": 10.04
+    },
+    {
+      "id": "barulho-V03-v1",
+      "set": "validation",
+      "variant": "shift+500",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "MOUTH_CLOSED_WHILE_SINGING",
+        "MOUTH_FROZEN_WHILE_SINGING",
+        "LIPS_EARLY"
+      ],
+      "prominence": 0.336,
+      "peakOffset": 15,
+      "matched": 0.065,
+      "faceCov": 0.853,
+      "lipP90": 0.136,
+      "windows": 46,
+      "cpuSec": 56.83,
+      "durationSec": 10.04
+    },
+    {
+      "id": "barulho-V03-v2",
+      "set": "validation",
+      "variant": "correct",
+      "expected": "approve",
+      "status": "approved",
+      "codes": [],
+      "prominence": 0.472,
+      "peakOffset": 1,
+      "matched": 0.673,
+      "faceCov": 0.892,
+      "lipP90": 0.165,
+      "windows": 52,
+      "cpuSec": 62.51,
+      "durationSec": 9.96
+    },
+    {
+      "id": "barulho-V03-v2",
+      "set": "validation",
+      "variant": "frozen_mouth",
+      "expected": "reject",
+      "status": "inconclusive",
+      "codes": [],
+      "prominence": null,
+      "peakOffset": null,
+      "matched": null,
+      "faceCov": 0,
+      "lipP90": null,
+      "windows": 0,
+      "cpuSec": 13.98,
+      "durationSec": 8
+    },
+    {
+      "id": "barulho-V03-v2",
+      "set": "validation",
+      "variant": "other_scene",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.065,
+      "peakOffset": -14,
+      "matched": 0.058,
+      "faceCov": 0.892,
+      "lipP90": 0.165,
+      "windows": 52,
+      "cpuSec": 41.16,
+      "durationSec": 10.04
+    },
+    {
+      "id": "barulho-V03-v2",
+      "set": "validation",
+      "variant": "shift+1000",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.064,
+      "peakOffset": 9,
+      "matched": 0.135,
+      "faceCov": 0.991,
+      "lipP90": 0.165,
+      "windows": 52,
+      "cpuSec": 38.87,
+      "durationSec": 10.04
+    },
+    {
+      "id": "barulho-V03-v2",
+      "set": "validation",
+      "variant": "shift+200",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "LIPS_EARLY"
+      ],
+      "prominence": 0.471,
+      "peakOffset": 6,
+      "matched": 0.058,
+      "faceCov": 0.91,
+      "lipP90": 0.165,
+      "windows": 52,
+      "cpuSec": 49.98,
+      "durationSec": 10.04
+    },
+    {
+      "id": "barulho-V03-v2",
+      "set": "validation",
+      "variant": "shift+500",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "LIPS_EARLY"
+      ],
+      "prominence": 0.509,
+      "peakOffset": 13,
+      "matched": 0.019,
+      "faceCov": 0.937,
+      "lipP90": 0.165,
+      "windows": 52,
+      "cpuSec": 42.44,
+      "durationSec": 10.04
+    },
+    {
+      "id": "barulho-V04-v1",
+      "set": "validation",
+      "variant": "correct",
+      "expected": "approve",
+      "status": "approved",
+      "codes": [],
+      "prominence": 0.521,
+      "peakOffset": 2,
+      "matched": 0.784,
+      "faceCov": 1,
+      "lipP90": 0.195,
+      "windows": 74,
+      "cpuSec": 51.17,
+      "durationSec": 12.328
+    },
+    {
+      "id": "barulho-V04-v1",
+      "set": "validation",
+      "variant": "frozen_mouth",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.043,
+      "peakOffset": 15,
+      "matched": 0.064,
+      "faceCov": 1,
+      "lipP90": 0.169,
+      "windows": 47,
+      "cpuSec": 38.99,
+      "durationSec": 8
+    },
+    {
+      "id": "barulho-V04-v1",
+      "set": "validation",
+      "variant": "other_scene",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.031,
+      "peakOffset": -4,
+      "matched": 0.176,
+      "faceCov": 1,
+      "lipP90": 0.195,
+      "windows": 74,
+      "cpuSec": 52.59,
+      "durationSec": 12.42
+    },
+    {
+      "id": "barulho-V04-v1",
+      "set": "validation",
+      "variant": "shift+1000",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.048,
+      "peakOffset": 11,
+      "matched": 0.246,
+      "faceCov": 1,
+      "lipP90": 0.195,
+      "windows": 69,
+      "cpuSec": 60.26,
+      "durationSec": 12.42
+    },
+    {
+      "id": "barulho-V04-v1",
+      "set": "validation",
+      "variant": "shift+200",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "LIPS_EARLY"
+      ],
+      "prominence": 0.521,
+      "peakOffset": 7,
+      "matched": 0.081,
+      "faceCov": 1,
+      "lipP90": 0.192,
+      "windows": 74,
+      "cpuSec": 59.95,
+      "durationSec": 12.42
+    },
+    {
+      "id": "barulho-V04-v1",
+      "set": "validation",
+      "variant": "shift+500",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "LIPS_EARLY"
+      ],
+      "prominence": 0.52,
+      "peakOffset": 14,
+      "matched": 0.014,
+      "faceCov": 1,
+      "lipP90": 0.193,
+      "windows": 72,
+      "cpuSec": 56.59,
+      "durationSec": 12.42
+    },
+    {
+      "id": "barulho-V05-v1",
+      "set": "validation",
+      "variant": "correct",
+      "expected": "approve",
+      "status": "approved",
+      "codes": [],
+      "prominence": 0.436,
+      "peakOffset": 2,
+      "matched": 0.768,
+      "faceCov": 0.881,
+      "lipP90": 0.215,
+      "windows": 69,
+      "cpuSec": 68.26,
+      "durationSec": 13.16
+    },
+    {
+      "id": "barulho-V05-v1",
+      "set": "validation",
+      "variant": "frozen_mouth",
+      "expected": "reject",
+      "status": "inconclusive",
+      "codes": [],
+      "prominence": null,
+      "peakOffset": null,
+      "matched": null,
+      "faceCov": 0,
+      "lipP90": null,
+      "windows": 0,
+      "cpuSec": 10.74,
+      "durationSec": 8
+    },
+    {
+      "id": "barulho-V05-v1",
+      "set": "validation",
+      "variant": "other_scene",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.068,
+      "peakOffset": -2,
+      "matched": 0.063,
+      "faceCov": 0.876,
+      "lipP90": 0.218,
+      "windows": 64,
+      "cpuSec": 54.46,
+      "durationSec": 12.328
+    },
+    {
+      "id": "barulho-V05-v1",
+      "set": "validation",
+      "variant": "shift+1000",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "NO_AUDIOVISUAL_CORRESPONDENCE"
+      ],
+      "prominence": 0.052,
+      "peakOffset": -15,
+      "matched": 0.232,
+      "faceCov": 0.954,
+      "lipP90": 0.215,
+      "windows": 69,
+      "cpuSec": 52.04,
+      "durationSec": 13.25
+    },
+    {
+      "id": "barulho-V05-v1",
+      "set": "validation",
+      "variant": "shift+200",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "LIPS_EARLY"
+      ],
+      "prominence": 0.44,
+      "peakOffset": 7,
+      "matched": 0.058,
+      "faceCov": 0.896,
+      "lipP90": 0.215,
+      "windows": 69,
+      "cpuSec": 57.86,
+      "durationSec": 13.25
+    },
+    {
+      "id": "barulho-V05-v1",
+      "set": "validation",
+      "variant": "shift+500",
+      "expected": "reject",
+      "status": "rejected",
+      "codes": [
+        "LIPS_EARLY"
+      ],
+      "prominence": 0.467,
+      "peakOffset": 15,
+      "matched": 0.029,
+      "faceCov": 0.915,
+      "lipP90": 0.215,
+      "windows": 69,
+      "cpuSec": 51.68,
+      "durationSec": 13.25
+    }
+  ]
+}

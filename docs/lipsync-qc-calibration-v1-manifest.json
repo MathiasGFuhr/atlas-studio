@@ -1,0 +1,136 @@
+{
+ "ffmpegPath": "C:/Projetos/AtlasStudio/node_modules/ffmpeg-static/ffmpeg.exe",
+ "modelsDir": "%LOCALAPPDATA%/AtlasStudio/lipsync-qc/models",
+ "workerPath": "C:/Projetos/AtlasStudio/resources/lipsync-qc/atlas_lipsync_qc.py",
+ "workerPython": "%LOCALAPPDATA%/AtlasStudio/lipsync-qc/venv/Scripts/python.exe",
+ "items": [
+  {
+   "id": "abba-V01-v1",
+   "video": "C:\\Projetos\\AtlasStudio-Piloto\\user-data\\ai-studio-projects\\abba-pai-7e9cbb9d\\07_Videos\\V01_lipsync_v1.mp4",
+   "audio": "C:\\Projetos\\AtlasStudio-Piloto\\user-data\\ai-studio-projects\\abba-pai-7e9cbb9d\\01_Audio\\04_scene_04_gen.wav",
+   "project": "abba",
+   "label": "pending",
+   "otherAudio": "C:\\Projetos\\AtlasStudio-Piloto\\user-data\\ai-studio-projects\\abba-pai-7e9cbb9d\\01_Audio\\10_scene_10_gen.wav"
+  },
+  {
+   "id": "abba-V02-v1",
+   "video": "C:\\Projetos\\AtlasStudio-Piloto\\user-data\\ai-studio-projects\\abba-pai-7e9cbb9d\\07_Videos\\V02_lipsync_v1.mp4",
+   "audio": "C:\\Projetos\\AtlasStudio-Piloto\\user-data\\ai-studio-projects\\abba-pai-7e9cbb9d\\01_Audio\\05_scene_05_gen.wav",
+   "project": "abba",
+   "label": "pending",
+   "otherAudio": "C:\\Projetos\\AtlasStudio-Piloto\\user-data\\ai-studio-projects\\abba-pai-7e9cbb9d\\01_Audio\\10_scene_10_gen.wav"
+  },
+  {
+   "id": "abba-V03-v1",
+   "video": "C:\\Projetos\\AtlasStudio-Piloto\\user-data\\ai-studio-projects\\abba-pai-7e9cbb9d\\07_Videos\\V03_lipsync_v1.mp4",
+   "audio": "C:\\Projetos\\AtlasStudio-Piloto\\user-data\\ai-studio-projects\\abba-pai-7e9cbb9d\\01_Audio\\06_scene_06_gen.wav",
+   "project": "abba",
+   "label": "pending",
+   "otherAudio": "C:\\Projetos\\AtlasStudio-Piloto\\user-data\\ai-studio-projects\\abba-pai-7e9cbb9d\\01_Audio\\10_scene_10_gen.wav"
+  },
+  {
+   "id": "abba-V04-v1",
+   "video": "C:\\Projetos\\AtlasStudio-Piloto\\user-data\\ai-studio-projects\\abba-pai-7e9cbb9d\\07_Videos\\V04_lipsync_v1.mp4",
+   "audio": "C:\\Projetos\\AtlasStudio-Piloto\\user-data\\ai-studio-projects\\abba-pai-7e9cbb9d\\01_Audio\\07_scene_07_gen.wav",
+   "project": "abba",
+   "label": "pending",
+   "otherAudio": "C:\\Projetos\\AtlasStudio-Piloto\\user-data\\ai-studio-projects\\abba-pai-7e9cbb9d\\01_Audio\\10_scene_10_gen.wav"
+  },
+  {
+   "id": "abba-V05-v1",
+   "video": "C:\\Projetos\\AtlasStudio-Piloto\\user-data\\ai-studio-projects\\abba-pai-7e9cbb9d\\07_Videos\\V05_lipsync_v1.mp4",
+   "audio": "C:\\Projetos\\AtlasStudio-Piloto\\user-data\\ai-studio-projects\\abba-pai-7e9cbb9d\\01_Audio\\08_scene_08_gen.wav",
+   "project": "abba",
+   "label": "pending",
+   "otherAudio": "C:\\Projetos\\AtlasStudio-Piloto\\user-data\\ai-studio-projects\\abba-pai-7e9cbb9d\\01_Audio\\10_scene_10_gen.wav"
+  },
+  {
+   "id": "abba-V06-v1",
+   "video": "C:\\Projetos\\AtlasStudio-Piloto\\user-data\\ai-studio-projects\\abba-pai-7e9cbb9d\\07_Videos\\V06_lipsync_v1.mp4",
+   "audio": "C:\\Projetos\\AtlasStudio-Piloto\\user-data\\ai-studio-projects\\abba-pai-7e9cbb9d\\01_Audio\\10_scene_10_gen.wav",
+   "project": "abba",
+   "label": "pending",
+   "otherAudio": "C:\\Projetos\\AtlasStudio-Piloto\\user-data\\ai-studio-projects\\abba-pai-7e9cbb9d\\01_Audio\\08_scene_08_gen.wav"
+  },
+  {
+   "id": "abba-V07-v1",
+   "video": "C:\\Projetos\\AtlasStudio-Piloto\\user-data\\ai-studio-projects\\abba-pai-7e9cbb9d\\07_Videos\\V07_lipsync_v1.mp4",
+   "audio": "C:\\Projetos\\AtlasStudio-Piloto\\user-data\\ai-studio-projects\\abba-pai-7e9cbb9d\\01_Audio\\12_scene_12_gen.wav",
+   "project": "abba",
+   "label": "pending",
+   "otherAudio": "C:\\Projetos\\AtlasStudio-Piloto\\user-data\\ai-studio-projects\\abba-pai-7e9cbb9d\\01_Audio\\08_scene_08_gen.wav"
+  },
+  {
+   "id": "abba-V08-v1",
+   "video": "C:\\Projetos\\AtlasStudio-Piloto\\user-data\\ai-studio-projects\\abba-pai-7e9cbb9d\\07_Videos\\V08_lipsync_v1.mp4",
+   "audio": "C:\\Projetos\\AtlasStudio-Piloto\\user-data\\ai-studio-projects\\abba-pai-7e9cbb9d\\01_Audio\\13_scene_13_gen.wav",
+   "project": "abba",
+   "label": "pending",
+   "otherAudio": "C:\\Projetos\\AtlasStudio-Piloto\\user-data\\ai-studio-projects\\abba-pai-7e9cbb9d\\01_Audio\\08_scene_08_gen.wav"
+  },
+  {
+   "id": "abba-V08-v2",
+   "video": "C:\\Projetos\\AtlasStudio-Piloto\\user-data\\ai-studio-projects\\abba-pai-7e9cbb9d\\07_Videos\\V08_lipsync_v2.mp4",
+   "audio": "C:\\Projetos\\AtlasStudio-Piloto\\user-data\\ai-studio-projects\\abba-pai-7e9cbb9d\\01_Audio\\13_scene_13_gen.wav",
+   "project": "abba",
+   "label": "pending",
+   "otherAudio": "C:\\Projetos\\AtlasStudio-Piloto\\user-data\\ai-studio-projects\\abba-pai-7e9cbb9d\\01_Audio\\08_scene_08_gen.wav"
+  },
+  {
+   "id": "abba-V09-v1",
+   "video": "C:\\Projetos\\AtlasStudio-Piloto\\user-data\\ai-studio-projects\\abba-pai-7e9cbb9d\\07_Videos\\V09_lipsync_v1.mp4",
+   "audio": "C:\\Projetos\\AtlasStudio-Piloto\\user-data\\ai-studio-projects\\abba-pai-7e9cbb9d\\01_Audio\\15_scene_15_gen.wav",
+   "project": "abba",
+   "label": "pending",
+   "otherAudio": "C:\\Projetos\\AtlasStudio-Piloto\\user-data\\ai-studio-projects\\abba-pai-7e9cbb9d\\01_Audio\\08_scene_08_gen.wav"
+  },
+  {
+   "id": "abba-V09-v2",
+   "video": "C:\\Projetos\\AtlasStudio-Piloto\\user-data\\ai-studio-projects\\abba-pai-7e9cbb9d\\07_Videos\\V09_lipsync_v2.mp4",
+   "audio": "C:\\Projetos\\AtlasStudio-Piloto\\user-data\\ai-studio-projects\\abba-pai-7e9cbb9d\\01_Audio\\15_scene_15_gen.wav",
+   "project": "abba",
+   "label": "pending",
+   "otherAudio": "C:\\Projetos\\AtlasStudio-Piloto\\user-data\\ai-studio-projects\\abba-pai-7e9cbb9d\\01_Audio\\08_scene_08_gen.wav"
+  },
+  {
+   "id": "abba-V10-v1",
+   "video": "C:\\Projetos\\AtlasStudio-Piloto\\user-data\\ai-studio-projects\\abba-pai-7e9cbb9d\\07_Videos\\V10_lipsync_v1.mp4",
+   "audio": "C:\\Projetos\\AtlasStudio-Piloto\\user-data\\ai-studio-projects\\abba-pai-7e9cbb9d\\01_Audio\\16_scene_16_gen.wav",
+   "project": "abba",
+   "label": "pending",
+   "otherAudio": "C:\\Projetos\\AtlasStudio-Piloto\\user-data\\ai-studio-projects\\abba-pai-7e9cbb9d\\01_Audio\\08_scene_08_gen.wav"
+  },
+  {
+   "id": "barulho-V03-v1",
+   "video": "C:\\Projetos\\AtlasStudio-Piloto\\project-barulho-que-ele-fez\\07_Videos\\V03_lipsync_v1.mp4",
+   "audio": "C:\\Projetos\\AtlasStudio-Piloto\\project-barulho-que-ele-fez\\01_Audio\\03_scene_03_gen.wav",
+   "project": "barulho",
+   "label": "pending",
+   "otherAudio": "C:\\Projetos\\AtlasStudio-Piloto\\project-barulho-que-ele-fez\\01_Audio\\05_scene_05_gen.wav"
+  },
+  {
+   "id": "barulho-V03-v2",
+   "video": "C:\\Projetos\\AtlasStudio-Piloto\\project-barulho-que-ele-fez\\07_Videos\\V03_lipsync_v2.mp4",
+   "audio": "C:\\Projetos\\AtlasStudio-Piloto\\project-barulho-que-ele-fez\\01_Audio\\03_scene_03_gen.wav",
+   "project": "barulho",
+   "label": "pending",
+   "otherAudio": "C:\\Projetos\\AtlasStudio-Piloto\\project-barulho-que-ele-fez\\01_Audio\\05_scene_05_gen.wav"
+  },
+  {
+   "id": "barulho-V04-v1",
+   "video": "C:\\Projetos\\AtlasStudio-Piloto\\project-barulho-que-ele-fez\\07_Videos\\V04_lipsync_v1.mp4",
+   "audio": "C:\\Projetos\\AtlasStudio-Piloto\\project-barulho-que-ele-fez\\01_Audio\\04_scene_04_gen.wav",
+   "project": "barulho",
+   "label": "pending",
+   "otherAudio": "C:\\Projetos\\AtlasStudio-Piloto\\project-barulho-que-ele-fez\\01_Audio\\05_scene_05_gen.wav"
+  },
+  {
+   "id": "barulho-V05-v1",
+   "video": "C:\\Projetos\\AtlasStudio-Piloto\\project-barulho-que-ele-fez\\07_Videos\\V05_lipsync_v1.mp4",
+   "audio": "C:\\Projetos\\AtlasStudio-Piloto\\project-barulho-que-ele-fez\\01_Audio\\05_scene_05_gen.wav",
+   "project": "barulho",
+   "label": "pending",
+   "otherAudio": "C:\\Projetos\\AtlasStudio-Piloto\\project-barulho-que-ele-fez\\01_Audio\\04_scene_04_gen.wav"
+  }
+ ]
+}
