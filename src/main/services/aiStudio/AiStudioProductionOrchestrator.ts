@@ -5,7 +5,7 @@ import {
   inspectPerformanceVideo,
   isPerformanceQcApproved,
 } from './performanceVideoQc'
-import { createAgyPerformanceMultimodalReviewer, type PerformanceMultimodalReviewer } from './performanceMultimodalReview'
+import type { PerformanceMultimodalReviewer } from './performanceMultimodalReview'
 import os from 'node:os'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -107,6 +107,8 @@ import {
 import type { MusicCaptionLanguage, MusicSegment } from '../../../shared/musicAnalysis'
 import { auditLtx25CinematicPrompt, validateScenePromptsBatch } from '../../../shared/aiStudio/promptValidators'
 import { ltxPromptProvenance, resolveLtxDispatchPrompt } from '../../../shared/aiStudio/ltxDispatchPrompt'
+import { bindLtxSceneInputs, getRunMasterTrack, resolveRenderedLtxInputs, type LtxSceneInputBinding } from './ltxSceneInputBinding'
+import { sceneAssetLipSyncStatus, selectSceneTake } from '../../../shared/aiStudio/sceneTakeSelection'
 import { enqueueLipSyncQc, type LipSyncQcJobInput } from '../lipsyncQc'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import { channelRepository } from '../../repositories/channelRepository'
@@ -870,8 +872,7 @@ export class AiStudioProductionOrchestrator {
 
     const runs: AiStudioIpcRunSummary[] = runsRaw.map((run) => {
       const project = projectRepository.get(run.projectId)
-      const tracks = project ? musicRepository.list({ projectId: project.id }) : []
-      const track = tracks[0] ?? null
+      const track = project ? getRunMasterTrack(run) : null
       const concepts = aiStudioRepository.listConcepts(run.id)
       const scenes = aiStudioRepository.listStoryboardScenes(run.id, ownerUserId)
       const assets = aiStudioRepository.listSceneAssetsByRun(run.id, ownerUserId)
@@ -1811,8 +1812,7 @@ export class AiStudioProductionOrchestrator {
     const run = this.assertRunAccess(runId, ownerUserId)
     const project = projectRepository.get(run.projectId)
     if (!project) throw new Error('Projeto musical não encontrado.')
-    const tracks = musicRepository.list({ projectId: project.id })
-    const track = (run.trackId ? tracks.find((t) => t.id === run.trackId) : null) ?? tracks[0] ?? null
+    const track = getRunMasterTrack(run)
     if (!track || !Number.isFinite(track.duration) || track.duration <= 0) {
       throw new Error(
         'Não é possível gerar os 3 conceitos criativos sem duração válida da música. Execute a análise musical primeiro.',
@@ -1902,8 +1902,7 @@ export class AiStudioProductionOrchestrator {
     const project = projectRepository.get(run.projectId)
     if (!project) throw new Error('Projeto musical não encontrado.')
 
-    const tracks = musicRepository.list({ projectId: project.id })
-    const track = (run.trackId ? tracks.find((t) => t.id === run.trackId) : null) ?? tracks[0] ?? null
+    const track = getRunMasterTrack(run)
     if (!track) {
       this.failRunStep(
         run.id,
@@ -1993,8 +1992,7 @@ export class AiStudioProductionOrchestrator {
       throw new Error(`Projeto "${run.projectId}" não encontrado.`)
     }
 
-    const tracks = musicRepository.list({ projectId: project.id })
-    const track = (run.trackId ? tracks.find((t) => t.id === run.trackId) : null) ?? tracks[0] ?? null
+    const track = getRunMasterTrack(run)
     if (!track) {
       this.failRunStep(
         run.id,
@@ -2442,8 +2440,7 @@ export class AiStudioProductionOrchestrator {
     patch: { start?: number; end?: number; text?: string },
   ) {
     const run = this.assertRunAccess(runId, ownerUserId)
-    const tracks = musicRepository.list({ projectId: run.projectId })
-    const track = tracks[0]
+    const track = getRunMasterTrack(run)
     if (!track) throw new Error('Faixa musical não encontrada.')
     if (cueIndex < 0 || cueIndex >= track.captions.length) {
       throw new Error(`Índice de legenda inválido (${cueIndex}).`)
@@ -2464,7 +2461,7 @@ export class AiStudioProductionOrchestrator {
   exportCaptions(runId: string, ownerUserId: string, format: 'srt' | 'json') {
     const run = this.assertRunAccess(runId, ownerUserId)
     const project = projectRepository.get(run.projectId)
-    const track = musicRepository.list({ projectId: run.projectId })[0]
+    const track = getRunMasterTrack(run)
     if (!project || !track) throw new Error('Projeto ou faixa não encontrados.')
     const rootDir = project.projectFolderPath
       ? path.resolve(project.projectFolderPath)
@@ -2592,8 +2589,7 @@ export class AiStudioProductionOrchestrator {
       )
     }
 
-    const tracks = musicRepository.list({ projectId: project.id })
-    const track = (run.trackId ? tracks.find((t) => t.id === run.trackId) : null) ?? tracks[0] ?? null
+    const track = getRunMasterTrack(run)
     const durationSec = track?.duration ?? 0
 
     aiStudioRepository.updateRunStatus(run.id, {
@@ -2864,8 +2860,7 @@ export class AiStudioProductionOrchestrator {
       throw new Error('Nenhum conceito criativo aprovado encontrado para esta produção.')
     }
 
-    const tracks = musicRepository.list({ projectId: project.id })
-    const track = tracks[0] ?? null
+    const track = getRunMasterTrack(run)
     if (!track || !Number.isFinite(track.duration) || track.duration <= 0) {
       throw new Error('Faixa de áudio master com duração válida (> 0s) não encontrada.')
     }
@@ -3513,11 +3508,7 @@ export class AiStudioProductionOrchestrator {
       .listSceneAssetsByRun(runId, ownerUserId)
       .filter((a) => a.sceneNumber === sceneNumber && a.assetRole === assetRole)
       .sort((a, b) => b.version - a.version)
-    const activeVersion =
-      versions.find((v) => v.approvalStatus === 'approved' && v.lockedByHuman) ??
-      versions.find((v) => v.approvalStatus === 'approved') ??
-      versions[0] ??
-      null
+    const activeVersion = selectSceneTake(versions)
     return {
       runId,
       sceneNumber,
@@ -3565,13 +3556,12 @@ export class AiStudioProductionOrchestrator {
       siblings.find((s) => s.id !== target.id && s.approvalStatus === 'approved') ??
       null
 
-    // Preserva todas as versões anteriores intactas (nunca exclui), apenas desativa aprovação/trava das irmãs
+    // A seleção troca a trava, sem revogar aprovações nem promover um take reprovado.
     for (const sib of siblings) {
       if (sib.id === target.id) continue
-      if (sib.approvalStatus === 'approved' || sib.lockedByHuman) {
+      if (sib.lockedByHuman) {
         aiStudioRepository.updateSceneAssetReview({
           assetId: sib.id,
-          approvalStatus: 'pending',
           lockedByHuman: false,
         })
       }
@@ -3579,7 +3569,6 @@ export class AiStudioProductionOrchestrator {
 
     aiStudioRepository.updateSceneAssetReview({
       assetId: target.id,
-      approvalStatus: 'approved',
       lockedByHuman: true,
     })
 
@@ -3833,12 +3822,14 @@ export class AiStudioProductionOrchestrator {
 
     // Performance LTX: o motor especializado é aplicado no despacho sobre o prompt armazenado (produções antigas
     // incluídas); prompt editado pelo usuário segue como está. Storyboard, frame e áudio não são alterados.
+    const dispatchTrack = input.kind === 'lipsync_video' ? getRunMasterTrack(run) : null
     const lipsyncDispatchPrompt =
       input.kind === 'lipsync_video' && storyboardSceneForEnqueue
         ? resolveLtxDispatchPrompt({
           scene: storyboardSceneForEnqueue,
           workflowPreset: run.lipsyncWorkflowPreset,
-          captions: musicRepository.list({ projectId: run.projectId })[0]?.captions ?? [],
+          captions: dispatchTrack?.captions ?? [],
+          cuts: dispatchTrack?.cuts ?? [],
           requestedPrompt: input.prompt,
         })
         : null
@@ -4045,7 +4036,29 @@ export class AiStudioProductionOrchestrator {
       reconcileRequestId ??
       `ui-${input.kind}-${input.referenceId || input.sceneId || input.sceneNumber || 'job'}${input.requestNewVersion ? '-vnew' : ''}-${Date.now()}`
 
-    // Persiste o job no SQLite + fila global persistente ANTES de confirmar enfileiramento à interface
+    let boundLtxInput: LtxSceneInputBinding | undefined
+    let boundLtxImagePath: string | undefined
+    if (input.kind === 'lipsync_video' && !input.mockMode && !reconcileRequestId) {
+      const scene = storyboardSceneForEnqueue
+      const currentProject = projectRepository.get(run.projectId)
+      if (!scene || scene.sceneKind === 'broll' || !currentProject?.projectFolderPath) {
+        throw new Error('LTX_SCENE_NOT_BOUND: informe uma cena de performance do storyboard e sua pasta de produção.')
+      }
+      const sceneId = String(scene.attributes?.sceneId || `S${String(scene.sceneNumber).padStart(2, '0')}`)
+      if (input.sceneId && input.sceneId !== sceneId) throw new Error('LTX_SCENE_NOT_BOUND: ID de cena divergente.')
+      const requestedFrame = input.imagePath?.trim() || input.initialFramePath?.trim()
+      const frame = aiStudioRepository.listSceneAssetsByRun(run.id, ownerUserId)
+        .filter((a) => a.sceneNumber === scene.sceneNumber && a.assetRole === 'frame_image' &&
+          (!requestedFrame || path.resolve(requestedFrame).toLowerCase() === path.resolve(a.localPath).toLowerCase()))
+        .sort((a, b) => Number(b.approvalStatus === 'approved') - Number(a.approvalStatus === 'approved') || b.version - a.version)[0]
+      if (!frame || !evaluateSceneFrameLtx25Eligibility(frame).allowed) {
+        throw new Error('LTX_FRAME_NOT_BOUND: selecione um frame elegível desta cena.')
+      }
+      boundLtxInput = await bindLtxSceneInputs({ run, rootDir: currentProject.projectFolderPath, scene, sceneId, frame })
+      boundLtxImagePath = frame.localPath
+    }
+
+    // Persiste o job no SQLite + fila global ANTES de confirmar enfileiramento à interface.
     defaultAiStudioAsyncJobManager.clearRunCancellationFlag(run.id)
     const persistedJob = await defaultAiStudioAsyncJobManager.createOrResumeJob({
       requestId,
@@ -4080,6 +4093,7 @@ export class AiStudioProductionOrchestrator {
         sceneId: input.sceneId ?? null,
         requestNewVersion: Boolean(input.requestNewVersion),
         priority: effectivePriority,
+        ...(boundLtxInput ? { ltxInputBinding: boundLtxInput } : {}),
       },
     })
 
@@ -4168,12 +4182,12 @@ export class AiStudioProductionOrchestrator {
         const maxAttempts = isFlowGenerationKind ? 4 : 2
         let attempt = 0
         const taskStartedAtMs = Date.now()
-        let resolvedImagePath = input.imagePath?.trim() || undefined
-        let resolvedAudioPath = input.audioPath?.trim() || undefined
-        let resolvedAudioDurationSec = input.audioDurationSec
+        let resolvedImagePath = boundLtxImagePath || input.imagePath?.trim() || undefined
+        let resolvedAudioPath = boundLtxInput?.audioPath || input.audioPath?.trim() || undefined
+        let resolvedAudioDurationSec = boundLtxInput?.audioDurationSec ?? input.audioDurationSec
         let resolvedWorkflowSelection: { preset: 'ltx-2.3' | 'ltx-2.5' } | undefined
 
-        if (input.kind === 'lipsync_video' && input.sceneNumber) {
+        if (input.kind === 'lipsync_video' && input.sceneNumber && !boundLtxInput) {
           const freshProj = projectRepository.get(run.projectId)
           const scene = aiStudioRepository
             .listStoryboardScenes(run.id, ownerUserId)
@@ -4207,6 +4221,7 @@ export class AiStudioProductionOrchestrator {
             preset: normalizeLtxWorkflowPreset(run.lipsyncWorkflowPreset),
           }
         }
+        if (boundLtxInput) resolvedWorkflowSelection = { preset: normalizeLtxWorkflowPreset(run.lipsyncWorkflowPreset) }
 
         while (attempt < maxAttempts) {
           attempt += 1
@@ -4254,7 +4269,7 @@ export class AiStudioProductionOrchestrator {
                 sceneNumber: input.sceneNumber,
                 mockMode: input.mockMode ?? false,
                 payload: {
-                  sceneId: input.sceneId,
+                   sceneId: boundLtxInput?.sceneId ?? input.sceneId,
                   prompt: resolvedRefPrompt,
                   ...(lipsyncDispatchPrompt ? { promptProvenance: ltxPromptProvenance(lipsyncDispatchPrompt) } : {}),
                   ...(resolvedPertinentRefIds.length > 0
@@ -4279,6 +4294,7 @@ export class AiStudioProductionOrchestrator {
                   imagePath: resolvedImagePath,
                   audioPath: resolvedAudioPath,
                   audioDurationSec: resolvedAudioDurationSec,
+                   ...(boundLtxInput ? { ltxInputBinding: boundLtxInput, requestedLtxPrompt: input.prompt } : {}),
                   ...(resolvedWorkflowSelection ? { workflowSelection: resolvedWorkflowSelection } : {}),
                   allowPilotQcDelegation: input.allowPilotQcDelegation ?? false,
                   allowTemporaryPodCreation: input.allowTemporaryPodCreation === true,
@@ -4473,7 +4489,7 @@ export class AiStudioProductionOrchestrator {
    * Enfileira um lote multi-cena LTX-2.5 dentro da MESMA sessão de GPU (sem reinstalar ou baixar
    * modelos entre cenas). Garante desligamento e exclusão do Pod temporário ao concluir.
    */
-  enqueueLipsyncBatch(
+  async enqueueLipsyncBatch(
     runId: string,
     ownerUserId: string,
     input: {
@@ -4495,7 +4511,7 @@ export class AiStudioProductionOrchestrator {
       estimatedCostUsd?: number | null
       gpuLabel?: string | null
     },
-  ): { queuedTaskId: string; batchRequestId: string; sceneCount: number; queue: ProviderQueueKind; workflowPreset: 'ltx-2.3' | 'ltx-2.5' } {
+  ): Promise<{ queuedTaskId: string; batchRequestId: string; sceneCount: number; queue: ProviderQueueKind; workflowPreset: 'ltx-2.3' | 'ltx-2.5' }> {
     const run = this.assertRunAccess(runId, ownerUserId)
     const project = projectRepository.get(run.projectId)
     if (!project) throw new Error('Projeto não encontrado.')
@@ -4512,16 +4528,17 @@ export class AiStudioProductionOrchestrator {
 
     const allScenes = aiStudioRepository.listStoryboardScenes(run.id, ownerUserId)
     const allAssets = aiStudioRepository.listSceneAssetsByRun(run.id, ownerUserId)
-    const audioDir = project.projectFolderPath
-      ? path.join(path.resolve(project.projectFolderPath), '01_Audio')
-      : null
-
+    const rootDir = project.projectFolderPath
+    const track = getRunMasterTrack(run)
     const batchRequestId = `ui-lipsync-batch-${Date.now()}`
-    const dispatchCaptions = musicRepository.list({ projectId: project.id })[0]?.captions ?? []
-    const dispatchWorkflowPreset = input.workflowPreset ?? run.lipsyncWorkflowPreset
-    const batchScenes = uniqueNums.map((sceneNumber) => {
+    const workflowPreset = normalizeLtxWorkflowPreset(run.lipsyncWorkflowPreset)
+    if (input.workflowPreset && normalizeLtxWorkflowPreset(input.workflowPreset) !== workflowPreset) {
+      throw new Error('LTX_PRESET_MISMATCH: o preset do lote difere do preset vinculado à produção.')
+    }
+    const batchScenes = []
+    for (const sceneNumber of uniqueNums) {
       const scene = allScenes.find((s) => s.sceneNumber === sceneNumber)
-      if (!scene) throw new Error(`Cena #${sceneNumber} não encontrada no storyboard.`)
+      if (!scene || scene.sceneKind === 'broll') throw new Error(`Cena de performance #${sceneNumber} não encontrada no storyboard.`)
       const sceneId = String(scene.attributes?.sceneId || `S${String(sceneNumber).padStart(2, '0')}`)
       const latestFrame = allAssets
         .filter((a) => a.sceneNumber === sceneNumber && a.assetRole === 'frame_image' && fs.existsSync(a.localPath))
@@ -4538,36 +4555,24 @@ export class AiStudioProductionOrchestrator {
           `${ltxEligibility.code ?? 'SCENE_FRAME_REJECTED_FOR_LTX25'}: Cena ${sceneId} (#${sceneNumber}) bloqueada para LTX-2.5 — ${ltxEligibility.reason}`,
         )
       }
-      let audioPath: string | null = null
-      if (audioDir && fs.existsSync(audioDir)) {
-        const pad2 = String(sceneNumber).padStart(2, '0')
-        const directCand = path.join(audioDir, `${pad2}_scene_${pad2}_gen.wav`)
-        if (fs.existsSync(directCand)) {
-          audioPath = directCand
-        } else {
-          const rx = new RegExp(`^0?${sceneNumber}[_-].*\\.wav$`, 'i')
-          const matched = fs.readdirSync(audioDir).find((f) => rx.test(f))
-          if (matched) audioPath = path.join(audioDir, matched)
-        }
-      }
-      if (!audioPath) {
-        throw new Error(`Áudio WAV de geração da cena ${sceneId} (#${sceneNumber}) não encontrado em 01_Audio.`)
-      }
-      const genDur = Number(Math.max(1, scene.genEndSec - scene.genStartSec).toFixed(3))
+      if (!rootDir || !track) throw new Error('LTX_MASTER_NOT_BOUND: produção ou faixa master sem vínculo válido.')
+      const binding = await bindLtxSceneInputs({ run, rootDir, scene, sceneId, frame: latestFrame })
       const dispatchPrompt = resolveLtxDispatchPrompt({
         scene,
-        workflowPreset: dispatchWorkflowPreset,
-        captions: dispatchCaptions,
+        workflowPreset,
+        captions: track.captions,
+        cuts: track.cuts,
       })
-      return {
+      batchScenes.push({
         requestId: `${batchRequestId}-${sceneId}`,
         sceneNumber,
         sceneId,
         prompt: dispatchPrompt.prompt,
         promptProvenance: ltxPromptProvenance(dispatchPrompt),
         imagePath: latestFrame.localPath,
-        audioPath,
-        audioDurationSec: genDur,
+        audioPath: binding.audioPath,
+        audioDurationSec: binding.audioDurationSec,
+        ltxInputBinding: binding,
         qc: {
           editStartSec: scene.editStartSec,
           editEndSec: scene.editEndSec,
@@ -4582,11 +4587,10 @@ export class AiStudioProductionOrchestrator {
           sceneKind: scene.requiresLipSync === false ? ('instrumental' as const) : ('vocal' as const),
           referenceImagePaths: [latestFrame.localPath],
         },
-      }
-    })
+      })
+    }
 
     // Preserva o preset LTX da produção (congelado no item da fila; sem fallback silencioso entre versões).
-    const workflowPreset = normalizeLtxWorkflowPreset(input.workflowPreset ?? run.lipsyncWorkflowPreset)
     const queuedItem = this.comfyCoordinator.enqueueProjectBatch({
       batchRequestId,
       ownerUserId,
@@ -4636,12 +4640,10 @@ export class AiStudioProductionOrchestrator {
   async preparePerformanceBatchPlan(runId: string, ownerUserId: string) {
     const run = this.assertRunAccess(runId, ownerUserId)
     const project = projectRepository.get(run.projectId)
-    const track = musicRepository.list({ projectId: run.projectId })[0]
+    const track = getRunMasterTrack(run)
     if (!project || !track) throw new Error('Projeto ou faixa master não encontrados.')
     if (!project.projectFolderPath) throw new Error('Produção sem pasta de trabalho definida.')
     const rootDir = path.resolve(project.projectFolderPath)
-    const audioDir = path.join(rootDir, '01_Audio')
-    fs.mkdirSync(audioDir, { recursive: true })
 
     const scenes = aiStudioRepository
       .listStoryboardScenes(run.id, ownerUserId)
@@ -4672,18 +4674,18 @@ export class AiStudioProductionOrchestrator {
         blocked.push({ sceneNumber: s.sceneNumber, sceneId, reason: eligibility.reason ?? 'Frame bloqueado para LTX-2.5.' })
         continue
       }
-      const pad2 = String(s.sceneNumber).padStart(2, '0')
-      const wavPath = path.join(audioDir, `${pad2}_scene_${pad2}_gen.wav`)
-      if (!fs.existsSync(wavPath)) {
-        await musicRepository.exportSegment(track.id, s.genStartSec, s.genEndSec, wavPath, 'wav', 320)
-        preparedAudioCount += 1
+      try {
+        const binding = await bindLtxSceneInputs({ run, rootDir, scene: s, sceneId, frame })
+        if (binding.preparedNewAudio) preparedAudioCount += 1
+        ready.push({
+          sceneNumber: s.sceneNumber,
+          sceneId,
+          kind: s.requiresLipSync ? 'vocal' : 'instrumental',
+          genDurationSec: binding.audioDurationSec,
+        })
+      } catch (err) {
+        blocked.push({ sceneNumber: s.sceneNumber, sceneId, reason: err instanceof Error ? err.message : String(err) })
       }
-      ready.push({
-        sceneNumber: s.sceneNumber,
-        sceneId,
-        kind: s.requiresLipSync ? 'vocal' : 'instrumental',
-        genDurationSec: Number(Math.max(1, s.genEndSec - s.genStartSec).toFixed(3)),
-      })
     }
 
     const workflow = normalizeLtxWorkflowPreset(run.lipsyncWorkflowPreset)
@@ -4761,7 +4763,7 @@ export class AiStudioProductionOrchestrator {
           : 'Todas as performances já têm vídeo aprovado.',
       )
     }
-    const queued = this.enqueueLipsyncBatch(runId, ownerUserId, {
+    const queued = await this.enqueueLipsyncBatch(runId, ownerUserId, {
       sceneNumbers: plan.ready.map((r) => r.sceneNumber),
       allowTemporaryPodCreation: true,
       temporaryPodGpuAllowlist: [...LTX_2_5_ALLOWED_GPU_PRIORITY],
@@ -4960,7 +4962,7 @@ export class AiStudioProductionOrchestrator {
     const run = this.assertRunAccess(runId, ownerUserId)
     const project = projectRepository.get(run.projectId)
     if (!project?.projectFolderPath) return 0
-    const rootDir = path.resolve(project.projectFolderPath)
+    const masterPath = getRunMasterTrack(run)?.originalPath ?? null
     const vocalScenes = new Map(
       aiStudioRepository
         .listStoryboardScenes(run.id, ownerUserId)
@@ -4970,14 +4972,19 @@ export class AiStudioProductionOrchestrator {
     const enqueue = opts.enqueue ?? enqueueLipSyncQc
     let queued = 0
     for (const a of aiStudioRepository.listSceneAssetsByRun(run.id, ownerUserId)) {
-      if (a.assetRole !== 'lipsync_video' || !vocalScenes.has(a.sceneNumber) || !fs.existsSync(a.localPath)) continue
+      const scene = vocalScenes.get(a.sceneNumber)
+      if (a.assetRole !== 'lipsync_video' || !scene || !fs.existsSync(a.localPath)) continue
+      if (String(scene.attributes?.sceneId || `S${String(scene.sceneNumber).padStart(2, '0')}`) !== a.sceneId) continue
       const qc = (a.qcReport as Record<string, unknown> | null) ?? {}
-      if (qc.lipSyncQc) continue
+      const prior = qc.lipSyncQc as { status?: string } | undefined
+      if (prior && prior.status !== 'evaluator_failed' && prior.status !== 'not_evaluated') continue
       const pq = qc.performanceQc as { decision?: string } | undefined
       if (pq?.decision === 'rejected_technical') continue
-      const pad2 = String(a.sceneNumber).padStart(2, '0')
-      const genWav = path.join(rootDir, '01_Audio', `${pad2}_scene_${pad2}_gen.wav`)
-      if (!fs.existsSync(genWav)) continue
+      const source = resolveRenderedLtxInputs(a, scene, masterPath)
+      if (!source) {
+        logger.warn('ai_studio.lipsync_qc.reference_unverified', { runId, sceneId: a.sceneId, version: a.version })
+        continue
+      }
       const ok = enqueue({
         projectId: run.projectId,
         runId: run.id,
@@ -4986,10 +4993,14 @@ export class AiStudioProductionOrchestrator {
         assetId: a.id,
         assetVersion: a.version,
         videoPath: a.localPath,
-        referenceAudioPath: genWav,
+        videoSha256: a.sha256,
+        referenceAudioPath: source.audioPath,
+        referenceAudioSha256: source.audioSha256,
         // O vídeo LTX começa no mesmo instante do WAV de geração (recorte do master).
         referenceAudioOffsetSec: 0,
-        videoModel: typeof qc.workflowPreset === 'string' ? qc.workflowPreset : normalizeLtxWorkflowPreset(run.lipsyncWorkflowPreset),
+        analysisStartSec: source.window.syncOffsetSec,
+        analysisEndSec: Math.min(source.audioDurationSec, source.window.editEndSec - source.window.genStartSec),
+        videoModel: typeof qc.workflowPreset === 'string' ? qc.workflowPreset : a.modelUsed,
       })
       if (ok) queued += 1
     }
@@ -5002,62 +5013,72 @@ export class AiStudioProductionOrchestrator {
    * de versão (ex.: desvio de áudio medido em degraus de 40 ms com tolerância de 45 ms). Aprovação continua exigindo
    * o QC completo atual; nada é aprovado sem nova avaliação.
    */
-  async requalifyPerformancesRejectedByOutdatedRules(runId: string, ownerUserId: string): Promise<string[]> {
+  requalifyPerformancesRejectedByOutdatedRules(runId: string, ownerUserId: string): Promise<string[]> {
+    this.assertRunAccess(runId, ownerUserId)
+    const running = this.performanceRequalifications.get(runId)
+    if (running) return running
+    const operation = this.requalifyOutdatedTakes(runId, ownerUserId).finally(() => this.performanceRequalifications.delete(runId))
+    this.performanceRequalifications.set(runId, operation)
+    return operation
+  }
+
+  private readonly performanceRequalifications = new Map<string, Promise<string[]>>()
+
+  /** Abertura do workspace: inspeção local, seguida de backfill da fila CPU. */
+  async recoverExistingPerformanceQc(runId: string, ownerUserId: string): Promise<void> {
+    if (Date.now() - (this.lipSyncQcBackfillAtMs.get(runId) ?? 0) < 10 * 60_000) return
+    await this.requalifyPerformancesRejectedByOutdatedRules(runId, ownerUserId)
+    this.enqueuePendingLipSyncQc(runId, ownerUserId)
+  }
+
+  private async requalifyOutdatedTakes(runId: string, ownerUserId: string): Promise<string[]> {
     const run = this.assertRunAccess(runId, ownerUserId)
     const project = projectRepository.get(run.projectId)
     if (!project?.projectFolderPath) return []
     const rootDir = path.resolve(project.projectFolderPath)
+    const masterPath = getRunMasterTrack(run)?.originalPath ?? null
     const scenes = aiStudioRepository.listStoryboardScenes(run.id, ownerUserId).filter((sc) => sc.sceneKind !== 'broll')
     const assets = aiStudioRepository.listSceneAssetsByRun(run.id, ownerUserId)
     const requalified: string[] = []
-    for (const sc of scenes) {
-      const lips = assets
-        .filter((a) => a.sceneNumber === sc.sceneNumber && a.assetRole === 'lipsync_video' && fs.existsSync(a.localPath))
-        .sort((a, b) => b.version - a.version)
-      if (lips.some((a) => a.approvalStatus === 'approved')) continue
-      const latest = lips[0]
-      if (!latest || latest.approvalStatus !== 'rejected') continue
-      const pq = ((latest.qcReport as Record<string, unknown> | null)?.performanceQc ?? null) as
+    for (const take of assets) {
+      if (take.assetRole !== 'lipsync_video' || take.approvalStatus !== 'rejected' || take.lockedByHuman ||
+          !fs.existsSync(take.localPath)) continue
+      const sc = scenes.find((s) => s.sceneNumber === take.sceneNumber &&
+        String(s.attributes?.sceneId || `S${String(s.sceneNumber).padStart(2, '0')}`) === take.sceneId)
+      if (!sc) continue
+      const pq = ((take.qcReport as Record<string, unknown> | null)?.performanceQc ?? null) as
         | { failingCodes?: string[]; qcRuleVersion?: number }
         | null
       const codes = pq?.failingCodes ?? []
       if (!pq || (pq.qcRuleVersion ?? 1) >= PERFORMANCE_QC_RULE_VERSION) continue
       if (codes.length === 0 || !codes.every((c) => PERFORMANCE_QC_REQUALIFIABLE_CODES.has(c))) continue
-      const pad2 = String(sc.sceneNumber).padStart(2, '0')
-      const genWav = path.join(rootDir, '01_Audio', `${pad2}_scene_${pad2}_gen.wav`)
-      const frame = assets
-        .filter((a) => a.sceneNumber === sc.sceneNumber && a.assetRole === 'frame_image' && a.approvalStatus === 'approved' && fs.existsSync(a.localPath))
-        .sort((a, b) => b.version - a.version)[0]
+      const source = resolveRenderedLtxInputs(take, sc, masterPath)
+      if (!source) continue
       const qc = await inspectPerformanceVideo({
-        videoPath: latest.localPath,
-        sceneId: latest.sceneId,
+        videoPath: take.localPath,
+        sceneId: take.sceneId,
         sceneNumber: sc.sceneNumber,
-        generationWavPath: fs.existsSync(genWav) ? genWav : null,
-        editStartSec: sc.editStartSec,
-        editEndSec: sc.editEndSec,
-        genStartSec: sc.genStartSec,
-        genEndSec: sc.genEndSec,
-        syncOffsetSec: sc.syncOffsetSec,
-        framesOutputDir: path.join(rootDir, '10_Controle', 'performance_qc'),
+        generationWavPath: source.audioPath,
+        ...source.window,
+        framesOutputDir: path.join(rootDir, '10_Controle', 'performance_qc', 'requalification', take.id),
         sceneKind: sc.requiresLipSync === false ? 'instrumental' : 'vocal',
-        referenceImagePaths: frame ? [frame.localPath] : [],
-        multimodalReviewer: process.env.VITEST ? this.requalifyReviewerForTests : (this.requalifyReviewer ??= createAgyPerformanceMultimodalReviewer()),
+        referenceImagePaths: source.framePath ? [source.framePath] : [],
+        multimodalReviewer: this.requalifyReviewerForTests,
       })
       const approved = isPerformanceQcApproved(qc.decision)
-      const autonomous = run.autonomyLevel === 'autonomous_bounded'
+      // A inspeção CPU resolve a rejeição técnica. O novo take pendente ainda exige aprovação visual/humana.
+      const current = aiStudioRepository.getSceneAsset(take.id)
+      if (!current || current.approvalStatus !== 'rejected' || current.lockedByHuman ||
+          current.sha256 !== take.sha256 || current.updatedAt !== take.updatedAt) continue
       aiStudioRepository.updateSceneAssetReview({
-        assetId: latest.id,
-        approvalStatus: approved ? (autonomous ? 'approved' : 'pending') : 'rejected',
+        assetId: take.id,
+        approvalStatus: approved ? 'pending' : 'rejected',
         qcReport: {
-          ...((latest.qcReport as Record<string, unknown> | null) ?? {}),
+          ...(current.qcReport ?? {}),
+          previousPerformanceQc: pq,
           performanceQc: {
             decision: qc.decision,
-            approvalSource:
-              approved && autonomous
-                ? qc.decision === 'approved_technical_and_visual'
-                  ? 'autonomous_technical_and_visual_qc'
-                  : 'autonomous_technical_qc'
-                : null,
+            approvalSource: null,
             failingCodes: qc.failingCodes,
             notEvaluatedCriteria: qc.notEvaluatedCriteria,
             evaluatedCriteria: qc.evaluatedCriteria,
@@ -5074,19 +5095,18 @@ export class AiStudioProductionOrchestrator {
       })
       logger.info('ai_studio.performance_requalify.done', {
         runId,
-        sceneId: latest.sceneId,
-        version: latest.version,
+        sceneId: take.sceneId,
+        version: take.version,
         previousCodes: codes,
         decision: qc.decision,
         failingCodes: qc.failingCodes,
       })
-      requalified.push(latest.sceneId)
+      requalified.push(take.sceneId)
     }
     if (requalified.length > 0) this.emitRunUpdated(run.id, ownerUserId)
     return requalified
   }
 
-  private requalifyReviewer: PerformanceMultimodalReviewer | null = null
   /** Testes injetam um revisor (padrão em testes: nenhum). */
   requalifyReviewerForTests: PerformanceMultimodalReviewer | null = null
 
@@ -5666,7 +5686,7 @@ export class AiStudioProductionOrchestrator {
   ) {
     const run = this.assertRunAccess(runId, ownerUserId)
     const project = projectRepository.get(run.projectId)
-    const track = musicRepository.list({ projectId: run.projectId })[0]
+    const track = getRunMasterTrack(run)
     if (!project || !track) throw new Error('Projeto ou faixa master não encontrados.')
 
     const masterInfo = inspectTrackMasterFirst({
@@ -5708,6 +5728,14 @@ export class AiStudioProductionOrchestrator {
       : path.join(process.cwd(), 'workspace', 'projects', project.id)
 
     const existingEdAssets = editorRepository.listAssets(editorProject.id)
+    const versionedBefore = aiStudioRepository.getEditorTimelineWithVersion(editorProject.id)!
+    if (existingEditor && versionedBefore.musicTrackId && versionedBefore.musicTrackId !== track.id) {
+      throw new Error('TIMELINE_MASTER_MISMATCH: abra uma revisão isolada para preservar a timeline ligada a outra faixa.')
+    }
+    const previousTracks = new Map(versionedBefore.timeline.tracks.map((t) => [t.id, t]))
+    const lockedClips = versionedBefore.timeline.clips.filter((clip) => (clip.locked || previousTracks.get(clip.trackId)?.locked) &&
+      previousTracks.get(clip.trackId)?.name !== 'Master WAV Original (Travada)')
+    const preservedClips = new Set<string>()
     const findOrAddAsset = (a: {
       name: string
       kind: 'audio' | 'video' | 'image'
@@ -5792,34 +5820,38 @@ export class AiStudioProductionOrchestrator {
       editStartSec: number
       editEndSec: number
       syncOffsetSec: number
+      takeApproval: 'approved' | 'pending' | 'rejected' | null
+      lipSyncStatus: ReturnType<typeof sceneAssetLipSyncStatus>
+      lockedByHuman: boolean
     }> = []
 
     let realClipsCount = 0
     let placeholderClipsCount = 0
+    let provisionalFrameCount = 0
 
     for (const s of scenes) {
       const sceneId = String(s.attributes?.sceneId || `S${String(s.sceneNumber).padStart(2, '0')}`)
-      // Mídia aprovada (humano ou QC autônomo) tem prioridade sobre versões mais novas ainda não aprovadas.
       const sceneAssetsForScene = assets
-        .filter((a) => a.sceneNumber === s.sceneNumber && fs.existsSync(a.localPath))
-        .sort(
-          (a, b) =>
-            Number(b.approvalStatus === 'approved') - Number(a.approvalStatus === 'approved') || b.version - a.version,
-        )
-
-      const lipsyncVid = sceneAssetsForScene.find((a) => a.assetRole === 'lipsync_video')
-      const brollVid = sceneAssetsForScene.find((a) => a.assetRole === 'broll_video')
-      const frameImg = sceneAssetsForScene.find((a) => a.assetRole === 'frame_image')
+        .filter((a) => a.sceneNumber === s.sceneNumber && a.sceneId === sceneId && fs.existsSync(a.localPath))
 
       const clipStartAbs = Math.max(winStart, s.editStartSec)
       const clipEndAbs = Math.min(winEnd, s.editEndSec)
       const relStart = Number((clipStartAbs - winStart).toFixed(3))
-      const clipDuration = Number(Math.max(0.2, clipEndAbs - clipStartAbs).toFixed(3))
+      const clipDuration = Number((clipEndAbs - clipStartAbs).toFixed(3))
 
       const isBrollOverlay = s.sceneKind === 'broll'
       const targetTrackId = isBrollOverlay ? brollTrack.id : vocalTrack.id
 
-      const chosenVideo = isBrollOverlay ? brollVid : lipsyncVid ?? brollVid
+      const role = isBrollOverlay ? 'broll_video' : 'lipsync_video'
+      const requiredEndSec = (isBrollOverlay ? 0 : s.syncOffsetSec) + clipEndAbs - s.editStartSec
+      const lock = lockedClips.find((clip) => !preservedClips.has(clip.id) && Math.abs(clip.start - relStart) <= 0.001 &&
+        sceneAssetsForScene.some((a) => a.assetRole === role &&
+          existingEdAssets.find((ed) => ed.id === clip.assetId)?.sourcePath === a.localPath))
+      const lockedPath = lock ? existingEdAssets.find((ed) => ed.id === lock.assetId)?.sourcePath : null
+      const explicitlyLockedVideo = lockedPath ? sceneAssetsForScene.find((a) => a.assetRole === role && a.localPath === lockedPath) : null
+      const chosenVideo = explicitlyLockedVideo ??
+        selectSceneTake(sceneAssetsForScene.filter((a) => a.assetRole === role), { requiredEndSec })
+      const frameImg = selectSceneTake(sceneAssetsForScene.filter((a) => a.assetRole === 'frame_image'))
       if (chosenVideo) {
         const srcDur = chosenVideo.durationSec ?? clipDuration
         const edAsset = findOrAddAsset({
@@ -5839,7 +5871,10 @@ export class AiStudioProductionOrchestrator {
             ? Number((s.syncOffsetSec + (clipStartAbs - s.editStartSec)).toFixed(3))
             : 0,
         )
-        clips.push({
+        if (lock) {
+          preservedClips.add(lock.id)
+          clips.push({ ...lock, trackId: targetTrackId, muted: true, volume: 0, locked: true })
+        } else clips.push({
           id: createEditorId(),
           trackId: targetTrackId,
           assetId: edAsset.id,
@@ -5866,6 +5901,9 @@ export class AiStudioProductionOrchestrator {
           editStartSec: s.editStartSec,
           editEndSec: s.editEndSec,
           syncOffsetSec: s.syncOffsetSec,
+          takeApproval: chosenVideo.approvalStatus,
+          lipSyncStatus: sceneAssetLipSyncStatus(chosenVideo),
+          lockedByHuman: chosenVideo.lockedByHuman || Boolean(lock),
         })
       } else if (frameImg) {
         const edAsset = findOrAddAsset({
@@ -5895,7 +5933,7 @@ export class AiStudioProductionOrchestrator {
           fadeOut: isBrollOverlay ? 0.35 : 0,
           ...baseClipFields,
         })
-        realClipsCount += 1
+        provisionalFrameCount += 1
         placementSummary.push({
           sceneId,
           sceneNumber: s.sceneNumber,
@@ -5905,6 +5943,9 @@ export class AiStudioProductionOrchestrator {
           editStartSec: s.editStartSec,
           editEndSec: s.editEndSec,
           syncOffsetSec: s.syncOffsetSec,
+          takeApproval: null,
+          lipSyncStatus: 'not_evaluated',
+          lockedByHuman: frameImg.lockedByHuman,
         })
       } else {
         placeholderClipsCount += 1
@@ -5917,6 +5958,9 @@ export class AiStudioProductionOrchestrator {
           editStartSec: s.editStartSec,
           editEndSec: s.editEndSec,
           syncOffsetSec: s.syncOffsetSec,
+          takeApproval: null,
+          lipSyncStatus: 'not_evaluated',
+          lockedByHuman: false,
         })
       }
     }
@@ -5995,7 +6039,9 @@ export class AiStudioProductionOrchestrator {
       watermarks: [],
     }
 
-    const versionedBefore = aiStudioRepository.getEditorTimelineWithVersion(editorProject.id)!
+    if (lockedClips.some((clip) => !preservedClips.has(clip.id))) {
+      throw new Error('TIMELINE_LOCKED_CLIPS_CONFLICT: uma revisão isolada preserva os clipes travados no editor atual.')
+    }
     const committed = aiStudioRepository.commitEditorTimelineOptimistic({
       editorProjectId: editorProject.id,
       expectedVersion: versionedBefore.version,
@@ -6032,6 +6078,7 @@ export class AiStudioProductionOrchestrator {
         windowDurationSec: windowDuration,
         realClipsCount,
         placeholderClipsCount,
+        provisionalFrameCount,
         placements: placementSummary,
         validation,
         assembledAt: new Date().toISOString(),
@@ -6046,6 +6093,7 @@ export class AiStudioProductionOrchestrator {
       windowEndSec: winEnd,
       realClipsCount,
       placeholderClipsCount,
+      provisionalFrameCount,
       placements: placementSummary,
       validation,
       manifestRelativePath: manifest.relativePath,
@@ -6067,7 +6115,7 @@ export class AiStudioProductionOrchestrator {
   ) {
     const run = this.assertRunAccess(runId, ownerUserId)
     const project = projectRepository.get(run.projectId)
-    const track = musicRepository.list({ projectId: run.projectId })[0]
+    const track = getRunMasterTrack(run)
     if (!project || !track) throw new Error('Projeto ou faixa master não encontrados.')
 
     const masterInfo = inspectTrackMasterFirst({
@@ -6094,9 +6142,17 @@ export class AiStudioProductionOrchestrator {
     const graphRec = aiStudioRepository.getVisualDependencyGraph(run.id, ownerUserId)
 
     const isFinalExport = opts.exportKind === 'final_approved'
-    // Na exportação final só entram mídias aprovadas (por humano ou pelo QC no Modo Autônomo); versões antigas
-    // reprovadas da mesma cena não bloqueiam nem são usadas.
-    const usableForExport = (a: (typeof assets)[number]) => !isFinalExport || a.approvalStatus === 'approved'
+    const getSceneMedia = (s: (typeof scenes)[number]) => {
+      const sceneId = String(s.attributes?.sceneId || `S${String(s.sceneNumber).padStart(2, '0')}`)
+      const available = assets.filter((a) => a.sceneNumber === s.sceneNumber && a.sceneId === sceneId && fs.existsSync(a.localPath))
+      const isBroll = s.sceneKind === 'broll'
+      const role = isBroll ? 'broll_video' : 'lipsync_video'
+      const requiredEndSec = (isBroll ? 0 : s.syncOffsetSec) + Math.min(winEnd, s.editEndSec) - s.editStartSec
+      return {
+        video: selectSceneTake(available.filter((a) => a.assetRole === role), { final: isFinalExport, requiredEndSec }),
+        frame: isFinalExport ? null : selectSceneTake(available.filter((a) => a.assetRole === 'frame_image')),
+      }
+    }
     if (isFinalExport) {
       const unapprovedRefs = graphRec
         ? Object.values(graphRec.graph.nodes).filter(
@@ -6106,20 +6162,10 @@ export class AiStudioProductionOrchestrator {
             !(n.lockedForProduction || (n.visuallyApprovedByHuman && n.lockedByHuman)),
         )
         : []
-      const unapprovedAssets: typeof assets = []
-      const missingVideoScenes = scenes.filter(
-        (s) =>
-          !assets.some(
-            (a) =>
-              a.sceneNumber === s.sceneNumber &&
-              (a.assetRole === 'lipsync_video' || a.assetRole === 'broll_video') &&
-              a.approvalStatus === 'approved' &&
-              fs.existsSync(a.localPath),
-          ),
-      )
-      if (unapprovedRefs.length > 0 || unapprovedAssets.length > 0 || missingVideoScenes.length > 0) {
+      const missingVideoScenes = scenes.filter((s) => !getSceneMedia(s).video)
+      if (unapprovedRefs.length > 0 || missingVideoScenes.length > 0) {
         throw new Error(
-          `Exportação final aprovada bloqueada: ${missingVideoScenes.length} cena(s) sem vídeo aprovado (${missingVideoScenes.slice(0, 8).map((s) => String(s.attributes?.sceneId || s.sceneNumber)).join(', ')}), ${unapprovedRefs.length} referência(s) usada(s) por cenas sem aprovação para produção e ${unapprovedAssets.length} ativo(s) pendentes. Use "Exportar preview local".`,
+          `Exportação final aprovada bloqueada: ${missingVideoScenes.length} cena(s) sem take ativo aprovado e com duração suficiente (${missingVideoScenes.slice(0, 8).map((s) => String(s.attributes?.sceneId || s.sceneNumber)).join(', ')}), ${unapprovedRefs.length} referência(s) sem aprovação para produção. Use "Exportar preview local".`,
         )
       }
     }
@@ -6167,12 +6213,7 @@ export class AiStudioProductionOrchestrator {
         })
       }
       const segStart = Math.max(cursor, sStart)
-      const sceneAssetsForScene = assets
-        .filter((a) => a.sceneNumber === s.sceneNumber && usableForExport(a) && fs.existsSync(a.localPath))
-        .sort((a, b) => b.version - a.version)
-      const lipsyncVid = sceneAssetsForScene.find((a) => a.assetRole === 'lipsync_video')
-      const brollVid = sceneAssetsForScene.find((a) => a.assetRole === 'broll_video')
-      const frameImg = sceneAssetsForScene.find((a) => a.assetRole === 'frame_image')
+      const { video: lipsyncVid, frame: frameImg } = getSceneMedia(s)
       const sceneId = String(s.attributes?.sceneId || `S${String(s.sceneNumber).padStart(2, '0')}`)
 
       if (lipsyncVid) {
@@ -6185,17 +6226,6 @@ export class AiStudioProductionOrchestrator {
           kind: 'lipsync_video',
           mediaPath: lipsyncVid.localPath,
           inPoint: Math.max(0, s.syncOffsetSec + (segStart - s.editStartSec)),
-        })
-      } else if (brollVid) {
-        linearBase.push({
-          startAbs: segStart,
-          endAbs: sEnd,
-          duration: Number((sEnd - segStart).toFixed(3)),
-          sceneNumber: s.sceneNumber,
-          sceneId,
-          kind: 'broll_video',
-          mediaPath: brollVid.localPath,
-          inPoint: 0,
         })
       } else if (frameImg) {
         linearBase.push({
@@ -6237,11 +6267,7 @@ export class AiStudioProductionOrchestrator {
 
     let segments = [...linearBase]
     for (const br of brollScenes) {
-      const brAssets = assets
-        .filter((a) => a.sceneNumber === br.sceneNumber && usableForExport(a) && fs.existsSync(a.localPath))
-        .sort((a, b) => b.version - a.version)
-      const brVid = brAssets.find((a) => a.assetRole === 'broll_video')
-      const brFrame = brAssets.find((a) => a.assetRole === 'frame_image')
+      const { video: brVid, frame: brFrame } = getSceneMedia(br)
       if (!brVid && !brFrame) continue
       const brStart = Math.max(winStart, br.editStartSec)
       const brEnd = Math.min(winEnd, br.editEndSec)
@@ -6299,8 +6325,6 @@ export class AiStudioProductionOrchestrator {
           '-y',
           '-ss',
           seg.inPoint.toFixed(3),
-          '-stream_loop',
-          '-1',
           '-i',
           seg.mediaPath,
           '-t',
@@ -6472,6 +6496,8 @@ export class AiStudioProductionOrchestrator {
       isWindowed: isWindowedExport,
       segments,
       technicalQcPassed: verificationPassed && finalQcReport.technicalApproval.passed,
+      artisticAndLipSyncVerified: finalQcReport.artisticApproval.status === 'approved' &&
+        ['evaluated_approved', 'not_applicable'].includes(finalQcReport.lipSyncEvaluation.status),
     })
 
     const concepts = aiStudioRepository.listConcepts(run.id)

@@ -20,6 +20,7 @@
 import crypto from 'node:crypto'
 import { getOfficialLtxDockerImage } from '../../../shared/aiStudio/ltx23Provisioning'
 import { resolveLipsyncWorkflowProfile } from '../../../shared/aiStudio/lipsyncWorkflowProfiles'
+import { assertSupportedLtxPreset } from '../../../shared/aiStudio/ltxVersionCatalog'
 
 export type LipsyncWorkflowPreset = 'ltx-2.3' | 'ltx-2.5'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
@@ -142,9 +143,7 @@ export function buildComfyCompatibilityKey(spec: ComfyProjectLtxSpec): string {
 }
 
 export function normalizeLtxWorkflowPreset(raw: string | null | undefined): LipsyncWorkflowPreset {
-  const s = String(raw ?? '').trim().toLowerCase()
-  if (s === 'ltx-2.3' || s === 'ltx23' || s === 'ltx_23' || s === '2.3') return 'ltx-2.3'
-  return 'ltx-2.5'
+  return assertSupportedLtxPreset(raw)
 }
 
 export class ComfyMultiProjectQueueCoordinator {
@@ -503,6 +502,7 @@ export class ComfyMultiProjectQueueCoordinator {
         let batchRes: ComfyLipsyncBatchResult
         try {
           batchRes = await this.runner.executeLipsyncBatch({
+            requireBoundInputs: true,
             batchRequestId: next.payload.batchRequestId,
             ownerUserId: next.ownerUserId,
             projectId: next.projectId,

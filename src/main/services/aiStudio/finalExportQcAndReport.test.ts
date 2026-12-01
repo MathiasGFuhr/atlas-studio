@@ -123,10 +123,23 @@ describe('Seções 11, 12 & 13 — Relatório Final Persistido, Prévia 5 Nívei
     expect(partial.tier).toBe('incomplete_with_pending_scenes')
     expect(partial.staticFrameSubstitutedSceneIds).toEqual(['B02'])
 
+    const completeUnvalidated = classifyPreviewTier({
+      exportKind: 'final_approved',
+      isWindowed: false,
+      technicalQcPassed: true,
+      artisticAndLipSyncVerified: false,
+      segments: [
+        { startAbs: 0, endAbs: 4, duration: 4, sceneNumber: 1, sceneId: 'V01', kind: 'lipsync_video', mediaPath: 'v1.mp4', inPoint: 0 },
+        { startAbs: 4, endAbs: 8, duration: 4, sceneNumber: 2, sceneId: 'B02', kind: 'broll_video', mediaPath: 'v2.mp4', inPoint: 0 },
+      ],
+    })
+    expect(completeUnvalidated.tier).toBe('complete_clip_unvalidated')
+
     const validated = classifyPreviewTier({
       exportKind: 'final_approved',
       isWindowed: false,
       technicalQcPassed: true,
+      artisticAndLipSyncVerified: true,
       segments: [
         { startAbs: 0, endAbs: 4, duration: 4, sceneNumber: 1, sceneId: 'V01', kind: 'lipsync_video', mediaPath: 'v1.mp4', inPoint: 0 },
         { startAbs: 4, endAbs: 8, duration: 4, sceneNumber: 2, sceneId: 'B02', kind: 'broll_video', mediaPath: 'v2.mp4', inPoint: 0 },
@@ -245,8 +258,8 @@ describe('Seções 11, 12 & 13 — Relatório Final Persistido, Prévia 5 Nívei
         outputFileName: 'clipe-wp4-final.mp4',
       })
 
-      // Prévia classificada corretamente + QC técnico separado do artístico + lipsync honestamente "not_evaluated"
-      expect(exported.previewClassification.tier).toBe('validated_final_export')
+      // Sem avaliação de lipsync para V01, nunca classifica como "validated_final_export" — fica em "complete_clip_unvalidated".
+      expect(exported.previewClassification.tier).toBe('complete_clip_unvalidated')
       expect(exported.finalQcReport.checks.mp4IntegrityOk).toBe(true)
       expect(exported.finalQcReport.checks.masterAudioPreserved).toBe(true)
       expect(exported.finalQcReport.checks.zeroUnexpectedBlackFrames).toBe(true)

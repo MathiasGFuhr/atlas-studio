@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import type { AiStudioSceneAssetRecord } from '../../../shared/aiStudio/types'
 import { runFfmpegResult } from '../audio/ffmpeg'
 import { probeVideo } from '../media/ffmpegVideo'
+import { sceneAssetLipSyncStatus } from '../../../shared/aiStudio/sceneTakeSelection'
 
 export type ProbedVideoInfo = Awaited<ReturnType<typeof probeVideo>>
 
@@ -85,7 +86,7 @@ export interface FinalExportQualityReport {
   }
   /** Regra inegociável (Seção 13): jamais declarar lipsync aprovado sem avaliação efetiva. */
   lipSyncEvaluation: {
-    status: 'evaluated_approved' | 'evaluated_rejected' | 'not_evaluated' | 'not_applicable'
+    status: 'evaluated_approved' | 'evaluated_partial' | 'evaluated_rejected' | 'not_evaluated' | 'not_applicable'
     evaluatedVocalScenesCount: number
     totalVocalScenesCount: number
     note: string
@@ -102,6 +103,7 @@ export function classifyPreviewTier(input: {
   isWindowed: boolean
   segments: ExportSegmentDescriptor[]
   technicalQcPassed: boolean
+  artisticAndLipSyncVerified?: boolean
 }): PreviewTierClassification {
   const realVideoSegmentsCount = input.segments.filter(
     (s) => s.kind === 'lipsync_video' || s.kind === 'broll_video',
@@ -156,7 +158,7 @@ export function classifyPreviewTier(input: {
     }
   }
 
-  if (input.exportKind === 'final_approved' && input.technicalQcPassed) {
+  if (input.exportKind === 'final_approved' && input.technicalQcPassed && input.artisticAndLipSyncVerified === true) {
     return {
       tier: 'validated_final_export',
       labelPt: 'Exportação final validada',
@@ -171,7 +173,7 @@ export function classifyPreviewTier(input: {
 
   return {
     tier: 'complete_clip_unvalidated',
-    labelPt: 'Videoclipe completo',
+    labelPt: 'Videoclipe completo, validação pendente',
     descriptionPt:
       input.exportKind === 'preview_experimental'
         ? '100% das cenas cobertas por vídeos reais em prévia integral; aguardando exportação final validada.'
@@ -302,7 +304,8 @@ export async function runFinalExportQualityGate(input: {
     allowStaticFreeze ||
     Boolean(input.treatSolidColorFixtureFreezeAsWarning && isFixtureMedia)
 
-  const avSyncValidated = hasAudio && durationOk && input.scenes.every((s) => Number.isFinite(s.syncOffsetSec) && s.syncOffsetSec >= 0)
+  const transportOffsetsValid = hasAudio && durationOk &&
+    input.scenes.every((s) => Number.isFinite(s.syncOffsetSec) && s.syncOffsetSec >= 0)
   const activeVersionsVerified =
     !input.isFinalExport || input.usedAssets.every((a) => a.approvalStatus === 'approved')
 
@@ -310,13 +313,13 @@ export async function runFinalExportQualityGate(input: {
   const vocalScenes = input.scenes.filter((s) => s.requiresLipSync)
   let evaluatedVocalApproved = 0
   let evaluatedVocalRejected = 0
+  let evaluatedVocalPartial = 0
   for (const sc of vocalScenes) {
     const vid = input.usedAssets.find((a) => a.sceneNumber === sc.sceneNumber && a.assetRole === 'lipsync_video')
-    const qc = (vid?.qcReport ?? null) as Record<string, unknown> | null
-    const lipSync = (qc?.lipSyncQc ?? qc?.lipSyncEvaluation ?? null) as Record<string, unknown> | null
-    const st = String(lipSync?.status ?? '').toLowerCase()
-    if (st === 'approved' || st === 'passed') evaluatedVocalApproved += 1
-    else if (st === 'rejected' || st === 'failed') evaluatedVocalRejected += 1
+    const status = sceneAssetLipSyncStatus(vid)
+    if (status === 'approved') evaluatedVocalApproved += 1
+    else if (status === 'rejected') evaluatedVocalRejected += 1
+    else if (status === 'partial_sync') evaluatedVocalPartial += 1
   }
 
   let lipSyncEvaluation: FinalExportQualityReport['lipSyncEvaluation']
@@ -330,7 +333,7 @@ export async function runFinalExportQualityGate(input: {
   } else if (evaluatedVocalRejected > 0) {
     lipSyncEvaluation = {
       status: 'evaluated_rejected',
-      evaluatedVocalScenesCount: evaluatedVocalApproved + evaluatedVocalRejected,
+      evaluatedVocalScenesCount: evaluatedVocalApproved + evaluatedVocalRejected + evaluatedVocalPartial,
       totalVocalScenesCount: vocalScenes.length,
       note: `${evaluatedVocalRejected} cena(s) vocal(is) reprovada(s) no avaliador de lipsync.`,
     }
@@ -340,6 +343,13 @@ export async function runFinalExportQualityGate(input: {
       evaluatedVocalScenesCount: evaluatedVocalApproved,
       totalVocalScenesCount: vocalScenes.length,
       note: `Todas as ${vocalScenes.length} cena(s) vocais foram efetivamente avaliadas e aprovadas no QC de lipsync.`,
+    }
+  } else if (evaluatedVocalPartial > 0) {
+    lipSyncEvaluation = {
+      status: 'evaluated_partial',
+      evaluatedVocalScenesCount: evaluatedVocalApproved + evaluatedVocalPartial,
+      totalVocalScenesCount: vocalScenes.length,
+      note: `${evaluatedVocalPartial} cena(s) vocal(is) com sincronização parcial. A aprovação integral requer revisão.`,
     }
   } else {
     lipSyncEvaluation = {
@@ -386,7 +396,7 @@ export async function runFinalExportQualityGate(input: {
         }
 
   const unassessedLimitations: string[] = []
-  if (lipSyncEvaluation.status === 'not_evaluated') {
+  if (lipSyncEvaluation.status !== 'evaluated_approved' && lipSyncEvaluation.status !== 'not_applicable') {
     unassessedLimitations.push(lipSyncEvaluation.note)
   }
   if (isFixtureMedia) {
@@ -416,7 +426,7 @@ export async function runFinalExportQualityGate(input: {
       zeroGaps,
       zeroUnexpectedBlackFrames,
       zeroUnexpectedFreezes,
-      avSyncValidated,
+      avSyncValidated: transportOffsetsValid && ['evaluated_approved', 'not_applicable'].includes(lipSyncEvaluation.status),
       activeVersionsVerified,
       characterContinuityVerified: input.hasCharacterContinuityApproved,
     },

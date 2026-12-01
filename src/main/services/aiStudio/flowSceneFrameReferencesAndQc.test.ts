@@ -1152,11 +1152,11 @@ describe('FlowSceneAndBrollService — Referências Visuais Obrigatórias, Alias
       }),
     ).rejects.toThrow(/SCENE_FRAME_QC_REJECTED_FOR_LTX25/)
 
-    expect(() =>
+    await expect(
       orchestrator.enqueueLipsyncBatch(fx.run.id, owner, {
         authorizationId: fx.approval.id,
         sceneNumbers: [1],
       }),
-    ).toThrow(/SCENE_FRAME_QC_REJECTED_FOR_LTX25/)
+    ).rejects.toThrow(/SCENE_FRAME_QC_REJECTED_FOR_LTX25/)
   })
 })

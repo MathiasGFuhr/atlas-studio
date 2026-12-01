@@ -146,12 +146,8 @@ export function registerAiStudioHandlers() {
     const ownerUserId = await resolveAuthenticatedOwnerUserId()
     const id = z.string().trim().min(1).parse(runId)
     const snapshot = orchestrator.getWorkspaceSnapshot(id, ownerUserId)
-    // Atlas LipSync QC (CPU local, observação) para performances vocais existentes ainda sem avaliação.
-    try {
-      orchestrator.enqueuePendingLipSyncQc(id, ownerUserId)
-    } catch {
-      /* nunca bloqueia a abertura do workspace */
-    }
+    // A requalificação de transporte e o LipSync QC usam as mídias existentes, em CPU e fora da abertura da tela.
+    void orchestrator.recoverExistingPerformanceQc(id, ownerUserId).catch(() => undefined)
     return snapshot
   })
 

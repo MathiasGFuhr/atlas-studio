@@ -1127,7 +1127,9 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
       windowEndSec: 3.0,
     })
     expect(timelineRes.editorProjectId).toBeTruthy()
-    expect(timelineRes.realClipsCount).toBeGreaterThanOrEqual(1)
+    // Frame estático provisório nunca é contabilizado como clipe de vídeo de performance concluído.
+    expect(timelineRes.realClipsCount).toBe(0)
+    expect(timelineRes.provisionalFrameCount).toBeGreaterThanOrEqual(1)
     expect(timelineRes.snapshot.editorProject?.id).toBe(timelineRes.editorProjectId)
 
     // Exportação `final_approved` continua bloqueada porque ainda não há vídeo lipsync real aprovado!
@@ -1248,10 +1250,11 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
         { sceneId: 'B01', sceneNumber: 3, sceneKind: 'broll', intervalClass: 'instrumental_or_gap', requiresLipSync: false, editStartSec: 6, editEndSec: 8, genStartSec: 6, genEndSec: 8, syncOffsetSec: 0, flowPrompt: 'r', ltxPrompt: '', attributes: { sceneId: 'B01' } },
       ],
     } as never)
-    // V01 tem frame aprovado pelo QC; I01 não tem frame aprovado.
+    // V01 tem frame aprovado pelo QC (com SHA-256 verificado); I01 não tem frame aprovado.
+    const dummyRef1Sha256 = crypto.createHash('sha256').update(fs.readFileSync(dummyRef1Path)).digest('hex')
     aiStudioRepository.saveSceneAsset({
       ownerUserId: owner, projectId: pid, runId: rid, sceneNumber: 1, sceneId: 'V01', assetRole: 'frame_image', version: 1,
-      localPath: dummyRef1Path, relativePath: '06_Imagens/V01.png', sha256: 'f1', fileSize: 10, mimeType: 'image/png',
+      localPath: dummyRef1Path, relativePath: '06_Imagens/V01.png', sha256: dummyRef1Sha256, fileSize: fs.statSync(dummyRef1Path).size, mimeType: 'image/png',
       provider: 'fixture_local', modelUsed: 'fixture', promptUsed: 'v', approvalStatus: 'approved',
       qcReport: { decision: 'approved', overallScore: 95, artistDecharacterized: false, blocksLtx25: false },
     } as never)
@@ -1261,8 +1264,11 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     expect(plan.ready.map((r) => [r.sceneId, r.kind])).toEqual([['V01', 'vocal']])
     expect(plan.blocked.map((b) => b.sceneId)).toEqual(['I01'])
     expect(plan.preparedAudioCount).toBe(1)
-    const wav = path.join(prodDir, '01_Audio', '01_scene_01_gen.wav')
-    expect(fs.existsSync(wav)).toBe(true)
+    const boundAudioDir = path.join(prodDir, '01_Audio', 'ltx-bound')
+    const boundWavs = fs.existsSync(boundAudioDir)
+      ? fs.readdirSync(boundAudioDir).filter((f) => f.endsWith('.wav'))
+      : []
+    expect(boundWavs.length).toBe(1)
     expect(plan.estimate.estimatedGpuMinutes).toBeGreaterThan(0)
 
     // Segunda preparação reaproveita o WAV (idempotente).
@@ -1333,11 +1339,11 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
       await ff(['-y', '-f', 'lavfi', '-i', `color=c=${color}:s=640x360:r=24:d=${dur}`, '-pix_fmt', 'yuv420p', '-c:v', 'libx264', out])
       return out
     }
-    const saveVideo = (sceneNumber: number, sceneId: string, role: 'lipsync_video' | 'broll_video', file: string) =>
+    const saveVideo = (sceneNumber: number, sceneId: string, role: 'lipsync_video' | 'broll_video', file: string, durationSec: number) =>
       aiStudioRepository.saveSceneAsset({
         ownerUserId: owner, projectId: pid, runId: rid, sceneNumber, sceneId, assetRole: role, version: 1, localPath: file,
         relativePath: `07_Videos/${path.basename(file)}`, sha256: sceneId, fileSize: fs.statSync(file).size, mimeType: 'video/mp4',
-        provider: 'fixture_local', modelUsed: 'fixture', promptUsed: sceneId, approvalStatus: 'approved', width: 640, height: 360, fps: 24,
+        provider: 'fixture_local', modelUsed: 'fixture', promptUsed: sceneId, approvalStatus: 'approved', durationSec, width: 640, height: 360, fps: 24,
       } as never)
     // Frames aprovados das cenas de performance (V01, I01).
     for (const [n, id] of [[1, 'V01'], [2, 'I01']] as const) {
@@ -1355,15 +1361,15 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     expect(early.detail).toMatch(/B-roll segue no Flow: 1 pendente/)
     aiStudioRepository.saveSceneFrameBatch({ ...(aiStudioRepository.getLatestSceneFrameBatchByRun(rid, owner) as object), status: 'completed', currentPhase: 'completed' } as never)
 
-    saveVideo(3, 'B01', 'broll_video', await fixtureVideo('B01.mp4', 'blue', 2))
+    saveVideo(3, 'B01', 'broll_video', await fixtureVideo('B01.mp4', 'blue', 2), 2)
 
     // B-roll pronto, performances pendentes: para e aguarda autorização de GPU (nenhum custo).
     const gate = await orchestrator.advanceAutonomousPipeline(rid, owner, 'test')
     expect(gate.action).toBe('awaiting_gpu_authorization')
     expect(aiStudioRepository.getRun(rid)?.lastCheckpointStep).toBe('awaiting_gpu_authorization')
 
-    saveVideo(1, 'V01', 'lipsync_video', await fixtureVideo('V01.mp4', 'red', 3.5))
-    saveVideo(2, 'I01', 'lipsync_video', await fixtureVideo('I01.mp4', 'green', 3.5))
+    saveVideo(1, 'V01', 'lipsync_video', await fixtureVideo('V01.mp4', 'red', 3.5), 3.5)
+    saveVideo(2, 'I01', 'lipsync_video', await fixtureVideo('I01.mp4', 'green', 3.5), 3.5)
 
     // Tudo aprovado: monta timeline e exporta o MP4 final verificado sozinho.
     const done = await orchestrator.advanceAutonomousPipeline(rid, owner, 'test')
@@ -1460,19 +1466,21 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
       ],
     } as never)
     const genWav = path.join(prodDir, '01_Audio', '01_scene_01_gen.wav')
-    await ff(['-y', '-f', 'lavfi', '-i', 'sine=frequency=220:sample_rate=16000:duration=5', '-af', 'volume=0.6*abs(sin(2*PI*1.3*t)):eval=frame', genWav])
+    await ff(['-y', '-i', masterPath, '-ss', '0', '-t', '5', '-c:a', 'pcm_s16le', genWav])
+    const genWavSha256 = crypto.createHash('sha256').update(fs.readFileSync(genWav)).digest('hex')
     const moving = path.join(prodDir, 'V01_lipsync_v1.mp4')
     await ff(['-y', '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=24:duration=5', '-i', genWav, '-shortest', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', moving])
     const frozen = path.join(prodDir, 'V02_lipsync_v1.mp4')
     await ff(['-y', '-f', 'lavfi', '-i', 'color=c=gray:s=640x360:r=24:d=2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', frozen])
-    const saveLip = (n: number, id: string, file: string, codes: string[], version?: number) =>
+    const saveLip = (n: number, id: string, file: string, codes: string[], wavOrigin?: { localPath: string; sha256: string }, version?: number) =>
       aiStudioRepository.saveSceneAsset({
         ownerUserId: owner, projectId: pid, runId: rid, sceneNumber: n, sceneId: id, assetRole: 'lipsync_video', version: 1,
-        localPath: file, relativePath: `07_Videos/${path.basename(file)}`, sha256: id, fileSize: fs.statSync(file).size, mimeType: 'video/mp4',
+        localPath: file, relativePath: `07_Videos/${path.basename(file)}`, sha256: crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex'), fileSize: fs.statSync(file).size, mimeType: 'video/mp4',
         provider: 'comfyui_runpod', modelUsed: 'ltx-2.5', promptUsed: id, approvalStatus: 'rejected',
+        sourceOrigins: wavOrigin ? [{ role: 'generation_audio_wav', localPath: wavOrigin.localPath, sha256: wavOrigin.sha256 }] : [],
         qcReport: { performanceQc: { decision: 'rejected_technical', failingCodes: codes, ...(version ? { qcRuleVersion: version } : {}) } },
       } as never)
-    saveLip(1, 'V01', moving, ['MASTER_TEMPORAL_DRIFT_EXCEEDED'])
+    saveLip(1, 'V01', moving, ['MASTER_TEMPORAL_DRIFT_EXCEEDED'], { localPath: genWav, sha256: genWavSha256 })
     saveLip(2, 'V02', frozen, ['AUTOMATED_FROZEN_VIDEO_DETECTED'])
 
     const done = await orchestrator.requalifyPerformancesRejectedByOutdatedRules(rid, owner)
@@ -1480,7 +1488,8 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     const assets = aiStudioRepository.listSceneAssetsByRun(rid, owner)
     const v01 = assets.find((a) => a.sceneId === 'V01' && a.assetRole === 'lipsync_video')!
     const v02 = assets.find((a) => a.sceneId === 'V02' && a.assetRole === 'lipsync_video')!
-    expect(v01.approvalStatus).toBe('approved')
+    // Requalificação técnica em CPU remove a rejeição antiga e deixa o take pendente de aprovação visual/humana.
+    expect(v01.approvalStatus).toBe('pending')
     const pq = (v01.qcReport as { performanceQc: Record<string, unknown> }).performanceQc
     expect(pq.qcRuleVersion).toBe(2)
     expect(pq.requalifiedFromCodes).toEqual(['MASTER_TEMPORAL_DRIFT_EXCEEDED'])
@@ -1489,7 +1498,7 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     expect(await orchestrator.requalifyPerformancesRejectedByOutdatedRules(rid, owner)).toEqual([])
 
     // Atlas LipSync QC pendente: só a performance vocal requalificada (V01) entra na fila local; a reprovada no QC
-    // técnico (V02) não é avaliada; com avaliação gravada, não reenfileira.
+    // técnico (V02) não é avaliada; falha técnica anterior (`evaluator_failed`) pode ser reavaliada; já avaliada não duplica.
     const jobs: Array<{ sceneId: string; referenceAudioPath: string; referenceAudioOffsetSec: number; videoModel?: string | null }> = []
     const enqueue = (job: (typeof jobs)[number]) => {
       jobs.push(job)
@@ -1501,12 +1510,20 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     ])
     // Varredura limitada no tempo (chamada pela abertura do workspace).
     expect(orchestrator.enqueuePendingLipSyncQc(rid, owner, { enqueue: enqueue as never })).toBe(0)
+    // Recuperação de evaluator_failed: falha técnica anterior nunca bloqueia nova avaliação.
     aiStudioRepository.updateSceneAssetReview({
       assetId: v01.id,
-      qcReport: { ...(v01.qcReport as Record<string, unknown>), lipSyncQc: { status: 'not_evaluated', queueState: 'queued' } },
+      qcReport: { ...(v01.qcReport as Record<string, unknown>), lipSyncQc: { status: 'evaluator_failed', queueState: 'done', error: 'venv ausente' } },
+    })
+    expect(orchestrator.enqueuePendingLipSyncQc(rid, owner, { force: true, enqueue: enqueue as never })).toBe(1)
+    expect(jobs).toHaveLength(2)
+    // Já avaliada com sucesso: não reenfileira.
+    aiStudioRepository.updateSceneAssetReview({
+      assetId: v01.id,
+      qcReport: { ...(v01.qcReport as Record<string, unknown>), lipSyncQc: { status: 'approved', queueState: 'done' } },
     })
     expect(orchestrator.enqueuePendingLipSyncQc(rid, owner, { force: true, enqueue: enqueue as never })).toBe(0)
-    expect(jobs).toHaveLength(1)
+    expect(jobs).toHaveLength(2)
   }, 180_000)
 
   it('orquestrador autônomo ignora produções fora do Modo Autônomo', async () => {

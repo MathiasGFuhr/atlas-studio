@@ -18,9 +18,12 @@ import { comfyDurationSeconds } from '../../../shared/lipSyncRefs'
 import {
   DEFAULT_AI_STUDIO_LIPSYNC_WORKFLOW_SELECTION,
   resolveLipsyncWorkflowProfile,
+  resolveWorkflowFrameMath,
   verifyWorkflowCompilationPreservesFixedParameters,
   type LipsyncWorkflowSelection,
 } from '../../../shared/aiStudio/lipsyncWorkflowProfiles'
+import { assertSupportedLtxPreset } from '../../../shared/aiStudio/ltxVersionCatalog'
+import { assertBoundLtxFiles, getRunMasterTrack, ltxFileSha256, type LtxSceneInputBinding } from './ltxSceneInputBinding'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import { projectRepository } from '../../repositories/projectRepository'
 import { ComfyClient, ComfyUnreachableError, comfyExecutionError } from '../comfy/ComfyClient'
@@ -158,6 +161,7 @@ export type ComfyLipsyncBatchSceneInput = {
   imagePath: string
   audioPath: string
   audioDurationSec: number
+  ltxInputBinding?: LtxSceneInputBinding
   estimatedUsd?: number
   /** Origem do prompt enviado (motor especializado no despacho, armazenado ou edição manual); gravada no asset. */
   promptProvenance?: Record<string, unknown> | null
@@ -186,6 +190,7 @@ export type ExecuteLipsyncBatchInput = {
   /** Opcional/legado: apenas para telemetria; execução sem tetos financeiros manuais. */
   approval?: AiStudioApproval | null
   scenes: ComfyLipsyncBatchSceneInput[]
+  requireBoundInputs?: boolean
   workflowSelection?: LipsyncWorkflowSelection
   preferredPodId?: string
   authorizedPodIds?: string[]
@@ -320,8 +325,8 @@ async function prepareComfyUploadImage(imagePath: string): Promise<{ uploadPath:
   return { uploadPath: imagePath, cleanupPath: null }
 }
 
-async function trimVideoToExactDuration(videoPath: string, targetDurationSec: number): Promise<void> {
-  if (!Number.isFinite(targetDurationSec) || targetDurationSec <= 0.2) return
+async function trimVideoToDuration(videoPath: string, targetDurationSec: number): Promise<boolean> {
+  if (!Number.isFinite(targetDurationSec) || targetDurationSec <= 0.2) return false
   const tmpOut = `${videoPath}.trimmed.mp4`
   const res = await runFfmpegResult(
     ['-y', '-i', videoPath, '-t', targetDurationSec.toFixed(3), '-c', 'copy', tmpOut],
@@ -329,9 +334,11 @@ async function trimVideoToExactDuration(videoPath: string, targetDurationSec: nu
   )
   if (res.code === 0 && fs.existsSync(tmpOut)) {
     fs.renameSync(tmpOut, videoPath)
+    return true
   } else if (fs.existsSync(tmpOut)) {
     fs.unlinkSync(tmpOut)
   }
+  return false
 }
 
 export class ComfyLipsyncExecutionService {
@@ -978,6 +985,7 @@ export class ComfyLipsyncExecutionService {
     imagePath: string
     audioPath: string
     audioDurationSec: number
+    ltxInputBinding?: LtxSceneInputBinding
     workflowSelection?: LipsyncWorkflowSelection
     preferredPodId?: string
     authorizedPodIds?: string[]
@@ -1048,6 +1056,38 @@ export class ComfyLipsyncExecutionService {
       }
     }
 
+    const binding = input.ltxInputBinding
+    const assertCurrentBinding = () => {
+      if (!binding) return
+      const run = aiStudioRepository.getRun(input.runId)
+      const currentScene = aiStudioRepository.listStoryboardScenes(input.runId, input.ownerUserId)
+        .find((s) => s.sceneNumber === binding.sceneNumber)
+      const currentFrame = aiStudioRepository.getSceneAsset(binding.frameAssetId)
+      const track = run ? getRunMasterTrack(run) : null
+      if (!run || run.ownerUserId !== input.ownerUserId || run.projectId !== input.projectId ||
+          binding.runId !== input.runId || binding.projectId !== input.projectId ||
+          binding.sceneId !== input.sceneId || binding.sceneNumber !== input.sceneNumber ||
+          !currentScene || String(currentScene.attributes?.sceneId || `S${String(currentScene.sceneNumber).padStart(2, '0')}`) !== binding.sceneId ||
+          currentScene.genStartSec !== binding.genStartSec || currentScene.genEndSec !== binding.genEndSec ||
+          currentScene.editStartSec !== binding.editStartSec || currentScene.editEndSec !== binding.editEndSec ||
+          currentScene.syncOffsetSec !== binding.syncOffsetSec ||
+          !currentFrame || currentFrame.runId !== run.id || currentFrame.sceneNumber !== binding.sceneNumber ||
+          currentFrame.sceneId !== binding.sceneId || currentFrame.version !== binding.frameVersion ||
+          currentFrame.sha256 !== binding.frameSha256 ||
+          path.resolve(currentFrame.localPath) !== path.resolve(input.imagePath) ||
+          !evaluateSceneFrameLtx25Eligibility(currentFrame).allowed ||
+          !track || track.id !== binding.trackId || ltxFileSha256(track.originalPath) !== binding.masterSha256 ||
+          assertSupportedLtxPreset(run.lipsyncWorkflowPreset) !== assertSupportedLtxPreset(input.workflowSelection?.preset)) {
+        throw new Error('LTX_INPUT_CHANGED: a versão do run, frame, janela, preset ou master mudou. Prepare a cena novamente.')
+      }
+      assertBoundLtxFiles(binding, input.imagePath, input.audioPath)
+    }
+    try {
+      assertCurrentBinding()
+    } catch (err) {
+      return { status: 'conflict', requestId: input.requestId, error: { code: 'LTX_INPUT_CHANGED', message: String(err) } }
+    }
+
     const project = projectRepository.get(input.projectId)
     if (!project) {
       return {
@@ -1066,12 +1106,19 @@ export class ComfyLipsyncExecutionService {
     const officialDockerImage = getOfficialLtxDockerImage(targetPreset)
     const tempPodPrefix =
       targetPreset === 'ltx-2.5' ? LTX_2_5_TEMPORARY_POD_NAME_PREFIX : LTX_2_3_TEMPORARY_POD_NAME_PREFIX
-    const durationSec = comfyDurationSeconds(input.audioDurationSec, 1) ?? Math.max(2, Math.ceil(input.audioDurationSec))
+    const measuredAudioDuration = binding?.audioDurationSec ?? input.audioDurationSec
+    const durationSec = comfyDurationSeconds(measuredAudioDuration, 1) ?? Math.max(2, Math.ceil(measuredAudioDuration))
+    const frameMath = resolveWorkflowFrameMath(profile, durationSec)
+    if (binding && (!frameMath.resolved || frameMath.satisfies8nPlus1Rule !== true)) {
+      return { status: 'fatal_error', requestId: input.requestId, error: { code: 'LTX_FRAME_PLAN_INVALID', message: 'O workflow não satisfez a regra 8n+1.' } }
+    }
     const seed =
       typeof input.seedOverride === 'number' && Number.isInteger(input.seedOverride) && input.seedOverride >= 0
         ? input.seedOverride
         : randomComfySeed()
-    const batchKey = input.runId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 8) || 'pilot'
+    const batchKey = binding
+      ? crypto.createHash('sha256').update(`${input.runId}:${input.requestId}`).digest('hex').slice(0, 8)
+      : input.runId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 8) || 'pilot'
     const uploadImgName = comfyUploadName(batchKey, input.sceneNumber, path.extname(input.imagePath) || '.png')
     const uploadAudName = comfyUploadName(batchKey, input.sceneNumber, path.extname(input.audioPath) || '.wav')
     const sceneInput = {
@@ -2012,8 +2059,11 @@ export class ComfyLipsyncExecutionService {
         stageLabel: `Enviando imagem e áudio (${input.sceneId})`,
         checkpoint: 'uploading_inputs',
       })
+      assertCurrentBinding()
       const preparedImg = await prepareComfyUploadImage(input.imagePath)
       cleanupUploadPath = preparedImg.cleanupPath
+      const uploadedFrameSha256 = ltxFileSha256(preparedImg.uploadPath)
+      const uploadedAudioSha256 = binding?.audioSha256 ?? ltxFileSha256(input.audioPath)
       const uploadedImgName = await client.upload(preparedImg.uploadPath, uploadImgName)
       const uploadedAudName = await client.upload(input.audioPath, uploadAudName)
 
@@ -2051,8 +2101,25 @@ export class ComfyLipsyncExecutionService {
       )
 
       renderStartedAtMs = Date.now()
+      if (binding) assertBoundLtxFiles(binding, input.imagePath, input.audioPath)
       const promptId = await client.queuePrompt(finalCompiled, `atlas-ai-studio-${input.runId}`)
       dispatchedPromptId = promptId
+      // O grafo contém nomes de arquivos e parâmetros; tokens e URLs do transporte ficam fora do registro.
+      const dispatchProof = {
+        schemaVersion: 1,
+        binding: binding ?? null,
+        uploadedFrameSha256,
+        uploadedAudioSha256,
+        seed: finalSceneInput.seed,
+        seedInputs: profile.mapping.seedNodes.map(({ node, field }) => ({ node, field, value: finalCompiled[node]?.inputs[field] })),
+        promptSha256: crypto.createHash('sha256').update(finalSceneInput.prompt).digest('hex'),
+        workflowSha256: profile.templateSha256,
+        compiledWorkflowSha256: crypto.createHash('sha256').update(JSON.stringify(finalCompiled)).digest('hex'),
+        dynamicFields: finalSceneInput,
+        models: profile.fixedParameters,
+        frameMath,
+        remoteJobId: promptId,
+      }
       await jobManager.recordCheckpoint({
         jobId: asyncJob.jobId,
         status: 'awaiting_provider',
@@ -2161,11 +2228,21 @@ export class ComfyLipsyncExecutionService {
         }
       }
 
-      await trimVideoToExactDuration(absPath, input.audioDurationSec).catch(() => undefined)
+      const rawProbe = binding ? await probeVideo(absPath).catch(() => null) : null
+      const trimApplied = await trimVideoToDuration(absPath, measuredAudioDuration).catch(() => false)
 
       const buf = fs.readFileSync(absPath)
       const sha256 = crypto.createHash('sha256').update(buf).digest('hex')
       const probe = await probeVideo(absPath).catch(() => null)
+      const requiredVideoSpan = binding ? binding.syncOffsetSec + binding.editEndSec - binding.editStartSec : null
+      const mediaTiming = {
+        rawDurationSec: rawProbe?.duration ?? null,
+        savedDurationSec: probe?.duration ?? null,
+        trimRequestedSec: measuredAudioDuration,
+        trimApplied,
+        requiredVideoSpanSec: requiredVideoSpan,
+        coversEditorialWindow: requiredVideoSpan === null || !probe ? null : probe.duration + 0.001 >= requiredVideoSpan,
+      }
 
       // Limpeza automática de arquivos temporários no Pod/Network Volume após download e SHA-256 confirmados
       // (remove apenas inputs/outputs temporários e .part; preserva 100% dos modelos .safetensors instalados)
@@ -2352,7 +2429,7 @@ export class ComfyLipsyncExecutionService {
           mimeType: 'video/mp4',
           width: probe?.width ?? null,
           height: probe?.height ?? null,
-          durationSec: probe?.duration ?? input.audioDurationSec,
+          durationSec: probe?.duration ?? measuredAudioDuration,
           fps: probe?.fps ?? 24,
           provider: 'comfyui_runpod',
           modelUsed: profile.profileId,
@@ -2361,8 +2438,8 @@ export class ComfyLipsyncExecutionService {
           creditsUsed: 0,
           usdUsed: actualUsd,
           sourceOrigins: [
-            { role: 'initial_frame', localPath: input.imagePath },
-            { role: 'generation_audio_wav', localPath: input.audioPath, durationSec: input.audioDurationSec },
+            { role: 'initial_frame', localPath: input.imagePath, sha256: binding?.frameSha256, assetId: binding?.frameAssetId },
+            { role: 'generation_audio_wav', localPath: input.audioPath, durationSec: measuredAudioDuration, sha256: uploadedAudioSha256 },
           ],
           qcReport: {
             technicalProbe: probe,
@@ -2375,6 +2452,8 @@ export class ComfyLipsyncExecutionService {
             injectedDurationSec: finalSceneInput.duration,
             audioConditioningMode: 'master_mix',
             promptProvenance: input.promptProvenance ?? null,
+            dispatchProof,
+            mediaTiming,
             selectedPodId: selectedPod?.id ?? null,
             selectedGpuType: selectedPod?.gpuType ?? null,
             podStopVerified: podStopReport?.stopVerified ?? null,
@@ -2580,7 +2659,12 @@ export class ComfyLipsyncExecutionService {
         const scene = input.scenes[i]!
 
         const generateScene = (requestId: string) =>
-          this.executeLipsyncGeneration({
+          input.requireBoundInputs && !scene.ltxInputBinding
+            ? Promise.resolve<ToolResultEnvelope>({
+                status: 'conflict', requestId,
+                error: { code: 'LTX_INPUT_UNBOUND', message: 'Lote legado sem vínculo de insumos. Prepare o lote novamente.' },
+              })
+            : this.executeLipsyncGeneration({
           requestId,
           ownerUserId: input.ownerUserId,
           projectId: input.projectId,
@@ -2594,6 +2678,7 @@ export class ComfyLipsyncExecutionService {
           imagePath: scene.imagePath,
           audioPath: scene.audioPath,
           audioDurationSec: scene.audioDurationSec,
+          ltxInputBinding: scene.ltxInputBinding,
           workflowSelection: profile.selection,
           preferredPodId: input.preferredPodId,
           authorizedPodIds: input.authorizedPodIds,

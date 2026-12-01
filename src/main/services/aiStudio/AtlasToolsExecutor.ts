@@ -107,6 +107,9 @@ import {
 } from './ComfyLipsyncExecutionService'
 import type { ReferenceTransportConfig } from './referenceTransportOptimizer'
 import type { LipsyncWorkflowSelection } from '../../../shared/aiStudio/lipsyncWorkflowProfiles'
+import { assertSupportedLtxPreset } from '../../../shared/aiStudio/ltxVersionCatalog'
+import { ltxPromptProvenance, resolveLtxDispatchPrompt } from '../../../shared/aiStudio/ltxDispatchPrompt'
+import { bindLtxSceneInputs, getRunMasterTrack } from './ltxSceneInputBinding'
 
 function formatZodError(err: ZodError): string {
   return err.issues.map((i) => `${i.path.join('.') || 'input'}: ${i.message}`).join('; ')
@@ -3618,18 +3621,26 @@ export class AtlasToolsExecutor {
         typeof input.payload?.imagePath === 'string' ? input.payload.imagePath.trim() : ''
       const audioPath =
         typeof input.payload?.audioPath === 'string' ? input.payload.audioPath.trim() : ''
-      const audioDurationSec =
-        typeof input.payload?.audioDurationSec === 'number' ? input.payload.audioDurationSec : 8
+      const run = aiStudioRepository.getRun(input.runId)
+      const project = projectRepository.get(input.projectId)
+      const scene = aiStudioRepository.listStoryboardScenes(input.runId, input.ownerUserId)
+        .find((s) => s.sceneNumber === input.sceneNumber)
+      if (!run || run.projectId !== input.projectId || run.ownerUserId !== input.ownerUserId || !project?.projectFolderPath ||
+          !scene || scene.sceneKind === 'broll' ||
+          String(scene.attributes?.sceneId || `S${String(scene.sceneNumber).padStart(2, '0')}`) !== sceneIdFromPayload) {
+        return { status: 'conflict', requestId: input.requestId, error: {
+          code: 'LTX_SCENE_NOT_BOUND', message: 'O pedido deve apontar para uma cena de performance do run.',
+        } }
+      }
       const sceneFrames = aiStudioRepository
         .listSceneAssetsByRun(input.runId, input.ownerUserId)
         .filter((a) => a.sceneNumber === input.sceneNumber && a.assetRole === 'frame_image')
         .sort((a, b) => b.version - a.version)
-      if (sceneFrames.length > 0) {
-        const normImg = imagePath ? path.resolve(imagePath).toLowerCase() : null
-        const matchedFrame =
-          (normImg
-            ? sceneFrames.find((a) => path.resolve(a.localPath).toLowerCase() === normImg)
-            : null) ?? sceneFrames[0]
+      const normImg = imagePath ? path.resolve(imagePath).toLowerCase() : null
+      const matchedFrame = normImg
+        ? sceneFrames.find((a) => path.resolve(a.localPath).toLowerCase() === normImg)
+        : sceneFrames.find((a) => a.approvalStatus === 'approved')
+      if (matchedFrame) {
         const ltxEligibility = evaluateSceneFrameLtx25Eligibility(matchedFrame)
         if (!ltxEligibility.allowed) {
           return {
@@ -3642,7 +3653,44 @@ export class AtlasToolsExecutor {
             data: { ltxEligibility, frameAssetId: matchedFrame?.id ?? null },
           }
         }
+      } else {
+        return { status: 'conflict', requestId: input.requestId, error: {
+          code: 'LTX_FRAME_NOT_BOUND', message: 'O frame solicitado não pertence à cena.',
+        } }
       }
+      const track = getRunMasterTrack(run)
+      const preset = assertSupportedLtxPreset(run.lipsyncWorkflowPreset)
+      const requestedPreset = (input.payload?.workflowSelection as LipsyncWorkflowSelection | undefined)?.preset
+      if (!track || (requestedPreset && assertSupportedLtxPreset(requestedPreset) !== preset)) {
+        return { status: 'conflict', requestId: input.requestId, error: {
+          code: 'LTX_RUN_CONFIGURATION_MISMATCH', message: 'Faixa master ou preset incompatível com o run.',
+        } }
+      }
+      const binding = await bindLtxSceneInputs({ run, rootDir: project.projectFolderPath, scene, sceneId: sceneIdFromPayload, frame: matchedFrame })
+      const expectedBinding = input.payload?.ltxInputBinding as typeof binding | undefined
+      if (expectedBinding && (
+        expectedBinding.audioSha256 !== binding.audioSha256 || expectedBinding.frameSha256 !== binding.frameSha256 ||
+        expectedBinding.masterSha256 !== binding.masterSha256 || expectedBinding.frameAssetId !== binding.frameAssetId ||
+        expectedBinding.genStartSec !== binding.genStartSec || expectedBinding.genEndSec !== binding.genEndSec ||
+        expectedBinding.editStartSec !== binding.editStartSec || expectedBinding.editEndSec !== binding.editEndSec ||
+        expectedBinding.syncOffsetSec !== binding.syncOffsetSec || expectedBinding.trackId !== binding.trackId
+      )) {
+        return { status: 'conflict', requestId: input.requestId, error: {
+          code: 'LTX_INPUT_CHANGED', message: 'Os insumos foram alterados após o enfileiramento.',
+        } }
+      }
+      const legacySceneTag = String(scene.sceneNumber).padStart(2, '0')
+      const legacyWavPath = path.join(project.projectFolderPath, '01_Audio', `${legacySceneTag}_scene_${legacySceneTag}_gen.wav`)
+      if (audioPath && ![binding.audioPath, legacyWavPath].some((p) => path.resolve(p) === path.resolve(audioPath))) {
+        return { status: 'conflict', requestId: input.requestId, error: {
+          code: 'LTX_AUDIO_NOT_BOUND', message: 'O áudio solicitado não corresponde à versão da cena.',
+        } }
+      }
+      const dispatchPrompt = resolveLtxDispatchPrompt({
+        scene, workflowPreset: preset, captions: track.captions, cuts: track.cuts,
+        requestedPrompt: expectedBinding && typeof input.payload?.requestedLtxPrompt === 'string'
+          ? input.payload.requestedLtxPrompt : expectedBinding ? undefined : promptStr,
+      })
       return await this.comfyLipsyncService.executeLipsyncGeneration({
         requestId: input.requestId,
         ownerUserId: input.ownerUserId,
@@ -3651,15 +3699,13 @@ export class AtlasToolsExecutor {
         approval,
         sceneNumber: input.sceneNumber,
         sceneId: sceneIdFromPayload,
-        prompt: promptStr,
-        promptProvenance:
-          input.payload?.promptProvenance && typeof input.payload.promptProvenance === 'object'
-            ? (input.payload.promptProvenance as Record<string, unknown>)
-            : null,
-        imagePath,
-        audioPath,
-        audioDurationSec,
-        workflowSelection: input.payload?.workflowSelection as LipsyncWorkflowSelection | undefined,
+        prompt: dispatchPrompt.prompt,
+        promptProvenance: ltxPromptProvenance(dispatchPrompt),
+        imagePath: matchedFrame.localPath,
+        audioPath: binding.audioPath,
+        audioDurationSec: binding.audioDurationSec,
+        ltxInputBinding: binding,
+        workflowSelection: { preset },
         preferredPodId:
           typeof input.payload?.preferredPodId === 'string'
             ? input.payload.preferredPodId

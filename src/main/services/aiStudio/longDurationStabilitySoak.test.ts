@@ -416,9 +416,20 @@ describe('Seção 15 — Testes de Longa Duração e Estabilidade Multiprojeto (
         height: 180,
         outputFileName: 'soak-export-v1.mp4',
       })
-      // Substitui cena individualmente para v2 (atualiza timeline automaticamente) e exporta consecutivamente!
+      // Substitui cena individualmente para v2 (trava na timeline sem promover pending para approved até aprovação explícita)
       const switched = orchestrator.selectSceneAssetVersion(p1.runId, owner, assetV2.id)
       expect(switched.timelineAutoUpdated).toBe(true)
+      // Enquanto v2 estiver pending, exportação final_approved deve bloquear honestamente:
+      await expect(
+        orchestrator.exportLocalPreview(p1.runId, owner, {
+          exportKind: 'final_approved',
+          width: 320,
+          height: 180,
+          outputFileName: 'soak-export-v2-blocked.mp4',
+        }),
+      ).rejects.toThrow(/Exportação final aprovada bloqueada/i)
+      // Após aprovação explícita de v2, exporta consecutivamente com SHA-256 distinto de v1:
+      orchestrator.reviewSceneAsset(p1.runId, owner, assetV2.id, 'approved', true)
       const exp2 = await orchestrator.exportLocalPreview(p1.runId, owner, {
         exportKind: 'final_approved',
         width: 320,
