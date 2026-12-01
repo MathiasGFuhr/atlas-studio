@@ -559,30 +559,74 @@ export function StudioDropdownMenu({
   ariaLabel?: string
 }) {
   const [open, setOpen] = useState(false)
-  const ref = useRef<HTMLDivElement>(null)
+  const [coords, setCoords] = useState<{ top: number; left: number; minWidth: number } | null>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const menuRef = useRef<HTMLDivElement>(null)
+
+  const visible = items.filter(Boolean)
 
   useEffect(() => {
     if (!open) return
+
+    const updatePosition = () => {
+      const btn = triggerRef.current
+      if (!btn) return
+      const rect = btn.getBoundingClientRect()
+      const menuEl = menuRef.current
+      const menuW = Math.max(210, menuEl?.offsetWidth ?? 224)
+      const estimatedH = menuEl?.offsetHeight || Math.min(360, visible.length * 36 + 12)
+      const margin = 8
+      const gap = 6
+
+      const spaceBelow = window.innerHeight - rect.bottom - margin
+      const spaceAbove = rect.top - margin
+      const openUpward = spaceBelow < estimatedH && spaceAbove > spaceBelow
+
+      let top = openUpward ? rect.top - estimatedH - gap : rect.bottom + gap
+      top = Math.max(margin, Math.min(window.innerHeight - estimatedH - margin, top))
+
+      let left = align === 'right' ? rect.right - menuW : rect.left
+      left = Math.max(margin, Math.min(window.innerWidth - menuW - margin, left))
+
+      setCoords({ top, left, minWidth: 210 })
+    }
+
+    updatePosition()
+    const rafId = window.requestAnimationFrame(updatePosition)
+
     const onDown = (ev: MouseEvent) => {
-      if (ref.current && !ref.current.contains(ev.target as Node)) setOpen(false)
+      const target = ev.target as Node
+      if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return
+      setOpen(false)
     }
     const onKey = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') setOpen(false)
     }
+    const onViewportChange = () => updatePosition()
+    const onAnyScroll = (ev: Event) => {
+      if (menuRef.current && ev.target instanceof Node && menuRef.current.contains(ev.target)) return
+      setOpen(false)
+    }
+
     document.addEventListener('mousedown', onDown)
     window.addEventListener('keydown', onKey)
+    window.addEventListener('resize', onViewportChange)
+    window.addEventListener('scroll', onAnyScroll, true)
     return () => {
+      window.cancelAnimationFrame(rafId)
       document.removeEventListener('mousedown', onDown)
       window.removeEventListener('keydown', onKey)
+      window.removeEventListener('resize', onViewportChange)
+      window.removeEventListener('scroll', onAnyScroll, true)
     }
-  }, [open])
+  }, [open, align, visible.length])
 
-  const visible = items.filter(Boolean)
   if (visible.length === 0) return null
 
   return (
-    <div ref={ref} className="relative inline-flex">
+    <div className="relative inline-flex shrink-0">
       <button
+        ref={triggerRef}
         type="button"
         aria-label={ariaLabel}
         aria-expanded={open}
@@ -594,34 +638,43 @@ export function StudioDropdownMenu({
       >
         <MoreHorizontal className="h-4 w-4" />
       </button>
-      {open ? (
-        <div
-          onClick={(e) => e.stopPropagation()}
-          className={`absolute top-full z-30 mt-1.5 min-w-[190px] rounded-xl border border-border bg-elevated p-1 shadow-popover ${
-            align === 'right' ? 'right-0' : 'left-0'
-          }`}
-        >
-          {visible.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              disabled={item.disabled}
-              onClick={() => {
-                setOpen(false)
-                item.onSelect()
-              }}
-              className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors disabled:opacity-40 ${
-                item.danger
-                  ? 'text-danger hover:bg-danger-subtle/70'
-                  : 'text-text hover:bg-hover'
-              }`}
+      {open && typeof document !== 'undefined'
+        ? createPortal(
+            <div
+              ref={menuRef}
+              role="menu"
+              onClick={(e) => e.stopPropagation()}
+              style={
+                coords
+                  ? { top: `${coords.top}px`, left: `${coords.left}px`, minWidth: `${coords.minWidth}px` }
+                  : { top: '-9999px', left: '-9999px', minWidth: '210px' }
+              }
+              className="fixed z-[120] max-h-[min(70vh,360px)] max-w-[calc(100vw-16px)] overflow-y-auto rounded-xl border border-border bg-elevated p-1 shadow-popover"
             >
-              {item.icon ? <span className="shrink-0 opacity-80">{item.icon}</span> : null}
-              <span className="truncate">{item.label}</span>
-            </button>
-          ))}
-        </div>
-      ) : null}
+              {visible.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="menuitem"
+                  disabled={item.disabled}
+                  onClick={() => {
+                    setOpen(false)
+                    item.onSelect()
+                  }}
+                  className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors disabled:opacity-40 ${
+                    item.danger
+                      ? 'text-danger hover:bg-danger-subtle/70'
+                      : 'text-text hover:bg-hover'
+                  }`}
+                >
+                  {item.icon ? <span className="shrink-0 opacity-80">{item.icon}</span> : null}
+                  <span className="truncate">{item.label}</span>
+                </button>
+              ))}
+            </div>,
+            document.body,
+          )
+        : null}
     </div>
   )
 }

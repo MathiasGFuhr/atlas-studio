@@ -1154,6 +1154,7 @@ export const IPC = {
     pauseRun: 'aiStudio:pauseRun',
     resumeRun: 'aiStudio:resumeRun',
     cancelPendingJobs: 'aiStudio:cancelPendingJobs',
+    deleteRun: 'aiStudio:deleteRun',
     getFactoryStatus: 'aiStudio:getFactoryStatus',
     getStorageOverview: 'aiStudio:getStorageOverview',
     getOperationalDiagnostics: 'aiStudio:getOperationalDiagnostics',

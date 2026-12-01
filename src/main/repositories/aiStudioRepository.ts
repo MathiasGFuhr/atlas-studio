@@ -814,6 +814,80 @@ export const aiStudioRepository = {
     return rows.map((r) => this.getRun(r.id)).filter((r): r is AiStudioRun => Boolean(r))
   },
 
+  /**
+   * Remove em cascata os registros de uma produção específica (`runId`) no SQLite.
+   * PRESERVA integralmente identidades permanentes de artistas (`artist_profiles`, `artist_reference_images`),
+   * memórias de escopo usuário/artista e registro de proteção contra Pods órfãos (`ai_studio_runpod_temp_pods`).
+   */
+  deleteRunCascade(
+    runId: string,
+    ownerUserId = 'local_default',
+  ): { deleted: boolean; projectId: string | null; editorProjectId: string | null; remainingProjectRuns: number } {
+    const cleanRunId = runId.trim()
+    const cleanOwner = ownerUserId.trim() || 'local_default'
+    const existing = this.getRun(cleanRunId)
+    if (!existing || existing.ownerUserId !== cleanOwner) {
+      return { deleted: false, projectId: null, editorProjectId: null, remainingProjectRuns: 0 }
+    }
+
+    const db = getDb()
+    const runScopedTables = [
+      'ai_studio_concepts',
+      'ai_studio_visual_bibles',
+      'ai_studio_scenes',
+      'ai_studio_approvals',
+      'ai_studio_research_sources',
+      'ai_studio_decision_events',
+      'ai_studio_cost_ledger',
+      'ai_studio_reference_graphs',
+      'ai_studio_async_jobs',
+      'ai_studio_scene_assets',
+      'ai_studio_generation_reference_audits',
+      'ai_studio_reference_batches',
+      'ai_studio_scene_frame_batches',
+      'ai_studio_production_queues',
+      'ai_studio_flow_project_bindings',
+    ] as const
+
+    for (const table of runScopedTables) {
+      try {
+        db.prepare(`DELETE FROM "${table}" WHERE run_id = ?`).run(cleanRunId)
+      } catch {
+        /* tabela opcional em migrações antigas */
+      }
+    }
+
+    db.prepare('DELETE FROM ai_studio_runs WHERE id = ?').run(cleanRunId)
+
+    const remainingRow = db
+      .prepare('SELECT COUNT(*) AS cnt FROM ai_studio_runs WHERE project_id = ?')
+      .get(existing.projectId) as { cnt?: number } | undefined
+    const remainingProjectRuns = Number(remainingRow?.cnt ?? 0)
+
+    if (remainingProjectRuns === 0) {
+      try {
+        db.prepare('DELETE FROM ai_studio_idempotency WHERE project_id = ?').run(existing.projectId)
+      } catch {
+        /* ignorar se ausente */
+      }
+      try {
+        db.prepare(`DELETE FROM ai_studio_memory_items WHERE scope = 'project' AND project_id = ?`).run(
+          existing.projectId,
+        )
+      } catch {
+        /* ignorar se ausente */
+      }
+    }
+
+    db.persist()
+    return {
+      deleted: true,
+      projectId: existing.projectId,
+      editorProjectId: existing.editorProjectId ?? null,
+      remainingProjectRuns,
+    }
+  },
+
   updateRunStatus(
     runId: string,
     patch: {

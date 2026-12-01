@@ -18,6 +18,7 @@ import {
   RefreshCw,
   Scissors,
   Settings2,
+  Trash2,
   UserCheck,
   X,
 } from 'lucide-react'
@@ -35,6 +36,7 @@ import {
   StudioButton,
   StudioCollapsible,
   StudioDrawer,
+  StudioModal,
   StudioProgressBar,
   StudioStatusBadge,
 } from './studioDesign'
@@ -98,6 +100,9 @@ export function StudioWorkspaceShell({
   const [providersHealth, setProvidersHealth] = useState<AiStudioIpcProvidersHealth | null>(null)
   const [checkingHealth, setCheckingHealth] = useState(false)
   const [savingSettings, setSavingSettings] = useState(false)
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false)
+  const [deleteDiskFolder, setDeleteDiskFolder] = useState(false)
+  const [deletingRun, setDeletingRun] = useState(false)
 
   // Campos editáveis do drawer de configurações
   const [cfgImageModel, setCfgImageModel] = useState(snapshot.run.imageModel || '')
@@ -306,7 +311,7 @@ export function StudioWorkspaceShell({
       {/* Cabeçalho fixo + Navegação principal única (sem duplicação) */}
       <div className="sticky top-0 z-20 border-b border-border-soft bg-topbar/95 backdrop-blur-md">
         {/* Linha 1: Cabeçalho da produção */}
-        <div className="mx-auto flex w-full max-w-[1600px] flex-wrap items-center justify-between gap-3 px-5 py-3 lg:px-7">
+        <div className="mx-auto flex w-full max-w-[1600px] min-w-0 flex-wrap items-center justify-between gap-2.5 px-3 py-2.5 sm:gap-3 sm:px-5 sm:py-3 lg:px-7">
           <div className="flex min-w-0 items-center gap-3">
             <button
               type="button"
@@ -458,7 +463,7 @@ export function StudioWorkspaceShell({
       </div>
 
       {/* Área de conteúdo do módulo ativo */}
-      <div className="mx-auto w-full max-w-[1600px] flex-1 px-5 pb-20 pt-5 lg:px-7">
+      <div className="mx-auto w-full max-w-[1600px] min-w-0 flex-1 px-3 pb-20 pt-4 sm:px-5 sm:pt-5 lg:px-7">
         {activeModule === 'overview' ? (
           <StudioOverviewModule
             snapshot={snapshot}
@@ -761,8 +766,105 @@ export function StudioWorkspaceShell({
               </div>
             </StudioCollapsible>
           ) : null}
+
+          {/* Zona de perigo — excluir produção atual */}
+          <div className="rounded-xl border border-danger/30 bg-danger-subtle/30 p-3.5">
+            <div className="text-xs font-semibold text-danger">Zona de perigo</div>
+            <p className="mt-1 text-[11px] leading-relaxed text-muted">
+              Remove esta produção do Atlas Studio (identidade permanente do artista sempre preservada).
+            </p>
+            <div className="mt-3">
+              <StudioButton
+                variant="danger"
+                size="xs"
+                onClick={() => {
+                  setDeleteDiskFolder(false)
+                  setDeleteModalOpen(true)
+                }}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Excluir esta produção
+              </StudioButton>
+            </div>
+          </div>
         </div>
       </StudioDrawer>
+
+      <StudioModal
+        open={deleteModalOpen}
+        maxWidth="max-w-lg"
+        title="Excluir produção"
+        subtitle={snapshot.project.name}
+        onClose={() => {
+          if (!deletingRun) setDeleteModalOpen(false)
+        }}
+        footer={
+          <div className="flex w-full flex-wrap items-center justify-end gap-2">
+            <StudioButton
+              variant="secondary"
+              size="sm"
+              disabled={deletingRun}
+              onClick={() => setDeleteModalOpen(false)}
+            >
+              Cancelar
+            </StudioButton>
+            <StudioButton
+              variant="danger"
+              size="sm"
+              loading={deletingRun}
+              onClick={async () => {
+                setDeletingRun(true)
+                try {
+                  const res = await api.aiStudio.deleteRun({
+                    runId: snapshot.run.id,
+                    deleteDiskFolder,
+                  })
+                  setDeleteModalOpen(false)
+                  setSettingsOpen(false)
+                  onNotify(
+                    res.trashedDiskFolder
+                      ? `Produção "${res.projectName}" excluída e pasta enviada para a Lixeira.`
+                      : `Produção "${res.projectName}" excluída (arquivos locais preservados).`,
+                  )
+                  navigate(MUSIC_AI_STUDIO_PATH)
+                } catch (err) {
+                  onNotify(err instanceof Error ? err.message : String(err), 'error')
+                } finally {
+                  setDeletingRun(false)
+                }
+              }}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Excluir produção
+            </StudioButton>
+          </div>
+        }
+      >
+        <div className="space-y-3 text-xs text-muted">
+          <p className="leading-relaxed text-text">
+            Confirma a exclusão da produção <strong>{snapshot.project.name}</strong>? A identidade permanente do
+            artista (CharacterSheet/BandSheet) será mantida intacta.
+          </p>
+          {snapshot.run.workspaceFolderPath ? (
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border-soft bg-input/60 p-3">
+              <input
+                type="checkbox"
+                checked={deleteDiskFolder}
+                onChange={(e) => setDeleteDiskFolder(e.target.checked)}
+                className="mt-0.5 h-3.5 w-3.5 accent-danger"
+              />
+              <span className="min-w-0 flex-1 space-y-1">
+                <span className="block font-medium text-text">
+                  Também enviar a pasta local para a Lixeira
+                </span>
+                <span className="block break-all text-[11px] text-muted-2">
+                  {snapshot.run.workspaceFolderPath}
+                </span>
+              </span>
+            </label>
+          ) : null}
+        </div>
+      </StudioModal>
     </div>
   )
 }

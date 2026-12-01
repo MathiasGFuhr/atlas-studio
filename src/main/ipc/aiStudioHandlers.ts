@@ -627,6 +627,21 @@ export function registerAiStudioHandlers() {
     return orchestrator.cancelPendingJobs(z.string().trim().min(1).parse(runId), ownerUserId)
   })
 
+  ipcMain.handle(IPC.aiStudio.deleteRun, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const input = z
+      .object({
+        runId: z.string().trim().min(1),
+        deleteDiskFolder: z.boolean().optional(),
+        deleteLinkedProject: z.boolean().optional(),
+      })
+      .parse(rawInput)
+    return orchestrator.deleteProductionRun(input.runId, ownerUserId, {
+      deleteDiskFolder: Boolean(input.deleteDiskFolder),
+      deleteLinkedProject: input.deleteLinkedProject,
+    })
+  })
+
   ipcMain.handle(IPC.aiStudio.reconcileExternalJob, async (_e, rawInput: unknown) => {
     const ownerUserId = await resolveAuthenticatedOwnerUserId()
     const input = z

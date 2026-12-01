@@ -39,7 +39,7 @@ export function RouteTransition({ children }: { children: ReactNode }) {
   }, [section])
 
   return (
-    <div ref={ref} className="h-full w-full">
+    <div ref={ref} className="h-full w-full min-w-0 overflow-hidden">
       {children}
     </div>
   )
