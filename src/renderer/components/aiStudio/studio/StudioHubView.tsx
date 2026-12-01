@@ -25,6 +25,7 @@ import type {
   AiStudioIpcWorkspaceSnapshot,
   ArtistIdentitySummaryCard,
 } from '@shared/aiStudio/ipcTypes'
+import type { AtlasRuntimeBuildInfo } from '@shared/types'
 import { getAtlasApi } from '../../../lib/api'
 import { LocalImageThumb } from '../AiStudioMediaPreview'
 import {
@@ -103,12 +104,31 @@ export function StudioHubView({
   const [deleteTarget, setDeleteTarget] = useState<AiStudioIpcRunSummary | null>(null)
   const [deleteDiskFolder, setDeleteDiskFolder] = useState(false)
   const [deletingRun, setDeletingRun] = useState(false)
+  const [buildInfo, setBuildInfo] = useState<AtlasRuntimeBuildInfo | null>(null)
   const [artistsMap, setArtistsMap] = useState<Record<string, ArtistIdentitySummaryCard>>({})
   const [enrichedByRun, setEnrichedByRun] = useState<Record<string, EnrichedRunMeta>>(() => {
     const init: Record<string, EnrichedRunMeta> = {}
     for (const [k, v] of enrichedCache.entries()) init[k] = v
     return init
   })
+
+  // Carrega identificador do build em execução (para identificação imediata na interface)
+  useEffect(() => {
+    let cancelled = false
+    if (typeof api.system?.getBuildInfo === 'function') {
+      void api.system
+        .getBuildInfo()
+        .then((info) => {
+          if (!cancelled && info) setBuildInfo(info)
+        })
+        .catch(() => {
+          /* fallback silencioso */
+        })
+    }
+    return () => {
+      cancelled = true
+    }
+  }, [api])
 
   // Carrega cartões de identidade dos artistas uma vez para thumbnails oficiais
   useEffect(() => {
@@ -423,9 +443,19 @@ export function StudioHubView({
             {hub?.activeProfile?.isIsolated ? (
               <span
                 title={`Perfil isolado: ${hub.activeProfile.databasePath}`}
-                className="rounded-md border border-border-soft bg-elevated px-2 py-0.5 text-[10px] font-medium text-muted"
+                className="rounded-md border border-accent/35 bg-accent-subtle/40 px-2 py-0.5 text-[10px] font-medium text-accent"
               >
-                Ambiente isolado
+                Beta Unificado · Piloto
+              </span>
+            ) : null}
+            {buildInfo?.commitShort ? (
+              <span
+                data-testid="hub-build-badge"
+                title={`${buildInfo.label}${buildInfo.branch ? ` · ${buildInfo.branch}` : ''}`}
+                className="rounded-md border border-border-soft bg-elevated px-2 py-0.5 text-[10px] font-mono font-medium tabular-nums text-text"
+              >
+                build {buildInfo.commitShort}
+                {buildInfo.dirty ? '+dirty' : ''}
               </span>
             ) : null}
             {hub?.storagePreflight?.freeGb != null ? (

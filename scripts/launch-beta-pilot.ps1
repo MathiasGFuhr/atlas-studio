@@ -1,4 +1,4 @@
-param(
+﻿param(
   [switch]$Production,
   [int]$RemoteDebuggingPort = 0,
   [switch]$Wait
@@ -143,7 +143,7 @@ function Show-AtlasLaunchError([string]$Message) {
 $buildLog = Join-Path $appRoot 'dist-electron-build.log'
 & node (Join-Path $appRoot 'scripts\check-build-freshness.mjs') | Out-Null
 if ($LASTEXITCODE -ne 0) {
-  & cmd.exe /c "npm run build > `"$buildLog`" 2>&1"
+  & cmd.exe /c "npm run build > `"$buildLog`" 2>&1 && node scripts\build-ai-studio-mcp.mjs >> `"$buildLog`" 2>&1 && node scripts\write-build-info.mjs >> `"$buildLog`" 2>&1"
   if ($LASTEXITCODE -ne 0) {
     Show-AtlasLaunchError "O build do Atlas Studio falhou e o aplicativo não foi aberto para evitar executar uma versão desatualizada.`n`nVeja o log: $buildLog"
     exit 1

@@ -20,6 +20,7 @@ import type {
 } from '../../shared/types'
 import { projectRepository } from '../repositories/projectRepository'
 import { silentProcessManager } from '../services/process/SilentProcessManager'
+import { describeBuild, getBuildInfo } from '../buildIdentity'
 import type { ComfyConfigPatch } from '../../shared/comfy'
 import type { RunpodStartPodRequest, RunpodStopPodRequest } from '../../shared/runpod'
 import type { ComfyConnectConfirmRequest } from '../../shared/comfyConnect'
@@ -1730,6 +1731,20 @@ export function registerIpcHandlers(deps: {
   })
 
   ipcMain.handle(IPC.system.readText, () => clipboard.readText())
+
+  ipcMain.handle(IPC.system.getBuildInfo, () => {
+    const info = getBuildInfo()
+    return {
+      version: info?.version ?? null,
+      commit: info?.commit ?? null,
+      commitShort: info?.commitShort ?? null,
+      branch: info?.branch ?? null,
+      builtAt: info?.builtAt ?? null,
+      dirty: Boolean(info?.dirty),
+      isIsolatedBeta: Boolean(process.env.ATLAS_USER_DATA_DIR?.trim()),
+      label: describeBuild(info),
+    }
+  })
 
   ipcMain.handle(IPC.system.listProcesses, () => silentProcessManager.getSnapshot())
 

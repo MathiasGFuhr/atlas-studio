@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { HashRouter, Navigate, Route, Routes, useParams, useSearchParams } from 'react-router-dom'
 import type { AtlasSession } from '@shared/account'
-import type { AppSettings } from '@shared/types'
+import type { AppSettings, AtlasRuntimeBuildInfo } from '@shared/types'
 import { AppSidebar } from './components/AppSidebar'
 import { TopBar } from './components/TopBar'
 import { ToastProvider } from './components/Toast'
@@ -36,19 +36,45 @@ import { shouldShowPremiereV2, shouldShowWelcome } from './lib/welcomeVisibility
 
 function AppVersionBadge({ version }: { version: string }) {
   const [bottom, setBottom] = useState(() => 12 + getFabBottomClearance())
+  const [buildInfo, setBuildInfo] = useState<AtlasRuntimeBuildInfo | null>(null)
   useEffect(() => {
     const sync = () => setBottom(12 + getFabBottomClearance())
     sync()
     return subscribeFabBottomClearance(sync)
   }, [])
+  useEffect(() => {
+    let cancelled = false
+    const api = getAtlasApi()
+    if (typeof api.system?.getBuildInfo === 'function') {
+      void api.system
+        .getBuildInfo()
+        .then((info) => {
+          if (!cancelled && info) setBuildInfo(info)
+        })
+        .catch(() => {
+          /* silencioso */
+        })
+    }
+    return () => {
+      cancelled = true
+    }
+  }, [])
+  const shortCommit = buildInfo?.commitShort ? `build ${buildInfo.commitShort}${buildInfo.dirty ? '+dirty' : ''}` : null
+  const envLabel = buildInfo?.isIsolatedBeta ? 'Beta Unificado' : null
+  const displayText = [`v${version}`, envLabel, shortCommit].filter(Boolean).join(' · ')
+  const titleText = buildInfo
+    ? `${buildInfo.label}${buildInfo.branch ? ` · branch ${buildInfo.branch}` : ''}`
+    : `Atlas Studio v${version}`
   return (
     <div
       role="status"
-      aria-label="Versão do aplicativo"
-      className="pointer-events-none fixed right-20 z-[40] text-[11px] tabular-nums tracking-wide text-muted"
+      data-testid="app-build-badge"
+      aria-label="Versão e identificador do build do aplicativo"
+      title={titleText}
+      className="pointer-events-none fixed right-20 z-[40] max-w-[calc(100vw-110px)] truncate rounded-md border border-border-soft/60 bg-topbar/80 px-2 py-0.5 text-[11px] tabular-nums tracking-wide text-muted backdrop-blur-sm"
       style={{ bottom }}
     >
-      v{version}
+      {displayText}
     </div>
   )
 }

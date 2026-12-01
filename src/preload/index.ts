@@ -925,6 +925,8 @@ const api = {
     readText: () => ipcRenderer.invoke(IPC.system.readText) as Promise<string>,
     openPath: (targetPath: string) =>
       ipcRenderer.invoke(IPC.system.openPath, targetPath) as Promise<boolean>,
+    getBuildInfo: () =>
+      ipcRenderer.invoke(IPC.system.getBuildInfo) as Promise<import('../shared/types').AtlasRuntimeBuildInfo>,
     listProcesses: () =>
       ipcRenderer.invoke(IPC.system.listProcesses) as Promise<InternalProcessSnapshot>,
     cancelProcess: (processId: string) =>

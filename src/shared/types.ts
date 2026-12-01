@@ -750,6 +750,17 @@ export const GENERATION_STEPS: Array<{ id: GenerationStepId; label: string }> = 
   { id: 'done', label: 'Concluído.' },
 ]
 
+export interface AtlasRuntimeBuildInfo {
+  version: string | null
+  commit: string | null
+  commitShort: string | null
+  branch: string | null
+  builtAt: string | null
+  dirty: boolean
+  isIsolatedBeta: boolean
+  label: string
+}
+
 export const IPC = {
   projects: {
     list: 'projects:list',
@@ -1006,6 +1017,7 @@ export const IPC = {
     copyText: 'system:copyText',
     readText: 'system:readText',
     openPath: 'system:openPath',
+    getBuildInfo: 'system:getBuildInfo',
     listProcesses: 'system:listProcesses',
     cancelProcess: 'system:cancelProcess',
     clearProcessHistory: 'system:clearProcessHistory',
