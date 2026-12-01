@@ -39,6 +39,7 @@ import {
   type StudioModuleId,
 } from './studioDomain'
 import { StudioResourceMonitor } from './StudioResourceMonitor'
+import { StudioPerformanceQcPanel } from './StudioPerformanceQcPanel'
 import { StudioUnifiedBrollBatchPanel } from './StudioUnifiedBrollBatchPanel'
 
 export function StudioMediaProductionModule({
@@ -772,6 +773,9 @@ export function StudioMediaProductionModule({
           </div>
         </StudioPanel>
       ) : null}
+
+      {/* QC técnico, visual e de lipsync por performance vocal (recolhido por padrão) */}
+      <StudioPerformanceQcPanel sceneVms={sceneVms} />
 
       {/* Monitor de recursos completo */}
       <StudioResourceMonitor
