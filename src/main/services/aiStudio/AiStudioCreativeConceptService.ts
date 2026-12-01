@@ -3,6 +3,7 @@ import {
   isGenericHomepageUrl,
   type OriginalityAuditReport,
 } from '../../../shared/aiStudio/originalityComparator'
+import { buildCinematographicBlueprint } from '../../../shared/aiStudio/cinematographicDirector'
 import {
   PERMANENT_IDENTITY_ELEMENTS,
   REFERENCE_WARDROBE_POLICY,
@@ -509,10 +510,33 @@ export class AiStudioCreativeConceptService implements CreativeConceptGenerator 
       )
       .join('\n')
 
+    const cinematographicBlueprint = buildCinematographicBlueprint({
+      projectName: ctx.projectName,
+      officialLyrics: ctx.officialLyrics,
+      sunoStyle: ctx.run.sunoStyle,
+      userCreativeNotes: ctx.run.userCreativeNotes,
+      requestedFormat: ctx.run.requestedFormat,
+      presentationStyle: ctx.run.productionConfig?.presentationStyle ?? null,
+      durationSec: ctx.durationSec,
+      energyArc15sWindows: ctx.measuredAudioSummary.energyArc15sWindows,
+      detectedOnsetsCount: ctx.measuredAudioSummary.detectedOnsetsCount,
+      artistProfile: ctx.artistProfile,
+      artistHistory: history.corpus.previousConcepts.map((c) => ({
+        title: c.title,
+        artisticConcept: c.artisticConcept,
+        summaryScript: c.summaryScript,
+        locations: history.corpus.previousLocations,
+        wardrobeLooks: history.corpus.previousWardrobes,
+      })),
+    })
+
     const buildConceptsPrompt = (collisionRepairNotes?: string) =>
       [
         'Você é o Especialista 3 — Diretor Cinematográfico e Roteirista do Atlas AI Studio.',
         'Sua tarefa é criar EXATAMENTE 3 conceitos criativos substancialmente distintos e comparáveis (slotIndex 1, 2 e 3) para o videoclipe desta música, todos em Português do Brasil, prontos para aprovação humana.',
+        '',
+        '=== ASSINATURA CINEMATOGRÁFICA AUTORAL DESTA PRODUÇÃO ===',
+        cinematographicBlueprint.promptDirectiveBlock,
         '',
         'REGRAS PERMANENTES OBRIGATÓRIAS:',
         `- ${PERMANENT_ARTIST_IDENTITY_CONTINUITY_DIRECTIVE}`,

@@ -38,6 +38,12 @@ import {
   normalizeSceneDistributionPercentages,
   reconcileSceneCategoriesToDistribution,
 } from '../../../shared/aiStudio/sceneDistribution'
+import { buildCinematographicBlueprint } from '../../../shared/aiStudio/cinematographicDirector'
+import {
+  buildStageSpatialMap,
+  normalizeShotCinematographyPlan,
+  planMusicalEditorialDecisions,
+} from '../../../shared/aiStudio/cinematographyAndSpatialContinuity'
 import { AntigravityService } from '../antigravity/AntigravityService'
 import {
   PERMANENT_ARTIST_IDENTITY_CONTINUITY_DIRECTIVE,
@@ -614,6 +620,23 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
 
     const brollModelLabel = ctx.run.brollModel?.trim() || 'modelo de vídeo disponível na conta Google Flow'
 
+    const stageSpatialMap = buildStageSpatialMap({
+      format: ctx.approvedConcept.format || ctx.run.requestedFormat,
+      artistProfile: ctx.artistProfile,
+      visualBible: ctx.visualBible,
+      graph: ctx.dependencyGraph,
+    })
+    const cinematographicBlueprint = buildCinematographicBlueprint({
+      projectName: ctx.projectName,
+      officialLyrics: ctx.run.officialLyrics || '',
+      sunoStyle: ctx.run.sunoStyle,
+      userCreativeNotes: ctx.run.userCreativeNotes,
+      requestedFormat: ctx.approvedConcept.format || ctx.run.requestedFormat,
+      presentationStyle: ctx.run.productionConfig?.presentationStyle ?? null,
+      durationSec: masterDurationSec,
+      artistProfile: ctx.artistProfile,
+    })
+
     // 2. Direção Cinematográfica + Fotografia + Performance + Continuidade + Narrativa + Editor
     // Executa em atos sequenciais de até 12 segmentos para garantir JSON íntegro, velocidade e continuidade óptica real
     const archBatchSize = 12
@@ -681,6 +704,10 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
         `Movimentação do artista: ${clampStr(ctx.approvedConcept.artistMovementDirection, 350)}`,
         `Estratégia de edição: ${clampStr(ctx.approvedConcept.editingStrategy, 350)}`,
         '',
+        cinematographicBlueprint.promptDirectiveBlock,
+        '',
+        stageSpatialMap.enabled ? stageSpatialMap.continuityDirective : '',
+        stageSpatialMap.enabled ? '' : '',
         `=== BÍBLIA VISUAL APROVADA ===`,
         `Conceito Visual: ${clampStr(ctx.visualBible.visualConceptSummary ?? '', 500)}`,
         `Planta espacial e geografia: ${clampStr(ctx.visualBible.geographyAndFloorPlan, 550)}`,
@@ -1206,6 +1233,7 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
           format: ctx.approvedConcept.format,
           validReferenceIds: inv.validIds,
           distinctiveMarks,
+          spatialMap: stageSpatialMap,
         })
       } catch (repairErr) {
         logger.warn('ai_studio.storyboard.repair_skipped', {
@@ -1214,6 +1242,10 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
         })
       }
     }
+
+    const editorialDecisionsByScene = new Map(
+      planMusicalEditorialDecisions(draftScenes).map((dec) => [dec.sceneNumber, dec]),
+    )
 
     // 5. Persistência atômica no SQLite + artefatos isolados (0 créditos consumidos, 0 gerações disparadas)
     aiStudioRepository.saveStoryboardScenes({
@@ -1260,6 +1292,8 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
           cameraAngle: sc.cameraAngle,
           focalLength: sc.focalLength,
           cameraMotion: sc.cameraMotion,
+          cinematographyPlan: normalizeShotCinematographyPlan(sc),
+          editorialDecision: editorialDecisionsByScene.get(sc.sceneNumber) ?? null,
           bodyMotion: sc.bodyMotion,
           emotionalExpression: sc.emotionalExpression,
           lighting: sc.lighting,
@@ -1295,6 +1329,8 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
             projectName: ctx.projectName,
             masterDurationSec,
             editingStrategySummary,
+            cinematographicBlueprint,
+            stageSpatialMap,
             estimates,
             validation,
             scenes: draftScenes,

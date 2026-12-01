@@ -5,6 +5,10 @@ import {
 } from './sceneDistribution'
 export type { SceneDistributionReport } from './sceneDistribution'
 import {
+  auditCinematographyAndContinuity,
+  type StageSpatialMap,
+} from './cinematographyAndSpatialContinuity'
+import {
   auditLtx25CinematicPrompt,
   auditLtx25InstrumentalPrompt,
   hasDistantOrBackLipSyncFraming,
@@ -218,6 +222,7 @@ export function validateStoryboardPlan(input: {
   format?: Exclude<AiStudioProductionFormat, 'ai_decides'>
   validReferenceIds?: Set<string>
   distinctiveMarks?: string[]
+  spatialMap?: StageSpatialMap | null
 }): StoryboardValidationReport {
   const issues: StoryboardValidationIssue[] = []
   const sorted = [...input.scenes].sort((a, b) => a.sceneNumber - b.sceneNumber || a.editStartSec - b.editStartSec)
@@ -580,6 +585,20 @@ export function validateStoryboardPlan(input: {
         code: issue.code,
         message: issue.message,
       })
+    }
+  }
+
+  // Diretor de Fotografia + Continuidade Espacial + Ritmo Editorial Musical (Seções 2, 3 e 4)
+  const cinemaAudit = auditCinematographyAndContinuity({
+    scenes: sorted,
+    spatialMap: input.spatialMap ?? null,
+  })
+  for (const ci of cinemaAudit.issues) {
+    const duplicate = issues.some(
+      (existing) => existing.sceneNumber === ci.sceneNumber && existing.code === ci.code,
+    )
+    if (!duplicate) {
+      issues.push(ci)
     }
   }
 
