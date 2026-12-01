@@ -3932,6 +3932,18 @@ export class SceneFrameBatchService {
 
     const pickNextVideoSceneToSubmit = (): number | null => {
       if (!autoChain) return null
+      // Veo "Lower Priority" pode ficar 30 min na fila do Flow e o FlowPilot atende um job por vez: enquanto houver
+      // frame a gerar/avaliar no lote, os frames vão primeiro (eles liberam as performances e o portão de GPU).
+      if (
+        runtime.providerMaxConcurrency === 1 &&
+        isLowerPriorityVideoModel(aiStudioRepository.getRun(runId)?.brollModel ?? '') &&
+        (pickNextImageSceneToSubmit() != null ||
+          runtime.submittingImageScenes.size > 0 ||
+          runtime.activeQcScenes.size > 0 ||
+          Object.values(batch.items).some((it) => it.status === 'generating' || it.status === 'qc_reviewing'))
+      ) {
+        return null
+      }
       const nowMs = Date.now()
       const latestFrames = getLatestFrameAssetMap(runId, ownerUserId)
       const latestVideos = getLatestBrollVideoAssetMap(runId, ownerUserId)
