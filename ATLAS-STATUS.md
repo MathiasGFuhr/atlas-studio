@@ -1,6 +1,6 @@
 # ATLAS-STATUS — Clipe com IA
 
-Atualizado: 2026-11-30 ~21:40 UTC · branch `feat/atlas-ai-studio` · baseline protegida: tag `baseline-2026-11-30` (`ca3e93e`) · backup E0: `C:\AtlasBackups\E0-2026-11-30`
+Atualizado: 2026-12-01 ~00:10 UTC · branch `feat/atlas-ai-studio` · baseline protegida: tag `baseline-2026-11-30` (`ca3e93e`) · backup E0: `C:\AtlasBackups\E0-2026-11-30`
 
 ## Estado atual (Missão Final — primeira produção real)
 - Beta piloto aberto com o build `6c30507` (limpo, sem mistura de chunks), depuração só em `127.0.0.1:9333`, PID 2020.
@@ -9,6 +9,13 @@ Atualizado: 2026-11-30 ~21:40 UTC · branch `feat/atlas-ai-studio` · baseline p
 - Lote de referências de "A morte" retomado às 19:03 UTC (tentativas perdidas por sessão ocupada devolvidas). Em andamento no Google Flow real, Nano Banana 2.1, 0 créditos.
 - "Abba, Pai": lote de frames pausado desde 16:31 UTC (`FLOWPILOT_START_FAILED`), B02 em `paused_needs_intervention`. Não retomado. Nenhuma geração nova de Abba.
 - Banco de produção inalterado (sha256 `a48421f5…`).
+
+## Estado em 01/12 02:15 UTC — produção "A morte"
+- Beta rodando a partir da worktree limpa `C:\Projetos\AtlasStudio-wt-run` no build `30870ac` (PID 13368, depuração só 127.0.0.1:9334). Motivo: o checkout principal tem trabalho em andamento de outra sessão (Atlas LipSync QC, sem commit) — não compilar o checkout principal até ele ser commitado.
+- Referências 17/17 (identidade do cantor com porta nova: look 95, prancha 95, plano geral 90). Storyboard 27 cenas (15 vocais, 5 banda, 7 B-roll), cobertura 0–164,8 s sem lacunas.
+- Frames: 23/27 aprovados na 1ª rodada; retomada às 02:12 com B02 (cruz espelhada), V04/V07 (falha da ferramenta de QC, corrigida em `30870ac`) e I04 (enquadramento). B-roll: 4 vídeos prontos; B06/B07 ficaram presos no Veo Lower Priority (30 min) e foram reenfileirados.
+- Correção `30870ac`: falha da ferramenta de QC (sem JSON/tempo) repete a avaliação em vez de reprovar a imagem.
+- Próximo: frames 27/27 → B-roll 7/7 → portão de GPU (`awaiting_gpu_authorization`) → cotação real (`preparePerformanceBatch`) apresentada ao usuário.
 
 ## Concluído nesta missão
 - `3da6a50` Modo Autônomo retoma sozinho um lote de frames/B-roll parado (B-roll preso na fila do Flow) após 40 min, até 4 rodadas; só lotes conduzidos pelo orquestrador ou retomados explicitamente pelo usuário.
@@ -43,13 +50,14 @@ Atualizado: 2026-11-30 ~21:40 UTC · branch `feat/atlas-ai-studio` · baseline p
 - Defeito registrado: o FlowPilot lançado pelo Atlas herda handles do Electron (ex.: socket da porta de depuração 9333). Mitigação atual: Beta reaberto na porta 9334. Correção sugerida: lançar o FlowPilot sem herança de handles.
 - Incidente 20:53 UTC: o lote de frames de "Abba, Pai" foi retomado manualmente na interface (única origem possível no código; log `pre_resume_reconciliation`) e gerou o frame B07 + 1 vídeo Veo (0 créditos). Pausado por mim às 21:03 conforme a regra "não retomar Abba"; o vídeo B07 já enviado foi preservado no FlowPilot. Correção `9f72959`: retomada manual não habilita mais retomadas automáticas.
 
-## Atlas LipSync QC — tecnologia selecionada (30/11, nada baixado)
-- Documento completo: `docs/ATLAS_LIPSYNC_QC.md` (licenças verificadas nas fontes, tamanhos por HEAD real).
-- Excluídos por licença: VocaLiST (CC-BY-NC; o único treinado em canto), MTDVocaLiST (sem licença), SCRFD/InsightFace (modelos não comerciais). SyncNet v2 (54,6 MB, "research purposes") só como linha de base de calibração, se autorizado.
-- Selecionados: camada A = MediaPipe Face Landmarker (Apache-2.0, 3,76 MB) + voz isolada do master → boca congelada, articulação insuficiente, movimento em pausas, oclusão, perda de rosto; camada B = StableSyncNet do LatentSync-1.6 (openrail++, 1,61 GB) convertido para ONNX → offset e confiança por janela de 16 quadros.
-- Runtime: venv isolado em %APPDATA% (mediapipe 25,7 MB + opencv-contrib 59,3 MB + ≈12 MB) e onnxruntime já instalado; torch 126,7 MB só na conversão.
-- Estados: approved / rejected / inconclusive / not_evaluated / regenerating / evaluator_failed. Modo observação até a calibração (deslocamentos 100/200/500/1000 ms, áudio de outra cena, boca congelada, casos reais).
-- Pendente: autorização do usuário para os downloads (itens 1–4 e 5–7 da seção 3 do documento).
+## Atlas LipSync QC — implementado em modo observação (30/11, NÃO commitado, NÃO compilado)
+- Documento: `docs/ATLAS_LIPSYNC_QC.md` (seções 7–8); evidência: `docs/lipsync-qc-calibration-v1.json`.
+- Instalado (autorização A+B do usuário) em `%LOCALAPPDATA%\AtlasStudio\lipsync-qc` (fora do userData de produção): venv (mediapipe 1.2.3, onnxruntime, numpy), `face_landmarker.task`, StableSyncNet LatentSync-1.6 (openrail++) convertido para 2 ONNX (erro máx. 4e-7 vs torch). Venv descartável de conversão em `C:tlas-qc-convert` (pode ser apagado).
+- Pipeline: após o QC técnico/visual de cada versão vocal, `ComfyLipsyncExecutionService` enfileira a avaliação numa fila local independente (CPU, prioridade baixa, persistida, cache por hash vídeo+áudio, sem duplicatas, 2 tentativas). Resultado em `qcReport.lipSyncQc` do asset; painel "QC das performances vocais" na Produção de Mídia (técnico, visual, lipsync, histórico, relatório, abrir vídeo no intervalo).
+- Calibração v1 (Abba = calibração, Barulho = validação sem reajuste): 0 falsas aprovações em 80 defeitos sintéticos (±200 ms a 1 s, outra cena, congelado); erro de offset 11 ms médio; 6,6 s de CPU por segundo de vídeo. Barulho V03 v1 (reprovado por humano) → reprovado (boca fechada cantando); V03 v2 → aprovado.
+- Sinalizados para revisão humana em "Abba, Pai": V03 v1 (boca ≈ 0,7–1 s atrasada; áudio do vídeo está certo), V05 v1 (caminha enquanto a voz soa), V09 v1 e V10 v1 (boca fechada com voz forte).
+- Experimento de prompt A/B/C pronto (`src/shared/aiStudio/ltxVocalPromptExperiment.ts`), fora da produção; testes exigem GPU paga → autorização.
+- Modo `enforce` bloqueado até revisão humana dos sinalizados + segundo conjunto de validação.
 
 ## Verificação do desenvolvimento (prioridade 4)
 - Tarefas com falha na sessão: (1) `ba9cr6tmp` saída 3 = vigia que termina de propósito quando o lote pede atenção (monitoramento, não defeito); (2) `brwmw0wgc` 127 = consulta CDP presa e encerrada por mim — causa real: o FlowPilot lançado pelo Atlas herdou o socket da porta de depuração do Electron (defeito do produto, só afeta depuração; registrado); (3) `bg4y5t46a` 1 = Beta aberto sem porta de depuração (operação); (4) `bohy0zw67` 1 = backup E0 com robocopy (código 1 = cópia OK; 9 em piloto/flowpilot-local = arquivos travados em uso; o banco piloto foi copiado à parte com SHA256); (5–6) execuções antigas da suíte com falhas (timeouts paralelos e o invariante de processos silenciosos) já corrigidas — as 4 últimas suítes completas passaram sem falhas.
@@ -61,6 +69,7 @@ Atualizado: 2026-11-30 ~21:40 UTC · branch `feat/atlas-ai-studio` · baseline p
 - Todos os jobs: Nano Banana 2.1, `credits=0`.
 
 ## Testes
+- LipSync QC (30/11): typecheck node/web/extensão OK; 38 testes do módulo + integração real opcional (`ATLAS_REAL_LIPSYNC_QC=1 npx vitest run src/main/services/lipsyncQc/lipSyncQcRealClip.test.ts`, 1 passou em 108 s). Suíte completa: 1.208 OK, 13 falhas = timeouts em 3 arquivos antigos com a CPU ocupada pela calibração; os 3 arquivos isolados passaram (32/32). Build e Beta NÃO refeitos: o Beta piloto (porta 9334) roda deste diretório com produção ativa.
 - Typecheck node/web/extensão: OK.
 - Suíte completa (19:00 UTC, após `6c30507`): 1.168 passando, 2 opcionais ignorados, 0 falhas. Novos testes desde então rodados por arquivo (QC multimodal 6, cotação 2, orquestrador 21, frames 14).
 - Teste opcional com agente real: `ATLAS_REAL_MM_REVIEW=1 npx vitest run src/main/services/aiStudio/performanceMultimodalRealClip.test.ts`.
@@ -77,6 +86,7 @@ Atualizado: 2026-11-30 ~21:40 UTC · branch `feat/atlas-ai-studio` · baseline p
 - Correções reais desta rodada: perspectivas/prancha/plano geral reprovados não são mais "editados" a partir da versão reprovada (`ef945fe`, `ab94843`, `0fc0ddc`); teto total persistente de B-roll nunca renderizado (`dd8ebbc`).
 
 ## Próxima tarefa exata
+0. LipSync QC: no próximo ponto seguro (Beta parado), `npm run build` + freshness + abrir o Beta e conferir o painel "QC das performances vocais"; revisão humana de Abba V03/V05/V09 v1/V10; depois calibrar com "A morte".
 1. Lote de referências está parado (waiting_human_approval, nada rodando no FlowPilot) = ponto seguro: fechar o Beta (`taskkill /PID 13560`, sem /F), `npm run build`, freshness, reabrir com `-RemoteDebuggingPort 9333`, retomar `resumeReferenceBatch` (scratchpad `expr-resume-refs.js`). Com 17/17 o storyboard e os frames seguem sozinhos.
 2. Verificar o storyboard com `expr-verify-storyboard.js` (cobertura, lacunas, classes, ângulos, identidade).
 3. (antigo) No primeiro ponto seguro: fechar o Beta com `taskkill /PID <pid>` (sem /F), `npm run build`, `node scripts/check-build-freshness.mjs`, reabrir com `scripts/launch-beta-pilot.ps1 -RemoteDebuggingPort 9333`.
