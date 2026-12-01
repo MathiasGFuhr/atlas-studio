@@ -33,6 +33,11 @@ import {
   normalizeLtxVersion,
   type LtxRelativeInterval,
 } from '../../../shared/aiStudio/ltxPerformancePromptEngine'
+import {
+  computeSceneDistributionTargets,
+  normalizeSceneDistributionPercentages,
+  reconcileSceneCategoriesToDistribution,
+} from '../../../shared/aiStudio/sceneDistribution'
 import { AntigravityService } from '../antigravity/AntigravityService'
 import {
   PERMANENT_ARTIST_IDENTITY_CONTINUITY_DIRECTIVE,
@@ -191,6 +196,7 @@ function cuesOverlappingWindow(captions: MusicCaption[], start: number, end: num
 export function buildMusicalTimelineBackbone(input: {
   track: MusicTrack
   masterDurationSec: number
+  requestedBrollScenePercent?: number | null
 }): BackboneSegment[] {
   const duration = roundTime(Math.max(0, input.masterDurationSec, input.track.duration || 0), 3)
   if (duration <= 0) return []
@@ -280,7 +286,9 @@ export function buildMusicalTimelineBackbone(input: {
       if (partDur < 0.3) continue
       const partCues = cuesOverlappingWindow(captions, part.start, part.end)
       const isVocal = partCues.length > 0
-      const maxAllowed = isVocal ? 10.6 : 8.0
+      const preferVeoCeiling =
+        typeof input.requestedBrollScenePercent === 'number' && input.requestedBrollScenePercent >= 80
+      const maxAllowed = preferVeoCeiling ? 7.8 : isVocal ? 10.6 : 8.0
 
       if (partDur <= maxAllowed) {
         refined.push(part)
@@ -288,7 +296,7 @@ export function buildMusicalTimelineBackbone(input: {
       }
 
       // Divide preferencialmente em fronteiras reais de frases da letra; caso contrário em sub-blocos equilibrados
-      const numParts = Math.ceil(partDur / (isVocal ? 8.2 : 6.8))
+      const numParts = Math.ceil(partDur / (preferVeoCeiling ? 6.8 : isVocal ? 8.2 : 6.8))
       let cursor = part.start
       for (let p = 0; p < numParts; p += 1) {
         const isLast = p === numParts - 1
@@ -561,13 +569,23 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
       throw new Error('Áudio master sem duração válida (> 0s). Conclua a análise musical antes de planejar o storyboard.')
     }
 
+    const requestedDistribution = normalizeSceneDistributionPercentages({
+      comfyPercent: ctx.run.requestedComfyScenePercent,
+      brollPercent: ctx.run.requestedBrollScenePercent,
+    })
+
     const backbone = buildMusicalTimelineBackbone({
       track: ctx.track,
       masterDurationSec,
+      requestedBrollScenePercent: requestedDistribution?.brollPercent ?? null,
     })
     if (backbone.length === 0) {
       throw new Error('Não foi possível derivar segmentos musicais válidos para o storyboard.')
     }
+
+    const distributionTargets = requestedDistribution
+      ? computeSceneDistributionTargets(backbone.length, requestedDistribution.comfyPercent)
+      : null
 
     const agyStatus = await this.agy.initialize()
     if (!agyStatus.connected || !agyStatus.authenticated) {
@@ -648,7 +666,10 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
         `Construa a arquitetura cinematográfica ORIGINAL do ATO ${ab + 1}/${totalArchBatches} (segmentos #${firstSeg.segmentIndex} a #${lastSeg.segmentIndex} de ${backbone.length}), sem pular nenhum segmentIndex e sem criar templates repetitivos.`,
         '',
         `=== PRODUÇÃO ===`,
-        `Música: "${ctx.projectName}" | Duração Master: ${masterDurationSec.toFixed(2)}s | Idioma: ${ctx.run.language || 'pt-BR'} | Formato: ${ctx.approvedConcept.format} | Aspecto: ${ctx.run.aspectRatio}`,
+        `Música: "${ctx.projectName}" | Duração Master: ${masterDurationSec.toFixed(2)}s | Idioma: ${ctx.run.language || 'pt-BR'} | Formato: ${ctx.approvedConcept.format} | Aspecto: ${ctx.run.aspectRatio} | Motor LTX: ${normalizeLtxVersion(ctx.run.lipsyncWorkflowPreset)}`,
+        distributionTargets
+          ? `Meta de distribuição personalizada POR QUANTIDADE DE CENAS (total=${distributionTargets.totalScenes} cenas): ${distributionTargets.requestedComfyPercent}% ComfyUI (${distributionTargets.plannedComfyScenes} cenas entre VOCAL_PERFORMANCE e INSTRUMENTAL_PERFORMANCE) × ${distributionTargets.requestedBrollPercent}% B-roll (${distributionTargets.plannedBrollScenes} cenas NARRATIVE_BROLL). NUNCA force canto em trechos instrumentais para atingir percentuais.`
+          : '',
         `Artista principal: ${singerName}`,
         distinctiveMarks.length > 0 ? `Marcas físicas/tatuagens permanentes (NUNCA espelhar): ${distinctiveMarks.join('; ')}` : '',
         bandMembersSummary ? `Músicos oficiais cadastrados na BandSheet (proibido inventar músicos extras):\n${bandMembersSummary}` : 'Formação solo (sem banda cadastrada).',
@@ -730,6 +751,38 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
       if (!bySegIdx.has(segNum)) bySegIdx.set(segNum, item)
     })
 
+    // Reconciliação determinística com a distribuição personalizada de cenas (por quantidade de cenas,
+    // preservando todas as restrições musicais: nunca força canto em trecho instrumental).
+    const hasBandMembers = (ctx.artistProfile?.bandMembers?.length ?? 0) > 0
+    let distributionNotes: string[] = []
+    let reconciledCategories: Map<number, StoryboardSceneCategory> | null = null
+    if (requestedDistribution) {
+      const preSegments = backbone.map((seg, idx) => {
+        const planned = bySegIdx.get(seg.segmentIndex) ?? rawPlannedList[idx] ?? {}
+        const rawCat = String(planned.category ?? seg.suggestedCategory).trim().toUpperCase()
+        const currentCategory: StoryboardSceneCategory =
+          rawCat === 'VOCAL_PERFORMANCE' ||
+          rawCat === 'INSTRUMENTAL_PERFORMANCE' ||
+          rawCat === 'NARRATIVE_BROLL'
+            ? rawCat
+            : seg.suggestedCategory
+        return {
+          segmentIndex: seg.segmentIndex,
+          hasLyrics: seg.hasLyrics,
+          editDurationSec: seg.editDurationSec,
+          currentCategory,
+          isIntroOrOutro: idx === 0 || idx === backbone.length - 1,
+        }
+      })
+      const rec = reconcileSceneCategoriesToDistribution({
+        segments: preSegments,
+        hasBandMembers,
+        requestedComfyPercent: requestedDistribution.comfyPercent,
+      })
+      reconciledCategories = rec.categoriesBySegmentIndex
+      distributionNotes = rec.report.notes
+    }
+
     // Monta estrutura cronológica exata 1..N sobre o backbone (garantindo cobertura 100% sem lacunas)
     let vSeq = 0
     let iSeq = 0
@@ -738,28 +791,31 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
       const planned = bySegIdx.get(seg.segmentIndex) ?? rawPlannedList[idx] ?? {}
       const rawCat = String(planned.category ?? seg.suggestedCategory).trim().toUpperCase()
       let category: StoryboardSceneCategory =
-        rawCat === 'VOCAL_PERFORMANCE' ||
+        reconciledCategories?.get(seg.segmentIndex) ??
+        (rawCat === 'VOCAL_PERFORMANCE' ||
         rawCat === 'INSTRUMENTAL_PERFORMANCE' ||
         rawCat === 'NARRATIVE_BROLL'
           ? rawCat
-          : seg.suggestedCategory
+          : seg.suggestedCategory)
 
       // Invariante: segmento com letra longa sem músicos cadastrados não pode perder lipsync vocal sem justificativa;
       // se não houver banda cadastrada, não inventar INSTRUMENTAL_PERFORMANCE com músicos inexistentes
-      if (category === 'INSTRUMENTAL_PERFORMANCE' && (ctx.artistProfile?.bandMembers?.length ?? 0) === 0) {
+      if (category === 'INSTRUMENTAL_PERFORMANCE' && !hasBandMembers) {
         category = seg.hasLyrics ? 'VOCAL_PERFORMANCE' : 'NARRATIVE_BROLL'
       }
       // Se não há letra alguma na janela, não pode ser VOCAL_PERFORMANCE com lipsync
       if (category === 'VOCAL_PERFORMANCE' && !seg.hasLyrics) {
-        category = (ctx.artistProfile?.bandMembers?.length ?? 0) > 0
-          ? 'INSTRUMENTAL_PERFORMANCE'
-          : 'NARRATIVE_BROLL'
+        category = hasBandMembers ? 'INSTRUMENTAL_PERFORMANCE' : 'NARRATIVE_BROLL'
       }
-      // Veo 3 suporta até 8s: se um segmento > 8.2s for marcado como B-roll, roteia para LTX-2.5
-      if (category === 'NARRATIVE_BROLL' && seg.editDurationSec > 8.2) {
+      // Veo 3 suporta até 8s: se um segmento > 8.2s for marcado como B-roll, roteia para ComfyUI (exceto 100% B-roll)
+      if (
+        category === 'NARRATIVE_BROLL' &&
+        seg.editDurationSec > 8.2 &&
+        (requestedDistribution?.comfyPercent ?? 80) > 0
+      ) {
         category = seg.hasLyrics
           ? 'VOCAL_PERFORMANCE'
-          : (ctx.artistProfile?.bandMembers?.length ?? 0) > 0
+          : hasBandMembers
             ? 'INSTRUMENTAL_PERFORMANCE'
             : 'NARRATIVE_BROLL'
       }
@@ -1219,6 +1275,8 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
       imageModelId: ctx.run.imageModel?.trim() || 'Nano Banana Pro',
       brollModelId: ctx.run.brollModel?.trim() || '',
       accountCapabilities: ctx.accountCapabilities ?? null,
+      requestedComfyScenePercent: requestedDistribution?.comfyPercent ?? null,
+      distributionNotes,
     })
 
     // Artefatos isolados em disco (03_Direcao, 05_Prompts, 08_Editor)

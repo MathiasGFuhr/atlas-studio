@@ -344,6 +344,12 @@ const SCHEMA_STEPS: SchemaStep[] = [
     backup: true,
     up: applyAiStudioProductionQueuesAndFlowBindings,
   },
+  {
+    version: 70,
+    name: 'ai-studio-scene-distribution-and-production-config',
+    backup: true,
+    up: applyAiStudioSceneDistributionAndProductionConfig,
+  },
 ]
 
 /** Versão lógica do schema: sempre o último passo de SCHEMA_STEPS. */
@@ -2407,5 +2413,18 @@ function applyAiStudioProductionQueuesAndFlowBindings(database: AppDatabase): Sc
     CREATE INDEX IF NOT EXISTS idx_ai_studio_flow_bindings_remote
       ON ai_studio_flow_project_bindings(flow_project_id);
   `)
+  return { historyCreated: 0, musicCreated: 0 }
+}
+
+/**
+ * Migração v70 (Aditiva, backup: true):
+ * Adiciona colunas opcionais (NULL para produções existentes) em `ai_studio_runs` para
+ * persistir a distribuição percentual personalizada de cenas por quantidade (`requested_comfy_scene_percent`,
+ * `requested_broll_scene_percent`) e as configurações estruturadas da tela Nova produção (`production_config_json`).
+ */
+function applyAiStudioSceneDistributionAndProductionConfig(database: AppDatabase): SchemaStepResult {
+  ensureColumn(database, 'ai_studio_runs', 'requested_comfy_scene_percent', 'INTEGER')
+  ensureColumn(database, 'ai_studio_runs', 'requested_broll_scene_percent', 'INTEGER')
+  ensureColumn(database, 'ai_studio_runs', 'production_config_json', 'TEXT')
   return { historyCreated: 0, musicCreated: 0 }
 }

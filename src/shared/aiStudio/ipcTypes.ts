@@ -5,6 +5,7 @@ import type {
   AiStudioCostLedgerEntry,
   AiStudioGenerationReferenceAuditRecord,
   AiStudioMemoryItem,
+  AiStudioProductionConfig,
   AiStudioProductionFormat,
   AiStudioProductionState,
   AiStudioRun,
@@ -617,6 +618,9 @@ export interface AiStudioIpcCreateRunInput {
   imageModel?: string
   brollModel?: string
   projectFolderPath?: string | null
+  requestedComfyScenePercent?: number | null
+  requestedBrollScenePercent?: number | null
+  productionConfig?: AiStudioProductionConfig | null
 }
 
 export interface AiStudioIpcApprovalLedger {

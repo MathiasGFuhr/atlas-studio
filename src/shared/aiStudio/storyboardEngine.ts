@@ -1,5 +1,10 @@
 import type { FlowAccountCapabilitiesSnapshot } from './flowAccountCapabilities'
 import {
+  buildSceneDistributionReportFromCounts,
+  type SceneDistributionReport,
+} from './sceneDistribution'
+export type { SceneDistributionReport } from './sceneDistribution'
+import {
   auditLtx25CinematicPrompt,
   auditLtx25InstrumentalPrompt,
   hasDistantOrBackLipSyncFraming,
@@ -107,6 +112,8 @@ export interface StoryboardProductionEstimates {
   allFlowConfirmedFree: boolean
   hasUnknownFlowCost: boolean
   flowCostSummaryLabel: string
+  /** Relatório transparente da distribuição planejada × efetiva (ComfyUI vs B-roll por quantidade de cenas). */
+  distributionReport?: SceneDistributionReport | null
 }
 
 export interface StoryboardPlanningProgress {
@@ -613,6 +620,8 @@ export function computeStoryboardProductionEstimates(input: {
   imageModelId: string
   brollModelId: string
   accountCapabilities?: FlowAccountCapabilitiesSnapshot | null
+  requestedComfyScenePercent?: number | null
+  distributionNotes?: string[]
 }): StoryboardProductionEstimates {
   const vocal = input.scenes.filter((s) => s.category === 'VOCAL_PERFORMANCE')
   const instrumental = input.scenes.filter((s) => s.category === 'INSTRUMENTAL_PERFORMANCE')
@@ -693,6 +702,14 @@ export function computeStoryboardProductionEstimates(input: {
     flowCostSummaryLabel = `${totalEstimatedFlowCredits} créd. Google Flow (confirmado na conta)`
   }
 
+  const distributionReport = buildSceneDistributionReportFromCounts({
+    vocalScenes: vocal.length,
+    instrumentalScenes: instrumental.length,
+    brollScenes: broll.length,
+    requestedComfyPercent: input.requestedComfyScenePercent ?? null,
+    extraNotes: input.distributionNotes,
+  })
+
   return {
     totalScenes: input.scenes.length,
     vocalPerformanceCount: vocal.length,
@@ -716,5 +733,6 @@ export function computeStoryboardProductionEstimates(input: {
     allFlowConfirmedFree,
     hasUnknownFlowCost,
     flowCostSummaryLabel,
+    distributionReport,
   }
 }

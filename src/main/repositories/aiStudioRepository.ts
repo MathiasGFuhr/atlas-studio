@@ -9,6 +9,7 @@ import type {
   AiStudioDecisionEvent,
   AiStudioGenerationReferenceAuditRecord,
   AiStudioMemoryItem,
+  AiStudioProductionConfig,
   AiStudioProductionFormat,
   AiStudioProductionState,
   AiStudioRun,
@@ -583,6 +584,9 @@ export const aiStudioRepository = {
     aspectRatio?: EditorAspect
     autonomyLevel?: AiStudioAutonomyLevel
     requestedBrollCount?: number | null
+    requestedComfyScenePercent?: number | null
+    requestedBrollScenePercent?: number | null
+    productionConfig?: AiStudioProductionConfig | null
     workspaceFolderPath?: string | null
     knowledgeBundleHash?: string | null
     productionState?: AiStudioProductionState
@@ -641,6 +645,20 @@ export const aiStudioRepository = {
     } catch {
       /* compatibilidade com bancos anteriores à v64 */
     }
+    try {
+      db.prepare(
+        `UPDATE ai_studio_runs
+         SET requested_comfy_scene_percent = ?, requested_broll_scene_percent = ?, production_config_json = ?
+         WHERE id = ?`,
+      ).run(
+        input.requestedComfyScenePercent ?? null,
+        input.requestedBrollScenePercent ?? null,
+        input.productionConfig ? JSON.stringify(input.productionConfig) : null,
+        id,
+      )
+    } catch {
+      /* compatibilidade com bancos anteriores à v70 */
+    }
     db.persist()
     return this.getRun(id)!
   },
@@ -664,6 +682,13 @@ export const aiStudioRepository = {
       autonomyLevel: (row.autonomy_level as AiStudioAutonomyLevel) || 'concept_and_refs',
       requestedBrollCount:
         row.requested_broll_count != null ? Number(row.requested_broll_count) : null,
+      requestedComfyScenePercent:
+        row.requested_comfy_scene_percent != null ? Number(row.requested_comfy_scene_percent) : null,
+      requestedBrollScenePercent:
+        row.requested_broll_scene_percent != null ? Number(row.requested_broll_scene_percent) : null,
+      productionConfig: row.production_config_json
+        ? safeParseJson<AiStudioProductionConfig | null>(String(row.production_config_json), null)
+        : null,
       status,
       productionState: row.production_state
         ? (String(row.production_state) as AiStudioProductionState)

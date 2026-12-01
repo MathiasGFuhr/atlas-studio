@@ -572,6 +572,18 @@ export interface AiStudioApproval {
 /** Estado derivado de uma autorização financeira. `revoked` e `expired` têm precedência sobre `exhausted`. */
 export type AiStudioApprovalStatus = 'active' | 'exhausted' | 'expired' | 'revoked'
 
+export interface AiStudioProductionConfig {
+  presentationStyle?: string
+  editorialFormat?: string
+  flowModality?: 'auto' | 'free_only' | 'allow_paid'
+  flowDownloadQuality?: 'original' | '1080p' | '4k'
+  useNetworkVolume?: boolean
+  autoTemporaryPod?: boolean
+  preferredGpuId?: string | null
+  networkVolumeId?: string | null
+  experimentalIncludeLyricsInLtxVocal?: boolean
+}
+
 export interface AiStudioRun {
   id: string
   ownerUserId: string
@@ -584,6 +596,12 @@ export interface AiStudioRun {
   aspectRatio: EditorAspect
   autonomyLevel: AiStudioAutonomyLevel
   requestedBrollCount: number | null
+  /** Percentual desejado de cenas ComfyUI (LipSync + Banda), 0..100, por quantidade de cenas. */
+  requestedComfyScenePercent?: number | null
+  /** Percentual desejado de cenas B-roll (Google Flow/Veo), 0..100 (sempre 100 - comfy). */
+  requestedBrollScenePercent?: number | null
+  /** Configurações estruturadas escolhidas na tela Nova produção (sem alterar produções antigas). */
+  productionConfig?: AiStudioProductionConfig | null
   status: AiStudioRunStatus
   productionState?: AiStudioProductionState
   lipsyncWorkflowPreset?: string

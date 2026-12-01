@@ -166,6 +166,7 @@ import {
   getLtxVersionSpec,
   listOperationalLtxVersions,
 } from '../../../shared/aiStudio/ltxVersionCatalog'
+import { normalizeSceneDistributionPercentages } from '../../../shared/aiStudio/sceneDistribution'
 import { sharedFlowStageTimings, type FlowStageTimingsSnapshot } from '../flow/flowStageTimings'
 import {
   ComfyMultiProjectQueueCoordinator,
@@ -956,6 +957,11 @@ export class AiStudioProductionOrchestrator {
       discoveredVideos[0]?.id ||
       ''
 
+    const normalizedDistribution = normalizeSceneDistributionPercentages({
+      comfyPercent: input.requestedComfyScenePercent,
+      brollPercent: input.requestedBrollScenePercent,
+    })
+
     const run = aiStudioRepository.createRun({
       ownerUserId: input.ownerUserId,
       projectId: project.id,
@@ -967,6 +973,9 @@ export class AiStudioProductionOrchestrator {
       requestedFormat: input.requestedFormat ?? 'hybrid',
       aspectRatio: input.aspectRatio ?? '16:9',
       autonomyLevel: input.autonomyLevel ?? 'concept_and_refs',
+      requestedComfyScenePercent: normalizedDistribution?.comfyPercent ?? null,
+      requestedBrollScenePercent: normalizedDistribution?.brollPercent ?? null,
+      productionConfig: input.productionConfig ?? null,
       productionState: 'draft',
       lipsyncWorkflowPreset: assertSupportedLtxPreset(input.lipsyncWorkflowPreset),
       imageModel:
@@ -1252,6 +1261,7 @@ export class AiStudioProductionOrchestrator {
           imageModelId: run.imageModel?.trim() || DEFAULT_AI_STUDIO_IMAGE_MODEL,
           brollModelId: run.brollModel?.trim() || '',
           accountCapabilities: cachedFlowCaps,
+          requestedComfyScenePercent: run.requestedComfyScenePercent ?? null,
         })
         : null
     const consumptionSummary = aiStudioRepository.getRunConsumptionSummary(run.id, {
