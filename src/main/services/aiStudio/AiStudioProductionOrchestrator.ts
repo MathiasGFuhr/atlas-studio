@@ -161,6 +161,11 @@ import {
   type FlowWorkPriority,
 } from '../flow/FlowDispatchGovernor'
 import { invalidateFlowPreflightCache } from '../flow/flowPreflightCache'
+import {
+  assertSupportedLtxPreset,
+  getLtxVersionSpec,
+  listOperationalLtxVersions,
+} from '../../../shared/aiStudio/ltxVersionCatalog'
 import { sharedFlowStageTimings, type FlowStageTimingsSnapshot } from '../flow/flowStageTimings'
 import {
   ComfyMultiProjectQueueCoordinator,
@@ -876,6 +881,7 @@ export class AiStudioProductionOrchestrator {
       musicProjects,
       artists,
       defaultImageModel,
+      ltxVersions: listOperationalLtxVersions(),
       activeProfile: {
         isIsolated: Boolean(process.env.ATLAS_USER_DATA_DIR?.trim()),
         databasePath: getDatabasePath(),
@@ -962,7 +968,7 @@ export class AiStudioProductionOrchestrator {
       aspectRatio: input.aspectRatio ?? '16:9',
       autonomyLevel: input.autonomyLevel ?? 'concept_and_refs',
       productionState: 'draft',
-      lipsyncWorkflowPreset: input.lipsyncWorkflowPreset ?? 'ltx-2.5',
+      lipsyncWorkflowPreset: assertSupportedLtxPreset(input.lipsyncWorkflowPreset),
       imageModel:
         input.imageModel?.trim() ||
         settingsRepository.get().defaultAiStudioImageModel?.trim() ||
@@ -4153,9 +4159,11 @@ export class AiStudioProductionOrchestrator {
       })
     }
 
+    const workflow = normalizeLtxWorkflowPreset(run.lipsyncWorkflowPreset)
+    const versionSpec = getLtxVersionSpec(workflow)
     // Estimativa operacional (não é teto financeiro): provisionamento único + render sequencial por cena.
-    const provisioningMinutes = ready.length > 0 ? 12 : 0
-    const renderMinutesPerScene = 4
+    const provisioningMinutes = ready.length > 0 ? versionSpec.estimatedProvisioningMinutes : 0
+    const renderMinutesPerScene = versionSpec.estimatedRenderMinutesPerScene
     const renderMinutes = ready.length * renderMinutesPerScene
     const estimatedGpuMinutes = provisioningMinutes + renderMinutes
     const vocalScenes = ready.filter((r) => r.kind === 'vocal').length
@@ -4182,7 +4190,8 @@ export class AiStudioProductionOrchestrator {
     }
     return {
       runId: run.id,
-      workflow: 'ltx-2.5' as const,
+      workflow,
+      versionSpec,
       ready,
       blocked,
       alreadyDone,
@@ -4194,7 +4203,7 @@ export class AiStudioProductionOrchestrator {
         provisioningMinutes,
         renderMinutes,
         estimatedGpuMinutes,
-        assumptions: `${provisioningMinutes} min de provisionamento único + ~${renderMinutesPerScene} min por cena (inclui QC e até 1 regeneração ocasional); GPUs permitidas: RTX PRO 4500 Blackwell 32 GB (preferida) ou RTX 6000 Ada 48 GB.`,
+        assumptions: `${versionSpec.shortLabel} (${versionSpec.workflowFile}): ${provisioningMinutes} min de provisionamento único + ~${renderMinutesPerScene} min por cena (inclui QC e até 1 regeneração ocasional); GPUs permitidas: ${versionSpec.compatibleGpus.join(', ')}.`,
         gpu,
       },
     }

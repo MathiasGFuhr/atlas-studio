@@ -26,6 +26,8 @@ import type {
 } from './types'
 import type { VisualDependencyGraphState } from './visualDependencyEngine'
 import type { ArtistIdentityReadinessReport } from './artistIdentityContinuity'
+import type { LtxVersionCatalogEntry } from './ltxVersionCatalog'
+export type { LtxVersionCatalogEntry } from './ltxVersionCatalog'
 export type {
   AiStudioFlowImageModelOption,
   AiStudioIpcFlowImageModelsResponse,
@@ -590,6 +592,8 @@ export interface AiStudioIpcHubData {
   artists: Array<{ id: string; name: string; hasPermanentIdentity: boolean }>
   /** Modelo padrão de geração de imagens configurado nas Configurações do Atlas. */
   defaultImageModel?: string
+  /** Versões LTX efetivamente operacionais para escolha individual por produção (LTX-2.3 / LTX-2.5). */
+  ltxVersions?: LtxVersionCatalogEntry[]
   activeProfile?: {
     isIsolated: boolean
     databasePath: string
@@ -626,10 +630,11 @@ export interface AiStudioIpcApprovalLedger {
   uncertainCount: number
 }
 
-/** Plano sem custo de "Gerar todas as performances" (LTX-2.5, sessão única de GPU). */
+/** Plano sem custo de "Gerar todas as performances" (LTX-2.3 ou LTX-2.5 conforme a produção, sessão única de GPU). */
 export interface AiStudioPerformanceBatchPlan {
   runId: string
-  workflow: 'ltx-2.5'
+  workflow: 'ltx-2.3' | 'ltx-2.5'
+  versionSpec?: LtxVersionCatalogEntry
   ready: Array<{ sceneNumber: number; sceneId: string; kind: 'vocal' | 'instrumental'; genDurationSec: number }>
   blocked: Array<{ sceneNumber: number; sceneId: string; reason: string }>
   alreadyDone: string[]
