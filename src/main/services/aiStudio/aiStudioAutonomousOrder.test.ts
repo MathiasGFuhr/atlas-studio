@@ -1339,6 +1339,22 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
         relativePath: `07_Videos/${path.basename(file)}`, sha256: sceneId, fileSize: fs.statSync(file).size, mimeType: 'video/mp4',
         provider: 'fixture_local', modelUsed: 'fixture', promptUsed: sceneId, approvalStatus: 'approved', width: 640, height: 360, fps: 24,
       } as never)
+    // Frames aprovados das cenas de performance (V01, I01).
+    for (const [n, id] of [[1, 'V01'], [2, 'I01']] as const) {
+      aiStudioRepository.saveSceneAsset({
+        ownerUserId: owner, projectId: pid, runId: rid, sceneNumber: n, sceneId: id, assetRole: 'frame_image', version: 1,
+        localPath: masterPath, relativePath: `06_Imagens/${id}.png`, sha256: `f-${id}`, fileSize: 10, mimeType: 'image/png',
+        provider: 'fixture_local', modelUsed: 'fixture', promptUsed: id, approvalStatus: 'approved',
+      } as never)
+    }
+
+    // Lote ainda gerando B-roll (Veo preso na fila): o portão de GPU abre mesmo assim, sem esperar o Flow.
+    aiStudioRepository.saveSceneFrameBatch({ ...(aiStudioRepository.getLatestSceneFrameBatchByRun(rid, owner) as object), status: 'running', currentPhase: 'generating_broll_video' } as never)
+    const early = await orchestrator.advanceAutonomousPipeline(rid, owner, 'test')
+    expect(early.action).toBe('awaiting_gpu_authorization')
+    expect(early.detail).toMatch(/B-roll segue no Flow: 1 pendente/)
+    aiStudioRepository.saveSceneFrameBatch({ ...(aiStudioRepository.getLatestSceneFrameBatchByRun(rid, owner) as object), status: 'completed', currentPhase: 'completed' } as never)
+
     saveVideo(3, 'B01', 'broll_video', await fixtureVideo('B01.mp4', 'blue', 2))
 
     // B-roll pronto, performances pendentes: para e aguarda autorização de GPU (nenhum custo).

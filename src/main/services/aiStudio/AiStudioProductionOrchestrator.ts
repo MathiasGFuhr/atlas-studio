@@ -406,6 +406,15 @@ export class AiStudioProductionOrchestrator {
             this.scheduleAutonomousAdvance(batch.runId, batch.ownerUserId, 'frame_batch_completed')
           } else if (batch.status === 'waiting_human_approval' && batch.autonomousAdvancerOwned) {
             this.scheduleAutonomousAdvance(batch.runId, batch.ownerUserId, 'frame_batch_needs_attention')
+          } else if (
+            batch.status === 'running' &&
+            batch.autonomousAdvancerOwned &&
+            !this.gpuGateAnnouncedRuns.has(batch.runId) &&
+            Date.now() - (this.lastProgressAdvanceAt.get(batch.runId) ?? 0) > 60_000
+          ) {
+            // Enquanto o lote roda, verifica no máximo 1x/min se os frames de performance já liberam o portão de GPU.
+            this.lastProgressAdvanceAt.set(batch.runId, Date.now())
+            this.scheduleAutonomousAdvance(batch.runId, batch.ownerUserId, 'frame_batch_progress')
           }
         },
         ensureProjectWorkspaceFolder: (projectId, runId) =>
@@ -3861,6 +3870,9 @@ export class AiStudioProductionOrchestrator {
   private readonly autonomousAdvanceInFlight = new Set<string>()
   private readonly autonomousAdvanceRetries = new Map<string, number>()
   private readonly autonomousAdvanceTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  /** Produções cujo portão de GPU já foi anunciado nesta sessão (evita reanúncios a cada progresso do lote). */
+  private readonly gpuGateAnnouncedRuns = new Set<string>()
+  private readonly lastProgressAdvanceAt = new Map<string, number>()
   /** Intervalo antes de retomar sozinho um lote parado (filas gratuitas do Flow costumam destravar depois). */
   autonomousFrameResumeCooldownMs = 40 * 60_000
 
@@ -3948,8 +3960,6 @@ export class AiStudioProductionOrchestrator {
         logger.info('ai_studio.autonomous_advance.frames_resumed', { runId, trigger, round: rounds + 1 })
         return { action: 'frames_resumed', detail: `Rodada ${rounds + 1}/${AUTONOMOUS_FRAME_RESUME_MAX_ROUNDS}` }
       }
-      if (frameBatch.status !== 'completed') return { action: 'waiting_frames', detail: frameBatch.status }
-
       const assets = aiStudioRepository.listSceneAssetsByRun(run.id, ownerUserId)
       const hasApproved = (sceneNumber: number, role: string) =>
         assets.some(
@@ -3957,24 +3967,45 @@ export class AiStudioProductionOrchestrator {
         )
       const missingBroll = scenes.filter((s) => s.sceneKind === 'broll' && !hasApproved(s.sceneNumber, 'broll_video'))
       const missingPerformances = scenes.filter((s) => s.sceneKind !== 'broll' && !hasApproved(s.sceneNumber, 'lipsync_video'))
+      const performanceFramesReady =
+        missingPerformances.length > 0 && missingPerformances.every((s) => hasApproved(s.sceneNumber, 'frame_image'))
 
+      // Performances (ComfyUI/RunPod) independem do Google Flow: com todos os frames de performance aprovados, o
+      // portão de GPU abre mesmo que o Veo ainda esteja gerando B-roll — um B-roll preso não segura a etapa paga.
+      if (performanceFramesReady) {
+        if (this.queues.comfy_lipsync.some((t) => t.runId === run.id && !t.cancelled) || this.runningQueues.comfy_lipsync) {
+          return { action: 'waiting_performances' }
+        }
+        const firstAnnouncement = !this.gpuGateAnnouncedRuns.has(run.id)
+        this.gpuGateAnnouncedRuns.add(run.id)
+        if (frameBatch.status === 'completed' || firstAnnouncement) {
+          aiStudioRepository.updateRunStatus(run.id, {
+            productionState: 'quality_review',
+            lastCheckpointStep: 'awaiting_gpu_authorization',
+            errorMessage: null,
+          })
+          this.emitRunUpdated(run.id, ownerUserId)
+        }
+        if (firstAnnouncement) {
+          logger.info('ai_studio.autonomous_advance.gpu_gate_open', {
+            runId,
+            trigger,
+            performances: missingPerformances.length,
+            brollStillPending: missingBroll.length,
+          })
+        }
+        return {
+          action: 'awaiting_gpu_authorization',
+          detail: `${missingPerformances.length} performance(s) LTX-2.5 aguardam confirmação de custo de GPU${missingBroll.length > 0 ? ` (B-roll segue no Flow: ${missingBroll.length} pendente(s))` : ''}.`,
+        }
+      }
+
+      if (frameBatch.status !== 'completed') return { action: 'waiting_frames', detail: frameBatch.status }
       if (missingBroll.length > 0) {
         return { action: 'waiting_broll', detail: missingBroll.map((s) => String(s.attributes?.sceneId || s.sceneNumber)).join(', ') }
       }
       if (missingPerformances.length > 0) {
-        if (this.queues.comfy_lipsync.some((t) => t.runId === run.id && !t.cancelled) || this.runningQueues.comfy_lipsync) {
-          return { action: 'waiting_performances' }
-        }
-        aiStudioRepository.updateRunStatus(run.id, {
-          productionState: 'quality_review',
-          lastCheckpointStep: 'awaiting_gpu_authorization',
-          errorMessage: null,
-        })
-        this.emitRunUpdated(run.id, ownerUserId)
-        return {
-          action: 'awaiting_gpu_authorization',
-          detail: `${missingPerformances.length} performance(s) LTX-2.5 aguardam confirmação de custo de GPU.`,
-        }
+        return { action: 'waiting_frames', detail: 'frames de performance ainda não aprovados' }
       }
 
       this.assembleNativeTimeline(run.id, ownerUserId)
