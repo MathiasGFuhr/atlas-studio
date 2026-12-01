@@ -24,6 +24,7 @@ from PIL import Image, ImageFilter
 W, H, FPS = 1920, 1080, 24
 FF = r"C:\Projetos\AtlasStudio\node_modules\ffmpeg-static\ffmpeg.exe"
 RNG = np.random.default_rng(11)
+APP_BG = np.array([13, 18, 24], dtype=np.float32) / 255.0
 
 
 def ease(x):
@@ -151,7 +152,23 @@ def main(edl_path):
         enc += ["-c:v", "prores_ks", "-profile:v", "3", "-pix_fmt", "yuv422p10le", os.path.splitext(master)[0] + "_video.mov"]
     else:
         enc += ["-c:v", "libx264", "-preset", "slow", "-crf", "14", "-pix_fmt", "yuv420p", tmp]
+    vertical = edl.get("aspect") == "9:16"
+    if vertical:
+        enc[enc.index("-s") + 1] = "1080x1920"
     proc = subprocess.Popen(enc, stdin=subprocess.PIPE)
+
+    def emit(arr_u8, shot=None):
+        if not vertical:
+            proc.stdin.write(arr_u8.tobytes())
+            return
+        if arr_u8.shape[0] == 1920:  # quadro já vertical (final nativo 9:16)
+            proc.stdin.write(arr_u8.tobytes())
+            return
+        cw = round(H * 9 / 16)
+        cx = (shot or {}).get("vx", 0.5) * W
+        x0 = int(min(max(0, cx - cw / 2), W - cw))
+        crop = Image.fromarray(arr_u8[:, x0:x0 + cw]).resize((1080, 1920), Image.Resampling.LANCZOS)
+        proc.stdin.write(np.asarray(crop).tobytes())
     n = int(round(total * FPS))
     for i in range(n):
         t = i / FPS
@@ -160,7 +177,7 @@ def main(edl_path):
             p = os.path.join(end_dir, f"f_{j:04d}.png")
             if not os.path.exists(p):
                 p = os.path.join(end_dir, sorted(f for f in os.listdir(end_dir) if f.startswith("f_"))[-1])
-            proc.stdin.write(np.asarray(Image.open(p).convert("RGB")).tobytes())
+            emit(np.asarray(Image.open(p).convert("RGB")))
             continue
         cur = max((s for s in shots if s["t0"] <= t), key=lambda s: s["t0"])
         img = frame_from(source(cur).next(), cur, t)
@@ -179,10 +196,12 @@ def main(edl_path):
             if k < 1:
                 img = np.clip(img + (1 - k) ** 2 * np.array([0.95, 0.82, 0.55], dtype=np.float32) * 0.85, 0, 1)
         if cur.get("fade_from_black"):
-            img = img * ease((t - cur["t0"]) / cur["fade_from_black"])
+            # nasce da cor de fundo da janela do app (#0D1218), nunca do preto: sem flash na abertura
+            k = ease((t - cur["t0"]) / cur["fade_from_black"])
+            img = APP_BG * (1 - k) + img * k
         if t >= line_from:
             img = flare_line(img, ease((t - line_from) / (end_start - line_from)), line_y)
-        proc.stdin.write((img * 255 + 0.5).astype(np.uint8).tobytes())
+        emit((img * 255 + 0.5).astype(np.uint8), cur)
         if i % 48 == 0:
             print(f"{t:5.1f}s", flush=True)
     proc.stdin.close()

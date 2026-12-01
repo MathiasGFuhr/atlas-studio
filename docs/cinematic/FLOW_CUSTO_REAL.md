@@ -26,6 +26,18 @@ Conclusões:
 4. Total observado de 10.236 → 10.111: **125 créditos** sem geração de vídeo. 55 antes da autorização de 120 créditos
    (Nano Banana Pro); o restante após.
 
+### Vídeo (Veo 3.1 Fast, orçamento autorizado de 120 créditos, medido com a proteção)
+
+| Job | Catálogo | Custo real liquidado | Observação |
+|---|---|---|---|
+| K04r · Nano Banana 2.1 · 4 saídas · 2 referências | 0 | 15 | débito atrasado (apareceu durante a tentativa do V1) |
+| V1 1ª tentativa | 10 | 0 | falhou antes de gerar: o Flow mostra o modelo como "Veo 3.1 - Fast" |
+| V1 · gota (início + fim) | 10 | 15 | provável débito atrasado residual somado |
+| V2 · V3 · V4 · V5 · V6 | 10 cada | 10 cada | igual ao catálogo |
+| Download 1080p do V5 | — | 0 | |
+| Download 1080p do V1 | — | 10 | inconclusivo (upscale ou débito atrasado); fila de downloads interrompida pela proteção |
+| **Total** | | **90 de 120** | |
+
 ## 2. Proteção permanente (`src/shared/flowRealCostGuard.ts`)
 
 Módulo sem dependência do Electron, reutilizável no processo principal, em scripts e em testes.
