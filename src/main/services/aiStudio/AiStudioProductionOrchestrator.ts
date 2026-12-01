@@ -5149,7 +5149,7 @@ export class AiStudioProductionOrchestrator {
       deletedLinkedProject,
       trashedDiskFolder,
     })
-    this.emitRunUpdated(runId, ownerUserId, 'deleted')
+    this.emitRunUpdated(runId, ownerUserId)
 
     return {
       deleted: true,
