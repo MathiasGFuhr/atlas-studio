@@ -9,6 +9,7 @@ import { FLOW_COMPAT_REVISION_ENV } from '../../aiStudio/flowCompat/flowCompatRe
 import {
   silentProcessManager,
 } from '../../process/SilentProcessManager'
+import { FLOWPILOT_MAX_CONCURRENCY_ENV, readRequestedFlowPilotConcurrency } from '../../aiStudio/flowCompat/flowPilotConcurrencyPatch'
 
 export interface FlowPilotEnsureStartResult {
   started: boolean
@@ -515,6 +516,8 @@ export function resolveNodeRuntimeWithCompatHook(): NodeRuntimeSpec {
       ...(base.extraEnv ?? {}),
       NODE_OPTIONS: mergedNodeOptions,
       ...(activeRevision ? { [FLOW_COMPAT_REVISION_ENV]: activeRevision } : {}),
+      // Concorrência por projeto no FlowPilot (padrão 1 = comportamento original). Ver flowPilotConcurrencyPatch.ts.
+      [FLOWPILOT_MAX_CONCURRENCY_ENV]: String(readRequestedFlowPilotConcurrency()),
     },
   }
 }

@@ -79,7 +79,7 @@ describe('Atlas Flow Compatibility Engine', () => {
 
   it('registro versionado é cumulativo e a revisão ativa vem do ambiente (rollback sem recompilar)', () => {
     expect(rulesForRevision('selector-v5')).toHaveLength(9)
-    expect(rulesForRevision('selector-v6')).toHaveLength(12)
+    expect(rulesForRevision('selector-v6')).toHaveLength(14)
     expect(rulesForRevision('selector-v6').map((r) => r.ruleId)).toContain('selectors.agentToggleFlowAgentLabel')
     expect(rulesForRevision('selector-v6').map((r) => r.ruleId)).toContain('realDriver.stabilizeGridAfterReferenceUpload')
     expect(rulesForRevision('selector-v5').map((r) => r.ruleId)).not.toContain('selectors.agentToggleFlowAgentLabel')

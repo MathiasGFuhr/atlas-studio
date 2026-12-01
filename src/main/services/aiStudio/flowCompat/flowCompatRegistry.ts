@@ -38,6 +38,7 @@ export interface FlowCompatRuleDefinition {
     | 'http.js'
     | 'settings-apply.js'
     | 'real-driver.js'
+    | 'queue.js'
   introducedIn: FlowCompatRevision
   capability: FlowCapabilityId
   description: string
@@ -146,6 +147,25 @@ export const FLOW_COMPAT_RULES: readonly FlowCompatRuleDefinition[] = [
       'Aguarda os uploads de ingredientes assentarem no grid principal do projeto antes de snapshotResults, impedindo que waitForResults capture o próprio arquivo enviado (JPEG sem menu 4K) em vez da imagem gerada.',
     evidence:
       'Execução PoC-4B ref-01 v2 (26/11/2026): upload 780900b9… entrou no topo do grid após snapshotResults e antes da mídia gerada 5aeb04ba….',
+  },
+  {
+    ruleId: 'realDriver.projectLanesConcurrency',
+    module: 'real-driver.js',
+    introducedIn: 'selector-v6',
+    capability: 'results_download',
+    description:
+      'Uma aba por projeto Flow (raia) e trava global só no trecho configurar→anexar→preencher→enviar; inerte com ATLAS_FLOWPILOT_MAX_CONCURRENCY=1 (padrão) e forçada a 1 se a trava não puder ser aplicada.',
+    evidence:
+      'Linha de base 01/12/2026 (docs/PIPELINE_PERFORMANCE_BASELINE_2026-12-01.md): fila interna 62 s > geração 51 s; 1 imagem/80 s para 4 produções; um Veo segurou a aba por 31 min.',
+  },
+  {
+    ruleId: 'queue.laneScheduler',
+    module: 'queue.js',
+    introducedIn: 'selector-v6',
+    capability: 'results_download',
+    description:
+      'Agendador do FlowPilot inicia jobs de projetos diferentes em paralelo (mesmo projeto em série; sem projeto/novo projeto exclusivos), limitado ao máximo efetivo do driver.',
+    evidence: 'Mesma linha de base: 71 FLOW_SESSION_BUSY e 37 min somados de espera na fila interna do FlowPilot.',
   },
 ]
 

@@ -687,6 +687,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
       unmatchedRules?: string[]
       healthy?: boolean
     } | null
+    atlasConcurrency?: { maxConcurrency?: number; activeLanes?: number; gatePatched?: boolean } | null
   }> {
     const base = this.getValidatedBaseUrl()
     const controller = new AbortController()
@@ -717,6 +718,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
             unmatchedRules?: string[]
             healthy?: boolean
           } | null
+          atlasConcurrency?: { maxConcurrency?: number; activeLanes?: number; gatePatched?: boolean } | null
         })
         : null
       return {
@@ -724,6 +726,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
         version: typeof parsed?.version === 'string' ? parsed.version : null,
         compatHeader: res.headers.get('x-atlas-flowpilot-compat'),
         atlasCompat: parsed?.atlasCompat ?? null,
+        atlasConcurrency: parsed?.atlasConcurrency ?? null,
       }
     } finally {
       clearTimeout(timer)
@@ -1055,7 +1058,11 @@ export class FlowPilotHttpProvider implements FlowProvider {
         return caps
       }
 
-      let health: { ok: boolean; version: string | null }
+      let health: {
+        ok: boolean
+        version: string | null
+        atlasConcurrency?: { maxConcurrency?: number; activeLanes?: number; gatePatched?: boolean } | null
+      }
       if (knownHealth && knownHealth.ok) {
         health = knownHealth
       } else {
@@ -1329,7 +1336,8 @@ export class FlowPilotHttpProvider implements FlowProvider {
         flowPilotVersion: health.version,
         flowProjects: this.cachedProjects,
         credits,
-        maxConcurrency: 1,
+        // Máximo EFETIVO informado pelo hook de concorrência do FlowPilot (1 quando desligado ou sem o hook).
+        maxConcurrency: Math.max(1, Math.floor(Number(health.atlasConcurrency?.maxConcurrency ?? 1)) || 1),
         maxReferenceImages: 10,
         maxReferenceSizeBytes: 25 * 1024 * 1024,
         supportedReferenceMimeTypes: ['image/png', 'image/jpeg', 'image/webp'],
