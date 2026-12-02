@@ -18,6 +18,12 @@ Desenvolvimento em **`C:\Projetos\AtlasStudio-dev`**, branch **`codex/desenvolvi
 
 **Recuperação local.** `C:\Projetos\AtlasStudio-Backups\consolidacao-local-20261201\inventory.json` relaciona os 11 checkouts, HEAD, índice, snapshot e hashes SHA-256 dos arquivos de trabalho. As pastas `C\git-metadata` e `D\git-metadata` guardam históricos independentes, com stashes e referências de recuperação. Para consulta use, por exemplo, `git --git-dir="C:/Projetos/AtlasStudio-Backups/consolidacao-local-20261201/D/git-metadata" for-each-ref refs/recovery`. Os perfis, mídias, configurações privadas e bancos operacionais continuam em seus diretórios de origem.
 
+### Validação da consolidação
+
+Em 02/12, a revisão `1f4d7ad` passou no typecheck de Node, renderer e extensão. Com o bundle MCP local compilado, `npm.cmd test -- --maxWorkers=2` passou em **217 arquivos e 1.401 testes**, com zero falhas. Permaneceram opcionais o benchmark de desempenho e três verificações com mídia real. Na primeira execução em checkout novo, dois testes dependiam do bundle MCP e um lote de referências ultrapassou a espera de 10 s sob carga. Os três passaram na repetição integral com as mesmas asserções.
+
+O build local passou na verificação de hashes. O smoke do Electron abriu a tela de login em perfil descartável, sem erros de console. O filme aprovado decodificou vídeo 1920 × 1080 e áudio, com 24 s de duração e zero quadros perdidos na amostra de 71 quadros. A aprovação humana logada continua registrada em `a9bebc8`. O relatório do HEAD final fica em `C:\Projetos\AtlasStudio-Backups\consolidacao-local-20261201\validacao-local.json`.
+
 ## Registros anteriores
 
 Os estados de execução, PIDs, caminhos de lançamento e propostas de ativação abaixo correspondem à data de cada registro.
