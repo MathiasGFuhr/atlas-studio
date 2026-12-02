@@ -21,6 +21,10 @@ import crypto from 'node:crypto'
 import { getOfficialLtxDockerImage } from '../../../shared/aiStudio/ltx23Provisioning'
 import { resolveLipsyncWorkflowProfile } from '../../../shared/aiStudio/lipsyncWorkflowProfiles'
 import { resolveProductionLtxPreset } from '../../../shared/aiStudio/ltxVersionCatalog'
+import {
+  RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR,
+  getWorkflowMinimumVramGb,
+} from '../../../shared/runpodGpuSelection'
 
 export type LipsyncWorkflowPreset = 'ltx-2.3-hq-a' | 'ltx-2.3'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
@@ -144,6 +148,65 @@ export function buildComfyCompatibilityKey(spec: ComfyProjectLtxSpec): string {
 
 export function normalizeLtxWorkflowPreset(raw: string | null | undefined): LipsyncWorkflowPreset {
   return resolveProductionLtxPreset(raw)
+}
+
+/**
+ * Avalia se uma sessão GPU ativa (`ActiveLipsyncGpuSession`) pode ser reaproveitada com segurança
+ * pelo próximo projeto na fila multiprojeto:
+ * - Jamais reaproveita se o Pod ativo ultrapassar o teto absoluto US$ 1,11/h.
+ * - Reaproveita com chave de compatibilidade idêntica (validando VRAM quando reportada).
+ * - Reaproveita entre `ltx-2.3-hq-a` e `ltx-2.3` (mesma imagem Docker e mesmos 5 modelos) SOMENTE
+ *   quando a VRAM real da GPU ativa satisfaz o mínimo obrigatório do próximo preset (ex.: Pod 48 GB
+ *   HQ-A reaproveitado por LTX-2.3 Original; Pod 24 GB Original NUNCA reaproveitado por HQ-A).
+ * - Jamais mistura `ltx-2.5` legado com `ltx-2.3`.
+ */
+export function canReuseActiveSessionForSpec(
+  session: ActiveLipsyncGpuSession | null,
+  carriedSpec: ComfyProjectLtxSpec | null,
+  nextSpec: ComfyProjectLtxSpec,
+): boolean {
+  if (!session?.comfyUrl || !carriedSpec) return false
+  const podCost = session.selectedPod?.costPerHr
+  if (typeof podCost === 'number' && Number.isFinite(podCost) && podCost > RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR) {
+    return false
+  }
+  const nextPresetNorm = nextSpec.workflowPreset === 'ltx-2.3' ? 'ltx-2.3' : 'ltx-2.3-hq-a'
+  const minVramRequired = getWorkflowMinimumVramGb(nextPresetNorm)
+  const activeVram = session.selectedPod?.vramGb
+  if (typeof activeVram === 'number' && Number.isFinite(activeVram) && activeVram > 0 && activeVram < minVramRequired * 0.93) {
+    return false
+  }
+
+  if (buildComfyCompatibilityKey(carriedSpec) === buildComfyCompatibilityKey(nextSpec)) {
+    return true
+  }
+
+  const isApprovedLtx23Preset = (p: string) => p === 'ltx-2.3-hq-a' || p === 'ltx-2.3'
+  if (!isApprovedLtx23Preset(carriedSpec.workflowPreset) || !isApprovedLtx23Preset(nextSpec.workflowPreset)) {
+    return false
+  }
+  if (carriedSpec.dockerImage !== nextSpec.dockerImage) return false
+  if (carriedSpec.allowTemporaryPodCreation !== nextSpec.allowTemporaryPodCreation) return false
+  if ((carriedSpec.preferredPodId ?? null) !== (nextSpec.preferredPodId ?? null)) return false
+  const authA = [...new Set(carriedSpec.authorizedPodIds ?? [])].sort().join(',')
+  const authB = [...new Set(nextSpec.authorizedPodIds ?? [])].sort().join(',')
+  if (authA !== authB) return false
+  if (nextSpec.networkVolumeId && carriedSpec.networkVolumeId && nextSpec.networkVolumeId !== carriedSpec.networkVolumeId) {
+    return false
+  }
+  if (nextSpec.gpuAllowlist.length > 0 && session.selectedPod?.gpuType) {
+    const activeGpu = session.selectedPod.gpuType.toLowerCase()
+    const matches = nextSpec.gpuAllowlist.some((g) => {
+      const gl = g.toLowerCase()
+      return activeGpu.includes(gl) || gl.includes(activeGpu)
+    })
+    if (!matches) return false
+  }
+  // Exige VRAM conhecida e suficiente para cross-preset (nunca rebaixa qualidade nem arrisca OOM)
+  if (typeof activeVram !== 'number' || !Number.isFinite(activeVram) || activeVram < minVramRequired * 0.93) {
+    return false
+  }
+  return true
 }
 
 export class ComfyMultiProjectQueueCoordinator {
@@ -416,15 +479,25 @@ export class ComfyMultiProjectQueueCoordinator {
   private pickNextItem(
     activeCompatKey: string | null,
     excludeId?: string,
+    activeSession?: ActiveLipsyncGpuSession | null,
+    activeSpec?: ComfyProjectLtxSpec | null,
   ): PersistentQueueItemRecord<ComfyQueuedProjectPayload> | null {
     const eligible = this.listEligibleQueuedItems(excludeId)
     if (eligible.length === 0) return null
-    if (activeCompatKey) {
+    if (activeCompatKey || (activeSession && activeSpec)) {
       const topPriority = eligible[0]!.priority
-      const samePriorityCompat = eligible.find(
-        (it) => it.priority === topPriority && it.compatibilityKey === activeCompatKey,
-      )
-      if (samePriorityCompat) return samePriorityCompat
+      const samePriorityExact = activeCompatKey
+        ? eligible.find((it) => it.priority === topPriority && it.compatibilityKey === activeCompatKey)
+        : null
+      if (samePriorityExact) return samePriorityExact
+      if (activeSession && activeSpec) {
+        const samePriorityReusable = eligible.find(
+          (it) =>
+            it.priority === topPriority &&
+            canReuseActiveSessionForSpec(activeSession, activeSpec, it.payload.spec),
+        )
+        if (samePriorityReusable) return samePriorityReusable
+      }
     }
     return eligible[0]!
   }
@@ -438,16 +511,23 @@ export class ComfyMultiProjectQueueCoordinator {
     this.draining = true
     let carriedSession: ActiveLipsyncGpuSession | null = null
     let carriedCompatibilityKey: string | null = null
+    let carriedSpec: ComfyProjectLtxSpec | null = null
     let carriedTerminateOnFinish = true
 
     try {
       for (;;) {
-        const next = this.pickNextItem(carriedCompatibilityKey)
+        const next = this.pickNextItem(carriedCompatibilityKey, undefined, carriedSession, carriedSpec)
         if (!next) break
 
-        // Se a sessão retida NÃO é compatível com o próximo projeto (ex.: ltx-2.5 vs ltx-2.3 ou volume diferente),
-        // encerra imediatamente o Pod atual ANTES de iniciar o próximo projeto (jamais mistura configurações).
-        if (carriedSession && carriedCompatibilityKey !== next.compatibilityKey) {
+        const canReuseCarried =
+          Boolean(carriedSession) &&
+          (carriedCompatibilityKey === next.compatibilityKey
+            ? canReuseActiveSessionForSpec(carriedSession, carriedSpec ?? next.payload.spec, next.payload.spec)
+            : canReuseActiveSessionForSpec(carriedSession, carriedSpec, next.payload.spec))
+
+        // Se a sessão retida NÃO é compatível com o próximo projeto (ex.: ltx-2.5 vs ltx-2.3, VRAM insuficiente
+        // para HQ-A ou preço acima do teto), encerra imediatamente o Pod atual ANTES de iniciar o próximo projeto.
+        if (carriedSession && !canReuseCarried) {
           await this.runner
             .teardownRetainedSession(carriedSession, {
               reason: `comfy_multiproject_incompatible_next_${next.workflowPreset ?? 'unknown'}`,
@@ -460,9 +540,10 @@ export class ComfyMultiProjectQueueCoordinator {
             })
           carriedSession = null
           carriedCompatibilityKey = null
+          carriedSpec = null
         }
 
-        const isReusingPod = Boolean(carriedSession && carriedCompatibilityKey === next.compatibilityKey)
+        const isReusingPod = Boolean(carriedSession && canReuseCarried)
         if (isReusingPod && carriedSession?.createdTempPodId) {
           this.reusedPodTransitions += 1
           const estMin = Math.max(20, (next.payload.scenes.length || 1) * 6)
@@ -523,8 +604,9 @@ export class ComfyMultiProjectQueueCoordinator {
             initialSession: isReusingPod ? carriedSession : null,
             shouldKeepSessionAlive: (sess) => {
               if (!sess.comfyUrl) return false
-              const upcoming = this.pickNextItem(next.compatibilityKey, next.id)
-              return Boolean(upcoming && upcoming.compatibilityKey === next.compatibilityKey)
+              const upcoming = this.pickNextItem(next.compatibilityKey, next.id, sess, next.payload.spec)
+              if (!upcoming) return false
+              return canReuseActiveSessionForSpec(sess, next.payload.spec, upcoming.payload.spec)
             },
           })
         } catch (err) {
@@ -537,6 +619,7 @@ export class ComfyMultiProjectQueueCoordinator {
           // Em exceção inesperada, descarta qualquer sessão carregada (o finally interno já limpou ou vamos limpar no outer finally).
           carriedSession = null
           carriedCompatibilityKey = null
+          carriedSpec = null
           const failedRec = persistentProductionQueueStore.updateItem(next.id, {
             status: 'failed',
             lastError: errMsg,
@@ -550,11 +633,13 @@ export class ComfyMultiProjectQueueCoordinator {
         if (batchRes.retainedSession) {
           carriedSession = batchRes.retainedSession
           carriedCompatibilityKey = next.compatibilityKey
+          carriedSpec = next.payload.spec
           carriedTerminateOnFinish = next.payload.spec.terminateTemporaryPodOnFinish
           this.activePodId = batchRes.retainedSession.createdTempPodId ?? batchRes.podId
         } else {
           carriedSession = null
           carriedCompatibilityKey = null
+          carriedSpec = null
           this.activePodId = null
         }
 

@@ -356,6 +356,12 @@ const SCHEMA_STEPS: SchemaStep[] = [
     backup: true,
     up: applyEditorAiOriginalSnapshotAndManualEdits,
   },
+  {
+    version: 72,
+    name: 'runpod-gpu-metrics-and-validation',
+    backup: true,
+    up: applyRunpodGpuMetricsAndValidation,
+  },
 ]
 
 /** Versão lógica do schema: sempre o último passo de SCHEMA_STEPS. */
@@ -2446,5 +2452,43 @@ function applyEditorAiOriginalSnapshotAndManualEdits(database: AppDatabase): Sch
   ensureColumn(database, 'editor_projects', 'ai_original_assembled_at', 'TEXT')
   ensureColumn(database, 'editor_projects', 'ai_last_assembled_hash', 'TEXT')
   ensureColumn(database, 'editor_projects', 'has_manual_edits', 'INTEGER NOT NULL DEFAULT 0')
+  return { historyCreated: 0, musicCreated: 0 }
+}
+
+/**
+ * Migração v72 (Aditiva, backup: true):
+ * Cria a tabela `runpod_gpu_metrics` para registrar histórico real de validação técnica,
+ * provisionamento, renderização, VRAM e custo por cena concluída por modelo de GPU e preset,
+ * aprimorando progressivamente a classificação inteligente sem inventar benchmarks.
+ */
+function applyRunpodGpuMetricsAndValidation(database: AppDatabase): SchemaStepResult {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS runpod_gpu_metrics (
+      id TEXT PRIMARY KEY,
+      gpu_id TEXT NOT NULL,
+      gpu_name TEXT,
+      workflow_preset TEXT NOT NULL,
+      data_center_id TEXT,
+      storage_mode TEXT NOT NULL DEFAULT 'ephemeral_other_dc',
+      vram_total_gb REAL,
+      peak_vram_used_gb REAL,
+      cuda_version TEXT,
+      driver_version TEXT,
+      compute_capability TEXT,
+      comfyui_version TEXT,
+      pytorch_version TEXT,
+      cost_per_hr REAL,
+      provisioning_sec REAL,
+      download_sec REAL,
+      render_sec REAL,
+      scene_duration_sec REAL,
+      real_scene_cost_usd REAL,
+      outcome TEXT NOT NULL,
+      detail TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_runpod_gpu_metrics_gpu_preset
+      ON runpod_gpu_metrics(gpu_id, workflow_preset, created_at DESC);
+  `)
   return { historyCreated: 0, musicCreated: 0 }
 }

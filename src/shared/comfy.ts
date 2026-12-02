@@ -1,5 +1,13 @@
 import { comfyDurationSeconds } from './lipSyncRefs'
 import {
+  DEFAULT_RUNPOD_SELECTION_STRATEGY,
+  RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR,
+  clampRunpodMaxUsdPerHour,
+  isLegacyLtx25VolumeName,
+  normalizeRunpodSelectionStrategy,
+  type RunpodSelectionStrategy,
+} from './runpodGpuSelection'
+import {
   COMFY_BUILT_IN_PRESETS,
   COMFY_WORKFLOW_PRESET_LABELS,
   DEFAULT_COMFY_WORKFLOW_PRESET,
@@ -91,6 +99,10 @@ export type ComfyConfig = {
   runpodUseNetworkVolume: boolean
   /** Nome do Network Volume persistente reutilizado no RunPod quando `runpodUseNetworkVolume` está ativo. */
   runpodNetworkVolumeName: string
+  /** Preço máximo por hora (US$) permitido na seleção automática de GPU (teto absoluto: US$ 1,11/h). */
+  runpodMaxUsdPerHour: number
+  /** Estratégia da seleção automática de GPUs RunPod. */
+  runpodSelectionStrategy: RunpodSelectionStrategy
 }
 
 export type ComfyConfigPatch = Partial<
@@ -106,6 +118,8 @@ export type ComfyConfigPatch = Partial<
     | 'runpodDryRunStarts'
     | 'runpodUseNetworkVolume'
     | 'runpodNetworkVolumeName'
+    | 'runpodMaxUsdPerHour'
+    | 'runpodSelectionStrategy'
   >
 > & {
   /** Vazio remove a chave salva. `undefined` não mexe. */
@@ -218,6 +232,8 @@ export const DEFAULT_COMFY_CONFIG: ComfyConfig = {
   runpodDryRunStarts: true,
   runpodUseNetworkVolume: true,
   runpodNetworkVolumeName: 'AtlasStudio-LTX23',
+  runpodMaxUsdPerHour: RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR,
+  runpodSelectionStrategy: DEFAULT_RUNPOD_SELECTION_STRATEGY,
 }
 
 export type ComfyJobStatus =
@@ -407,9 +423,11 @@ export function normalizeComfyConfig(input: Partial<ComfyConfig> | null | undefi
       input?.runpodUseNetworkVolume === undefined ? true : Boolean(input.runpodUseNetworkVolume),
     runpodNetworkVolumeName: (() => {
       const name = String(input?.runpodNetworkVolumeName ?? '').trim()
-      if (!name || /^atlasstudio-ltx25$/i.test(name)) return DEFAULT_COMFY_CONFIG.runpodNetworkVolumeName
+      if (!name || isLegacyLtx25VolumeName(name)) return DEFAULT_COMFY_CONFIG.runpodNetworkVolumeName
       return name
     })(),
+    runpodMaxUsdPerHour: clampRunpodMaxUsdPerHour(input?.runpodMaxUsdPerHour),
+    runpodSelectionStrategy: normalizeRunpodSelectionStrategy(input?.runpodSelectionStrategy),
   }
 }
 

@@ -26,6 +26,9 @@ import type { RunpodStartPodRequest, RunpodStopPodRequest } from '../../shared/r
 import type { ComfyConnectConfirmRequest } from '../../shared/comfyConnect'
 import type { ComfyGpuRecoveryConfirmRequest } from '../../shared/comfyGpuRecovery'
 import type { LtxEnvironmentPlan } from '../../shared/ltxEnvironment'
+import type { LtxPresetRuntimeId } from '../../shared/aiStudio/ltx23Provisioning'
+import type { RunpodSelectionStrategy } from '../../shared/runpodGpuSelection'
+import { defaultRunpodGpuTelemetryStore } from '../services/aiStudio/RunpodGpuTelemetryStore'
 import {
   comfyQueueService,
   confirmComfyConnect,
@@ -36,8 +39,10 @@ import {
   getLtxEnvPlan,
   getLtxEnvironmentStatus,
   getCachedRunpodInfraStatus,
+  getRunpodGpuSelectionLiveState,
   getRunpodInfraStatus,
   getRunpodPodLifecycle,
+  previewRunpodGpuSelection,
   importComfyWorkflow,
   latestComfyView,
   listComfyViews,
@@ -1565,6 +1570,27 @@ export function registerIpcHandlers(deps: {
     getRunpodInfraStatus(options),
   )
   ipcMain.handle(IPC.comfy.getCachedRunpodStatus, () => getCachedRunpodInfraStatus())
+  ipcMain.handle(IPC.comfy.getRunpodGpuSelectionState, () => getRunpodGpuSelectionLiveState())
+  ipcMain.handle(
+    IPC.comfy.previewRunpodGpuSelection,
+    (
+      _e,
+      options?: {
+        targetPreset?: LtxPresetRuntimeId
+        useNetworkVolume?: boolean
+        preferredStorageName?: string
+        maxUsdPerHour?: number
+        strategy?: RunpodSelectionStrategy
+        sceneCountEstimate?: number
+      },
+    ) => previewRunpodGpuSelection(options),
+  )
+  defaultRunpodGpuTelemetryStore.subscribe((state) => {
+    const win = getMainWindow()
+    if (win && !win.isDestroyed()) {
+      win.webContents.send(IPC.comfy.runpodGpuSelectionUpdated, state)
+    }
+  })
   ipcMain.handle(IPC.comfy.previewRunpodStart, (_e, podId: string) => previewRunpodPodStart(podId))
   ipcMain.handle(IPC.comfy.startRunpodPod, (_e, request: RunpodStartPodRequest) =>
     startRunpodExistingPod(request),

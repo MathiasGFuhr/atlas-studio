@@ -206,6 +206,8 @@ export const sqliteComfyStore: ComfyStore & {
         runpodDryRunStarts: next.runpodDryRunStarts,
         runpodUseNetworkVolume: next.runpodUseNetworkVolume,
         runpodNetworkVolumeName: next.runpodNetworkVolumeName,
+        runpodMaxUsdPerHour: next.runpodMaxUsdPerHour,
+        runpodSelectionStrategy: next.runpodSelectionStrategy,
       }),
     )
     return next

@@ -64,6 +64,7 @@ import {
   StudioHubOccurrencePill,
   StudioHubOccurrencesDrawer,
 } from './StudioHubOccurrencesDrawer'
+import { RunpodGpuSelectionPanel } from '../../settings/RunpodGpuSelectionPanel'
 
 interface EnrichedRunMeta {
   thumbnailPath: string | null
@@ -978,6 +979,9 @@ export function StudioHubView({
           )
         })}
       </section>
+
+      {/* Consulta rápida de seleção inteligente de GPU RunPod / downloads na Central de Produções */}
+      <RunpodGpuSelectionPanel mode="compact" />
 
       {/* Barra de pesquisa, filtros, ordenação e alternância Grade/Lista */}
       <section className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-border-soft bg-card px-3 py-2.5 sm:gap-3 sm:px-3.5">

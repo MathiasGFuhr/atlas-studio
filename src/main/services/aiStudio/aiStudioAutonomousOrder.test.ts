@@ -1842,7 +1842,8 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
         networkMounts: [],
       },
     ], { targetPreset: 'ltx-2.3' })
-    expect(ranked.map((r) => r.id)).toEqual(['4fby1m7xfw4zbm', 'snpsg40eoeak3o', 'p6vusb45ycdpu4'])
+    // Classificação inteligente prioriza RTX 6000 Ada 48 GB (ComfyUI 0.44) > Blackwell (0.35) > L40S
+    expect(ranked.map((r) => r.id)).toEqual(['snpsg40eoeak3o', '4fby1m7xfw4zbm', 'p6vusb45ycdpu4'])
 
     const wavPath = path.join(tmpDir, 'proj', 'master.wav')
     const approval = aiStudioRepository.createApproval({
@@ -1971,6 +1972,7 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
       audioPath: wavPath,
       audioDurationSec: 9.96,
       workflowSelection: { preset: 'ltx-2.3' },
+      preferredPodId: '4fby1m7xfw4zbm',
     })
 
     expect(res.status).toBe('ok')
@@ -1990,17 +1992,20 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     expect(data.podStopReport.stopVerified).toBe(true)
   }, 20_000)
 
-  it('cria no máximo 1 Pod temporário Blackwell 32 GB (excluindo L40S), preserva Pods antigos e exclui apenas o temporário ao concluir', async () => {
+  it('seleciona GPUs elegíveis sem lista fixa (≤ US$ 1,11/h, descartando > US$ 1,11/h), cria no máximo 1 Pod temporário, preserva Pods antigos e exclui apenas o temporário ao concluir', async () => {
     const tempChoices = selectBestTemporaryPodGpuCandidates([
       { id: 'NVIDIA L40S', name: 'L40S', memoryGb: 48, securePrice: 1.09, communityPrice: 0.79, availability: 'HIGH' },
       { id: 'NVIDIA RTX 6000 Ada Generation', name: 'RTX 6000 Ada', memoryGb: 48, securePrice: 1.09, communityPrice: 0.74, availability: 'LOW' },
       { id: 'NVIDIA RTX PRO 4500 Blackwell', name: 'RTX PRO 4500', memoryGb: 32, securePrice: 0.72, communityPrice: 0.34, availability: 'MEDIUM' },
+      { id: 'NVIDIA H100 PCIe', name: 'H100', memoryGb: 80, securePrice: 2.39, communityPrice: 1.99, availability: 'HIGH' },
     ])
+    // Sem lista fixa: inclui todas as GPUs ≥ 32 GB e ≤ US$ 1,11/h (preferindo 48 GB de alto desempenho) e descarta H100 > US$ 1,11/h
     expect(tempChoices.map((c) => c.gpuId)).toEqual([
-      'NVIDIA RTX PRO 4500 Blackwell',
+      'NVIDIA L40S',
       'NVIDIA RTX 6000 Ada Generation',
+      'NVIDIA RTX PRO 4500 Blackwell',
     ])
-    expect(tempChoices.some((c) => /L40S/i.test(c.gpuId))).toBe(false)
+    expect(tempChoices.some((c) => /H100/i.test(c.gpuId))).toBe(false)
 
     const wavPath = path.join(tmpDir, 'proj', 'master.wav')
     const approval = aiStudioRepository.createApproval({
@@ -2162,7 +2167,8 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     expect(createdPods).toHaveLength(1)
     const created = createdPods[0]!
     expect(isTemporaryPilotPodName(created.name)).toBe(true)
-    expect(created.gpu).toBe('NVIDIA RTX PRO 4500 Blackwell')
+    // Seleção inteligente prefere GPU 48 GB de alto desempenho com disponibilidade HIGH dentro do limite ≤ US$ 1,11/h
+    expect(created.gpu).toBe('NVIDIA L40S')
     // Requisitos 1, 2, 5 e 6: COMFYUI_PASSWORD >= 12 chars, entrypoint nativo preservado, sem Jupyter/FileBrowser/SSH
     const injectedPw = created.env?.COMFYUI_PASSWORD ?? ''
     expect(injectedPw.length).toBeGreaterThanOrEqual(12)
@@ -2381,11 +2387,29 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     expect(volPlan.estimatedMonthlyUsdRecommended).toBe(5.6)
     expect(volPlan.requiresExplicitUserApproval).toBe(true)
 
-    // Ranking padrão LTX-2.3 HQ-A aceita SOMENTE GPUs >= 32 GB (Blackwell 32 GB ou RTX 6000 Ada 48 GB; exclui L40S fora da allowlist)
+    // Ranking inteligente LTX-2.3 HQ-A aceita qualquer GPU compatível ≥ 32 GB e ≤ US$ 1,11/h (sem lista fixa),
+    // descartando VRAM < 32 GB (ex.: RTX 4090 24 GB) e GPUs acima do limite US$ 1,11/h
     const rankedHqA = rankCompatibleRunpodPodsForLipsync([
       {
-        id: 'l40s-blocked',
-        name: 'l40s-old',
+        id: 'rtx4090-blocked',
+        name: 'rtx4090-24gb',
+        status: 'RUNNING',
+        gpuType: 'NVIDIA GeForce RTX 4090',
+        gpuMemoryGb: 24,
+        dataCenterId: 'EUR-IS-2',
+        ports: ['8188/http'],
+        costPerHr: 0.59,
+        cloud: 'SECURE',
+        hasComfyPort: true,
+        comfyProxyUrl: 'https://rtx4090-blocked-8188.proxy.runpod.net',
+        actions: ['stop'],
+        locked: false,
+        image: LTX_2_3_OFFICIAL_DOCKER_IMAGE,
+        networkMounts: [],
+      },
+      {
+        id: 'l40s-running',
+        name: 'l40s-active',
         status: 'RUNNING',
         gpuType: 'NVIDIA L40S',
         gpuMemoryGb: 48,
@@ -2394,7 +2418,7 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
         costPerHr: 1.09,
         cloud: 'SECURE',
         hasComfyPort: true,
-        comfyProxyUrl: 'https://l40s-blocked-8188.proxy.runpod.net',
+        comfyProxyUrl: 'https://l40s-running-8188.proxy.runpod.net',
         actions: ['stop'],
         locked: false,
         image: LTX_2_3_OFFICIAL_DOCKER_IMAGE,
@@ -2435,8 +2459,8 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
         networkMounts: [{ volumeId: 'nv-2', path: '/workspace' }],
       },
     ])
-    expect(rankedHqA.map((r) => r.id)).toEqual(['bw-ok', 'ada-ok'])
-    expect(rankedHqA.some((r) => r.id === 'l40s-blocked')).toBe(false)
+    expect(rankedHqA.map((r) => r.id)).toEqual(['l40s-running', 'ada-ok', 'bw-ok'])
+    expect(rankedHqA.some((r) => r.id === 'rtx4090-blocked')).toBe(false)
 
     // Se faltarem nós nativos no ComfyUI (ex.: VAEDecodeTiled), falha explicitamente SEM fallback silencioso
     const hqaClasses = workflowRequiredClassTypes(defProfile.template)

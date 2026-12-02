@@ -1,4 +1,3 @@
-import { LTX_2_5_ALLOWED_GPU_PRIORITY } from '../../../shared/aiStudio/ltx23Provisioning'
 import {
   PERFORMANCE_QC_REQUALIFIABLE_CODES,
   PERFORMANCE_QC_RULE_VERSION,
@@ -7162,13 +7161,15 @@ export class AiStudioProductionOrchestrator {
     // Cotação real e somente leitura da RunPod (nenhum Pod é criado aqui).
     let gpu: AiStudioPerformanceBatchPlan['estimate']['gpu'] = null
     if (ready.length > 0 && !process.env.VITEST) {
-      const quote = await defaultComfyLipsyncService.quoteLtx25TemporaryGpuSession().catch((err) => ({
-        runpodApiKeyAvailable: false,
-        gpuOptions: [],
-        networkVolume: null,
-        useNetworkVolume: true,
-        error: err instanceof Error ? err.message : String(err),
-      }))
+      const quote = await defaultComfyLipsyncService
+        .quoteLtx25TemporaryGpuSession({ targetPreset: workflow })
+        .catch((err) => ({
+          runpodApiKeyAvailable: false,
+          gpuOptions: [],
+          networkVolume: null,
+          useNetworkVolume: true,
+          error: err instanceof Error ? err.message : String(err),
+        }))
       const selected = quote.gpuOptions[0] ?? null
       gpu = {
         selected,
@@ -7194,7 +7195,7 @@ export class AiStudioProductionOrchestrator {
         provisioningMinutes,
         renderMinutes,
         estimatedGpuMinutes,
-        assumptions: `${versionSpec.shortLabel} (${versionSpec.workflowFile}): ${provisioningMinutes} min de provisionamento único + ~${renderMinutesPerScene} min por cena (inclui QC e até 1 regeneração ocasional); GPUs permitidas: ${versionSpec.compatibleGpus.join(', ')}.`,
+        assumptions: `${versionSpec.shortLabel} (${versionSpec.workflowFile}): ${provisioningMinutes} min de provisionamento único + ~${renderMinutesPerScene} min por cena (inclui QC e até 1 regeneração ocasional); seleção inteligente de GPU (≤ US$ 1,11/h, mínimo ${workflow === 'ltx-2.3-hq-a' ? '32 GB' : '24 GB'} VRAM, sem lista fixa).`,
         gpu,
       },
     }
@@ -7235,7 +7236,6 @@ export class AiStudioProductionOrchestrator {
         const queued = await this.enqueueLipsyncBatch(runId, ownerUserId, {
           sceneNumbers: plan.ready.map((r) => r.sceneNumber),
           allowTemporaryPodCreation: true,
-          temporaryPodGpuAllowlist: [...LTX_2_5_ALLOWED_GPU_PRIORITY],
           terminateTemporaryPodOnFinish: true,
           useNetworkVolume: input.useNetworkVolume,
           networkVolumeId: input.networkVolumeId,

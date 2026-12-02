@@ -85,6 +85,11 @@ import {
   type ComfyConfig,
   type ComfyConfigPatch,
 } from '../src/shared/comfy'
+import {
+  DEFAULT_RUNPOD_SELECTION_STRATEGY,
+  RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR,
+  type RunpodGpuSelectionLiveState,
+} from '../src/shared/runpodGpuSelection'
 
 /**
  * Mock API para preview no navegador (sem Electron).
@@ -1644,6 +1649,48 @@ export const mockApi = {
       paidOperationsExecuted: false as const,
     }),
     getCachedRunpodStatus: async () => null,
+    getRunpodGpuSelectionState: async (): Promise<RunpodGpuSelectionLiveState> => ({
+      updatedAt: new Date().toISOString(),
+      source: 'idle',
+      maxUsdPerHour: mockComfyConfig.runpodMaxUsdPerHour ?? RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR,
+      absoluteMaxUsdPerHour: RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR,
+      strategy: mockComfyConfig.runpodSelectionStrategy ?? DEFAULT_RUNPOD_SELECTION_STRATEGY,
+      useNetworkVolume: mockComfyConfig.runpodUseNetworkVolume !== false,
+      preferredStorageName: mockComfyConfig.runpodNetworkVolumeName || 'AtlasStudio-LTX23',
+      workflowPreset: 'ltx-2.3-hq-a',
+      minVramGb: 32,
+      selectedGpu: null,
+      dataCenterId: null,
+      storageMode: 'none',
+      storageSummary: null,
+      realHourlyPriceUsd: null,
+      priceConfirmed: false,
+      selectionPriorityTier: null,
+      selectionReason: null,
+      selectionReasons: [],
+      preparationPhase: 'idle',
+      preparationMessage: 'Disponível no app desktop do Atlas.',
+      waitingRetryAttempt: 0,
+      nextRetryAtIso: null,
+      downloadProgress: null,
+      estimatedSessionCost: null,
+      activeRunId: null,
+      activeProjectName: null,
+      eligibleCandidatesCount: 0,
+      discardedCandidatesCount: 0,
+      discardedHighlights: [],
+      error: null,
+    }),
+    previewRunpodGpuSelection: async () => {
+      const liveState = await mockApi.comfy.getRunpodGpuSelectionState()
+      return {
+        runpodApiKeyAvailable: false,
+        plan: null,
+        liveState: { ...liveState, error: 'Disponível só no app do Atlas.' },
+        error: 'Disponível só no app do Atlas.',
+      }
+    },
+    onRunpodGpuSelectionUpdated: () => () => undefined,
     getSavedLtxDetection: async () => ({
       detection: null,
       savedAt: null,

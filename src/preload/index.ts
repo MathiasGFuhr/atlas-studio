@@ -129,6 +129,12 @@ import type {
   RunpodStopPodRequest,
   RunpodStopPodResult,
 } from '../shared/runpod'
+import type { LtxPresetRuntimeId } from '../shared/aiStudio/ltx23Provisioning'
+import type {
+  RunpodGpuSelectionLiveState,
+  RunpodSelectionPlan,
+  RunpodSelectionStrategy,
+} from '../shared/runpodGpuSelection'
 import type {
   ComfyConnectConfirmRequest,
   ComfyConnectConfirmResult,
@@ -768,6 +774,27 @@ const api = {
       ipcRenderer.invoke(IPC.comfy.getRunpodStatus, options) as Promise<RunpodInfraStatus>,
     getCachedRunpodStatus: () =>
       ipcRenderer.invoke(IPC.comfy.getCachedRunpodStatus) as Promise<RunpodInfraStatus | null>,
+    getRunpodGpuSelectionState: () =>
+      ipcRenderer.invoke(IPC.comfy.getRunpodGpuSelectionState) as Promise<RunpodGpuSelectionLiveState>,
+    previewRunpodGpuSelection: (options?: {
+      targetPreset?: LtxPresetRuntimeId
+      useNetworkVolume?: boolean
+      preferredStorageName?: string
+      maxUsdPerHour?: number
+      strategy?: RunpodSelectionStrategy
+      sceneCountEstimate?: number
+    }) =>
+      ipcRenderer.invoke(IPC.comfy.previewRunpodGpuSelection, options) as Promise<{
+        runpodApiKeyAvailable: boolean
+        plan: RunpodSelectionPlan | null
+        liveState: RunpodGpuSelectionLiveState
+        error?: string
+      }>,
+    onRunpodGpuSelectionUpdated: (callback: (state: RunpodGpuSelectionLiveState) => void) => {
+      const listener = (_e: Electron.IpcRendererEvent, state: RunpodGpuSelectionLiveState) => callback(state)
+      ipcRenderer.on(IPC.comfy.runpodGpuSelectionUpdated, listener)
+      return () => ipcRenderer.removeListener(IPC.comfy.runpodGpuSelectionUpdated, listener)
+    },
     previewRunpodStart: (podId: string) =>
       ipcRenderer.invoke(IPC.comfy.previewRunpodStart, podId) as Promise<RunpodStartPreview>,
     startRunpodPod: (request: RunpodStartPodRequest) =>

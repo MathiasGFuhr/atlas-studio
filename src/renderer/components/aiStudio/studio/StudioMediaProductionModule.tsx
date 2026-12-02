@@ -52,6 +52,7 @@ import { resolveProductionLtxPreset, type LtxOperationalPresetId } from '@shared
 import { StudioResourceMonitor } from './StudioResourceMonitor'
 import { StudioPerformanceQcPanel } from './StudioPerformanceQcPanel'
 import { StudioUnifiedBrollBatchPanel } from './StudioUnifiedBrollBatchPanel'
+import { RunpodGpuSelectionPanel } from '../../settings/RunpodGpuSelectionPanel'
 
 export function StudioMediaProductionModule({
   snapshot,
@@ -947,6 +948,12 @@ export function StudioMediaProductionModule({
 
       {/* QC técnico, visual e de lipsync por performance vocal (recolhido por padrão) */}
       <StudioPerformanceQcPanel sceneVms={sceneVms} />
+
+      {/* Seleção Inteligente de GPU RunPod, Datacenter, Preço Real, Preparação e Downloads */}
+      <RunpodGpuSelectionPanel
+        mode="production"
+        workflowPreset={activeLtxPreset === 'ltx-2.3' ? 'ltx-2.3' : 'ltx-2.3-hq-a'}
+      />
 
       {/* Monitor de recursos completo */}
       <StudioResourceMonitor
