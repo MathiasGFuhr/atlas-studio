@@ -24,7 +24,7 @@ import { applyQueueConcurrencyPatch, applyRealDriverConcurrencyPatch } from './f
 export const FLOWPILOT_COMPAT_HEADER_NAME = 'x-atlas-flowpilot-compat'
 /** Última revisão conhecida do registro versionado; a revisão ATIVA vem de `ATLAS_FLOWPILOT_COMPAT_REVISION`. */
 export const FLOWPILOT_COMPAT_HEADER_VALUE: string = LATEST_FLOW_COMPAT_REVISION
-export const FLOWPILOT_COMPAT_HOOK_VERSION = '6.3.0'
+export const FLOWPILOT_COMPAT_HOOK_VERSION = '6.4.0'
 export const SUPPORTED_FLOWPILOT_VERSION_RE = /^0\.1\.\d+(?:-[0-9A-Za-z.-]+)?$/
 
 export const PATCHED_INGREDIENT_CHIP_NAME_RE =
@@ -902,6 +902,40 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
     return next === normalizedLf ? source : next
   }
 
+  if (normalizedUrl.endsWith('/dist/flow/results.js')) {
+    const target = 'const POLL_MS = 1500;'
+    if (!normalizedLf.includes(target)) return source
+    return normalizedLf.replace(target, 'const POLL_MS = 500;')
+  }
+
+  if (normalizedUrl.endsWith('/dist/flow/download.js')) {
+    let next = normalizedLf
+    const saveTierTarget = `    const target = items.nth(choice.index);
+    const [download] = await Promise.all([
+        page.waitForEvent("download", { timeout: 180000 }),
+        // Flow ignores a mouse click on the upscaled items; the keyboard selects every item.
+        target.focus().then(() => page.keyboard.press("Enter")),
+    ]);`
+    const saveTierPatched = `    const target = items.nth(choice.index);
+    await page.bringToFront?.().catch(() => undefined);
+    const dlTimeoutMs = upscale === "original" ? 45_000 : 120_000;
+    const [download] = await Promise.all([
+        page.waitForEvent("download", { timeout: dlTimeoutMs }),
+        // Flow ignores a mouse click on the upscaled items; the keyboard selects every item.
+        target.focus().then(() => page.keyboard.press("Enter")),
+    ]);`
+    if (next.includes(saveTierTarget)) {
+      next = next.replace(saveTierTarget, saveTierPatched)
+    }
+    const saveFromViewerTarget = `    await clickRobust(selectors.downloadMediaButton.locate(page).first());`
+    const saveFromViewerPatched = `    await page.bringToFront?.().catch(() => undefined);
+    await clickRobust(selectors.downloadMediaButton.locate(page).first());`
+    if (next.includes(saveFromViewerTarget)) {
+      next = next.replace(saveFromViewerTarget, saveFromViewerPatched)
+    }
+    return next === normalizedLf ? source : next
+  }
+
   if (normalizedUrl.endsWith('/dist/core/queue.js')) {
     if (!ruleEnabled('queue.laneScheduler')) return source
     const lanes = applyQueueConcurrencyPatch(normalizedLf)
@@ -1048,6 +1082,8 @@ export async function load(
     !normalizedUrl.endsWith('/dist/flow/cleanup.js') &&
     !normalizedUrl.endsWith('/dist/flow/settings-apply.js') &&
     !normalizedUrl.endsWith('/dist/flow/real-driver.js') &&
+    !normalizedUrl.endsWith('/dist/flow/results.js') &&
+    !normalizedUrl.endsWith('/dist/flow/download.js') &&
     !normalizedUrl.endsWith('/dist/core/queue.js') &&
     !normalizedUrl.endsWith('/dist/browser/processes.js') &&
     !normalizedUrl.endsWith('/dist/server/http.js')

@@ -2208,7 +2208,7 @@ export class SceneFrameBatchService {
     const interSceneDelayMs = this.callbacks.interSceneDelayMs ?? 1_500
     const rateLimitBaseBackoffMs = this.callbacks.rateLimitBaseBackoffMs ?? 12_000
     const watchdogPollIntervalMs =
-      this.callbacks.watchdogPollIntervalMs ?? Math.min(flowSceneService.getPollIntervalMs(), 2_500)
+      this.callbacks.watchdogPollIntervalMs ?? Math.min(flowSceneService.getPollIntervalMs(), 1_000)
     const remoteReconciliationIntervalMs = Math.max(
       20,
       this.callbacks.remoteReconciliationIntervalMs ?? DEFAULT_REMOTE_RECONCILIATION_INTERVAL_MS,
@@ -4199,9 +4199,9 @@ export class SceneFrameBatchService {
             (wj.kind === 'broll_video'
               ? `Veo${wj.isLowerPriority ? ' Lower Priority' : ''} processando ${wj.sceneId} (${formatShortElapsed(elapsedMs / 1000)})`
               : `Google Flow gerando frame ${wj.sceneId} (${formatShortElapsed(elapsedMs / 1000)})`)
-          // Quando o FlowPilot já concluiu no Flow e está baixando localmente em loopback, encurta o poll para <=1s.
+          // Quando o FlowPilot já concluiu no Flow e está baixando localmente em loopback, encurta o poll para <=350ms.
           const effectivePollMs = flowPilotDownloading
-            ? Math.min(watchdogPollIntervalMs, 1_000)
+            ? Math.min(watchdogPollIntervalMs, 350)
             : watchdogPollIntervalMs
           wj.nextPollAtMs = checkedMs + effectivePollMs
         }),
@@ -5326,7 +5326,7 @@ export class SceneFrameBatchService {
       }
 
       const sleepMs = (() => {
-        let nextMs = Math.max(15, Math.min(watchdogPollIntervalMs, 1_000))
+        let nextMs = Math.max(15, Math.min(watchdogPollIntervalMs, 500))
         const now = Date.now()
         if (globalProviderCooldownUntilMs > now) {
           nextMs = Math.min(nextMs, Math.max(15, globalProviderCooldownUntilMs - now))

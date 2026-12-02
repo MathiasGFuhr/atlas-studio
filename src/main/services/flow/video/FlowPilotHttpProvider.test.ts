@@ -364,6 +364,7 @@ describe('FlowPilotHttpProvider', () => {
       project: 'proj-flow-1',
       model: 'Nano Banana 2',
       ratio: '16:9',
+      upscale: 'original',
       ingredients: [path.resolve(refPath)],
     })
 

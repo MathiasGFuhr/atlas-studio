@@ -111,6 +111,7 @@ import {
   evaluateFlowPilotCompatibility,
   FLOWPILOT_COMPAT_HEADER_NAME,
   FLOWPILOT_COMPAT_HEADER_VALUE,
+  FLOWPILOT_COMPAT_HOOK_VERSION,
 } from './flowPilotSelectorCompatHooks'
 import { getDefaultFlowCompatStore } from './flowCompat/flowCompatDefaultStore'
 import {
@@ -563,7 +564,7 @@ export class FlowSceneAndBrollService {
   }
 
   getPollIntervalMs(): number {
-    return this.deps.pollIntervalMs ?? 2_000
+    return this.deps.pollIntervalMs ?? 1_000
   }
 
   getVideoPollIntervalMs(): number {
@@ -1429,11 +1430,18 @@ export class FlowSceneAndBrollService {
       healthy = await mgr.isHealthy(httpUrl)
     }
 
+    const hookVersionOutdated = Boolean(
+      !this.deps.provider &&
+        health &&
+        typeof health.atlasCompat?.hookVersion === 'string' &&
+        health.atlasCompat.hookVersion !== FLOWPILOT_COMPAT_HOOK_VERSION,
+    )
     if (
       healthy &&
       !this.deps.serviceManager &&
       resolveSelectorCompatRegisterPath() &&
-      (health ? health.compatHeader !== expectedRevision : !(await this.hasSelectorCompatActive())) &&
+      ((health ? health.compatHeader !== expectedRevision : !(await this.hasSelectorCompatActive())) ||
+        hookVersionOutdated) &&
       mgr.stopService &&
       // Nunca derruba jobs de outra produção/perfil para trocar o hook de compatibilidade.
       (await isFlowPilotProvablyIdle(this.getProvider() as unknown as FlowPilotJobListerLike))
@@ -3319,7 +3327,7 @@ export class FlowSceneAndBrollService {
                 newMediaId,
                 ctx.resolvedBoundFlowProjectId,
                 pngAbsPath,
-                '4k',
+                'original',
               )
               if (pngAbsPath !== downloaded.filePath && fs.existsSync(downloaded.filePath)) {
                 await fs.promises.unlink(downloaded.filePath).catch(() => undefined)
@@ -3790,7 +3798,7 @@ export class FlowSceneAndBrollService {
         input.recoveredRemoteMediaId!.trim(),
         resolvedFlowProjectId ?? undefined,
         absPath,
-        '4k',
+        'original',
       )
       : await provider.downloadAsset(firstAssetRef!, absPath)
     const buf = fs.readFileSync(downloaded.filePath)
