@@ -14,6 +14,14 @@ O **Impeccable** (`v4.13.0`, [github.com/pbakaus/impeccable](https://github.com/
 
 ---
 
+## Trabalho Complementar com Taste Skill (`design-taste-frontend`)
+
+O Impeccable atua em dupla com a skill [design-taste-frontend](file:///C:/Projetos/AtlasStudio-dev/.agents/skills/design-taste-frontend/SKILL.md) (guia em [docs/TASTE_SKILL_GUIDE.md](file:///C:/Projetos/AtlasStudio-dev/docs/TASTE_SKILL_GUIDE.md)):
+- **Taste Skill (`$design-taste-frontend`)**: originalidade, composição, criatividade, direção artística e impacto visual (com referência em **"A Primeira Nota"**, adaptado a software Electron — nunca landing pages).
+- **Impeccable (`$impeccable`)**: consistência de tokens (`DESIGN.md`), usabilidade, acessibilidade WCAG AA, responsividade e acabamento técnico.
+
+---
+
 ## Arquivos de Contexto do Projeto
 
 | Arquivo | Função | Versionado no Git? |
