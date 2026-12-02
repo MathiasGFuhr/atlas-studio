@@ -1,0 +1,242 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-02T14:15:00-03:00",
+  "title": "Design System: Atlas Studio",
+  "extensions": {
+    "colorMeta": {
+      "accent": {
+        "role": "primary",
+        "displayName": "Atlas Emerald",
+        "canonical": "#35bf9b",
+        "tonalRamp": ["#071713", "#0f2922", "#18382f", "#1f6b57", "#259b7d", "#35bf9b", "#46caa9", "#9be7d3"]
+      },
+      "gold": {
+        "role": "secondary",
+        "displayName": "Brushed Gold",
+        "canonical": "#d8b46e",
+        "tonalRamp": ["#1f180b", "#3d2f15", "#664f24", "#99783b", "#c09b54", "#d8b46e", "#e6c788", "#fff3d1"]
+      },
+      "bg": {
+        "role": "neutral",
+        "displayName": "Canvas Slate",
+        "canonical": "#0d1218",
+        "tonalRamp": ["#030809", "#070b0f", "#0d1218", "#10171e", "#172029", "#1c2731", "#25313c", "#34434f"]
+      },
+      "text": {
+        "role": "neutral",
+        "displayName": "Primary Ink",
+        "canonical": "#edf2f5",
+        "tonalRamp": ["#202c36", "#34434f", "#596977", "#7d8c99", "#a7b3be", "#cbd5dd", "#edf2f5", "#ffffff"]
+      },
+      "danger": {
+        "role": "tertiary",
+        "displayName": "Editorial Danger Rose",
+        "canonical": "#e17e83",
+        "tonalRamp": ["#211114", "#3b2228", "#63333c", "#944955", "#c4626c", "#e17e83", "#eea4a8", "#fad7d9"]
+      },
+      "warning": {
+        "role": "tertiary",
+        "displayName": "Production Warning Amber (target caution #f08a4b in Visual Renaissance)",
+        "canonical": "#e5b65c",
+        "tonalRamp": ["#221a0f", "#3a3020", "#614c2a", "#947338", "#c29446", "#e5b65c", "#f0cb84", "#fae7bf"]
+      },
+      "info": {
+        "role": "tertiary",
+        "displayName": "Studio Info Blue",
+        "canonical": "#78aee8",
+        "tonalRamp": ["#0f1b29", "#1a3045", "#294d70", "#3d70a3", "#5891cc", "#78aee8", "#a4c8f0", "#d4e6fa"]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display (Instrument Serif)",
+        "purpose": "Cinematic opening, Home greeting, and sidebar signature only."
+      },
+      "headline": {
+        "displayName": "Page Headline (Inter Semibold)",
+        "purpose": "Page titles in PageHeader and major AI Studio module headers."
+      },
+      "title": {
+        "displayName": "Section Title (Inter Semibold)",
+        "purpose": "Card headings, modal titles, and configuration group headers."
+      },
+      "body": {
+        "displayName": "Body (Inter Regular)",
+        "purpose": "Primary UI copy, scene descriptions, lyrics previews, and forms."
+      },
+      "label": {
+        "displayName": "Label & Metadata (Inter Medium)",
+        "purpose": "Status badges, timestamps, breadcrumbs, and compact operational metadata (12px floor)."
+      }
+    },
+    "shadows": [
+      {
+        "name": "shadow-card",
+        "value": "inset 0 1px 0 rgb(255 255 255 / 0.035), 0 1px 2px rgb(3 6 9 / 0.22)",
+        "purpose": "Physical 1px inner highlight and subtle neutral grounding on resting cards."
+      },
+      {
+        "name": "shadow-popover",
+        "value": "inset 0 1px 0 rgb(255 255 255 / 0.05), 0 16px 40px -10px rgb(3 6 9 / 0.6), 0 2px 6px rgb(3 6 9 / 0.28)",
+        "purpose": "Floating menus, channel switcher, and notification popovers."
+      },
+      {
+        "name": "shadow-modal",
+        "value": "inset 0 1px 0 rgb(255 255 255 / 0.05), 0 32px 80px -16px rgb(3 6 9 / 0.72), 0 0 0 1px rgb(3 6 9 / 0.4)",
+        "purpose": "Blocking dialogs and wizards over the dark overlay backdrop."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-out-quint",
+        "value": "cubic-bezier(0.22, 1, 0.36, 1)",
+        "purpose": "Default fast-exit easing for presses, lifts, and content entrances."
+      },
+      {
+        "name": "ease-out-expo",
+        "value": "cubic-bezier(0.16, 1, 0.3, 1)",
+        "purpose": "Modals, popovers, and sidebar active indicator glides."
+      },
+      {
+        "name": "ease-atlas",
+        "value": "cubic-bezier(0.22, 0.8, 0.2, 1)",
+        "purpose": "Signature cinematic transitions in A Primeira Nota and Sala de Estreia."
+      },
+      {
+        "name": "ease-in-out-smooth",
+        "value": "cubic-bezier(0.65, 0, 0.35, 1)",
+        "purpose": "Symmetric route bars and progress loaders."
+      }
+    ],
+    "breakpoints": [
+      { "name": "sm", "value": "640px" },
+      { "name": "md", "value": "768px" },
+      { "name": "lg", "value": "1024px" },
+      { "name": "xl", "value": "1280px" },
+      { "name": "2xl", "value": "1536px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Primary action CTA with Atlas Emerald fill, dark high-contrast text, and tactile press feedback.",
+      "html": "<button class=\"ds-btn-primary\">Gerar próxima etapa</button>",
+      "css": ".ds-btn-primary { display: inline-flex; align-items: center; justify-content: center; gap: 8px; border: 0; border-radius: 12px; padding: 10px 16px; background: var(--color-accent, #35bf9b); color: var(--color-on-accent, #071713); font-family: Inter, system-ui, sans-serif; font-size: 14px; font-weight: 600; letter-spacing: -0.005em; cursor: pointer; box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.22), 0 1px 2px rgb(3 6 9 / 0.35); transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 160ms cubic-bezier(0.22, 1, 0.36, 1), transform 160ms cubic-bezier(0.22, 1, 0.36, 1); } .ds-btn-primary:hover { background: var(--color-accent-hover, #46caa9); box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.26), 0 8px 22px -10px rgb(53 191 155 / 0.6); } .ds-btn-primary:active { background: var(--color-accent-pressed, #259b7d); transform: scale(0.97); } .ds-btn-primary:focus-visible { outline: 2px solid rgb(53 191 155 / 0.75); outline-offset: 2px; }"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Secondary elevated surface button for supporting studio actions.",
+      "html": "<button class=\"ds-btn-secondary\">Revisar no Storyboard</button>",
+      "css": ".ds-btn-secondary { display: inline-flex; align-items: center; justify-content: center; gap: 8px; border-radius: 12px; padding: 10px 16px; background: var(--color-elevated, #1c2731); color: var(--color-text, #edf2f5); border: 1px solid var(--color-border-soft, #202c36); font-family: Inter, system-ui, sans-serif; font-size: 14px; font-weight: 600; cursor: pointer; box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.04); transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1), border-color 160ms cubic-bezier(0.22, 1, 0.36, 1), transform 160ms cubic-bezier(0.22, 1, 0.36, 1); } .ds-btn-secondary:hover { background: var(--color-hover, #25313c); border-color: var(--color-border, #283540); } .ds-btn-secondary:active { background: var(--color-elevated, #1c2731); transform: scale(0.97); } .ds-btn-secondary:focus-visible { outline: 2px solid rgb(53 191 155 / 0.75); outline-offset: 2px; }"
+    },
+    {
+      "name": "Danger Button",
+      "kind": "button",
+      "refersTo": "button-danger",
+      "description": "Low-glare rose-tinted button for destructive or stop actions.",
+      "html": "<button class=\"ds-btn-danger\">Cancelar lote</button>",
+      "css": ".ds-btn-danger { display: inline-flex; align-items: center; justify-content: center; gap: 8px; border-radius: 12px; padding: 10px 16px; background: rgb(225 126 131 / 0.12); color: var(--color-danger, #e17e83); border: 1px solid rgb(225 126 131 / 0.22); font-family: Inter, system-ui, sans-serif; font-size: 14px; font-weight: 600; cursor: pointer; transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1), border-color 160ms cubic-bezier(0.22, 1, 0.36, 1), transform 160ms cubic-bezier(0.22, 1, 0.36, 1); } .ds-btn-danger:hover { background: rgb(225 126 131 / 0.18); border-color: rgb(225 126 131 / 0.35); } .ds-btn-danger:active { transform: scale(0.97); } .ds-btn-danger:focus-visible { outline: 2px solid rgb(225 126 131 / 0.75); outline-offset: 2px; }"
+    },
+    {
+      "name": "Studio Card",
+      "kind": "card",
+      "refersTo": "card",
+      "description": "Primary resting container with subtle top specular hairline and neutral depth.",
+      "html": "<div class=\"ds-card\"><div class=\"ds-card-kicker\">PRODUÇÃO ATIVA</div><h3 class=\"ds-card-title\">Bíblia Visual &amp; Elenco</h3><p class=\"ds-card-body\">Mantenha figurinos, luz e lentes consistentes em todas as cenas do clipe.</p></div>",
+      "css": ".ds-card { border-radius: 16px; padding: 20px; background: linear-gradient(180deg, rgb(255 255 255 / 0.018), transparent 42%), var(--color-card, #172029); border: 1px solid rgb(32 44 54 / 0.9); color: var(--color-text, #edf2f5); box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.035), 0 1px 2px rgb(3 6 9 / 0.22); font-family: Inter, system-ui, sans-serif; } .ds-card-kicker { font-size: 12px; font-weight: 500; letter-spacing: 0.14em; text-transform: uppercase; color: var(--color-muted, #a7b3be); margin-bottom: 6px; } .ds-card-title { margin: 0 0 6px; font-size: 16px; font-weight: 600; color: var(--color-text, #edf2f5); } .ds-card-body { margin: 0; font-size: 14px; line-height: 1.55; color: var(--color-muted, #a7b3be); }"
+    },
+    {
+      "name": "Text Input",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "44px recessed dark field with emerald focus ring.",
+      "html": "<label class=\"ds-field\"><span class=\"ds-field-label\">Título da produção</span><input class=\"ds-input\" type=\"text\" placeholder=\"Ex.: O Muro Caiu\" /></label>",
+      "css": ".ds-field { display: flex; flex-direction: column; gap: 8px; font-family: Inter, system-ui, sans-serif; } .ds-field-label { font-size: 14px; font-weight: 500; color: var(--color-muted, #a7b3be); } .ds-input { height: 44px; width: 100%; border-radius: 12px; border: 1px solid var(--color-border, #283540); background: var(--color-input, #141d26); padding: 0 14px; font-size: 14px; color: var(--color-text, #edf2f5); transition: border-color 200ms ease-out, box-shadow 200ms ease-out; } .ds-input::placeholder { color: var(--color-muted-2, #7d8c99); } .ds-input:hover { border-color: var(--color-border-strong, #34434f); } .ds-input:focus-visible { outline: none; border-color: rgb(53 191 155 / 0.7); box-shadow: 0 0 0 3px rgb(53 191 155 / 0.18); }"
+    },
+    {
+      "name": "Status Badge",
+      "kind": "chip",
+      "refersTo": "status-badge",
+      "description": "Semantic status pill with static 6px indicator dot.",
+      "html": "<div class=\"ds-badges\"><span class=\"ds-badge ds-badge-accent\"><span class=\"ds-dot\"></span>Frame aprovado</span><span class=\"ds-badge ds-badge-info\"><span class=\"ds-dot\"></span>Pronto para gerar</span><span class=\"ds-badge ds-badge-warn\"><span class=\"ds-dot\"></span>Em revisão</span></div>",
+      "css": ".ds-badges { display: flex; gap: 8px; flex-wrap: wrap; font-family: Inter, system-ui, sans-serif; } .ds-badge { display: inline-flex; align-items: center; gap: 8px; border-radius: 999px; padding: 4px 10px; font-size: 12px; font-weight: 500; border: 1px solid transparent; } .ds-dot { width: 6px; height: 6px; border-radius: 999px; background: currentColor; } .ds-badge-accent { background: var(--color-accent-subtle, #18382f); color: var(--color-accent, #35bf9b); border-color: rgb(53 191 155 / 0.18); } .ds-badge-info { background: var(--color-info-subtle, #1a3045); color: var(--color-info, #78aee8); border-color: rgb(120 174 232 / 0.2); } .ds-badge-warn { background: var(--color-warning-subtle, #3a3020); color: var(--color-warning, #e5b65c); border-color: rgb(229 182 92 / 0.2); }"
+    },
+    {
+      "name": "Cinematic Act Row (A Primeira Nota)",
+      "kind": "custom",
+      "description": "Protected theatre-program act row from the approved cinematic first experience.",
+      "html": "<button class=\"ds-afx-act\"><span class=\"ds-afx-n\">01</span><span class=\"ds-afx-body\"><span class=\"ds-afx-title\">Criar um clipe com IA</span><span class=\"ds-afx-text\">Da música pronta ao filme completo, cena por cena.</span></span></button>",
+      "css": ".ds-afx-act { width: 100%; display: grid; grid-template-columns: 48px minmax(0, 1fr); align-items: center; gap: 12px; padding: 16px 8px; border: 0; border-top: 1px solid rgb(230 199 136 / 0.18); border-bottom: 1px solid rgb(230 199 136 / 0.18); background: #030809; text-align: left; cursor: pointer; transition: background 260ms ease, padding-left 260ms cubic-bezier(0.22, 0.8, 0.2, 1); } .ds-afx-act:hover { background: linear-gradient(90deg, rgb(216 180 110 / 0.09), transparent 70%), #030809; padding-left: 16px; } .ds-afx-n { font-family: 'Instrument Serif', Georgia, serif; font-size: 22px; color: #d8b46e; } .ds-afx-body { display: flex; flex-direction: column; gap: 4px; } .ds-afx-title { font-family: 'Instrument Serif', Georgia, serif; font-size: 26px; line-height: 1.1; color: #fff3d1; } .ds-afx-text { font-family: Inter, system-ui, sans-serif; font-size: 14px; color: rgb(227 234 238 / 0.68); }"
+    }
+  ],
+  "narrative": {
+    "northStar": "Atlas Noir — Sala de Estreia & Bancada de Direção",
+    "overview": "Atlas Studio une a contenção de um programa de teatro e ficha técnica de cinema (\"A Primeira Nota\") com a precisão silenciosa de uma mesa de edição profissional. Em vez de interfaces escuras genéricas de IA carregadas de neon violeta, vidro difuso e gradientes decorativos, o Atlas constrói profundidade através de degraus sólidos de azul-ardósia noturno, um destaque funcional esmeralda contido e acentos de ouro escovado reservados à assinatura cinematográfica.\n\nA identidade original do Atlas Studio e o trabalho consolidado no Visual Renaissance prevalecem sobre recomendações genéricas de ferramentas externas. O sistema opera em dois registros coerentes: momentos de Experience (abertura cinematográfica, Sala de Estreia e títulos editoriais com Instrument Serif + ouro + marfim) e superfícies de Operate (AI Studio, Storyboard, Produção de Mídia, Editor e Configurações), onde clareza, hierarquia de dados, leitura rápida e contenção visual vêm em primeiro lugar.",
+    "keyCharacteristics": [
+      "Paleta noturna em degraus sutis de ardósia profunda sem preto puro (#000000) nem neon roxo/ciano saturado.",
+      "Contraste intencional entre o calor editorial (Instrument Serif, ouro escovado e marfim) e o rigor técnico (Inter com recursos OpenType e dígitos tabulares + verde esmeralda funcional).",
+      "Superfícies físicas discretas com realce interno superior de 1px e sombras neutras — sem glow colorido gratuito em cards.",
+      "Respeito estrito a prefers-reduced-motion: reduce e congelamento automático de animações quando a janela Electron está oculta (html[data-atlas-hidden])."
+    ],
+    "rules": [
+      {
+        "name": "The Emerald Restraint Rule",
+        "body": "colors.accent (#35bf9b) existe para apontar uma única ação principal ou estado ativo por região da tela — nunca para inundar múltiplos cards, textos corridos ou decorações competitivas.",
+        "section": "colors"
+      },
+      {
+        "name": "The Gold Is Brand, Not Alert Rule",
+        "body": "Ouro escovado (#d8b46e / #e6c788) pertence à assinatura cinematográfica da marca; nunca deve competir com alertas de atenção (na convergência do Visual Renaissance, alertas usam cobre #f08a4b).",
+        "section": "colors"
+      },
+      {
+        "name": "The Muted-2 Surface Ceiling Rule",
+        "body": "colors.muted-2 (#7d8c99) é permitido apenas sobre bg (#0d1218) ou card (#172029) para metadados secundários; em texto pequeno sobre elevated (#1c2731) ou hover (#25313c), usar colors.muted (#a7b3be) para manter contraste >= 4.5:1.",
+        "section": "colors"
+      },
+      {
+        "name": "The 12px Floor Rule",
+        "body": "Nenhum texto legível de interface deve cair abaixo de 12px (text-xs). Microtextos legados de 10px-11px em badges, breadcrumbs ou cards densos são dívida técnica registrada para correção dirigida.",
+        "section": "typography"
+      },
+      {
+        "name": "The Surgical Serif Rule",
+        "body": "Instrument Serif aparece no máximo em 1-2 pontos focais por tela (título editorial ou assinatura de marca) — jamais em botões, inputs, tabelas ou navegação densa.",
+        "section": "typography"
+      },
+      {
+        "name": "The Tabular Telemetry Rule",
+        "body": "Todo número operacional (duração 00:44.7, BPM, contagem de cenas, custos US$ 0.16, progresso %) deve usar tabular-nums para evitar tremor horizontal durante atualizações ao vivo.",
+        "section": "typography"
+      },
+      {
+        "name": "The Neutral Shadow Rule",
+        "body": "Sombras estruturais são sempre escuras e neutras (rgb(3 6 9 / ...)). Glow colorido esmeralda é restrito ao hover discreto do CTA principal (Button primary) e à abertura cinematográfica — nunca como halo contínuo em cards de dados.",
+        "section": "elevation"
+      },
+      {
+        "name": "The Quiet Motion Rule",
+        "body": "Todas as transições de UI animam apenas propriedades de compositor (transform, opacity, cor/borda) com curvas de saída rápidas (--ease-out-quint, --ease-out-expo, --afx-ease) e se reduzem imediatamente sob prefers-reduced-motion: reduce ou janela oculta.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do preservar a identidade aprovada Atlas Noir (#0d1218 + #35bf9b + ouro #d8b46e + Instrument Serif + Inter) acima de recomendações genéricas de ferramentas de auditoria.",
+      "Do consumir exclusivamente tokens semânticos de src/renderer/styles/globals.css (bg-card, bg-elevated, text-text, text-muted, border-border-soft) em vez de cores hex ou rgb() soltos em TSX.",
+      "Do manter contraste WCAG AA (>= 4.5:1 para texto normal, >= 3:1 para texto grande e componentes) e piso mínimo de 12px para todo texto legível.",
+      "Do separar visualmente com clareza Performance/Cantor (ComfyUI LTX-2.3) de B-roll (Google Flow / Veo 3) e manter telemetria clara de consumo (Flow + GPU RunPod).",
+      "Do respeitar prefers-reduced-motion: reduce e usar apenas propriedades de compositor (transform, opacity) em animações novas."
+    ],
+    "donts": [
+      "Don't introduzir estéticas genéricas de IA (gradientes roxo/azul-neon, texto gradiente em títulos operacionais, cards com borda neon brilhante ou glassmorphism pesado sobre dados densos).",
+      "Don't usar colors.muted-2 (#7d8c99) para texto pequeno sobre superfícies elevated (#1c2731) ou hover (#25313c).",
+      "Don't adicionar pontos pulsantes decorativos em badges parados; reservar .animate-pulse-dot exclusivamente para processos reais em andamento.",
+      "Don't criar novos primitivos visuais duplicados em studioDesign.tsx quando um primitivo compartilhado em src/renderer/components/ (Button, Card, Input, StatusBadge) já cobre o caso.",
+      "Don't incluir Impeccable ou ferramentas de desenvolvimento no runtime do aplicativo (package.json, dist/, dist-electron/)."
+    ]
+  }
+}

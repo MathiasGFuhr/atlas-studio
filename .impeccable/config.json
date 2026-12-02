@@ -1,0 +1,20 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "overused-font",
+        "value": "inter",
+        "createdAt": "2026-12-02T17:03:44.444Z",
+        "reason": "Atlas Noir approved UI sans-serif paired with local Instrument Serif; brand identity prevails"
+      },
+      {
+        "rule": "overused-font",
+        "value": "instrument serif",
+        "createdAt": "2026-12-02T17:09:19.170Z",
+        "reason": "Atlas Studio approved display serif (local OFL in src/renderer/assets/fonts/instrument-serif/); brand identity prevails"
+      }
+    ]
+  }
+}
