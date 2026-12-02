@@ -5,8 +5,8 @@
  *
  * - Janela offscreen (permite 3840×2160 em qualquer monitor), escala 1:1, userData TEMPORÁRIO descartável.
  * - Carrega somente a prévia de auditoria (http://127.0.0.1:5192, `vite.audit.config.ts`): API simulada + fixtures.
- * - Rede bloqueada, exceto a prévia local e os recursos públicos que o app real também carrega
- *   (Google Fonts e flagcdn). Supabase, FlowPilot, RunPod e Google Flow nunca são contatados.
+ * - Rede bloqueada, exceto a prévia local e flagcdn (bandeiras dos relógios). Desde a Etapa 8 as fontes são locais,
+ *   então Google Fonts também fica bloqueado. Supabase, FlowPilot, RunPod e Google Flow nunca são contatados.
  */
 const { app, BrowserWindow, session } = require('electron')
 const fs = require('node:fs')
@@ -37,7 +37,7 @@ app.setPath('userData', tmpProfile)
 app.commandLine.appendSwitch('force-device-scale-factor', '1')
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')
 
-const ALLOWED = [/^http:\/\/127\.0\.0\.1:5192\//, /^ws:\/\/127\.0\.0\.1:5192\//, /^https:\/\/fonts\.(googleapis|gstatic)\.com\//, /^https:\/\/flagcdn\.com\//, /^(data|blob|devtools|chrome-extension):/]
+const ALLOWED = [/^http:\/\/127\.0\.0\.1:5192\//, /^ws:\/\/127\.0\.0\.1:5192\//, /^https:\/\/flagcdn\.com\//, /^(data|blob|devtools|chrome-extension):/]
 
 const SIZES = {
   hd: [1366, 768],
@@ -113,7 +113,7 @@ const SCENES = [
   { name: '40-musica-flow', hash: '#/musica/flow', steps: [{ wait: 2500 }] },
   { name: '40-musica-lipsync', hash: '#/musica/lipsync', steps: [{ wait: 2000 }] },
   { name: '41-canais', hash: '#/canais', steps: [{ wait: 2000 }, { waitText: 'Daniel de Jesus' }] },
-  { name: '41-canais-agenda', hash: '#/canais/agenda', steps: [{ wait: 2000 }] },
+  { name: '41-canais-agenda', hash: '#/canais/agenda', steps: [{ waitText: 'Vídeos agendados' }, { wait: 800 }] },
   { name: '41-biblioteca-artista-identidade', hash: '#/canais', steps: [{ wait: 1500 }, { click: 'Identidade Visual', in: 'button' }, { wait: 3000 }, { shot: '41-biblioteca-artista-identidade-rolagem', scroll: 1 }] },
   { name: '42-editor-projetos', hash: '#/editor', steps: [{ wait: 2000 }] },
   { name: '42-shorts', hash: '#/shorts', steps: [{ wait: 2000 }] },

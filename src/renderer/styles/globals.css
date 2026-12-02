@@ -137,6 +137,23 @@
   src: url("../assets/fonts/instrument-serif/InstrumentSerif-Italic.ttf") format("truetype");
 }
 
+/* Inter local, variável 100–900 (OFL, ver assets/fonts/inter/OFL.txt) — o app não depende mais do Google Fonts. */
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("../assets/fonts/inter/InterVariable.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Inter";
+  font-style: italic;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("../assets/fonts/inter/InterVariable-Italic.woff2") format("woff2");
+}
+
 /* Atlas Noir — entradas de diálogo/gaveta no ritmo da abertura (durações zeradas com prefers-reduced-motion) */
 .atlas-dialog-backdrop {
   animation: atlas-noir-fade var(--atlas-dur-quick) var(--ease-atlas) both;

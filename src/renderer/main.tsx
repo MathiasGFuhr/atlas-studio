@@ -3,29 +3,7 @@ import { createRoot } from 'react-dom/client'
 import App from './App'
 import './styles/globals.css'
 
-// Instrument Serif agora é local (globals.css + assets/fonts). Só a Inter ainda vem da rede, até ser empacotada.
-const WEB_FONT_STYLESHEET = 'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap'
-
-// Fontes remotas não bloqueiam mais o primeiro paint. O fallback do sistema
-// aparece imediatamente e a família visual entra quando a thread fica ociosa.
-function loadWebFontsAfterFirstPaint() {
-  const load = () => {
-    if (document.querySelector('link[data-atlas-web-fonts]')) return
-    const stylesheet = document.createElement('link')
-    stylesheet.rel = 'stylesheet'
-    stylesheet.href = WEB_FONT_STYLESHEET
-    stylesheet.dataset.atlasWebFonts = 'true'
-    document.head.appendChild(stylesheet)
-  }
-
-  window.requestAnimationFrame(() => {
-    if (typeof window.requestIdleCallback === 'function') {
-      window.requestIdleCallback(load, { timeout: 2_500 })
-      return
-    }
-    window.setTimeout(load, 0)
-  })
-}
+// Inter e Instrument Serif são locais (globals.css + assets/fonts, OFL): nenhuma fonte vem da rede (Visual Renaissance I5).
 
 // Janela minimizada/oculta → congela animações CSS (ver html[data-atlas-hidden] no CSS).
 function syncVisibility() {
@@ -72,5 +50,3 @@ createRoot(document.getElementById('root')!).render(
     </RootErrorBoundary>
   </StrictMode>,
 )
-
-loadWebFontsAfterFirstPaint()

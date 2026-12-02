@@ -138,7 +138,14 @@ Atualizado: 2026-12-01 ~23:57 UTC · **branch do Beta unificado `integ/beta-unif
 - **Resiliência, UI e governança preservadas:** pipeline contínuo/idempotente com entrega imediata pré-QC + barras de progresso por card + progresso do Storyboard + Central limpa com ordenação estável por `createdAt` + execução persistente independente de navegação + trava do conceito durante/após Bíblia Visual + pasta de destino padrão derivada do áudio master. **RunPod USD (`paidBudgetAuthorization`, `approvedMaxRunpodUsd`, `BUDGET_LIMIT_REACHED`), workflows `LTX-2.3 HQ-A` / `LTX-2.3 Original`, abertura cinematográfica e banco de produção `%APPDATA%\Atlas Studio` 100% intocados.**
 - **Verificação técnica:** `npm run typecheck` **0 erros** (`node`, `web`, `extension`); nova suíte dedicada `flowSimplification.test.ts` cobrindo os **11 cenários obrigatórios** (8/8 verdes); suíte Vitest completa **212/212 arquivos ativos, 1.368 testes passaram, 0 falhas** (4 opcionais de mídia real pulados); build rastreável `fresh: true` (`source=cf2b47b2d319`, `bundle=86fb74adccc2`, 149 arquivos); 0 gerações pagas executadas.
 
-## Visual Renaissance — Etapa 7: biblioteca do artista e grades de mídia — CONCLUÍDA, aguarda aprovação (02/12, local, sem push)
+## Visual Renaissance — Etapa 8: sincronização, Inter local e revisão final — CONCLUÍDA (02/12, local, sem push)
+- Base sincronizada com `integ/beta-unified` (`3e1b38c` ← `b9ab989`); `studioDomain.ts` mantém a remoção dos estados de orçamento do Codex e a pausa antecipada.
+- **Inter local** (rsms/inter v4.1, OFL, `assets/fonts/inter/`): `@font-face` variável 100–900 em `globals.css`; removido o carregamento do Google Fonts de `main.tsx` e do catálogo; CSP `style-src 'self' 'unsafe-inline'; font-src 'self'`. Build confirma as duas fontes empacotadas e nenhuma referência a `fonts.googleapis`.
+- Revisão final: 77 cenas × resoluções (132 arquivos) em `docs/visual-renaissance/etapa-8/capturas/`. Limitação conhecida: "Ideias" quebra só na API simulada da auditoria (não implementa `ideas`), igual à Etapa 1.
+- Relatório final: `docs/visual-renaissance/RELATORIO_FINAL.md` — 26 resolvidos, 9 em parte, 6 não tratados (B/C), 2 descartados; 9 dos 10 itens A resolvidos (I1 em parte).
+- Verificação: build verde; suíte completa 1.446 passaram (1 instável que passa isolado).
+
+## Visual Renaissance — Etapa 7: biblioteca do artista e grades de mídia — CONCLUÍDA e aprovada (02/12, local, sem push)
 - Identidade do artista sem regras de nome de arquivo, OCR, dimensões e caminho do disco na vista principal (recolhidos ou em dicas); título e selos mais simples.
 - Grades: Referências ("Gerada pelo Atlas", "Qualidade 95%") e Storyboard ("Vídeo narrativo" / "Performance") com o motor técnico na dica.
 - Documento: `docs/visual-renaissance/etapa-7/ARTISTA_E_GRADES_DE_MIDIA.md`; capturas em `docs/visual-renaissance/etapa-7/capturas/`. Build verde; renderer+shared 856/856.

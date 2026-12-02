@@ -1,0 +1,23 @@
+{
+ "capturedAt": "2026-12-02T14:08:51.766Z",
+ "electron": "37.10.3",
+ "chrome": "138.0.7204.251",
+ "scenes": [
+  {
+   "scene": "41-canais-agenda",
+   "viewport": "1920x1080",
+   "url": "/?first=0&audit=real#/canais/agenda",
+   "shots": [
+    {
+     "file": "fhd/41-canais-agenda.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": []
+  }
+ ]
+}
