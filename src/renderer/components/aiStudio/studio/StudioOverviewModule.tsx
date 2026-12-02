@@ -139,19 +139,27 @@ export function StudioOverviewModule({
     Boolean(visibleRunError)
 
   const creditsConsumed = snapshot.consumptionSummary?.flowCreditsConsumed ?? 0
+  // Visual Renaissance (H4): mesma regra do monitor de custos — o número principal é o confirmado pelo controle de custo
+  // real; o registrado pela produção aparece como dica quando os dois diferem (antes: "75 créd." aqui e "0 créd." abaixo).
+  const creditsConfirmed = snapshot.consumptionSummary?.flowCreditsConfirmedAtlas ?? creditsConsumed
   const runpodUsd = snapshot.consumptionSummary?.runpodUsdConsumed ?? 0
 
   return (
     <div className="flex flex-col gap-5">
-      {/* Banner de Atividade Atual em Linguagem Humana */}
-      <section className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-border-soft bg-card px-5 py-4 shadow-card">
-        <div className="flex min-w-0 flex-1 items-start gap-3.5">
+      {/* Banner de Atividade Atual em Linguagem Humana — Visual Renaissance (H5): é o painel de destaque da tela
+          (filete dourado, título serifado); o resto da Visão Geral fica em segundo plano. */}
+      <section className="relative flex flex-wrap items-center justify-between gap-4 overflow-hidden rounded-2xl border border-gold-line bg-card px-6 py-5 shadow-card">
+        <span
+          aria-hidden
+          className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-gold/70 to-transparent"
+        />
+        <div className="flex min-w-0 flex-1 items-start gap-4">
           <div
-            className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border ${
+            className={`mt-1 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border ${
               live.tone === 'danger'
                 ? 'border-danger/35 bg-danger-subtle/70 text-danger'
                 : live.tone === 'warning'
-                  ? 'border-warning/35 bg-warning-subtle/70 text-warning'
+                  ? 'border-caution/35 bg-caution-subtle/70 text-caution'
                   : live.isActive
                     ? 'border-accent/40 bg-accent-subtle/70 text-accent'
                     : 'border-border-soft bg-elevated text-accent'
@@ -161,8 +169,8 @@ export function StudioOverviewModule({
           </div>
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[11px] font-medium uppercase tracking-wider text-muted">
-                {live.isActive ? 'Atividade em andamento' : 'Status atual da produção'}
+              <span className="text-caption font-semibold uppercase tracking-kicker text-gold">
+                {live.isActive ? 'Agora' : 'Situação da produção'}
               </span>
               <StudioStatusBadge
                 compact
@@ -172,10 +180,10 @@ export function StudioOverviewModule({
                 tone="neutral"
               />
             </div>
-            <p className="mt-1 text-sm font-semibold text-text">{live.headline}</p>
-            <p className="mt-0.5 text-xs text-muted">{live.detail}</p>
+            <p className="mt-2 font-display text-title-lg text-text">{live.headline}</p>
+            <p className="mt-1 text-body text-muted">{live.detail}</p>
             {snapshot.nextStepLabel ? (
-              <p className="mt-1 text-[11px] text-muted-2">
+              <p className="mt-2 text-body-sm text-muted-2">
                 Próxima etapa: <span className="font-medium text-text">{snapshot.nextStepLabel}</span>
               </p>
             ) : null}
@@ -205,25 +213,28 @@ export function StudioOverviewModule({
           value={`${progress.completedMediaCount} / ${progress.totalPlannedMediaCount || '—'}`}
           hint={`${progress.approvedRefsCount}/${progress.totalGeneratableRefsCount} refs · ${progress.framesDoneCount}/${progress.totalScenesCount} frames · ${progress.videosDoneCount}/${progress.totalScenesCount} vídeos`}
         />
+        {/* Visual Renaissance (H4): custo é informação, não alerta — números neutros e um rótulo só por grandeza. */}
         <StudioMetricTile
-          label="Créditos Google Flow"
-          value={formatCredits(creditsConsumed)}
+          label="Créditos do Flow (confirmados)"
+          value={formatCredits(creditsConfirmed)}
           hint={
-            snapshot.consumptionSummary?.flowBalanceCredits != null
-              ? `Saldo atual: ${snapshot.consumptionSummary.flowBalanceCredits} créd.`
-              : 'Consulte o saldo ao vivo abaixo'
+            creditsConfirmed !== creditsConsumed
+              ? `${formatCredits(creditsConsumed)} registrados · confirmação pendente`
+              : snapshot.consumptionSummary?.flowBalanceCredits != null
+                ? `Saldo da conta: ${snapshot.consumptionSummary.flowBalanceCredits} créd.`
+                : 'Nesta produção'
           }
-          tone={creditsConsumed > 0 ? 'info' : 'neutral'}
+          tone="neutral"
         />
         <StudioMetricTile
-          label="Custo RunPod / GPU"
+          label="Custo de GPU"
           value={formatUsd(runpodUsd)}
           hint={
             (snapshot.consumptionSummary?.gpuSecondsTotal ?? 0) > 0
               ? `Tempo acumulado: ${formatDurationHuman(snapshot.consumptionSummary?.gpuSecondsTotal)}`
-              : 'Nenhuma sessão de GPU executada'
+              : 'Nenhuma sessão de GPU até agora'
           }
-          tone={runpodUsd > 0 ? 'warning' : 'neutral'}
+          tone="neutral"
         />
       </section>
 
@@ -306,7 +317,7 @@ export function StudioOverviewModule({
       {needsHumanAttention ? (
         <StudioPanel
           title={
-            <span className="inline-flex items-center gap-2 text-warning">
+            <span className="inline-flex items-center gap-2 text-caution">
               <ShieldAlert className="h-4 w-4" />
               Itens que requerem sua atenção
             </span>
@@ -341,9 +352,9 @@ export function StudioOverviewModule({
             ) : null}
 
             {rejectedFrames.length > 0 ? (
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-warning/30 bg-warning-subtle/50 px-3.5 py-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-caution/30 bg-caution-subtle/50 px-3.5 py-2.5 text-xs">
                 <div className="min-w-0 text-text">
-                  <span className="font-semibold text-warning">
+                  <span className="font-semibold text-caution">
                     {rejectedFrames.length} frame{rejectedFrames.length > 1 ? 's' : ''} reprovado
                     {rejectedFrames.length > 1 ? 's' : ''} pelo controle de qualidade:
                   </span>{' '}
@@ -362,7 +373,7 @@ export function StudioOverviewModule({
             ) : null}
 
             {uncertainCount > 0 ? (
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-warning/30 bg-warning-subtle/50 px-3.5 py-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-caution/30 bg-caution-subtle/50 px-3.5 py-2.5 text-xs">
                 <span className="text-text">
                   {uncertainCount} operação{uncertainCount > 1 ? 'ões' : ''} externa
                   {uncertainCount > 1 ? 's' : ''} aguardando confirmação de status na Central de Produção.

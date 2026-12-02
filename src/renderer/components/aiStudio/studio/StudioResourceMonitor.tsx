@@ -98,17 +98,17 @@ export function StudioResourceMonitor({
       {/* Métricas principais */}
       <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
         <StudioMetricTile
-          label="Saldo Google Flow (informativo)"
-          value={balanceCredits != null ? `${balanceCredits} créd.` : 'Não consultado'}
+          label="Saldo da conta Flow"
+          value={balanceCredits != null ? `${balanceCredits} créd.` : '—'}
           hint={
             capabilities?.connected && capabilities.authenticated
-              ? `${capabilities.planName ? `${capabilities.planName} · ` : ''}${capabilities.accountLabel} · não bloqueante`
-              : 'Flow desconectado'
+              ? `${capabilities.planName ? `${capabilities.planName} · ` : ''}${capabilities.accountLabel} · informativo`
+              : 'Conecte o Google Flow para ver o saldo'
           }
           tone={balanceCredits != null ? 'active' : 'neutral'}
         />
         <StudioMetricTile
-          label="Consumo Atlas (confirmado)"
+          label="Créditos usados (confirmados)"
           value={`${creditsConfirmedAtlas} créd.`}
           hint={
             creditsEstimatedAtlas > 0
@@ -117,7 +117,7 @@ export function StudioResourceMonitor({
                 ? `+ ${creditsReserved} em andamento`
                 : 'Atribuído ao Atlas'
           }
-          tone={creditsConfirmedAtlas > 0 ? 'info' : 'neutral'}
+          tone="neutral"
         />
         <StudioMetricTile
           label="Mídias geradas"
@@ -125,14 +125,14 @@ export function StudioResourceMonitor({
           hint={regenCount > 0 ? `${regenCount} regenerações` : 'Sem regenerações'}
         />
         <StudioMetricTile
-          label="Custo RunPod (efetivo)"
+          label="Custo de GPU (efetivo)"
           value={formatUsd(runpodUsd)}
           hint={
             runpodReserved > 0
               ? `+ ${formatUsd(runpodReserved)} em reserva`
               : `ComfyUI ${formatLtxPresetShortLabel(snapshot.run.lipsyncWorkflowPreset)}`
           }
-          tone={runpodUsd > 0 ? 'warning' : 'neutral'}
+          tone="neutral"
         />
         <StudioMetricTile
           label="Tempo de GPU"
@@ -147,21 +147,17 @@ export function StudioResourceMonitor({
                 ? '0 créd. (gratuito)'
                 : estimates.totalEstimatedFlowCredits != null
                   ? `${estimates.totalEstimatedFlowCredits} créd.`
-                  : 'Custo desconhecido'
+                  : 'Sem estimativa ainda'
               : 'Sem storyboard'
           }
           hint={
             estimates
-              ? `~${Math.round(estimates.estimatedGpuMinutes)} min GPU previstos`
+              ? estimates.hasUnknownFlowCost && estimates.totalEstimatedFlowCredits == null
+                ? `O Flow ainda não informou o preço de alguns modelos · ~${Math.round(estimates.estimatedGpuMinutes)} min GPU`
+                : `~${Math.round(estimates.estimatedGpuMinutes)} min GPU previstos`
               : 'Planeje cenas para estimar'
           }
-          tone={
-            estimates?.allFlowConfirmedFree
-              ? 'success'
-              : estimates?.hasUnknownFlowCost
-                ? 'warning'
-                : 'neutral'
-          }
+          tone={estimates?.allFlowConfirmedFree ? 'success' : 'neutral'}
         />
       </div>
 

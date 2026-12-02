@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Loader2, MoreHorizontal, X } from 'lucide-react'
 
+// Visual Renaissance: o tom 'warning' usa a cor de alerta 'caution' (laranja-âmbar), separada do ouro da marca.
 export type StudioTone = 'neutral' | 'active' | 'success' | 'warning' | 'danger' | 'info'
 
 export type StudioButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger' | 'subtle'
@@ -80,7 +81,7 @@ export function StudioStatusBadge({
     neutral: 'border-border-soft bg-elevated/80 text-muted',
     active: 'border-accent/35 bg-accent-subtle/80 text-accent',
     success: 'border-success/30 bg-accent-subtle/60 text-success',
-    warning: 'border-warning/35 bg-warning-subtle/75 text-warning',
+    warning: 'border-caution/35 bg-caution-subtle/75 text-caution',
     danger: 'border-danger/35 bg-danger-subtle/80 text-danger',
     info: 'border-info/30 bg-info-subtle/70 text-info',
   }
@@ -89,7 +90,7 @@ export function StudioStatusBadge({
     neutral: 'bg-muted-2',
     active: 'bg-accent',
     success: 'bg-success',
-    warning: 'bg-warning',
+    warning: 'bg-caution',
     danger: 'bg-danger',
     info: 'bg-info',
   }
@@ -170,7 +171,7 @@ export function StudioProgressBar({
     neutral: 'bg-muted-2',
     active: 'bg-accent',
     success: 'bg-success',
-    warning: 'bg-warning',
+    warning: 'bg-caution',
     danger: 'bg-danger',
     info: 'bg-info',
   }
@@ -237,7 +238,7 @@ export function StudioCardGenerationProgressOverlay({
     neutral: 'bg-muted-2',
     active: 'bg-accent animate-pulse-dot',
     success: 'bg-success',
-    warning: 'bg-warning animate-pulse-dot',
+    warning: 'bg-caution animate-pulse-dot',
     danger: 'bg-danger',
     info: 'bg-info animate-pulse-dot',
   }
@@ -245,7 +246,7 @@ export function StudioCardGenerationProgressOverlay({
     neutral: 'bg-muted-2',
     active: 'bg-accent',
     success: 'bg-success',
-    warning: 'bg-warning',
+    warning: 'bg-caution',
     danger: 'bg-danger',
     info: 'bg-info',
   }
@@ -318,7 +319,7 @@ export function StudioMetricTile({
     neutral: 'text-text',
     active: 'text-accent',
     success: 'text-success',
-    warning: 'text-warning',
+    warning: 'text-caution',
     danger: 'text-danger',
     info: 'text-info',
   }

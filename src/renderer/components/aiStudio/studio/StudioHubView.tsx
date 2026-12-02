@@ -881,7 +881,7 @@ export function StudioHubView({
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border-soft pb-4 sm:gap-4">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-lg font-semibold tracking-tight text-text sm:text-xl">Clipe com IA</h1>
+            <h1 className="font-display text-title-lg font-normal tracking-[-0.01em] text-text sm:text-display">Clipe com IA</h1>
             {hub?.activeProfile?.isIsolated ? (
               <span
                 title={`Perfil isolado: ${hub.activeProfile.databasePath}`}
@@ -907,7 +907,7 @@ export function StudioHubView({
                   hub.storagePreflight.status === 'critical_insufficient'
                     ? 'border-danger/40 bg-danger-subtle/60 text-danger'
                     : hub.storagePreflight.status === 'warning_low_space'
-                      ? 'border-warning/40 bg-warning-subtle/60 text-warning'
+                      ? 'border-caution/40 bg-caution-subtle/60 text-caution'
                       : 'border-border-soft bg-elevated text-muted'
                 }`}
               >
@@ -946,34 +946,41 @@ export function StudioHubView({
         </div>
       </header>
 
-      {/* Resumo de fila contínua / estado operacional */}
-      <section className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,140px),1fr))] gap-2.5">
-        {(
-          [
-            ['in_progress', 'Em andamento', bucketCounts.in_progress, 'text-accent'],
-            ['queued', 'Na fila', bucketCounts.queued, 'text-info'],
-            ['needs_review', 'Aguardando revisão', bucketCounts.needs_review, 'text-warning'],
-            ['paused', 'Pausadas', bucketCounts.paused, 'text-muted'],
-            ['completed', 'Concluídas', bucketCounts.completed, 'text-success'],
-            ['error', 'Atenção necessária', bucketCounts.error, 'text-warning'],
-          ] as const
-        ).map(([id, label, count, color]) => {
+      {/* Visual Renaissance (H5): os 6 contadores grandes (quase sempre 0) viraram filtros compactos numa linha;
+          zeros ficam discretos, quem tem contagem ganha cor. Substitui também o <select> de status duplicado. */}
+      <section role="group" aria-label="Filtrar produções por status" className="flex flex-wrap items-center gap-2">
+        {BUCKET_OPTIONS.map(({ id, label }) => {
+          const count = bucketCounts[id]
           const active = bucket === id
+          const dot =
+            id === 'in_progress'
+              ? 'bg-accent'
+              : id === 'queued'
+                ? 'bg-info'
+                : id === 'needs_review' || id === 'error'
+                  ? 'bg-caution'
+                  : id === 'completed'
+                    ? 'bg-success'
+                    : 'bg-muted-2'
           return (
             <button
               key={id}
               type="button"
-              onClick={() => setBucket(active ? 'all' : id)}
-              className={`flex flex-col rounded-xl border px-3.5 py-2.5 text-left transition-colors ${
+              aria-pressed={active}
+              onClick={() => setBucket(active && id !== 'all' ? 'all' : id)}
+              className={`inline-flex h-9 items-center gap-2 rounded-full border px-3.5 text-body-sm transition-colors ${
                 active
-                  ? 'border-accent/60 bg-accent-subtle/40'
-                  : 'border-border-soft bg-card hover:border-border hover:bg-elevated/60'
+                  ? 'border-accent/60 bg-accent-subtle/50 text-text'
+                  : count > 0 || id === 'all'
+                    ? 'border-border-soft bg-card text-text hover:border-border hover:bg-elevated/60'
+                    : 'border-transparent text-muted-2 hover:text-muted'
               }`}
             >
-              <span className="truncate text-[11px] font-medium text-muted">{label}</span>
-              <span className={`mt-1 text-lg font-semibold tabular-nums ${count > 0 ? color : 'text-muted-2'}`}>
-                {count}
-              </span>
+              {id !== 'all' ? (
+                <span aria-hidden className={`h-1.5 w-1.5 rounded-full ${count > 0 ? dot : 'bg-border-strong'}`} />
+              ) : null}
+              <span>{label}</span>
+              <span className="tabular-nums font-semibold">{count}</span>
             </button>
           )
         })}
@@ -1003,19 +1010,6 @@ export function StudioHubView({
             {artistOptions.map(([id, name]) => (
               <option key={id} value={id}>
                 {name}
-              </option>
-            ))}
-          </select>
-
-          <select
-            aria-label="Filtrar por status"
-            value={bucket}
-            onChange={(e) => setBucket(e.target.value as HubStatusBucket)}
-            className="h-8 min-w-0 max-w-full flex-1 rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text focus:border-accent sm:flex-initial"
-          >
-            {BUCKET_OPTIONS.map((opt) => (
-              <option key={opt.id} value={opt.id}>
-                {opt.label} ({bucketCounts[opt.id]})
               </option>
             ))}
           </select>
