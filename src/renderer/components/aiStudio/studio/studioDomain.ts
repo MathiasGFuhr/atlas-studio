@@ -604,6 +604,20 @@ export function isJobActiveStatus(status: string): boolean {
   )
 }
 
+/**
+ * Geração de imagens no Google Flow (`flow_generate_image`) não exige confirmação manual
+ * de cobrança nem reserva contábil bloqueante na interface.
+ */
+export function requiresManualBillingConfirmation(entry: {
+  status: string
+  toolName: string
+}): boolean {
+  return (
+    entry.status === 'uncertain_needs_reconciliation' &&
+    entry.toolName !== 'flow_generate_image'
+  )
+}
+
 export interface HubRunOccurrenceItem {
   id: string
   timestamp: string

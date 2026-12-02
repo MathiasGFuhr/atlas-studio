@@ -1424,7 +1424,11 @@ export class SceneFrameBatchService {
       if (
         !isFrameApprovedAndValid(latestFrame) &&
         item.status === 'failed' &&
-        (isLegacyArtificialFlowFinancialBlock(item.lastError) || batchHasLegacyFlowBlock)
+        (isLegacyArtificialFlowFinancialBlock(item.lastError) ||
+          batchHasLegacyFlowBlock ||
+          /Job anterior incerto.*reconcilie antes|UNCERTAIN_REMOTE_JOB_NEEDS_RECONCILIATION/i.test(
+            item.lastError ?? '',
+          ))
       ) {
         item.status = 'pending'
         item.lastError = null
@@ -2822,6 +2826,32 @@ export class SceneFrameBatchService {
         item.videoProviderJobId = providerJobId
         item.lastVideoErrorCode = 'FLOW_GENERATION_TIMEOUT_EXISTS_IN_FLOW'
         item.lastVideoError = reconciled.errorMessage
+      } else if (!shouldScheduleRecheck) {
+        // Imagens de frame no Google Flow não exigem confirmação manual de cobrança:
+        // esgotadas as verificações automáticas sem resultado remoto, libera a reserva e reenfileira a cena.
+        aiStudioRepository.updateCostLedgerEntryStatus({
+          requestId: entry.requestId,
+          status: 'released',
+          actualCredits: 0,
+          generatedImagesCount: 0,
+          errorCode: 'FLOW_IMAGE_STALE_RESERVATION_RELEASED',
+          metadataPatch: {
+            autoReleasedAt: nowIso,
+            autoReleasedReason: 'scene_frame_reconciliation_exhausted_unblocked',
+          },
+        })
+        item.status = 'pending'
+        item.providerJobId = null
+        item.lastError = null
+        setItemSnapshot(makeSnapshot('not_found', attempts, null, reconciled.summary))
+        item.updatedAt = nowIso
+        pushActivity(batch, {
+          sceneNumber: sceneNum,
+          sceneId: item.sceneId,
+          phase: 'watchdog_reconciling',
+          message: `Reserva anterior do frame ${item.sceneId} (${providerJobId}) liberada automaticamente sem exigir confirmação manual — cena pronta para gerar novamente.`,
+        })
+        return
       } else {
         item.status = 'failed'
         item.providerJobId = providerJobId
@@ -4248,16 +4278,30 @@ export class SceneFrameBatchService {
               syncAndPersist(true)
               return
             }
-            if (rec.outcome !== 'failed_released' && rec.outcome !== 'not_found_released') {
+            if (
+              rec.outcome !== 'failed_released' &&
+              rec.outcome !== 'not_found_released' &&
+              item.status !== 'pending'
+            ) {
               syncAndPersist(true)
               return
             }
           } else {
-            item.status = 'failed'
-            item.lastError = `Job anterior incerto (${uncertain.requestId}) impede reenvio duplicado; reconcilie antes.`
-            item.updatedAt = new Date().toISOString()
-            syncAndPersist(true)
-            return
+            // Imagens no Google Flow não bloqueiam por reserva contábil órfã sem identificador remoto:
+            // libera a reserva automaticamente e segue com a geração do frame.
+            await withSerializedDbMutation(() => {
+              aiStudioRepository.updateCostLedgerEntryStatus({
+                requestId: uncertain.requestId,
+                status: 'released',
+                actualCredits: 0,
+                generatedImagesCount: 0,
+                errorCode: 'FLOW_IMAGE_STALE_RESERVATION_RELEASED',
+                metadataPatch: {
+                  autoReleasedAt: new Date().toISOString(),
+                  autoReleasedReason: 'scene_frame_orphan_reservation_unblocked',
+                },
+              })
+            })
           }
         }
 

@@ -486,9 +486,9 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     )
     const approvalId = (authRes.data as { approval: { id: string } }).approval.id
 
-    // Simula timeout de transporte após envio -> uncertain_needs_reconciliation
+    // Simula timeout de transporte após envio em vídeo B-roll -> uncertain_needs_reconciliation
     const timeoutRes = await executor.execute(
-      'flow_generate_image',
+      'flow_generate_broll',
       {
         projectId,
         runId,
@@ -504,9 +504,9 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     )
     expect(timeoutRes.status).toBe('retryable_error')
 
-    // Novo disparo para a mesma cena deve ser bloqueado com conflito até reconciliar
+    // Novo disparo de vídeo B-roll para a mesma cena deve ser bloqueado com conflito até reconciliar
     const dupBlocked = await executor.execute(
-      'flow_generate_image',
+      'flow_generate_broll',
       {
         projectId,
         runId,
@@ -522,9 +522,40 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     expect(dupBlocked.status).toBe('conflict')
     expect(dupBlocked.error?.code).toBe('UNCERTAIN_REMOTE_JOB_NEEDS_RECONCILIATION')
 
-    // Outro alvo (cena 4) continua liberado sem bloqueio de autorização legada, enquanto cena 2 segue protegida contra duplicidade
-    const otherSceneOk = await executor.execute(
+    // Já a geração de imagem (`flow_generate_image`) nunca é bloqueada por reserva contábil incerta
+    const imageTimeout = await executor.execute(
       'flow_generate_image',
+      {
+        projectId,
+        runId,
+        requestId: 'img-timeout-req-1',
+        ownerUserId: owner,
+        sceneNumber: 3,
+        estimatedCredits: 0,
+        mockMode: true,
+        simulateTransportTimeoutAfterDispatch: true,
+      },
+      { authenticatedUserId: owner, authVerified: true },
+    )
+    expect(imageTimeout.status).toBe('retryable_error')
+    const imageUnblockedRetry = await executor.execute(
+      'flow_generate_image',
+      {
+        projectId,
+        runId,
+        requestId: 'img-timeout-req-2',
+        ownerUserId: owner,
+        sceneNumber: 3,
+        estimatedCredits: 0,
+        mockMode: true,
+      },
+      { authenticatedUserId: owner, authVerified: true },
+    )
+    expect(imageUnblockedRetry.status).toBe('accepted')
+
+    // Outro alvo (cena 4) continua liberado sem bloqueio de autorização legada, enquanto cena 3 de vídeo segue protegida contra duplicidade
+    const otherSceneOk = await executor.execute(
+      'flow_generate_broll',
       {
         projectId,
         runId,

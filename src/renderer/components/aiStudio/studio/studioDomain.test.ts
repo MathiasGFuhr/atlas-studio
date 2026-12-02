@@ -1,4 +1,8 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+vi.mock('../../../lib/api', () => ({
+  getAtlasApi: () => ({}),
+  isElectronRuntime: () => false,
+}))
 import type {
   AiStudioIpcHubData,
   AiStudioIpcRunSummary,
@@ -26,6 +30,7 @@ import {
   loadHubSortMode,
   mergeHubDataPreservingUnchangedRuns,
   pickProductionThumbnailPath,
+  requiresManualBillingConfirmation,
   resolveEffectiveConceptLock,
   resolveHubRunOccurrences,
   resolveReferenceCardProgress,
@@ -48,6 +53,8 @@ import {
   StudioHubOccurrencePill,
   StudioHubOccurrencesContent,
 } from './StudioHubOccurrencesDrawer'
+import { StudioMediaProductionModule } from './StudioMediaProductionModule'
+import { StudioOverviewModule } from './StudioOverviewModule'
 import { StudioStoryboardPlanningProgress } from './StudioStoryboardPlanningProgress'
 
 function makeBaseNode(
@@ -1845,5 +1852,115 @@ describe('studioDomain — traduções, progresso e filtros do Clipe com IA', ()
     expect(liveRecovering.isActive).toBe(true)
     expect(liveRecovering.tone).toBe('active')
     expect(liveRecovering.headline).toMatch(/Retomando a mesma sessão/i)
+  })
+
+  it('remove confirmação manual contábil para geração de imagem Google Flow na Central de Produção e na Visão Geral', () => {
+    const flowImgEntry1 = {
+      id: 'ledger-img-1',
+      ownerUserId: 'user-1',
+      projectId: 'proj-1',
+      runId: 'run-1',
+      approvalId: 'anchor-1',
+      requestId: 'req-img-1',
+      toolName: 'flow_generate_image',
+      sceneNumber: null,
+      referenceId: 'ref-1',
+      generatedImagesCount: 1,
+      generatedVideosCount: 0,
+      comfyJobsCount: 0,
+      providerQuotedCredits: 0,
+      metadata: undefined,
+      isMock: false,
+      reservedCredits: 0,
+      reservedUsd: 0,
+      actualCredits: null,
+      actualUsd: null,
+      status: 'uncertain_needs_reconciliation' as const,
+      providerJobId: null,
+      errorCode: 'SUBMIT_TRANSPORT_TIMEOUT',
+      reconciliationNote: null,
+      createdAt: '2026-12-02T05:00:00.000Z',
+      updatedAt: '2026-12-02T05:00:00.000Z',
+    }
+    const flowImgEntry2 = { ...flowImgEntry1, id: 'ledger-img-2', requestId: 'req-img-2', referenceId: 'ref-2' }
+    const runpodEntry = {
+      ...flowImgEntry1,
+      id: 'ledger-runpod-1',
+      requestId: 'req-runpod-1',
+      toolName: 'comfy_generate_lipsync',
+      referenceId: null,
+      sceneNumber: 3,
+      reservedUsd: 0.45,
+    }
+
+    expect(requiresManualBillingConfirmation(flowImgEntry1)).toBe(false)
+    expect(requiresManualBillingConfirmation(runpodEntry)).toBe(true)
+
+    const snapWithOnlyFlowImages = makeSnapshot({
+      costLedger: [flowImgEntry1, flowImgEntry2],
+      consumptionSummary: {
+        flowBalanceCredits: 1000,
+        flowCreditsConsumed: 0,
+        flowCreditsConfirmedAtlas: 0,
+        flowCreditsEstimatedAtlas: 0,
+        flowUnattributedBalanceDelta: 0,
+        flowOperationsWithUnknownCost: 0,
+        flowCreditsReserved: 0,
+        flowUpscaleCredits: 0,
+        imagesGeneratedCount: 2,
+        videosGeneratedCount: 0,
+        comfyJobsCount: 0,
+        regenerationsCount: 0,
+        gpuSecondsTotal: 0,
+        runpodUsdConsumed: 0,
+        runpodUsdReserved: 0,
+        uncertainJobsCount: 2,
+        legacyAuditApprovalsCount: 0,
+      },
+    })
+
+    const productionHtml = renderToStaticMarkup(
+      createElement(StudioMediaProductionModule, {
+        snapshot: snapWithOnlyFlowImages,
+        providersHealth: null,
+        onSnapshotChange: () => {},
+        onNavigateModule: () => {},
+        onNotify: () => {},
+        onRefreshProviders: async () => {},
+      }),
+    )
+    expect(productionHtml).not.toContain('Operações aguardando confirmação')
+    expect(productionHtml).not.toContain('liberar a reserva contábil')
+    expect(productionHtml).not.toContain('Não foi cobrada')
+    expect(productionHtml).not.toContain('Confirmar cobrança')
+
+    const overviewHtml = renderToStaticMarkup(
+      createElement(StudioOverviewModule, {
+        snapshot: snapWithOnlyFlowImages,
+        providersHealth: null,
+        onNavigateModule: () => {},
+        onSnapshotChange: () => {},
+        onNotify: () => {},
+        onRefreshProviders: async () => {},
+      }),
+    )
+    expect(overviewHtml).not.toContain('aguardando confirmação de status na Central de Produção')
+
+    // Operações externas não-imagem (ex.: RunPod) continuam visíveis sem incluir flow_generate_image
+    const snapWithMixed = makeSnapshot({
+      costLedger: [flowImgEntry1, runpodEntry],
+    })
+    const mixedHtml = renderToStaticMarkup(
+      createElement(StudioMediaProductionModule, {
+        snapshot: snapWithMixed,
+        providersHealth: null,
+        onSnapshotChange: () => {},
+        onNavigateModule: () => {},
+        onNotify: () => {},
+        onRefreshProviders: async () => {},
+      }),
+    )
+    expect(mixedHtml).toContain('Operações aguardando confirmação (1)')
+    expect(mixedHtml).not.toContain('Geração de imagem (Google Flow)')
   })
 })

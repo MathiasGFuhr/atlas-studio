@@ -500,6 +500,28 @@ export class ReferenceBatchService {
       mutated = true
     }
 
+    // Libera referências previamente marcadas como falhas por bloqueio contábil de reserva incerta em imagem Flow
+    const staleUncertainClearNow = new Date().toISOString()
+    for (const refId of batch.orderedRefIds) {
+      const item = batch.items[refId]
+      if (!item) continue
+      const node = graph?.nodes[refId]
+      if (node?.status === 'approved' || item.status === 'approved') continue
+      if (
+        item.status === 'failed' &&
+        /Job anterior incerto.*reconcilie antes|UNCERTAIN_REMOTE_JOB_NEEDS_RECONCILIATION/i.test(
+          item.lastError ?? '',
+        )
+      ) {
+        item.status = 'pending'
+        item.pipelineStage = item.pendingReconcileRequestId ? 'reconciling' : 'queued'
+        item.lastError = null
+        item.lastFailureCategory = null
+        item.updatedAt = staleUncertainClearNow
+        mutated = true
+      }
+    }
+
     // Sincronizar contadores e status de nós aprovados/rejeitados manualmente na interface
     const beforeSnapshot = JSON.stringify({
       approved: batch.approvedCount,
@@ -1624,13 +1646,21 @@ export class ReferenceBatchService {
             : null
       if (!reconcileRequestId && pendingReconcileId) targetItem.pendingReconcileRequestId = null
       if (uncertain && !reconcileRequestId) {
-        targetItem.status = 'failed'
-        targetItem.pipelineStage = 'failed'
-        targetItem.lastError = `Job anterior incerto (${uncertain.requestId}) sem identificador remoto impede reenvio duplicado; reconcilie antes.`
-        targetItem.lastFailureCategory = 'remote_result_uncertain'
-        targetItem.updatedAt = new Date().toISOString()
-        this.persistAndNotify(batch, graphRec.graph)
-        return
+        // Geração de imagens no Google Flow não bloqueia por reserva contábil órfã sem identificador remoto:
+        // libera automaticamente a reserva obsoleta e prossegue normalmente com a criação da imagem.
+        await withSerializedDbMutation(() => {
+          aiStudioRepository.updateCostLedgerEntryStatus({
+            requestId: uncertain.requestId,
+            status: 'released',
+            actualCredits: 0,
+            generatedImagesCount: 0,
+            errorCode: 'FLOW_IMAGE_STALE_RESERVATION_RELEASED',
+            metadataPatch: {
+              autoReleasedAt: new Date().toISOString(),
+              autoReleasedReason: 'reference_batch_orphan_reservation_unblocked',
+            },
+          })
+        })
       }
 
       const run = aiStudioRepository.getRun(runId)!
@@ -1854,11 +1884,34 @@ export class ReferenceBatchService {
         }
 
         if (cls.requiresReconciliation) {
-          // Resultado remoto incerto (timeout após envio, transporte, download): reconciliar com o MESMO requestId.
+          // Resultado remoto incerto (timeout após envio, transporte, download):
+          // - Em falha de download (mídia já confirmada) ou primeira checagem de timeout, reconcilia com o MESMO requestId.
+          // - Se o provedor já confirmou ausência de mídia (`FLOW_REMOTE_RESULT_UNCERTAIN`) ou o recheck não-download
+          //   se esgotou, libera automaticamente a reserva da imagem para não travar a criação aguardando confirmação manual.
           targetItem.failureKind = 'infrastructure'
           targetItem.infraRetries = (targetItem.infraRetries ?? 0) + 1
-          targetItem.pendingReconcileRequestId = requestId
-          targetItem.pipelineStage = 'reconciling'
+          const shouldReleaseStaleImageReservation = errCode === 'FLOW_REMOTE_RESULT_UNCERTAIN'
+          if (shouldReleaseStaleImageReservation) {
+            await withSerializedDbMutation(() => {
+              aiStudioRepository.updateCostLedgerEntryStatus({
+                requestId,
+                status: 'released',
+                actualCredits: 0,
+                generatedImagesCount: 0,
+                errorCode: 'FLOW_IMAGE_STALE_RESERVATION_RELEASED',
+                metadataPatch: {
+                  autoReleasedAt: new Date().toISOString(),
+                  autoReleasedReason: `reference_batch_${errCode.toLowerCase()}_unblocked`,
+                },
+              })
+            })
+            targetItem.pendingReconcileRequestId = null
+            targetItem.providerJobId = null
+            targetItem.pipelineStage = 'queued'
+          } else {
+            targetItem.pendingReconcileRequestId = requestId
+            targetItem.pipelineStage = 'reconciling'
+          }
           const waitMs = this.retryDelayMs(cls.category, targetItem.infraRetries)
           targetItem.nextAttemptAt = new Date(Date.now() + waitMs).toISOString()
           targetItem.status = 'pending'
@@ -1868,7 +1921,9 @@ export class ReferenceBatchService {
             refId: nextRefId,
             label: targetNode.label,
             phase: 'generating',
-            message: `${cls.userLabel} (${errCode}); verificação automática em ${Math.round(waitMs / 1000)}s sem novo envio.`,
+            message: shouldReleaseStaleImageReservation
+              ? `${cls.userLabel} (${errCode}); reserva liberada automaticamente para nova geração em ${Math.round(waitMs / 1000)}s.`
+              : `${cls.userLabel} (${errCode}); verificação automática em ${Math.round(waitMs / 1000)}s sem novo envio.`,
           })
           this.persistAndNotify(batch, freshGraphAfterGen)
           return

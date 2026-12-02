@@ -39,6 +39,7 @@ import {
   formatLtxPresetShortLabel,
   formatTimecode,
   isJobActiveStatus,
+  requiresManualBillingConfirmation,
   resolveSceneCardProgress,
   resolveSceneFrameStatusUi,
   resolveSceneVideoStatusUi,
@@ -154,7 +155,7 @@ export function StudioMediaProductionModule({
     sceneVms.filter((s) => Boolean(s.latestVideo)).length
 
   const uncertainEntries = useMemo(
-    () => snapshot.costLedger.filter((e) => e.status === 'uncertain_needs_reconciliation'),
+    () => snapshot.costLedger.filter(requiresManualBillingConfirmation),
     [snapshot.costLedger],
   )
 

@@ -1128,7 +1128,15 @@ describe('Otimização da Geração de Imagens no Google Flow (3 vagas globais +
     const origAcquire = governor.acquire.bind(governor)
     governor.acquire = (req) => {
       if (governor.getCapacity() === 1) sawReducedCapacity = true
-      return origAcquire(req)
+      return origAcquire(req).then((lease) => {
+        if (governor.getCapacity() === 1) sawReducedCapacity = true
+        const origRelease = lease.release.bind(lease)
+        lease.release = (outcome) => {
+          origRelease(outcome)
+          if (governor.getCapacity() === 1) sawReducedCapacity = true
+        }
+        return lease
+      })
     }
 
     const qcService: SceneFrameVisualQcEvaluator = {
@@ -1211,5 +1219,254 @@ describe('Otimização da Geração de Imagens no Google Flow (3 vagas globais +
     expect(sawReducedCapacity).toBe(true)
     expect(governor.getSnapshot().metrics.transientFailures).toBeGreaterThanOrEqual(1)
     expect(governor.getCapacity()).toBe(3)
+  }, 25_000)
+
+  it('Reservas incertas de flow_generate_image (0 créd.) não bloqueiam referências, frames de cena nem geração manual e não interferem entre alvos', async () => {
+    const mock = createTimedMockFlowProvider({
+      maxConcurrency: 3,
+      genMs: 40,
+      providerDownloadMs: 15,
+      atlasDownloadMs: 10,
+    })
+    const governor = new FlowDispatchGovernor({ minCapacity: 1, maxCapacity: 3, initialCapacity: 3 })
+    const flowRefService = new FlowReferenceGenerationService({
+      provider: mock.provider as never,
+      pollIntervalMs: 10,
+      maxPollTimeoutMs: 10_000,
+      verifyDomSelectorsOnStart: false,
+      serviceManager: {
+        isHealthy: async () => true,
+        ensureStarted: async () => ({ started: false, alreadyRunning: true, installDir: null, logPath: null }),
+      },
+    })
+    const flowSceneService = new FlowSceneAndBrollService({
+      provider: mock.provider as never,
+      pollIntervalMs: 10,
+      maxPollTimeoutMs: 10_000,
+      verifyDomSelectorsOnStart: false,
+      serviceManager: {
+        isHealthy: async () => true,
+        ensureStarted: async () => ({ started: false, alreadyRunning: true, installDir: null, logPath: null }),
+      },
+    })
+    const executor = new AtlasToolsExecutor({ flowRefService, flowSceneService })
+
+    // 1. Seed produção de referências + 2 reservas órfãs de flow_generate_image em uncertain_needs_reconciliation (sem providerJobId)
+    const refProd = seedProductionForReferences({
+      rootDir: path.join(tempRoot, 'unblocked-refs'),
+      owner,
+      label: 'NoBlockRefs',
+      flowProjectId: 'flow-noblock-refs',
+      referenceImageModel: 'Nano Banana 2.1',
+      refIds: ['ref-look-1', 'ref-look-2', 'ref-look-3'],
+    })
+    const refAnchor = aiStudioRepository.ensureRunExecutionLedgerAnchor({
+      ownerUserId: owner,
+      projectId: refProd.projectId,
+      runId: refProd.runId,
+    })
+    aiStudioRepository.reserveCostLedgerEntry({
+      ownerUserId: owner,
+      projectId: refProd.projectId,
+      runId: refProd.runId,
+      approvalId: refAnchor.id,
+      requestId: 'stale-ref-uncertain-1',
+      toolName: 'flow_generate_image',
+      referenceId: 'ref-look-1',
+      sceneNumber: null,
+      isMock: false,
+      reservedCredits: 0,
+      reservedUsd: 0,
+      generatedImagesCount: 1,
+      initialStatus: 'uncertain_needs_reconciliation',
+      providerJobId: null,
+      errorCode: 'SUBMIT_TRANSPORT_TIMEOUT',
+    })
+    aiStudioRepository.reserveCostLedgerEntry({
+      ownerUserId: owner,
+      projectId: refProd.projectId,
+      runId: refProd.runId,
+      approvalId: refAnchor.id,
+      requestId: 'stale-scene-uncertain-2',
+      toolName: 'flow_generate_image',
+      referenceId: null,
+      sceneNumber: 1,
+      isMock: false,
+      reservedCredits: 0,
+      reservedUsd: 0,
+      generatedImagesCount: 1,
+      initialStatus: 'uncertain_needs_reconciliation',
+      providerJobId: null,
+      errorCode: 'SUBMIT_TRANSPORT_TIMEOUT',
+    })
+
+    // Verifica que findBlockingUncertainJob não cruza referência com cena nem cena com referência
+    expect(
+      aiStudioRepository.findBlockingUncertainJob({
+        runId: refProd.runId,
+        toolName: 'flow_generate_image',
+        referenceId: 'ref-look-2',
+      }),
+    ).toBeNull()
+    expect(
+      aiStudioRepository.findBlockingUncertainJob({
+        runId: refProd.runId,
+        toolName: 'flow_generate_image',
+        sceneNumber: 2,
+      }),
+    ).toBeNull()
+
+    // consumptionSummary não conta flow_generate_image em uncertainJobsCount
+    const refSummaryBefore = aiStudioRepository.getRunConsumptionSummary(refProd.runId)
+    expect(refSummaryBefore.uncertainJobsCount).toBe(0)
+
+    const refOrchestrator = new AiStudioProductionOrchestrator({
+      executor,
+      flowModelsProbeProvider: mock.provider as never,
+      flowGovernor: governor,
+      visualQcService: {
+        async evaluateReferenceImage(inp) {
+          return {
+            report: {
+              inspectedAt: new Date().toISOString(),
+              inspectedVersion: inp.node.currentVersion,
+              inspectedSha256: inp.generatedSha256,
+              decision: 'approved',
+              overallScore: 95,
+              summary: 'OK',
+              rejectionReasons: [],
+              checkedCriteria: [],
+              inspectedBy: 'antigravity_multimodal_qc',
+              attemptNumber: inp.attemptNumber,
+            },
+            correctedPrompt: null,
+          }
+        },
+      },
+    })
+
+    await refOrchestrator.startReferenceBatch(refProd.runId, owner, { approvalMode: 'autonomous' })
+    await waitForCondition(
+      () => aiStudioRepository.getLatestReferenceBatchByRun(refProd.runId, owner)?.status === 'completed',
+      15_000,
+    )
+    expect(aiStudioRepository.getLatestReferenceBatchByRun(refProd.runId, owner)?.approvedCount).toBe(3)
+    expect(aiStudioRepository.getCostLedgerByRequestId('stale-ref-uncertain-1')?.status).toBe('released')
+
+    // 2. Seed produção de frames de cena com reserva órfã de flow_generate_image sem providerJobId
+    const sceneProd = seedProductionForScenes({
+      rootDir: path.join(tempRoot, 'unblocked-scenes'),
+      owner,
+      label: 'NoBlockScenes',
+      flowProjectId: 'flow-noblock-scenes',
+      sceneImageModel: 'Nano Banana 2.1',
+      sceneCount: 2,
+    })
+    const sceneAnchor = aiStudioRepository.ensureRunExecutionLedgerAnchor({
+      ownerUserId: owner,
+      projectId: sceneProd.projectId,
+      runId: sceneProd.runId,
+    })
+    aiStudioRepository.reserveCostLedgerEntry({
+      ownerUserId: owner,
+      projectId: sceneProd.projectId,
+      runId: sceneProd.runId,
+      approvalId: sceneAnchor.id,
+      requestId: 'stale-frame-uncertain-1',
+      toolName: 'flow_generate_image',
+      sceneNumber: 1,
+      referenceId: null,
+      isMock: false,
+      reservedCredits: 0,
+      reservedUsd: 0,
+      generatedImagesCount: 1,
+      initialStatus: 'uncertain_needs_reconciliation',
+      providerJobId: null,
+      errorCode: 'SUBMIT_TRANSPORT_TIMEOUT',
+    })
+
+    const orchestrator = new AiStudioProductionOrchestrator({
+      executor,
+      flowModelsProbeProvider: mock.provider as never,
+      flowGovernor: governor,
+      sceneFrameQcService: {
+        async evaluateSceneFrameImage(inp) {
+          return {
+            report: {
+              inspectedAt: new Date().toISOString(),
+              sceneId: inp.sceneId,
+              sceneNumber: inp.sceneNumber,
+              sceneCategory: inp.sceneCategory,
+              inspectedVersion: inp.version,
+              inspectedSha256: inp.generatedSha256,
+              decision: 'approved',
+              overallScore: 95,
+              artistDecharacterized: false,
+              blocksLtx25: false,
+              summary: 'OK',
+              rejectionReasons: [],
+              checkedCriteria: [],
+              recommendedPromptPatch: null,
+              inspectedBy: 'antigravity_multimodal_scene_qc',
+              comparedReferences: [],
+            },
+            correctedPrompt: null,
+          }
+        },
+      },
+      sceneFrameInterSceneDelayMs: 0,
+    })
+
+    // reconcileStaleGeneratingRun não força failed por causa de flow_generate_image incerto
+    aiStudioRepository.updateRunStatus(sceneProd.runId, {
+      status: 'producing',
+      productionState: 'generating_references',
+      lastCheckpointStep: 'executing_reference_image',
+      errorMessage: null,
+    })
+    const snapRecovered = orchestrator.getWorkspaceSnapshot(sceneProd.runId, owner)
+    expect(snapRecovered.run.productionState).not.toBe('failed')
+    expect(snapRecovered.consumptionSummary?.uncertainJobsCount).toBe(0)
+
+    await orchestrator.startSceneFrameBatch(sceneProd.runId, owner, {
+      approvalMode: 'autonomous',
+      autoChainBrollVideos: false,
+    })
+    await waitForCondition(
+      () => aiStudioRepository.getLatestSceneFrameBatchByRun(sceneProd.runId, owner)?.status === 'completed',
+      15_000,
+    )
+    expect(aiStudioRepository.getLatestSceneFrameBatchByRun(sceneProd.runId, owner)?.approvedCount).toBe(2)
+    expect(aiStudioRepository.getCostLedgerByRequestId('stale-frame-uncertain-1')?.status).toBe('released')
+
+    // 3. Geração manual (`enqueueManualGeneration`) também não lança erro por reserva incerta de flow_generate_image
+    aiStudioRepository.reserveCostLedgerEntry({
+      ownerUserId: owner,
+      projectId: sceneProd.projectId,
+      runId: sceneProd.runId,
+      approvalId: sceneAnchor.id,
+      requestId: 'stale-manual-frame-uncertain',
+      toolName: 'flow_generate_image',
+      sceneNumber: 2,
+      referenceId: null,
+      isMock: false,
+      reservedCredits: 0,
+      reservedUsd: 0,
+      generatedImagesCount: 1,
+      initialStatus: 'uncertain_needs_reconciliation',
+      providerJobId: null,
+    })
+    const manualRes = await orchestrator.enqueueGeneration(sceneProd.runId, owner, {
+      kind: 'scene_frame',
+      sceneNumber: 2,
+      mockMode: true,
+    })
+    expect(manualRes.requestId).toBeTruthy()
+    expect(aiStudioRepository.getCostLedgerByRequestId('stale-manual-frame-uncertain')?.status).toBe('released')
+    await waitForCondition(() => {
+      const snap = orchestrator.getWorkspaceSnapshot(sceneProd.runId, owner)
+      const job = snap.asyncJobs.find((j) => j.jobId === manualRes.queuedTaskId)
+      return Boolean(job && (job.status === 'completed' || job.status === 'failed'))
+    }, 5_000)
   }, 25_000)
 })

@@ -1533,7 +1533,11 @@ export class AiStudioProductionOrchestrator {
     if (hasActiveDbJob) return run
 
     const costEntries = aiStudioRepository.listCostLedgerByRun(run.id)
-    const uncertainEntry = costEntries.find((c) => c.status === 'uncertain_needs_reconciliation')
+    const uncertainEntry = costEntries.find(
+      (c) =>
+        c.status === 'uncertain_needs_reconciliation' &&
+        c.toolName !== 'flow_generate_image',
+    )
     const latestFailedJob = [...asyncJobs].reverse().find((j) => j.status === 'failed')
     const hasGraph = Boolean(aiStudioRepository.getVisualDependencyGraph(run.id, ownerUserId))
     const hasBible = Boolean(aiStudioRepository.getLatestVisualBible(run.id))
@@ -5816,7 +5820,28 @@ export class AiStudioProductionOrchestrator {
     })
     let reconcileRequestId: string | null = null
     if (blockingUncertain) {
-      if (blockingUncertain.providerJobId?.trim()) {
+      if (toolName === 'flow_generate_image') {
+        if (
+          blockingUncertain.providerJobId?.trim() &&
+          blockingUncertain.errorCode !== 'FLOW_REMOTE_RESULT_UNCERTAIN'
+        ) {
+          // Reconciliar com o MESMO requestId para baixar mídia já concluída sem duplicar pedido.
+          reconcileRequestId = blockingUncertain.requestId
+        } else {
+          // Imagens no Google Flow não exigem confirmação manual de cobrança: libera reserva órfã e segue gerando.
+          aiStudioRepository.updateCostLedgerEntryStatus({
+            requestId: blockingUncertain.requestId,
+            status: 'released',
+            actualCredits: 0,
+            generatedImagesCount: 0,
+            errorCode: 'FLOW_IMAGE_STALE_RESERVATION_RELEASED',
+            metadataPatch: {
+              autoReleasedAt: new Date().toISOString(),
+              autoReleasedReason: 'manual_flow_image_generation_unblocked',
+            },
+          })
+        }
+      } else if (blockingUncertain.providerJobId?.trim()) {
         // Reconciliar com o MESMO requestId em vez de bloquear cegamente ou duplicar pedido.
         reconcileRequestId = blockingUncertain.requestId
       } else {

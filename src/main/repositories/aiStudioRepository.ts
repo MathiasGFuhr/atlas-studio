@@ -1656,7 +1656,10 @@ export const aiStudioRepository = {
         flowCreditsReserved += credits
         runpodUsdReserved += usd
       }
-      if (entry.status === 'uncertain_needs_reconciliation') {
+      if (
+        entry.status === 'uncertain_needs_reconciliation' &&
+        entry.toolName !== 'flow_generate_image'
+      ) {
         uncertainJobsCount += 1
       }
 
@@ -1943,15 +1946,34 @@ export const aiStudioRepository = {
          WHERE run_id = ? AND tool_name = ? AND status = 'uncertain_needs_reconciliation'`,
       )
       .all(input.runId.trim(), input.toolName.trim()) as Array<Record<string, unknown>>
+    const wantedRefId = input.referenceId?.trim() || null
+    const wantedScene = input.sceneNumber ?? null
     for (const r of rows) {
       const entry = mapCostLedgerRow(r)
-      if (input.referenceId?.trim() && entry.referenceId?.trim()) {
-        if (entry.referenceId.trim() === input.referenceId.trim()) return entry
-        continue
-      }
-      if (input.sceneNumber == null || entry.sceneNumber == null || entry.sceneNumber === input.sceneNumber) {
+      const entryRefId = entry.referenceId?.trim() || null
+      const entryScene = entry.sceneNumber ?? null
+
+      // Alvo específico de referência: nunca deve ser bloqueado por uma cena de storyboard (nem por outra referência).
+      if (wantedRefId) {
+        if (entryRefId) {
+          if (entryRefId === wantedRefId) return entry
+          continue
+        }
+        if (entryScene != null) continue
         return entry
       }
+
+      // Alvo específico de cena: nunca deve ser bloqueado por uma referência visual (nem por outra cena).
+      if (wantedScene != null) {
+        if (entryScene != null) {
+          if (entryScene === wantedScene) return entry
+          continue
+        }
+        if (entryRefId) continue
+        return entry
+      }
+
+      return entry
     }
     return null
   },

@@ -546,20 +546,20 @@ describe('Simplificação Global — Remoção de Tetos Financeiros, Telemetria 
     })
     expect(continuousRes.status).toBe('ok')
 
-    // 4. Proteção anti-duplicidade preservada: job incerto pendente bloqueia nova submissão até reconciliar!
+    // 4. Imagens no Google Flow (`flow_generate_image`) NÃO exigem confirmação manual de cobrança nem bloqueiam novas imagens por reserva contábil
     aiStudioRepository.reserveCostLedgerEntry({
-      requestId: 'uncertain-job-1',
+      requestId: 'uncertain-image-job-1',
       ownerUserId: owner,
       projectId: proj.id,
       runId: run.id,
       toolName: 'flow_generate_image',
       isMock: false,
-      reservedCredits: 5,
+      reservedCredits: 0,
       reservedUsd: 0,
       generatedImagesCount: 1,
     })
     aiStudioRepository.updateCostLedgerEntryStatus({
-      requestId: 'uncertain-job-1',
+      requestId: 'uncertain-image-job-1',
       status: 'uncertain_needs_reconciliation',
     })
 
@@ -569,33 +569,81 @@ describe('Simplificação Global — Remoção de Tetos Financeiros, Telemetria 
         provider: mockProv as never,
       }),
     })
-    const dupBlocked = await executor.execute(
+    const imageUnblocked = await executor.execute(
       'flow_generate_image',
       {
         projectId: proj.id,
         runId: run.id,
         ownerUserId: owner,
-        requestId: 'uncapped-req-after-uncertain',
+        requestId: 'uncapped-req-after-uncertain-image',
         referenceId: 'ref-01-cantor',
-        prompt: 'Editorial portrait of the singer in warm wood room, natural light, 35mm film.',
+        payload: {
+          prompt: 'Editorial portrait of the singer in warm wood room, natural light, 35mm film.',
+          imageModel: 'Nano Banana Pro',
+        },
+      },
+      { authenticatedUserId: owner, authVerified: true },
+    )
+    expect(imageUnblocked.status).toBe('ok')
+    expect(aiStudioRepository.getCostLedgerByRequestId('uncertain-image-job-1')?.status).toBe('released')
+
+    // 4B. Ferramentas pagas de vídeo/GPU (ex.: flow_generate_broll) preservam proteção anti-duplicidade + contagem de reconciliação
+    aiStudioRepository.reserveCostLedgerEntry({
+      requestId: 'uncertain-broll-job-1',
+      ownerUserId: owner,
+      projectId: proj.id,
+      runId: run.id,
+      toolName: 'flow_generate_broll',
+      sceneNumber: 2,
+      isMock: false,
+      reservedCredits: 10,
+      reservedUsd: 0,
+      generatedVideosCount: 1,
+    })
+    aiStudioRepository.updateCostLedgerEntryStatus({
+      requestId: 'uncertain-broll-job-1',
+      status: 'uncertain_needs_reconciliation',
+    })
+    const dupBlocked = await executor.execute(
+      'flow_generate_broll',
+      {
+        projectId: proj.id,
+        runId: run.id,
+        ownerUserId: owner,
+        requestId: 'uncapped-broll-after-uncertain',
+        sceneNumber: 2,
+        mockMode: true,
       },
       { authenticatedUserId: owner, authVerified: true },
     )
     expect(dupBlocked.status).toBe('conflict')
     expect(dupBlocked.error?.code).toBe('UNCERTAIN_REMOTE_JOB_NEEDS_RECONCILIATION')
 
-    // 5. Snapshot do Orquestrador expõe consumptionSummary + Hub expõe consumption (1 confirmado + 1 incerto = 2 imagens)
+    // 5. Snapshot do Orquestrador expõe consumptionSummary + Hub expõe consumption (4 imagens confirmadas; uncertainJobsCount conta só o B-roll, nunca flow_generate_image)
+    aiStudioRepository.reserveCostLedgerEntry({
+      requestId: 'uncertain-image-hidden-from-ui',
+      ownerUserId: owner,
+      projectId: proj.id,
+      runId: run.id,
+      toolName: 'flow_generate_image',
+      referenceId: 'ref-02-cenario',
+      isMock: false,
+      reservedCredits: 0,
+      reservedUsd: 0,
+      generatedImagesCount: 1,
+      initialStatus: 'uncertain_needs_reconciliation',
+    })
     const orch = new AiStudioProductionOrchestrator({
       executor,
       flowModelsProbeProvider: mockProv as never,
     })
     const snap = orch.getWorkspaceSnapshot(run.id, owner)
     expect(snap.consumptionSummary).toBeDefined()
-    expect(snap.consumptionSummary?.imagesGeneratedCount).toBe(4)
+    expect(snap.consumptionSummary?.imagesGeneratedCount).toBe(5)
     expect(snap.consumptionSummary?.uncertainJobsCount).toBe(1)
     const hub = orch.listHubData(owner)
     const hubRun = hub.runs.find((r) => r.run.id === run.id)
-    expect(hubRun?.consumption?.imagesGeneratedCount).toBe(4)
+    expect(hubRun?.consumption?.imagesGeneratedCount).toBe(5)
 
     // 6. Erro legado de teto local (ex.: BUDGET_CREDITS_EXCEEDED anterior à simplificação) é reconciliado automaticamente
     aiStudioRepository.updateRunStatus(run.id, {
@@ -607,6 +655,6 @@ describe('Simplificação Global — Remoção de Tetos Financeiros, Telemetria 
     const healedSnap = orch.getWorkspaceSnapshot(run.id, owner)
     expect(healedSnap.run.errorMessage).toBeNull()
     expect(healedSnap.run.productionState).not.toBe('failed')
-    expect(healedSnap.consumptionSummary?.imagesGeneratedCount).toBe(4)
+    expect(healedSnap.consumptionSummary?.imagesGeneratedCount).toBe(5)
   })
 })

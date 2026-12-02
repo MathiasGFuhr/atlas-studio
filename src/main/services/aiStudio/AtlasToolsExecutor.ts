@@ -3353,8 +3353,9 @@ export class AtlasToolsExecutor {
       (typeof input.payload?.referenceId === 'string' ? input.payload.referenceId.trim() : '') ||
       null
 
-    // Impede cobrança duplicada se uma tentativa anterior na mesma cena/referência/ferramenta ficou incerta por timeout
-    // (Exceto quando a MESMA requestId em voo é reexecutada para reconciliar/recuperar automaticamente o job sem reenviar!)
+    // Impede cobrança duplicada em operações pagas de vídeo/GPU quando uma tentativa anterior ficou incerta.
+    // Geração de imagem no Google Flow (`flow_generate_image`) não exige confirmação manual de cobrança nem
+    // bloqueia novas imagens por reserva contábil; libera automaticamente eventuais reservas órfãs sem providerJobId.
     const uncertain = aiStudioRepository.findBlockingUncertainJob({
       runId: input.runId,
       toolName,
@@ -3362,14 +3363,30 @@ export class AtlasToolsExecutor {
       referenceId: resolvedRefId,
     })
     if (uncertain && uncertain.requestId !== input.requestId) {
-      return {
-        status: 'conflict',
-        requestId: input.requestId,
-        error: {
-          code: 'UNCERTAIN_REMOTE_JOB_NEEDS_RECONCILIATION',
-          message: `Existe envio anterior com estado incerto (${uncertain.requestId}) para "${toolName}". Execute reconcile_external_job antes de reenviar para evitar cobrança duplicada.`,
-        },
-        data: { blockingRequestId: uncertain.requestId },
+      if (toolName === 'flow_generate_image') {
+        if (!uncertain.providerJobId?.trim()) {
+          aiStudioRepository.updateCostLedgerEntryStatus({
+            requestId: uncertain.requestId,
+            status: 'released',
+            actualCredits: 0,
+            generatedImagesCount: 0,
+            errorCode: 'FLOW_IMAGE_STALE_RESERVATION_RELEASED',
+            metadataPatch: {
+              autoReleasedAt: new Date().toISOString(),
+              autoReleasedReason: 'flow_generate_image_no_manual_billing_confirmation',
+            },
+          })
+        }
+      } else {
+        return {
+          status: 'conflict',
+          requestId: input.requestId,
+          error: {
+            code: 'UNCERTAIN_REMOTE_JOB_NEEDS_RECONCILIATION',
+            message: `Existe envio anterior com estado incerto (${uncertain.requestId}) para "${toolName}". Execute reconcile_external_job antes de reenviar para evitar cobrança duplicada.`,
+          },
+          data: { blockingRequestId: uncertain.requestId },
+        }
       }
     }
 

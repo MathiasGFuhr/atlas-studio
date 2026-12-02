@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   Activity,
   AlertTriangle,
@@ -31,6 +31,7 @@ import {
   formatCredits,
   formatDurationHuman,
   formatUsd,
+  requiresManualBillingConfirmation,
   translateFinalizationMode,
   translateLiveActivity,
   type StudioModuleId,
@@ -123,7 +124,10 @@ export function StudioOverviewModule({
 
   const rejectedFrames = sceneVms.filter((s) => s.frameStatus === 'rejected')
   const failedJobs = snapshot.asyncJobs.filter((j) => j.status === 'failed').slice(0, 4)
-  const uncertainCount = snapshot.consumptionSummary?.uncertainJobsCount ?? 0
+  const uncertainCount = useMemo(
+    () => snapshot.costLedger.filter(requiresManualBillingConfirmation).length,
+    [snapshot.costLedger],
+  )
   const isConceptsActivelyProcessing = Boolean(
     snapshot.activeOperations?.some((op) => op.kind === 'creative_concepts' && op.status === 'running'),
   )
