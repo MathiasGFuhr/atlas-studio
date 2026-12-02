@@ -148,6 +148,19 @@ Removido o painel **"Orçamento e controle de custos desta produção"** da Vis�
 
 **Validação local:** `npm.cmd run typecheck` (Node, web e extensão) com 0 erros; 12 suítes pertinentes (**99/99 testes aprovados**, 0 falhas), incluindo novos testes reais contra módulos do FlowPilot 0.1.5 validando download direto `=s0` sem viewer/saldo, fallback com `bringToFront()` sem falso mismatch de ID e pool não bloqueante de `type: "download"` (`flowPilotConcurrencyPatch.test.ts`, `FlowPilotHttpProvider.test.ts`, `FlowPilotServiceManager.test.ts`, `imageGenerationConcurrencyOptimization.test.ts`, `poc4bPrepAndAsyncStability.test.ts`, `flowPipelineResilienceAndLatency.test.ts`, `flowResilienceAndRecovery.test.ts`, `flowFactoryHardening.test.ts`, `aiStudioReferenceBatchEtapa4C.test.ts`, `aiStudioSceneFrameBatch.test.ts`, `flowCompatEngine.test.ts`, `flowSimplification.test.ts`).
 
+## PoC Whisper + FFmpeg 8 (`af_whisper`) — Diagnóstico e Benchmark Comparativo · 2 de dezembro de 2026
+
+**Diagnóstico do ambiente e motor atual:** a produção utiliza `faster-whisper 1.2.1` (Python `3.12.10` + CTranslate2 `4.8.5` `int8` CPU + PyAV `19.0.2` + NumPy `2.5.4`) com isolamento vocal STFT DSP, timestamps DTW por palavra e alinhamento fonético em `lyricAlignment.ts` + QC em `musicQualityControl.ts`; o FFmpeg empacotado (`ffmpeg-static`) é `6.1.1-essentials` sem filtro `whisper` e sem `demucs`/`torch`/GPU no host (Intel i5-7500 4C/4T, 16 GB RAM).
+
+**Prova de conceito isolada (`whisperFfmpeg8Poc.ts`, `whisperFfmpeg8Poc.test.ts`, `scripts/poc-whisper-ffmpeg8-benchmark.mjs`):** preparado runtime isolado **FFmpeg `8.1.1-full_build`** (`--enable-whisper`, sem alterar `ffmpeg-static` nem PATH global) + modelos GGML multilíngues (`base`, `small-q5_1`, `medium-q5_0`, `large-v3-turbo-q5_0`, `silero-v5.1.2`) em `C:\Projetos\AtlasStudio-Whisper8-PoC\`. Executado benchmark comparativo real de **25 configurações em 3 músicas completas** (*O Muro Caiu*, *Belém foi só o começo*, *Festa no Céu*) comparando `master` vs `vocal_dsp` vs pré-filtro nativo do FFmpeg, com e sem Silero VAD (`docs/WHISPER_FFMPEG8_POC_REPORT_2026-12-02.md`).
+
+**Achados objetivos e recomendação:**
+- **RAM:** FFmpeg 8 (`ggml Q5`) economizou **28–33%** no `small` (`479–514 MB` vs `710 MB`) e **59%** no `large-v3-turbo` (`779 MB` vs `1.895 MB`), sem dependência de Python.
+- **Precisão temporal, pausas instrumentais e robustez musical:** `faster-whisper` foi objetivamente superior — `MAE = 0,284 s` (DTW `word_level`) vs `0,745–0,775 s` (`ff8-small-q5`, `cue_level`) e `1,434 s` (`ff8-turbo-q5`); pausas instrumentais limpas **`90,9–100%`** vs `79–81%` (`ff8-small-q5`) e **`27,3%`** (`ff8-turbo-q5`, que esticou versos até `0,000 s` engolindo intros/solos); menos palavras inventadas (`0,3–0,7` vs `3,0–5,0`/faixa) e metade do uso médio de CPU (`14–20%` vs `33–40%`). Silero VAD no `af_whisper` piorou WER (`9,2–14,9%`) e aumentou o tempo em 3–4× (`389–502 s`).
+- **Recomendação:** **não substituir o motor de produção (`faster-whisper`) pelo filtro `af_whisper` do FFmpeg 8**; manter a produção intacta, considerar `FFmpeg 8 + ggml-small-q5_1 (queue=30, sem VAD)` apenas como **fallback zero-Python** futuro, e avaliar **`whisper.cpp` direto (`--dtw`, `--no-speech-thold`, janelamento)** caso o objetivo futuro seja eliminar Python preservando precisão temporal DTW.
+
+**Validação local:** `npm.cmd run typecheck` (Node, web e extensão) com 0 erros; 7 suítes pertinentes (**36/36 testes aprovados**, 0 falhas), incluindo nova suíte `whisperFfmpeg8Poc.test.ts` + regressão de `transcribeLocal.test.ts`, `musicAnalysisEngine.test.ts`, `aiStudioMusicAnalysisPipeline.test.ts`, `audioExport.test.ts`, `ffmpegVideo.test.ts` e `MusicIntelligencePipeline.test.ts` — produção de transcrição e pipeline de exportação 100% intocados.
+
 ## Registros anteriores
 
 Os estados de execução, PIDs, caminhos de lançamento e propostas de ativação abaixo correspondem à data de cada registro.
