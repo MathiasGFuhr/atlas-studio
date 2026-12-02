@@ -73,13 +73,14 @@ export function HeaderChannelSwitcher() {
 
   if (channels.length === 0) {
     return (
+      // Sem canal: um convite discreto (o centro da barra é do canal ativo, não de um atalho de criação — N6).
       <button
         type="button"
         onClick={openManage}
-        className="inline-flex h-10 items-center gap-2 rounded-full border border-dashed border-border-soft bg-elevated/40 px-3.5 text-[12px] font-medium text-muted transition-colors hover:border-accent/35 hover:text-accent"
+        className="inline-flex h-9 items-center gap-2 rounded-full px-3 text-body-sm text-muted-2 transition-colors hover:bg-hover hover:text-muted"
       >
-        <Plus className="h-3.5 w-3.5" />
-        Criar canal
+        <Plus aria-hidden className="h-3.5 w-3.5" />
+        Adicionar o canal do artista
       </button>
     )
   }

@@ -92,6 +92,9 @@ export function AtlasAiStatusCard({
   const updateLine = updateStatusLine(status)
   const checking = status?.state === 'checking' || busy
   const live = view.kind === 'connected' || view.kind === 'connecting'
+  // Visual Renaissance (U4): a linha de atualização só aparece quando há algo a fazer ou acontecendo
+  // (nova versão, baixando, pronta, falha, verificando). "Verificar atualização" continua em Configurações.
+  const showUpdate = checking || updateLine.tone !== 'muted'
 
   if (compact) {
     return (
@@ -114,6 +117,7 @@ export function AtlasAiStatusCard({
             className={cn('absolute right-2 top-2 h-2 w-2 rounded-full', kindDot[view.kind])}
           />
         </button>
+        {showUpdate ? (
         <button
           type="button"
           title={updateLine.label}
@@ -127,6 +131,7 @@ export function AtlasAiStatusCard({
             <span className="absolute right-2 top-2 h-1.5 w-1.5 rounded-full bg-accent" />
           ) : null}
         </button>
+        ) : null}
       </div>
     )
   }
@@ -175,6 +180,7 @@ export function AtlasAiStatusCard({
         <ChevronRight className="h-4 w-4 shrink-0 text-muted-2" />
       </button>
 
+      {showUpdate ? (
       <div className="relative flex items-center gap-2 border-t border-white/[0.07] bg-bg/35 px-3 py-2.5">
         <div className="min-w-0 flex-1">
           <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-2">
@@ -206,6 +212,7 @@ export function AtlasAiStatusCard({
           Verificar
         </button>
       </div>
+      ) : null}
     </div>
   )
 }

@@ -76,8 +76,9 @@ const aiStudioOverrides: Record<string, unknown> = {
     ),
 }
 aiStudioOverrides.syncWorkspace = aiStudioOverrides.getWorkspace
-aiStudioOverrides.listArtistIdentities = () =>
-  gate(async () => (await loadFixture()).artistIdentities ?? [], () => [])
+// Identidade do artista não participa dos cenários loading/error (só o Hub e o workspace), para não travar o shell.
+aiStudioOverrides.listArtistIdentities = async () =>
+  scenario() === 'empty' ? [] : ((await loadFixture()).artistIdentities ?? [])
 aiStudioOverrides.getArtistIdentity = (channelId: string) =>
   gate(
     async () => {

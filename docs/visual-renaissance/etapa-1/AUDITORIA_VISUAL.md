@@ -233,14 +233,14 @@ Cada item aponta a captura (pasta `capturas/fhd/`, salvo indicação).
 | N2 | B | **Até 15 destinos na lateral, sem hierarquia.** Prompts, Cortes, Capas, Lipsync, Flow, Editor, Ideias e Shorts têm o mesmo peso que "Clipe com IA". Chat, Tarefas e Financeiro só aparecem quando a área existe, e a lista muda de tamanho. | lateral em todas |
 | N3 | B | **Dois "Configurações".** O avatar da barra superior leva direto a Configurações (não há menu de conta), e o workspace tem "Configurações da produção" com outro desenho. | `03-menu-conta`, `28-ws-configuracoes-producao` |
 | N4 | B | **As abas de módulo do workspace não têm nome acessível** (leitores de tela leem só "botão"). A 1366 px elas cabem, mas os rótulos do pipeline do Storyboard truncam ("Qualidade (…", "Vid…", "Preparo L…"). | árvore de acessibilidade; `hd/24-ws-storyboard` |
-| N5 | B | **O seletor de canal some e reaparece.** "Daniel de Jesus · PRINCIPAL" está na barra superior em Home, Hub, Shorts e workspace, mas não em Editor, Canais e Configurações. | `02-*`, `42-editor-projetos`, `42-shorts` |
+| N5 | — | ~~O seletor de canal some e reaparece~~ — **descartado na errata (5.8)**: era corrida de carregamento da API simulada; no app o seletor aparece em todas as rotas quando há canal. | — |
 | N6 | C | "Criar canal" fica centralizado na barra superior: um atalho secundário na posição mais nobre. | barra superior |
 
 ### 5.4 Estados vazio / carregando / erro / mídia ausente
 
 | # | G | Problema | Evidência |
 |---|---|---|---|
-| E1 | A | **Erro sem tela.** Quando a leitura do Hub ou do workspace falha, a área de conteúdo fica totalmente vazia, sem mensagem e sem "Tentar de novo". | `11-hub-erro`, `29-ws-erro-carregar` |
+| E1 | A | **Erro que parece vazio.** *(corrigido na errata — ver 5.8)* Quando a leitura do Hub falha, aparece um aviso de 9 s e o Hub mostra contadores zerados e "Nenhuma produção criada ainda": parece que as produções sumiram. No workspace, a falha vira "Produção não encontrada ou inacessível", sem "Tentar de novo". | `11-hub-erro`, `29-ws-erro-carregar` |
 | E2 | A | **Mídia ausente vira "Sem imagem cadastrada".** `AiStudioMediaPreview` usa o mesmo texto para "nunca gerada" e para "arquivo sumiu do disco" (`failed`). Com as pastas das produções ausentes, Hub, Referências e Storyboard viram grades de retângulos pretos idênticos, e o usuário não fica sabendo que perdeu arquivos. | `10-hub-producoes-grade`, `23-ws-referencias-rolagem`, `24-ws-storyboard*` |
 | E3 | B | **Carregando sem desenho comum.** O Hub mostra tela vazia + linha de 2 px no topo; o workspace mostra spinner + "Carregando workspace de produção…". Nenhum dos dois usa esqueleto do conteúdo. | `11-hub-carregando`, `29-ws-carregando` |
 | E4 | B | **Estados vazios com quatro desenhos**: cartão pequeno centralizado (Flow, Canais), painel de altura total (Lipsync), bloco com passos numerados (Cortes), linha de texto simples (Agenda). | `40-musica-*`, `41-canais-agenda` |
@@ -276,6 +276,17 @@ Cada item aponta a captura (pasta `capturas/fhd/`, salvo indicação).
 | U4 | C | A barra lateral sempre mostra "Atualização · Modo desenvolvimento · Verificar": informação de engenharia fixa no rodapé da navegação. | lateral |
 | U5 | C | O assistente "Nova produção" usa o termo "Suno Style" como rótulo de campo e abre num modal de ~760×450 px, com a página inteira desfocada atrás. | `12-nova-producao-1-musica` |
 | U6 | C | Canais com um único canal: um cartão de 340 px no canto de uma página vazia; ações "Excluir / Editar / Identidade Visual / Calendário" com quatro estilos de botão. | `41-canais` |
+
+### 5.8 Errata (registrada na Etapa 3, 02/12)
+
+- **E1 reavaliado.** As capturas `11-hub-erro` e `29-ws-erro-carregar` foram tiradas antes de a tela terminar de reagir. Em
+  carregamento limpo, o Hub com falha mostra um aviso de 9 s e depois o **Hub vazio** (contadores em 0, "Nenhuma produção criada
+  ainda") — mais grave do que "tela em branco", porque sugere perda de dados. O workspace mostra "Produção não encontrada ou
+  inacessível". Corrigido na Etapa 3.
+- **N5 descartado.** O seletor de canal não depende da rota; a ausência em Editor/Canais/Configurações era corrida da API simulada
+  (a lista de canais chegava depois da captura).
+- **U4 refinado.** "Modo desenvolvimento" é o rótulo do estado `dev` do atualizador (só em execução não empacotada); o problema
+  real é a faixa "Atualização · Verificar" fixa no cartão da IA em todos os estados. Corrigido na Etapa 3.
 
 ## 6. O que já funciona e deve ser preservado
 

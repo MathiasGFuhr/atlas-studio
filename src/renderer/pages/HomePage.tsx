@@ -22,9 +22,10 @@ import {
   channelVideoPath,
   todayDateKey,
 } from '@shared/channelVideos'
-import { MUSIC_LIPSYNC_PATH, MUSIC_PROMPTS_PATH } from '@shared/workspaceCapabilities'
+import { MUSIC_AI_STUDIO_PATH, MUSIC_LIPSYNC_PATH, MUSIC_PROMPTS_PATH } from '@shared/workspaceCapabilities'
 import type { TeamChatPeer } from '@shared/account'
-import { HomeHero } from '../components/home/HomeHero'
+import { HomeStage } from '../components/home/HomeStage'
+import { pickHomeFeatured, type HomeFeaturedProduction } from '../lib/homeFeatured'
 import { HomeStatCard } from '../components/home/HomeStatCard'
 import { HomeCalendarCard } from '../components/home/HomeCalendarCard'
 import { HomeMarketsCard } from '../components/home/HomeMarketsCard'
@@ -88,7 +89,24 @@ export function HomePage() {
   const [form, setForm] = useState<ProjectFormValues>(EMPTY_PROJECT_FORM)
   const [saving, setSaving] = useState(false)
   const [savingClocks, setSavingClocks] = useState(false)
+  const [featured, setFeatured] = useState<HomeFeaturedProduction | null>(null)
   const loadSeq = useRef(0)
+
+  // Produção em destaque do palco (Visual Renaissance). Falha de leitura = palco de boas-vindas, nunca erro na Home.
+  useEffect(() => {
+    let cancelled = false
+    void api.aiStudio
+      .listHub()
+      .then((hub) => {
+        if (!cancelled) setFeatured(pickHomeFeatured(hub.runs))
+      })
+      .catch(() => {
+        if (!cancelled) setFeatured(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [api])
 
   const load = useCallback(async () => {
     const seq = ++loadSeq.current
@@ -192,6 +210,7 @@ export function HomePage() {
     [projects, moduleStats.tracks, tasks, channels],
   )
   const latestActivity = activity[0]
+  const hasAnyStat = upcomingVideos.length > 0 || publishedCount > 0 || pending.length > 0 || Boolean(latestActivity)
 
   function openCreate(type: ProjectType) {
     setCreateType(type)
@@ -271,13 +290,18 @@ export function HomePage() {
         <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,3fr)_minmax(16rem,1fr)] xl:gap-6">
           {/* Coluna principal */}
           <div className="flex min-w-0 flex-col gap-5">
-            <HomeHero
+            <HomeStage
               hello={homeHello()}
               name={accountName}
               dateLabel={homeDateLabel()}
-              onPrimaryAction={() => openCreate('music')}
+              featured={featured}
+              onOpenProduction={(runId) => navigate(`${MUSIC_AI_STUDIO_PATH}/${runId}`)}
+              onNewProduction={() => navigate(`${MUSIC_AI_STUDIO_PATH}?nova=1`)}
+              onNewMusicProject={() => openCreate('music')}
             />
 
+            {/* Conta nova: quatro zeros não informam nada (E5) — a faixa só aparece quando há algo a contar. */}
+            {hasAnyStat ? (
             <Card padding="sm" className="home-v2-panel atlas-rise overflow-hidden !p-0" style={{ animationDelay: '120ms' }}>
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4">
                 <HomeStatCard
@@ -312,6 +336,7 @@ export function HomePage() {
                 />
               </div>
             </Card>
+            ) : null}
 
             <div className="atlas-rise grid grid-cols-1 gap-5 lg:grid-cols-3" style={{ animationDelay: '200ms' }}>
               <div className="min-w-0 lg:col-span-2">
@@ -376,15 +401,6 @@ export function HomePage() {
           {/* Coluna direita */}
           <div className="atlas-rise flex min-w-0 flex-col gap-5" style={{ animationDelay: '160ms' }}>
             <div id="team-chat-incoming-slot" className="contents" />
-            <HomeMarketsCard
-              clocks={worldClocks}
-              saving={savingClocks}
-              onChange={(next) => void saveWorldClocks(next)}
-            />
-            <HomeActivityCard
-              items={activity.slice(0, 8)}
-              onOpen={(href) => navigate(href)}
-            />
             <HomeTasksCard
               tasks={pendingHome}
               hint={tasksHint}
@@ -392,6 +408,16 @@ export function HomePage() {
               onOpenRelated={(path) => navigate(path)}
               onOpenAll={() => navigate('/tarefas')}
               onCreate={() => navigate('/tarefas')}
+            />
+            <HomeActivityCard
+              items={activity.slice(0, 8)}
+              onOpen={(href) => navigate(href)}
+            />
+            {/* Fusos horários saem da primeira dobra (U3): úteis, mas não são o centro de um estúdio de música. */}
+            <HomeMarketsCard
+              clocks={worldClocks}
+              saving={savingClocks}
+              onChange={(next) => void saveWorldClocks(next)}
             />
           </div>
         </div>

@@ -24,6 +24,7 @@ import { flowVideoQueueService } from './services/flow/video/FlowVideoQueueServi
 import {
   registerAtlasMediaScheme,
 } from './services/media/atlasMediaProtocol'
+import { layoutZoomFactor } from '../shared/layoutScale'
 import {
   APP_BACKGROUND,
   MAIN_WINDOW_HEIGHT,
@@ -183,6 +184,23 @@ function createWindow() {
     console.error('[atlas] renderer process gone', details)
   })
 
+  // Escala do layout em telas grandes com escala baixa do Windows (Visual Renaissance R1; ver shared/layoutScale.ts).
+  // Só muda o zoom quando a largura cruza uma faixa, para não brigar com cada evento de resize.
+  let layoutZoomTimer: ReturnType<typeof setTimeout> | null = null
+  const applyLayoutZoom = () => {
+    if (mainWindow.isDestroyed()) return
+    const [contentWidth] = mainWindow.getContentSize()
+    const factor = layoutZoomFactor(contentWidth)
+    if (Math.abs(mainWindow.webContents.getZoomFactor() - factor) > 0.001) {
+      mainWindow.webContents.setZoomFactor(factor)
+    }
+  }
+  mainWindow.webContents.on('did-finish-load', applyLayoutZoom)
+  mainWindow.on('resize', () => {
+    if (layoutZoomTimer) clearTimeout(layoutZoomTimer)
+    layoutZoomTimer = setTimeout(applyLayoutZoom, 150)
+  })
+
   // Em desenvolvimento, falhas do serviço de rede do Chromium podem impedir
   // o ready-to-show mesmo com o renderer carregado. Nunca deixe a janela oculta.
   if (process.env.VITE_DEV_SERVER_URL) {
@@ -208,6 +226,7 @@ function createWindow() {
 
   mainWindow.on('closed', () => {
     if (revealTimer) clearTimeout(revealTimer)
+    if (layoutZoomTimer) clearTimeout(layoutZoomTimer)
     setMainWindow(null)
   })
 }

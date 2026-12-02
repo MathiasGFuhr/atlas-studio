@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
-import { Loader2 } from 'lucide-react'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { MUSIC_AI_STUDIO_PATH } from '@shared/workspaceCapabilities'
 import { formatAiStudioUserFacingError } from '@shared/userFacingError'
 import type {
@@ -11,18 +10,35 @@ import type {
 import { getAtlasApi } from '../lib/api'
 import { StudioHubView } from '../components/aiStudio/studio/StudioHubView'
 import { StudioWorkspaceShell } from '../components/aiStudio/studio/StudioWorkspaceShell'
-import { StudioButton } from '../components/aiStudio/studio/studioDesign'
 import { isJobActiveStatus } from '../components/aiStudio/studio/studioDomain'
+import { StudioCreationWizardModal } from '../components/aiStudio/studio/StudioCreationWizardModal'
+import { AtlasButton, AtlasEmptyState, AtlasErrorState, AtlasLoadingState } from '../components/atlas'
 
 export function AiStudioPage() {
   const api = getAtlasApi()
   const navigate = useNavigate()
   const { runId } = useParams<{ runId?: string }>()
+  // "Novo → Nova produção" (barra superior) chega como ?nova=1 e abre o assistente sobre o Hub.
+  const [searchParams, setSearchParams] = useSearchParams()
+  const newProductionRequested = !runId && searchParams.get('nova') === '1'
+  const closeNewProduction = useCallback(() => {
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev)
+        next.delete('nova')
+        return next
+      },
+      { replace: true },
+    )
+  }, [setSearchParams])
 
   const [hub, setHub] = useState<AiStudioIpcHubData | null>(null)
   const [snapshot, setSnapshot] = useState<AiStudioIpcWorkspaceSnapshot | null>(null)
   const [loading, setLoading] = useState(true)
   const [toast, setToast] = useState<{ msg: string; tone: 'ok' | 'error' } | null>(null)
+  /** Falha da leitura inicial (Hub ou workspace): vira tela de erro com "Tentar de novo", não um Hub vazio. */
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const hubLoadedRef = useRef(false)
   const scrollContainerRef = useRef<HTMLDivElement>(null)
 
   const notify = useCallback((msg: string, tone: 'ok' | 'error' = 'ok') => {
@@ -40,8 +56,13 @@ export function AiStudioPage() {
     setLoading(true)
     try {
       setHub(await api.aiStudio.listHub())
+      hubLoadedRef.current = true
+      setLoadError(null)
     } catch (err) {
-      notify(err instanceof Error ? err.message : String(err), 'error')
+      const message = err instanceof Error ? err.message : String(err)
+      // Já havia dados na tela: mantém o Hub e avisa. Primeira leitura: tela de erro (antes parecia "nenhuma produção").
+      if (hubLoadedRef.current) notify(message, 'error')
+      else setLoadError(message)
     } finally {
       setLoading(false)
     }
@@ -56,13 +77,21 @@ export function AiStudioPage() {
       if (opts?.silent && loadRunInFlightRef.current) {
         return loadRunInFlightRef.current
       }
-      if (!opts?.silent) setLoading(true)
+      if (!opts?.silent) {
+        setLoading(true)
+        setLoadError(null)
+      }
       const job = (async () => {
         try {
           setSnapshot(await api.aiStudio.getWorkspace(id))
         } catch (err) {
-          notify(err instanceof Error ? err.message : String(err), 'error')
-          if (!opts?.silent) setSnapshot(null)
+          const message = err instanceof Error ? err.message : String(err)
+          if (opts?.silent) {
+            notify(message, 'error')
+          } else {
+            setSnapshot(null)
+            setLoadError(message)
+          }
         } finally {
           if (!opts?.silent) setLoading(false)
         }
@@ -214,11 +243,31 @@ export function AiStudioPage() {
         className="h-full min-h-0 w-full min-w-0 overflow-x-hidden overflow-y-auto"
       >
         {toastBanner}
-        <StudioHubView
+        {!hub && loadError ? (
+          <AtlasErrorState
+            className="min-h-full"
+            title="Não foi possível carregar as produções"
+            error={formatAiStudioUserFacingError(loadError)}
+            details={loadError}
+            onRetry={() => void loadHub()}
+          />
+        ) : !hub && loading ? (
+          <AtlasLoadingState className="mx-auto max-w-[1600px]" label="Carregando suas produções…" rows={4} />
+        ) : (
+          <StudioHubView
+            hub={hub}
+            loading={loading}
+            onRefresh={() => void loadHub()}
+            onOpenRun={(id) => navigate(`${MUSIC_AI_STUDIO_PATH}/${id}`)}
+            onCreateRun={handleCreateRun}
+            onNotify={notify}
+          />
+        )}
+        <StudioCreationWizardModal
+          open={newProductionRequested && Boolean(hub)}
           hub={hub}
-          loading={loading}
-          onRefresh={() => void loadHub()}
-          onOpenRun={(id) => navigate(`${MUSIC_AI_STUDIO_PATH}/${id}`)}
+          onClose={closeNewProduction}
+          // handleCreateRun navega para a produção criada (a rota nova já não tem ?nova=1).
           onCreateRun={handleCreateRun}
           onNotify={notify}
         />
@@ -227,28 +276,34 @@ export function AiStudioPage() {
   }
 
   if (loading && !snapshot) {
-    return (
-      <div className="flex h-full min-h-0 w-full flex-col items-center justify-center gap-3 text-xs text-muted">
-        <Loader2 className="h-5 w-5 animate-spin text-accent" />
-        Carregando workspace de produção...
-      </div>
-    )
+    return <AtlasLoadingState className="mx-auto h-full max-w-[1600px]" label="Abrindo a produção…" rows={6} />
   }
 
   if (!snapshot) {
+    const backToHub = (
+      <AtlasButton variant="secondary" onClick={() => navigate(MUSIC_AI_STUDIO_PATH)}>
+        Voltar para Clipe com IA
+      </AtlasButton>
+    )
     return (
-      <div className="flex h-full min-h-0 w-full items-center justify-center p-8">
-        <div className="max-w-md rounded-xl border border-border-soft bg-card p-6 text-center shadow-card">
-          <p className="text-sm font-medium text-text">Produção não encontrada ou inacessível.</p>
-          <p className="mt-1 text-xs text-muted">
-            Verifique se o projeto existe neste perfil do Atlas Studio.
-          </p>
-          <div className="mt-4">
-            <StudioButton variant="primary" onClick={() => navigate(MUSIC_AI_STUDIO_PATH)}>
-              Voltar para Clipe com IA
-            </StudioButton>
-          </div>
-        </div>
+      <div className="flex h-full min-h-0 w-full flex-col items-center justify-center p-8">
+        {loadError ? (
+          <>
+            <AtlasErrorState
+              title="Não foi possível abrir esta produção"
+              error={formatAiStudioUserFacingError(loadError)}
+              details={loadError}
+              onRetry={() => void loadRun(runId)}
+            />
+            {backToHub}
+          </>
+        ) : (
+          <AtlasEmptyState
+            title="Produção não encontrada"
+            description="Ela pode ter sido excluída ou pertencer a outro perfil do Atlas Studio."
+            action={backToHub}
+          />
+        )}
       </div>
     )
   }

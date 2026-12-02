@@ -33,7 +33,6 @@ import {
 import { AtlasAiStatusCard } from './AtlasAiStatusCard'
 import { AtlasLogo } from './AtlasLogo'
 import { SidebarUpdateCard } from './SidebarUpdateCard'
-import sidebarBg from '../assets/sidebar-bg.jpg'
 import { ENVIRONMENTS } from '../lib/environments'
 import { cn } from '../lib/utils'
 import { getAtlasApi } from '../lib/api'
@@ -52,6 +51,8 @@ type NavItem = {
   icon: ComponentType<{ className?: string; strokeWidth?: number }>
   end?: boolean
   badge?: string
+  /** Destino principal do produto: recebe a luz dourada da marca (Visual Renaissance, N2). */
+  featured?: boolean
 }
 
 type NavSection = {
@@ -63,22 +64,24 @@ type NavSection = {
 const navSections: NavSection[] = [
   {
     id: 'geral',
-    label: 'Geral',
-    items: [{ to: '/', label: 'Início', icon: Home, end: true }],
+    label: 'Produzir',
+    items: [
+      { to: '/', label: 'Início', icon: Home, end: true },
+      { to: MUSIC_AI_STUDIO_PATH, label: 'Clipe com IA', icon: Sparkles, featured: true },
+    ],
   },
   {
     id: 'estudio',
     label: 'Estúdio',
     items: [
-      { to: MUSIC_AI_STUDIO_PATH, label: 'Clipe com IA', icon: Sparkles },
-      { to: MUSIC_PROMPTS_PATH, label: 'Prompts', icon: MessageSquareText },
+      { to: '/editor', label: 'Editor', icon: Film },
       { to: MUSIC_TRACKS_PATH, label: 'Cortes', icon: Scissors },
-      { to: MUSIC_COVERS_PATH, label: 'Capas', icon: Image },
       { to: MUSIC_LIPSYNC_PATH, label: 'Lipsync', icon: Mic2 },
       { to: MUSIC_FLOW_PATH, label: 'Flow', icon: Workflow },
-      { to: '/editor', label: 'Editor', icon: Film },
-      { to: '/ideias', label: 'Ideias', icon: Lightbulb },
+      { to: MUSIC_PROMPTS_PATH, label: 'Prompts', icon: MessageSquareText },
+      { to: MUSIC_COVERS_PATH, label: 'Capas', icon: Image },
       { to: '/shorts', label: 'Shorts', icon: Clapperboard },
+      { to: '/ideias', label: 'Ideias', icon: Lightbulb },
     ],
   },
   {
@@ -150,6 +153,8 @@ export function AppSidebar({
   const [pendingCount, setPendingCount] = useState(0)
   const [onlineCount, setOnlineCount] = useState(0)
   const compactViewport = useMediaQuery('(max-width: 1100px)')
+  // Janelas baixas (1366×768, notebooks): itens de 36 px e rodapé em ícones para a navegação inteira caber (R2).
+  const shortViewport = useMediaQuery('(max-height: 860px)')
   const userToggledRef = useRef(false)
   const collapsedRef = useRef(false)
   const tourLockRef = useRef(false)
@@ -297,9 +302,13 @@ export function AppSidebar({
         className={({ isActive }) => {
           const active = isSidebarLinkActive(item.to, pathname, isActive)
           return cn(
-            'atlas-press group relative flex items-center rounded-xl text-[13px] font-medium tracking-[-0.01em]',
-            collapsed ? 'h-12 justify-center px-0' : 'h-12 gap-3 px-1.5',
-            active ? 'text-text' : 'text-muted hover:bg-white/[0.04] hover:text-text',
+            'atlas-press group relative flex items-center rounded-xl text-body-sm tracking-[-0.01em]',
+            // 40 px por item (antes 48): a navegação inteira cabe em 1366×768 (R2)
+            collapsed ? 'justify-center px-0' : 'gap-3 px-1.5',
+            shortViewport ? 'h-9' : 'h-10',
+            item.featured ? 'font-semibold' : 'font-medium',
+            active || item.featured ? 'text-text' : 'text-muted hover:bg-white/[0.04] hover:text-text',
+            !active && item.featured && 'hover:bg-white/[0.04]',
           )
         }}
       >
@@ -310,15 +319,18 @@ export function AppSidebar({
               {active ? <span data-nav-active hidden /> : null}
               <span
                 className={cn(
-                  'relative flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] border transition-[background-color,color,border-color,box-shadow] duration-200',
+                  'relative flex shrink-0 items-center justify-center rounded-[10px] border transition-[background-color,color,border-color,box-shadow] duration-(--atlas-dur-quick) ease-atlas',
+                  shortViewport ? 'h-7 w-7' : 'h-8 w-8',
                   active
-                    ? 'border-accent/20 bg-accent-subtle/90 text-accent shadow-[inset_0_1px_0_rgb(255_255_255/0.06)] backdrop-blur-[2px]'
-                    : 'border-white/[0.04] bg-elevated/60 text-muted backdrop-blur-[2px] group-hover:bg-hover/80 group-hover:text-text',
+                    ? 'border-accent/25 bg-accent-subtle/90 text-accent shadow-[inset_0_1px_0_rgb(255_255_255/0.06)]'
+                    : item.featured
+                      ? 'border-gold-line bg-gold-subtle text-gold-hi group-hover:border-gold/45'
+                      : 'border-white/[0.04] bg-elevated/60 text-muted group-hover:bg-hover/80 group-hover:text-text',
                 )}
               >
-                <item.icon className="h-[18px] w-[18px]" strokeWidth={1.75} />
+                <item.icon className="h-4 w-4" strokeWidth={1.75} />
                 {collapsed && item.badge ? (
-                  <span className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-warning" />
+                  <span className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-caution" />
                 ) : null}
                 {collapsed && item.to === '/tarefas' && pendingCount > 0 ? (
                   <span className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-accent" />
@@ -363,9 +375,7 @@ export function AppSidebar({
                   (item.to === MUSIC_TRACKS_PATH && musicCaptionGeneration.hasActiveGeneration) ||
                   (item.to === '/editor' && editorExport?.hasActiveExport) ? (
                     <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
-                  ) : item.badge ? null : (
-                    <ChevronRight className="h-4 w-4 shrink-0 text-muted-2/80 transition-[color,transform] duration-200 group-hover:translate-x-0.5 group-hover:text-muted" />
-                  )}
+                  ) : null}
                 </>
               )}
             </>
@@ -383,31 +393,11 @@ export function AppSidebar({
         collapsed ? 'w-[72px]' : 'w-[252px]',
       )}
     >
+      {/* Atlas Noir: noite profunda + uma luz dourada baixa (como o palco do filme). Sem foto atrás dos rótulos (I3, contraste). */}
       <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden>
-        <div className="absolute inset-0 bg-gradient-to-b from-sidebar via-sidebar/95 to-[#051210]/85" />
-        <div
-          className={cn(
-            'absolute inset-x-0 bottom-0 transition-opacity duration-300',
-            collapsed
-              ? 'h-[52%] min-h-[300px] max-h-[440px] opacity-65'
-              : 'h-[62%] min-h-[380px] max-h-[500px] opacity-90',
-          )}
-          style={{
-            WebkitMaskImage:
-              'linear-gradient(to bottom, transparent 0%, rgb(0 0 0 / 0.55) 20%, black 42%)',
-            maskImage:
-              'linear-gradient(to bottom, transparent 0%, rgb(0 0 0 / 0.55) 20%, black 42%)',
-          }}
-        >
-          <img
-            src={sidebarBg}
-            alt=""
-            draggable={false}
-            className="h-full w-full select-none object-cover object-bottom"
-          />
-          <div className="absolute inset-0 bg-gradient-to-b from-[#071513]/75 via-[#071513]/28 to-transparent" />
-        </div>
-        <div className="absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-black/30 via-transparent to-transparent" />
+        <div className="absolute inset-0 bg-gradient-to-b from-sidebar via-sidebar to-night" />
+        <div className="absolute -bottom-24 left-1/2 h-64 w-[140%] -translate-x-1/2 rounded-[50%] bg-[radial-gradient(closest-side,rgb(216_180_110/0.16),transparent)]" />
+        <div className="absolute inset-y-0 right-0 w-px bg-gradient-to-b from-transparent via-gold-line to-transparent" />
       </div>
 
       <button
@@ -424,41 +414,45 @@ export function AppSidebar({
       <div
         className={cn(
           'relative flex items-center overflow-hidden',
-          collapsed ? 'justify-center px-2 pb-3 pt-5' : 'justify-center px-3 pb-2 pt-3',
+          collapsed ? 'justify-center px-2 pb-3 pt-5' : cn('justify-center px-3', shortViewport ? 'pb-1 pt-2' : 'pb-2 pt-3'),
         )}
       >
         {collapsed ? (
           <AtlasLogo
             variant="mark"
-            className="relative h-10 w-10 rounded-[11px] border border-white/[0.08] shadow-card"
+            className="relative h-10 w-10 rounded-[11px] border border-gold-line shadow-card"
           />
         ) : (
-          <div className="relative flex min-w-0 flex-1 justify-center">
-            <AtlasLogo
-              variant="horizontal"
-              className="h-auto w-full max-w-[212px]"
-              alt="Atlas Studio — Central de Produção Musical"
-            />
+          // Marca + nome legível (o lockup antigo trazia "Central de Produção Musical" em ~6 px — I6)
+          <div className="relative flex min-w-0 flex-1 items-center gap-3 px-1.5 py-1">
+            <AtlasLogo variant="mark" className="h-10 w-10 shrink-0 rounded-[11px] border border-gold-line shadow-card" />
+            <div className="min-w-0 leading-none">
+              <p className="font-display text-title-lg leading-none text-ivory">Atlas</p>
+              <p className="mt-1 text-caption font-semibold uppercase tracking-kicker text-gold">Studio</p>
+            </div>
           </div>
         )}
       </div>
 
       <nav
         ref={navRef}
-        className="sidebar-nav relative flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-3 pb-2 pt-3"
+        className={cn(
+          'sidebar-nav relative flex min-h-0 flex-1 flex-col overflow-y-auto px-3 pb-2',
+          shortViewport ? 'gap-2.5 pt-1.5' : 'gap-4 pt-3',
+        )}
       >
         <span
           ref={indicatorRef}
           aria-hidden
           className="atlas-nav-indicator pointer-events-none absolute left-0 top-0 h-6 w-[3px] rounded-r-full bg-accent opacity-0 shadow-[0_0_12px_rgb(53_191_155/0.45)]"
         />
-        {navSections.map((section) => (
-          <div key={section.id} className="flex flex-col gap-1.5">
+        {navSections.map((section, sectionIndex) => (
+          <div key={section.id} className={cn('flex flex-col', shortViewport ? 'gap-0.5' : 'gap-1')}>
             {collapsed ? (
               <div className="mx-auto mb-0.5 h-px w-6 bg-border-soft" aria-hidden />
-            ) : (
+            ) : shortViewport && sectionIndex === 0 ? null : (
               <div className="flex items-center gap-2.5 px-1.5 pb-0.5">
-                <p className="shrink-0 text-[10px] font-semibold uppercase tracking-[0.16em] text-muted-2">
+                <p className="shrink-0 text-caption font-semibold uppercase tracking-[0.16em] text-muted-2">
                   {section.label}
                 </p>
                 <span className="h-px flex-1 bg-border-soft" aria-hidden />
@@ -469,13 +463,20 @@ export function AppSidebar({
         ))}
       </nav>
 
-      <div className="relative mt-auto flex flex-col gap-2.5 border-t border-white/[0.08] px-3 pb-3 pt-3">
-        <div className="relative flex flex-col gap-1.5">{renderNavLink(settingsItem)}</div>
-        <div className="relative">
-          <SidebarUpdateCard compact={collapsed} />
+      <div
+        className={cn(
+          'relative mt-auto flex border-t border-white/[0.08] px-3',
+          shortViewport && !collapsed ? 'flex-row items-center gap-2 py-2' : 'flex-col gap-2.5 pb-3 pt-3',
+        )}
+      >
+        <div className={cn('relative flex flex-col gap-1.5', shortViewport && !collapsed && 'min-w-0 flex-1')}>
+          {renderNavLink(settingsItem)}
         </div>
         <div className="relative">
-          <AtlasAiStatusCard view={aiStatus} onClick={openAiSettings} compact={collapsed} />
+          <SidebarUpdateCard compact={collapsed || shortViewport} />
+        </div>
+        <div className={cn('relative', shortViewport && !collapsed && 'w-12 shrink-0')}>
+          <AtlasAiStatusCard view={aiStatus} onClick={openAiSettings} compact={collapsed || shortViewport} />
         </div>
       </div>
     </aside>

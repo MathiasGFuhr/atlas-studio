@@ -128,7 +128,7 @@ export function filterCreateMenuItems(
   items: CreateMenuId[],
   _capabilities: Pick<WorkspaceCapabilities, 'musicEnabled'>,
 ): CreateMenuId[] {
-  return items.filter((id) => id === 'music' || id === 'channel' || id === 'task')
+  return items.filter((id) => id === 'production' || id === 'music' || id === 'channel' || id === 'task')
 }
 
 export function filterChatActions<T extends { name: string }>(

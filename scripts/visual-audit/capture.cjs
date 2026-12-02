@@ -1,7 +1,7 @@
 /**
  * Visual Renaissance — Etapa 1. Capturador de telas com o Electron do projeto (mesmo Chromium do app real).
  *
- *   npx electron scripts/visual-audit/capture.cjs --out <pasta> [--only <prefixo,prefixo>] [--matrix] [--set audit|catalog]
+ *   npx electron scripts/visual-audit/capture.cjs --out <pasta> [--only <prefixo,prefixo>] [--matrix] [--set audit|catalog] [--app-zoom]
  *
  * - Janela offscreen (permite 3840×2160 em qualquer monitor), escala 1:1, userData TEMPORÁRIO descartável.
  * - Carrega somente a prévia de auditoria (http://127.0.0.1:5192, `vite.audit.config.ts`): API simulada + fixtures.
@@ -23,6 +23,14 @@ const OUT = path.resolve(argValue('--out') ?? 'visual-audit-out')
 const ONLY = argValue('--only')
 const MATRIX = args.includes('--matrix')
 const SET = argValue('--set') ?? 'audit'
+/** Reproduz a escala de layout do app (src/shared/layoutScale.ts — manter as faixas iguais). Etapa 1 foi capturada sem ela. */
+const APP_ZOOM = args.includes('--app-zoom')
+const LAYOUT_ZOOM_STEPS = [
+  { minWidth: 3400, factor: 1.75 },
+  { minWidth: 2880, factor: 1.5 },
+  { minWidth: 2400, factor: 1.25 },
+]
+const layoutZoomFactor = (w) => LAYOUT_ZOOM_STEPS.find((s) => w >= s.minWidth)?.factor ?? 1
 
 const tmpProfile = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-visual-audit-'))
 app.setPath('userData', tmpProfile)
@@ -59,7 +67,7 @@ const SCENES = [
   { name: '03-menu-novo', hash: '#/', steps: [{ wait: 1500 }, { waitText: 'Bom dia' }, { click: 'Novo', in: 'button' }, { wait: 700 }] },
   { name: '03-notificacoes', hash: '#/', steps: [{ wait: 1500 }, { waitText: 'Bom dia' }, { clickSel: 'button[aria-label="Notificações"]' }, { wait: 800 }] },
   { name: '03-monitor-agentes', hash: '#/', steps: [{ wait: 1500 }, { waitText: 'Bom dia' }, { clickSel: 'button[title^="Monitor de agentes"]' }, { wait: 800 }] },
-  { name: '03-menu-conta', hash: '#/', steps: [{ wait: 1500 }, { waitText: 'Bom dia' }, { clickSel: 'button[aria-label="Abrir configurações"]' }, { wait: 800 }] },
+  { name: '03-menu-conta', hash: '#/', steps: [{ wait: 1500 }, { waitText: 'Bom dia' }, { clickSel: 'button[aria-label="Abrir configurações"], button[aria-haspopup="menu"][aria-label^="Conta"]' }, { wait: 800 }] },
   { name: '03-busca-global', hash: '#/', steps: [{ wait: 1500 }, { waitText: 'Bom dia' }, { clickSel: 'input[placeholder="Buscar projetos e canais"]' }, { type: 'a' }, { wait: 900 }] },
   { name: '03-sidebar-recolhida', hash: '#/', steps: [{ wait: 1500 }, { waitText: 'Bom dia' }, { clickSel: 'button[aria-label="Recolher menu"]' }, { wait: 800 }] },
   { name: '03-tooltip-sidebar', hash: '#/', steps: [{ wait: 1500 }, { waitText: 'Bom dia' }, { hoverSel: 'a[href="#/musica/clipe-ia"]' }, { wait: 900 }] },
@@ -69,14 +77,17 @@ const SCENES = [
   { name: '10-hub-producoes-grade', hash: '#/musica/clipe-ia', steps: [{ wait: 2500 }, { waitText: 'Festa no Céu' }, { shot: '10-hub-producoes-grade-rolagem', scroll: 1 }] },
   { name: '10-hub-producoes-lista', hash: '#/musica/clipe-ia', steps: [{ wait: 2000 }, { click: 'Lista', in: 'button' }, { wait: 900 }] },
   { name: '11-hub-vazio', query: 'audit=empty', hash: '#/musica/clipe-ia', steps: [{ wait: 2000 }] },
-  { name: '11-hub-carregando', query: 'audit=loading', hash: '#/musica/clipe-ia', steps: [{ wait: 1500 }] },
-  { name: '11-hub-erro', query: 'audit=error', hash: '#/musica/clipe-ia', steps: [{ wait: 2000 }] },
+  { name: '11-hub-carregando', query: 'audit=loading', hash: '#/musica/clipe-ia', steps: [{ wait: 1500 }, { waitText: 'Carregando suas produções' }] },
+  { name: '11-hub-erro', query: 'audit=error', hash: '#/musica/clipe-ia', steps: [{ wait: 2000 }, { waitText: 'Não foi possível carregar' }] },
 
   // Nova produção (assistente em 4 etapas)
   { name: '12-nova-producao-1-musica', hash: '#/musica/clipe-ia', steps: [{ wait: 2000 }, { click: 'Nova produção', in: 'button' }, { wait: 1200 }] },
   { name: '12-nova-producao-2-direcao', hash: '#/musica/clipe-ia', steps: [{ wait: 2000 }, { click: 'Nova produção', in: 'button' }, { wait: 1000 }, { typeSel: 'input[placeholder^="Ex.: Abba"]', text: 'Auditoria visual' }, { click: 'Continuar', in: 'button' }, { wait: 900 }] },
   { name: '12-nova-producao-3-provedores', hash: '#/musica/clipe-ia', steps: [{ wait: 2000 }, { click: 'Nova produção', in: 'button' }, { wait: 1000 }, { typeSel: 'input[placeholder^="Ex.: Abba"]', text: 'Auditoria visual' }, { click: 'Continuar', in: 'button' }, { wait: 600 }, { click: 'Continuar', in: 'button' }, { wait: 900 }, { shot: '12-nova-producao-3-provedores-rolagem', scrollSel: '[role="dialog"] .overflow-y-auto', scroll: 1 }] },
   { name: '12-nova-producao-4-resumo', hash: '#/musica/clipe-ia', steps: [{ wait: 2000 }, { click: 'Nova produção', in: 'button' }, { wait: 1000 }, { typeSel: 'input[placeholder^="Ex.: Abba"]', text: 'Auditoria visual' }, { click: 'Continuar', in: 'button' }, { wait: 600 }, { click: 'Continuar', in: 'button' }, { wait: 600 }, { click: 'Continuar', in: 'button' }, { wait: 900 }] },
+
+  // Etapa 3: Novo → Nova produção abre o assistente direto do menu
+  { name: '13-novo-menu-nova-producao', hash: '#/', steps: [{ wait: 1500 }, { waitText: 'Bom dia' }, { click: 'Novo', in: 'button' }, { wait: 700 }, { click: 'Nova produção', in: '[role=menuitem]' }, { wait: 1500 }, { waitText: 'Música e artista' }] },
 
   // Workspace — produção real "A Morte Perdeu o Trono"
   { name: '20-ws-visao-geral', hash: ws(RUN.morte), steps: [{ wait: 3000 }, { waitText: 'A Morte Perdeu o Trono' }, { shot: '20-ws-visao-geral-rolagem-meio', scroll: 0.5 }, { shot: '20-ws-visao-geral-rolagem-fim', scroll: 1 }] },
@@ -89,8 +100,8 @@ const SCENES = [
   { name: '27-ws-exportacao', hash: ws(RUN.morte), steps: [{ wait: 2500 }, { waitText: 'A Morte Perdeu o Trono' }, { eval: 'tabStrip(1)' }, ...mod('Exportação'), { shot: '27-ws-exportacao-rolagem', scroll: 1 }] },
   { name: '28-ws-configuracoes-producao', hash: ws(RUN.morte), steps: [{ wait: 2500 }, { waitText: 'A Morte Perdeu o Trono' }, { click: 'Configurações', in: 'button' }, { wait: 1200 }, { shot: '28-ws-configuracoes-producao-rolagem', scrollSel: '[role="dialog"] .overflow-y-auto', scroll: 1 }] },
   { name: '29-ws-erro-acao-somente-leitura', hash: ws(RUN.morte), steps: [{ wait: 2500 }, { click: 'Retomar', in: 'button' }, { wait: 1200 }] },
-  { name: '29-ws-carregando', query: 'audit=loading', hash: ws(RUN.morte), steps: [{ wait: 1500 }] },
-  { name: '29-ws-erro-carregar', query: 'audit=error', hash: ws(RUN.morte), steps: [{ wait: 2000 }] },
+  { name: '29-ws-carregando', query: 'audit=loading', hash: ws(RUN.morte), steps: [{ wait: 1500 }, { waitText: 'Abrindo a produção' }] },
+  { name: '29-ws-erro-carregar', query: 'audit=error', hash: ws(RUN.morte), steps: [{ wait: 2000 }, { waitText: 'Não foi possível abrir' }] },
   { name: '30-ws2-primeiro-choro-visao-geral', hash: ws(RUN.choro), steps: [{ wait: 3000 }] },
   { name: '30-ws2-primeiro-choro-referencias', hash: ws(RUN.choro), steps: [{ wait: 2500 }, ...mod('Referências Visuais')] },
 
@@ -253,6 +264,7 @@ async function runScene(scene, sizeKey, manifest) {
   })
   const url = `${BASE}${scene.path ?? ''}?${scene.query ?? 'first=0&audit=real'}${scene.hash}`
   await win.loadURL(url)
+  if (APP_ZOOM) win.webContents.setZoomFactor(layoutZoomFactor(w))
   await win.webContents.executeJavaScript(HELPERS, true)
   const shots = []
   for (const step of scene.steps) {

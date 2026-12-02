@@ -1,4 +1,5 @@
-export type CreateMenuId = 'music' | 'channel' | 'task'
+/** `production` = Nova produção do Clipe com IA (fluxo principal do produto; Visual Renaissance N1). */
+export type CreateMenuId = 'production' | 'music' | 'channel' | 'task'
 export type CreateMenuArea = 'music' | 'home'
 
 export function createMenuAreaFromPath(pathname: string): CreateMenuArea {
@@ -6,8 +7,8 @@ export function createMenuAreaFromPath(pathname: string): CreateMenuArea {
   return 'home'
 }
 
-/** Prioriza a área atual sem esconder opções. */
+/** "Nova produção" sempre primeiro; depois prioriza a área atual sem esconder opções. */
 export function createMenuOrder(area: CreateMenuArea): CreateMenuId[] {
-  if (area === 'music') return ['music', 'task', 'channel']
-  return ['music', 'channel', 'task']
+  if (area === 'music') return ['production', 'music', 'task', 'channel']
+  return ['production', 'music', 'channel', 'task']
 }

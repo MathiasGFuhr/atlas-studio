@@ -23,7 +23,8 @@ describe('workspaceCapabilities', () => {
   })
 
   it('filtra menu de criação', () => {
-    expect(filterCreateMenuItems(['music', 'channel', 'task'], { musicEnabled: true })).toEqual([
+    expect(filterCreateMenuItems(['production', 'music', 'channel', 'task'], { musicEnabled: true })).toEqual([
+      'production',
       'music',
       'channel',
       'task',

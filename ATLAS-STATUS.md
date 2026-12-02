@@ -2,11 +2,17 @@
 
 Atualizado: 2026-12-01 ~16:15 UTC · **branch do Beta unificado `integ/beta-unified` (worktree `C:\Projetos\AtlasStudio-wt-unified`)** · baseline protegida: tag `baseline-2026-11-30` (objeto da tag `503c4cf` → commit `ca3e93e`) · backup E0: `C:\AtlasBackups\E0-2026-11-30`
 
-## Visual Renaissance — Etapa 2: fundação do sistema visual "Atlas Noir" — CONCLUÍDA, aguarda aprovação (02/12, local, sem push)
+## Visual Renaissance — Etapa 3: shell, navegação e Home — CONCLUÍDA, aguarda aprovação (02/12, local, sem push)
+- Documento: `docs/visual-renaissance/etapa-3/SHELL_NAVEGACAO_HOME.md`; capturas "depois" em `docs/visual-renaissance/etapa-3/capturas/` (escala do app reproduzida).
+- "Nova produção" no menu Novo (abre o assistente via `?nova=1`), menu de conta com saída confirmada, lateral com hierarquia/logotipo legível/fundo Atlas Noir e navegação inteira visível em 1366×768, faixa de atualização só quando há ação, escala `setZoomFactor` por largura em DIP (2400/2880/3400 → 1,25/1,5/1,75×), Home com palco e uma produção em destaque, Hub/workspace com erro + "Tentar de novo" e esqueleto de carregamento (antes, erro parecia "nenhuma produção").
+- **Ponto de merge:** `src/renderer/pages/AiStudioPage.tsx` também é editado pelo Codex (sem commit); os 4 blocos desta etapa estão descritos na seção 2 do documento.
+- Errata da Etapa 1 registrada (E1 mais grave; N5 descartado; U4 refinado).
+
+## Visual Renaissance — Etapa 2: fundação do sistema visual "Atlas Noir" — CONCLUÍDA e aprovada (02/12, local, sem push)
 - Mesma branch/worktree da Etapa 1. Documento: `docs/visual-renaissance/etapa-2/FUNDACAO_ATLAS_NOIR.md`; 44 capturas do catálogo em `docs/visual-renaissance/etapa-2/capturas/` (4 resoluções).
 - Tokens novos em `globals.css` (ouro/marfim/noite como marca, alerta `caution` separado do ouro, escala tipográfica de 8 passos com piso de 12 px, easing e durações da abertura com movimento reduzido); Instrument Serif local (OFL); primitivas únicas em `src/renderer/components/atlas/`; catálogo vivo fora das rotas (`src/renderer/design/`).
 - Nenhuma tela migrada; regressão pixel a pixel de Home/workspace sem diferença além de relógios. `npm run build` verde; Vitest renderer+shared 813/813.
-- Pendente com autorização: empacotar a Inter (download OFL). Próxima: Etapa 3 (shell, navegação e Home) **somente com autorização explícita**.
+- Pendente com autorização: empacotar a Inter (download OFL). Etapa 3 autorizada em 02/12 e entregue (ver acima).
 
 ## Visual Renaissance — Etapa 1: auditoria visual — CONCLUÍDA e aprovada (02/12, local, sem push)
 - Branch `feat/atlas-visual-renaissance` (worktree `C:\Projetos\AtlasStudio-wt-renaissance`), base `integ/beta-unified` @ `6585cf6`. Nenhuma tela de produto alterada.
