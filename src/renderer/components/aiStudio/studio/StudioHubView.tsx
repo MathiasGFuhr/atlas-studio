@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   AlertTriangle,
@@ -6,8 +6,10 @@ import {
   Clock,
   Film,
   FolderOpen,
+  History,
   LayoutGrid,
   List,
+  Lock,
   Music2,
   Pause,
   Play,
@@ -38,6 +40,7 @@ import {
   StudioStatusBadge,
 } from './studioDesign'
 import {
+  HUB_SORT_OPTIONS,
   classifyHubRunBucket,
   computeProductionProgress,
   estimateHubRunProgress,
@@ -46,11 +49,21 @@ import {
   formatLtxPresetShortLabel,
   formatTimecode,
   formatUsd,
+  loadHubSortMode,
   pickProductionThumbnailPath,
+  resolveHubRunOccurrences,
+  saveHubSortMode,
+  sortHubRuns,
+  translateFinalizationMode,
   translateProductionState,
+  type HubSortMode,
   type HubStatusBucket,
 } from './studioDomain'
 import { StudioCreationWizardModal } from './StudioCreationWizardModal'
+import {
+  StudioHubOccurrencePill,
+  StudioHubOccurrencesDrawer,
+} from './StudioHubOccurrencesDrawer'
 
 interface EnrichedRunMeta {
   thumbnailPath: string | null
@@ -72,10 +85,488 @@ const BUCKET_OPTIONS: Array<{ id: HubStatusBucket; label: string }> = [
   { id: 'paused', label: 'Pausadas' },
   { id: 'needs_review', label: 'Aguardando revisão' },
   { id: 'completed', label: 'Concluídas' },
-  { id: 'error', label: 'Com erros' },
+  { id: 'error', label: 'Atenção necessária' },
 ]
 
-type SortMode = 'recent' | 'name' | 'progress' | 'duration'
+interface HubCardCallbacks {
+  onOpenRun: (runId: string) => void
+  onOpenOccurrences: (runId: string) => void
+  onOpenPath: (targetPath: string) => void
+  onNavigate: (route: string) => void
+  onBoostPriority: (item: AiStudioIpcRunSummary) => void
+  onTogglePause: (item: AiStudioIpcRunSummary) => void
+  onCancelPending: (item: AiStudioIpcRunSummary) => void
+  onRequestDelete: (item: AiStudioIpcRunSummary) => void
+}
+
+function buildHubSecondaryMenuItems(
+  item: AiStudioIpcRunSummary,
+  isBusy: boolean,
+  callbacks: HubCardCallbacks,
+) {
+  const isPaused = item.run.productionState === 'paused'
+  const occ = resolveHubRunOccurrences(item)
+  const canPauseOrResume =
+    isPaused ||
+    item.run.productionState === 'generating' ||
+    item.run.productionState === 'analyzing' ||
+    item.run.productionState === 'planning' ||
+    item.activeJobsCount > 0
+
+  return [
+    ...(occ.totalCount > 0
+      ? [
+          {
+            id: 'view-occurrences',
+            label: `Histórico de ocorrências (${occ.totalCount})`,
+            icon: <History className="h-3.5 w-3.5" />,
+            onSelect: () => callbacks.onOpenOccurrences(item.run.id),
+          },
+        ]
+      : []),
+    ...(item.progress?.finalMp4Path
+      ? [
+          {
+            id: 'open-final-mp4',
+            label: 'Abrir vídeo final (MP4)',
+            icon: <Play className="h-3.5 w-3.5" />,
+            onSelect: () => {
+              if (item.progress?.finalMp4Path) callbacks.onOpenPath(item.progress.finalMp4Path)
+            },
+          },
+        ]
+      : []),
+    ...(item.queuePosition?.comfyItemId
+      ? [
+          {
+            id: 'boost-priority',
+            label: `Elevar prioridade na fila GPU (#${item.queuePosition.comfyRank ?? '?'})`,
+            icon: <Sparkles className="h-3.5 w-3.5" />,
+            disabled: isBusy,
+            onSelect: () => callbacks.onBoostPriority(item),
+          },
+        ]
+      : []),
+    ...(item.projectFolderPath
+      ? [
+          {
+            id: 'open-folder',
+            label: 'Abrir pasta da produção',
+            icon: <FolderOpen className="h-3.5 w-3.5" />,
+            onSelect: () => {
+              if (item.projectFolderPath) callbacks.onOpenPath(item.projectFolderPath)
+            },
+          },
+        ]
+      : []),
+    ...(canPauseOrResume
+      ? [
+          {
+            id: 'toggle-pause',
+            label: isPaused ? 'Retomar produção' : 'Pausar produção',
+            icon: isPaused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />,
+            disabled: isBusy,
+            onSelect: () => callbacks.onTogglePause(item),
+          },
+        ]
+      : []),
+    ...(item.activeJobsCount > 0
+      ? [
+          {
+            id: 'cancel-pending',
+            label: `Cancelar tarefas pendentes (${item.activeJobsCount})`,
+            icon: <AlertTriangle className="h-3.5 w-3.5" />,
+            disabled: isBusy,
+            onSelect: () => callbacks.onCancelPending(item),
+          },
+        ]
+      : []),
+    ...(item.run.channelId
+      ? [
+          {
+            id: 'artist-identity',
+            label: 'Identidade do artista',
+            icon: <UserCheck className="h-3.5 w-3.5" />,
+            onSelect: () => callbacks.onNavigate(`/canais/${item.run.channelId}/identidade`),
+          },
+        ]
+      : []),
+    ...(item.editorProjectId
+      ? [
+          {
+            id: 'open-editor',
+            label: 'Abrir no Editor nativo',
+            icon: <Film className="h-3.5 w-3.5" />,
+            onSelect: () => callbacks.onNavigate(`/editor/${item.editorProjectId}`),
+          },
+        ]
+      : []),
+    {
+      id: 'delete-run',
+      label: 'Excluir produção',
+      icon: <Trash2 className="h-3.5 w-3.5" />,
+      danger: true,
+      disabled: isBusy,
+      onSelect: () => callbacks.onRequestDelete(item),
+    },
+  ]
+}
+
+const StudioHubGridCard = memo(function StudioHubGridCard({
+  item,
+  enriched,
+  artistCard,
+  isBusy,
+  callbacks,
+}: {
+  item: AiStudioIpcRunSummary
+  enriched: EnrichedRunMeta | undefined
+  artistCard: ArtistIdentitySummaryCard | null
+  isBusy: boolean
+  callbacks: HubCardCallbacks
+}) {
+  const stateMeta = translateProductionState(item.run.productionState)
+  const thumbPath =
+    enriched?.thumbnailPath ??
+    artistCard?.primaryOfficialImagePath ??
+    artistCard?.permanentCharacterSheetPath ??
+    null
+  const progressPct =
+    item.progress?.overallPercent ?? enriched?.overallPercent ?? estimateHubRunProgress(item)
+  const activeOp = item.activeOperations?.[0] ?? null
+  const isActive = Boolean(activeOp) || item.activeJobsCount > 0 || stateMeta.tone === 'active'
+  const elapsed = formatElapsedFromIso(item.run.createdAt, item.run.updatedAt, isActive)
+  const credits = item.consumption?.flowCreditsConsumed ?? 0
+  const runpodUsd = item.consumption?.runpodUsdConsumed ?? 0
+  const imagesCount = item.consumption?.imagesGeneratedCount ?? 0
+  const videosCount = item.consumption?.videosGeneratedCount ?? 0
+  const occurrences = resolveHubRunOccurrences(item)
+  const cardStageLabel =
+    activeOp?.stageLabel ||
+    item.progress?.stageSummary ||
+    enriched?.currentStageDetail ||
+    stateMeta.label
+  const secondaryItems = useMemo(
+    () => buildHubSecondaryMenuItems(item, isBusy, callbacks),
+    [item, isBusy, callbacks],
+  )
+
+  return (
+    <article
+      data-testid={`hub-card-${item.run.id}`}
+      onClick={() => callbacks.onOpenRun(item.run.id)}
+      className="group flex min-w-0 cursor-pointer flex-col rounded-xl border border-border-soft bg-card shadow-card transition-colors duration-150 hover:border-border-strong hover:bg-elevated/40"
+    >
+      {/* Capa / Thumbnail */}
+      <div className="relative aspect-[16/9] w-full overflow-hidden rounded-t-xl border-b border-border-soft bg-topbar">
+        {thumbPath ? (
+          <LocalImageThumb
+            filePath={thumbPath}
+            alt={item.projectName}
+            thumbWidth={480}
+            className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
+          />
+        ) : (
+          <div className="flex h-full w-full flex-col items-center justify-center gap-2 text-muted-2">
+            <Music2 className="h-8 w-8 opacity-45" />
+            <span className="text-[11px]">Capa disponível após geração visual</span>
+          </div>
+        )}
+
+        {/* Status sobreposto discreto */}
+        <div className="absolute left-3 top-3">
+          <StudioStatusBadge
+            label={stateMeta.shortLabel}
+            tone={stateMeta.tone}
+            pulsing={isActive}
+          />
+        </div>
+        {item.trackDurationSec ? (
+          <span className="absolute bottom-2.5 right-2.5 rounded-md bg-overlay/85 px-2 py-0.5 text-[11px] font-medium tabular-nums text-text backdrop-blur-sm">
+            {formatTimecode(item.trackDurationSec)}
+          </span>
+        ) : null}
+      </div>
+
+      {/* Corpo do card */}
+      <div className="flex min-w-0 flex-1 flex-col gap-3 p-3.5 sm:p-4">
+        <div className="min-w-0">
+          <h2 className="truncate text-[14px] font-semibold text-text group-hover:text-accent transition-colors">
+            {item.projectName}
+          </h2>
+          <div className="mt-0.5 flex items-center gap-2 truncate text-xs text-muted">
+            <span className="truncate">{item.artistName || 'Sem artista vinculado'}</span>
+            <span className="text-muted-2">·</span>
+            <span className="shrink-0 tabular-nums text-muted-2">
+              {item.scenesCount > 0 ? `${item.scenesCount} cenas` : stateMeta.shortLabel}
+            </span>
+            <span className="text-muted-2">·</span>
+            <span
+              title="Preset LTX-2.3 desta produção"
+              className="shrink-0 rounded bg-elevated px-1.5 py-0.5 text-[10px] font-medium text-text"
+            >
+              {formatLtxPresetShortLabel(item.run.lipsyncWorkflowPreset)}
+            </span>
+          </div>
+        </div>
+
+        {/* Progresso real (estados persistidos no banco + operação ativa no backend) */}
+        <StudioProgressBar
+          percent={item.progress?.overallPercent ?? progressPct}
+          tone={
+            stateMeta.tone === 'danger'
+              ? 'danger'
+              : (item.progress?.overallPercent ?? progressPct) >= 100
+                ? 'success'
+                : 'active'
+          }
+          label={cardStageLabel}
+          valueLabel={`${item.progress?.overallPercent ?? progressPct}%`}
+        />
+        {item.progress?.nextStepLabel ? (
+          <div className="truncate text-[10px] text-muted-2" title={item.progress.nextStepLabel}>
+            Próxima etapa: <span className="text-muted">{item.progress.nextStepLabel}</span>
+          </div>
+        ) : null}
+
+        {/* Fila real, QC, trava de conceito, finalização e estado de exportação */}
+        {(item.progress ||
+          item.finalizationMode ||
+          item.queuePosition?.comfyRank ||
+          item.queuePosition?.flowImageRank != null ||
+          item.conceptLock?.locked) ? (
+          <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-muted-2">
+            {item.finalizationMode ? (
+              <span
+                title="Configuração de finalização desta produção"
+                className="rounded bg-elevated px-1.5 py-0.5 text-muted"
+              >
+                {translateFinalizationMode(item.finalizationMode)}
+              </span>
+            ) : null}
+            {item.progress?.tasksCompletedCount != null && item.progress?.tasksPendingCount != null ? (
+              <span className="rounded bg-elevated px-1.5 py-0.5 tabular-nums">
+                {item.progress.tasksCompletedCount} concl. · {item.progress.tasksPendingCount} pend.
+              </span>
+            ) : null}
+            {item.conceptLock?.locked ? (
+              <span
+                data-testid="hub-card-concept-lock"
+                title={`${item.conceptLock.activeConceptTitle ? `Conceito ativo: ${item.conceptLock.activeConceptTitle} · ` : ''}${item.conceptLock.reasonMessage}`}
+                className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-medium ${
+                  item.conceptLock.mode === 'locked_in_progress'
+                    ? 'bg-accent/15 text-accent'
+                    : 'bg-elevated text-muted'
+                }`}
+              >
+                <Lock className="h-2.5 w-2.5 shrink-0" />
+                <span>
+                  {item.conceptLock.mode === 'locked_in_progress'
+                    ? item.conceptLock.statusLabel
+                    : 'Conceito travado'}
+                </span>
+              </span>
+            ) : null}
+            {item.progress && (item.progress.qcApprovedCount > 0 || item.progress.qcRejectedCount > 0) ? (
+              <span className="rounded bg-elevated px-1.5 py-0.5 tabular-nums">
+                QC: {item.progress.qcApprovedCount} ok
+                {item.progress.qcRejectedCount > 0 ? ` · ${item.progress.qcRejectedCount} reprov.` : ''}
+              </span>
+            ) : null}
+            {item.queuePosition?.comfyRank ? (
+              <span className="rounded bg-elevated px-1.5 py-0.5 tabular-nums text-accent">
+                Fila GPU #{item.queuePosition.comfyRank}
+              </span>
+            ) : null}
+            {item.queuePosition?.flowImageRank != null ? (
+              <span className="rounded bg-elevated px-1.5 py-0.5 tabular-nums">
+                {item.queuePosition.flowImageRank === 0
+                  ? 'Flow ativo'
+                  : `Fila Flow #${item.queuePosition.flowImageRank}`}
+              </span>
+            ) : null}
+            {item.progress?.exportStatus === 'final_ready' ? (
+              <span className="rounded bg-success-subtle/60 px-1.5 py-0.5 text-success">
+                MP4 final pronto
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+
+        {/* Métricas operacionais compactas */}
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-border-soft pt-2.5 text-[11px] text-muted">
+          <span className="inline-flex shrink-0 items-center gap-1 tabular-nums">
+            <Clock className="h-3 w-3 text-muted-2" />
+            {elapsed}
+          </span>
+          <span className="min-w-0 break-words text-right tabular-nums text-muted-2">
+            {formatCredits(credits)}
+            {imagesCount > 0 ? ` · ${imagesCount} img` : ''}
+            {videosCount > 0 ? ` · ${videosCount} víd` : ''}
+            {runpodUsd > 0 ? ` · ${formatUsd(runpodUsd)}` : ''}
+          </span>
+        </div>
+
+        {/* Indicador discreto de ocorrências */}
+        <StudioHubOccurrencePill
+          occurrences={occurrences}
+          onOpen={() => callbacks.onOpenOccurrences(item.run.id)}
+        />
+
+        {/* Ações */}
+        <div className="mt-auto flex min-w-0 items-center justify-between gap-2 pt-1">
+          <StudioButton
+            variant="primary"
+            size="sm"
+            className="min-w-0 flex-1"
+            onClick={(e) => {
+              e.stopPropagation()
+              callbacks.onOpenRun(item.run.id)
+            }}
+          >
+            <span className="truncate">Abrir produção</span>
+            <ArrowUpRight className="h-3.5 w-3.5 shrink-0" />
+          </StudioButton>
+          <StudioDropdownMenu items={secondaryItems} />
+        </div>
+      </div>
+    </article>
+  )
+})
+
+const StudioHubListRow = memo(function StudioHubListRow({
+  item,
+  enriched,
+  artistCard,
+  isBusy,
+  callbacks,
+}: {
+  item: AiStudioIpcRunSummary
+  enriched: EnrichedRunMeta | undefined
+  artistCard: ArtistIdentitySummaryCard | null
+  isBusy: boolean
+  callbacks: HubCardCallbacks
+}) {
+  const stateMeta = translateProductionState(item.run.productionState)
+  const thumbPath =
+    enriched?.thumbnailPath ??
+    artistCard?.primaryOfficialImagePath ??
+    artistCard?.permanentCharacterSheetPath ??
+    null
+  const progressPct =
+    item.progress?.overallPercent ?? enriched?.overallPercent ?? estimateHubRunProgress(item)
+  const activeOp = item.activeOperations?.[0] ?? null
+  const isActive = Boolean(activeOp) || item.activeJobsCount > 0 || stateMeta.tone === 'active'
+  const elapsed = formatElapsedFromIso(item.run.createdAt, item.run.updatedAt, isActive)
+  const credits = item.consumption?.flowCreditsConsumed ?? 0
+  const runpodUsd = item.consumption?.runpodUsdConsumed ?? 0
+  const occurrences = resolveHubRunOccurrences(item)
+  const listStageLabel =
+    activeOp?.stageLabel ||
+    item.progress?.stageSummary ||
+    enriched?.currentStageDetail ||
+    stateMeta.shortLabel
+  const secondaryItems = useMemo(
+    () => buildHubSecondaryMenuItems(item, isBusy, callbacks),
+    [item, isBusy, callbacks],
+  )
+
+  return (
+    <tr
+      data-testid={`hub-row-${item.run.id}`}
+      onClick={() => callbacks.onOpenRun(item.run.id)}
+      className="cursor-pointer transition-colors hover:bg-hover/40"
+    >
+      <td className="max-w-[260px] px-3 py-3 sm:px-4">
+        <div className="flex min-w-0 items-center gap-3">
+          <div className="h-10 w-16 shrink-0 overflow-hidden rounded-md border border-border-soft bg-topbar">
+            {thumbPath ? (
+              <LocalImageThumb
+                filePath={thumbPath}
+                alt={item.projectName}
+                thumbWidth={200}
+                className="h-full w-full object-cover"
+              />
+            ) : (
+              <div className="flex h-full w-full items-center justify-center text-muted-2">
+                <Music2 className="h-4 w-4 opacity-50" />
+              </div>
+            )}
+          </div>
+          <div className="min-w-0">
+            <div className="truncate font-semibold text-text">{item.projectName}</div>
+            <div className="truncate text-[11px] text-muted">
+              {item.artistName || 'Sem artista'} · {listStageLabel}
+            </div>
+          </div>
+        </div>
+      </td>
+      <td className="px-3 py-3">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <StudioStatusBadge
+            label={stateMeta.shortLabel}
+            tone={stateMeta.tone}
+            pulsing={isActive}
+            compact
+          />
+          {item.conceptLock?.locked ? (
+            <span
+              title={`${item.conceptLock.activeConceptTitle ? `Conceito: ${item.conceptLock.activeConceptTitle} · ` : ''}${item.conceptLock.reasonMessage}`}
+              className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                item.conceptLock.mode === 'locked_in_progress'
+                  ? 'bg-accent/15 text-accent'
+                  : 'bg-elevated text-muted'
+              }`}
+            >
+              <Lock className="h-2.5 w-2.5 shrink-0" />
+              <span>Travado</span>
+            </span>
+          ) : null}
+          <StudioHubOccurrencePill
+            occurrences={occurrences}
+            compact
+            onOpen={() => callbacks.onOpenOccurrences(item.run.id)}
+          />
+        </div>
+      </td>
+      <td className="w-36 px-3 py-3">
+        <StudioProgressBar
+          percent={progressPct}
+          tone={stateMeta.tone === 'danger' ? 'danger' : 'active'}
+          size="xs"
+          valueLabel={`${progressPct}%`}
+        />
+      </td>
+      <td className="hidden px-3 py-3 tabular-nums text-muted md:table-cell">
+        {item.trackDurationSec ? formatTimecode(item.trackDurationSec) : '—'}
+      </td>
+      <td className="hidden px-3 py-3 tabular-nums text-muted lg:table-cell">{elapsed}</td>
+      <td className="hidden px-3 py-3 tabular-nums text-muted xl:table-cell">
+        <div>{formatCredits(credits)}</div>
+        <div className="text-[10px] text-muted-2">
+          {item.consumption?.imagesGeneratedCount ?? 0} img ·{' '}
+          {item.consumption?.videosGeneratedCount ?? 0} víd
+          {runpodUsd > 0 ? ` · ${formatUsd(runpodUsd)}` : ''}
+        </div>
+      </td>
+      <td className="px-3 py-3 text-right sm:px-4">
+        <div className="inline-flex items-center gap-1.5">
+          <StudioButton
+            variant="secondary"
+            size="xs"
+            onClick={(e) => {
+              e.stopPropagation()
+              callbacks.onOpenRun(item.run.id)
+            }}
+          >
+            Abrir
+          </StudioButton>
+          <StudioDropdownMenu items={secondaryItems} />
+        </div>
+      </td>
+    </tr>
+  )
+})
 
 export function StudioHubView({
   hub,
@@ -98,11 +589,17 @@ export function StudioHubView({
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid')
   const [bucket, setBucket] = useState<HubStatusBucket>('all')
   const [artistFilter, setArtistFilter] = useState<string>('all')
-  const [sortMode, setSortMode] = useState<SortMode>('recent')
+  const [sortMode, setSortMode] = useState<HubSortMode>(() => loadHubSortMode())
   const [query, setQuery] = useState('')
+
+  const handleSortModeChange = useCallback((nextMode: HubSortMode) => {
+    setSortMode(nextMode)
+    saveHubSortMode(nextMode)
+  }, [])
   const [wizardOpen, setWizardOpen] = useState(false)
   const [busyRunId, setBusyRunId] = useState<string | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<AiStudioIpcRunSummary | null>(null)
+  const [occurrencesTargetRunId, setOccurrencesTargetRunId] = useState<string | null>(null)
   const [deleteDiskFolder, setDeleteDiskFolder] = useState(false)
   const [deletingRun, setDeletingRun] = useState(false)
   const [buildInfo, setBuildInfo] = useState<AtlasRuntimeBuildInfo | null>(null)
@@ -196,6 +693,13 @@ export function StudioHubView({
   }, [api, hub?.runs, artistsMap])
 
   const runs = useMemo(() => hub?.runs ?? [], [hub?.runs])
+  const occurrencesTarget = useMemo(
+    () =>
+      occurrencesTargetRunId
+        ? runs.find((r) => r.run.id === occurrencesTargetRunId) ?? null
+        : null,
+    [runs, occurrencesTargetRunId],
+  )
 
   const bucketCounts = useMemo(() => {
     const counts: Record<HubStatusBucket, number> = {
@@ -241,68 +745,106 @@ export function StudioHubView({
     const getPct = (item: AiStudioIpcRunSummary) =>
       item.progress?.overallPercent ?? enrichedByRun[item.run.id]?.overallPercent ?? estimateHubRunProgress(item)
 
-    return [...list].sort((a, b) => {
-      switch (sortMode) {
-        case 'name':
-          return a.projectName.localeCompare(b.projectName, 'pt-BR')
-        case 'progress':
-          return getPct(b) - getPct(a)
-        case 'duration':
-          return (b.trackDurationSec ?? 0) - (a.trackDurationSec ?? 0)
-        case 'recent':
-        default:
-          return b.run.updatedAt.localeCompare(a.run.updatedAt)
-      }
-    })
+    return sortHubRuns(list, sortMode, getPct)
   }, [runs, bucket, artistFilter, query, sortMode, enrichedByRun])
 
-  async function handleTogglePause(item: AiStudioIpcRunSummary) {
-    setBusyRunId(item.run.id)
-    try {
-      if (item.run.productionState === 'paused') {
-        await api.aiStudio.resumeRun(item.run.id)
-        onNotify(`Produção "${item.projectName}" retomada.`)
-      } else {
-        await api.aiStudio.pauseRun(item.run.id)
-        onNotify(`Produção "${item.projectName}" pausada.`)
+  const handleTogglePause = useCallback(
+    async (item: AiStudioIpcRunSummary) => {
+      setBusyRunId(item.run.id)
+      try {
+        if (item.run.productionState === 'paused') {
+          await api.aiStudio.resumeRun(item.run.id)
+          onNotify(`Produção "${item.projectName}" retomada.`)
+        } else {
+          await api.aiStudio.pauseRun(item.run.id)
+          onNotify(`Produção "${item.projectName}" pausada.`)
+        }
+        enrichedCache.delete(item.run.id)
+        onRefresh()
+      } catch (err) {
+        onNotify(err instanceof Error ? err.message : String(err), 'error')
+      } finally {
+        setBusyRunId(null)
       }
-      enrichedCache.delete(item.run.id)
-      onRefresh()
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), 'error')
-    } finally {
-      setBusyRunId(null)
-    }
-  }
+    },
+    [api, onNotify, onRefresh],
+  )
 
-  async function handleBoostPriority(item: AiStudioIpcRunSummary) {
-    const comfyItemId = item.queuePosition?.comfyItemId
-    if (!comfyItemId) return
-    setBusyRunId(item.run.id)
-    try {
-      const nextPrio = Math.max(1, (item.queuePosition?.comfyPriority ?? 100) - 20)
-      await api.aiStudio.setComfyQueuePriority({ itemId: comfyItemId, priority: nextPrio })
-      onNotify(`Prioridade de "${item.projectName}" elevada na fila ComfyUI (prio ${nextPrio}).`)
-      onRefresh()
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), 'error')
-    } finally {
-      setBusyRunId(null)
-    }
-  }
+  const handleBoostPriority = useCallback(
+    async (item: AiStudioIpcRunSummary) => {
+      const comfyItemId = item.queuePosition?.comfyItemId
+      if (!comfyItemId) return
+      setBusyRunId(item.run.id)
+      try {
+        const nextPrio = Math.max(1, (item.queuePosition?.comfyPriority ?? 100) - 20)
+        await api.aiStudio.setComfyQueuePriority({ itemId: comfyItemId, priority: nextPrio })
+        onNotify(`Prioridade de "${item.projectName}" elevada na fila ComfyUI (prio ${nextPrio}).`)
+        onRefresh()
+      } catch (err) {
+        onNotify(err instanceof Error ? err.message : String(err), 'error')
+      } finally {
+        setBusyRunId(null)
+      }
+    },
+    [api, onNotify, onRefresh],
+  )
 
-  async function handleCancelPending(item: AiStudioIpcRunSummary) {
-    setBusyRunId(item.run.id)
-    try {
-      const res = await api.aiStudio.cancelPendingJobs(item.run.id)
-      onNotify(`${res.cancelledCount} tarefa(s) pendente(s) cancelada(s) em "${item.projectName}".`)
-      onRefresh()
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), 'error')
-    } finally {
-      setBusyRunId(null)
-    }
-  }
+  const handleCancelPending = useCallback(
+    async (item: AiStudioIpcRunSummary) => {
+      setBusyRunId(item.run.id)
+      try {
+        const res = await api.aiStudio.cancelPendingJobs(item.run.id)
+        onNotify(`${res.cancelledCount} tarefa(s) pendente(s) cancelada(s) em "${item.projectName}".`)
+        onRefresh()
+      } catch (err) {
+        onNotify(err instanceof Error ? err.message : String(err), 'error')
+      } finally {
+        setBusyRunId(null)
+      }
+    },
+    [api, onNotify, onRefresh],
+  )
+
+  const handleOpenPath = useCallback(
+    (targetPath: string) => {
+      void api.system.openPath(targetPath)
+    },
+    [api],
+  )
+
+  const handleNavigateRoute = useCallback(
+    (route: string) => {
+      navigate(route)
+    },
+    [navigate],
+  )
+
+  const handleRequestDelete = useCallback((item: AiStudioIpcRunSummary) => {
+    setDeleteDiskFolder(false)
+    setDeleteTarget(item)
+  }, [])
+
+  const cardCallbacks = useMemo<HubCardCallbacks>(
+    () => ({
+      onOpenRun,
+      onOpenOccurrences: setOccurrencesTargetRunId,
+      onOpenPath: handleOpenPath,
+      onNavigate: handleNavigateRoute,
+      onBoostPriority: (item) => void handleBoostPriority(item),
+      onTogglePause: (item) => void handleTogglePause(item),
+      onCancelPending: (item) => void handleCancelPending(item),
+      onRequestDelete: handleRequestDelete,
+    }),
+    [
+      onOpenRun,
+      handleOpenPath,
+      handleNavigateRoute,
+      handleBoostPriority,
+      handleTogglePause,
+      handleCancelPending,
+      handleRequestDelete,
+    ],
+  )
 
   async function handleConfirmDelete() {
     if (!deleteTarget) return
@@ -331,107 +873,6 @@ export function StudioHubView({
     } finally {
       setDeletingRun(false)
     }
-  }
-
-  function buildSecondaryItems(item: AiStudioIpcRunSummary) {
-    const isPaused = item.run.productionState === 'paused'
-    const canPauseOrResume =
-      isPaused ||
-      item.run.productionState === 'generating' ||
-      item.run.productionState === 'analyzing' ||
-      item.run.productionState === 'planning' ||
-      item.activeJobsCount > 0
-
-    return [
-      ...(item.progress?.finalMp4Path
-        ? [
-            {
-              id: 'open-final-mp4',
-              label: 'Abrir vídeo final (MP4)',
-              icon: <Play className="h-3.5 w-3.5" />,
-              onSelect: () => {
-                if (item.progress?.finalMp4Path) void api.system.openPath(item.progress.finalMp4Path)
-              },
-            },
-          ]
-        : []),
-      ...(item.queuePosition?.comfyItemId
-        ? [
-            {
-              id: 'boost-priority',
-              label: `Elevar prioridade na fila GPU (#${item.queuePosition.comfyRank ?? '?'})`,
-              icon: <Sparkles className="h-3.5 w-3.5" />,
-              disabled: busyRunId === item.run.id,
-              onSelect: () => void handleBoostPriority(item),
-            },
-          ]
-        : []),
-      ...(item.projectFolderPath
-        ? [
-            {
-              id: 'open-folder',
-              label: 'Abrir pasta da produção',
-              icon: <FolderOpen className="h-3.5 w-3.5" />,
-              onSelect: () => {
-                if (item.projectFolderPath) void api.system.openPath(item.projectFolderPath)
-              },
-            },
-          ]
-        : []),
-      ...(canPauseOrResume
-        ? [
-            {
-              id: 'toggle-pause',
-              label: isPaused ? 'Retomar produção' : 'Pausar produção',
-              icon: isPaused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />,
-              disabled: busyRunId === item.run.id,
-              onSelect: () => void handleTogglePause(item),
-            },
-          ]
-        : []),
-      ...(item.activeJobsCount > 0
-        ? [
-            {
-              id: 'cancel-pending',
-              label: `Cancelar tarefas pendentes (${item.activeJobsCount})`,
-              icon: <AlertTriangle className="h-3.5 w-3.5" />,
-              disabled: busyRunId === item.run.id,
-              onSelect: () => void handleCancelPending(item),
-            },
-          ]
-        : []),
-      ...(item.run.channelId
-        ? [
-            {
-              id: 'artist-identity',
-              label: 'Identidade do artista',
-              icon: <UserCheck className="h-3.5 w-3.5" />,
-              onSelect: () => navigate(`/canais/${item.run.channelId}/identidade`),
-            },
-          ]
-        : []),
-      ...(item.editorProjectId
-        ? [
-            {
-              id: 'open-editor',
-              label: 'Abrir no Editor nativo',
-              icon: <Film className="h-3.5 w-3.5" />,
-              onSelect: () => navigate(`/editor/${item.editorProjectId}`),
-            },
-          ]
-        : []),
-      {
-        id: 'delete-run',
-        label: 'Excluir produção',
-        icon: <Trash2 className="h-3.5 w-3.5" />,
-        danger: true,
-        disabled: busyRunId === item.run.id,
-        onSelect: () => {
-          setDeleteDiskFolder(false)
-          setDeleteTarget(item)
-        },
-      },
-    ]
   }
 
   return (
@@ -514,7 +955,7 @@ export function StudioHubView({
             ['needs_review', 'Aguardando revisão', bucketCounts.needs_review, 'text-warning'],
             ['paused', 'Pausadas', bucketCounts.paused, 'text-muted'],
             ['completed', 'Concluídas', bucketCounts.completed, 'text-success'],
-            ['error', 'Com erros', bucketCounts.error, 'text-danger'],
+            ['error', 'Atenção necessária', bucketCounts.error, 'text-warning'],
           ] as const
         ).map(([id, label, count, color]) => {
           const active = bucket === id
@@ -581,14 +1022,16 @@ export function StudioHubView({
 
           <select
             aria-label="Ordenar produções"
+            data-testid="hub-sort-select"
             value={sortMode}
-            onChange={(e) => setSortMode(e.target.value as SortMode)}
+            onChange={(e) => handleSortModeChange(e.target.value as HubSortMode)}
             className="h-8 min-w-0 max-w-full flex-1 rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text focus:border-accent sm:flex-initial"
           >
-            <option value="recent">Mais recentes</option>
-            <option value="name">Nome (A–Z)</option>
-            <option value="progress">Maior progresso</option>
-            <option value="duration">Duração da música</option>
+            {HUB_SORT_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
+              </option>
+            ))}
           </select>
         </div>
 
@@ -649,179 +1092,20 @@ export function StudioHubView({
           }
         />
       ) : viewMode === 'grid' ? (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,300px),1fr))] gap-4">
-          {filteredRuns.map((item) => {
-            const stateMeta = translateProductionState(item.run.productionState)
-            const enriched = enrichedByRun[item.run.id]
-            const artistCard = item.run.channelId ? artistsMap[item.run.channelId] : null
-            const thumbPath =
-              enriched?.thumbnailPath ??
-              artistCard?.primaryOfficialImagePath ??
-              artistCard?.permanentCharacterSheetPath ??
-              null
-            const progressPct =
-              item.progress?.overallPercent ?? enriched?.overallPercent ?? estimateHubRunProgress(item)
-            const isActive = item.activeJobsCount > 0 || stateMeta.tone === 'active'
-            const elapsed = formatElapsedFromIso(item.run.createdAt, item.run.updatedAt, isActive)
-            const credits = item.consumption?.flowCreditsConsumed ?? 0
-            const runpodUsd = item.consumption?.runpodUsdConsumed ?? 0
-            const imagesCount = item.consumption?.imagesGeneratedCount ?? 0
-            const videosCount = item.consumption?.videosGeneratedCount ?? 0
-
-            return (
-              <article
-                key={item.run.id}
-                onClick={() => onOpenRun(item.run.id)}
-                className="group flex min-w-0 cursor-pointer flex-col rounded-xl border border-border-soft bg-card shadow-card transition-colors duration-150 hover:border-border-strong hover:bg-elevated/40"
-              >
-                {/* Capa / Thumbnail */}
-                <div className="relative aspect-[16/9] w-full overflow-hidden rounded-t-xl border-b border-border-soft bg-topbar">
-                  {thumbPath ? (
-                    <LocalImageThumb
-                      filePath={thumbPath}
-                      alt={item.projectName}
-                      thumbWidth={480}
-                      className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
-                    />
-                  ) : (
-                    <div className="flex h-full w-full flex-col items-center justify-center gap-2 text-muted-2">
-                      <Music2 className="h-8 w-8 opacity-45" />
-                      <span className="text-[11px]">Capa disponível após geração visual</span>
-                    </div>
-                  )}
-
-                  {/* Status sobreposto discreto */}
-                  <div className="absolute left-3 top-3">
-                    <StudioStatusBadge
-                      label={stateMeta.shortLabel}
-                      tone={stateMeta.tone}
-                      pulsing={isActive}
-                    />
-                  </div>
-                  {item.trackDurationSec ? (
-                    <span className="absolute bottom-2.5 right-2.5 rounded-md bg-overlay/85 px-2 py-0.5 text-[11px] font-medium tabular-nums text-text backdrop-blur-sm">
-                      {formatTimecode(item.trackDurationSec)}
-                    </span>
-                  ) : null}
-                </div>
-
-                {/* Corpo do card */}
-                <div className="flex min-w-0 flex-1 flex-col gap-3 p-3.5 sm:p-4">
-                  <div className="min-w-0">
-                    <h2 className="truncate text-[14px] font-semibold text-text group-hover:text-accent transition-colors">
-                      {item.projectName}
-                    </h2>
-                    <div className="mt-0.5 flex items-center gap-2 truncate text-xs text-muted">
-                      <span className="truncate">{item.artistName || 'Sem artista vinculado'}</span>
-                      <span className="text-muted-2">·</span>
-                      <span className="shrink-0 tabular-nums text-muted-2">
-                        {item.scenesCount > 0 ? `${item.scenesCount} cenas` : stateMeta.shortLabel}
-                      </span>
-                      <span className="text-muted-2">·</span>
-                      <span
-                        title="Preset LTX-2.3 desta produção"
-                        className="shrink-0 rounded bg-elevated px-1.5 py-0.5 text-[10px] font-medium text-text"
-                      >
-                        {formatLtxPresetShortLabel(item.run.lipsyncWorkflowPreset)}
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Progresso real (estados persistidos no banco — sem estimativa fictícia) */}
-                  <StudioProgressBar
-                    percent={item.progress?.overallPercent ?? progressPct}
-                    tone={
-                      stateMeta.tone === 'danger'
-                        ? 'danger'
-                        : (item.progress?.overallPercent ?? progressPct) >= 100
-                          ? 'success'
-                          : 'active'
-                    }
-                    label={item.progress?.stageSummary || enriched?.currentStageDetail || stateMeta.label}
-                    valueLabel={`${item.progress?.overallPercent ?? progressPct}%`}
-                  />
-
-                  {/* Fila real, QC e estado de exportação */}
-                  {(item.progress || item.queuePosition?.comfyRank || item.queuePosition?.flowImageRank != null) ? (
-                    <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-muted-2">
-                      {item.progress && (item.progress.qcApprovedCount > 0 || item.progress.qcRejectedCount > 0) ? (
-                        <span className="rounded bg-elevated px-1.5 py-0.5 tabular-nums">
-                          QC: {item.progress.qcApprovedCount} ok
-                          {item.progress.qcRejectedCount > 0 ? ` · ${item.progress.qcRejectedCount} reprov.` : ''}
-                        </span>
-                      ) : null}
-                      {item.queuePosition?.comfyRank ? (
-                        <span className="rounded bg-elevated px-1.5 py-0.5 tabular-nums text-accent">
-                          Fila GPU #{item.queuePosition.comfyRank}
-                        </span>
-                      ) : null}
-                      {item.queuePosition?.flowImageRank != null ? (
-                        <span className="rounded bg-elevated px-1.5 py-0.5 tabular-nums">
-                          {item.queuePosition.flowImageRank === 0 ? 'Flow ativo' : `Fila Flow #${item.queuePosition.flowImageRank}`}
-                        </span>
-                      ) : null}
-                      {item.progress?.exportStatus === 'final_ready' ? (
-                        <span className="rounded bg-success-subtle/60 px-1.5 py-0.5 text-success">
-                          MP4 final pronto
-                        </span>
-                      ) : null}
-                    </div>
-                  ) : null}
-
-                  {/* Métricas operacionais compactas (quebram linha com elegância sem cortar borda direita) */}
-                  <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-border-soft pt-2.5 text-[11px] text-muted">
-                    <span className="inline-flex shrink-0 items-center gap-1 tabular-nums">
-                      <Clock className="h-3 w-3 text-muted-2" />
-                      {elapsed}
-                    </span>
-                    <span className="min-w-0 break-words text-right tabular-nums text-muted-2">
-                      {formatCredits(credits)}
-                      {imagesCount > 0 ? ` · ${imagesCount} img` : ''}
-                      {videosCount > 0 ? ` · ${videosCount} víd` : ''}
-                      {runpodUsd > 0 ? ` · ${formatUsd(runpodUsd)}` : ''}
-                    </span>
-                  </div>
-
-                  {item.diagnostics && item.diagnostics.length > 0 ? (
-                    <div
-                      title={item.diagnostics[0]!.automaticActionTaken}
-                      className="flex items-start gap-1.5 rounded-lg border border-danger/30 bg-danger-subtle/60 px-2.5 py-1.5 text-[11px] text-danger"
-                    >
-                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                      <span className="line-clamp-2">
-                        [{item.diagnostics[0]!.failureDomain === 'artistic_qc' ? 'QC Artístico' : 'Infra/Provedor'}]{' '}
-                        {item.diagnostics[0]!.provedOrProbableCause}
-                      </span>
-                    </div>
-                  ) : item.run.errorMessage ? (
-                    <div className="flex items-start gap-1.5 rounded-lg border border-danger/30 bg-danger-subtle/60 px-2.5 py-1.5 text-[11px] text-danger">
-                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                      <span className="line-clamp-2">
-                        {item.run.errorMessage.replace(/^\[[A-Z0-9_]+\]\s*/i, '').trim()}
-                      </span>
-                    </div>
-                  ) : null}
-
-                  {/* Ações */}
-                  <div className="mt-auto flex min-w-0 items-center justify-between gap-2 pt-1">
-                    <StudioButton
-                      variant="primary"
-                      size="sm"
-                      className="min-w-0 flex-1"
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        onOpenRun(item.run.id)
-                      }}
-                    >
-                      <span className="truncate">Abrir produção</span>
-                      <ArrowUpRight className="h-3.5 w-3.5 shrink-0" />
-                    </StudioButton>
-                    <StudioDropdownMenu items={buildSecondaryItems(item)} />
-                  </div>
-                </div>
-              </article>
-            )
-          })}
+        <div
+          data-testid="hub-productions-grid"
+          className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,300px),1fr))] gap-4"
+        >
+          {filteredRuns.map((item) => (
+            <StudioHubGridCard
+              key={item.run.id}
+              item={item}
+              enriched={enrichedByRun[item.run.id]}
+              artistCard={item.run.channelId ? artistsMap[item.run.channelId] ?? null : null}
+              isBusy={busyRunId === item.run.id}
+              callbacks={cardCallbacks}
+            />
+          ))}
         </div>
       ) : (
         /* Visualização em lista densa (responsiva em telas menores) */
@@ -839,100 +1123,17 @@ export function StudioHubView({
                   <th className="px-3 py-2.5 text-right sm:px-4">Ações</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-border-soft">
-                {filteredRuns.map((item) => {
-                  const stateMeta = translateProductionState(item.run.productionState)
-                  const enriched = enrichedByRun[item.run.id]
-                  const artistCard = item.run.channelId ? artistsMap[item.run.channelId] : null
-                  const thumbPath =
-                    enriched?.thumbnailPath ??
-                    artistCard?.primaryOfficialImagePath ??
-                    artistCard?.permanentCharacterSheetPath ??
-                    null
-                  const progressPct =
-                    item.progress?.overallPercent ?? enriched?.overallPercent ?? estimateHubRunProgress(item)
-                  const isActive = item.activeJobsCount > 0 || stateMeta.tone === 'active'
-                  const elapsed = formatElapsedFromIso(item.run.createdAt, item.run.updatedAt, isActive)
-                  const credits = item.consumption?.flowCreditsConsumed ?? 0
-                  const runpodUsd = item.consumption?.runpodUsdConsumed ?? 0
-
-                  return (
-                    <tr
-                      key={item.run.id}
-                      onClick={() => onOpenRun(item.run.id)}
-                      className="cursor-pointer transition-colors hover:bg-hover/40"
-                    >
-                      <td className="max-w-[260px] px-3 py-3 sm:px-4">
-                        <div className="flex min-w-0 items-center gap-3">
-                          <div className="h-10 w-16 shrink-0 overflow-hidden rounded-md border border-border-soft bg-topbar">
-                            {thumbPath ? (
-                              <LocalImageThumb
-                                filePath={thumbPath}
-                                alt={item.projectName}
-                                thumbWidth={200}
-                                className="h-full w-full object-cover"
-                              />
-                            ) : (
-                              <div className="flex h-full w-full items-center justify-center text-muted-2">
-                                <Music2 className="h-4 w-4 opacity-50" />
-                              </div>
-                            )}
-                          </div>
-                          <div className="min-w-0">
-                            <div className="truncate font-semibold text-text">{item.projectName}</div>
-                            <div className="truncate text-[11px] text-muted">
-                              {item.artistName || 'Sem artista'} ·{' '}
-                              {item.progress?.stageSummary || enriched?.currentStageDetail || stateMeta.shortLabel}
-                            </div>
-                          </div>
-                        </div>
-                      </td>
-                      <td className="px-3 py-3">
-                        <StudioStatusBadge
-                          label={stateMeta.shortLabel}
-                          tone={stateMeta.tone}
-                          pulsing={isActive}
-                          compact
-                        />
-                      </td>
-                      <td className="w-36 px-3 py-3">
-                        <StudioProgressBar
-                          percent={progressPct}
-                          tone={stateMeta.tone === 'danger' ? 'danger' : 'active'}
-                          size="xs"
-                          valueLabel={`${progressPct}%`}
-                        />
-                      </td>
-                      <td className="hidden px-3 py-3 tabular-nums text-muted md:table-cell">
-                        {item.trackDurationSec ? formatTimecode(item.trackDurationSec) : '—'}
-                      </td>
-                      <td className="hidden px-3 py-3 tabular-nums text-muted lg:table-cell">{elapsed}</td>
-                      <td className="hidden px-3 py-3 tabular-nums text-muted xl:table-cell">
-                        <div>{formatCredits(credits)}</div>
-                        <div className="text-[10px] text-muted-2">
-                          {item.consumption?.imagesGeneratedCount ?? 0} img ·{' '}
-                          {item.consumption?.videosGeneratedCount ?? 0} víd
-                          {runpodUsd > 0 ? ` · ${formatUsd(runpodUsd)}` : ''}
-                        </div>
-                      </td>
-                      <td className="px-3 py-3 text-right sm:px-4">
-                        <div className="inline-flex items-center gap-1.5">
-                          <StudioButton
-                            variant="secondary"
-                            size="xs"
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              onOpenRun(item.run.id)
-                            }}
-                          >
-                            Abrir
-                          </StudioButton>
-                          <StudioDropdownMenu items={buildSecondaryItems(item)} />
-                        </div>
-                      </td>
-                    </tr>
-                  )
-                })}
+              <tbody data-testid="hub-productions-list" className="divide-y divide-border-soft">
+                {filteredRuns.map((item) => (
+                  <StudioHubListRow
+                    key={item.run.id}
+                    item={item}
+                    enriched={enrichedByRun[item.run.id]}
+                    artistCard={item.run.channelId ? artistsMap[item.run.channelId] ?? null : null}
+                    isBusy={busyRunId === item.run.id}
+                    callbacks={cardCallbacks}
+                  />
+                ))}
               </tbody>
             </table>
           </div>
@@ -949,6 +1150,13 @@ export function StudioHubView({
           setWizardOpen(false)
         }}
         onNotify={onNotify}
+      />
+
+      {/* Gaveta sob demanda com histórico completo de ocorrências da produção */}
+      <StudioHubOccurrencesDrawer
+        item={occurrencesTarget}
+        onClose={() => setOccurrencesTargetRunId(null)}
+        onOpenRun={onOpenRun}
       />
 
       {/* Modal de confirmação segura para exclusão de produção */}

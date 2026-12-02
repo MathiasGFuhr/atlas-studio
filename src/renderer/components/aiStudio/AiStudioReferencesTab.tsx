@@ -167,8 +167,10 @@ function nodeStatusBadge(
 
 const BATCH_LIVE_PHASE_META: Record<ReferenceBatchLivePhase, { label: string; cls: string }> = {
   idle: { label: 'Ocioso', cls: 'border-slate-500/30 bg-slate-500/15 text-slate-300' },
-  generating: { label: 'Gerando imagem', cls: 'border-emerald-500/45 bg-emerald-500/20 text-emerald-200' },
-  qc_reviewing: { label: 'IA avaliando qualidade', cls: 'border-indigo-400/45 bg-indigo-500/20 text-indigo-200' },
+  generating: { label: 'Gerando no Flow', cls: 'border-emerald-500/45 bg-emerald-500/20 text-emerald-200' },
+  downloading: { label: 'Baixando', cls: 'border-sky-400/45 bg-sky-500/20 text-sky-200' },
+  saved_in_atlas: { label: 'Salva no Atlas', cls: 'border-cyan-400/45 bg-cyan-500/20 text-cyan-200' },
+  qc_reviewing: { label: 'Avaliando qualidade', cls: 'border-indigo-400/45 bg-indigo-500/20 text-indigo-200' },
   auto_approved: {
     label: 'Aprovada automaticamente pela IA',
     cls: 'border-teal-400/45 bg-teal-500/20 text-teal-200',

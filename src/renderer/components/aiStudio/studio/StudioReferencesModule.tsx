@@ -20,12 +20,15 @@ import {
   XCircle,
 } from 'lucide-react'
 import type { AiStudioIpcWorkspaceSnapshot } from '@shared/aiStudio/ipcTypes'
+import { resolveRunReferenceImageModel } from '@shared/aiStudio/types'
+import { canonicalizeFlowModelName } from '@shared/aiStudio/flowAccountCapabilities'
 import type { VisualReferenceDependencyNode } from '@shared/aiStudio/visualDependencyEngine'
 import { getAtlasApi } from '../../../lib/api'
 import { useFlowAccountCapabilities } from '../../../lib/flowAccountCapabilitiesStore'
 import { ImageZoomCompareModal, LocalImageThumb } from '../AiStudioMediaPreview'
 import {
   StudioButton,
+  StudioCardGenerationProgressOverlay,
   StudioCollapsible,
   StudioDrawer,
   StudioDropdownMenu,
@@ -38,6 +41,8 @@ import {
   REFERENCE_CATEGORY_LABELS,
   classifyReferenceCategory,
   fileBasename,
+  isJobActiveStatus,
+  resolveReferenceCardProgress,
   translateReferenceStatus,
   type ReferenceCategoryKey,
 } from './studioDomain'
@@ -74,6 +79,7 @@ export function StudioReferencesModule({
   const [savingPrompt, setSavingPrompt] = useState(false)
   const [rejectReason, setRejectReason] = useState('')
   const [showRejectBox, setShowRejectBox] = useState(false)
+  const [regenModelOverride, setRegenModelOverride] = useState<string>('')
   const [zoomState, setZoomState] = useState<{
     open: boolean
     title: string
@@ -83,14 +89,19 @@ export function StudioReferencesModule({
     secondaryLabel?: string
   }>({ open: false, title: '', primaryPath: null })
 
+  const activeRefImageModel = resolveRunReferenceImageModel(snapshot.run)
   const { imageModelsResponse } = useFlowAccountCapabilities({
     autoLoad: true,
-    selectedImageModelId: snapshot.run.imageModel,
+    selectedImageModelId: activeRefImageModel,
   })
   const availableImageModels = useMemo(
     () => imageModelsResponse.models.filter((m) => m.availableInFlow),
     [imageModelsResponse.models],
   )
+
+  useEffect(() => {
+    setRegenModelOverride('')
+  }, [selectedRefId])
 
   const orderedNodes = useMemo(() => {
     const graph = snapshot.dependencyGraph?.graph
@@ -117,6 +128,16 @@ export function StudioReferencesModule({
     () => generatableNodes.filter((n) => n.status === 'approved').length,
     [generatableNodes],
   )
+
+  const activeAsyncJobByRefId = useMemo(() => {
+    const map = new Map<string, (typeof snapshot.asyncJobs)[number]>()
+    for (const job of snapshot.asyncJobs) {
+      if (job.targetRefId && isJobActiveStatus(job.status) && !map.has(job.targetRefId)) {
+        map.set(job.targetRefId, job)
+      }
+    }
+    return map
+  }, [snapshot.asyncJobs])
 
   const categoryCounts = useMemo(() => {
     const counts: Partial<Record<ReferenceCategoryKey, number>> = { all: orderedNodes.length }
@@ -265,10 +286,12 @@ export function StudioReferencesModule({
     try {
       const next = await api.aiStudio.updateRunSettings({
         runId: snapshot.run.id,
-        imageModel: modelId,
+        referenceImageModel: modelId,
       })
       onSnapshotChange(next)
-      onNotify(`Modelo de imagem atualizado para ${modelId}.`)
+      onNotify(
+        `Modelo de referências atualizado para ${modelId} (aplica-se apenas às próximas gerações).`,
+      )
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), 'error')
     }
@@ -310,7 +333,11 @@ export function StudioReferencesModule({
     }
   }
 
-  async function handleGenerateSingleRef(node: VisualReferenceDependencyNode, requestNewVersion = false) {
+  async function handleGenerateSingleRef(
+    node: VisualReferenceDependencyNode,
+    requestNewVersion = false,
+    modelOverride?: string,
+  ) {
     setNodeActionBusy(node.refId)
     try {
       const queued = await api.aiStudio.enqueueGeneration({
@@ -318,6 +345,7 @@ export function StudioReferencesModule({
         kind: 'reference_image',
         referenceId: node.refId,
         prompt: node.plannedPrompt || undefined,
+        modelOverride: modelOverride?.trim() || undefined,
         priority: 'manual',
         requestNewVersion,
       })
@@ -400,10 +428,17 @@ export function StudioReferencesModule({
                 ? `Em execução: ${
                     snapshot.dependencyGraph?.graph.nodes[batch.currentRefId]?.label || batch.currentRefId
                   }${batch.nextRefLabel ? ` · Próxima: ${batch.nextRefLabel}` : ''}`
-                : approvedCount === generatableNodes.length
-                  ? 'Identidade, figurinos, banda e cenários travados e prontos para o Storyboard.'
-                  : 'As referências são geradas na ordem correta de dependências para preservar identidade facial e continuidade.'}
+                : batchPaused && (batch?.lastStopReasonDetail || batch?.errorMessage)
+                  ? batch.lastStopReasonDetail || batch.errorMessage
+                  : approvedCount === generatableNodes.length
+                    ? 'Identidade, figurinos, banda e cenários travados e prontos para o Storyboard.'
+                    : 'As referências são geradas na ordem correta de dependências para preservar identidade facial e continuidade.'}
             </p>
+            {batchPaused && batch?.nextAutoResumeAt ? (
+              <p className="mt-1 text-[11px] font-medium text-warning">
+                Retomada automática agendada (tentativa {batch.autoResumeAttempts ?? 1}) — sem perder imagens já geradas.
+              </p>
+            ) : null}
             {snapshot.factoryTelemetry ? (
               <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted">
                 <span>Pendentes: <strong className="text-text">{snapshot.factoryTelemetry.productionPipeline.pendingImages}</strong></span>
@@ -429,8 +464,15 @@ export function StudioReferencesModule({
           {/* Controles unificados */}
           <div className="flex flex-wrap items-center gap-2">
             <select
-              aria-label="Modelo de imagem Google Flow"
-              value={snapshot.run.imageModel || ''}
+              aria-label="Modelo de referências visuais Google Flow"
+              value={
+                availableImageModels.find(
+                  (m) =>
+                    m.id === activeRefImageModel ||
+                    canonicalizeFlowModelName(m.id) ===
+                      canonicalizeFlowModelName(activeRefImageModel),
+                )?.id ?? activeRefImageModel
+              }
               onChange={(e) => void handleChangeImageModel(e.target.value)}
               className="h-8 rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text focus:border-accent"
             >
@@ -446,8 +488,8 @@ export function StudioReferencesModule({
                   </option>
                 ))
               ) : (
-                <option value={snapshot.run.imageModel || 'Nano Banana Pro'}>
-                  {snapshot.run.imageModel || 'Nano Banana Pro'}
+                <option value={activeRefImageModel || 'Nano Banana Pro'}>
+                  {activeRefImageModel || 'Nano Banana Pro'}
                 </option>
               )}
             </select>
@@ -581,7 +623,10 @@ export function StudioReferencesModule({
       {viewMode === 'grid' ? (
         <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           {filteredNodes.map((node) => {
-            const st = translateReferenceStatus(node)
+            const batchItem = batch?.items?.[node.refId] ?? null
+            const activeJob = activeAsyncJobByRefId.get(node.refId) ?? null
+            const st = translateReferenceStatus(node, batchItem, activeJob)
+            const cardProgress = resolveReferenceCardProgress(node, batch, activeJob)
             const cat = classifyReferenceCategory(node)
             const isPermanent =
               node.nodeKind === 'permanent_singer_identity' ||
@@ -592,6 +637,7 @@ export function StudioReferencesModule({
             return (
               <article
                 key={node.refId}
+                data-testid={`reference-card-${node.refId}`}
                 onClick={() => setSelectedRefId(node.refId)}
                 className={`group flex cursor-pointer flex-col overflow-hidden rounded-xl border bg-card shadow-card transition-colors ${
                   isSelected
@@ -599,25 +645,37 @@ export function StudioReferencesModule({
                     : 'border-border-soft hover:border-border-strong'
                 }`}
               >
-                {/* Imagem completa sem cortes */}
+                {/* Imagem completa sem cortes — exibe imediatamente assim que salva no Atlas (mesmo antes do QC terminar) */}
                 <div className="relative aspect-[16/10] w-full overflow-hidden border-b border-border-soft bg-[#090e13]">
                   {node.currentLocalPath ? (
                     <LocalImageThumb
+                      key={`${node.refId}-${node.currentSha256 ?? node.currentVersion}-${node.currentLocalPath}`}
                       filePath={node.currentLocalPath}
                       alt={node.label}
                       thumbWidth={420}
                       className="aspect-[16/10] h-full w-full object-contain"
                       onClick={undefined}
                     />
-                  ) : (
+                  ) : !cardProgress ? (
                     <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 text-muted-2">
                       <Images className="h-6 w-6 opacity-40" />
                       <span className="text-[11px]">Ainda não gerada</span>
                     </div>
-                  )}
+                  ) : null}
 
-                  <div className="absolute left-2.5 top-2.5">
-                    <StudioStatusBadge compact label={st.label} tone={st.tone} />
+                  {cardProgress ? (
+                    <StudioCardGenerationProgressOverlay
+                      testId={`reference-card-progress-${node.refId}`}
+                      label={cardProgress.label}
+                      sublabel={cardProgress.sublabel}
+                      percent={cardProgress.percent}
+                      tone={cardProgress.tone}
+                      hasMediaBehind={Boolean(node.currentLocalPath)}
+                    />
+                  ) : null}
+
+                  <div className="absolute left-2.5 top-2.5 z-20">
+                    <StudioStatusBadge compact label={st.label} tone={st.tone} pulsing={st.pulsing} />
                   </div>
                   {node.currentLocalPath ? (
                     <button
@@ -745,7 +803,11 @@ export function StudioReferencesModule({
               </thead>
               <tbody className="divide-y divide-border-soft">
                 {filteredNodes.map((node) => {
-                  const st = translateReferenceStatus(node)
+                  const st = translateReferenceStatus(
+                    node,
+                    batch?.items?.[node.refId] ?? null,
+                    activeAsyncJobByRefId.get(node.refId) ?? null,
+                  )
                   const cat = classifyReferenceCategory(node)
                   return (
                     <tr
@@ -758,6 +820,7 @@ export function StudioReferencesModule({
                           <div className="h-10 w-14 shrink-0 overflow-hidden rounded border border-border-soft bg-[#090e13]">
                             {node.currentLocalPath ? (
                               <LocalImageThumb
+                                key={`${node.refId}-${node.currentSha256 ?? node.currentVersion}-${node.currentLocalPath}`}
                                 filePath={node.currentLocalPath}
                                 alt={node.label}
                                 thumbWidth={160}
@@ -774,7 +837,7 @@ export function StudioReferencesModule({
                       </td>
                       <td className="px-3 py-2.5 text-muted">{REFERENCE_CATEGORY_LABELS[cat]}</td>
                       <td className="px-3 py-2.5">
-                        <StudioStatusBadge compact label={st.label} tone={st.tone} />
+                        <StudioStatusBadge compact label={st.label} tone={st.tone} pulsing={st.pulsing} />
                       </td>
                       <td className="px-3 py-2.5 tabular-nums">
                         {node.latestVisualQc ? (
@@ -817,7 +880,11 @@ export function StudioReferencesModule({
           </p>
           <div className="space-y-2">
             {filteredNodes.map((node, idx) => {
-              const st = translateReferenceStatus(node)
+              const st = translateReferenceStatus(
+                node,
+                batch?.items?.[node.refId] ?? null,
+                activeAsyncJobByRefId.get(node.refId) ?? null,
+              )
               return (
                 <div
                   key={node.refId}
@@ -845,7 +912,7 @@ export function StudioReferencesModule({
                         ? `${node.dependentSceneIds.length} cenas`
                         : `${node.dependentRefIds.length} derivadas`}
                     </span>
-                    <StudioStatusBadge compact label={st.label} tone={st.tone} />
+                    <StudioStatusBadge compact label={st.label} tone={st.tone} pulsing={st.pulsing} />
                   </div>
                 </div>
               )
@@ -869,13 +936,16 @@ export function StudioReferencesModule({
             : undefined
         }
         badge={
-          selectedNode ? (
-            <StudioStatusBadge
-              compact
-              label={translateReferenceStatus(selectedNode).label}
-              tone={translateReferenceStatus(selectedNode).tone}
-            />
-          ) : undefined
+          selectedNode
+            ? (() => {
+                const st = translateReferenceStatus(
+                  selectedNode,
+                  batch?.items?.[selectedNode.refId] ?? null,
+                  activeAsyncJobByRefId.get(selectedNode.refId) ?? null,
+                )
+                return <StudioStatusBadge compact label={st.label} tone={st.tone} pulsing={st.pulsing} />
+              })()
+            : undefined
         }
         hasPrev={selectedIndex > 0}
         hasNext={selectedIndex >= 0 && selectedIndex < filteredNodes.length - 1}
@@ -909,7 +979,13 @@ export function StudioReferencesModule({
                   variant="secondary"
                   size="xs"
                   loading={nodeActionBusy === selectedNode.refId}
-                  onClick={() => void handleGenerateSingleRef(selectedNode)}
+                  onClick={() =>
+                    void handleGenerateSingleRef(
+                      selectedNode,
+                      false,
+                      regenModelOverride || undefined,
+                    )
+                  }
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
                   {selectedNode.currentLocalPath ? 'Regenerar' : 'Gerar'}
@@ -946,10 +1022,11 @@ export function StudioReferencesModule({
         {selectedNode ? (
           <div className="space-y-4">
             {/* Imagem ampliada completa sem corte */}
-            <div className="overflow-hidden rounded-xl border border-border-soft bg-[#090e13]">
+            <div className="relative overflow-hidden rounded-xl border border-border-soft bg-[#090e13]">
               {selectedNode.currentLocalPath ? (
                 <div className="relative">
                   <LocalImageThumb
+                    key={`${selectedNode.refId}-${selectedNode.currentSha256 ?? selectedNode.currentVersion}-${selectedNode.currentLocalPath}`}
                     filePath={selectedNode.currentLocalPath}
                     alt={selectedNode.label}
                     className="max-h-[300px] w-full object-contain"
@@ -976,7 +1053,56 @@ export function StudioReferencesModule({
                   Imagem ainda não gerada para esta referência.
                 </div>
               )}
+              {(() => {
+                const drawerProgress = resolveReferenceCardProgress(
+                  selectedNode,
+                  batch,
+                  activeAsyncJobByRefId.get(selectedNode.refId) ?? null,
+                )
+                return drawerProgress ? (
+                  <StudioCardGenerationProgressOverlay
+                    label={drawerProgress.label}
+                    sublabel={drawerProgress.sublabel}
+                    percent={drawerProgress.percent}
+                    tone={drawerProgress.tone}
+                    hasMediaBehind={Boolean(selectedNode.currentLocalPath)}
+                  />
+                ) : null
+              })()}
             </div>
+
+            {/* Modelo pontual para geração / regeneração individual desta referência */}
+            {selectedNode.nodeKind !== 'permanent_singer_identity' &&
+            selectedNode.nodeKind !== 'permanent_band_identity' ? (
+              <div className="rounded-lg border border-border-soft bg-elevated/45 p-3">
+                <label className="mb-1 block text-[11px] font-medium text-muted">
+                  Modelo Google Flow para esta geração / regeneração individual
+                </label>
+                <select
+                  data-testid="ref-regen-model-override"
+                  value={regenModelOverride}
+                  onChange={(e) => setRegenModelOverride(e.target.value)}
+                  className="h-8 w-full rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text focus:border-accent"
+                >
+                  <option value="">
+                    Padrão da produção ({activeRefImageModel || 'Nano Banana Pro'})
+                  </option>
+                  {availableImageModels.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                      {m.pricingStatus === 'confirmed_free'
+                        ? ' — Gratuito (0 créd.)'
+                        : m.credits != null
+                          ? ` — ${m.credits} créd.`
+                          : ''}
+                    </option>
+                  ))}
+                </select>
+                <p className="mt-1 text-[10px] text-muted-2">
+                  Usado apenas ao clicar em {selectedNode.currentLocalPath ? 'Regenerar' : 'Gerar'} neste item, sem alterar o modelo padrão da produção.
+                </p>
+              </div>
+            ) : null}
 
             {/* Motivo de rejeição inline */}
             {showRejectBox ? (

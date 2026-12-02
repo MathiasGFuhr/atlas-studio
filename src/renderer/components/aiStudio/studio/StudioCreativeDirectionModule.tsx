@@ -1,5 +1,6 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
+  AlertTriangle,
   ArrowRight,
   BookOpen,
   Camera,
@@ -9,6 +10,8 @@ import {
   ExternalLink,
   Eye,
   Lightbulb,
+  Loader2,
+  Lock,
   MapPin,
   Mic,
   Music,
@@ -27,9 +30,16 @@ import {
   StudioEmptyState,
   StudioModal,
   StudioPanel,
+  StudioProgressBar,
   StudioStatusBadge,
 } from './studioDesign'
-import { translateProductionFormat } from './studioDomain'
+import {
+  CONCEPT_SWITCH_CONFIRMATION_MESSAGE,
+  findActiveOperation,
+  getRecentOperationStatus,
+  resolveEffectiveConceptLock,
+  translateProductionFormat,
+} from './studioDomain'
 
 type BibleSectionId =
   | 'concept'
@@ -73,7 +83,37 @@ export function StudioCreativeDirectionModule({
   const [approvingId, setApprovingId] = useState<string | null>(null)
   const [runningArtDirection, setRunningArtDirection] = useState(false)
   const [detailConcept, setDetailConcept] = useState<CreativeConceptProposal | null>(null)
+  const [switchTargetConcept, setSwitchTargetConcept] = useState<CreativeConceptProposal | null>(null)
   const [activeBibleSection, setActiveBibleSection] = useState<BibleSectionId>('concept')
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  const activeConceptsOp = useMemo(
+    () => findActiveOperation(snapshot, 'creative_concepts'),
+    [snapshot],
+  )
+  const activeArtDirectionOp = useMemo(
+    () => findActiveOperation(snapshot, 'art_direction'),
+    [snapshot],
+  )
+  const recentArtDirectionOp = useMemo(
+    () => getRecentOperationStatus(snapshot, 'art_direction'),
+    [snapshot],
+  )
+  const isConceptsRunning = generatingConcepts || Boolean(activeConceptsOp)
+  const isArtDirectionRunning = runningArtDirection || Boolean(activeArtDirectionOp)
+  const conceptLock = useMemo(
+    () => resolveEffectiveConceptLock(snapshot, isArtDirectionRunning || Boolean(approvingId)),
+    [snapshot, isArtDirectionRunning, approvingId],
+  )
+  const isConceptHardLocked = conceptLock.mode === 'locked_in_progress'
+  const isConceptLockedWithDependents = conceptLock.mode === 'locked_with_dependents'
 
   const concepts = useMemo(
     () => [...snapshot.concepts].sort((a, b) => a.slotIndex - b.slotIndex),
@@ -88,6 +128,7 @@ export function StudioCreativeDirectionModule({
   const refsCount = Object.keys(snapshot.dependencyGraph?.graph.nodes ?? {}).length
 
   async function handleGenerateConcepts(forceRegenerate = false) {
+    if (isConceptsRunning) return
     setGeneratingConcepts(true)
     try {
       const next = await api.aiStudio.generateCreativeConcepts({
@@ -95,33 +136,64 @@ export function StudioCreativeDirectionModule({
         forceRegenerate,
       })
       onSnapshotChange(next)
-      onNotify(`${next.concepts.length} propostas de conceito criativo prontas para comparação.`)
+      if (mountedRef.current) {
+        onNotify(`${next.concepts.length} propostas de conceito criativo prontas para comparação.`)
+      }
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), 'error')
+      if (mountedRef.current) {
+        onNotify(err instanceof Error ? err.message : String(err), 'error')
+      }
     } finally {
-      setGeneratingConcepts(false)
+      if (mountedRef.current) setGeneratingConcepts(false)
     }
   }
 
-  async function handleApproveConcept(concept: CreativeConceptProposal) {
+  async function handleApproveConcept(
+    concept: CreativeConceptProposal,
+    confirmCascadeInvalidation = false,
+  ) {
+    if (snapshot.run.approvedConceptId === concept.id) return
+    if (isConceptHardLocked) {
+      onNotify(conceptLock.reasonMessage, 'error')
+      return
+    }
+    if (isConceptLockedWithDependents && !confirmCascadeInvalidation) {
+      setDetailConcept(null)
+      setSwitchTargetConcept(concept)
+      return
+    }
+    if (approvingId || isArtDirectionRunning) return
     setApprovingId(concept.id)
+    setSwitchTargetConcept(null)
     try {
       const next = await api.aiStudio.approveConcept({
         runId: snapshot.run.id,
         conceptId: concept.id,
-        humanNote: `Conceito "${concept.title}" selecionado pelo diretor.`,
+        humanNote: confirmCascadeInvalidation
+          ? `Troca explícita de conceito confirmada pelo diretor para "${concept.title}" com invalidação dos artefatos derivados anteriores.`
+          : `Conceito "${concept.title}" selecionado pelo diretor.`,
+        confirmCascadeInvalidation,
       })
       onSnapshotChange(next)
-      setDetailConcept(null)
-      onNotify(`Conceito "${concept.title}" aprovado para a produção.`)
+      if (mountedRef.current) {
+        setDetailConcept(null)
+        onNotify(
+          confirmCascadeInvalidation
+            ? `Conceito alterado para "${concept.title}". Artefatos derivados anteriores foram invalidados e a nova Bíblia Visual foi gerada.`
+            : `Conceito "${concept.title}" aprovado para a produção.`,
+        )
+      }
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), 'error')
+      if (mountedRef.current) {
+        onNotify(err instanceof Error ? err.message : String(err), 'error')
+      }
     } finally {
-      setApprovingId(null)
+      if (mountedRef.current) setApprovingId(null)
     }
   }
 
   async function handleRunArtDirection(forceRegenerate = false) {
+    if (isArtDirectionRunning) return
     setRunningArtDirection(true)
     try {
       const next = await api.aiStudio.runArtDirection({
@@ -129,11 +201,15 @@ export function StudioCreativeDirectionModule({
         forceRegenerate,
       })
       onSnapshotChange(next)
-      onNotify('Bíblia Visual e mapa de referências criados com sucesso.')
+      if (mountedRef.current) {
+        onNotify('Bíblia Visual e mapa de referências criados com sucesso.')
+      }
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), 'error')
+      if (mountedRef.current) {
+        onNotify(err instanceof Error ? err.message : String(err), 'error')
+      }
     } finally {
-      setRunningArtDirection(false)
+      if (mountedRef.current) setRunningArtDirection(false)
     }
   }
 
@@ -142,9 +218,17 @@ export function StudioCreativeDirectionModule({
       {/* Conceitos Criativos */}
       <StudioPanel
         title={
-          <span className="inline-flex items-center gap-2">
+          <span className="inline-flex flex-wrap items-center gap-2">
             <Lightbulb className="h-4 w-4 text-accent" />
-            Propostas de conceito criativo ({concepts.length})
+            <span>Propostas de conceito criativo ({concepts.length})</span>
+            {conceptLock.locked ? (
+              <StudioStatusBadge
+                compact
+                pulsing={isConceptHardLocked}
+                label={conceptLock.statusLabel}
+                tone={isConceptHardLocked ? 'active' : 'neutral'}
+              />
+            ) : null}
           </span>
         }
         subtitle="Compare de forma objetiva os conceitos gerados pela direção criativa e selecione o caminho oficial do clipe."
@@ -153,7 +237,9 @@ export function StudioCreativeDirectionModule({
             <StudioButton
               variant="subtle"
               size="xs"
-              loading={generatingConcepts}
+              loading={isConceptsRunning}
+              disabled={isConceptsRunning || isConceptHardLocked}
+              title={isConceptHardLocked ? conceptLock.reasonMessage : undefined}
               onClick={() => void handleGenerateConcepts(concepts.length > 0)}
             >
               <RefreshCw className="h-3.5 w-3.5" />
@@ -163,17 +249,47 @@ export function StudioCreativeDirectionModule({
               <StudioButton
                 variant={bible ? 'secondary' : 'primary'}
                 size="xs"
-                loading={runningArtDirection}
+                loading={isArtDirectionRunning}
+                disabled={isArtDirectionRunning}
                 onClick={() => void handleRunArtDirection(Boolean(bible))}
               >
                 <Sparkles className="h-3.5 w-3.5" />
-                {bible ? 'Atualizar Bíblia Visual' : 'Gerar Bíblia Visual e Referências'}
+                {isArtDirectionRunning
+                  ? 'Gerando Bíblia Visual...'
+                  : bible
+                    ? 'Atualizar Bíblia Visual'
+                    : 'Gerar Bíblia Visual e Referências'}
               </StudioButton>
             ) : null}
           </div>
         }
       >
-        {concepts.length === 0 ? (
+        {isConceptsRunning && concepts.length === 0 ? (
+          <div
+            data-testid="concepts-generating-state"
+            className="mx-auto flex max-w-2xl flex-col items-center gap-3 rounded-xl border border-accent/30 bg-accent/8 p-5 text-center"
+          >
+            <Loader2 className="h-5 w-5 animate-spin text-accent" />
+            <div className="space-y-1">
+              <div className="text-sm font-semibold text-text">
+                Gerando propostas de conceito criativo
+              </div>
+              <p className="text-xs text-muted">
+                {activeConceptsOp?.stageLabel ||
+                  'Pesquisando referências e criando 3 conceitos criativos originais...'}
+              </p>
+            </div>
+            <StudioProgressBar
+              percent={activeConceptsOp?.percent ?? null}
+              indeterminate={activeConceptsOp?.percent == null}
+              tone="active"
+              size="sm"
+            />
+            <p className="text-[11px] text-muted-2">
+              O processamento continua normalmente no Atlas mesmo se você abrir outra produção ou navegar pelo app.
+            </p>
+          </div>
+        ) : concepts.length === 0 ? (
           <StudioEmptyState
             icon={<Compass className="h-5 w-5 text-accent" />}
             title="Nenhum conceito criativo gerado ainda"
@@ -181,7 +297,8 @@ export function StudioCreativeDirectionModule({
             action={
               <StudioButton
                 variant="primary"
-                loading={generatingConcepts}
+                loading={isConceptsRunning}
+                disabled={isConceptsRunning}
                 onClick={() => void handleGenerateConcepts(false)}
               >
                 <Sparkles className="h-3.5 w-3.5" />
@@ -190,89 +307,155 @@ export function StudioCreativeDirectionModule({
             }
           />
         ) : (
-          <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-3">
-            {concepts.map((concept) => {
-              const isSelected = snapshot.run.approvedConceptId === concept.id
-              const summaryText =
-                concept.artisticConcept?.trim() || concept.summaryScript?.trim() || ''
-              const mainScenario = concept.locations.slice(0, 2).join(' · ') || 'A definir na Bíblia Visual'
-              const vocalScenes = concept.estimatedResources?.vocalScenes ?? 0
-              const brollScenes = concept.estimatedResources?.brollScenes ?? 0
-
-              return (
-                <article
-                  key={concept.id}
-                  className={`flex flex-col rounded-xl border p-4 transition-colors ${
-                    isSelected
-                      ? 'border-accent bg-accent-subtle/30 shadow-card'
-                      : 'border-border-soft bg-elevated/40 hover:border-border'
+          <div className="space-y-3.5">
+            {conceptLock.locked ? (
+              <div
+                data-testid="concept-lock-banner"
+                data-lock-mode={conceptLock.mode}
+                className={`flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs ${
+                  isConceptHardLocked
+                    ? 'border-accent/35 bg-accent/8 text-text'
+                    : 'border-border-soft bg-elevated/60 text-muted'
+                }`}
+              >
+                <Lock
+                  className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${
+                    isConceptHardLocked ? 'text-accent' : 'text-muted'
                   }`}
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="text-[10px] font-medium uppercase tracking-wider text-muted-2">
-                        Opção {concept.slotIndex + 1} · {translateProductionFormat(concept.format)}
-                      </div>
-                      <h4 className="mt-0.5 line-clamp-2 text-sm font-semibold text-text">
-                        {concept.title}
-                      </h4>
-                    </div>
-                    {isSelected ? (
-                      <StudioStatusBadge compact label="Selecionado" tone="success" />
-                    ) : null}
-                  </div>
-
-                  <p className="mt-2.5 line-clamp-3 text-xs leading-relaxed text-muted">
-                    {summaryText}
+                />
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="font-semibold text-text">{conceptLock.statusLabel}</div>
+                  <p className="text-[11px] leading-relaxed text-muted">
+                    {conceptLock.reasonMessage}
                   </p>
+                </div>
+              </div>
+            ) : null}
 
-                  <dl className="mt-3 space-y-1.5 border-t border-border-soft pt-3 text-[11px]">
-                    <div className="flex items-start gap-2">
-                      <dt className="w-20 shrink-0 text-muted-2">Cenário:</dt>
-                      <dd className="line-clamp-1 text-text">{mainScenario}</dd>
-                    </div>
-                    <div className="flex items-start gap-2">
-                      <dt className="w-20 shrink-0 text-muted-2">Atmosfera:</dt>
-                      <dd className="line-clamp-1 text-text">
-                        {concept.cinematographyLanguage || 'Fotografia cinematográfica'}
-                      </dd>
-                    </div>
-                    <div className="flex items-start gap-2">
-                      <dt className="w-20 shrink-0 text-muted-2">Estratégia:</dt>
-                      <dd className="line-clamp-1 text-text">
-                        {vocalScenes} performance · {brollScenes} narrativas/B-roll
-                      </dd>
-                    </div>
-                  </dl>
+            <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-3">
+              {concepts.map((concept) => {
+                const isSelected = snapshot.run.approvedConceptId === concept.id
+                const summaryText =
+                  concept.artisticConcept?.trim() || concept.summaryScript?.trim() || ''
+                const mainScenario = concept.locations.slice(0, 2).join(' · ') || 'A definir na Bíblia Visual'
+                const vocalScenes = concept.estimatedResources?.vocalScenes ?? 0
+                const brollScenes = concept.estimatedResources?.brollScenes ?? 0
 
-                  <div className="mt-auto flex items-center justify-between gap-2 pt-4">
-                    <StudioButton
-                      variant="subtle"
-                      size="xs"
-                      onClick={() => setDetailConcept(concept)}
-                    >
-                      <Eye className="h-3.5 w-3.5" />
-                      Ver detalhes
-                    </StudioButton>
-                    {isSelected ? (
-                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-success">
-                        <Check className="h-3.5 w-3.5" />
-                        Conceito ativo
-                      </span>
-                    ) : (
+                return (
+                  <article
+                    key={concept.id}
+                    className={`flex flex-col rounded-xl border p-4 transition-colors ${
+                      isSelected
+                        ? 'border-accent bg-accent-subtle/30 shadow-card'
+                        : isConceptHardLocked
+                          ? 'border-border-soft bg-elevated/25 opacity-70'
+                          : 'border-border-soft bg-elevated/40 hover:border-border'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-[10px] font-medium uppercase tracking-wider text-muted-2">
+                          Opção {concept.slotIndex + 1} · {translateProductionFormat(concept.format)}
+                        </div>
+                        <h4 className="mt-0.5 line-clamp-2 text-sm font-semibold text-text">
+                          {concept.title}
+                        </h4>
+                      </div>
+                      {isSelected ? (
+                        <StudioStatusBadge
+                          compact
+                          label={conceptLock.locked ? 'Travado' : 'Selecionado'}
+                          tone={isConceptHardLocked ? 'active' : 'success'}
+                        />
+                      ) : null}
+                    </div>
+
+                    <p className="mt-2.5 line-clamp-3 text-xs leading-relaxed text-muted">
+                      {summaryText}
+                    </p>
+
+                    <dl className="mt-3 space-y-1.5 border-t border-border-soft pt-3 text-[11px]">
+                      <div className="flex items-start gap-2">
+                        <dt className="w-20 shrink-0 text-muted-2">Cenário:</dt>
+                        <dd className="line-clamp-1 text-text">{mainScenario}</dd>
+                      </div>
+                      <div className="flex items-start gap-2">
+                        <dt className="w-20 shrink-0 text-muted-2">Atmosfera:</dt>
+                        <dd className="line-clamp-1 text-text">
+                          {concept.cinematographyLanguage || 'Fotografia cinematográfica'}
+                        </dd>
+                      </div>
+                      <div className="flex items-start gap-2">
+                        <dt className="w-20 shrink-0 text-muted-2">Estratégia:</dt>
+                        <dd className="line-clamp-1 text-text">
+                          {vocalScenes} performance · {brollScenes} narrativas/B-roll
+                        </dd>
+                      </div>
+                    </dl>
+
+                    <div className="mt-auto flex items-center justify-between gap-2 pt-4">
                       <StudioButton
-                        variant="primary"
+                        variant="subtle"
                         size="xs"
-                        loading={approvingId === concept.id}
-                        onClick={() => void handleApproveConcept(concept)}
+                        onClick={() => setDetailConcept(concept)}
                       >
-                        Selecionar
+                        <Eye className="h-3.5 w-3.5" />
+                        Ver detalhes
                       </StudioButton>
-                    )}
-                  </div>
-                </article>
-              )
-            })}
+                      {isSelected ? (
+                        <span
+                          className={`inline-flex items-center gap-1 text-[11px] font-medium ${
+                            isConceptHardLocked ? 'text-accent' : 'text-success'
+                          }`}
+                        >
+                          {conceptLock.locked ? (
+                            <Lock className="h-3.5 w-3.5" />
+                          ) : (
+                            <Check className="h-3.5 w-3.5" />
+                          )}
+                          {conceptLock.locked ? 'Conceito travado' : 'Conceito ativo'}
+                        </span>
+                      ) : isConceptHardLocked ? (
+                        <StudioButton
+                          variant="subtle"
+                          size="xs"
+                          disabled
+                          testId="btn-select-concept-locked"
+                          title={conceptLock.reasonMessage}
+                          onClick={() => onNotify(conceptLock.reasonMessage, 'error')}
+                        >
+                          <Lock className="h-3 w-3" />
+                          Bloqueado
+                        </StudioButton>
+                      ) : isConceptLockedWithDependents ? (
+                        <StudioButton
+                          variant="subtle"
+                          size="xs"
+                          testId="btn-switch-concept"
+                          loading={approvingId === concept.id}
+                          disabled={Boolean(approvingId)}
+                          title="Exige confirmação explícita e invalida os artefatos derivados do conceito atual."
+                          onClick={() => void handleApproveConcept(concept, false)}
+                        >
+                          <Lock className="h-3 w-3" />
+                          Trocar conceito...
+                        </StudioButton>
+                      ) : (
+                        <StudioButton
+                          variant="primary"
+                          size="xs"
+                          loading={approvingId === concept.id}
+                          disabled={Boolean(approvingId)}
+                          onClick={() => void handleApproveConcept(concept, false)}
+                        >
+                          Selecionar
+                        </StudioButton>
+                      )}
+                    </div>
+                  </article>
+                )
+              })}
+            </div>
           </div>
         )}
       </StudioPanel>
@@ -298,30 +481,87 @@ export function StudioCreativeDirectionModule({
           ) : undefined
         }
       >
-        {!bible ? (
-          <StudioEmptyState
-            icon={<BookOpen className="h-5 w-5 text-muted" />}
-            title="Bíblia Visual ainda não gerada"
-            description={
-              approvedConcept
-                ? `O conceito "${approvedConcept.title}" está selecionado. Gere a Bíblia Visual para definir cenografia, figurinos, microfone e o mapa completo de referências.`
-                : 'Selecione primeiro um dos conceitos criativos acima para gerar a Bíblia Visual.'
-            }
-            action={
-              approvedConcept ? (
-                <StudioButton
-                  variant="primary"
-                  loading={runningArtDirection}
-                  onClick={() => void handleRunArtDirection(false)}
-                >
-                  <Sparkles className="h-3.5 w-3.5" />
-                  Gerar Bíblia Visual
-                </StudioButton>
-              ) : undefined
-            }
-          />
+        {isArtDirectionRunning && !bible ? (
+          <div
+            data-testid="visual-bible-generating-state"
+            className="mx-auto flex max-w-2xl flex-col items-center gap-3 rounded-xl border border-accent/35 bg-accent/8 p-6 text-center"
+          >
+            <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-accent/35 bg-accent/15 text-accent">
+              <Loader2 className="h-5 w-5 animate-spin" />
+            </div>
+            <div className="space-y-1">
+              <div className="text-sm font-semibold text-text">
+                Gerando Bíblia Visual e mapa de referências
+              </div>
+              <p className="text-xs text-muted">
+                {activeArtDirectionOp?.stageLabel ||
+                  'Gerando Bíblia Visual (cenografia, figurinos, iluminação e continuidade)...'}
+              </p>
+            </div>
+            <div className="w-full max-w-md">
+              <StudioProgressBar
+                percent={activeArtDirectionOp?.percent ?? null}
+                indeterminate={activeArtDirectionOp?.percent == null}
+                tone="active"
+                size="md"
+              />
+            </div>
+            <p className="text-[11px] text-muted-2">
+              Processamento independente da tela aberta — você pode voltar à Central de Produções ou abrir outro projeto sem interromper.
+            </p>
+          </div>
+        ) : !bible ? (
+          <div className="space-y-3">
+            {recentArtDirectionOp?.status === 'failed' && recentArtDirectionOp.errorMessage ? (
+              <div className="rounded-lg border border-warning/35 bg-warning-subtle/35 px-3.5 py-2.5 text-xs text-warning">
+                Última tentativa de geração da Bíblia Visual falhou: {recentArtDirectionOp.errorMessage}
+              </div>
+            ) : null}
+            <StudioEmptyState
+              icon={<BookOpen className="h-5 w-5 text-muted" />}
+              title="Bíblia Visual ainda não gerada"
+              description={
+                approvedConcept
+                  ? `O conceito "${approvedConcept.title}" está selecionado. Gere a Bíblia Visual para definir cenografia, figurinos, microfone e o mapa completo de referências.`
+                  : 'Selecione primeiro um dos conceitos criativos acima para gerar a Bíblia Visual.'
+              }
+              action={
+                approvedConcept ? (
+                  <StudioButton
+                    variant="primary"
+                    loading={isArtDirectionRunning}
+                    disabled={isArtDirectionRunning}
+                    onClick={() => void handleRunArtDirection(false)}
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    Gerar Bíblia Visual
+                  </StudioButton>
+                ) : undefined
+              }
+            />
+          </div>
         ) : (
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          <div className="space-y-4">
+            {isArtDirectionRunning ? (
+              <div
+                data-testid="visual-bible-updating-banner"
+                className="flex flex-col gap-2 rounded-xl border border-accent/30 bg-accent/8 p-3.5 text-xs"
+              >
+                <div className="flex items-center gap-2 font-medium text-text">
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
+                  <span>
+                    {activeArtDirectionOp?.stageLabel || 'Atualizando Bíblia Visual em segundo plano...'}
+                  </span>
+                </div>
+                <StudioProgressBar
+                  percent={activeArtDirectionOp?.percent ?? null}
+                  indeterminate={activeArtDirectionOp?.percent == null}
+                  tone="active"
+                  size="xs"
+                />
+              </div>
+            ) : null}
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
             {/* Índice lateral das 10 seções da Bíblia */}
             <nav
               aria-label="Seções da Bíblia Visual"
@@ -506,6 +746,7 @@ export function StudioCreativeDirectionModule({
               ) : null}
             </div>
           </div>
+          </div>
         )}
       </StudioPanel>
 
@@ -578,15 +819,39 @@ export function StudioCreativeDirectionModule({
                   Fechar
                 </StudioButton>
                 {snapshot.run.approvedConceptId !== detailConcept.id ? (
-                  <StudioButton
-                    variant="primary"
-                    loading={approvingId === detailConcept.id}
-                    onClick={() => void handleApproveConcept(detailConcept)}
-                  >
-                    Selecionar este conceito
-                  </StudioButton>
+                  isConceptHardLocked ? (
+                    <StudioButton
+                      variant="subtle"
+                      disabled
+                      title={conceptLock.reasonMessage}
+                      onClick={() => onNotify(conceptLock.reasonMessage, 'error')}
+                    >
+                      <Lock className="h-3.5 w-3.5" />
+                      Conceito travado
+                    </StudioButton>
+                  ) : isConceptLockedWithDependents ? (
+                    <StudioButton
+                      variant="secondary"
+                      loading={approvingId === detailConcept.id}
+                      onClick={() => void handleApproveConcept(detailConcept, false)}
+                    >
+                      <Lock className="h-3.5 w-3.5" />
+                      Trocar para este conceito...
+                    </StudioButton>
+                  ) : (
+                    <StudioButton
+                      variant="primary"
+                      loading={approvingId === detailConcept.id}
+                      onClick={() => void handleApproveConcept(detailConcept, false)}
+                    >
+                      Selecionar este conceito
+                    </StudioButton>
+                  )
                 ) : (
-                  <StudioStatusBadge label="Conceito selecionado" tone="success" />
+                  <StudioStatusBadge
+                    label={conceptLock.locked ? 'Conceito travado' : 'Conceito selecionado'}
+                    tone={isConceptHardLocked ? 'active' : 'success'}
+                  />
                 )}
               </div>
             </>
@@ -660,6 +925,94 @@ export function StudioCreativeDirectionModule({
                 </div>
               </div>
             ) : null}
+          </div>
+        ) : null}
+      </StudioModal>
+
+      {/* Modal de confirmação forte para troca de conceito após geração derivada */}
+      <StudioModal
+        open={Boolean(switchTargetConcept)}
+        testId="modal-confirm-concept-switch"
+        maxWidth="max-w-lg"
+        title="Confirmar troca de conceito criativo"
+        subtitle={
+          switchTargetConcept
+            ? `${conceptLock.activeConceptTitle ? `"${conceptLock.activeConceptTitle}" → ` : ''}"${switchTargetConcept.title}"`
+            : undefined
+        }
+        onClose={() => {
+          if (!approvingId) setSwitchTargetConcept(null)
+        }}
+        footer={
+          switchTargetConcept ? (
+            <div className="flex w-full flex-wrap items-center justify-end gap-2">
+              <StudioButton
+                variant="secondary"
+                size="sm"
+                disabled={Boolean(approvingId)}
+                onClick={() => setSwitchTargetConcept(null)}
+              >
+                Manter conceito atual
+              </StudioButton>
+              <StudioButton
+                variant="danger"
+                size="sm"
+                testId="btn-confirm-concept-switch"
+                loading={approvingId === switchTargetConcept.id}
+                onClick={() => void handleApproveConcept(switchTargetConcept, true)}
+              >
+                <AlertTriangle className="h-3.5 w-3.5" />
+                Confirmar troca e invalidar derivados
+              </StudioButton>
+            </div>
+          ) : undefined
+        }
+      >
+        {switchTargetConcept ? (
+          <div className="space-y-3.5 text-xs text-muted">
+            <div className="flex items-start gap-2.5 rounded-xl border border-warning/35 bg-warning-subtle/40 p-3 text-text">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+              <p className="font-medium leading-relaxed">{CONCEPT_SWITCH_CONFIRMATION_MESSAGE}</p>
+            </div>
+
+            <div className="rounded-lg border border-border-soft bg-elevated/55 p-3 space-y-1.5">
+              <div className="font-semibold text-text">
+                Artefatos derivados que serão invalidados para evitar mistura entre conceitos:
+              </div>
+              <ul className="list-disc space-y-1 pl-4 text-[11px] text-muted">
+                {conceptLock.dependents.hasVisualBible ? (
+                  <li>
+                    Bíblia Visual atual (v{conceptLock.dependents.visualBibleVersion ?? 1})
+                  </li>
+                ) : null}
+                {conceptLock.dependents.referencesCount > 0 ? (
+                  <li>
+                    {conceptLock.dependents.referencesCount} referência(s) visual(is) derivada(s)
+                    {conceptLock.dependents.generatedReferencesCount > 0
+                      ? ` (${conceptLock.dependents.generatedReferencesCount} já gerada(s))`
+                      : ''}
+                  </li>
+                ) : null}
+                {conceptLock.dependents.scenesCount > 0 ? (
+                  <li>
+                    Storyboard derivado ({conceptLock.dependents.scenesCount} cenas e{' '}
+                    {conceptLock.dependents.promptsCount} prompts sincronizados)
+                  </li>
+                ) : null}
+                {conceptLock.dependents.sceneAssetsCount > 0 ? (
+                  <li>
+                    {conceptLock.dependents.sceneAssetsCount} mídia(s) de cena derivada(s)
+                  </li>
+                ) : null}
+                {conceptLock.dependents.hasEditorProject ? (
+                  <li>Vínculo da timeline de edição derivada do conceito anterior</li>
+                ) : null}
+              </ul>
+            </div>
+
+            <div className="rounded-lg border border-border-soft bg-card/70 px-3 py-2 text-[11px]">
+              <strong className="text-text">Preservado intacto:</strong> áudio master, letra alinhada, cortes musicais, propostas de conceito e identidade permanente do artista.
+            </div>
           </div>
         ) : null}
       </StudioModal>

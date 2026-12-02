@@ -12,6 +12,7 @@ import {
   FolderOpen,
   Images,
   LayoutDashboard,
+  Lock,
   Music2,
   Pause,
   Play,
@@ -27,7 +28,14 @@ import type {
   AiStudioIpcProvidersHealth,
   AiStudioIpcWorkspaceSnapshot,
 } from '@shared/aiStudio/ipcTypes'
-import type { AiStudioAutonomyLevel } from '@shared/aiStudio/types'
+import {
+  resolveRunBrollModel,
+  resolveRunReferenceImageModel,
+  resolveRunSceneImageModel,
+  type AiStudioAutonomyLevel,
+  type AiStudioFinalizationMode,
+} from '@shared/aiStudio/types'
+import { canonicalizeFlowModelName, matchFlowModelOption } from '@shared/aiStudio/flowAccountCapabilities'
 import { resolveProductionLtxPreset, type LtxOperationalPresetId } from '@shared/aiStudio/ltxVersionCatalog'
 import { getAtlasApi } from '../../../lib/api'
 import { useFlowAccountCapabilities } from '../../../lib/flowAccountCapabilitiesStore'
@@ -43,6 +51,7 @@ import {
 } from './studioDesign'
 import {
   computeProductionProgress,
+  findActiveOperation,
   formatElapsedFromIso,
   formatTimecode,
   isJobActiveStatus,
@@ -105,23 +114,48 @@ export function StudioWorkspaceShell({
   const [deleteDiskFolder, setDeleteDiskFolder] = useState(false)
   const [deletingRun, setDeletingRun] = useState(false)
 
-  // Campos editáveis do drawer de configurações
-  const [cfgImageModel, setCfgImageModel] = useState(snapshot.run.imageModel || '')
-  const [cfgBrollModel, setCfgBrollModel] = useState(snapshot.run.brollModel || '')
+  // Campos editáveis do drawer de configurações (3 modelos Google Flow independentes + ComfyUI + automação)
+  const [cfgRefImageModel, setCfgRefImageModel] = useState(
+    resolveRunReferenceImageModel(snapshot.run),
+  )
+  const [cfgSceneImageModel, setCfgSceneImageModel] = useState(
+    resolveRunSceneImageModel(snapshot.run),
+  )
+  const [cfgBrollModel, setCfgBrollModel] = useState(resolveRunBrollModel(snapshot.run))
+  const [cfgFlowDownloadQuality, setCfgFlowDownloadQuality] = useState<'original' | '1080p' | '4k'>(
+    snapshot.run.productionConfig?.flowDownloadQuality ?? 'original',
+  )
   const [cfgAutonomy, setCfgAutonomy] = useState<AiStudioAutonomyLevel>(snapshot.run.autonomyLevel)
+  const [cfgFinalizationMode, setCfgFinalizationMode] = useState<AiStudioFinalizationMode>(
+    snapshot.finalizationMode ??
+      snapshot.run.productionConfig?.finalizationMode ??
+      (snapshot.run.autonomyLevel === 'autonomous_bounded' ? 'auto_export' : 'review_before_export'),
+  )
   const [cfgLtxPreset, setCfgLtxPreset] = useState<LtxOperationalPresetId>(
     resolveProductionLtxPreset(snapshot.run.lipsyncWorkflowPreset),
   )
 
   useEffect(() => {
-    setCfgImageModel(snapshot.run.imageModel || '')
-    setCfgBrollModel(snapshot.run.brollModel || '')
+    setCfgRefImageModel(resolveRunReferenceImageModel(snapshot.run))
+    setCfgSceneImageModel(resolveRunSceneImageModel(snapshot.run))
+    setCfgBrollModel(resolveRunBrollModel(snapshot.run))
+    setCfgFlowDownloadQuality(snapshot.run.productionConfig?.flowDownloadQuality ?? 'original')
     setCfgAutonomy(snapshot.run.autonomyLevel)
+    setCfgFinalizationMode(
+      snapshot.finalizationMode ??
+        snapshot.run.productionConfig?.finalizationMode ??
+        (snapshot.run.autonomyLevel === 'autonomous_bounded' ? 'auto_export' : 'review_before_export'),
+    )
     setCfgLtxPreset(resolveProductionLtxPreset(snapshot.run.lipsyncWorkflowPreset))
   }, [
     snapshot.run.imageModel,
+    snapshot.run.productionConfig?.referenceImageModel,
+    snapshot.run.productionConfig?.sceneImageModel,
+    snapshot.run.productionConfig?.flowDownloadQuality,
     snapshot.run.brollModel,
     snapshot.run.autonomyLevel,
+    snapshot.finalizationMode,
+    snapshot.run.productionConfig?.finalizationMode,
     snapshot.run.lipsyncWorkflowPreset,
   ])
 
@@ -133,7 +167,7 @@ export function StudioWorkspaceShell({
     refresh: refreshFlow,
   } = useFlowAccountCapabilities({
     autoLoad: true,
-    selectedImageModelId: snapshot.run.imageModel,
+    selectedImageModelId: resolveRunReferenceImageModel(snapshot.run),
   })
 
   const refreshProvidersHealth = useCallback(async () => {
@@ -167,6 +201,7 @@ export function StudioWorkspaceShell({
     [snapshot.asyncJobs],
   )
   const isActiveWork =
+    (snapshot.activeOperations?.length ?? 0) > 0 ||
     activeJobsCount > 0 ||
     snapshot.referenceBatch?.status === 'running' ||
     snapshot.sceneFrameBatch?.status === 'running' ||
@@ -207,13 +242,18 @@ export function StudioWorkspaceShell({
     try {
       const next = await api.aiStudio.updateRunSettings({
         runId: snapshot.run.id,
-        imageModel: cfgImageModel.trim() || null,
+        referenceImageModel: cfgRefImageModel.trim() || null,
+        sceneImageModel: cfgSceneImageModel.trim() || null,
         brollModel: cfgBrollModel.trim() || null,
+        flowDownloadQuality: cfgFlowDownloadQuality,
         autonomyLevel: cfgAutonomy,
+        finalizationMode: cfgFinalizationMode,
         lipsyncWorkflowPreset: cfgLtxPreset,
       })
       onSnapshotChange(next)
-      onNotify('Configurações da produção atualizadas.')
+      onNotify(
+        'Configurações atualizadas para as próximas gerações; mídias existentes preservadas.',
+      )
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), 'error')
     } finally {
@@ -242,7 +282,9 @@ export function StudioWorkspaceShell({
     switch (id) {
       case 'music': {
         const musicRunning =
-          snapshot.run.productionState === 'analyzing' ||
+          Boolean(findActiveOperation(snapshot, 'music_analysis')) ||
+          (snapshot.run.productionState === 'analyzing' &&
+            !findActiveOperation(snapshot, 'creative_concepts')) ||
           Boolean(
             snapshot.musicAnalysisProgress &&
               snapshot.musicAnalysisProgress.stage !== 'completed' &&
@@ -261,14 +303,21 @@ export function StudioWorkspaceShell({
                 : undefined,
         }
       }
-      case 'direction':
+      case 'direction': {
+        const directionRunning = Boolean(
+          findActiveOperation(snapshot, 'art_direction') ||
+            findActiveOperation(snapshot, 'creative_concepts'),
+        )
         return {
-          dot: snapshot.visualBible
-            ? 'done'
-            : snapshot.concepts.length > 0
-              ? 'warning'
-              : undefined,
+          dot: directionRunning
+            ? 'active'
+            : snapshot.visualBible
+              ? 'done'
+              : snapshot.concepts.length > 0
+                ? 'warning'
+                : undefined,
         }
+      }
       case 'references':
         return {
           count:
@@ -276,7 +325,8 @@ export function StudioWorkspaceShell({
               ? `${progress.approvedRefsCount}/${progress.totalGeneratableRefsCount}`
               : undefined,
           dot:
-            snapshot.referenceBatch?.status === 'running'
+            snapshot.referenceBatch?.status === 'running' ||
+            Boolean(findActiveOperation(snapshot, 'references'))
               ? 'active'
               : progress.totalGeneratableRefsCount > 0 &&
                   progress.approvedRefsCount === progress.totalGeneratableRefsCount
@@ -287,26 +337,42 @@ export function StudioWorkspaceShell({
         return {
           count: progress.totalScenesCount > 0 ? String(progress.totalScenesCount) : undefined,
           dot:
-            snapshot.storyboardPlanning?.active || snapshot.sceneFrameBatch?.status === 'running'
+            snapshot.storyboardPlanning?.active ||
+            snapshot.sceneFrameBatch?.status === 'running' ||
+            Boolean(findActiveOperation(snapshot, 'storyboard'))
               ? 'active'
               : progress.totalScenesCount > 0
                 ? 'done'
                 : undefined,
         }
-      case 'production':
+      case 'production': {
+        const prodActive = Boolean(
+          activeJobsCount > 0 ||
+            findActiveOperation(snapshot, 'scene_frames') ||
+            findActiveOperation(snapshot, 'broll_videos') ||
+            findActiveOperation(snapshot, 'comfy_performances') ||
+            findActiveOperation(snapshot, 'quality_control'),
+        )
         return {
           count: activeJobsCount > 0 ? String(activeJobsCount) : undefined,
-          dot: activeJobsCount > 0 ? 'active' : undefined,
+          dot: prodActive ? 'active' : undefined,
         }
+      }
       case 'editing':
         return {
-          dot: snapshot.editorProject ? 'done' : undefined,
+          dot: findActiveOperation(snapshot, 'editing')
+            ? 'active'
+            : snapshot.editorProject
+              ? 'done'
+              : undefined,
         }
       case 'export':
         return {
-          dot: snapshot.sceneAssets.some((a) => a.assetRole === 'preview_export')
-            ? 'done'
-            : undefined,
+          dot: findActiveOperation(snapshot, 'export')
+            ? 'active'
+            : snapshot.sceneAssets.some((a) => a.assetRole === 'preview_export')
+              ? 'done'
+              : undefined,
         }
       case 'overview':
       default:
@@ -359,6 +425,20 @@ export function StudioWorkspaceShell({
                   tone={stateMeta.tone}
                   pulsing={isActiveWork}
                 />
+                {snapshot.conceptLock?.locked ? (
+                  <span
+                    data-testid="workspace-concept-lock-badge"
+                    title={`${snapshot.conceptLock.activeConceptTitle ? `Conceito: ${snapshot.conceptLock.activeConceptTitle} · ` : ''}${snapshot.conceptLock.reasonMessage}`}
+                    className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+                      snapshot.conceptLock.mode === 'locked_in_progress'
+                        ? 'border-accent/35 bg-accent/12 text-accent'
+                        : 'border-border-soft bg-elevated text-muted'
+                    }`}
+                  >
+                    <Lock className="h-2.5 w-2.5 shrink-0" />
+                    <span className="truncate max-w-[260px]">{snapshot.conceptLock.statusLabel}</span>
+                  </span>
+                ) : null}
               </div>
               <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted">
                 <span className="truncate">{snapshot.project.channelName || 'Sem artista'}</span>
@@ -480,6 +560,8 @@ export function StudioWorkspaceShell({
             snapshot={snapshot}
             providersHealth={providersHealth}
             onNavigateModule={handleSelectModule}
+            onSnapshotChange={onSnapshotChange}
+            onNotify={onNotify}
             onRefreshProviders={() => void refreshProvidersHealth()}
             refreshingProviders={checkingHealth}
           />
@@ -516,6 +598,7 @@ export function StudioWorkspaceShell({
             snapshot={snapshot}
             onSnapshotChange={onSnapshotChange}
             onNotify={onNotify}
+            onOpenReferences={() => handleSelectModule('references')}
           />
         ) : null}
 
@@ -598,22 +681,47 @@ export function StudioWorkspaceShell({
 
             <div>
               <label className="mb-1 block text-[11px] text-muted">
-                Modelo de imagem Google Flow
+                A. Modelo de referências visuais (Google Flow)
               </label>
               <select
-                value={cfgImageModel}
-                onChange={(e) => setCfgImageModel(e.target.value)}
+                data-testid="workspace-settings-ref-image-model"
+                value={
+                  availableImageModels.find(
+                    (m) =>
+                      m.id === cfgRefImageModel ||
+                      canonicalizeFlowModelName(m.id) === canonicalizeFlowModelName(cfgRefImageModel),
+                  )?.id ?? cfgRefImageModel
+                }
+                onChange={(e) => setCfgRefImageModel(e.target.value)}
                 className="h-8 w-full rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text"
               >
                 {availableImageModels.length > 0 ? (
-                  availableImageModels.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.label}
-                    </option>
-                  ))
+                  <>
+                    {cfgRefImageModel &&
+                    !availableImageModels.some(
+                      (m) =>
+                        m.id === cfgRefImageModel ||
+                        canonicalizeFlowModelName(m.id) ===
+                          canonicalizeFlowModelName(cfgRefImageModel),
+                    ) ? (
+                      <option value={cfgRefImageModel}>
+                        {cfgRefImageModel} (configurado na produção)
+                      </option>
+                    ) : null}
+                    {availableImageModels.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label}
+                        {m.pricingStatus === 'confirmed_free'
+                          ? ' — Gratuito (0 créd.)'
+                          : m.pricingStatus === 'confirmed_paid' && m.credits != null
+                            ? ` — ${m.credits} créd.`
+                            : ''}
+                      </option>
+                    ))}
+                  </>
                 ) : (
-                  <option value={cfgImageModel || 'Nano Banana Pro'}>
-                    {cfgImageModel || 'Nano Banana Pro'}
+                  <option value={cfgRefImageModel || 'Nano Banana Pro'}>
+                    {cfgRefImageModel || 'Nano Banana Pro'}
                   </option>
                 )}
               </select>
@@ -621,20 +729,109 @@ export function StudioWorkspaceShell({
 
             <div>
               <label className="mb-1 block text-[11px] text-muted">
-                Modelo de vídeo B-roll Google Flow
+                B. Modelo de imagens das cenas / frames (Google Flow)
               </label>
               <select
-                value={cfgBrollModel}
+                data-testid="workspace-settings-scene-image-model"
+                value={
+                  availableImageModels.find(
+                    (m) =>
+                      m.id === cfgSceneImageModel ||
+                      canonicalizeFlowModelName(m.id) ===
+                        canonicalizeFlowModelName(cfgSceneImageModel),
+                  )?.id ?? cfgSceneImageModel
+                }
+                onChange={(e) => setCfgSceneImageModel(e.target.value)}
+                className="h-8 w-full rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text"
+              >
+                {availableImageModels.length > 0 ? (
+                  <>
+                    {cfgSceneImageModel &&
+                    !availableImageModels.some(
+                      (m) =>
+                        m.id === cfgSceneImageModel ||
+                        canonicalizeFlowModelName(m.id) ===
+                          canonicalizeFlowModelName(cfgSceneImageModel),
+                    ) ? (
+                      <option value={cfgSceneImageModel}>
+                        {cfgSceneImageModel} (configurado na produção)
+                      </option>
+                    ) : null}
+                    {availableImageModels.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label}
+                        {m.pricingStatus === 'confirmed_free'
+                          ? ' — Gratuito (0 créd.)'
+                          : m.pricingStatus === 'confirmed_paid' && m.credits != null
+                            ? ` — ${m.credits} créd.`
+                            : ''}
+                      </option>
+                    ))}
+                  </>
+                ) : (
+                  <option value={cfgSceneImageModel || 'Nano Banana Pro'}>
+                    {cfgSceneImageModel || 'Nano Banana Pro'}
+                  </option>
+                )}
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[11px] text-muted">
+                C. Modelo de vídeos B-roll (Google Flow)
+              </label>
+              <select
+                data-testid="workspace-settings-broll-model"
+                value={
+                  (cfgBrollModel && matchFlowModelOption(cfgBrollModel, availableVideoModels)?.id) ||
+                  cfgBrollModel
+                }
                 onChange={(e) => setCfgBrollModel(e.target.value)}
                 className="h-8 w-full rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text"
               >
                 <option value="">Automático da conta</option>
+                {cfgBrollModel && !matchFlowModelOption(cfgBrollModel, availableVideoModels) ? (
+                  <option value={cfgBrollModel}>{cfgBrollModel} (configurado na produção)</option>
+                ) : null}
                 {availableVideoModels.map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.label}
+                    {m.isLowerPriority ? ' · Lower Priority' : ''}
+                    {m.pricingStatus === 'confirmed_free'
+                      ? ' — Gratuito (0 créd.)'
+                      : m.pricingStatus === 'confirmed_paid' && m.minCredits != null
+                        ? ` — ${m.minCredits === m.maxCredits ? `${m.minCredits}` : `${m.minCredits}–${m.maxCredits}`} créd.`
+                        : ''}
                   </option>
                 ))}
               </select>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[11px] text-muted">
+                Qualidade de download dos vídeos B-roll
+              </label>
+              <select
+                data-testid="workspace-settings-flow-quality"
+                value={cfgFlowDownloadQuality}
+                onChange={(e) =>
+                  setCfgFlowDownloadQuality(
+                    e.target.value === '4k'
+                      ? '4k'
+                      : e.target.value === '1080p'
+                        ? '1080p'
+                        : 'original',
+                  )
+                }
+                className="h-8 w-full rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text"
+              >
+                <option value="original">720p Original (sem upscale adicional)</option>
+                <option value="1080p">1080p Full HD (upscale da conta)</option>
+                <option value="4k">4K Ultra HD (upscale da conta)</option>
+              </select>
+              <p className="mt-1 text-[10px] text-muted-2">
+                Alterar modelos ou resolução afeta apenas futuras gerações e regenerações; nenhuma mídia já gerada é apagada ou substituída.
+              </p>
             </div>
 
             <div>
@@ -668,10 +865,36 @@ export function StudioWorkspaceShell({
                 onChange={(e) => setCfgAutonomy(e.target.value as AiStudioAutonomyLevel)}
                 className="h-8 w-full rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text"
               >
-                <option value="step_by_step">Modo Guiado (passo a passo)</option>
-                <option value="concept_and_refs">Modo Guiado (aprovações principais)</option>
-                <option value="autonomous_bounded">Modo Autônomo (contínuo com QC IA)</option>
+                <option value="step_by_step">Modo Manual (controle etapa a etapa)</option>
+                <option value="concept_and_refs">Modo Guiado (aprovações configuradas)</option>
+                <option value="autonomous_bounded">Modo Autônomo (execução contínua após escolha do conceito)</option>
               </select>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[11px] text-muted">
+                Como deseja finalizar seu videoclipe?
+              </label>
+              <select
+                data-testid="workspace-settings-finalization-mode"
+                value={cfgFinalizationMode}
+                onChange={(e) =>
+                  setCfgFinalizationMode(
+                    e.target.value === 'auto_export' ? 'auto_export' : 'review_before_export',
+                  )
+                }
+                className="h-8 w-full rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text"
+              >
+                <option value="auto_export">
+                  Exportação automática (IA monta, valida e exporta o MP4 final)
+                </option>
+                <option value="review_before_export">
+                  Revisar antes de exportar (IA monta e libera no Editor para ajustes)
+                </option>
+              </select>
+              <p className="mt-1 text-[10px] text-muted-2">
+                Independente do nível de automação. Alterar não invalida mídias existentes.
+              </p>
             </div>
           </div>
 

@@ -12,7 +12,10 @@ import { getAtlasApi } from '../lib/api'
 import { StudioHubView } from '../components/aiStudio/studio/StudioHubView'
 import { StudioWorkspaceShell } from '../components/aiStudio/studio/StudioWorkspaceShell'
 import { StudioButton } from '../components/aiStudio/studio/studioDesign'
-import { isJobActiveStatus } from '../components/aiStudio/studio/studioDomain'
+import {
+  isJobActiveStatus,
+  mergeHubDataPreservingUnchangedRuns,
+} from '../components/aiStudio/studio/studioDomain'
 
 export function AiStudioPage() {
   const api = getAtlasApi()
@@ -24,10 +27,19 @@ export function AiStudioPage() {
   const [loading, setLoading] = useState(true)
   const [toast, setToast] = useState<{ msg: string; tone: 'ok' | 'error' } | null>(null)
   const scrollContainerRef = useRef<HTMLDivElement>(null)
+  const activeRunIdRef = useRef<string | undefined>(runId)
+  activeRunIdRef.current = runId
 
   const notify = useCallback((msg: string, tone: 'ok' | 'error' = 'ok') => {
     const safeMsg = tone === 'error' ? formatAiStudioUserFacingError(msg) : msg
     setToast({ msg: safeMsg, tone })
+  }, [])
+
+  /** Impede que uma resposta IPC de uma produção anterior (desmontada) sobrescreva a produção atualmente aberta. */
+  const handleSnapshotChange = useCallback((next: AiStudioIpcWorkspaceSnapshot) => {
+    if (activeRunIdRef.current && next.run.id === activeRunIdRef.current) {
+      setSnapshot(next)
+    }
   }, [])
 
   useEffect(() => {
@@ -36,42 +48,81 @@ export function AiStudioPage() {
     return () => clearTimeout(t)
   }, [toast])
 
-  const loadHub = useCallback(async () => {
-    setLoading(true)
-    try {
-      setHub(await api.aiStudio.listHub())
-    } catch (err) {
-      notify(err instanceof Error ? err.message : String(err), 'error')
-    } finally {
-      setLoading(false)
-    }
-  }, [api, notify])
+  const loadHubInFlightRef = useRef<Promise<void> | null>(null)
+  const pendingHubRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  const loadRunInFlightRef = useRef<Promise<void> | null>(null)
-  const pendingEventRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-
-  const loadRun = useCallback(
-    async (id: string, opts?: { silent?: boolean }) => {
-      // Single-flight em polling silencioso: evita empilhar chamadas IPC redundantes durante picos de carga.
-      if (opts?.silent && loadRunInFlightRef.current) {
-        return loadRunInFlightRef.current
+  const loadHub = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      if (opts?.silent && loadHubInFlightRef.current) {
+        return loadHubInFlightRef.current
       }
       if (!opts?.silent) setLoading(true)
       const job = (async () => {
         try {
-          setSnapshot(await api.aiStudio.getWorkspace(id))
+          const data = await api.aiStudio.listHub()
+          if (!activeRunIdRef.current) {
+            setHub((prev) => mergeHubDataPreservingUnchangedRuns(prev, data))
+          }
         } catch (err) {
-          notify(err instanceof Error ? err.message : String(err), 'error')
-          if (!opts?.silent) setSnapshot(null)
+          if (!opts?.silent) {
+            notify(err instanceof Error ? err.message : String(err), 'error')
+          }
         } finally {
           if (!opts?.silent) setLoading(false)
         }
       })()
-      loadRunInFlightRef.current = job
+      loadHubInFlightRef.current = job
       try {
         await job
       } finally {
-        if (loadRunInFlightRef.current === job) {
+        if (loadHubInFlightRef.current === job) {
+          loadHubInFlightRef.current = null
+        }
+      }
+    },
+    [api, notify],
+  )
+
+  const scheduleCoalescedHubRefresh = useCallback(() => {
+    if (pendingHubRefreshTimerRef.current) return
+    pendingHubRefreshTimerRef.current = setTimeout(() => {
+      pendingHubRefreshTimerRef.current = null
+      if (!activeRunIdRef.current) {
+        void loadHub({ silent: true })
+      }
+    }, 220)
+  }, [loadHub])
+
+  const loadRunInFlightRef = useRef<{ runId: string; promise: Promise<void> } | null>(null)
+  const pendingEventRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const loadRun = useCallback(
+    async (id: string, opts?: { silent?: boolean }) => {
+      // Single-flight em polling silencioso por runId: evita empilhar chamadas IPC redundantes sem bloquear troca de projeto.
+      if (opts?.silent && loadRunInFlightRef.current?.runId === id) {
+        return loadRunInFlightRef.current.promise
+      }
+      if (!opts?.silent) setLoading(true)
+      const job = (async () => {
+        try {
+          const fresh = await api.aiStudio.getWorkspace(id)
+          if (activeRunIdRef.current === id) {
+            setSnapshot(fresh)
+          }
+        } catch (err) {
+          if (activeRunIdRef.current === id) {
+            notify(err instanceof Error ? err.message : String(err), 'error')
+            if (!opts?.silent) setSnapshot(null)
+          }
+        } finally {
+          if (!opts?.silent && activeRunIdRef.current === id) setLoading(false)
+        }
+      })()
+      loadRunInFlightRef.current = { runId: id, promise: job }
+      try {
+        await job
+      } finally {
+        if (loadRunInFlightRef.current?.promise === job) {
           loadRunInFlightRef.current = null
         }
       }
@@ -84,7 +135,9 @@ export function AiStudioPage() {
       if (pendingEventRefreshTimerRef.current) return
       pendingEventRefreshTimerRef.current = setTimeout(() => {
         pendingEventRefreshTimerRef.current = null
-        void loadRun(id, { silent: true })
+        if (activeRunIdRef.current === id) {
+          void loadRun(id, { silent: true })
+        }
       }, 220)
     },
     [loadRun],
@@ -95,16 +148,22 @@ export function AiStudioPage() {
       setLoading(true)
       try {
         const synced = await api.aiStudio.syncWorkspace(id)
-        setSnapshot(synced)
-        if (synced.run.errorMessage) {
-          notify(synced.run.errorMessage, 'error')
-        } else {
-          notify('Estado da produção sincronizado.')
+        if (activeRunIdRef.current === id) {
+          setSnapshot(synced)
+          if (synced.run.errorMessage) {
+            notify(synced.run.errorMessage, 'error')
+          } else {
+            notify('Estado da produção sincronizado.')
+          }
         }
       } catch (err) {
-        notify(err instanceof Error ? err.message : String(err), 'error')
+        if (activeRunIdRef.current === id) {
+          notify(err instanceof Error ? err.message : String(err), 'error')
+        }
       } finally {
-        setLoading(false)
+        if (activeRunIdRef.current === id) {
+          setLoading(false)
+        }
       }
     },
     [api, notify],
@@ -112,6 +171,7 @@ export function AiStudioPage() {
 
   useEffect(() => {
     if (runId) {
+      setSnapshot((prev) => (prev && prev.run.id === runId ? prev : null))
       void loadRun(runId)
     } else {
       setSnapshot(null)
@@ -124,7 +184,7 @@ export function AiStudioPage() {
       if (runId && ev.runId === runId) {
         scheduleCoalescedRunRefresh(runId)
       } else if (!runId) {
-        void loadHub()
+        scheduleCoalescedHubRefresh()
       }
     })
     const offJob = api.aiStudio.onAsyncJobUpdated((ev) => {
@@ -135,24 +195,46 @@ export function AiStudioPage() {
         } else if (ev.status === 'completed') {
           notify(ev.stageLabel || 'Mídia gerada e incorporada à produção.')
         }
+      } else if (!runId) {
+        scheduleCoalescedHubRefresh()
       }
     })
+    const offNotification =
+      typeof api.aiStudio.onProductionNotification === 'function'
+        ? api.aiStudio.onProductionNotification((ev) => {
+            const isWarning =
+              ev.kind === 'budget_limit_reached' || ev.kind === 'needs_attention'
+            notify(`${ev.title}: ${ev.body}`, isWarning ? 'error' : 'ok')
+            if (runId && ev.runId === runId) {
+              scheduleCoalescedRunRefresh(runId)
+            } else if (!runId) {
+              scheduleCoalescedHubRefresh()
+            }
+          })
+        : () => undefined
     return () => {
       offRun()
       offJob()
+      offNotification()
       if (pendingEventRefreshTimerRef.current) {
         clearTimeout(pendingEventRefreshTimerRef.current)
         pendingEventRefreshTimerRef.current = null
       }
+      if (pendingHubRefreshTimerRef.current) {
+        clearTimeout(pendingHubRefreshTimerRef.current)
+        pendingHubRefreshTimerRef.current = null
+      }
     }
-  }, [api, runId, loadHub, scheduleCoalescedRunRefresh, notify])
+  }, [api, runId, scheduleCoalescedHubRefresh, scheduleCoalescedRunRefresh, notify])
 
   // Atualização contínua automática somente enquanto houver processamento ativo
   const hasActiveAsyncWork = Boolean(
     snapshot &&
-      (snapshot.run.productionState === 'generating' ||
+      ((snapshot.activeOperations?.length ?? 0) > 0 ||
+        snapshot.run.productionState === 'generating' ||
         snapshot.run.productionState === 'analyzing' ||
         snapshot.run.productionState === 'planning' ||
+        snapshot.run.productionState === 'editing' ||
         Boolean(snapshot.storyboardPlanning?.active) ||
         snapshot.referenceBatch?.status === 'running' ||
         snapshot.sceneFrameBatch?.status === 'running' ||
@@ -164,6 +246,41 @@ export function AiStudioPage() {
         snapshot.queueStatus.comfy_lipsync.queued > 0 ||
         snapshot.asyncJobs.some((j) => isJobActiveStatus(j.status))),
   )
+
+  const hasActiveHubWork = Boolean(
+    !runId &&
+      hub?.runs.some(
+        (r) =>
+          (r.activeOperations?.length ?? 0) > 0 ||
+          r.activeJobsCount > 0 ||
+          r.run.productionState === 'analyzing' ||
+          r.run.productionState === 'planning' ||
+          r.run.productionState === 'generating' ||
+          r.run.productionState === 'editing',
+      ),
+  )
+
+  useEffect(() => {
+    if (!hasActiveHubWork) return
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return
+      void loadHub({ silent: true })
+    }, 3000)
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        void loadHub({ silent: true })
+      }
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange)
+    }
+    return () => {
+      clearInterval(timer)
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange)
+      }
+    }
+  }, [hasActiveHubWork, loadHub])
 
   useEffect(() => {
     if (!runId || !hasActiveAsyncWork) return
@@ -207,6 +324,17 @@ export function AiStudioPage() {
     </div>
   ) : null
 
+  const handleOpenRun = useCallback(
+    (id: string) => {
+      navigate(`${MUSIC_AI_STUDIO_PATH}/${id}`)
+    },
+    [navigate],
+  )
+
+  const handleRefreshHub = useCallback(() => {
+    void loadHub()
+  }, [loadHub])
+
   if (!runId) {
     return (
       <div
@@ -217,8 +345,8 @@ export function AiStudioPage() {
         <StudioHubView
           hub={hub}
           loading={loading}
-          onRefresh={() => void loadHub()}
-          onOpenRun={(id) => navigate(`${MUSIC_AI_STUDIO_PATH}/${id}`)}
+          onRefresh={handleRefreshHub}
+          onOpenRun={handleOpenRun}
           onCreateRun={handleCreateRun}
           onNotify={notify}
         />
@@ -261,9 +389,10 @@ export function AiStudioPage() {
     >
       {toastBanner}
       <StudioWorkspaceShell
+        key={snapshot.run.id}
         snapshot={snapshot}
         loading={loading}
-        onSnapshotChange={setSnapshot}
+        onSnapshotChange={handleSnapshotChange}
         onSync={() => void syncRun(snapshot.run.id)}
         onNotify={notify}
         onScrollTop={() => {

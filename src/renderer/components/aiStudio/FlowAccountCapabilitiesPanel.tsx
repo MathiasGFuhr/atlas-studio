@@ -101,14 +101,26 @@ export function FlowAccountCapabilitiesPanel({
             Conta Google Flow: {accountStatusLabel}
           </span>
 
-          <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/25 bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-amber-200">
+          {hasVerifiedData && capabilities?.planName ? (
+            <span
+              data-testid="flow-account-plan-badge"
+              className="rounded-full border border-indigo-400/35 bg-indigo-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-200"
+            >
+              Plano: {capabilities.planName}
+            </span>
+          ) : null}
+
+          <span
+            title="Saldo global informativo da conta Google conectada (pode refletir uso externo em contas compartilhadas; nunca bloqueia a produção)"
+            className="inline-flex items-center gap-1 rounded-full border border-amber-500/25 bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-amber-200"
+          >
             <Coins className="h-3 w-3" />
-            Saldo:{' '}
+            Saldo global (informativo):{' '}
             {capabilities?.flowBalanceCredits != null
               ? `${capabilities.flowBalanceCredits.toLocaleString('pt-BR')} créd.`
               : !capabilities && loading
                 ? 'Carregando...'
-                : 'Não verificado'}
+                : 'Não informado'}
           </span>
 
           {hasVerifiedData ? (
@@ -281,11 +293,10 @@ export function FlowAccountCapabilitiesPanel({
           {!compact ? (
             <div className="rounded-lg border border-white/10 bg-black/30 px-2.5 py-2">
               <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-sky-300">
-                <ShieldCheck className="h-3 w-3" /> Proteção Universal
+                <ShieldCheck className="h-3 w-3" /> Política Google Flow
               </div>
               <div className="mt-1 text-[10px] leading-relaxed text-slate-300">
-                Sem fallback automático de modalidade gratuita para paga. Validação ao vivo obrigatória antes de
-                iniciar qualquer geração ou lote.
+                O Google controla os limites reais da conta e você escolhe os modelos. O Atlas executa continuamente sem troca silenciosa de modelo nem bloqueios por variação externa do saldo.
               </div>
             </div>
           ) : null}
@@ -296,8 +307,8 @@ export function FlowAccountCapabilitiesPanel({
           <div>
             {cleanWarning ||
               (loading
-                ? 'Consultando modelos, benefícios (Lower Priority / Omni), saldo e custos reais da conta Google Flow via FlowPilot...'
-                : 'Conecte e autentique o FlowPilot para descobrir modelos disponíveis, Lower Priority, Omni, saldo e custos reais desta conta (custo desconhecido bloqueia execução).')}
+                ? 'Consultando modelos, benefícios (Lower Priority / Omni), saldo e tarifas da conta Google Flow via FlowPilot...'
+                : 'Conecte e autentique o FlowPilot para descobrir dinamicamente os modelos disponíveis, Lower Priority, Omni e saldo informativo da conta Google Flow.')}
           </div>
         </div>
       )}

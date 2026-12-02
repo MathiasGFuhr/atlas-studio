@@ -25,6 +25,7 @@ import type {
 } from '@shared/aiStudio/types'
 import { getAtlasApi } from '../../lib/api'
 import { useFlowAccountCapabilities } from '../../lib/flowAccountCapabilitiesStore'
+import { fileDirname } from './studio/studioDomain'
 
 const STATE_LABELS: Record<AiStudioProductionState, { label: string; tone: string }> = {
   draft: { label: 'Rascunho', tone: 'bg-slate-500/20 text-slate-300 border-slate-500/30' },
@@ -73,6 +74,7 @@ export function AiStudioProjectHub({
   const [channelId, setChannelId] = useState<string>('')
   const [audioFilePath, setAudioFilePath] = useState('')
   const [projectFolderPath, setProjectFolderPath] = useState('')
+  const [isFolderCustomized, setIsFolderCustomized] = useState(false)
   const [officialLyrics, setOfficialLyrics] = useState('')
   const [sunoStyle, setSunoStyle] = useState('')
   const [userCreativeNotes, setUserCreativeNotes] = useState('')
@@ -103,12 +105,31 @@ export function AiStudioProjectHub({
 
   async function pickAudio() {
     const file = await api.dialog.selectAudio()
-    if (file) setAudioFilePath(file)
+    if (file) {
+      setAudioFilePath(file)
+      if (!isFolderCustomized) {
+        const dir = fileDirname(file)
+        if (dir) setProjectFolderPath(dir)
+      }
+    }
   }
 
   async function pickFolder() {
-    const dir = await api.dialog.selectFolder({ title: 'Pasta do projeto Clipe com IA' })
-    if (dir) setProjectFolderPath(dir)
+    const dir = await api.dialog.selectFolder({
+      title: 'Pasta de destino da produção',
+      defaultPath: projectFolderPath || fileDirname(audioFilePath) || undefined,
+    })
+    if (dir) {
+      setProjectFolderPath(dir)
+      setIsFolderCustomized(true)
+    }
+  }
+
+  function restoreAudioFolder() {
+    const dir = fileDirname(audioFilePath)
+    if (!dir) return
+    setProjectFolderPath(dir)
+    setIsFolderCustomized(false)
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -125,7 +146,8 @@ export function AiStudioProjectHub({
         projectName: projectName.trim() || undefined,
         channelId: channelId || null,
         audioFilePath: audioFilePath.trim() || null,
-        projectFolderPath: projectFolderPath.trim() || null,
+        projectFolderPath: (projectFolderPath.trim() || fileDirname(audioFilePath)) || null,
+        projectFolderCustomized: isFolderCustomized,
         officialLyrics: officialLyrics.trim() || undefined,
         sunoStyle: sunoStyle.trim() || undefined,
         userCreativeNotes: userCreativeNotes.trim() || undefined,
@@ -276,7 +298,14 @@ export function AiStudioProjectHub({
               <div className="flex gap-2">
                 <input
                   value={audioFilePath}
-                  onChange={(e) => setAudioFilePath(e.target.value)}
+                  onChange={(e) => {
+                    const next = e.target.value
+                    setAudioFilePath(next)
+                    if (!isFolderCustomized) {
+                      const dir = fileDirname(next)
+                      if (dir) setProjectFolderPath(dir)
+                    }
+                  }}
                   placeholder="Caminho do arquivo WAV/MP3"
                   className="min-w-0 flex-1 rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-xs text-white outline-none focus:border-emerald-500"
                 />
@@ -291,21 +320,33 @@ export function AiStudioProjectHub({
             </div>
 
             <div className="flex flex-col gap-1.5 text-xs text-slate-300">
-              <span>Pasta do projeto (opcional)</span>
+              <span>Pasta de destino da produção</span>
               <div className="flex gap-2">
                 <input
                   value={projectFolderPath}
-                  onChange={(e) => setProjectFolderPath(e.target.value)}
-                  placeholder="Pasta 01_Audio..10_Controle"
-                  className="min-w-0 flex-1 rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-xs text-white outline-none focus:border-emerald-500"
+                  onChange={(e) => {
+                    setProjectFolderPath(e.target.value)
+                    setIsFolderCustomized(Boolean(e.target.value.trim()))
+                  }}
+                  placeholder="Definida automaticamente pela pasta do áudio"
+                  className="min-w-0 flex-1 rounded-xl border border-white/10 bg-black/40 px-3 py-2 font-mono text-xs text-white outline-none focus:border-emerald-500"
                 />
                 <button
                   type="button"
                   onClick={() => void pickFolder()}
                   className="rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs text-slate-200 hover:bg-white/10"
                 >
-                  Pasta
+                  Personalizar pasta
                 </button>
+                {fileDirname(audioFilePath) && isFolderCustomized ? (
+                  <button
+                    type="button"
+                    onClick={restoreAudioFolder}
+                    className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300 hover:bg-emerald-500/20"
+                  >
+                    Restaurar pasta do áudio
+                  </button>
+                ) : null}
               </div>
             </div>
 

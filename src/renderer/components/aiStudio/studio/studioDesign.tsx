@@ -148,20 +148,24 @@ export function StudioPanel({
 
 export function StudioProgressBar({
   percent,
+  indeterminate = false,
   tone = 'active',
   size = 'sm',
   label,
   valueLabel,
   className = '',
 }: {
-  percent: number
+  percent?: number | null
+  indeterminate?: boolean
   tone?: StudioTone
   size?: 'xs' | 'sm' | 'md'
   label?: string
   valueLabel?: string
   className?: string
 }) {
-  const clamped = Math.max(0, Math.min(100, Number.isFinite(percent) ? percent : 0))
+  const hasRealPercent =
+    !indeterminate && typeof percent === 'number' && Number.isFinite(percent)
+  const clamped = hasRealPercent ? Math.max(0, Math.min(100, percent!)) : 0
   const barClasses: Record<StudioTone, string> = {
     neutral: 'bg-muted-2',
     active: 'bg-accent',
@@ -174,17 +178,124 @@ export function StudioProgressBar({
 
   return (
     <div className={`w-full ${className}`}>
-      {label || valueLabel ? (
-        <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px]">
-          <span className="truncate text-muted">{label}</span>
-          <span className="shrink-0 tabular-nums font-medium text-text">{valueLabel ?? `${Math.round(clamped)}%`}</span>
-        </div>
+      {label || valueLabel || hasRealPercent ? (
+        label || valueLabel ? (
+          <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px]">
+            <span className="truncate text-muted">{label}</span>
+            {valueLabel != null ? (
+              <span className="shrink-0 tabular-nums font-medium text-text">{valueLabel}</span>
+            ) : hasRealPercent ? (
+              <span className="shrink-0 tabular-nums font-medium text-text">{Math.round(clamped)}%</span>
+            ) : null}
+          </div>
+        ) : null
       ) : null}
-      <div className={`w-full overflow-hidden rounded-full bg-input ${heightClass}`}>
+      <div
+        role="progressbar"
+        aria-label={label || 'Progresso'}
+        aria-valuemin={hasRealPercent ? 0 : undefined}
+        aria-valuemax={hasRealPercent ? 100 : undefined}
+        aria-valuenow={hasRealPercent ? Math.round(clamped) : undefined}
+        data-indeterminate={hasRealPercent ? 'false' : 'true'}
+        className={`relative w-full overflow-hidden rounded-full bg-input ${heightClass}`}
+      >
+        {hasRealPercent ? (
+          <div
+            className={`h-full rounded-full transition-[width] duration-300 ease-out ${barClasses[tone]}`}
+            style={{ width: `${clamped}%` }}
+          />
+        ) : (
+          <div className={`h-full rounded-full atlas-progress-indeterminate ${barClasses[tone]}`} />
+        )}
+      </div>
+    </div>
+  )
+}
+
+export function StudioCardGenerationProgressOverlay({
+  label,
+  sublabel,
+  percent = null,
+  tone = 'active',
+  hasMediaBehind = false,
+  compact = false,
+  testId,
+}: {
+  label: string
+  sublabel?: string | null
+  /** Informar apenas quando houver porcentagem REAL verificável (0–100); omitir/null usa barra indeterminada. */
+  percent?: number | null
+  tone?: StudioTone
+  /** Quando true, mantém a imagem/vídeo já salvo perfeitamente visível ao fundo usando pill translúcido compacto. */
+  hasMediaBehind?: boolean
+  compact?: boolean
+  testId?: string
+}) {
+  const hasRealPercent = typeof percent === 'number' && Number.isFinite(percent)
+  const clamped = hasRealPercent ? Math.max(0, Math.min(100, percent!)) : null
+  const dotClasses: Record<StudioTone, string> = {
+    neutral: 'bg-muted-2',
+    active: 'bg-accent animate-pulse-dot',
+    success: 'bg-success',
+    warning: 'bg-warning animate-pulse-dot',
+    danger: 'bg-danger',
+    info: 'bg-info animate-pulse-dot',
+  }
+  const barClasses: Record<StudioTone, string> = {
+    neutral: 'bg-muted-2',
+    active: 'bg-accent',
+    success: 'bg-success',
+    warning: 'bg-warning',
+    danger: 'bg-danger',
+    info: 'bg-info',
+  }
+
+  return (
+    <div
+      data-testid={testId}
+      className={`pointer-events-none absolute inset-0 z-10 flex items-center justify-center ${
+        compact ? 'p-2' : 'p-3'
+      } ${hasMediaBehind ? '' : 'bg-[#090e13]/70'}`}
+    >
+      <div
+        className={`flex w-full flex-col gap-1.5 rounded-xl border border-border-strong/75 shadow-popover backdrop-blur-md ${
+          hasMediaBehind ? 'bg-overlay/78' : 'bg-card/90'
+        } ${compact ? 'max-w-[90%] px-2.5 py-2' : 'max-w-[82%] px-3.5 py-2.5'}`}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotClasses[tone]}`} />
+            <span className="truncate text-[11px] font-semibold text-text">{label}</span>
+          </div>
+          {clamped != null ? (
+            <span className="shrink-0 text-[11px] font-semibold tabular-nums text-text">
+              {Math.round(clamped)}%
+            </span>
+          ) : null}
+        </div>
+
         <div
-          className={`h-full rounded-full transition-[width] duration-300 ease-out ${barClasses[tone]}`}
-          style={{ width: `${clamped}%` }}
-        />
+          role="progressbar"
+          aria-label={label}
+          aria-valuemin={clamped != null ? 0 : undefined}
+          aria-valuemax={clamped != null ? 100 : undefined}
+          aria-valuenow={clamped != null ? Math.round(clamped) : undefined}
+          data-indeterminate={clamped != null ? 'false' : 'true'}
+          className="relative h-1.5 w-full overflow-hidden rounded-full bg-white/10"
+        >
+          {clamped != null ? (
+            <div
+              className={`h-full rounded-full transition-[width] duration-300 ease-out ${barClasses[tone]}`}
+              style={{ width: `${clamped}%` }}
+            />
+          ) : (
+            <div className={`h-full rounded-full atlas-progress-indeterminate ${barClasses[tone]}`} />
+          )}
+        </div>
+
+        {sublabel ? (
+          <div className="truncate text-[10px] text-muted">{sublabel}</div>
+        ) : null}
       </div>
     </div>
   )

@@ -22,11 +22,14 @@ import type {
   AiStudioIpcWorkspaceSnapshot,
 } from '@shared/aiStudio/ipcTypes'
 import { getAtlasApi } from '../../../lib/api'
+import { LocalImageThumb } from '../AiStudioMediaPreview'
 import {
   StudioButton,
+  StudioCardGenerationProgressOverlay,
   StudioCollapsible,
   StudioPanel,
   StudioProgressBar,
+  StudioSegmentedControl,
   StudioStatusBadge,
 } from './studioDesign'
 import {
@@ -34,7 +37,11 @@ import {
   formatDurationHuman,
   formatLtxPresetFullLabel,
   formatLtxPresetShortLabel,
+  formatTimecode,
   isJobActiveStatus,
+  resolveSceneCardProgress,
+  resolveSceneFrameStatusUi,
+  resolveSceneVideoStatusUi,
   translateJobStatus,
   translateJobToolName,
   translateLiveActivity,
@@ -68,6 +75,7 @@ export function StudioMediaProductionModule({
   const [allowTempPod, setAllowTempPod] = useState(false)
   const [useNetworkVolume, setUseNetworkVolume] = useState(true)
   const [downloadQuality, setDownloadQuality] = useState<'original' | '1080p' | '4k'>('original')
+  const [mediaCardsScope, setMediaCardsScope] = useState<'active' | 'all'>('active')
 
   const activeLtxPreset: LtxOperationalPresetId = resolveProductionLtxPreset(snapshot.run.lipsyncWorkflowPreset)
   const activeLtxShortLabel = formatLtxPresetShortLabel(activeLtxPreset)
@@ -153,6 +161,24 @@ export function StudioMediaProductionModule({
   const activeJobs = snapshot.asyncJobs.filter((j) => isJobActiveStatus(j.status))
   const failedJobs = snapshot.asyncJobs.filter((j) => j.status === 'failed')
   const isPaused = snapshot.run.productionState === 'paused'
+
+  const mediaCardsWithProgress = useMemo(
+    () =>
+      sceneVms.map((vm) => ({
+        vm,
+        progress: resolveSceneCardProgress(vm, frameBatch),
+        batchItem: frameBatch?.items?.[String(vm.sceneNumber)] ?? null,
+      })),
+    [sceneVms, frameBatch],
+  )
+  const activeMediaCards = useMemo(
+    () => mediaCardsWithProgress.filter((entry) => entry.progress !== null),
+    [mediaCardsWithProgress],
+  )
+  const visibleMediaCards =
+    mediaCardsScope === 'active' && activeMediaCards.length > 0
+      ? activeMediaCards
+      : mediaCardsWithProgress.slice(0, 24)
 
   async function handlePauseOrResume() {
     setBusyAction('pause-resume')
@@ -748,10 +774,11 @@ export function StudioMediaProductionModule({
 
                 <div className="mt-3">
                   <StudioProgressBar
-                    percent={pct}
-                    tone={lane.errorsCount > 0 ? 'warning' : pct >= 100 ? 'success' : 'active'}
+                    percent={lane.total > 0 ? pct : null}
+                    indeterminate={lane.running && lane.total === 0}
+                    tone={lane.errorsCount > 0 ? 'warning' : pct >= 100 && lane.total > 0 ? 'success' : 'active'}
                     label={`${lane.done} concluído(s) · ${Math.max(0, lane.total - lane.done)} pendente(s)`}
-                    valueLabel={`${pct}%`}
+                    valueLabel={lane.total > 0 ? `${pct}%` : undefined}
                   />
                 </div>
 
@@ -770,6 +797,123 @@ export function StudioMediaProductionModule({
           )
         })}
       </section>
+
+      {/* Cards ao vivo de geração de imagens e vídeos (exibição imediata + barra de progresso central) */}
+      {sceneVms.length > 0 ? (
+        <StudioPanel
+          title={
+            <span className="inline-flex items-center gap-2">
+              <Layers className="h-4 w-4 text-accent" />
+              Mídias da Produção ({activeMediaCards.length > 0 ? `${activeMediaCards.length} em andamento · ` : ''}{sceneVms.length} cenas)
+            </span>
+          }
+          subtitle="Cada imagem é exibida imediatamente no card assim que salva no Atlas, mesmo enquanto o QC ou o vídeo seguem em andamento."
+          actions={
+            <div className="flex items-center gap-2">
+              <StudioSegmentedControl
+                size="xs"
+                value={mediaCardsScope}
+                onChange={setMediaCardsScope}
+                options={[
+                  { value: 'active', label: 'Em andamento', count: activeMediaCards.length },
+                  { value: 'all', label: 'Todas', count: sceneVms.length },
+                ]}
+              />
+              <StudioButton variant="subtle" size="xs" onClick={() => onNavigateModule('storyboard')}>
+                Abrir Storyboard
+                <ArrowRight className="h-3 w-3" />
+              </StudioButton>
+            </div>
+          }
+        >
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+            {visibleMediaCards.map(({ vm, progress, batchItem }) => {
+              const isBatchActiveScene =
+                frameBatchRunning && frameBatch?.currentSceneNumber === vm.sceneNumber
+              const frameUi = resolveSceneFrameStatusUi(vm, batchItem, isBatchActiveScene)
+              const videoUi = resolveSceneVideoStatusUi(
+                vm,
+                batchItem,
+                frameBatch ? frameBatch.autoChainBrollVideos !== false : true,
+              )
+              return (
+                <article
+                  key={vm.scene.id}
+                  data-testid={`production-media-card-${vm.sceneNumber}`}
+                  onClick={() => onNavigateModule('storyboard')}
+                  className={`group flex cursor-pointer flex-col overflow-hidden rounded-xl border bg-elevated/45 transition-colors ${
+                    progress
+                      ? 'border-accent/60 ring-1 ring-accent/25'
+                      : 'border-border-soft hover:border-border-strong'
+                  }`}
+                >
+                  <div className="relative aspect-[16/9] w-full overflow-hidden border-b border-border-soft bg-[#090e13]">
+                    {vm.latestFrame?.localPath ? (
+                      <LocalImageThumb
+                        key={`${vm.latestFrame.id}-${vm.latestFrame.sha256}`}
+                        filePath={vm.latestFrame.localPath}
+                        alt={`Frame ${vm.sceneId}`}
+                        thumbWidth={360}
+                        className="h-full w-full object-cover"
+                      />
+                    ) : !progress ? (
+                      <div className="flex h-full w-full flex-col items-center justify-center gap-1 text-muted-2">
+                        <ImageIcon className="h-5 w-5 opacity-40" />
+                        <span className="text-[10px]">Aguardando geração</span>
+                      </div>
+                    ) : null}
+
+                    {progress ? (
+                      <StudioCardGenerationProgressOverlay
+                        testId={`production-card-progress-${vm.sceneNumber}`}
+                        label={progress.label}
+                        sublabel={progress.sublabel}
+                        percent={progress.percent}
+                        tone={progress.tone}
+                        hasMediaBehind={Boolean(vm.latestFrame?.localPath)}
+                      />
+                    ) : null}
+
+                    <div className="absolute left-2 top-2 z-20 flex items-center gap-1">
+                      <span className="rounded-md bg-overlay/85 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-text backdrop-blur-sm">
+                        {vm.sceneId}
+                      </span>
+                    </div>
+                    <span className="absolute bottom-2 right-2 z-20 rounded bg-overlay/85 px-1.5 py-0.5 text-[10px] tabular-nums text-text">
+                      {formatTimecode(vm.scene.editStartSec, true)} · {vm.editDurationSec.toFixed(1)}s
+                    </span>
+                  </div>
+
+                  <div className="flex flex-1 flex-col gap-1.5 p-2.5">
+                    <div className="truncate text-[11px] font-medium text-text">
+                      {vm.lyricExcerpt || vm.musicalSection}
+                    </div>
+                    <div className="mt-auto flex flex-wrap items-center justify-between gap-1 pt-1 text-[10px]">
+                      <span className="text-muted-2">
+                        {vm.videoEngine === 'flow_veo3' ? 'Veo 3' : 'LTX-2.3'}
+                      </span>
+                      <div className="flex flex-wrap items-center justify-end gap-1">
+                        <StudioStatusBadge compact label={frameUi.label} tone={frameUi.tone} pulsing={frameUi.pulsing} />
+                        {videoUi ? (
+                          <StudioStatusBadge compact label={videoUi.label} tone={videoUi.tone} pulsing={videoUi.pulsing} />
+                        ) : null}
+                      </div>
+                    </div>
+                  </div>
+                </article>
+              )
+            })}
+          </div>
+          {mediaCardsScope === 'all' && sceneVms.length > visibleMediaCards.length ? (
+            <div className="mt-3 text-center">
+              <StudioButton variant="subtle" size="xs" onClick={() => onNavigateModule('storyboard')}>
+                Ver todas as {sceneVms.length} cenas no Storyboard
+                <ArrowRight className="h-3 w-3" />
+              </StudioButton>
+            </div>
+          ) : null}
+        </StudioPanel>
+      ) : null}
 
       {/* Reconciliação de jobs incertos (somente se existir) */}
       {uncertainEntries.length > 0 ? (

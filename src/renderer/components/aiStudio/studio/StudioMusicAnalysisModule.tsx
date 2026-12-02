@@ -33,7 +33,7 @@ import {
   StudioSegmentedControl,
   StudioStatusBadge,
 } from './studioDesign'
-import { extractBpmFromText, fileBasename, formatTimecode } from './studioDomain'
+import { extractBpmFromText, fileBasename, findActiveOperation, formatTimecode } from './studioDomain'
 
 const WAVEFORM_BARS = 180
 
@@ -355,6 +355,7 @@ export function StudioMusicAnalysisModule({
   }
 
   async function handleRunAnalysis() {
+    if (isAnalysisRunning) return
     setAnalyzing(true)
     try {
       const res = await api.aiStudio.runMusicAnalysis(snapshot.run.id)
@@ -435,9 +436,12 @@ export function StudioMusicAnalysisModule({
 
   const qcReport = track?.musicQualityReport ?? null
   const musicProgress = snapshot.musicAnalysisProgress ?? null
+  const activeMusicOp = findActiveOperation(snapshot, 'music_analysis')
   const isAnalysisRunning =
     analyzing ||
-    snapshot.run.productionState === 'analyzing' ||
+    Boolean(activeMusicOp) ||
+    (snapshot.run.productionState === 'analyzing' &&
+      !findActiveOperation(snapshot, 'creative_concepts')) ||
     Boolean(
       musicProgress &&
         musicProgress.stage !== 'completed' &&
