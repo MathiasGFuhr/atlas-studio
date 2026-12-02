@@ -58,6 +58,10 @@ export type FlowPilotCreditsSummary = {
   maxCreditsPerJob: number
   monthlyCreditLimit: number
   remaining: number
+  planName?: string | null
+  plan?: string | null
+  tier?: string | null
+  benefits?: string[]
   flowBalance?: {
     credits: number
     readAt: string
@@ -69,6 +73,10 @@ export type FlowPilotDoctorReport = {
   connected: boolean
   signedIn: boolean
   profileDir?: string | null
+  planName?: string | null
+  plan?: string | null
+  tier?: string | null
+  benefits?: string[]
   message: string
   acceptUploadRights?: boolean
   flowpilotVersion?: string | null
@@ -507,6 +515,19 @@ export type FlowVideoJob = {
   finishedAt: string | null
 }
 
+export type FlowVideoScenePipelineStage =
+  | 'queued'
+  | 'generating_in_flow'
+  | 'completed_in_flow'
+  | 'downloading'
+  | 'saved_in_atlas'
+  | 'evaluating_quality'
+  | 'approved'
+  | 'rejected'
+  | 'reconciling'
+  | 'paused'
+  | 'failed'
+
 export type FlowVideoScene = {
   id: string
   batchId: string
@@ -518,6 +539,8 @@ export type FlowVideoScene = {
   motionPrompt: string
   videoPrompt: string
   status: FlowVideoSceneStatus
+  /** Estágio intermediário em tempo real na cadeia Flow → download → Atlas. */
+  pipelineStage?: FlowVideoScenePipelineStage | null
   useApprovedImageId: string | null
   selectedImageAssetId: string | null
   selectedVideoAssetId: string | null

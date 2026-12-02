@@ -279,7 +279,39 @@ export const LIPSYNC_QC_LIMITATIONS: readonly string[] = [
   'A voz é isolada por DSP de canal central (não neural); instrumentos centrais podem vazar para a referência.',
   'Oclusão da boca pelo microfone não é medida diretamente: aparece como perda de rosto ou queda de correspondência.',
   'Resolução temporal de 40 ms (25 fps); deslocamentos menores não são distinguíveis.',
+  'O avaliador automático é auxiliar e NÃO infalível: a aprovação humana é soberana e nunca deve disparar regenerações pagas automáticas contra presets LTX-2.3 já aprovados pelo usuário.',
 ]
+
+/**
+ * Referências positivas reais de LipSync aprovadas pelo usuário em LTX-2.3 (V02 e V03).
+ * Preservadas explicitamente para orientar seleção de take e impedir reprovação automática indevida.
+ */
+export const LIPSYNC_POSITIVE_HUMAN_REFERENCES = {
+  approvedPresets: ['ltx-2.3', 'ltx-2.3-hq-a'] as const,
+  validatedScenes: ['V02', 'V03'] as const,
+  summary:
+    'Resultados reais gerados em LTX-2.3 Original (ltx-2.3) e LTX-2.3 High Quality HQ-A (ltx-2.3-hq-a) aprovados pelo usuário em V02 e V03 servem como referência positiva oficial de LipSync.',
+} as const
+
+/** Política explícita de não-infalibilidade do avaliador automático de LipSync. */
+export const LIPSYNC_EVALUATOR_NON_INFALLIBLE_POLICY = {
+  advisoryOnly: true,
+  humanApprovalSovereign: true,
+  neverTriggerPaidRegenerationFromEvaluatorAlone: true,
+  positiveReferencePresets: LIPSYNC_POSITIVE_HUMAN_REFERENCES.approvedPresets,
+} as const
+
+/** Indica se o modelo/preset usado pertence às referências positivas LTX-2.3 aprovadas pelo usuário. */
+export function isUserApprovedLtx23PositiveReference(modelUsed?: string | null): boolean {
+  const normalized = String(modelUsed ?? '').trim().toLowerCase()
+  if (!normalized) return false
+  return (
+    normalized === 'ltx-2.3' ||
+    normalized === 'ltx-2.3-hq-a' ||
+    normalized.includes('ltx-2.3') ||
+    normalized.includes('ltx_2.3')
+  )
+}
 
 /**
  * Perfil ativo. Enquanto `calibratedAtIso` for null o classificador nunca aprova nem reprova (só registra);

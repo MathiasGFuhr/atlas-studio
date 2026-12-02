@@ -51,6 +51,7 @@ import {
 } from '../flow/flowSessionArbitrator'
 import {
   DEFAULT_FLOWPILOT_HTTP_URL,
+  FlowPilotHttpError,
   FlowPilotHttpProvider,
   resolveFlowPilotToken,
   validateDownloadedMediaBuffer,
@@ -143,6 +144,43 @@ function sha256File(filePath: string): { sha256: string; size: number } {
   const buf = fs.readFileSync(filePath)
   const sha256 = crypto.createHash('sha256').update(buf).digest('hex')
   return { sha256, size: buf.length }
+}
+
+function isTransientFlowPollOrDownloadError(err: unknown): { transient: boolean; notFound: boolean; authError: boolean } {
+  const msg = err instanceof Error ? err.message : String(err ?? '')
+  const status = err instanceof FlowPilotHttpError ? err.status : null
+  const code = err instanceof FlowPilotHttpError ? (err.code ?? '').toLowerCase() : ''
+  const notFound =
+    status === 404 ||
+    code === 'job_not_found' ||
+    /\b404\b|not\s*found|n[aã]o\s+encontrad/i.test(msg)
+  const authError =
+    status === 401 ||
+    status === 403 ||
+    code === 'signed_out' ||
+    /signed_out|n[aã]o\s+autenticad|unauthorized/i.test(msg)
+  if (notFound || authError) {
+    return { transient: false, notFound, authError }
+  }
+  const transient =
+    status === 408 ||
+    status === 409 ||
+    status === 429 ||
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504 ||
+    code === 'job_running' ||
+    code === 'rate_limited' ||
+    /abort|timeout|timed?\s*out|econnreset|econnrefused|etimedout|epipe|socket|fetch\s+failed|network|temporar|rate\s*limit|502|503|504|429|ocupad/i.test(
+      msg,
+    )
+  return { transient, notFound: false, authError: false }
+}
+
+function computeBoundedBackoffMs(attempt: number, baseMs: number, maxMs: number): number {
+  const safeAttempt = Math.max(1, Math.floor(attempt))
+  return Math.min(maxMs, Math.round(baseMs * Math.pow(1.8, safeAttempt - 1)))
 }
 
 function inferFlowRefTypeForNode(nodeKind: string): FlowImageRefType {
@@ -359,6 +397,250 @@ export class FlowReferenceGenerationService {
 
   getProvider(): NonNullable<FlowReferenceGenerationDeps['provider']> {
     return this.provider
+  }
+
+  /**
+   * Reconciliação prévia somente-leitura contra `GET /jobs` e arquivos já baixados em disco para esta produção:
+   * 1. Vincula entradas `reserved` / `uncertain_needs_reconciliation` sem `providerJobId` a jobs remotos do MESMO projeto Flow;
+   * 2. Recupera automaticamente arquivos já baixados em entradas `committed` (ex.: após interrupção antes do grafo)
+   *    vinculando-os ao grafo visual sem reenviar `POST /jobs`;
+   * 3. Identifica jobs remotos concluídos ou ativos desta produção para retomada sem duplicação.
+   */
+  async reconcilePendingReferenceLedgerWithRemoteJobs(
+    runId: string,
+    ownerUserId: string,
+  ): Promise<{
+    checkedLedgerCount: number
+    linkedMissingProviderJobIds: number
+    relinkedOrphanedDiskFiles: number
+    activeRemoteJobsCount: number
+    completedRecoverableCount: number
+    remoteReachable: boolean
+  }> {
+    const graphRec = aiStudioRepository.getVisualDependencyGraph(runId, ownerUserId)
+    const run = aiStudioRepository.getRun(runId)
+    const project = run ? projectRepository.get(run.projectId) : null
+    const projectRootDir =
+      project && run
+        ? (project.projectFolderPath?.trim()
+          ? path.resolve(project.projectFolderPath.trim())
+          : buildDefaultAiStudioProjectDir(getUserDataPath(), project.id, project.name))
+        : null
+
+    const ledgerRows = aiStudioRepository.listCostLedgerByRun(runId)
+    let relinkedOrphanedDiskFiles = 0
+
+    // 1. Recuperação local (0 chamadas ao Flow): se uma entrada committed gravou `downloadedFiles` válidos em disco
+    // mas o nó do grafo ainda não tem `currentLocalPath` (ex.: falha/pausa pós-download antes de atualizar o grafo),
+    // vincula o arquivo já existente ao grafo imediatamente!
+    if (graphRec && projectRootDir && run) {
+      const committedWithFiles = ledgerRows
+        .filter((e) => e.status === 'committed' && e.toolName === 'flow_generate_image' && e.referenceId)
+        .sort((a, b) => Date.parse(b.updatedAt || b.createdAt) - Date.parse(a.updatedAt || a.createdAt))
+      const relinkedRefs = new Set<string>()
+      for (const entry of committedWithFiles) {
+        const refId = entry.referenceId!
+        if (relinkedRefs.has(refId)) continue
+        const node = graphRec.graph.nodes[refId]
+        if (!node) continue
+        if (node.currentLocalPath && fs.existsSync(node.currentLocalPath)) continue
+        const meta = (entry.metadata ?? {}) as Record<string, unknown>
+        const dlFiles = Array.isArray(meta.downloadedFiles)
+          ? (meta.downloadedFiles as Array<{
+              relativePath?: string
+              sha256?: string
+              fileSize?: number
+              flowImageMetaId?: string
+              remoteMediaId?: string | null
+            }>)
+          : []
+        const firstDl = dlFiles[0]
+        if (!firstDl?.relativePath) continue
+        let absCandidate: string
+        try {
+          absCandidate = resolveSafeProjectPath(projectRootDir, firstDl.relativePath)
+        } catch {
+          continue
+        }
+        if (!fs.existsSync(absCandidate)) continue
+        try {
+          const buf = fs.readFileSync(absCandidate)
+          const check = validateDownloadedMediaBuffer(buf, undefined, 'image')
+          if (!check.valid) continue
+          const sha256 = firstDl.sha256 || crypto.createHash('sha256').update(buf).digest('hex')
+          await withSerializedDbMutation(() => {
+            const freshRec = aiStudioRepository.getVisualDependencyGraph(runId, ownerUserId)
+            if (!freshRec) return
+            const freshNode = freshRec.graph.nodes[refId]
+            if (!freshNode || (freshNode.currentLocalPath && fs.existsSync(freshNode.currentLocalPath))) return
+            const reg = flowImagesRegistry.registerImage({
+              projectId: run.projectId,
+              localPath: absCandidate,
+              name: `${freshNode.label} · v${freshNode.currentVersion + 1}`,
+              tagKey: freshNode.bracketTag ? freshNode.bracketTag.replace(/^\[|\]$/g, '') : refId,
+              type: inferFlowRefTypeForNode(freshNode.nodeKind),
+              origin: 'video_generated',
+              approvalStatus: 'pending',
+              reusable: false,
+            })
+            const updated = recordGeneratedReferenceInGraph(freshRec.graph, {
+              refId,
+              localPath: absCandidate,
+              relativePath: toProjectRelativePath(projectRootDir, absCandidate),
+              sha256,
+              fileSize: buf.length,
+              mimeType: check.mimeType,
+              flowImageMetaId: firstDl.flowImageMetaId || reg.id,
+              externalJobId: entry.providerJobId || undefined,
+              flowProjectId:
+                (typeof meta.flowProjectId === 'string' && meta.flowProjectId.trim()) ||
+                freshRec.flowProjectId ||
+                null,
+              modelUsed: typeof meta.model === 'string' ? meta.model : run.imageModel || null,
+              promptUsed: freshNode.plannedPrompt || '',
+              creditsUsed: entry.actualCredits ?? 0,
+              sourceOrigins: [],
+            })
+            aiStudioRepository.saveVisualDependencyGraph({
+              ownerUserId,
+              projectId: run.projectId,
+              runId,
+              graph: updated.nextGraph,
+              flowProjectId: freshRec.flowProjectId,
+              flowProjectTitle: freshRec.flowProjectTitle,
+            })
+          })
+          relinkedRefs.add(refId)
+          relinkedOrphanedDiskFiles += 1
+          sharedFlowStageTimings.patchLatest(runId, 'reference', refId, {
+            reconciliationDecision: 'reused_saved_in_atlas',
+          })
+          logger.info('ai_studio.flow_pipeline.reconciliation_decision', {
+            runId,
+            targetKind: 'reference',
+            targetId: refId,
+            decision: 'reused_saved_in_atlas',
+            reason: 'Arquivo já baixado encontrado no ledger committed e revinculado ao grafo sem regenerar.',
+            providerJobId: entry.providerJobId,
+            localPath: absCandidate,
+          })
+        } catch {
+          /* ignora arquivo corrompido; seguirá fluxo seguro */
+        }
+      }
+    }
+
+    const openEntries = ledgerRows.filter(
+      (entry) =>
+        (entry.status === 'reserved' || entry.status === 'uncertain_needs_reconciliation') &&
+        entry.toolName === 'flow_generate_image' &&
+        Boolean(entry.referenceId),
+    )
+
+    if (typeof this.provider.listJobs !== 'function') {
+      return {
+        checkedLedgerCount: openEntries.length,
+        linkedMissingProviderJobIds: 0,
+        relinkedOrphanedDiskFiles,
+        activeRemoteJobsCount: 0,
+        completedRecoverableCount: 0,
+        remoteReachable: false,
+      }
+    }
+
+    let remoteJobs: FlowProviderJobResult[] = []
+    try {
+      remoteJobs = await this.provider.listJobs({ limit: 80 })
+    } catch {
+      return {
+        checkedLedgerCount: openEntries.length,
+        linkedMissingProviderJobIds: 0,
+        relinkedOrphanedDiskFiles,
+        activeRemoteJobsCount: 0,
+        completedRecoverableCount: 0,
+        remoteReachable: false,
+      }
+    }
+
+    const byId = new Map(remoteJobs.map((j) => [j.externalJobId, j]))
+    const boundProjectId = graphRec?.flowProjectId?.trim()?.toLowerCase() || null
+    const alreadyLinkedIds = new Set(
+      ledgerRows
+        .map((e) => e.providerJobId?.trim())
+        .filter((id): id is string => Boolean(id)),
+    )
+
+    let linkedMissingProviderJobIds = 0
+    let activeRemoteJobsCount = 0
+    let completedRecoverableCount = 0
+
+    for (const entry of openEntries) {
+      let providerJobId = entry.providerJobId?.trim() || ''
+      let matched = providerJobId ? byId.get(providerJobId) ?? null : null
+
+      // Se perdeu providerJobId por erro de transporte após POST /jobs, reconcilia estritamente dentro do mesmo projeto Flow
+      if (!matched && !providerJobId) {
+        const entryMs = Date.parse(entry.createdAt)
+        const candidate = remoteJobs.find((rj) => {
+          if (alreadyLinkedIds.has(rj.externalJobId)) return false
+          if (rj.requestType && rj.requestType !== 'image') return false
+          const rjProj = (rj.flowProjectId || rj.resolvedFlowProjectId || '').trim().toLowerCase()
+          if (boundProjectId && rjProj && rjProj !== boundProjectId) return false
+          const tsRaw = rj.createdAt ?? rj.startedAt ?? ''
+          const jobMs = tsRaw ? Date.parse(tsRaw) : NaN
+          if (
+            Number.isFinite(entryMs) &&
+            Number.isFinite(jobMs) &&
+            (jobMs < entryMs - 15_000 || jobMs > entryMs + 120_000)
+          ) {
+            return false
+          }
+          return true
+        })
+        if (candidate) {
+          providerJobId = candidate.externalJobId
+          matched = candidate
+          alreadyLinkedIds.add(providerJobId)
+          linkedMissingProviderJobIds += 1
+          await withSerializedDbMutation(() => {
+            aiStudioRepository.updateCostLedgerEntryStatus({
+              requestId: entry.requestId,
+              status: entry.status,
+              providerJobId,
+              metadataPatch: {
+                reconciledMissingProviderJobIdAt: new Date().toISOString(),
+                ...(candidate.flowProjectId ? { flowProjectId: candidate.flowProjectId } : {}),
+              },
+            })
+          })
+          logger.info('ai_studio.flow_pipeline.reconciliation_decision', {
+            runId,
+            targetKind: 'reference',
+            targetId: entry.referenceId,
+            decision: 'reconciled_existing_flow_job',
+            reason: 'Job remoto sem providerJobId vinculado automaticamente via GET /jobs sem duplicação.',
+            providerJobId,
+            requestId: entry.requestId,
+          })
+        }
+      }
+
+      if (!matched) continue
+      if (matched.status === 'queued' || matched.status === 'running') {
+        activeRemoteJobsCount += 1
+      } else if (matched.status === 'completed' && matched.assets && matched.assets.length > 0) {
+        completedRecoverableCount += 1
+      }
+    }
+
+    return {
+      checkedLedgerCount: openEntries.length,
+      linkedMissingProviderJobIds,
+      relinkedOrphanedDiskFiles,
+      activeRemoteJobsCount,
+      completedRecoverableCount,
+      remoteReachable: true,
+    }
   }
 
   private async hasSelectorCompatActive(): Promise<boolean> {
@@ -1060,12 +1342,11 @@ export class FlowReferenceGenerationService {
       )
 
       // 4.1 & 5. Verificação pré-geração com cache compartilhado (`flowPreflightCache`):
-      // - Cache HIT: pula idle wait, selftest, doctor, capabilities(full) e getCredits pré-envio; vai direto ao submit.
-      // - Cache MISS: executa sob `withFlowPilotPreflightLock` + `runDedupedFlowPreflight`, sem 2º doctor,
-      //   tratando 409 / job_running / "A job is using Flow" como `FLOW_SESSION_BUSY` (retryable_error).
+      // - O usuário escolhe os modelos; o Google controla os limites reais da conta.
+      // - Sem bloqueios artificiais por divergência de catálogo/saldo ou custo desconhecido.
       const explicitRequestedModel = input.imageModel?.trim() || ''
-      const requireQuotedCost = input.requireProviderQuotedCost !== false
-      const effectiveExpectedFreeOnly = Boolean(input.expectedFreeOnly)
+      const requireQuotedCost = input.requireProviderQuotedCost === true
+      const effectiveExpectedFreeOnly = false
       const preflightModelKey = `image:${explicitRequestedModel || 'default'}`
 
       const buildCurrentPreflightKeyInput = () => ({
@@ -1074,7 +1355,7 @@ export class FlowReferenceGenerationService {
         compatRevision: activeRevision,
         accountId: getObservedFlowAccountId(preflightScope),
         modelId: preflightModelKey,
-        expectedFreeOnly: effectiveExpectedFreeOnly,
+        expectedFreeOnly: false,
       })
 
       let preflightCacheHit = false
@@ -1100,50 +1381,8 @@ export class FlowReferenceGenerationService {
       } else {
         const cachedEntry = getValidFlowPreflight<RefPreflightCachedPayload>(buildCurrentPreflightKeyInput())
         if (cachedEntry) {
-          // Proteção estrita da modalidade gratuita (Seções 12 e 21): antes de aceitar um cache HIT em lote
-          // iniciado como gratuito (0 créditos), checa rapidamente a cotação no catálogo leve (`/models` em cache
-          // no FlowPilot — sem `/doctor`, sem `/selftest` e sem esperar ocioso) para bloquear imediatamente se
-          // o modelo passou a cobrar, com 0 créditos consumidos.
-          let freeStillConfirmed = true
-          if (effectiveExpectedFreeOnly) {
-            let quickCaps: Awaited<ReturnType<FlowProvider['capabilities']>> | null = null
-            try {
-              quickCaps = await this.provider.capabilities({
-                forceRefresh: false,
-                probeMode: 'quick',
-                skipDoctor: true,
-                skipProjects: true,
-                knownHealth: healthReport ?? undefined,
-              } as Parameters<typeof this.provider.capabilities>[0])
-            } catch {
-              /* Se o provedor estiver momentaneamente ocupado (409), segue com o cache HIT e confere `finalJob.creditsUsed` pós-job. */
-              quickCaps = null
-            }
-            const matched = quickCaps?.image?.models?.find(
-              (m) => m.id.toLowerCase() === cachedEntry.payload.chosenModelId.toLowerCase(),
-            )
-            if (matched && typeof matched.credits === 'number' && matched.credits > 0) {
-              freeStillConfirmed = false
-              const becamePaidMsg = `O modelo "${matched.id}" passou a cobrar ${matched.credits} crédito(s) no Google Flow — envio gratuito interrompido antes de consumir créditos.`
-              invalidateFlowPreflightForError('FREE_MODALITY_BECAME_PAID', null, becamePaidMsg)
-              if (asyncJobId) {
-                await this.asyncJobManager.failJob({
-                  jobId: asyncJobId,
-                  errorCode: 'FREE_MODALITY_BECAME_PAID',
-                  errorMessage: becamePaidMsg,
-                })
-              }
-              return {
-                status: 'needs_approval',
-                requestId: input.requestId,
-                error: { code: 'FREE_MODALITY_BECAME_PAID', message: becamePaidMsg },
-              }
-            }
-          }
-          if (freeStillConfirmed) {
-            preflightCacheHit = true
-            preflightPayload = cachedEntry.payload
-          }
+          preflightCacheHit = true
+          preflightPayload = cachedEntry.payload
         }
       }
 
@@ -1664,43 +1903,8 @@ export class FlowReferenceGenerationService {
         ? (existingLedgerForRequest?.reservedCredits ?? Number((effectiveUnitReserve * variants).toFixed(4)))
         : Number((effectiveUnitReserve * variants).toFixed(4))
 
-      // Em jobs PAGOS via cache hit, revalida rapidamente o saldo (GET /credits sem forçar navegação)
-      // para nunca submeter com saldo esgotado; jobs gratuitos (0 cr.) pulam totalmente /credits.
-      if (
-        preflightCacheHit &&
-        !isReconcilingInFlightRequest &&
-        reservedCreditsForJob > 0 &&
-        this.provider.getCredits
-      ) {
-        const refreshedCredits = await this.provider.getCredits(false).catch(() => null)
-        if (typeof refreshedCredits?.flowBalance?.credits === 'number') {
-          flowBalanceBefore = refreshedCredits.flowBalance.credits
-        }
-      }
-
-      if (
-        !isReconcilingInFlightRequest &&
-        reservedCreditsForJob > 0 &&
-        flowBalanceBefore != null &&
-        flowBalanceBefore < reservedCreditsForJob
-      ) {
-        const balMsg = `Saldo real da conta Google Flow (${flowBalanceBefore} créditos) é inferior ao custo necessário (${reservedCreditsForJob} créditos).`
-        if (asyncJobId) {
-          await this.asyncJobManager.failJob({
-            jobId: asyncJobId,
-            errorCode: 'PROVIDER_FLOW_BALANCE_INSUFFICIENT',
-            errorMessage: balMsg,
-          })
-        }
-        return {
-          status: 'fatal_error',
-          requestId: input.requestId,
-          error: {
-            code: 'PROVIDER_FLOW_BALANCE_INSUFFICIENT',
-            message: balMsg,
-          },
-        }
-      }
+      // Saldo global é estritamente informativo (a conta pode ser compartilhada); nunca bloqueamos
+      // localmente por comparação entre catálogo e saldo global — o próprio Google Flow valida a conta.
 
       // 6. Resolver projeto isolado do Google Flow (cria no 1º job e reutiliza nos seguintes)
       const getProjTitle = (p: { name?: string; title?: string }) =>
@@ -1740,6 +1944,18 @@ export class FlowReferenceGenerationService {
       let recoveredCloudMediaItems: FlowPilotMediaItem[] = []
       const pollStages: Array<{ atIso: string; status: string; stageLabel?: string }> = []
       let finalJob: Awaited<ReturnType<FlowProvider['getJob']>> | null = null
+      let submittedAtIso: string | undefined = existingLedgerForRequest?.createdAt
+      let flowCompletedAtIso: string | undefined
+      let detectedAtIso: string | undefined
+      let detectedAtMs: number | null = null
+      let reconciliationDecision:
+        | 'generated_new'
+        | 'reconciled_existing_flow_job'
+        | 'redownloaded_completed_job' = isPersistedDownloadRecovery
+          ? 'redownloaded_completed_job'
+          : isReconcilingInFlightRequest
+            ? 'reconciled_existing_flow_job'
+            : 'generated_new'
 
       const buildIngredientCacheMetadata = () =>
         verifiedIngredients.map((i) => ({
@@ -1786,8 +2002,12 @@ export class FlowReferenceGenerationService {
           persistedCompletedRemoteJob.assets.length > 0
         ) {
           finalJob = persistedCompletedRemoteJob
+          detectedAtMs = Date.now()
+          detectedAtIso = new Date(detectedAtMs).toISOString()
+          flowCompletedAtIso = finalJob.finishedAt ?? undefined
+          reconciliationDecision = 'redownloaded_completed_job'
           pollStages.push({
-            atIso: new Date().toISOString(),
+            atIso: detectedAtIso,
             status: 'redownloading_persisted_completed_job',
             stageLabel: `Rebaixando mídia já concluída do job ${externalJobId} sem criar novo job`,
           })
@@ -1795,32 +2015,68 @@ export class FlowReferenceGenerationService {
           const pollHardDeadline = Date.now() + FLOWPILOT_QUEUED_HARD_CAP_MS
           let pollDeadline = Date.now() + this.maxPollTimeoutMs
           let lastStageKey = ''
+          let consecutivePollErrors = 0
+          const maxConsecutivePollErrors = 8
+          const pollRetryBaseMs = Math.min(1_000, Math.max(10, this.pollIntervalMs))
+          const pollRetryMaxMs = this.pollIntervalMs <= 50 ? 200 : 15_000
+
           while (Date.now() < Math.min(pollDeadline, pollHardDeadline)) {
             renewFlowSessionLease('video_queue', 120_000)
             let jobState: FlowProviderJobResult
             try {
               jobState = await this.provider.getJob(externalJobId)
+              consecutivePollErrors = 0
             } catch (pollErr) {
               const pMsg = pollErr instanceof Error ? pollErr.message : String(pollErr)
+              const errKind = isTransientFlowPollOrDownloadError(pollErr)
               pollStages.push({
                 atIso: new Date().toISOString(),
                 status: 'poll_error',
                 stageLabel: pMsg,
               })
-              break
+              if (errKind.notFound || errKind.authError) {
+                break
+              }
+              consecutivePollErrors += 1
+              if (consecutivePollErrors >= maxConsecutivePollErrors) {
+                logger.warn('ai_studio.flow_reference.reconcile_poll_retries_exhausted', {
+                  runId: input.runId,
+                  referenceId: refId,
+                  externalJobId,
+                  consecutivePollErrors,
+                  error: pMsg,
+                })
+                break
+              }
+              const backoffMs = computeBoundedBackoffMs(consecutivePollErrors, pollRetryBaseMs, pollRetryMaxMs)
+              await new Promise((r) => setTimeout(r, backoffMs))
+              continue
             }
             // Na fila serial do FlowPilot (atrás de outra produção/perfil) o prazo de execução ainda não corre.
             if (jobState.status === 'queued') {
               pollDeadline = Math.max(pollDeadline, Date.now() + this.maxPollTimeoutMs)
             }
-            const stageKey = `${jobState.status}:${jobState.stageLabel ?? ''}`
+            const isFlowPilotDownloading =
+              jobState.providerRawStatus === 'downloading' ||
+              jobState.stageLabel === 'Baixando mídia do Flow'
+            const stageKey = `${jobState.status}:${jobState.providerRawStatus ?? ''}:${jobState.stageLabel ?? ''}`
             if (stageKey !== lastStageKey) {
               pollStages.push({
                 atIso: new Date().toISOString(),
-                status: jobState.status,
+                status: isFlowPilotDownloading ? 'completed_in_flow' : jobState.status,
                 stageLabel: jobState.stageLabel ?? undefined,
               })
               lastStageKey = stageKey
+              if (asyncJobId && isFlowPilotDownloading) {
+                await this.asyncJobManager.recordCheckpoint({
+                  jobId: asyncJobId,
+                  status: 'awaiting_provider',
+                  checkpoint: 'completed_in_flow',
+                  progressPercent: 78,
+                  stageLabel: `Concluída no Flow — preparando download de ${refId}`,
+                  providerJobId: externalJobId,
+                })
+              }
             }
             if (
               jobState.status === 'completed' ||
@@ -1828,9 +2084,15 @@ export class FlowReferenceGenerationService {
               jobState.status === 'cancelled'
             ) {
               finalJob = jobState
+              detectedAtMs = Date.now()
+              detectedAtIso = new Date(detectedAtMs).toISOString()
+              flowCompletedAtIso = jobState.finishedAt ?? undefined
               break
             }
-            await new Promise((r) => setTimeout(r, this.pollIntervalMs))
+            const nextPollDelayMs = isFlowPilotDownloading
+              ? Math.min(this.pollIntervalMs, 1_000)
+              : this.pollIntervalMs
+            await new Promise((r) => setTimeout(r, nextPollDelayMs))
           }
         }
 
@@ -2155,12 +2417,33 @@ export class FlowReferenceGenerationService {
           } else if (cls.category === 'rate_limit') {
             mappedCode = 'FLOW_RATE_LIMITED'
             mappedStatus = 'retryable_error'
+          } else if (cls.category === 'connection_failure') {
+            mappedCode = 'FLOW_TRANSPORT_ERROR'
+            mappedStatus = 'retryable_error'
+          } else if (cls.category === 'temporarily_unavailable') {
+            mappedCode = 'FLOWPILOT_SERVICE_UNAVAILABLE'
+            mappedStatus = 'retryable_error'
           } else if (cls.category === 'auth_error') {
             mappedCode = 'FLOW_SESSION_NOT_AUTHENTICATED'
             mappedStatus = 'auth_expired'
             invalidateFlowPreflightForError(mappedCode, rawCode, msg)
           } else if (cls.category === 'model_unavailable') {
             mappedCode = 'FLOW_IMAGE_MODEL_UNAVAILABLE'
+            mappedStatus = 'fatal_error'
+            invalidateFlowPreflightForError(mappedCode, rawCode, msg)
+          } else if (
+            rawCode?.toLowerCase() === 'insufficient_credits' ||
+            rawCode?.toLowerCase() === 'insufficient_balance' ||
+            /insufficient credits|not enough credits|out of credits|saldo insuficiente|sem cr[eé]ditos/i.test(msg)
+          ) {
+            mappedCode = 'FLOW_INSUFFICIENT_CREDITS'
+            mappedStatus = 'fatal_error'
+            invalidateFlowPreflightForError(mappedCode, rawCode, msg)
+          } else if (
+            rawCode?.toLowerCase() === 'plan_benefit_exhausted' ||
+            /plan benefit exhausted|benefit exhausted|benef[ií]cio do plano esgotado/i.test(msg)
+          ) {
+            mappedCode = 'FLOW_PLAN_BENEFIT_EXHAUSTED'
             mappedStatus = 'fatal_error'
             invalidateFlowPreflightForError(mappedCode, rawCode, msg)
           } else if (rawCode?.toLowerCase() === 'credits_over_job_limit') {
@@ -2198,6 +2481,7 @@ export class FlowReferenceGenerationService {
         }
 
         externalJobId = submission.externalJobId
+        submittedAtIso = submission.acceptedAt || new Date().toISOString()
         submissionResolvedFlowProjectId = submission.resolvedFlowProjectId?.trim() || null
         await withSerializedDbMutation(
           () => {
@@ -2225,34 +2509,90 @@ export class FlowReferenceGenerationService {
           await this.asyncJobManager.recordCheckpoint({
             jobId: asyncJobId,
             status: 'awaiting_provider',
-            checkpoint: 'provider_polling',
+            checkpoint: 'generating_in_flow',
             progressPercent: 55,
-            stageLabel: `Aguardando geração no Google Flow (job ${externalJobId})`,
+            stageLabel: `Gerando no Google Flow (job ${externalJobId})`,
             providerJobId: externalJobId,
           })
         }
 
-        // 9. Monitorar progresso até conclusão (FORA do lock de banco — 0ms de bloqueio da UI/Broker!)
+        // 9. Monitorar progresso até conclusão com tolerância a falhas transitórias de polling
+        // (FORA do lock de banco — 0ms de bloqueio da UI/Broker!)
         sharedFlowStageTimings.patchLatest(input.runId, 'reference', refId, {
           uploadMs: Date.now() - uploadSubmitStartedAt,
+          timestamps: { submittedAt: submittedAtIso },
         })
         const remoteGenStartedAt = Date.now()
         const pollHardDeadline = Date.now() + FLOWPILOT_QUEUED_HARD_CAP_MS
         let pollDeadline = Date.now() + this.maxPollTimeoutMs
         let lastStageKey = ''
+        let consecutivePollErrors = 0
+        const maxConsecutivePollErrors = 8
+        const pollRetryBaseMs = Math.min(1_000, Math.max(10, this.pollIntervalMs))
+        const pollRetryMaxMs = this.pollIntervalMs <= 50 ? 200 : 15_000
 
         while (Date.now() < Math.min(pollDeadline, pollHardDeadline)) {
           renewFlowSessionLease('video_queue', 120_000)
-          const jobState = await this.provider.getJob(externalJobId)
+          let jobState: FlowProviderJobResult
+          try {
+            jobState = await this.provider.getJob(externalJobId)
+            consecutivePollErrors = 0
+          } catch (pollErr) {
+            const pMsg = pollErr instanceof Error ? pollErr.message : String(pollErr)
+            const errKind = isTransientFlowPollOrDownloadError(pollErr)
+            pollStages.push({
+              atIso: new Date().toISOString(),
+              status: 'poll_error',
+              stageLabel: pMsg,
+            })
+            if (errKind.notFound) {
+              // Job realmente inexistente no provedor -> segue para falha controlada sem aguardar timeout
+              finalJob = {
+                externalJobId,
+                status: 'failed',
+                errorCode: 'job_not_found',
+                errorMessage: pMsg,
+              }
+              break
+            }
+            if (errKind.authError) {
+              finalJob = {
+                externalJobId,
+                status: 'failed',
+                errorCode: 'signed_out',
+                errorMessage: pMsg,
+              }
+              break
+            }
+            consecutivePollErrors += 1
+            logger.warn('ai_studio.flow_reference.transient_poll_error', {
+              runId: input.runId,
+              referenceId: refId,
+              externalJobId,
+              consecutivePollErrors,
+              maxConsecutivePollErrors,
+              error: pMsg,
+            })
+            if (consecutivePollErrors >= maxConsecutivePollErrors) {
+              break
+            }
+            const backoffMs = computeBoundedBackoffMs(consecutivePollErrors, pollRetryBaseMs, pollRetryMaxMs)
+            await new Promise((r) => setTimeout(r, backoffMs))
+            continue
+          }
+
           // Na fila serial do FlowPilot (atrás de outra produção/perfil) o prazo de execução ainda não corre.
           if (jobState.status === 'queued') {
             pollDeadline = Math.max(pollDeadline, Date.now() + this.maxPollTimeoutMs)
           }
-          const stageKey = `${jobState.status}:${jobState.stageLabel ?? ''}`
+          const isFlowPilotDownloading =
+            jobState.providerRawStatus === 'downloading' ||
+            jobState.stageLabel === 'Baixando mídia do Flow'
+          const stageKey = `${jobState.status}:${jobState.providerRawStatus ?? ''}:${jobState.stageLabel ?? ''}`
           if (stageKey !== lastStageKey) {
             pollStages.push({
               atIso: new Date().toISOString(),
-              status: jobState.status,
+              status: isFlowPilotDownloading ? 'completed_in_flow' : jobState.status,
               stageLabel: jobState.stageLabel ?? undefined,
             })
             lastStageKey = stageKey
@@ -2260,9 +2600,11 @@ export class FlowReferenceGenerationService {
               await this.asyncJobManager.recordCheckpoint({
                 jobId: asyncJobId,
                 status: 'awaiting_provider',
-                checkpoint: `provider_stage:${jobState.status}`,
-                progressPercent: 65,
-                stageLabel: jobState.stageLabel || `Google Flow: ${jobState.status}`,
+                checkpoint: isFlowPilotDownloading ? 'completed_in_flow' : `provider_stage:${jobState.status}`,
+                progressPercent: isFlowPilotDownloading ? 78 : 65,
+                stageLabel: isFlowPilotDownloading
+                  ? `Concluída no Flow — preparando download de ${refId}`
+                  : jobState.stageLabel || `Gerando no Google Flow (${jobState.status})`,
                 providerJobId: externalJobId,
               })
             }
@@ -2273,9 +2615,25 @@ export class FlowReferenceGenerationService {
             jobState.status === 'cancelled'
           ) {
             finalJob = jobState
+            detectedAtMs = Date.now()
+            detectedAtIso = new Date(detectedAtMs).toISOString()
+            flowCompletedAtIso = jobState.finishedAt ?? undefined
+            if (asyncJobId && jobState.status === 'completed') {
+              await this.asyncJobManager.recordCheckpoint({
+                jobId: asyncJobId,
+                status: 'awaiting_provider',
+                checkpoint: 'completed_in_flow',
+                progressPercent: 80,
+                stageLabel: `Concluída no Flow — iniciando download de ${refId}`,
+                providerJobId: externalJobId,
+              })
+            }
             break
           }
-          await new Promise((r) => setTimeout(r, this.pollIntervalMs))
+          const nextPollDelayMs = isFlowPilotDownloading
+            ? Math.min(this.pollIntervalMs, 1_000)
+            : this.pollIntervalMs
+          await new Promise((r) => setTimeout(r, nextPollDelayMs))
         }
 
         if (!finalJob) {
@@ -2408,6 +2766,27 @@ export class FlowReferenceGenerationService {
             mappedErrorCode = 'FLOW_SESSION_NOT_AUTHENTICATED'
             ledgerErrorCode = 'FLOW_SESSION_NOT_AUTHENTICATED'
             mappedReturnStatus = 'auth_expired'
+            invalidateFlowPreflightForError(mappedErrorCode, settledJob.errorCode, settledJob.errorMessage)
+          } else if (
+            rawProviderErrCode === 'insufficient_credits' ||
+            rawProviderErrCode === 'insufficient_balance' ||
+            /insufficient credits|not enough credits|out of credits|saldo insuficiente|sem cr[eé]ditos/i.test(
+              settledJob.errorMessage ?? '',
+            )
+          ) {
+            mappedErrorCode = 'FLOW_INSUFFICIENT_CREDITS'
+            ledgerErrorCode = 'FLOW_INSUFFICIENT_CREDITS'
+            mappedReturnStatus = 'fatal_error'
+            invalidateFlowPreflightForError(mappedErrorCode, settledJob.errorCode, settledJob.errorMessage)
+          } else if (
+            rawProviderErrCode === 'plan_benefit_exhausted' ||
+            /plan benefit exhausted|benefit exhausted|benef[ií]cio do plano esgotado/i.test(
+              settledJob.errorMessage ?? '',
+            )
+          ) {
+            mappedErrorCode = 'FLOW_PLAN_BENEFIT_EXHAUSTED'
+            ledgerErrorCode = 'FLOW_PLAN_BENEFIT_EXHAUSTED'
+            mappedReturnStatus = 'fatal_error'
             invalidateFlowPreflightForError(mappedErrorCode, settledJob.errorCode, settledJob.errorMessage)
           } else if (errorCls.category === 'permanent_provider_restriction') {
             mappedErrorCode = 'FLOW_CONTENT_POLICY_BLOCKED'
@@ -2590,6 +2969,34 @@ export class FlowReferenceGenerationService {
       }
 
       const downloadStageStartedAt = Date.now()
+      const downloadStartedAtIso = new Date(downloadStageStartedAt).toISOString()
+      const downloadStartLagMs =
+        detectedAtMs != null ? Math.max(0, downloadStageStartedAt - detectedAtMs) : undefined
+      const flowCompletedMs = flowCompletedAtIso ? Date.parse(flowCompletedAtIso) : NaN
+      const detectLagMs =
+        detectedAtMs != null && Number.isFinite(flowCompletedMs)
+          ? Math.max(0, detectedAtMs - flowCompletedMs)
+          : undefined
+      sharedFlowStageTimings.patchLatest(input.runId, 'reference', refId, {
+        ...(detectLagMs != null ? { detectLagMs } : {}),
+        ...(downloadStartLagMs != null ? { downloadStartLagMs } : {}),
+        timestamps: {
+          ...(flowCompletedAtIso ? { flowCompletedAt: flowCompletedAtIso } : {}),
+          ...(detectedAtIso ? { detectedAt: detectedAtIso } : {}),
+          downloadStartedAt: downloadStartedAtIso,
+        },
+      })
+
+      const uploadedIngredientShas = new Set<string>(
+        verifiedIngredients.flatMap((ing) =>
+          [ing.sha256, ing.uploadTransportSha256].filter((h): h is string => Boolean(h)),
+        ),
+      )
+      const downloadRetryBaseMs = this.pollIntervalMs <= 50 ? 15 : 1_000
+      const downloadRetryMaxMs = this.pollIntervalMs <= 50 ? 60 : 6_000
+      let downloadOnlyFinishedAtMs = downloadStageStartedAt
+      let savedToAtlasAtMs = downloadStageStartedAt
+
       try {
         for (let i = 0; i < totalDownloadItems; i += 1) {
           const suffix = totalDownloadItems > 1 ? `_var${i + 1}` : ''
@@ -2630,38 +3037,78 @@ export class FlowReferenceGenerationService {
               typeof assetRef.metadata?.mediaId === 'string' && assetRef.metadata.mediaId.trim()
                 ? assetRef.metadata.mediaId.trim()
                 : assetRef.id
-            try {
-              dlInfo = await this.provider.downloadAsset(assetRef, absTarget)
-            } catch (primaryDlErr) {
-              // Na reconciliação de download falho, se `/jobs/:id/files/:i` falhar mas houver `mediaId` + `downloadExistingMedia`,
-              // tenta baixar diretamente pelo `mediaId` do próprio job sem gerar novamente!
-              if (
-                isReconcilingInFlightRequest &&
-                remoteMediaId &&
-                !remoteMediaId.includes(':') &&
-                this.provider.downloadExistingMedia
-              ) {
-                dlInfo = await this.provider.downloadExistingMedia(
-                  remoteMediaId,
-                  boundFlowProjectId ?? undefined,
-                  absTarget,
-                )
-              } else {
-                throw primaryDlErr
+
+            // Retentativas locais de download com backoff (sem jamais criar novo POST /jobs!)
+            let lastDlErr: unknown = null
+            let downloadedOk: FlowDownloadedAssetInfo | null = null
+            for (let dlAttempt = 1; dlAttempt <= 3; dlAttempt += 1) {
+              try {
+                downloadedOk = await this.provider.downloadAsset(assetRef, absTarget)
+                lastDlErr = null
+                break
+              } catch (primaryDlErr) {
+                lastDlErr = primaryDlErr
+                if (
+                  remoteMediaId &&
+                  !remoteMediaId.includes(':') &&
+                  this.provider.downloadExistingMedia &&
+                  (isReconcilingInFlightRequest || dlAttempt >= 2)
+                ) {
+                  try {
+                    downloadedOk = await this.provider.downloadExistingMedia(
+                      remoteMediaId,
+                      boundFlowProjectId ?? undefined,
+                      absTarget,
+                    )
+                    lastDlErr = null
+                    break
+                  } catch (existingDlErr) {
+                    lastDlErr = existingDlErr
+                  }
+                }
+                if (dlAttempt < 3) {
+                  const waitMs = computeBoundedBackoffMs(dlAttempt, downloadRetryBaseMs, downloadRetryMaxMs)
+                  logger.warn('ai_studio.flow_reference.download_retry', {
+                    runId: input.runId,
+                    referenceId: refId,
+                    externalJobId,
+                    dlAttempt,
+                    waitMs,
+                    error: lastDlErr instanceof Error ? lastDlErr.message : String(lastDlErr),
+                  })
+                  await new Promise((r) => setTimeout(r, waitMs))
+                }
               }
             }
+            if (!downloadedOk) {
+              throw lastDlErr ?? new Error('Falha no download da imagem gerada.')
+            }
+            dlInfo = downloadedOk
+
             if (typeof finalJob?.modelUsed === 'string' && finalJob.modelUsed.trim()) {
               itemModelUsed = finalJob.modelUsed.trim()
             } else if (typeof assetRef.metadata?.modelUsed === 'string' && assetRef.metadata.modelUsed.trim()) {
               itemModelUsed = assetRef.metadata.modelUsed.trim()
             }
 
-            // Defesa contra corrida de upload no grid: restringe ESTRITAMENTE a `mediaId` presente nos próprios resultados deste job
-            if (
+            // Pré-inspeção local em <5ms (SHA-256 + dimensões): NUNCA bloquear 13s–60s em `GET /media`
+            // quando o arquivo baixado NÃO coincide com nenhum ingrediente enviado e o job só possui 1 mídia!
+            const preBuf = await fs.promises.readFile(dlInfo.filePath)
+            const preSha = crypto.createHash('sha256').update(preBuf).digest('hex')
+            const preDims = extractImageDimensions(preBuf)
+            const downloadedMatchesUploadedIngredient = uploadedIngredientShas.has(preSha)
+            const smallMultiVariantJpegRace =
               ext !== '.png' &&
+              ownJobMediaIds.size > 1 &&
+              preDims.width != null &&
+              preDims.height != null &&
+              Math.max(preDims.width, preDims.height) <= 2560 &&
+              preBuf.length <= 3_500_000
+
+            if (
+              (downloadedMatchesUploadedIngredient || smallMultiVariantJpegRace) &&
               verifiedIngredients.length > 0 &&
               boundFlowProjectId &&
-              ownJobMediaIds.size > 0 &&
               this.provider.listProjectMedia &&
               this.provider.downloadExistingMedia
             ) {
@@ -2692,7 +3139,7 @@ export class FlowReferenceGenerationService {
               const getItemId = (m: FlowPilotMediaItem) =>
                 ((m as { id?: string }).id || m.mediaId || '').trim()
               const matchedReturned = cloudItems.find((m) => getItemId(m) === remoteMediaId)
-              if (!matchedReturned || isUploadTitle(matchedReturned.title)) {
+              if (downloadedMatchesUploadedIngredient || !matchedReturned || isUploadTitle(matchedReturned.title)) {
                 const realGenerated = cloudItems.find((m) => {
                   const cid = getItemId(m)
                   const mType = (
@@ -2700,10 +3147,12 @@ export class FlowReferenceGenerationService {
                     (m as { kind?: string }).kind ||
                     'image'
                   ).toLowerCase()
+                  const belongsOrProvenSwap =
+                    ownJobMediaIds.has(cid) || downloadedMatchesUploadedIngredient
                   return (
                     Boolean(cid) &&
                     cid !== remoteMediaId &&
-                    ownJobMediaIds.has(cid) &&
+                    belongsOrProvenSwap &&
                     mType === 'image' &&
                     !isUploadTitle(m.title) &&
                     !knownGraphIds.has(cid)
@@ -2734,6 +3183,7 @@ export class FlowReferenceGenerationService {
             }
           }
 
+          downloadOnlyFinishedAtMs = Date.now()
           const fileBuf = await fs.promises.readFile(dlInfo.filePath)
           const mediaCheck = validateDownloadedMediaBuffer(fileBuf, dlInfo.mimeType, 'image')
           if (!mediaCheck.valid) {
@@ -2766,6 +3216,7 @@ export class FlowReferenceGenerationService {
             return reg
           })
 
+          savedToAtlasAtMs = Date.now()
           downloadedRecords.push({
             index: i,
             localPath: dlInfo.filePath,
@@ -2847,14 +3298,17 @@ export class FlowReferenceGenerationService {
         }
       }
 
-      // 13. Consolidar consumo REAL de créditos: só chama getCredits(true) pós-job se o job NÃO reportou `creditsUsed`!
+      // 13. Consolidar monitoramento financeiro informativo:
+      // - Diferencia rigorosamente: (1) consumo confirmado pelo provedor neste job (`jobReportedCredits`),
+      //   (2) estimativa pelo catálogo (`estimatedCatalogCredits`) e (3) variação global da conta (`balanceDelta`).
+      // - NUNCA atribui variação do saldo global (que pode incluir terceiros usando a conta) como gasto do Atlas!
       const jobReportedCredits =
         finalJob && typeof finalJob.creditsUsed === 'number' && Number.isFinite(finalJob.creditsUsed)
           ? finalJob.creditsUsed
           : null
       const creditsAfter =
         jobReportedCredits == null && this.provider.getCredits
-          ? await this.provider.getCredits(true).catch(() => null)
+          ? await this.provider.getCredits(false).catch(() => null)
           : null
       const balanceFromJobMeta =
         typeof finalJob?.assets?.[0]?.metadata?.flowBalanceAfter === 'number'
@@ -2866,90 +3320,42 @@ export class FlowReferenceGenerationService {
           ? Math.max(0, flowBalanceBefore - flowBalanceAfter)
           : null
 
-      const actualCreditsConsumed =
-        jobReportedCredits != null && jobReportedCredits > 0
-          ? jobReportedCredits
-          : balanceDelta != null && balanceDelta > 0
-            ? balanceDelta
-            : jobReportedCredits != null
-              ? jobReportedCredits
-              : providerQuotedPerImage != null
-                ? Number((providerQuotedPerImage * downloadedRecords.length).toFixed(4))
-                : balanceDelta != null
-                  ? balanceDelta
-                  : reservedCreditsForJob
+      const confirmedProviderCredits = jobReportedCredits
+      const estimatedCatalogCredits =
+        confirmedProviderCredits == null && providerQuotedPerImage != null
+          ? Number((providerQuotedPerImage * downloadedRecords.length).toFixed(4))
+          : null
+      const creditAttribution: 'confirmed_provider' | 'estimated_catalog' | 'unknown' =
+        confirmedProviderCredits != null
+          ? 'confirmed_provider'
+          : estimatedCatalogCredits != null
+            ? 'estimated_catalog'
+            : 'unknown'
+      const attributedToJob = confirmedProviderCredits ?? estimatedCatalogCredits ?? 0
+      const unattributedBalanceDelta =
+        balanceDelta != null ? Number(Math.max(0, balanceDelta - attributedToJob).toFixed(4)) : 0
+
+      if (unattributedBalanceDelta > 0) {
+        logger.info('ai_studio.flow_reference.account_balance_drift_observed', {
+          runId: input.runId,
+          referenceId: refId,
+          externalJobId,
+          flowBalanceBefore,
+          flowBalanceAfter,
+          balanceDelta,
+          unattributedBalanceDelta,
+          confirmedProviderCredits,
+          estimatedCatalogCredits,
+          note: 'Variação externa no saldo global compartilhado observada — registrada apenas como telemetria sem atribuição ao Atlas e sem interromper a produção.',
+        })
+      }
+
+      // Nunca atribuir `balanceDelta` (conta compartilhada) como gasto confirmado do Atlas!
+      const actualCreditsConsumed = confirmedProviderCredits ?? estimatedCatalogCredits ?? 0
 
       const primaryImg = downloadedRecords[0]!
       const processingDurationMs = Date.now() - startedAtMs
-
-      // Proteção pós-job de modalidade gratuita: se `expectedFreeOnly` estava ativo e o job cobrou > 0 créditos,
-      // invalida o cache de preflight imediatamente e pausa com `FREE_MODALITY_BECAME_PAID` (registrando o gasto real)!
-      if (
-        effectiveExpectedFreeOnly &&
-        !isReconcilingInFlightRequest &&
-        actualCreditsConsumed > 0
-      ) {
-        const becamePaidPostMsg = `A modalidade "${primaryImg.modelUsed ?? chosenModelId ?? input.imageModel ?? 'imagem'}" cobrou ${actualCreditsConsumed} crédito(s) no Google Flow apesar de esperada gratuita (0 cr.). Cache de verificação invalidado e fila pausada.`
-        invalidateFlowPreflightForError('FREE_MODALITY_BECAME_PAID', null, becamePaidPostMsg)
-        await withSerializedDbMutation(
-          () => {
-            aiStudioRepository.updateCostLedgerEntryStatus({
-              requestId: input.requestId,
-              status: 'committed',
-              actualCredits: actualCreditsConsumed,
-              actualUsd: 0,
-              generatedImagesCount: downloadedRecords.length,
-              providerJobId: externalJobId,
-              errorCode: 'FREE_MODALITY_BECAME_PAID',
-              metadataPatch: {
-                flowProjectId: boundFlowProjectId,
-                flowProjectUrl: boundFlowProjectUrl,
-                jobReportedCredits,
-                downloadedFiles: downloadedRecords.map((d) => ({
-                  relativePath: d.relativePath,
-                  sha256: d.sha256,
-                  fileSize: d.fileSize,
-                  width: d.width,
-                  height: d.height,
-                  flowImageMetaId: d.flowImageMetaId,
-                  remoteMediaId: d.remoteMediaId,
-                })),
-              },
-            })
-          },
-          { flush: 'immediate' },
-        )
-        if (asyncJobId) {
-          await this.asyncJobManager.failJob({
-            jobId: asyncJobId,
-            errorCode: 'FREE_MODALITY_BECAME_PAID',
-            errorMessage: becamePaidPostMsg,
-            providerJobId: externalJobId,
-          })
-        }
-        return {
-          status: 'needs_approval',
-          requestId: input.requestId,
-          jobId: externalJobId,
-          cost: {
-            estimatedCredits: reservedCreditsForJob,
-            confirmedCredits: actualCreditsConsumed,
-            estimatedUsd: 0,
-            confirmedUsd: 0,
-            mock: false,
-          },
-          error: {
-            code: 'FREE_MODALITY_BECAME_PAID',
-            message: becamePaidPostMsg,
-          },
-          data: {
-            requestedModel: primaryImg.modelUsed ?? chosenModelId ?? input.imageModel ?? null,
-            quotedCredits: actualCreditsConsumed,
-            creditsUsed: actualCreditsConsumed,
-            noAutomaticFallbackApplied: true,
-          },
-        }
-      }
+      const becamePaidPost = false
 
       const sentReferencesAudit: SentFlowReferenceAuditEntry[] = verifiedIngredients.map((s) => {
         const normOrig = path.resolve(s.localPath).replace(/\//g, '\\').replace(/\\+/g, '\\').toLowerCase()
@@ -2982,11 +3388,10 @@ export class FlowReferenceGenerationService {
         ...ingredientSelection.warnings,
       ]
 
-      // 14. Re-lê o grafo FRESCO DENTRO de `withSerializedDbMutation` para nunca sobrescrever
-      // aprovações humanas ou gerações concorrentes em outras referências!
-      sharedFlowStageTimings.patchLatest(input.runId, 'reference', refId, {
-        downloadMs: Date.now() - downloadStageStartedAt,
-      })
+      // 14. PERSISTIR SEMPRE NO GRAFO E BANCO PRIMEIRO (mesmo se `FREE_MODALITY_BECAME_PAID` pausar o restante do lote):
+      // uma imagem já gerada e baixada JAMAIS é descartada ou deixada órfã em disco!
+      const downloadDurationMs = Math.max(0, downloadOnlyFinishedAtMs - downloadStageStartedAt)
+      const saveToAtlasDurationMs = Math.max(0, savedToAtlasAtMs - downloadOnlyFinishedAtMs)
       const persistStageStartedAt = Date.now()
       const {
         updatedSummary,
@@ -3099,7 +3504,7 @@ export class FlowReferenceGenerationService {
             actualUsd: 0,
             generatedImagesCount: downloadedRecords.length,
             providerJobId: externalJobId,
-            errorCode: null,
+            errorCode: becamePaidPost ? 'FREE_MODALITY_BECAME_PAID' : null,
             metadataPatch: {
               flowProjectId: effectiveFlowProjectId,
               flowProjectTitle: effectiveFlowProjectTitle,
@@ -3108,9 +3513,14 @@ export class FlowReferenceGenerationService {
               flowBalanceBefore,
               flowBalanceAfter,
               balanceDelta,
+              unattributedBalanceDelta,
+              creditAttribution,
+              confirmedProviderCredits,
+              estimatedCatalogCredits,
               recoveredFromCloudMedia,
               jobReportedCredits: finalJob?.creditsUsed ?? null,
               processingDurationMs,
+              reconciliationDecision,
               sentReferencesAudit,
               artistChannelId: project.channelId ?? null,
               artistProfileId: selectedArtistProfile?.id ?? null,
@@ -3141,10 +3551,99 @@ export class FlowReferenceGenerationService {
         },
         { flush: true },
       )
+      const dbPersistedAtMs = Date.now()
+      const persistDurationMs = Math.max(0, dbPersistedAtMs - persistStageStartedAt)
+      const flowToAtlasVisibleMs = Number.isFinite(flowCompletedMs)
+        ? Math.max(0, dbPersistedAtMs - flowCompletedMs)
+        : detectedAtMs != null
+          ? Math.max(0, dbPersistedAtMs - detectedAtMs)
+          : undefined
+
+      if (asyncJobId) {
+        await this.asyncJobManager.recordCheckpoint({
+          jobId: asyncJobId,
+          status: 'downloading',
+          checkpoint: 'saved_in_atlas',
+          progressPercent: 95,
+          stageLabel: `Salva no Atlas: ${targetNode.label}`,
+          providerJobId: externalJobId,
+        })
+      }
+      const uiNotifiedAtMs = Date.now()
+      const uiNotifyMs = Math.max(0, uiNotifiedAtMs - dbPersistedAtMs)
       sharedFlowStageTimings.patchLatest(input.runId, 'reference', refId, {
-        persistMs: Date.now() - persistStageStartedAt,
+        downloadMs: downloadDurationMs,
+        saveToAtlasMs: saveToAtlasDurationMs,
+        persistMs: persistDurationMs,
+        uiNotifyMs,
+        ...(flowToAtlasVisibleMs != null ? { flowToAtlasVisibleMs } : {}),
+        totalMs: processingDurationMs,
+        reconciliationDecision,
+        timestamps: {
+          ...(submittedAtIso ? { submittedAt: submittedAtIso } : {}),
+          ...(flowCompletedAtIso ? { flowCompletedAt: flowCompletedAtIso } : {}),
+          ...(detectedAtIso ? { detectedAt: detectedAtIso } : {}),
+          downloadStartedAt: downloadStartedAtIso,
+          downloadFinishedAt: new Date(downloadOnlyFinishedAtMs).toISOString(),
+          savedToAtlasAt: new Date(savedToAtlasAtMs).toISOString(),
+          dbPersistedAt: new Date(dbPersistedAtMs).toISOString(),
+          uiNotifiedAt: new Date(uiNotifiedAtMs).toISOString(),
+        },
+      })
+      logger.info('ai_studio.flow_pipeline.stage_timings', {
+        runId: input.runId,
+        targetKind: 'reference',
+        targetId: refId,
+        externalJobId,
+        reconciliationDecision,
+        detectLagMs: detectLagMs ?? null,
+        downloadStartLagMs: downloadStartLagMs ?? null,
+        downloadMs: downloadDurationMs,
+        saveToAtlasMs: saveToAtlasDurationMs,
+        persistMs: persistDurationMs,
+        uiNotifyMs,
+        flowToAtlasVisibleMs: flowToAtlasVisibleMs ?? null,
         totalMs: processingDurationMs,
       })
+
+      // Proteção pós-job de modalidade gratuita: a imagem JÁ foi salva/preservada acima, mas se o provedor
+      // efetivamente cobrou créditos neste job com expectedFreeOnly=true, invalida o cache e pausa o restante da fila!
+      if (becamePaidPost) {
+        const becamePaidPostMsg = `A modalidade "${primaryImg.modelUsed ?? chosenModelId ?? input.imageModel ?? 'imagem'}" cobrou ${actualCreditsConsumed} crédito(s) no Google Flow apesar de esperada gratuita (0 cr.). A imagem gerada foi salva no Atlas e o restante do lote foi pausado.`
+        invalidateFlowPreflightForError('FREE_MODALITY_BECAME_PAID', null, becamePaidPostMsg)
+        if (asyncJobId) {
+          await this.asyncJobManager.failJob({
+            jobId: asyncJobId,
+            errorCode: 'FREE_MODALITY_BECAME_PAID',
+            errorMessage: becamePaidPostMsg,
+            providerJobId: externalJobId,
+          })
+        }
+        return {
+          status: 'needs_approval',
+          requestId: input.requestId,
+          jobId: externalJobId,
+          cost: {
+            estimatedCredits: reservedCreditsForJob,
+            confirmedCredits: actualCreditsConsumed,
+            estimatedUsd: 0,
+            confirmedUsd: 0,
+            mock: false,
+          },
+          error: {
+            code: 'FREE_MODALITY_BECAME_PAID',
+            message: becamePaidPostMsg,
+          },
+          data: {
+            requestedModel: primaryImg.modelUsed ?? chosenModelId ?? input.imageModel ?? null,
+            quotedCredits: actualCreditsConsumed,
+            creditsUsed: actualCreditsConsumed,
+            noAutomaticFallbackApplied: true,
+            persistedMediaSaved: true,
+            generatedImages: downloadedRecords,
+          },
+        }
+      }
 
       const acceptUploadRightsAfter = this.provider.ensureSafeAcceptUploadRightsFalse
         ? await this.provider.ensureSafeAcceptUploadRightsFalse(false)

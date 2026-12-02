@@ -320,7 +320,7 @@ export interface SubmittedSceneFrameJobContext {
   runtimeWarnings: string[]
   sceneMeta: SceneFrameDispatchPlanReady['sceneMeta']
   matchedModelId: string
-  quotedCredits: number
+  quotedCredits: number | null
   creditsBefore: number | null
   expectedFreeOnly?: boolean
   autoApproveOnQcPass: boolean
@@ -343,9 +343,9 @@ export interface SubmittedBrollVideoJobContext {
   matchedModelId: string
   duration: number
   chosenDownloadQuality: FlowVideoDownloadQuality
-  baseQuotedCredits: number
+  baseQuotedCredits: number | null
   estimatedUpscaleCredits: number
-  totalQuotedCredits: number
+  totalQuotedCredits: number | null
   creditsBefore: number | null
   expectedFreeOnly?: boolean
   sourceOrigins: Array<Record<string, unknown>>
@@ -528,7 +528,7 @@ function resolveSbPreflightScope(
 
 interface SceneImagePreflightPayload {
   matchedModelId: string
-  quotedCredits: number
+  quotedCredits: number | null
   providerMaxRefs: number
   creditsBefore: number | null
   compatRevision: string
@@ -539,7 +539,7 @@ interface SceneVideoPreflightPayload {
   matchedModelId: string
   duration: number
   supportedDurations: number[]
-  baseQuotedCredits: number
+  baseQuotedCredits: number | null
   creditsBefore: number | null
   compatRevision: string
   accountId: string
@@ -1669,7 +1669,7 @@ export class FlowSceneAndBrollService {
         ? input.instruments
         : asStringList(sceneAttrs.instruments)
     const dbRefIds = asStringList(sceneAttrs.referenceIds)
-    const graphSceneRefIds = graphRecord.graph.scenes[input.sceneId]?.requiredRefIds ?? []
+    const graphSceneRefIds = graphRecord.graph.scenes?.[input.sceneId]?.requiredRefIds ?? []
     const explicitRefIds = (input.pertinentRefIds ?? []).map((s) => s.trim()).filter(Boolean)
 
     const mergedRefIds: string[] = []
@@ -1701,7 +1701,7 @@ export class FlowSceneAndBrollService {
 
     // 3. Validar prontidão, existência em disco e aprovação de TODAS as referências vinculadas à cena
     let boundRefs: BoundSceneReferenceToken[] = []
-    if (graphRecord.graph.scenes[input.sceneId]) {
+    if (graphRecord.graph.scenes?.[input.sceneId]) {
       const readiness = checkSceneGenerationReadiness(graphRecord.graph, {
         sceneId: input.sceneId,
         pertinentRefIds: mergedRefIds.length > 0 ? mergedRefIds : undefined,
@@ -2198,8 +2198,11 @@ export class FlowSceneAndBrollService {
       const preflightScope = this.getPreflightScope(provider)
       const runRec = aiStudioRepository.getRun(input.runId)
       const requestedModel =
-        input.imageModel?.trim() || runRec?.imageModel?.trim() || DEFAULT_AI_STUDIO_IMAGE_MODEL
-      const expectedFreeOnly = Boolean(input.expectedFreeOnly)
+        input.imageModel?.trim() ||
+        runRec?.productionConfig?.sceneImageModel?.trim() ||
+        runRec?.imageModel?.trim() ||
+        DEFAULT_AI_STUDIO_IMAGE_MODEL
+      const expectedFreeOnly = false
       const preflightModelKey = `image:${requestedModel}`
 
       // 1º passo leve: /health + compatibilidade estrutural (pula /selftest se preflight já estiver em cache válido!)
@@ -2241,55 +2244,6 @@ export class FlowSceneAndBrollService {
       let scenePreflight: SceneImagePreflightPayload | null =
         getValidFlowPreflight<SceneImagePreflightPayload>(buildSceneImgPreflightKeyInput())?.payload ?? null
       let scenePreflightCacheHit = scenePreflight !== null
-
-      // Proteção estrita da modalidade gratuita (Seções 12 e 21): em cache HIT com `expectedFreeOnly`,
-      // confere a cotação leve (`/models` sem `/doctor`/`/selftest`) para jamais enviar se passou a cobrar.
-      if (scenePreflight && expectedFreeOnly) {
-        let quickCaps: FlowProviderCapabilities | null = null
-        try {
-          const capFn = provider.capabilities.bind(provider) as (opts: {
-            forceRefresh?: boolean
-            probeMode?: 'quick' | 'full'
-            skipProjects?: boolean
-            skipDoctor?: boolean
-            knownHealth?: { ok: boolean; version: string | null } | null
-          }) => Promise<FlowProviderCapabilities>
-          quickCaps = await capFn({
-            forceRefresh: false,
-            probeMode: 'quick',
-            skipProjects: true,
-            skipDoctor: true,
-            knownHealth: precheckHealthCompat.health ?? {
-              ok: true,
-              version: precheckHealthCompat.version ?? null,
-            },
-          })
-        } catch {
-          /* Se ocupado (409), segue com cache HIT e valida `creditsUsed` no download. */
-          quickCaps = null
-        }
-        const matched = quickCaps?.image?.models?.find(
-          (m) => m.id.toLowerCase() === scenePreflight!.matchedModelId.toLowerCase(),
-        )
-        if (matched && typeof matched.credits === 'number' && matched.credits > 0) {
-          const becamePaidMsg = `O modelo "${matched.id}" passou a cobrar ${matched.credits} crédito(s) no Google Flow — envio gratuito interrompido antes de consumir créditos.`
-          invalidateFlowPreflightForError('FREE_MODALITY_BECAME_PAID', null, becamePaidMsg)
-          await jobManager.failJob({
-            jobId: asyncJob.jobId,
-            errorCode: 'FREE_MODALITY_BECAME_PAID',
-            errorMessage: becamePaidMsg,
-          })
-          return {
-            ok: false,
-            envelope: {
-              status: 'needs_approval',
-              requestId: input.requestId,
-              jobId: asyncJob.jobId,
-              error: { code: 'FREE_MODALITY_BECAME_PAID', message: becamePaidMsg },
-            },
-          }
-        }
-      }
 
       if (!scenePreflight) {
         type SceneImgPreflightOutcome =
@@ -2435,8 +2389,8 @@ export class FlowSceneAndBrollService {
                 : caps.image.models ?? []
 
             const strictModel = resolveStrictRequestedImageModel(requestedModel, discoveredImageModels, {
-              requireConfirmedCost: true,
-              expectedFreeOnly,
+              requireConfirmedCost: false,
+              expectedFreeOnly: false,
             })
 
             if (!strictModel.ok) {
@@ -2444,8 +2398,7 @@ export class FlowSceneAndBrollService {
               return {
                 ok: false as const,
                 envelope: {
-                  status:
-                    strictModel.code === 'FREE_MODALITY_BECAME_PAID' ? 'needs_approval' : 'fatal_error',
+                  status: 'fatal_error',
                   requestId: input.requestId,
                   jobId: asyncJob.jobId,
                   error: { code: strictModel.code, message: strictModel.message },
@@ -2461,25 +2414,6 @@ export class FlowSceneAndBrollService {
 
             const matchedModel = strictModel.model
             const quotedCredits = quoteModelCredits(matchedModel.credits)
-            if (quotedCredits == null) {
-              invalidateFlowPreflightForError(
-                'PROVIDER_COST_NOT_IDENTIFIED',
-                null,
-                'Tarifa de imagem não identificada pelo provedor.',
-              )
-              return {
-                ok: false as const,
-                envelope: {
-                  status: 'fatal_error',
-                  requestId: input.requestId,
-                  jobId: asyncJob.jobId,
-                  error: {
-                    code: 'PROVIDER_COST_NOT_IDENTIFIED',
-                    message: 'Tarifa de imagem não identificada em /models.',
-                  },
-                },
-              }
-            }
 
             const freshCachedBalance = caps.credits?.flowBalance?.credits ?? null
             const liveCreditsRes =
@@ -2543,13 +2477,7 @@ export class FlowSceneAndBrollService {
       const matchedModel = { id: scenePreflight.matchedModelId }
       const quotedCredits = scenePreflight.quotedCredits
       const providerMaxRefs = scenePreflight.providerMaxRefs
-      let creditsBefore = scenePreflight.creditsBefore
-      if (scenePreflightCacheHit && quotedCredits > 0 && typeof provider.getCredits === 'function') {
-        const refreshed = await provider.getCredits(false).catch(() => null)
-        if (typeof refreshed?.flowBalance?.credits === 'number') {
-          creditsBefore = refreshed.flowBalance.credits
-        }
-      }
+      const creditsBefore = scenePreflight.creditsBefore
       const observedAccountId = scenePreflight.accountId || getObservedFlowAccountId(preflightScope)
 
       const projectRootDir = project.projectFolderPath
@@ -2858,25 +2786,7 @@ export class FlowSceneAndBrollService {
         }
       }
 
-      if (quotedCredits > 0 && creditsBefore != null && creditsBefore < quotedCredits) {
-        const balMsg = `Saldo real insuficiente no Google Flow (${creditsBefore} créditos disponíveis, necessários ${quotedCredits} para o frame da cena "${input.sceneId}" em "${matchedModel.id}").`
-        await jobManager.failJob({
-          jobId: asyncJob.jobId,
-          errorCode: 'INSUFFICIENT_PROVIDER_BALANCE',
-          errorMessage: balMsg,
-        })
-        return {
-          ok: false,
-          envelope: {
-            status: 'needs_approval',
-            requestId: input.requestId,
-            jobId: asyncJob.jobId,
-            error: { code: 'INSUFFICIENT_PROVIDER_BALANCE', message: balMsg },
-            data: { creditsBefore, quotedCredits, model: matchedModel.id },
-          },
-        }
-      }
-
+      // Saldo global compartilhado é informativo — nunca bloqueia localmente antes do Google Flow validar.
       const boundFlowProjectId = input.flowProjectId ?? graphRecord.flowProjectId ?? undefined
       const desiredFlowProjectTitle =
         graphRecord.flowProjectTitle?.trim() || `Atlas AI Studio — ${project.name}`
@@ -2893,15 +2803,16 @@ export class FlowSceneAndBrollService {
             sceneNumber: input.sceneNumber,
             referenceId: input.sceneId,
             generatedImagesCount: 1,
-            providerQuotedCredits: quotedCredits,
+            providerQuotedCredits: quotedCredits ?? 0,
             isMock: false,
-            reservedCredits: quotedCredits,
+            reservedCredits: quotedCredits ?? 0,
             reservedUsd: 0,
             initialStatus: 'reserved',
             metadata: {
               sceneId: input.sceneId,
               sceneCategory: resolvedSceneCategory,
               model: matchedModel.id,
+              quotedCreditsKnown: quotedCredits != null,
               flowBalanceBefore: creditsBefore,
               flowProjectId: boundFlowProjectId ?? null,
               flowProjectUrl: buildFlowProjectUrl(boundFlowProjectId ?? null),
@@ -3003,13 +2914,37 @@ export class FlowSceneAndBrollService {
         )
       } catch (submitErr) {
         const msg = submitErr instanceof Error ? submitErr.message : String(submitErr)
+        const rawCode =
+          submitErr && typeof submitErr === 'object' && typeof (submitErr as { code?: unknown }).code === 'string'
+            ? String((submitErr as { code: string }).code)
+            : null
         const isAmbiguousTimeout = /abort|timed?\s*out|timeout|econnreset|socket hang up/i.test(msg)
-        const isRateLimit = /\b429\b|rate\s*limit|too\s*many\s*requests/i.test(msg)
+        const isRateLimit = /\b429\b|rate\s*limit|too\s*many\s*requests|usage\s+limit\s+reached|quota\s+exceeded/i.test(msg)
+        const isInsufficientCredits =
+          rawCode?.toLowerCase() === 'insufficient_credits' ||
+          rawCode?.toLowerCase() === 'insufficient_balance' ||
+          /\bflow_insufficient_credits\b|insufficient\s+credits|not\s+enough\s+credits|out\s+of\s+credits|saldo\s+insuficiente|sem\s+cr[eé]ditos/i.test(msg)
+        const isPlanBenefitExhausted =
+          rawCode?.toLowerCase() === 'plan_benefit_exhausted' ||
+          /\bflow_plan_benefit_exhausted\b|plan\s+benefit\s+exhausted|benefit\s+exhausted|benef[ií]cio\s+do\s+plano\s+esgotado/i.test(msg)
+        const isAuthErr = /\b401\b|\b403\b|not\s+authenticated|unauthenticated|sess[aã]o\s+expirada|login\s+required/i.test(msg)
+        const isBusy = /\b409\b|job_running|session\s+busy|another\s+job\s+is\s+running/i.test(msg)
         const errCode = isAmbiguousTimeout
           ? 'SUBMIT_TRANSPORT_ERROR'
-          : isRateLimit
-            ? 'FLOW_RATE_LIMITED'
-            : 'FLOWPILOT_SUBMIT_REJECTED'
+          : isBusy
+            ? 'FLOW_SESSION_BUSY'
+            : isRateLimit
+              ? 'FLOW_RATE_LIMITED'
+              : isAuthErr
+                ? 'FLOW_SESSION_NOT_AUTHENTICATED'
+                : isInsufficientCredits
+                  ? 'FLOW_INSUFFICIENT_CREDITS'
+                  : isPlanBenefitExhausted
+                    ? 'FLOW_PLAN_BENEFIT_EXHAUSTED'
+                    : 'FLOWPILOT_SUBMIT_REJECTED'
+        if (isAuthErr || isInsufficientCredits || isPlanBenefitExhausted) {
+          invalidateFlowPreflightForError(errCode, rawCode, msg)
+        }
         await withSerializedDbMutation(() => {
           aiStudioRepository.updateCostLedgerEntryStatus({
             requestId: input.requestId,
@@ -3028,7 +2963,7 @@ export class FlowSceneAndBrollService {
         return {
           ok: false,
           envelope: {
-            status: isAmbiguousTimeout || isRateLimit ? 'retryable_error' : 'fatal_error',
+            status: isAmbiguousTimeout || isRateLimit || isBusy ? 'retryable_error' : isAuthErr ? 'auth_expired' : 'fatal_error',
             requestId: input.requestId,
             jobId: asyncJob.jobId,
             error: {
@@ -3128,6 +3063,23 @@ export class FlowSceneAndBrollService {
           if (rawProvCode === 'rate_limited' || cls.category === 'rate_limit') {
             code = 'FLOW_RATE_LIMITED'
             envelopeStatus = 'retryable_error'
+          } else if (
+            rawProvCode === 'insufficient_credits' ||
+            rawProvCode === 'insufficient_balance' ||
+            /insufficient credits|not enough credits|out of credits|saldo insuficiente|sem cr[eé]ditos/i.test(
+              errText,
+            )
+          ) {
+            code = 'FLOW_INSUFFICIENT_CREDITS'
+            envelopeStatus = 'fatal_error'
+            invalidateFlowPreflightForError(code, finalJob.errorCode, errText)
+          } else if (
+            rawProvCode === 'plan_benefit_exhausted' ||
+            /plan benefit exhausted|benefit exhausted|benef[ií]cio do plano esgotado/i.test(errText)
+          ) {
+            code = 'FLOW_PLAN_BENEFIT_EXHAUSTED'
+            envelopeStatus = 'fatal_error'
+            invalidateFlowPreflightForError(code, finalJob.errorCode, errText)
           } else if (rawProvCode === 'credits_over_job_limit') {
             code = 'CREDITS_OVER_JOB_LIMIT'
             envelopeStatus = 'fatal_error'
@@ -3271,12 +3223,19 @@ export class FlowSceneAndBrollService {
       let buf: Buffer
       let integrity: ReturnType<typeof validateDownloadedMediaBuffer>
 
+      const downloadStageStartedAt = Date.now()
+      const downloadStartedAtIso = new Date(downloadStageStartedAt).toISOString()
+      const flowCompletedAtIso = finalJob.finishedAt ?? undefined
+      const flowCompletedMs = flowCompletedAtIso ? Date.parse(flowCompletedAtIso) : NaN
+      let downloadFinishedAtMs = downloadStageStartedAt
+      let savedToAtlasAtMs = downloadStageStartedAt
+
       try {
         downloaded = await provider.downloadAsset(firstAssetRef, absPath)
+        downloadFinishedAtMs = Date.now()
 
         // Pré-inspeção do arquivo baixado (SHA-256 + dimensões reais) antes de acionar varredura remota de rail:
-        // Nano Banana 2.1 entrega imagens 4K/5K (ex.: 5504×3072) como JPEG — nunca disparar `GET /media` em loop
-        // quando o arquivo baixado NÃO coincide com nenhum ingrediente enviado e já excede o limite CDP (2560px)!
+        // NUNCA dispara `GET /media` quando o arquivo NÃO coincide com um ingrediente enviado e o job só tem 1 mídia!
         const initialBuf = fs.readFileSync(downloaded.filePath)
         const initialSha = sha256Buffer(initialBuf)
         const initialDims = extractBinaryImageDimensions(initialBuf)
@@ -3289,19 +3248,20 @@ export class FlowSceneAndBrollService {
         const looksLikeSmallJpegUploadRace =
           initialExt !== '.png' &&
           (downloadedMatchesUploadedIngredient ||
-            (initialDims.width != null &&
+            (ownJobMediaIds.size > 1 &&
+              initialDims.width != null &&
               initialDims.height != null &&
               initialDims.width > 0 &&
               initialDims.height > 0 &&
               Math.max(initialDims.width, initialDims.height) <= 2560 &&
               initialBuf.length <= 3_500_000))
 
-        // Defesa contra corrida de upload no grid: restringe ESTRITAMENTE a mediaIds pertencentes a ESTE job!
+        // Defesa contra corrida de upload no grid: só consulta `/media` se houver colisão comprovada ou múltiplas variantes!
         if (
           looksLikeSmallJpegUploadRace &&
           ctx.flowRefs.length > 0 &&
           ctx.resolvedBoundFlowProjectId &&
-          ownJobMediaIds.size > 0 &&
+          (downloadedMatchesUploadedIngredient || ownJobMediaIds.size > 1) &&
           typeof provider.listProjectMedia === 'function' &&
           typeof provider.downloadExistingMedia === 'function'
         ) {
@@ -3332,7 +3292,7 @@ export class FlowSceneAndBrollService {
           const getItemId = (m: FlowPilotMediaItem) =>
             ((m as { id?: string }).id || m.mediaId || '').trim()
           const matchedReturned = cloudItems.find((m) => getItemId(m) === remoteMediaId)
-          if (!matchedReturned || isUploadTitle(matchedReturned.title)) {
+          if (downloadedMatchesUploadedIngredient || !matchedReturned || isUploadTitle(matchedReturned.title)) {
             const realGenerated = cloudItems.find((m) => {
               const cid = getItemId(m)
               const mType = (
@@ -3340,10 +3300,12 @@ export class FlowSceneAndBrollService {
                 (m as { kind?: string }).kind ||
                 'image'
               ).toLowerCase()
+              const belongsOrProvenSwap =
+                ownJobMediaIds.has(cid) || downloadedMatchesUploadedIngredient
               return (
                 Boolean(cid) &&
                 cid !== remoteMediaId &&
-                ownJobMediaIds.has(cid) &&
+                belongsOrProvenSwap &&
                 mType === 'image' &&
                 !isUploadTitle(m.title) &&
                 !knownGraphIds.has(cid)
@@ -3375,6 +3337,7 @@ export class FlowSceneAndBrollService {
             `Falha de integridade na imagem baixada do frame ${ctx.sceneId}: ${integrity.reason ?? 'assinatura inválida'}`,
           )
         }
+        savedToAtlasAtMs = Date.now()
       } catch (downloadErr) {
         const dlMsg = downloadErr instanceof Error ? downloadErr.message : String(downloadErr)
         const remoteMediaIdsList = [...ownJobMediaIds]
@@ -3418,7 +3381,16 @@ export class FlowSceneAndBrollService {
         typeof finalJob.creditsUsed === 'number' && Number.isFinite(finalJob.creditsUsed)
           ? finalJob.creditsUsed
           : null
-      const actualCredits = jobReportedCredits != null ? jobReportedCredits : ctx.quotedCredits
+      const confirmedProviderCredits = jobReportedCredits
+      const estimatedCatalogCredits =
+        confirmedProviderCredits == null && ctx.quotedCredits != null ? ctx.quotedCredits : null
+      const creditAttribution: 'confirmed_provider' | 'estimated_catalog' | 'unknown' =
+        confirmedProviderCredits != null
+          ? 'confirmed_provider'
+          : estimatedCatalogCredits != null
+            ? 'estimated_catalog'
+            : 'unknown'
+      const actualCredits = confirmedProviderCredits ?? estimatedCatalogCredits ?? 0
       const actualModelUsed =
         (typeof finalJob.modelUsed === 'string' && finalJob.modelUsed.trim()
           ? finalJob.modelUsed.trim()
@@ -3434,43 +3406,12 @@ export class FlowSceneAndBrollService {
           : typeof firstAssetRef.metadata?.flowBalanceAfter === 'number'
             ? (firstAssetRef.metadata.flowBalanceAfter as number)
             : null
-
-      if (ctx.expectedFreeOnly && actualCredits > 0) {
-        const paidMsg = `A modalidade "${actualModelUsed}" cobrou ${actualCredits} crédito(s) no Google Flow para o frame ${ctx.sceneId} apesar de esperada gratuita (0 cr.). Cache invalidado e fila pausada.`
-        invalidateFlowPreflightForError('FREE_MODALITY_BECAME_PAID', null, paidMsg)
-        await withSerializedDbMutation(
-          () => {
-            aiStudioRepository.updateCostLedgerEntryStatus({
-              requestId: ctx.requestId,
-              status: 'committed',
-              actualCredits,
-              actualUsd: 0,
-              generatedImagesCount: 1,
-              providerJobId: ctx.submittedJobId,
-              errorCode: 'FREE_MODALITY_BECAME_PAID',
-              metadataPatch: {
-                model: actualModelUsed,
-                remoteMediaId: remoteMediaId || null,
-                flowBalanceAfter: creditsAfter,
-              },
-            })
-          },
-          { flush: 'immediate' },
-        )
-        await jobManager.failJob({
-          jobId: ctx.jobId,
-          errorCode: 'FREE_MODALITY_BECAME_PAID',
-          errorMessage: paidMsg,
-          providerJobId: ctx.submittedJobId,
-        })
-        return {
-          status: 'needs_approval',
-          requestId: ctx.requestId,
-          jobId: ctx.jobId,
-          cost: { estimatedCredits: ctx.quotedCredits, confirmedCredits: actualCredits, mock: false },
-          error: { code: 'FREE_MODALITY_BECAME_PAID', message: paidMsg },
-        }
-      }
+      const balanceDelta =
+        ctx.creditsBefore != null && creditsAfter != null
+          ? Math.max(0, ctx.creditsBefore - creditsAfter)
+          : null
+      const unattributedBalanceDelta =
+        balanceDelta != null ? Number(Math.max(0, balanceDelta - actualCredits).toFixed(4)) : 0
       const runRec = aiStudioRepository.getRun(ctx.runId)
 
       let qcReport: SceneFrameVisualQcReport | null = null
@@ -3563,6 +3504,7 @@ export class FlowSceneAndBrollService {
           ? 'approved'
           : 'pending'
 
+      const persistStartedAtMs = Date.now()
       const savedAsset = await withSerializedDbMutation(() => {
         if (ctx.resolvedBoundFlowProjectId) {
           const freshGraphRec = aiStudioRepository.getVisualDependencyGraph(ctx.runId, ctx.ownerUserId)
@@ -3592,7 +3534,13 @@ export class FlowSceneAndBrollService {
             flowProjectUrl: buildFlowProjectUrl(ctx.resolvedBoundFlowProjectId),
             remoteMediaId: remoteMediaId || null,
             reconciliationState: 'completed',
+            flowBalanceBefore: ctx.creditsBefore,
             flowBalanceAfter: creditsAfter,
+            balanceDelta,
+            unattributedBalanceDelta,
+            creditAttribution,
+            confirmedProviderCredits,
+            estimatedCatalogCredits,
             sha256,
             width: dims.width,
             height: dims.height,
@@ -3671,6 +3619,38 @@ export class FlowSceneAndBrollService {
         }
         return assetRow
       })
+      const dbPersistedAtMs = Date.now()
+      const frameDownloadMs = Math.max(0, downloadFinishedAtMs - downloadStageStartedAt)
+      const frameSaveToAtlasMs = Math.max(0, savedToAtlasAtMs - downloadFinishedAtMs)
+      const framePersistMs = Math.max(0, dbPersistedAtMs - persistStartedAtMs)
+      const frameFlowToAtlasMs = Number.isFinite(flowCompletedMs)
+        ? Math.max(0, dbPersistedAtMs - flowCompletedMs)
+        : Math.max(0, dbPersistedAtMs - downloadStageStartedAt)
+      sharedFlowStageTimings.patchLatest(ctx.runId, 'frame', ctx.sceneId, {
+        downloadMs: frameDownloadMs,
+        saveToAtlasMs: frameSaveToAtlasMs,
+        persistMs: framePersistMs,
+        flowToAtlasVisibleMs: frameFlowToAtlasMs,
+        reconciliationDecision: 'generated_new',
+        timestamps: {
+          submittedAt: ctx.submittedAt,
+          ...(flowCompletedAtIso ? { flowCompletedAt: flowCompletedAtIso } : {}),
+          downloadStartedAt: downloadStartedAtIso,
+          downloadFinishedAt: new Date(downloadFinishedAtMs).toISOString(),
+          savedToAtlasAt: new Date(savedToAtlasAtMs).toISOString(),
+          dbPersistedAt: new Date(dbPersistedAtMs).toISOString(),
+        },
+      })
+      logger.info('ai_studio.flow_pipeline.stage_timings', {
+        runId: ctx.runId,
+        targetKind: 'frame',
+        targetId: ctx.sceneId,
+        externalJobId: ctx.submittedJobId,
+        downloadMs: frameDownloadMs,
+        saveToAtlasMs: frameSaveToAtlasMs,
+        persistMs: framePersistMs,
+        flowToAtlasVisibleMs: frameFlowToAtlasMs,
+      })
 
       writeAtomicJsonArtifact(
         ctx.projectRootDir,
@@ -3703,7 +3683,7 @@ export class FlowSceneAndBrollService {
           status: 'conflict',
           requestId: ctx.requestId,
           jobId: ctx.jobId,
-          cost: { estimatedCredits: ctx.quotedCredits, confirmedCredits: actualCredits, mock: false },
+          cost: { estimatedCredits: ctx.quotedCredits ?? 0, confirmedCredits: actualCredits, mock: false },
           error: {
             code: 'SCENE_FRAME_VISUAL_QC_REJECTED',
             message: rejectMsg,
@@ -3743,7 +3723,7 @@ export class FlowSceneAndBrollService {
         status: 'ok',
         requestId: ctx.requestId,
         jobId: ctx.jobId,
-        cost: { estimatedCredits: ctx.quotedCredits, confirmedCredits: actualCredits, mock: false },
+        cost: { estimatedCredits: ctx.quotedCredits ?? 0, confirmedCredits: actualCredits, mock: false },
         data: {
           asset: savedAsset,
           qcReport,
@@ -3929,16 +3909,49 @@ export class FlowSceneAndBrollService {
     // (atrás de jobs de outra produção/perfil), o prazo é renovado, limitado por um teto absoluto.
     const hardDeadline = Date.now() + FLOWPILOT_QUEUED_HARD_CAP_MS
     let deadline = Date.now() + ctx.timeoutMs
-    let finalJob = await provider.getJob(ctx.submittedJobId)
-    while (
-      Date.now() < Math.min(deadline, hardDeadline) &&
-      finalJob.status !== 'completed' &&
-      finalJob.status !== 'failed' &&
-      finalJob.status !== 'cancelled'
-    ) {
+    let finalJob: FlowProviderJobResult = { externalJobId: ctx.submittedJobId, status: 'queued' }
+    let consecutivePollErrors = 0
+    const maxConsecutivePollErrors = 8
+    const pollRetryBaseMs = Math.min(1_000, Math.max(10, pollMs))
+    const pollRetryMaxMs = pollMs <= 50 ? 200 : 15_000
+
+    while (Date.now() < Math.min(deadline, hardDeadline)) {
+      try {
+        finalJob = await provider.getJob(ctx.submittedJobId)
+        consecutivePollErrors = 0
+      } catch (pollErr) {
+        const msg = pollErr instanceof Error ? pollErr.message : String(pollErr ?? '')
+        const status = pollErr instanceof FlowPilotHttpError ? pollErr.status : null
+        if (status === 404 || status === 401 || status === 403) {
+          throw pollErr
+        }
+        consecutivePollErrors += 1
+        logger.warn('ai_studio.flow_scene_frame.transient_poll_error', {
+          runId: ctx.runId,
+          sceneId: ctx.sceneId,
+          externalJobId: ctx.submittedJobId,
+          consecutivePollErrors,
+          error: msg,
+        })
+        if (consecutivePollErrors >= maxConsecutivePollErrors) {
+          throw pollErr
+        }
+        const waitMs = Math.min(pollRetryMaxMs, Math.round(pollRetryBaseMs * Math.pow(1.8, consecutivePollErrors - 1)))
+        await new Promise((r) => setTimeout(r, waitMs))
+        continue
+      }
+      if (
+        finalJob.status === 'completed' ||
+        finalJob.status === 'failed' ||
+        finalJob.status === 'cancelled'
+      ) {
+        break
+      }
       if (finalJob.status === 'queued') deadline = Math.max(deadline, Date.now() + ctx.timeoutMs)
-      await new Promise((r) => setTimeout(r, pollMs))
-      finalJob = await provider.getJob(ctx.submittedJobId)
+      const isFlowDownloading =
+        finalJob.providerRawStatus === 'downloading' ||
+        finalJob.stageLabel === 'Baixando mídia do Flow'
+      await new Promise((r) => setTimeout(r, isFlowDownloading ? Math.min(pollMs, 1_000) : pollMs))
     }
     return this.completeSceneInitialFrameDownload(ctx, finalJob, {
       runInlineQc: true,
@@ -4303,7 +4316,7 @@ export class FlowSceneAndBrollService {
       const runRec = aiStudioRepository.getRun(input.runId)
       const requestedModel = input.videoModel?.trim() || runRec?.brollModel?.trim() || undefined
       const requestedDuration = input.durationSec ?? 8
-      const expectedFreeOnly = Boolean(input.expectedFreeOnly)
+      const expectedFreeOnly = false
       const preflightModelKey = `video:${requestedModel || 'default'}|dur=${requestedDuration}|res=${input.resolution ?? ''}`
 
       const activeRevision = getDefaultFlowCompatStore().getActiveRevision()
@@ -4460,7 +4473,8 @@ export class FlowSceneAndBrollService {
               {
                 durationSec: requestedDuration,
                 resolution: input.resolution ?? undefined,
-                expectedFreeOnly,
+                expectedFreeOnly: false,
+                requireConfirmedCost: false,
               },
             )
             if (!strictVideoModel.ok) {
@@ -4468,11 +4482,7 @@ export class FlowSceneAndBrollService {
               return {
                 ok: false as const,
                 envelope: {
-                  status:
-                    strictVideoModel.code === 'FREE_MODALITY_BECAME_PAID' ||
-                    strictVideoModel.code === 'FREE_MODALITY_UNAVAILABLE'
-                      ? 'needs_approval'
-                      : 'fatal_error',
+                  status: 'fatal_error',
                   requestId: input.requestId,
                   jobId: asyncJob.jobId,
                   error: { code: strictVideoModel.code, message: strictVideoModel.message },
@@ -4502,23 +4512,6 @@ export class FlowSceneAndBrollService {
               }) ??
               quoteModelCredits(matchedModelOpt.credits, resolvedDuration) ??
               strictVideoModel.quotedCredits
-
-            if (baseQuoted == null) {
-              const costMsg = `Tarifa real de vídeo não identificada pelo FlowPilot para "${matchedModelOpt.id}" (${resolvedDuration}s). Execução bloqueada até confirmação do custo.`
-              invalidateFlowPreflightForError('PROVIDER_COST_NOT_IDENTIFIED', null, costMsg)
-              return {
-                ok: false as const,
-                envelope: {
-                  status: 'fatal_error',
-                  requestId: input.requestId,
-                  jobId: asyncJob.jobId,
-                  error: {
-                    code: 'PROVIDER_COST_NOT_IDENTIFIED',
-                    message: `Tarifa real de vídeo não identificada para "${matchedModelOpt.id}" (${resolvedDuration}s).`,
-                  },
-                },
-              }
-            }
 
             const freshVideoBalance = caps.credits?.flowBalance?.credits ?? null
             const liveCreditsRes =
@@ -4582,30 +4575,16 @@ export class FlowSceneAndBrollService {
       }
       const duration = videoPreflight.duration
       const baseQuotedCredits = videoPreflight.baseQuotedCredits
-      let creditsBefore = videoPreflight.creditsBefore
+      const creditsBefore = videoPreflight.creditsBefore
       const observedAccountId = videoPreflight.accountId || getObservedFlowAccountId(preflightScope)
 
       const chosenDownloadQuality: FlowVideoDownloadQuality = input.downloadQuality ?? 'original'
-      const downloadQualityMeta = FLOW_VIDEO_DOWNLOAD_QUALITY_META[chosenDownloadQuality]
-      const estimatedUpscaleCredits = downloadQualityMeta.upscaleCreditsEstimate
-      const totalQuotedCredits = baseQuotedCredits + estimatedUpscaleCredits
-
-      if (videoPreflightCacheHit && totalQuotedCredits > 0 && typeof provider.getCredits === 'function') {
-        const refreshed = await provider.getCredits(false).catch(() => null)
-        if (typeof refreshed?.flowBalance?.credits === 'number') {
-          creditsBefore = refreshed.flowBalance.credits
-        }
-      }
-
-      if (
-        downloadQualityMeta.requiresExplicitUpscaleAuthorization &&
-        input.authorizePaidUpscale === false
-      ) {
-        const upMsg = `Upscale de vídeo para ${downloadQualityMeta.shortLabel} (+${estimatedUpscaleCredits} cr.) desabilitado explicitamente (authorizePaidUpscale=false). Use 720p Original (0 cr. de upscale) ou habilite upscale.`
+      if (chosenDownloadQuality !== 'original' && input.authorizePaidUpscale === false) {
+        const msg = `Upscale ${chosenDownloadQuality.toUpperCase()} explicitamente desabilitado (authorizePaidUpscale=false) para a cena ${input.sceneId}.`
         await jobManager.failJob({
           jobId: asyncJob.jobId,
           errorCode: 'VIDEO_UPSCALE_DISABLED',
-          errorMessage: upMsg,
+          errorMessage: msg,
         })
         return {
           ok: false,
@@ -4613,40 +4592,17 @@ export class FlowSceneAndBrollService {
             status: 'fatal_error',
             requestId: input.requestId,
             jobId: asyncJob.jobId,
-            error: { code: 'VIDEO_UPSCALE_DISABLED', message: upMsg },
-            data: {
-              downloadQuality: chosenDownloadQuality,
-              baseQuotedCredits,
-              estimatedUpscaleCredits,
-              totalQuotedCredits,
-            },
+            error: { code: 'VIDEO_UPSCALE_DISABLED', message: msg },
           },
         }
       }
+      const downloadQualityMeta = FLOW_VIDEO_DOWNLOAD_QUALITY_META[chosenDownloadQuality]
+      const estimatedUpscaleCredits = downloadQualityMeta.upscaleCreditsEstimate
+      const totalQuotedCredits =
+        baseQuotedCredits != null ? baseQuotedCredits + estimatedUpscaleCredits : null
 
-      if (
-        totalQuotedCredits > 0 &&
-        creditsBefore !== null &&
-        Number.isFinite(creditsBefore) &&
-        creditsBefore < totalQuotedCredits
-      ) {
-        const balMsg = `Saldo insuficiente na conta Google Flow para gerar vídeo B-roll da cena ${input.sceneId}: saldo disponível ${creditsBefore} cr., custo necessário ${totalQuotedCredits} cr. (${matchedModel.id}).`
-        await jobManager.failJob({
-          jobId: asyncJob.jobId,
-          errorCode: 'INSUFFICIENT_PROVIDER_BALANCE',
-          errorMessage: balMsg,
-        })
-        return {
-          ok: false,
-          envelope: {
-            status: 'needs_approval',
-            requestId: input.requestId,
-            jobId: asyncJob.jobId,
-            error: { code: 'INSUFFICIENT_PROVIDER_BALANCE', message: balMsg },
-            data: { creditsBefore, totalQuotedCredits, model: matchedModel.id },
-          },
-        }
-      }
+      // A escolha do modelo e da resolução pelo usuário autoriza a execução no Google Flow.
+      // O saldo global compartilhado é informativo e nunca bloqueia localmente antes do Google validar.
 
       const ledgerAnchor =
         input.approval ??
@@ -4675,9 +4631,9 @@ export class FlowSceneAndBrollService {
             sceneNumber: input.sceneNumber,
             referenceId: input.sceneId,
             generatedVideosCount: 1,
-            providerQuotedCredits: totalQuotedCredits,
+            providerQuotedCredits: totalQuotedCredits ?? 0,
             isMock: false,
-            reservedCredits: totalQuotedCredits,
+            reservedCredits: totalQuotedCredits ?? 0,
             reservedUsd: 0,
             initialStatus: 'reserved',
             metadata: {
@@ -4686,6 +4642,7 @@ export class FlowSceneAndBrollService {
               duration,
               downloadQuality: chosenDownloadQuality,
               baseQuotedCredits,
+              quotedCreditsKnown: totalQuotedCredits != null,
               estimatedUpscaleCredits,
               flowBalanceBefore: creditsBefore,
               flowProjectId: boundFlowProjectId ?? null,
@@ -4834,13 +4791,37 @@ export class FlowSceneAndBrollService {
         )
       } catch (submitErr) {
         const msg = submitErr instanceof Error ? submitErr.message : String(submitErr)
+        const rawCode =
+          submitErr && typeof submitErr === 'object' && typeof (submitErr as { code?: unknown }).code === 'string'
+            ? String((submitErr as { code: string }).code)
+            : null
         const isAmbiguous = /abort|timed?\s*out|timeout|econnreset|socket hang up/i.test(msg)
-        const isRateLimit = /\b429\b|rate\s*limit|too\s*many\s*requests/i.test(msg)
+        const isRateLimit = /\b429\b|rate\s*limit|too\s*many\s*requests|usage\s+limit\s+reached|quota\s+exceeded/i.test(msg)
+        const isInsufficientCredits =
+          rawCode?.toLowerCase() === 'insufficient_credits' ||
+          rawCode?.toLowerCase() === 'insufficient_balance' ||
+          /\bflow_insufficient_credits\b|insufficient\s+credits|not\s+enough\s+credits|out\s+of\s+credits|saldo\s+insuficiente|sem\s+cr[eé]ditos/i.test(msg)
+        const isPlanBenefitExhausted =
+          rawCode?.toLowerCase() === 'plan_benefit_exhausted' ||
+          /\bflow_plan_benefit_exhausted\b|plan\s+benefit\s+exhausted|benefit\s+exhausted|benef[ií]cio\s+do\s+plano\s+esgotado/i.test(msg)
+        const isAuthErr = /\b401\b|\b403\b|not\s+authenticated|unauthenticated|sess[aã]o\s+expirada|login\s+required/i.test(msg)
+        const isBusy = /\b409\b|job_running|session\s+busy|another\s+job\s+is\s+running/i.test(msg)
         const errCode = isAmbiguous
           ? 'SUBMIT_VIDEO_TRANSPORT_ERROR'
-          : isRateLimit
-            ? 'FLOW_RATE_LIMITED'
-            : 'FLOWPILOT_VIDEO_SUBMIT_REJECTED'
+          : isBusy
+            ? 'FLOW_SESSION_BUSY'
+            : isRateLimit
+              ? 'FLOW_RATE_LIMITED'
+              : isAuthErr
+                ? 'FLOW_SESSION_NOT_AUTHENTICATED'
+                : isInsufficientCredits
+                  ? 'FLOW_INSUFFICIENT_CREDITS'
+                  : isPlanBenefitExhausted
+                    ? 'FLOW_PLAN_BENEFIT_EXHAUSTED'
+                    : 'FLOWPILOT_VIDEO_SUBMIT_REJECTED'
+        if (isAuthErr || isInsufficientCredits || isPlanBenefitExhausted) {
+          invalidateFlowPreflightForError(errCode, rawCode, msg)
+        }
         await withSerializedDbMutation(() => {
           aiStudioRepository.updateCostLedgerEntryStatus({
             requestId: input.requestId,
@@ -4862,7 +4843,7 @@ export class FlowSceneAndBrollService {
         return {
           ok: false,
           envelope: {
-            status: isAmbiguous || isRateLimit ? 'retryable_error' : 'fatal_error',
+            status: isAmbiguous || isRateLimit || isBusy ? 'retryable_error' : isAuthErr ? 'auth_expired' : 'fatal_error',
             requestId: input.requestId,
             jobId: asyncJob.jobId,
             error: { code: errCode, message: msg },
@@ -4945,6 +4926,23 @@ export class FlowSceneAndBrollService {
           if (rawProvCode === 'rate_limited' || cls.category === 'rate_limit') {
             code = 'FLOW_RATE_LIMITED'
             envelopeStatus = 'retryable_error'
+          } else if (
+            rawProvCode === 'insufficient_credits' ||
+            rawProvCode === 'insufficient_balance' ||
+            /insufficient credits|not enough credits|out of credits|saldo insuficiente|sem cr[eé]ditos/i.test(
+              errText,
+            )
+          ) {
+            code = 'FLOW_INSUFFICIENT_CREDITS'
+            envelopeStatus = 'fatal_error'
+            invalidateFlowPreflightForError(code, finalJob.errorCode, errText)
+          } else if (
+            rawProvCode === 'plan_benefit_exhausted' ||
+            /plan benefit exhausted|benefit exhausted|benef[ií]cio do plano esgotado/i.test(errText)
+          ) {
+            code = 'FLOW_PLAN_BENEFIT_EXHAUSTED'
+            envelopeStatus = 'fatal_error'
+            invalidateFlowPreflightForError(code, finalJob.errorCode, errText)
           } else if (rawProvCode === 'credits_over_job_limit') {
             code = 'CREDITS_OVER_JOB_LIMIT'
             envelopeStatus = 'fatal_error'
@@ -5071,8 +5069,14 @@ export class FlowSceneAndBrollService {
 
       let downloaded: { filePath: string; mimeType: string; fileSize?: number }
       let buf: Buffer
+      const brollDownloadStartedAtMs = Date.now()
+      const brollDownloadStartedAtIso = new Date(brollDownloadStartedAtMs).toISOString()
+      const brollFlowCompletedAtIso = finalJob.finishedAt ?? undefined
+      const brollFlowCompletedMs = brollFlowCompletedAtIso ? Date.parse(brollFlowCompletedAtIso) : NaN
+      let brollDownloadFinishedAtMs = brollDownloadStartedAtMs
       try {
         downloaded = await provider.downloadAsset(firstVideoAssetRef, absPath)
+        brollDownloadFinishedAtMs = Date.now()
         buf = fs.readFileSync(downloaded.filePath)
       } catch (downloadErr) {
         const dlMsg = downloadErr instanceof Error ? downloadErr.message : String(downloadErr)
@@ -5115,50 +5119,32 @@ export class FlowSceneAndBrollService {
         typeof finalJob.creditsUsed === 'number' && Number.isFinite(finalJob.creditsUsed)
           ? finalJob.creditsUsed
           : null
-      const actualCredits = jobReportedCredits != null ? jobReportedCredits : ctx.totalQuotedCredits
+      const confirmedProviderCredits = jobReportedCredits
+      const estimatedCatalogCredits =
+        confirmedProviderCredits == null && ctx.totalQuotedCredits != null
+          ? ctx.totalQuotedCredits
+          : null
+      const creditAttribution: 'confirmed_provider' | 'estimated_catalog' | 'unknown' =
+        confirmedProviderCredits != null
+          ? 'confirmed_provider'
+          : estimatedCatalogCredits != null
+            ? 'estimated_catalog'
+            : 'unknown'
+      const actualCredits = confirmedProviderCredits ?? estimatedCatalogCredits ?? 0
       const creditsAfter =
         jobReportedCredits == null
           ? ((await provider.getCredits(false).catch(() => null))?.flowBalance?.credits ?? null)
           : typeof firstVideoAssetRef.metadata?.flowBalanceAfter === 'number'
             ? (firstVideoAssetRef.metadata.flowBalanceAfter as number)
             : null
+      const balanceDelta =
+        ctx.creditsBefore != null && creditsAfter != null
+          ? Math.max(0, ctx.creditsBefore - creditsAfter)
+          : null
+      const unattributedBalanceDelta =
+        balanceDelta != null ? Number(Math.max(0, balanceDelta - actualCredits).toFixed(4)) : 0
 
-      if (ctx.expectedFreeOnly && actualCredits > 0) {
-        const paidMsg = `A modalidade de vídeo "${ctx.matchedModelId}" cobrou ${actualCredits} crédito(s) no Google Flow para a cena ${ctx.sceneId} apesar de esperada gratuita (0 cr.). Cache invalidado e fila pausada.`
-        invalidateFlowPreflightForError('FREE_MODALITY_BECAME_PAID', null, paidMsg)
-        await withSerializedDbMutation(
-          () => {
-            aiStudioRepository.updateCostLedgerEntryStatus({
-              requestId: ctx.requestId,
-              status: 'committed',
-              actualCredits,
-              actualUsd: 0,
-              generatedVideosCount: 1,
-              providerJobId: ctx.submittedJobId,
-              errorCode: 'FREE_MODALITY_BECAME_PAID',
-              metadataPatch: {
-                flowBalanceAfter: creditsAfter,
-                ...(remoteMediaId ? { remoteMediaId } : {}),
-              },
-            })
-          },
-          { flush: 'immediate' },
-        )
-        await jobManager.failJob({
-          jobId: ctx.jobId,
-          errorCode: 'FREE_MODALITY_BECAME_PAID',
-          errorMessage: paidMsg,
-          providerJobId: ctx.submittedJobId,
-        })
-        return {
-          status: 'needs_approval',
-          requestId: ctx.requestId,
-          jobId: ctx.jobId,
-          cost: { estimatedCredits: ctx.totalQuotedCredits, confirmedCredits: actualCredits, mock: false },
-          error: { code: 'FREE_MODALITY_BECAME_PAID', message: paidMsg },
-        }
-      }
-
+      const persistStartedAtMs = Date.now()
       const savedAsset = await withSerializedDbMutation(() => {
         aiStudioRepository.updateCostLedgerEntryStatus({
           requestId: ctx.requestId,
@@ -5168,7 +5154,13 @@ export class FlowSceneAndBrollService {
           generatedVideosCount: 1,
           providerJobId: ctx.submittedJobId,
           metadataPatch: {
+            flowBalanceBefore: ctx.creditsBefore,
             flowBalanceAfter: creditsAfter,
+            balanceDelta,
+            unattributedBalanceDelta,
+            creditAttribution,
+            confirmedProviderCredits,
+            estimatedCatalogCredits,
             sha256,
             probe,
             downloadQuality: ctx.chosenDownloadQuality,
@@ -5217,6 +5209,34 @@ export class FlowSceneAndBrollService {
           lockedByHuman: false,
         })
       })
+      const brollPersistedAtMs = Date.now()
+      const brollDownloadMs = Math.max(0, brollDownloadFinishedAtMs - brollDownloadStartedAtMs)
+      const brollPersistMs = Math.max(0, brollPersistedAtMs - persistStartedAtMs)
+      const brollFlowToAtlasMs = Number.isFinite(brollFlowCompletedMs)
+        ? Math.max(0, brollPersistedAtMs - brollFlowCompletedMs)
+        : Math.max(0, brollPersistedAtMs - brollDownloadStartedAtMs)
+      sharedFlowStageTimings.patchLatest(ctx.runId, 'broll_video', ctx.sceneId, {
+        downloadMs: brollDownloadMs,
+        persistMs: brollPersistMs,
+        flowToAtlasVisibleMs: brollFlowToAtlasMs,
+        reconciliationDecision: 'generated_new',
+        timestamps: {
+          submittedAt: ctx.submittedAt,
+          ...(brollFlowCompletedAtIso ? { flowCompletedAt: brollFlowCompletedAtIso } : {}),
+          downloadStartedAt: brollDownloadStartedAtIso,
+          downloadFinishedAt: new Date(brollDownloadFinishedAtMs).toISOString(),
+          dbPersistedAt: new Date(brollPersistedAtMs).toISOString(),
+        },
+      })
+      logger.info('ai_studio.flow_pipeline.stage_timings', {
+        runId: ctx.runId,
+        targetKind: 'broll_video',
+        targetId: ctx.sceneId,
+        externalJobId: ctx.submittedJobId,
+        downloadMs: brollDownloadMs,
+        persistMs: brollPersistMs,
+        flowToAtlasVisibleMs: brollFlowToAtlasMs,
+      })
 
       writeAtomicJsonArtifact(
         ctx.projectRootDir,
@@ -5250,7 +5270,7 @@ export class FlowSceneAndBrollService {
         status: 'ok',
         requestId: ctx.requestId,
         jobId: ctx.jobId,
-        cost: { estimatedCredits: ctx.totalQuotedCredits, confirmedCredits: actualCredits, mock: false },
+        cost: { estimatedCredits: ctx.totalQuotedCredits ?? 0, confirmedCredits: actualCredits, mock: false },
         data: {
           asset: savedAsset,
           probe,
@@ -5466,16 +5486,49 @@ export class FlowSceneAndBrollService {
     // (atrás de jobs de outra produção/perfil), o prazo é renovado, limitado por um teto absoluto.
     const hardDeadline = Date.now() + FLOWPILOT_QUEUED_HARD_CAP_MS
     let deadline = Date.now() + ctx.timeoutMs
-    let finalJob = await provider.getJob(ctx.submittedJobId)
-    while (
-      Date.now() < Math.min(deadline, hardDeadline) &&
-      finalJob.status !== 'completed' &&
-      finalJob.status !== 'failed' &&
-      finalJob.status !== 'cancelled'
-    ) {
+    let finalJob: FlowProviderJobResult = { externalJobId: ctx.submittedJobId, status: 'queued' }
+    let consecutivePollErrors = 0
+    const maxConsecutivePollErrors = 8
+    const pollRetryBaseMs = Math.min(1_000, Math.max(10, pollMs))
+    const pollRetryMaxMs = pollMs <= 50 ? 200 : 15_000
+
+    while (Date.now() < Math.min(deadline, hardDeadline)) {
+      try {
+        finalJob = await provider.getJob(ctx.submittedJobId)
+        consecutivePollErrors = 0
+      } catch (pollErr) {
+        const msg = pollErr instanceof Error ? pollErr.message : String(pollErr ?? '')
+        const status = pollErr instanceof FlowPilotHttpError ? pollErr.status : null
+        if (status === 404 || status === 401 || status === 403) {
+          throw pollErr
+        }
+        consecutivePollErrors += 1
+        logger.warn('ai_studio.flow_broll_video.transient_poll_error', {
+          runId: ctx.runId,
+          sceneId: ctx.sceneId,
+          externalJobId: ctx.submittedJobId,
+          consecutivePollErrors,
+          error: msg,
+        })
+        if (consecutivePollErrors >= maxConsecutivePollErrors) {
+          throw pollErr
+        }
+        const waitMs = Math.min(pollRetryMaxMs, Math.round(pollRetryBaseMs * Math.pow(1.8, consecutivePollErrors - 1)))
+        await new Promise((r) => setTimeout(r, waitMs))
+        continue
+      }
+      if (
+        finalJob.status === 'completed' ||
+        finalJob.status === 'failed' ||
+        finalJob.status === 'cancelled'
+      ) {
+        break
+      }
       if (finalJob.status === 'queued') deadline = Math.max(deadline, Date.now() + ctx.timeoutMs)
-      await new Promise((r) => setTimeout(r, pollMs))
-      finalJob = await provider.getJob(ctx.submittedJobId)
+      const isFlowDownloading =
+        finalJob.providerRawStatus === 'downloading' ||
+        finalJob.stageLabel === 'Baixando mídia do Flow'
+      await new Promise((r) => setTimeout(r, isFlowDownloading ? Math.min(pollMs, 1_000) : pollMs))
     }
     return this.completeBrollVideoDownload(ctx, finalJob)
   }

@@ -1014,7 +1014,8 @@ export class AntigravityService {
     }
     this.loadSession()
 
-    const schemaPath = path.join(getUserDataPath(), 'antigravity', opts.schemaFile)
+    const schemaBaseDir = opts.cwd?.trim() || path.join(getUserDataPath(), 'antigravity')
+    const schemaPath = path.join(schemaBaseDir, opts.schemaFile)
     mkdirSync(path.dirname(schemaPath), { recursive: true })
     writeFileSync(schemaPath, JSON.stringify(opts.schema), 'utf8')
 

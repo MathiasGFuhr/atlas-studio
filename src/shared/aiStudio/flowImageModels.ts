@@ -1,5 +1,11 @@
 import type { FlowProviderModelOption } from '../flowVideo'
-import type { FlowModelPricingStatus } from './flowAccountCapabilities'
+import {
+  canonicalizeFlowModelName,
+  extractFlowModelNotice,
+  isLowerPriorityModelName,
+  matchFlowModelOption,
+  type FlowModelPricingStatus,
+} from './flowAccountCapabilities'
 
 export const DEFAULT_AI_STUDIO_IMAGE_MODEL = 'Nano Banana Pro'
 
@@ -18,6 +24,14 @@ export interface AiStudioFlowImageModelOption {
   pricingStatus: FlowModelPricingStatus
   /** Proporções suportadas pelo modelo. */
   aspectRatios: string[]
+  /** Resoluções informadas pelo provedor (vazio quando desconhecido). */
+  resolutions?: string[]
+  /** Máximo de saídas por job informadas pelo provedor. */
+  maxVariants?: number
+  /** Indica se é modalidade de baixa prioridade (Lower Priority). */
+  isLowerPriority?: boolean
+  /** Aviso opcional do Google (Legacy, Deprecated, Preview, etc.). */
+  notice?: string | null
   /** `true` apenas quando confirmado como disponível na conta Google Flow conectada. */
   availableInFlow: boolean
   /** `true` quando retornado ao vivo por `GET /models` do FlowPilot. */
@@ -77,11 +91,11 @@ function normalizeModelKey(raw: string | null | undefined): string {
 }
 
 function findKnownMeta(idOrLabel: string): KnownImageModelMeta | null {
-  const key = normalizeModelKey(idOrLabel)
+  const key = canonicalizeFlowModelName(idOrLabel)
   if (!key) return null
   return (
     KNOWN_FLOW_IMAGE_MODEL_META.find(
-      (m) => normalizeModelKey(m.id) === key || normalizeModelKey(m.label) === key,
+      (m) => canonicalizeFlowModelName(m.id) === key || canonicalizeFlowModelName(m.label) === key,
     ) ?? null
   )
 }
@@ -147,6 +161,14 @@ export function buildAiStudioImageModelCatalog(
           raw.aspectRatios && raw.aspectRatios.length > 0
             ? [...raw.aspectRatios]
             : (known?.aspectRatios ?? ['16:9', '9:16', '1:1']),
+        resolutions: Array.isArray(raw.resolutions) ? [...raw.resolutions] : [],
+        maxVariants:
+          typeof raw.maxImageVariants === 'number' && raw.maxImageVariants > 0
+            ? raw.maxImageVariants
+            : 4,
+        isLowerPriority:
+          isLowerPriorityModelName(raw.id) || isLowerPriorityModelName(raw.label),
+        notice: extractFlowModelNotice(raw.label) ?? extractFlowModelNotice(raw.id),
         availableInFlow: true,
         discoveredFromFlowPilot: true,
         description: known?.description,
@@ -165,6 +187,10 @@ export function buildAiStudioImageModelCatalog(
         creditsSource: 'unknown',
         pricingStatus: 'unknown',
         aspectRatios: [...primary.aspectRatios],
+        resolutions: [],
+        maxVariants: 4,
+        isLowerPriority: false,
+        notice: null,
         availableInFlow: false,
         discoveredFromFlowPilot: false,
         description: primary.description,
@@ -172,9 +198,9 @@ export function buildAiStudioImageModelCatalog(
     }
   }
 
-  // Preservar modelo já salvo na produção apenas para exibição diagnóstica (desabilitado se ausente na conta)
+  // Preservar modelo já salvo na produção apenas se não casar (nem por nome canônico) com nenhum modelo da conta
   const sel = opts?.selectedModelId?.trim()
-  if (sel && !seen.has(normalizeModelKey(sel))) {
+  if (sel && !matchFlowModelOption(sel, out)) {
     const known = findKnownMeta(sel)
     out.push({
       id: sel,
@@ -184,6 +210,10 @@ export function buildAiStudioImageModelCatalog(
       creditsSource: 'unknown',
       pricingStatus: 'unknown',
       aspectRatios: known?.aspectRatios ?? ['16:9', '9:16', '1:1'],
+      resolutions: [],
+      maxVariants: 4,
+      isLowerPriority: isLowerPriorityModelName(sel),
+      notice: extractFlowModelNotice(sel),
       availableInFlow: false,
       discoveredFromFlowPilot: false,
       description: known?.description,
@@ -207,11 +237,9 @@ export function estimateCreditsPerImageForModel(
   source: 'flowpilot_live' | 'unknown'
   pricingStatus: FlowModelPricingStatus
 } {
-  const key = normalizeModelKey(modelId || DEFAULT_AI_STUDIO_IMAGE_MODEL)
+  const requested = String(modelId || DEFAULT_AI_STUDIO_IMAGE_MODEL).trim()
   if (catalog && catalog.length > 0) {
-    const matched = catalog.find(
-      (m) => normalizeModelKey(m.id) === key || normalizeModelKey(m.label) === key,
-    )
+    const matched = matchFlowModelOption(requested, catalog)
     if (matched && matched.credits != null) {
       return {
         creditsPerImage: matched.credits,
@@ -249,11 +277,11 @@ export type StrictImageModelResolutionResult =
     }
 
 /**
- * Resolução ESTRITA (fail-closed) do modelo de imagem solicitado contra os modelos reais
- * retornados pelo FlowPilot / Google Flow:
- * - NUNCA substitui automaticamente por outro modelo caso o selecionado esteja indisponível.
- * - NUNCA cai automaticamente de uma modalidade gratuita (`0 créd.`) para paga (`> 0 créd.`).
- * - Quando `requireConfirmedCost !== false`, bloqueia se o custo real não pôde ser verificado.
+ * Resolução fiel do modelo de imagem selecionado contra os modelos reais retornados pelo Google Flow:
+ * - Reconhece alterações de nomenclatura do Google (sufixos Legacy, Deprecated, Preview, datas) sem quebrar o seletor.
+ * - NUNCA substitui automaticamente o modelo escolhido pelo usuário por outro modelo.
+ * - Custo desconhecido no catálogo não bloqueia execução (apenas informa `pricingStatus: 'unknown'`);
+ *   o próprio Google Flow valida os limites reais da conta.
  */
 export function resolveStrictRequestedImageModel(
   requestedModelRaw: string | null | undefined,
@@ -264,7 +292,6 @@ export function resolveStrictRequestedImageModel(
   },
 ): StrictImageModelResolutionResult {
   const requestedModel = String(requestedModelRaw ?? '').trim() || DEFAULT_AI_STUDIO_IMAGE_MODEL
-  const reqKey = normalizeModelKey(requestedModel)
   const validCandidates = availableFlowImageModels.filter(
     (m) => m.supportsImage !== false && Boolean(m.id?.trim()),
   )
@@ -280,49 +307,45 @@ export function resolveStrictRequestedImageModel(
     }
   }
 
-  const exactMatch = validCandidates.find(
-    (m) => normalizeModelKey(m.id) === reqKey || normalizeModelKey(m.label) === reqKey,
-  )
-  if (!exactMatch) {
+  const matched = matchFlowModelOption(requestedModel, validCandidates)
+  if (!matched) {
     return {
       ok: false,
       code: opts?.expectedFreeOnly ? 'FREE_MODALITY_UNAVAILABLE' : 'FLOW_IMAGE_MODEL_UNAVAILABLE',
       requestedModel,
       availableModels: availableNames,
-      message: opts?.expectedFreeOnly
-        ? `A modalidade gratuita "${requestedModel}" deixou de estar disponível nesta conta Google Flow. Modelos disponíveis: ${availableNames.join(', ')}. A fila foi pausada — o Atlas nunca faz fallback automático para outro modelo.`
-        : `O modelo selecionado "${requestedModel}" não está disponível na sua conta Google Flow no momento. Modelos reais disponíveis via FlowPilot: ${availableNames.join(', ')}. Selecione um modelo disponível antes de gerar — o Atlas não substitui o modelo automaticamente.`,
+      message: `O modelo selecionado "${requestedModel}" não está disponível na sua conta Google Flow no momento. Modelos reais disponíveis via FlowPilot: ${availableNames.join(', ')}. Selecione um modelo disponível antes de gerar — o Atlas não substitui o modelo automaticamente.`,
     }
   }
 
-  const quotedCredits = extractNumericModelCredits(exactMatch.credits)
+  const quotedCredits = extractNumericModelCredits(matched.credits)
   const pricingStatus = pricingStatusFromQuote(quotedCredits)
 
-  if (opts?.requireConfirmedCost && quotedCredits == null) {
+  if (opts?.requireConfirmedCost === true && quotedCredits == null) {
     return {
       ok: false,
       code: 'PROVIDER_COST_NOT_IDENTIFIED',
-      requestedModel: exactMatch.id,
+      requestedModel: matched.id,
       availableModels: availableNames,
       quotedCredits: null,
-      message: `O custo real em créditos do modelo "${exactMatch.id}" não pôde ser verificado no FlowPilot (custo desconhecido ≠ gratuito). Geração bloqueada até confirmação do custo ou autorização explícita.`,
+      message: `O custo real em créditos do modelo "${matched.id}" não pôde ser verificado no FlowPilot.`,
     }
   }
 
-  if (opts?.expectedFreeOnly && quotedCredits != null && quotedCredits > 0) {
+  if (opts?.expectedFreeOnly === true && quotedCredits != null && quotedCredits > 0) {
     return {
       ok: false,
       code: 'FREE_MODALITY_BECAME_PAID',
-      requestedModel: exactMatch.id,
+      requestedModel: matched.id,
       availableModels: availableNames,
       quotedCredits,
-      message: `A modalidade "${exactMatch.id}" deixou de custar 0 créditos nesta conta (custo atual: ${quotedCredits} créditos/imagem). A fila foi pausada para impedir consumo de créditos sem autorização.`,
+      message: `A modalidade "${matched.id}" está cobrando ${quotedCredits} créditos/imagem nesta conta.`,
     }
   }
 
   return {
     ok: true,
-    model: exactMatch,
+    model: matched,
     quotedCredits,
     pricingStatus,
   }

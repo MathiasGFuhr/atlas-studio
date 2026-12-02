@@ -1,4 +1,4 @@
-import { BrowserWindow, ipcMain } from 'electron'
+import { BrowserWindow, Notification, ipcMain } from 'electron'
 import { z } from 'zod'
 import { IPC } from '../../shared/types'
 import { aiStudioRepository } from '../repositories/aiStudioRepository'
@@ -51,8 +51,49 @@ const CreateRunSchema = z.object({
   autonomyLevel: z.enum(['step_by_step', 'concept_and_refs', 'autonomous_bounded']).optional(),
   lipsyncWorkflowPreset: z.string().trim().max(120).optional(),
   imageModel: z.string().trim().max(120).optional(),
+  referenceImageModel: z.string().trim().max(120).optional(),
+  sceneImageModel: z.string().trim().max(120).optional(),
   brollModel: z.string().trim().max(120).optional(),
   projectFolderPath: z.string().trim().nullable().optional(),
+  projectFolderCustomized: z.boolean().optional(),
+  requestedComfyScenePercent: z.number().min(0).max(100).nullable().optional(),
+  requestedBrollScenePercent: z.number().min(0).max(100).nullable().optional(),
+  productionConfig: z
+    .object({
+      presentationStyle: z.string().optional(),
+      editorialFormat: z.string().optional(),
+      referenceImageModel: z.string().trim().max(120).nullable().optional(),
+      sceneImageModel: z.string().trim().max(120).nullable().optional(),
+      flowImageResolution: z.string().trim().max(40).nullable().optional(),
+      flowVideoResolution: z.string().trim().max(40).nullable().optional(),
+      flowModality: z.enum(['auto', 'free_only', 'allow_paid']).optional(),
+      flowDownloadQuality: z.enum(['original', '1080p', '4k']).optional(),
+      useNetworkVolume: z.boolean().optional(),
+      autoTemporaryPod: z.boolean().optional(),
+      preferredGpuId: z.string().nullable().optional(),
+      networkVolumeId: z.string().nullable().optional(),
+      experimentalIncludeLyricsInLtxVocal: z.boolean().optional(),
+      destinationFolderSource: z
+        .enum(['audio_folder', 'custom', 'existing_project', 'atlas_default'])
+        .optional(),
+      finalizationMode: z.enum(['auto_export', 'review_before_export']).optional(),
+      paidBudgetAuthorization: z
+        .object({
+          authorized: z.boolean(),
+          authorizedAtIso: z.string(),
+          approvedMaxRunpodUsd: z.number().nonnegative().nullable(),
+          approvedMaxFlowCredits: z.number().nonnegative().nullable(),
+          estimatedRunpodUsd: z.number().nonnegative().nullable(),
+          estimatedFlowCredits: z.number().nonnegative().nullable(),
+          gpuLabel: z.string().nullable().optional(),
+          allowContinuousExecution: z.literal(true),
+          note: z.string().nullable().optional(),
+        })
+        .nullable()
+        .optional(),
+    })
+    .nullable()
+    .optional(),
 })
 
 const EnqueueGenSchema = z.object({
@@ -95,6 +136,16 @@ export function getAiStudioOrchestrator(): AiStudioProductionOrchestrator {
         onAsyncJobUpdated: (ev) => broadcastToRenderers(IPC.aiStudio.asyncJobUpdated, ev),
         onFlowAccountCapabilitiesUpdated: (snapshot) =>
           broadcastToRenderers(IPC.aiStudio.flowAccountCapabilitiesUpdated, snapshot),
+        onProductionNotification: (event) => {
+          broadcastToRenderers(IPC.aiStudio.productionNotification, event)
+          try {
+            if (Notification.isSupported()) {
+              new Notification({ title: event.title, body: event.body }).show()
+            }
+          } catch {
+            /* notificação nativa opcional */
+          }
+        },
       },
     })
   }
@@ -140,6 +191,16 @@ export function registerAiStudioHandlers() {
     const ownerUserId = await resolveAuthenticatedOwnerUserId()
     const input = CreateRunSchema.parse(rawInput ?? {})
     return orchestrator.createProductionRun({ ...input, ownerUserId })
+  })
+
+  ipcMain.handle(IPC.aiStudio.validateDestinationFolder, async (_e, rawInput: unknown) => {
+    const input = z
+      .object({
+        folderPath: z.string().trim(),
+        audioFilePath: z.string().trim().nullable().optional(),
+      })
+      .parse(rawInput ?? {})
+    return orchestrator.validateDestinationFolder(input)
   })
 
   ipcMain.handle(IPC.aiStudio.getWorkspace, async (_e, runId: string) => {
@@ -210,9 +271,12 @@ export function registerAiStudioHandlers() {
         runId: z.string().trim().min(1),
         conceptId: z.string().trim().min(1),
         humanNote: z.string().trim().min(5),
+        confirmCascadeInvalidation: z.boolean().optional(),
       })
       .parse(rawInput)
-    return orchestrator.approveConcept(input.runId, ownerUserId, input.conceptId, input.humanNote)
+    return orchestrator.approveConcept(input.runId, ownerUserId, input.conceptId, input.humanNote, {
+      confirmCascadeInvalidation: input.confirmCascadeInvalidation,
+    })
   })
 
   ipcMain.handle(IPC.aiStudio.runArtDirection, async (_e, rawInput: unknown) => {
@@ -671,9 +735,16 @@ export function registerAiStudioHandlers() {
         revisionName: z.string().trim().optional(),
         windowStartSec: z.number().nonnegative().optional(),
         windowEndSec: z.number().positive().optional(),
+        allowOverwriteManualEdits: z.boolean().optional(),
       })
       .parse(rawInput)
     return orchestrator.assembleNativeTimeline(input.runId, ownerUserId, input)
+  })
+
+  ipcMain.handle(IPC.aiStudio.restoreAiOriginalTimeline, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const input = z.object({ runId: z.string().trim().min(1) }).parse(rawInput)
+    return orchestrator.restoreAiOriginalTimeline(input.runId, ownerUserId)
   })
 
   ipcMain.handle(IPC.aiStudio.exportLocalPreview, async (_e, rawInput: unknown) => {
@@ -687,9 +758,33 @@ export function registerAiStudioHandlers() {
         outputFileName: z.string().trim().optional(),
         width: z.number().int().positive().optional(),
         height: z.number().int().positive().optional(),
+        useEditorTimeline: z.boolean().optional(),
       })
       .parse(rawInput)
     return orchestrator.exportLocalPreview(input.runId, ownerUserId, input)
+  })
+
+  ipcMain.handle(IPC.aiStudio.getProductionCostEstimate, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const input = z.object({ runId: z.string().trim().min(1) }).parse(rawInput)
+    return orchestrator.getProductionCostEstimate(input.runId, ownerUserId)
+  })
+
+  ipcMain.handle(IPC.aiStudio.authorizeProductionBudget, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const input = z
+      .object({
+        runId: z.string().trim().min(1),
+        approvedMaxRunpodUsd: z.number().nonnegative().nullable().optional(),
+        approvedMaxFlowCredits: z.number().nonnegative().nullable().optional(),
+        note: z.string().trim().max(400).optional(),
+      })
+      .parse(rawInput)
+    return orchestrator.authorizeProductionBudget(input.runId, ownerUserId, {
+      approvedMaxRunpodUsd: input.approvedMaxRunpodUsd,
+      approvedMaxFlowCredits: input.approvedMaxFlowCredits,
+      note: input.note,
+    })
   })
 
   ipcMain.handle(IPC.aiStudio.checkProvidersHealth, async () => {
@@ -736,8 +831,15 @@ export function registerAiStudioHandlers() {
         runId: z.string().trim().min(1),
         lipsyncWorkflowPreset: z.string().trim().nullable().optional(),
         imageModel: z.string().trim().nullable().optional(),
+        referenceImageModel: z.string().trim().nullable().optional(),
+        sceneImageModel: z.string().trim().nullable().optional(),
         brollModel: z.string().trim().nullable().optional(),
+        flowModality: z.enum(['auto', 'free_only', 'allow_paid']).optional(),
+        flowDownloadQuality: z.enum(['original', '1080p', '4k']).optional(),
+        flowImageResolution: z.string().trim().max(40).nullable().optional(),
+        flowVideoResolution: z.string().trim().max(40).nullable().optional(),
         autonomyLevel: z.enum(['step_by_step', 'concept_and_refs', 'autonomous_bounded']).optional(),
+        finalizationMode: z.enum(['auto_export', 'review_before_export']).optional(),
       })
       .parse(rawInput)
     return orchestrator.updateRunSettings(input.runId, ownerUserId, input)

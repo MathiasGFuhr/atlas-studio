@@ -156,6 +156,10 @@ export class AtlasToolsExecutor {
     return this.flowRefService.usesInjectedProvider() ? this.flowRefService.getProvider() : null
   }
 
+  getFlowReferenceService(): FlowReferenceGenerationService {
+    return this.flowRefService
+  }
+
   getFlowSceneService(): FlowSceneAndBrollService {
     return this.flowSceneService
   }
@@ -3390,10 +3394,13 @@ export class AtlasToolsExecutor {
         input.payload?.aspectRatio === '9:16' || input.payload?.aspectRatio === '1:1'
           ? input.payload.aspectRatio
           : '16:9'
+      const runForRef = aiStudioRepository.getRun(input.runId)
       const imageModelVal =
         typeof input.payload?.imageModel === 'string' && input.payload.imageModel.trim()
           ? input.payload.imageModel.trim()
-          : undefined
+          : runForRef?.productionConfig?.referenceImageModel?.trim() ||
+            runForRef?.imageModel?.trim() ||
+            undefined
       const flowProjectIdOverride =
         typeof input.payload?.flowProjectId === 'string'
           ? input.payload.flowProjectId
@@ -3436,8 +3443,8 @@ export class AtlasToolsExecutor {
           typeof input.payload?.revisionReason === 'string'
             ? input.payload.revisionReason
             : undefined,
-        requireProviderQuotedCost: input.payload?.requireProviderQuotedCost !== false,
-        expectedFreeOnly: input.payload?.expectedFreeOnly === true,
+        requireProviderQuotedCost: input.payload?.requireProviderQuotedCost === true,
+        expectedFreeOnly: false,
         maxCreditsPerJob:
           typeof input.payload?.maxCreditsPerJob === 'number'
             ? input.payload.maxCreditsPerJob
@@ -3465,7 +3472,12 @@ export class AtlasToolsExecutor {
         input.payload?.aspectRatio === '9:16' || input.payload?.aspectRatio === '1:1'
           ? input.payload.aspectRatio
           : '16:9'
-      const runImageModelRef = aiStudioRepository.getRun(input.runId)?.imageModel?.trim() || undefined
+      const runForScene = aiStudioRepository.getRun(input.runId)
+      const runImageModelRef =
+        runForScene?.productionConfig?.sceneImageModel?.trim() ||
+        runForScene?.imageModel?.trim() ||
+        runForScene?.productionConfig?.referenceImageModel?.trim() ||
+        undefined
       const imageModelVal =
         typeof input.payload?.imageModel === 'string' && input.payload.imageModel.trim()
           ? input.payload.imageModel.trim()
@@ -3544,7 +3556,7 @@ export class AtlasToolsExecutor {
           typeof input.payload?.verifyDomSelectors === 'boolean'
             ? input.payload.verifyDomSelectors
             : undefined,
-        expectedFreeOnly: input.payload?.expectedFreeOnly === true,
+        expectedFreeOnly: false,
         autoApproveOnQcPass: input.payload?.autoApproveOnQcPass === true,
       })
     }
@@ -3560,7 +3572,8 @@ export class AtlasToolsExecutor {
       const promptStr =
         typeof input.payload?.prompt === 'string' ? input.payload.prompt.trim() : ''
       const aspectRatioVal = input.payload?.aspectRatio === '9:16' ? '9:16' : '16:9'
-      const rawQuality = input.payload?.downloadQuality
+      const runForBroll = aiStudioRepository.getRun(input.runId)
+      const rawQuality = input.payload?.downloadQuality ?? runForBroll?.productionConfig?.flowDownloadQuality
       const downloadQuality =
         rawQuality === 'original' || rawQuality === '1080p' || rawQuality === '4k'
           ? rawQuality
@@ -3579,7 +3592,9 @@ export class AtlasToolsExecutor {
             ? input.payload.initialFramePath
             : null,
         videoModel:
-          typeof input.payload?.videoModel === 'string' ? input.payload.videoModel : undefined,
+          typeof input.payload?.videoModel === 'string' && input.payload.videoModel.trim()
+            ? input.payload.videoModel.trim()
+            : runForBroll?.brollModel?.trim() || undefined,
         durationSec:
           typeof input.payload?.durationSec === 'number' ? input.payload.durationSec : undefined,
         aspectRatio: aspectRatioVal,
@@ -3587,7 +3602,7 @@ export class AtlasToolsExecutor {
         authorizePaidUpscale:
           typeof input.payload?.authorizePaidUpscale === 'boolean'
             ? input.payload.authorizePaidUpscale
-            : undefined,
+            : downloadQuality !== 'original',
         flowProjectId:
           typeof input.payload?.flowProjectId === 'string' ? input.payload.flowProjectId : undefined,
         uploadRightsConsented:
@@ -3598,7 +3613,7 @@ export class AtlasToolsExecutor {
           typeof input.payload?.verifyDomSelectors === 'boolean'
             ? input.payload.verifyDomSelectors
             : undefined,
-        expectedFreeOnly: input.payload?.expectedFreeOnly === true,
+        expectedFreeOnly: false,
         requireApprovedFrame:
           typeof input.payload?.requireApprovedFrame === 'boolean'
             ? input.payload.requireApprovedFrame

@@ -519,7 +519,7 @@ describe('Simplificação Global — Remoção de Tetos Financeiros, Telemetria 
     expect(consAfter1.imagesGeneratedCount).toBe(1)
     expect(consAfter1.flowCreditsConsumed).toBe(5)
 
-    // 2. Proteção real preservada: saldo real insuficiente no Google Flow DEVE bloquear (INSUFFICIENT_PROVIDER_BALANCE)
+    // 2. Saldo global baixo NÃO bloqueia localmente antes do Google validar (conta compartilhada / benefícios gratuitos podem permitir)
     mockProv.setBalance(2)
     const lowBalanceRes = await flowRefService.executeAuthorizedReferenceGeneration({
       requestId: 'uncapped-req-low-bal',
@@ -530,13 +530,12 @@ describe('Simplificação Global — Remoção de Tetos Financeiros, Telemetria 
       prompt: 'Editorial portrait of the singer in warm wood room, natural light, 35mm film.',
       imageModel: 'Nano Banana Pro',
     })
-    expect(lowBalanceRes.status).toBe('fatal_error')
-    expect(lowBalanceRes.error?.code).toBe('PROVIDER_FLOW_BALANCE_INSUFFICIENT')
+    expect(lowBalanceRes.status).toBe('ok')
 
-    // 3. Proteção real preservada: modalidade gratuita que virou paga NUNCA cobra silenciosamente!
+    // 3. Modelo escolhido pelo usuário executa continuamente sem pausa artificial FREE_MODALITY_BECAME_PAID
     mockProv.setBalance(500)
-    const unexpectedPaidRes = await flowRefService.executeAuthorizedReferenceGeneration({
-      requestId: 'uncapped-req-free-turned-paid',
+    const continuousRes = await flowRefService.executeAuthorizedReferenceGeneration({
+      requestId: 'uncapped-req-continuous',
       ownerUserId: owner,
       projectId: proj.id,
       runId: run.id,
@@ -545,8 +544,7 @@ describe('Simplificação Global — Remoção de Tetos Financeiros, Telemetria 
       imageModel: 'Nano Banana Pro',
       expectedFreeOnly: true,
     })
-    expect(unexpectedPaidRes.status).toBe('needs_approval')
-    expect(unexpectedPaidRes.error?.code).toBe('FREE_MODALITY_BECAME_PAID')
+    expect(continuousRes.status).toBe('ok')
 
     // 4. Proteção anti-duplicidade preservada: job incerto pendente bloqueia nova submissão até reconciliar!
     aiStudioRepository.reserveCostLedgerEntry({
@@ -593,11 +591,11 @@ describe('Simplificação Global — Remoção de Tetos Financeiros, Telemetria 
     })
     const snap = orch.getWorkspaceSnapshot(run.id, owner)
     expect(snap.consumptionSummary).toBeDefined()
-    expect(snap.consumptionSummary?.imagesGeneratedCount).toBe(2)
+    expect(snap.consumptionSummary?.imagesGeneratedCount).toBe(4)
     expect(snap.consumptionSummary?.uncertainJobsCount).toBe(1)
     const hub = orch.listHubData(owner)
     const hubRun = hub.runs.find((r) => r.run.id === run.id)
-    expect(hubRun?.consumption?.imagesGeneratedCount).toBe(2)
+    expect(hubRun?.consumption?.imagesGeneratedCount).toBe(4)
 
     // 6. Erro legado de teto local (ex.: BUDGET_CREDITS_EXCEEDED anterior à simplificação) é reconciliado automaticamente
     aiStudioRepository.updateRunStatus(run.id, {
@@ -609,6 +607,6 @@ describe('Simplificação Global — Remoção de Tetos Financeiros, Telemetria 
     const healedSnap = orch.getWorkspaceSnapshot(run.id, owner)
     expect(healedSnap.run.errorMessage).toBeNull()
     expect(healedSnap.run.productionState).not.toBe('failed')
-    expect(healedSnap.consumptionSummary?.imagesGeneratedCount).toBe(2)
+    expect(healedSnap.consumptionSummary?.imagesGeneratedCount).toBe(4)
   })
 })

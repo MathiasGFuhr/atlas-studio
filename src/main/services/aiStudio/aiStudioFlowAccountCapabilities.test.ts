@@ -237,10 +237,10 @@ function createDynamicMockFlowProvider(opts: {
     async listFlowProjects() {
       return [{ id: 'proj-dyn-1', title: 'Projeto Dinâmico' }]
     },
-    async submitImage(req: { settings?: { model?: string }; flowNewProjectTitle?: string }) {
+    async submitImage(req: { settings?: { model?: string; imageModel?: string }; flowNewProjectTitle?: string }) {
       seq += 1
       const externalJobId = `dyn-img-${seq}`
-      const modelUsed = req.settings?.model ?? 'UNKNOWN'
+      const modelUsed = req.settings?.imageModel || req.settings?.model || 'UNKNOWN'
       opts.submittedImageModels.push(modelUsed)
       const p = opts.getProfile()
       const found = p.imageModels.find((m) => m.id === modelUsed)
@@ -602,7 +602,7 @@ describe('Detecção Dinâmica Universal de Modelos, Custos e Benefícios do Goo
     expect(runB.run.brollModel.toLowerCase()).not.toContain('lower priority')
   })
 
-  it('SEGURANÇA: pausa imediatamente o lote se modalidade gratuita passar a cobrar (FREE_MODALITY_BECAME_PAID) no meio da produção, sem consumir créditos', async () => {
+  it('EXECUÇÃO CONTÍNUA: variação de tarifa no catálogo no meio do lote NÃO interrompe nem pausa o modelo explicitamente escolhido pelo usuário', async () => {
     const fixture = setupArtistFixture(tmpDir, owner)
     const submittedImageModels: string[] = []
     const submittedVideoModels: string[] = []
@@ -625,7 +625,7 @@ describe('Detecção Dinâmica Universal de Modelos, Custos e Benefícios do Goo
       getProfile: () => mutableProfile,
       submittedImageModels,
       submittedVideoModels,
-      // Após a 1ª imagem gratuita ser gerada, a conta passa a cobrar 5 créditos pelo Nano Banana Pro!
+      // Após a 1ª imagem, o catálogo passa a exibir 5 créditos; sob a política simplificada o lote segue continuamente!
       onAfterImageSubmit: (count) => {
         if (count === 1) {
           mutableProfile.imageModels = [
@@ -655,7 +655,7 @@ describe('Detecção Dinâmica Universal de Modelos, Custos e Benefícios do Goo
 
     const run = await orchestrator.createProductionRun({
       ownerUserId: owner,
-      projectName: 'Mid-Batch Free To Paid',
+      projectName: 'Mid-Batch Continuous Flow',
       channelId: fixture.channel.id,
       imageModel: 'Nano Banana Pro',
     })
@@ -664,7 +664,7 @@ describe('Detecção Dinâmica Universal de Modelos, Custos e Benefícios do Goo
       runId: run.run.id,
       projectId: run.project.id,
       slotIndex: 1,
-      title: 'Teste Proteção',
+      title: 'Teste Continuidade',
       format: 'acoustic',
       musicalJustification: 'Teste.',
       summaryScript: 'Teste.',
@@ -680,24 +680,15 @@ describe('Detecção Dinâmica Universal de Modelos, Custos e Benefícios do Goo
     await orchestrator.approveConcept(run.run.id, owner, concept.id, 'Aprovado')
 
     await orchestrator.startReferenceBatch(run.run.id, owner, { approvalMode: 'autonomous' })
-    const pausedSnap = await waitForBatchIdle(orchestrator, run.run.id, owner)
+    const doneSnap = await waitForBatchIdle(orchestrator, run.run.id, owner)
 
-    // 1ª imagem foi gratuita e permanece aprovada; na 2ª, modalidade passou a cobrar -> PAUSA IMEDIATA com 0 créditos gastos!
-    expect(pausedSnap.referenceBatch?.status).toBe('paused')
-    expect(pausedSnap.referenceBatch?.errorMessage ?? '').toMatch(/FREE_MODALITY_BECAME_PAID|passou a cobrar|gratuita/i)
-    expect(submittedImageModels.length).toBe(1)
-    expect(mutableProfile.balanceCredits).toBe(1000)
-
-    const approvedCount = Object.values(pausedSnap.dependencyGraph!.graph.nodes).filter(
-      (n) =>
-        n.nodeKind !== 'permanent_singer_identity' &&
-        n.nodeKind !== 'permanent_band_identity' &&
-        n.status === 'approved',
-    ).length
-    expect(approvedCount).toBe(1)
+    // Sem pausa artificial por divergência catálogo/tarifa: todas as referências concluem usando o MESMO modelo escolhido!
+    expect(doneSnap.referenceBatch?.status).toBe('completed')
+    expect(submittedImageModels.length).toBeGreaterThanOrEqual(2)
+    expect(submittedImageModels.every((m) => m === 'Nano Banana Pro')).toBe(true)
   })
 
-  it('SEGURANÇA VÍDEO B-ROLL: NUNCA faz fallback automático de Lower Priority gratuito para modalidade paga + diferencia custo 0 confirmado de custo desconhecido (PROVIDER_COST_NOT_IDENTIFIED)', async () => {
+  it('SEGURANÇA VÍDEO B-ROLL: NUNCA faz fallback silencioso de modelo indisponível para outro modelo + custo desconhecido no catálogo NÃO bloqueia execução', async () => {
     const fixture = setupArtistFixture(tmpDir, owner)
     const submittedImageModels: string[] = []
     const submittedVideoModels: string[] = []
@@ -720,7 +711,7 @@ describe('Detecção Dinâmica Universal de Modelos, Custos e Benefícios do Goo
       ],
     }
 
-    // Validação pura do resolver estrito de vídeo
+    // Validação pura do resolver estrito de vídeo: JAMAIS faz fallback silencioso para Veo 3.1 - Lite quando Lower Priority não existe!
     const pureRes = resolveStrictVideoModelForAccount(
       'Veo 3.1 - Lite [Lower Priority]',
       profileNoLowerPriority.videoModels,
@@ -728,7 +719,7 @@ describe('Detecção Dinâmica Universal de Modelos, Custos e Benefícios do Goo
     )
     expect(pureRes.ok).toBe(false)
     if (!pureRes.ok) {
-      expect(pureRes.code).toBe('FREE_MODALITY_UNAVAILABLE')
+      expect(pureRes.code).toBe('FLOW_VIDEO_MODEL_UNAVAILABLE')
     }
 
     const pureExpectedFree = resolveStrictVideoModelForAccount(
@@ -741,7 +732,7 @@ describe('Detecção Dinâmica Universal de Modelos, Custos e Benefícios do Goo
       expect(pureExpectedFree.code).toBe('FREE_MODALITY_UNAVAILABLE')
     }
 
-    // Validação pura da previsão de custo desconhecido vs zero confirmado
+    // Validação pura da previsão de custo desconhecido vs zero confirmado (honesta sem inventar 0)
     const unknownForecast = computeProductionCostForecast({
       pendingImagesCount: 5,
       imageModelCredits: null,
@@ -786,7 +777,7 @@ describe('Detecção Dinâmica Universal de Modelos, Custos e Benefícios do Goo
 
     const created = await orchestrator.createProductionRun({
       ownerUserId: owner,
-      projectName: 'Teste Fail-Closed Vídeo e Custo Desconhecido',
+      projectName: 'Teste Sem Fallback e Custo Desconhecido',
       channelId: fixture.channel.id,
       imageModel: 'Nano Banana Pro',
       brollModel: 'Veo 3.1 - Lite [Lower Priority]',
@@ -796,7 +787,7 @@ describe('Detecção Dinâmica Universal de Modelos, Custos e Benefícios do Goo
       runId: created.run.id,
       projectId: created.project.id,
       slotIndex: 1,
-      title: 'Teste Fail Closed',
+      title: 'Teste Sem Fallback',
       format: 'acoustic',
       musicalJustification: 'Teste.',
       summaryScript: 'Teste.',
@@ -811,7 +802,7 @@ describe('Detecção Dinâmica Universal de Modelos, Custos e Benefícios do Goo
     })
     await orchestrator.approveConcept(created.run.id, owner, concept.id, 'Aprovado')
 
-    // 1) Tentar B-roll com Lower Priority indisponível na conta -> BLOQUEIA sem fallback para Veo 3.1 - Lite pago!
+    // 1) Tentar B-roll com Lower Priority indisponível na conta -> BLOQUEIA com FLOW_VIDEO_MODEL_UNAVAILABLE sem fallback silencioso!
     const approvedB01FramePath = path.join(tempRoot, 'b01-approved-frame.png')
     fs.writeFileSync(approvedB01FramePath, PNG_1X1)
     aiStudioRepository.saveSceneAsset({
@@ -850,12 +841,12 @@ describe('Detecção Dinâmica Universal de Modelos, Custos e Benefícios do Goo
       videoModel: 'Veo 3.1 - Lite [Lower Priority]',
       verifyDomSelectors: false,
     })
-    expect(brollRes.status).toBe('needs_approval')
-    expect(brollRes.error?.code).toBe('FREE_MODALITY_UNAVAILABLE')
+    expect(brollRes.status).toBe('fatal_error')
+    expect(brollRes.error?.code).toBe('FLOW_VIDEO_MODEL_UNAVAILABLE')
     expect(brollRes.data?.noAutomaticFallbackApplied).toBe(true)
     expect(submittedVideoModels.length).toBe(0)
 
-    // 2) Tentar gerar imagem com modelo cujo custo real NÃO foi identificado (`credits: undefined`) -> BLOQUEIA com PROVIDER_COST_NOT_IDENTIFIED!
+    // 2) Modelo de imagem escolhido cujo custo no catálogo não foi informado (`credits: undefined`) -> EXECUTA normalmente sem inventar custo!
     const unknownImgRes = await flowRefService.executeAuthorizedReferenceGeneration({
       requestId: 'req-unknown-cost-img',
       ownerUserId: owner,
@@ -866,9 +857,7 @@ describe('Detecção Dinâmica Universal de Modelos, Custos e Benefícios do Goo
       imageModel: 'Nano Banana Pro',
       verifyDomSelectors: false,
     })
-    expect(unknownImgRes.status).toBe('fatal_error')
-    expect(unknownImgRes.error?.code).toBe('PROVIDER_COST_NOT_IDENTIFIED')
-    expect(submittedImageModels.length).toBe(0)
-    expect(profileNoLowerPriority.balanceCredits).toBe(500)
+    expect(unknownImgRes.status).toBe('ok')
+    expect(submittedImageModels).toEqual(['Nano Banana Pro'])
   })
 })

@@ -350,6 +350,12 @@ const SCHEMA_STEPS: SchemaStep[] = [
     backup: true,
     up: applyAiStudioSceneDistributionAndProductionConfig,
   },
+  {
+    version: 71,
+    name: 'editor-ai-original-snapshot-and-manual-edits',
+    backup: true,
+    up: applyEditorAiOriginalSnapshotAndManualEdits,
+  },
 ]
 
 /** Versão lógica do schema: sempre o último passo de SCHEMA_STEPS. */
@@ -2426,5 +2432,19 @@ function applyAiStudioSceneDistributionAndProductionConfig(database: AppDatabase
   ensureColumn(database, 'ai_studio_runs', 'requested_comfy_scene_percent', 'INTEGER')
   ensureColumn(database, 'ai_studio_runs', 'requested_broll_scene_percent', 'INTEGER')
   ensureColumn(database, 'ai_studio_runs', 'production_config_json', 'TEXT')
+  return { historyCreated: 0, musicCreated: 0 }
+}
+
+/**
+ * Migração v71 (Aditiva, backup: true):
+ * Preserva a montagem original realizada pela IA em `editor_projects` como uma versão recuperável
+ * (`ai_original_timeline_json`, `ai_original_assembled_at`) e protege alterações manuais do usuário
+ * contra sobrescrita automática (`ai_last_assembled_hash`, `has_manual_edits`).
+ */
+function applyEditorAiOriginalSnapshotAndManualEdits(database: AppDatabase): SchemaStepResult {
+  ensureColumn(database, 'editor_projects', 'ai_original_timeline_json', 'TEXT')
+  ensureColumn(database, 'editor_projects', 'ai_original_assembled_at', 'TEXT')
+  ensureColumn(database, 'editor_projects', 'ai_last_assembled_hash', 'TEXT')
+  ensureColumn(database, 'editor_projects', 'has_manual_edits', 'INTEGER NOT NULL DEFAULT 0')
   return { historyCreated: 0, musicCreated: 0 }
 }

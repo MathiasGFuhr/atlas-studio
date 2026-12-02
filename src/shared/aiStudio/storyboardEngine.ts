@@ -1,4 +1,7 @@
-import type { FlowAccountCapabilitiesSnapshot } from './flowAccountCapabilities'
+import {
+  matchFlowModelOption,
+  type FlowAccountCapabilitiesSnapshot,
+} from './flowAccountCapabilities'
 import {
   buildSceneDistributionReportFromCounts,
   type SceneDistributionReport,
@@ -120,18 +123,36 @@ export interface StoryboardProductionEstimates {
   distributionReport?: SceneDistributionReport | null
 }
 
+export type StoryboardPlanningStage =
+  | 'idle'
+  | 'waiting_references'
+  | 'organizing_references'
+  | 'storyboard_musical_analysis'
+  | 'dividing_scenes'
+  | 'storyboard_editorial_architecture'
+  | 'building_coverage'
+  | 'storyboard_prompts'
+  | 'storyboard_validation'
+  | 'finalizing_storyboard'
+  | 'completed'
+  | 'failed'
+
 export interface StoryboardPlanningProgress {
   active: boolean
-  stage:
-    | 'idle'
-    | 'storyboard_musical_analysis'
-    | 'storyboard_editorial_architecture'
-    | 'storyboard_prompts'
-    | 'storyboard_validation'
-    | 'completed'
-    | 'failed'
+  stage: StoryboardPlanningStage
   stageLabel: string
   progressPercent: number
+  /** True apenas quando `realPercent` reflete um avanço numérico real e mensurável. */
+  hasReliablePercent?: boolean
+  /** Porcentagem real (0–100) quando há progresso mensurável; null para barra indeterminada. */
+  realPercent?: number | null
+  /** Contadores reais e observáveis durante o planejamento. */
+  approvedReferencesCount?: number
+  totalReferencesCount?: number
+  plannedScenesCount?: number
+  totalScenesCount?: number
+  generatedPromptsCount?: number
+  totalPromptsCount?: number
   activeSpecialists: string[]
   startedAt: string | null
   completedAt: string | null
@@ -669,14 +690,10 @@ export function computeStoryboardProductionEstimates(input: {
 
   const caps = input.accountCapabilities ?? null
   const imgModelMatch = caps?.discoveredLive
-    ? caps.imageModels.find(
-        (m) => m.id.toLowerCase() === input.imageModelId.trim().toLowerCase(),
-      ) ?? null
+    ? matchFlowModelOption(input.imageModelId, caps.imageModels)
     : null
   const vidModelMatch = caps?.discoveredLive
-    ? caps.videoModels.find(
-        (m) => m.id.toLowerCase() === input.brollModelId.trim().toLowerCase(),
-      ) ?? null
+    ? matchFlowModelOption(input.brollModelId, caps.videoModels)
     : null
 
   const imageUnitCredits = imgModelMatch?.confirmedCredits ?? null

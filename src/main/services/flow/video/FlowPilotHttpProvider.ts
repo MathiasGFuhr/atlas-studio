@@ -178,6 +178,10 @@ type FlowPilotDoctorDto = {
   connected?: boolean
   signedIn?: boolean
   profileDir?: string
+  planName?: string
+  plan?: string
+  tier?: string
+  benefits?: string[]
   message?: string
 }
 
@@ -742,6 +746,8 @@ export class FlowPilotHttpProvider implements FlowProvider {
       connected: Boolean(doc?.connected),
       signedIn: Boolean(doc?.signedIn),
       profileDir: doc?.profileDir ?? null,
+      planName: doc?.planName ?? doc?.plan ?? doc?.tier ?? null,
+      benefits: Array.isArray(doc?.benefits) ? doc.benefits.map(String) : undefined,
       message: doc?.message || (doc?.signedIn ? 'Sessão Google Flow pronta.' : 'Login Google necessário.'),
       acceptUploadRights,
       flowpilotVersion: null,
@@ -1668,6 +1674,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
         return {
           externalJobId,
           status,
+          providerRawStatus: rawStatus || null,
           stageLabel:
             rawStatus === 'downloading'
               ? 'Baixando mídia do Flow'
@@ -1720,12 +1727,13 @@ export class FlowPilotHttpProvider implements FlowProvider {
     }
 
     if (rawStatus === 'queued') {
-      return { externalJobId, status: 'queued', stageLabel: 'Na fila do FlowPilot', ...commonMeta }
+      return { externalJobId, status: 'queued', providerRawStatus: rawStatus, stageLabel: 'Na fila do FlowPilot', ...commonMeta }
     }
     if (rawStatus === 'running' || rawStatus === 'downloading') {
       return {
         externalJobId,
         status: 'running',
+        providerRawStatus: rawStatus,
         stageLabel: rawStatus === 'downloading' ? 'Baixando mídia do Flow' : 'Gerando no Google Flow',
         ...commonMeta,
       }
@@ -1733,7 +1741,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
     if (rawStatus === 'cancelled') {
       const wasConsented = this.getConsentedBucket().activeJobIds.delete(externalJobId)
       if (wasConsented) await this.ensureSafeAcceptUploadRightsFalse()
-      return { externalJobId, status: 'cancelled', ...commonMeta }
+      return { externalJobId, status: 'cancelled', providerRawStatus: rawStatus, ...commonMeta }
     }
     if (rawStatus === 'done') {
       const wasConsented = this.getConsentedBucket().activeJobIds.delete(externalJobId)
@@ -1770,6 +1778,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
       return {
         externalJobId,
         status: 'completed',
+        providerRawStatus: rawStatus,
         assets,
         creditsUsed: typeof job.credits === 'number' ? job.credits : null,
         ...commonMeta,
@@ -1781,6 +1790,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
     return {
       externalJobId,
       status: 'failed',
+      providerRawStatus: rawStatus || null,
       errorCode: job?.error?.code ?? null,
       errorMessage: translateFlowPilotError(job?.error?.code, job?.error?.message, undefined),
       ...commonMeta,

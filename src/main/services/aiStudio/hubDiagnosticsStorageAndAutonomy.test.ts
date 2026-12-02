@@ -220,4 +220,268 @@ describe('Seções 8, 9, 10 & 14 — Central Global, Diagnóstico Automático, A
     expect(factory.runtimeAutonomy.capabilities.canExportMp4).toBe(true)
     expect(factory.recentDiagnostics.length).toBeGreaterThanOrEqual(1)
   })
+
+  it('Central de Produções diferencia recuperação automática, ocorrências resolvidas e bloqueios reais (incluindo proteção de custo) sem apagar histórico', async () => {
+    const owner = 'user-hub-occurrences'
+    const ch = channelRepository.create({
+      name: 'Artista Ocorrências',
+      description: 'Teste ciclo de vida de ocorrências',
+      channelType: 'music',
+      color: '#6366f1',
+    })
+    const orchestrator = new AiStudioProductionOrchestrator({ executor: new AtlasToolsExecutor() })
+    const created = await orchestrator.createProductionRun({
+      ownerUserId: owner,
+      projectName: 'Clipe Ocorrências Limpas',
+      channelId: ch.id,
+      projectFolderPath: path.join(tempRoot, 'proj-occ'),
+    })
+
+    // 1. Classificador dedicado para proteção real de orçamento RunPod + impedimento real do Google Flow
+    const runpodCostClass = classifyOperationalFailure({
+      runId: created.run.id,
+      stage: 'performances',
+      errorCode: 'BUDGET_LIMIT_REACHED',
+      errorMessage: 'BUDGET_LIMIT_REACHED: Custo projetado de GPU ultrapassa o orçamento autorizado.',
+    })
+    expect(runpodCostClass.code).toBe('BUDGET_LIMIT_REACHED')
+    expect(runpodCostClass.isUnexpectedCostAlert).toBe(true)
+    expect(runpodCostClass.needsHumanIntervention).toBe(true)
+
+    const flowCreditClass = classifyOperationalFailure({
+      runId: created.run.id,
+      stage: 'broll',
+      errorCode: 'FLOW_INSUFFICIENT_CREDITS',
+      errorMessage: 'FLOW_INSUFFICIENT_CREDITS: Google Flow reports insufficient credits.',
+    })
+    expect(flowCreditClass.code).toBe('FLOW_INSUFFICIENT_CREDITS')
+    expect(flowCreditClass.needsHumanIntervention).toBe(true)
+
+    // Registro legado FREE_MODALITY_BECAME_PAID não bloqueia mais (preservado apenas no histórico)
+    const legacyFlowClass = classifyOperationalFailure({
+      runId: created.run.id,
+      stage: 'references',
+      errorCode: 'FREE_MODALITY_BECAME_PAID',
+      errorMessage: '[FREE_MODALITY_BECAME_PAID] Modalidade gratuita passou a cobrar 20 créditos.',
+    })
+    expect(legacyFlowClass.code).toBe('FREE_MODALITY_BECAME_PAID')
+    expect(legacyFlowClass.needsHumanIntervention).toBe(false)
+
+    aiStudioRepository.saveStoryboardScenes({
+      ownerUserId: owner,
+      projectId: created.run.projectId,
+      runId: created.run.id,
+      scenes: [
+        {
+          sceneId: 'V01',
+          sceneNumber: 1,
+          sceneKind: 'vocal_lipsync',
+          intervalClass: 'lead_vocal',
+          requiresLipSync: true,
+          editStartSec: 0,
+          editEndSec: 6,
+          genStartSec: 0,
+          genEndSec: 6,
+          syncOffsetSec: 0,
+          flowPrompt: 'p1',
+          ltxPrompt: 'l1',
+          veoPrompt: '',
+        },
+      ],
+    })
+
+    // 2. Falha transitória em frame da cena 1 -> auto_recovering (não é bloqueio real)
+    sharedOperationalDiagnostics.recordFailure({
+      runId: created.run.id,
+      projectId: created.run.projectId,
+      projectName: 'Clipe Ocorrências Limpas',
+      stage: 'frames',
+      sceneNumber: 1,
+      sceneId: 'V01',
+      errorMessage: 'FLOW_SESSION_BUSY: another job is running',
+    })
+
+    const hubRecovering = orchestrator.listHubData(owner).runs[0]!
+    expect(hubRecovering.occurrences?.autoRecoveringCount).toBe(1)
+    expect(hubRecovering.occurrences?.actionRequiredCount).toBe(0)
+    expect(hubRecovering.occurrences?.resolvedCount).toBe(0)
+    expect(hubRecovering.diagnostics?.[0]?.occurrenceStatus).toBe('auto_recovering')
+
+    // 3. Frame da cena 1 concluído -> ocorrência transitória permanece no histórico, agora como resolved
+    const frameFile = path.join(tempRoot, 'proj-occ', 'v01.png')
+    fs.mkdirSync(path.dirname(frameFile), { recursive: true })
+    fs.writeFileSync(frameFile, Buffer.from([137, 80, 78, 71]))
+    aiStudioRepository.saveSceneAsset({
+      ownerUserId: owner,
+      projectId: created.run.projectId,
+      runId: created.run.id,
+      sceneNumber: 1,
+      sceneId: 'V01',
+      assetRole: 'frame_image',
+      version: 1,
+      localPath: frameFile,
+      relativePath: '06_Imagens/v01.png',
+      sha256: 'sha-v01-test',
+      fileSize: 4,
+      mimeType: 'image/png',
+      provider: 'google_flow_flowpilot',
+      approvalStatus: 'approved',
+    })
+
+    const hubResolved = orchestrator.listHubData(owner).runs[0]!
+    expect(hubResolved.occurrences?.totalCount).toBe(1)
+    expect(hubResolved.occurrences?.resolvedCount).toBe(1)
+    expect(hubResolved.occurrences?.actionRequiredCount).toBe(0)
+    expect(hubResolved.diagnostics?.[0]?.occurrenceStatus).toBe('resolved')
+
+    // 4. Trava real de orçamento RunPod ativa -> action_required + hasActiveCostGuard
+    aiStudioRepository.updateRunStatus(created.run.id, {
+      productionState: 'paused',
+      lastCheckpointStep: 'budget_limit_reached',
+      errorMessage:
+        'BUDGET_LIMIT_REACHED: Custo projetado de US$ 12.50 ultrapassa o orçamento autorizado de US$ 10.00.',
+    })
+
+    const hubCostBlocked = orchestrator.listHubData(owner).runs[0]!
+    expect(hubCostBlocked.occurrences?.hasActiveCostGuard).toBe(true)
+    expect(hubCostBlocked.occurrences?.actionRequiredCount).toBe(1)
+    expect(hubCostBlocked.occurrences?.resolvedCount).toBe(1)
+    expect(hubCostBlocked.occurrences?.totalCount).toBe(2)
+    expect(hubCostBlocked.diagnostics?.[0]?.occurrenceStatus).toBe('action_required')
+    expect(hubCostBlocked.diagnostics?.[0]?.isUnexpectedCostAlert).toBe(true)
+
+    // 5. Após autorizar/concluir, o alerta sai de bloqueio ativo e fica no histórico como resolvido (sem poluir o card)
+    aiStudioRepository.updateRunStatus(created.run.id, {
+      productionState: 'exported',
+      lastCheckpointStep: 'exported_final',
+      errorMessage: null,
+    })
+    sharedOperationalDiagnostics.recordFailure({
+      runId: created.run.id,
+      projectId: created.run.projectId,
+      projectName: 'Clipe Ocorrências Limpas',
+      stage: 'performances',
+      errorCode: 'BUDGET_LIMIT_REACHED',
+      errorMessage: 'BUDGET_LIMIT_REACHED: Histórico de limite anterior já resolvido.',
+    })
+
+    const hubAfterCostResolved = orchestrator.listHubData(owner).runs[0]!
+    expect(hubAfterCostResolved.occurrences?.hasActiveCostGuard).toBe(false)
+    expect(hubAfterCostResolved.occurrences?.actionRequiredCount).toBe(0)
+    expect(hubAfterCostResolved.occurrences?.resolvedCount).toBe(2)
+    expect(hubAfterCostResolved.occurrences?.totalCount).toBe(2)
+  })
+
+  it('Ordenação estável da Central de Produções: sempre por createdAt (mais antigo -> mais novo), imune a atividade/falha/pausa/navegação, novos ao final e persistente após reinício', async () => {
+    const owner = 'user-stable-hub-order'
+    const orchestrator = new AiStudioProductionOrchestrator({
+      executor: new AtlasToolsExecutor(),
+    })
+
+    const r1 = await orchestrator.createProductionRun({ ownerUserId: owner, projectName: 'Projeto 01 — Primeiro' })
+    const r2 = await orchestrator.createProductionRun({ ownerUserId: owner, projectName: 'Projeto 02 — Segundo' })
+    const r3 = await orchestrator.createProductionRun({ ownerUserId: owner, projectName: 'Projeto 03 — Terceiro' })
+
+    // Garantir timestamps created_at distintos e estritamente crescentes no SQLite
+    activeDb!.prepare('UPDATE ai_studio_runs SET created_at = ?, updated_at = ? WHERE id = ?').run(
+      '2026-12-01T10:00:00.000Z',
+      '2026-12-01T10:00:00.000Z',
+      r1.run.id,
+    )
+    activeDb!.prepare('UPDATE ai_studio_runs SET created_at = ?, updated_at = ? WHERE id = ?').run(
+      '2026-12-01T11:00:00.000Z',
+      '2026-12-01T11:00:00.000Z',
+      r2.run.id,
+    )
+    activeDb!.prepare('UPDATE ai_studio_runs SET created_at = ?, updated_at = ? WHERE id = ?').run(
+      '2026-12-01T12:00:00.000Z',
+      '2026-12-01T12:00:00.000Z',
+      r3.run.id,
+    )
+
+    expect(orchestrator.listHubData(owner).runs.map((r) => r.run.id)).toEqual([
+      r1.run.id,
+      r2.run.id,
+      r3.run.id,
+    ])
+
+    // 1. Projeto 01 conclui tarefa, gera imagem e avança progresso (updatedAt fica MUITO mais recente que r2 e r3)
+    aiStudioRepository.updateRunStatus(r1.run.id, {
+      status: 'producing',
+      productionState: 'generating',
+      lastCheckpointStep: 'frame_generated_01',
+    })
+    activeDb!.prepare('UPDATE ai_studio_runs SET updated_at = ? WHERE id = ?').run(
+      '2026-12-01T20:00:00.000Z',
+      r1.run.id,
+    )
+    expect(orchestrator.listHubData(owner).runs.map((r) => r.run.id)).toEqual([
+      r1.run.id,
+      r2.run.id,
+      r3.run.id,
+    ])
+
+    // 2. Projeto 02 sofre falha e recebe diagnóstico
+    aiStudioRepository.updateRunStatus(r2.run.id, {
+      status: 'recoverable_error',
+      productionState: 'failed',
+      errorMessage: 'FLOW_SESSION_BUSY',
+    })
+    activeDb!.prepare('UPDATE ai_studio_runs SET updated_at = ? WHERE id = ?').run(
+      '2026-12-01T21:00:00.000Z',
+      r2.run.id,
+    )
+    expect(orchestrator.listHubData(owner).runs.map((r) => r.run.id)).toEqual([
+      r1.run.id,
+      r2.run.id,
+      r3.run.id,
+    ])
+
+    // 3. Projeto 01 é pausado e retomado
+    orchestrator.pauseRun(r1.run.id, owner)
+    expect(orchestrator.listHubData(owner).runs.map((r) => r.run.id)).toEqual([
+      r1.run.id,
+      r2.run.id,
+      r3.run.id,
+    ])
+    orchestrator.resumeRun(r1.run.id, owner)
+    expect(orchestrator.listHubData(owner).runs.map((r) => r.run.id)).toEqual([
+      r1.run.id,
+      r2.run.id,
+      r3.run.id,
+    ])
+
+    // 4. Usuário entra e sai do Projeto 02
+    orchestrator.getWorkspaceSnapshot(r2.run.id, owner)
+    expect(orchestrator.listHubData(owner).runs.map((r) => r.run.id)).toEqual([
+      r1.run.id,
+      r2.run.id,
+      r3.run.id,
+    ])
+
+    // 5. Novo projeto (Projeto 04) é criado -> aparece ao FINAL da lista
+    const r4 = await orchestrator.createProductionRun({ ownerUserId: owner, projectName: 'Projeto 04 — Novo' })
+    activeDb!.prepare('UPDATE ai_studio_runs SET created_at = ?, updated_at = ? WHERE id = ?').run(
+      '2026-12-01T13:00:00.000Z',
+      '2026-12-01T13:00:00.000Z',
+      r4.run.id,
+    )
+    expect(orchestrator.listHubData(owner).runs.map((r) => r.run.id)).toEqual([
+      r1.run.id,
+      r2.run.id,
+      r3.run.id,
+      r4.run.id,
+    ])
+
+    // 6. Simula reinício do Atlas Studio (nova instância do orquestrador) -> mesma ordem preservada
+    const restartedOrchestrator = new AiStudioProductionOrchestrator({
+      executor: new AtlasToolsExecutor(),
+    })
+    expect(restartedOrchestrator.listHubData(owner).runs.map((r) => r.run.id)).toEqual([
+      r1.run.id,
+      r2.run.id,
+      r3.run.id,
+      r4.run.id,
+    ])
+  })
 })

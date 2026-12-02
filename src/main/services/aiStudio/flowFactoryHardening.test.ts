@@ -430,7 +430,7 @@ describe('Flow Factory Hardening — Preflight Cache, Isolamento, Classificaçã
     expect(doctorCalls).toBe(1)
     expect(getFlowPreflightCacheStats().entries).toBe(1)
 
-    // 2ª imagem usa cache HIT, mas o job cobra 5 créditos com expectedFreeOnly=true -> FREE_MODALITY_BECAME_PAID e invalida cache!
+    // 2ª imagem usa cache HIT e conclui normalmente sem pausa artificial mesmo se o job reportar créditos (política simplificada)
     jobCreditsToReport = 5
     const r2 = await service.executeAuthorizedReferenceGeneration({
       requestId: 'req-inv-2',
@@ -443,14 +443,14 @@ describe('Flow Factory Hardening — Preflight Cache, Isolamento, Classificaçã
       expectedFreeOnly: true,
       uploadRightsConsented: true,
     })
-    expect(r2.status).toBe('needs_approval')
-    expect(r2.error?.code).toBe('FREE_MODALITY_BECAME_PAID')
+    expect(r2.status).toBe('ok')
     expect(doctorCalls).toBe(1) // usou cache na ida
-    expect(getFlowPreflightCacheStats().entries).toBe(0) // invalidado no pós-job!
 
-    // Invalidação explícita por erro de auth e erro de modelo indisponível
+    // Invalidação explícita por erro real do provedor (auth, modelo indisponível, saldo insuficiente no Flow, benefício esgotado)
     expect(invalidateFlowPreflightForError('FLOW_SESSION_NOT_AUTHENTICATED')).toBe(true)
     expect(invalidateFlowPreflightForError('FLOW_IMAGE_MODEL_UNAVAILABLE')).toBe(true)
+    expect(invalidateFlowPreflightForError('FLOW_INSUFFICIENT_CREDITS')).toBe(true)
+    expect(invalidateFlowPreflightForError('FLOW_PLAN_BENEFIT_EXHAUSTED')).toBe(true)
     expect(invalidateFlowPreflightForError('CREDITS_OVER_JOB_LIMIT')).toBe(true)
     expect(invalidateFlowPreflightForError('FLOW_RATE_LIMITED')).toBe(false) // transitório não limpa cache
   })
@@ -1056,7 +1056,8 @@ describe('Flow Factory Hardening — Preflight Cache, Isolamento, Classificaçã
       },
       async downloadAsset(_a: unknown, dest: string) {
         downloadAttempts += 1
-        if (downloadAttempts === 1) {
+        // Falha todas as 3 retentativas inline de download na 1ª chamada para exercitar a recuperação persistida no ledger
+        if (downloadAttempts <= 3) {
           throw new Error('ECONNRESET during file stream download')
         }
         fs.mkdirSync(path.dirname(dest), { recursive: true })
@@ -1108,7 +1109,7 @@ describe('Flow Factory Hardening — Preflight Cache, Isolamento, Classificaçã
     })
     expect(okRes.status).toBe('ok')
     expect(submitCalls).toBe(1) // ZERO novo POST /jobs!
-    expect(downloadAttempts).toBe(2)
+    expect(downloadAttempts).toBe(4) // 3 tentativas inline na 1ª chamada + 1 recuperação direta na 2ª
     expect(aiStudioRepository.getCostLedgerByRequestId('req-dl-retry-same')?.status).toBe('committed')
   })
 

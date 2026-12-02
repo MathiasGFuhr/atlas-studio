@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
-import { getDb } from '../db/database'
+import { flushDatabasePersist, getDb } from '../db/database'
 import type {
   AiStudioApproval,
   AiStudioApprovalStatus,
@@ -720,10 +720,10 @@ export const aiStudioRepository = {
           .prepare(
             `SELECT id FROM ai_studio_runs
                WHERE COALESCE(owner_user_id, 'local_default') = ?
-               ORDER BY updated_at DESC`,
+               ORDER BY created_at ASC, id ASC`,
           )
           .all(ownerUserId.trim())
-        : getDb().prepare('SELECT id FROM ai_studio_runs ORDER BY updated_at DESC').all()
+        : getDb().prepare('SELECT id FROM ai_studio_runs ORDER BY created_at ASC, id ASC').all()
     ) as Array<{ id: string }>
     return rows.map((r) => this.getRun(r.id)).filter((r): r is AiStudioRun => Boolean(r))
   },
@@ -907,6 +907,7 @@ export const aiStudioRepository = {
       lastCheckpointStep?: string | null
       agentConversationId?: string | null
       errorMessage?: string | null
+      productionConfig?: AiStudioProductionConfig | null
     },
   ): AiStudioRun | null {
     const current = this.getRun(runId)
@@ -964,6 +965,15 @@ export const aiStudioRepository = {
         )
     } catch {
       /* compatibilidade anterior à v64 */
+    }
+    if (patch.productionConfig !== undefined) {
+      try {
+        getDb()
+          .prepare(`UPDATE ai_studio_runs SET production_config_json = ? WHERE id = ?`)
+          .run(patch.productionConfig ? JSON.stringify(patch.productionConfig) : null, runId)
+      } catch {
+        /* compatibilidade anterior à v70 */
+      }
     }
     getDb().persist()
     return this.getRun(runId)
@@ -1123,6 +1133,132 @@ export const aiStudioRepository = {
         }
       })
       .filter((item): item is CreativeConceptProposal => Boolean(item))
+  },
+
+  setApprovedConceptStatus(runId: string, conceptId: string): void {
+    const db = getDb()
+    const now = new Date().toISOString()
+    db.prepare(
+      `UPDATE ai_studio_concepts
+       SET status = CASE WHEN id = ? THEN 'approved' ELSE 'proposed' END,
+           updated_at = ?
+       WHERE run_id = ? AND status != 'superseded'`,
+    ).run(conceptId, now, runId)
+    flushDatabasePersist()
+  },
+
+  /**
+   * Invalida atomicamente todos os artefatos derivados do conceito anterior ao confirmar troca de conceito:
+   * - Remove Bíblia Visual, grafo de referências, lotes de referências, auditorias de referência,
+   *   storyboard/prompts derivados, mídias de cena e lotes de frames derivados.
+   * - Cancela jobs/filas pendentes remanescentes da execução anterior.
+   * - Preserva integralmente áudio master, letra alinhada, cortes musicais, identidade permanente do artista
+   *   e as propostas de conceito.
+   */
+  invalidateConceptDerivedArtifacts(input: {
+    runId: string
+    ownerUserId?: string
+    previousConceptId: string | null
+    nextConceptId: string
+    reason: string
+  }): {
+    visualBiblesRemoved: number
+    referenceGraphsRemoved: number
+    referenceBatchesRemoved: number
+    scenesRemoved: number
+    sceneAssetsRemoved: number
+    frameBatchesRemoved: number
+    pendingJobsCancelled: number
+  } {
+    const db = getDb()
+    const now = new Date().toISOString()
+
+    const countRows = (table: string): number => {
+      try {
+        const row = db
+          .prepare(`SELECT COUNT(*) AS cnt FROM ${table} WHERE run_id = ?`)
+          .get(input.runId) as { cnt?: number } | undefined
+        return Number(row?.cnt) || 0
+      } catch {
+        return 0
+      }
+    }
+
+    const visualBiblesRemoved = countRows('ai_studio_visual_bibles')
+    const referenceGraphsRemoved = countRows('ai_studio_reference_graphs')
+    const referenceBatchesRemoved = countRows('ai_studio_reference_batches')
+    const scenesRemoved = countRows('ai_studio_scenes')
+    const sceneAssetsRemoved = countRows('ai_studio_scene_assets')
+    const frameBatchesRemoved = countRows('ai_studio_scene_frame_batches')
+
+    db.prepare('DELETE FROM ai_studio_visual_bibles WHERE run_id = ?').run(input.runId)
+    db.prepare('DELETE FROM ai_studio_reference_graphs WHERE run_id = ?').run(input.runId)
+    db.prepare('DELETE FROM ai_studio_reference_batches WHERE run_id = ?').run(input.runId)
+    db.prepare('DELETE FROM ai_studio_generation_reference_audits WHERE run_id = ?').run(input.runId)
+    db.prepare('DELETE FROM ai_studio_scenes WHERE run_id = ?').run(input.runId)
+    db.prepare('DELETE FROM ai_studio_scene_assets WHERE run_id = ?').run(input.runId)
+    db.prepare('DELETE FROM ai_studio_scene_frame_batches WHERE run_id = ?').run(input.runId)
+    try {
+      db.prepare(
+        `DELETE FROM ai_studio_production_queues
+         WHERE run_id = ? AND status IN ('queued', 'waiting_retry')`,
+      ).run(input.runId)
+    } catch {
+      /* tabela opcional em testes isolados */
+    }
+
+    const pendingJobRow = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM ai_studio_async_jobs
+         WHERE run_id = ? AND status IN ('queued', 'running', 'awaiting_provider', 'downloading', 'reconciling')`,
+      )
+      .get(input.runId) as { cnt?: number } | undefined
+    const pendingJobsCancelled = Number(pendingJobRow?.cnt) || 0
+    if (pendingJobsCancelled > 0) {
+      db.prepare(
+        `UPDATE ai_studio_async_jobs
+         SET status = 'cancelled',
+             stage_label = ?,
+             updated_at = ?
+         WHERE run_id = ? AND status IN ('queued', 'running', 'awaiting_provider', 'downloading', 'reconciling')`,
+      ).run(
+        'Invalidado por troca explícita de conceito criativo.',
+        now,
+        input.runId,
+      )
+    }
+
+    db.prepare(
+      `UPDATE ai_studio_concepts
+       SET status = CASE WHEN id = ? THEN 'approved' ELSE 'proposed' END,
+           updated_at = ?
+       WHERE run_id = ? AND status != 'superseded'`,
+    ).run(input.nextConceptId, now, input.runId)
+
+    db.prepare(
+      `UPDATE ai_studio_runs
+       SET approved_concept_id = ?,
+           active_visual_bible_version = NULL,
+           editor_project_id = NULL,
+           status = 'planning',
+           production_state = 'planning',
+           last_checkpoint_step = 'concept_switched_restarting_art_direction',
+           error_message = NULL,
+           updated_at = ?
+       WHERE id = ?`,
+    ).run(input.nextConceptId, now, input.runId)
+
+    flushDatabasePersist()
+
+    return {
+      visualBiblesRemoved,
+      referenceGraphsRemoved,
+      referenceBatchesRemoved,
+      scenesRemoved,
+      sceneAssetsRemoved,
+      frameBatchesRemoved,
+      pendingJobsCancelled,
+    }
   },
 
   listArtistPastConcepts(channelId: string, ownerUserId = 'local_default'): Array<{
@@ -1467,6 +1603,10 @@ export const aiStudioRepository = {
     }).length
 
     let flowCreditsConsumed = 0
+    let flowCreditsConfirmedAtlas = 0
+    let flowCreditsEstimatedAtlas = 0
+    let flowUnattributedBalanceDelta = 0
+    let flowOperationsWithUnknownCost = 0
     let flowCreditsReserved = 0
     let flowUpscaleCredits = 0
     let imagesGeneratedCount = 0
@@ -1487,9 +1627,31 @@ export const aiStudioRepository = {
         ledgerRegenerationsCount += 1
       }
 
+      const rawUnattributed = Number(meta.unattributedBalanceDelta ?? 0)
+      if (Number.isFinite(rawUnattributed) && rawUnattributed > 0) {
+        flowUnattributedBalanceDelta += rawUnattributed
+      }
+
       if (entry.status === 'committed') {
         flowCreditsConsumed += credits
         runpodUsdConsumed += usd
+        const isFlowTool =
+          entry.toolName === 'flow_generate_image' || entry.toolName === 'flow_generate_broll'
+        if (isFlowTool) {
+          const attr = typeof meta.creditAttribution === 'string' ? meta.creditAttribution : null
+          if (attr === 'confirmed_provider') {
+            flowCreditsConfirmedAtlas += Number(meta.confirmedProviderCredits ?? credits)
+          } else if (attr === 'estimated_catalog') {
+            flowCreditsEstimatedAtlas += Number(meta.estimatedCatalogCredits ?? credits)
+          } else if (attr === 'unknown') {
+            flowOperationsWithUnknownCost += 1
+          } else if (typeof meta.jobReportedCredits === 'number' && Number.isFinite(meta.jobReportedCredits)) {
+            flowCreditsConfirmedAtlas += meta.jobReportedCredits
+          } else {
+            // Entradas legadas sem creditAttribution explícito
+            flowCreditsConfirmedAtlas += credits
+          }
+        }
       } else {
         flowCreditsReserved += credits
         runpodUsdReserved += usd
@@ -1524,6 +1686,10 @@ export const aiStudioRepository = {
     return {
       flowBalanceCredits: opts?.flowBalanceCredits ?? null,
       flowCreditsConsumed: Number(flowCreditsConsumed.toFixed(4)),
+      flowCreditsConfirmedAtlas: Number(flowCreditsConfirmedAtlas.toFixed(4)),
+      flowCreditsEstimatedAtlas: Number(flowCreditsEstimatedAtlas.toFixed(4)),
+      flowUnattributedBalanceDelta: Number(flowUnattributedBalanceDelta.toFixed(4)),
+      flowOperationsWithUnknownCost,
       flowCreditsReserved: Number(flowCreditsReserved.toFixed(4)),
       flowUpscaleCredits: Number(flowUpscaleCredits.toFixed(4)),
       imagesGeneratedCount,

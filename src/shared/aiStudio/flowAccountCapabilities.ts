@@ -98,6 +98,10 @@ export interface FlowDiscoveredModalityOption {
   maxCredits: number | null
   /** Diferencia explicitamente custo zero confirmado (`confirmed_free`), custo pago confirmado (`confirmed_paid`) e desconhecido (`unknown`). */
   pricingStatus: FlowModelPricingStatus
+  /** Aviso opcional extraído do rótulo do Google (ex.: Legacy, Deprecated, Preview) sem quebrar o seletor. */
+  notice?: string | null
+  /** Chave canônica estável ignorando sufixos de aviso/descontinuação do Google. */
+  canonicalKey?: string
   description?: string
 }
 
@@ -132,6 +136,10 @@ export interface FlowAccountCapabilitiesSnapshot {
   discoveredLive: boolean
   /** Identificação resumida da conta/perfil FlowPilot conectado. */
   accountLabel: string
+  /** Plano contratado informado pelo Google Flow / FlowPilot (`null` quando não informado; nunca inventado). */
+  planName?: string | null
+  /** Benefícios reais informados pelo provedor (vazio quando não informados). */
+  planBenefits?: string[]
   profileDir: string | null
   /** Assinatura determinística da conta/benefícios para detectar troca de conta ou mudança de benefícios. */
   accountFingerprint: string | null
@@ -192,6 +200,104 @@ export function isLowerPriorityModelName(name: string | null | undefined): boole
 
 export function isOmniModelName(name: string | null | undefined): boolean {
   return /\bomni\b/i.test(String(name ?? ''))
+}
+
+const MODEL_NOTICE_PAREN_RE =
+  /\s*[\(\[]\s*(?:legacy|deprecated[^)\]]*|retiring[^)\]]*|discontinued[^)\]]*|descontinuad[oa][^)\]]*|legado[^)\]]*|new|novo|nova|beta|preview|experimental|recommended|recomendado|default|padr[aã]o|ends?\s+[^)\]]*|until\s+[^)\]]*|at[eé]\s+[^)\]]*|com\s+[aá]udio|with\s+audio)\s*[\)\]]/gi
+
+const MODEL_NOTICE_SEPARATOR_RE =
+  /\s*(?:[·•|]|—|--|\s-\s)\s*(?:legacy|deprecated.*|retiring.*|discontinued.*|descontinuad[oa].*|legado.*|ends?\s+\d.*|until\s+.*|at[eé]\s+\d.*)$/i
+
+/**
+ * Remove avisos/sufixos transitórios que o Google adiciona aos nomes dos modelos no Flow
+ * (ex.: "(Legacy)", "(Deprecated - Mar 2027)", "· Retiring soon", "(New)", "(com áudio)"),
+ * preservando integralmente o nome base, versão e modalidade (ex.: Pro, Lite, Fast, Quality, Lower Priority, Omni).
+ */
+export function stripFlowModelNoticeSuffixes(raw: string | null | undefined): string {
+  let out = String(raw ?? '').trim()
+  if (!out) return ''
+  let prev = ''
+  while (out !== prev) {
+    prev = out
+    out = out.replace(MODEL_NOTICE_PAREN_RE, '').replace(MODEL_NOTICE_SEPARATOR_RE, '').trim()
+  }
+  return out.replace(/\s+/g, ' ').trim()
+}
+
+/** Extrai o texto de aviso/descontinuação presente no nome do modelo (se houver), para exibição informativa. */
+export function extractFlowModelNotice(raw: string | null | undefined): string | null {
+  const original = String(raw ?? '').trim()
+  if (!original) return null
+  const stripped = stripFlowModelNoticeSuffixes(original)
+  if (!stripped || stripped.toLowerCase() === original.toLowerCase()) return null
+  const noticeMatch =
+    /\(([^)]*(?:legacy|deprecated|retiring|discontinued|descontinuad|legado|beta|preview|experimental|new|novo|until|ends|at[eé])[^)]*)\)/i.exec(
+      original,
+    ) ||
+    /\[([^\]]*(?:legacy|deprecated|retiring|discontinued|descontinuad|legado|beta|preview|experimental|new|novo)[^\]]*)\]/i.exec(
+      original,
+    ) ||
+    /(?:[·•|]|—|--|\s-\s)\s*((?:legacy|deprecated|retiring|discontinued|descontinuad|legado|ends|until|at[eé]).*)$/i.exec(
+      original,
+    )
+  return noticeMatch?.[1]?.trim() || null
+}
+
+/**
+ * Chave canônica resiliente a alterações de nomenclatura do Google Flow:
+ * - Normaliza pontuação (`[Lower Priority]` == `(Lower Priority)` == `- Lower Priority`)
+ * - Ignora avisos de ciclo de vida (`Legacy`, `Deprecated`, `Retiring`, `New`, `Beta`, datas)
+ * - Mantém estritamente distintos modelos e modalidades diferentes (`Pro` != `Lite`, `Lower Priority` != padrão).
+ */
+export function canonicalizeFlowModelName(raw: string | null | undefined): string {
+  const stripped = stripFlowModelNoticeSuffixes(raw)
+  if (!stripped) return ''
+  return stripped
+    .toLowerCase()
+    .replace(/[\[\]\(\)]/g, ' ')
+    .replace(/[·•|_—–-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/**
+ * Resolve o modelo escolhido pelo usuário contra os modelos reais retornados pelo provedor,
+ * reconhecendo avisos/sufixos/datas adicionados pelo Google SEM nunca fazer fallback para outro modelo
+ * ou trocar modalidade Lower Priority ↔ padrão.
+ */
+export function matchFlowModelOption<T extends { id: string; label?: string }>(
+  requestedRaw: string | null | undefined,
+  candidates: readonly T[],
+): T | null {
+  const requested = String(requestedRaw ?? '').trim()
+  if (!requested || candidates.length === 0) return null
+
+  const reqExact = normalizeFlowModelKey(requested)
+  const exact = candidates.find(
+    (m) =>
+      normalizeFlowModelKey(m.id) === reqExact ||
+      (m.label ? normalizeFlowModelKey(m.label) === reqExact : false),
+  )
+  if (exact) return exact
+
+  const reqCanonical = canonicalizeFlowModelName(requested)
+  if (!reqCanonical) return null
+  const reqLower = isLowerPriorityModelName(requested)
+  const reqOmni = isOmniModelName(requested)
+
+  return (
+    candidates.find((m) => {
+      const candId = m.id
+      const candLabel = m.label ?? m.id
+      const candLower = isLowerPriorityModelName(candId) || isLowerPriorityModelName(candLabel)
+      const candOmni = isOmniModelName(candId) || isOmniModelName(candLabel)
+      if (candLower !== reqLower || candOmni !== reqOmni) return false
+      return (
+        canonicalizeFlowModelName(candId) === reqCanonical ||
+        canonicalizeFlowModelName(candLabel) === reqCanonical
+      )
+    }) ?? null
+  )
 }
 
 export function parseModelCreditsInfo(credits?: number | Record<string, number> | null): {
@@ -282,7 +388,7 @@ export function resolveVariantCreditQuote(
 }
 
 function describeKnownModel(id: string, kind: 'image' | 'video'): string | undefined {
-  const k = normalizeFlowModelKey(id)
+  const k = canonicalizeFlowModelName(id)
   if (kind === 'image') {
     if (k === 'nano banana pro') {
       return 'Máxima fidelidade facial, detalhes finos, tatuagens e consistência visual.'
@@ -310,14 +416,16 @@ function toDiscoveredModality(
   discoveredLive: boolean,
 ): FlowDiscoveredModalityOption {
   const parsed = parseModelCreditsInfo(raw.credits)
+  const cleanId = raw.id.trim()
+  const cleanLabel = (raw.label || raw.id).trim()
   return {
-    id: raw.id.trim(),
-    label: (raw.label || raw.id).trim(),
+    id: cleanId,
+    label: cleanLabel,
     kind,
     availableInAccount: true,
     discoveredLive,
-    isLowerPriority: isLowerPriorityModelName(raw.id) || isLowerPriorityModelName(raw.label),
-    isOmni: isOmniModelName(raw.id) || isOmniModelName(raw.label),
+    isLowerPriority: isLowerPriorityModelName(cleanId) || isLowerPriorityModelName(cleanLabel),
+    isOmni: isOmniModelName(cleanId) || isOmniModelName(cleanLabel),
     audio: Boolean(raw.audio),
     aspectRatios: [...(raw.aspectRatios ?? [])],
     resolutions: [...(raw.resolutions ?? [])],
@@ -328,7 +436,9 @@ function toDiscoveredModality(
     minCredits: parsed.minCredits,
     maxCredits: parsed.maxCredits,
     pricingStatus: parsed.pricingStatus,
-    description: describeKnownModel(raw.id, kind),
+    notice: extractFlowModelNotice(cleanLabel) ?? extractFlowModelNotice(cleanId),
+    canonicalKey: canonicalizeFlowModelName(cleanId),
+    description: describeKnownModel(cleanId, kind),
   }
 }
 
@@ -431,7 +541,7 @@ export function buildFlowAccountCapabilitiesSnapshot(input: {
     .map((m) => toDiscoveredModality(m, 'image', true))
     .sort((a, b) => {
       const rank = (id: string) => {
-        const k = normalizeFlowModelKey(id)
+        const k = canonicalizeFlowModelName(id)
         if (k === 'nano banana pro') return 1
         if (k === 'nano banana 2.1') return 2
         if (k === 'nano banana 2 lite') return 3
@@ -509,6 +619,29 @@ export function buildFlowAccountCapabilitiesSnapshot(input: {
       input.previousFingerprint !== accountFingerprint,
   )
 
+  const detectedPlanName =
+    [
+      input.doctor?.planName,
+      input.doctor?.plan,
+      input.doctor?.tier,
+      credits?.planName,
+      credits?.plan,
+      credits?.tier,
+    ]
+      .map((v) => (typeof v === 'string' ? v.trim() : ''))
+      .find(Boolean) || null
+
+  const detectedPlanBenefits = [
+    ...new Set(
+      [
+        ...(Array.isArray(input.doctor?.benefits) ? input.doctor.benefits : []),
+        ...(Array.isArray(credits?.benefits) ? credits.benefits : []),
+      ]
+        .map((v) => String(v ?? '').trim())
+        .filter(Boolean),
+    ),
+  ]
+
   return {
     checkedAt,
     lastVerifiedAt: discoveredLive && input.connected && input.authenticated ? checkedAt : null,
@@ -522,6 +655,8 @@ export function buildFlowAccountCapabilitiesSnapshot(input: {
     authenticated: input.authenticated,
     discoveredLive,
     accountLabel,
+    planName: detectedPlanName,
+    planBenefits: detectedPlanBenefits,
     profileDir,
     accountFingerprint,
     accountChangedSinceLastCheck,
@@ -604,8 +739,8 @@ export type StrictVideoModelResolutionResult =
   | {
       ok: true
       model: FlowProviderModelOption
-      quotedCredits: number
-      pricingStatus: 'confirmed_free' | 'confirmed_paid'
+      quotedCredits: number | null
+      pricingStatus: FlowModelPricingStatus
     }
   | {
       ok: false
@@ -621,10 +756,11 @@ export type StrictVideoModelResolutionResult =
     }
 
 /**
- * Resolução ESTRITA (fail-closed) para modelos de vídeo / B-roll do Google Flow:
- * - Nunca faz fallback automático de modalidade gratuita (ex.: Lower Priority) para modalidade paga.
- * - Nunca substitui silenciosamente um modelo indisponível na conta do usuário.
- * - Bloqueia com `PROVIDER_COST_NOT_IDENTIFIED` quando o custo real não pôde ser confirmado.
+ * Resolução fiel do modelo de vídeo / B-roll escolhido pelo usuário contra os modelos reais da conta Google Flow:
+ * - Reconhece alterações de nomenclatura do Google (sufixos Legacy, Deprecated, Preview, datas) sem quebrar o seletor.
+ * - NUNCA faz fallback automático para outro modelo nem troca modalidade Lower Priority por paga silenciosamente.
+ * - Custo desconhecido no catálogo não bloqueia execução (é reportado como `pricingStatus: 'unknown'`);
+ *   o próprio Google Flow controla os limites reais da conta.
  */
 export function resolveStrictVideoModelForAccount(
   requestedModelRaw: string | null | undefined,
@@ -633,6 +769,7 @@ export function resolveStrictVideoModelForAccount(
     durationSec?: number | null
     resolution?: string | null
     expectedFreeOnly?: boolean
+    requireConfirmedCost?: boolean
   },
 ): StrictVideoModelResolutionResult {
   const requestedModel = String(requestedModelRaw ?? '').trim()
@@ -644,9 +781,10 @@ export function resolveStrictVideoModelForAccount(
   if (validCandidates.length === 0) {
     return {
       ok: false,
-      code: isLowerPriorityModelName(requestedModel)
-        ? 'FREE_MODALITY_UNAVAILABLE'
-        : 'FLOW_VIDEO_MODEL_UNAVAILABLE',
+      code:
+        opts?.expectedFreeOnly === true && isLowerPriorityModelName(requestedModel)
+          ? 'FREE_MODALITY_UNAVAILABLE'
+          : 'FLOW_VIDEO_MODEL_UNAVAILABLE',
       requestedModel: requestedModel || '(não selecionado)',
       availableModels: [],
       message:
@@ -656,24 +794,23 @@ export function resolveStrictVideoModelForAccount(
 
   let matched: FlowProviderModelOption | undefined
   if (requestedModel) {
-    const reqKey = normalizeFlowModelKey(requestedModel)
-    matched = validCandidates.find(
-      (m) => normalizeFlowModelKey(m.id) === reqKey || normalizeFlowModelKey(m.label) === reqKey,
-    )
+    matched = matchFlowModelOption(requestedModel, validCandidates) ?? undefined
     if (!matched) {
       const wasLowerPriority = isLowerPriorityModelName(requestedModel)
       return {
         ok: false,
-        code: wasLowerPriority ? 'FREE_MODALITY_UNAVAILABLE' : 'FLOW_VIDEO_MODEL_UNAVAILABLE',
+        code:
+          opts?.expectedFreeOnly === true && wasLowerPriority
+            ? 'FREE_MODALITY_UNAVAILABLE'
+            : 'FLOW_VIDEO_MODEL_UNAVAILABLE',
         requestedModel,
         availableModels: availableNames,
         message: wasLowerPriority
-          ? `A modalidade Lower Priority "${requestedModel}" não está disponível nesta conta Google Flow no momento. Modelos disponíveis na conta: ${availableNames.join(', ')}. O Atlas nunca faz fallback automático de uma modalidade gratuita para uma modalidade paga.`
+          ? `A modalidade Lower Priority "${requestedModel}" não está disponível nesta conta Google Flow no momento. Modelos disponíveis na conta: ${availableNames.join(', ')}. O Atlas nunca faz fallback automático para outra modalidade.`
           : `O modelo de vídeo selecionado "${requestedModel}" não está disponível na sua conta Google Flow. Modelos disponíveis via FlowPilot: ${availableNames.join(', ')}. Selecione um modelo disponível — o Atlas não substitui o modelo automaticamente.`,
       }
     }
   } else {
-    // Sem modelo especificado: escolhe apenas entre os modelos realmente disponíveis na conta (preferindo gratuito confirmado se existir; se esperado gratuito e não houver, bloqueia!)
     const confirmedFree = validCandidates.find(
       (m) => resolveVariantCreditQuote(m.credits, opts) === 0,
     )
@@ -700,33 +837,40 @@ export function resolveStrictVideoModelForAccount(
   }
 
   const quotedCredits = resolveVariantCreditQuote(matched.credits, opts)
-  if (quotedCredits == null || !Number.isFinite(quotedCredits)) {
+  if (opts?.requireConfirmedCost === true && (quotedCredits == null || !Number.isFinite(quotedCredits))) {
     return {
       ok: false,
       code: 'PROVIDER_COST_NOT_IDENTIFIED',
       requestedModel: matched.id,
       availableModels: availableNames,
       quotedCredits: null,
-      message: `Não foi possível confirmar o custo real em créditos do modelo "${matched.id}" na conta Google Flow. Execução bloqueada até confirmação do custo.`,
+      message: `Não foi possível confirmar o custo real em créditos do modelo "${matched.id}" na conta Google Flow.`,
     }
   }
 
-  if (opts?.expectedFreeOnly && quotedCredits > 0) {
+  if (opts?.expectedFreeOnly === true && quotedCredits != null && quotedCredits > 0) {
     return {
       ok: false,
       code: 'FREE_MODALITY_BECAME_PAID',
       requestedModel: matched.id,
       availableModels: availableNames,
       quotedCredits,
-      message: `A modalidade "${matched.id}" não é gratuita nesta conta (custo atual: ${quotedCredits} créditos/geração) — o Atlas nunca troca silenciosamente uma modalidade gratuita por paga. Fila pausada sem consumir créditos.`,
+      message: `A modalidade "${matched.id}" está cobrando ${quotedCredits} créditos/geração nesta conta.`,
     }
   }
+
+  const pricingStatus: FlowModelPricingStatus =
+    quotedCredits === 0
+      ? 'confirmed_free'
+      : quotedCredits != null && quotedCredits > 0
+        ? 'confirmed_paid'
+        : 'unknown'
 
   return {
     ok: true,
     model: matched,
     quotedCredits,
-    pricingStatus: quotedCredits === 0 ? 'confirmed_free' : 'confirmed_paid',
+    pricingStatus,
   }
 }
 
@@ -794,4 +938,29 @@ export function computeProductionCostForecast(input: {
     hasUnknownCost,
     summaryLabel,
   }
+}
+
+/**
+ * Identifica bloqueios financeiros artificiais LEGADOS exclusivos do Google Flow que foram removidos
+ * pela política simplificada ("O Google controla os limites da conta. O usuário escolhe os modelos.").
+ *
+ * IMPORTANTE: JAMAIS corresponde a travas de orçamento USD do RunPod (`BUDGET_LIMIT_REACHED`,
+ * `BUDGET_AUTHORIZATION_REQUIRED`, `BUDGET_USD_EXCEEDED`, `PAID_GPU_AUTHORIZATION_REQUIRED`) nem a
+ * erros reais reportados diretamente pelo Google Flow (`FLOW_INSUFFICIENT_CREDITS`,
+ * `FLOW_PLAN_BENEFIT_EXHAUSTED`, `FLOW_*_MODEL_UNAVAILABLE`, `FLOW_SESSION_NOT_AUTHENTICATED`).
+ */
+export function isLegacyArtificialFlowFinancialBlock(text: string | null | undefined): boolean {
+  const s = (text ?? '').trim()
+  if (!s) return false
+  // Nunca classificar travas de orçamento RunPod/GPU nem erros reais de saldo/benefício do Google Flow
+  if (
+    /\b(BUDGET_LIMIT_REACHED|BUDGET_AUTHORIZATION_REQUIRED|BUDGET_USD_EXCEEDED|BUDGET_COMFY_JOBS_EXCEEDED|PAID_GPU_AUTHORIZATION_REQUIRED|FLOW_INSUFFICIENT_CREDITS|FLOW_PLAN_BENEFIT_EXHAUSTED|FLOW_IMAGE_MODEL_UNAVAILABLE|FLOW_VIDEO_MODEL_UNAVAILABLE|FLOW_SESSION_NOT_AUTHENTICATED)\b/i.test(
+      s,
+    )
+  ) {
+    return false
+  }
+  return /\b(FREE_MODALITY_BECAME_PAID|FREE_MODALITY_UNAVAILABLE|PROVIDER_COST_NOT_IDENTIFIED|PROVIDER_FLOW_BALANCE_INSUFFICIENT|INSUFFICIENT_PROVIDER_BALANCE|VIDEO_UPSCALE_DISABLED|cost_guard_free_became_paid|BUDGET_CREDITS_EXCEEDED|BUDGET_IMAGES_EXCEEDED|BUDGET_VIDEOS_EXCEEDED)\b|passou\s+a\s+cobrar|custo\s+inesperado|Teto\s+de\s+cr[eé]ditos\s+excedido|modalidade\s+gratuita.*cobran/i.test(
+    s,
+  )
 }
