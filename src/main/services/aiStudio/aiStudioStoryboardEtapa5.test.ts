@@ -1406,4 +1406,209 @@ describe('Etapa 5 — Storyboard Cinematográfico, Reconciliação de Contadores
     expect(rec.summaryText).toContain('1 tentativa(s) falha/liberada')
     expect(rec.summaryText).toContain('22 job(s) registrados')
   })
+
+  it('divide arquitetura em atos menores (<= 8 cenas), ativa trackLiveness e rejeita/valida atos incompletos', async () => {
+    const owner = 'user-sb-resilience'
+    const ch = channelRepository.create({ ownerUserId: owner, name: 'Canal SB' })
+    const proj = projectRepository.create({
+      ownerUserId: owner,
+      name: 'Musica 22 Cenas',
+      projectType: 'music',
+      channelId: ch.id,
+      projectFolderPath: path.join(tempRoot, 'proj-22'),
+    })
+    const audioPath = path.join(tempRoot, 'proj-22', 'master.wav')
+    fs.mkdirSync(path.dirname(audioPath), { recursive: true })
+    fs.writeFileSync(audioPath, 'RIFF0000WAVE')
+
+    const cuts = Array.from({ length: 22 }, (_, i) => ({
+      id: `c-${i + 1}`,
+      start: i * 6,
+      end: (i + 1) * 6,
+      label: i % 3 === 0 ? `B-roll ${i + 1}` : `Verso ${i + 1}`,
+      source: 'auto' as const,
+      kind: (i % 3 === 0 ? 'banda' : 'canto') as 'banda' | 'canto',
+    }))
+    const captions = cuts
+      .filter((c) => c.kind === 'canto')
+      .map((c, idx) => ({ start: c.start + 0.3, end: c.end - 0.3, text: `Frase cantada número ${idx + 1}` }))
+    const track = insertTestMusicTrack({
+      id: 'track-22-test',
+      projectId: proj.id,
+      channelId: ch.id,
+      name: 'Musica 22 Cenas.wav',
+      filePath: audioPath,
+      duration: 132,
+      captions,
+      cuts,
+    })
+
+    const run = aiStudioRepository.createRun({
+      ownerUserId: owner,
+      projectId: proj.id,
+      trackId: track.id,
+      requestedFormat: 'hybrid_music_video',
+      aspectRatio: '16:9',
+      language: 'pt-BR',
+      imageModel: 'Nano Banana 2.1',
+    })
+
+    const archCalls: Array<{
+      schemaFile: string
+      trackLiveness?: boolean
+      requestKey?: string
+      segmentCount: number
+      incompleteRejected: boolean
+    }> = []
+
+    const fakeAgy = {
+      async initialize() {
+        return {
+          connected: true,
+          authenticated: true,
+          authState: 'connected' as const,
+          version: '1.5.22',
+          runtimePath: 'agy.exe',
+          message: 'ok',
+          lastCheckedAt: new Date().toISOString(),
+        }
+      },
+      async runAiStudioStructuredStep(opts: {
+        schemaFile: string
+        prompt: string
+        trackLiveness?: boolean
+        requestKey?: string
+        validateResult?: (data: Record<string, unknown>) => { valid: boolean; reason?: string }
+      }) {
+        if (opts.schemaFile.includes('storyboard-architecture')) {
+          const matches = [
+            ...opts.prompt.matchAll(/\[Seg #(\d+)\] edit=([\d.]+)s->([\d.]+)s.*?sugestao=([A-Z_]+)/g),
+          ]
+          const incompleteCheck = opts.validateResult?.({ editingStrategySummary: 'truncado', scenes: [] })
+          archCalls.push({
+            schemaFile: opts.schemaFile,
+            trackLiveness: opts.trackLiveness,
+            requestKey: opts.requestKey,
+            segmentCount: matches.length,
+            incompleteRejected: incompleteCheck?.valid === false,
+          })
+          return {
+            editingStrategySummary: 'Montagem coesa e variada.',
+            scenes: matches.map((m, idx) => ({
+              segmentIndex: Number(m[1]),
+              category: m[4] || 'VOCAL_PERFORMANCE',
+              musicalSection: `Seção ${idx + 1}`,
+              emotionalIntensity: idx % 2 === 0 ? 'intimate' : 'building',
+              participants: ['Daniel de Jesus'],
+              instruments: [],
+              referenceIds: ['ref-01-cantor'],
+              spatialPosition: 'Centro do ambiente',
+              framing: idx % 2 === 0 ? 'Medium Close-Up' : 'Medium Shot',
+              cameraAngle: idx % 2 === 0 ? 'Frontal' : '3/4 Esquerdo',
+              focalLength: idx % 2 === 0 ? '50mm' : '85mm',
+              cameraMotion: 'Dolly suave',
+              bodyMotion: 'Expressão natural',
+              emotionalExpression: 'Entrega emotiva',
+              lighting: 'Luz quente lateral',
+              editorialJustification: 'Sustenta a frase musical.',
+            })),
+          }
+        }
+        const sceneIds = [...opts.prompt.matchAll(/sceneId="([^"]+)"/g)].map((m) => m[1]!)
+        return {
+          prompts: sceneIds.map((sid) => ({
+            sceneId: sid,
+            flowPrompt: `35mm film cinematic photograph of [cantor] performing in warm wooden studio, natural lighting, scene ${sid}.`,
+            ltxPrompt: `Cinematic naturalistic shot inside warm wooden studio with tungsten key light, subtle breathing and authentic singing mouth visibility, stable 50mm lens, preserving face and beard faithfully.`,
+            veoPrompt: `Atmospheric cinematic visual storytelling inside warm wooden room with gentle dust motes and soft golden rim light.`,
+            qcCriteria: ['Preservar iluminação quente', 'Preservar identidade visual'],
+          })),
+        }
+      },
+    } as unknown as AntigravityService
+
+    const refPath = path.join(tempRoot, 'proj-22', 'ref1.png')
+    fs.writeFileSync(refPath, PNG_1X1)
+    const graph: VisualDependencyGraphState = {
+      version: 1,
+      runId: run.id,
+      updatedAt: new Date().toISOString(),
+      nodes: {
+        'ref-01-cantor': {
+          refId: 'ref-01-cantor',
+          entityKey: 'cantor',
+          label: 'Cantor Principal',
+          nodeKind: 'singer_wardrobe',
+          status: 'approved',
+          dependsOnRefIds: [],
+          dependentRefIds: [],
+          dependentSceneIds: [],
+          plannedPrompt: 'Portrait',
+          plannedPromptPtSummary: 'Retrato',
+          plannedModel: 'Nano Banana 2.1',
+          aspectRatio: '16:9',
+          continuityRules: [],
+          currentVersion: 1,
+          currentLocalPath: refPath,
+          currentSha256: crypto.createHash('sha256').update(PNG_1X1).digest('hex'),
+          versionHistory: [],
+          qcHistory: [],
+          lockedByHuman: false,
+          visuallyApprovedByHuman: true,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        } as unknown as VisualDependencyGraphState['nodes'][string],
+      },
+    }
+
+    const svc = new AiStudioStoryboardService(fakeAgy)
+    const out = await svc.generateCompleteStoryboard({
+      ownerUserId: owner,
+      projectId: proj.id,
+      projectName: proj.name,
+      projectFolderPath: path.join(tempRoot, 'proj-22'),
+      run,
+      track,
+      approvedConcept: {
+        id: 'c-1',
+        runId: run.id,
+        title: 'Estúdio Íntimo',
+        format: 'hybrid_music_video',
+        summaryScript: 'Performance intimista com luz quente.',
+        cinematographyLanguage: '35mm anamórfico',
+        artistMovementDirection: 'Natural e contida',
+        editingStrategy: 'Alternância vocal e atmosfera',
+        visualHighlights: [],
+        estimatedCredits: 0,
+        estimatedUsd: 0,
+        createdAt: new Date().toISOString(),
+      } as never,
+      visualBible: {
+        id: 'vb-1',
+        runId: run.id,
+        conceptId: 'c-1',
+        visualConceptSummary: 'Estúdio de madeira quente',
+        geographyAndFloorPlan: 'Sala acústica de madeira',
+        materialsAndPalette: ['madeira', 'âmbar'],
+        lightingDirection: 'Tungstênio quente lateral',
+        plausibleOpticsAndFramings: ['50mm', '85mm'],
+        wardrobeByRole: { cantor: 'Camisa escura' },
+        microphoneSpec: 'Condensador vintage',
+        stagePositionsRule: 'Centro do estúdio',
+        cameraRules: [],
+        continuityRules: [],
+        createdAt: new Date().toISOString(),
+      } as never,
+      artistProfile: null,
+      dependencyGraph: graph,
+    })
+
+    expect(out.scenes).toHaveLength(22)
+    // 22 cenas com archBatchSize = 8 -> 3 atos (8, 8, 6), todos <= 8 cenas e com trackLiveness + validateResult
+    expect(archCalls).toHaveLength(3)
+    expect(archCalls.map((c) => c.segmentCount)).toEqual([8, 8, 6])
+    expect(archCalls.every((c) => c.trackLiveness === true)).toBe(true)
+    expect(archCalls.every((c) => Boolean(c.requestKey?.includes(run.id)))).toBe(true)
+    expect(archCalls.every((c) => c.incompleteRejected === true)).toBe(true)
+  })
 })

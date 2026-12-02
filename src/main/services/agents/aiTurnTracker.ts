@@ -196,29 +196,101 @@ export function isRecoverableAiErrorMessage(text: string): boolean {
   )
 }
 
-export function describeAgyStreamEvent(event: Record<string, unknown>): {
-  conversationId: string | null
-  stepType: string | null
-  stepLabel: string | null
-  isTerminalResult: boolean
-} {
-  const type = typeof event.type === 'string' ? event.type.trim().toLowerCase() : ''
-  const conversationId =
+const AGY_STREAM_EVENT_KINDS = new Set([
+  'init',
+  'step_update',
+  'result',
+  'message',
+  'delta',
+  'error',
+])
+
+function getAgyStreamEventKind(event: Record<string, unknown>): string {
+  if (typeof event.event === 'string' && event.event.trim()) {
+    return event.event.trim().toLowerCase()
+  }
+  if (typeof event.type === 'string' && event.type.trim()) {
+    return event.type.trim().toLowerCase()
+  }
+  return ''
+}
+
+function unwrapAgyStreamPayload(
+  event: Record<string, unknown>,
+  kind: string,
+): Record<string, unknown> {
+  const topConvId =
     typeof event.conversation_id === 'string' && event.conversation_id.trim()
       ? event.conversation_id.trim()
       : typeof event.session_id === 'string' && event.session_id.trim()
         ? event.session_id.trim()
         : null
 
+  const nestedKey =
+    kind === 'result'
+      ? 'result'
+      : kind === 'step_update'
+        ? 'step_update'
+        : kind === 'init'
+          ? 'init'
+          : kind === 'error'
+            ? 'error'
+            : null
+
+  if (nestedKey) {
+    const nested = event[nestedKey]
+    if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
+      const merged: Record<string, unknown> = { ...(nested as Record<string, unknown>) }
+      if (topConvId && typeof merged.conversation_id !== 'string' && typeof merged.session_id !== 'string') {
+        merged.conversation_id = topConvId
+      }
+      if (kind === 'error' && typeof merged.status !== 'string') {
+        merged.status = 'ERROR'
+      }
+      return merged
+    }
+    if (kind === 'error' && typeof nested === 'string' && nested.trim()) {
+      return {
+        ...(topConvId ? { conversation_id: topConvId } : {}),
+        status: 'ERROR',
+        error: nested.trim(),
+      }
+    }
+  }
+
+  return event
+}
+
+export function describeAgyStreamEvent(event: Record<string, unknown>): {
+  conversationId: string | null
+  stepType: string | null
+  stepLabel: string | null
+  isTerminalResult: boolean
+} {
+  const kind = getAgyStreamEventKind(event)
+  const payload = unwrapAgyStreamPayload(event, kind)
+  const conversationId =
+    typeof payload.conversation_id === 'string' && payload.conversation_id.trim()
+      ? payload.conversation_id.trim()
+      : typeof payload.session_id === 'string' && payload.session_id.trim()
+        ? payload.session_id.trim()
+        : typeof event.conversation_id === 'string' && event.conversation_id.trim()
+          ? event.conversation_id.trim()
+          : typeof event.session_id === 'string' && event.session_id.trim()
+            ? event.session_id.trim()
+            : null
+
   const stepType =
-    typeof event.step_type === 'string' && event.step_type.trim()
-      ? event.step_type.trim().toLowerCase()
-      : type || null
+    typeof payload.step_type === 'string' && payload.step_type.trim()
+      ? payload.step_type.trim().toLowerCase()
+      : kind || null
 
   const toolInfo =
-    event.tool_info && typeof event.tool_info === 'object'
-      ? (event.tool_info as Record<string, unknown>)
-      : null
+    payload.tool_info && typeof payload.tool_info === 'object'
+      ? (payload.tool_info as Record<string, unknown>)
+      : event.tool_info && typeof event.tool_info === 'object'
+        ? (event.tool_info as Record<string, unknown>)
+        : null
   const toolName =
     typeof toolInfo?.name === 'string'
       ? toolInfo.name
@@ -242,15 +314,19 @@ export function describeAgyStreamEvent(event: Record<string, unknown>): {
       stepLabel = 'A IA está executando uma etapa de apoio...'
     } else if (/response|message|delta|output|assistant/i.test(stepType)) {
       stepLabel = 'A IA está redigindo a resposta estruturada...'
-    } else if (type === 'init') {
+    } else if (kind === 'init') {
       stepLabel = 'Sessão da IA iniciada — processando solicitação...'
     }
   }
 
   const isTerminalResult =
-    type === 'result' ||
-    (!type &&
-      ('status' in event || 'structured_output' in event || 'response' in event || 'finished_reason' in event))
+    kind === 'result' ||
+    kind === 'error' ||
+    (!kind &&
+      ('status' in payload ||
+        'structured_output' in payload ||
+        'response' in payload ||
+        'finished_reason' in payload))
 
   return {
     conversationId,
@@ -261,8 +337,9 @@ export function describeAgyStreamEvent(event: Record<string, unknown>): {
 }
 
 /**
- * Faz o parse tanto de saída NDJSON (`--output-format stream-json`) quanto de envelope JSON único
- * (`--output-format json`), preservando compatibilidade com todas as versões do `agy` CLI e mocks.
+ * Faz o parse tanto de saída NDJSON (`--output-format stream-json`, suportando o formato real
+ * `{"event":"result","result":{...}}` do `agy` CLI 1.5.22+ e o formato plano `{"type":"result",...}`)
+ * quanto de envelope JSON único (`--output-format json`).
  */
 export function parseAgyStreamOrJsonOutput(stdout: string): ParsedAgyOutput {
   const trimmed = stdout.trim()
@@ -279,27 +356,25 @@ export function parseAgyStreamOrJsonOutput(stdout: string): ParsedAgyOutput {
     }
   }
 
-  // 1. Tenta parse como objeto JSON único (--output-format json)
+  // 1. Tenta parse como objeto JSON único (--output-format json ou 1 evento stream-json)
   if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
     try {
       const single = JSON.parse(trimmed) as Record<string, unknown>
       if (single && typeof single === 'object' && !Array.isArray(single)) {
         const desc = describeAgyStreamEvent(single)
-        const isStreamEvent =
-          typeof single.type === 'string' &&
-          ['init', 'step_update', 'result', 'message', 'delta', 'error'].includes(
-            single.type.toLowerCase(),
-          )
-        const isTerminal = !isStreamEvent || single.type?.toString().toLowerCase() === 'result'
+        const kind = getAgyStreamEventKind(single)
+        const isStreamEvent = Boolean(kind && AGY_STREAM_EVENT_KINDS.has(kind))
+        const isTerminal = !isStreamEvent || kind === 'result' || kind === 'error'
+        const payload = isTerminal ? unwrapAgyStreamPayload(single, kind) : null
         return {
           isStreamFormat: isStreamEvent,
           conversationId: desc.conversationId,
           hasTerminalResult: isTerminal,
-          terminalEnvelope: isTerminal ? (single as ParsedAgyEnvelope) : null,
+          terminalEnvelope: payload ? (payload as ParsedAgyEnvelope) : null,
           eventCount: 1,
           latestStepType: desc.stepType,
           latestStepLabel: desc.stepLabel,
-          accumulatedText: typeof single.response === 'string' ? single.response : '',
+          accumulatedText: payload && typeof payload.response === 'string' ? payload.response : '',
         }
       }
     } catch {
@@ -336,25 +411,28 @@ export function parseAgyStreamOrJsonOutput(stdout: string): ParsedAgyOutput {
     if (!parsed) continue
     eventCount += 1
 
-    const type = typeof parsed.type === 'string' ? parsed.type.trim().toLowerCase() : ''
-    if (type === 'init' || type === 'step_update' || type === 'result' || type === 'delta' || type === 'message') {
+    const kind = getAgyStreamEventKind(parsed)
+    if (kind && AGY_STREAM_EVENT_KINDS.has(kind)) {
       isStreamFormat = true
     }
 
+    const payload = unwrapAgyStreamPayload(parsed, kind)
     const desc = describeAgyStreamEvent(parsed)
     if (desc.conversationId) conversationId = desc.conversationId
     if (desc.stepType) latestStepType = desc.stepType
     if (desc.stepLabel) latestStepLabel = desc.stepLabel
 
-    if (typeof parsed.delta === 'string') {
-      accumulatedText += parsed.delta
-    } else if (typeof parsed.text === 'string' && type !== 'result') {
-      accumulatedText += parsed.text
+    if (typeof payload.text_delta === 'string') {
+      accumulatedText += payload.text_delta
+    } else if (typeof payload.delta === 'string') {
+      accumulatedText += payload.delta
+    } else if (typeof payload.text === 'string' && kind !== 'result') {
+      accumulatedText += payload.text
     }
 
-    if (type === 'result') {
+    if (kind === 'result' || kind === 'error') {
       hasTerminalResult = true
-      terminalEnvelope = parsed as ParsedAgyEnvelope
+      terminalEnvelope = payload as ParsedAgyEnvelope
     } else if (
       !isStreamFormat &&
       ('conversation_id' in parsed ||
