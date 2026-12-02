@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { ExternalLink, Maximize2, X, ZoomIn, ZoomOut } from 'lucide-react'
+import { ExternalLink, FileWarning, ImageOff, Maximize2, X, ZoomIn, ZoomOut } from 'lucide-react'
 import { getAtlasApi } from '../../lib/api'
 
 const imageDataUrlCache = new Map<string, string>()
@@ -14,7 +14,7 @@ export function LocalImageThumb({
   alt,
   className = 'h-32 w-full object-cover rounded-lg',
   thumbWidth,
-  emptyLabel = 'Sem imagem cadastrada',
+  emptyLabel = 'Ainda não gerada',
   onClick,
 }: {
   filePath: string | null | undefined
@@ -49,12 +49,28 @@ export function LocalImageThumb({
     setSrc(toLocalAtlasMediaUrl(filePath, thumbWidth))
   }, [filePath, thumbWidth])
 
-  if (!filePath || failed) {
+  // Visual Renaissance (C5): em miniaturas pequenas (< 96 px) só o ícone aparece — o texto completo fica na dica.
+  if (!filePath) {
     return (
       <div
-        className={`flex items-center justify-center rounded-lg border border-white/10 bg-white/[0.03] px-3 text-center text-xs text-muted ${className}`}
+        title={emptyLabel}
+        className={`@container flex items-center justify-center rounded-lg border border-white/10 bg-white/[0.03] px-1 text-center text-xs text-muted ${className}`}
       >
-        {emptyLabel}
+        <ImageOff aria-hidden className="h-4 w-4 shrink-0 text-muted-2 @min-[96px]:hidden" />
+        <span className="sr-only @min-[96px]:not-sr-only @min-[96px]:px-2">{emptyLabel}</span>
+      </div>
+    )
+  }
+
+  // Visual Renaissance (E2): havia um arquivo registrado e ele não abriu — não é "sem imagem", é arquivo ausente.
+  if (failed) {
+    return (
+      <div
+        title={`Arquivo não encontrado: ${filePath}`}
+        className={`@container flex flex-col items-center justify-center gap-1.5 rounded-lg border border-caution/30 bg-caution-subtle/40 px-1 text-center text-xs font-medium text-caution ${className}`}
+      >
+        <FileWarning aria-hidden className="h-4 w-4 shrink-0" />
+        <span className="sr-only @min-[96px]:not-sr-only @min-[96px]:px-2">Arquivo não encontrado</span>
       </div>
     )
   }

@@ -1,0 +1,199 @@
+{
+ "electron": "37.10.3",
+ "chrome": "138.0.7204.251",
+ "scenes": [
+  {
+   "scene": "02-home-dashboard",
+   "viewport": "1920x1080",
+   "url": "/?first=0&audit=real#/",
+   "shots": [
+    {
+     "file": "fhd/02-home-dashboard.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    },
+    {
+     "file": "fhd/02-home-dashboard-rolagem-meio.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    },
+    {
+     "file": "fhd/02-home-dashboard-rolagem-fim.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T11:31:38.920Z"
+  },
+  {
+   "scene": "10-hub-producoes-grade",
+   "viewport": "1920x1080",
+   "url": "/?first=0&audit=real#/musica/clipe-ia",
+   "shots": [
+    {
+     "file": "fhd/10-hub-producoes-grade.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    },
+    {
+     "file": "fhd/10-hub-producoes-grade-rolagem.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T11:31:38.920Z"
+  },
+  {
+   "scene": "20-ws-visao-geral",
+   "viewport": "1920x1080",
+   "url": "/?first=0&audit=real#/musica/clipe-ia/c9c0fef1-a994-4aae-b99c-e29243f9b2d7",
+   "shots": [
+    {
+     "file": "fhd/20-ws-visao-geral.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    },
+    {
+     "file": "fhd/20-ws-visao-geral-rolagem-meio.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    },
+    {
+     "file": "fhd/20-ws-visao-geral-rolagem-fim.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T11:31:38.920Z"
+  },
+  {
+   "scene": "23-ws-referencias-biblia-visual",
+   "viewport": "1920x1080",
+   "url": "/?first=0&audit=real#/musica/clipe-ia/c9c0fef1-a994-4aae-b99c-e29243f9b2d7",
+   "shots": [
+    {
+     "file": "fhd/23-ws-referencias-biblia-visual.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    },
+    {
+     "file": "fhd/23-ws-referencias-rolagem.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T11:31:38.920Z"
+  },
+  {
+   "scene": "24-ws-storyboard",
+   "viewport": "1920x1080",
+   "url": "/?first=0&audit=real#/musica/clipe-ia/c9c0fef1-a994-4aae-b99c-e29243f9b2d7",
+   "shots": [
+    {
+     "file": "fhd/24-ws-storyboard.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    },
+    {
+     "file": "fhd/24-ws-storyboard-rolagem.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T11:31:38.920Z"
+  },
+  {
+   "scene": "25-ws-producao-midia",
+   "viewport": "1920x1080",
+   "url": "/?first=0&audit=real#/musica/clipe-ia/c9c0fef1-a994-4aae-b99c-e29243f9b2d7",
+   "shots": [
+    {
+     "file": "fhd/25-ws-producao-midia.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    },
+    {
+     "file": "fhd/25-ws-producao-midia-rolagem.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T11:31:38.920Z"
+  },
+  {
+   "scene": "30-ws2-primeiro-choro-referencias",
+   "viewport": "1920x1080",
+   "url": "/?first=0&audit=real#/musica/clipe-ia/2fcdf625-6be3-43f0-85e0-28d05f4228d8",
+   "shots": [
+    {
+     "file": "fhd/30-ws2-primeiro-choro-referencias.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T11:31:38.920Z"
+  },
+  {
+   "scene": "30-ws2-primeiro-choro-visao-geral",
+   "viewport": "1920x1080",
+   "url": "/?first=0&audit=real#/musica/clipe-ia/2fcdf625-6be3-43f0-85e0-28d05f4228d8",
+   "shots": [
+    {
+     "file": "fhd/30-ws2-primeiro-choro-visao-geral.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T11:31:38.920Z"
+  }
+ ],
+ "orphans": []
+}

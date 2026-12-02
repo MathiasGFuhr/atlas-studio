@@ -103,7 +103,7 @@ const SCENES = [
   { name: '29-ws-carregando', query: 'audit=loading', hash: ws(RUN.morte), steps: [{ wait: 1500 }, { waitText: 'Abrindo a produção' }] },
   { name: '29-ws-erro-carregar', query: 'audit=error', hash: ws(RUN.morte), steps: [{ wait: 2000 }, { waitText: 'Não foi possível abrir' }] },
   { name: '30-ws2-primeiro-choro-visao-geral', hash: ws(RUN.choro), steps: [{ wait: 3000 }] },
-  { name: '30-ws2-primeiro-choro-referencias', hash: ws(RUN.choro), steps: [{ wait: 2500 }, ...mod('Referências Visuais')] },
+  { name: '30-ws2-primeiro-choro-referencias', hash: ws(RUN.choro), steps: [{ wait: 2500 }, { waitText: 'O Primeiro Choro do Rei' }, ...mod('Referências Visuais')] },
 
   // Demais áreas
   { name: '40-musica-projetos', hash: '#/musica', steps: [{ wait: 2000 }] },

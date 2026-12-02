@@ -1,7 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import {
   AlertTriangle,
-  ArrowRight,
   CheckCircle2,
   Download,
   Image as ImageIcon,
@@ -332,17 +331,10 @@ export function StudioUnifiedBrollBatchPanel({
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
+            {/* Visual Renaissance H1: nome da tarefa em linguagem de produção; a cadeia técnica foi para "Detalhes técnicos". */}
             <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-text">
               <Video className="h-3.5 w-3.5 text-accent" />
-              Filas independentes · Imagens
-              <ArrowRight className="h-3 w-3 text-muted-2" />
-              QC
-              <ArrowRight className="h-3 w-3 text-muted-2" />
-              Veo
-              <ArrowRight className="h-3 w-3 text-muted-2" />
-              Download
-              <ArrowRight className="h-3 w-3 text-muted-2" />
-              LTX-2.3
+              Geração automática das cenas
             </span>
             <StudioStatusBadge
               compact
@@ -350,23 +342,18 @@ export function StudioUnifiedBrollBatchPanel({
               tone={statusMeta.tone}
               pulsing={isRunning}
             />
-            {batch?.providerMaxConcurrency ? (
-              <span className="text-[11px] text-muted-2">
-                · FlowPilot: {batch.providerMaxConcurrency} sessão ativa · QC/Downloads/LTX paralelos
-              </span>
-            ) : null}
           </div>
           <p
             className="mt-1 truncate text-[11px] text-muted"
             title={
               batch?.currentStageLabel
                 ? formatAiStudioUserFacingError(batch.currentStageLabel, batch.currentStageLabel)
-                : 'Filas separadas permitem gerar imagens, avaliar qualidade (QC), monitorar vídeos Veo, baixar arquivos e preparar LTX-2.3 sem travar a produção.'
+                : 'Cada etapa anda sozinha: uma cena esperando não trava as outras.'
             }
           >
             {batch?.currentStageLabel
               ? formatAiStudioUserFacingError(batch.currentStageLabel, batch.currentStageLabel)
-              : `1 clique dispara filas independentes: frames pendentes, QC paralelo, vídeos Veo (${totalBroll} B-roll), downloads com Watchdog e preparo LTX-2.3.`}
+              : `Um clique gera os quadros que faltam, confere a qualidade, cria os vídeos das ${totalBroll} cenas narrativas e prepara as performances.`}
           </p>
           {batch?.status === 'paused' && batch.nextAutoResumeAt ? (
             <p className="mt-1 text-[11px] font-medium text-warning">
@@ -519,6 +506,21 @@ export function StudioUnifiedBrollBatchPanel({
         })}
       </div>
 
+      {/* Visual Renaissance H1: acompanhamento de trabalhos remotos fica recolhido em "Detalhes técnicos". */}
+      {watchdogJobs.length > 0 || reconcilingJobs.length > 0 || batch?.providerMaxConcurrency ? (
+      <details data-testid="technical-queue-details" className="group mt-2.5 rounded-lg border border-border-soft bg-surface/40 px-3 py-2">
+        <summary className="cursor-pointer select-none text-[11px] font-medium text-muted hover:text-text">
+          Detalhes técnicos
+          {watchdogJobs.length + reconcilingJobs.length > 0
+            ? ` · ${watchdogJobs.length + reconcilingJobs.length} trabalho(s) remoto(s) acompanhado(s)`
+            : ''}
+        </summary>
+        <p className="mt-2 text-[11px] text-muted-2">
+          Cadeia: Imagens → QC → Veo → Download → LTX-2.3
+          {batch?.providerMaxConcurrency
+            ? ` · FlowPilot: ${batch.providerMaxConcurrency} sessão ativa · QC/Downloads/LTX paralelos`
+            : ''}
+        </p>
       {/* Monitoramento remoto Watchdog (jobs ativos no Veo / Google Flow sem duplicação) */}
       {watchdogJobs.length > 0 ? (
         <div
@@ -611,6 +613,8 @@ export function StudioUnifiedBrollBatchPanel({
           </div>
         </div>
       ) : null}
+      </details>
+      ) : null}
 
       {/* Rodapé compacto: métricas operacionais + tempo + consumo real */}
       <div className="mt-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-border-soft/80 pt-2 text-[11px] text-muted">
@@ -624,7 +628,7 @@ export function StudioUnifiedBrollBatchPanel({
           </span>
           {totalBroll > 0 ? (
             <span>
-              B-roll Veo:{' '}
+              Cenas narrativas:{' '}
               <strong className="tabular-nums text-success">
                 {brollVideosCompleted}/{totalBroll}
               </strong>{' '}
@@ -633,7 +637,7 @@ export function StudioUnifiedBrollBatchPanel({
           ) : null}
           {(batch?.recoveredJobsCount ?? 0) > 0 ? (
             <span className="text-accent">
-              Watchdog recuperou <strong>{batch?.recoveredJobsCount}</strong> job(s)
+              <strong>{batch?.recoveredJobsCount}</strong> vídeo(s) recuperado(s) automaticamente
             </span>
           ) : null}
           {batch?.status === 'completed' ? (

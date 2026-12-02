@@ -1,0 +1,673 @@
+{
+ "electron": "37.10.3",
+ "chrome": "138.0.7204.251",
+ "scenes": [
+  {
+   "scene": "02-home-dashboard",
+   "viewport": "1366x768",
+   "url": "/?first=0&audit=real#/",
+   "shots": [
+    {
+     "file": "hd/02-home-dashboard.jpg",
+     "size": {
+      "width": 1366,
+      "height": 768
+     }
+    },
+    {
+     "file": "hd/02-home-dashboard-rolagem-meio.jpg",
+     "size": {
+      "width": 1366,
+      "height": 768
+     }
+    },
+    {
+     "file": "hd/02-home-dashboard-rolagem-fim.jpg",
+     "size": {
+      "width": 1366,
+      "height": 768
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T11:53:02.741Z"
+  },
+  {
+   "scene": "02-home-dashboard",
+   "viewport": "1920x1080",
+   "url": "/?first=0&audit=real#/",
+   "shots": [
+    {
+     "file": "fhd/02-home-dashboard.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    },
+    {
+     "file": "fhd/02-home-dashboard-rolagem-meio.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    },
+    {
+     "file": "fhd/02-home-dashboard-rolagem-fim.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T11:53:02.741Z"
+  },
+  {
+   "scene": "02-home-dashboard",
+   "viewport": "2560x1440",
+   "url": "/?first=0&audit=real#/",
+   "shots": [
+    {
+     "file": "qhd/02-home-dashboard.jpg",
+     "size": {
+      "width": 2560,
+      "height": 1440
+     }
+    },
+    {
+     "file": "qhd/02-home-dashboard-rolagem-meio.jpg",
+     "size": {
+      "width": 2560,
+      "height": 1440
+     }
+    },
+    {
+     "file": "qhd/02-home-dashboard-rolagem-fim.jpg",
+     "size": {
+      "width": 2560,
+      "height": 1440
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T11:53:02.741Z"
+  },
+  {
+   "scene": "02-home-dashboard",
+   "viewport": "3840x2160",
+   "url": "/?first=0&audit=real#/",
+   "shots": [
+    {
+     "file": "uhd/02-home-dashboard.jpg",
+     "size": {
+      "width": 3840,
+      "height": 2160
+     }
+    },
+    {
+     "file": "uhd/02-home-dashboard-rolagem-meio.jpg",
+     "size": {
+      "width": 3840,
+      "height": 2160
+     }
+    },
+    {
+     "file": "uhd/02-home-dashboard-rolagem-fim.jpg",
+     "size": {
+      "width": 3840,
+      "height": 2160
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T11:53:02.741Z"
+  },
+  {
+   "scene": "10-hub-producoes-grade",
+   "viewport": "1366x768",
+   "url": "/?first=0&audit=real#/musica/clipe-ia",
+   "shots": [
+    {
+     "file": "hd/10-hub-producoes-grade.jpg",
+     "size": {
+      "width": 1366,
+      "height": 768
+     }
+    },
+    {
+     "file": "hd/10-hub-producoes-grade-rolagem.jpg",
+     "size": {
+      "width": 1366,
+      "height": 768
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T11:54:15.613Z"
+  },
+  {
+   "scene": "10-hub-producoes-grade",
+   "viewport": "1920x1080",
+   "url": "/?first=0&audit=real#/musica/clipe-ia",
+   "shots": [
+    {
+     "file": "fhd/10-hub-producoes-grade.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    },
+    {
+     "file": "fhd/10-hub-producoes-grade-rolagem.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T11:54:15.613Z"
+  },
+  {
+   "scene": "10-hub-producoes-grade",
+   "viewport": "2560x1440",
+   "url": "/?first=0&audit=real#/musica/clipe-ia",
+   "shots": [
+    {
+     "file": "qhd/10-hub-producoes-grade.jpg",
+     "size": {
+      "width": 2560,
+      "height": 1440
+     }
+    },
+    {
+     "file": "qhd/10-hub-producoes-grade-rolagem.jpg",
+     "size": {
+      "width": 2560,
+      "height": 1440
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T11:54:15.613Z"
+  },
+  {
+   "scene": "10-hub-producoes-grade",
+   "viewport": "3840x2160",
+   "url": "/?first=0&audit=real#/musica/clipe-ia",
+   "shots": [
+    {
+     "file": "uhd/10-hub-producoes-grade.jpg",
+     "size": {
+      "width": 3840,
+      "height": 2160
+     }
+    },
+    {
+     "file": "uhd/10-hub-producoes-grade-rolagem.jpg",
+     "size": {
+      "width": 3840,
+      "height": 2160
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T11:54:15.613Z"
+  },
+  {
+   "scene": "20-ws-visao-geral",
+   "viewport": "1366x768",
+   "url": "/?first=0&audit=real#/musica/clipe-ia/c9c0fef1-a994-4aae-b99c-e29243f9b2d7",
+   "shots": [
+    {
+     "file": "hd/20-ws-visao-geral.jpg",
+     "size": {
+      "width": 1366,
+      "height": 768
+     }
+    },
+    {
+     "file": "hd/20-ws-visao-geral-rolagem-meio.jpg",
+     "size": {
+      "width": 1366,
+      "height": 768
+     }
+    },
+    {
+     "file": "hd/20-ws-visao-geral-rolagem-fim.jpg",
+     "size": {
+      "width": 1366,
+      "height": 768
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T11:54:15.613Z"
+  },
+  {
+   "scene": "20-ws-visao-geral",
+   "viewport": "1920x1080",
+   "url": "/?first=0&audit=real#/musica/clipe-ia/c9c0fef1-a994-4aae-b99c-e29243f9b2d7",
+   "shots": [
+    {
+     "file": "fhd/20-ws-visao-geral.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    },
+    {
+     "file": "fhd/20-ws-visao-geral-rolagem-meio.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    },
+    {
+     "file": "fhd/20-ws-visao-geral-rolagem-fim.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T11:56:17.945Z"
+  },
+  {
+   "scene": "20-ws-visao-geral",
+   "viewport": "2560x1440",
+   "url": "/?first=0&audit=real#/musica/clipe-ia/c9c0fef1-a994-4aae-b99c-e29243f9b2d7",
+   "shots": [
+    {
+     "file": "qhd/20-ws-visao-geral.jpg",
+     "size": {
+      "width": 2560,
+      "height": 1440
+     }
+    },
+    {
+     "file": "qhd/20-ws-visao-geral-rolagem-meio.jpg",
+     "size": {
+      "width": 2560,
+      "height": 1440
+     }
+    },
+    {
+     "file": "qhd/20-ws-visao-geral-rolagem-fim.jpg",
+     "size": {
+      "width": 2560,
+      "height": 1440
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T11:54:15.613Z"
+  },
+  {
+   "scene": "20-ws-visao-geral",
+   "viewport": "3840x2160",
+   "url": "/?first=0&audit=real#/musica/clipe-ia/c9c0fef1-a994-4aae-b99c-e29243f9b2d7",
+   "shots": [
+    {
+     "file": "uhd/20-ws-visao-geral.jpg",
+     "size": {
+      "width": 3840,
+      "height": 2160
+     }
+    },
+    {
+     "file": "uhd/20-ws-visao-geral-rolagem-meio.jpg",
+     "size": {
+      "width": 3840,
+      "height": 2160
+     }
+    },
+    {
+     "file": "uhd/20-ws-visao-geral-rolagem-fim.jpg",
+     "size": {
+      "width": 3840,
+      "height": 2160
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T11:54:15.613Z"
+  },
+  {
+   "scene": "23-ws-referencias-biblia-visual",
+   "viewport": "1366x768",
+   "url": "/?first=0&audit=real#/musica/clipe-ia/c9c0fef1-a994-4aae-b99c-e29243f9b2d7",
+   "shots": [
+    {
+     "file": "hd/23-ws-referencias-biblia-visual.jpg",
+     "size": {
+      "width": 1366,
+      "height": 768
+     }
+    },
+    {
+     "file": "hd/23-ws-referencias-rolagem.jpg",
+     "size": {
+      "width": 1366,
+      "height": 768
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T11:54:15.613Z"
+  },
+  {
+   "scene": "23-ws-referencias-biblia-visual",
+   "viewport": "1920x1080",
+   "url": "/?first=0&audit=real#/musica/clipe-ia/c9c0fef1-a994-4aae-b99c-e29243f9b2d7",
+   "shots": [
+    {
+     "file": "fhd/23-ws-referencias-biblia-visual.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    },
+    {
+     "file": "fhd/23-ws-referencias-rolagem.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T11:56:17.945Z"
+  },
+  {
+   "scene": "23-ws-referencias-biblia-visual",
+   "viewport": "2560x1440",
+   "url": "/?first=0&audit=real#/musica/clipe-ia/c9c0fef1-a994-4aae-b99c-e29243f9b2d7",
+   "shots": [
+    {
+     "file": "qhd/23-ws-referencias-biblia-visual.jpg",
+     "size": {
+      "width": 2560,
+      "height": 1440
+     }
+    },
+    {
+     "file": "qhd/23-ws-referencias-rolagem.jpg",
+     "size": {
+      "width": 2560,
+      "height": 1440
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T11:54:15.613Z"
+  },
+  {
+   "scene": "23-ws-referencias-biblia-visual",
+   "viewport": "3840x2160",
+   "url": "/?first=0&audit=real#/musica/clipe-ia/c9c0fef1-a994-4aae-b99c-e29243f9b2d7",
+   "shots": [
+    {
+     "file": "uhd/23-ws-referencias-biblia-visual.jpg",
+     "size": {
+      "width": 3840,
+      "height": 2160
+     }
+    },
+    {
+     "file": "uhd/23-ws-referencias-rolagem.jpg",
+     "size": {
+      "width": 3840,
+      "height": 2160
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T11:54:15.613Z"
+  },
+  {
+   "scene": "24-ws-storyboard",
+   "viewport": "1366x768",
+   "url": "/?first=0&audit=real#/musica/clipe-ia/c9c0fef1-a994-4aae-b99c-e29243f9b2d7",
+   "shots": [
+    {
+     "file": "hd/24-ws-storyboard.jpg",
+     "size": {
+      "width": 1366,
+      "height": 768
+     }
+    },
+    {
+     "file": "hd/24-ws-storyboard-rolagem.jpg",
+     "size": {
+      "width": 1366,
+      "height": 768
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T11:54:15.613Z"
+  },
+  {
+   "scene": "24-ws-storyboard",
+   "viewport": "1920x1080",
+   "url": "/?first=0&audit=real#/musica/clipe-ia/c9c0fef1-a994-4aae-b99c-e29243f9b2d7",
+   "shots": [
+    {
+     "file": "fhd/24-ws-storyboard.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    },
+    {
+     "file": "fhd/24-ws-storyboard-rolagem.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T11:54:15.613Z"
+  },
+  {
+   "scene": "24-ws-storyboard",
+   "viewport": "2560x1440",
+   "url": "/?first=0&audit=real#/musica/clipe-ia/c9c0fef1-a994-4aae-b99c-e29243f9b2d7",
+   "shots": [
+    {
+     "file": "qhd/24-ws-storyboard.jpg",
+     "size": {
+      "width": 2560,
+      "height": 1440
+     }
+    },
+    {
+     "file": "qhd/24-ws-storyboard-rolagem.jpg",
+     "size": {
+      "width": 2560,
+      "height": 1440
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T11:54:15.613Z"
+  },
+  {
+   "scene": "24-ws-storyboard",
+   "viewport": "3840x2160",
+   "url": "/?first=0&audit=real#/musica/clipe-ia/c9c0fef1-a994-4aae-b99c-e29243f9b2d7",
+   "shots": [
+    {
+     "file": "uhd/24-ws-storyboard.jpg",
+     "size": {
+      "width": 3840,
+      "height": 2160
+     }
+    },
+    {
+     "file": "uhd/24-ws-storyboard-rolagem.jpg",
+     "size": {
+      "width": 3840,
+      "height": 2160
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T11:54:15.613Z"
+  },
+  {
+   "scene": "25-ws-producao-midia",
+   "viewport": "1366x768",
+   "url": "/?first=0&audit=real#/musica/clipe-ia/c9c0fef1-a994-4aae-b99c-e29243f9b2d7",
+   "shots": [
+    {
+     "file": "hd/25-ws-producao-midia.jpg",
+     "size": {
+      "width": 1366,
+      "height": 768
+     }
+    },
+    {
+     "file": "hd/25-ws-producao-midia-rolagem.jpg",
+     "size": {
+      "width": 1366,
+      "height": 768
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T11:53:02.741Z"
+  },
+  {
+   "scene": "25-ws-producao-midia",
+   "viewport": "1920x1080",
+   "url": "/?first=0&audit=real#/musica/clipe-ia/c9c0fef1-a994-4aae-b99c-e29243f9b2d7",
+   "shots": [
+    {
+     "file": "fhd/25-ws-producao-midia.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    },
+    {
+     "file": "fhd/25-ws-producao-midia-rolagem.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T11:53:02.741Z"
+  },
+  {
+   "scene": "25-ws-producao-midia",
+   "viewport": "2560x1440",
+   "url": "/?first=0&audit=real#/musica/clipe-ia/c9c0fef1-a994-4aae-b99c-e29243f9b2d7",
+   "shots": [
+    {
+     "file": "qhd/25-ws-producao-midia.jpg",
+     "size": {
+      "width": 2560,
+      "height": 1440
+     }
+    },
+    {
+     "file": "qhd/25-ws-producao-midia-rolagem.jpg",
+     "size": {
+      "width": 2560,
+      "height": 1440
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T11:53:02.741Z"
+  },
+  {
+   "scene": "25-ws-producao-midia",
+   "viewport": "3840x2160",
+   "url": "/?first=0&audit=real#/musica/clipe-ia/c9c0fef1-a994-4aae-b99c-e29243f9b2d7",
+   "shots": [
+    {
+     "file": "uhd/25-ws-producao-midia.jpg",
+     "size": {
+      "width": 3840,
+      "height": 2160
+     }
+    },
+    {
+     "file": "uhd/25-ws-producao-midia-rolagem.jpg",
+     "size": {
+      "width": 3840,
+      "height": 2160
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T11:53:02.741Z"
+  },
+  {
+   "scene": "30-ws2-primeiro-choro-referencias",
+   "viewport": "1920x1080",
+   "url": "/?first=0&audit=real#/musica/clipe-ia/2fcdf625-6be3-43f0-85e0-28d05f4228d8",
+   "shots": [
+    {
+     "file": "fhd/30-ws2-primeiro-choro-referencias.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T11:53:02.741Z"
+  },
+  {
+   "scene": "30-ws2-primeiro-choro-visao-geral",
+   "viewport": "1920x1080",
+   "url": "/?first=0&audit=real#/musica/clipe-ia/2fcdf625-6be3-43f0-85e0-28d05f4228d8",
+   "shots": [
+    {
+     "file": "fhd/30-ws2-primeiro-choro-visao-geral.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T11:53:02.741Z"
+  }
+ ],
+ "orphans": []
+}

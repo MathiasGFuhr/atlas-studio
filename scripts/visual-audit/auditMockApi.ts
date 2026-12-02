@@ -128,6 +128,8 @@ function firstRun(): boolean {
       const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
       localStorage.setItem('atlas.premiere.v2.0', '1')
       localStorage.setItem('atlas.welcomeShown', today)
+      // Abertura cinematográfica "A Primeira Nota" (src/renderer/lib/firstExperience.ts), conta simulada "mock-author"
+      localStorage.setItem('atlas.firstExperience.v1:mock-author', new Date().toISOString())
     }
     return on
   } catch {

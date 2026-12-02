@@ -542,6 +542,12 @@ describe('studioDomain — traduções, progresso e filtros do Clipe com IA', ()
     expect(live.headline).toContain('V01')
     expect(live.detail).toContain('1 de 2')
 
+    // Visual Renaissance H3: pausa do usuário vence o lote ainda marcado como "running" (sem "45 %" fantasma).
+    const pausedLive = translateLiveActivity({ ...snap, run: { ...snap.run, productionState: 'paused' } })
+    expect(pausedLive.isActive).toBe(false)
+    expect(pausedLive.headline).toBe('Produção pausada pelo usuário.')
+    expect(pausedLive.targetModule).toBe('production')
+
     const progress = computeProductionProgress(snap)
     const framesStep = progress.stages.find((s) => s.id === 'frames')
     expect(framesStep?.status).toBe('in_progress')

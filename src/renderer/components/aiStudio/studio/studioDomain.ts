@@ -1097,6 +1097,17 @@ export interface LiveActivitySummary {
   targetModule: StudioModuleId
 }
 
+function pausedLiveActivity(): LiveActivitySummary {
+  return {
+    headline: 'Produção pausada pelo usuário.',
+    detail: 'Os arquivos e o progresso foram preservados. Você pode retomar a qualquer momento.',
+    isActive: false,
+    tone: 'warning',
+    nextActionLabel: 'Abrir central de produção',
+    targetModule: 'production',
+  }
+}
+
 export function translateLiveActivity(snapshot: AiStudioIpcWorkspaceSnapshot): LiveActivitySummary {
   const batch = snapshot.referenceBatch
   const nodes = Object.values(snapshot.dependencyGraph?.graph.nodes ?? {})
@@ -1170,6 +1181,10 @@ export function translateLiveActivity(snapshot: AiStudioIpcWorkspaceSnapshot): L
       targetModule: 'editing',
     }
   }
+
+  // Pausa do usuário vence lotes e itens remanescentes (Visual Renaissance H3: antes a tela dizia "Pausada" e
+  // "Atividade em andamento · Gerando referência B05 · 45 %" ao mesmo tempo). Operações de estágio acima seguem valendo.
+  if (snapshot.run.productionState === 'paused') return pausedLiveActivity()
 
   // 1. Active Storyboard planning
   if (snapshot.storyboardPlanning?.active) {
@@ -1377,17 +1392,6 @@ export function translateLiveActivity(snapshot: AiStudioIpcWorkspaceSnapshot): L
       isActive: false,
       tone: 'warning',
       nextActionLabel: 'Autorizar orçamento',
-      targetModule: 'production',
-    }
-  }
-
-  if (snapshot.run.productionState === 'paused') {
-    return {
-      headline: 'Produção pausada pelo usuário.',
-      detail: 'Os arquivos e o progresso foram preservados. Você pode retomar a qualquer momento.',
-      isActive: false,
-      tone: 'warning',
-      nextActionLabel: 'Abrir central de produção',
       targetModule: 'production',
     }
   }

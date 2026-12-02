@@ -659,9 +659,16 @@ export function StudioMediaProductionModule({
           </div>
         </div>
 
-        {/* Opções de execução GPU / Download */}
-        <div className="mt-3.5 flex flex-wrap items-center justify-between gap-3 border-t border-border-soft pt-3 text-xs">
-          <div className="flex flex-wrap items-center gap-4">
+        {/* Opções de execução GPU / Download — Visual Renaissance H1: infraestrutura recolhida em "Opções avançadas";
+            o resumo mostra as escolhas atuais e a ação principal continua visível. */}
+        <div className="mt-3.5 flex flex-wrap items-start justify-between gap-3 border-t border-border-soft pt-3 text-xs">
+          <details data-testid="production-advanced-options" className="min-w-0 flex-1">
+            <summary className="cursor-pointer select-none py-1 text-[11px] font-medium text-muted hover:text-text">
+              Opções avançadas · {activeLtxPreset === 'ltx-2.3' ? 'LTX-2.3 Original' : 'LTX-2.3 HQ-A'} · download{' '}
+              {downloadQuality === 'original' ? '720p original' : downloadQuality === '1080p' ? '1080p' : '4K'}
+              {allowTempPod ? ' · GPU temporária permitida' : ''}
+            </summary>
+          <div className="mt-3 flex flex-wrap items-center gap-4">
             <label className="flex cursor-pointer items-center gap-2 text-muted hover:text-text">
               <input
                 type="checkbox"
@@ -702,7 +709,21 @@ export function StudioMediaProductionModule({
                 <option value="ltx-2.3">LTX-2.3 Original (1280×704)</option>
               </select>
             </label>
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] text-muted">Download B-roll:</span>
+              <select
+                aria-label="Qualidade de download B-roll"
+                value={downloadQuality}
+                onChange={(e) => setDownloadQuality(e.target.value as 'original' | '1080p' | '4k')}
+                className="h-7 rounded-md border border-border-soft bg-input px-2 text-[11px] text-text"
+              >
+                <option value="original">720p Original (0 créd. upscale)</option>
+                <option value="1080p">1080p (Upscale pago)</option>
+                <option value="4k">4K (Upscale pago)</option>
+              </select>
+            </div>
           </div>
+          </details>
           <StudioButton
             variant="primary"
             size="xs"
@@ -713,20 +734,6 @@ export function StudioMediaProductionModule({
             <Cpu className="h-3 w-3" />
             Gerar todas as performances
           </StudioButton>
-
-          <div className="flex items-center gap-2">
-            <span className="text-[11px] text-muted">Download B-roll:</span>
-            <select
-              aria-label="Qualidade de download B-roll"
-              value={downloadQuality}
-              onChange={(e) => setDownloadQuality(e.target.value as 'original' | '1080p' | '4k')}
-              className="h-7 rounded-md border border-border-soft bg-input px-2 text-[11px] text-text"
-            >
-              <option value="original">720p Original (0 créd. upscale)</option>
-              <option value="1080p">1080p (Upscale pago)</option>
-              <option value="4k">4K (Upscale pago)</option>
-            </select>
-          </div>
         </div>
 
         {/* Painel unificado da cadeia completa: Frame B-roll → QC → Vídeo B-roll */}
