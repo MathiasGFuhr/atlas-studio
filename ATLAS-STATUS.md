@@ -2,6 +2,13 @@
 
 Atualizado: 2026-12-01 ~16:15 UTC · **branch do Beta unificado `integ/beta-unified` (worktree `C:\Projetos\AtlasStudio-wt-unified`)** · baseline protegida: tag `baseline-2026-11-30` (objeto da tag `503c4cf` → commit `ca3e93e`) · backup E0: `C:\AtlasBackups\E0-2026-11-30`
 
+## Visual Renaissance — Etapa 1: auditoria visual — CONCLUÍDA, aguarda aprovação (02/12, local, sem push)
+- Branch `feat/atlas-visual-renaissance` (worktree `C:\Projetos\AtlasStudio-wt-renaissance`), base `integ/beta-unified` @ `6585cf6`. Nenhuma tela de produto alterada.
+- Documento: `docs/visual-renaissance/etapa-1/AUDITORIA_VISUAL.md` (base canônica, identidade da abertura com paleta validada nos originais, inventário, 43 problemas (10 graves, 21 médios, 12 de acabamento), pontos fortes, proposta da Etapa 2). Capturas reais em `docs/visual-renaissance/etapa-1/capturas/{hd,fhd,qhd,uhd}/` + manifestos.
+- Ferramentas reexecutáveis em `scripts/visual-audit/`: extrator de fixtures de uma CÓPIA do banco (rede bloqueada), prévia Vite com API simulada somente leitura e capturador Electron offscreen com perfil temporário. Beta, FlowPilot, banco de produção e dados reais intocados.
+- Ocorrência registrada (seção 7 do documento): banco ativo do Piloto sem as 4 produções e pastas de mídia ausentes desde ~03:32; backup `schema-70-to-71` íntegro. Nada restaurado.
+- Próxima: Etapa 2 (fundação do sistema visual: tokens, fontes locais, movimento, primitivas) **somente com autorização explícita**.
+
 ## Integração operacional LTX-2.3 HQ-A + LTX-2.3 Original e remoção definitiva do LTX-2.5 — CONCLUÍDA (01/12, local, sem push)
 - **Decisões humanas registradas em disco:**
   - **LTX-2.3 Original (`ltx-2.3`, `1280×704`)**: aprovado como **referência positiva de lipsync** em `V02` e `V03`.
