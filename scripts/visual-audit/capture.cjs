@@ -1,7 +1,7 @@
 /**
  * Visual Renaissance — Etapa 1. Capturador de telas com o Electron do projeto (mesmo Chromium do app real).
  *
- *   npx electron scripts/visual-audit/capture.cjs --out <pasta> [--only <prefixo,prefixo>] [--matrix]
+ *   npx electron scripts/visual-audit/capture.cjs --out <pasta> [--only <prefixo,prefixo>] [--matrix] [--set audit|catalog]
  *
  * - Janela offscreen (permite 3840×2160 em qualquer monitor), escala 1:1, userData TEMPORÁRIO descartável.
  * - Carrega somente a prévia de auditoria (http://127.0.0.1:5192, `vite.audit.config.ts`): API simulada + fixtures.
@@ -22,6 +22,7 @@ const argValue = (name) => {
 const OUT = path.resolve(argValue('--out') ?? 'visual-audit-out')
 const ONLY = argValue('--only')
 const MATRIX = args.includes('--matrix')
+const SET = argValue('--set') ?? 'audit'
 
 const tmpProfile = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-visual-audit-'))
 app.setPath('userData', tmpProfile)
@@ -111,6 +112,22 @@ const SCENES = [
   { name: '42-financeiro', hash: '#/financeiro', steps: [{ wait: 2000 }] },
   { name: '50-configuracoes', hash: '#/configuracoes', steps: [{ wait: 2500 }, { waitText: 'Codex' }, { shot: '50-configuracoes-rolagem-1', scroll: 0.25 }, { shot: '50-configuracoes-rolagem-2', scroll: 0.5 }, { shot: '50-configuracoes-rolagem-3', scroll: 0.75 }, { shot: '50-configuracoes-rolagem-fim', scroll: 1 }] },
   { name: '51-tour-produto', query: 'first=1', hash: '#/configuracoes', steps: [{ wait: 1500 }, { eval: "localStorage.setItem('atlas.premiere.v2.0','1')" }, { eval: 'location.reload()' }, { wait: 3500 }] },
+]
+
+
+/** Etapa 2 — catálogo vivo do Atlas Noir (`--set catalog`, sempre nas 4 resoluções). */
+const CATALOG_PATH = 'scripts/visual-renaissance/catalog/index.html'
+const CATALOG_SCENES = [
+  { name: 'c01-catalogo-topo', path: CATALOG_PATH, query: 'x=1', hash: '', steps: [{ wait: 1500 }, { waitText: 'Atlas Noir' }, { wait: 600 }] },
+  ...['paleta', 'tipografia', 'botoes', 'status', 'paineis', 'estados', 'midia', 'movimento'].map((id, i) => ({
+    name: `c${String(i + 2).padStart(2, '0')}-catalogo-${id}`,
+    path: CATALOG_PATH,
+    query: 'x=1',
+    hash: `#${id}`,
+    steps: [{ wait: 1500 }, { waitText: 'Atlas Noir' }, { wait: 900 }],
+  })),
+  { name: 'c10-catalogo-dialogo', path: CATALOG_PATH, query: 'open=dialog', hash: '', steps: [{ wait: 1500 }, { waitText: 'Nova produção' }, { wait: 900 }] },
+  { name: 'c11-catalogo-gaveta', path: CATALOG_PATH, query: 'open=drawer', hash: '', steps: [{ wait: 1500 }, { waitText: 'Configurações da produção' }, { wait: 900 }] },
 ]
 
 /** Telas-chave repetidas em todas as resoluções (matriz de responsividade). */
@@ -234,7 +251,7 @@ async function runScene(scene, sizeKey, manifest) {
     const { level, message } = event
     if ((level === 'error' || level === 3) && !/React DevTools|\[vite\]/.test(message)) consoleErrors.push(message.slice(0, 300))
   })
-  const url = `${BASE}?${scene.query ?? 'first=0&audit=real'}${scene.hash}`
+  const url = `${BASE}${scene.path ?? ''}?${scene.query ?? 'first=0&audit=real'}${scene.hash}`
   await win.loadURL(url)
   await win.webContents.executeJavaScript(HELPERS, true)
   const shots = []
@@ -273,9 +290,10 @@ app.whenReady().then(async () => {
   for (const k of Object.keys(SIZES)) fs.mkdirSync(path.join(OUT, k), { recursive: true })
   const manifest = []
   const prefixes = ONLY ? ONLY.split(',') : null
-  const selected = SCENES.filter((s) => !prefixes || prefixes.some((p) => s.name.startsWith(p)))
+  const pool = SET === 'catalog' ? CATALOG_SCENES : SCENES
+  const selected = pool.filter((s) => !prefixes || prefixes.some((p) => s.name.startsWith(p)))
   for (const scene of selected) {
-    const sizes = MATRIX && MATRIX_SCENES.includes(scene.name) ? ['hd', 'fhd', 'qhd', 'uhd'] : ['fhd']
+    const sizes = SET === 'catalog' || (MATRIX && MATRIX_SCENES.includes(scene.name)) ? ['hd', 'fhd', 'qhd', 'uhd'] : ['fhd']
     for (const sizeKey of sizes) {
       try {
         await runScene(scene, sizeKey, manifest)

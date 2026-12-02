@@ -3,8 +3,8 @@ import { createRoot } from 'react-dom/client'
 import App from './App'
 import './styles/globals.css'
 
-const WEB_FONT_STYLESHEET =
-  'https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600;700&display=swap'
+// Instrument Serif agora é local (globals.css + assets/fonts). Só a Inter ainda vem da rede, até ser empacotada.
+const WEB_FONT_STYLESHEET = 'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap'
 
 // Fontes remotas não bloqueiam mais o primeiro paint. O fallback do sistema
 // aparece imediatamente e a família visual entra quando a thread fica ociosa.

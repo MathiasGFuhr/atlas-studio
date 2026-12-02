@@ -114,6 +114,13 @@ export default defineConfig({
       { find: '@', replacement: path.resolve(root, 'src/renderer') },
     ],
   },
-  server: { port: 5192, host: '127.0.0.1', strictPort: true, open: false },
+  server: {
+    port: 5192,
+    host: '127.0.0.1',
+    strictPort: true,
+    open: false,
+    // Mesmo cuidado da config principal: builds em paralelo travam arquivos dessas pastas (EBUSY no Windows).
+    watch: { ignored: ['**/dist/**', '**/dist-electron/**', '**/release*/**', '**/docs/**', '**/resources/**'] },
+  },
   optimizeDeps: { entries: ['index.html'] },
 })

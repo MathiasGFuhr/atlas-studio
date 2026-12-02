@@ -63,6 +63,111 @@
 
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif;
   --font-display: "Instrument Serif", "Times New Roman", Times, serif;
+
+  /*
+   * Atlas Noir — identidade da abertura "A Primeira Nota" (Visual Renaissance, Etapa 2).
+   * Somente adições: os tokens acima continuam valendo até cada tela migrar.
+   * Ouro e marfim são LUZ DE MARCA (realces, filetes, títulos de momento especial), nunca alerta.
+   * Validados contra o end card, o quadro final do filme e o logotipo (docs/visual-renaissance/etapa-1).
+   */
+  --color-night: #030809;
+  --color-gold: #d8b46e;
+  --color-gold-hi: #e6c788;
+  --color-gold-subtle: #2b2416;
+  --color-gold-line: rgb(230 199 136 / 0.18);
+  --color-ivory: #fff3d1;
+  /* Alerta do sistema novo: laranja-âmbar (matiz 23°), distinto do ouro (40°); 7,6:1 sobre o fundo. */
+  --color-caution: #f08a4b;
+  --color-caution-subtle: #3a2618;
+
+  /* Escala tipográfica fechada — piso de 12 px (substitui os 12 tamanhos text-[Npx] à medida que as telas migram) */
+  --text-caption: 0.75rem;
+  --text-caption--line-height: 1rem;
+  --text-body-sm: 0.8125rem;
+  --text-body-sm--line-height: 1.25rem;
+  --text-body: 0.875rem;
+  --text-body--line-height: 1.375rem;
+  --text-body-lg: 1rem;
+  --text-body-lg--line-height: 1.5rem;
+  --text-title: 1.25rem;
+  --text-title--line-height: 1.75rem;
+  --text-title-lg: 1.75rem;
+  --text-title-lg--line-height: 2.125rem;
+  --text-display: 2.5rem;
+  --text-display--line-height: 2.75rem;
+  --text-display-lg: 3.5rem;
+  --text-display-lg--line-height: 3.75rem;
+  --tracking-kicker: 0.32em;
+
+  /* Movimento da abertura: um único easing, ritmo lento e confiante */
+  --ease-atlas: cubic-bezier(0.22, 0.8, 0.2, 1);
+}
+
+/* Durações do movimento Atlas (sem namespace no Tailwind: use duration-(--atlas-dur-base)) */
+:root {
+  --atlas-dur-quick: 240ms;
+  --atlas-dur-base: 420ms;
+  --atlas-dur-slow: 640ms;
+  --atlas-dur-cinema: 900ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --atlas-dur-quick: 1ms;
+    --atlas-dur-base: 1ms;
+    --atlas-dur-slow: 1ms;
+    --atlas-dur-cinema: 1ms;
+  }
+}
+
+/* Instrument Serif local (OFL, ver assets/fonts/instrument-serif/OFL.txt) — sem Google Fonts para a serifa. */
+@font-face {
+  font-family: "Instrument Serif";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("../assets/fonts/instrument-serif/InstrumentSerif-Regular.ttf") format("truetype");
+}
+
+@font-face {
+  font-family: "Instrument Serif";
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url("../assets/fonts/instrument-serif/InstrumentSerif-Italic.ttf") format("truetype");
+}
+
+/* Atlas Noir — entradas de diálogo/gaveta no ritmo da abertura (durações zeradas com prefers-reduced-motion) */
+.atlas-dialog-backdrop {
+  animation: atlas-noir-fade var(--atlas-dur-quick) var(--ease-atlas) both;
+}
+
+.atlas-dialog-panel {
+  animation: atlas-noir-rise var(--atlas-dur-base) var(--ease-atlas) both;
+}
+
+.atlas-drawer-panel {
+  animation: atlas-noir-slide var(--atlas-dur-base) var(--ease-atlas) both;
+}
+
+@keyframes atlas-noir-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes atlas-noir-rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+}
+
+@keyframes atlas-noir-slide {
+  from {
+    opacity: 0;
+    transform: translateX(24px);
+  }
 }
 
 * {

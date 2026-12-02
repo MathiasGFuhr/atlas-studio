@@ -2,12 +2,18 @@
 
 Atualizado: 2026-12-01 ~16:15 UTC · **branch do Beta unificado `integ/beta-unified` (worktree `C:\Projetos\AtlasStudio-wt-unified`)** · baseline protegida: tag `baseline-2026-11-30` (objeto da tag `503c4cf` → commit `ca3e93e`) · backup E0: `C:\AtlasBackups\E0-2026-11-30`
 
-## Visual Renaissance — Etapa 1: auditoria visual — CONCLUÍDA, aguarda aprovação (02/12, local, sem push)
+## Visual Renaissance — Etapa 2: fundação do sistema visual "Atlas Noir" — CONCLUÍDA, aguarda aprovação (02/12, local, sem push)
+- Mesma branch/worktree da Etapa 1. Documento: `docs/visual-renaissance/etapa-2/FUNDACAO_ATLAS_NOIR.md`; 44 capturas do catálogo em `docs/visual-renaissance/etapa-2/capturas/` (4 resoluções).
+- Tokens novos em `globals.css` (ouro/marfim/noite como marca, alerta `caution` separado do ouro, escala tipográfica de 8 passos com piso de 12 px, easing e durações da abertura com movimento reduzido); Instrument Serif local (OFL); primitivas únicas em `src/renderer/components/atlas/`; catálogo vivo fora das rotas (`src/renderer/design/`).
+- Nenhuma tela migrada; regressão pixel a pixel de Home/workspace sem diferença além de relógios. `npm run build` verde; Vitest renderer+shared 813/813.
+- Pendente com autorização: empacotar a Inter (download OFL). Próxima: Etapa 3 (shell, navegação e Home) **somente com autorização explícita**.
+
+## Visual Renaissance — Etapa 1: auditoria visual — CONCLUÍDA e aprovada (02/12, local, sem push)
 - Branch `feat/atlas-visual-renaissance` (worktree `C:\Projetos\AtlasStudio-wt-renaissance`), base `integ/beta-unified` @ `6585cf6`. Nenhuma tela de produto alterada.
 - Documento: `docs/visual-renaissance/etapa-1/AUDITORIA_VISUAL.md` (base canônica, identidade da abertura com paleta validada nos originais, inventário, 43 problemas (10 graves, 21 médios, 12 de acabamento), pontos fortes, proposta da Etapa 2). Capturas reais em `docs/visual-renaissance/etapa-1/capturas/{hd,fhd,qhd,uhd}/` + manifestos.
 - Ferramentas reexecutáveis em `scripts/visual-audit/`: extrator de fixtures de uma CÓPIA do banco (rede bloqueada), prévia Vite com API simulada somente leitura e capturador Electron offscreen com perfil temporário. Beta, FlowPilot, banco de produção e dados reais intocados.
 - Beta Piloto: 5 projetos e nenhuma produção do Clipe com IA (as 4 foram excluídas de propósito pelo usuário em 02/12); telas com produção auditadas a partir de cópia isolada do backup `schema-70-to-71`.
-- Próxima: Etapa 2 (fundação do sistema visual: tokens, fontes locais, movimento, primitivas) **somente com autorização explícita**.
+- Etapa 2 autorizada pelo usuário em 02/12 e entregue (ver seção acima).
 
 ## Integração operacional LTX-2.3 HQ-A + LTX-2.3 Original e remoção definitiva do LTX-2.5 — CONCLUÍDA (01/12, local, sem push)
 - **Decisões humanas registradas em disco:**

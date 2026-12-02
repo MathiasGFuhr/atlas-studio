@@ -1,0 +1,755 @@
+{
+ "electron": "37.10.3",
+ "chrome": "138.0.7204.251",
+ "scenes": [
+  {
+   "scene": "c01-catalogo-topo",
+   "viewport": "1366x768",
+   "url": "/scripts/visual-renaissance/catalog/index.html?x=1",
+   "shots": [
+    {
+     "file": "hd/c01-catalogo-topo.jpg",
+     "size": {
+      "width": 1366,
+      "height": 768
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c01-catalogo-topo",
+   "viewport": "1920x1080",
+   "url": "/scripts/visual-renaissance/catalog/index.html?x=1",
+   "shots": [
+    {
+     "file": "fhd/c01-catalogo-topo.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c01-catalogo-topo",
+   "viewport": "2560x1440",
+   "url": "/scripts/visual-renaissance/catalog/index.html?x=1",
+   "shots": [
+    {
+     "file": "qhd/c01-catalogo-topo.jpg",
+     "size": {
+      "width": 2560,
+      "height": 1440
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c01-catalogo-topo",
+   "viewport": "3840x2160",
+   "url": "/scripts/visual-renaissance/catalog/index.html?x=1",
+   "shots": [
+    {
+     "file": "uhd/c01-catalogo-topo.jpg",
+     "size": {
+      "width": 3840,
+      "height": 2160
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c02-catalogo-paleta",
+   "viewport": "1366x768",
+   "url": "/scripts/visual-renaissance/catalog/index.html?x=1#paleta",
+   "shots": [
+    {
+     "file": "hd/c02-catalogo-paleta.jpg",
+     "size": {
+      "width": 1366,
+      "height": 768
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c02-catalogo-paleta",
+   "viewport": "1920x1080",
+   "url": "/scripts/visual-renaissance/catalog/index.html?x=1#paleta",
+   "shots": [
+    {
+     "file": "fhd/c02-catalogo-paleta.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c02-catalogo-paleta",
+   "viewport": "2560x1440",
+   "url": "/scripts/visual-renaissance/catalog/index.html?x=1#paleta",
+   "shots": [
+    {
+     "file": "qhd/c02-catalogo-paleta.jpg",
+     "size": {
+      "width": 2560,
+      "height": 1440
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c02-catalogo-paleta",
+   "viewport": "3840x2160",
+   "url": "/scripts/visual-renaissance/catalog/index.html?x=1#paleta",
+   "shots": [
+    {
+     "file": "uhd/c02-catalogo-paleta.jpg",
+     "size": {
+      "width": 3840,
+      "height": 2160
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c03-catalogo-tipografia",
+   "viewport": "1366x768",
+   "url": "/scripts/visual-renaissance/catalog/index.html?x=1#tipografia",
+   "shots": [
+    {
+     "file": "hd/c03-catalogo-tipografia.jpg",
+     "size": {
+      "width": 1366,
+      "height": 768
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c03-catalogo-tipografia",
+   "viewport": "1920x1080",
+   "url": "/scripts/visual-renaissance/catalog/index.html?x=1#tipografia",
+   "shots": [
+    {
+     "file": "fhd/c03-catalogo-tipografia.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c03-catalogo-tipografia",
+   "viewport": "2560x1440",
+   "url": "/scripts/visual-renaissance/catalog/index.html?x=1#tipografia",
+   "shots": [
+    {
+     "file": "qhd/c03-catalogo-tipografia.jpg",
+     "size": {
+      "width": 2560,
+      "height": 1440
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c03-catalogo-tipografia",
+   "viewport": "3840x2160",
+   "url": "/scripts/visual-renaissance/catalog/index.html?x=1#tipografia",
+   "shots": [
+    {
+     "file": "uhd/c03-catalogo-tipografia.jpg",
+     "size": {
+      "width": 3840,
+      "height": 2160
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c04-catalogo-botoes",
+   "viewport": "1366x768",
+   "url": "/scripts/visual-renaissance/catalog/index.html?x=1#botoes",
+   "shots": [
+    {
+     "file": "hd/c04-catalogo-botoes.jpg",
+     "size": {
+      "width": 1366,
+      "height": 768
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c04-catalogo-botoes",
+   "viewport": "1920x1080",
+   "url": "/scripts/visual-renaissance/catalog/index.html?x=1#botoes",
+   "shots": [
+    {
+     "file": "fhd/c04-catalogo-botoes.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c04-catalogo-botoes",
+   "viewport": "2560x1440",
+   "url": "/scripts/visual-renaissance/catalog/index.html?x=1#botoes",
+   "shots": [
+    {
+     "file": "qhd/c04-catalogo-botoes.jpg",
+     "size": {
+      "width": 2560,
+      "height": 1440
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c04-catalogo-botoes",
+   "viewport": "3840x2160",
+   "url": "/scripts/visual-renaissance/catalog/index.html?x=1#botoes",
+   "shots": [
+    {
+     "file": "uhd/c04-catalogo-botoes.jpg",
+     "size": {
+      "width": 3840,
+      "height": 2160
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c05-catalogo-status",
+   "viewport": "1366x768",
+   "url": "/scripts/visual-renaissance/catalog/index.html?x=1#status",
+   "shots": [
+    {
+     "file": "hd/c05-catalogo-status.jpg",
+     "size": {
+      "width": 1366,
+      "height": 768
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c05-catalogo-status",
+   "viewport": "1920x1080",
+   "url": "/scripts/visual-renaissance/catalog/index.html?x=1#status",
+   "shots": [
+    {
+     "file": "fhd/c05-catalogo-status.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c05-catalogo-status",
+   "viewport": "2560x1440",
+   "url": "/scripts/visual-renaissance/catalog/index.html?x=1#status",
+   "shots": [
+    {
+     "file": "qhd/c05-catalogo-status.jpg",
+     "size": {
+      "width": 2560,
+      "height": 1440
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c05-catalogo-status",
+   "viewport": "3840x2160",
+   "url": "/scripts/visual-renaissance/catalog/index.html?x=1#status",
+   "shots": [
+    {
+     "file": "uhd/c05-catalogo-status.jpg",
+     "size": {
+      "width": 3840,
+      "height": 2160
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c06-catalogo-paineis",
+   "viewport": "1366x768",
+   "url": "/scripts/visual-renaissance/catalog/index.html?x=1#paineis",
+   "shots": [
+    {
+     "file": "hd/c06-catalogo-paineis.jpg",
+     "size": {
+      "width": 1366,
+      "height": 768
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c06-catalogo-paineis",
+   "viewport": "1920x1080",
+   "url": "/scripts/visual-renaissance/catalog/index.html?x=1#paineis",
+   "shots": [
+    {
+     "file": "fhd/c06-catalogo-paineis.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c06-catalogo-paineis",
+   "viewport": "2560x1440",
+   "url": "/scripts/visual-renaissance/catalog/index.html?x=1#paineis",
+   "shots": [
+    {
+     "file": "qhd/c06-catalogo-paineis.jpg",
+     "size": {
+      "width": 2560,
+      "height": 1440
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c06-catalogo-paineis",
+   "viewport": "3840x2160",
+   "url": "/scripts/visual-renaissance/catalog/index.html?x=1#paineis",
+   "shots": [
+    {
+     "file": "uhd/c06-catalogo-paineis.jpg",
+     "size": {
+      "width": 3840,
+      "height": 2160
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c07-catalogo-estados",
+   "viewport": "1366x768",
+   "url": "/scripts/visual-renaissance/catalog/index.html?x=1#estados",
+   "shots": [
+    {
+     "file": "hd/c07-catalogo-estados.jpg",
+     "size": {
+      "width": 1366,
+      "height": 768
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c07-catalogo-estados",
+   "viewport": "1920x1080",
+   "url": "/scripts/visual-renaissance/catalog/index.html?x=1#estados",
+   "shots": [
+    {
+     "file": "fhd/c07-catalogo-estados.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c07-catalogo-estados",
+   "viewport": "2560x1440",
+   "url": "/scripts/visual-renaissance/catalog/index.html?x=1#estados",
+   "shots": [
+    {
+     "file": "qhd/c07-catalogo-estados.jpg",
+     "size": {
+      "width": 2560,
+      "height": 1440
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c07-catalogo-estados",
+   "viewport": "3840x2160",
+   "url": "/scripts/visual-renaissance/catalog/index.html?x=1#estados",
+   "shots": [
+    {
+     "file": "uhd/c07-catalogo-estados.jpg",
+     "size": {
+      "width": 3840,
+      "height": 2160
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c08-catalogo-midia",
+   "viewport": "1366x768",
+   "url": "/scripts/visual-renaissance/catalog/index.html?x=1#midia",
+   "shots": [
+    {
+     "file": "hd/c08-catalogo-midia.jpg",
+     "size": {
+      "width": 1366,
+      "height": 768
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c08-catalogo-midia",
+   "viewport": "1920x1080",
+   "url": "/scripts/visual-renaissance/catalog/index.html?x=1#midia",
+   "shots": [
+    {
+     "file": "fhd/c08-catalogo-midia.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c08-catalogo-midia",
+   "viewport": "2560x1440",
+   "url": "/scripts/visual-renaissance/catalog/index.html?x=1#midia",
+   "shots": [
+    {
+     "file": "qhd/c08-catalogo-midia.jpg",
+     "size": {
+      "width": 2560,
+      "height": 1440
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c08-catalogo-midia",
+   "viewport": "3840x2160",
+   "url": "/scripts/visual-renaissance/catalog/index.html?x=1#midia",
+   "shots": [
+    {
+     "file": "uhd/c08-catalogo-midia.jpg",
+     "size": {
+      "width": 3840,
+      "height": 2160
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c09-catalogo-movimento",
+   "viewport": "1366x768",
+   "url": "/scripts/visual-renaissance/catalog/index.html?x=1#movimento",
+   "shots": [
+    {
+     "file": "hd/c09-catalogo-movimento.jpg",
+     "size": {
+      "width": 1366,
+      "height": 768
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c09-catalogo-movimento",
+   "viewport": "1920x1080",
+   "url": "/scripts/visual-renaissance/catalog/index.html?x=1#movimento",
+   "shots": [
+    {
+     "file": "fhd/c09-catalogo-movimento.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c09-catalogo-movimento",
+   "viewport": "2560x1440",
+   "url": "/scripts/visual-renaissance/catalog/index.html?x=1#movimento",
+   "shots": [
+    {
+     "file": "qhd/c09-catalogo-movimento.jpg",
+     "size": {
+      "width": 2560,
+      "height": 1440
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c09-catalogo-movimento",
+   "viewport": "3840x2160",
+   "url": "/scripts/visual-renaissance/catalog/index.html?x=1#movimento",
+   "shots": [
+    {
+     "file": "uhd/c09-catalogo-movimento.jpg",
+     "size": {
+      "width": 3840,
+      "height": 2160
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c10-catalogo-dialogo",
+   "viewport": "1366x768",
+   "url": "/scripts/visual-renaissance/catalog/index.html?open=dialog",
+   "shots": [
+    {
+     "file": "hd/c10-catalogo-dialogo.jpg",
+     "size": {
+      "width": 1366,
+      "height": 768
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c10-catalogo-dialogo",
+   "viewport": "1920x1080",
+   "url": "/scripts/visual-renaissance/catalog/index.html?open=dialog",
+   "shots": [
+    {
+     "file": "fhd/c10-catalogo-dialogo.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c10-catalogo-dialogo",
+   "viewport": "2560x1440",
+   "url": "/scripts/visual-renaissance/catalog/index.html?open=dialog",
+   "shots": [
+    {
+     "file": "qhd/c10-catalogo-dialogo.jpg",
+     "size": {
+      "width": 2560,
+      "height": 1440
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c10-catalogo-dialogo",
+   "viewport": "3840x2160",
+   "url": "/scripts/visual-renaissance/catalog/index.html?open=dialog",
+   "shots": [
+    {
+     "file": "uhd/c10-catalogo-dialogo.jpg",
+     "size": {
+      "width": 3840,
+      "height": 2160
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c11-catalogo-gaveta",
+   "viewport": "1366x768",
+   "url": "/scripts/visual-renaissance/catalog/index.html?open=drawer",
+   "shots": [
+    {
+     "file": "hd/c11-catalogo-gaveta.jpg",
+     "size": {
+      "width": 1366,
+      "height": 768
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c11-catalogo-gaveta",
+   "viewport": "1920x1080",
+   "url": "/scripts/visual-renaissance/catalog/index.html?open=drawer",
+   "shots": [
+    {
+     "file": "fhd/c11-catalogo-gaveta.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c11-catalogo-gaveta",
+   "viewport": "2560x1440",
+   "url": "/scripts/visual-renaissance/catalog/index.html?open=drawer",
+   "shots": [
+    {
+     "file": "qhd/c11-catalogo-gaveta.jpg",
+     "size": {
+      "width": 2560,
+      "height": 1440
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  },
+  {
+   "scene": "c11-catalogo-gaveta",
+   "viewport": "3840x2160",
+   "url": "/scripts/visual-renaissance/catalog/index.html?open=drawer",
+   "shots": [
+    {
+     "file": "uhd/c11-catalogo-gaveta.jpg",
+     "size": {
+      "width": 3840,
+      "height": 2160
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T07:45:11.257Z"
+  }
+ ],
+ "orphans": []
+}
