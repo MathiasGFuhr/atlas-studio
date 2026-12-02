@@ -19,6 +19,10 @@ import {
 } from 'lucide-react'
 import type { AiStudioIpcWorkspaceSnapshot } from '@shared/aiStudio/ipcTypes'
 import type { AiStudioSceneAssetRecord } from '@shared/aiStudio/types'
+import {
+  EDITOR_SCENE_SLOT_STATUS_LABELS,
+  type EditorSceneSlotStatus,
+} from '@shared/editor/progressiveEdit'
 import { getAtlasApi } from '../../../lib/api'
 import { LocalImageThumb, toLocalAtlasMediaUrl } from '../AiStudioMediaPreview'
 import {
@@ -126,6 +130,41 @@ export function StudioEditingModule({
     [sceneVms],
   )
   const placeholderCount = Math.max(0, sceneVms.length - realVideoCount - frameOnlyCount)
+  const progressiveSummary = snapshot.editorProject?.progressiveSummary ?? null
+
+  const sceneSlotStatusByNumber = useMemo(() => {
+    const map = new Map<number, EditorSceneSlotStatus>()
+    const comfyItems = snapshot.comfySceneBatch?.items ?? {}
+    const frameItems = snapshot.sceneFrameBatch?.items ?? {}
+    for (const vm of sceneVms) {
+      const key = String(vm.sceneNumber)
+      const comfy = comfyItems[key]
+      const frameIt = frameItems[key]
+      const isProcessing =
+        comfy?.state === 'preparing' ||
+        comfy?.state === 'generating' ||
+        comfy?.state === 'importing' ||
+        frameIt?.status === 'generating' ||
+        frameIt?.videoStatus === 'generating' ||
+        vm.videoStatus === 'running'
+      if (vm.latestVideo?.lockedByHuman) {
+        map.set(vm.sceneNumber, 'manually_edited')
+      } else if (vm.latestVideo && vm.videoStatus === 'approved') {
+        map.set(vm.sceneNumber, 'qc_approved')
+      } else if (vm.videoStatus === 'rejected' || vm.videoStatus === 'error') {
+        map.set(vm.sceneNumber, 'needs_correction')
+      } else if (vm.latestVideo) {
+        map.set(vm.sceneNumber, 'provisional')
+      } else if (isProcessing) {
+        map.set(vm.sceneNumber, 'processing')
+      } else if (vm.latestFrame) {
+        map.set(vm.sceneNumber, 'provisional')
+      } else {
+        map.set(vm.sceneNumber, 'awaiting_generation')
+      }
+    }
+    return map
+  }, [sceneVms, snapshot.comfySceneBatch, snapshot.sceneFrameBatch])
 
   const latestPreviewExport = useMemo(
     () =>
@@ -280,12 +319,20 @@ export function StudioEditingModule({
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-sm font-semibold text-text">Montagem e Edição Nativa</h2>
+              <h2 className="text-sm font-semibold text-text">Montagem e Edição Progressiva</h2>
               <StudioStatusBadge
                 compact
-                label={editorProject ? `Timeline v${editorProject.version}` : 'Não montada'}
+                label={editorProject ? `Timeline v${editorProject.version}` : 'Preparando Editor'}
                 tone={editorProject ? 'success' : 'neutral'}
               />
+              {progressiveSummary && !progressiveSummary.readyForFinalExport ? (
+                <StudioStatusBadge
+                  compact
+                  label={`Em construção · ${progressiveSummary.realVideoClipsCount}/${progressiveSummary.totalPlannedScenes} vídeos`}
+                  tone="active"
+                  pulsing={progressiveSummary.processingCount > 0}
+                />
+              ) : null}
               {editorProject?.hasManualEdits ? (
                 <StudioStatusBadge
                   compact
@@ -300,9 +347,16 @@ export function StudioEditingModule({
                   tone="neutral"
                 />
               ) : null}
+              {progressiveSummary && progressiveSummary.hyperFramesSlotsCount > 0 ? (
+                <StudioStatusBadge
+                  compact
+                  label={`HyperFrames · ${progressiveSummary.hyperFramesSlotsCount} slots prontos`}
+                  tone="neutral"
+                />
+              ) : null}
             </div>
             <p className="mt-1 text-xs text-muted">
-              O Atlas monta automaticamente um projeto de edição completo, persistente e editável. Suas alterações manuais nunca são sobrescritas automaticamente pela IA.
+              O projeto no Editor é criado automaticamente ao concluir o storyboard e atualizado conforme cada vídeo fica pronto, sem aguardar o lote inteiro e preservando integralmente suas edições manuais.
             </p>
           </div>
 
@@ -651,16 +705,45 @@ export function StudioEditingModule({
         </div>
       </div>
 
-      {/* Timeline Audiovisual Multitrilha (Visual) */}
+      {/* Timeline Audiovisual Multitrilha (Visual com os 6 estados progressivos) */}
       <StudioPanel
         title={
           <span className="inline-flex items-center gap-2">
             <Layers className="h-4 w-4 text-accent" />
-            Timeline audiovisual ({formatTimecode(masterDurationSec)})
+            Timeline progressiva ({formatTimecode(masterDurationSec)})
           </span>
         }
-        subtitle="Clique em qualquer clipe para visualizar no monitor acima."
+        subtitle="Assista aos trechos já montados enquanto as demais cenas seguem em geração. Clique em qualquer cena para inspecionar ou abrir no Editor nativo."
       >
+        <div
+          data-testid="progressive-timeline-legend"
+          className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-muted"
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-sm border border-dashed border-border-strong bg-input" />
+            {EDITOR_SCENE_SLOT_STATUS_LABELS.awaiting_generation}
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-sm border border-accent bg-accent-subtle" />
+            {EDITOR_SCENE_SLOT_STATUS_LABELS.processing}
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-sm border border-info bg-info-subtle" />
+            {EDITOR_SCENE_SLOT_STATUS_LABELS.provisional}
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-sm border border-success bg-success/75" />
+            {EDITOR_SCENE_SLOT_STATUS_LABELS.qc_approved}
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-sm border border-danger bg-danger-subtle" />
+            {EDITOR_SCENE_SLOT_STATUS_LABELS.needs_correction}
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-sm border border-[#d8b46e] bg-warning-subtle" />
+            {EDITOR_SCENE_SLOT_STATUS_LABELS.manually_edited}
+          </span>
+        </div>
         <div className="overflow-x-auto pb-1">
           <div className="min-w-[960px] space-y-2">
             {/* Régua de tempo */}
@@ -683,19 +766,29 @@ export function StudioEditingModule({
                       ? Math.max(1.2, (vm.editDurationSec / masterDurationSec) * 100)
                       : 100 / Math.max(1, sceneVms.length)
                   const selected = selectedVm?.sceneNumber === vm.sceneNumber
-                  const bg = vm.latestVideo
-                    ? 'bg-accent/85 border-accent text-on-accent'
-                    : vm.latestFrame
-                      ? 'bg-info/45 border-info/70 text-text'
-                      : 'bg-elevated border-border-soft text-muted'
+                  const slotStatus =
+                    sceneSlotStatusByNumber.get(vm.sceneNumber) ?? 'awaiting_generation'
+                  const bg =
+                    slotStatus === 'qc_approved'
+                      ? 'bg-success/80 border-success text-on-accent'
+                      : slotStatus === 'manually_edited'
+                        ? 'bg-warning-subtle border-[#d8b46e] text-[#fff3d1]'
+                        : slotStatus === 'needs_correction'
+                          ? 'bg-danger-subtle border-danger text-text'
+                          : slotStatus === 'provisional'
+                            ? 'bg-info-subtle border-info/80 text-text'
+                            : slotStatus === 'processing'
+                              ? 'bg-accent-subtle border-accent text-accent animate-pulse'
+                              : 'bg-input border-dashed border-border-strong text-muted'
 
                   return (
                     <button
                       key={vm.scene.id}
                       type="button"
+                      data-slot-status={slotStatus}
                       onClick={() => setSelectedSceneNum(vm.sceneNumber)}
                       style={{ width: `${pct}%` }}
-                      title={`${vm.sceneId} (${formatTimecode(vm.scene.editStartSec, true)} → ${formatTimecode(vm.scene.editEndSec, true)})`}
+                      title={`${vm.sceneId} · ${EDITOR_SCENE_SLOT_STATUS_LABELS[slotStatus]} (${formatTimecode(vm.scene.editStartSec, true)} → ${formatTimecode(vm.scene.editEndSec, true)})`}
                       className={`flex h-full items-center justify-center overflow-hidden rounded border px-1 text-[10px] font-semibold tabular-nums transition-all ${bg} ${
                         selected ? 'ring-2 ring-text' : 'opacity-90 hover:opacity-100'
                       }`}

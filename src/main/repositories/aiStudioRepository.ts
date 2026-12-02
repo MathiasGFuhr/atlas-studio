@@ -1,6 +1,28 @@
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
-import { flushDatabasePersist, getDb } from '../db/database'
+import { flushDatabasePersist, getDb, type AppDatabase } from '../db/database'
+
+export type SceneAssetChangeEvent = {
+  kind: 'saved' | 'reviewed'
+  asset: AiStudioSceneAssetRecord
+}
+
+export type SceneAssetChangeListener = (event: SceneAssetChangeEvent) => void
+
+/** Listeners isolados por instância de banco SQLite (zero vazamento entre testes ou projetos). */
+const sceneAssetListenersByDb = new WeakMap<AppDatabase, Set<SceneAssetChangeListener>>()
+
+function emitSceneAssetChange(db: AppDatabase, event: SceneAssetChangeEvent): void {
+  const listeners = sceneAssetListenersByDb.get(db)
+  if (!listeners || listeners.size === 0) return
+  for (const listener of [...listeners]) {
+    try {
+      listener(event)
+    } catch {
+      /* erro isolado de ouvinte jamais interrompe a persistência do asset */
+    }
+  }
+}
 import type {
   AiStudioApproval,
   AiStudioApprovalStatus,
@@ -2912,7 +2934,23 @@ export const aiStudioRepository = {
       now,
     )
     db.persist()
-    return this.getSceneAsset(id)!
+    const saved = this.getSceneAsset(id)!
+    emitSceneAssetChange(db, { kind: 'saved', asset: saved })
+    return saved
+  },
+
+  /** Inscreve um ouvinte (isolado na instância SQLite atual) para criação e revisão de assets de cena. */
+  onSceneAssetChanged(listener: SceneAssetChangeListener): () => void {
+    const db = getDb()
+    let set = sceneAssetListenersByDb.get(db)
+    if (!set) {
+      set = new Set<SceneAssetChangeListener>()
+      sceneAssetListenersByDb.set(db, set)
+    }
+    set.add(listener)
+    return () => {
+      set?.delete(listener)
+    }
   },
 
   getSceneAsset(id: string): AiStudioSceneAssetRecord | null {
@@ -3002,7 +3040,11 @@ export const aiStudioRepository = {
         current.id,
       )
     getDb().persist()
-    return this.getSceneAsset(current.id)
+    const updated = this.getSceneAsset(current.id)
+    if (updated) {
+      emitSceneAssetChange(getDb(), { kind: 'reviewed', asset: updated })
+    }
+    return updated
   },
 
   /**

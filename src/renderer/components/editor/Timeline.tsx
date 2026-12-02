@@ -989,6 +989,32 @@ export function Timeline({
           <div className="pointer-events-none absolute inset-0 overflow-hidden" style={{ left: TIMELINE_HEADER_WIDTH }}>
             <div className="absolute inset-0" style={{ transform: `translateX(${-TIMELINE_HEADER_WIDTH}px)` }}>
               <Ruler zoom={zoom} from={from} to={to} />
+              {(timeline.musicalCuts ?? [])
+                .filter((cut) => cut.timeSec >= from - 1 && cut.timeSec <= to + 1)
+                .map((cut, idx) => (
+                  <div
+                    key={`${cut.timeSec}-${idx}`}
+                    title={`${cut.label || 'Corte musical'} (${formatDuration(cut.timeSec)})`}
+                    className="pointer-events-none absolute bottom-0 top-0"
+                    style={{ left: TIMELINE_HEADER_WIDTH + cut.timeSec * zoom }}
+                  >
+                    <div
+                      className={cn(
+                        'h-full w-px',
+                        cut.kind === 'section'
+                          ? 'bg-[#d8b46e]/80'
+                          : cut.kind === 'vocal_entry'
+                            ? 'bg-accent/70'
+                            : 'bg-info/45',
+                      )}
+                    />
+                    {cut.kind === 'section' && cut.label ? (
+                      <span className="absolute bottom-0.5 left-1 whitespace-nowrap rounded-[2px] bg-[#3a3020]/90 px-1 text-[8px] font-medium leading-tight text-[#fff3d1]">
+                        {cut.label}
+                      </span>
+                    ) : null}
+                  </div>
+                ))}
             </div>
           </div>
         </div>

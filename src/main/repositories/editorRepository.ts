@@ -352,6 +352,82 @@ export const editorRepository = {
     }
   },
 
+  /** Lê a timeline original da IA salva (para atualização progressiva paralela sem perder o snapshot de restauração). */
+  getAiOriginalTimeline(id: string): EditorTimeline | null {
+    try {
+      const row = getDb()
+        .prepare(`SELECT ai_original_timeline_json FROM editor_projects WHERE id = ?`)
+        .get(id) as { ai_original_timeline_json: string | null } | undefined
+      if (!row?.ai_original_timeline_json) return null
+      return parseTimeline(row.ai_original_timeline_json)
+    } catch {
+      return null
+    }
+  },
+
+  /**
+   * Grava uma atualização progressiva da IA no Editor:
+   * - Atualiza `timeline_json` sem jamais destruir o flag `has_manual_edits` se o usuário já editou manualmente.
+   * - Mantém `ai_original_timeline_json` sincronizado com a montagem pura da IA (para "Restaurar montagem da IA"
+   *   restaurar as mídias reais mais recentes sem perder edições manuais enquanto não restaurado).
+   * - Quando não houve edição manual, atualiza `ai_last_assembled_hash` para evitar falso positivo de edição manual.
+   */
+  commitProgressiveTimeline(
+    id: string,
+    nextTimeline: EditorTimeline,
+    aiOriginalTimeline: EditorTimeline,
+    opts?: { preserveManualEditsFlag?: boolean },
+  ): { version: number; project: EditorProject | null } {
+    const normalizedNext = normalizeTimeline(nextTimeline, nextTimeline.aspect)
+    const normalizedOriginal = normalizeTimeline(aiOriginalTimeline, aiOriginalTimeline.aspect)
+    const meta = this.getAiTimelineMeta(id)
+    const nextHash = computeEditorTimelineHash(normalizedNext)
+    const origHash = computeEditorTimelineHash(normalizedOriginal)
+    const keepManual =
+      opts?.preserveManualEditsFlag !== false && (meta.hasManualEdits || nextHash !== origHash)
+    const now = new Date().toISOString()
+
+    try {
+      getDb()
+        .prepare(
+          `UPDATE editor_projects
+           SET timeline_json = ?,
+               ai_original_timeline_json = ?,
+               ai_original_assembled_at = COALESCE(ai_original_assembled_at, ?),
+               ai_last_assembled_hash = ?,
+               has_manual_edits = ?,
+               timeline_version = COALESCE(timeline_version, 1) + 1,
+               updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          JSON.stringify(normalizedNext),
+          JSON.stringify(normalizedOriginal),
+          now,
+          keepManual ? origHash : nextHash,
+          keepManual ? 1 : 0,
+          now,
+          id,
+        )
+      getDb().persist()
+    } catch {
+      getDb()
+        .prepare(`UPDATE editor_projects SET timeline_json = ?, updated_at = ? WHERE id = ?`)
+        .run(JSON.stringify(normalizedNext), now, id)
+    }
+
+    let version = 1
+    try {
+      const row = getDb()
+        .prepare(`SELECT COALESCE(timeline_version, 1) AS v FROM editor_projects WHERE id = ?`)
+        .get(id) as { v: number } | undefined
+      version = Number(row?.v ?? 1)
+    } catch {
+      version = 1
+    }
+    return { version, project: this.getProject(id) }
+  },
+
   /** Restaura exatamente a montagem original preservada da IA (sem regenerar mídias). */
   restoreAiOriginalTimeline(id: string): EditorProject | null {
     const row = getDb()

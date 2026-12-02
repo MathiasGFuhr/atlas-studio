@@ -13,9 +13,11 @@ import {
 } from '../../../shared/editor/clipCutExportPlan'
 import {
   EDITOR_EFFECT_ASSET_PREFIX,
+  EDITOR_PLACEHOLDER_ASSET_PREFIX,
   EDITOR_TEXT_ASSET_PREFIX,
   isEffectClip,
   isMotionTextClip,
+  isPlaceholderClip,
   isTextClip,
 } from '../../../shared/editor/timelineOps'
 import {
@@ -64,8 +66,10 @@ export async function exportEditorProject(input: {
         (clip) =>
           !isEffectClip(clip) &&
           !isTextClip(clip) &&
+          !isPlaceholderClip(clip) &&
           !clip.assetId.startsWith(EDITOR_EFFECT_ASSET_PREFIX) &&
-          !clip.assetId.startsWith(EDITOR_TEXT_ASSET_PREFIX),
+          !clip.assetId.startsWith(EDITOR_TEXT_ASSET_PREFIX) &&
+          !clip.assetId.startsWith(EDITOR_PLACEHOLDER_ASSET_PREFIX),
       )
       .map((clip) => clip.assetId),
   )

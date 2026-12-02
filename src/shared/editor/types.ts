@@ -1,4 +1,9 @@
 import type { AtlasMotionProperties } from './atlasMotion/types'
+import type {
+  EditorClipAiSlotMeta,
+  EditorHyperFramesSlotContract,
+  EditorMusicalCutMarker,
+} from './progressiveEdit'
 
 export type EditorAspect = '9:16' | '16:9' | '1:1'
 
@@ -172,6 +177,8 @@ export type EditorClip = {
   text: EditorTextContent | null
   /** Protege o clipe individualmente contra alterações automáticas da IA. */
   locked?: boolean
+  /** Metadados da cena na edição automática progressiva (estado, origem, fingerprint e sincronia). */
+  aiSlot?: EditorClipAiSlotMeta | null
 }
 
 export type EditorTrackKind = 'video' | 'audio' | 'effect' | 'text'
@@ -241,6 +248,10 @@ export type EditorTimeline = {
   clips: EditorClip[]
   /** Uma ou mais marcas (máx. `EDITOR_MAX_WATERMARKS`). */
   watermarks: EditorWatermark[]
+  /** Cortes musicais e entradas de seção (reutilizados do Whisper + análise acústica sem retranscrever). */
+  musicalCuts?: EditorMusicalCutMarker[]
+  /** Contrato preparatório de composições HyperFrames (títulos, lower thirds, legendas animadas, vinhetas, encerramento). */
+  hyperFramesSlots?: EditorHyperFramesSlotContract[]
 }
 
 export type EditorProject = {
@@ -280,10 +291,10 @@ export type EditorProjectPatch = {
   channelId?: string | null
 }
 
-/** Evento quando o Comfy grava um trecho já sincronizado no Editor. */
+/** Evento quando o processo principal atualiza o projeto do Editor (ComfyUI, Flow ou montagem progressiva). */
 export type EditorProjectChangedEvent = {
   projectId: string
-  reason: 'comfy-ingest'
+  reason: 'comfy-ingest' | 'progressive-sync' | 'storyboard-init' | 'qc-update'
   sceneNumber: number | null
   message: string
 }

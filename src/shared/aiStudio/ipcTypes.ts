@@ -982,6 +982,8 @@ export interface AiStudioIpcWorkspaceSnapshot {
     hasAiOriginalSnapshot?: boolean
     /** Data/hora ISO da montagem original da IA. */
     aiOriginalAssembledAt?: string | null
+    /** Resumo ao vivo da edição automática progressiva (estados dos slots, cortes musicais e contratos HyperFrames). */
+    progressiveSummary?: import('../editor/progressiveEdit').ProgressiveAssemblySummary | null
     validation: {
       valid: boolean
       issues: Array<{ severity: string; code: string; message: string }>

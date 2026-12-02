@@ -39,9 +39,23 @@ import {
   normalizeMotionProperties,
   type AtlasMotionProperties,
 } from './atlasMotion'
+import {
+  EDITOR_PLACEHOLDER_ASSET_PREFIX,
+  isPlaceholderAssetId,
+  normalizeClipAiSlot,
+  normalizeHyperFramesSlots,
+  normalizeMusicalCuts,
+  placeholderAssetId,
+} from './progressiveEdit'
+
+export { EDITOR_PLACEHOLDER_ASSET_PREFIX, placeholderAssetId }
 
 export const EDITOR_EFFECT_ASSET_PREFIX = 'effect:'
 export const EDITOR_TEXT_ASSET_PREFIX = 'text:'
+
+export function isPlaceholderClip(clip: Pick<EditorClip, 'role' | 'assetId'>): boolean {
+  return clip.role === 'media' && isPlaceholderAssetId(clip.assetId)
+}
 
 export function effectAssetId(effectId: string): string {
   return `${EDITOR_EFFECT_ASSET_PREFIX}${effectId}`
@@ -1580,6 +1594,11 @@ export function snapCandidates(
     values.add(roundTime(clip.start))
     values.add(roundTime(clipEnd(clip)))
   }
+  for (const cut of timeline.musicalCuts ?? []) {
+    if (Number.isFinite(cut.timeSec) && cut.timeSec >= 0) {
+      values.add(roundTime(cut.timeSec))
+    }
+  }
   return [...values].sort((a, b) => a - b)
 }
 
@@ -1729,6 +1748,7 @@ export function normalizeTimeline(raw: unknown, fallbackAspect: EditorAspect = '
         ? normalizeClipEffects([{ id: effectId, intensity: firstIntensity }])
         : normalizeClipEffects(item.effects)
     const transitionOut = normalizeClipTransition(item.transitionOut)
+    const aiSlot = normalizeClipAiSlot(item.aiSlot)
     clips.push({
       id: item.id,
       assetId:
@@ -1756,7 +1776,18 @@ export function normalizeTimeline(raw: unknown, fallbackAspect: EditorAspect = '
       effectId,
       text,
       ...(item.locked ? { locked: true } : {}),
+      ...(aiSlot ? { aiSlot } : {}),
     })
   }
-  return { aspect, fps, tracks, clips, watermarks: normalizeWatermarks(source) }
+  const musicalCuts = normalizeMusicalCuts(source.musicalCuts)
+  const hyperFramesSlots = normalizeHyperFramesSlots(source.hyperFramesSlots)
+  return {
+    aspect,
+    fps,
+    tracks,
+    clips,
+    watermarks: normalizeWatermarks(source),
+    ...(musicalCuts.length > 0 ? { musicalCuts } : {}),
+    ...(hyperFramesSlots.length > 0 ? { hyperFramesSlots } : {}),
+  }
 }

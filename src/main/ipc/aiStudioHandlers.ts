@@ -136,6 +136,8 @@ export function getAiStudioOrchestrator(): AiStudioProductionOrchestrator {
         onAsyncJobUpdated: (ev) => broadcastToRenderers(IPC.aiStudio.asyncJobUpdated, ev),
         onFlowAccountCapabilitiesUpdated: (snapshot) =>
           broadcastToRenderers(IPC.aiStudio.flowAccountCapabilitiesUpdated, snapshot),
+        onEditorProjectChanged: (event) =>
+          broadcastToRenderers(IPC.editor.projectChanged, event),
         onProductionNotification: (event) => {
           broadcastToRenderers(IPC.aiStudio.productionNotification, event)
           try {

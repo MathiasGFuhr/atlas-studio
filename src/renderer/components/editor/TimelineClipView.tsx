@@ -6,13 +6,25 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react'
-import { AlertTriangle, VolumeX, X } from 'lucide-react'
+import { AlertTriangle, Check, Clock, Loader2, Pencil, VolumeX, X } from 'lucide-react'
 import { motionModelMetaById } from '@shared/editor/atlasMotion'
 import { editorEffectById } from '@shared/editor/effectsCatalog'
+import {
+  EDITOR_SCENE_SLOT_STATUS_LABELS,
+  EDITOR_SCENE_SLOT_STATUS_SHORT_LABELS,
+  resolveEffectiveClipSlotStatus,
+  type EditorSceneSlotStatus,
+} from '@shared/editor/progressiveEdit'
 import { editorTextTemplateById } from '@shared/editor/textTemplatesCatalog'
 import { editorTransitionById } from '@shared/editor/transitionsCatalog'
 import { formatDuration, type EditorAsset, type EditorClip, type EditorWaveform } from '@shared/editor/types'
-import { clipDuration, isEffectClip, isMotionTextClip, isTextClip } from '@shared/editor/timelineOps'
+import {
+  clipDuration,
+  isEffectClip,
+  isMotionTextClip,
+  isPlaceholderClip,
+  isTextClip,
+} from '@shared/editor/timelineOps'
 import { loadWaveform } from '../../lib/editor/editorMedia'
 import { cn } from '../../lib/utils'
 
@@ -161,6 +173,8 @@ export const TimelineClipView = memo(function TimelineClipView({
   const inner = height - 6
   const effect = isEffectClip(clip)
   const text = isTextClip(clip)
+  const placeholder = isPlaceholderClip(clip)
+  const slotStatus: EditorSceneSlotStatus | null = !effect && !text ? resolveEffectiveClipSlotStatus(clip) : null
   const motionText = isMotionTextClip(clip)
   const motionMeta = motionText && clip.text ? motionModelMetaById(clip.text.templateId) : undefined
   const effectDef = effect && clip.effectId ? editorEffectById(clip.effectId) : undefined
@@ -168,16 +182,33 @@ export const TimelineClipView = memo(function TimelineClipView({
   const transitionDef = clip.transitionOut ? editorTransitionById(clip.transitionOut.id) : undefined
   const kind = asset?.kind ?? 'video'
 
-  // Paleta de estúdio inspirada no design NLE (#344c72 vídeo, #245849 áudio, #705936 texto, #604777 fx)
-  const tone = effect
-    ? 'bg-[#604777] border-white/20'
-    : motionText || text
-      ? 'bg-[#705936] border-white/20'
-      : kind === 'audio'
-        ? 'bg-[#245849] border-white/20'
-        : kind === 'image'
-          ? 'bg-[#4c526e] border-white/20'
-          : 'bg-[#344c72] border-white/20'
+  // Paleta Atlas Noir diferenciando os 6 estados da montagem progressiva + faixas NLE nativas
+  const slotTone =
+    slotStatus === 'awaiting_generation'
+      ? 'bg-input/90 border-dashed border-border-strong text-muted'
+      : slotStatus === 'processing'
+        ? 'bg-accent-subtle/80 border-accent/70 text-text'
+        : slotStatus === 'provisional'
+          ? 'bg-info-subtle/90 border-info/70 text-text'
+          : slotStatus === 'qc_approved'
+            ? 'bg-[#254764] border-success/70 text-white'
+            : slotStatus === 'needs_correction'
+              ? 'bg-danger-subtle/95 border-danger/85 text-text'
+              : slotStatus === 'manually_edited'
+                ? 'bg-warning-subtle/90 border-[#d8b46e]/85 text-[#fff3d1]'
+                : null
+
+  const tone =
+    slotTone ??
+    (effect
+      ? 'bg-[#604777] border-white/20'
+      : motionText || text
+        ? 'bg-[#705936] border-white/20'
+        : kind === 'audio'
+          ? 'bg-[#245849] border-white/20'
+          : kind === 'image'
+            ? 'bg-[#4c526e] border-white/20'
+            : 'bg-[#344c72] border-white/20')
 
   const baseName = effect
     ? effectDef?.label ?? clip.effectId ?? 'Efeito'
@@ -185,7 +216,9 @@ export const TimelineClipView = memo(function TimelineClipView({
       ? `${clip.text?.motion?.title || clip.text?.title || motionMeta?.name || 'Título'}`
       : text
         ? clip.text?.title || textTemplate?.label || 'Texto'
-        : asset?.name ?? 'Mídia ausente'
+        : placeholder
+          ? `${clip.aiSlot?.sceneId || 'Cena'} · ${slotStatus ? EDITOR_SCENE_SLOT_STATUS_LABELS[slotStatus] : 'Aguardando'}`
+          : asset?.name ?? 'Mídia ausente'
 
   const label = effect
     ? `FX · ${baseName}`
@@ -193,21 +226,26 @@ export const TimelineClipView = memo(function TimelineClipView({
       ? `T · ${baseName}`
       : baseName
 
+  const slotTitleSuffix = slotStatus
+    ? ` · ${EDITOR_SCENE_SLOT_STATUS_LABELS[slotStatus]}${clip.aiSlot?.qcNote ? ` (${clip.aiSlot.qcNote})` : ''}`
+    : ''
+
   return (
     <div
       data-clip-id={clip.id}
-      title={`${baseName} (${formatDuration(duration)})`}
+      data-slot-status={slotStatus ?? undefined}
+      title={`${baseName} (${formatDuration(duration)})${slotTitleSuffix}`}
       onPointerDown={(event) => onPointerDown(event, clip, 'move')}
       className={cn(
         'group absolute top-[3px] select-none overflow-hidden rounded-[4px] border text-white',
         tone,
         locked ? 'cursor-not-allowed opacity-70' : 'cursor-grab active:cursor-grabbing',
         selected && 'z-[2] border-[#d3dfff] outline outline-1 -outline-offset-1 outline-[#b7caff] shadow-sm',
-        !effect && !text && !asset && 'border-danger/60 bg-danger-subtle',
+        !effect && !text && !placeholder && !asset && 'border-danger/60 bg-danger-subtle',
       )}
       style={{ left: clip.start * zoom, width, height: inner }}
     >
-      {inView && !effect && !text && asset && kind !== 'audio' && asset.thumbsUrl ? (
+      {inView && !effect && !text && !placeholder && asset && kind !== 'audio' && asset.thumbsUrl ? (
         <ThumbStrip
           thumbsUrl={asset.thumbsUrl}
           thumbsCount={asset.thumbsCount}
@@ -220,7 +258,7 @@ export const TimelineClipView = memo(function TimelineClipView({
           zoom={zoom}
         />
       ) : null}
-      {inView && !effect && !text && asset && kind === 'audio' ? (
+      {inView && !effect && !text && !placeholder && asset && kind === 'audio' ? (
         <Waveform
           asset={asset}
           inPoint={clip.inPoint}
@@ -233,11 +271,46 @@ export const TimelineClipView = memo(function TimelineClipView({
       ) : null}
 
       {width > 22 ? (
-        <div className="pointer-events-none relative z-[1] flex items-center gap-1 px-2 pt-[4px] text-[10px] font-semibold leading-[14px] text-white/95">
-          {!effect && !text && !asset ? <AlertTriangle className="h-3 w-3 shrink-0 text-danger" /> : null}
-          {!effect && !text && clip.muted ? <VolumeX className="h-3 w-3 shrink-0 opacity-80" /> : null}
+        <div className="pointer-events-none relative z-[1] flex items-center gap-1 px-2 pt-[4px] text-[10px] font-semibold leading-[14px]">
+          {!effect && !text && !placeholder && !asset ? (
+            <AlertTriangle className="h-3 w-3 shrink-0 text-danger" />
+          ) : null}
+          {slotStatus === 'needs_correction' ? (
+            <AlertTriangle className="h-3 w-3 shrink-0 text-danger" />
+          ) : slotStatus === 'processing' ? (
+            <Loader2 className="h-3 w-3 shrink-0 animate-spin text-accent" />
+          ) : slotStatus === 'awaiting_generation' ? (
+            <Clock className="h-3 w-3 shrink-0 text-muted-2" />
+          ) : slotStatus === 'qc_approved' ? (
+            <Check className="h-3 w-3 shrink-0 text-success" />
+          ) : slotStatus === 'manually_edited' ? (
+            <Pencil className="h-2.5 w-2.5 shrink-0 text-[#d8b46e]" />
+          ) : null}
+          {!effect && !text && !placeholder && clip.muted ? (
+            <VolumeX className="h-3 w-3 shrink-0 opacity-75" />
+          ) : null}
           <span className="truncate">{label}</span>
-          {width > 130 ? (
+          {slotStatus && width > 82 ? (
+            <span
+              className={cn(
+                'shrink-0 rounded-[3px] px-1 py-[1px] text-[9px] font-semibold leading-none',
+                slotStatus === 'qc_approved'
+                  ? 'bg-success/25 text-success'
+                  : slotStatus === 'provisional'
+                    ? 'bg-info/25 text-info'
+                    : slotStatus === 'processing'
+                      ? 'bg-accent/25 text-accent'
+                      : slotStatus === 'needs_correction'
+                        ? 'bg-danger/30 text-danger'
+                        : slotStatus === 'manually_edited'
+                          ? 'bg-[#d8b46e]/25 text-[#fff3d1]'
+                          : 'bg-white/10 text-muted',
+              )}
+            >
+              {EDITOR_SCENE_SLOT_STATUS_SHORT_LABELS[slotStatus]}
+            </span>
+          ) : null}
+          {width > 145 ? (
             <span className="ml-auto shrink-0 font-normal tabular-nums text-white/65">
               {formatDuration(duration)}
             </span>
