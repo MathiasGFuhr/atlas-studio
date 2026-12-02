@@ -118,8 +118,8 @@ node scripts/visual-audit/merge-manifests.mjs docs/visual-renaissance/etapa-1/ca
 - **Mídias das produções ausentes no disco** (seção 7): só existem as pranchas e recortes do artista (pasta do canal) e os áudios.
   Referências que reaproveitam essas pranchas aparecem com imagem; capas, demais referências, frames e vídeos aparecem como
   "Sem imagem cadastrada". Isso também é um estado real da interface (mídia ausente) e foi auditado como tal (E2).
-- O banco ativo do Piloto já não tinha nenhuma produção no momento da auditoria (seção 7). Por isso a fonte foi o backup
-  pré-migração, não o banco ativo.
+- O Beta Piloto não tem mais produções do Clipe com IA (o usuário as excluiu de propósito; seção 7). Por isso a fonte foi uma cópia
+  isolada do backup anterior à exclusão, não o banco ativo.
 
 ## 4. Inventário
 
@@ -288,24 +288,22 @@ Cada item aponta a captura (pasta `capturas/fhd/`, salvo indicação).
 - **Estado vazio do Hub** está correto: ícone, frase, uma ação. (`11-hub-vazio`)
 - **Carregamento do workspace** tem spinner + texto. (`29-ws-carregando`)
 
-## 7. Ocorrência durante a auditoria — produções do Beta Piloto (fora do escopo visual, só registro)
+## 7. Estado do Beta Piloto durante a auditoria (resolvido — exclusão intencional)
 
-Observado em 2026-12-02 ~03:40 (horário local), **somente leitura**; nada foi escrito, restaurado ou apagado.
+Observado em 2026-12-02 ~03:40 (horário local), somente leitura. O banco ativo do Piloto tinha 5 projetos e **nenhuma produção do
+Clipe com IA**, e as pastas de mídia das 4 produções tinham ido para a Lixeira. O log do Beta registra 4 `ai_studio.run.deleted`
+entre 06:31:55 e 06:32:09 UTC, e **o usuário confirmou que excluiu as 4 produções de propósito**. Não há nada a restaurar.
 
-- O Beta (PID 8460) não estava mais em execução e o `owner.lock` do Piloto tinha sido removido.
-- `C:\Projetos\AtlasStudio-Piloto\user-data\atlas-studio.db` (mtime 03:32:09) tem `ai_studio_runs = 0` e `ai_studio_scenes = 0`.
-  O backup automático da migração `backups\atlas-studio-schema-70-to-71-2026-12-02T06-31-10-552Z.db` (03:31) tem
-  **4 produções e 27 cenas**.
-- `user-data\ai-studio-projects\` está vazia (mtime 03:32:04); `D:\Canais Youtube\Daniel De Jesus\novas musicas\O Primeiro Choro do Rei`
-  e `…\Festa no Céu` não existem mais.
-- Às 03:41 apareceu um processo "Atlas Studio" (PID 68, linha de comando oculta) que não pertence a esta sessão; não foi tocado.
-- A sessão de origem foi avisada na hora; nota completa em `side-session-notes\…\ALERTA-banco-piloto-0-runs.md`.
+Para a auditoria, as telas com produção usam a cópia isolada do backup automático
+`backups\atlas-studio-schema-70-to-71-2026-12-02T06-31-10-552Z.db` (o último estado com as 4 produções e 27 cenas), como descrito
+na seção 3. As próximas etapas devem seguir o mesmo caminho: fixtures ou cópias isoladas, nunca o Beta Piloto.
 
 ## 8. Pendências desta etapa
 
 - **Cobertura com dados.** Configurações, integrações e assistente aparecem "não conectados" (a API simulada não alcança Codex,
   Antigravity, FlowPilot e RunPod). Para ver esses painéis conectados, é preciso uma sessão logada no app, feita pelo usuário.
-- **Mídia real.** Frames, vídeos e capas das produções não existem mais no disco (seção 7); só as referências do artista apareceram com imagem.
+- **Mídia real.** Frames, vídeos e capas das produções excluídas não estão mais nas pastas de origem (seção 7); só as referências do
+  artista apareceram com imagem. Para auditar telas com mídia completa, será preciso uma produção nova ou uma cópia isolada com mídia.
 - **Não capturados:** `<select>` nativos abertos, diálogos de arquivo do Windows, barra de título nativa, Ideias (a API simulada não
   tem `ideas.list` — a página quebra no mock; no app real ela tem dados), conversa aberta do chat do Atlas.
 - **Documentação de projeto ausente:** `AGENTS.md`, `ARCHITECTURE.md`, `CHANGELOG.md`, `ROADMAP.md`, `KNOWN-ISSUES.md`. Não criei
