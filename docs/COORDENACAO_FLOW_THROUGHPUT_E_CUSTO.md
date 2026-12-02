@@ -1,5 +1,7 @@
 # Coordenação — vazão do Flow e custo real (Claude ↔ Codex)
 
+> Registro histórico de calibração. Desde a simplificação do Flow, o saldo compartilhado tem finalidade informativa. Os passos de orçamento obrigatório e de ativação de raias descritos abaixo pertencem à proposta de 1º de dezembro. [Decisão vigente e estado local](../ATLAS-STATUS.md)
+
 Atualizado: 01/12/2026 ~22:45 UTC. Autor: sessão Claude "Resolução automática de itens pendentes".
 Branch: `feat/flow-throughput-real-cost` (worktree `C:\Projetos\AtlasStudio-wt-throughput`), criada a partir de
 `integ/beta-unified` @ `6585cf6`. **Não toca nos arquivos com alterações não commitadas da worktree unificada.**

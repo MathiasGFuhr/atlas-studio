@@ -1,5 +1,27 @@
 # ATLAS-STATUS — Clipe com IA
 
+## Base local canônica · 2 de dezembro de 2026
+
+Desenvolvimento em **`C:\Projetos\AtlasStudio-dev`**, branch **`codex/desenvolvimento-local`**. O checkout tem banco de objetos e dependências próprios. `git rev-parse HEAD` identifica a revisão atual. [Instruções para editores e agentes](AGENTS.md)
+
+| Origem | Destino e decisão |
+| --- | --- |
+| Beta unificado `6585cf6` | Base do desenvolvimento. Incorpora a fábrica multiprojeto (`5e95f5b`), a linha LipSync QC (`ce5a216`), o vínculo de áudio e a seleção de takes. O catálogo operacional expõe HQ-A por padrão e Original como alternativa aprovada. |
+| Trabalho pendente da pasta unificada | Snapshot `e6fc49c`, com 76 arquivos. `21f0249` integra contratos, persistência v71, autonomia, reconciliação, simplificação do Flow e regressões. `6158cbe` integra Hub e interface de criação, edição e exportação. `6cb205e` preserva o registro técnico. Os dois documentos de Flow coincidem com os da branch de vazão. |
+| Vazão e custo do Flow `a0a0c0c` | Merge `7a204fd`. Preserva a linha de base de desempenho, a atribuição de débitos e as raias opcionais. O piloto mediu custo real em conta compartilhada. O fluxo atual usa essa informação como diagnóstico. A antiga proposta de orçamento obrigatório, pausa por variação global e ativação automática de mais raias foi superada. |
+| Abertura `4ec0ca1`, aceita em `a9bebc8` | Merge `ce33fee`. Filme, sala, fontes, ativos e testes vieram da branch aprovada. O shell mantém o indicador de build da linha unificada. A verificação humana em perfil logado consta de `docs/cinematic/STATUS.md`. |
+| Checkout principal em C, snapshot `76e518c` | Os três scripts e a linha de base de desempenho já entram pela branch de vazão. O registro original da pausa consta no histórico abaixo. O commit `12b0abb` também é ancestral desta base. |
+| Legado em D, snapshot `617c092`, e espelho do Antigravity | As contribuições de Flow Studio, editor, inteligência musical e AI Studio passaram pela consolidação `9de8008` e pelo Beta `651857f`. Dos 215 arquivos de trabalho de D, 173 coincidem integralmente com a base unificada ou com uma dessas duas revisões, após normalização de fim de linha. As variantes restantes incluem implementações anteriores de PoC, UI e supervisão do FlowPilot. O supervisor que encerrava o serviço ao fechar o Atlas foi sucedido pelo serviço compartilhado de `618e166`. |
+| Stashes e releases antigas | Os dois stashes ativos de D (`86c66d8`, `778064f`), WIPs recuperáveis e a tag divergente `v2.0.16` permanecem na recuperação. São etapas anteriores da extensão e do Flow Studio. As worktrees baseline, build2, run e release 2.0.13 preservam marcos históricos. |
+
+**Produções pausadas pelo usuário em 1º de dezembro:** A morte, O Primeiro Choro do Rei, Belém foi só o começo e Festa no Céu. O registro foi recuperado do checkout principal. Testes desta base usam dados descartáveis. A autorização de retomada ou gasto continua com o usuário.
+
+**Recuperação local.** `C:\Projetos\AtlasStudio-Backups\consolidacao-local-20261201\inventory.json` relaciona os 11 checkouts, HEAD, índice, snapshot e hashes SHA-256 dos arquivos de trabalho. As pastas `C\git-metadata` e `D\git-metadata` guardam históricos independentes, com stashes e referências de recuperação. Para consulta use, por exemplo, `git --git-dir="C:/Projetos/AtlasStudio-Backups/consolidacao-local-20261201/D/git-metadata" for-each-ref refs/recovery`. Os perfis, mídias, configurações privadas e bancos operacionais continuam em seus diretórios de origem.
+
+## Registros anteriores
+
+Os estados de execução, PIDs, caminhos de lançamento e propostas de ativação abaixo correspondem à data de cada registro.
+
 Atualizado: 2026-12-01 ~23:57 UTC · **branch do Beta unificado `integ/beta-unified` (worktree `C:\Projetos\AtlasStudio-wt-unified`)** · baseline protegida: tag `baseline-2026-11-30` (objeto da tag `503c4cf` → commit `ca3e93e`) · backup E0: `C:\AtlasBackups\E0-2026-11-30`
 
 ## Autonomia Completa e Controle Criativo + Editor Nativo Preservado — CONCLUÍDA (01/12, local, sem push, 0 gerações pagas)
@@ -149,6 +171,13 @@ Atualizado: 2026-12-01 ~23:57 UTC · **branch do Beta unificado `integ/beta-unif
 - **NÃO validado de forma real nesta integração:** pipeline completo com provedores reais em múltiplas produções simultâneas; LTX-2.3 real (catálogo diz "operacional" = template válido, sem render real); painel de QC das performances visto no app com dados reais (só testes); revisão humana dos 4 originais sinalizados de "Abba, Pai".
 - **Pendente de integração:** `feat/multiproject-factory` recebeu 2 commits depois do merge (`e7b1a42` Hub responsivo + exclusão segura de produção; `5e95f5b` tipos). A sessão "Atlas Studio beta unificado ativação" está consolidando-os em `integ/beta-unified` (worktree `wt-unified`) e assumiu a atualização do Beta.
 - **Atualização segura do Beta:** só num ponto sem lote ativo no FlowPilot/ComfyUI; fechar o Beta (`wt-run`) sem /F; apontar o Beta para o build integrado (worktree própria, nunca compilar sobre a ativa); conferir freshness; abrir com `scripts/launch-beta-pilot.ps1 -RemoteDebuggingPort 9334`; primeira abertura migra o banco piloto de v68 para v70 com backup automático. Banco de produção não é tocado.
+
+## Estado em 01/12 21:50 UTC — 4 produções PAUSADAS pelo usuário (consumo real de créditos)
+- Beta (PID 8460) roda de `C:\Projetos\AtlasStudio-wt-unified` (`integ/beta-unified` + ~9 mil linhas sem commit do Codex, que implementa auto-recuperação/reconciliação). Não implementar nos mesmos arquivos em paralelo.
+- Saldo real do Flow 10.001 → 9.616 (−385) entre 17:57 e 21:40 UTC, com o FlowPilot registrando `credits: 0` em todos os jobs; Nano Banana 2.1 (1 saída) passou a cobrar 5/imagem a partir de 18:02; o Atlas detectou 16 de 46 débitos.
+- A pedido do usuário, ele pausou no Hub às 21:50: A morte, O Primeiro Choro do Rei, Belém foi só o começo, Festa no Céu (`production_state = paused`). Retomar só com decisão sobre orçamento/modelo.
+- Branch `feat/flow-throughput-real-cost` (worktree `C:\Projetos\AtlasStudio-wt-throughput`): razão de créditos reais por produção, trava de crédito no governador, raias por projeto no FlowPilot (desligadas por padrão). Calibração real autorizada 22:11–22:32 UTC: 0 crédito, 55 → 32 s/imagem com 2 raias, proporção/modelo 6/6; FlowPilot restaurado (PID 844, hook da linha unificada, 1 raia). Integração nos produtores = Codex (`docs/COORDENACAO_FLOW_THROUGHPUT_E_CUSTO.md`). Projetos de teste "Atlas calibracao A/B 2211" seguem no Flow.
+- Linha de base de desempenho ("antes"): `docs/PIPELINE_PERFORMANCE_BASELINE_2026-12-01.md` (gargalo nº 1: FlowPilot serial, 1 imagem/80 s para todas as produções; fila interna 62 s > geração 51 s).
 
 ## Estado atual (Missão Final — primeira produção real)
 - Beta piloto aberto com o build `6c30507` (limpo, sem mistura de chunks), depuração só em `127.0.0.1:9333`, PID 2020.
