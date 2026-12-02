@@ -5,13 +5,13 @@
  * aba e a segura do envio até o fim do download; com 4 produções a fila interna (62 s) superou a geração (51 s) e a
  * vazão total ficou em ~1 imagem a cada 80 s. Um B-roll Veo Lower Priority segurou a aba por 31 min.
  *
- * O que muda, somente quando `ATLAS_FLOWPILOT_MAX_CONCURRENCY` > 1 (padrão 1 = comportamento original):
- * - Cada projeto Flow ganha uma aba própria no mesmo Chrome autenticado ("raia"). Jobs do MESMO projeto continuam
+ * O que muda, somente quando `ATLAS_FLOWPILOT_MAX_CONCURRENCY` > 1 (uma raia conserva o driver original):
+ * - Cada projeto Flow ganha uma aba própria no mesmo Chrome autenticado ("raia"). Gerações do MESMO projeto continuam
  *   em série (a grade do projeto é o que identifica o resultado); projetos diferentes rodam em paralelo.
  * - Jobs sem projeto ("mais recente") ou que criam projeto são exclusivos: nada roda junto com eles.
  * - O trecho configurar → anexar referências → preencher prompt → enviar passa por uma TRAVA GLOBAL (o Flow pode
  *   guardar modelo/proporção/saídas no armazenamento compartilhado entre abas). Só a espera da geração e o
- *   download correm em paralelo.
+ *   download correm em paralelo. Uma imagem identificada libera sua raia antes do download.
  * - Selftest, saldo, modelos e projetos usam uma aba de controle separada e deixam de responder "ocupado".
  * - Uma raia que já está no projeto pedido não volta à tela inicial antes de cada job.
  * - Se algum trecho esperado do FlowPilot não for encontrado, a concorrência volta sozinha para 1.
@@ -19,7 +19,7 @@
  */
 
 export const FLOWPILOT_MAX_CONCURRENCY_ENV = 'ATLAS_FLOWPILOT_MAX_CONCURRENCY'
-export const FLOWPILOT_MAX_CONCURRENCY_CAP = 4
+export const FLOWPILOT_MAX_CONCURRENCY_CAP = 3
 
 export const GATE_ACQUIRE_SNIPPET = `        const { cost, model, modelReplaced } = await applySettings(page, request, {`
 export const GATE_RELEASE_SNIPPET = `        await submitGeneration(page);\n`
@@ -33,12 +33,25 @@ import { withEnglishUi as __atlasWithEnglishUi } from "../browser/session.js";
 const __atlasGatePatched = __ATLAS_GATE_PATCHED__;
 const __atlasRequested = Math.floor(Number(process.env.${FLOWPILOT_MAX_CONCURRENCY_ENV} ?? "1"));
 const __atlasMax = __atlasGatePatched && Number.isFinite(__atlasRequested) ? Math.max(1, Math.min(${FLOWPILOT_MAX_CONCURRENCY_CAP}, __atlasRequested)) : 1;
+let __atlasDownloads = 0;
+const __atlasDownloadWaiters = [];
+async function __atlasAcquireDownload() {
+    if (__atlasDownloads < 2) __atlasDownloads++;
+    else await new Promise((resolve) => __atlasDownloadWaiters.push(resolve));
+    return () => {
+        const next = __atlasDownloadWaiters.shift();
+        if (next) next();
+        else __atlasDownloads--;
+    };
+}
 const __atlasLaneIdleMs = 3 * 60_000;
 const __atlasAls = new __AtlasAls();
 const __atlasStats = {
     maxConcurrency: __atlasMax,
     requested: Number.isFinite(__atlasRequested) ? __atlasRequested : null,
     gatePatched: __atlasGatePatched,
+    activeImageGenerations: 0,
+    peakImageGenerations: 0,
     activeLanes: 0,
     peakLanes: 0,
     openTabs: 0,
@@ -50,12 +63,20 @@ const __atlasStats = {
 globalThis.__atlasFlowPilotConcurrency = __atlasStats;
 globalThis.__atlasFlowPilotLaneKey = (request) => {
     if (!request) return "default";
+    if (request.type === "video") return "video";
     if (request.newProject !== undefined && request.newProject !== false) return "new";
     if (request.project) return "p:" + String(request.project);
     return "default";
 };
 let __atlasGateTail = Promise.resolve();
 globalThis.__atlasFlowPilotSubmitGate = {
+    imageSubmitted() {
+        const ctx = __atlasAls.getStore();
+        if (!ctx || ctx.generating) return;
+        ctx.generating = true;
+        __atlasStats.activeImageGenerations++;
+        __atlasStats.peakImageGenerations = Math.max(__atlasStats.peakImageGenerations, __atlasStats.activeImageGenerations);
+    },
     async acquire() {
         const ctx = __atlasAls.getStore();
         if (!ctx || __atlasMax <= 1 || ctx.gateRelease) return;
@@ -106,6 +127,7 @@ function __atlasWrapSession(driver) {
             const page = free.find((p) => p.url().includes("flow.google.com") || p.url().includes("labs.google")) ?? free[0] ?? (await context.newPage());
             return __atlasPrepare(page);
         }
+        if (ctx.downloadPage) return ctx.downloadPage;
         const lane = __atlasLaneMap(driver).get(ctx.key);
         if (lane && lane.page && !lane.page.isClosed()) return lane.page;
         const context = browser.contexts()[0] ?? (await browser.newContext());
@@ -129,29 +151,43 @@ function __atlasInLane(driver, key, fn) {
         lane = { key, turn: Promise.resolve(), page: null, active: 0, timer: null, lastUsedAt: 0 };
         lanes.set(key, lane);
     }
-    const result = lane.turn.then(async () => {
+    const previous = lane.turn;
+    let releaseTurn;
+    lane.turn = new Promise((resolve) => { releaseTurn = resolve; });
+    const result = previous.then(async () => {
         lane.active += 1;
         if (lane.timer) { clearTimeout(lane.timer); lane.timer = null; }
         __atlasRefreshActive(lanes);
         __atlasStats.jobsRun += 1;
-        const ctx = { key, gateRelease: null };
+        const ctx = { key, gateRelease: null, downloadPage: null, detachDownload() {
+            if (!lane.page || ctx.downloadPage) return;
+            ctx.downloadPage = lane.page;
+            lane.page = null;
+            releaseTurn();
+        } };
         try {
             return await __atlasAls.run(ctx, fn);
         }
         finally {
             if (ctx.gateRelease) { const r = ctx.gateRelease; ctx.gateRelease = null; r(); }
+            if (ctx.generating) __atlasStats.activeImageGenerations--;
+            ctx.releaseDownload?.();
+            if (ctx.downloadPage) {
+                if (!lane.page && lane.active === 1) lane.page = ctx.downloadPage;
+                else await ctx.downloadPage.close().catch(() => undefined);
+            }
+            releaseTurn();
             lane.active -= 1;
             lane.lastUsedAt = Date.now();
             __atlasRefreshActive(lanes);
-            lane.timer = setTimeout(() => {
+            if (lane.active === 0) lane.timer = setTimeout(() => {
                 if (lane.active > 0) return;
                 lanes.delete(key);
                 if (lane.page && !lane.page.isClosed()) lane.page.close().catch(() => undefined);
             }, __atlasLaneIdleMs);
-            lane.timer.unref?.();
+            lane.timer?.unref?.();
         }
     });
-    lane.turn = result.catch(() => undefined);
     return result;
 }
 if (__atlasMax > 1) {
@@ -164,7 +200,15 @@ if (__atlasMax > 1) {
     const __atlasOrigRun = RealFlowDriver.prototype.run;
     RealFlowDriver.prototype.run = function (job, onProgress, onSpend) {
         const key = globalThis.__atlasFlowPilotLaneKey(job.request);
-        return __atlasInLane(this, key, () => __atlasOrigRun.call(this, job, onProgress, onSpend));
+        return __atlasInLane(this, key, () => __atlasOrigRun.call(this, job, (status, receipt) => {
+            const ctx = __atlasAls.getStore();
+            if (status === "downloading" && ctx?.generating) {
+                ctx.generating = false;
+                __atlasStats.activeImageGenerations--;
+            }
+            if (status === "downloading" && receipt) ctx?.detachDownload();
+            onProgress?.(status, receipt);
+        }, onSpend));
     };
     const __atlasOrigListMedia = RealFlowDriver.prototype.listMedia;
     RealFlowDriver.prototype.listMedia = function (project) {
@@ -200,6 +244,13 @@ if (__atlasMax > 1) {
             return list;
         });
     };
+    const __atlasOrigReadModels = RealFlowDriver.prototype.readModels;
+    if (typeof __atlasOrigReadModels === "function") {
+        RealFlowDriver.prototype.readModels = async function () {
+            if (__atlasLaneOpen(this)) return this.listModels();
+            return __atlasOrigReadModels.call(this);
+        };
+    }
     const __atlasOrigOpenProjectFor = RealFlowDriver.prototype.openProjectFor;
     RealFlowDriver.prototype.openProjectFor = async function (page, project, newProject) {
         const ctx = __atlasAls.getStore();
@@ -222,8 +273,17 @@ const QUEUE_APPENDIX = String.raw`
 // ==== Atlas: agendador por projeto (queue.laneScheduler) ====
 const __atlasQRequested = Math.floor(Number(process.env.${FLOWPILOT_MAX_CONCURRENCY_ENV} ?? "1"));
 const __atlasQMax = Number.isFinite(__atlasQRequested) ? Math.max(1, Math.min(${FLOWPILOT_MAX_CONCURRENCY_CAP}, __atlasQRequested)) : 1;
-const __atlasExclusiveLane = (lane) => lane === "default" || lane === "new";
+const __atlasExclusiveLane = (lane) => lane === "default" || lane === "new" || lane === "video";
 if (__atlasQMax > 1) {
+    const change = JobQueue.prototype.change;
+    JobQueue.prototype.change = function (id, patch) {
+        const job = change.call(this, id, patch);
+        if (patch.status === "downloading" && patch.note?.startsWith("atlas-image:")) {
+            this.__atlasActive?.delete(id);
+            this.schedule();
+        }
+        return job;
+    };
     JobQueue.prototype.schedule = function () {
         if (this.stopped || this.__atlasPumpQueued) return;
         this.__atlasPumpQueued = true;
@@ -258,7 +318,7 @@ if (__atlasQMax > 1) {
             const p = this.runJob(next).finally(() => {
                 this.__atlasActive.delete(next.id);
                 this.__atlasRunning.delete(p);
-                this.busy = this.__atlasActive.size > 0;
+                this.busy = this.__atlasRunning.size > 0;
                 this.processing = this.__atlasRunning.size > 0 ? Promise.allSettled([...this.__atlasRunning]).then(() => undefined) : undefined;
                 this.schedule();
             });
@@ -282,12 +342,25 @@ export function applyRealDriverConcurrencyPatch(source: string): ConcurrencyPatc
     source.includes('PROJECT_PATH_RE') &&
     source.includes('MODEL_CACHE_MS') &&
     source.includes('discoverModels')
-  const gatePatched = hasAcquire && hasRelease && hasClass
+  const progress = '            onProgress?.("downloading");'
+  const hasProgress = source.split(progress).length === 2
+  const gatePatched = hasAcquire && hasRelease && hasClass && hasProgress
   let next = source
   if (gatePatched) {
     next = next
+      .replace(progress, `            const imageIds = items.map((item) => item.mediaId || (/^[a-f0-9-]{36}$/i.test(item.id) ? item.id : null));
+            const projectId = /\\/project\\/([^/?#]+)/.exec(projectUrl)?.[1];
+            const receipt = request.type === "image" && projectId && imageIds.length && imageIds.every(Boolean)
+                ? { projectId, mediaIds: imageIds, submittedAt: __atlasSubmittedAt, generatedAt: new Date().toISOString() } : undefined;
+            onProgress?.("downloading", receipt);
+            if (receipt && __atlasMax > 1) {
+                const ctx = __atlasAls.getStore();
+                if (ctx) ctx.releaseDownload = await __atlasAcquireDownload();
+            }`)
+      .replace('                writeSummary(file.path,', `                if (receipt && file.mediaId !== receipt.mediaIds[i]) throw new Error("Flow image ID mismatch during download");
+                writeSummary(file.path,`)
       .replace(GATE_ACQUIRE_SNIPPET, `        await globalThis.__atlasFlowPilotSubmitGate?.acquire();\n${GATE_ACQUIRE_SNIPPET}`)
-      .replace(GATE_RELEASE_SNIPPET, `${GATE_RELEASE_SNIPPET}        globalThis.__atlasFlowPilotSubmitGate?.release();\n`)
+      .replace(GATE_RELEASE_SNIPPET, `${GATE_RELEASE_SNIPPET}        const __atlasSubmittedAt = new Date().toISOString();\n        if (request.type === "image") globalThis.__atlasFlowPilotSubmitGate?.imageSubmitted();\n        globalThis.__atlasFlowPilotSubmitGate?.release();\n`)
   }
   if (!hasClass) return { source, matched: false, detail: 'classe RealFlowDriver/PROJECT_PATH_RE não encontrada' }
   next += REAL_DRIVER_APPENDIX.replace('__ATLAS_GATE_PATCHED__', gatePatched ? 'true' : 'false')
@@ -303,10 +376,13 @@ export function applyQueueConcurrencyPatch(source: string): ConcurrencyPatchResu
   if (source.includes('__atlasPump')) return { source, matched: true, detail: 'já aplicado' }
   const ok = source.includes(QUEUE_CLASS_SNIPPET) && source.includes(QUEUE_RUNJOB_SNIPPET) && source.includes('this.tasks')
   if (!ok) return { source, matched: false, detail: 'JobQueue/runJob/tasks não encontrados' }
-  return { source: source + QUEUE_APPENDIX, matched: true, detail: 'agendador por projeto aplicado' }
+  const callback = '(status) => {\n                this.change(job.id, { status });'
+  if (!source.includes(callback)) return { source, matched: false, detail: 'callback de progresso não reconhecido' }
+  const patched = source.replace(callback, '(status, receipt) => {\n                this.change(job.id, receipt ? { status, note: "atlas-image:" + JSON.stringify(receipt) } : { status });')
+  return { source: patched + QUEUE_APPENDIX, matched: true, detail: 'agendador por projeto aplicado' }
 }
 
 export function readRequestedFlowPilotConcurrency(env: NodeJS.ProcessEnv = process.env): number {
-  const n = Math.floor(Number(env[FLOWPILOT_MAX_CONCURRENCY_ENV] ?? '1'))
+  const n = Math.floor(Number(env[FLOWPILOT_MAX_CONCURRENCY_ENV] ?? '3'))
   return Number.isFinite(n) ? Math.max(1, Math.min(FLOWPILOT_MAX_CONCURRENCY_CAP, n)) : 1
 }

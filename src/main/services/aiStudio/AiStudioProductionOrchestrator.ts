@@ -443,7 +443,7 @@ export class AiStudioProductionOrchestrator {
       const rlBase = opts.sceneFrameRateLimitBaseBackoffMs ?? opts.referenceBatchInfraRetry?.baseDelayMs
       this.flowGovernor = new FlowDispatchGovernor({
         minCapacity: 1,
-        maxCapacity: 2,
+        maxCapacity: 3,
         initialCapacity: 1,
         ...(rlBase != null
           ? {
@@ -563,6 +563,14 @@ export class AiStudioProductionOrchestrator {
         },
       })
     const refreshAccountCapabilitiesBeforeBatch = async () => {
+      if (
+        process.env.VITEST === 'true' &&
+        !opts.flowAccountCapabilitiesService &&
+        !this.flowModelsProbeProvider &&
+        !this.executor.getInjectedFlowProvider()
+      ) {
+        return null
+      }
       const shouldEnforceLive =
         process.env.VITEST !== 'true' || Boolean(this.flowModelsProbeProvider)
       const snap = await this.getFlowAccountCapabilities({

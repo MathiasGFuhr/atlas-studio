@@ -202,6 +202,7 @@ export class ReferenceBatchService {
   private readonly infraOutageByRun = new Map<string, { startedAtMs: number; lastAtMs: number }>()
   private readonly autoResumeTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private activeQcEvaluations = 0
+  private readonly qcSlotWaiters: Array<() => void> = []
 
   constructor(opts: {
     executor: AtlasToolsExecutor
@@ -229,7 +230,7 @@ export class ReferenceBatchService {
     this.callbacks = opts.callbacks
     this.governor = opts.governor ?? getSharedFlowDispatchGovernor()
     this.maxParallelItems = Math.max(1, Math.min(4, Math.floor(opts.maxParallelItems ?? 3)))
-    this.maxQcParallel = Math.max(1, Math.min(4, Math.floor(opts.maxQcParallel ?? 2)))
+    this.maxQcParallel = Math.max(1, Math.min(4, Math.floor(opts.maxQcParallel ?? 3)))
     this.infraRetryBaseDelayMs = opts.infraRetryBaseDelayMs ?? 15_000
     this.infraRetryMaxDelayMs = opts.infraRetryMaxDelayMs ?? 120_000
     this.maxInfraRetriesPerItem = opts.maxInfraRetriesPerItem ?? 6
@@ -622,7 +623,10 @@ export class ReferenceBatchService {
       }
       return null
     })
-    const chosenRunModel = (run.imageModel?.trim() || DEFAULT_AI_STUDIO_IMAGE_MODEL).toLowerCase()
+    if (preBatchCaps?.connected && preBatchCaps.discoveredLive) {
+      this.governor.syncProviderReportedCapacity(preBatchCaps.limits.maxConcurrency)
+    }
+    const chosenRunModel = (run.productionConfig?.referenceImageModel?.trim() || run.imageModel?.trim() || DEFAULT_AI_STUDIO_IMAGE_MODEL).toLowerCase()
     const matchedPreBatchModel = preBatchCaps?.discoveredLive
       ? preBatchCaps.imageModels.find((m) => m.id.toLowerCase() === chosenRunModel) ?? null
       : null
@@ -870,10 +874,13 @@ export class ReferenceBatchService {
       }
       return null
     })
+    if (preResumeCaps?.connected && preResumeCaps.discoveredLive) {
+      this.governor.syncProviderReportedCapacity(preResumeCaps.limits.maxConcurrency)
+    }
     const wasPausedForPaidTransition =
       (batch.errorMessage ?? '').includes('FREE_MODALITY_BECAME_PAID') ||
       Object.values(batch.items).some((it) => (it.lastError ?? '').includes('FREE_MODALITY_BECAME_PAID'))
-    const chosenRunModel = (run.imageModel?.trim() || DEFAULT_AI_STUDIO_IMAGE_MODEL).toLowerCase()
+    const chosenRunModel = (run.productionConfig?.referenceImageModel?.trim() || run.imageModel?.trim() || DEFAULT_AI_STUDIO_IMAGE_MODEL).toLowerCase()
     const matchedResumeModel = preResumeCaps?.discoveredLive
       ? preResumeCaps.imageModels.find((m) => m.id.toLowerCase() === chosenRunModel) ?? null
       : null
@@ -1093,7 +1100,17 @@ export class ReferenceBatchService {
   ): Promise<void> {
     const inFlight = new Map<string, Promise<void>>()
     const qcInFlight = new Map<string, Promise<void>>()
+    const generating = new Set<string>()
+    const leases = new Map<string, FlowDispatchLease>()
     let completions = 0
+    let wakeResolve: (() => void) | null = null
+    const wakeLoop = () => {
+      if (wakeResolve) {
+        const fn = wakeResolve
+        wakeResolve = null
+        fn()
+      }
+    }
     let batch = aiStudioRepository.getReferenceBatch(batchId)
     if (!batch) return
     const settleInFlight = async () => {
@@ -1120,6 +1137,7 @@ export class ReferenceBatchService {
           qcInFlight.delete(refId)
           if (!inFlight.has(refId)) this.markRefInFlight(runId, refId, false)
           completions += 1
+          wakeLoop()
         })
       qcInFlight.set(refId, qPromise)
     }
@@ -1145,6 +1163,13 @@ export class ReferenceBatchService {
         job.lastCheckpoint === 'provider_polling'
       ) {
         nextStage = 'generating_in_flow'
+      }
+      if (item.currentJobId === job.jobId &&
+          (nextStage === 'completed_in_flow' || nextStage === 'downloading' || nextStage === 'saved_in_atlas') &&
+          generating.delete(job.targetRefId)) {
+        leases.get(job.targetRefId)?.release({ ok: true })
+        completions += 1
+        wakeLoop()
       }
       if (!nextStage || item.pipelineStage === nextStage) return
       // Nunca regredir estágio se já estiver em QC ou terminal
@@ -1256,7 +1281,11 @@ export class ReferenceBatchService {
       recomputeBatchCounters(batch, graphRec.graph)
 
       const nowMs = Date.now()
-      const freeSlots = Math.max(0, this.maxParallelItems - inFlight.size)
+      // A primeira importação estabelece o vínculo com o projeto remoto. Os demais projetos
+      // podem gerar enquanto esse vínculo é persistido.
+      const freeSlots = graphRec.flowProjectId
+        ? Math.max(0, this.maxParallelItems - generating.size)
+        : Math.max(0, 1 - inFlight.size)
       const picks: string[] = []
       let anyWaitingDeps = false
       let anyWaitingHuman = false
@@ -1442,7 +1471,8 @@ export class ReferenceBatchService {
       for (const refId of picks) {
         const sharedBatch = batch
         this.markRefInFlight(runId, refId, true)
-        const p = this.processBatchItem(sharedBatch, refId, runId, ownerUserId, control, enqueueAsyncQc)
+        generating.add(refId)
+        const p = this.processBatchItem(sharedBatch, refId, runId, ownerUserId, control, enqueueAsyncQc, leases)
           .catch((err) => {
             const msg = err instanceof Error ? err.message : String(err)
             logger.error('ai_studio.reference_batch.item_pipeline_crashed', { batchId, runId, refId, error: msg })
@@ -1468,9 +1498,13 @@ export class ReferenceBatchService {
             }
           })
           .finally(() => {
+            generating.delete(refId)
+            leases.get(refId)?.release({ ok: false, category: 'unknown' })
+            leases.delete(refId)
             inFlight.delete(refId)
             if (!qcInFlight.has(refId)) this.markRefInFlight(runId, refId, false)
             completions += 1
+            wakeLoop()
           })
         inFlight.set(refId, p)
       }
@@ -1485,7 +1519,8 @@ export class ReferenceBatchService {
         this.persistAndNotify(batch, graphRec.graph)
       }
 
-      // Aguarda qualquer mudança: geração ou QC concluído, fim de um backoff ou pausa/cancelamento.
+      // Aguarda qualquer mudança (acorda imediatamente quando uma geração libera vaga, download/QC termina,
+      // backoff vence ou o usuário pausa/cancela).
       const seenCompletions = completions
       const waitUntil = Math.min(earliestDeferredMs, Date.now() + 30_000)
       while (
@@ -1495,7 +1530,18 @@ export class ReferenceBatchService {
         !control.cancelRequested &&
         !control.hardPause
       ) {
-        await new Promise((r) => setTimeout(r, Math.min(25, Math.max(5, waitUntil - Date.now()))))
+        const remaining = Math.min(50, Math.max(5, waitUntil - Date.now()))
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            if (wakeResolve === done) wakeResolve = null
+            resolve()
+          }, remaining)
+          const done = () => {
+            clearTimeout(timer)
+            resolve()
+          }
+          wakeResolve = done
+        })
       }
     }
     } finally {
@@ -1511,7 +1557,18 @@ export class ReferenceBatchService {
 
   private async acquireQcSlot(control: { pauseRequested: boolean; cancelRequested: boolean }): Promise<() => void> {
     while (this.activeQcEvaluations >= this.maxQcParallel && !control.cancelRequested) {
-      await new Promise((r) => setTimeout(r, 50))
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => {
+          const idx = this.qcSlotWaiters.indexOf(wake)
+          if (idx >= 0) this.qcSlotWaiters.splice(idx, 1)
+          resolve()
+        }, 50)
+        const wake = () => {
+          clearTimeout(timer)
+          resolve()
+        }
+        this.qcSlotWaiters.push(wake)
+      })
     }
     this.activeQcEvaluations += 1
     let released = false
@@ -1519,6 +1576,8 @@ export class ReferenceBatchService {
       if (released) return
       released = true
       this.activeQcEvaluations = Math.max(0, this.activeQcEvaluations - 1)
+      const next = this.qcSlotWaiters.shift()
+      if (next) next()
     }
   }
 
@@ -1530,6 +1589,7 @@ export class ReferenceBatchService {
     ownerUserId: string,
     control: BatchRunnerControl,
     enqueueAsyncQc: (refId: string, savedAtIso: string) => void,
+    leases: Map<string, FlowDispatchLease>,
   ): Promise<void> {
     const graphRec = aiStudioRepository.getVisualDependencyGraph(runId, ownerUserId)
     if (!graphRec) return
@@ -1615,7 +1675,9 @@ export class ReferenceBatchService {
       let lease: FlowDispatchLease | null = null
       if (!reconcileRequestId) {
         targetItem.pipelineStage = 'queued'
-        batch.currentStageLabel = `Na fila do Google Flow: "${targetNode.label}" (prioridade justa entre produções)...`
+        if (batch.currentPhase !== 'generating') {
+          batch.currentStageLabel = `Na fila do Google Flow: "${targetNode.label}" (prioridade justa entre produções)...`
+        }
         this.persistAndNotify(batch, graphRec.graph)
         try {
           lease = await this.governor.acquire({
@@ -1623,6 +1685,7 @@ export class ReferenceBatchService {
             kind: 'image',
             priority: 'batch',
             targetKey: flowTargetKey.reference(runId, nextRefId),
+            projectLane: graphRec.flowProjectId || undefined,
             label: targetNode.label,
             signal: {
               get aborted() {
@@ -1630,6 +1693,7 @@ export class ReferenceBatchService {
               },
             },
           })
+          leases.set(nextRefId, lease)
         } catch (err) {
           if (err instanceof FlowDispatchAbortedError) {
             targetItem.status = 'pending'

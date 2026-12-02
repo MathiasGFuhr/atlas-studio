@@ -244,6 +244,7 @@ export interface FlowReferenceGenerationDeps {
       version: string | null
       compatHeader?: string | null
       atlasCompat?: Partial<FlowPilotCompatRuntimeDiagnostics> | null
+      atlasConcurrency?: { maxConcurrency?: number; activeLanes?: number; gatePatched?: boolean } | null
     }>
     runDoctor?: () => Promise<{
       chromeRunning: boolean
@@ -1485,7 +1486,19 @@ export class FlowReferenceGenerationService {
                   })
                 }
                 if (!compatCheck.compatible) {
-                  if (isTransientOrBusyCompat) {
+                  // No FlowPilot multi-raia (maxConcurrency > 1), /selftest retorna 409 job_running enquanto
+                  // outra produção mantém sua raia aberta — comportamento esperado e seguro se /health já validou o hook.
+                  const multiLaneBusySelftestAllowed =
+                    compatCheck.errorCode === 'FLOW_SESSION_BUSY' &&
+                    (healthReport.atlasConcurrency?.maxConcurrency ?? 1) > 1
+                  if (multiLaneBusySelftestAllowed) {
+                    logger.info('ai_studio.flow_reference.selftest_deferred_multilane', {
+                      runId: input.runId,
+                      referenceId: refId,
+                      maxConcurrency: healthReport.atlasConcurrency?.maxConcurrency ?? null,
+                      activeLanes: healthReport.atlasConcurrency?.activeLanes ?? null,
+                    })
+                  } else if (isTransientOrBusyCompat) {
                     return {
                       ok: false as const,
                       envelope: {
@@ -1497,7 +1510,7 @@ export class FlowReferenceGenerationService {
                         },
                       },
                     }
-                  }
+                  } else {
                   const errCode = compatCheck.errorCode ?? 'FLOWPILOT_INCOMPATIBILITY_DETECTED'
                   invalidateFlowPreflightForError(errCode, null, compatCheck.message)
                   let briefPath: string | null = null
@@ -1536,6 +1549,7 @@ export class FlowReferenceGenerationService {
                         persistentlyBlocked: Boolean(compatStore.isBlocked()),
                       },
                     },
+                  }
                   }
                 }
               }

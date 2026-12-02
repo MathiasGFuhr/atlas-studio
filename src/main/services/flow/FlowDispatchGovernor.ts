@@ -1,13 +1,8 @@
 /**
  * Governador global de despacho para o Google Flow (FlowPilot), compartilhado por TODAS as produções.
  *
- * Fatos medidos (auditoria 30/11/2026, FlowPilot 0.1.5):
- *  - O FlowPilot executa no máximo 1 geração por vez (imagem e vídeo somados), com uma única aba/perfil;
- *    `POST /jobs` nunca recusa: enfileira em ordem de chegada (FIFO) e o lock fica preso durante TODA a
- *    renderização remota (até 15 min imagem / 30 min vídeo).
- *  - Portanto "mais concorrência" não acelera o Flow: o ganho real vem de (1) nunca deixar o FlowPilot ocioso
- *    entre jobs (manter 1 job pronto na fila dele enquanto o anterior renderiza), (2) tirar QC/download/preflight
- *    do caminho crítico e (3) não colocar um vídeo Veo de até 30 min na frente de imagens prontas.
+ * O FlowPilot 0.1.5 original usa uma aba. O hook de compatibilidade anuncia a capacidade
+ * efetiva das raias por projeto. O governador arbitra o envio; o FlowPilot confirma a execução.
  *
  * Este governador:
  *  - limita os envios em voo (submetidos e ainda não concluídos) com capacidade ADAPTATIVA (1..max): sobe só após
@@ -34,6 +29,7 @@ export interface FlowDispatchRequest {
   priority: FlowWorkPriority
   /** Chave única do alvo (ex.: `run:ref:ref-01-cantor`, `run:frame:12`, `run:broll:12`). */
   targetKey: string
+  projectLane?: string
   label?: string
   /** Cancela a espera (pausa/cancelamento do produtor). */
   signal?: { readonly aborted: boolean }
@@ -113,6 +109,7 @@ interface ActiveLease {
   kind: FlowWorkKind
   priority: FlowWorkPriority
   targetKey: string
+  projectLane?: string
   label?: string
   grantedAtMs: number
   costKey?: FlowCostKey
@@ -142,7 +139,10 @@ export interface FlowDispatchSnapshot {
     failed: number
     transientFailures: number
     consecutiveSuccesses: number
+    peakInFlight: number
+    peakInFlightImage: number
     avgWaitMs: number | null
+    avgRefillGapMs: number | null
     avgHoldMsImage: number | null
     avgHoldMsVideo: number | null
   }
@@ -169,6 +169,7 @@ function rollingAvg(list: number[]): number | null {
 export class FlowDispatchGovernor {
   private readonly minCapacity: number
   private readonly maxCapacity: number
+  private reportedCapacity: number | null = null
   private capacity: number
   private readonly successesToGrow: number
   private readonly maxVideosInFlight: number
@@ -196,12 +197,16 @@ export class FlowDispatchGovernor {
   private succeeded = 0
   private failed = 0
   private transientFailures = 0
+  private peakInFlight = 0
+  private peakInFlightImage = 0
+  private lastImageReleaseAtMs: number | null = null
   private readonly waitSamples: number[] = []
+  private readonly refillGapSamples: number[] = []
   private readonly holdSamples: Record<FlowWorkKind, number[]> = { image: [], video: [] }
 
   constructor(opts: FlowDispatchGovernorOptions = {}) {
     this.minCapacity = Math.max(1, Math.floor(opts.minCapacity ?? 1))
-    this.maxCapacity = Math.max(this.minCapacity, Math.floor(opts.maxCapacity ?? 2))
+    this.maxCapacity = Math.max(this.minCapacity, Math.floor(opts.maxCapacity ?? 3))
     this.capacity = Math.min(this.maxCapacity, Math.max(this.minCapacity, Math.floor(opts.initialCapacity ?? this.minCapacity)))
     this.successesToGrow = Math.max(1, Math.floor(opts.successesToGrow ?? 3))
     this.maxVideosInFlight = Math.max(1, Math.floor(opts.maxVideosInFlight ?? 1))
@@ -283,9 +288,12 @@ export class FlowDispatchGovernor {
    * ignora rate limit ativo (`cooldownUntilMs`).
    */
   syncProviderReportedCapacity(reportedMax: number): void {
-    const clean = Math.max(1, Math.min(4, Math.floor(reportedMax)))
-    if (clean > this.capacity && this.cooldownUntilMs <= this.now()) {
-      this.capacity = Math.min(Math.max(this.maxCapacity, clean), clean)
+    const limit = Math.min(this.maxCapacity, Math.max(1, Math.floor(reportedMax) || 1))
+    const previous = this.reportedCapacity
+    this.reportedCapacity = limit
+    if (this.capacity > limit || ((previous === null || previous < limit) &&
+        !this.transientFailures && this.cooldownUntilMs <= this.now())) {
+      this.capacity = limit
       this.pump()
     }
   }
@@ -322,7 +330,10 @@ export class FlowDispatchGovernor {
         failed: this.failed,
         transientFailures: this.transientFailures,
         consecutiveSuccesses: this.consecutiveSuccesses,
+        peakInFlight: this.peakInFlight,
+        peakInFlightImage: this.peakInFlightImage,
         avgWaitMs: rollingAvg(this.waitSamples),
+        avgRefillGapMs: rollingAvg(this.refillGapSamples),
         avgHoldMsImage: rollingAvg(this.holdSamples.image),
         avgHoldMsVideo: rollingAvg(this.holdSamples.video),
       },
@@ -367,8 +378,9 @@ export class FlowDispatchGovernor {
       if (w.req.signal?.aborted) continue
       if (w.req.kind === 'video' && !this.videoMayGo(w, nowMs)) continue
       // Um mesmo alvo nunca tem dois envios simultâneos.
-      let targetActive = false
-      for (const a of this.active.values()) if (a.targetKey === w.req.targetKey) targetActive = true
+      const targetActive = [...this.active.values()].some((a) =>
+        a.targetKey === w.req.targetKey || (w.req.projectLane && a.projectLane === w.req.projectLane),
+      )
       if (targetActive) continue
       const cand = {
         rank: this.effectiveRank(w, nowMs),
@@ -437,11 +449,23 @@ export class FlowDispatchGovernor {
       kind: w.req.kind,
       priority: w.req.priority,
       targetKey: w.req.targetKey,
+      projectLane: w.req.projectLane,
       label: w.req.label,
       grantedAtMs: nowMs,
       costKey: w.req.costKey,
     }
     this.active.set(id, lease)
+    if (this.active.size > this.peakInFlight) this.peakInFlight = this.active.size
+    if (lease.kind === 'image') {
+      let activeImages = 0
+      for (const a of this.active.values()) if (a.kind === 'image') activeImages += 1
+      if (activeImages > this.peakInFlightImage) this.peakInFlightImage = activeImages
+      if (this.lastImageReleaseAtMs !== null) {
+        this.refillGapSamples.push(Math.max(0, nowMs - this.lastImageReleaseAtMs))
+        if (this.refillGapSamples.length > 50) this.refillGapSamples.shift()
+        this.lastImageReleaseAtMs = null
+      }
+    }
     if (this.creditGate && lease.costKey) {
       this.creditGate.recordSubmit({ jobId: id, runId: lease.runId, costKey: lease.costKey, atMs: nowMs })
     }
@@ -475,6 +499,9 @@ export class FlowDispatchGovernor {
   ): void {
     this.active.delete(lease.id)
     const nowMs = this.now()
+    if (lease.kind === 'image') {
+      this.lastImageReleaseAtMs = nowMs
+    }
     if (this.creditGate && lease.costKey) {
       this.creditGate.recordFinish({ jobId: lease.id, atMs: nowMs, submittedToFlow: outcome.submittedToFlow ?? true })
     }
@@ -485,7 +512,7 @@ export class FlowDispatchGovernor {
       this.succeeded += 1
       this.consecutiveSuccesses += 1
       this.cooldownStreak = 0
-      if (this.consecutiveSuccesses >= this.successesToGrow && this.capacity < this.maxCapacity) {
+      if (this.consecutiveSuccesses >= this.successesToGrow && this.capacity < (this.reportedCapacity ?? this.maxCapacity)) {
         this.capacity += 1
         this.consecutiveSuccesses = 0
       }
@@ -518,13 +545,10 @@ let sharedGovernor: FlowDispatchGovernor | null = null
 export function getSharedFlowDispatchGovernor(): FlowDispatchGovernor {
   if (!sharedGovernor) {
     const envMax = Number(process.env.ATLAS_FLOW_MAX_IN_FLIGHT)
-    // Raias de projeto no FlowPilot (flowPilotConcurrencyPatch): +1 pronto na fila para não haver ociosidade.
-    const flowPilotLanes = Math.max(1, Math.min(4, Math.floor(Number(process.env.ATLAS_FLOWPILOT_MAX_CONCURRENCY ?? '1')) || 1))
+    const maxCapacity = Number.isFinite(envMax) && envMax >= 1 ? Math.min(3, Math.floor(envMax)) : 3
     sharedGovernor = new FlowDispatchGovernor({
       minCapacity: 1,
-      // 2 = um job renderizando + um pronto na fila do FlowPilot (elimina a ociosidade entre jobs).
-      // Acima disso o FlowPilot só acumula fila cega e perde a capacidade de reordenar prioridades.
-      maxCapacity: Number.isFinite(envMax) && envMax >= 1 ? Math.min(5, Math.floor(envMax)) : flowPilotLanes + 1,
+      maxCapacity,
       initialCapacity: 1,
     })
   }

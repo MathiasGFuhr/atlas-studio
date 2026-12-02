@@ -216,6 +216,23 @@ function extractFlowProjectIdFromDto(job?: FlowPilotJobDto | null): string | nul
   return null
 }
 
+/** O Flow confirmou as mídias antes de o download do FlowPilot falhar ou ser interrompido. */
+function recoverGeneratedImages(job: FlowPilotJobDto): FlowRemoteAssetRef[] | undefined {
+  if (job.request?.type !== 'image' || !['failed', 'interrupted'].includes(job.status ?? '') ||
+      !job.note?.startsWith('atlas-image:')) return undefined
+  try {
+    const receipt = JSON.parse(job.note.slice('atlas-image:'.length))
+    if (typeof receipt.projectId !== 'string' || !receipt.projectId || !Array.isArray(receipt.mediaIds) ||
+        !receipt.mediaIds.length || !receipt.mediaIds.every((id: unknown) => typeof id === 'string' && id)) return undefined
+    return receipt.mediaIds.map((id: string) => ({
+      id, uri: '', mimeType: 'image/png',
+      metadata: { flowpilotJobId: job.id, mediaId: id, downloadFromProject: receipt.projectId },
+    }))
+  } catch {
+    return undefined
+  }
+}
+
 function extractStartFrameBaseName(startFrame?: string | null): string | null {
   const clean = startFrame?.trim()
   if (!clean) return null
@@ -1633,7 +1650,8 @@ export class FlowPilotHttpProvider implements FlowProvider {
       .filter((j) => Boolean(j?.id))
       .map((j) => {
         const rawStatus = (j.status ?? '').toLowerCase()
-        const status: FlowProviderJobResult['status'] =
+        const recovered = recoverGeneratedImages(j)
+        const status: FlowProviderJobResult['status'] = recovered ? 'completed' :
           rawStatus === 'queued'
             ? 'queued'
             : rawStatus === 'running' || rawStatus === 'downloading'
@@ -1644,7 +1662,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
                   ? 'cancelled'
                   : 'failed'
         const externalJobId = String(j.id)
-        const assets: FlowRemoteAssetRef[] | undefined =
+        const assets: FlowRemoteAssetRef[] | undefined = recovered ?? (
           status === 'completed' && Array.isArray(j.results) && j.results.length > 0
             ? j.results.map((r, index) => {
                 const isImg = r.type === 'image'
@@ -1673,7 +1691,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
                   },
                 }
               })
-            : undefined
+            : undefined)
         const reqTypeRaw = (j.request?.type ?? '').toLowerCase()
         const requestType: FlowProviderJobResult['requestType'] =
           reqTypeRaw === 'image' || reqTypeRaw === 'video' || reqTypeRaw === 'download'
@@ -1795,6 +1813,8 @@ export class FlowPilotHttpProvider implements FlowProvider {
 
     const wasConsented = this.getConsentedBucket().activeJobIds.delete(externalJobId)
     if (wasConsented) await this.ensureSafeAcceptUploadRightsFalse()
+    const recovered = recoverGeneratedImages(job)
+    if (recovered) return { externalJobId, status: 'completed', providerRawStatus: rawStatus, assets: recovered, creditsUsed: job.credits, ...commonMeta }
     return {
       externalJobId,
       status: 'failed',
@@ -1806,6 +1826,9 @@ export class FlowPilotHttpProvider implements FlowProvider {
   }
 
   async downloadAsset(assetRef: FlowRemoteAssetRef, destPath: string): Promise<FlowDownloadedAssetInfo> {
+    if (typeof assetRef.metadata?.downloadFromProject === 'string') {
+      return this.downloadExistingMedia(assetRef.id, assetRef.metadata.downloadFromProject, destPath, 'original')
+    }
     const base = this.getValidatedBaseUrl()
     const token = this.resolveBearerToken()
     if (!token) {

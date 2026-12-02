@@ -1,5 +1,5 @@
 import crypto from 'node:crypto'
-import { SCENARIO_PERSPECTIVE_VIEWPOINT_GUARD } from './ReferenceBatchService'
+import { SCENARIO_PERSPECTIVE_SIBLINGS_GUARD, SCENARIO_PERSPECTIVE_VIEWPOINT_GUARD } from './ReferenceBatchService'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -723,9 +723,13 @@ describe('Etapa 4C — Geração Automática de Referências Visuais em Lote + Q
 
     expect(snap.referenceBatch!.items['ref-cenario-persp-1']?.status).toBe('approved')
     expect(perspCalls).toHaveLength(2)
-    // Todas as tentativas levam a instrução de novo ponto de vista (idempotente: aparece uma única vez).
+    // Todas as tentativas levam a instrução de novo ponto de vista (idempotente: aparece uma única vez;
+    // se 2+ perspectivas irmãs já foram aprovadas em paralelo antes da retentativa, usa a trava de irmãs).
+    expect(perspCalls[0]!.prompt.split(SCENARIO_PERSPECTIVE_VIEWPOINT_GUARD)).toHaveLength(2)
     for (const call of perspCalls) {
-      expect(call.prompt.split(SCENARIO_PERSPECTIVE_VIEWPOINT_GUARD)).toHaveLength(2)
+      const viewpointCount = call.prompt.split(SCENARIO_PERSPECTIVE_VIEWPOINT_GUARD).length - 1
+      const siblingsCount = call.prompt.split(SCENARIO_PERSPECTIVE_SIBLINGS_GUARD).length - 1
+      expect(viewpointCount + siblingsCount).toBe(1)
     }
     // A retentativa nunca usa a própria versão reprovada como base de edição.
     expect(perspCalls[1]!.editExistingVersion).toBe(false)

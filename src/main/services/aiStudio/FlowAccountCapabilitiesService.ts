@@ -576,11 +576,16 @@ export class FlowAccountCapabilitiesService {
         const provider = this.getProvider(timing.httpTimeoutMs)
         let healthOk = true
         let healthVersion: string | null = this.lastVerifiedSnapshot.flowPilotVersion ?? null
+        let healthMaxConcurrency: number | null = null
         if (provider.getHealth) {
           try {
             const health = await provider.getHealth()
             healthOk = Boolean(health.ok)
             healthVersion = health.version ?? healthVersion
+            const reportedMax = Number(health.atlasConcurrency?.maxConcurrency)
+            if (Number.isFinite(reportedMax) && reportedMax >= 1) {
+              healthMaxConcurrency = Math.floor(reportedMax)
+            }
           } catch {
             healthOk = false
           }
@@ -592,6 +597,14 @@ export class FlowAccountCapabilitiesService {
         if (healthOk && versionMatches) {
           const reused: FlowAccountCapabilitiesSnapshot = {
             ...this.lastVerifiedSnapshot,
+            ...(healthMaxConcurrency != null
+              ? {
+                  limits: {
+                    ...this.lastVerifiedSnapshot.limits,
+                    maxConcurrency: healthMaxConcurrency,
+                  },
+                }
+              : {}),
             trigger,
             connected: true,
             authenticated: true,

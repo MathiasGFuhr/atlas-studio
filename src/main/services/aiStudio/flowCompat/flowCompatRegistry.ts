@@ -154,7 +154,7 @@ export const FLOW_COMPAT_RULES: readonly FlowCompatRuleDefinition[] = [
     introducedIn: 'selector-v6',
     capability: 'results_download',
     description:
-      'Uma aba por projeto Flow (raia) e trava global só no trecho configurar→anexar→preencher→enviar; inerte com ATLAS_FLOWPILOT_MAX_CONCURRENCY=1 (padrão) e forçada a 1 se a trava não puder ser aplicada.',
+      'Uma aba por projeto Flow (raia) e trava global só no trecho configurar→anexar→preencher→enviar; até três gerações de imagem entre projetos e download independente por ID. Uma raia quando o hook é incompatível ou a configuração pede 1.',
     evidence:
       'Linha de base 01/12/2026 (docs/PIPELINE_PERFORMANCE_BASELINE_2026-12-01.md): fila interna 62 s > geração 51 s; 1 imagem/80 s para 4 produções; um Veo segurou a aba por 31 min.',
   },

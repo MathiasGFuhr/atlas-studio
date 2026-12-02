@@ -43,6 +43,7 @@ import {
   type SubmittedSceneFrameJobContext,
 } from './FlowSceneAndBrollService'
 import {
+  isFlowTimeoutOrPostSubmitUncertainError,
   buildFlowProjectUrl,
   extractFlowProjectIdFromText,
 } from './remoteFlowReconciliation'
@@ -128,6 +129,9 @@ interface TrackedWatchdogJob {
   videoContext?: SubmittedBrollVideoJobContext
   ledgerEntry?: AiStudioCostLedgerEntry
   /** Slot do governador global multiprojeto (liberado assim que o job remoto termina, ANTES de download e QC). */
+  generationFinished?: boolean
+  /** Timestamp em ms do término da geração remota no Flow (antes do download do FlowPilot). */
+  generationFinishedAtMs?: number
   dispatchLease?: FlowDispatchLease | null
 }
 
@@ -180,6 +184,8 @@ type PendingDownloadTask =
   }
 
 interface MultiQueueRuntimeTelemetry {
+  /** Cenas aguardando vaga real no governador global (na fila, ainda não submetidas — não simula geração ativa na UI). */
+  waitingGovernorImageScenes: Set<number>
   submittingImageScenes: Set<number>
   submittingVideoScenes: Set<number>
   activeQcScenes: Set<number>
@@ -412,6 +418,7 @@ function buildQueuesSnapshot(
     isLowerPriority: boolean
     submittedAtMs: number
     timeoutMs: number
+    generationFinished?: boolean
   }> = runtime
     ? [...runtime.watchdogJobs.values()]
     : (batch.remoteWatchdogJobs ?? []).map((wj) => ({
@@ -423,8 +430,10 @@ function buildQueuesSnapshot(
         ? Date.parse(wj.submittedAt)
         : Date.now() - wj.elapsedSec * 1000,
       timeoutMs: wj.timeoutMs,
+      generationFinished: false,
     }))
-  const activeImageWatchdog = watchdogList.filter((j) => j.kind === 'frame_image')
+  const activeImageWatchdog = watchdogList.filter((j) => j.kind === 'frame_image' && !j.generationFinished)
+  const downloadingImageWatchdog = watchdogList.filter((j) => j.kind === 'frame_image' && j.generationFinished)
   const activeVideoWatchdog = watchdogList.filter((j) => j.kind === 'broll_video')
 
   const activeImageSceneIds: string[] = []
@@ -461,7 +470,8 @@ function buildQueuesSnapshot(
       activeImageWatchdog.some((j) => j.sceneNumber === num)
     const inActiveQc = runtime?.activeQcScenes.has(num) ?? false
     const inFrameDownload = runtime
-      ? runtime.downloadQueue.some(
+      ? downloadingImageWatchdog.some((j) => j.sceneNumber === num) ||
+        runtime.downloadQueue.some(
         (d) =>
           (d.kind === 'frame_image' || d.kind === 'recovered_frame_image') &&
           d.sceneNumber === num,
@@ -530,10 +540,15 @@ function buildQueuesSnapshot(
   }
 
   const activeDownloadSceneIds = runtime
-    ? [...runtime.activeDownloads.values()].map((d) => d.sceneId)
+    ? [
+        ...new Set([
+          ...downloadingImageWatchdog.map((j) => j.sceneId),
+          ...[...runtime.activeDownloads.values()].map((d) => d.sceneId),
+        ]),
+      ]
     : []
   const queuedDownloadsCount = runtime?.downloadQueue.length ?? 0
-  const activeDownloadsCount = runtime?.activeDownloads.size ?? 0
+  const activeDownloadsCount = activeDownloadSceneIds.length
   const downloadedMediaCount = batch.downloadedMediaCount ?? 0
 
   const singleSlotBlockedByVideo =
@@ -2175,11 +2190,19 @@ export class SceneFrameBatchService {
     const capsSnapshot = await flowSceneService
       .getProviderCapabilitiesSnapshot({ forceRefresh: false, probeMode: 'quick' })
       .catch(() => null)
-    const providerMaxConcurrency = Math.max(1, capsSnapshot?.maxConcurrency ?? 1)
+    const isLocalHttpProvider = capsSnapshot?.providerKind === 'local_http'
+    const resolveProjectLane = () =>
+      isLocalHttpProvider
+        ? aiStudioRepository.getVisualDependencyGraph(runId, ownerUserId)?.flowProjectId ?? undefined
+        : undefined
+    const providerMaxConcurrency = Math.min(3, Math.max(1, capsSnapshot?.maxConcurrency ?? 1))
     this.governor.resumeRun(runId)
-    this.governor.syncProviderReportedCapacity(providerMaxConcurrency)
+    if (capsSnapshot?.connected) {
+      this.governor.syncProviderReportedCapacity(providerMaxConcurrency)
+    }
 
     const runtime: MultiQueueRuntimeTelemetry = {
+      waitingGovernorImageScenes: new Set<number>(),
       submittingImageScenes: new Set<number>(),
       submittingVideoScenes: new Set<number>(),
       activeQcScenes: new Set<number>(),
@@ -2235,7 +2258,9 @@ export class SceneFrameBatchService {
             .filter(Boolean)
           parts.push(`Imagens: ${ids.join(', ')}`)
         } else {
-          const imgWatch = [...runtime.watchdogJobs.values()].filter((w) => w.kind === 'frame_image')
+          const imgWatch = [...runtime.watchdogJobs.values()].filter(
+            (w) => w.kind === 'frame_image' && !w.generationFinished,
+          )
           if (imgWatch.length > 0) {
             parts.push(`Imagens: ${imgWatch.map((w) => w.sceneId).join(', ')}`)
           }
@@ -2279,6 +2304,7 @@ export class SceneFrameBatchService {
 
     const isSceneImageInFlight = (sceneNum: number): boolean =>
       this.isProviderDispatchInFlight(runId, 'image', sceneNum) ||
+      runtime.waitingGovernorImageScenes.has(sceneNum) ||
       runtime.submittingImageScenes.has(sceneNum) ||
       runtime.activeQcScenes.has(sceneNum) ||
       [...runtime.watchdogJobs.values()].some(
@@ -3568,12 +3594,8 @@ export class SceneFrameBatchService {
             phase: isFrame ? 'downloading_frame' : 'downloading_broll_video',
             message: `Falha transitória no download de ${item.sceneId} (tentativa ${task.attempts}/${maxDownloadAttempts}) — retentando download em ${retryDelayMs}ms sem regerar mídia: ${msg}`,
           })
-          setTimeout(() => {
-            if (!control.cancelRequested) {
-              runtime.downloadQueue.push(task)
-              wakeCoordinator()
-            }
-          }, retryDelayMs)
+          await new Promise((resolve) => setTimeout(resolve, retryDelayMs))
+          if (!control.cancelRequested) runtime.downloadQueue.push(task)
         } else {
           runtime.downloadFailedCount += 1
           const ledgerRequestId =
@@ -3712,11 +3734,13 @@ export class SceneFrameBatchService {
               runId,
               targetId: wj.sceneId,
               providerJobId: wj.providerJobId,
-              generationMs: Math.max(0, checkedMs - wj.submittedAtMs),
+              generationMs: Math.max(0, (wj.generationFinishedAtMs ?? checkedMs) - wj.submittedAtMs),
               ...(detectLagMs != null ? { detectLagMs } : {}),
               timestamps: {
                 submittedAt: wj.submittedAt,
-                flowCompletedAt: remoteJob.finishedAt ?? detectedIso,
+                flowCompletedAt:
+                  remoteJob.finishedAt ??
+                  (wj.generationFinishedAtMs ? new Date(wj.generationFinishedAtMs).toISOString() : detectedIso),
                 detectedAt: detectedIso,
               },
             })
@@ -3788,7 +3812,8 @@ export class SceneFrameBatchService {
 
             if (
               remoteJob.status === 'failed' &&
-              /generation_timeout|did\s+not\s+finish.*30\s+minutes|exists\s+in\s+flow/i.test(errText)
+              ((!isVideo && (wj.generationFinished || isFlowTimeoutOrPostSubmitUncertainError(remoteJob.errorCode, errText))) ||
+              /generation_timeout|did\s+not\s+finish.*30\s+minutes|exists\s+in\s+flow/i.test(errText))
             ) {
               const timeoutExistsCode = 'FLOW_GENERATION_TIMEOUT_EXISTS_IN_FLOW'
               const resolvedFlowProjectId =
@@ -4091,6 +4116,20 @@ export class SceneFrameBatchService {
           const flowPilotDownloading =
             remoteJob.providerRawStatus === 'downloading' ||
             remoteJob.stageLabel === 'Baixando mídia do Flow'
+          if (wj.kind === 'frame_image' && flowPilotDownloading && !wj.generationFinished) {
+            wj.generationFinished = true
+            wj.generationFinishedAtMs = checkedMs
+            wj.dispatchLease?.release({ ok: true })
+            if (item) {
+              const genDoneIso = new Date(checkedMs).toISOString()
+              item.stageTimestamps = {
+                ...(item.stageTimestamps ?? {}),
+                flowCompletedAt: item.stageTimestamps?.flowCompletedAt ?? genDoneIso,
+                detectedAt: item.stageTimestamps?.detectedAt ?? genDoneIso,
+              }
+            }
+            wakeCoordinator()
+          }
           if (item) {
             if (wj.kind === 'frame_image') {
               item.framePipelineStage = flowPilotDownloading
@@ -4157,7 +4196,7 @@ export class SceneFrameBatchService {
         return
       }
 
-      runtime.submittingImageScenes.add(sceneNum)
+      runtime.waitingGovernorImageScenes.add(sceneNum)
       let governorLease: FlowDispatchLease | null = null
       let leaseTransferred = false
       let submitFailureCategory: ReturnType<typeof classifyFlowError>['category'] | null = null
@@ -4168,6 +4207,7 @@ export class SceneFrameBatchService {
             kind: 'image',
             priority: 'batch',
             targetKey: flowTargetKey.frame(runId, sceneNum),
+            projectLane: resolveProjectLane(),
             label: `Frame ${item.sceneId}`,
             signal: {
               get aborted() {
@@ -4178,7 +4218,10 @@ export class SceneFrameBatchService {
         } catch (err) {
           if (err instanceof FlowDispatchAbortedError) return
           throw err
+        } finally {
+          runtime.waitingGovernorImageScenes.delete(sceneNum)
         }
+        runtime.submittingImageScenes.add(sceneNum)
         const uncertain = aiStudioRepository.findBlockingUncertainJob({
           runId,
           toolName: 'flow_generate_image',
@@ -4312,7 +4355,7 @@ export class SceneFrameBatchService {
           uploadRightsConsented: true,
           expectedFreeOnly: false,
           autoApproveOnQcPass: batch.approvalMode === 'autonomous',
-          allowBusyRemoteJob: runtime.providerMaxConcurrency > 1,
+          allowBusyRemoteJob: runtime.providerMaxConcurrency > 1 || this.governor.getCapacity() > 1,
         })
 
         if (!submitRes.ok) {
@@ -4460,6 +4503,7 @@ export class SceneFrameBatchService {
         if (!leaseTransferred) {
           governorLease?.release({ ok: submitFailureCategory === null, category: submitFailureCategory })
         }
+        runtime.waitingGovernorImageScenes.delete(sceneNum)
         runtime.submittingImageScenes.delete(sceneNum)
         dispatchClaim.release()
         wakeCoordinator()
@@ -4909,7 +4953,8 @@ export class SceneFrameBatchService {
         (runtime.reconciliationInProgress ? 1 : 0)
 
       if (control.pauseRequested || hardPaused) {
-        if (activeLocalTasks === 0 && runtime.downloadQueue.length === 0) {
+        if (runtime.waitingGovernorImageScenes.size > 0) this.governor.cancelWaiting(runId)
+        if (activeLocalTasks === 0 && runtime.waitingGovernorImageScenes.size === 0 && runtime.downloadQueue.length === 0) {
           for (const wj of runtime.watchdogJobs.values()) wj.dispatchLease?.release({ ok: true })
           this.addElapsedSlice(batch)
           batch.status = 'paused'
@@ -4966,9 +5011,10 @@ export class SceneFrameBatchService {
           ).length
 
         const totalProviderSlotsInUse =
+          runtime.waitingGovernorImageScenes.size +
           runtime.submittingImageScenes.size +
           runtime.submittingVideoScenes.size +
-          runtime.watchdogJobs.size +
+          [...runtime.watchdogJobs.values()].filter((job) => !job.generationFinished).length +
           runtime.externalRemoteBusyCount +
           (runtime.reconciliationInProgress ? 1 : 0)
 
@@ -5004,13 +5050,13 @@ export class SceneFrameBatchService {
               void submitVideoScene(nextVidScene)
               dispatchedNow += 1
             }
-            if (
-              nextImgScene != null &&
-              totalProviderSlotsInUse + dispatchedNow < runtime.providerMaxConcurrency &&
-              (dispatchedNow === 0 || interSceneDelayMs === 0)
-            ) {
+            let imageScene = nextImgScene
+            while (imageScene != null && totalProviderSlotsInUse + dispatchedNow < runtime.providerMaxConcurrency &&
+                   (dispatchedNow === 0 || (this.callbacks.interSceneDelayMs ?? 0) === 0)) {
               imagesDispatchedSinceVideo += 1
-              void submitImageScene(nextImgScene)
+              void submitImageScene(imageScene)
+              dispatchedNow += 1
+              imageScene = pickNextImageSceneToSubmit()
             }
           } else if (nextImgScene != null && nextVidScene != null) {
             // Prioridade para imagens (frames/referências) enquanto houver imagens prontas: um vídeo Veo
@@ -5049,6 +5095,7 @@ export class SceneFrameBatchService {
         !hardPaused &&
         (runtime.reconciliationInProgress || runtime.reconciliationTargets.size > 0)
       const hasAnyInFlight =
+        runtime.waitingGovernorImageScenes.size > 0 ||
         runtime.submittingImageScenes.size > 0 ||
         runtime.submittingVideoScenes.size > 0 ||
         runtime.activeQcScenes.size > 0 ||

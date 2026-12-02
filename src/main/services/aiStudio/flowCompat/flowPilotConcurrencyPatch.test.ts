@@ -46,9 +46,9 @@ describe('patch de concorrência do FlowPilot — texto', () => {
   })
 
   it('lê o máximo pedido com limites seguros', () => {
-    expect(readRequestedFlowPilotConcurrency({})).toBe(1)
+    expect(readRequestedFlowPilotConcurrency({})).toBe(3)
     expect(readRequestedFlowPilotConcurrency({ ATLAS_FLOWPILOT_MAX_CONCURRENCY: '3' })).toBe(3)
-    expect(readRequestedFlowPilotConcurrency({ ATLAS_FLOWPILOT_MAX_CONCURRENCY: '99' })).toBe(4)
+    expect(readRequestedFlowPilotConcurrency({ ATLAS_FLOWPILOT_MAX_CONCURRENCY: '99' })).toBe(3)
     expect(readRequestedFlowPilotConcurrency({ ATLAS_FLOWPILOT_MAX_CONCURRENCY: 'x' })).toBe(1)
   })
 
@@ -113,7 +113,55 @@ describe.runIf(hasFlowPilot)('patch de concorrência do FlowPilot — execução
     expect(r.log.indexOf('end A1')).toBeLessThan(r.log.indexOf('start A2'))
   })
 
-  it('com máximo 1 (padrão) o agendador original continua em série', () => {
+  it('libera a geração com o download em andamento e mede espera, reposição, download, QC e vazão', () => {
+    const root = patchedFlowPilotCopy()
+    const script = String.raw`
+import os from 'node:os'; import path from 'node:path'; import fs from 'node:fs';
+const { JobQueue } = await import('./dist/core/queue.js');
+const { JobStore } = await import('./dist/core/jobs.js');
+const capacity = Number(process.env.ATLAS_FLOWPILOT_MAX_CONCURRENCY);
+globalThis.__atlasFlowPilotConcurrency = { maxConcurrency: capacity };
+globalThis.__atlasFlowPilotLaneKey = (r) => 'p:' + r.project;
+const store = new JobStore(fs.mkdtempSync(path.join(os.tmpdir(), 'flow-stage-probe-')));
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+const times = []; let generating = 0, peak = 0;
+const queue = new JobQueue({ async run(job, progress) {
+  const row = { project: job.request.project, created: Date.parse(job.createdAt), start: Date.now() };
+  times.push(row); peak = Math.max(peak, ++generating);
+  await sleep(51); row.generated = Date.now(); generating--;
+  progress('downloading', { projectId: row.project, mediaIds: [job.id], generatedAt: new Date().toISOString() });
+  await sleep(18); row.imported = Date.now();
+  return { results: [], credits: 0 };
+}}, store);
+const started = Date.now();
+const jobs = ['A','B','C','A','B','C'].map(project => queue.enqueue({ type: 'image', project, prompt: 'teste', outputs: 1 }));
+await Promise.all(jobs.map(async job => {
+  await queue.waitFor(job.id);
+  const row = times.find(r => r.created === Date.parse(job.createdAt));
+  await sleep(42); row.reviewed = Date.now();
+}));
+const ordered = times.slice().sort((a,b) => a.start-b.start);
+const gaps = ordered.flatMap((row,i) => {
+  const past = ordered.slice(0,i).filter(other => other.generated <= row.start);
+  return past.length ? [row.start-Math.max(...past.map(j => j.generated))] : [];
+});
+const mean = values => values.reduce((s,v) => s+v,0)/values.length;
+console.log(JSON.stringify({ peak, count: times.length, queueMs:mean(times.map(t=>t.start-t.created)),
+  refillMs:mean(gaps), downloadMs:mean(times.map(t=>t.imported-t.generated)),
+  qcMs:mean(times.map(t=>t.reviewed-t.imported)), perHour: 3600000*times.length/(Date.now()-started),
+  overlaps: times.some(t=>times.some(u=>u!==t && u.project===t.project && t.generated<=u.start && t.imported>u.start)) }));
+`
+    type Metrics = { peak: number; count: number; queueMs: number; refillMs: number; downloadMs: number; qcMs: number; perHour: number; overlaps: boolean }
+    const run = (capacity: number) => runNode(root, script, { ATLAS_FLOWPILOT_MAX_CONCURRENCY: String(capacity) }) as Metrics
+    const serial = run(1)
+    const parallel = run(3)
+    console.info('flow.scheduler.local', JSON.stringify({ serial, parallel }))
+    expect([serial.peak, parallel.peak]).toEqual([1, 3])
+    expect(parallel.count).toBe(6)
+    expect(parallel.overlaps).toBe(true)
+  })
+
+  it('com máximo 1 explícito o agendador original continua em série', () => {
     const root = patchedFlowPilotCopy()
     const r = runNode(root, QUEUE_PROBE, { ATLAS_FLOWPILOT_MAX_CONCURRENCY: '1' }) as { peak: number; statuses: string[] }
     expect(r.peak).toBe(1)
@@ -141,7 +189,7 @@ d.runJob = async (job) => {
   (used[job.request.project] ??= new Set()).add(page.id);
   await gate.acquire(); inGate++; gatePeak = Math.max(gatePeak, inGate);
   await new Promise((r) => setTimeout(r, 20)); inGate--; gate.release();
-  gen++; genPeak = Math.max(genPeak, gen); await new Promise((r) => setTimeout(r, 80)); gen--;
+  gen++; genPeak = Math.max(genPeak, gen); await new Promise((r) => setTimeout(r, 180)); gen--;
   return { results: [], credits: 0 };
 };
 const job = (id, project) => ({ id, request: { type: "image", prompt: id, project } });
@@ -153,7 +201,8 @@ let selftestBusy = false;
 try { await d.selftest(); } catch (e) { selftestBusy = e.code === "job_running"; }
 d.models = { at: Date.now(), list: [{ name: "cache" }] };
 const models = await d.listModels();
-console.log(JSON.stringify({ selftestBusy, modelsFromCache: models[0]?.name === "cache", gatePeak, genPeak, controlPageId: await controlDuringJobs, controlId: control.id, tabsA: [...used.A], tabsB: [...used.B], running: d.running, stats }));
+const readModelsCached = await d.readModels();
+console.log(JSON.stringify({ selftestBusy, modelsFromCache: models[0]?.name === "cache" && readModelsCached[0]?.name === "cache", gatePeak, genPeak, controlPageId: await controlDuringJobs, controlId: control.id, tabsA: [...used.A], tabsB: [...used.B], running: d.running, stats }));
 `,
       { ATLAS_FLOWPILOT_MAX_CONCURRENCY: '3' },
     ) as {
