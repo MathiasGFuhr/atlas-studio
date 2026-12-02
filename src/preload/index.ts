@@ -1396,7 +1396,7 @@ const api = {
       ipcRenderer.invoke(IPC.aiStudio.preparePerformanceBatch, { runId }) as Promise<AiStudioPerformanceBatchPlan>,
     enqueueAllPerformances: (input: {
       runId: string
-      confirmPaidGpuCost: boolean
+      confirmPaidGpuCost?: boolean
       useNetworkVolume?: boolean
       networkVolumeId?: string
       dataCenterIds?: string[]

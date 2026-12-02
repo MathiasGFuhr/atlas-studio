@@ -482,7 +482,7 @@ describe('Atlas Studio — Autonomia Completa, Finalização, Editor Preservado,
     )
     startFramesSpy.mockRestore()
 
-    // Frames aprovados -> sem orçamento autorizado para GPU, para no portão de orçamento
+    // Frames aprovados -> dispara performances automaticamente no RunPod/ComfyUI sem exigir autorização nem limite de orçamento USD
     saveCompletedFrameBatch(owner, pid, rid)
     const f1 = path.join(prodDir, '06_Imagens', 'V01.png')
     const f2 = path.join(prodDir, '06_Imagens', 'B02.png')
@@ -491,13 +491,8 @@ describe('Atlas Studio — Autonomia Completa, Finalização, Editor Preservado,
     saveAsset({ owner, projectId: pid, runId: rid, sceneNumber: 1, sceneId: 'V01', role: 'frame_image', filePath: f1 })
     saveAsset({ owner, projectId: pid, runId: rid, sceneNumber: 2, sceneId: 'B02', role: 'frame_image', filePath: f2 })
 
-    const beforeBudget = await orchestrator.advanceAutonomousPipeline(rid, owner, 'frame_batch_completed')
-    expect(beforeBudget.action).toBe('awaiting_gpu_authorization')
-
-    // 6. Autorização única de orçamento contínuo -> dispara performances automaticamente sem perguntar cena a cena
-    await orchestrator.authorizeProductionBudget(rid, owner, { approvedMaxRunpodUsd: 15.0 })
     const enqPerfSpy = vi.spyOn(orchestrator, 'enqueueAllPerformances').mockResolvedValue({} as never)
-    const stepPerf = await orchestrator.advanceAutonomousPipeline(rid, owner, 'budget_authorized')
+    const stepPerf = await orchestrator.advanceAutonomousPipeline(rid, owner, 'frame_batch_completed')
     expect(stepPerf.action).toBe('performances_started')
     expect(enqPerfSpy).toHaveBeenCalledWith(rid, owner, expect.objectContaining({ confirmPaidGpuCost: true }))
     enqPerfSpy.mockRestore()
@@ -772,7 +767,7 @@ describe('Atlas Studio — Autonomia Completa, Finalização, Editor Preservado,
       expect(card.finalizationMode).toBeTruthy()
     }
 
-    // 2. Respeito rígido ao orçamento autorizado: teto de US$ 0.01 impede despacho pago quando estimativa excede o limite
+    // 2. Sem trava nem teto artificial de orçamento USD: mesmo com valor legado baixo, performances disparam sem pausar por orçamento
     const budgetRunId = runIds[0]!
     const budgetRun = aiStudioRepository.getRun(budgetRunId)!
     saveCompletedFrameBatch(owner, budgetRun.projectId, budgetRunId)
@@ -789,20 +784,21 @@ describe('Atlas Studio — Autonomia Completa, Finalização, Editor Preservado,
     })
 
     await orchestrator.authorizeProductionBudget(budgetRunId, owner, { approvedMaxRunpodUsd: 0.01 })
-    const budgetBlocked = await orchestrator.advanceAutonomousPipeline(budgetRunId, owner, 'budget_authorized')
-    expect(budgetBlocked.action).toBe('budget_limit_reached')
-    expect(aiStudioRepository.getRun(budgetRunId)?.productionState).toBe('paused')
-    expect(notifications.some((n) => n.kind === 'budget_limit_reached' && n.runId === budgetRunId)).toBe(true)
+    const costEst = await orchestrator.getProductionCostEstimate(budgetRunId, owner)
+    expect(costEst.requiresBudgetAuthorization).toBe(false)
+    expect(costEst.budgetLimitReached).toBe(false)
+    const perfSpy = vi.spyOn(orchestrator, 'enqueueAllPerformances').mockResolvedValue({} as never)
+    const perfStarted = await orchestrator.advanceAutonomousPipeline(budgetRunId, owner, 'frame_batch_completed')
+    expect(perfStarted.action).toBe('performances_started')
+    perfSpy.mockRestore()
 
-    // Tentar disparar diretamente via enqueueLipsyncBatch com pod temporário também respeita a trava rígida
-    await expect(
-      orchestrator.enqueueLipsyncBatch(budgetRunId, owner, {
-        sceneNumbers: [1],
-        allowTemporaryPodCreation: true,
-        confirmPaidGpuCost: true,
-        estimatedCostUsd: 0.5,
-      }),
-    ).rejects.toThrow(/BUDGET_LIMIT_REACHED/)
+    // Enfileirar diretamente via enqueueLipsyncBatch com pod temporário também não bloqueia por limite de US$
+    const directBatch = await orchestrator.enqueueLipsyncBatch(budgetRunId, owner, {
+      sceneNumbers: [1],
+      allowTemporaryPodCreation: true,
+      estimatedCostUsd: 0.5,
+    })
+    expect(directBatch.sceneCount).toBe(1)
 
     // 3. Pausa explícita pelo usuário é respeitada no pipeline e na recuperação após reinício (boot)
     const pausedRunId = runIds[1]!

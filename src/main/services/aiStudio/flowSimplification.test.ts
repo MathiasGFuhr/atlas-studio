@@ -1465,6 +1465,8 @@ describe('Atlas Studio — Simplificação da Integração Google Flow (11 cená
       ],
     })
     const runpodEstimateBeforeAuth = await orchestrator.getProductionCostEstimate(fxLegacy.run.id, owner)
-    expect(runpodEstimateBeforeAuth.requiresBudgetAuthorization).toBe(true)
+    expect(runpodEstimateBeforeAuth.requiresBudgetAuthorization).toBe(false)
+    expect(runpodEstimateBeforeAuth.budgetLimitReached).toBe(false)
+    expect(runpodEstimateBeforeAuth.performanceScenesPending).toBe(1)
   })
 })

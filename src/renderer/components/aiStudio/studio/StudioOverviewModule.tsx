@@ -1,23 +1,19 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import {
   Activity,
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
   Clock,
-  DollarSign,
   Film,
   Layers,
   ShieldAlert,
-  ShieldCheck,
   Sparkles,
 } from 'lucide-react'
 import type {
   AiStudioIpcProvidersHealth,
   AiStudioIpcWorkspaceSnapshot,
-  AiStudioProductionCostEstimate,
 } from '@shared/aiStudio/ipcTypes'
-import { getAtlasApi } from '../../../lib/api'
 import {
   StudioButton,
   StudioMetricTile,
@@ -42,8 +38,6 @@ export function StudioOverviewModule({
   snapshot,
   providersHealth,
   onNavigateModule,
-  onSnapshotChange,
-  onNotify,
   onRefreshProviders,
   refreshingProviders = false,
 }: {
@@ -55,72 +49,9 @@ export function StudioOverviewModule({
   onRefreshProviders: () => void
   refreshingProviders?: boolean
 }) {
-  const api = getAtlasApi()
   const progress = computeProductionProgress(snapshot)
   const live = translateLiveActivity(snapshot)
   const sceneVms = buildSceneViewModels(snapshot)
-  const [costEstimate, setCostEstimate] = useState<AiStudioProductionCostEstimate | null>(null)
-  const [budgetMaxUsdInput, setBudgetMaxUsdInput] = useState<string>('')
-  const [authorizingBudget, setAuthorizingBudget] = useState(false)
-
-  useEffect(() => {
-    let cancelled = false
-    if (typeof api.aiStudio?.getProductionCostEstimate !== 'function') return
-    void api.aiStudio
-      .getProductionCostEstimate(snapshot.run.id)
-      .then((est) => {
-        if (cancelled) return
-        setCostEstimate(est)
-        if (!budgetMaxUsdInput) {
-          const suggested =
-            est.authorization?.approvedMaxRunpodUsd ??
-            (est.estimatedRunpodUsd != null
-              ? Number((est.consumedRunpodUsd + est.estimatedRunpodUsd * 1.25).toFixed(2))
-              : null)
-          if (suggested != null && suggested > 0) {
-            setBudgetMaxUsdInput(suggested.toFixed(2))
-          }
-        }
-      })
-      .catch(() => {
-        /* leitura opcional */
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [
-    api,
-    snapshot.run.id,
-    snapshot.storyboardScenes.length,
-    snapshot.sceneAssets.length,
-    snapshot.run.lastCheckpointStep,
-    snapshot.run.productionConfig?.paidBudgetAuthorization?.authorizedAtIso,
-  ])
-
-  async function handleAuthorizeBudget() {
-    setAuthorizingBudget(true)
-    try {
-      const parsedUsd = Number(budgetMaxUsdInput.replace(',', '.'))
-      const approvedMaxRunpodUsd =
-        Number.isFinite(parsedUsd) && parsedUsd >= 0 ? parsedUsd : undefined
-      const res = await api.aiStudio.authorizeProductionBudget({
-        runId: snapshot.run.id,
-        approvedMaxRunpodUsd,
-      })
-      onSnapshotChange?.(res.snapshot)
-      const freshEst = await api.aiStudio.getProductionCostEstimate(snapshot.run.id)
-      setCostEstimate(freshEst)
-      onNotify?.(
-        approvedMaxRunpodUsd != null
-          ? `Orçamento contínuo autorizado até US$ ${approvedMaxRunpodUsd.toFixed(2)}. A produção continuará automaticamente dentro do limite.`
-          : 'Orçamento contínuo autorizado para esta produção.',
-      )
-    } catch (err) {
-      onNotify?.(err instanceof Error ? err.message : String(err), 'error')
-    } finally {
-      setAuthorizingBudget(false)
-    }
-  }
 
   const rejectedFrames = sceneVms.filter((s) => s.frameStatus === 'rejected')
   const failedJobs = snapshot.asyncJobs.filter((j) => j.status === 'failed').slice(0, 4)
@@ -237,81 +168,6 @@ export function StudioOverviewModule({
           tone="neutral"
         />
       </section>
-
-      {/* Autorização de orçamento contínuo e estimativa real de custos */}
-      {costEstimate &&
-      (costEstimate.requiresBudgetAuthorization ||
-        costEstimate.budgetLimitReached ||
-        costEstimate.authorization?.authorized ||
-        costEstimate.performanceScenesPending > 0) ? (
-        <StudioPanel
-          title={
-            <span className="inline-flex items-center gap-2">
-              <DollarSign className="h-4 w-4 text-accent" />
-              Orçamento e controle de custos desta produção
-            </span>
-          }
-          subtitle="Uma única autorização habilita a execução contínua dentro do orçamento aprovado, sem pedir confirmação a cada cena e sem nunca ultrapassar o limite."
-        >
-          <div
-            data-testid="production-budget-panel"
-            className="flex flex-col gap-3 text-xs sm:flex-row sm:items-center sm:justify-between"
-          >
-            <div className="space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                {costEstimate.budgetLimitReached ? (
-                  <StudioStatusBadge compact label="Limite de orçamento atingido" tone="danger" />
-                ) : costEstimate.authorization?.authorized ? (
-                  <StudioStatusBadge compact label="Orçamento contínuo autorizado" tone="success" />
-                ) : (
-                  <StudioStatusBadge compact label="Aguardando autorização de orçamento" tone="warning" />
-                )}
-                <span className="text-muted tabular-nums">
-                  Performances pendentes: <strong className="text-text">{costEstimate.performanceScenesPending}</strong> ·
-                  Estimativa GPU: <strong className="text-text">{formatUsd(costEstimate.estimatedRunpodUsd ?? 0)}</strong>
-                  {costEstimate.estimatedFlowCredits > 0
-                    ? ` · Flow estimado: ${formatCredits(costEstimate.estimatedFlowCredits)}`
-                    : ' · Flow: gratuito'}
-                </span>
-              </div>
-              <div className="text-[11px] text-muted-2">
-                Consumido até agora: {formatUsd(costEstimate.consumedRunpodUsd)}
-                {costEstimate.authorization?.approvedMaxRunpodUsd != null
-                  ? ` · Limite aprovado: ${formatUsd(costEstimate.authorization.approvedMaxRunpodUsd)} · Saldo restante: ${formatUsd(costEstimate.remainingRunpodUsd ?? 0)}`
-                  : ''}
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <label className="flex items-center gap-1.5 text-[11px] text-muted">
-                <span>Limite (US$):</span>
-                <input
-                  type="number"
-                  min={0}
-                  step="0.25"
-                  value={budgetMaxUsdInput}
-                  onChange={(e) => setBudgetMaxUsdInput(e.target.value)}
-                  className="h-8 w-24 rounded-lg border border-border-soft bg-input px-2 text-xs tabular-nums text-text focus:border-accent"
-                />
-              </label>
-              <StudioButton
-                variant={costEstimate.authorization?.authorized && !costEstimate.budgetLimitReached ? 'secondary' : 'primary'}
-                size="sm"
-                loading={authorizingBudget}
-                testId="btn-authorize-production-budget"
-                onClick={() => void handleAuthorizeBudget()}
-              >
-                <ShieldCheck className="h-3.5 w-3.5" />
-                {costEstimate.budgetLimitReached
-                  ? 'Atualizar limite e continuar'
-                  : costEstimate.authorization?.authorized
-                    ? 'Ajustar orçamento'
-                    : 'Autorizar orçamento contínuo'}
-              </StudioButton>
-            </div>
-          </div>
-        </StudioPanel>
-      ) : null}
 
       {/* Painel de atenção (somente quando há ação humana ou erro) */}
       {needsHumanAttention ? (

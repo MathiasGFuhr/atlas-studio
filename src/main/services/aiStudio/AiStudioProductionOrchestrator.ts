@@ -641,10 +641,11 @@ export class AiStudioProductionOrchestrator {
           } else if (
             batch.status === 'running' &&
             batch.autonomousAdvancerOwned &&
-            !this.gpuGateAnnouncedRuns.has(batch.runId) &&
+            !this.comfyCoordinator.hasPendingOrRunningForRun(batch.runId) &&
+            !this.queues.comfy_lipsync.some((t) => t.runId === batch.runId && !t.cancelled) &&
             Date.now() - (this.lastProgressAdvanceAt.get(batch.runId) ?? 0) > 60_000
           ) {
-            // Enquanto o lote roda, verifica no máximo 1x/min se os frames de performance já liberam o portão de GPU.
+            // Enquanto o lote roda, verifica no máximo 1x/min se os frames de performance já permitem enfileirar na GPU.
             this.lastProgressAdvanceAt.set(batch.runId, Date.now())
             this.scheduleAutonomousAdvance(batch.runId, batch.ownerUserId, 'frame_batch_progress')
           }
@@ -1463,11 +1464,23 @@ export class AiStudioProductionOrchestrator {
     ownerUserId: string,
     opts?: { aggressive?: boolean },
   ): AiStudioRun {
-    // Jamais alterar produções pausadas explicitamente pelo usuário ou bloqueadas por orçamento USD do RunPod
+    // Jamais alterar produções pausadas explicitamente pelo usuário
     const isUserPaused = run.lastCheckpointStep === 'paused_by_user'
-    const isRunpodBudgetPaused =
+    const isLegacyRunpodBudgetPaused =
       run.lastCheckpointStep === 'budget_limit_reached' ||
       run.lastCheckpointStep === 'awaiting_gpu_authorization'
+
+    // Libera automaticamente produções pausadas por travas legadas de orçamento USD (sem tocar em pausas do usuário)
+    if (!isUserPaused && isLegacyRunpodBudgetPaused) {
+      aiStudioRepository.updateRunStatus(run.id, {
+        status: 'producing',
+        productionState: 'quality_review',
+        lastCheckpointStep: 'reconciled_legacy_budget_gate',
+        errorMessage: null,
+      })
+      this.emitRunUpdated(run.id, ownerUserId, 'quality_review')
+      return aiStudioRepository.getRun(run.id) ?? run
+    }
 
     // Reconcilia bloqueios financeiros artificiais LEGADOS exclusivos do Google Flow em lotes persistidos
     if (!isUserPaused) {
@@ -1479,11 +1492,10 @@ export class AiStudioProductionOrchestrator {
       }
     }
 
-    // Reconcilia erros legados de travas financeiras artificiais do Google Flow sem apagar mídias/storyboards
-    // e preservando integralmente travas USD do RunPod e pausas explícitas do usuário.
+    // Reconcilia erros legados de travas financeiras artificiais sem apagar mídias/storyboards
+    // e preservando integralmente pausas explícitas do usuário.
     if (
       !isUserPaused &&
-      !isRunpodBudgetPaused &&
       (run.status === 'recoverable_error' ||
         run.productionState === 'failed' ||
         run.productionState === 'paused') &&
@@ -1697,12 +1709,13 @@ export class AiStudioProductionOrchestrator {
       const latestFrameBatch = aiStudioRepository.getLatestSceneFrameBatchByRun(run.id, ownerUserId)
       const refBatchRunning = latestRefBatch?.status === 'running'
       const frameBatchRunning = latestFrameBatch?.status === 'running'
-      // Somente guardas reais de custo (teto USD do RunPod ou recusa real de saldo/benefício pelo Google Flow)
+      // Somente guardas reais de custo (recusa real de saldo/benefício reportada pelo provedor externo)
       const hasActiveCostGuard = Boolean(
-        run.lastCheckpointStep === 'budget_limit_reached' ||
-          ((run.productionState === 'paused' || run.productionState === 'failed') &&
-            run.errorMessage &&
-            /\b(BUDGET_LIMIT_REACHED|BUDGET_AUTHORIZATION_REQUIRED)\b/i.test(run.errorMessage)),
+        (run.productionState === 'paused' || run.productionState === 'failed') &&
+          run.errorMessage &&
+          /\b(FLOW_INSUFFICIENT_CREDITS|FLOW_PLAN_BENEFIT_EXHAUSTED|INSUFFICIENT_PROVIDER_BALANCE|PROVIDER_FLOW_BALANCE_INSUFFICIENT)\b/i.test(
+            run.errorMessage,
+          ),
       )
       const runCompleted = run.productionState === 'exported' || exportStatus === 'final_ready'
 
@@ -1845,7 +1858,7 @@ export class AiStudioProductionOrchestrator {
 
           const isRealCostAlert = Boolean(
             d.isUnexpectedCostAlert ||
-              /\b(BUDGET_LIMIT_REACHED|BUDGET_AUTHORIZATION_REQUIRED)\b/i.test(
+              /\b(BUDGET_LIMIT_REACHED|BUDGET_AUTHORIZATION_REQUIRED|FLOW_INSUFFICIENT_CREDITS|FLOW_PLAN_BENEFIT_EXHAUSTED|INSUFFICIENT_PROVIDER_BALANCE|PROVIDER_FLOW_BALANCE_INSUFFICIENT)\b/i.test(
                 `${d.code} ${d.rawErrorExcerpt ?? ''}`,
               ),
           )
@@ -1853,15 +1866,13 @@ export class AiStudioProductionOrchestrator {
             if (runCompleted || !hasActiveCostGuard) {
               return {
                 ...d,
-                isUnexpectedCostAlert: true,
                 occurrenceStatus: 'resolved',
                 resolvedAt: run.updatedAt,
-                resolutionNote: 'Orçamento revisado ou produção concluída.',
+                resolutionNote: 'Restrição de saldo/orçamento superada ou produção concluída.',
               }
             }
             return {
               ...d,
-              isUnexpectedCostAlert: true,
               needsHumanIntervention: true,
               occurrenceStatus: 'action_required',
               resolvedAt: null,
@@ -6508,11 +6519,7 @@ export class AiStudioProductionOrchestrator {
     } else if (framesDone < framesTotal) {
       nextStepLabel = `Gerar e validar frames das cenas (${framesDone}/${framesTotal})`
     } else if (performancesDone < performancesTotal) {
-      if (run.lastCheckpointStep === 'awaiting_gpu_authorization') {
-        nextStepLabel = 'Autorizar orçamento para renderizar performances no ComfyUI'
-      } else {
-        nextStepLabel = `Renderizar performances no ComfyUI (${performancesDone}/${performancesTotal})`
-      }
+      nextStepLabel = `Renderizar performances no ComfyUI (${performancesDone}/${performancesTotal})`
     } else if (brollDone < brollTotal) {
       nextStepLabel = `Finalizar vídeos B-roll no Flow (${brollDone}/${brollTotal})`
     } else if (!hasEditorProject) {
@@ -6625,17 +6632,10 @@ export class AiStudioProductionOrchestrator {
         ? Math.max(0, authorization.approvedMaxFlowCredits - consumedFlowCredits - reservedFlowCredits)
         : null
 
-    // Governança financeira obrigatória permanece EXCLUSIVAMENTE no RunPod (USD / GPU).
-    // Créditos do Google Flow são estritamente informativos e jamais exigem orçamento obrigatório ou bloqueiam a produção.
-    const needsPaidRunpod = performanceScenesPending > 0
-    const runpodBudgetExceeded = Boolean(
-      authorization?.authorized &&
-        authorization.approvedMaxRunpodUsd != null &&
-        needsPaidRunpod &&
-        consumedRunpodUsd + reservedRunpodUsd + (estimatedRunpodUsd ?? 0) > authorization.approvedMaxRunpodUsd + 0.001,
-    )
-    const budgetLimitReached = runpodBudgetExceeded
-    const requiresBudgetAuthorization = needsPaidRunpod && !authorization?.authorized
+    // Telemetria de custos (RunPod USD e Google Flow) é estritamente informativa:
+    // não exige autorização prévia de orçamento nem bloqueia a produção por limite de US$.
+    const budgetLimitReached = false
+    const requiresBudgetAuthorization = false
 
     return {
       runId: run.id,
@@ -6751,51 +6751,14 @@ export class AiStudioProductionOrchestrator {
   }
 
   /**
-   * Trava financeira rígida: impede que qualquer envio pago ultrapasse o teto autorizado na produção.
-   * Nunca faz fallback pago silencioso.
+   * Controle de limite USD removido por solicitação do usuário: mantém apenas telemetria informativa do consumo.
    */
   private assertWithinAuthorizedRunpodBudget(
-    run: AiStudioRun,
-    ownerUserId: string,
-    estimatedAdditionalUsd: number | null | undefined,
+    _run: AiStudioRun,
+    _ownerUserId: string,
+    _estimatedAdditionalUsd: number | null | undefined,
   ): void {
-    const auth = run.productionConfig?.paidBudgetAuthorization
-    if (!auth) return
-    if (!auth.authorized) {
-      throw new Error(
-        'BUDGET_AUTHORIZATION_REQUIRED: A execução paga não está autorizada para esta produção.',
-      )
-    }
-    if (auth.approvedMaxRunpodUsd == null) return
-    const consumption = aiStudioRepository.getRunConsumptionSummary(run.id)
-    const additional = Math.max(0, Number(estimatedAdditionalUsd ?? 0))
-    const projected = consumption.runpodUsdConsumed + consumption.runpodUsdReserved + additional
-    if (projected > auth.approvedMaxRunpodUsd + 0.001) {
-      const msg = `BUDGET_LIMIT_REACHED: Custo projetado de US$ ${projected.toFixed(2)} (consumido US$ ${consumption.runpodUsdConsumed.toFixed(2)} + estimado US$ ${additional.toFixed(2)}) ultrapassa o orçamento autorizado de US$ ${auth.approvedMaxRunpodUsd.toFixed(2)}.`
-      const project = projectRepository.get(run.projectId)
-      aiStudioRepository.updateRunStatus(run.id, {
-        productionState: 'paused',
-        lastCheckpointStep: 'budget_limit_reached',
-        errorMessage: msg,
-      })
-      sharedOperationalDiagnostics.recordFailure({
-        runId: run.id,
-        projectId: run.projectId,
-        projectName: project?.name ?? run.projectId,
-        stage: 'performances',
-        errorCode: 'BUDGET_LIMIT_REACHED',
-        errorMessage: msg,
-      })
-      this.emitProductionNotification({
-        runId: run.id,
-        projectName: project?.name ?? run.projectId,
-        kind: 'budget_limit_reached',
-        title: 'Limite de orçamento atingido',
-        body: `"${project?.name ?? run.projectId}" foi pausada antes de ultrapassar o orçamento autorizado (US$ ${auth.approvedMaxRunpodUsd.toFixed(2)}).`,
-      })
-      this.emitRunUpdated(run.id, ownerUserId, 'paused')
-      throw new Error(msg)
-    }
+    // Sem trava nem limite artificial de orçamento USD.
   }
 
   async enqueueLipsyncBatch(
@@ -6919,7 +6882,7 @@ export class AiStudioProductionOrchestrator {
       terminateTemporaryPodOnFinish: input.terminateTemporaryPodOnFinish !== false,
       authorization: {
         authorizationId: input.authorizationId ?? null,
-        confirmedPaidGpuCost: input.confirmPaidGpuCost ?? input.allowTemporaryPodCreation === true,
+        confirmedPaidGpuCost: input.allowTemporaryPodCreation === true ? true : Boolean(input.confirmPaidGpuCost),
         confirmedAtIso: new Date().toISOString(),
         estimatedGpuMinutes: input.estimatedGpuMinutes ?? null,
         estimatedCostUsd: input.estimatedCostUsd ?? null,
@@ -7052,22 +7015,19 @@ export class AiStudioProductionOrchestrator {
   }
 
   /**
-   * "Gerar todas as performances": exige confirmação explícita de custo (GPU paga). Usa um único Pod temporário
-   * para todas as cenas prontas, LTX-2.5 exclusivo, QC audiovisual com regeneração limitada e encerramento seguro.
+   * "Gerar todas as performances": usa um único Pod temporário para todas as cenas prontas,
+   * LTX-2.3 exclusivo, QC audiovisual com regeneração limitada e encerramento seguro, sem exigir trava de orçamento.
    */
   async enqueueAllPerformances(
     runId: string,
     ownerUserId: string,
     input: {
-      confirmPaidGpuCost: boolean
+      confirmPaidGpuCost?: boolean
       useNetworkVolume?: boolean
       networkVolumeId?: string
       dataCenterIds?: string[]
-    },
+    } = {},
   ) {
-    if (input.confirmPaidGpuCost !== true) {
-      throw new Error('PAID_GPU_AUTHORIZATION_REQUIRED: confirme o custo estimado antes de provisionar a GPU.')
-    }
     this.assertRunAccess(runId, ownerUserId)
     return this.runSingleFlightOperation({
       runId,
@@ -7107,8 +7067,6 @@ export class AiStudioProductionOrchestrator {
   private readonly autonomousAdvanceInFlight = new Set<string>()
   private readonly autonomousAdvanceRetries = new Map<string, number>()
   private readonly autonomousAdvanceTimers = new Map<string, ReturnType<typeof setTimeout>>()
-  /** Produções cujo portão de GPU já foi anunciado nesta sessão (evita reanúncios a cada progresso do lote). */
-  private readonly gpuGateAnnouncedRuns = new Set<string>()
   private readonly lastProgressAdvanceAt = new Map<string, number>()
   /** Intervalo antes de retomar sozinho um lote parado (filas gratuitas do Flow costumam destravar depois). */
   autonomousFrameResumeCooldownMs = 40 * 60_000
@@ -7146,11 +7104,10 @@ export class AiStudioProductionOrchestrator {
 
   /**
    * Orquestrador central do Modo Autônomo (`autonomous_bounded`): decide a próxima etapa a partir do estado
-   * PERSISTIDO (idempotente, seguro após reinício) e a inicia. Nunca provisiona GPU paga: performances LTX-2.5
-   * param em `awaiting_gpu_authorization` até a confirmação explícita de custo pelo usuário.
+   * PERSISTIDO (idempotente, seguro após reinício) e a inicia continuamente sem bloqueio de orçamento USD.
    *
    * Storyboard pronto sem lote de frames → lote autônomo de frames + B-roll (Flow gratuito).
-   * Frames/B-roll concluídos e performances pendentes → aguarda autorização de GPU.
+   * Frames de performance aprovados → enfileira performances automaticamente na GPU (ComfyUI/RunPod).
    * Todas as cenas com vídeo aprovado → monta a timeline nativa e exporta o MP4 final verificado.
    */
   async advanceAutonomousPipeline(
@@ -7168,9 +7125,6 @@ export class AiStudioProductionOrchestrator {
         (run.productionState === 'paused' && run.lastCheckpointStep === 'paused_by_user')
       ) {
         return { action: 'paused' }
-      }
-      if (run.lastCheckpointStep === 'budget_limit_reached') {
-        return { action: 'budget_limit_reached', detail: run.errorMessage ?? 'Limite de orçamento autorizado atingido.' }
       }
       if (run.productionState === 'exported') return { action: 'already_exported' }
 
@@ -7346,8 +7300,7 @@ export class AiStudioProductionOrchestrator {
         missingPerformances.length > 0 && missingPerformances.every((s) => hasApproved(s.sceneNumber, 'frame_image'))
 
       // Performances (ComfyUI/RunPod) independem do Google Flow: com todos os frames de performance aprovados,
-      // se o usuário já autorizou orçamento contínuo para esta produção, enfileira automaticamente dentro do teto;
-      // caso contrário, pausa no portão de orçamento aguardando a autorização única.
+      // enfileira automaticamente na GPU RunPod sem exigir autorização prévia nem limitar orçamento USD.
       if (performanceFramesReady) {
         if (
           this.queues.comfy_lipsync.some((t) => t.runId === run.id && !t.cancelled) ||
@@ -7355,70 +7308,20 @@ export class AiStudioProductionOrchestrator {
         ) {
           return { action: 'waiting_performances' }
         }
-        const budgetAuth = run.productionConfig?.paidBudgetAuthorization
-        if (budgetAuth?.authorized && budgetAuth.allowContinuousExecution) {
-          const estimate = await this.getProductionCostEstimate(run.id, ownerUserId)
-          if (estimate.budgetLimitReached) {
-            const msg = `Orçamento autorizado atingido (consumido US$ ${estimate.consumedRunpodUsd.toFixed(2)}, estimado US$ ${(estimate.estimatedRunpodUsd ?? 0).toFixed(2)}, limite US$ ${(budgetAuth.approvedMaxRunpodUsd ?? 0).toFixed(2)}).`
-            aiStudioRepository.updateRunStatus(run.id, {
-              productionState: 'paused',
-              lastCheckpointStep: 'budget_limit_reached',
-              errorMessage: msg,
-            })
-            this.emitProductionNotification({
-              runId: run.id,
-              projectName,
-              kind: 'budget_limit_reached',
-              title: 'Limite de orçamento atingido',
-              body: `"${projectName}" foi pausada antes de ultrapassar o orçamento autorizado.`,
-            })
-            this.emitRunUpdated(run.id, ownerUserId, 'paused')
-            return { action: 'budget_limit_reached', detail: msg }
-          }
-          await this.enqueueAllPerformances(run.id, ownerUserId, {
-            confirmPaidGpuCost: true,
-            useNetworkVolume: run.productionConfig?.useNetworkVolume,
-            networkVolumeId: run.productionConfig?.networkVolumeId ?? undefined,
-          })
-          logger.info('ai_studio.autonomous_advance.performances_started', {
-            runId,
-            trigger,
-            performances: missingPerformances.length,
-          })
-          return {
-            action: 'performances_started',
-            detail: `${missingPerformances.length} performance(s) enfileirada(s) automaticamente dentro do orçamento autorizado.`,
-          }
-        }
-
-        const firstAnnouncement = !this.gpuGateAnnouncedRuns.has(run.id)
-        this.gpuGateAnnouncedRuns.add(run.id)
-        if (frameBatch.status === 'completed' || firstAnnouncement) {
-          aiStudioRepository.updateRunStatus(run.id, {
-            productionState: 'quality_review',
-            lastCheckpointStep: 'awaiting_gpu_authorization',
-            errorMessage: null,
-          })
-          this.emitRunUpdated(run.id, ownerUserId)
-        }
-        if (firstAnnouncement) {
-          logger.info('ai_studio.autonomous_advance.gpu_gate_open', {
-            runId,
-            trigger,
-            performances: missingPerformances.length,
-            brollStillPending: missingBroll.length,
-          })
-          this.emitProductionNotification({
-            runId: run.id,
-            projectName,
-            kind: 'awaiting_budget_authorization',
-            title: 'Autorização de orçamento para GPU',
-            body: `"${projectName}" tem ${missingPerformances.length} performance(s) pronta(s) para renderização no ComfyUI. Autorize o orçamento para concluir o videoclipe.`,
-          })
-        }
+        await this.enqueueAllPerformances(run.id, ownerUserId, {
+          confirmPaidGpuCost: true,
+          useNetworkVolume: run.productionConfig?.useNetworkVolume,
+          networkVolumeId: run.productionConfig?.networkVolumeId ?? undefined,
+        })
+        logger.info('ai_studio.autonomous_advance.performances_started', {
+          runId,
+          trigger,
+          performances: missingPerformances.length,
+          brollStillPending: missingBroll.length,
+        })
         return {
-          action: 'awaiting_gpu_authorization',
-          detail: `${missingPerformances.length} performance(s) LTX-2.3 aguardam confirmação de custo de GPU${missingBroll.length > 0 ? ` (B-roll segue no Flow: ${missingBroll.length} pendente(s))` : ''}.`,
+          action: 'performances_started',
+          detail: `${missingPerformances.length} performance(s) enfileirada(s) automaticamente no ComfyUI LTX-2.3${missingBroll.length > 0 ? ` (B-roll segue no Flow: ${missingBroll.length} pendente(s))` : ''}.`,
         }
       }
 
@@ -8104,7 +8007,6 @@ export class AiStudioProductionOrchestrator {
           run.autonomyLevel === 'autonomous_bounded' &&
           run.productionState !== 'exported' &&
           run.lastCheckpointStep !== 'ready_for_editor_review' &&
-          run.lastCheckpointStep !== 'budget_limit_reached' &&
           !this.pausedRuns.has(run.id)
         ) {
           this.scheduleAutonomousAdvance(run.id, run.ownerUserId, 'boot_recovery')
