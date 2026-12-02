@@ -65,6 +65,7 @@ import {
   evaluateFlowPilotCompatibility,
   FLOWPILOT_COMPAT_HEADER_NAME,
   FLOWPILOT_COMPAT_HEADER_VALUE,
+  FLOWPILOT_COMPAT_HOOK_VERSION,
   type FlowPilotCompatRuntimeDiagnostics,
 } from './flowPilotSelectorCompatHooks'
 import {
@@ -362,7 +363,7 @@ export class FlowReferenceGenerationService {
   constructor(deps: FlowReferenceGenerationDeps = {}) {
     this.singerIdentityTraits = deps.singerIdentityTraits
     this.httpUrl = (deps.httpUrl || DEFAULT_FLOWPILOT_HTTP_URL).trim()
-    this.pollIntervalMs = deps.pollIntervalMs ?? 2_500
+    this.pollIntervalMs = deps.pollIntervalMs ?? 1_200
     this.maxPollTimeoutMs = deps.maxPollTimeoutMs ?? 240_000
     this.verifyDomSelectorsOnStart = deps.verifyDomSelectorsOnStart ?? true
     this.flowPilotIdleMaxWaitMs = deps.flowPilotIdleMaxWaitMs ?? FLOWPILOT_IDLE_DEFAULT_MAX_WAIT_MS
@@ -1223,13 +1224,20 @@ export class FlowReferenceGenerationService {
         alreadyHealthy = await this.serviceManager.isHealthy(this.httpUrl, 5_000)
       }
 
+      const hookVersionOutdated = Boolean(
+        !this.usesCustomProvider &&
+          healthReport &&
+          typeof healthReport.atlasCompat?.hookVersion === 'string' &&
+          healthReport.atlasCompat.hookVersion !== FLOWPILOT_COMPAT_HOOK_VERSION,
+      )
       if (
         alreadyHealthy &&
         !this.usesCustomServiceManager &&
         resolveSelectorCompatRegisterPath() &&
-        (healthReport
+        ((healthReport
           ? healthReport.compatHeader !== activeRevision
-          : !(await this.hasSelectorCompatActive())) &&
+          : !(await this.hasSelectorCompatActive())) ||
+          hookVersionOutdated) &&
         this.serviceManager.stopService &&
         // Nunca derruba jobs de outra produção/perfil para trocar o hook de compatibilidade.
         (await isFlowPilotProvablyIdle(this.provider as unknown as FlowPilotJobListerLike))
@@ -2104,7 +2112,7 @@ export class FlowReferenceGenerationService {
               break
             }
             const nextPollDelayMs = isFlowPilotDownloading
-              ? Math.min(this.pollIntervalMs, 1_000)
+              ? Math.min(this.pollIntervalMs, 350)
               : this.pollIntervalMs
             await new Promise((r) => setTimeout(r, nextPollDelayMs))
           }
@@ -2645,7 +2653,7 @@ export class FlowReferenceGenerationService {
             break
           }
           const nextPollDelayMs = isFlowPilotDownloading
-            ? Math.min(this.pollIntervalMs, 1_000)
+            ? Math.min(this.pollIntervalMs, 350)
             : this.pollIntervalMs
           await new Promise((r) => setTimeout(r, nextPollDelayMs))
         }
@@ -3037,6 +3045,7 @@ export class FlowReferenceGenerationService {
               mId,
               boundFlowProjectId ?? undefined,
               absTarget,
+              'original',
             )
           } else {
             const assetRef = finalJob!.assets![i]!
@@ -3073,6 +3082,7 @@ export class FlowReferenceGenerationService {
                       remoteMediaId,
                       boundFlowProjectId ?? undefined,
                       absTarget,
+                      'original',
                     )
                     lastDlErr = null
                     break
@@ -3184,7 +3194,7 @@ export class FlowReferenceGenerationService {
                     realId,
                     boundFlowProjectId,
                     pngAbsTarget,
-                    '4k',
+                    'original',
                   )
                   if (pngAbsTarget !== dlInfo.filePath && fs.existsSync(dlInfo.filePath)) {
                     await fs.promises.unlink(dlInfo.filePath).catch(() => undefined)

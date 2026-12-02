@@ -985,7 +985,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
             `Download assíncrono da mídia "${mediaId}" falhou no FlowPilot (${jobState.status}).`,
           )
         }
-        await new Promise((r) => setTimeout(r, 1_200))
+        await new Promise((r) => setTimeout(r, 350))
       }
       throw new Error(`Tempo limite excedido aguardando download da mídia "${mediaId}" no FlowPilot.`)
     }
@@ -1468,6 +1468,8 @@ export class FlowPilotHttpProvider implements FlowProvider {
     }
 
     try {
+      // Sem `upscale`, o FlowPilot escolhe 4K primeiro (upscaler lento no servidor do Flow, 15-25s+).
+      // `original` baixa na resolução nativa instantânea (~1376x768) em <1s.
       const payload: Record<string, unknown> = {
         type: 'image',
         prompt: req.prompt,
@@ -1475,6 +1477,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
         ...projectField,
         ...(req.settings.imageModel ? { model: req.settings.imageModel } : {}),
         ...(req.settings.aspectRatio ? { ratio: req.settings.aspectRatio } : {}),
+        upscale: 'original',
         ...(ingredientPaths.length > 0 ? { ingredients: ingredientPaths } : {}),
         ...(req.settings.maxCreditsPerJob ? { maxCredits: req.settings.maxCreditsPerJob } : {}),
       }

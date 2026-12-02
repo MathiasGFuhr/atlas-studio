@@ -21,7 +21,7 @@ function patchedFlowPilotCopy(): string {
   cpSync(path.join(FLOWPILOT_DIR, 'dist'), path.join(root, 'dist'), { recursive: true })
   writeFileSync(path.join(root, 'package.json'), readFileSync(path.join(FLOWPILOT_DIR, 'package.json')))
   symlinkSync(path.join(FLOWPILOT_DIR, 'node_modules'), path.join(root, 'node_modules'), 'junction')
-  for (const rel of ['dist/flow/real-driver.js', 'dist/core/queue.js']) {
+  for (const rel of ['dist/flow/real-driver.js', 'dist/flow/results.js', 'dist/flow/download.js', 'dist/core/queue.js']) {
     const file = path.join(root, rel)
     writeFileSync(file, transformFlowPilotModuleSource(file, readFileSync(file, 'utf8')))
   }
@@ -66,6 +66,16 @@ describe('patch de concorrência do FlowPilot — texto', () => {
     expect(submit).toBeLessThan(release)
     const queueSrc = readFileSync(path.join(FLOWPILOT_DIR, 'dist/core/queue.js'), 'utf8')
     expect(transformFlowPilotModuleSource(path.join(FLOWPILOT_DIR, 'dist/core/queue.js'), queueSrc)).toContain('__atlasPump')
+    expect(driver).toContain('__atlasDirectDownloadImage')
+    expect(driver).toContain('__atlasWithViewerFocus')
+    expect(driver).not.toContain('Flow image ID mismatch during download')
+    expect(driver).toContain('request.type === "image"\n                ? this.lastBalance?.credits')
+    const resultsSrc = readFileSync(path.join(FLOWPILOT_DIR, 'dist/flow/results.js'), 'utf8')
+    expect(transformFlowPilotModuleSource(path.join(FLOWPILOT_DIR, 'dist/flow/results.js'), resultsSrc)).toContain('const POLL_MS = 500;')
+    const downloadSrc = readFileSync(path.join(FLOWPILOT_DIR, 'dist/flow/download.js'), 'utf8')
+    const patchedDownload = transformFlowPilotModuleSource(path.join(FLOWPILOT_DIR, 'dist/flow/download.js'), downloadSrc)
+    expect(patchedDownload).toContain('page.bringToFront?.()')
+    expect(patchedDownload).toContain('upscale === "original" ? 45_000 : 120_000')
   })
 })
 
@@ -227,5 +237,179 @@ console.log(JSON.stringify({ selftestBusy, modelsFromCache: models[0]?.name === 
     expect(r.running).toBe(false)
     expect(r.selftestBusy).toBe(true)
     expect(r.modelsFromCache).toBe(true)
+  })
+
+  it('agendador: jobs type=download (recuperação) correm em pool próprio sem travar atrás de vídeo exclusivo', () => {
+    const root = patchedFlowPilotCopy()
+    const script = String.raw`
+import os from "node:os"; import path from "node:path"; import fs from "node:fs";
+const { JobQueue } = await import("./dist/core/queue.js");
+const { JobStore } = await import("./dist/core/jobs.js");
+globalThis.__atlasFlowPilotConcurrency = { maxConcurrency: 3 };
+globalThis.__atlasFlowPilotLaneKey = (r) =>
+  r.type === "download" ? "dl:" + String(r.mediaId) : r.type === "video" ? "video" : r.project ? "p:" + r.project : "default";
+const store = new JobStore(fs.mkdtempSync(path.join(os.tmpdir(), "fpq-dl-")));
+const events = [];
+const driver = {
+  async run(job) {
+    events.push("start:" + job.request.type + ":" + (job.request.mediaId || job.request.prompt));
+    const ms = job.request.type === "video" ? 160 : 25;
+    await new Promise((r) => setTimeout(r, ms));
+    events.push("end:" + job.request.type + ":" + (job.request.mediaId || job.request.prompt));
+    return { results: [], credits: 0 };
+  },
+};
+const q = new JobQueue(driver, store);
+const v1 = q.enqueue({ type: "video", prompt: "v1", project: "P1", outputs: 1 });
+const d1 = q.enqueue({ type: "download", project: "P1", mediaId: "m1" });
+const d2 = q.enqueue({ type: "download", project: "P2", mediaId: "m2" });
+await Promise.all([q.waitFor(v1.id), q.waitFor(d1.id), q.waitFor(d2.id)]);
+await q.stop();
+console.log(JSON.stringify({ events }));
+`
+    const r = runNode(root, script, { ATLAS_FLOWPILOT_MAX_CONCURRENCY: '3' }) as { events: string[] }
+    expect(r.events.indexOf('end:download:m1')).toBeLessThan(r.events.indexOf('end:video:v1'))
+    expect(r.events.indexOf('end:download:m2')).toBeLessThan(r.events.indexOf('end:video:v1'))
+  })
+
+  it('runJob real: download direto via HTTP autenticado (=s0) em <1s sem viewer e fallback com bringToFront sem falso mismatch de ID', () => {
+    const root = patchedFlowPilotCopy()
+    // Stubs locais dos módulos auxiliares de navegador apenas na cópia temporária para executar RealFlowDriver.runJob real sem Chrome/créditos.
+    writeFileSync(
+      path.join(root, 'dist/flow/settings-apply.js'),
+      `export const ensureClassicComposer = async () => {};
+export const applySettings = async () => ({ cost: 0, model: "Nano Banana 2", modelReplaced: false });
+export const pickReplacement = () => undefined;
+export const sameModel = (a, b) => a === b;\n`,
+    )
+    writeFileSync(path.join(root, 'dist/flow/cleanup.js'), `export const clearComposer = async () => {};\n`)
+    writeFileSync(path.join(root, 'dist/flow/prompt.js'), `export const fillPrompt = async () => {};\n`)
+    writeFileSync(path.join(root, 'dist/flow/submit.js'), `export const submitGeneration = async () => {};\n`)
+    writeFileSync(
+      path.join(root, 'dist/flow/references.js'),
+      `export const planReferences = () => ({ frames: [], ingredients: [] }); export const assertFilesExist = () => {}; export const attachReferences = async () => {};\n`,
+    )
+    writeFileSync(
+      path.join(root, 'dist/flow/navigation.js'),
+      `export const openProject = async (p, id) => { p._url = "https://flow.google.com/project/" + id + "?hl=en"; return { id, name: id }; };
+export const createProject = async () => {}; export const deleteProject = async () => {};
+export const isSignedIn = async () => true; export const listProjects = async () => []; export const openHome = async () => {};\n`,
+    )
+    writeFileSync(
+      path.join(root, 'dist/flow/balance.js'),
+      `export const readBalance = async () => { globalThis.__balanceReads = (globalThis.__balanceReads || 0) + 1; return 999; };\n`,
+    )
+    writeFileSync(
+      path.join(root, 'dist/flow/results.js'),
+      `export const snapshotResults = async () => ({ ids: new Set(), failures: new Set() });
+export const waitForResults = async () => globalThis.__mockItems;\n`,
+    )
+    writeFileSync(
+      path.join(root, 'dist/flow/download.js'),
+      `import fs from "node:fs"; import path from "node:path";
+export const downloadResult = async (page, item, opts) => {
+  globalThis.__viewerDownloads = (globalThis.__viewerDownloads || 0) + 1;
+  globalThis.__viewerHadFocus = Boolean(page._focused);
+  fs.mkdirSync(opts.outDir, { recursive: true });
+  const fp = path.join(opts.outDir, opts.jobId + "-" + opts.n + ".png");
+  fs.writeFileSync(fp, Buffer.alloc(24_000, 1));
+  return { path: fp, mediaId: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb" };
+};
+export const downloadMedia = async () => ({ path: "", type: "image" });
+export const leaveViewer = async () => {};
+export const writeSummary = (fp, body) => fs.writeFileSync(fp + ".json", JSON.stringify(body));\n`,
+    )
+    const script = String.raw`
+import fs from "node:fs"; import os from "node:os"; import path from "node:path";
+const { RealFlowDriver } = await import("./dist/flow/real-driver.js");
+function makeFakePng(width, height, size) {
+  const b = Buffer.alloc(size, 0x42);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(b, 0);
+  b.writeUInt32BE(13, 8);
+  b.write("IHDR", 12, "ascii");
+  b.writeUInt32BE(width, 16);
+  b.writeUInt32BE(height, 20);
+  return b;
+}
+const fetchedUrls = [];
+let mockPng = makeFakePng(1376, 768, 32_000);
+const reqApi = {
+  async get(url) {
+    fetchedUrls.push(url);
+    return { ok: () => true, body: async () => mockPng };
+  },
+};
+const context = {
+  request: reqApi,
+  pages: () => [],
+  newPage: async () => {
+    const p = {
+      _url: "about:blank", _closed: false, _focused: false,
+      context: () => context,
+      url() { return this._url; },
+      isClosed() { return this._closed; },
+      close: async function () { this._closed = true; },
+      bringToFront: async function () { this._focused = true; },
+      on() {}, setDefaultTimeout() {}, goto: async function (u) { this._url = u; },
+    };
+    return p;
+  },
+};
+const browser = { contexts: () => [context] };
+const session = { attach: async () => browser, page: async () => context.newPage(), status: async () => ({}) };
+const driver = new RealFlowDriver(session);
+const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "atlas-direct-dl-"));
+
+// Cenário A: download direto via =s0 (sem abrir viewer nem ler saldo)
+globalThis.__mockItems = [{
+  src: "https://flow.google.com/asb/ANqvTestAsset=s1600-rw",
+  id: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+  mediaId: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+}];
+const resDirect = await driver.run({
+  id: "job-direct",
+  request: { type: "image", prompt: "teste", project: "11111111-1111-1111-1111-111111111111", outputs: 1, upscale: "original", outDir },
+});
+
+// Cenário B: miniatura pequena (<900px) rejeitada no fetch direto -> fallback para viewer com bringToFront + UUID diferente no /edit/<id> sem falhar
+mockPng = makeFakePng(320, 180, 25_000);
+const resFallback = await driver.run({
+  id: "job-fallback",
+  request: { type: "image", prompt: "teste2", project: "11111111-1111-1111-1111-111111111111", outputs: 1, upscale: "original", outDir },
+});
+
+console.log(JSON.stringify({
+  fetchedUrls,
+  directPathExists: fs.existsSync(resDirect.results[0].path),
+  directMediaId: resDirect.results[0].mediaId,
+  fallbackPathExists: fs.existsSync(resFallback.results[0].path),
+  fallbackMediaId: resFallback.results[0].mediaId,
+  viewerDownloads: globalThis.__viewerDownloads || 0,
+  viewerHadFocus: Boolean(globalThis.__viewerHadFocus),
+  balanceReads: globalThis.__balanceReads || 0,
+  stats: globalThis.__atlasFlowPilotConcurrency,
+}));
+`
+    const r = runNode(root, script, { ATLAS_FLOWPILOT_MAX_CONCURRENCY: '3' }) as {
+      fetchedUrls: string[]
+      directPathExists: boolean
+      directMediaId: string
+      fallbackPathExists: boolean
+      fallbackMediaId: string
+      viewerDownloads: number
+      viewerHadFocus: boolean
+      balanceReads: number
+      stats: { directImageDownloads: number; viewerFallbackDownloads: number }
+    }
+    expect(r.fetchedUrls[0]).toBe('https://flow.google.com/asb/ANqvTestAsset=s0')
+    expect(r.directPathExists).toBe(true)
+    expect(r.directMediaId).toBe('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa')
+    expect(r.fallbackPathExists).toBe(true)
+    expect(r.fallbackMediaId).toBe('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb')
+    expect(r.viewerDownloads).toBe(1) // apenas o cenário B usou o viewer
+    expect(r.viewerHadFocus).toBe(true) // bringToFront foi chamado antes do viewer
+    expect(r.balanceReads).toBe(0) // readBalance pulado em jobs de imagem
+    expect(r.stats.directImageDownloads).toBe(1)
+    expect(r.stats.viewerFallbackDownloads).toBe(1)
   })
 })
