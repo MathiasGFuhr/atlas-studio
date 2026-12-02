@@ -273,6 +273,10 @@ export function SettingsPage({
         <StatusMini icon={Monitor} title="Sistema" value="Estável" ok />
       </div>
 
+      {/* Visual Renaissance (H7): seções navegáveis; infraestrutura em "Avançado", recolhido. */}
+      <SettingsSectionNav advancedOpenByDefault={section === 'avancado'} />
+
+      <SettingsSectionHeading id="geral" title="Geral" description="Sua conta, a introdução do Atlas e as áreas do estúdio." />
       <div className="mb-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
         <SettingsCard title="Áreas do Atlas" icon={LayoutGrid}>
           <p className="text-xs leading-relaxed text-muted">
@@ -410,6 +414,14 @@ export function SettingsPage({
           </div>
         </SettingsCard>
 
+      </div>
+
+      <SettingsSectionHeading
+        id="integracoes"
+        title="Integrações de IA"
+        description="Os assistentes que o Atlas usa para escrever, analisar e dirigir."
+      />
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <SettingsCard title="Codex" icon={Bot} id="ia" highlight={aiHighlight}>
           <KV
             label="Status"
@@ -555,7 +567,9 @@ export function SettingsPage({
                 : 'Entre com sua conta Google no Antigravity para analisar a força dos títulos no calendário do canal.'}
           </p>
           {antigravity?.authState === 'not_found' || antigravity?.authState === 'error' ? (
-            <p className="text-xs leading-relaxed text-muted-2">
+            <details className="text-xs leading-relaxed text-muted-2">
+              <summary className="cursor-pointer select-none text-muted hover:text-text">Como instalar pelo terminal</summary>
+            <p className="mt-2">
               {antigravity.authState === 'error' ? (
                 <>
                   No PowerShell:{' '}
@@ -568,6 +582,7 @@ export function SettingsPage({
               Depois:{' '}
               <span className="font-mono text-text">irm https://antigravity.google/cli/install.ps1 | iex</span>
             </p>
+            </details>
           ) : null}
           <Row
             label="Executável"
@@ -620,6 +635,14 @@ export function SettingsPage({
           </div>
         </SettingsCard>
 
+      </div>
+
+      <SettingsSectionHeading
+        id="producao"
+        title="Produção"
+        description="Onde os projetos ficam e o modelo padrão das imagens do Clipe com IA."
+      />
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <SettingsCard title="Projeto" icon={Monitor}>
           <Row
             label="Pasta padrão"
@@ -764,12 +787,10 @@ export function SettingsPage({
             )
           })()}
         </SettingsCard>
-
-        <ComfySettingsCard />
       </div>
 
-      <div className="mt-5 space-y-4">
-        <p className="mb-3 text-xs font-semibold uppercase tracking-wide text-muted">Sistema</p>
+      <div className="space-y-4">
+        <SettingsSectionHeading id="sistema" title="Sistema" description="Versão do Atlas e atualizações." />
         <UpdatesSettingsCard
           settings={settings}
           highlight={updatesHighlight}
@@ -779,6 +800,17 @@ export function SettingsPage({
           }}
         />
 
+        <SettingsSectionHeading
+          id="avancado"
+          title="Avançado"
+          description="GPU na nuvem (RunPod/ComfyUI), credenciais técnicas e diagnóstico. Raramente precisa mudar."
+        />
+        <details id="avancado-detalhes" open={section === 'avancado'} className="group rounded-2xl border border-border-soft bg-card/40">
+          <summary className="cursor-pointer select-none px-5 py-4 text-body font-medium text-muted hover:text-text">
+            Mostrar configurações avançadas
+          </summary>
+          <div className="space-y-4 px-1 pb-1">
+        <ComfySettingsCard />
         <SettingsCard
           icon={Monitor}
           title="Execução Silenciosa & Diagnóstico Técnico"
@@ -824,6 +856,8 @@ export function SettingsPage({
             <InternalProcessMonitorList compact maxItems={12} />
           </div>
         </SettingsCard>
+          </div>
+        </details>
       </div>
 
       <div className="mt-5 flex justify-end gap-3">
@@ -899,6 +933,54 @@ function StatusMini({
         {value}
       </div>
     </Card>
+  )
+}
+
+const SETTINGS_SECTIONS: Array<{ id: string; label: string }> = [
+  { id: 'geral', label: 'Geral' },
+  { id: 'integracoes', label: 'Integrações de IA' },
+  { id: 'producao', label: 'Produção' },
+  { id: 'sistema', label: 'Sistema' },
+  { id: 'avancado', label: 'Avançado' },
+]
+
+/** Barra de seções fixa no topo da página (Visual Renaissance H7). "Avançado" também abre o bloco recolhido. */
+function SettingsSectionNav({ advancedOpenByDefault }: { advancedOpenByDefault: boolean }) {
+  useEffect(() => {
+    if (!advancedOpenByDefault) return
+    document.getElementById('avancado')?.scrollIntoView({ block: 'start' })
+  }, [advancedOpenByDefault])
+  return (
+    <nav
+      aria-label="Seções das configurações"
+      className="sticky top-0 z-10 -mx-1 mb-6 flex flex-wrap gap-2 bg-bg/90 px-1 py-2 backdrop-blur-sm"
+    >
+      {SETTINGS_SECTIONS.map((item) => (
+        <button
+          key={item.id}
+          type="button"
+          onClick={() => {
+            if (item.id === 'avancado') {
+              const details = document.getElementById('avancado-detalhes') as HTMLDetailsElement | null
+              if (details) details.open = true
+            }
+            document.getElementById(item.id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+          }}
+          className="inline-flex h-9 items-center rounded-full border border-border-soft bg-card px-3.5 text-body-sm text-muted transition-colors hover:border-border hover:text-text"
+        >
+          {item.label}
+        </button>
+      ))}
+    </nav>
+  )
+}
+
+function SettingsSectionHeading({ id, title, description }: { id: string; title: string; description?: string }) {
+  return (
+    <div id={id} className="mb-3 mt-8 scroll-mt-24 first-of-type:mt-0">
+      <h2 className="font-display text-title-lg font-normal text-text">{title}</h2>
+      {description ? <p className="mt-1 text-body text-muted">{description}</p> : null}
+    </div>
   )
 }
 

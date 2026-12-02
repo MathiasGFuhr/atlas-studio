@@ -130,7 +130,12 @@ Atualizado: 2026-12-01 ~23:57 UTC · **branch do Beta unificado `integ/beta-unif
 - **Resiliência, UI e governança preservadas:** pipeline contínuo/idempotente com entrega imediata pré-QC + barras de progresso por card + progresso do Storyboard + Central limpa com ordenação estável por `createdAt` + execução persistente independente de navegação + trava do conceito durante/após Bíblia Visual + pasta de destino padrão derivada do áudio master. **RunPod USD (`paidBudgetAuthorization`, `approvedMaxRunpodUsd`, `BUDGET_LIMIT_REACHED`), workflows `LTX-2.3 HQ-A` / `LTX-2.3 Original`, abertura cinematográfica e banco de produção `%APPDATA%\Atlas Studio` 100% intocados.**
 - **Verificação técnica:** `npm run typecheck` **0 erros** (`node`, `web`, `extension`); nova suíte dedicada `flowSimplification.test.ts` cobrindo os **11 cenários obrigatórios** (8/8 verdes); suíte Vitest completa **212/212 arquivos ativos, 1.368 testes passaram, 0 falhas** (4 opcionais de mídia real pulados); build rastreável `fresh: true` (`source=cf2b47b2d319`, `bundle=86fb74adccc2`, 149 arquivos); 0 gerações pagas executadas.
 
-## Visual Renaissance — Etapa 5: Hub e Visão Geral com hierarquia — CONCLUÍDA, aguarda aprovação (02/12, local, sem push)
+## Visual Renaissance — Etapa 6: Configurações e assistente sem jargão — CONCLUÍDA, aguarda aprovação (02/12, local, sem push)
+- Configurações em seções navegáveis (Geral · Integrações de IA · Produção · Sistema · Avançado); ComfyUI/RunPod e diagnóstico em "Avançado" recolhido (`?secao=avancado` abre); comando de instalação do Antigravity recolhido.
+- Assistente: modal maior, "Estilo musical", Codex fora da escolha (nota), "Imagens e vídeos (Google Flow)", GPU na nuvem recolhida com o preset no resumo.
+- Documento: `docs/visual-renaissance/etapa-6/CONFIGURACOES_E_ASSISTENTE.md`; capturas em `docs/visual-renaissance/etapa-6/capturas/`. Build verde; renderer+shared 856/856.
+
+## Visual Renaissance — Etapa 5: Hub e Visão Geral com hierarquia — CONCLUÍDA e aprovada (02/12, local, sem push)
 - Hub: contadores viram filtros compactos (sem o `<select>` duplicado), título serifado. Visão Geral: painel de destaque com filete dourado; créditos com a mesma regra do monitor (confirmado + registrado na dica); custos neutros; "Sem estimativa ainda" e "—" com explicação no lugar de "Custo desconhecido"/"Não consultado".
 - Tom `warning` das primitivas `Studio*` passa a usar `caution` (alerta separado do ouro em todo o estúdio).
 - Documento: `docs/visual-renaissance/etapa-5/HUB_E_VISAO_GERAL.md`; capturas em `docs/visual-renaissance/etapa-5/capturas/`. Build verde; renderer+shared 856/856.

@@ -502,7 +502,7 @@ export function StudioCreationWizardModal({
     <StudioModal
       open={open}
       onClose={onClose}
-      maxWidth="max-w-4xl"
+      maxWidth="max-w-5xl"
       testId="studio-creation-wizard"
       title="Nova produção — Clipe com IA"
       subtitle="Configure música, direção artística, provedores e nível de automação em 4 etapas."
@@ -701,7 +701,7 @@ export function StudioCreationWizardModal({
 
             <div>
               <label className="mb-1.5 block text-xs font-medium text-text">
-                Suno Style ou gênero musical
+                Estilo musical
               </label>
               <input
                 type="text"
@@ -1051,7 +1051,7 @@ export function StudioCreationWizardModal({
               <Cpu className="h-4 w-4 text-accent" />
               <h3 className="text-xs font-semibold text-text">Motor de inteligência criativa</h3>
             </div>
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-2.5">
               <button
                 type="button"
                 onClick={() => setAiOrchestrator('antigravity')}
@@ -1072,23 +1072,11 @@ export function StudioCreationWizardModal({
                 <p className="mt-1 text-[11px] text-muted">{agentProviders.antigravityNote}</p>
               </button>
 
-              <button
-                type="button"
-                disabled
-                title="Orquestração de Clipe com IA via Codex ainda em desenvolvimento"
-                className="cursor-not-allowed rounded-xl border border-border-soft bg-input/40 p-3 text-left opacity-65"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-text">Codex (OpenAI)</span>
-                  <StudioStatusBadge
-                    compact
-                    label={agentProviders.codexReady ? 'Em integração' : 'Indisponível'}
-                    tone="neutral"
-                  />
-                </div>
-                <p className="mt-1 text-[11px] text-muted">{agentProviders.codexNote}</p>
-              </button>
             </div>
+            {/* Visual Renaissance (U2): opção ainda indisponível sai da escolha e vira nota. */}
+            <p className="mt-2 text-[11px] text-muted-2" title={agentProviders.codexNote}>
+              Codex (OpenAI) aparece aqui quando a integração com o Clipe com IA estiver pronta.
+            </p>
           </div>
 
           {/* Google Flow — Descoberta dinâmica de conta e 3 seletores independentes */}
@@ -1096,7 +1084,7 @@ export function StudioCreationWizardModal({
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-xs font-semibold text-text">
-                  Google Flow — Modelos independentes da produção
+                  Imagens e vídeos (Google Flow)
                 </h3>
                 <p className="mt-0.5 text-[11px] text-muted">
                   {capabilities?.connected && capabilities.authenticated
@@ -1388,6 +1376,11 @@ export function StudioCreationWizardModal({
             </div>
           </div>
 
+          {/* Visual Renaissance (H10): GPU na nuvem recolhida — o resumo mostra o preset escolhido. */}
+          <details data-testid="wizard-gpu-details" className="rounded-xl border border-border-soft bg-elevated/25">
+            <summary className="cursor-pointer select-none px-4 py-3 text-xs font-medium text-muted hover:text-text">
+              Performances do cantor e da banda (GPU na nuvem) · {formatLtxPresetShortLabel(lipsyncWorkflowPreset)} · detalhes técnicos
+            </summary>
           {/* ComfyUI LTX-2.3 — Seleção individual de preset validado por produção */}
           <div className="rounded-xl border border-border-soft bg-elevated/40 p-4">
             <div className="mb-2 flex items-center justify-between gap-2">
@@ -1525,6 +1518,7 @@ export function StudioCreationWizardModal({
               </label>
             </div>
           </div>
+          </details>
         </div>
       ) : null}
 

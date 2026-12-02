@@ -1,0 +1,330 @@
+{
+ "electron": "37.10.3",
+ "chrome": "138.0.7204.251",
+ "scenes": [
+  {
+   "scene": "12-nova-producao-1-musica",
+   "viewport": "1366x768",
+   "url": "/?first=0&audit=real#/musica/clipe-ia",
+   "shots": [
+    {
+     "file": "hd/12-nova-producao-1-musica.jpg",
+     "size": {
+      "width": 1366,
+      "height": 768
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T12:38:35.673Z"
+  },
+  {
+   "scene": "12-nova-producao-1-musica",
+   "viewport": "1920x1080",
+   "url": "/?first=0&audit=real#/musica/clipe-ia",
+   "shots": [
+    {
+     "file": "fhd/12-nova-producao-1-musica.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T12:38:35.673Z"
+  },
+  {
+   "scene": "12-nova-producao-1-musica",
+   "viewport": "2560x1440",
+   "url": "/?first=0&audit=real#/musica/clipe-ia",
+   "shots": [
+    {
+     "file": "qhd/12-nova-producao-1-musica.jpg",
+     "size": {
+      "width": 2560,
+      "height": 1440
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T12:38:35.673Z"
+  },
+  {
+   "scene": "12-nova-producao-1-musica",
+   "viewport": "3840x2160",
+   "url": "/?first=0&audit=real#/musica/clipe-ia",
+   "shots": [
+    {
+     "file": "uhd/12-nova-producao-1-musica.jpg",
+     "size": {
+      "width": 3840,
+      "height": 2160
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T12:38:35.673Z"
+  },
+  {
+   "scene": "12-nova-producao-2-direcao",
+   "viewport": "1920x1080",
+   "url": "/?first=0&audit=real#/musica/clipe-ia",
+   "shots": [
+    {
+     "file": "fhd/12-nova-producao-2-direcao.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T12:38:35.673Z"
+  },
+  {
+   "scene": "12-nova-producao-3-provedores",
+   "viewport": "1920x1080",
+   "url": "/?first=0&audit=real#/musica/clipe-ia",
+   "shots": [
+    {
+     "file": "fhd/12-nova-producao-3-provedores.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    },
+    {
+     "file": "fhd/12-nova-producao-3-provedores-rolagem.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T12:38:35.673Z"
+  },
+  {
+   "scene": "12-nova-producao-4-resumo",
+   "viewport": "1920x1080",
+   "url": "/?first=0&audit=real#/musica/clipe-ia",
+   "shots": [
+    {
+     "file": "fhd/12-nova-producao-4-resumo.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T12:38:35.673Z"
+  },
+  {
+   "scene": "50-configuracoes",
+   "viewport": "1366x768",
+   "url": "/?first=0&audit=real#/configuracoes",
+   "shots": [
+    {
+     "file": "hd/50-configuracoes.jpg",
+     "size": {
+      "width": 1366,
+      "height": 768
+     }
+    },
+    {
+     "file": "hd/50-configuracoes-rolagem-1.jpg",
+     "size": {
+      "width": 1366,
+      "height": 768
+     }
+    },
+    {
+     "file": "hd/50-configuracoes-rolagem-2.jpg",
+     "size": {
+      "width": 1366,
+      "height": 768
+     }
+    },
+    {
+     "file": "hd/50-configuracoes-rolagem-3.jpg",
+     "size": {
+      "width": 1366,
+      "height": 768
+     }
+    },
+    {
+     "file": "hd/50-configuracoes-rolagem-fim.jpg",
+     "size": {
+      "width": 1366,
+      "height": 768
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T12:38:08.223Z"
+  },
+  {
+   "scene": "50-configuracoes",
+   "viewport": "1920x1080",
+   "url": "/?first=0&audit=real#/configuracoes",
+   "shots": [
+    {
+     "file": "fhd/50-configuracoes.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    },
+    {
+     "file": "fhd/50-configuracoes-rolagem-1.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    },
+    {
+     "file": "fhd/50-configuracoes-rolagem-2.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    },
+    {
+     "file": "fhd/50-configuracoes-rolagem-3.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    },
+    {
+     "file": "fhd/50-configuracoes-rolagem-fim.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T12:38:08.223Z"
+  },
+  {
+   "scene": "50-configuracoes",
+   "viewport": "2560x1440",
+   "url": "/?first=0&audit=real#/configuracoes",
+   "shots": [
+    {
+     "file": "qhd/50-configuracoes.jpg",
+     "size": {
+      "width": 2560,
+      "height": 1440
+     }
+    },
+    {
+     "file": "qhd/50-configuracoes-rolagem-1.jpg",
+     "size": {
+      "width": 2560,
+      "height": 1440
+     }
+    },
+    {
+     "file": "qhd/50-configuracoes-rolagem-2.jpg",
+     "size": {
+      "width": 2560,
+      "height": 1440
+     }
+    },
+    {
+     "file": "qhd/50-configuracoes-rolagem-3.jpg",
+     "size": {
+      "width": 2560,
+      "height": 1440
+     }
+    },
+    {
+     "file": "qhd/50-configuracoes-rolagem-fim.jpg",
+     "size": {
+      "width": 2560,
+      "height": 1440
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T12:38:08.223Z"
+  },
+  {
+   "scene": "50-configuracoes",
+   "viewport": "3840x2160",
+   "url": "/?first=0&audit=real#/configuracoes",
+   "shots": [
+    {
+     "file": "uhd/50-configuracoes.jpg",
+     "size": {
+      "width": 3840,
+      "height": 2160
+     }
+    },
+    {
+     "file": "uhd/50-configuracoes-rolagem-1.jpg",
+     "size": {
+      "width": 3840,
+      "height": 2160
+     }
+    },
+    {
+     "file": "uhd/50-configuracoes-rolagem-2.jpg",
+     "size": {
+      "width": 3840,
+      "height": 2160
+     }
+    },
+    {
+     "file": "uhd/50-configuracoes-rolagem-3.jpg",
+     "size": {
+      "width": 3840,
+      "height": 2160
+     }
+    },
+    {
+     "file": "uhd/50-configuracoes-rolagem-fim.jpg",
+     "size": {
+      "width": 3840,
+      "height": 2160
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T12:38:08.223Z"
+  },
+  {
+   "scene": "50-configuracoes-avancado",
+   "viewport": "1920x1080",
+   "url": "/?first=0&audit=real#/configuracoes?secao=avancado",
+   "shots": [
+    {
+     "file": "fhd/50-configuracoes-avancado.jpg",
+     "size": {
+      "width": 1920,
+      "height": 1080
+     }
+    }
+   ],
+   "log": [],
+   "consoleErrors": [],
+   "capturedAt": "2026-12-02T12:39:49.143Z"
+  }
+ ],
+ "orphans": []
+}
