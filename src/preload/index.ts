@@ -13,6 +13,9 @@ import type {
   AnalyzeQuickPromptResult,
   AntigravityLoginStartResult,
   AntigravityStatus,
+  ClaudeIntegrationMode,
+  ClaudeLoginStartResult,
+  ClaudeProviderStatus,
   Channel,
   ChannelPrompt,
   SelectFolderOptions,
@@ -340,6 +343,26 @@ const api = {
       ipcRenderer.on(IPC.antigravity.authStateChanged, listener)
       return () => {
         ipcRenderer.removeListener(IPC.antigravity.authStateChanged, listener)
+      }
+    },
+  },
+  claude: {
+    status: () => ipcRenderer.invoke(IPC.claude.status) as Promise<ClaudeProviderStatus>,
+    healthCheck: () => ipcRenderer.invoke(IPC.claude.healthCheck) as Promise<ClaudeProviderStatus>,
+    loginStart: () =>
+      ipcRenderer.invoke(IPC.claude.loginStart) as Promise<ClaudeLoginStartResult>,
+    loginCancel: () => ipcRenderer.invoke(IPC.claude.loginCancel) as Promise<void>,
+    logout: () => ipcRenderer.invoke(IPC.claude.logout) as Promise<ClaudeProviderStatus>,
+    saveApiKey: (apiKey: string) =>
+      ipcRenderer.invoke(IPC.claude.saveApiKey, apiKey) as Promise<ClaudeProviderStatus>,
+    clearApiKey: () => ipcRenderer.invoke(IPC.claude.clearApiKey) as Promise<ClaudeProviderStatus>,
+    setIntegrationMode: (mode: ClaudeIntegrationMode) =>
+      ipcRenderer.invoke(IPC.claude.setIntegrationMode, mode) as Promise<ClaudeProviderStatus>,
+    onAuthStateChanged: (callback: (status: ClaudeProviderStatus) => void) => {
+      const listener = (_: Electron.IpcRendererEvent, data: ClaudeProviderStatus) => callback(data)
+      ipcRenderer.on(IPC.claude.authStateChanged, listener)
+      return () => {
+        ipcRenderer.removeListener(IPC.claude.authStateChanged, listener)
       }
     },
   },
@@ -1557,6 +1580,12 @@ const api = {
       flowVideoResolution?: string | null
       autonomyLevel?: 'step_by_step' | 'concept_and_refs' | 'autonomous_bounded'
       finalizationMode?: 'auto_export' | 'review_before_export'
+      editingDirectorProvider?: 'claude' | 'codex' | 'antigravity' | 'manual'
+      editingDirectorAutonomyMode?:
+        | 'manual'
+        | 'assisted'
+        | 'autonomous_direction'
+        | 'full_creative_director'
     }) => ipcRenderer.invoke(IPC.aiStudio.updateRunSettings, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
     reviewMemory: (input: {
       runId: string

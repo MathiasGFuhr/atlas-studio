@@ -1,5 +1,20 @@
 import type { WorldClock } from './worldClocks'
 import type { AtlasMotionSavedPreset } from './editor/atlasMotion/types'
+import type {
+  ClaudeIntegrationMode,
+  ClaudeLoginStartResult,
+  ClaudeProviderStatus,
+  EditingDirectorAutonomyMode,
+  EditingDirectorProvider,
+} from './agents/claude'
+
+export type {
+  ClaudeIntegrationMode,
+  ClaudeLoginStartResult,
+  ClaudeProviderStatus,
+  EditingDirectorAutonomyMode,
+  EditingDirectorProvider,
+}
 
 export type ScriptStatus = 'pronto' | 'em_revisao' | 'rascunho' | 'erro'
 export type ChannelVideoStatus = 'colocando' | 'editando' | 'agendando' | 'publicado'
@@ -501,6 +516,18 @@ export interface AppSettings {
   defaultCodexEffort: string
   defaultAntigravityModel: string
   defaultAntigravityEffort: string
+  /** Modelo padrão do provedor Claude (ex.: opus, sonnet ou ID oficial da API Anthropic). */
+  defaultClaudeModel?: string
+  /** Nível de esforço de raciocínio padrão do Claude (ex.: low, medium, high, xhigh, max). */
+  defaultClaudeEffort?: string
+  /** Caminho opcional do executável Claude Code CLI (`claude`) salvo pelo usuário. */
+  claudeBinaryPath?: string
+  /** Modalidade oficial de integração do Claude (`auto`, `claude_cli`, `anthropic_api`). */
+  claudeIntegrationMode?: ClaudeIntegrationMode
+  /** Diretor de edição padrão para novas produções (independente do provedor de planejamento). */
+  defaultEditingDirectorProvider?: EditingDirectorProvider
+  /** Nível de autonomia criativa padrão do diretor de edição. */
+  defaultEditingDirectorAutonomyMode?: EditingDirectorAutonomyMode
   /** Modelo padrão de geração de imagens do Google Flow no Clipe com IA (ex.: Nano Banana Pro ou Nano Banana 2.1). */
   defaultAiStudioImageModel?: string
   /** Tempo limite configurável (ms) para validação ao vivo da conta Google Flow via FlowPilot (padrão: 75000 ms). */
@@ -884,6 +911,17 @@ export const IPC = {
     logout: 'antigravity:logout',
     authStateChanged: 'antigravity:authStateChanged',
     analyzeQuickPrompt: 'antigravity:analyzeQuickPrompt',
+  },
+  claude: {
+    status: 'claude:status',
+    healthCheck: 'claude:healthCheck',
+    loginStart: 'claude:loginStart',
+    loginCancel: 'claude:loginCancel',
+    logout: 'claude:logout',
+    saveApiKey: 'claude:saveApiKey',
+    clearApiKey: 'claude:clearApiKey',
+    setIntegrationMode: 'claude:setIntegrationMode',
+    authStateChanged: 'claude:authStateChanged',
   },
   music: {
     list: 'music:list',

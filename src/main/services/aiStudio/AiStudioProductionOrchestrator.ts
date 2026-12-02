@@ -150,6 +150,15 @@ import { musicRepository } from '../../repositories/musicRepository'
 import { projectRepository } from '../../repositories/projectRepository'
 import { settingsRepository } from '../../repositories/settingsRepository'
 import { getDatabasePath, getUserDataPath } from '../../paths'
+import {
+  normalizeEditingDirectorAutonomyMode,
+  normalizeEditingDirectorProvider,
+  resolveEditingDirectorSelection,
+  type EditingDirectorAutonomyMode,
+  type EditingDirectorProvider,
+  type EditingDirectorReadinessMap,
+  type ResolvedEditingDirectorSelection,
+} from '../../../shared/agents/claude'
 import { logger } from '../logging/logger'
 import { runFfmpegResult } from '../audio/ffmpeg'
 import { probeAudioDuration } from '../audio/audioProbe'
@@ -3185,6 +3194,8 @@ export class AiStudioProductionOrchestrator {
     return {
       run,
       finalizationMode: this.resolveFinalizationMode(run),
+      editingDirectorProvider: this.resolveEditingDirectorProvider(run),
+      editingDirectorAutonomyMode: this.resolveEditingDirectorAutonomyMode(run),
       nextStepLabel: snapTaskStats.nextStepLabel,
       project: {
         id: project.id,
@@ -8588,6 +8599,56 @@ export class AiStudioProductionOrchestrator {
     return this.getWorkspaceSnapshot(run.id, ownerUserId)
   }
 
+  resolveEditingDirectorProvider(run: Pick<AiStudioRun, 'productionConfig'>): EditingDirectorProvider {
+    if (run.productionConfig?.editingDirectorProvider) {
+      return normalizeEditingDirectorProvider(run.productionConfig.editingDirectorProvider, 'manual')
+    }
+    try {
+      return normalizeEditingDirectorProvider(
+        settingsRepository.get().defaultEditingDirectorProvider,
+        'claude',
+      )
+    } catch {
+      return 'claude'
+    }
+  }
+
+  resolveEditingDirectorAutonomyMode(
+    run: Pick<AiStudioRun, 'productionConfig'>,
+  ): EditingDirectorAutonomyMode {
+    if (run.productionConfig?.editingDirectorAutonomyMode) {
+      return normalizeEditingDirectorAutonomyMode(
+        run.productionConfig.editingDirectorAutonomyMode,
+        'assisted',
+      )
+    }
+    try {
+      return normalizeEditingDirectorAutonomyMode(
+        settingsRepository.get().defaultEditingDirectorAutonomyMode,
+        'assisted',
+      )
+    } catch {
+      return 'assisted'
+    }
+  }
+
+  /**
+   * Resolve o diretor de edição selecionado para uma produção, garantindo que
+   * NÃO ocorra troca silenciosa de provedor quando o provedor escolhido estiver indisponível.
+   */
+  resolveProductionEditingDirector(
+    runId: string,
+    ownerUserId: string,
+    readiness: EditingDirectorReadinessMap,
+  ): ResolvedEditingDirectorSelection {
+    const run = this.assertRunAccess(runId, ownerUserId)
+    return resolveEditingDirectorSelection({
+      selectedProvider: this.resolveEditingDirectorProvider(run),
+      autonomyMode: this.resolveEditingDirectorAutonomyMode(run),
+      readiness,
+    })
+  }
+
   updateRunSettings(
     runId: string,
     ownerUserId: string,
@@ -8603,6 +8664,8 @@ export class AiStudioProductionOrchestrator {
       flowVideoResolution?: string | null
       autonomyLevel?: AiStudioAutonomyLevel
       finalizationMode?: AiStudioFinalizationMode
+      editingDirectorProvider?: EditingDirectorProvider
+      editingDirectorAutonomyMode?: EditingDirectorAutonomyMode
     },
   ) {
     const currentRun = this.assertRunAccess(runId, ownerUserId)
@@ -8684,6 +8747,8 @@ export class AiStudioProductionOrchestrator {
 
     const configHasChanges =
       patch.finalizationMode !== undefined ||
+      patch.editingDirectorProvider !== undefined ||
+      patch.editingDirectorAutonomyMode !== undefined ||
       nextRefImageModel !== undefined ||
       nextSceneImageModel !== undefined ||
       patch.flowModality !== undefined ||
@@ -8695,6 +8760,22 @@ export class AiStudioProductionOrchestrator {
       ? {
           ...(currentRun.productionConfig ?? {}),
           ...(patch.finalizationMode !== undefined ? { finalizationMode: patch.finalizationMode } : {}),
+          ...(patch.editingDirectorProvider !== undefined
+            ? {
+                editingDirectorProvider: normalizeEditingDirectorProvider(
+                  patch.editingDirectorProvider,
+                  'manual',
+                ),
+              }
+            : {}),
+          ...(patch.editingDirectorAutonomyMode !== undefined
+            ? {
+                editingDirectorAutonomyMode: normalizeEditingDirectorAutonomyMode(
+                  patch.editingDirectorAutonomyMode,
+                  'assisted',
+                ),
+              }
+            : {}),
           ...(nextRefImageModel !== undefined ? { referenceImageModel: nextRefImageModel } : {}),
           ...(nextSceneImageModel !== undefined ? { sceneImageModel: nextSceneImageModel } : {}),
           ...(patch.flowModality !== undefined ? { flowModality: patch.flowModality } : {}),

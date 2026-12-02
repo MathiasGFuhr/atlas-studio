@@ -59,6 +59,12 @@ import type {
   AiStudioProductionState,
   AiStudioSceneAssetRecord,
 } from '@shared/aiStudio/types'
+import {
+  normalizeEditingDirectorAutonomyMode,
+  normalizeEditingDirectorProvider,
+  type EditingDirectorAutonomyMode,
+  type EditingDirectorProvider,
+} from '@shared/agents/claude'
 import type { VisualReferenceDependencyNode } from '@shared/aiStudio/visualDependencyEngine'
 import type { StudioTone } from './studioDesign'
 
@@ -257,6 +263,8 @@ export interface StudioCreationDefaults {
   preferredGpuId: string
   autonomyLevel: AiStudioAutonomyLevel
   finalizationMode: AiStudioFinalizationMode
+  editingDirectorProvider: EditingDirectorProvider
+  editingDirectorAutonomyMode: EditingDirectorAutonomyMode
 }
 
 export const DEFAULT_CREATION_PREFERENCES: StudioCreationDefaults = {
@@ -285,6 +293,8 @@ export const DEFAULT_CREATION_PREFERENCES: StudioCreationDefaults = {
   preferredGpuId: '',
   autonomyLevel: 'concept_and_refs',
   finalizationMode: 'review_before_export',
+  editingDirectorProvider: 'claude',
+  editingDirectorAutonomyMode: 'assisted',
 }
 
 const CREATION_DEFAULTS_STORAGE_KEY = 'atlas.aiStudio.creationDefaults.v1'
@@ -307,6 +317,14 @@ export function loadCreationDefaults(): StudioCreationDefaults {
       referenceImageModel: parsed.referenceImageModel?.trim() || fallbackImg,
       sceneImageModel: parsed.sceneImageModel?.trim() || fallbackImg,
       lipsyncWorkflowPreset: resolveProductionLtxPreset(parsed.lipsyncWorkflowPreset),
+      editingDirectorProvider: normalizeEditingDirectorProvider(
+        parsed.editingDirectorProvider,
+        DEFAULT_CREATION_PREFERENCES.editingDirectorProvider,
+      ),
+      editingDirectorAutonomyMode: normalizeEditingDirectorAutonomyMode(
+        parsed.editingDirectorAutonomyMode,
+        DEFAULT_CREATION_PREFERENCES.editingDirectorAutonomyMode,
+      ),
       stageOptions: {
         ...DEFAULT_CREATION_PREFERENCES.stageOptions,
         ...(parsed.stageOptions ?? {}),
@@ -413,6 +431,8 @@ export function buildCreateRunPayload(input: {
   preferredGpuId?: string | null
   autonomyLevel: AiStudioAutonomyLevel
   finalizationMode?: AiStudioFinalizationMode
+  editingDirectorProvider?: EditingDirectorProvider
+  editingDirectorAutonomyMode?: EditingDirectorAutonomyMode
 }): AiStudioIpcCreateRunInput {
   const direction = buildArtisticDirectionBrief({
     presentationStyle: input.presentationStyle,
@@ -468,6 +488,14 @@ export function buildCreateRunPayload(input: {
       preferredGpuId: input.preferredGpuId?.trim() || null,
       destinationFolderSource: destination.source,
       finalizationMode: input.finalizationMode ?? 'review_before_export',
+      editingDirectorProvider: normalizeEditingDirectorProvider(
+        input.editingDirectorProvider,
+        'claude',
+      ),
+      editingDirectorAutonomyMode: normalizeEditingDirectorAutonomyMode(
+        input.editingDirectorAutonomyMode,
+        'assisted',
+      ),
     },
   }
 }

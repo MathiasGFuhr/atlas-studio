@@ -2,14 +2,17 @@ import path from 'node:path'
 import { getUserDataPath } from '../../paths'
 import type { CodexRuntimeManager } from '../codex/CodexRuntimeManager'
 import type { AntigravityService } from '../antigravity/AntigravityService'
+import type { ClaudeService } from '../claude/ClaudeService'
 import { AgentModelCache } from './AgentModelCache'
 import { AgentModelCatalog } from './AgentModelCatalog'
 import { AntigravityModelProvider } from './AntigravityModelProvider'
+import { ClaudeModelProvider } from './ClaudeModelProvider'
 import { CodexModelProvider } from './CodexModelProvider'
 
 export function createAgentModelCatalog(deps: {
   runtimeManager: CodexRuntimeManager
   antigravityService: AntigravityService
+  claudeService?: ClaudeService
   cachePath?: string
 }): AgentModelCatalog {
   const cache = new AgentModelCache(
@@ -33,5 +36,6 @@ export function createAgentModelCatalog(deps: {
     getConnected: () => deps.antigravityService.getStatus().connected,
     hasBinary: async () => Boolean(await deps.antigravityService.ensureBinary()),
   })
-  return new AgentModelCatalog({ codex, antigravity }, cache)
+  const claude = deps.claudeService ? new ClaudeModelProvider(deps.claudeService) : undefined
+  return new AgentModelCatalog({ codex, antigravity, ...(claude ? { claude } : {}) }, cache)
 }

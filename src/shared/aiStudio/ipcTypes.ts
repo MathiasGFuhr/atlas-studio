@@ -991,6 +991,12 @@ export interface AiStudioIpcWorkspaceSnapshot {
   } | null
   /** Preferência efetiva de finalização desta produção. */
   finalizationMode?: AiStudioFinalizationMode
+  /** Diretor de edição/pós-produção selecionado para esta produção (independente do provedor de planejamento). */
+  editingDirectorProvider?: import('../agents/claude').EditingDirectorProvider
+  /** Nível de autonomia criativa do diretor de edição nesta produção. */
+  editingDirectorAutonomyMode?: import('../agents/claude').EditingDirectorAutonomyMode
+  /** Estado resolvido do diretor de edição (inclui trava contra troca silenciosa de provedor). */
+  editingDirectorStatus?: import('../agents/claude').ResolvedEditingDirectorSelection
   /** Próxima etapa real no fluxo desta produção. */
   nextStepLabel?: string
   watchdogLeases: Array<{

@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowUpRight,
   CheckCircle2,
+  Clapperboard,
   Film,
   History,
   Layers,
@@ -19,6 +20,16 @@ import {
 } from 'lucide-react'
 import type { AiStudioIpcWorkspaceSnapshot } from '@shared/aiStudio/ipcTypes'
 import type { AiStudioSceneAssetRecord } from '@shared/aiStudio/types'
+import {
+  EDITING_DIRECTOR_AUTONOMY_LABELS,
+  EDITING_DIRECTOR_PROVIDER_LABELS,
+  normalizeEditingDirectorAutonomyMode,
+  normalizeEditingDirectorProvider,
+  resolveEditingDirectorSelection,
+  type EditingDirectorAutonomyMode,
+  type EditingDirectorProvider,
+  type EditingDirectorReadinessMap,
+} from '@shared/agents/claude'
 import {
   EDITOR_SCENE_SLOT_STATUS_LABELS,
   type EditorSceneSlotStatus,
@@ -72,7 +83,100 @@ export function StudioEditingModule({
   const [revisionEnd, setRevisionEnd] = useState('30')
   const [revisionName, setRevisionName] = useState('')
   const [playingMaster, setPlayingMaster] = useState(false)
+  const [updatingDirector, setUpdatingDirector] = useState(false)
+  const [directorReadiness, setDirectorReadiness] = useState<EditingDirectorReadinessMap>({
+    claude: { ready: false, detail: 'Verificando Claude...' },
+    codex: { ready: false, detail: 'Verificando Codex...' },
+    antigravity: { ready: false, detail: 'Verificando Antigravity...' },
+  })
   const masterAudioRef = useRef<HTMLAudioElement | null>(null)
+
+  const editingDirectorProvider = normalizeEditingDirectorProvider(
+    snapshot.editingDirectorProvider ?? snapshot.run.productionConfig?.editingDirectorProvider,
+    'claude',
+  )
+  const editingDirectorAutonomyMode = normalizeEditingDirectorAutonomyMode(
+    snapshot.editingDirectorAutonomyMode ??
+      snapshot.run.productionConfig?.editingDirectorAutonomyMode,
+    'assisted',
+  )
+
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      const [cl, cx, ag] = await Promise.all([
+        api.claude?.status ? api.claude.status().catch(() => null) : Promise.resolve(null),
+        api.codex.status().catch(() => null),
+        api.antigravity.status().catch(() => null),
+      ])
+      if (cancelled) return
+      setDirectorReadiness({
+        claude: {
+          ready: Boolean(cl?.connected && cl?.authenticated),
+          detail: cl?.message || 'Claude não configurado.',
+        },
+        codex: {
+          ready: Boolean(cx?.connected && cx?.authenticated),
+          detail: cx?.connected ? 'Codex pronto.' : 'Codex não conectado.',
+        },
+        antigravity: {
+          ready: Boolean(ag?.connected && ag?.authenticated),
+          detail: ag?.message || 'Antigravity não conectado.',
+        },
+      })
+    })()
+    const unsubscribe = api.claude?.onAuthStateChanged?.((next) => {
+      setDirectorReadiness((prev) => ({
+        ...prev,
+        claude: {
+          ready: Boolean(next.connected && next.authenticated),
+          detail: next.message,
+        },
+      }))
+    })
+    return () => {
+      cancelled = true
+      unsubscribe?.()
+    }
+  }, [api])
+
+  const resolvedDirector = useMemo(
+    () =>
+      resolveEditingDirectorSelection({
+        selectedProvider: editingDirectorProvider,
+        autonomyMode: editingDirectorAutonomyMode,
+        readiness: directorReadiness,
+      }),
+    [editingDirectorProvider, editingDirectorAutonomyMode, directorReadiness],
+  )
+
+  async function handleUpdateEditingDirector(patch: {
+    editingDirectorProvider?: EditingDirectorProvider
+    editingDirectorAutonomyMode?: EditingDirectorAutonomyMode
+  }) {
+    if (updatingDirector) return
+    setUpdatingDirector(true)
+    try {
+      const next = await api.aiStudio.updateRunSettings({
+        runId: snapshot.run.id,
+        ...patch,
+      })
+      onSnapshotChange(next)
+      if (patch.editingDirectorProvider) {
+        onNotify(
+          `Diretor de edição desta produção definido para ${EDITING_DIRECTOR_PROVIDER_LABELS[patch.editingDirectorProvider]}.`,
+        )
+      } else if (patch.editingDirectorAutonomyMode) {
+        onNotify(
+          `Autonomia criativa atualizada para ${EDITING_DIRECTOR_AUTONOMY_LABELS[patch.editingDirectorAutonomyMode]}.`,
+        )
+      }
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setUpdatingDirector(false)
+    }
+  }
 
   const selectedVm: StudioSceneViewModel | null = useMemo(
     () => sceneVms.find((s) => s.sceneNumber === selectedSceneNum) ?? sceneVms[0] ?? null,
@@ -445,6 +549,98 @@ export function StudioEditingModule({
             value={editorProject ? `${editorProject.clipCount} clipes` : 'Pendente'}
             hint={editorProject ? `${editorProject.trackCount} trilhas` : 'Clique em Montar timeline'}
           />
+        </div>
+
+        {/* Seletor independente de Diretor de Edição e Autonomia desta produção */}
+        <div
+          data-testid="editing-director-bar"
+          className="mt-3.5 rounded-xl border border-border-soft bg-elevated/45 p-3.5 space-y-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <Clapperboard className="h-4 w-4 text-accent" />
+              <span className="text-xs font-semibold text-text">Diretor de Edição desta produção</span>
+              <StudioStatusBadge
+                compact
+                label={
+                  resolvedDirector.ready
+                    ? editingDirectorProvider === 'manual'
+                      ? 'Manual · 100% local'
+                      : `${EDITING_DIRECTOR_PROVIDER_LABELS[editingDirectorProvider]} pronto`
+                    : 'Indisponível · sem troca silenciosa'
+                }
+                tone={
+                  resolvedDirector.ready
+                    ? editingDirectorProvider === 'manual'
+                      ? 'neutral'
+                      : 'success'
+                    : 'warning'
+                }
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                aria-label="Provedor do diretor de edição"
+                data-testid="editing-director-provider-select"
+                value={editingDirectorProvider}
+                disabled={updatingDirector}
+                onChange={(e) =>
+                  void handleUpdateEditingDirector({
+                    editingDirectorProvider: e.target.value as EditingDirectorProvider,
+                  })
+                }
+                className="h-8 rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text focus:border-accent disabled:opacity-60"
+              >
+                {(
+                  ['claude', 'codex', 'antigravity', 'manual'] as EditingDirectorProvider[]
+                ).map((provider) => (
+                  <option key={provider} value={provider}>
+                    {EDITING_DIRECTOR_PROVIDER_LABELS[provider]}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label="Nível de autonomia criativa na edição"
+                data-testid="editing-director-autonomy-select"
+                value={editingDirectorAutonomyMode}
+                disabled={updatingDirector}
+                onChange={(e) =>
+                  void handleUpdateEditingDirector({
+                    editingDirectorAutonomyMode: e.target.value as EditingDirectorAutonomyMode,
+                  })
+                }
+                className="h-8 rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text focus:border-accent disabled:opacity-60"
+              >
+                {(
+                  [
+                    'manual',
+                    'assisted',
+                    'autonomous_direction',
+                    'full_creative_director',
+                  ] as EditingDirectorAutonomyMode[]
+                ).map((mode) => (
+                  <option key={mode} value={mode}>
+                    {EDITING_DIRECTOR_AUTONOMY_LABELS[mode]}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+          {resolvedDirector.silentSwitchBlocked ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning-subtle/45 px-3 py-2 text-xs text-warning">
+              <span className="flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                <span>{resolvedDirector.reason}</span>
+              </span>
+              <StudioButton
+                variant="subtle"
+                size="xs"
+                onClick={() => navigate('/configuracoes?secao=ia')}
+              >
+                Configurar provedor
+              </StudioButton>
+            </div>
+          ) : null}
         </div>
       </section>
 

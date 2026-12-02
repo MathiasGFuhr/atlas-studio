@@ -6,6 +6,7 @@ import { registerIpcHandlers } from './ipc/handlers'
 import { CodexService } from './services/codex/CodexService'
 import { CodexRuntimeManager } from './services/codex/CodexRuntimeManager'
 import { AntigravityService } from './services/antigravity/AntigravityService'
+import { ClaudeService } from './services/claude/ClaudeService'
 import { createAtlasActionRegistry } from './services/actions/registerAtlasActions'
 import { ChatService } from './services/chat/ChatService'
 import { createAgentModelCatalog } from './services/agents/createAgentModelCatalog'
@@ -24,6 +25,11 @@ let mainWindow: BrowserWindow | null = null
 let codexService: CodexService | null = null
 let runtimeManager: CodexRuntimeManager | null = null
 let antigravityService: AntigravityService | null = null
+let claudeService: ClaudeService | null = null
+
+export function getClaudeService(): ClaudeService | null {
+  return claudeService
+}
 
 export function getMainWindow(): BrowserWindow | null {
   return mainWindow
@@ -72,6 +78,7 @@ type BootAtlasResult = {
   codexService: CodexService
   runtimeManager: CodexRuntimeManager
   antigravityService: AntigravityService
+  claudeService: ClaudeService
 }
 
 let bootPromise: Promise<BootAtlasResult> | null = null
@@ -113,6 +120,10 @@ async function runBootAtlasApp(): Promise<BootAtlasResult> {
     getWindow: getMainWindow,
   })
 
+  claudeService = new ClaudeService({
+    getWindow: getMainWindow,
+  })
+
   const actionRegistry = createAtlasActionRegistry({
     getMainWindow,
     codexService,
@@ -128,12 +139,14 @@ async function runBootAtlasApp(): Promise<BootAtlasResult> {
   const agentModelCatalog = createAgentModelCatalog({
     runtimeManager,
     antigravityService,
+    claudeService,
   })
 
   registerIpcHandlers({
     codexService,
     runtimeManager,
     antigravityService,
+    claudeService,
     chatService,
     agentModelCatalog,
     getMainWindow,
@@ -175,10 +188,19 @@ async function runBootAtlasApp(): Promise<BootAtlasResult> {
     })
     .catch(() => undefined)
 
+  void claudeService
+    .healthCheck({ probeApiModels: false })
+    .then((status) => {
+      console.log('[atlas] claude status:', status.authState, '-', status.message)
+      void agentModelCatalog.refresh('claude').catch(() => undefined)
+    })
+    .catch(() => undefined)
+
   return {
     workspaceRoot,
     codexService,
     runtimeManager,
     antigravityService,
+    claudeService,
   }
 }

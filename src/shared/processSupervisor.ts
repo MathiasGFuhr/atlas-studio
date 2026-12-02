@@ -1,6 +1,7 @@
 export type InternalProcessCategory =
   | 'antigravity'
   | 'codex'
+  | 'claude'
   | 'flowpilot'
   | 'mcp'
   | 'ffmpeg'
@@ -58,6 +59,7 @@ export interface InternalProcessSnapshot {
 export const INTERNAL_PROCESS_CATEGORY_LABELS: Record<InternalProcessCategory, string> = {
   antigravity: 'Antigravity CLI',
   codex: 'Codex CLI',
+  claude: 'Claude CLI',
   flowpilot: 'FlowPilot',
   mcp: 'Servidor MCP',
   ffmpeg: 'FFmpeg',

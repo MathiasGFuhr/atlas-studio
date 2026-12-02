@@ -618,6 +618,10 @@ export interface AiStudioProductionConfig {
   destinationFolderSource?: AiStudioDestinationFolderSource
   /** Define se o videoclipe é exportado automaticamente ou disponibilizado para revisão no Editor. */
   finalizationMode?: AiStudioFinalizationMode
+  /** Diretor de edição/pós-produção escolhido para esta produção (independente do motor de planejamento). */
+  editingDirectorProvider?: import('../agents/claude').EditingDirectorProvider
+  /** Nível de autonomia criativa do diretor de edição (Manual, Assistido, Direção Autônoma, Diretor Criativo Completo). */
+  editingDirectorAutonomyMode?: import('../agents/claude').EditingDirectorAutonomyMode
   /** Autorização contínua de orçamento pago aprovada pelo usuário para esta produção (RunPod GPU). */
   paidBudgetAuthorization?: AiStudioPaidBudgetAuthorization | null
 }

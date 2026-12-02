@@ -1,6 +1,6 @@
-export type AgentProviderId = 'codex' | 'antigravity'
+export type AgentProviderId = 'codex' | 'antigravity' | 'claude'
 
-export type AgentModelSource = 'app-server' | 'cli' | 'catalog' | 'config' | 'cache' | 'none'
+export type AgentModelSource = 'app-server' | 'cli' | 'api' | 'catalog' | 'config' | 'cache' | 'none'
 
 export interface AgentModelInfo {
   id: string
@@ -36,6 +36,7 @@ export interface AgentModelSnapshot {
 export interface AgentModelsBundle {
   codex: AgentModelSnapshot
   antigravity: AgentModelSnapshot
+  claude?: AgentModelSnapshot
 }
 
 export interface AgentRunConfig {

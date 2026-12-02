@@ -77,6 +77,10 @@ const CreateRunSchema = z.object({
         .enum(['audio_folder', 'custom', 'existing_project', 'atlas_default'])
         .optional(),
       finalizationMode: z.enum(['auto_export', 'review_before_export']).optional(),
+      editingDirectorProvider: z.enum(['claude', 'codex', 'antigravity', 'manual']).optional(),
+      editingDirectorAutonomyMode: z
+        .enum(['manual', 'assisted', 'autonomous_direction', 'full_creative_director'])
+        .optional(),
       paidBudgetAuthorization: z
         .object({
           authorized: z.boolean(),
@@ -842,6 +846,10 @@ export function registerAiStudioHandlers() {
         flowVideoResolution: z.string().trim().max(40).nullable().optional(),
         autonomyLevel: z.enum(['step_by_step', 'concept_and_refs', 'autonomous_bounded']).optional(),
         finalizationMode: z.enum(['auto_export', 'review_before_export']).optional(),
+        editingDirectorProvider: z.enum(['claude', 'codex', 'antigravity', 'manual']).optional(),
+        editingDirectorAutonomyMode: z
+          .enum(['manual', 'assisted', 'autonomous_direction', 'full_creative_director'])
+          .optional(),
       })
       .parse(rawInput)
     return orchestrator.updateRunSettings(input.runId, ownerUserId, input)
