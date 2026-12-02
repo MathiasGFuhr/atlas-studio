@@ -2374,6 +2374,49 @@ export const aiStudioRepository = {
     }
   },
 
+  updateStoryboardSceneClassification(input: {
+    id: string
+    sceneKind: 'vocal_lipsync' | 'broll'
+    intervalClass: string
+    requiresLipSync: boolean
+    genStartSec: number
+    genEndSec: number
+    syncOffsetSec: number
+    ltxPrompt: string
+    veoPrompt: string
+    attributes: Record<string, unknown>
+  }): void {
+    const db = getDb()
+    const now = new Date().toISOString()
+    db.prepare(
+      `UPDATE ai_studio_scenes
+         SET scene_kind = ?,
+             interval_class = ?,
+             requires_lipsync = ?,
+             gen_start = ?,
+             gen_end = ?,
+             sync_offset_sec = ?,
+             ltx_prompt = ?,
+             veo_prompt = ?,
+             payload_json = ?,
+             updated_at = ?
+         WHERE id = ?`,
+    ).run(
+      input.sceneKind,
+      input.intervalClass,
+      input.requiresLipSync ? 1 : 0,
+      input.genStartSec,
+      input.genEndSec,
+      input.syncOffsetSec,
+      input.ltxPrompt,
+      input.veoPrompt,
+      JSON.stringify(input.attributes ?? {}),
+      now,
+      input.id,
+    )
+    db.persist()
+  },
+
   listStoryboardScenes(runId: string, ownerUserId = 'local_default') {
     const rows = getDb()
       .prepare(

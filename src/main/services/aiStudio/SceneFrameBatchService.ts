@@ -22,6 +22,7 @@ import {
 } from '../../../shared/aiStudio/flowAccountCapabilities'
 import { evaluateSceneFrameLtx25Eligibility } from '../../../shared/aiStudio/sceneFrameQcGate'
 import {
+  detectPerformanceContentInBroll,
   resolveStoryboardSceneCategory,
   type StoryboardSceneCategory,
 } from '../../../shared/aiStudio/storyboardEngine'
@@ -1421,6 +1422,28 @@ export class SceneFrameBatchService {
       if (!item) continue
       const latestFrame = latestFrames.get(sceneNum)
       const latestVid = latestVideos.get(sceneNum)
+      const sceneRow = scenesByNum.get(sceneNum)
+      if (sceneRow) {
+        const canonicalCat = resolveStoryboardSceneCategory(sceneRow)
+        const canonicalSceneId = String(sceneRow.attributes?.sceneId ?? '').trim() || item.sceneId
+        if (item.category !== canonicalCat || item.sceneId !== canonicalSceneId) {
+          item.category = canonicalCat
+          item.sceneId = canonicalSceneId
+          if (canonicalCat !== 'NARRATIVE_BROLL') {
+            item.videoStatus = 'not_applicable'
+            item.videoPipelineStage = undefined
+            item.videoDownloadStatus = 'idle'
+            item.lastVideoError = null
+            item.lastVideoErrorCode = null
+            item.videoProviderJobId = null
+            item.currentVideoJobId = null
+            item.videoReconciliation = null
+            item.ltxPrepStatus = isFrameApprovedAndValid(latestFrame) ? 'ready' : 'waiting_frame'
+          }
+          item.updatedAt = reconcileNow
+          mutated = true
+        }
+      }
       if (
         !isFrameApprovedAndValid(latestFrame) &&
         item.status === 'failed' &&
@@ -4688,6 +4711,43 @@ export class SceneFrameBatchService {
         }
 
         const attrs = sceneRow.attributes ?? {}
+        const canonicalSceneCategory = resolveStoryboardSceneCategory(sceneRow)
+        const brollContentGuard = detectPerformanceContentInBroll({
+          musicalSection: String(attrs.musicalSection ?? ''),
+          lyricExcerpt: String(attrs.lyricExcerpt ?? attrs.songExcerpt ?? ''),
+          participants: asStringList(attrs.participants),
+          instruments: asStringList(attrs.instruments),
+          referenceIds: asStringList(attrs.referenceIds),
+          framing: String(attrs.framing ?? ''),
+          bodyMotion: String(attrs.bodyMotion ?? ''),
+          flowPrompt: sceneRow.flowPrompt,
+          veoPrompt: sceneRow.veoPrompt,
+        })
+        if (canonicalSceneCategory !== 'NARRATIVE_BROLL' || brollContentGuard.misclassifiedAs !== 'none') {
+          const targetCat =
+            canonicalSceneCategory !== 'NARRATIVE_BROLL'
+              ? canonicalSceneCategory
+              : brollContentGuard.misclassifiedAs === 'VOCAL_PERFORMANCE'
+                ? 'VOCAL_PERFORMANCE'
+                : 'INSTRUMENTAL_PERFORMANCE'
+          logger.warn('ai_studio.scene_frame_batch.broll_video_blocked_performance_scene', {
+            runId,
+            sceneNumber: sceneNum,
+            sceneId: item.sceneId,
+            targetCategory: targetCat,
+            reasons: brollContentGuard.reasons,
+          })
+          item.category = targetCat
+          item.videoStatus = 'not_applicable'
+          item.videoPipelineStage = undefined
+          item.videoDownloadStatus = 'idle'
+          item.lastVideoError = null
+          item.lastVideoErrorCode = null
+          item.ltxPrepStatus = isFrameApprovedAndValid(latestFrame) ? 'ready' : 'waiting_frame'
+          item.updatedAt = new Date().toISOString()
+          syncAndPersist(true)
+          return
+        }
         const pertinentRefIds = asStringList(attrs.referenceIds)
         if (pertinentRefIds.length > 0) {
           const refPlan = flowSceneService.prepareSceneFrameDispatchPlan({

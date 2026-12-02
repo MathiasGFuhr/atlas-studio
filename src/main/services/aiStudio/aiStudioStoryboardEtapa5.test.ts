@@ -36,6 +36,7 @@ import { AiStudioProductionOrchestrator } from './AiStudioProductionOrchestrator
 import { AtlasToolsExecutor } from './AtlasToolsExecutor'
 import {
   computeStoryboardProductionEstimates,
+  detectPerformanceContentInBroll,
   validateStoryboardPlan,
   type StoryboardSceneSpec,
 } from '../../../shared/aiStudio/storyboardEngine'
@@ -1610,5 +1611,675 @@ describe('Etapa 5 — Storyboard Cinematográfico, Reconciliação de Contadores
     expect(archCalls.every((c) => c.trackLiveness === true)).toBe(true)
     expect(archCalls.every((c) => Boolean(c.requestKey?.includes(run.id)))).toBe(true)
     expect(archCalls.every((c) => c.incompleteRejected === true)).toBe(true)
+  })
+
+  it('NUNCA classifica cenas de cantor cantando ou banda tocando como B-roll/Veo — bloqueia no validador, promove no StoryboardService e auto-repara produções já persistidas preservando frames aprovados', async () => {
+    // 1. Detector semântico + validateStoryboardPlan:
+    const vocalLeak = detectPerformanceContentInBroll(
+      {
+        musicalSection: 'Refrão 1 (Explosão Principal)',
+        lyricExcerpt: 'Din, don, din, don! Os sinos vão tocar!',
+        participants: ['Daniel de Jesus'],
+        instruments: [],
+        referenceIds: ['perm-cantor-daniel_de_jesus', 'ref-01-cantor', 'ref-microfone', 'ref-cenario-persp-1'],
+        framing: 'Medium Shot (cintura para cima, rosto, boca, microfone abaixo do queixo e pescoço totalmente visíveis)',
+        flowPrompt: 'Photorealistic 35mm cinema still of Daniel de Jesus [cantor] singing warmly at downstage center.',
+      },
+      { singerName: 'Daniel de Jesus', bandMemberNames: ['Caio Moreira', 'Felipe Rocha'] },
+    )
+    expect(vocalLeak.misclassifiedAs).toBe('VOCAL_PERFORMANCE')
+
+    const bandLeak = detectPerformanceContentInBroll(
+      {
+        musicalSection: 'Introdução Instrumental (Pulso 116 BPM)',
+        lyricExcerpt: '',
+        participants: ['Caio Moreira', 'Felipe Rocha'],
+        instruments: ['Violão acústico sunburst', 'Bateria acústica'],
+        referenceIds: ['perm-musico-caio_moreira', 'ref-banda-02-caio_moreira', 'ref-cenario-persp-2'],
+        framing: 'Plano Fechado Instrumental (Instrument & Hands Close-Up com bateria em profundidade)',
+        flowPrompt: '35mm close-up of acoustic guitarist Caio Moreira playing acoustic guitar with drummer Felipe Rocha behind.',
+      },
+      { singerName: 'Daniel de Jesus', bandMemberNames: ['Caio Moreira', 'Felipe Rocha'] },
+    )
+    expect(bandLeak.misclassifiedAs).toBe('INSTRUMENTAL_PERFORMANCE')
+
+    // B-roll puro (inclusive microfone vazio sem pessoas e corredor vazio) NÃO gera falso positivo
+    const pureBroll = detectPerformanceContentInBroll(
+      {
+        musicalSection: 'Finalização — Silêncio e Aurora Plena',
+        lyricExcerpt: '',
+        participants: [],
+        instruments: [],
+        referenceIds: ['ref-cenario-persp-4', 'ref-cenario-principal', 'ref-microfone'],
+        framing: 'Plano geral arquitetônico amplo e simétrico do galpão',
+        bodyMotion: 'Ambiente em repouso reverente, sem movimentação humana em destaque.',
+        flowPrompt: 'Wide architectural shot with an unoccupied dynamic microphone resting on its stand in an empty hall. No people in prominence.',
+        veoPrompt: 'Slow gimbal pull-back through golden morning light in the empty warehouse.',
+      },
+      { singerName: 'Daniel de Jesus', bandMemberNames: ['Caio Moreira', 'Felipe Rocha'] },
+    )
+    expect(pureBroll.misclassifiedAs).toBe('none')
+
+    const badValidation = validateStoryboardPlan({
+      masterDurationSec: 12,
+      singerName: 'Daniel de Jesus',
+      bandMemberNames: ['Caio Moreira', 'Felipe Rocha'],
+      scenes: [
+        {
+          sceneId: 'B01',
+          sceneNumber: 1,
+          category: 'NARRATIVE_BROLL',
+          videoEngine: 'flow_veo3',
+          sceneKind: 'broll',
+          intervalClass: 'instrumental',
+          requiresLipSync: false,
+          editStartSec: 0,
+          editEndSec: 6,
+          editDurationSec: 6,
+          genStartSec: 0,
+          genEndSec: 6,
+          generationDurationSec: 6,
+          syncOffsetSec: 0,
+          audioWindowLabel: '0.00s → 6.00s',
+          musicalSection: 'Refrão 1',
+          emotionalIntensity: 'peak',
+          lyricExcerpt: 'Din, don, din, don!',
+          participants: ['Daniel de Jesus'],
+          instruments: [],
+          referenceIds: ['ref-01-cantor', 'ref-microfone'],
+          referenceLabels: ['Cantor', 'Microfone'],
+          spatialPosition: 'Centro',
+          framing: 'Medium Shot (rosto, boca e microfone visíveis)',
+          cameraAngle: 'Frontal',
+          focalLength: '50mm',
+          cameraMotion: 'Push-in suave',
+          bodyMotion: 'Cantando no refrão',
+          emotionalExpression: 'Alegria',
+          lighting: 'Quente',
+          flowPrompt: 'Medium shot of Daniel de Jesus [cantor] singing at microphone.',
+          ltxPrompt: '',
+          veoPrompt: 'Celebratory shot of singer performing.',
+          qcCriteria: ['Rosto fiel', 'Luz consistente'],
+          editorialJustification: 'Teste de vazamento vocal em B-roll.',
+        },
+        {
+          sceneId: 'B02',
+          sceneNumber: 2,
+          category: 'NARRATIVE_BROLL',
+          videoEngine: 'flow_veo3',
+          sceneKind: 'broll',
+          intervalClass: 'instrumental',
+          requiresLipSync: false,
+          editStartSec: 6,
+          editEndSec: 12,
+          editDurationSec: 6,
+          genStartSec: 6,
+          genEndSec: 12,
+          generationDurationSec: 6,
+          syncOffsetSec: 0,
+          audioWindowLabel: '6.00s → 12.00s',
+          musicalSection: 'Introdução Instrumental',
+          emotionalIntensity: 'building',
+          lyricExcerpt: '',
+          participants: ['Caio Moreira', 'Felipe Rocha'],
+          instruments: ['Violão acústico sunburst', 'Bateria acústica'],
+          referenceIds: ['ref-banda-02-caio_moreira'],
+          referenceLabels: ['Caio Moreira'],
+          spatialPosition: 'Ala esquerda',
+          framing: 'Plano Fechado Instrumental (Instrument & Hands Close-Up)',
+          cameraAngle: '3/4 esquerda',
+          focalLength: '85mm',
+          cameraMotion: 'Dolly lateral',
+          bodyMotion: 'Dedilhando violão no pulso',
+          emotionalExpression: 'Concentrado',
+          lighting: 'Quente',
+          flowPrompt: 'Close-up of guitarist playing sunburst acoustic guitar with drummer behind.',
+          ltxPrompt: '',
+          veoPrompt: 'Lateral glide across acoustic guitarist playing.',
+          qcCriteria: ['Mãos naturais', 'Luz consistente'],
+          editorialJustification: 'Teste de vazamento de banda em B-roll.',
+        },
+      ],
+    })
+    expect(badValidation.valid).toBe(false)
+    expect(badValidation.issues.some((i) => i.code === 'BROLL_FORBIDS_SINGER_OR_VOCAL')).toBe(true)
+    expect(badValidation.issues.some((i) => i.code === 'BROLL_FORBIDS_BAND_PERFORMANCE')).toBe(true)
+
+    // 2. StoryboardService com distribuição 60/40: promove automaticamente se a IA tentar vazar cantor/banda em B-roll
+    const owner = 'user-broll-purity'
+    const ch = channelRepository.create({ name: 'Canal Pureza B-roll', niche: 'musica', ownerUserId: owner })
+    const proj = projectRepository.create({
+      name: 'Festa Pura',
+      projectType: 'music',
+      channelId: ch.id,
+      ownerUserId: owner,
+      projectFolderPath: path.join(tempRoot, 'festa-pura'),
+    })
+    const wavPath = path.join(tempRoot, 'festa-pura.wav')
+    fs.writeFileSync(wavPath, Buffer.alloc(64))
+    const track = insertTestMusicTrack({
+      id: 'track-festa-pura',
+      projectId: proj.id,
+      channelId: ch.id,
+      name: 'festa-pura.wav',
+      filePath: wavPath,
+      duration: 24,
+      captions: [
+        { start: 6.0, end: 11.8, text: 'Din, don, din, don! Os sinos vão tocar!' },
+        { start: 18.0, end: 23.8, text: 'Hoje tem festa no Céu!' },
+      ],
+      cuts: [
+        { id: 'c1', start: 0, end: 6, label: 'Intro Atmosférica', source: 'auto', kind: 'banda' },
+        { id: 'c2', start: 6, end: 12, label: 'Refrão 1', source: 'auto', kind: 'canto' },
+        { id: 'c3', start: 12, end: 18, label: 'Groove Banda', source: 'auto', kind: 'banda' },
+        { id: 'c4', start: 18, end: 24, label: 'Refrão 2', source: 'auto', kind: 'canto' },
+      ],
+    })
+    const run = aiStudioRepository.createRun({
+      ownerUserId: owner,
+      projectId: proj.id,
+      channelId: ch.id,
+      trackId: track.id,
+      requestedFormat: 'hybrid',
+      requestedComfyScenePercent: 50,
+      requestedBrollScenePercent: 50,
+    })
+    const seenArchPrompts: string[] = []
+    const leakyAgy = {
+      async initialize() {
+        return {
+          connected: true,
+          authenticated: true,
+          authState: 'connected',
+          version: '1.5.22',
+          runtimePath: 'agy.exe',
+          message: 'ok',
+          lastCheckedAt: new Date().toISOString(),
+        }
+      },
+      async runAiStudioStructuredStep(opts: { schemaFile: string; prompt: string }) {
+        if (opts.schemaFile.includes('storyboard-architecture')) {
+          seenArchPrompts.push(opts.prompt)
+          return {
+            editingStrategySummary: 'Teste de blindagem contra vazamento de cantor e banda em B-roll.',
+            scenes: [
+              // Seg #1: B-roll puro (deve permanecer NARRATIVE_BROLL, sem refs de cantor/banda)
+              {
+                segmentIndex: 1,
+                category: 'NARRATIVE_BROLL',
+                musicalSection: 'Introdução Atmosférica',
+                emotionalIntensity: 'intimate',
+                participants: [],
+                instruments: [],
+                referenceIds: ['ref-cenario-principal', 'ref-01-cantor'],
+                spatialPosition: 'Pátio aberto sob estrelas',
+                framing: 'Wide architectural shot of hanging brass stars in night sky',
+                cameraAngle: 'Low angle',
+                focalLength: '35mm',
+                cameraMotion: 'Slow upward tilt',
+                bodyMotion: 'Warm lantern glow swaying in breeze',
+                emotionalExpression: 'Peaceful anticipation',
+                lighting: 'Warm 3000K tungsten and 5600K twilight',
+                editorialJustification: 'B-roll puro de abertura.',
+              },
+              // Seg #2: IA rotulou erroneamente o cantor cantando como NARRATIVE_BROLL -> DEVE virar VOCAL_PERFORMANCE (ComfyUI)
+              {
+                segmentIndex: 2,
+                category: 'NARRATIVE_BROLL',
+                musicalSection: 'Refrão 1',
+                emotionalIntensity: 'peak',
+                participants: ['Daniel de Jesus'],
+                instruments: [],
+                referenceIds: ['perm-cantor-daniel_de_jesus', 'ref-01-cantor', 'ref-microfone', 'ref-cenario-principal'],
+                spatialPosition: 'Centro do palco',
+                framing: 'Medium Shot (cintura para cima, rosto, boca e microfone visíveis)',
+                cameraAngle: 'Frontal',
+                focalLength: '50mm',
+                cameraMotion: 'Micro push-in',
+                bodyMotion: 'Daniel cantando o refrão com energia',
+                emotionalExpression: 'Celebratório',
+                lighting: 'Quente',
+                editorialJustification: 'Refrão cantado pelo vocalista.',
+              },
+              // Seg #3: IA rotulou erroneamente a banda tocando como NARRATIVE_BROLL -> DEVE virar INSTRUMENTAL_PERFORMANCE (ComfyUI)
+              {
+                segmentIndex: 3,
+                category: 'NARRATIVE_BROLL',
+                musicalSection: 'Groove Instrumental',
+                emotionalIntensity: 'building',
+                participants: ['Caio Moreira', 'Felipe Rocha'],
+                instruments: ['Violão acústico sunburst', 'Bateria acústica'],
+                referenceIds: ['perm-musico-caio_moreira', 'ref-banda-02-caio_moreira', 'ref-cenario-principal'],
+                spatialPosition: 'Ala esquerda do palco',
+                framing: 'Plano Fechado Instrumental (Instrument & Hands Close-Up com bateria em profundidade)',
+                cameraAngle: '3/4 esquerda',
+                focalLength: '85mm',
+                cameraMotion: 'Dolly lateral suave',
+                bodyMotion: 'Mãos dedilhando violão e baquetas nos pratos',
+                emotionalExpression: 'Concentrado',
+                lighting: 'Quente',
+                editorialJustification: 'Corte da banda tocando.',
+              },
+              // Seg #4: Vocal normal
+              {
+                segmentIndex: 4,
+                category: 'VOCAL_PERFORMANCE',
+                musicalSection: 'Refrão 2',
+                emotionalIntensity: 'peak',
+                participants: ['Daniel de Jesus'],
+                instruments: [],
+                referenceIds: ['perm-cantor-daniel_de_jesus', 'ref-01-cantor', 'ref-microfone', 'ref-cenario-principal'],
+                spatialPosition: 'Centro do palco',
+                framing: 'Medium Close-Up (peito para cima)',
+                cameraAngle: '3/4 direita',
+                focalLength: '85mm',
+                cameraMotion: 'Estável',
+                bodyMotion: 'Cantando com expressão sincera',
+                emotionalExpression: 'Alegre',
+                lighting: 'Quente',
+                editorialJustification: 'Encerramento vocal.',
+              },
+            ],
+          }
+        }
+        const ids = [...opts.prompt.matchAll(/sceneId="([A-Z]\d+)" \(#\d+\) \| category=([A-Z_]+)/g)]
+        return {
+          prompts: ids.map((m) => ({
+            sceneId: m[1]!,
+            flowPrompt:
+              m[2] === 'NARRATIVE_BROLL'
+                ? 'Photorealistic 35mm architectural wide shot of empty rooftop terrace with brass stars [cenario_principal].'
+                : m[2] === 'INSTRUMENTAL_PERFORMANCE'
+                  ? 'Photorealistic 35mm Medium Shot of band musicians [caio_moreira] playing acoustic guitar and drums in [cenario_principal].'
+                  : 'Photorealistic 35mm Medium Close-Up of [cantor] singing clearly into [microfone] in [cenario_principal].',
+            ltxPrompt:
+              m[2] === 'NARRATIVE_BROLL'
+                ? ''
+                : m[2] === 'INSTRUMENTAL_PERFORMANCE'
+                  ? 'Warm 3000K cinema lighting in studio, musicians wearing approved wardrobe with natural hand and finger biomechanics strumming guitar strings and drumming with closed mouths, steady 50mm lens, preserving exact faces and beards without mirroring.'
+                  : 'Warm 3000K cinema lighting in studio, singer wearing approved wardrobe with clear visible face and mouth singing expressively with natural chest breathing and shoulder sway, steady 50mm lens, preserving exact face, hair and beard without mirroring.',
+            veoPrompt:
+              m[2] === 'NARRATIVE_BROLL'
+                ? 'Slow upward architectural tilt across empty illuminated terrace and brass stars at night, no performers.'
+                : '',
+            qcCriteria: ['Continuidade da Bíblia Visual', 'Separação correta de motor'],
+          })),
+        }
+      },
+    } as unknown as AntigravityService
+
+    const graph: VisualDependencyGraphState = {
+      runId: run.id,
+      projectId: proj.id,
+      version: 1,
+      nodes: {
+        'perm-cantor-daniel_de_jesus': {
+          refId: 'perm-cantor-daniel_de_jesus',
+          nodeKind: 'permanent_singer_identity',
+          label: 'Daniel Oficial',
+          status: 'permanent_registered',
+          dependencies: [],
+        } as never,
+        'ref-01-cantor': {
+          refId: 'ref-01-cantor',
+          nodeKind: 'singer_wardrobe',
+          label: 'Look Cantor',
+          status: 'approved',
+          dependencies: [],
+        } as never,
+        'ref-microfone': {
+          refId: 'ref-microfone',
+          nodeKind: 'vehicle_or_prop',
+          label: 'Microfone Oficial',
+          status: 'approved',
+          dependencies: [],
+        } as never,
+        'perm-musico-caio_moreira': {
+          refId: 'perm-musico-caio_moreira',
+          nodeKind: 'permanent_band_identity',
+          label: 'Caio Oficial',
+          status: 'permanent_registered',
+          dependencies: [],
+        } as never,
+        'ref-banda-02-caio_moreira': {
+          refId: 'ref-banda-02-caio_moreira',
+          nodeKind: 'musician_wardrobe',
+          label: 'Look Caio',
+          status: 'approved',
+          dependencies: [],
+        } as never,
+        'ref-cenario-principal': {
+          refId: 'ref-cenario-principal',
+          nodeKind: 'primary_architecture',
+          label: 'Terraço Principal',
+          status: 'approved',
+          dependencies: [],
+        } as never,
+      },
+    }
+
+    const svc = new AiStudioStoryboardService(leakyAgy)
+    const result = await svc.generateCompleteStoryboard({
+      ownerUserId: owner,
+      projectId: proj.id,
+      projectName: proj.name,
+      projectFolderPath: path.join(tempRoot, 'festa-pura'),
+      run,
+      track,
+      approvedConcept: {
+        id: 'c-fp',
+        runId: run.id,
+        title: 'Terraço Natalino',
+        format: 'hybrid',
+        summaryScript: 'Performance no terraço com estrelas de latão.',
+        cinematographyLanguage: '35mm quente',
+        artistMovementDirection: 'Orgânica',
+        editingStrategy: 'Alternância vocal, banda e B-roll puro',
+        visualHighlights: [],
+        estimatedCredits: 0,
+        estimatedUsd: 0,
+        createdAt: new Date().toISOString(),
+      } as never,
+      visualBible: {
+        id: 'vb-fp',
+        runId: run.id,
+        conceptId: 'c-fp',
+        visualConceptSummary: 'Terraço urbano noturno',
+        geographyAndFloorPlan: 'Pátio de concreto e madeira',
+        materialsAndPalette: ['concreto', 'latão'],
+        lightingDirection: '3000K quente',
+        plausibleOpticsAndFramings: ['35mm', '50mm', '85mm'],
+        wardrobeByRole: { cantor: 'Blazer marrom' },
+        microphoneSpec: 'Dinâmico fosco',
+        stagePositionsRule: 'Centro do pátio',
+        cameraRules: [],
+        continuityRules: [],
+        createdAt: new Date().toISOString(),
+      } as never,
+      artistProfile: {
+        stageName: 'Daniel de Jesus',
+        bandMembers: [
+          { id: 'm1', name: 'Caio Moreira', instrument: 'Violão acústico' },
+          { id: 'm2', name: 'Felipe Rocha', instrument: 'Bateria acústica' },
+        ],
+      } as never,
+      dependencyGraph: graph,
+    })
+
+    // Pré-reconciliação foi enviada no prompt da Arquitetura antes de a IA gerar qualquer descrição
+    expect(seenArchPrompts[0]).toContain('CATEGORIA_OBRIGATORIA=')
+
+    // Seg #1 permanece B-roll puro SEM referência do cantor
+    const s1 = result.scenes.find((s) => s.sceneNumber === 1)!
+    expect(s1.category).toBe('NARRATIVE_BROLL')
+    expect(s1.sceneKind).toBe('broll')
+    expect(s1.referenceIds).not.toContain('ref-01-cantor')
+    expect(s1.participants).toEqual([])
+
+    // Seg #2 (cantor cantando) foi promovido para VOCAL_PERFORMANCE (ComfyUI LTX-2.3), JAMAIS Veo!
+    const s2 = result.scenes.find((s) => s.sceneNumber === 2)!
+    expect(s2.category).toBe('VOCAL_PERFORMANCE')
+    expect(s2.sceneKind).toBe('vocal_lipsync')
+    expect(s2.requiresLipSync).toBe(true)
+    expect(s2.videoEngine).toBe('comfy_ltx25')
+    expect(s2.veoPrompt).toBe('')
+    expect(s2.ltxPrompt.length).toBeGreaterThan(20)
+    expect(s2.genStartSec).toBeLessThan(s2.editStartSec)
+
+    // Seg #3 (banda tocando) foi promovido para INSTRUMENTAL_PERFORMANCE (ComfyUI LTX-2.3), JAMAIS Veo!
+    const s3 = result.scenes.find((s) => s.sceneNumber === 3)!
+    expect(s3.category).toBe('INSTRUMENTAL_PERFORMANCE')
+    expect(s3.sceneKind).toBe('vocal_lipsync')
+    expect(s3.requiresLipSync).toBe(false)
+    expect(s3.videoEngine).toBe('comfy_ltx25')
+    expect(s3.veoPrompt).toBe('')
+    expect(s3.ltxPrompt.length).toBeGreaterThan(20)
+
+    // 3. Auto-reparo de produção legada JÁ salva corrompida (preservando frames aprovados e pausa manual) + trava no Veo
+    const orchestrator = new AiStudioProductionOrchestrator({
+      executor: new AtlasToolsExecutor(),
+    })
+    const legacyRun = aiStudioRepository.createRun({
+      ownerUserId: owner,
+      projectId: proj.id,
+      channelId: ch.id,
+      trackId: track.id,
+      requestedFormat: 'hybrid',
+      requestedComfyScenePercent: 60,
+      requestedBrollScenePercent: 40,
+    })
+    aiStudioRepository.saveStoryboardScenes({
+      ownerUserId: owner,
+      runId: legacyRun.id,
+      projectId: proj.id,
+      scenes: [
+        {
+          sceneId: 'B01',
+          sceneNumber: 1,
+          sceneKind: 'broll',
+          intervalClass: 'instrumental',
+          requiresLipSync: false,
+          editStartSec: 0,
+          editEndSec: 6,
+          genStartSec: 0,
+          genEndSec: 6,
+          syncOffsetSec: 0,
+          flowPrompt: 'Wide architectural shot of empty terrace under brass stars.',
+          ltxPrompt: '',
+          veoPrompt: 'Slow tilt across empty illuminated terrace.',
+          attributes: {
+            sceneId: 'B01',
+            category: 'NARRATIVE_BROLL',
+            participants: [],
+            instruments: [],
+            referenceIds: ['ref-cenario-principal'],
+            framing: 'Plano arquitetônico (sem lipsync)',
+          },
+        },
+        {
+          sceneId: 'B02',
+          sceneNumber: 2,
+          sceneKind: 'broll',
+          intervalClass: 'instrumental',
+          requiresLipSync: false,
+          editStartSec: 6,
+          editEndSec: 12,
+          genStartSec: 6,
+          genEndSec: 12,
+          syncOffsetSec: 0,
+          flowPrompt: 'Medium Shot of Daniel de Jesus [cantor] singing into microphone at downstage center.',
+          ltxPrompt: '',
+          veoPrompt: 'Vibrant shot of singer singing.',
+          attributes: {
+            sceneId: 'B02',
+            category: 'NARRATIVE_BROLL',
+            lyricExcerpt: 'Din, don, din, don! Os sinos vão tocar!',
+            participants: ['Daniel de Jesus'],
+            instruments: [],
+            referenceIds: ['perm-cantor-daniel_de_jesus', 'ref-01-cantor', 'ref-microfone'],
+            framing: 'Medium Shot (cintura para cima, rosto, boca e microfone visíveis)',
+          },
+        },
+        {
+          sceneId: 'B03',
+          sceneNumber: 3,
+          sceneKind: 'broll',
+          intervalClass: 'instrumental',
+          requiresLipSync: false,
+          editStartSec: 12,
+          editEndSec: 18,
+          genStartSec: 12,
+          genEndSec: 18,
+          syncOffsetSec: 0,
+          flowPrompt: 'Close-up of Caio Moreira playing sunburst acoustic guitar with drummer Felipe Rocha behind.',
+          ltxPrompt: '',
+          veoPrompt: 'Lateral dolly across band musicians playing.',
+          attributes: {
+            sceneId: 'B03',
+            category: 'NARRATIVE_BROLL',
+            participants: ['Caio Moreira', 'Felipe Rocha'],
+            instruments: ['Violão acústico sunburst', 'Bateria acústica'],
+            referenceIds: ['perm-musico-caio_moreira', 'ref-banda-02-caio_moreira'],
+            framing: 'Plano Fechado Instrumental (Instrument & Hands Close-Up com bateria em profundidade)',
+          },
+        },
+      ],
+    })
+    const frame2Path = path.join(tempRoot, 'legacy-frame-2.png')
+    const frame3Path = path.join(tempRoot, 'legacy-frame-3.png')
+    fs.writeFileSync(frame2Path, PNG_1X1)
+    fs.writeFileSync(frame3Path, PNG_1X1)
+    aiStudioRepository.saveSceneAsset({
+      ownerUserId: owner,
+      projectId: proj.id,
+      runId: legacyRun.id,
+      sceneNumber: 2,
+      sceneId: 'B02',
+      assetRole: 'frame_image',
+      version: 1,
+      localPath: frame2Path,
+      relativePath: '06_Imagens/scene2.png',
+      sha256: 'sha-frame-2',
+      fileSize: PNG_1X1.length,
+      mimeType: 'image/png',
+      provider: 'google_flow_flowpilot',
+      approvalStatus: 'approved',
+    })
+    aiStudioRepository.saveSceneAsset({
+      ownerUserId: owner,
+      projectId: proj.id,
+      runId: legacyRun.id,
+      sceneNumber: 3,
+      sceneId: 'B03',
+      assetRole: 'frame_image',
+      version: 1,
+      localPath: frame3Path,
+      relativePath: '06_Imagens/scene3.png',
+      sha256: 'sha-frame-3',
+      fileSize: PNG_1X1.length,
+      mimeType: 'image/png',
+      provider: 'google_flow_flowpilot',
+      approvalStatus: 'approved',
+    })
+    const nowIso = new Date().toISOString()
+    aiStudioRepository.saveSceneFrameBatch({
+      batchId: 'batch-legacy-broll-leak',
+      ownerUserId: owner,
+      projectId: proj.id,
+      runId: legacyRun.id,
+      authorizationId: 'auth-legacy',
+      approvalMode: 'autonomous',
+      status: 'paused',
+      pauseReason: 'user',
+      currentPhase: 'paused',
+      currentSceneNumber: null,
+      currentSceneId: null,
+      nextSceneNumber: null,
+      nextSceneId: null,
+      currentStageLabel: 'Pausado pelo usuário',
+      maxRetriesPerScene: 2,
+      orderedSceneNumbers: [1, 2, 3],
+      items: {
+        '1': {
+          sceneNumber: 1,
+          sceneId: 'B01',
+          category: 'NARRATIVE_BROLL',
+          status: 'pending',
+          videoStatus: 'waiting_approved_frame',
+          attempts: 0,
+          maxAttempts: 2,
+          updatedAt: nowIso,
+        },
+        '2': {
+          sceneNumber: 2,
+          sceneId: 'B02',
+          category: 'NARRATIVE_BROLL',
+          status: 'approved',
+          videoStatus: 'ready_to_generate',
+          ltxPrepStatus: 'not_applicable',
+          attempts: 1,
+          maxAttempts: 2,
+          updatedAt: nowIso,
+        },
+        '3': {
+          sceneNumber: 3,
+          sceneId: 'B03',
+          category: 'NARRATIVE_BROLL',
+          status: 'approved',
+          videoStatus: 'ready_to_generate',
+          ltxPrepStatus: 'not_applicable',
+          attempts: 1,
+          maxAttempts: 2,
+          updatedAt: nowIso,
+        },
+      } as never,
+      totalTargets: 3,
+      completedCount: 2,
+      generatedCount: 2,
+      approvedCount: 2,
+      rejectedCount: 0,
+      pendingCount: 1,
+      brollTotalScenes: 3,
+      creditsUsedInBatch: 0,
+      imagesGeneratedInBatch: 2,
+      startedWithFreeModality: true,
+      startedAt: nowIso,
+      elapsedMs: 1000,
+      lastResumedAt: null,
+      pausedAt: nowIso,
+      finishedAt: null,
+      errorMessage: null,
+      recentActivity: [],
+      updatedAt: nowIso,
+    } as never)
+    aiStudioRepository.updateRunStatus(legacyRun.id, {
+      productionState: 'paused',
+      lastCheckpointStep: 'paused_by_user',
+    })
+
+    // Ao abrir/reconciliar a produção, as cenas #2 (cantor) e #3 (banda) são reclassificadas automaticamente
+    const detail = orchestrator.getWorkspaceSnapshot(legacyRun.id, owner)
+    expect(detail.run.productionState).toBe('paused')
+    expect(detail.run.lastCheckpointStep).toBe('paused_by_user')
+
+    const healed1 = detail.storyboardScenes.find((s) => s.sceneNumber === 1)!
+    const healed2 = detail.storyboardScenes.find((s) => s.sceneNumber === 2)!
+    const healed3 = detail.storyboardScenes.find((s) => s.sceneNumber === 3)!
+
+    expect(healed1.sceneKind).toBe('broll')
+    expect(healed1.attributes?.category).toBe('NARRATIVE_BROLL')
+
+    expect(healed2.sceneKind).toBe('vocal_lipsync')
+    expect(healed2.requiresLipSync).toBe(true)
+    expect(healed2.attributes?.category).toBe('VOCAL_PERFORMANCE')
+    expect(healed2.attributes?.videoEngine).toBe('comfy_ltx25')
+    expect(healed2.veoPrompt).toBe('')
+    expect(healed2.ltxPrompt.length).toBeGreaterThan(20)
+
+    expect(healed3.sceneKind).toBe('vocal_lipsync')
+    expect(healed3.requiresLipSync).toBe(false)
+    expect(healed3.attributes?.category).toBe('INSTRUMENTAL_PERFORMANCE')
+    expect(healed3.attributes?.videoEngine).toBe('comfy_ltx25')
+    expect(healed3.veoPrompt).toBe('')
+    expect(healed3.ltxPrompt.length).toBeGreaterThan(20)
+
+    // Frames já aprovados permanecem 100% intactos e o lote de frames/B-roll remove #2 e #3 da fila Veo
+    const approvedFrames = detail.sceneAssets.filter((a) => a.assetRole === 'frame_image' && a.approvalStatus === 'approved')
+    expect(approvedFrames.map((a) => a.sceneNumber).sort()).toEqual([2, 3])
+    expect(detail.sceneFrameBatch?.items['2']?.category).toBe('VOCAL_PERFORMANCE')
+    expect(detail.sceneFrameBatch?.items['2']?.videoStatus).toBe('not_applicable')
+    expect(detail.sceneFrameBatch?.items['2']?.ltxPrepStatus).toBe('ready')
+    expect(detail.sceneFrameBatch?.items['3']?.category).toBe('INSTRUMENTAL_PERFORMANCE')
+    expect(detail.sceneFrameBatch?.items['3']?.videoStatus).toBe('not_applicable')
+    expect(detail.sceneFrameBatch?.items['3']?.ltxPrepStatus).toBe('ready')
+    expect(detail.sceneFrameBatch?.brollTotalScenes).toBe(1)
+
+    // Trava em tempo de execução: tentativa manual de enviar cena de cantor/banda para Veo é bloqueada
+    await expect(
+      orchestrator.enqueueGeneration(legacyRun.id, owner, {
+        kind: 'broll_video',
+        sceneNumber: 2,
+      }),
+    ).rejects.toThrow(/BROLL_PERFORMANCE_SCENE_FORBIDDEN_ON_VEO/i)
   })
 })
