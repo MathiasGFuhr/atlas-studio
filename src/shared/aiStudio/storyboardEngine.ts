@@ -219,6 +219,203 @@ export function engineForStoryboardCategory(category: StoryboardSceneCategory): 
   return category === 'NARRATIVE_BROLL' ? 'flow_veo3' : 'comfy_ltx25'
 }
 
+export interface BrollPerformanceDetectionInput {
+  musicalSection?: string
+  lyricExcerpt?: string
+  participants?: string[]
+  instruments?: string[]
+  referenceIds?: string[]
+  framing?: string
+  bodyMotion?: string
+  flowPrompt?: string
+  veoPrompt?: string
+}
+
+export interface BrollPerformanceDetectionContext {
+  singerName?: string | null
+  bandMemberNames?: string[]
+  referenceKindsById?: ReadonlyMap<string, string> | Record<string, string>
+}
+
+export interface BrollPerformanceDetectionResult {
+  misclassifiedAs: 'none' | 'VOCAL_PERFORMANCE' | 'INSTRUMENTAL_PERFORMANCE'
+  reasons: string[]
+}
+
+function normalizeForBrollAudit(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim()
+}
+
+function lookupReferenceKind(
+  id: string,
+  map?: ReadonlyMap<string, string> | Record<string, string>,
+): string {
+  if (!map) return ''
+  if (map instanceof Map) return String(map.get(id) ?? '')
+  return String((map as Record<string, string>)[id] ?? '')
+}
+
+/**
+ * Detecta se uma cena classificada como `NARRATIVE_BROLL` na verdade retrata o cantor cantando
+ * (`VOCAL_PERFORMANCE`) ou músicos da banda tocando instrumentos (`INSTRUMENTAL_PERFORMANCE`).
+ *
+ * Regra inegociável do Atlas Studio:
+ * - Cena de cantor cantando → SEMPRE ComfyUI LTX-2.3 (`VOCAL_PERFORMANCE`), nunca B-roll / Veo.
+ * - Cena de banda/músicos tocando → SEMPRE ComfyUI LTX-2.3 (`INSTRUMENTAL_PERFORMANCE`), nunca B-roll / Veo.
+ * - Cena B-roll (`NARRATIVE_BROLL`) → EXCLUSIVAMENTE visual atmosférico/narrativo/arquitetônico/simbólico
+ *   para vídeo Veo no Google Flow (sem cantor cantando e sem banda tocando).
+ */
+export function detectPerformanceContentInBroll(
+  input: BrollPerformanceDetectionInput,
+  ctx?: BrollPerformanceDetectionContext,
+): BrollPerformanceDetectionResult {
+  const reasons: string[] = []
+  const participants = (input.participants ?? []).map((p) => String(p ?? '').trim()).filter(Boolean)
+  const instruments = (input.instruments ?? []).map((i) => String(i ?? '').trim()).filter(Boolean)
+  const referenceIds = (input.referenceIds ?? []).map((r) => String(r ?? '').trim()).filter(Boolean)
+
+  const framingNorm = normalizeForBrollAudit(input.framing ?? '')
+  const sectionNorm = normalizeForBrollAudit(input.musicalSection ?? '')
+  const bodyNorm = normalizeForBrollAudit(input.bodyMotion ?? '')
+  const flowNorm = normalizeForBrollAudit(input.flowPrompt ?? '')
+  const veoNorm = normalizeForBrollAudit(input.veoPrompt ?? '')
+  const combinedVisualText = `${framingNorm} ${sectionNorm} ${bodyNorm} ${flowNorm}`
+  const combinedFullText = `${combinedVisualText} ${veoNorm}`
+
+  const singerNorm = normalizeForBrollAudit(ctx?.singerName ?? '')
+  const bandNamesNorm = (ctx?.bandMemberNames ?? [])
+    .map((n) => normalizeForBrollAudit(n))
+    .filter((n) => n.length >= 3)
+
+  const hasSingerRef = referenceIds.some((id) => {
+    const kind = lookupReferenceKind(id, ctx?.referenceKindsById)
+    if (
+      kind === 'permanent_singer_identity' ||
+      kind === 'singer_wardrobe' ||
+      kind === 'singer_character_sheet'
+    ) {
+      return true
+    }
+    return /^(?:perm-cantor|ref-0?1-cantor|ref-0?2-cantor)|cantor[-_]?character[-_]?sheet|singer[-_]?(?:look|sheet|wardrobe)/i.test(
+      id,
+    )
+  })
+  const hasBandRef = referenceIds.some((id) => {
+    const kind = lookupReferenceKind(id, ctx?.referenceKindsById)
+    if (
+      kind === 'permanent_band_identity' ||
+      kind === 'band_ensemble' ||
+      kind === 'musician_wardrobe'
+    ) {
+      return true
+    }
+    return /^(?:perm-(?:musico|banda)|ref-banda|ref-0?3-banda)|band[-_]?(?:ensemble|sheet)|musician[-_]?/i.test(
+      id,
+    )
+  })
+
+  const singerInParticipants = participants.some((p) => {
+    const pn = normalizeForBrollAudit(p)
+    if (singerNorm.length >= 3 && (pn.includes(singerNorm) || singerNorm.includes(pn))) return true
+    return /\b(cantor|vocalista|singer|frontman|lead\s+vocal)\b/.test(pn)
+  })
+
+  const bandMembersInParticipants = participants.filter((p) => {
+    const pn = normalizeForBrollAudit(p)
+    if (bandNamesNorm.some((bn) => pn.includes(bn) || bn.includes(pn))) return true
+    return /\b(banda|baterista|guitarrista|baixista|violonista|tecladista|pianista|musico|drummer|guitarist|bassist|keyboardist|band\s+member)\b/.test(
+      pn,
+    )
+  }).length
+
+  const explicitlyNoPerformers =
+    /\b(no\s+singing\s+and\s+no\s+active\s+band\s+performance|no\s+performers\s+in\s+frame|no\s+people\s+in\s+frame|no\s+people\s+in\s+prominence|completely\s+unoccupied|unoccupied\b.{0,24}\bmicrophone|sem\s+movimentacao\s+humana|sem\s+musicos|sem\s+cantor)\b/.test(
+      combinedFullText,
+    )
+
+  // Strip negated lipsync/singing phrases before checking positive vocal performance cues
+  const stripNegations = (text: string) =>
+    text
+      .replace(
+        /\b(sem|no|without)\s+(?:presenca\s+de\s+|foco\s+de\s+|qualquer\s+|active\s+)?(lipsync|lip[\s-]?sync|foco\s+labial|singing|canto|cantor|performers?)\b/g,
+        ' ',
+      )
+      .replace(/\bnot\s+singing\b/g, ' ')
+
+  const editorialText = stripNegations(`${framingNorm} ${sectionNorm} ${bodyNorm}`)
+  const strippedFlowText = stripNegations(flowNorm)
+
+  const hasVocalFramingCue =
+    /\b(rosto\s*,?\s*boca|boca\b.{0,30}\bvisive|microfone\s+abaixo\s+do\s+queixo|medium\s+shot\s+vocal|vocal\s+performance|lipsync|lip[\s-]?sync|cantando|singing\s+into|singing\s+warmly|outro\s+vocal)\b/.test(
+      editorialText,
+    ) ||
+    /\b(singing\s+(?:into|warmly|passionately|emotionally|expressively|at\s+(?:the\s+)?mic)|cantando\s+no\s+microfone)\b/.test(
+      strippedFlowText,
+    )
+  const hasCantorTagInFlow = /\[cantor(?:_character_sheet(?:_oficial)?)?\]/i.test(input.flowPrompt ?? '')
+  const hasBandTagInFlow = /\[(?:banda|banda_sheet_oficial)\]/i.test(input.flowPrompt ?? '')
+  const hasLyrics = Boolean((input.lyricExcerpt ?? '').trim())
+
+  const strippedNegations = `${editorialText} ${strippedFlowText}`
+  const hasInstrumentalCue =
+    /\b(plano\s+fechado\s+instrumental|medium\s+close-?up\s+instrumental|conjunto\s+instrumental|instrument\s*&\s*hands|virada\s+instrumental\s+da\s+banda|ataques\s+finais\s+da\s+banda|baquetas\s+nos\s+pratos|maos,\s*cordas,\s*bracos\s+dos\s+instrumentos|(?:drummer|guitarist|bassist|pianist|musician|baterista|guitarrista|baixista|violonista)\b.{0,45}\b(?:playing|strumming|fingerpicking|drumming|on\s+drums|on\s+guitar|tocando|junto\s+a\s+bateria|junto\s+ao\s+corpo\s+e\s+braco))\b/.test(
+      strippedNegations,
+    )
+
+  const hasNonMicPlayedInstruments = instruments.some(
+    (inst) =>
+      !/\b(microfone|microphone|condensador|condenser|pedestal|shockmount|shure|sm7b|mic)\b/i.test(
+        normalizeForBrollAudit(inst),
+      ),
+  )
+  const hasActiveInstrumentParticipants =
+    participants.length > 0 && hasNonMicPlayedInstruments && !explicitlyNoPerformers
+
+  const hasSingerPresence =
+    singerInParticipants ||
+    hasCantorTagInFlow ||
+    (hasSingerRef && (hasVocalFramingCue || hasLyrics || participants.length > 0))
+  const hasBandPresence =
+    hasBandTagInFlow ||
+    (hasBandRef && (bandMembersInParticipants > 0 || hasInstrumentalCue || participants.length > 0 || hasNonMicPlayedInstruments)) ||
+    (!explicitlyNoPerformers &&
+      (bandMembersInParticipants > 0 || hasInstrumentalCue || hasActiveInstrumentParticipants))
+
+  if (hasSingerPresence || hasVocalFramingCue) {
+    if (hasSingerRef) reasons.push('Contém referência visual de identidade/look do cantor.')
+    if (singerInParticipants) reasons.push('Inclui o cantor na lista de participantes.')
+    if (hasCantorTagInFlow) reasons.push('Prompt visual referencia o alias do cantor ([cantor]).')
+    if (hasVocalFramingCue) reasons.push('Enquadramento/descrição indica performance vocal ou foco labial.')
+
+    if (!hasBandPresence) {
+      return { misclassifiedAs: 'VOCAL_PERFORMANCE', reasons }
+    }
+    if (hasVocalFramingCue && hasLyrics) {
+      return { misclassifiedAs: 'VOCAL_PERFORMANCE', reasons }
+    }
+    // Cantor + banda completa em cena instrumental/palco geral sem canto labial -> performance da banda no ComfyUI
+    reasons.push('Inclui banda completa em palco/instrumentos.')
+    return { misclassifiedAs: 'INSTRUMENTAL_PERFORMANCE', reasons }
+  }
+
+  if (hasBandPresence) {
+    if (hasBandRef) reasons.push('Contém referências visuais de músicos ou da banda.')
+    if (hasBandTagInFlow) reasons.push('Prompt visual referencia o alias da banda ([banda]).')
+    if (bandMembersInParticipants > 0) reasons.push('Inclui músicos da banda na lista de participantes.')
+    if (hasInstrumentalCue) reasons.push('Enquadramento/descrição indica performance instrumental de músicos tocando.')
+    if (hasActiveInstrumentParticipants && reasons.length === 0) {
+      reasons.push('Inclui participantes com instrumentos musicais ativos.')
+    }
+    return { misclassifiedAs: 'INSTRUMENTAL_PERFORMANCE', reasons }
+  }
+
+  return { misclassifiedAs: 'none', reasons: [] }
+}
+
 export function formatAudioWindowLabel(
   genStartSec: number,
   genEndSec: number,
@@ -244,6 +441,9 @@ export function validateStoryboardPlan(input: {
   validReferenceIds?: Set<string>
   distinctiveMarks?: string[]
   spatialMap?: StageSpatialMap | null
+  singerName?: string | null
+  bandMemberNames?: string[]
+  referenceKindsById?: ReadonlyMap<string, string> | Record<string, string>
 }): StoryboardValidationReport {
   const issues: StoryboardValidationIssue[] = []
   const sorted = [...input.scenes].sort((a, b) => a.sceneNumber - b.sceneNumber || a.editStartSec - b.editStartSec)
@@ -504,6 +704,28 @@ export function validateStoryboardPlan(input: {
           severity: 'error',
           code: 'BROLL_MUST_USE_VEO3',
           message: 'Cena NARRATIVE_BROLL deve usar Google Flow Veo 3 com requiresLipSync=false.',
+        })
+      }
+      const brollAudit = detectPerformanceContentInBroll(sc, {
+        singerName: input.singerName,
+        bandMemberNames: input.bandMemberNames,
+        referenceKindsById: input.referenceKindsById,
+      })
+      if (brollAudit.misclassifiedAs === 'VOCAL_PERFORMANCE') {
+        issues.push({
+          sceneNumber: sc.sceneNumber,
+          sceneId: sc.sceneId,
+          severity: 'error',
+          code: 'BROLL_FORBIDS_SINGER_OR_VOCAL',
+          message: `Cena NARRATIVE_BROLL não pode retratar o cantor cantando (${brollAudit.reasons.join(' ')}). Deve ser VOCAL_PERFORMANCE no ComfyUI LTX-2.3.`,
+        })
+      } else if (brollAudit.misclassifiedAs === 'INSTRUMENTAL_PERFORMANCE') {
+        issues.push({
+          sceneNumber: sc.sceneNumber,
+          sceneId: sc.sceneId,
+          severity: 'error',
+          code: 'BROLL_FORBIDS_BAND_PERFORMANCE',
+          message: `Cena NARRATIVE_BROLL não pode retratar músicos ou banda tocando (${brollAudit.reasons.join(' ')}). Deve ser INSTRUMENTAL_PERFORMANCE no ComfyUI LTX-2.3.`,
         })
       }
       if (!sc.veoPrompt.trim()) {

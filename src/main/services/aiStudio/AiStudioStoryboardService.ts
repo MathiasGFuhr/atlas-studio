@@ -6,6 +6,7 @@ import { planNaturalMusicCuts, type PlannedMusicCut } from '../../../shared/aiSt
 import type { FlowAccountCapabilitiesSnapshot } from '../../../shared/aiStudio/flowAccountCapabilities'
 import {
   computeStoryboardProductionEstimates,
+  detectPerformanceContentInBroll,
   engineForStoryboardCategory,
   formatAudioWindowLabel,
   validateStoryboardPlan,
@@ -480,6 +481,45 @@ function buildReferencesInventoryForPrompt(graph: VisualDependencyGraphState): {
   }
 }
 
+function computeLtxAcousticWindow(
+  editStartSec: number,
+  editEndSec: number,
+  masterDurationSec: number,
+): { genStartSec: number; genEndSec: number; syncOffsetSec: number } {
+  const editDurationSec = Math.max(0.5, editEndSec - editStartSec)
+  const maxTotalMargin = Math.max(0, 11.95 - editDurationSec)
+  const halfMarginCap = roundTime(Math.min(0.65, maxTotalMargin / 2), 3)
+  const preMargin = roundTime(Math.min(halfMarginCap, Math.max(0, editStartSec)), 3)
+  const postMargin = roundTime(Math.min(halfMarginCap, Math.max(0, masterDurationSec - editEndSec)), 3)
+  const genStartSec = roundTime(Math.max(0, editStartSec - preMargin), 3)
+  const genEndSec = roundTime(Math.min(masterDurationSec, editEndSec + postMargin), 3)
+  const syncOffsetSec = roundTime(editStartSec - genStartSec, 3)
+  return { genStartSec, genEndSec, syncOffsetSec }
+}
+
+const BROLL_FORBIDDEN_REF_NODE_KINDS = new Set<string>([
+  'permanent_singer_identity',
+  'singer_wardrobe',
+  'singer_character_sheet',
+  'permanent_band_identity',
+  'band_ensemble',
+  'musician_wardrobe',
+  'stage_master_composition',
+])
+
+function isPerformerOrMicReference(
+  id: string,
+  inv: ReturnType<typeof buildReferencesInventoryForPrompt>,
+): boolean {
+  if (!id) return false
+  if (id === inv.micRefId) return true
+  const node = inv.byId.get(id)
+  if (node && BROLL_FORBIDDEN_REF_NODE_KINDS.has(node.nodeKind)) return true
+  return /^(?:perm-cantor|perm-musico|perm-banda|ref-0?1-cantor|ref-0?2-cantor|ref-0?3-banda|ref-banda|ref-microfone|ref-plano-geral-palco)/i.test(
+    id,
+  )
+}
+
 function normalizeSceneReferenceIds(
   requestedIds: string[],
   category: StoryboardSceneCategory,
@@ -490,6 +530,7 @@ function normalizeSceneReferenceIds(
   const addIfValid = (id: string | null | undefined) => {
     if (!id) return
     if (!inv.validIds.has(id)) return
+    if (category === 'NARRATIVE_BROLL' && isPerformerOrMicReference(id, inv)) return
     if (!picked.includes(id)) picked.push(id)
   }
 
@@ -516,8 +557,10 @@ function normalizeSceneReferenceIds(
     addIfValid(inv.bandSheetId)
     addIfValid(inv.stageMasterId ?? inv.primaryScenarioId)
   } else {
+    // NARRATIVE_BROLL: EXCLUSIVAMENTE referências de cenário, perspectivas e elementos complementares/props
+    // (PROIBIDO anexar cantor, banda, músicos ou plano geral com performance)
     if (picked.length === 0) {
-      const pool = [...inv.perspectiveIds, ...inv.complementaryIds, inv.primaryScenarioId, inv.stageMasterId].filter(
+      const pool = [...inv.perspectiveIds, ...inv.complementaryIds, inv.primaryScenarioId].filter(
         (x): x is string => Boolean(x),
       )
       addIfValid(pool[sceneIndex % Math.max(1, pool.length)] ?? inv.primaryScenarioId)
@@ -663,6 +706,38 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
       ? computeSceneDistributionTargets(backbone.length, requestedDistribution.comfyPercent)
       : null
 
+    const hasBandMembers =
+      (ctx.artistProfile?.bandMembers?.length ?? 0) > 0 ||
+      inv.musicianRefIds.length > 0 ||
+      Boolean(inv.bandEnsembleId || inv.bandSheetId)
+    const bandMemberNames = (ctx.artistProfile?.bandMembers ?? [])
+      .map((m) => m.name.trim())
+      .filter(Boolean)
+    const referenceKindsById = new Map<string, string>(
+      Array.from(inv.byId.entries()).map(([id, node]) => [id, node.nodeKind]),
+    )
+
+    // Pré-reconcilia a distribuição personalizada ANTES da Direção Cinematográfica, garantindo que cada
+    // cena NARRATIVE_BROLL seja concebida desde o início como B-roll puro (sem cantor cantando e sem banda),
+    // jamais convertendo depois uma cena de canto ou de banda em B-roll/Veo.
+    let preAssignedCategories: Map<number, StoryboardSceneCategory> | null = null
+    let distributionNotes: string[] = []
+    if (requestedDistribution) {
+      const preRec = reconcileSceneCategoriesToDistribution({
+        segments: backbone.map((seg, idx) => ({
+          segmentIndex: seg.segmentIndex,
+          hasLyrics: seg.hasVocalActivity,
+          editDurationSec: seg.editDurationSec,
+          currentCategory: seg.suggestedCategory,
+          isIntroOrOutro: idx === 0 || idx === backbone.length - 1,
+        })),
+        hasBandMembers,
+        requestedComfyPercent: requestedDistribution.comfyPercent,
+      })
+      preAssignedCategories = preRec.categoriesBySegmentIndex
+      distributionNotes = preRec.report.notes
+    }
+
     const agyStatus = await this.agy.initialize()
     if (!agyStatus.connected || !agyStatus.authenticated) {
       throw new Error(
@@ -744,10 +819,11 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
       )
 
       const sliceSegmentsPayload = slice
-        .map(
-          (s) =>
-            `[Seg #${s.segmentIndex}] edit=${s.editStartSec.toFixed(2)}s->${s.editEndSec.toFixed(2)}s (${s.editDurationSec.toFixed(2)}s) | gen=${s.genStartSec.toFixed(2)}s->${s.genEndSec.toFixed(2)}s (syncOffset=${s.syncOffsetSec.toFixed(2)}s) | sugestao=${s.suggestedCategory} | atividade vocal=${s.hasVocalActivity ? s.intervalClass : s.knownInstrumental ? 'instrumental' : 'indeterminada'} | letra=${s.lyricExcerpt ? `"${clampStr(s.lyricExcerpt, 160)}"` : '(sem letra alinhada)'}`,
-        )
+        .map((s) => {
+          const effectiveSuggestion = preAssignedCategories?.get(s.segmentIndex) ?? s.suggestedCategory
+          const lockTag = preAssignedCategories ? ` | CATEGORIA_OBRIGATORIA=${effectiveSuggestion}` : ''
+          return `[Seg #${s.segmentIndex}] edit=${s.editStartSec.toFixed(2)}s->${s.editEndSec.toFixed(2)}s (${s.editDurationSec.toFixed(2)}s) | gen=${s.genStartSec.toFixed(2)}s->${s.genEndSec.toFixed(2)}s (syncOffset=${s.syncOffsetSec.toFixed(2)}s) | sugestao=${effectiveSuggestion}${lockTag} | atividade vocal=${s.hasVocalActivity ? s.intervalClass : s.knownInstrumental ? 'instrumental' : 'indeterminada'} | letra=${s.lyricExcerpt ? `"${clampStr(s.lyricExcerpt, 160)}"` : '(sem letra alinhada)'}`
+        })
         .join('\n')
 
       const prevContinuityNotes =
@@ -807,10 +883,13 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
         '',
         '=== REGRAS OBRIGATÓRIAS INEGOCIÁVEIS ===',
         `1. Retorne EXATAMENTE ${slice.length} objetos em "scenes", um para cada segmentIndex de #${firstSeg.segmentIndex} até #${lastSeg.segmentIndex} em ordem crescente.`,
-        '2. Separação obrigatória em 3 categorias:',
-        '   - VOCAL_PERFORMANCE: canto, vocalização ou fala identificados por cortes, atividade e alinhamento, inclusive sem palavras. Mantenha rosto e boca 100% visíveis; use Medium Shot (cintura para cima), Medium Close-Up (peito para cima) ou Close-Up emocional; PROIBIDO plano distante, corpo inteiro ou costas.',
-        '   - INSTRUMENTAL_PERFORMANCE: músicos oficiais cadastrados executando seus instrumentos oficiais (EXCLUSIVAMENTE ComfyUI LTX-2.5 — PROIBIDO Veo 3 para performance da banda!). Distribua cortes musicais autênticos da banda ao longo do clipe (interlúdios, entradas instrumentais e contraplanos musicais sobre frases de transição enquanto o áudio master segue intacto — busque incluir todos os integrantes oficiais ao longo da música!).',
-        '   - NARRATIVE_BROLL: cenas narrativas e atmosféricas ligadas à mensagem da música (Google Flow Veo 3, duração <= 8s, sem lipsync, sem substituir performance musical da banda; use em introduções atmosféricas, respiros contemplativos, detalhes de ambiente/chuva/luz/instrumentos em repouso ou encerramento poético, e ocasionais contraplanos poéticos <= 8s).',
+        '2. Separação RIGOROSA e INEGOCIÁVEL em 3 categorias:',
+        '   - VOCAL_PERFORMANCE (ComfyUI LTX-2.3 LipSync): cenas de cantor cantando/vocalizando. Mantenha rosto e boca 100% visíveis; use Medium Shot (cintura para cima), Medium Close-Up (peito para cima) ou Close-Up emocional; PROIBIDO plano distante, corpo inteiro ou costas. NUNCA classifique cena de cantor cantando como NARRATIVE_BROLL.',
+        '   - INSTRUMENTAL_PERFORMANCE (ComfyUI LTX-2.3 Instrumental): cenas com músicos oficiais ou a banda executando seus instrumentos (EXCLUSIVAMENTE ComfyUI LTX-2.3 — PROIBIDO ABSOLUTO classificar cena de banda/músicos como NARRATIVE_BROLL ou enviar para Veo 3!). Inclui planos gerais da banda no palco, close-ups de mãos/instrumentos, viradas de bateria/guitarra/baixo/violão.',
+        '   - NARRATIVE_BROLL (Google Flow Veo 3 — B-ROLL PURO): EXCLUSIVAMENTE cenas cinematográficas narrativas, atmosféricas, paisagens, arquitetura, luz, natureza, objetos simbólicos ou detalhes do ambiente SEM o cantor cantando e SEM músicos da banda tocando (duração <= 8s). Em TODA cena NARRATIVE_BROLL: participants DEVE ser [] (PROIBIDO listar o cantor ou integrantes da banda), instruments DEVE ser [] (PROIBIDO listar instrumentos tocados pela banda) e referenceIds DEVE conter APENAS referências de cenário, perspectivas e elementos complementares/props (PROIBIDO incluir referências do cantor, da banda, dos músicos ou do microfone em uso).',
+        preAssignedCategories
+          ? '   - CATEGORIA_OBRIGATORIA: respeite a categoria pré-definida de cada segmento. Quando um segmento for NARRATIVE_BROLL (mesmo sobre um verso como contraplano poético enquanto o áudio master continua tocando), crie uma cena 100% B-roll atmosférico/narrativo SEM cantor e SEM banda.'
+          : '',
         '3. VARIEDADE CINEMATOGRÁFICA REAL: NUNCA repita consecutivamente o mesmo enquadramento + ângulo + distância focal entre cenas vocais! Alterne Medium Shot, Medium Close-Up, Close-Up emocional, ângulos frontais e 3/4 esquerdo/direito, lentes (35mm, 50mm, 85mm, 100mm macro), movimentos suaves de câmera, deslocamentos naturais do cantor no espaço aprovado, cortes para músicos e B-roll narrativo acompanhando a progressão emocional (intimate → building → peak → reflective → resolution).',
         '4. CONTINUIDADE ESPACIAL RIGOROSA: mantenha cantor e músicos dentro do ambiente aprovado pela Bíblia Visual, respeitando suas posições na planta espacial. Não recrie o cenário a cada cena.',
         '5. Escreva os campos editoriais (musicalSection, spatialPosition, framing, cameraAngle, focalLength, cameraMotion, bodyMotion, emotionalExpression, lighting, editorialJustification, editorialTransitionNote) em português claro, objetivo e cinematográfico.',
@@ -948,39 +1027,10 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
       if (!bySegIdx.has(segNum)) bySegIdx.set(segNum, item)
     })
 
-    // Reconciliação determinística com a distribuição personalizada de cenas (por quantidade de cenas,
-    // preservando todas as restrições musicais: nunca força canto em trecho instrumental).
-    const hasBandMembers = (ctx.artistProfile?.bandMembers?.length ?? 0) > 0
-    let distributionNotes: string[] = []
-    let reconciledCategories: Map<number, StoryboardSceneCategory> | null = null
-    if (requestedDistribution) {
-      const preSegments = backbone.map((seg, idx) => {
-        const planned = bySegIdx.get(seg.segmentIndex) ?? rawPlannedList[idx] ?? {}
-        const rawCat = String(planned.category ?? seg.suggestedCategory).trim().toUpperCase()
-        const currentCategory: StoryboardSceneCategory =
-          rawCat === 'VOCAL_PERFORMANCE' ||
-          rawCat === 'INSTRUMENTAL_PERFORMANCE' ||
-          rawCat === 'NARRATIVE_BROLL'
-            ? rawCat
-            : seg.suggestedCategory
-        return {
-          segmentIndex: seg.segmentIndex,
-          hasLyrics: seg.hasVocalActivity || (currentCategory === 'VOCAL_PERFORMANCE' && !seg.knownInstrumental),
-          editDurationSec: seg.editDurationSec,
-          currentCategory,
-          isIntroOrOutro: idx === 0 || idx === backbone.length - 1,
-        }
-      })
-      const rec = reconcileSceneCategoriesToDistribution({
-        segments: preSegments,
-        hasBandMembers,
-        requestedComfyPercent: requestedDistribution.comfyPercent,
-      })
-      reconciledCategories = rec.categoriesBySegmentIndex
-      distributionNotes = rec.report.notes
-    }
-
     // Monta estrutura cronológica exata 1..N sobre o backbone (garantindo cobertura 100% sem lacunas)
+    // Regra crítica: NUNCA sobrescreve uma cena planejada com cantor cantando ou banda tocando para NARRATIVE_BROLL.
+    // Se uma cena rotulada como NARRATIVE_BROLL ainda contiver cantor cantando ou banda tocando, ela é promovida
+    // automaticamente para VOCAL_PERFORMANCE ou INSTRUMENTAL_PERFORMANCE (ComfyUI LTX-2.3).
     let vSeq = 0
     let iSeq = 0
     let bSeq = 0
@@ -1006,17 +1056,69 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
     }
     const draftScenes: StoryboardSceneSpec[] = backbone.map((seg, idx) => {
       const planned = bySegIdx.get(seg.segmentIndex) ?? rawPlannedList[idx] ?? {}
-      const rawCat = String(planned.category ?? seg.suggestedCategory).trim().toUpperCase()
-      let category: StoryboardSceneCategory =
-        reconciledCategories?.get(seg.segmentIndex) ??
-        (rawCat === 'VOCAL_PERFORMANCE' ||
+      const rawCat = String(planned.category ?? preAssignedCategories?.get(seg.segmentIndex) ?? seg.suggestedCategory)
+        .trim()
+        .toUpperCase()
+      const llmCat: StoryboardSceneCategory =
+        rawCat === 'VOCAL_PERFORMANCE' ||
         rawCat === 'INSTRUMENTAL_PERFORMANCE' ||
         rawCat === 'NARRATIVE_BROLL'
           ? rawCat
-          : seg.suggestedCategory)
+          : preAssignedCategories?.get(seg.segmentIndex) ?? seg.suggestedCategory
+      let category: StoryboardSceneCategory = llmCat
 
-      // Invariante: segmento com letra longa sem músicos cadastrados não pode perder lipsync vocal sem justificativa;
-      // se não houver banda cadastrada, não inventar INSTRUMENTAL_PERFORMANCE com músicos inexistentes
+      const plannedParticipants = Array.isArray(planned.participants)
+        ? planned.participants.map((p) => String(p).trim()).filter(Boolean)
+        : []
+      const plannedInstruments = Array.isArray(planned.instruments)
+        ? planned.instruments.map((x) => String(x).trim()).filter(Boolean)
+        : []
+      const requestedRefIds = Array.isArray(planned.referenceIds)
+        ? planned.referenceIds.map(String)
+        : []
+
+      // Guarda semântica inegociável: se uma cena marcada como NARRATIVE_BROLL retratar cantor cantando ou
+      // músicos da banda tocando, jamais roteia para Google Flow Veo — promove imediatamente para ComfyUI LTX-2.3.
+      if (category === 'NARRATIVE_BROLL') {
+        const brollCheck = detectPerformanceContentInBroll(
+          {
+            musicalSection: String(planned.musicalSection ?? ''),
+            lyricExcerpt: seg.lyricExcerpt,
+            participants: plannedParticipants,
+            instruments: plannedInstruments,
+            referenceIds: requestedRefIds,
+            framing: String(planned.framing ?? ''),
+            bodyMotion: String(planned.bodyMotion ?? ''),
+          },
+          {
+            singerName,
+            bandMemberNames,
+            referenceKindsById,
+          },
+        )
+        if (brollCheck.misclassifiedAs !== 'none') {
+          const promotedCategory: StoryboardSceneCategory =
+            brollCheck.misclassifiedAs === 'VOCAL_PERFORMANCE'
+              ? seg.knownInstrumental && hasBandMembers
+                ? 'INSTRUMENTAL_PERFORMANCE'
+                : 'VOCAL_PERFORMANCE'
+              : hasBandMembers
+                ? 'INSTRUMENTAL_PERFORMANCE'
+                : seg.hasVocalActivity
+                  ? 'VOCAL_PERFORMANCE'
+                  : 'INSTRUMENTAL_PERFORMANCE'
+          logger.warn('ai_studio.storyboard.broll_reclassified_to_comfy', {
+            runId: ctx.run.id,
+            segmentIndex: seg.segmentIndex,
+            from: category,
+            to: promotedCategory,
+            reasons: brollCheck.reasons,
+          })
+          category = promotedCategory
+        }
+      }
+
+      // Invariante: se não houver banda cadastrada nem referências de banda, não inventar INSTRUMENTAL_PERFORMANCE
       if (category === 'INSTRUMENTAL_PERFORMANCE' && !hasBandMembers) {
         category = seg.hasVocalActivity ? 'VOCAL_PERFORMANCE' : 'NARRATIVE_BROLL'
       }
@@ -1047,21 +1149,16 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
             ? `I${String((iSeq += 1)).padStart(2, '0')}`
             : `B${String((bSeq += 1)).padStart(2, '0')}`
 
-      // Recalcula janela de geração conforme categoria efetiva (B-roll Veo respeita 4..8s; LTX preserva margem acústica)
-      const genStartSec =
+      // Recalcula janela de geração conforme categoria efetiva (B-roll Veo respeita 4..8s; LTX garante margem acústica)
+      const ltxWindow =
         category === 'NARRATIVE_BROLL'
-          ? seg.editStartSec
-          : seg.genStartSec
-      const genEndSec =
-        category === 'NARRATIVE_BROLL'
-          ? seg.editEndSec
-          : seg.genEndSec
+          ? null
+          : computeLtxAcousticWindow(seg.editStartSec, seg.editEndSec, masterDurationSec)
+      const genStartSec = ltxWindow ? ltxWindow.genStartSec : seg.editStartSec
+      const genEndSec = ltxWindow ? ltxWindow.genEndSec : seg.editEndSec
       const generationDurationSec = roundTime(Math.max(0.5, genEndSec - genStartSec), 3)
-      const syncOffsetSec = roundTime(seg.editStartSec - genStartSec, 3)
+      const syncOffsetSec = ltxWindow ? ltxWindow.syncOffsetSec : 0
 
-      const requestedRefIds = Array.isArray(planned.referenceIds)
-        ? planned.referenceIds.map(String)
-        : []
       const { referenceIds, referenceLabels } = normalizeSceneReferenceIds(
         requestedRefIds,
         category,
@@ -1122,14 +1219,18 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
         musicalSection: clampStr(planned.musicalSection || `Bloco ${idx + 1}`, 80),
         emotionalIntensity,
         lyricExcerpt: seg.lyricExcerpt,
-        participants: Array.isArray(planned.participants)
-          ? planned.participants.map((p) => String(p).trim()).filter(Boolean)
-          : category === 'VOCAL_PERFORMANCE'
-            ? [singerName]
-            : [],
-        instruments: Array.isArray(planned.instruments)
-          ? planned.instruments.map((x) => String(x).trim()).filter(Boolean)
-          : [],
+        participants:
+          category === 'NARRATIVE_BROLL'
+            ? []
+            : plannedParticipants.length > 0
+              ? plannedParticipants
+              : category === 'VOCAL_PERFORMANCE'
+                ? [singerName]
+                : [],
+        instruments:
+          category === 'NARRATIVE_BROLL'
+            ? []
+            : plannedInstruments,
         referenceIds,
         referenceLabels,
         spatialPosition: clampStr(
@@ -1232,11 +1333,12 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
         '   - CITE EXPLICITAMENTE os aliases reais em colchetes `[alias]` das referências vinculadas desta cena (ex.: `[cantor]`, `[cantor_character_sheet]`, `[microfone]`, `[cenario_persp_1]`, `[plano_geral_palco]`, `[banda]`), sem inventar aliases inexistentes e sem depender apenas do nome textual do artista.',
         '   - NÃO use negative prompt (proibido "negative prompt", "--no").',
         '   - Em VOCAL_PERFORMANCE: explicite Medium Close-Up (chest-up), Medium Shot (waist-up) ou Close-Up com rosto e boca claramente visíveis e microfone posicionado sem obstruir a boca.',
+        '   - Em NARRATIVE_BROLL: descreva EXCLUSIVAMENTE B-roll cinematográfico puro (arquitetura, paisagem, iluminação, natureza, objetos simbólicos ou narrativa visual) SEM mostrar o cantor cantando e SEM mostrar músicos da banda tocando instrumentos (esses pertencem exclusivamente ao ComfyUI LTX-2.3).',
         '2. ltxPrompt (OBRIGATÓRIO em VOCAL_PERFORMANCE e INSTRUMENTAL_PERFORMANCE; OBRIGATORIAMENTE string vazia "" em NARRATIVE_BROLL):',
         '   - Parágrafo cinematográfico detalhado em INGLÊS cobrindo os 7 eixos: (1) cenário real da Bíblia Visual, (2) figurino aprovado, (3) iluminação naturalista com temperaturas de cor, (4) expressão vocal/respiração/boca clara em VOCAL_PERFORMANCE OU biomecânica detalhada de mãos/dedos/braços/punhos/interação física com o instrumento + boca naturalmente fechada em INSTRUMENTAL_PERFORMANCE, (5) movimento corporal orgânico, (6) câmera estável e lente segura sem crash zoom/orbit/whip pan, (7) preservação fiel do rosto, barba, cabelo e tatuagens sem espelhamento.',
         '   - PROIBIDO colchetes [tag] e PROIBIDO transcrever trechos da letra da música dentro do ltxPrompt.',
         '3. veoPrompt (OBRIGATÓRIO em NARRATIVE_BROLL; OBRIGATORIAMENTE string vazia "" em VOCAL_PERFORMANCE e INSTRUMENTAL_PERFORMANCE):',
-        '   - Prompt cinematográfico narrativo em INGLÊS com ações claras, atmosfera emocional ligada à mensagem da música e continuidade visual com o ambiente da produção. Proibido canto simulado ou performance da banda.',
+        '   - Prompt cinematográfico narrativo/atmosférico em INGLÊS com ações visuais claras, atmosfera emocional ligada à mensagem da música e continuidade com o ambiente da produção. PROIBIDO ABSOLUTO mostrar o cantor cantando, microfone vocal em uso ou músicos da banda tocando instrumentos.',
         '4. qcCriteria: 3 a 5 critérios objetivos em português específicos desta cena para aprovação visual posterior.',
         '',
         `=== CENAS DO LOTE ${b + 1}/${totalBatches} ===`,
@@ -1391,6 +1493,9 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
       format: ctx.approvedConcept.format,
       validReferenceIds: inv.validIds,
       distinctiveMarks,
+      singerName,
+      bandMemberNames,
+      referenceKindsById,
     })
 
     const errorSceneNumbers = new Set(
@@ -1412,7 +1517,7 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
             return `sceneId="${s.sceneId}" | category=${s.category} | framing="${s.framing}"\nErros:\n${scIssues}\nflowPrompt atual: ${s.flowPrompt}\nltxPrompt atual: ${s.ltxPrompt}\nveoPrompt atual: ${s.veoPrompt}`
           })
           .join('\n\n'),
-        'Regras: VOCAL_PERFORMANCE exige Medium Close-Up/Medium Shot/Close-Up com rosto e boca visíveis, ltxPrompt completo em inglês e veoPrompt vazio "". INSTRUMENTAL_PERFORMANCE exige ltxPrompt completo com mãos/dedos/braços e veoPrompt vazio "". NARRATIVE_BROLL exige veoPrompt cinematográfico e ltxPrompt vazio "".',
+        'Regras: VOCAL_PERFORMANCE exige Medium Close-Up/Medium Shot/Close-Up com rosto e boca visíveis, ltxPrompt completo em inglês e veoPrompt vazio "". INSTRUMENTAL_PERFORMANCE exige ltxPrompt completo com mãos/dedos/braços e veoPrompt vazio "". NARRATIVE_BROLL exige B-roll puro (SEM cantor cantando e SEM músicos da banda tocando), veoPrompt cinematográfico e ltxPrompt vazio "".',
         'IMPORTANTE: NÃO invoque ferramentas, NÃO leia arquivos do disco e NÃO execute comandos. Retorne EXCLUSIVAMENTE JSON válido no schema solicitado.',
       ].join('\n\n')
 
@@ -1464,6 +1569,9 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
           validReferenceIds: inv.validIds,
           distinctiveMarks,
           spatialMap: stageSpatialMap,
+          singerName,
+          bandMemberNames,
+          referenceKindsById,
         })
       } catch (repairErr) {
         logger.warn('ai_studio.storyboard.repair_skipped', {
@@ -1471,6 +1579,78 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
           error: repairErr instanceof Error ? repairErr.message : String(repairErr),
         })
       }
+    }
+
+    // Rede de segurança determinística final pós-prompts/reparo:
+    // se QUALQUER cena NARRATIVE_BROLL ainda retratar cantor cantando ou banda tocando nos prompts finais,
+    // reclassifica imediatamente para ComfyUI LTX-2.3 (VOCAL_PERFORMANCE ou INSTRUMENTAL_PERFORMANCE)
+    // para que NENHUMA performance vocal ou de banda jamais seja enviada ao Google Flow Veo.
+    let reclassifiedAfterPrompts = false
+    for (let idx = 0; idx < draftScenes.length; idx += 1) {
+      const sc = draftScenes[idx]!
+      if (sc.category !== 'NARRATIVE_BROLL') continue
+      const finalCheck = detectPerformanceContentInBroll(sc, {
+        singerName,
+        bandMemberNames,
+        referenceKindsById,
+      })
+      if (finalCheck.misclassifiedAs === 'none') continue
+      const promotedCat: StoryboardSceneCategory =
+        finalCheck.misclassifiedAs === 'VOCAL_PERFORMANCE'
+          ? 'VOCAL_PERFORMANCE'
+          : hasBandMembers
+            ? 'INSTRUMENTAL_PERFORMANCE'
+            : sc.lyricExcerpt.trim()
+              ? 'VOCAL_PERFORMANCE'
+              : 'INSTRUMENTAL_PERFORMANCE'
+      sc.category = promotedCat
+      sc.videoEngine = 'comfy_ltx25'
+      sc.sceneKind = 'vocal_lipsync'
+      sc.requiresLipSync = promotedCat === 'VOCAL_PERFORMANCE'
+      sc.intervalClass = promotedCat === 'VOCAL_PERFORMANCE' ? 'lead_vocal' : 'instrumental'
+      const win = computeLtxAcousticWindow(sc.editStartSec, sc.editEndSec, masterDurationSec)
+      sc.genStartSec = win.genStartSec
+      sc.genEndSec = win.genEndSec
+      sc.generationDurationSec = roundTime(Math.max(0.5, win.genEndSec - win.genStartSec), 3)
+      sc.syncOffsetSec = win.syncOffsetSec
+      sc.audioWindowLabel = formatAudioWindowLabel(win.genStartSec, win.genEndSec, win.syncOffsetSec)
+      const normRefs = normalizeSceneReferenceIds(sc.referenceIds, promotedCat, inv, idx)
+      sc.referenceIds = normRefs.referenceIds
+      sc.referenceLabels = normRefs.referenceLabels
+      sc.veoPrompt = ''
+      compileSceneLtxPrompt(sc, sc.ltxPrompt || '')
+      reclassifiedAfterPrompts = true
+      logger.warn('ai_studio.storyboard.post_prompt_broll_reclassified_to_comfy', {
+        runId: ctx.run.id,
+        sceneNumber: sc.sceneNumber,
+        previousSceneId: sc.sceneId,
+        promotedCategory: promotedCat,
+        reasons: finalCheck.reasons,
+      })
+    }
+    if (reclassifiedAfterPrompts) {
+      let vC = 0
+      let iC = 0
+      let bC = 0
+      for (const sc of draftScenes) {
+        sc.sceneId =
+          sc.category === 'VOCAL_PERFORMANCE'
+            ? `V${String((vC += 1)).padStart(2, '0')}`
+            : sc.category === 'INSTRUMENTAL_PERFORMANCE'
+              ? `I${String((iC += 1)).padStart(2, '0')}`
+              : `B${String((bC += 1)).padStart(2, '0')}`
+      }
+      validation = validateStoryboardPlan({
+        scenes: draftScenes,
+        masterDurationSec,
+        format: ctx.approvedConcept.format,
+        validReferenceIds: inv.validIds,
+        distinctiveMarks,
+        spatialMap: stageSpatialMap,
+        singerName,
+        bandMemberNames,
+        referenceKindsById,
+      })
     }
 
     const editorialDecisionsByScene = new Map(

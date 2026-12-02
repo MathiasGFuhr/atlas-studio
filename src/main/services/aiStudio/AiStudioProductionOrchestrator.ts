@@ -85,6 +85,7 @@ import {
 } from '../../../shared/aiStudio/flowAccountCapabilities'
 import {
   computeStoryboardProductionEstimates,
+  detectPerformanceContentInBroll,
   engineForStoryboardCategory,
   formatAudioWindowLabel,
   resolveStoryboardSceneCategory,
@@ -1459,11 +1460,177 @@ export class AiStudioProductionOrchestrator {
     }
   }
 
+  /**
+   * Reconcilia cenas legadas que foram classificadas erroneamente como `broll` (`NARRATIVE_BROLL`)
+   * mas retratam o cantor cantando (`VOCAL_PERFORMANCE`) ou músicos da banda tocando
+   * (`INSTRUMENTAL_PERFORMANCE`), roteando-as automaticamente de volta ao ComfyUI (LTX-2.3)
+   * sem apagar frames já aprovados e sem alterar o estado de pausa/execução da produção.
+   */
+  private reconcileMisclassifiedBrollScenes(run: AiStudioRun, ownerUserId: string): number {
+    const scenes = aiStudioRepository.listStoryboardScenes(run.id, ownerUserId)
+    const brollScenes = scenes.filter(
+      (s) => resolveStoryboardSceneCategory(s) === 'NARRATIVE_BROLL',
+    )
+    if (brollScenes.length === 0) return 0
+
+    const project = projectRepository.get(run.projectId)
+    const channelId = run.channelId || project?.channelId || null
+    const artistProfile = channelId
+      ? aiStudioRepository.getArtistProfileByChannel(channelId, ownerUserId)
+      : null
+    const singerName = artistProfile?.stageName?.trim() || null
+    const bandMemberNames = (artistProfile?.bandMembers ?? [])
+      .map((m) => m.name.trim())
+      .filter(Boolean)
+    const graphRec = aiStudioRepository.getVisualDependencyGraph(run.id, ownerUserId)
+    const referenceKindsById = new Map<string, string>()
+    if (graphRec?.graph?.nodes) {
+      for (const [id, node] of Object.entries(graphRec.graph.nodes)) {
+        referenceKindsById.set(id, node.nodeKind)
+      }
+    }
+
+    const track = getRunMasterTrack(run)
+    const maxSceneEnd = scenes.reduce((acc, s) => Math.max(acc, s.editEndSec || 0), 0)
+    const masterDurationSec = Math.max(track?.duration ?? 0, maxSceneEnd)
+
+    let maxVocalSeq = 0
+    let maxInstrSeq = 0
+    for (const sc of scenes) {
+      const sid = String(sc.attributes?.sceneId ?? '').trim().toUpperCase()
+      const mv = /^V(\d+)$/.exec(sid)
+      if (mv) maxVocalSeq = Math.max(maxVocalSeq, Number(mv[1]))
+      const mi = /^I(\d+)$/.exec(sid)
+      if (mi) maxInstrSeq = Math.max(maxInstrSeq, Number(mi[1]))
+    }
+
+    let reclassified = 0
+    for (const sc of brollScenes) {
+      const attrs = (sc.attributes ?? {}) as Record<string, unknown>
+      const participants = Array.isArray(attrs.participants)
+        ? attrs.participants.map((p) => String(p ?? '').trim()).filter(Boolean)
+        : []
+      const instruments = Array.isArray(attrs.instruments)
+        ? attrs.instruments.map((x) => String(x ?? '').trim()).filter(Boolean)
+        : []
+      const referenceIds = Array.isArray(attrs.referenceIds)
+        ? attrs.referenceIds.map((r) => String(r ?? '').trim()).filter(Boolean)
+        : []
+      const lyricExcerpt = String(attrs.lyricExcerpt ?? attrs.songExcerpt ?? '')
+      const check = detectPerformanceContentInBroll(
+        {
+          musicalSection: String(attrs.musicalSection ?? ''),
+          lyricExcerpt,
+          participants,
+          instruments,
+          referenceIds,
+          framing: String(attrs.framing ?? ''),
+          bodyMotion: String(attrs.bodyMotion ?? ''),
+          flowPrompt: sc.flowPrompt,
+          veoPrompt: sc.veoPrompt || String(attrs.veoPrompt ?? ''),
+        },
+        {
+          singerName,
+          bandMemberNames,
+          referenceKindsById,
+        },
+      )
+      if (check.misclassifiedAs === 'none') continue
+
+      const targetCategory = check.misclassifiedAs
+      const isVocal = targetCategory === 'VOCAL_PERFORMANCE'
+      const newSceneId = isVocal
+        ? `V${String((maxVocalSeq += 1)).padStart(2, '0')}`
+        : `I${String((maxInstrSeq += 1)).padStart(2, '0')}`
+
+      const editDur = Math.max(0.5, sc.editEndSec - sc.editStartSec)
+      const maxTotalMargin = Math.max(0, 11.95 - editDur)
+      const halfMarginCap = Number(Math.min(0.65, maxTotalMargin / 2).toFixed(3))
+      const preMargin = Number(Math.min(halfMarginCap, Math.max(0, sc.editStartSec)).toFixed(3))
+      const postMargin = Number(
+        Math.min(halfMarginCap, Math.max(0, masterDurationSec - sc.editEndSec)).toFixed(3),
+      )
+      const genStartSec = Number(Math.max(0, sc.editStartSec - preMargin).toFixed(3))
+      const genEndSec = Number(Math.min(masterDurationSec || sc.editEndSec, sc.editEndSec + postMargin).toFixed(3))
+      const generationDurationSec = Number(Math.max(0.5, genEndSec - genStartSec).toFixed(3))
+      const syncOffsetSec = Number((sc.editStartSec - genStartSec).toFixed(3))
+
+      const nextAttrs: Record<string, unknown> = {
+        ...attrs,
+        previousMisclassifiedSceneId: attrs.sceneId ?? null,
+        sceneId: newSceneId,
+        category: targetCategory,
+        videoEngine: 'comfy_ltx25',
+        performanceMode: isVocal ? 'vocal_lipsync' : 'instrumental_performance',
+        generationDurationSec,
+        audioWindowLabel: formatAudioWindowLabel(genStartSec, genEndSec, syncOffsetSec),
+        veoPrompt: '',
+      }
+
+      const dispatch = resolveLtxDispatchPrompt({
+        scene: {
+          sceneKind: 'vocal_lipsync',
+          intervalClass: isVocal ? 'lead_vocal' : 'instrumental',
+          requiresLipSync: isVocal,
+          genStartSec,
+          genEndSec,
+          ltxPrompt: sc.ltxPrompt || '',
+          flowPrompt: sc.flowPrompt || '',
+          attributes: nextAttrs,
+        },
+        workflowPreset: run.lipsyncWorkflowPreset,
+        captions: track?.captions ?? [],
+        cuts: track?.cuts ?? [],
+      })
+      nextAttrs.ltxPromptProvenance = ltxPromptProvenance(dispatch)
+
+      aiStudioRepository.updateStoryboardSceneClassification({
+        id: sc.id,
+        sceneKind: 'vocal_lipsync',
+        intervalClass: isVocal ? 'lead_vocal' : 'instrumental',
+        requiresLipSync: isVocal,
+        genStartSec,
+        genEndSec,
+        syncOffsetSec,
+        ltxPrompt: dispatch.prompt,
+        veoPrompt: '',
+        attributes: nextAttrs,
+      })
+
+      reclassified += 1
+      logger.warn('ai_studio.storyboard.legacy_broll_reclassified_to_comfy', {
+        runId: run.id,
+        sceneNumber: sc.sceneNumber,
+        previousSceneId: attrs.sceneId ?? null,
+        newSceneId,
+        targetCategory,
+        reasons: check.reasons,
+      })
+    }
+
+    if (reclassified > 0) {
+      try {
+        this.sceneFrameBatchService.getReconciledBatch(run.id, ownerUserId)
+      } catch {
+        /* best-effort batch sync */
+      }
+    }
+    return reclassified
+  }
+
   private reconcileStaleGeneratingRun(
     run: AiStudioRun,
     ownerUserId: string,
     opts?: { aggressive?: boolean },
   ): AiStudioRun {
+    // Integridade do storyboard: corrige cenas de cantor/banda classificadas erroneamente como B-roll,
+    // preservando integralmente frames aprovados e sem alterar o estado de pausa da produção.
+    try {
+      this.reconcileMisclassifiedBrollScenes(run, ownerUserId)
+    } catch {
+      /* best-effort storyboard integrity reconciliation */
+    }
+
     // Jamais alterar produções pausadas explicitamente pelo usuário
     const isUserPaused = run.lastCheckpointStep === 'paused_by_user'
     const isLegacyRunpodBudgetPaused =
@@ -5743,6 +5910,25 @@ export class AiStudioProductionOrchestrator {
         throw new Error(
           'BROLL_APPROVED_FRAME_REQUIRED: Aprove o frame inicial da cena B-roll antes de gerar o vídeo no Veo.',
         )
+      }
+      if (input.kind === 'broll_video' && storyboardSceneForEnqueue) {
+        const brollCategory = resolveStoryboardSceneCategory(storyboardSceneForEnqueue)
+        const brollContentAudit = detectPerformanceContentInBroll({
+          musicalSection: String(storyboardSceneAttrs.musicalSection ?? ''),
+          lyricExcerpt: String(storyboardSceneAttrs.lyricExcerpt ?? storyboardSceneAttrs.songExcerpt ?? ''),
+          participants: resolvedSceneParticipants ?? [],
+          instruments: resolvedSceneInstruments ?? [],
+          referenceIds: storyboardSceneRefIds,
+          framing: String(storyboardSceneAttrs.framing ?? ''),
+          bodyMotion: String(storyboardSceneAttrs.bodyMotion ?? ''),
+          flowPrompt: storyboardSceneForEnqueue.flowPrompt,
+          veoPrompt: storyboardSceneForEnqueue.veoPrompt,
+        })
+        if (brollCategory !== 'NARRATIVE_BROLL' || brollContentAudit.misclassifiedAs !== 'none') {
+          throw new Error(
+            'BROLL_PERFORMANCE_SCENE_FORBIDDEN_ON_VEO: Cenas com cantor cantando ou banda tocando pertencem exclusivamente ao ComfyUI (LTX-2.3), nunca ao Google Flow Veo.',
+          )
+        }
       }
     }
 
