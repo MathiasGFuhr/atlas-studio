@@ -18,6 +18,15 @@
  */
 
 import crypto from 'node:crypto'
+import fs from 'node:fs'
+import {
+  DEFAULT_COMFY_SCENE_CONCURRENCY,
+  clampComfySceneConcurrency,
+  createInitialComfySceneBatch,
+  recomputeComfySceneBatchCounters,
+  type ComfySceneBatchItemState,
+  type ComfySceneBatchRecord,
+} from '../../../shared/aiStudio/comfySceneBatch'
 import { getOfficialLtxDockerImage } from '../../../shared/aiStudio/ltx23Provisioning'
 import { resolveLipsyncWorkflowProfile } from '../../../shared/aiStudio/lipsyncWorkflowProfiles'
 import { resolveProductionLtxPreset } from '../../../shared/aiStudio/ltxVersionCatalog'
@@ -36,6 +45,7 @@ import {
   type ComfyLipsyncBatchSceneInput,
   type ExecuteLipsyncBatchInput,
 } from './ComfyLipsyncExecutionService'
+import type { ComfySceneBatchDispatcher } from './ComfySceneBatchDispatcher'
 import {
   persistentProductionQueueStore,
   type PersistentQueueItemRecord,
@@ -60,6 +70,8 @@ export interface ComfyProjectLtxSpec {
   terminateTemporaryPodOnFinish: boolean
   authorizedPodIds?: string[]
   preferredPodId?: string
+  /** Limite configurável de gerações simultâneas de cenas ComfyUI nesta produção (padrão 3). */
+  maxConcurrency?: number
 }
 
 export interface ComfyCostAuthorizationRecord {
@@ -127,6 +139,7 @@ export interface ComfyMultiProjectCoordinatorCallbacks {
   onItemStatusChanged?: (item: PersistentQueueItemRecord<ComfyQueuedProjectPayload>, result?: ComfyLipsyncBatchResult | null) => void
   onRunUpdated?: (runId: string, ownerUserId: string, nextState?: string) => void
   onPerformancesFinished?: (runId: string, ownerUserId: string, result: ComfyLipsyncBatchResult) => void
+  onComfySceneBatchUpdated?: (batch: ComfySceneBatchRecord, changedItem?: ComfySceneBatchItemState) => void
 }
 
 /** Constrói a chave canônica de compatibilidade técnica para decidir se uma GPU/Pod pode ser reaproveitada. */
@@ -214,6 +227,8 @@ export class ComfyMultiProjectQueueCoordinator {
   private readonly tempPodRegistry: RunpodTempPodRegistry
   private readonly callbacks: ComfyMultiProjectCoordinatorCallbacks
   private readonly pausedRuns = new Set<string>()
+  private readonly cancelledRuns = new Set<string>()
+  private readonly activeDispatchersByRun = new Map<string, ComfySceneBatchDispatcher<ComfyLipsyncBatchSceneInput>>()
   private draining = false
   private activeItemId: string | null = null
   private activeRunId: string | null = null
@@ -231,9 +246,74 @@ export class ComfyMultiProjectQueueCoordinator {
     this.callbacks = opts.callbacks ?? {}
   }
 
+  private findAlreadyCompletedSceneAsset(
+    runId: string,
+    ownerUserId: string,
+    sceneNumber: number,
+  ): { assetId: string; localPath: string } | null {
+    try {
+      const assets = aiStudioRepository
+        .listSceneAssetsByRun(runId, ownerUserId)
+        .filter(
+          (a) =>
+            a.sceneNumber === sceneNumber &&
+            a.assetRole === 'lipsync_video' &&
+            a.approvalStatus !== 'rejected' &&
+            Boolean(a.localPath) &&
+            fs.existsSync(a.localPath),
+        )
+        .sort(
+          (a, b) =>
+            Number(b.approvalStatus === 'approved') - Number(a.approvalStatus === 'approved') ||
+            b.version - a.version,
+        )
+      const hit = assets[0]
+      return hit ? { assetId: hit.id, localPath: hit.localPath } : null
+    } catch {
+      return null
+    }
+  }
+
+  private persistSceneBatchSafe(
+    batch: ComfySceneBatchRecord,
+    changedItem?: ComfySceneBatchItemState,
+  ): void {
+    try {
+      aiStudioRepository.saveComfySceneBatch(batch)
+    } catch {
+      /* testes sem tabela ou DB desmontado */
+    }
+    try {
+      this.callbacks.onComfySceneBatchUpdated?.(batch, changedItem)
+    } catch {
+      /* listener isolado */
+    }
+  }
+
+  /** Indica se um lote ComfyUI desta produção está efetivamente ativo em memória agora. */
+  isBatchActiveInMemory(runId: string, batchId?: string | null): boolean {
+    if (this.activeDispatchersByRun.has(runId)) {
+      if (!batchId) return true
+      return this.activeDispatchersByRun.get(runId)?.getSnapshot().batchId === batchId
+    }
+    if (this.activeRunId === runId) {
+      if (!batchId) return true
+      return this.activeItemId === batchId
+    }
+    return false
+  }
+
+  /** Retorna o snapshot em memória do despachante ativo desta produção, se existir. */
+  getLiveSceneBatch(runId: string): ComfySceneBatchRecord | null {
+    return this.activeDispatchersByRun.get(runId)?.getSnapshot() ?? null
+  }
+
   /**
    * Enfileira uma produção preparada na fila global persistente ComfyUI/RunPod.
-   * Congela o preset LTX (`ltx-2.3` ou `ltx-2.5`), compatibilidade e autorização de custo no item.
+   * - Garante idempotência e deduplicação por produção: cliques repetidos enquanto o lote está
+   *   em execução ou na fila nunca duplicam cenas já em curso, na fila ou concluídas.
+   * - Cenas que já possuem vídeo final salvo em disco são consideradas concluídas e nunca regeradas.
+   * - Preserva a concorrência controlada configurável por produção (padrão = 3 cenas simultâneas).
    */
   enqueueProjectBatch(input: {
     id?: string
@@ -257,6 +337,7 @@ export class ComfyMultiProjectQueueCoordinator {
     authorization: ComfyCostAuthorizationRecord
     autonomousApproval?: boolean
     maxQcRegenerationsPerScene?: number
+    maxConcurrency?: number
     priority?: number
     scenes: ComfyLipsyncBatchSceneInput[]
   }): PersistentQueueItemRecord<ComfyQueuedProjectPayload> {
@@ -269,6 +350,19 @@ export class ComfyMultiProjectQueueCoordinator {
       throw new Error('COMFY_QUEUE_EMPTY_SCENES: nenhuma cena preparada para enfileirar no ComfyUI.')
     }
 
+    // Deduplica cenas na própria chamada preservando ordem estável
+    const seenInRequest = new Set<number>()
+    const dedupedScenes: ComfyLipsyncBatchSceneInput[] = []
+    for (const sc of input.scenes) {
+      if (seenInRequest.has(sc.sceneNumber)) continue
+      seenInRequest.add(sc.sceneNumber)
+      dedupedScenes.push(sc)
+    }
+
+    this.cancelledRuns.delete(input.runId)
+
+    const maxConcurrency = clampComfySceneConcurrency(input.maxConcurrency)
+    const normalizedBatchPreset = normalizeLtxWorkflowPreset(input.workflowPreset)
     const profile = resolveLipsyncWorkflowProfile({ preset: input.workflowPreset })
     const spec: ComfyProjectLtxSpec = {
       workflowPreset: input.workflowPreset,
@@ -285,8 +379,131 @@ export class ComfyMultiProjectQueueCoordinator {
       terminateTemporaryPodOnFinish: input.terminateTemporaryPodOnFinish !== false,
       authorizedPodIds: input.authorizedPodIds,
       preferredPodId: input.preferredPodId,
+      maxConcurrency,
     }
     const compatibilityKey = buildComfyCompatibilityKey(spec)
+
+    // 1. Idempotência sobre lote ATIVO em execução para a mesma produção:
+    //    nunca cria lote duplicado; anexa apenas cenas verdadeiramente novas no despachante ativo.
+    const activeDispatcher = this.activeDispatchersByRun.get(input.runId)
+    if (activeDispatcher && activeDispatcher.isRunning()) {
+      const appended = activeDispatcher.appendScenes(dedupedScenes)
+      const runningItem =
+        (this.activeItemId
+          ? persistentProductionQueueStore.getItem<ComfyQueuedProjectPayload>(this.activeItemId)
+          : null) ??
+        persistentProductionQueueStore.listItems<ComfyQueuedProjectPayload>({
+          queueKind: 'comfy_lipsync',
+          runId: input.runId,
+          statuses: ['running'],
+          limit: 1,
+        })[0] ??
+        null
+      if (runningItem) {
+        if (appended.addedSceneNumbers.length > 0) {
+          const addedSet = new Set(appended.addedSceneNumbers)
+          const existingNums = new Set(runningItem.payload.scenes.map((s) => s.sceneNumber))
+          const newPayloadScenes = [
+            ...runningItem.payload.scenes,
+            ...dedupedScenes.filter((s) => addedSet.has(s.sceneNumber) && !existingNums.has(s.sceneNumber)),
+          ]
+          const updatedRunning = persistentProductionQueueStore.updateItem(runningItem.id, {
+            payload: { ...runningItem.payload, scenes: newPayloadScenes } as unknown as Record<string, unknown>,
+          }) as unknown as PersistentQueueItemRecord<ComfyQueuedProjectPayload> | null
+          if (updatedRunning) return updatedRunning
+        }
+        return runningItem
+      }
+    } else if (this.activeRunId === input.runId && this.activeItemId) {
+      const runningItem = persistentProductionQueueStore.getItem<ComfyQueuedProjectPayload>(this.activeItemId)
+      if (runningItem && runningItem.status === 'running') {
+        const existingNums = new Set(runningItem.payload.scenes.map((s) => s.sceneNumber))
+        const genuinelyNew = dedupedScenes.filter(
+          (s) => !existingNums.has(s.sceneNumber) && !this.findAlreadyCompletedSceneAsset(input.runId, input.ownerUserId, s.sceneNumber),
+        )
+        if (genuinelyNew.length === 0) {
+          return runningItem
+        }
+      }
+    }
+
+    // 2. Idempotência sobre lote já NA FILA ou PAUSADO para a mesma produção e especificação compatível:
+    //    mescla apenas cenas novas (preservando ordem estável) sem criar entrada duplicada.
+    const existingPending = persistentProductionQueueStore
+      .listItems<ComfyQueuedProjectPayload>({
+        queueKind: 'comfy_lipsync',
+        runId: input.runId,
+        statuses: ['queued', 'paused', 'waiting_retry'],
+      })
+      .find((it) => it.compatibilityKey === compatibilityKey)
+
+    if (existingPending) {
+      const existingNums = new Set(existingPending.payload.scenes.map((s) => s.sceneNumber))
+      const toAppend = dedupedScenes.filter(
+        (s) =>
+          !existingNums.has(s.sceneNumber) &&
+          !this.findAlreadyCompletedSceneAsset(input.runId, input.ownerUserId, s.sceneNumber),
+      )
+      let currentRec = existingPending
+      if (toAppend.length > 0) {
+        const mergedScenes = [...existingPending.payload.scenes, ...toAppend]
+        const updated = persistentProductionQueueStore.updateItem(existingPending.id, {
+          payload: { ...existingPending.payload, scenes: mergedScenes } as unknown as Record<string, unknown>,
+        }) as unknown as PersistentQueueItemRecord<ComfyQueuedProjectPayload> | null
+        if (updated) currentRec = updated
+
+        try {
+          const existingBatch = aiStudioRepository.getComfySceneBatch(existingPending.id)
+          if (existingBatch) {
+            const now = new Date().toISOString()
+            for (const sc of toAppend) {
+              const key = String(sc.sceneNumber)
+              if (existingBatch.items[key]) continue
+              const isPausedBatch = existingPending.status === 'paused' || this.pausedRuns.has(input.runId)
+              existingBatch.orderedSceneNumbers.push(sc.sceneNumber)
+              existingBatch.items[key] = {
+                sceneNumber: sc.sceneNumber,
+                sceneId: sc.sceneId,
+                requestId: sc.requestId,
+                orderIndex: existingBatch.orderedSceneNumbers.length - 1,
+                state: isPausedBatch ? 'paused' : 'queued',
+                progressPercent: null,
+                stageLabel: isPausedBatch ? 'Pausada pelo usuário' : 'Na fila do ComfyUI',
+                providerJobId: null,
+                assetId: null,
+                localPath: null,
+                attempts: 0,
+                errorCode: null,
+                errorMessage: null,
+                queuedAt: now,
+                startedAt: null,
+                generatingStartedAt: null,
+                importingStartedAt: null,
+                completedAt: null,
+                updatedAt: now,
+              }
+            }
+            recomputeComfySceneBatchCounters(existingBatch)
+            this.persistSceneBatchSafe(existingBatch)
+          }
+        } catch {
+          /* DB isolado */
+        }
+      }
+      if (currentRec.status === 'queued' && !this.pausedRuns.has(input.runId)) {
+        void this.drain()
+      }
+      return currentRec
+    }
+
+    // 3. Revalidação de cenas já concluídas em disco: se TODAS já têm vídeo final salvo,
+    //    nunca reenfileira nem dispara GPU; persiste estado `completed` de forma idempotente.
+    const completedOnDiskByScene = new Map<number, { assetId: string; localPath: string }>()
+    for (const sc of dedupedScenes) {
+      const done = this.findAlreadyCompletedSceneAsset(input.runId, input.ownerUserId, sc.sceneNumber)
+      if (done) completedOnDiskByScene.set(sc.sceneNumber, done)
+    }
+
     const id = input.id ?? crypto.randomUUID()
     const batchRequestId = input.batchRequestId ?? `comfy-mp-${Date.now()}-${id.slice(0, 6)}`
     const payload: ComfyQueuedProjectPayload = {
@@ -299,9 +516,62 @@ export class ComfyMultiProjectQueueCoordinator {
       authorization: input.authorization,
       autonomousApproval: Boolean(input.autonomousApproval),
       maxQcRegenerationsPerScene: Math.max(0, Math.floor(input.maxQcRegenerationsPerScene ?? 1)),
-      scenes: input.scenes,
+      scenes: dedupedScenes,
     }
 
+    if (completedOnDiskByScene.size === dedupedScenes.length) {
+      const now = new Date().toISOString()
+      const doneBatch = createInitialComfySceneBatch({
+        batchId: id,
+        batchRequestId,
+        ownerUserId: input.ownerUserId,
+        projectId: input.projectId,
+        runId: input.runId,
+        workflowPreset: normalizedBatchPreset,
+        maxConcurrency,
+        status: 'completed',
+        scenes: dedupedScenes.map((sc) => ({
+          sceneNumber: sc.sceneNumber,
+          sceneId: sc.sceneId,
+          requestId: sc.requestId,
+          alreadyCompletedAsset: completedOnDiskByScene.get(sc.sceneNumber) ?? null,
+        })),
+      })
+      doneBatch.finishedAt = now
+      this.persistSceneBatchSafe(doneBatch)
+      return {
+        id,
+        queueKind: 'comfy_lipsync',
+        ownerUserId: input.ownerUserId,
+        projectId: input.projectId,
+        runId: input.runId,
+        jobId: id,
+        requestId: batchRequestId,
+        targetKey: `${input.runId}:comfy_batch:${batchRequestId}`,
+        priority: input.priority ?? 100,
+        status: 'completed',
+        workflowPreset: input.workflowPreset,
+        compatibilityKey,
+        attempts: 0,
+        maxAttempts: 2,
+        nextAttemptAt: null,
+        lastError: null,
+        payload,
+        result: {
+          status: 'ok',
+          completedCount: dedupedScenes.length,
+          failedCount: 0,
+          totalRequested: dedupedScenes.length,
+          skippedAllAlreadyCompleted: true,
+        },
+        createdAt: now,
+        updatedAt: now,
+        startedAt: now,
+        finishedAt: now,
+      }
+    }
+
+    const initialQueueStatus = this.pausedRuns.has(input.runId) ? 'paused' : 'queued'
     const rec = persistentProductionQueueStore.enqueueItem<ComfyQueuedProjectPayload>({
       id,
       queueKind: 'comfy_lipsync',
@@ -312,12 +582,31 @@ export class ComfyMultiProjectQueueCoordinator {
       requestId: batchRequestId,
       targetKey: `${input.runId}:comfy_batch:${batchRequestId}`,
       priority: input.priority ?? 100,
-      status: this.pausedRuns.has(input.runId) ? 'paused' : 'queued',
+      status: initialQueueStatus,
       workflowPreset: input.workflowPreset,
       compatibilityKey,
       maxAttempts: 2,
       payload,
     })
+
+    // Persiste imediatamente os estados iniciais das cenas (`queued`/`paused`/`completed`) antes mesmo da drenagem
+    const initialBatch = createInitialComfySceneBatch({
+      batchId: rec.id,
+      batchRequestId,
+      ownerUserId: input.ownerUserId,
+      projectId: input.projectId,
+      runId: input.runId,
+      workflowPreset: normalizedBatchPreset,
+      maxConcurrency,
+      status: initialQueueStatus === 'paused' ? 'paused' : 'queued',
+      scenes: dedupedScenes.map((sc) => ({
+        sceneNumber: sc.sceneNumber,
+        sceneId: sc.sceneId,
+        requestId: sc.requestId,
+        alreadyCompletedAsset: completedOnDiskByScene.get(sc.sceneNumber) ?? null,
+      })),
+    })
+    this.persistSceneBatchSafe(initialBatch)
 
     logger.info('ai_studio.comfy_multiproject.enqueued', {
       itemId: rec.id,
@@ -325,7 +614,8 @@ export class ComfyMultiProjectQueueCoordinator {
       projectId: rec.projectId,
       workflowPreset: input.workflowPreset,
       compatibilityKey,
-      scenes: input.scenes.length,
+      scenes: dedupedScenes.length,
+      maxConcurrency,
       priority: rec.priority,
     })
     this.callbacks.onItemStatusChanged?.(rec, null)
@@ -338,6 +628,38 @@ export class ComfyMultiProjectQueueCoordinator {
     const recovered = persistentProductionQueueStore.recoverRunningItemsOnBoot('comfy_lipsync') as unknown as Array<
       PersistentQueueItemRecord<ComfyQueuedProjectPayload>
     >
+    for (const item of recovered) {
+      try {
+        const batch = aiStudioRepository.getComfySceneBatch(item.id)
+        if (batch) {
+          const now = new Date().toISOString()
+          for (const num of batch.orderedSceneNumbers) {
+            const sc = batch.items[String(num)]
+            if (!sc) continue
+            const doneOnDisk = this.findAlreadyCompletedSceneAsset(item.runId, item.ownerUserId, num)
+            if (doneOnDisk) {
+              sc.state = 'completed'
+              sc.progressPercent = 100
+              sc.assetId = doneOnDisk.assetId
+              sc.localPath = doneOnDisk.localPath
+              sc.stageLabel = 'Vídeo já salvo no Atlas'
+              sc.completedAt = sc.completedAt ?? now
+              sc.updatedAt = now
+            } else if (sc.state === 'preparing' || sc.state === 'generating' || sc.state === 'importing') {
+              sc.state = 'queued'
+              sc.progressPercent = null
+              sc.stageLabel = 'Restaurada na fila após reinicialização'
+              sc.updatedAt = now
+            }
+          }
+          batch.status = 'queued'
+          recomputeComfySceneBatchCounters(batch)
+          this.persistSceneBatchSafe(batch)
+        }
+      } catch {
+        /* DB isolado */
+      }
+    }
     if (opts.autoStart !== false) {
       const queued = this.listEligibleQueuedItems()
       if (queued.length > 0) void this.drain()
@@ -350,7 +672,7 @@ export class ComfyMultiProjectQueueCoordinator {
   }
 
   hasPendingOrRunningForRun(runId: string): boolean {
-    if (this.activeRunId === runId) return true
+    if (this.activeRunId === runId || this.activeDispatchersByRun.has(runId)) return true
     return (
       persistentProductionQueueStore.listItems({
         queueKind: 'comfy_lipsync',
@@ -368,6 +690,10 @@ export class ComfyMultiProjectQueueCoordinator {
 
   pauseRun(runId: string): number {
     this.pausedRuns.add(runId)
+    const activeDisp = this.activeDispatchersByRun.get(runId)
+    if (activeDisp) {
+      activeDisp.pause()
+    }
     const queued = persistentProductionQueueStore.listItems<ComfyQueuedProjectPayload>({
       queueKind: 'comfy_lipsync',
       runId,
@@ -377,24 +703,76 @@ export class ComfyMultiProjectQueueCoordinator {
       const u = persistentProductionQueueStore.updateItem(item.id, { status: 'paused' }) as unknown as PersistentQueueItemRecord<ComfyQueuedProjectPayload> | null
       if (u) this.callbacks.onItemStatusChanged?.(u, null)
     }
-    return queued.length
+    if (!activeDisp) {
+      try {
+        const latestBatch = aiStudioRepository.getLatestComfySceneBatchByRun(runId)
+        if (latestBatch && (latestBatch.status === 'queued' || latestBatch.status === 'running')) {
+          const now = new Date().toISOString()
+          for (const num of latestBatch.orderedSceneNumbers) {
+            const sc = latestBatch.items[String(num)]
+            if (sc && sc.state === 'queued') {
+              sc.state = 'paused'
+              sc.stageLabel = 'Pausada pelo usuário'
+              sc.updatedAt = now
+            }
+          }
+          latestBatch.status = 'paused'
+          latestBatch.pausedAt = now
+          recomputeComfySceneBatchCounters(latestBatch)
+          this.persistSceneBatchSafe(latestBatch)
+        }
+      } catch {
+        /* DB isolado */
+      }
+    }
+    return queued.length + (activeDisp ? 1 : 0)
   }
 
   resumeRun(runId: string): number {
     this.pausedRuns.delete(runId)
+    this.cancelledRuns.delete(runId)
+    const activeDisp = this.activeDispatchersByRun.get(runId)
+    if (activeDisp) {
+      activeDisp.resume()
+    }
     const paused = persistentProductionQueueStore.listItems<ComfyQueuedProjectPayload>({
       queueKind: 'comfy_lipsync',
       runId,
       statuses: ['paused'],
     })
     for (const item of paused) {
-      const u = persistentProductionQueueStore.updateItem(item.id, { status: 'queued' }) as unknown as PersistentQueueItemRecord<ComfyQueuedProjectPayload> | null
+      const u = persistentProductionQueueStore.updateItem(item.id, {
+        status: 'queued',
+        finishedAt: null,
+      }) as unknown as PersistentQueueItemRecord<ComfyQueuedProjectPayload> | null
       if (u) this.callbacks.onItemStatusChanged?.(u, null)
+    }
+    if (!activeDisp) {
+      try {
+        const latestBatch = aiStudioRepository.getLatestComfySceneBatchByRun(runId)
+        if (latestBatch && latestBatch.status === 'paused') {
+          const now = new Date().toISOString()
+          for (const num of latestBatch.orderedSceneNumbers) {
+            const sc = latestBatch.items[String(num)]
+            if (sc && sc.state === 'paused') {
+              sc.state = 'queued'
+              sc.stageLabel = 'Na fila do ComfyUI'
+              sc.updatedAt = now
+            }
+          }
+          latestBatch.status = 'queued'
+          latestBatch.pausedAt = null
+          recomputeComfySceneBatchCounters(latestBatch)
+          this.persistSceneBatchSafe(latestBatch)
+        }
+      } catch {
+        /* DB isolado */
+      }
     }
     if (paused.length > 0 || this.listEligibleQueuedItems().length > 0) {
       void this.drain()
     }
-    return paused.length
+    return paused.length + (activeDisp ? 1 : 0)
   }
 
   cancelItem(itemId: string): boolean {
@@ -407,10 +785,37 @@ export class ComfyMultiProjectQueueCoordinator {
       lastError: 'Cancelado pelo usuário.',
     }) as unknown as PersistentQueueItemRecord<ComfyQueuedProjectPayload> | null
     if (u) this.callbacks.onItemStatusChanged?.(u, null)
+    try {
+      const batch = aiStudioRepository.getComfySceneBatch(itemId)
+      if (batch && batch.status !== 'completed' && batch.status !== 'cancelled') {
+        const now = new Date().toISOString()
+        for (const num of batch.orderedSceneNumbers) {
+          const sc = batch.items[String(num)]
+          if (sc && (sc.state === 'queued' || sc.state === 'paused')) {
+            sc.state = 'cancelled'
+            sc.stageLabel = 'Cancelada pelo usuário'
+            sc.updatedAt = now
+          }
+        }
+        if (batch.activeGeneratingCount === 0 && batch.importingCount === 0) {
+          batch.status = 'cancelled'
+          batch.finishedAt = now
+        }
+        recomputeComfySceneBatchCounters(batch)
+        this.persistSceneBatchSafe(batch)
+      }
+    } catch {
+      /* DB isolado */
+    }
     return true
   }
 
   cancelRun(runId: string): number {
+    this.cancelledRuns.add(runId)
+    const activeDisp = this.activeDispatchersByRun.get(runId)
+    if (activeDisp) {
+      activeDisp.cancelPending()
+    }
     const items = persistentProductionQueueStore.listItems<ComfyQueuedProjectPayload>({
       queueKind: 'comfy_lipsync',
       runId,
@@ -420,7 +825,7 @@ export class ComfyMultiProjectQueueCoordinator {
     for (const it of items) {
       if (this.cancelItem(it.id)) n += 1
     }
-    return n
+    return n + (activeDisp ? 1 : 0)
   }
 
   getSnapshot(): ComfyMultiProjectQueueSnapshot {
@@ -584,12 +989,14 @@ export class ComfyMultiProjectQueueCoordinator {
         try {
           batchRes = await this.runner.executeLipsyncBatch({
             requireBoundInputs: true,
+            batchId: next.id,
             batchRequestId: next.payload.batchRequestId,
             ownerUserId: next.ownerUserId,
             projectId: next.projectId,
             runId: next.runId,
             approval,
             scenes: next.payload.scenes,
+            maxConcurrency: clampComfySceneConcurrency(next.payload.spec.maxConcurrency ?? DEFAULT_COMFY_SCENE_CONCURRENCY),
             workflowSelection: { preset: next.payload.spec.workflowPreset },
             preferredPodId: next.payload.spec.preferredPodId,
             authorizedPodIds: next.payload.spec.authorizedPodIds,
@@ -602,6 +1009,14 @@ export class ComfyMultiProjectQueueCoordinator {
             autonomousApproval: next.payload.autonomousApproval,
             maxQcRegenerationsPerScene: next.payload.maxQcRegenerationsPerScene,
             initialSession: isReusingPod ? carriedSession : null,
+            isPaused: () => this.pausedRuns.has(next.runId),
+            isCancelled: () => this.cancelledRuns.has(next.runId),
+            onBatchProgress: (batchSnap, changedItem) => {
+              this.callbacks.onComfySceneBatchUpdated?.(batchSnap, changedItem)
+            },
+            onDispatcherCreated: (dispatcher) => {
+              this.activeDispatchersByRun.set(next.runId, dispatcher)
+            },
             shouldKeepSessionAlive: (sess) => {
               if (!sess.comfyUrl) return false
               const upcoming = this.pickNextItem(next.compatibilityKey, next.id, sess, next.payload.spec)
@@ -610,6 +1025,7 @@ export class ComfyMultiProjectQueueCoordinator {
             },
           })
         } catch (err) {
+          this.activeDispatchersByRun.delete(next.runId)
           const errMsg = err instanceof Error ? err.message : String(err)
           logger.error('ai_studio.comfy_multiproject.item_crashed', {
             itemId: next.id,
@@ -628,6 +1044,8 @@ export class ComfyMultiProjectQueueCoordinator {
           this.callbacks.onItemStatusChanged?.(failedRec, null)
           this.callbacks.onRunUpdated?.(next.runId, next.ownerUserId)
           continue
+        } finally {
+          this.activeDispatchersByRun.delete(next.runId)
         }
 
         if (batchRes.retainedSession) {
@@ -648,12 +1066,18 @@ export class ComfyMultiProjectQueueCoordinator {
             ? 'completed'
             : batchRes.status === 'partial_error'
               ? 'partial_error'
-              : 'failed'
+              : batchRes.status === 'paused'
+                ? this.pausedRuns.has(next.runId)
+                  ? 'paused'
+                  : 'queued'
+                : batchRes.status === 'cancelled'
+                  ? 'cancelled'
+                  : 'failed'
         const doneItem = persistentProductionQueueStore.updateItem(next.id, {
           status: finishedStatus,
-          finishedAt: new Date().toISOString(),
+          finishedAt: finishedStatus === 'paused' || finishedStatus === 'queued' ? null : new Date().toISOString(),
           lastError:
-            finishedStatus === 'completed'
+            finishedStatus === 'completed' || finishedStatus === 'paused' || finishedStatus === 'queued'
               ? null
               : batchRes.sceneResults.find((s) => s.errorMessage)?.errorMessage ?? `Status ${batchRes.status}`,
           result: {
@@ -668,11 +1092,19 @@ export class ComfyMultiProjectQueueCoordinator {
             totalEstimatedUsd: batchRes.totalEstimatedUsd,
             tempPodTerminated: batchRes.tempPodTerminated,
             stopVerified: batchRes.stopVerified,
+            peakConcurrentGenerations: batchRes.peakConcurrentGenerations ?? null,
+            peakConcurrentImporting: batchRes.peakConcurrentImporting ?? null,
           },
         }) as unknown as PersistentQueueItemRecord<ComfyQueuedProjectPayload>
 
         this.callbacks.onItemStatusChanged?.(doneItem, batchRes)
-        this.callbacks.onPerformancesFinished?.(next.runId, next.ownerUserId, batchRes)
+        if (finishedStatus === 'paused') {
+          this.callbacks.onRunUpdated?.(next.runId, next.ownerUserId, 'paused')
+        } else if (finishedStatus === 'cancelled' || finishedStatus === 'queued') {
+          this.callbacks.onRunUpdated?.(next.runId, next.ownerUserId)
+        } else {
+          this.callbacks.onPerformancesFinished?.(next.runId, next.ownerUserId, batchRes)
+        }
       }
     } finally {
       // Garantia absoluta: NUNCA encerrar o dreno deixando GPU/Pod temporário ligado sem trabalho elegível!

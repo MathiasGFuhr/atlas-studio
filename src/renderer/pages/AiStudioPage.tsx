@@ -238,6 +238,8 @@ export function AiStudioPage() {
         Boolean(snapshot.storyboardPlanning?.active) ||
         snapshot.referenceBatch?.status === 'running' ||
         snapshot.sceneFrameBatch?.status === 'running' ||
+        snapshot.comfySceneBatch?.status === 'running' ||
+        snapshot.comfySceneBatch?.status === 'queued' ||
         snapshot.queueStatus.flow_image.running ||
         snapshot.queueStatus.flow_image.queued > 0 ||
         snapshot.queueStatus.flow_video.running ||

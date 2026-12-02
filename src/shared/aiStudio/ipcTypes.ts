@@ -966,6 +966,8 @@ export interface AiStudioIpcWorkspaceSnapshot {
   generationReferenceAudits: AiStudioGenerationReferenceAuditRecord[]
   referenceBatch: ReferenceBatchRecord | null
   sceneFrameBatch?: SceneFrameBatchRecord | null
+  /** Estado persistido de concorrência controlada (máx. 3) das cenas de vídeo no ComfyUI. */
+  comfySceneBatch?: import('./comfySceneBatch').ComfySceneBatchRecord | null
   memories: AiStudioMemoryItem[]
   editorProject: {
     id: string

@@ -70,6 +70,13 @@ import {
 } from '../../../shared/aiStudio/visualDependencyEngine'
 import { evaluateSceneFrameLtx25Eligibility } from '../../../shared/aiStudio/sceneFrameQcGate'
 import {
+  COMFY_SCENE_STATE_LABELS,
+  DEFAULT_COMFY_SCENE_CONCURRENCY,
+  clampComfySceneConcurrency,
+  recomputeComfySceneBatchCounters,
+  type ComfySceneBatchRecord,
+} from '../../../shared/aiStudio/comfySceneBatch'
+import {
   buildAiStudioImageModelCatalog,
   DEFAULT_AI_STUDIO_IMAGE_MODEL,
   estimateCreditsPerImageForModel,
@@ -502,6 +509,32 @@ export class AiStudioProductionOrchestrator {
             } else {
               this.emitRunUpdated(runId, ownerUserId)
             }
+          },
+          onComfySceneBatchUpdated: (batch, changedItem) => {
+            this.emitRunUpdated(batch.runId, batch.ownerUserId)
+            const statusForJob: 'queued' | 'running' | 'completed' | 'failed' =
+              changedItem?.state === 'completed'
+                ? 'completed'
+                : changedItem?.state === 'failed'
+                  ? 'failed'
+                  : changedItem?.state === 'queued'
+                    ? 'queued'
+                    : batch.status === 'completed'
+                      ? 'completed'
+                      : batch.status === 'failed'
+                        ? 'failed'
+                        : batch.status === 'queued'
+                          ? 'queued'
+                          : 'running'
+            const message = changedItem
+              ? `${changedItem.sceneId}: ${COMFY_SCENE_STATE_LABELS[changedItem.state]}${changedItem.stageLabel ? ` — ${changedItem.stageLabel}` : ''}`
+              : `ComfyUI: ${batch.inProgressCount} em andamento · ${batch.queuedCount} na fila · ${batch.completedCount}/${batch.totalCount} concluídas`
+            this.emitJobUpdated(
+              batch.runId,
+              changedItem ? `${batch.batchId}:s${changedItem.sceneNumber}` : batch.batchId,
+              statusForJob,
+              message,
+            )
           },
         },
       })
@@ -2932,6 +2965,7 @@ export class AiStudioProductionOrchestrator {
       regenerationsCount: generationCounters.totalRegenerationsCount,
     })
 
+    const comfySceneBatch = this.resolveReconciledComfySceneBatch(run.id, ownerUserId, sceneAssets)
     const comfySnapForRun = this.comfyCoordinator.getSnapshot()
     const activeComfyItemForRun =
       comfySnapForRun.items.find(
@@ -2939,23 +2973,31 @@ export class AiStudioProductionOrchestrator {
           i.runId === run.id &&
           (i.status === 'queued' || i.status === 'running' || i.status === 'waiting_retry'),
       ) ?? null
+    const comfyActiveLabel =
+      comfySceneBatch && (comfySceneBatch.status === 'running' || comfySceneBatch.status === 'queued')
+        ? `ComfyUI (máx. ${comfySceneBatch.maxConcurrency}): ${comfySceneBatch.inProgressCount} em andamento · ${comfySceneBatch.queuedCount} na fila · ${comfySceneBatch.completedCount}/${comfySceneBatch.totalCount} concluídas`
+        : activeComfyItemForRun?.status === 'running'
+          ? 'Renderizando performances no ComfyUI...'
+          : 'Performances aguardando na fila ComfyUI...'
     const { activeOperations, recentOperationStatuses } = this.buildActiveOperationsForRun(
       run.id,
       {
         referenceBatch,
         sceneFrameBatch,
         asyncJobs,
-        comfyActiveItem: activeComfyItemForRun
-          ? {
-              id: activeComfyItemForRun.id,
-              status: activeComfyItemForRun.status,
-              label:
-                activeComfyItemForRun.status === 'running'
-                  ? 'Renderizando performances no ComfyUI...'
-                  : 'Performances aguardando na fila ComfyUI...',
-              updatedAt: activeComfyItemForRun.startedAt ?? activeComfyItemForRun.createdAt,
-            }
-          : null,
+        comfyActiveItem:
+          activeComfyItemForRun ||
+          (comfySceneBatch && (comfySceneBatch.status === 'running' || comfySceneBatch.status === 'queued'))
+            ? {
+                id: activeComfyItemForRun?.id ?? comfySceneBatch!.batchId,
+                status: activeComfyItemForRun?.status ?? comfySceneBatch!.status,
+                label: comfyActiveLabel,
+                updatedAt:
+                  activeComfyItemForRun?.startedAt ??
+                  activeComfyItemForRun?.createdAt ??
+                  comfySceneBatch?.updatedAt,
+              }
+            : null,
       },
     )
 
@@ -3077,6 +3119,7 @@ export class AiStudioProductionOrchestrator {
       generationReferenceAudits,
       referenceBatch,
       sceneFrameBatch,
+      comfySceneBatch,
       memories,
       editorProject: editorSummary,
       watchdogLeases: defaultRunpodPilotWatchdog.listLeases(),
@@ -3092,6 +3135,107 @@ export class AiStudioProductionOrchestrator {
       },
       factoryTelemetry: this.buildFactoryTelemetryForRun(run.id, referenceBatch, sceneFrameBatch, graphRec),
     }
+  }
+
+  private resolveReconciledComfySceneBatch(
+    runId: string,
+    ownerUserId: string,
+    sceneAssets: ReturnType<typeof aiStudioRepository.listSceneAssetsByRun>,
+  ): ComfySceneBatchRecord | null {
+    const live = this.comfyCoordinator.getLiveSceneBatch(runId)
+    const raw = live ?? aiStudioRepository.getLatestComfySceneBatchByRun(runId, ownerUserId)
+    if (!raw) return null
+    const batch = structuredClone(raw)
+    const now = new Date().toISOString()
+
+    // Reconcilia qualquer cena que já possua vídeo final salvo/importado em disco (não rejeitado)
+    for (const num of batch.orderedSceneNumbers) {
+      const item = batch.items[String(num)]
+      if (!item) continue
+      if (item.state === 'completed') continue
+      const saved = sceneAssets
+        .filter(
+          (a) =>
+            a.sceneNumber === num &&
+            a.assetRole === 'lipsync_video' &&
+            a.approvalStatus !== 'rejected' &&
+            Boolean(a.localPath) &&
+            fs.existsSync(a.localPath),
+        )
+        .sort(
+          (a, b) =>
+            Number(b.approvalStatus === 'approved') - Number(a.approvalStatus === 'approved') ||
+            b.version - a.version,
+        )[0]
+      if (saved) {
+        item.state = 'completed'
+        item.progressPercent = 100
+        item.assetId = saved.id
+        item.localPath = saved.localPath
+        item.stageLabel = 'Concluído'
+        item.errorCode = null
+        item.errorMessage = null
+        item.completedAt = item.completedAt ?? now
+        item.updatedAt = now
+      }
+    }
+
+    // Se o lote não está ativo em memória (ex.: após recarregar/reiniciar), reconcilia com a fila persistida
+    if (!this.comfyCoordinator.isBatchActiveInMemory(runId, batch.batchId)) {
+      const queueItem = persistentProductionQueueStore.getItem(batch.batchId)
+      if (queueItem?.status === 'paused') {
+        for (const num of batch.orderedSceneNumbers) {
+          const item = batch.items[String(num)]
+          if (
+            item &&
+            (item.state === 'queued' ||
+              item.state === 'preparing' ||
+              item.state === 'generating' ||
+              item.state === 'importing')
+          ) {
+            item.state = 'paused'
+            item.progressPercent = null
+            item.stageLabel = 'Pausada pelo usuário'
+            item.updatedAt = now
+          }
+        }
+        batch.status = 'paused'
+      } else if (queueItem?.status === 'queued' || queueItem?.status === 'waiting_retry') {
+        for (const num of batch.orderedSceneNumbers) {
+          const item = batch.items[String(num)]
+          if (item && (item.state === 'preparing' || item.state === 'generating' || item.state === 'importing')) {
+            item.state = 'queued'
+            item.progressPercent = null
+            item.stageLabel = 'Na fila do ComfyUI'
+            item.updatedAt = now
+          }
+        }
+        batch.status = 'queued'
+      } else if (queueItem?.status === 'cancelled') {
+        for (const num of batch.orderedSceneNumbers) {
+          const item = batch.items[String(num)]
+          if (item && (item.state === 'queued' || item.state === 'paused')) {
+            item.state = 'cancelled'
+            item.progressPercent = null
+            item.stageLabel = 'Cancelada pelo usuário'
+            item.updatedAt = now
+          }
+        }
+        batch.status = 'cancelled'
+      }
+    }
+
+    recomputeComfySceneBatchCounters(batch)
+    if (
+      !this.comfyCoordinator.isBatchActiveInMemory(runId, batch.batchId) &&
+      batch.status === 'running' &&
+      batch.totalCount > 0 &&
+      batch.completedCount === batch.totalCount
+    ) {
+      batch.status = 'completed'
+      batch.finishedAt = batch.finishedAt ?? now
+    }
+    return batch
   }
 
   private buildFactoryTelemetryForRun(
@@ -6960,6 +7104,8 @@ export class AiStudioProductionOrchestrator {
       dataCenterIds?: string[]
       /** Versão LTX explícita; quando omitida usa `run.lipsyncWorkflowPreset` (padrão `ltx-2.3-hq-a`, sem fallback silencioso). */
       workflowPreset?: 'ltx-2.3-hq-a' | 'ltx-2.3'
+      /** Limite configurável de gerações simultâneas no ComfyUI nesta produção (padrão 3). */
+      maxConcurrency?: number
       /** Prioridade na fila global multiprojeto ComfyUI (menor número = maior prioridade; padrão 100). */
       priority?: number
       /** Registro explícito da confirmação de custo de GPU paga. */
@@ -7075,19 +7221,22 @@ export class AiStudioProductionOrchestrator {
       },
       autonomousApproval: run.autonomyLevel === 'autonomous_bounded',
       maxQcRegenerationsPerScene: 1,
+      maxConcurrency: clampComfySceneConcurrency(input.maxConcurrency ?? DEFAULT_COMFY_SCENE_CONCURRENCY),
       priority: input.priority,
       scenes: batchScenes,
     })
     this.emitJobUpdated(
       run.id,
       queuedItem.id,
-      'queued',
-      `Lote de ${batchScenes.length} cenas na fila global ComfyUI (${workflowPreset.toUpperCase()})`,
+      queuedItem.status === 'completed' ? 'completed' : 'queued',
+      queuedItem.status === 'completed'
+        ? `Todas as ${batchScenes.length} cenas selecionadas já possuem vídeo final salvo no Atlas.`
+        : `Lote de ${queuedItem.payload.scenes.length} cenas na fila global ComfyUI (${workflowPreset.toUpperCase()} · máx. ${clampComfySceneConcurrency(input.maxConcurrency ?? DEFAULT_COMFY_SCENE_CONCURRENCY)} simultâneas)`,
     )
     return {
       queuedTaskId: queuedItem.id,
-      batchRequestId,
-      sceneCount: batchScenes.length,
+      batchRequestId: queuedItem.payload.batchRequestId || batchRequestId,
+      sceneCount: queuedItem.status === 'completed' ? 0 : queuedItem.payload.scenes.length,
       queue: 'comfy_lipsync',
       workflowPreset,
     }

@@ -21,8 +21,11 @@ import type { PerformanceVideoQcResult } from './performanceVideoQc'
  */
 class SimulatedGpuLipsyncService extends ComfyLipsyncExecutionService {
   generated: string[] = []
+  private versionByScene = new Map<number, number>()
   override async executeLipsyncGeneration(input: Parameters<ComfyLipsyncExecutionService['executeLipsyncGeneration']>[0]) {
     this.generated.push(input.requestId)
+    const nextVersion = (this.versionByScene.get(input.sceneNumber) ?? 0) + 1
+    this.versionByScene.set(input.sceneNumber, nextVersion)
     input.onSessionState?.({ comfyUrl: 'http://simulated-gpu', createdTempPodId: null } as never)
     const asset = aiStudioRepository.saveSceneAsset({
       ownerUserId: input.ownerUserId,
@@ -31,7 +34,7 @@ class SimulatedGpuLipsyncService extends ComfyLipsyncExecutionService {
       sceneNumber: input.sceneNumber,
       sceneId: input.sceneId,
       assetRole: 'lipsync_video',
-      version: this.generated.length,
+      version: nextVersion,
       localPath: `C:/simulado/${input.requestId}.mp4`,
       relativePath: `07_Videos/${input.requestId}.mp4`,
       sha256: input.requestId,
@@ -93,8 +96,10 @@ describe('Lote de performances LTX-2.5 com QC audiovisual (GPU simulada)', () =>
       })),
     })
 
-    // V01 1 geração; V02 regenerada 1x; V03 regenerada 1x e reprovada no limite (sem loop).
-    expect(svc.generated).toEqual(['req-V01', 'req-V02', 'req-V02-qc1', 'req-V03', 'req-V03-qc1'])
+    // V01 1 geração; V02 regenerada 1x; V03 regenerada 1x e reprovada no limite (sem loop),
+    // com disparo inicial em ordem estável e concorrência controlada (até 3 simultâneas).
+    expect(svc.generated.slice(0, 3)).toEqual(['req-V01', 'req-V02', 'req-V03'])
+    expect([...svc.generated].sort()).toEqual(['req-V01', 'req-V02', 'req-V02-qc1', 'req-V03', 'req-V03-qc1'].sort())
     expect(res.completedCount).toBe(2)
     expect(res.failedCount).toBe(1)
     expect(res.sceneResults.find((r) => r.sceneId === 'V03')?.errorCode).toBe('PERFORMANCE_QC_REJECTED')

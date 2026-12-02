@@ -92,6 +92,13 @@ import {
   type RunpodGpuTelemetryStore,
 } from './RunpodGpuTelemetryStore'
 import {
+  DEFAULT_COMFY_SCENE_CONCURRENCY,
+  clampComfySceneConcurrency,
+  type ComfySceneBatchItemState,
+  type ComfySceneBatchRecord,
+} from '../../../shared/aiStudio/comfySceneBatch'
+import { ComfySceneBatchDispatcher } from './ComfySceneBatchDispatcher'
+import {
   DEFAULT_RUNPOD_SELECTION_STRATEGY,
   RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR,
   buildRunpodGpuSelectionLiveStateFromPlan,
@@ -265,10 +272,24 @@ export type ExecuteLipsyncBatchInput = {
    * Pod temporário é encerrado imediatamente (nunca fica ocioso).
    */
   shouldKeepSessionAlive?: (session: ActiveLipsyncGpuSession) => boolean
+  /** Identificador persistido do lote de cenas ComfyUI (padrão = `batchRequestId`). */
+  batchId?: string
+  /** Limite configurável de gerações simultâneas no ComfyUI para esta produção (padrão = 3). */
+  maxConcurrency?: number
+  /** Quando `true` (padrão), cenas que já possuem vídeo final salvo em disco são marcadas concluídas sem regerar. */
+  skipAlreadyCompletedOnDisk?: boolean
+  /** Callback de verificação de pausa da produção (bloqueia apenas novos disparos, preserva em andamento). */
+  isPaused?: () => boolean
+  /** Callback de verificação de cancelamento da produção. */
+  isCancelled?: () => boolean
+  /** Callback disparado a cada transição de estado persistida do lote ComfyUI. */
+  onBatchProgress?: (batch: ComfySceneBatchRecord, changedItem?: ComfySceneBatchItemState) => void
+  /** Expõe o despachante ativo ao coordenador global (suporta pause/resume/append dinâmico). */
+  onDispatcherCreated?: (dispatcher: ComfySceneBatchDispatcher<ComfyLipsyncBatchSceneInput>) => void
 }
 
 export type ComfyLipsyncBatchResult = {
-  status: 'ok' | 'partial_error' | 'fatal_error' | 'needs_approval'
+  status: 'ok' | 'partial_error' | 'fatal_error' | 'needs_approval' | 'paused' | 'cancelled'
   batchRequestId: string
   workflowProfileId: string
   totalRequested: number
@@ -304,6 +325,12 @@ export type ComfyLipsyncBatchResult = {
   runpodBillingSnapshot?: RunpodPodBillingResponse | null
   /** Presente apenas quando `shouldKeepSessionAlive` retornou `true` para handoff ao próximo projeto compatível. */
   retainedSession?: ActiveLipsyncGpuSession | null
+  /** Snapshot persistido final do lote de concorrência controlada das cenas ComfyUI. */
+  sceneBatch?: ComfySceneBatchRecord | null
+  /** Pico observado de gerações simultâneas (`preparing` + `generating`). */
+  peakConcurrentGenerations?: number
+  /** Pico observado de cenas em `importing` em paralelo. */
+  peakConcurrentImporting?: number
 }
 
 export type ActiveLipsyncGpuSession = {
@@ -1310,6 +1337,13 @@ export class ComfyLipsyncExecutionService {
     deferLifecycleCleanupToCaller?: boolean
     /** Uso interno de `executeLipsyncBatch`: reporta estado da sessão ativa em RAM (sem persistir segredos). */
     onSessionState?: (session: ActiveLipsyncGpuSession) => void
+    /** Uso interno de `executeLipsyncBatch`: reporta transições explícitas de fase (`preparing` → `generating` → `importing`). */
+    onPhaseChange?: (
+      phase: 'preparing' | 'generating' | 'importing',
+      info: { stageLabel: string; progressPercent: number | null; providerJobId?: string | null },
+    ) => void
+    /** Uso interno de `executeLipsyncBatch`: libera o slot de geração assim que o ComfyUI termina (antes do download/importação). */
+    onGenerationSlotReleased?: () => void
   }): Promise<ToolResultEnvelope> {
     if (!fs.existsSync(input.imagePath)) {
       return {
@@ -1618,6 +1652,16 @@ export class ComfyLipsyncExecutionService {
         : null)
     let provisioningReport: Ltx23ProvisioningResult | null = reusedSession?.provisioningReport ?? null
     const sessionLeaseBaselineUsd = reusedSession?.leaseAccruedUsdAtStart ?? 0
+    let generationSlotReleased = false
+    const releaseGenerationSlotOnce = () => {
+      if (generationSlotReleased) return
+      generationSlotReleased = true
+      try {
+        input.onGenerationSlotReleased?.()
+      } catch {
+        /* listener isolado */
+      }
+    }
     const emitSessionState = () => {
       const activeLease = startedPodId ? watchdog.listLeases().find((l) => l.podId === startedPodId) ?? null : null
       const sessionSnapshot: ActiveLipsyncGpuSession = {
@@ -3013,6 +3057,10 @@ export class ComfyLipsyncExecutionService {
         this.deps.createComfyClient?.(comfyUrl, activeJobComfyAuthToken) ??
         new ComfyClient(comfyUrl, { authToken: activeJobComfyAuthToken })
 
+      input.onPhaseChange?.('preparing', {
+        stageLabel: `Preparando e enviando insumos (${input.sceneId})`,
+        progressPercent: null,
+      })
       await jobManager.recordCheckpoint({
         jobId: asyncJob.jobId,
         status: 'running',
@@ -3072,6 +3120,11 @@ export class ComfyLipsyncExecutionService {
       if (binding) assertBoundLtxFiles(binding, input.imagePath, input.audioPath)
       const promptId = await client.queuePrompt(finalCompiled, `atlas-ai-studio-${input.runId}`)
       dispatchedPromptId = promptId
+      input.onPhaseChange?.('generating', {
+        stageLabel: `Gerando no ComfyUI (${promptId.slice(0, 8)})`,
+        progressPercent: null,
+        providerJobId: promptId,
+      })
       // O grafo contém nomes de arquivos e parâmetros; tokens e URLs do transporte ficam fora do registro.
       const dispatchProof = {
         schemaVersion: 1,
@@ -3175,6 +3228,14 @@ export class ComfyLipsyncExecutionService {
         stageLabel: `Baixando MP4 Lipsync ${input.sceneId}`,
         checkpoint: 'downloading_mp4',
       })
+      // Separação explícita Geração × Importação: a geração no ComfyUI concluiu; transita para `importing`
+      // e libera IMEDIATAMENTE o slot de geração para que a próxima cena da fila já entre sem esperar download/importação!
+      input.onPhaseChange?.('importing', {
+        stageLabel: `Importando vídeo ${input.sceneId} para o Atlas`,
+        progressPercent: null,
+        providerJobId: promptId,
+      })
+      releaseGenerationSlotOnce()
       const existingAssets = aiStudioRepository
         .listSceneAssetsByRun(input.runId, input.ownerUserId)
         .filter((a) => a.sceneNumber === input.sceneNumber && a.assetRole === 'lipsync_video')
@@ -3231,13 +3292,17 @@ export class ComfyLipsyncExecutionService {
           (LTX_2_3_VERIFIED_MODEL_MANIFEST.reduce((s, m) => s + m.expectedSizeBytes, 0) / 1024 ** 3).toFixed(2),
         ),
       }
+      const deferCleanup = Boolean(input.deferLifecycleCleanupToCaller || input.keepPodAliveForBatch || borrowedFromActiveAtlasPod)
       if (activeRunpodClient && startedPodId && typeof activeRunpodClient.execPod === 'function') {
         try {
+          // Em lotes concorrentes (`deferCleanup`), limpa APENAS o prefixo exclusivo desta cena para
+          // jamais remover inputs/outputs de cenas irmãs em execução paralela no mesmo Pod.
+          const cleanupPrefix = deferCleanup ? sceneInput.outputPrefix : 'atlas_'
           const cleanRes = await activeRunpodClient.execPod(startedPodId, {
             command: [
               'bash',
               '-c',
-              `${buildLtx25TempCleanupCommand('atlas_')} && df -B1 /workspace 2>/dev/null | tail -n 1 | awk '{print "DF_TOTAL:"$2" DF_USED:"$3" DF_FREE:"$4}' && du -sb /workspace/runpod-slim/ComfyUI/models /workspace/ComfyUI/models 2>/dev/null | head -n 1 | awk '{print "MODELS_BYTES:"$1}'`,
+              `${buildLtx25TempCleanupCommand(cleanupPrefix)} && df -B1 /workspace 2>/dev/null | tail -n 1 | awk '{print "DF_TOTAL:"$2" DF_USED:"$3" DF_FREE:"$4}' && du -sb /workspace/runpod-slim/ComfyUI/models /workspace/ComfyUI/models 2>/dev/null | head -n 1 | awk '{print "MODELS_BYTES:"$1}'`,
             ],
             timeoutSeconds: 20,
           })
@@ -3257,7 +3322,6 @@ export class ComfyLipsyncExecutionService {
       }
 
       let podStopReport: ReturnType<RunpodPilotWatchdog['listLeases']>[number] | null = null
-      const deferCleanup = Boolean(input.deferLifecycleCleanupToCaller || input.keepPodAliveForBatch || borrowedFromActiveAtlasPod)
       if (startedPodId && !deferCleanup) {
         await jobManager.recordCheckpoint({
           jobId: asyncJob.jobId,
@@ -3633,6 +3697,7 @@ export class ComfyLipsyncExecutionService {
         error: { code: 'COMFY_LIPSYNC_FAILED', message: msg },
       }
     } finally {
+      releaseGenerationSlotOnce()
       if (cleanupUploadPath) {
         try {
           fs.rmSync(cleanupUploadPath, { force: true })
@@ -3660,17 +3725,23 @@ export class ComfyLipsyncExecutionService {
   }
 
   /**
-   * Processa múltiplas cenas LTX-2.5 sequencialmente dentro da MESMA sessão de GPU:
-   * - Sobe/provisiona o Pod UMA única vez na cena 1 (reaproveitando Network Volume se anexado).
-   * - Reaproveita o mesmo endpoint autenticado + modelos já carregados nas cenas 2..N (zero redownload).
-   * - Revalida revogação da autorização financeira e teto cumulativo antes de CADA cena.
-   * - Garante desligamento confirmado da GPU e exclusão exclusiva do Pod temporário ao final em `finally`.
+   * Processa múltiplas cenas LTX-2.3 na MESMA sessão de GPU com concorrência controlada (padrão = 3
+   * gerações simultâneas por produção):
+   * - Estabelece/reutiliza o Pod UMA única vez e libera imediatamente os demais slots (até `maxConcurrency`).
+   * - Separa explicitamente Geração (`preparing` + `generating`, ocupa slot) de Importação (`importing`,
+   *   NÃO bloqueia novos disparos quando há slot livre).
+   * - Persiste o estado individual de cada cena (`queued`, `preparing`, `generating`, `importing`,
+   *   `completed`, `failed`, `paused`, `cancelled`) em SQLite para sobreviver a troca de tela/reload.
+   * - Cenas já concluídas em disco são consideradas `completed` e nunca são geradas novamente.
+   * - Aguarda todas as importações em andamento antes de desligar/excluir o Pod temporário em `finally`.
    */
   async executeLipsyncBatch(input: ExecuteLipsyncBatchInput): Promise<ComfyLipsyncBatchResult> {
     const profile = resolveLipsyncWorkflowProfile(
       input.workflowSelection ?? DEFAULT_AI_STUDIO_LIPSYNC_WORKFLOW_SELECTION,
     )
-    const watchdog = this.deps.watchdog ?? defaultRunpodPilotWatchdog
+    const targetPreset: 'ltx-2.3-hq-a' | 'ltx-2.3' =
+      profile.selection.preset === 'ltx-2.3' ? 'ltx-2.3' : 'ltx-2.3-hq-a'
+    const maxConcurrency = clampComfySceneConcurrency(input.maxConcurrency ?? DEFAULT_COMFY_SCENE_CONCURRENCY)
 
     if (!input.scenes.length) {
       return {
@@ -3689,6 +3760,9 @@ export class ComfyLipsyncExecutionService {
         tempPodTerminated: null,
         totalEstimatedUsd: 0,
         sceneResults: [],
+        sceneBatch: null,
+        peakConcurrentGenerations: 0,
+        peakConcurrentImporting: 0,
       }
     }
 
@@ -3697,71 +3771,147 @@ export class ComfyLipsyncExecutionService {
     let stopReport: ReturnType<RunpodPilotWatchdog['listLeases']>[number] | null = null
     let tempPodCleanup: ComfyLipsyncBatchResult['tempPodCleanup'] = null
     let runpodBillingSnapshot: RunpodPodBillingResponse | null = null
-    const sceneResults: ComfyLipsyncBatchResult['sceneResults'] = []
-    let completedCount = 0
-    let failedCount = 0
-    let skippedCount = 0
     let totalEstimatedUsd = 0
+    const maxRegen = Math.max(0, input.maxQcRegenerationsPerScene ?? 1)
+    const runQc = input.performanceQc ?? inspectPerformanceVideo
+    const multimodalReviewer =
+      input.performanceMultimodalReviewer !== undefined
+        ? input.performanceMultimodalReviewer
+        : process.env.VITEST
+          ? null
+          : (this.defaultMultimodalReviewer ??= createAgyPerformanceMultimodalReviewer())
 
+    const batchId = input.batchId ?? input.batchRequestId
+    let priorBatchRecord: ComfySceneBatchRecord | null = null
     try {
-      for (let i = 0; i < input.scenes.length; i += 1) {
-        const scene = input.scenes[i]!
+      priorBatchRecord = aiStudioRepository.getComfySceneBatch(batchId)
+    } catch {
+      priorBatchRecord = null
+    }
 
+    const findAlreadyCompletedAsset = (scene: ComfyLipsyncBatchSceneInput) => {
+      if (input.skipAlreadyCompletedOnDisk === false) return null
+      try {
+        const assets = aiStudioRepository
+          .listSceneAssetsByRun(input.runId, input.ownerUserId)
+          .filter(
+            (a) =>
+              a.sceneNumber === scene.sceneNumber &&
+              a.assetRole === 'lipsync_video' &&
+              a.approvalStatus !== 'rejected' &&
+              Boolean(a.localPath) &&
+              fs.existsSync(a.localPath),
+          )
+          .sort(
+            (a, b) =>
+              Number(b.approvalStatus === 'approved') - Number(a.approvalStatus === 'approved') ||
+              b.version - a.version,
+          )
+        const hit = assets[0]
+        if (hit) return { assetId: hit.id, localPath: hit.localPath }
+        if (priorBatchRecord && priorBatchRecord.runId === input.runId) {
+          const prevItem = priorBatchRecord.items[String(scene.sceneNumber)]
+          if (prevItem?.state === 'completed') {
+            if (prevItem.assetId) {
+              const existingAsset = aiStudioRepository.getSceneAsset(prevItem.assetId)
+              if (existingAsset?.approvalStatus === 'rejected') return null
+            }
+            if (!prevItem.localPath || fs.existsSync(prevItem.localPath)) {
+              return { assetId: prevItem.assetId ?? '', localPath: prevItem.localPath ?? '' }
+            }
+          }
+        }
+        return null
+      } catch {
+        return null
+      }
+    }
+
+    const dispatcher = new ComfySceneBatchDispatcher<ComfyLipsyncBatchSceneInput>({
+      batchId,
+      batchRequestId: input.batchRequestId,
+      ownerUserId: input.ownerUserId,
+      projectId: input.projectId,
+      runId: input.runId,
+      workflowPreset: targetPreset,
+      scenes: input.scenes,
+      maxConcurrency,
+      waitForFirstSessionReady: !activeSession && !input.comfyBaseUrlOverride,
+      findAlreadyCompletedAsset,
+      isExternalPaused: input.isPaused,
+      isExternalCancelled: input.isCancelled,
+      persistBatch: (batchSnap) => {
+        try {
+          aiStudioRepository.saveComfySceneBatch(batchSnap)
+        } catch {
+          /* testes sem tabela ou DB desmontado */
+        }
+      },
+      onBatchUpdated: input.onBatchProgress,
+      runScene: async (scene, controls) => {
         const generateScene = (requestId: string) =>
           input.requireBoundInputs && !scene.ltxInputBinding
             ? Promise.resolve<ToolResultEnvelope>({
-                status: 'conflict', requestId,
-                error: { code: 'LTX_INPUT_UNBOUND', message: 'Lote legado sem vínculo de insumos. Prepare o lote novamente.' },
+                status: 'conflict',
+                requestId,
+                error: {
+                  code: 'LTX_INPUT_UNBOUND',
+                  message: 'Lote legado sem vínculo de insumos. Prepare o lote novamente.',
+                },
               })
             : this.executeLipsyncGeneration({
-          requestId,
-          ownerUserId: input.ownerUserId,
-          projectId: input.projectId,
-          runId: input.runId,
-          approval: input.approval ?? null,
-          sceneNumber: scene.sceneNumber,
-          sceneId: scene.sceneId,
-          prompt: scene.prompt,
-          promptProvenance: scene.promptProvenance ?? null,
-          seedOverride: scene.seedOverride ?? null,
-          imagePath: scene.imagePath,
-          audioPath: scene.audioPath,
-          audioDurationSec: scene.audioDurationSec,
-          ltxInputBinding: scene.ltxInputBinding,
-          workflowSelection: profile.selection,
-          preferredPodId: input.preferredPodId,
-          authorizedPodIds: input.authorizedPodIds,
-          allowTemporaryPodCreation: input.allowTemporaryPodCreation,
-          temporaryPodGpuAllowlist: input.temporaryPodGpuAllowlist,
-          terminateTemporaryPodOnFinish: false,
-          useNetworkVolume: input.useNetworkVolume,
-          networkVolumeId: input.networkVolumeId,
-          dataCenterIds: input.dataCenterIds,
-          comfyBaseUrlOverride: input.comfyBaseUrlOverride,
-          maxUsdPerHour: input.maxUsdPerHour,
-          selectionStrategy: input.selectionStrategy,
-          abortSignal: input.abortSignal,
-          sceneCountEstimate: input.scenes.length,
-          keepPodAliveForBatch: true,
-          deferLifecycleCleanupToCaller: true,
-          reuseSession: activeSession ?? undefined,
-          estimatedUsd: scene.estimatedUsd,
-          onSessionState: (sess) => {
-            activeSession = sess
-          },
-        })
+                requestId,
+                ownerUserId: input.ownerUserId,
+                projectId: input.projectId,
+                runId: input.runId,
+                approval: input.approval ?? null,
+                sceneNumber: scene.sceneNumber,
+                sceneId: scene.sceneId,
+                prompt: scene.prompt,
+                promptProvenance: scene.promptProvenance ?? null,
+                seedOverride: scene.seedOverride ?? null,
+                imagePath: scene.imagePath,
+                audioPath: scene.audioPath,
+                audioDurationSec: scene.audioDurationSec,
+                ltxInputBinding: scene.ltxInputBinding,
+                workflowSelection: profile.selection,
+                preferredPodId: input.preferredPodId,
+                authorizedPodIds: input.authorizedPodIds,
+                allowTemporaryPodCreation: input.allowTemporaryPodCreation,
+                temporaryPodGpuAllowlist: input.temporaryPodGpuAllowlist,
+                terminateTemporaryPodOnFinish: false,
+                useNetworkVolume: input.useNetworkVolume,
+                networkVolumeId: input.networkVolumeId,
+                dataCenterIds: input.dataCenterIds,
+                comfyBaseUrlOverride: input.comfyBaseUrlOverride,
+                maxUsdPerHour: input.maxUsdPerHour,
+                selectionStrategy: input.selectionStrategy,
+                abortSignal: input.abortSignal,
+                sceneCountEstimate: input.scenes.length,
+                keepPodAliveForBatch: true,
+                deferLifecycleCleanupToCaller: true,
+                reuseSession: activeSession ?? undefined,
+                estimatedUsd: scene.estimatedUsd,
+                onSessionState: (sess) => {
+                  activeSession = sess
+                  if (sess.comfyUrl) {
+                    controls.notifySessionReady({
+                      podId: sess.selectedPod?.id ?? sess.createdTempPodId,
+                      gpuType: sess.selectedPod?.gpuType ?? null,
+                    })
+                  }
+                },
+                onPhaseChange: (phase, info) => {
+                  controls.onPhaseChange(phase, info)
+                },
+                onGenerationSlotReleased: () => {
+                  controls.releaseGenerationSlot()
+                },
+              })
 
-        // Gera, baixa e inspeciona; reprovada no QC técnico é regenerada na MESMA sessão de GPU com limite.
-        const maxRegen = Math.max(0, input.maxQcRegenerationsPerScene ?? 1)
-        const runQc = input.performanceQc ?? inspectPerformanceVideo
-        const multimodalReviewer =
-          input.performanceMultimodalReviewer !== undefined
-            ? input.performanceMultimodalReviewer
-            : process.env.VITEST
-              ? null
-              : (this.defaultMultimodalReviewer ??= createAgyPerformanceMultimodalReviewer())
         let res = await generateScene(scene.requestId)
         let qcResult: PerformanceVideoQcResult | null = null
+
         for (let regen = 0; ; regen += 1) {
           const genAsset = (res.data as { asset?: { id?: string; localPath?: string } } | undefined)?.asset
           if (res.status !== 'ok' || !scene.qc || !genAsset?.id || !genAsset.localPath) break
@@ -3828,16 +3978,22 @@ export class ComfyLipsyncExecutionService {
               assetVersion: current?.version ?? 0,
               videoPath: genAsset.localPath,
               referenceAudioPath: scene.audioPath,
-              // O vídeo LTX começa no mesmo instante do WAV de geração (recorte do master).
               referenceAudioOffsetSec: 0,
               videoModel: profile.selection.preset,
             })
           }
           if (approved || regen >= maxRegen) break
           const sessNow = activeSession as ActiveLipsyncGpuSession | null
-          if (!sessNow?.comfyUrl) break
+          if (!sessNow?.comfyUrl || controls.isPaused() || controls.isCancelled()) break
+          const granted = await controls.reacquireGenerationSlot()
+          if (!granted) break
+          controls.onPhaseChange('preparing', {
+            stageLabel: `Regenerando cena ${scene.sceneId} após QC (${regen + 1}/${maxRegen})`,
+            progressPercent: null,
+          })
           res = await generateScene(`${scene.requestId}-qc${regen + 1}`)
         }
+
         if (res.status === 'ok' && qcResult && !isPerformanceQcApproved(qcResult.decision)) {
           res = {
             ...res,
@@ -3856,45 +4012,28 @@ export class ComfyLipsyncExecutionService {
         const dataObj = (res.data ?? {}) as { asset?: { id?: string; localPath?: string } }
         const confirmedUsd = res.cost?.confirmedUsd ?? 0
         totalEstimatedUsd = Number((totalEstimatedUsd + (confirmedUsd ?? 0)).toFixed(4))
-        sceneResults.push({
-          sceneNumber: scene.sceneNumber,
-          sceneId: scene.sceneId,
-          requestId: scene.requestId,
-          status: res.status,
-          assetId: dataObj.asset?.id,
-          localPath: dataObj.asset?.localPath,
-          confirmedUsd,
-          errorCode: res.error?.code,
-          errorMessage: res.error?.message,
-        })
 
-        if (res.status === 'ok') {
-          completedCount += 1
-        } else {
-          failedCount += 1
-          // Se a primeira cena falhou antes mesmo de adquirir uma sessão GPU válida, encerra o lote
-          const currentSession = activeSession as ActiveLipsyncGpuSession | null
-          if (!currentSession || !currentSession.comfyUrl) {
-            skippedCount += input.scenes.length - (i + 1)
-            for (let k = i + 1; k < input.scenes.length; k += 1) {
-              const sk = input.scenes[k]!
-              sceneResults.push({
-                sceneNumber: sk.sceneNumber,
-                sceneId: sk.sceneId,
-                requestId: sk.requestId,
-                status: 'skipped',
-                errorCode: 'BATCH_SESSION_UNAVAILABLE',
-                errorMessage: 'Sessão GPU não pôde ser estabelecida na cena inicial do lote.',
-              })
-            }
-            break
-          }
+        return {
+          status: res.status,
+          assetId: dataObj.asset?.id ?? null,
+          localPath: dataObj.asset?.localPath ?? null,
+          confirmedUsd,
+          errorCode: res.error?.code ?? null,
+          errorMessage: res.error?.message ?? null,
         }
-      }
+      },
+    })
+
+    input.onDispatcherCreated?.(dispatcher)
+
+    let dispatchRes: Awaited<ReturnType<typeof dispatcher.run>>
+    try {
+      dispatchRes = await dispatcher.run()
     } finally {
       const sess = activeSession as ActiveLipsyncGpuSession | null
+      const isPausedStop = Boolean(input.isPaused?.())
       const keepAliveForNextProject = Boolean(
-        sess?.comfyUrl && input.shouldKeepSessionAlive?.(sess) === true,
+        !isPausedStop && sess?.comfyUrl && input.shouldKeepSessionAlive?.(sess) === true,
       )
       if (keepAliveForNextProject && sess) {
         retainedSession = sess
@@ -3909,21 +4048,83 @@ export class ComfyLipsyncExecutionService {
       }
     }
 
+    const finalBatch = dispatchRes.batch
+    const sceneResults: ComfyLipsyncBatchResult['sceneResults'] = []
+    let completedCount = 0
+    let failedCount = 0
+    let skippedCount = 0
+
+    for (const num of finalBatch.orderedSceneNumbers) {
+      const item = finalBatch.items[String(num)]
+      if (!item) continue
+      const out = dispatchRes.outcomesBySceneNumber.get(num)
+      if (item.state === 'completed') {
+        completedCount += 1
+        sceneResults.push({
+          sceneNumber: item.sceneNumber,
+          sceneId: item.sceneId,
+          requestId: item.requestId,
+          status: 'ok',
+          assetId: item.assetId ?? out?.assetId ?? undefined,
+          localPath: item.localPath ?? out?.localPath ?? undefined,
+          confirmedUsd: out?.confirmedUsd ?? 0,
+        })
+      } else if (item.state === 'paused' || item.state === 'cancelled' || out?.status === 'skipped') {
+        skippedCount += 1
+        sceneResults.push({
+          sceneNumber: item.sceneNumber,
+          sceneId: item.sceneId,
+          requestId: item.requestId,
+          status: 'skipped',
+          confirmedUsd: out?.confirmedUsd ?? 0,
+          errorCode: item.errorCode ?? out?.errorCode ?? (item.state === 'paused' ? 'BATCH_PAUSED' : 'BATCH_CANCELLED'),
+          errorMessage: item.errorMessage ?? out?.errorMessage ?? item.stageLabel,
+        })
+      } else {
+        failedCount += 1
+        const mappedStatus: ToolResultEnvelope['status'] =
+          out?.status === 'needs_approval' ||
+          out?.status === 'conflict' ||
+          out?.status === 'fatal_error' ||
+          out?.status === 'retryable_error'
+            ? out.status
+            : 'retryable_error'
+        sceneResults.push({
+          sceneNumber: item.sceneNumber,
+          sceneId: item.sceneId,
+          requestId: item.requestId,
+          status: mappedStatus,
+          confirmedUsd: out?.confirmedUsd ?? 0,
+          errorCode: item.errorCode ?? out?.errorCode ?? 'COMFY_SCENE_FAILED',
+          errorMessage: item.errorMessage ?? out?.errorMessage ?? 'Falha na cena ComfyUI.',
+        })
+      }
+    }
+
     const finalSess = activeSession as ActiveLipsyncGpuSession | null
     const finalStatus: ComfyLipsyncBatchResult['status'] =
-      completedCount === input.scenes.length
-        ? 'ok'
-        : completedCount > 0
-          ? 'partial_error'
-          : sceneResults.some((r) => r.status === 'needs_approval' || r.errorCode?.startsWith('BUDGET_') || r.errorCode?.startsWith('AUTHORIZATION_'))
-            ? 'needs_approval'
-            : 'fatal_error'
+      finalBatch.status === 'paused'
+        ? 'paused'
+        : finalBatch.status === 'cancelled'
+          ? 'cancelled'
+          : completedCount === finalBatch.totalCount
+            ? 'ok'
+            : completedCount > 0
+              ? 'partial_error'
+              : sceneResults.some(
+                    (r) =>
+                      r.status === 'needs_approval' ||
+                      r.errorCode?.startsWith('BUDGET_') ||
+                      r.errorCode?.startsWith('AUTHORIZATION_'),
+                  )
+                ? 'needs_approval'
+                : 'fatal_error'
 
     return {
       status: finalStatus,
       batchRequestId: input.batchRequestId,
       workflowProfileId: profile.profileId,
-      totalRequested: input.scenes.length,
+      totalRequested: finalBatch.totalCount,
       completedCount,
       failedCount,
       skippedCount,
@@ -3939,6 +4140,9 @@ export class ComfyLipsyncExecutionService {
       tempPodCleanup,
       runpodBillingSnapshot,
       retainedSession,
+      sceneBatch: finalBatch,
+      peakConcurrentGenerations: dispatchRes.peakConcurrentGenerations,
+      peakConcurrentImporting: dispatchRes.peakConcurrentImporting,
     }
   }
 

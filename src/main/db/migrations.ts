@@ -362,6 +362,12 @@ const SCHEMA_STEPS: SchemaStep[] = [
     backup: true,
     up: applyRunpodGpuMetricsAndValidation,
   },
+  {
+    version: 73,
+    name: 'ai-studio-comfy-scene-batches',
+    backup: true,
+    up: applyAiStudioComfySceneBatches,
+  },
 ]
 
 /** Versão lógica do schema: sempre o último passo de SCHEMA_STEPS. */
@@ -2489,6 +2495,31 @@ function applyRunpodGpuMetricsAndValidation(database: AppDatabase): SchemaStepRe
     );
     CREATE INDEX IF NOT EXISTS idx_runpod_gpu_metrics_gpu_preset
       ON runpod_gpu_metrics(gpu_id, workflow_preset, created_at DESC);
+  `)
+  return { historyCreated: 0, musicCreated: 0 }
+}
+
+/**
+ * Migração v73 (Aditiva, backup: true):
+ * Cria a tabela `ai_studio_comfy_scene_batches` para persistir o estado individual de cada cena
+ * na fila de concorrência controlada do ComfyUI (`queued`, `preparing`, `generating`, `importing`,
+ * `completed`, `failed`, `paused`, `cancelled`), permitindo restauração ao recarregar/voltar à tela.
+ */
+function applyAiStudioComfySceneBatches(database: AppDatabase): SchemaStepResult {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS ai_studio_comfy_scene_batches (
+      batch_id TEXT PRIMARY KEY,
+      owner_user_id TEXT NOT NULL DEFAULT 'local_default',
+      project_id TEXT NOT NULL,
+      run_id TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'queued',
+      payload_json TEXT NOT NULL,
+      started_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      finished_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_studio_comfy_scene_batches_run
+      ON ai_studio_comfy_scene_batches(run_id, updated_at DESC);
   `)
   return { historyCreated: 0, musicCreated: 0 }
 }

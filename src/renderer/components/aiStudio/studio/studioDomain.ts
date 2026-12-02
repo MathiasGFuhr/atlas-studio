@@ -26,6 +26,12 @@ import {
   type LtxOperationalPresetId,
 } from '@shared/aiStudio/ltxVersionCatalog'
 import { isLegacyArtificialFlowFinancialBlock } from '@shared/aiStudio/flowAccountCapabilities'
+import {
+  COMFY_SCENE_STATE_LABELS,
+  DEFAULT_COMFY_SCENE_CONCURRENCY,
+  type ComfySceneBatchItemState,
+  type ComfySceneBatchRecord,
+} from '@shared/aiStudio/comfySceneBatch'
 
 export function formatLtxPresetShortLabel(preset?: string | null): string {
   const resolved = resolveProductionLtxPreset(preset)
@@ -2019,8 +2025,10 @@ export function translateReferenceStatus(
 
 export type CardGenerationStageLabel =
   | 'Na fila'
+  | 'Preparando'
   | 'Gerando no Flow'
   | 'Gerando no ComfyUI'
+  | 'Importando para o Atlas'
   | 'Baixando'
   | 'Avaliando qualidade'
   | 'Tentando novamente'
@@ -2188,9 +2196,11 @@ export function resolveReferenceCardProgress(
 export function resolveSceneCardProgress(
   vm: StudioSceneViewModel,
   frameBatch?: SceneFrameBatchRecord | null,
+  comfyBatch?: ComfySceneBatchRecord | null,
 ): CardGenerationProgressState | null {
   const batchRunning = frameBatch?.status === 'running'
   const item = frameBatch?.items?.[String(vm.sceneNumber)] ?? null
+  const comfyItem = vm.category !== 'NARRATIVE_BROLL' ? (comfyBatch?.items?.[String(vm.sceneNumber)] ?? null) : null
   const job = vm.activeJob && isJobActiveStatus(vm.activeJob.status) ? vm.activeJob : null
 
   const isFrameJob = Boolean(
@@ -2206,6 +2216,62 @@ export function resolveSceneCardProgress(
   const isComfyJob = Boolean(
     job && (job.toolName.includes('lipsync') || job.toolName.includes('comfy')),
   )
+
+  // --- ETAPA EXPLÍCITA DA FILA CONTROLADA COMFYUI (MÁX. 3 SIMULTÂNEAS) ---
+  if (comfyItem) {
+    if (comfyItem.state === 'preparing') {
+      return {
+        active: true,
+        label: COMFY_SCENE_STATE_LABELS.preparing,
+        sublabel: comfyItem.stageLabel || 'Preparando job/payload ComfyUI',
+        tone: 'info',
+        percent:
+          typeof comfyItem.progressPercent === 'number' && Number.isFinite(comfyItem.progressPercent)
+            ? Math.max(0, Math.min(100, Math.round(comfyItem.progressPercent)))
+            : null,
+        mediaKind: 'video',
+      }
+    }
+    if (comfyItem.state === 'generating') {
+      return {
+        active: true,
+        label: COMFY_SCENE_STATE_LABELS.generating,
+        sublabel: comfyItem.stageLabel || 'Performance LTX-2.3',
+        tone: 'active',
+        percent:
+          typeof comfyItem.progressPercent === 'number' && Number.isFinite(comfyItem.progressPercent)
+            ? Math.max(0, Math.min(100, Math.round(comfyItem.progressPercent)))
+            : null,
+        mediaKind: 'video',
+      }
+    }
+    if (comfyItem.state === 'importing') {
+      return {
+        active: true,
+        label: COMFY_SCENE_STATE_LABELS.importing,
+        sublabel: comfyItem.stageLabel || 'Baixando e importando vídeo para o Atlas',
+        tone: 'info',
+        percent:
+          typeof comfyItem.progressPercent === 'number' && Number.isFinite(comfyItem.progressPercent)
+            ? Math.max(0, Math.min(100, Math.round(comfyItem.progressPercent)))
+            : null,
+        mediaKind: 'video',
+      }
+    }
+    if (
+      comfyItem.state === 'queued' &&
+      (comfyBatch?.status === 'running' || comfyBatch?.status === 'queued')
+    ) {
+      return {
+        active: true,
+        label: COMFY_SCENE_STATE_LABELS.queued,
+        sublabel: `Aguardando vaga no ComfyUI (máx. ${comfyBatch.maxConcurrency})`,
+        tone: 'neutral',
+        percent: null,
+        mediaKind: 'video',
+      }
+    }
+  }
 
   // --- ETAPA DE FRAME INICIAL (IMAGEM) ---
   if (
@@ -2292,10 +2358,16 @@ export function resolveSceneCardProgress(
   ) {
     return {
       active: true,
-      label: 'Baixando',
+      label: isComfyJob ? COMFY_SCENE_STATE_LABELS.importing : 'Baixando',
       sublabel: isComfyJob ? 'Baixando vídeo LTX-2.3' : 'Baixando vídeo do Flow',
-      tone: 'active',
-      percent: null,
+      tone: isComfyJob ? 'info' : 'active',
+      percent:
+        isComfyJob &&
+        typeof job?.progressPercent === 'number' &&
+        job.progressPercent > 0 &&
+        job.progressPercent < 100
+          ? Math.round(job.progressPercent)
+          : null,
       mediaKind: 'video',
     }
   }
@@ -2334,10 +2406,16 @@ export function resolveSceneCardProgress(
   ) {
     return {
       active: true,
-      label: isComfyJob ? 'Gerando no ComfyUI' : 'Gerando no Flow',
-      sublabel: isComfyJob ? 'Performance LTX-2.3' : 'Vídeo B-roll Veo',
+      label: isComfyJob ? COMFY_SCENE_STATE_LABELS.generating : 'Gerando no Flow',
+      sublabel: isComfyJob ? job?.stageLabel || 'Performance LTX-2.3' : 'Vídeo B-roll Veo',
       tone: 'active',
-      percent: null,
+      percent:
+        isComfyJob &&
+        typeof job?.progressPercent === 'number' &&
+        job.progressPercent > 0 &&
+        job.progressPercent < 100
+          ? Math.round(job.progressPercent)
+          : null,
       mediaKind: 'video',
     }
   }
@@ -2527,24 +2605,194 @@ export function resolveSceneFrameStatusUi(
   }
 }
 
+export interface ComfyMediaCounters {
+  hasComfyWork: boolean
+  maxConcurrency: number
+  generatingCount: number
+  importingCount: number
+  inProgressCount: number
+  queuedCount: number
+  completedCount: number
+  failedCount: number
+  pausedCount: number
+  totalPerformanceScenes: number
+}
+
 /**
- * Traduz o estado exato do vídeo B-roll (Frame B-roll → QC → Vídeo B-roll):
- * Vídeo aguardando frame aprovado · Vídeo pronto para gerar · Gerando vídeo B-roll ·
- * Vídeo concluído · Vídeo com erro · Vídeo pausado aguardando intervenção
+ * Calcula os contadores consolidados de cenas ComfyUI para o cabeçalho de "Mídias da Produção":
+ * - Em andamento (`preparing` + `generating` + `importing`, discriminando slots ativos e importando)
+ * - Na fila (`queued`)
+ * - Concluídas (`completed` ou vídeo já salvo no Atlas)
+ */
+export function computeComfyMediaCounters(
+  sceneVms: StudioSceneViewModel[],
+  comfyBatch?: ComfySceneBatchRecord | null,
+): ComfyMediaCounters {
+  const perfVms = sceneVms.filter((vm) => vm.category !== 'NARRATIVE_BROLL')
+  const seenScenes = new Set<number>()
+
+  let generatingCount = 0
+  let importingCount = 0
+  let queuedCount = 0
+  let completedCount = 0
+  let failedCount = 0
+  let pausedCount = 0
+
+  for (const vm of perfVms) {
+    seenScenes.add(vm.sceneNumber)
+    const comfyItem = comfyBatch?.items?.[String(vm.sceneNumber)] ?? null
+    if (comfyItem) {
+      switch (comfyItem.state) {
+        case 'preparing':
+        case 'generating':
+          generatingCount += 1
+          break
+        case 'importing':
+          importingCount += 1
+          break
+        case 'queued':
+          queuedCount += 1
+          break
+        case 'completed':
+          completedCount += 1
+          break
+        case 'failed':
+          failedCount += 1
+          break
+        case 'paused':
+          pausedCount += 1
+          break
+      }
+      continue
+    }
+    if (vm.latestVideo && vm.videoStatus !== 'rejected' && vm.videoStatus !== 'running') {
+      completedCount += 1
+    } else if (vm.videoStatus === 'running') {
+      generatingCount += 1
+    } else if (vm.videoStatus === 'error') {
+      failedCount += 1
+    }
+  }
+
+  if (comfyBatch) {
+    for (const num of comfyBatch.orderedSceneNumbers) {
+      if (seenScenes.has(num)) continue
+      const comfyItem = comfyBatch.items[String(num)]
+      if (!comfyItem) continue
+      switch (comfyItem.state) {
+        case 'preparing':
+        case 'generating':
+          generatingCount += 1
+          break
+        case 'importing':
+          importingCount += 1
+          break
+        case 'queued':
+          queuedCount += 1
+          break
+        case 'completed':
+          completedCount += 1
+          break
+        case 'failed':
+          failedCount += 1
+          break
+        case 'paused':
+          pausedCount += 1
+          break
+      }
+    }
+  }
+
+  return {
+    hasComfyWork: Boolean(comfyBatch || perfVms.length > 0),
+    maxConcurrency: comfyBatch?.maxConcurrency ?? DEFAULT_COMFY_SCENE_CONCURRENCY,
+    generatingCount,
+    importingCount,
+    inProgressCount: generatingCount + importingCount,
+    queuedCount,
+    completedCount,
+    failedCount,
+    pausedCount,
+    totalPerformanceScenes: Math.max(perfVms.length, comfyBatch?.totalCount ?? 0),
+  }
+}
+
+/**
+ * Traduz o estado exato do vídeo B-roll (Frame B-roll → QC → Vídeo B-roll) ou performance ComfyUI
+ * (Na fila · Preparando · Gerando no ComfyUI · Importando para o Atlas · Concluído · Falhou · Pausada · Cancelada).
  */
 export function resolveSceneVideoStatusUi(
   vm: StudioSceneViewModel,
   batchItem?: SceneFrameBatchItemState | null,
   autoChainBroll = true,
+  comfyItem?: ComfySceneBatchItemState | null,
 ): SceneCardStatusDisplay | null {
   if (vm.category !== 'NARRATIVE_BROLL') {
+    if (comfyItem) {
+      switch (comfyItem.state) {
+        case 'queued':
+          return {
+            label: COMFY_SCENE_STATE_LABELS.queued,
+            tone: 'neutral',
+            bannerText: 'Na fila do ComfyUI',
+          }
+        case 'preparing':
+          return {
+            label: COMFY_SCENE_STATE_LABELS.preparing,
+            tone: 'info',
+            pulsing: true,
+            bannerText: comfyItem.stageLabel || 'Preparando job/payload',
+          }
+        case 'generating':
+          return {
+            label: COMFY_SCENE_STATE_LABELS.generating,
+            tone: 'active',
+            pulsing: true,
+            bannerText: comfyItem.stageLabel || 'Gerando no ComfyUI',
+          }
+        case 'importing':
+          return {
+            label: COMFY_SCENE_STATE_LABELS.importing,
+            tone: 'info',
+            pulsing: true,
+            bannerText: comfyItem.stageLabel || 'Importando para o Atlas',
+          }
+        case 'completed':
+          return {
+            label: COMFY_SCENE_STATE_LABELS.completed,
+            tone: 'success',
+            bannerText: 'Concluído',
+          }
+        case 'failed':
+          return {
+            label: COMFY_SCENE_STATE_LABELS.failed,
+            tone: 'danger',
+            bannerText: comfyItem.errorMessage || 'Falhou',
+            diagnostic: comfyItem.errorMessage || undefined,
+          }
+        case 'paused':
+          return {
+            label: COMFY_SCENE_STATE_LABELS.paused,
+            tone: 'warning',
+            bannerText: 'Pausada pelo usuário',
+          }
+        case 'cancelled':
+          return {
+            label: COMFY_SCENE_STATE_LABELS.cancelled,
+            tone: 'neutral',
+            bannerText: 'Cancelada pelo usuário',
+          }
+      }
+    }
     if (vm.videoStatus === 'missing') return null
-    if (vm.videoStatus === 'running') return { label: 'Gerando vídeo', tone: 'active', pulsing: true }
+    if (vm.videoStatus === 'running') {
+      return { label: COMFY_SCENE_STATE_LABELS.generating, tone: 'active', pulsing: true }
+    }
     if (vm.videoStatus === 'approved' || vm.videoStatus === 'pending') {
-      return { label: 'Vídeo concluído', tone: 'success' }
+      return { label: COMFY_SCENE_STATE_LABELS.completed, tone: 'success' }
     }
     if (vm.videoStatus === 'rejected' || vm.videoStatus === 'error') {
-      return { label: 'Vídeo com erro', tone: 'danger' }
+      return { label: COMFY_SCENE_STATE_LABELS.failed, tone: 'danger' }
     }
     return null
   }
