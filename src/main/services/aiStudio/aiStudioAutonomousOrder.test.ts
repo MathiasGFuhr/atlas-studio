@@ -1304,10 +1304,25 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     // Segunda preparação reaproveita o WAV (idempotente).
     expect((await orchestrator.preparePerformanceBatchPlan(rid, owner)).preparedAudioCount).toBe(0)
 
-    // Sem confirmação explícita de custo nunca provisiona GPU.
-    await expect(
-      orchestrator.enqueueAllPerformances(rid, owner, { confirmPaidGpuCost: false }),
-    ).rejects.toThrow(/PAID_GPU_AUTHORIZATION_REQUIRED/)
+    // Enfileira performances diretamente sem exigir confirmação manual de orçamento USD.
+    const enqLipsyncSpy = vi.spyOn(orchestrator, 'enqueueLipsyncBatch').mockResolvedValue({
+      queuedTaskId: 'task-lipsync-stub-1',
+      batchRequestId: 'batch-lipsync-stub-1',
+      sceneCount: 1,
+      queue: 'comfy_lipsync',
+      workflowPreset: 'ltx-2.3-hq-a',
+    })
+    const enqueuedNoBudget = await orchestrator.enqueueAllPerformances(rid, owner, {})
+    expect(enqueuedNoBudget.queued.sceneCount).toBe(1)
+    expect(enqLipsyncSpy).toHaveBeenCalledWith(
+      rid,
+      owner,
+      expect.objectContaining({
+        confirmPaidGpuCost: true,
+        sceneNumbers: [1],
+      }),
+    )
+    enqLipsyncSpy.mockRestore()
   }, 120_000)
 
   it('orquestrador autônomo: storyboard → frames; para antes da GPU paga; com tudo aprovado monta e exporta sozinho', async () => {
@@ -1384,19 +1399,24 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
       } as never)
     }
 
-    // Lote ainda gerando B-roll (Veo preso na fila): o portão de GPU abre mesmo assim, sem esperar o Flow.
+    // Lote ainda gerando B-roll (Veo preso na fila): performances já disparam automaticamente sem esperar o Flow nem pedir orçamento.
     aiStudioRepository.saveSceneFrameBatch({ ...(aiStudioRepository.getLatestSceneFrameBatchByRun(rid, owner) as object), status: 'running', currentPhase: 'generating_broll_video' } as never)
+    const enqEarlySpy = vi.spyOn(orchestrator, 'enqueueAllPerformances').mockResolvedValue({} as never)
     const early = await orchestrator.advanceAutonomousPipeline(rid, owner, 'test')
-    expect(early.action).toBe('awaiting_gpu_authorization')
+    expect(early.action).toBe('performances_started')
     expect(early.detail).toMatch(/B-roll segue no Flow: 1 pendente/)
+    expect(enqEarlySpy).toHaveBeenCalledTimes(1)
+    enqEarlySpy.mockRestore()
     aiStudioRepository.saveSceneFrameBatch({ ...(aiStudioRepository.getLatestSceneFrameBatchByRun(rid, owner) as object), status: 'completed', currentPhase: 'completed' } as never)
 
     saveVideo(3, 'B01', 'broll_video', await fixtureVideo('B01.mp4', 'blue', 2), 2)
 
-    // B-roll pronto, performances pendentes: para e aguarda autorização de GPU (nenhum custo).
+    // B-roll pronto, performances pendentes: dispara automaticamente sem travar em orçamento USD.
+    const enqPerfSpy = vi.spyOn(orchestrator, 'enqueueAllPerformances').mockResolvedValue({} as never)
     const gate = await orchestrator.advanceAutonomousPipeline(rid, owner, 'test')
-    expect(gate.action).toBe('awaiting_gpu_authorization')
-    expect(aiStudioRepository.getRun(rid)?.lastCheckpointStep).toBe('awaiting_gpu_authorization')
+    expect(gate.action).toBe('performances_started')
+    expect(enqPerfSpy).toHaveBeenCalledTimes(1)
+    enqPerfSpy.mockRestore()
 
     saveVideo(1, 'V01', 'lipsync_video', await fixtureVideo('V01.mp4', 'red', 3.5), 3.5)
     saveVideo(2, 'I01', 'lipsync_video', await fixtureVideo('I01.mp4', 'green', 3.5), 3.5)

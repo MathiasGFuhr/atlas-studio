@@ -334,12 +334,24 @@ describe('Seções 8, 9, 10 & 14 — Central Global, Diagnóstico Automático, A
     expect(hubResolved.occurrences?.actionRequiredCount).toBe(0)
     expect(hubResolved.diagnostics?.[0]?.occurrenceStatus).toBe('resolved')
 
-    // 4. Trava real de orçamento RunPod ativa -> action_required + hasActiveCostGuard
+    // 4a. Pausa legada de limite de orçamento USD do RunPod é desbloqueada automaticamente na reconciliação
     aiStudioRepository.updateRunStatus(created.run.id, {
       productionState: 'paused',
       lastCheckpointStep: 'budget_limit_reached',
       errorMessage:
         'BUDGET_LIMIT_REACHED: Custo projetado de US$ 12.50 ultrapassa o orçamento autorizado de US$ 10.00.',
+    })
+    const hubLegacyBudgetHealed = orchestrator.listHubData(owner).runs[0]!
+    expect(hubLegacyBudgetHealed.run.productionState).toBe('quality_review')
+    expect(hubLegacyBudgetHealed.occurrences?.hasActiveCostGuard).toBe(false)
+    expect(hubLegacyBudgetHealed.occurrences?.actionRequiredCount).toBe(0)
+
+    // 4b. Recusa real de saldo pelo provedor externo -> action_required + hasActiveCostGuard
+    aiStudioRepository.updateRunStatus(created.run.id, {
+      productionState: 'paused',
+      lastCheckpointStep: 'paused_provider_balance',
+      errorMessage:
+        'FLOW_INSUFFICIENT_CREDITS: Google Flow reports insufficient credits for this account.',
     })
 
     const hubCostBlocked = orchestrator.listHubData(owner).runs[0]!
@@ -348,9 +360,9 @@ describe('Seções 8, 9, 10 & 14 — Central Global, Diagnóstico Automático, A
     expect(hubCostBlocked.occurrences?.resolvedCount).toBe(1)
     expect(hubCostBlocked.occurrences?.totalCount).toBe(2)
     expect(hubCostBlocked.diagnostics?.[0]?.occurrenceStatus).toBe('action_required')
-    expect(hubCostBlocked.diagnostics?.[0]?.isUnexpectedCostAlert).toBe(true)
+    expect(hubCostBlocked.diagnostics?.[0]?.code).toBe('FLOW_INSUFFICIENT_CREDITS')
 
-    // 5. Após autorizar/concluir, o alerta sai de bloqueio ativo e fica no histórico como resolvido (sem poluir o card)
+    // 5. Após resolver/concluir, o alerta sai de bloqueio ativo e fica no histórico como resolvido (sem poluir o card)
     aiStudioRepository.updateRunStatus(created.run.id, {
       productionState: 'exported',
       lastCheckpointStep: 'exported_final',

@@ -1945,6 +1945,11 @@ describe('studioDomain — traduções, progresso e filtros do Clipe com IA', ()
       }),
     )
     expect(overviewHtml).not.toContain('aguardando confirmação de status na Central de Produção')
+    expect(overviewHtml).not.toContain('Orçamento e controle de custos desta produção')
+    expect(overviewHtml).not.toContain('production-budget-panel')
+    expect(overviewHtml).not.toContain('Limite (US$)')
+    expect(overviewHtml).not.toContain('Ajustar orçamento')
+    expect(overviewHtml).not.toContain('Autorizar orçamento contínuo')
 
     // Operações externas não-imagem (ex.: RunPod) continuam visíveis sem incluir flow_generate_image
     const snapWithMixed = makeSnapshot({

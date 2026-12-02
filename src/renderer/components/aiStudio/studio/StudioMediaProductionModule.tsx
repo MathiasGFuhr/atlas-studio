@@ -297,8 +297,8 @@ export function StudioMediaProductionModule({
   }
 
   /**
-   * "Gerar todas as performances": prepara sem custo (cenas pendentes, frames, áudios, estimativa),
-   * pede confirmação explícita do custo de GPU e só então provisiona UMA sessão LTX-2.3 para todas as cenas.
+   * "Gerar todas as performances": prepara as cenas pendentes (frames + áudios) e inicia
+   * diretamente UMA sessão LTX-2.3 para todas as cenas prontas sem exigir confirmação de orçamento.
    */
   async function handleGenerateAllPerformances() {
     setBusyAction('ltx-all')
@@ -313,27 +313,6 @@ export function StudioMediaProductionModule({
         )
         return
       }
-      const vocal = plan.ready.filter((r) => r.kind === 'vocal').length
-      const instrumental = plan.ready.length - vocal
-      const confirmed = window.confirm(
-        [
-          `Gerar ${plan.ready.length} performance(s) ${formatLtxPresetFullLabel(activeLtxPreset)} (${vocal} vocal, ${instrumental} instrumental) em UMA sessão de GPU RunPod.`,
-          plan.blocked.length > 0 ? `${plan.blocked.length} cena(s) bloqueada(s) ficarão de fora.` : '',
-          `Tempo estimado de GPU: ~${plan.estimate.estimatedGpuMinutes} min (${plan.estimate.provisioningMinutes} provisionamento + ${plan.estimate.renderMinutes} renderização). ${plan.estimate.assumptions}`,
-          plan.estimate.gpu?.selected
-            ? `GPU: ${plan.estimate.gpu.selected.gpuId} (${plan.estimate.gpu.selected.memoryGb ?? '?'} GB, disponibilidade ${plan.estimate.gpu.selected.availability}) a US$ ${plan.estimate.gpu.selected.costPerHr.toFixed(2)}/h → custo estimado ~US$ ${plan.estimate.gpu.estimatedCostUsd?.toFixed(2)}.`
-            : `Cotação de GPU indisponível${plan.estimate.gpu?.error ? `: ${plan.estimate.gpu.error}` : ''}.`,
-          plan.estimate.gpu
-            ? plan.estimate.gpu.useNetworkVolume && plan.estimate.gpu.networkVolume
-              ? `Network Volume: ${plan.estimate.gpu.networkVolume.name} (${plan.estimate.gpu.networkVolume.dataCenter ?? 'datacenter ?'}).`
-              : 'Sem Network Volume: disco local efêmero (modelos baixados nesta sessão).'
-            : '',
-          'Este passo tem CUSTO REAL na RunPod. O Pod temporário é encerrado ao final. Confirmar?',
-        ]
-          .filter(Boolean)
-          .join('\n\n'),
-      )
-      if (!confirmed) return
       const res = await api.aiStudio.enqueueAllPerformances({
         runId: snapshot.run.id,
         confirmPaidGpuCost: true,

@@ -521,7 +521,7 @@ export function registerAiStudioHandlers() {
     const input = z
       .object({
         runId: z.string().trim().min(1),
-        confirmPaidGpuCost: z.boolean(),
+        confirmPaidGpuCost: z.boolean().optional(),
         useNetworkVolume: z.boolean().optional(),
         networkVolumeId: z.string().trim().optional(),
         dataCenterIds: z.array(z.string().trim().min(1)).optional(),

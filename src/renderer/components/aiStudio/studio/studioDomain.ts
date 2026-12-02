@@ -1358,29 +1358,7 @@ export function translateLiveActivity(snapshot: AiStudioIpcWorkspaceSnapshot): L
     }
   }
 
-  // 4. Paused / Budget / Error states
-  if (snapshot.run.lastCheckpointStep === 'budget_limit_reached') {
-    return {
-      headline: 'Limite de orçamento autorizado atingido.',
-      detail: 'A automação parou com segurança antes de ultrapassar o valor aprovado. Ajuste o orçamento se desejar continuar.',
-      isActive: false,
-      tone: 'warning',
-      nextActionLabel: 'Revisar orçamento',
-      targetModule: 'overview',
-    }
-  }
-
-  if (snapshot.run.lastCheckpointStep === 'awaiting_gpu_authorization') {
-    return {
-      headline: 'Performances prontas — aguardando autorização de orçamento de GPU.',
-      detail: 'Autorize o orçamento contínuo uma única vez para renderizar as performances no ComfyUI LTX-2.3 sem interrupções.',
-      isActive: false,
-      tone: 'warning',
-      nextActionLabel: 'Autorizar orçamento',
-      targetModule: 'production',
-    }
-  }
-
+  // 4. Paused / Error states
   if (snapshot.run.productionState === 'paused') {
     return {
       headline: 'Produção pausada pelo usuário.',
