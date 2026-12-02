@@ -1,0 +1,82 @@
+{
+  "project": {
+    "name": "Atlas Studio — Identidade · A Primeira Nota",
+    "id": "91eaae14-7944-47b3-982b-d76004062174"
+  },
+  "outDir": "C:\\Projetos\\AtlasStudio-Brand\\keyframes\\r1",
+  "styleSuffix": "Photographed like a frame from a prestige feature film: large-format digital cinema camera, vintage anamorphic lenses, shallow depth of field, oval bokeh, delicate horizontal anamorphic flare, warm 3200K tungsten key light in brushed gold, cool emerald green rim light, deep teal-black shadows, volumetric haze, rich blacks with detail, subtle 35mm film grain, natural skin texture, physically plausible practical lighting, restrained and elegant composition with strong negative space. Absolutely no text, no letters, no numbers, no logos, no watermarks, no subtitles, no UI, no robots, no holograms, no neon, no glitch effects.",
+  "jobs": [
+    {
+      "id": "K00-personagem",
+      "dir": "K00-personagem",
+      "model": "Nano Banana Pro",
+      "outputs": 4,
+      "ratio": "16:9",
+      "prompt": "Casting reference portrait of a fictional Brazilian female singer in her late twenties: deep brown skin, voluminous dark coily curls falling to her shoulders, high cheekbones, full lips, strong expressive dark eyes, natural eyebrows, no makeup look, black silk long-sleeve blouse, no jewelry. Shown as a clean three-panel character study on a neutral near-black studio background: front view, three-quarter view, and profile, same lighting in each panel, soft gold key light from the left and a thin emerald rim light from behind."
+    },
+    {
+      "id": "K01-nota",
+      "dir": "K01-nota",
+      "model": "Nano Banana Pro",
+      "outputs": 4,
+      "ratio": "16:9",
+      "prompt": "Extreme macro photograph, camera looking down at a low angle across a perfectly still pool of black liquid like ink or mercury held in a dark brushed-steel dish. A single droplet of molten liquid gold light hangs a few millimeters above the surface, glowing softly, its reflection mirrored in the black liquid below. The dish rim catches a faint thin emerald reflection. Everything else falls into deep darkness. Sense of absolute silence one instant before a sound."
+    },
+    {
+      "id": "K01b-cimatica",
+      "dir": "K01-nota",
+      "model": "Nano Banana Pro",
+      "outputs": 4,
+      "ratio": "16:9",
+      "prompt": "Extreme macro photograph, low angle across the surface of black liquid in a dark steel dish one instant after a droplet of molten gold light struck it: perfect concentric standing-wave rings radiate outward in an intricate cymatic pattern, each crest catching a thin line of gold light, a tiny crown of gold droplets frozen above the impact point, emerald glint on the far rim, the rest in deep darkness. Sound made visible."
+    },
+    {
+      "id": "K02-dunas",
+      "dir": "K02-dunas",
+      "model": "Nano Banana 2.1",
+      "outputs": 4,
+      "ratio": "16:9",
+      "prompt": "Low aerial view gliding just above an endless landscape of black sand dunes at night. The dune crests form rhythmic concentric arcs like frozen sound waves rolling toward the horizon, each crest traced by a fine line of warm gold light as if lit by a low hidden sun, valleys filled with soft mist, a band of deep emerald twilight glowing on the far horizon under a dark sky with faint stars. Vast, calm, majestic, dreamlike but photographic."
+    },
+    {
+      "id": "K03-fresnel",
+      "dir": "K03-fresnel",
+      "model": "Nano Banana 2.1",
+      "outputs": 4,
+      "ratio": "16:9",
+      "prompt": "Inside a vast dark film soundstage filled with soft haze. In the foreground on the left, a large vintage tungsten fresnel spotlight with black barn doors, a person's hand and forearm in a dark wool sleeve adjusting one barn door. In front of the lens hang a sheet of emerald glass and a sheet of amber glass. A single shaped beam of warm light crosses the haze diagonally and falls far away on an empty wooden stage where a lone vintage chrome microphone stand waits in a pool of light. Dust glitters in the beam. Quiet anticipation, the moment a film is born."
+    },
+    {
+      "id": "K04-revelador",
+      "dir": "K04-revelador",
+      "model": "Nano Banana 2.1",
+      "outputs": 4,
+      "ratio": "16:9",
+      "prompt": "Photographic darkroom lit only by a warm amber safelight. Top-down close view of a sheet of photographic paper submerged in a shallow developer tray, gentle concentric ripples crossing the liquid surface. On the paper a black-and-white portrait is halfway developed: a young Brazilian woman with voluminous dark coily curls, eyes closed, chin slightly lifted, lips parted mid-breath, as if about to sing. The image is still faint in the highlights, emerging from white. Tongs resting at the tray edge, droplets on the rim, deep shadows around."
+    },
+    {
+      "id": "K05-performance",
+      "dir": "K05-performance",
+      "model": "Nano Banana 2.1",
+      "outputs": 4,
+      "ratio": "16:9",
+      "prompt": "Intimate close-up on a concert stage at night of a young Brazilian female singer with deep brown skin and voluminous dark coily curls, black silk blouse, eyes just opening, lips parted as she begins a powerful sustained note, a vintage chrome microphone just below frame. A strong gold tungsten backlight blooms through her curls creating a luminous halo, a thin emerald rim light traces her cheekbone and jaw, haze and slowly floating dust sparkle in the beams behind her, the dark stage falling away into velvet blackness. Raw emotion, goosebumps, the instant the music takes over."
+    },
+    {
+      "id": "K06-cinema",
+      "dir": "K06-cinema",
+      "model": "Nano Banana 2.1",
+      "outputs": 4,
+      "ratio": "16:9",
+      "prompt": "A grand old cinema palace seen from the back rows: empty dark red velvet seats in curved rows, ornate gilded architecture fading into shadow, a single dusty projector beam crossing high above the seats from the projection booth behind the camera. On the giant screen, a glowing close-up of a young woman with voluminous dark curls singing, bathed in gold and emerald light, the only bright thing in the room. Reverent, monumental, the feeling of watching a film for the first time."
+    },
+    {
+      "id": "K07-plate",
+      "dir": "K07-plate",
+      "model": "Nano Banana 2.1",
+      "outputs": 4,
+      "ratio": "16:9",
+      "prompt": "An almost empty deep teal-black void with very subtle volumetric haze, a few faint dust particles suspended in the air, a soft warm gold glow rising gently from below the bottom edge of the frame, and at the far left and right edges, barely visible, the delicate city lights of a world map at night dissolving into darkness. The center is completely empty and calm, leaving space for a title. Minimal, elegant, luxurious, cinematic end-title background."
+    }
+  ]
+}

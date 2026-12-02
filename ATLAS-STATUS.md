@@ -158,6 +158,14 @@ Atualizado: 2026-12-01 ~23:57 UTC · **branch do Beta unificado `integ/beta-unif
 - "Abba, Pai": lote de frames pausado desde 16:31 UTC (`FLOWPILOT_START_FAILED`), B02 em `paused_needs_intervention`. Não retomado. Nenhuma geração nova de Abba.
 - Banco de produção inalterado (sha256 `a48421f5…`).
 
+## Estado em 01/12 07:05 UTC — lote LTX-2.5 interrompido; Beta passa para a sessão "beta unificado"
+- Lote restante autorizado pelo usuário: disparado pela interface às 06:26 UTC (Pod `atlas-pilot-temp-ltx25-V02-9e4e`); meu disparo das 06:30 duplicava e foi removido da fila com "Cancelar pendentes" (autorizado pelo usuário), junto com 1 vídeo B07 ainda não enviado.
+- O Beta foi fechado às 06:46:07 UTC (desligamento normal, não por mim) no meio do lote; o Pod ficou "running". Reabri o Beta (worktree `d538d11`) às 06:52 e a recuperação de órfãos no boot encerrou e verificou o Pod às 06:52:57 (~7 min cobrando após o fechamento; sessão ≈ US$ 0,30).
+- Performances: aprovadas V01, I01, V02, I02. Reprovadas só por `MASTER_TEMPORAL_DRIFT_EXCEEDED` da regra antiga: V03 (v1, v2), V04 (v1, v2), V05 (v1) — reavaliadas sem GPU pelo commit `3db5fb2`. Não geradas: V06–V15, I03, I04, I05 (13). Nova sessão de GPU só com nova conversa com o usuário.
+- Medição real do desvio (5 ms): V01 −30 ms; V03 −65 ms idêntico em 2 gerações; V04 −60 ms → artefato determinístico do áudio embutido, não defeito visual.
+- Suíte na worktree em `3db5fb2`: 1.222 passando, 2 falhas por tempo em `aiStudioSceneFrameBatch.test.ts` sob carga (isolado 14/14) — confirmar numa nova execução completa.
+- A sessão "Atlas Studio beta unificado ativação" vai atualizar o Beta piloto a partir de `C:\Projetos\AtlasStudio-wt-unified` (branch `integ/beta-unified`, inclui `feat/atlas-ai-studio` até `3db5fb2`). Esta sessão não reinicia o Beta enquanto isso.
+
 ## 1ª validação real LTX-2.5 — 01/12 06:10–06:20 UTC (autorizada pelo usuário)
 - Sessão única: Pod temporário `atlas-pilot-temp-ltx25-V01-b155` (RTX PRO 4500 Blackwell, US$ 0,72/h, Network Volume `AtlasStudio-LTX25`); provisionamento ~1,5 min (modelos já no volume); V01 renderizado em ~4,5 min, I01 em ~1,5 min; Pod excluído e confirmado às 06:20:15; 9 min 22 s; custo registrado US$ 0,11.
 - QC: V01 e I01 `approved_technical_and_visual` (15 critérios avaliados; duração 11,0 s e 5,79 s; 24 fps; deriva de áudio 40 ms). NÃO avaliados: sincronia voz-boca e articulação labial (V01); sincronia rítmica instrumental (I01) — aguardam avaliação humana.

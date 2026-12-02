@@ -1,0 +1,22 @@
+{
+  "project": {
+    "name": "Atlas Studio — Identidade · A Primeira Nota",
+    "id": "91eaae14-7944-47b3-982b-d76004062174"
+  },
+  "outDir": "C:\\Projetos\\AtlasStudio-Brand\\keyframes\\r2",
+  "styleSuffix": "Photographed like a frame from a prestige feature film: large-format digital cinema camera, vintage anamorphic lenses, shallow depth of field, warm 3200K tungsten and amber safelight, deep teal-black shadows, rich blacks with detail, subtle 35mm film grain, natural skin texture, physically plausible practical lighting. Absolutely no text, no letters, no numbers, no logos, no watermarks, no UI.",
+  "jobs": [
+    {
+      "id": "K04r-revelador-identidade",
+      "dir": "K04r",
+      "model": "Nano Banana 2.1",
+      "outputs": 4,
+      "ratio": "16:9",
+      "ingredients": [
+        "C:\\Projetos\\AtlasStudio-Brand\\keyframes\\r1\\K05-performance\\K05-performance_v3.jpg",
+        "C:\\Projetos\\AtlasStudio-Brand\\keyframes\\r1\\K04-revelador\\K04-revelador_v4.jpg"
+      ],
+      "prompt": "Recreate the second reference image (a photographic darkroom developer tray seen from above at a slight angle, warm amber safelight, gentle concentric ripples on the liquid, metal tongs resting on the right edge) with exactly the same composition, camera angle and lighting, but the black-and-white portrait on the submerged photographic paper must be the SAME woman as in the first reference image: identical face, identical facial features, skin tone, voluminous dark coily curly hair and black silk top. In the portrait her eyes are gently closed, chin slightly lifted, lips softly parted mid-breath, as if about to sing. The print is still developing: highlights slightly faint, emerging from white."
+    }
+  ]
+}
