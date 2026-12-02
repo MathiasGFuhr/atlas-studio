@@ -12,6 +12,7 @@ import {
   findClip,
   findTrack,
   isEffectClip,
+  isPlaceholderClip,
   isTextClip,
   makeTrack,
   rangesOverlap,
@@ -281,13 +282,46 @@ export function validateTimelineAgainstMaster(input: {
 }): TimelineValidationReport {
   const issues: TimelineValidationIssue[] = []
   const missingAssetIds: string[] = []
+  let placeholderClipsCount = 0
+  let provisionalMediaCount = 0
+  let needsCorrectionCount = 0
 
   for (const clip of input.timeline.clips) {
     if (isEffectClip(clip) || isTextClip(clip)) continue
+    if (isPlaceholderClip(clip)) {
+      placeholderClipsCount += 1
+      continue
+    }
+    if (clip.aiSlot?.slotStatus === 'provisional') {
+      provisionalMediaCount += 1
+    } else if (clip.aiSlot?.slotStatus === 'needs_correction') {
+      needsCorrectionCount += 1
+    }
     const asset = input.assetsById.get(clip.assetId)
     if (!asset || asset.available === false) {
       missingAssetIds.push(clip.assetId)
     }
+  }
+  if (placeholderClipsCount > 0) {
+    issues.push({
+      severity: 'error',
+      code: 'TIMELINE_PENDING_PLACEHOLDERS',
+      message: `${placeholderClipsCount} cena(s) ainda aguardam geração de mídia na timeline progressiva.`,
+    })
+  }
+  if (needsCorrectionCount > 0) {
+    issues.push({
+      severity: 'warning',
+      code: 'TIMELINE_NEEDS_CORRECTION',
+      message: `${needsCorrectionCount} cena(s) reprovada(s) no QC necessitam de revisão ou correção.`,
+    })
+  }
+  if (provisionalMediaCount > 0) {
+    issues.push({
+      severity: 'warning',
+      code: 'TIMELINE_PROVISIONAL_MEDIA',
+      message: `${provisionalMediaCount} cena(s) ainda estão com mídia provisória (QC pendente ou frame estático).`,
+    })
   }
   if (missingAssetIds.length > 0) {
     issues.push({
@@ -321,7 +355,7 @@ export function validateTimelineAgainstMaster(input: {
     input.timeline.tracks.filter((t) => t.kind === 'video' && !t.hidden).map((t) => t.id),
   )
   const visualClips = input.timeline.clips
-    .filter((c) => visibleVideoTrackIds.has(c.trackId) && c.role === 'media')
+    .filter((c) => visibleVideoTrackIds.has(c.trackId) && c.role === 'media' && !isPlaceholderClip(c))
     .sort((a, b) => a.start - b.start || clipEnd(a) - clipEnd(b))
 
   for (const vClip of visualClips) {

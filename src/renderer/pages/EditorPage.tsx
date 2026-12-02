@@ -103,6 +103,10 @@ import {
   upsertWatermark,
 } from '@shared/editor/timelineOps'
 import { applyAutomaticCaptions, AUTO_CAPTION_TEMPLATE_ID, pickCaptionAssetId } from '@shared/editor/autoCaptions'
+import {
+  mergeProgressiveTimelineUpdate,
+  summarizeProgressiveTimeline,
+} from '@shared/editor/progressiveEdit'
 import { sceneNumberFromAsset, syncClipToMusicStart } from '@shared/editor/syncToMusic'
 import type { MusicCaptionLanguage } from '@shared/musicAnalysis'
 import { editorAnimationById, type EditorAnimationKind } from '@shared/editor/animationsCatalog'
@@ -406,20 +410,32 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
         if (event.projectId !== project.id) return
         void (async () => {
           try {
-            if (timerRef.current) {
-              window.clearTimeout(timerRef.current)
-              timerRef.current = null
-            }
-            pendingRef.current = null
             const fresh = await api.editor.get(project.id)
-            if (!fresh) return
-            reset(fresh.project.timeline)
-            savedRef.current = fresh.project.timeline
+            if (!fresh || !mountedRef.current) return
+            const hadLocalPendingEdits = Boolean(pendingRef.current)
+            if (hadLocalPendingEdits) {
+              // Preserva 100% das edições locais ainda no buffer de autosave mesclando apenas slots da IA
+              const merged = mergeProgressiveTimelineUpdate(
+                timelineRef.current,
+                fresh.project.timeline,
+              )
+              reset(merged)
+              pendingRef.current = merged
+              setSaveState('dirty')
+            } else {
+              if (timerRef.current) {
+                window.clearTimeout(timerRef.current)
+                timerRef.current = null
+              }
+              reset(fresh.project.timeline)
+              savedRef.current = fresh.project.timeline
+              setSaveState('saved')
+            }
             setAssets(fresh.assets)
-            setSaveState('saved')
+            setHasAiOriginalSnapshot(Boolean(fresh.project.hasAiOriginalSnapshot))
             push(event.message, 'success')
           } catch (error) {
-            console.error('[atlas] falha ao atualizar o editor após ingest do Comfy', error)
+            console.error('[atlas] falha ao atualizar o editor após sincronização progressiva', error)
           }
         })()
       }),
@@ -1781,6 +1797,8 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
     [commit, push],
   )
 
+  const progressiveSummary = useMemo(() => summarizeProgressiveTimeline(timeline), [timeline])
+
   const tlBtn =
     'inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[4px] px-2 text-[11px] font-medium text-muted transition-colors hover:bg-hover hover:text-text disabled:cursor-default disabled:opacity-35 disabled:hover:bg-transparent'
 
@@ -1819,6 +1837,34 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
           <span className="hidden whitespace-nowrap text-xs text-muted-2 md:inline">
             / Editor de vídeo
           </span>
+          {progressiveSummary.totalPlannedScenes > 0 ? (
+            <div
+              data-testid="editor-progressive-status"
+              title="Status ao vivo da montagem progressiva por cena na timeline"
+              className="ml-2 hidden items-center gap-1.5 rounded-full border border-border-soft bg-elevated/80 px-2.5 py-0.5 text-[10px] tabular-nums xl:inline-flex"
+            >
+              <span className="font-semibold text-success">
+                {progressiveSummary.qcApprovedCount} QC OK
+              </span>
+              {progressiveSummary.provisionalCount > 0 ? (
+                <span className="text-info">· {progressiveSummary.provisionalCount} provis.</span>
+              ) : null}
+              {progressiveSummary.processingCount > 0 ? (
+                <span className="text-accent">· {progressiveSummary.processingCount} gerando</span>
+              ) : null}
+              {progressiveSummary.awaitingGenerationCount > 0 ? (
+                <span className="text-muted">· {progressiveSummary.awaitingGenerationCount} aguard.</span>
+              ) : null}
+              {progressiveSummary.manuallyEditedCount > 0 ? (
+                <span className="text-[#d8b46e]">· {progressiveSummary.manuallyEditedCount} edit.</span>
+              ) : null}
+              {progressiveSummary.needsCorrectionCount > 0 ? (
+                <span className="font-semibold text-danger">
+                  · {progressiveSummary.needsCorrectionCount} correção
+                </span>
+              ) : null}
+            </div>
+          ) : null}
         </div>
 
         <div className="ml-auto flex shrink-0 items-center gap-1.5">

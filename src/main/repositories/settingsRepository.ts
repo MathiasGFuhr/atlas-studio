@@ -7,6 +7,11 @@ import { DEFAULT_WORLD_CLOCKS, normalizeWorldClocks } from '../../shared/worldCl
 import { motionModelMetaById, normalizeSavedPresets, validateMotionModelId } from '../../shared/editor/atlasMotion'
 import { DEFAULT_AI_STUDIO_IMAGE_MODEL } from '../../shared/aiStudio/flowImageModels'
 import {
+  normalizeClaudeIntegrationMode,
+  normalizeEditingDirectorAutonomyMode,
+  normalizeEditingDirectorProvider,
+} from '../../shared/agents/claude'
+import {
   isRealCodexModelId,
   readConfiguredEffort,
   resolveEffectiveCodexModel,
@@ -16,6 +21,7 @@ import {
 import { readImageDataUrl } from '../services/storage/profilePhoto'
 
 const TRANSIENT_SETTING_KEYS = new Set(['accountPhotoDataUrl'])
+const PRIVATE_SECRET_KEYS = new Set(['claude_api_key_enc', 'claude_api_key_plain'])
 
 const DEFAULT_SKILL_LIBRARY = path.join(
   process.env.USERPROFILE ?? process.env.HOME ?? '',
@@ -49,6 +55,12 @@ const DEFAULTS: AppSettings = {
   defaultCodexEffort: '',
   defaultAntigravityModel: '',
   defaultAntigravityEffort: '',
+  defaultClaudeModel: 'opus',
+  defaultClaudeEffort: 'high',
+  claudeBinaryPath: '',
+  claudeIntegrationMode: 'auto',
+  defaultEditingDirectorProvider: 'claude',
+  defaultEditingDirectorAutonomyMode: 'assisted',
   defaultAiStudioImageModel: DEFAULT_AI_STUDIO_IMAGE_MODEL,
   flowAccountProbeTimeoutMs: 75_000,
   flowAccountProbeMaxRetries: 2,
@@ -86,6 +98,7 @@ export const settingsRepository = {
     const settings = { ...DEFAULTS } as AppSettings & Record<string, unknown>
     let hasWorldClocks = false
     for (const row of rows) {
+      if (PRIVATE_SECRET_KEYS.has(row.key)) continue
       if (row.key === 'worldClocks') hasWorldClocks = true
       try {
         settings[row.key] = JSON.parse(row.value)
@@ -118,6 +131,18 @@ export const settingsRepository = {
     }
     settings.defaultAntigravityModel = String(settings.defaultAntigravityModel || '')
     settings.defaultAntigravityEffort = String(settings.defaultAntigravityEffort || '')
+    settings.defaultClaudeModel = String(settings.defaultClaudeModel || '').trim() || 'opus'
+    settings.defaultClaudeEffort = String(settings.defaultClaudeEffort || '').trim() || 'high'
+    settings.claudeBinaryPath = String(settings.claudeBinaryPath || '')
+    settings.claudeIntegrationMode = normalizeClaudeIntegrationMode(settings.claudeIntegrationMode)
+    settings.defaultEditingDirectorProvider = normalizeEditingDirectorProvider(
+      settings.defaultEditingDirectorProvider,
+      'claude',
+    )
+    settings.defaultEditingDirectorAutonomyMode = normalizeEditingDirectorAutonomyMode(
+      settings.defaultEditingDirectorAutonomyMode,
+      'assisted',
+    )
     settings.defaultAiStudioImageModel =
       String(settings.defaultAiStudioImageModel || '').trim() || DEFAULT_AI_STUDIO_IMAGE_MODEL
     const rawProbeTimeout = Number(settings.flowAccountProbeTimeoutMs)
@@ -198,7 +223,7 @@ export const settingsRepository = {
 
     const upsert = getDb().prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)')
     for (const [key, value] of Object.entries(next)) {
-      if (TRANSIENT_SETTING_KEYS.has(key)) continue
+      if (TRANSIENT_SETTING_KEYS.has(key) || PRIVATE_SECRET_KEYS.has(key)) continue
       upsert.run(key, JSON.stringify(value))
     }
     return this.get()

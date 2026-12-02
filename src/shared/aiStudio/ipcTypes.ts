@@ -966,6 +966,8 @@ export interface AiStudioIpcWorkspaceSnapshot {
   generationReferenceAudits: AiStudioGenerationReferenceAuditRecord[]
   referenceBatch: ReferenceBatchRecord | null
   sceneFrameBatch?: SceneFrameBatchRecord | null
+  /** Estado persistido de concorrência controlada (máx. 3) das cenas de vídeo no ComfyUI. */
+  comfySceneBatch?: import('./comfySceneBatch').ComfySceneBatchRecord | null
   memories: AiStudioMemoryItem[]
   editorProject: {
     id: string
@@ -980,6 +982,8 @@ export interface AiStudioIpcWorkspaceSnapshot {
     hasAiOriginalSnapshot?: boolean
     /** Data/hora ISO da montagem original da IA. */
     aiOriginalAssembledAt?: string | null
+    /** Resumo ao vivo da edição automática progressiva (estados dos slots, cortes musicais e contratos HyperFrames). */
+    progressiveSummary?: import('../editor/progressiveEdit').ProgressiveAssemblySummary | null
     validation: {
       valid: boolean
       issues: Array<{ severity: string; code: string; message: string }>
@@ -987,6 +991,12 @@ export interface AiStudioIpcWorkspaceSnapshot {
   } | null
   /** Preferência efetiva de finalização desta produção. */
   finalizationMode?: AiStudioFinalizationMode
+  /** Diretor de edição/pós-produção selecionado para esta produção (independente do provedor de planejamento). */
+  editingDirectorProvider?: import('../agents/claude').EditingDirectorProvider
+  /** Nível de autonomia criativa do diretor de edição nesta produção. */
+  editingDirectorAutonomyMode?: import('../agents/claude').EditingDirectorAutonomyMode
+  /** Estado resolvido do diretor de edição (inclui trava contra troca silenciosa de provedor). */
+  editingDirectorStatus?: import('../agents/claude').ResolvedEditingDirectorSelection
   /** Próxima etapa real no fluxo desta produção. */
   nextStepLabel?: string
   watchdogLeases: Array<{

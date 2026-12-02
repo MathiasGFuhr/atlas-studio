@@ -1,6 +1,28 @@
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
-import { flushDatabasePersist, getDb } from '../db/database'
+import { flushDatabasePersist, getDb, type AppDatabase } from '../db/database'
+
+export type SceneAssetChangeEvent = {
+  kind: 'saved' | 'reviewed'
+  asset: AiStudioSceneAssetRecord
+}
+
+export type SceneAssetChangeListener = (event: SceneAssetChangeEvent) => void
+
+/** Listeners isolados por instância de banco SQLite (zero vazamento entre testes ou projetos). */
+const sceneAssetListenersByDb = new WeakMap<AppDatabase, Set<SceneAssetChangeListener>>()
+
+function emitSceneAssetChange(db: AppDatabase, event: SceneAssetChangeEvent): void {
+  const listeners = sceneAssetListenersByDb.get(db)
+  if (!listeners || listeners.size === 0) return
+  for (const listener of [...listeners]) {
+    try {
+      listener(event)
+    } catch {
+      /* erro isolado de ouvinte jamais interrompe a persistência do asset */
+    }
+  }
+}
 import type {
   AiStudioApproval,
   AiStudioApprovalStatus,
@@ -845,6 +867,7 @@ export const aiStudioRepository = {
       'ai_studio_generation_reference_audits',
       'ai_studio_reference_batches',
       'ai_studio_scene_frame_batches',
+      'ai_studio_comfy_scene_batches',
       'ai_studio_production_queues',
       'ai_studio_flow_project_bindings',
     ] as const
@@ -1198,6 +1221,11 @@ export const aiStudioRepository = {
     db.prepare('DELETE FROM ai_studio_scenes WHERE run_id = ?').run(input.runId)
     db.prepare('DELETE FROM ai_studio_scene_assets WHERE run_id = ?').run(input.runId)
     db.prepare('DELETE FROM ai_studio_scene_frame_batches WHERE run_id = ?').run(input.runId)
+    try {
+      db.prepare('DELETE FROM ai_studio_comfy_scene_batches WHERE run_id = ?').run(input.runId)
+    } catch {
+      /* tabela opcional em testes isolados */
+    }
     try {
       db.prepare(
         `DELETE FROM ai_studio_production_queues
@@ -2906,7 +2934,23 @@ export const aiStudioRepository = {
       now,
     )
     db.persist()
-    return this.getSceneAsset(id)!
+    const saved = this.getSceneAsset(id)!
+    emitSceneAssetChange(db, { kind: 'saved', asset: saved })
+    return saved
+  },
+
+  /** Inscreve um ouvinte (isolado na instância SQLite atual) para criação e revisão de assets de cena. */
+  onSceneAssetChanged(listener: SceneAssetChangeListener): () => void {
+    const db = getDb()
+    let set = sceneAssetListenersByDb.get(db)
+    if (!set) {
+      set = new Set<SceneAssetChangeListener>()
+      sceneAssetListenersByDb.set(db, set)
+    }
+    set.add(listener)
+    return () => {
+      set?.delete(listener)
+    }
   },
 
   getSceneAsset(id: string): AiStudioSceneAssetRecord | null {
@@ -2996,7 +3040,11 @@ export const aiStudioRepository = {
         current.id,
       )
     getDb().persist()
-    return this.getSceneAsset(current.id)
+    const updated = this.getSceneAsset(current.id)
+    if (updated) {
+      emitSceneAssetChange(getDb(), { kind: 'reviewed', asset: updated })
+    }
+    return updated
   },
 
   /**
@@ -3162,6 +3210,96 @@ export const aiStudioRepository = {
         .get(runId.trim(), ownerUserId.trim() || 'local_default') as { payload_json?: string } | undefined
       if (!row?.payload_json) return null
       return parseJson<SceneFrameBatchRecord | null>(row.payload_json, null)
+    } catch {
+      return null
+    }
+  },
+
+  ensureComfySceneBatchesTable(): void {
+    getDb().exec(`
+      CREATE TABLE IF NOT EXISTS ai_studio_comfy_scene_batches (
+        batch_id TEXT PRIMARY KEY,
+        owner_user_id TEXT NOT NULL DEFAULT 'local_default',
+        project_id TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'queued',
+        payload_json TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        finished_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_ai_studio_comfy_scene_batches_run
+        ON ai_studio_comfy_scene_batches(run_id, updated_at DESC);
+    `)
+  },
+
+  saveComfySceneBatch(
+    batch: import('../../shared/aiStudio/comfySceneBatch').ComfySceneBatchRecord,
+  ): import('../../shared/aiStudio/comfySceneBatch').ComfySceneBatchRecord {
+    const db = getDb()
+    this.ensureComfySceneBatchesTable()
+    db.prepare(
+      `INSERT INTO ai_studio_comfy_scene_batches (
+         batch_id, owner_user_id, project_id, run_id, status,
+         payload_json, started_at, updated_at, finished_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(batch_id) DO UPDATE SET
+         status = excluded.status,
+         payload_json = excluded.payload_json,
+         updated_at = excluded.updated_at,
+         finished_at = excluded.finished_at`,
+    ).run(
+      batch.batchId,
+      batch.ownerUserId,
+      batch.projectId,
+      batch.runId,
+      batch.status,
+      JSON.stringify(batch),
+      batch.startedAt,
+      batch.updatedAt,
+      batch.finishedAt,
+    )
+    db.persist()
+    return batch
+  },
+
+  getComfySceneBatch(
+    batchId: string,
+  ): import('../../shared/aiStudio/comfySceneBatch').ComfySceneBatchRecord | null {
+    try {
+      this.ensureComfySceneBatchesTable()
+      const row = getDb()
+        .prepare('SELECT payload_json FROM ai_studio_comfy_scene_batches WHERE batch_id = ?')
+        .get(batchId.trim()) as { payload_json?: string } | undefined
+      if (!row?.payload_json) return null
+      return parseJson<import('../../shared/aiStudio/comfySceneBatch').ComfySceneBatchRecord | null>(
+        row.payload_json,
+        null,
+      )
+    } catch {
+      return null
+    }
+  },
+
+  getLatestComfySceneBatchByRun(
+    runId: string,
+    ownerUserId = 'local_default',
+  ): import('../../shared/aiStudio/comfySceneBatch').ComfySceneBatchRecord | null {
+    try {
+      this.ensureComfySceneBatchesTable()
+      const row = getDb()
+        .prepare(
+          `SELECT payload_json FROM ai_studio_comfy_scene_batches
+           WHERE run_id = ? AND COALESCE(owner_user_id, 'local_default') = ?
+           ORDER BY updated_at DESC
+           LIMIT 1`,
+        )
+        .get(runId.trim(), ownerUserId.trim() || 'local_default') as { payload_json?: string } | undefined
+      if (!row?.payload_json) return null
+      return parseJson<import('../../shared/aiStudio/comfySceneBatch').ComfySceneBatchRecord | null>(
+        row.payload_json,
+        null,
+      )
     } catch {
       return null
     }

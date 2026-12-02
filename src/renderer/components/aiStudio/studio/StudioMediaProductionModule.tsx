@@ -34,6 +34,7 @@ import {
 } from './studioDesign'
 import {
   buildSceneViewModels,
+  computeComfyMediaCounters,
   formatDurationHuman,
   formatLtxPresetFullLabel,
   formatLtxPresetShortLabel,
@@ -52,6 +53,7 @@ import { resolveProductionLtxPreset, type LtxOperationalPresetId } from '@shared
 import { StudioResourceMonitor } from './StudioResourceMonitor'
 import { StudioPerformanceQcPanel } from './StudioPerformanceQcPanel'
 import { StudioUnifiedBrollBatchPanel } from './StudioUnifiedBrollBatchPanel'
+import { RunpodGpuSelectionPanel } from '../../settings/RunpodGpuSelectionPanel'
 
 export function StudioMediaProductionModule({
   snapshot,
@@ -162,18 +164,32 @@ export function StudioMediaProductionModule({
   const activeJobs = snapshot.asyncJobs.filter((j) => isJobActiveStatus(j.status))
   const failedJobs = snapshot.asyncJobs.filter((j) => j.status === 'failed')
   const isPaused = snapshot.run.productionState === 'paused'
+  const comfyBatch = snapshot.comfySceneBatch ?? null
+  const comfyBatchRunning =
+    comfyBatch?.status === 'running' || comfyBatch?.status === 'queued'
+  const comfyCounters = useMemo(
+    () => computeComfyMediaCounters(sceneVms, comfyBatch),
+    [sceneVms, comfyBatch],
+  )
 
   const mediaCardsWithProgress = useMemo(
     () =>
       sceneVms.map((vm) => ({
         vm,
-        progress: resolveSceneCardProgress(vm, frameBatch),
+        progress: resolveSceneCardProgress(vm, frameBatch, comfyBatch),
         batchItem: frameBatch?.items?.[String(vm.sceneNumber)] ?? null,
+        comfyItem: comfyBatch?.items?.[String(vm.sceneNumber)] ?? null,
       })),
-    [sceneVms, frameBatch],
+    [sceneVms, frameBatch, comfyBatch],
   )
   const activeMediaCards = useMemo(
-    () => mediaCardsWithProgress.filter((entry) => entry.progress !== null),
+    () =>
+      mediaCardsWithProgress.filter(
+        (entry) =>
+          entry.progress !== null ||
+          entry.comfyItem?.state === 'failed' ||
+          entry.comfyItem?.state === 'paused',
+      ),
     [mediaCardsWithProgress],
   )
   const visibleMediaCards =
@@ -286,8 +302,12 @@ export function StudioMediaProductionModule({
         terminateTemporaryPodOnFinish: allowTempPod,
         useNetworkVolume,
       })
+      const freshSnap = await api.aiStudio.getWorkspace(snapshot.run.id).catch(() => null)
+      if (freshSnap) onSnapshotChange(freshSnap)
       onNotify(
-        `Lote ComfyUI ${activeLtxShortLabel} iniciado para ${res.sceneCount} cena(s) (${label}) na mesma sessão de GPU.`,
+        res.sceneCount === 0
+          ? `Todas as cenas selecionadas (${label}) já possuem vídeo final salvo no Atlas.`
+          : `Lote ComfyUI ${activeLtxShortLabel} iniciado para ${res.sceneCount} cena(s) (${label}) com até 3 gerações simultâneas.`,
       )
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), 'error')
@@ -318,7 +338,11 @@ export function StudioMediaProductionModule({
         confirmPaidGpuCost: true,
         useNetworkVolume,
       })
-      onNotify(`Lote ${activeLtxShortLabel} iniciado: ${res.queued.sceneCount} performance(s) na mesma sessão de GPU, com QC audiovisual.`)
+      const freshSnap = await api.aiStudio.getWorkspace(snapshot.run.id).catch(() => null)
+      if (freshSnap) onSnapshotChange(freshSnap)
+      onNotify(
+        `Lote ${activeLtxShortLabel} iniciado: ${res.queued.sceneCount} performance(s) com até 3 gerações simultâneas e QC audiovisual.`,
+      )
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), 'error')
     } finally {
@@ -430,17 +454,20 @@ export function StudioMediaProductionModule({
       icon: Mic,
       done: vocalDoneCount,
       total: vocalScenes.length,
-      running: snapshot.queueStatus.comfy_lipsync.running,
-      queued: snapshot.queueStatus.comfy_lipsync.queued,
+      running: snapshot.queueStatus.comfy_lipsync.running || comfyBatchRunning,
+      queued: Math.max(snapshot.queueStatus.comfy_lipsync.queued, comfyCounters.queuedCount),
       nextLabel:
-        eligibleVocalForLtx.length > 0
-          ? `${eligibleVocalForLtx.length} cena(s) com frame aprovado prontas`
-          : vocalDoneCount === vocalScenes.length && vocalScenes.length > 0
-            ? 'Todas as performances vocais renderizadas'
-            : 'Aguardando aprovação dos frames vocais',
-      errorsCount: failedJobs.filter(
-        (j) => j.toolName.includes('lipsync') || j.toolName.includes('comfy'),
-      ).length,
+        comfyBatchRunning
+          ? `Em andamento: ${comfyCounters.inProgressCount} (máx. ${comfyCounters.maxConcurrency} gerando) · Na fila: ${comfyCounters.queuedCount}`
+          : eligibleVocalForLtx.length > 0
+            ? `${eligibleVocalForLtx.length} cena(s) com frame aprovado prontas`
+            : vocalDoneCount === vocalScenes.length && vocalScenes.length > 0
+              ? 'Todas as performances vocais renderizadas'
+              : 'Aguardando aprovação dos frames vocais',
+      errorsCount:
+        comfyCounters.failedCount +
+        failedJobs.filter((j) => j.toolName.includes('lipsync') || j.toolName.includes('comfy'))
+          .length,
       action:
         eligibleVocalForLtx.length > 0 ? (
           <StudioButton
@@ -464,16 +491,18 @@ export function StudioMediaProductionModule({
       icon: Music,
       done: bandDoneCount,
       total: bandScenes.length,
-      running: snapshot.queueStatus.comfy_lipsync.running,
+      running: snapshot.queueStatus.comfy_lipsync.running || comfyBatchRunning,
       queued: 0,
       nextLabel:
-        eligibleBandForLtx.length > 0
-          ? `${eligibleBandForLtx.length} cena(s) da banda prontas para GPU`
-          : bandScenes.length === 0
-            ? 'Sem cenas instrumentais exclusivas'
-            : bandDoneCount === bandScenes.length
-              ? 'Todas as cenas da banda renderizadas'
-              : 'Aguardando aprovação dos frames instrumentais',
+        comfyBatchRunning && bandScenes.length > 0
+          ? `Fila ComfyUI ativa (máx. ${comfyCounters.maxConcurrency} simultâneas)`
+          : eligibleBandForLtx.length > 0
+            ? `${eligibleBandForLtx.length} cena(s) da banda prontas para GPU`
+            : bandScenes.length === 0
+              ? 'Sem cenas instrumentais exclusivas'
+              : bandDoneCount === bandScenes.length
+                ? 'Todas as cenas da banda renderizadas'
+                : 'Aguardando aprovação dos frames instrumentais',
       errorsCount: 0,
       action:
         eligibleBandForLtx.length > 0 ? (
@@ -601,14 +630,22 @@ export function StudioMediaProductionModule({
                 <StudioStatusBadge
                   compact
                   label={
-                    activeJobs.length > 0
-                      ? `${activeJobs.length} em execução`
-                      : isPaused
-                        ? 'Pausada'
-                        : 'Pronta para disparo'
+                    comfyCounters.inProgressCount > 0
+                      ? `${comfyCounters.inProgressCount} em andamento`
+                      : activeJobs.length > 0
+                        ? `${activeJobs.length} em execução`
+                        : isPaused
+                          ? 'Pausada'
+                          : 'Pronta para disparo'
                   }
-                  tone={activeJobs.length > 0 ? 'active' : isPaused ? 'warning' : 'neutral'}
-                  pulsing={activeJobs.length > 0}
+                  tone={
+                    comfyCounters.inProgressCount > 0 || activeJobs.length > 0
+                      ? 'active'
+                      : isPaused
+                        ? 'warning'
+                        : 'neutral'
+                  }
+                  pulsing={comfyCounters.inProgressCount > 0 || activeJobs.length > 0}
                 />
               </div>
               <p className="mt-1 text-xs text-muted">{live.headline}</p>
@@ -628,7 +665,7 @@ export function StudioMediaProductionModule({
             <StudioButton
               variant="danger"
               size="sm"
-              disabled={activeJobs.length === 0}
+              disabled={activeJobs.length === 0 && !comfyBatchRunning && !frameBatchRunning}
               loading={busyAction === 'cancel-queue'}
               onClick={() => void handleCancelQueue()}
             >
@@ -813,8 +850,57 @@ export function StudioMediaProductionModule({
             </div>
           }
         >
+          {comfyCounters.hasComfyWork ? (
+            <div
+              data-testid="comfy-media-counters"
+              className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-soft bg-elevated/60 px-3 py-2 text-xs"
+            >
+              <div className="flex flex-wrap items-center gap-3 tabular-nums">
+                <span className="inline-flex items-center gap-1.5 font-medium text-text">
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      comfyCounters.inProgressCount > 0 ? 'animate-pulse bg-accent' : 'bg-muted-2/50'
+                    }`}
+                  />
+                  Em andamento: <strong className="text-accent">{comfyCounters.inProgressCount}</strong>
+                  <span className="text-[11px] font-normal text-muted">
+                    ({comfyCounters.generatingCount}/{comfyCounters.maxConcurrency} ComfyUI
+                    {comfyCounters.importingCount > 0 ? ` · ${comfyCounters.importingCount} importando` : ''})
+                  </span>
+                </span>
+                <span className="text-border-strong">·</span>
+                <span className="font-medium text-text">
+                  Na fila: <strong className="text-info">{comfyCounters.queuedCount}</strong>
+                </span>
+                <span className="text-border-strong">·</span>
+                <span className="font-medium text-text">
+                  Concluídas: <strong className="text-success">{comfyCounters.completedCount}</strong>
+                </span>
+                {comfyCounters.pausedCount > 0 ? (
+                  <>
+                    <span className="text-border-strong">·</span>
+                    <span className="font-medium text-warning">
+                      Pausadas: <strong>{comfyCounters.pausedCount}</strong>
+                    </span>
+                  </>
+                ) : null}
+                {comfyCounters.failedCount > 0 ? (
+                  <>
+                    <span className="text-border-strong">·</span>
+                    <span className="font-medium text-danger">
+                      Falharam: <strong>{comfyCounters.failedCount}</strong>
+                    </span>
+                  </>
+                ) : null}
+              </div>
+              <span className="text-[11px] text-muted">
+                Concorrência controlada: até {comfyCounters.maxConcurrency} cenas gerando simultaneamente
+              </span>
+            </div>
+          ) : null}
+
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-            {visibleMediaCards.map(({ vm, progress, batchItem }) => {
+            {visibleMediaCards.map(({ vm, progress, batchItem, comfyItem }) => {
               const isBatchActiveScene =
                 frameBatchRunning && frameBatch?.currentSceneNumber === vm.sceneNumber
               const frameUi = resolveSceneFrameStatusUi(vm, batchItem, isBatchActiveScene)
@@ -822,6 +908,15 @@ export function StudioMediaProductionModule({
                 vm,
                 batchItem,
                 frameBatch ? frameBatch.autoChainBrollVideos !== false : true,
+                comfyItem,
+              )
+              const showRealComfyProgressBar = Boolean(
+                comfyItem &&
+                  typeof comfyItem.progressPercent === 'number' &&
+                  Number.isFinite(comfyItem.progressPercent) &&
+                  (comfyItem.state === 'preparing' ||
+                    comfyItem.state === 'generating' ||
+                    comfyItem.state === 'importing'),
               )
               return (
                 <article
@@ -831,7 +926,9 @@ export function StudioMediaProductionModule({
                   className={`group flex cursor-pointer flex-col overflow-hidden rounded-xl border bg-elevated/45 transition-colors ${
                     progress
                       ? 'border-accent/60 ring-1 ring-accent/25'
-                      : 'border-border-soft hover:border-border-strong'
+                      : comfyItem?.state === 'failed'
+                        ? 'border-danger/60'
+                        : 'border-border-soft hover:border-border-strong'
                   }`}
                 >
                   <div className="relative aspect-[16/9] w-full overflow-hidden border-b border-border-soft bg-[#090e13]">
@@ -875,6 +972,21 @@ export function StudioMediaProductionModule({
                     <div className="truncate text-[11px] font-medium text-text">
                       {vm.lyricExcerpt || vm.musicalSection}
                     </div>
+                    {showRealComfyProgressBar && comfyItem ? (
+                      <div data-testid={`production-card-bar-${vm.sceneNumber}`} className="pt-0.5">
+                        <StudioProgressBar
+                          percent={Math.max(0, Math.min(100, Math.round(comfyItem.progressPercent ?? 0)))}
+                          tone={comfyItem.state === 'importing' ? 'info' : 'active'}
+                          label={videoUi?.label ?? comfyItem.stageLabel}
+                          valueLabel={`${Math.max(0, Math.min(100, Math.round(comfyItem.progressPercent ?? 0)))}%`}
+                        />
+                      </div>
+                    ) : null}
+                    {comfyItem?.state === 'failed' && comfyItem.errorMessage ? (
+                      <div className="truncate text-[10px] text-danger" title={comfyItem.errorMessage}>
+                        {comfyItem.errorMessage}
+                      </div>
+                    ) : null}
                     <div className="mt-auto flex flex-wrap items-center justify-between gap-1 pt-1 text-[10px]">
                       <span className="text-muted-2">
                         {vm.videoEngine === 'flow_veo3' ? 'Veo 3' : 'LTX-2.3'}
@@ -954,6 +1066,12 @@ export function StudioMediaProductionModule({
 
       {/* QC técnico, visual e de lipsync por performance vocal (recolhido por padrão) */}
       <StudioPerformanceQcPanel sceneVms={sceneVms} />
+
+      {/* Seleção Inteligente de GPU RunPod, Datacenter, Preço Real, Preparação e Downloads */}
+      <RunpodGpuSelectionPanel
+        mode="production"
+        workflowPreset={activeLtxPreset === 'ltx-2.3' ? 'ltx-2.3' : 'ltx-2.3-hq-a'}
+      />
 
       {/* Monitor de recursos completo */}
       <StudioResourceMonitor

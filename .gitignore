@@ -67,3 +67,7 @@ ehthumbs.db
 # Local screenshots / generated assets not part of the source
 /ChatGPT Image*.png
 dist-electron-build.log
+
+# Impeccable local machine overrides and caches (keep PRODUCT.md, DESIGN.md, .impeccable/config.json and design.json in git)
+.impeccable/config.local.json
+.impeccable/hook.cache.json

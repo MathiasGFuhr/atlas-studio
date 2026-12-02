@@ -1,6 +1,15 @@
 import { comfyRunpodProxyUrl } from '../comfy'
 import type { RunpodGpuCatalogEntry, RunpodPodSummary } from '../runpod'
 import { assessLtxPodCompatibility, type LtxPodCompatibility } from '../runpodLtxCompat'
+import {
+  RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR,
+  assessGpuTechnicalEligibility,
+  clampRunpodMaxUsdPerHour,
+  getWorkflowMinimumVramGb,
+  planIntelligentRunpodGpuSelection,
+  resolveGpuHardwareProfile,
+  type RunpodSelectionStrategy,
+} from '../runpodGpuSelection'
 
 /**
  * Manifestos verificados de modelos oficiais do Atlas AI Studio (família `LTX-2.3`:
@@ -220,9 +229,13 @@ export function getVerifiedLtxModelManifest(
   return LTX_2_3_VERIFIED_MODEL_MANIFEST
 }
 
-export function isAuthorizedLtx25GpuName(gpuName: string | null | undefined): boolean {
-  const normalized = String(gpuName ?? '').toLowerCase()
-  return /rtx\s*pro\s*4500|rtx\s*6000\s*ada/i.test(normalized)
+export function isAuthorizedLtx25GpuName(
+  gpuName: string | null | undefined,
+  memoryGb?: number | null,
+  preset: LtxPresetRuntimeId = 'ltx-2.3-hq-a',
+): boolean {
+  const hw = resolveGpuHardwareProfile(gpuName, gpuName, memoryGb)
+  return assessGpuTechnicalEligibility(hw, { workflowPreset: preset }).eligible
 }
 
 export type Ltx25NetworkVolumePlan = {
@@ -414,75 +427,45 @@ export type TemporaryPodGpuOption = {
 }
 
 /**
- * Seleciona e ordena GPUs permitidas para criação de 1 Pod temporário LTX-2.3.
- * Prioriza Blackwell 32 GB pelo menor custo/h quando disponível; cai para RTX 6000 Ada 48 GB se necessário.
- * Nunca inclui GPUs fora da lista autorizada (ex.: L40S removida).
+ * Seleciona e ordena GPUs elegíveis do catálogo RunPod para criação de 1 Pod temporário LTX-2.3.
+ * Não limita a uma lista fixa de modelos (aceita placas novas compatíveis), respeita o teto absoluto
+ * de US$ 1,11/h, exige preço real confirmado, mínimo de 32 GB VRAM para HQ-A (24 GB para Original)
+ * e prefere GPUs >= 48 GB quando entregam melhor desempenho e custo-benefício.
  */
 export function selectBestTemporaryPodGpuCandidates(
   catalog: RunpodGpuCatalogEntry[],
   options: {
     allowedGpuIds?: readonly string[]
     maxCostPerHr?: number | null
-    preferredCloud?: 'SECURE' | 'COMMUNITY'
+    preferredCloud?: 'SECURE' | 'COMMUNITY' | 'ANY'
+    targetPreset?: LtxPresetRuntimeId
+    strategy?: RunpodSelectionStrategy
   } = {},
 ): TemporaryPodGpuOption[] {
-  const allowlist =
-    options.allowedGpuIds && options.allowedGpuIds.length > 0
-      ? options.allowedGpuIds
-      : LTX_2_3_DEFAULT_TEMP_GPU_PRIORITY
-  const cloud = options.preferredCloud ?? 'SECURE'
-  const out: TemporaryPodGpuOption[] = []
-
-  const availabilityRank = (raw: string | null | undefined): number => {
-    const up = String(raw ?? '').toUpperCase()
-    if (up === 'HIGH') return 3
-    if (up === 'MEDIUM') return 2
-    if (up === 'LOW') return 1
-    if (up === 'NONE' || up === 'UNAVAILABLE') return 0
-    return 1
-  }
-
-  for (let i = 0; i < allowlist.length; i += 1) {
-    const targetId = allowlist[i]!.trim()
-    if (!targetId) continue
-    const hit = catalog.find(
-      (g) => g.id.toLowerCase() === targetId.toLowerCase() || (g.name ?? '').toLowerCase() === targetId.toLowerCase(),
-    )
-    if (catalog.length > 0 && !hit) continue
-    const avail = String(hit?.availability ?? 'UNKNOWN').toUpperCase()
-    if (avail === 'NONE' || avail === 'UNAVAILABLE') continue
-    const price =
-      cloud === 'COMMUNITY'
-        ? (hit?.communityPrice ?? hit?.securePrice ?? (/4500/i.test(targetId) ? 0.72 : 1.09))
-        : (hit?.securePrice ?? hit?.communityPrice ?? (/4500/i.test(targetId) ? 0.72 : 1.09))
-    if (options.maxCostPerHr != null && price > options.maxCostPerHr) continue
-    const vramGb = hit?.memoryGb ?? inferVramFromGpuName(targetId)
-    if (vramGb != null && vramGb < 24) continue
-
-    out.push({
-      gpuId: hit?.id ?? targetId,
-      displayName: hit?.name || targetId,
-      memoryGb: vramGb,
-      costPerHr: price,
-      availability: avail,
-      selectionReason: `${hit?.name || targetId} (${vramGb ?? '?'} GB · US$ ${price.toFixed(2)}/h · disp. ${avail})`,
-    })
-  }
-
-  // Prioriza Blackwell (menor custo) quando tem disponibilidade >= MEDIUM ou igual à Ada;
-  // caso contrário ordena por maior disponibilidade primeiro, depois menor custo.
-  out.sort((a, b) => {
-    const aBlackwell = /4500|blackwell/i.test(a.gpuId)
-    const bBlackwell = /4500|blackwell/i.test(b.gpuId)
-    const avA = availabilityRank(a.availability)
-    const avB = availabilityRank(b.availability)
-    if (aBlackwell && !bBlackwell && avA >= 2) return -1
-    if (bBlackwell && !aBlackwell && avB >= 2) return 1
-    if (avB !== avA) return avB - avA
-    return a.costPerHr - b.costPerHr
+  const targetPreset = options.targetPreset ?? 'ltx-2.3-hq-a'
+  const effectiveMax = clampRunpodMaxUsdPerHour(options.maxCostPerHr ?? RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR)
+  const plan = planIntelligentRunpodGpuSelection({
+    workflowPreset: targetPreset,
+    pods: [],
+    gpuCatalog: catalog,
+    networkVolumes: [],
+    dataCenters: [],
+    maxUsdPerHour: effectiveMax,
+    strategy: options.strategy,
+    useNetworkVolume: false,
+    preferredCloud: options.preferredCloud ?? 'SECURE',
+    explicitGpuFilter:
+      options.allowedGpuIds && options.allowedGpuIds.length > 0 ? options.allowedGpuIds : null,
   })
 
-  return out
+  return plan.candidates.map((cand) => ({
+    gpuId: cand.gpuId,
+    displayName: cand.gpuDisplayName,
+    memoryGb: cand.vramGb,
+    costPerHr: cand.confirmedHourlyPriceUsd,
+    availability: cand.availability,
+    selectionReason: `${cand.gpuDisplayName} (${cand.vramGb ?? '?'} GB · US$ ${cand.confirmedHourlyPriceUsd.toFixed(2)}/h · disp. ${cand.availability} · score ${cand.score.toFixed(0)})`,
+  }))
 }
 
 /**
@@ -540,36 +523,39 @@ export function buildLtx23ExecDownloadCommand(
   const verified = assets.filter((a) => isVerifiedLtx23ModelUrl(a.url))
   const big = verified.filter((a) => a.expectedSizeBytes >= 10_000_000_000)
   const small = verified.filter((a) => a.expectedSizeBytes < 10_000_000_000)
+  const shortUrl = (u: string) => u.replace(/^https:\/\/huggingface\.co\//, '$U/')
   const makeChain = (list: Ltx23VerifiedModelAsset[]) =>
-    list.map((m) => `dl ${m.folder} ${m.filename} "${m.url}" ${minBytes(m.expectedSizeBytes)}`).join(' && ')
+    list.map((m) => `dl ${m.folder} ${m.filename} "${shortUrl(m.url)}" ${minBytes(m.expectedSizeBytes)}`).join('&&')
 
-  const stream1 = big.length > 0 ? `(${makeChain(big)}) & p1=$!;` : 'p1="";'
-  const stream2 = small.length > 0 ? `(${makeChain(small)}) & p2=$!;` : 'p2="";'
+  const stream1 = big.length > 0 ? `(${makeChain(big)})&p1=$!;` : 'p1="";'
+  const stream2 = small.length > 0 ? `(${makeChain(small)})&p2=$!;` : 'p2="";'
 
-  // Compacto para permanecer sempre muito abaixo do limite de 4096 bytes/arg do RunPod execPod
+  // Compacto (< 4096 bytes mesmo em base64 no execPod RunPod), com trava atômica contra downloads
+  // duplicados na mesma sessão e verificação de tamanho + cabeçalho safetensors antes do rename final.
   return [
-    `L=${LTX_2_3_BOOTSTRAP_LOG_PATH};`,
-    'echo "[ATLAS-LTX23] EXEC_DOWNLOAD_START $(date -Is)" > "$L";',
-    'M=""; for d in /workspace/runpod-slim/ComfyUI/models /workspace/ComfyUI/models /ComfyUI/models /opt/ComfyUI/models; do [ -d "$d" ] && M="$d" && break; done;',
-    '[ -z "$M" ] && echo "[ATLAS-LTX23] BOOTSTRAP_FAILED models_dir_not_found" >> "$L" && exit 1;',
-    'echo "[ATLAS-LTX23] MODELS_DIR=$M" >> "$L";',
-    'dl(){ mkdir -p "$M/$1"; f="$M/$1/$2"; mb="$4";',
-    'sz=$(stat -c%s "$f" 2>/dev/null || echo 0); [ "$sz" -ge "$mb" ] && echo "[ATLAS-LTX23] REUSED $1/$2" >> "$L" && return 0;',
-    'echo "[ATLAS-LTX23] DOWNLOADING $1/$2" >> "$L";',
-    'H=""; [ -n "$HF_TOKEN" ] && H="Authorization: Bearer $HF_TOKEN";',
-    'if command -v aria2c >/dev/null 2>&1; then',
-    'if [ -n "$H" ]; then aria2c -x 16 -s 16 -k 4M --file-allocation=none --console-log-level=warn --summary-interval=0 --header="$H" -d "$M/$1" -o "$2.part" "$3" >> "$L" 2>&1; else aria2c -x 16 -s 16 -k 4M --file-allocation=none --console-log-level=warn --summary-interval=0 -d "$M/$1" -o "$2.part" "$3" >> "$L" 2>&1; fi;',
+    `L=${LTX_2_3_BOOTSTRAP_LOG_PATH};U=https://huggingface.co;K=/tmp/atlas_ltx23_dl.lock;`,
+    'mkdir "$K" 2>/dev/null||{ echo "[ATLAS-LTX23] DOWNLOAD_ALREADY_RUNNING">>"$L";exit 0; };',
+    'trap \'rmdir "$K" 2>/dev/null||true\' EXIT;',
+    'echo "[ATLAS-LTX23] EXEC_DOWNLOAD_START $(date -Is)">"$L";',
+    'M="";for d in /workspace/runpod-slim/ComfyUI/models /workspace/ComfyUI/models /ComfyUI/models /opt/ComfyUI/models;do [ -d "$d" ]&&M="$d"&&break;done;',
+    '[ -z "$M" ]&&echo "[ATLAS-LTX23] BOOTSTRAP_FAILED models_dir_not_found">>"$L"&&exit 1;',
+    'chk(){ python3 -c "import os,struct,sys;p=sys.argv[1];f=open(p,\'rb\');n=struct.unpack(\'<Q\',f.read(8))[0];assert os.stat(p).st_size>=int(sys.argv[2]) and 2<=n<1e8 and f.read(1)==b\'{\'" "$1" "$2" 2>/dev/null; };',
+    'ok(){ sz=$(stat -c%s "$1" 2>/dev/null||echo 0);[ "$sz" -ge "$2" ]&&{ ! command -v python3 >/dev/null 2>&1||chk "$1" "$2"; }; };',
+    'A="-x16 -s16 -k4M --file-allocation=none --console-log-level=warn --summary-interval=0";',
+    'dl(){ mkdir -p "$M/$1";f="$M/$1/$2";mb="$4";',
+    'if ok "$f" "$mb";then echo "[ATLAS-LTX23] REUSED $1/$2 ($sz)">>"$L";return 0;fi;',
+    'echo "[ATLAS-LTX23] DOWNLOADING $1/$2">>"$L";H="";[ -n "$HF_TOKEN" ]&&H="Authorization: Bearer $HF_TOKEN";',
+    'if command -v aria2c >/dev/null 2>&1;then',
+    'if [ -n "$H" ];then aria2c $A --header="$H" -d "$M/$1" -o "$2.part" "$3">>"$L" 2>&1;else aria2c $A -d "$M/$1" -o "$2.part" "$3">>"$L" 2>&1;fi;',
     'else',
-    'if [ -n "$H" ]; then curl -fL --retry 3 --retry-delay 2 -sS -H "$H" "$3" -o "$f.part" >> "$L" 2>&1; else curl -fL --retry 3 --retry-delay 2 -sS "$3" -o "$f.part" >> "$L" 2>&1; fi;',
+    'if [ -n "$H" ];then curl -fL --retry 3 --retry-delay 2 -sS -H "$H" "$3" -o "$f.part">>"$L" 2>&1;else curl -fL --retry 3 --retry-delay 2 -sS "$3" -o "$f.part">>"$L" 2>&1;fi;',
     'fi;',
-    'sz=$(stat -c%s "$f.part" 2>/dev/null || echo 0);',
-    'if [ "$sz" -ge "$mb" ]; then mv -f "$f.part" "$f"; echo "[ATLAS-LTX23] VERIFIED $1/$2 ($sz)" >> "$L"; return 0; fi;',
-    'rm -f "$f.part"; echo "[ATLAS-LTX23] INTEGRITY_FAIL $1/$2 ($sz<$mb)" >> "$L"; return 1;',
-    '};',
+    'if ok "$f.part" "$mb";then mv -f "$f.part" "$f";echo "[ATLAS-LTX23] VERIFIED $1/$2 ($sz)">>"$L";return 0;fi;',
+    'rm -f "$f.part";echo "[ATLAS-LTX23] INTEGRITY_FAIL $1/$2 ($sz<$mb)">>"$L";return 1;};',
     stream1,
     stream2,
-    'r1=0; r2=0; [ -n "$p1" ] && { wait $p1; r1=$?; }; [ -n "$p2" ] && { wait $p2; r2=$?; };',
-    'if [ "$r1" -eq 0 ] && [ "$r2" -eq 0 ]; then echo "[ATLAS-LTX23] ALL_MODELS_READY" >> "$L"; else echo "[ATLAS-LTX23] BOOTSTRAP_FAILED r1=$r1 r2=$r2" >> "$L"; fi',
+    'r1=0;r2=0;[ -n "$p1" ]&&{ wait $p1;r1=$?; };[ -n "$p2" ]&&{ wait $p2;r2=$?; };',
+    'if [ "$r1" -eq 0 ]&&[ "$r2" -eq 0 ];then echo "[ATLAS-LTX23] ALL_MODELS_READY">>"$L";else echo "[ATLAS-LTX23] BOOTSTRAP_FAILED r1=$r1 r2=$r2">>"$L";fi',
   ].join(' ')
 }
 
@@ -646,18 +632,26 @@ export function rankCompatibleRunpodPodsForLipsync(
     const compat = assessLtxPodCompatibility(pod, options.catalog)
     if (!compat.canStart) continue
 
-    const vramGb = compat.vramGb ?? inferVramFromGpuName(pod.gpuType)
-    // HQ-A (1600x896) mede pico real de ~31,05 GiB VRAM; exige GPU validada >= 32 GB (Blackwell 32 GB / RTX 6000 Ada 48 GB).
-    // Original (1280x704) aceita GPUs compatíveis >= 16 GB.
-    const minVramGb = targetPreset === 'ltx-2.3-hq-a' ? 32 : 16
-    if (vramGb != null && vramGb < minVramGb) continue
-    if (targetPreset === 'ltx-2.3-hq-a' && !isAuthorizedLtx25GpuName(pod.gpuType)) continue
-    if (options.maxCostPerHr != null && pod.costPerHr != null && pod.costPerHr > options.maxCostPerHr) {
+    const catalogHit = options.catalog?.find(
+      (g) => g.id.toLowerCase() === (pod.gpuType ?? '').toLowerCase() || g.name.toLowerCase() === (pod.gpuType ?? '').toLowerCase(),
+    )
+    const hardware = resolveGpuHardwareProfile(
+      pod.gpuType,
+      catalogHit?.name ?? pod.gpuType,
+      catalogHit?.memoryGb ?? compat.vramGb ?? inferVramFromGpuName(pod.gpuType),
+    )
+    const vramGb = hardware.vramGb
+    // HQ-A (1600x896) exige mínimo obrigatório de 32 GB VRAM; Original (1280x704) exige >= 24 GB.
+    // Sem lista fixa de GPUs: qualquer GPU NVIDIA tecnicamente elegível é aceita dentro do teto de US$ 1,11/h.
+    const minVramGb = getWorkflowMinimumVramGb(targetPreset)
+    const tech = assessGpuTechnicalEligibility(hardware, { workflowPreset: targetPreset, minVramGb })
+    if (!tech.eligible) continue
+    const effectiveMaxUsd = clampRunpodMaxUsdPerHour(options.maxCostPerHr ?? RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR)
+    if (pod.costPerHr != null && pod.costPerHr > effectiveMaxUsd) {
       continue
     }
 
     const statusUpper = String(pod.status ?? '').toUpperCase()
-    const gpuBlob = `${pod.name} ${pod.gpuType ?? ''} ${pod.image ?? ''}`.toLowerCase()
     const reasons: string[] = []
     let score = 0
 
@@ -687,30 +681,39 @@ export function rankCompatibleRunpodPodsForLipsync(
       reasons.push('Pod preferencial informado')
     }
 
-    // Prioriza família Blackwell 32 GB (menor custo/h) e mantém RTX 6000 Ada 48 GB como alternativa imediata.
-    if (/rtx\s*pro\s*4500|blackwell/i.test(gpuBlob)) {
-      score += 75
-      reasons.push('GPU primária RTX PRO 4500 Blackwell (32 GB)')
-    } else if (/rtx\s*6000\s*ada/i.test(gpuBlob)) {
-      score += 55
-      reasons.push('GPU alternativa autorizada RTX 6000 Ada (48 GB)')
-    } else if (/l40s\b/i.test(gpuBlob)) {
-      score += 45
-      reasons.push('GPU alternativa L40S (48 GB)')
-    } else if (/l40\b|a100|h100|a6000/i.test(gpuBlob)) {
-      score += 35
-      reasons.push(`GPU compatível (${pod.gpuType ?? 'n/d'})`)
+    // Classificação inteligente por desempenho arquitetural, FP8 nativo, banda e folga de VRAM (>= 48 GB preferencial)
+    if (hardware.computeTier === 'flagship') {
+      score += 62
+      reasons.push(`GPU alto desempenho (${pod.gpuType ?? 'flagship'})`)
+    } else if (hardware.computeTier === 'high') {
+      score += 52
+      reasons.push(`GPU alto desempenho (${pod.gpuType ?? 'high'})`)
+    } else if (hardware.computeTier === 'mid') {
+      score += 30
+      reasons.push(`GPU compatível (${pod.gpuType ?? 'mid'})`)
+    } else if (hardware.computeTier === 'unknown') {
+      score += 24
+      reasons.push(`GPU nova sujeita a validação técnica (${pod.gpuType ?? 'n/d'})`)
+    }
+    if (hardware.supportsFp8Native === true) {
+      score += 18
+    }
+    if (hardware.memoryBandwidthGbSec != null) {
+      if (hardware.memoryBandwidthGbSec >= 900) score += 16
+      else if (hardware.memoryBandwidthGbSec >= 800) score += 12
+      else if (hardware.memoryBandwidthGbSec >= 650) score += 6
     }
 
     if (vramGb != null) {
-      if (vramGb >= 48) score += 28
-      else if (vramGb >= 32) score += 24
-      else if (vramGb >= 24) score += 16
+      if (vramGb >= 80) score += 34
+      else if (vramGb >= 48) score += 30
+      else if (vramGb >= 32) score += 20
+      else if (vramGb >= 24) score += 12
       reasons.push(`VRAM ${vramGb} GB`)
     }
 
     if (pod.costPerHr != null && pod.costPerHr > 0) {
-      score += Math.max(0, Math.round((2.5 - pod.costPerHr) * 20))
+      score += Math.max(0, Math.round((effectiveMaxUsd - pod.costPerHr) * 18))
       reasons.push(`US$ ${pod.costPerHr.toFixed(2)}/h`)
     }
 

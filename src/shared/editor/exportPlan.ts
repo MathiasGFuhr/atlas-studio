@@ -5,6 +5,7 @@ import {
   clipDuration,
   isEffectClip,
   isMotionTextClip,
+  isPlaceholderClip,
   isTextClip,
   timelineDuration,
   MIN_CLIP_DURATION,
@@ -188,7 +189,7 @@ export function buildEditorExportPlan(input: {
   const trackById = new Map(timeline.tracks.map((track) => [track.id, track]))
   const ordered = [...timeline.clips].sort((a, b) => a.start - b.start)
   for (const clip of ordered) {
-    if (isEffectClip(clip) || isTextClip(clip)) continue
+    if (isEffectClip(clip) || isTextClip(clip) || isPlaceholderClip(clip)) continue
     const asset = assets[clip.assetId]
     if (!asset || !trackById.has(clip.trackId)) continue
     addInput(clip, asset)

@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Monitor, Bot, Save, LogOut, Link as LinkIcon, RefreshCw, User, Sparkles, LogIn, LayoutGrid, ExternalLink, Compass, Clapperboard, Image as ImageIcon } from 'lucide-react'
-import type { AntigravityStatus, AppSettings } from '@shared/types'
+import type { AntigravityStatus, AppSettings, ClaudeProviderStatus } from '@shared/types'
 import { DEFAULT_AI_STUDIO_IMAGE_MODEL } from '@shared/aiStudio/flowImageModels'
 import { PageHeader } from '../components/PageHeader'
 import { PageShell } from '../components/PageShell'
@@ -19,6 +19,7 @@ import { useToast } from '../components/Toast'
 import type { CodexAuth } from '../hooks/useCodexAuth'
 import { notifySettingsChanged } from '../lib/settingsEvents'
 import { AgentIntegrationModels } from '../components/settings/AgentIntegrationModels'
+import { ClaudeSettingsCard } from '../components/settings/ClaudeSettingsCard'
 import { ComfySettingsCard } from '../components/settings/ComfySettingsCard'
 import { useAgentModels } from '../hooks/useAgentModels'
 import { cn } from '../lib/utils'
@@ -41,6 +42,7 @@ export function SettingsPage({
   const [confirmAtlasLogout, setConfirmAtlasLogout] = useState(false)
   const [testing, setTesting] = useState(false)
   const [antigravity, setAntigravity] = useState<AntigravityStatus | null>(null)
+  const [claudeStatus, setClaudeStatus] = useState<ClaudeProviderStatus | null>(null)
   const [testingAgy, setTestingAgy] = useState(false)
   const [agyLinkOpen, setAgyLinkOpen] = useState(false)
   const [confirmAgyLogout, setConfirmAgyLogout] = useState(false)
@@ -61,12 +63,14 @@ export function SettingsPage({
 
   useEffect(() => {
     void (async () => {
-      const [s, agy] = await Promise.all([
+      const [s, agy, claude] = await Promise.all([
         api.settings.get(),
         api.antigravity.status().catch(() => null),
+        api.claude?.status ? api.claude.status().catch(() => null) : Promise.resolve(null),
       ])
       setSettings(s)
       setAntigravity(agy)
+      setClaudeStatus(claude)
     })().catch((error) => pushError(error, 'Não foi possível carregar as configurações.'))
   }, [api, pushError])
 
@@ -96,6 +100,13 @@ export function SettingsPage({
   useEffect(() => {
     return api.antigravity.onAuthStateChanged((next) => {
       setAntigravity(next)
+    })
+  }, [api])
+
+  useEffect(() => {
+    if (!api.claude?.onAuthStateChanged) return
+    return api.claude.onAuthStateChanged((next) => {
+      setClaudeStatus(next)
     })
   }, [api])
 
@@ -247,7 +258,7 @@ export function SettingsPage({
         subtitle="Ajuste o sistema para o seu fluxo de trabalho."
       />
 
-      <div data-tour="page-actions" className="mb-6 grid grid-cols-1 gap-4 md:grid-cols-3">
+      <div data-tour="page-actions" className="mb-6 grid grid-cols-1 gap-4 md:grid-cols-4">
         <StatusMini
           icon={Bot}
           title="Codex"
@@ -269,6 +280,24 @@ export function SettingsPage({
                   : '—'
           }
           ok={Boolean(antigravity?.connected)}
+        />
+        <StatusMini
+          icon={Clapperboard}
+          title="Claude"
+          value={
+            claudeStatus?.connected
+              ? claudeStatus.activeModality === 'anthropic_api'
+                ? 'Pronto (API)'
+                : 'Pronto (CLI)'
+              : claudeStatus?.authState === 'authenticating'
+                ? 'Autenticando...'
+                : claudeStatus?.authState === 'not_found'
+                  ? 'Não instalado'
+                  : claudeStatus?.authState === 'not_authenticated'
+                    ? 'Sem login'
+                    : '—'
+          }
+          ok={Boolean(claudeStatus?.connected)}
         />
         <StatusMini icon={Monitor} title="Sistema" value="Estável" ok />
       </div>
@@ -635,6 +664,38 @@ export function SettingsPage({
           </div>
         </SettingsCard>
 
+        <ClaudeSettingsCard
+          settings={settings}
+          status={claudeStatus}
+          modelSnapshot={agentModels.bundle.claude}
+          modelLoading={agentModels.loading.claude}
+          modelRefreshing={agentModels.refreshing === 'claude' || agentModels.refreshing === 'all'}
+          highlight={aiHighlight}
+          onStatusChange={setClaudeStatus}
+          onSettingsChange={(next) => {
+            setSettings(next)
+            onSettingsSaved?.(next)
+          }}
+          onRefreshModels={() => void agentModels.refresh('claude')}
+          onModelChange={(model) => {
+            void agentModels.setDefaultModel('claude', model).then((snapshot) => {
+              setSettings((current) =>
+                current
+                  ? { ...current, defaultClaudeModel: snapshot.currentModel || model }
+                  : current,
+              )
+            })
+          }}
+          onEffortChange={(effort) => {
+            void agentModels.setReasoningEffort('claude', effort).then((snapshot) => {
+              setSettings((current) =>
+                current
+                  ? { ...current, defaultClaudeEffort: snapshot.currentReasoningEffort || effort }
+                  : current,
+              )
+            })
+          }}
+        />
       </div>
 
       <SettingsSectionHeading

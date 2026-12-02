@@ -356,6 +356,18 @@ const SCHEMA_STEPS: SchemaStep[] = [
     backup: true,
     up: applyEditorAiOriginalSnapshotAndManualEdits,
   },
+  {
+    version: 72,
+    name: 'runpod-gpu-metrics-and-validation',
+    backup: true,
+    up: applyRunpodGpuMetricsAndValidation,
+  },
+  {
+    version: 73,
+    name: 'ai-studio-comfy-scene-batches',
+    backup: true,
+    up: applyAiStudioComfySceneBatches,
+  },
 ]
 
 /** Versão lógica do schema: sempre o último passo de SCHEMA_STEPS. */
@@ -2446,5 +2458,68 @@ function applyEditorAiOriginalSnapshotAndManualEdits(database: AppDatabase): Sch
   ensureColumn(database, 'editor_projects', 'ai_original_assembled_at', 'TEXT')
   ensureColumn(database, 'editor_projects', 'ai_last_assembled_hash', 'TEXT')
   ensureColumn(database, 'editor_projects', 'has_manual_edits', 'INTEGER NOT NULL DEFAULT 0')
+  return { historyCreated: 0, musicCreated: 0 }
+}
+
+/**
+ * Migração v72 (Aditiva, backup: true):
+ * Cria a tabela `runpod_gpu_metrics` para registrar histórico real de validação técnica,
+ * provisionamento, renderização, VRAM e custo por cena concluída por modelo de GPU e preset,
+ * aprimorando progressivamente a classificação inteligente sem inventar benchmarks.
+ */
+function applyRunpodGpuMetricsAndValidation(database: AppDatabase): SchemaStepResult {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS runpod_gpu_metrics (
+      id TEXT PRIMARY KEY,
+      gpu_id TEXT NOT NULL,
+      gpu_name TEXT,
+      workflow_preset TEXT NOT NULL,
+      data_center_id TEXT,
+      storage_mode TEXT NOT NULL DEFAULT 'ephemeral_other_dc',
+      vram_total_gb REAL,
+      peak_vram_used_gb REAL,
+      cuda_version TEXT,
+      driver_version TEXT,
+      compute_capability TEXT,
+      comfyui_version TEXT,
+      pytorch_version TEXT,
+      cost_per_hr REAL,
+      provisioning_sec REAL,
+      download_sec REAL,
+      render_sec REAL,
+      scene_duration_sec REAL,
+      real_scene_cost_usd REAL,
+      outcome TEXT NOT NULL,
+      detail TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_runpod_gpu_metrics_gpu_preset
+      ON runpod_gpu_metrics(gpu_id, workflow_preset, created_at DESC);
+  `)
+  return { historyCreated: 0, musicCreated: 0 }
+}
+
+/**
+ * Migração v73 (Aditiva, backup: true):
+ * Cria a tabela `ai_studio_comfy_scene_batches` para persistir o estado individual de cada cena
+ * na fila de concorrência controlada do ComfyUI (`queued`, `preparing`, `generating`, `importing`,
+ * `completed`, `failed`, `paused`, `cancelled`), permitindo restauração ao recarregar/voltar à tela.
+ */
+function applyAiStudioComfySceneBatches(database: AppDatabase): SchemaStepResult {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS ai_studio_comfy_scene_batches (
+      batch_id TEXT PRIMARY KEY,
+      owner_user_id TEXT NOT NULL DEFAULT 'local_default',
+      project_id TEXT NOT NULL,
+      run_id TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'queued',
+      payload_json TEXT NOT NULL,
+      started_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      finished_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_studio_comfy_scene_batches_run
+      ON ai_studio_comfy_scene_batches(run_id, updated_at DESC);
+  `)
   return { historyCreated: 0, musicCreated: 0 }
 }

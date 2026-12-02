@@ -16,9 +16,14 @@ import {
   INTEGRATION_CREDENTIAL_STATUS_LABELS,
 } from '@shared/comfy'
 import { buildLtx23RunpodStartCommand } from '@shared/ltx25Provisioning'
+import {
+  clampRunpodMaxUsdPerHour,
+  type RunpodSelectionStrategy,
+} from '@shared/runpodGpuSelection'
 import { Button } from '../Button'
 import { Card } from '../Card'
 import { Input } from '../Input'
+import { RunpodGpuSelectionPanel } from './RunpodGpuSelectionPanel'
 import { getAtlasApi } from '../../lib/api'
 import { useToast } from '../Toast'
 import { useComfyQueue } from '../../hooks/useComfyQueue'
@@ -50,6 +55,10 @@ export function ComfySettingsCard() {
   const [trimToAudio, setTrimToAudio] = useState(DEFAULT_COMFY_CONFIG.trimToAudio)
   const [useNetworkVolume, setUseNetworkVolume] = useState(DEFAULT_COMFY_CONFIG.runpodUseNetworkVolume)
   const [networkVolumeName, setNetworkVolumeName] = useState(DEFAULT_COMFY_CONFIG.runpodNetworkVolumeName)
+  const [maxUsdPerHour, setMaxUsdPerHour] = useState(String(DEFAULT_COMFY_CONFIG.runpodMaxUsdPerHour))
+  const [selectionStrategy, setSelectionStrategy] = useState<RunpodSelectionStrategy>(
+    DEFAULT_COMFY_CONFIG.runpodSelectionStrategy,
+  )
   const [connection, setConnection] = useState<ComfyConnectionInfo | null>(null)
   const [credStatus, setCredStatus] = useState<ComfyCredentialsValidationReport | null>(null)
   const [validatingCreds, setValidatingCreds] = useState(false)
@@ -66,6 +75,8 @@ export function ComfySettingsCard() {
     setTrimToAudio(next.trimToAudio)
     setUseNetworkVolume(next.runpodUseNetworkVolume)
     setNetworkVolumeName(next.runpodNetworkVolumeName)
+    setMaxUsdPerHour(String(next.runpodMaxUsdPerHour))
+    setSelectionStrategy(next.runpodSelectionStrategy)
   }
 
   const refreshCredentials = useCallback(async () => {
@@ -90,13 +101,17 @@ export function ComfySettingsCard() {
     })
   }, [api, refreshCredentials])
 
+  const parsedMaxUsdPerHour = clampRunpodMaxUsdPerHour(Number(maxUsdPerHour.replace(',', '.')))
+
   const dirty =
     baseUrl.trim() !== config.baseUrl ||
     Number(queueSize) !== config.queueSize ||
     Number(padding) !== config.durationPadding ||
     trimToAudio !== config.trimToAudio ||
     useNetworkVolume !== config.runpodUseNetworkVolume ||
-    networkVolumeName.trim() !== config.runpodNetworkVolumeName
+    networkVolumeName.trim() !== config.runpodNetworkVolumeName ||
+    parsedMaxUsdPerHour !== config.runpodMaxUsdPerHour ||
+    selectionStrategy !== config.runpodSelectionStrategy
 
   async function save(): Promise<ComfyConfig | null> {
     try {
@@ -107,6 +122,8 @@ export function ComfySettingsCard() {
         trimToAudio,
         runpodUseNetworkVolume: useNetworkVolume,
         runpodNetworkVolumeName: networkVolumeName.trim() || DEFAULT_COMFY_CONFIG.runpodNetworkVolumeName,
+        runpodMaxUsdPerHour: parsedMaxUsdPerHour,
+        runpodSelectionStrategy: selectionStrategy,
         ...(runpodApiKey.trim() ? { runpodApiKey: runpodApiKey.trim() } : {}),
         ...(comfyAuthToken.trim() ? { comfyAuthToken: comfyAuthToken.trim() } : {}),
         ...(hfToken.trim() ? { hfToken: hfToken.trim() } : {}),
@@ -388,6 +405,18 @@ export function ComfySettingsCard() {
             />
           ) : null}
         </div>
+
+        {/* Seleção Inteligente de GPU RunPod (teto ≤ US$ 1,11/h, prioridades 1→2→3, progresso real) */}
+        <RunpodGpuSelectionPanel
+          mode="settings"
+          workflowPreset={config.workflowPreset === 'ltx-2.3' ? 'ltx-2.3' : 'ltx-2.3-hq-a'}
+          maxUsdPerHourValue={maxUsdPerHour}
+          onMaxUsdPerHourChange={setMaxUsdPerHour}
+          strategyValue={selectionStrategy}
+          onStrategyChange={setSelectionStrategy}
+          useNetworkVolumeValue={useNetworkVolume}
+          preferredStorageNameValue={networkVolumeName}
+        />
 
         <div className="grid grid-cols-2 gap-3">
           <Input

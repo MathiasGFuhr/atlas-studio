@@ -27,10 +27,15 @@ import {
   clipEnd,
   isEffectClip,
   isMotionTextClip,
+  isPlaceholderClip,
   isTextClip,
   sourceTimeAt,
   timelineDuration,
 } from '@shared/editor/timelineOps'
+import {
+  EDITOR_SCENE_SLOT_STATUS_LABELS,
+  resolveEffectiveClipSlotStatus,
+} from '@shared/editor/progressiveEdit'
 import { watermarkCssPosition } from '@shared/editor/watermark'
 import type { PlaybackStore } from '../../lib/editor/playbackStore'
 import { assetPlaybackUrl } from '../../lib/editor/editorMedia'
@@ -411,6 +416,85 @@ const FrameOverlaysLayer = memo(function FrameOverlaysLayer({
         />
       ))}
     </>
+  )
+})
+
+function activePlaceholderClipAt(
+  timeline: EditorTimeline,
+  assets: Map<string, EditorAsset>,
+  time: number,
+): EditorClip | null {
+  const visibleVideoIds = new Set(
+    timeline.tracks.filter((t) => t.kind === 'video' && !t.hidden).map((t) => t.id),
+  )
+  let foundPlaceholder: EditorClip | null = null
+  for (const clip of timeline.clips) {
+    if (clip.role !== 'media' || !visibleVideoIds.has(clip.trackId)) continue
+    if (!(clip.start <= time && time < clipEnd(clip))) continue
+    if (isPlaceholderClip(clip)) {
+      foundPlaceholder = clip
+    } else if (assets.has(clip.assetId)) {
+      // Existe mídia real cobrindo este instante na composição -> não mostrar slate de espaço reservado
+      return null
+    }
+  }
+  return foundPlaceholder
+}
+
+const PlaceholderSlateLayer = memo(function PlaceholderSlateLayer({
+  timeline,
+  assets,
+  store,
+}: {
+  timeline: EditorTimeline
+  assets: Map<string, EditorAsset>
+  store: PlaybackStore
+}) {
+  const timelineRef = useRef(timeline)
+  timelineRef.current = timeline
+  const assetsRef = useRef(assets)
+  assetsRef.current = assets
+  const activeId = useSyncExternalStore(
+    store.subscribe,
+    () => activePlaceholderClipAt(timelineRef.current, assetsRef.current, store.getTime())?.id ?? '',
+  )
+  const clip = useMemo(
+    () => (activeId ? timeline.clips.find((c) => c.id === activeId) ?? null : null),
+    [activeId, timeline.clips],
+  )
+  if (!clip?.aiSlot) return null
+  const status = resolveEffectiveClipSlotStatus(clip) ?? clip.aiSlot.slotStatus
+  const statusLabel = EDITOR_SCENE_SLOT_STATUS_LABELS[status]
+  return (
+    <div
+      data-testid="editor-placeholder-slate"
+      className="pointer-events-none absolute inset-0 z-[4] flex flex-col items-center justify-center bg-[#0d1218]/92 px-6 text-center"
+    >
+      <div className="rounded-xl border border-border bg-card/90 px-5 py-4 shadow-lg backdrop-blur-sm">
+        <div className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#d8b46e]">
+          Montagem Progressiva · Espaço Reservado
+        </div>
+        <div className="mt-1.5 font-serif text-xl text-text">
+          Cena {clip.aiSlot.sceneId}
+          {clip.aiSlot.musicalSection ? ` · ${clip.aiSlot.musicalSection}` : ''}
+        </div>
+        <div className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-border-strong bg-elevated px-3 py-1 text-[11px] font-medium text-muted">
+          <span
+            className={`h-1.5 w-1.5 rounded-full ${
+              status === 'processing'
+                ? 'animate-pulse bg-accent'
+                : status === 'needs_correction'
+                  ? 'bg-danger'
+                  : 'bg-muted-2'
+            }`}
+          />
+          {statusLabel}
+        </div>
+        <div className="mt-2 text-[11px] text-muted-2">
+          O áudio master segue sincronizado; o vídeo entrará automaticamente neste trecho assim que concluir.
+        </div>
+      </div>
+    </div>
   )
 })
 
@@ -840,6 +924,7 @@ export const PreviewPlayer = forwardRef<
             Arraste vídeos, músicas ou títulos da biblioteca para a timeline para começar.
           </div>
         ) : null}
+        <PlaceholderSlateLayer timeline={timeline} assets={assets} store={store} />
         <FrameOverlaysLayer timeline={timeline} store={store} disabled={compareMode} />
         <TextOverlayLayer
           timeline={timeline}

@@ -1,6 +1,10 @@
+import type { ClaudeCliHelpFlags } from './claude'
+import { formatEffortLabel } from './resolveRunConfig'
+import type { AgentReasoningEffort } from './types'
+
 export type AgentModality = 'text' | 'image' | 'audio' | 'video'
 
-export type AgentMediaDelivery = 'workspace-files' | 'image-flag' | 'none'
+export type AgentMediaDelivery = 'workspace-files' | 'image-flag' | 'api-vision' | 'none'
 
 export interface AgentCapabilities {
   supportsText: boolean
@@ -92,18 +96,60 @@ export function extractModelModalities(entry: Record<string, unknown>): AgentMod
 }
 
 /**
+ * Extrai flags reais do `claude --help` (MCP, esforço de raciocínio, aliases de modelo, modo bare,
+ * limites de orçamento e streaming JSON) sem presumir capacidades ausentes.
+ */
+export function parseClaudeCliCapabilities(helpText: string): ClaudeCliHelpFlags {
+  const text = String(helpText || '')
+  const effortBlock = text.match(/--effort[\s\S]{0,220}?\(([^)]+)\)/i)?.[1] ?? ''
+  const rawLevels = effortBlock
+    .split(/[,\s|/]+/)
+    .map((token) => token.trim().toLowerCase())
+    .filter((token) => /^(minimal|low|medium|high|xhigh|max)$/.test(token))
+  const seenEfforts = new Set<string>()
+  const effortLevels: AgentReasoningEffort[] = []
+  for (const level of rawLevels) {
+    if (seenEfforts.has(level)) continue
+    seenEfforts.add(level)
+    effortLevels.push({ id: level, label: formatEffortLabel(level) })
+  }
+
+  const modelBlock = text.match(/--model[\s\S]{0,240}?\(e\.g\.([^)]+)\)/i)?.[1] ?? ''
+  const modelAliases = [...modelBlock.matchAll(/['"]([a-z0-9._-]+)['"]/gi)]
+    .map((m) => m[1]!.toLowerCase())
+    .filter((v, idx, arr) => arr.indexOf(v) === idx)
+
+  return {
+    addDir: /--add-dir\b/i.test(text),
+    mcpConfig: /--mcp-config\b/i.test(text),
+    allowedTools: /--allowed-?tools\b/i.test(text),
+    disallowedTools: /--disallowed-?tools\b/i.test(text),
+    streamJson: /--output-format[\s\S]{0,160}stream-json/i.test(text) || /stream-json/i.test(text),
+    jsonSchema: /--json-schema\b/i.test(text),
+    bareMode: /--bare\b/i.test(text),
+    maxBudgetUsd: /--max-budget-usd\b/i.test(text),
+    effortLevels,
+    modelAliases,
+  }
+}
+
+/**
  * Capacidades reais, sem fingir visão de vídeo.
  *
  * Antigravity/agy: docs oficiais aceitam imagem e vídeo no prompt interativo;
  * no modo headless a entrega é `--add-dir` + caminho no prompt — não há `--video`.
  * Codex: `--image` é documentado; vídeo só conta se o catálogo listar a modalidade.
+ * Claude: suporta texto e imagens (via Anthropic Messages API ou arquivos locais com `--add-dir` no CLI);
+ * não presume ingestão nativa de vídeo MP4 ou áudio bruto — vídeos entram via frames, contact sheets e métricas.
  */
 export function resolveAgentCapabilities(input: {
-  provider: 'codex' | 'antigravity'
+  provider: 'codex' | 'antigravity' | 'claude'
   modelId?: string | null
   modalities?: AgentModality[] | null
-  cli: CliCapabilityFlags
+  cli?: CliCapabilityFlags
+  claudeModality?: 'claude_cli' | 'anthropic_api' | 'none'
 }): AgentCapabilities {
+  const cli: CliCapabilityFlags = input.cli ?? { addDir: false, imageFlag: false }
   const evidence: string[] = []
   const modalities = input.modalities?.length ? [...new Set(input.modalities)] : null
   const has = (modality: AgentModality) => Boolean(modalities?.includes(modality))
@@ -121,19 +167,19 @@ export function resolveAgentCapabilities(input: {
     evidence.push(`Catálogo do modelo declara modalidades: ${modalities.join(', ')}.`)
   }
 
-  if (input.cli.imageFlag) {
+  if (cli.imageFlag) {
     mediaDelivery = 'image-flag'
     if (!known) supportsImages = true
     evidence.push('O CLI expõe a flag `--image` para anexar imagens.')
   }
 
-  if (input.cli.addDir) {
+  if (cli.addDir) {
     mediaDelivery = 'workspace-files'
     evidence.push('O CLI expõe `--add-dir`, então o agente pode ler arquivos locais do workspace.')
   }
 
   if (input.provider === 'antigravity') {
-    if (input.cli.addDir && !known) {
+    if (cli.addDir && !known) {
       // Stack Gemini do Antigravity: mídia entra como arquivo no workspace, não como flag nativa.
       supportsImages = true
       supportsAudio = true
@@ -141,12 +187,12 @@ export function resolveAgentCapabilities(input: {
       evidence.push(
         'Antigravity documenta anexos de imagem (PNG/JPEG/WebP/…) e vídeo (MP4/MOV/WebM/AVI). No modo print, o arquivo é referenciado no prompt com `--add-dir`.',
       )
-    } else if (!input.cli.addDir && !known) {
+    } else if (!cli.addDir && !known) {
       evidence.push(
         'Help do `agy` não listou `--add-dir`; sem evidência de como entregar o arquivo de vídeo em modo headless.',
       )
     }
-    if (known && !supportsVideo && input.cli.addDir) {
+    if (known && !supportsVideo && cli.addDir) {
       evidence.push('O modelo atual não lista vídeo nas modalidades. Fallback: frames + áudio + transcrição.')
     }
   }
@@ -155,9 +201,39 @@ export function resolveAgentCapabilities(input: {
     if (!known) {
       supportsVideo = false
       supportsAudio = false
-      if (!input.cli.imageFlag) supportsImages = false
+      if (!cli.imageFlag) supportsImages = false
       evidence.push(
         'Codex CLI documenta `--image`. Não há evidência oficial de ingestão nativa de vídeo neste app; não assumir que o modelo “assiste” ao MP4.',
+      )
+    }
+  }
+
+  if (input.provider === 'claude') {
+    if (!known) {
+      supportsVideo = false
+      supportsAudio = false
+      if (input.claudeModality === 'anthropic_api') {
+        supportsImages = true
+        mediaDelivery = 'api-vision'
+        evidence.push(
+          'Anthropic Messages API suporta visão nativa de imagens (JPEG/PNG/WebP/GIF). Vídeos e áudio são entregues via frames, contact sheets e métricas locais do Atlas Editor MCP.',
+        )
+      } else if (cli.addDir) {
+        supportsImages = true
+        mediaDelivery = 'workspace-files'
+        evidence.push(
+          'Claude Code CLI com `--add-dir` inspeciona imagens e contact sheets locais autorizadas. Não presume ingestão nativa de vídeo MP4 ou WAV bruto.',
+        )
+      } else {
+        supportsImages = false
+        mediaDelivery = 'none'
+        evidence.push(
+          'Claude sem API ativa nem `--add-dir` detectado: operando em fallback textual com métricas estruturadas.',
+        )
+      }
+    } else if (!supportsVideo) {
+      evidence.push(
+        'Claude não declara ingestão nativa de vídeo MP4; inspeção audiovisual usa frames, contact sheets e métricas locais do Atlas.',
       )
     }
   }

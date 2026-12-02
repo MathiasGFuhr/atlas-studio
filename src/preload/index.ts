@@ -13,6 +13,9 @@ import type {
   AnalyzeQuickPromptResult,
   AntigravityLoginStartResult,
   AntigravityStatus,
+  ClaudeIntegrationMode,
+  ClaudeLoginStartResult,
+  ClaudeProviderStatus,
   Channel,
   ChannelPrompt,
   SelectFolderOptions,
@@ -129,6 +132,12 @@ import type {
   RunpodStopPodRequest,
   RunpodStopPodResult,
 } from '../shared/runpod'
+import type { LtxPresetRuntimeId } from '../shared/aiStudio/ltx23Provisioning'
+import type {
+  RunpodGpuSelectionLiveState,
+  RunpodSelectionPlan,
+  RunpodSelectionStrategy,
+} from '../shared/runpodGpuSelection'
 import type {
   ComfyConnectConfirmRequest,
   ComfyConnectConfirmResult,
@@ -334,6 +343,26 @@ const api = {
       ipcRenderer.on(IPC.antigravity.authStateChanged, listener)
       return () => {
         ipcRenderer.removeListener(IPC.antigravity.authStateChanged, listener)
+      }
+    },
+  },
+  claude: {
+    status: () => ipcRenderer.invoke(IPC.claude.status) as Promise<ClaudeProviderStatus>,
+    healthCheck: () => ipcRenderer.invoke(IPC.claude.healthCheck) as Promise<ClaudeProviderStatus>,
+    loginStart: () =>
+      ipcRenderer.invoke(IPC.claude.loginStart) as Promise<ClaudeLoginStartResult>,
+    loginCancel: () => ipcRenderer.invoke(IPC.claude.loginCancel) as Promise<void>,
+    logout: () => ipcRenderer.invoke(IPC.claude.logout) as Promise<ClaudeProviderStatus>,
+    saveApiKey: (apiKey: string) =>
+      ipcRenderer.invoke(IPC.claude.saveApiKey, apiKey) as Promise<ClaudeProviderStatus>,
+    clearApiKey: () => ipcRenderer.invoke(IPC.claude.clearApiKey) as Promise<ClaudeProviderStatus>,
+    setIntegrationMode: (mode: ClaudeIntegrationMode) =>
+      ipcRenderer.invoke(IPC.claude.setIntegrationMode, mode) as Promise<ClaudeProviderStatus>,
+    onAuthStateChanged: (callback: (status: ClaudeProviderStatus) => void) => {
+      const listener = (_: Electron.IpcRendererEvent, data: ClaudeProviderStatus) => callback(data)
+      ipcRenderer.on(IPC.claude.authStateChanged, listener)
+      return () => {
+        ipcRenderer.removeListener(IPC.claude.authStateChanged, listener)
       }
     },
   },
@@ -768,6 +797,27 @@ const api = {
       ipcRenderer.invoke(IPC.comfy.getRunpodStatus, options) as Promise<RunpodInfraStatus>,
     getCachedRunpodStatus: () =>
       ipcRenderer.invoke(IPC.comfy.getCachedRunpodStatus) as Promise<RunpodInfraStatus | null>,
+    getRunpodGpuSelectionState: () =>
+      ipcRenderer.invoke(IPC.comfy.getRunpodGpuSelectionState) as Promise<RunpodGpuSelectionLiveState>,
+    previewRunpodGpuSelection: (options?: {
+      targetPreset?: LtxPresetRuntimeId
+      useNetworkVolume?: boolean
+      preferredStorageName?: string
+      maxUsdPerHour?: number
+      strategy?: RunpodSelectionStrategy
+      sceneCountEstimate?: number
+    }) =>
+      ipcRenderer.invoke(IPC.comfy.previewRunpodGpuSelection, options) as Promise<{
+        runpodApiKeyAvailable: boolean
+        plan: RunpodSelectionPlan | null
+        liveState: RunpodGpuSelectionLiveState
+        error?: string
+      }>,
+    onRunpodGpuSelectionUpdated: (callback: (state: RunpodGpuSelectionLiveState) => void) => {
+      const listener = (_e: Electron.IpcRendererEvent, state: RunpodGpuSelectionLiveState) => callback(state)
+      ipcRenderer.on(IPC.comfy.runpodGpuSelectionUpdated, listener)
+      return () => ipcRenderer.removeListener(IPC.comfy.runpodGpuSelectionUpdated, listener)
+    },
     previewRunpodStart: (podId: string) =>
       ipcRenderer.invoke(IPC.comfy.previewRunpodStart, podId) as Promise<RunpodStartPreview>,
     startRunpodPod: (request: RunpodStartPodRequest) =>
@@ -1530,6 +1580,12 @@ const api = {
       flowVideoResolution?: string | null
       autonomyLevel?: 'step_by_step' | 'concept_and_refs' | 'autonomous_bounded'
       finalizationMode?: 'auto_export' | 'review_before_export'
+      editingDirectorProvider?: 'claude' | 'codex' | 'antigravity' | 'manual'
+      editingDirectorAutonomyMode?:
+        | 'manual'
+        | 'assisted'
+        | 'autonomous_direction'
+        | 'full_creative_director'
     }) => ipcRenderer.invoke(IPC.aiStudio.updateRunSettings, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
     reviewMemory: (input: {
       runId: string

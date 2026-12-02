@@ -26,6 +26,9 @@ import type { RunpodStartPodRequest, RunpodStopPodRequest } from '../../shared/r
 import type { ComfyConnectConfirmRequest } from '../../shared/comfyConnect'
 import type { ComfyGpuRecoveryConfirmRequest } from '../../shared/comfyGpuRecovery'
 import type { LtxEnvironmentPlan } from '../../shared/ltxEnvironment'
+import type { LtxPresetRuntimeId } from '../../shared/aiStudio/ltx23Provisioning'
+import type { RunpodSelectionStrategy } from '../../shared/runpodGpuSelection'
+import { defaultRunpodGpuTelemetryStore } from '../services/aiStudio/RunpodGpuTelemetryStore'
 import {
   comfyQueueService,
   confirmComfyConnect,
@@ -36,8 +39,10 @@ import {
   getLtxEnvPlan,
   getLtxEnvironmentStatus,
   getCachedRunpodInfraStatus,
+  getRunpodGpuSelectionLiveState,
   getRunpodInfraStatus,
   getRunpodPodLifecycle,
+  previewRunpodGpuSelection,
   importComfyWorkflow,
   latestComfyView,
   listComfyViews,
@@ -156,6 +161,8 @@ import type { ShortsProjectListFilters } from '../../shared/shortsProject'
 import { taskRepository } from '../repositories/taskRepository'
 import { logger } from '../services/logging/logger'
 import type { AntigravityService } from '../services/antigravity/AntigravityService'
+import { ClaudeService } from '../services/claude/ClaudeService'
+import type { ClaudeIntegrationMode } from '../../shared/agents/claude'
 import type { AutoCutPreset, MusicSegment, MusicCutMode } from '../../shared/musicAnalysis'
 import type { MusicAdviseRequest } from '../../shared/audio/audioCutAdvisor'
 import type { AudioExportFormat, Mp3Bitrate } from '../../shared/audio/audioExport'
@@ -213,6 +220,7 @@ export function registerIpcHandlers(deps: {
   codexService: CodexService
   runtimeManager: CodexRuntimeManager
   antigravityService: AntigravityService
+  claudeService?: ClaudeService
   chatService: ChatService
   agentModelCatalog: AgentModelCatalog
   getMainWindow: () => BrowserWindow | null
@@ -226,6 +234,7 @@ export function registerIpcHandlers(deps: {
     agentModelCatalog,
     getMainWindow,
   } = deps
+  const claudeService = deps.claudeService ?? new ClaudeService({ getWindow: getMainWindow })
 
   const emitCapabilities = (bundle: Awaited<ReturnType<AgentModelCatalog['getAll']>>) => {
     const win = getMainWindow()
@@ -582,6 +591,37 @@ export function registerIpcHandlers(deps: {
       }
     },
   )
+
+  ipcMain.handle(IPC.claude.status, () => claudeService.getStatus())
+  ipcMain.handle(IPC.claude.healthCheck, async () => {
+    const status = await claudeService.healthCheck({ probeApiModels: true })
+    refreshModels('claude')
+    return status
+  })
+  ipcMain.handle(IPC.claude.loginStart, () => claudeService.loginStart())
+  ipcMain.handle(IPC.claude.loginCancel, () => {
+    claudeService.loginCancel()
+  })
+  ipcMain.handle(IPC.claude.logout, async () => {
+    const status = await claudeService.logout()
+    refreshModels('claude')
+    return status
+  })
+  ipcMain.handle(IPC.claude.saveApiKey, async (_e, apiKey: string) => {
+    const status = await claudeService.saveApiKey(String(apiKey ?? ''))
+    refreshModels('claude')
+    return status
+  })
+  ipcMain.handle(IPC.claude.clearApiKey, async () => {
+    const status = await claudeService.clearApiKey()
+    refreshModels('claude')
+    return status
+  })
+  ipcMain.handle(IPC.claude.setIntegrationMode, async (_e, mode: ClaudeIntegrationMode) => {
+    const status = await claudeService.setIntegrationMode(mode)
+    refreshModels('claude')
+    return status
+  })
 
   function writeCutSrt(audioPath: string, captions: MusicCaption[], start: number, end: number) {
     const relative = cuesForClip(captions, start, end).filter((cue) => cue.text.trim())
@@ -1565,6 +1605,27 @@ export function registerIpcHandlers(deps: {
     getRunpodInfraStatus(options),
   )
   ipcMain.handle(IPC.comfy.getCachedRunpodStatus, () => getCachedRunpodInfraStatus())
+  ipcMain.handle(IPC.comfy.getRunpodGpuSelectionState, () => getRunpodGpuSelectionLiveState())
+  ipcMain.handle(
+    IPC.comfy.previewRunpodGpuSelection,
+    (
+      _e,
+      options?: {
+        targetPreset?: LtxPresetRuntimeId
+        useNetworkVolume?: boolean
+        preferredStorageName?: string
+        maxUsdPerHour?: number
+        strategy?: RunpodSelectionStrategy
+        sceneCountEstimate?: number
+      },
+    ) => previewRunpodGpuSelection(options),
+  )
+  defaultRunpodGpuTelemetryStore.subscribe((state) => {
+    const win = getMainWindow()
+    if (win && !win.isDestroyed()) {
+      win.webContents.send(IPC.comfy.runpodGpuSelectionUpdated, state)
+    }
+  })
   ipcMain.handle(IPC.comfy.previewRunpodStart, (_e, podId: string) => previewRunpodPodStart(podId))
   ipcMain.handle(IPC.comfy.startRunpodPod, (_e, request: RunpodStartPodRequest) =>
     startRunpodExistingPod(request),

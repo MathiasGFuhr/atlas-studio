@@ -74,6 +74,14 @@ import {
   withRunpodStatusInFlight,
 } from './runpod/runpodStatusCache'
 import { trimComfyVideoToAudio } from './trimComfyVideo'
+import type { LtxPresetRuntimeId } from '../../../shared/aiStudio/ltx23Provisioning'
+import {
+  clampRunpodMaxUsdPerHour,
+  type RunpodGpuSelectionLiveState,
+  type RunpodSelectionPlan,
+  type RunpodSelectionStrategy,
+} from '../../../shared/runpodGpuSelection'
+import { defaultRunpodGpuTelemetryStore } from '../aiStudio/RunpodGpuTelemetryStore'
 
 export const runpodLifecycleManager = new RunpodLifecycleManager({
   createClient: createRunpodClient,
@@ -221,7 +229,7 @@ export function saveComfyConfig(patch: ComfyConfigPatch) {
     workflowMapping = detectComfyWorkflowMapping(custom.workflow)
   }
 
-  return sqliteComfyStore.saveConfig(
+  const saved = sqliteComfyStore.saveConfig(
     normalizeComfyConfig({
       ...current,
       baseUrl: patch.baseUrl ?? current.baseUrl,
@@ -249,8 +257,55 @@ export function saveComfyConfig(patch: ComfyConfigPatch) {
         patch.runpodNetworkVolumeName !== undefined
           ? patch.runpodNetworkVolumeName
           : current.runpodNetworkVolumeName,
+      runpodMaxUsdPerHour:
+        patch.runpodMaxUsdPerHour !== undefined
+          ? clampRunpodMaxUsdPerHour(patch.runpodMaxUsdPerHour)
+          : current.runpodMaxUsdPerHour,
+      runpodSelectionStrategy:
+        patch.runpodSelectionStrategy !== undefined
+          ? patch.runpodSelectionStrategy
+          : current.runpodSelectionStrategy,
     }),
   )
+  defaultRunpodGpuTelemetryStore.updateLiveState({
+    maxUsdPerHour: saved.runpodMaxUsdPerHour,
+    strategy: saved.runpodSelectionStrategy,
+    useNetworkVolume: saved.runpodUseNetworkVolume,
+    preferredStorageName: saved.runpodNetworkVolumeName,
+  })
+  return saved
+}
+
+export function getRunpodGpuSelectionLiveState(): RunpodGpuSelectionLiveState {
+  const cfg = sqliteComfyStore.getConfig()
+  const state = defaultRunpodGpuTelemetryStore.getLiveState()
+  if (state.source === 'active_execution') {
+    return state
+  }
+  return {
+    ...state,
+    maxUsdPerHour: cfg.runpodMaxUsdPerHour,
+    strategy: cfg.runpodSelectionStrategy,
+    useNetworkVolume: cfg.runpodUseNetworkVolume,
+    preferredStorageName: cfg.runpodNetworkVolumeName,
+  }
+}
+
+export async function previewRunpodGpuSelection(options?: {
+  targetPreset?: LtxPresetRuntimeId
+  useNetworkVolume?: boolean
+  preferredStorageName?: string
+  maxUsdPerHour?: number
+  strategy?: RunpodSelectionStrategy
+  sceneCountEstimate?: number
+}): Promise<{
+  runpodApiKeyAvailable: boolean
+  plan: RunpodSelectionPlan | null
+  liveState: RunpodGpuSelectionLiveState
+  error?: string
+}> {
+  const { defaultComfyLipsyncService } = await import('../aiStudio/ComfyLipsyncExecutionService')
+  return defaultComfyLipsyncService.previewIntelligentGpuSelection(options)
 }
 
 /**

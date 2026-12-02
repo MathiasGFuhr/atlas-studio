@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Clapperboard,
   Cpu,
   FileAudio,
   FileText,
@@ -26,6 +27,13 @@ import type {
   AiStudioIpcHubData,
 } from '@shared/aiStudio/ipcTypes'
 import type { AiStudioAutonomyLevel, AiStudioFinalizationMode } from '@shared/aiStudio/types'
+import {
+  EDITING_DIRECTOR_AUTONOMY_LABELS,
+  EDITING_DIRECTOR_PROVIDER_LABELS,
+  resolveEditingDirectorSelection,
+  type EditingDirectorAutonomyMode,
+  type EditingDirectorProvider,
+} from '@shared/agents/claude'
 import {
   canonicalizeFlowModelName,
   matchFlowModelOption,
@@ -109,6 +117,11 @@ export function StudioCreationWizardModal({
   const [aiOrchestrator, setAiOrchestrator] = useState<'antigravity' | 'codex'>(
     savedDefaults.aiOrchestrator,
   )
+  const [editingDirectorProvider, setEditingDirectorProvider] = useState<EditingDirectorProvider>(
+    savedDefaults.editingDirectorProvider,
+  )
+  const [editingDirectorAutonomyMode, setEditingDirectorAutonomyMode] =
+    useState<EditingDirectorAutonomyMode>(savedDefaults.editingDirectorAutonomyMode)
   const [referenceImageModel, setReferenceImageModel] = useState<string>(
     savedDefaults.referenceImageModel || hub?.defaultImageModel || savedDefaults.imageModel,
   )
@@ -133,11 +146,15 @@ export function StudioCreationWizardModal({
     antigravityNote: string
     codexReady: boolean
     codexNote: string
+    claudeReady: boolean
+    claudeNote: string
   }>({
     antigravityReady: false,
     antigravityNote: 'Verificando conexão...',
     codexReady: false,
     codexNote: 'Verificando conexão...',
+    claudeReady: false,
+    claudeNote: 'Verificando conexão...',
   })
 
   // Etapa D — Automação e finalização
@@ -160,19 +177,28 @@ export function StudioCreationWizardModal({
     defaultImageModel: hub?.defaultImageModel,
   })
 
-  // Consulta status real de Antigravity e Codex ao abrir o assistente
+  // Consulta status real de Antigravity, Codex e Claude ao abrir o assistente
   useEffect(() => {
     if (!open) return
     let cancelled = false
     void (async () => {
       try {
-        const [ag, cx] = await Promise.all([
+        const [ag, cx, cl, currentSettings] = await Promise.all([
           api.antigravity.status().catch(() => null),
           api.codex.status().catch(() => null),
+          api.claude?.status ? api.claude.status().catch(() => null) : Promise.resolve(null),
+          api.settings.get().catch(() => null),
         ])
         if (cancelled) return
         const agReady = Boolean(ag && ag.connected && ag.authenticated)
         const cxReady = Boolean(cx && cx.connected && cx.authenticated)
+        const clReady = Boolean(cl && cl.connected && cl.authenticated)
+        if (currentSettings?.defaultEditingDirectorProvider) {
+          setEditingDirectorProvider(currentSettings.defaultEditingDirectorProvider)
+        }
+        if (currentSettings?.defaultEditingDirectorAutonomyMode) {
+          setEditingDirectorAutonomyMode(currentSettings.defaultEditingDirectorAutonomyMode)
+        }
         setAgentProviders({
           antigravityReady: agReady,
           antigravityNote: agReady
@@ -180,8 +206,16 @@ export function StudioCreationWizardModal({
             : 'Conecte sua conta Google/Antigravity nas Configurações do Atlas.',
           codexReady: cxReady,
           codexNote: cxReady
-            ? 'Conectado no Atlas (integração direta na orquestração de clipes em desenvolvimento).'
+            ? 'Conectado no Atlas e disponível como provedor de edição opcional.'
             : 'Não conectado nas Configurações do Atlas.',
+          claudeReady: clReady,
+          claudeNote: clReady
+            ? cl?.activeModality === 'anthropic_api'
+              ? 'Conectado via API oficial da Anthropic.'
+              : `Conectado via Claude Code CLI${cl?.cliVersion ? ` (${cl.cliVersion})` : ''}.`
+            : cl?.cliInstalled
+              ? 'Claude Code CLI instalado, aguardando login ou API Key nas Configurações.'
+              : 'Configure o Claude Code CLI ou sua Anthropic API Key nas Configurações.',
         })
       } catch {
         /* fallback silencioso */
@@ -448,6 +482,8 @@ export function StudioCreationWizardModal({
           preferredGpuId,
           autonomyLevel,
           finalizationMode,
+          editingDirectorProvider,
+          editingDirectorAutonomyMode,
         })
       }
 
@@ -479,6 +515,8 @@ export function StudioCreationWizardModal({
         preferredGpuId: preferredGpuId || null,
         autonomyLevel,
         finalizationMode,
+        editingDirectorProvider,
+        editingDirectorAutonomyMode,
       })
 
       await onCreateRun(payload)
@@ -1078,6 +1116,155 @@ export function StudioCreationWizardModal({
               Codex (OpenAI) aparece aqui quando a integração com o Clipe com IA estiver pronta.
             </p>
           </div>
+
+          {/* Diretor de Edição e Pós-Produção (independente do provedor de planejamento) */}
+          {(() => {
+            const resolvedDirector = resolveEditingDirectorSelection({
+              selectedProvider: editingDirectorProvider,
+              autonomyMode: editingDirectorAutonomyMode,
+              readiness: {
+                claude: { ready: agentProviders.claudeReady, detail: agentProviders.claudeNote },
+                codex: { ready: agentProviders.codexReady, detail: agentProviders.codexNote },
+                antigravity: {
+                  ready: agentProviders.antigravityReady,
+                  detail: agentProviders.antigravityNote,
+                },
+              },
+            })
+            const directorCards: Array<{
+              id: EditingDirectorProvider
+              title: string
+              badge: string
+              tone: 'success' | 'warning' | 'neutral'
+              note: string
+            }> = [
+              {
+                id: 'claude',
+                title: 'Claude (Preferencial)',
+                badge: agentProviders.claudeReady ? 'Conectado' : 'Offline',
+                tone: agentProviders.claudeReady ? 'success' : 'warning',
+                note: agentProviders.claudeNote,
+              },
+              {
+                id: 'codex',
+                title: 'Codex (OpenAI)',
+                badge: agentProviders.codexReady ? 'Conectado' : 'Offline',
+                tone: agentProviders.codexReady ? 'success' : 'neutral',
+                note: agentProviders.codexNote,
+              },
+              {
+                id: 'antigravity',
+                title: 'Antigravity (Google)',
+                badge: agentProviders.antigravityReady ? 'Conectado' : 'Offline',
+                tone: agentProviders.antigravityReady ? 'success' : 'neutral',
+                note: agentProviders.antigravityNote,
+              },
+              {
+                id: 'manual',
+                title: 'Edição manual',
+                badge: '100% local',
+                tone: 'neutral',
+                note: 'Editor progressivo local sem direção automatizada de pós-produção.',
+              },
+            ]
+            return (
+              <div
+                data-testid="wizard-editing-director-section"
+                className="rounded-xl border border-border-soft bg-elevated/40 p-4 space-y-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Clapperboard className="h-4 w-4 text-accent" />
+                    <h3 className="text-xs font-semibold text-text">
+                      Diretor de Edição e Pós-Produção (independente do planejamento)
+                    </h3>
+                  </div>
+                  <StudioStatusBadge
+                    compact
+                    label={
+                      resolvedDirector.ready
+                        ? EDITING_DIRECTOR_PROVIDER_LABELS[editingDirectorProvider]
+                        : 'Provedor offline · sem troca automática'
+                    }
+                    tone={resolvedDirector.ready ? 'active' : 'warning'}
+                  />
+                </div>
+                <p className="text-xs text-muted">
+                  Escolha qual IA assume a direção cinematográfica no Editor desta produção. Você pode usar
+                  Antigravity no planejamento e Claude na edição, ou alterar depois no módulo de Edição.
+                </p>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  {directorCards.map((card) => {
+                    const active = editingDirectorProvider === card.id
+                    return (
+                      <button
+                        key={card.id}
+                        type="button"
+                        data-testid={`select-editing-director-${card.id}`}
+                        onClick={() => setEditingDirectorProvider(card.id)}
+                        className={`rounded-xl border p-3 text-left transition-colors ${
+                          active
+                            ? 'border-accent bg-accent-subtle/40'
+                            : 'border-border-soft bg-input/60 hover:border-border'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-text">{card.title}</span>
+                          <StudioStatusBadge compact label={card.badge} tone={card.tone} />
+                        </div>
+                        <p className="mt-1 text-xs text-muted">{card.note}</p>
+                      </button>
+                    )
+                  })}
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-[200px_minmax(0,1fr)] sm:items-center">
+                  <label className="text-xs font-medium text-text">Autonomia na pós-produção</label>
+                  <select
+                    data-testid="select-editing-director-autonomy"
+                    value={editingDirectorAutonomyMode}
+                    onChange={(e) =>
+                      setEditingDirectorAutonomyMode(e.target.value as EditingDirectorAutonomyMode)
+                    }
+                    className="h-9 w-full rounded-lg border border-border-soft bg-input px-3 text-xs text-text focus:border-accent"
+                  >
+                    {(
+                      [
+                        'manual',
+                        'assisted',
+                        'autonomous_direction',
+                        'full_creative_director',
+                      ] as EditingDirectorAutonomyMode[]
+                    ).map((mode) => (
+                      <option key={mode} value={mode}>
+                        {EDITING_DIRECTOR_AUTONOMY_LABELS[mode]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                {resolvedDirector.silentSwitchBlocked ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning-subtle/45 px-3 py-2 text-xs text-warning">
+                    <span className="flex items-center gap-2">
+                      <AlertTriangle className="h-4 w-4 shrink-0" />
+                      <span>
+                        {EDITING_DIRECTOR_PROVIDER_LABELS[editingDirectorProvider]} está desconectado no
+                        momento. O Atlas não troca o provedor silenciosamente.
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose()
+                        navigate('/configuracoes?secao=ia')
+                      }}
+                      className="shrink-0 font-semibold underline hover:opacity-90"
+                    >
+                      Configurar IA
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            )
+          })()}
 
           {/* Google Flow — Descoberta dinâmica de conta e 3 seletores independentes */}
           <div className="rounded-xl border border-border-soft bg-elevated/40 p-4">
@@ -1738,6 +1925,13 @@ export function StudioCreationWizardModal({
                 <dt className="text-[11px] text-muted">Finalização do videoclipe</dt>
                 <dd data-testid="summary-finalization-mode" className="font-medium text-text">
                   {translateFinalizationMode(finalizationMode)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs text-muted">Diretor de edição</dt>
+                <dd data-testid="summary-editing-director" className="font-medium text-text">
+                  {EDITING_DIRECTOR_PROVIDER_LABELS[editingDirectorProvider]} ·{' '}
+                  {EDITING_DIRECTOR_AUTONOMY_LABELS[editingDirectorAutonomyMode]}
                 </dd>
               </div>
             </dl>

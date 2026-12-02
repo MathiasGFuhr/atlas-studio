@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { ComfyLipsyncExecutionService } from './ComfyLipsyncExecutionService'
 
-describe('Cotação somente leitura da sessão LTX-2.5 (RunPod)', () => {
-  it('lista só GPUs autorizadas com preço/h real, na ordem de escolha, com o Network Volume e sem criar nada', async () => {
+describe('Cotação somente leitura da sessão LTX-2.3 (RunPod — seleção inteligente)', () => {
+  it('lista dinamicamente GPUs elegíveis (≤ US$ 1,11/h, ≥ 32 GB, sem lista fixa), descarta GPUs acima do teto, ignora AtlasStudio-LTX25 e não cria nada', async () => {
     const calls: string[] = []
     const fakeClient = {
       listGpuTypes: async () => {
@@ -11,6 +11,7 @@ describe('Cotação somente leitura da sessão LTX-2.5 (RunPod)', () => {
           { id: 'NVIDIA RTX PRO 4500 Blackwell', name: 'RTX PRO 4500', memory: 32, price: { secure: 0.64 }, availability: 'HIGH' },
           { id: 'NVIDIA RTX 6000 Ada Generation', name: 'RTX 6000 Ada', memory: 48, price: { secure: 0.77 }, availability: 'MEDIUM' },
           { id: 'NVIDIA L40S', name: 'L40S', memory: 48, price: { secure: 0.5 }, availability: 'HIGH' },
+          { id: 'NVIDIA H100 PCIe', name: 'H100', memory: 80, price: { secure: 2.39 }, availability: 'HIGH' },
         ]
       },
       listNetworkVolumes: async () => {
@@ -30,8 +31,13 @@ describe('Cotação somente leitura da sessão LTX-2.5 (RunPod)', () => {
     })
     const quote = await svc.quoteLtx25TemporaryGpuSession({ useNetworkVolume: true })
     expect(quote.runpodApiKeyAvailable).toBe(true)
-    expect(quote.gpuOptions.map((g) => g.gpuId)).toEqual(['NVIDIA RTX PRO 4500 Blackwell', 'NVIDIA RTX 6000 Ada Generation'])
-    expect(quote.gpuOptions[0]!.costPerHr).toBe(0.64)
+    // Inclui L40S 48 GB (≤ $1.11/h, alto desempenho + excelente custo-benefício), RTX 6000 Ada e Blackwell; descarta H100 > $1.11/h
+    expect(quote.gpuOptions.map((g) => g.gpuId)).toEqual([
+      'NVIDIA L40S',
+      'NVIDIA RTX 6000 Ada Generation',
+      'NVIDIA RTX PRO 4500 Blackwell',
+    ])
+    expect(quote.gpuOptions.every((g) => g.costPerHr <= 1.11)).toBe(true)
     expect(quote.networkVolume).toEqual({ id: 'vol-1', name: 'AtlasStudio-LTX23', sizeGb: 120, dataCenter: 'EU-RO-1' })
     expect(calls.sort()).toEqual(['listGpuTypes', 'listNetworkVolumes'])
   })

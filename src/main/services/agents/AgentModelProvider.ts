@@ -17,7 +17,7 @@ export interface AgentModelProvider {
   getCurrentModel(): Promise<string | null>
   listModels(): Promise<{
     models: AgentModelInfo[]
-    source: 'app-server' | 'cli' | 'catalog' | 'config' | 'none'
+    source: 'app-server' | 'cli' | 'api' | 'catalog' | 'config' | 'none'
     error?: string | null
     officialFallback?: string | null
     officialFallbackMessage?: string | null

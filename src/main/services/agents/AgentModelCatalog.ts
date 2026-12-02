@@ -33,7 +33,11 @@ export class AgentModelCatalog {
   private inflight = new Map<AgentProviderId, Promise<AgentModelSnapshot>>()
 
   constructor(
-    private readonly providers: Record<AgentProviderId, AgentModelProvider>,
+    private readonly providers: {
+      codex: AgentModelProvider
+      antigravity: AgentModelProvider
+      claude?: AgentModelProvider
+    },
     private readonly cache: AgentModelCache,
   ) {}
 
@@ -43,6 +47,9 @@ export class AgentModelCatalog {
   }
 
   async get(provider: AgentProviderId, opts?: { forceRefresh?: boolean }): Promise<AgentModelSnapshot> {
+    if (!this.providers[provider]) {
+      return emptySnapshot(provider, 'Provedor não registrado neste ambiente.')
+    }
     if (opts?.forceRefresh) {
       this.cache.invalidate(provider)
       return this.discover(provider)
@@ -57,11 +64,12 @@ export class AgentModelCatalog {
   }
 
   async getAll(opts?: { forceRefresh?: boolean }): Promise<AgentModelsBundle> {
-    const [codex, antigravity] = await Promise.all([
+    const [codex, antigravity, claude] = await Promise.all([
       this.get('codex', opts),
       this.get('antigravity', opts),
+      this.providers.claude ? this.get('claude', opts) : Promise.resolve(undefined),
     ])
-    return { codex, antigravity }
+    return claude ? { codex, antigravity, claude } : { codex, antigravity }
   }
 
   async refresh(provider: AgentProviderId): Promise<AgentModelSnapshot> {
@@ -83,21 +91,27 @@ export class AgentModelCatalog {
   }
 
   async setDefaultModel(provider: AgentProviderId, model: string): Promise<AgentModelSnapshot> {
-    await this.providers[provider].setDefaultModel(model)
+    const impl = this.providers[provider]
+    if (!impl) throw new Error(`Provedor ${provider} não está registrado.`)
+    await impl.setDefaultModel(model)
     return this.withCurrent(provider)
   }
 
   async setReasoningEffort(provider: AgentProviderId, effort: string): Promise<AgentModelSnapshot> {
-    await this.providers[provider].setReasoningEffort(effort)
+    const impl = this.providers[provider]
+    if (!impl) throw new Error(`Provedor ${provider} não está registrado.`)
+    await impl.setReasoningEffort(effort)
     return this.withCurrent(provider)
   }
 
   private async withCurrent(provider: AgentProviderId): Promise<AgentModelSnapshot> {
+    const impl = this.providers[provider]
+    if (!impl) return emptySnapshot(provider, 'Provedor não registrado.')
     const current = await this.get(provider)
     const next: AgentModelSnapshot = {
       ...current,
-      currentModel: await this.providers[provider].getCurrentModel(),
-      currentReasoningEffort: await this.providers[provider].getCurrentReasoningEffort(),
+      currentModel: await impl.getCurrentModel(),
+      currentReasoningEffort: await impl.getCurrentReasoningEffort(),
     }
     next.reasoningEfforts = effortsForModel(next.models, next.currentModel).length
       ? effortsForModel(next.models, next.currentModel)
@@ -121,6 +135,7 @@ export class AgentModelCatalog {
 
   private async discoverOnce(provider: AgentProviderId): Promise<AgentModelSnapshot> {
     const impl = this.providers[provider]
+    if (!impl) return emptySnapshot(provider, 'Provedor não registrado.')
     const version = await this.safeVersion(provider)
     const auth = await this.safeAuth(provider)
     try {
@@ -173,16 +188,19 @@ export class AgentModelCatalog {
   }
 
   private async emit() {
-    const bundle = {
+    const bundle: AgentModelsBundle = {
       codex: (await this.get('codex')) ?? emptySnapshot('codex'),
       antigravity: (await this.get('antigravity')) ?? emptySnapshot('antigravity'),
+      ...(this.providers.claude
+        ? { claude: (await this.get('claude')) ?? emptySnapshot('claude') }
+        : {}),
     }
     for (const listener of this.listeners) listener(bundle)
   }
 
   private async safeVersion(provider: AgentProviderId) {
     try {
-      return (await this.providers[provider].getVersion()) ?? null
+      return (await this.providers[provider]?.getVersion()) ?? null
     } catch {
       return null
     }
@@ -190,7 +208,7 @@ export class AgentModelCatalog {
 
   private async safeAuth(provider: AgentProviderId) {
     try {
-      return (await this.providers[provider].getAuthFingerprint()) || 'unknown'
+      return (await this.providers[provider]?.getAuthFingerprint()) || 'unknown'
     } catch {
       return 'unknown'
     }

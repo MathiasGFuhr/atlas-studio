@@ -85,6 +85,11 @@ import {
   type ComfyConfig,
   type ComfyConfigPatch,
 } from '../src/shared/comfy'
+import {
+  DEFAULT_RUNPOD_SELECTION_STRATEGY,
+  RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR,
+  type RunpodGpuSelectionLiveState,
+} from '../src/shared/runpodGpuSelection'
 
 /**
  * Mock API para preview no navegador (sem Electron).
@@ -274,6 +279,7 @@ function emptyAgentSnapshot(provider: AgentProviderId): AgentModelSnapshot {
 const emptyAgentBundle: AgentModelsBundle = {
   codex: emptyAgentSnapshot('codex'),
   antigravity: emptyAgentSnapshot('antigravity'),
+  claude: emptyAgentSnapshot('claude'),
 }
 
 let progressListener: ((event: GenerationProgressEvent) => void) | null = null
@@ -894,6 +900,78 @@ export const mockApi = {
     analyzeQuickPrompt: async (_request: AnalyzeQuickPromptRequest): Promise<AnalyzeQuickPromptResult> => {
       throw new Error('Antigravity indisponível no modo mock.')
     },
+    onAuthStateChanged: () => () => undefined,
+  },
+  claude: {
+    status: async () => ({
+      connected: false,
+      authenticated: false,
+      authState: 'not_found' as const,
+      activeModality: 'none' as const,
+      configuredMode: 'auto' as const,
+      cliInstalled: false,
+      cliPath: null,
+      cliVersion: null,
+      cliAuth: {
+        loggedIn: false,
+        authMethod: null,
+        apiProvider: null,
+        email: null,
+        subscriptionType: null,
+        loginExpiresAt: null,
+        envApiKeyOverrideRisk: false,
+      },
+      apiConfigured: false,
+      apiValidated: false,
+      apiKeyStorageMode: 'absent' as const,
+      apiKeyMaskedHint: null,
+      agentSdk: {
+        availableInStage2: true,
+        requiresApiKey: true as const,
+        consumerOAuthAllowed: false as const,
+        complianceNote: 'Modo mock — abra no Electron para detecção real.',
+      },
+      capabilities: {
+        supportsText: true,
+        supportsImages: true,
+        supportsAudio: false,
+        supportsVideo: false,
+        mediaDelivery: 'none' as const,
+        evidence: ['Modo mock'],
+      },
+      mcp: {
+        supportsMcpConfig: false,
+        supportsAllowedTools: false,
+        supportsDisallowedTools: false,
+        supportsStreamJson: false,
+        supportsJsonSchema: false,
+        supportsBareMode: false,
+        supportsMaxBudgetUsd: false,
+        supportsAddDir: false,
+        atlasMcpBundleReady: false,
+        atlasMcpBundlePath: null,
+        configuredServers: [],
+      },
+      reasoningEfforts: [],
+      usageLimits: {
+        reported: false,
+        subscriptionType: null,
+        rateLimitTier: null,
+        requestsRemaining: null,
+        tokensRemaining: null,
+        resetAt: null,
+        note: 'Modo mock.',
+      },
+      message: 'Modo mock — abra com npm run electron:dev',
+      lastCheckedAt: new Date().toISOString(),
+    }),
+    healthCheck: async () => mockApi.claude.status(),
+    loginStart: async () => ({ started: false, message: 'Modo mock — indisponível.' }),
+    loginCancel: async () => undefined,
+    logout: async () => mockApi.claude.status(),
+    saveApiKey: async (_apiKey: string) => mockApi.claude.status(),
+    clearApiKey: async () => mockApi.claude.status(),
+    setIntegrationMode: async (_mode: string) => mockApi.claude.status(),
     onAuthStateChanged: () => () => undefined,
   },
   music: {
@@ -1644,6 +1722,48 @@ export const mockApi = {
       paidOperationsExecuted: false as const,
     }),
     getCachedRunpodStatus: async () => null,
+    getRunpodGpuSelectionState: async (): Promise<RunpodGpuSelectionLiveState> => ({
+      updatedAt: new Date().toISOString(),
+      source: 'idle',
+      maxUsdPerHour: mockComfyConfig.runpodMaxUsdPerHour ?? RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR,
+      absoluteMaxUsdPerHour: RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR,
+      strategy: mockComfyConfig.runpodSelectionStrategy ?? DEFAULT_RUNPOD_SELECTION_STRATEGY,
+      useNetworkVolume: mockComfyConfig.runpodUseNetworkVolume !== false,
+      preferredStorageName: mockComfyConfig.runpodNetworkVolumeName || 'AtlasStudio-LTX23',
+      workflowPreset: 'ltx-2.3-hq-a',
+      minVramGb: 32,
+      selectedGpu: null,
+      dataCenterId: null,
+      storageMode: 'none',
+      storageSummary: null,
+      realHourlyPriceUsd: null,
+      priceConfirmed: false,
+      selectionPriorityTier: null,
+      selectionReason: null,
+      selectionReasons: [],
+      preparationPhase: 'idle',
+      preparationMessage: 'Disponível no app desktop do Atlas.',
+      waitingRetryAttempt: 0,
+      nextRetryAtIso: null,
+      downloadProgress: null,
+      estimatedSessionCost: null,
+      activeRunId: null,
+      activeProjectName: null,
+      eligibleCandidatesCount: 0,
+      discardedCandidatesCount: 0,
+      discardedHighlights: [],
+      error: null,
+    }),
+    previewRunpodGpuSelection: async () => {
+      const liveState = await mockApi.comfy.getRunpodGpuSelectionState()
+      return {
+        runpodApiKeyAvailable: false,
+        plan: null,
+        liveState: { ...liveState, error: 'Disponível só no app do Atlas.' },
+        error: 'Disponível só no app do Atlas.',
+      }
+    },
+    onRunpodGpuSelectionUpdated: () => () => undefined,
     getSavedLtxDetection: async () => ({
       detection: null,
       savedAt: null,
