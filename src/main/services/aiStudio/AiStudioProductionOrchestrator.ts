@@ -380,6 +380,7 @@ export class AiStudioProductionOrchestrator {
   private readonly pausedRuns = new Set<string>()
   private readonly initialMusicByTrack = new Map<string, Promise<void>>()
   private readonly creativeConceptsAbortByRun = new Map<string, AbortController>()
+  private readonly storyboardPlanningAbortByRun = new Map<string, AbortController>()
   private readonly creativeConceptsRecoveryConfig: { maxRetries: number; retryDelayMs: number }
   private readonly flowModelsProbeProvider?: Pick<
     FlowPilotHttpProvider,
@@ -4681,6 +4682,8 @@ export class AiStudioProductionOrchestrator {
       ])
     }
 
+    const storyboardAbort = new AbortController()
+    this.storyboardPlanningAbortByRun.set(run.id, storyboardAbort)
     try {
       const result = await this.storyboardService.generateCompleteStoryboard({
         ownerUserId,
@@ -4695,6 +4698,7 @@ export class AiStudioProductionOrchestrator {
         dependencyGraph: graphRec.graph,
         accountCapabilities: this.getCachedFlowAccountCapabilities(),
         trigger,
+        signal: storyboardAbort.signal,
         onProgress: (progress) => {
           this.storyboardPlanningByRun.set(run.id, progress)
           this.emitRunUpdated(run.id, ownerUserId)
@@ -4731,7 +4735,20 @@ export class AiStudioProductionOrchestrator {
       this.scheduleAutonomousAdvance(run.id, ownerUserId, 'storyboard_planned')
       return this.getWorkspaceSnapshot(run.id, ownerUserId)
     } catch (error) {
+      if (isAiTurnPausedError(error) || storyboardAbort.signal.aborted || this.pausedRuns.has(run.id)) {
+        logger.info('ai_studio.storyboard.plan_paused', { runId: run.id, trigger })
+        this.storyboardPlanningByRun.delete(run.id)
+        this.emitRunUpdated(run.id, ownerUserId, 'paused')
+        return this.getWorkspaceSnapshot(run.id, ownerUserId)
+      }
       const message = error instanceof Error ? error.message : String(error)
+      logger.error('ai_studio.storyboard.plan_failed', {
+        runId: run.id,
+        trigger,
+        approvedReferencesCount,
+        totalReferencesCount,
+        error: message,
+      })
       const prevProgress = this.storyboardPlanningByRun.get(run.id)
       this.storyboardPlanningByRun.set(run.id, {
         active: false,
@@ -4754,6 +4771,10 @@ export class AiStudioProductionOrchestrator {
       })
       this.emitRunUpdated(run.id, ownerUserId)
       throw error
+    } finally {
+      if (this.storyboardPlanningAbortByRun.get(run.id) === storyboardAbort) {
+        this.storyboardPlanningAbortByRun.delete(run.id)
+      }
     }
   }
 
@@ -7709,6 +7730,10 @@ export class AiStudioProductionOrchestrator {
     const activeConceptAbort = this.creativeConceptsAbortByRun.get(runId)
     if (activeConceptAbort) {
       activeConceptAbort.abort()
+    }
+    const activeStoryboardAbort = this.storyboardPlanningAbortByRun.get(runId)
+    if (activeStoryboardAbort) {
+      activeStoryboardAbort.abort()
     }
     this.flowGovernor.pauseRun(runId)
     this.comfyCoordinator.pauseRun(runId)

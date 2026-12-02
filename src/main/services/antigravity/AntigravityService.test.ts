@@ -391,4 +391,108 @@ describe('AntigravityService', () => {
     ).rejects.toBeInstanceOf(AiTurnPausedError)
     expect(calls).toBe(1)
   })
+
+  it('interpreta corretamente o NDJSON real do agy 1.5.22 (event="init"/"step_update"/"result" com payloads aninhados) e recupera print_timeout via --resume', async () => {
+    const service = new AntigravityService()
+    const calls: string[][] = []
+    const statuses: string[] = []
+
+    vi.spyOn(service as unknown as { runAgy: (...a: unknown[]) => unknown }, 'runAgy').mockImplementation(
+      async (_bin: unknown, args: unknown, _t: unknown, _cwd: unknown, execOpts?: unknown) => {
+        const argList = args as string[]
+        calls.push(argList)
+        const opts = execOpts as { onStdoutChunk?: (chunk: string) => void } | undefined
+
+        if (calls.length === 1) {
+          // 1ª chamada: formato REAL de timeout do agy 1.5.22 (exit code 3 + {"event":"result","result":{...}})
+          const timeoutLines = [
+            JSON.stringify({
+              event: 'init',
+              conversation_id: '6df6644c-real-agy-1522',
+              init: { cwd: 'C:\\tmp', permission_mode: 'request-review' },
+            }),
+            JSON.stringify({
+              event: 'step_update',
+              step_update: {
+                conversation_id: '6df6644c-real-agy-1522',
+                step_index: 0,
+                state: 'DONE',
+                step_type: 'user_input',
+              },
+            }),
+            JSON.stringify({
+              event: 'result',
+              result: {
+                conversation_id: '6df6644c-real-agy-1522',
+                status: 'ERROR',
+                response: '',
+                error: 'print timeout after 1s with the turn still in progress; the response is partial',
+                finished_reason: 'print_timeout',
+              },
+            }),
+          ].join('\n')
+          opts?.onStdoutChunk?.(`${timeoutLines}\n`)
+          return {
+            code: 3,
+            stdout: timeoutLines,
+            stderr: '[agy] print timeout after 1s with turn in progress; returning partial output',
+          }
+        }
+
+        // 2ª chamada (--resume): formato REAL de sucesso do agy 1.5.22 com structured_output dentro de event.result
+        const okLines = [
+          JSON.stringify({
+            event: 'init',
+            conversation_id: '6df6644c-real-agy-1522',
+            init: { cwd: 'C:\\tmp' },
+          }),
+          JSON.stringify({
+            event: 'step_update',
+            step_update: {
+              conversation_id: '6df6644c-real-agy-1522',
+              step_index: 1,
+              state: 'ACTIVE',
+              step_type: 'agent_response',
+              text_delta: '{"editingStrategySummary":"OK"',
+            },
+          }),
+          JSON.stringify({
+            event: 'result',
+            result: {
+              conversation_id: '6df6644c-real-agy-1522',
+              status: 'SUCCESS',
+              response: '{"editingStrategySummary":"OK","scenes":[{"segmentIndex":1,"category":"VOCAL_PERFORMANCE","framing":"Medium Close-Up"}]}',
+              structured_output: {
+                editingStrategySummary: 'OK',
+                scenes: [
+                  { segmentIndex: 1, category: 'VOCAL_PERFORMANCE', framing: 'Medium Close-Up' },
+                ],
+              },
+            },
+          }),
+        ].join('\n')
+        opts?.onStdoutChunk?.(`${okLines}\n`)
+        return { code: 0, stdout: okLines, stderr: '' }
+      },
+    )
+
+    const result = await service.runAiStudioStructuredStep({
+      schemaFile: 'etapa5-storyboard-architecture-act-1.json',
+      schema: { type: 'object' },
+      prompt: 'Planejar ato 1',
+      invalidMessage: 'Os especialistas não retornaram a arquitetura estruturada do storyboard (ato 1/3).',
+      trackLiveness: true,
+      retryBackoffMs: 5,
+      onStatus: (ev) => statuses.push(`${ev.phase}:${ev.activeStepLabel ?? ''}`),
+    })
+
+    expect(calls).toHaveLength(2)
+    expect(calls[1]).toContain('--resume')
+    expect(calls[1]).toContain('6df6644c-real-agy-1522')
+    expect(result).toEqual({
+      editingStrategySummary: 'OK',
+      scenes: [{ segmentIndex: 1, category: 'VOCAL_PERFORMANCE', framing: 'Medium Close-Up' }],
+    })
+    expect(statuses.some((s) => s.startsWith('recovering:'))).toBe(true)
+  })
 })

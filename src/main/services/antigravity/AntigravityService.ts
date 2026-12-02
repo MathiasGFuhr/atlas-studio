@@ -1212,7 +1212,7 @@ export class AntigravityService {
                       : desc.stepLabel,
                     confirmedStillProcessing: true,
                   })
-                } else if (desc.conversationId && event.type === 'init') {
+                } else if (desc.conversationId && (event.event === 'init' || event.type === 'init')) {
                   emitStatus({
                     phase: 'running',
                     conversationId: liveConversationId,
@@ -1415,6 +1415,21 @@ export class AntigravityService {
 
           if (!structured) {
             const reason = envelope?.error || result.stderr.trim() || opts.invalidMessage
+            logger.warn('antigravity.structured_prompt.invalid_output', {
+              schemaFile: opts.schemaFile,
+              requestKey: opts.requestKey ?? null,
+              mode,
+              code: result.code,
+              timedOut: Boolean(result.timedOut),
+              isStreamFormat: parsed.isStreamFormat,
+              hasTerminalResult: parsed.hasTerminalResult,
+              eventCount: parsed.eventCount,
+              hasEnvelope: Boolean(envelope),
+              envelopeStatus: envelope?.status ?? null,
+              envelopeError: envelope?.error ? String(envelope.error).slice(0, 240) : null,
+              stderrPreview: result.stderr.trim().slice(0, 240),
+              stdoutTail: result.stdout.trim().slice(-240),
+            })
             if (trackLiveness || isRecoverableAiErrorMessage(reason)) {
               return { kind: 'transient_failure', reason, conversationId }
             }
