@@ -624,6 +624,17 @@ describe('Etapa 5 — Storyboard Cinematográfico, Reconciliação de Contadores
     })
 
     const stagesSeen: string[] = []
+    const progressEvents: Array<{
+      stage: string
+      hasReliablePercent?: boolean
+      realPercent?: number | null
+      approvedReferencesCount?: number
+      totalReferencesCount?: number
+      plannedScenesCount?: number
+      totalScenesCount?: number
+      generatedPromptsCount?: number
+      totalPromptsCount?: number
+    }> = []
     const svc = new AiStudioStoryboardService(makeFakeAntigravityForStoryboard())
     const result = await svc.generateCompleteStoryboard({
       ownerUserId,
@@ -638,7 +649,20 @@ describe('Etapa 5 — Storyboard Cinematográfico, Reconciliação de Contadores
       dependencyGraph,
       accountCapabilities: freeAccountCaps,
       trigger: 'manual_ui',
-      onProgress: (p) => stagesSeen.push(p.stage),
+      onProgress: (p) => {
+        stagesSeen.push(p.stage)
+        progressEvents.push({
+          stage: p.stage,
+          hasReliablePercent: p.hasReliablePercent,
+          realPercent: p.realPercent,
+          approvedReferencesCount: p.approvedReferencesCount,
+          totalReferencesCount: p.totalReferencesCount,
+          plannedScenesCount: p.plannedScenesCount,
+          totalScenesCount: p.totalScenesCount,
+          generatedPromptsCount: p.generatedPromptsCount,
+          totalPromptsCount: p.totalPromptsCount,
+        })
+      },
     })
 
     // Cobertura 100% contínua [0, 288.8] sem lacunas nem sobreposições
@@ -653,11 +677,35 @@ describe('Etapa 5 — Storyboard Cinematográfico, Reconciliação de Contadores
     expect(result.estimates.allFlowConfirmedFree).toBe(true)
     expect(result.estimates.totalEstimatedFlowCredits).toBe(0)
     expect(result.estimates.estimatedGpuMinutes).toBeGreaterThan(0)
+    expect(stagesSeen).toContain('organizing_references')
     expect(stagesSeen).toContain('storyboard_musical_analysis')
+    expect(stagesSeen).toContain('dividing_scenes')
     expect(stagesSeen).toContain('storyboard_editorial_architecture')
+    expect(stagesSeen).toContain('building_coverage')
     expect(stagesSeen).toContain('storyboard_prompts')
     expect(stagesSeen).toContain('storyboard_validation')
+    expect(stagesSeen).toContain('finalizing_storyboard')
     expect(stagesSeen).toContain('completed')
+
+    // Telemetria honesta: etapas não contáveis usam barra indeterminada e etapas contáveis expõem contadores reais
+    const analysisEvent = progressEvents.find((e) => e.stage === 'storyboard_musical_analysis')
+    expect(analysisEvent?.hasReliablePercent).toBe(false)
+    expect(analysisEvent?.realPercent).toBeNull()
+    const finalizingEvent = progressEvents.find((e) => e.stage === 'finalizing_storyboard')
+    expect(finalizingEvent?.hasReliablePercent).toBe(false)
+    expect(finalizingEvent?.realPercent).toBeNull()
+    const promptProgressWithRealPct = progressEvents.filter(
+      (e) => e.stage === 'storyboard_prompts' && e.hasReliablePercent && (e.generatedPromptsCount ?? 0) > 0,
+    )
+    expect(promptProgressWithRealPct.length).toBeGreaterThan(0)
+    const completedEvent = progressEvents[progressEvents.length - 1]
+    expect(completedEvent?.stage).toBe('completed')
+    expect(completedEvent?.plannedScenesCount).toBe(result.scenes.length)
+    expect(completedEvent?.totalScenesCount).toBe(result.scenes.length)
+    expect(completedEvent?.generatedPromptsCount).toBe(result.scenes.length)
+    expect(completedEvent?.totalPromptsCount).toBe(result.scenes.length)
+    expect((completedEvent?.totalReferencesCount ?? 0)).toBeGreaterThan(0)
+    expect(completedEvent?.approvedReferencesCount).toBe(completedEvent?.totalReferencesCount)
 
     // Todos os 21 campos obrigatórios e separação estrita dos motores
     for (const sc of result.scenes) {

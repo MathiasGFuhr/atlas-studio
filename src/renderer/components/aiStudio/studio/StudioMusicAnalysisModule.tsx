@@ -33,7 +33,7 @@ import {
   StudioSegmentedControl,
   StudioStatusBadge,
 } from './studioDesign'
-import { extractBpmFromText, fileBasename, formatTimecode } from './studioDomain'
+import { extractBpmFromText, fileBasename, findActiveOperation, formatTimecode } from './studioDomain'
 
 const WAVEFORM_BARS = 180
 
@@ -355,6 +355,7 @@ export function StudioMusicAnalysisModule({
   }
 
   async function handleRunAnalysis() {
+    if (isAnalysisRunning) return
     setAnalyzing(true)
     try {
       const res = await api.aiStudio.runMusicAnalysis(snapshot.run.id)
@@ -376,7 +377,7 @@ export function StudioMusicAnalysisModule({
             ? ` · ${Math.round(qc.lyricsCoverageRatio * 100)}% da letra alinhada`
             : ''
         onNotify(
-          `Análise musical concluída${covPct} (${res.conceptsCount} conceitos criativos preparados).`,
+          `Análise musical concluída${covPct}.`,
         )
       }
     } catch (err) {
@@ -435,11 +436,15 @@ export function StudioMusicAnalysisModule({
 
   const qcReport = track?.musicQualityReport ?? null
   const musicProgress = snapshot.musicAnalysisProgress ?? null
+  const activeMusicOp = findActiveOperation(snapshot, 'music_analysis')
   const isAnalysisRunning =
     analyzing ||
-    snapshot.run.productionState === 'analyzing' ||
+    (Boolean(activeMusicOp) && musicProgress?.stage !== 'completed') ||
+    (snapshot.run.productionState === 'analyzing' &&
+      !findActiveOperation(snapshot, 'creative_concepts') &&
+      musicProgress?.stage !== 'completed') ||
     Boolean(
-      musicProgress &&
+      snapshot.run.productionState === 'analyzing' && musicProgress &&
         musicProgress.stage !== 'completed' &&
         musicProgress.stage !== 'failed',
     )
@@ -531,6 +536,7 @@ export function StudioMusicAnalysisModule({
               variant="primary"
               size="xs"
               loading={isAnalysisRunning}
+              disabled={isAnalysisRunning}
               onClick={() => void handleRunAnalysis()}
             >
               <RefreshCw className="h-3.5 w-3.5" />

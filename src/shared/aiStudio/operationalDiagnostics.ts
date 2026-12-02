@@ -35,6 +35,11 @@ export type OperationalFailureDomain =
   | 'artistic_qc'
   | 'validation'
 
+export type OperationalOccurrenceStatus =
+  | 'auto_recovering'
+  | 'resolved'
+  | 'action_required'
+
 export interface OperationalDiagnosticRecord {
   id: string
   timestamp: string
@@ -55,6 +60,14 @@ export interface OperationalDiagnosticRecord {
   needsHumanIntervention: boolean
   recommendedHumanAction: string | null
   rawErrorExcerpt: string | null
+  /** Estado atual desta ocorrência no ciclo de vida da produção (sem nunca apagar o histórico). */
+  occurrenceStatus?: OperationalOccurrenceStatus
+  /** Timestamp em que a ocorrência foi superada/resolvida, quando aplicável. */
+  resolvedAt?: string | null
+  /** Nota objetiva explicando por que a ocorrência foi classificada como resolvida ou em recuperação. */
+  resolutionNote?: string | null
+  /** True quando se trata de proteção preventiva contra cobrança/custo inesperado no provedor. */
+  isUnexpectedCostAlert?: boolean
 }
 
 export interface ClassifyOperationalFailureInput {
@@ -68,6 +81,7 @@ export interface ClassifyOperationalFailureInput {
   jobId?: string | null
   errorMessage: string
   errorCode?: string | null
+  timestamp?: string | null
   nextRetryAt?: string | null
   automaticActionTaken?: string | null
   isArtisticQcRejection?: boolean
@@ -85,7 +99,7 @@ export function classifyOperationalFailure(
   const raw = String(input.errorMessage ?? '').trim()
   const codeRaw = String(input.errorCode ?? '').trim()
   const hay = `${codeRaw} ${raw}`.toLowerCase()
-  const nowIso = new Date().toISOString()
+  const nowIso = input.timestamp?.trim() || new Date().toISOString()
 
   const build = (partial: Omit<
     OperationalDiagnosticRecord,
@@ -208,6 +222,93 @@ export function classifyOperationalFailure(
       automaticActionTaken: input.automaticActionTaken || 'Mídia preservada sem consumir tentativa artística; reavaliação do mesmo arquivo agendada.',
       needsHumanIntervention: false,
       recommendedHumanAction: null,
+    })
+  }
+
+  // 7a. Proteção de orçamento RunPod (GPU USD — preservada intacta pela simplificação do Google Flow)
+  if (/\b(budget_limit_reached|budget_authorization_required)\b/i.test(hay)) {
+    const isLimitReached = /\bbudget_limit_reached\b/i.test(hay)
+    return build({
+      service: 'comfyui_runpod',
+      failureDomain: 'provider_quota_or_auth',
+      code: isLimitReached ? 'BUDGET_LIMIT_REACHED' : 'BUDGET_AUTHORIZATION_REQUIRED',
+      provedOrProbableCause: isLimitReached
+        ? 'Proteção de orçamento RunPod ativada: o custo projetado de GPU ultrapassaria o limite USD autorizado para esta produção.'
+        : 'Autorização de orçamento USD do RunPod necessária antes de iniciar renderização paga de performances em GPU.',
+      recoverable: true,
+      automaticActionTaken:
+        input.automaticActionTaken ||
+        'Execução de GPU pausada preventivamente antes de ultrapassar o orçamento USD autorizado; mídias já concluídas foram preservadas.',
+      needsHumanIntervention: true,
+      recommendedHumanAction:
+        'Abra a produção para revisar ou ampliar o orçamento USD autorizado do RunPod antes de continuar.',
+      isUnexpectedCostAlert: true,
+    })
+  }
+
+  // 7b. Impedimento financeiro real reportado pelo próprio Google Flow (saldo insuficiente / benefício esgotado / limite de uso)
+  if (
+    /\b(flow_insufficient_credits|flow_plan_benefit_exhausted|insufficient_provider_balance|provider_flow_balance_insufficient)\b/i.test(
+      hay,
+    )
+  ) {
+    const isBenefitExhausted = /\bflow_plan_benefit_exhausted\b/i.test(hay)
+    return build({
+      service: 'google_flow',
+      failureDomain: 'provider_quota_or_auth',
+      code: isBenefitExhausted ? 'FLOW_PLAN_BENEFIT_EXHAUSTED' : 'FLOW_INSUFFICIENT_CREDITS',
+      provedOrProbableCause: isBenefitExhausted
+        ? 'O Google Flow informou que o benefício do plano para esta modalidade se esgotou na conta conectada.'
+        : 'O Google Flow informou saldo insuficiente de créditos na conta conectada para concluir esta geração.',
+      recoverable: true,
+      automaticActionTaken:
+        input.automaticActionTaken ||
+        'Apenas a faixa afetada foi pausada com segurança; tarefas independentes seguem em execução e nenhuma troca silenciosa de modelo foi feita.',
+      needsHumanIntervention: true,
+      recommendedHumanAction:
+        'Escolha outro modelo disponível nas configurações da produção ou adicione créditos à conta Google Flow antes de retomar.',
+      isUnexpectedCostAlert: false,
+    })
+  }
+
+  if (/\bflow_quota_or_limit_reached\b/i.test(hay)) {
+    return build({
+      service: 'google_flow',
+      failureDomain: 'provider_quota_or_auth',
+      code: 'FLOW_QUOTA_OR_LIMIT_REACHED',
+      provedOrProbableCause:
+        'O Google Flow atingiu um limite temporário de uso nesta conta.',
+      recoverable: true,
+      automaticActionTaken:
+        input.automaticActionTaken ||
+        'Aguardando liberação segura do limite de uso para retomar automaticamente sem duplicar gerações.',
+      needsHumanIntervention: false,
+      recommendedHumanAction: null,
+      isUnexpectedCostAlert: false,
+    })
+  }
+
+  // 7c. Registro histórico legado de bloqueio financeiro artificial anterior (não bloqueia mais o Google Flow)
+  if (
+    /\b(free_modality_became_paid|free_modality_unavailable|cost_guard_free_became_paid|unexpected_cost)\b|passou\s+a\s+cobrar|custo\s+inesperado|modalidade\s+gratuita.*cobran/i.test(
+      hay,
+    )
+  ) {
+    const isUnavailable = /\bfree_modality_unavailable\b/i.test(hay)
+    return build({
+      service: input.serviceHint ?? 'google_flow',
+      failureDomain: 'provider_quota_or_auth',
+      code: isUnavailable ? 'FREE_MODALITY_UNAVAILABLE' : 'FREE_MODALITY_BECAME_PAID',
+      provedOrProbableCause: isUnavailable
+        ? 'Registro histórico de indisponibilidade de modalidade gratuita no Google Flow.'
+        : 'Registro histórico de variação de cobrança detectada em versão anterior da integração Google Flow.',
+      recoverable: true,
+      automaticActionTaken:
+        input.automaticActionTaken ||
+        'Ocorrência preservada apenas no histórico; a política simplificada permite seguir conforme os modelos escolhidos pelo usuário.',
+      needsHumanIntervention: false,
+      recommendedHumanAction: null,
+      isUnexpectedCostAlert: false,
     })
   }
 

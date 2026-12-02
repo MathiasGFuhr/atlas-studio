@@ -1,13 +1,8 @@
 /**
  * Governador global de despacho para o Google Flow (FlowPilot), compartilhado por TODAS as produções.
  *
- * Fatos medidos (auditoria 30/11/2026, FlowPilot 0.1.5):
- *  - O FlowPilot executa no máximo 1 geração por vez (imagem e vídeo somados), com uma única aba/perfil;
- *    `POST /jobs` nunca recusa: enfileira em ordem de chegada (FIFO) e o lock fica preso durante TODA a
- *    renderização remota (até 15 min imagem / 30 min vídeo).
- *  - Portanto "mais concorrência" não acelera o Flow: o ganho real vem de (1) nunca deixar o FlowPilot ocioso
- *    entre jobs (manter 1 job pronto na fila dele enquanto o anterior renderiza), (2) tirar QC/download/preflight
- *    do caminho crítico e (3) não colocar um vídeo Veo de até 30 min na frente de imagens prontas.
+ * O FlowPilot 0.1.5 original usa uma aba. O hook de compatibilidade anuncia a capacidade
+ * efetiva das raias por projeto. O governador arbitra o envio; o FlowPilot confirma a execução.
  *
  * Este governador:
  *  - limita os envios em voo (submetidos e ainda não concluídos) com capacidade ADAPTATIVA (1..max): sobe só após
@@ -23,6 +18,7 @@
  */
 
 import type { FlowErrorCategory } from './flowErrorTaxonomy'
+import type { FlowCostKey } from '../../../shared/flowRealCostGuard'
 
 export type FlowWorkKind = 'image' | 'video'
 export type FlowWorkPriority = 'manual' | 'batch' | 'background'
@@ -33,9 +29,34 @@ export interface FlowDispatchRequest {
   priority: FlowWorkPriority
   /** Chave única do alvo (ex.: `run:ref:ref-01-cantor`, `run:frame:12`, `run:broll:12`). */
   targetKey: string
+  projectLane?: string
   label?: string
   /** Cancela a espera (pausa/cancelamento do produtor). */
   signal?: { readonly aborted: boolean }
+  /**
+   * Modelo/tipo/saídas do envio. Com uma trava de crédito configurada, o envio só é concedido se o custo REAL
+   * esperado couber no orçamento autorizado da produção; sem `costKey`, nada muda (compatível com produtores antigos).
+   */
+  costKey?: FlowCostKey
+}
+
+/** Razão de créditos reais (ver `src/shared/flowCreditLedger.ts`) visto pelo governador. */
+export interface FlowCreditGate {
+  canSubmit(runId: string, costKey: FlowCostKey): { ok: true } | { ok: false; reason: string; detail: string }
+  recordSubmit(input: { jobId: string; runId: string; costKey: FlowCostKey; atMs: number }): void
+  recordFinish(input: { jobId: string; atMs: number; submittedToFlow: boolean }): void
+}
+
+/** Envio recusado por orçamento/prova de custo: afeta só a produção do pedido; as demais seguem. */
+export class FlowCreditBlockedError extends Error {
+  readonly code = 'FLOW_CREDIT_BUDGET_BLOCKED'
+  constructor(
+    readonly runId: string,
+    readonly reason: string,
+    detail: string,
+  ) {
+    super(detail)
+  }
 }
 
 export interface FlowDispatchLease {
@@ -46,8 +67,11 @@ export interface FlowDispatchLease {
   readonly targetKey: string
   readonly grantedAtMs: number
   readonly waitedMs: number
-  /** Libera o slot. `category` (falha) alimenta a capacidade adaptativa e o esfriamento. */
-  release(outcome: { ok: boolean; category?: FlowErrorCategory | null }): void
+  /**
+   * Libera o slot. `category` (falha) alimenta a capacidade adaptativa e o esfriamento. `submittedToFlow=false`
+   * (falhou antes do clique de envio) libera a reserva de crédito na hora; o padrão conservador é `true`.
+   */
+  release(outcome: { ok: boolean; category?: FlowErrorCategory | null; submittedToFlow?: boolean }): void
 }
 
 export interface FlowDispatchGovernorOptions {
@@ -68,6 +92,7 @@ export interface FlowDispatchGovernorOptions {
   now?: () => number
   /** Agendador de reavaliação (testes podem injetar). */
   setTimer?: (fn: () => void, ms: number) => unknown
+  creditGate?: FlowCreditGate | null
 }
 
 interface Waiter {
@@ -84,8 +109,10 @@ interface ActiveLease {
   kind: FlowWorkKind
   priority: FlowWorkPriority
   targetKey: string
+  projectLane?: string
   label?: string
   grantedAtMs: number
+  costKey?: FlowCostKey
 }
 
 const PRIORITY_RANK: Record<FlowWorkPriority, number> = { manual: 0, batch: 1, background: 2 }
@@ -112,7 +139,10 @@ export interface FlowDispatchSnapshot {
     failed: number
     transientFailures: number
     consecutiveSuccesses: number
+    peakInFlight: number
+    peakInFlightImage: number
     avgWaitMs: number | null
+    avgRefillGapMs: number | null
     avgHoldMsImage: number | null
     avgHoldMsVideo: number | null
   }
@@ -139,6 +169,7 @@ function rollingAvg(list: number[]): number | null {
 export class FlowDispatchGovernor {
   private readonly minCapacity: number
   private readonly maxCapacity: number
+  private reportedCapacity: number | null = null
   private capacity: number
   private readonly successesToGrow: number
   private readonly maxVideosInFlight: number
@@ -148,6 +179,7 @@ export class FlowDispatchGovernor {
   private readonly cooldownMsByCategory: Partial<Record<FlowErrorCategory, number>>
   private readonly now: () => number
   private readonly setTimer: (fn: () => void, ms: number) => unknown
+  private creditGate: FlowCreditGate | null
 
   private readonly waiters: Waiter[] = []
   private readonly active = new Map<string, ActiveLease>()
@@ -165,12 +197,16 @@ export class FlowDispatchGovernor {
   private succeeded = 0
   private failed = 0
   private transientFailures = 0
+  private peakInFlight = 0
+  private peakInFlightImage = 0
+  private lastImageReleaseAtMs: number | null = null
   private readonly waitSamples: number[] = []
+  private readonly refillGapSamples: number[] = []
   private readonly holdSamples: Record<FlowWorkKind, number[]> = { image: [], video: [] }
 
   constructor(opts: FlowDispatchGovernorOptions = {}) {
     this.minCapacity = Math.max(1, Math.floor(opts.minCapacity ?? 1))
-    this.maxCapacity = Math.max(this.minCapacity, Math.floor(opts.maxCapacity ?? 2))
+    this.maxCapacity = Math.max(this.minCapacity, Math.floor(opts.maxCapacity ?? 3))
     this.capacity = Math.min(this.maxCapacity, Math.max(this.minCapacity, Math.floor(opts.initialCapacity ?? this.minCapacity)))
     this.successesToGrow = Math.max(1, Math.floor(opts.successesToGrow ?? 3))
     this.maxVideosInFlight = Math.max(1, Math.floor(opts.maxVideosInFlight ?? 1))
@@ -179,6 +215,7 @@ export class FlowDispatchGovernor {
     this.agingStepMs = Math.max(1_000, opts.agingStepMs ?? 3 * 60_000)
     this.cooldownMsByCategory = { ...COOLDOWN_MS_BY_CATEGORY, ...(opts.cooldownMsByCategory ?? {}) }
     this.now = opts.now ?? Date.now
+    this.creditGate = opts.creditGate ?? null
     this.setTimer =
       opts.setTimer ??
       ((fn, ms) => {
@@ -195,6 +232,12 @@ export class FlowDispatchGovernor {
       this.waiters.push({ seq: ++this.seq, req, enqueuedAtMs: this.now(), resolve, reject })
       this.pump()
     })
+  }
+
+  /** Liga (ou desliga com `null`) a prova de custo real por produção. */
+  setCreditGate(gate: FlowCreditGate | null): void {
+    this.creditGate = gate
+    this.pump()
   }
 
   /** Há um envio em voo ou aguardando para este alvo (deduplicação entre lote e pedidos manuais). */
@@ -245,9 +288,12 @@ export class FlowDispatchGovernor {
    * ignora rate limit ativo (`cooldownUntilMs`).
    */
   syncProviderReportedCapacity(reportedMax: number): void {
-    const clean = Math.max(1, Math.min(4, Math.floor(reportedMax)))
-    if (clean > this.capacity && this.cooldownUntilMs <= this.now()) {
-      this.capacity = Math.min(Math.max(this.maxCapacity, clean), clean)
+    const limit = Math.min(this.maxCapacity, Math.max(1, Math.floor(reportedMax) || 1))
+    const previous = this.reportedCapacity
+    this.reportedCapacity = limit
+    if (this.capacity > limit || ((previous === null || previous < limit) &&
+        !this.transientFailures && this.cooldownUntilMs <= this.now())) {
+      this.capacity = limit
       this.pump()
     }
   }
@@ -284,7 +330,10 @@ export class FlowDispatchGovernor {
         failed: this.failed,
         transientFailures: this.transientFailures,
         consecutiveSuccesses: this.consecutiveSuccesses,
+        peakInFlight: this.peakInFlight,
+        peakInFlightImage: this.peakInFlightImage,
         avgWaitMs: rollingAvg(this.waitSamples),
+        avgRefillGapMs: rollingAvg(this.refillGapSamples),
         avgHoldMsImage: rollingAvg(this.holdSamples.image),
         avgHoldMsVideo: rollingAvg(this.holdSamples.video),
       },
@@ -329,8 +378,9 @@ export class FlowDispatchGovernor {
       if (w.req.signal?.aborted) continue
       if (w.req.kind === 'video' && !this.videoMayGo(w, nowMs)) continue
       // Um mesmo alvo nunca tem dois envios simultâneos.
-      let targetActive = false
-      for (const a of this.active.values()) if (a.targetKey === w.req.targetKey) targetActive = true
+      const targetActive = [...this.active.values()].some((a) =>
+        a.targetKey === w.req.targetKey || (w.req.projectLane && a.projectLane === w.req.projectLane),
+      )
       if (targetActive) continue
       const cand = {
         rank: this.effectiveRank(w, nowMs),
@@ -378,6 +428,13 @@ export class FlowDispatchGovernor {
       const idx = this.pickNext(nowMs)
       if (idx === -1) break
       const [w] = this.waiters.splice(idx, 1)
+      if (this.creditGate && w!.req.costKey) {
+        const decision = this.creditGate.canSubmit(w!.req.runId, w!.req.costKey)
+        if (!decision.ok) {
+          w!.reject(new FlowCreditBlockedError(w!.req.runId, decision.reason, decision.detail))
+          continue
+        }
+      }
       this.grant(w!, nowMs)
     }
     // Reavalia periodicamente: envelhecimento, anti-starvation de vídeo e sinais de aborto.
@@ -392,10 +449,26 @@ export class FlowDispatchGovernor {
       kind: w.req.kind,
       priority: w.req.priority,
       targetKey: w.req.targetKey,
+      projectLane: w.req.projectLane,
       label: w.req.label,
       grantedAtMs: nowMs,
+      costKey: w.req.costKey,
     }
     this.active.set(id, lease)
+    if (this.active.size > this.peakInFlight) this.peakInFlight = this.active.size
+    if (lease.kind === 'image') {
+      let activeImages = 0
+      for (const a of this.active.values()) if (a.kind === 'image') activeImages += 1
+      if (activeImages > this.peakInFlightImage) this.peakInFlightImage = activeImages
+      if (this.lastImageReleaseAtMs !== null) {
+        this.refillGapSamples.push(Math.max(0, nowMs - this.lastImageReleaseAtMs))
+        if (this.refillGapSamples.length > 50) this.refillGapSamples.shift()
+        this.lastImageReleaseAtMs = null
+      }
+    }
+    if (this.creditGate && lease.costKey) {
+      this.creditGate.recordSubmit({ jobId: id, runId: lease.runId, costKey: lease.costKey, atMs: nowMs })
+    }
     this.lastGrantAtByRun.set(w.req.runId, nowMs)
     this.granted += 1
     if (w.req.kind === 'video') this.imagesSinceLastVideo = 0
@@ -420,9 +493,18 @@ export class FlowDispatchGovernor {
     })
   }
 
-  private onRelease(lease: ActiveLease, outcome: { ok: boolean; category?: FlowErrorCategory | null }): void {
+  private onRelease(
+    lease: ActiveLease,
+    outcome: { ok: boolean; category?: FlowErrorCategory | null; submittedToFlow?: boolean },
+  ): void {
     this.active.delete(lease.id)
     const nowMs = this.now()
+    if (lease.kind === 'image') {
+      this.lastImageReleaseAtMs = nowMs
+    }
+    if (this.creditGate && lease.costKey) {
+      this.creditGate.recordFinish({ jobId: lease.id, atMs: nowMs, submittedToFlow: outcome.submittedToFlow ?? true })
+    }
     const hold = this.holdSamples[lease.kind]
     hold.push(nowMs - lease.grantedAtMs)
     if (hold.length > 50) hold.shift()
@@ -430,7 +512,7 @@ export class FlowDispatchGovernor {
       this.succeeded += 1
       this.consecutiveSuccesses += 1
       this.cooldownStreak = 0
-      if (this.consecutiveSuccesses >= this.successesToGrow && this.capacity < this.maxCapacity) {
+      if (this.consecutiveSuccesses >= this.successesToGrow && this.capacity < (this.reportedCapacity ?? this.maxCapacity)) {
         this.capacity += 1
         this.consecutiveSuccesses = 0
       }
@@ -463,11 +545,10 @@ let sharedGovernor: FlowDispatchGovernor | null = null
 export function getSharedFlowDispatchGovernor(): FlowDispatchGovernor {
   if (!sharedGovernor) {
     const envMax = Number(process.env.ATLAS_FLOW_MAX_IN_FLIGHT)
+    const maxCapacity = Number.isFinite(envMax) && envMax >= 1 ? Math.min(3, Math.floor(envMax)) : 3
     sharedGovernor = new FlowDispatchGovernor({
       minCapacity: 1,
-      // 2 = um job renderizando + um pronto na fila do FlowPilot (elimina a ociosidade entre jobs).
-      // Acima disso o FlowPilot só acumula fila cega e perde a capacidade de reordenar prioridades.
-      maxCapacity: Number.isFinite(envMax) && envMax >= 1 ? Math.min(4, Math.floor(envMax)) : 2,
+      maxCapacity,
       initialCapacity: 1,
     })
   }

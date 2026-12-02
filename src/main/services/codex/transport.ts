@@ -172,22 +172,32 @@ async function runCliExec(options: {
       let stdoutBuf = ''
       let stderrBuf = ''
       let settled = false
+      let timeoutTimer: ReturnType<typeof setTimeout> | null = null
+      const inactivityMs = 15 * 60_000
       const killTree = () => {
-        handle.cancel('Cancelado ou tempo limite atingido.')
+        handle.cancel('Cancelado ou tempo limite de inatividade atingido.')
       }
       const finish = (err?: Error) => {
         if (settled) return
         settled = true
-        clearTimeout(timeoutTimer)
+        if (timeoutTimer) {
+          clearTimeout(timeoutTimer)
+          timeoutTimer = null
+        }
         options.signal?.removeEventListener('abort', onAbort)
         if (err) reject(err)
         else resolve(stdoutBuf)
       }
 
-      const timeoutTimer = setTimeout(() => {
-        killTree()
-        finish(new Error('Timeout aguardando resposta do Codex.'))
-      }, 15 * 60_000)
+      const armInactivityTimer = () => {
+        if (settled) return
+        if (timeoutTimer) clearTimeout(timeoutTimer)
+        timeoutTimer = setTimeout(() => {
+          killTree()
+          finish(new Error('Timeout por inatividade aguardando resposta completa do Codex.'))
+        }, inactivityMs)
+      }
+      armInactivityTimer()
 
       const onAbort = () => {
         killTree()
@@ -203,11 +213,13 @@ async function runCliExec(options: {
       child.stdin.end()
 
       child.stdout.on('data', (buf: Buffer) => {
+        armInactivityTimer()
         const text = buf.toString('utf8')
         stdoutBuf += text
         options.onChunk?.(text)
       })
       child.stderr.on('data', (buf: Buffer) => {
+        armInactivityTimer()
         stderrBuf += buf.toString('utf8')
       })
       child.on('error', (err) => {
@@ -218,11 +230,11 @@ async function runCliExec(options: {
           finish(new Error('Geração cancelada.'))
           return
         }
-        if (code === 0 || stdoutBuf.trim().length > 0 || existsSync(outputFile)) {
+        if (code === 0 && (stdoutBuf.trim().length > 0 || existsSync(outputFile))) {
           finish()
           return
         }
-        finish(new Error(stderrBuf.trim() || `Codex encerrou com código ${code}`))
+        finish(new Error(stderrBuf.trim() || `Codex encerrou com código ${code} (resposta incompleta).`))
       })
     })
 
@@ -387,13 +399,14 @@ async function runAppServerTurn(options: {
     child.on('error', (err) => finish(err))
     child.on('close', (code) => {
       if (settled) return
-      if (finalText.trim()) finish()
-      else finish(new Error(`Codex app-server encerrou com código ${code}`))
+      if (code === 0 && finalText.trim()) finish()
+      else finish(new Error(`Codex app-server encerrou com código ${code} antes da conclusão do turno.`))
     })
 
     appServerTimer = setTimeout(() => {
-      if (!settled && finalText.trim()) finish()
-      else if (!settled) finish(new Error('Timeout aguardando resposta do Codex.'))
+      if (!settled) {
+        finish(new Error('Timeout aguardando conclusão do turno no Codex (resposta parcial descartada).'))
+      }
     }, 1000 * 60 * 20)
   })
 }

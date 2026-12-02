@@ -6,18 +6,27 @@ import {
   ExternalLink,
   Film,
   FolderOpen,
+  Loader2,
   Play,
+  ShieldCheck,
   Sparkles,
 } from 'lucide-react'
 import type { AiStudioIpcWorkspaceSnapshot } from '@shared/aiStudio/ipcTypes'
+import type { AiStudioFinalizationMode } from '@shared/aiStudio/types'
 import { getAtlasApi } from '../../../lib/api'
 import { toLocalAtlasMediaUrl } from '../AiStudioMediaPreview'
 import {
   StudioButton,
   StudioPanel,
+  StudioProgressBar,
   StudioStatusBadge,
 } from './studioDesign'
-import { buildSceneViewModels, fileBasename, formatTimecode } from './studioDomain'
+import {
+  buildSceneViewModels,
+  fileBasename,
+  findActiveOperation,
+  formatTimecode,
+} from './studioDomain'
 
 function sanitizeExportBaseName(name: string): string {
   const clean = name
@@ -44,9 +53,37 @@ export function StudioExportModule({
     () => `${sanitizeExportBaseName(snapshot.project.name)}_final.mp4`,
   )
   const [resolutionPreset, setResolutionPreset] = useState<'1080p' | '720p'>('1080p')
+  const [savingFinalization, setSavingFinalization] = useState(false)
   const [exportingKind, setExportingKind] = useState<'preview_experimental' | 'final_approved' | null>(
     null,
   )
+  const currentFinalizationMode: AiStudioFinalizationMode =
+    snapshot.finalizationMode ??
+    snapshot.run.productionConfig?.finalizationMode ??
+    (snapshot.run.autonomyLevel === 'autonomous_bounded' ? 'auto_export' : 'review_before_export')
+
+  async function handleChangeFinalizationMode(nextMode: AiStudioFinalizationMode) {
+    if (savingFinalization || nextMode === currentFinalizationMode) return
+    setSavingFinalization(true)
+    try {
+      await api.aiStudio.updateRunSettings({
+        runId: snapshot.run.id,
+        finalizationMode: nextMode,
+      })
+      onNotify(
+        nextMode === 'auto_export'
+          ? 'Finalização atualizada para Exportação automática.'
+          : 'Finalização atualizada para Revisar antes de exportar.',
+      )
+      onSync()
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setSavingFinalization(false)
+    }
+  }
+  const activeExportOp = useMemo(() => findActiveOperation(snapshot, 'export'), [snapshot])
+  const isExporting = exportingKind != null || Boolean(activeExportOp)
   const [lastExportResult, setLastExportResult] = useState<{
     exportKind: 'preview_experimental' | 'final_approved'
     outputPath: string
@@ -97,6 +134,7 @@ export function StudioExportModule({
     Boolean(snapshot.editorProject) && sceneVms.length > 0 && videosDone === sceneVms.length
 
   async function handleExport(kind: 'preview_experimental' | 'final_approved') {
+    if (isExporting) return
     setExportingKind(kind)
     try {
       const targetName =
@@ -109,6 +147,7 @@ export function StudioExportModule({
         outputFileName: targetName.trim() || undefined,
         width: dimensions.width,
         height: dimensions.height,
+        useEditorTimeline: Boolean(snapshot.editorProject?.hasManualEdits),
       })) as {
         exportKind: 'preview_experimental' | 'final_approved'
         outputPath: string
@@ -246,6 +285,54 @@ export function StudioExportModule({
                 </div>
               </dl>
 
+              {/* Preferência persistida de finalização */}
+              <div className="rounded-xl border border-border-soft bg-elevated/40 p-3">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-text">
+                    Como deseja finalizar seu videoclipe?
+                  </span>
+                  <span className="text-[10px] text-muted-2">Preferência salva nesta produção</span>
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    disabled={savingFinalization}
+                    onClick={() => void handleChangeFinalizationMode('auto_export')}
+                    className={`rounded-lg border px-3 py-2 text-left text-[11px] transition-colors ${
+                      currentFinalizationMode === 'auto_export'
+                        ? 'border-accent bg-accent-subtle/45 text-text font-medium'
+                        : 'border-border-soft bg-input/60 text-muted hover:text-text'
+                    }`}
+                  >
+                    Exportação automática
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingFinalization}
+                    onClick={() => void handleChangeFinalizationMode('review_before_export')}
+                    className={`rounded-lg border px-3 py-2 text-left text-[11px] transition-colors ${
+                      currentFinalizationMode === 'review_before_export'
+                        ? 'border-accent bg-accent-subtle/45 text-text font-medium'
+                        : 'border-border-soft bg-input/60 text-muted hover:text-text'
+                    }`}
+                  >
+                    Revisar antes de exportar
+                  </button>
+                </div>
+              </div>
+
+              {snapshot.editorProject?.hasManualEdits ? (
+                <div
+                  data-testid="export-manual-edits-banner"
+                  className="flex items-start gap-2 rounded-lg border border-accent/35 bg-accent-subtle/40 p-3 text-[11px] text-text"
+                >
+                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
+                  <span>
+                    <strong>Montagem editada no Editor ativa:</strong> a nova exportação utilizará diretamente suas alterações manuais da timeline (cortes, ordem, sincronia, transições, cores e legendas) sem regenerar nenhuma mídia existente.
+                  </span>
+                </div>
+              ) : null}
+
               {!readyForFinalExport ? (
                 <div className="flex items-start gap-2 rounded-lg border border-warning/35 bg-warning-subtle/55 p-3 text-[11px] text-warning">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -295,12 +382,36 @@ export function StudioExportModule({
                 </div>
               ) : null}
 
+              {isExporting ? (
+                <div
+                  data-testid="export-running-banner"
+                  className="flex flex-col gap-2 rounded-xl border border-accent/35 bg-accent/8 p-3.5 text-xs"
+                >
+                  <div className="flex items-center gap-2 font-medium text-text">
+                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
+                    <span>
+                      {activeExportOp?.stageLabel ||
+                        'Renderizando vídeo em segundo plano via FFmpeg...'}
+                    </span>
+                  </div>
+                  <StudioProgressBar
+                    percent={activeExportOp?.percent ?? null}
+                    indeterminate={activeExportOp?.percent == null}
+                    tone="active"
+                    size="xs"
+                  />
+                  <span className="text-[11px] text-muted">
+                    A exportação continua normalmente mesmo se você sair desta produção ou navegar pelo Atlas.
+                  </span>
+                </div>
+              ) : null}
+
               <div className="flex flex-wrap items-center justify-end gap-2.5 border-t border-border-soft pt-3">
                 <StudioButton
                   variant="secondary"
                   size="md"
-                  loading={exportingKind === 'preview_experimental'}
-                  disabled={!snapshot.editorProject || exportingKind != null}
+                  loading={exportingKind === 'preview_experimental' || (Boolean(activeExportOp) && !exportingKind)}
+                  disabled={!snapshot.editorProject || isExporting}
                   onClick={() => void handleExport('preview_experimental')}
                 >
                   <Play className="h-3.5 w-3.5" />
@@ -310,7 +421,7 @@ export function StudioExportModule({
                   variant="primary"
                   size="md"
                   loading={exportingKind === 'final_approved'}
-                  disabled={!readyForFinalExport || exportingKind != null}
+                  disabled={!readyForFinalExport || isExporting}
                   onClick={() => void handleExport('final_approved')}
                 >
                   <Sparkles className="h-3.5 w-3.5" />

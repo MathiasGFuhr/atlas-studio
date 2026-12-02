@@ -10,16 +10,26 @@ import {
   FileAudio,
   FileText,
   FolderOpen,
+  HardDrive,
   Music2,
   Palette,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   Sliders,
   Sparkles,
   UserCheck,
 } from 'lucide-react'
-import type { AiStudioIpcCreateRunInput, AiStudioIpcHubData } from '@shared/aiStudio/ipcTypes'
-import type { AiStudioAutonomyLevel } from '@shared/aiStudio/types'
+import type {
+  AiStudioDestinationFolderValidation,
+  AiStudioIpcCreateRunInput,
+  AiStudioIpcHubData,
+} from '@shared/aiStudio/ipcTypes'
+import type { AiStudioAutonomyLevel, AiStudioFinalizationMode } from '@shared/aiStudio/types'
+import {
+  canonicalizeFlowModelName,
+  matchFlowModelOption,
+} from '@shared/aiStudio/flowAccountCapabilities'
 import { getAtlasApi } from '../../../lib/api'
 import { useFlowAccountCapabilities } from '../../../lib/flowAccountCapabilitiesStore'
 import { StudioButton, StudioModal, StudioStatusBadge } from './studioDesign'
@@ -28,11 +38,14 @@ import {
   EDITORIAL_FORMAT_OPTIONS,
   buildCreateRunPayload,
   fileBasename,
+  fileDirname,
   formatLtxPresetFullLabel,
   formatLtxPresetShortLabel,
   loadCreationDefaults,
+  resolveNewProductionDestinationState,
   saveCreationDefaults,
   translateAutonomyLevel,
+  translateFinalizationMode,
   type ArtisticDirectionPresetOption,
   type EditorialFormatChoice,
   type StageDirectionOptions,
@@ -75,6 +88,10 @@ export function StudioCreationWizardModal({
   const [officialLyrics, setOfficialLyrics] = useState('')
   const [sunoStyle, setSunoStyle] = useState('')
   const [projectFolderPath, setProjectFolderPath] = useState<string>('')
+  const [isFolderCustomized, setIsFolderCustomized] = useState<boolean>(false)
+  const [folderValidation, setFolderValidation] =
+    useState<AiStudioDestinationFolderValidation | null>(null)
+  const [validatingFolder, setValidatingFolder] = useState<boolean>(false)
 
   // Etapa B — Direção artística e distribuição de cenas
   const [presentationStyle, setPresentationStyle] = useState<ArtisticDirectionPresetOption['id']>(
@@ -88,12 +105,15 @@ export function StudioCreationWizardModal({
   const [aspectRatio, setAspectRatio] = useState<'16:9' | '9:16'>(savedDefaults.aspectRatio)
   const [customNotes, setCustomNotes] = useState('')
 
-  // Etapa C — IA e provedores
+  // Etapa C — IA e provedores (3 seletores independentes Google Flow: Referências, Cenas e B-roll)
   const [aiOrchestrator, setAiOrchestrator] = useState<'antigravity' | 'codex'>(
     savedDefaults.aiOrchestrator,
   )
-  const [imageModel, setImageModel] = useState<string>(
-    hub?.defaultImageModel || savedDefaults.imageModel,
+  const [referenceImageModel, setReferenceImageModel] = useState<string>(
+    savedDefaults.referenceImageModel || hub?.defaultImageModel || savedDefaults.imageModel,
+  )
+  const [sceneImageModel, setSceneImageModel] = useState<string>(
+    savedDefaults.sceneImageModel || hub?.defaultImageModel || savedDefaults.imageModel,
   )
   const [brollModel, setBrollModel] = useState<string>(savedDefaults.brollModel)
   const [flowModality, setFlowModality] = useState<'auto' | 'free_only' | 'allow_paid'>(
@@ -120,9 +140,12 @@ export function StudioCreationWizardModal({
     codexNote: 'Verificando conexão...',
   })
 
-  // Etapa D — Automação
+  // Etapa D — Automação e finalização
   const [autonomyLevel, setAutonomyLevel] = useState<AiStudioAutonomyLevel>(
     savedDefaults.autonomyLevel,
+  )
+  const [finalizationMode, setFinalizationMode] = useState<AiStudioFinalizationMode>(
+    savedDefaults.finalizationMode ?? 'review_before_export',
   )
   const [saveAsDefault, setSaveAsDefault] = useState(false)
 
@@ -133,7 +156,7 @@ export function StudioCreationWizardModal({
     refresh: refreshFlow,
   } = useFlowAccountCapabilities({
     autoLoad: open,
-    selectedImageModelId: imageModel,
+    selectedImageModelId: referenceImageModel,
     defaultImageModel: hub?.defaultImageModel,
   })
 
@@ -169,7 +192,8 @@ export function StudioCreationWizardModal({
     }
   }, [open, api])
 
-  // Seleciona automaticamente o primeiro modelo disponível quando a conta Flow responde
+  // Seleciona automaticamente modelos disponíveis quando a conta Flow responde,
+  // tolerando avisos/sufixos do Google (ex.: "(Legacy)", "Deprecated ...") sem quebrar seleções.
   const availableImageModels = useMemo(
     () => imageModelsResponse.models.filter((m) => m.availableInFlow),
     [imageModelsResponse.models],
@@ -179,21 +203,49 @@ export function StudioCreationWizardModal({
     [capabilities?.videoModels],
   )
 
+  const findImageModelResilient = (target: string) => {
+    const clean = target.trim()
+    if (!clean) return null
+    const direct = availableImageModels.find((m) => m.id.toLowerCase() === clean.toLowerCase())
+    if (direct) return direct
+    const targetCanon = canonicalizeFlowModelName(clean)
+    return (
+      availableImageModels.find((m) => canonicalizeFlowModelName(m.id) === targetCanon) ?? null
+    )
+  }
+
   useEffect(() => {
     if (availableImageModels.length === 0) return
-    const exists = availableImageModels.some((m) => m.id === imageModel)
-    if (!exists) {
+    const matchedRef = findImageModelResilient(referenceImageModel)
+    if (matchedRef) {
+      if (matchedRef.id !== referenceImageModel) setReferenceImageModel(matchedRef.id)
+    } else {
       const preferred =
-        availableImageModels.find((m) => m.id === hub?.defaultImageModel) ??
+        (hub?.defaultImageModel ? findImageModelResilient(hub.defaultImageModel) : null) ??
         availableImageModels[0]!
-      setImageModel(preferred.id)
+      setReferenceImageModel(preferred.id)
     }
-  }, [availableImageModels, imageModel, hub?.defaultImageModel])
+  }, [availableImageModels, referenceImageModel, hub?.defaultImageModel])
+
+  useEffect(() => {
+    if (availableImageModels.length === 0) return
+    const matchedScene = findImageModelResilient(sceneImageModel)
+    if (matchedScene) {
+      if (matchedScene.id !== sceneImageModel) setSceneImageModel(matchedScene.id)
+    } else {
+      const preferred =
+        (hub?.defaultImageModel ? findImageModelResilient(hub.defaultImageModel) : null) ??
+        availableImageModels[0]!
+      setSceneImageModel(preferred.id)
+    }
+  }, [availableImageModels, sceneImageModel, hub?.defaultImageModel])
 
   useEffect(() => {
     if (availableVideoModels.length === 0) return
-    const exists = availableVideoModels.some((m) => m.id === brollModel)
-    if (!exists) {
+    const matchedVideo = matchFlowModelOption(brollModel, availableVideoModels)
+    if (matchedVideo) {
+      if (matchedVideo.id !== brollModel) setBrollModel(matchedVideo.id)
+    } else {
       const freeFirst =
         availableVideoModels.find((m) => m.pricingStatus === 'confirmed_free') ??
         availableVideoModels.find((m) => m.isLowerPriority) ??
@@ -212,12 +264,16 @@ export function StudioCreationWizardModal({
       ARTISTIC_DIRECTION_PRESETS[0]!,
     [presentationStyle],
   )
-  const selectedImageOption = useMemo(
-    () => availableImageModels.find((m) => m.id === imageModel) ?? null,
-    [availableImageModels, imageModel],
+  const selectedRefImageOption = useMemo(
+    () => findImageModelResilient(referenceImageModel),
+    [availableImageModels, referenceImageModel],
+  )
+  const selectedSceneImageOption = useMemo(
+    () => findImageModelResilient(sceneImageModel),
+    [availableImageModels, sceneImageModel],
   )
   const selectedVideoOption = useMemo(
-    () => availableVideoModels.find((m) => m.id === brollModel) ?? null,
+    () => matchFlowModelOption(brollModel, availableVideoModels),
     [availableVideoModels, brollModel],
   )
 
@@ -234,12 +290,85 @@ export function StudioCreationWizardModal({
   )
   const brollScenePercent = 100 - comfyScenePercent
 
+  const selectedMusicProject = useMemo(
+    () => hub?.musicProjects.find((p) => p.id === projectId) ?? null,
+    [hub?.musicProjects, projectId],
+  )
+  const destinationState = useMemo(
+    () =>
+      resolveNewProductionDestinationState({
+        audioFilePath,
+        projectFolderPath,
+        isFolderCustomized,
+        existingProjectFolderPath: selectedMusicProject?.projectFolderPath ?? null,
+      }),
+    [audioFilePath, projectFolderPath, isFolderCustomized, selectedMusicProject?.projectFolderPath],
+  )
+
+  useEffect(() => {
+    if (!open) return
+    const targetDir = destinationState.effectiveFolderPath.trim()
+    if (!targetDir || typeof api.aiStudio?.validateDestinationFolder !== 'function') {
+      setFolderValidation(null)
+      setValidatingFolder(false)
+      return
+    }
+    let cancelled = false
+    setValidatingFolder(true)
+    void api.aiStudio
+      .validateDestinationFolder({
+        folderPath: targetDir,
+        audioFilePath: audioFilePath || null,
+      })
+      .then((result) => {
+        if (!cancelled) {
+          setFolderValidation(result)
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setFolderValidation({
+            targetDir,
+            existsOnDisk: false,
+            probeDir: '',
+            writable: false,
+            hasSufficientSpace: false,
+            canProceed: false,
+            status: 'invalid_path',
+            driveLetter: null,
+            freeBytes: null,
+            totalBytes: null,
+            freeGb: null,
+            totalGb: null,
+            minRequiredGb: 1.5,
+            recommendedGb: 5,
+            errorMessage:
+              err instanceof Error
+                ? err.message
+                : 'Não foi possível validar a pasta de destino selecionada.',
+            warningMessage: null,
+            subfolders: [],
+            masterAudioInsideTarget: false,
+            masterAudioPreserved: true,
+          })
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setValidatingFolder(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [open, destinationState.effectiveFolderPath, audioFilePath, api])
+
   const hasPaidSelection =
-    selectedImageOption?.pricingStatus === 'confirmed_paid' ||
+    selectedRefImageOption?.pricingStatus === 'confirmed_paid' ||
+    selectedSceneImageOption?.pricingStatus === 'confirmed_paid' ||
     selectedVideoOption?.pricingStatus === 'confirmed_paid' ||
     flowDownloadQuality !== 'original'
 
-  const canAdvanceStep0 = Boolean(projectId || projectName.trim())
+  const hasBlockingFolderError = Boolean(folderValidation && !folderValidation.canProceed)
+  const canAdvanceStep0 = Boolean(projectId || projectName.trim()) && !hasBlockingFolderError
 
   async function handlePickAudio() {
     const picked = await api.dialog.selectAudio()
@@ -248,6 +377,12 @@ export function StudioCreationWizardModal({
     if (!projectId && !projectName.trim()) {
       const base = fileBasename(picked).replace(/\.[^.]+$/, '')
       setProjectName(base)
+    }
+    if (!isFolderCustomized && !selectedMusicProject?.projectFolderPath) {
+      const audioDir = fileDirname(picked)
+      if (audioDir) {
+        setProjectFolderPath(audioDir)
+      }
     }
   }
 
@@ -260,14 +395,35 @@ export function StudioCreationWizardModal({
   }
 
   async function handlePickFolder() {
-    const folder = await api.dialog.selectFolder()
-    if (folder) setProjectFolderPath(folder)
+    const folder = await api.dialog.selectFolder({
+      title: 'Selecionar pasta de destino da produção',
+      defaultPath: destinationState.effectiveFolderPath || undefined,
+    })
+    if (folder) {
+      setProjectFolderPath(folder)
+      setIsFolderCustomized(true)
+    }
+  }
+
+  function handleRestoreAudioFolder() {
+    if (!destinationState.audioFolderPath) return
+    setProjectFolderPath(destinationState.audioFolderPath)
+    setIsFolderCustomized(false)
   }
 
   async function handleSubmit() {
-    if (!canAdvanceStep0) {
+    if (!projectId && !projectName.trim()) {
       setStep(0)
       onNotify('Informe o nome da produção ou selecione um projeto existente.', 'error')
+      return
+    }
+    if (hasBlockingFolderError) {
+      setStep(0)
+      onNotify(
+        folderValidation?.errorMessage ||
+          'A pasta de destino selecionada não possui permissão de escrita ou espaço suficiente.',
+        'error',
+      )
       return
     }
     setSubmitting(true)
@@ -279,7 +435,9 @@ export function StudioCreationWizardModal({
           stageOptions,
           aspectRatio,
           aiOrchestrator,
-          imageModel,
+          imageModel: referenceImageModel,
+          referenceImageModel,
+          sceneImageModel,
           brollModel,
           flowModality,
           flowDownloadQuality,
@@ -289,6 +447,7 @@ export function StudioCreationWizardModal({
           autoTemporaryPod,
           preferredGpuId,
           autonomyLevel,
+          finalizationMode,
         })
       }
 
@@ -299,13 +458,17 @@ export function StudioCreationWizardModal({
         audioFilePath: audioFilePath || null,
         officialLyrics,
         sunoStyle,
-        projectFolderPath: projectFolderPath || null,
+        projectFolderPath: destinationState.effectiveFolderPath || null,
+        projectFolderCustomized: destinationState.isCustomized,
+        existingProjectFolderPath: selectedMusicProject?.projectFolderPath ?? null,
         presentationStyle,
         editorialFormat,
         stageOptions,
         customNotes,
         aspectRatio,
-        imageModel,
+        imageModel: referenceImageModel,
+        referenceImageModel,
+        sceneImageModel,
         brollModel,
         lipsyncWorkflowPreset,
         comfyScenePercent,
@@ -315,10 +478,19 @@ export function StudioCreationWizardModal({
         autoTemporaryPod,
         preferredGpuId: preferredGpuId || null,
         autonomyLevel,
+        finalizationMode,
       })
 
       await onCreateRun(payload)
       setStep(0)
+      setProjectId('')
+      setProjectName('')
+      setAudioFilePath('')
+      setOfficialLyrics('')
+      setSunoStyle('')
+      setProjectFolderPath('')
+      setIsFolderCustomized(false)
+      setFolderValidation(null)
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), 'error')
     } finally {
@@ -443,6 +615,13 @@ export function StudioCreationWizardModal({
                       if (found) {
                         setProjectName(found.name)
                         if (found.channelId) setChannelId(found.channelId)
+                        if (!isFolderCustomized) {
+                          setProjectFolderPath(
+                            found.projectFolderPath?.trim() || fileDirname(audioFilePath) || '',
+                          )
+                        }
+                      } else if (!isFolderCustomized) {
+                        setProjectFolderPath(fileDirname(audioFilePath) || '')
                       }
                     }}
                     className="h-8 w-full rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text focus:border-accent"
@@ -551,27 +730,113 @@ export function StudioCreationWizardModal({
             />
           </div>
 
-          <div className="rounded-lg border border-border-soft bg-elevated/40 p-3">
+          <div
+            data-testid="destination-folder-section"
+            className={`rounded-lg border p-3.5 transition-colors ${
+              hasBlockingFolderError
+                ? 'border-danger/50 bg-danger-subtle/35'
+                : folderValidation?.status === 'warning_low_space'
+                  ? 'border-warning/45 bg-warning-subtle/30'
+                  : 'border-border-soft bg-elevated/40'
+            }`}
+          >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="min-w-0">
-                <div className="text-xs font-medium text-text">Pasta de destino dos arquivos</div>
-                <div className="mt-0.5 truncate text-[11px] text-muted">
-                  {projectFolderPath
-                    ? projectFolderPath
-                    : 'Automática — criada dentro da pasta raiz de projetos do Atlas Studio.'}
-                </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <FolderOpen className="h-3.5 w-3.5 text-accent" />
+                <span className="text-xs font-medium text-text">Pasta de destino da produção</span>
+                {destinationState.source === 'audio_folder' ? (
+                  <StudioStatusBadge compact label="Pasta do áudio master" tone="success" />
+                ) : destinationState.source === 'custom' ? (
+                  <StudioStatusBadge compact label="Personalizada" tone="info" />
+                ) : destinationState.source === 'existing_project' ? (
+                  <StudioStatusBadge compact label="Pasta da produção existente" tone="neutral" />
+                ) : (
+                  <StudioStatusBadge compact label="Padrão do áudio" tone="neutral" />
+                )}
               </div>
-              <div className="flex items-center gap-2">
-                {projectFolderPath ? (
-                  <StudioButton variant="ghost" size="xs" onClick={() => setProjectFolderPath('')}>
-                    Usar automática
+              <div className="flex flex-wrap items-center gap-2">
+                {destinationState.audioFolderPath ? (
+                  <StudioButton
+                    variant={destinationState.canRestoreAudioFolder ? 'subtle' : 'ghost'}
+                    size="xs"
+                    disabled={!destinationState.canRestoreAudioFolder}
+                    testId="btn-restore-audio-folder"
+                    title={
+                      destinationState.canRestoreAudioFolder
+                        ? `Restaurar para a pasta do áudio: ${destinationState.audioFolderPath}`
+                        : 'Já está usando automaticamente a pasta do áudio selecionado.'
+                    }
+                    onClick={handleRestoreAudioFolder}
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Restaurar pasta do áudio
                   </StudioButton>
                 ) : null}
-                <StudioButton variant="secondary" size="xs" onClick={() => void handlePickFolder()}>
+                <StudioButton
+                  variant="secondary"
+                  size="xs"
+                  testId="btn-customize-folder"
+                  onClick={() => void handlePickFolder()}
+                >
                   <FolderOpen className="h-3.5 w-3.5" />
                   Personalizar pasta
                 </StudioButton>
               </div>
+            </div>
+
+            <div
+              data-testid="destination-folder-full-path"
+              className="mt-2 rounded-md border border-border-soft/80 bg-input/75 px-3 py-2 font-mono text-[11px] leading-relaxed text-text break-all select-all"
+            >
+              {destinationState.effectiveFolderPath
+                ? destinationState.effectiveFolderPath
+                : 'Selecione o áudio master (WAV/MP3) para definir automaticamente a pasta de origem como destino — ou clique em "Personalizar pasta".'}
+            </div>
+
+            {/* Validação em tempo real de permissões de escrita e espaço em disco */}
+            <div data-testid="destination-folder-validation" className="mt-2 space-y-1.5">
+              {validatingFolder ? (
+                <div className="flex items-center gap-1.5 text-[11px] text-muted">
+                  <RefreshCw className="h-3 w-3 animate-spin text-accent" />
+                  <span>Validando permissões de escrita e espaço disponível...</span>
+                </div>
+              ) : folderValidation && !folderValidation.canProceed ? (
+                <div className="flex items-start gap-2 rounded-md border border-danger/40 bg-danger-subtle/50 px-2.5 py-2 text-[11px] text-danger">
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>{folderValidation.errorMessage}</span>
+                </div>
+              ) : folderValidation?.status === 'warning_low_space' ? (
+                <div className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning-subtle/50 px-2.5 py-2 text-[11px] text-warning">
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    Permissão de escrita OK · {folderValidation.warningMessage}
+                  </span>
+                </div>
+              ) : folderValidation ? (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-success">
+                  <span className="inline-flex items-center gap-1">
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                    Permissão de escrita validada
+                  </span>
+                  {folderValidation.freeGb != null ? (
+                    <span className="inline-flex items-center gap-1 text-muted">
+                      <HardDrive className="h-3 w-3 shrink-0 text-accent" />
+                      {folderValidation.freeGb.toFixed(1)} GB livres
+                      {folderValidation.driveLetter ? ` no volume ${folderValidation.driveLetter}:` : ''}
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
+
+              <p className="text-[11px] leading-relaxed text-muted">
+                Os arquivos gerados serão organizados em subpastas dentro deste destino (
+                <span className="font-mono text-[10px]">01_Audio</span>,{' '}
+                <span className="font-mono text-[10px]">04_Referencias</span>,{' '}
+                <span className="font-mono text-[10px]">06_Imagens</span>,{' '}
+                <span className="font-mono text-[10px]">07_Videos</span>,{' '}
+                <span className="font-mono text-[10px]">09_Exportacao</span>…), sem criar outra
+                pasta raiz e sem jamais sobrescrever o áudio master original.
+              </p>
             </div>
           </div>
         </div>
@@ -826,14 +1091,18 @@ export function StudioCreationWizardModal({
             </div>
           </div>
 
-          {/* Google Flow — Descoberta dinâmica de conta e modelos */}
+          {/* Google Flow — Descoberta dinâmica de conta e 3 seletores independentes */}
           <div className="rounded-xl border border-border-soft bg-elevated/40 p-4">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h3 className="text-xs font-semibold text-text">Google Flow — Imagens e B-roll</h3>
+                <h3 className="text-xs font-semibold text-text">
+                  Google Flow — Modelos independentes da produção
+                </h3>
                 <p className="mt-0.5 text-[11px] text-muted">
                   {capabilities?.connected && capabilities.authenticated
-                    ? `Conta conectada (${capabilities.accountLabel}) · Saldo: ${
+                    ? `Conta conectada (${capabilities.accountLabel})${
+                        capabilities.planName ? ` · Plano: ${capabilities.planName}` : ''
+                      } · Saldo global informativo: ${
                         capabilities.flowBalanceCredits != null
                           ? `${capabilities.flowBalanceCredits} créditos`
                           : 'não informado'
@@ -852,15 +1121,16 @@ export function StudioCreationWizardModal({
               </StudioButton>
             </div>
 
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+              {/* A. Modelo de referências visuais */}
               <div>
                 <label className="mb-1.5 block text-xs font-medium text-text">
-                  Modelo de geração de imagens (Referências e Frames)
+                  A. Referências visuais
                 </label>
                 <select
-                  data-testid="create-run-image-model"
-                  value={imageModel}
-                  onChange={(e) => setImageModel(e.target.value)}
+                  data-testid="create-run-ref-image-model"
+                  value={referenceImageModel}
+                  onChange={(e) => setReferenceImageModel(e.target.value)}
                   className="h-9 w-full rounded-lg border border-border-soft bg-input px-3 text-xs text-text focus:border-accent"
                 >
                   {availableImageModels.length > 0 ? (
@@ -869,8 +1139,8 @@ export function StudioCreationWizardModal({
                         m.pricingStatus === 'confirmed_free'
                           ? 'Gratuito (0 créd.)'
                           : m.pricingStatus === 'confirmed_paid' && m.credits != null
-                            ? `Pago (${m.credits} créd./img)`
-                            : 'Custo não verificado'
+                            ? `${m.credits} créd./img`
+                            : 'Custo não informado'
                       return (
                         <option key={m.id} value={m.id}>
                           {m.label} — {costLabel}
@@ -878,26 +1148,109 @@ export function StudioCreationWizardModal({
                       )
                     })
                   ) : (
-                    <option value={imageModel}>{imageModel} (verificação pendente)</option>
+                    <option value={referenceImageModel}>
+                      {referenceImageModel} (verificação pendente)
+                    </option>
                   )}
                 </select>
-                {selectedImageOption?.pricingStatus === 'confirmed_paid' ? (
-                  <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-warning">
-                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                    Operação paga: {selectedImageOption.credits} créditos por imagem gerada.
-                  </div>
-                ) : selectedImageOption?.pricingStatus === 'confirmed_free' ? (
-                  <div className="mt-1.5 text-[11px] text-success">
-                    Confirmado sem custo de créditos na conta conectada.
+                {selectedRefImageOption ? (
+                  <div className="mt-1.5 space-y-0.5 text-[11px]">
+                    <div
+                      className={
+                        selectedRefImageOption.pricingStatus === 'confirmed_free'
+                          ? 'text-success'
+                          : selectedRefImageOption.pricingStatus === 'confirmed_paid'
+                            ? 'text-warning'
+                            : 'text-muted'
+                      }
+                    >
+                      {selectedRefImageOption.pricingStatus === 'confirmed_free'
+                        ? 'Gratuito (0 créd.) na conta conectada'
+                        : selectedRefImageOption.pricingStatus === 'confirmed_paid' &&
+                            selectedRefImageOption.credits != null
+                          ? `Tarifa informada: ${selectedRefImageOption.credits} créd./geração`
+                          : 'Custo não informado pelo provedor'}
+                    </div>
+                    {selectedRefImageOption.resolutions?.length ? (
+                      <div className="text-[10px] text-muted-2">
+                        Resoluções: {selectedRefImageOption.resolutions.join(', ')}
+                      </div>
+                    ) : null}
+                    {selectedRefImageOption.notice ? (
+                      <div className="text-[10px] text-warning">{selectedRefImageOption.notice}</div>
+                    ) : null}
                   </div>
                 ) : null}
               </div>
 
+              {/* B. Modelo de imagens das cenas */}
               <div>
                 <label className="mb-1.5 block text-xs font-medium text-text">
-                  Modelo de vídeos B-roll (Veo / Lower Priority)
+                  B. Imagens das cenas (Frames)
                 </label>
                 <select
+                  data-testid="create-run-scene-image-model"
+                  value={sceneImageModel}
+                  onChange={(e) => setSceneImageModel(e.target.value)}
+                  className="h-9 w-full rounded-lg border border-border-soft bg-input px-3 text-xs text-text focus:border-accent"
+                >
+                  {availableImageModels.length > 0 ? (
+                    availableImageModels.map((m) => {
+                      const costLabel =
+                        m.pricingStatus === 'confirmed_free'
+                          ? 'Gratuito (0 créd.)'
+                          : m.pricingStatus === 'confirmed_paid' && m.credits != null
+                            ? `${m.credits} créd./img`
+                            : 'Custo não informado'
+                      return (
+                        <option key={m.id} value={m.id}>
+                          {m.label} — {costLabel}
+                        </option>
+                      )
+                    })
+                  ) : (
+                    <option value={sceneImageModel}>
+                      {sceneImageModel} (verificação pendente)
+                    </option>
+                  )}
+                </select>
+                {selectedSceneImageOption ? (
+                  <div className="mt-1.5 space-y-0.5 text-[11px]">
+                    <div
+                      className={
+                        selectedSceneImageOption.pricingStatus === 'confirmed_free'
+                          ? 'text-success'
+                          : selectedSceneImageOption.pricingStatus === 'confirmed_paid'
+                            ? 'text-warning'
+                            : 'text-muted'
+                      }
+                    >
+                      {selectedSceneImageOption.pricingStatus === 'confirmed_free'
+                        ? 'Gratuito (0 créd.) na conta conectada'
+                        : selectedSceneImageOption.pricingStatus === 'confirmed_paid' &&
+                            selectedSceneImageOption.credits != null
+                          ? `Tarifa informada: ${selectedSceneImageOption.credits} créd./geração`
+                          : 'Custo não informado pelo provedor'}
+                    </div>
+                    {selectedSceneImageOption.resolutions?.length ? (
+                      <div className="text-[10px] text-muted-2">
+                        Resoluções: {selectedSceneImageOption.resolutions.join(', ')}
+                      </div>
+                    ) : null}
+                    {selectedSceneImageOption.notice ? (
+                      <div className="text-[10px] text-warning">{selectedSceneImageOption.notice}</div>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+
+              {/* C. Modelo de vídeos B-roll */}
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-text">
+                  C. Vídeos B-roll (Veo / Lower Priority)
+                </label>
+                <select
+                  data-testid="create-run-broll-model"
                   value={brollModel}
                   onChange={(e) => setBrollModel(e.target.value)}
                   disabled={availableVideoModels.length === 0}
@@ -911,9 +1264,9 @@ export function StudioCreationWizardModal({
                           ? 'Gratuito (0 créd.)'
                           : m.pricingStatus === 'confirmed_paid' && m.minCredits != null
                             ? m.minCredits === m.maxCredits
-                              ? `Pago (${m.minCredits} créd.)`
-                              : `Pago (${m.minCredits}–${m.maxCredits} créd.)`
-                            : 'Custo não verificado'
+                              ? `${m.minCredits} créd./vídeo`
+                              : `${m.minCredits}–${m.maxCredits} créd.`
+                            : 'Custo não informado'
                       return (
                         <option key={m.id} value={m.id}>
                           {m.label}
@@ -927,7 +1280,40 @@ export function StudioCreationWizardModal({
                     </option>
                   )}
                 </select>
-                {capabilities?.benefits.lowerPriorityAvailable ? (
+                {selectedVideoOption ? (
+                  <div className="mt-1.5 space-y-0.5 text-[11px]">
+                    <div
+                      className={
+                        selectedVideoOption.pricingStatus === 'confirmed_free'
+                          ? 'text-success'
+                          : selectedVideoOption.pricingStatus === 'confirmed_paid'
+                            ? 'text-warning'
+                            : 'text-muted'
+                      }
+                    >
+                      {selectedVideoOption.pricingStatus === 'confirmed_free'
+                        ? selectedVideoOption.isLowerPriority
+                          ? 'Benefício Lower Priority gratuito (0 créd.)'
+                          : 'Gratuito (0 créd.) na conta conectada'
+                        : selectedVideoOption.pricingStatus === 'confirmed_paid' &&
+                            selectedVideoOption.minCredits != null
+                          ? `Tarifa informada: ${
+                              selectedVideoOption.minCredits === selectedVideoOption.maxCredits
+                                ? `${selectedVideoOption.minCredits} créd.`
+                                : `${selectedVideoOption.minCredits}–${selectedVideoOption.maxCredits} créd.`
+                            }`
+                          : 'Custo não informado pelo provedor'}
+                    </div>
+                    {selectedVideoOption.resolutions?.length ? (
+                      <div className="text-[10px] text-muted-2">
+                        Resoluções: {selectedVideoOption.resolutions.join(', ')}
+                      </div>
+                    ) : null}
+                    {selectedVideoOption.notice ? (
+                      <div className="text-[10px] text-warning">{selectedVideoOption.notice}</div>
+                    ) : null}
+                  </div>
+                ) : capabilities?.benefits.lowerPriorityAvailable ? (
                   <div className="mt-1.5 text-[11px] text-success">
                     Modalidade Lower Priority detectada na sua conta.
                   </div>
@@ -935,15 +1321,19 @@ export function StudioCreationWizardModal({
               </div>
             </div>
 
-            {/* Modalidade de custo do Google Flow */}
+            <div className="mt-3 rounded-lg border border-border-soft bg-input/60 px-3 py-2 text-[11px] text-muted">
+              A escolha dos modelos acima já autoriza o Atlas a executar as gerações continuamente, sem confirmações repetidas e sem bloqueios por variação externa do saldo da conta. O Atlas nunca troca silenciosamente o modelo selecionado.
+            </div>
+
+            {/* Preferência informativa de modalidade no Google Flow */}
             <div className="mt-4">
-              <div className="mb-1.5 text-xs font-medium text-text">Modalidade de geração no Google Flow</div>
+              <div className="mb-1.5 text-xs font-medium text-text">Preferência de modalidade no Google Flow</div>
               <div className="grid grid-cols-3 gap-2">
                 {(
                   [
-                    ['auto', 'Automática da conta', 'Usa a modalidade confirmada do modelo escolhido'],
-                    ['free_only', 'Somente gratuita (0 créd.)', 'Pausa se o modelo passar a cobrar créditos'],
-                    ['allow_paid', 'Permitir paga', 'Autoriza modelos pagos conforme tarifa da conta'],
+                    ['auto', 'Automática da conta', 'Executa exatamente os 3 modelos escolhidos acima'],
+                    ['free_only', 'Preferir gratuitos', 'Prioriza modalidades sem custo ao sugerir modelos'],
+                    ['allow_paid', 'Modelos pagos permitidos', 'Autoriza qualquer modelo disponível na conta'],
                   ] as const
                 ).map(([mod, title, desc]) => {
                   const active = flowModality === mod
@@ -1146,12 +1536,32 @@ export function StudioCreationWizardModal({
               <Sliders className="h-4 w-4 text-accent" />
               <h3 className="text-xs font-semibold text-text">Modo de automação</h3>
             </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <button
                 type="button"
+                data-testid="select-autonomy-step_by_step"
+                onClick={() => setAutonomyLevel('step_by_step')}
+                className={`rounded-xl border p-3.5 text-left transition-colors ${
+                  autonomyLevel === 'step_by_step'
+                    ? 'border-accent bg-accent-subtle/45'
+                    : 'border-border-soft bg-input/60 hover:border-border'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-text">Modo Manual</span>
+                  <StudioStatusBadge compact label="Controle total" tone="neutral" />
+                </div>
+                <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
+                  A análise musical começa na criação. Você inicia as etapas seguintes manualmente.
+                </p>
+              </button>
+
+              <button
+                type="button"
+                data-testid="select-autonomy-concept_and_refs"
                 onClick={() => setAutonomyLevel('concept_and_refs')}
-                className={`rounded-xl border p-4 text-left transition-colors ${
-                  autonomyLevel !== 'autonomous_bounded'
+                className={`rounded-xl border p-3.5 text-left transition-colors ${
+                  autonomyLevel === 'concept_and_refs'
                     ? 'border-accent bg-accent-subtle/45'
                     : 'border-border-soft bg-input/60 hover:border-border'
                 }`}
@@ -1161,14 +1571,15 @@ export function StudioCreationWizardModal({
                   <StudioStatusBadge compact label="Recomendado" tone="active" />
                 </div>
                 <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
-                  Você revisa e aprova o conceito criativo, as referências visuais e os marcos principais antes de avançar.
+                  A análise musical começa na criação e segue para as propostas criativas. Você aprova o conceito, as referências e os marcos configurados.
                 </p>
               </button>
 
               <button
                 type="button"
+                data-testid="select-autonomy-autonomous_bounded"
                 onClick={() => setAutonomyLevel('autonomous_bounded')}
-                className={`rounded-xl border p-4 text-left transition-colors ${
+                className={`rounded-xl border p-3.5 text-left transition-colors ${
                   autonomyLevel === 'autonomous_bounded'
                     ? 'border-accent bg-accent-subtle/45'
                     : 'border-border-soft bg-input/60 hover:border-border'
@@ -1176,10 +1587,66 @@ export function StudioCreationWizardModal({
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-text">Modo Autônomo</span>
-                  <StudioStatusBadge compact label="Contínuo" tone="info" />
+                  <StudioStatusBadge compact label="Ponta a ponta" tone="info" />
                 </div>
                 <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
-                  A IA executa etapas continuamente com controle de qualidade multimodal, acionando você apenas em erros ou decisões críticas.
+                  A análise musical e as propostas criativas começam na criação. Você escolhe o conceito e o Atlas conduz toda a produção até a finalização.
+                </p>
+              </button>
+            </div>
+          </div>
+
+          {/* Configuração da finalização (independente do nível de automação) */}
+          <div data-testid="finalization-mode-section">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="h-4 w-4 text-accent" />
+                <h3 className="text-xs font-semibold text-text">
+                  Como deseja finalizar seu videoclipe?
+                </h3>
+              </div>
+              <span className="text-[11px] text-muted-2">Alterável depois nas configurações</span>
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <button
+                type="button"
+                data-testid="select-finalization-auto_export"
+                onClick={() => setFinalizationMode('auto_export')}
+                className={`rounded-xl border p-4 text-left transition-colors ${
+                  finalizationMode === 'auto_export'
+                    ? 'border-accent bg-accent-subtle/45'
+                    : 'border-border-soft bg-input/60 hover:border-border'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-text">
+                    Exportação automática
+                  </span>
+                  <StudioStatusBadge compact label="Opção A" tone={finalizationMode === 'auto_export' ? 'active' : 'neutral'} />
+                </div>
+                <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
+                  A IA executa todo o processo, incluindo montagem no editor, controle de qualidade e exportação final em MP4. Você recebe uma notificação ao concluir.
+                </p>
+              </button>
+
+              <button
+                type="button"
+                data-testid="select-finalization-review_before_export"
+                onClick={() => setFinalizationMode('review_before_export')}
+                className={`rounded-xl border p-4 text-left transition-colors ${
+                  finalizationMode === 'review_before_export'
+                    ? 'border-accent bg-accent-subtle/45'
+                    : 'border-border-soft bg-input/60 hover:border-border'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-text">
+                    Revisar antes de exportar
+                  </span>
+                  <StudioStatusBadge compact label="Opção B" tone={finalizationMode === 'review_before_export' ? 'active' : 'neutral'} />
+                </div>
+                <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
+                  A IA executa todo o processo até a montagem final. O videoclipe fica disponível no editor para reprodução, revisão e ajustes; a exportação acontece quando você solicitar.
                 </p>
               </button>
             </div>
@@ -1202,8 +1669,28 @@ export function StudioCreationWizardModal({
               </div>
               <div>
                 <dt className="text-[11px] text-muted">Áudio master</dt>
-                <dd className="truncate font-medium text-text">
+                <dd className="truncate font-medium text-text" title={audioFilePath || undefined}>
                   {audioFilePath ? fileBasename(audioFilePath) : 'Será importado depois'}
+                </dd>
+              </div>
+              <div className="sm:col-span-2">
+                <dt className="text-[11px] text-muted">
+                  Pasta de destino (
+                  {destinationState.source === 'audio_folder'
+                    ? 'pasta do áudio master'
+                    : destinationState.source === 'custom'
+                      ? 'personalizada'
+                      : destinationState.source === 'existing_project'
+                        ? 'produção existente preservada'
+                        : 'padrão Atlas'}
+                  )
+                </dt>
+                <dd
+                  data-testid="summary-destination-folder"
+                  className="mt-0.5 font-mono text-[11px] font-medium text-text break-all"
+                >
+                  {destinationState.effectiveFolderPath ||
+                    'Automática (será criada na pasta de projetos do Atlas)'}
                 </dd>
               </div>
               <div>
@@ -1214,12 +1701,20 @@ export function StudioCreationWizardModal({
                 </dd>
               </div>
               <div>
-                <dt className="text-[11px] text-muted">Modelo de imagem</dt>
-                <dd className="font-medium text-text">{imageModel || 'Padrão da conta'}</dd>
+                <dt className="text-[11px] text-muted">Referências visuais (Flow)</dt>
+                <dd data-testid="summary-ref-image-model" className="font-medium text-text">
+                  {referenceImageModel || 'Padrão da conta'}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[11px] text-muted">Imagens das cenas (Flow)</dt>
+                <dd data-testid="summary-scene-image-model" className="font-medium text-text">
+                  {sceneImageModel || 'Padrão da conta'}
+                </dd>
               </div>
               <div>
                 <dt className="text-[11px] text-muted">Vídeo B-roll / Performance</dt>
-                <dd className="font-medium text-text">
+                <dd data-testid="summary-broll-model" className="font-medium text-text">
                   {brollModel || 'Automático Veo'} · ComfyUI {formatLtxPresetFullLabel(lipsyncWorkflowPreset)}
                 </dd>
               </div>
@@ -1244,6 +1739,12 @@ export function StudioCreationWizardModal({
               <div>
                 <dt className="text-[11px] text-muted">Automação</dt>
                 <dd className="font-medium text-text">{translateAutonomyLevel(autonomyLevel)}</dd>
+              </div>
+              <div>
+                <dt className="text-[11px] text-muted">Finalização do videoclipe</dt>
+                <dd data-testid="summary-finalization-mode" className="font-medium text-text">
+                  {translateFinalizationMode(finalizationMode)}
+                </dd>
               </div>
             </dl>
 

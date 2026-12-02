@@ -3,6 +3,11 @@ import type {
   AiStudioIpcProvidersHealth,
   AiStudioIpcWorkspaceSnapshot,
 } from '@shared/aiStudio/ipcTypes'
+import {
+  resolveRunBrollModel,
+  resolveRunReferenceImageModel,
+  resolveRunSceneImageModel,
+} from '@shared/aiStudio/types'
 import { useFlowAccountCapabilities } from '../../../lib/flowAccountCapabilitiesStore'
 import {
   StudioButton,
@@ -37,7 +42,10 @@ export function StudioResourceMonitor({
 
   const balanceCredits =
     capabilities?.flowBalanceCredits ?? consumption?.flowBalanceCredits ?? null
-  const creditsConsumed = consumption?.flowCreditsConsumed ?? 0
+  const creditsConfirmedAtlas =
+    consumption?.flowCreditsConfirmedAtlas ?? consumption?.flowCreditsConsumed ?? 0
+  const creditsEstimatedAtlas = consumption?.flowCreditsEstimatedAtlas ?? 0
+  const unattributedBalanceDelta = consumption?.flowUnattributedBalanceDelta ?? 0
   const creditsReserved = consumption?.flowCreditsReserved ?? 0
   const imagesCount = consumption?.imagesGeneratedCount ?? 0
   const videosCount = consumption?.videosGeneratedCount ?? 0
@@ -46,8 +54,9 @@ export function StudioResourceMonitor({
   const runpodUsd = consumption?.runpodUsdConsumed ?? 0
   const runpodReserved = consumption?.runpodUsdReserved ?? 0
 
-  const imageModelLabel = snapshot.run.imageModel || 'Padrão da conta'
-  const videoModelLabel = snapshot.run.brollModel || 'Automático (Veo)'
+  const refImageModelLabel = resolveRunReferenceImageModel(snapshot.run, 'Padrão da conta')
+  const sceneImageModelLabel = resolveRunSceneImageModel(snapshot.run, 'Padrão da conta')
+  const videoModelLabel = resolveRunBrollModel(snapshot.run, 'Automático (Veo)')
 
   const activePod = providersHealth?.runpodComfy.pod
   const latestLease = snapshot.watchdogLeases[0]
@@ -89,20 +98,26 @@ export function StudioResourceMonitor({
       {/* Métricas principais */}
       <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
         <StudioMetricTile
-          label="Saldo Google Flow"
+          label="Saldo Google Flow (informativo)"
           value={balanceCredits != null ? `${balanceCredits} créd.` : 'Não consultado'}
           hint={
             capabilities?.connected && capabilities.authenticated
-              ? capabilities.accountLabel
+              ? `${capabilities.planName ? `${capabilities.planName} · ` : ''}${capabilities.accountLabel} · não bloqueante`
               : 'Flow desconectado'
           }
           tone={balanceCredits != null ? 'active' : 'neutral'}
         />
         <StudioMetricTile
-          label="Créditos consumidos"
-          value={`${creditsConsumed} créd.`}
-          hint={creditsReserved > 0 ? `+ ${creditsReserved} reservados` : 'Consumo efetivo'}
-          tone={creditsConsumed > 0 ? 'info' : 'neutral'}
+          label="Consumo Atlas (confirmado)"
+          value={`${creditsConfirmedAtlas} créd.`}
+          hint={
+            creditsEstimatedAtlas > 0
+              ? `+ ~${creditsEstimatedAtlas} estimados`
+              : creditsReserved > 0
+                ? `+ ${creditsReserved} em andamento`
+                : 'Atribuído ao Atlas'
+          }
+          tone={creditsConfirmedAtlas > 0 ? 'info' : 'neutral'}
         />
         <StudioMetricTile
           label="Mídias geradas"
@@ -165,8 +180,12 @@ export function StudioResourceMonitor({
             </div>
             <dl className="mt-2 space-y-1.5 text-[11px]">
               <div className="flex items-center justify-between gap-2">
-                <dt className="text-muted">Imagem:</dt>
-                <dd className="truncate font-medium text-text">{imageModelLabel}</dd>
+                <dt className="text-muted">Referências:</dt>
+                <dd className="truncate font-medium text-text">{refImageModelLabel}</dd>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-muted">Imagens das cenas:</dt>
+                <dd className="truncate font-medium text-text">{sceneImageModelLabel}</dd>
               </div>
               <div className="flex items-center justify-between gap-2">
                 <dt className="text-muted">Vídeo B-roll:</dt>
@@ -278,8 +297,33 @@ export function StudioResourceMonitor({
                 </div>
               </div>
             </div>
+            <div className="mt-3 grid grid-cols-1 gap-2 border-t border-border-soft pt-3 text-[11px] sm:grid-cols-3">
+              <div>
+                <div className="text-muted">Consumo confirmado (Atlas)</div>
+                <div className="font-semibold tabular-nums text-text">
+                  {creditsConfirmedAtlas} créd.
+                </div>
+              </div>
+              <div>
+                <div className="text-muted">Consumo estimado (catálogo)</div>
+                <div className="font-semibold tabular-nums text-text">
+                  {creditsEstimatedAtlas} créd.
+                </div>
+              </div>
+              <div>
+                <div className="text-muted">Variação externa sem atribuição</div>
+                <div className="font-semibold tabular-nums text-muted">
+                  {unattributedBalanceDelta > 0
+                    ? `${unattributedBalanceDelta} créd. (uso externo na conta)`
+                    : '0 créd.'}
+                </div>
+              </div>
+            </div>
+            <p className="mt-1.5 text-[10px] text-muted-2">
+              Variações do saldo global da conta Google compartilhada nunca são contabilizadas como gasto do Atlas nem bloqueiam a produção.
+            </p>
             {estimates ? (
-              <div className="mt-3 border-t border-border-soft pt-3 text-[11px] text-muted">
+              <div className="mt-2 border-t border-border-soft pt-2 text-[11px] text-muted">
                 <span className="font-medium text-text">Separação Previsão vs. Efetivo: </span>
                 {estimates.flowCostSummaryLabel} ({estimates.framesToGenerateCount} frames ·{' '}
                 {estimates.ltxVideosToGenerateCount} vídeos LTX-2.3 · {estimates.veoVideosToGenerateCount}{' '}

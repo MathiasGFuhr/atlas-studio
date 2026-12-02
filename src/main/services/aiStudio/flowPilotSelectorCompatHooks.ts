@@ -19,6 +19,7 @@ import {
   isRuleActiveInRevision,
   resolveActiveFlowCompatRevision,
 } from './flowCompat/flowCompatRegistry'
+import { applyQueueConcurrencyPatch, applyRealDriverConcurrencyPatch } from './flowCompat/flowPilotConcurrencyPatch'
 
 export const FLOWPILOT_COMPAT_HEADER_NAME = 'x-atlas-flowpilot-compat'
 /** Última revisão conhecida do registro versionado; a revisão ATIVA vem de `ATLAS_FLOWPILOT_COMPAT_REVISION`. */
@@ -893,7 +894,19 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
     if (next.includes(REAL_DRIVER_LIST_MEDIA_SNIPPET)) {
       next = next.replace(REAL_DRIVER_LIST_MEDIA_SNIPPET, REAL_DRIVER_LIST_MEDIA_PATCHED)
     }
+    if (ruleEnabled('realDriver.projectLanesConcurrency')) {
+      const lanes = applyRealDriverConcurrencyPatch(next)
+      recordRuleOutcome('real-driver.js', 'realDriver.projectLanesConcurrency', lanes.matched)
+      next = lanes.source
+    }
     return next === normalizedLf ? source : next
+  }
+
+  if (normalizedUrl.endsWith('/dist/core/queue.js')) {
+    if (!ruleEnabled('queue.laneScheduler')) return source
+    const lanes = applyQueueConcurrencyPatch(normalizedLf)
+    recordRuleOutcome('queue.js', 'queue.laneScheduler', lanes.matched)
+    return lanes.source === normalizedLf ? source : lanes.source
   }
 
   if (normalizedUrl.endsWith('/dist/flow/references.js')) {
@@ -996,7 +1009,7 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
         next = next.replace(
           HTTP_HEALTH_SNIPPET,
           `        if (is("GET", 1, "health"))
-            return send(res, 200, { ok: true, version: deps.version, atlasCompat: globalThis.__atlasFlowPilotCompatDiag?.() ?? null });`,
+            return send(res, 200, { ok: true, version: deps.version, atlasCompat: globalThis.__atlasFlowPilotCompatDiag?.() ?? null, atlasConcurrency: globalThis.__atlasFlowPilotConcurrency ?? null });`,
         )
       }
     }
@@ -1035,6 +1048,7 @@ export async function load(
     !normalizedUrl.endsWith('/dist/flow/cleanup.js') &&
     !normalizedUrl.endsWith('/dist/flow/settings-apply.js') &&
     !normalizedUrl.endsWith('/dist/flow/real-driver.js') &&
+    !normalizedUrl.endsWith('/dist/core/queue.js') &&
     !normalizedUrl.endsWith('/dist/browser/processes.js') &&
     !normalizedUrl.endsWith('/dist/server/http.js')
   ) {

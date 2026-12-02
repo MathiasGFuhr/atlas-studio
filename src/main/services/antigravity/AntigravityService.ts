@@ -4,7 +4,22 @@ import os from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { BrowserWindow } from 'electron'
-import { silentProcessManager } from '../process/SilentProcessManager'
+import {
+  silentProcessManager,
+  type ManagedProcessHandle,
+  type SilentRunStillRunningInfo,
+} from '../process/SilentProcessManager'
+import {
+  SingleFlightTurnRegistry,
+  describeAgyStreamEvent,
+  isNonRetryableAiError,
+  isPartialOrInProgressSignature,
+  isRecoverableAiErrorMessage,
+  parseAgyStreamOrJsonOutput,
+  runTrackedAiTurn,
+  type AiTurnAttemptOutcome,
+  type AiTurnProgressEvent,
+} from '../agents/aiTurnTracker'
 import type { InternalProcessCategory } from '../../../shared/processSupervisor'
 import type {
   AnalyzeQuickPromptRequest,
@@ -133,6 +148,8 @@ export class AntigravityService {
   private savedStorageMode: 'file' | 'system' | null = null
   private savedVersion: string | null = null
   private readonly titleCache = new Map<string, AnalyzeTitleResult['analysis']>()
+  private readonly turnRegistry = new SingleFlightTurnRegistry()
+  private streamJsonUnsupported = false
   private readonly getWindow: () => BrowserWindow | null
 
   constructor(opts?: { getWindow?: () => BrowserWindow | null }) {
@@ -823,6 +840,20 @@ export class AntigravityService {
     printTimeout?: string
     model?: string | null
     effort?: string | null
+    requestKey?: string | null
+    signal?: AbortSignal
+    onStatus?: (event: AiTurnProgressEvent) => void
+    validateResult?: (
+      data: Record<string, unknown>,
+    ) => { valid: true } | { valid: false; reason: string; recoverable?: boolean }
+    trackLiveness?: boolean
+    inactivityTimeoutMs?: number
+    softStillRunningMs?: number
+    heartbeatIntervalMs?: number
+    maxWallClockMs?: number
+    maxResumeAttempts?: number
+    maxFreshRetries?: number
+    retryBackoffMs?: number
   }): Promise<Record<string, unknown>> {
     const safeAddDirs: string[] = []
     if (opts.inspectSubdirs && opts.inspectSubdirs.length > 0) {
@@ -847,69 +878,84 @@ export class AntigravityService {
       }
     }
 
-    const sessionWorkdir = path.join(
-      getUserDataPath(),
-      'antigravity',
-      'ai-studio-workdir',
-      `session-${randomUUID().slice(0, 8)}`,
-    )
-    mkdirSync(path.join(sessionWorkdir, '.git'), { recursive: true })
+    return this.turnRegistry.run(opts.requestKey, async () => {
+      const sessionWorkdir = path.join(
+        getUserDataPath(),
+        'antigravity',
+        'ai-studio-workdir',
+        `session-${randomUUID().slice(0, 8)}`,
+      )
+      mkdirSync(path.join(sessionWorkdir, '.git'), { recursive: true })
 
-    const registeredMcpNames: string[] = []
-    const binary = this.status.runtimePath || (await this.locateBinary())
-    if (!binary) {
-      throw new Error('Antigravity CLI (`agy`) não encontrado. Vincule o caminho em Configurações.')
-    }
+      const registeredMcpNames: string[] = []
+      const binary = this.status.runtimePath || (await this.locateBinary())
+      if (!binary) {
+        throw new Error('Antigravity CLI (`agy`) não encontrado. Vincule o caminho em Configurações.')
+      }
 
-    try {
-      if (opts.mcpServers && Object.keys(opts.mcpServers).length > 0) {
-        for (const [serverName, cfg] of Object.entries(opts.mcpServers)) {
-          const mcpAddArgs: string[] = ['mcp', 'add']
-          for (const [ek, ev] of Object.entries(cfg.env ?? {})) {
-            mcpAddArgs.push('--env', `${ek}=${ev}`)
+      try {
+        if (opts.mcpServers && Object.keys(opts.mcpServers).length > 0) {
+          for (const [serverName, cfg] of Object.entries(opts.mcpServers)) {
+            const mcpAddArgs: string[] = ['mcp', 'add']
+            for (const [ek, ev] of Object.entries(cfg.env ?? {})) {
+              mcpAddArgs.push('--env', `${ek}=${ev}`)
+            }
+            mcpAddArgs.push(serverName, '--', cfg.command, ...(cfg.args ?? []))
+            const addRes = await this.runAgy(binary, mcpAddArgs, 15_000, sessionWorkdir)
+            if (addRes.code !== 0) {
+              throw new Error(
+                `Falha ao registrar servidor MCP '${serverName}' no Antigravity: ${addRes.stderr || addRes.stdout}`,
+              )
+            }
+            registeredMcpNames.push(serverName)
           }
-          mcpAddArgs.push(serverName, '--', cfg.command, ...(cfg.args ?? []))
-          const addRes = await this.runAgy(binary, mcpAddArgs, 15_000, sessionWorkdir)
-          if (addRes.code !== 0) {
-            throw new Error(
-              `Falha ao registrar servidor MCP '${serverName}' no Antigravity: ${addRes.stderr || addRes.stdout}`,
-            )
-          }
-          registeredMcpNames.push(serverName)
         }
-      }
 
-      return await this.runStructuredPrompt({
-        schemaFile: opts.schemaFile,
-        schema: opts.schema,
-        prompt: opts.prompt,
-        invalidMessage: opts.invalidMessage,
-        timeoutMs: opts.timeoutMs,
-        printTimeout: opts.printTimeout,
-        model: opts.model,
-        effort: opts.effort,
-        addDirs: safeAddDirs,
-        skipPermissions: false,
-        sandboxed: true,
-        cwd: sessionWorkdir,
-        resumeConversationId: opts.resumeConversationId ?? undefined,
-      })
-    } finally {
-      for (const serverName of registeredMcpNames) {
-        try {
-          await this.runAgy(binary, ['mcp', 'remove', serverName], 10_000, sessionWorkdir)
-        } catch {
-          /* ignore */
+        return await this.runStructuredPrompt({
+          schemaFile: opts.schemaFile,
+          schema: opts.schema,
+          prompt: opts.prompt,
+          invalidMessage: opts.invalidMessage,
+          timeoutMs: opts.timeoutMs,
+          printTimeout: opts.printTimeout,
+          model: opts.model,
+          effort: opts.effort,
+          addDirs: safeAddDirs,
+          skipPermissions: false,
+          sandboxed: true,
+          cwd: sessionWorkdir,
+          resumeConversationId: opts.resumeConversationId ?? undefined,
+          requestKey: opts.requestKey,
+          signal: opts.signal,
+          onStatus: opts.onStatus,
+          validateResult: opts.validateResult,
+          trackLiveness: opts.trackLiveness ?? true,
+          inactivityTimeoutMs: opts.inactivityTimeoutMs,
+          softStillRunningMs: opts.softStillRunningMs,
+          heartbeatIntervalMs: opts.heartbeatIntervalMs,
+          maxWallClockMs: opts.maxWallClockMs,
+          maxResumeAttempts: opts.maxResumeAttempts ?? 1,
+          maxFreshRetries: opts.maxFreshRetries ?? 1,
+          retryBackoffMs: opts.retryBackoffMs,
+          _alreadyDeduplicated: true,
+        })
+      } finally {
+        for (const serverName of registeredMcpNames) {
+          try {
+            await this.runAgy(binary, ['mcp', 'remove', serverName], 10_000, sessionWorkdir)
+          } catch {
+            /* ignore */
+          }
+        }
+        if (existsSync(sessionWorkdir)) {
+          try {
+            rmSync(sessionWorkdir, { recursive: true, force: true })
+          } catch {
+            /* ignore */
+          }
         }
       }
-      if (existsSync(sessionWorkdir)) {
-        try {
-          rmSync(sessionWorkdir, { recursive: true, force: true })
-        } catch {
-          /* ignore */
-        }
-      }
-    }
+    })
   }
 
   async readCliHelp(): Promise<string> {
@@ -924,14 +970,38 @@ export class AntigravityService {
     args: string[],
     timeoutMs: number,
     cwd?: string,
-  ): Promise<{ code: number | null; stdout: string; stderr: string }> {
-    const first = await this.runAgy(binary, args, timeoutMs, cwd)
+    execOpts?: {
+      signal?: AbortSignal
+      inactivityTimeoutMs?: number
+      maxWallClockMs?: number
+      softStillRunningMs?: number
+      heartbeatIntervalMs?: number
+      onStdoutChunk?: (chunk: string) => void
+      onStderrChunk?: (chunk: string) => void
+      onStillRunning?: (info: SilentRunStillRunningInfo) => void
+      onHandle?: (handle: ManagedProcessHandle) => void
+    },
+  ): Promise<{
+    code: number | null
+    stdout: string
+    stderr: string
+    timedOut?: boolean
+    timedOutReason?: 'wall_clock' | 'inactivity' | null
+    cancelled?: boolean
+    elapsedMs?: number
+  }> {
+    const first = execOpts
+      ? await this.runAgy(binary, args, timeoutMs, cwd, execOpts)
+      : await this.runAgy(binary, args, timeoutMs, cwd)
     const combined = `${first.stdout}\n${first.stderr}`
     if (args.includes('--effort') && isEffortConflict(combined)) {
       logger.warn('antigravity.effort_conflict.retry_without_effort', {
         hint: combined.trim().slice(0, 180),
       })
-      return this.runAgy(binary, stripEffortFlag(args), timeoutMs, cwd)
+      const stripped = stripEffortFlag(args)
+      return execOpts
+        ? this.runAgy(binary, stripped, timeoutMs, cwd, execOpts)
+        : this.runAgy(binary, stripped, timeoutMs, cwd)
     }
     return first
   }
@@ -1007,90 +1077,397 @@ export class AntigravityService {
     sandboxed?: boolean
     cwd?: string
     resumeConversationId?: string
+    requestKey?: string | null
+    signal?: AbortSignal
+    onStatus?: (event: AiTurnProgressEvent) => void
+    validateResult?: (
+      data: Record<string, unknown>,
+    ) => { valid: true } | { valid: false; reason: string; recoverable?: boolean }
+    trackLiveness?: boolean
+    inactivityTimeoutMs?: number
+    softStillRunningMs?: number
+    heartbeatIntervalMs?: number
+    maxWallClockMs?: number
+    maxResumeAttempts?: number
+    maxFreshRetries?: number
+    retryBackoffMs?: number
+    _alreadyDeduplicated?: boolean
   }): Promise<Record<string, unknown>> {
-    const binary = this.status.runtimePath || (await this.locateBinary())
-    if (!binary) {
-      throw new Error('Antigravity CLI (`agy`) não encontrado. Vincule o caminho em Configurações.')
-    }
-    this.loadSession()
+    const execute = async (): Promise<Record<string, unknown>> => {
+      const binary = this.status.runtimePath || (await this.locateBinary())
+      if (!binary) {
+        throw new Error('Antigravity CLI (`agy`) não encontrado. Vincule o caminho em Configurações.')
+      }
+      this.loadSession()
 
-    const schemaPath = path.join(getUserDataPath(), 'antigravity', opts.schemaFile)
-    mkdirSync(path.dirname(schemaPath), { recursive: true })
-    writeFileSync(schemaPath, JSON.stringify(opts.schema), 'utf8')
+      const schemaBaseDir = opts.cwd?.trim() || path.join(getUserDataPath(), 'antigravity')
+      const schemaPath = path.join(schemaBaseDir, opts.schemaFile)
+      mkdirSync(path.dirname(schemaPath), { recursive: true })
+      writeFileSync(schemaPath, JSON.stringify(opts.schema), 'utf8')
 
-    const run = this.resolveAntigravityRun({ model: opts.model, effort: opts.effort })
-    const args: string[] = [
-      '--output-format',
-      'json',
-      '--json-schema',
-      schemaPath,
-      '--print-timeout',
-      opts.printTimeout ?? '3m',
-    ]
-    if (opts.executionMode) {
-      args.push('--mode', opts.executionMode)
-    }
-    if (opts.sandboxed) {
-      args.push('--sandbox')
-    }
-    if (opts.resumeConversationId) {
-      args.push('--resume', opts.resumeConversationId)
-    }
-    if (run.model) args.push('--model', run.model)
-    if (run.effort) args.push('--effort', run.effort)
-    for (const dir of opts.addDirs ?? []) {
-      if (dir.trim()) args.push('--add-dir', dir)
-    }
-    if (opts.skipPermissions && (opts.addDirs ?? []).length > 0) {
-      args.push('--dangerously-skip-permissions')
-    }
-    args.push('-p', opts.prompt)
+      const run = this.resolveAntigravityRun({ model: opts.model, effort: opts.effort })
+      const trackLiveness = opts.trackLiveness === true
+      const baseTimeoutMs = opts.timeoutMs ?? 200_000
+      const inactivityTimeoutMs =
+        opts.inactivityTimeoutMs ??
+        (trackLiveness ? Math.max(90_000, Math.min(baseTimeoutMs, 180_000)) : undefined)
+      const softStillRunningMs =
+        opts.softStillRunningMs ?? (trackLiveness ? 45_000 : undefined)
+      const heartbeatIntervalMs =
+        opts.heartbeatIntervalMs ?? (trackLiveness ? 20_000 : undefined)
+      const maxWallClockMs =
+        opts.maxWallClockMs ?? (trackLiveness ? 15 * 60_000 : undefined)
 
-    const result = await this.runAgyPromptWithEffortFallback(binary, args, opts.timeoutMs ?? 200_000, opts.cwd)
-    const combined = `${result.stdout}\n${result.stderr}`
-    if (this.isAuthRequired(combined)) {
-      this.saveSession(false)
-      this.setStatus({
-        authState: 'not_authenticated',
-        runtimePath: binary,
-        version: this.status.version,
-        message: 'Entre com o Google em Configurações para usar o Antigravity.',
+      const buildArgs = (params: {
+        useStreamJson: boolean
+        resumeId: string | null
+        promptText: string
+      }): string[] => {
+        const args: string[] = [
+          '--output-format',
+          params.useStreamJson ? 'stream-json' : 'json',
+          '--json-schema',
+          schemaPath,
+          '--print-timeout',
+          trackLiveness ? '0' : (opts.printTimeout ?? '3m'),
+        ]
+        if (opts.executionMode) {
+          args.push('--mode', opts.executionMode)
+        }
+        if (opts.sandboxed) {
+          args.push('--sandbox')
+        }
+        if (params.resumeId) {
+          args.push('--resume', params.resumeId)
+        }
+        if (run.model) args.push('--model', run.model)
+        if (run.effort) args.push('--effort', run.effort)
+        for (const dir of opts.addDirs ?? []) {
+          if (dir.trim()) args.push('--add-dir', dir)
+        }
+        if (opts.skipPermissions && (opts.addDirs ?? []).length > 0) {
+          args.push('--dangerously-skip-permissions')
+        }
+        args.push('-p', params.promptText)
+        return args
+      }
+
+      const tracked = await runTrackedAiTurn<Record<string, unknown>>({
+        provider: 'antigravity',
+        requestKey: opts.requestKey,
+        signal: opts.signal,
+        maxResumeAttempts: opts.maxResumeAttempts ?? 1,
+        maxFreshRetries: opts.maxFreshRetries ?? (trackLiveness ? 1 : 0),
+        retryBackoffMs: opts.retryBackoffMs,
+        onStatus: opts.onStatus,
+        executeAttempt: async ({ mode, resumeConversationId, emitStatus }): Promise<
+          AiTurnAttemptOutcome<Record<string, unknown>>
+        > => {
+          const effectiveResumeId =
+            mode === 'resume'
+              ? resumeConversationId
+              : mode === 'initial'
+                ? (opts.resumeConversationId ?? null)
+                : null
+
+          const promptText =
+            mode === 'resume' && effectiveResumeId
+              ? [
+                  'A execução anterior foi interrompida antes da entrega da resposta final completa.',
+                  'Continue exatamente de onde parou nesta mesma conversa, aproveitando integralmente o trabalho já realizado.',
+                  'Entregue agora a resposta COMPLETA e final estritamente no schema JSON solicitado, sem truncamentos nem omissões.',
+                ].join(' ')
+              : opts.prompt
+
+          const attemptStartMs = Date.now()
+          let liveConversationId: string | null = effectiveResumeId
+          let latestStepLabel: string | null = null
+          let lineBuffer = ''
+          let activeHandle: ManagedProcessHandle | null = null
+          let inStillProcessingState = false
+
+          const handleStdoutChunk = (chunk: string) => {
+            lineBuffer += chunk
+            const lines = lineBuffer.split(/\r?\n/)
+            lineBuffer = lines.pop() ?? ''
+            for (const rawLine of lines) {
+              const trimmed = rawLine.trim()
+              if (!trimmed.startsWith('{')) continue
+              try {
+                const event = JSON.parse(trimmed) as Record<string, unknown>
+                if (!event || typeof event !== 'object' || Array.isArray(event)) continue
+                const desc = describeAgyStreamEvent(event)
+                if (desc.conversationId) liveConversationId = desc.conversationId
+                if (desc.stepLabel) {
+                  latestStepLabel = desc.stepLabel
+                  activeHandle?.updateProgress(desc.stepLabel)
+                  emitStatus({
+                    phase: inStillProcessingState ? 'still_processing' : 'running',
+                    conversationId: liveConversationId,
+                    elapsedMs: Date.now() - attemptStartMs,
+                    lastActivityAgoMs: 0,
+                    activeStepLabel: desc.stepLabel,
+                    message: inStillProcessingState
+                      ? `A IA continua processando: ${desc.stepLabel}`
+                      : desc.stepLabel,
+                    confirmedStillProcessing: true,
+                  })
+                } else if (desc.conversationId && event.type === 'init') {
+                  emitStatus({
+                    phase: 'running',
+                    conversationId: liveConversationId,
+                    elapsedMs: Date.now() - attemptStartMs,
+                    lastActivityAgoMs: 0,
+                    activeStepLabel: 'Sessão iniciada',
+                    message: 'Sessão da IA iniciada — acompanhando processamento...',
+                    confirmedStillProcessing: true,
+                  })
+                }
+              } catch {
+                /* linha parcial ou texto comum ignorado */
+              }
+            }
+          }
+
+          const execOpts =
+            trackLiveness || opts.signal || opts.onStatus
+              ? {
+                  signal: opts.signal,
+                  inactivityTimeoutMs,
+                  maxWallClockMs,
+                  softStillRunningMs,
+                  heartbeatIntervalMs,
+                  onStdoutChunk: handleStdoutChunk,
+                  onHandle: (h: ManagedProcessHandle) => {
+                    activeHandle = h
+                  },
+                  onStillRunning: (info: SilentRunStillRunningInfo) => {
+                    inStillProcessingState = true
+                    const msg = latestStepLabel
+                      ? `A IA continua processando (${latestStepLabel})`
+                      : 'A IA continua processando esta etapa — aguardando a resposta completa...'
+                    info.updateProgress(msg)
+                    emitStatus({
+                      phase: 'still_processing',
+                      conversationId: liveConversationId,
+                      elapsedMs: info.elapsedMs,
+                      lastActivityAgoMs: info.lastActivityAgoMs,
+                      activeStepLabel: latestStepLabel,
+                      message: msg,
+                      confirmedStillProcessing: info.alive,
+                    })
+                  },
+                }
+              : undefined
+
+          let useStreamJson = Boolean(trackLiveness && !this.streamJsonUnsupported)
+          let result = await this.runAgyPromptWithEffortFallback(
+            binary,
+            buildArgs({ useStreamJson, resumeId: effectiveResumeId, promptText }),
+            baseTimeoutMs,
+            opts.cwd,
+            execOpts,
+          )
+
+          if (
+            useStreamJson &&
+            result.code !== 0 &&
+            /invalid.*output[- ]format|unknown.*stream-json|unsupported.*stream-json/i.test(
+              `${result.stdout}\n${result.stderr}`,
+            )
+          ) {
+            this.streamJsonUnsupported = true
+            useStreamJson = false
+            logger.warn('antigravity.stream_json.fallback_to_json', {
+              hint: `${result.stderr}\n${result.stdout}`.trim().slice(0, 180),
+            })
+            result = await this.runAgyPromptWithEffortFallback(
+              binary,
+              buildArgs({ useStreamJson: false, resumeId: effectiveResumeId, promptText }),
+              baseTimeoutMs,
+              opts.cwd,
+              execOpts,
+            )
+          }
+
+          if (opts.signal?.aborted || result.cancelled) {
+            return {
+              kind: 'paused',
+              reason: 'Produção pausada pelo usuário.',
+              conversationId: liveConversationId,
+            }
+          }
+
+          const combined = `${result.stdout}\n${result.stderr}`
+          if (this.isAuthRequired(combined)) {
+            this.saveSession(false)
+            this.setStatus({
+              authState: 'not_authenticated',
+              runtimePath: binary,
+              version: this.status.version,
+              message: 'Entre com o Google em Configurações para usar o Antigravity.',
+            })
+            return {
+              kind: 'non_retryable_error',
+              reason: 'Antigravity precisa do login Google. Abra Configurações e toque em Entrar com o Google.',
+              conversationId: liveConversationId,
+              error: new Error(
+                'Antigravity precisa do login Google. Abra Configurações e toque em Entrar com o Google.',
+              ),
+            }
+          }
+
+          if (this.isCrashExit(result.code) || isNonRetryableAiError(combined, result.code)) {
+            const parsedCrash = parseAgyStreamOrJsonOutput(result.stdout)
+            const msg = parsedCrash.terminalEnvelope?.error || result.stderr.trim() || opts.invalidMessage
+            return {
+              kind: 'non_retryable_error',
+              reason: msg,
+              conversationId: parsedCrash.conversationId ?? liveConversationId,
+              error: new Error(msg),
+            }
+          }
+
+          const parsed = parseAgyStreamOrJsonOutput(result.stdout)
+          const envelope = parsed.terminalEnvelope
+          const conversationId = parsed.conversationId ?? liveConversationId ?? null
+          const streamMissingTerminalResult = parsed.isStreamFormat && !parsed.hasTerminalResult
+
+          // Se tentamos --resume e a conversa não existe mais, falha transitória para liberar retentativa limpa
+          if (
+            mode === 'resume' &&
+            /conversation\s+["']?[^"'\s]+["']?\s+not found/i.test(combined)
+          ) {
+            return {
+              kind: 'transient_failure',
+              reason: envelope?.error || result.stderr.trim() || 'Sessão anterior não encontrada para retomada.',
+              conversationId: null,
+            }
+          }
+
+          // NUNCA aceitar resposta parcial, truncada ou com print_timeout / turn still in progress
+          if (
+            isPartialOrInProgressSignature(combined, envelope, {
+              code: result.code,
+              timedOut: result.timedOut,
+              streamMissingTerminalResult,
+            })
+          ) {
+            const partialReason =
+              envelope?.error ||
+              (result.timedOut
+                ? result.timedOutReason === 'inactivity'
+                  ? 'A execução da IA ficou sem atividade e foi encerrada antes da resposta completa.'
+                  : 'Tempo máximo de segurança atingido antes da conclusão da resposta da IA.'
+                : streamMissingTerminalResult
+                  ? 'O fluxo de resposta da IA foi encerrado antes da entrega final (resposta parcial).'
+                  : result.stderr.trim() || 'A IA interrompeu o turno com resposta parcial.')
+            logger.warn('antigravity.structured_prompt.partial_detected', {
+              requestKey: opts.requestKey ?? null,
+              mode,
+              conversationId,
+              code: result.code,
+              timedOut: Boolean(result.timedOut),
+              finishedReason: envelope?.finished_reason ?? null,
+              reason: partialReason.slice(0, 200),
+            })
+            return {
+              kind: 'partial_in_progress',
+              reason: partialReason,
+              conversationId,
+              partialText: envelope?.response || parsed.accumulatedText,
+            }
+          }
+
+          const isCliEnvelope = Boolean(
+            envelope &&
+              ('conversation_id' in envelope ||
+                'session_id' in envelope ||
+                'status' in envelope ||
+                'response' in envelope ||
+                'finished_reason' in envelope ||
+                'type' in envelope),
+          )
+
+          if (isCliEnvelope && envelope?.status === 'ERROR') {
+            const reason = envelope.error || result.stderr.trim() || opts.invalidMessage
+            if (isRecoverableAiErrorMessage(reason)) {
+              return { kind: 'transient_failure', reason, conversationId }
+            }
+            return {
+              kind: 'non_retryable_error',
+              reason,
+              conversationId,
+              error: new Error(reason),
+            }
+          }
+
+          const structured =
+            envelope?.structured_output && typeof envelope.structured_output === 'object'
+              ? (envelope.structured_output as Record<string, unknown>)
+              : isCliEnvelope
+                ? typeof envelope?.response === 'string' && envelope.response.trim()
+                  ? this.extractJsonObject(envelope.response)
+                  : envelope?.response && typeof envelope.response === 'object'
+                    ? (envelope.response as Record<string, unknown>)
+                    : null
+                : this.extractJsonObject(result.stdout)
+
+          if (!structured) {
+            const reason = envelope?.error || result.stderr.trim() || opts.invalidMessage
+            if (trackLiveness || isRecoverableAiErrorMessage(reason)) {
+              return { kind: 'transient_failure', reason, conversationId }
+            }
+            return {
+              kind: 'non_retryable_error',
+              reason,
+              conversationId,
+              error: new Error(reason),
+            }
+          }
+
+          if (opts.validateResult) {
+            const check = opts.validateResult(structured)
+            if (!check.valid) {
+              if (check.recoverable === false) {
+                return {
+                  kind: 'non_retryable_error',
+                  reason: check.reason,
+                  conversationId,
+                  error: new Error(check.reason),
+                }
+              }
+              return conversationId
+                ? { kind: 'partial_in_progress', reason: check.reason, conversationId }
+                : { kind: 'transient_failure', reason: check.reason, conversationId: null }
+            }
+          }
+
+          this.saveSession(true)
+          this.setStatus({
+            authState: 'connected',
+            authenticated: true,
+            connected: true,
+            runtimePath: binary,
+            version: this.status.version,
+            message: 'Pronto para usar com o Antigravity',
+          })
+
+          return {
+            kind: 'completed',
+            value: structured,
+            conversationId,
+          }
+        },
       })
-      throw new Error('Antigravity precisa do login Google. Abra Configurações e toque em Entrar com o Google.')
+
+      return tracked.value
     }
 
-    const envelope = this.parseEnvelope(result.stdout)
-    const isCliEnvelope = Boolean(
-      envelope && ('conversation_id' in envelope || 'status' in envelope || 'response' in envelope),
-    )
-    if (isCliEnvelope && envelope?.status === 'ERROR' && !envelope.structured_output) {
-      throw new Error(envelope.error || result.stderr.trim() || opts.invalidMessage)
+    if (opts._alreadyDeduplicated || !opts.requestKey) {
+      return execute()
     }
-
-    const structured =
-      envelope?.structured_output && typeof envelope.structured_output === 'object'
-        ? (envelope.structured_output as Record<string, unknown>)
-        : isCliEnvelope
-          ? typeof envelope?.response === 'string' && envelope.response.trim()
-            ? this.extractJsonObject(envelope.response)
-            : null
-          : this.extractJsonObject(result.stdout)
-
-    if (!structured) {
-      throw new Error(envelope?.error || result.stderr.trim() || opts.invalidMessage)
-    }
-
-    this.saveSession(true)
-    this.setStatus({
-      authState: 'connected',
-      authenticated: true,
-      connected: true,
-      runtimePath: binary,
-      version: this.status.version,
-      message: 'Pronto para usar com o Antigravity',
-    })
-
-    return structured
+    return this.turnRegistry.run(opts.requestKey, execute)
   }
 
   private async finishLogin(loginId: string, binary: string) {
@@ -1481,7 +1858,26 @@ export class AntigravityService {
     args: string[],
     timeoutMs: number,
     cwd?: string,
-  ): Promise<{ code: number | null; stdout: string; stderr: string }> {
+    execOpts?: {
+      signal?: AbortSignal
+      inactivityTimeoutMs?: number
+      maxWallClockMs?: number
+      softStillRunningMs?: number
+      heartbeatIntervalMs?: number
+      onStdoutChunk?: (chunk: string) => void
+      onStderrChunk?: (chunk: string) => void
+      onStillRunning?: (info: SilentRunStillRunningInfo) => void
+      onHandle?: (handle: ManagedProcessHandle) => void
+    },
+  ): Promise<{
+    code: number | null
+    stdout: string
+    stderr: string
+    timedOut?: boolean
+    timedOutReason?: 'wall_clock' | 'inactivity' | null
+    cancelled?: boolean
+    elapsedMs?: number
+  }> {
     const meta = this.describeAgyInvocation(args)
     const res = await silentProcessManager.runManaged({
       command: binary,
@@ -1489,6 +1885,15 @@ export class AntigravityService {
       cwd: cwd || os.homedir(),
       env: this.agyEnv(),
       timeoutMs,
+      inactivityTimeoutMs: execOpts?.inactivityTimeoutMs,
+      maxWallClockMs: execOpts?.maxWallClockMs,
+      softStillRunningMs: execOpts?.softStillRunningMs,
+      heartbeatIntervalMs: execOpts?.heartbeatIntervalMs,
+      onStdoutChunk: execOpts?.onStdoutChunk,
+      onStderrChunk: execOpts?.onStderrChunk,
+      onStillRunning: execOpts?.onStillRunning,
+      onHandle: execOpts?.onHandle,
+      signal: execOpts?.signal,
       category: meta.category,
       label: meta.label,
       agentOrService: 'Antigravity CLI',
@@ -1496,7 +1901,15 @@ export class AntigravityService {
       trackInMonitor: meta.trackInMonitor,
       maxCaptureChars: 2 * 1024 * 1024,
     })
-    return { code: res.code, stdout: res.stdout, stderr: res.stderr }
+    return {
+      code: res.code,
+      stdout: res.stdout,
+      stderr: res.stderr,
+      timedOut: res.timedOut,
+      timedOutReason: res.timedOutReason,
+      cancelled: res.cancelled,
+      elapsedMs: res.elapsedMs,
+    }
   }
 
   private buildStatus(partial: Partial<AntigravityStatus> & { authState: AntigravityStatus['authState'] }): AntigravityStatus {

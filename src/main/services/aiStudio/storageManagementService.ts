@@ -1,5 +1,8 @@
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import type { AiStudioDestinationFolderValidation } from '../../../shared/aiStudio/ipcTypes'
+import { AI_STUDIO_SUBDIRS } from '../../../shared/aiStudio/types'
 
 export type StorageHealthStatus = 'healthy' | 'warning_low_space' | 'critical_insufficient'
 
@@ -288,6 +291,304 @@ export function inspectProductionStorage(input: {
       totalBytes,
     },
     suggestions,
+  }
+}
+
+function findNearestExistingAncestorOrNull(targetPath: string): string | null {
+  let cur = path.resolve(targetPath)
+  for (let i = 0; i < 32; i += 1) {
+    if (fs.existsSync(cur)) {
+      try {
+        return fs.statSync(cur).isDirectory() ? cur : null
+      } catch {
+        return null
+      }
+    }
+    const parent = path.dirname(cur)
+    if (parent === cur) break
+    cur = parent
+  }
+  return null
+}
+
+function probeDirectoryWritable(dirPath: string): { writable: boolean; reason: string | null } {
+  const probeFile = path.join(dirPath, `.atlas-write-probe-${crypto.randomUUID().slice(0, 12)}.tmp`)
+  let created = false
+  try {
+    const fd = fs.openSync(probeFile, 'wx')
+    created = true
+    fs.closeSync(fd)
+    fs.unlinkSync(probeFile)
+    created = false
+    return { writable: true, reason: null }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    return { writable: false, reason: msg }
+  } finally {
+    if (created) {
+      try {
+        fs.unlinkSync(probeFile)
+      } catch {
+        /* ignore cleanup */
+      }
+    }
+  }
+}
+
+/**
+ * Valida uma pasta de destino de produção quanto a:
+ * 1) validade do caminho (não é arquivo, ancestral/unidade acessível);
+ * 2) permissão real de escrita/remoção não-destrutiva;
+ * 3) espaço livre disponível em disco;
+ * 4) preservação integral do áudio master original (arquivos gerados sempre em subpastas 01_Audio..10_Controle).
+ */
+export function validateProductionDestinationFolder(
+  targetDir: string,
+  opts: {
+    audioFilePath?: string | null
+    warnFreeGb?: number
+    criticalFreeGb?: number
+    overrideFreeBytes?: number
+    overrideTotalBytes?: number
+    overrideWritable?: boolean
+  } = {},
+): AiStudioDestinationFolderValidation {
+  const warnGb = opts.warnFreeGb ?? DEFAULT_WARN_FREE_GB
+  const critGb = opts.criticalFreeGb ?? DEFAULT_CRITICAL_FREE_GB
+  const subfolders = [...AI_STUDIO_SUBDIRS]
+  const raw = String(targetDir ?? '').trim()
+
+  if (!raw || raw.includes('\0')) {
+    return {
+      targetDir: raw,
+      existsOnDisk: false,
+      probeDir: '',
+      writable: false,
+      hasSufficientSpace: false,
+      canProceed: false,
+      status: 'invalid_path',
+      driveLetter: null,
+      freeBytes: null,
+      totalBytes: null,
+      freeGb: null,
+      totalGb: null,
+      minRequiredGb: critGb,
+      recommendedGb: warnGb,
+      errorMessage: 'Informe uma pasta de destino válida para a produção.',
+      warningMessage: null,
+      subfolders,
+      masterAudioInsideTarget: false,
+      masterAudioPreserved: true,
+    }
+  }
+
+  const resolved = path.resolve(raw)
+  const driveLetter = extractWindowsDriveLetter(resolved)
+  let masterAudioInsideTarget = false
+  if (opts.audioFilePath?.trim()) {
+    try {
+      const resolvedAudio = path.resolve(opts.audioFilePath.trim())
+      const rel = path.relative(resolved, resolvedAudio)
+      masterAudioInsideTarget = Boolean(rel && !rel.startsWith('..') && !path.isAbsolute(rel))
+    } catch {
+      masterAudioInsideTarget = false
+    }
+  }
+
+  let existsOnDisk = false
+  let probeDir: string | null = null
+
+  if (fs.existsSync(resolved)) {
+    try {
+      const st = fs.statSync(resolved)
+      if (!st.isDirectory()) {
+        return {
+          targetDir: resolved,
+          existsOnDisk: false,
+          probeDir: path.dirname(resolved),
+          writable: false,
+          hasSufficientSpace: false,
+          canProceed: false,
+          status: 'invalid_path',
+          driveLetter,
+          freeBytes: null,
+          totalBytes: null,
+          freeGb: null,
+          totalGb: null,
+          minRequiredGb: critGb,
+          recommendedGb: warnGb,
+          errorMessage: 'O caminho selecionado aponta para um arquivo, e não para uma pasta.',
+          warningMessage: null,
+          subfolders,
+          masterAudioInsideTarget,
+          masterAudioPreserved: true,
+        }
+      }
+      existsOnDisk = true
+      probeDir = resolved
+    } catch (err) {
+      return {
+        targetDir: resolved,
+        existsOnDisk: false,
+        probeDir: '',
+        writable: false,
+        hasSufficientSpace: false,
+        canProceed: false,
+        status: 'not_writable',
+        driveLetter,
+        freeBytes: null,
+        totalBytes: null,
+        freeGb: null,
+        totalGb: null,
+        minRequiredGb: critGb,
+        recommendedGb: warnGb,
+        errorMessage: `Não foi possível acessar a pasta de destino: ${err instanceof Error ? err.message : String(err)}`,
+        warningMessage: null,
+        subfolders,
+        masterAudioInsideTarget,
+        masterAudioPreserved: true,
+      }
+    }
+  } else {
+    probeDir = findNearestExistingAncestorOrNull(resolved)
+    if (!probeDir) {
+      return {
+        targetDir: resolved,
+        existsOnDisk: false,
+        probeDir: '',
+        writable: false,
+        hasSufficientSpace: false,
+        canProceed: false,
+        status: 'not_writable',
+        driveLetter,
+        freeBytes: null,
+        totalBytes: null,
+        freeGb: null,
+        totalGb: null,
+        minRequiredGb: critGb,
+        recommendedGb: warnGb,
+        errorMessage: 'A unidade ou pasta pai informada não existe ou não está acessível no sistema.',
+        warningMessage: null,
+        subfolders,
+        masterAudioInsideTarget,
+        masterAudioPreserved: true,
+      }
+    }
+  }
+
+  const writeProbe =
+    typeof opts.overrideWritable === 'boolean'
+      ? { writable: opts.overrideWritable, reason: opts.overrideWritable ? null : 'Permissão negada (override)' }
+      : probeDirectoryWritable(probeDir)
+
+  const preflight = checkStoragePreflight(probeDir, {
+    warnFreeGb: warnGb,
+    criticalFreeGb: critGb,
+    overrideFreeBytes: opts.overrideFreeBytes,
+    overrideTotalBytes: opts.overrideTotalBytes,
+  })
+
+  const hasSufficientSpace = preflight.status !== 'critical_insufficient'
+
+  if (!writeProbe.writable) {
+    return {
+      targetDir: resolved,
+      existsOnDisk,
+      probeDir,
+      writable: false,
+      hasSufficientSpace,
+      canProceed: false,
+      status: 'not_writable',
+      driveLetter,
+      freeBytes: preflight.freeBytes,
+      totalBytes: preflight.totalBytes,
+      freeGb: preflight.freeGb,
+      totalGb: preflight.totalGb,
+      minRequiredGb: critGb,
+      recommendedGb: warnGb,
+      errorMessage:
+        'Sem permissão de escrita na pasta de destino selecionada. Escolha outra pasta pelo botão "Personalizar pasta" ou libere permissões no sistema.',
+      warningMessage: null,
+      subfolders,
+      masterAudioInsideTarget,
+      masterAudioPreserved: true,
+    }
+  }
+
+  if (!hasSufficientSpace) {
+    return {
+      targetDir: resolved,
+      existsOnDisk,
+      probeDir,
+      writable: true,
+      hasSufficientSpace: false,
+      canProceed: false,
+      status: 'insufficient_space',
+      driveLetter,
+      freeBytes: preflight.freeBytes,
+      totalBytes: preflight.totalBytes,
+      freeGb: preflight.freeGb,
+      totalGb: preflight.totalGb,
+      minRequiredGb: critGb,
+      recommendedGb: warnGb,
+      errorMessage:
+        preflight.freeGb != null
+          ? `Espaço em disco insuficiente na pasta de destino (${preflight.freeGb.toFixed(2)} GB livres; mínimo seguro de ${critGb} GB). Libere espaço ou personalize outra pasta.`
+          : `Espaço em disco insuficiente na pasta de destino (mínimo seguro de ${critGb} GB).`,
+      warningMessage: null,
+      subfolders,
+      masterAudioInsideTarget,
+      masterAudioPreserved: true,
+    }
+  }
+
+  if (preflight.status === 'warning_low_space') {
+    return {
+      targetDir: resolved,
+      existsOnDisk,
+      probeDir,
+      writable: true,
+      hasSufficientSpace: true,
+      canProceed: true,
+      status: 'warning_low_space',
+      driveLetter,
+      freeBytes: preflight.freeBytes,
+      totalBytes: preflight.totalBytes,
+      freeGb: preflight.freeGb,
+      totalGb: preflight.totalGb,
+      minRequiredGb: critGb,
+      recommendedGb: warnGb,
+      errorMessage: null,
+      warningMessage:
+        preflight.freeGb != null
+          ? `Espaço disponível baixo (${preflight.freeGb.toFixed(2)} GB livres; recomendado ≥ ${warnGb} GB para frames, vídeos e exportações).`
+          : `Espaço disponível abaixo do recomendado (≥ ${warnGb} GB).`,
+      subfolders,
+      masterAudioInsideTarget,
+      masterAudioPreserved: true,
+    }
+  }
+
+  return {
+    targetDir: resolved,
+    existsOnDisk,
+    probeDir,
+    writable: true,
+    hasSufficientSpace: true,
+    canProceed: true,
+    status: 'valid',
+    driveLetter,
+    freeBytes: preflight.freeBytes,
+    totalBytes: preflight.totalBytes,
+    freeGb: preflight.freeGb,
+    totalGb: preflight.totalGb,
+    minRequiredGb: critGb,
+    recommendedGb: warnGb,
+    errorMessage: null,
+    warningMessage: null,
+    subfolders,
+    masterAudioInsideTarget,
+    masterAudioPreserved: true,
   }
 }
 

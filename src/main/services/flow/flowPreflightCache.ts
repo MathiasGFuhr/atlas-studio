@@ -165,6 +165,8 @@ const ALWAYS_INVALIDATING_CODES = new Set([
   'REQUESTED_VIDEO_MODEL_UNAVAILABLE',
   'FLOW_SESSION_NOT_AUTHENTICATED',
   'FLOW_ACCOUNT_CHANGED',
+  'FLOW_INSUFFICIENT_CREDITS',
+  'FLOW_PLAN_BENEFIT_EXHAUSTED',
 ])
 
 /** Indica se um código de falha deve invalidar a verificação em cache (sem invalidar). */

@@ -214,6 +214,11 @@ export function registerEditorHandlers(getMainWindow: () => BrowserWindow | null
     return updated ? presentProject(updated) : null
   })
 
+  ipcMain.handle(IPC.editor.restoreAiOriginal, (_e, id: string) => {
+    const restored = editorRepository.restoreAiOriginalTimeline(String(id ?? ''))
+    return restored ? presentProject(restored) : null
+  })
+
   ipcMain.handle(IPC.editor.remove, (_e, id: string) => {
     const project = editorRepository.getProject(String(id ?? ''))
     if (!project) return false

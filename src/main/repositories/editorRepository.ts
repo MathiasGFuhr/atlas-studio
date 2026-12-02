@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { getDb } from '../db/database'
 import { createEmptyTimeline, normalizeTimeline, timelineDuration } from '../../shared/editor/timelineOps'
@@ -10,7 +10,13 @@ import type {
   EditorProject,
   EditorProjectPatch,
   EditorProxyStatus,
+  EditorTimeline,
 } from '../../shared/editor/types'
+
+export function computeEditorTimelineHash(timeline: EditorTimeline): string {
+  const normalized = normalizeTimeline(timeline, timeline.aspect)
+  return createHash('sha256').update(JSON.stringify(normalized)).digest('hex')
+}
 
 type ProjectRow = {
   id: string
@@ -20,6 +26,10 @@ type ProjectRow = {
   music_project_id: string | null
   music_track_id: string | null
   channel_id: string | null
+  ai_original_timeline_json?: string | null
+  ai_original_assembled_at?: string | null
+  ai_last_assembled_hash?: string | null
+  has_manual_edits?: number | null
   created_at: string
   updated_at: string
 }
@@ -46,7 +56,10 @@ type AssetRow = {
 }
 
 const PROJECT_SELECT = `
-  SELECT id, name, timeline_json, last_export_path, music_project_id, music_track_id, channel_id, created_at, updated_at
+  SELECT
+    id, name, timeline_json, last_export_path, music_project_id, music_track_id, channel_id,
+    ai_original_timeline_json, ai_original_assembled_at, ai_last_assembled_hash, has_manual_edits,
+    created_at, updated_at
   FROM editor_projects
 `
 
@@ -77,6 +90,9 @@ function mapProject(row: ProjectRow): EditorProject {
     channelId: row.channel_id?.trim() || null,
     duration: timelineDuration(timeline),
     lastExportPath: row.last_export_path?.trim() || null,
+    hasManualEdits: Boolean(row.has_manual_edits),
+    hasAiOriginalSnapshot: Boolean(row.ai_original_timeline_json),
+    aiOriginalAssembledAt: row.ai_original_assembled_at?.trim() || null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }
@@ -199,6 +215,7 @@ export const editorRepository = {
   updateProject(id: string, patch: EditorProjectPatch): EditorProject | null {
     const current = this.getProject(id)
     if (!current) return null
+    const aiMeta = this.getAiTimelineMeta(id)
     const name = patch.name !== undefined ? patch.name.trim() || current.name : current.name
     const timeline =
       patch.timeline !== undefined ? normalizeTimeline(patch.timeline, current.timeline.aspect) : current.timeline
@@ -211,10 +228,20 @@ export const editorRepository = {
     const channelId =
       patch.channelId !== undefined ? patch.channelId?.trim() || null : current.channelId
     const now = new Date().toISOString()
+
+    let nextHasManualEdits = aiMeta.hasManualEdits
+    if (patch.timeline !== undefined && aiMeta.aiLastAssembledHash) {
+      const nextHash = computeEditorTimelineHash(timeline)
+      if (nextHash !== aiMeta.aiLastAssembledHash) {
+        nextHasManualEdits = true
+      }
+    }
+
     getDb()
       .prepare(
         `UPDATE editor_projects
-         SET name = ?, timeline_json = ?, music_project_id = ?, music_track_id = ?, channel_id = ?, updated_at = ?
+         SET name = ?, timeline_json = ?, music_project_id = ?, music_track_id = ?, channel_id = ?,
+             has_manual_edits = ?, updated_at = ?
          WHERE id = ?`,
       )
       .run(
@@ -223,6 +250,7 @@ export const editorRepository = {
         musicProjectId,
         musicTrackId,
         channelId,
+        nextHasManualEdits ? 1 : 0,
         now,
         id,
       )
@@ -234,8 +262,116 @@ export const editorRepository = {
       musicTrackId,
       channelId,
       duration: timelineDuration(timeline),
+      hasManualEdits: nextHasManualEdits,
       updatedAt: now,
     }
+  },
+
+  getAiTimelineMeta(id: string): {
+    hasManualEdits: boolean
+    hasAiOriginalSnapshot: boolean
+    aiOriginalAssembledAt: string | null
+    aiLastAssembledHash: string | null
+  } {
+    try {
+      const row = getDb()
+        .prepare(
+          `SELECT ai_original_timeline_json, ai_original_assembled_at, ai_last_assembled_hash, has_manual_edits
+           FROM editor_projects WHERE id = ?`,
+        )
+        .get(id) as
+        | {
+            ai_original_timeline_json: string | null
+            ai_original_assembled_at: string | null
+            ai_last_assembled_hash: string | null
+            has_manual_edits: number | null
+          }
+        | undefined
+      if (!row) {
+        return {
+          hasManualEdits: false,
+          hasAiOriginalSnapshot: false,
+          aiOriginalAssembledAt: null,
+          aiLastAssembledHash: null,
+        }
+      }
+      return {
+        hasManualEdits: Boolean(row.has_manual_edits),
+        hasAiOriginalSnapshot: Boolean(row.ai_original_timeline_json),
+        aiOriginalAssembledAt: row.ai_original_assembled_at?.trim() || null,
+        aiLastAssembledHash: row.ai_last_assembled_hash?.trim() || null,
+      }
+    } catch {
+      return {
+        hasManualEdits: false,
+        hasAiOriginalSnapshot: false,
+        aiOriginalAssembledAt: null,
+        aiLastAssembledHash: null,
+      }
+    }
+  },
+
+  /**
+   * Registra uma montagem feita pela IA:
+   * - Preserva a primeira montagem original da IA como snapshot recuperável (a menos que preserveExistingOriginal=false).
+   * - Salva o hash canônico para detectar qualquer alteração manual feita pelo usuário depois.
+   */
+  recordAiAssembledTimeline(
+    id: string,
+    timeline: EditorTimeline,
+    opts?: { preserveExistingOriginal?: boolean; resetManualEdits?: boolean },
+  ): void {
+    const normalized = normalizeTimeline(timeline, timeline.aspect)
+    const serialized = JSON.stringify(normalized)
+    const hash = computeEditorTimelineHash(normalized)
+    const now = new Date().toISOString()
+    const meta = this.getAiTimelineMeta(id)
+    const shouldWriteOriginal = !meta.hasAiOriginalSnapshot || opts?.preserveExistingOriginal === false
+    const nextHasManual = opts?.resetManualEdits === false ? (meta.hasManualEdits ? 1 : 0) : 0
+    try {
+      if (shouldWriteOriginal) {
+        getDb()
+          .prepare(
+            `UPDATE editor_projects
+             SET ai_original_timeline_json = ?, ai_original_assembled_at = ?, ai_last_assembled_hash = ?, has_manual_edits = ?
+             WHERE id = ?`,
+          )
+          .run(serialized, now, hash, nextHasManual, id)
+      } else {
+        getDb()
+          .prepare(
+            `UPDATE editor_projects
+             SET ai_last_assembled_hash = ?, has_manual_edits = ?
+             WHERE id = ?`,
+          )
+          .run(hash, nextHasManual, id)
+      }
+      getDb().persist()
+    } catch {
+      /* compatibilidade caso o schema seja anterior à v71 */
+    }
+  },
+
+  /** Restaura exatamente a montagem original preservada da IA (sem regenerar mídias). */
+  restoreAiOriginalTimeline(id: string): EditorProject | null {
+    const row = getDb()
+      .prepare(`SELECT ai_original_timeline_json FROM editor_projects WHERE id = ?`)
+      .get(id) as { ai_original_timeline_json: string | null } | undefined
+    if (!row?.ai_original_timeline_json) return null
+    const original = parseTimeline(row.ai_original_timeline_json)
+    const serialized = JSON.stringify(original)
+    const hash = computeEditorTimelineHash(original)
+    const now = new Date().toISOString()
+    getDb()
+      .prepare(
+        `UPDATE editor_projects
+         SET timeline_json = ?, ai_last_assembled_hash = ?, has_manual_edits = 0,
+             timeline_version = COALESCE(timeline_version, 1) + 1, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(serialized, hash, now, id)
+    getDb().persist()
+    return this.getProject(id)
   },
 
   setLastExport(id: string, outputPath: string) {

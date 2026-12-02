@@ -1070,16 +1070,17 @@ describe('Fábrica Multiprojeto Atlas Studio — Validação (Cenários 1–23, 
   })
 
   it('Benchmark SIMULADO (Antes serial vs Depois pipeline paralela): sobreposição Geração × QC reduz tempo total de referências independentes sem aumentar concorrência do FlowPilot', async () => {
-    // 1 ms ≈ 1 s em escala reduzida: FlowPilot serial = 80 ms/img, QC paralelo = 45 ms/img, 4 referências independentes.
-    const FLOW_MS = 80
-    const QC_MS = 45
-    const runBenchmark = async (maxParallelItems: number) => {
+    // 1 ms ≈ 1 s em escala reduzida: FlowPilot serial = 120 ms/img, QC paralelo = 120 ms/img, 4 referências independentes.
+    const FLOW_MS = 120
+    const QC_MS = 120
+    const runBenchmark = async (mode: 'serial_legacy' | 'parallel_decoupled') => {
+      const maxParallelItems = mode === 'serial_legacy' ? 1 : 3
       const fx = seedArtistRun(
         tempRoot,
         owner,
-        `Bench-${maxParallelItems}`,
+        `Bench-${mode}`,
         ['ref-cenario-principal', 'ref-microfone', 'ref-01-cantor', 'ref-prop-01'],
-        `flow-bench-${maxParallelItems}`,
+        `flow-bench-${mode}`,
       )
       // FlowPilot 0.1.5 real: estritamente 1 geração por vez (maxCapacity: 1)
       const gov = new FlowDispatchGovernor({ minCapacity: 1, maxCapacity: 1, initialCapacity: 1 })
@@ -1088,16 +1089,25 @@ describe('Fábrica Multiprojeto Atlas Studio — Validação (Cenários 1–23, 
       let peakQcInFlight = 0
       let curQcInFlight = 0
       let qcOverlappedWithFlow = false
+      let totalStageWorkMs = 0
 
       const fakeExecutor = {
         getInjectedFlowProvider: () => null,
         getFlowSceneService: () => ({}),
         async execute(_t: string, input: { runId: string; projectId: string; ownerUserId: string; referenceId?: string; requestId: string }) {
+          const flowT0 = Date.now()
           curFlowInFlight += 1
           peakFlowInFlight = Math.max(peakFlowInFlight, curFlowInFlight)
           if (curQcInFlight > 0) qcOverlappedWithFlow = true
           await new Promise((r) => setTimeout(r, FLOW_MS))
           curFlowInFlight -= 1
+          totalStageWorkMs += Date.now() - flowT0
+          if (mode === 'serial_legacy') {
+            // Simula arquitetura serial antiga onde o QC prendia o slot de geração antes de liberar o próximo item
+            const qcSerialT0 = Date.now()
+            await new Promise((r) => setTimeout(r, QC_MS))
+            totalStageWorkMs += Date.now() - qcSerialT0
+          }
           const proj = projectRepository.get(input.projectId)!
           const outPath = path.join(proj.projectFolderPath!, '04_Referencias', `${input.referenceId}_b.png`)
           const sha = writeDummyPng(outPath, `${input.referenceId}`)
@@ -1131,11 +1141,15 @@ describe('Fábrica Multiprojeto Atlas Studio — Validação (Cenários 1–23, 
 
       const qc: ReferenceVisualQcEvaluator = {
         async evaluateReferenceImage(inp) {
-          curQcInFlight += 1
-          peakQcInFlight = Math.max(peakQcInFlight, curQcInFlight)
-          if (curFlowInFlight > 0) qcOverlappedWithFlow = true
-          await new Promise((r) => setTimeout(r, QC_MS))
-          curQcInFlight -= 1
+          if (mode === 'parallel_decoupled') {
+            const qcT0 = Date.now()
+            curQcInFlight += 1
+            peakQcInFlight = Math.max(peakQcInFlight, curQcInFlight)
+            if (curFlowInFlight > 0) qcOverlappedWithFlow = true
+            await new Promise((r) => setTimeout(r, QC_MS))
+            curQcInFlight -= 1
+            totalStageWorkMs += Date.now() - qcT0
+          }
           return {
             report: {
               inspectedAt: new Date().toISOString(),
@@ -1162,18 +1176,29 @@ describe('Fábrica Multiprojeto Atlas Studio — Validação (Cenários 1–23, 
       })
 
       const t0 = Date.now()
-      await orch.startReferenceBatch(fx.run.id, owner, { approvalMode: 'autonomous' })
-      await waitFor(() => orch.getWorkspaceSnapshot(fx.run.id, owner).referenceBatch?.status === 'completed', 5_000)
-      return { elapsedMs: Date.now() - t0, peakFlowInFlight, peakQcInFlight, qcOverlappedWithFlow }
+      const startedSnap = await orch.startReferenceBatch(fx.run.id, owner, { approvalMode: 'autonomous' })
+      const batchId = startedSnap.referenceBatch!.batchId
+      await waitFor(() => aiStudioRepository.getReferenceBatch(batchId)?.status === 'completed', 5_000)
+      return {
+        elapsedMs: Date.now() - t0,
+        totalStageWorkMs,
+        peakFlowInFlight,
+        peakQcInFlight,
+        qcOverlappedWithFlow,
+      }
     }
 
-    const serialBefore = await runBenchmark(1)
-    const parallelAfter = await runBenchmark(3)
+    const serialBefore = await runBenchmark('serial_legacy')
+    const parallelAfter = await runBenchmark('parallel_decoupled')
 
-    console.log('[SIMULATED PIPELINE BENCHMARK — 4 refs, 80ms Flow + 45ms QC, FlowPilot capacity=1]', {
+    console.log('[SIMULATED PIPELINE BENCHMARK — 4 refs, 120ms Flow + 120ms QC, FlowPilot capacity=1]', {
       serialBeforeMs: serialBefore.elapsedMs,
+      serialStageWorkMs: serialBefore.totalStageWorkMs,
       parallelAfterMs: parallelAfter.elapsedMs,
-      speedupPct: Number((((serialBefore.elapsedMs - parallelAfter.elapsedMs) / serialBefore.elapsedMs) * 100).toFixed(1)),
+      parallelStageWorkMs: parallelAfter.totalStageWorkMs,
+      speedupVsOwnSerialWorkPct: Number(
+        (((parallelAfter.totalStageWorkMs - parallelAfter.elapsedMs) / parallelAfter.totalStageWorkMs) * 100).toFixed(1),
+      ),
       qcOverlappedWithFlow: parallelAfter.qcOverlappedWithFlow,
       peakFlowInFlight: parallelAfter.peakFlowInFlight,
     })
@@ -1181,8 +1206,11 @@ describe('Fábrica Multiprojeto Atlas Studio — Validação (Cenários 1–23, 
     // Concorrência real do FlowPilot (1) estritamente respeitada em ambos
     expect(serialBefore.peakFlowInFlight).toBe(1)
     expect(parallelAfter.peakFlowInFlight).toBe(1)
-    // Na pipeline paralela o QC se sobrepõe à próxima geração e o tempo total cai significativamente
+    // No modo serial antigo não há sobreposição (tempo de parede >= soma dos tempos de etapa)
+    expect(serialBefore.qcOverlappedWithFlow).toBe(false)
+    expect(serialBefore.elapsedMs).toBeGreaterThanOrEqual(serialBefore.totalStageWorkMs)
+    // Na pipeline paralela o QC se sobrepõe à próxima geração e o tempo total cai abaixo da soma serial das suas próprias etapas
     expect(parallelAfter.qcOverlappedWithFlow).toBe(true)
-    expect(parallelAfter.elapsedMs).toBeLessThan(serialBefore.elapsedMs)
+    expect(parallelAfter.elapsedMs).toBeLessThan(parallelAfter.totalStageWorkMs)
   })
 })

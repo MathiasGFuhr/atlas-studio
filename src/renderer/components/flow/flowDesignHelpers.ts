@@ -4,7 +4,9 @@ import {
   mergeUniqueModelOptions,
   type FlowProviderCapabilities,
   type FlowProviderModelOption,
+  type FlowVideoScene,
   type FlowVideoSceneMode,
+  type FlowVideoScenePipelineStage,
   type FlowVideoSceneStatus,
 } from '@shared/flowVideo'
 
@@ -22,7 +24,51 @@ export function atlasFlowMediaUrl(
 export function formatFlowSceneStatus(
   status: FlowVideoSceneStatus,
   mode?: FlowVideoSceneMode,
+  pipelineStage?: FlowVideoScenePipelineStage | null,
 ): { label: string; dotClass: string; badgeClass: string } {
+  if (pipelineStage) {
+    switch (pipelineStage) {
+      case 'generating_in_flow':
+        if (status === 'generating_image' || status === 'generating_video') {
+          return {
+            label: 'Gerando no Flow',
+            dotClass: 'bg-sky-400 animate-pulse',
+            badgeClass: 'bg-sky-500/15 text-sky-300',
+          }
+        }
+        break
+      case 'completed_in_flow':
+        return {
+          label: 'Concluída no Flow',
+          dotClass: 'bg-cyan-400 animate-pulse',
+          badgeClass: 'bg-cyan-500/15 text-cyan-300',
+        }
+      case 'downloading':
+        return {
+          label: 'Baixando',
+          dotClass: 'bg-sky-400 animate-pulse',
+          badgeClass: 'bg-sky-500/15 text-sky-300',
+        }
+      case 'saved_in_atlas':
+        if (status === 'completed' || status === 'waiting_image_approval') {
+          return {
+            label: status === 'waiting_image_approval' ? 'Salva no Atlas · Aguardando aprovação' : 'Salva no Atlas',
+            dotClass: 'bg-accent',
+            badgeClass: 'bg-accent/15 text-accent',
+          }
+        }
+        break
+      case 'reconciling':
+        return {
+          label: 'Reconciliando no Flow',
+          dotClass: 'bg-amber-400 animate-pulse',
+          badgeClass: 'bg-amber-500/15 text-amber-300',
+        }
+      default:
+        break
+    }
+  }
+
   switch (status) {
     case 'draft':
     case 'queued':
@@ -75,6 +121,51 @@ export function formatFlowSceneStatus(
         badgeClass: 'bg-white/[0.06] text-muted',
       }
   }
+}
+
+export function resolveFlowVideoSceneCardProgress(
+  scene: Pick<FlowVideoScene, 'status' | 'mode' | 'pipelineStage' | 'errorMessage' | 'jobs'>,
+  targetStep: 'image' | 'video',
+): {
+  label: 'Na fila' | 'Gerando no Flow' | 'Baixando' | 'Tentando novamente'
+  sublabel?: string | null
+  tone: 'neutral' | 'active' | 'info' | 'warning'
+  percent: null
+} | null {
+  const isTargetGenerating =
+    targetStep === 'image' ? scene.status === 'generating_image' : scene.status === 'generating_video'
+  const isQueued = scene.status === 'queued'
+  const hasTransientRetryMsg = Boolean(scene.errorMessage && /retomando|tentativa|reconcil/i.test(scene.errorMessage))
+
+  if (scene.pipelineStage === 'downloading' && (isTargetGenerating || scene.status === 'queued')) {
+    return { label: 'Baixando', sublabel: 'Importando para o Atlas', tone: 'active', percent: null }
+  }
+  if (scene.pipelineStage === 'completed_in_flow' && isTargetGenerating) {
+    return { label: 'Baixando', sublabel: 'Concluída no Flow', tone: 'info', percent: null }
+  }
+  if (scene.pipelineStage === 'reconciling') {
+    return { label: 'Tentando novamente', sublabel: 'Reconciliando no Flow sem duplicar', tone: 'warning', percent: null }
+  }
+  if (isTargetGenerating) {
+    return {
+      label: 'Gerando no Flow',
+      sublabel: targetStep === 'video' ? (scene.mode === 'image_then_animate' ? 'Animando cena' : 'Vídeo direto') : null,
+      tone: 'active',
+      percent: null,
+    }
+  }
+  if (isQueued) {
+    const expectsThisStep =
+      targetStep === 'image'
+        ? scene.mode === 'image_only' || scene.mode === 'image_then_animate'
+        : scene.mode === 'direct_video' || scene.mode === 'image_then_animate'
+    if (!expectsThisStep) return null
+    if (hasTransientRetryMsg) {
+      return { label: 'Tentando novamente', sublabel: 'Aguardando backoff seguro', tone: 'warning', percent: null }
+    }
+    return { label: 'Na fila', tone: 'neutral', percent: null }
+  }
+  return null
 }
 
 export function getProviderConnectionBadge(caps: FlowProviderCapabilities | null): {

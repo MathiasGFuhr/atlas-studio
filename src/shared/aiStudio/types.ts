@@ -572,9 +572,42 @@ export interface AiStudioApproval {
 /** Estado derivado de uma autorização financeira. `revoked` e `expired` têm precedência sobre `exhausted`. */
 export type AiStudioApprovalStatus = 'active' | 'exhausted' | 'expired' | 'revoked'
 
+export type AiStudioDestinationFolderSource =
+  | 'audio_folder'
+  | 'custom'
+  | 'existing_project'
+  | 'atlas_default'
+
+/** Preferência de finalização do videoclipe (independente do nível de automação). */
+export type AiStudioFinalizationMode = 'auto_export' | 'review_before_export'
+
+/**
+ * Autorização de orçamento contínuo por produção (uma única aprovação habilita a execução
+ * contínua dentro do limite aprovado, sem pedir confirmação a cada cena e sem ultrapassar o teto).
+ */
+export interface AiStudioPaidBudgetAuthorization {
+  authorized: boolean
+  authorizedAtIso: string
+  approvedMaxRunpodUsd: number | null
+  approvedMaxFlowCredits: number | null
+  estimatedRunpodUsd: number | null
+  estimatedFlowCredits: number | null
+  gpuLabel?: string | null
+  allowContinuousExecution: true
+  note?: string | null
+}
+
 export interface AiStudioProductionConfig {
   presentationStyle?: string
   editorialFormat?: string
+  /** Modelo independente para geração de referências visuais no Google Flow (persistido por produção). */
+  referenceImageModel?: string | null
+  /** Modelo independente para geração dos frames iniciais das cenas no Google Flow (persistido por produção). */
+  sceneImageModel?: string | null
+  /** Resolução preferida de imagem no Google Flow (quando suportada pelo modelo escolhido). */
+  flowImageResolution?: string | null
+  /** Resolução preferida de vídeo no Google Flow (quando suportada pelo modelo escolhido). */
+  flowVideoResolution?: string | null
   flowModality?: 'auto' | 'free_only' | 'allow_paid'
   flowDownloadQuality?: 'original' | '1080p' | '4k'
   useNetworkVolume?: boolean
@@ -582,6 +615,44 @@ export interface AiStudioProductionConfig {
   preferredGpuId?: string | null
   networkVolumeId?: string | null
   experimentalIncludeLyricsInLtxVocal?: boolean
+  destinationFolderSource?: AiStudioDestinationFolderSource
+  /** Define se o videoclipe é exportado automaticamente ou disponibilizado para revisão no Editor. */
+  finalizationMode?: AiStudioFinalizationMode
+  /** Autorização contínua de orçamento pago aprovada pelo usuário para esta produção (RunPod GPU). */
+  paidBudgetAuthorization?: AiStudioPaidBudgetAuthorization | null
+}
+
+/** Resolve o modelo configurado de referências visuais desta produção (com compatibilidade retroativa para `run.imageModel`). */
+export function resolveRunReferenceImageModel(
+  run: Pick<AiStudioRun, 'imageModel' | 'productionConfig'> | null | undefined,
+  fallback = '',
+): string {
+  return (
+    run?.productionConfig?.referenceImageModel?.trim() ||
+    run?.imageModel?.trim() ||
+    fallback
+  )
+}
+
+/** Resolve o modelo configurado de imagens das cenas desta produção (com compatibilidade retroativa para `run.imageModel`). */
+export function resolveRunSceneImageModel(
+  run: Pick<AiStudioRun, 'imageModel' | 'productionConfig'> | null | undefined,
+  fallback = '',
+): string {
+  return (
+    run?.productionConfig?.sceneImageModel?.trim() ||
+    run?.imageModel?.trim() ||
+    run?.productionConfig?.referenceImageModel?.trim() ||
+    fallback
+  )
+}
+
+/** Resolve o modelo configurado de vídeos B-roll desta produção. */
+export function resolveRunBrollModel(
+  run: Pick<AiStudioRun, 'brollModel'> | null | undefined,
+  fallback = '',
+): string {
+  return run?.brollModel?.trim() || fallback
 }
 
 export interface AiStudioRun {

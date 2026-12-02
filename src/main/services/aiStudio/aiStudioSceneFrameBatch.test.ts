@@ -1704,20 +1704,22 @@ describe('SceneFrameBatchService — Geração automática em lote de todos os f
       ],
     })
 
-    let currentCredits = 0
     const capturedSubmits: FlowImageSubmitRequest[] = []
     const mockProvider = createDynamicMockFlowProvider({
       capturedSubmits,
-      getCreditsPerImage: () => currentCredits,
-      failSubmitOnceWith: (attempt) => (attempt === 1 ? 'HTTP 429 Too Many Requests — rate limit' : null),
+      getCreditsPerImage: () => 0,
+      // Tentativa 1: 429 transitório (aplica backoff e retenta B01 com sucesso)
+      // Tentativa 3 (B02): Google Flow informa saldo insuficiente real -> pausa limpa preservando B01!
+      failSubmitOnceWith: (attempt) =>
+        attempt === 1
+          ? 'HTTP 429 Too Many Requests — rate limit'
+          : attempt >= 3
+            ? 'FLOW_INSUFFICIENT_CREDITS: Google Flow reports insufficient credits for this account.'
+            : null,
     })
 
     const approvingQc: SceneFrameVisualQcEvaluator = {
       async evaluateSceneFrameImage(input) {
-        // Após concluir e aprovar a cena 1 gratuita (0 créditos), o provedor passa a cobrar 5 créditos!
-        if (input.sceneNumber === 1) {
-          currentCredits = 5
-        }
         return {
           report: {
             inspectedAt: new Date().toISOString(),
@@ -1759,11 +1761,10 @@ describe('SceneFrameBatchService — Geração automática em lote de todos os f
 
     const snap = orchestrator.getWorkspaceSnapshot(run.id, owner)
     const batch = snap.sceneFrameBatch!
-    expect(batch.startedWithFreeModality).toBe(true)
     expect(batch.status).toBe('paused')
     expect(batch.items['1']?.status).toBe('approved')
     expect(batch.items['2']?.status).toBe('pending')
-    expect(batch.errorMessage).toContain('FREE_MODALITY_BECAME_PAID')
+    expect(batch.errorMessage).toContain('FLOW_INSUFFICIENT_CREDITS')
     expect(batch.creditsUsedInBatch).toBe(0)
     expect(capturedSubmits).toHaveLength(1)
   })
@@ -2094,23 +2095,21 @@ describe('SceneFrameBatchService — Geração automática em lote de todos os f
       ],
     })
 
-    let videoCreditsNow = 0
     const capturedSubmits: FlowImageSubmitRequest[] = []
     const capturedVideoSubmits: FlowVideoSubmitRequest[] = []
     const mockProvider = createDynamicMockFlowProvider({
       capturedSubmits,
       capturedVideoSubmits,
       getCreditsPerImage: () => 2,
-      getCreditsPerVideo: () => videoCreditsNow,
+      getCreditsPerVideo: () => 20,
+      // O próprio Google Flow informa saldo insuficiente real para o vídeo B02 -> pausa APENAS a faixa de vídeo B02 enquanto V03 continua!
+      failVideoSubmitOnceWith: () =>
+        'FLOW_INSUFFICIENT_CREDITS: Google Flow reports insufficient credits for video generation.',
     })
 
     const selectiveQc: SceneFrameVisualQcEvaluator = {
       async evaluateSceneFrameImage(input) {
         // B01 reprova sempre -> vídeo B01 NUNCA deve ser disparado!
-        // B02 aprova frame e, antes de disparar o vídeo B02, modelo gratuito de vídeo passa a cobrar 20 créditos!
-        if (input.sceneNumber === 2) {
-          videoCreditsNow = 20
-        }
         const pass = input.sceneNumber !== 1
         return {
           report: {
@@ -2154,16 +2153,15 @@ describe('SceneFrameBatchService — Geração automática em lote de todos os f
     const snap = orchestrator.getWorkspaceSnapshot(run.id, owner)
     const batch = snap.sceneFrameBatch!
     expect(batch.status).toBe('waiting_human_approval')
-    expect(batch.startedWithFreeVideoModality).toBe(true)
 
     // B01: frame rejeitado -> vídeo bloqueado (JAMAIS enviado ao Veo!)
     expect(batch.items['1']?.status).toBe('rejected')
     expect(batch.items['1']?.videoStatus).toBe('waiting_approved_frame')
 
-    // B02: frame aprovado, mas vídeo pausado por FREE_MODALITY_BECAME_PAID com diagnóstico claro (0 vídeos submetidos!)
+    // B02: frame aprovado, mas vídeo pausado por recusa REAL do Google Flow (FLOW_INSUFFICIENT_CREDITS) sem quebrar o restante da fila!
     expect(batch.items['2']?.status).toBe('approved')
     expect(batch.items['2']?.videoStatus).toBe('paused_needs_intervention')
-    expect(batch.items['2']?.lastVideoErrorCode).toBe('FREE_MODALITY_BECAME_PAID')
+    expect(batch.items['2']?.lastVideoErrorCode).toBe('FLOW_INSUFFICIENT_CREDITS')
     expect(batch.brollVideosPausedCount).toBe(1)
 
     // V03: fila NÃO quebrou — seguiu adiante e aprovou V03 normalmente!

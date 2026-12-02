@@ -270,6 +270,31 @@ select:focus-visible {
   animation: pulse-dot 1.2s ease-in-out infinite;
 }
 
+@keyframes atlas-progress-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  50% {
+    transform: translateX(90%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
+.atlas-progress-indeterminate {
+  width: 40%;
+  animation: atlas-progress-indeterminate 1.45s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .atlas-progress-indeterminate {
+    width: 100%;
+    animation: pulse-dot 1.8s ease-in-out infinite;
+  }
+}
+
 @keyframes atlas-tour-in {
   from {
     opacity: 0;

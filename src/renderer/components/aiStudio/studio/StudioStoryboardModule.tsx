@@ -26,8 +26,10 @@ import {
   XCircle,
 } from 'lucide-react'
 import type { AiStudioIpcWorkspaceSnapshot } from '@shared/aiStudio/ipcTypes'
+import { resolveRunBrollModel, resolveRunSceneImageModel } from '@shared/aiStudio/types'
 import { STORYBOARD_CATEGORY_META } from '@shared/aiStudio/storyboardEngine'
 import { getAtlasApi } from '../../../lib/api'
+import { useFlowAccountCapabilities } from '../../../lib/flowAccountCapabilitiesStore'
 import {
   ImageZoomCompareModal,
   LocalImageThumb,
@@ -35,6 +37,7 @@ import {
 } from '../AiStudioMediaPreview'
 import {
   StudioButton,
+  StudioCardGenerationProgressOverlay,
   StudioCollapsible,
   StudioDrawer,
   StudioEmptyState,
@@ -44,14 +47,17 @@ import {
 } from './studioDesign'
 import {
   buildSceneViewModels,
+  buildStoryboardPlanningViewModel,
   fileBasename,
   filterSceneViewModels,
   formatTimecode,
+  resolveSceneCardProgress,
   resolveSceneFrameStatusUi,
   resolveSceneVideoStatusUi,
   type StoryboardFilterKey,
   type StudioSceneViewModel,
 } from './studioDomain'
+import { StudioStoryboardPlanningProgress } from './StudioStoryboardPlanningProgress'
 import { StudioUnifiedBrollBatchPanel } from './StudioUnifiedBrollBatchPanel'
 
 type StoryboardViewMode = 'grid' | 'list' | 'timeline' | 'detailed'
@@ -110,10 +116,12 @@ export function StudioStoryboardModule({
   snapshot,
   onSnapshotChange,
   onNotify,
+  onOpenReferences,
 }: {
   snapshot: AiStudioIpcWorkspaceSnapshot
   onSnapshotChange: (next: AiStudioIpcWorkspaceSnapshot) => void
   onNotify: (msg: string, tone?: 'ok' | 'error') => void
+  onOpenReferences?: () => void
 }) {
   const api = getAtlasApi()
 
@@ -131,17 +139,43 @@ export function StudioStoryboardModule({
   const [editFlowPrompt, setEditFlowPrompt] = useState('')
   const [editVideoPrompt, setEditVideoPrompt] = useState('')
   const [savingPrompts, setSavingPrompts] = useState(false)
+  const [frameModelOverride, setFrameModelOverride] = useState<string>('')
+  const [brollModelOverride, setBrollModelOverride] = useState<string>('')
   const [zoomState, setZoomState] = useState<{ open: boolean; title: string; path: string | null }>({
     open: false,
     title: '',
     path: null,
   })
 
+  const activeSceneImageModel = resolveRunSceneImageModel(snapshot.run)
+  const activeBrollModel = resolveRunBrollModel(snapshot.run)
+  const { capabilities, imageModelsResponse } = useFlowAccountCapabilities({
+    autoLoad: true,
+    selectedImageModelId: activeSceneImageModel,
+  })
+  const availableImageModels = useMemo(
+    () => imageModelsResponse.models.filter((m) => m.availableInFlow),
+    [imageModelsResponse.models],
+  )
+  const availableVideoModels = useMemo(
+    () => (capabilities?.videoModels ?? []).filter((m) => m.availableInAccount),
+    [capabilities?.videoModels],
+  )
+
+  useEffect(() => {
+    setFrameModelOverride('')
+    setBrollModelOverride('')
+  }, [selectedSceneNum])
+
   // Mini player de trecho de áudio dentro do inspetor
   const snippetAudioRef = useRef<HTMLAudioElement | null>(null)
   const [playingSnippet, setPlayingSnippet] = useState(false)
 
   const sceneVms = useMemo(() => buildSceneViewModels(snapshot), [snapshot])
+  const planningVm = useMemo(
+    () => buildStoryboardPlanningViewModel(snapshot, planningBusy),
+    [snapshot, planningBusy],
+  )
 
   const filterCounts = useMemo(() => {
     const map: Record<StoryboardFilterKey, number> = {
@@ -387,7 +421,11 @@ export function StudioStoryboardModule({
     }
   }
 
-  async function handleGenerateFrame(vm: StudioSceneViewModel, requestNewVersion = false) {
+  async function handleGenerateFrame(
+    vm: StudioSceneViewModel,
+    requestNewVersion = false,
+    modelOverride?: string,
+  ) {
     setSceneBusy(`frame-${vm.sceneNumber}`)
     try {
       const queued = await api.aiStudio.enqueueGeneration({
@@ -397,6 +435,7 @@ export function StudioStoryboardModule({
         sceneId: vm.sceneId,
         pertinentRefIds: vm.referenceIds,
         prompt: vm.scene.flowPrompt || undefined,
+        modelOverride: modelOverride?.trim() || undefined,
         priority: 'manual',
         requestNewVersion,
       })
@@ -411,7 +450,7 @@ export function StudioStoryboardModule({
     }
   }
 
-  async function handleGenerateVideo(vm: StudioSceneViewModel) {
+  async function handleGenerateVideo(vm: StudioSceneViewModel, modelOverride?: string) {
     setSceneBusy(`video-${vm.sceneNumber}`)
     try {
       if (vm.videoEngine === 'flow_veo3') {
@@ -422,6 +461,7 @@ export function StudioStoryboardModule({
           sceneId: vm.sceneId,
           initialFramePath: vm.latestFrame?.localPath,
           prompt: vm.scene.veoPrompt || undefined,
+          modelOverride: modelOverride?.trim() || undefined,
           durationSec: Math.max(4, Math.min(8, Math.round(vm.genDurationSec || 6))),
           priority: 'manual',
         })
@@ -513,26 +553,59 @@ export function StudioStoryboardModule({
 
   if (sceneVms.length === 0) {
     return (
-      <StudioEmptyState
-        icon={<Clapperboard className="h-5 w-5 text-accent" />}
-        title="Storyboard ainda não planejado"
-        description="Após aprovar as referências visuais, o Atlas divide a música em cenas vocais, instrumentais e narrativas com cobertura integral e prompts sincronizados."
-        action={
-          <StudioButton
-            variant="primary"
-            loading={planningBusy || Boolean(snapshot.storyboardPlanning?.active)}
-            onClick={() => void handlePlanStoryboard(false)}
-          >
-            <Sparkles className="h-3.5 w-3.5" />
-            Planejar Storyboard completo
-          </StudioButton>
-        }
-      />
+      <div className="flex flex-col gap-4">
+        {planningVm.showTopBanner ? (
+          <StudioStoryboardPlanningProgress
+            vm={planningVm}
+            variant="top_banner"
+            onOpenReferences={onOpenReferences}
+            onRetryPlan={() => void handlePlanStoryboard(false)}
+            retryBusy={planningBusy}
+          />
+        ) : null}
+
+        {planningVm.replaceEmptyState ? (
+          <StudioStoryboardPlanningProgress
+            vm={planningVm}
+            variant="empty_state"
+            onOpenReferences={onOpenReferences}
+            onRetryPlan={() => void handlePlanStoryboard(false)}
+            retryBusy={planningBusy}
+          />
+        ) : (
+          <StudioEmptyState
+            icon={<Clapperboard className="h-5 w-5 text-accent" />}
+            title="Storyboard ainda não planejado"
+            description="Após aprovar as referências visuais, o Atlas divide a música em cenas vocais, instrumentais e narrativas com cobertura integral e prompts sincronizados."
+            action={
+              <StudioButton
+                variant="primary"
+                loading={planningBusy || Boolean(snapshot.storyboardPlanning?.active)}
+                onClick={() => void handlePlanStoryboard(false)}
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                Planejar Storyboard completo
+              </StudioButton>
+            }
+          />
+        )}
+      </div>
     )
   }
 
   return (
     <div className="flex flex-col gap-4">
+      {planningVm.showTopBanner ? (
+        <StudioStoryboardPlanningProgress
+          vm={planningVm}
+          variant="top_banner"
+          isReplanning
+          onOpenReferences={onOpenReferences}
+          onRetryPlan={() => void handlePlanStoryboard(true)}
+          retryBusy={planningBusy}
+        />
+      ) : null}
+
       {/* Resumo compacto do storyboard */}
       <section className="rounded-xl border border-border-soft bg-card p-4 shadow-card">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -639,8 +712,8 @@ export function StudioStoryboardModule({
             <StudioButton
               variant="subtle"
               size="xs"
-              disabled={frameBatchRunning}
-              loading={planningBusy}
+              disabled={frameBatchRunning || Boolean(snapshot.storyboardPlanning?.active)}
+              loading={planningBusy || Boolean(snapshot.storyboardPlanning?.active)}
               onClick={() => void handlePlanStoryboard(true)}
             >
               <RefreshCw className="h-3.5 w-3.5" />
@@ -765,6 +838,7 @@ export function StudioStoryboardModule({
                 batchItem,
                 frameBatch ? frameBatch.autoChainBrollVideos !== false : true,
               )
+              const cardProgress = resolveSceneCardProgress(vm, frameBatch)
 
               return (
                 <article
@@ -777,7 +851,7 @@ export function StudioStoryboardModule({
                       : 'border-border-soft hover:border-border-strong'
                   }`}
                 >
-                  {/* Thumbnail lazy (recarrega automaticamente quando nova versão é gerada) */}
+                  {/* Thumbnail lazy (recarrega automaticamente assim que salva no Atlas, sem aguardar QC) */}
                   <div className="relative aspect-[16/9] w-full overflow-hidden border-b border-border-soft bg-[#090e13]">
                     {vm.latestFrame?.localPath ? (
                       <LocalImageThumb
@@ -787,23 +861,32 @@ export function StudioStoryboardModule({
                         thumbWidth={360}
                         className="h-full w-full object-cover"
                       />
-                    ) : (
+                    ) : !cardProgress ? (
                       <div className="flex h-full w-full flex-col items-center justify-center gap-1 text-muted-2">
-                        <Camera className={`h-5 w-5 ${isBatchActiveScene ? 'animate-pulse text-accent' : 'opacity-40'}`} />
-                        <span className="text-[10px]">
-                          {isBatchActiveScene ? `${frameUi.label}...` : 'Frame ainda não gerado'}
-                        </span>
+                        <Camera className="h-5 w-5 opacity-40" />
+                        <span className="text-[10px]">Frame ainda não gerado</span>
                       </div>
-                    )}
+                    ) : null}
 
-                    <div className="absolute left-2 top-2 flex items-center gap-1.5">
+                    {cardProgress ? (
+                      <StudioCardGenerationProgressOverlay
+                        testId={`storyboard-card-progress-${vm.sceneNumber}`}
+                        label={cardProgress.label}
+                        sublabel={cardProgress.sublabel}
+                        percent={cardProgress.percent}
+                        tone={cardProgress.tone}
+                        hasMediaBehind={Boolean(vm.latestFrame?.localPath)}
+                      />
+                    ) : null}
+
+                    <div className="absolute left-2 top-2 z-20 flex items-center gap-1.5">
                       <span className="rounded-md bg-overlay/85 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-text backdrop-blur-sm">
                         {vm.sceneId}
                       </span>
                       <StudioStatusBadge compact label={catMeta.label} tone={catMeta.tone} />
                     </div>
 
-                    <span className="absolute bottom-2 right-2 rounded bg-overlay/85 px-1.5 py-0.5 text-[10px] tabular-nums text-text">
+                    <span className="absolute bottom-2 right-2 z-20 rounded bg-overlay/85 px-1.5 py-0.5 text-[10px] tabular-nums text-text">
                       {formatTimecode(vm.scene.editStartSec, true)} · {vm.editDurationSec.toFixed(1)}s
                     </span>
                   </div>
@@ -1090,8 +1173,17 @@ export function StudioStoryboardModule({
         <div className="space-y-3">
           {paginatedScenes.map((vm) => {
             const catMeta = categoryColorClasses(vm.category)
-            const fMeta = assetStatusMeta(vm.frameStatus)
-            const vMeta = assetStatusMeta(vm.videoStatus)
+            const batchItem = frameBatch?.items?.[String(vm.sceneNumber)] ?? null
+            const isBatchActiveScene =
+              frameBatchRunning && frameBatch?.currentSceneNumber === vm.sceneNumber
+            const fUi = resolveSceneFrameStatusUi(vm, batchItem, isBatchActiveScene)
+            const vUi = resolveSceneVideoStatusUi(
+              vm,
+              batchItem,
+              frameBatch ? frameBatch.autoChainBrollVideos !== false : true,
+            )
+            const vFallback = assetStatusMeta(vm.videoStatus)
+            const cardProgress = resolveSceneCardProgress(vm, frameBatch)
             return (
               <article
                 key={vm.scene.id}
@@ -1104,16 +1196,27 @@ export function StudioStoryboardModule({
                 >
                   {vm.latestFrame?.localPath ? (
                     <LocalImageThumb
+                      key={`${vm.latestFrame.id}-${vm.latestFrame.sha256}`}
                       filePath={vm.latestFrame.localPath}
                       alt={vm.sceneId}
                       thumbWidth={400}
                       className="h-full w-full object-cover"
                     />
-                  ) : (
+                  ) : !cardProgress ? (
                     <div className="flex h-full w-full items-center justify-center text-xs text-muted-2">
                       Sem frame inicial
                     </div>
-                  )}
+                  ) : null}
+                  {cardProgress ? (
+                    <StudioCardGenerationProgressOverlay
+                      label={cardProgress.label}
+                      sublabel={cardProgress.sublabel}
+                      percent={cardProgress.percent}
+                      tone={cardProgress.tone}
+                      hasMediaBehind={Boolean(vm.latestFrame?.localPath)}
+                      compact
+                    />
+                  ) : null}
                 </div>
 
                 <div className="flex flex-col justify-between gap-3 lg:col-span-9">
@@ -1134,8 +1237,13 @@ export function StudioStoryboardModule({
                       </p>
                     </div>
                     <div className="flex items-center gap-1.5">
-                      <StudioStatusBadge compact label={`Frame: ${fMeta.label}`} tone={fMeta.tone} />
-                      <StudioStatusBadge compact label={`Vídeo: ${vMeta.label}`} tone={vMeta.tone} />
+                      <StudioStatusBadge compact label={`Frame: ${fUi.label}`} tone={fUi.tone} pulsing={fUi.pulsing} />
+                      <StudioStatusBadge
+                        compact
+                        label={`Vídeo: ${vUi ? vUi.label : vFallback.label}`}
+                        tone={vUi ? vUi.tone : vFallback.tone}
+                        pulsing={vUi?.pulsing}
+                      />
                     </div>
                   </div>
 
@@ -1247,7 +1355,9 @@ export function StudioStoryboardModule({
                   variant="secondary"
                   size="xs"
                   loading={sceneBusy === `frame-${selectedVm.sceneNumber}`}
-                  onClick={() => void handleGenerateFrame(selectedVm)}
+                  onClick={() =>
+                    void handleGenerateFrame(selectedVm, false, frameModelOverride || undefined)
+                  }
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
                   {selectedVm.latestFrame ? 'Regenerar frame' : 'Gerar frame'}
@@ -1273,7 +1383,14 @@ export function StudioStoryboardModule({
                         ? selectedVm.frameEligibility.reason || 'Frame inicial precisa ser aprovado no QC'
                         : undefined
                 }
-                onClick={() => void handleGenerateVideo(selectedVm)}
+                onClick={() =>
+                  void handleGenerateVideo(
+                    selectedVm,
+                    selectedVm.videoEngine === 'flow_veo3'
+                      ? brollModelOverride || undefined
+                      : undefined,
+                  )
+                }
               >
                 <Video className="h-3.5 w-3.5" />
                 {selectedVm.videoEngine === 'flow_veo3' ? 'Gerar B-roll (Veo)' : 'Animar (LTX-2.3)'}
@@ -1351,7 +1468,7 @@ export function StudioStoryboardModule({
                 </div>
               </div>
             ) : mediaTab === 'video' ? (
-              <div className="overflow-hidden rounded-xl border border-border-soft bg-black">
+              <div className="relative overflow-hidden rounded-xl border border-border-soft bg-black">
                 {selectedVm.latestVideo?.localPath ? (
                   <video
                     src={toLocalAtlasMediaUrl(selectedVm.latestVideo.localPath)}
@@ -1363,11 +1480,24 @@ export function StudioStoryboardModule({
                     Vídeo ainda não gerado para a cena {selectedVm.sceneId}.
                   </div>
                 )}
+                {(() => {
+                  const p = resolveSceneCardProgress(selectedVm, frameBatch)
+                  return p && p.mediaKind === 'video' ? (
+                    <StudioCardGenerationProgressOverlay
+                      label={p.label}
+                      sublabel={p.sublabel}
+                      percent={p.percent}
+                      tone={p.tone}
+                      hasMediaBehind={Boolean(selectedVm.latestVideo?.localPath)}
+                    />
+                  ) : null
+                })()}
               </div>
             ) : (
-              <div className="overflow-hidden rounded-xl border border-border-soft bg-[#090e13]">
+              <div className="relative overflow-hidden rounded-xl border border-border-soft bg-[#090e13]">
                 {selectedVm.latestFrame?.localPath ? (
                   <LocalImageThumb
+                    key={`${selectedVm.latestFrame.id}-${selectedVm.latestFrame.sha256}`}
                     filePath={selectedVm.latestFrame.localPath}
                     alt={`Frame ${selectedVm.sceneId}`}
                     className="max-h-[280px] w-full object-contain"
@@ -1384,6 +1514,18 @@ export function StudioStoryboardModule({
                     Frame inicial ainda não gerado.
                   </div>
                 )}
+                {(() => {
+                  const p = resolveSceneCardProgress(selectedVm, frameBatch)
+                  return p ? (
+                    <StudioCardGenerationProgressOverlay
+                      label={p.label}
+                      sublabel={p.sublabel}
+                      percent={p.percent}
+                      tone={p.tone}
+                      hasMediaBehind={Boolean(selectedVm.latestFrame?.localPath)}
+                    />
+                  ) : null
+                })()}
               </div>
             )}
 
@@ -1415,6 +1557,68 @@ export function StudioStoryboardModule({
                 </div>
               </div>
             ) : null}
+
+            {/* Seleção pontual de modelo para regeneração individual (sem alterar o padrão da produção) */}
+            <div className="grid grid-cols-1 gap-2.5 rounded-lg border border-border-soft bg-elevated/45 p-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-muted">
+                  Modelo Google Flow para este frame
+                </label>
+                <select
+                  data-testid="scene-frame-regen-model-override"
+                  value={frameModelOverride}
+                  onChange={(e) => setFrameModelOverride(e.target.value)}
+                  className="h-8 w-full rounded-lg border border-border-soft bg-input px-2 text-xs text-text focus:border-accent"
+                >
+                  <option value="">
+                    Padrão das cenas ({activeSceneImageModel || 'Nano Banana Pro'})
+                  </option>
+                  {availableImageModels.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                      {m.pricingStatus === 'confirmed_free'
+                        ? ' — Gratuito'
+                        : m.credits != null
+                          ? ` — ${m.credits} créd.`
+                          : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {selectedVm.videoEngine === 'flow_veo3' ? (
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-muted">
+                    Modelo Google Flow para este vídeo B-roll
+                  </label>
+                  <select
+                    data-testid="scene-broll-regen-model-override"
+                    value={brollModelOverride}
+                    onChange={(e) => setBrollModelOverride(e.target.value)}
+                    className="h-8 w-full rounded-lg border border-border-soft bg-input px-2 text-xs text-text focus:border-accent"
+                  >
+                    <option value="">
+                      Padrão B-roll ({activeBrollModel || 'Automático da conta'})
+                    </option>
+                    {availableVideoModels.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label}
+                        {m.isLowerPriority ? ' · Lower Priority' : ''}
+                        {m.pricingStatus === 'confirmed_free'
+                          ? ' — Gratuito'
+                          : m.minCredits != null
+                            ? ` — ${m.minCredits} créd.`
+                            : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : (
+                <div className="flex flex-col justify-center rounded-md border border-border-soft/60 bg-input/40 px-2.5 py-1.5 text-[10px] text-muted">
+                  <span className="font-medium text-text">Performance ComfyUI LTX-2.3</span>
+                  <span>Controlado nas configurações de GPU/RunPod da produção.</span>
+                </div>
+              )}
+            </div>
 
             {/* Gate de Controle de Qualidade para LTX-2.3 */}
             {selectedVm.latestFrame ? (

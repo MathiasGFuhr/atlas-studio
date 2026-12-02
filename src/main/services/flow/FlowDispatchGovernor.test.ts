@@ -52,6 +52,21 @@ describe('FlowDispatchGovernor', () => {
     expect(granted).toBe(true)
   })
 
+  it('respeita capacidade reportada, recua com sessão ocupada e só cresce após sucessos', async () => {
+    const g = new FlowDispatchGovernor({ maxCapacity: 3, successesToGrow: 2 })
+    const request = { runId: 'r', kind: 'image', priority: 'batch', targetKey: 'image' } as const
+    g.syncProviderReportedCapacity(8)
+    expect(g.getCapacity()).toBe(3)
+    ;(await g.acquire(request)).release({ ok: false, category: 'session_busy' })
+    g.syncProviderReportedCapacity(3)
+    expect(g.getCapacity()).toBe(1)
+    for (let i = 0; i < 4; i++) (await g.acquire(request)).release({ ok: true })
+    expect(g.getCapacity()).toBe(3)
+    g.syncProviderReportedCapacity(1)
+    for (let i = 0; i < 4; i++) (await g.acquire(request)).release({ ok: true })
+    expect(g.getCapacity()).toBe(1)
+  })
+
   it('manual priority goes ahead of batch work without cancelling the batch (rule 18)', async () => {
     const g = new FlowDispatchGovernor({ maxCapacity: 1 })
     const first = await g.acquire({ runId: 'r1', kind: 'image', priority: 'batch', targetKey: 'b1' })
@@ -177,6 +192,25 @@ describe('FlowDispatchGovernor', () => {
     expect(g.cancelWaiting('r')).toBe(1)
     await expect(p).rejects.toBeInstanceOf(FlowDispatchAbortedError)
     hold.release({ ok: true })
+  })
+
+  it('mede pico real de 3 gerações simultâneas, tempo de espera e intervalo de reposição (refill) por projeto', async () => {
+    const clock = makeClock(10_000)
+    const g = new FlowDispatchGovernor({ minCapacity: 1, maxCapacity: 3, initialCapacity: 3, now: clock.now, setTimer: clock.setTimer })
+    const l1 = await g.acquire({ runId: 'A', kind: 'image', priority: 'batch', targetKey: 'A:1', projectLane: 'pA' })
+    const l2 = await g.acquire({ runId: 'B', kind: 'image', priority: 'batch', targetKey: 'B:1', projectLane: 'pB' })
+    const l3 = await g.acquire({ runId: 'C', kind: 'image', priority: 'batch', targetKey: 'C:1', projectLane: 'pC' })
+    expect(g.getSnapshot().metrics.peakInFlightImage).toBe(3)
+    const p4 = g.acquire({ runId: 'A', kind: 'image', priority: 'batch', targetKey: 'A:2', projectLane: 'pA' })
+    clock.advance(500)
+    l1.release({ ok: true })
+    const l4 = await p4
+    expect(l4.waitedMs).toBe(500)
+    expect(g.getSnapshot().metrics.avgRefillGapMs).toBe(0)
+    l2.release({ ok: true })
+    l3.release({ ok: true })
+    l4.release({ ok: true })
+    expect(g.getSnapshot().metrics.peakInFlight).toBe(3)
   })
 
   it('canonical target keys are identical for batch and manual paths', () => {

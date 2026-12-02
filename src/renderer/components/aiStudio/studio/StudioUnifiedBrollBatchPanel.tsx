@@ -368,6 +368,11 @@ export function StudioUnifiedBrollBatchPanel({
               ? formatAiStudioUserFacingError(batch.currentStageLabel, batch.currentStageLabel)
               : `1 clique dispara filas independentes: frames pendentes, QC paralelo, vídeos Veo (${totalBroll} B-roll), downloads com Watchdog e preparo LTX-2.3.`}
           </p>
+          {batch?.status === 'paused' && batch.nextAutoResumeAt ? (
+            <p className="mt-1 text-[11px] font-medium text-warning">
+              Retomada automática agendada (tentativa {batch.autoResumeAttempts ?? 1}) — jobs remotos e mídias salvas preservados.
+            </p>
+          ) : null}
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">

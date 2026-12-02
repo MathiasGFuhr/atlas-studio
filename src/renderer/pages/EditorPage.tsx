@@ -29,6 +29,7 @@ import {
   Play,
   Plus,
   Redo2,
+  RotateCcw,
   Save,
   Scissors,
   SkipBack,
@@ -292,6 +293,30 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
   const [compareMode, setCompareMode] = useState(false)
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [trackMenuOpen, setTrackMenuOpen] = useState(false)
+  const [hasAiOriginalSnapshot, setHasAiOriginalSnapshot] = useState(
+    Boolean(project.hasAiOriginalSnapshot),
+  )
+  const [restoringAiOriginal, setRestoringAiOriginal] = useState(false)
+
+  const handleRestoreAiOriginalInEditor = useCallback(async () => {
+    if (restoringAiOriginal || typeof api.editor?.restoreAiOriginal !== 'function') return
+    setRestoringAiOriginal(true)
+    try {
+      const restored = await api.editor.restoreAiOriginal(project.id)
+      if (!restored) {
+        push('Nenhuma montagem original da IA disponível para restauração.', 'error')
+        return
+      }
+      reset(restored.timeline)
+      setHasAiOriginalSnapshot(Boolean(restored.hasAiOriginalSnapshot))
+      setSaveState('saved')
+      push('Montagem original realizada pela IA restaurada na timeline.', 'success')
+    } catch (error) {
+      pushError(error, 'Falha ao restaurar montagem original da IA')
+    } finally {
+      setRestoringAiOriginal(false)
+    }
+  }, [api, project.id, push, pushError, reset, restoringAiOriginal])
 
   const timelineBoxRef = useRef<HTMLDivElement>(null)
   const monitorRef = useRef<HTMLElement>(null)
@@ -1821,6 +1846,20 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
           </div>
 
           <span className="mx-1 h-[22px] w-px bg-border" />
+
+          {hasAiOriginalSnapshot ? (
+            <button
+              type="button"
+              data-testid="editor-restore-ai-original"
+              disabled={restoringAiOriginal}
+              title="Restaurar a montagem original gerada pela IA (preserva todas as mídias)"
+              onClick={() => void handleRestoreAiOriginalInEditor()}
+              className="hidden h-8 items-center gap-1.5 rounded-[4px] border border-border bg-elevated px-2.5 text-xs font-medium text-muted transition-colors hover:bg-hover hover:text-text disabled:opacity-45 md:inline-flex"
+            >
+              <RotateCcw className="h-3.5 w-3.5 text-accent" />
+              Restaurar IA
+            </button>
+          ) : null}
 
           <button
             type="button"

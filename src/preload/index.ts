@@ -57,6 +57,7 @@ import type {
   MusicSegmentType,
 } from '../shared/musicIntelligence/types'
 import type {
+  AiStudioDestinationFolderValidation,
   AiStudioIpcAsyncJobUpdatedEvent,
   AiStudioIpcCreateRunInput,
   AiStudioIpcHubData,
@@ -878,6 +879,8 @@ const api = {
       ipcRenderer.invoke(IPC.editor.exportClips, request) as Promise<EditorExportClipsResult | null>,
     makeShort: (request: EditorMakeShortRequest) =>
       ipcRenderer.invoke(IPC.editor.makeShort, request) as Promise<string>,
+    restoreAiOriginal: (projectId: string) =>
+      ipcRenderer.invoke(IPC.editor.restoreAiOriginal, projectId) as Promise<EditorProject | null>,
     /** Caminho real de um arquivo arrastado do Explorer (File.path não existe mais no Electron 32+). */
     pathForFile: (file: File) => webUtils.getPathForFile(file),
     onAssetChanged: (callback: (asset: EditorAsset) => void) => {
@@ -1209,6 +1212,11 @@ const api = {
     listHub: () => ipcRenderer.invoke(IPC.aiStudio.listHub) as Promise<AiStudioIpcHubData>,
     createRun: (input: AiStudioIpcCreateRunInput) =>
       ipcRenderer.invoke(IPC.aiStudio.createRun, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
+    validateDestinationFolder: (input: { folderPath: string; audioFilePath?: string | null }) =>
+      ipcRenderer.invoke(
+        IPC.aiStudio.validateDestinationFolder,
+        input,
+      ) as Promise<AiStudioDestinationFolderValidation>,
     getWorkspace: (runId: string) =>
       ipcRenderer.invoke(IPC.aiStudio.getWorkspace, runId) as Promise<AiStudioIpcWorkspaceSnapshot>,
     syncWorkspace: (runId: string) =>
@@ -1239,7 +1247,12 @@ const api = {
         sha256: string
         content: string
       }>,
-    approveConcept: (input: { runId: string; conceptId: string; humanNote: string }) =>
+    approveConcept: (input: {
+      runId: string
+      conceptId: string
+      humanNote: string
+      confirmCascadeInvalidation?: boolean
+    }) =>
       ipcRenderer.invoke(IPC.aiStudio.approveConcept, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
     runArtDirection: (input: { runId: string; forceRegenerate?: boolean }) =>
       ipcRenderer.invoke(IPC.aiStudio.runArtDirection, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
@@ -1440,6 +1453,7 @@ const api = {
       revisionName?: string
       windowStartSec?: number
       windowEndSec?: number
+      allowOverwriteManualEdits?: boolean
     }) =>
       ipcRenderer.invoke(IPC.aiStudio.assembleNativeTimeline, input) as Promise<{
         editorProjectId: string
@@ -1449,6 +1463,13 @@ const api = {
         realClipsCount: number
         placeholderClipsCount: number
         manifestRelativePath: string
+        preservedManualEdits?: boolean
+        snapshot: AiStudioIpcWorkspaceSnapshot
+      }>,
+    restoreAiOriginalTimeline: (runId: string) =>
+      ipcRenderer.invoke(IPC.aiStudio.restoreAiOriginalTimeline, { runId }) as Promise<{
+        restored: boolean
+        editorProjectId: string
         snapshot: AiStudioIpcWorkspaceSnapshot
       }>,
     exportLocalPreview: (input: {
@@ -1459,6 +1480,7 @@ const api = {
       outputFileName?: string
       width?: number
       height?: number
+      useEditorTimeline?: boolean
     }) =>
       ipcRenderer.invoke(IPC.aiStudio.exportLocalPreview, input) as Promise<{
         exportKind: 'preview_experimental' | 'final_approved'
@@ -1467,6 +1489,21 @@ const api = {
         sha256: string
         fileSize: number
         metaRelativePath: string
+        usedEditorTimeline?: boolean
+      }>,
+    getProductionCostEstimate: (runId: string) =>
+      ipcRenderer.invoke(IPC.aiStudio.getProductionCostEstimate, { runId }) as Promise<
+        import('../shared/aiStudio/ipcTypes').AiStudioProductionCostEstimate
+      >,
+    authorizeProductionBudget: (input: {
+      runId: string
+      approvedMaxRunpodUsd?: number | null
+      approvedMaxFlowCredits?: number | null
+      note?: string
+    }) =>
+      ipcRenderer.invoke(IPC.aiStudio.authorizeProductionBudget, input) as Promise<{
+        authorization: import('../shared/aiStudio/types').AiStudioPaidBudgetAuthorization
+        snapshot: AiStudioIpcWorkspaceSnapshot
       }>,
     checkProvidersHealth: () =>
       ipcRenderer.invoke(IPC.aiStudio.checkProvidersHealth) as Promise<AiStudioIpcProvidersHealth>,
@@ -1484,8 +1521,15 @@ const api = {
       runId: string
       lipsyncWorkflowPreset?: string | null
       imageModel?: string | null
+      referenceImageModel?: string | null
+      sceneImageModel?: string | null
       brollModel?: string | null
+      flowModality?: 'auto' | 'free_only' | 'allow_paid'
+      flowDownloadQuality?: 'original' | '1080p' | '4k'
+      flowImageResolution?: string | null
+      flowVideoResolution?: string | null
       autonomyLevel?: 'step_by_step' | 'concept_and_refs' | 'autonomous_bounded'
+      finalizationMode?: 'auto_export' | 'review_before_export'
     }) => ipcRenderer.invoke(IPC.aiStudio.updateRunSettings, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
     reviewMemory: (input: {
       runId: string
@@ -1573,6 +1617,18 @@ const api = {
       ipcRenderer.on(IPC.aiStudio.flowAccountCapabilitiesUpdated, listener)
       return () => {
         ipcRenderer.removeListener(IPC.aiStudio.flowAccountCapabilitiesUpdated, listener)
+      }
+    },
+    onProductionNotification: (
+      callback: (event: import('../shared/aiStudio/ipcTypes').AiStudioProductionNotificationEvent) => void,
+    ) => {
+      const listener = (
+        _: Electron.IpcRendererEvent,
+        data: import('../shared/aiStudio/ipcTypes').AiStudioProductionNotificationEvent,
+      ) => callback(data)
+      ipcRenderer.on(IPC.aiStudio.productionNotification, listener)
+      return () => {
+        ipcRenderer.removeListener(IPC.aiStudio.productionNotification, listener)
       }
     },
   },

@@ -370,6 +370,7 @@ describe('PoC-4A Pre-Checks, Visual Dependency Engine & Controlled Real Flow Ref
       projectId: project.id,
       channelId: channel.id,
       workspaceFolderPath: projDir,
+      imageModel: 'Imagen 3',
     })
 
     let flowBalance = 16195

@@ -83,9 +83,15 @@ const AI_STUDIO_CODE_FALLBACKS: Record<string, string> = {
   FREE_MODALITY_UNAVAILABLE:
     'A modalidade gratuita configurada não está disponível nesta conta Google Flow no momento.',
   PROVIDER_COST_NOT_IDENTIFIED:
-    'Não foi possível confirmar o custo real em créditos deste modelo na conta Google Flow. A execução foi pausada com segurança.',
+    'O custo em créditos deste modelo não foi informado pelo Google Flow no momento.',
   INSUFFICIENT_PROVIDER_BALANCE:
     'Saldo insuficiente de créditos na conta Google Flow conectada para esta geração.',
+  FLOW_INSUFFICIENT_CREDITS:
+    'O Google Flow informou saldo insuficiente de créditos na conta conectada para concluir esta geração.',
+  FLOW_PLAN_BENEFIT_EXHAUSTED:
+    'O Google Flow informou que o benefício do plano para esta modalidade se esgotou ou não está mais disponível nesta conta.',
+  FLOW_QUOTA_OR_LIMIT_REACHED:
+    'O Google Flow atingiu um limite temporário de uso nesta conta. O Atlas aguardará e retomará automaticamente com segurança.',
 }
 
 /**

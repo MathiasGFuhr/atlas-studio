@@ -3,8 +3,10 @@ import type {
   AiStudioApprovalStatus,
   AiStudioAutonomyLevel,
   AiStudioCostLedgerEntry,
+  AiStudioFinalizationMode,
   AiStudioGenerationReferenceAuditRecord,
   AiStudioMemoryItem,
+  AiStudioPaidBudgetAuthorization,
   AiStudioProductionConfig,
   AiStudioProductionFormat,
   AiStudioProductionState,
@@ -29,6 +31,10 @@ import type { VisualDependencyGraphState } from './visualDependencyEngine'
 import type { ArtistIdentityReadinessReport } from './artistIdentityContinuity'
 import type { LtxVersionCatalogEntry } from './ltxVersionCatalog'
 import type { OperationalDiagnosticRecord } from './operationalDiagnostics'
+export type {
+  OperationalDiagnosticRecord,
+  OperationalOccurrenceStatus,
+} from './operationalDiagnostics'
 export type { LtxVersionCatalogEntry } from './ltxVersionCatalog'
 export type {
   AiStudioFlowImageModelOption,
@@ -46,6 +52,7 @@ export type {
 export type {
   StoryboardEmotionalIntensity,
   StoryboardPlanningProgress,
+  StoryboardPlanningStage,
   StoryboardProductionEstimates,
   StoryboardSceneCategory,
   StoryboardSceneSpec,
@@ -148,6 +155,32 @@ export type ReferenceBatchStatus =
   | 'failed'
   | 'budget_exhausted'
 
+export type FlowMediaPipelineStage =
+  | 'queued'
+  | 'generating_in_flow'
+  | 'completed_in_flow'
+  | 'downloading'
+  | 'saved_in_atlas'
+  | 'evaluating_quality'
+  | 'approved'
+  | 'rejected'
+  | 'reconciling'
+  | 'paused'
+  | 'failed'
+
+export interface FlowItemStageTimestamps {
+  submittedAt?: string
+  flowCompletedAt?: string
+  detectedAt?: string
+  downloadStartedAt?: string
+  downloadFinishedAt?: string
+  savedToAtlasAt?: string
+  dbPersistedAt?: string
+  uiNotifiedAt?: string
+  qcStartedAt?: string
+  qcFinishedAt?: string
+}
+
 export type ReferenceBatchItemStatus =
   | 'pending'
   | 'waiting_dependencies'
@@ -163,6 +196,8 @@ export type ReferenceBatchItemStatus =
 export type ReferenceBatchLivePhase =
   | 'idle'
   | 'generating'
+  | 'downloading'
+  | 'saved_in_atlas'
   | 'qc_reviewing'
   | 'auto_approved'
   | 'retrying_after_rejection'
@@ -213,6 +248,12 @@ export interface ReferenceBatchItemState {
   qcEvaluatorFailures?: number
   /** Geração manual em andamento para este alvo (o lote não reenvia enquanto isso). */
   externallyClaimed?: boolean
+  /** Estágio intermediário real na cadeia Flow → download → Atlas → QC. */
+  pipelineStage?: FlowMediaPipelineStage
+  /** Motivo rastreável da última decisão (ex.: reaproveitada, reconciliada, regenerada). */
+  lastDecisionReason?: string | null
+  /** Timestamps reais por etapa deste item para auditoria de latência. */
+  stageTimestamps?: FlowItemStageTimestamps
   updatedAt: string
 }
 
@@ -256,6 +297,12 @@ export interface ReferenceBatchRecord {
   transientFailuresRecovered?: number
   /** Motivo da pausa: distingue pausa do usuário de interrupção por reinicialização (retomável sozinha). */
   pauseReason?: 'user' | 'restart_interrupted' | 'provider_unavailable' | 'needs_attention' | null
+  /** Retomadas automáticas já tentadas para falhas transitórias (com teto seguro). */
+  autoResumeAttempts?: number
+  /** Horário previsto para próxima retomada automática quando em pausa transitória. */
+  nextAutoResumeAt?: string | null
+  /** Diagnóstico detalhado da última parada do lote. */
+  lastStopReasonDetail?: string | null
   updatedAt: string
 }
 
@@ -439,6 +486,14 @@ export interface SceneFrameBatchItemState {
   /** Preparação não-bloqueante para ComfyUI LTX-2.5 (cenas vocais/instrumentais). */
   ltxPrepStatus?: 'not_applicable' | 'waiting_frame' | 'ready' | 'blocked'
   ltxPrepNote?: string | null
+  /** Estágio intermediário real do frame na cadeia Flow → download → Atlas → QC. */
+  framePipelineStage?: FlowMediaPipelineStage
+  /** Estágio intermediário real do vídeo B-roll na cadeia Flow → download → Atlas. */
+  videoPipelineStage?: FlowMediaPipelineStage
+  /** Motivo rastreável da última decisão (reuso, reconciliação, regeneração). */
+  lastDecisionReason?: string | null
+  /** Timestamps reais por etapa do frame/vídeo para auditoria de latência. */
+  stageTimestamps?: FlowItemStageTimestamps
   updatedAt: string
 }
 
@@ -521,13 +576,27 @@ export interface SceneFrameBatchRecord {
   pauseReason?: 'user' | 'restart_interrupted' | 'provider_unavailable' | 'needs_attention' | null
   /** Falhas transitórias recuperadas automaticamente neste lote sem intervenção humana. */
   transientFailuresRecovered?: number
+  /** Retomadas automáticas já tentadas para pausas transitórias (com teto seguro). */
+  autoResumeAttempts?: number
+  /** Horário previsto para próxima retomada automática quando em pausa transitória. */
+  nextAutoResumeAt?: string | null
+  /** Diagnóstico detalhado da última parada do lote. */
+  lastStopReasonDetail?: string | null
 }
 
 export interface AiStudioProductionConsumptionSummary {
-  /** Saldo real atual do Google Flow (via FlowPilot / cache verificado). */
+  /** Saldo real atual do Google Flow (via FlowPilot / cache verificado — informativo, conta compartilhável). */
   flowBalanceCredits: number | null
-  /** Créditos Google Flow efetivamente consumidos (confirmados) nesta produção. */
+  /** Créditos Google Flow efetivamente consumidos nesta produção (confirmados + estimados de operações do Atlas; nunca inclui terceiros). */
   flowCreditsConsumed: number
+  /** Créditos Google Flow confirmados diretamente pelo provedor em operações do Atlas. */
+  flowCreditsConfirmedAtlas?: number
+  /** Créditos Google Flow estimados pelo catálogo quando o provedor não reportou por job. */
+  flowCreditsEstimatedAtlas?: number
+  /** Variação observada no saldo global compartilhado sem atribuição confirmada ao Atlas (ex.: uso por terceiros). */
+  flowUnattributedBalanceDelta?: number
+  /** Quantidade de operações Flow concluídas cujo custo unitário era desconhecido no provedor. */
+  flowOperationsWithUnknownCost?: number
   /** Créditos Google Flow reservados em jobs ativos / aguardando reconciliação. */
   flowCreditsReserved: number
   /** Créditos de upscale (1080p/4K) consumidos ou reservados nesta produção. */
@@ -550,6 +619,81 @@ export interface AiStudioProductionConsumptionSummary {
   uncertainJobsCount: number
   /** Registros históricos de autorizações legadas preservados exclusivamente para auditoria. */
   legacyAuditApprovalsCount: number
+}
+
+export type AiStudioOperationKind =
+  | 'music_analysis'
+  | 'creative_concepts'
+  | 'art_direction'
+  | 'references'
+  | 'storyboard'
+  | 'scene_frames'
+  | 'broll_videos'
+  | 'comfy_performances'
+  | 'quality_control'
+  | 'editing'
+  | 'export'
+
+export interface AiStudioActiveOperationRecord {
+  operationId: string
+  runId: string
+  kind: AiStudioOperationKind
+  status: 'running' | 'completed' | 'failed'
+  stage: string
+  stageLabel: string
+  /** Porcentagem real (0–100) quando há progresso mensurável; null para barra indeterminada. */
+  percent: number | null
+  startedAt: string
+  updatedAt: string
+  completedAt: string | null
+  errorMessage: string | null
+}
+
+export type ConceptLockMode =
+  | 'unlocked'
+  | 'locked_in_progress'
+  | 'locked_with_dependents'
+
+export interface AiStudioConceptLockState {
+  mode: ConceptLockMode
+  locked: boolean
+  /** False quando há operação derivada em andamento (Bíblia Visual, referências, storyboard etc.): troca estritamente bloqueada. */
+  canSwitchNow: boolean
+  /** True quando há artefatos derivados já persistidos e a troca exige confirmação forte + invalidação em cascata. */
+  requiresConfirmationToSwitch: boolean
+  activeConceptId: string | null
+  activeConceptTitle: string | null
+  /** Etapa atual associada ao bloqueio. */
+  lockingStage: string
+  /** Rótulo curto para badge na tela da produção e na Central. */
+  statusLabel: string
+  /** Motivo claro exibido ao usuário (inclusive ao tentar trocar durante bloqueio). */
+  reasonMessage: string
+  dependents: {
+    hasVisualBible: boolean
+    visualBibleVersion: number | null
+    referencesCount: number
+    generatedReferencesCount: number
+    scenesCount: number
+    promptsCount: number
+    sceneAssetsCount: number
+    hasEditorProject: boolean
+  }
+}
+
+export interface HubRunOccurrenceSummary {
+  /** Total de ocorrências registradas no histórico desta produção (sem ocultar nenhuma). */
+  totalCount: number
+  /** Bloqueios reais ativos que exigem ação do usuário (inclui trava ativa de custo inesperado). */
+  actionRequiredCount: number
+  /** Falhas transitórias atualmente em recuperação automática. */
+  autoRecoveringCount: number
+  /** Ocorrências antigas já resolvidas e preservadas no histórico. */
+  resolvedCount: number
+  /** Indica se há alerta ativo de proteção contra custo inesperado bloqueando gastos não autorizados. */
+  hasActiveCostGuard: boolean
+  /** Resumo curto do bloqueio principal ativo (apenas quando actionRequiredCount > 0). */
+  primaryBlockerSummary: string | null
 }
 
 export interface AiStudioIpcRunSummary {
@@ -603,7 +747,19 @@ export interface AiStudioIpcRunSummary {
     qcPendingCount: number
     exportStatus: 'none' | 'preview_only' | 'final_ready'
     finalMp4Path: string | null
+    /** Contagem real de tarefas concluídas na produção (derivada do estado persistido). */
+    tasksCompletedCount?: number
+    /** Contagem real de tarefas pendentes na produção (derivada do estado persistido). */
+    tasksPendingCount?: number
+    /** Contagem real de tarefas em andamento agora. */
+    tasksInProgressCount?: number
+    /** Próxima etapa real no fluxo desta produção. */
+    nextStepLabel?: string
   }
+  /** Preferência de finalização configurada para esta produção. */
+  finalizationMode?: AiStudioFinalizationMode
+  /** Orçamento pago autorizado continuamente para esta produção (se houver). */
+  paidBudgetAuthorization?: AiStudioPaidBudgetAuthorization | null
   /** Tempo decorrido real desde o início da produção (segundos). */
   elapsedSec?: number
   /** Posição real nas filas globais persistentes (Flow / ComfyUI). */
@@ -616,13 +772,25 @@ export interface AiStudioIpcRunSummary {
   }
   /** Bloqueadores reais identificados no estado persistido. */
   blockers?: string[]
-  /** Diagnósticos estruturados correlacionados a esta produção (infra vs QC artístico). */
+  /** Histórico estruturado de ocorrências desta produção (sem ocultar falhas nem remover logs). */
   diagnostics?: OperationalDiagnosticRecord[]
+  /** Resumo classificado das ocorrências (bloqueios reais, recuperação automática e resolvidas). */
+  occurrences?: HubRunOccurrenceSummary
+  /** Operações atualmente em execução no backend persistente para esta produção (independente da tela aberta). */
+  activeOperations?: AiStudioActiveOperationRecord[]
+  /** Estado persistente de trava do conceito criativo ativo desta produção. */
+  conceptLock?: AiStudioConceptLockState
 }
 
 export interface AiStudioIpcHubData {
   runs: AiStudioIpcRunSummary[]
-  musicProjects: Array<{ id: string; name: string; channelId: string | null; channelName: string | null }>
+  musicProjects: Array<{
+    id: string
+    name: string
+    channelId: string | null
+    channelName: string | null
+    projectFolderPath?: string | null
+  }>
   artists: Array<{ id: string; name: string; hasPermanentIdentity: boolean }>
   /** Modelo padrão de geração de imagens configurado nas Configurações do Atlas. */
   defaultImageModel?: string
@@ -644,6 +812,28 @@ export interface AiStudioIpcHubData {
   }
 }
 
+export interface AiStudioDestinationFolderValidation {
+  targetDir: string
+  existsOnDisk: boolean
+  probeDir: string
+  writable: boolean
+  hasSufficientSpace: boolean
+  canProceed: boolean
+  status: 'valid' | 'warning_low_space' | 'not_writable' | 'insufficient_space' | 'invalid_path'
+  driveLetter: string | null
+  freeBytes: number | null
+  totalBytes: number | null
+  freeGb: number | null
+  totalGb: number | null
+  minRequiredGb: number
+  recommendedGb: number
+  errorMessage: string | null
+  warningMessage: string | null
+  subfolders: string[]
+  masterAudioInsideTarget: boolean
+  masterAudioPreserved: true
+}
+
 export interface AiStudioIpcCreateRunInput {
   projectId?: string | null
   projectName?: string
@@ -658,8 +848,12 @@ export interface AiStudioIpcCreateRunInput {
   autonomyLevel?: AiStudioAutonomyLevel
   lipsyncWorkflowPreset?: string
   imageModel?: string
+  referenceImageModel?: string | null
+  sceneImageModel?: string | null
   brollModel?: string
   projectFolderPath?: string | null
+  /** True apenas quando o usuário escolheu manualmente outra pasta pelo botão "Personalizar pasta". */
+  projectFolderCustomized?: boolean
   requestedComfyScenePercent?: number | null
   requestedBrollScenePercent?: number | null
   productionConfig?: AiStudioProductionConfig | null
@@ -750,6 +944,12 @@ export interface AiStudioIpcWorkspaceSnapshot {
   } | null
   storyboardScenes: AiStudioIpcStoryboardScene[]
   storyboardPlanning?: StoryboardPlanningProgress
+  /** Operações atualmente em execução no backend persistente para esta produção (independente da tela aberta). */
+  activeOperations?: AiStudioActiveOperationRecord[]
+  /** Último estado conhecido de cada etapa executada em background (running, completed ou failed). */
+  recentOperationStatuses?: Partial<Record<AiStudioOperationKind, AiStudioActiveOperationRecord>>
+  /** Estado persistente de trava do conceito criativo ativo e inventário de artefatos derivados. */
+  conceptLock?: AiStudioConceptLockState
   storyboardValidation?: StoryboardValidationReport | null
   storyboardEstimates?: StoryboardProductionEstimates | null
   generationCounters?: RunGenerationCountersReconciliation
@@ -774,11 +974,21 @@ export interface AiStudioIpcWorkspaceSnapshot {
     clipCount: number
     trackCount: number
     updatedAt: string
+    /** True quando o usuário fez alterações manuais após a montagem da IA (protegidas contra sobrescrita). */
+    hasManualEdits?: boolean
+    /** True quando existe snapshot preservado da montagem original feita pela IA. */
+    hasAiOriginalSnapshot?: boolean
+    /** Data/hora ISO da montagem original da IA. */
+    aiOriginalAssembledAt?: string | null
     validation: {
       valid: boolean
       issues: Array<{ severity: string; code: string; message: string }>
     } | null
   } | null
+  /** Preferência efetiva de finalização desta produção. */
+  finalizationMode?: AiStudioFinalizationMode
+  /** Próxima etapa real no fluxo desta produção. */
+  nextStepLabel?: string
   watchdogLeases: Array<{
     podId: string
     podName: string
@@ -943,6 +1153,49 @@ export interface AiStudioIpcProvidersHealth {
     available: boolean
     note: string
   }
+}
+
+export interface AiStudioProductionCostEstimate {
+  runId: string
+  workflowPreset: 'ltx-2.3-hq-a' | 'ltx-2.3'
+  performanceScenesPending: number
+  performanceScenesDone: number
+  brollScenesPending: number
+  framesPending: number
+  estimatedRunpodUsd: number | null
+  estimatedGpuMinutes: number
+  gpuLabel: string | null
+  gpuCostPerHr: number | null
+  estimatedFlowCredits: number
+  flowImagePricingStatus: string
+  flowVideoPricingStatus: string
+  consumedRunpodUsd: number
+  reservedRunpodUsd: number
+  consumedFlowCredits: number
+  reservedFlowCredits: number
+  authorization: AiStudioPaidBudgetAuthorization | null
+  remainingRunpodUsd: number | null
+  remainingFlowCredits: number | null
+  requiresBudgetAuthorization: boolean
+  budgetLimitReached: boolean
+  assumptions: string
+}
+
+export interface AiStudioProductionNotificationEvent {
+  runId: string
+  projectName: string
+  kind:
+    | 'exported'
+    | 'ready_for_review'
+    | 'budget_limit_reached'
+    | 'awaiting_budget_authorization'
+    | 'concept_ready'
+    | 'needs_attention'
+  title: string
+  body: string
+  outputPath?: string | null
+  editorProjectId?: string | null
+  createdAtIso: string
 }
 
 export interface AiStudioIpcRunUpdatedEvent {

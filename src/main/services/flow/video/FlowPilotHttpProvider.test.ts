@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   DEFAULT_VIDEO_GENERATION_SETTINGS,
   estimateModelCredits,
@@ -49,6 +49,22 @@ describe('FlowPilotHttpProvider', () => {
       token: 'tok_explicit_999',
       source: 'saved',
     })
+  })
+
+  it('recupera o ID da imagem após uma falha ou reinício no download do FlowPilot', async () => {
+    const persisted = {
+      id: 'job-original', status: 'interrupted', request: { type: 'image', project: 'projeto' },
+      note: 'atlas-image:' + JSON.stringify({ projectId: 'projeto', mediaIds: ['mid-1'] }),
+    }
+    const provider = new FlowPilotHttpProvider(() => ({ httpUrl: 'http://127.0.0.1:47820', authToken: 'test' }), {
+      fetchImpl: async (input) => new Response(JSON.stringify(new URL(String(input)).pathname === '/jobs' ? [persisted] : persisted)),
+    })
+    const job = await provider.getJob(persisted.id)
+    expect(job.status).toBe('completed')
+    expect((await provider.listJobs())[0]?.assets).toEqual(job.assets)
+    const download = vi.spyOn(provider, 'downloadExistingMedia').mockResolvedValue({ filePath: 'local.png', mimeType: 'image/png' })
+    await provider.downloadAsset(job.assets![0]!, 'local.png')
+    expect(download).toHaveBeenCalledWith('mid-1', 'projeto', 'local.png', 'original')
   })
 
   it('bloqueia URL não-loopback e impõe acceptUploadRights=false ao descobrir capacidades', async () => {

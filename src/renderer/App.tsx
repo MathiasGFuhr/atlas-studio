@@ -32,7 +32,13 @@ import {
 } from '@shared/workspaceCapabilities'
 import { version as appVersion } from '../../package.json'
 import { AtlasLogo } from './components/AtlasLogo'
-import { shouldShowPremiereV2, shouldShowWelcome } from './lib/welcomeVisibility'
+import { markPremiereV2Seen, markWelcomeShownToday, shouldShowPremiereV2, shouldShowWelcome } from './lib/welcomeVisibility'
+import {
+  FIRST_EXPERIENCE_REPLAY_EVENT,
+  markFirstExperienceSeen,
+  shouldShowFirstExperience,
+} from './lib/firstExperience'
+import type { FirstExperienceExit } from './components/cinematic/CinematicFirstExperience'
 
 function AppVersionBadge({ version }: { version: string }) {
   const [bottom, setBottom] = useState(() => 12 + getFabBottomClearance())
@@ -122,6 +128,7 @@ const shellLoaders = {
   welcomeSplash: () => import('./components/WelcomeSplash'),
   welcomePremiere: () => import('./components/WelcomePremiereV2'),
   productTour: () => import('./components/ProductTour'),
+  firstExperience: () => import('./components/cinematic/CinematicFirstExperience'),
 }
 
 const HomePage = lazy(() => pageLoaders.home().then((m) => ({ default: m.HomePage })))
@@ -153,6 +160,9 @@ const WelcomePremiereV2 = lazy(() =>
 )
 const ProductTour = lazy(() =>
   shellLoaders.productTour().then((m) => ({ default: m.ProductTour })),
+)
+const CinematicFirstExperience = lazy(() =>
+  shellLoaders.firstExperience().then((m) => ({ default: m.CinematicFirstExperience })),
 )
 
 const ProjectsPage = lazy(() => pageLoaders.projects().then((m) => ({ default: m.ProjectsPage })))
@@ -287,6 +297,8 @@ export default function App() {
   const [pageTourOpen, setPageTourOpen] = useState(false)
   const [premiereOpen, setPremiereOpen] = useState(false)
   const [welcomeOpen, setWelcomeOpen] = useState(false)
+  /** Abertura cinematográfica "A Primeira Nota" + Sala de Estreia (uma vez por perfil; rever nas configurações). */
+  const [firstExperienceOpen, setFirstExperienceOpen] = useState(false)
   const closePremiere = useCallback(() => {
     setPremiereOpen(false)
     // A première substitui o splash diário nesta abertura.
@@ -317,6 +329,13 @@ export default function App() {
   // Decide a abertura só depois do login — assim a première 2.0 não se perde no loading.
   useEffect(() => {
     if (session === 'loading' || !session.user || !tourChecked) return
+    if (shouldShowFirstExperience(session.user.id)) {
+      // A abertura substitui a première antiga e a saudação do dia nesta abertura.
+      setFirstExperienceOpen(true)
+      setPremiereOpen(false)
+      setWelcomeOpen(false)
+      return
+    }
     if (shouldShowPremiereV2()) {
       setPremiereOpen(true)
       setWelcomeOpen(false)
@@ -330,6 +349,31 @@ export default function App() {
     if (!signedIn) return
     return preloadPages()
   }, [signedIn])
+
+  useEffect(() => {
+    const replayIntro = () => setFirstExperienceOpen(true)
+    window.addEventListener(FIRST_EXPERIENCE_REPLAY_EVENT, replayIntro)
+    return () => window.removeEventListener(FIRST_EXPERIENCE_REPLAY_EVENT, replayIntro)
+  }, [])
+
+  const sessionUserId = session !== 'loading' ? session.user?.id ?? null : null
+  const closeFirstExperience = useCallback(
+    (exit: FirstExperienceExit) => {
+      if (sessionUserId) markFirstExperienceSeen(sessionUserId)
+      markPremiereV2Seen()
+      markWelcomeShownToday()
+      setFirstExperienceOpen(false)
+      setWelcomeOpen(false)
+      setPremiereOpen(false)
+      // O onboarding é opcional: o tour só abre se a pessoa escolher "Conhecer o Atlas".
+      setTourOpen(exit.kind === 'tour')
+      if (exit.kind === 'codex-link') {
+        codexAuth.dismissOnboarding()
+        setLinkModalOpen(true)
+      }
+    },
+    [sessionUserId, codexAuth],
+  )
 
   useEffect(() => {
     function replay() {
@@ -487,7 +531,17 @@ export default function App() {
         </Suspense>
         <AppVersionBadge version={appVersion} />
 
-        {premiereOpen && tourChecked ? (
+        {firstExperienceOpen ? (
+          <Suspense fallback={<div className="fixed inset-0 z-[400] bg-[#0D1218]" aria-hidden />}>
+            <CinematicFirstExperience
+              name={settings?.accountName?.trim() || session.user.name}
+              codexConnected={codexAuth.isConnected}
+              onExit={closeFirstExperience}
+            />
+          </Suspense>
+        ) : null}
+
+        {premiereOpen && !firstExperienceOpen && tourChecked ? (
           <Suspense fallback={null}>
             <WelcomePremiereV2
               name={settings?.accountName?.trim() || session.user.name}
@@ -496,7 +550,7 @@ export default function App() {
           </Suspense>
         ) : null}
 
-        {welcomeOpen && !premiereOpen && tourChecked ? (
+        {welcomeOpen && !premiereOpen && !firstExperienceOpen && tourChecked ? (
           <Suspense fallback={null}>
             <WelcomeSplash
               name={settings?.accountName?.trim() || session.user.name}
@@ -505,7 +559,7 @@ export default function App() {
           </Suspense>
         ) : null}
 
-        {tourOpen && !welcomeOpen && !premiereOpen ? (
+        {tourOpen && !welcomeOpen && !premiereOpen && !firstExperienceOpen ? (
           <Suspense fallback={null}>
             <ProductTour
               open
@@ -521,7 +575,7 @@ export default function App() {
         <Suspense fallback={null}>
           <PageTourHost
             ready={tourChecked}
-            blocked={welcomeOpen || premiereOpen || tourOpen || codexAuth.showOnboarding || linkModalOpen}
+            blocked={welcomeOpen || premiereOpen || firstExperienceOpen || tourOpen || codexAuth.showOnboarding || linkModalOpen}
             seen={settings?.seenProductTours ?? []}
             onSeen={markPageTourSeen}
             onActiveChange={setPageTourOpen}
@@ -529,7 +583,7 @@ export default function App() {
         </Suspense>
 
         {/* Onboarding modal - first run only, depois do tour */}
-        {tourChecked && !welcomeOpen && !tourOpen && !pageTourOpen && codexAuth.showOnboarding ? (
+        {tourChecked && !welcomeOpen && !firstExperienceOpen && !tourOpen && !pageTourOpen && codexAuth.showOnboarding ? (
           <Suspense fallback={null}>
             <CodexOnboarding open onLink={handleOnboardingLink} onSkip={handleOnboardingSkip} />
           </Suspense>

@@ -43,12 +43,14 @@ import {
   type FlowVideoJob,
   type FlowVideoScene,
   type FlowVideoSceneMode,
+  type FlowVideoScenePipelineStage,
   type FlowVideoWorkspaceSnapshot,
 } from '../../../../shared/flowVideo'
 import type { Project } from '../../../../shared/types'
 import { createProjectFolder, folderExists, resolveEnvironmentRoot } from '../../storage/projectFolders'
 import { logger } from '../../logging/logger'
 import { assertFlowSessionAvailableFor } from '../flowSessionArbitrator'
+import { sharedFlowStageTimings } from '../flowStageTimings'
 import {
   DEFAULT_FLOWPILOT_HTTP_URL,
   FlowPilotHttpProvider,
@@ -168,6 +170,20 @@ function nextExtension(mimeType: string, fallbackExt: string): string {
   return fallbackExt
 }
 
+function isTransientFlowQueueError(message: string): boolean {
+  const m = message.toLowerCase()
+  if (
+    /\b401\b|\b403\b|unauthorized|forbidden|insufficient|saldo|credit|upload_rights|consent|not found|\b404\b/.test(
+      m,
+    )
+  ) {
+    return false
+  }
+  return /econnrefused|econnreset|etimedout|enotfound|fetch failed|socket hang up|network|timeout|timed out|\b502\b|\b503\b|\b504\b|\b429\b|rate.?limit|busy|job_running|session.?busy|temporar/.test(
+    m,
+  )
+}
+
 export class FlowVideoQueueService {
   private getWindow: () => BrowserWindow | null = () => null
   private flowpilotProvider: FlowPilotHttpProvider
@@ -176,6 +192,9 @@ export class FlowVideoQueueService {
   private readonly serviceManager: FlowPilotServiceManager
   private pollTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private pollRetries = new Map<string, number>()
+  private submitRetries = new Map<string, number>()
+  private submitRetryTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private scenePipelineStages = new Map<string, FlowVideoScenePipelineStage>()
   private pumpingBatches = new Set<string>()
   private startingBatches = new Set<string>()
   private lastAutoStartAt = 0
@@ -247,10 +266,26 @@ export class FlowVideoQueueService {
     for (const timer of this.pollTimers.values()) {
       clearTimeout(timer)
     }
+    for (const timer of this.submitRetryTimers.values()) {
+      clearTimeout(timer)
+    }
     this.pollTimers.clear()
     this.pollRetries.clear()
+    this.submitRetries.clear()
+    this.submitRetryTimers.clear()
+    this.scenePipelineStages.clear()
     this.pumpingBatches.clear()
     this.startingBatches.clear()
+  }
+
+  private decorateBatchWithStages(batch: FlowVideoBatch): FlowVideoBatch {
+    return {
+      ...batch,
+      scenes: batch.scenes.map((scene) => ({
+        ...scene,
+        pipelineStage: this.scenePipelineStages.get(scene.id) ?? null,
+      })),
+    }
   }
 
   getActiveProviderId(): FlowProviderId {
@@ -622,14 +657,16 @@ export class FlowVideoQueueService {
       )
       const trashedScenes = flowVideoRepository.listTrashedScenes(projectId)
       const trashedAssets = flowVideoRepository.listTrashedAssets(projectId)
+      const decoratedBatches = batches.map((b) => this.decorateBatchWithStages(b))
+      const decoratedActiveBatch = activeBatch ? this.decorateBatchWithStages(activeBatch) : null
       return {
         projectId: project.id,
         projectName: project.name,
         projectFolderPath: project.projectFolderPath,
         flowStatus: project.flowStatus === 'paused' ? 'paused' : 'active',
         images,
-        batches,
-        activeBatch,
+        batches: decoratedBatches,
+        activeBatch: decoratedActiveBatch,
         trashedScenes,
         trashedAssets,
         capabilities,
@@ -1052,6 +1089,20 @@ export class FlowVideoQueueService {
     }
     for (const scene of batch.scenes) {
       if (scene.status === 'paused') {
+        const recoverableJob = [...scene.jobs]
+          .reverse()
+          .find((j) => j.reconciliationRequired && Boolean(j.externalJobId?.trim()))
+        if (recoverableJob) {
+          const outcome = await this.tryReconcileExistingSceneStepJob(
+            batch,
+            scene,
+            recoverableJob.step,
+            provider,
+          )
+          if (outcome === 'handled' || outcome === 'blocked_transient') {
+            continue
+          }
+        }
         flowVideoRepository.updateScene(scene.id, { status: 'queued', errorMessage: null })
       }
     }
@@ -1368,11 +1419,182 @@ export class FlowVideoQueueService {
     }
   }
 
+  /**
+   * Reconciliação idempotente antes de qualquer POST /jobs:
+   * 1) Se já existe mídia salva e válida no disco para a etapa, reaproveita sem regerar;
+   * 2) Se já existe job remoto com externalJobId para a etapa, consulta o provedor antes de enviar novo job.
+   */
+  private async tryReconcileExistingSceneStepJob(
+    batch: FlowVideoBatch,
+    scene: FlowVideoScene,
+    step: 'image' | 'video',
+    provider: FlowProvider,
+  ): Promise<'proceed' | 'handled' | 'blocked_transient'> {
+    // 1) Verifica se a mídia desta etapa já está salva no disco (nunca regenera mídia concluída)
+    if (step === 'image' && scene.selectedImageAssetId) {
+      const existingAsset = scene.assets.find(
+        (a) => a.id === scene.selectedImageAssetId && a.kind === 'generated_image',
+      )
+      if (existingAsset && fs.existsSync(existingAsset.filePath)) {
+        logger.info('flow_video.reconcile.reused_saved_asset', {
+          projectId: batch.projectId,
+          batchId: batch.id,
+          sceneId: scene.id,
+          step,
+          assetId: existingAsset.id,
+        })
+        this.scenePipelineStages.set(scene.id, 'saved_in_atlas')
+        flowVideoRepository.updateScene(scene.id, {
+          activeJobId: null,
+          status:
+            scene.mode === 'image_only'
+              ? 'completed'
+              : batch.approvalPolicy === 'auto_first_valid'
+                ? 'queued'
+                : 'waiting_image_approval',
+          errorMessage: null,
+        })
+        await this.emitSnapshot(batch.projectId, batch.id)
+        return 'handled'
+      }
+    }
+    if (step === 'video' && scene.selectedVideoAssetId) {
+      const existingAsset = scene.assets.find(
+        (a) => a.id === scene.selectedVideoAssetId && a.kind !== 'generated_image',
+      )
+      if (existingAsset && fs.existsSync(existingAsset.filePath)) {
+        logger.info('flow_video.reconcile.reused_saved_asset', {
+          projectId: batch.projectId,
+          batchId: batch.id,
+          sceneId: scene.id,
+          step,
+          assetId: existingAsset.id,
+        })
+        this.scenePipelineStages.set(scene.id, 'saved_in_atlas')
+        flowVideoRepository.updateScene(scene.id, {
+          activeJobId: null,
+          status: 'completed',
+          errorMessage: null,
+        })
+        await this.emitSnapshot(batch.projectId, batch.id)
+        return 'handled'
+      }
+    }
+
+    // 2) Verifica se já existe job remoto pendente/recuperável para esta etapa no provedor
+    const existingRemoteJob = [...scene.jobs]
+      .reverse()
+      .find(
+        (j) =>
+          j.step === step &&
+          Boolean(j.externalJobId?.trim()) &&
+          (j.status === 'running' ||
+            j.status === 'queued' ||
+            j.status === 'reconciliation_required' ||
+            j.reconciliationRequired),
+      )
+
+    if (!existingRemoteJob || !existingRemoteJob.externalJobId) {
+      return 'proceed'
+    }
+
+    this.scenePipelineStages.set(scene.id, 'reconciling')
+    await this.emitSnapshot(batch.projectId, batch.id)
+    try {
+      const remote = await provider.getJob(existingRemoteJob.externalJobId)
+      if (remote.status === 'completed' && remote.assets && remote.assets.length > 0) {
+        logger.info('flow_video.reconcile.recovered_completed_remote_job', {
+          projectId: batch.projectId,
+          batchId: batch.id,
+          sceneId: scene.id,
+          step,
+          externalJobId: existingRemoteJob.externalJobId,
+        })
+        this.scenePipelineStages.set(scene.id, 'completed_in_flow')
+        await this.handleJobCompleted(existingRemoteJob, provider, remote.assets)
+        return 'handled'
+      }
+      if (remote.status === 'queued' || remote.status === 'running') {
+        logger.info('flow_video.reconcile.reattached_running_remote_job', {
+          projectId: batch.projectId,
+          batchId: batch.id,
+          sceneId: scene.id,
+          step,
+          externalJobId: existingRemoteJob.externalJobId,
+        })
+        flowVideoRepository.updateJob(existingRemoteJob.id, {
+          status: 'running',
+          reconciliationRequired: false,
+          errorMessage: null,
+        })
+        flowVideoRepository.updateScene(scene.id, {
+          status: step === 'image' ? 'generating_image' : 'generating_video',
+          activeJobId: existingRemoteJob.id,
+          errorMessage: null,
+        })
+        this.scenePipelineStages.set(
+          scene.id,
+          remote.providerRawStatus === 'downloading' ? 'completed_in_flow' : 'generating_in_flow',
+        )
+        await this.emitSnapshot(batch.projectId, batch.id)
+        this.scheduleJobPoll(existingRemoteJob.id, batch.id, provider.id)
+        return 'handled'
+      }
+      // Falhou ou foi cancelado definitivamente no provedor -> libera para novo envio seguro
+      flowVideoRepository.updateJob(existingRemoteJob.id, {
+        status: remote.status === 'cancelled' ? 'cancelled' : 'failed',
+        reconciliationRequired: false,
+        errorMessage: remote.errorMessage ?? existingRemoteJob.errorMessage,
+        finishedAt: new Date().toISOString(),
+      })
+      return 'proceed'
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      if (/\b404\b|not found/i.test(msg)) {
+        flowVideoRepository.updateJob(existingRemoteJob.id, {
+          status: 'failed',
+          reconciliationRequired: false,
+          errorMessage: msg,
+          finishedAt: new Date().toISOString(),
+        })
+        return 'proceed'
+      }
+      flowVideoRepository.updateJob(existingRemoteJob.id, {
+        status: 'reconciliation_required',
+        reconciliationRequired: true,
+        errorMessage: `[RECOVERABLE_RECONCILE] ${msg}`,
+      })
+      flowVideoRepository.updateScene(scene.id, {
+        status: 'paused',
+        activeJobId: null,
+        errorMessage: `Job remoto ${existingRemoteJob.externalJobId} preservado (erro transitório ao reconciliar): ${msg}`,
+      })
+      await this.emitSnapshot(batch.projectId, batch.id)
+      return 'blocked_transient'
+    }
+  }
+
+  private scheduleSubmitRetry(batchId: string, sceneId: string, delayMs: number): void {
+    const existing = this.submitRetryTimers.get(sceneId)
+    if (existing) clearTimeout(existing)
+    const timer = setTimeout(() => {
+      this.submitRetryTimers.delete(sceneId)
+      void this.pumpBatch(batchId)
+    }, delayMs)
+    timer.unref?.()
+    this.submitRetryTimers.set(sceneId, timer)
+  }
+
   private async dispatchImageJob(
     batch: FlowVideoBatch,
     scene: FlowVideoScene,
     provider: FlowProvider,
   ): Promise<void> {
+    const reconcileState = await this.tryReconcileExistingSceneStepJob(batch, scene, 'image', provider)
+    if (reconcileState !== 'proceed') {
+      return
+    }
+
     const images = flowImagesRegistry.syncProjectImages(batch.projectId)
     const tagAliases = this.buildTagAliases(batch.projectId)
     const scoped = resolveScopedReferences({
@@ -1401,6 +1623,7 @@ export class FlowVideoQueueService {
       refsSnapshot: refs,
     })
 
+    this.scenePipelineStages.set(scene.id, 'generating_in_flow')
     flowVideoRepository.updateScene(scene.id, {
       status: 'generating_image',
       activeJobId: job.id,
@@ -1430,6 +1653,7 @@ export class FlowVideoQueueService {
         uploadRightsConsented: refs.length === 0 ? true : refs.every((r) => Boolean(r.uploadRightsConsented)),
       })
 
+      this.submitRetries.delete(scene.id)
       flowVideoRepository.updateJob(job.id, {
         status: 'running',
         externalJobId: submission.externalJobId,
@@ -1437,6 +1661,29 @@ export class FlowVideoQueueService {
       this.scheduleJobPoll(job.id, batch.id, provider.id)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
+      const attempts = (this.submitRetries.get(scene.id) ?? 0) + 1
+      if (isTransientFlowQueueError(message) && attempts <= 5) {
+        this.submitRetries.set(scene.id, attempts)
+        const backoffMs = provider.isMock
+          ? 25
+          : Math.min(30_000, Math.round(3_000 * Math.pow(2, attempts - 1)))
+        flowVideoRepository.updateJob(job.id, {
+          status: 'cancelled',
+          errorMessage: `[TRANSIENT_SUBMIT_RETRY ${attempts}/5] ${message}`,
+          finishedAt: new Date().toISOString(),
+        })
+        flowVideoRepository.updateScene(scene.id, {
+          status: 'queued',
+          activeJobId: null,
+          errorMessage: `Sessão ocupada/falha transitória ao enviar imagem (${attempts}/5) — retomando em ${Math.round(backoffMs / 1000)}s: ${message}`,
+        })
+        this.scenePipelineStages.set(scene.id, 'queued')
+        await this.emitSnapshot(batch.projectId, batch.id)
+        this.scheduleSubmitRetry(batch.id, scene.id, backoffMs)
+        return
+      }
+      this.submitRetries.delete(scene.id)
+      this.scenePipelineStages.set(scene.id, 'failed')
       flowVideoRepository.updateJob(job.id, {
         status: 'failed',
         errorMessage: message,
@@ -1457,6 +1704,11 @@ export class FlowVideoQueueService {
     provider: FlowProvider,
     sourceImageAssetId: string | null,
   ): Promise<void> {
+    const reconcileState = await this.tryReconcileExistingSceneStepJob(batch, scene, 'video', provider)
+    if (reconcileState !== 'proceed') {
+      return
+    }
+
     const images = flowImagesRegistry.syncProjectImages(batch.projectId)
     const tagAliases = this.buildTagAliases(batch.projectId)
 
@@ -1519,6 +1771,7 @@ export class FlowVideoQueueService {
       refsSnapshot: refs,
     })
 
+    this.scenePipelineStages.set(scene.id, 'generating_in_flow')
     flowVideoRepository.updateScene(scene.id, {
       status: 'generating_video',
       activeJobId: job.id,
@@ -1569,6 +1822,7 @@ export class FlowVideoQueueService {
         uploadRightsConsented: uploadRightsConsentedForVideo,
       })
 
+      this.submitRetries.delete(scene.id)
       flowVideoRepository.updateJob(job.id, {
         status: 'running',
         externalJobId: submission.externalJobId,
@@ -1576,6 +1830,29 @@ export class FlowVideoQueueService {
       this.scheduleJobPoll(job.id, batch.id, provider.id)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
+      const attempts = (this.submitRetries.get(scene.id) ?? 0) + 1
+      if (isTransientFlowQueueError(message) && attempts <= 5) {
+        this.submitRetries.set(scene.id, attempts)
+        const backoffMs = provider.isMock
+          ? 25
+          : Math.min(30_000, Math.round(3_000 * Math.pow(2, attempts - 1)))
+        flowVideoRepository.updateJob(job.id, {
+          status: 'cancelled',
+          errorMessage: `[TRANSIENT_SUBMIT_RETRY ${attempts}/5] ${message}`,
+          finishedAt: new Date().toISOString(),
+        })
+        flowVideoRepository.updateScene(scene.id, {
+          status: 'queued',
+          activeJobId: null,
+          errorMessage: `Sessão ocupada/falha transitória ao enviar vídeo (${attempts}/5) — retomando em ${Math.round(backoffMs / 1000)}s: ${message}`,
+        })
+        this.scenePipelineStages.set(scene.id, 'queued')
+        await this.emitSnapshot(batch.projectId, batch.id)
+        this.scheduleSubmitRetry(batch.id, scene.id, backoffMs)
+        return
+      }
+      this.submitRetries.delete(scene.id)
+      this.scenePipelineStages.set(scene.id, 'failed')
       flowVideoRepository.updateJob(job.id, {
         status: 'failed',
         errorMessage: message,
@@ -1637,15 +1914,33 @@ export class FlowVideoQueueService {
       const result = await provider.getJob(job.externalJobId)
       this.pollRetries.delete(jobId)
       if (result.status === 'queued') {
-        this.scheduleJobPoll(jobId, batchId, providerId, provider.isMock ? 120 : 3_500)
+        this.scenePipelineStages.set(job.sceneId, 'generating_in_flow')
+        this.scheduleJobPoll(jobId, batchId, providerId, provider.isMock ? 60 : 3_000)
         return
       }
       if (result.status === 'running') {
-        this.scheduleJobPoll(jobId, batchId, providerId, provider.isMock ? 120 : 2_200)
+        const flowPilotDownloading =
+          result.providerRawStatus === 'downloading' ||
+          result.stageLabel === 'Baixando mídia do Flow'
+        const prevStage = this.scenePipelineStages.get(job.sceneId)
+        const nextStage: FlowVideoScenePipelineStage = flowPilotDownloading
+          ? 'completed_in_flow'
+          : 'generating_in_flow'
+        this.scenePipelineStages.set(job.sceneId, nextStage)
+        if (prevStage !== nextStage && nextStage === 'completed_in_flow') {
+          await this.emitSnapshot(job.projectId, batchId)
+        }
+        this.scheduleJobPoll(
+          jobId,
+          batchId,
+          providerId,
+          provider.isMock ? 60 : flowPilotDownloading ? 1_000 : 2_200,
+        )
         return
       }
       if (result.status === 'completed') {
         provider.invalidateCapabilitiesCache?.()
+        this.scenePipelineStages.set(job.sceneId, 'completed_in_flow')
         if (batch.flowProjectMode === 'create_new' && !batch.flowProjectId && providerId === 'flowpilot') {
           const project = projectRepository.get(batch.projectId)
           await this.tryResolveCreatedFlowProject(
@@ -1653,12 +1948,13 @@ export class FlowVideoQueueService {
             batch.flowProjectTitle?.trim() || project?.name || batch.title,
           )
         }
-        await this.handleJobCompleted(job, provider, result.assets ?? [])
+        await this.handleJobCompleted(job, provider, result.assets ?? [], result.finishedAt ?? null)
         void this.pumpBatch(batchId)
         return
       }
       if (result.status === 'cancelled') {
         provider.invalidateCapabilitiesCache?.()
+        this.scenePipelineStages.delete(job.sceneId)
         flowVideoRepository.updateJob(job.id, {
           status: 'cancelled',
           finishedAt: new Date().toISOString(),
@@ -1673,6 +1969,7 @@ export class FlowVideoQueueService {
       }
       // Failed
       provider.invalidateCapabilitiesCache?.()
+      this.scenePipelineStages.set(job.sceneId, 'failed')
       flowVideoRepository.updateJob(job.id, {
         status: 'failed',
         errorMessage: result.errorMessage ?? 'Falha retornada pelo provedor Flow.',
@@ -1687,24 +1984,57 @@ export class FlowVideoQueueService {
       void this.pumpBatch(batchId)
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error)
+      const isPermanentNotFoundOrAuth = /\b404\b|not found|\b401\b|\b403\b/i.test(msg)
       const retries = (this.pollRetries.get(jobId) ?? 0) + 1
-      if (!provider.isMock && retries <= 5) {
+      const maxPollRetries = provider.isMock ? 3 : 20
+      if (!isPermanentNotFoundOrAuth && retries <= maxPollRetries) {
         this.pollRetries.set(jobId, retries)
-        const backoffMs = Math.min(10_000, Math.round(2_500 * Math.pow(1.6, retries - 1)))
+        const backoffMs = provider.isMock
+          ? 25
+          : Math.min(30_000, Math.round(2_500 * Math.pow(1.5, retries - 1)))
+        this.scenePipelineStages.set(job.sceneId, 'reconciling')
+        if (retries === 1) {
+          await this.emitSnapshot(job.projectId, batchId)
+        }
+        logger.warn('flow_video.poll.transient_retry', {
+          jobId: job.id,
+          externalJobId: job.externalJobId,
+          sceneId: job.sceneId,
+          retries,
+          maxPollRetries,
+          backoffMs,
+          error: msg,
+        })
         this.scheduleJobPoll(jobId, batchId, providerId, backoffMs)
         return
       }
       this.pollRetries.delete(jobId)
-      flowVideoRepository.updateJob(job.id, {
-        status: 'failed',
-        errorMessage: msg,
-        finishedAt: new Date().toISOString(),
-      })
-      flowVideoRepository.updateScene(job.sceneId, {
-        status: 'failed',
-        activeJobId: null,
-        errorMessage: msg,
-      })
+      if (!isPermanentNotFoundOrAuth && job.externalJobId) {
+        // Preserva externalJobId em reconciliation_required para nunca duplicar mídia já gerada no Flow.
+        this.scenePipelineStages.set(job.sceneId, 'reconciling')
+        flowVideoRepository.updateJob(job.id, {
+          status: 'reconciliation_required',
+          reconciliationRequired: true,
+          errorMessage: `[RECOVERABLE_POLL] Falha transitória persistente ao consultar status no FlowPilot: ${msg}`,
+        })
+        flowVideoRepository.updateScene(job.sceneId, {
+          status: 'paused',
+          activeJobId: null,
+          errorMessage: `Job remoto ${job.externalJobId} preservado após instabilidade no polling — clique em Retomar para reconciliar sem duplicar.`,
+        })
+      } else {
+        this.scenePipelineStages.set(job.sceneId, 'failed')
+        flowVideoRepository.updateJob(job.id, {
+          status: 'failed',
+          errorMessage: msg,
+          finishedAt: new Date().toISOString(),
+        })
+        flowVideoRepository.updateScene(job.sceneId, {
+          status: 'failed',
+          activeJobId: null,
+          errorMessage: msg,
+        })
+      }
       await this.emitSnapshot(job.projectId, batchId)
       void this.pumpBatch(batchId)
     }
@@ -1714,12 +2044,17 @@ export class FlowVideoQueueService {
     job: FlowVideoJob,
     provider: FlowProvider,
     remoteAssets: FlowRemoteAssetRef[],
+    flowCompletedAt?: string | null,
   ): Promise<void> {
     const batch = flowVideoRepository.getBatch(job.batchId)
     const scene = flowVideoRepository.getScene(job.sceneId)
     if (!batch || !scene) return
 
+    const detectedMs = Date.now()
+    const detectedIso = new Date(detectedMs).toISOString()
+
     if (remoteAssets.length === 0) {
+      this.scenePipelineStages.set(scene.id, 'failed')
       flowVideoRepository.updateJob(job.id, {
         status: 'failed',
         errorMessage: 'O provedor concluiu o job sem retornar nenhum arquivo.',
@@ -1734,61 +2069,111 @@ export class FlowVideoQueueService {
       return
     }
 
+    this.scenePipelineStages.set(scene.id, 'downloading')
+    await this.emitSnapshot(batch.projectId, batch.id)
+
     const sceneDir = this.resolveSceneStorageDir(batch.projectId, batch.id, scene.sceneNumber)
     fs.mkdirSync(sceneDir, { recursive: true })
 
+    const downloadStartedMs = Date.now()
+    const downloadStartedIso = new Date(downloadStartedMs).toISOString()
     const createdAssets: FlowVideoAsset[] = []
-    for (let idx = 0; idx < remoteAssets.length; idx += 1) {
-      const remote = remoteAssets[idx]!
-      const kind =
-        job.step === 'image'
-          ? 'generated_image'
-          : scene.mode === 'image_then_animate'
-            ? 'animated_video'
-            : 'direct_video'
-      const ext = nextExtension(remote.mimeType, job.step === 'image' ? '.png' : '.mp4')
-      const tag = job.step === 'image' ? 'img' : scene.mode === 'image_then_animate' ? 'anim' : 'direto'
-      const versionNum = scene.assets.filter((a) => a.kind === kind).length + idx + 1
-      const fileName = `v${versionNum}-${tag}-${randomUUID().slice(0, 6)}${ext}`
-      const destPath = path.join(sceneDir, fileName)
-
-      const downloaded = await provider.downloadAsset(remote, destPath)
-      const asset = flowVideoRepository.createAsset({
-        projectId: batch.projectId,
-        batchId: batch.id,
-        sceneId: scene.id,
-        jobId: job.id,
-        kind,
-        filePath: downloaded.filePath,
-        mimeType: downloaded.mimeType,
-        fileSize: downloaded.fileSize,
-        isMock: provider.isMock,
-        approvalStatus:
+    try {
+      for (let idx = 0; idx < remoteAssets.length; idx += 1) {
+        const remote = remoteAssets[idx]!
+        const kind =
           job.step === 'image'
-            ? batch.approvalPolicy === 'auto_first_valid' && idx === 0
-              ? 'approved'
-              : 'pending'
-            : 'approved',
-        sourceImageAssetId:
-          job.step === 'video' && scene.mode === 'image_then_animate'
-            ? scene.useApprovedImageId ?? scene.selectedImageAssetId
-            : null,
-        metadata: {
-          ...(remote.metadata ?? {}),
-          sceneNumber: scene.sceneNumber,
-          mode: scene.mode,
+            ? 'generated_image'
+            : scene.mode === 'image_then_animate'
+              ? 'animated_video'
+              : 'direct_video'
+        const ext = nextExtension(remote.mimeType, job.step === 'image' ? '.png' : '.mp4')
+        const tag = job.step === 'image' ? 'img' : scene.mode === 'image_then_animate' ? 'anim' : 'direto'
+        const versionNum = scene.assets.filter((a) => a.kind === kind).length + idx + 1
+        const fileName = `v${versionNum}-${tag}-${randomUUID().slice(0, 6)}${ext}`
+        const destPath = path.join(sceneDir, fileName)
+
+        let downloaded: { filePath: string; mimeType: string; fileSize: number } | null = null
+        let lastDownloadErr: unknown = null
+        const maxDownloadAttempts = 4
+        for (let attempt = 1; attempt <= maxDownloadAttempts; attempt += 1) {
+          try {
+            downloaded = await provider.downloadAsset(remote, destPath)
+            break
+          } catch (dlErr) {
+            lastDownloadErr = dlErr
+            if (attempt < maxDownloadAttempts) {
+              const retryMs = provider.isMock ? 20 : Math.min(8_000, 1_000 * 2 ** (attempt - 1))
+              logger.warn('flow_video.download.retry', {
+                jobId: job.id,
+                externalJobId: job.externalJobId,
+                sceneId: scene.id,
+                attempt,
+                maxDownloadAttempts,
+                retryMs,
+                error: dlErr instanceof Error ? dlErr.message : String(dlErr),
+              })
+              await new Promise((r) => setTimeout(r, retryMs))
+            }
+          }
+        }
+        if (!downloaded) {
+          throw lastDownloadErr ?? new Error('Falha ao baixar mídia do FlowPilot.')
+        }
+
+        const asset = flowVideoRepository.createAsset({
+          projectId: batch.projectId,
+          batchId: batch.id,
+          sceneId: scene.id,
+          jobId: job.id,
+          kind,
+          filePath: downloaded.filePath,
+          mimeType: downloaded.mimeType,
+          fileSize: downloaded.fileSize,
           isMock: provider.isMock,
-          refsSnapshot: job.refsSnapshot,
-          prompt:
+          approvalStatus:
             job.step === 'image'
-              ? scene.imagePrompt
-              : scene.mode === 'direct_video'
-                ? scene.videoPrompt
-                : scene.motionPrompt,
-        },
+              ? batch.approvalPolicy === 'auto_first_valid' && idx === 0
+                ? 'approved'
+                : 'pending'
+              : 'approved',
+          sourceImageAssetId:
+            job.step === 'video' && scene.mode === 'image_then_animate'
+              ? scene.useApprovedImageId ?? scene.selectedImageAssetId
+              : null,
+          metadata: {
+            ...(remote.metadata ?? {}),
+            sceneNumber: scene.sceneNumber,
+            mode: scene.mode,
+            isMock: provider.isMock,
+            refsSnapshot: job.refsSnapshot,
+            prompt:
+              job.step === 'image'
+                ? scene.imagePrompt
+                : scene.mode === 'direct_video'
+                  ? scene.videoPrompt
+                  : scene.motionPrompt,
+          },
+        })
+        createdAssets.push(asset)
+      }
+    } catch (downloadErr) {
+      const msg = downloadErr instanceof Error ? downloadErr.message : String(downloadErr)
+      this.scenePipelineStages.set(scene.id, 'reconciling')
+      flowVideoRepository.updateJob(job.id, {
+        status: 'reconciliation_required',
+        reconciliationRequired: true,
+        errorMessage: `[RECOVERABLE_DOWNLOAD] Mídia concluída no Flow (${job.externalJobId ?? job.id}), mas o download falhou: ${msg}`,
       })
-      createdAssets.push(asset)
+      flowVideoRepository.updateScene(scene.id, {
+        status: 'paused',
+        activeJobId: null,
+        errorMessage: `Download falhou após 4 tentativas (${msg}). Job remoto preservado — clique em Retomar para baixar sem regerar.`,
+      })
+      await this.emitSnapshot(batch.projectId, batch.id)
+      return
     }
+    const downloadFinishedMs = Date.now()
 
     flowVideoRepository.updateJob(job.id, {
       status: 'completed',
@@ -1853,7 +2238,37 @@ export class FlowVideoQueueService {
     }
 
     this.writeSceneMetadataFile(sceneDir, scene.sceneNumber, flowVideoRepository.getScene(scene.id)!)
+    const savedAtMs = Date.now()
+    this.scenePipelineStages.set(scene.id, 'saved_in_atlas')
     await this.emitSnapshot(batch.projectId, batch.id)
+    const uiNotifiedMs = Date.now()
+
+    const flowDoneMs = flowCompletedAt ? Date.parse(flowCompletedAt) : NaN
+    const detectLagMs = Number.isFinite(flowDoneMs) ? Math.max(0, detectedMs - flowDoneMs) : undefined
+    sharedFlowStageTimings.record({
+      targetKind: job.step === 'image' ? 'flow_studio_image' : 'flow_studio_video',
+      runId: batch.projectId,
+      targetId: `scene-${scene.sceneNumber}`,
+      providerJobId: job.externalJobId ?? job.id,
+      ...(detectLagMs != null ? { detectLagMs } : {}),
+      downloadStartLagMs: Math.max(0, downloadStartedMs - detectedMs),
+      downloadMs: Math.max(0, downloadFinishedMs - downloadStartedMs),
+      saveToAtlasMs: Math.max(0, savedAtMs - downloadFinishedMs),
+      persistMs: Math.max(0, savedAtMs - downloadFinishedMs),
+      uiNotifyMs: Math.max(0, uiNotifiedMs - savedAtMs),
+      flowToAtlasVisibleMs: Number.isFinite(flowDoneMs)
+        ? Math.max(0, uiNotifiedMs - flowDoneMs)
+        : Math.max(0, uiNotifiedMs - detectedMs),
+      timestamps: {
+        submittedAt: job.createdAt,
+        flowCompletedAt: flowCompletedAt ?? detectedIso,
+        detectedAt: detectedIso,
+        downloadStartedAt: downloadStartedIso,
+        downloadFinishedAt: new Date(downloadFinishedMs).toISOString(),
+        savedToAtlasAt: new Date(savedAtMs).toISOString(),
+        uiNotifiedAt: new Date(uiNotifiedMs).toISOString(),
+      },
+    })
   }
 
   private writeSceneMetadataFile(sceneDir: string, sceneNumber: number, scene: FlowVideoScene): void {

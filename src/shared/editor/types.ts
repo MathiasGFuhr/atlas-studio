@@ -262,6 +262,12 @@ export type EditorProject = {
   /** Miniatura do primeiro clipe visual. Calculada na leitura. */
   coverUrl?: string | null
   lastExportPath: string | null
+  /** True quando o usuário editou manualmente a timeline após a montagem da IA. */
+  hasManualEdits?: boolean
+  /** True quando a montagem original da IA está preservada para restauração. */
+  hasAiOriginalSnapshot?: boolean
+  /** ISO timestamp da montagem original da IA. */
+  aiOriginalAssembledAt?: string | null
   createdAt: string
   updatedAt: string
 }

@@ -60,6 +60,8 @@ export type FlowProviderJobStatus = 'queued' | 'running' | 'completed' | 'failed
 export type FlowProviderJobResult = {
   externalJobId: string
   status: FlowProviderJobStatus
+  /** Status bruto reportado pelo provedor (ex.: `downloading` no FlowPilot quando já concluiu no Flow). */
+  providerRawStatus?: string | null
   stageLabel?: string | null
   assets?: FlowRemoteAssetRef[]
   errorMessage?: string | null

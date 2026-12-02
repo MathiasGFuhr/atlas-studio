@@ -117,12 +117,15 @@ const CODE_TO_CATEGORY: Record<string, FlowErrorCategory> = {
   UPSTREAM_NOT_GENERATED: 'invalid_request',
   MANDATORY_ARTIST_REFERENCE_MISSING: 'invalid_request',
   TEXT_ONLY_PERFORMANCE_GENERATION_FORBIDDEN: 'invalid_request',
-  // Restrições permanentes da conta/provedor (nunca contornar; nunca trocar modalidade em silêncio).
+  // Restrições permanentes informadas pelo próprio provedor (nunca contornar; nunca trocar modalidade em silêncio).
   FREE_MODALITY_UNAVAILABLE: 'permanent_provider_restriction',
   FREE_MODALITY_BECAME_PAID: 'permanent_provider_restriction',
+  FLOW_INSUFFICIENT_CREDITS: 'permanent_provider_restriction',
+  FLOW_PLAN_BENEFIT_EXHAUSTED: 'permanent_provider_restriction',
   INSUFFICIENT_PROVIDER_BALANCE: 'permanent_provider_restriction',
   PROVIDER_FLOW_BALANCE_INSUFFICIENT: 'permanent_provider_restriction',
   CREDITS_OVER_JOB_LIMIT: 'permanent_provider_restriction',
+  FLOW_QUOTA_OR_LIMIT_REACHED: 'rate_limit',
   FLOWPILOT_INCOMPATIBILITY_DETECTED: 'permanent_provider_restriction',
   FLOW_COMPAT_BLOCKED_PERSISTENT: 'permanent_provider_restriction',
   GOOGLE_FLOW_DOM_SELECTOR_INCOMPATIBLE: 'permanent_provider_restriction',
@@ -301,7 +304,8 @@ function categoryFromMessage(message: string): FlowErrorCategory | null {
   const m = message.toLowerCase()
   if (!m) return null
   if (/job_running|a job is using flow|sess[aã]o (do flow )?ocupada|session busy/.test(m)) return 'session_busy'
-  if (/\b429\b|rate.?limit|unusual activity|too many requests|atividade incomum/.test(m)) return 'rate_limit'
+  if (/\b429\b|rate.?limit|unusual activity|too many requests|atividade incomum|usage limit|daily limit|quota exceeded|limite de uso|limite atingido/.test(m)) return 'rate_limit'
+  if (/insufficient credits|not enough credits|out of credits|saldo insuficiente|sem cr[eé]ditos|plan benefit exhausted|benef[ií]cio do plano esgotado|tier limit reached/.test(m)) return 'permanent_provider_restriction'
   if (/econnrefused|econnreset|socket hang up|fetch failed|network error|enotfound/.test(m)) return 'connection_failure'
   if (/not authenticated|sign.?in required|n[aã]o autenticad|login required|auth_expired/.test(m)) return 'auth_error'
   if (/policy|unsafe|safety|violat|bloqueado por pol[ií]tica/.test(m)) return 'permanent_provider_restriction'

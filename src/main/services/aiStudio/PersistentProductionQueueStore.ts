@@ -431,13 +431,14 @@ export const persistentProductionQueueStore = {
   listRecentRunsForBootRecovery(limit = 50): Array<{
     id: string
     ownerUserId: string
+    autonomyLevel: string
     productionState: string
     lastCheckpointStep: string | null
   }> {
     const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)))
     const rows = getDb()
       .prepare(
-        `SELECT id, owner_user_id, production_state, last_checkpoint_step
+        `SELECT id, owner_user_id, autonomy_level, production_state, last_checkpoint_step
          FROM ai_studio_runs
          ORDER BY updated_at DESC
          LIMIT ?`,
@@ -446,6 +447,7 @@ export const persistentProductionQueueStore = {
     return rows.map((r) => ({
       id: String(r.id),
       ownerUserId: String(r.owner_user_id ?? 'local_default'),
+      autonomyLevel: String(r.autonomy_level ?? 'concept_and_refs'),
       productionState: String(r.production_state ?? 'draft'),
       lastCheckpointStep: r.last_checkpoint_step ? String(r.last_checkpoint_step) : null,
     }))

@@ -1,5 +1,10 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+vi.mock('../../../lib/api', () => ({
+  getAtlasApi: () => ({}),
+  isElectronRuntime: () => false,
+}))
 import type {
+  AiStudioIpcHubData,
   AiStudioIpcRunSummary,
   AiStudioIpcWorkspaceSnapshot,
 } from '@shared/aiStudio/ipcTypes'
@@ -8,20 +13,49 @@ import {
   buildArtisticDirectionBrief,
   buildCreateRunPayload,
   buildSceneViewModels,
+  buildStoryboardPlanningViewModel,
   classifyHubRunBucket,
   classifyReferenceCategory,
   computeProductionProgress,
+  CONCEPT_LOCKED_DURING_BIBLE_MESSAGE,
+  CONCEPT_SWITCH_CONFIRMATION_MESSAGE,
+  DEFAULT_HUB_SORT_MODE,
   extractBpmFromText,
   filterSceneViewModels,
+  findActiveOperation,
   formatDurationHuman,
   formatTimecode,
+  getRecentOperationStatus,
+  HUB_SORT_OPTIONS,
+  loadHubSortMode,
+  mergeHubDataPreservingUnchangedRuns,
   pickProductionThumbnailPath,
+  requiresManualBillingConfirmation,
+  resolveEffectiveConceptLock,
+  resolveHubRunOccurrences,
+  resolveReferenceCardProgress,
+  resolveSceneCardProgress,
   resolveSceneFrameStatusUi,
   resolveSceneVideoStatusUi,
+  saveHubSortMode,
+  sortHubRuns,
+  STORYBOARD_PLANNING_STEPS,
+  translateFlowMediaPipelineStage,
   translateLiveActivity,
   translateProductionState,
   translateReferenceStatus,
 } from './studioDomain'
+import { formatFlowSceneStatus, resolveFlowVideoSceneCardProgress } from '../../flow/flowDesignHelpers'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { StudioCardGenerationProgressOverlay } from './studioDesign'
+import {
+  StudioHubOccurrencePill,
+  StudioHubOccurrencesContent,
+} from './StudioHubOccurrencesDrawer'
+import { StudioMediaProductionModule } from './StudioMediaProductionModule'
+import { StudioOverviewModule } from './StudioOverviewModule'
+import { StudioStoryboardPlanningProgress } from './StudioStoryboardPlanningProgress'
 
 function makeBaseNode(
   overrides: Partial<VisualReferenceDependencyNode>,
@@ -749,5 +783,1184 @@ describe('studioDomain — traduções, progresso e filtros do Clipe com IA', ()
     expect(liveVideo.isActive).toBe(true)
     expect(liveVideo.headline).toContain('vídeo B-roll')
     expect(liveVideo.detail).toContain('0/2 vídeos B-roll concluídos')
+  })
+
+  it('traduz estados intermediários reais do pipeline Flow em Referências, Frames, B-roll e Flow Studio', () => {
+    // 1. Mapa completo de estágios explícitos
+    expect(translateFlowMediaPipelineStage('generating_in_flow').label).toBe('Gerando no Flow')
+    expect(translateFlowMediaPipelineStage('completed_in_flow').label).toBe('Concluída no Flow')
+    expect(translateFlowMediaPipelineStage('downloading').label).toBe('Baixando')
+    expect(translateFlowMediaPipelineStage('saved_in_atlas').label).toBe('Salva no Atlas')
+    expect(translateFlowMediaPipelineStage('evaluating_quality').label).toBe('Avaliando qualidade')
+    expect(translateFlowMediaPipelineStage('approved').label).toBe('Aprovada')
+    expect(translateFlowMediaPipelineStage('rejected').label).toBe('Reprovada')
+    expect(translateFlowMediaPipelineStage('reconciling').label).toBe('Reconciliando no Flow')
+
+    // 2. Referência salva localmente em disco enquanto QC ainda roda em paralelo
+    const savedNode = makeBaseNode({
+      refId: 'ref-cenario-1',
+      status: 'generated_pending_human_review',
+      currentLocalPath: '/proj/05_Referencias_Visuais/ref-cenario-1_v1.png',
+    })
+    const makeRefBatchItem = (pipelineStage: NonNullable<import('@shared/aiStudio/ipcTypes').ReferenceBatchItemState['pipelineStage']>) => ({
+      refId: 'ref-cenario-1',
+      label: 'Cenário 1',
+      topoIndex: 0,
+      status: pipelineStage === 'evaluating_quality' ? ('qc_reviewing' as const) : ('generating' as const),
+      pipelineStage,
+      attempts: 1,
+      maxAttempts: 3,
+      currentJobId: 'j1',
+      providerJobId: 'fp-1',
+      latestVersion: 1,
+      lastError: null,
+      lastQcScore: null,
+      lastQcSummary: null,
+      lastQcRejectionReasons: [],
+      promptRevisedCount: 0,
+      updatedAt: '2026-12-01T12:00:00.000Z',
+    })
+
+    expect(translateReferenceStatus(savedNode, makeRefBatchItem('generating_in_flow')).label).toBe('Gerando no Flow')
+    expect(translateReferenceStatus(savedNode, makeRefBatchItem('completed_in_flow')).label).toBe('Concluída no Flow')
+    expect(translateReferenceStatus(savedNode, makeRefBatchItem('downloading')).label).toBe('Baixando')
+    expect(translateReferenceStatus(savedNode, makeRefBatchItem('saved_in_atlas')).label).toBe('Salva no Atlas')
+    const evalUi = translateReferenceStatus(savedNode, makeRefBatchItem('evaluating_quality'))
+    expect(evalUi.label).toBe('Avaliando qualidade')
+    expect(evalUi.pulsing).toBe(true)
+
+    // 3. Storyboard frame & B-roll com framePipelineStage / videoPipelineStage explícitos
+    const snap = makeSnapshot({
+      storyboardScenes: [
+        {
+          id: 'sc-stage-1',
+          runId: 'run-1',
+          projectId: 'proj-1',
+          sceneNumber: 1,
+          sceneKind: 'broll',
+          intervalClass: 'instrumental_or_gap',
+          requiresLipSync: false,
+          editStartSec: 0,
+          editEndSec: 5,
+          genStartSec: 0,
+          genEndSec: 5,
+          syncOffsetSec: 0,
+          flowPrompt: 'Janela chuvosa',
+          ltxPrompt: '',
+          veoPrompt: 'Chuva na janela',
+          attributes: { sceneId: 'B01', category: 'NARRATIVE_BROLL' },
+          updatedAt: '2026-12-01T12:00:00.000Z',
+        },
+      ],
+    })
+    const vm = buildSceneViewModels(snap)[0]!
+    const baseFrameItem = {
+      sceneNumber: 1,
+      sceneId: 'B01',
+      category: 'NARRATIVE_BROLL' as const,
+      orderIndex: 0,
+      status: 'generating' as const,
+      attempts: 1,
+      maxAttempts: 3,
+      currentJobId: null,
+      providerJobId: null,
+      latestAssetId: null,
+      latestVersion: 1,
+      lastError: null,
+      lastQcScore: null,
+      lastQcSummary: null,
+      lastQcRejectionReasons: [],
+      promptRevisedCount: 0,
+      updatedAt: '2026-12-01T12:00:00.000Z',
+    }
+    expect(resolveSceneFrameStatusUi(vm, { ...baseFrameItem, framePipelineStage: 'generating_in_flow' }).label).toBe('Gerando no Flow')
+    expect(resolveSceneFrameStatusUi(vm, { ...baseFrameItem, framePipelineStage: 'completed_in_flow' }).label).toBe('Concluída no Flow')
+    expect(resolveSceneFrameStatusUi(vm, { ...baseFrameItem, framePipelineStage: 'downloading' }).label).toBe('Baixando')
+    expect(resolveSceneFrameStatusUi(vm, { ...baseFrameItem, framePipelineStage: 'saved_in_atlas' }).label).toBe('Salva no Atlas')
+    expect(resolveSceneFrameStatusUi(vm, { ...baseFrameItem, framePipelineStage: 'evaluating_quality' }).label).toBe('Avaliando qualidade')
+    expect(resolveSceneVideoStatusUi(vm, { ...baseFrameItem, videoPipelineStage: 'completed_in_flow' })?.label).toBe('Concluída no Flow')
+    expect(resolveSceneVideoStatusUi(vm, { ...baseFrameItem, videoPipelineStage: 'downloading' })?.label).toBe('Baixando')
+    expect(resolveSceneVideoStatusUi(vm, { ...baseFrameItem, videoPipelineStage: 'saved_in_atlas' })?.label).toBe('Salva no Atlas')
+
+    // 4. Flow Studio SceneCard status helper
+    expect(formatFlowSceneStatus('generating_image', 'image_only', 'generating_in_flow').label).toBe('Gerando no Flow')
+    expect(formatFlowSceneStatus('generating_image', 'image_only', 'completed_in_flow').label).toBe('Concluída no Flow')
+    expect(formatFlowSceneStatus('generating_image', 'image_only', 'downloading').label).toBe('Baixando')
+    expect(formatFlowSceneStatus('completed', 'image_only', 'saved_in_atlas').label).toBe('Salva no Atlas')
+    expect(formatFlowSceneStatus('paused', 'image_only', 'reconciling').label).toBe('Reconciliando no Flow')
+  })
+
+  it('resolve barra de progresso central nos cards de Referências, Storyboard, Produção de Mídia e Flow Studio com estados reais e modo indeterminado sem % falsa', () => {
+    const plannedNode = makeBaseNode({ refId: 'ref-cenario-1', status: 'planned', currentLocalPath: null })
+    const savedBeforeQcNode = makeBaseNode({
+      refId: 'ref-cenario-1',
+      status: 'generated_pending_human_review',
+      currentLocalPath: '/proj/04_Referencias/ref-cenario-1_v1.png',
+    })
+    const makeRefBatch = (
+      itemOverrides: Partial<import('@shared/aiStudio/ipcTypes').ReferenceBatchItemState>,
+    ): import('@shared/aiStudio/ipcTypes').ReferenceBatchRecord => ({
+      batchId: 'rb-1',
+      ownerUserId: 'user-1',
+      projectId: 'proj-1',
+      runId: 'run-1',
+      approvalMode: 'autonomous',
+      status: 'running',
+      currentPhase: 'generating',
+      currentRefId: 'ref-cenario-1',
+      nextRefId: null,
+      nextRefLabel: null,
+      currentStageLabel: 'Gerando',
+      authorizationId: 'auth-1',
+      maxRetriesPerRef: 3,
+      orderedRefIds: ['ref-cenario-1'],
+      items: {
+        'ref-cenario-1': {
+          refId: 'ref-cenario-1',
+          label: 'Cenário 1',
+          topoIndex: 0,
+          status: 'pending',
+          attempts: 0,
+          maxAttempts: 3,
+          currentJobId: null,
+          providerJobId: null,
+          lastError: null,
+          lastQcScore: null,
+          lastQcSummary: null,
+          lastQcRejectionReasons: [],
+          promptRevisedCount: 0,
+          updatedAt: '2026-12-01T12:00:00.000Z',
+          ...itemOverrides,
+        },
+      },
+      totalTargets: 1,
+      completedCount: 0,
+      approvedCount: 0,
+      rejectedCount: 0,
+      pendingCount: 1,
+      creditsUsedInBatch: 0,
+      imagesGeneratedInBatch: 0,
+      startedAt: '2026-12-01T12:00:00.000Z',
+      elapsedMs: 1000,
+      lastResumedAt: null,
+      pausedAt: null,
+      finishedAt: null,
+      errorMessage: null,
+      updatedAt: '2026-12-01T12:00:01.000Z',
+    })
+
+    // 1. Referências Visuais: todos os 5 estados reais (sempre indeterminados -> percent === null)
+    const refQueued = resolveReferenceCardProgress(plannedNode, makeRefBatch({ status: 'pending', pipelineStage: 'queued' }))
+    expect(refQueued?.label).toBe('Na fila')
+    expect(refQueued?.percent).toBeNull()
+
+    const refGen = resolveReferenceCardProgress(plannedNode, makeRefBatch({ status: 'generating', pipelineStage: 'generating_in_flow', attempts: 1 }))
+    expect(refGen?.label).toBe('Gerando no Flow')
+    expect(refGen?.percent).toBeNull()
+
+    const refDl = resolveReferenceCardProgress(plannedNode, makeRefBatch({ status: 'generating', pipelineStage: 'downloading', attempts: 1 }))
+    expect(refDl?.label).toBe('Baixando')
+    expect(refDl?.percent).toBeNull()
+
+    // Imagem já salva em disco enquanto QC roda em paralelo -> exibe "Avaliando qualidade" sem esconder imagem
+    const refQc = resolveReferenceCardProgress(
+      savedBeforeQcNode,
+      makeRefBatch({ status: 'qc_reviewing', pipelineStage: 'evaluating_quality', attempts: 1 }),
+    )
+    expect(refQc?.label).toBe('Avaliando qualidade')
+    expect(refQc?.percent).toBeNull()
+
+    const refRetry = resolveReferenceCardProgress(
+      plannedNode,
+      makeRefBatch({ status: 'generating', pipelineStage: 'generating_in_flow', attempts: 2 }),
+    )
+    expect(refRetry?.label).toBe('Tentando novamente')
+    expect(refRetry?.percent).toBeNull()
+
+    // Referência salva aguardando aprovação humana (lote parado) -> sem overlay
+    expect(resolveReferenceCardProgress(savedBeforeQcNode, null, null)).toBeNull()
+
+    // 2. Storyboard & Produção de Mídia (frames + vídeos B-roll)
+    const snap = makeSnapshot({
+      storyboardScenes: [
+        {
+          id: 'sc-prog-1',
+          runId: 'run-1',
+          projectId: 'proj-1',
+          sceneNumber: 1,
+          sceneKind: 'broll',
+          intervalClass: 'instrumental_or_gap',
+          requiresLipSync: false,
+          editStartSec: 0,
+          editEndSec: 5,
+          genStartSec: 0,
+          genEndSec: 5,
+          syncOffsetSec: 0,
+          flowPrompt: 'Janela sob chuva',
+          ltxPrompt: '',
+          veoPrompt: 'Chuva suave',
+          attributes: { sceneId: 'B01', category: 'NARRATIVE_BROLL' },
+          updatedAt: '2026-12-01T12:00:00.000Z',
+        },
+      ],
+    })
+    const vm = buildSceneViewModels(snap)[0]!
+    const makeFrameBatch = (
+      itemOverrides: Partial<import('@shared/aiStudio/ipcTypes').SceneFrameBatchItemState>,
+    ): import('@shared/aiStudio/ipcTypes').SceneFrameBatchRecord => ({
+      batchId: 'fb-prog-1',
+      ownerUserId: 'user-1',
+      projectId: 'proj-1',
+      runId: 'run-1',
+      approvalMode: 'autonomous',
+      autoChainBrollVideos: true,
+      status: 'running',
+      currentPhase: 'generating',
+      currentSceneNumber: 1,
+      currentSceneId: 'B01',
+      nextSceneNumber: null,
+      nextSceneId: null,
+      currentStageLabel: 'Gerando',
+      maxRetriesPerScene: 3,
+      orderedSceneNumbers: [1],
+      items: {
+        '1': {
+          sceneNumber: 1,
+          sceneId: 'B01',
+          category: 'NARRATIVE_BROLL',
+          orderIndex: 0,
+          status: 'pending',
+          attempts: 0,
+          maxAttempts: 3,
+          currentJobId: null,
+          providerJobId: null,
+          latestAssetId: null,
+          latestVersion: 0,
+          lastError: null,
+          lastQcScore: null,
+          lastQcSummary: null,
+          lastQcRejectionReasons: [],
+          promptRevisedCount: 0,
+          updatedAt: '2026-12-01T12:00:00.000Z',
+          ...itemOverrides,
+        },
+      },
+      totalTargets: 1,
+      completedCount: 0,
+      generatedCount: 0,
+      approvedCount: 0,
+      rejectedCount: 0,
+      pendingCount: 1,
+      creditsUsedInBatch: 0,
+      imagesGeneratedInBatch: 0,
+      startedAt: '2026-12-01T12:00:00.000Z',
+      elapsedMs: 1000,
+      lastResumedAt: null,
+      pausedAt: null,
+      finishedAt: null,
+      errorMessage: null,
+      updatedAt: '2026-12-01T12:00:01.000Z',
+    })
+
+    expect(resolveSceneCardProgress(vm, makeFrameBatch({ status: 'pending' }))?.label).toBe('Na fila')
+    expect(resolveSceneCardProgress(vm, makeFrameBatch({ status: 'generating', framePipelineStage: 'generating_in_flow', attempts: 1 }))?.label).toBe('Gerando no Flow')
+    expect(resolveSceneCardProgress(vm, makeFrameBatch({ status: 'generating', framePipelineStage: 'downloading', attempts: 1 }))?.label).toBe('Baixando')
+    expect(resolveSceneCardProgress(vm, makeFrameBatch({ status: 'qc_reviewing', framePipelineStage: 'evaluating_quality', attempts: 1 }))?.label).toBe('Avaliando qualidade')
+    expect(resolveSceneCardProgress(vm, makeFrameBatch({ status: 'generating', framePipelineStage: 'generating_in_flow', attempts: 2 }))?.label).toBe('Tentando novamente')
+
+    // Vídeo B-roll gerando e baixando
+    const vidGen = resolveSceneCardProgress(
+      vm,
+      makeFrameBatch({ status: 'approved', videoStatus: 'generating', videoPipelineStage: 'generating_in_flow', videoAttempts: 1 }),
+    )
+    expect(vidGen?.label).toBe('Gerando no Flow')
+    expect(vidGen?.mediaKind).toBe('video')
+    expect(vidGen?.percent).toBeNull()
+
+    const vidDl = resolveSceneCardProgress(
+      vm,
+      makeFrameBatch({ status: 'approved', videoStatus: 'generating', videoPipelineStage: 'downloading', videoAttempts: 1 }),
+    )
+    expect(vidDl?.label).toBe('Baixando')
+    expect(vidDl?.mediaKind).toBe('video')
+
+    // 3. Flow Studio SceneCard progress resolver
+    expect(
+      resolveFlowVideoSceneCardProgress(
+        { status: 'queued', mode: 'image_only', pipelineStage: null, errorMessage: null, jobs: [] },
+        'image',
+      )?.label,
+    ).toBe('Na fila')
+    expect(
+      resolveFlowVideoSceneCardProgress(
+        { status: 'generating_image', mode: 'image_only', pipelineStage: 'generating_in_flow', errorMessage: null, jobs: [] },
+        'image',
+      )?.label,
+    ).toBe('Gerando no Flow')
+    expect(
+      resolveFlowVideoSceneCardProgress(
+        { status: 'generating_video', mode: 'direct_video', pipelineStage: 'downloading', errorMessage: null, jobs: [] },
+        'video',
+      )?.label,
+    ).toBe('Baixando')
+    expect(
+      resolveFlowVideoSceneCardProgress(
+        { status: 'paused', mode: 'image_only', pipelineStage: 'reconciling', errorMessage: null, jobs: [] },
+        'image',
+      )?.label,
+    ).toBe('Tentando novamente')
+
+    // 4. Componente visual StudioCardGenerationProgressOverlay: indeterminado vs porcentagem real
+    const indeterminateHtml = renderToStaticMarkup(
+      createElement(StudioCardGenerationProgressOverlay, {
+        label: 'Gerando no Flow',
+        percent: null,
+        hasMediaBehind: false,
+      }),
+    )
+    expect(indeterminateHtml).toContain('Gerando no Flow')
+    expect(indeterminateHtml).toContain('data-indeterminate="true"')
+    expect(indeterminateHtml).toContain('atlas-progress-indeterminate')
+    expect(indeterminateHtml).not.toContain('aria-valuenow=')
+    expect(indeterminateHtml.replace(/<[^>]+>/g, '')).not.toContain('%')
+
+    const realPercentHtml = renderToStaticMarkup(
+      createElement(StudioCardGenerationProgressOverlay, {
+        label: 'Baixando',
+        percent: 64,
+        hasMediaBehind: true,
+      }),
+    )
+    expect(realPercentHtml).toContain('Baixando')
+    expect(realPercentHtml).toContain('data-indeterminate="false"')
+    expect(realPercentHtml).toContain('aria-valuenow="64"')
+    expect(realPercentHtml).toContain('64%')
+  })
+
+  it('constrói e renderiza estado de progresso do Storyboard (topo e estado vazio) com etapas, contadores reais e barra honesta', () => {
+    // Verifica todas as 9 etapas oficiais configuradas
+    expect(STORYBOARD_PLANNING_STEPS.map((s) => s.label)).toEqual([
+      'Aguardando referências visuais mínimas',
+      'Organizando referências aprovadas',
+      'Analisando estrutura musical',
+      'Dividindo a música em cenas',
+      'Classificando cenas vocais, instrumentais e narrativas',
+      'Montando cobertura completa',
+      'Gerando prompts sincronizados',
+      'Validando continuidade e consistência',
+      'Finalizando storyboard',
+    ])
+
+    // 1. Aguardando referências visuais mínimas com lote ativo (1 de 2 referências aprovadas = 50% real)
+    const waitingSnap = makeSnapshot({
+      storyboardScenes: [],
+      referenceBatch: {
+        batchId: 'ref-batch-wait',
+        ownerUserId: 'user-1',
+        projectId: 'proj-1',
+        runId: 'run-1',
+        authorizationId: 'auth-1',
+        approvalMode: 'autonomous',
+        status: 'running',
+        currentPhase: 'generating',
+        currentRefId: 'ref-2',
+        nextRefId: null,
+        nextRefLabel: null,
+        currentStageLabel: 'Gerando cenário...',
+        maxRetriesPerRef: 3,
+        orderedRefIds: ['ref-1', 'ref-2'],
+        items: {},
+        totalTargets: 2,
+        completedCount: 1,
+        approvedCount: 1,
+        rejectedCount: 0,
+        pendingCount: 1,
+        creditsUsedInBatch: 0,
+        imagesGeneratedInBatch: 1,
+        startedWithFreeModality: true,
+        startedAt: '2026-12-01T12:00:00.000Z',
+        elapsedMs: 3000,
+        lastResumedAt: null,
+        pausedAt: null,
+        finishedAt: null,
+        errorMessage: null,
+        updatedAt: '2026-12-01T12:00:03.000Z',
+      },
+      dependencyGraph: {
+        flowProjectId: 'fp-1',
+        flowProjectTitle: 'Abba, Pai',
+        validation: { valid: true, topologicalOrder: ['ref-1', 'ref-2'], issues: [] },
+        graph: {
+          runId: 'run-1',
+          projectId: 'proj-1',
+          schemaVersion: '1.0.0',
+          updatedAt: '2026-12-01T12:00:00.000Z',
+          scenes: {},
+          nodes: {
+            'ref-1': makeBaseNode({ refId: 'ref-1', status: 'approved', nodeKind: 'singer_wardrobe' }),
+            'ref-2': makeBaseNode({ refId: 'ref-2', status: 'planned', nodeKind: 'stage_master_composition' }),
+          },
+        },
+      },
+    })
+    const waitingVm = buildStoryboardPlanningViewModel(waitingSnap, false)
+    expect(waitingVm.mode).toBe('waiting_references')
+    expect(waitingVm.currentStepLabel).toBe('Aguardando referências visuais mínimas')
+    expect(waitingVm.percent).toBe(50)
+    expect(waitingVm.indeterminate).toBe(false)
+    expect(waitingVm.replaceEmptyState).toBe(true)
+    expect(waitingVm.showTopBanner).toBe(true)
+    expect(waitingVm.counters.map((c) => c.label)).toEqual(['1 de 2 referências aprovadas'])
+    expect(waitingVm.steps[0]).toMatchObject({
+      id: 'waiting_references',
+      status: 'active',
+    })
+
+    // 2. Planejamento ativo em etapa sem % confiável (Analisando estrutura musical) -> barra INDETERMINADA sem %
+    const analyzingSnap = makeSnapshot({
+      storyboardScenes: [],
+      storyboardPlanning: {
+        active: true,
+        stage: 'storyboard_musical_analysis',
+        stageLabel: 'Analisando áudio master e estrutura musical...',
+        progressPercent: 12, // legado heurístico que NÃO deve virar % falso
+        hasReliablePercent: false,
+        realPercent: null,
+        approvedReferencesCount: 2,
+        totalReferencesCount: 2,
+        plannedScenesCount: 0,
+        totalScenesCount: 0,
+        generatedPromptsCount: 0,
+        totalPromptsCount: 0,
+        activeSpecialists: ['Inteligência Musical', 'Edição Audiovisual'],
+        startedAt: '2026-12-01T12:00:00.000Z',
+        completedAt: null,
+        errorMessage: null,
+      },
+    })
+    const analyzingVm = buildStoryboardPlanningViewModel(analyzingSnap, false)
+    expect(analyzingVm.mode).toBe('planning')
+    expect(analyzingVm.currentStepLabel).toBe('Analisando estrutura musical')
+    expect(analyzingVm.percent).toBeNull()
+    expect(analyzingVm.indeterminate).toBe(true)
+    expect(analyzingVm.replaceEmptyState).toBe(true)
+    expect(analyzingVm.showTopBanner).toBe(true)
+    expect(analyzingVm.steps.map((s) => s.id)).not.toContain('waiting_references')
+    expect(analyzingVm.steps.find((s) => s.id === 'organizing_references')?.status).toBe('done')
+    expect(analyzingVm.steps.find((s) => s.id === 'storyboard_musical_analysis')?.status).toBe('active')
+    expect(analyzingVm.steps.find((s) => s.id === 'dividing_scenes')?.status).toBe('pending')
+
+    const liveAnalyzing = translateLiveActivity(analyzingSnap)
+    expect(liveAnalyzing.isActive).toBe(true)
+    expect(liveAnalyzing.detail).not.toContain('12%')
+
+    const emptyIndeterminateHtml = renderToStaticMarkup(
+      createElement(StudioStoryboardPlanningProgress, {
+        vm: analyzingVm,
+        variant: 'empty_state',
+      }),
+    )
+    expect(emptyIndeterminateHtml).toContain('data-testid="storyboard-planning-empty-state"')
+    expect(emptyIndeterminateHtml).toContain('Analisando estrutura musical')
+    expect(emptyIndeterminateHtml).toContain('data-indeterminate="true"')
+    expect(emptyIndeterminateHtml).toContain('atlas-progress-indeterminate')
+    expect(emptyIndeterminateHtml).not.toContain('aria-valuenow=')
+    expect(emptyIndeterminateHtml.replace(/<[^>]+>/g, '')).not.toContain('%')
+
+    // 3. Planejamento ativo em etapa com progresso real contável (prompts: 16 de 24 = 67% real)
+    const promptsSnap = makeSnapshot({
+      storyboardPlanning: {
+        active: true,
+        stage: 'storyboard_prompts',
+        stageLabel: '16 de 24 prompts gerados (2/3 lotes)...',
+        progressPercent: 74,
+        hasReliablePercent: true,
+        realPercent: 67,
+        approvedReferencesCount: 6,
+        totalReferencesCount: 6,
+        plannedScenesCount: 24,
+        totalScenesCount: 24,
+        generatedPromptsCount: 16,
+        totalPromptsCount: 24,
+        activeSpecialists: ['Engenharia de Prompts', 'Continuidade Visual'],
+        startedAt: '2026-12-01T12:00:00.000Z',
+        completedAt: null,
+        errorMessage: null,
+      },
+      dependencyGraph: {
+        flowProjectId: 'fp-1',
+        flowProjectTitle: 'Abba, Pai',
+        validation: { valid: true, topologicalOrder: ['r1', 'r2', 'r3', 'r4', 'r5', 'r6'], issues: [] },
+        graph: {
+          runId: 'run-1',
+          projectId: 'proj-1',
+          schemaVersion: '1.0.0',
+          updatedAt: '2026-12-01T12:00:00.000Z',
+          scenes: {},
+          nodes: {
+            r1: makeBaseNode({ refId: 'r1', status: 'approved' }),
+            r2: makeBaseNode({ refId: 'r2', status: 'approved' }),
+            r3: makeBaseNode({ refId: 'r3', status: 'approved' }),
+            r4: makeBaseNode({ refId: 'r4', status: 'approved' }),
+            r5: makeBaseNode({ refId: 'r5', status: 'approved' }),
+            r6: makeBaseNode({ refId: 'r6', status: 'approved' }),
+          },
+        },
+      },
+    })
+    const promptsVm = buildStoryboardPlanningViewModel(promptsSnap, false)
+    expect(promptsVm.mode).toBe('planning')
+    expect(promptsVm.currentStepLabel).toBe('Gerando prompts sincronizados')
+    expect(promptsVm.percent).toBe(67)
+    expect(promptsVm.indeterminate).toBe(false)
+    expect(promptsVm.showTopBanner).toBe(true)
+    expect(promptsVm.counters.map((c) => c.label)).toEqual([
+      '6 de 6 referências aprovadas',
+      '24 de 24 cenas planejadas',
+      '16 de 24 prompts gerados',
+    ])
+
+    const topBannerHtml = renderToStaticMarkup(
+      createElement(StudioStoryboardPlanningProgress, {
+        vm: promptsVm,
+        variant: 'top_banner',
+        isReplanning: true,
+      }),
+    )
+    expect(topBannerHtml).toContain('data-testid="storyboard-planning-top-banner"')
+    expect(topBannerHtml).toContain('Replanejando storyboard em andamento')
+    expect(topBannerHtml).toContain('Gerando prompts sincronizados')
+    expect(topBannerHtml).toContain('67%')
+    expect(topBannerHtml).toContain('data-indeterminate="false"')
+    expect(topBannerHtml).toContain('6 de 6 referências aprovadas')
+    expect(topBannerHtml).toContain('24 de 24 cenas planejadas')
+    expect(topBannerHtml).toContain('16 de 24 prompts gerados')
+
+    const emptyDeterminateHtml = renderToStaticMarkup(
+      createElement(StudioStoryboardPlanningProgress, {
+        vm: promptsVm,
+        variant: 'empty_state',
+      }),
+    )
+    expect(emptyDeterminateHtml).toContain('67%')
+    expect(emptyDeterminateHtml).toContain('aria-valuenow="67"')
+    expect(emptyDeterminateHtml.replace(/<[^>]+>/g, '')).toContain('6 de 6 referências aprovadas')
+    expect(emptyDeterminateHtml.replace(/<[^>]+>/g, '')).toContain('24 de 24 cenas planejadas')
+    expect(emptyDeterminateHtml.replace(/<[^>]+>/g, '')).toContain('16 de 24 prompts gerados')
+
+    // 4. Todas as referências aprovadas e planejamento ocioso -> estado vazio padrão pronto para ação manual
+    const idleReadySnap = makeSnapshot({
+      storyboardScenes: [],
+      run: { ...makeSnapshot().run, productionState: 'reference_review' },
+      dependencyGraph: promptsSnap.dependencyGraph,
+      storyboardPlanning: {
+        active: false,
+        stage: 'idle',
+        stageLabel: 'Aguardando planejamento do storyboard.',
+        progressPercent: 0,
+        activeSpecialists: [],
+        startedAt: null,
+        completedAt: null,
+        errorMessage: null,
+      },
+    })
+    const idleVm = buildStoryboardPlanningViewModel(idleReadySnap, false)
+    expect(idleVm.mode).toBe('idle')
+    expect(idleVm.replaceEmptyState).toBe(false)
+    expect(idleVm.showTopBanner).toBe(false)
+
+    // Ao clicar em Planejar Storyboard (planningBusy=true), já transiciona imediatamente para estado de progresso
+    const clickedVm = buildStoryboardPlanningViewModel(idleReadySnap, true)
+    expect(clickedVm.mode).toBe('planning')
+    expect(clickedVm.currentStepId).toBe('organizing_references')
+    expect(clickedVm.indeterminate).toBe(true)
+    expect(clickedVm.percent).toBeNull()
+    expect(clickedVm.replaceEmptyState).toBe(true)
+    expect(clickedVm.showTopBanner).toBe(true)
+  })
+
+  it('classifica ocorrências na Central de Produções sem blocos vermelhos nos cards e preserva detalhes completos na gaveta de histórico', () => {
+    const baseSummary: AiStudioIpcRunSummary = {
+      run: makeSnapshot().run,
+      projectName: 'Abba, Pai',
+      projectFolderPath: 'C:\\Projetos\\AbbaPai',
+      artistName: 'Daniel de Jesus',
+      trackName: 'Abba, Pai.wav',
+      trackDurationSec: 218,
+      conceptsCount: 3,
+      scenesCount: 24,
+      assetsCount: 12,
+      consumption: {
+        flowCreditsConsumed: 0,
+        imagesGeneratedCount: 12,
+        videosGeneratedCount: 0,
+        comfyJobsCount: 0,
+        runpodUsdConsumed: 0,
+      },
+      activeApproval: null,
+      activeJobsCount: 1,
+      editorProjectId: null,
+    }
+
+    // 1. Produção limpa sem ocorrências -> nenhum indicador no card
+    const cleanOcc = resolveHubRunOccurrences(baseSummary)
+    expect(cleanOcc.totalCount).toBe(0)
+    expect(cleanOcc.cardIndicator).toBeNull()
+    expect(cleanOcc.hasRealBlocker).toBe(false)
+    expect(classifyHubRunBucket(baseSummary)).toBe('in_progress')
+
+    // 2. Falha transitória em recuperação automática -> indicador discreto "Recuperação automática", sem virar erro
+    const recoveringSummary: AiStudioIpcRunSummary = {
+      ...baseSummary,
+      diagnostics: [
+        {
+          id: 'diag-trans-1',
+          timestamp: '2026-12-01T15:00:00.000Z',
+          runId: 'run-1',
+          projectId: 'proj-1',
+          projectName: 'Abba, Pai',
+          stage: 'frames',
+          service: 'flowpilot',
+          sceneNumber: 3,
+          sceneId: 'V03',
+          jobId: 'job-t1',
+          failureDomain: 'provider_transient',
+          code: 'FLOW_SESSION_BUSY',
+          provedOrProbableCause: 'Sessão ocupada no FlowPilot.',
+          recoverable: true,
+          nextRetryAt: null,
+          automaticActionTaken: 'Reagendado automaticamente na fila.',
+          needsHumanIntervention: false,
+          recommendedHumanAction: null,
+          rawErrorExcerpt: 'FLOW_SESSION_BUSY: HTTP 409 raw stack trace',
+          occurrenceStatus: 'auto_recovering',
+        },
+      ],
+    }
+    const recoveringOcc = resolveHubRunOccurrences(recoveringSummary)
+    expect(recoveringOcc.autoRecoveringCount).toBe(1)
+    expect(recoveringOcc.hasRealBlocker).toBe(false)
+    expect(recoveringOcc.cardIndicator?.kind).toBe('auto_recovering')
+    expect(recoveringOcc.cardIndicator?.label).toBe('Recuperação automática')
+    expect(classifyHubRunBucket(recoveringSummary)).toBe('in_progress')
+
+    const recoveringPillHtml = renderToStaticMarkup(
+      createElement(StudioHubOccurrencePill, {
+        occurrences: recoveringOcc,
+        onOpen: () => {},
+      }),
+    )
+    expect(recoveringPillHtml).toContain('Recuperação automática')
+    expect(recoveringPillHtml).not.toContain('bg-danger')
+    expect(recoveringPillHtml).not.toContain('FLOW_SESSION_BUSY')
+
+    // 3. Ocorrência antiga já resolvida -> indicador neutro discreto "1 ocorrência", sem "Atenção necessária"
+    const resolvedSummary: AiStudioIpcRunSummary = {
+      ...baseSummary,
+      run: { ...baseSummary.run, productionState: 'exported' },
+      activeJobsCount: 0,
+      diagnostics: [
+        {
+          ...recoveringSummary.diagnostics![0]!,
+          id: 'diag-res-1',
+          occurrenceStatus: 'resolved',
+          resolutionNote: 'Frame inicial da cena já gerado com sucesso.',
+        },
+      ],
+    }
+    const resolvedOcc = resolveHubRunOccurrences(resolvedSummary)
+    expect(resolvedOcc.resolvedCount).toBe(1)
+    expect(resolvedOcc.hasRealBlocker).toBe(false)
+    expect(resolvedOcc.cardIndicator?.kind).toBe('resolved_history')
+    expect(resolvedOcc.cardIndicator?.label).toBe('1 ocorrência')
+    expect(classifyHubRunBucket(resolvedSummary)).toBe('completed')
+
+    // 4. Bloqueio real ativo de proteção contra custo inesperado -> aviso discreto "Atenção necessária" no card e proteção detalhada na gaveta
+    const costBlockedSummary: AiStudioIpcRunSummary = {
+      ...baseSummary,
+      run: { ...baseSummary.run, productionState: 'paused' },
+      activeJobsCount: 0,
+      diagnostics: [
+        {
+          id: 'diag-cost-1',
+          timestamp: '2026-12-01T15:10:00.000Z',
+          runId: 'run-1',
+          projectId: 'proj-1',
+          projectName: 'Abba, Pai',
+          stage: 'performances',
+          service: 'comfyui_runpod',
+          sceneNumber: null,
+          sceneId: 'V01',
+          jobId: 'job-c1',
+          failureDomain: 'provider_quota_or_auth',
+          code: 'BUDGET_LIMIT_REACHED',
+          provedOrProbableCause:
+            'Proteção de orçamento RunPod ativada: o custo projetado ultrapassa o teto USD autorizado.',
+          recoverable: true,
+          nextRetryAt: null,
+          automaticActionTaken: 'Execução de GPU pausada preventivamente antes de ultrapassar o orçamento autorizado.',
+          needsHumanIntervention: true,
+          recommendedHumanAction: 'Abra a produção para revisar ou ampliar o orçamento RunPod.',
+          rawErrorExcerpt: '[BUDGET_LIMIT_REACHED] projectedUsd=12.50 approvedMaxRunpodUsd=10.00',
+          occurrenceStatus: 'action_required',
+          isUnexpectedCostAlert: true,
+        },
+        resolvedSummary.diagnostics![0]!,
+      ],
+    }
+    const costBlockedOcc = resolveHubRunOccurrences(costBlockedSummary)
+    expect(costBlockedOcc.actionRequiredCount).toBe(1)
+    expect(costBlockedOcc.resolvedCount).toBe(1)
+    expect(costBlockedOcc.totalCount).toBe(2)
+    expect(costBlockedOcc.hasActiveCostGuard).toBe(true)
+    expect(costBlockedOcc.hasRealBlocker).toBe(true)
+    expect(costBlockedOcc.cardIndicator?.kind).toBe('action_required')
+    expect(costBlockedOcc.cardIndicator?.label).toBe('Atenção necessária')
+    expect(costBlockedOcc.cardIndicator?.secondaryLabel).toBe('Proteção de custo')
+    expect(classifyHubRunBucket(costBlockedSummary)).toBe('error')
+
+    // Card pill: discreto, sem bloco vermelho nem mensagem técnica crua
+    const cardPillHtml = renderToStaticMarkup(
+      createElement(StudioHubOccurrencePill, {
+        occurrences: costBlockedOcc,
+        onOpen: () => {},
+      }),
+    )
+    expect(cardPillHtml).toContain('Atenção necessária')
+    expect(cardPillHtml).toContain('Proteção de custo')
+    expect(cardPillHtml).not.toContain('bg-danger')
+    expect(cardPillHtml).not.toContain('text-danger')
+    expect(cardPillHtml).not.toContain('projectedUsd=12.50')
+
+    // Gaveta de histórico sob demanda: preserva todas as ocorrências, banner de custo e log técnico completo
+    const drawerHtml = renderToStaticMarkup(
+      createElement(StudioHubOccurrencesContent, {
+        item: costBlockedSummary,
+      }),
+    )
+    expect(drawerHtml).toContain('data-testid="hub-occurrences-drawer-content"')
+    expect(drawerHtml).toContain('data-testid="hub-occurrences-cost-guard-banner"')
+    expect(drawerHtml).toContain('Proteção contra custo inesperado ativa')
+    expect(drawerHtml).toContain('BUDGET_LIMIT_REACHED')
+    expect(drawerHtml).toContain('projectedUsd=12.50 approvedMaxRunpodUsd=10.00')
+    expect(drawerHtml).toContain('Frame inicial da cena já gerado com sucesso.')
+  })
+
+  it('hidrata operação ativa de Bíblia Visual e outras etapas do backend ao retornar à produção e na Central de Produções', () => {
+    const runningArtSnap = makeSnapshot({
+      visualBible: null,
+      activeOperations: [
+        {
+          operationId: 'op-art-1',
+          runId: 'run-1',
+          kind: 'art_direction',
+          status: 'running',
+          stage: 'art_direction_prompts',
+          stageLabel: 'Redigindo prompts das referências sincronizados à identidade do artista...',
+          percent: null,
+          startedAt: '2026-12-01T16:00:00.000Z',
+          updatedAt: '2026-12-01T16:00:10.000Z',
+          completedAt: null,
+          errorMessage: null,
+        },
+      ],
+      recentOperationStatuses: {
+        art_direction: {
+          operationId: 'op-art-1',
+          runId: 'run-1',
+          kind: 'art_direction',
+          status: 'running',
+          stage: 'art_direction_prompts',
+          stageLabel: 'Redigindo prompts das referências sincronizados à identidade do artista...',
+          percent: null,
+          startedAt: '2026-12-01T16:00:00.000Z',
+          updatedAt: '2026-12-01T16:00:10.000Z',
+          completedAt: null,
+          errorMessage: null,
+        },
+      },
+    })
+
+    const activeArt = findActiveOperation(runningArtSnap, 'art_direction')
+    expect(activeArt?.stage).toBe('art_direction_prompts')
+    expect(getRecentOperationStatus(runningArtSnap, 'art_direction')?.status).toBe('running')
+
+    const liveArt = translateLiveActivity(runningArtSnap)
+    expect(liveArt.isActive).toBe(true)
+    expect(liveArt.targetModule).toBe('direction')
+    expect(liveArt.headline).toContain('prompts das referências')
+
+    // Na Central de Produções, mesmo que productionState ainda esteja em concept_review, a operação ativa classifica como in_progress
+    const hubSummaryWithActiveBible: AiStudioIpcRunSummary = {
+      run: { ...makeSnapshot().run, productionState: 'concept_review' },
+      projectName: 'Abba, Pai',
+      projectFolderPath: 'C:\\Projetos\\AbbaPai',
+      artistName: 'Daniel de Jesus',
+      trackName: 'Abba, Pai.wav',
+      trackDurationSec: 218,
+      conceptsCount: 3,
+      scenesCount: 0,
+      assetsCount: 0,
+      consumption: {
+        flowCreditsConsumed: 0,
+        imagesGeneratedCount: 0,
+        videosGeneratedCount: 0,
+        comfyJobsCount: 0,
+        runpodUsdConsumed: 0,
+      },
+      activeApproval: null,
+      activeJobsCount: 1,
+      editorProjectId: null,
+      activeOperations: runningArtSnap.activeOperations,
+    }
+    expect(classifyHubRunBucket(hubSummaryWithActiveBible)).toBe('in_progress')
+  })
+
+  it('resolve estado efetivo de trava do conceito durante geração da Bíblia Visual e após derivados criados', () => {
+    // 1. Livre antes de gerar Bíblia Visual ou derivados
+    const unlockedSnap = makeSnapshot({
+      visualBible: null,
+      dependencyGraph: null,
+      storyboardScenes: [],
+      sceneAssets: [],
+      editorProject: null,
+    })
+    const unlocked = resolveEffectiveConceptLock(unlockedSnap, false)
+    expect(unlocked.mode).toBe('unlocked')
+    expect(unlocked.locked).toBe(false)
+    expect(unlocked.canSwitchNow).toBe(true)
+
+    // 2. Clique imediato em "Gerar Bíblia Visual" (localArtDirectionRunning=true) trava na hora
+    const immediateLock = resolveEffectiveConceptLock(unlockedSnap, true)
+    expect(immediateLock.mode).toBe('locked_in_progress')
+    expect(immediateLock.locked).toBe(true)
+    expect(immediateLock.canSwitchNow).toBe(false)
+    expect(immediateLock.statusLabel).toBe('Conceito travado durante a geração da Bíblia Visual')
+    expect(immediateLock.reasonMessage).toBe(CONCEPT_LOCKED_DURING_BIBLE_MESSAGE)
+
+    // 3. Após Bíblia Visual, referências e storyboard gerados -> travado por padrão exigindo confirmação forte
+    const withDependents = resolveEffectiveConceptLock(makeSnapshot(), false)
+    expect(withDependents.mode).toBe('locked_with_dependents')
+    expect(withDependents.locked).toBe(true)
+    expect(withDependents.canSwitchNow).toBe(true)
+    expect(withDependents.requiresConfirmationToSwitch).toBe(true)
+    expect(withDependents.reasonMessage).toBe(CONCEPT_SWITCH_CONFIRMATION_MESSAGE)
+    expect(withDependents.dependents.hasVisualBible).toBe(true)
+    expect(withDependents.dependents.referencesCount).toBeGreaterThan(0)
+    expect(withDependents.dependents.scenesCount).toBeGreaterThan(0)
+  })
+
+  it('mantém ordenação padrão estável por createdAt (mais antigo -> mais novo), permite outras ordenações só quando escolhidas e preserva referência dos cards inalterados', () => {
+    expect(DEFAULT_HUB_SORT_MODE).toBe('created_asc')
+    expect(HUB_SORT_OPTIONS[0]?.id).toBe('created_asc')
+    expect(HUB_SORT_OPTIONS.some((o) => (o.id as string) === 'recent')).toBe(false)
+
+    const makeHubRun = (
+      id: string,
+      projectName: string,
+      createdAt: string,
+      updatedAt: string,
+      overallPercent: number,
+      trackDurationSec: number,
+      productionState: AiStudioIpcRunSummary['run']['productionState'] = 'draft',
+    ): AiStudioIpcRunSummary => ({
+      run: {
+        ...makeSnapshot().run,
+        id,
+        projectId: `proj-${id}`,
+        createdAt,
+        updatedAt,
+        productionState,
+      },
+      projectName,
+      projectFolderPath: `C:\\Projetos\\${id}`,
+      artistName: 'Artista Teste',
+      trackName: `${projectName}.wav`,
+      trackDurationSec,
+      conceptsCount: 0,
+      scenesCount: 0,
+      assetsCount: 0,
+      consumption: {
+        flowCreditsConsumed: 0,
+        imagesGeneratedCount: 0,
+        videosGeneratedCount: 0,
+        comfyJobsCount: 0,
+        runpodUsdConsumed: 0,
+      },
+      activeApproval: null,
+      activeJobsCount: 0,
+      editorProjectId: null,
+      progress: {
+        overallPercent,
+        stageSummary: 'Em produção',
+        refsApproved: 0,
+        refsTotal: 0,
+        framesDone: 0,
+        framesTotal: 0,
+        brollDone: 0,
+        brollTotal: 0,
+        performancesDone: 0,
+        performancesTotal: 0,
+        qcApprovedCount: 0,
+        qcRejectedCount: 0,
+        qcPendingCount: 0,
+        exportStatus: 'none',
+        finalMp4Path: null,
+      },
+    })
+
+    // Projeto A mais antigo, porém com updatedAt MUITO mais recente, falha/progresso alterado
+    const runA = makeHubRun('run-a', 'Zebra (1º criado)', '2026-12-01T08:00:00.000Z', '2026-12-01T23:59:00.000Z', 95, 180, 'generating')
+    const runB = makeHubRun('run-b', 'Alfa (2º criado)', '2026-12-01T09:00:00.000Z', '2026-12-01T22:00:00.000Z', 10, 260, 'failed')
+    const runC = makeHubRun('run-c', 'Meio (3º criado)', '2026-12-01T10:00:00.000Z', '2026-12-01T10:05:00.000Z', 50, 210, 'paused')
+    const runD = makeHubRun('run-d', 'Novo (4º criado)', '2026-12-01T11:00:00.000Z', '2026-12-01T11:00:00.000Z', 0, 150, 'draft')
+
+    // Mesmo recebendo array embaralhado, padrão `created_asc` fixa A -> B -> C -> D (novos ao final, ignora updatedAt)
+    expect(sortHubRuns([runC, runA, runD, runB]).map((r) => r.run.id)).toEqual([
+      'run-a',
+      'run-b',
+      'run-c',
+      'run-d',
+    ])
+
+    // Outras ordenações só atuam quando explicitamente selecionadas
+    expect(sortHubRuns([runA, runB, runC], 'created_desc').map((r) => r.run.id)).toEqual([
+      'run-c',
+      'run-b',
+      'run-a',
+    ])
+    expect(sortHubRuns([runA, runB, runC], 'name').map((r) => r.run.id)).toEqual([
+      'run-b',
+      'run-c',
+      'run-a',
+    ])
+    expect(sortHubRuns([runA, runB, runC], 'progress').map((r) => r.run.id)).toEqual([
+      'run-a',
+      'run-c',
+      'run-b',
+    ])
+    expect(sortHubRuns([runA, runB, runC], 'duration').map((r) => r.run.id)).toEqual([
+      'run-b',
+      'run-c',
+      'run-a',
+    ])
+
+    // Persistência em localStorage com fallback seguro para created_asc (inclusive para valor legado "recent")
+    const store = new Map<string, string>()
+    const originalWindow = (globalThis as { window?: unknown }).window
+    ;(globalThis as { window?: unknown }).window = {
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          store.set(k, v)
+        },
+      },
+    }
+    try {
+      expect(loadHubSortMode()).toBe('created_asc')
+      store.set('atlas.aiStudio.hubSortMode.v1', 'recent')
+      expect(loadHubSortMode()).toBe('created_asc')
+      saveHubSortMode('name')
+      expect(loadHubSortMode()).toBe('name')
+      saveHubSortMode('created_asc')
+      expect(loadHubSortMode()).toBe('created_asc')
+    } finally {
+      ;(globalThis as { window?: unknown }).window = originalWindow
+    }
+
+    // Atualização individual por card: apenas o card modificado ganha nova referência; demais mantêm === intacto e mesma posição
+    const prevHub: AiStudioIpcHubData = {
+      runs: [runA, runB, runC],
+      musicProjects: [],
+      artists: [],
+    }
+    const nextHubRaw: AiStudioIpcHubData = {
+      runs: [
+        structuredClone(runA),
+        { ...structuredClone(runB), progress: { ...runB.progress!, overallPercent: 42 } },
+        structuredClone(runC),
+      ],
+      musicProjects: [],
+      artists: [],
+    }
+    const merged = mergeHubDataPreservingUnchangedRuns(prevHub, nextHubRaw)
+    expect(merged.runs.map((r) => r.run.id)).toEqual(['run-a', 'run-b', 'run-c'])
+    expect(merged.runs[0]).toBe(runA) // card 1 intocado -> mesma referência (sem re-render)
+    expect(merged.runs[1]).not.toBe(runB) // card 2 atualizado individualmente
+    expect(merged.runs[1]?.progress?.overallPercent).toBe(42)
+    expect(merged.runs[2]).toBe(runC) // card 3 intocado -> mesma referência (sem re-render)
+  })
+
+  it('informa atividade ativa da IA sem erro prematuro quando conceitos estão em ai_still_processing ou recovering_concepts', () => {
+    const stillProcessingSnap = makeSnapshot({
+      concepts: [],
+      run: {
+        ...makeSnapshot().run,
+        productionState: 'analyzing',
+        lastCheckpointStep: 'ai_still_processing',
+        errorMessage: null,
+      },
+      activeOperations: [
+        {
+          operationId: 'op-concepts-slow',
+          runId: 'run-1',
+          kind: 'creative_concepts',
+          status: 'running',
+          stage: 'ai_still_processing',
+          stageLabel: 'A IA continua processando os conceitos criativos — aguardando resposta completa...',
+          percent: null,
+          startedAt: '2026-12-02T05:00:00.000Z',
+          updatedAt: '2026-12-02T05:03:10.000Z',
+          completedAt: null,
+          errorMessage: null,
+        },
+      ],
+    })
+
+    const liveStill = translateLiveActivity(stillProcessingSnap)
+    expect(liveStill.isActive).toBe(true)
+    expect(liveStill.tone).toBe('active')
+    expect(liveStill.targetModule).toBe('direction')
+    expect(liveStill.headline).toMatch(/IA continua processando/i)
+    expect(liveStill.detail).toMatch(/análise musical preservada/i)
+
+    const recoveringSnap = makeSnapshot({
+      concepts: [],
+      run: {
+        ...makeSnapshot().run,
+        productionState: 'analyzing',
+        lastCheckpointStep: 'recovering_concepts',
+        errorMessage: null,
+      },
+      activeOperations: [
+        {
+          operationId: 'op-concepts-rec',
+          runId: 'run-1',
+          kind: 'creative_concepts',
+          status: 'running',
+          stage: 'recovering_concepts',
+          stageLabel: 'A resposta anterior veio parcial. Retomando a mesma sessão da IA...',
+          percent: null,
+          startedAt: '2026-12-02T05:00:00.000Z',
+          updatedAt: '2026-12-02T05:03:20.000Z',
+          completedAt: null,
+          errorMessage: null,
+        },
+      ],
+    })
+    const liveRecovering = translateLiveActivity(recoveringSnap)
+    expect(liveRecovering.isActive).toBe(true)
+    expect(liveRecovering.tone).toBe('active')
+    expect(liveRecovering.headline).toMatch(/Retomando a mesma sessão/i)
+  })
+
+  it('remove confirmação manual contábil para geração de imagem Google Flow na Central de Produção e na Visão Geral', () => {
+    const flowImgEntry1 = {
+      id: 'ledger-img-1',
+      ownerUserId: 'user-1',
+      projectId: 'proj-1',
+      runId: 'run-1',
+      approvalId: 'anchor-1',
+      requestId: 'req-img-1',
+      toolName: 'flow_generate_image',
+      sceneNumber: null,
+      referenceId: 'ref-1',
+      generatedImagesCount: 1,
+      generatedVideosCount: 0,
+      comfyJobsCount: 0,
+      providerQuotedCredits: 0,
+      metadata: undefined,
+      isMock: false,
+      reservedCredits: 0,
+      reservedUsd: 0,
+      actualCredits: null,
+      actualUsd: null,
+      status: 'uncertain_needs_reconciliation' as const,
+      providerJobId: null,
+      errorCode: 'SUBMIT_TRANSPORT_TIMEOUT',
+      reconciliationNote: null,
+      createdAt: '2026-12-02T05:00:00.000Z',
+      updatedAt: '2026-12-02T05:00:00.000Z',
+    }
+    const flowImgEntry2 = { ...flowImgEntry1, id: 'ledger-img-2', requestId: 'req-img-2', referenceId: 'ref-2' }
+    const runpodEntry = {
+      ...flowImgEntry1,
+      id: 'ledger-runpod-1',
+      requestId: 'req-runpod-1',
+      toolName: 'comfy_generate_lipsync',
+      referenceId: null,
+      sceneNumber: 3,
+      reservedUsd: 0.45,
+    }
+
+    expect(requiresManualBillingConfirmation(flowImgEntry1)).toBe(false)
+    expect(requiresManualBillingConfirmation(runpodEntry)).toBe(true)
+
+    const snapWithOnlyFlowImages = makeSnapshot({
+      costLedger: [flowImgEntry1, flowImgEntry2],
+      consumptionSummary: {
+        flowBalanceCredits: 1000,
+        flowCreditsConsumed: 0,
+        flowCreditsConfirmedAtlas: 0,
+        flowCreditsEstimatedAtlas: 0,
+        flowUnattributedBalanceDelta: 0,
+        flowOperationsWithUnknownCost: 0,
+        flowCreditsReserved: 0,
+        flowUpscaleCredits: 0,
+        imagesGeneratedCount: 2,
+        videosGeneratedCount: 0,
+        comfyJobsCount: 0,
+        regenerationsCount: 0,
+        gpuSecondsTotal: 0,
+        runpodUsdConsumed: 0,
+        runpodUsdReserved: 0,
+        uncertainJobsCount: 2,
+        legacyAuditApprovalsCount: 0,
+      },
+    })
+
+    const productionHtml = renderToStaticMarkup(
+      createElement(StudioMediaProductionModule, {
+        snapshot: snapWithOnlyFlowImages,
+        providersHealth: null,
+        onSnapshotChange: () => {},
+        onNavigateModule: () => {},
+        onNotify: () => {},
+        onRefreshProviders: async () => {},
+      }),
+    )
+    expect(productionHtml).not.toContain('Operações aguardando confirmação')
+    expect(productionHtml).not.toContain('liberar a reserva contábil')
+    expect(productionHtml).not.toContain('Não foi cobrada')
+    expect(productionHtml).not.toContain('Confirmar cobrança')
+
+    const overviewHtml = renderToStaticMarkup(
+      createElement(StudioOverviewModule, {
+        snapshot: snapWithOnlyFlowImages,
+        providersHealth: null,
+        onNavigateModule: () => {},
+        onSnapshotChange: () => {},
+        onNotify: () => {},
+        onRefreshProviders: async () => {},
+      }),
+    )
+    expect(overviewHtml).not.toContain('aguardando confirmação de status na Central de Produção')
+
+    // Operações externas não-imagem (ex.: RunPod) continuam visíveis sem incluir flow_generate_image
+    const snapWithMixed = makeSnapshot({
+      costLedger: [flowImgEntry1, runpodEntry],
+    })
+    const mixedHtml = renderToStaticMarkup(
+      createElement(StudioMediaProductionModule, {
+        snapshot: snapWithMixed,
+        providersHealth: null,
+        onSnapshotChange: () => {},
+        onNavigateModule: () => {},
+        onNotify: () => {},
+        onRefreshProviders: async () => {},
+      }),
+    )
+    expect(mixedHtml).toContain('Operações aguardando confirmação (1)')
+    expect(mixedHtml).not.toContain('Geração de imagem (Google Flow)')
   })
 })

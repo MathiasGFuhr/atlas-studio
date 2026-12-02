@@ -178,6 +178,10 @@ type FlowPilotDoctorDto = {
   connected?: boolean
   signedIn?: boolean
   profileDir?: string
+  planName?: string
+  plan?: string
+  tier?: string
+  benefits?: string[]
   message?: string
 }
 
@@ -210,6 +214,23 @@ function extractFlowProjectIdFromDto(job?: FlowPilotJobDto | null): string | nul
   const fromErr = FLOW_PROJECT_ID_IN_URL_RE.exec(job?.error?.message ?? '')?.[1]?.trim()
   if (fromErr) return fromErr
   return null
+}
+
+/** O Flow confirmou as mídias antes de o download do FlowPilot falhar ou ser interrompido. */
+function recoverGeneratedImages(job: FlowPilotJobDto): FlowRemoteAssetRef[] | undefined {
+  if (job.request?.type !== 'image' || !['failed', 'interrupted'].includes(job.status ?? '') ||
+      !job.note?.startsWith('atlas-image:')) return undefined
+  try {
+    const receipt = JSON.parse(job.note.slice('atlas-image:'.length))
+    if (typeof receipt.projectId !== 'string' || !receipt.projectId || !Array.isArray(receipt.mediaIds) ||
+        !receipt.mediaIds.length || !receipt.mediaIds.every((id: unknown) => typeof id === 'string' && id)) return undefined
+    return receipt.mediaIds.map((id: string) => ({
+      id, uri: '', mimeType: 'image/png',
+      metadata: { flowpilotJobId: job.id, mediaId: id, downloadFromProject: receipt.projectId },
+    }))
+  } catch {
+    return undefined
+  }
 }
 
 function extractStartFrameBaseName(startFrame?: string | null): string | null {
@@ -687,6 +708,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
       unmatchedRules?: string[]
       healthy?: boolean
     } | null
+    atlasConcurrency?: { maxConcurrency?: number; activeLanes?: number; gatePatched?: boolean } | null
   }> {
     const base = this.getValidatedBaseUrl()
     const controller = new AbortController()
@@ -717,6 +739,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
             unmatchedRules?: string[]
             healthy?: boolean
           } | null
+          atlasConcurrency?: { maxConcurrency?: number; activeLanes?: number; gatePatched?: boolean } | null
         })
         : null
       return {
@@ -724,6 +747,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
         version: typeof parsed?.version === 'string' ? parsed.version : null,
         compatHeader: res.headers.get('x-atlas-flowpilot-compat'),
         atlasCompat: parsed?.atlasCompat ?? null,
+        atlasConcurrency: parsed?.atlasConcurrency ?? null,
       }
     } finally {
       clearTimeout(timer)
@@ -742,6 +766,8 @@ export class FlowPilotHttpProvider implements FlowProvider {
       connected: Boolean(doc?.connected),
       signedIn: Boolean(doc?.signedIn),
       profileDir: doc?.profileDir ?? null,
+      planName: doc?.planName ?? doc?.plan ?? doc?.tier ?? null,
+      benefits: Array.isArray(doc?.benefits) ? doc.benefits.map(String) : undefined,
       message: doc?.message || (doc?.signedIn ? 'Sessão Google Flow pronta.' : 'Login Google necessário.'),
       acceptUploadRights,
       flowpilotVersion: null,
@@ -1055,7 +1081,11 @@ export class FlowPilotHttpProvider implements FlowProvider {
         return caps
       }
 
-      let health: { ok: boolean; version: string | null }
+      let health: {
+        ok: boolean
+        version: string | null
+        atlasConcurrency?: { maxConcurrency?: number; activeLanes?: number; gatePatched?: boolean } | null
+      }
       if (knownHealth && knownHealth.ok) {
         health = knownHealth
       } else {
@@ -1329,7 +1359,8 @@ export class FlowPilotHttpProvider implements FlowProvider {
         flowPilotVersion: health.version,
         flowProjects: this.cachedProjects,
         credits,
-        maxConcurrency: 1,
+        // Máximo EFETIVO informado pelo hook de concorrência do FlowPilot (1 quando desligado ou sem o hook).
+        maxConcurrency: Math.max(1, Math.floor(Number(health.atlasConcurrency?.maxConcurrency ?? 1)) || 1),
         maxReferenceImages: 10,
         maxReferenceSizeBytes: 25 * 1024 * 1024,
         supportedReferenceMimeTypes: ['image/png', 'image/jpeg', 'image/webp'],
@@ -1619,7 +1650,8 @@ export class FlowPilotHttpProvider implements FlowProvider {
       .filter((j) => Boolean(j?.id))
       .map((j) => {
         const rawStatus = (j.status ?? '').toLowerCase()
-        const status: FlowProviderJobResult['status'] =
+        const recovered = recoverGeneratedImages(j)
+        const status: FlowProviderJobResult['status'] = recovered ? 'completed' :
           rawStatus === 'queued'
             ? 'queued'
             : rawStatus === 'running' || rawStatus === 'downloading'
@@ -1630,7 +1662,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
                   ? 'cancelled'
                   : 'failed'
         const externalJobId = String(j.id)
-        const assets: FlowRemoteAssetRef[] | undefined =
+        const assets: FlowRemoteAssetRef[] | undefined = recovered ?? (
           status === 'completed' && Array.isArray(j.results) && j.results.length > 0
             ? j.results.map((r, index) => {
                 const isImg = r.type === 'image'
@@ -1659,7 +1691,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
                   },
                 }
               })
-            : undefined
+            : undefined)
         const reqTypeRaw = (j.request?.type ?? '').toLowerCase()
         const requestType: FlowProviderJobResult['requestType'] =
           reqTypeRaw === 'image' || reqTypeRaw === 'video' || reqTypeRaw === 'download'
@@ -1668,6 +1700,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
         return {
           externalJobId,
           status,
+          providerRawStatus: rawStatus || null,
           stageLabel:
             rawStatus === 'downloading'
               ? 'Baixando mídia do Flow'
@@ -1720,12 +1753,13 @@ export class FlowPilotHttpProvider implements FlowProvider {
     }
 
     if (rawStatus === 'queued') {
-      return { externalJobId, status: 'queued', stageLabel: 'Na fila do FlowPilot', ...commonMeta }
+      return { externalJobId, status: 'queued', providerRawStatus: rawStatus, stageLabel: 'Na fila do FlowPilot', ...commonMeta }
     }
     if (rawStatus === 'running' || rawStatus === 'downloading') {
       return {
         externalJobId,
         status: 'running',
+        providerRawStatus: rawStatus,
         stageLabel: rawStatus === 'downloading' ? 'Baixando mídia do Flow' : 'Gerando no Google Flow',
         ...commonMeta,
       }
@@ -1733,7 +1767,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
     if (rawStatus === 'cancelled') {
       const wasConsented = this.getConsentedBucket().activeJobIds.delete(externalJobId)
       if (wasConsented) await this.ensureSafeAcceptUploadRightsFalse()
-      return { externalJobId, status: 'cancelled', ...commonMeta }
+      return { externalJobId, status: 'cancelled', providerRawStatus: rawStatus, ...commonMeta }
     }
     if (rawStatus === 'done') {
       const wasConsented = this.getConsentedBucket().activeJobIds.delete(externalJobId)
@@ -1770,6 +1804,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
       return {
         externalJobId,
         status: 'completed',
+        providerRawStatus: rawStatus,
         assets,
         creditsUsed: typeof job.credits === 'number' ? job.credits : null,
         ...commonMeta,
@@ -1778,9 +1813,12 @@ export class FlowPilotHttpProvider implements FlowProvider {
 
     const wasConsented = this.getConsentedBucket().activeJobIds.delete(externalJobId)
     if (wasConsented) await this.ensureSafeAcceptUploadRightsFalse()
+    const recovered = recoverGeneratedImages(job)
+    if (recovered) return { externalJobId, status: 'completed', providerRawStatus: rawStatus, assets: recovered, creditsUsed: job.credits, ...commonMeta }
     return {
       externalJobId,
       status: 'failed',
+      providerRawStatus: rawStatus || null,
       errorCode: job?.error?.code ?? null,
       errorMessage: translateFlowPilotError(job?.error?.code, job?.error?.message, undefined),
       ...commonMeta,
@@ -1788,6 +1826,9 @@ export class FlowPilotHttpProvider implements FlowProvider {
   }
 
   async downloadAsset(assetRef: FlowRemoteAssetRef, destPath: string): Promise<FlowDownloadedAssetInfo> {
+    if (typeof assetRef.metadata?.downloadFromProject === 'string') {
+      return this.downloadExistingMedia(assetRef.id, assetRef.metadata.downloadFromProject, destPath, 'original')
+    }
     const base = this.getValidatedBaseUrl()
     const token = this.resolveBearerToken()
     if (!token) {

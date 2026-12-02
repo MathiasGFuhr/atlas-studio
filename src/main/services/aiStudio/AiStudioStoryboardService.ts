@@ -551,17 +551,53 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
     const startedAt = new Date().toISOString()
     const trigger = ctx.trigger ?? 'manual_ui'
 
+    const graphNodes = Object.values(ctx.dependencyGraph?.nodes ?? {})
+    const generatableRefNodes = graphNodes.filter(
+      (n) =>
+        n.nodeKind !== 'permanent_singer_identity' &&
+        n.nodeKind !== 'permanent_band_identity' &&
+        n.status !== 'permanent_registered',
+    )
+    const approvedReferencesCount = generatableRefNodes.filter((n) => n.status === 'approved').length
+    const totalReferencesCount = generatableRefNodes.length
+
+    let totalScenesCount = 0
+    let plannedScenesCount = 0
+    let totalPromptsCount = 0
+    let generatedPromptsCount = 0
+
     const emitProgress = (
       stage: StoryboardPlanningProgress['stage'],
       stageLabel: string,
       progressPercent: number,
       activeSpecialists: string[],
+      meta?: { hasReliablePercent?: boolean; realPercent?: number | null },
     ) => {
+      const hasReliablePercent = Boolean(
+        meta?.hasReliablePercent &&
+          typeof meta.realPercent === 'number' &&
+          Number.isFinite(meta.realPercent),
+      )
+      const realPercent = hasReliablePercent
+        ? Math.max(0, Math.min(100, Math.round(meta!.realPercent!)))
+        : null
       ctx.onProgress?.({
-        active: stage !== 'completed' && stage !== 'failed',
+        active:
+          stage !== 'completed' &&
+          stage !== 'failed' &&
+          stage !== 'idle' &&
+          stage !== 'waiting_references',
         stage,
         stageLabel,
         progressPercent,
+        hasReliablePercent,
+        realPercent,
+        approvedReferencesCount,
+        totalReferencesCount,
+        plannedScenesCount,
+        totalScenesCount,
+        generatedPromptsCount,
+        totalPromptsCount,
         activeSpecialists,
         startedAt,
         completedAt: stage === 'completed' || stage === 'failed' ? new Date().toISOString() : null,
@@ -570,12 +606,26 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
       })
     }
 
+    // 0. Organização das referências visuais aprovadas e inventário cinematográfico
+    emitProgress(
+      'organizing_references',
+      totalReferencesCount > 0
+        ? `Organizando ${approvedReferencesCount} de ${totalReferencesCount} referências visuais aprovadas para o storyboard...`
+        : 'Organizando referências visuais aprovadas para o storyboard...',
+      6,
+      ['Continuidade Visual', 'Direção de Arte'],
+      { hasReliablePercent: false, realPercent: null },
+    )
+
+    const inv = buildReferencesInventoryForPrompt(ctx.dependencyGraph)
+
     // 1. Análise musical & espinha dorsal temporal
     emitProgress(
       'storyboard_musical_analysis',
       'Analisando áudio master, letra alinhada, estrutura musical e janelas de sincronização...',
       12,
       ['Inteligência Musical', 'Edição Audiovisual'],
+      { hasReliablePercent: false, realPercent: null },
     )
 
     const masterDurationSec = roundTime(Math.max(0, ctx.track.duration || 0), 3)
@@ -597,6 +647,17 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
       throw new Error('Não foi possível derivar segmentos musicais válidos para o storyboard.')
     }
 
+    totalScenesCount = backbone.length
+    totalPromptsCount = backbone.length
+
+    emitProgress(
+      'dividing_scenes',
+      `Música dividida em ${backbone.length} cenas sincronizadas ao áudio master (${masterDurationSec.toFixed(1)}s).`,
+      15,
+      ['Inteligência Musical', 'Edição Audiovisual'],
+      { hasReliablePercent: false, realPercent: null },
+    )
+
     const distributionTargets = requestedDistribution
       ? computeSceneDistributionTargets(backbone.length, requestedDistribution.comfyPercent)
       : null
@@ -608,7 +669,6 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
       )
     }
 
-    const inv = buildReferencesInventoryForPrompt(ctx.dependencyGraph)
     const singerName = ctx.artistProfile?.stageName || 'Cantor Principal'
     const bandMembersSummary = (ctx.artistProfile?.bandMembers ?? [])
       .map(
@@ -659,10 +719,14 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
       const firstSeg = slice[0]!
       const lastSeg = slice[slice.length - 1]!
       const archPct = 15 + Math.round(((ab + 0.5) / totalArchBatches) * 30)
+      const hasPlannedPctBefore = plannedScenesCount > 0 && totalScenesCount > 0
+      const realPlannedPctBefore = hasPlannedPctBefore
+        ? Math.round((plannedScenesCount / totalScenesCount) * 100)
+        : null
 
       emitProgress(
         'storyboard_editorial_architecture',
-        `Especialistas planejando direção cinematográfica e continuidade (ato ${ab + 1}/${totalArchBatches} · segmentos #${firstSeg.segmentIndex}–#${lastSeg.segmentIndex} de ${backbone.length})...`,
+        `Classificando cenas vocais, instrumentais e narrativas (ato ${ab + 1}/${totalArchBatches} · segmentos #${firstSeg.segmentIndex}–#${lastSeg.segmentIndex} de ${backbone.length})...`,
         archPct,
         [
           'Direção Cinematográfica',
@@ -672,6 +736,10 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
           'Planejamento Narrativo',
           'Edição Audiovisual',
         ],
+        {
+          hasReliablePercent: hasPlannedPctBefore,
+          realPercent: realPlannedPctBefore,
+        },
       )
 
       const sliceSegmentsPayload = slice
@@ -778,7 +846,39 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
         ? (archRaw.scenes as Array<Record<string, unknown>>)
         : []
       rawPlannedList.push(...batchScenes)
+      plannedScenesCount = Math.min(
+        totalScenesCount,
+        Math.max(plannedScenesCount + slice.length, rawPlannedList.length),
+      )
+      const realPlannedPctAfter =
+        totalScenesCount > 0 ? Math.round((plannedScenesCount / totalScenesCount) * 100) : null
+      emitProgress(
+        'storyboard_editorial_architecture',
+        `${plannedScenesCount} de ${totalScenesCount} cenas classificadas (ato ${ab + 1}/${totalArchBatches})...`,
+        15 + Math.round(((ab + 1) / totalArchBatches) * 30),
+        [
+          'Direção Cinematográfica',
+          'Direção de Fotografia',
+          'Performance Musical',
+          'Continuidade Visual',
+          'Planejamento Narrativo',
+          'Edição Audiovisual',
+        ],
+        {
+          hasReliablePercent: realPlannedPctAfter != null,
+          realPercent: realPlannedPctAfter,
+        },
+      )
     }
+
+    plannedScenesCount = totalScenesCount
+    emitProgress(
+      'building_coverage',
+      `Montando cobertura completa da música (${totalScenesCount} cenas sem lacunas temporais)...`,
+      46,
+      ['Edição Audiovisual', 'Continuidade Visual'],
+      { hasReliablePercent: false, realPercent: null },
+    )
 
     const bySegIdx = new Map<number, Record<string, unknown>>()
     rawPlannedList.forEach((item, idx) => {
@@ -1008,6 +1108,9 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
     })
 
     // 3. Engenharia de Prompts em lotes controlados (Google Flow + LTX-2.5 + Veo 3) com concorrência 2 segura
+    totalScenesCount = draftScenes.length
+    plannedScenesCount = draftScenes.length
+    totalPromptsCount = draftScenes.length
     const batchSize = 8
     const totalBatches = Math.ceil(draftScenes.length / batchSize)
     let completedPromptBatches = 0
@@ -1016,11 +1119,19 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
       const startIdx = b * batchSize
       const slice = draftScenes.slice(startIdx, startIdx + batchSize)
       const pct = 48 + Math.round(((completedPromptBatches + 0.5) / totalBatches) * 38)
+      const hasPromptPctBefore = generatedPromptsCount > 0 && totalPromptsCount > 0
+      const realPromptPctBefore = hasPromptPctBefore
+        ? Math.round((generatedPromptsCount / totalPromptsCount) * 100)
+        : null
       emitProgress(
         'storyboard_prompts',
-        `Engenharia de Prompts redigindo prompts cinematográficos em inglês (lote ${b + 1}/${totalBatches} · cenas ${slice[0]!.sceneId}–${slice[slice.length - 1]!.sceneId})...`,
+        `Gerando prompts sincronizados (lote ${b + 1}/${totalBatches} · cenas ${slice[0]!.sceneId}–${slice[slice.length - 1]!.sceneId})...`,
         Math.min(86, pct),
         ['Engenharia de Prompts', 'Direção de Fotografia', 'Continuidade Visual'],
+        {
+          hasReliablePercent: hasPromptPctBefore,
+          realPercent: realPromptPctBefore,
+        },
       )
 
       const batchBrief = slice
@@ -1128,11 +1239,18 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
             ]
       }
       completedPromptBatches += 1
+      generatedPromptsCount = Math.min(totalPromptsCount, generatedPromptsCount + slice.length)
+      const realPromptPctAfter =
+        totalPromptsCount > 0 ? Math.round((generatedPromptsCount / totalPromptsCount) * 100) : null
       emitProgress(
         'storyboard_prompts',
-        `Engenharia de Prompts concluída em ${completedPromptBatches}/${totalBatches} lotes...`,
+        `${generatedPromptsCount} de ${totalPromptsCount} prompts gerados (${completedPromptBatches}/${totalBatches} lotes)...`,
         Math.min(88, 48 + Math.round((completedPromptBatches / totalBatches) * 40)),
         ['Engenharia de Prompts', 'Direção de Fotografia', 'Continuidade Visual'],
+        {
+          hasReliablePercent: realPromptPctAfter != null,
+          realPercent: realPromptPctAfter,
+        },
       )
     }
 
@@ -1145,9 +1263,10 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
     // 4. Validação determinística + reparo direcionado se houver qualquer violação bloqueante
     emitProgress(
       'storyboard_validation',
-      'Auditando cobertura temporal 100%, continuidade espacial, separação de motores e regras de prompts...',
+      'Validando continuidade visual, cobertura temporal 100%, separação de motores e consistência de prompts...',
       90,
       ['Controle de Qualidade', 'Continuidade Visual', 'Edição Audiovisual'],
+      { hasReliablePercent: false, realPercent: null },
     )
 
     let validation = validateStoryboardPlan({
@@ -1235,7 +1354,15 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
       planMusicalEditorialDecisions(draftScenes).map((dec) => [dec.sceneNumber, dec]),
     )
 
-    // 5. Persistência atômica no SQLite + artefatos isolados (0 créditos consumidos, 0 gerações disparadas)
+    // 5. Finalização: persistência atômica no SQLite + artefatos isolados (0 créditos consumidos, 0 gerações disparadas)
+    emitProgress(
+      'finalizing_storyboard',
+      `Finalizando storyboard (${draftScenes.length} cenas) e salvando artefatos da produção...`,
+      96,
+      ['Edição Audiovisual', 'Controle de Qualidade'],
+      { hasReliablePercent: false, realPercent: null },
+    )
+
     aiStudioRepository.saveStoryboardScenes({
       ownerUserId: ctx.ownerUserId,
       runId: ctx.run.id,
@@ -1295,7 +1422,10 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
 
     const estimates = computeStoryboardProductionEstimates({
       scenes: draftScenes,
-      imageModelId: ctx.run.imageModel?.trim() || 'Nano Banana Pro',
+      imageModelId:
+        ctx.run.productionConfig?.sceneImageModel?.trim() ||
+        ctx.run.imageModel?.trim() ||
+        'Nano Banana Pro',
       brollModelId: ctx.run.brollModel?.trim() || '',
       accountCapabilities: ctx.accountCapabilities ?? null,
       requestedComfyScenePercent: requestedDistribution?.comfyPercent ?? null,
@@ -1427,11 +1557,17 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
       actor: 'delegated_ai',
     })
 
+    plannedScenesCount = draftScenes.length
+    totalScenesCount = draftScenes.length
+    generatedPromptsCount = draftScenes.length
+    totalPromptsCount = draftScenes.length
+
     emitProgress(
       'completed',
       `Storyboard completo concluído: ${draftScenes.length} cenas (${estimates.vocalPerformanceCount} Cantor · ${estimates.instrumentalPerformanceCount} Banda · ${estimates.narrativeBrollCount} B-roll) cobrindo 100% da música.`,
       100,
       [],
+      { hasReliablePercent: true, realPercent: 100 },
     )
 
     return {

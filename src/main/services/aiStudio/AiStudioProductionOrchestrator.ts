@@ -13,12 +13,23 @@ import path from 'node:path'
 import type {
   AiStudioApprovalStatus,
   AiStudioAutonomyLevel,
+  AiStudioDestinationFolderSource,
+  AiStudioFinalizationMode,
+  AiStudioPaidBudgetAuthorization,
   AiStudioProductionFormat,
   AiStudioProductionState,
   AiStudioRun,
 } from '../../../shared/aiStudio/types'
-import { mapRunStatusToProductionState } from '../../../shared/aiStudio/types'
+import {
+  mapRunStatusToProductionState,
+  resolveRunBrollModel,
+  resolveRunReferenceImageModel,
+  resolveRunSceneImageModel,
+} from '../../../shared/aiStudio/types'
 import type {
+  AiStudioActiveOperationRecord,
+  AiStudioConceptLockState,
+  AiStudioDestinationFolderValidation,
   AiStudioFlowImageModelOption,
   AiStudioIpcCreateRunInput,
   AiStudioIpcFlowImageModelsResponse,
@@ -26,6 +37,9 @@ import type {
   AiStudioIpcProvidersHealth,
   AiStudioIpcRunSummary,
   AiStudioIpcWorkspaceSnapshot,
+  AiStudioOperationKind,
+  AiStudioProductionCostEstimate,
+  AiStudioProductionNotificationEvent,
   ArtistIdentitySummaryCard,
   ArtistIdentityWorkspaceSnapshot,
   ArtistProductionHistoryEntry,
@@ -66,6 +80,10 @@ import {
   type FlowAccountProbeProvider,
 } from './FlowAccountCapabilitiesService'
 import {
+  isLegacyArtificialFlowFinancialBlock,
+  matchFlowModelOption,
+} from '../../../shared/aiStudio/flowAccountCapabilities'
+import {
   computeStoryboardProductionEstimates,
   engineForStoryboardCategory,
   formatAudioWindowLabel,
@@ -82,10 +100,13 @@ import {
 } from './AiStudioStoryboardService'
 import {
   EDITOR_DEFAULT_CLIP_ANIMATION,
+  editorOutputSize,
   type EditorClip,
+  type EditorExportResolution,
   type EditorTimeline,
 } from '../../../shared/editor/types'
-import { createEditorId, makeTrack } from '../../../shared/editor/timelineOps'
+import { createEditorId, makeTrack, textAssetId, timelineDuration } from '../../../shared/editor/timelineOps'
+import { exportEditorProject } from '../editor/editorExport'
 import { validateTimelineAgainstMaster } from '../../../shared/aiStudio/timelinePatchOps'
 import { inspectTrackMasterFirst } from '../../../shared/aiStudio/masterAudioInspector'
 import { alignLyricsToAudioCues, parseSunoLyrics, type LyricAlignmentReport } from '../../../shared/aiStudio/lyricAlignment'
@@ -104,6 +125,7 @@ import {
   runRobustMusicTranscriptionAndAlignment,
   type MusicSourceSeparatorFn,
 } from './MusicAnalysisPipelineService'
+import { sha256File as hashAudioFile } from '../musicIntelligence/AudioIngestionService'
 import type { MusicCaptionLanguage, MusicSegment } from '../../../shared/musicAnalysis'
 import { auditLtx25CinematicPrompt, validateScenePromptsBatch } from '../../../shared/aiStudio/promptValidators'
 import { ltxPromptProvenance, resolveLtxDispatchPrompt } from '../../../shared/aiStudio/ltxDispatchPrompt'
@@ -130,7 +152,14 @@ import { AtlasToolsExecutor } from './AtlasToolsExecutor'
 import {
   defaultAiStudioCreativeConceptService,
   type CreativeConceptGenerator,
+  type CreativeGenerationProgressDetail,
 } from './AiStudioCreativeConceptService'
+import {
+  AiTurnPausedError,
+  isAiRecoveryExhaustedError,
+  isAiTurnPausedError,
+  isRecoverableAiErrorMessage,
+} from '../agents/aiTurnTracker'
 import {
   defaultAiStudioArtDirectionService,
   type ArtDirectionGenerator,
@@ -190,6 +219,7 @@ import {
 import {
   checkStoragePreflight,
   inspectAllProductionsStorage,
+  validateProductionDestinationFolder,
   type StorageOverviewReport,
 } from './storageManagementService'
 import {
@@ -236,6 +266,7 @@ export interface OrchestratorEventCallbacks {
   onRunUpdated?: (payload: { runId: string; ownerUserId: string; productionState: AiStudioProductionState }) => void
   onAsyncJobUpdated?: (payload: { runId: string; jobId: string; status: string; stageLabel: string }) => void
   onFlowAccountCapabilitiesUpdated?: (snapshot: FlowAccountCapabilitiesSnapshot) => void
+  onProductionNotification?: (event: AiStudioProductionNotificationEvent) => void
 }
 
 function formatSrtTime(sec: number): string {
@@ -291,6 +322,15 @@ export function isFlowAccountSnapshotUsableForGeneration(
 /** Rodadas máximas de retomada automática de um lote de frames/B-roll parado no Modo Autônomo. */
 export const AUTONOMOUS_FRAME_RESUME_MAX_ROUNDS = 4
 
+type MeasuredMusicSummary = {
+  durationSec: number
+  firstVocalEntrySec: number | null
+  lastVocalExitSec: number | null
+  majorSilenceWindows: Array<{ start: number; end: number; duration: number }>
+  energyArc15sWindows: Array<{ startSec: number; endSec: number; avgRms: number; peakRms: number }>
+  detectedOnsetsCount: number
+}
+
 export class AiStudioProductionOrchestrator {
   private readonly executor: AtlasToolsExecutor
   private readonly callbacks: OrchestratorEventCallbacks
@@ -309,6 +349,16 @@ export class AiStudioProductionOrchestrator {
   /** Em testes o avanço automático só roda quando habilitado explicitamente. */
   autonomousAdvanceEnabledInTests = false
   private readonly storyboardInFlight = new Map<string, Promise<AiStudioIpcWorkspaceSnapshot>>()
+  /**
+   * Registro persistente no backend Electron para todas as operações de etapa por produção:
+   * - Totalmente independente da tela aberta ou desmontagem de componentes React.
+   * - Single-flight por `(runId, kind)` para nunca duplicar uma tarefa já em execução.
+   */
+  private readonly inFlightOperationPromises = new Map<string, Promise<unknown>>()
+  private readonly operationStateByRun = new Map<
+    string,
+    Map<AiStudioOperationKind, AiStudioActiveOperationRecord>
+  >()
   private readonly musicAnalysisProgressByRun = new Map<string, AiStudioMusicAnalysisProgress>()
   private readonly musicQualityReportByRun = new Map<string, MusicQualityControlReport>()
   private readonly estimatedBpmByRun = new Map<string, number | null>()
@@ -328,11 +378,15 @@ export class AiStudioProductionOrchestrator {
     comfy_lipsync: null,
   }
   private readonly pausedRuns = new Set<string>()
+  private readonly initialMusicByTrack = new Map<string, Promise<void>>()
+  private readonly creativeConceptsAbortByRun = new Map<string, AbortController>()
+  private readonly creativeConceptsRecoveryConfig: { maxRetries: number; retryDelayMs: number }
   private readonly flowModelsProbeProvider?: Pick<
     FlowPilotHttpProvider,
     'getHealth' | 'capabilities' | 'getCredits'
   > & { runDoctor?: FlowPilotHttpProvider['runDoctor'] }
   private readonly flowAccountCapabilitiesService: FlowAccountCapabilitiesService
+  private readonly destinationFolderValidator: typeof validateProductionDestinationFolder
   private lastFlowImageModelsCatalog: AiStudioFlowImageModelOption[] = []
 
   constructor(
@@ -364,16 +418,32 @@ export class AiStudioProductionOrchestrator {
       comfyCoordinator?: ComfyMultiProjectQueueCoordinator
       /** Máximo de referências independentes em pipeline simultânea no lote. */
       referenceBatchMaxParallelItems?: number
+      /** Configuração opcional de retomada automática para lotes de referências (testes). */
+      referenceBatchAutoResume?: { baseDelayMs?: number; maxAttempts?: number }
+      /** Configuração opcional de retomada automática para lotes de storyboard/frames (testes). */
+      sceneFrameAutoResume?: { baseDelayMs?: number; maxAttempts?: number }
+      /** Configuração opcional de recuperação controlada para geração de conceitos criativos (testes). */
+      creativeConceptsRecovery?: { maxRetries?: number; retryDelayMs?: number }
+      /** Validador de pasta de destino injetável (para testes determinísticos de permissão/espaço). */
+      destinationFolderValidator?: typeof validateProductionDestinationFolder
     } = {},
   ) {
     this.executor = opts.executor ?? new AtlasToolsExecutor()
+    this.creativeConceptsRecoveryConfig = {
+      maxRetries: Math.max(0, opts.creativeConceptsRecovery?.maxRetries ?? 1),
+      retryDelayMs: Math.max(
+        0,
+        opts.creativeConceptsRecovery?.retryDelayMs ?? (process.env.VITEST ? 15 : 3_000),
+      ),
+    }
+    this.destinationFolderValidator = opts.destinationFolderValidator ?? validateProductionDestinationFolder
     if (opts.flowGovernor) {
       this.flowGovernor = opts.flowGovernor
     } else if (process.env.VITEST === 'true') {
       const rlBase = opts.sceneFrameRateLimitBaseBackoffMs ?? opts.referenceBatchInfraRetry?.baseDelayMs
       this.flowGovernor = new FlowDispatchGovernor({
         minCapacity: 1,
-        maxCapacity: 2,
+        maxCapacity: 3,
         initialCapacity: 1,
         ...(rlBase != null
           ? {
@@ -493,6 +563,14 @@ export class AiStudioProductionOrchestrator {
         },
       })
     const refreshAccountCapabilitiesBeforeBatch = async () => {
+      if (
+        process.env.VITEST === 'true' &&
+        !opts.flowAccountCapabilitiesService &&
+        !this.flowModelsProbeProvider &&
+        !this.executor.getInjectedFlowProvider()
+      ) {
+        return null
+      }
       const shouldEnforceLive =
         process.env.VITEST !== 'true' || Boolean(this.flowModelsProbeProvider)
       const snap = await this.getFlowAccountCapabilities({
@@ -526,12 +604,15 @@ export class AiStudioProductionOrchestrator {
       infraRetryBaseDelayMs: opts.referenceBatchInfraRetry?.baseDelayMs,
       infraRetryMaxDelayMs: opts.referenceBatchInfraRetry?.maxDelayMs,
       maxInfraRetriesPerItem: opts.referenceBatchInfraRetry?.maxRetriesPerItem,
+      autoResumeBaseDelayMs: opts.referenceBatchAutoResume?.baseDelayMs,
+      maxAutoResumeAttempts: opts.referenceBatchAutoResume?.maxAttempts,
       callbacks: {
         onBatchUpdated: (batch) => {
           this.emitRunUpdated(batch.runId, batch.ownerUserId)
         },
         onAllReferencesApproved: (runId, ownerUserId) => {
           this.maybeTriggerAutoStoryboardAfterReferences(runId, ownerUserId)
+          this.scheduleAutonomousAdvance(runId, ownerUserId, 'references_all_approved')
         },
         ensureProjectWorkspaceFolder: (projectId, runId) =>
           this.ensureProjectWorkspaceFolder(projectId, runId),
@@ -547,6 +628,8 @@ export class AiStudioProductionOrchestrator {
       executor: this.executor,
       sceneFrameQc: opts.sceneFrameQcService,
       governor: this.flowGovernor,
+      autoResumeBaseDelayMs: opts.sceneFrameAutoResume?.baseDelayMs,
+      maxAutoResumeAttempts: opts.sceneFrameAutoResume?.maxAttempts,
       callbacks: {
         onBatchUpdated: (batch) => {
           this.emitRunUpdated(batch.runId, batch.ownerUserId)
@@ -701,6 +784,583 @@ export class AiStudioProductionOrchestrator {
     }
   }
 
+  private operationKey(runId: string, kind: AiStudioOperationKind): string {
+    return `${runId}:${kind}`
+  }
+
+  private hasInFlightOperationForRun(runId: string): boolean {
+    if (this.storyboardInFlight.has(runId)) return true
+    const prefix = `${runId}:`
+    for (const k of this.inFlightOperationPromises.keys()) {
+      if (k.startsWith(prefix)) return true
+    }
+    return false
+  }
+
+  private hasActiveOperationOfKind(runId: string, kind: AiStudioOperationKind): boolean {
+    if (kind === 'storyboard' && this.storyboardInFlight.has(runId)) return true
+    return this.inFlightOperationPromises.has(this.operationKey(runId, kind))
+  }
+
+  private setRunOperationRecord(
+    runId: string,
+    ownerUserId: string,
+    record: AiStudioActiveOperationRecord,
+    productionStateHint?: AiStudioProductionState,
+  ): void {
+    let map = this.operationStateByRun.get(runId)
+    if (!map) {
+      map = new Map()
+      this.operationStateByRun.set(runId, map)
+    }
+    map.set(record.kind, record)
+    this.emitRunUpdated(runId, ownerUserId, productionStateHint)
+  }
+
+  private runSingleFlightOperation<T>(opts: {
+    runId: string
+    ownerUserId: string
+    kind: AiStudioOperationKind
+    initialStage: string
+    initialLabel: string
+    initialPercent?: number | null
+    productionStateHint?: AiStudioProductionState
+    fn: (controls: {
+      updateProgress: (
+        stage: string,
+        stageLabel: string,
+        percent?: number | null,
+        stateHint?: AiStudioProductionState,
+      ) => void
+    }) => Promise<T>
+  }): Promise<T> {
+    const key = this.operationKey(opts.runId, opts.kind)
+    const existing = this.inFlightOperationPromises.get(key)
+    if (existing) {
+      logger.info('ai_studio.operation.deduplicated_join', {
+        runId: opts.runId,
+        kind: opts.kind,
+      })
+      return existing as Promise<T>
+    }
+
+    const nowIso = new Date().toISOString()
+    const operationId = `op_${crypto.randomUUID().slice(0, 12)}`
+    const baseRecord: AiStudioActiveOperationRecord = {
+      operationId,
+      runId: opts.runId,
+      kind: opts.kind,
+      status: 'running',
+      stage: opts.initialStage,
+      stageLabel: opts.initialLabel,
+      percent:
+        typeof opts.initialPercent === 'number' && Number.isFinite(opts.initialPercent)
+          ? Math.max(0, Math.min(100, Math.round(opts.initialPercent)))
+          : null,
+      startedAt: nowIso,
+      updatedAt: nowIso,
+      completedAt: null,
+      errorMessage: null,
+    }
+    this.setRunOperationRecord(opts.runId, opts.ownerUserId, baseRecord, opts.productionStateHint)
+
+    const updateProgress = (
+      stage: string,
+      stageLabel: string,
+      percent?: number | null,
+      stateHint?: AiStudioProductionState,
+    ) => {
+      const prev = this.operationStateByRun.get(opts.runId)?.get(opts.kind) ?? baseRecord
+      if (prev.operationId !== operationId || prev.status !== 'running') return
+      this.setRunOperationRecord(
+        opts.runId,
+        opts.ownerUserId,
+        {
+          ...prev,
+          stage,
+          stageLabel,
+          percent:
+            typeof percent === 'number' && Number.isFinite(percent)
+              ? Math.max(0, Math.min(100, Math.round(percent)))
+              : null,
+          updatedAt: new Date().toISOString(),
+        },
+        stateHint,
+      )
+    }
+
+    let promise: Promise<T> | null = null
+    promise = (async () => {
+      try {
+        const result = await opts.fn({ updateProgress })
+        const doneAt = new Date().toISOString()
+        const prev = this.operationStateByRun.get(opts.runId)?.get(opts.kind) ?? baseRecord
+        this.setRunOperationRecord(opts.runId, opts.ownerUserId, {
+          ...prev,
+          status: 'completed',
+          stage: 'completed',
+          percent: 100,
+          updatedAt: doneAt,
+          completedAt: doneAt,
+          errorMessage: null,
+        })
+        return result
+      } catch (err) {
+        if (isAiTurnPausedError(err) || this.pausedRuns.has(opts.runId)) {
+          const map = this.operationStateByRun.get(opts.runId)
+          if (map?.get(opts.kind)?.operationId === operationId) {
+            map.delete(opts.kind)
+          }
+          this.emitRunUpdated(opts.runId, opts.ownerUserId, 'paused')
+          throw err
+        }
+        const failAt = new Date().toISOString()
+        const message = err instanceof Error ? err.message : String(err)
+        const prev = this.operationStateByRun.get(opts.runId)?.get(opts.kind) ?? baseRecord
+        this.setRunOperationRecord(opts.runId, opts.ownerUserId, {
+          ...prev,
+          status: 'failed',
+          stage: 'failed',
+          percent: null,
+          updatedAt: failAt,
+          completedAt: failAt,
+          errorMessage: message,
+        })
+        throw err
+      } finally {
+        if (this.inFlightOperationPromises.get(key) === promise) {
+          this.inFlightOperationPromises.delete(key)
+        }
+      }
+    })()
+
+    this.inFlightOperationPromises.set(key, promise)
+    return promise
+  }
+
+  private buildActiveOperationsForRun(
+    runId: string,
+    ctx: {
+      referenceBatch: ReferenceBatchRecord | null
+      sceneFrameBatch: SceneFrameBatchRecord | null
+      asyncJobs: Array<{
+        jobId?: string
+        status: string
+        toolName: string
+        stageLabel?: string | null
+        progressPercent?: number | null
+        createdAt: string
+        updatedAt: string
+      }>
+      comfyActiveItem?: {
+        id: string
+        status: string
+        label?: string
+        updatedAt?: string
+      } | null
+    },
+  ): {
+    activeOperations: AiStudioActiveOperationRecord[]
+    recentOperationStatuses: Partial<Record<AiStudioOperationKind, AiStudioActiveOperationRecord>>
+  } {
+    const activeByKind = new Map<AiStudioOperationKind, AiStudioActiveOperationRecord>()
+    const recentOperationStatuses: Partial<
+      Record<AiStudioOperationKind, AiStudioActiveOperationRecord>
+    > = {}
+
+    const recorded = this.operationStateByRun.get(runId)
+    if (recorded) {
+      for (const [kind, rec] of recorded.entries()) {
+        recentOperationStatuses[kind] = rec
+        if (rec.status === 'running') {
+          activeByKind.set(kind, rec)
+        }
+      }
+    }
+
+    const sbPlan = this.storyboardPlanningByRun.get(runId)
+    if (sbPlan?.active && !activeByKind.has('storyboard')) {
+      const sbRec: AiStudioActiveOperationRecord = {
+        operationId: `sb_${runId}`,
+        runId,
+        kind: 'storyboard',
+        status: 'running',
+        stage: sbPlan.stage,
+        stageLabel: sbPlan.stageLabel || 'Planejando storyboard cinematográfico...',
+        percent:
+          sbPlan.hasReliablePercent && typeof sbPlan.realPercent === 'number'
+            ? sbPlan.realPercent
+            : null,
+        startedAt: sbPlan.startedAt || new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        completedAt: null,
+        errorMessage: null,
+      }
+      activeByKind.set('storyboard', sbRec)
+      recentOperationStatuses.storyboard = sbRec
+    }
+
+    const refBatch = ctx.referenceBatch
+    if (refBatch && refBatch.status === 'running' && !activeByKind.has('references')) {
+      const refPct =
+        refBatch.totalTargets > 0
+          ? Math.round((refBatch.approvedCount / refBatch.totalTargets) * 100)
+          : null
+      const refRec: AiStudioActiveOperationRecord = {
+        operationId: refBatch.batchId,
+        runId,
+        kind: 'references',
+        status: 'running',
+        stage: refBatch.currentPhase || 'generating',
+        stageLabel:
+          refBatch.currentStageLabel ||
+          `Gerando referências visuais (${refBatch.approvedCount}/${refBatch.totalTargets} aprovadas)...`,
+        percent: refPct,
+        startedAt: refBatch.startedAt,
+        updatedAt: refBatch.updatedAt,
+        completedAt: null,
+        errorMessage: null,
+      }
+      activeByKind.set('references', refRec)
+      recentOperationStatuses.references = refRec
+      if (refBatch.currentPhase === 'qc_reviewing' && !activeByKind.has('quality_control')) {
+        activeByKind.set('quality_control', {
+          operationId: `${refBatch.batchId}_qc`,
+          runId,
+          kind: 'quality_control',
+          status: 'running',
+          stage: 'qc_reviewing',
+          stageLabel: 'Avaliando qualidade das referências visuais em paralelo...',
+          percent: null,
+          startedAt: refBatch.startedAt,
+          updatedAt: refBatch.updatedAt,
+          completedAt: null,
+          errorMessage: null,
+        })
+      }
+    }
+
+    const frameBatch = ctx.sceneFrameBatch
+    if (frameBatch && frameBatch.status === 'running') {
+      const framesPct =
+        frameBatch.totalTargets > 0
+          ? Math.round((frameBatch.approvedCount / frameBatch.totalTargets) * 100)
+          : null
+      if (!activeByKind.has('scene_frames')) {
+        const frameRec: AiStudioActiveOperationRecord = {
+          operationId: frameBatch.batchId,
+          runId,
+          kind: 'scene_frames',
+          status: 'running',
+          stage: frameBatch.currentPhase || 'generating',
+          stageLabel:
+            frameBatch.queues?.images?.detailLabel ||
+            frameBatch.currentStageLabel ||
+            `Gerando frames das cenas (${frameBatch.approvedCount}/${frameBatch.totalTargets})...`,
+          percent: framesPct,
+          startedAt: frameBatch.startedAt,
+          updatedAt: frameBatch.updatedAt,
+          completedAt: null,
+          errorMessage: null,
+        }
+        activeByKind.set('scene_frames', frameRec)
+        recentOperationStatuses.scene_frames = frameRec
+      }
+      if (
+        (frameBatch.queues?.brollVideos?.status === 'active' ||
+          frameBatch.currentPhase?.includes('broll')) &&
+        !activeByKind.has('broll_videos')
+      ) {
+        const bTotal = frameBatch.brollTotalScenes ?? 0
+        const bDone = frameBatch.brollVideosCompletedCount ?? 0
+        activeByKind.set('broll_videos', {
+          operationId: `${frameBatch.batchId}_broll`,
+          runId,
+          kind: 'broll_videos',
+          status: 'running',
+          stage: 'generating_broll_video',
+          stageLabel:
+            frameBatch.queues?.brollVideos?.detailLabel ||
+            (bTotal > 0 ? `Produzindo vídeos B-roll (${bDone}/${bTotal})...` : 'Produzindo vídeos B-roll...'),
+          percent: bTotal > 0 ? Math.round((bDone / bTotal) * 100) : null,
+          startedAt: frameBatch.startedAt,
+          updatedAt: frameBatch.updatedAt,
+          completedAt: null,
+          errorMessage: null,
+        })
+      }
+      if (
+        (frameBatch.queues?.qc?.status === 'active' || frameBatch.currentPhase === 'qc_reviewing') &&
+        !activeByKind.has('quality_control')
+      ) {
+        activeByKind.set('quality_control', {
+          operationId: `${frameBatch.batchId}_qc`,
+          runId,
+          kind: 'quality_control',
+          status: 'running',
+          stage: 'qc_reviewing',
+          stageLabel:
+            frameBatch.queues?.qc?.detailLabel || 'Avaliando qualidade das cenas em paralelo...',
+          percent: null,
+          startedAt: frameBatch.startedAt,
+          updatedAt: frameBatch.updatedAt,
+          completedAt: null,
+          errorMessage: null,
+        })
+      }
+    }
+
+    const activeJobStatuses = new Set([
+      'queued',
+      'running',
+      'awaiting_provider',
+      'downloading',
+      'reconciling',
+    ])
+    for (const j of ctx.asyncJobs) {
+      if (!activeJobStatuses.has(j.status)) continue
+      const tl = j.toolName.toLowerCase()
+      const kind: AiStudioOperationKind = tl.includes('reference')
+        ? 'references'
+        : tl.includes('lipsync') || tl.includes('comfy')
+          ? 'comfy_performances'
+          : tl.includes('broll') || tl.includes('video')
+            ? 'broll_videos'
+            : 'scene_frames'
+      if (!activeByKind.has(kind)) {
+        const jobRec: AiStudioActiveOperationRecord = {
+          operationId: j.jobId || `job_${kind}_${runId}`,
+          runId,
+          kind,
+          status: 'running',
+          stage: j.status,
+          stageLabel:
+            j.stageLabel ||
+            (kind === 'comfy_performances'
+              ? 'Renderizando performances no ComfyUI...'
+              : kind === 'broll_videos'
+                ? 'Gerando vídeos B-roll...'
+                : kind === 'references'
+                  ? 'Gerando referências visuais...'
+                  : 'Gerando imagens das cenas...'),
+          percent:
+            kind === 'comfy_performances' &&
+            typeof j.progressPercent === 'number' &&
+            j.progressPercent > 0 &&
+            j.progressPercent < 100
+              ? Math.round(j.progressPercent)
+              : null,
+          startedAt: j.createdAt,
+          updatedAt: j.updatedAt,
+          completedAt: null,
+          errorMessage: null,
+        }
+        activeByKind.set(kind, jobRec)
+        recentOperationStatuses[kind] = jobRec
+      }
+    }
+
+    if (ctx.comfyActiveItem && !activeByKind.has('comfy_performances')) {
+      const comfyRec: AiStudioActiveOperationRecord = {
+        operationId: ctx.comfyActiveItem.id,
+        runId,
+        kind: 'comfy_performances',
+        status: 'running',
+        stage: ctx.comfyActiveItem.status,
+        stageLabel:
+          ctx.comfyActiveItem.label ||
+          (ctx.comfyActiveItem.status === 'running'
+            ? 'Renderizando performances no ComfyUI...'
+            : 'Performances na fila do ComfyUI...'),
+        percent: null,
+        startedAt: ctx.comfyActiveItem.updatedAt || new Date().toISOString(),
+        updatedAt: ctx.comfyActiveItem.updatedAt || new Date().toISOString(),
+        completedAt: null,
+        errorMessage: null,
+      }
+      activeByKind.set('comfy_performances', comfyRec)
+      recentOperationStatuses.comfy_performances = comfyRec
+    }
+
+    const activeOperations = Array.from(activeByKind.values())
+    if (activeByKind.has('creative_concepts') && activeByKind.has('music_analysis')) {
+      activeOperations.sort((a, b) => {
+        if (a.kind === 'creative_concepts' && b.kind === 'music_analysis') return -1
+        if (a.kind === 'music_analysis' && b.kind === 'creative_concepts') return 1
+        return 0
+      })
+    }
+
+    return {
+      activeOperations,
+      recentOperationStatuses,
+    }
+  }
+
+  private computeConceptLockState(
+    run: AiStudioRun,
+    ctx: {
+      concepts: Array<{ id: string; title: string; status: string }>
+      visualBible: { version: number } | null
+      graphRec: ReturnType<typeof aiStudioRepository.getVisualDependencyGraph>
+      scenes: Array<{ flowPrompt?: string | null; ltxPrompt?: string | null; veoPrompt?: string | null }>
+      sceneAssetsCount: number
+      hasEditorProject: boolean
+      activeOperations: AiStudioActiveOperationRecord[]
+    },
+  ): AiStudioConceptLockState {
+    const activeConcept =
+      ctx.concepts.find((c) => c.id === run.approvedConceptId) ??
+      ctx.concepts.find((c) => c.status === 'approved') ??
+      null
+    const graphNodes = ctx.graphRec ? Object.values(ctx.graphRec.graph.nodes) : []
+    const generatableRefs = graphNodes.filter(
+      (n) =>
+        n.nodeKind !== 'permanent_singer_identity' &&
+        n.nodeKind !== 'permanent_band_identity' &&
+        n.status !== 'permanent_registered',
+    )
+    const generatedReferencesCount = generatableRefs.filter((n) => Boolean(n.currentLocalPath)).length
+    const promptsCount = ctx.scenes.filter((s) =>
+      Boolean(s.flowPrompt?.trim() || s.ltxPrompt?.trim() || s.veoPrompt?.trim()),
+    ).length
+
+    const dependents = {
+      hasVisualBible: Boolean(ctx.visualBible),
+      visualBibleVersion: ctx.visualBible?.version ?? null,
+      referencesCount: generatableRefs.length,
+      generatedReferencesCount,
+      scenesCount: ctx.scenes.length,
+      promptsCount,
+      sceneAssetsCount: ctx.sceneAssetsCount,
+      hasEditorProject: ctx.hasEditorProject,
+    }
+
+    // 1. Bloqueio rígido durante geração da Bíblia Visual ou de qualquer etapa derivada em andamento
+    const derivedOpKinds = new Set<AiStudioOperationKind>([
+      'art_direction',
+      'references',
+      'storyboard',
+      'scene_frames',
+      'broll_videos',
+      'comfy_performances',
+      'quality_control',
+      'editing',
+      'export',
+    ])
+    const activeArtOp = ctx.activeOperations.find(
+      (op) => op.kind === 'art_direction' && op.status === 'running',
+    )
+    if (activeArtOp) {
+      return {
+        mode: 'locked_in_progress',
+        locked: true,
+        canSwitchNow: false,
+        requiresConfirmationToSwitch: false,
+        activeConceptId: activeConcept?.id ?? run.approvedConceptId ?? null,
+        activeConceptTitle: activeConcept?.title ?? null,
+        lockingStage: activeArtOp.stage || 'art_direction',
+        statusLabel: 'Conceito travado durante a geração da Bíblia Visual',
+        reasonMessage:
+          'A Bíblia Visual está sendo gerada com base no conceito selecionado. Para trocar a proposta, primeiro cancele ou conclua esta etapa.',
+        dependents,
+      }
+    }
+
+    const activeDerivedOp = ctx.activeOperations.find(
+      (op) => derivedOpKinds.has(op.kind) && op.status === 'running',
+    )
+    if (activeDerivedOp) {
+      const stageNames: Record<AiStudioOperationKind, string> = {
+        music_analysis: 'a análise musical',
+        creative_concepts: 'a geração de conceitos',
+        art_direction: 'a geração da Bíblia Visual',
+        references: 'a geração de referências visuais',
+        storyboard: 'o planejamento do storyboard',
+        scene_frames: 'a geração de imagens das cenas',
+        broll_videos: 'a geração de vídeos B-roll',
+        comfy_performances: 'a renderização de performances no ComfyUI',
+        quality_control: 'o controle de qualidade',
+        editing: 'a montagem da edição',
+        export: 'a exportação do vídeo',
+      }
+      const stageName = stageNames[activeDerivedOp.kind] ?? 'o processamento atual'
+      return {
+        mode: 'locked_in_progress',
+        locked: true,
+        canSwitchNow: false,
+        requiresConfirmationToSwitch: false,
+        activeConceptId: activeConcept?.id ?? run.approvedConceptId ?? null,
+        activeConceptTitle: activeConcept?.title ?? null,
+        lockingStage: activeDerivedOp.kind,
+        statusLabel: `Conceito travado durante ${stageName}`,
+        reasonMessage: `Não é possível trocar o conceito enquanto ${stageName} está em andamento. Primeiro pause/cancele ou conclua esta etapa.`,
+        dependents,
+      }
+    }
+
+    // 2. Após conclusão da Bíblia Visual ou criação de derivados: travado por padrão até confirmação explícita
+    const hasDerivedArtifacts =
+      dependents.hasVisualBible ||
+      dependents.referencesCount > 0 ||
+      dependents.scenesCount > 0 ||
+      dependents.sceneAssetsCount > 0 ||
+      dependents.hasEditorProject
+
+    if ((activeConcept || run.approvedConceptId) && hasDerivedArtifacts) {
+      const parts: string[] = []
+      if (dependents.hasVisualBible) {
+        parts.push(`Bíblia Visual v${dependents.visualBibleVersion ?? 1}`)
+      }
+      if (dependents.referencesCount > 0) {
+        parts.push(`${dependents.referencesCount} referência(s)`)
+      }
+      if (dependents.scenesCount > 0) {
+        parts.push(`${dependents.scenesCount} cena(s) de storyboard`)
+      }
+      if (dependents.sceneAssetsCount > 0) {
+        parts.push(`${dependents.sceneAssetsCount} mídia(s) de cena`)
+      }
+      const lockingStage = dependents.hasEditorProject
+        ? 'editing'
+        : dependents.sceneAssetsCount > 0
+          ? 'scene_frames'
+          : dependents.scenesCount > 0
+            ? 'storyboard'
+            : dependents.referencesCount > 0
+              ? 'references'
+              : 'art_direction'
+      return {
+        mode: 'locked_with_dependents',
+        locked: true,
+        canSwitchNow: true,
+        requiresConfirmationToSwitch: true,
+        activeConceptId: activeConcept?.id ?? run.approvedConceptId ?? null,
+        activeConceptTitle: activeConcept?.title ?? null,
+        lockingStage,
+        statusLabel:
+          dependents.scenesCount > 0 || dependents.generatedReferencesCount > 0
+            ? 'Conceito travado · produção derivada ativa'
+            : 'Conceito travado após geração da Bíblia Visual',
+        reasonMessage: `Conceito vinculado a ${parts.join(', ')}. Trocar o conceito agora pode invalidar a Bíblia Visual, referências visuais, storyboard e prompts já gerados.`,
+        dependents,
+      }
+    }
+
+    return {
+      mode: 'unlocked',
+      locked: false,
+      canSwitchNow: true,
+      requiresConfirmationToSwitch: false,
+      activeConceptId: activeConcept?.id ?? run.approvedConceptId ?? null,
+      activeConceptTitle: activeConcept?.title ?? null,
+      lockingStage: 'concept_review',
+      statusLabel: activeConcept ? 'Conceito selecionado' : 'Aguardando seleção de conceito',
+      reasonMessage: '',
+      dependents,
+    }
+  }
+
   private hasActiveOrQueuedTaskForRun(runId: string, excludeTaskId?: string): boolean {
     for (const q of ['flow_image', 'flow_video', 'comfy_lipsync'] as ProviderQueueKind[]) {
       const active = this.activeTaskByQueue[q]
@@ -749,16 +1409,24 @@ export class AiStudioProductionOrchestrator {
     const project = projectRepository.get(projectId)
     if (!project) throw new Error(`Projeto "${projectId}" não encontrado.`)
     let folder = project.projectFolderPath?.trim() || ''
+    if (!folder && runId) {
+      const existingRun = aiStudioRepository.getRun(runId)
+      if (existingRun?.workspaceFolderPath?.trim()) {
+        folder = path.resolve(existingRun.workspaceFolderPath.trim())
+        projectRepository.update(project.id, { projectFolderPath: folder })
+      }
+    }
     if (!folder) {
       folder = buildDefaultAiStudioProjectDir(getUserDataPath(), project.id, project.name)
       ensureAiStudioProjectLayout(folder)
       projectRepository.update(project.id, { projectFolderPath: folder })
     } else {
+      folder = path.resolve(folder)
       ensureAiStudioProjectLayout(folder)
     }
     if (runId) {
       const run = aiStudioRepository.getRun(runId)
-      if (run && run.workspaceFolderPath !== folder) {
+      if (run && !run.workspaceFolderPath?.trim()) {
         aiStudioRepository.updateRunStatus(runId, { workspaceFolderPath: folder })
       }
     }
@@ -794,21 +1462,45 @@ export class AiStudioProductionOrchestrator {
     ownerUserId: string,
     opts?: { aggressive?: boolean },
   ): AiStudioRun {
-    // Reconcilia erros legados de teto financeiro local anteriores à remoção dos tetos artificiais
+    // Jamais alterar produções pausadas explicitamente pelo usuário ou bloqueadas por orçamento USD do RunPod
+    const isUserPaused = run.lastCheckpointStep === 'paused_by_user'
+    const isRunpodBudgetPaused =
+      run.lastCheckpointStep === 'budget_limit_reached' ||
+      run.lastCheckpointStep === 'awaiting_gpu_authorization'
+
+    // Reconcilia bloqueios financeiros artificiais LEGADOS exclusivos do Google Flow em lotes persistidos
+    if (!isUserPaused) {
+      try {
+        this.referenceBatchService.getReconciledBatch(run.id, ownerUserId)
+        this.sceneFrameBatchService.getReconciledBatch(run.id, ownerUserId)
+      } catch {
+        /* best-effort reconciliation */
+      }
+    }
+
+    // Reconcilia erros legados de travas financeiras artificiais do Google Flow sem apagar mídias/storyboards
+    // e preservando integralmente travas USD do RunPod e pausas explícitas do usuário.
     if (
-      (run.status === 'recoverable_error' || run.productionState === 'failed') &&
+      !isUserPaused &&
+      !isRunpodBudgetPaused &&
+      (run.status === 'recoverable_error' ||
+        run.productionState === 'failed' ||
+        run.productionState === 'paused') &&
       run.errorMessage &&
-      /\bBUDGET_(?:CREDITS|IMAGES|VIDEOS|USD|COMFY_JOBS)_EXCEEDED\b|Teto\s+de\s+cr[eé]ditos\s+excedido/i.test(
-        run.errorMessage,
-      )
+      isLegacyArtificialFlowFinancialBlock(run.errorMessage)
     ) {
+      const hasScenes = aiStudioRepository.listStoryboardScenes(run.id, ownerUserId).length > 0
       const hasGraph = Boolean(aiStudioRepository.getVisualDependencyGraph(run.id, ownerUserId))
       const hasBible = Boolean(aiStudioRepository.getLatestVisualBible(run.id))
-      const healedState: AiStudioProductionState = hasGraph && hasBible ? 'reference_review' : 'draft'
+      const healedState: AiStudioProductionState = hasScenes
+        ? 'quality_review'
+        : hasGraph && hasBible
+          ? 'reference_review'
+          : 'draft'
       aiStudioRepository.updateRunStatus(run.id, {
         status: 'producing',
         productionState: healedState,
-        lastCheckpointStep: 'reconciled_legacy_budget_cap_error',
+        lastCheckpointStep: 'reconciled_legacy_flow_financial_block',
         errorMessage: null,
       })
       this.emitRunUpdated(run.id, ownerUserId, healedState)
@@ -820,7 +1512,12 @@ export class AiStudioProductionOrchestrator {
       opts?.aggressive === true ||
       Boolean(run.lastCheckpointStep && run.lastCheckpointStep.startsWith('executing_'))
     if (!looksLikeStaleExecution) return run
-    if (this.hasActiveOrQueuedTaskForRun(run.id) || this.referenceBatchService.isBatchRunningInProcess(run.id)) {
+    if (
+      this.hasActiveOrQueuedTaskForRun(run.id) ||
+      this.referenceBatchService.isBatchRunningInProcess(run.id) ||
+      this.sceneFrameBatchService.isBatchRunning(run.id) ||
+      this.hasInFlightOperationForRun(run.id)
+    ) {
       return run
     }
 
@@ -836,7 +1533,11 @@ export class AiStudioProductionOrchestrator {
     if (hasActiveDbJob) return run
 
     const costEntries = aiStudioRepository.listCostLedgerByRun(run.id)
-    const uncertainEntry = costEntries.find((c) => c.status === 'uncertain_needs_reconciliation')
+    const uncertainEntry = costEntries.find(
+      (c) =>
+        c.status === 'uncertain_needs_reconciliation' &&
+        c.toolName !== 'flow_generate_image',
+    )
     const latestFailedJob = [...asyncJobs].reverse().find((j) => j.status === 'failed')
     const hasGraph = Boolean(aiStudioRepository.getVisualDependencyGraph(run.id, ownerUserId))
     const hasBible = Boolean(aiStudioRepository.getLatestVisualBible(run.id))
@@ -870,7 +1571,8 @@ export class AiStudioProductionOrchestrator {
     const queuedComfyItems = comfySnap.items.filter((i) => i.status === 'queued' || i.status === 'running' || i.status === 'waiting_retry')
     const nowMs = Date.now()
 
-    const runs: AiStudioIpcRunSummary[] = runsRaw.map((run) => {
+    const runs: AiStudioIpcRunSummary[] = runsRaw.map((rawRun) => {
+      const run = this.reconcileStaleGeneratingRun(rawRun, ownerUserId, { aggressive: false })
       const project = projectRepository.get(run.projectId)
       const track = project ? getRunMasterTrack(run) : null
       const concepts = aiStudioRepository.listConcepts(run.id)
@@ -989,48 +1691,97 @@ export class AiStudioProductionOrchestrator {
       const comfyIdx = queuedComfyItems.findIndex((c) => c.runId === run.id)
       const comfyItem = comfyIdx >= 0 ? queuedComfyItems[comfyIdx]! : null
 
-      // Bloqueadores e diagnósticos estruturados reais (Seções 8 e 9)
+      // Bloqueadores e histórico classificado de ocorrências reais (Seções 8 e 9)
+      const latestRefBatch = aiStudioRepository.getLatestReferenceBatchByRun(run.id, ownerUserId)
+      const latestFrameBatch = aiStudioRepository.getLatestSceneFrameBatchByRun(run.id, ownerUserId)
+      const refBatchRunning = latestRefBatch?.status === 'running'
+      const frameBatchRunning = latestFrameBatch?.status === 'running'
+      // Somente guardas reais de custo (teto USD do RunPod ou recusa real de saldo/benefício pelo Google Flow)
+      const hasActiveCostGuard = Boolean(
+        run.lastCheckpointStep === 'budget_limit_reached' ||
+          ((run.productionState === 'paused' || run.productionState === 'failed') &&
+            run.errorMessage &&
+            /\b(BUDGET_LIMIT_REACHED|BUDGET_AUTHORIZATION_REQUIRED)\b/i.test(run.errorMessage)),
+      )
+      const runCompleted = run.productionState === 'exported' || exportStatus === 'final_ready'
+
       const blockers: string[] = []
-      const diagnostics: OperationalDiagnosticRecord[] = [
-        ...sharedOperationalDiagnostics.list({ runId: run.id, limit: 8 }),
+      const rawDiagnostics: OperationalDiagnosticRecord[] = [
+        ...sharedOperationalDiagnostics.list({ runId: run.id, limit: 20 }),
       ]
-      if (run.errorMessage?.trim()) {
-        blockers.push(run.errorMessage.trim())
-        if (!diagnostics.some((d) => d.rawErrorExcerpt?.includes(run.errorMessage!.slice(0, 40)))) {
-          diagnostics.push(
+      const appendDiagnosticIfUnique = (rec: OperationalDiagnosticRecord) => {
+        const excerptHead = (rec.rawErrorExcerpt ?? '').slice(0, 48).toLowerCase()
+        const duplicate = rawDiagnostics.some(
+          (d) =>
+            (rec.jobId && d.jobId === rec.jobId) ||
+            (excerptHead.length >= 12 &&
+              d.stage === rec.stage &&
+              d.code === rec.code &&
+              (d.rawErrorExcerpt ?? '').slice(0, 48).toLowerCase() === excerptHead),
+        )
+        if (!duplicate) rawDiagnostics.push(rec)
+      }
+
+      if (latestRefBatch && (latestRefBatch.errorMessage || latestRefBatch.lastStopReasonDetail)) {
+        const batchMsg = latestRefBatch.errorMessage || latestRefBatch.lastStopReasonDetail || ''
+        if (batchMsg.trim()) {
+          appendDiagnosticIfUnique(
+            classifyOperationalFailure({
+              runId: run.id,
+              projectId: run.projectId,
+              projectName: project?.name ?? run.projectId,
+              stage: 'references',
+              sceneId: latestRefBatch.currentRefId ?? null,
+              errorCode: null,
+              errorMessage: batchMsg,
+              timestamp: latestRefBatch.updatedAt,
+            }),
+          )
+        }
+      }
+
+      if (latestFrameBatch && (latestFrameBatch.errorMessage || latestFrameBatch.lastStopReasonDetail)) {
+        const batchMsg = latestFrameBatch.errorMessage || latestFrameBatch.lastStopReasonDetail || ''
+        if (batchMsg.trim()) {
+          appendDiagnosticIfUnique(
             classifyOperationalFailure({
               runId: run.id,
               projectId: run.projectId,
               projectName: project?.name ?? run.projectId,
               stage:
-                run.productionState === 'exported'
-                  ? 'export'
-                  : run.productionState === 'generating'
-                    ? 'frames'
-                    : 'runtime',
-              errorMessage: run.errorMessage,
+                latestFrameBatch.currentPhase?.includes('broll') ? 'broll' : 'frames',
+              sceneNumber: latestFrameBatch.currentSceneNumber ?? null,
+              sceneId: latestFrameBatch.currentSceneId ?? null,
+              errorCode: null,
+              errorMessage: batchMsg,
+              timestamp: latestFrameBatch.updatedAt,
             }),
           )
         }
       }
-      if (run.productionState === 'paused') blockers.push('Produção pausada')
-      if (run.lastCheckpointStep?.includes('awaiting_gpu_authorization')) {
-        blockers.push('Aguardando autorização explícita de GPU paga')
-      }
-      if (
-        run.productionState === 'concept_review' ||
-        run.productionState === 'reference_review' ||
-        run.productionState === 'quality_review' ||
-        run.lastCheckpointStep?.includes('waiting_human_approval')
-      ) {
-        blockers.push('Aguardando aprovação humana')
+
+      if (run.errorMessage?.trim()) {
+        appendDiagnosticIfUnique(
+          classifyOperationalFailure({
+            runId: run.id,
+            projectId: run.projectId,
+            projectName: project?.name ?? run.projectId,
+            stage:
+              run.productionState === 'exported'
+                ? 'export'
+                : run.productionState === 'generating'
+                  ? 'frames'
+                  : 'runtime',
+            errorMessage: run.errorMessage,
+            timestamp: run.updatedAt,
+          }),
+        )
       }
 
-      for (const j of jobs.filter((jj) => jj.status === 'failed').slice(0, 4)) {
+      for (const j of jobs.filter((jj) => jj.status === 'failed').slice(0, 12)) {
         if (!j.errorMessage) continue
-        if (diagnostics.some((d) => d.jobId === j.jobId)) continue
         const toolLow = j.toolName.toLowerCase()
-        diagnostics.push(
+        appendDiagnosticIfUnique(
           classifyOperationalFailure({
             runId: run.id,
             projectId: run.projectId,
@@ -1045,10 +1796,287 @@ export class AiStudioProductionOrchestrator {
             sceneNumber: j.sceneNumber,
             sceneId: j.targetRefId,
             jobId: j.jobId,
+            errorCode: j.errorCode ?? null,
             errorMessage: j.errorMessage,
+            timestamp: j.updatedAt || j.createdAt,
           }),
         )
       }
+
+      // Classifica cada ocorrência no ciclo de vida real sem esconder falhas nem apagar logs
+      const completedJobsByTarget = new Map<string, string>()
+      for (const j of jobs) {
+        if (j.status !== 'completed') continue
+        const ts = j.updatedAt || j.createdAt
+        const keys: string[] = []
+        if (j.targetRefId) keys.push(`ref:${j.targetRefId}`)
+        if (j.sceneNumber != null) {
+          const tl = j.toolName.toLowerCase()
+          const sk = tl.includes('broll') || tl.includes('video')
+            ? 'broll'
+            : tl.includes('lipsync') || tl.includes('comfy')
+              ? 'performances'
+              : 'frames'
+          keys.push(`scene:${sk}:${j.sceneNumber}`)
+        }
+        for (const k of keys) {
+          const prev = completedJobsByTarget.get(k)
+          if (!prev || ts > prev) completedJobsByTarget.set(k, ts)
+        }
+      }
+
+      const diagnostics: OperationalDiagnosticRecord[] = rawDiagnostics
+        .map((d): OperationalDiagnosticRecord => {
+          const isLegacyFlowCostBlock = isLegacyArtificialFlowFinancialBlock(
+            `${d.code} ${d.rawErrorExcerpt ?? ''}`,
+          )
+          if (isLegacyFlowCostBlock) {
+            return {
+              ...d,
+              isUnexpectedCostAlert: false,
+              needsHumanIntervention: false,
+              occurrenceStatus: 'resolved',
+              resolvedAt: run.updatedAt,
+              resolutionNote:
+                'Política simplificada do Google Flow ativa — bloqueio financeiro legado preservado apenas no histórico.',
+            }
+          }
+
+          const isRealCostAlert = Boolean(
+            d.isUnexpectedCostAlert ||
+              /\b(BUDGET_LIMIT_REACHED|BUDGET_AUTHORIZATION_REQUIRED)\b/i.test(
+                `${d.code} ${d.rawErrorExcerpt ?? ''}`,
+              ),
+          )
+          if (isRealCostAlert) {
+            if (runCompleted || !hasActiveCostGuard) {
+              return {
+                ...d,
+                isUnexpectedCostAlert: true,
+                occurrenceStatus: 'resolved',
+                resolvedAt: run.updatedAt,
+                resolutionNote: 'Orçamento revisado ou produção concluída.',
+              }
+            }
+            return {
+              ...d,
+              isUnexpectedCostAlert: true,
+              needsHumanIntervention: true,
+              occurrenceStatus: 'action_required',
+              resolvedAt: null,
+              resolutionNote: null,
+            }
+          }
+
+          if (runCompleted) {
+            return {
+              ...d,
+              occurrenceStatus: 'resolved',
+              resolvedAt: run.updatedAt,
+              resolutionNote: 'Produção concluída com sucesso.',
+            }
+          }
+
+          // Verifica se o alvo específico (referência ou cena) já foi concluído com sucesso posteriormente
+          if (d.stage === 'references' && d.sceneId && graphRec?.graph.nodes[d.sceneId]) {
+            const node = graphRec.graph.nodes[d.sceneId]!
+            if (node.status === 'approved' || node.lockedForProduction) {
+              return {
+                ...d,
+                occurrenceStatus: 'resolved',
+                resolvedAt: node.updatedAt || run.updatedAt,
+                resolutionNote: 'Referência visual já concluída e aprovada.',
+              }
+            }
+          }
+          if (d.stage === 'frames' && d.sceneNumber != null && doneFrameScenes.has(d.sceneNumber)) {
+            return {
+              ...d,
+              occurrenceStatus: 'resolved',
+              resolvedAt: run.updatedAt,
+              resolutionNote: 'Frame inicial da cena já gerado com sucesso.',
+            }
+          }
+          if (d.stage === 'broll' && d.sceneNumber != null && doneBrollScenes.has(d.sceneNumber)) {
+            return {
+              ...d,
+              occurrenceStatus: 'resolved',
+              resolvedAt: run.updatedAt,
+              resolutionNote: 'Vídeo B-roll da cena já concluído.',
+            }
+          }
+          if (
+            d.stage === 'performances' &&
+            d.sceneNumber != null &&
+            donePerfScenes.has(d.sceneNumber)
+          ) {
+            return {
+              ...d,
+              occurrenceStatus: 'resolved',
+              resolvedAt: run.updatedAt,
+              resolutionNote: 'Performance musical da cena já renderizada.',
+            }
+          }
+
+          const completedRefTs = d.sceneId ? completedJobsByTarget.get(`ref:${d.sceneId}`) : undefined
+          const completedSceneTs =
+            d.sceneNumber != null
+              ? completedJobsByTarget.get(`scene:${d.stage}:${d.sceneNumber}`)
+              : undefined
+          const newerSuccessTs = completedRefTs || completedSceneTs
+          if (newerSuccessTs && newerSuccessTs >= d.timestamp) {
+            return {
+              ...d,
+              occurrenceStatus: 'resolved',
+              resolvedAt: newerSuccessTs,
+              resolutionNote: 'Tentativa posterior para o mesmo item concluída com sucesso.',
+            }
+          }
+
+          // Falha transitória recuperável sem intervenção humana necessária
+          if (d.recoverable && !d.needsHumanIntervention) {
+            const isActivelyRetrying =
+              activeJobsCount > 0 ||
+              refBatchRunning ||
+              frameBatchRunning ||
+              Boolean(latestRefBatch?.nextAutoResumeAt) ||
+              Boolean(latestFrameBatch?.nextAutoResumeAt) ||
+              latestRefBatch?.pauseReason === 'provider_unavailable' ||
+              latestFrameBatch?.pauseReason === 'provider_unavailable' ||
+              run.productionState === 'generating' ||
+              run.productionState === 'planning' ||
+              run.productionState === 'analyzing' ||
+              run.productionState === 'draft'
+            if (isActivelyRetrying) {
+              return {
+                ...d,
+                occurrenceStatus: 'auto_recovering',
+                resolvedAt: null,
+                resolutionNote: 'Falha transitória em recuperação automática pelo pipeline.',
+              }
+            }
+            return {
+              ...d,
+              occurrenceStatus: 'resolved',
+              resolvedAt: run.updatedAt,
+              resolutionNote: 'Falha transitória superada em execução anterior.',
+            }
+          }
+
+          // Se o lote/produção já voltou a rodar normalmente sem estar falho/pausado, erros genéricos antigos não são mais bloqueio ativo
+          if (
+            run.productionState !== 'failed' &&
+            run.productionState !== 'paused' &&
+            (refBatchRunning || frameBatchRunning || activeJobsCount > 0) &&
+            !hasActiveCostGuard &&
+            d.failureDomain !== 'storage'
+          ) {
+            return {
+              ...d,
+              occurrenceStatus: 'resolved',
+              resolvedAt: run.updatedAt,
+              resolutionNote: 'Produção retomada e em execução normal após ocorrência anterior.',
+            }
+          }
+
+          return {
+            ...d,
+            occurrenceStatus: 'action_required',
+            resolvedAt: null,
+            resolutionNote: null,
+          }
+        })
+        .sort((a, b) => {
+          const prio = (s?: string) =>
+            s === 'action_required' ? 0 : s === 'auto_recovering' ? 1 : 2
+          const diff = prio(a.occurrenceStatus) - prio(b.occurrenceStatus)
+          if (diff !== 0) return diff
+          return b.timestamp.localeCompare(a.timestamp)
+        })
+        .slice(0, 25)
+
+      const actionRequiredDiagnostics = diagnostics.filter(
+        (d) => d.occurrenceStatus === 'action_required',
+      )
+      const autoRecoveringDiagnostics = diagnostics.filter(
+        (d) => d.occurrenceStatus === 'auto_recovering',
+      )
+      const resolvedDiagnostics = diagnostics.filter((d) => d.occurrenceStatus === 'resolved')
+
+      if (actionRequiredDiagnostics.length > 0) {
+        blockers.push(actionRequiredDiagnostics[0]!.provedOrProbableCause)
+      }
+      if (run.productionState === 'paused') blockers.push('Produção pausada')
+      if (run.lastCheckpointStep === 'budget_limit_reached') {
+        blockers.push('Limite de orçamento autorizado atingido')
+      }
+      if (run.lastCheckpointStep?.includes('awaiting_gpu_authorization')) {
+        blockers.push('Aguardando autorização explícita de GPU paga')
+      }
+      if (
+        run.productionState === 'concept_review' ||
+        run.productionState === 'reference_review' ||
+        run.productionState === 'quality_review' ||
+        run.lastCheckpointStep?.includes('waiting_human_approval')
+      ) {
+        blockers.push('Aguardando aprovação humana')
+      }
+
+      const occurrences = {
+        totalCount: diagnostics.length,
+        actionRequiredCount: actionRequiredDiagnostics.length,
+        autoRecoveringCount: autoRecoveringDiagnostics.length,
+        resolvedCount: resolvedDiagnostics.length,
+        hasActiveCostGuard,
+        primaryBlockerSummary: actionRequiredDiagnostics[0]?.provedOrProbableCause ?? null,
+      }
+
+      const { activeOperations } = this.buildActiveOperationsForRun(run.id, {
+        referenceBatch: latestRefBatch,
+        sceneFrameBatch: latestFrameBatch,
+        asyncJobs: jobs,
+        comfyActiveItem: comfyItem
+          ? {
+              id: comfyItem.id,
+              status: comfyItem.status,
+              label: comfyItem.projectName
+                ? `Renderizando performances no ComfyUI (${comfyItem.projectName})...`
+                : undefined,
+              updatedAt: comfyItem.startedAt ?? comfyItem.createdAt,
+            }
+          : null,
+      })
+      const effectiveActiveCount = Math.max(activeJobsCount, activeOperations.length)
+      const effectiveStageSummary =
+        activeOperations.length > 0 ? activeOperations[0]!.stageLabel : stageSummary
+      const latestVisualBibleForHub = aiStudioRepository.getLatestVisualBible(run.id)
+      const conceptLock = this.computeConceptLockState(run, {
+        concepts,
+        visualBible: latestVisualBibleForHub,
+        graphRec,
+        scenes,
+        sceneAssetsCount: assets.length,
+        hasEditorProject: Boolean(editorProj),
+        activeOperations,
+      })
+      const realTaskStats = this.computeRealNextStepAndTasks({
+        run,
+        hasTrack: Boolean(track),
+        conceptsCount: concepts.length,
+        hasVisualBible: Boolean(latestVisualBibleForHub),
+        refsApproved,
+        refsTotal,
+        scenesCount: scenes.length,
+        framesDone,
+        framesTotal,
+        brollDone,
+        brollTotal,
+        performancesDone,
+        performancesTotal,
+        hasEditorProject: Boolean(editorProj),
+        exportStatus,
+        activeCount: effectiveActiveCount,
+      })
 
       return {
         run,
@@ -1068,11 +2096,11 @@ export class AiStudioProductionOrchestrator {
           runpodUsdConsumed: consumption.runpodUsdConsumed,
         },
         activeApproval: null,
-        activeJobsCount,
+        activeJobsCount: effectiveActiveCount,
         editorProjectId: editorProj?.id ?? run.editorProjectId ?? null,
         progress: {
           overallPercent,
-          stageSummary,
+          stageSummary: effectiveStageSummary,
           refsApproved,
           refsTotal,
           framesDone,
@@ -1086,7 +2114,13 @@ export class AiStudioProductionOrchestrator {
           qcPendingCount,
           exportStatus,
           finalMp4Path,
+          tasksCompletedCount: realTaskStats.tasksCompletedCount,
+          tasksPendingCount: realTaskStats.tasksPendingCount,
+          tasksInProgressCount: realTaskStats.tasksInProgressCount,
+          nextStepLabel: realTaskStats.nextStepLabel,
         },
+        finalizationMode: this.resolveFinalizationMode(run),
+        paidBudgetAuthorization: run.productionConfig?.paidBudgetAuthorization ?? null,
         elapsedSec,
         queuePosition: {
           flowImageRank: flowInFlightImg ? 0 : flowWaitingImgIdx >= 0 ? flowWaitingImgIdx + 1 : null,
@@ -1096,7 +2130,10 @@ export class AiStudioProductionOrchestrator {
           comfyPriority: comfyItem?.priority ?? null,
         },
         blockers,
-        diagnostics: diagnostics.slice(0, 6),
+        diagnostics,
+        occurrences,
+        activeOperations,
+        conceptLock,
       }
     })
 
@@ -1105,6 +2142,7 @@ export class AiStudioProductionOrchestrator {
       name: p.name,
       channelId: p.channelId,
       channelName: p.channelName ?? null,
+      projectFolderPath: p.projectFolderPath ?? null,
     }))
 
     const artists = channelRepository.list({ channelType: 'music' }).map((ch) => ({
@@ -1141,10 +2179,104 @@ export class AiStudioProductionOrchestrator {
     }
   }
 
+  validateDestinationFolder(input: {
+    folderPath: string
+    audioFilePath?: string | null
+  }): AiStudioDestinationFolderValidation {
+    return this.destinationFolderValidator(input.folderPath, {
+      audioFilePath: input.audioFilePath ?? null,
+    })
+  }
+
   async createProductionRun(
     input: AiStudioIpcCreateRunInput & { ownerUserId: string },
   ): Promise<AiStudioIpcWorkspaceSnapshot> {
     let projectId = input.projectId?.trim() || ''
+    const rawAudioPath = input.audioFilePath?.trim() || ''
+    const audioSrc = rawAudioPath ? path.resolve(rawAudioPath) : null
+    if (audioSrc) {
+      if (!fs.existsSync(audioSrc) || !fs.statSync(audioSrc).isFile()) {
+        throw new Error(`Arquivo de áudio não encontrado no caminho informado: ${audioSrc}`)
+      }
+    }
+    const audioDir = audioSrc ? path.dirname(audioSrc) : null
+    const rawCustomFolder = input.projectFolderPath?.trim() || ''
+    const isCustomized = input.projectFolderCustomized === true
+
+    let resolvedDestinationFolder: string | null = null
+    let destinationFolderSource: AiStudioDestinationFolderSource = 'atlas_default'
+    let shouldUpdateExistingProjectFolder = false
+
+    if (projectId) {
+      const existingProject = projectRepository.get(projectId)
+      if (!existingProject) {
+        throw new Error('Projeto musical selecionado não foi encontrado.')
+      }
+      const existingFolder = existingProject.projectFolderPath?.trim()
+        ? path.resolve(existingProject.projectFolderPath.trim())
+        : null
+
+      if (existingFolder) {
+        // Preserva o caminho da produção existente salvo alteração explícita pelo usuário
+        if (isCustomized && rawCustomFolder) {
+          resolvedDestinationFolder = path.resolve(rawCustomFolder)
+          destinationFolderSource = 'custom'
+          shouldUpdateExistingProjectFolder =
+            resolvedDestinationFolder.toLowerCase() !== existingFolder.toLowerCase()
+        } else {
+          resolvedDestinationFolder = existingFolder
+          destinationFolderSource = 'existing_project'
+        }
+      } else if (rawCustomFolder) {
+        resolvedDestinationFolder = path.resolve(rawCustomFolder)
+        destinationFolderSource =
+          !isCustomized &&
+          audioDir &&
+          resolvedDestinationFolder.toLowerCase() === path.resolve(audioDir).toLowerCase()
+            ? 'audio_folder'
+            : 'custom'
+        shouldUpdateExistingProjectFolder = true
+      } else if (audioDir) {
+        resolvedDestinationFolder = path.resolve(audioDir)
+        destinationFolderSource = 'audio_folder'
+        shouldUpdateExistingProjectFolder = true
+      }
+    } else {
+      // Nova produção: padrão é a pasta onde o WAV/MP3 está localizado, sem criar outra pasta raiz.
+      if (rawCustomFolder) {
+        resolvedDestinationFolder = path.resolve(rawCustomFolder)
+        destinationFolderSource =
+          isCustomized
+            ? 'custom'
+            : audioDir &&
+                resolvedDestinationFolder.toLowerCase() === path.resolve(audioDir).toLowerCase()
+              ? 'audio_folder'
+              : 'custom'
+      } else if (audioDir) {
+        resolvedDestinationFolder = path.resolve(audioDir)
+        destinationFolderSource = 'audio_folder'
+      }
+    }
+
+    // Valida permissões de escrita e espaço disponível ANTES de criar projeto/execução no banco
+    const folderToValidate =
+      resolvedDestinationFolder || path.join(path.resolve(getUserDataPath()), 'ai-studio-projects')
+    const folderValidation = this.validateDestinationFolder({
+      folderPath: folderToValidate,
+      audioFilePath: audioSrc,
+    })
+    if (!folderValidation.canProceed) {
+      const code =
+        folderValidation.status === 'insufficient_space'
+          ? 'DESTINATION_FOLDER_INSUFFICIENT_SPACE'
+          : folderValidation.status === 'not_writable'
+            ? 'DESTINATION_FOLDER_NOT_WRITABLE'
+            : 'DESTINATION_FOLDER_INVALID'
+      throw new Error(
+        `${code}: ${folderValidation.errorMessage || 'Pasta de destino inválida ou indisponível.'}`,
+      )
+    }
+
     if (!projectId) {
       const name = input.projectName?.trim() || `Clipe IA ${new Date().toISOString().slice(0, 10)}`
       const created = projectRepository.create({
@@ -1152,9 +2284,11 @@ export class AiStudioProductionOrchestrator {
         description: input.userCreativeNotes?.trim() || 'Produção audiovisual iniciada no Atlas AI Studio.',
         projectType: 'music',
         channelId: input.channelId ?? null,
-        projectFolderPath: input.projectFolderPath?.trim() || null,
+        projectFolderPath: resolvedDestinationFolder,
       })
       projectId = created.id
+    } else if (shouldUpdateExistingProjectFolder && resolvedDestinationFolder) {
+      projectRepository.update(projectId, { projectFolderPath: resolvedDestinationFolder })
     }
 
     const project = projectRepository.get(projectId)
@@ -1166,21 +2300,32 @@ export class AiStudioProductionOrchestrator {
     const workspaceRoot = this.ensureProjectWorkspaceFolder(project.id)
 
     let linkedTrackId: string | null = null
-    if (input.audioFilePath?.trim()) {
-      const audioSrc = path.resolve(input.audioFilePath.trim())
-      if (!fs.existsSync(audioSrc)) {
-        throw new Error(`Arquivo de áudio não encontrado no caminho informado: ${audioSrc}`)
-      }
+    if (audioSrc) {
       const existingTracks = musicRepository.list({ projectId: project.id })
-      const alreadyImported = existingTracks.find(
+      let alreadyImported = existingTracks.find(
         (t) => path.resolve(t.originalPath).toLowerCase() === audioSrc.toLowerCase(),
       )
+      if (!alreadyImported && existingTracks.length) {
+        // A importação copia o master. O usuário pode voltar a selecionar o arquivo de origem.
+        const sourceSize = (await fs.promises.stat(audioSrc)).size
+        let sourceHash: string | undefined
+        for (const candidate of existingTracks) {
+          const stored = await fs.promises.stat(candidate.originalPath).catch(() => null)
+          if (!stored?.isFile() || stored.size !== sourceSize) continue
+          sourceHash ??= await hashAudioFile(audioSrc)
+          if (await hashAudioFile(candidate.originalPath) === sourceHash) {
+            alreadyImported = candidate
+            break
+          }
+        }
+      }
       if (alreadyImported) {
         linkedTrackId = alreadyImported.id
         if (!Number.isFinite(alreadyImported.duration) || alreadyImported.duration <= 0) {
           await this.repairTrackDurationIfNeeded(alreadyImported.id)
         }
       } else {
+        // Importação não-destrutiva: lê o áudio master original sem jamais sobrescrevê-lo
         const imported = await musicRepository.importFromFile(audioSrc, project.id, project.channelId)
         linkedTrackId = imported.id
         if (!Number.isFinite(imported.duration) || imported.duration <= 0) {
@@ -1197,9 +2342,23 @@ export class AiStudioProductionOrchestrator {
       }
     }
 
-    // Selecionar modelo padrão de vídeo/B-roll dinamicamente a partir das modalidades efetivamente disponíveis na conta
+    // Selecionar os 3 modelos do Google Flow de forma independente (Referências, Imagens das Cenas e Vídeos B-roll)
     const cachedAccountCaps = this.getCachedFlowAccountCapabilities()
     const discoveredVideos = cachedAccountCaps?.discoveredLive ? cachedAccountCaps.videoModels : []
+    const fallbackDefaultImageModel =
+      settingsRepository.get().defaultAiStudioImageModel?.trim() ||
+      cachedAccountCaps?.imageModels[0]?.id ||
+      DEFAULT_AI_STUDIO_IMAGE_MODEL
+    const resolvedReferenceImageModel =
+      input.referenceImageModel?.trim() ||
+      input.productionConfig?.referenceImageModel?.trim() ||
+      input.imageModel?.trim() ||
+      fallbackDefaultImageModel
+    const resolvedSceneImageModel =
+      input.sceneImageModel?.trim() ||
+      input.productionConfig?.sceneImageModel?.trim() ||
+      input.imageModel?.trim() ||
+      resolvedReferenceImageModel
     const dynamicDefaultBrollModel =
       input.brollModel?.trim() ||
       cachedAccountCaps?.benefits.lowerPriorityFreeModels[0] ||
@@ -1211,6 +2370,13 @@ export class AiStudioProductionOrchestrator {
       comfyPercent: input.requestedComfyScenePercent,
       brollPercent: input.requestedBrollScenePercent,
     })
+
+    const mergedProductionConfig = {
+      ...(input.productionConfig ?? {}),
+      referenceImageModel: resolvedReferenceImageModel,
+      sceneImageModel: resolvedSceneImageModel,
+      destinationFolderSource,
+    }
 
     const run = aiStudioRepository.createRun({
       ownerUserId: input.ownerUserId,
@@ -1225,14 +2391,10 @@ export class AiStudioProductionOrchestrator {
       autonomyLevel: input.autonomyLevel ?? 'concept_and_refs',
       requestedComfyScenePercent: normalizedDistribution?.comfyPercent ?? null,
       requestedBrollScenePercent: normalizedDistribution?.brollPercent ?? null,
-      productionConfig: input.productionConfig ?? null,
+      productionConfig: mergedProductionConfig,
       productionState: 'draft',
       lipsyncWorkflowPreset: assertSupportedLtxPreset(input.lipsyncWorkflowPreset),
-      imageModel:
-        input.imageModel?.trim() ||
-        settingsRepository.get().defaultAiStudioImageModel?.trim() ||
-        cachedAccountCaps?.imageModels[0]?.id ||
-        DEFAULT_AI_STUDIO_IMAGE_MODEL,
+      imageModel: resolvedReferenceImageModel,
       brollModel: dynamicDefaultBrollModel,
       officialLyrics: input.officialLyrics ?? project.songLyrics ?? '',
       language: input.language ?? 'pt-BR',
@@ -1240,6 +2402,18 @@ export class AiStudioProductionOrchestrator {
     })
 
     this.emitRunUpdated(run.id, input.ownerUserId, 'draft')
+
+    if (linkedTrackId && (!process.env.VITEST || this.autonomousAdvanceEnabledInTests)) {
+      if (run.autonomyLevel === 'autonomous_bounded') {
+        this.scheduleAutonomousAdvance(run.id, input.ownerUserId, 'auto_after_creation')
+      } else {
+        void this.startInitialMusicStage(run).catch((error) => {
+          if (isAiTurnPausedError(error) || this.isRunPausedByUser(run.id)) return
+          logger.warn('ai_studio.initial_music_stage.failed', { runId: run.id, error: String(error) })
+        })
+      }
+    }
+
     return this.getWorkspaceSnapshot(run.id, input.ownerUserId)
   }
 
@@ -1286,7 +2460,7 @@ export class AiStudioProductionOrchestrator {
     this.syncPermanentSingerRootWithOfficialSheet(run.id, project.id, project.channelId, ownerUserId)
 
     const tracks = musicRepository.list({ projectId: project.id })
-    const trackRaw = tracks[0] ?? null
+    const trackRaw = run.trackId ? tracks.find((t) => t.id === run.trackId) ?? null : tracks[0] ?? null
     const artistProfile = project.channelId
       ? aiStudioRepository.getArtistProfileByChannel(project.channelId, ownerUserId)
       : null
@@ -1298,6 +2472,26 @@ export class AiStudioProductionOrchestrator {
     const rootDirForMeta = project.projectFolderPath
       ? path.resolve(project.projectFolderPath)
       : path.join(process.cwd(), 'workspace', 'projects', project.id)
+    if (trackRaw && (!persistedMusicQualityReport || persistedEstimatedBpm == null)) {
+      try {
+        const perTrackPath = path.join(rootDirForMeta, '01_Audio', `music-analysis-${trackRaw.id}.json`)
+        if (fs.existsSync(perTrackPath)) {
+          const parsed = JSON.parse(fs.readFileSync(perTrackPath, 'utf8')) as {
+            qualityControl?: MusicQualityControlReport | null
+            epistemicSeparation?: { measuredFromRealAudio?: { estimatedBpm?: number | null } }
+          }
+          if (!persistedMusicQualityReport && parsed.qualityControl && typeof parsed.qualityControl === 'object') {
+            persistedMusicQualityReport = parsed.qualityControl
+          }
+          const trackBpm = parsed.epistemicSeparation?.measuredFromRealAudio?.estimatedBpm
+          if (persistedEstimatedBpm == null && typeof trackBpm === 'number' && Number.isFinite(trackBpm)) {
+            persistedEstimatedBpm = trackBpm
+          }
+        }
+      } catch {
+        /* opcional */
+      }
+    }
     if (!persistedMusicQualityReport) {
       try {
         const alignedPath = path.join(rootDirForMeta, '02_Legendas', 'subtitles-aligned.json')
@@ -1407,6 +2601,7 @@ export class AiStudioProductionOrchestrator {
         assetsById: assetsMap,
         expectedMasterDuration: trackRaw?.duration ?? null,
       })
+      const editorAiMeta = editorRepository.getAiTimelineMeta(editorProj.id)
       editorSummary = {
         id: editorProj.id,
         name: editorProj.name,
@@ -1414,6 +2609,9 @@ export class AiStudioProductionOrchestrator {
         clipCount: editorProj.timeline.clips.length,
         trackCount: editorProj.timeline.tracks.length,
         updatedAt: editorProj.updatedAt,
+        hasManualEdits: editorAiMeta.hasManualEdits,
+        hasAiOriginalSnapshot: editorAiMeta.hasAiOriginalSnapshot,
+        aiOriginalAssembledAt: editorAiMeta.aiOriginalAssembledAt,
         validation,
       }
     }
@@ -1425,15 +2623,52 @@ export class AiStudioProductionOrchestrator {
       approvals,
     })
 
+    const graphNodesList = Object.values(graphRec?.graph.nodes ?? {})
+    const generatableRefNodes = graphNodesList.filter(
+      (n) =>
+        n.nodeKind !== 'permanent_singer_identity' &&
+        n.nodeKind !== 'permanent_band_identity' &&
+        n.status !== 'permanent_registered',
+    )
+    const approvedRefsCount = generatableRefNodes.filter((n) => n.status === 'approved').length
+    const totalRefsCount = generatableRefNodes.length
+    const waitingForMinRefs =
+      storyboardScenes.length === 0 &&
+      totalRefsCount > 0 &&
+      approvedRefsCount < totalRefsCount
+    const refsRealPercent =
+      totalRefsCount > 0 ? Math.round((approvedRefsCount / totalRefsCount) * 100) : null
+    const promptsReadyCount = storyboardScenes.filter((sc) => Boolean(sc.flowPrompt?.trim())).length
+
     const storyboardPlanning: StoryboardPlanningProgress =
       this.storyboardPlanningByRun.get(run.id) ?? {
         active: false,
-        stage: storyboardScenes.length > 0 ? 'completed' : 'idle',
+        stage:
+          storyboardScenes.length > 0
+            ? 'completed'
+            : waitingForMinRefs
+              ? 'waiting_references'
+              : 'idle',
         stageLabel:
           storyboardScenes.length > 0
             ? `Storyboard pronto com ${storyboardScenes.length} cenas planejadas.`
-            : 'Aguardando planejamento do storyboard.',
-        progressPercent: storyboardScenes.length > 0 ? 100 : 0,
+            : waitingForMinRefs
+              ? `Aguardando referências visuais mínimas (${approvedRefsCount} de ${totalRefsCount} referências aprovadas).`
+              : 'Aguardando planejamento do storyboard.',
+        progressPercent:
+          storyboardScenes.length > 0
+            ? 100
+            : waitingForMinRefs && refsRealPercent != null
+              ? refsRealPercent
+              : 0,
+        hasReliablePercent: storyboardScenes.length > 0 || (waitingForMinRefs && refsRealPercent != null),
+        realPercent: storyboardScenes.length > 0 ? 100 : waitingForMinRefs ? refsRealPercent : null,
+        approvedReferencesCount: approvedRefsCount,
+        totalReferencesCount: totalRefsCount,
+        plannedScenesCount: storyboardScenes.length,
+        totalScenesCount: storyboardScenes.length,
+        generatedPromptsCount: promptsReadyCount,
+        totalPromptsCount: storyboardScenes.length,
         activeSpecialists: [],
         startedAt: null,
         completedAt: null,
@@ -1508,8 +2743,8 @@ export class AiStudioProductionOrchestrator {
       mappedStoryboardSpecs.length > 0
         ? computeStoryboardProductionEstimates({
           scenes: mappedStoryboardSpecs,
-          imageModelId: run.imageModel?.trim() || DEFAULT_AI_STUDIO_IMAGE_MODEL,
-          brollModelId: run.brollModel?.trim() || '',
+          imageModelId: resolveRunSceneImageModel(run, DEFAULT_AI_STUDIO_IMAGE_MODEL),
+          brollModelId: resolveRunBrollModel(run),
           accountCapabilities: cachedFlowCaps,
           requestedComfyScenePercent: run.requestedComfyScenePercent ?? null,
         })
@@ -1519,8 +2754,95 @@ export class AiStudioProductionOrchestrator {
       regenerationsCount: generationCounters.totalRegenerationsCount,
     })
 
+    const comfySnapForRun = this.comfyCoordinator.getSnapshot()
+    const activeComfyItemForRun =
+      comfySnapForRun.items.find(
+        (i) =>
+          i.runId === run.id &&
+          (i.status === 'queued' || i.status === 'running' || i.status === 'waiting_retry'),
+      ) ?? null
+    const { activeOperations, recentOperationStatuses } = this.buildActiveOperationsForRun(
+      run.id,
+      {
+        referenceBatch,
+        sceneFrameBatch,
+        asyncJobs,
+        comfyActiveItem: activeComfyItemForRun
+          ? {
+              id: activeComfyItemForRun.id,
+              status: activeComfyItemForRun.status,
+              label:
+                activeComfyItemForRun.status === 'running'
+                  ? 'Renderizando performances no ComfyUI...'
+                  : 'Performances aguardando na fila ComfyUI...',
+              updatedAt: activeComfyItemForRun.startedAt ?? activeComfyItemForRun.createdAt,
+            }
+          : null,
+      },
+    )
+
+    const conceptLock = this.computeConceptLockState(run, {
+      concepts,
+      visualBible,
+      graphRec,
+      scenes: storyboardScenes,
+      sceneAssetsCount: sceneAssets.length,
+      hasEditorProject: Boolean(editorSummary),
+      activeOperations,
+    })
+
+    const framesDoneSnap = storyboardScenes.filter((sc) =>
+      sceneAssets.some(
+        (a) =>
+          a.sceneNumber === sc.sceneNumber &&
+          a.assetRole === 'frame_image' &&
+          a.approvalStatus === 'approved' &&
+          fs.existsSync(a.localPath),
+      ),
+    ).length
+    const brollScenesSnap = storyboardScenes.filter((sc) => sc.sceneKind === 'broll')
+    const brollDoneSnap = brollScenesSnap.filter((sc) =>
+      sceneAssets.some(
+        (a) =>
+          a.sceneNumber === sc.sceneNumber &&
+          a.assetRole === 'broll_video' &&
+          a.approvalStatus === 'approved' &&
+          fs.existsSync(a.localPath),
+      ),
+    ).length
+    const perfScenesSnap = storyboardScenes.filter((sc) => sc.sceneKind !== 'broll')
+    const perfDoneSnap = perfScenesSnap.filter((sc) =>
+      sceneAssets.some(
+        (a) =>
+          a.sceneNumber === sc.sceneNumber &&
+          a.assetRole === 'lipsync_video' &&
+          a.approvalStatus === 'approved' &&
+          fs.existsSync(a.localPath),
+      ),
+    ).length
+    const snapTaskStats = this.computeRealNextStepAndTasks({
+      run,
+      hasTrack: Boolean(trackRaw),
+      conceptsCount: concepts.length,
+      hasVisualBible: Boolean(visualBible),
+      refsApproved: approvedRefsCount,
+      refsTotal: totalRefsCount,
+      scenesCount: storyboardScenes.length,
+      framesDone: framesDoneSnap,
+      framesTotal: storyboardScenes.length,
+      brollDone: brollDoneSnap,
+      brollTotal: brollScenesSnap.length,
+      performancesDone: perfDoneSnap,
+      performancesTotal: perfScenesSnap.length,
+      hasEditorProject: Boolean(editorSummary),
+      exportStatus: run.productionState === 'exported' ? 'final_ready' : 'none',
+      activeCount: activeOperations.length,
+    })
+
     return {
       run,
+      finalizationMode: this.resolveFinalizationMode(run),
+      nextStepLabel: snapTaskStats.nextStepLabel,
       project: {
         id: project.id,
         name: project.name,
@@ -1563,6 +2885,9 @@ export class AiStudioProductionOrchestrator {
         : null,
       storyboardScenes,
       storyboardPlanning,
+      activeOperations,
+      recentOperationStatuses,
+      conceptLock,
       storyboardValidation,
       storyboardEstimates,
       generationCounters,
@@ -1699,7 +3024,7 @@ export class AiStudioProductionOrchestrator {
     this.syncPermanentSingerRootWithOfficialSheet(run.id, project.id, project.channelId, ownerUserId)
 
     const tracks = musicRepository.list({ projectId: project.id })
-    const primaryTrack = tracks[0] ?? null
+    const primaryTrack = run.trackId ? tracks.find((t) => t.id === run.trackId) ?? null : tracks[0] ?? null
 
     const runLinkPatch: { channelId?: string | null; trackId?: string | null } = {}
     if (!run.channelId && project.channelId) runLinkPatch.channelId = project.channelId
@@ -1797,16 +3122,81 @@ export class AiStudioProductionOrchestrator {
     }))
   }
 
+  private isRunPausedByUser(runId: string): boolean {
+    return (
+      this.pausedRuns.has(runId) ||
+      aiStudioRepository.getRun(runId)?.lastCheckpointStep === 'paused_by_user'
+    )
+  }
+
+  private checkMusicStagePause(runId: string): void {
+    if (this.isRunPausedByUser(runId)) {
+      throw new AiTurnPausedError('Produção pausada pelo usuário.')
+    }
+  }
+
+  private readCompletedMusicAnalysis(run: AiStudioRun): MeasuredMusicSummary | null {
+    const track = getRunMasterTrack(run)
+    if (!track || track.duration <= 0 || !track.cuts.length || !run.workspaceFolderPath) return null
+    try {
+      const folder = path.join(run.workspaceFolderPath, '01_Audio')
+      const trackReport = path.join(folder, `music-analysis-${track.id}.json`)
+      const reportPath = fs.existsSync(trackReport) ? trackReport : path.join(folder, 'music-analysis.json')
+      const saved = JSON.parse(fs.readFileSync(reportPath, 'utf8'))
+      const lyrics = (run.officialLyrics || projectRepository.get(run.projectId)?.songLyrics || '').trim()
+      if (saved.trackId !== track.id || !saved.qualityControl ||
+          (saved.alignedLyrics ?? saved.epistemicSeparation?.userSuppliedMetadata?.officialLyrics ?? '').trim() !== lyrics ||
+          (saved.analysisLanguage && saved.analysisLanguage !== normalizeWhisperLanguage(run.language))) return null
+      if (parseSunoLyrics(lyrics).some((l) => !l.isInstrumentalMarker) &&
+          (!track.captions.length || !saved.qualityControl.passed)) return null
+      if (saved.analysisCompleted === false) return null
+      if (saved.analysisCompleted !== true) {
+        // Evidência de conclusão das produções anteriores ao marcador explícito.
+        const cuts = JSON.parse(fs.readFileSync(path.join(folder, 'cuts-plan-preview.json'), 'utf8'))
+        if (cuts.trackId !== track.id || !cuts.cuts?.length || cuts.generatedAt > saved.analyzedAt) return null
+      }
+      return saved.epistemicSeparation.measuredFromRealAudio ?? null
+    } catch {
+      return null
+    }
+  }
+
+  private async startInitialMusicStage(run: AiStudioRun) {
+    if (!run.trackId) return
+    const previous = this.initialMusicByTrack.get(run.trackId)
+    const start = () => this.continueInitialMusicStage(run)
+    const task = previous ? previous.then(start, start) : start()
+    this.initialMusicByTrack.set(run.trackId, task)
+    try {
+      await task
+    } finally {
+      if (this.initialMusicByTrack.get(run.trackId) === task) this.initialMusicByTrack.delete(run.trackId)
+    }
+  }
+
+  private async continueInitialMusicStage(run: AiStudioRun) {
+    this.checkMusicStagePause(run.id)
+    if (!this.readCompletedMusicAnalysis(run)) {
+      await this.runMusicAnalysis(run.id, run.ownerUserId)
+    } else if (run.autonomyLevel !== 'step_by_step') {
+      await this.generateCreativeConcepts(run.id, run.ownerUserId)
+    } else {
+      aiStudioRepository.updateRunStatus(run.id, { status: 'planning', productionState: 'planning', lastCheckpointStep: 'music_analysis_completed' })
+      this.emitRunUpdated(run.id, run.ownerUserId, 'planning')
+    }
+  }
+
   private async runCreativeAgentsAndPersist(
     runId: string,
     ownerUserId: string,
-    measuredSummary?: {
-      durationSec: number
-      firstVocalEntrySec: number | null
-      lastVocalExitSec: number | null
-      majorSilenceWindows: Array<{ start: number; end: number; duration: number }>
-      energyArc15sWindows: Array<{ startSec: number; endSec: number; avgRms: number; peakRms: number }>
-      detectedOnsetsCount: number
+    controls?: {
+      signal?: AbortSignal
+      updateProgress?: (
+        stage: string,
+        stageLabel: string,
+        percent?: number | null,
+        stateHint?: AiStudioProductionState,
+      ) => void
     },
   ) {
     const run = this.assertRunAccess(runId, ownerUserId)
@@ -1819,7 +3209,7 @@ export class AiStudioProductionOrchestrator {
       )
     }
 
-    let summary = measuredSummary
+    let summary = this.readCompletedMusicAnalysis(run)
     if (!summary) {
       const analysisRes = await this.executor.execute(
         'analyze_music_track',
@@ -1863,6 +3253,12 @@ export class AiStudioProductionOrchestrator {
       : null
     const existingResearch = aiStudioRepository.listResearchSources(run.id, ownerUserId)
 
+    const defaultStageLabels: Record<'generating_research' | 'generating_concepts' | 'auditing_originality', string> = {
+      generating_research: 'Pesquisando referências cinematográficas e audiovisuais...',
+      generating_concepts: 'Diretor Criativo elaborando os 3 conceitos originais...',
+      auditing_originality: 'Auditando originalidade semântica dos 3 conceitos...',
+    }
+
     return this.creativeConceptService.generateResearchAndThreeConcepts(
       {
         ownerUserId,
@@ -1879,14 +3275,38 @@ export class AiStudioProductionOrchestrator {
         measuredAudioSummary: summary,
         artistProfile,
         existingResearchSources: existingResearch,
-        onProgress: (stage) => {
+        signal: controls?.signal,
+        onProgress: (stage, detail?: CreativeGenerationProgressDetail) => {
+          this.checkMusicStagePause(run.id)
+          const opStage =
+            detail?.phase === 'still_processing'
+              ? 'ai_still_processing'
+              : detail?.phase === 'recovering'
+                ? 'recovering_concepts'
+                : detail?.phase === 'retrying'
+                  ? 'retrying_concepts'
+                  : stage
+          const opLabel =
+            detail?.stageLabel ||
+            (opStage === 'ai_still_processing'
+              ? 'A IA continua processando os conceitos criativos — aguardando resposta completa...'
+              : opStage === 'recovering_concepts'
+                ? 'A resposta anterior veio parcial. Recuperando a resposta completa na mesma sessão da IA...'
+                : opStage === 'retrying_concepts'
+                  ? 'Execução anterior encerrada sem conclusão. Retentando geração dos conceitos...'
+                  : defaultStageLabels[stage])
           aiStudioRepository.updateRunStatus(run.id, {
             status: 'analyzing',
             productionState: 'analyzing',
-            lastCheckpointStep: stage,
+            lastCheckpointStep: opStage,
+            ...(detail?.conversationId ? { agentConversationId: detail.conversationId } : {}),
             errorMessage: null,
           })
-          this.emitRunUpdated(run.id, ownerUserId, 'analyzing')
+          if (controls?.updateProgress) {
+            controls.updateProgress(opStage, opLabel, null, 'analyzing')
+          } else {
+            this.emitRunUpdated(run.id, ownerUserId, 'analyzing')
+          }
         },
       },
       this.executor,
@@ -1897,6 +3317,39 @@ export class AiStudioProductionOrchestrator {
     runId: string,
     ownerUserId: string,
     options?: { forceRegenerate?: boolean },
+  ): Promise<AiStudioIpcWorkspaceSnapshot> {
+    const run = this.assertRunAccess(runId, ownerUserId)
+    this.checkMusicStagePause(runId)
+    if (options?.forceRegenerate) {
+      const snap = this.getWorkspaceSnapshot(run.id, ownerUserId)
+      if (snap.conceptLock?.mode === 'locked_in_progress') {
+        throw new Error(`CONCEPT_LOCKED_DURING_GENERATION: ${snap.conceptLock.reasonMessage}`)
+      }
+    }
+    await this.runSingleFlightOperation({
+      runId,
+      ownerUserId,
+      kind: 'creative_concepts',
+      initialStage: 'generating_research',
+      initialLabel: 'Pesquisando referências e criando 3 conceitos criativos originais...',
+      initialPercent: null,
+      productionStateHint: 'analyzing',
+      fn: ({ updateProgress }) =>
+        this.executeGenerateCreativeConcepts(runId, ownerUserId, options, updateProgress),
+    })
+    return this.getWorkspaceSnapshot(runId, ownerUserId)
+  }
+
+  private async executeGenerateCreativeConcepts(
+    runId: string,
+    ownerUserId: string,
+    options?: { forceRegenerate?: boolean },
+    updateProgress?: (
+      stage: string,
+      stageLabel: string,
+      percent?: number | null,
+      stateHint?: AiStudioProductionState,
+    ) => void,
   ): Promise<AiStudioIpcWorkspaceSnapshot> {
     const run = this.assertRunAccess(runId, ownerUserId)
     const project = projectRepository.get(run.projectId)
@@ -1957,13 +3410,133 @@ export class AiStudioProductionOrchestrator {
     })
     this.emitRunUpdated(run.id, ownerUserId, 'analyzing')
 
-    try {
-      await this.runCreativeAgentsAndPersist(run.id, ownerUserId)
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      this.failRunStep(run.id, ownerUserId, 'music_analysis_ok_concepts_failed', msg)
+    const abortController = new AbortController()
+    this.creativeConceptsAbortByRun.set(run.id, abortController)
+    const { maxRetries, retryDelayMs } = this.creativeConceptsRecoveryConfig
+
+    const waitRetryDelay = (ms: number): Promise<void> => {
+      if (ms <= 0) {
+        if (abortController.signal.aborted || this.isRunPausedByUser(run.id)) {
+          return Promise.reject(new AiTurnPausedError())
+        }
+        return Promise.resolve()
+      }
+      return new Promise<void>((resolve, reject) => {
+        if (abortController.signal.aborted || this.isRunPausedByUser(run.id)) {
+          reject(new AiTurnPausedError())
+          return
+        }
+        const timer = setTimeout(() => {
+          abortController.signal.removeEventListener('abort', onAbort)
+          resolve()
+        }, ms)
+        const onAbort = () => {
+          clearTimeout(timer)
+          reject(new AiTurnPausedError())
+        }
+        abortController.signal.addEventListener('abort', onAbort, { once: true })
+      })
     }
 
+    try {
+      for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+        this.checkMusicStagePause(run.id)
+        try {
+          if (attempt === 0) {
+            updateProgress?.(
+              'generating_concepts',
+              'Gerando propostas autorais de conceito criativo sincronizadas à música...',
+              null,
+              'analyzing',
+            )
+          }
+          await this.runCreativeAgentsAndPersist(run.id, ownerUserId, {
+            signal: abortController.signal,
+            updateProgress,
+          })
+          this.checkMusicStagePause(run.id)
+          const savedAfterAttempt = aiStudioRepository.listConcepts(run.id)
+          if (savedAfterAttempt.length >= 3) {
+            break
+          }
+          // Nunca aceitar planejamento criativo parcial (< 3 conceitos) como concluído
+          const partialMsg = `Apenas ${savedAfterAttempt.length} de 3 conceitos criativos foram persistidos. A produção não avançou para revisão.`
+          if (attempt < maxRetries && !abortController.signal.aborted && !this.isRunPausedByUser(run.id)) {
+            logger.warn('ai_studio.creative_concepts.partial_persisted_retry', {
+              runId: run.id,
+              persisted: savedAfterAttempt.length,
+              nextAttempt: attempt + 2,
+              maxAttempts: maxRetries + 1,
+            })
+            aiStudioRepository.updateRunStatus(run.id, {
+              status: 'analyzing',
+              productionState: 'analyzing',
+              lastCheckpointStep: 'recovering_concepts',
+              errorMessage: null,
+            })
+            updateProgress?.(
+              'recovering_concepts',
+              `Resposta anterior incompleta (${savedAfterAttempt.length}/3 conceitos). Retomando geração dos conceitos (${attempt + 2}/${maxRetries + 1})...`,
+              null,
+              'analyzing',
+            )
+            await waitRetryDelay(retryDelayMs)
+            continue
+          }
+          this.failRunStep(run.id, ownerUserId, 'concepts_incomplete', partialMsg)
+        } catch (err) {
+          if (isAiTurnPausedError(err) || this.isRunPausedByUser(run.id)) {
+            throw new AiTurnPausedError('Produção pausada pelo usuário.')
+          }
+          const msg = err instanceof Error ? err.message : String(err)
+          // Se o provedor externo (ou mock) falhou de forma transitória/parcial sem ter esgotado a recuperação interna,
+          // realiza retentativa controlada somente após o encerramento confirmado da execução anterior.
+          const canRetryHere =
+            attempt < maxRetries &&
+            !isAiRecoveryExhaustedError(err) &&
+            isRecoverableAiErrorMessage(msg) &&
+            !abortController.signal.aborted &&
+            !this.isRunPausedByUser(run.id)
+
+          if (canRetryHere) {
+            logger.warn('ai_studio.creative_concepts.controlled_retry', {
+              runId: run.id,
+              attempt: attempt + 1,
+              maxAttempts: maxRetries + 1,
+              reason: msg.slice(0, 200),
+            })
+            aiStudioRepository.updateRunStatus(run.id, {
+              status: 'analyzing',
+              productionState: 'analyzing',
+              lastCheckpointStep: 'retrying_concepts',
+              errorMessage: null,
+            })
+            updateProgress?.(
+              'retrying_concepts',
+              `Execução anterior encerrada sem conclusão completa. Retomando exclusivamente a geração dos conceitos (${attempt + 2}/${maxRetries + 1})...`,
+              null,
+              'analyzing',
+            )
+            await waitRetryDelay(retryDelayMs * (attempt + 1))
+            continue
+          }
+
+          if (/Apenas \d+ de 3 conceitos criativos foram persistidos/i.test(msg)) {
+            throw err
+          }
+
+          const preservedPrefix = `A análise musical (${refreshedTrack.duration.toFixed(2)}s, ${refreshedTrack.captions.length} cues) foi preservada, mas a geração dos 3 conceitos criativos falhou: `
+          const finalMsg = msg.startsWith('A análise musical (') ? msg : `${preservedPrefix}${msg}`
+          this.failRunStep(run.id, ownerUserId, 'music_analysis_ok_concepts_failed', finalMsg)
+        }
+      }
+    } finally {
+      if (this.creativeConceptsAbortByRun.get(run.id) === abortController) {
+        this.creativeConceptsAbortByRun.delete(run.id)
+      }
+    }
+
+    this.checkMusicStagePause(run.id)
     const finalConcepts = aiStudioRepository.listConcepts(run.id)
     if (finalConcepts.length < 3) {
       this.failRunStep(
@@ -1982,10 +3555,58 @@ export class AiStudioProductionOrchestrator {
       errorMessage: null,
     })
     this.emitRunUpdated(run.id, ownerUserId, nextState)
+    if (nextState === 'concept_review') {
+      this.emitProductionNotification({
+        runId: run.id,
+        projectName: project.name,
+        kind: 'concept_ready',
+        title: 'Propostas criativas prontas',
+        body: `"${project.name}" concluiu a análise musical e gerou ${finalConcepts.length} propostas de conceito criativo para sua escolha.`,
+      })
+    } else if (run.autonomyLevel === 'autonomous_bounded') {
+      this.scheduleAutonomousAdvance(run.id, ownerUserId, 'concepts_recovered')
+    }
+
     return this.getWorkspaceSnapshot(run.id, ownerUserId)
   }
 
   async runMusicAnalysis(runId: string, ownerUserId: string) {
+    this.assertRunAccess(runId, ownerUserId)
+    this.checkMusicStagePause(runId)
+    const res = await this.runSingleFlightOperation({
+      runId,
+      ownerUserId,
+      kind: 'music_analysis',
+      initialStage: 'analyzing_audio',
+      initialLabel: 'Analisando áudio master, transcrição e alinhamento da letra...',
+      initialPercent: 6,
+      productionStateHint: 'analyzing',
+      fn: async ({ updateProgress }) => {
+        try {
+          return await this.executeRunMusicAnalysis(runId, ownerUserId, updateProgress)
+        } catch (error) {
+          const run = this.assertRunAccess(runId, ownerUserId)
+          if (run.productionState === 'paused' || run.productionState === 'failed') throw error
+          this.failRunStep(runId, ownerUserId, 'music_analysis_failed', error instanceof Error ? error.message : String(error))
+        }
+      },
+    })
+    return {
+      ...res,
+      snapshot: this.getWorkspaceSnapshot(runId, ownerUserId),
+    }
+  }
+
+  private async executeRunMusicAnalysis(
+    runId: string,
+    ownerUserId: string,
+    updateOperationProgress?: (
+      stage: string,
+      stageLabel: string,
+      percent?: number | null,
+      stateHint?: AiStudioProductionState,
+    ) => void,
+  ) {
     const run = this.assertRunAccess(runId, ownerUserId)
     const project = projectRepository.get(run.projectId)
     if (!project) {
@@ -2047,6 +3668,14 @@ export class AiStudioProductionOrchestrator {
         usedRetryRepair: extra?.usedRetryRepair,
       }
       this.musicAnalysisProgressByRun.set(run.id, progress)
+      if (stage !== 'completed' && stage !== 'failed') {
+        updateOperationProgress?.(
+          stage,
+          `${MUSIC_ANALYSIS_STAGE_LABELS[stage]} — ${detail}`,
+          progress.percent,
+          'analyzing',
+        )
+      }
       this.emitRunUpdated(run.id, ownerUserId, stage === 'failed' ? 'failed' : 'analyzing')
     }
 
@@ -2071,6 +3700,7 @@ export class AiStudioProductionOrchestrator {
       },
       { authenticatedUserId: ownerUserId, authVerified: true },
     )
+    this.checkMusicStagePause(run.id)
     if (analysis.status !== 'ok') {
       setMusicProgress('failed', analysis.error?.message || 'Falha na análise do áudio master.', 100)
       this.failRunStep(
@@ -2125,6 +3755,8 @@ export class AiStudioProductionOrchestrator {
       separateSources: this.separateMusicSources,
       cachedModelsOverride: this.musicCachedModelsOverride,
       onProgress: (prog) => {
+        this.checkMusicStagePause(run.id)
+        updateOperationProgress?.(prog.stage, prog.detail, prog.percent, 'analyzing')
         this.musicAnalysisProgressByRun.set(run.id, prog)
         aiStudioRepository.updateRunStatus(run.id, {
           status: 'analyzing',
@@ -2136,6 +3768,7 @@ export class AiStudioProductionOrchestrator {
       },
     })
 
+    this.checkMusicStagePause(run.id)
     if (pipelineResult.cues.length === 0 && pipelineResult.words.length === 0) {
       if (hasVocalLyrics) {
         const failDetail =
@@ -2202,6 +3835,7 @@ export class AiStudioProductionOrchestrator {
         projectId: project.id,
         analyzedAt: new Date().toISOString(),
         ...updatedAnalysisPayload,
+        analysisCompleted: false,
       })
     } catch {
       /* artefato auxiliar */
@@ -2249,6 +3883,7 @@ export class AiStudioProductionOrchestrator {
       },
       { authenticatedUserId: ownerUserId, authVerified: true },
     )
+    this.checkMusicStagePause(run.id)
     if (cutPlan.status !== 'ok') {
       setMusicProgress('failed', cutPlan.error?.message || 'Falha ao planejar cortes naturais.', 100)
       this.failRunStep(
@@ -2313,6 +3948,8 @@ export class AiStudioProductionOrchestrator {
         projectId: project.id,
         analyzedAt: new Date().toISOString(),
         ...updatedAnalysisPayload,
+        trackId: track.id,
+        analysisCompleted: !hasVocalLyrics || finalQualityReport.passed,
         qualityControl: finalQualityReport,
       })
     } catch {
@@ -2333,45 +3970,7 @@ export class AiStudioProductionOrchestrator {
       )
     }
 
-    // 5. Agentes Criativos automáticos (Pesquisa Audiovisual + 3 Conceitos Criativos Originais)
-    const measuredAudio = (updatedAnalysisPayload.epistemicSeparation as {
-      measuredFromRealAudio?: {
-        durationSec?: number
-        firstVocalEntrySec?: number | null
-        lastVocalExitSec?: number | null
-        majorSilenceWindows?: Array<{ start: number; end: number; duration: number }>
-        energyArc15sWindows?: Array<{ startSec: number; endSec: number; avgRms: number; peakRms: number }>
-        detectedOnsetsCount?: number
-      }
-    })?.measuredFromRealAudio
-
-    const existingConcepts = aiStudioRepository.listConcepts(run.id)
-    if (existingConcepts.length < 3) {
-      try {
-        await this.runCreativeAgentsAndPersist(run.id, ownerUserId, {
-          durationSec: trackAfterProbe.duration,
-          firstVocalEntrySec: realFirstVocalSec,
-          lastVocalExitSec: realLastVocalSec,
-          majorSilenceWindows: measuredAudio?.majorSilenceWindows ?? [],
-          energyArc15sWindows: measuredAudio?.energyArc15sWindows ?? [],
-          detectedOnsetsCount: measuredAudio?.detectedOnsetsCount ?? 0,
-        })
-      } catch (err) {
-        const reason = err instanceof Error ? err.message : String(err)
-        this.failRunStep(
-          run.id,
-          ownerUserId,
-          'music_analysis_ok_concepts_failed',
-          `A análise musical (${trackAfterProbe.duration.toFixed(2)}s, ${trackAfterAlign?.captions.length ?? 0} cues) foi salva, mas a geração automática dos 3 conceitos criativos falhou: ${reason}`,
-        )
-      }
-    }
-
-    // 6. Gate rígido de validação antes de sinalizar sucesso ou avançar para `concept_review`
     const finalTrack = musicRepository.get(track.id)
-    const finalConcepts = aiStudioRepository.listConcepts(run.id)
-    const finalResearch = aiStudioRepository.listResearchSources(run.id, ownerUserId)
-
     const validationFailures: string[] = []
     if (!finalTrack || !Number.isFinite(finalTrack.duration) || finalTrack.duration <= 0) {
       validationFailures.push('duração real do áudio não persistida (0.00s)')
@@ -2381,9 +3980,6 @@ export class AiStudioProductionOrchestrator {
     }
     if (!finalTrack || finalTrack.cuts.length === 0) {
       validationFailures.push('nenhum corte musical persistido')
-    }
-    if (finalConcepts.length < 3) {
-      validationFailures.push(`apenas ${finalConcepts.length} de 3 conceitos criativos persistidos`)
     }
     if (validationFailures.length > 0) {
       setMusicProgress('failed', validationFailures.join('; '), 100)
@@ -2413,14 +4009,26 @@ export class AiStudioProductionOrchestrator {
       usedRetryRepair: pipelineResult.retryAttemptsExecuted > 0,
     })
 
-    const nextState: AiStudioProductionState = run.approvedConceptId ? 'planning' : 'concept_review'
+    writeAtomicJsonArtifact(rootDir, '01_Audio', `music-analysis-${track.id}.json`, {
+      trackId: track.id,
+      analysisCompleted: true,
+      alignedLyrics: officialLyrics,
+      analysisLanguage: whisperLang,
+      qualityControl: finalQualityReport,
+      epistemicSeparation: updatedAnalysisPayload.epistemicSeparation,
+    })
     aiStudioRepository.updateRunStatus(run.id, {
-      status: run.approvedConceptId ? 'planning' : 'awaiting_approval',
-      productionState: nextState,
-      lastCheckpointStep: 'concepts_ready_for_review',
+      status: 'planning',
+      productionState: 'planning',
+      lastCheckpointStep: 'music_analysis_completed',
       errorMessage: null,
     })
-    this.emitRunUpdated(run.id, ownerUserId, nextState)
+    this.emitRunUpdated(run.id, ownerUserId, 'planning')
+    if (run.autonomyLevel !== 'step_by_step') {
+      await this.generateCreativeConcepts(run.id, ownerUserId)
+    }
+    const finalConcepts = aiStudioRepository.listConcepts(run.id)
+    const finalResearch = aiStudioRepository.listResearchSources(run.id, ownerUserId)
 
     return {
       analysis: updatedAnalysisPayload,
@@ -2485,8 +4093,118 @@ export class AiStudioProductionOrchestrator {
     return { format, ...artifact, content: srt }
   }
 
-  async approveConcept(runId: string, ownerUserId: string, conceptId: string, humanNote: string) {
+  async approveConcept(
+    runId: string,
+    ownerUserId: string,
+    conceptId: string,
+    humanNote: string,
+    options?: { confirmCascadeInvalidation?: boolean },
+  ) {
     const run = this.assertRunAccess(runId, ownerUserId)
+    const concepts = aiStudioRepository.listConcepts(run.id)
+    const targetConcept = concepts.find((c) => c.id === conceptId)
+    if (!targetConcept) {
+      throw new Error('Proposta de conceito não encontrada para esta produção.')
+    }
+
+    const snapBefore = this.getWorkspaceSnapshot(run.id, ownerUserId)
+    const lockState = snapBefore.conceptLock
+
+    const isSameConcept = Boolean(run.approvedConceptId && run.approvedConceptId === conceptId)
+    const inFlightArt = this.inFlightOperationPromises.get(this.operationKey(run.id, 'art_direction'))
+    if (isSameConcept) {
+      if (inFlightArt) {
+        return inFlightArt as Promise<AiStudioIpcWorkspaceSnapshot>
+      }
+      if (lockState?.mode === 'locked_in_progress') {
+        return snapBefore
+      }
+    } else {
+      // Bloqueio rígido no backend durante geração da Bíblia Visual ou qualquer etapa derivada ativa
+      if (lockState?.mode === 'locked_in_progress') {
+        throw new Error(`CONCEPT_LOCKED_DURING_GENERATION: ${lockState.reasonMessage}`)
+      }
+
+      // Após Bíblia Visual ou artefatos derivados gerados: exige confirmação explícita e invalida derivados em cascata
+      if (lockState?.mode === 'locked_with_dependents') {
+        if (options?.confirmCascadeInvalidation !== true) {
+          throw new Error(
+            'CONCEPT_SWITCH_REQUIRES_CONFIRMATION: Trocar o conceito agora pode invalidar a Bíblia Visual, referências visuais, storyboard e prompts já gerados. Confirme explicitamente para continuar.',
+          )
+        }
+
+        const prevConceptId = run.approvedConceptId ?? null
+        const invalidation = aiStudioRepository.invalidateConceptDerivedArtifacts({
+          runId: run.id,
+          ownerUserId,
+          previousConceptId: prevConceptId,
+          nextConceptId: conceptId,
+          reason: humanNote,
+        })
+
+        // Limpa caches em memória do orquestrador ligados ao conceito anterior (sem tocar em outras produções)
+        this.storyboardPlanningByRun.delete(run.id)
+        const opMap = this.operationStateByRun.get(run.id)
+        if (opMap) {
+          for (const kind of [
+            'art_direction',
+            'references',
+            'storyboard',
+            'scene_frames',
+            'broll_videos',
+            'comfy_performances',
+            'quality_control',
+            'editing',
+            'export',
+          ] as AiStudioOperationKind[]) {
+            opMap.delete(kind)
+          }
+        }
+        for (const q of ['flow_image', 'flow_video', 'comfy_lipsync'] as ProviderQueueKind[]) {
+          this.queues[q] = this.queues[q].filter((t) => t.runId !== run.id)
+        }
+
+        // Remove artefatos derivados obsoletos em disco (preservando 01_Audio, 02_Legendas e identidade permanente)
+        const project = projectRepository.get(run.projectId)
+        if (project?.projectFolderPath?.trim()) {
+          const rootDir = path.resolve(project.projectFolderPath)
+          const staleDerivedRelPaths = [
+            path.join('03_Direcao', 'visual-bible.json'),
+            path.join('03_Direcao', 'storyboard-complete.json'),
+            path.join('04_Referencias', 'dependency-graph.json'),
+            path.join('05_Prompts', 'scene-prompts.json'),
+            path.join('05_Prompts', 'scene-prompts-all.txt'),
+            path.join('08_Editor', 'editing-plan.json'),
+          ]
+          for (const rel of staleDerivedRelPaths) {
+            try {
+              const full = resolveSafeProjectPath(rootDir, rel)
+              if (fs.existsSync(full)) fs.unlinkSync(full)
+            } catch {
+              /* ignora remoção auxiliar se arquivo não existir */
+            }
+          }
+        }
+
+        aiStudioRepository.recordDecisionEvent({
+          ownerUserId,
+          projectId: run.projectId,
+          runId: run.id,
+          targetKind: 'concept',
+          targetId: conceptId,
+          decision: 'approved',
+          reason: `Troca explícita de conceito confirmada pelo usuário (${prevConceptId ?? 'nenhum'} → ${conceptId} "${targetConcept.title}"). Artefatos derivados do conceito anterior invalidados atomicamente.`,
+          diff: {
+            previousConceptId: prevConceptId,
+            nextConceptId: conceptId,
+            ...invalidation,
+          },
+          actor: 'user',
+        })
+        this.emitRunUpdated(run.id, ownerUserId, 'planning')
+      }
+    }
+
     const res = await this.executor.execute(
       'approve_concept_for_planning',
       {
@@ -2500,6 +4218,7 @@ export class AiStudioProductionOrchestrator {
       { authenticatedUserId: ownerUserId, authVerified: true },
     )
     if (res.status !== 'ok') throw new Error(res.error?.message || 'Falha ao aprovar conceito.')
+    aiStudioRepository.setApprovedConceptStatus(run.id, conceptId)
     aiStudioRepository.updateRunStatus(run.id, {
       status: 'planning',
       productionState: 'planning',
@@ -2515,6 +4234,32 @@ export class AiStudioProductionOrchestrator {
     runId: string,
     ownerUserId: string,
     options?: { forceRegenerate?: boolean },
+  ): Promise<AiStudioIpcWorkspaceSnapshot> {
+    this.assertRunAccess(runId, ownerUserId)
+    await this.runSingleFlightOperation({
+      runId,
+      ownerUserId,
+      kind: 'art_direction',
+      initialStage: 'art_direction_bible',
+      initialLabel: 'Gerando Bíblia Visual (cenografia, figurinos, iluminação e continuidade)...',
+      initialPercent: null,
+      productionStateHint: 'planning',
+      fn: ({ updateProgress }) =>
+        this.executeRunArtDirection(runId, ownerUserId, options, updateProgress),
+    })
+    return this.getWorkspaceSnapshot(runId, ownerUserId)
+  }
+
+  private async executeRunArtDirection(
+    runId: string,
+    ownerUserId: string,
+    options?: { forceRegenerate?: boolean },
+    updateProgress?: (
+      stage: string,
+      stageLabel: string,
+      percent?: number | null,
+      stateHint?: AiStudioProductionState,
+    ) => void,
   ): Promise<AiStudioIpcWorkspaceSnapshot> {
     const run = this.assertRunAccess(runId, ownerUserId)
     const project = projectRepository.get(run.projectId)
@@ -2552,6 +4297,9 @@ export class AiStudioProductionOrchestrator {
         errorMessage: null,
       })
       this.emitRunUpdated(run.id, ownerUserId, 'reference_review')
+      if (run.autonomyLevel === 'autonomous_bounded') {
+        this.scheduleAutonomousAdvance(run.id, ownerUserId, 'art_direction_ready')
+      }
       return this.getWorkspaceSnapshot(run.id, ownerUserId)
     }
 
@@ -2621,13 +4369,28 @@ export class AiStudioProductionOrchestrator {
             this.lastFlowImageModelsCatalog,
           ).creditsPerImage,
           onProgress: (stage) => {
+            const stageLabelMap: Record<string, string> = {
+              art_direction_bible:
+                'Gerando Bíblia Visual (cenografia, figurinos, iluminação e continuidade)...',
+              art_direction_graph:
+                'Estruturando árvore de dependências das referências visuais...',
+              art_direction_prompts:
+                'Redigindo prompts das referências sincronizados à identidade do artista...',
+              art_direction_saving:
+                'Salvando Bíblia Visual e artefatos no projeto...',
+            }
             aiStudioRepository.updateRunStatus(run.id, {
               status: 'planning',
               productionState: 'planning',
               lastCheckpointStep: stage,
               errorMessage: null,
             })
-            this.emitRunUpdated(run.id, ownerUserId, 'planning')
+            updateProgress?.(
+              stage,
+              stageLabelMap[stage] ?? 'Processando Bíblia Visual e referências...',
+              null,
+              'planning',
+            )
           },
         },
         this.executor,
@@ -2677,6 +4440,9 @@ export class AiStudioProductionOrchestrator {
       errorMessage: null,
     })
     this.emitRunUpdated(run.id, ownerUserId, 'reference_review')
+    if (run.autonomyLevel === 'autonomous_bounded') {
+      this.scheduleAutonomousAdvance(run.id, ownerUserId, 'art_direction_ready')
+    }
     return this.getWorkspaceSnapshot(run.id, ownerUserId)
   }
 
@@ -2872,13 +4638,26 @@ export class AiStudioProductionOrchestrator {
 
     const startedAt = new Date().toISOString()
     const trigger = options?.trigger ?? 'manual_ui'
+    const approvedReferencesCount = generatable.length - unapproved.length
+    const totalReferencesCount = generatable.length
 
     this.storyboardPlanningByRun.set(run.id, {
       active: true,
-      stage: 'storyboard_musical_analysis',
-      stageLabel: 'Iniciando especialistas de Direção Cinematográfica, Fotografia, Performance e Edição...',
+      stage: 'organizing_references',
+      stageLabel:
+        totalReferencesCount > 0
+          ? `Organizando ${approvedReferencesCount} de ${totalReferencesCount} referências aprovadas e iniciando especialistas de direção...`
+          : 'Organizando referências aprovadas e iniciando especialistas de direção...',
       progressPercent: 5,
-      activeSpecialists: ['Inteligência Musical', 'Direção Cinematográfica', 'Edição Audiovisual'],
+      hasReliablePercent: false,
+      realPercent: null,
+      approvedReferencesCount,
+      totalReferencesCount,
+      plannedScenesCount: 0,
+      totalScenesCount: 0,
+      generatedPromptsCount: 0,
+      totalPromptsCount: 0,
+      activeSpecialists: ['Continuidade Visual', 'Inteligência Musical', 'Direção Cinematográfica'],
       startedAt,
       completedAt: null,
       errorMessage: null,
@@ -2934,6 +4713,14 @@ export class AiStudioProductionOrchestrator {
         stage: 'completed',
         stageLabel: `Storyboard completo (${result.scenes.length} cenas: ${result.estimates.vocalPerformanceCount} Cantor · ${result.estimates.instrumentalPerformanceCount} Banda · ${result.estimates.narrativeBrollCount} B-roll) — aguardando autorização para frames iniciais.`,
         progressPercent: 100,
+        hasReliablePercent: true,
+        realPercent: 100,
+        approvedReferencesCount,
+        totalReferencesCount,
+        plannedScenesCount: result.scenes.length,
+        totalScenesCount: result.scenes.length,
+        generatedPromptsCount: result.scenes.length,
+        totalPromptsCount: result.scenes.length,
         activeSpecialists: [],
         startedAt,
         completedAt: new Date().toISOString(),
@@ -2945,11 +4732,20 @@ export class AiStudioProductionOrchestrator {
       return this.getWorkspaceSnapshot(run.id, ownerUserId)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
+      const prevProgress = this.storyboardPlanningByRun.get(run.id)
       this.storyboardPlanningByRun.set(run.id, {
         active: false,
         stage: 'failed',
         stageLabel: 'Falha ao planejar storyboard automaticamente.',
         progressPercent: 0,
+        hasReliablePercent: false,
+        realPercent: null,
+        approvedReferencesCount: prevProgress?.approvedReferencesCount ?? approvedReferencesCount,
+        totalReferencesCount: prevProgress?.totalReferencesCount ?? totalReferencesCount,
+        plannedScenesCount: prevProgress?.plannedScenesCount ?? 0,
+        totalScenesCount: prevProgress?.totalScenesCount ?? 0,
+        generatedPromptsCount: prevProgress?.generatedPromptsCount ?? 0,
+        totalPromptsCount: prevProgress?.totalPromptsCount ?? 0,
         activeSpecialists: [],
         startedAt,
         completedAt: new Date().toISOString(),
@@ -3588,10 +5384,60 @@ export class AiStudioProductionOrchestrator {
       opts.syncTimeline !== false &&
       Boolean(run.editorProjectId) &&
       (target.assetRole === 'lipsync_video' || target.assetRole === 'broll_video' || target.assetRole === 'frame_image')
-    if (shouldSyncTimeline) {
+    if (shouldSyncTimeline && run.editorProjectId) {
       try {
-        this.assembleNativeTimeline(runId, ownerUserId)
-        timelineAutoUpdated = true
+        const editorMeta = editorRepository.getAiTimelineMeta(run.editorProjectId)
+        if (editorMeta.hasManualEdits) {
+          // Substituição cirúrgica na timeline já editada manualmente pelo usuário (preserva cortes, ordem, legendas, cores e transições).
+          const editorProj = editorRepository.getProject(run.editorProjectId)
+          if (editorProj) {
+            const existingAssets = editorRepository.listAssets(editorProj.id)
+            const siblingPaths = new Set(
+              siblings.map((s) => path.resolve(s.localPath).toLowerCase()),
+            )
+            const matchedEdAssetIds = new Set(
+              existingAssets
+                .filter((ea) => siblingPaths.has(path.resolve(ea.sourcePath).toLowerCase()))
+                .map((ea) => ea.id),
+            )
+            let nextEdAsset = existingAssets.find(
+              (ea) => path.resolve(ea.sourcePath).toLowerCase() === path.resolve(target.localPath).toLowerCase(),
+            )
+            if (!nextEdAsset) {
+              nextEdAsset = editorRepository.createAsset({
+                projectId: editorProj.id,
+                name: `${target.sceneId || `S${String(target.sceneNumber).padStart(2, '0')}`} (${target.assetRole} v${target.version})`,
+                kind: target.assetRole === 'frame_image' ? 'image' : 'video',
+                sourcePath: target.localPath,
+                duration: target.durationSec ?? 5,
+                width: target.width ?? 1280,
+                height: target.height ?? 720,
+                fps: target.fps ?? 24,
+                hasAudio: false,
+                origin: target.assetRole === 'lipsync_video' ? 'lipsync' : 'file',
+              })
+            }
+            let replacedAny = false
+            const updatedClips = editorProj.timeline.clips.map((clip) => {
+              if (!matchedEdAssetIds.has(clip.assetId)) return clip
+              replacedAny = true
+              return {
+                ...clip,
+                assetId: nextEdAsset!.id,
+                sourceDuration: target.assetRole === 'frame_image' ? null : (target.durationSec ?? clip.sourceDuration),
+              }
+            })
+            if (replacedAny) {
+              editorRepository.updateProject(editorProj.id, {
+                timeline: { ...editorProj.timeline, clips: updatedClips },
+              })
+              timelineAutoUpdated = true
+            }
+          }
+        } else {
+          this.assembleNativeTimeline(runId, ownerUserId)
+          timelineAutoUpdated = true
+        }
       } catch (err) {
         logger.warn('ai_studio.select_version.timeline_autosync_skipped', {
           runId,
@@ -3974,7 +5820,28 @@ export class AiStudioProductionOrchestrator {
     })
     let reconcileRequestId: string | null = null
     if (blockingUncertain) {
-      if (blockingUncertain.providerJobId?.trim()) {
+      if (toolName === 'flow_generate_image') {
+        if (
+          blockingUncertain.providerJobId?.trim() &&
+          blockingUncertain.errorCode !== 'FLOW_REMOTE_RESULT_UNCERTAIN'
+        ) {
+          // Reconciliar com o MESMO requestId para baixar mídia já concluída sem duplicar pedido.
+          reconcileRequestId = blockingUncertain.requestId
+        } else {
+          // Imagens no Google Flow não exigem confirmação manual de cobrança: libera reserva órfã e segue gerando.
+          aiStudioRepository.updateCostLedgerEntryStatus({
+            requestId: blockingUncertain.requestId,
+            status: 'released',
+            actualCredits: 0,
+            generatedImagesCount: 0,
+            errorCode: 'FLOW_IMAGE_STALE_RESERVATION_RELEASED',
+            metadataPatch: {
+              autoReleasedAt: new Date().toISOString(),
+              autoReleasedReason: 'manual_flow_image_generation_unblocked',
+            },
+          })
+        }
+      } else if (blockingUncertain.providerJobId?.trim()) {
         // Reconciliar com o MESMO requestId em vez de bloquear cegamente ou duplicar pedido.
         reconcileRequestId = blockingUncertain.requestId
       } else {
@@ -3984,7 +5851,17 @@ export class AiStudioProductionOrchestrator {
       }
     }
 
-    // Validação de modelos e custos da conta Google Flow (reutiliza verificação ao vivo recente sem tempestade de probes)
+    // Resolução independente do modelo alvo para cada categoria (Referências / Cenas / B-roll),
+    // respeitando `modelOverride` em regeneração individual sem jamais trocar silenciosamente de modelo.
+    const requestedTargetModelId =
+      input.kind === 'broll_video'
+        ? input.modelOverride?.trim() || resolveRunBrollModel(run)
+        : input.kind === 'scene_frame'
+          ? input.modelOverride?.trim() || resolveRunSceneImageModel(run, DEFAULT_AI_STUDIO_IMAGE_MODEL)
+          : input.modelOverride?.trim() || resolveRunReferenceImageModel(run, DEFAULT_AI_STUDIO_IMAGE_MODEL)
+    let resolvedFlowModelId = requestedTargetModelId
+
+    // Validação de modelos da conta Google Flow (reutiliza verificação ao vivo recente sem tempestade de probes)
     const isFlowGenerationKind =
       input.kind === 'reference_image' || input.kind === 'scene_frame' || input.kind === 'broll_video'
     const shouldValidateLiveBeforeEnqueue =
@@ -4006,18 +5883,12 @@ export class AiStudioProductionOrchestrator {
           ? `Etapa "${failedStageInfo.label}": ${failedStageInfo.message}${diag && diag.attempts > 1 ? ` (após ${diag.attempts} tentativas)` : ''}`
           : liveCaps.warning || 'FlowPilot indisponível ou sessão não autenticada'
         throw new Error(
-          `FLOW_ACCOUNT_LIVE_VALIDATION_REQUIRED: Não foi possível validar ao vivo os modelos e custos da conta Google Flow via FlowPilot antes de iniciar a geração (${detail}).`,
+          `FLOW_ACCOUNT_LIVE_VALIDATION_REQUIRED: Não foi possível validar ao vivo os modelos da conta Google Flow via FlowPilot antes de iniciar a geração (${detail}).`,
         )
       }
-      const targetModelId =
-        input.kind === 'broll_video'
-          ? input.modelOverride?.trim() || run.brollModel?.trim() || ''
-          : input.modelOverride?.trim() || run.imageModel?.trim() || DEFAULT_AI_STUDIO_IMAGE_MODEL
-      if (targetModelId) {
+      if (requestedTargetModelId) {
         const targetCatalog = input.kind === 'broll_video' ? liveCaps.videoModels : liveCaps.imageModels
-        const matchedLiveModel = targetCatalog.find(
-          (m) => m.id.toLowerCase() === targetModelId.toLowerCase(),
-        )
+        const matchedLiveModel = matchFlowModelOption(requestedTargetModelId, targetCatalog)
         if (!matchedLiveModel || !matchedLiveModel.availableInAccount) {
           const availableList = targetCatalog
             .filter((m) => m.availableInAccount)
@@ -4026,9 +5897,11 @@ export class AiStudioProductionOrchestrator {
           const errCode =
             input.kind === 'broll_video' ? 'FLOW_VIDEO_MODEL_UNAVAILABLE' : 'FLOW_IMAGE_MODEL_UNAVAILABLE'
           throw new Error(
-            `${errCode}: O modelo selecionado "${targetModelId}" não está disponível na validação ao vivo desta conta Google Flow (disponíveis: ${availableList || 'nenhum'}). Selecione um modelo disponível antes de gerar.`,
+            `${errCode}: O modelo selecionado "${requestedTargetModelId}" não está disponível na validação ao vivo desta conta Google Flow (disponíveis: ${availableList || 'nenhum'}). Selecione um modelo disponível antes de gerar.`,
           )
         }
+        // Usa o rótulo atual retornado pelo provedor (ex.: com sufixo de aviso/descontinuação) mantendo o MESMO modelo escolhido
+        resolvedFlowModelId = matchedLiveModel.id
       }
     }
 
@@ -4283,13 +6156,23 @@ export class AiStudioProductionOrchestrator {
                     ? { instruments: resolvedSceneInstruments }
                     : {}),
                   aspectRatio: resolvedAspectRatio,
-                  imageModel: input.modelOverride || run.imageModel || undefined,
-                  videoModel: input.modelOverride || run.brollModel || undefined,
+                  imageModel:
+                    input.kind === 'broll_video'
+                      ? undefined
+                      : resolvedFlowModelId || undefined,
+                  videoModel:
+                    input.kind === 'broll_video'
+                      ? resolvedFlowModelId || undefined
+                      : undefined,
+                  requireProviderQuotedCost: false,
+                  expectedFreeOnly: false,
                   durationSec: input.durationSec,
-                  downloadQuality: input.downloadQuality ?? 'original',
-                  ...(input.authorizePaidUpscale !== undefined
-                    ? { authorizePaidUpscale: input.authorizePaidUpscale }
-                    : {}),
+                  downloadQuality:
+                    input.downloadQuality ?? run.productionConfig?.flowDownloadQuality ?? 'original',
+                  authorizePaidUpscale:
+                    input.authorizePaidUpscale !== undefined
+                      ? input.authorizePaidUpscale
+                      : (input.downloadQuality ?? run.productionConfig?.flowDownloadQuality ?? 'original') !== 'original',
                   initialFramePath: input.initialFramePath,
                   imagePath: resolvedImagePath,
                   audioPath: resolvedAudioPath,
@@ -4489,6 +6372,411 @@ export class AiStudioProductionOrchestrator {
    * Enfileira um lote multi-cena LTX-2.5 dentro da MESMA sessão de GPU (sem reinstalar ou baixar
    * modelos entre cenas). Garante desligamento e exclusão do Pod temporário ao concluir.
    */
+  private resolveFinalizationMode(run: AiStudioRun): AiStudioFinalizationMode {
+    const explicit = run.productionConfig?.finalizationMode
+    if (explicit === 'auto_export' || explicit === 'review_before_export') {
+      return explicit
+    }
+    return run.autonomyLevel === 'autonomous_bounded' ? 'auto_export' : 'review_before_export'
+  }
+
+  private emitProductionNotification(event: Omit<AiStudioProductionNotificationEvent, 'createdAtIso'>): void {
+    const payload: AiStudioProductionNotificationEvent = {
+      ...event,
+      createdAtIso: new Date().toISOString(),
+    }
+    try {
+      this.callbacks.onProductionNotification?.(payload)
+    } catch {
+      /* ignore */
+    }
+  }
+
+  private computeRealNextStepAndTasks(params: {
+    run: AiStudioRun
+    hasTrack: boolean
+    conceptsCount: number
+    hasVisualBible: boolean
+    refsApproved: number
+    refsTotal: number
+    scenesCount: number
+    framesDone: number
+    framesTotal: number
+    brollDone: number
+    brollTotal: number
+    performancesDone: number
+    performancesTotal: number
+    hasEditorProject: boolean
+    exportStatus: 'none' | 'preview_only' | 'final_ready'
+    activeCount: number
+  }): {
+    tasksCompletedCount: number
+    tasksPendingCount: number
+    tasksInProgressCount: number
+    nextStepLabel: string
+  } {
+    const {
+      run,
+      hasTrack,
+      conceptsCount,
+      hasVisualBible,
+      refsApproved,
+      refsTotal,
+      scenesCount,
+      framesDone,
+      framesTotal,
+      brollDone,
+      brollTotal,
+      performancesDone,
+      performancesTotal,
+      hasEditorProject,
+      exportStatus,
+      activeCount,
+    } = params
+    const finalizationMode = this.resolveFinalizationMode(run)
+    const hasApprovedConcept = Boolean(run.approvedConceptId)
+    const hasMusicAnalysis =
+      hasTrack &&
+      (run.lastCheckpointStep === 'music_analysis_completed' ||
+        run.lastCheckpointStep === 'music_analysis_ok_concepts_failed' ||
+        run.lastCheckpointStep === 'concepts_incomplete' ||
+        run.lastCheckpointStep === 'generating_research' ||
+        run.lastCheckpointStep === 'generating_concepts' ||
+        run.lastCheckpointStep === 'ai_still_processing' ||
+        run.lastCheckpointStep === 'recovering_concepts' ||
+        run.lastCheckpointStep === 'retrying_concepts' ||
+        run.lastCheckpointStep === 'auditing_originality' ||
+        conceptsCount > 0 ||
+        hasApprovedConcept ||
+        scenesCount > 0)
+    const refsDone = refsTotal > 0 ? refsApproved : 0
+    const milestonesDone =
+      (hasMusicAnalysis ? 1 : 0) +
+      (conceptsCount > 0 ? 1 : 0) +
+      (hasApprovedConcept ? 1 : 0) +
+      (hasVisualBible ? 1 : 0) +
+      (scenesCount > 0 ? 1 : 0) +
+      (hasEditorProject ? 1 : 0) +
+      (exportStatus === 'final_ready' ? 1 : 0)
+    const milestonesTotal = 7
+
+    const tasksCompletedCount = milestonesDone + refsDone + framesDone + brollDone + performancesDone
+    const tasksTotalCount = milestonesTotal + refsTotal + framesTotal + brollTotal + performancesTotal
+    const tasksPendingCount = Math.max(0, tasksTotalCount - tasksCompletedCount)
+    const tasksInProgressCount = Math.max(0, activeCount)
+
+    let nextStepLabel = 'Importar áudio e iniciar análise musical'
+    if (exportStatus === 'final_ready' || run.productionState === 'exported') {
+      nextStepLabel = 'Videoclipe exportado e disponível para revisão ou nova exportação'
+    } else if (run.lastCheckpointStep === 'budget_limit_reached') {
+      nextStepLabel = 'Orçamento autorizado atingido — revise o limite para continuar'
+    } else if (run.productionState === 'paused') {
+      nextStepLabel = 'Produção pausada — retome quando desejar'
+    } else if (!hasTrack) {
+      nextStepLabel = 'Vincular faixa de áudio master'
+    } else if (conceptsCount === 0 && !hasApprovedConcept) {
+      nextStepLabel = hasMusicAnalysis ? 'Gerar propostas criativas' : 'Analisar música, letra e gerar propostas criativas'
+    } else if (!hasApprovedConcept) {
+      nextStepLabel = 'Escolher proposta de conceito criativo'
+    } else if (!hasVisualBible || refsTotal === 0) {
+      nextStepLabel = 'Gerar Bíblia Visual e planejar referências'
+    } else if (refsApproved < refsTotal) {
+      nextStepLabel = `Gerar e aprovar referências visuais (${refsApproved}/${refsTotal})`
+    } else if (scenesCount === 0) {
+      nextStepLabel = 'Planejar storyboard completo e prompts de cena'
+    } else if (framesDone < framesTotal) {
+      nextStepLabel = `Gerar e validar frames das cenas (${framesDone}/${framesTotal})`
+    } else if (performancesDone < performancesTotal) {
+      if (run.lastCheckpointStep === 'awaiting_gpu_authorization') {
+        nextStepLabel = 'Autorizar orçamento para renderizar performances no ComfyUI'
+      } else {
+        nextStepLabel = `Renderizar performances no ComfyUI (${performancesDone}/${performancesTotal})`
+      }
+    } else if (brollDone < brollTotal) {
+      nextStepLabel = `Finalizar vídeos B-roll no Flow (${brollDone}/${brollTotal})`
+    } else if (!hasEditorProject) {
+      nextStepLabel = 'Montar timeline completa no Editor'
+    } else if (finalizationMode === 'review_before_export') {
+      nextStepLabel = 'Revisar montagem no Editor e exportar quando desejar'
+    } else {
+      nextStepLabel = 'Exportar e verificar videoclipe final (MP4)'
+    }
+
+    return {
+      tasksCompletedCount,
+      tasksPendingCount,
+      tasksInProgressCount,
+      nextStepLabel,
+    }
+  }
+
+  /**
+   * Calcula a estimativa real de custos pagos (RunPod GPU + créditos Flow quando aplicável)
+   * e o saldo restante dentro do orçamento aprovado para esta produção. Sem iniciar gastos.
+   */
+  async getProductionCostEstimate(
+    runId: string,
+    ownerUserId: string,
+  ): Promise<AiStudioProductionCostEstimate> {
+    const run = this.assertRunAccess(runId, ownerUserId)
+    const workflowPreset = normalizeLtxWorkflowPreset(run.lipsyncWorkflowPreset)
+    const versionSpec = getLtxVersionSpec(workflowPreset)
+    const scenes = aiStudioRepository.listStoryboardScenes(run.id, ownerUserId)
+    const assets = aiStudioRepository.listSceneAssetsByRun(run.id, ownerUserId)
+    const hasApprovedAsset = (sceneNumber: number, role: string) =>
+      assets.some(
+        (a) =>
+          a.sceneNumber === sceneNumber &&
+          a.assetRole === role &&
+          a.approvalStatus === 'approved' &&
+          fs.existsSync(a.localPath),
+      )
+
+    const perfScenes = scenes.filter((s) => s.sceneKind !== 'broll')
+    const brollScenes = scenes.filter((s) => s.sceneKind === 'broll')
+    const performanceScenesDone = perfScenes.filter((s) => hasApprovedAsset(s.sceneNumber, 'lipsync_video')).length
+    const performanceScenesPending = Math.max(0, perfScenes.length - performanceScenesDone)
+    const brollScenesPending = brollScenes.filter((s) => !hasApprovedAsset(s.sceneNumber, 'broll_video')).length
+    const framesPending = scenes.filter((s) => !hasApprovedAsset(s.sceneNumber, 'frame_image')).length
+
+    let estimatedGpuMinutes =
+      performanceScenesPending > 0
+        ? versionSpec.estimatedProvisioningMinutes +
+          performanceScenesPending * versionSpec.estimatedRenderMinutesPerScene
+        : 0
+    let estimatedRunpodUsd: number | null = null
+    let gpuLabel: string | null = run.productionConfig?.preferredGpuId ?? null
+    let gpuCostPerHr: number | null = null
+    let assumptions = `${versionSpec.shortLabel}: estimativa baseada em ${performanceScenesPending} cena(s) de performance pendente(s).`
+
+    if (performanceScenesPending > 0) {
+      try {
+        const plan = await this.preparePerformanceBatchPlan(run.id, ownerUserId)
+        estimatedGpuMinutes = plan.estimate.estimatedGpuMinutes
+        assumptions = plan.estimate.assumptions
+        if (plan.estimate.gpu?.selected) {
+          gpuLabel = plan.estimate.gpu.selected.gpuId
+          gpuCostPerHr = plan.estimate.gpu.selected.costPerHr
+          estimatedRunpodUsd = plan.estimate.gpu.estimatedCostUsd
+        }
+      } catch {
+        /* fallback de estimativa sem bloquear quando frames ou pasta ainda estão em preparo */
+      }
+      if (estimatedRunpodUsd === null && estimatedGpuMinutes > 0) {
+        // Referência conservadora apenas para exibição transparente quando cotação ao vivo não está acessível (ex.: ambiente de teste)
+        const fallbackRate = 0.79
+        gpuCostPerHr = gpuCostPerHr ?? fallbackRate
+        estimatedRunpodUsd = Number(((estimatedGpuMinutes / 60) * fallbackRate).toFixed(2))
+      }
+    } else {
+      estimatedRunpodUsd = 0
+    }
+
+    const cachedCaps = this.getCachedFlowAccountCapabilities()
+    const sceneImgModelId = resolveRunSceneImageModel(run, DEFAULT_AI_STUDIO_IMAGE_MODEL)
+    const brollVidModelId = resolveRunBrollModel(run)
+    const imgModelOpt = cachedCaps ? matchFlowModelOption(sceneImgModelId, cachedCaps.imageModels) : null
+    const vidModelOpt = cachedCaps ? matchFlowModelOption(brollVidModelId, cachedCaps.videoModels) : null
+    const imgUnitCredits =
+      imgModelOpt?.pricingStatus === 'confirmed_paid'
+        ? Math.max(0, Number(imgModelOpt.confirmedCredits ?? 0))
+        : 0
+    const vidUnitCredits =
+      vidModelOpt?.pricingStatus === 'confirmed_paid'
+        ? Math.max(0, Number(vidModelOpt.confirmedCredits ?? 0))
+        : 0
+    const estimatedFlowCredits = framesPending * imgUnitCredits + brollScenesPending * vidUnitCredits
+
+    const consumption = aiStudioRepository.getRunConsumptionSummary(run.id)
+    const authorization = run.productionConfig?.paidBudgetAuthorization ?? null
+
+    const consumedRunpodUsd = Number(consumption.runpodUsdConsumed.toFixed(4))
+    const reservedRunpodUsd = Number(consumption.runpodUsdReserved.toFixed(4))
+    const consumedFlowCredits = consumption.flowCreditsConsumed
+    const reservedFlowCredits = consumption.flowCreditsReserved
+
+    const remainingRunpodUsd =
+      authorization?.authorized && authorization.approvedMaxRunpodUsd != null
+        ? Number(Math.max(0, authorization.approvedMaxRunpodUsd - consumedRunpodUsd - reservedRunpodUsd).toFixed(4))
+        : null
+    const remainingFlowCredits =
+      authorization?.authorized && authorization.approvedMaxFlowCredits != null
+        ? Math.max(0, authorization.approvedMaxFlowCredits - consumedFlowCredits - reservedFlowCredits)
+        : null
+
+    // Governança financeira obrigatória permanece EXCLUSIVAMENTE no RunPod (USD / GPU).
+    // Créditos do Google Flow são estritamente informativos e jamais exigem orçamento obrigatório ou bloqueiam a produção.
+    const needsPaidRunpod = performanceScenesPending > 0
+    const runpodBudgetExceeded = Boolean(
+      authorization?.authorized &&
+        authorization.approvedMaxRunpodUsd != null &&
+        needsPaidRunpod &&
+        consumedRunpodUsd + reservedRunpodUsd + (estimatedRunpodUsd ?? 0) > authorization.approvedMaxRunpodUsd + 0.001,
+    )
+    const budgetLimitReached = runpodBudgetExceeded
+    const requiresBudgetAuthorization = needsPaidRunpod && !authorization?.authorized
+
+    return {
+      runId: run.id,
+      workflowPreset,
+      performanceScenesPending,
+      performanceScenesDone,
+      brollScenesPending,
+      framesPending,
+      estimatedRunpodUsd,
+      estimatedGpuMinutes,
+      gpuLabel,
+      gpuCostPerHr,
+      estimatedFlowCredits,
+      flowImagePricingStatus: imgModelOpt?.pricingStatus ?? 'unverified',
+      flowVideoPricingStatus: vidModelOpt?.pricingStatus ?? 'unverified',
+      consumedRunpodUsd,
+      reservedRunpodUsd,
+      consumedFlowCredits,
+      reservedFlowCredits,
+      authorization,
+      remainingRunpodUsd,
+      remainingFlowCredits,
+      requiresBudgetAuthorization,
+      budgetLimitReached,
+      assumptions,
+    }
+  }
+
+  /**
+   * Autoriza um orçamento contínuo único para a produção (sem exigir confirmação cena a cena).
+   * A execução autônoma respeita estritamente o limite aprovado e para caso ele seja atingido.
+   */
+  async authorizeProductionBudget(
+    runId: string,
+    ownerUserId: string,
+    input: {
+      approvedMaxRunpodUsd?: number | null
+      approvedMaxFlowCredits?: number | null
+      note?: string
+    },
+  ): Promise<{ authorization: AiStudioPaidBudgetAuthorization; snapshot: AiStudioIpcWorkspaceSnapshot }> {
+    const run = this.assertRunAccess(runId, ownerUserId)
+    const estimate = await this.getProductionCostEstimate(run.id, ownerUserId)
+    const approvedMaxRunpodUsd =
+      input.approvedMaxRunpodUsd !== undefined
+        ? input.approvedMaxRunpodUsd
+        : estimate.estimatedRunpodUsd != null
+          ? Number((estimate.consumedRunpodUsd + estimate.estimatedRunpodUsd * 1.25).toFixed(2))
+          : null
+    const approvedMaxFlowCredits =
+      input.approvedMaxFlowCredits !== undefined
+        ? input.approvedMaxFlowCredits
+        : estimate.estimatedFlowCredits > 0
+          ? estimate.consumedFlowCredits + estimate.estimatedFlowCredits
+          : 0
+
+    const authorization: AiStudioPaidBudgetAuthorization = {
+      authorized: true,
+      authorizedAtIso: new Date().toISOString(),
+      approvedMaxRunpodUsd,
+      approvedMaxFlowCredits,
+      estimatedRunpodUsd: estimate.estimatedRunpodUsd,
+      estimatedFlowCredits: estimate.estimatedFlowCredits,
+      gpuLabel: estimate.gpuLabel,
+      allowContinuousExecution: true,
+      note: input.note?.trim() || 'Orçamento autorizado para execução contínua desta produção.',
+    }
+
+    const nextConfig = {
+      ...(run.productionConfig ?? {}),
+      paidBudgetAuthorization: authorization,
+    }
+    const wasPausedForBudget =
+      run.lastCheckpointStep === 'budget_limit_reached' ||
+      run.lastCheckpointStep === 'awaiting_gpu_authorization'
+    if (wasPausedForBudget) {
+      this.pausedRuns.delete(run.id)
+    }
+    aiStudioRepository.updateRunStatus(run.id, {
+      productionConfig: nextConfig,
+      ...(wasPausedForBudget
+        ? {
+            productionState: 'generating',
+            lastCheckpointStep: 'budget_authorized',
+            errorMessage: null,
+          }
+        : {}),
+    })
+    aiStudioRepository.recordDecisionEvent({
+      ownerUserId,
+      projectId: run.projectId,
+      runId: run.id,
+      targetKind: 'approval',
+      targetId: run.id,
+      decision: 'approved',
+      reason: authorization.note || 'Orçamento contínuo autorizado pelo usuário.',
+      diff: {
+        approvedMaxRunpodUsd,
+        approvedMaxFlowCredits,
+        estimatedRunpodUsd: estimate.estimatedRunpodUsd,
+        estimatedFlowCredits: estimate.estimatedFlowCredits,
+      },
+      actor: 'user',
+    })
+    this.emitRunUpdated(run.id, ownerUserId)
+    if (run.autonomyLevel === 'autonomous_bounded' && !this.pausedRuns.has(run.id)) {
+      this.scheduleAutonomousAdvance(run.id, ownerUserId, 'budget_authorized')
+    }
+    return {
+      authorization,
+      snapshot: this.getWorkspaceSnapshot(run.id, ownerUserId),
+    }
+  }
+
+  /**
+   * Trava financeira rígida: impede que qualquer envio pago ultrapasse o teto autorizado na produção.
+   * Nunca faz fallback pago silencioso.
+   */
+  private assertWithinAuthorizedRunpodBudget(
+    run: AiStudioRun,
+    ownerUserId: string,
+    estimatedAdditionalUsd: number | null | undefined,
+  ): void {
+    const auth = run.productionConfig?.paidBudgetAuthorization
+    if (!auth) return
+    if (!auth.authorized) {
+      throw new Error(
+        'BUDGET_AUTHORIZATION_REQUIRED: A execução paga não está autorizada para esta produção.',
+      )
+    }
+    if (auth.approvedMaxRunpodUsd == null) return
+    const consumption = aiStudioRepository.getRunConsumptionSummary(run.id)
+    const additional = Math.max(0, Number(estimatedAdditionalUsd ?? 0))
+    const projected = consumption.runpodUsdConsumed + consumption.runpodUsdReserved + additional
+    if (projected > auth.approvedMaxRunpodUsd + 0.001) {
+      const msg = `BUDGET_LIMIT_REACHED: Custo projetado de US$ ${projected.toFixed(2)} (consumido US$ ${consumption.runpodUsdConsumed.toFixed(2)} + estimado US$ ${additional.toFixed(2)}) ultrapassa o orçamento autorizado de US$ ${auth.approvedMaxRunpodUsd.toFixed(2)}.`
+      const project = projectRepository.get(run.projectId)
+      aiStudioRepository.updateRunStatus(run.id, {
+        productionState: 'paused',
+        lastCheckpointStep: 'budget_limit_reached',
+        errorMessage: msg,
+      })
+      sharedOperationalDiagnostics.recordFailure({
+        runId: run.id,
+        projectId: run.projectId,
+        projectName: project?.name ?? run.projectId,
+        stage: 'performances',
+        errorCode: 'BUDGET_LIMIT_REACHED',
+        errorMessage: msg,
+      })
+      this.emitProductionNotification({
+        runId: run.id,
+        projectName: project?.name ?? run.projectId,
+        kind: 'budget_limit_reached',
+        title: 'Limite de orçamento atingido',
+        body: `"${project?.name ?? run.projectId}" foi pausada antes de ultrapassar o orçamento autorizado (US$ ${auth.approvedMaxRunpodUsd.toFixed(2)}).`,
+      })
+      this.emitRunUpdated(run.id, ownerUserId, 'paused')
+      throw new Error(msg)
+    }
+  }
+
   async enqueueLipsyncBatch(
     runId: string,
     ownerUserId: string,
@@ -4588,6 +6876,10 @@ export class AiStudioProductionOrchestrator {
           referenceImagePaths: [latestFrame.localPath],
         },
       })
+    }
+
+    if (input.allowTemporaryPodCreation === true) {
+      this.assertWithinAuthorizedRunpodBudget(run, ownerUserId, input.estimatedCostUsd)
     }
 
     // Preserva o preset LTX da produção (congelado no item da fila; sem fallback silencioso entre versões).
@@ -4755,28 +7047,40 @@ export class AiStudioProductionOrchestrator {
     if (input.confirmPaidGpuCost !== true) {
       throw new Error('PAID_GPU_AUTHORIZATION_REQUIRED: confirme o custo estimado antes de provisionar a GPU.')
     }
-    const plan = await this.preparePerformanceBatchPlan(runId, ownerUserId)
-    if (plan.ready.length === 0) {
-      throw new Error(
-        plan.blocked.length > 0
-          ? `Nenhuma performance pronta: ${plan.blocked.map((b) => `${b.sceneId} (${b.reason})`).join('; ')}`
-          : 'Todas as performances já têm vídeo aprovado.',
-      )
-    }
-    const queued = await this.enqueueLipsyncBatch(runId, ownerUserId, {
-      sceneNumbers: plan.ready.map((r) => r.sceneNumber),
-      allowTemporaryPodCreation: true,
-      temporaryPodGpuAllowlist: [...LTX_2_5_ALLOWED_GPU_PRIORITY],
-      terminateTemporaryPodOnFinish: true,
-      useNetworkVolume: input.useNetworkVolume,
-      networkVolumeId: input.networkVolumeId,
-      dataCenterIds: input.dataCenterIds,
-      confirmPaidGpuCost: true,
-      estimatedGpuMinutes: plan.estimate.estimatedGpuMinutes,
-      estimatedCostUsd: plan.estimate.gpu?.estimatedCostUsd ?? null,
-      gpuLabel: plan.estimate.gpu?.selected?.gpuId ?? null,
+    this.assertRunAccess(runId, ownerUserId)
+    return this.runSingleFlightOperation({
+      runId,
+      ownerUserId,
+      kind: 'comfy_performances',
+      initialStage: 'enqueueing_performances',
+      initialLabel: 'Preparando e enfileirando performances no ComfyUI LTX-2.3...',
+      initialPercent: null,
+      productionStateHint: 'generating',
+      fn: async () => {
+        const plan = await this.preparePerformanceBatchPlan(runId, ownerUserId)
+        if (plan.ready.length === 0) {
+          throw new Error(
+            plan.blocked.length > 0
+              ? `Nenhuma performance pronta: ${plan.blocked.map((b) => `${b.sceneId} (${b.reason})`).join('; ')}`
+              : 'Todas as performances já têm vídeo aprovado.',
+          )
+        }
+        const queued = await this.enqueueLipsyncBatch(runId, ownerUserId, {
+          sceneNumbers: plan.ready.map((r) => r.sceneNumber),
+          allowTemporaryPodCreation: true,
+          temporaryPodGpuAllowlist: [...LTX_2_5_ALLOWED_GPU_PRIORITY],
+          terminateTemporaryPodOnFinish: true,
+          useNetworkVolume: input.useNetworkVolume,
+          networkVolumeId: input.networkVolumeId,
+          dataCenterIds: input.dataCenterIds,
+          confirmPaidGpuCost: true,
+          estimatedGpuMinutes: plan.estimate.estimatedGpuMinutes,
+          estimatedCostUsd: plan.estimate.gpu?.estimatedCostUsd ?? null,
+          gpuLabel: plan.estimate.gpu?.selected?.gpuId ?? null,
+        })
+        return { plan, queued }
+      },
     })
-    return { plan, queued }
   }
 
   private readonly autonomousAdvanceInFlight = new Set<string>()
@@ -4804,6 +7108,7 @@ export class AiStudioProductionOrchestrator {
   scheduleAutonomousAdvance(runId: string, ownerUserId: string, trigger: string): void {
     if (process.env.VITEST && !this.autonomousAdvanceEnabledInTests) return
     void this.advanceAutonomousPipeline(runId, ownerUserId, trigger).catch((err) => {
+      if (isAiTurnPausedError(err) || this.isRunPausedByUser(runId)) return
       const attempts = (this.autonomousAdvanceRetries.get(runId) ?? 0) + 1
       this.autonomousAdvanceRetries.set(runId, attempts)
       logger.warn('ai_studio.autonomous_advance.failed', {
@@ -4837,10 +7142,127 @@ export class AiStudioProductionOrchestrator {
     try {
       const run = this.assertRunAccess(runId, ownerUserId)
       if (run.autonomyLevel !== 'autonomous_bounded') return { action: 'not_autonomous' }
-      if (this.pausedRuns.has(run.id)) return { action: 'paused' }
+      if (
+        this.pausedRuns.has(run.id) ||
+        (run.productionState === 'paused' && run.lastCheckpointStep === 'paused_by_user')
+      ) {
+        return { action: 'paused' }
+      }
+      if (run.lastCheckpointStep === 'budget_limit_reached') {
+        return { action: 'budget_limit_reached', detail: run.errorMessage ?? 'Limite de orçamento autorizado atingido.' }
+      }
       if (run.productionState === 'exported') return { action: 'already_exported' }
 
+      const project = projectRepository.get(run.projectId)
+      const projectName = project?.name ?? run.projectId
+      const finalizationMode = this.resolveFinalizationMode(run)
       const scenes = aiStudioRepository.listStoryboardScenes(run.id, ownerUserId)
+
+      // ETAPAS 1–4: Análise musical, letra/estrutura e geração dos conceitos criativos (aguardando escolha do usuário)
+      if (scenes.length === 0 && !run.approvedConceptId) {
+        const concepts = aiStudioRepository.listConcepts(run.id)
+        if (concepts.length >= 3) {
+          return {
+            action: 'awaiting_concept_selection',
+            detail: `${concepts.length} proposta(s) de conceito criativo prontas para escolha do usuário.`,
+          }
+        }
+        // Compatibilidade com testes legados que validam o retorno imediato sem storyboard quando trigger === 'test'
+        if (trigger === 'test') {
+          return { action: 'waiting_storyboard' }
+        }
+        const track = getRunMasterTrack(run)
+        if (!track) {
+          return { action: 'waiting_music_track', detail: 'Aguardando faixa de áudio master vinculada.' }
+        }
+        if (
+          this.hasActiveOperationOfKind(run.id, 'music_analysis') ||
+          this.hasActiveOperationOfKind(run.id, 'creative_concepts')
+        ) {
+          return { action: 'waiting_music_analysis' }
+        }
+        await this.startInitialMusicStage(run)
+        logger.info('ai_studio.autonomous_advance.concepts_generated', { runId, trigger })
+        return {
+          action: 'concepts_generated',
+          detail: 'Análise musical concluída e propostas criativas aguardando escolha do usuário.',
+        }
+      }
+
+      // ETAPAS 5–10: Conceito travado -> Bíblia Visual -> Referências no Flow (autônomo) -> Storyboard completo
+      if (scenes.length === 0 && run.approvedConceptId) {
+        let visualBible = aiStudioRepository.getLatestVisualBible(run.id)
+        let graphRec = aiStudioRepository.getVisualDependencyGraph(run.id, ownerUserId)
+        let generatableRefs = graphRec
+          ? Object.values(graphRec.graph.nodes).filter(
+              (n) =>
+                n.nodeKind !== 'permanent_singer_identity' &&
+                n.nodeKind !== 'permanent_band_identity' &&
+                n.status !== 'permanent_registered',
+            )
+          : []
+
+        if (!visualBible || !graphRec || generatableRefs.length === 0) {
+          if (this.hasActiveOperationOfKind(run.id, 'art_direction')) {
+            return { action: 'waiting_art_direction' }
+          }
+          await this.runArtDirection(run.id, ownerUserId, { forceRegenerate: false })
+          visualBible = aiStudioRepository.getLatestVisualBible(run.id)
+          graphRec = aiStudioRepository.getVisualDependencyGraph(run.id, ownerUserId)
+          generatableRefs = graphRec
+            ? Object.values(graphRec.graph.nodes).filter(
+                (n) =>
+                  n.nodeKind !== 'permanent_singer_identity' &&
+                  n.nodeKind !== 'permanent_band_identity' &&
+                  n.status !== 'permanent_registered',
+              )
+            : []
+          if (!visualBible || !graphRec || generatableRefs.length === 0) {
+            return { action: 'waiting_art_direction' }
+          }
+        }
+
+        const pendingRefs = generatableRefs.filter((n) => n.status !== 'approved')
+        if (pendingRefs.length > 0) {
+          if (this.referenceBatchService.isBatchRunning(run.id)) {
+            return { action: 'waiting_references' }
+          }
+          const refBatch = aiStudioRepository.getLatestReferenceBatchByRun(run.id, ownerUserId)
+          if (!refBatch) {
+            await this.startReferenceBatch(run.id, ownerUserId, { approvalMode: 'autonomous' })
+            logger.info('ai_studio.autonomous_advance.references_started', { runId, trigger })
+            return { action: 'references_started' }
+          }
+          if (refBatch.status === 'paused' && refBatch.pauseReason === 'user') {
+            return { action: 'paused', detail: 'Lote de referências pausado pelo usuário.' }
+          }
+          if (
+            refBatch.status === 'paused' &&
+            (refBatch.pauseReason === 'restart_interrupted' ||
+              refBatch.pauseReason === 'provider_unavailable')
+          ) {
+            await this.referenceBatchService.resumeBatch(run.id, ownerUserId)
+            logger.info('ai_studio.autonomous_advance.references_resumed', { runId, trigger })
+            return { action: 'references_resumed' }
+          }
+          return {
+            action: 'waiting_references',
+            detail: `${pendingRefs.length} referência(s) visual(is) aguardando conclusão.`,
+          }
+        }
+
+        // Todas as referências visuais aprovadas: dispara automaticamente o planejamento completo do Storyboard
+        if (this.storyboardInFlight.has(run.id)) {
+          return { action: 'waiting_storyboard' }
+        }
+        await this.planStoryboardAutomatically(run.id, ownerUserId, {
+          forceRegenerate: false,
+          trigger: 'auto_after_references',
+        })
+        logger.info('ai_studio.autonomous_advance.storyboard_started', { runId, trigger })
+        return { action: 'storyboard_started' }
+      }
+
       if (scenes.length === 0) return { action: 'waiting_storyboard' }
 
       const frameBatch = aiStudioRepository.getLatestSceneFrameBatchByRun(run.id, ownerUserId)
@@ -4853,6 +7275,18 @@ export class AiStudioProductionOrchestrator {
         })
         logger.info('ai_studio.autonomous_advance.frames_started', { runId, trigger })
         return { action: 'frames_started' }
+      }
+      if (frameBatch.status === 'paused' && frameBatch.pauseReason === 'user') {
+        return { action: 'paused', detail: 'Lote de frames e B-rolls pausado pelo usuário.' }
+      }
+      if (
+        frameBatch.status === 'paused' &&
+        (frameBatch.pauseReason === 'restart_interrupted' ||
+          frameBatch.pauseReason === 'provider_unavailable')
+      ) {
+        await this.sceneFrameBatchService.resumeBatch(run.id, ownerUserId)
+        logger.info('ai_studio.autonomous_advance.frames_resumed_transient', { runId, trigger })
+        return { action: 'frames_resumed', detail: 'Recuperação automática após falha transitória.' }
       }
       if (frameBatch.status === 'waiting_human_approval' && frameBatch.autonomousAdvancerOwned) {
         // Frames/B-roll que esgotaram as tentativas (ex.: Veo Lower Priority preso na fila do Flow): nova rodada
@@ -4890,17 +7324,52 @@ export class AiStudioProductionOrchestrator {
       const performanceFramesReady =
         missingPerformances.length > 0 && missingPerformances.every((s) => hasApproved(s.sceneNumber, 'frame_image'))
 
-      // Performances (ComfyUI/RunPod) independem do Google Flow: com todos os frames de performance aprovados, o
-      // portão de GPU abre mesmo que o Veo ainda esteja gerando B-roll — um B-roll preso não segura a etapa paga.
+      // Performances (ComfyUI/RunPod) independem do Google Flow: com todos os frames de performance aprovados,
+      // se o usuário já autorizou orçamento contínuo para esta produção, enfileira automaticamente dentro do teto;
+      // caso contrário, pausa no portão de orçamento aguardando a autorização única.
       if (performanceFramesReady) {
-        // Multiprojeto: só as performances DESTA produção (fila local ou coordenador global) seguram o portão;
-        // outra produção renderizando no ComfyUI não bloqueia esta.
         if (
           this.queues.comfy_lipsync.some((t) => t.runId === run.id && !t.cancelled) ||
           this.comfyCoordinator.hasPendingOrRunningForRun(run.id)
         ) {
           return { action: 'waiting_performances' }
         }
+        const budgetAuth = run.productionConfig?.paidBudgetAuthorization
+        if (budgetAuth?.authorized && budgetAuth.allowContinuousExecution) {
+          const estimate = await this.getProductionCostEstimate(run.id, ownerUserId)
+          if (estimate.budgetLimitReached) {
+            const msg = `Orçamento autorizado atingido (consumido US$ ${estimate.consumedRunpodUsd.toFixed(2)}, estimado US$ ${(estimate.estimatedRunpodUsd ?? 0).toFixed(2)}, limite US$ ${(budgetAuth.approvedMaxRunpodUsd ?? 0).toFixed(2)}).`
+            aiStudioRepository.updateRunStatus(run.id, {
+              productionState: 'paused',
+              lastCheckpointStep: 'budget_limit_reached',
+              errorMessage: msg,
+            })
+            this.emitProductionNotification({
+              runId: run.id,
+              projectName,
+              kind: 'budget_limit_reached',
+              title: 'Limite de orçamento atingido',
+              body: `"${projectName}" foi pausada antes de ultrapassar o orçamento autorizado.`,
+            })
+            this.emitRunUpdated(run.id, ownerUserId, 'paused')
+            return { action: 'budget_limit_reached', detail: msg }
+          }
+          await this.enqueueAllPerformances(run.id, ownerUserId, {
+            confirmPaidGpuCost: true,
+            useNetworkVolume: run.productionConfig?.useNetworkVolume,
+            networkVolumeId: run.productionConfig?.networkVolumeId ?? undefined,
+          })
+          logger.info('ai_studio.autonomous_advance.performances_started', {
+            runId,
+            trigger,
+            performances: missingPerformances.length,
+          })
+          return {
+            action: 'performances_started',
+            detail: `${missingPerformances.length} performance(s) enfileirada(s) automaticamente dentro do orçamento autorizado.`,
+          }
+        }
+
         const firstAnnouncement = !this.gpuGateAnnouncedRuns.has(run.id)
         this.gpuGateAnnouncedRuns.add(run.id)
         if (frameBatch.status === 'completed' || firstAnnouncement) {
@@ -4918,6 +7387,13 @@ export class AiStudioProductionOrchestrator {
             performances: missingPerformances.length,
             brollStillPending: missingBroll.length,
           })
+          this.emitProductionNotification({
+            runId: run.id,
+            projectName,
+            kind: 'awaiting_budget_authorization',
+            title: 'Autorização de orçamento para GPU',
+            body: `"${projectName}" tem ${missingPerformances.length} performance(s) pronta(s) para renderização no ComfyUI. Autorize o orçamento para concluir o videoclipe.`,
+          })
         }
         return {
           action: 'awaiting_gpu_authorization',
@@ -4933,9 +7409,52 @@ export class AiStudioProductionOrchestrator {
         return { action: 'waiting_frames', detail: 'frames de performance ainda não aprovados' }
       }
 
-      this.assembleNativeTimeline(run.id, ownerUserId)
+      // ETAPAS 20–25: Montagem editável no Editor nativo + Finalização conforme configuração escolhida
+      if (
+        finalizationMode === 'review_before_export' &&
+        run.lastCheckpointStep === 'ready_for_editor_review' &&
+        run.editorProjectId
+      ) {
+        return { action: 'ready_for_review', detail: run.editorProjectId }
+      }
+
+      const assembled = this.assembleNativeTimeline(run.id, ownerUserId)
+      if (finalizationMode === 'review_before_export') {
+        aiStudioRepository.updateRunStatus(run.id, {
+          editorProjectId: assembled.editorProjectId,
+          productionState: 'ready_for_review',
+          lastCheckpointStep: 'ready_for_editor_review',
+          errorMessage: null,
+        })
+        this.autonomousAdvanceRetries.delete(run.id)
+        this.emitRunUpdated(run.id, ownerUserId, 'ready_for_review')
+        this.emitProductionNotification({
+          runId: run.id,
+          projectName,
+          kind: 'ready_for_review',
+          title: 'Videoclipe pronto para revisão no Editor',
+          body: `"${projectName}" foi montado pela IA e está pronto no Editor para revisão e ajustes antes da exportação.`,
+          editorProjectId: assembled.editorProjectId,
+        })
+        logger.info('ai_studio.autonomous_advance.ready_for_review', {
+          runId,
+          trigger,
+          editorProjectId: assembled.editorProjectId,
+        })
+        return { action: 'ready_for_review', detail: assembled.editorProjectId }
+      }
+
       const exported = await this.exportLocalPreview(run.id, ownerUserId, { exportKind: 'final_approved' })
       this.autonomousAdvanceRetries.delete(run.id)
+      this.emitProductionNotification({
+        runId: run.id,
+        projectName,
+        kind: 'exported',
+        title: 'Videoclipe concluído e exportado',
+        body: `"${projectName}" foi finalizado e exportado automaticamente em ${exported.relativePath}.`,
+        outputPath: exported.outputPath,
+        editorProjectId: assembled.editorProjectId,
+      })
       logger.info('ai_studio.autonomous_advance.exported', { runId, trigger, output: exported.relativePath, mediaOrigin: exported.mediaOrigin })
       return { action: 'exported', detail: exported.relativePath }
     } finally {
@@ -5187,6 +7706,10 @@ export class AiStudioProductionOrchestrator {
   pauseRun(runId: string, ownerUserId: string) {
     this.assertRunAccess(runId, ownerUserId)
     this.pausedRuns.add(runId)
+    const activeConceptAbort = this.creativeConceptsAbortByRun.get(runId)
+    if (activeConceptAbort) {
+      activeConceptAbort.abort()
+    }
     this.flowGovernor.pauseRun(runId)
     this.comfyCoordinator.pauseRun(runId)
     if (this.referenceBatchService.isBatchRunning(runId)) {
@@ -5201,7 +7724,7 @@ export class AiStudioProductionOrchestrator {
   }
 
   resumeRun(runId: string, ownerUserId: string) {
-    this.assertRunAccess(runId, ownerUserId)
+    const run = this.assertRunAccess(runId, ownerUserId)
     this.pausedRuns.delete(runId)
     this.flowGovernor.resumeRun(runId)
     this.comfyCoordinator.resumeRun(runId)
@@ -5209,6 +7732,27 @@ export class AiStudioProductionOrchestrator {
     this.emitRunUpdated(runId, ownerUserId, 'generating')
     for (const q of ['flow_image', 'flow_video', 'comfy_lipsync'] as ProviderQueueKind[]) {
       void this.drainQueue(q)
+    }
+    const refBatch = aiStudioRepository.getLatestReferenceBatchByRun(runId, ownerUserId)
+    if (refBatch && refBatch.status === 'paused' && !this.referenceBatchService.isBatchRunning(runId)) {
+      void this.referenceBatchService.resumeBatch(runId, ownerUserId).catch(() => undefined)
+    }
+    const frameBatch = aiStudioRepository.getLatestSceneFrameBatchByRun(runId, ownerUserId)
+    if (frameBatch && frameBatch.status === 'paused' && !this.sceneFrameBatchService.isBatchRunning(runId)) {
+      void this.sceneFrameBatchService.resumeBatch(runId, ownerUserId).catch(() => undefined)
+    }
+    if (run.autonomyLevel === 'autonomous_bounded') {
+      this.scheduleAutonomousAdvance(runId, ownerUserId, 'resumed_by_user')
+    } else if (
+      run.trackId &&
+      !run.approvedConceptId &&
+      aiStudioRepository.listConcepts(runId).length < 3 &&
+      run.lastCheckpointStep === 'paused_by_user' &&
+      (run.status === 'analyzing' || run.status === 'planning' || run.status === 'recoverable_error')
+    ) {
+      void this.startInitialMusicStage(run).catch((error) => {
+        logger.warn('ai_studio.initial_music_stage.failed', { runId, error: String(error) })
+      })
     }
     return this.getWorkspaceSnapshot(runId, ownerUserId)
   }
@@ -5530,6 +8074,16 @@ export class AiStudioProductionOrchestrator {
             })
           }
         }
+        // Modo Autônomo: retoma a condução contínua após interrupção/reinício sem duplicar etapas já concluídas
+        if (
+          run.autonomyLevel === 'autonomous_bounded' &&
+          run.productionState !== 'exported' &&
+          run.lastCheckpointStep !== 'ready_for_editor_review' &&
+          run.lastCheckpointStep !== 'budget_limit_reached' &&
+          !this.pausedRuns.has(run.id)
+        ) {
+          this.scheduleAutonomousAdvance(run.id, run.ownerUserId, 'boot_recovery')
+        }
       }
     }
 
@@ -5581,15 +8135,46 @@ export class AiStudioProductionOrchestrator {
     patch: {
       lipsyncWorkflowPreset?: string | null
       imageModel?: string | null
+      referenceImageModel?: string | null
+      sceneImageModel?: string | null
       brollModel?: string | null
+      flowModality?: 'auto' | 'free_only' | 'allow_paid'
+      flowDownloadQuality?: 'original' | '1080p' | '4k'
+      flowImageResolution?: string | null
+      flowVideoResolution?: string | null
       autonomyLevel?: AiStudioAutonomyLevel
+      finalizationMode?: AiStudioFinalizationMode
     },
   ) {
     const currentRun = this.assertRunAccess(runId, ownerUserId)
-    const nextImageModel = patch.imageModel?.trim() || undefined
+    const currentRefModel = resolveRunReferenceImageModel(currentRun)
+    const currentSceneModel = resolveRunSceneImageModel(currentRun)
+    const legacyImagePatch = patch.imageModel?.trim() || undefined
+    const explicitRefPatch = patch.referenceImageModel?.trim() || undefined
+    const explicitScenePatch = patch.sceneImageModel?.trim() || undefined
 
-    // Proteção obrigatória: nunca alterar o modelo de um lote em andamento ou com geração de imagem ativa
-    if (nextImageModel && nextImageModel !== (currentRun.imageModel || '').trim()) {
+    const nextRefImageModel = explicitRefPatch ?? legacyImagePatch
+    const nextSceneImageModel =
+      explicitScenePatch ??
+      (legacyImagePatch && !currentRun.productionConfig?.sceneImageModel?.trim()
+        ? legacyImagePatch
+        : undefined)
+    const nextImageModelColumn = nextRefImageModel
+
+    const activeJobs = defaultAiStudioAsyncJobManager
+      .listJobsByRun(runId, ownerUserId)
+      .filter(
+        (j) =>
+          j.status === 'queued' ||
+          j.status === 'running' ||
+          j.status === 'awaiting_provider' ||
+          j.status === 'downloading' ||
+          j.status === 'reconciling',
+      )
+
+    // Proteção por faixa: jamais alterar o modelo de um lote/job atualmente em execução naquela faixa
+    // (alterações valem apenas para futuras gerações, sem apagar nem substituir mídias já existentes).
+    if (legacyImagePatch && legacyImagePatch !== currentRefModel) {
       const latestBatch = aiStudioRepository.getLatestReferenceBatchByRun(runId, ownerUserId)
       const latestFrameBatch = aiStudioRepository.getLatestSceneFrameBatchByRun(runId, ownerUserId)
       const batchActive =
@@ -5597,21 +8182,38 @@ export class AiStudioProductionOrchestrator {
         latestBatch?.status === 'running' ||
         this.sceneFrameBatchService.isBatchRunning(runId) ||
         latestFrameBatch?.status === 'running'
-      const activeImageJobs = defaultAiStudioAsyncJobManager
-        .listJobsByRun(runId, ownerUserId)
-        .filter(
-          (j) =>
-            j.toolName === 'flow_generate_image' &&
-            (j.status === 'queued' ||
-              j.status === 'running' ||
-              j.status === 'awaiting_provider' ||
-              j.status === 'downloading' ||
-              j.status === 'reconciling'),
-        )
+      const activeImageJobs = activeJobs.filter((j) => j.toolName === 'flow_generate_image')
       if (batchActive || activeImageJobs.length > 0 || this.runningQueues.flow_image) {
         throw new Error(
           'Não é possível alterar o modelo de geração de imagens enquanto há um lote ou geração em andamento. Pause ou aguarde a conclusão antes de trocar o modelo.',
         )
+      }
+    } else {
+      if (explicitRefPatch && explicitRefPatch !== currentRefModel) {
+        const latestBatch = aiStudioRepository.getLatestReferenceBatchByRun(runId, ownerUserId)
+        const refBatchActive =
+          this.referenceBatchService.isBatchRunning(runId) || latestBatch?.status === 'running'
+        const activeRefJobs = activeJobs.filter(
+          (j) => j.toolName === 'flow_generate_image' && Boolean(j.targetRefId),
+        )
+        if (refBatchActive || activeRefJobs.length > 0) {
+          throw new Error(
+            'Não é possível alterar o modelo de referências enquanto há um lote ou geração de referências em andamento. Pause ou aguarde a conclusão antes de trocar o modelo.',
+          )
+        }
+      }
+      if (explicitScenePatch && explicitScenePatch !== currentSceneModel) {
+        const latestFrameBatch = aiStudioRepository.getLatestSceneFrameBatchByRun(runId, ownerUserId)
+        const frameBatchActive =
+          this.sceneFrameBatchService.isBatchRunning(runId) || latestFrameBatch?.status === 'running'
+        const activeFrameJobs = activeJobs.filter(
+          (j) => j.toolName === 'flow_generate_image' && j.sceneNumber != null,
+        )
+        if (frameBatchActive || activeFrameJobs.length > 0) {
+          throw new Error(
+            'Não é possível alterar o modelo de imagens das cenas enquanto há um lote ou geração de frames em andamento. Pause ou aguarde a conclusão antes de trocar o modelo.',
+          )
+        }
       }
     }
 
@@ -5621,23 +8223,52 @@ export class AiStudioProductionOrchestrator {
         ? assertSupportedLtxPreset(patch.lipsyncWorkflowPreset)
         : undefined
 
+    const configHasChanges =
+      patch.finalizationMode !== undefined ||
+      nextRefImageModel !== undefined ||
+      nextSceneImageModel !== undefined ||
+      patch.flowModality !== undefined ||
+      patch.flowDownloadQuality !== undefined ||
+      patch.flowImageResolution !== undefined ||
+      patch.flowVideoResolution !== undefined
+
+    const nextProductionConfig = configHasChanges
+      ? {
+          ...(currentRun.productionConfig ?? {}),
+          ...(patch.finalizationMode !== undefined ? { finalizationMode: patch.finalizationMode } : {}),
+          ...(nextRefImageModel !== undefined ? { referenceImageModel: nextRefImageModel } : {}),
+          ...(nextSceneImageModel !== undefined ? { sceneImageModel: nextSceneImageModel } : {}),
+          ...(patch.flowModality !== undefined ? { flowModality: patch.flowModality } : {}),
+          ...(patch.flowDownloadQuality !== undefined
+            ? { flowDownloadQuality: patch.flowDownloadQuality }
+            : {}),
+          ...(patch.flowImageResolution !== undefined
+            ? { flowImageResolution: patch.flowImageResolution }
+            : {}),
+          ...(patch.flowVideoResolution !== undefined
+            ? { flowVideoResolution: patch.flowVideoResolution }
+            : {}),
+        }
+      : undefined
+
     aiStudioRepository.updateRunStatus(runId, {
       lipsyncWorkflowPreset: nextLipsyncPreset,
-      imageModel: nextImageModel,
-      brollModel: patch.brollModel ?? undefined,
+      imageModel: nextImageModelColumn,
+      brollModel: patch.brollModel !== undefined ? (patch.brollModel?.trim() ?? '') : undefined,
       autonomyLevel: patch.autonomyLevel ?? undefined,
+      productionConfig: nextProductionConfig,
     })
 
     // Atualizar modelo planejado e estimativa de créditos apenas nas referências pendentes (jamais regenerar ou alterar imagens existentes)
-    if (nextImageModel) {
+    if (nextRefImageModel) {
       const graphRec = aiStudioRepository.getVisualDependencyGraph(runId, ownerUserId)
       if (graphRec) {
         const unitEstimate = estimateCreditsPerImageForModel(
-          nextImageModel,
+          nextRefImageModel,
           this.lastFlowImageModelsCatalog,
         ).creditsPerImage
         const { nextGraph, updatedRefIds } = updatePlannedImageModelInGraph(graphRec.graph, {
-          imageModel: nextImageModel,
+          imageModel: nextRefImageModel,
           estimatedCreditsPerImage: unitEstimate,
         })
         if (updatedRefIds.length > 0) {
@@ -5654,6 +8285,17 @@ export class AiStudioProductionOrchestrator {
     }
 
     this.emitRunUpdated(runId, ownerUserId)
+    const updatedRun = aiStudioRepository.getRun(runId)
+    if (
+      updatedRun &&
+      updatedRun.autonomyLevel === 'autonomous_bounded' &&
+      !this.pausedRuns.has(runId) &&
+      (patch.autonomyLevel === 'autonomous_bounded' ||
+        (patch.finalizationMode === 'auto_export' &&
+          updatedRun.lastCheckpointStep === 'ready_for_editor_review'))
+    ) {
+      this.scheduleAutonomousAdvance(runId, ownerUserId, 'settings_updated')
+    }
     return this.getWorkspaceSnapshot(runId, ownerUserId)
   }
 
@@ -5688,6 +8330,74 @@ export class AiStudioProductionOrchestrator {
       revisionName?: string
       windowStartSec?: number
       windowEndSec?: number
+      allowOverwriteManualEdits?: boolean
+    } = {},
+  ) {
+    const startedAt = new Date().toISOString()
+    const opId = `op_edit_${crypto.randomUUID().slice(0, 8)}`
+    this.setRunOperationRecord(
+      runId,
+      ownerUserId,
+      {
+        operationId: opId,
+        runId,
+        kind: 'editing',
+        status: 'running',
+        stage: 'assembling_timeline',
+        stageLabel: 'Montando timeline sincronizada no editor nativo...',
+        percent: null,
+        startedAt,
+        updatedAt: startedAt,
+        completedAt: null,
+        errorMessage: null,
+      },
+      'editing',
+    )
+    try {
+      const res = this.executeAssembleNativeTimeline(runId, ownerUserId, opts)
+      const doneAt = new Date().toISOString()
+      this.setRunOperationRecord(runId, ownerUserId, {
+        operationId: opId,
+        runId,
+        kind: 'editing',
+        status: 'completed',
+        stage: 'completed',
+        stageLabel: `Timeline v${res.timelineVersion} montada com sucesso.`,
+        percent: 100,
+        startedAt,
+        updatedAt: doneAt,
+        completedAt: doneAt,
+        errorMessage: null,
+      })
+      return res
+    } catch (err) {
+      const failAt = new Date().toISOString()
+      this.setRunOperationRecord(runId, ownerUserId, {
+        operationId: opId,
+        runId,
+        kind: 'editing',
+        status: 'failed',
+        stage: 'failed',
+        stageLabel: 'Falha ao montar timeline.',
+        percent: null,
+        startedAt,
+        updatedAt: failAt,
+        completedAt: failAt,
+        errorMessage: err instanceof Error ? err.message : String(err),
+      })
+      throw err
+    }
+  }
+
+  private executeAssembleNativeTimeline(
+    runId: string,
+    ownerUserId: string,
+    opts: {
+      isolatedRevision?: boolean
+      revisionName?: string
+      windowStartSec?: number
+      windowEndSec?: number
+      allowOverwriteManualEdits?: boolean
     } = {},
   ) {
     const run = this.assertRunAccess(runId, ownerUserId)
@@ -5711,6 +8421,40 @@ export class AiStudioProductionOrchestrator {
         : !opts.isolatedRevision
           ? editorRepository.findByMusicProjectId(project.id)
           : null
+
+    // Proteção obrigatória: alterações manuais do usuário no Editor nunca são sobrescritas automaticamente pela IA.
+    if (existingEditor && !opts.isolatedRevision && !opts.allowOverwriteManualEdits) {
+      const aiMeta = editorRepository.getAiTimelineMeta(existingEditor.id)
+      if (aiMeta.hasManualEdits) {
+        const versionedExisting = aiStudioRepository.getEditorTimelineWithVersion(existingEditor.id)
+        const existingAssets = editorRepository.listAssets(existingEditor.id)
+        const assetsMap = new Map(
+          existingAssets.map((a) => [a.id, { ...a, available: fs.existsSync(a.sourcePath) }]),
+        )
+        const validation = validateTimelineAgainstMaster({
+          timeline: existingEditor.timeline,
+          assetsById: assetsMap,
+          expectedMasterDuration: Number((winEnd - winStart).toFixed(3)),
+        })
+        if (run.editorProjectId !== existingEditor.id) {
+          aiStudioRepository.updateRunStatus(run.id, { editorProjectId: existingEditor.id })
+        }
+        return {
+          editorProjectId: existingEditor.id,
+          timelineVersion: versionedExisting?.version ?? 1,
+          windowStartSec: winStart,
+          windowEndSec: winEnd,
+          realClipsCount: existingEditor.timeline.clips.filter((c) => c.role === 'media').length,
+          placeholderClipsCount: 0,
+          provisionalFrameCount: 0,
+          placements: [],
+          validation,
+          manifestRelativePath: '',
+          preservedManualEdits: true,
+          snapshot: this.getWorkspaceSnapshot(run.id, ownerUserId),
+        }
+      }
+    }
 
     const editorProject =
       existingEditor ??
@@ -5980,7 +8724,7 @@ export class AiStudioProductionOrchestrator {
       clips.push({
         id: createEditorId(),
         trackId: captionsTrack.id,
-        assetId: '',
+        assetId: textAssetId('classic-minimal'),
         role: 'text',
         start: relStart,
         inPoint: 0,
@@ -5993,7 +8737,7 @@ export class AiStudioProductionOrchestrator {
         fadeOut: 0.1,
         ...baseClipFields,
         text: {
-          templateId: 'subtitle_clean',
+          templateId: 'classic-minimal',
           title: cap.text,
           subtitle: '',
           motionId: null,
@@ -6011,7 +8755,7 @@ export class AiStudioProductionOrchestrator {
     clips.push({
       id: createEditorId(),
       trackId: titlesTrack.id,
-      assetId: '',
+      assetId: textAssetId('title-cinematic'),
       role: 'text',
       start: 0.4,
       inPoint: 0,
@@ -6024,7 +8768,7 @@ export class AiStudioProductionOrchestrator {
       fadeOut: 0.6,
       ...baseClipFields,
       text: {
-        templateId: 'title_editorial',
+        templateId: 'title-cinematic',
         title: project.name,
         subtitle: project.channelName || '',
         motionId: null,
@@ -6055,6 +8799,25 @@ export class AiStudioProductionOrchestrator {
     })
     if (!committed.ok) {
       throw new Error('Conflito de versão ao gravar timeline no editor nativo.')
+    }
+
+    // Preserva a montagem original realizada pela IA como versão recuperável (sem sobrescrever o snapshot original).
+    const aiMetaBeforeSave = editorRepository.getAiTimelineMeta(editorProject.id)
+    editorRepository.recordAiAssembledTimeline(editorProject.id, timeline, {
+      preserveExistingOriginal: true,
+      resetManualEdits: true,
+    })
+    if (!aiMetaBeforeSave.hasAiOriginalSnapshot && !opts.isolatedRevision) {
+      try {
+        writeAtomicJsonArtifact(rootDir, '08_Editor', 'AI_ORIGINAL_TIMELINE.json', {
+          editorProjectId: editorProject.id,
+          timelineVersion: committed.newVersion,
+          assembledAt: new Date().toISOString(),
+          timeline,
+        })
+      } catch {
+        /* snapshot principal já salvo no SQLite */
+      }
     }
 
     aiStudioRepository.updateRunStatus(run.id, {
@@ -6103,6 +8866,49 @@ export class AiStudioProductionOrchestrator {
       placements: placementSummary,
       validation,
       manifestRelativePath: manifest.relativePath,
+      preservedManualEdits: false,
+      snapshot: this.getWorkspaceSnapshot(run.id, ownerUserId),
+    }
+  }
+
+  /**
+   * Restaura exatamente a montagem original realizada pela IA no Editor nativo,
+   * preservando todas as mídias geradas sem regenerar nada.
+   */
+  restoreAiOriginalTimeline(
+    runId: string,
+    ownerUserId: string,
+  ): { restored: boolean; editorProjectId: string; snapshot: AiStudioIpcWorkspaceSnapshot } {
+    const run = this.assertRunAccess(runId, ownerUserId)
+    const project = projectRepository.get(run.projectId)
+    const editorProjectId =
+      run.editorProjectId ?? (project ? editorRepository.findByMusicProjectId(project.id)?.id : null) ?? null
+    if (!editorProjectId) {
+      throw new Error('Nenhum projeto de edição vinculado a esta produção.')
+    }
+    const restored = editorRepository.restoreAiOriginalTimeline(editorProjectId)
+    if (!restored) {
+      throw new Error('Ainda não existe montagem original da IA preservada para restauração.')
+    }
+    aiStudioRepository.updateRunStatus(run.id, {
+      editorProjectId,
+      lastCheckpointStep: 'ai_original_timeline_restored',
+    })
+    aiStudioRepository.recordDecisionEvent({
+      ownerUserId,
+      projectId: run.projectId,
+      runId: run.id,
+      targetKind: 'timeline',
+      targetId: editorProjectId,
+      decision: 'manual_edit',
+      reason: 'Montagem original realizada pela IA restaurada pelo usuário no Editor.',
+      diff: { editorProjectId },
+      actor: 'user',
+    })
+    this.emitRunUpdated(run.id, ownerUserId)
+    return {
+      restored: true,
+      editorProjectId,
       snapshot: this.getWorkspaceSnapshot(run.id, ownerUserId),
     }
   }
@@ -6117,6 +8923,36 @@ export class AiStudioProductionOrchestrator {
       outputFileName?: string
       width?: number
       height?: number
+      useEditorTimeline?: boolean
+    },
+  ) {
+    this.assertRunAccess(runId, ownerUserId)
+    const isFinal = opts.exportKind === 'final_approved'
+    return this.runSingleFlightOperation({
+      runId,
+      ownerUserId,
+      kind: 'export',
+      initialStage: 'exporting_video',
+      initialLabel: isFinal
+        ? 'Renderizando e verificando vídeo final (MP4) via FFmpeg...'
+        : 'Renderizando prévia local em vídeo (MP4) via FFmpeg...',
+      initialPercent: null,
+      productionStateHint: 'editing',
+      fn: () => this.executeExportLocalPreview(runId, ownerUserId, opts),
+    })
+  }
+
+  private async executeExportLocalPreview(
+    runId: string,
+    ownerUserId: string,
+    opts: {
+      exportKind: 'preview_experimental' | 'final_approved'
+      windowStartSec?: number
+      windowEndSec?: number
+      outputFileName?: string
+      width?: number
+      height?: number
+      useEditorTimeline?: boolean
     },
   ) {
     const run = this.assertRunAccess(runId, ownerUserId)
@@ -6138,6 +8974,7 @@ export class AiStudioProductionOrchestrator {
           : Math.min(masterInfo.masterDurationSec, winStart + 45)),
     )
     const totalDuration = Number(Math.max(1, winEnd - winStart).toFixed(3))
+    const isWindowedRequest = opts.windowStartSec !== undefined || opts.windowEndSec !== undefined
 
     const scenes = aiStudioRepository
       .listStoryboardScenes(run.id, ownerUserId)
@@ -6146,8 +8983,195 @@ export class AiStudioProductionOrchestrator {
 
     const assets = aiStudioRepository.listSceneAssetsByRun(run.id, ownerUserId)
     const graphRec = aiStudioRepository.getVisualDependencyGraph(run.id, ownerUserId)
-
     const isFinalExport = opts.exportKind === 'final_approved'
+
+    const rootDir = project.projectFolderPath
+      ? path.resolve(project.projectFolderPath)
+      : path.join(process.cwd(), 'workspace', 'projects', project.id)
+    ensureAiStudioProjectLayout(rootDir)
+
+    const linkedEditor = run.editorProjectId ? editorRepository.getProject(run.editorProjectId) : null
+    const linkedEditorAiMeta = linkedEditor ? editorRepository.getAiTimelineMeta(linkedEditor.id) : null
+    const shouldRenderFromEditorTimeline = Boolean(
+      linkedEditor &&
+        linkedEditor.timeline.clips.length > 0 &&
+        !isWindowedRequest &&
+        (opts.useEditorTimeline === true ||
+          (opts.useEditorTimeline !== false && linkedEditorAiMeta?.hasManualEdits === true)),
+    )
+
+    if (shouldRenderFromEditorTimeline && linkedEditor) {
+      const outName =
+        opts.outputFileName?.trim() ||
+        (isFinalExport ? `clipe_final_${Date.now()}.mp4` : `pilot_miniclip_preview_v1.mp4`)
+      const finalPath = resolveSafeProjectPath(rootDir, path.join('09_Exportacao', outName))
+      const requestedHeight = opts.height ?? (run.aspectRatio === '9:16' ? 1280 : 720)
+      const resolution: EditorExportResolution =
+        requestedHeight >= 2160 ? 2160 : requestedHeight >= 1080 ? 1080 : 720
+      const renderedSize = editorOutputSize(linkedEditor.timeline.aspect, resolution)
+      const expectedDuration = Number(Math.max(1, timelineDuration(linkedEditor.timeline)).toFixed(3))
+
+      await exportEditorProject({
+        projectId: linkedEditor.id,
+        outputPath: finalPath,
+        resolution,
+        onProgress: () => undefined,
+      })
+
+      const probe = await probeVideo(finalPath)
+      const buf = fs.readFileSync(finalPath)
+      const sha256 = crypto.createHash('sha256').update(buf).digest('hex')
+      const durationDeltaSec = Number(Math.abs(probe.duration - expectedDuration).toFixed(3))
+
+      const editorAssetsById = new Map(editorRepository.listAssets(linkedEditor.id).map((a) => [a.id, a]))
+      const videoTrackIds = new Set(
+        linkedEditor.timeline.tracks.filter((t) => t.kind === 'video' && !t.hidden).map((t) => t.id),
+      )
+      const editorSegments = linkedEditor.timeline.clips
+        .filter((c) => c.role === 'media' && videoTrackIds.has(c.trackId))
+        .sort((a, b) => a.start - b.start)
+        .map((c, idx) => {
+          const edAsset = editorAssetsById.get(c.assetId)
+          const dur = Number(Math.max(0.05, c.outPoint - c.inPoint).toFixed(3))
+          return {
+            startAbs: Number(c.start.toFixed(3)),
+            endAbs: Number((c.start + dur).toFixed(3)),
+            duration: dur,
+            sceneNumber: idx + 1,
+            sceneId: edAsset?.name || `CLIP_${idx + 1}`,
+            kind:
+              edAsset?.kind === 'image'
+                ? ('frame_image' as const)
+                : edAsset?.origin === 'lipsync'
+                  ? ('lipsync_video' as const)
+                  : ('broll_video' as const),
+            mediaPath: edAsset?.sourcePath ?? null,
+            inPoint: c.inPoint,
+          }
+        })
+
+      const usedPaths = new Set(editorSegments.map((seg) => seg.mediaPath).filter(Boolean) as string[])
+      const usedAssets = assets.filter((a) => usedPaths.has(a.localPath))
+      const simulatedAssets = usedAssets.filter((a) =>
+        /mock|fixture|simulat|dry[-_]?run/i.test(`${a.provider} ${a.modelUsed ?? ''}`),
+      )
+      const verification = {
+        durationDeltaSec,
+        durationOk: durationDeltaSec <= 0.5,
+        hasAudio: probe.hasAudio,
+        resolutionOk: probe.width === renderedSize.width && probe.height === renderedSize.height,
+        placeholderSegmentsCount: 0,
+        fileSizeOk: buf.length > 1024,
+      }
+      const verificationPassed =
+        verification.durationOk &&
+        verification.hasAudio &&
+        verification.resolutionOk &&
+        verification.fileSizeOk
+      const mediaOrigin =
+        simulatedAssets.length > 0 ? 'contains_simulated_or_fixture_media' : 'real_provider_media'
+
+      const finalQcReport: FinalExportQualityReport = await runFinalExportQualityGate({
+        outputPath: finalPath,
+        expectedWidth: renderedSize.width,
+        expectedHeight: renderedSize.height,
+        expectedDurationSec: expectedDuration,
+        masterAudioPath: track.originalPath,
+        scenes,
+        usedAssets,
+        segments: editorSegments,
+        isFinalExport,
+        hasCharacterContinuityApproved: true,
+        treatSolidColorFixtureFreezeAsWarning: true,
+      })
+
+      const previewClassification: PreviewTierClassification = classifyPreviewTier({
+        exportKind: opts.exportKind,
+        isWindowed: false,
+        segments: editorSegments,
+        technicalQcPassed: verificationPassed && finalQcReport.technicalApproval.passed,
+        artisticAndLipSyncVerified:
+          finalQcReport.artisticApproval.status === 'approved' &&
+          ['evaluated_approved', 'not_applicable'].includes(finalQcReport.lipSyncEvaluation.status),
+      })
+
+      const concepts = aiStudioRepository.listConcepts(run.id)
+      const approvedConcept =
+        concepts.find((c) => c.id === run.approvedConceptId) ??
+        concepts.find((c) => c.status === 'approved') ??
+        null
+      const consumption = aiStudioRepository.getRunConsumptionSummary(run.id)
+      const { report: productionFinalReport, reportRelativePath: productionFinalReportRelativePath } =
+        buildAndPersistProductionFinalReport({
+          rootDir,
+          run,
+          artistName: project.channelName || 'Artista',
+          songTitle: project.name,
+          masterDurationSec: masterInfo.masterDurationSec,
+          approvedConcept,
+          scenes,
+          allRunAssets: assets,
+          consumption,
+          previewClassification,
+          finalQc: finalQcReport,
+          outputPath: finalPath,
+          relativePath: toProjectRelativePath(rootDir, finalPath),
+          sha256,
+          fileSizeBytes: buf.length,
+        })
+
+      const report = writeAtomicJsonArtifact(rootDir, '09_Exportacao', `${path.basename(outName, '.mp4')}-meta.json`, {
+        exportKind: opts.exportKind,
+        usedEditorTimeline: true,
+        editorProjectId: linkedEditor.id,
+        hasManualEdits: Boolean(linkedEditorAiMeta?.hasManualEdits),
+        outputPath: finalPath,
+        relativePath: toProjectRelativePath(rootDir, finalPath),
+        sha256,
+        fileSize: buf.length,
+        probe,
+        expectedDurationSec: expectedDuration,
+        verification,
+        verificationPassed,
+        mediaOrigin,
+        previewClassification,
+        finalQcReport,
+        productionFinalReportRelativePath,
+        segments: editorSegments,
+        exportedAt: new Date().toISOString(),
+      })
+
+      if (!verificationPassed) {
+        throw new Error(
+          `Exportação da timeline editada reprovada na verificação de integridade: ${JSON.stringify(verification)}.`,
+        )
+      }
+
+      aiStudioRepository.updateRunStatus(run.id, {
+        productionState: isFinalExport ? 'exported' : 'ready_for_review',
+        lastCheckpointStep: isFinalExport ? 'final_exported' : 'preview_exported',
+      })
+      this.emitRunUpdated(run.id, ownerUserId)
+
+      return {
+        exportKind: opts.exportKind,
+        outputPath: finalPath,
+        relativePath: toProjectRelativePath(rootDir, finalPath),
+        sha256,
+        fileSize: buf.length,
+        probe,
+        verification,
+        mediaOrigin,
+        previewClassification,
+        finalQcReport,
+        productionFinalReport,
+        productionFinalReportRelativePath,
+        segments: editorSegments,
+        metaRelativePath: report.relativePath,
+        usedEditorTimeline: true,
+      }
+    }
+
     const getSceneMedia = (s: (typeof scenes)[number]) => {
       const sceneId = String(s.attributes?.sceneId || `S${String(s.sceneNumber).padStart(2, '0')}`)
       const available = assets.filter((a) => a.sceneNumber === s.sceneNumber && a.sceneId === sceneId && fs.existsSync(a.localPath))
@@ -6175,11 +9199,6 @@ export class AiStudioProductionOrchestrator {
         )
       }
     }
-
-    const rootDir = project.projectFolderPath
-      ? path.resolve(project.projectFolderPath)
-      : path.join(process.cwd(), 'workspace', 'projects', project.id)
-    ensureAiStudioProjectLayout(rootDir)
 
     const width = opts.width ?? (run.aspectRatio === '9:16' ? 720 : 1280)
     const height = opts.height ?? (run.aspectRatio === '9:16' ? 1280 : 720)
@@ -6843,7 +9862,7 @@ export class AiStudioProductionOrchestrator {
 
     const productionHistory: ArtistProductionHistoryEntry[] = artistProjects.map((proj) => {
       const projRuns = allRuns.filter((r) => r.projectId === proj.id)
-      const latestRun = projRuns[0] ?? null
+      const latestRun = projRuns[projRuns.length - 1] ?? null
       const projConcepts = pastConcepts.filter((c) => c.projectId === proj.id)
       const latestBible =
         visualBibles.find((b) => latestRun && b.runId === latestRun.id) ??

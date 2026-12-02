@@ -9,7 +9,6 @@ import {
   Eye,
   Film,
   Image as ImageIcon,
-  Loader2,
   Play,
   RefreshCw,
   Sparkles,
@@ -25,7 +24,13 @@ import {
   type FlowVideoSceneMode,
 } from '@shared/flowVideo'
 import { cn } from '../../lib/utils'
-import { atlasFlowMediaUrl, formatFlowSceneStatus, resolveMaxVariantsForModel } from './flowDesignHelpers'
+import {
+  atlasFlowMediaUrl,
+  formatFlowSceneStatus,
+  resolveFlowVideoSceneCardProgress,
+  resolveMaxVariantsForModel,
+} from './flowDesignHelpers'
+import { StudioCardGenerationProgressOverlay } from '../aiStudio/studio/studioDesign'
 import { ModelOptions } from './ModelOptions'
 import type { FlowMediaViewerItem } from './MediaViewer'
 
@@ -101,7 +106,9 @@ export const SceneCard = memo(function SceneCard({
   const [expanded, setExpanded] = useState(false)
 
   const imagesById = new Map(projectImages.map((i) => [i.id, i]))
-  const statusInfo = formatFlowSceneStatus(scene.status, scene.mode)
+  const statusInfo = formatFlowSceneStatus(scene.status, scene.mode, scene.pipelineStage)
+  const imageCardProgress = resolveFlowVideoSceneCardProgress(scene, 'image')
+  const videoCardProgress = resolveFlowVideoSceneCardProgress(scene, 'video')
   const generatedImages = scene.assets.filter((a) => a.kind === 'generated_image')
   const generatedVideos = scene.assets.filter((a) => a.kind !== 'generated_image')
   const selectedImg =
@@ -373,12 +380,15 @@ export const SceneCard = memo(function SceneCard({
               })}
             </div>
           ) : (
-            <div className="flex h-36 items-center justify-center rounded-xl border border-dashed border-white/[0.08] bg-[#0b0f15] text-xs text-muted">
-              {scene.status === 'generating_image' ? (
-                <span className="inline-flex items-center gap-2 text-sky-300">
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  Gerando versões de imagem…
-                </span>
+            <div className="relative flex h-36 items-center justify-center overflow-hidden rounded-xl border border-dashed border-white/[0.08] bg-[#0b0f15] text-xs text-muted">
+              {imageCardProgress ? (
+                <StudioCardGenerationProgressOverlay
+                  label={imageCardProgress.label}
+                  sublabel={imageCardProgress.sublabel}
+                  percent={imageCardProgress.percent}
+                  tone={imageCardProgress.tone}
+                  hasMediaBehind={false}
+                />
               ) : (
                 <span className="inline-flex items-center gap-2 text-muted-2">
                   <ImageIcon className="h-4 w-4" />
@@ -458,11 +468,14 @@ export const SceneCard = memo(function SceneCard({
                         <Eye className="h-3.5 w-3.5" />
                       </span>
                     </button>
-                  ) : scene.status === 'generating_image' ? (
-                    <div className="flex flex-col items-center gap-1.5 text-xs text-sky-300">
-                      <Loader2 className="h-5 w-5 animate-spin" />
-                      <span>Gerando imagem…</span>
-                    </div>
+                  ) : imageCardProgress ? (
+                    <StudioCardGenerationProgressOverlay
+                      label={imageCardProgress.label}
+                      sublabel={imageCardProgress.sublabel}
+                      percent={imageCardProgress.percent}
+                      tone={imageCardProgress.tone}
+                      hasMediaBehind={false}
+                    />
                   ) : (
                     <span className="text-xs text-muted-2">Aguardando imagem</span>
                   )}
@@ -584,13 +597,14 @@ export const SceneCard = memo(function SceneCard({
                       </span>
                     </span>
                   </button>
-                ) : scene.status === 'generating_video' ? (
-                  <div className="flex flex-col items-center gap-1.5 text-xs text-sky-300">
-                    <Loader2 className="h-5 w-5 animate-spin" />
-                    <span>
-                      {scene.mode === 'image_then_animate' ? 'Animando cena…' : 'Gerando vídeo…'}
-                    </span>
-                  </div>
+                ) : videoCardProgress ? (
+                  <StudioCardGenerationProgressOverlay
+                    label={videoCardProgress.label}
+                    sublabel={videoCardProgress.sublabel}
+                    percent={videoCardProgress.percent}
+                    tone={videoCardProgress.tone}
+                    hasMediaBehind={false}
+                  />
                 ) : (
                   <div className="flex flex-col items-center gap-1 text-xs text-muted-2">
                     <Film className="h-5 w-5 opacity-60" />

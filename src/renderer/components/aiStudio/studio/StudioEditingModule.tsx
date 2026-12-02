@@ -1,19 +1,24 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   AlertTriangle,
   ArrowUpRight,
   CheckCircle2,
   Film,
+  History,
   Layers,
   Music2,
   Pause,
   Play,
+  RefreshCw,
+  RotateCcw,
   Scissors,
   Sparkles,
+  Upload,
   Wrench,
 } from 'lucide-react'
 import type { AiStudioIpcWorkspaceSnapshot } from '@shared/aiStudio/ipcTypes'
+import type { AiStudioSceneAssetRecord } from '@shared/aiStudio/types'
 import { getAtlasApi } from '../../../lib/api'
 import { LocalImageThumb, toLocalAtlasMediaUrl } from '../AiStudioMediaPreview'
 import {
@@ -26,6 +31,7 @@ import {
 } from './studioDesign'
 import {
   buildSceneViewModels,
+  findActiveOperation,
   formatTimecode,
   type StudioSceneViewModel,
 } from './studioDomain'
@@ -49,6 +55,15 @@ export function StudioEditingModule({
     () => sceneVms[0]?.sceneNumber ?? null,
   )
   const [assembling, setAssembling] = useState(false)
+  const [restoringAiOriginal, setRestoringAiOriginal] = useState(false)
+  const [confirmRestoreAi, setConfirmRestoreAi] = useState(false)
+  const [sceneVideoVersions, setSceneVideoVersions] = useState<AiStudioSceneAssetRecord[]>([])
+  const [activeVideoVersionId, setActiveVideoVersionId] = useState<string | null>(null)
+  const [sceneFrameVersions, setSceneFrameVersions] = useState<AiStudioSceneAssetRecord[]>([])
+  const [activeFrameVersionId, setActiveFrameVersionId] = useState<string | null>(null)
+  const [sceneActionBusy, setSceneActionBusy] = useState(false)
+  const activeEditOp = useMemo(() => findActiveOperation(snapshot, 'editing'), [snapshot])
+  const isAssembling = assembling || Boolean(activeEditOp)
   const [revisionStart, setRevisionStart] = useState('0')
   const [revisionEnd, setRevisionEnd] = useState('30')
   const [revisionName, setRevisionName] = useState('')
@@ -59,6 +74,43 @@ export function StudioEditingModule({
     () => sceneVms.find((s) => s.sceneNumber === selectedSceneNum) ?? sceneVms[0] ?? null,
     [sceneVms, selectedSceneNum],
   )
+
+  useEffect(() => {
+    if (!selectedVm || typeof api.aiStudio?.listSceneAssetVersions !== 'function') {
+      setSceneVideoVersions([])
+      setSceneFrameVersions([])
+      return
+    }
+    let cancelled = false
+    const videoRole = selectedVm.scene.sceneKind === 'broll' ? 'broll_video' : 'lipsync_video'
+    void Promise.all([
+      api.aiStudio
+        .listSceneAssetVersions({
+          runId: snapshot.run.id,
+          sceneNumber: selectedVm.sceneNumber,
+          assetRole: videoRole,
+        })
+        .catch(() => null),
+      api.aiStudio
+        .listSceneAssetVersions({
+          runId: snapshot.run.id,
+          sceneNumber: selectedVm.sceneNumber,
+          assetRole: 'frame_image',
+        })
+        .catch(() => null),
+    ]).then(([vidRes, frameRes]) => {
+      if (cancelled) return
+      const vr = vidRes as { activeAssetId?: string | null; versions?: AiStudioSceneAssetRecord[] } | null
+      const fr = frameRes as { activeAssetId?: string | null; versions?: AiStudioSceneAssetRecord[] } | null
+      setSceneVideoVersions(vr?.versions ?? [])
+      setActiveVideoVersionId(vr?.activeAssetId ?? null)
+      setSceneFrameVersions(fr?.versions ?? [])
+      setActiveFrameVersionId(fr?.activeAssetId ?? null)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [api, snapshot.run.id, snapshot.sceneAssets.length, selectedVm?.sceneNumber, selectedVm?.scene.sceneKind])
 
   const masterDurationSec = useMemo(() => {
     if (snapshot.track?.duration && snapshot.track.duration > 0) return snapshot.track.duration
@@ -89,6 +141,7 @@ export function StudioEditingModule({
   }, [snapshot.track])
 
   async function handleAssembleTimeline(isolated = false) {
+    if (isAssembling) return
     setAssembling(true)
     try {
       const res = await api.aiStudio.assembleNativeTimeline({
@@ -104,12 +157,94 @@ export function StudioEditingModule({
       })
       onSnapshotChange(res.snapshot)
       onNotify(
-        `Timeline v${res.timelineVersion} montada com ${res.realClipsCount} clipe(s) real(is) e ${res.placeholderClipsCount} marcador(es).`,
+        res.preservedManualEdits
+          ? `Suas alterações manuais no Editor foram preservadas (timeline v${res.timelineVersion}). Use "Restaurar montagem da IA" caso queira voltar à montagem original.`
+          : `Timeline v${res.timelineVersion} montada com ${res.realClipsCount} clipe(s) real(is) e ${res.placeholderClipsCount} marcador(es).`,
       )
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), 'error')
     } finally {
       setAssembling(false)
+    }
+  }
+
+  async function handleRestoreAiOriginal() {
+    if (restoringAiOriginal) return
+    setRestoringAiOriginal(true)
+    try {
+      const res = await api.aiStudio.restoreAiOriginalTimeline(snapshot.run.id)
+      onSnapshotChange(res.snapshot)
+      setConfirmRestoreAi(false)
+      onNotify('Montagem original realizada pela IA restaurada no Editor (nenhuma mídia foi regenerada).')
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setRestoringAiOriginal(false)
+    }
+  }
+
+  async function handleSelectSceneVersion(assetId: string) {
+    if (sceneActionBusy) return
+    setSceneActionBusy(true)
+    try {
+      const res = (await api.aiStudio.selectSceneAssetVersion({
+        runId: snapshot.run.id,
+        assetId,
+        syncTimeline: true,
+      })) as { selectedVersion?: number; snapshot?: AiStudioIpcWorkspaceSnapshot }
+      if (res?.snapshot) onSnapshotChange(res.snapshot)
+      onNotify(`Versão v${res?.selectedVersion ?? '?'} aplicada à cena e sincronizada na timeline.`)
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setSceneActionBusy(false)
+    }
+  }
+
+  async function handleReplaceSceneMedia(role: 'frame_image' | 'lipsync_video' | 'broll_video') {
+    if (!selectedVm || sceneActionBusy) return
+    const picked =
+      role === 'frame_image'
+        ? await api.dialog.selectImage()
+        : (await api.dialog.selectFiles())[0] ?? null
+    if (!picked) return
+    setSceneActionBusy(true)
+    try {
+      const next = await api.aiStudio.importManualSceneAsset({
+        runId: snapshot.run.id,
+        sceneNumber: selectedVm.sceneNumber,
+        assetRole: role,
+        sourceFilePath: picked,
+      })
+      onSnapshotChange(next)
+      onNotify(`Mídia substituída na cena ${selectedVm.sceneId} (versão preservada no histórico).`)
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setSceneActionBusy(false)
+    }
+  }
+
+  async function handleRegenerateSelectedScene(kind: 'scene_frame' | 'broll_video') {
+    if (!selectedVm || sceneActionBusy) return
+    setSceneActionBusy(true)
+    try {
+      const res = await api.aiStudio.enqueueGeneration({
+        runId: snapshot.run.id,
+        kind,
+        sceneNumber: selectedVm.sceneNumber,
+        sceneId: selectedVm.sceneId,
+        priority: 'manual',
+        requestNewVersion: true,
+      })
+      onNotify(
+        res.message ||
+          `Nova versão solicitada para a cena ${selectedVm.sceneId} (as versões anteriores permanecem preservadas).`,
+      )
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setSceneActionBusy(false)
     }
   }
 
@@ -151,17 +286,72 @@ export function StudioEditingModule({
                 label={editorProject ? `Timeline v${editorProject.version}` : 'Não montada'}
                 tone={editorProject ? 'success' : 'neutral'}
               />
+              {editorProject?.hasManualEdits ? (
+                <StudioStatusBadge
+                  compact
+                  label="Edições manuais protegidas"
+                  tone="info"
+                />
+              ) : null}
+              {editorProject?.hasAiOriginalSnapshot ? (
+                <StudioStatusBadge
+                  compact
+                  label="Montagem original da IA preservada"
+                  tone="neutral"
+                />
+              ) : null}
             </div>
             <p className="mt-1 text-xs text-muted">
-              O Atlas monta automaticamente a linha do tempo com sincronia exata entre imagem e som, preservando a trilha master.
+              O Atlas monta automaticamente um projeto de edição completo, persistente e editável. Suas alterações manuais nunca são sobrescritas automaticamente pela IA.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {editorProject?.hasAiOriginalSnapshot ? (
+              confirmRestoreAi ? (
+                <div className="flex items-center gap-1.5 rounded-lg border border-warning/40 bg-warning-subtle/50 px-2.5 py-1 text-[11px]">
+                  <span className="text-warning">Restaurar montagem da IA?</span>
+                  <StudioButton
+                    variant="primary"
+                    size="xs"
+                    loading={restoringAiOriginal}
+                    testId="btn-confirm-restore-ai-timeline"
+                    onClick={() => void handleRestoreAiOriginal()}
+                  >
+                    Confirmar
+                  </StudioButton>
+                  <StudioButton
+                    variant="ghost"
+                    size="xs"
+                    disabled={restoringAiOriginal}
+                    onClick={() => setConfirmRestoreAi(false)}
+                  >
+                    Cancelar
+                  </StudioButton>
+                </div>
+              ) : (
+                <StudioButton
+                  variant="subtle"
+                  size="sm"
+                  testId="btn-restore-ai-timeline"
+                  onClick={() => {
+                    if (editorProject.hasManualEdits) {
+                      setConfirmRestoreAi(true)
+                    } else {
+                      void handleRestoreAiOriginal()
+                    }
+                  }}
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Restaurar montagem da IA
+                </StudioButton>
+              )
+            ) : null}
             <StudioButton
               variant="secondary"
               size="sm"
-              loading={assembling}
+              loading={isAssembling}
+              disabled={isAssembling}
               onClick={() => void handleAssembleTimeline(false)}
             >
               <Sparkles className="h-3.5 w-3.5" />
@@ -331,6 +521,111 @@ export function StudioEditingModule({
                     <p className="mt-0.5 text-text">{selectedVm.editorialTransitionNote}</p>
                   </div>
                 ) : null}
+
+                {/* Controle criativo da cena selecionada: versões, substituição e regeneração individual */}
+                <div className="space-y-2.5 rounded-lg border border-border-soft bg-elevated/45 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-text">
+                      <History className="h-3.5 w-3.5 text-accent" />
+                      Versões e substituição desta cena
+                    </span>
+                    <span className="text-[10px] text-muted-2">
+                      Preserva edições manuais da timeline
+                    </span>
+                  </div>
+
+                  {sceneVideoVersions.length > 0 ? (
+                    <div className="space-y-1">
+                      <div className="text-[10px] text-muted">Versões de vídeo ({sceneVideoVersions.length}):</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {sceneVideoVersions.map((ver) => {
+                          const active = ver.id === activeVideoVersionId
+                          return (
+                            <button
+                              key={ver.id}
+                              type="button"
+                              disabled={sceneActionBusy || active}
+                              onClick={() => void handleSelectSceneVersion(ver.id)}
+                              className={`rounded-md border px-2 py-1 text-[10px] font-medium transition-colors ${
+                                active
+                                  ? 'border-accent bg-accent-subtle/60 text-accent'
+                                  : 'border-border-soft bg-input text-muted hover:border-border hover:text-text'
+                              }`}
+                            >
+                              v{ver.version} {active ? '· ativa' : '· usar'}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {sceneFrameVersions.length > 1 ? (
+                    <div className="space-y-1">
+                      <div className="text-[10px] text-muted">Versões de frame ({sceneFrameVersions.length}):</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {sceneFrameVersions.map((ver) => {
+                          const active = ver.id === activeFrameVersionId
+                          return (
+                            <button
+                              key={ver.id}
+                              type="button"
+                              disabled={sceneActionBusy || active}
+                              onClick={() => void handleSelectSceneVersion(ver.id)}
+                              className={`rounded-md border px-2 py-1 text-[10px] font-medium transition-colors ${
+                                active
+                                  ? 'border-accent bg-accent-subtle/60 text-accent'
+                                  : 'border-border-soft bg-input text-muted hover:border-border hover:text-text'
+                              }`}
+                            >
+                              Frame v{ver.version} {active ? '· ativo' : '· usar'}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  ) : null}
+
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    <StudioButton
+                      variant="subtle"
+                      size="xs"
+                      disabled={sceneActionBusy}
+                      onClick={() =>
+                        void handleReplaceSceneMedia(
+                          selectedVm.scene.sceneKind === 'broll' ? 'broll_video' : 'lipsync_video',
+                        )
+                      }
+                    >
+                      <Upload className="h-3 w-3" />
+                      Substituir vídeo
+                    </StudioButton>
+                    <StudioButton
+                      variant="subtle"
+                      size="xs"
+                      disabled={sceneActionBusy}
+                      onClick={() => void handleReplaceSceneMedia('frame_image')}
+                    >
+                      <Upload className="h-3 w-3" />
+                      Substituir imagem
+                    </StudioButton>
+                    <StudioButton
+                      variant="subtle"
+                      size="xs"
+                      disabled={sceneActionBusy}
+                      onClick={() =>
+                        void handleRegenerateSelectedScene(
+                          selectedVm.scene.sceneKind === 'broll' ? 'broll_video' : 'scene_frame',
+                        )
+                      }
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                      {selectedVm.scene.sceneKind === 'broll'
+                        ? 'Regenerar B-roll'
+                        : 'Regenerar frame'}
+                    </StudioButton>
+                  </div>
+                </div>
 
                 {editorProject?.validation && !editorProject.validation.valid ? (
                   <div className="rounded-lg border border-warning/35 bg-warning-subtle/55 p-3 text-[11px] text-warning">

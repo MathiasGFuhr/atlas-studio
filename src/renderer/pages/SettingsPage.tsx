@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Monitor, Bot, Save, LogOut, Link as LinkIcon, RefreshCw, User, Sparkles, LogIn, LayoutGrid, ExternalLink, Compass, Image as ImageIcon } from 'lucide-react'
+import { Monitor, Bot, Save, LogOut, Link as LinkIcon, RefreshCw, User, Sparkles, LogIn, LayoutGrid, ExternalLink, Compass, Clapperboard, Image as ImageIcon } from 'lucide-react'
 import type { AntigravityStatus, AppSettings } from '@shared/types'
 import { DEFAULT_AI_STUDIO_IMAGE_MODEL } from '@shared/aiStudio/flowImageModels'
 import { PageHeader } from '../components/PageHeader'
@@ -23,6 +23,7 @@ import { ComfySettingsCard } from '../components/settings/ComfySettingsCard'
 import { useAgentModels } from '../hooks/useAgentModels'
 import { cn } from '../lib/utils'
 import { requestProductTourReplay } from '../lib/productTourEvents'
+import { FIRST_EXPERIENCE_REPLAY_EVENT } from '../lib/firstExperience'
 
 export function SettingsPage({
   onSettingsSaved,
@@ -280,9 +281,16 @@ export function SettingsPage({
         </SettingsCard>
         <SettingsCard title="Introdução" icon={Compass}>
           <p className="text-xs leading-relaxed text-muted">
-            A introdução mostra o estúdio na primeira abertura. Cada tela nova também tem um tutorial curto na primeira visita.
+            A abertura "A Primeira Nota" e a introdução mostram o estúdio no primeiro acesso. Cada tela nova também tem um tutorial curto na primeira visita.
           </p>
           <div className="flex flex-wrap gap-2">
+            <Button
+              variant="secondary"
+              icon={<Clapperboard className="h-4 w-4" />}
+              onClick={() => window.dispatchEvent(new Event(FIRST_EXPERIENCE_REPLAY_EVENT))}
+            >
+              Rever a abertura
+            </Button>
             <Button
               variant="secondary"
               icon={<Compass className="h-4 w-4" />}

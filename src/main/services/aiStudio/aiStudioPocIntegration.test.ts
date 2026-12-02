@@ -723,10 +723,10 @@ describe('AI Studio PoC-1 & PoC-2 Integration (Gate G1 — MCP, Idempotency, Pai
       allowPaidGeneration: true,
       maxFlowCredits: 50,
       maxRunpodUsd: 1.0,
-      allowedTools: ['flow_generate_image'],
+      allowedTools: ['flow_generate_image', 'flow_generate_broll'],
     })
 
-    // 1ª chamada: 20 créditos (acumulado = 20 <= 50 -> accepted)
+    // 1ª chamada: 20 créditos em geração de imagem (aceita normalmente)
     const g1 = await mcp.handleMessage({
       jsonrpc: '2.0',
       id: 'g1',
@@ -749,13 +749,13 @@ describe('AI Studio PoC-1 & PoC-2 Integration (Gate G1 — MCP, Idempotency, Pai
       (g1?.result as { structuredContent: { status: string } }).structuredContent.status,
     ).toBe('accepted')
 
-    // 2ª chamada: 20 créditos com falha de transporte pós-disparo (acumulado = 40 <= 50 -> fica uncertain_needs_reconciliation)
+    // 2ª chamada: timeout em vídeo B-roll gera reserva incerta e bloqueia reenvio cego até reconciliar
     const g2Timeout = await mcp.handleMessage({
       jsonrpc: '2.0',
       id: 'g2',
       method: 'tools/call',
       params: {
-        name: 'flow_generate_image',
+        name: 'flow_generate_broll',
         arguments: {
           projectId: proj.id,
           ownerUserId: 'user_alpha',
@@ -774,13 +774,13 @@ describe('AI Studio PoC-1 & PoC-2 Integration (Gate G1 — MCP, Idempotency, Pai
         .error?.code,
     ).toBe('TRANSPORT_TIMEOUT_RECONCILE_FIRST')
 
-    // Reenvio cego da cena 2 com novo requestId é BLOQUEADO até reconciliar!
+    // Reenvio cego de vídeo na cena 2 com novo requestId é BLOQUEADO até reconciliar!
     const g2BlindRetry = await mcp.handleMessage({
       jsonrpc: '2.0',
       id: 'g2-retry',
       method: 'tools/call',
       params: {
-        name: 'flow_generate_image',
+        name: 'flow_generate_broll',
         arguments: {
           projectId: proj.id,
           ownerUserId: 'user_alpha',
@@ -804,7 +804,7 @@ describe('AI Studio PoC-1 & PoC-2 Integration (Gate G1 — MCP, Idempotency, Pai
       id: 'g3',
       method: 'tools/call',
       params: {
-        name: 'flow_generate_image',
+        name: 'flow_generate_broll',
         arguments: {
           projectId: proj.id,
           ownerUserId: 'user_alpha',
@@ -840,13 +840,13 @@ describe('AI Studio PoC-1 & PoC-2 Integration (Gate G1 — MCP, Idempotency, Pai
       (recon?.result as { structuredContent: { status: string } }).structuredContent.status,
     ).toBe('ok')
 
-    // Agora a cena 2 pode ser enviada com segurança (acumulado volta a ser 20 + 20 = 40 <= 50)!
+    // Agora o vídeo da cena 2 pode ser enviado com segurança!
     const g2SafeRetry = await mcp.handleMessage({
       jsonrpc: '2.0',
       id: 'g2-safe',
       method: 'tools/call',
       params: {
-        name: 'flow_generate_image',
+        name: 'flow_generate_broll',
         arguments: {
           projectId: proj.id,
           ownerUserId: 'user_alpha',

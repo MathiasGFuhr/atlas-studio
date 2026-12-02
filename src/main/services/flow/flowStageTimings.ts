@@ -12,7 +12,12 @@
  * - persistMs: persistência em SQLite + artefatos de controle
  */
 
-export type FlowStageTargetKind = 'reference' | 'frame' | 'broll_video'
+export type FlowStageTargetKind =
+  | 'reference'
+  | 'frame'
+  | 'broll_video'
+  | 'flow_studio_image'
+  | 'flow_studio_video'
 
 export type FlowStageKey =
   | 'promptPrepMs'
@@ -20,24 +25,60 @@ export type FlowStageKey =
   | 'uploadMs'
   | 'providerWaitMs'
   | 'generationMs'
+  | 'detectLagMs'
+  | 'downloadStartLagMs'
   | 'downloadMs'
-  | 'qcMs'
+  | 'saveToAtlasMs'
   | 'persistMs'
+  | 'uiNotifyMs'
+  | 'qcQueueWaitMs'
+  | 'qcMs'
+  | 'flowToAtlasVisibleMs'
+
+export type FlowReconciliationDecision =
+  | 'generated_new'
+  | 'reused_approved'
+  | 'reused_saved_in_atlas'
+  | 'reused_downloaded_awaiting_qc'
+  | 'reconciled_existing_flow_job'
+  | 'redownloaded_completed_job'
+
+export interface FlowStageTimestamps {
+  submittedAt?: string
+  flowCompletedAt?: string
+  detectedAt?: string
+  downloadStartedAt?: string
+  downloadFinishedAt?: string
+  savedToAtlasAt?: string
+  dbPersistedAt?: string
+  uiNotifiedAt?: string
+  qcStartedAt?: string
+  qcFinishedAt?: string
+}
 
 export interface FlowStageTimingSample {
   recordedAt: string
   runId: string
   targetKind: FlowStageTargetKind
   targetId: string
+  providerJobId?: string
   promptPrepMs?: number
   ingredientsPrepMs?: number
   uploadMs?: number
   providerWaitMs?: number
   generationMs?: number
+  detectLagMs?: number
+  downloadStartLagMs?: number
   downloadMs?: number
-  qcMs?: number
+  saveToAtlasMs?: number
   persistMs?: number
+  uiNotifyMs?: number
+  qcQueueWaitMs?: number
+  qcMs?: number
+  flowToAtlasVisibleMs?: number
   totalMs?: number
+  reconciliationDecision?: FlowReconciliationDecision
+  timestamps?: FlowStageTimestamps
 }
 
 export interface FlowStageAggregateStats {
@@ -60,9 +101,15 @@ const STAGE_KEYS: readonly FlowStageKey[] = [
   'uploadMs',
   'providerWaitMs',
   'generationMs',
+  'detectLagMs',
+  'downloadStartLagMs',
   'downloadMs',
-  'qcMs',
+  'saveToAtlasMs',
   'persistMs',
+  'uiNotifyMs',
+  'qcQueueWaitMs',
+  'qcMs',
+  'flowToAtlasVisibleMs',
 ]
 
 function sanitizeMs(v: number | undefined): number | undefined {
@@ -103,10 +150,18 @@ export class FlowStageTimingsRecorder {
       uploadMs: sanitizeMs(input.uploadMs),
       providerWaitMs: sanitizeMs(input.providerWaitMs),
       generationMs: sanitizeMs(input.generationMs),
+      detectLagMs: sanitizeMs(input.detectLagMs),
+      downloadStartLagMs: sanitizeMs(input.downloadStartLagMs),
       downloadMs: sanitizeMs(input.downloadMs),
-      qcMs: sanitizeMs(input.qcMs),
+      saveToAtlasMs: sanitizeMs(input.saveToAtlasMs),
       persistMs: sanitizeMs(input.persistMs),
+      uiNotifyMs: sanitizeMs(input.uiNotifyMs),
+      qcQueueWaitMs: sanitizeMs(input.qcQueueWaitMs),
+      qcMs: sanitizeMs(input.qcMs),
+      flowToAtlasVisibleMs: sanitizeMs(input.flowToAtlasVisibleMs),
       totalMs: sanitizeMs(input.totalMs),
+      ...(input.reconciliationDecision ? { reconciliationDecision: input.reconciliationDecision } : {}),
+      ...(input.timestamps ? { timestamps: { ...input.timestamps } } : {}),
     }
     this.samples.push(sample)
     if (this.samples.length > this.maxSamples) {
@@ -120,7 +175,7 @@ export class FlowStageTimingsRecorder {
     runId: string,
     targetKind: FlowStageTargetKind,
     targetId: string,
-    patch: Partial<Pick<FlowStageTimingSample, FlowStageKey | 'totalMs'>>,
+    patch: Partial<Pick<FlowStageTimingSample, FlowStageKey | 'totalMs' | 'reconciliationDecision' | 'timestamps'>>,
   ): void {
     for (let i = this.samples.length - 1; i >= 0; i -= 1) {
       const s = this.samples[i]!
@@ -131,6 +186,10 @@ export class FlowStageTimingsRecorder {
         }
         const total = sanitizeMs(patch.totalMs)
         if (total !== undefined) s.totalMs = total
+        if (patch.reconciliationDecision) s.reconciliationDecision = patch.reconciliationDecision
+        if (patch.timestamps) {
+          s.timestamps = { ...(s.timestamps ?? {}), ...patch.timestamps }
+        }
         return
       }
     }
@@ -152,8 +211,16 @@ export class FlowStageTimingsRecorder {
       reference: { count: 0, avgTotalMs: null },
       frame: { count: 0, avgTotalMs: null },
       broll_video: { count: 0, avgTotalMs: null },
+      flow_studio_image: { count: 0, avgTotalMs: null },
+      flow_studio_video: { count: 0, avgTotalMs: null },
     }
-    for (const kind of ['reference', 'frame', 'broll_video'] as const) {
+    for (const kind of [
+      'reference',
+      'frame',
+      'broll_video',
+      'flow_studio_image',
+      'flow_studio_video',
+    ] as const) {
       const subset = this.samples.filter((s) => s.targetKind === kind)
       const totals = subset.map((s) => s.totalMs).filter((n): n is number => typeof n === 'number')
       byTargetKind[kind] = {
