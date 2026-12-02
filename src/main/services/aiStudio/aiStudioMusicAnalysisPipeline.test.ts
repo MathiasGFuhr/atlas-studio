@@ -268,6 +268,203 @@ describe('Atlas AI Studio — Pipeline Real de Análise Musical, Alinhamento e 3
     expect(reloaded.researchSources.length).toBeGreaterThan(0)
   })
 
+  it.each(['step_by_step', 'concept_and_refs', 'autonomous_bounded'] as const)(
+    'a criação inicia uma única análise em segundo plano no modo %s', async (autonomyLevel) => {
+      const wavPath = path.join(tmpDir, 'master.wav')
+      writeValidWav(wavPath, 12)
+      let unlock!: () => void
+      const barrier = new Promise<void>((resolve) => { unlock = resolve })
+      const transcribe = vi.fn<LocalAudioTranscriberFn>(async () => {
+        await barrier
+        return { source: 'whisper', language: 'pt', detail: null, cues: [] }
+      })
+      const orchestrator = new AiStudioProductionOrchestrator({
+        executor, transcribeAudio: transcribe, creativeConceptService: makeStubCreativeConceptService(),
+      })
+      orchestrator.autonomousAdvanceEnabledInTests = true
+      const first = await orchestrator.createProductionRun({
+        ownerUserId: owner, projectName: 'Instrumental', audioFilePath: wavPath, autonomyLevel,
+      })
+      expect(first.activeOperations.some((op) => op.kind === 'music_analysis')).toBe(true)
+      const joined = orchestrator.runMusicAnalysis(first.run.id, owner)
+      await orchestrator.createProductionRun({ ownerUserId: owner, projectName: 'Outra produção' })
+      unlock()
+      const finished = await joined
+      expect(finished.snapshot.musicAnalysisProgress?.stage).toBe('completed')
+      expect(finished.snapshot.track!.cuts.length).toBeGreaterThan(0)
+      expect(finished.snapshot.concepts).toHaveLength(autonomyLevel === 'step_by_step' ? 0 : 3)
+      const initialCalls = transcribe.mock.calls.length
+      expect(initialCalls).toBeGreaterThan(0)
+      const reuse = await orchestrator.createProductionRun({
+        ownerUserId: owner, projectId: first.project.id, audioFilePath: wavPath, autonomyLevel: 'step_by_step',
+      })
+      await vi.waitFor(() => expect(aiStudioRepository.getRun(reuse.run.id)?.lastCheckpointStep).toBe('music_analysis_completed'))
+      expect(transcribe).toHaveBeenCalledTimes(initialCalls)
+      await orchestrator.runMusicAnalysis(first.run.id, owner)
+      expect(transcribe.mock.calls.length).toBeGreaterThan(initialCalls)
+    },
+  )
+
+  it('preserva a pausa durante a transcrição e bloqueia as propostas até a retomada', async () => {
+    const wavPath = path.join(tmpDir, 'pausa.wav')
+    writeValidWav(wavPath, 12)
+    let unlock!: () => void
+    const barrier = new Promise<void>((resolve) => { unlock = resolve })
+    const transcribe = vi.fn<LocalAudioTranscriberFn>(async () => {
+      await barrier
+      return { source: 'whisper', language: 'pt', detail: null, cues: [] }
+    })
+    const orchestrator = new AiStudioProductionOrchestrator({
+      executor, transcribeAudio: transcribe, creativeConceptService: makeStubCreativeConceptService(),
+    })
+    orchestrator.autonomousAdvanceEnabledInTests = true
+    const created = await orchestrator.createProductionRun({
+      ownerUserId: owner, projectName: 'Pausa', audioFilePath: wavPath, autonomyLevel: 'concept_and_refs',
+    })
+    const analysis = orchestrator.runMusicAnalysis(created.run.id, owner)
+    await vi.waitFor(() => expect(transcribe).toHaveBeenCalled())
+    orchestrator.pauseRun(created.run.id, owner)
+    unlock()
+    await expect(analysis).rejects.toThrow(/pausada/)
+    expect(aiStudioRepository.getRun(created.run.id)?.lastCheckpointStep).toBe('paused_by_user')
+    expect(aiStudioRepository.listConcepts(created.run.id)).toHaveLength(0)
+    orchestrator.resumeRun(created.run.id, owner)
+    await vi.waitFor(() => expect(aiStudioRepository.listConcepts(created.run.id)).toHaveLength(3), { timeout: 10000 })
+  })
+
+  it('publica progresso em tempo real (vocal/instrumental, transcrição, alinhamento e cortes) após criação e reaproveita análise concluída no modo autônomo sem reanalisar', async () => {
+    const wavPath = path.join(tmpDir, 'auto_realtime.wav')
+    writeValidWav(wavPath, 20)
+    const lyrics = [
+      'Se me faltou um abraço, o Teu foi maior',
+      'Abba, Pai, eu descanso em Teu amor',
+    ].join('\n')
+    const transcribe = vi.fn<LocalAudioTranscriberFn>(async () => ({
+      source: 'whisper',
+      language: 'pt',
+      detail: null,
+      cues: [
+        { start: 1.5, end: 5.5, text: 'Se me faltou um abraço o Teu foi maior' },
+        { start: 6.2, end: 11.0, text: 'Abba Pai eu descanso em Teu amor' },
+      ],
+    }))
+
+    const observedStages = new Set<string>()
+    const orchestrator = new AiStudioProductionOrchestrator({
+      executor,
+      transcribeAudio: transcribe,
+      creativeConceptService: makeStubCreativeConceptService('ok'),
+      callbacks: {
+        onRunUpdated: ({ runId }) => {
+          const snap = orchestrator.getWorkspaceSnapshot(runId, owner)
+          if (snap.musicAnalysisProgress?.stage) {
+            observedStages.add(snap.musicAnalysisProgress.stage)
+          }
+        },
+      },
+    })
+    orchestrator.autonomousAdvanceEnabledInTests = true
+
+    const created = await orchestrator.createProductionRun({
+      ownerUserId: owner,
+      projectName: 'Auto Progresso Real',
+      audioFilePath: wavPath,
+      officialLyrics: lyrics,
+      autonomyLevel: 'step_by_step',
+      language: 'pt-BR',
+    })
+
+    // A análise inicia imediatamente na criação (sem precisar clicar em Análise Musical)
+    expect(created.activeOperations.some((op) => op.kind === 'music_analysis')).toBe(true)
+
+    await vi.waitFor(
+      () => {
+        const snap = orchestrator.getWorkspaceSnapshot(created.run.id, owner)
+        expect(snap.run.lastCheckpointStep).toBe('music_analysis_completed')
+      },
+      { timeout: 10_000 },
+    )
+
+    const doneManual = orchestrator.getWorkspaceSnapshot(created.run.id, owner)
+    expect(observedStages.has('analyzing_audio')).toBe(true)
+    expect(observedStages.has('planning_cuts')).toBe(true)
+    expect(observedStages.has('completed')).toBe(true)
+    expect(doneManual.track!.captions).toHaveLength(2)
+    expect(doneManual.track!.cuts.length).toBeGreaterThan(0)
+    expect(doneManual.track!.musicQualityReport?.passed).toBe(true)
+    expect(doneManual.concepts).toHaveLength(0)
+
+    const callsAfterInitial = transcribe.mock.calls.length
+    expect(callsAfterInitial).toBeGreaterThan(0)
+
+    // Nova produção no modo Autônomo usando a mesma música já concluída -> NÃO reanalisa e gera automaticamente as 3 propostas
+    const autoReuse = await orchestrator.createProductionRun({
+      ownerUserId: owner,
+      projectId: created.project.id,
+      audioFilePath: wavPath,
+      officialLyrics: lyrics,
+      autonomyLevel: 'autonomous_bounded',
+      language: 'pt-BR',
+    })
+
+    await vi.waitFor(
+      () => {
+        const snap = orchestrator.getWorkspaceSnapshot(autoReuse.run.id, owner)
+        expect(snap.run.productionState).toBe('concept_review')
+        expect(snap.concepts).toHaveLength(3)
+      },
+      { timeout: 10_000 },
+    )
+
+    const autoSnap = orchestrator.getWorkspaceSnapshot(autoReuse.run.id, owner)
+    expect(transcribe).toHaveBeenCalledTimes(callsAfterInitial)
+    expect(autoSnap.track!.musicQualityReport?.passed).toBe(true)
+  })
+
+  it('respeita pausa explícita durante início automático no modo autônomo e só avança para propostas após retomada', async () => {
+    const wavPath = path.join(tmpDir, 'auto_pause.wav')
+    writeValidWav(wavPath, 12)
+    let unlock!: () => void
+    const barrier = new Promise<void>((resolve) => { unlock = resolve })
+    const transcribe = vi.fn<LocalAudioTranscriberFn>(async () => {
+      await barrier
+      return { source: 'whisper', language: 'pt', detail: null, cues: [] }
+    })
+    const orchestrator = new AiStudioProductionOrchestrator({
+      executor,
+      transcribeAudio: transcribe,
+      creativeConceptService: makeStubCreativeConceptService('ok'),
+    })
+    orchestrator.autonomousAdvanceEnabledInTests = true
+
+    const created = await orchestrator.createProductionRun({
+      ownerUserId: owner,
+      projectName: 'Autônomo Pausado',
+      audioFilePath: wavPath,
+      autonomyLevel: 'autonomous_bounded',
+    })
+    const analysis = orchestrator.runMusicAnalysis(created.run.id, owner)
+    await vi.waitFor(() => expect(transcribe).toHaveBeenCalled())
+    orchestrator.pauseRun(created.run.id, owner)
+    unlock()
+    await expect(analysis).rejects.toThrow(/pausada/i)
+
+    const pausedSnap = orchestrator.getWorkspaceSnapshot(created.run.id, owner)
+    expect(pausedSnap.run.productionState).toBe('paused')
+    expect(pausedSnap.run.lastCheckpointStep).toBe('paused_by_user')
+    expect(pausedSnap.concepts).toHaveLength(0)
+
+    orchestrator.resumeRun(created.run.id, owner)
+    await vi.waitFor(
+      () => {
+        const snap = orchestrator.getWorkspaceSnapshot(created.run.id, owner)
+        expect(snap.run.productionState).toBe('concept_review')
+        expect(snap.concepts).toHaveLength(3)
+      },
+      { timeout: 10_000 },
+    )
+  })
+
   it('NUNCA sinaliza sucesso nem avança para concept_review quando transcrição retorna 0 cues para música com letra', async () => {
     const wavPath = path.join(tmpDir, 'abba_sem_transcricao.wav')
     writeValidWav(wavPath, 15.0)

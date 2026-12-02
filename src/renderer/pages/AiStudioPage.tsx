@@ -308,7 +308,12 @@ export function AiStudioPage() {
     const created = await api.aiStudio.createRun(input)
     setSnapshot(created)
     navigate(`${MUSIC_AI_STUDIO_PATH}/${created.run.id}`)
-    notify(`Produção "${created.project.name}" criada com sucesso.`)
+    const autoMusicStarted = created.activeOperations?.some((op) => op.kind === 'music_analysis')
+    notify(
+      autoMusicStarted
+        ? `Produção "${created.project.name}" criada — análise musical iniciada automaticamente.`
+        : `Produção "${created.project.name}" criada com sucesso.`,
+    )
   }
 
   const toastBanner = toast ? (

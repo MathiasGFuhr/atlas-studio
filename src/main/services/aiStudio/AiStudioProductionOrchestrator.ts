@@ -2396,6 +2396,7 @@ export class AiStudioProductionOrchestrator {
         this.scheduleAutonomousAdvance(run.id, input.ownerUserId, 'auto_after_creation')
       } else {
         void this.startInitialMusicStage(run).catch((error) => {
+          if (isAiTurnPausedError(error) || this.isRunPausedByUser(run.id)) return
           logger.warn('ai_studio.initial_music_stage.failed', { runId: run.id, error: String(error) })
         })
       }
@@ -2459,6 +2460,26 @@ export class AiStudioProductionOrchestrator {
     const rootDirForMeta = project.projectFolderPath
       ? path.resolve(project.projectFolderPath)
       : path.join(process.cwd(), 'workspace', 'projects', project.id)
+    if (trackRaw && (!persistedMusicQualityReport || persistedEstimatedBpm == null)) {
+      try {
+        const perTrackPath = path.join(rootDirForMeta, '01_Audio', `music-analysis-${trackRaw.id}.json`)
+        if (fs.existsSync(perTrackPath)) {
+          const parsed = JSON.parse(fs.readFileSync(perTrackPath, 'utf8')) as {
+            qualityControl?: MusicQualityControlReport | null
+            epistemicSeparation?: { measuredFromRealAudio?: { estimatedBpm?: number | null } }
+          }
+          if (!persistedMusicQualityReport && parsed.qualityControl && typeof parsed.qualityControl === 'object') {
+            persistedMusicQualityReport = parsed.qualityControl
+          }
+          const trackBpm = parsed.epistemicSeparation?.measuredFromRealAudio?.estimatedBpm
+          if (persistedEstimatedBpm == null && typeof trackBpm === 'number' && Number.isFinite(trackBpm)) {
+            persistedEstimatedBpm = trackBpm
+          }
+        }
+      } catch {
+        /* opcional */
+      }
+    }
     if (!persistedMusicQualityReport) {
       try {
         const alignedPath = path.join(rootDirForMeta, '02_Legendas', 'subtitles-aligned.json')
@@ -7054,6 +7075,7 @@ export class AiStudioProductionOrchestrator {
   scheduleAutonomousAdvance(runId: string, ownerUserId: string, trigger: string): void {
     if (process.env.VITEST && !this.autonomousAdvanceEnabledInTests) return
     void this.advanceAutonomousPipeline(runId, ownerUserId, trigger).catch((err) => {
+      if (isAiTurnPausedError(err) || this.isRunPausedByUser(runId)) return
       const attempts = (this.autonomousAdvanceRetries.get(runId) ?? 0) + 1
       this.autonomousAdvanceRetries.set(runId, attempts)
       logger.warn('ai_studio.autonomous_advance.failed', {

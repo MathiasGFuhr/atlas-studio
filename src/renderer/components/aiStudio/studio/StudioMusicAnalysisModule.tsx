@@ -536,6 +536,7 @@ export function StudioMusicAnalysisModule({
               variant="primary"
               size="xs"
               loading={isAnalysisRunning}
+              disabled={isAnalysisRunning}
               onClick={() => void handleRunAnalysis()}
             >
               <RefreshCw className="h-3.5 w-3.5" />

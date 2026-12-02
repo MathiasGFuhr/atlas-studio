@@ -1552,7 +1552,7 @@ export function StudioCreationWizardModal({
                   <StudioStatusBadge compact label="Controle total" tone="neutral" />
                 </div>
                 <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
-                  Você controla e inicia cada etapa da produção manualmente, passo a passo.
+                  A análise musical começa na criação. Você inicia as etapas seguintes manualmente.
                 </p>
               </button>
 
@@ -1571,7 +1571,7 @@ export function StudioCreationWizardModal({
                   <StudioStatusBadge compact label="Recomendado" tone="active" />
                 </div>
                 <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
-                  A IA auxilia e executa as tarefas, mas você aprova o conceito, as referências e os marcos configurados.
+                  A análise musical começa na criação e segue para as propostas criativas. Você aprova o conceito, as referências e os marcos configurados.
                 </p>
               </button>
 
@@ -1590,7 +1590,7 @@ export function StudioCreationWizardModal({
                   <StudioStatusBadge compact label="Ponta a ponta" tone="info" />
                 </div>
                 <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
-                  Você escolhe apenas a proposta criativa; depois disso o Atlas conduz toda a produção automaticamente até a finalização.
+                  A análise musical e as propostas criativas começam na criação. Você escolhe o conceito e o Atlas conduz toda a produção até a finalização.
                 </p>
               </button>
             </div>
