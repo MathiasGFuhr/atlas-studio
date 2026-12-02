@@ -130,7 +130,13 @@ Atualizado: 2026-12-01 ~23:57 UTC · **branch do Beta unificado `integ/beta-unif
 - **Resiliência, UI e governança preservadas:** pipeline contínuo/idempotente com entrega imediata pré-QC + barras de progresso por card + progresso do Storyboard + Central limpa com ordenação estável por `createdAt` + execução persistente independente de navegação + trava do conceito durante/após Bíblia Visual + pasta de destino padrão derivada do áudio master. **RunPod USD (`paidBudgetAuthorization`, `approvedMaxRunpodUsd`, `BUDGET_LIMIT_REACHED`), workflows `LTX-2.3 HQ-A` / `LTX-2.3 Original`, abertura cinematográfica e banco de produção `%APPDATA%\Atlas Studio` 100% intocados.**
 - **Verificação técnica:** `npm run typecheck` **0 erros** (`node`, `web`, `extension`); nova suíte dedicada `flowSimplification.test.ts` cobrindo os **11 cenários obrigatórios** (8/8 verdes); suíte Vitest completa **212/212 arquivos ativos, 1.368 testes passaram, 0 falhas** (4 opcionais de mídia real pulados); build rastreável `fresh: true` (`source=cf2b47b2d319`, `bundle=86fb74adccc2`, 149 arquivos); 0 gerações pagas executadas.
 
-## Visual Renaissance — Etapa 6: Configurações e assistente sem jargão — CONCLUÍDA, aguarda aprovação (02/12, local, sem push)
+## Visual Renaissance — Etapa 7: biblioteca do artista e grades de mídia — CONCLUÍDA, aguarda aprovação (02/12, local, sem push)
+- Identidade do artista sem regras de nome de arquivo, OCR, dimensões e caminho do disco na vista principal (recolhidos ou em dicas); título e selos mais simples.
+- Grades: Referências ("Gerada pelo Atlas", "Qualidade 95%") e Storyboard ("Vídeo narrativo" / "Performance") com o motor técnico na dica.
+- Documento: `docs/visual-renaissance/etapa-7/ARTISTA_E_GRADES_DE_MIDIA.md`; capturas em `docs/visual-renaissance/etapa-7/capturas/`. Build verde; renderer+shared 856/856.
+- Atenção: o Codex está alterando arquivos das Etapas 4–5 no `AtlasStudio-dev` (sem commit); a Etapa 8 começa pela sincronização.
+
+## Visual Renaissance — Etapa 6: Configurações e assistente sem jargão — CONCLUÍDA e aprovada (02/12, local, sem push)
 - Configurações em seções navegáveis (Geral · Integrações de IA · Produção · Sistema · Avançado); ComfyUI/RunPod e diagnóstico em "Avançado" recolhido (`?secao=avancado` abre); comando de instalação do Antigravity recolhido.
 - Assistente: modal maior, "Estilo musical", Codex fora da escolha (nota), "Imagens e vídeos (Google Flow)", GPU na nuvem recolhida com o preset no resumo.
 - Documento: `docs/visual-renaissance/etapa-6/CONFIGURACOES_E_ASSISTENTE.md`; capturas em `docs/visual-renaissance/etapa-6/capturas/`. Build verde; renderer+shared 856/856.

@@ -925,8 +925,9 @@ export function StudioStoryboardModule({
                     ) : null}
 
                     <div className="mt-auto flex flex-wrap items-center justify-between gap-1.5 border-t border-border-soft pt-2 text-[10px]">
-                      <span className="truncate text-muted-2">
-                        {vm.videoEngine === 'flow_veo3' ? 'Veo 3' : 'LTX-2.3'}
+                      {/* Visual Renaissance: o cartão diz o que a cena é; o motor fica na dica (e na vista em lista). */}
+                      <span className="truncate text-muted-2" title={vm.videoEngine === 'flow_veo3' ? 'Veo 3 (Google Flow)' : 'LTX-2.3 (ComfyUI)'}>
+                        {vm.videoEngine === 'flow_veo3' ? 'Vídeo narrativo' : 'Performance'}
                       </span>
                       <div className="flex flex-wrap items-center justify-end gap-1">
                         <StudioStatusBadge

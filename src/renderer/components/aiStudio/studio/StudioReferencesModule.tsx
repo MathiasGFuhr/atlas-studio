@@ -755,8 +755,9 @@ export function StudioReferencesModule({
                   </div>
 
                   <div className="mt-auto flex items-center justify-between gap-2 border-t border-border-soft pt-2 text-[10px] text-muted-2">
-                    <span className="truncate">
-                      {node.lastModelUsed || node.plannedModel || (isPermanent ? 'Arquivo oficial' : '—')}
+                    {/* Visual Renaissance: modelo técnico na dica; o cartão diz de onde veio a imagem. */}
+                    <span className="truncate" title={node.lastModelUsed || node.plannedModel || undefined}>
+                      {isPermanent ? 'Arquivo oficial' : node.lastModelUsed ? 'Gerada pelo Atlas' : 'A gerar'}
                     </span>
                     <div className="flex shrink-0 items-center gap-1.5 tabular-nums">
                       {qc ? (
@@ -765,7 +766,7 @@ export function StudioReferencesModule({
                             qc.decision === 'approved' ? 'text-success font-medium' : 'text-danger font-medium'
                           }
                         >
-                          QC {qc.overallScore}%
+                          Qualidade {qc.overallScore}%
                         </span>
                       ) : null}
                       {qc?.singerIdentityGate ? (

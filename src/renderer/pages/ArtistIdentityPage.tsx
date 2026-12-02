@@ -691,8 +691,8 @@ export function ArtistIdentityPage() {
 
       <PageHeader
         breadcrumb={`Atlas / Artistas / ${workspace.channel.name} / Identidade Visual`}
-        title={`Identidade Visual Permanente — ${draft.stageName || workspace.channel.name}`}
-        subtitle="Padrão definitivo em duas pranchas consolidadas (CharacterSheet do cantor + BandSheet da banda). O Atlas extrai automaticamente os recortes individuais sem alterar os arquivos originais."
+        title={`Identidade visual — ${draft.stageName || workspace.channel.name}`}
+        subtitle="Duas pranchas definem o artista: a do cantor e a da banda. O Atlas tira os recortes de cada pessoa sozinho e nunca altera os arquivos originais."
       />
 
       {/* Alertas de prontidão pré-geração */}
@@ -1036,27 +1036,28 @@ export function ArtistIdentityPage() {
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="inline-flex items-center gap-1.5 rounded-full border border-accent/40 bg-accent/15 px-2.5 py-0.5 text-[11px] font-semibold text-accent">
                     <Sparkles className="h-3.5 w-3.5" />
-                    Padrão Definitivo de Cadastro Visual (2 Pranchas)
+                    Duas pranchas por artista
                   </span>
                   <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300">
                     <Lock className="h-3 w-3" />
-                    Originais 100% preservados
+                    Originais preservados
                   </span>
                 </div>
                 <p className="text-xs leading-relaxed text-text">
-                  Envie apenas as pranchas consolidadas — você <strong>não precisa</strong> separar fotos individuais de cada integrante. Nomes sugeridos:{' '}
-                  <code className="rounded bg-white/10 px-1.5 py-0.5 text-[11px]">
-                    {SUGGESTED_CONSOLIDATED_SHEET_FILENAMES.characterSheet}
-                  </code>{' '}
-                  e{' '}
-                  <code className="rounded bg-white/10 px-1.5 py-0.5 text-[11px]">
-                    {SUGGESTED_CONSOLIDATED_SHEET_FILENAMES.bandSheet}
-                  </code>{' '}
-                  (qualquer nome de arquivo é aceito — a função da imagem é definida pelo slot abaixo).
+                  Envie só as duas pranchas — você <strong>não precisa</strong> separar fotos de cada integrante.
                 </p>
-                <p className="text-xs leading-relaxed text-amber-200/95">
-                  <strong>Política de Figurinos:</strong> {REFERENCE_WARDROBE_POLICY.ruleSummary}
+                <p className="text-xs leading-relaxed text-muted">
+                  <strong className="text-text">Figurinos:</strong> {REFERENCE_WARDROBE_POLICY.ruleSummary}
                 </p>
+                {/* Visual Renaissance (H9): regra de nome de arquivo é detalhe — qualquer nome é aceito. */}
+                <details className="text-[11px] text-muted-2">
+                  <summary className="cursor-pointer select-none hover:text-muted">Nomes de arquivo sugeridos</summary>
+                  <p className="mt-1.5">
+                    <code className="rounded bg-white/10 px-1.5 py-0.5">{SUGGESTED_CONSOLIDATED_SHEET_FILENAMES.characterSheet}</code> e{' '}
+                    <code className="rounded bg-white/10 px-1.5 py-0.5">{SUGGESTED_CONSOLIDATED_SHEET_FILENAMES.bandSheet}</code> — qualquer
+                    nome é aceito; a função da imagem vem do espaço onde ela é enviada.
+                  </p>
+                </details>
               </div>
               <div className="w-60 shrink-0">
                 <Select
@@ -1091,8 +1092,7 @@ export function ArtistIdentityPage() {
                   </span>
                 </div>
                 <p className="mt-1 text-xs text-muted">
-                  Prancha completa com identidade visual do cantor (rosto, corpo, ângulos e tatuagens). Nome sugerido:{' '}
-                  <span className="font-mono text-text/90">CharacterSheet.png</span> (nome livre). Ao enviar, o Atlas extrai automaticamente os recortes limpos sem modificar o arquivo original.
+                  Prancha completa do cantor: rosto, corpo, ângulos e tatuagens. O Atlas extrai os recortes e mantém o original intacto.
                 </p>
               </div>
 
@@ -1284,8 +1284,10 @@ export function ArtistIdentityPage() {
                     ) : null}
                   </div>
                   <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted">
-                    <span>
-                      Original: {draft.characterSheetAnalysis.sourceWidth}×{draft.characterSheetAnalysis.sourceHeight}px · Originais intocados
+                    <span
+                      title={`Original: ${draft.characterSheetAnalysis.sourceWidth}×${draft.characterSheetAnalysis.sourceHeight}px`}
+                    >
+                      Original preservado
                     </span>
                     <Button
                       variant="secondary"
@@ -1403,8 +1405,9 @@ export function ArtistIdentityPage() {
 
             {draft.permanentCharacterSheetPath ? (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-elevated px-3.5 py-2 text-xs text-muted">
-                <span className="truncate font-mono text-[11px]">
-                  {draft.permanentCharacterSheetPath}
+                {/* Visual Renaissance (H9): o nome do arquivo basta; o caminho completo fica na dica. */}
+                <span className="truncate text-[11px]" title={draft.permanentCharacterSheetPath}>
+                  {draft.permanentCharacterSheetPath.split(/[\\/]/).pop()}
                 </span>
                 {draft.primaryOfficialImagePath ? (
                   <Button
@@ -1452,8 +1455,7 @@ export function ArtistIdentityPage() {
                   ) : null}
                 </div>
                 <p className="mt-1 text-xs text-muted">
-                  Prancha consolidada com os integrantes da banda, rostos, instrumentos, nomes e funções (duplas ou bandas de qualquer tamanho). Nome sugerido:{' '}
-                  <span className="font-mono text-text/90">BandSheet.png</span> (nome livre). O Atlas lê os nomes/funções e extrai recortes limpos (sem legendas) de cada músico automaticamente.
+                  Prancha da banda com rostos, instrumentos, nomes e funções (dupla ou banda de qualquer tamanho). O Atlas lê os nomes e tira um recorte limpo de cada músico.
                 </p>
               </div>
 
@@ -1590,12 +1592,12 @@ export function ArtistIdentityPage() {
                     Integrantes & Recortes Extraídos Automaticamente ({draft.bandSheetAnalysis.detectedSubjectsCount} músico{draft.bandSheetAnalysis.detectedSubjectsCount === 1 ? '' : 's'})
                   </div>
                   <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted">
-                    <span>
-                      Original: {draft.bandSheetAnalysis.sourceWidth}×{draft.bandSheetAnalysis.sourceHeight}px
+                    <span title={`Original: ${draft.bandSheetAnalysis.sourceWidth}×${draft.bandSheetAnalysis.sourceHeight}px`}>
+                      Original preservado
                     </span>
                     {draft.bandSheetAnalysis.ocrUsed ? (
                       <span className="rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
-                        OCR offline ativo (nomes/funções lidos)
+                        Nomes lidos da prancha
                       </span>
                     ) : null}
                     <Button
@@ -1713,7 +1715,9 @@ export function ArtistIdentityPage() {
 
             {draft.permanentBandSheetPath ? (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-elevated px-3.5 py-2 text-xs text-muted">
-                <span className="truncate font-mono text-[11px]">{draft.permanentBandSheetPath}</span>
+                <span className="truncate text-[11px]" title={draft.permanentBandSheetPath}>
+                  {draft.permanentBandSheetPath.split(/[\\/]/).pop()}
+                </span>
               </div>
             ) : null}
           </Card>
