@@ -61,8 +61,29 @@ export interface SilentSpawnSpec {
   onStderrChunk?: (chunk: string) => void
 }
 
+export interface SilentRunStillRunningInfo {
+  elapsedMs: number
+  lastActivityAgoMs: number
+  pid: number | null
+  alive: boolean
+  updateProgress: (stageLabel: string, progressPercent?: number | null) => void
+}
+
 export interface SilentRunSpec extends SilentSpawnSpec {
   timeoutMs?: number
+  /**
+   * Quando definido (> 0), substitui o corte fixo de `timeoutMs` por supervisão de inatividade:
+   * o processo só é encerrado se permanecer completamente sem atividade (stdout/stderr) por este intervalo.
+   */
+  inactivityTimeoutMs?: number
+  /** Teto absoluto de segurança quando `inactivityTimeoutMs` está ativo (opcional). */
+  maxWallClockMs?: number
+  /** Janela inicial após a qual `onStillRunning` é notificado se o processo continuar ativo. */
+  softStillRunningMs?: number
+  /** Intervalo de repetição de `onStillRunning` enquanto o processo permanecer vivo. */
+  heartbeatIntervalMs?: number
+  onStillRunning?: (info: SilentRunStillRunningInfo) => void
+  onHandle?: (handle: ManagedProcessHandle) => void
   signal?: AbortSignal
   inputStdin?: string
   maxCaptureChars?: number
@@ -75,6 +96,7 @@ export interface SilentRunResult {
   stdout: string
   stderr: string
   timedOut: boolean
+  timedOutReason?: 'wall_clock' | 'inactivity' | null
   cancelled: boolean
   elapsedMs: number
   error?: Error
@@ -673,20 +695,33 @@ export class SilentProcessManager {
     let stdout = ''
     let stderr = ''
     let timedOut = false
+    let timedOutReason: 'wall_clock' | 'inactivity' | null = null
     let cancelled = false
+    let lastActivityAtMs = startedAtMs
+    let resetInactivityTimer: (() => void) | null = null
 
     const handle = this.spawnManaged({
       ...spec,
       stdio: spec.stdio ?? [spec.inputStdin != null ? 'pipe' : 'ignore', 'pipe', 'pipe'],
       onStdoutChunk: (chunk) => {
+        lastActivityAtMs = Date.now()
+        resetInactivityTimer?.()
         stdout = appendCapped(stdout, chunk, maxCapture)
         spec.onStdoutChunk?.(chunk)
       },
       onStderrChunk: (chunk) => {
+        lastActivityAtMs = Date.now()
+        resetInactivityTimer?.()
         stderr = appendCapped(stderr, chunk, maxCapture)
         spec.onStderrChunk?.(chunk)
       },
     })
+
+    try {
+      spec.onHandle?.(handle)
+    } catch {
+      /* callback opcional */
+    }
 
     if (spec.inputStdin != null && handle.child.stdin) {
       try {
@@ -700,14 +735,38 @@ export class SilentProcessManager {
     return new Promise<SilentRunResult>((resolve) => {
       let settled = false
       let timer: ReturnType<typeof setTimeout> | null = null
+      let inactivityTimer: ReturnType<typeof setTimeout> | null = null
+      let maxWallClockTimer: ReturnType<typeof setTimeout> | null = null
+      let softTimer: ReturnType<typeof setTimeout> | null = null
+      let heartbeatInterval: ReturnType<typeof setInterval> | null = null
 
-      const finish = (code: number | null, error?: Error) => {
-        if (settled) return
-        settled = true
+      const clearAllTimers = () => {
         if (timer) {
           clearTimeout(timer)
           timer = null
         }
+        if (inactivityTimer) {
+          clearTimeout(inactivityTimer)
+          inactivityTimer = null
+        }
+        if (maxWallClockTimer) {
+          clearTimeout(maxWallClockTimer)
+          maxWallClockTimer = null
+        }
+        if (softTimer) {
+          clearTimeout(softTimer)
+          softTimer = null
+        }
+        if (heartbeatInterval) {
+          clearInterval(heartbeatInterval)
+          heartbeatInterval = null
+        }
+      }
+
+      const finish = (code: number | null, error?: Error) => {
+        if (settled) return
+        settled = true
+        clearAllTimers()
         spec.signal?.removeEventListener('abort', onAbort)
         resolve({
           id: handle.id,
@@ -716,10 +775,27 @@ export class SilentProcessManager {
           stdout,
           stderr,
           timedOut,
+          timedOutReason,
           cancelled,
           elapsedMs: Math.max(0, Date.now() - startedAtMs),
           error,
         })
+      }
+
+      const triggerTimeout = (reason: 'wall_clock' | 'inactivity', durationMs: number) => {
+        if (settled) return
+        timedOut = true
+        timedOutReason = reason
+        const active = this.activeEntries.get(handle.id)
+        if (active) {
+          active.record.status = 'timed_out'
+          active.record.errorMessage =
+            reason === 'inactivity'
+              ? `Inatividade sem resposta por ${Math.round(durationMs / 1000)}s.`
+              : `Timeout após ${Math.round(durationMs / 1000)}s.`
+        }
+        killProcessTreeSilently(handle.child.pid ?? handle.pid, handle.child)
+        finish(1)
       }
 
       const onAbort = () => {
@@ -730,17 +806,55 @@ export class SilentProcessManager {
 
       spec.signal?.addEventListener('abort', onAbort, { once: true })
 
-      if (spec.timeoutMs && spec.timeoutMs > 0) {
+      if (spec.inactivityTimeoutMs && spec.inactivityTimeoutMs > 0) {
+        const idleMs = spec.inactivityTimeoutMs
+        const armInactivity = () => {
+          if (settled) return
+          if (inactivityTimer) clearTimeout(inactivityTimer)
+          inactivityTimer = setTimeout(() => {
+            triggerTimeout('inactivity', idleMs)
+          }, idleMs)
+        }
+        resetInactivityTimer = armInactivity
+        armInactivity()
+
+        if (spec.maxWallClockMs && spec.maxWallClockMs > 0) {
+          const capMs = spec.maxWallClockMs
+          maxWallClockTimer = setTimeout(() => {
+            triggerTimeout('wall_clock', capMs)
+          }, capMs)
+        }
+      } else if (spec.timeoutMs && spec.timeoutMs > 0) {
+        const limitMs = spec.timeoutMs
         timer = setTimeout(() => {
-          timedOut = true
-          const active = this.activeEntries.get(handle.id)
-          if (active) {
-            active.record.status = 'timed_out'
-            active.record.errorMessage = `Timeout após ${Math.round(spec.timeoutMs! / 1000)}s.`
+          triggerTimeout('wall_clock', limitMs)
+        }, limitMs)
+      }
+
+      if (spec.onStillRunning && spec.softStillRunningMs && spec.softStillRunningMs > 0) {
+        const emitStillRunning = () => {
+          if (settled || !handle.isRunning()) return
+          const now = Date.now()
+          const alive = handle.pid != null ? isProcessAliveByPid(handle.pid) : handle.isRunning()
+          if (!alive) return
+          try {
+            spec.onStillRunning?.({
+              elapsedMs: Math.max(0, now - startedAtMs),
+              lastActivityAgoMs: Math.max(0, now - lastActivityAtMs),
+              pid: handle.pid,
+              alive,
+              updateProgress: handle.updateProgress,
+            })
+          } catch {
+            /* callback opcional */
           }
-          killProcessTreeSilently(handle.child.pid ?? handle.pid, handle.child)
-          finish(1)
-        }, spec.timeoutMs)
+        }
+        softTimer = setTimeout(() => {
+          emitStillRunning()
+          if (spec.heartbeatIntervalMs && spec.heartbeatIntervalMs > 0 && !settled) {
+            heartbeatInterval = setInterval(emitStillRunning, spec.heartbeatIntervalMs)
+          }
+        }, spec.softStillRunningMs)
       }
 
       handle.child.on('error', (err) => {

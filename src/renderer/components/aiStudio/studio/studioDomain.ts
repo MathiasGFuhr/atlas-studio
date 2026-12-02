@@ -1105,9 +1105,15 @@ export function translateLiveActivity(snapshot: AiStudioIpcWorkspaceSnapshot): L
   }
   const activeConceptsOp = findActiveOperation(snapshot, 'creative_concepts')
   if (activeConceptsOp) {
+    const isConfirmedStillProcessing =
+      activeConceptsOp.stage === 'ai_still_processing' ||
+      activeConceptsOp.stage === 'recovering_concepts' ||
+      activeConceptsOp.stage === 'retrying_concepts'
     return {
       headline: activeConceptsOp.stageLabel || 'Gerando propostas de conceito criativo...',
-      detail: 'Processamento em andamento no backend — você pode navegar por outras produções sem interromper.',
+      detail: isConfirmedStillProcessing
+        ? 'A IA continua processando esta etapa com a análise musical preservada. O pipeline seguirá automaticamente ao concluir.'
+        : 'Processamento em andamento no backend — você pode navegar por outras produções sem interromper.',
       isActive: true,
       tone: 'active',
       nextActionLabel: 'Acompanhar Direção Criativa',

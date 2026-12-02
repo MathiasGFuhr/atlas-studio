@@ -98,6 +98,10 @@ export function StudioCreativeDirectionModule({
     () => findActiveOperation(snapshot, 'creative_concepts'),
     [snapshot],
   )
+  const recentConceptsOp = useMemo(
+    () => getRecentOperationStatus(snapshot, 'creative_concepts'),
+    [snapshot],
+  )
   const activeArtDirectionOp = useMemo(
     () => findActiveOperation(snapshot, 'art_direction'),
     [snapshot],
@@ -107,6 +111,19 @@ export function StudioCreativeDirectionModule({
     [snapshot],
   )
   const isConceptsRunning = generatingConcepts || Boolean(activeConceptsOp)
+  const isConceptsStillProcessing =
+    activeConceptsOp?.stage === 'ai_still_processing' ||
+    activeConceptsOp?.stage === 'recovering_concepts' ||
+    activeConceptsOp?.stage === 'retrying_concepts'
+  const definitiveConceptsError =
+    !isConceptsRunning &&
+    snapshot.run.productionState !== 'paused' &&
+    ((recentConceptsOp?.status === 'failed' && recentConceptsOp.errorMessage) ||
+      (snapshot.run.productionState === 'failed' &&
+        (snapshot.run.lastCheckpointStep === 'music_analysis_ok_concepts_failed' ||
+          snapshot.run.lastCheckpointStep === 'concepts_incomplete') &&
+        snapshot.run.errorMessage) ||
+      null)
   const isArtDirectionRunning = runningArtDirection || Boolean(activeArtDirectionOp)
   const conceptLock = useMemo(
     () => resolveEffectiveConceptLock(snapshot, isArtDirectionRunning || Boolean(approvingId)),
@@ -267,12 +284,24 @@ export function StudioCreativeDirectionModule({
         {isConceptsRunning && concepts.length === 0 ? (
           <div
             data-testid="concepts-generating-state"
+            data-concepts-stage={activeConceptsOp?.stage || 'generating_concepts'}
             className="mx-auto flex max-w-2xl flex-col items-center gap-3 rounded-xl border border-accent/30 bg-accent/8 p-5 text-center"
           >
             <Loader2 className="h-5 w-5 animate-spin text-accent" />
             <div className="space-y-1">
-              <div className="text-sm font-semibold text-text">
-                Gerando propostas de conceito criativo
+              <div className="flex flex-wrap items-center justify-center gap-2 text-sm font-semibold text-text">
+                <span>
+                  {activeConceptsOp?.stage === 'ai_still_processing'
+                    ? 'A IA continua processando os conceitos criativos'
+                    : activeConceptsOp?.stage === 'recovering_concepts'
+                      ? 'Recuperando resposta completa da IA'
+                      : activeConceptsOp?.stage === 'retrying_concepts'
+                        ? 'Retomando geração dos conceitos criativos'
+                        : 'Gerando propostas de conceito criativo'}
+                </span>
+                {isConceptsStillProcessing ? (
+                  <StudioStatusBadge compact pulsing label="Em andamento na IA" tone="active" />
+                ) : null}
               </div>
               <p className="text-xs text-muted">
                 {activeConceptsOp?.stageLabel ||
@@ -286,28 +315,64 @@ export function StudioCreativeDirectionModule({
               size="sm"
             />
             <p className="text-[11px] text-muted-2">
-              O processamento continua normalmente no Atlas mesmo se você abrir outra produção ou navegar pelo app.
+              {isConceptsStillProcessing
+                ? 'A análise musical já está preservada. O Atlas continua acompanhando esta solicitação e avançará automaticamente assim que a resposta completa chegar.'
+                : 'O processamento continua normalmente no Atlas mesmo se você abrir outra produção ou navegar pelo app.'}
             </p>
           </div>
         ) : concepts.length === 0 ? (
-          <StudioEmptyState
-            icon={<Compass className="h-5 w-5 text-accent" />}
-            title="Nenhum conceito criativo gerado ainda"
-            description="Execute a análise musical ou gere as propostas de direção criativa para receber opções autorais alinhadas à letra e ao estilo da música."
-            action={
-              <StudioButton
-                variant="primary"
-                loading={isConceptsRunning}
-                disabled={isConceptsRunning}
-                onClick={() => void handleGenerateConcepts(false)}
+          <div className="space-y-3">
+            {definitiveConceptsError ? (
+              <div
+                data-testid="concepts-definitive-error"
+                className="flex items-start gap-2 rounded-lg border border-warning/35 bg-warning-subtle/35 px-3.5 py-2.5 text-xs text-warning"
               >
-                <Sparkles className="h-3.5 w-3.5" />
-                Gerar propostas de conceito
-              </StudioButton>
-            }
-          />
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{definitiveConceptsError}</span>
+              </div>
+            ) : null}
+            <StudioEmptyState
+              icon={<Compass className="h-5 w-5 text-accent" />}
+              title="Nenhum conceito criativo gerado ainda"
+              description={
+                definitiveConceptsError
+                  ? 'A análise musical já foi preservada. Você pode retomar exclusivamente a geração dos 3 conceitos criativos.'
+                  : 'Execute a análise musical ou gere as propostas de direção criativa para receber opções autorais alinhadas à letra e ao estilo da música.'
+              }
+              action={
+                <StudioButton
+                  variant="primary"
+                  loading={isConceptsRunning}
+                  disabled={isConceptsRunning}
+                  onClick={() => void handleGenerateConcepts(false)}
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  {definitiveConceptsError ? 'Retomar geração dos conceitos' : 'Gerar propostas de conceito'}
+                </StudioButton>
+              }
+            />
+          </div>
         ) : (
           <div className="space-y-3.5">
+            {isConceptsRunning ? (
+              <div
+                data-testid="concepts-updating-banner"
+                className="flex flex-col gap-2 rounded-xl border border-accent/30 bg-accent/8 p-3.5 text-xs"
+              >
+                <div className="flex items-center gap-2 font-medium text-text">
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
+                  <span>
+                    {activeConceptsOp?.stageLabel || 'A IA está gerando novas propostas de conceito criativo...'}
+                  </span>
+                </div>
+                <StudioProgressBar
+                  percent={activeConceptsOp?.percent ?? null}
+                  indeterminate={activeConceptsOp?.percent == null}
+                  tone="active"
+                  size="xs"
+                />
+              </div>
+            ) : null}
             {conceptLock.locked ? (
               <div
                 data-testid="concept-lock-banner"

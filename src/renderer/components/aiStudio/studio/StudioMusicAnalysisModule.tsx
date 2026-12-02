@@ -377,7 +377,7 @@ export function StudioMusicAnalysisModule({
             ? ` · ${Math.round(qc.lyricsCoverageRatio * 100)}% da letra alinhada`
             : ''
         onNotify(
-          `Análise musical concluída${covPct} (${res.conceptsCount} conceitos criativos preparados).`,
+          `Análise musical concluída${covPct}.`,
         )
       }
     } catch (err) {
@@ -439,11 +439,12 @@ export function StudioMusicAnalysisModule({
   const activeMusicOp = findActiveOperation(snapshot, 'music_analysis')
   const isAnalysisRunning =
     analyzing ||
-    Boolean(activeMusicOp) ||
+    (Boolean(activeMusicOp) && musicProgress?.stage !== 'completed') ||
     (snapshot.run.productionState === 'analyzing' &&
-      !findActiveOperation(snapshot, 'creative_concepts')) ||
+      !findActiveOperation(snapshot, 'creative_concepts') &&
+      musicProgress?.stage !== 'completed') ||
     Boolean(
-      musicProgress &&
+      snapshot.run.productionState === 'analyzing' && musicProgress &&
         musicProgress.stage !== 'completed' &&
         musicProgress.stage !== 'failed',
     )

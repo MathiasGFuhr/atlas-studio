@@ -124,11 +124,15 @@ export function StudioOverviewModule({
   const rejectedFrames = sceneVms.filter((s) => s.frameStatus === 'rejected')
   const failedJobs = snapshot.asyncJobs.filter((j) => j.status === 'failed').slice(0, 4)
   const uncertainCount = snapshot.consumptionSummary?.uncertainJobsCount ?? 0
+  const isConceptsActivelyProcessing = Boolean(
+    snapshot.activeOperations?.some((op) => op.kind === 'creative_concepts' && op.status === 'running'),
+  )
+  const visibleRunError = isConceptsActivelyProcessing ? null : snapshot.run.errorMessage
   const needsHumanAttention =
     rejectedFrames.length > 0 ||
     failedJobs.length > 0 ||
     uncertainCount > 0 ||
-    Boolean(snapshot.run.errorMessage)
+    Boolean(visibleRunError)
 
   const creditsConsumed = snapshot.consumptionSummary?.flowCreditsConsumed ?? 0
   const runpodUsd = snapshot.consumptionSummary?.runpodUsdConsumed ?? 0
@@ -306,18 +310,28 @@ export function StudioOverviewModule({
           subtitle="Intervenções recomendadas para manter a fidelidade visual e destravar o fluxo."
         >
           <div className="space-y-2.5">
-            {snapshot.run.errorMessage ? (
+            {visibleRunError ? (
               <div className="flex items-start justify-between gap-3 rounded-lg border border-danger/30 bg-danger-subtle/60 px-3.5 py-2.5 text-xs text-danger">
                 <div className="flex items-start gap-2">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                  <span>{snapshot.run.errorMessage.replace(/^\[[A-Z0-9_]+\]\s*/i, '').trim()}</span>
+                  <span>{visibleRunError.replace(/^\[[A-Z0-9_]+\]\s*/i, '').trim()}</span>
                 </div>
                 <StudioButton
                   variant="subtle"
                   size="xs"
-                  onClick={() => onNavigateModule('production')}
+                  onClick={() =>
+                    onNavigateModule(
+                      snapshot.run.lastCheckpointStep === 'music_analysis_ok_concepts_failed' ||
+                        snapshot.run.lastCheckpointStep === 'concepts_incomplete'
+                        ? 'direction'
+                        : 'production',
+                    )
+                  }
                 >
-                  Ver fila
+                  {snapshot.run.lastCheckpointStep === 'music_analysis_ok_concepts_failed' ||
+                  snapshot.run.lastCheckpointStep === 'concepts_incomplete'
+                    ? 'Ir para Direção Criativa'
+                    : 'Ver fila'}
                 </StudioButton>
               </div>
             ) : null}

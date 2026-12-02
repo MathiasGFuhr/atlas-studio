@@ -125,6 +125,7 @@ import {
   runRobustMusicTranscriptionAndAlignment,
   type MusicSourceSeparatorFn,
 } from './MusicAnalysisPipelineService'
+import { sha256File as hashAudioFile } from '../musicIntelligence/AudioIngestionService'
 import type { MusicCaptionLanguage, MusicSegment } from '../../../shared/musicAnalysis'
 import { auditLtx25CinematicPrompt, validateScenePromptsBatch } from '../../../shared/aiStudio/promptValidators'
 import { ltxPromptProvenance, resolveLtxDispatchPrompt } from '../../../shared/aiStudio/ltxDispatchPrompt'
@@ -151,7 +152,14 @@ import { AtlasToolsExecutor } from './AtlasToolsExecutor'
 import {
   defaultAiStudioCreativeConceptService,
   type CreativeConceptGenerator,
+  type CreativeGenerationProgressDetail,
 } from './AiStudioCreativeConceptService'
+import {
+  AiTurnPausedError,
+  isAiRecoveryExhaustedError,
+  isAiTurnPausedError,
+  isRecoverableAiErrorMessage,
+} from '../agents/aiTurnTracker'
 import {
   defaultAiStudioArtDirectionService,
   type ArtDirectionGenerator,
@@ -314,6 +322,15 @@ export function isFlowAccountSnapshotUsableForGeneration(
 /** Rodadas máximas de retomada automática de um lote de frames/B-roll parado no Modo Autônomo. */
 export const AUTONOMOUS_FRAME_RESUME_MAX_ROUNDS = 4
 
+type MeasuredMusicSummary = {
+  durationSec: number
+  firstVocalEntrySec: number | null
+  lastVocalExitSec: number | null
+  majorSilenceWindows: Array<{ start: number; end: number; duration: number }>
+  energyArc15sWindows: Array<{ startSec: number; endSec: number; avgRms: number; peakRms: number }>
+  detectedOnsetsCount: number
+}
+
 export class AiStudioProductionOrchestrator {
   private readonly executor: AtlasToolsExecutor
   private readonly callbacks: OrchestratorEventCallbacks
@@ -361,6 +378,9 @@ export class AiStudioProductionOrchestrator {
     comfy_lipsync: null,
   }
   private readonly pausedRuns = new Set<string>()
+  private readonly initialMusicByTrack = new Map<string, Promise<void>>()
+  private readonly creativeConceptsAbortByRun = new Map<string, AbortController>()
+  private readonly creativeConceptsRecoveryConfig: { maxRetries: number; retryDelayMs: number }
   private readonly flowModelsProbeProvider?: Pick<
     FlowPilotHttpProvider,
     'getHealth' | 'capabilities' | 'getCredits'
@@ -402,11 +422,20 @@ export class AiStudioProductionOrchestrator {
       referenceBatchAutoResume?: { baseDelayMs?: number; maxAttempts?: number }
       /** Configuração opcional de retomada automática para lotes de storyboard/frames (testes). */
       sceneFrameAutoResume?: { baseDelayMs?: number; maxAttempts?: number }
+      /** Configuração opcional de recuperação controlada para geração de conceitos criativos (testes). */
+      creativeConceptsRecovery?: { maxRetries?: number; retryDelayMs?: number }
       /** Validador de pasta de destino injetável (para testes determinísticos de permissão/espaço). */
       destinationFolderValidator?: typeof validateProductionDestinationFolder
     } = {},
   ) {
     this.executor = opts.executor ?? new AtlasToolsExecutor()
+    this.creativeConceptsRecoveryConfig = {
+      maxRetries: Math.max(0, opts.creativeConceptsRecovery?.maxRetries ?? 1),
+      retryDelayMs: Math.max(
+        0,
+        opts.creativeConceptsRecovery?.retryDelayMs ?? (process.env.VITEST ? 15 : 3_000),
+      ),
+    }
     this.destinationFolderValidator = opts.destinationFolderValidator ?? validateProductionDestinationFolder
     if (opts.flowGovernor) {
       this.flowGovernor = opts.flowGovernor
@@ -869,6 +898,14 @@ export class AiStudioProductionOrchestrator {
         })
         return result
       } catch (err) {
+        if (isAiTurnPausedError(err) || this.pausedRuns.has(opts.runId)) {
+          const map = this.operationStateByRun.get(opts.runId)
+          if (map?.get(opts.kind)?.operationId === operationId) {
+            map.delete(opts.kind)
+          }
+          this.emitRunUpdated(opts.runId, opts.ownerUserId, 'paused')
+          throw err
+        }
         const failAt = new Date().toISOString()
         const message = err instanceof Error ? err.message : String(err)
         const prev = this.operationStateByRun.get(opts.runId)?.get(opts.kind) ?? baseRecord
@@ -1137,8 +1174,17 @@ export class AiStudioProductionOrchestrator {
       recentOperationStatuses.comfy_performances = comfyRec
     }
 
+    const activeOperations = Array.from(activeByKind.values())
+    if (activeByKind.has('creative_concepts') && activeByKind.has('music_analysis')) {
+      activeOperations.sort((a, b) => {
+        if (a.kind === 'creative_concepts' && b.kind === 'music_analysis') return -1
+        if (a.kind === 'music_analysis' && b.kind === 'creative_concepts') return 1
+        return 0
+      })
+    }
+
     return {
-      activeOperations: Array.from(activeByKind.values()),
+      activeOperations,
       recentOperationStatuses,
     }
   }
@@ -2244,9 +2290,23 @@ export class AiStudioProductionOrchestrator {
     let linkedTrackId: string | null = null
     if (audioSrc) {
       const existingTracks = musicRepository.list({ projectId: project.id })
-      const alreadyImported = existingTracks.find(
+      let alreadyImported = existingTracks.find(
         (t) => path.resolve(t.originalPath).toLowerCase() === audioSrc.toLowerCase(),
       )
+      if (!alreadyImported && existingTracks.length) {
+        // A importação copia o master. O usuário pode voltar a selecionar o arquivo de origem.
+        const sourceSize = (await fs.promises.stat(audioSrc)).size
+        let sourceHash: string | undefined
+        for (const candidate of existingTracks) {
+          const stored = await fs.promises.stat(candidate.originalPath).catch(() => null)
+          if (!stored?.isFile() || stored.size !== sourceSize) continue
+          sourceHash ??= await hashAudioFile(audioSrc)
+          if (await hashAudioFile(candidate.originalPath) === sourceHash) {
+            alreadyImported = candidate
+            break
+          }
+        }
+      }
       if (alreadyImported) {
         linkedTrackId = alreadyImported.id
         if (!Number.isFinite(alreadyImported.duration) || alreadyImported.duration <= 0) {
@@ -2331,10 +2391,14 @@ export class AiStudioProductionOrchestrator {
 
     this.emitRunUpdated(run.id, input.ownerUserId, 'draft')
 
-    // Modo Autônomo: inicia automaticamente a análise musical + geração das propostas criativas,
-    // parando apenas para a escolha artística obrigatória do conceito criativo.
-    if (run.autonomyLevel === 'autonomous_bounded' && linkedTrackId) {
-      this.scheduleAutonomousAdvance(run.id, input.ownerUserId, 'auto_after_creation')
+    if (linkedTrackId && (!process.env.VITEST || this.autonomousAdvanceEnabledInTests)) {
+      if (run.autonomyLevel === 'autonomous_bounded') {
+        this.scheduleAutonomousAdvance(run.id, input.ownerUserId, 'auto_after_creation')
+      } else {
+        void this.startInitialMusicStage(run).catch((error) => {
+          logger.warn('ai_studio.initial_music_stage.failed', { runId: run.id, error: String(error) })
+        })
+      }
     }
 
     return this.getWorkspaceSnapshot(run.id, input.ownerUserId)
@@ -2383,7 +2447,7 @@ export class AiStudioProductionOrchestrator {
     this.syncPermanentSingerRootWithOfficialSheet(run.id, project.id, project.channelId, ownerUserId)
 
     const tracks = musicRepository.list({ projectId: project.id })
-    const trackRaw = tracks[0] ?? null
+    const trackRaw = run.trackId ? tracks.find((t) => t.id === run.trackId) ?? null : tracks[0] ?? null
     const artistProfile = project.channelId
       ? aiStudioRepository.getArtistProfileByChannel(project.channelId, ownerUserId)
       : null
@@ -2927,7 +2991,7 @@ export class AiStudioProductionOrchestrator {
     this.syncPermanentSingerRootWithOfficialSheet(run.id, project.id, project.channelId, ownerUserId)
 
     const tracks = musicRepository.list({ projectId: project.id })
-    const primaryTrack = tracks[0] ?? null
+    const primaryTrack = run.trackId ? tracks.find((t) => t.id === run.trackId) ?? null : tracks[0] ?? null
 
     const runLinkPatch: { channelId?: string | null; trackId?: string | null } = {}
     if (!run.channelId && project.channelId) runLinkPatch.channelId = project.channelId
@@ -3025,16 +3089,81 @@ export class AiStudioProductionOrchestrator {
     }))
   }
 
+  private isRunPausedByUser(runId: string): boolean {
+    return (
+      this.pausedRuns.has(runId) ||
+      aiStudioRepository.getRun(runId)?.lastCheckpointStep === 'paused_by_user'
+    )
+  }
+
+  private checkMusicStagePause(runId: string): void {
+    if (this.isRunPausedByUser(runId)) {
+      throw new AiTurnPausedError('Produção pausada pelo usuário.')
+    }
+  }
+
+  private readCompletedMusicAnalysis(run: AiStudioRun): MeasuredMusicSummary | null {
+    const track = getRunMasterTrack(run)
+    if (!track || track.duration <= 0 || !track.cuts.length || !run.workspaceFolderPath) return null
+    try {
+      const folder = path.join(run.workspaceFolderPath, '01_Audio')
+      const trackReport = path.join(folder, `music-analysis-${track.id}.json`)
+      const reportPath = fs.existsSync(trackReport) ? trackReport : path.join(folder, 'music-analysis.json')
+      const saved = JSON.parse(fs.readFileSync(reportPath, 'utf8'))
+      const lyrics = (run.officialLyrics || projectRepository.get(run.projectId)?.songLyrics || '').trim()
+      if (saved.trackId !== track.id || !saved.qualityControl ||
+          (saved.alignedLyrics ?? saved.epistemicSeparation?.userSuppliedMetadata?.officialLyrics ?? '').trim() !== lyrics ||
+          (saved.analysisLanguage && saved.analysisLanguage !== normalizeWhisperLanguage(run.language))) return null
+      if (parseSunoLyrics(lyrics).some((l) => !l.isInstrumentalMarker) &&
+          (!track.captions.length || !saved.qualityControl.passed)) return null
+      if (saved.analysisCompleted === false) return null
+      if (saved.analysisCompleted !== true) {
+        // Evidência de conclusão das produções anteriores ao marcador explícito.
+        const cuts = JSON.parse(fs.readFileSync(path.join(folder, 'cuts-plan-preview.json'), 'utf8'))
+        if (cuts.trackId !== track.id || !cuts.cuts?.length || cuts.generatedAt > saved.analyzedAt) return null
+      }
+      return saved.epistemicSeparation.measuredFromRealAudio ?? null
+    } catch {
+      return null
+    }
+  }
+
+  private async startInitialMusicStage(run: AiStudioRun) {
+    if (!run.trackId) return
+    const previous = this.initialMusicByTrack.get(run.trackId)
+    const start = () => this.continueInitialMusicStage(run)
+    const task = previous ? previous.then(start, start) : start()
+    this.initialMusicByTrack.set(run.trackId, task)
+    try {
+      await task
+    } finally {
+      if (this.initialMusicByTrack.get(run.trackId) === task) this.initialMusicByTrack.delete(run.trackId)
+    }
+  }
+
+  private async continueInitialMusicStage(run: AiStudioRun) {
+    this.checkMusicStagePause(run.id)
+    if (!this.readCompletedMusicAnalysis(run)) {
+      await this.runMusicAnalysis(run.id, run.ownerUserId)
+    } else if (run.autonomyLevel !== 'step_by_step') {
+      await this.generateCreativeConcepts(run.id, run.ownerUserId)
+    } else {
+      aiStudioRepository.updateRunStatus(run.id, { status: 'planning', productionState: 'planning', lastCheckpointStep: 'music_analysis_completed' })
+      this.emitRunUpdated(run.id, run.ownerUserId, 'planning')
+    }
+  }
+
   private async runCreativeAgentsAndPersist(
     runId: string,
     ownerUserId: string,
-    measuredSummary?: {
-      durationSec: number
-      firstVocalEntrySec: number | null
-      lastVocalExitSec: number | null
-      majorSilenceWindows: Array<{ start: number; end: number; duration: number }>
-      energyArc15sWindows: Array<{ startSec: number; endSec: number; avgRms: number; peakRms: number }>
-      detectedOnsetsCount: number
+    controls?: {
+      signal?: AbortSignal
+      updateProgress?: (
+        stage: string,
+        stageLabel: string,
+        percent?: number | null,
+        stateHint?: AiStudioProductionState,
+      ) => void
     },
   ) {
     const run = this.assertRunAccess(runId, ownerUserId)
@@ -3047,7 +3176,7 @@ export class AiStudioProductionOrchestrator {
       )
     }
 
-    let summary = measuredSummary
+    let summary = this.readCompletedMusicAnalysis(run)
     if (!summary) {
       const analysisRes = await this.executor.execute(
         'analyze_music_track',
@@ -3091,6 +3220,12 @@ export class AiStudioProductionOrchestrator {
       : null
     const existingResearch = aiStudioRepository.listResearchSources(run.id, ownerUserId)
 
+    const defaultStageLabels: Record<'generating_research' | 'generating_concepts' | 'auditing_originality', string> = {
+      generating_research: 'Pesquisando referências cinematográficas e audiovisuais...',
+      generating_concepts: 'Diretor Criativo elaborando os 3 conceitos originais...',
+      auditing_originality: 'Auditando originalidade semântica dos 3 conceitos...',
+    }
+
     return this.creativeConceptService.generateResearchAndThreeConcepts(
       {
         ownerUserId,
@@ -3107,14 +3242,38 @@ export class AiStudioProductionOrchestrator {
         measuredAudioSummary: summary,
         artistProfile,
         existingResearchSources: existingResearch,
-        onProgress: (stage) => {
+        signal: controls?.signal,
+        onProgress: (stage, detail?: CreativeGenerationProgressDetail) => {
+          this.checkMusicStagePause(run.id)
+          const opStage =
+            detail?.phase === 'still_processing'
+              ? 'ai_still_processing'
+              : detail?.phase === 'recovering'
+                ? 'recovering_concepts'
+                : detail?.phase === 'retrying'
+                  ? 'retrying_concepts'
+                  : stage
+          const opLabel =
+            detail?.stageLabel ||
+            (opStage === 'ai_still_processing'
+              ? 'A IA continua processando os conceitos criativos — aguardando resposta completa...'
+              : opStage === 'recovering_concepts'
+                ? 'A resposta anterior veio parcial. Recuperando a resposta completa na mesma sessão da IA...'
+                : opStage === 'retrying_concepts'
+                  ? 'Execução anterior encerrada sem conclusão. Retentando geração dos conceitos...'
+                  : defaultStageLabels[stage])
           aiStudioRepository.updateRunStatus(run.id, {
             status: 'analyzing',
             productionState: 'analyzing',
-            lastCheckpointStep: stage,
+            lastCheckpointStep: opStage,
+            ...(detail?.conversationId ? { agentConversationId: detail.conversationId } : {}),
             errorMessage: null,
           })
-          this.emitRunUpdated(run.id, ownerUserId, 'analyzing')
+          if (controls?.updateProgress) {
+            controls.updateProgress(opStage, opLabel, null, 'analyzing')
+          } else {
+            this.emitRunUpdated(run.id, ownerUserId, 'analyzing')
+          }
         },
       },
       this.executor,
@@ -3127,6 +3286,7 @@ export class AiStudioProductionOrchestrator {
     options?: { forceRegenerate?: boolean },
   ): Promise<AiStudioIpcWorkspaceSnapshot> {
     const run = this.assertRunAccess(runId, ownerUserId)
+    this.checkMusicStagePause(runId)
     if (options?.forceRegenerate) {
       const snap = this.getWorkspaceSnapshot(run.id, ownerUserId)
       if (snap.conceptLock?.mode === 'locked_in_progress') {
@@ -3217,19 +3377,133 @@ export class AiStudioProductionOrchestrator {
     })
     this.emitRunUpdated(run.id, ownerUserId, 'analyzing')
 
-    try {
-      updateProgress?.(
-        'generating_concepts',
-        'Gerando propostas autorais de conceito criativo sincronizadas à música...',
-        null,
-        'analyzing',
-      )
-      await this.runCreativeAgentsAndPersist(run.id, ownerUserId)
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      this.failRunStep(run.id, ownerUserId, 'music_analysis_ok_concepts_failed', msg)
+    const abortController = new AbortController()
+    this.creativeConceptsAbortByRun.set(run.id, abortController)
+    const { maxRetries, retryDelayMs } = this.creativeConceptsRecoveryConfig
+
+    const waitRetryDelay = (ms: number): Promise<void> => {
+      if (ms <= 0) {
+        if (abortController.signal.aborted || this.isRunPausedByUser(run.id)) {
+          return Promise.reject(new AiTurnPausedError())
+        }
+        return Promise.resolve()
+      }
+      return new Promise<void>((resolve, reject) => {
+        if (abortController.signal.aborted || this.isRunPausedByUser(run.id)) {
+          reject(new AiTurnPausedError())
+          return
+        }
+        const timer = setTimeout(() => {
+          abortController.signal.removeEventListener('abort', onAbort)
+          resolve()
+        }, ms)
+        const onAbort = () => {
+          clearTimeout(timer)
+          reject(new AiTurnPausedError())
+        }
+        abortController.signal.addEventListener('abort', onAbort, { once: true })
+      })
     }
 
+    try {
+      for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+        this.checkMusicStagePause(run.id)
+        try {
+          if (attempt === 0) {
+            updateProgress?.(
+              'generating_concepts',
+              'Gerando propostas autorais de conceito criativo sincronizadas à música...',
+              null,
+              'analyzing',
+            )
+          }
+          await this.runCreativeAgentsAndPersist(run.id, ownerUserId, {
+            signal: abortController.signal,
+            updateProgress,
+          })
+          this.checkMusicStagePause(run.id)
+          const savedAfterAttempt = aiStudioRepository.listConcepts(run.id)
+          if (savedAfterAttempt.length >= 3) {
+            break
+          }
+          // Nunca aceitar planejamento criativo parcial (< 3 conceitos) como concluído
+          const partialMsg = `Apenas ${savedAfterAttempt.length} de 3 conceitos criativos foram persistidos. A produção não avançou para revisão.`
+          if (attempt < maxRetries && !abortController.signal.aborted && !this.isRunPausedByUser(run.id)) {
+            logger.warn('ai_studio.creative_concepts.partial_persisted_retry', {
+              runId: run.id,
+              persisted: savedAfterAttempt.length,
+              nextAttempt: attempt + 2,
+              maxAttempts: maxRetries + 1,
+            })
+            aiStudioRepository.updateRunStatus(run.id, {
+              status: 'analyzing',
+              productionState: 'analyzing',
+              lastCheckpointStep: 'recovering_concepts',
+              errorMessage: null,
+            })
+            updateProgress?.(
+              'recovering_concepts',
+              `Resposta anterior incompleta (${savedAfterAttempt.length}/3 conceitos). Retomando geração dos conceitos (${attempt + 2}/${maxRetries + 1})...`,
+              null,
+              'analyzing',
+            )
+            await waitRetryDelay(retryDelayMs)
+            continue
+          }
+          this.failRunStep(run.id, ownerUserId, 'concepts_incomplete', partialMsg)
+        } catch (err) {
+          if (isAiTurnPausedError(err) || this.isRunPausedByUser(run.id)) {
+            throw new AiTurnPausedError('Produção pausada pelo usuário.')
+          }
+          const msg = err instanceof Error ? err.message : String(err)
+          // Se o provedor externo (ou mock) falhou de forma transitória/parcial sem ter esgotado a recuperação interna,
+          // realiza retentativa controlada somente após o encerramento confirmado da execução anterior.
+          const canRetryHere =
+            attempt < maxRetries &&
+            !isAiRecoveryExhaustedError(err) &&
+            isRecoverableAiErrorMessage(msg) &&
+            !abortController.signal.aborted &&
+            !this.isRunPausedByUser(run.id)
+
+          if (canRetryHere) {
+            logger.warn('ai_studio.creative_concepts.controlled_retry', {
+              runId: run.id,
+              attempt: attempt + 1,
+              maxAttempts: maxRetries + 1,
+              reason: msg.slice(0, 200),
+            })
+            aiStudioRepository.updateRunStatus(run.id, {
+              status: 'analyzing',
+              productionState: 'analyzing',
+              lastCheckpointStep: 'retrying_concepts',
+              errorMessage: null,
+            })
+            updateProgress?.(
+              'retrying_concepts',
+              `Execução anterior encerrada sem conclusão completa. Retomando exclusivamente a geração dos conceitos (${attempt + 2}/${maxRetries + 1})...`,
+              null,
+              'analyzing',
+            )
+            await waitRetryDelay(retryDelayMs * (attempt + 1))
+            continue
+          }
+
+          if (/Apenas \d+ de 3 conceitos criativos foram persistidos/i.test(msg)) {
+            throw err
+          }
+
+          const preservedPrefix = `A análise musical (${refreshedTrack.duration.toFixed(2)}s, ${refreshedTrack.captions.length} cues) foi preservada, mas a geração dos 3 conceitos criativos falhou: `
+          const finalMsg = msg.startsWith('A análise musical (') ? msg : `${preservedPrefix}${msg}`
+          this.failRunStep(run.id, ownerUserId, 'music_analysis_ok_concepts_failed', finalMsg)
+        }
+      }
+    } finally {
+      if (this.creativeConceptsAbortByRun.get(run.id) === abortController) {
+        this.creativeConceptsAbortByRun.delete(run.id)
+      }
+    }
+
+    this.checkMusicStagePause(run.id)
     const finalConcepts = aiStudioRepository.listConcepts(run.id)
     if (finalConcepts.length < 3) {
       this.failRunStep(
@@ -3248,11 +3522,24 @@ export class AiStudioProductionOrchestrator {
       errorMessage: null,
     })
     this.emitRunUpdated(run.id, ownerUserId, nextState)
+    if (nextState === 'concept_review') {
+      this.emitProductionNotification({
+        runId: run.id,
+        projectName: project.name,
+        kind: 'concept_ready',
+        title: 'Propostas criativas prontas',
+        body: `"${project.name}" concluiu a análise musical e gerou ${finalConcepts.length} propostas de conceito criativo para sua escolha.`,
+      })
+    } else if (run.autonomyLevel === 'autonomous_bounded') {
+      this.scheduleAutonomousAdvance(run.id, ownerUserId, 'concepts_recovered')
+    }
+
     return this.getWorkspaceSnapshot(run.id, ownerUserId)
   }
 
   async runMusicAnalysis(runId: string, ownerUserId: string) {
     this.assertRunAccess(runId, ownerUserId)
+    this.checkMusicStagePause(runId)
     const res = await this.runSingleFlightOperation({
       runId,
       ownerUserId,
@@ -3261,7 +3548,15 @@ export class AiStudioProductionOrchestrator {
       initialLabel: 'Analisando áudio master, transcrição e alinhamento da letra...',
       initialPercent: 6,
       productionStateHint: 'analyzing',
-      fn: ({ updateProgress }) => this.executeRunMusicAnalysis(runId, ownerUserId, updateProgress),
+      fn: async ({ updateProgress }) => {
+        try {
+          return await this.executeRunMusicAnalysis(runId, ownerUserId, updateProgress)
+        } catch (error) {
+          const run = this.assertRunAccess(runId, ownerUserId)
+          if (run.productionState === 'paused' || run.productionState === 'failed') throw error
+          this.failRunStep(runId, ownerUserId, 'music_analysis_failed', error instanceof Error ? error.message : String(error))
+        }
+      },
     })
     return {
       ...res,
@@ -3372,6 +3667,7 @@ export class AiStudioProductionOrchestrator {
       },
       { authenticatedUserId: ownerUserId, authVerified: true },
     )
+    this.checkMusicStagePause(run.id)
     if (analysis.status !== 'ok') {
       setMusicProgress('failed', analysis.error?.message || 'Falha na análise do áudio master.', 100)
       this.failRunStep(
@@ -3426,6 +3722,8 @@ export class AiStudioProductionOrchestrator {
       separateSources: this.separateMusicSources,
       cachedModelsOverride: this.musicCachedModelsOverride,
       onProgress: (prog) => {
+        this.checkMusicStagePause(run.id)
+        updateOperationProgress?.(prog.stage, prog.detail, prog.percent, 'analyzing')
         this.musicAnalysisProgressByRun.set(run.id, prog)
         aiStudioRepository.updateRunStatus(run.id, {
           status: 'analyzing',
@@ -3437,6 +3735,7 @@ export class AiStudioProductionOrchestrator {
       },
     })
 
+    this.checkMusicStagePause(run.id)
     if (pipelineResult.cues.length === 0 && pipelineResult.words.length === 0) {
       if (hasVocalLyrics) {
         const failDetail =
@@ -3503,6 +3802,7 @@ export class AiStudioProductionOrchestrator {
         projectId: project.id,
         analyzedAt: new Date().toISOString(),
         ...updatedAnalysisPayload,
+        analysisCompleted: false,
       })
     } catch {
       /* artefato auxiliar */
@@ -3550,6 +3850,7 @@ export class AiStudioProductionOrchestrator {
       },
       { authenticatedUserId: ownerUserId, authVerified: true },
     )
+    this.checkMusicStagePause(run.id)
     if (cutPlan.status !== 'ok') {
       setMusicProgress('failed', cutPlan.error?.message || 'Falha ao planejar cortes naturais.', 100)
       this.failRunStep(
@@ -3614,6 +3915,8 @@ export class AiStudioProductionOrchestrator {
         projectId: project.id,
         analyzedAt: new Date().toISOString(),
         ...updatedAnalysisPayload,
+        trackId: track.id,
+        analysisCompleted: !hasVocalLyrics || finalQualityReport.passed,
         qualityControl: finalQualityReport,
       })
     } catch {
@@ -3634,45 +3937,7 @@ export class AiStudioProductionOrchestrator {
       )
     }
 
-    // 5. Agentes Criativos automáticos (Pesquisa Audiovisual + 3 Conceitos Criativos Originais)
-    const measuredAudio = (updatedAnalysisPayload.epistemicSeparation as {
-      measuredFromRealAudio?: {
-        durationSec?: number
-        firstVocalEntrySec?: number | null
-        lastVocalExitSec?: number | null
-        majorSilenceWindows?: Array<{ start: number; end: number; duration: number }>
-        energyArc15sWindows?: Array<{ startSec: number; endSec: number; avgRms: number; peakRms: number }>
-        detectedOnsetsCount?: number
-      }
-    })?.measuredFromRealAudio
-
-    const existingConcepts = aiStudioRepository.listConcepts(run.id)
-    if (existingConcepts.length < 3) {
-      try {
-        await this.runCreativeAgentsAndPersist(run.id, ownerUserId, {
-          durationSec: trackAfterProbe.duration,
-          firstVocalEntrySec: realFirstVocalSec,
-          lastVocalExitSec: realLastVocalSec,
-          majorSilenceWindows: measuredAudio?.majorSilenceWindows ?? [],
-          energyArc15sWindows: measuredAudio?.energyArc15sWindows ?? [],
-          detectedOnsetsCount: measuredAudio?.detectedOnsetsCount ?? 0,
-        })
-      } catch (err) {
-        const reason = err instanceof Error ? err.message : String(err)
-        this.failRunStep(
-          run.id,
-          ownerUserId,
-          'music_analysis_ok_concepts_failed',
-          `A análise musical (${trackAfterProbe.duration.toFixed(2)}s, ${trackAfterAlign?.captions.length ?? 0} cues) foi salva, mas a geração automática dos 3 conceitos criativos falhou: ${reason}`,
-        )
-      }
-    }
-
-    // 6. Gate rígido de validação antes de sinalizar sucesso ou avançar para `concept_review`
     const finalTrack = musicRepository.get(track.id)
-    const finalConcepts = aiStudioRepository.listConcepts(run.id)
-    const finalResearch = aiStudioRepository.listResearchSources(run.id, ownerUserId)
-
     const validationFailures: string[] = []
     if (!finalTrack || !Number.isFinite(finalTrack.duration) || finalTrack.duration <= 0) {
       validationFailures.push('duração real do áudio não persistida (0.00s)')
@@ -3682,9 +3947,6 @@ export class AiStudioProductionOrchestrator {
     }
     if (!finalTrack || finalTrack.cuts.length === 0) {
       validationFailures.push('nenhum corte musical persistido')
-    }
-    if (finalConcepts.length < 3) {
-      validationFailures.push(`apenas ${finalConcepts.length} de 3 conceitos criativos persistidos`)
     }
     if (validationFailures.length > 0) {
       setMusicProgress('failed', validationFailures.join('; '), 100)
@@ -3714,23 +3976,26 @@ export class AiStudioProductionOrchestrator {
       usedRetryRepair: pipelineResult.retryAttemptsExecuted > 0,
     })
 
-    const nextState: AiStudioProductionState = run.approvedConceptId ? 'planning' : 'concept_review'
+    writeAtomicJsonArtifact(rootDir, '01_Audio', `music-analysis-${track.id}.json`, {
+      trackId: track.id,
+      analysisCompleted: true,
+      alignedLyrics: officialLyrics,
+      analysisLanguage: whisperLang,
+      qualityControl: finalQualityReport,
+      epistemicSeparation: updatedAnalysisPayload.epistemicSeparation,
+    })
     aiStudioRepository.updateRunStatus(run.id, {
-      status: run.approvedConceptId ? 'planning' : 'awaiting_approval',
-      productionState: nextState,
-      lastCheckpointStep: 'concepts_ready_for_review',
+      status: 'planning',
+      productionState: 'planning',
+      lastCheckpointStep: 'music_analysis_completed',
       errorMessage: null,
     })
-    this.emitRunUpdated(run.id, ownerUserId, nextState)
-    if (nextState === 'concept_review') {
-      this.emitProductionNotification({
-        runId: run.id,
-        projectName: project.name,
-        kind: 'concept_ready',
-        title: 'Propostas criativas prontas',
-        body: `"${project.name}" concluiu a análise musical e gerou ${finalConcepts.length} propostas de conceito criativo para sua escolha.`,
-      })
+    this.emitRunUpdated(run.id, ownerUserId, 'planning')
+    if (run.autonomyLevel !== 'step_by_step') {
+      await this.generateCreativeConcepts(run.id, ownerUserId)
     }
+    const finalConcepts = aiStudioRepository.listConcepts(run.id)
+    const finalResearch = aiStudioRepository.listResearchSources(run.id, ownerUserId)
 
     return {
       analysis: updatedAnalysisPayload,
@@ -6116,7 +6381,20 @@ export class AiStudioProductionOrchestrator {
     } = params
     const finalizationMode = this.resolveFinalizationMode(run)
     const hasApprovedConcept = Boolean(run.approvedConceptId)
-    const hasMusicAnalysis = hasTrack && (conceptsCount > 0 || hasApprovedConcept || scenesCount > 0)
+    const hasMusicAnalysis =
+      hasTrack &&
+      (run.lastCheckpointStep === 'music_analysis_completed' ||
+        run.lastCheckpointStep === 'music_analysis_ok_concepts_failed' ||
+        run.lastCheckpointStep === 'concepts_incomplete' ||
+        run.lastCheckpointStep === 'generating_research' ||
+        run.lastCheckpointStep === 'generating_concepts' ||
+        run.lastCheckpointStep === 'ai_still_processing' ||
+        run.lastCheckpointStep === 'recovering_concepts' ||
+        run.lastCheckpointStep === 'retrying_concepts' ||
+        run.lastCheckpointStep === 'auditing_originality' ||
+        conceptsCount > 0 ||
+        hasApprovedConcept ||
+        scenesCount > 0)
     const refsDone = refsTotal > 0 ? refsApproved : 0
     const milestonesDone =
       (hasMusicAnalysis ? 1 : 0) +
@@ -6143,7 +6421,7 @@ export class AiStudioProductionOrchestrator {
     } else if (!hasTrack) {
       nextStepLabel = 'Vincular faixa de áudio master'
     } else if (conceptsCount === 0 && !hasApprovedConcept) {
-      nextStepLabel = 'Analisar música, letra e gerar propostas criativas'
+      nextStepLabel = hasMusicAnalysis ? 'Gerar propostas criativas' : 'Analisar música, letra e gerar propostas criativas'
     } else if (!hasApprovedConcept) {
       nextStepLabel = 'Escolher proposta de conceito criativo'
     } else if (!hasVisualBible || refsTotal === 0) {
@@ -6828,7 +7106,7 @@ export class AiStudioProductionOrchestrator {
       // ETAPAS 1–4: Análise musical, letra/estrutura e geração dos conceitos criativos (aguardando escolha do usuário)
       if (scenes.length === 0 && !run.approvedConceptId) {
         const concepts = aiStudioRepository.listConcepts(run.id)
-        if (concepts.length > 0) {
+        if (concepts.length >= 3) {
           return {
             action: 'awaiting_concept_selection',
             detail: `${concepts.length} proposta(s) de conceito criativo prontas para escolha do usuário.`,
@@ -6848,7 +7126,7 @@ export class AiStudioProductionOrchestrator {
         ) {
           return { action: 'waiting_music_analysis' }
         }
-        await this.runMusicAnalysis(run.id, ownerUserId)
+        await this.startInitialMusicStage(run)
         logger.info('ai_studio.autonomous_advance.concepts_generated', { runId, trigger })
         return {
           action: 'concepts_generated',
@@ -7373,6 +7651,10 @@ export class AiStudioProductionOrchestrator {
   pauseRun(runId: string, ownerUserId: string) {
     this.assertRunAccess(runId, ownerUserId)
     this.pausedRuns.add(runId)
+    const activeConceptAbort = this.creativeConceptsAbortByRun.get(runId)
+    if (activeConceptAbort) {
+      activeConceptAbort.abort()
+    }
     this.flowGovernor.pauseRun(runId)
     this.comfyCoordinator.pauseRun(runId)
     if (this.referenceBatchService.isBatchRunning(runId)) {
@@ -7406,6 +7688,16 @@ export class AiStudioProductionOrchestrator {
     }
     if (run.autonomyLevel === 'autonomous_bounded') {
       this.scheduleAutonomousAdvance(runId, ownerUserId, 'resumed_by_user')
+    } else if (
+      run.trackId &&
+      !run.approvedConceptId &&
+      aiStudioRepository.listConcepts(runId).length < 3 &&
+      run.lastCheckpointStep === 'paused_by_user' &&
+      (run.status === 'analyzing' || run.status === 'planning' || run.status === 'recoverable_error')
+    ) {
+      void this.startInitialMusicStage(run).catch((error) => {
+        logger.warn('ai_studio.initial_music_stage.failed', { runId, error: String(error) })
+      })
     }
     return this.getWorkspaceSnapshot(runId, ownerUserId)
   }

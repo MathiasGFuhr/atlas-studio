@@ -1783,4 +1783,67 @@ describe('studioDomain — traduções, progresso e filtros do Clipe com IA', ()
     expect(merged.runs[1]?.progress?.overallPercent).toBe(42)
     expect(merged.runs[2]).toBe(runC) // card 3 intocado -> mesma referência (sem re-render)
   })
+
+  it('informa atividade ativa da IA sem erro prematuro quando conceitos estão em ai_still_processing ou recovering_concepts', () => {
+    const stillProcessingSnap = makeSnapshot({
+      concepts: [],
+      run: {
+        ...makeSnapshot().run,
+        productionState: 'analyzing',
+        lastCheckpointStep: 'ai_still_processing',
+        errorMessage: null,
+      },
+      activeOperations: [
+        {
+          operationId: 'op-concepts-slow',
+          runId: 'run-1',
+          kind: 'creative_concepts',
+          status: 'running',
+          stage: 'ai_still_processing',
+          stageLabel: 'A IA continua processando os conceitos criativos — aguardando resposta completa...',
+          percent: null,
+          startedAt: '2026-12-02T05:00:00.000Z',
+          updatedAt: '2026-12-02T05:03:10.000Z',
+          completedAt: null,
+          errorMessage: null,
+        },
+      ],
+    })
+
+    const liveStill = translateLiveActivity(stillProcessingSnap)
+    expect(liveStill.isActive).toBe(true)
+    expect(liveStill.tone).toBe('active')
+    expect(liveStill.targetModule).toBe('direction')
+    expect(liveStill.headline).toMatch(/IA continua processando/i)
+    expect(liveStill.detail).toMatch(/análise musical preservada/i)
+
+    const recoveringSnap = makeSnapshot({
+      concepts: [],
+      run: {
+        ...makeSnapshot().run,
+        productionState: 'analyzing',
+        lastCheckpointStep: 'recovering_concepts',
+        errorMessage: null,
+      },
+      activeOperations: [
+        {
+          operationId: 'op-concepts-rec',
+          runId: 'run-1',
+          kind: 'creative_concepts',
+          status: 'running',
+          stage: 'recovering_concepts',
+          stageLabel: 'A resposta anterior veio parcial. Retomando a mesma sessão da IA...',
+          percent: null,
+          startedAt: '2026-12-02T05:00:00.000Z',
+          updatedAt: '2026-12-02T05:03:20.000Z',
+          completedAt: null,
+          errorMessage: null,
+        },
+      ],
+    })
+    const liveRecovering = translateLiveActivity(recoveringSnap)
+    expect(liveRecovering.isActive).toBe(true)
+    expect(liveRecovering.tone).toBe('active')
+    expect(liveRecovering.headline).toMatch(/Retomando a mesma sessão/i)
+  })
 })

@@ -282,9 +282,11 @@ export function StudioWorkspaceShell({
     switch (id) {
       case 'music': {
         const musicRunning =
-          Boolean(findActiveOperation(snapshot, 'music_analysis')) ||
+          (Boolean(findActiveOperation(snapshot, 'music_analysis')) &&
+            snapshot.musicAnalysisProgress?.stage !== 'completed') ||
           (snapshot.run.productionState === 'analyzing' &&
-            !findActiveOperation(snapshot, 'creative_concepts')) ||
+            !findActiveOperation(snapshot, 'creative_concepts') &&
+            snapshot.musicAnalysisProgress?.stage !== 'completed') ||
           Boolean(
             snapshot.musicAnalysisProgress &&
               snapshot.musicAnalysisProgress.stage !== 'completed' &&

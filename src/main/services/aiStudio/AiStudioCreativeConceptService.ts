@@ -18,6 +18,12 @@ import type {
 } from '../../../shared/aiStudio/types'
 import { AntigravityService } from '../antigravity/AntigravityService'
 import {
+  AiTurnPausedError,
+  isAiTurnPausedError,
+  type AiTurnPhase,
+  type AiTurnProgressEvent,
+} from '../agents/aiTurnTracker'
+import {
   PERMANENT_ARTIST_IDENTITY_CONTINUITY_DIRECTIVE,
   PERMANENT_INSTRUMENTAL_LTX25_DIRECTIVE,
   PERMANENT_LIPSYNC_FRAMING_DIRECTIVE,
@@ -26,6 +32,15 @@ import type { AtlasToolsExecutor } from './AtlasToolsExecutor'
 import type { MusicCaption } from '../../../shared/musicAnalysis'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import { projectRepository } from '../../repositories/projectRepository'
+
+export interface CreativeGenerationProgressDetail {
+  phase?: AiTurnPhase
+  stageLabel?: string
+  conversationId?: string | null
+  attempt?: number
+  maxAttempts?: number
+  confirmedStillProcessing?: boolean
+}
 
 export interface CreativeGenerationContext {
   ownerUserId: string
@@ -49,7 +64,11 @@ export interface CreativeGenerationContext {
   }
   artistProfile: ArtistIdentityProfile | null
   existingResearchSources: ResearchReferenceRecord[]
-  onProgress?: (stage: 'generating_research' | 'generating_concepts' | 'auditing_originality') => void
+  signal?: AbortSignal
+  onProgress?: (
+    stage: 'generating_research' | 'generating_concepts' | 'auditing_originality',
+    detail?: CreativeGenerationProgressDetail,
+  ) => void
 }
 
 export interface CreativeGenerationResult {
@@ -403,7 +422,99 @@ export class AiStudioCreativeConceptService implements CreativeConceptGenerator 
     ctx: CreativeGenerationContext,
     executor: AtlasToolsExecutor,
   ): Promise<CreativeGenerationResult> {
+    if (ctx.signal?.aborted) {
+      throw new AiTurnPausedError()
+    }
     await this.ensureAntigravityReady()
+    if (ctx.signal?.aborted) {
+      throw new AiTurnPausedError()
+    }
+
+    const forwardAiStatus = (
+      stage: 'generating_research' | 'generating_concepts' | 'auditing_originality',
+      ev: AiTurnProgressEvent,
+    ) => {
+      if (ev.phase === 'completed' || ev.phase === 'failed' || ev.phase === 'paused') return
+      ctx.onProgress?.(stage, {
+        phase: ev.phase,
+        stageLabel: ev.message,
+        conversationId: ev.conversationId ?? null,
+        attempt: ev.attempt,
+        maxAttempts: ev.maxAttempts,
+        confirmedStillProcessing: ev.confirmedStillProcessing,
+      })
+    }
+
+    const extractValidResearchSources = (
+      rawResearch: Record<string, unknown>,
+      accessedAt: string,
+    ): Array<{
+      title: string
+      url: string
+      accessedAt: string
+      visuallyInspected: boolean
+      accessMode: 'metadata_or_article_verified'
+      observation: string
+      originalAdaptation: string
+    }> => {
+      const rawList = Array.isArray(rawResearch.sources) ? rawResearch.sources : []
+      const validSources: Array<{
+        title: string
+        url: string
+        accessedAt: string
+        visuallyInspected: boolean
+        accessMode: 'metadata_or_article_verified'
+        observation: string
+        originalAdaptation: string
+      }> = []
+
+      for (const item of rawList) {
+        if (!item || typeof item !== 'object') continue
+        const rec = item as Record<string, unknown>
+        const title = String(rec.title ?? '').trim()
+        const url = normalizeValidSpecificUrl(String(rec.url ?? ''))
+        const observation = String(rec.observation ?? '').trim()
+        const originalAdaptation = String(rec.originalAdaptation ?? '').trim()
+        if (title.length < 3 || !url || observation.length < 10 || originalAdaptation.length < 10) continue
+        validSources.push({
+          title,
+          url,
+          accessedAt,
+          visuallyInspected: false,
+          accessMode: 'metadata_or_article_verified',
+          observation,
+          originalAdaptation,
+        })
+      }
+      return validSources
+    }
+
+    const validateRawConceptsComplete = (
+      raw: Record<string, unknown>,
+    ): { valid: true; items: RawConceptItem[] } | { valid: false; reason: string } => {
+      const arr = Array.isArray(raw.concepts) ? (raw.concepts as RawConceptItem[]) : []
+      if (arr.length < 3) {
+        return {
+          valid: false,
+          reason: `O agente de direção criativa retornou apenas ${arr.length} conceito(s) (obrigatório gerar 3 conceitos comparáveis completos).`,
+        }
+      }
+      const topThree = arr.slice(0, 3)
+      for (let idx = 0; idx < 3; idx += 1) {
+        const item = topThree[idx]
+        const slotIndex = idx + 1
+        const title = String(item?.title ?? '').trim()
+        const musicalJustification = String(item?.musicalJustification ?? '').trim()
+        const summaryScript = String(item?.summaryScript ?? '').trim()
+        if (title.length < 2 || musicalJustification.length < 10 || summaryScript.length < 10) {
+          return {
+            valid: false,
+            reason: `Conceito da Opção ${slotIndex} veio incompleto do agente de direção criativa (resposta parcial não pode ser aceita).`,
+          }
+        }
+      }
+      return { valid: true, items: topThree }
+    }
 
     const authContext = { authenticatedUserId: ctx.ownerUserId, authVerified: true }
     const artistSummary = buildCompactArtistSummary(ctx.artistProfile, ctx.channelName)
@@ -413,7 +524,11 @@ export class AiStudioCreativeConceptService implements CreativeConceptGenerator 
     // Estágio 1: Agente Especialista de Pesquisa Audiovisual (`research`)
     let researchSources = ctx.existingResearchSources
     if (researchSources.length < 3) {
-      ctx.onProgress?.('generating_research')
+      ctx.onProgress?.('generating_research', {
+        phase: 'running',
+        stageLabel: 'Pesquisando referências cinematográficas e audiovisuais...',
+        confirmedStillProcessing: true,
+      })
       const researchPrompt = [
         'Você é o Especialista 1 — Pesquisa Cinematográfica e Audiovisual do Atlas AI Studio.',
         'Sua tarefa é produzir de 6 a 8 referências reais, específicas e verificáveis (videoclipes musicais relevantes ao gênero/atmosfera, artigos técnicos de direção de fotografia, iluminação motivada, direção de performance ou edição musical) para embasar a direção criativa desta música.',
@@ -444,39 +559,28 @@ export class AiStudioCreativeConceptService implements CreativeConceptGenerator 
         timeoutMs: 210_000,
         printTimeout: '3m',
         effort: 'medium',
+        requestKey: `creative_research:${ctx.run.id}`,
+        signal: ctx.signal,
+        trackLiveness: true,
+        onStatus: (ev) => forwardAiStatus('generating_research', ev),
+        validateResult: (raw) => {
+          const valid = extractValidResearchSources(raw, new Date().toISOString())
+          if (valid.length < 3) {
+            return {
+              valid: false,
+              reason: `O agente de pesquisa retornou apenas ${valid.length} fonte(s) válida(s) com URL específica (mínimo 3).`,
+              recoverable: true,
+            }
+          }
+          return { valid: true }
+        },
       })
 
-      const rawList = Array.isArray(rawResearch.sources) ? rawResearch.sources : []
-      const accessedAt = new Date().toISOString()
-      const validSources: Array<{
-        title: string
-        url: string
-        accessedAt: string
-        visuallyInspected: boolean
-        accessMode: 'metadata_or_article_verified'
-        observation: string
-        originalAdaptation: string
-      }> = []
-
-      for (const item of rawList) {
-        if (!item || typeof item !== 'object') continue
-        const rec = item as Record<string, unknown>
-        const title = String(rec.title ?? '').trim()
-        const url = normalizeValidSpecificUrl(String(rec.url ?? ''))
-        const observation = String(rec.observation ?? '').trim()
-        const originalAdaptation = String(rec.originalAdaptation ?? '').trim()
-        if (title.length < 3 || !url || observation.length < 10 || originalAdaptation.length < 10) continue
-        validSources.push({
-          title,
-          url,
-          accessedAt,
-          visuallyInspected: false,
-          accessMode: 'metadata_or_article_verified',
-          observation,
-          originalAdaptation,
-        })
+      if (ctx.signal?.aborted) {
+        throw new AiTurnPausedError()
       }
 
+      const validSources = extractValidResearchSources(rawResearch, new Date().toISOString())
       if (validSources.length < 3) {
         throw new Error(
           `O agente de pesquisa retornou apenas ${validSources.length} fonte(s) válida(s) com URL específica (mínimo 3). Tente novamente.`,
@@ -500,8 +604,16 @@ export class AiStudioCreativeConceptService implements CreativeConceptGenerator 
       researchSources = aiStudioRepository.listResearchSources(ctx.run.id, ctx.ownerUserId)
     }
 
+    if (ctx.signal?.aborted) {
+      throw new AiTurnPausedError()
+    }
+
     // Estágio 2: Agente Especialista de Direção Criativa (`creative_direction`) -> 3 Conceitos Comparáveis
-    ctx.onProgress?.('generating_concepts')
+    ctx.onProgress?.('generating_concepts', {
+      phase: 'running',
+      stageLabel: 'Elaborando os 3 conceitos criativos autorais sincronizados à música...',
+      confirmedStillProcessing: true,
+    })
     const researchBlock = researchSources
       .slice(0, 8)
       .map(
@@ -571,13 +683,11 @@ export class AiStudioCreativeConceptService implements CreativeConceptGenerator 
         .join('\n')
 
     const parseThreeConcepts = (raw: Record<string, unknown>): RawConceptItem[] => {
-      const arr = Array.isArray(raw.concepts) ? (raw.concepts as RawConceptItem[]) : []
-      if (arr.length < 3) {
-        throw new Error(
-          `O agente de direção criativa retornou apenas ${arr.length} conceito(s) (obrigatório gerar 3 conceitos comparáveis).`,
-        )
+      const checked = validateRawConceptsComplete(raw)
+      if (!checked.valid) {
+        throw new Error(checked.reason)
       }
-      return arr.slice(0, 3)
+      return checked.items
     }
 
     let rawConceptsObj = await this.agy.runAiStudioStructuredStep({
@@ -588,11 +698,26 @@ export class AiStudioCreativeConceptService implements CreativeConceptGenerator 
       timeoutMs: 260_000,
       printTimeout: '4m',
       effort: 'medium',
+      requestKey: `creative_concepts:${ctx.run.id}`,
+      signal: ctx.signal,
+      trackLiveness: true,
+      onStatus: (ev) => forwardAiStatus('generating_concepts', ev),
+      validateResult: (raw) => {
+        const checked = validateRawConceptsComplete(raw)
+        return checked.valid ? { valid: true } : { valid: false, reason: checked.reason, recoverable: true }
+      },
     })
+    if (ctx.signal?.aborted) {
+      throw new AiTurnPausedError()
+    }
     let candidateItems = parseThreeConcepts(rawConceptsObj)
 
     // Estágio 3: Auditoria de Originalidade Semântica + 1 passe de refinamento se houver colisão grave
-    ctx.onProgress?.('auditing_originality')
+    ctx.onProgress?.('auditing_originality', {
+      phase: 'running',
+      stageLabel: 'Auditando originalidade semântica dos 3 conceitos...',
+      confirmedStillProcessing: true,
+    })
     const evaluateCandidates = (items: RawConceptItem[]) => {
       const refsForAudit = researchSources.slice(0, 4).map((s) => ({
         title: s.title,
@@ -637,7 +762,7 @@ export class AiStudioCreativeConceptService implements CreativeConceptGenerator 
         .map((c) => `Slot ${r.slotIndex}: ${c.explanation}`),
     )
 
-    if (hardCollisions.length > 0) {
+    if (hardCollisions.length > 0 && !ctx.signal?.aborted) {
       const repairNotes = hardCollisions.slice(0, 8).join('\n- ')
       try {
         rawConceptsObj = await this.agy.runAiStudioStructuredStep({
@@ -648,15 +773,46 @@ export class AiStudioCreativeConceptService implements CreativeConceptGenerator 
           timeoutMs: 240_000,
           printTimeout: '4m',
           effort: 'medium',
+          requestKey: `creative_concepts_repair:${ctx.run.id}`,
+          signal: ctx.signal,
+          trackLiveness: true,
+          maxResumeAttempts: 1,
+          maxFreshRetries: 0,
+          onStatus: (ev) => forwardAiStatus('auditing_originality', ev),
+          validateResult: (raw) => {
+            const checked = validateRawConceptsComplete(raw)
+            return checked.valid ? { valid: true } : { valid: false, reason: checked.reason, recoverable: true }
+          },
         })
         candidateItems = parseThreeConcepts(rawConceptsObj)
         auditResults = evaluateCandidates(candidateItems)
-      } catch {
-        /* mantém candidatos já estruturados se o refinamento opcional falhar */
+      } catch (err) {
+        if (ctx.signal?.aborted || isAiTurnPausedError(err)) {
+          throw err
+        }
+        /* mantém candidatos já estruturados e completos se o refinamento opcional falhar */
       }
     }
 
-    // Estágio 4: Persistir os 3 conceitos via AtlasToolsExecutor (`save_creative_concept`)
+    if (ctx.signal?.aborted) {
+      throw new AiTurnPausedError()
+    }
+
+    // Estágio 4: Pré-validação atômica dos 3 conceitos antes de persistir qualquer slot
+    for (let idx = 0; idx < 3; idx += 1) {
+      const item = candidateItems[idx]!
+      const slotIndex = idx + 1
+      const title = String(item.title ?? '').trim()
+      const musicalJustification = String(item.musicalJustification ?? '').trim()
+      const summaryScript = String(item.summaryScript ?? '').trim()
+      if (title.length < 2 || musicalJustification.length < 10 || summaryScript.length < 10) {
+        throw new Error(
+          `Conceito da Opção ${slotIndex} veio incompleto do agente de direção criativa. Tente gerar novamente.`,
+        )
+      }
+    }
+
+    // Persistir os 3 conceitos via AtlasToolsExecutor (`save_creative_concept`)
     const refsForConcept = researchSources.slice(0, 4).map((s) => ({
       title: s.title,
       url: s.url,
@@ -676,11 +832,6 @@ export class AiStudioCreativeConceptService implements CreativeConceptGenerator 
       const title = String(item.title ?? '').trim()
       const musicalJustification = String(item.musicalJustification ?? '').trim()
       const summaryScript = String(item.summaryScript ?? '').trim()
-      if (title.length < 2 || musicalJustification.length < 10 || summaryScript.length < 10) {
-        throw new Error(
-          `Conceito da Opção ${slotIndex} veio incompleto do agente de direção criativa. Tente gerar novamente.`,
-        )
-      }
 
       const format = normalizeFormat(item.format, ctx.run.requestedFormat)
       const bandParticipation =
