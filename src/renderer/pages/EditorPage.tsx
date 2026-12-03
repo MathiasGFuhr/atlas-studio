@@ -43,6 +43,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react'
+import { CreativeRuntimeActiveBadge } from '../components/editor/CreativeRuntimeActiveBadge'
 import {
   EDITOR_ASPECTS,
   EDITOR_DEFAULT_WATERMARK,
@@ -2003,6 +2004,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
           <span className="hidden whitespace-nowrap text-xs text-muted-2 md:inline">
             / Editor de vídeo
           </span>
+          <CreativeRuntimeActiveBadge timeline={timeline} />
           {progressiveSummary.totalPlannedScenes > 0 ? (
             <div
               data-testid="editor-progressive-status"

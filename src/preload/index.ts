@@ -945,6 +945,31 @@ const api = {
       ) as Promise<EditorUpgradeFramesResult | null>,
     runAiDirector: (request: EditorAiDirectorRequest) =>
       ipcRenderer.invoke(IPC.editor.runAiDirector, request) as Promise<EditorAiDirectorResult>,
+    runOpenCreativeDirector: (request: {
+      projectId: string
+      timeline?: EditorTimeline
+      provider: EditorAiDirectorRequest['provider']
+      autonomyMode: EditorAiDirectorRequest['autonomyMode']
+      instruction?: string
+      model?: string | null
+      applyImmediately?: boolean
+      permissions?: Record<string, unknown>
+    }) =>
+      ipcRenderer.invoke(IPC.editor.runOpenCreativeDirector, request) as Promise<{
+        ok: boolean
+        silentSwitchBlocked: boolean
+        session: import('../shared/creativeEngine/sessionContracts').CreativeDirectorSessionSnapshot | null
+        appliedToProject: boolean
+        error: string | null
+      }>,
+    getCreativeToolkit: () =>
+      ipcRenderer.invoke(IPC.editor.getCreativeToolkit) as Promise<
+        import('../shared/creativeEngine/capabilityRegistry').CreativeToolkitSnapshot
+      >,
+    getCreativeSession: (projectId: string) =>
+      ipcRenderer.invoke(IPC.editor.getCreativeSession, projectId) as Promise<
+        import('../shared/creativeEngine/sessionContracts').CreativeDirectorSessionSnapshot | null
+      >,
     /** Caminho real de um arquivo arrastado do Explorer (File.path não existe mais no Electron 32+). */
     pathForFile: (file: File) => webUtils.getPathForFile(file),
     onAssetChanged: (callback: (asset: EditorAsset) => void) => {
@@ -1701,6 +1726,39 @@ const api = {
         ipcRenderer.removeListener(IPC.aiStudio.productionNotification, listener)
       }
     },
+  },
+  creativeRuntime: {
+    getSnapshot: (opts?: { forceRefresh?: boolean }) =>
+      ipcRenderer.invoke(IPC.creativeRuntime.getSnapshot, opts) as Promise<
+        import('../shared/creativeRuntime/types').CreativeRuntimeSnapshot
+      >,
+    prepareDependency: (input: { dependencyId: string; projectId?: string; runId?: string }) =>
+      ipcRenderer.invoke(IPC.creativeRuntime.prepareDependency, input) as Promise<
+        import('../shared/creativeRuntime/sandboxAndDeps').PrepareDependencyResult
+      >,
+    listJobs: (opts?: { projectId?: string; runId?: string }) =>
+      ipcRenderer.invoke(IPC.creativeRuntime.listJobs, opts) as Promise<{
+        jobs: import('../shared/creativeRuntime/sandboxAndDeps').CreativeJobRecord[]
+        budget: {
+          cpuCores: number
+          ramFreeGb: number
+          maxConcurrentHeavyCpu: number
+          maxConcurrentLightIo: number
+          maxConcurrentProductions: 'unlimited'
+          activeHeavyCount: number
+          activeLightCount: number
+          queuedCount: number
+        }
+      }>,
+    cancelJob: (jobId: string) =>
+      ipcRenderer.invoke(IPC.creativeRuntime.cancelJob, jobId) as Promise<boolean>,
+    getMcpStatus: () =>
+      ipcRenderer.invoke(IPC.creativeRuntime.getMcpStatus) as Promise<{
+        servers: unknown[]
+        ecosystemAudit: unknown[]
+      }>,
+    listReusableRecipes: () =>
+      ipcRenderer.invoke(IPC.creativeRuntime.listReusableRecipes) as Promise<unknown[]>,
   },
 }
 

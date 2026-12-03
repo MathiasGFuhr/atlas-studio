@@ -1098,6 +1098,9 @@ export const IPC = {
     restoreAiOriginal: 'editor:restoreAiOriginal',
     upgradeFramesToVideos: 'editor:upgradeFramesToVideos',
     runAiDirector: 'editor:runAiDirector',
+    runOpenCreativeDirector: 'editor:runOpenCreativeDirector',
+    getCreativeToolkit: 'editor:getCreativeToolkit',
+    getCreativeSession: 'editor:getCreativeSession',
     assetChanged: 'editor:assetChanged',
     exportProgress: 'editor:exportProgress',
     projectChanged: 'editor:projectChanged',
@@ -1242,5 +1245,13 @@ export const IPC = {
     asyncJobUpdated: 'aiStudio:asyncJobUpdated',
     flowAccountCapabilitiesUpdated: 'aiStudio:flowAccountCapabilitiesUpdated',
     productionNotification: 'aiStudio:productionNotification',
+  },
+  creativeRuntime: {
+    getSnapshot: 'creativeRuntime:getSnapshot',
+    prepareDependency: 'creativeRuntime:prepareDependency',
+    listJobs: 'creativeRuntime:listJobs',
+    cancelJob: 'creativeRuntime:cancelJob',
+    getMcpStatus: 'creativeRuntime:getMcpStatus',
+    listReusableRecipes: 'creativeRuntime:listReusableRecipes',
   },
 } as const
