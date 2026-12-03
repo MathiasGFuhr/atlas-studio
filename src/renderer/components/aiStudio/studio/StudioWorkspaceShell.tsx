@@ -50,6 +50,7 @@ import {
   StudioStatusBadge,
 } from './studioDesign'
 import {
+  HUB_NO_CHANNEL_GROUP_ID,
   computeProductionProgress,
   findActiveOperation,
   formatElapsedFromIso,
@@ -394,8 +395,11 @@ export function StudioWorkspaceShell({
           <div className="flex min-w-0 items-center gap-3">
             <button
               type="button"
-              onClick={() => navigate(MUSIC_AI_STUDIO_PATH)}
-              title="Voltar para produções"
+              onClick={() => {
+                const targetGroup = snapshot.run.channelId?.trim() || HUB_NO_CHANNEL_GROUP_ID
+                navigate(`${MUSIC_AI_STUDIO_PATH}?cantor=${encodeURIComponent(targetGroup)}`)
+              }}
+              title="Voltar para produções do cantor"
               className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border-soft bg-elevated text-muted transition-colors hover:bg-hover hover:text-text"
             >
               <ArrowLeft className="h-4 w-4" />

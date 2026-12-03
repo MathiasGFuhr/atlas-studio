@@ -71,12 +71,14 @@ const WIZARD_STEPS: Array<{ id: WizardStep; title: string; short: string }> = [
 export function StudioCreationWizardModal({
   open,
   hub,
+  initialChannelId,
   onClose,
   onCreateRun,
   onNotify,
 }: {
   open: boolean
   hub: AiStudioIpcHubData | null
+  initialChannelId?: string | null
   onClose: () => void
   onCreateRun: (input: AiStudioIpcCreateRunInput) => Promise<void>
   onNotify: (msg: string, tone?: 'ok' | 'error') => void
@@ -91,7 +93,15 @@ export function StudioCreationWizardModal({
   // Etapa A — Música e artista
   const [projectId, setProjectId] = useState<string>('')
   const [projectName, setProjectName] = useState('')
-  const [channelId, setChannelId] = useState<string>('')
+  const [channelId, setChannelId] = useState<string>(() => initialChannelId?.trim() || '')
+
+  useEffect(() => {
+    if (!open) return
+    const nextChannel = initialChannelId?.trim() || ''
+    if (nextChannel) {
+      setChannelId(nextChannel)
+    }
+  }, [open, initialChannelId])
   const [audioFilePath, setAudioFilePath] = useState<string>('')
   const [officialLyrics, setOfficialLyrics] = useState('')
   const [sunoStyle, setSunoStyle] = useState('')

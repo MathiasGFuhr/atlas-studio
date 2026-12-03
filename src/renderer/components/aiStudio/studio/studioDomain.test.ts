@@ -26,6 +26,8 @@ import {
   formatDurationHuman,
   formatTimecode,
   getRecentOperationStatus,
+  groupHubRunsByChannel,
+  HUB_NO_CHANNEL_GROUP_ID,
   HUB_SORT_OPTIONS,
   loadHubSortMode,
   mergeHubDataPreservingUnchangedRuns,
@@ -48,7 +50,9 @@ import {
 import { formatFlowSceneStatus, resolveFlowVideoSceneCardProgress } from '../../flow/flowDesignHelpers'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { MemoryRouter } from 'react-router-dom'
 import { StudioCardGenerationProgressOverlay } from './studioDesign'
+import { StudioHubView } from './StudioHubView'
 import {
   StudioHubOccurrencePill,
   StudioHubOccurrencesContent,
@@ -1973,5 +1977,201 @@ describe('studioDomain — traduções, progresso e filtros do Clipe com IA', ()
     )
     expect(mixedHtml).toContain('Operações aguardando confirmação (1)')
     expect(mixedHtml).not.toContain('Geração de imagem (Google Flow)')
+  })
+
+  it('agrupa produções do Clipe com IA por canal/cantor ordenando alfabeticamente com Sem cantor por último', () => {
+    const baseRun = makeSnapshot().run
+    const makeSummary = (overrides: Partial<AiStudioIpcRunSummary>): AiStudioIpcRunSummary => ({
+      run: baseRun,
+      projectName: 'Música Base',
+      projectFolderPath: null,
+      artistName: null,
+      trackName: 'base.wav',
+      trackDurationSec: 180,
+      conceptsCount: 1,
+      scenesCount: 12,
+      assetsCount: 4,
+      activeJobsCount: 0,
+      editorProjectId: null,
+      consumption: {
+        flowCreditsConsumed: 0,
+        imagesGeneratedCount: 0,
+        videosGeneratedCount: 0,
+        comfyJobsCount: 0,
+        runpodUsdConsumed: 0,
+      },
+      ...overrides,
+    })
+
+    const runs: AiStudioIpcRunSummary[] = [
+      makeSummary({
+        run: {
+          ...baseRun,
+          id: 'run-sem-cantor',
+          channelId: null,
+          productionState: 'failed',
+          updatedAt: '2026-12-03T07:00:00.000Z',
+        },
+        projectName: 'Faixa Avulsa',
+        artistName: null,
+      }),
+      makeSummary({
+        run: {
+          ...baseRun,
+          id: 'run-jessica-1',
+          channelId: 'ch-jessica',
+          productionState: 'exported',
+          updatedAt: '2026-12-03T06:00:00.000Z',
+        },
+        projectName: 'Luz do Amanhã',
+        // Sem artistName no summary: deve cair no catálogo hub.artists
+        artistName: null,
+        consumption: {
+          flowCreditsConsumed: 15,
+          imagesGeneratedCount: 20,
+          videosGeneratedCount: 5,
+          comfyJobsCount: 10,
+          runpodUsdConsumed: 1.25,
+        },
+      }),
+      makeSummary({
+        run: {
+          ...baseRun,
+          id: 'run-daniel-1',
+          channelId: 'ch-daniel',
+          productionState: 'generating',
+          updatedAt: '2026-12-03T08:00:00.000Z',
+        },
+        projectName: 'O Muro Caiu',
+        artistName: 'Daniel de Jesus',
+        activeJobsCount: 1,
+        consumption: {
+          flowCreditsConsumed: 10,
+          imagesGeneratedCount: 88,
+          videosGeneratedCount: 2,
+          comfyJobsCount: 12,
+          runpodUsdConsumed: 1.73,
+        },
+      }),
+      makeSummary({
+        run: {
+          ...baseRun,
+          id: 'run-daniel-2',
+          channelId: 'ch-daniel',
+          productionState: 'reference_review',
+          updatedAt: '2026-12-03T05:00:00.000Z',
+        },
+        projectName: 'A Morte Perdeu o Trono',
+        artistName: 'Daniel de Jesus',
+        consumption: {
+          flowCreditsConsumed: 4,
+          imagesGeneratedCount: 56,
+          videosGeneratedCount: 7,
+          comfyJobsCount: 20,
+          runpodUsdConsumed: 1.24,
+        },
+      }),
+      makeSummary({
+        run: {
+          ...baseRun,
+          id: 'run-daniel-3',
+          channelId: 'ch-daniel',
+          productionState: 'paused',
+          updatedAt: '2026-12-03T04:00:00.000Z',
+        },
+        projectName: 'Festa no Céu',
+        artistName: 'Daniel de Jesus',
+        consumption: {
+          flowCreditsConsumed: 0,
+          imagesGeneratedCount: 52,
+          videosGeneratedCount: 6,
+          comfyJobsCount: 21,
+          runpodUsdConsumed: 2.66,
+        },
+      }),
+    ]
+
+    const groups = groupHubRunsByChannel(runs, [
+      { id: 'ch-jessica', name: 'Jéssica Silva' },
+      { id: 'ch-daniel', name: 'Daniel de Jesus' },
+    ])
+
+    expect(groups.map((g) => g.id)).toEqual(['ch-daniel', 'ch-jessica', HUB_NO_CHANNEL_GROUP_ID])
+    expect(groups.map((g) => g.name)).toEqual(['Daniel de Jesus', 'Jéssica Silva', 'Sem cantor'])
+
+    const daniel = groups[0]!
+    expect(daniel.totalCount).toBe(3)
+    expect(daniel.inProgressCount).toBe(1)
+    expect(daniel.needsReviewCount).toBe(1)
+    expect(daniel.pausedCount).toBe(1)
+    expect(daniel.completedCount).toBe(0)
+    expect(daniel.errorCount).toBe(0)
+    expect(daniel.hasActiveWork).toBe(true)
+    expect(daniel.totalCredits).toBe(14)
+    expect(daniel.totalRunpodUsd).toBeCloseTo(5.63, 2)
+    expect(daniel.latestUpdatedAt).toBe('2026-12-03T08:00:00.000Z')
+
+    const jessica = groups[1]!
+    expect(jessica.totalCount).toBe(1)
+    expect(jessica.completedCount).toBe(1)
+    expect(jessica.hasActiveWork).toBe(false)
+
+    const semCantor = groups[2]!
+    expect(semCantor.totalCount).toBe(1)
+    expect(semCantor.errorCount).toBe(1)
+
+    // Renderização do StudioHubView: nível 1 exibe cartões de cantores; nível 2 (?cantor=...) exibe só o cantor aberto
+    const hubData: AiStudioIpcHubData = {
+      runs,
+      artists: [
+        { id: 'ch-daniel', name: 'Daniel de Jesus', hasPermanentIdentity: true },
+        { id: 'ch-jessica', name: 'Jéssica Silva', hasPermanentIdentity: false },
+      ],
+      musicProjects: [],
+    }
+
+    const level1Html = renderToStaticMarkup(
+      createElement(
+        MemoryRouter,
+        { initialEntries: ['/clipe-ia'] },
+        createElement(StudioHubView, {
+          hub: hubData,
+          loading: false,
+          onRefresh: () => {},
+          onOpenRun: () => {},
+          onCreateRun: async () => {},
+          onNotify: () => {},
+        }),
+      ),
+    )
+    expect(level1Html).toContain('data-testid="hub-channels-grid"')
+    expect(level1Html).toContain('3 cantores · 5 produções')
+    expect(level1Html).toContain('Daniel de Jesus')
+    expect(level1Html).toContain('Jéssica Silva')
+    expect(level1Html).toContain('Sem cantor')
+    expect(level1Html).not.toContain('data-testid="hub-productions-grid"')
+
+    const level2Html = renderToStaticMarkup(
+      createElement(
+        MemoryRouter,
+        { initialEntries: ['/clipe-ia?cantor=ch-daniel'] },
+        createElement(StudioHubView, {
+          hub: hubData,
+          loading: false,
+          onRefresh: () => {},
+          onOpenRun: () => {},
+          onCreateRun: async () => {},
+          onNotify: () => {},
+        }),
+      ),
+    )
+    expect(level2Html).toContain('data-testid="hub-productions-grid"')
+    expect(level2Html).toContain('data-testid="btn-back-to-channels"')
+    expect(level2Html).toContain('Identidade do artista')
+    expect(level2Html).toContain('O Muro Caiu')
+    expect(level2Html).toContain('A Morte Perdeu o Trono')
+    expect(level2Html).toContain('Festa no Céu')
+    expect(level2Html).not.toContain('Luz do Amanhã')
+    expect(level2Html).not.toContain('Faixa Avulsa')
   })
 })

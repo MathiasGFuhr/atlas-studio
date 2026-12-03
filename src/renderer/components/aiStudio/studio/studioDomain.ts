@@ -3769,3 +3769,101 @@ export function resolveNewProductionDestinationState(input: {
     canRestoreAudioFolder: false,
   }
 }
+
+export const HUB_NO_CHANNEL_GROUP_ID = '__sem_cantor__'
+
+export interface HubChannelGroup {
+  id: string
+  name: string
+  runs: AiStudioIpcRunSummary[]
+  totalCount: number
+  inProgressCount: number
+  queuedCount: number
+  pausedCount: number
+  needsReviewCount: number
+  completedCount: number
+  errorCount: number
+  hasActiveWork: boolean
+  totalCredits: number
+  totalRunpodUsd: number
+  latestUpdatedAt: string
+}
+
+/**
+ * Agrupa produções do Hub Clipe com IA por canal/cantor (mesma convenção do Editor),
+ * mantendo ordem alfabética pt-BR e posicionando "Sem cantor" sempre por último.
+ */
+export function groupHubRunsByChannel(
+  runs: readonly AiStudioIpcRunSummary[],
+  artists: ReadonlyArray<{ id: string; name: string }> = [],
+): HubChannelGroup[] {
+  const artistNames = new Map<string, string>()
+  for (const artist of artists) {
+    const id = artist.id?.trim()
+    const name = artist.name?.trim()
+    if (id && name) artistNames.set(id, name)
+  }
+
+  const map = new Map<string, HubChannelGroup>()
+  for (const item of runs) {
+    const rawChannelId = item.run.channelId?.trim() || ''
+    const groupId = rawChannelId || HUB_NO_CHANNEL_GROUP_ID
+    const resolvedName =
+      groupId === HUB_NO_CHANNEL_GROUP_ID
+        ? 'Sem cantor'
+        : item.artistName?.trim() || artistNames.get(groupId) || 'Cantor'
+
+    const bucket = classifyHubRunBucket(item)
+    const active =
+      (item.activeOperations?.length ?? 0) > 0 ||
+      item.activeJobsCount > 0 ||
+      bucket === 'in_progress'
+    const credits = item.consumption?.flowCreditsConsumed ?? 0
+    const usd = item.consumption?.runpodUsdConsumed ?? 0
+    const updatedAt = item.run.updatedAt || item.run.createdAt || ''
+
+    let group = map.get(groupId)
+    if (!group) {
+      group = {
+        id: groupId,
+        name: resolvedName,
+        runs: [],
+        totalCount: 0,
+        inProgressCount: 0,
+        queuedCount: 0,
+        pausedCount: 0,
+        needsReviewCount: 0,
+        completedCount: 0,
+        errorCount: 0,
+        hasActiveWork: false,
+        totalCredits: 0,
+        totalRunpodUsd: 0,
+        latestUpdatedAt: updatedAt,
+      }
+      map.set(groupId, group)
+    } else if (group.name === 'Cantor' && resolvedName !== 'Cantor') {
+      group.name = resolvedName
+    }
+
+    group.runs.push(item)
+    group.totalCount += 1
+    if (bucket === 'in_progress') group.inProgressCount += 1
+    else if (bucket === 'queued') group.queuedCount += 1
+    else if (bucket === 'paused') group.pausedCount += 1
+    else if (bucket === 'needs_review') group.needsReviewCount += 1
+    else if (bucket === 'completed') group.completedCount += 1
+    else if (bucket === 'error') group.errorCount += 1
+    if (active) group.hasActiveWork = true
+    group.totalCredits += credits
+    group.totalRunpodUsd += usd
+    if (updatedAt > group.latestUpdatedAt) {
+      group.latestUpdatedAt = updatedAt
+    }
+  }
+
+  return [...map.values()].sort((a, b) => {
+    if (a.id === HUB_NO_CHANNEL_GROUP_ID) return 1
+    if (b.id === HUB_NO_CHANNEL_GROUP_ID) return -1
+    return a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' })
+  })
+}

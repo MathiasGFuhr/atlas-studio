@@ -1,7 +1,8 @@
 import { memo, useCallback, useEffect, useMemo, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
   AlertTriangle,
+  ArrowLeft,
   ArrowUpRight,
   Clock,
   Film,
@@ -19,6 +20,8 @@ import {
   Sparkles,
   Trash2,
   UserCheck,
+  UserRound,
+  Users,
 } from 'lucide-react'
 import type {
   AiStudioIpcCreateRunInput,
@@ -40,6 +43,7 @@ import {
   StudioStatusBadge,
 } from './studioDesign'
 import {
+  HUB_NO_CHANNEL_GROUP_ID,
   HUB_SORT_OPTIONS,
   classifyHubRunBucket,
   computeProductionProgress,
@@ -49,6 +53,7 @@ import {
   formatLtxPresetShortLabel,
   formatTimecode,
   formatUsd,
+  groupHubRunsByChannel,
   loadHubSortMode,
   pickProductionThumbnailPath,
   resolveHubRunOccurrences,
@@ -56,6 +61,7 @@ import {
   sortHubRuns,
   translateFinalizationMode,
   translateProductionState,
+  type HubChannelGroup,
   type HubSortMode,
   type HubStatusBucket,
 } from './studioDomain'
@@ -569,6 +575,127 @@ const StudioHubListRow = memo(function StudioHubListRow({
   )
 })
 
+const StudioHubChannelCard = memo(function StudioHubChannelCard({
+  group,
+  coverPath,
+  onSelect,
+  onOpenIdentity,
+}: {
+  group: HubChannelGroup
+  coverPath: string | null
+  onSelect: (groupId: string) => void
+  onOpenIdentity: (channelId: string) => void
+}) {
+  const isNoChannel = group.id === HUB_NO_CHANNEL_GROUP_ID
+
+  return (
+    <article
+      data-testid={`hub-channel-card-${group.id}`}
+      className="group/card relative overflow-hidden rounded-xl border border-border-soft bg-card shadow-card transition-colors duration-150 hover:border-border-strong"
+    >
+      <button
+        type="button"
+        onClick={() => onSelect(group.id)}
+        className="block w-full text-left"
+      >
+        <div className="relative aspect-[16/10] w-full overflow-hidden bg-elevated">
+          {coverPath ? (
+            <LocalImageThumb
+              filePath={coverPath}
+              alt={group.name}
+              thumbWidth={520}
+              className="h-full w-full object-cover transition-transform duration-300 group-hover/card:scale-[1.03]"
+            />
+          ) : (
+            <div className="flex h-full w-full items-center justify-center bg-elevated text-muted-2">
+              {isNoChannel ? (
+                <FolderOpen className="h-10 w-10 opacity-45" />
+              ) : (
+                <Music2 className="h-10 w-10 opacity-45" />
+              )}
+            </div>
+          )}
+
+          <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-transparent" />
+
+          {/* Status resumido em tempo real do canal/cantor */}
+          <div className="absolute left-3 top-3 flex flex-wrap items-center gap-1.5">
+            {group.inProgressCount > 0 ? (
+              <StudioStatusBadge
+                label={`${group.inProgressCount} em andamento`}
+                tone="active"
+                pulsing={group.hasActiveWork}
+                compact
+              />
+            ) : null}
+            {group.needsReviewCount > 0 ? (
+              <StudioStatusBadge
+                label={`${group.needsReviewCount} revisão`}
+                tone="warning"
+                compact
+              />
+            ) : null}
+            {group.errorCount > 0 ? (
+              <StudioStatusBadge
+                label={`${group.errorCount} atenção`}
+                tone="danger"
+                compact
+              />
+            ) : null}
+            {group.inProgressCount === 0 &&
+            group.needsReviewCount === 0 &&
+            group.errorCount === 0 &&
+            group.completedCount > 0 ? (
+              <StudioStatusBadge
+                label={`${group.completedCount} concluída${group.completedCount === 1 ? '' : 's'}`}
+                tone="success"
+                compact
+              />
+            ) : null}
+          </div>
+
+          <div className="absolute bottom-0 left-0 right-0 p-3.5">
+            <div className="flex items-center gap-2.5">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/15 text-white backdrop-blur-sm">
+                {isNoChannel ? (
+                  <FolderOpen className="h-4 w-4" />
+                ) : (
+                  <UserRound className="h-4 w-4" />
+                )}
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm font-semibold text-white transition-colors group-hover/card:text-accent">
+                  {group.name}
+                </p>
+                <p className="truncate text-[11px] tabular-nums text-white/75">
+                  {group.totalCount} {group.totalCount === 1 ? 'produção' : 'produções'}
+                  {group.pausedCount > 0 ? ` · ${group.pausedCount} pausada${group.pausedCount === 1 ? '' : 's'}` : ''}
+                  {group.totalRunpodUsd > 0 ? ` · ${formatUsd(group.totalRunpodUsd)}` : ''}
+                </p>
+              </div>
+              <ArrowUpRight className="h-4 w-4 shrink-0 text-white/65 transition-transform group-hover/card:translate-x-0.5 group-hover/card:-translate-y-0.5 group-hover/card:text-accent" />
+            </div>
+          </div>
+        </div>
+      </button>
+
+      {!isNoChannel ? (
+        <button
+          type="button"
+          title={`Identidade do artista (${group.name})`}
+          onClick={(event) => {
+            event.stopPropagation()
+            onOpenIdentity(group.id)
+          }}
+          className="absolute right-2.5 top-2.5 z-10 flex h-8 w-8 items-center justify-center rounded-lg bg-black/55 text-white opacity-0 backdrop-blur-sm transition-opacity hover:bg-accent hover:text-on-accent group-hover/card:opacity-100"
+        >
+          <UserCheck className="h-4 w-4" />
+        </button>
+      ) : null}
+    </article>
+  )
+})
+
 export function StudioHubView({
   hub,
   loading,
@@ -586,7 +713,25 @@ export function StudioHubView({
 }) {
   const api = getAtlasApi()
   const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
 
+  const selectedChannelId = searchParams.get('cantor')
+  const setSelectedChannelId = useCallback(
+    (nextId: string | null) => {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev)
+          if (nextId) next.set('cantor', nextId)
+          else next.delete('cantor')
+          return next
+        },
+        { replace: true },
+      )
+    },
+    [setSearchParams],
+  )
+
+  const [groupingMode, setGroupingMode] = useState<'by_channel' | 'all'>('by_channel')
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid')
   const [bucket, setBucket] = useState<HubStatusBucket>('all')
   const [artistFilter, setArtistFilter] = useState<string>('all')
@@ -702,9 +847,38 @@ export function StudioHubView({
     [runs, occurrencesTargetRunId],
   )
 
+  const allChannelGroups = useMemo(
+    () => groupHubRunsByChannel(runs, hub?.artists ?? []),
+    [runs, hub?.artists],
+  )
+
+  const activeChannelGroup = useMemo(
+    () =>
+      groupingMode === 'by_channel' && selectedChannelId
+        ? allChannelGroups.find((g) => g.id === selectedChannelId) ?? null
+        : null,
+    [groupingMode, selectedChannelId, allChannelGroups],
+  )
+
+  useEffect(() => {
+    if (
+      groupingMode === 'by_channel' &&
+      selectedChannelId &&
+      hub &&
+      !allChannelGroups.some((g) => g.id === selectedChannelId)
+    ) {
+      setSelectedChannelId(null)
+    }
+  }, [groupingMode, selectedChannelId, hub, allChannelGroups, setSelectedChannelId])
+
+  const scopedRunsForCounts = useMemo(
+    () => (activeChannelGroup ? activeChannelGroup.runs : runs),
+    [activeChannelGroup, runs],
+  )
+
   const bucketCounts = useMemo(() => {
     const counts: Record<HubStatusBucket, number> = {
-      all: runs.length,
+      all: scopedRunsForCounts.length,
       in_progress: 0,
       queued: 0,
       paused: 0,
@@ -712,11 +886,11 @@ export function StudioHubView({
       completed: 0,
       error: 0,
     }
-    for (const r of runs) {
+    for (const r of scopedRunsForCounts) {
       counts[classifyHubRunBucket(r)] += 1
     }
     return counts
-  }, [runs])
+  }, [scopedRunsForCounts])
 
   const artistOptions = useMemo(() => {
     const seen = new Map<string, string>()
@@ -733,9 +907,12 @@ export function StudioHubView({
 
   const filteredRuns = useMemo(() => {
     const q = query.trim().toLowerCase()
-    const list = runs.filter((item) => {
+    const baseList = activeChannelGroup ? activeChannelGroup.runs : runs
+    const list = baseList.filter((item) => {
       if (bucket !== 'all' && classifyHubRunBucket(item) !== bucket) return false
-      if (artistFilter !== 'all' && item.run.channelId !== artistFilter) return false
+      if (!activeChannelGroup && groupingMode === 'all' && artistFilter !== 'all' && item.run.channelId !== artistFilter) {
+        return false
+      }
       if (q) {
         const hay = `${item.projectName} ${item.artistName ?? ''} ${item.trackName ?? ''}`.toLowerCase()
         if (!hay.includes(q)) return false
@@ -747,7 +924,33 @@ export function StudioHubView({
       item.progress?.overallPercent ?? enrichedByRun[item.run.id]?.overallPercent ?? estimateHubRunProgress(item)
 
     return sortHubRuns(list, sortMode, getPct)
-  }, [runs, bucket, artistFilter, query, sortMode, enrichedByRun])
+  }, [activeChannelGroup, groupingMode, runs, bucket, artistFilter, query, sortMode, enrichedByRun])
+
+  const visibleChannelGroups = useMemo(
+    () => groupHubRunsByChannel(filteredRuns, hub?.artists ?? []),
+    [filteredRuns, hub?.artists],
+  )
+
+  const showingChannelCards = groupingMode === 'by_channel' && !activeChannelGroup
+
+  const resolveChannelCoverPath = useCallback(
+    (group: HubChannelGroup): string | null => {
+      if (group.id !== HUB_NO_CHANNEL_GROUP_ID) {
+        const card = artistsMap[group.id]
+        if (card?.primaryOfficialImagePath) return card.primaryOfficialImagePath
+        if (card?.permanentCharacterSheetPath) return card.permanentCharacterSheetPath
+      }
+      const newestFirst = [...group.runs].sort((a, b) =>
+        (b.run.updatedAt || b.run.createdAt).localeCompare(a.run.updatedAt || a.run.createdAt),
+      )
+      for (const item of newestFirst) {
+        const thumb = enrichedByRun[item.run.id]?.thumbnailPath
+        if (thumb) return thumb
+      }
+      return null
+    },
+    [artistsMap, enrichedByRun],
+  )
 
   const handleTogglePause = useCallback(
     async (item: AiStudioIpcRunSummary) => {
@@ -881,8 +1084,27 @@ export function StudioHubView({
       {/* Cabeçalho principal */}
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border-soft pb-4 sm:gap-4">
         <div className="min-w-0 flex-1">
+          {activeChannelGroup ? (
+            <div className="mb-1 flex items-center gap-1.5 text-[11px] text-muted-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedChannelId(null)
+                  setBucket('all')
+                  setQuery('')
+                }}
+                className="transition-colors hover:text-text"
+              >
+                Clipe com IA
+              </button>
+              <span>/</span>
+              <span className="truncate font-medium text-text">{activeChannelGroup.name}</span>
+            </div>
+          ) : null}
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className="font-display text-title-lg font-normal tracking-[-0.01em] text-text sm:text-display">Clipe com IA</h1>
+            <h1 className="font-display text-title-lg font-normal tracking-[-0.01em] text-text sm:text-display">
+              {activeChannelGroup ? activeChannelGroup.name : 'Clipe com IA'}
+            </h1>
             {hub?.activeProfile?.isIsolated ? (
               <span
                 title={`Perfil isolado: ${hub.activeProfile.databasePath}`}
@@ -918,11 +1140,25 @@ export function StudioHubView({
             ) : null}
           </div>
           <p className="mt-1 text-xs text-muted">
-            Central de produções musicais assistidas por IA — acompanhe progresso, mídias, custos e fila de execução.
+            {activeChannelGroup
+              ? `Produções musicais assistidas por IA de ${activeChannelGroup.name} — acompanhe progresso, mídias, custos e fila de execução.`
+              : showingChannelCards
+                ? 'Escolha o canal/cantor para ver as produções — ou crie uma nova produção assistida por IA.'
+                : 'Central de produções musicais assistidas por IA — acompanhe progresso, mídias, custos e fila de execução.'}
           </p>
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2">
+          {activeChannelGroup && activeChannelGroup.id !== HUB_NO_CHANNEL_GROUP_ID ? (
+            <StudioButton
+              variant="subtle"
+              size="md"
+              onClick={() => navigate(`/canais/${activeChannelGroup.id}/identidade`)}
+            >
+              <UserCheck className="h-3.5 w-3.5" />
+              Identidade do artista
+            </StudioButton>
+          ) : null}
           <StudioButton
             variant="subtle"
             size="md"
@@ -990,63 +1226,105 @@ export function StudioHubView({
       {/* Consulta rápida de seleção inteligente de GPU RunPod / downloads na Central de Produções */}
       <RunpodGpuSelectionPanel mode="compact" />
 
-      {/* Barra de pesquisa, filtros, ordenação e alternância Grade/Lista */}
+      {/* Barra de pesquisa, filtros, ordenação e alternância Por cantor / Grade / Lista */}
       <section className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-border-soft bg-card px-3 py-2.5 sm:gap-3 sm:px-3.5">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 sm:gap-2.5">
+          {activeChannelGroup ? (
+            <StudioButton
+              variant="secondary"
+              size="xs"
+              testId="btn-back-to-channels"
+              onClick={() => {
+                setSelectedChannelId(null)
+                setBucket('all')
+                setQuery('')
+              }}
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              Cantores
+            </StudioButton>
+          ) : null}
+
           <div className="relative min-w-[180px] flex-1 sm:max-w-sm">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-2" />
             <input
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Pesquisar música ou artista..."
+              placeholder={
+                activeChannelGroup
+                  ? `Pesquisar música em ${activeChannelGroup.name}...`
+                  : showingChannelCards
+                    ? 'Pesquisar cantor ou música...'
+                    : 'Pesquisar música ou artista...'
+              }
               className="h-8 w-full min-w-0 rounded-lg border border-border-soft bg-input pl-8 pr-3 text-xs text-text placeholder:text-muted-2 focus:border-accent"
             />
           </div>
 
-          <select
-            aria-label="Filtrar por artista"
-            value={artistFilter}
-            onChange={(e) => setArtistFilter(e.target.value)}
-            className="h-8 min-w-0 max-w-full flex-1 rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text focus:border-accent sm:flex-initial"
-          >
-            <option value="all">Todos os artistas</option>
-            {artistOptions.map(([id, name]) => (
-              <option key={id} value={id}>
-                {name}
-              </option>
-            ))}
-          </select>
+          {!showingChannelCards && !activeChannelGroup ? (
+            <select
+              aria-label="Filtrar por artista"
+              value={artistFilter}
+              onChange={(e) => setArtistFilter(e.target.value)}
+              className="h-8 min-w-0 max-w-full flex-1 rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text focus:border-accent sm:flex-initial"
+            >
+              <option value="all">Todos os artistas</option>
+              {artistOptions.map(([id, name]) => (
+                <option key={id} value={id}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          ) : null}
 
-          <select
-            aria-label="Ordenar produções"
-            data-testid="hub-sort-select"
-            value={sortMode}
-            onChange={(e) => handleSortModeChange(e.target.value as HubSortMode)}
-            className="h-8 min-w-0 max-w-full flex-1 rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text focus:border-accent sm:flex-initial"
-          >
-            {HUB_SORT_OPTIONS.map((opt) => (
-              <option key={opt.id} value={opt.id}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
+          {!showingChannelCards ? (
+            <select
+              aria-label="Ordenar produções"
+              data-testid="hub-sort-select"
+              value={sortMode}
+              onChange={(e) => handleSortModeChange(e.target.value as HubSortMode)}
+              className="h-8 min-w-0 max-w-full flex-1 rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text focus:border-accent sm:flex-initial"
+            >
+              {HUB_SORT_OPTIONS.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          ) : null}
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
-          <StudioSegmentedControl
-            size="xs"
-            value={viewMode}
-            onChange={setViewMode}
-            options={[
-              { value: 'grid', label: 'Grade', icon: <LayoutGrid className="h-3.5 w-3.5" /> },
-              { value: 'list', label: 'Lista', icon: <List className="h-3.5 w-3.5" /> },
-            ]}
-          />
+          {!activeChannelGroup ? (
+            <StudioSegmentedControl
+              size="xs"
+              value={groupingMode}
+              onChange={(mode) => {
+                setGroupingMode(mode)
+                if (mode === 'all') setSelectedChannelId(null)
+              }}
+              options={[
+                { value: 'by_channel', label: 'Por cantor', icon: <Users className="h-3.5 w-3.5" /> },
+                { value: 'all', label: 'Todas', icon: <LayoutGrid className="h-3.5 w-3.5" /> },
+              ]}
+            />
+          ) : null}
+          {!showingChannelCards ? (
+            <StudioSegmentedControl
+              size="xs"
+              value={viewMode}
+              onChange={setViewMode}
+              options={[
+                { value: 'grid', label: 'Grade', icon: <LayoutGrid className="h-3.5 w-3.5" /> },
+                { value: 'list', label: 'Lista', icon: <List className="h-3.5 w-3.5" /> },
+              ]}
+            />
+          ) : null}
         </div>
       </section>
 
-      {/* Lista / Grade de produções */}
+      {/* Lista / Grade de canais ou produções */}
       {loading && runs.length === 0 ? (
         <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,300px),1fr))] gap-4">
           {[1, 2, 3].map((k) => (
@@ -1089,6 +1367,31 @@ export function StudioHubView({
             )
           }
         />
+      ) : showingChannelCards ? (
+        <>
+          <p className="-mt-1 text-xs text-muted-2">
+            {visibleChannelGroups.length}{' '}
+            {visibleChannelGroups.length === 1 ? 'cantor' : 'cantores'} · {filteredRuns.length}{' '}
+            {filteredRuns.length === 1 ? 'produção' : 'produções'}
+          </p>
+          <div
+            data-testid="hub-channels-grid"
+            className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4"
+          >
+            {visibleChannelGroups.map((group) => (
+              <StudioHubChannelCard
+                key={group.id}
+                group={group}
+                coverPath={resolveChannelCoverPath(group)}
+                onSelect={(id) => {
+                  setSelectedChannelId(id)
+                  setQuery('')
+                }}
+                onOpenIdentity={(channelId) => navigate(`/canais/${channelId}/identidade`)}
+              />
+            ))}
+          </div>
+        </>
       ) : viewMode === 'grid' ? (
         <div
           data-testid="hub-productions-grid"
@@ -1142,6 +1445,11 @@ export function StudioHubView({
       <StudioCreationWizardModal
         open={wizardOpen}
         hub={hub}
+        initialChannelId={
+          activeChannelGroup && activeChannelGroup.id !== HUB_NO_CHANNEL_GROUP_ID
+            ? activeChannelGroup.id
+            : null
+        }
         onClose={() => setWizardOpen(false)}
         onCreateRun={async (payload) => {
           await onCreateRun(payload)

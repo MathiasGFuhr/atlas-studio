@@ -11,6 +11,7 @@ import { getAtlasApi } from '../lib/api'
 import { StudioHubView } from '../components/aiStudio/studio/StudioHubView'
 import { StudioWorkspaceShell } from '../components/aiStudio/studio/StudioWorkspaceShell'
 import {
+  HUB_NO_CHANNEL_GROUP_ID,
   isJobActiveStatus,
   mergeHubDataPreservingUnchangedRuns,
 } from '../components/aiStudio/studio/studioDomain'
@@ -24,6 +25,11 @@ export function AiStudioPage() {
   // "Novo → Nova produção" (barra superior) chega como ?nova=1 e abre o assistente sobre o Hub.
   const [searchParams, setSearchParams] = useSearchParams()
   const newProductionRequested = !runId && searchParams.get('nova') === '1'
+  const selectedChannelParam = searchParams.get('cantor')
+  const initialNewProductionChannelId =
+    selectedChannelParam && selectedChannelParam !== HUB_NO_CHANNEL_GROUP_ID
+      ? selectedChannelParam
+      : null
   const closeNewProduction = useCallback(() => {
     setSearchParams(
       (prev) => {
@@ -405,6 +411,7 @@ export function AiStudioPage() {
         <StudioCreationWizardModal
           open={newProductionRequested && Boolean(hub)}
           hub={hub}
+          initialChannelId={initialNewProductionChannelId}
           onClose={closeNewProduction}
           // handleCreateRun navega para a produção criada (a rota nova já não tem ?nova=1).
           onCreateRun={handleCreateRun}
