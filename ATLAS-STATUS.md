@@ -1,5 +1,15 @@
 # ATLAS-STATUS — Clipe com IA
 
+## Open Creative Engine — Fase 5 (Creative Code Lab — Composições Programáveis em Sandbox Isolado) · 3 de dezembro de 2026
+
+Concluída a **Fase 5** do **Open Creative Engine** (`src/shared/creativeEngine/creativeCodeLab.ts`, `src/main/services/creativeEngine/CreativeCodeLabRunner.ts`):
+
+- **Ambiente de execução criativa isolado (Windows + Electron):**
+  - Política explícita (`createProductionSandboxPolicy`): `sandbox: true`, `contextIsolation: true`, `nodeIntegration: false`, `webSecurity: true`, CSP rígida `default-src 'none'`, bloqueio total de rede, auditoria estática de código (`auditCreativeCodeLabRecipeSecurity` bloqueando `require`, `fs`, `child_process`, `fetch`, `eval`, `Function`, `ipcRenderer`, URLs externas, `document.cookie` e loops infinitos) e jail canônico de diretórios case-insensitive no Windows (`assertPathInsideSandbox` bloqueando leitura/escrita fora dos assets autorizados da produção e acesso a `src/`/`.env`).
+- **Efeitos criados sob demanda com prévia, inspeção e editabilidade (`CreativeCodeLabRunner`):**
+  - Suporta 11 classes de composições sob demanda (transições autorais, dupla exposição, máscaras animadas, tipografia cinética, gráficos reativos ao áudio, partículas atmosféricas, profundidade/parallax, animação de fotos, aberturas, encerramentos e overlays narrativos).
+  - Renderiza prévias leves (`preview_proxy`) e versões finais (`final_master`) reais via `ffmpeg-static` em **WebM VP9 Alpha (`yuva420p`, `alpha_mode=1`)** ou **MP4 (`libx264`)**, extrai frame de inspeção, mede luminância real (`signalstats YAVG`), preserva projeto fonte editável (`index.html` declarativo + `recipe.json`) e grava recursos reutilizáveis sempre com trava `autoApplyToFutureProductions: false`.
+
 ## Open Creative Engine — Fase 4 (Expansão Criativa Aberta — Google Flow e ComfyUI / RunPod) · 3 de dezembro de 2026
 
 Concluída a **Fase 4** do **Open Creative Engine** (`src/shared/creativeEngine/mediaExpansionContracts.ts`, `src/main/services/creativeEngine/CreativeMediaExpansionService.ts`):
