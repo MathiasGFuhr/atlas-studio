@@ -48,4 +48,64 @@ describe('createPlaybackStore', () => {
       globalThis.cancelAnimationFrame = caf
     }
   })
+
+  it('reproduz exclusivamente o intervalo selecionado via playRange e para exatamente no limite final', () => {
+    const raf = globalThis.requestAnimationFrame
+    const caf = globalThis.cancelAnimationFrame
+    const perfNow = performance.now
+    let nowMs = 1000
+    let scheduledTick: FrameRequestCallback | null = null
+    const runTick = (ms: number) => {
+      const cb = scheduledTick
+      if (cb) cb(ms)
+    }
+
+    globalThis.requestAnimationFrame = vi.fn((cb: FrameRequestCallback) => {
+      scheduledTick = cb
+      return 1
+    })
+    globalThis.cancelAnimationFrame = vi.fn(() => {
+      scheduledTick = null
+    })
+    performance.now = () => nowMs
+
+    try {
+      const store = createPlaybackStore()
+      store.setDuration(60)
+      store.seek(5)
+
+      // Inicia fora do intervalo [10, 25] -> salta para 10s
+      store.playRange(10, 25)
+      expect(store.isPlaying()).toBe(true)
+      expect(store.getTime()).toBe(10)
+      expect(store.getActivePlayRange()).toEqual({ start: 10, end: 25 })
+
+      // Avança 8s -> está em 18s (ainda tocando dentro do trecho)
+      nowMs += 8000
+      runTick(nowMs)
+      expect(store.isPlaying()).toBe(true)
+      expect(store.getTime()).toBeCloseTo(18, 3)
+
+      // Avança mais 10s (passaria para 28s) -> para exatamente em 25s e encerra o trecho
+      nowMs += 10000
+      runTick(nowMs)
+      expect(store.isPlaying()).toBe(false)
+      expect(store.getTime()).toBe(25)
+      expect(store.getActivePlayRange()).toBeNull()
+
+      // Tocar novamente reinicia a partir de 10s
+      store.playRange(10, 25)
+      expect(store.getTime()).toBe(10)
+      expect(store.isPlaying()).toBe(true)
+
+      // Pausar limpa o intervalo ativo
+      store.pause()
+      expect(store.isPlaying()).toBe(false)
+      expect(store.getActivePlayRange()).toBeNull()
+    } finally {
+      globalThis.requestAnimationFrame = raf
+      globalThis.cancelAnimationFrame = caf
+      performance.now = perfNow
+    }
+  })
 })

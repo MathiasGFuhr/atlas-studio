@@ -345,7 +345,9 @@ export type EditorExportClipsResult = {
 
 export type EditorMakeShortRequest = {
   projectId: string
-  clipIds: string[]
+  clipIds?: string[]
+  startSec?: number
+  endSec?: number
   resolution?: EditorExportResolution
 }
 

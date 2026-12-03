@@ -117,6 +117,12 @@ import {
   type EditingDirectorProvider,
 } from '@shared/agents/claude'
 import { sceneNumberFromAsset, syncClipToMusicStart } from '@shared/editor/syncToMusic'
+import {
+  clampShortRange,
+  resetShortRange,
+  resolveDefaultShortRange,
+  type ShortSelectionRange,
+} from '@shared/editor/shortSelection'
 import type { MusicCaptionLanguage } from '@shared/musicAnalysis'
 import { editorAnimationById, type EditorAnimationKind } from '@shared/editor/animationsCatalog'
 import { editorEffectById, type EditorEffectId } from '@shared/editor/effectsCatalog'
@@ -138,6 +144,7 @@ import {
 } from '../components/editor/PreviewPlayer'
 import { PropertiesPanel } from '../components/editor/PropertiesPanel'
 import { ExportModal } from '../components/editor/ExportModal'
+import { ShortSelectionBar } from '../components/editor/ShortSelectionBar'
 import {
   Timeline,
   TIMELINE_HEADER_WIDTH,
@@ -291,6 +298,9 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
   layoutRef.current = { left: leftWidth, right: rightWidth, bottom: timelineHeight }
 
   const [busy, setBusy] = useState(false)
+  const [shortRange, setShortRange] = useState<ShortSelectionRange | null>(null)
+  const shortRangeRef = useRef<ShortSelectionRange | null>(null)
+  shortRangeRef.current = shortRange
   const [shortBusy, setShortBusy] = useState(false)
   const [shortPercent, setShortPercent] = useState<number | null>(null)
   const [captionBusy, setCaptionBusy] = useState(false)
@@ -861,15 +871,82 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
     })
   }, [api, project.id, shortBusy])
 
+  // Mantém a régua de Shorts sempre dentro dos limites caso a timeline mude (undo/redo, edição manual, etc.).
+  useEffect(() => {
+    setShortRange((current) => {
+      if (!current) return null
+      if (duration < 0.1) return null
+      const clamped = clampShortRange(current, duration, timeline.fps)
+      if (
+        Math.abs(clamped.start - current.start) < 1e-6 &&
+        Math.abs(clamped.end - current.end) < 1e-6
+      ) {
+        return current
+      }
+      return clamped
+    })
+  }, [duration, timeline.fps])
+
+  const cancelShortMode = useCallback(() => {
+    if (shortBusy) return
+    store.pause()
+    store.clearPlayRange()
+    setShortRange(null)
+  }, [shortBusy, store])
+
+  const toggleShortMode = useCallback(() => {
+    if (shortBusy) return
+    if (shortRangeRef.current) {
+      cancelShortMode()
+      return
+    }
+    const initial = resolveDefaultShortRange(
+      timelineRef.current,
+      selectedIds,
+      store.getTime(),
+    )
+    if (!initial) {
+      push('Adicione mídia na timeline antes de selecionar um Short.', 'error')
+      return
+    }
+    store.pause()
+    setShortRange(initial)
+    store.seek(initial.start)
+  }, [cancelShortMode, push, selectedIds, shortBusy, store])
+
+  const handleShortRangeChange = useCallback(
+    (next: ShortSelectionRange, seekTo?: number) => {
+      setShortRange(next)
+      if (typeof seekTo === 'number' && Number.isFinite(seekTo)) {
+        store.seek(seekTo)
+      }
+    },
+    [store],
+  )
+
+  const resetShortSelection = useCallback(() => {
+    if (shortBusy) return
+    store.pause()
+    store.clearPlayRange()
+    const total = timelineDuration(timelineRef.current)
+    const next = resetShortRange(total, store.getTime(), timelineRef.current.fps)
+    setShortRange(next)
+    store.seek(next.start)
+  }, [shortBusy, store])
+
   const makeShort = useCallback(async () => {
-    if (selectedIds.length === 0 || shortBusy) return
+    const activeRange = shortRangeRef.current
+    if (!activeRange || activeRange.end - activeRange.start < 0.1 || shortBusy) return
+    store.pause()
+    store.clearPlayRange()
     setShortBusy(true)
     setShortPercent(0)
     try {
       await flush()
       const outputPath = await api.editor.makeShort({
         projectId: project.id,
-        clipIds: selectedIds,
+        startSec: activeRange.start,
+        endSec: activeRange.end,
         resolution: 1080,
       })
       push(`Short 9:16 salvo em: ${outputPath}`, 'success')
@@ -879,7 +956,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
       setShortBusy(false)
       setShortPercent(null)
     }
-  }, [api, flush, project.id, push, pushError, selectedIds, shortBusy])
+  }, [api, flush, project.id, push, pushError, shortBusy, store])
 
   const syncAssetsToMusic = useCallback(
     async (inputAssets: EditorAsset[]): Promise<boolean> => {
@@ -1774,6 +1851,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
     redo,
     fitZoom,
     manualSaveProject,
+    cancelShortMode,
   })
   shortcutsRef.current = {
     split,
@@ -1783,6 +1861,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
     redo,
     fitZoom,
     manualSaveProject,
+    cancelShortMode,
   }
 
   useEffect(() => {
@@ -1853,7 +1932,11 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
         event.preventDefault()
         setZoom((value) => clampZoom(value / 1.25))
       } else if (event.key === 'Escape') {
-        setSelectedIds([])
+        if (shortRangeRef.current) {
+          actions.cancelShortMode()
+        } else {
+          setSelectedIds([])
+        }
       }
     }
     window.addEventListener('keydown', onKey)
@@ -2642,10 +2725,18 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
 
           <button
             type="button"
-            title="Converter o trecho selecionado para Short 9:16"
-            className={tlBtn}
-            disabled={selectedIds.length === 0 || shortBusy || busy}
-            onClick={() => void makeShort()}
+            title={
+              shortRange
+                ? 'Fechar régua de seleção de Shorts (Esc)'
+                : 'Abrir régua dedicada para selecionar intervalo e criar Short 9:16'
+            }
+            aria-pressed={Boolean(shortRange)}
+            className={cn(
+              tlBtn,
+              shortRange && 'border-accent/60 bg-accent-subtle text-accent hover:bg-accent-subtle/80 hover:text-accent',
+            )}
+            disabled={(duration < 0.1 && !shortRange) || shortBusy || busy}
+            onClick={toggleShortMode}
           >
             {shortBusy ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -2702,6 +2793,21 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
           </div>
         </div>
 
+        {shortRange ? (
+          <ShortSelectionBar
+            range={shortRange}
+            totalDuration={duration}
+            fps={timeline.fps}
+            store={store}
+            busy={shortBusy}
+            percent={shortPercent}
+            onChangeRange={handleShortRangeChange}
+            onReset={resetShortSelection}
+            onCancel={cancelShortMode}
+            onCreateShort={() => void makeShort()}
+          />
+        ) : null}
+
         <div ref={timelineBoxRef} className="min-h-0 flex-1">
           <Timeline
             timeline={timeline}
@@ -2713,6 +2819,14 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
             onSelect={setSelectedIds}
             snapping={snapping}
             onCommit={commit}
+            shortSelection={
+              shortRange
+                ? {
+                    range: shortRange,
+                    onChange: setShortRange,
+                  }
+                : null
+            }
             onDropAsset={(assetId, trackId, time) => {
               const asset = assetMap.get(assetId)
               if (asset) insertAssets([asset], { trackId, time, newTrack: trackId === null })

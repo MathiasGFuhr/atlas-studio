@@ -2,12 +2,20 @@
  * Relógio mestre do editor. Fica fora do estado React: o playhead e o preview
  * assinam direto e só eles re-renderizam a cada quadro.
  */
+export type PlaybackRange = {
+  start: number
+  end: number
+}
+
 export type PlaybackStore = {
   getTime: () => number
   isPlaying: () => boolean
   subscribe: (listener: () => void) => () => void
   seek: (time: number) => void
   play: () => void
+  playRange: (start: number, end: number) => void
+  getActivePlayRange: () => PlaybackRange | null
+  clearPlayRange: () => void
   pause: () => void
   toggle: () => void
   setDuration: (duration: number) => void
@@ -18,6 +26,7 @@ export function createPlaybackStore(): PlaybackStore {
   let time = 0
   let playing = false
   let duration = 0
+  let activeRange: PlaybackRange | null = null
   let frame = 0
   let anchorPerf = 0
   let anchorTime = 0
@@ -30,9 +39,11 @@ export function createPlaybackStore(): PlaybackStore {
   const tick = () => {
     if (!playing) return
     const next = anchorTime + (performance.now() - anchorPerf) / 1000
-    if (next >= duration) {
-      time = duration
+    const limit = activeRange ? Math.min(duration, activeRange.end) : duration
+    if (next >= limit) {
+      time = limit
       playing = false
+      activeRange = null
       notify()
       return
     }
@@ -45,6 +56,12 @@ export function createPlaybackStore(): PlaybackStore {
     getTime: () => time,
     isPlaying: () => playing,
     getDuration: () => duration,
+    getActivePlayRange: () => (activeRange ? { ...activeRange } : null),
+    clearPlayRange() {
+      if (!activeRange) return
+      activeRange = null
+      notify()
+    },
     subscribe(listener) {
       listeners.add(listener)
       return () => {
@@ -57,10 +74,14 @@ export function createPlaybackStore(): PlaybackStore {
       time = clamped
       anchorTime = time
       anchorPerf = performance.now()
+      if (activeRange && (time < activeRange.start - 1e-4 || time > activeRange.end + 1e-4)) {
+        activeRange = null
+      }
       if (changed) notify()
     },
     play() {
       if (playing || duration <= 0) return
+      activeRange = null
       if (time >= duration - 0.01) time = 0
       playing = true
       anchorTime = time
@@ -69,9 +90,27 @@ export function createPlaybackStore(): PlaybackStore {
       cancelAnimationFrame(frame)
       frame = requestAnimationFrame(tick)
     },
+    playRange(rawStart, rawEnd) {
+      if (duration <= 0) return
+      const start = Math.max(0, Math.min(duration, Number.isFinite(rawStart) ? rawStart : 0))
+      const end = Math.max(start, Math.min(duration, Number.isFinite(rawEnd) ? rawEnd : duration))
+      if (end - start < 1e-3) return
+      activeRange = { start, end }
+      if (time < start - 1e-4 || time >= end - 0.01) {
+        time = start
+      }
+      playing = true
+      anchorTime = time
+      anchorPerf = performance.now()
+      notify()
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(tick)
+    },
     pause() {
-      if (!playing) return
+      const hadRange = activeRange !== null
+      if (!playing && !hadRange) return
       playing = false
+      activeRange = null
       cancelAnimationFrame(frame)
       notify()
     },
@@ -81,17 +120,28 @@ export function createPlaybackStore(): PlaybackStore {
     },
     setDuration(next) {
       duration = Math.max(0, next)
-      if (duration <= 0 && playing) {
+      if (duration <= 0 && (playing || activeRange !== null)) {
         playing = false
+        activeRange = null
         cancelAnimationFrame(frame)
         time = 0
         anchorTime = 0
         notify()
         return
       }
+      if (activeRange) {
+        const clampedStart = Math.min(activeRange.start, duration)
+        const clampedEnd = Math.min(activeRange.end, duration)
+        if (clampedEnd - clampedStart < 1e-3) {
+          activeRange = null
+        } else {
+          activeRange = { start: clampedStart, end: clampedEnd }
+        }
+      }
       if (time > duration) {
         if (playing) {
           playing = false
+          activeRange = null
           cancelAnimationFrame(frame)
         }
         time = duration

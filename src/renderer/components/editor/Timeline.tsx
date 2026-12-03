@@ -16,6 +16,7 @@ import {
   GripVertical,
   Lock,
   Music2,
+  Smartphone,
   Sparkles,
   Trash2,
   Type,
@@ -25,12 +26,22 @@ import {
 } from 'lucide-react'
 import {
   formatDuration,
+  formatTimecode,
   type EditorAsset,
   type EditorClip,
   type EditorTimeline,
   type EditorTrack,
   type EditorTrackKind,
 } from '@shared/editor/types'
+import {
+  clientXToTimelineTime,
+  collectShortSnapCandidates,
+  dragShortEndHandle,
+  dragShortRegion,
+  dragShortStartHandle,
+  timelineRangePixelBox,
+  type ShortSelectionRange,
+} from '@shared/editor/shortSelection'
 import {
   addTrack,
   clipDuration,
@@ -63,6 +74,7 @@ export const TIMELINE_MAX_ZOOM = 400
 export const TIMELINE_HEADER_WIDTH = 160
 
 const RULER_HEIGHT = 26
+const SHORT_RULER_HEIGHT = 40
 const ROW_HEIGHT: Record<EditorTrackKind, number> = { video: 56, audio: 48, effect: 44, text: 44 }
 const SNAP_PX = 8
 const DRAG_THRESHOLD_PX = 3
@@ -318,6 +330,11 @@ function TrackHeader({
   )
 }
 
+export type TimelineShortSelectionProps = {
+  range: ShortSelectionRange
+  onChange: (next: ShortSelectionRange) => void
+}
+
 export function Timeline({
   timeline,
   assets,
@@ -333,6 +350,7 @@ export function Timeline({
   onDropEffect,
   onDropText,
   onRemoveTransition,
+  shortSelection,
 }: {
   timeline: EditorTimeline
   assets: Map<string, EditorAsset>
@@ -352,10 +370,12 @@ export function Timeline({
     time: number,
   ) => void
   onRemoveTransition?: (clipId: string) => void
+  shortSelection?: TimelineShortSelectionProps | null
 }) {
   const scrollerRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const topDropRef = useRef<HTMLDivElement>(null)
+  const shortRulerRowRef = useRef<HTMLDivElement>(null)
   const rowRefs = useRef(new Map<string, HTMLDivElement>())
   const dragRef = useRef<DragState | null>(null)
   const draftRef = useRef<EditorTimeline | null>(null)
@@ -363,17 +383,32 @@ export function Timeline({
   const marqueeActiveRef = useRef(false)
   const anchorRef = useRef<{ time: number; offset: number } | null>(null)
   const prevZoomRef = useRef(zoom)
+  const prevShortOpenRef = useRef(Boolean(shortSelection))
   const [draft, setDraft] = useState<EditorTimeline | null>(null)
   const [marquee, setMarquee] = useState<MarqueeState | null>(null)
   const [scrollLeft, setScrollLeft] = useState(0)
   const [viewWidth, setViewWidth] = useState(800)
   const [dropHint, setDropHint] = useState<DropHint | null>(null)
   const [snapLineTime, setSnapLineTime] = useState<number | null>(null)
+  const [shortDragMode, setShortDragMode] = useState<'start' | 'end' | 'region' | null>(null)
   const [reorderDragId, setReorderDragId] = useState<string | null>(null)
   const [reorderHint, setReorderHint] = useState<{ overId: string; edge: 'before' | 'after' } | null>(null)
   const scrollRafRef = useRef(0)
   const pendingScrollLeftRef = useRef(0)
   const activePointerCleanupRef = useRef<(() => void) | null>(null)
+
+  const shortSelectionRef = useRef(shortSelection ?? null)
+  shortSelectionRef.current = shortSelection ?? null
+
+  const isShortOpen = Boolean(shortSelection)
+  useEffect(() => {
+    if (isShortOpen && !prevShortOpenRef.current) {
+      requestAnimationFrame(() => {
+        shortRulerRowRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+      })
+    }
+    prevShortOpenRef.current = isShortOpen
+  }, [isShortOpen])
 
   useEffect(() => {
     return () => {
@@ -802,6 +837,144 @@ export function Timeline({
     [isAboveTracks, store, trackAtClientY],
   )
 
+  const startShortDrag = useCallback(
+    (event: ReactPointerEvent, mode: 'start' | 'end' | 'region') => {
+      if (event.button !== 0) return
+      const currentShort = shortSelectionRef.current
+      if (!currentShort) return
+      const content = contentRef.current
+      if (!content) return
+      event.preventDefault()
+      event.stopPropagation()
+      activePointerCleanupRef.current?.()
+      store.pause()
+
+      const originRange = { ...currentShort.range }
+      const baseTimeline = timelineRef.current
+      const totalDur = timelineDuration(baseTimeline)
+      const fps = baseTimeline.fps
+      const candidates = collectShortSnapCandidates(baseTimeline, store.getTime())
+      const originRect = content.getBoundingClientRect()
+      const originPointerTime = clientXToTimelineTime(
+        event.clientX,
+        originRect.left,
+        TIMELINE_HEADER_WIDTH,
+        zoomRef.current,
+      )
+      setShortDragMode(mode)
+
+      if (mode === 'start') {
+        store.seek(originRange.start)
+      } else if (mode === 'end') {
+        store.seek(originRange.end)
+      }
+
+      let lastEmitted = originRange
+      const target = event.currentTarget
+      try {
+        target.setPointerCapture(event.pointerId)
+      } catch {
+        /* ignore */
+      }
+
+      const move = (e: PointerEvent) => {
+        const scroller = scrollerRef.current
+        if (scroller) {
+          const sRect = scroller.getBoundingClientRect()
+          const leftEdge = sRect.left + TIMELINE_HEADER_WIDTH + 28
+          const rightEdge = sRect.right - 28
+          if (e.clientX < leftEdge) {
+            scroller.scrollLeft = Math.max(0, scroller.scrollLeft - Math.min(24, leftEdge - e.clientX))
+          } else if (e.clientX > rightEdge) {
+            const maxScroll = Math.max(0, scroller.scrollWidth - scroller.clientWidth)
+            scroller.scrollLeft = Math.min(maxScroll, scroller.scrollLeft + Math.min(24, e.clientX - rightEdge))
+          }
+        }
+
+        const rect = contentRef.current?.getBoundingClientRect()
+        if (!rect) return
+        const currentZoom = zoomRef.current
+        const pointerTime = clientXToTimelineTime(
+          e.clientX,
+          rect.left,
+          TIMELINE_HEADER_WIDTH,
+          currentZoom,
+        )
+        const thresholdSec = SNAP_PX / currentZoom
+        const snap = snappingRef.current
+
+        const result =
+          mode === 'start'
+            ? dragShortStartHandle({
+                range: lastEmitted,
+                rawStartSec: pointerTime,
+                totalDuration: totalDur,
+                fps,
+                snapping: snap,
+                candidates,
+                thresholdSec,
+              })
+            : mode === 'end'
+              ? dragShortEndHandle({
+                  range: lastEmitted,
+                  rawEndSec: pointerTime,
+                  totalDuration: totalDur,
+                  fps,
+                  snapping: snap,
+                  candidates,
+                  thresholdSec,
+                })
+              : dragShortRegion({
+                  originRange,
+                  deltaSec: pointerTime - originPointerTime,
+                  totalDuration: totalDur,
+                  fps,
+                  snapping: snap,
+                  candidates,
+                  thresholdSec,
+                })
+
+        setSnapLineTime((prev) => (prev === result.snappedTime ? prev : result.snappedTime))
+        if (
+          Math.abs(result.range.start - lastEmitted.start) > 1e-6 ||
+          Math.abs(result.range.end - lastEmitted.end) > 1e-6
+        ) {
+          lastEmitted = result.range
+          shortSelectionRef.current?.onChange(result.range)
+          store.seek(mode === 'end' ? result.range.end : result.range.start)
+        }
+      }
+
+      const detach = () => {
+        window.removeEventListener('pointermove', move)
+        window.removeEventListener('pointerup', up)
+        window.removeEventListener('pointercancel', up)
+        window.removeEventListener('blur', up)
+        setShortDragMode(null)
+        setSnapLineTime(null)
+        activePointerCleanupRef.current = null
+      }
+
+      const up = (e: Event) => {
+        try {
+          if ('pointerId' in e && typeof (e as PointerEvent).pointerId === 'number') {
+            target.releasePointerCapture((e as PointerEvent).pointerId)
+          }
+        } catch {
+          /* already released */
+        }
+        detach()
+      }
+
+      activePointerCleanupRef.current = detach
+      window.addEventListener('pointermove', move)
+      window.addEventListener('pointerup', up)
+      window.addEventListener('pointercancel', up)
+      window.addEventListener('blur', up)
+    },
+    [store],
+  )
+
   const acceptsDrop = (event: ReactDragEvent) =>
     event.dataTransfer.types.includes(EDITOR_ASSET_DRAG_TYPE) ||
     event.dataTransfer.types.includes(EDITOR_EFFECT_DRAG_TYPE) ||
@@ -949,6 +1122,14 @@ export function Timeline({
     }
     return counts
   }, [view.tracks])
+
+  const shortBox = useMemo(
+    () => (shortSelection ? timelineRangePixelBox(shortSelection.range, zoom) : null),
+    [shortSelection, zoom],
+  )
+  const shortDurationSec = shortSelection
+    ? Math.max(0, shortSelection.range.end - shortSelection.range.start)
+    : 0
 
   return (
     <div
@@ -1128,6 +1309,160 @@ export function Timeline({
           )
         })}
 
+        {/* Régua dedicada de seleção de Shorts (controle temporal — não é faixa de mídia) */}
+        {shortSelection && shortBox ? (
+          <div
+            ref={shortRulerRowRef}
+            data-testid="short-selection-ruler"
+            className="relative flex shrink-0 border-b border-accent/40 bg-[#0d1d1c]"
+            style={{ height: SHORT_RULER_HEIGHT, width: TIMELINE_HEADER_WIDTH + laneWidth }}
+          >
+            <div
+              className="sticky left-0 z-40 flex h-full shrink-0 items-center justify-between gap-1.5 border-r border-accent/35 border-l-2 border-l-accent bg-[#0f1f1e] px-2 shadow-[3px_0_10px_rgba(0,0,0,0.32)]"
+              style={{ width: TIMELINE_HEADER_WIDTH }}
+              title="Régua temporal de seleção de Shorts (não é faixa de mídia)"
+            >
+              <div className="flex min-w-0 items-center gap-1.5">
+                <Smartphone className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden />
+                <div className="min-w-0 leading-tight">
+                  <div className="truncate text-[10px] font-semibold text-accent">Seleção Short</div>
+                  <div className="truncate font-mono text-[9px] tabular-nums text-muted">
+                    {formatTimecode(shortDurationSec, view.fps)}
+                  </div>
+                </div>
+              </div>
+              <span className="shrink-0 rounded-[3px] border border-accent/35 bg-accent/15 px-1 py-0.5 text-[8px] font-bold tracking-wide text-accent">
+                9:16
+              </span>
+            </div>
+
+            <div
+              className="relative h-full select-none overflow-visible"
+              style={{
+                width: laneWidth,
+                backgroundImage:
+                  'linear-gradient(90deg, rgba(53, 191, 155, 0.06) 1px, transparent 1px)',
+                backgroundSize: `${gridStepPx}px 100%`,
+              }}
+              onPointerDown={(event) => {
+                if (event.button !== 0 || event.target !== event.currentTarget) return
+                event.preventDefault()
+                event.stopPropagation()
+                store.pause()
+                store.seek(timeFromClientX(event.clientX))
+              }}
+            >
+              {/* Regiões externas discretamente escurecidas */}
+              <div
+                className="pointer-events-none absolute bottom-0 left-0 top-0 bg-bg/50"
+                style={{ width: shortBox.leftPx }}
+              />
+              <div
+                className="pointer-events-none absolute bottom-0 right-0 top-0 bg-bg/50"
+                style={{ left: shortBox.rightPx }}
+              />
+
+              {/* Região destacada arrastável (preserva duração) */}
+              <div
+                data-testid="short-selection-region"
+                role="slider"
+                aria-label="Região selecionada para Short"
+                aria-valuemin={0}
+                aria-valuemax={duration}
+                aria-valuenow={shortSelection.range.start}
+                title={`Arraste para mover o intervalo (${formatTimecode(shortSelection.range.start, view.fps)} → ${formatTimecode(shortSelection.range.end, view.fps)} · ${formatTimecode(shortDurationSec, view.fps)})`}
+                onPointerDown={(event) => startShortDrag(event, 'region')}
+                className={cn(
+                  'absolute bottom-[4px] top-[4px] z-10 flex items-center justify-center overflow-hidden rounded-[4px] border-y-2 border-accent transition-colors',
+                  shortDragMode === 'region'
+                    ? 'cursor-grabbing bg-accent/32 shadow-[inset_0_0_0_1px_rgba(70,202,169,0.55),0_0_14px_rgba(53,191,155,0.28)]'
+                    : 'cursor-grab bg-accent/20 hover:bg-accent/28',
+                )}
+                style={{ left: shortBox.leftPx, width: shortBox.widthPx }}
+              >
+                {shortBox.widthPx >= 175 ? (
+                  <span className="pointer-events-none flex items-center gap-1.5 whitespace-nowrap rounded-full bg-[#091917]/80 px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-accent">
+                    <span>{formatTimecode(shortSelection.range.start, view.fps)}</span>
+                    <span className="text-accent/60">→</span>
+                    <span>{formatTimecode(shortSelection.range.end, view.fps)}</span>
+                    <span className="text-text/85">({formatTimecode(shortDurationSec, view.fps)})</span>
+                  </span>
+                ) : shortBox.widthPx >= 64 ? (
+                  <span className="pointer-events-none whitespace-nowrap rounded-full bg-[#091917]/80 px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-accent">
+                    {formatTimecode(shortDurationSec, view.fps)}
+                  </span>
+                ) : null}
+              </div>
+
+              {/* Marcador arrastável de INÍCIO */}
+              <div
+                data-testid="short-handle-start"
+                role="slider"
+                aria-label="Marcador de início do Short"
+                aria-valuemin={0}
+                aria-valuemax={shortSelection.range.end}
+                aria-valuenow={shortSelection.range.start}
+                title={`Arrastar início do Short (${formatTimecode(shortSelection.range.start, view.fps)})`}
+                onPointerDown={(event) => startShortDrag(event, 'start')}
+                className="group/handle absolute bottom-0 top-0 z-20 flex w-[20px] -translate-x-1/2 cursor-ew-resize items-center justify-center"
+                style={{ left: shortBox.leftPx }}
+              >
+                <div
+                  className={cn(
+                    'flex h-[32px] w-[11px] items-center justify-center rounded-l-[4px] rounded-r-[2px] border border-on-accent/20 bg-accent shadow-[0_0_10px_rgba(53,191,155,0.5)] transition-transform',
+                    shortDragMode === 'start'
+                      ? 'scale-105 bg-accent-hover ring-2 ring-accent/50'
+                      : 'group-hover/handle:scale-105 group-hover/handle:bg-accent-hover',
+                  )}
+                >
+                  <div className="flex gap-[2px]">
+                    <span className="h-3.5 w-[1.5px] rounded-full bg-on-accent/80" />
+                    <span className="h-3.5 w-[1.5px] rounded-full bg-on-accent/80" />
+                  </div>
+                </div>
+                {shortDragMode === 'start' ? (
+                  <span className="pointer-events-none absolute -top-5 left-1/2 -translate-x-1/2 whitespace-nowrap rounded bg-accent px-1.5 py-0.5 font-mono text-[9px] font-bold tabular-nums text-on-accent shadow-md">
+                    {formatTimecode(shortSelection.range.start, view.fps)}
+                  </span>
+                ) : null}
+              </div>
+
+              {/* Marcador arrastável de FIM */}
+              <div
+                data-testid="short-handle-end"
+                role="slider"
+                aria-label="Marcador de fim do Short"
+                aria-valuemin={shortSelection.range.start}
+                aria-valuemax={duration}
+                aria-valuenow={shortSelection.range.end}
+                title={`Arrastar fim do Short (${formatTimecode(shortSelection.range.end, view.fps)})`}
+                onPointerDown={(event) => startShortDrag(event, 'end')}
+                className="group/handle absolute bottom-0 top-0 z-20 flex w-[20px] -translate-x-1/2 cursor-ew-resize items-center justify-center"
+                style={{ left: shortBox.rightPx }}
+              >
+                <div
+                  className={cn(
+                    'flex h-[32px] w-[11px] items-center justify-center rounded-l-[2px] rounded-r-[4px] border border-on-accent/20 bg-accent shadow-[0_0_10px_rgba(53,191,155,0.5)] transition-transform',
+                    shortDragMode === 'end'
+                      ? 'scale-105 bg-accent-hover ring-2 ring-accent/50'
+                      : 'group-hover/handle:scale-105 group-hover/handle:bg-accent-hover',
+                  )}
+                >
+                  <div className="flex gap-[2px]">
+                    <span className="h-3.5 w-[1.5px] rounded-full bg-on-accent/80" />
+                    <span className="h-3.5 w-[1.5px] rounded-full bg-on-accent/80" />
+                  </div>
+                </div>
+                {shortDragMode === 'end' ? (
+                  <span className="pointer-events-none absolute -top-5 left-1/2 -translate-x-1/2 whitespace-nowrap rounded bg-accent px-1.5 py-0.5 font-mono text-[9px] font-bold tabular-nums text-on-accent shadow-md">
+                    {formatTimecode(shortSelection.range.end, view.fps)}
+                  </span>
+                ) : null}
+              </div>
+            </div>
+          </div>
+        ) : null}
+
         <div
           className={cn(
             'group relative flex h-6 shrink-0 items-center border-b border-dashed border-border-soft/70 transition-colors',
@@ -1162,6 +1497,36 @@ export function Timeline({
           title="Arraste para mover a visualização da timeline"
           onPointerDown={startPan}
         />
+
+        {/* Linhas verticais de limite de Shorts atravessando todas as faixas da timeline */}
+        {shortSelection && shortBox ? (
+          <div
+            data-testid="short-selection-guides"
+            className="pointer-events-none absolute bottom-0 top-0 z-[34] overflow-hidden"
+            style={{ left: TIMELINE_HEADER_WIDTH, right: 0 }}
+          >
+            <div
+              className="absolute bottom-0 bg-accent/[0.055]"
+              style={{ top: RULER_HEIGHT, left: shortBox.leftPx, width: shortBox.widthPx }}
+            />
+            <div
+              className="absolute bottom-0 top-0 w-[1.5px] bg-accent/95 shadow-[0_0_8px_rgba(53,191,155,0.6)]"
+              style={{ left: shortBox.leftPx }}
+            >
+              <span className="sticky top-0 inline-block rounded-br-[3px] bg-accent px-1 py-[1px] text-[8px] font-bold leading-none text-on-accent">
+                IN
+              </span>
+            </div>
+            <div
+              className="absolute bottom-0 top-0 w-[1.5px] bg-accent/95 shadow-[0_0_8px_rgba(53,191,155,0.6)]"
+              style={{ left: shortBox.rightPx }}
+            >
+              <span className="sticky top-0 inline-block -translate-x-full rounded-bl-[3px] bg-accent px-1 py-[1px] text-[8px] font-bold leading-none text-on-accent">
+                OUT
+              </span>
+            </div>
+          </div>
+        ) : null}
 
         {snapLineTime !== null ? (
           <div

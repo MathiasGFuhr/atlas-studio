@@ -1191,6 +1191,113 @@ export function adjacentEditPoint(
 }
 
 /**
+ * Extrai um intervalo temporal explícito `[rangeStart, rangeEnd]` em uma nova timeline 9:16
+ * iniciando em 0s, preservando todas as faixas ativas (visibilidade, sobreposições, áudio,
+ * transições, efeitos, títulos, legendas, ajustes de cor e marca d'água) sem jamais mutar
+ * a timeline original.
+ */
+export function extractShortTimelineByRange(
+  timeline: EditorTimeline,
+  rawRangeStart: number,
+  rawRangeEnd: number,
+): EditorTimeline | null {
+  if (!Number.isFinite(rawRangeStart) || !Number.isFinite(rawRangeEnd)) return null
+  const rangeStart = roundTime(Math.max(0, rawRangeStart))
+  const rangeEnd = roundTime(Math.max(rangeStart, rawRangeEnd))
+  if (rangeEnd - rangeStart < MIN_CLIP_DURATION - EPS) return null
+
+  const trackById = new Map(timeline.tracks.map((track) => [track.id, track]))
+  const clips: EditorClip[] = []
+  let hasActiveContent = false
+
+  for (const clip of timeline.clips) {
+    const track = trackById.get(clip.trackId)
+    if (!track) continue
+    const end = clipEnd(clip)
+    if (end <= rangeStart + EPS || clip.start >= rangeEnd - EPS) continue
+    const sliceStart = Math.max(clip.start, rangeStart)
+    const sliceEnd = Math.min(end, rangeEnd)
+    const sliceDuration = roundTime(sliceEnd - sliceStart)
+    if (sliceDuration < MIN_CLIP_DURATION - EPS) continue
+
+    const trimmedLeft = sliceStart > clip.start + EPS
+    const trimmedRight = sliceEnd < end - EPS
+    const trimLeft = roundTime(sliceStart - clip.start)
+    const inPoint = roundTime(clip.inPoint + trimLeft)
+    const outPoint = roundTime(inPoint + sliceDuration)
+    const keepTransition = !trimmedRight && clip.transitionOut
+
+    const nextAnimation: EditorClipAnimation = {
+      inId: trimmedLeft ? null : clip.animation.inId,
+      inDuration: trimmedLeft
+        ? 0
+        : roundTime(clamp(clip.animation.inDuration || 0, 0, sliceDuration * 0.5)),
+      outId: trimmedRight ? null : clip.animation.outId,
+      outDuration: trimmedRight
+        ? 0
+        : roundTime(clamp(clip.animation.outDuration || 0, 0, sliceDuration * 0.5)),
+      comboId: clip.animation.comboId,
+    }
+
+    const base: EditorClip = {
+      ...clip,
+      effects: clip.effects.map((fx) => ({ ...fx })),
+      animation: nextAnimation,
+      text: clip.text
+        ? {
+            ...clip.text,
+            ...(clip.text.titleStyle ? { titleStyle: { ...clip.text.titleStyle } } : {}),
+            ...(clip.text.subtitleStyle ? { subtitleStyle: { ...clip.text.subtitleStyle } } : {}),
+            ...(clip.text.motion ? { motion: { ...clip.text.motion } } : {}),
+          }
+        : null,
+    }
+    delete base.transitionOut
+
+    const sliced: EditorClip = {
+      ...base,
+      start: roundTime(sliceStart - rangeStart),
+      inPoint,
+      outPoint,
+      fadeIn: trimmedLeft ? 0 : clamp(clip.fadeIn || 0, 0, sliceDuration),
+      fadeOut: trimmedRight ? 0 : clamp(clip.fadeOut || 0, 0, sliceDuration),
+      ...(keepTransition
+        ? {
+            transitionOut: {
+              id: keepTransition.id,
+              duration: roundTime(clamp(keepTransition.duration, 0.1, Math.max(0.1, sliceDuration))),
+            },
+          }
+        : {}),
+      fit: isEffectClip(clip) || isTextClip(clip) ? clip.fit : 'cover',
+    }
+
+    clips.push(sliced)
+
+    if (!isPlaceholderClip(clip)) {
+      if (track.kind === 'audio') {
+        if (!track.muted && !clip.muted && clip.volume > 0) hasActiveContent = true
+      } else if (track.kind === 'video') {
+        if (!track.hidden || (!track.muted && !clip.muted && clip.volume > 0)) {
+          hasActiveContent = true
+        }
+      } else if (!track.hidden) {
+        hasActiveContent = true
+      }
+    }
+  }
+
+  if (clips.length === 0 || !hasActiveContent) return null
+  return {
+    ...timeline,
+    aspect: '9:16',
+    tracks: timeline.tracks.map((track) => ({ ...track })),
+    watermarks: timeline.watermarks.map((wm) => ({ ...wm, animation: { ...wm.animation } })),
+    clips,
+  }
+}
+
+/**
  * Extrai o intervalo temporal dos clipes selecionados em uma nova timeline 9:16
  * iniciando em 0s, preservando vídeo, áudio, efeitos, texto e marca d'água.
  */
@@ -1204,43 +1311,7 @@ export function extractShortTimeline(
 
   const rangeStart = Math.min(...selected.map((clip) => clip.start))
   const rangeEnd = Math.max(...selected.map((clip) => clipEnd(clip)))
-  if (rangeEnd - rangeStart < MIN_CLIP_DURATION - EPS) return null
-
-  const clips: EditorClip[] = []
-  for (const clip of timeline.clips) {
-    const end = clipEnd(clip)
-    if (end <= rangeStart + EPS || clip.start >= rangeEnd - EPS) continue
-    const sliceStart = Math.max(clip.start, rangeStart)
-    const sliceEnd = Math.min(end, rangeEnd)
-    const sliceDuration = roundTime(sliceEnd - sliceStart)
-    if (sliceDuration < MIN_CLIP_DURATION - EPS) continue
-    const trimLeft = roundTime(sliceStart - clip.start)
-    const inPoint = roundTime(clip.inPoint + trimLeft)
-    const outPoint = roundTime(inPoint + sliceDuration)
-    const keepTransition = sliceEnd >= end - EPS && clip.transitionOut
-    const base: EditorClip = { ...clip }
-    delete base.transitionOut
-    clips.push({
-      ...base,
-      start: roundTime(sliceStart - rangeStart),
-      inPoint,
-      outPoint,
-      fadeIn: sliceStart > clip.start + EPS ? 0 : clamp(clip.fadeIn || 0, 0, sliceDuration),
-      fadeOut: sliceEnd < end - EPS ? 0 : clamp(clip.fadeOut || 0, 0, sliceDuration),
-      ...(keepTransition
-        ? {
-            transitionOut: {
-              id: keepTransition.id,
-              duration: roundTime(clamp(keepTransition.duration, 0.1, Math.max(0.1, sliceDuration))),
-            },
-          }
-        : {}),
-      fit: isEffectClip(clip) || isTextClip(clip) ? clip.fit : 'cover',
-    })
-  }
-
-  if (clips.length === 0) return null
-  return { ...timeline, aspect: '9:16', clips }
+  return extractShortTimelineByRange(timeline, rangeStart, rangeEnd)
 }
 
 export function deleteClips(

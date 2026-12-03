@@ -6,7 +6,7 @@ import type { BrowserWindow } from 'electron'
 import { parseMusicCaptionLanguage, resolveWhisperModelName } from '../../shared/musicAnalysis'
 import { IPC } from '../../shared/types'
 import { transcribeLocalAudio } from '../services/shorts/transcribeLocal'
-import { extractShortTimeline } from '../../shared/editor/timelineOps'
+import { extractShortTimeline, extractShortTimelineByRange } from '../../shared/editor/timelineOps'
 import type { EditorAiDirectorRequest } from '../../shared/editor/aiDirector'
 import {
   EDITOR_ASPECTS,
@@ -536,10 +536,21 @@ export function registerEditorHandlers(
 
   ipcMain.handle(IPC.editor.makeShort, async (_e, request: EditorMakeShortRequest) => {
     const project = requireProject(request?.projectId)
+    const hasExplicitRange =
+      typeof request?.startSec === 'number' &&
+      typeof request?.endSec === 'number' &&
+      Number.isFinite(request.startSec) &&
+      Number.isFinite(request.endSec)
     const clipIds = Array.isArray(request?.clipIds) ? request.clipIds : []
-    const shortTimeline = extractShortTimeline(project.timeline, clipIds)
+    const shortTimeline = hasExplicitRange
+      ? extractShortTimelineByRange(project.timeline, request.startSec!, request.endSec!)
+      : extractShortTimeline(project.timeline, clipIds)
     if (!shortTimeline) {
-      throw new Error('Selecione um trecho válido na timeline para fazer o Short.')
+      throw new Error(
+        hasExplicitRange
+          ? 'Nenhum conteúdo ativo encontrado no intervalo selecionado para gerar o Short.'
+          : 'Selecione um trecho válido na timeline para fazer o Short.',
+      )
     }
     const resolution = isEditorExportResolution(request?.resolution) ? request.resolution : 1080
     const folder = resolveEditorProjectFolder(project)
