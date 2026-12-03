@@ -1,5 +1,18 @@
 # ATLAS-STATUS — Clipe com IA
 
+## Open Creative Engine — Fase 6 (HyperFrames Runtime, Cor Paramétrica, VP9 Alpha e OpenTimelineIO) · 3 de dezembro de 2026
+
+Concluída a **Fase 6** do **Open Creative Engine** (`src/shared/creativeEngine/hyperframesAndExport.ts`, `src/main/services/creativeEngine/HyperFramesRuntimeService.ts`, `src/shared/editor/exportPlan.ts`, `src/main/services/editor/editorMedia.ts`):
+
+- **Runtime HyperFrames integrado com cache determinístico (`HyperFramesRuntimeService`):**
+  - Compila `EditorHyperFramesSlotContract` para composições declarativas executadas no sandbox isolado (`CreativeCodeLabRunner`), com cache por SHA-256 `(slot + styleProfile + variáveis + fps + resolução)`, saída WebM VP9 alpha (`yuva420p`) e **zero Remotion / zero Puppeteer / zero sharp (LGPLv3)**.
+- **Exportação e Preview fiéis no Editor nativo (`exportPlan.ts` + `editorMedia.ts`):**
+  - `exportPlan.ts` agora compila `clip.colorGrade` diretamente para filtros reais do `ffmpeg-static 6.1.1` (`exposure`, `eq`, `colortemperature`, `colorbalance`) e injeta automaticamente `-c:v libvpx-vp9` antes de `-i` para overlays WebM com transparência.
+  - `editorMedia.ts` pula a geração de proxy H.264 opaco para overlays WebM alpha, preservando a transparência no preview da timeline.
+- **Bibliotecas validadas e interoperabilidade `.otio`:**
+  - Matriz formal documentando licenças e compatibilidade Windows/Electron (`VALIDATED_CREATIVE_LIBRARIES_MATRIX`: HyperFrames Apache-2.0, GSAP, FFmpeg, OpenTimelineIO nativo em TS; Three.js/Blender/OpenCV/PySceneDetect/MoviePy opcionais no host; Essentia AGPLv3 e Remotion rejeitados).
+  - Exportador nativo **OpenTimelineIO (`Timeline.1`)** em TypeScript puro preservando trilhas, clipes, offsets, color grading, proveniência e marcadores musicais.
+
 ## Open Creative Engine — Fase 5 (Creative Code Lab — Composições Programáveis em Sandbox Isolado) · 3 de dezembro de 2026
 
 Concluída a **Fase 5** do **Open Creative Engine** (`src/shared/creativeEngine/creativeCodeLab.ts`, `src/main/services/creativeEngine/CreativeCodeLabRunner.ts`):
