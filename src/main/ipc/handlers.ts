@@ -1866,7 +1866,11 @@ export function registerIpcHandlers(deps: {
     return true
   })
 
-  registerEditorHandlers(getMainWindow)
+  registerEditorHandlers(getMainWindow, {
+    claudeService,
+    codexService,
+    antigravityService,
+  })
   registerFlowStudioHandlers()
   registerAiStudioHandlers()
   ipcHandlersRegistered = true

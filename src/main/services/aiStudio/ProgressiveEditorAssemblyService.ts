@@ -58,6 +58,11 @@ import {
   type EditorialSceneDescriptor,
   type SongEditorialProfile,
 } from '../../../shared/editor/audiovisualEditingIntelligence'
+import {
+  autoUpgradeImageClipsToVideos,
+  extractSceneIdentityFromAsset,
+  type SceneUpgradeHint,
+} from '../../../shared/editor/autoVideoUpgrade'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 
 type StoryboardSceneRecord = ReturnType<typeof aiStudioRepository.listStoryboardScenes>[number]
@@ -573,13 +578,15 @@ export class ProgressiveEditorAssemblyService {
     const bySlot = timeline.clips.filter((c) => c.aiSlot?.sceneNumber === scene.sceneNumber)
     if (bySlot.length > 0) return bySlot
 
-    // Compatibilidade com timelines antigas (sem `aiSlot`): casa por placeholder ou arquivo da cena na posição planejada
+    // Compatibilidade com timelines antigas (sem `aiSlot`): casa por placeholder, arquivo da cena ou prefixo de cena (`V01 (Frame Real v1)`)
     const phId = placeholderAssetId(scene.sceneId)
+    const normalizedTargetKey = scene.sceneId.trim().toUpperCase()
     const siblingPaths = new Set(
       allSceneAssets
         .filter((a) => a.sceneNumber === scene.sceneNumber && Boolean(a.localPath))
         .map((a) => path.resolve(a.localPath).toLowerCase()),
     )
+    const edAssetById = new Map(existingEdAssets.map((ea) => [ea.id, ea]))
     const siblingEdAssetIds = new Set(
       existingEdAssets
         .filter((ea) => siblingPaths.has(path.resolve(ea.sourcePath).toLowerCase()))
@@ -591,6 +598,13 @@ export class ProgressiveEditorAssemblyService {
       if (c.assetId === phId) return true
       if (siblingEdAssetIds.has(c.assetId) && Math.abs(c.start - scene.editStartSec) <= 0.25) {
         return true
+      }
+      const edAsset = edAssetById.get(c.assetId)
+      if (edAsset && edAsset.kind === 'image') {
+        const assetIdentity = extractSceneIdentityFromAsset(edAsset)
+        if (assetIdentity && assetIdentity.canonicalKey === normalizedTargetKey) {
+          return true
+        }
       }
       return false
     })
@@ -910,17 +924,19 @@ export class ProgressiveEditorAssemblyService {
         }
         updatedSceneNumbers.push(sceneDesc.sceneNumber)
       } else if (hasManualEditOnScene) {
+        const edAssetById = new Map(existingEdAssets.map((ea) => [ea.id, ea]))
         const allPlaceholdersOrFrames = existingSceneClips.every(
           (c) =>
             isPlaceholderClip(c) ||
             c.aiSlot?.mediaOrigin === 'frame_provisional' ||
-            c.aiSlot?.mediaOrigin === 'placeholder',
+            c.aiSlot?.mediaOrigin === 'placeholder' ||
+            edAssetById.get(c.assetId)?.kind === 'image',
         )
         const arrivedRealVideo = !isPlaceholderAssetId(nextAiClip.assetId) && nextAiClip.aiSlot?.mediaOrigin !== 'frame_provisional'
         const anyLocked = existingSceneClips.some((c) => Boolean(c.locked || c.aiSlot?.manuallyLockedVersion))
 
         if (allPlaceholdersOrFrames && arrivedRealVideo && !anyLocked && existingSceneClips.length === 1) {
-          // O usuário ajustou posição/efeitos de um espaço reservado ainda sem vídeo: encaixa o vídeo real preservando 100% dos ajustes manuais!
+          // O usuário ajustou posição/efeitos de um espaço reservado ou frame estático ainda sem vídeo: encaixa o vídeo real preservando 100% dos ajustes manuais!
           const userClip = existingSceneClips[0]!
           const userDur = round3(Math.max(0.1, userClip.outPoint - userClip.inPoint))
           const syncedIn = sceneDesc.sceneKind === 'broll' ? 0 : Math.max(0, round3(sceneDesc.syncOffsetSec))
@@ -929,6 +945,7 @@ export class ProgressiveEditorAssemblyService {
             srcDur && srcDur > 0
               ? round3(Math.min(srcDur, syncedIn + userDur))
               : round3(syncedIn + userDur)
+          const wasActuallyEdited = isClipManuallyEdited(userClip) || (Boolean(userClip.aiSlot) && projectMeta.hasManualEdits)
           const mergedClip: EditorClip = {
             ...userClip,
             assetId: nextAiClip.assetId,
@@ -939,15 +956,18 @@ export class ProgressiveEditorAssemblyService {
             volume: 0,
             aiSlot: {
               ...(nextAiClip.aiSlot!),
-              slotStatus: 'manually_edited',
+              slotStatus: wasActuallyEdited ? 'manually_edited' : nextAiClip.aiSlot!.slotStatus,
               aiBaselineFingerprint: userClip.aiSlot?.aiBaselineFingerprint ?? null,
             },
+          }
+          if (!wasActuallyEdited && mergedClip.aiSlot) {
+            mergedClip.aiSlot.aiBaselineFingerprint = computeAiClipFingerprint(mergedClip)
           }
           currentTimeline = {
             ...currentTimeline,
             clips: currentTimeline.clips.map((c) => (c.id === userClip.id ? mergedClip : c)),
           }
-          preservedManualScenes.push(sceneDesc.sceneNumber)
+          if (wasActuallyEdited) preservedManualScenes.push(sceneDesc.sceneNumber)
           updatedSceneNumbers.push(sceneDesc.sceneNumber)
         } else {
           // Clipe real editado manualmente (ou cortado/travado): NÃO sobrescrever! Apenas marca visualmente `manually_edited`.
@@ -1354,6 +1374,65 @@ export class ProgressiveEditorAssemblyService {
         isLegacyManualClip ||
         existingSceneClips.some((c) => isClipManuallyEdited(c))
       if (isManual) {
+        // Mesmo com edição manual ou timeline legada sem `aiSlot`, se o trecho ainda contém apenas
+        // imagem provisória (`Frame Real`) ou placeholder e o vídeo real chegou, troca automaticamente
+        // preservando posição, cortes, efeitos e transições!
+        const edAssetById = new Map(existingEdAssets.map((ea) => [ea.id, ea]))
+        const allPlaceholdersOrFrames =
+          existingSceneClips.length > 0 &&
+          existingSceneClips.every(
+            (c) =>
+              isPlaceholderClip(c) ||
+              c.aiSlot?.mediaOrigin === 'frame_provisional' ||
+              c.aiSlot?.mediaOrigin === 'placeholder' ||
+              edAssetById.get(c.assetId)?.kind === 'image',
+          )
+        const arrivedRealVideo =
+          !isPlaceholderAssetId(nextAiClip.assetId) &&
+          nextAiClip.aiSlot?.mediaOrigin !== 'frame_provisional'
+        const anyLocked = existingSceneClips.some((c) =>
+          Boolean(c.locked || c.aiSlot?.manuallyLockedVersion),
+        )
+
+        if (allPlaceholdersOrFrames && arrivedRealVideo && !anyLocked && existingSceneClips.length === 1) {
+          const userClip = existingSceneClips[0]!
+          const userDur = round3(Math.max(0.1, userClip.outPoint - userClip.inPoint))
+          const syncedIn = sc.sceneKind === 'broll' ? 0 : Math.max(0, round3(sc.syncOffsetSec))
+          const srcDur = nextAiClip.sourceDuration
+          const syncedOut =
+            srcDur && srcDur > 0
+              ? round3(Math.min(srcDur, syncedIn + userDur))
+              : round3(syncedIn + userDur)
+          const wasActuallyEdited = isClipManuallyEdited(userClip)
+          const mergedClip: EditorClip = {
+            ...userClip,
+            assetId: nextAiClip.assetId,
+            inPoint: syncedIn < syncedOut - 0.1 ? syncedIn : 0,
+            outPoint:
+              syncedIn < syncedOut - 0.1
+                ? syncedOut
+                : round3(Math.min(srcDur ?? userDur, userDur)),
+            sourceDuration: nextAiClip.sourceDuration,
+            muted: true,
+            volume: 0,
+            aiSlot: {
+              ...(nextAiClip.aiSlot!),
+              slotStatus: wasActuallyEdited ? 'manually_edited' : nextAiClip.aiSlot!.slotStatus,
+              aiBaselineFingerprint: userClip.aiSlot?.aiBaselineFingerprint ?? null,
+            },
+          }
+          if (!wasActuallyEdited && mergedClip.aiSlot) {
+            mergedClip.aiSlot.aiBaselineFingerprint = computeAiClipFingerprint(mergedClip)
+          }
+          currentTimeline = {
+            ...currentTimeline,
+            clips: currentTimeline.clips.map((c) => (c.id === userClip.id ? mergedClip : c)),
+          }
+          if (wasActuallyEdited) preservedManualScenes.push(sc.sceneNumber)
+          updatedSceneNumbers.push(sc.sceneNumber)
+          continue
+        }
+
         preservedManualScenes.push(sc.sceneNumber)
         continue
       }
@@ -1363,6 +1442,7 @@ export class ProgressiveEditorAssemblyService {
         existingSceneClips.length === 1 &&
         prevSingle &&
         prevSingle.assetId === nextAiClip.assetId &&
+        Boolean(prevSingle.locked) === Boolean(nextAiClip.locked) &&
         prevSingle.aiSlot?.slotStatus === nextAiClip.aiSlot?.slotStatus &&
         prevSingle.aiSlot?.sceneAssetId === nextAiClip.aiSlot?.sceneAssetId &&
         prevSingle.aiSlot?.qcNote === nextAiClip.aiSlot?.qcNote
@@ -1374,6 +1454,33 @@ export class ProgressiveEditorAssemblyService {
           clips: [...currentTimeline.clips.filter((c) => !replaceIds.has(c.id)), nextAiClip],
         }
         updatedSceneNumbers.push(sc.sceneNumber)
+      }
+    }
+
+    // Varredura final: garante que qualquer imagem provisória remanescente cujo vídeo já está na biblioteca seja trocada
+    const finalSceneHints = new Map<string, SceneUpgradeHint>()
+    for (const sc of ctx.scenes) {
+      const scDesc = toSceneDescriptor(sc)
+      finalSceneHints.set(scDesc.sceneId.trim().toUpperCase(), {
+        runId: run.id,
+        sceneId: scDesc.sceneId,
+        sceneNumber: scDesc.sceneNumber,
+        syncOffsetSec: scDesc.sceneKind === 'broll' ? 0 : scDesc.syncOffsetSec,
+        expectedDurationSec: Math.max(0.1, scDesc.editEndSec - scDesc.editStartSec),
+      })
+    }
+    const finalAutoUpgrade = autoUpgradeImageClipsToVideos(currentTimeline, existingEdAssets, {
+      sceneHints: finalSceneHints,
+    })
+    if (finalAutoUpgrade.upgradedCount > 0) {
+      currentTimeline = finalAutoUpgrade.timeline
+      for (const item of finalAutoUpgrade.upgraded) {
+        const matchedScene = ctx.scenes.find(
+          (sc) => toSceneDescriptor(sc).sceneId.trim().toUpperCase() === item.sceneKey,
+        )
+        if (matchedScene && !updatedSceneNumbers.includes(matchedScene.sceneNumber)) {
+          updatedSceneNumbers.push(matchedScene.sceneNumber)
+        }
       }
     }
 

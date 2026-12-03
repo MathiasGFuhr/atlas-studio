@@ -7,6 +7,7 @@ import { parseMusicCaptionLanguage, resolveWhisperModelName } from '../../shared
 import { IPC } from '../../shared/types'
 import { transcribeLocalAudio } from '../services/shorts/transcribeLocal'
 import { extractShortTimeline } from '../../shared/editor/timelineOps'
+import type { EditorAiDirectorRequest } from '../../shared/editor/aiDirector'
 import {
   EDITOR_ASPECTS,
   EDITOR_AUDIO_EXTENSIONS,
@@ -24,7 +25,13 @@ import {
   type EditorProject,
   type EditorProjectChangedEvent,
   type EditorProjectPatch,
+  type EditorTimeline,
 } from '../../shared/editor/types'
+import {
+  normalizeEditingDirectorAutonomyMode,
+  normalizeEditingDirectorProvider,
+} from '../../shared/agents/claude'
+import { aiStudioRepository } from '../repositories/aiStudioRepository'
 import { channelRepository } from '../repositories/channelRepository'
 import { editorRepository } from '../repositories/editorRepository'
 import { musicRepository } from '../repositories/musicRepository'
@@ -47,6 +54,11 @@ import {
 import { listEditorLipsyncGroups } from '../services/editor/editorLipsync'
 import { exportEditorClipCuts, exportEditorProject, nextShortOutputPath } from '../services/editor/editorExport'
 import {
+  EditorAiDirectorService,
+  upgradeProjectFrameImagesToVideos,
+  type EditorAiDirectorDeps,
+} from '../services/editor/EditorAiDirectorService'
+import {
   createProjectFolder,
   folderExists,
   resolveEnvironmentRoot,
@@ -55,10 +67,23 @@ import {
 import { setComfyEditorIngestHook } from '../services/comfy'
 import { logger } from '../services/logging/logger'
 
-function enrichProjectMeta(project: EditorProject): Pick<EditorProject, 'channelId' | 'channelName' | 'musicName'> {
+function enrichProjectMeta(
+  project: EditorProject,
+): Pick<
+  EditorProject,
+  | 'channelId'
+  | 'channelName'
+  | 'musicName'
+  | 'aiStudioRunId'
+  | 'editingDirectorProvider'
+  | 'editingDirectorAutonomyMode'
+> {
   let channelId = project.channelId?.trim() || null
   let channelName: string | null = null
   let musicName: string | null = null
+  let aiStudioRunId: string | null = null
+  let editingDirectorProvider: EditorProject['editingDirectorProvider'] = null
+  let editingDirectorAutonomyMode: EditorProject['editingDirectorAutonomyMode'] = null
   if (project.musicTrackId) {
     const track = musicRepository.get(project.musicTrackId)
     if (track?.name?.trim()) musicName = track.name.trim()
@@ -74,7 +99,37 @@ function enrichProjectMeta(project: EditorProject): Pick<EditorProject, 'channel
   if (channelId && !channelName) {
     channelName = channelRepository.get(channelId)?.name?.trim() || null
   }
-  return { channelId, channelName, musicName }
+  try {
+    const runs = aiStudioRepository.listAllRuns()
+    const linkedRun =
+      runs.find((r) => r.editorProjectId === project.id) ??
+      (project.musicProjectId ? runs.find((r) => r.projectId === project.musicProjectId) : null)
+    if (linkedRun) {
+      aiStudioRunId = linkedRun.id
+      if (linkedRun.productionConfig?.editingDirectorProvider) {
+        editingDirectorProvider = normalizeEditingDirectorProvider(
+          linkedRun.productionConfig.editingDirectorProvider,
+          'manual',
+        )
+      }
+      if (linkedRun.productionConfig?.editingDirectorAutonomyMode) {
+        editingDirectorAutonomyMode = normalizeEditingDirectorAutonomyMode(
+          linkedRun.productionConfig.editingDirectorAutonomyMode,
+          'assisted',
+        )
+      }
+    }
+  } catch {
+    /* projeto independente ou banco sem tabelas AI Studio preenchidas */
+  }
+  return {
+    channelId,
+    channelName,
+    musicName,
+    aiStudioRunId,
+    editingDirectorProvider,
+    editingDirectorAutonomyMode,
+  }
 }
 
 function firstVisualAsset(project: EditorProject) {
@@ -148,8 +203,12 @@ function safeFileName(name: string): string {
 
 let editorHandlersRegistered = false
 
-export function registerEditorHandlers(getMainWindow: () => BrowserWindow | null) {
+export function registerEditorHandlers(
+  getMainWindow: () => BrowserWindow | null,
+  aiDeps: EditorAiDirectorDeps = {},
+) {
   if (editorHandlersRegistered) return
+  const aiDirectorService = new EditorAiDirectorService(aiDeps)
   onEditorAssetChanged((asset) => {
     const win = getMainWindow()
     if (win && !win.isDestroyed()) win.webContents.send(IPC.editor.assetChanged, asset)
@@ -182,9 +241,15 @@ export function registerEditorHandlers(getMainWindow: () => BrowserWindow | null
   })
 
   ipcMain.handle(IPC.editor.get, async (_e, id: string) => {
-    const project = editorRepository.getProject(String(id ?? ''))
+    let project = editorRepository.getProject(String(id ?? ''))
     if (!project) return null
     resumePendingEditorAssets(project.id)
+    // Troca automática ao abrir o Editor: se imagens provisórias (Frame Real) já possuem
+    // vídeos correspondentes na biblioteca do projeto, substitui preservando edições.
+    const upgraded = upgradeProjectFrameImagesToVideos(project.id, { persist: true })
+    if (upgraded && upgraded.upgradedCount > 0) {
+      project = editorRepository.getProject(project.id) ?? { ...project, timeline: upgraded.timeline }
+    }
     return {
       project: await presentProjectWithSharpCover(project),
       assets: editorRepository.listAssets(project.id).map(presentEditorAsset),
@@ -218,6 +283,19 @@ export function registerEditorHandlers(getMainWindow: () => BrowserWindow | null
     const restored = editorRepository.restoreAiOriginalTimeline(String(id ?? ''))
     return restored ? presentProject(restored) : null
   })
+
+  ipcMain.handle(
+    IPC.editor.upgradeFramesToVideos,
+    (_e, projectId: string, timelineOverride?: EditorTimeline) =>
+      upgradeProjectFrameImagesToVideos(String(projectId ?? ''), {
+        persist: true,
+        timelineOverride,
+      }),
+  )
+
+  ipcMain.handle(IPC.editor.runAiDirector, (_e, request: EditorAiDirectorRequest) =>
+    aiDirectorService.run(request),
+  )
 
   ipcMain.handle(IPC.editor.remove, (_e, id: string) => {
     const project = editorRepository.getProject(String(id ?? ''))

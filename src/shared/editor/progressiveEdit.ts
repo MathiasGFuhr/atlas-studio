@@ -464,10 +464,13 @@ export function summarizeProgressiveTimeline(timeline: EditorTimeline): Progress
  * uma timeline aberta no Editor com alterações locais ainda não salvas:
  * - Preserva 100% dos clipes editados manualmente pelo usuário (inclusive legendas/títulos/efeitos/cortes).
  * - Atualiza apenas os slots de cenas que permanecem sob gestão automática da IA (não modificados localmente).
+ * - Quando o clipe local ainda é placeholder ou imagem provisória (Frame Real) e o servidor envia o vídeo real
+ *   correspondente, faz o upgrade do asset preservando posição, duração, efeitos e transições locais do usuário.
  */
 export function mergeProgressiveTimelineUpdate(
   localTimeline: EditorTimeline,
   incomingTimeline: EditorTimeline,
+  opts?: { localAssetKinds?: Map<string, 'video' | 'image' | 'audio'> },
 ): EditorTimeline {
   const localByScene = new Map<number, EditorClip[]>()
   for (const c of localTimeline.clips) {
@@ -499,12 +502,64 @@ export function mergeProgressiveTimelineUpdate(
   const replacedClipIds = new Set<string>()
   const addedClips: EditorClip[] = []
 
+  const isLocalImageOrPlaceholder = (c: EditorClip): boolean => {
+    if (isPlaceholderAssetId(c.assetId)) return true
+    if (c.aiSlot?.mediaOrigin === 'frame_provisional' || c.aiSlot?.mediaOrigin === 'placeholder') {
+      return true
+    }
+    return opts?.localAssetKinds?.get(c.assetId) === 'image'
+  }
+
+  const isIncomingRealVideo = (c: EditorClip): boolean =>
+    !isPlaceholderAssetId(c.assetId) &&
+    c.aiSlot?.mediaOrigin !== 'frame_provisional' &&
+    c.aiSlot?.mediaOrigin !== 'placeholder'
+
   for (const [sceneNum, incomingClips] of incomingByScene) {
     const localClips = localByScene.get(sceneNum) ?? []
     const localWasEdited =
       localClips.length > 1 || localClips.some((c) => isClipManuallyEdited(c))
     if (localWasEdited) {
-      // Mantém 100% intacta a edição local do usuário neste trecho!
+      // Se o clipe local editado era apenas placeholder/imagem provisória e o vídeo real chegou,
+      // faz o upgrade do asset preservando 100% dos ajustes locais (posição, duração, efeitos, transições).
+      if (
+        localClips.length === 1 &&
+        incomingClips.length === 1 &&
+        !localClips[0]!.locked &&
+        !localClips[0]!.aiSlot?.manuallyLockedVersion &&
+        isLocalImageOrPlaceholder(localClips[0]!) &&
+        isIncomingRealVideo(incomingClips[0]!)
+      ) {
+        const localClip = localClips[0]!
+        const incomingClip = incomingClips[0]!
+        const localDur = Math.max(0.1, localClip.outPoint - localClip.inPoint)
+        const srcDur = incomingClip.sourceDuration
+        const nextIn = Math.max(0, incomingClip.aiSlot?.syncOffsetSec ?? incomingClip.inPoint ?? 0)
+        const nextOut =
+          srcDur && srcDur > 0
+            ? Math.min(srcDur, nextIn + localDur)
+            : nextIn + localDur
+        const validWindow = nextOut - nextIn >= 0.1
+        replacedClipIds.add(localClip.id)
+        addedClips.push({
+          ...localClip,
+          assetId: incomingClip.assetId,
+          sourceDuration: incomingClip.sourceDuration,
+          inPoint: validWindow ? Math.round(nextIn * 1000) / 1000 : 0,
+          outPoint: validWindow
+            ? Math.round(nextOut * 1000) / 1000
+            : Math.round(Math.min(srcDur ?? localDur, localDur) * 1000) / 1000,
+          muted: true,
+          volume: 0,
+          aiSlot: incomingClip.aiSlot
+            ? {
+                ...incomingClip.aiSlot,
+                slotStatus: 'manually_edited',
+                aiBaselineFingerprint: localClip.aiSlot?.aiBaselineFingerprint ?? null,
+              }
+            : localClip.aiSlot,
+        })
+      }
       continue
     }
     for (const lc of localClips) replacedClipIds.add(lc.id)

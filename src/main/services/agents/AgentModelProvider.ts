@@ -1,4 +1,11 @@
-import type { AgentModelInfo, AgentProviderId, AgentReasoningEffort } from '../../../shared/agents/types'
+import type {
+  AgentModelAvailability,
+  AgentModelDiscoveryStatus,
+  AgentModelInfo,
+  AgentModelSource,
+  AgentProviderId,
+  AgentReasoningEffort,
+} from '../../../shared/agents/types'
 
 export type CliResult = {
   code: number | null
@@ -17,8 +24,11 @@ export interface AgentModelProvider {
   getCurrentModel(): Promise<string | null>
   listModels(): Promise<{
     models: AgentModelInfo[]
-    source: 'app-server' | 'cli' | 'api' | 'catalog' | 'config' | 'none'
+    source: AgentModelSource
     error?: string | null
+    discoveryStatus?: AgentModelDiscoveryStatus
+    configuredModelStatus?: AgentModelAvailability
+    configuredModelCanonicalId?: string | null
     officialFallback?: string | null
     officialFallbackMessage?: string | null
   }>

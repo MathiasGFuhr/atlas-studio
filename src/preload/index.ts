@@ -189,6 +189,11 @@ import type { LtxDetectionBootResult } from '../shared/ltxDetectionSnapshot'
 import type { WorkspaceCapabilities } from '../shared/workspaceCapabilities'
 import type { AgentModelSnapshot, AgentModelsBundle, AgentProviderId } from '../shared/agents/types'
 import type {
+  EditorAiDirectorRequest,
+  EditorAiDirectorResult,
+  EditorUpgradeFramesResult,
+} from '../shared/editor/aiDirector'
+import type {
   EditorAspect,
   EditorAsset,
   EditorAssetOrigin,
@@ -198,6 +203,7 @@ import type {
   EditorExportProgress,
   EditorExportRequest,
   EditorLipsyncGroup,
+  EditorTimeline,
   EditorMakeShortRequest,
   EditorProject,
   EditorProjectChangedEvent,
@@ -931,6 +937,14 @@ const api = {
       ipcRenderer.invoke(IPC.editor.makeShort, request) as Promise<string>,
     restoreAiOriginal: (projectId: string) =>
       ipcRenderer.invoke(IPC.editor.restoreAiOriginal, projectId) as Promise<EditorProject | null>,
+    upgradeFramesToVideos: (projectId: string, timelineOverride?: EditorTimeline) =>
+      ipcRenderer.invoke(
+        IPC.editor.upgradeFramesToVideos,
+        projectId,
+        timelineOverride,
+      ) as Promise<EditorUpgradeFramesResult | null>,
+    runAiDirector: (request: EditorAiDirectorRequest) =>
+      ipcRenderer.invoke(IPC.editor.runAiDirector, request) as Promise<EditorAiDirectorResult>,
     /** Caminho real de um arquivo arrastado do Explorer (File.path não existe mais no Electron 32+). */
     pathForFile: (file: File) => webUtils.getPathForFile(file),
     onAssetChanged: (callback: (asset: EditorAsset) => void) => {

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { AgentModelSnapshot, AgentModelsBundle, AgentProviderId } from '@shared/agents/types'
+import { toUserFacingError } from '@shared/userFacingError'
 import { getAtlasApi } from '../lib/api'
 
 const EMPTY: AgentModelsBundle & { claude: AgentModelSnapshot } = {
@@ -8,7 +9,7 @@ const EMPTY: AgentModelsBundle & { claude: AgentModelSnapshot } = {
   claude: emptySnapshot('claude'),
 }
 
-function emptySnapshot(provider: AgentProviderId): AgentModelSnapshot {
+function emptySnapshot(provider: AgentProviderId, error: string | null = null): AgentModelSnapshot {
   return {
     provider,
     version: null,
@@ -18,9 +19,12 @@ function emptySnapshot(provider: AgentProviderId): AgentModelSnapshot {
     reasoningEfforts: [],
     supportsReasoningEffort: false,
     configuredModelMissing: false,
+    configuredModelStatus: 'unknown',
+    configuredModelCanonicalId: null,
+    discoveryStatus: error ? 'failed' : undefined,
     officialFallback: null,
     officialFallbackMessage: null,
-    error: null,
+    error,
     source: 'none',
     discoveredAt: '',
     fromCache: false,
@@ -57,8 +61,19 @@ export function useAgentModels() {
       try {
         const next = await api.agents.getCapabilities()
         if (!cancelled) apply(next)
-      } catch {
-        if (!cancelled) setLoading({ codex: false, antigravity: false, claude: false })
+      } catch (err) {
+        if (!cancelled) {
+          const message = toUserFacingError(
+            err,
+            'Falha de comunicação IPC ao carregar os modelos dos provedores.',
+          )
+          setBundle((current) => ({
+            codex: current.codex.models.length > 0 ? current.codex : { ...current.codex, error: message, discoveryStatus: 'failed', configuredModelStatus: 'unknown', configuredModelMissing: false },
+            antigravity: current.antigravity.models.length > 0 ? current.antigravity : { ...current.antigravity, error: message, discoveryStatus: 'failed', configuredModelStatus: 'unknown', configuredModelMissing: false },
+            claude: current.claude.models.length > 0 ? current.claude : { ...current.claude, error: message, discoveryStatus: 'failed', configuredModelStatus: 'unknown', configuredModelMissing: false },
+          }))
+          setLoading({ codex: false, antigravity: false, claude: false })
+        }
       }
     })()
     return () => {
@@ -77,6 +92,31 @@ export function useAgentModels() {
     try {
       const next = await api.agents.refreshModels(provider)
       apply(next)
+    } catch (err) {
+      const message = toUserFacingError(
+        err,
+        'Falha de comunicação IPC ao atualizar o catálogo de modelos.',
+      )
+      setBundle((current) => {
+        if (provider) {
+          const prev = current[provider]
+          return {
+            ...current,
+            [provider]: {
+              ...prev,
+              error: message,
+              discoveryStatus: prev.models.length > 0 ? 'partial' : 'failed',
+              configuredModelStatus: prev.models.length > 0 ? prev.configuredModelStatus : 'unknown',
+              configuredModelMissing: prev.models.length > 0 ? prev.configuredModelMissing : false,
+            },
+          }
+        }
+        return {
+          codex: { ...current.codex, error: message, discoveryStatus: current.codex.models.length > 0 ? 'partial' : 'failed' },
+          antigravity: { ...current.antigravity, error: message, discoveryStatus: current.antigravity.models.length > 0 ? 'partial' : 'failed' },
+          claude: { ...current.claude, error: message, discoveryStatus: current.claude.models.length > 0 ? 'partial' : 'failed' },
+        }
+      })
     } finally {
       setRefreshing(null)
       if (provider) setLoading((current) => ({ ...current, [provider]: false }))
