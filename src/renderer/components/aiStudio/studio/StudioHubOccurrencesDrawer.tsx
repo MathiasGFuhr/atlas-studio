@@ -32,7 +32,8 @@ export function StudioHubOccurrencePill({
   onOpen: () => void
 }) {
   const indicator = occurrences.cardIndicator
-  if (!indicator) return null
+  // Ocorrências já resolvidas ficam acessíveis no menu (•••) "Histórico de ocorrências" sem poluir o card
+  if (!indicator || indicator.kind === 'resolved_history') return null
 
   const styleByKind =
     indicator.kind === 'action_required'
