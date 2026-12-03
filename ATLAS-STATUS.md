@@ -1,5 +1,16 @@
 # ATLAS-STATUS — Clipe com IA
 
+## Open Creative Engine — Fase 8 (Atlas Cinematic Memory & Motor de Originalidade) · 3 de dezembro de 2026
+
+Concluída a **Fase 8** do **Open Creative Engine** (`src/shared/creativeEngine/cinematicMemory.ts`, `src/main/services/creativeEngine/CinematicMemoryStore.ts`, `src/main/services/creativeEngine/cinematicMemory.test.ts`):
+
+- **Memória Cinematográfica por artista (`CinematicMemoryStore`):**
+  - Persiste assinaturas estruturais de produções anteriores (`ArtistCinematicMemoryProfile`) de forma atômica por artista sob `userData/creative-engine/memory/`, sem colidir com migrações SQLite em paralelo e mantendo isolamento total entre artistas e projetos.
+  - Preserva âncoras de identidade e preferências aprovadas pelo usuário (`identity_anchor`, `preferred_pacing`, `disliked_effect`), sem jamais copiá-las cegamente como template fixo.
+- **Diagnóstico de repetição e Direção Cinematográfica Original (`diagnoseArtistRepetition` + `craftOriginalCinematicDirection`):**
+  - Detecta padrões excessivos nas últimas N timelines reais do artista (efeitos, transições, templates de título, estratégias de abertura e tratamento fotográfico) gerando bloqueios anti-repetição e permitindo explicitamente simplicidade limpa (`simplicityPermitted: true`) quando a contenção serve melhor à música.
+  - Desenvolve um briefing original completo em 11 dimensões (linguagem visual, intenção emocional, estratégia narrativa, ritmo de montagem, tratamento fotográfico com `EditorClipColorGrade` paramétrico, política de cortes, continuidade, elementos gráficos/Code Lab sob demanda, abertura, construção do clímax e encerramento) gerando linguagens radicalmente distintas para obras opostas (Gospel intimista vs Show intenso vs Narrativo emocional).
+
 ## Open Creative Engine — Fase 7 (Media Intelligence & Music Intelligence Avançadas) · 3 de dezembro de 2026
 
 Concluída a **Fase 7** do **Open Creative Engine** (`src/shared/creativeEngine/mediaAndMusicIntelligence.ts`, `src/main/services/creativeEngine/MediaIntelligenceService.ts`, `src/main/services/creativeEngine/MusicIntelligenceDirectorService.ts`):
