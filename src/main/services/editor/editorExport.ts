@@ -168,7 +168,14 @@ export async function exportEditorProject(input: {
       },
     })
   } finally {
-    fs.rmSync(workDir, { recursive: true, force: true })
+    try {
+      fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 })
+    } catch (cleanupErr) {
+      logger.warn('editor.export.cleanup_failed', {
+        workDir,
+        error: cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr),
+      })
+    }
   }
 
   if (!fs.existsSync(outputPath) || fs.statSync(outputPath).size < 1024) {

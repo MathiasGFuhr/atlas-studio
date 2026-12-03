@@ -38,28 +38,52 @@ function t(value: number): string {
   return Math.max(0, value).toFixed(3)
 }
 
-/** Anexa `enable=between` a cada filtro do span (cadeias com vírgula). */
+/** Filtros do FFmpeg sem suporte à flag de timeline (`enable=`). */
+const NON_TIMELINE_FFMPEG_FILTERS = new Set(['crop', 'scale', 'zoompan'])
+
+function filterNameOf(part: string): string {
+  const eq = part.indexOf('=')
+  return (eq === -1 ? part : part.slice(0, eq)).trim().toLowerCase()
+}
+
+function hasNonTimelineFilter(ffmpegChain: string): boolean {
+  return ffmpegChain
+    .split(',')
+    .some((part) => NON_TIMELINE_FFMPEG_FILTERS.has(filterNameOf(part)))
+}
+
+/** Anexa `enable=between` a cada filtro compatível do span (cadeias com vírgula). */
 function withTimeEnable(ffmpegChain: string, start: number, end: number): string {
   const enable = `enable='between(t,${t(start)},${t(end)})'`
   return ffmpegChain
     .split(',')
     .map((part) => {
       const trimmed = part.trim()
-      if (!trimmed || trimmed.includes('enable=')) return trimmed
-      return `${trimmed}:${enable}`
+      if (!trimmed || trimmed.includes('enable=') || NON_TIMELINE_FFMPEG_FILTERS.has(filterNameOf(trimmed))) {
+        return trimmed
+      }
+      return trimmed.includes('=') ? `${trimmed}:${enable}` : `${trimmed}=${enable}`
     })
     .filter(Boolean)
     .join(',')
 }
 
-/** Escapa texto para filtro `drawtext` do FFmpeg. */
+/** Escapa texto para filtro `drawtext` do FFmpeg dentro de aspas simples (`text='...'`). */
 function escapeDrawtext(value: string): string {
   return value
     .replace(/\\/g, '\\\\')
     .replace(/:/g, '\\:')
-    .replace(/'/g, "\\'")
+    .replace(/'/g, "'\\''")
     .replace(/%/g, '\\%')
-    .replace(/\n/g, '\\n')
+    .replace(/\r?\n/g, '\\n')
+}
+
+function sanitizeFfmpegColor(raw: string | null | undefined, fallback: string): string {
+  const trimmed = (raw ?? '').trim()
+  if (/^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(trimmed)) {
+    return trimmed.replace('#', '0x')
+  }
+  return fallback.replace('#', '0x')
 }
 
 function drawtextXy(
@@ -196,7 +220,13 @@ function visualFilter(
       ? 'setsar=1'
       : `scale=${scaledW}:${scaledH}:flags=lanczos,pad=${Math.max(scaledW, w)}:${Math.max(scaledH, h)}:(ow-iw)/2:(oh-ih)/2:color=black@0,crop=${w}:${h},format=rgba,colorchannelmixer=aa=${opacity.toFixed(3)},setsar=1`
   const effectChain = clipFfmpegEffects(clip.effects)
-  const effects = effectChain.length > 0 ? `,${effectChain.join(',')}` : ''
+  const effectChainStr = effectChain.join(',')
+  const effects =
+    effectChain.length > 0
+      ? hasNonTimelineFilter(effectChainStr)
+        ? `,${effectChainStr},scale=${w}:${h}:flags=lanczos`
+        : `,${effectChainStr}`
+      : ''
   const length = clipDuration(clip)
   const anim = animationFadeFilters(clip.animation, length, size)
   const transFade = transitionOutFilters(clip, length)
@@ -302,10 +332,23 @@ export function buildEditorExportPlan(input: {
     for (const clip of spans) {
       const chain = clipFfmpegEffects(clip.effects)
       if (chain.length === 0) continue
+      const chainStr = chain.join(',')
       const end = clip.start + clipDuration(clip)
-      const labeled = withTimeEnable(chain.join(','), clip.start, end)
       const out = `fx${effectSpanCount}`
-      filters.push(`[${base}]${labeled}[${out}]`)
+      if (hasNonTimelineFilter(chainStr)) {
+        const orig = `fxo${effectSpanCount}`
+        const src = `fxs${effectSpanCount}`
+        const processed = `fxp${effectSpanCount}`
+        const gatedChain = withTimeEnable(chainStr, clip.start, end)
+        filters.push(`[${base}]split[${orig}][${src}]`)
+        filters.push(`[${src}]${gatedChain},scale=${width}:${height}:flags=lanczos[${processed}]`)
+        filters.push(
+          `[${orig}][${processed}]overlay=x=0:y=0:format=auto:eof_action=pass:enable='between(t,${t(clip.start)},${t(end)})'[${out}]`,
+        )
+      } else {
+        const labeled = withTimeEnable(chainStr, clip.start, end)
+        filters.push(`[${base}]${labeled}[${out}]`)
+      }
       base = out
       effectSpanCount += 1
     }
@@ -369,14 +412,14 @@ export function buildEditorExportPlan(input: {
       const lines: string[] = []
       if (presentation.title.trim()) {
         const fontsize = Math.max(8, Math.round((presentation.titleStyle.fontSizePercent / 100) * height))
-        const fontcolor = (presentation.titleStyle.color || '#ffffff').replace('#', '0x')
+        const fontcolor = sanitizeFfmpegColor(presentation.titleStyle.color, '#ffffff')
         lines.push(
           `drawtext=text='${escapeDrawtext(presentation.title)}':fontsize=${fontsize}:fontcolor=${fontcolor}:x=${x}:y=${y}:${enable}`,
         )
       }
       if (presentation.subtitle.trim() && presentation.subtitleStyle) {
         const fontsize = Math.max(8, Math.round((presentation.subtitleStyle.fontSizePercent / 100) * height))
-        const fontcolor = (presentation.subtitleStyle.color || '#dddddd').replace('#', '0x')
+        const fontcolor = sanitizeFfmpegColor(presentation.subtitleStyle.color, '#dddddd')
         const subY = `(h*${(presentation.yPercent / 100).toFixed(4)}+text_h*0.7)`
         const subX =
           presentation.align === 'left'

@@ -308,4 +308,36 @@ describe('buildEditorExportPlan', () => {
     expect(dynamicPlan.filterGraph).toContain('crop=iw*0.96:ih*0.96')
     expect(dynamicPlan.filterGraph).toContain("eq=brightness=0.35:contrast=1.1:enable='between(t,7.550,8.000)'")
   })
+
+  it('isola spans com crop/scale (zoom-blur, camera-shake, pixelate) via split+overlay sem enable inválido e aceita invert/apóstrofo', () => {
+    const { timeline } = sample()
+    let next = insertEffectClip(timeline, 'zoom-blur', { start: 1, duration: 0.6, exactStart: true }).timeline
+    next = insertEffectClip(next, 'camera-shake', { start: 2, duration: 0.5, exactStart: true }).timeline
+    next = insertEffectClip(next, 'invert', { start: 3, duration: 0.5, exactStart: true }).timeline
+    next = insertTextClip(next, 'classic-bold', {
+      start: 1,
+      duration: 2,
+      exactStart: true,
+      title: "D'água",
+    }).timeline
+
+    const plan = buildEditorExportPlan({
+      timeline: next,
+      assets,
+      width: 1920,
+      height: 1080,
+      outputPath: 'out-fx.mp4',
+    })
+
+    expect(plan.filterGraph).not.toContain('zoompan')
+    expect(plan.filterGraph).not.toContain('iwxih')
+    expect(plan.filterGraph).not.toMatch(/crop=[^;,]*:enable=/)
+    expect(plan.filterGraph).not.toMatch(/scale=[^;,]*:enable=/)
+    expect(plan.filterGraph).toContain('[fxo0][fxs0]')
+    expect(plan.filterGraph).toContain(
+      "[fxo0][fxp0]overlay=x=0:y=0:format=auto:eof_action=pass:enable='between(t,1.000,1.600)'[fx0]",
+    )
+    expect(plan.filterGraph).toContain("negate=enable='between(t,3.000,3.500)'")
+    expect(plan.filterGraph).toContain("drawtext=text='D'\\''água'")
+  })
 })

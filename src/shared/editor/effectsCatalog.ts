@@ -114,7 +114,7 @@ export const EDITOR_EFFECTS: EditorEffectDef[] = [
   fx('earthquake', 'Terremoto', 'lens', 'Tremor pesado de impacto no drop', 'contrast(1.15) saturate(1.15)', 'crop=iw*0.9:ih*0.9:(iw-ow)/2+sin(t*42)*24:(ih-oh)/2+cos(t*48)*20,scale=iw/0.9:ih/0.9:flags=lanczos'),
   fx('pixi-motion-blur', 'Motion Blur', 'lens', 'Rastro direcional de movimento rápido', 'blur(2.5px) contrast(1.05) brightness(1.02)', 'gblur=sigma=4', { source: 'pixi' }),
   fx('pixi-radial-blur', 'Radial Blur', 'lens', 'Desfoque radial em direção ao centro', 'blur(2px) brightness(1.04) contrast(1.08)', 'gblur=sigma=3', { source: 'pixi' }),
-  fx('zoom-blur', 'Zoom Blur', 'lens', 'Desfoque de impacto com aproximação', 'blur(1.5px) brightness(1.03)', 'zoompan=z=1.04:d=1:s=iwxih,gblur=sigma=2.5', { source: 'pixi' }),
+  fx('zoom-blur', 'Zoom Blur', 'lens', 'Desfoque de impacto com aproximação', 'blur(1.5px) brightness(1.03)', 'crop=iw*0.96:ih*0.96:(iw-ow)/2:(ih-oh)/2,scale=iw/0.96:ih/0.96:flags=lanczos,gblur=sigma=2.5', { source: 'pixi' }),
   fx('tilt-shift', 'Tilt-shift', 'lens', 'Foco seletivo estilo miniatura', 'blur(1.2px) contrast(1.08) saturate(1.1)', 'gblur=sigma=5', { source: 'pixi' }),
   fx('shockwave', 'Onda de Choque', 'lens', 'Pulso radial na lente', 'contrast(1.2) brightness(1.06)', null, { source: 'pixi' }),
   fx('pixi-bulge', 'Lente Grande Angular', 'lens', 'Distorção convexa tipo olho de peixe', 'contrast(1.15) saturate(1.1)', null, { source: 'pixi' }),
