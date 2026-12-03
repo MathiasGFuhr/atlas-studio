@@ -1,5 +1,16 @@
 # ATLAS-STATUS — Clipe com IA
 
+## Open Creative Engine — Fase 3 (Pesquisa Cinematográfica Segura e Stock Footage Engine) · 3 de dezembro de 2026
+
+Concluída a **Fase 3** do **Open Creative Engine** (`src/shared/creativeEngine/stockAndResearch.ts`, `src/main/services/creativeEngine/CinematographicResearchService.ts`, `src/main/services/creativeEngine/StockFootageEngineService.ts`):
+
+- **Pesquisa cinematográfica orientada pela música (`CinematographicResearchService`):**
+  - Gera consultas orientadas pela obra (estilo musical, intenção emocional, desafio de edição, contexto cultural/histórico), consulta fontes públicas somente leitura com `User-Agent` identificável e sanitiza 100% do conteúdo externo (`sanitizeUntrustedWebContent`), neutralizando tentativas de prompt injection e encapsulando todas as referências com `untrustedData: true`.
+  - Extrai princípios cinematográficos (iluminação motivada, sustentação temporal, arquitetura de cortes, coesão fotográfica, tipografia) e produz adaptações autorais sem copiar videoclipes existentes, persistindo registro auditável em `cinematographic_research.json`.
+- **Stock Footage Engine (`StockFootageEngineService`):**
+  - Integrações oficiais para **Pexels API**, **Pixabay API** (com cache 24h conforme termos vigentes), **Wikimedia Commons MediaWiki API** (aceitando apenas `CC0`, `Public Domain` e `CC-BY` comercialmente seguros) e **Bibliotecas Pessoais Locais** cadastradas pelo usuário.
+  - Validação estrita de direitos autorais (`evaluateStockLicenseCompliance`: bloqueia origens desconhecidas, ripping de YouTube/redes sociais, `CC-NC`/`ND`/`All Rights Reserved` e baixa resolução), filtro anti-preenchimento genérico (`scoreStockNarrativeRelevance`), adaptação cromática sugerida (`EditorClipColorGrade`) e registro obrigatório no ledger `STOCK_PROVENANCE_LEDGER.json` (origem, URL, autor, licença, uso comercial, atribuição, restrições, SHA-256 e data).
+
 ## Open Creative Engine — Fase 2 (Atlas Creative Toolkit, MCPs e Descoberta de Capacidades) · 3 de dezembro de 2026
 
 Concluída a **Fase 2** do **Open Creative Engine** (`src/shared/creativeEngine/capabilityRegistry.ts`, `src/main/services/creativeEngine/CreativeToolkitService.ts`, `src/main/services/aiStudio/mcp/atlasMcpStdioServer.ts`, `src/main/services/aiStudio/mcp/atlasCentralBroker.ts`):
