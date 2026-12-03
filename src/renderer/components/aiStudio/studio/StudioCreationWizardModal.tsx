@@ -188,10 +188,48 @@ export function StudioCreationWizardModal({
     defaultImageModel: hub?.defaultImageModel,
   })
 
-  // Consulta status real de Antigravity, Codex e Claude ao abrir o assistente
+  // Consulta status real de Antigravity, Codex e Claude ao abrir o assistente (com assinatura live)
   useEffect(() => {
     if (!open) return
     let cancelled = false
+    const formatAgy = (ag: { connected?: boolean; authenticated?: boolean } | null) => {
+      const ready = Boolean(ag && ag.connected && ag.authenticated !== false)
+      return {
+        antigravityReady: ready,
+        antigravityNote: ready
+          ? 'Conectado e operacional para análise, direção, QC visual e edição.'
+          : 'Conecte sua conta Google/Antigravity nas Configurações do Atlas.',
+      }
+    }
+    const formatCodex = (cx: { connected?: boolean; authenticated?: boolean } | null) => {
+      const ready = Boolean(cx && cx.connected && cx.authenticated !== false)
+      return {
+        codexReady: ready,
+        codexNote: ready
+          ? 'Conectado no Atlas e disponível para direção de edição.'
+          : 'Não conectado nas Configurações do Atlas.',
+      }
+    }
+    const formatClaude = (cl: {
+      connected?: boolean
+      authenticated?: boolean
+      activeModality?: string
+      cliInstalled?: boolean
+      cliVersion?: string | null
+    } | null) => {
+      const ready = Boolean(cl && cl.connected && cl.authenticated !== false)
+      return {
+        claudeReady: ready,
+        claudeNote: ready
+          ? cl?.activeModality === 'anthropic_api'
+            ? 'Conectado via API oficial da Anthropic.'
+            : `Conectado via Claude Code CLI${cl?.cliVersion ? ` (${cl.cliVersion})` : ''}.`
+          : cl?.cliInstalled
+            ? 'Claude Code CLI instalado, aguardando login ou API Key nas Configurações.'
+            : 'Configure o Claude Code CLI ou sua Anthropic API Key nas Configurações.',
+      }
+    }
+
     void (async () => {
       try {
         const [ag, cx, cl, currentSettings] = await Promise.all([
@@ -201,9 +239,6 @@ export function StudioCreationWizardModal({
           api.settings.get().catch(() => null),
         ])
         if (cancelled) return
-        const agReady = Boolean(ag && ag.connected && ag.authenticated)
-        const cxReady = Boolean(cx && cx.connected && cx.authenticated)
-        const clReady = Boolean(cl && cl.connected && cl.authenticated)
         if (currentSettings?.defaultEditingDirectorProvider) {
           setEditingDirectorProvider(currentSettings.defaultEditingDirectorProvider)
         }
@@ -211,29 +246,53 @@ export function StudioCreationWizardModal({
           setEditingDirectorAutonomyMode(currentSettings.defaultEditingDirectorAutonomyMode)
         }
         setAgentProviders({
-          antigravityReady: agReady,
-          antigravityNote: agReady
-            ? 'Conectado e operacional para análise, direção e QC visual.'
-            : 'Conecte sua conta Google/Antigravity nas Configurações do Atlas.',
-          codexReady: cxReady,
-          codexNote: cxReady
-            ? 'Conectado no Atlas e disponível como provedor de edição opcional.'
-            : 'Não conectado nas Configurações do Atlas.',
-          claudeReady: clReady,
-          claudeNote: clReady
-            ? cl?.activeModality === 'anthropic_api'
-              ? 'Conectado via API oficial da Anthropic.'
-              : `Conectado via Claude Code CLI${cl?.cliVersion ? ` (${cl.cliVersion})` : ''}.`
-            : cl?.cliInstalled
-              ? 'Claude Code CLI instalado, aguardando login ou API Key nas Configurações.'
-              : 'Configure o Claude Code CLI ou sua Anthropic API Key nas Configurações.',
+          ...formatAgy(ag),
+          ...formatCodex(cx),
+          ...formatClaude(cl),
         })
+        if (ag?.authState === 'initializing' && api.antigravity?.healthCheck) {
+          void api.antigravity
+            .healthCheck()
+            .then((fresh) => {
+              if (!cancelled && fresh) setAgentProviders((prev) => ({ ...prev, ...formatAgy(fresh) }))
+            })
+            .catch(() => undefined)
+        }
+        if (cx?.authState === 'initializing' && api.codex?.healthCheck) {
+          void api.codex
+            .healthCheck()
+            .then((fresh) => {
+              if (!cancelled && fresh) setAgentProviders((prev) => ({ ...prev, ...formatCodex(fresh) }))
+            })
+            .catch(() => undefined)
+        }
+        if (cl?.authState === 'initializing' && api.claude?.healthCheck) {
+          void api.claude
+            .healthCheck()
+            .then((fresh) => {
+              if (!cancelled && fresh) setAgentProviders((prev) => ({ ...prev, ...formatClaude(fresh) }))
+            })
+            .catch(() => undefined)
+        }
       } catch {
         /* fallback silencioso */
       }
     })()
+
+    const offAgy = api.antigravity?.onAuthStateChanged?.((fresh) => {
+      setAgentProviders((prev) => ({ ...prev, ...formatAgy(fresh) }))
+    })
+    const offCodex = api.codex?.onAuthStateChanged?.((fresh) => {
+      setAgentProviders((prev) => ({ ...prev, ...formatCodex(fresh) }))
+    })
+    const offClaude = api.claude?.onAuthStateChanged?.((fresh) => {
+      setAgentProviders((prev) => ({ ...prev, ...formatClaude(fresh) }))
+    })
     return () => {
       cancelled = true
+      offAgy?.()
+      offCodex?.()
+      offClaude?.()
     }
   }, [open, api])
 
@@ -1165,9 +1224,9 @@ export function StudioCreationWizardModal({
             }> = [
               {
                 id: 'claude',
-                title: 'Claude (Preferencial)',
+                title: 'Claude (Anthropic)',
                 badge: agentProviders.claudeReady ? 'Conectado' : 'Offline',
-                tone: agentProviders.claudeReady ? 'success' : 'warning',
+                tone: agentProviders.claudeReady ? 'success' : 'neutral',
                 note: agentProviders.claudeNote,
               },
               {
@@ -1275,16 +1334,45 @@ export function StudioCreationWizardModal({
                         momento. O Atlas não troca o provedor silenciosamente.
                       </span>
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onClose()
-                        navigate('/configuracoes?secao=ia')
-                      }}
-                      className="shrink-0 font-semibold underline hover:opacity-90"
-                    >
-                      Configurar IA
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {agentProviders.antigravityReady && editingDirectorProvider !== 'antigravity' ? (
+                        <button
+                          type="button"
+                          onClick={() => setEditingDirectorProvider('antigravity')}
+                          className="rounded border border-warning/40 bg-warning/15 px-2 py-0.5 text-[11px] font-semibold hover:bg-warning/25"
+                        >
+                          Usar Antigravity
+                        </button>
+                      ) : null}
+                      {agentProviders.codexReady && editingDirectorProvider !== 'codex' ? (
+                        <button
+                          type="button"
+                          onClick={() => setEditingDirectorProvider('codex')}
+                          className="rounded border border-warning/40 bg-warning/15 px-2 py-0.5 text-[11px] font-semibold hover:bg-warning/25"
+                        >
+                          Usar Codex
+                        </button>
+                      ) : null}
+                      {agentProviders.claudeReady && editingDirectorProvider !== 'claude' ? (
+                        <button
+                          type="button"
+                          onClick={() => setEditingDirectorProvider('claude')}
+                          className="rounded border border-warning/40 bg-warning/15 px-2 py-0.5 text-[11px] font-semibold hover:bg-warning/25"
+                        >
+                          Usar Claude
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose()
+                          navigate('/configuracoes?secao=ia')
+                        }}
+                        className="shrink-0 font-semibold underline hover:opacity-90"
+                      >
+                        Configurar IA
+                      </button>
+                    </div>
                   </div>
                 ) : null}
               </div>
@@ -1915,7 +2003,7 @@ export function StudioCreationWizardModal({
                   <input
                     type="checkbox"
                     data-testid={`creative-freedom-${item.key}`}
-                    checked={creativeFreedom[item.key]}
+                    checked={Boolean(creativeFreedom[item.key])}
                     onChange={(e) =>
                       setCreativeFreedom((prev) => ({ ...prev, [item.key]: e.target.checked }))
                     }

@@ -15,13 +15,9 @@ import {
 } from 'lucide-react'
 import type { AgentModelSnapshot } from '@shared/agents/types'
 import {
-  EDITING_DIRECTOR_AUTONOMY_LABELS,
-  EDITING_DIRECTOR_PROVIDER_LABELS,
   sanitizeClaudeDiagnosticText,
   type ClaudeIntegrationMode,
   type ClaudeProviderStatus,
-  type EditingDirectorAutonomyMode,
-  type EditingDirectorProvider,
 } from '@shared/agents/claude'
 import { toUserFacingError } from '@shared/userFacingError'
 import type { AppSettings } from '@shared/types'
@@ -319,26 +315,6 @@ export function ClaudeSettingsCard({
     }
   }
 
-  async function handleDefaultDirectorChange(provider: EditingDirectorProvider) {
-    try {
-      const saved = await api.settings.update({ defaultEditingDirectorProvider: provider })
-      onSettingsChange(saved)
-      push(`Diretor de edição padrão definido para ${EDITING_DIRECTOR_PROVIDER_LABELS[provider]}.`, 'success')
-    } catch (error) {
-      pushError(error, 'Não foi possível atualizar o diretor de edição padrão.')
-    }
-  }
-
-  async function handleDefaultAutonomyChange(mode: EditingDirectorAutonomyMode) {
-    try {
-      const saved = await api.settings.update({ defaultEditingDirectorAutonomyMode: mode })
-      onSettingsChange(saved)
-      push(`Autonomia padrão de direção atualizada para ${EDITING_DIRECTOR_AUTONOMY_LABELS[mode]}.`, 'success')
-    } catch (error) {
-      pushError(error, 'Não foi possível atualizar a autonomia padrão de edição.')
-    }
-  }
-
   const effortLabels = status?.reasoningEfforts.map((item) => item.id).join(', ') || '—'
   const usageLimitsSummary = (() => {
     if (!status) return '—'
@@ -599,55 +575,6 @@ export function ClaudeSettingsCard({
           <p className="text-xs leading-relaxed text-muted">
             {status?.agentSdk.complianceNote ||
               'Conforme termos oficiais da Anthropic: (A) assinaturas Claude Pro/Max aplicam-se apenas ao Claude Code CLI original executado localmente; (B) integrações embarcadas via API ou Claude Agent SDK exigem API Key oficial; (C) provedores cloud oficiais (Bedrock/Vertex/Foundry) usam credenciais próprias.'}
-          </p>
-        </div>
-
-        {/* Padrão de Direção de Edição por produção */}
-        <div className="rounded-xl border border-border-soft bg-elevated/40 p-3.5 space-y-3">
-          <div className="text-xs font-semibold text-text">
-            Direção de Edição e Pós-Produção (padrão para novas produções)
-          </div>
-          <Row
-            label="Diretor padrão"
-            control={
-              <Select
-                data-testid="default-editing-director-provider-select"
-                value={settings.defaultEditingDirectorProvider}
-                onChange={(event) =>
-                  void handleDefaultDirectorChange(event.target.value as EditingDirectorProvider)
-                }
-                options={(
-                  ['claude', 'codex', 'antigravity', 'manual'] as EditingDirectorProvider[]
-                ).map((provider) => ({
-                  value: provider,
-                  label: EDITING_DIRECTOR_PROVIDER_LABELS[provider],
-                }))}
-              />
-            }
-          />
-          <Row
-            label="Autonomia criativa"
-            control={
-              <Select
-                data-testid="default-editing-director-autonomy-select"
-                value={settings.defaultEditingDirectorAutonomyMode}
-                onChange={(event) =>
-                  void handleDefaultAutonomyChange(event.target.value as EditingDirectorAutonomyMode)
-                }
-                options={(
-                  ['manual', 'assisted', 'autonomous_direction', 'full_creative_director'] as EditingDirectorAutonomyMode[]
-                ).map((mode) => ({
-                  value: mode,
-                  label: EDITING_DIRECTOR_AUTONOMY_LABELS[mode],
-                }))}
-              />
-            }
-          />
-          <p className="text-xs leading-relaxed text-muted">
-            O provedor de edição é independente do provedor de planejamento. Se o diretor escolhido estiver
-            indisponível, o Atlas avisa claramente e nunca troca o provedor silenciosamente. Valores{' '}
-            <span className="font-mono">total_cost_usd</span> reportados pelo CLI são estimativas técnicas e não
-            representam cobrança financeira avulsa em assinaturas Claude Pro/Max.
           </p>
         </div>
       </div>
