@@ -1,5 +1,15 @@
 # ATLAS-STATUS — Clipe com IA
 
+## Open Creative Engine — Fase 1 (Auditoria da Edição Atual) · 3 de dezembro de 2026
+
+Concluída a **Fase 1** do **Atlas Studio — Open Creative Engine** (auditoria forense da edição atual + motor executável de diagnóstico de repetição), documentada em [docs/OPEN_CREATIVE_ENGINE_PHASE1_AUDIT_2026-12-03.md](docs/OPEN_CREATIVE_ENGINE_PHASE1_AUDIT_2026-12-03.md):
+
+- **Causas reais da repetição diagnosticadas no código-fonte (`src/shared/creativeEngine/types.ts`, `src/shared/creativeEngine/editingAudit.ts`):**
+  - Mapeadas as 9 causas raízes (prompts prescritivos com receita fixa de 5 Pilares e piso de `18–48` ops; 14 ops JSON fechadas sem Toolkit dinâmico nem MCP de pós-produção; recorte fixo `slice(0,5)` de templates AtlasMotion e 5 slots HyperFrames estáticos; ciclos determinísticos módulo `idx % N` e splits em 52%; ausência de Memória Cinematográfica de timelines anteriores; edição às cegas sem frames/signalstats/blurdetect; subaproveitamento de `acousticEngine.ts`; ausência de laboratório de montagem A/B e ciclo de refinamento; gargalo de exportação que achata transições e ignora cor paramétrica).
+  - Contrato aditivo em `EditorClip` (`colorGrade` paramétrico e `creativeMeta` editável preservados em `normalizeTimeline`) sem quebrar nenhuma produção legada.
+  - Evidência empírica em `editingAudit.test.ts` sobre 3 músicas de estilos opostos (Gospel intimista, Show intenso, Narrativo folk): o motor atual gera sobreposição de efeitos `>= 90%`, transições `>= 90%` e `diversityIndex <= 30/100`, com viés de prompt `>= 80/100`.
+- **Auditoria de ambiente e licenças:** `ffmpeg-static 6.1.1` (GPLv3 como processo filho, sem `ffprobe`), `gsap`/`pixi.js`/`gl-transitions`/`animejs`/`lottie-react`/`@tsparticles` já no runtime; HyperFrames `0.10.10` (Apache-2.0, zero Remotion) pronto para renderer sandbox; `Essentia` (AGPLv3) e `Remotion` descartados; libs Python opcionais (`cv2`/`scenedetect`/`librosa`/`moviepy`/`opentimelineio`) ausentes no host e modeladas sem bloquear o instalador Windows.
+
 ## Base local canônica · 2 de dezembro de 2026
 
 Desenvolvimento em **`C:\Projetos\AtlasStudio-dev`**, branch **`codex/desenvolvimento-local`**. O checkout tem banco de objetos e dependências próprios. `git rev-parse HEAD` identifica a revisão atual. [Instruções para editores e agentes](AGENTS.md)

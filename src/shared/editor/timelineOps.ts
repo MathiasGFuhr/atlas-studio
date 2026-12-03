@@ -1770,6 +1770,8 @@ export function normalizeTimeline(raw: unknown, fallbackAspect: EditorAspect = '
       fadeIn: clamp(asNumber(item.fadeIn, 0), 0, Math.max(0, outPoint - inPoint)),
       fadeOut: clamp(asNumber(item.fadeOut, 0), 0, Math.max(0, outPoint - inPoint)),
       effects,
+      ...(item.colorGrade && typeof item.colorGrade === 'object' ? { colorGrade: item.colorGrade } : {}),
+      ...(item.creativeMeta && typeof item.creativeMeta === 'object' ? { creativeMeta: item.creativeMeta } : {}),
       animation: normalizeClipAnimation(item.animation),
       ...(transitionOut ? { transitionOut } : {}),
       role,

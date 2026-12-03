@@ -114,6 +114,40 @@ export type EditorClipEffect = {
   intensity: number
 }
 
+/** Correção de cor paramétrica editável por clipe (compilada nativamente para FFmpeg e preview). */
+export type EditorClipColorGrade = {
+  /** Exposição em stops (-1.5..+1.5). */
+  exposure?: number
+  /** Contraste multiplicativo (0.5..1.8). */
+  contrast?: number
+  /** Saturação multiplicativa (0..2.2). */
+  saturation?: number
+  /** Temperatura de cor em Kelvin (3200..9500; 6500 = neutro). */
+  temperature?: number
+  /** Brilho aditivo (-0.4..+0.4). */
+  brightness?: number
+  /** Gamma geral (0.5..1.8). */
+  gamma?: number
+  /** Balanço de sombras (R/G/B em -0.3..+0.3). */
+  shadows?: { r: number; g: number; b: number }
+  /** Balanço de altas luzes (R/G/B em -0.3..+0.3). */
+  highlights?: { r: number; g: number; b: number }
+  /** Caminho local autorizado de LUT `.cube` (opcional). */
+  lutPath?: string | null
+  /** Nome artístico do tratamento fotográfico criado pelo Diretor. */
+  lookName?: string | null
+}
+
+/** Referência editável a composição gerada no Creative Code Lab ou HyperFrames. */
+export type EditorClipCreativeMeta = {
+  origin: 'native' | 'stock_licensed' | 'flow_expansion' | 'comfy_expansion' | 'creative_code_lab' | 'hyperframes'
+  recipeId?: string | null
+  sourceProjectDir?: string | null
+  parameters?: Record<string, string | number | boolean> | null
+  provenanceId?: string | null
+  hasAlpha?: boolean
+}
+
 /** Animações CapCut-like: entrada / saída / combinação. */
 export type EditorClipAnimation = {
   inId: string | null
@@ -165,6 +199,10 @@ export type EditorClip = {
   fadeOut: number
   /** Efeitos visuais aplicados neste clipe de mídia. */
   effects: EditorClipEffect[]
+  /** Correção de cor paramétrica não-destrutiva (Open Creative Engine). */
+  colorGrade?: EditorClipColorGrade | null
+  /** Metadados de proveniência e editabilidade de composições/mídias criativas. */
+  creativeMeta?: EditorClipCreativeMeta | null
   /** Animações de entrada/saída/combinação (vídeo/imagem/texto). */
   animation: EditorClipAnimation
   /** Transição de saída entre este clipe e o próximo na faixa. */
