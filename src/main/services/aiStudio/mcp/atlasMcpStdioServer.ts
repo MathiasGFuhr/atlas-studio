@@ -4,6 +4,7 @@ import {
   defaultCreativeToolkitService,
   type CreativeMcpExtensionProvider,
 } from '../../creativeEngine/CreativeToolkitService'
+import { createCreativeRuntimeMcpExtension } from '../../creativeRuntime/CreativeRuntimeMcpExtension'
 
 export interface JsonRpcRequest {
   jsonrpc: '2.0'
@@ -44,7 +45,10 @@ export class AtlasMcpStdioServer {
       onAuditEvent?: (event: McpAuditEvent) => void
     },
   ) {
-    this.extensions = hooks?.extensions ?? [defaultCreativeToolkitService.createMcpExtension()]
+    this.extensions = hooks?.extensions ?? [
+      defaultCreativeToolkitService.createMcpExtension(),
+      createCreativeRuntimeMcpExtension(),
+    ]
   }
 
   listAllDescriptors() {

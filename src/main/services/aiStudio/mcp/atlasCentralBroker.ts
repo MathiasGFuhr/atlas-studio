@@ -22,6 +22,7 @@ import {
   defaultCreativeToolkitService,
   type CreativeMcpExtensionProvider,
 } from '../../creativeEngine/CreativeToolkitService'
+import { createCreativeRuntimeMcpExtension } from '../../creativeRuntime/CreativeRuntimeMcpExtension'
 
 export interface BrokerSessionGrant {
   token: string
@@ -306,7 +307,10 @@ export async function startAtlasCentralBroker(
           authVerified: true,
         }
 
-        const activeExtensions = opts.extensions ?? [defaultCreativeToolkitService.createMcpExtension()]
+        const activeExtensions = opts.extensions ?? [
+          defaultCreativeToolkitService.createMcpExtension(),
+          createCreativeRuntimeMcpExtension(),
+        ]
         const allDescriptors = [
           ...executor.listDescriptors(),
           ...activeExtensions.flatMap((ext) => ext.listDescriptors()),
