@@ -88,7 +88,7 @@ export interface ClaudeServiceDeps {
     binaryPath: string,
     args: string[],
     timeoutMs: number,
-    opts?: { stripAnthropicApiKey?: boolean; cwd?: string },
+    opts?: { stripAnthropicApiKey?: boolean; cwd?: string; inputStdin?: string },
   ) => Promise<ClaudeCliProbeResult>
   spawnLogin?: (binaryPath: string) => ChildProcess
   fetchImpl?: typeof fetch
@@ -1542,7 +1542,10 @@ export class ClaudeService {
         throw new Error('Executável do Claude Code CLI não encontrado nesta máquina.')
       }
 
-      const args = ['-p', promptText, '--output-format', 'json']
+      const useStdin = promptText.length > 4000
+      const args = useStdin
+        ? ['-p', '--output-format', 'json']
+        : ['-p', promptText, '--output-format', 'json']
       if (requestedModel) {
         args.push('--model', requestedModel)
       }
@@ -1550,6 +1553,7 @@ export class ClaudeService {
       const res = await this.execCli(binaryPath, args, timeoutMs, {
         stripAnthropicApiKey: true,
         cwd: resolveSafeProbeCwd(this.readCurrentEnv()),
+        ...(useStdin ? { inputStdin: promptText } : {}),
       })
 
       if (res.timedOut) {
@@ -1703,7 +1707,7 @@ export class ClaudeService {
     binaryPath: string,
     args: string[],
     timeoutMs: number,
-    opts?: { stripAnthropicApiKey?: boolean; cwd?: string },
+    opts?: { stripAnthropicApiKey?: boolean; cwd?: string; inputStdin?: string },
   ): Promise<ClaudeCliProbeResult> {
     if (this.deps.runCli) {
       return this.deps.runCli(binaryPath, args, timeoutMs, opts)
@@ -1718,6 +1722,7 @@ export class ClaudeService {
           stripAnthropicApiKey: Boolean(opts?.stripAnthropicApiKey),
           binaryPath,
         }),
+        ...(opts?.inputStdin !== undefined ? { inputStdin: opts.inputStdin } : {}),
         timeoutMs,
         category: 'claude',
         label: `Claude CLI (${args[0] ?? 'probe'})`,

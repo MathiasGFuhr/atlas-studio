@@ -138,7 +138,7 @@ export function CreativeToolkitCard() {
         </div>
         <Button
           variant="secondary"
-          size="sm"
+          className="px-3 py-1.5 text-xs"
           icon={<RefreshCw className={cn('h-3.5 w-3.5', refreshing && 'animate-spin')} />}
           onClick={() => void loadSnapshot(true)}
           disabled={refreshing || loading}
@@ -282,7 +282,7 @@ export function CreativeToolkitCard() {
                       {canPrepare && (
                         <Button
                           variant="secondary"
-                          size="sm"
+                          className="px-2.5 py-1 text-xs"
                           icon={<Download className="h-3 w-3" />}
                           disabled={Boolean(preparingId)}
                           onClick={() => void handlePrepare(res)}

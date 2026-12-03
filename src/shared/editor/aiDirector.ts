@@ -1822,6 +1822,21 @@ export function applyEditorAiDirectorPlan(
       }
 
       case 'add_text_overlay': {
+        // Evita sobreposição duplicada de títulos de abertura já existentes na faixa de Títulos
+        if (op.start < 8) {
+          const opEnd = op.start + (op.duration ?? 3.5)
+          const overlappingOpeningIds = next.clips
+            .filter((c) => {
+              if (!isTextClip(c) || c.locked) return false
+              const tr = next.tracks.find((t) => t.id === c.trackId)
+              if (!tr || tr.locked || /legenda|caption/i.test(tr.name)) return false
+              return c.start < opEnd && clipEnd(c) > op.start
+            })
+            .map((c) => c.id)
+          if (overlappingOpeningIds.length > 0) {
+            next = deleteClips(next, overlappingOpeningIds, false)
+          }
+        }
         if (isAtlasMotionTemplateId(op.templateId)) {
           const inserted = insertMotionTextClip(next, op.templateId, {
             start: op.start,
@@ -1902,12 +1917,24 @@ export function applyEditorAiDirectorPlan(
       }
 
       case 'add_opening_title': {
+        const startAt = op.start ?? 0.4
+        const targetDur = clamp(op.duration ?? 4.0, 1.5, 9)
+        const overlappingOpeningIds = next.clips
+          .filter((c) => {
+            if (!isTextClip(c) || c.locked) return false
+            const tr = next.tracks.find((t) => t.id === c.trackId)
+            if (!tr || tr.locked || /legenda|caption/i.test(tr.name)) return false
+            return c.start < startAt + targetDur && clipEnd(c) > startAt
+          })
+          .map((c) => c.id)
+        if (overlappingOpeningIds.length > 0) {
+          next = deleteClips(next, overlappingOpeningIds, false)
+        }
         const templateId = op.templateId && isAtlasMotionTemplateId(op.templateId)
           ? op.templateId
           : 'title-cinematic'
-        const targetDur = clamp(op.duration ?? 4.0, 1.5, 9)
         const inserted = insertTextClip(next, templateId, {
-          start: op.start ?? 0.4,
+          start: startAt,
           duration: targetDur,
           exactStart: true,
           title: op.title,

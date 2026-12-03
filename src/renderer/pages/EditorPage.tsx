@@ -600,9 +600,19 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
   const handleApplyAiTimeline = useCallback(
     (nextTimeline: EditorTimeline, summary: string) => {
       commit(nextTimeline, `ai-director:${Date.now()}`)
+      // Recarrega a biblioteca de assets caso o Open Creative Engine tenha criado composições
+      // (Code Lab alpha, Depth 2.5D parallax, stock licenciado ou takes corrigidos).
+      void api.editor
+        .get(project.id)
+        .then((fresh) => {
+          if (mountedRef.current && fresh?.assets) {
+            setAssets(fresh.assets)
+          }
+        })
+        .catch(() => undefined)
       push(summary || 'Edição do Diretor IA aplicada na timeline (Ctrl+Z para desfazer).', 'success')
     },
-    [commit, push],
+    [api.editor, commit, project.id, push],
   )
 
   const reportErrors = useCallback(

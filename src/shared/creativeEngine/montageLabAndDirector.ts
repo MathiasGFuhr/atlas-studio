@@ -25,6 +25,7 @@ import type {
 } from './cinematicMemory'
 import { extractTimelineStructuralSignature } from './editingAudit'
 import type {
+  ClipVisualAnalysisMetrics,
   ProviderAdaptiveMediaPackage,
   RichMusicalEditingMap,
   TimelineVisualContinuityReport,
@@ -146,7 +147,27 @@ export function buildOpenCreativeDirectorPrompt(input: {
   toolkitSnapshot: CreativeToolkitSnapshot
   userInstruction?: string
   timeline: EditorTimeline
+  remediationNotes?: string[]
 }): string {
+  const trackById = new Map(input.timeline.tracks.map((t) => [t.id, t]))
+  const editableClips = input.timeline.clips
+    .filter((c) => c.role === 'media' && !isPlaceholderClip(c) && trackById.get(c.trackId)?.kind === 'video')
+    .sort((a, b) => a.start - b.start)
+    .slice(0, 36)
+    .map((c) => ({
+      clipId: c.id,
+      sceneId: c.aiSlot?.sceneId ?? null,
+      sceneKind: c.aiSlot?.sceneKind ?? (trackById.get(c.trackId)?.name?.match(/b-?roll/i) ? 'broll' : 'vocal'),
+      start: round2(c.start),
+      end: round2(clipEnd(c)),
+      duration: round2(clipDuration(c)),
+      slotStatus: c.aiSlot?.slotStatus ?? null,
+      locked: Boolean(c.locked),
+      section: c.aiSlot?.musicalSection ?? null,
+      intensity: c.aiSlot?.emotionalIntensity ?? null,
+      qcNote: c.aiSlot?.qcNote ?? null,
+    }))
+
   const payload = {
     project: input.projectName,
     provider: input.provider,
@@ -179,12 +200,28 @@ export function buildOpenCreativeDirectorPrompt(input: {
       alerts: input.memoryDiagnosis.repetitionAlerts.map((a) => a.recommendation),
     },
     ...buildCompactToolkitSummaryForDirector(input.toolkitSnapshot),
+    ...(input.remediationNotes?.length ? { autonomousRemediationApplied: input.remediationNotes } : {}),
     timelineSummary: {
       durationSec: round2(mediaTimelineDuration(input.timeline)),
       aspect: input.timeline.aspect,
       fps: input.timeline.fps,
-      visualClipsCount: input.timeline.clips.filter((c) => c.role === 'media' && !isPlaceholderClip(c)).length,
+      visualClipsCount: editableClips.length,
     },
+    editableClips,
+    supportedOperationsReference: [
+      'set_transition: { type, clipId, transitionId: "film-dissolve"|"bokeh-dissolve"|"fade"|"defocus"|"cross-zoom"|"flash-fade"|null, duration?, reason }',
+      'set_fades: { type, clipId, fadeIn?, fadeOut?, reason }',
+      'set_clip_animation: { type, clipId, kind: "in"|"out"|"combo", animationId: "in-fade"|"in-blur"|"in-zoom-out"|"combo-pulse"|"combo-float"|null, inDuration?, outDuration?, reason }',
+      'set_clip_effect: { type, clipId, effectId, intensity?, remove?, reason }',
+      'set_global_effect: { type, effectId, intensity?, remove?, reason }',
+      'add_effect_span: { type, effectId, start, duration, intensity?, reason }',
+      'set_clip_visual: { type, clipId, fit?: "cover"|"contain", scale?, opacity?, reason }',
+      'split_and_punch_clip: { type, clipId, splitAtSec, rightScale?, leftTransitionId?, transitionDuration?, reason }',
+      'add_motion_title: { type, templateId, title, subtitle?, start, duration?, reason }',
+      'add_text_overlay: { type, templateId: "title-cinematic"|"title-chapter"|"title-quote"|"title-split"|"lower-third"|"outro-credits", title, subtitle?, start, duration?, reason }',
+      'update_text_clip: { type, clipId, title?, subtitle?, reason }',
+      'add_opening_title: { type, title, subtitle?, start?, duration?, templateId?, reason }',
+    ],
   }
 
   return [
@@ -197,7 +234,7 @@ export function buildOpenCreativeDirectorPrompt(input: {
     '3. Nunca altere o áudio master, nunca sobrescreva clipes bloqueados/editados manualmente e proteja 100% da sincronia labial em cenas vocais.',
     '4. Use métricas visuais reais (`media_intelligence`) para corrigir saltos de exposição/cor e evitar quadros congelados ou repetição visual.',
     '5. Combine livremente os recursos disponíveis em `creative_toolkit` (cor paramétrica, stock footage licenciado, Creative Code Lab, HyperFrames alpha, expansão Flow/ComfyUI) apenas quando houver intenção artística real.',
-    '6. Devolva apenas JSON válido contendo `summary`, `editorialNotes` e `operations`.',
+    '6. Use exclusivamente `clipId`s reais presentes em `editableClips` e devolva apenas JSON válido contendo `{ "summary": "...", "editorialNotes": ["..."], "operations": [...] }`.',
     input.userInstruction?.trim() ? `\nORIENTAÇÃO ADICIONAL DO USUÁRIO: ${input.userInstruction.trim()}` : '',
     '',
     'CONTEXTO COMPLETO DA PRODUÇÃO:',
@@ -219,6 +256,7 @@ export function compileOriginalDirectionToTimeline(input: {
   continuity: TimelineVisualContinuityReport
   memoryDiagnosis: ArtistRepetitionDiagnosis
   variantKind: MontageVariantCandidate['approachKind']
+  clipMetrics?: readonly ClipVisualAnalysisMetrics[]
   customCompositionAsset?: { assetId: string; durationSec: number; startSec: number; hasAlpha: boolean; recipeId: string; sourceProjectDir: string } | null
   stockInsertAsset?: { assetId: string; durationSec: number; startSec: number; provenanceId: string; colorGrade?: EditorClipColorGrade } | null
 }): { timeline: EditorTimeline; decisions: string[] } {
@@ -245,11 +283,33 @@ export function compileOriginalDirectionToTimeline(input: {
     .filter((c) => c.role === 'media' && !isPlaceholderClip(c) && videoTrackIds.has(c.trackId) && !isProtectedClip(c, next))
     .sort((a, b) => a.start - b.start)
 
-  // Mapa de compensação automática de salto de exposição detectado pela Media Intelligence
+  // Mapa de compensação automática bidirecional de exposição detectado pela Media Intelligence
   const exposureFixByAsset = new Map<string, number>()
+  const lumaByAsset = new Map<string, number>()
+  for (const m of input.clipMetrics ?? []) {
+    if (typeof m.meanLuma === 'number' && Number.isFinite(m.meanLuma)) {
+      lumaByAsset.set(m.assetId, m.meanLuma)
+    }
+  }
+  const lumaValues = Array.from(lumaByAsset.values())
+  const targetLuma =
+    lumaValues.length > 0 ? lumaValues.reduce((s, v) => s + v, 0) / lumaValues.length : 82
+
+  for (const [assetId, luma] of lumaByAsset.entries()) {
+    const delta = targetLuma - luma
+    if (Math.abs(delta) >= 14) {
+      exposureFixByAsset.set(assetId, round2(clamp(delta / 85, -0.32, 0.36)))
+    }
+  }
   for (const issue of input.continuity.issues) {
-    if (issue.kind === 'exposure_jump') {
-      exposureFixByAsset.set(issue.toAssetId, 0.14)
+    if (issue.kind === 'exposure_jump' && !exposureFixByAsset.has(issue.toAssetId)) {
+      const fromLuma = lumaByAsset.get(issue.fromAssetId)
+      const toLuma = lumaByAsset.get(issue.toAssetId)
+      if (fromLuma != null && toLuma != null) {
+        exposureFixByAsset.set(issue.toAssetId, round2(clamp((fromLuma - toLuma) / 95, -0.3, 0.34)))
+      } else {
+        exposureFixByAsset.set(issue.toAssetId, 0.14)
+      }
     }
   }
 
@@ -336,7 +396,7 @@ export function compileOriginalDirectionToTimeline(input: {
     let appliedTransCount = 0
     for (const broll of brolls) {
       const dur = clipDuration(broll)
-      if (dur < 2.0) continue
+      if (dur < 2.0 || broll.transitionOut) continue
       const inBridge = Boolean(bridgeSec && broll.start >= bridgeSec.startSec && broll.start < bridgeSec.endSec)
       const inClimax = Boolean(climaxSec && broll.start >= climaxSec.startSec && broll.start < climaxSec.endSec)
       // Aplica transição apenas em momentos dramaticamente motivados (virada de ponte/clímax), nunca em 100% dos B-rolls
@@ -642,6 +702,59 @@ export function evaluateProfessionalQcScorecard(input: {
       autoFixable: true,
       clipId: uv.id,
     })
+  }
+
+  // 1b. Cobertura visual contínua (sem lacunas pretas involuntárias), cenas provisórias estáticas e pendências QC
+  const assetById = new Map(input.assets.map((a) => [a.id, a]))
+  const visibleVideoTrackIds = new Set(
+    input.timeline.tracks.filter((t) => t.kind === 'video' && !t.hidden).map((t) => t.id),
+  )
+  const visualClipsSorted = input.timeline.clips
+    .filter((c) => c.role === 'media' && !isPlaceholderClip(c) && visibleVideoTrackIds.has(c.trackId))
+    .sort((a, b) => a.start - b.start)
+
+  if (visualClipsSorted.length >= 2) {
+    let coveredEnd = clipEnd(visualClipsSorted[0]!)
+    for (let i = 1; i < visualClipsSorted.length; i += 1) {
+      const clip = visualClipsSorted[i]!
+      if (clip.start > coveredEnd + 0.12) {
+        defects.push({
+          code: 'QC_TIMELINE_VISUAL_GAPS',
+          severity: 'error',
+          criterion: 'technicalIntegrity',
+          message: `Lacuna visual descoberta entre ${round2(coveredEnd)}s e ${round2(clip.start)}s (${round2(clip.start - coveredEnd)}s).`,
+          autoFixable: true,
+        })
+      }
+      coveredEnd = Math.max(coveredEnd, clipEnd(clip))
+    }
+  }
+
+  for (const clip of visualClipsSorted) {
+    const asset = assetById.get(clip.assetId)
+    if (
+      asset?.kind === 'image' &&
+      (clip.aiSlot?.slotStatus === 'provisional' || clip.aiSlot?.mediaOrigin === 'frame_provisional')
+    ) {
+      defects.push({
+        code: 'QC_PROVISIONAL_STATIC_FRAMES',
+        severity: 'warning',
+        criterion: 'footageQuality',
+        message: `Cena ${clip.aiSlot?.sceneId ?? clip.id} ainda utiliza imagem estática provisória sem movimento.`,
+        autoFixable: true,
+        clipId: clip.id,
+      })
+    }
+    if (clip.aiSlot?.slotStatus === 'needs_correction') {
+      defects.push({
+        code: 'QC_NEEDS_CORRECTION_CLIPS',
+        severity: 'warning',
+        criterion: 'artistIdentity',
+        message: `Cena ${clip.aiSlot.sceneId} marcada para correção (${clip.aiSlot.qcNote ?? 'QC'}).`,
+        autoFixable: true,
+        clipId: clip.id,
+      })
+    }
   }
 
   // 2. Excesso de efeitos em obra intimista

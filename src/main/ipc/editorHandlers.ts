@@ -439,15 +439,25 @@ export function registerEditorHandlers(
     const ext = format === 'mov-alpha' ? 'mov' : 'mp4'
     const suffix = format === 'mov-alpha' ? ' - alpha' : videoOnly ? ' - video' : ''
     const fileName = `${safeFileName(project.name)}${suffix}.${ext}`
-    const result = await dialog.showSaveDialog(win ?? undefined!, {
-      title: format === 'mov-alpha' ? 'Exportar vídeo transparente (MOV ProRes 4444)' : 'Exportar vídeo',
-      defaultPath: defaultDir ? path.join(defaultDir, fileName) : fileName,
-      filters:
-        format === 'mov-alpha'
-          ? [{ name: 'QuickTime MOV Transparente (ProRes 4444)', extensions: ['mov'] }]
-          : [{ name: 'MP4 H.264', extensions: ['mp4'] }],
-    })
-    if (result.canceled || !result.filePath) return null
+    const explicitOutputPath =
+      typeof request?.outputPath === 'string' && request.outputPath.trim().length > 0
+        ? path.resolve(request.outputPath.trim())
+        : null
+    let targetFilePath = explicitOutputPath
+    if (targetFilePath) {
+      fs.mkdirSync(path.dirname(targetFilePath), { recursive: true })
+    } else {
+      const result = await dialog.showSaveDialog(win ?? undefined!, {
+        title: format === 'mov-alpha' ? 'Exportar vídeo transparente (MOV ProRes 4444)' : 'Exportar vídeo',
+        defaultPath: defaultDir ? path.join(defaultDir, fileName) : fileName,
+        filters:
+          format === 'mov-alpha'
+            ? [{ name: 'QuickTime MOV Transparente (ProRes 4444)', extensions: ['mov'] }]
+            : [{ name: 'MP4 H.264', extensions: ['mp4'] }],
+      })
+      if (result.canceled || !result.filePath) return null
+      targetFilePath = result.filePath
+    }
 
     const send = (event: Omit<EditorExportProgress, 'projectId' | 'kind'>) => {
       if (win && !win.isDestroyed()) {
@@ -458,7 +468,7 @@ export function registerEditorHandlers(
     try {
       const outputPath = await exportEditorProject({
         projectId: project.id,
-        outputPath: result.filePath,
+        outputPath: targetFilePath,
         resolution,
         format,
         videoOnly,

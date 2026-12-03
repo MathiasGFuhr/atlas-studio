@@ -19,6 +19,7 @@ import type {
   OriginalCinematicDirectionBrief,
 } from '../../../shared/creativeEngine/cinematicMemory'
 import type {
+  ClipVisualAnalysisMetrics,
   RichMusicalEditingMap,
   TimelineVisualContinuityReport,
 } from '../../../shared/creativeEngine/mediaAndMusicIntelligence'
@@ -136,6 +137,7 @@ export class MontageLabService {
     brief: OriginalCinematicDirectionBrief
     musicalMap: RichMusicalEditingMap
     continuity: TimelineVisualContinuityReport
+    clipMetrics?: readonly ClipVisualAnalysisMetrics[]
     memoryDiagnosis: ArtistRepetitionDiagnosis
     workDir: string
     renderRealPreviews?: boolean
@@ -180,6 +182,7 @@ export class MontageLabService {
         brief: input.brief,
         musicalMap: input.musicalMap,
         continuity: input.continuity,
+        clipMetrics: input.clipMetrics,
         memoryDiagnosis: input.memoryDiagnosis,
         variantKind: cfg.kind,
         customCompositionAsset: cfg.kind !== 'restrained_purity' ? input.customCompositionAsset : null,

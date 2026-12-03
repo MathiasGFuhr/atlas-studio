@@ -1,3 +1,5 @@
+import fs from 'node:fs'
+import path from 'node:path'
 import {
   EDITING_DIRECTOR_PROVIDER_LABELS,
   normalizeEditingDirectorAutonomyMode,
@@ -21,6 +23,7 @@ import {
 import type { CreativeToolkitSnapshot } from '../../../shared/creativeEngine/capabilityRegistry'
 import {
   defaultOpenCreativeEngineOrchestrator,
+  type AlternativeSceneTake,
   type CreativeDirectorSessionSnapshot,
   type OpenCreativeEnginePermissions,
 } from '../creativeEngine/OpenCreativeEngineOrchestrator'
@@ -28,10 +31,13 @@ import {
   autoUpgradeImageClipsToVideos,
   type SceneUpgradeHint,
 } from '../../../shared/editor/autoVideoUpgrade'
-import type { EditorProject } from '../../../shared/editor/types'
+import { computeAiClipFingerprint } from '../../../shared/editor/progressiveEdit'
+import type { EditorClip, EditorProject } from '../../../shared/editor/types'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import { editorRepository } from '../../repositories/editorRepository'
+import { musicRepository } from '../../repositories/musicRepository'
 import { settingsRepository } from '../../repositories/settingsRepository'
+import { editorRoot, enqueueAssetProcessing } from './editorMedia'
 import type { AntigravityService } from '../antigravity/AntigravityService'
 import type { ClaudeService } from '../claude/ClaudeService'
 import type { CodexService } from '../codex/CodexService'
@@ -565,6 +571,98 @@ export class EditorAiDirectorService {
     const musicContext = buildMusicContextForEditorProject(project)
     const audioAsset = assets.find((a) => a.kind === 'audio')
 
+    // Coleta legendas sincronizadas, letra, takes alternativos em disco e referências aprovadas da banda/palco
+    let captions: Array<{ start: number; end: number; text: string }> = []
+    let lyricsSummary: string | undefined
+    const availableAlternativeTakes: AlternativeSceneTake[] = []
+    const approvedReferenceImages: string[] = []
+    let persistentWorkRootDir: string | undefined
+
+    try {
+      if (project.musicTrackId && typeof musicRepository.get === 'function') {
+        const track = musicRepository.get(project.musicTrackId)
+        if (track?.captions?.length) {
+          captions = track.captions.map((c) => ({
+            start: Number(c.start) || 0,
+            end: Number(c.end) || 0,
+            text: String(c.text ?? ''),
+          }))
+          lyricsSummary = captions
+            .map((c) => c.text.trim())
+            .filter(Boolean)
+            .slice(0, 14)
+            .join(' / ')
+        }
+      }
+    } catch {
+      /* projeto independente ou banco sem faixa musical */
+    }
+
+    try {
+      const runs = typeof aiStudioRepository.listAllRuns === 'function' ? aiStudioRepository.listAllRuns() : []
+      const linkedRun =
+        runs.find((r) => r.editorProjectId === project.id) ??
+        (project.musicProjectId ? runs.find((r) => r.projectId === project.musicProjectId) : null)
+      if (linkedRun) {
+        if (!lyricsSummary && linkedRun.officialLyrics?.trim()) {
+          lyricsSummary = linkedRun.officialLyrics.trim().slice(0, 800)
+        }
+        if (typeof aiStudioRepository.listSceneAssetsByRun === 'function') {
+          const allSceneAssets = aiStudioRepository.listSceneAssetsByRun(linkedRun.id, linkedRun.ownerUserId)
+          for (const sa of allSceneAssets) {
+            if (sa.assetRole !== 'lipsync_video' && sa.assetRole !== 'broll_video') continue
+            if (!sa.localPath || !fs.existsSync(sa.localPath)) continue
+            const perfQc = (sa.qcReport?.performanceQc ?? null) as Record<string, unknown> | null
+            const failingCodes = Array.isArray(perfQc?.failingCodes)
+              ? perfQc.failingCodes.map((c) => String(c))
+              : []
+            const subj = (perfQc?.subjectiveAiAssessment ?? null) as Record<string, unknown> | null
+            const tattooObs = String((subj?.tattooStability as Record<string, unknown> | undefined)?.observation ?? '')
+            availableAlternativeTakes.push({
+              sceneNumber: sa.sceneNumber,
+              sceneId: sa.sceneId,
+              version: sa.version,
+              filePath: sa.localPath,
+              durationSec: Number(sa.durationSec) || 5,
+              width: Number(sa.width) || 1600,
+              height: Number(sa.height) || 896,
+              fps: Number(sa.fps) || 24,
+              approvalStatus: sa.approvalStatus,
+              failingCodes,
+              qcObservation: tattooObs || undefined,
+            })
+          }
+        }
+        if (linkedRun.workspaceFolderPath) {
+          const refsGenDir = path.join(linkedRun.workspaceFolderPath, '04_Referencias', 'generated')
+          if (fs.existsSync(refsGenDir)) {
+            const preferredNames = [
+              'ref-plano-geral-palco_manual_v2.jpg',
+              'Plano Geral — Daniel de Jesus e Banda Posicionados no Cenário.jpg',
+              'ref-03-banda_manual_v5.jpg',
+              'ref-plano-geral-palco_v1.jpg',
+              'ref-cenario-persp-2_v2.jpg',
+            ]
+            for (const fname of preferredNames) {
+              const candidate = path.join(refsGenDir, fname)
+              if (fs.existsSync(candidate)) approvedReferenceImages.push(candidate)
+            }
+          }
+        }
+      }
+    } catch {
+      /* projeto independente ou tabelas AI Studio não inicializadas */
+    }
+
+    try {
+      const rootDir = editorRoot()
+      if (rootDir) {
+        persistentWorkRootDir = path.join(rootDir, project.id, 'creative-engine')
+      }
+    } catch {
+      /* fallback para diretório temporário em testes unitários sem app.getPath */
+    }
+
     const invokeAiProvider =
       providerUsed === 'manual'
         ? undefined
@@ -623,9 +721,14 @@ export class EditorAiDirectorService {
         artistName: musicContext.artistName || project.channelName || 'Atlas Studio',
         genreOrStyle: musicContext.genreOrStyle || project.name,
         estimatedBpm: musicContext.estimatedBpm ?? null,
+        lyricsSummary,
         conceptSummary: musicContext.conceptSummary ?? undefined,
         visualPalette: musicContext.visualPalette ?? undefined,
         audioMasterPath: audioAsset?.sourcePath ?? null,
+        captions,
+        availableAlternativeTakes,
+        approvedReferenceImages,
+        workRootDir: persistentWorkRootDir,
         timeline: baseTimeline,
         assets,
         provider: providerUsed,
@@ -635,7 +738,7 @@ export class EditorAiDirectorService {
         invokeAiProvider,
       })
 
-      // Importa eventuais assets gerados (Creative Code Lab / Stock) no projeto oficial do Editor
+      // Importa eventuais assets gerados (Creative Code Lab / Depth 2.5D / Stock / Takes alternativos) no projeto oficial do Editor
       const assetIdRemap = new Map<string, string>()
       for (const added of session.addedEditorAssets) {
         try {
@@ -655,6 +758,11 @@ export class EditorAiDirectorService {
               hasAudio: false,
             })
           assetIdRemap.set(added.assetId, saved.id)
+          try {
+            enqueueAssetProcessing(saved.id)
+          } catch {
+            /* ignora em testes unitários sem pipeline de mídia */
+          }
         } catch {
           /* mantém referência original se repositório estiver mockado em testes */
         }
@@ -664,9 +772,17 @@ export class EditorAiDirectorService {
         assetIdRemap.size > 0
           ? {
               ...session.finalTimeline,
-              clips: session.finalTimeline.clips.map((c) =>
-                assetIdRemap.has(c.assetId) ? { ...c, assetId: assetIdRemap.get(c.assetId)! } : c,
-              ),
+              clips: session.finalTimeline.clips.map((c) => {
+                if (!assetIdRemap.has(c.assetId)) return c
+                const remapped: EditorClip = { ...c, assetId: assetIdRemap.get(c.assetId)! }
+                if (remapped.aiSlot && !remapped.locked) {
+                  remapped.aiSlot = {
+                    ...remapped.aiSlot,
+                    aiBaselineFingerprint: computeAiClipFingerprint(remapped),
+                  }
+                }
+                return remapped
+              }),
             }
           : session.finalTimeline
 

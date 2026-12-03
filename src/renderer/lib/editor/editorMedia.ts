@@ -7,12 +7,32 @@ export const EDITOR_TEXT_DRAG_TYPE = 'application/x-atlas-editor-text'
 export const EDITOR_MOTION_PRESET_DRAG_TYPE = 'application/x-atlas-editor-motion-preset'
 
 /**
- * Preview usa o arquivo original (qualidade cheia).
- * Proxy só entra se o original sumiu — ele existe para scrub/miniaturas leves.
+ * Preview de vídeo prioriza o proxy faststart 720p (moov no início, keyframes a cada 0,5s)
+ * para abertura instantânea e scrub fluido sem tela preta; overlays WebM alpha não geram
+ * proxy H.264 e usam `asset.url` diretamente. A exportação final sempre usa `sourcePath`.
  */
 export function assetPlaybackUrl(asset: EditorAsset | undefined): string | null {
   if (!asset) return null
+  if (asset.kind === 'video') {
+    return asset.proxyUrl || asset.url || null
+  }
   return asset.url || asset.proxyUrl || null
+}
+
+/** URL alternativa (original) caso o proxy de preview falhe na decodificação. */
+export function assetFallbackPlaybackUrl(asset: EditorAsset | undefined): string | null {
+  if (!asset || asset.kind !== 'video') return null
+  if (asset.proxyUrl && asset.url && asset.url !== asset.proxyUrl) {
+    return asset.url
+  }
+  return null
+}
+
+/** Miniatura redimensionada via `atlas-media://...&w=` para não saturar o pool HTTP na abertura. */
+export function assetThumbDisplayUrl(url: string | null | undefined, width = 360): string | null {
+  if (!url) return null
+  if (!url.startsWith('atlas-media://') || /[?&]w=\d+/i.test(url)) return url
+  return `${url}${url.includes('?') ? '&' : '?'}w=${width}`
 }
 
 const MAX_WAVEFORM_CACHE = 50

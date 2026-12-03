@@ -329,11 +329,11 @@ def op_estimate_depth_and_parallax(req):
         try:
             for f in range(total_frames):
                 p = f / max(1, total_frames - 1)
-                # Movimento suave de câmera virtual em arco (ease-in-out)
-                eased = 0.5 - 0.5 * math.cos(math.pi * p)
+                # Combina movimento linear contínuo com ease-in-out para evitar quadros quase estáticos nas extremidades
+                eased = 0.45 * p + 0.55 * (0.5 - 0.5 * math.cos(math.pi * p))
                 cam_x = (eased - 0.5) * 2.0 * parallax_strength_px
                 cam_y = math.sin(math.pi * p) * (parallax_strength_px * 0.25)
-                zoom = 1.04 + 0.04 * eased  # crop leve evita bordas vazias
+                zoom = 1.04 + 0.07 * p  # micro-push contínuo evita bordas vazias e freezedetect
 
                 # Centro normalizado para zoom + deslocamento proporcional à profundidade
                 depth_centered = depth_rs - 0.45

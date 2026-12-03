@@ -39,7 +39,10 @@ import {
 } from '@shared/editor/progressiveEdit'
 import { watermarkCssPosition } from '@shared/editor/watermark'
 import type { PlaybackStore } from '../../lib/editor/playbackStore'
-import { assetPlaybackUrl } from '../../lib/editor/editorMedia'
+import {
+  assetFallbackPlaybackUrl,
+  assetPlaybackUrl,
+} from '../../lib/editor/editorMedia'
 import {
   MotionTitleLayer,
   type AuditionMotionState,
@@ -306,17 +309,22 @@ function syncMedia(
   const target = sourceTimeAt(clip, time)
   if (playing) {
     if (el.paused) {
-      if (!el.seeking && Math.abs(el.currentTime - target) > 0.05) {
+      if (el.readyState >= 2) {
+        if (!el.seeking && !entry.playPending && Math.abs(el.currentTime - target) > 0.12) {
+          el.currentTime = target
+        }
+        if (!entry.playPending) {
+          entry.playPending = true
+          void el
+            .play()
+            .catch(() => undefined)
+            .finally(() => {
+              entry.playPending = false
+            })
+        }
+      } else if (el.readyState >= 1 && !el.seeking && Math.abs(el.currentTime - target) > 0.45) {
+        // Evita abortar o buffer inicial a cada quadro (net::ERR_ABORTED) enquanto o vídeo decodifica
         el.currentTime = target
-      }
-      if (!entry.playPending && el.readyState >= 2) {
-        entry.playPending = true
-        void el
-          .play()
-          .catch(() => undefined)
-          .finally(() => {
-            entry.playPending = false
-          })
       }
     } else if (!el.seeking && Math.abs(el.currentTime - target) > DRIFT_TOLERANCE) {
       el.currentTime = target
@@ -341,13 +349,24 @@ const PreviewMediaElement = memo(function PreviewMediaElement({
   register: (clipId: string, el: MediaEl | null) => void
   onReady: () => void
 }) {
-  const src = assetPlaybackUrl(asset)
+  const primarySrc = assetPlaybackUrl(asset)
+  const fallbackSrc = assetFallbackPlaybackUrl(asset)
+  const [useFallback, setUseFallback] = useState(false)
+  useEffect(() => {
+    setUseFallback(false)
+  }, [primarySrc])
+  const src = useFallback && fallbackSrc ? fallbackSrc : primarySrc
   const setRef = useCallback(
     (el: MediaEl | null) => {
       register(clip.id, el)
     },
     [clip.id, register],
   )
+  const handleVideoError = useCallback(() => {
+    if (!useFallback && fallbackSrc) {
+      setUseFallback(true)
+    }
+  }, [fallbackSrc, useFallback])
   if (!src) return null
 
   const fit = clip.fit === 'cover' ? 'object-cover' : 'object-contain'
@@ -372,6 +391,7 @@ const PreviewMediaElement = memo(function PreviewMediaElement({
         preload="auto"
         onLoadedMetadata={onReady}
         onCanPlay={onReady}
+        onCanPlayThrough={onReady}
         onSeeked={onReady}
       />
     )
@@ -380,12 +400,15 @@ const PreviewMediaElement = memo(function PreviewMediaElement({
     <video
       ref={setRef}
       src={src}
+      poster={clip.inPoint <= 0.15 ? (asset.coverUrl ?? undefined) : undefined}
       preload="auto"
       playsInline
       onLoadedMetadata={onReady}
       onLoadedData={onReady}
       onCanPlay={onReady}
+      onCanPlayThrough={onReady}
       onSeeked={onReady}
+      onError={handleVideoError}
       className={`pointer-events-none absolute inset-0 h-full w-full ${fit}`}
       style={{ opacity: 0 }}
     />

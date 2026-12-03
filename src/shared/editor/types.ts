@@ -367,6 +367,8 @@ export type EditorExportRequest = {
   videoOnly?: boolean
   maxQuality?: boolean
   format?: EditorExportFormat
+  /** Opcional: caminho explícito para exportação automatizada/MCP sem diálogo nativo. */
+  outputPath?: string
 }
 
 export type EditorExportClipsRequest = {
