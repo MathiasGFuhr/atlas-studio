@@ -1,5 +1,16 @@
 # ATLAS-STATUS — Clipe com IA
 
+## Open Creative Engine — Fase 2 (Atlas Creative Toolkit, MCPs e Descoberta de Capacidades) · 3 de dezembro de 2026
+
+Concluída a **Fase 2** do **Open Creative Engine** (`src/shared/creativeEngine/capabilityRegistry.ts`, `src/main/services/creativeEngine/CreativeToolkitService.ts`, `src/main/services/aiStudio/mcp/atlasMcpStdioServer.ts`, `src/main/services/aiStudio/mcp/atlasCentralBroker.ts`):
+
+- **Registro dinâmico de capacidades (`CreativeToolkitRegistry` / `CreativeToolkitService`):**
+  - Cataloga dinamicamente 11 ferramentas centrais + adaptadores hot-pluggable com metadados obrigatórios (capacidades, esquemas de entrada/saída, dependências, permissões, limitações, modelo de custo e licença), sondando em runtime o `ffmpeg-static` real, bibliotecas instaladas (`gsap`, `pixi.js`, `gl-transitions`, `hyperframes-dsl`, `.otio`), motores de renderização, servidores MCP conectados e serviços externos autorizados (Pexels, Pixabay, Wikimedia Commons, Acervo Pessoal, Google Flow, ComfyUI/RunPod).
+  - Descoberta dinâmica (`discover()` + `buildCompactToolkitSummaryForDirector()`) e política de segurança para adaptadores customizados (`validateCreativeAdapterSafety`: bloqueia `execute_ffmpeg`/shell arbitrário, Remotion, AGPLv3 e custos pagos sem autorização explícita).
+- **Acoplamento ao Atlas MCP & Broker Central Single-Writer:**
+  - `AtlasMcpStdioServer` e `atlasCentralBroker` agora aceitam `CreativeMcpExtensionProvider` plugáveis sem reconstruir o Editor nem colidir com o catálogo existente, expondo `creative_discover_capabilities` e `creative_validate_adapter` via JSON-RPC 2.0 / Named Pipe com autenticação Bearer preservada.
+  - Bundle standalone (`dist-electron/atlas-ai-studio-mcp.mjs`) recompilado e validado com zero regressões.
+
 ## Open Creative Engine — Fase 1 (Auditoria da Edição Atual) · 3 de dezembro de 2026
 
 Concluída a **Fase 1** do **Atlas Studio — Open Creative Engine** (auditoria forense da edição atual + motor executável de diagnóstico de repetição), documentada em [docs/OPEN_CREATIVE_ENGINE_PHASE1_AUDIT_2026-12-03.md](docs/OPEN_CREATIVE_ENGINE_PHASE1_AUDIT_2026-12-03.md):

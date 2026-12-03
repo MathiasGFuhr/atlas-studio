@@ -1,5 +1,9 @@
 import type { Readable, Writable } from 'node:stream'
 import { AtlasToolsExecutor, type ExecutionAuthContext } from '../AtlasToolsExecutor'
+import {
+  defaultCreativeToolkitService,
+  type CreativeMcpExtensionProvider,
+} from '../../creativeEngine/CreativeToolkitService'
 
 export interface JsonRpcRequest {
   jsonrpc: '2.0'
@@ -29,14 +33,26 @@ export const ATLAS_MCP_PROTOCOL_VERSION = '2025-03-26'
  * expondo o catálogo tipado do `AtlasToolsExecutor` para o Antigravity sem expor portas externas.
  */
 export class AtlasMcpStdioServer {
+  private readonly extensions: CreativeMcpExtensionProvider[]
+
   constructor(
     private readonly executor: AtlasToolsExecutor = new AtlasToolsExecutor(),
     private readonly hooks?: {
       authContext?: ExecutionAuthContext
+      extensions?: CreativeMcpExtensionProvider[]
       onAfterToolCall?: (toolName: string) => void | Promise<void>
       onAuditEvent?: (event: McpAuditEvent) => void
     },
-  ) {}
+  ) {
+    this.extensions = hooks?.extensions ?? [defaultCreativeToolkitService.createMcpExtension()]
+  }
+
+  listAllDescriptors() {
+    return [
+      ...this.executor.listDescriptors(),
+      ...this.extensions.flatMap((ext) => ext.listDescriptors()),
+    ]
+  }
 
   async handleMessage(msg: JsonRpcRequest): Promise<JsonRpcResponse | null> {
     const startedAt = Date.now()
@@ -90,7 +106,7 @@ export class AtlasMcpStdioServer {
       } else if (msg.method === 'ping') {
         response = { jsonrpc: '2.0', id: msg.id, result: {} }
       } else if (msg.method === 'tools/list') {
-        const tools = this.executor.listDescriptors().map((d) => ({
+        const tools = this.listAllDescriptors().map((d) => ({
           name: d.name,
           description: d.description,
           inputSchema: d.inputJsonSchema,
@@ -114,7 +130,10 @@ export class AtlasMcpStdioServer {
             error: { code: -32602, message: 'Missing tool name in tools/call' },
           }
         } else {
-          const envelope = await this.executor.execute(name, args, this.hooks?.authContext)
+          const extHandler = this.extensions.find((ext) => ext.canHandle(name))
+          const envelope = extHandler
+            ? await extHandler.execute(name, args, this.hooks?.authContext)
+            : await this.executor.execute(name, args, this.hooks?.authContext)
           await this.hooks?.onAfterToolCall?.(name)
           const isError =
             envelope.status === 'fatal_error' ||
