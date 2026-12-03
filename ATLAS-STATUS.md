@@ -1,5 +1,16 @@
 # ATLAS-STATUS — Clipe com IA
 
+## Open Creative Engine — Fase 4 (Expansão Criativa Aberta — Google Flow e ComfyUI / RunPod) · 3 de dezembro de 2026
+
+Concluída a **Fase 4** do **Open Creative Engine** (`src/shared/creativeEngine/mediaExpansionContracts.ts`, `src/main/services/creativeEngine/CreativeMediaExpansionService.ts`):
+
+- **Google Flow — Geração Criativa Aberta (`requestFlowCreativeExpansion`):**
+  - Permite ao diretor criar cenas complementares sob demanda durante toda a edição (abertura inédita, metáfora visual, plano de estabelecimento, detalhe emocional, ponte de transição, clímax, encerramento) de forma **100% assíncrona e não-bloqueante** (a edição continua sem parar enquanto a mídia gera).
+  - Reutiliza obrigatoriamente o projeto remoto Flow já vinculado à produção (`boundRemoteFlowProjectId`), bloqueando duplicação de projetos, exigindo autorização explícita ativa e proibindo qualquer fallback pago silencioso de modelo ou modalidade.
+- **ComfyUI / RunPod — Expansão Criativa (`requestComfyCreativeExpansion`):**
+  - Catálogo técnico preservando integralmente os workflows de produção aprovados (**LTX-2.3 HQ-A** e **LTX-2.3 Original**, jamais substituídos automaticamente) e adicionando workflows complementares classificados entre `technically_validated` (upscaling Real-ESRGAN 4x, interpolação RIFE, segmentação SAM2 alpha, restauração CodeFormer) e `pending_validation` (motion control e consistência de personagem — bloqueados até validação técnica).
+  - Respeita rigorosamente o gerenciador RunPod autorizado do Atlas: 1 GPU por produção elegível sem limite artificial global entre produções simultâneas, preferência por storage existente com fallback temporário, **teto absoluto inegociável de US$ 1,11/h por Pod**, confirmação de preço real e encerramento automático ao concluir.
+
 ## Open Creative Engine — Fase 3 (Pesquisa Cinematográfica Segura e Stock Footage Engine) · 3 de dezembro de 2026
 
 Concluída a **Fase 3** do **Open Creative Engine** (`src/shared/creativeEngine/stockAndResearch.ts`, `src/main/services/creativeEngine/CinematographicResearchService.ts`, `src/main/services/creativeEngine/StockFootageEngineService.ts`):
