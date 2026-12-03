@@ -1,5 +1,24 @@
 # ATLAS-STATUS — Clipe com IA
 
+## Ativação Operacional do Beta Unificado Consolidado (`7b5c15e` + FlowPilot `6.5.0`) · 3 de dezembro de 2026
+
+Concluída a ativação operacional controlada do **Atlas Studio — Beta Unificado** (`C:\Projetos\AtlasStudio-wt-unified`, branch `integ/beta-unified`, build compilado `7b5c15e`) sobre o perfil operacional original (`C:\Projetos\AtlasStudio-Piloto\user-data`), eliminando o travamento do FlowPilot `6.4.0` sem consumo externo (`0` créditos Flow / `0` GPUs RunPod) e respeitando integralmente as restrições preventivas do disco `D:` (`TOSHIBA HDWD110`, alerta SMART `Predictive Failure`) até a chegada do novo SSD:
+
+- **Investigação e Reconciliação do Job Travado (`20261203-103024641-1556`):**
+  - Inspeção visual ao vivo (somente leitura) na aba aberta do Google Flow (`Atlas AI Studio — O Primeiro Choro do Rei`, projeto `60daf061-85c9-4ccc-b053-b14a3d4d1afb`, evidência [`flow-tab-1556-inspection.png`](file:///C:/Projetos/AtlasStudio-Backups/consolidacao-beta-20261203/flow-tab-1556-inspection.png)) comprovou que `20261203-103024641-1556` (cena 14 / `V08`) falhou por política de conteúdo do Google Flow com aviso explícito **`"You have not been charged for this generation."`** (`0` créditos cobrados, nenhuma mídia gerada).
+  - Cancelados via API oficial (`DELETE /jobs/:id`) os 3 jobs não iniciados enfileirados atrás dele (`20261203-103801608-942c` e `20261203-103850972-2443` da produção já finalizada *Belém foi só o começo*; `20261203-161107492-a9e1` de *O Céu Já Cantava*, `0` créditos) para evitar execução automática indevida no reinício; todos os 4 recibos preservados em `AppData\Local\FlowPilot\jobs\` e em backup (`flowpilot-receipts/`).
+  - Ledger reconciliado oficialmente (`reconcileExternalJob`) para `status: released`, `actual_credits: 0`, `actual_usd: 0`.
+- **FlowPilot `6.5.0` Ativo e Conexão Google Flow Validada ao Vivo:**
+  - Encerrados controladamente o FlowPilot antigo (PID `5904`, hook `6.4.0`) e o Chromium dedicado (PID `7828`).
+  - Nova instância iniciada automaticamente pelo Beta Unificado (PID `18668`, porta `47820`): **`hookVersion: "6.5.0"`**, `healthy: true`, `unmatchedRules: []`, `activeLanes: 0`, `queuedCount: 0`, `jobsRun: 0`.
+  - Validação somente leitura ao vivo: `POST /doctor` (`chromeRunning: true`, `connected: true`, `signedIn: true`), `GET /projects` (`21` projetos remotos intactos sem duplicação), `GET /credits` (`monthTotal: 60`, `remaining: 940` — **0 créditos consumidos durante a ativação**).
+- **Boot Operacional do Beta (`7b5c15e`), SQLite `v74`, Broker MCP e Interface:**
+  - Badge e `getBuildInfo`: `v2.0.27 · Beta Unificado · build 7b5c15e` (`dirty: false`, `isIsolatedBeta: true`), Broker MCP ativo (`ipc:\\.\pipe\atlas-aistudio-20156-...`), FlowBridge (`47821`) e FlowPilot (`47820`) sem conflito de portas e **0 erros no console**.
+  - Banco operacional `C:\Projetos\AtlasStudio-Piloto\user-data\atlas-studio.db`: migrado com sucesso para **`v74`** (`ai_studio_runpod_production_bindings`), **`PRAGMA integrity_check = ok`**, **`0` erros de integridade referencial**, `160/160` `syncOffsetSec` e `16` faixas musicais preservados.
+  - **4 produções ativas** (*O Céu Já Cantava*, *O Primeiro Choro do Rei*, *Hoje Tem Louvor, Hoje Tem*, *O Muro Caiu*) reconciliadas e colocadas preventivamente em **`Pausada` (`paused_by_user`)** para impedir retomada automática pesada ou gastos enquanto o disco `D:` não for substituído pelo SSD (todas com mídias aprovadas, cenas, cancelamentos explícitos e timelines 100% preservados).
+  - **3 produções finalizadas** (*Belém foi só o começo*, *A Morte Perdeu o Trono*, *Festa no Céu*) confirmadas em `completed`/`exported`, com `0` itens ativos em fila e todos os 3 lotes residuais fechados (`completed`).
+  - Todas as funcionalidades integradas verificadas na interface operacional (`operational-activation-screenshots/`), incluindo Monitor de programa real em *O Muro Caiu*, régua `Fazer Shorts`, Claude CLI OK, Open Creative Engine, Creative Runtime Toolkit, Bancos de mídia DPAPI (Pexels/Pixabay/Wikimedia), Expansão Cinematográfica/Permissões, Multi-GPU RunPod e política de realismo fotográfico compilada em `dist-electron/main.js`.
+
 ## Consolidação Definitiva do Beta Unificado & Base Canônica Dev ↔ Beta · 3 de dezembro de 2026
 
 Concluída a consolidação definitiva integrando todos os **33 commits** pendentes de `C:\Projetos\AtlasStudio-dev` (`codex/desenvolvimento-local`, incluindo os 31 commits originais até `0475f34` + 2 commits locais auditados `b3f15ac` e `83e2182`) ao **Beta Unificado** em `C:\Projetos\AtlasStudio-wt-unified` (`integ/beta-unified`, preservando integralmente os 4 commits exclusivos `a4ecd91`, `a7c5ee1`, `fd599a2` e `d0a2fda` + 4 commits locais auditados `798fdf3`, `a9e8b14`, `4148c51` e `5ff189a`), seguida pela sincronização de volta para `C:\Projetos\AtlasStudio-dev` eliminando toda divergência funcional entre Dev e Beta:
