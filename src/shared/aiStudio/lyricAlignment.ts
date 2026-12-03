@@ -13,6 +13,8 @@ export interface ParsedSunoLyricLine {
   sectionTag: string
   text: string
   isInstrumentalMarker: boolean
+  /** Tags de direção/execução inline removidas do texto (ex.: ["Spoken"], ["Echoing"]). */
+  deliveryTags?: string[]
 }
 
 export interface AlignedLyricWord {
@@ -34,6 +36,7 @@ export interface AlignedLyricLine {
   needsHumanReview: boolean
   reviewReason?: string
   words?: AlignedLyricWord[]
+  deliveryTags?: string[]
 }
 
 export interface LyricAlignmentReport {
@@ -45,8 +48,78 @@ export interface LyricAlignmentReport {
   alignmentMode?: 'word_level' | 'cue_level'
 }
 
-const SECTION_HEADER_REGEX = /^\s*\[([^\]]+)\]\s*$/
+const INLINE_BRACKET_TAG_REGEX = /\[([^\]]+)\]/g
+const STANDALONE_PAREN_REGEX = /^\(([^()]+)\)$/
+const LEADING_PAREN_REGEX = /^\(([^()]+)\)\s*[:\-–—]?\s*/
+const TRAILING_PAREN_REGEX = /\s*\(([^()]+)\)$/
 const INSTRUMENTAL_SECTION_REGEX = /\b(intro|instrumental|solo|interlude|outro|break|guitar|piano|violin|drums)\b/i
+
+const STAGE_DIRECTION_CORE_REGEX =
+  /\b(instrumental|solo|intro|outro|interlude|interludio|breakdown|break|spoken|falad[oa]|fala|announcer|locutor|narrator|narrador|whisper\w*|sussurr\w*|echo\w*|reverb|crowd|plateia|applause|aplausos|cheering|roaring|murmuring|clapping|humming|fade\w*|guitar\w*|violao|piano|organ|orgao|hammond|drums|bateria|bass|baixo|violin\w*|strings|cordas|brass|metais|synth|orchestral|silence|silencio|pause|pausa|ad[- ]?libs?|callout|speech|narration|monologue|offstage|acappella|cappella|music|musica)\b/i
+
+const STAGE_DIRECTION_WORDS = new Set([
+  'intro', 'outro', 'instrumental', 'solo', 'interlude', 'interludio', 'break', 'breakdown',
+  'bridge', 'ponte', 'verse', 'verso', 'chorus', 'refrao', 'pre', 'post', 'build', 'buildup',
+  'drop', 'swell', 'swells', 'fade', 'fadeout', 'fadein', 'out', 'in', 'guitar', 'guitarra',
+  'violao', 'piano', 'organ', 'orgao', 'hammond', 'drums', 'bateria', 'bass', 'baixo',
+  'violin', 'violino', 'strings', 'cordas', 'brass', 'metais', 'synth', 'pad', 'kick', 'snare',
+  'roll', 'beat', 'tempo', 'bpm', 'key', 'change', 'band', 'banda', 'full', 'orchestral',
+  'acoustic', 'acustico', 'electric', 'eletrica', 'music', 'musica', 'silence', 'silencio',
+  'pause', 'pausa', 'applause', 'aplausos', 'crowd', 'plateia', 'cheering', 'roaring',
+  'murmuring', 'clapping', 'hushed', 'humming', 'choir', 'coral', 'coro', 'backing', 'vocals',
+  'vocal', 'voice', 'voz', 'male', 'female', 'tenor', 'soprano', 'lead', 'offstage', 'distant',
+  'stage', 'palco', 'lights', 'dark', 'walking', 'toward', 'the', 'a', 'an', 'to', 'of',
+  'soft', 'softly', 'heavy', 'reverb', 'echo', 'echoing', 'delay', 'spoken', 'falado', 'falada',
+  'fala', 'announcer', 'locutor', 'narrator', 'narrador', 'whisper', 'whispered', 'whispering',
+  'sussurro', 'sussurrado', 'shout', 'shouted', 'shouting', 'ad', 'lib', 'adlib', 'adlibs',
+  'callout', 'speech', 'narration', 'monologue', 'slowly', 'rising', 'fading', 'holding',
+  'sustaining', 'entering', 'returning', 'driving', 'stripped', 'back', 'only', 'with', 'and',
+  'cappella', 'acappella', 'hitting', 'getting', 'closer', 'less', 'more', 'explosion',
+  'singing', 'recognizes', 'e', 'de', 'do', 'da', 'com', 'sem', 'ao', 'vivo', 'live', 'low',
+  'high', 'warm', 'epic', 'up', 'down', 'repeat', 'repete', 'final', 'opening', 'closing',
+  'x2', 'x3', 'x4', '1', '2', '3', '4',
+])
+
+/**
+ * Identifica indicações cênicas/técnicas entre parênteses (ex.: `(Spoken - Announcer Voice, Echoing)`,
+ * `(Guitar Solo)`, `(Crowd Cheering)`), sem descartar vocais cantados reais como `(Aleluia!)` ou `(Oh, glória!)`.
+ */
+export function isParentheticalStageDirection(innerText: string): boolean {
+  const folded = String(innerText ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+  if (!STAGE_DIRECTION_CORE_REGEX.test(folded)) return false
+  const tokens = foldTokens(innerText)
+  if (tokens.length === 0) return false
+  let stageHits = 0
+  for (const tok of tokens) {
+    if (STAGE_DIRECTION_WORDS.has(tok)) stageHits += 1
+  }
+  return stageHits / tokens.length >= 0.8
+}
+
+/**
+ * Remove tags inline do Suno/produção (ex.: `[Spoken]`, `[Echoing]`, `(Whispering)`)
+ * preservando integralmente o texto falado/cantado real.
+ */
+export function stripInlineLyricTags(rawText: string): string {
+  let text = String(rawText ?? '').replace(INLINE_BRACKET_TAG_REGEX, ' ').replace(/\s+/g, ' ').trim()
+  if (/\[[^\]]+\]/.test(String(rawText ?? ''))) {
+    text = text.replace(/^[:\-–—]+\s*/, '').trim()
+  }
+  const leadParen = LEADING_PAREN_REGEX.exec(text)
+  if (leadParen && isParentheticalStageDirection(leadParen[1] ?? '')) {
+    const rest = text.slice(leadParen[0].length).trim()
+    if (rest) text = rest
+  }
+  const trailParen = TRAILING_PAREN_REGEX.exec(text)
+  if (trailParen && isParentheticalStageDirection(trailParen[1] ?? '')) {
+    const rest = text.slice(0, trailParen.index).trim()
+    if (rest) text = rest
+  }
+  return text.replace(/\s+/g, ' ').trim()
+}
 
 function foldTokens(text: string): string[] {
   return String(text ?? '')
@@ -264,6 +337,7 @@ function alignVocalLinesToWords(input: {
       confidence: 0,
       needsHumanReview: true,
       reviewReason: 'Nenhuma palavra acústica reconhecida para alinhar esta frase.',
+      ...(line.deliveryTags?.length ? { deliveryTags: line.deliveryTags } : {}),
     }))
     return {
       lines: emptyLines,
@@ -394,6 +468,7 @@ function alignVocalLinesToWords(input: {
         needsHumanReview: true,
         reviewReason:
           'Verso não localizado com evidência acústica suficiente na faixa vocal (elegível para retranscrição direcionada).',
+        ...(line.deliveryTags?.length ? { deliveryTags: line.deliveryTags } : {}),
       })
       continue
     }
@@ -466,6 +541,7 @@ function alignVocalLinesToWords(input: {
         ? `Confiança acústica baixa (${Math.round(confidence * 100)}%); elegível para revisão/retranscrição direcionada.`
         : undefined,
       words: spanWords,
+      ...(line.deliveryTags?.length ? { deliveryTags: line.deliveryTags } : {}),
     })
 
     finalCaptions.push({
@@ -486,7 +562,9 @@ function alignVocalLinesToWords(input: {
 }
 
 /**
- * Analisa a letra completa do Suno preservando marcadores estruturais ([Verse], [Chorus], [Bridge], [Solo]).
+ * Analisa a letra completa do Suno preservando marcadores estruturais ([Verse], [Chorus], [Bridge], [Solo]),
+ * removendo tags de direção inline (ex.: `[Spoken] Família, levanta!`) e ignorando linhas exclusivamente
+ * cênicas entre parênteses (ex.: `(Spoken - Announcer Voice, Echoing)`, `(Guitar Solo)`).
  */
 export function parseSunoLyrics(rawLyrics: string): ParsedSunoLyricLine[] {
   const lines = String(rawLyrics ?? '').replace(/\r\n/g, '\n').split('\n')
@@ -497,9 +575,23 @@ export function parseSunoLyrics(rawLyrics: string): ParsedSunoLyricLine[] {
   for (const raw of lines) {
     const trimmed = raw.trim()
     if (!trimmed) continue
-    const headerMatch = SECTION_HEADER_REGEX.exec(trimmed)
-    if (headerMatch) {
-      currentSection = headerMatch[1]!.trim()
+
+    const bracketTags: string[] = []
+    INLINE_BRACKET_TAG_REGEX.lastIndex = 0
+    let m: RegExpExecArray | null
+    while ((m = INLINE_BRACKET_TAG_REGEX.exec(trimmed)) !== null) {
+      const tag = (m[1] ?? '').trim()
+      if (tag) bracketTags.push(tag)
+    }
+
+    let cleaned = trimmed.replace(INLINE_BRACKET_TAG_REGEX, ' ').replace(/\s+/g, ' ').trim()
+    if (bracketTags.length > 0) {
+      cleaned = cleaned.replace(/^[:\-–—]+\s*/, '').trim()
+    }
+
+    // Linha composta apenas por marcadores `[...]` (um ou vários na mesma linha)
+    if (bracketTags.length > 0 && !/[\p{L}\p{N}]/u.test(cleaned)) {
+      currentSection = bracketTags.join(' · ')
       if (INSTRUMENTAL_SECTION_REGEX.test(currentSection)) {
         lineCounter += 1
         out.push({
@@ -512,12 +604,51 @@ export function parseSunoLyrics(rawLyrics: string): ParsedSunoLyricLine[] {
       continue
     }
 
+    // Linha exclusivamente entre parênteses com indicação cênica/instrumental (não vocal cantado)
+    const standaloneParen = STANDALONE_PAREN_REGEX.exec(cleaned)
+    if (standaloneParen && isParentheticalStageDirection(standaloneParen[1] ?? '')) {
+      const parenTag = (standaloneParen[1] ?? '').trim()
+      currentSection = bracketTags.length > 0 ? `${bracketTags.join(' · ')} · ${parenTag}` : parenTag
+      if (INSTRUMENTAL_SECTION_REGEX.test(currentSection)) {
+        lineCounter += 1
+        out.push({
+          lineNumber: lineCounter,
+          sectionTag: currentSection,
+          text: `[${currentSection}]`,
+          isInstrumentalMarker: true,
+        })
+      }
+      continue
+    }
+
+    const deliveryTags = [...bracketTags]
+    const leadParen = LEADING_PAREN_REGEX.exec(cleaned)
+    if (leadParen && isParentheticalStageDirection(leadParen[1] ?? '')) {
+      const rest = cleaned.slice(leadParen[0].length).trim()
+      if (rest) {
+        deliveryTags.push((leadParen[1] ?? '').trim())
+        cleaned = rest
+      }
+    }
+    const trailParen = TRAILING_PAREN_REGEX.exec(cleaned)
+    if (trailParen && isParentheticalStageDirection(trailParen[1] ?? '')) {
+      const rest = cleaned.slice(0, trailParen.index).trim()
+      if (rest) {
+        deliveryTags.push((trailParen[1] ?? '').trim())
+        cleaned = rest
+      }
+    }
+
+    cleaned = cleaned.replace(/\s+/g, ' ').trim()
+    if (!cleaned || !/[\p{L}\p{N}]/u.test(cleaned)) continue
+
     lineCounter += 1
     out.push({
       lineNumber: lineCounter,
       sectionTag: currentSection,
-      text: trimmed,
+      text: cleaned,
       isInstrumentalMarker: false,
+      ...(deliveryTags.length > 0 ? { deliveryTags } : {}),
     })
   }
   return out
@@ -575,6 +706,7 @@ export function alignLyricsToAudioCues(input: {
       confidence: 0,
       needsHumanReview: true,
       reviewReason: 'Nenhuma transcrição acústica disponível para alinhar esta frase.',
+      ...(line.deliveryTags?.length ? { deliveryTags: line.deliveryTags } : {}),
     }))
     return {
       lines: emptyLines,
@@ -753,6 +885,7 @@ export function alignLyricsToAudioCues(input: {
         confidence: 0,
         needsHumanReview: true,
         reviewReason: 'Verso não localizado com segurança na faixa vocal (possível omissão, coro sobreposto ou melisma).',
+        ...(line.deliveryTags?.length ? { deliveryTags: line.deliveryTags } : {}),
       })
       continue
     }
@@ -777,6 +910,7 @@ export function alignLyricsToAudioCues(input: {
       reviewReason: low
         ? `Similaridade fonética/textual baixa (${Math.round(confidence * 100)}%); confira início e fim no áudio.`
         : undefined,
+      ...(line.deliveryTags?.length ? { deliveryTags: line.deliveryTags } : {}),
     })
 
     finalCaptions.push({

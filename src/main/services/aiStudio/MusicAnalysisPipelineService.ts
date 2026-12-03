@@ -9,6 +9,7 @@ import type {
 import {
   alignLyricsToAudioCues,
   parseSunoLyrics,
+  stripInlineLyricTags,
   type LyricAlignmentReport,
   type RecognizedAudioWord,
 } from '../../../shared/aiStudio/lyricAlignment'
@@ -534,15 +535,25 @@ export async function runRobustMusicTranscriptionAndAlignment(
           `Rodada ${round}/${maxRepairRounds}: reanalisando trecho ${win.startSec.toFixed(1)}s–${win.endSec.toFixed(1)}s com ${repairModel} (${wIdx + 1}/${windowsToRepair.length})...`,
           74 + Math.round(((wIdx + 1) / Math.max(1, windowsToRepair.length)) * 10),
         )
+        const cleanExpected = win.expectedLines
+          .map((line) => stripInlineLyricTags(line))
+          .filter(Boolean)
         const vocabHint =
-          round >= 2 && win.expectedLines.length > 0
-            ? win.expectedLines.slice(0, 4).join('. ').slice(0, 220)
+          round >= 2 && cleanExpected.length > 0
+            ? cleanExpected.slice(0, 4).join('. ').slice(0, 220)
             : null
+        const wantVocalEnhance =
+          !demucsVocalWavPath &&
+          (win.preferRawMixFirst
+            ? false
+            : round === 1
+              ? win.useVocalIsolation
+              : false)
         const segRetry = await transcribe(transcriptionAudioPath, input.captionsDir, {
           language: input.language,
           model: repairModel,
           mode: 'music',
-          vocalEnhance: !demucsVocalWavPath && (round === 1 ? win.useVocalIsolation : false),
+          vocalEnhance: wantVocalEnhance,
           startSec: win.startSec,
           endSec: win.endSec,
           vocabHint,
@@ -586,7 +597,8 @@ export async function runRobustMusicTranscriptionAndAlignment(
 
       if (!improvedAnyWindow) {
         qualityReport = { ...qualityReport, retryAttemptsExecuted: round }
-        break
+        // Na rodada 1, permite avançar para a rodada 2 que alterna estratégia (mix bruto + vocabHint limpo).
+        if (round >= 2) break
       }
     }
   }

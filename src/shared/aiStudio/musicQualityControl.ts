@@ -1,7 +1,21 @@
 import type { MusicCaption } from '../musicAnalysis'
 import { roundTime } from '../audio/time'
-import type { AlignedLyricLine, LyricAlignmentReport } from './lyricAlignment'
+import { stripInlineLyricTags, type AlignedLyricLine, type LyricAlignmentReport } from './lyricAlignment'
 import type { PlannedMusicCut } from './cutPlanner'
+
+const SPOKEN_OR_EDGE_CUE_REGEX =
+  /\b(spoken|falad[oa]|fala|announcer|locutor|narrator|narrador|ad[- ]?lib|whisper\w*|sussurr\w*|echo\w*|reverb|crowd|plateia|applause|aplausos|callout|shout\w*|speech|narration|monologue|intro|outro|fade\w*|offstage|distant)\b/i
+
+const RAW_MIX_PREFERRED_REGEX =
+  /\b(spoken|falad[oa]|fala|announcer|locutor|narrator|narrador|whisper\w*|sussurr\w*|echo\w*|reverb|crowd|plateia|applause|aplausos|offstage|distant)\b/i
+
+function lineMatchesStageMeta(line: AlignedLyricLine, re: RegExp): boolean {
+  if (line.sectionTag && re.test(line.sectionTag)) return true
+  if (line.deliveryTags?.some((tag) => re.test(tag))) return true
+  const inlineBrackets = line.officialText.match(/\[([^\]]+)\]/g)
+  if (inlineBrackets && inlineBrackets.some((b) => re.test(b))) return true
+  return false
+}
 
 export interface IndependentVocalRegion {
   startSec: number
@@ -44,6 +58,8 @@ export interface MusicQcRetryWindow {
   useVocalIsolation: boolean
   preferHighAccuracyModel: boolean
   fullTrackEscalation?: boolean
+  /** Indica trecho falado/eco/plateia em que o mix bruto tende a preservar melhor a voz que a máscara DSP central. */
+  preferRawMixFirst?: boolean
 }
 
 export interface MusicQualityControlReport {
@@ -97,6 +113,7 @@ function mergeRetryWindows(windows: MusicQcRetryWindow[], durationSec: number): 
       prev.useVocalIsolation = prev.useVocalIsolation || w.useVocalIsolation
       prev.preferHighAccuracyModel = prev.preferHighAccuracyModel || w.preferHighAccuracyModel
       prev.fullTrackEscalation = prev.fullTrackEscalation || w.fullTrackEscalation
+      prev.preferRawMixFirst = prev.preferRawMixFirst || w.preferRawMixFirst
       if (!prev.reason.includes(w.reason)) {
         prev.reason = `${prev.reason}; ${w.reason}`
       }
@@ -202,6 +219,7 @@ export function auditMusicAnalysisQuality(input: {
   }
 
   // 2. Auditoria de cobertura da letra oficial + blocos contíguos de versos ausentes (introdução, meio, refrões, final)
+  const softEdgeLineNumbers = new Set<number>()
   if (hasOfficialLyrics) {
     // Agrupa blocos contíguos de linhas ausentes para derivar janelas reais de busca entre âncoras vizinhas
     let idx = 0
@@ -221,29 +239,68 @@ export function auditMusicAnalysisQuality(input: {
       const nextAnchored: AlignedLyricLine | null =
         blockEndIdx + 1 < lines.length ? lines[blockEndIdx + 1]! : null
 
-      const winStart = prevAnchored?.end != null ? Math.max(0, prevAnchored.end - 1.5) : 0
+      // Mantém a janela confinada ao vão real entre versos já ancorados quando há folga suficiente,
+      // evitando que o verso vizinho (mais limpo/alto) domine a decodificação do Whisper ou seja truncado na mesclagem.
+      const rawStart = prevAnchored?.end != null ? prevAnchored.end : 0
+      const rawEnd = nextAnchored?.start != null ? nextAnchored.start : duration
+      const rawGap = Math.max(0, rawEnd - rawStart)
+      const useTightGap = rawGap >= 2.2
+      const winStart =
+        prevAnchored?.end != null
+          ? Math.max(0, rawStart - (useTightGap ? 0.2 : 0.6))
+          : 0
       const winEnd =
-        nextAnchored?.start != null ? Math.min(duration, nextAnchored.start + 1.5) : duration
+        nextAnchored?.start != null
+          ? Math.min(
+              duration,
+              useTightGap
+                ? Math.max(winStart + 1.5, rawEnd - (rawGap >= 3.0 ? 0.15 : 0))
+                : rawEnd + 0.6,
+            )
+          : duration
       const blockLineNums = missingBlock.map((l) => l.lineNumber)
-      const expectedTexts = missingBlock.map((l) => l.officialText)
+      const expectedTexts = missingBlock
+        .map((l) => stripInlineLyricTags(l.officialText))
+        .filter(Boolean)
       const isOpeningBlock = blockStartIdx === 0
       const isClosingBlock = blockEndIdx === lines.length - 1
       const sectionsInBlock = [...new Set(missingBlock.map((l) => l.sectionTag).filter(Boolean))]
       const mentionsChorus = sectionsInBlock.some((s) => /chorus|refr[aã]o|repeat|final/i.test(s))
+      const allSpokenOrEdgeCue = missingBlock.every((l) => lineMatchesStageMeta(l, SPOKEN_OR_EDGE_CUE_REGEX))
+      const preferRawMixFirst = missingBlock.every((l) => lineMatchesStageMeta(l, RAW_MIX_PREFERRED_REGEX))
+      const hasStrongUncaptionedVocalInWindow = acousticVocals.some((v) => {
+        const ov = overlapSec(winStart, winEnd, v.startSec, v.endSec)
+        if (ov < 2.5 || v.vocalScore < 0.64 || v.hasWordlessVocal) return false
+        const capOv = captions.reduce((acc, c) => acc + overlapSec(v.startSec, v.endSec, c.start, c.end), 0)
+        return capOv / Math.max(0.1, v.endSec - v.startSec) < 0.25
+      })
+      const isSoftIsolatedEdgeLine =
+        missingBlock.length === 1 &&
+        !mentionsChorus &&
+        totalOfficialLines >= 8 &&
+        lyricsCoverageRatio >= 0.9 &&
+        allSpokenOrEdgeCue &&
+        !hasStrongUncaptionedVocalInWindow
 
       if (isOpeningBlock) {
+        if (isSoftIsolatedEdgeLine) {
+          for (const ln of blockLineNums) softEdgeLineNumbers.add(ln)
+        }
         issues.push({
           code: 'MISSING_OPENING_LYRICS',
-          severity: 'error',
+          severity: isSoftIsolatedEdgeLine ? 'warning' : 'error',
           startSec: roundTime(winStart, 2),
           endSec: roundTime(winEnd, 2),
           lineNumbers: blockLineNums,
           message: `${missingBlock.length} verso(s) iniciais da letra oficial (${sectionsInBlock.join(', ') || 'abertura'}) não foram encontrados antes de ${nextAnchored?.start != null ? `${nextAnchored.start.toFixed(1)}s` : 'o fim da faixa'}.`,
         })
       } else if (isClosingBlock) {
+        if (isSoftIsolatedEdgeLine) {
+          for (const ln of blockLineNums) softEdgeLineNumbers.add(ln)
+        }
         issues.push({
           code: 'MISSING_CLOSING_LYRICS',
-          severity: 'error',
+          severity: isSoftIsolatedEdgeLine ? 'warning' : 'error',
           startSec: roundTime(winStart, 2),
           endSec: roundTime(winEnd, 2),
           lineNumbers: blockLineNums,
@@ -272,6 +329,7 @@ export function auditMusicAnalysisQuality(input: {
           expectedLines: expectedTexts,
           useVocalIsolation: true,
           preferHighAccuracyModel: true,
+          ...(preferRawMixFirst ? { preferRawMixFirst: true } : {}),
         })
       }
     }
@@ -359,7 +417,7 @@ export function auditMusicAnalysisQuality(input: {
     firstAcousticVocalSec != null &&
     firstCaptionStartSec != null &&
     firstCaptionStartSec - firstAcousticVocalSec >= 6.0 &&
-    (unmatchedLines.some((l) => l.lineNumber <= 5) ||
+    (unmatchedLines.some((l) => l.lineNumber <= 5 && !softEdgeLineNumbers.has(l.lineNumber)) ||
       uncaptionedVocalWindows.some((w) => w.startSec < firstCaptionStartSec - 2.0))
   ) {
     issues.push({
@@ -376,7 +434,7 @@ export function auditMusicAnalysisQuality(input: {
     lastAcousticVocalSec != null &&
     lastCaptionEndSec != null &&
     lastAcousticVocalSec - lastCaptionEndSec >= 6.0 &&
-    unmatchedLines.some((l) => l.lineNumber >= Math.max(1, totalOfficialLines - 4))
+    unmatchedLines.some((l) => l.lineNumber >= Math.max(1, totalOfficialLines - 4) && !softEdgeLineNumbers.has(l.lineNumber))
   ) {
     issues.push({
       code: 'ENDING_VOCAL_MISMATCH',

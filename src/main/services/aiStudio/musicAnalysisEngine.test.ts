@@ -22,7 +22,12 @@ vi.mock('../../paths', () => ({
 }))
 
 import { analyzeMusic } from '../../../shared/musicAnalysis'
-import { alignLyricsToAudioCues, type RecognizedAudioWord } from '../../../shared/aiStudio/lyricAlignment'
+import {
+  alignLyricsToAudioCues,
+  parseSunoLyrics,
+  stripInlineLyricTags,
+  type RecognizedAudioWord,
+} from '../../../shared/aiStudio/lyricAlignment'
 import { auditMusicAnalysisQuality } from '../../../shared/aiStudio/musicQualityControl'
 import { planNaturalMusicCuts } from '../../../shared/aiStudio/cutPlanner'
 import { runRobustMusicTranscriptionAndAlignment } from './MusicAnalysisPipelineService'
@@ -460,5 +465,294 @@ describe('Motor de Transcrição, Alinhamento, QC Musical e Classificação de C
     // Pausa real 33.5..40s -> B-roll (google_flow_veo)
     const pauseCut = plan.cuts.find((c) => c.intervalClass === 'silence_ambience')
     expect(pauseCut?.recommendedVideoEngine).toBe('google_flow_veo')
+  })
+
+  it('remove tags inline [Spoken] e indicações cênicas entre parênteses sem descartar vocais cantados reais', () => {
+    const rawLyrics = [
+      '[Intro - Dark Stage, Crowd Murmuring]',
+      '[Spoken - Announcer Voice, Echoing]',
+      '[Spoken] Família, levanta!',
+      '[Spoken] A noite de glória começou!',
+      '(Guitar Solo)',
+      '(Spoken - Whispering, Heavy Reverb)',
+      '(Whispering) Antes de eu abrir a boca',
+      '(Aleluia!)',
+      'Santo é o Teu nome (Echoing)',
+    ].join('\n')
+
+    const parsed = parseSunoLyrics(rawLyrics)
+    const vocalLines = parsed.filter((l) => !l.isInstrumentalMarker)
+
+    expect(vocalLines.map((l) => l.text)).toEqual([
+      'Família, levanta!',
+      'A noite de glória começou!',
+      'Antes de eu abrir a boca',
+      '(Aleluia!)',
+      'Santo é o Teu nome',
+    ])
+    expect(vocalLines[0]?.deliveryTags).toEqual(['Spoken'])
+    expect(vocalLines[0]?.sectionTag).toBe('Spoken - Announcer Voice, Echoing')
+    expect(vocalLines[2]?.deliveryTags).toEqual(['Whispering'])
+    expect(vocalLines[4]?.deliveryTags).toEqual(['Echoing'])
+    expect(stripInlineLyricTags('[Spoken] Família, levanta!')).toBe('Família, levanta!')
+  })
+
+  it('recupera abertura [Spoken - Announcer Voice, Echoing] com janela sem invadir o verso seguinte, mix bruto e vocabHint limpo', async () => {
+    const wavPath = path.join(tmpDir, 'live_opening_spoken.wav')
+    const captionsDir = path.join(tmpDir, '02_Legendas_spoken')
+    writeTestWav(wavPath, 60.0)
+
+    const officialLyrics = [
+      '[Spoken - Announcer Voice, Echoing]',
+      '[Spoken] Família, levanta!',
+      '[Spoken] A noite de glória começou!',
+      '[Verse 1]',
+      'Antes de eu abrir a boca',
+      'O céu já cantava o Teu nome',
+      'Antes de eu dobrar o joelho',
+      'Tu já eras digno de tudo',
+      'Eu atravesso o escuro com a Tua luz',
+      'Cada passo que eu dou é Tua mão me conduz',
+      'Não trago nada além do que Tu me deste',
+      'Mas trago o meu louvor e isso Tu mereces',
+    ].join('\n')
+
+    const repairCalls: Array<{
+      startSec?: number | null
+      endSec?: number | null
+      vocalEnhance?: boolean
+      vocabHint?: string | null
+    }> = []
+
+    const simulatedTranscriber: LocalAudioTranscriberFn = async (_audioPath, _outDir, options) => {
+      if (options?.startSec == null) {
+        // Passada 1 perde apenas a fala inicial com eco/plateia antes de 8.12s
+        const baseCues = [
+          { start: 8.12, end: 10.18, text: 'A noite de glória começou' },
+          { start: 13.58, end: 15.78, text: 'Antes de eu abrir a boca' },
+          { start: 15.8, end: 19.42, text: 'O céu já cantava o Teu nome' },
+          { start: 19.5, end: 23.68, text: 'Antes de eu dobrar o joelho' },
+          { start: 23.7, end: 26.06, text: 'Tu já eras digno de tudo' },
+          { start: 28.0, end: 31.2, text: 'Eu atravesso o escuro com a Tua luz' },
+          { start: 31.3, end: 34.5, text: 'Cada passo que eu dou é Tua mão me conduz' },
+          { start: 34.6, end: 38.0, text: 'Não trago nada além do que Tu me deste' },
+          { start: 38.2, end: 42.0, text: 'Mas trago o meu louvor e isso Tu mereces' },
+        ]
+        return {
+          source: 'whisper',
+          language: 'pt',
+          modelUsed: options?.model || 'small',
+          vocalEnhancementUsed: 'dsp_center_vocal',
+          detail: null,
+          cues: baseCues,
+          words: baseCues.flatMap((c) => makeWordsFromSentence(c.text, c.start, c.end)),
+        }
+      }
+
+      repairCalls.push({
+        startSec: options.startSec,
+        endSec: options.endSec,
+        vocalEnhance: options.vocalEnhance,
+        vocabHint: options.vocabHint,
+      })
+
+      // Recupera com precisão apenas quando usa mix bruto (sem máscara DSP) e janela sem invadir 8.12s
+      if (options.vocalEnhance === false && (options.endSec ?? 99) <= 8.15) {
+        return {
+          source: 'whisper',
+          language: 'pt',
+          modelUsed: options.model || 'turbo',
+          vocalEnhancementUsed: 'none',
+          detail: null,
+          cues: [{ start: 3.76, end: 6.1, text: 'Família, levanta!' }],
+          words: makeWordsFromSentence('Família, levanta!', 3.76, 6.1),
+        }
+      }
+
+      return {
+        source: 'whisper',
+        language: 'pt',
+        modelUsed: options.model || 'turbo',
+        vocalEnhancementUsed: 'dsp_center_vocal',
+        detail: null,
+        cues: [],
+        words: [],
+      }
+    }
+
+    const res = await runRobustMusicTranscriptionAndAlignment({
+      projectId: 'project-spoken-recovery',
+      trackId: 'track-spoken-recovery',
+      audioPath: wavPath,
+      captionsDir,
+      workspaceRootDir: tmpDir,
+      masterDurationSec: 60.0,
+      officialLyrics,
+      language: 'pt',
+      transcribeAudio: simulatedTranscriber,
+      cachedModelsOverride: ['small', 'turbo'],
+      separateSources: async () => ({
+        mode: 'mono_spectral_dsp',
+        vocalStem: null,
+        accompanimentStem: null,
+        cacheHit: false,
+        detail: 'test',
+      }),
+    })
+
+    expect(repairCalls.length).toBeGreaterThanOrEqual(1)
+    expect(repairCalls[0]?.vocalEnhance).toBe(false)
+    expect(repairCalls[0]?.endSec).toBeLessThanOrEqual(8.12)
+    expect(res.qualityReport.passed).toBe(true)
+    expect(res.qualityReport.matchedLinesCount).toBe(10)
+    expect(res.qualityReport.unmatchedLinesCount).toBe(0)
+    // Legendas finais nunca vazam a tag literal "[Spoken]"
+    expect(res.alignment.captions[0]?.text).toBe('Família, levanta!')
+    expect(res.alignment.captions[1]?.text).toBe('A noite de glória começou!')
+    expect(res.alignment.captions.every((c) => !c.text.includes('[Spoken]'))).toBe(true)
+  })
+
+  it('não bloqueia produção com 90%+ alinhado quando 1 única fala [Spoken] isolada na abertura foi omitida pelo áudio, mas segue bloqueando perdas maiores', () => {
+    const officialLyrics = [
+      '[Spoken - Announcer Voice, Echoing]',
+      '[Spoken] Família, levanta!',
+      '[Spoken] A noite de glória começou!',
+      '[Verse 1]',
+      'Antes de eu abrir a boca',
+      'O céu já cantava o Teu nome',
+      'Antes de eu dobrar o joelho',
+      'Tu já eras digno de tudo',
+      'Eu atravesso o escuro com a Tua luz',
+      'Cada passo que eu dou é Tua mão me conduz',
+      'Não trago nada além do que Tu me deste',
+      'Mas trago o meu louvor e isso Tu mereces',
+    ].join('\n')
+
+    const heardLines = [
+      { start: 8.12, end: 10.18, text: 'A noite de glória começou' },
+      { start: 13.58, end: 15.78, text: 'Antes de eu abrir a boca' },
+      { start: 15.8, end: 19.42, text: 'O céu já cantava o Teu nome' },
+      { start: 19.5, end: 23.68, text: 'Antes de eu dobrar o joelho' },
+      { start: 23.7, end: 26.06, text: 'Tu já eras digno de tudo' },
+      { start: 28.0, end: 31.2, text: 'Eu atravesso o escuro com a Tua luz' },
+      { start: 31.3, end: 34.5, text: 'Cada passo que eu dou é Tua mão me conduz' },
+      { start: 34.6, end: 38.0, text: 'Não trago nada além do que Tu me deste' },
+      { start: 38.2, end: 42.0, text: 'Mas trago o meu louvor e isso Tu mereces' },
+    ]
+
+    const alignment = alignLyricsToAudioCues({
+      officialLyrics,
+      recognizedCues: heardLines,
+      recognizedWords: heardLines.flatMap((c) => makeWordsFromSentence(c.text, c.start, c.end)),
+    })
+
+    const qc = auditMusicAnalysisQuality({
+      masterDurationSec: 60.0,
+      officialLyrics,
+      alignment,
+      captions: alignment.captions,
+      acousticVocalRegions: [
+        { startSec: 2.9, endSec: 6.3, vocalScore: 0.65, hasWordlessVocal: true },
+        { startSec: 8.0, endSec: 42.0, vocalScore: 0.85, hasWordlessVocal: false },
+      ],
+    })
+
+    expect(qc.matchedLinesCount).toBe(9)
+    expect(qc.totalOfficialLines).toBe(10)
+    expect(qc.passed).toBe(true)
+    const openingIssue = qc.issues.find((i) => i.code === 'MISSING_OPENING_LYRICS')
+    expect(openingIssue?.severity).toBe('warning')
+    // Ainda recomenda janela de tentativa para o pipeline tentar recuperar antes de aceitar o aviso
+    expect(qc.recommendedRetryWindows.length).toBe(1)
+    expect(qc.recommendedRetryWindows[0]?.endSec).toBeLessThanOrEqual(8.12)
+    expect(qc.recommendedRetryWindows[0]?.preferRawMixFirst).toBe(true)
+    expect(qc.recommendedRetryWindows[0]?.expectedLines).toEqual(['Família, levanta!'])
+  })
+
+  it('avança para a rodada 2 com vocabHint limpo (sem [Spoken]) mesmo quando a rodada 1 não encontra palavras novas', async () => {
+    const wavPath = path.join(tmpDir, 'round2_fallback.wav')
+    const captionsDir = path.join(tmpDir, '02_Legendas_r2')
+    writeTestWav(wavPath, 60.0)
+
+    const officialLyrics = [
+      '[Verse 1]',
+      '[Spoken] Família, levanta!',
+      'A noite de glória começou!',
+      'Antes de eu abrir a boca',
+      'O céu já cantava o Teu nome',
+      'Antes de eu dobrar o joelho',
+      'Tu já eras digno de tudo',
+    ].join('\n')
+
+    const seenHints: Array<string | null | undefined> = []
+    const simulatedTranscriber: LocalAudioTranscriberFn = async (_audioPath, _outDir, options) => {
+      if (options?.startSec == null) {
+        const baseCues = [
+          { start: 8.12, end: 10.18, text: 'A noite de glória começou' },
+          { start: 13.58, end: 15.78, text: 'Antes de eu abrir a boca' },
+          { start: 15.8, end: 19.42, text: 'O céu já cantava o Teu nome' },
+          { start: 19.5, end: 23.68, text: 'Antes de eu dobrar o joelho' },
+          { start: 23.7, end: 26.06, text: 'Tu já eras digno de tudo' },
+        ]
+        return {
+          source: 'whisper',
+          language: 'pt',
+          modelUsed: options?.model || 'small',
+          vocalEnhancementUsed: 'dsp_center_vocal',
+          detail: null,
+          cues: baseCues,
+          words: baseCues.flatMap((c) => makeWordsFromSentence(c.text, c.start, c.end)),
+        }
+      }
+
+      seenHints.push(options.vocabHint)
+      // Rodada 1 (sem vocabHint) falha; Rodada 2 (com vocabHint limpo) recupera!
+      if (!options.vocabHint) {
+        return {
+          source: 'whisper',
+          language: 'pt',
+          modelUsed: options.model || 'turbo',
+          vocalEnhancementUsed: 'none',
+          detail: null,
+          cues: [],
+          words: [],
+        }
+      }
+      return {
+        source: 'whisper',
+        language: 'pt',
+        modelUsed: options.model || 'turbo',
+        vocalEnhancementUsed: 'none',
+        detail: null,
+        cues: [{ start: 3.76, end: 6.1, text: 'Família, levanta!' }],
+        words: makeWordsFromSentence('Família, levanta!', 3.76, 6.1),
+      }
+    }
+
+    const res = await runRobustMusicTranscriptionAndAlignment({
+      projectId: 'project-r2-hint',
+      trackId: 'track-r2-hint',
+      audioPath: wavPath,
+      captionsDir,
+      workspaceRootDir: tmpDir,
+      masterDurationSec: 60.0,
+      officialLyrics,
+      language: 'pt',
+      transcribeAudio: simulatedTranscriber,
+      cachedModelsOverride: ['small', 'turbo'],
+      separateSources: async () => ({
+        mode: 'mono_spectral_dsp',
+        vocalStem: null,
+        accompanimentStem: null,
+        cacheHit: false,
+        detail: 'test',
+      }),
+    })
+
+    expect(seenHints).toEqual([null, 'Família, levanta!'])
+    expect(res.retryAttemptsExecuted).toBe(2)
+    expect(res.qualityReport.passed).toBe(true)
+    expect(res.qualityReport.matchedLinesCount).toBe(6)
+    expect(res.alignment.captions[0]?.text).toBe('Família, levanta!')
   })
 })

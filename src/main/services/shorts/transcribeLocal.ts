@@ -323,6 +323,9 @@ vocal_enhance = bool(cfg.get("vocalEnhance", mode == "music"))
 start_sec = cfg.get("startSec")
 end_sec = cfg.get("endSec")
 vocab_hint = (cfg.get("vocabHint") or "").strip() or None
+if vocab_hint:
+    vocab_hint = re.sub(r"\[[^\]]+\]", " ", vocab_hint)
+    vocab_hint = " ".join(vocab_hint.split()).strip(" :;-–—") or None
 
 import av
 import numpy as np
@@ -710,6 +713,9 @@ async function transcribeWithFasterWhisper(
   fs.writeFileSync(scriptPath, FASTER_WHISPER_SCRIPT.trimStart(), 'utf8')
   const mode = options?.mode ?? 'music'
   const vocalEnhance = options?.vocalEnhance ?? mode === 'music'
+  const sanitizedVocabHint = options?.vocabHint
+    ? options.vocabHint.replace(/\[[^\]]+\]/g, ' ').replace(/\s+/g, ' ').replace(/^[:\-–—\s]+/, '').trim() || null
+    : null
   fs.writeFileSync(
     configPath,
     JSON.stringify(
@@ -722,7 +728,7 @@ async function transcribeWithFasterWhisper(
         vocalEnhance,
         startSec: options?.startSec ?? null,
         endSec: options?.endSec ?? null,
-        vocabHint: options?.vocabHint ?? null,
+        vocabHint: sanitizedVocabHint,
       },
       null,
       2,
