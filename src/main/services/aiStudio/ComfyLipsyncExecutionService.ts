@@ -2295,6 +2295,7 @@ export class ComfyLipsyncExecutionService {
             })
             try {
               await rp.startPod(candidate.id)
+              this.terminatedPodIds.delete(candidate.id)
               startedThisCandidate = true
               startedPodId = candidate.id
               watchdog.registerPod({
@@ -2546,7 +2547,6 @@ export class ComfyLipsyncExecutionService {
               : `${c.mode}:${c.gpuId.toLowerCase()}:${(c.dataCenterId ?? 'ANY').toUpperCase()}`
 
           let fatalAbortedError: Error | null = null
-          let allowUserRunningPodFallback = false
 
           for (let availabilityAttempt = 0; availabilityAttempt <= maxAvailabilityRetries; availabilityAttempt += 1) {
             if (input.abortSignal?.aborted) {
@@ -2639,21 +2639,7 @@ export class ComfyLipsyncExecutionService {
               atlasManagedPodIds: this.collectAtlasManagedPodIds(),
               busyPodIds: this.collectBusyPodIds(input.runId),
               isAtlasManagedPodName: isTemporaryPilotPodName,
-              authorizedPodIds: allowUserRunningPodFallback
-                ? (() => {
-                    const busyIds = new Set(this.collectBusyPodIds(input.runId))
-                    return [
-                      ...(input.authorizedPodIds ?? []),
-                      ...livePodsRaw
-                        .map((p) => summarizeV2Pod(p))
-                        .filter(
-                          (p) =>
-                            String(p.status ?? '').toUpperCase() === 'RUNNING' && !busyIds.has(p.id),
-                        )
-                        .map((p) => p.id),
-                    ]
-                  })()
-                : input.authorizedPodIds,
+              authorizedPodIds: input.authorizedPodIds,
               knownReadyPodIds,
               telemetryByGpu,
               requiredModels: LTX_2_3_VERIFIED_MODEL_MANIFEST,
@@ -3267,6 +3253,7 @@ export class ComfyLipsyncExecutionService {
               }
 
               createdTempPodId = createdPodSummary.id
+              this.terminatedPodIds.delete(createdPodSummary.id)
               createdTempPodName = tempPodName
               startedPodId = createdPodSummary.id
               tempPodCleanup = null
@@ -3538,26 +3525,6 @@ export class ComfyLipsyncExecutionService {
 
             if (readyCandidate || fatalAbortedError) {
               break
-            }
-
-            // Fallback de último recurso: se nenhum candidato de criação (Prioridades 2/3) conseguiu
-            // subir agora, mas já existe um Pod ComfyUI RUNNING ocioso na conta (≤ teto USD/h) ainda não tentado,
-            // reaproveita-o imediatamente em modo somente-uso (jamais rouba Pod em uso por outra produção).
-            if (!allowUserRunningPodFallback) {
-              const busyIds = new Set(this.collectBusyPodIds(input.runId))
-              const hasUntriedRunningPod = livePodsRaw
-                .map((p) => summarizeV2Pod(p))
-                .some(
-                  (p) =>
-                    String(p.status ?? '').toUpperCase() === 'RUNNING' &&
-                    !busyIds.has(p.id) &&
-                    !permanentlyFailedCandidateKeys.has(`reuse:${p.id}`),
-                )
-              if (hasUntriedRunningPod) {
-                allowUserRunningPodFallback = true
-                availabilityAttempt -= 1
-                continue
-              }
             }
 
             // Se todos os candidatos falharam apenas por capacidade temporária do host, aguarda e reconsulta automaticamente

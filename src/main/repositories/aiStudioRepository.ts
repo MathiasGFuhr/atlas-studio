@@ -2040,15 +2040,16 @@ export const aiStudioRepository = {
     const owner = input.ownerUserId?.trim() || 'local_default'
     const status = input.initialStatus ?? 'reserved'
     // Idempotência e proteção contra colisões UNIQUE em retries de fila/reconciliação:
-    // - Se já existir uma reserva ativa ('reserved'), reutiliza-a (atualizando metadados/providerJobId) sem falhar.
+    // - Se já existir uma reserva ativa ('reserved') ou em reconciliação ('uncertain_needs_reconciliation'),
+    //   reutiliza-a no mesmo request_id (atualizando metadados/providerJobId) sem jamais duplicar.
     // - Se uma tentativa anterior foi liberada ('released', 0 cobrado), reabre a reserva no mesmo request_id.
-    // - Se uma tentativa anterior já foi fechada ('committed' ou 'uncertain_needs_reconciliation'),
-    //   preserva integralmente o registro financeiro histórico e cria uma nova entrada com sufixo único.
+    // - Se uma tentativa anterior já foi fechada/faturada ('committed'), preserva integralmente o registro
+    //   financeiro histórico e cria uma nova entrada com sufixo único.
     let effectiveRequestId = normalizedRequestId
     const existing = this.getCostLedgerByRequestId(normalizedRequestId)
     if (existing) {
       const mergedMetadata = { ...(existing.metadata ?? {}), ...(input.metadata ?? {}) }
-      if (existing.status === 'reserved') {
+      if (existing.status === 'reserved' || existing.status === 'uncertain_needs_reconciliation') {
         const nextProviderJobId = existing.providerJobId ?? input.providerJobId ?? null
         if (
           Object.keys(input.metadata ?? {}).length > 0 ||

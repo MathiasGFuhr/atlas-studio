@@ -676,7 +676,7 @@ export function auditPromptAtmosphericRealism(input: {
   // 3. Conflicting atmospheric instructions (asks for a phenomenon AND explicitly forbids that exact phenomenon)
   const conflictChecks: Array<{ pos: RegExp; neg: RegExp; label: string }> = [
     {
-      pos: /\b(fog|mist|n[eé]voa|neblina)\b/i,
+      pos: /(?<![-\w])(fog|mist|n[eé]voa|neblina)(?!\s*-\s*(?:blue|gray|grey|green|white|pink|silver|tone|tinted|colored|coloured|washed|linen|wool|cotton|fabric|shirt|sweater|jacket|coat|knit|dress))\b/i,
       neg: /\b(?:without|do\s+not\s+introduce|no)\b[^.\n]{0,160}\b(?:added\s+fog|artificial\s+fog|added\s+haze)\b/i,
       label: 'névoa/fog',
     },

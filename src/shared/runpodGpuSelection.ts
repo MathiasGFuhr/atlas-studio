@@ -1879,7 +1879,10 @@ export function planIntelligentRunpodGpuSelection(
 
   if (effectiveStorage && storageDcUpper && (!explicitDcSet || explicitDcSet.has(storageDcUpper))) {
     const storageDcEntry = dcMap.get(storageDcUpper)
-    const hasDcCatalog = Boolean(storageDcEntry && (storageDcEntry.gpuAvailability?.length ?? 0) > 0)
+    const anyDcHasCatalog = input.dataCenters.some((dc) => (dc.gpuAvailability?.length ?? 0) > 0)
+    const hasDcCatalog = Boolean(
+      storageDcEntry && ((storageDcEntry.gpuAvailability?.length ?? 0) > 0 || anyDcHasCatalog),
+    )
     for (const item of eligibleCatalogGpus) {
       const dcAvail = hasDcCatalog
         ? lookupDcAvail(storageDcUpper, item.entry)
@@ -2172,7 +2175,13 @@ export function planIntelligentRunpodGpuSelection(
   // Se não há Pod Atlas ativo nem GPU provisionável (Prioridades 1/2/3 vazias),
   // aproveita o Pod ComfyUI já RUNNING na conta do usuário (<= $1.11/h) sem encerrá-lo ao final!
   // Caso haja Pod Atlas ou GPU provisionável disponível, preserva o Pod manual do usuário intacto.
-  if (tier1Candidates.length === 0 && tier2Candidates.length === 0 && tier3Candidates.length === 0) {
+  if (
+    tier1Candidates.length === 0 &&
+    tier2Candidates.length === 0 &&
+    tier3Candidates.length === 0 &&
+    busyPodIdSet.size === 0 &&
+    input.gpuCatalog.length === 0
+  ) {
     for (const pod of userRunningFallbackPods) {
       evaluatePodForTier1(pod, 'user_running_fallback')
     }
