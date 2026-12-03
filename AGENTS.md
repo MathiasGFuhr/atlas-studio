@@ -30,3 +30,9 @@ node scripts/cinematic/preview/boot-check.mjs (Get-Location).Path 19486
 ```
 
 O perfil de teste inibe a partida automática do FlowPilot e a restauração das filas de produção. As quatro produções pausadas dependem de autorização do usuário para retomar. O launcher histórico `scripts/launch-beta-pilot.*` se destina ao piloto existente. O escopo desta base é desenvolvimento local. Publicação, instalação oficial, novas gerações pagas e o redesign Visual Renaissance ficam fora desta consolidação.
+
+## Procedimento padrão de atualização Dev → Beta Unificado
+
+- **Base canônica única:** novas funcionalidades e correções devem entrar primeiro em `C:\Projetos\AtlasStudio-dev` (`codex/desenvolvimento-local`). O Beta Unificado (`C:\Projetos\AtlasStudio-wt-unified`, branch `integ/beta-unified`) deve ser mantido como uma versão validada e sincronizada dessa base, sem acumular dezenas de commits pendentes.
+- **Sincronização local (sem `git push`):** feche o Beta, faça backup consistente do SQLite se houver migração nova, execute em `C:\Projetos\AtlasStudio-wt-unified`: `git fetch "C:\Projetos\AtlasStudio-dev" codex/desenvolvimento-local` seguido de `git merge FETCH_HEAD`. Se ocorrer qualquer hotfix diretamente no Beta, traga-o de volta para `C:\Projetos\AtlasStudio-dev` imediatamente (`git fetch "C:\Projetos\AtlasStudio-wt-unified" integ/beta-unified` + `git merge`) para manter divergência funcional zero.
+- **Portão obrigatório antes de abrir o Beta:** `npm.cmd run typecheck` (0 erros) → `node scripts/build-ai-studio-mcp.mjs` → `npm.cmd run build` → `node scripts/check-build-freshness.mjs` (`"fresh": true`) → smoke isolado com `boot-check.mjs`. Antes de reiniciar o FlowPilot para carregar novos hooks, inspecione `http://127.0.0.1:47820/health` e `%LOCALAPPDATA%\FlowPilot\jobs` para não interromper gerações saudáveis ou incertas.
