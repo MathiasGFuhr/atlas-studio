@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import {
   ArrowLeft,
   Check,
+  CheckCircle2,
   Clapperboard,
   Clock,
   Compass,
@@ -17,6 +18,7 @@ import {
   Pause,
   Play,
   RefreshCw,
+  RotateCcw,
   Scissors,
   Settings2,
   Trash2,
@@ -108,6 +110,8 @@ export function StudioWorkspaceShell({
   const [activeModule, setActiveModule] = useState<StudioModuleId>('overview')
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [pauseBusy, setPauseBusy] = useState(false)
+  const [finalizeBusy, setFinalizeBusy] = useState(false)
+  const [confirmFinalizeOpen, setConfirmFinalizeOpen] = useState(false)
   const [providersHealth, setProvidersHealth] = useState<AiStudioIpcProvidersHealth | null>(null)
   const [checkingHealth, setCheckingHealth] = useState(false)
   const [savingSettings, setSavingSettings] = useState(false)
@@ -201,13 +205,15 @@ export function StudioWorkspaceShell({
     () => snapshot.asyncJobs.filter((j) => isJobActiveStatus(j.status)).length,
     [snapshot.asyncJobs],
   )
+  const isFinalized = snapshot.run.productionState === 'exported'
   const isActiveWork =
-    (snapshot.activeOperations?.length ?? 0) > 0 ||
-    activeJobsCount > 0 ||
-    snapshot.referenceBatch?.status === 'running' ||
-    snapshot.sceneFrameBatch?.status === 'running' ||
-    Boolean(snapshot.storyboardPlanning?.active) ||
-    stateMeta.tone === 'active'
+    !isFinalized &&
+    ((snapshot.activeOperations?.length ?? 0) > 0 ||
+      activeJobsCount > 0 ||
+      snapshot.referenceBatch?.status === 'running' ||
+      snapshot.sceneFrameBatch?.status === 'running' ||
+      Boolean(snapshot.storyboardPlanning?.active) ||
+      stateMeta.tone === 'active')
   const isPaused = snapshot.run.productionState === 'paused'
 
   const elapsedLabel = useMemo(
@@ -237,6 +243,43 @@ export function StudioWorkspaceShell({
       setPauseBusy(false)
     }
   }
+
+  const executeFinalizeProduction = useCallback(async () => {
+    setFinalizeBusy(true)
+    try {
+      const next = await api.aiStudio.finalizeRun(snapshot.run.id)
+      onSnapshotChange(next)
+      setConfirmFinalizeOpen(false)
+      onNotify(`Produção "${snapshot.project.name}" finalizada (100%) e movida para Projetos finalizados.`)
+      const targetGroup = snapshot.run.channelId?.trim() || HUB_NO_CHANNEL_GROUP_ID
+      navigate(`${MUSIC_AI_STUDIO_PATH}?cantor=${encodeURIComponent(targetGroup)}&aba=finalizados`)
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setFinalizeBusy(false)
+    }
+  }, [api, navigate, onNotify, onSnapshotChange, snapshot.project.name, snapshot.run.channelId, snapshot.run.id])
+
+  const handleRequestFinalizeProduction = useCallback(() => {
+    if (isActiveWork) {
+      setConfirmFinalizeOpen(true)
+      return
+    }
+    void executeFinalizeProduction()
+  }, [executeFinalizeProduction, isActiveWork])
+
+  const handleReopenProduction = useCallback(async () => {
+    setFinalizeBusy(true)
+    try {
+      const next = await api.aiStudio.reopenRun(snapshot.run.id)
+      onSnapshotChange(next)
+      onNotify(`Produção "${snapshot.project.name}" reaberta para Em produção.`)
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setFinalizeBusy(false)
+    }
+  }, [api, onNotify, onSnapshotChange, snapshot.project.name, snapshot.run.id])
 
   async function handleSaveSettings() {
     setSavingSettings(true)
@@ -397,7 +440,8 @@ export function StudioWorkspaceShell({
               type="button"
               onClick={() => {
                 const targetGroup = snapshot.run.channelId?.trim() || HUB_NO_CHANNEL_GROUP_ID
-                navigate(`${MUSIC_AI_STUDIO_PATH}?cantor=${encodeURIComponent(targetGroup)}`)
+                const tabSuffix = isFinalized ? '&aba=finalizados' : ''
+                navigate(`${MUSIC_AI_STUDIO_PATH}?cantor=${encodeURIComponent(targetGroup)}${tabSuffix}`)
               }}
               title="Voltar para produções do cantor"
               className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border-soft bg-elevated text-muted transition-colors hover:bg-hover hover:text-text"
@@ -468,7 +512,13 @@ export function StudioWorkspaceShell({
             <div className="hidden w-32 sm:block">
               <StudioProgressBar
                 percent={progress.overallPercent}
-                tone={stateMeta.tone === 'danger' ? 'danger' : 'active'}
+                tone={
+                  stateMeta.tone === 'danger'
+                    ? 'danger'
+                    : progress.overallPercent >= 100
+                      ? 'success'
+                      : 'active'
+                }
                 size="xs"
                 label="Progresso"
                 valueLabel={`${progress.overallPercent}%`}
@@ -486,6 +536,36 @@ export function StudioWorkspaceShell({
                 {isPaused ? 'Retomar' : 'Pausar'}
               </StudioButton>
             ) : null}
+
+            {!isFinalized ? (
+              <StudioButton
+                variant={
+                  progress.overallPercent >= 90 || snapshot.run.productionState === 'ready_for_review'
+                    ? 'primary'
+                    : 'secondary'
+                }
+                size="xs"
+                testId="btn-workspace-finalize"
+                loading={finalizeBusy}
+                onClick={handleRequestFinalizeProduction}
+                title="Marcar projeto como finalizado (100%) e mover para Projetos finalizados"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                Finalizar
+              </StudioButton>
+            ) : (
+              <StudioButton
+                variant="secondary"
+                size="xs"
+                testId="btn-workspace-reopen"
+                loading={finalizeBusy}
+                onClick={() => void handleReopenProduction()}
+                title="Reabrir projeto e retornar para Em produção"
+              >
+                <RotateCcw className="h-3 w-3" />
+                Reabrir
+              </StudioButton>
+            )}
 
             <StudioButton
               variant="subtle"
@@ -630,9 +710,60 @@ export function StudioWorkspaceShell({
         ) : null}
 
         {activeModule === 'export' ? (
-          <StudioExportModule snapshot={snapshot} onNotify={onNotify} onSync={onSync} />
+          <StudioExportModule
+            snapshot={snapshot}
+            onNotify={onNotify}
+            onSync={onSync}
+            onFinalizeProject={handleRequestFinalizeProduction}
+            onReopenProject={() => void handleReopenProduction()}
+            finalizingProject={finalizeBusy}
+          />
         ) : null}
       </div>
+
+      {/* Modal de confirmação para finalizar enquanto há tarefas em andamento */}
+      <StudioModal
+        open={confirmFinalizeOpen}
+        testId="modal-workspace-finalize"
+        maxWidth="max-w-lg"
+        title="Finalizar produção agora?"
+        subtitle={snapshot.project.name}
+        onClose={() => {
+          if (!finalizeBusy) setConfirmFinalizeOpen(false)
+        }}
+        footer={
+          <div className="flex w-full flex-wrap items-center justify-end gap-2">
+            <StudioButton
+              variant="secondary"
+              size="sm"
+              disabled={finalizeBusy}
+              onClick={() => setConfirmFinalizeOpen(false)}
+            >
+              Cancelar
+            </StudioButton>
+            <StudioButton
+              variant="primary"
+              size="sm"
+              loading={finalizeBusy}
+              onClick={() => void executeFinalizeProduction()}
+            >
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              Finalizar (100%)
+            </StudioButton>
+          </div>
+        }
+      >
+        <div className="space-y-3 text-xs text-muted">
+          <p className="leading-relaxed text-text">
+            Esta produção ainda possui tarefas em andamento ou na fila. Ao confirmar, elas serão encerradas com
+            segurança, o progresso ficará em <strong>100%</strong> e o projeto irá para a aba{' '}
+            <strong>Projetos finalizados</strong>.
+          </p>
+          <div className="rounded-lg border border-border-soft bg-elevated/60 p-3 text-[11px] leading-relaxed">
+            Nenhuma mídia ou arquivo será removido, e você poderá reabrir a produção depois se precisar.
+          </div>
+        </div>
+      </StudioModal>
 
       {/* Drawer lateral — Configurações da Produção e Infraestrutura */}
       <StudioDrawer

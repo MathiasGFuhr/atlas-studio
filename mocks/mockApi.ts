@@ -2756,6 +2756,12 @@ export const mockApi = {
     resumeRun: async () => {
       throw new Error('AI Studio indisponível no modo mock.')
     },
+    finalizeRun: async () => {
+      throw new Error('AI Studio indisponível no modo mock.')
+    },
+    reopenRun: async () => {
+      throw new Error('AI Studio indisponível no modo mock.')
+    },
     cancelPendingJobs: async () => {
       throw new Error('AI Studio indisponível no modo mock.')
     },

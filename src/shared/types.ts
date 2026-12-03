@@ -1210,6 +1210,8 @@ export const IPC = {
     ensurePersistentLtx25Volume: 'aiStudio:ensurePersistentLtx25Volume',
     pauseRun: 'aiStudio:pauseRun',
     resumeRun: 'aiStudio:resumeRun',
+    finalizeRun: 'aiStudio:finalizeRun',
+    reopenRun: 'aiStudio:reopenRun',
     cancelPendingJobs: 'aiStudio:cancelPendingJobs',
     deleteRun: 'aiStudio:deleteRun',
     getFactoryStatus: 'aiStudio:getFactoryStatus',

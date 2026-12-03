@@ -1487,6 +1487,10 @@ const api = {
       ipcRenderer.invoke(IPC.aiStudio.pauseRun, runId) as Promise<AiStudioIpcWorkspaceSnapshot>,
     resumeRun: (runId: string) =>
       ipcRenderer.invoke(IPC.aiStudio.resumeRun, runId) as Promise<AiStudioIpcWorkspaceSnapshot>,
+    finalizeRun: (runId: string) =>
+      ipcRenderer.invoke(IPC.aiStudio.finalizeRun, runId) as Promise<AiStudioIpcWorkspaceSnapshot>,
+    reopenRun: (runId: string) =>
+      ipcRenderer.invoke(IPC.aiStudio.reopenRun, runId) as Promise<AiStudioIpcWorkspaceSnapshot>,
     cancelPendingJobs: (runId: string) =>
       ipcRenderer.invoke(IPC.aiStudio.cancelPendingJobs, runId) as Promise<{
         cancelledCount: number

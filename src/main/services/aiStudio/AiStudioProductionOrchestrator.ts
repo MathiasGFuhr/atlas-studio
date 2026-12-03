@@ -2010,9 +2010,10 @@ export class AiStudioProductionOrchestrator {
         const doneVideos = brollDone + performancesDone
         if (totalVideos > 0) pct += Math.round((doneVideos / totalVideos) * 20)
       }
-      if (exportStatus === 'final_ready') pct += 10
+      if (exportStatus === 'final_ready' || run.productionState === 'exported') pct += 10
       else if (editorProj) pct += 5
-      const overallPercent = Math.min(100, Math.max(0, pct))
+      const overallPercent =
+        run.productionState === 'exported' ? 100 : Math.min(100, Math.max(0, pct))
 
       const stageSummary =
         framesTotal > 0
@@ -6989,6 +6990,7 @@ export class AiStudioProductionOrchestrator {
         hasApprovedConcept ||
         scenesCount > 0)
     const refsDone = refsTotal > 0 ? refsApproved : 0
+    const isFinalized = run.productionState === 'exported' || exportStatus === 'final_ready'
     const milestonesDone =
       (hasMusicAnalysis ? 1 : 0) +
       (conceptsCount > 0 ? 1 : 0) +
@@ -6996,16 +6998,22 @@ export class AiStudioProductionOrchestrator {
       (hasVisualBible ? 1 : 0) +
       (scenesCount > 0 ? 1 : 0) +
       (hasEditorProject ? 1 : 0) +
-      (exportStatus === 'final_ready' ? 1 : 0)
+      (isFinalized ? 1 : 0)
     const milestonesTotal = 7
 
     const tasksCompletedCount = milestonesDone + refsDone + framesDone + brollDone + performancesDone
     const tasksTotalCount = milestonesTotal + refsTotal + framesTotal + brollTotal + performancesTotal
-    const tasksPendingCount = Math.max(0, tasksTotalCount - tasksCompletedCount)
-    const tasksInProgressCount = Math.max(0, activeCount)
+    const tasksPendingCount = isFinalized ? 0 : Math.max(0, tasksTotalCount - tasksCompletedCount)
+    const tasksInProgressCount = isFinalized ? 0 : Math.max(0, activeCount)
 
     let nextStepLabel = 'Importar áudio e iniciar análise musical'
-    if (exportStatus === 'final_ready' || run.productionState === 'exported') {
+    if (
+      run.productionState === 'exported' &&
+      run.lastCheckpointStep === 'manually_finalized' &&
+      exportStatus !== 'final_ready'
+    ) {
+      nextStepLabel = 'Projeto finalizado (100%)'
+    } else if (exportStatus === 'final_ready' || run.productionState === 'exported') {
       nextStepLabel = 'Videoclipe exportado e disponível para revisão ou nova exportação'
     } else if (run.lastCheckpointStep === 'budget_limit_reached') {
       nextStepLabel = 'Orçamento autorizado atingido — revise o limite para continuar'
@@ -8244,6 +8252,76 @@ export class AiStudioProductionOrchestrator {
     }
     this.emitRunUpdated(runId, ownerUserId)
     return { cancelledCount, snapshot: this.getWorkspaceSnapshot(runId, ownerUserId) }
+  }
+
+  /**
+   * Marca manualmente uma produção como finalizada (100%), encerrando com segurança
+   * filas/lotes pendentes sem remover nenhuma mídia ou arquivo local e movendo-a
+   * para a aba "Projetos finalizados" do Clipe com IA.
+   */
+  finalizeRun(runId: string, ownerUserId: string) {
+    this.assertRunAccess(runId, ownerUserId)
+    this.pausedRuns.add(runId)
+    const activeConceptAbort = this.creativeConceptsAbortByRun.get(runId)
+    if (activeConceptAbort) {
+      activeConceptAbort.abort()
+    }
+    const activeStoryboardAbort = this.storyboardPlanningAbortByRun.get(runId)
+    if (activeStoryboardAbort) {
+      activeStoryboardAbort.abort()
+    }
+    this.flowGovernor.pauseRun(runId)
+    this.flowGovernor.cancelWaiting(runId)
+    this.comfyCoordinator.pauseRun(runId)
+    this.comfyCoordinator.cancelRun(runId)
+    if (this.referenceBatchService.isBatchRunning(runId)) {
+      this.referenceBatchService.pauseBatch(runId, ownerUserId)
+    }
+    if (this.sceneFrameBatchService.isBatchRunning(runId)) {
+      this.sceneFrameBatchService.cancelBatch(runId, ownerUserId)
+    }
+    for (const q of ['flow_image', 'flow_video', 'comfy_lipsync'] as ProviderQueueKind[]) {
+      for (const task of this.queues[q]) {
+        if (task.runId === runId && !task.cancelled) {
+          task.cancelled = true
+          persistentProductionQueueStore.updateItem(task.id, {
+            status: 'cancelled',
+            finishedAt: new Date().toISOString(),
+            lastError: 'Produção finalizada pelo usuário.',
+          })
+        }
+      }
+      this.queues[q] = this.queues[q].filter((t) => !t.cancelled)
+    }
+    aiStudioRepository.updateRunStatus(runId, {
+      status: 'completed',
+      productionState: 'exported',
+      lastCheckpointStep: 'manually_finalized',
+      errorMessage: null,
+    })
+    logger.info('ai_studio.run.manually_finalized', { runId, ownerUserId })
+    this.emitRunUpdated(runId, ownerUserId, 'exported')
+    return this.getWorkspaceSnapshot(runId, ownerUserId)
+  }
+
+  /**
+   * Reabre uma produção marcada como finalizada, retornando-a para a aba ativa
+   * do Clipe com IA sem disparar novas gerações pagas automaticamente.
+   */
+  reopenRun(runId: string, ownerUserId: string) {
+    const run = this.assertRunAccess(runId, ownerUserId)
+    this.pausedRuns.delete(runId)
+    const hasEditor = Boolean(run.editorProjectId)
+    const nextState: AiStudioProductionState = hasEditor ? 'ready_for_review' : 'paused'
+    const nextStatus = hasEditor ? 'review' : 'paused'
+    aiStudioRepository.updateRunStatus(runId, {
+      status: nextStatus,
+      productionState: nextState,
+      lastCheckpointStep: 'reopened_by_user',
+    })
+    logger.info('ai_studio.run.reopened', { runId, ownerUserId, nextState })
+    this.emitRunUpdated(runId, ownerUserId, nextState)
+    return this.getWorkspaceSnapshot(runId, ownerUserId)
   }
 
   /**

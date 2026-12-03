@@ -523,7 +523,7 @@ export function translateProductionState(
     case 'ready_for_review':
       return { label: 'Pronta para revisão final', shortLabel: 'Aguardando revisão', tone: 'info', stageOrder: 9 }
     case 'exported':
-      return { label: 'Concluída e exportada', shortLabel: 'Concluída', tone: 'success', stageOrder: 10 }
+      return { label: 'Projeto finalizado', shortLabel: 'Finalizado', tone: 'success', stageOrder: 10 }
     case 'paused':
       return { label: 'Pausada', shortLabel: 'Pausada', tone: 'warning', stageOrder: 0 }
     case 'blocked':
@@ -1072,14 +1072,18 @@ export function getRecentOperationStatus(
   return snapshot.recentOperationStatuses?.[kind] ?? null
 }
 
+export function isHubRunFinalized(summary: AiStudioIpcRunSummary): boolean {
+  return summary.run.productionState === 'exported'
+}
+
 export function classifyHubRunBucket(
   summary: AiStudioIpcRunSummary,
 ): Exclude<HubStatusBucket, 'all'> {
   const st = summary.run.productionState
+  if (st === 'exported') return 'completed'
   if (st === 'failed' || resolveHubRunOccurrences(summary).hasRealBlocker) return 'error'
   if ((summary.activeOperations?.length ?? 0) > 0) return 'in_progress'
   if (st === 'paused') return 'paused'
-  if (st === 'exported') return 'completed'
   if (
     st === 'analyzing' ||
     st === 'planning' ||
@@ -1833,7 +1837,12 @@ export function computeProductionProgress(
       moduleId: 'export',
       percent: exportPercent,
       status: exportDone ? 'done' : 'pending',
-      detail: exportAssets.length > 0 ? `${exportAssets.length} arquivo${exportAssets.length > 1 ? 's' : ''} gerado${exportAssets.length > 1 ? 's' : ''}` : 'Aguardando render final',
+      detail:
+        exportAssets.length > 0
+          ? `${exportAssets.length} arquivo${exportAssets.length > 1 ? 's' : ''} gerado${exportAssets.length > 1 ? 's' : ''}`
+          : snapshot.run.productionState === 'exported'
+            ? 'Finalizado pelo usuário'
+            : 'Aguardando render final',
     },
   ]
 
@@ -1856,7 +1865,8 @@ export function computeProductionProgress(
   for (const s of stages) {
     weightedSum += s.percent * (weights[s.id] ?? 0)
   }
-  const overallPercent = Math.round(weightedSum / 100)
+  const overallPercent =
+    snapshot.run.productionState === 'exported' ? 100 : Math.round(weightedSum / 100)
 
   // Não inventar estimativas de tempo restante; exibimos apenas progresso real persistido e tempo decorrido real.
   const etaSeconds: number | null = null

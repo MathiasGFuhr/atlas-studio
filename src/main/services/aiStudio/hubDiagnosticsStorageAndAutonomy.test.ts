@@ -496,4 +496,40 @@ describe('Seções 8, 9, 10 & 14 — Central Global, Diagnóstico Automático, A
       r4.run.id,
     ])
   })
+
+  it('Finalização manual (finalizeRun) marca produção como 100%, zera pendências, limpa bloqueios e permite reabrir com reopenRun', async () => {
+    const owner = 'user-manual-finalize'
+    const orchestrator = new AiStudioProductionOrchestrator({
+      executor: new AtlasToolsExecutor(),
+    })
+
+    const created = await orchestrator.createProductionRun({
+      ownerUserId: owner,
+      projectName: 'A Morte Perdeu o Trono',
+    })
+    aiStudioRepository.updateRunStatus(created.run.id, {
+      productionState: 'ready_for_review',
+      errorMessage: 'Alerta antigo de revisão',
+    })
+
+    const beforeHub = orchestrator.listHubData(owner).runs.find((r) => r.run.id === created.run.id)!
+    expect(beforeHub.progress?.overallPercent).toBeLessThan(100)
+
+    const finalizedSnap = orchestrator.finalizeRun(created.run.id, owner)
+    expect(finalizedSnap.run.productionState).toBe('exported')
+    expect(finalizedSnap.run.status).toBe('completed')
+    expect(finalizedSnap.run.lastCheckpointStep).toBe('manually_finalized')
+    expect(finalizedSnap.run.errorMessage).toBeNull()
+
+    const afterHub = orchestrator.listHubData(owner).runs.find((r) => r.run.id === created.run.id)!
+    expect(afterHub.run.productionState).toBe('exported')
+    expect(afterHub.progress?.overallPercent).toBe(100)
+    expect(afterHub.progress?.tasksPendingCount).toBe(0)
+    expect(afterHub.progress?.nextStepLabel).toBe('Projeto finalizado (100%)')
+    expect(afterHub.occurrences?.actionRequiredCount).toBe(0)
+
+    const reopenedSnap = orchestrator.reopenRun(created.run.id, owner)
+    expect(reopenedSnap.run.productionState).not.toBe('exported')
+    expect(reopenedSnap.run.lastCheckpointStep).toBe('reopened_by_user')
+  })
 })

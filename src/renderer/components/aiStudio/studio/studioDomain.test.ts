@@ -29,6 +29,7 @@ import {
   groupHubRunsByChannel,
   HUB_NO_CHANNEL_GROUP_ID,
   HUB_SORT_OPTIONS,
+  isHubRunFinalized,
   loadHubSortMode,
   mergeHubDataPreservingUnchangedRuns,
   pickProductionThumbnailPath,
@@ -2120,7 +2121,10 @@ describe('studioDomain — traduções, progresso e filtros do Clipe com IA', ()
     expect(semCantor.totalCount).toBe(1)
     expect(semCantor.errorCount).toBe(1)
 
-    // Renderização do StudioHubView: nível 1 exibe cartões de cantores; nível 2 (?cantor=...) exibe só o cantor aberto
+    // Renderização do StudioHubView:
+    // - Aba Em produção (padrão) exibe apenas cantores com produções ativas (4 produções: 3 Daniel + 1 Sem cantor)
+    // - Aba Projetos finalizados (?aba=finalizados) exibe apenas produções finalizadas (1 produção: Jéssica Silva em 100%)
+    // - Nível 2 (?cantor=...) exibe só o cantor aberto com botão Finalizar nas ativas e 100% nas finalizadas
     const hubData: AiStudioIpcHubData = {
       runs,
       artists: [
@@ -2130,7 +2134,15 @@ describe('studioDomain — traduções, progresso e filtros do Clipe com IA', ()
       musicProjects: [],
     }
 
-    const level1Html = renderToStaticMarkup(
+    expect(isHubRunFinalized(runs[1]!)).toBe(true)
+    expect(isHubRunFinalized(runs[2]!)).toBe(false)
+    expect(
+      computeProductionProgress(
+        makeSnapshot({ run: { ...baseRun, productionState: 'exported', lastCheckpointStep: 'manually_finalized' } }),
+      ).overallPercent,
+    ).toBe(100)
+
+    const level1ActiveHtml = renderToStaticMarkup(
       createElement(
         MemoryRouter,
         { initialEntries: ['/clipe-ia'] },
@@ -2144,14 +2156,38 @@ describe('studioDomain — traduções, progresso e filtros do Clipe com IA', ()
         }),
       ),
     )
-    expect(level1Html).toContain('data-testid="hub-channels-grid"')
-    expect(level1Html).toContain('3 cantores · 5 produções')
-    expect(level1Html).toContain('Daniel de Jesus')
-    expect(level1Html).toContain('Jéssica Silva')
-    expect(level1Html).toContain('Sem cantor')
-    expect(level1Html).not.toContain('data-testid="hub-productions-grid"')
+    expect(level1ActiveHtml).toContain('data-testid="hub-tab-active"')
+    expect(level1ActiveHtml).toContain('data-testid="hub-tab-finalized"')
+    expect(level1ActiveHtml).toContain('Projetos finalizados')
+    expect(level1ActiveHtml).toContain('data-testid="hub-channels-grid"')
+    expect(level1ActiveHtml).toContain('2 cantores · 4 produções')
+    expect(level1ActiveHtml).toContain('Daniel de Jesus')
+    expect(level1ActiveHtml).toContain('Sem cantor')
+    expect(level1ActiveHtml).not.toContain('Jéssica Silva')
+    expect(level1ActiveHtml).not.toContain('data-testid="hub-productions-grid"')
 
-    const level2Html = renderToStaticMarkup(
+    const level1FinalizedHtml = renderToStaticMarkup(
+      createElement(
+        MemoryRouter,
+        { initialEntries: ['/clipe-ia?aba=finalizados'] },
+        createElement(StudioHubView, {
+          hub: hubData,
+          loading: false,
+          onRefresh: () => {},
+          onOpenRun: () => {},
+          onCreateRun: async () => {},
+          onNotify: () => {},
+        }),
+      ),
+    )
+    expect(level1FinalizedHtml).toContain('data-testid="hub-channels-grid"')
+    expect(level1FinalizedHtml).toContain('1 cantor · 1 produção')
+    expect(level1FinalizedHtml).toContain('Jéssica Silva')
+    expect(level1FinalizedHtml).toContain('1 finalizado')
+    expect(level1FinalizedHtml).not.toContain('Daniel de Jesus')
+    expect(level1FinalizedHtml).not.toContain('Sem cantor')
+
+    const level2ActiveHtml = renderToStaticMarkup(
       createElement(
         MemoryRouter,
         { initialEntries: ['/clipe-ia?cantor=ch-daniel'] },
@@ -2165,13 +2201,35 @@ describe('studioDomain — traduções, progresso e filtros do Clipe com IA', ()
         }),
       ),
     )
-    expect(level2Html).toContain('data-testid="hub-productions-grid"')
-    expect(level2Html).toContain('data-testid="btn-back-to-channels"')
-    expect(level2Html).toContain('Identidade do artista')
-    expect(level2Html).toContain('O Muro Caiu')
-    expect(level2Html).toContain('A Morte Perdeu o Trono')
-    expect(level2Html).toContain('Festa no Céu')
-    expect(level2Html).not.toContain('Luz do Amanhã')
-    expect(level2Html).not.toContain('Faixa Avulsa')
+    expect(level2ActiveHtml).toContain('data-testid="hub-productions-grid"')
+    expect(level2ActiveHtml).toContain('data-testid="btn-back-to-channels"')
+    expect(level2ActiveHtml).toContain('Identidade do artista')
+    expect(level2ActiveHtml).toContain('data-testid="btn-finalize-run-run-daniel-1"')
+    expect(level2ActiveHtml).toContain('O Muro Caiu')
+    expect(level2ActiveHtml).toContain('A Morte Perdeu o Trono')
+    expect(level2ActiveHtml).toContain('Festa no Céu')
+    expect(level2ActiveHtml).not.toContain('Luz do Amanhã')
+    expect(level2ActiveHtml).not.toContain('Faixa Avulsa')
+
+    const level2FinalizedHtml = renderToStaticMarkup(
+      createElement(
+        MemoryRouter,
+        { initialEntries: ['/clipe-ia?cantor=ch-jessica&aba=finalizados'] },
+        createElement(StudioHubView, {
+          hub: hubData,
+          loading: false,
+          onRefresh: () => {},
+          onOpenRun: () => {},
+          onCreateRun: async () => {},
+          onNotify: () => {},
+        }),
+      ),
+    )
+    expect(level2FinalizedHtml).toContain('data-testid="hub-productions-grid"')
+    expect(level2FinalizedHtml).toContain('Luz do Amanhã')
+    expect(level2FinalizedHtml).toContain('100%')
+    expect(level2FinalizedHtml).toContain('Finalizado')
+    expect(level2FinalizedHtml).not.toContain('data-testid="btn-finalize-run-run-jessica-1"')
+    expect(level2FinalizedHtml).not.toContain('O Muro Caiu')
   })
 })

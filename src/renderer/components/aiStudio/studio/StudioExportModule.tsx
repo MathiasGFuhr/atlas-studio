@@ -8,6 +8,7 @@ import {
   FolderOpen,
   Loader2,
   Play,
+  RotateCcw,
   ShieldCheck,
   Sparkles,
 } from 'lucide-react'
@@ -41,10 +42,16 @@ export function StudioExportModule({
   snapshot,
   onNotify,
   onSync,
+  onFinalizeProject,
+  onReopenProject,
+  finalizingProject = false,
 }: {
   snapshot: AiStudioIpcWorkspaceSnapshot
   onNotify: (msg: string, tone?: 'ok' | 'error') => void
   onSync: () => void
+  onFinalizeProject?: () => void
+  onReopenProject?: () => void
+  finalizingProject?: boolean
 }) {
   const api = getAtlasApi()
   const isVertical = snapshot.run.aspectRatio === '9:16'
@@ -406,27 +413,58 @@ export function StudioExportModule({
                 </div>
               ) : null}
 
-              <div className="flex flex-wrap items-center justify-end gap-2.5 border-t border-border-soft pt-3">
-                <StudioButton
-                  variant="secondary"
-                  size="md"
-                  loading={exportingKind === 'preview_experimental' || (Boolean(activeExportOp) && !exportingKind)}
-                  disabled={!snapshot.editorProject || isExporting}
-                  onClick={() => void handleExport('preview_experimental')}
-                >
-                  <Play className="h-3.5 w-3.5" />
-                  Exportar prévia MP4
-                </StudioButton>
-                <StudioButton
-                  variant="primary"
-                  size="md"
-                  loading={exportingKind === 'final_approved'}
-                  disabled={!readyForFinalExport || isExporting}
-                  onClick={() => void handleExport('final_approved')}
-                >
-                  <Sparkles className="h-3.5 w-3.5" />
-                  Exportar clipe final
-                </StudioButton>
+              <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-border-soft pt-3">
+                {snapshot.run.productionState === 'exported' ? (
+                  onReopenProject ? (
+                    <StudioButton
+                      variant="subtle"
+                      size="md"
+                      loading={finalizingProject}
+                      onClick={onReopenProject}
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      Reabrir projeto
+                    </StudioButton>
+                  ) : (
+                    <span />
+                  )
+                ) : onFinalizeProject ? (
+                  <StudioButton
+                    variant="secondary"
+                    size="md"
+                    testId="btn-export-mark-finalized"
+                    loading={finalizingProject}
+                    onClick={onFinalizeProject}
+                    title="Marcar projeto como finalizado (100%) e mover para a aba Projetos finalizados"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5 text-accent" />
+                    Marcar como finalizado (100%)
+                  </StudioButton>
+                ) : (
+                  <span />
+                )}
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <StudioButton
+                    variant="secondary"
+                    size="md"
+                    loading={exportingKind === 'preview_experimental' || (Boolean(activeExportOp) && !exportingKind)}
+                    disabled={!snapshot.editorProject || isExporting}
+                    onClick={() => void handleExport('preview_experimental')}
+                  >
+                    <Play className="h-3.5 w-3.5" />
+                    Exportar prévia MP4
+                  </StudioButton>
+                  <StudioButton
+                    variant="primary"
+                    size="md"
+                    loading={exportingKind === 'final_approved'}
+                    disabled={!readyForFinalExport || isExporting}
+                    onClick={() => void handleExport('final_approved')}
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    Exportar clipe final
+                  </StudioButton>
+                </div>
               </div>
             </div>
           </StudioPanel>

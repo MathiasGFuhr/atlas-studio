@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowUpRight,
+  CheckCircle2,
   Clock,
   Film,
   FolderOpen,
@@ -16,6 +17,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Sparkles,
   Trash2,
@@ -54,6 +56,7 @@ import {
   formatTimecode,
   formatUsd,
   groupHubRunsByChannel,
+  isHubRunFinalized,
   loadHubSortMode,
   pickProductionThumbnailPath,
   resolveHubRunOccurrences,
@@ -85,13 +88,12 @@ interface EnrichedRunMeta {
 
 const enrichedCache = new Map<string, EnrichedRunMeta>()
 
-const BUCKET_OPTIONS: Array<{ id: HubStatusBucket; label: string }> = [
+const ACTIVE_BUCKET_OPTIONS: Array<{ id: HubStatusBucket; label: string }> = [
   { id: 'all', label: 'Todas' },
   { id: 'in_progress', label: 'Em andamento' },
   { id: 'queued', label: 'Na fila' },
   { id: 'paused', label: 'Pausadas' },
   { id: 'needs_review', label: 'Aguardando revisão' },
-  { id: 'completed', label: 'Concluídas' },
   { id: 'error', label: 'Atenção necessária' },
 ]
 
@@ -102,6 +104,8 @@ interface HubCardCallbacks {
   onNavigate: (route: string) => void
   onBoostPriority: (item: AiStudioIpcRunSummary) => void
   onTogglePause: (item: AiStudioIpcRunSummary) => void
+  onRequestFinalize: (item: AiStudioIpcRunSummary) => void
+  onReopenRun: (item: AiStudioIpcRunSummary) => void
   onCancelPending: (item: AiStudioIpcRunSummary) => void
   onRequestDelete: (item: AiStudioIpcRunSummary) => void
 }
@@ -111,16 +115,37 @@ function buildHubSecondaryMenuItems(
   isBusy: boolean,
   callbacks: HubCardCallbacks,
 ) {
+  const isFinalized = isHubRunFinalized(item)
   const isPaused = item.run.productionState === 'paused'
   const occ = resolveHubRunOccurrences(item)
   const canPauseOrResume =
-    isPaused ||
-    item.run.productionState === 'generating' ||
-    item.run.productionState === 'analyzing' ||
-    item.run.productionState === 'planning' ||
-    item.activeJobsCount > 0
+    !isFinalized &&
+    (isPaused ||
+      item.run.productionState === 'generating' ||
+      item.run.productionState === 'analyzing' ||
+      item.run.productionState === 'planning' ||
+      item.activeJobsCount > 0)
 
   return [
+    ...(!isFinalized
+      ? [
+          {
+            id: 'finalize-run',
+            label: 'Marcar como finalizado (100%)',
+            icon: <CheckCircle2 className="h-3.5 w-3.5" />,
+            disabled: isBusy,
+            onSelect: () => callbacks.onRequestFinalize(item),
+          },
+        ]
+      : [
+          {
+            id: 'reopen-run',
+            label: 'Reabrir para Em produção',
+            icon: <RotateCcw className="h-3.5 w-3.5" />,
+            disabled: isBusy,
+            onSelect: () => callbacks.onReopenRun(item),
+          },
+        ]),
     ...(occ.totalCount > 0
       ? [
           {
@@ -232,16 +257,18 @@ const StudioHubGridCard = memo(function StudioHubGridCard({
   isBusy: boolean
   callbacks: HubCardCallbacks
 }) {
+  const isFinalized = isHubRunFinalized(item)
   const stateMeta = translateProductionState(item.run.productionState)
   const thumbPath =
     enriched?.thumbnailPath ??
     artistCard?.primaryOfficialImagePath ??
     artistCard?.permanentCharacterSheetPath ??
     null
-  const progressPct =
-    item.progress?.overallPercent ?? enriched?.overallPercent ?? estimateHubRunProgress(item)
-  const activeOp = item.activeOperations?.[0] ?? null
-  const isActive = Boolean(activeOp) || item.activeJobsCount > 0 || stateMeta.tone === 'active'
+  const progressPct = isFinalized
+    ? 100
+    : (item.progress?.overallPercent ?? enriched?.overallPercent ?? estimateHubRunProgress(item))
+  const activeOp = isFinalized ? null : (item.activeOperations?.[0] ?? null)
+  const isActive = !isFinalized && (Boolean(activeOp) || item.activeJobsCount > 0 || stateMeta.tone === 'active')
   const elapsed = formatElapsedFromIso(item.run.createdAt, item.run.updatedAt, isActive)
   const credits = item.consumption?.flowCreditsConsumed ?? 0
   const runpodUsd = item.consumption?.runpodUsdConsumed ?? 0
@@ -319,16 +346,16 @@ const StudioHubGridCard = memo(function StudioHubGridCard({
 
         {/* Progresso real (estados persistidos no banco + operação ativa no backend) */}
         <StudioProgressBar
-          percent={item.progress?.overallPercent ?? progressPct}
+          percent={progressPct}
           tone={
             stateMeta.tone === 'danger'
               ? 'danger'
-              : (item.progress?.overallPercent ?? progressPct) >= 100
+              : progressPct >= 100
                 ? 'success'
                 : 'active'
           }
           label={cardStageLabel}
-          valueLabel={`${item.progress?.overallPercent ?? progressPct}%`}
+          valueLabel={`${progressPct}%`}
         />
         {item.progress?.nextStepLabel ? (
           <div className="truncate text-[10px] text-muted-2" title={item.progress.nextStepLabel}>
@@ -423,7 +450,7 @@ const StudioHubGridCard = memo(function StudioHubGridCard({
         {/* Ações */}
         <div className="mt-auto flex min-w-0 items-center justify-between gap-2 pt-1">
           <StudioButton
-            variant="primary"
+            variant={isFinalized ? 'secondary' : 'primary'}
             size="sm"
             className="min-w-0 flex-1"
             onClick={(e) => {
@@ -431,9 +458,25 @@ const StudioHubGridCard = memo(function StudioHubGridCard({
               callbacks.onOpenRun(item.run.id)
             }}
           >
-            <span className="truncate">Abrir produção</span>
+            <span className="truncate">{isFinalized ? 'Abrir projeto' : 'Abrir produção'}</span>
             <ArrowUpRight className="h-3.5 w-3.5 shrink-0" />
           </StudioButton>
+          {!isFinalized ? (
+            <StudioButton
+              variant="secondary"
+              size="sm"
+              testId={`btn-finalize-run-${item.run.id}`}
+              disabled={isBusy}
+              title="Marcar projeto como finalizado (100%) e mover para Projetos finalizados"
+              onClick={(e) => {
+                e.stopPropagation()
+                callbacks.onRequestFinalize(item)
+              }}
+            >
+              <CheckCircle2 className="h-3.5 w-3.5 text-accent" />
+              <span>Finalizar</span>
+            </StudioButton>
+          ) : null}
           <StudioDropdownMenu items={secondaryItems} />
         </div>
       </div>
@@ -454,16 +497,18 @@ const StudioHubListRow = memo(function StudioHubListRow({
   isBusy: boolean
   callbacks: HubCardCallbacks
 }) {
+  const isFinalized = isHubRunFinalized(item)
   const stateMeta = translateProductionState(item.run.productionState)
   const thumbPath =
     enriched?.thumbnailPath ??
     artistCard?.primaryOfficialImagePath ??
     artistCard?.permanentCharacterSheetPath ??
     null
-  const progressPct =
-    item.progress?.overallPercent ?? enriched?.overallPercent ?? estimateHubRunProgress(item)
-  const activeOp = item.activeOperations?.[0] ?? null
-  const isActive = Boolean(activeOp) || item.activeJobsCount > 0 || stateMeta.tone === 'active'
+  const progressPct = isFinalized
+    ? 100
+    : (item.progress?.overallPercent ?? enriched?.overallPercent ?? estimateHubRunProgress(item))
+  const activeOp = isFinalized ? null : (item.activeOperations?.[0] ?? null)
+  const isActive = !isFinalized && (Boolean(activeOp) || item.activeJobsCount > 0 || stateMeta.tone === 'active')
   const elapsed = formatElapsedFromIso(item.run.createdAt, item.run.updatedAt, isActive)
   const credits = item.consumption?.flowCreditsConsumed ?? 0
   const runpodUsd = item.consumption?.runpodUsdConsumed ?? 0
@@ -539,7 +584,7 @@ const StudioHubListRow = memo(function StudioHubListRow({
       <td className="w-36 px-3 py-3">
         <StudioProgressBar
           percent={progressPct}
-          tone={stateMeta.tone === 'danger' ? 'danger' : 'active'}
+          tone={stateMeta.tone === 'danger' ? 'danger' : progressPct >= 100 ? 'success' : 'active'}
           size="xs"
           valueLabel={`${progressPct}%`}
         />
@@ -558,6 +603,22 @@ const StudioHubListRow = memo(function StudioHubListRow({
       </td>
       <td className="px-3 py-3 text-right sm:px-4">
         <div className="inline-flex items-center gap-1.5">
+          {!isFinalized ? (
+            <StudioButton
+              variant="subtle"
+              size="xs"
+              testId={`btn-list-finalize-run-${item.run.id}`}
+              disabled={isBusy}
+              title="Marcar projeto como finalizado (100%) e mover para Projetos finalizados"
+              onClick={(e) => {
+                e.stopPropagation()
+                callbacks.onRequestFinalize(item)
+              }}
+            >
+              <CheckCircle2 className="h-3.5 w-3.5 text-accent" />
+              Finalizar
+            </StudioButton>
+          ) : null}
           <StudioButton
             variant="secondary"
             size="xs"
@@ -647,7 +708,7 @@ const StudioHubChannelCard = memo(function StudioHubChannelCard({
             group.errorCount === 0 &&
             group.completedCount > 0 ? (
               <StudioStatusBadge
-                label={`${group.completedCount} concluída${group.completedCount === 1 ? '' : 's'}`}
+                label={`${group.completedCount} finalizad${group.completedCount === 1 ? 'o' : 'os'}`}
                 tone="success"
                 compact
               />
@@ -716,6 +777,9 @@ export function StudioHubView({
   const [searchParams, setSearchParams] = useSearchParams()
 
   const selectedChannelId = searchParams.get('cantor')
+  const hubTab: 'active' | 'finalized' =
+    searchParams.get('aba') === 'finalizados' ? 'finalized' : 'active'
+
   const setSelectedChannelId = useCallback(
     (nextId: string | null) => {
       setSearchParams(
@@ -727,6 +791,24 @@ export function StudioHubView({
         },
         { replace: true },
       )
+    },
+    [setSearchParams],
+  )
+
+  const setHubTab = useCallback(
+    (nextTab: 'active' | 'finalized') => {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev)
+          if (nextTab === 'finalized') next.set('aba', 'finalizados')
+          else next.delete('aba')
+          return next
+        },
+        { replace: true },
+      )
+      if (nextTab === 'finalized') {
+        setBucket('all')
+      }
     },
     [setSearchParams],
   )
@@ -744,6 +826,8 @@ export function StudioHubView({
   }, [])
   const [wizardOpen, setWizardOpen] = useState(false)
   const [busyRunId, setBusyRunId] = useState<string | null>(null)
+  const [finalizeTarget, setFinalizeTarget] = useState<AiStudioIpcRunSummary | null>(null)
+  const [finalizingRun, setFinalizingRun] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<AiStudioIpcRunSummary | null>(null)
   const [occurrencesTargetRunId, setOccurrencesTargetRunId] = useState<string | null>(null)
   const [deleteDiskFolder, setDeleteDiskFolder] = useState(false)
@@ -871,30 +955,45 @@ export function StudioHubView({
     }
   }, [groupingMode, selectedChannelId, hub, allChannelGroups, setSelectedChannelId])
 
-  const scopedRunsForCounts = useMemo(
+  const scopeAllRuns = useMemo(
     () => (activeChannelGroup ? activeChannelGroup.runs : runs),
     [activeChannelGroup, runs],
   )
 
+  const activeTabRuns = useMemo(
+    () => scopeAllRuns.filter((r) => !isHubRunFinalized(r)),
+    [scopeAllRuns],
+  )
+
+  const finalizedTabRuns = useMemo(
+    () => scopeAllRuns.filter((r) => isHubRunFinalized(r)),
+    [scopeAllRuns],
+  )
+
+  const tabScopedRuns = useMemo(
+    () => (hubTab === 'finalized' ? finalizedTabRuns : activeTabRuns),
+    [hubTab, finalizedTabRuns, activeTabRuns],
+  )
+
   const bucketCounts = useMemo(() => {
     const counts: Record<HubStatusBucket, number> = {
-      all: scopedRunsForCounts.length,
+      all: activeTabRuns.length,
       in_progress: 0,
       queued: 0,
       paused: 0,
       needs_review: 0,
-      completed: 0,
+      completed: finalizedTabRuns.length,
       error: 0,
     }
-    for (const r of scopedRunsForCounts) {
+    for (const r of activeTabRuns) {
       counts[classifyHubRunBucket(r)] += 1
     }
     return counts
-  }, [scopedRunsForCounts])
+  }, [activeTabRuns, finalizedTabRuns.length])
 
   const artistOptions = useMemo(() => {
     const seen = new Map<string, string>()
-    for (const r of runs) {
+    for (const r of tabScopedRuns) {
       if (r.run.channelId && r.artistName) {
         seen.set(r.run.channelId, r.artistName)
       }
@@ -903,14 +1002,20 @@ export function StudioHubView({
       if (!seen.has(a.id)) seen.set(a.id, a.name)
     }
     return Array.from(seen.entries()).sort((a, b) => a[1].localeCompare(b[1], 'pt-BR'))
-  }, [runs, hub?.artists])
+  }, [tabScopedRuns, hub?.artists])
 
   const filteredRuns = useMemo(() => {
     const q = query.trim().toLowerCase()
-    const baseList = activeChannelGroup ? activeChannelGroup.runs : runs
-    const list = baseList.filter((item) => {
-      if (bucket !== 'all' && classifyHubRunBucket(item) !== bucket) return false
-      if (!activeChannelGroup && groupingMode === 'all' && artistFilter !== 'all' && item.run.channelId !== artistFilter) {
+    const list = tabScopedRuns.filter((item) => {
+      if (hubTab === 'active' && bucket !== 'all' && classifyHubRunBucket(item) !== bucket) {
+        return false
+      }
+      if (
+        !activeChannelGroup &&
+        groupingMode === 'all' &&
+        artistFilter !== 'all' &&
+        item.run.channelId !== artistFilter
+      ) {
         return false
       }
       if (q) {
@@ -921,10 +1026,12 @@ export function StudioHubView({
     })
 
     const getPct = (item: AiStudioIpcRunSummary) =>
-      item.progress?.overallPercent ?? enrichedByRun[item.run.id]?.overallPercent ?? estimateHubRunProgress(item)
+      isHubRunFinalized(item)
+        ? 100
+        : (item.progress?.overallPercent ?? enrichedByRun[item.run.id]?.overallPercent ?? estimateHubRunProgress(item))
 
     return sortHubRuns(list, sortMode, getPct)
-  }, [activeChannelGroup, groupingMode, runs, bucket, artistFilter, query, sortMode, enrichedByRun])
+  }, [activeChannelGroup, groupingMode, tabScopedRuns, hubTab, bucket, artistFilter, query, sortMode, enrichedByRun])
 
   const visibleChannelGroups = useMemo(
     () => groupHubRunsByChannel(filteredRuns, hub?.artists ?? []),
@@ -1023,6 +1130,57 @@ export function StudioHubView({
     [navigate],
   )
 
+  const handleExecuteFinalizeRun = useCallback(
+    async (item: AiStudioIpcRunSummary) => {
+      setBusyRunId(item.run.id)
+      setFinalizingRun(true)
+      try {
+        await api.aiStudio.finalizeRun(item.run.id)
+        enrichedCache.delete(item.run.id)
+        setFinalizeTarget(null)
+        setHubTab('finalized')
+        onNotify(`Produção "${item.projectName}" finalizada (100%) e movida para Projetos finalizados.`)
+        onRefresh()
+      } catch (err) {
+        onNotify(err instanceof Error ? err.message : String(err), 'error')
+      } finally {
+        setBusyRunId(null)
+        setFinalizingRun(false)
+      }
+    },
+    [api, onNotify, onRefresh, setHubTab],
+  )
+
+  const handleRequestFinalize = useCallback(
+    (item: AiStudioIpcRunSummary) => {
+      const hasLiveOps = item.activeJobsCount > 0 || (item.activeOperations?.length ?? 0) > 0
+      if (hasLiveOps) {
+        setFinalizeTarget(item)
+        return
+      }
+      void handleExecuteFinalizeRun(item)
+    },
+    [handleExecuteFinalizeRun],
+  )
+
+  const handleReopenRun = useCallback(
+    async (item: AiStudioIpcRunSummary) => {
+      setBusyRunId(item.run.id)
+      try {
+        await api.aiStudio.reopenRun(item.run.id)
+        enrichedCache.delete(item.run.id)
+        setHubTab('active')
+        onNotify(`Produção "${item.projectName}" reaberta e movida de volta para Em produção.`)
+        onRefresh()
+      } catch (err) {
+        onNotify(err instanceof Error ? err.message : String(err), 'error')
+      } finally {
+        setBusyRunId(null)
+      }
+    },
+    [api, onNotify, onRefresh, setHubTab],
+  )
+
   const handleRequestDelete = useCallback((item: AiStudioIpcRunSummary) => {
     setDeleteDiskFolder(false)
     setDeleteTarget(item)
@@ -1036,6 +1194,8 @@ export function StudioHubView({
       onNavigate: handleNavigateRoute,
       onBoostPriority: (item) => void handleBoostPriority(item),
       onTogglePause: (item) => void handleTogglePause(item),
+      onRequestFinalize: handleRequestFinalize,
+      onReopenRun: (item) => void handleReopenRun(item),
       onCancelPending: (item) => void handleCancelPending(item),
       onRequestDelete: handleRequestDelete,
     }),
@@ -1045,6 +1205,8 @@ export function StudioHubView({
       handleNavigateRoute,
       handleBoostPriority,
       handleTogglePause,
+      handleRequestFinalize,
+      handleReopenRun,
       handleCancelPending,
       handleRequestDelete,
     ],
@@ -1140,11 +1302,15 @@ export function StudioHubView({
             ) : null}
           </div>
           <p className="mt-1 text-xs text-muted">
-            {activeChannelGroup
-              ? `Produções musicais assistidas por IA de ${activeChannelGroup.name} — acompanhe progresso, mídias, custos e fila de execução.`
-              : showingChannelCards
-                ? 'Escolha o canal/cantor para ver as produções — ou crie uma nova produção assistida por IA.'
-                : 'Central de produções musicais assistidas por IA — acompanhe progresso, mídias, custos e fila de execução.'}
+            {hubTab === 'finalized'
+              ? activeChannelGroup
+                ? `Projetos finalizados (100%) de ${activeChannelGroup.name} — reveja o resultado, abra a pasta ou reabra quando precisar.`
+                : 'Projetos finalizados (100%) no Clipe com IA — consulte seus clipes concluídos separados por canal/cantor.'
+              : activeChannelGroup
+                ? `Produções musicais assistidas por IA de ${activeChannelGroup.name} — acompanhe progresso, mídias, custos e fila de execução.`
+                : showingChannelCards
+                  ? 'Escolha o canal/cantor para ver as produções — ou crie uma nova produção assistida por IA.'
+                  : 'Central de produções musicais assistidas por IA — acompanhe progresso, mídias, custos e fila de execução.'}
           </p>
         </div>
 
@@ -1183,48 +1349,110 @@ export function StudioHubView({
         </div>
       </header>
 
-      {/* Visual Renaissance (H5): os 6 contadores grandes (quase sempre 0) viraram filtros compactos numa linha;
-          zeros ficam discretos, quem tem contagem ganha cor. Substitui também o <select> de status duplicado. */}
-      <section role="group" aria-label="Filtrar produções por status" className="flex flex-wrap items-center gap-2">
-        {BUCKET_OPTIONS.map(({ id, label }) => {
-          const count = bucketCounts[id]
-          const active = bucket === id
-          const dot =
-            id === 'in_progress'
-              ? 'bg-accent'
-              : id === 'queued'
-                ? 'bg-info'
-                : id === 'needs_review' || id === 'error'
-                  ? 'bg-caution'
-                  : id === 'completed'
-                    ? 'bg-success'
-                    : 'bg-muted-2'
-          return (
-            <button
-              key={id}
-              type="button"
-              aria-pressed={active}
-              onClick={() => setBucket(active && id !== 'all' ? 'all' : id)}
-              className={`inline-flex h-9 items-center gap-2 rounded-full border px-3.5 text-body-sm transition-colors ${
-                active
-                  ? 'border-accent/60 bg-accent-subtle/50 text-text'
-                  : count > 0 || id === 'all'
-                    ? 'border-border-soft bg-card text-text hover:border-border hover:bg-elevated/60'
-                    : 'border-transparent text-muted-2 hover:text-muted'
-              }`}
-            >
-              {id !== 'all' ? (
-                <span aria-hidden className={`h-1.5 w-1.5 rounded-full ${count > 0 ? dot : 'bg-border-strong'}`} />
-              ) : null}
-              <span>{label}</span>
-              <span className="tabular-nums font-semibold">{count}</span>
-            </button>
-          )
-        })}
-      </section>
+      {/* Abas principais: Em produção vs Projetos finalizados */}
+      <nav
+        role="tablist"
+        aria-label="Separar projetos em produção e finalizados"
+        className="flex flex-wrap items-center gap-1 border-b border-border-soft"
+      >
+        <button
+          type="button"
+          role="tab"
+          data-testid="hub-tab-active"
+          aria-selected={hubTab === 'active'}
+          onClick={() => setHubTab('active')}
+          className={`inline-flex items-center gap-2 border-b-2 px-3.5 py-2.5 text-xs font-medium transition-colors ${
+            hubTab === 'active'
+              ? 'border-accent text-text'
+              : 'border-transparent text-muted hover:text-text'
+          }`}
+        >
+          <Sparkles className={`h-3.5 w-3.5 ${hubTab === 'active' ? 'text-accent' : 'text-muted-2'}`} />
+          <span>Em produção</span>
+          <span
+            className={`rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
+              hubTab === 'active'
+                ? 'bg-accent-subtle/60 text-accent'
+                : 'bg-elevated text-muted-2'
+            }`}
+          >
+            {activeTabRuns.length}
+          </span>
+        </button>
 
-      {/* Consulta rápida de seleção inteligente de GPU RunPod / downloads na Central de Produções */}
-      <RunpodGpuSelectionPanel mode="compact" />
+        <button
+          type="button"
+          role="tab"
+          data-testid="hub-tab-finalized"
+          aria-selected={hubTab === 'finalized'}
+          onClick={() => setHubTab('finalized')}
+          className={`inline-flex items-center gap-2 border-b-2 px-3.5 py-2.5 text-xs font-medium transition-colors ${
+            hubTab === 'finalized'
+              ? 'border-accent text-text'
+              : 'border-transparent text-muted hover:text-text'
+          }`}
+        >
+          <CheckCircle2
+            className={`h-3.5 w-3.5 ${hubTab === 'finalized' ? 'text-accent' : 'text-muted-2'}`}
+          />
+          <span>Projetos finalizados</span>
+          <span
+            className={`rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
+              hubTab === 'finalized'
+                ? 'bg-accent-subtle/60 text-accent'
+                : finalizedTabRuns.length > 0
+                  ? 'bg-success-subtle/60 text-success'
+                  : 'bg-elevated text-muted-2'
+            }`}
+          >
+            {finalizedTabRuns.length}
+          </span>
+        </button>
+      </nav>
+
+      {/* Filtros compactos de status e seleção GPU (exibidos na aba Em produção) */}
+      {hubTab === 'active' ? (
+        <>
+          <section role="group" aria-label="Filtrar produções por status" className="flex flex-wrap items-center gap-2">
+            {ACTIVE_BUCKET_OPTIONS.map(({ id, label }) => {
+              const count = bucketCounts[id]
+              const active = bucket === id
+              const dot =
+                id === 'in_progress'
+                  ? 'bg-accent'
+                  : id === 'queued'
+                    ? 'bg-info'
+                    : id === 'needs_review' || id === 'error'
+                      ? 'bg-caution'
+                      : 'bg-muted-2'
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setBucket(active && id !== 'all' ? 'all' : id)}
+                  className={`inline-flex h-9 items-center gap-2 rounded-full border px-3.5 text-body-sm transition-colors ${
+                    active
+                      ? 'border-accent/60 bg-accent-subtle/50 text-text'
+                      : count > 0 || id === 'all'
+                        ? 'border-border-soft bg-card text-text hover:border-border hover:bg-elevated/60'
+                        : 'border-transparent text-muted-2 hover:text-muted'
+                  }`}
+                >
+                  {id !== 'all' ? (
+                    <span aria-hidden className={`h-1.5 w-1.5 rounded-full ${count > 0 ? dot : 'bg-border-strong'}`} />
+                  ) : null}
+                  <span>{label}</span>
+                  <span className="tabular-nums font-semibold">{count}</span>
+                </button>
+              )
+            })}
+          </section>
+
+          {/* Consulta rápida de seleção inteligente de GPU RunPod / downloads na Central de Produções */}
+          <RunpodGpuSelectionPanel mode="compact" />
+        </>
+      ) : null}
 
       {/* Barra de pesquisa, filtros, ordenação e alternância Por cantor / Grade / Lista */}
       <section className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-border-soft bg-card px-3 py-2.5 sm:gap-3 sm:px-3.5">
@@ -1336,16 +1564,30 @@ export function StudioHubView({
         </div>
       ) : filteredRuns.length === 0 ? (
         <StudioEmptyState
-          icon={<Sparkles className="h-5 w-5 text-accent" />}
+          icon={
+            hubTab === 'finalized' ? (
+              <CheckCircle2 className="h-5 w-5 text-accent" />
+            ) : (
+              <Sparkles className="h-5 w-5 text-accent" />
+            )
+          }
           title={
             runs.length === 0
               ? 'Nenhuma produção criada ainda'
-              : 'Nenhuma produção corresponde aos filtros'
+              : hubTab === 'finalized' && tabScopedRuns.length === 0
+                ? 'Nenhum projeto finalizado ainda'
+                : hubTab === 'active' && tabScopedRuns.length === 0
+                  ? 'Todas as produções já foram finalizadas'
+                  : 'Nenhuma produção corresponde aos filtros'
           }
           description={
             runs.length === 0
               ? 'Crie sua primeira produção musical guiada para analisar o áudio, aprovar a direção artística e gerar o clipe completo.'
-              : 'Limpe os filtros ativos ou altere o termo de busca para visualizar suas produções.'
+              : hubTab === 'finalized' && tabScopedRuns.length === 0
+                ? 'Quando terminar um vídeo, clique em "Finalizar" no card ou dentro da produção para marcá-lo como 100% e movê-lo automaticamente para esta aba.'
+                : hubTab === 'active' && tabScopedRuns.length === 0
+                  ? 'Você pode consultar seus projetos concluídos na aba Projetos finalizados ou iniciar uma nova produção.'
+                  : 'Limpe os filtros ativos ou altere o termo de busca para visualizar suas produções.'
           }
           action={
             runs.length === 0 ? (
@@ -1353,6 +1595,21 @@ export function StudioHubView({
                 <Plus className="h-4 w-4" />
                 Criar primeira produção
               </StudioButton>
+            ) : hubTab === 'finalized' && tabScopedRuns.length === 0 ? (
+              <StudioButton variant="secondary" onClick={() => setHubTab('active')}>
+                Ver projetos em produção
+              </StudioButton>
+            ) : hubTab === 'active' && tabScopedRuns.length === 0 ? (
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <StudioButton variant="secondary" onClick={() => setHubTab('finalized')}>
+                  <CheckCircle2 className="h-4 w-4 text-accent" />
+                  Ver projetos finalizados ({finalizedTabRuns.length})
+                </StudioButton>
+                <StudioButton variant="primary" onClick={() => setWizardOpen(true)}>
+                  <Plus className="h-4 w-4" />
+                  Nova produção
+                </StudioButton>
+              </div>
             ) : (
               <StudioButton
                 variant="secondary"
@@ -1464,6 +1721,60 @@ export function StudioHubView({
         onClose={() => setOccurrencesTargetRunId(null)}
         onOpenRun={onOpenRun}
       />
+
+      {/* Modal de confirmação quando há tarefas ativas em execução antes de finalizar */}
+      <StudioModal
+        open={Boolean(finalizeTarget)}
+        testId="modal-finalize-production"
+        maxWidth="max-w-lg"
+        title="Finalizar produção agora?"
+        subtitle={
+          finalizeTarget
+            ? `${finalizeTarget.projectName}${finalizeTarget.artistName ? ` · ${finalizeTarget.artistName}` : ''}`
+            : undefined
+        }
+        onClose={() => {
+          if (!finalizingRun) setFinalizeTarget(null)
+        }}
+        footer={
+          <div className="flex w-full flex-wrap items-center justify-end gap-2">
+            <StudioButton
+              variant="secondary"
+              size="sm"
+              disabled={finalizingRun}
+              onClick={() => setFinalizeTarget(null)}
+            >
+              Cancelar
+            </StudioButton>
+            <StudioButton
+              variant="primary"
+              size="sm"
+              testId="btn-confirm-finalize-production"
+              loading={finalizingRun}
+              onClick={() => {
+                if (finalizeTarget) void handleExecuteFinalizeRun(finalizeTarget)
+              }}
+            >
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              Finalizar (100%)
+            </StudioButton>
+          </div>
+        }
+      >
+        {finalizeTarget ? (
+          <div className="space-y-3 text-xs text-muted">
+            <p className="leading-relaxed text-text">
+              A produção <strong>{finalizeTarget.projectName}</strong> possui tarefas em andamento ou na fila.
+              Ao confirmar, as tarefas pendentes serão encerradas com segurança, o progresso passará para{' '}
+              <strong>100%</strong> e o projeto será movido para a aba <strong>Projetos finalizados</strong>.
+            </p>
+            <div className="rounded-lg border border-border-soft bg-elevated/60 p-3 text-[11px] leading-relaxed">
+              Todas as mídias, frames, vídeos e projetos do Editor serão preservados integralmente — e você poderá
+              reabrir a produção quando quiser.
+            </div>
+          </div>
+        ) : null}
+      </StudioModal>
 
       {/* Modal de confirmação segura para exclusão de produção */}
       <StudioModal

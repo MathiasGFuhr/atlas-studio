@@ -696,6 +696,16 @@ export function registerAiStudioHandlers() {
     return orchestrator.resumeRun(z.string().trim().min(1).parse(runId), ownerUserId)
   })
 
+  ipcMain.handle(IPC.aiStudio.finalizeRun, async (_e, runId: string) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    return orchestrator.finalizeRun(z.string().trim().min(1).parse(runId), ownerUserId)
+  })
+
+  ipcMain.handle(IPC.aiStudio.reopenRun, async (_e, runId: string) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    return orchestrator.reopenRun(z.string().trim().min(1).parse(runId), ownerUserId)
+  })
+
   ipcMain.handle(IPC.aiStudio.cancelPendingJobs, async (_e, runId: string) => {
     const ownerUserId = await resolveAuthenticatedOwnerUserId()
     return orchestrator.cancelPendingJobs(z.string().trim().min(1).parse(runId), ownerUserId)
