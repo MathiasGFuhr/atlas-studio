@@ -82,6 +82,11 @@ export interface SceneFrameVisualQcReport {
   inspectedVersion: number
   inspectedSha256: string
   decision: 'approved' | 'rejected'
+  /** Estado canônico em 5 níveis (Seção 4): separa falha técnica do avaliador e inconclusivo de reprovação real. */
+  qcState?: 'approved' | 'rejected' | 'inconclusive' | 'evaluator_technical_error' | 'not_evaluated'
+  /** True quando o avaliador apresentou timeout, erro técnico, indisponibilidade ou JSON inválido (NUNCA regenerar imagem). */
+  evaluatorFailure?: boolean
+  inconclusiveReason?: string | null
   overallScore: number
   artistDecharacterized: boolean
   blocksLtx25: boolean
@@ -703,6 +708,7 @@ export class AntigravityReferenceVisualQcService
       checkedCriteria: SceneFrameVisualQcCriterionResult[] = [],
       score = 0,
       correctedPrompt: string | null = null,
+      opts?: { evaluatorFailure?: boolean; qcState?: SceneFrameVisualQcReport['qcState'] },
     ): SceneFrameVisualQcResult => ({
       report: {
         inspectedAt,
@@ -712,6 +718,8 @@ export class AntigravityReferenceVisualQcService
         inspectedVersion: input.version,
         inspectedSha256: input.generatedSha256,
         decision: 'rejected',
+        qcState: opts?.qcState ?? (opts?.evaluatorFailure ? 'evaluator_technical_error' : 'rejected'),
+        ...(opts?.evaluatorFailure ? { evaluatorFailure: true } : {}),
         overallScore: score,
         artistDecharacterized,
         blocksLtx25: true,
@@ -737,8 +745,13 @@ export class AntigravityReferenceVisualQcService
       return makeRejected(
         'Antigravity CLI não autenticado para inspeção visual multimodal do frame.',
         [
-          'Não foi possível executar análise visual multimodal porque o Antigravity não está conectado. Frame bloqueado preventivamente para o LTX-2.5 até inspeção.',
+          'Não foi possível executar análise visual multimodal porque o Antigravity não está conectado. Frame preservado para reavaliação sem regenerar.',
         ],
+        false,
+        [],
+        0,
+        null,
+        { evaluatorFailure: true, qcState: 'evaluator_technical_error' },
       )
     }
 
@@ -988,6 +1001,8 @@ export class AntigravityReferenceVisualQcService
         inspectedVersion: input.version,
         inspectedSha256: input.generatedSha256,
         decision: strictDecision,
+        qcState: strictDecision === 'approved' ? 'approved' : 'rejected',
+        evaluatorFailure: false,
         overallScore: scoreRaw,
         artistDecharacterized,
         blocksLtx25: strictDecision === 'rejected',
@@ -1024,8 +1039,13 @@ export class AntigravityReferenceVisualQcService
         error: msg,
       })
       return makeRejected(
-        'Falha técnica durante a inspeção visual multimodal do frame (bloqueado preventivamente para o LTX-2.5).',
+        'Falha técnica durante a inspeção visual multimodal do frame (preservado para reavaliação sem regenerar).',
         [`Inspeção visual do frame não pôde ser concluída: ${msg}`],
+        false,
+        [],
+        0,
+        null,
+        { evaluatorFailure: true, qcState: 'evaluator_technical_error' },
       )
     } finally {
       try {

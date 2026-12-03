@@ -360,14 +360,18 @@ export function StudioWorkspaceShell({
           dot: prodActive ? 'active' : undefined,
         }
       }
-      case 'editing':
+      case 'editing': {
+        const editingStage = progress.stages.find((s) => s.id === 'editing')
         return {
           dot: findActiveOperation(snapshot, 'editing')
             ? 'active'
-            : snapshot.editorProject
+            : editingStage?.status === 'done'
               ? 'done'
-              : undefined,
+              : snapshot.editorProject
+                ? 'active'
+                : undefined,
         }
+      }
       case 'export':
         return {
           dot: findActiveOperation(snapshot, 'export')

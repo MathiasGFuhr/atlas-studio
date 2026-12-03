@@ -101,14 +101,11 @@ export function StudioExportModule({
   } | null>(null)
 
   const sceneVms = useMemo(() => buildSceneViewModels(snapshot), [snapshot])
-  const videosDone = useMemo(
-    () => sceneVms.filter((s) => Boolean(s.latestVideo)).length,
-    [sceneVms],
-  )
   const approvedVideos = useMemo(
     () => sceneVms.filter((s) => s.videoStatus === 'approved').length,
     [sceneVms],
   )
+  const videosDone = approvedVideos
 
   const exportHistory = useMemo(
     () =>
@@ -130,8 +127,14 @@ export function StudioExportModule({
     : null
 
   const masterDurationSec = snapshot.track?.duration ?? 0
+  const progressiveSummary = snapshot.editorProject?.progressiveSummary ?? null
   const readyForFinalExport =
-    Boolean(snapshot.editorProject) && sceneVms.length > 0 && videosDone === sceneVms.length
+    Boolean(snapshot.editorProject) &&
+    sceneVms.length > 0 &&
+    approvedVideos === sceneVms.length &&
+    (progressiveSummary
+      ? progressiveSummary.readyForFinalExport && (progressiveSummary.uncoveredGapCount ?? 0) === 0
+      : true)
 
   async function handleExport(kind: 'preview_experimental' | 'final_approved') {
     if (isExporting) return

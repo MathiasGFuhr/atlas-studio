@@ -23,7 +23,13 @@ import {
   type LipsyncWorkflowSelection,
 } from '../../../shared/aiStudio/lipsyncWorkflowProfiles'
 import { assertSupportedLtxPreset } from '../../../shared/aiStudio/ltxVersionCatalog'
-import { assertBoundLtxFiles, getRunMasterTrack, ltxFileSha256, type LtxSceneInputBinding } from './ltxSceneInputBinding'
+import {
+  assertBoundLtxFiles,
+  getRunMasterTrack,
+  isFrameBoundToScene,
+  ltxFileSha256,
+  type LtxSceneInputBinding,
+} from './ltxSceneInputBinding'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import { projectRepository } from '../../repositories/projectRepository'
 import { ComfyClient, ComfyUnreachableError, comfyExecutionError } from '../comfy/ComfyClient'
@@ -72,6 +78,7 @@ import {
   isPerformanceQcApproved,
   type PerformanceVideoQcResult,
 } from './performanceVideoQc'
+import { planIntelligentVideoRecovery } from '../../../shared/aiStudio/autonomousRecovery'
 import { enqueueLipSyncQc, type LipSyncQcJobInput } from '../lipsyncQc'
 import {
   createAgyPerformanceMultimodalReviewer,
@@ -428,6 +435,8 @@ export class ComfyLipsyncExecutionService {
   private readonly activeManagedSessions = new Map<string, ActiveLipsyncGpuSession>()
   /** Mapa de propriedade exclusiva Pod → runId em execução ativa (impede que outra produção sequestre o Pod ocupado). */
   private readonly podOwnerRunByPodId = new Map<string, string>()
+  /** Pods já descartados/encerrados nesta instância — impede que importações tardias ressuscitem sessão morta. */
+  private readonly terminatedPodIds = new Set<string>()
   /** Sessão ativa por runId (para deduplicação transacional em chamadas simultâneas da mesma produção). */
   private readonly activeSessionByRunId = new Map<string, ActiveLipsyncGpuSession>()
   /** Cadeia de mutex de provisionamento por runId (impede criação duplicada de Pods para a mesma produção). */
@@ -1520,6 +1529,8 @@ export class ComfyLipsyncExecutionService {
     ) => void
     /** Uso interno de `executeLipsyncBatch`: libera o slot de geração assim que o ComfyUI termina (antes do download/importação). */
     onGenerationSlotReleased?: () => void
+    /** ID remoto de execução ComfyUI pré-existente para recuperar download interrompido sem regerar na GPU. */
+    resumeProviderJobId?: string | null
   }): Promise<ToolResultEnvelope> {
     if (!fs.existsSync(input.imagePath)) {
       return {
@@ -1581,8 +1592,8 @@ export class ComfyLipsyncExecutionService {
           currentScene.genStartSec !== binding.genStartSec || currentScene.genEndSec !== binding.genEndSec ||
           currentScene.editStartSec !== binding.editStartSec || currentScene.editEndSec !== binding.editEndSec ||
           currentScene.syncOffsetSec !== binding.syncOffsetSec ||
-          !currentFrame || currentFrame.runId !== run.id || currentFrame.sceneNumber !== binding.sceneNumber ||
-          currentFrame.sceneId !== binding.sceneId || currentFrame.version !== binding.frameVersion ||
+          !currentFrame || !isFrameBoundToScene(currentFrame, run, currentScene, binding.sceneId) ||
+          currentFrame.version !== binding.frameVersion ||
           currentFrame.sha256 !== binding.frameSha256 ||
           path.resolve(currentFrame.localPath) !== path.resolve(input.imagePath) ||
           !evaluateSceneFrameLtx25Eligibility(currentFrame).allowed ||
@@ -1844,6 +1855,12 @@ export class ComfyLipsyncExecutionService {
       }
     }
     const emitSessionState = () => {
+      const candidatePodIds = [selectedPod?.id, startedPodId, createdTempPodId].filter(
+        (id): id is string => Boolean(id),
+      )
+      if (candidatePodIds.some((id) => this.terminatedPodIds.has(id))) {
+        return
+      }
       const activeLease = startedPodId ? watchdog.listLeases().find((l) => l.podId === startedPodId) ?? null : null
       const sessionSnapshot: ActiveLipsyncGpuSession = {
         comfyUrl,
@@ -3536,38 +3553,6 @@ export class ComfyLipsyncExecutionService {
         this.deps.createComfyClient?.(comfyUrl, activeJobComfyAuthToken) ??
         new ComfyClient(comfyUrl, { authToken: activeJobComfyAuthToken })
 
-      input.onPhaseChange?.('preparing', {
-        stageLabel: `Preparando e enviando insumos (${input.sceneId})`,
-        progressPercent: null,
-      })
-      await jobManager.recordCheckpoint({
-        jobId: asyncJob.jobId,
-        status: 'running',
-        progressPercent: 35,
-        stageLabel: `Enviando imagem e áudio (${input.sceneId})`,
-        checkpoint: 'uploading_inputs',
-      })
-      assertCurrentBinding()
-      const preparedImg = await prepareComfyUploadImage(input.imagePath)
-      cleanupUploadPath = preparedImg.cleanupPath
-      const uploadedFrameSha256 = ltxFileSha256(preparedImg.uploadPath)
-      const uploadedAudioSha256 = binding?.audioSha256 ?? ltxFileSha256(input.audioPath)
-      const uploadedImgName = await client.upload(preparedImg.uploadPath, uploadImgName)
-      const uploadedAudName = await client.upload(input.audioPath, uploadAudName)
-
-      const finalSceneInput = {
-        ...sceneInput,
-        imageName: uploadedImgName,
-        audioName: uploadedAudName,
-      }
-      const finalFixedCheck = verifyWorkflowCompilationPreservesFixedParameters(profile, finalSceneInput)
-      if (!finalFixedCheck.fixedParametersPreserved) {
-        throw new Error(
-          `Compilação alterou campos não permitidos: ${finalFixedCheck.unexpectedChangedFieldPaths.join(', ')}`,
-        )
-      }
-      const finalCompiled = buildComfySceneWorkflow(profile.template, profile.mapping, finalSceneInput)
-
       const extractVramSample = (stats: Awaited<ReturnType<ComfyClient['systemStatsRaw']>> | null) => {
         const dev = stats?.devices?.[0]
         if (!dev) return { totalGb: null, freeGb: null, usedGb: null, torchTotalGb: null, torchFreeGb: null }
@@ -3584,114 +3569,227 @@ export class ComfyLipsyncExecutionService {
           torchFreeGb: toGb(dev.torch_vram_free),
         }
       }
-      const vramBeforeRender = extractVramSample(
-        typeof client.systemStatsRaw === 'function' ? await client.systemStatsRaw().catch(() => null) : null,
-      )
 
-      renderStartedAtMs = Date.now()
-      upsertRunEnv({
-        preparationPhase: 'rendering',
-        preparationMessage: `Renderizando cena ${input.sceneId} em ${selectedPod?.gpuType ?? 'GPU RunPod'}…`,
-        recovering: false,
-        error: null,
-      })
-      if (binding) assertBoundLtxFiles(binding, input.imagePath, input.audioPath)
-      const promptId = await client.queuePrompt(finalCompiled, `atlas-ai-studio-${input.runId}`)
-      dispatchedPromptId = promptId
-      this.bindingStore.recordSubmittedJob(input.runId, {
-        sceneNumber: input.sceneNumber,
-        sceneId: input.sceneId,
-        requestId: input.requestId,
-        providerJobId: promptId,
-      })
-      input.onPhaseChange?.('generating', {
-        stageLabel: `Gerando no ComfyUI (${promptId.slice(0, 8)})`,
-        progressPercent: null,
-        providerJobId: promptId,
-      })
-      // O grafo contém nomes de arquivos e parâmetros; tokens e URLs do transporte ficam fora do registro.
-      const dispatchProof = {
+      // Recuperação prévia de download interrompido / job remoto concluído no ComfyUI (Seções 3 e 6):
+      // antes de fazer upload e enfileirar nova geração paga, verifica se já existe `promptId` concluído neste Pod.
+      const bindingSnapshot = this.bindingStore.getByRunId(input.runId)
+      const persistedBindingJob = bindingSnapshot?.submittedJobs
+        ?.slice()
+        .reverse()
+        .find((j) => j.sceneNumber === input.sceneNumber && Boolean(j.providerJobId))
+      const openLedgerJob = aiStudioRepository
+        .listCostLedgerByRun(input.runId)
+        .filter(
+          (e) =>
+            e.toolName === 'comfy_generate_lipsync' &&
+            e.sceneNumber === input.sceneNumber &&
+            (e.status === 'reserved' || e.status === 'uncertain_needs_reconciliation') &&
+            Boolean(e.providerJobId?.trim()),
+        )
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]
+      const candidateResumePromptIds = [
+        ...new Set(
+          [
+            input.resumeProviderJobId?.trim() || null,
+            asyncJob.providerJobId?.trim() || null,
+            persistedBindingJob?.providerJobId?.trim() || null,
+            openLedgerJob?.providerJobId?.trim() || null,
+          ].filter((v): v is string => Boolean(v)),
+        ),
+      ]
+
+      let promptId = ''
+      let outputFile = null as ReturnType<typeof pickComfyVideoOutput>
+      let recoveredRemoteDownload = false
+      let finalSceneInput = sceneInput
+      let uploadedFrameSha256 = binding?.frameSha256 ?? ltxFileSha256(input.imagePath)
+      let uploadedAudioSha256 = binding?.audioSha256 ?? ltxFileSha256(input.audioPath)
+      let dispatchProof: Record<string, unknown> = {
         schemaVersion: 1,
         binding: binding ?? null,
         uploadedFrameSha256,
         uploadedAudioSha256,
-        seed: finalSceneInput.seed,
-        seedInputs: profile.mapping.seedNodes.map(({ node, field }) => ({ node, field, value: finalCompiled[node]?.inputs[field] })),
-        promptSha256: crypto.createHash('sha256').update(finalSceneInput.prompt).digest('hex'),
+        seed: sceneInput.seed,
+        promptSha256: crypto.createHash('sha256').update(sceneInput.prompt).digest('hex'),
         workflowSha256: profile.templateSha256,
-        compiledWorkflowSha256: crypto.createHash('sha256').update(JSON.stringify(finalCompiled)).digest('hex'),
-        dynamicFields: finalSceneInput,
+        dynamicFields: sceneInput,
         models: profile.fixedParameters,
         frameMath,
-        remoteJobId: promptId,
       }
-      await jobManager.recordCheckpoint({
-        jobId: asyncJob.jobId,
-        status: 'awaiting_provider',
-        progressPercent: 50,
-        stageLabel: `Gerando Lipsync no ComfyUI (${promptId.slice(0, 8)})`,
-        checkpoint: 'polling_comfy',
-        providerJobId: promptId,
-      })
-      await withSerializedDbMutation(() => {
-        aiStudioRepository.updateCostLedgerEntryStatus({
-          requestId: ledgerRequestId,
-          status: 'reserved',
+      let vramBeforeRender = { totalGb: null as number | null, freeGb: null as number | null, usedGb: null as number | null, torchTotalGb: null as number | null, torchFreeGb: null as number | null }
+      let peakVramUsedGb: number | null = null
+
+      for (const existingPromptId of candidateResumePromptIds) {
+        try {
+          const histEntry = await client.history(existingPromptId)
+          if (histEntry && histEntry.status?.status_str !== 'error') {
+            const existingOut = pickComfyVideoOutput(histEntry.outputs, profile.mapping.saveNode)
+            if (existingOut) {
+              promptId = existingPromptId
+              dispatchedPromptId = existingPromptId
+              outputFile = existingOut
+              recoveredRemoteDownload = true
+              dispatchProof = {
+                ...dispatchProof,
+                remoteJobId: existingPromptId,
+                recoveredFromInterruptedDownload: true,
+              }
+              logger.info('ai_studio.comfy_lipsync.recovered_remote_output_without_rerender', {
+                runId: input.runId,
+                sceneId: input.sceneId,
+                sceneNumber: input.sceneNumber,
+                promptId: existingPromptId,
+                outputFile: existingOut.filename,
+              })
+              break
+            }
+          }
+        } catch {
+          /* best-effort remote recovery check; se indisponível, segue envio normal */
+        }
+      }
+
+      if (!recoveredRemoteDownload) {
+        input.onPhaseChange?.('preparing', {
+          stageLabel: `Preparando e enviando insumos (${input.sceneId})`,
+          progressPercent: null,
+        })
+        await jobManager.recordCheckpoint({
+          jobId: asyncJob.jobId,
+          status: 'running',
+          progressPercent: 35,
+          stageLabel: `Enviando imagem e áudio (${input.sceneId})`,
+          checkpoint: 'uploading_inputs',
+        })
+        assertCurrentBinding()
+        const preparedImg = await prepareComfyUploadImage(input.imagePath)
+        cleanupUploadPath = preparedImg.cleanupPath
+        uploadedFrameSha256 = ltxFileSha256(preparedImg.uploadPath)
+        uploadedAudioSha256 = binding?.audioSha256 ?? ltxFileSha256(input.audioPath)
+        const uploadedImgName = await client.upload(preparedImg.uploadPath, uploadImgName)
+        const uploadedAudName = await client.upload(input.audioPath, uploadAudName)
+
+        finalSceneInput = {
+          ...sceneInput,
+          imageName: uploadedImgName,
+          audioName: uploadedAudName,
+        }
+        const finalFixedCheck = verifyWorkflowCompilationPreservesFixedParameters(profile, finalSceneInput)
+        if (!finalFixedCheck.fixedParametersPreserved) {
+          throw new Error(
+            `Compilação alterou campos não permitidos: ${finalFixedCheck.unexpectedChangedFieldPaths.join(', ')}`,
+          )
+        }
+        const finalCompiled = buildComfySceneWorkflow(profile.template, profile.mapping, finalSceneInput)
+
+        vramBeforeRender = extractVramSample(
+          typeof client.systemStatsRaw === 'function' ? await client.systemStatsRaw().catch(() => null) : null,
+        )
+
+        renderStartedAtMs = Date.now()
+        upsertRunEnv({
+          preparationPhase: 'rendering',
+          preparationMessage: `Renderizando cena ${input.sceneId} em ${selectedPod?.gpuType ?? 'GPU RunPod'}…`,
+          recovering: false,
+          error: null,
+        })
+        if (binding) assertBoundLtxFiles(binding, input.imagePath, input.audioPath)
+        promptId = await client.queuePrompt(finalCompiled, `atlas-ai-studio-${input.runId}`)
+        dispatchedPromptId = promptId
+        this.bindingStore.recordSubmittedJob(input.runId, {
+          sceneNumber: input.sceneNumber,
+          sceneId: input.sceneId,
+          requestId: input.requestId,
           providerJobId: promptId,
         })
-      })
+        input.onPhaseChange?.('generating', {
+          stageLabel: `Gerando no ComfyUI (${promptId.slice(0, 8)})`,
+          progressPercent: null,
+          providerJobId: promptId,
+        })
+        // O grafo contém nomes de arquivos e parâmetros; tokens e URLs do transporte ficam fora do registro.
+        dispatchProof = {
+          schemaVersion: 1,
+          binding: binding ?? null,
+          uploadedFrameSha256,
+          uploadedAudioSha256,
+          seed: finalSceneInput.seed,
+          seedInputs: profile.mapping.seedNodes.map(({ node, field }) => ({ node, field, value: finalCompiled[node]?.inputs[field] })),
+          promptSha256: crypto.createHash('sha256').update(finalSceneInput.prompt).digest('hex'),
+          workflowSha256: profile.templateSha256,
+          compiledWorkflowSha256: crypto.createHash('sha256').update(JSON.stringify(finalCompiled)).digest('hex'),
+          dynamicFields: finalSceneInput,
+          models: profile.fixedParameters,
+          frameMath,
+          remoteJobId: promptId,
+        }
+        await jobManager.recordCheckpoint({
+          jobId: asyncJob.jobId,
+          status: 'awaiting_provider',
+          progressPercent: 50,
+          stageLabel: `Gerando Lipsync no ComfyUI (${promptId.slice(0, 8)})`,
+          checkpoint: 'polling_comfy',
+          providerJobId: promptId,
+        })
+        await withSerializedDbMutation(() => {
+          aiStudioRepository.updateCostLedgerEntryStatus({
+            requestId: ledgerRequestId,
+            status: 'reserved',
+            providerJobId: promptId,
+          })
+        })
 
-      const pollDeadline = Date.now() + 720_000
-      let outputFile = null as ReturnType<typeof pickComfyVideoOutput>
-      let pollTick = 0
-      let consecutivePollErrors = 0
-      let peakVramUsedGb: number | null = vramBeforeRender.usedGb
-      while (Date.now() < pollDeadline) {
-        pollTick += 1
-        let entry = null as Awaited<ReturnType<ComfyClient['history']>>
-        try {
-          entry = await client.history(promptId)
-          consecutivePollErrors = 0
-        } catch (pollErr) {
-          if (pollErr instanceof ComfyUnreachableError && consecutivePollErrors < 15) {
-            consecutivePollErrors += 1
+        const pollDeadline = Date.now() + 720_000
+        let pollTick = 0
+        let consecutivePollErrors = 0
+        peakVramUsedGb = vramBeforeRender.usedGb
+        while (Date.now() < pollDeadline) {
+          pollTick += 1
+          let entry = null as Awaited<ReturnType<ComfyClient['history']>>
+          try {
+            entry = await client.history(promptId)
+            consecutivePollErrors = 0
+          } catch (pollErr) {
+            if (pollErr instanceof ComfyUnreachableError && consecutivePollErrors < 15) {
+              consecutivePollErrors += 1
+              await jobManager.recordCheckpoint({
+                jobId: asyncJob.jobId,
+                status: 'awaiting_provider',
+                progressPercent: Math.min(82, 50 + Math.floor(pollTick / 2)),
+                stageLabel: `Reconectando ao ComfyUI para ${input.sceneId} (tentativa ${consecutivePollErrors}/15)`,
+                checkpoint: 'polling_comfy_retry',
+                providerJobId: promptId,
+              })
+              await new Promise((r) => setTimeout(r, this.deps.pollIntervalMs ?? 3_000))
+              continue
+            }
+            throw pollErr
+          }
+          if (entry) {
+            if (entry.status?.status_str === 'error') {
+              throw new Error(comfyExecutionError(entry))
+            }
+            outputFile = pickComfyVideoOutput(entry.outputs, profile.mapping.saveNode)
+            if (outputFile) break
+          }
+          if (pollTick % 5 === 0) {
+            if (typeof client.systemStatsRaw === 'function') {
+              const sample = extractVramSample(await client.systemStatsRaw().catch(() => null))
+              if (sample.usedGb != null && (peakVramUsedGb == null || sample.usedGb > peakVramUsedGb)) {
+                peakVramUsedGb = sample.usedGb
+              }
+            }
             await jobManager.recordCheckpoint({
               jobId: asyncJob.jobId,
               status: 'awaiting_provider',
               progressPercent: Math.min(82, 50 + Math.floor(pollTick / 2)),
-              stageLabel: `Reconectando ao ComfyUI para ${input.sceneId} (tentativa ${consecutivePollErrors}/15)`,
-              checkpoint: 'polling_comfy_retry',
+              stageLabel: `Renderizando Lipsync ${input.sceneId} no ComfyUI (${pollTick * 3}s)`,
+              checkpoint: 'polling_comfy',
               providerJobId: promptId,
             })
-            await new Promise((r) => setTimeout(r, this.deps.pollIntervalMs ?? 3_000))
-            continue
           }
-          throw pollErr
+          await new Promise((r) => setTimeout(r, this.deps.pollIntervalMs ?? 3_000))
         }
-        if (entry) {
-          if (entry.status?.status_str === 'error') {
-            throw new Error(comfyExecutionError(entry))
-          }
-          outputFile = pickComfyVideoOutput(entry.outputs, profile.mapping.saveNode)
-          if (outputFile) break
-        }
-        if (pollTick % 5 === 0) {
-          if (typeof client.systemStatsRaw === 'function') {
-            const sample = extractVramSample(await client.systemStatsRaw().catch(() => null))
-            if (sample.usedGb != null && (peakVramUsedGb == null || sample.usedGb > peakVramUsedGb)) {
-              peakVramUsedGb = sample.usedGb
-            }
-          }
-          await jobManager.recordCheckpoint({
-            jobId: asyncJob.jobId,
-            status: 'awaiting_provider',
-            progressPercent: Math.min(82, 50 + Math.floor(pollTick / 2)),
-            stageLabel: `Renderizando Lipsync ${input.sceneId} no ComfyUI (${pollTick * 3}s)`,
-            checkpoint: 'polling_comfy',
-            providerJobId: promptId,
-          })
-        }
-        await new Promise((r) => setTimeout(r, this.deps.pollIntervalMs ?? 3_000))
       }
 
       if (!outputFile) {
@@ -4315,6 +4413,7 @@ export class ComfyLipsyncExecutionService {
 
     const batchProjectName = projectRepository.get(input.projectId)?.name ?? input.projectId
     let activeSession: ActiveLipsyncGpuSession | null = input.initialSession ?? null
+    const deadPodKeys = new Set<string>()
     if (activeSession?.selectedPod?.id) {
       this.assignPodOwnership(activeSession.selectedPod.id, input.runId, activeSession)
     }
@@ -4462,7 +4561,7 @@ export class ComfyLipsyncExecutionService {
         input.onBatchProgress?.(batchSnap, changedItem)
       },
       runScene: async (scene, controls) => {
-        const generateScene = (requestId: string) =>
+        const generateScene = (requestId: string, promptOverride?: string | null) =>
           input.requireBoundInputs && !scene.ltxInputBinding
             ? Promise.resolve<ToolResultEnvelope>({
                 status: 'conflict',
@@ -4480,7 +4579,7 @@ export class ComfyLipsyncExecutionService {
                 approval: input.approval ?? null,
                 sceneNumber: scene.sceneNumber,
                 sceneId: scene.sceneId,
-                prompt: scene.prompt,
+                prompt: promptOverride?.trim() || scene.prompt,
                 promptProvenance: scene.promptProvenance ?? null,
                 seedOverride: scene.seedOverride ?? null,
                 imagePath: scene.imagePath,
@@ -4506,6 +4605,12 @@ export class ComfyLipsyncExecutionService {
                 reuseSession: activeSession ?? undefined,
                 estimatedUsd: scene.estimatedUsd,
                 onSessionState: (sess) => {
+                  const podIds = [sess.selectedPod?.id, sess.createdTempPodId, sess.startedPodId, sess.comfyUrl].filter(
+                    (k): k is string => Boolean(k),
+                  )
+                  if (podIds.some((k) => deadPodKeys.has(k) || this.terminatedPodIds.has(k))) {
+                    return
+                  }
                   activeSession = sess
                   if (sess.comfyUrl) {
                     controls.notifySessionReady({
@@ -4555,6 +4660,17 @@ export class ComfyLipsyncExecutionService {
             ) {
               const sessionToTeardown = activeSession
               activeSession = null
+              for (const k of [
+                sessionToTeardown.selectedPod?.id,
+                sessionToTeardown.createdTempPodId,
+                sessionToTeardown.startedPodId,
+                sessionToTeardown.comfyUrl,
+              ]) {
+                if (k) {
+                  deadPodKeys.add(k)
+                  this.terminatedPodIds.add(k)
+                }
+              }
               this.bindingStore.upsertBinding({
                 runId: input.runId,
                 environmentState: 'recovering',
@@ -4600,32 +4716,94 @@ export class ComfyLipsyncExecutionService {
           }
         }
         let qcResult: PerformanceVideoQcResult | null = null
+        let activePromptForScene = scene.prompt
+        const triedVideoStrategies: string[] = []
+        let lastRecoveryStrategyId: string | null = null
+        let lastRecoveryChanges: string[] = []
+        let needsSourceFrameCorrection = false
+        let lastEvaluatorErrorMsg: string | null = null
 
         for (let regen = 0; ; regen += 1) {
           const genAsset = (res.data as { asset?: { id?: string; localPath?: string } } | undefined)?.asset
           if (res.status !== 'ok' || !scene.qc || !genAsset?.id || !genAsset.localPath) break
-          qcResult = await runQc({
-            videoPath: genAsset.localPath,
-            sceneId: scene.sceneId,
-            sceneNumber: scene.sceneNumber,
-            generationWavPath: scene.audioPath,
-            framesOutputDir: scene.qc.framesOutputDir,
-            editStartSec: scene.qc.editStartSec,
-            editEndSec: scene.qc.editEndSec,
-            genStartSec: scene.qc.genStartSec,
-            genEndSec: scene.qc.genEndSec,
-            syncOffsetSec: scene.qc.syncOffsetSec,
-            sceneKind: scene.qc.sceneKind,
-            referenceImagePaths: scene.qc.referenceImagePaths ?? [scene.imagePath],
-            multimodalReviewer,
-          }).catch((err) => {
-            logger.warn('ai_studio.performance_qc.failed_to_run', {
-              sceneId: scene.sceneId,
-              error: err instanceof Error ? err.message : String(err),
+
+          // Executa QC com recuperação do AVALIADOR (até 2 retentativas em caso de timeout/erro técnico do avaliador,
+          // JAMAIS regenerando o vídeo na GPU por falha técnica do avaliador — Seção 4).
+          lastEvaluatorErrorMsg = null
+          qcResult = null
+          const maxEvaluatorAttempts = 2
+          for (let evalAttempt = 1; evalAttempt <= maxEvaluatorAttempts; evalAttempt += 1) {
+            try {
+              const candidateQc = await runQc({
+                videoPath: genAsset.localPath,
+                sceneId: scene.sceneId,
+                sceneNumber: scene.sceneNumber,
+                generationWavPath: scene.audioPath,
+                framesOutputDir: scene.qc.framesOutputDir,
+                editStartSec: scene.qc.editStartSec,
+                editEndSec: scene.qc.editEndSec,
+                genStartSec: scene.qc.genStartSec,
+                genEndSec: scene.qc.genEndSec,
+                syncOffsetSec: scene.qc.syncOffsetSec,
+                sceneKind: scene.qc.sceneKind,
+                referenceImagePaths: scene.qc.referenceImagePaths ?? [scene.imagePath],
+                multimodalReviewer,
+              })
+              qcResult = candidateQc
+              if (candidateQc.decision !== 'evaluator_technical_error' && candidateQc.canonicalQcState !== 'evaluator_technical_error') {
+                lastEvaluatorErrorMsg = null
+                break
+              }
+              lastEvaluatorErrorMsg = candidateQc.evaluatorErrorMessage || candidateQc.multimodalReview?.note || 'Falha técnica do avaliador de vídeo.'
+            } catch (err) {
+              lastEvaluatorErrorMsg = err instanceof Error ? err.message : String(err)
+              logger.warn('ai_studio.performance_qc.failed_to_run', {
+                sceneId: scene.sceneId,
+                evalAttempt,
+                error: lastEvaluatorErrorMsg,
+              })
+            }
+            if (evalAttempt < maxEvaluatorAttempts) {
+              await new Promise((r) => setTimeout(r, process.env.VITEST ? 5 : 1_500))
+            }
+          }
+
+          // Falha técnica persistente do avaliador: preserva mídia em `pending`, NUNCA marca como reprovada nem regera na GPU!
+          if (
+            !qcResult ||
+            qcResult.decision === 'evaluator_technical_error' ||
+            qcResult.canonicalQcState === 'evaluator_technical_error'
+          ) {
+            const currentEvalErr = aiStudioRepository.getSceneAsset(genAsset.id)
+            aiStudioRepository.updateSceneAssetReview({
+              assetId: genAsset.id,
+              approvalStatus: 'pending',
+              qcReport: {
+                ...((currentEvalErr?.qcReport as Record<string, unknown> | null) ?? {}),
+                performanceQc: {
+                  decision: 'evaluator_technical_error',
+                  canonicalQcState: 'evaluator_technical_error',
+                  evaluatorError: true,
+                  evaluatorErrorMessage: lastEvaluatorErrorMsg ?? 'Falha técnica do avaliador de vídeo.',
+                  approvalSource: null,
+                  failingCodes: [],
+                  notEvaluatedCriteria: qcResult?.notEvaluatedCriteria ?? [],
+                  evaluatedCriteria: qcResult?.evaluatedCriteria ?? [],
+                  multimodalReview: qcResult?.multimodalReview ?? {
+                    ran: false,
+                    inspector: null,
+                    instrumentPerformance: null,
+                    note: lastEvaluatorErrorMsg ?? 'Falha técnica do avaliador.',
+                  },
+                  limitations: qcResult?.limitations ?? [],
+                  regenerationIndex: regen,
+                  qcRuleVersion: PERFORMANCE_QC_RULE_VERSION,
+                },
+              },
             })
-            return null
-          })
-          if (!qcResult) break
+            break
+          }
+
           const approved = isPerformanceQcApproved(qcResult.decision)
           const current = aiStudioRepository.getSceneAsset(genAsset.id)
           aiStudioRepository.updateSceneAssetReview({
@@ -4635,6 +4813,8 @@ export class ComfyLipsyncExecutionService {
               ...((current?.qcReport as Record<string, unknown> | null) ?? {}),
               performanceQc: {
                 decision: qcResult.decision,
+                canonicalQcState: qcResult.canonicalQcState ?? (approved ? 'approved' : 'rejected'),
+                ...(qcResult.inconclusiveReason ? { inconclusiveReason: qcResult.inconclusiveReason } : {}),
                 approvalSource:
                   approved && input.autonomousApproval
                     ? qcResult.decision === 'approved_technical_and_visual'
@@ -4650,6 +4830,12 @@ export class ComfyLipsyncExecutionService {
                 overallGateStatus: qcResult.report.overallGateStatus,
                 automatedMetrics: qcResult.report.automatedMetrics,
                 regenerationIndex: regen,
+                ...(lastRecoveryStrategyId
+                  ? {
+                      videoRecoveryStrategyId: lastRecoveryStrategyId,
+                      videoRecoveryChanges: lastRecoveryChanges,
+                    }
+                  : {}),
                 qcRuleVersion: PERFORMANCE_QC_RULE_VERSION,
               },
             },
@@ -4671,25 +4857,96 @@ export class ComfyLipsyncExecutionService {
               videoModel: profile.selection.preset,
             })
           }
-          if (approved || regen >= maxRegen) break
+          if (approved || regen >= maxRegen) {
+            if (!approved) {
+              // Avalia se a persistência das falhas indica problema na imagem de origem (Seção 6)
+              const multimodalObs: string[] = []
+              const subj = qcResult.report?.subjectiveAiAssessment
+              if (subj) {
+                for (const key of ['tattooStability', 'architecturalContinuity', 'temporalIdentityDrift', 'facialIdentityStartMidEnd'] as const) {
+                  if (subj[key]?.observation) multimodalObs.push(subj[key].observation)
+                }
+              }
+              const priorRejectedCount = aiStudioRepository
+                .listSceneAssetsByRun(input.runId, input.ownerUserId)
+                .filter((a) => a.sceneNumber === scene.sceneNumber && a.assetRole === 'lipsync_video' && a.approvalStatus === 'rejected')
+                .length
+              const postLimitPlan = planIntelligentVideoRecovery({
+                sceneId: scene.sceneId,
+                sceneNumber: scene.sceneNumber,
+                currentPrompt: activePromptForScene,
+                failingCodes: qcResult.failingCodes,
+                multimodalObservations: multimodalObs,
+                triedVideoStrategyIds: triedVideoStrategies,
+                priorRejectedVideoCount: priorRejectedCount,
+              })
+              if (postLimitPlan.requiresSourceFrameCorrection) {
+                needsSourceFrameCorrection = true
+              }
+            }
+            break
+          }
           const sessNow = activeSession as ActiveLipsyncGpuSession | null
           if (!sessNow?.comfyUrl || controls.isPaused() || controls.isCancelled()) break
+
+          // Recuperação inteligente de vídeo (Seção 6): desenvolve estratégia distinta ajustando o prompt LTX
+          // conforme o diagnóstico real do QC (jamais repete cegamente o mesmo movimento que causou deriva/tatuagem).
+          const multimodalObs: string[] = []
+          const subj = qcResult.report?.subjectiveAiAssessment
+          if (subj) {
+            for (const key of ['tattooStability', 'architecturalContinuity', 'temporalIdentityDrift', 'facialIdentityStartMidEnd'] as const) {
+              if (subj[key]?.observation) multimodalObs.push(subj[key].observation)
+            }
+          }
+          const priorRejectedCount = aiStudioRepository
+            .listSceneAssetsByRun(input.runId, input.ownerUserId)
+            .filter((a) => a.sceneNumber === scene.sceneNumber && a.assetRole === 'lipsync_video' && a.approvalStatus === 'rejected')
+            .length
+          const recoveryPlan = planIntelligentVideoRecovery({
+            sceneId: scene.sceneId,
+            sceneNumber: scene.sceneNumber,
+            currentPrompt: activePromptForScene,
+            failingCodes: qcResult.failingCodes,
+            multimodalObservations: multimodalObs,
+            triedVideoStrategyIds: triedVideoStrategies,
+            priorRejectedVideoCount: priorRejectedCount,
+          })
+          if (recoveryPlan.requiresSourceFrameCorrection) {
+            needsSourceFrameCorrection = true
+            break
+          }
+          if (recoveryPlan.adjustedPrompt) {
+            activePromptForScene = recoveryPlan.adjustedPrompt
+            triedVideoStrategies.push(recoveryPlan.strategyId)
+            lastRecoveryStrategyId = recoveryPlan.strategyId
+            lastRecoveryChanges = recoveryPlan.changesApplied
+          }
+
           const granted = await controls.reacquireGenerationSlot()
           if (!granted) break
           controls.onPhaseChange('preparing', {
-            stageLabel: `Regenerando cena ${scene.sceneId} após QC (${regen + 1}/${maxRegen})`,
+            stageLabel: `Recuperando vídeo ${scene.sceneId} (${recoveryPlan.strategyLabel} · ${regen + 1}/${maxRegen})`,
             progressPercent: null,
           })
-          res = await generateScene(`${scene.requestId}-qc${regen + 1}`)
+          res = await generateScene(`${scene.requestId}-qc${regen + 1}`, activePromptForScene)
         }
 
-        if (res.status === 'ok' && qcResult && !isPerformanceQcApproved(qcResult.decision)) {
+        if (
+          res.status === 'ok' &&
+          qcResult &&
+          qcResult.decision !== 'evaluator_technical_error' &&
+          qcResult.canonicalQcState !== 'evaluator_technical_error' &&
+          !isPerformanceQcApproved(qcResult.decision)
+        ) {
+          const qcKindLabel = qcResult.decision === 'rejected_visual' ? 'QC visual' : 'QC técnico'
           res = {
             ...res,
             status: 'retryable_error',
             error: {
-              code: 'PERFORMANCE_QC_REJECTED',
-              message: `QC técnico reprovou ${scene.sceneId} após ${maxRegen + 1} geração(ões): ${qcResult.failingCodes.join(', ')}`,
+              code: needsSourceFrameCorrection
+                ? 'PERFORMANCE_QC_NEEDS_SOURCE_FRAME_CORRECTION'
+                : 'PERFORMANCE_QC_REJECTED',
+              message: `${qcKindLabel} reprovou ${scene.sceneId} após ${maxRegen + 1} geração(ões): ${qcResult.failingCodes.join(', ')}`,
             },
           }
         }
@@ -4896,11 +5153,13 @@ export class ComfyLipsyncExecutionService {
     }
 
     if (sess.selectedPod?.id) {
+      this.terminatedPodIds.add(sess.selectedPod.id)
       this.activeManagedSessions.delete(sess.selectedPod.id)
       this.activePodUsageCountByPodId.delete(sess.selectedPod.id)
       this.releasePodOwnership(sess.selectedPod.id, sess.ownerRunId)
     }
     if (sess.startedPodId) {
+      this.terminatedPodIds.add(sess.startedPodId)
       this.activeManagedSessions.delete(sess.startedPodId)
       this.releasePodOwnership(sess.startedPodId, sess.ownerRunId)
       stopReport = await watchdog.stopPilotPod(sess.startedPodId, opts.reason).catch(() => null)
@@ -4913,6 +5172,7 @@ export class ComfyLipsyncExecutionService {
       sess.runpodClient
     ) {
       const podId = sess.createdTempPodId
+      this.terminatedPodIds.add(podId)
       const podName = sess.createdTempPodName
       this.activeManagedSessions.delete(podId)
       this.releasePodOwnership(podId, sess.ownerRunId)

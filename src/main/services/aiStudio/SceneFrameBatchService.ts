@@ -22,6 +22,10 @@ import {
 } from '../../../shared/aiStudio/flowAccountCapabilities'
 import { evaluateSceneFrameLtx25Eligibility } from '../../../shared/aiStudio/sceneFrameQcGate'
 import {
+  planIntelligentImageCorrection,
+  type PriorSceneVersionEvidence,
+} from '../../../shared/aiStudio/autonomousRecovery'
+import {
   detectPerformanceContentInBroll,
   resolveStoryboardSceneCategory,
   type StoryboardSceneCategory,
@@ -230,11 +234,18 @@ function getLatestFrameAssetMap(
     .listSceneAssetsByRun(runId, ownerUserId)
     .filter((a) => a.assetRole === 'frame_image')
     .sort((a, b) => b.version - a.version || b.createdAt.localeCompare(a.createdAt))
-  const map = new Map<number, AiStudioSceneAssetRecord>()
+  const byScene = new Map<number, AiStudioSceneAssetRecord[]>()
   for (const a of assets) {
-    if (!map.has(a.sceneNumber)) {
-      map.set(a.sceneNumber, a)
-    }
+    const arr = byScene.get(a.sceneNumber) ?? []
+    arr.push(a)
+    byScene.set(a.sceneNumber, arr)
+  }
+  const map = new Map<number, AiStudioSceneAssetRecord>()
+  for (const [sceneNum, list] of byScene) {
+    // Seção 3: verifica TODAS as versões existentes — se já existe uma versão aprovada e válida em disco
+    // (ex.: I04 v1 aprovada antes de importação manual pendente v2), reaproveita sem gerar novamente!
+    const validApproved = list.find((a) => isFrameApprovedAndValid(a))
+    map.set(sceneNum, validApproved ?? list[0]!)
   }
   return map
 }
@@ -1663,7 +1674,8 @@ export class SceneFrameBatchService {
     )
 
     const approvalMode: ReferenceBatchApprovalMode = input.approvalMode ?? 'autonomous'
-    const maxRetriesPerScene = Math.max(1, Math.min(4, Math.floor(input.maxRetriesPerScene ?? 3)))
+    const defaultRetries = approvalMode === 'autonomous' ? 5 : 3
+    const maxRetriesPerScene = Math.max(1, Math.min(6, Math.floor(input.maxRetriesPerScene ?? defaultRetries)))
     const maxVideoAttempts = 2
     const latestFrames = getLatestFrameAssetMap(run.id, input.ownerUserId)
     const latestVideos = getLatestBrollVideoAssetMap(run.id, input.ownerUserId)
@@ -2026,6 +2038,10 @@ export class SceneFrameBatchService {
     batch.currentStageLabel =
       'Retomando filas independentes e reconciliando jobs remotos no Google Flow sem duplicação...'
 
+    const allAssetsForResume = aiStudioRepository
+      .listSceneAssetsByRun(runId, ownerUserId)
+      .filter((a) => a.assetRole === 'frame_image')
+
     for (const sceneNum of batch.orderedSceneNumbers) {
       const item = batch.items[String(sceneNum)]
       if (!item) continue
@@ -2035,14 +2051,88 @@ export class SceneFrameBatchService {
       if (isFrameApprovedAndValid(latest)) {
         item.status =
           item.status === 'skipped_already_approved' ? 'skipped_already_approved' : 'approved'
+        item.latestAssetId = latest!.id
+        item.latestVersion = latest!.version
+        item.lastError = null
       } else if (
         item.status === 'failed' ||
         item.status === 'rejected' ||
         (batch.approvalMode === 'autonomous' && item.status === 'waiting_human_approval')
       ) {
-        item.status = 'pending'
-        item.attempts = Math.min(item.attempts, Math.max(0, item.maxAttempts - 1))
-        item.lastError = null
+        // Antes de reenviar um frame previamente reprovado (ex.: V04 com 6 versões ou V11 com 7 versões),
+        // analisa o histórico completo de versões e aplica a próxima estratégia inteligente NÃO tentada!
+        const sceneRow = scenesByNum.get(sceneNum)
+        const sceneVersions = allAssetsForResume
+          .filter((a) => a.sceneNumber === sceneNum)
+          .sort((a, b) => b.version - a.version)
+        const hasRejectedHistory =
+          item.status === 'rejected' ||
+          sceneVersions.some((v) => v.approvalStatus === 'rejected')
+
+        if (hasRejectedHistory && sceneRow) {
+          const attrs = sceneRow.attributes ?? {}
+          const priorVersions: PriorSceneVersionEvidence[] = sceneVersions.map((v) => {
+            const q = (v.qcReport as Record<string, unknown> | null) ?? {}
+            const strategyMatch = String(v.promptUsed ?? '').match(
+              /ATLAS AUTONOMOUS CORRECTION STRATEGY \[([^\]]+)\]/i,
+            )
+            return {
+              version: v.version,
+              approvalStatus: v.approvalStatus,
+              promptUsed: v.promptUsed,
+              qcSummary: typeof q.summary === 'string' ? q.summary : null,
+              qcRejectionReasons: Array.isArray(q.rejectionReasons)
+                ? q.rejectionReasons.map((r) => String(r ?? '').trim()).filter(Boolean)
+                : [],
+              strategyIdUsed: strategyMatch?.[1] ?? null,
+            }
+          })
+          const strategyPlan = planIntelligentImageCorrection({
+            sceneId: item.sceneId,
+            sceneNumber: sceneNum,
+            sceneCategory: item.category,
+            currentPrompt: sceneRow.flowPrompt || '',
+            pertinentRefIds: item.adjustedPertinentRefIds ?? asStringList(attrs.referenceIds),
+            framing: typeof attrs.framing === 'string' ? attrs.framing : null,
+            cameraAngle: typeof attrs.cameraAngle === 'string' ? attrs.cameraAngle : null,
+            participants: asStringList(attrs.participants),
+            instruments: asStringList(attrs.instruments),
+            latestRejectionReasons: item.lastQcRejectionReasons ?? [],
+            latestQcSummary: item.lastQcSummary,
+            priorVersions,
+            triedStrategyIds: item.triedCorrectionStrategyIds ?? [],
+          })
+          if (strategyPlan.exhausted) {
+            item.status = 'rejected'
+            item.lastDecisionReason = 'strategies_exhausted'
+            item.lastError = strategyPlan.attemptSummary
+          } else {
+            if (strategyPlan.adjustedPrompt && strategyPlan.adjustedPrompt !== (sceneRow.flowPrompt || '').trim()) {
+              aiStudioRepository.updateStoryboardScenePrompt({
+                runId,
+                sceneNumber: sceneNum,
+                flowPrompt: strategyPlan.adjustedPrompt,
+              })
+              item.promptRevisedCount += 1
+            }
+            item.lastCorrectionStrategyId = strategyPlan.strategyId
+            item.lastCorrectionStrategyLabel = strategyPlan.strategyLabel
+            item.triedCorrectionStrategyIds = [
+              ...new Set([...(item.triedCorrectionStrategyIds ?? []), strategyPlan.strategyId]),
+            ]
+            if (strategyPlan.adjustedRefIds.length > 0) {
+              item.adjustedPertinentRefIds = strategyPlan.adjustedRefIds
+            }
+            item.status = 'pending'
+            item.attempts = Math.min(item.attempts, Math.max(0, item.maxAttempts - 1))
+            item.lastDecisionReason = `resume_strategy:${strategyPlan.strategyId}`
+            item.lastError = null
+          }
+        } else {
+          item.status = 'pending'
+          item.attempts = Math.min(item.attempts, Math.max(0, item.maxAttempts - 1))
+          item.lastError = null
+        }
       }
 
       if (item.category === 'NARRATIVE_BROLL') {
@@ -3175,6 +3265,68 @@ export class SceneFrameBatchService {
           item.updatedAt = qcFinishedAtIso
           const latestVideos = getLatestBrollVideoAssetMap(runId, ownerUserId)
 
+          if (qcResult.decision === 'evaluator_technical_error') {
+            // Seção 4: Falha técnica do avaliador NUNCA reprova a imagem nem dispara regeneração paga!
+            // Reavalia a MESMA imagem em disco até o limite seguro de tentativas do avaliador.
+            const evalRetries = (item.qcEvaluatorRetries ?? 0) + 1
+            item.qcEvaluatorRetries = evalRetries
+            if (evalRetries <= 3) {
+              item.status = 'pending'
+              item.framePipelineStage = 'saved_in_atlas'
+              item.lastError = `[QC_EVALUATOR_ERROR] ${qcResult.report.summary}`
+              batch.transientFailuresRecovered = (batch.transientFailuresRecovered ?? 0) + 1
+              const evalBackoffMs = rateLimitBaseBackoffMs > 50 ? Math.min(20_000, 3_000 * evalRetries) : 25
+              imageCooldownUntilByScene.set(sceneNum, Date.now() + evalBackoffMs)
+              pushActivity(batch, {
+                sceneNumber: sceneNum,
+                sceneId: item.sceneId,
+                phase: 'qc_reviewing',
+                message: `Falha técnica do avaliador de QC em ${item.sceneId} (${evalRetries}/3) — reavaliando o mesmo frame sem regenerar imagem.`,
+              })
+            } else {
+              item.status = 'failed'
+              item.framePipelineStage = 'failed'
+              item.lastError = `[QC_EVALUATOR_UNAVAILABLE] Avaliador de QC indisponível após ${evalRetries - 1} tentativa(s) (frame v${asset.version} preservado sem regenerar): ${qcResult.report.summary}`
+              pushActivity(batch, {
+                sceneNumber: sceneNum,
+                sceneId: item.sceneId,
+                phase: 'waiting_human_approval',
+                message: `Avaliador de QC indisponível para ${item.sceneId} — frame preservado sem gerar duplicata.`,
+              })
+            }
+            return
+          }
+
+          if (qcResult.decision === 'inconclusive') {
+            // Seção 4: Resultado inconclusivo NÃO é reprovação automática — agenda inspeção complementar
+            const evalRetries = (item.qcEvaluatorRetries ?? 0) + 1
+            item.qcEvaluatorRetries = evalRetries
+            if (evalRetries <= 2) {
+              item.status = 'pending'
+              item.framePipelineStage = 'saved_in_atlas'
+              item.lastError = `[QC_INCONCLUSIVE] ${qcResult.report.summary}`
+              pushActivity(batch, {
+                sceneNumber: sceneNum,
+                sceneId: item.sceneId,
+                phase: 'qc_reviewing',
+                message: `QC inconclusivo em ${item.sceneId} — agendando análise complementar sobre o mesmo frame sem regenerar.`,
+              })
+            } else {
+              item.status = 'waiting_human_approval'
+              item.framePipelineStage = 'saved_in_atlas'
+              item.lastError = `[QC_INCONCLUSIVE] ${qcResult.report.summary}`
+              pushActivity(batch, {
+                sceneNumber: sceneNum,
+                sceneId: item.sceneId,
+                phase: 'waiting_human_approval',
+                message: `QC de ${item.sceneId} permaneceu inconclusivo após análise complementar — frame preservado para revisão.`,
+              })
+            }
+            return
+          }
+
+          item.qcEvaluatorRetries = 0
+
           if (qcResult.decision === 'approved') {
             item.status = batch.approvalMode === 'autonomous' ? 'approved' : 'waiting_human_approval'
             item.framePipelineStage = batch.approvalMode === 'autonomous' ? 'approved' : 'saved_in_atlas'
@@ -3199,12 +3351,85 @@ export class SceneFrameBatchService {
             return
           }
 
-          const refreshedScene = getScenesMap().get(sceneNum) ?? sceneRow
-          const repairedPrompt = buildSceneFramePromptRepair(
-            refreshedScene.flowPrompt || '',
-            qcResult.report.rejectionReasons,
-            qcResult.correctedPrompt ?? qcResult.report.recommendedPromptPatch ?? null,
+          // Antes de regenerar (Seções 3 e 7): verifica se existe outra versão anterior APROVADA e válida em disco
+          const allSceneFrames = aiStudioRepository
+            .listSceneAssetsByRun(runId, ownerUserId)
+            .filter((a) => a.sceneNumber === sceneNum && a.assetRole === 'frame_image')
+            .sort((a, b) => b.version - a.version)
+          const reusableApprovedVersion = allSceneFrames.find(
+            (a) => a.id !== asset.id && isFrameApprovedAndValid(a),
           )
+          if (reusableApprovedVersion) {
+            item.latestAssetId = reusableApprovedVersion.id
+            item.latestVersion = reusableApprovedVersion.version
+            item.status = batch.approvalMode === 'autonomous' ? 'approved' : 'waiting_human_approval'
+            item.framePipelineStage = batch.approvalMode === 'autonomous' ? 'approved' : 'saved_in_atlas'
+            item.lastError = null
+            item.lastDecisionReason = 'reused_previous_approved_version'
+            const unlockedBroll =
+              batch.approvalMode === 'autonomous' && markBrollReadyIfEligible(item, latestVideos)
+            pushActivity(batch, {
+              sceneNumber: sceneNum,
+              sceneId: item.sceneId,
+              phase: unlockedBroll ? 'ready_for_broll_video' : 'auto_approved',
+              message: `Frame ${item.sceneId} v${asset.version} reprovado, mas versão anterior aprovada v${reusableApprovedVersion.version} encontrada e reaproveitada sem nova geração.`,
+            })
+            return
+          }
+
+          // Regeneração Inteligente de Imagens (Seções 5 e 7): analisa histórico completo de versões e seleciona
+          // estratégia de correção identificável e distinta (pivô de ângulo, microfone, rebalanceamento de refs, etc.)
+          const refreshedScene = getScenesMap().get(sceneNum) ?? sceneRow
+          const priorVersions: PriorSceneVersionEvidence[] = allSceneFrames.map((v) => {
+            const q = (v.qcReport as Record<string, unknown> | null) ?? {}
+            const strategyMatch = String(v.promptUsed ?? '').match(/ATLAS AUTONOMOUS CORRECTION STRATEGY \[([^\]]+)\]/i)
+            return {
+              version: v.version,
+              approvalStatus: v.approvalStatus,
+              promptUsed: v.promptUsed,
+              qcSummary: typeof q.summary === 'string' ? q.summary : null,
+              qcRejectionReasons: Array.isArray(q.rejectionReasons)
+                ? q.rejectionReasons.map((r) => String(r ?? '').trim()).filter(Boolean)
+                : [],
+              strategyIdUsed: strategyMatch?.[1] ?? null,
+            }
+          })
+          const strategyPlan = planIntelligentImageCorrection({
+            sceneId: item.sceneId,
+            sceneNumber: sceneNum,
+            sceneCategory: item.category,
+            currentPrompt: refreshedScene.flowPrompt || '',
+            pertinentRefIds: item.adjustedPertinentRefIds ?? pertinentRefIds,
+            framing: typeof attrs.framing === 'string' ? attrs.framing : null,
+            cameraAngle: typeof attrs.cameraAngle === 'string' ? attrs.cameraAngle : null,
+            participants,
+            instruments,
+            latestRejectionReasons: qcResult.report.rejectionReasons,
+            latestQcSummary: qcResult.report.summary,
+            qcSuggestedPrompt: qcResult.correctedPrompt ?? qcResult.report.recommendedPromptPatch ?? null,
+            priorVersions,
+            triedStrategyIds: item.triedCorrectionStrategyIds ?? [],
+          })
+
+          const repairedPrompt = !strategyPlan.exhausted
+            ? strategyPlan.adjustedPrompt
+            : buildSceneFramePromptRepair(
+                refreshedScene.flowPrompt || '',
+                qcResult.report.rejectionReasons,
+                qcResult.correctedPrompt ?? qcResult.report.recommendedPromptPatch ?? null,
+              )
+
+          if (!strategyPlan.exhausted) {
+            item.lastCorrectionStrategyId = strategyPlan.strategyId
+            item.lastCorrectionStrategyLabel = strategyPlan.strategyLabel
+            item.triedCorrectionStrategyIds = [
+              ...new Set([...(item.triedCorrectionStrategyIds ?? []), strategyPlan.strategyId]),
+            ]
+            if (strategyPlan.adjustedRefIds.length > 0) {
+              item.adjustedPertinentRefIds = strategyPlan.adjustedRefIds
+            }
+          }
+
           if (repairedPrompt && repairedPrompt !== (refreshedScene.flowPrompt || '').trim()) {
             await withSerializedDbMutation(() => {
               aiStudioRepository.updateStoryboardScenePrompt({
@@ -3216,24 +3441,28 @@ export class SceneFrameBatchService {
             item.promptRevisedCount += 1
           }
 
-          if (item.attempts < item.maxAttempts) {
+          if (!strategyPlan.exhausted && item.attempts < item.maxAttempts) {
             item.status = 'pending'
             item.framePipelineStage = 'rejected'
+            item.lastDecisionReason = `strategy:${strategyPlan.strategyId}`
             item.lastError =
               item.attempts === 0
-                ? `Frame existente reprovado pelo QC (${qcResult.report.overallScore}/100) — regenerando com ingredientes oficiais.`
-                : `QC reprovou tentativa ${item.attempts}/${item.maxAttempts}: ${qcResult.report.rejectionReasons.join('; ')}`
+                ? `Frame existente reprovado pelo QC (${qcResult.report.overallScore}/100) — aplicando estratégia "${strategyPlan.strategyLabel}".`
+                : `QC reprovou tentativa ${item.attempts}/${item.maxAttempts} — aplicando nova estratégia "${strategyPlan.strategyLabel}": ${qcResult.report.rejectionReasons.join('; ')}`
             batch.currentPhase = 'retrying_after_rejection'
             pushActivity(batch, {
               sceneNumber: sceneNum,
               sceneId: item.sceneId,
               phase: 'retrying_after_rejection',
-              message: `Cena ${item.sceneId} reprovada pelo QC (${qcResult.report.overallScore}/100) — prompt corrigido e reenfileirada (${item.attempts + 1}/${item.maxAttempts}).`,
+              message: `Aprimorando imagem automaticamente (${item.sceneId}): estratégia "${strategyPlan.strategyLabel}" (${item.attempts + 1}/${item.maxAttempts}).`,
             })
           } else {
             item.status = 'rejected'
             item.framePipelineStage = 'rejected'
-            item.lastError = `Reprovada pelo QC após ${item.attempts} tentativa(s): ${qcResult.report.rejectionReasons.join(' | ')}`
+            item.lastDecisionReason = strategyPlan.exhausted ? 'strategies_exhausted' : 'max_attempts_reached'
+            item.lastError = strategyPlan.exhausted
+              ? `Estratégias seguras esgotadas (${(item.triedCorrectionStrategyIds ?? []).join(', ')}): ${qcResult.report.rejectionReasons.join(' | ')}`
+              : `Reprovada pelo QC após ${item.attempts} tentativa(s): ${qcResult.report.rejectionReasons.join(' | ')}`
             if (item.category === 'NARRATIVE_BROLL') {
               item.videoStatus = 'waiting_approved_frame'
               item.lastVideoErrorCode = 'BROLL_FRAME_REJECTED_BLOCKED'
@@ -3243,7 +3472,7 @@ export class SceneFrameBatchService {
               sceneNumber: sceneNum,
               sceneId: item.sceneId,
               phase: 'waiting_human_approval',
-              message: `Cena ${item.sceneId} reprovada definitivamente após ${item.attempts} tentativa(s) — vídeo/LTX bloqueado; demais filas continuam.`,
+              message: `Cena ${item.sceneId} atingiu limite de recuperação após ${item.attempts} tentativa(s) — vídeo/LTX bloqueado; demais filas continuam.`,
             })
           }
         })
@@ -3320,7 +3549,10 @@ export class SceneFrameBatchService {
         }
 
         if (eligibility.qcDecision === 'missing') {
-          launchQcEvaluation(sceneNum, latestFrame)
+          const evalCooldownUntil = imageCooldownUntilByScene.get(sceneNum) ?? 0
+          if (Date.now() >= evalCooldownUntil) {
+            launchQcEvaluation(sceneNum, latestFrame)
+          }
         }
       }
     }
@@ -4329,7 +4561,10 @@ export class SceneFrameBatchService {
         }
 
         const attrs = sceneRow.attributes ?? {}
-        const pertinentRefIds = asStringList(attrs.referenceIds)
+        const pertinentRefIds =
+          Array.isArray(item.adjustedPertinentRefIds) && item.adjustedPertinentRefIds.length > 0
+            ? item.adjustedPertinentRefIds
+            : asStringList(attrs.referenceIds)
         const participants = asStringList(attrs.participants)
         const instruments = asStringList(attrs.instruments)
 
@@ -4422,7 +4657,7 @@ export class SceneFrameBatchService {
           uploadRightsConsented: true,
           expectedFreeOnly: false,
           autoApproveOnQcPass: batch.approvalMode === 'autonomous',
-          allowBusyRemoteJob: runtime.providerMaxConcurrency > 1 || this.governor.getCapacity() > 1,
+          allowBusyRemoteJob: true,
         })
 
         if (!submitRes.ok) {
@@ -4848,7 +5083,7 @@ export class SceneFrameBatchService {
           expectedFreeOnly: false,
           requireApprovedFrame: true,
           autoApproveVideoOnComplete: batch.approvalMode === 'autonomous',
-          allowBusyRemoteJob: runtime.providerMaxConcurrency > 1,
+          allowBusyRemoteJob: true,
         })
 
         if (!submitRes.ok) {

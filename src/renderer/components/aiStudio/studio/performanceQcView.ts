@@ -6,6 +6,10 @@ import {
   type LipSyncQcEvaluation,
   type LipSyncQcStatus,
 } from '@shared/aiStudio/lipSyncQc'
+import {
+  resolveComplementaryLipSyncAssessment,
+  type ComplementaryLipSyncAssessment,
+} from '@shared/aiStudio/qcClassification'
 import type { StudioTone } from './studioDesign'
 import type { StudioSceneViewModel } from './studioDomain'
 
@@ -28,6 +32,7 @@ export interface PerformanceQcVersionRow {
   visual: QcBadge
   lipSync: QcBadge
   lipSyncEvaluation: LipSyncQcEvaluation | null
+  lipSyncComplementary?: ComplementaryLipSyncAssessment | null
   failingCodes: string[]
 }
 
@@ -40,8 +45,13 @@ export interface PerformanceQcSceneRow {
 
 type PerformanceQcReport = {
   decision?: string
+  canonicalQcState?: string
+  evaluatorError?: boolean
+  evaluatorErrorMessage?: string | null
+  inconclusiveReason?: string | null
   failingCodes?: string[]
   multimodalReview?: { ran?: boolean; note?: string }
+  automatedMetrics?: Record<string, unknown>
 }
 
 type LipSyncRecord = LipSyncQcAssetRecord
@@ -53,6 +63,8 @@ export function technicalBadge(qc: PerformanceQcReport | null): QcBadge {
     case 'approved_technical':
     case 'approved_technical_and_visual':
     case 'rejected_visual':
+    case 'inconclusive':
+    case 'evaluator_technical_error':
       return { label: 'Aprovado', tone: 'success', detail: 'Duração, FPS, quadros congelados, cintilação e áudio conferidos.' }
     case 'rejected_technical':
       return { label: 'Reprovado', tone: 'danger', detail: (qc.failingCodes ?? []).join(', ') || 'Falha técnica medida.' }
@@ -63,13 +75,20 @@ export function technicalBadge(qc: PerformanceQcReport | null): QcBadge {
 
 export function visualBadge(qc: PerformanceQcReport | null): QcBadge {
   if (!qc?.decision) return NOT_EVALUATED
+  if (qc.decision === 'evaluator_technical_error' || qc.canonicalQcState === 'evaluator_technical_error' || qc.evaluatorError) {
+    return {
+      label: 'Erro no avaliador',
+      tone: 'neutral',
+      detail: qc.evaluatorErrorMessage ?? qc.multimodalReview?.note ?? 'Falha técnica do avaliador visual (reavaliação sem regerar).',
+    }
+  }
   if (qc.decision === 'approved_technical_and_visual')
     return { label: 'Aprovado', tone: 'success', detail: qc.multimodalReview?.note ?? 'Revisão visual multimodal aprovada.' }
   if (qc.decision === 'rejected_visual')
     return { label: 'Reprovado', tone: 'danger', detail: (qc.failingCodes ?? []).join(', ') || 'Falha visual observada.' }
   if (qc.decision === 'rejected_technical') return { label: 'Não avaliado', tone: 'neutral', detail: 'Não executado: a versão falhou no QC técnico.' }
-  if (qc.multimodalReview?.ran)
-    return { label: 'Inconclusivo', tone: 'warning', detail: qc.multimodalReview.note ?? 'Evidência visual insuficiente.' }
+  if (qc.decision === 'inconclusive' || qc.canonicalQcState === 'inconclusive' || qc.multimodalReview?.ran)
+    return { label: 'Inconclusivo', tone: 'warning', detail: qc.inconclusiveReason ?? qc.multimodalReview?.note ?? 'Evidência visual insuficiente.' }
   return { label: 'Não avaliado', tone: 'neutral', detail: qc.multimodalReview?.note ?? 'Revisor multimodal indisponível.' }
 }
 
@@ -83,7 +102,10 @@ const LIPSYNC_TONE: Record<LipSyncQcStatus, StudioTone> = {
   evaluator_failed: 'warning',
 }
 
-export function lipSyncBadge(record: LipSyncRecord | null): QcBadge {
+export function lipSyncBadge(
+  record: LipSyncRecord | null,
+  complementaryOpts?: { performanceQc?: Record<string, unknown> | null; modelUsed?: string | null },
+): QcBadge {
   if (!record) return NOT_EVALUATED
   if (record.queueState !== 'done') {
     return record.queueState === 'queued'
@@ -92,6 +114,23 @@ export function lipSyncBadge(record: LipSyncRecord | null): QcBadge {
   }
   const ev = record
   const status = effectiveLipSyncQcStatus(ev)
+
+  // Análise complementar fundamentada para resultados inconclusivos por perfil não calibrado (Seção 4)
+  if (status === 'inconclusive' && !ev.profileCalibrated && ev.metrics && complementaryOpts) {
+    const comp = resolveComplementaryLipSyncAssessment({
+      lipSyncQc: ev,
+      performanceQc: complementaryOpts.performanceQc ?? null,
+      modelUsed: complementaryOpts.modelUsed ?? null,
+    })
+    if (comp.isResolvedFromUncalibrated) {
+      return {
+        label: comp.badgeLabel,
+        tone: comp.tone,
+        detail: `${comp.summary}${comp.evidencePoints.length > 0 ? ` (${comp.evidencePoints.join(' · ')})` : ''}`,
+      }
+    }
+  }
+
   const observeReject = ev.mode === 'observe' && status === 'rejected'
   const visualLimitation = status === 'inconclusive' ? ev.findings.find((finding) =>
     finding.code === 'MOUTH_OCCLUDED' || finding.code === 'FACE_LOST' ||
@@ -118,9 +157,22 @@ export function lipSyncBadge(record: LipSyncRecord | null): QcBadge {
 }
 
 function versionRow(asset: AiStudioSceneAssetRecord): PerformanceQcVersionRow {
-  const qcReport = (asset.qcReport ?? {}) as { performanceQc?: PerformanceQcReport; lipSyncQc?: LipSyncRecord }
+  const qcReport = (asset.qcReport ?? {}) as {
+    performanceQc?: PerformanceQcReport
+    lipSyncQc?: LipSyncRecord
+    workflowPreset?: string
+  }
   const perf = qcReport.performanceQc ?? null
   const ls = qcReport.lipSyncQc ?? null
+  const modelUsed = typeof qcReport.workflowPreset === 'string' ? qcReport.workflowPreset : asset.modelUsed
+  const complementary =
+    ls && ls.queueState === 'done' && !ls.profileCalibrated && ls.metrics
+      ? resolveComplementaryLipSyncAssessment({
+          lipSyncQc: ls,
+          performanceQc: (perf as Record<string, unknown> | null) ?? null,
+          modelUsed,
+        })
+      : null
   return {
     assetId: asset.id,
     version: asset.version,
@@ -129,8 +181,12 @@ function versionRow(asset: AiStudioSceneAssetRecord): PerformanceQcVersionRow {
     approvalStatus: asset.approvalStatus,
     technical: technicalBadge(perf),
     visual: visualBadge(perf),
-    lipSync: lipSyncBadge(ls),
+    lipSync: lipSyncBadge(ls, {
+      performanceQc: (perf as Record<string, unknown> | null) ?? null,
+      modelUsed,
+    }),
     lipSyncEvaluation: ls && ls.queueState === 'done' ? ls : null,
+    lipSyncComplementary: complementary,
     failingCodes: perf?.failingCodes ?? [],
   }
 }
@@ -156,8 +212,19 @@ export function summarizeLipSyncRows(rows: PerformanceQcSceneRow[]) {
       continue
     }
     const status = effectiveLipSyncQcStatus(ev)
-    if (status === 'evaluator_failed') summary.evaluatorFailed += 1
-    else summary.evaluated += 1
+    if (status === 'evaluator_failed') {
+      summary.evaluatorFailed += 1
+      continue
+    }
+    summary.evaluated += 1
+    const comp = r.current.lipSyncComplementary
+    if (status === 'inconclusive' && comp?.isResolvedFromUncalibrated) {
+      if (comp.verdict === 'defect_observed') summary.rejected += 1
+      else if (comp.verdict === 'partial_sync_observed') summary.partial += 1
+      else if (comp.verdict === 'inconclusive') summary.inconclusive += 1
+      // `approved_complementary`: concluído com evidências (não soma em inconclusivo!)
+      continue
+    }
     if (status === 'rejected') summary.rejected += 1
     if (status === 'partial_sync') summary.partial += 1
     if (status === 'inconclusive') summary.inconclusive += 1

@@ -1616,43 +1616,73 @@ export function computeProductionProgress(
         ? snapshot.storyboardPlanning.progressPercent
         : 0
 
-  const framesDoneCount = sceneVms.filter((s) => Boolean(s.latestFrame)).length
-  const framesApprovedOrClean = sceneVms.filter(
-    (s) => Boolean(s.latestFrame) && s.frameStatus !== 'rejected',
-  ).length
+  const framesApprovedCount = sceneVms.filter((s) => s.frameStatus === 'approved').length
+  const framesProducedCount = sceneVms.filter((s) => Boolean(s.latestFrame)).length
+  const framesDoneCount = framesApprovedCount
   const framesPercent =
-    totalScenesCount > 0 ? Math.round((framesApprovedOrClean / totalScenesCount) * 100) : 0
+    totalScenesCount > 0 ? Math.round((framesApprovedCount / totalScenesCount) * 100) : 0
 
   const vocalScenes = sceneVms.filter((s) => s.category === 'VOCAL_PERFORMANCE')
-  const vocalVideosDone = vocalScenes.filter((s) => Boolean(s.latestVideo)).length
+  const vocalVideosDone = vocalScenes.filter((s) => s.videoStatus === 'approved').length
   const vocalPercent =
     vocalScenes.length > 0 ? Math.round((vocalVideosDone / vocalScenes.length) * 100) : totalScenesCount > 0 ? 100 : 0
 
   const bandScenes = sceneVms.filter((s) => s.category === 'INSTRUMENTAL_PERFORMANCE')
-  const bandVideosDone = bandScenes.filter((s) => Boolean(s.latestVideo)).length
+  const bandVideosDone = bandScenes.filter((s) => s.videoStatus === 'approved').length
   const bandPercent =
     bandScenes.length > 0 ? Math.round((bandVideosDone / bandScenes.length) * 100) : totalScenesCount > 0 ? 100 : 0
 
   const brollScenes = sceneVms.filter((s) => s.category === 'NARRATIVE_BROLL')
-  const brollVideosDone = brollScenes.filter((s) => Boolean(s.latestVideo)).length
+  const brollVideosDone = brollScenes.filter((s) => s.videoStatus === 'approved').length
   const brollPercent =
     brollScenes.length > 0 ? Math.round((brollVideosDone / brollScenes.length) * 100) : totalScenesCount > 0 ? 100 : 0
 
+  const videosProducedCount = sceneVms.filter((s) => Boolean(s.latestVideo)).length
   const videosDoneCount = vocalVideosDone + bandVideosDone + brollVideosDone
 
-  const qcItemsTotal = totalGeneratableRefsCount + framesDoneCount + videosDoneCount
+  const qcItemsTotal = totalGeneratableRefsCount + framesProducedCount + videosProducedCount
   const qcRejectedCount =
     generatableRefs.filter((n) => n.status === 'rejected' || n.status === 'revision_required').length +
-    sceneVms.filter((s) => s.frameStatus === 'rejected' || s.videoStatus === 'rejected').length
+    sceneVms.filter((s) => s.frameStatus === 'rejected').length +
+    sceneVms.filter((s) => s.videoStatus === 'rejected').length
   const qcApprovedCount =
     approvedRefsCount +
-    sceneVms.filter((s) => s.frameStatus === 'approved' || s.frameEligibility.qcDecision === 'approved').length +
-    sceneVms.filter((s) => s.videoStatus === 'approved').length
+    framesApprovedCount +
+    videosDoneCount
   const qcPercent =
     qcItemsTotal > 0 ? Math.min(100, Math.round((qcApprovedCount / qcItemsTotal) * 100)) : 0
 
-  const editingDone = Boolean(snapshot.editorProject)
-  const editingPercent = editingDone ? 100 : 0
+  const progressiveSummary = snapshot.editorProject?.progressiveSummary ?? null
+  const uncoveredGapCount = progressiveSummary?.uncoveredGapCount ?? 0
+  const provisionalEditingCount =
+    (progressiveSummary?.provisionalFrameClipsCount ?? 0) +
+    (progressiveSummary?.placeholderClipsCount ?? 0)
+  const needsCorrectionEditingCount = progressiveSummary?.needsCorrectionCount ?? 0
+  const hasEditingBlockers =
+    provisionalEditingCount > 0 ||
+    needsCorrectionEditingCount > 0 ||
+    uncoveredGapCount > 0 ||
+    (totalScenesCount > 0 && videosDoneCount < totalScenesCount)
+  const editingDone = Boolean(
+    snapshot.editorProject &&
+      totalScenesCount > 0 &&
+      !hasEditingBlockers &&
+      (progressiveSummary ? progressiveSummary.readyForFinalExport : true),
+  )
+  let editingPercent = 0
+  if (snapshot.editorProject) {
+    if (editingDone) {
+      editingPercent = 100
+    } else {
+      const denom = Math.max(progressiveSummary?.totalPlannedScenes ?? totalScenesCount, 1)
+      const definitiveClips = progressiveSummary
+        ? progressiveSummary.qcApprovedCount + progressiveSummary.manuallyEditedCount
+        : videosDoneCount
+      const baseRatio = Math.max(0, Math.min(1, definitiveClips / denom))
+      const gapPenalty = uncoveredGapCount > 0 ? Math.min(15, uncoveredGapCount * 5) : 0
+      editingPercent = Math.max(10, Math.min(95, Math.round(15 + baseRatio * 75) - gapPenalty))
+    }
+  }
 
   const exportAssets = snapshot.sceneAssets.filter((a) => a.assetRole === 'preview_export')
   const exportDone = exportAssets.length > 0 || snapshot.run.productionState === 'exported'
@@ -1744,16 +1774,16 @@ export function computeProductionProgress(
       moduleId: 'production',
       percent: framesPercent,
       status:
-        totalScenesCount > 0 && framesApprovedOrClean === totalScenesCount
+        totalScenesCount > 0 && framesApprovedCount === totalScenesCount
           ? 'done'
           : activeFrameJob
             ? 'in_progress'
-            : framesDoneCount > 0 && framesApprovedOrClean < framesDoneCount
+            : framesProducedCount > 0 && framesApprovedCount < framesProducedCount
               ? 'warning'
               : 'pending',
       detail:
         totalScenesCount > 0
-          ? `${framesApprovedOrClean}/${totalScenesCount} prontos`
+          ? `${framesApprovedCount}/${totalScenesCount} aprovados`
           : '—',
     },
     {
@@ -1818,9 +1848,27 @@ export function computeProductionProgress(
       label: 'Edição',
       moduleId: 'editing',
       percent: editingPercent,
-      status: editingDone ? 'done' : snapshot.run.productionState === 'editing' ? 'in_progress' : 'pending',
+      status: editingDone
+        ? 'done'
+        : snapshot.run.productionState === 'editing'
+          ? 'in_progress'
+          : snapshot.editorProject && hasEditingBlockers
+            ? 'warning'
+            : snapshot.editorProject
+              ? 'in_progress'
+              : 'pending',
       detail: snapshot.editorProject
-        ? `Timeline v${snapshot.editorProject.version} (${snapshot.editorProject.clipCount} clipes)`
+        ? editingDone
+          ? `Timeline v${snapshot.editorProject.version} pronta (${progressiveSummary?.totalPlannedScenes ?? totalScenesCount} cenas sem lacunas)`
+          : (() => {
+              const parts: string[] = [
+                `${progressiveSummary ? progressiveSummary.qcApprovedCount + progressiveSummary.manuallyEditedCount : videosDoneCount}/${progressiveSummary?.totalPlannedScenes ?? totalScenesCount} definitivos`,
+              ]
+              if (provisionalEditingCount > 0) parts.push(`${provisionalEditingCount} provisório(s)`)
+              if (needsCorrectionEditingCount > 0) parts.push(`${needsCorrectionEditingCount} em correção`)
+              if (uncoveredGapCount > 0) parts.push(`${uncoveredGapCount} lacuna(s)`)
+              return parts.join(' · ')
+            })()
         : 'Timeline não montada',
     },
     {
@@ -2961,8 +3009,18 @@ export function buildSceneViewModels(
     const videoVersions = sceneAssets.filter(
       (a) => a.assetRole === 'lipsync_video' || a.assetRole === 'broll_video',
     )
-    const latestFrame = frameVersions[0] ?? null
-    const latestVideo = videoVersions[0] ?? null
+    // Prioriza uma versão aprovada e elegível já existente (ex.: I04 v1 aprovada antes de v2 pendente)
+    // para evitar divergência de contadores e regeneração desnecessária.
+    const latestFrame =
+      frameVersions.find(
+        (f) => f.approvalStatus === 'approved' && evaluateSceneFrameLtx25Eligibility(f).allowed,
+      ) ??
+      frameVersions[0] ??
+      null
+    const latestVideo =
+      videoVersions.find((v) => v.approvalStatus === 'approved') ??
+      videoVersions[0] ??
+      null
     const frameEligibility = evaluateSceneFrameLtx25Eligibility(latestFrame)
 
     const sceneJobs = snapshot.asyncJobs

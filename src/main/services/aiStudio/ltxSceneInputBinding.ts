@@ -146,10 +146,47 @@ async function readSourceSampleRate(masterPath: string): Promise<number> {
   return Number(parsed[1])
 }
 
+export function resolvePreviousMisclassifiedSceneId(scene: {
+  sceneNumber: number
+  attributes?: Record<string, unknown>
+}): string | null {
+  const attrs = scene.attributes
+  if (!attrs || !('previousMisclassifiedSceneId' in attrs)) return null
+  if (typeof attrs.previousMisclassifiedSceneId === 'string') {
+    const trimmed = attrs.previousMisclassifiedSceneId.trim()
+    return trimmed || null
+  }
+  if (attrs.previousMisclassifiedSceneId === null) {
+    return `S${String(scene.sceneNumber).padStart(2, '0')}`
+  }
+  return null
+}
+
+export function isFrameBoundToScene(
+  frame: Pick<AiStudioSceneAssetRecord, 'runId' | 'projectId' | 'sceneNumber' | 'assetRole' | 'sceneId'>,
+  run: Pick<AiStudioRun, 'id' | 'projectId'>,
+  scene: { sceneNumber: number; attributes?: Record<string, unknown> },
+  sceneId: string,
+): boolean {
+  if (
+    frame.runId !== run.id ||
+    frame.projectId !== run.projectId ||
+    frame.sceneNumber !== scene.sceneNumber ||
+    frame.assetRole !== 'frame_image'
+  ) {
+    return false
+  }
+  const canonicalId = sceneId.trim()
+  const frameId = frame.sceneId.trim()
+  if (frameId === canonicalId) return true
+  const prevId = resolvePreviousMisclassifiedSceneId(scene)
+  return Boolean(prevId && frameId === prevId)
+}
+
 export async function bindLtxSceneInputs(input: {
   run: AiStudioRun
   rootDir: string
-  scene: Window & { sceneNumber: number }
+  scene: Window & { sceneNumber: number; attributes?: Record<string, unknown> }
   sceneId: string
   frame: AiStudioSceneAssetRecord
 }): Promise<LtxSceneInputBinding> {
@@ -158,8 +195,7 @@ export async function bindLtxSceneInputs(input: {
   if (!track || !fs.existsSync(track.originalPath)) {
     throw new Error('LTX_MASTER_NOT_BOUND: a faixa vinculada ao run ou seu master não foi encontrada.')
   }
-  if (frame.runId !== run.id || frame.projectId !== run.projectId || frame.sceneNumber !== scene.sceneNumber ||
-      frame.assetRole !== 'frame_image' || frame.sceneId !== input.sceneId) {
+  if (!isFrameBoundToScene(frame, run, scene, input.sceneId)) {
     throw new Error('LTX_FRAME_NOT_BOUND: o frame não pertence a essa versão da cena.')
   }
   validateLtxSceneWindow(scene)

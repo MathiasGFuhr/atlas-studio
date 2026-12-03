@@ -459,6 +459,14 @@ export interface SceneFrameBatchItemState {
   lastQcSummary: string | null
   lastQcRejectionReasons: string[]
   promptRevisedCount: number
+  /** Estratégia identificável de correção inteligente aplicada na última regeneração (Seções 5 e 7). */
+  lastCorrectionStrategyId?: string | null
+  lastCorrectionStrategyLabel?: string | null
+  triedCorrectionStrategyIds?: string[]
+  /** Referências rebalanceadas pela estratégia de correção (ex.: removendo BandSheet conflitante). */
+  adjustedPertinentRefIds?: string[] | null
+  /** Retentativas de recuperação do avaliador de QC sem regenerar a imagem (Seção 4). */
+  qcEvaluatorRetries?: number
   /** Estado do download/validação do frame inicial. */
   frameDownloadStatus?: 'idle' | 'downloading' | 'downloaded' | 'error'
   /** Identificadores remotos persistidos do frame para reconciliação após reinício. */

@@ -143,8 +143,23 @@ import { sha256File as hashAudioFile } from '../musicIntelligence/AudioIngestion
 import type { MusicCaptionLanguage, MusicSegment } from '../../../shared/musicAnalysis'
 import { auditLtx25CinematicPrompt, validateScenePromptsBatch } from '../../../shared/aiStudio/promptValidators'
 import { ltxPromptProvenance, resolveLtxDispatchPrompt } from '../../../shared/aiStudio/ltxDispatchPrompt'
-import { bindLtxSceneInputs, getRunMasterTrack, resolveRenderedLtxInputs, type LtxSceneInputBinding } from './ltxSceneInputBinding'
+import {
+  bindLtxSceneInputs,
+  getRunMasterTrack,
+  resolvePreviousMisclassifiedSceneId,
+  resolveRenderedLtxInputs,
+  type LtxSceneInputBinding,
+} from './ltxSceneInputBinding'
 import { sceneAssetLipSyncStatus, selectSceneTake } from '../../../shared/aiStudio/sceneTakeSelection'
+import {
+  planIntelligentImageCorrection,
+  type PriorSceneVersionEvidence,
+} from '../../../shared/aiStudio/autonomousRecovery'
+import {
+  computeCanonicalProductionCounters,
+  resolveCanonicalRunOperationalStatus,
+  type CanonicalRunOperationalStatus,
+} from '../../../shared/aiStudio/productionCounters'
 import { enqueueLipSyncQc, type LipSyncQcJobInput } from '../lipsyncQc'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import { channelRepository } from '../../repositories/channelRepository'
@@ -522,7 +537,40 @@ export class AiStudioProductionOrchestrator {
             }
           },
           onPerformancesFinished: (runId, ownerUserId, res) => {
-            if (res.status === 'ok' || res.completedCount > 0) {
+            if (res.status === 'ok') {
+              this.autonomousPerfRecoveryRounds.delete(runId)
+              this.emitRunUpdated(runId, ownerUserId, 'quality_review')
+              this.scheduleAutonomousAdvance(runId, ownerUserId, 'performances_batch_finished')
+              return
+            }
+            const runNow = aiStudioRepository.getRun(runId)
+            const isAutonomousActive =
+              runNow?.autonomyLevel === 'autonomous_bounded' &&
+              !this.pausedRuns.has(runId) &&
+              runNow.productionState !== 'paused' &&
+              runNow.lastCheckpointStep !== 'paused_by_user'
+            const batchErrorText = [
+              ...Object.values(res.sceneBatch?.items ?? {}).map((it) => it.errorMessage ?? ''),
+              ...(res.sceneResults ?? []).map((sr) => sr.errorMessage ?? ''),
+            ].join(' ')
+            const isTransientFatalError =
+              res.status === 'fatal_error' &&
+              !/auth|login|api[\s_-]?key|saldo|balance|quota|budget|or[cç]amento/i.test(batchErrorText)
+            if (isAutonomousActive && (res.status === 'partial_error' || isTransientFatalError)) {
+              // Se alguma cena falhou por problema persistente no frame-origem (ex.: tatuagem/enquadramento),
+              // sinaliza o lote de frames para corrigir a imagem antes de nova renderização na GPU (Seção 6).
+              const sourceFrameScenes = (res.sceneResults ?? [])
+                .filter((sr) => sr.errorCode === 'PERFORMANCE_QC_NEEDS_SOURCE_FRAME_CORRECTION')
+                .map((sr) => sr.sceneNumber)
+              if (sourceFrameScenes.length > 0) {
+                this.markScenesForSourceFrameCorrection(runId, ownerUserId, sourceFrameScenes)
+              }
+              this.emitRunUpdated(runId, ownerUserId, 'generating')
+              const delayMs = process.env.VITEST ? 25 : 15_000
+              this.scheduleAutonomousAdvanceAt(runId, ownerUserId, 'performances_batch_recovery', delayMs)
+              return
+            }
+            if (res.completedCount > 0) {
               this.emitRunUpdated(runId, ownerUserId, 'quality_review')
               this.scheduleAutonomousAdvance(runId, ownerUserId, 'performances_batch_finished')
             } else {
@@ -709,7 +757,10 @@ export class AiStudioProductionOrchestrator {
           }
           if (batch.status === 'completed') {
             this.scheduleAutonomousAdvance(batch.runId, batch.ownerUserId, 'frame_batch_completed')
-          } else if (batch.status === 'waiting_human_approval' && batch.autonomousAdvancerOwned) {
+          } else if (
+            batch.status === 'waiting_human_approval' &&
+            (batch.autonomousAdvancerOwned || batch.approvalMode === 'autonomous')
+          ) {
             this.scheduleAutonomousAdvance(batch.runId, batch.ownerUserId, 'frame_batch_needs_attention')
           } else if (
             batch.status === 'running' &&
@@ -1626,6 +1677,44 @@ export class AiStudioProductionOrchestrator {
   }
 
   /**
+   * Auto-cura idempotente de frames cujas cenas foram reclassificadas de B-roll para performance
+   * (ex.: `B02` -> `I02`, `B03` -> `V13`), mantendo `ai_studio_scene_assets.scene_id` alinhado ao
+   * `sceneId` atual da cena antes de qualquer envio ao ComfyUI (LTX).
+   */
+  private reconcileReclassifiedSceneFrameAssets(
+    run: AiStudioRun,
+    ownerUserId: string,
+    scenes?: ReturnType<typeof aiStudioRepository.listStoryboardScenes>,
+  ): number {
+    const list = scenes ?? aiStudioRepository.listStoryboardScenes(run.id, ownerUserId)
+    let totalRebound = 0
+    for (const sc of list) {
+      const prevId = resolvePreviousMisclassifiedSceneId(sc)
+      const currentSceneId = String(sc.attributes?.sceneId ?? '').trim()
+      if (!prevId || !currentSceneId || prevId === currentSceneId) continue
+      const updated = aiStudioRepository.rebindSceneAssetsSceneId({
+        runId: run.id,
+        ownerUserId,
+        sceneNumber: sc.sceneNumber,
+        fromSceneId: prevId,
+        toSceneId: currentSceneId,
+        assetRoles: ['frame_image'],
+      })
+      if (updated > 0) {
+        totalRebound += updated
+        logger.info('ai_studio.storyboard.rebound_reclassified_frame_assets', {
+          runId: run.id,
+          sceneNumber: sc.sceneNumber,
+          previousSceneId: prevId,
+          newSceneId: currentSceneId,
+          updatedCount: updated,
+        })
+      }
+    }
+    return totalRebound
+  }
+
+  /**
    * Reconcilia cenas legadas que foram classificadas erroneamente como `broll` (`NARRATIVE_BROLL`)
    * mas retratam o cantor cantando (`VOCAL_PERFORMANCE`) ou músicos da banda tocando
    * (`INSTRUMENTAL_PERFORMANCE`), roteando-as automaticamente de volta ao ComfyUI (LTX-2.3)
@@ -1633,6 +1722,7 @@ export class AiStudioProductionOrchestrator {
    */
   private reconcileMisclassifiedBrollScenes(run: AiStudioRun, ownerUserId: string): number {
     const scenes = aiStudioRepository.listStoryboardScenes(run.id, ownerUserId)
+    this.reconcileReclassifiedSceneFrameAssets(run, ownerUserId, scenes)
     const brollScenes = scenes.filter(
       (s) => resolveStoryboardSceneCategory(s) === 'NARRATIVE_BROLL',
     )
@@ -1720,9 +1810,10 @@ export class AiStudioProductionOrchestrator {
       const generationDurationSec = Number(Math.max(0.5, genEndSec - genStartSec).toFixed(3))
       const syncOffsetSec = Number((sc.editStartSec - genStartSec).toFixed(3))
 
+      const previousSceneId = String(attrs.sceneId || `S${String(sc.sceneNumber).padStart(2, '0')}`).trim()
       const nextAttrs: Record<string, unknown> = {
         ...attrs,
-        previousMisclassifiedSceneId: attrs.sceneId ?? null,
+        previousMisclassifiedSceneId: previousSceneId,
         sceneId: newSceneId,
         category: targetCategory,
         videoEngine: 'comfy_ltx25',
@@ -1761,6 +1852,17 @@ export class AiStudioProductionOrchestrator {
         veoPrompt: '',
         attributes: nextAttrs,
       })
+
+      if (previousSceneId && previousSceneId !== newSceneId) {
+        aiStudioRepository.rebindSceneAssetsSceneId({
+          runId: run.id,
+          ownerUserId,
+          sceneNumber: sc.sceneNumber,
+          fromSceneId: previousSceneId,
+          toSceneId: newSceneId,
+          assetRoles: ['frame_image'],
+        })
+      }
 
       reclassified += 1
       logger.warn('ai_studio.storyboard.legacy_broll_reclassified_to_comfy', {
@@ -1850,6 +1952,93 @@ export class AiStudioProductionOrchestrator {
       })
       this.emitRunUpdated(run.id, ownerUserId, healedState)
       return aiStudioRepository.getRun(run.id) ?? run
+    }
+
+    // Auto-cura de produções que ficaram com erro transitório/interno antigo (ex.: colisão UNIQUE de ledger,
+    // sessão ocupada ou pod RunPod temporariamente indisponível) ou que já concluíram todas as mídias.
+    if (!isUserPaused && run.errorMessage?.trim()) {
+      const errText = run.errorMessage.trim()
+      const isRealHardBlocker =
+        /\b(FLOW_INSUFFICIENT_CREDITS|FLOW_PLAN_BENEFIT_EXHAUSTED|INSUFFICIENT_PROVIDER_BALANCE|PROVIDER_FLOW_BALANCE_INSUFFICIENT|BUDGET_LIMIT_REACHED|BUDGET_AUTHORIZATION_REQUIRED|STORAGE_INSUFFICIENT_SPACE|ENOSPC|FLOW_SESSION_NOT_AUTHENTICATED|FLOW_PROJECT_MISMATCH)\b/i.test(
+          errText,
+        )
+      if (!isRealHardBlocker) {
+        const isAutoHealableError =
+          /unique\s+constraint\s+failed:\s*ai_studio_cost_ledger|flow_session_busy|flow_poll_timeout|flow_remote_job_confirmed_not_found|comfy_lipsync_failed|respondeu\s+404|host\s+sem\s+capacidade|n[aã]o\s+h[aá]\s+gpu\s+livre|internal\s+error|fetch\s+failed|settings\s+popover\s+did\s+not\s+open|add\s+media\s+dialog\s+did\s+not\s+open|flow\s+does\s+not\s+offer\s+(?:mode|ratio|outputs|aspect|count)\b|this\s+operation\s+was\s+aborted/i.test(
+            errText,
+          )
+        const scenesForHeal = aiStudioRepository.listStoryboardScenes(run.id, ownerUserId)
+        const graphForHeal = aiStudioRepository.getVisualDependencyGraph(run.id, ownerUserId)
+        const bibleForHeal = aiStudioRepository.getLatestVisualBible(run.id)
+        const assetsForHeal = aiStudioRepository.listSceneAssetsByRun(run.id, ownerUserId)
+        const genRefs = graphForHeal
+          ? Object.values(graphForHeal.graph.nodes).filter(
+              (n) =>
+                n.nodeKind !== 'permanent_singer_identity' &&
+                n.nodeKind !== 'permanent_band_identity',
+            )
+          : []
+        const refsComplete =
+          genRefs.length > 0 &&
+          genRefs.every(
+            (n) => n.status === 'approved' || n.lockedForProduction || (n.visuallyApprovedByHuman && n.lockedByHuman),
+          )
+        const doneFrames = new Set(
+          assetsForHeal
+            .filter((a) => a.assetRole === 'frame_image' && a.approvalStatus !== 'rejected')
+            .map((a) => a.sceneNumber),
+        )
+        const doneBroll = new Set(
+          assetsForHeal
+            .filter((a) => a.assetRole === 'broll_video' && a.approvalStatus !== 'rejected')
+            .map((a) => a.sceneNumber),
+        )
+        const donePerf = new Set(
+          assetsForHeal
+            .filter((a) => a.assetRole === 'lipsync_video' && a.approvalStatus !== 'rejected')
+            .map((a) => a.sceneNumber),
+        )
+        const brollCount = scenesForHeal.filter((s) => s.sceneKind === 'broll').length
+        const perfCount = scenesForHeal.filter((s) => s.sceneKind !== 'broll').length
+        const allMediaComplete =
+          refsComplete &&
+          scenesForHeal.length > 0 &&
+          doneFrames.size >= scenesForHeal.length &&
+          doneBroll.size >= brollCount &&
+          donePerf.size >= perfCount
+        const projectForHeal = projectRepository.get(run.projectId)
+        const hasEditorProj = Boolean(
+          run.editorProjectId
+            ? editorRepository.getProject(run.editorProjectId)
+            : projectForHeal
+              ? editorRepository.findByMusicProjectId(projectForHeal.id)
+              : null,
+        )
+
+        if (isAutoHealableError || allMediaComplete) {
+          const healedState: AiStudioProductionState =
+            allMediaComplete && hasEditorProj
+              ? 'ready_for_review'
+              : run.productionState && run.productionState !== 'failed'
+                ? run.productionState
+                : scenesForHeal.length > 0
+                  ? 'quality_review'
+                  : graphForHeal && bibleForHeal
+                    ? 'reference_review'
+                    : 'draft'
+          aiStudioRepository.updateRunStatus(run.id, {
+            status: 'producing',
+            productionState: healedState,
+            lastCheckpointStep:
+              healedState === 'ready_for_review'
+                ? 'ready_for_editor_review'
+                : run.lastCheckpointStep || 'reconciled_auto_healed_transient_error',
+            errorMessage: null,
+          })
+          this.emitRunUpdated(run.id, ownerUserId, healedState)
+          return aiStudioRepository.getRun(run.id) ?? run
+        }
+      }
     }
 
     if (run.productionState !== 'generating') return run
@@ -1959,9 +2148,6 @@ export class AiStudioProductionOrchestrator {
       const doneFrameScenes = new Set<number>()
       const doneBrollScenes = new Set<number>()
       const donePerfScenes = new Set<number>()
-      let qcApprovedCount = 0
-      let qcRejectedCount = 0
-      let qcPendingCount = 0
       let finalMp4Path: string | null = null
       let hasAnyPreviewExport = false
 
@@ -1976,43 +2162,52 @@ export class AiStudioProductionOrchestrator {
           }
           continue
         }
-        if (a.approvalStatus === 'approved') qcApprovedCount += 1
-        else if (a.approvalStatus === 'rejected') qcRejectedCount += 1
-        else qcPendingCount += 1
-
-        if (a.assetRole === 'frame_image' && a.approvalStatus !== 'rejected') {
-          doneFrameScenes.add(a.sceneNumber)
-        } else if (a.assetRole === 'broll_video' && a.approvalStatus !== 'rejected') {
+        if (a.assetRole === 'frame_image' && a.approvalStatus === 'approved' && fs.existsSync(a.localPath)) {
+          if (evaluateSceneFrameLtx25Eligibility(a).allowed || a.lockedByHuman) {
+            doneFrameScenes.add(a.sceneNumber)
+          }
+        } else if (a.assetRole === 'broll_video' && a.approvalStatus === 'approved' && fs.existsSync(a.localPath)) {
           doneBrollScenes.add(a.sceneNumber)
-        } else if (a.assetRole === 'lipsync_video' && a.approvalStatus !== 'rejected') {
+        } else if (a.assetRole === 'lipsync_video' && a.approvalStatus === 'approved' && fs.existsSync(a.localPath)) {
           donePerfScenes.add(a.sceneNumber)
         }
       }
 
-      const framesDone = doneFrameScenes.size
-      const brollDone = doneBrollScenes.size
-      const performancesDone = donePerfScenes.size
+      const editorProgressiveSummary = editorProj
+        ? summarizeProgressiveTimeline(editorProj.timeline)
+        : null
+      const canonicalCounters = computeCanonicalProductionCounters({
+        scenes,
+        assets,
+        hasTrack: Boolean(track && (track.duration ?? 0) > 0),
+        hasApprovedConcept: Boolean(run.approvedConceptId || concepts.some((c) => c.status === 'approved')),
+        refsApproved,
+        refsTotal,
+        hasEditorProject: Boolean(editorProj),
+        progressiveSummary: editorProgressiveSummary,
+        hasFinalExport: Boolean(finalMp4Path),
+        fileExists: (p) => fs.existsSync(p),
+      })
+
+      const framesDone = canonicalCounters.framesApproved
+      const brollDone = canonicalCounters.brollApproved
+      const performancesDone = canonicalCounters.performancesApproved
+      const qcApprovedCount = canonicalCounters.frameQc.approved + canonicalCounters.videoQc.approved
+      const qcRejectedCount = canonicalCounters.frameQc.rejected + canonicalCounters.videoQc.rejected
+      const qcPendingCount =
+        canonicalCounters.frameQc.notEvaluated +
+        canonicalCounters.frameQc.inconclusive +
+        canonicalCounters.frameQc.evaluatorTechnicalError +
+        canonicalCounters.videoQc.notEvaluated +
+        canonicalCounters.videoQc.inconclusive +
+        canonicalCounters.videoQc.evaluatorTechnicalError
       const exportStatus: 'none' | 'preview_only' | 'final_ready' = finalMp4Path
         ? 'final_ready'
         : hasAnyPreviewExport
           ? 'preview_only'
           : 'none'
 
-      // Progresso real ponderado por etapas comprovadamente concluídas
-      let pct = 0
-      if (track && (track.duration ?? 0) > 0) pct += 10
-      if (run.approvedConceptId || concepts.some((c) => c.status === 'approved')) pct += 10
-      if (refsTotal > 0) pct += Math.round((refsApproved / refsTotal) * 20)
-      if (framesTotal > 0) {
-        pct += 10 // storyboard persistido
-        pct += Math.round((framesDone / framesTotal) * 20)
-        const totalVideos = brollTotal + performancesTotal
-        const doneVideos = brollDone + performancesDone
-        if (totalVideos > 0) pct += Math.round((doneVideos / totalVideos) * 20)
-      }
-      if (exportStatus === 'final_ready') pct += 10
-      else if (editorProj) pct += 5
-      const overallPercent = Math.min(100, Math.max(0, pct))
+      const overallPercent = canonicalCounters.overallProgressPercent
 
       const stageSummary =
         framesTotal > 0
@@ -2127,12 +2322,15 @@ export class AiStudioProductionOrchestrator {
       for (const j of jobs.filter((jj) => jj.status === 'failed').slice(0, 12)) {
         if (!j.errorMessage) continue
         const toolLow = j.toolName.toLowerCase()
+        const isReferenceJob =
+          toolLow.includes('reference') ||
+          (j.sceneNumber == null && Boolean(j.targetRefId?.trim()))
         appendDiagnosticIfUnique(
           classifyOperationalFailure({
             runId: run.id,
             projectId: run.projectId,
             projectName: project?.name ?? run.projectId,
-            stage: toolLow.includes('reference')
+            stage: isReferenceJob
               ? 'references'
               : toolLow.includes('broll') || toolLow.includes('video')
                 ? 'broll'
@@ -2221,19 +2419,41 @@ export class AiStudioProductionOrchestrator {
             }
           }
 
-          // Verifica se o alvo específico (referência ou cena) já foi concluído com sucesso posteriormente
-          if (d.stage === 'references' && d.sceneId && graphRec?.graph.nodes[d.sceneId]) {
-            const node = graphRec.graph.nodes[d.sceneId]!
-            if (node.status === 'approved' || node.lockedForProduction) {
+          // Verifica se toda a etapa ou o alvo específico (referência ou cena) já foi concluído com sucesso posteriormente
+          const allMediaDone =
+            refsTotal > 0 &&
+            refsApproved >= refsTotal &&
+            framesTotal > 0 &&
+            framesDone >= framesTotal &&
+            brollDone >= brollTotal &&
+            performancesDone >= performancesTotal
+
+          if (d.stage === 'references') {
+            if (refsTotal > 0 && refsApproved >= refsTotal) {
               return {
                 ...d,
                 occurrenceStatus: 'resolved',
-                resolvedAt: node.updatedAt || run.updatedAt,
-                resolutionNote: 'Referência visual já concluída e aprovada.',
+                resolvedAt: run.updatedAt,
+                resolutionNote: 'Todas as referências visuais da produção já foram concluídas e aprovadas.',
+              }
+            }
+            if (d.sceneId && graphRec?.graph.nodes[d.sceneId]) {
+              const node = graphRec.graph.nodes[d.sceneId]!
+              if (node.status === 'approved' || node.lockedForProduction) {
+                return {
+                  ...d,
+                  occurrenceStatus: 'resolved',
+                  resolvedAt: node.updatedAt || run.updatedAt,
+                  resolutionNote: 'Referência visual já concluída e aprovada.',
+                }
               }
             }
           }
-          if (d.stage === 'frames' && d.sceneNumber != null && doneFrameScenes.has(d.sceneNumber)) {
+          if (
+            d.stage === 'frames' &&
+            ((d.sceneNumber != null && doneFrameScenes.has(d.sceneNumber)) ||
+              (framesTotal > 0 && framesDone >= framesTotal))
+          ) {
             return {
               ...d,
               occurrenceStatus: 'resolved',
@@ -2241,7 +2461,11 @@ export class AiStudioProductionOrchestrator {
               resolutionNote: 'Frame inicial da cena já gerado com sucesso.',
             }
           }
-          if (d.stage === 'broll' && d.sceneNumber != null && doneBrollScenes.has(d.sceneNumber)) {
+          if (
+            d.stage === 'broll' &&
+            ((d.sceneNumber != null && doneBrollScenes.has(d.sceneNumber)) ||
+              (brollTotal > 0 && brollDone >= brollTotal))
+          ) {
             return {
               ...d,
               occurrenceStatus: 'resolved',
@@ -2251,14 +2475,22 @@ export class AiStudioProductionOrchestrator {
           }
           if (
             d.stage === 'performances' &&
-            d.sceneNumber != null &&
-            donePerfScenes.has(d.sceneNumber)
+            ((d.sceneNumber != null && donePerfScenes.has(d.sceneNumber)) ||
+              (performancesTotal > 0 && performancesDone >= performancesTotal))
           ) {
             return {
               ...d,
               occurrenceStatus: 'resolved',
               resolvedAt: run.updatedAt,
               resolutionNote: 'Performance musical da cena já renderizada.',
+            }
+          }
+          if (allMediaDone && d.failureDomain !== 'storage' && d.stage !== 'export') {
+            return {
+              ...d,
+              occurrenceStatus: 'resolved',
+              resolvedAt: run.updatedAt,
+              resolutionNote: 'Todas as mídias desta produção já foram concluídas com sucesso.',
             }
           }
 
@@ -2347,8 +2579,33 @@ export class AiStudioProductionOrchestrator {
       )
       const resolvedDiagnostics = diagnostics.filter((d) => d.occurrenceStatus === 'resolved')
 
-      if (actionRequiredDiagnostics.length > 0) {
-        blockers.push(actionRequiredDiagnostics[0]!.provedOrProbableCause)
+      // Eliminação de alertas contraditórios (Seção 11): se existe recuperação autônoma ativa/agendada,
+      // suprime simultaneamente "Aguardando intervenção" (detalhes permanecem no histórico de ocorrências).
+      const hasActiveAutonomousRecovery =
+        run.autonomyLevel === 'autonomous_bounded' &&
+        !hasActiveCostGuard &&
+        run.productionState !== 'paused' &&
+        run.lastCheckpointStep !== 'paused_by_user' &&
+        (autoRecoveringDiagnostics.length > 0 ||
+          activeJobsCount > 0 ||
+          refBatchRunning ||
+          frameBatchRunning ||
+          Boolean(latestRefBatch?.nextAutoResumeAt) ||
+          Boolean(latestFrameBatch?.nextAutoResumeAt) ||
+          Boolean(comfyItem) ||
+          this.autonomousAdvanceTimers.has(run.id))
+
+      const effectiveActionRequired = hasActiveAutonomousRecovery
+        ? actionRequiredDiagnostics.filter(
+            (d) =>
+              d.isUnexpectedCostAlert ||
+              d.failureDomain === 'provider_quota_or_auth' ||
+              d.failureDomain === 'storage',
+          )
+        : actionRequiredDiagnostics
+
+      if (effectiveActionRequired.length > 0) {
+        blockers.push(effectiveActionRequired[0]!.provedOrProbableCause)
       }
       if (run.productionState === 'paused') blockers.push('Produção pausada')
       if (run.lastCheckpointStep === 'budget_limit_reached') {
@@ -2358,21 +2615,22 @@ export class AiStudioProductionOrchestrator {
         blockers.push('Aguardando autorização explícita de GPU paga')
       }
       if (
-        run.productionState === 'concept_review' ||
-        run.productionState === 'reference_review' ||
-        run.productionState === 'quality_review' ||
-        run.lastCheckpointStep?.includes('waiting_human_approval')
+        !hasActiveAutonomousRecovery &&
+        (run.productionState === 'concept_review' ||
+          run.productionState === 'reference_review' ||
+          (run.autonomyLevel !== 'autonomous_bounded' && run.productionState === 'quality_review') ||
+          (run.autonomyLevel !== 'autonomous_bounded' && run.lastCheckpointStep?.includes('waiting_human_approval')))
       ) {
         blockers.push('Aguardando aprovação humana')
       }
 
       const occurrences = {
         totalCount: diagnostics.length,
-        actionRequiredCount: actionRequiredDiagnostics.length,
+        actionRequiredCount: effectiveActionRequired.length,
         autoRecoveringCount: autoRecoveringDiagnostics.length,
         resolvedCount: resolvedDiagnostics.length,
         hasActiveCostGuard,
-        primaryBlockerSummary: actionRequiredDiagnostics[0]?.provedOrProbableCause ?? null,
+        primaryBlockerSummary: effectiveActionRequired[0]?.provedOrProbableCause ?? null,
       }
 
       const { activeOperations } = this.buildActiveOperationsForRun(run.id, {
@@ -6451,13 +6709,27 @@ export class AiStudioProductionOrchestrator {
     let boundLtxInput: LtxSceneInputBinding | undefined
     let boundLtxImagePath: string | undefined
     if (input.kind === 'lipsync_video' && !input.mockMode && !reconcileRequestId) {
-      const scene = storyboardSceneForEnqueue
+      try {
+        this.reconcileMisclassifiedBrollScenes(run, ownerUserId)
+      } catch {
+        /* best-effort storyboard integrity reconciliation */
+      }
+      const freshScenesForEnqueue = aiStudioRepository.listStoryboardScenes(run.id, ownerUserId)
+      const scene =
+        freshScenesForEnqueue.find(
+          (s) =>
+            (storyboardSceneForEnqueue != null && s.sceneNumber === storyboardSceneForEnqueue.sceneNumber) ||
+            (input.sceneNumber != null && s.sceneNumber === input.sceneNumber),
+        ) ?? storyboardSceneForEnqueue
       const currentProject = projectRepository.get(run.projectId)
       if (!scene || scene.sceneKind === 'broll' || !currentProject?.projectFolderPath) {
         throw new Error('LTX_SCENE_NOT_BOUND: informe uma cena de performance do storyboard e sua pasta de produção.')
       }
       const sceneId = String(scene.attributes?.sceneId || `S${String(scene.sceneNumber).padStart(2, '0')}`)
-      if (input.sceneId && input.sceneId !== sceneId) throw new Error('LTX_SCENE_NOT_BOUND: ID de cena divergente.')
+      const prevSceneId = resolvePreviousMisclassifiedSceneId(scene)
+      if (input.sceneId && input.sceneId !== sceneId && input.sceneId !== prevSceneId) {
+        throw new Error('LTX_SCENE_NOT_BOUND: ID de cena divergente.')
+      }
       const requestedFrame = input.imagePath?.trim() || input.initialFramePath?.trim()
       const frame = aiStudioRepository.listSceneAssetsByRun(run.id, ownerUserId)
         .filter((a) => a.sceneNumber === scene.sceneNumber && a.assetRole === 'frame_image' &&
@@ -7307,6 +7579,11 @@ export class AiStudioProductionOrchestrator {
       throw new Error('Selecione ao menos uma cena vocal para processamento na mesma GPU.')
     }
 
+    try {
+      this.reconcileMisclassifiedBrollScenes(run, ownerUserId)
+    } catch {
+      /* best-effort storyboard integrity reconciliation */
+    }
     const allScenes = aiStudioRepository.listStoryboardScenes(run.id, ownerUserId)
     const allAssets = aiStudioRepository.listSceneAssetsByRun(run.id, ownerUserId)
     const rootDir = project.projectFolderPath
@@ -7433,6 +7710,11 @@ export class AiStudioProductionOrchestrator {
     if (!project.projectFolderPath) throw new Error('Produção sem pasta de trabalho definida.')
     const rootDir = path.resolve(project.projectFolderPath)
 
+    try {
+      this.reconcileMisclassifiedBrollScenes(run, ownerUserId)
+    } catch {
+      /* best-effort storyboard integrity reconciliation */
+    }
     const scenes = aiStudioRepository
       .listStoryboardScenes(run.id, ownerUserId)
       .filter((s) => s.sceneKind !== 'broll')
@@ -7580,9 +7862,106 @@ export class AiStudioProductionOrchestrator {
   private readonly autonomousAdvanceInFlight = new Set<string>()
   private readonly autonomousAdvanceRetries = new Map<string, number>()
   private readonly autonomousAdvanceTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly autonomousPerfRecoveryRounds = new Map<string, number>()
   private readonly lastProgressAdvanceAt = new Map<string, number>()
   /** Intervalo antes de retomar sozinho um lote parado (filas gratuitas do Flow costumam destravar depois). */
   autonomousFrameResumeCooldownMs = 40 * 60_000
+  /** Limite máximo de rodadas de recuperação autônoma de performances por produção (evita loop infinito). */
+  autonomousPerfRecoveryMaxRounds = 3
+
+  /**
+   * Marca cenas cujo vídeo falhou repetidamente no QC visual por problema no frame de origem (Seção 6)
+   * para receberem correção inteligente de imagem antes da próxima renderização LTX-2.3 HQ-A.
+   */
+  private markScenesForSourceFrameCorrection(
+    runId: string,
+    ownerUserId: string,
+    sceneNumbers: number[],
+  ): void {
+    const batch = aiStudioRepository.getLatestSceneFrameBatchByRun(runId, ownerUserId)
+    if (!batch) return
+    const scenesByNum = new Map(
+      aiStudioRepository.listStoryboardScenes(runId, ownerUserId).map((s) => [s.sceneNumber, s]),
+    )
+    const assets = aiStudioRepository.listSceneAssetsByRun(runId, ownerUserId)
+    let changed = false
+    const now = new Date().toISOString()
+
+    for (const sceneNum of sceneNumbers) {
+      const item = batch.items[String(sceneNum)]
+      const sceneRow = scenesByNum.get(sceneNum)
+      if (!item || !sceneRow) continue
+
+      // Desaprova o frame problemático atual (se não estiver travado manualmente pelo usuário)
+      const approvedFrame = assets
+        .filter((a) => a.sceneNumber === sceneNum && a.assetRole === 'frame_image' && a.approvalStatus === 'approved')
+        .sort((a, b) => b.version - a.version)[0]
+      if (approvedFrame && !approvedFrame.lockedByHuman) {
+        aiStudioRepository.updateSceneAssetReview({
+          assetId: approvedFrame.id,
+          approvalStatus: 'rejected',
+          pilotQcAccepted: false,
+          qcReport: {
+            ...((approvedFrame.qcReport as Record<string, unknown> | null) ?? {}),
+            decision: 'rejected',
+            qcState: 'rejected',
+            blocksLtx25: true,
+            summary: `Frame marcado para re-enquadramento inteligente: vídeos gerados a partir dele falharam repetidamente no QC visual (estabilidade de tatuagem/identidade).`,
+            rejectionReasons: [
+              'Vídeos gerados a partir deste frame apresentaram falha recorrente de estabilidade de tatuagem/identidade no LTX — necessário pivô de ângulo/enquadramento na imagem de origem.',
+            ],
+          },
+        })
+      }
+
+      const attrs = sceneRow.attributes ?? {}
+      const strategyPlan = planIntelligentImageCorrection({
+        sceneId: item.sceneId,
+        sceneNumber: sceneNum,
+        sceneCategory: item.category,
+        currentPrompt: sceneRow.flowPrompt || '',
+        pertinentRefIds: item.adjustedPertinentRefIds ?? (Array.isArray(attrs.referenceIds) ? attrs.referenceIds.map(String) : []),
+        framing: typeof attrs.framing === 'string' ? attrs.framing : null,
+        cameraAngle: typeof attrs.cameraAngle === 'string' ? attrs.cameraAngle : null,
+        participants: Array.isArray(attrs.participants) ? attrs.participants.map(String) : [],
+        instruments: Array.isArray(attrs.instruments) ? attrs.instruments.map(String) : [],
+        latestRejectionReasons: [
+          'Tatuagem/identidade instável durante a geração de vídeo LTX — girar ângulo para 3/4 esquerdo ou frontal estável.',
+        ],
+        latestQcSummary: 'Correção de frame-origem disparada pela recuperação inteligente de vídeo.',
+        priorVersions: [],
+        triedStrategyIds: item.triedCorrectionStrategyIds ?? [],
+      })
+      if (!strategyPlan.exhausted) {
+        aiStudioRepository.updateStoryboardScenePrompt({
+          runId,
+          sceneNumber: sceneNum,
+          flowPrompt: strategyPlan.adjustedPrompt,
+        })
+        item.lastCorrectionStrategyId = strategyPlan.strategyId
+        item.lastCorrectionStrategyLabel = strategyPlan.strategyLabel
+        item.triedCorrectionStrategyIds = [
+          ...new Set([...(item.triedCorrectionStrategyIds ?? []), strategyPlan.strategyId]),
+        ]
+        if (strategyPlan.adjustedRefIds.length > 0) {
+          item.adjustedPertinentRefIds = strategyPlan.adjustedRefIds
+        }
+        item.status = 'pending'
+        item.attempts = Math.min(item.attempts, Math.max(0, item.maxAttempts - 1))
+        item.lastDecisionReason = `source_frame_correction:${strategyPlan.strategyId}`
+        item.lastError = null
+        item.updatedAt = now
+        changed = true
+      }
+    }
+
+    if (changed) {
+      batch.status = 'waiting_human_approval'
+      batch.autonomousAdvancerOwned = true
+      batch.updatedAt = now
+      aiStudioRepository.saveSceneFrameBatch(batch)
+    }
+  }
 
   /** Um único temporizador por produção (nunca acumula reagendamentos). */
   private scheduleAutonomousAdvanceAt(runId: string, ownerUserId: string, trigger: string, delayMs: number): void {
@@ -7753,7 +8132,7 @@ export class AiStudioProductionOrchestrator {
 
       if (scenes.length === 0) return { action: 'waiting_storyboard' }
 
-      const frameBatch = aiStudioRepository.getLatestSceneFrameBatchByRun(run.id, ownerUserId)
+      const frameBatch = this.sceneFrameBatchService.getReconciledBatch(run.id, ownerUserId)
       if (!frameBatch) {
         await this.startSceneFrameBatch(run.id, ownerUserId, {
           approvalMode: 'autonomous',
@@ -7767,33 +8146,10 @@ export class AiStudioProductionOrchestrator {
       if (frameBatch.status === 'paused' && frameBatch.pauseReason === 'user') {
         return { action: 'paused', detail: 'Lote de frames e B-rolls pausado pelo usuário.' }
       }
-      if (
-        frameBatch.status === 'paused' &&
-        (frameBatch.pauseReason === 'restart_interrupted' ||
-          frameBatch.pauseReason === 'provider_unavailable')
-      ) {
-        await this.sceneFrameBatchService.resumeBatch(run.id, ownerUserId)
-        logger.info('ai_studio.autonomous_advance.frames_resumed_transient', { runId, trigger })
-        return { action: 'frames_resumed', detail: 'Recuperação automática após falha transitória.' }
+      if (frameBatch.status === 'cancelled') {
+        return { action: 'paused', detail: 'Lote de frames e B-rolls cancelado pelo usuário.' }
       }
-      if (frameBatch.status === 'waiting_human_approval' && frameBatch.autonomousAdvancerOwned) {
-        // Frames/B-roll que esgotaram as tentativas (ex.: Veo Lower Priority preso na fila do Flow): nova rodada
-        // após um intervalo, com limite fixo. A retomada reconcilia com o FlowPilot antes de reenviar.
-        const rounds = frameBatch.autonomousResumeRounds ?? 0
-        if (rounds >= AUTONOMOUS_FRAME_RESUME_MAX_ROUNDS) {
-          return { action: 'needs_attention', detail: `Limite de ${AUTONOMOUS_FRAME_RESUME_MAX_ROUNDS} retomadas automáticas atingido.` }
-        }
-        const stoppedAtMs = Date.parse(frameBatch.pausedAt ?? frameBatch.updatedAt) || Date.now()
-        const waitMs = this.autonomousFrameResumeCooldownMs - (Date.now() - stoppedAtMs)
-        if (waitMs > 0) {
-          this.scheduleAutonomousAdvanceAt(run.id, ownerUserId, 'frame_batch_resume_cooldown', waitMs)
-          return { action: 'resume_scheduled', detail: `Nova rodada em ~${Math.ceil(waitMs / 60_000)} min.` }
-        }
-        aiStudioRepository.saveSceneFrameBatch({ ...frameBatch, autonomousResumeRounds: rounds + 1 })
-        await this.sceneFrameBatchService.resumeBatch(run.id, ownerUserId)
-        logger.info('ai_studio.autonomous_advance.frames_resumed', { runId, trigger, round: rounds + 1 })
-        return { action: 'frames_resumed', detail: `Rodada ${rounds + 1}/${AUTONOMOUS_FRAME_RESUME_MAX_ROUNDS}` }
-      }
+
       // Performances reprovadas só por uma regra técnica já corrigida são reavaliadas no arquivo existente
       // (sem GPU) antes de decidir o próximo passo — regenerar não mudaria um desvio determinístico do áudio.
       await this.requalifyPerformancesRejectedByOutdatedRules(run.id, ownerUserId).catch((err) => {
@@ -7804,23 +8160,37 @@ export class AiStudioProductionOrchestrator {
       })
       const assets = aiStudioRepository.listSceneAssetsByRun(run.id, ownerUserId)
       const hasApproved = (sceneNumber: number, role: string) =>
-        assets.some(
-          (a) => a.sceneNumber === sceneNumber && a.assetRole === role && a.approvalStatus === 'approved' && fs.existsSync(a.localPath),
-        )
+        assets.some((a) => {
+          if (a.sceneNumber !== sceneNumber || a.assetRole !== role || a.approvalStatus !== 'approved') return false
+          if (!a.localPath || !fs.existsSync(a.localPath)) return false
+          if (role === 'frame_image') {
+            return evaluateSceneFrameLtx25Eligibility(a).allowed || Boolean(a.lockedByHuman)
+          }
+          return true
+        })
       const missingBroll = scenes.filter((s) => s.sceneKind === 'broll' && !hasApproved(s.sceneNumber, 'broll_video'))
       const missingPerformances = scenes.filter((s) => s.sceneKind !== 'broll' && !hasApproved(s.sceneNumber, 'lipsync_video'))
-      const performanceFramesReady =
-        missingPerformances.length > 0 && missingPerformances.every((s) => hasApproved(s.sceneNumber, 'frame_image'))
+      const readyPerformances = missingPerformances.filter((s) => hasApproved(s.sceneNumber, 'frame_image'))
+      const allPerformanceFramesReady =
+        missingPerformances.length > 0 && readyPerformances.length === missingPerformances.length
 
-      // Performances (ComfyUI/RunPod) independem do Google Flow: com todos os frames de performance aprovados,
-      // enfileira automaticamente na GPU RunPod sem exigir autorização prévia nem limitar orçamento USD.
-      if (performanceFramesReady) {
+      // Quando TODOS os frames de performance já estão aprovados, despacha ComfyUI/RunPod imediatamente
+      // (independente de o B-roll ainda estar em andamento ou pausado no Flow!).
+      if (allPerformanceFramesReady) {
         if (
           this.queues.comfy_lipsync.some((t) => t.runId === run.id && !t.cancelled) ||
           this.comfyCoordinator.hasPendingOrRunningForRun(run.id)
         ) {
           return { action: 'waiting_performances' }
         }
+        const perfRounds = this.autonomousPerfRecoveryRounds.get(run.id) ?? 0
+        if (perfRounds >= this.autonomousPerfRecoveryMaxRounds) {
+          return {
+            action: 'needs_attention',
+            detail: `Limite de ${this.autonomousPerfRecoveryMaxRounds} rodadas automáticas de recuperação de performances atingido.`,
+          }
+        }
+        this.autonomousPerfRecoveryRounds.set(run.id, perfRounds + 1)
         await this.enqueueAllPerformances(run.id, ownerUserId, {
           confirmPaidGpuCost: true,
           useNetworkVolume: run.productionConfig?.useNetworkVolume,
@@ -7829,12 +8199,116 @@ export class AiStudioProductionOrchestrator {
         logger.info('ai_studio.autonomous_advance.performances_started', {
           runId,
           trigger,
-          performances: missingPerformances.length,
+          performances: readyPerformances.length,
+          totalMissingPerformances: missingPerformances.length,
           brollStillPending: missingBroll.length,
+          round: perfRounds + 1,
         })
         return {
           action: 'performances_started',
-          detail: `${missingPerformances.length} performance(s) enfileirada(s) automaticamente no ComfyUI LTX-2.3${missingBroll.length > 0 ? ` (B-roll segue no Flow: ${missingBroll.length} pendente(s))` : ''}.`,
+          detail: `${readyPerformances.length} performance(s) enfileirada(s) automaticamente no ComfyUI LTX-2.3${missingBroll.length > 0 ? ` (B-roll segue no Flow: ${missingBroll.length} pendente(s))` : ''}.`,
+        }
+      }
+
+      if (
+        frameBatch.status === 'paused' &&
+        (frameBatch.pauseReason === 'restart_interrupted' ||
+          frameBatch.pauseReason === 'provider_unavailable')
+      ) {
+        await this.sceneFrameBatchService.resumeBatch(run.id, ownerUserId)
+        logger.info('ai_studio.autonomous_advance.frames_resumed_transient', { runId, trigger })
+        return { action: 'frames_resumed', detail: 'Recuperação automática após falha transitória.' }
+      }
+
+      // Verifica cenas recuperáveis no lote de frames (inclusive produções antigas bloqueadas em
+      // `waiting_human_approval` como "O Muro Caiu", sem quebrar testes de lotes manuais vazios com trigger='test').
+      const frameItemsList = Object.values(frameBatch.items ?? {})
+      const hasLegacyAutonomousRecoverableItems =
+        frameBatch.approvalMode === 'autonomous' &&
+        frameItemsList.some(
+          (it) =>
+            (it.status === 'rejected' || it.status === 'failed' || it.status === 'pending' || it.status === 'waiting_human_approval') &&
+            it.lastDecisionReason !== 'strategies_exhausted',
+        )
+      const canAutoResumeFrameBatch =
+        (frameBatch.status === 'waiting_human_approval' || frameBatch.status === 'failed') &&
+        (frameBatch.autonomousAdvancerOwned === true ||
+          (hasLegacyAutonomousRecoverableItems &&
+            (trigger === 'boot_recovery' ||
+              trigger === 'stagnation_recovery' ||
+              trigger === 'resumed_by_user' ||
+              trigger === 'performances_batch_recovery' ||
+              trigger === 'frame_batch_needs_attention')))
+
+      if (canAutoResumeFrameBatch) {
+        const rounds = frameBatch.autonomousResumeRounds ?? 0
+        if (rounds >= AUTONOMOUS_FRAME_RESUME_MAX_ROUNDS) {
+          if (readyPerformances.length === 0) {
+            return { action: 'needs_attention', detail: `Limite de ${AUTONOMOUS_FRAME_RESUME_MAX_ROUNDS} retomadas automáticas atingido.` }
+          }
+        } else {
+          const immediateRecoveryTrigger =
+            trigger === 'boot_recovery' ||
+            trigger === 'stagnation_recovery' ||
+            trigger === 'resumed_by_user' ||
+            trigger === 'performances_batch_recovery'
+          const stoppedAtMs = Date.parse(frameBatch.pausedAt ?? frameBatch.updatedAt) || Date.now()
+          const waitMs = immediateRecoveryTrigger
+            ? 0
+            : this.autonomousFrameResumeCooldownMs - (Date.now() - stoppedAtMs)
+          if (waitMs > 0) {
+            this.scheduleAutonomousAdvanceAt(run.id, ownerUserId, 'frame_batch_resume_cooldown', waitMs)
+            return { action: 'resume_scheduled', detail: `Nova rodada em ~${Math.ceil(waitMs / 60_000)} min.` }
+          }
+          aiStudioRepository.saveSceneFrameBatch({
+            ...frameBatch,
+            autonomousAdvancerOwned: true,
+            autonomousResumeRounds: rounds + 1,
+          })
+          await this.sceneFrameBatchService.resumeBatch(run.id, ownerUserId)
+          logger.info('ai_studio.autonomous_advance.frames_resumed', { runId, trigger, round: rounds + 1 })
+          return { action: 'frames_resumed', detail: `Rodada ${rounds + 1}/${AUTONOMOUS_FRAME_RESUME_MAX_ROUNDS}` }
+        }
+      }
+
+      const partialPerformanceFramesReadyWhileFlowIdle =
+        readyPerformances.length > 0 &&
+        !this.sceneFrameBatchService.isBatchRunning(run.id) &&
+        frameBatch.status !== 'running'
+
+      // Quando o lote de frames não está rodando e existem performances com frame aprovado pendentes (ex.: I04, V03, V07
+      // enquanto V04 ainda se recupera), NÃO bloqueia as cenas prontas esperando 100% dos frames!
+      if (partialPerformanceFramesReadyWhileFlowIdle) {
+        if (
+          this.queues.comfy_lipsync.some((t) => t.runId === run.id && !t.cancelled) ||
+          this.comfyCoordinator.hasPendingOrRunningForRun(run.id)
+        ) {
+          return { action: 'waiting_performances' }
+        }
+        const perfRounds = this.autonomousPerfRecoveryRounds.get(run.id) ?? 0
+        if (perfRounds >= this.autonomousPerfRecoveryMaxRounds) {
+          return {
+            action: 'needs_attention',
+            detail: `Limite de ${this.autonomousPerfRecoveryMaxRounds} rodadas automáticas de recuperação de performances atingido.`,
+          }
+        }
+        this.autonomousPerfRecoveryRounds.set(run.id, perfRounds + 1)
+        await this.enqueueAllPerformances(run.id, ownerUserId, {
+          confirmPaidGpuCost: true,
+          useNetworkVolume: run.productionConfig?.useNetworkVolume,
+          networkVolumeId: run.productionConfig?.networkVolumeId ?? undefined,
+        })
+        logger.info('ai_studio.autonomous_advance.performances_started', {
+          runId,
+          trigger,
+          performances: readyPerformances.length,
+          totalMissingPerformances: missingPerformances.length,
+          brollStillPending: missingBroll.length,
+          round: perfRounds + 1,
+        })
+        return {
+          action: 'performances_started',
+          detail: `${readyPerformances.length} performance(s) enfileirada(s) automaticamente no ComfyUI LTX-2.3${missingBroll.length > 0 ? ` (B-roll segue no Flow: ${missingBroll.length} pendente(s))` : ''}.`,
         }
       }
 
@@ -8200,9 +8674,15 @@ export class AiStudioProductionOrchestrator {
       void this.referenceBatchService.resumeBatch(runId, ownerUserId).catch(() => undefined)
     }
     const frameBatch = aiStudioRepository.getLatestSceneFrameBatchByRun(runId, ownerUserId)
-    if (frameBatch && frameBatch.status === 'paused' && !this.sceneFrameBatchService.isBatchRunning(runId)) {
+    if (
+      frameBatch &&
+      (frameBatch.status === 'paused' ||
+        (run.autonomyLevel === 'autonomous_bounded' && frameBatch.status === 'waiting_human_approval')) &&
+      !this.sceneFrameBatchService.isBatchRunning(runId)
+    ) {
       void this.sceneFrameBatchService.resumeBatch(runId, ownerUserId).catch(() => undefined)
     }
+    this.autonomousPerfRecoveryRounds.delete(runId)
     if (run.autonomyLevel === 'autonomous_bounded') {
       this.scheduleAutonomousAdvance(runId, ownerUserId, 'resumed_by_user')
     } else if (
@@ -8477,11 +8957,234 @@ export class AiStudioProductionOrchestrator {
   }
 
   /**
+   * Diagnóstico e recuperação segura de produção estagnada (Seções 8 e 12):
+   * - Reconcilia produções antigas ou presas em estados contraditórios (ex.: "O Muro Caiu": `waiting_human_approval`,
+   *   `partial_error`, itens `failed` em fila com `attempts < maxAttempts`, jobs `interrupted_recoverable` órfãos,
+   *   cenas prontas fora da fila do ComfyUI e mídias provisórias na timeline).
+   * - Respeita estritamente produções pausadas ou canceladas pelo usuário.
+   * - Nunca executa regeneração indiscriminada nem entra em loop infinito.
+   */
+  async diagnoseAndRecoverStagnantRun(
+    runId: string,
+    ownerUserId: string,
+    opts: { executeRecovery?: boolean; trigger?: string } = {},
+  ): Promise<{
+    runId: string
+    stagnant: boolean
+    skippedReason: string | null
+    reconciledOrphanJobsCount: number
+    reconciledQueueItemsCount: number
+    recoveredActions: string[]
+    advanceOutcome: { action: string; detail?: string } | null
+    operationalStatus: CanonicalRunOperationalStatus
+  }> {
+    const rawRun = this.assertRunAccess(runId, ownerUserId)
+    const isUserPaused =
+      this.pausedRuns.has(rawRun.id) ||
+      rawRun.productionState === 'paused' ||
+      rawRun.lastCheckpointStep === 'paused_by_user'
+    const isCancelled = rawRun.status === 'cancelled' || rawRun.lastCheckpointStep === 'cancelled_by_user'
+
+    if (isCancelled) {
+      return {
+        runId,
+        stagnant: false,
+        skippedReason: 'cancelled_by_user',
+        reconciledOrphanJobsCount: 0,
+        reconciledQueueItemsCount: 0,
+        recoveredActions: [],
+        advanceOutcome: null,
+        operationalStatus: resolveCanonicalRunOperationalStatus({
+          autonomyLevel: rawRun.autonomyLevel,
+          productionState: rawRun.productionState ?? 'cancelled',
+          isCancelled: true,
+        }),
+      }
+    }
+    if (isUserPaused) {
+      return {
+        runId,
+        stagnant: false,
+        skippedReason: 'paused_by_user',
+        reconciledOrphanJobsCount: 0,
+        reconciledQueueItemsCount: 0,
+        recoveredActions: [],
+        advanceOutcome: null,
+        operationalStatus: resolveCanonicalRunOperationalStatus({
+          autonomyLevel: rawRun.autonomyLevel,
+          productionState: rawRun.productionState ?? 'paused',
+          lastCheckpointStep: rawRun.lastCheckpointStep,
+          isUserPaused: true,
+        }),
+      }
+    }
+    if (rawRun.productionState === 'exported') {
+      return {
+        runId,
+        stagnant: false,
+        skippedReason: 'already_exported',
+        reconciledOrphanJobsCount: 0,
+        reconciledQueueItemsCount: 0,
+        recoveredActions: [],
+        advanceOutcome: null,
+        operationalStatus: resolveCanonicalRunOperationalStatus({
+          autonomyLevel: rawRun.autonomyLevel,
+          productionState: rawRun.productionState,
+          hasFinalExport: true,
+        }),
+      }
+    }
+
+    const run = this.reconcileStaleGeneratingRun(rawRun, ownerUserId, { aggressive: false })
+    const recoveredActions: string[] = []
+    let reconciledOrphanJobsCount = 0
+    let reconciledQueueItemsCount = 0
+
+    const hasInMemoryWork =
+      this.hasActiveOrQueuedTaskForRun(run.id) ||
+      this.referenceBatchService.isBatchRunningInProcess(run.id) ||
+      this.sceneFrameBatchService.isBatchRunning(run.id) ||
+      this.comfyCoordinator.hasPendingOrRunningForRun(run.id) ||
+      this.hasInFlightOperationForRun(run.id)
+
+    // 1. Limpa jobs `interrupted_recoverable` órfãos quando não há executor ativo em memória
+    if (!hasInMemoryWork) {
+      const dbJobs = defaultAiStudioAsyncJobManager.listJobsByRun(run.id, ownerUserId)
+      for (const job of dbJobs) {
+        if (job.status === 'interrupted_recoverable') {
+          await defaultAiStudioAsyncJobManager
+            .failJob({
+              jobId: job.jobId,
+              errorCode: 'RECONCILED_INTERRUPTED_JOB_NO_MEDIA',
+              errorMessage:
+                'Job interrompido em execução anterior reconciliado automaticamente sem duplicação.',
+            })
+            .catch(() => undefined)
+          reconciledOrphanJobsCount += 1
+        }
+      }
+      if (reconciledOrphanJobsCount > 0) {
+        recoveredActions.push(`Reconciliados ${reconciledOrphanJobsCount} job(s) interrompido(s) órfão(s).`)
+      }
+
+      // 2. Reconcilia itens órfãos na fila persistente (`failed` com erro transitório de GPU ou `waiting_retry` vencido)
+      const queueItems = persistentProductionQueueStore.listItems({ runId: run.id, limit: 100 })
+      const nowMs = Date.now()
+      for (const qi of queueItems) {
+        const isExpiredWaitingRetry =
+          qi.status === 'waiting_retry' &&
+          (!qi.nextAttemptAt || Date.parse(qi.nextAttemptAt) <= nowMs)
+        const isStaleTransientComfyFail =
+          qi.queueKind === 'comfy_lipsync' &&
+          qi.status === 'failed' &&
+          qi.attempts < qi.maxAttempts &&
+          /host\s+sem\s+capacidade|n[aã]o\s+h[aá]\s+gpu\s+livre|respondeu\s+404|nenhum\s+pod\s+runpod|does\s+not\s+have\s+the\s+resources|insufficient\s+capacity|no\s+instances\s+available/i.test(
+            qi.lastError ?? '',
+          )
+        if (isExpiredWaitingRetry || isStaleTransientComfyFail) {
+          persistentProductionQueueStore.updateItem(qi.id, {
+            status: 'cancelled',
+            finishedAt: new Date().toISOString(),
+            lastError: `Reconciliado automaticamente para novo despacho limpo: ${qi.lastError ?? qi.status}`,
+          })
+          reconciledQueueItemsCount += 1
+        }
+      }
+      if (reconciledQueueItemsCount > 0) {
+        recoveredActions.push(`Limpos ${reconciledQueueItemsCount} item(ns) estagnado(s) na fila persistente.`)
+      }
+    }
+
+    // 3. Reconcilia lote de frames (reaproveita versões válidas já aprovadas em disco, ex.: I04 v1)
+    const frameBatch = this.sceneFrameBatchService.getReconciledBatch(run.id, ownerUserId)
+    const scenes = aiStudioRepository.listStoryboardScenes(run.id, ownerUserId)
+    const assets = aiStudioRepository.listSceneAssetsByRun(run.id, ownerUserId)
+    const counters = computeCanonicalProductionCounters({
+      scenes,
+      assets,
+      hasEditorProject: Boolean(run.editorProjectId),
+      fileExists: (p) => fs.existsSync(p),
+    })
+
+    // 4. Reconcilia timeline progressiva incrementalmente (sem reconstruir edições manuais)
+    if (scenes.length > 0) {
+      await this.progressiveEditorService
+        .reconcileRunTimeline(run.id, ownerUserId, { respectPause: true })
+        .catch(() => undefined)
+      recoveredActions.push('Timeline progressiva reconciliada incrementalmente.')
+    }
+
+    const hasPendingMediaWork =
+      scenes.length > 0 &&
+      (counters.framesApproved < counters.totalScenes ||
+        counters.videosApproved < counters.totalScenes ||
+        !counters.editingReadyForFinalExport)
+    const stagnant = !hasInMemoryWork && hasPendingMediaWork
+
+    let advanceOutcome: { action: string; detail?: string } | null = null
+    if (
+      stagnant &&
+      opts.executeRecovery !== false &&
+      run.autonomyLevel === 'autonomous_bounded'
+    ) {
+      try {
+        advanceOutcome = await this.advanceAutonomousPipeline(
+          run.id,
+          ownerUserId,
+          opts.trigger ?? 'stagnation_recovery',
+        )
+        recoveredActions.push(`Recuperação autônoma executada: ${advanceOutcome.action}${advanceOutcome.detail ? ` (${advanceOutcome.detail})` : ''}`)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        recoveredActions.push(`Recuperação adiada: ${msg}`)
+      }
+    }
+
+    const isRecoveryActiveNow =
+      hasInMemoryWork ||
+      advanceOutcome?.action === 'frames_started' ||
+      advanceOutcome?.action === 'frames_resumed' ||
+      advanceOutcome?.action === 'performances_started' ||
+      advanceOutcome?.action === 'resume_scheduled' ||
+      advanceOutcome?.action === 'waiting_performances'
+    const recoveryExhausted = advanceOutcome?.action === 'needs_attention'
+    const operationalStatus = resolveCanonicalRunOperationalStatus({
+      autonomyLevel: run.autonomyLevel,
+      productionState: run.productionState ?? 'generating',
+      lastCheckpointStep: run.lastCheckpointStep,
+      hasActiveFrameRecovery:
+        this.sceneFrameBatchService.isBatchRunning(run.id) ||
+        advanceOutcome?.action === 'frames_started' ||
+        advanceOutcome?.action === 'frames_resumed',
+      hasActiveVideoRecovery:
+        this.comfyCoordinator.hasPendingOrRunningForRun(run.id) ||
+        advanceOutcome?.action === 'performances_started' ||
+        advanceOutcome?.action === 'waiting_performances',
+      hasScheduledAutoRetry:
+        isRecoveryActiveNow || Boolean(frameBatch?.nextAutoResumeAt) || this.autonomousAdvanceTimers.has(run.id),
+      recoveryExhausted,
+      recoveryExhaustedMessage: recoveryExhausted ? (advanceOutcome?.detail ?? null) : null,
+      editingReadyForFinalExport: counters.editingReadyForFinalExport,
+    })
+
+    return {
+      runId: run.id,
+      stagnant,
+      skippedReason: null,
+      reconciledOrphanJobsCount,
+      reconciledQueueItemsCount,
+      recoveredActions,
+      advanceOutcome,
+      operationalStatus,
+    }
+  }
+
+  /**
    * Recuperação automática no boot (Seção 18):
    * 1. Restaura itens `running` das filas persistentes sem duplicar gerações já concluídas;
    * 2. Reconcilia lotes de referências e frames interrompidos por reinicialização (`pauseReason === 'restart_interrupted'`
-   *    ou `'provider_unavailable'`) e retoma produções autorizadas;
-   * 3. IGNORA produções pausadas explicitamente pelo usuário (`pauseReason === 'user'` ou `paused_by_user`).
+   *    ou `'provider_unavailable'`) e produções autônomas antigas estagnadas (ex.: `waiting_human_approval` / `partial_error`);
+   * 3. IGNORA estritamente produções pausadas ou canceladas pelo usuário (`pauseReason === 'user'` ou `paused_by_user`).
    */
   async restorePersistedQueuesOnBoot(opts: { autoResumeInterruptedBatches?: boolean } = {}): Promise<{
     recoveredComfyItems: number
@@ -8500,7 +9203,13 @@ export class AiStudioProductionOrchestrator {
 
     const recentRuns = persistentProductionQueueStore.listRecentRunsForBootRecovery(50)
     for (const run of recentRuns) {
-      if (run.productionState === 'paused' || run.lastCheckpointStep === 'paused_by_user') {
+      const fullRunRow = aiStudioRepository.getRun(run.id)
+      if (
+        run.productionState === 'paused' ||
+        run.lastCheckpointStep === 'paused_by_user' ||
+        fullRunRow?.status === 'cancelled' ||
+        run.lastCheckpointStep === 'cancelled_by_user'
+      ) {
         skippedUserPausedRuns.push(run.id)
         continue
       }
@@ -8550,13 +9259,17 @@ export class AiStudioProductionOrchestrator {
           })
         }
       }
-      // Modo Autônomo: retoma a condução contínua após interrupção/reinício sem duplicar etapas já concluídas
+      // Modo Autônomo: reconcilia estados estagnados/legados e retoma condução contínua sem duplicar etapas já concluídas
       if (
         run.autonomyLevel === 'autonomous_bounded' &&
         run.productionState !== 'exported' &&
         run.lastCheckpointStep !== 'ready_for_editor_review' &&
         !this.pausedRuns.has(run.id)
       ) {
+        await this.diagnoseAndRecoverStagnantRun(run.id, run.ownerUserId, {
+          executeRecovery: false,
+          trigger: 'boot_recovery',
+        }).catch(() => undefined)
         this.scheduleAutonomousAdvance(run.id, run.ownerUserId, 'boot_recovery')
       }
     }
@@ -8967,30 +9680,41 @@ export class AiStudioProductionOrchestrator {
           : null
 
     // Proteção obrigatória: alterações manuais do usuário no Editor nunca são sobrescritas automaticamente pela IA.
+    // Porém, cenas ainda não editadas, provisórias (frames estáticos), placeholders e lacunas involuntárias
+    // são reconciliados incrementalmente preservando 100% das edições manuais do usuário.
     if (existingEditor && !opts.isolatedRevision && !opts.allowOverwriteManualEdits) {
       const aiMeta = editorRepository.getAiTimelineMeta(existingEditor.id)
       if (aiMeta.hasManualEdits) {
-        const versionedExisting = aiStudioRepository.getEditorTimelineWithVersion(existingEditor.id)
-        const existingAssets = editorRepository.listAssets(existingEditor.id)
+        const reconciled = this.progressiveEditorService.reconcileRunTimelineSync(
+          run.id,
+          ownerUserId,
+          { respectPause: false },
+        )
+        const latestEditor = editorRepository.getProject(existingEditor.id) ?? existingEditor
+        const versionedExisting = aiStudioRepository.getEditorTimelineWithVersion(latestEditor.id)
+        const existingAssets = editorRepository.listAssets(latestEditor.id)
         const assetsMap = new Map(
           existingAssets.map((a) => [a.id, { ...a, available: fs.existsSync(a.sourcePath) }]),
         )
-        const validation = validateTimelineAgainstMaster({
-          timeline: existingEditor.timeline,
-          assetsById: assetsMap,
-          expectedMasterDuration: Number((winEnd - winStart).toFixed(3)),
-        })
-        if (run.editorProjectId !== existingEditor.id) {
-          aiStudioRepository.updateRunStatus(run.id, { editorProjectId: existingEditor.id })
+        const validation =
+          reconciled?.validation ??
+          validateTimelineAgainstMaster({
+            timeline: latestEditor.timeline,
+            assetsById: assetsMap,
+            expectedMasterDuration: Number((winEnd - winStart).toFixed(3)),
+          })
+        const summary = reconciled?.summary ?? summarizeProgressiveTimeline(latestEditor.timeline)
+        if (run.editorProjectId !== latestEditor.id) {
+          aiStudioRepository.updateRunStatus(run.id, { editorProjectId: latestEditor.id })
         }
         return {
-          editorProjectId: existingEditor.id,
-          timelineVersion: versionedExisting?.version ?? 1,
+          editorProjectId: latestEditor.id,
+          timelineVersion: reconciled?.timelineVersion ?? versionedExisting?.version ?? 1,
           windowStartSec: winStart,
           windowEndSec: winEnd,
-          realClipsCount: existingEditor.timeline.clips.filter((c) => c.role === 'media').length,
-          placeholderClipsCount: 0,
-          provisionalFrameCount: 0,
+          realClipsCount: summary.realVideoClipsCount,
+          placeholderClipsCount: summary.placeholderClipsCount,
+          provisionalFrameCount: summary.provisionalFrameClipsCount,
           placements: [],
           validation,
           manifestRelativePath: '',
@@ -9595,14 +10319,26 @@ export class AiStudioProductionOrchestrator {
 
     const linkedEditor = run.editorProjectId ? editorRepository.getProject(run.editorProjectId) : null
     const linkedEditorAiMeta = linkedEditor ? editorRepository.getAiTimelineMeta(linkedEditor.id) : null
+    const linkedProgSummary =
+      linkedEditor && !isWindowedRequest ? summarizeProgressiveTimeline(linkedEditor.timeline) : null
+    const linkedEditorGapFreeReady = Boolean(
+      linkedEditor &&
+        linkedEditor.timeline.clips.length > 0 &&
+        !isWindowedRequest &&
+        opts.useEditorTimeline !== false &&
+        linkedProgSummary &&
+        linkedProgSummary.totalPlannedScenes > 0 &&
+        linkedProgSummary.readyForFinalExport &&
+        (linkedProgSummary.uncoveredGapCount ?? 0) === 0 &&
+        !linkedEditor.timeline.clips.some(isPlaceholderClip),
+    )
     if (isFinalExport) {
-      if (linkedEditor && !isWindowedRequest) {
-        const progSummary = summarizeProgressiveTimeline(linkedEditor.timeline)
+      if (linkedEditor && !isWindowedRequest && linkedProgSummary) {
         const hasPlaceholders = linkedEditor.timeline.clips.some(isPlaceholderClip)
-        if (hasPlaceholders || (progSummary.totalPlannedScenes > 0 && !progSummary.readyForFinalExport)) {
+        if (hasPlaceholders || (linkedProgSummary.totalPlannedScenes > 0 && !linkedProgSummary.readyForFinalExport)) {
           const reasons =
-            progSummary.exportBlockReasons.length > 0
-              ? progSummary.exportBlockReasons.join('; ')
+            linkedProgSummary.exportBlockReasons.length > 0
+              ? linkedProgSummary.exportBlockReasons.join('; ')
               : 'há espaços reservados sem mídia na timeline'
           throw new Error(
             `INCOMPLETE_TIMELINE_FOR_FINAL_EXPORT: Exportação final aprovada bloqueada — não é possível exportar a versão final com mídias pendentes ou provisórias (${reasons}).`,
@@ -9613,11 +10349,28 @@ export class AiStudioProductionOrchestrator {
         ? Object.values(graphRec.graph.nodes).filter(
             (n) =>
               n.status !== 'permanent_registered' &&
+              Array.isArray(n.dependentSceneIds) &&
               n.dependentSceneIds.length > 0 &&
               !(n.lockedForProduction || (n.visuallyApprovedByHuman && n.lockedByHuman)),
           )
         : []
-      const missingVideoScenes = scenes.filter((s) => !getSceneMedia(s).video)
+      const missingVideoScenes = scenes.filter((s) => {
+        if (getSceneMedia(s).video) return false
+        // Se a timeline do Editor que será exportada já reparou a lacuna de um B-roll curto
+        // (ex.: B04 Veo 3,92 s em janela de 4,46 s) sem lacunas remanescentes e o B-roll está aprovado, libera exportação!
+        if (linkedEditorGapFreeReady && s.sceneKind === 'broll') {
+          const sceneId = String(s.attributes?.sceneId || `S${String(s.sceneNumber).padStart(2, '0')}`)
+          const available = assets.filter(
+            (a) =>
+              a.sceneNumber === s.sceneNumber &&
+              a.sceneId === sceneId &&
+              a.assetRole === 'broll_video' &&
+              fs.existsSync(a.localPath),
+          )
+          return !selectSceneTake(available, { final: true })
+        }
+        return true
+      })
       if (unapprovedRefs.length > 0 || missingVideoScenes.length > 0) {
         throw new Error(
           `Exportação final aprovada bloqueada: ${missingVideoScenes.length} cena(s) sem take ativo aprovado e com duração suficiente (${missingVideoScenes.slice(0, 8).map((s) => String(s.attributes?.sceneId || s.sceneNumber)).join(', ')}), ${unapprovedRefs.length} referência(s) sem aprovação para produção. Use "Exportar preview local".`,
