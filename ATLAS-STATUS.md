@@ -1,5 +1,17 @@
 # ATLAS-STATUS — Clipe com IA
 
+## Open Creative Engine — Fase 9 (Laboratório de Montagem A/B, Refinamento Autônomo e QC de 17 Critérios) · 3 de dezembro de 2026
+
+Concluída a **Fase 9** do **Open Creative Engine** (`src/shared/creativeEngine/montageLabAndDirector.ts`, `src/main/services/creativeEngine/MontageLabService.ts`, `src/main/services/creativeEngine/MontageLabService.test.ts`):
+
+- **Prompt de Direção Cinematográfica Aberto (`buildOpenCreativeDirectorPrompt`):**
+  - Substitui a receita fixa de 5 Pilares e piso de `18–48` ops por um prompt orientado à obra, integrando direção original, ferramentas descobertas do Toolkit, mapa musical rico, pacote de mídia epistemologicamente honesto e bloqueios anti-repetição da Memória Cinematográfica (`biasScore = 0/100` validado pelo auditor da Fase 1).
+- **Laboratório de Montagem e Experimentação A/B/C (`MontageLabService`):**
+  - Gera e compara variantes reais em paralelo (contida/limpa, arquitetural/rítmica e expressiva/atmosférica), renderiza prévias curtas proxy reais em disco via `ffmpeg-static`, inspeciona luminância/quadros e seleciona o vencedor segundo 9 critérios objetivos (coerência emocional, fluidez rítmica, impacto de abertura, clímax, consistência fotográfica, naturalidade dos efeitos, originalidade, qualidade técnica e fidelidade ao conceito).
+- **Refinamento Autônomo Limitado e Controle de Qualidade Profissional (17 critérios):**
+  - `evaluateProfessionalQcScorecard` avalia todos os 17 critérios profissionais e bloqueia estritamente aprovação quando `realInspectionPerformed === false` (`QC_UNINSPECTED_NO_APPROVAL`).
+  - `runBoundedRefinementCycle` corrige automaticamente defeitos cirúrgicos (áudio duplicado em trilha de vídeo, saltos de exposição via `colorGrade` paramétrico, transições/efeitos proibidos pela memória, contenção excessiva) dentro de limite seguro (`<= 2` ciclos), preservando clipes travados pelo usuário e master audio.
+
 ## Open Creative Engine — Fase 8 (Atlas Cinematic Memory & Motor de Originalidade) · 3 de dezembro de 2026
 
 Concluída a **Fase 8** do **Open Creative Engine** (`src/shared/creativeEngine/cinematicMemory.ts`, `src/main/services/creativeEngine/CinematicMemoryStore.ts`, `src/main/services/creativeEngine/cinematicMemory.test.ts`):
