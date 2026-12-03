@@ -267,4 +267,45 @@ describe('buildEditorExportPlan', () => {
       ]),
     )
   })
+
+  it('exporta fades visuais em clipes de vídeo, transições flash-fade e animações in-flash-white/combo-shake no FFmpeg', () => {
+    let timeline = createEmptyTimeline('16:9')
+    const base = insertAssetClip(timeline, { id: 'base', kind: 'video', duration: 8 })
+    timeline = updateClip(base.timeline, base.clipId, {
+      fadeIn: 0.8,
+      fadeOut: 1.2,
+    })
+
+    const fadePlan = buildEditorExportPlan({
+      timeline,
+      assets,
+      width: 1920,
+      height: 1080,
+      outputPath: 'out-fades.mp4',
+    })
+    expect(fadePlan.filterGraph).toContain('fade=t=in:st=0:d=0.800:alpha=1')
+    expect(fadePlan.filterGraph).toContain('fade=t=out:st=6.800:d=1.200:alpha=1')
+
+    const dynamicTimeline = updateClip(base.timeline, base.clipId, {
+      animation: {
+        inId: 'in-flash-white',
+        outId: null,
+        comboId: 'combo-shake',
+        inDuration: 0.5,
+        outDuration: 0.5,
+      },
+      transitionOut: { id: 'flash-fade', duration: 0.45 },
+    })
+
+    const dynamicPlan = buildEditorExportPlan({
+      timeline: dynamicTimeline,
+      assets,
+      width: 1920,
+      height: 1080,
+      outputPath: 'out-dynamic.mp4',
+    })
+    expect(dynamicPlan.filterGraph).toContain("eq=brightness=0.34:contrast=1.12:enable='between(t,0,0.350)'")
+    expect(dynamicPlan.filterGraph).toContain('crop=iw*0.96:ih*0.96')
+    expect(dynamicPlan.filterGraph).toContain("eq=brightness=0.35:contrast=1.1:enable='between(t,7.550,8.000)'")
+  })
 })

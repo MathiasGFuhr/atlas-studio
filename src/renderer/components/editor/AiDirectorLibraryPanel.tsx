@@ -24,6 +24,7 @@ import {
 import type { AgentModelInfo } from '@shared/agents/types'
 import {
   EDITOR_AI_PRESETS,
+  summarizeAppliedAiOperations,
   type EditorAiDirectorOperation,
   type EditorAiDirectorResult,
   type EditorAiPresetId,
@@ -65,12 +66,23 @@ const PROVIDER_CARDS: Array<{
   },
 ]
 
+function formatSec(sec: number): string {
+  const s = Math.max(0, Math.round(sec * 10) / 10)
+  const m = Math.floor(s / 60)
+  const rem = (s - m * 60).toFixed(1).padStart(4, '0')
+  return m > 0 ? `${m}:${rem}` : `${rem}s`
+}
+
 function describeOperation(op: EditorAiDirectorOperation): string {
   switch (op.type) {
     case 'upgrade_images_to_videos':
       return 'Trocar imagens provisórias (Frame Real) pelos vídeos reais'
+    case 'clear_ai_decorations':
+      return `Limpar camadas decorativas (${op.target === 'all' ? 'efeitos e textos' : op.target})`
     case 'set_global_effect':
-      return op.remove ? `Remover efeito global "${op.effectId}"` : `Aplicar efeito global "${op.effectId}"`
+      return op.remove ? `Remover efeito global "${op.effectId}"` : `Look global "${op.effectId}"`
+    case 'add_effect_span':
+      return `Bloco de efeito "${op.effectId}" (${formatSec(op.start)} · ${op.duration.toFixed(1)}s)`
     case 'set_transition':
       return op.transitionId
         ? `Transição "${op.transitionId}" (${op.duration ? `${op.duration.toFixed(2)}s` : 'padrão'})`
@@ -84,11 +96,17 @@ function describeOperation(op: EditorAiDirectorOperation): string {
     case 'set_clip_effect':
       return op.remove ? `Remover efeito "${op.effectId}" do clipe` : `Efeito "${op.effectId}" no clipe`
     case 'set_clip_visual':
-      return 'Ajustar enquadramento/escala/opacidade do clipe'
+      return `Enquadramento${op.scale ? ` (zoom ${Math.round(op.scale * 100)}%)` : ''}${op.fit ? ` · ${op.fit}` : ''}`
+    case 'split_and_punch_clip':
+      return `Corte multicâmera em ${formatSec(op.splitAtSec)} (punch-in ${Math.round((op.rightScale ?? 1.12) * 100)}%)`
+    case 'add_motion_title':
+      return `Título AtlasMotion "${op.templateId}": "${op.title}" (${formatSec(op.start)})`
+    case 'add_text_overlay':
+      return `Tipografia "${op.templateId}": "${op.title}" (${formatSec(op.start)})`
     case 'update_text_clip':
       return `Atualizar texto "${op.title ?? op.subtitle ?? ''}"`
     case 'add_opening_title':
-      return `Adicionar título de abertura "${op.title}"`
+      return `Título de abertura "${op.title}"`
   }
 }
 
@@ -595,7 +613,7 @@ export function AiDirectorLibraryPanel({
               value={instruction}
               onChange={(e) => setInstruction(e.target.value)}
               data-testid="editor-ai-instruction-input"
-              placeholder="Ex.: Trocar imagens por vídeos, aplicar visual cinematográfico quente e crossfade suave apenas nos B-rolls..."
+              placeholder="Ex.: Clipe épico nível cinema: arco de cor quente no refrão, flashes e camera shake no drop, cortes multicâmera com punch-in, animações nos B-rolls e títulos AtlasMotion..."
               className="w-full resize-none rounded-[4px] border border-border bg-input px-2 py-1.5 text-[11px] leading-relaxed text-text outline-none placeholder:text-muted-2 focus:border-accent"
             />
           </label>
@@ -666,19 +684,52 @@ export function AiDirectorLibraryPanel({
               </div>
             ) : null}
 
-            {lastResult.ok && lastResult.operations.length > 0 ? (
-              <ul className="max-h-36 space-y-1 overflow-y-auto pr-1 text-[10px] text-muted">
-                {lastResult.operations.map((op, index) => (
-                  <li key={`${op.type}-${index}`} className="flex items-start gap-1.5">
-                    <Wand2 className="mt-0.5 h-3 w-3 shrink-0 text-accent" />
-                    <span>
-                      <strong className="font-medium text-text">{describeOperation(op)}</strong>
-                      {op.reason ? ` — ${op.reason}` : ''}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            ) : null}
+            {lastResult.ok && lastResult.operations.length > 0 ? (() => {
+              const stats = summarizeAppliedAiOperations(lastResult.operations)
+              const pills = [
+                `${stats.total} ações`,
+                stats.effects > 0 ? `${stats.effects} efeitos` : null,
+                stats.transitions > 0 ? `${stats.transitions} transições` : null,
+                stats.animations > 0 ? `${stats.animations} animações` : null,
+                stats.cameraCuts > 0 ? `${stats.cameraCuts} cortes câmera` : null,
+                stats.titles > 0 ? `${stats.titles} títulos` : null,
+              ].filter((v): v is string => Boolean(v))
+
+              return (
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap gap-1" data-testid="editor-ai-director-breakdown">
+                    {pills.map((pill) => (
+                      <span
+                        key={pill}
+                        className="rounded-full border border-border-soft bg-elevated px-1.5 py-0.5 text-[9px] font-semibold tabular-nums text-muted"
+                      >
+                        {pill}
+                      </span>
+                    ))}
+                  </div>
+
+                  {lastResult.editorialNotes.length > 0 ? (
+                    <div className="space-y-0.5 rounded-[4px] border border-border-soft bg-elevated/50 px-2 py-1.5 text-[9.5px] leading-relaxed text-muted">
+                      {lastResult.editorialNotes.slice(0, 5).map((note, idx) => (
+                        <p key={`note-${idx}`}>• {note}</p>
+                      ))}
+                    </div>
+                  ) : null}
+
+                  <ul className="max-h-64 space-y-1 overflow-y-auto pr-1 text-[10px] text-muted">
+                    {lastResult.operations.map((op, index) => (
+                      <li key={`${op.type}-${index}`} className="flex items-start gap-1.5">
+                        <Wand2 className="mt-0.5 h-3 w-3 shrink-0 text-accent" />
+                        <span>
+                          <strong className="font-medium text-text">{describeOperation(op)}</strong>
+                          {op.reason ? ` — ${op.reason}` : ''}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )
+            })() : null}
 
             {lastResult.costNote ? (
               <p className="border-t border-border-soft pt-1.5 text-[9px] leading-snug text-muted-2">
