@@ -1103,7 +1103,8 @@ describe('Seleção Inteligente e Provisionamento Automático de GPUs RunPod (10
       },
     }
 
-    const coordinator = new ComfyMultiProjectQueueCoordinator({ runner: fakeRunner, tempPodRegistry: registry })
+    // Validação de regressão do modo handoff sequencial em 1 GPU (multi-GPU paralelo é validado em runpodMultiGpuPerProduction.test.ts)
+    const coordinator = new ComfyMultiProjectQueueCoordinator({ runner: fakeRunner, tempPodRegistry: registry, singlePodHandoffMode: true })
     coordinator.enqueueProjectBatch({
       ownerUserId: pA.owner,
       projectId: pA.project.id,

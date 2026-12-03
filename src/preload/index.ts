@@ -945,6 +945,55 @@ const api = {
       ) as Promise<EditorUpgradeFramesResult | null>,
     runAiDirector: (request: EditorAiDirectorRequest) =>
       ipcRenderer.invoke(IPC.editor.runAiDirector, request) as Promise<EditorAiDirectorResult>,
+    runOpenCreativeDirector: (request: {
+      projectId: string
+      timeline?: EditorTimeline
+      provider: EditorAiDirectorRequest['provider']
+      autonomyMode: EditorAiDirectorRequest['autonomyMode']
+      instruction?: string
+      model?: string | null
+      applyImmediately?: boolean
+      permissions?: Record<string, unknown>
+    }) =>
+      ipcRenderer.invoke(IPC.editor.runOpenCreativeDirector, request) as Promise<{
+        ok: boolean
+        silentSwitchBlocked: boolean
+        session: import('../shared/creativeEngine/sessionContracts').CreativeDirectorSessionSnapshot | null
+        appliedToProject: boolean
+        error: string | null
+      }>,
+    getCreativeToolkit: () =>
+      ipcRenderer.invoke(IPC.editor.getCreativeToolkit) as Promise<
+        import('../shared/creativeEngine/capabilityRegistry').CreativeToolkitSnapshot
+      >,
+    getCreativeSession: (projectId: string) =>
+      ipcRenderer.invoke(IPC.editor.getCreativeSession, projectId) as Promise<
+        import('../shared/creativeEngine/sessionContracts').CreativeDirectorSessionSnapshot | null
+      >,
+    getCinematicExpansionSession: (projectId: string) =>
+      ipcRenderer.invoke(IPC.editor.getCinematicExpansionSession, projectId) as Promise<
+        import('../shared/creativeEngine/cinematicExpansion').CinematicExpansionSessionState | null
+      >,
+    controlCinematicExpansion: (input: {
+      sessionId: string
+      action: 'pause' | 'resume' | 'cancel' | 'reconcile'
+    }) =>
+      ipcRenderer.invoke(IPC.editor.controlCinematicExpansion, input) as Promise<{
+        ok: boolean
+        session: import('../shared/creativeEngine/cinematicExpansion').CinematicExpansionSessionState | null
+        error?: string
+      }>,
+    getCreativeFreedom: (projectId: string) =>
+      ipcRenderer.invoke(IPC.editor.getCreativeFreedom, projectId) as Promise<
+        import('../shared/creativeEngine/sessionContracts').ProductionCreativeFreedomPermissions
+      >,
+    updateCreativeFreedom: (
+      projectId: string,
+      permissions: Partial<import('../shared/creativeEngine/sessionContracts').ProductionCreativeFreedomPermissions>,
+    ) =>
+      ipcRenderer.invoke(IPC.editor.updateCreativeFreedom, projectId, permissions) as Promise<
+        import('../shared/creativeEngine/sessionContracts').ProductionCreativeFreedomPermissions
+      >,
     /** Caminho real de um arquivo arrastado do Explorer (File.path não existe mais no Electron 32+). */
     pathForFile: (file: File) => webUtils.getPathForFile(file),
     onAssetChanged: (callback: (asset: EditorAsset) => void) => {
@@ -1705,6 +1754,93 @@ const api = {
         ipcRenderer.removeListener(IPC.aiStudio.productionNotification, listener)
       }
     },
+  },
+  creativeRuntime: {
+    getSnapshot: (opts?: { forceRefresh?: boolean }) =>
+      ipcRenderer.invoke(IPC.creativeRuntime.getSnapshot, opts) as Promise<
+        import('../shared/creativeRuntime/types').CreativeRuntimeSnapshot
+      >,
+    prepareDependency: (input: { dependencyId: string; projectId?: string; runId?: string }) =>
+      ipcRenderer.invoke(IPC.creativeRuntime.prepareDependency, input) as Promise<
+        import('../shared/creativeRuntime/sandboxAndDeps').PrepareDependencyResult
+      >,
+    listJobs: (opts?: { projectId?: string; runId?: string }) =>
+      ipcRenderer.invoke(IPC.creativeRuntime.listJobs, opts) as Promise<{
+        jobs: import('../shared/creativeRuntime/sandboxAndDeps').CreativeJobRecord[]
+        budget: {
+          cpuCores: number
+          ramFreeGb: number
+          maxConcurrentHeavyCpu: number
+          maxConcurrentLightIo: number
+          maxConcurrentProductions: 'unlimited'
+          activeHeavyCount: number
+          activeLightCount: number
+          queuedCount: number
+        }
+      }>,
+    cancelJob: (jobId: string) =>
+      ipcRenderer.invoke(IPC.creativeRuntime.cancelJob, jobId) as Promise<boolean>,
+    getMcpStatus: () =>
+      ipcRenderer.invoke(IPC.creativeRuntime.getMcpStatus) as Promise<{
+        servers: unknown[]
+        ecosystemAudit: unknown[]
+      }>,
+    listReusableRecipes: () =>
+      ipcRenderer.invoke(IPC.creativeRuntime.listReusableRecipes) as Promise<unknown[]>,
+  },
+  stockMedia: {
+    getSnapshot: () =>
+      ipcRenderer.invoke(IPC.stockMedia.getSnapshot) as Promise<
+        import('../shared/creativeEngine/stockMediaConfig').StockMediaSettingsSnapshot
+      >,
+    saveApiKey: (input: {
+      provider: import('../shared/creativeEngine/stockMediaConfig').StockApiProviderId
+      apiKey: string
+    }) =>
+      ipcRenderer.invoke(IPC.stockMedia.saveApiKey, input) as Promise<{
+        summary: import('../shared/creativeEngine/stockMediaConfig').StockProviderPublicSummary
+        snapshot: import('../shared/creativeEngine/stockMediaConfig').StockMediaSettingsSnapshot
+      }>,
+    clearApiKey: (
+      provider: import('../shared/creativeEngine/stockMediaConfig').StockApiProviderId,
+    ) =>
+      ipcRenderer.invoke(IPC.stockMedia.clearApiKey, provider) as Promise<{
+        summary: import('../shared/creativeEngine/stockMediaConfig').StockProviderPublicSummary
+        snapshot: import('../shared/creativeEngine/stockMediaConfig').StockMediaSettingsSnapshot
+      }>,
+    testConnection: (input: {
+      source: import('../shared/creativeEngine/stockAndResearch').StockSourceId
+      sampleQuery?: string
+    }) =>
+      ipcRenderer.invoke(IPC.stockMedia.testConnection, input) as Promise<{
+        result: import('../shared/creativeEngine/stockMediaConfig').StockConnectionTestResult
+        snapshot: import('../shared/creativeEngine/stockMediaConfig').StockMediaSettingsSnapshot
+      }>,
+    setWikimediaEnabled: (enabled: boolean) =>
+      ipcRenderer.invoke(IPC.stockMedia.setWikimediaEnabled, enabled) as Promise<
+        import('../shared/creativeEngine/stockMediaConfig').StockMediaSettingsSnapshot
+      >,
+    addPersonalLibrary: (input: {
+      name?: string
+      rootDir: string
+      defaultAuthor?: string
+      defaultLicense?: string
+    }) =>
+      ipcRenderer.invoke(IPC.stockMedia.addPersonalLibrary, input) as Promise<
+        import('../shared/creativeEngine/stockMediaConfig').StockMediaSettingsSnapshot
+      >,
+    removePersonalLibrary: (id: string) =>
+      ipcRenderer.invoke(IPC.stockMedia.removePersonalLibrary, id) as Promise<
+        import('../shared/creativeEngine/stockMediaConfig').StockMediaSettingsSnapshot
+      >,
+    search: (input: {
+      query: string
+      mediaKind: 'video' | 'image'
+      sources?: Array<import('../shared/creativeEngine/stockAndResearch').StockSourceId>
+      preferredAspect?: '16:9' | '9:16' | '1:1'
+      minDurationSec?: number
+      limitPerSource?: number
+    }) => ipcRenderer.invoke(IPC.stockMedia.search, input) as Promise<unknown>,
   },
 }
 

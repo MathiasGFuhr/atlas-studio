@@ -30,6 +30,29 @@ import type {
 } from './FlowProvider'
 import { isLoopbackHttpUrl } from './McpFlowProvider'
 
+export interface FlowPilotActiveJobHealthInfo {
+  id: string
+  lane: string
+  type: string
+  projectId: string | null
+  startedAt: string
+  elapsedMs: number
+  stage: string
+  stagnant: boolean
+}
+
+export interface FlowPilotHealthConcurrencyTelemetry {
+  maxConcurrency?: number
+  activeLanes?: number
+  activeImageGenerations?: number
+  openTabs?: number
+  gatePatched?: boolean
+  reapedStagnantJobs?: number
+  queuedCount?: number
+  oldestQueuedAgeMs?: number | null
+  activeJobs?: FlowPilotActiveJobHealthInfo[]
+}
+
 export const DEFAULT_FLOWPILOT_HTTP_URL = 'http://127.0.0.1:47820'
 
 export type FlowPilotProviderConfig = {
@@ -711,7 +734,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
       unmatchedRules?: string[]
       healthy?: boolean
     } | null
-    atlasConcurrency?: { maxConcurrency?: number; activeLanes?: number; activeImageGenerations?: number; gatePatched?: boolean } | null
+    atlasConcurrency?: FlowPilotHealthConcurrencyTelemetry | null
   }> {
     const base = this.getValidatedBaseUrl()
     const controller = new AbortController()
@@ -742,7 +765,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
             unmatchedRules?: string[]
             healthy?: boolean
           } | null
-          atlasConcurrency?: { maxConcurrency?: number; activeLanes?: number; activeImageGenerations?: number; gatePatched?: boolean } | null
+          atlasConcurrency?: FlowPilotHealthConcurrencyTelemetry | null
         })
         : null
       return {
@@ -1085,7 +1108,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
       let health: {
         ok: boolean
         version: string | null
-        atlasConcurrency?: { maxConcurrency?: number; activeLanes?: number; activeImageGenerations?: number; gatePatched?: boolean } | null
+        atlasConcurrency?: FlowPilotHealthConcurrencyTelemetry | null
       }
       if (knownHealth && knownHealth.ok) {
         health = knownHealth

@@ -2039,25 +2039,41 @@ export const aiStudioRepository = {
     const now = new Date().toISOString()
     const owner = input.ownerUserId?.trim() || 'local_default'
     const status = input.initialStatus ?? 'reserved'
+    // Idempotência e proteção contra colisões UNIQUE em retries de fila/reconciliação:
+    // - Se já existir uma reserva ativa ('reserved'), reutiliza-a (atualizando metadados/providerJobId) sem falhar.
+    // - Se uma tentativa anterior foi liberada ('released', 0 cobrado), reabre a reserva no mesmo request_id.
+    // - Se uma tentativa anterior já foi fechada ('committed' ou 'uncertain_needs_reconciliation'),
+    //   preserva integralmente o registro financeiro histórico e cria uma nova entrada com sufixo único.
+    let effectiveRequestId = normalizedRequestId
     const existing = this.getCostLedgerByRequestId(normalizedRequestId)
-
     if (existing) {
-      // Idempotência segura contra colisões `UNIQUE constraint failed: ai_studio_cost_ledger.request_id`:
-      // - Se a entrada anterior já foi liberada (`released`), recicla a linha limpa para a nova tentativa.
-      // - Se já está ativa (`reserved`, `uncertain_needs_reconciliation` ou `committed`), preserva o registro
-      //   existente e atualiza apenas metadados/providerJobId sem jamais duplicar nem estourar UNIQUE.
-      const mergedMetadata = {
-        ...(existing.metadata ?? {}),
-        ...(input.metadata ?? {}),
+      const mergedMetadata = { ...(existing.metadata ?? {}), ...(input.metadata ?? {}) }
+      if (existing.status === 'reserved') {
+        const nextProviderJobId = existing.providerJobId ?? input.providerJobId ?? null
+        if (
+          Object.keys(input.metadata ?? {}).length > 0 ||
+          (nextProviderJobId && nextProviderJobId !== existing.providerJobId)
+        ) {
+          db.prepare(
+            `UPDATE ai_studio_cost_ledger
+             SET metadata_json = ?,
+                 provider_job_id = COALESCE(provider_job_id, ?),
+                 updated_at = ?
+             WHERE request_id = ?`,
+          ).run(JSON.stringify(mergedMetadata), nextProviderJobId, now, normalizedRequestId)
+          db.persist()
+          return this.getCostLedgerByRequestId(normalizedRequestId)!
+        }
+        return existing
       }
       if (existing.status === 'released') {
         db.prepare(
           `UPDATE ai_studio_cost_ledger
            SET owner_user_id = ?, project_id = ?, run_id = ?, approval_id = ?, tool_name = ?,
                scene_number = ?, reference_id = ?, generated_images_count = ?,
-               provider_quoted_credits = ?, metadata_json = ?, status = ?, is_mock = ?,
+               provider_quoted_credits = COALESCE(?, provider_quoted_credits), metadata_json = ?, status = ?, is_mock = ?,
                reserved_credits = ?, reserved_usd = ?, actual_credits = NULL, actual_usd = NULL,
-               provider_job_id = ?, error_code = ?, updated_at = ?
+               provider_job_id = COALESCE(?, provider_job_id), error_code = ?, updated_at = ?
            WHERE request_id = ?`,
         ).run(
           owner,
@@ -2095,17 +2111,7 @@ export const aiStudioRepository = {
         db.persist()
         return this.getCostLedgerByRequestId(normalizedRequestId)!
       }
-
-      const nextProviderJobId = existing.providerJobId ?? input.providerJobId ?? null
-      db.prepare(
-        `UPDATE ai_studio_cost_ledger
-         SET metadata_json = ?,
-             provider_job_id = COALESCE(provider_job_id, ?),
-             updated_at = ?
-         WHERE request_id = ?`,
-      ).run(JSON.stringify(mergedMetadata), nextProviderJobId, now, normalizedRequestId)
-      db.persist()
-      return this.getCostLedgerByRequestId(normalizedRequestId)!
+      effectiveRequestId = `${normalizedRequestId}::retry::${randomUUID().slice(0, 8)}`
     }
 
     const id = randomUUID()
@@ -2122,7 +2128,7 @@ export const aiStudioRepository = {
       input.projectId.trim(),
       input.runId.trim(),
       resolvedApprovalId,
-      normalizedRequestId,
+      effectiveRequestId,
       input.toolName.trim(),
       input.sceneNumber ?? null,
       input.referenceId?.trim() || null,
@@ -2152,7 +2158,7 @@ export const aiStudioRepository = {
       }
     }
     db.persist()
-    return this.getCostLedgerByRequestId(normalizedRequestId)!
+    return this.getCostLedgerByRequestId(effectiveRequestId)!
   },
 
   getCostLedgerByRequestId(requestId: string): AiStudioCostLedgerEntry | null {
@@ -3230,6 +3236,54 @@ export const aiStudioRepository = {
       emitSceneAssetChange(getDb(), { kind: 'reviewed', asset: updated })
     }
     return updated
+  },
+
+  /**
+   * Atualiza `scene_id` de ativos de uma mesma cena (por `run_id` + `scene_number`) quando a cena
+   * muda de identificação por reclassificação legítima (ex.: B-roll `B02` -> performance `I02`),
+   * preservando integralmente o arquivo em disco, SHA-256, versão e aprovação.
+   */
+  rebindSceneAssetsSceneId(input: {
+    runId: string
+    ownerUserId?: string
+    sceneNumber: number
+    fromSceneId: string
+    toSceneId: string
+    assetRoles?: AiStudioSceneAssetRole[]
+  }): number {
+    const cleanRunId = input.runId.trim()
+    const fromId = input.fromSceneId.trim()
+    const toId = input.toSceneId.trim()
+    if (!cleanRunId || !fromId || !toId || fromId === toId) return 0
+    const db = getDb()
+    const owner = input.ownerUserId?.trim() || 'local_default'
+    const roles: AiStudioSceneAssetRole[] =
+      input.assetRoles && input.assetRoles.length > 0 ? input.assetRoles : ['frame_image']
+    const placeholders = roles.map(() => '?').join(', ')
+    const countRow = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM ai_studio_scene_assets
+          WHERE run_id = ?
+            AND COALESCE(owner_user_id, 'local_default') = ?
+            AND scene_number = ?
+            AND scene_id = ?
+            AND asset_role IN (${placeholders})`,
+      )
+      .get(cleanRunId, owner, input.sceneNumber, fromId, ...roles) as { cnt?: number } | undefined
+    const count = Number(countRow?.cnt ?? 0)
+    if (count <= 0) return 0
+    const now = new Date().toISOString()
+    db.prepare(
+      `UPDATE ai_studio_scene_assets
+          SET scene_id = ?, updated_at = ?
+        WHERE run_id = ?
+          AND COALESCE(owner_user_id, 'local_default') = ?
+          AND scene_number = ?
+          AND scene_id = ?
+          AND asset_role IN (${placeholders})`,
+    ).run(toId, now, cleanRunId, owner, input.sceneNumber, fromId, ...roles)
+    db.persist()
+    return count
   },
 
   /**

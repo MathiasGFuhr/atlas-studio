@@ -271,16 +271,13 @@ export function StudioStoryboardModule({
     [sceneVms],
   )
 
-  const framesDone = useMemo(
-    () => sceneVms.filter((s) => Boolean(s.latestFrame)).length,
-    [sceneVms],
-  )
   const approvedFramesCount = useMemo(
     () => sceneVms.filter((s) => s.frameStatus === 'approved').length,
     [sceneVms],
   )
+  const framesDone = approvedFramesCount
   const videosDone = useMemo(
-    () => sceneVms.filter((s) => Boolean(s.latestVideo)).length,
+    () => sceneVms.filter((s) => s.videoStatus === 'approved').length,
     [sceneVms],
   )
 

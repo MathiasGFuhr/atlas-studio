@@ -25,6 +25,8 @@ import {
   type FlowSceneStatus,
 } from '../../../shared/flowStudio'
 import { FlowBridgeServer } from './FlowBridgeServer'
+import { resolveAtlasInstanceIsolation } from './flowInstanceIsolation'
+import { getUserDataPath } from '../../paths'
 import {
   assertFlowSessionAvailableFor,
   registerFlowSessionProbes,
@@ -119,6 +121,18 @@ class FlowStudioService {
     if (!token) {
       token = randomBytes(12).toString('hex')
       writeMetaSetting(TOKEN_SETTING_KEY, token)
+    }
+
+    const isolation = resolveAtlasInstanceIsolation(process.env, {
+      userDataPath: getUserDataPath(),
+    })
+    if (!isolation.allowDefaultBridgePortBind) {
+      logger.info('[flow] FlowBridgeServer ignorado em instância isolada', {
+        mode: isolation.mode,
+        instanceId: isolation.instanceId,
+        reason: isolation.reason,
+      })
+      return this.getStatus()
     }
 
     if (!this.server) {

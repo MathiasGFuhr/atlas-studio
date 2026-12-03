@@ -6,6 +6,14 @@
  * - Cobre integralmente os 15 mecanismos obrigatórios de inspeção audiovisual.
  */
 
+import {
+  auditPromptAtmosphericRealism,
+  detectArtificialAtmosphericDefectInQc,
+  detectJustifiedNaturalPhenomena,
+  evaluateBrollAestheticRepetition,
+  type JustifiedNaturalPhenomenon,
+} from './photographicRealismPolicy'
+
 export const MINIMUM_VIDEO_QC_SAMPLED_FRAMES = 5
 
 export type QualitativeCriterionVerdict =
@@ -129,6 +137,8 @@ export interface StructuredMultimodalVideoAssessment {
   absenceOfDeformations: QualitativeCriterionAssessment
   /** 13 (camada visual complementar). Ausência de flickering de textura/iluminação */
   absenceOfVisualFlickering: QualitativeCriterionAssessment
+  /** 14 (realismo fotográfico global). Ausência de partículas artificiais, poeira decorativa, névoa/fumaça sem origem física ou raios volumétricos exagerados (respeitando fenômenos naturais previstos). */
+  atmosphericRealism?: QualitativeCriterionAssessment
 }
 
 export type LipSyncEvaluatorKind =
@@ -572,6 +582,9 @@ export function evaluateCompleteVideoQualityReport(input: {
       ['cameraMotion', subj.cameraMotion],
       ['absenceOfDeformations', subj.absenceOfDeformations],
       ['absenceOfVisualFlickering', subj.absenceOfVisualFlickering],
+      ...(subj.atmosphericRealism
+        ? ([['atmosphericRealism', subj.atmosphericRealism]] as Array<[string, QualitativeCriterionAssessment]>)
+        : []),
     ]
 
     for (const [key, val] of criterionEntries) {
@@ -615,5 +628,140 @@ export function evaluateCompleteVideoQualityReport(input: {
     },
     overallGateStatus,
     issues,
+  }
+}
+
+export interface BrollContextVisualQcInput {
+  sceneId: string
+  promptUsed: string
+  artisticContext?: string
+  qcObservations: string[]
+  /** Outros prompts/descrições de B-rolls da mesma produção para detectar repetição estética. */
+  siblingBrolls?: Array<{ sceneId: string; prompt: string }>
+  /** True quando já existem versões alternativas salvas em disco para esta cena. */
+  hasAlternativeVersionsOnDisk?: boolean
+  /** True quando o frame inicial (start frame) já apresentava partículas/névoa/raios artificiais. */
+  startFrameHadAtmosphericDefect?: boolean
+}
+
+export interface BrollContextVisualQcReport {
+  sceneId: string
+  passed: boolean
+  justifiedPhenomena: JustifiedNaturalPhenomenon[]
+  detectedDefectCategories: string[]
+  originStage:
+    | 'none'
+    | 'prompt'
+    | 'reference_or_start_frame'
+    | 'video_generation'
+    | 'cross_broll_repetition'
+  aestheticRepetitionFlagged: boolean
+  recommendedAction:
+    | 'approve'
+    | 'check_existing_alternatives_first'
+    | 'clean_prompt_and_regenerate'
+    | 'clean_reference_or_start_frame_first'
+    | 'diversify_cinematography_prompt'
+  reasons: string[]
+}
+
+/**
+ * Avalia o controle de qualidade visual contextual de B-rolls (Seção 9):
+ * detecta partículas artificiais, poeira decorativa, névoa artificial não prevista,
+ * fumaça sem origem física, raios volumétricos exagerados, efeitos incompatíveis,
+ * repetição estética entre B-rolls e aparência artificial de IA — sempre respeitando
+ * o contexto e fenômenos naturais legitimamente motivados na cena.
+ */
+export function evaluateBrollVisualQcWithContext(
+  input: BrollContextVisualQcInput,
+): BrollContextVisualQcReport {
+  const justifiedPhenomena = detectJustifiedNaturalPhenomena({
+    prompt: input.promptUsed,
+    artisticContext: input.artisticContext,
+  })
+  const defectCheck = detectArtificialAtmosphericDefectInQc(input.qcObservations, {
+    prompt: input.promptUsed,
+    artisticContext: input.artisticContext,
+  })
+  const promptAudit = auditPromptAtmosphericRealism({
+    prompt: input.promptUsed,
+    target: 'veo3',
+    artisticContext: input.artisticContext,
+  })
+  const repetition =
+    (input.siblingBrolls?.length ?? 0) > 0
+      ? evaluateBrollAestheticRepetition([
+          ...(input.siblingBrolls ?? []),
+          { sceneId: input.sceneId, prompt: input.promptUsed },
+        ])
+      : null
+
+  const reasons: string[] = []
+  const categories: string[] = [...defectCheck.detectedCategories]
+
+  if (defectCheck.hasArtificialAtmosphericDefect) {
+    reasons.push(defectCheck.summary)
+  }
+  if (!promptAudit.clean) {
+    const unsolicitedIssues = promptAudit.issues.filter((i) => i.code === 'UNSOLICITED_ATMOSPHERIC_CLICHE')
+    const conflictIssues = promptAudit.issues.filter((i) => i.code === 'CONFLICTING_ATMOSPHERIC_INSTRUCTION')
+    if (unsolicitedIssues.length > 0) {
+      categories.push('unjustified_atmospheric_prompt_terms')
+      reasons.push(
+        `Prompt contém termos atmosféricos artificiais sem motivação natural (${unsolicitedIssues.map((i) => i.matched).join(', ')}).`,
+      )
+    }
+    if (conflictIssues.length > 0) {
+      categories.push('conflicting_atmospheric_instructions')
+      reasons.push(conflictIssues.map((i) => i.message).join(' '))
+    }
+  }
+  const aestheticRepetitionFlagged = Boolean(repetition?.repetitive)
+  if (aestheticRepetitionFlagged && repetition) {
+    categories.push('cross_broll_aesthetic_repetition')
+    reasons.push(repetition.recommendation)
+  }
+
+  if (reasons.length === 0) {
+    return {
+      sceneId: input.sceneId,
+      passed: true,
+      justifiedPhenomena,
+      detectedDefectCategories: [],
+      originStage: 'none',
+      aestheticRepetitionFlagged: false,
+      recommendedAction: 'approve',
+      reasons: [],
+    }
+  }
+
+  let originStage: BrollContextVisualQcReport['originStage'] = 'video_generation'
+  if (input.startFrameHadAtmosphericDefect) {
+    originStage = 'reference_or_start_frame'
+  } else if (!promptAudit.clean) {
+    originStage = 'prompt'
+  } else if (aestheticRepetitionFlagged && !defectCheck.hasArtificialAtmosphericDefect) {
+    originStage = 'cross_broll_repetition'
+  }
+
+  let recommendedAction: BrollContextVisualQcReport['recommendedAction'] =
+    'clean_prompt_and_regenerate'
+  if (input.hasAlternativeVersionsOnDisk) {
+    recommendedAction = 'check_existing_alternatives_first'
+  } else if (originStage === 'reference_or_start_frame') {
+    recommendedAction = 'clean_reference_or_start_frame_first'
+  } else if (originStage === 'cross_broll_repetition') {
+    recommendedAction = 'diversify_cinematography_prompt'
+  }
+
+  return {
+    sceneId: input.sceneId,
+    passed: false,
+    justifiedPhenomena,
+    detectedDefectCategories: [...new Set(categories)],
+    originStage,
+    aestheticRepetitionFlagged,
+    recommendedAction,
+    reasons,
   }
 }

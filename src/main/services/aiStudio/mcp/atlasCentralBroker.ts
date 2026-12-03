@@ -18,6 +18,11 @@ import {
   type JsonRpcResponse,
   type McpAuditEvent,
 } from './atlasMcpStdioServer'
+import {
+  defaultCreativeToolkitService,
+  type CreativeMcpExtensionProvider,
+} from '../../creativeEngine/CreativeToolkitService'
+import { createCreativeRuntimeMcpExtension } from '../../creativeRuntime/CreativeRuntimeMcpExtension'
 
 export interface BrokerSessionGrant {
   token: string
@@ -37,6 +42,7 @@ export interface DbOwnerLockMetadata {
 
 export interface StartCentralBrokerOptions {
   executor?: AtlasToolsExecutor
+  extensions?: CreativeMcpExtensionProvider[]
   auditLogPath?: string
   initialGrants?: BrokerSessionGrant[]
   pipeName?: string
@@ -301,12 +307,20 @@ export async function startAtlasCentralBroker(
           authVerified: true,
         }
 
+        const activeExtensions = opts.extensions ?? [
+          defaultCreativeToolkitService.createMcpExtension(),
+          createCreativeRuntimeMcpExtension(),
+        ]
+        const allDescriptors = [
+          ...executor.listDescriptors(),
+          ...activeExtensions.flatMap((ext) => ext.listDescriptors()),
+        ]
         const calledToolName =
           rpcReq?.method === 'tools/call' && typeof rpcReq.params?.name === 'string'
             ? rpcReq.params.name.trim()
             : ''
         const toolDesc = calledToolName
-          ? executor.listDescriptors().find((d) => d.name === calledToolName)
+          ? allDescriptors.find((d) => d.name === calledToolName)
           : undefined
 
         const isMetaOrReadOnly =
@@ -318,8 +332,9 @@ export async function startAtlasCentralBroker(
 
         const scopedMcp = new AtlasMcpStdioServer(executor, {
           authContext,
+          extensions: activeExtensions,
           onAfterToolCall: (toolName) => {
-            const desc = executor.listDescriptors().find((d) => d.name === toolName)
+            const desc = allDescriptors.find((d) => d.name === toolName)
             if (!desc?.readOnly) {
               serializedWriteOperations += 1
               flushDatabasePersist()

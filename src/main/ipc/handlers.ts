@@ -206,6 +206,7 @@ import {
 import { registerEditorHandlers } from './editorHandlers'
 import { registerFlowStudioHandlers } from './flowStudioHandlers'
 import { registerAiStudioHandlers } from './aiStudioHandlers'
+import { registerCreativeRuntimeHandlers } from './creativeRuntimeHandlers'
 import path from 'node:path'
 import fs from 'node:fs'
 
@@ -1873,5 +1874,6 @@ export function registerIpcHandlers(deps: {
   })
   registerFlowStudioHandlers()
   registerAiStudioHandlers()
+  registerCreativeRuntimeHandlers()
   ipcHandlersRegistered = true
 }

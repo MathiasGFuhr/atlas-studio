@@ -1,6 +1,7 @@
 import React from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { buildRichMusicalEditingMap } from '@shared/creativeEngine/mediaAndMusicIntelligence'
 import { AiDirectorLibraryPanel } from './AiDirectorLibraryPanel'
 import type { EditorTimeline } from '@shared/editor/types'
 
@@ -93,6 +94,348 @@ describe('AiDirectorLibraryPanel — renderização UI Editar com IA', () => {
 
     expect(html).toContain('Sincronizado')
     expect(html).toContain('Aplicar edição local')
+    expect(html).toContain('data-testid="editor-run-open-creative-director"')
     expect(html).not.toContain('editor-ai-provider-offline-warning')
+  })
+
+  it('renderiza Área do Diretor Criativo completa (Seção 21: conceito, toolkit, pesquisa, stock, expansão, Code Lab, Laboratório A/B, decisões, Self-Healing e QC 17)', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(AiDirectorLibraryPanel, {
+        projectId: 'ed-oce-1',
+        timeline: sampleTimeline,
+        upgradeableImagesCount: 0,
+        busy: false,
+        canUndo: true,
+        selectedProvider: 'claude',
+        initialCreativeSession: {
+          sessionId: 'sess-1',
+          projectId: 'ed-oce-1',
+          runId: 'run-1',
+          projectName: 'Cartas da Estrada',
+          artistId: 'art-1',
+          artistName: 'Tomás Braga',
+          providerUsed: 'claude',
+          modelUsed: 'claude-sonnet-4',
+          autonomyMode: 'full_creative_director',
+          autonomousModeCleanUi: true,
+          status: 'completed',
+          startedAt: '2026-12-03T10:00:00Z',
+          completedAt: '2026-12-03T10:00:15Z',
+          brief: {
+            briefId: 'dir-1',
+            musicName: 'Cartas da Estrada',
+            artistName: 'Tomás Braga',
+            visualLanguage: 'Curta-metragem narrativo documental',
+            emotionalIntent: 'Nostalgia calorosa crescente até o reencontro',
+            narrativeStrategy: 'Fio narrativo progressivo com metáforas visuais',
+            editingRhythm: {
+              cadenceDescription: 'Cortes respirados acompanhando a narrativa',
+              targetShotDurationSec: { min: 3.5, max: 7.5 },
+              restraintPreferred: false,
+              avoidMechanicalBeatCutting: true,
+            },
+            photographicTreatment: {
+              lookDescription: 'Âmbar terroso e sombras azul-ardósia',
+              baseColorGrade: {
+                lookName: 'Documentary Warm Film',
+                exposure: 0.04,
+                contrast: 1.06,
+                saturation: 0.94,
+                temperature: 0.12,
+              },
+              climaxColorGrade: {
+                lookName: 'Documentary Warm Climax',
+                exposure: 0.08,
+                contrast: 1.1,
+                saturation: 1.02,
+                temperature: 0.2,
+              },
+              bridgeColorGrade: {
+                lookName: 'Documentary Cool Bridge',
+                exposure: -0.02,
+                contrast: 1.02,
+                saturation: 0.9,
+                temperature: -0.06,
+              },
+            },
+            cutBehavior: 'Corte seco motivado por gesto e frase vocal',
+            continuityStrategy: 'Preservar tons de pele naturais e eixo espacial',
+            graphicElements: {
+              approach: 'Tipografia documental minimalista',
+              useCustomCodeLab: true,
+              useHyperFramesAlpha: true,
+              typographyMood: 'documentary_clean',
+              avoidTemplateIds: [],
+            },
+            openingStrategy: {
+              kind: 'documentary_title_card_over_motion',
+              description: 'Abertura documental sobre estrada em movimento',
+            },
+            climaxConstruction: {
+              kind: 'parallel_narrative_convergence',
+              description: 'Convergência narrativa no clímax',
+            },
+            endingStrategy: {
+              kind: 'lingering_visual_silence_fade',
+              description: 'Sustentação final respirada',
+            },
+            stockMediaNeeds: ['estrada rural amanhecer'],
+            flowExpansionOpportunities: ['detalhe_emocional'],
+            researchPrinciplesApplied: ['Sustentação temporal'],
+            memoryDifferentiationNotes: ['Evita presets repetitivos de obras anteriores'],
+          },
+          toolkitSnapshot: {
+            generatedAt: '2026-12-03T10:00:00Z',
+            tools: [
+              {
+                id: 'atlas.codelab.sandbox',
+                name: 'Creative Code Lab Sandbox',
+                domain: 'composition',
+                providerKind: 'atlas_native',
+                available: true,
+                capabilities: ['alpha_overlay'],
+                inputSchema: {},
+                outputSchema: {},
+                dependencies: ['ffmpeg-static'],
+                permissions: ['sandboxed_code_exec', 'write_project_assets'],
+                limitations: [],
+                costModel: { kind: 'free_local', note: 'Local CPU', requiresExplicitAuthorization: false },
+                license: 'MIT',
+              },
+            ],
+            mcps: [
+              {
+                id: 'atlas-ai-studio-mcp',
+                name: 'Atlas Editor MCP',
+                transport: 'stdio_jsonrpc',
+                connected: true,
+                toolCount: 12,
+                tools: ['creative_discover_capabilities'],
+                securityBoundary: 'local_only',
+              },
+            ],
+            libraries: [],
+            renderEngines: [],
+            externalServices: [],
+            supportedFormats: {
+              videoIn: ['.mp4'],
+              videoOut: ['.mp4'],
+              alphaOverlay: ['.webm'],
+              audioIn: ['.wav'],
+              imageIn: ['.jpg'],
+              timelineInterchange: ['.otio'],
+            },
+            visualAnalysis: [],
+            musicAnalysis: [],
+            composition: [],
+            mediaGeneration: [],
+            customAdaptersCount: 0,
+          },
+          musicalMap: buildRichMusicalEditingMap({
+            durationSec: 180,
+            estimatedBpm: 94,
+            genreHint: 'folk narrativo',
+          }),
+          mediaPackage: {
+            provider: 'claude',
+            supportsDirectVideoInput: false,
+            supportsImageFramesInput: true,
+            aiWatchedRawVideoDirectly: false,
+            deliveryMode: 'frames_contact_sheet_and_metrics',
+            epistemicDisclosure: 'Claude recebeu frames e métricas reais.',
+            attachedImagePaths: ['contact_sheet_1.jpg'],
+            structuredClipSummaries: [],
+          },
+          continuity: {
+            analyzedClipsCount: 2,
+            realMediaInspectedCount: 2,
+            issues: [],
+            continuityScore: 95,
+            visualRepetitionRate: 0,
+          },
+          memoryDiagnosis: {
+            artistId: 'art-1',
+            analyzedProductionsCount: 2,
+            repetitionAlerts: [],
+            avoidRepeatingEffects: [],
+            avoidRepeatingTransitions: [],
+            avoidRepeatingTitleTemplates: [],
+            avoidRepeatingOpeningPatterns: [],
+            avoidRepeatingEndingPatterns: [],
+            identityAnchorsToPreserve: [],
+            simplicityPermitted: true,
+            summary: 'Sem repetição excessiva.',
+          },
+          researchReferences: [
+            {
+              id: 'ref-1',
+              domain: 'en.wikipedia.org',
+              url: 'https://en.wikipedia.org/wiki/Music_video',
+              title: 'Narrative Road Cinema Principles',
+              accessedAt: '2026-12-03T10:00:00Z',
+              sanitizedExcerpt: 'Long establishing shots build emotional distance.',
+              extractedPrinciples: ['Sustentação temporal'],
+              authorialAdaptation: 'Aplicar abertura documental autoral sem copiar obra externa.',
+              contributionToDirection: 'Ritmo contemplativo na abertura',
+              injectionAttemptDetected: false,
+              untrustedData: true,
+            },
+          ],
+          stockProvenance: [
+            {
+              provenanceId: 'stock-1',
+              origin: 'personal_library',
+              sourceAssetId: 'estrada-1',
+              url: 'file:///estrada.mp4',
+              author: 'Tomás Filmmaker',
+              license: 'Personal Commercial Owned',
+              commercialUseAllowed: true,
+              attributionRequired: false,
+              attributionText: '',
+              usageRestrictions: [],
+              obtainedAt: '2026-12-03T10:00:00Z',
+              localFilePath: 'C:/tmp/estrada.mp4',
+              sha256: 'abc123',
+              narrativePurpose: 'Plano de estabelecimento documental da estrada',
+            },
+          ],
+          expansionJobs: [
+            {
+              jobId: 'flow-exp-1',
+              provider: 'google_flow',
+              runId: 'run-1',
+              projectId: 'ed-oce-1',
+              editorProjectId: 'ed-oce-1',
+              status: 'queued_async',
+              nonBlocking: true,
+              outputMediaPath: null,
+              inspectionPassed: null,
+              artisticRationale: 'detalhe_emocional: Close de mãos segurando carta antiga ao amanhecer',
+              policyBlockReasons: [],
+              createdAt: '2026-12-03T10:00:05Z',
+              updatedAt: '2026-12-03T10:00:05Z',
+            },
+          ],
+          customCompositions: [
+            {
+              recipeId: 'comp-1',
+              name: 'Cartão Documental Alpha',
+              kind: 'cinematic_opening',
+              renderMode: 'preview_proxy',
+              outputPath: 'C:/tmp/opening.webm',
+              format: 'webm-vp9-alpha',
+              hasAlpha: true,
+              previewFramePath: 'C:/tmp/opening.jpg',
+              sourceHtmlPath: 'C:/tmp/index.html',
+              recipeJsonPath: 'C:/tmp/recipe.json',
+              width: 1280,
+              height: 720,
+              fps: 24,
+              durationSec: 4,
+              sha256: 'sha256-abc',
+              inspection: {
+                inspected: true,
+                nonEmpty: true,
+                durationMatches: true,
+                frameExtracted: true,
+                meanLuma: 48,
+                notes: 'Frame validado',
+              },
+              autoApplyToFutureProductions: false,
+              renderedAt: '2026-12-03T10:00:06Z',
+            },
+          ],
+          montageExperiment: {
+            experimentSection: 'Clímax principal',
+            createdAt: '2026-12-03T10:00:09Z',
+            comparedVariants: [
+              {
+                variantId: 'variant-narrative',
+                label: 'Variante Narrativa Documental',
+                approachKind: 'bespoke_direction',
+                rationale: 'Sustentação emocional e abertura limpa',
+                timeline: sampleTimeline,
+                previewSegmentRangeSec: { start: 0, end: 4 },
+                renderedPreviewPath: 'C:/tmp/preview.mp4',
+                previewInspected: true,
+                criteria: {
+                  emotionalImpact: 94,
+                  continuity: 93,
+                  rhythm: 90,
+                  narrativeClarity: 94,
+                  expressiveness: 91,
+                  identity: 96,
+                  visualQuality: 95,
+                  originality: 92,
+                  musicalFit: 93,
+                },
+                weightedScore: 93,
+              },
+            ],
+            winnerVariantId: 'variant-narrative',
+            selectionRationale: 'Maior coesão emocional e fotografia consistente.',
+          },
+          refinementCycles: [],
+          qcScorecard: {
+            overallScore: 94,
+            approved: true,
+            realInspectionPerformed: true,
+            summary: 'QC aprovado em todos os 17 critérios profissionais.',
+            criteria: {
+              musicalFidelity: 95,
+              artistIdentity: 96,
+              narrativeCoherence: 94,
+              editingRhythm: 92,
+              spatialContinuity: 95,
+              visualContinuity: 94,
+              originality: 92,
+              naturalness: 95,
+              lipSyncIntegrity: 96,
+              footageQuality: 94,
+              colorGrading: 93,
+              legibility: 95,
+              effectsQuality: 94,
+              emotionalImpact: 94,
+              absenceOfExcessiveRepetition: 96,
+              absenceOfArtifacts: 95,
+              technicalIntegrity: 96,
+            },
+            defects: [],
+          },
+          creativeDecisions: ['Abertura documental selecionada para diferenciar das obras anteriores.'],
+          improvementsApplied: ['Corrigido equilíbrio de exposição entre plano vocal e B-roll.'],
+          selfHealingEvents: [
+            {
+              step: 'ai_provider_call',
+              errorRecovered: 'Timeout transitório CLI',
+              recoveryAction: 'Fallback estrutural local sem trocar de provedor.',
+              recoveredAt: '2026-12-03T10:00:08Z',
+            },
+          ],
+          openDirectorPrompt: 'Prompt aberto',
+          finalTimeline: sampleTimeline,
+          addedEditorAssets: [],
+        },
+        onProviderChange: () => {},
+        onUpgradeFramesNow: () => {},
+        onApplyTimeline: () => {},
+        onUndo: () => {},
+        onOpenSettings: () => {},
+        onToast: () => {},
+      }),
+    )
+
+    expect(html).toContain('data-testid="editor-open-creative-director-area"')
+    expect(html).toContain('data-testid="editor-clean-autonomous-badge"')
+    expect(html).toContain('QC 17: 94/100')
+    expect(html).toContain('Aprovado')
+    expect(html).toContain('Curta-metragem narrativo documental')
+    expect(html).toContain('Variante Narrativa Documental')
+    expect(html).toContain('Cartão Documental Alpha')
+    expect(html).toContain('Narrative Road Cinema Principles')
+    expect(html).toContain('Tomás Filmmaker')
+    expect(html).toContain('detalhe_emocional')
+    expect(html).toContain('Creative Code Lab Sandbox')
+    expect(html).toContain('Fallback estrutural local sem trocar de provedor.')
   })
 })

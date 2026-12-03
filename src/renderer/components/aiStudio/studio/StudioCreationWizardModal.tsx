@@ -28,6 +28,14 @@ import type {
 } from '@shared/aiStudio/ipcTypes'
 import type { AiStudioAutonomyLevel, AiStudioFinalizationMode } from '@shared/aiStudio/types'
 import {
+  BROLL_EXPANSION_QUICK_COUNTS,
+  type BrollExpansionQuantityMode,
+} from '@shared/creativeEngine/cinematicExpansion'
+import {
+  DEFAULT_PRODUCTION_CREATIVE_FREEDOM,
+  type ProductionCreativeFreedomPermissions,
+} from '@shared/creativeEngine/sessionContracts'
+import {
   EDITING_DIRECTOR_AUTONOMY_LABELS,
   EDITING_DIRECTOR_PROVIDER_LABELS,
   resolveEditingDirectorSelection,
@@ -174,6 +182,9 @@ export function StudioCreationWizardModal({
   const [finalizationMode, setFinalizationMode] = useState<AiStudioFinalizationMode>(
     savedDefaults.finalizationMode ?? 'review_before_export',
   )
+  const [creativeFreedom, setCreativeFreedom] = useState<ProductionCreativeFreedomPermissions>(
+    savedDefaults.creativeFreedom ?? { ...DEFAULT_PRODUCTION_CREATIVE_FREEDOM },
+  )
   const [saveAsDefault, setSaveAsDefault] = useState(false)
 
   const {
@@ -187,10 +198,48 @@ export function StudioCreationWizardModal({
     defaultImageModel: hub?.defaultImageModel,
   })
 
-  // Consulta status real de Antigravity, Codex e Claude ao abrir o assistente
+  // Consulta status real de Antigravity, Codex e Claude ao abrir o assistente (com assinatura live)
   useEffect(() => {
     if (!open) return
     let cancelled = false
+    const formatAgy = (ag: { connected?: boolean; authenticated?: boolean } | null) => {
+      const ready = Boolean(ag && ag.connected && ag.authenticated !== false)
+      return {
+        antigravityReady: ready,
+        antigravityNote: ready
+          ? 'Conectado e operacional para análise, direção, QC visual e edição.'
+          : 'Conecte sua conta Google/Antigravity nas Configurações do Atlas.',
+      }
+    }
+    const formatCodex = (cx: { connected?: boolean; authenticated?: boolean } | null) => {
+      const ready = Boolean(cx && cx.connected && cx.authenticated !== false)
+      return {
+        codexReady: ready,
+        codexNote: ready
+          ? 'Conectado no Atlas e disponível para direção de edição.'
+          : 'Não conectado nas Configurações do Atlas.',
+      }
+    }
+    const formatClaude = (cl: {
+      connected?: boolean
+      authenticated?: boolean
+      activeModality?: string
+      cliInstalled?: boolean
+      cliVersion?: string | null
+    } | null) => {
+      const ready = Boolean(cl && cl.connected && cl.authenticated !== false)
+      return {
+        claudeReady: ready,
+        claudeNote: ready
+          ? cl?.activeModality === 'anthropic_api'
+            ? 'Conectado via API oficial da Anthropic.'
+            : `Conectado via Claude Code CLI${cl?.cliVersion ? ` (${cl.cliVersion})` : ''}.`
+          : cl?.cliInstalled
+            ? 'Claude Code CLI instalado, aguardando login ou API Key nas Configurações.'
+            : 'Configure o Claude Code CLI ou sua Anthropic API Key nas Configurações.',
+      }
+    }
+
     void (async () => {
       try {
         const [ag, cx, cl, currentSettings] = await Promise.all([
@@ -200,9 +249,6 @@ export function StudioCreationWizardModal({
           api.settings.get().catch(() => null),
         ])
         if (cancelled) return
-        const agReady = Boolean(ag && ag.connected && ag.authenticated)
-        const cxReady = Boolean(cx && cx.connected && cx.authenticated)
-        const clReady = Boolean(cl && cl.connected && cl.authenticated)
         if (currentSettings?.defaultEditingDirectorProvider) {
           setEditingDirectorProvider(currentSettings.defaultEditingDirectorProvider)
         }
@@ -210,29 +256,53 @@ export function StudioCreationWizardModal({
           setEditingDirectorAutonomyMode(currentSettings.defaultEditingDirectorAutonomyMode)
         }
         setAgentProviders({
-          antigravityReady: agReady,
-          antigravityNote: agReady
-            ? 'Conectado e operacional para análise, direção e QC visual.'
-            : 'Conecte sua conta Google/Antigravity nas Configurações do Atlas.',
-          codexReady: cxReady,
-          codexNote: cxReady
-            ? 'Conectado no Atlas e disponível como provedor de edição opcional.'
-            : 'Não conectado nas Configurações do Atlas.',
-          claudeReady: clReady,
-          claudeNote: clReady
-            ? cl?.activeModality === 'anthropic_api'
-              ? 'Conectado via API oficial da Anthropic.'
-              : `Conectado via Claude Code CLI${cl?.cliVersion ? ` (${cl.cliVersion})` : ''}.`
-            : cl?.cliInstalled
-              ? 'Claude Code CLI instalado, aguardando login ou API Key nas Configurações.'
-              : 'Configure o Claude Code CLI ou sua Anthropic API Key nas Configurações.',
+          ...formatAgy(ag),
+          ...formatCodex(cx),
+          ...formatClaude(cl),
         })
+        if (ag?.authState === 'initializing' && api.antigravity?.healthCheck) {
+          void api.antigravity
+            .healthCheck()
+            .then((fresh) => {
+              if (!cancelled && fresh) setAgentProviders((prev) => ({ ...prev, ...formatAgy(fresh) }))
+            })
+            .catch(() => undefined)
+        }
+        if (cx?.authState === 'initializing' && api.codex?.healthCheck) {
+          void api.codex
+            .healthCheck()
+            .then((fresh) => {
+              if (!cancelled && fresh) setAgentProviders((prev) => ({ ...prev, ...formatCodex(fresh) }))
+            })
+            .catch(() => undefined)
+        }
+        if (cl?.authState === 'initializing' && api.claude?.healthCheck) {
+          void api.claude
+            .healthCheck()
+            .then((fresh) => {
+              if (!cancelled && fresh) setAgentProviders((prev) => ({ ...prev, ...formatClaude(fresh) }))
+            })
+            .catch(() => undefined)
+        }
       } catch {
         /* fallback silencioso */
       }
     })()
+
+    const offAgy = api.antigravity?.onAuthStateChanged?.((fresh) => {
+      setAgentProviders((prev) => ({ ...prev, ...formatAgy(fresh) }))
+    })
+    const offCodex = api.codex?.onAuthStateChanged?.((fresh) => {
+      setAgentProviders((prev) => ({ ...prev, ...formatCodex(fresh) }))
+    })
+    const offClaude = api.claude?.onAuthStateChanged?.((fresh) => {
+      setAgentProviders((prev) => ({ ...prev, ...formatClaude(fresh) }))
+    })
     return () => {
       cancelled = true
+      offAgy?.()
+      offCodex?.()
+      offClaude?.()
     }
   }, [open, api])
 
@@ -494,6 +564,7 @@ export function StudioCreationWizardModal({
           finalizationMode,
           editingDirectorProvider,
           editingDirectorAutonomyMode,
+          creativeFreedom,
         })
       }
 
@@ -527,6 +598,7 @@ export function StudioCreationWizardModal({
         finalizationMode,
         editingDirectorProvider,
         editingDirectorAutonomyMode,
+        creativeFreedom,
       })
 
       await onCreateRun(payload)
@@ -1150,9 +1222,9 @@ export function StudioCreationWizardModal({
             }> = [
               {
                 id: 'claude',
-                title: 'Claude (Preferencial)',
+                title: 'Claude (Anthropic)',
                 badge: agentProviders.claudeReady ? 'Conectado' : 'Offline',
-                tone: agentProviders.claudeReady ? 'success' : 'warning',
+                tone: agentProviders.claudeReady ? 'success' : 'neutral',
                 note: agentProviders.claudeNote,
               },
               {
@@ -1260,16 +1332,45 @@ export function StudioCreationWizardModal({
                         momento. O Atlas não troca o provedor silenciosamente.
                       </span>
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onClose()
-                        navigate('/configuracoes?secao=ia')
-                      }}
-                      className="shrink-0 font-semibold underline hover:opacity-90"
-                    >
-                      Configurar IA
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {agentProviders.antigravityReady && editingDirectorProvider !== 'antigravity' ? (
+                        <button
+                          type="button"
+                          onClick={() => setEditingDirectorProvider('antigravity')}
+                          className="rounded border border-warning/40 bg-warning/15 px-2 py-0.5 text-[11px] font-semibold hover:bg-warning/25"
+                        >
+                          Usar Antigravity
+                        </button>
+                      ) : null}
+                      {agentProviders.codexReady && editingDirectorProvider !== 'codex' ? (
+                        <button
+                          type="button"
+                          onClick={() => setEditingDirectorProvider('codex')}
+                          className="rounded border border-warning/40 bg-warning/15 px-2 py-0.5 text-[11px] font-semibold hover:bg-warning/25"
+                        >
+                          Usar Codex
+                        </button>
+                      ) : null}
+                      {agentProviders.claudeReady && editingDirectorProvider !== 'claude' ? (
+                        <button
+                          type="button"
+                          onClick={() => setEditingDirectorProvider('claude')}
+                          className="rounded border border-warning/40 bg-warning/15 px-2 py-0.5 text-[11px] font-semibold hover:bg-warning/25"
+                        >
+                          Usar Claude
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose()
+                          navigate('/configuracoes?secao=ia')
+                        }}
+                        className="shrink-0 font-semibold underline hover:opacity-90"
+                      >
+                        Configurar IA
+                      </button>
+                    </div>
                   </div>
                 ) : null}
               </div>
@@ -1841,6 +1942,184 @@ export function StudioCreationWizardModal({
                 </p>
               </button>
             </div>
+          </div>
+
+          {/* Expansão Cinematográfica & Liberdade Criativa por produção (persistida em productionConfig.creativeFreedom) */}
+          <div
+            data-testid="creative-freedom-section"
+            className="rounded-xl border border-border-soft bg-input/50 p-4 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Clapperboard className="h-4 w-4 text-accent" />
+                <h3 className="text-xs font-semibold uppercase tracking-[0.06em] text-text">
+                  Expansão Cinematográfica
+                </h3>
+              </div>
+              <span className="text-xs text-muted">
+                No modo 100% IA, o diretor executa autonomamente apenas os recursos autorizados abaixo
+              </span>
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {(
+                [
+                  {
+                    key: 'allowFlowNewImages',
+                    label: 'Criar novas imagens no Google Flow',
+                    desc: 'Gera frames de referência com QC quando novos B-rolls exigem continuidade.',
+                  },
+                  {
+                    key: 'allowFlowComplementaryScenes',
+                    label: 'Gerar novos B-rolls no Google Flow',
+                    desc: 'Cria cenas narrativas, simbólicas e ambientais reutilizando o projeto remoto da produção.',
+                  },
+                  {
+                    key: 'allowExternalStockMedia',
+                    label: 'Pesquisar filmagens externas licenciadas',
+                    desc: 'Pexels, Pixabay e Wikimedia Commons com verificação comercial e ledger.',
+                  },
+                  {
+                    key: 'allowPersonalLibrary',
+                    label: 'Utilizar mídias do acervo pessoal',
+                    desc: 'Filmagens e imagens licenciadas cadastradas nas pastas locais do usuário.',
+                  },
+                  {
+                    key: 'allowComfyAdditionalTakes',
+                    label: 'Gerar novas performances no ComfyUI',
+                    desc: 'Preserva LTX-2.3 HQ-A/Original, Multi-GPU e teto de US$ 1,11/h.',
+                  },
+                  {
+                    key: 'allowLocalCustomCompositions',
+                    label: 'Criar composições cinematográficas locais',
+                    desc: 'Creative Code Lab, HyperFrames VP9 Alpha e animações editáveis sem custo.',
+                  },
+                  {
+                    key: 'allowWebResearch',
+                    label: 'Pesquisar referências cinematográficas na web',
+                    desc: 'Consulta somente leitura sanitizada para referências visuais e ritmo.',
+                  },
+                ] as const
+              ).map((item) => (
+                <label
+                  key={item.key}
+                  className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border-soft bg-card/70 p-2.5 text-xs"
+                >
+                  <input
+                    type="checkbox"
+                    data-testid={`creative-freedom-${item.key}`}
+                    checked={Boolean(creativeFreedom[item.key])}
+                    onChange={(e) =>
+                      setCreativeFreedom((prev) => ({ ...prev, [item.key]: e.target.checked }))
+                    }
+                    className="mt-0.5 h-3.5 w-3.5 rounded accent-accent"
+                  />
+                  <span>
+                    <span className="block font-medium text-text">{item.label}</span>
+                    <span className="block text-xs text-muted">{item.desc}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+
+            {creativeFreedom.allowFlowComplementaryScenes ? (
+              <div
+                data-testid="wizard-broll-quantity-control"
+                className="space-y-2 rounded-lg border border-border-soft bg-card/80 p-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-text">
+                    Quantidade de novos B-rolls (Google Flow)
+                  </span>
+                  <span className="text-xs text-muted">
+                    Apenas vídeos aprovados e incorporados contam na meta
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  {(
+                    [
+                      { id: 'intelligent', label: 'Inteligente — IA decide', desc: 'Calcula pela duração, narrativa e variedade visual.' },
+                      { id: 'custom', label: 'Quantidade personalizada', desc: 'Escolha uma sugestão ou informe qualquer número.' },
+                      { id: 'broad_creative', label: 'Expansão criativa ampla', desc: 'Forte participação narrativa e cinematográfica.' },
+                    ] as Array<{ id: BrollExpansionQuantityMode; label: string; desc: string }>
+                  ).map((mode) => {
+                    const active = (creativeFreedom.brollExpansionQuantityMode ?? 'intelligent') === mode.id
+                    return (
+                      <button
+                        key={mode.id}
+                        type="button"
+                        data-testid={`wizard-broll-mode-${mode.id}`}
+                        onClick={() =>
+                          setCreativeFreedom((prev) => ({
+                            ...prev,
+                            brollExpansionQuantityMode: mode.id,
+                            ...(mode.id === 'custom' && !prev.brollExpansionCustomCount
+                              ? { brollExpansionCustomCount: 6 }
+                              : {}),
+                          }))
+                        }
+                        className={`rounded-lg border p-2.5 text-left transition-colors ${
+                          active
+                            ? 'border-accent bg-accent-subtle/45 text-text'
+                            : 'border-border-soft bg-input/60 text-muted hover:border-border hover:text-text'
+                        }`}
+                      >
+                        <span className="block text-xs font-semibold">{mode.label}</span>
+                        <span className="mt-0.5 block text-[11px] leading-snug text-muted">{mode.desc}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+                {(creativeFreedom.brollExpansionQuantityMode ?? 'intelligent') === 'custom' ? (
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    {BROLL_EXPANSION_QUICK_COUNTS.map((n) => {
+                      const active = creativeFreedom.brollExpansionCustomCount === n
+                      return (
+                        <button
+                          key={n}
+                          type="button"
+                          data-testid={`wizard-broll-count-${n}`}
+                          onClick={() =>
+                            setCreativeFreedom((prev) => ({
+                              ...prev,
+                              brollExpansionQuantityMode: 'custom',
+                              brollExpansionCustomCount: n,
+                            }))
+                          }
+                          className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold tabular-nums transition-colors ${
+                            active
+                              ? 'border-accent bg-accent-subtle text-accent'
+                              : 'border-border bg-input text-muted hover:text-text'
+                          }`}
+                        >
+                          {n}
+                        </button>
+                      )
+                    })}
+                    <label className="ml-auto flex items-center gap-2 text-xs text-muted">
+                      <span>Personalizado:</span>
+                      <input
+                        type="number"
+                        min={1}
+                        step={1}
+                        data-testid="wizard-broll-custom-input"
+                        value={creativeFreedom.brollExpansionCustomCount ?? 6}
+                        onChange={(e) => {
+                          const parsed = Math.floor(Number(e.target.value))
+                          if (Number.isFinite(parsed) && parsed >= 1) {
+                            setCreativeFreedom((prev) => ({
+                              ...prev,
+                              brollExpansionQuantityMode: 'custom',
+                              brollExpansionCustomCount: parsed,
+                            }))
+                          }
+                        }}
+                        className="w-20 rounded-md border border-border bg-input px-2 py-1 text-right text-xs font-semibold tabular-nums text-text focus:border-accent"
+                      />
+                    </label>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
           </div>
 
           {/* Resumo final */}

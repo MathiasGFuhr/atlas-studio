@@ -11,6 +11,10 @@ import { projectRepository } from '../../../repositories/projectRepository'
 import { IPC } from '../../../../shared/types'
 import { startFlowPerfTimer } from '../../../../shared/flowPerf'
 import {
+  applyGlobalImageRealismPolicy,
+  applyGlobalVeo3RealismPolicy,
+} from '../../../../shared/aiStudio/photographicRealismPolicy'
+import {
   GOOGLE_FLOW_FALLBACK_IMAGE_MODELS,
   GOOGLE_FLOW_FALLBACK_VIDEO_MODELS,
   cleanFlowVideoPrompt,
@@ -50,6 +54,10 @@ import type { Project } from '../../../../shared/types'
 import { createProjectFolder, folderExists, resolveEnvironmentRoot } from '../../storage/projectFolders'
 import { logger } from '../../logging/logger'
 import { assertFlowSessionAvailableFor } from '../flowSessionArbitrator'
+import {
+  isLoopbackProductionFlowPilotUrl,
+  resolveAtlasInstanceIsolation,
+} from '../flowInstanceIsolation'
 import { sharedFlowStageTimings } from '../flowStageTimings'
 import {
   DEFAULT_FLOWPILOT_HTTP_URL,
@@ -408,15 +416,21 @@ export class FlowVideoQueueService {
   }
 
   private maybeTriggerBackgroundAutoStart(projectId?: string, activeBatchId?: string | null) {
-    if (process.env.VITEST === 'true' || process.env.NODE_ENV === 'test') return
+    const isolation = resolveAtlasInstanceIsolation(process.env, {
+      userDataPath: getUserDataPath(),
+    })
+    if (!isolation.allowLiveFlowPilotAutoStart) return
     if (this.getActiveProviderId() !== 'flowpilot' || !this.isAutoStartEnabled()) return
     const now = Date.now()
     if (now - this.lastAutoStartAt < 15_000) return
     const savedDir = readSetting(SETTING_FLOWPILOT_INSTALL_DIR).trim() || null
     const installDir = this.serviceManager.detectInstallDir(savedDir)
     if (!installDir) return
-    this.lastAutoStartAt = now
     const httpUrl = readSetting(SETTING_FLOWPILOT_HTTP_URL) || DEFAULT_FLOWPILOT_HTTP_URL
+    if (isolation.mode === 'isolated_test' && isLoopbackProductionFlowPilotUrl(httpUrl)) {
+      return
+    }
+    this.lastAutoStartAt = now
     this.serviceManager.repairChromeProfiles([this.flowpilotProvider.getLastKnownProfileDir()])
     void this.serviceManager
       .ensureStarted({ httpUrl, installDir })
@@ -1604,7 +1618,14 @@ export class FlowVideoQueueService {
       promptTexts: [scene.imagePrompt],
     })
     const refs = scoped.effective.filter((e) => e.availableOnDisk).map((e) => e.item)
-    const cleanPrompt = cleanFlowVideoPrompt(scene.imagePrompt, tagAliases)
+    const project = projectRepository.get(batch.projectId)
+    const rawCleanPrompt = cleanFlowVideoPrompt(scene.imagePrompt, tagAliases)
+    const cleanPrompt = rawCleanPrompt.trim()
+      ? applyGlobalImageRealismPolicy({
+          prompt: rawCleanPrompt,
+          artisticContext: [batch.title, project?.name, project?.description].filter(Boolean).join(' '),
+        }).prompt
+      : rawCleanPrompt
     const idempotencyKey = `${batch.id}:${scene.id}:image:${randomUUID()}`
 
     const job = flowVideoRepository.createJob({
@@ -1632,7 +1653,6 @@ export class FlowVideoQueueService {
     await this.emitSnapshot(batch.projectId, batch.id)
 
     try {
-      const project = projectRepository.get(batch.projectId)
       const flowNewProjectTitle =
         batch.flowProjectMode === 'create_new' && !batch.flowProjectId
           ? batch.flowProjectTitle?.trim() || project?.name || batch.title
@@ -1750,7 +1770,14 @@ export class FlowVideoQueueService {
       scene.mode === 'direct_video'
         ? scoped.effective.filter((e) => e.availableOnDisk).map((e) => e.item)
         : []
-    const cleanPrompt = cleanFlowVideoPrompt(rawPrompt, tagAliases)
+    const project = projectRepository.get(batch.projectId)
+    const rawCleanPrompt = cleanFlowVideoPrompt(rawPrompt, tagAliases)
+    const cleanPrompt = rawCleanPrompt.trim()
+      ? applyGlobalVeo3RealismPolicy({
+          prompt: rawCleanPrompt,
+          artisticContext: [batch.title, project?.name, project?.description].filter(Boolean).join(' '),
+        }).prompt
+      : rawCleanPrompt
     const idempotencyKey = `${batch.id}:${scene.id}:video:${randomUUID()}`
 
     const job = flowVideoRepository.createJob({
@@ -1780,7 +1807,6 @@ export class FlowVideoQueueService {
     await this.emitSnapshot(batch.projectId, batch.id)
 
     try {
-      const project = projectRepository.get(batch.projectId)
       const flowNewProjectTitle =
         batch.flowProjectMode === 'create_new' && !batch.flowProjectId
           ? batch.flowProjectTitle?.trim() || project?.name || batch.title

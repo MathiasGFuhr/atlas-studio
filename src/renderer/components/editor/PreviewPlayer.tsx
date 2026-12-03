@@ -11,6 +11,7 @@ import {
   type CSSProperties,
 } from 'react'
 import { resolveAnimationStyle } from '@shared/editor/animationsCatalog'
+import { buildParametricColorGradeCssFilter } from '@shared/creativeEngine/hyperframesAndExport'
 import { clipCssFilter, clipEffectOverlays } from '@shared/editor/effectsCatalog'
 import {
   AtlasMotion,
@@ -38,7 +39,10 @@ import {
 } from '@shared/editor/progressiveEdit'
 import { watermarkCssPosition } from '@shared/editor/watermark'
 import type { PlaybackStore } from '../../lib/editor/playbackStore'
-import { assetPlaybackUrl } from '../../lib/editor/editorMedia'
+import {
+  assetFallbackPlaybackUrl,
+  assetPlaybackUrl,
+} from '../../lib/editor/editorMedia'
 import {
   MotionTitleLayer,
   type AuditionMotionState,
@@ -249,8 +253,9 @@ function applyVisualStyle(
   const scale = Number.isFinite(clip.scale) ? clip.scale : 1
   const scalePart = scale === 1 ? '' : `scale(${scale})`
   const transforms = [scalePart, anim.transform, trans.transform].filter(Boolean)
+  const gradeFilter = visible && !bypassEffects ? buildParametricColorGradeCssFilter(clip.colorGrade) : ''
   const effectFilter = visible && !bypassEffects ? clipCssFilter(clip.effects) : ''
-  const filters = [effectFilter, anim.filter, trans.filter].filter(Boolean)
+  const filters = [gradeFilter, effectFilter, anim.filter, trans.filter].filter(Boolean)
   el.style.opacity = String(opacity)
   el.style.transform = transforms.join(' ')
   el.style.transformOrigin = 'center center'
@@ -304,17 +309,22 @@ function syncMedia(
   const target = sourceTimeAt(clip, time)
   if (playing) {
     if (el.paused) {
-      if (!el.seeking && Math.abs(el.currentTime - target) > 0.05) {
+      if (el.readyState >= 2) {
+        if (!el.seeking && !entry.playPending && Math.abs(el.currentTime - target) > 0.12) {
+          el.currentTime = target
+        }
+        if (!entry.playPending) {
+          entry.playPending = true
+          void el
+            .play()
+            .catch(() => undefined)
+            .finally(() => {
+              entry.playPending = false
+            })
+        }
+      } else if (el.readyState >= 1 && !el.seeking && Math.abs(el.currentTime - target) > 0.45) {
+        // Evita abortar o buffer inicial a cada quadro (net::ERR_ABORTED) enquanto o vídeo decodifica
         el.currentTime = target
-      }
-      if (!entry.playPending && el.readyState >= 2) {
-        entry.playPending = true
-        void el
-          .play()
-          .catch(() => undefined)
-          .finally(() => {
-            entry.playPending = false
-          })
       }
     } else if (!el.seeking && Math.abs(el.currentTime - target) > DRIFT_TOLERANCE) {
       el.currentTime = target
@@ -339,13 +349,24 @@ const PreviewMediaElement = memo(function PreviewMediaElement({
   register: (clipId: string, el: MediaEl | null) => void
   onReady: () => void
 }) {
-  const src = assetPlaybackUrl(asset)
+  const primarySrc = assetPlaybackUrl(asset)
+  const fallbackSrc = assetFallbackPlaybackUrl(asset)
+  const [useFallback, setUseFallback] = useState(false)
+  useEffect(() => {
+    setUseFallback(false)
+  }, [primarySrc])
+  const src = useFallback && fallbackSrc ? fallbackSrc : primarySrc
   const setRef = useCallback(
     (el: MediaEl | null) => {
       register(clip.id, el)
     },
     [clip.id, register],
   )
+  const handleVideoError = useCallback(() => {
+    if (!useFallback && fallbackSrc) {
+      setUseFallback(true)
+    }
+  }, [fallbackSrc, useFallback])
   if (!src) return null
 
   const fit = clip.fit === 'cover' ? 'object-cover' : 'object-contain'
@@ -370,6 +391,7 @@ const PreviewMediaElement = memo(function PreviewMediaElement({
         preload="auto"
         onLoadedMetadata={onReady}
         onCanPlay={onReady}
+        onCanPlayThrough={onReady}
         onSeeked={onReady}
       />
     )
@@ -378,12 +400,15 @@ const PreviewMediaElement = memo(function PreviewMediaElement({
     <video
       ref={setRef}
       src={src}
+      poster={clip.inPoint <= 0.15 ? (asset.coverUrl ?? undefined) : undefined}
       preload="auto"
       playsInline
       onLoadedMetadata={onReady}
       onLoadedData={onReady}
       onCanPlay={onReady}
+      onCanPlayThrough={onReady}
       onSeeked={onReady}
+      onError={handleVideoError}
       className={`pointer-events-none absolute inset-0 h-full w-full ${fit}`}
       style={{ opacity: 0 }}
     />
@@ -795,8 +820,9 @@ export const PreviewPlayer = forwardRef<
 
           ctx.save()
           ctx.globalAlpha = Math.max(0, Math.min(1, entry.clip.opacity))
+          const gradeFilter = bypass ? '' : buildParametricColorGradeCssFilter(entry.clip.colorGrade)
           const clipFilter = bypass ? '' : clipCssFilter(entry.clip.effects)
-          const combinedFilter = [clipFilter, globalFxFilter].filter(Boolean).join(' ')
+          const combinedFilter = [gradeFilter, clipFilter, globalFxFilter].filter(Boolean).join(' ')
           ctx.filter = combinedFilter || 'none'
           ctx.drawImage(mediaEl, drawX, drawY, drawW, drawH)
           ctx.restore()

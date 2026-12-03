@@ -21,7 +21,14 @@ import {
 import { readImageDataUrl } from '../services/storage/profilePhoto'
 
 const TRANSIENT_SETTING_KEYS = new Set(['accountPhotoDataUrl'])
-const PRIVATE_SECRET_KEYS = new Set(['claude_api_key_enc', 'claude_api_key_plain'])
+const PRIVATE_SECRET_KEYS = new Set([
+  'claude_api_key_enc',
+  'claude_api_key_plain',
+  'stock_pexels_api_key_enc',
+  'stock_pixabay_api_key_enc',
+  'stock_pexels_api_key_plain',
+  'stock_pixabay_api_key_plain',
+])
 
 const DEFAULT_SKILL_LIBRARY = path.join(
   process.env.USERPROFILE ?? process.env.HOME ?? '',

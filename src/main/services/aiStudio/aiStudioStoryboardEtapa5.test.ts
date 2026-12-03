@@ -2263,9 +2263,11 @@ describe('Etapa 5 — Storyboard Cinematográfico, Reconciliação de Contadores
     expect(healed3.veoPrompt).toBe('')
     expect(healed3.ltxPrompt.length).toBeGreaterThan(20)
 
-    // Frames já aprovados permanecem 100% intactos e o lote de frames/B-roll remove #2 e #3 da fila Veo
+    // Frames já aprovados permanecem 100% intactos, têm o sceneId atualizado para o novo ID da cena e o lote remove #2 e #3 da fila Veo
     const approvedFrames = detail.sceneAssets.filter((a) => a.assetRole === 'frame_image' && a.approvalStatus === 'approved')
     expect(approvedFrames.map((a) => a.sceneNumber).sort()).toEqual([2, 3])
+    expect(approvedFrames.find((a) => a.sceneNumber === 2)?.sceneId).toBe(healed2.attributes?.sceneId)
+    expect(approvedFrames.find((a) => a.sceneNumber === 3)?.sceneId).toBe(healed3.attributes?.sceneId)
     expect(detail.sceneFrameBatch?.items['2']?.category).toBe('VOCAL_PERFORMANCE')
     expect(detail.sceneFrameBatch?.items['2']?.videoStatus).toBe('not_applicable')
     expect(detail.sceneFrameBatch?.items['2']?.ltxPrepStatus).toBe('ready')
@@ -2281,5 +2283,142 @@ describe('Etapa 5 — Storyboard Cinematográfico, Reconciliação de Contadores
         sceneNumber: 2,
       }),
     ).rejects.toThrow(/BROLL_PERFORMANCE_SCENE_FORBIDDEN_ON_VEO/i)
+  })
+
+  it('auto-cura frame legado de cena já reclassificada (B02 -> I02) e libera envio ao ComfyUI sem LTX_FRAME_NOT_BOUND', async () => {
+    const owner = 'local_default'
+    const ch = channelRepository.create({
+      name: 'Artista Reclassificado Comfy',
+      channelType: 'music',
+    })
+    const projDir = path.join(tempRoot, 'proj-reclassified-comfy')
+    fs.mkdirSync(path.join(projDir, '06_Imagens'), { recursive: true })
+    const proj = projectRepository.create({
+      name: 'Projeto Reclassificado Comfy',
+      projectType: 'music',
+      channelId: ch.id,
+      projectFolderPath: projDir,
+    })
+
+    // Cria um WAV PCM 16-bit válido de 10s (16kHz mono) para recorte real pelo bindLtxSceneInputs
+    const masterWavPath = path.join(projDir, 'master.wav')
+    const sampleRate = 16000
+    const totalSamples = sampleRate * 10
+    const wavBuf = Buffer.alloc(44 + totalSamples * 2)
+    wavBuf.write('RIFF', 0)
+    wavBuf.writeUInt32LE(wavBuf.length - 8, 4)
+    wavBuf.write('WAVEfmt ', 8)
+    wavBuf.writeUInt32LE(16, 16)
+    wavBuf.writeUInt16LE(1, 20)
+    wavBuf.writeUInt16LE(1, 22)
+    wavBuf.writeUInt32LE(sampleRate, 24)
+    wavBuf.writeUInt32LE(sampleRate * 2, 28)
+    wavBuf.writeUInt16LE(2, 32)
+    wavBuf.writeUInt16LE(16, 34)
+    wavBuf.write('data', 36)
+    wavBuf.writeUInt32LE(totalSamples * 2, 40)
+    fs.writeFileSync(masterWavPath, wavBuf)
+
+    const track = insertTestMusicTrack({
+      id: 'track-reclassified-comfy',
+      projectId: proj.id,
+      channelId: ch.id,
+      name: 'master.wav',
+      filePath: masterWavPath,
+      duration: 10,
+      cuts: [{ id: 'c1', start: 0, end: 10, label: 'Intro', source: 'auto', kind: 'banda' }],
+      captions: [],
+    })
+
+    const run = aiStudioRepository.createRun({
+      ownerUserId: owner,
+      projectId: proj.id,
+      channelId: ch.id,
+      trackId: track.id,
+      requestedFormat: 'hybrid',
+      lipsyncWorkflowPreset: 'ltx-2.3-hq-a',
+    })
+
+    // Simula banco legado onde a cena #2 já foi reclassificada de B02 -> I02,
+    // mas o frame aprovado em ai_studio_scene_assets permaneceu com scene_id = 'B02'.
+    aiStudioRepository.saveStoryboardScenes({
+      ownerUserId: owner,
+      runId: run.id,
+      projectId: proj.id,
+      scenes: [
+        {
+          sceneId: 'I02',
+          sceneNumber: 2,
+          sceneKind: 'vocal_lipsync',
+          intervalClass: 'instrumental',
+          requiresLipSync: false,
+          editStartSec: 4.39,
+          editEndSec: 8.78,
+          genStartSec: 3.74,
+          genEndSec: 9.43,
+          syncOffsetSec: 0.65,
+          flowPrompt: 'Medium shot of drummer playing acoustic drum kit.',
+          ltxPrompt: 'Drummer plays steady groove on acoustic drum kit with natural motion.',
+          veoPrompt: '',
+          attributes: {
+            sceneId: 'I02',
+            previousMisclassifiedSceneId: 'B02',
+            category: 'INSTRUMENTAL_PERFORMANCE',
+            videoEngine: 'comfy_ltx25',
+            participants: ['Felipe Rocha'],
+            instruments: ['Bateria acústica'],
+          },
+        },
+      ],
+    })
+
+    const framePath = path.join(projDir, '06_Imagens', 'B02_frame_v1.png')
+    fs.writeFileSync(framePath, PNG_1X1)
+    const frameSha = crypto.createHash('sha256').update(PNG_1X1).digest('hex')
+    const savedFrame = aiStudioRepository.saveSceneAsset({
+      ownerUserId: owner,
+      projectId: proj.id,
+      runId: run.id,
+      sceneNumber: 2,
+      sceneId: 'B02',
+      assetRole: 'frame_image',
+      version: 1,
+      localPath: framePath,
+      relativePath: '06_Imagens/B02_frame_v1.png',
+      sha256: frameSha,
+      fileSize: PNG_1X1.length,
+      mimeType: 'image/png',
+      provider: 'google_flow_flowpilot',
+      approvalStatus: 'approved',
+    })
+
+    const orchestrator = new AiStudioProductionOrchestrator({
+      executor: new AtlasToolsExecutor(),
+    })
+
+    // 1. preparePerformanceBatchPlan NÃO pode bloquear I02 com LTX_FRAME_NOT_BOUND e deve rebindar o frame no SQLite
+    const plan = await orchestrator.preparePerformanceBatchPlan(run.id, owner)
+    expect(plan.blocked).toEqual([])
+    expect(plan.ready.map((r) => r.sceneId)).toEqual(['I02'])
+    expect(aiStudioRepository.getSceneAsset(savedFrame.id)?.sceneId).toBe('I02')
+
+    // 2. Enfileiramento no lote ComfyUI (enqueueLipsyncBatch) também funciona mesmo se o frame voltar a ter scene_id legado
+    activeDb!
+      .prepare('UPDATE ai_studio_scene_assets SET scene_id = ? WHERE id = ?')
+      .run('B02', savedFrame.id)
+    const enqueueBatchSpy = vi
+      .spyOn((orchestrator as unknown as { comfyCoordinator: { enqueueProjectBatch: (...args: unknown[]) => unknown } }).comfyCoordinator, 'enqueueProjectBatch')
+      .mockReturnValue({
+        id: 'comfy-q-1',
+        status: 'queued',
+        payload: { batchRequestId: 'batch-1', scenes: [{ sceneNumber: 2, sceneId: 'I02' }] },
+      })
+    const batchRes = await orchestrator.enqueueLipsyncBatch(run.id, owner, {
+      sceneNumbers: [2],
+      workflowPreset: 'ltx-2.3-hq-a',
+    })
+    expect(batchRes.sceneCount).toBe(1)
+    expect(enqueueBatchSpy).toHaveBeenCalledTimes(1)
+    expect(aiStudioRepository.getSceneAsset(savedFrame.id)?.sceneId).toBe('I02')
   })
 })

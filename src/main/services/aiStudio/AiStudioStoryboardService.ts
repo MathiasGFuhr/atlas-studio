@@ -41,6 +41,11 @@ import {
   normalizeShotCinematographyPlan,
   planMusicalEditorialDecisions,
 } from '../../../shared/aiStudio/cinematographyAndSpatialContinuity'
+import {
+  applyGlobalImageRealismPolicy,
+  applyGlobalVeo3RealismPolicy,
+  PERMANENT_PHOTOREALISTIC_CLEAN_ATMOSPHERE_DIRECTIVE,
+} from '../../../shared/aiStudio/photographicRealismPolicy'
 import { AntigravityService } from '../antigravity/AntigravityService'
 import {
   PERMANENT_ARTIST_IDENTITY_CONTINUITY_DIRECTIVE,
@@ -886,9 +891,9 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
         '2. Separação RIGOROSA e INEGOCIÁVEL em 3 categorias:',
         '   - VOCAL_PERFORMANCE (ComfyUI LTX-2.3 LipSync): cenas de cantor cantando/vocalizando. Mantenha rosto e boca 100% visíveis; use Medium Shot (cintura para cima), Medium Close-Up (peito para cima) ou Close-Up emocional; PROIBIDO plano distante, corpo inteiro ou costas. NUNCA classifique cena de cantor cantando como NARRATIVE_BROLL.',
         '   - INSTRUMENTAL_PERFORMANCE (ComfyUI LTX-2.3 Instrumental): cenas com músicos oficiais ou a banda executando seus instrumentos (EXCLUSIVAMENTE ComfyUI LTX-2.3 — PROIBIDO ABSOLUTO classificar cena de banda/músicos como NARRATIVE_BROLL ou enviar para Veo 3!). Inclui planos gerais da banda no palco, close-ups de mãos/instrumentos, viradas de bateria/guitarra/baixo/violão.',
-        '   - NARRATIVE_BROLL (Google Flow Veo 3 — B-ROLL PURO): EXCLUSIVAMENTE cenas cinematográficas narrativas, atmosféricas, paisagens, arquitetura, luz, natureza, objetos simbólicos ou detalhes do ambiente SEM o cantor cantando e SEM músicos da banda tocando (duração <= 8s). Em TODA cena NARRATIVE_BROLL: participants DEVE ser [] (PROIBIDO listar o cantor ou integrantes da banda), instruments DEVE ser [] (PROIBIDO listar instrumentos tocados pela banda) e referenceIds DEVE conter APENAS referências de cenário, perspectivas e elementos complementares/props (PROIBIDO incluir referências do cantor, da banda, dos músicos ou do microfone em uso).',
+        '   - NARRATIVE_BROLL (Google Flow Veo 3 — B-ROLL PURO): EXCLUSIVAMENTE cenas cinematográficas narrativas, ambientais, paisagens, arquitetura, luz natural, natureza, objetos simbólicos ou detalhes reais do ambiente SEM o cantor cantando e SEM músicos da banda tocando (duração <= 8s). Em TODA cena NARRATIVE_BROLL: participants DEVE ser [] (PROIBIDO listar o cantor ou integrantes da banda), instruments DEVE ser [] (PROIBIDO listar instrumentos tocados pela banda) e referenceIds DEVE conter APENAS referências de cenário, perspectivas e elementos complementares/props (PROIBIDO incluir referências do cantor, da banda, dos músicos ou do microfone em uso).',
         preAssignedCategories
-          ? '   - CATEGORIA_OBRIGATORIA: respeite a categoria pré-definida de cada segmento. Quando um segmento for NARRATIVE_BROLL (mesmo sobre um verso como contraplano poético enquanto o áudio master continua tocando), crie uma cena 100% B-roll atmosférico/narrativo SEM cantor e SEM banda.'
+          ? '   - CATEGORIA_OBRIGATORIA: respeite a categoria pré-definida de cada segmento. Quando um segmento for NARRATIVE_BROLL (mesmo sobre um verso como contraplano poético enquanto o áudio master continua tocando), crie uma cena 100% B-roll cinematográfico narrativo/ambiental realista SEM cantor e SEM banda.'
           : '',
         '3. VARIEDADE CINEMATOGRÁFICA REAL: NUNCA repita consecutivamente o mesmo enquadramento + ângulo + distância focal entre cenas vocais! Alterne Medium Shot, Medium Close-Up, Close-Up emocional, ângulos frontais e 3/4 esquerdo/direito, lentes (35mm, 50mm, 85mm, 100mm macro), movimentos suaves de câmera, deslocamentos naturais do cantor no espaço aprovado, cortes para músicos e B-roll narrativo acompanhando a progressão emocional (intimate → building → peak → reflective → resolution).',
         '4. CONTINUIDADE ESPACIAL RIGOROSA: mantenha cantor e músicos dentro do ambiente aprovado pela Bíblia Visual, respeitando suas posições na planta espacial. Não recrie o cenário a cada cena.',
@@ -896,6 +901,7 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
         PERMANENT_ARTIST_IDENTITY_CONTINUITY_DIRECTIVE,
         PERMANENT_LIPSYNC_FRAMING_DIRECTIVE,
         PERMANENT_INSTRUMENTAL_LTX25_DIRECTIVE,
+        PERMANENT_PHOTOREALISTIC_CLEAN_ATMOSPHERE_DIRECTIVE,
         '',
         'IMPORTANTE: NÃO invoque ferramentas, NÃO leia arquivos do disco e NÃO execute comandos. Todos os dados necessários já estão neste prompt — seja objetivo, cinematográfico e preciso e retorne EXCLUSIVAMENTE JSON válido no schema solicitado.',
       ]
@@ -1185,7 +1191,7 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
               : 'Close-Up emocional (ombros e rosto)'
           : category === 'INSTRUMENTAL_PERFORMANCE'
             ? 'Medium Shot focado no músico e mãos no instrumento'
-            : 'Plano atmosférico cinematográfico de ambiente e detalhes'
+            : 'Plano cinematográfico realista de ambiente, arquitetura e detalhes'
 
       const fallbackAngle =
         idx % 3 === 0 ? 'Frontal sutil (0°)' : idx % 3 === 1 ? '3/4 esquerda (+25°)' : '3/4 direita (-25°)'
@@ -1250,7 +1256,7 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
               ? 'Respiração natural, leve balanço orgânico de ombros e expressão vocal sincera'
               : category === 'INSTRUMENTAL_PERFORMANCE'
                 ? 'Movimentação rítmica natural de braços, punhos e dedos sobre o instrumento'
-                : 'Movimento atmosférico orgânico coerente com a cena'),
+                : 'Movimento natural e fisicamente plausível coerente com o ambiente real da cena'),
           260,
         ),
         emotionalExpression: clampStr(planned.emotionalExpression || 'Entrega emotiva contida e sincera', 200),
@@ -1329,16 +1335,16 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
         '',
         '=== REGRAS RÍGIDAS POR MOTOR ===',
         '1. flowPrompt (OBRIGATÓRIO em TODAS as cenas — frame inicial em inglês para Google Flow):',
-        '   - Descreva uma fotografia cinematográfica 35mm fotorrealista preservando rigorosamente a identidade física, figurino aprovado, cenário da Bíblia Visual, microfone e posição espacial.',
+        '   - Descreva uma fotografia cinematográfica 35mm fotorrealista natural preservando rigorosamente a identidade física, figurino aprovado, cenário da Bíblia Visual, microfone, posição espacial e ATMOSFERA LIMPA (sem floating particles, airborne dust, dust motes, sparkles, glowing embers, added haze, artificial fog ou exaggerated volumetric light beams — salvo fenômeno natural real previsto no conceito).',
         '   - CITE EXPLICITAMENTE os aliases reais em colchetes `[alias]` das referências vinculadas desta cena (ex.: `[cantor]`, `[cantor_character_sheet]`, `[microfone]`, `[cenario_persp_1]`, `[plano_geral_palco]`, `[banda]`), sem inventar aliases inexistentes e sem depender apenas do nome textual do artista.',
         '   - NÃO use negative prompt (proibido "negative prompt", "--no").',
         '   - Em VOCAL_PERFORMANCE: explicite Medium Close-Up (chest-up), Medium Shot (waist-up) ou Close-Up com rosto e boca claramente visíveis e microfone posicionado sem obstruir a boca.',
-        '   - Em NARRATIVE_BROLL: descreva EXCLUSIVAMENTE B-roll cinematográfico puro (arquitetura, paisagem, iluminação, natureza, objetos simbólicos ou narrativa visual) SEM mostrar o cantor cantando e SEM mostrar músicos da banda tocando instrumentos (esses pertencem exclusivamente ao ComfyUI LTX-2.3).',
+        '   - Em NARRATIVE_BROLL: descreva EXCLUSIVAMENTE B-roll live-action cinematográfico puro (arquitetura, paisagem, iluminação natural motivada, natureza, objetos simbólicos ou narrativa visual) com ar limpo e fotografia realista, SEM mostrar o cantor cantando e SEM mostrar músicos da banda tocando instrumentos (esses pertencem exclusivamente ao ComfyUI LTX-2.3).',
         '2. ltxPrompt (OBRIGATÓRIO em VOCAL_PERFORMANCE e INSTRUMENTAL_PERFORMANCE; OBRIGATORIAMENTE string vazia "" em NARRATIVE_BROLL):',
-        '   - Parágrafo cinematográfico detalhado em INGLÊS cobrindo os 7 eixos: (1) cenário real da Bíblia Visual, (2) figurino aprovado, (3) iluminação naturalista com temperaturas de cor, (4) expressão vocal/respiração/boca clara em VOCAL_PERFORMANCE OU biomecânica detalhada de mãos/dedos/braços/punhos/interação física com o instrumento + boca naturalmente fechada em INSTRUMENTAL_PERFORMANCE, (5) movimento corporal orgânico, (6) câmera estável e lente segura sem crash zoom/orbit/whip pan, (7) preservação fiel do rosto, barba, cabelo e tatuagens sem espelhamento.',
+        '   - Parágrafo cinematográfico detalhado em INGLÊS cobrindo os 7 eixos: (1) cenário real da Bíblia Visual, (2) figurino aprovado, (3) iluminação naturalista com temperaturas de cor e atmosfera limpa, (4) expressão vocal/respiração/boca clara em VOCAL_PERFORMANCE OU biomecânica detalhada de mãos/dedos/braços/punhos/interação física com o instrumento + boca naturalmente fechada em INSTRUMENTAL_PERFORMANCE, (5) movimento corporal orgânico, (6) câmera estável e lente segura sem crash zoom/orbit/whip pan, (7) preservação fiel do rosto, barba, cabelo e tatuagens sem espelhamento.',
         '   - PROIBIDO colchetes [tag] e PROIBIDO transcrever trechos da letra da música dentro do ltxPrompt.',
         '3. veoPrompt (OBRIGATÓRIO em NARRATIVE_BROLL; OBRIGATORIAMENTE string vazia "" em VOCAL_PERFORMANCE e INSTRUMENTAL_PERFORMANCE):',
-        '   - Prompt cinematográfico narrativo/atmosférico em INGLÊS com ações visuais claras, atmosfera emocional ligada à mensagem da música e continuidade com o ambiente da produção. PROIBIDO ABSOLUTO mostrar o cantor cantando, microfone vocal em uso ou músicos da banda tocando instrumentos.',
+        '   - Prompt live-action cinematográfico realista em INGLÊS com ações visuais fisicamente plausíveis, atmosfera limpa e clara, iluminação consistente e continuidade com o ambiente da produção. PROIBIDO ABSOLUTO introduzir partículas flutuantes artificiais, poeira suspensa decorativa, brasas/faíscas soltas, névoa/fumaça artificial ou raios volumétricos exagerados (preservar apenas fenômenos naturais reais previstos na cena). PROIBIDO ABSOLUTO mostrar o cantor cantando, microfone vocal em uso ou músicos da banda tocando instrumentos.',
         '4. qcCriteria: 3 a 5 critérios objetivos em português específicos desta cena para aprovação visual posterior.',
         '',
         `=== CENAS DO LOTE ${b + 1}/${totalBatches} ===`,
@@ -1429,9 +1435,27 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
         if (sid) bySceneId.set(sid, p)
       })
 
+      const storyboardRealismContext = [
+        ctx.approvedConcept.title,
+        ctx.approvedConcept.artisticConcept,
+        ctx.approvedConcept.summaryScript,
+        ctx.visualBible.visualConceptSummary,
+        ctx.visualBible.geographyAndFloorPlan,
+        ctx.visualBible.lightingDirection,
+      ]
+        .filter(Boolean)
+        .join(' | ')
+
       for (const sc of slice) {
         const res = bySceneId.get(sc.sceneId)
-        sc.flowPrompt = withoutLtxLiteralLyric(String(res?.flowPrompt ?? ''), sc.lyricExcerpt).trim()
+        const rawFlow = withoutLtxLiteralLyric(String(res?.flowPrompt ?? ''), sc.lyricExcerpt).trim()
+        const sceneContext = `${storyboardRealismContext} | ${sc.lighting} | ${sc.editorialJustification}`
+        sc.flowPrompt = rawFlow
+          ? applyGlobalImageRealismPolicy({
+              prompt: rawFlow,
+              artisticContext: sceneContext,
+            }).prompt
+          : ''
         const rawLtxPrompt =
           sc.category === 'NARRATIVE_BROLL'
             ? ''
@@ -1441,19 +1465,25 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
         } else {
           sc.ltxPrompt = ''
         }
-        sc.veoPrompt =
+        const rawVeo =
           sc.category === 'NARRATIVE_BROLL'
             ? withoutLtxLiteralLyric(String(res?.veoPrompt ?? ''), sc.lyricExcerpt).trim()
             : ''
+        sc.veoPrompt = rawVeo
+          ? applyGlobalVeo3RealismPolicy({
+              prompt: rawVeo,
+              artisticContext: sceneContext,
+            }).prompt
+          : ''
         sc.qcCriteria = Array.isArray(res?.qcCriteria)
           ? res.qcCriteria.map((c) => String(c).trim()).filter(Boolean)
           : [
-              'Preservar continuidade espacial, iluminação e paleta da Bíblia Visual aprovada',
+              'Preservar continuidade espacial, iluminação naturalista, atmosfera limpa (sem partículas ou raios artificiais) e paleta da Bíblia Visual aprovada',
               sc.category === 'VOCAL_PERFORMANCE'
                 ? 'Rosto, boca e marcas físicas permanentes 100% visíveis e fiéis para LipSync'
                 : sc.category === 'INSTRUMENTAL_PERFORMANCE'
                   ? 'Anatomia natural de mãos, dedos e interação física realista com o instrumento oficial'
-                  : 'Movimento atmosférico fluido e coerência narrativa com a mensagem da música',
+                  : 'Movimento live-action fisicamente plausível, ar limpo e coerência narrativa com a mensagem da música',
             ]
       }
       completedPromptBatches += 1
@@ -1541,16 +1571,34 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
         const repairedList = Array.isArray(repairedRaw.prompts)
           ? (repairedRaw.prompts as Array<Record<string, unknown>>)
           : []
+        const repairRealismContext = [
+          ctx.approvedConcept.title,
+          ctx.approvedConcept.artisticConcept,
+          ctx.visualBible.visualConceptSummary,
+          ctx.visualBible.geographyAndFloorPlan,
+          ctx.visualBible.lightingDirection,
+        ]
+          .filter(Boolean)
+          .join(' | ')
         for (const item of repairedList) {
           const target = draftScenes.find((s) => s.sceneId === String(item.sceneId ?? '').trim())
           if (!target) continue
+          const targetCtx = `${repairRealismContext} | ${target.lighting} | ${target.editorialJustification}`
           if (typeof item.flowPrompt === 'string' && item.flowPrompt.trim()) {
-            target.flowPrompt = withoutLtxLiteralLyric(item.flowPrompt, target.lyricExcerpt).trim()
+            const rawRepairedFlow = withoutLtxLiteralLyric(item.flowPrompt, target.lyricExcerpt).trim()
+            target.flowPrompt = applyGlobalImageRealismPolicy({
+              prompt: rawRepairedFlow,
+              artisticContext: targetCtx,
+            }).prompt
           }
           if (target.category === 'NARRATIVE_BROLL') {
             target.ltxPrompt = ''
             if (typeof item.veoPrompt === 'string' && item.veoPrompt.trim()) {
-              target.veoPrompt = withoutLtxLiteralLyric(item.veoPrompt, target.lyricExcerpt).trim()
+              const rawRepairedVeo = withoutLtxLiteralLyric(item.veoPrompt, target.lyricExcerpt).trim()
+              target.veoPrompt = applyGlobalVeo3RealismPolicy({
+                prompt: rawRepairedVeo,
+                artisticContext: targetCtx,
+              }).prompt
             }
           } else {
             target.veoPrompt = ''

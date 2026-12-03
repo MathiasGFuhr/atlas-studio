@@ -18,8 +18,11 @@ import {
   RUNPOD_SELECTION_STRATEGIES,
   RUNPOD_SELECTION_STRATEGY_LABELS,
   clampRunpodMaxUsdPerHour,
+  deriveRunpodMultiGpuPanelSummary,
   type GpuValidationStatus,
+  type RunpodActiveGpuEnvironment,
   type RunpodGpuSelectionLiveState,
+  type RunpodMultiGpuPanelSummary,
   type RunpodPreparationPhase,
   type RunpodSelectionStrategy,
 } from '@shared/runpodGpuSelection'
@@ -122,8 +125,22 @@ function formatEta(seconds: number | null): string {
   return mins > 0 ? `${mins}m ${secs}s` : `${secs}s`
 }
 
+function formatEnvStorageLabel(env: RunpodActiveGpuEnvironment): string {
+  if (env.storageMode === 'network_volume') {
+    return env.storageName ? `Storage (${env.storageName})` : 'Storage existente'
+  }
+  if (env.storageMode === 'reuse_active_pod') {
+    return env.storageName ? `Pod Atlas (${env.storageName})` : 'Pod Atlas reutilizado'
+  }
+  if (env.storageMode === 'ephemeral_other_dc') {
+    return 'Ambiente temporário'
+  }
+  return 'Aguardando ambiente'
+}
+
 export interface RunpodGpuSelectionPanelProps {
   mode: 'settings' | 'production' | 'compact'
+  runId?: string
   workflowPreset?: LtxPresetRuntimeId
   maxUsdPerHourValue?: string
   onMaxUsdPerHourChange?: (next: string) => void
@@ -136,6 +153,7 @@ export interface RunpodGpuSelectionPanelProps {
 
 export function RunpodGpuSelectionPanel({
   mode,
+  runId,
   workflowPreset,
   maxUsdPerHourValue,
   onMaxUsdPerHourChange,
@@ -208,13 +226,35 @@ export function RunpodGpuSelectionPanel({
     }
   }, [api, effectiveMaxUsd, effectivePreset, effectiveStorageName, effectiveStrategy, effectiveUseStorage])
 
-  const phase: RunpodPreparationPhase = liveState?.preparationPhase ?? 'idle'
-  const phaseMeta = PHASE_META[phase] ?? PHASE_META.idle
-  const gpu = liveState?.selectedGpu ?? null
-  const dl = liveState?.downloadProgress ?? null
-  const isBusyActive = liveState?.source === 'active_execution' && phase !== 'idle' && phase !== 'error'
+  const summary = deriveRunpodMultiGpuPanelSummary(liveState, mode === 'production' ? runId : null)
+  const phase: RunpodPreparationPhase = summary.effectivePhase
+  const phaseMeta =
+    summary.focusedEnv?.recovering || (!runId && summary.anyRecovering && phase === 'evaluating_catalog')
+      ? {
+          label: 'Recuperação automática',
+          badgeClass: 'border-amber-500/40 bg-amber-500/15 text-amber-300',
+          pulse: true,
+        }
+      : (PHASE_META[phase] ?? PHASE_META.idle)
+  const gpu = summary.focusedEnv?.gpuId
+    ? {
+        gpuId: summary.focusedEnv.gpuId,
+        displayName: summary.focusedEnv.gpuDisplayName ?? summary.focusedEnv.gpuId,
+        vramGb: summary.focusedEnv.vramGb,
+        architecture: summary.focusedEnv.architecture,
+        validationStatus: summary.focusedEnv.validationStatus,
+        podId: summary.focusedEnv.podId,
+        podName: summary.focusedEnv.podName,
+      }
+    : (liveState?.selectedGpu ?? null)
+  const dl = summary.focusedEnv?.downloadProgress ?? liveState?.downloadProgress ?? null
+  const isBusyActive =
+    (summary.activeEnvironments.length > 0 || liveState?.source === 'active_execution') &&
+    phase !== 'idle' &&
+    phase !== 'error'
 
   if (mode === 'compact') {
+    const hasMulti = summary.activeEnvironments.length > 0
     return (
       <section
         data-testid="runpod-gpu-selection-compact"
@@ -230,7 +270,9 @@ export function RunpodGpuSelectionPanel({
             className="flex min-w-0 flex-1 flex-wrap items-center gap-2 text-left text-xs"
           >
             <Cpu className="h-3.5 w-3.5 shrink-0 text-accent" />
-            <span className="font-semibold text-text">GPU RunPod</span>
+            <span className="font-semibold text-text">
+              {hasMulti ? `GPUs RunPod (${summary.activeGpuCount} ativa${summary.activeGpuCount === 1 ? '' : 's'})` : 'GPU RunPod'}
+            </span>
             <span
               className={cn(
                 'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold',
@@ -240,12 +282,14 @@ export function RunpodGpuSelectionPanel({
               {phaseMeta.pulse ? <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-current" /> : null}
               {phaseMeta.label}
             </span>
-            <span className="text-[11px] text-muted">
-              {gpu
-                ? `${gpu.displayName}${gpu.vramGb ? ` (${gpu.vramGb} GB)` : ''} · ${liveState?.dataCenterId ?? 'auto'} · ${liveState?.realHourlyPriceUsd != null ? `US$ ${liveState.realHourlyPriceUsd.toFixed(2)}/h` : 'preço n/d'}`
-                : `Teto ≤ US$ ${effectiveMaxUsd.toFixed(2)}/h · Storage ${effectiveStorageName}`}
+            <span className="text-[11px] text-muted tabular-nums">
+              {hasMulti
+                ? `Agregado US$ ${summary.aggregateHourlyCostUsd.toFixed(2)}/h · ${summary.totalRenderingScenes} renderizando · ${summary.totalQueuedScenes} na fila · teto US$ ${effectiveMaxUsd.toFixed(2)}/h/Pod`
+                : gpu
+                  ? `${gpu.displayName}${gpu.vramGb ? ` (${gpu.vramGb} GB)` : ''} · ${liveState?.dataCenterId ?? 'auto'} · ${liveState?.realHourlyPriceUsd != null ? `US$ ${liveState.realHourlyPriceUsd.toFixed(2)}/h` : 'preço n/d'}`
+                  : `Teto ≤ US$ ${effectiveMaxUsd.toFixed(2)}/h por Pod · Storage ${effectiveStorageName}`}
             </span>
-            {dl && dl.active ? (
+            {dl && dl.active && summary.activeEnvironments.length <= 1 ? (
               <span className="rounded-full border border-cyan-500/40 bg-cyan-500/15 px-2 py-0.5 text-[10px] font-semibold text-cyan-300 tabular-nums">
                 Download {dl.percent}% ({formatGib(dl.downloadedBytes)} / {formatGib(dl.totalBytes)})
               </span>
@@ -268,11 +312,23 @@ export function RunpodGpuSelectionPanel({
           </Button>
         </div>
 
+        {hasMulti && !compactOpen ? (
+          <div className="mt-2.5 border-t border-border-soft pt-2.5">
+            <ActiveRunpodEnvironmentsList
+              summary={summary}
+              effectiveMaxUsd={effectiveMaxUsd}
+              compact
+            />
+          </div>
+        ) : null}
+
         {compactOpen ? (
           <div className="mt-3 border-t border-border-soft pt-3">
             <RunpodGpuSelectionBody
               mode="production"
+              runId={runId}
               liveState={liveState}
+              summary={summary}
               effectiveMaxUsd={effectiveMaxUsd}
               effectiveStrategy={effectiveStrategy}
               effectiveUseStorage={effectiveUseStorage}
@@ -305,7 +361,7 @@ export function RunpodGpuSelectionPanel({
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <p className="text-xs font-semibold text-text">
-                Seleção Inteligente de GPU RunPod (sem lista fixa)
+                Seleção Inteligente de GPU RunPod (Multi-GPU por produção)
               </p>
               <span
                 className={cn(
@@ -316,9 +372,14 @@ export function RunpodGpuSelectionPanel({
                 {phaseMeta.pulse ? <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-current" /> : null}
                 {phaseMeta.label}
               </span>
+              {summary.activeGpuCount > 0 ? (
+                <span className="rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300 tabular-nums">
+                  {summary.activeGpuCount} ativa{summary.activeGpuCount === 1 ? '' : 's'} · US$ {summary.aggregateHourlyCostUsd.toFixed(2)}/h
+                </span>
+              ) : null}
             </div>
             <p className="text-[11px] text-muted-2">
-              Prioridades automáticas: 1) Pod Atlas ativo · 2) Datacenter do Storage compatível · 3) Melhor GPU em outro datacenter (≤ US$ {RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR.toFixed(2)}/h).
+              Cada produção utiliza sua própria GPU (≤ US$ {RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR.toFixed(2)}/h por Pod) · Prioridades: 1) Pod Atlas livre · 2) Storage compatível · 3) Outro datacenter.
             </p>
           </div>
         </div>
@@ -378,7 +439,9 @@ export function RunpodGpuSelectionPanel({
 
       <RunpodGpuSelectionBody
         mode={mode}
+        runId={runId}
         liveState={liveState}
+        summary={summary}
         effectiveMaxUsd={effectiveMaxUsd}
         effectiveStrategy={effectiveStrategy}
         effectiveUseStorage={effectiveUseStorage}
@@ -392,9 +455,139 @@ export function RunpodGpuSelectionPanel({
   )
 }
 
+function ActiveRunpodEnvironmentsList({
+  summary,
+  effectiveMaxUsd,
+  focusRunId,
+  compact = false,
+}: {
+  summary: RunpodMultiGpuPanelSummary
+  effectiveMaxUsd: number
+  focusRunId?: string
+  compact?: boolean
+}) {
+  if (summary.activeEnvironments.length === 0) return null
+
+  return (
+    <div
+      data-testid="runpod-active-environments-list"
+      className={cn('space-y-2', !compact && 'rounded-lg border border-border/70 bg-bg/35 p-2.5')}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <span className="inline-flex items-center gap-1.5 font-semibold text-text">
+          <Cpu className="h-3.5 w-3.5 text-accent" />
+          GPUs ativas ({summary.activeGpuCount})
+        </span>
+        <span className="tabular-nums text-[11px] text-muted">
+          Custo horário agregado:{' '}
+          <strong className="font-semibold text-text">
+            US$ {summary.aggregateHourlyCostUsd.toFixed(2)}/h
+          </strong>
+          <span className="text-muted-2"> · teto individual ≤ US$ {effectiveMaxUsd.toFixed(2)}/h por Pod</span>
+        </span>
+      </div>
+
+      <div className="space-y-1.5">
+        {summary.activeEnvironments.map((env) => {
+          const isCurrentRun = Boolean(focusRunId && env.runId === focusRunId)
+          const envPhase = env.recovering && env.preparationPhase === 'error' ? 'evaluating_catalog' : env.preparationPhase
+          const envPhaseMeta = env.recovering
+            ? {
+                label: 'Recuperação automática',
+                badgeClass: 'border-amber-500/40 bg-amber-500/15 text-amber-300',
+                pulse: true,
+              }
+            : (PHASE_META[envPhase] ?? PHASE_META.idle)
+          const envDl = env.downloadProgress
+
+          return (
+            <div
+              key={env.runId}
+              data-testid={`runpod-env-row-${env.runId}`}
+              className={cn(
+                'rounded-lg border border-border/60 bg-bg/45 px-2.5 py-2 space-y-1.5',
+                isCurrentRun && 'border-accent/50 bg-accent/5',
+              )}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                  <span className="truncate font-semibold text-text" title={env.projectName}>
+                    {env.projectName}
+                  </span>
+                  {isCurrentRun ? (
+                    <span className="rounded-full border border-accent/40 bg-accent/15 px-1.5 py-0.5 text-[9px] font-semibold text-accent">
+                      Esta produção
+                    </span>
+                  ) : null}
+                  <span
+                    className={cn(
+                      'inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[9px] font-semibold',
+                      envPhaseMeta.badgeClass,
+                    )}
+                  >
+                    {envPhaseMeta.pulse ? <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-current" /> : null}
+                    {envPhaseMeta.label}
+                  </span>
+                </div>
+                <span className="shrink-0 font-semibold text-text tabular-nums">
+                  {env.hourlyPriceUsd != null ? `US$ ${env.hourlyPriceUsd.toFixed(2)}/h` : 'Preço pendente'}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-muted tabular-nums">
+                <span className="font-medium text-text">
+                  {env.gpuDisplayName ?? env.gpuId ?? 'Selecionando GPU…'}
+                  {env.vramGb != null ? ` (${env.vramGb} GB)` : ''}
+                </span>
+                <span>DC: {env.dataCenterId ?? 'Auto'}</span>
+                <span>{formatEnvStorageLabel(env)}</span>
+                <span className="text-emerald-300">Renderizando: {env.renderingScenesCount}</span>
+                <span>Na fila: {env.queuedScenesCount}</span>
+                {env.totalScenesCount > 0 ? (
+                  <span className="text-muted-2">
+                    Concluídas: {env.completedScenesCount}/{env.totalScenesCount}
+                  </span>
+                ) : null}
+              </div>
+
+              {envDl && envDl.active ? (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2 text-[10px] text-cyan-300 tabular-nums">
+                    <span>
+                      Download {envDl.completedFiles}/{envDl.totalFiles} · {formatGib(envDl.downloadedBytes)} / {formatGib(envDl.totalBytes)} ({envDl.percent}%)
+                    </span>
+                    <span>
+                      {formatSpeed(envDl.speedBytesPerSec)} · ETA {formatEta(envDl.etaSeconds)}
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-bg/80">
+                    <div
+                      className="h-full rounded-full bg-accent transition-all duration-300"
+                      style={{ width: `${Math.max(0, Math.min(100, envDl.percent))}%` }}
+                    />
+                  </div>
+                </div>
+              ) : null}
+
+              {env.recovering || env.preparationPhase === 'waiting_gpu_availability' ? (
+                <p className="text-[10px] text-amber-300">
+                  {env.preparationMessage}
+                  {env.waitingRetryAttempt > 0 ? ` (tentativa #${env.waitingRetryAttempt})` : ''}
+                </p>
+              ) : null}
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
 function RunpodGpuSelectionBody({
   mode,
+  runId,
   liveState,
+  summary,
   effectiveMaxUsd,
   effectiveStrategy,
   effectiveUseStorage,
@@ -405,7 +598,9 @@ function RunpodGpuSelectionBody({
   onToggleDetails,
 }: {
   mode: 'settings' | 'production'
+  runId?: string
   liveState: RunpodGpuSelectionLiveState | null
+  summary: RunpodMultiGpuPanelSummary
   effectiveMaxUsd: number
   effectiveStrategy: RunpodSelectionStrategy
   effectiveUseStorage: boolean
@@ -415,22 +610,46 @@ function RunpodGpuSelectionBody({
   expandedDetails: boolean
   onToggleDetails: () => void
 }) {
-  const gpu = liveState?.selectedGpu ?? null
-  const dl = liveState?.downloadProgress ?? null
+  const focused = summary.focusedEnv
+  const gpu = focused?.gpuId
+    ? {
+        gpuId: focused.gpuId,
+        displayName: focused.gpuDisplayName ?? focused.gpuId,
+        vramGb: focused.vramGb,
+        architecture: focused.architecture,
+        validationStatus: focused.validationStatus,
+        podId: focused.podId,
+        podName: focused.podName,
+      }
+    : (liveState?.selectedGpu ?? null)
+  const dl = focused?.downloadProgress ?? liveState?.downloadProgress ?? null
+  const displayDataCenter = focused?.dataCenterId ?? liveState?.dataCenterId ?? null
+  const displayStorageMode = focused?.storageMode ?? liveState?.storageMode ?? 'none'
+  const displayStorageSummary = focused?.storageSummary ?? liveState?.storageSummary ?? null
+  const displayPriceUsd = focused?.hourlyPriceUsd ?? liveState?.realHourlyPriceUsd ?? null
+  const displayPriceConfirmed = focused ? focused.priceConfirmed : Boolean(liveState?.priceConfirmed)
+  const displayPrepMessage = focused?.preparationMessage || liveState?.preparationMessage || null
   const minVramGb = effectivePreset === 'ltx-2.3' ? 24 : 32
   const validationMeta = gpu ? validationStatusLabel(gpu.validationStatus) : null
 
   return (
     <div className="space-y-3">
-      {/* Grade dos 10 campos obrigatórios */}
+      {/* Visão consolidada Multi-GPU ativa (todas as produções simultâneas + custo horário agregado) */}
+      <ActiveRunpodEnvironmentsList
+        summary={summary}
+        effectiveMaxUsd={effectiveMaxUsd}
+        focusRunId={runId}
+      />
+
+      {/* Grade dos campos técnicos e financeiros */}
       <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-lg border border-border/70 bg-bg/40 p-2.5">
-          <p className="text-[10px] font-medium uppercase tracking-wide text-muted">Preço máximo / hora</p>
+          <p className="text-[10px] font-medium uppercase tracking-wide text-muted">Preço máximo / Pod</p>
           <p className="mt-1 text-xs font-semibold text-text tabular-nums">
             US$ {effectiveMaxUsd.toFixed(2)}/h
           </p>
           <p className="mt-0.5 text-[10px] text-muted-2">
-            Teto absoluto: US$ {RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR.toFixed(2)}/h
+            Teto individual: US$ {RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR.toFixed(2)}/h por Pod
           </p>
         </div>
 
@@ -449,11 +668,11 @@ function RunpodGpuSelectionBody({
             <HardDrive className="h-3 w-3" />
             Storage preferencial
           </p>
-          <p className="mt-1 text-xs font-semibold text-text truncate" title={liveState?.storageSummary ?? effectiveStorageName}>
-            {effectiveUseStorage ? effectiveStorageName : 'Desativado (disco temporário)'}
+          <p className="mt-1 text-xs font-semibold text-text truncate" title={displayStorageSummary ?? effectiveStorageName}>
+            {effectiveUseStorage ? (focused?.storageName ?? effectiveStorageName) : 'Desativado (disco temporário)'}
           </p>
           <p className="mt-0.5 text-[10px] text-muted-2 leading-snug">
-            {liveState?.storageSummary ?? 'Protegido: jamais usa AtlasStudio-LTX25 sem autorização.'}
+            {displayStorageSummary ?? 'Protegido: jamais usa AtlasStudio-LTX25 sem autorização.'}
           </p>
         </div>
 
@@ -464,7 +683,7 @@ function RunpodGpuSelectionBody({
           </p>
           <p className="mt-1 text-xs font-semibold text-text">{phaseMeta.label}</p>
           <p className="mt-0.5 text-[10px] text-muted-2 leading-snug">
-            {liveState?.preparationMessage ?? 'Clique em "Consultar GPUs disponíveis" para verificar o catálogo real.'}
+            {displayPrepMessage ?? 'Clique em "Consultar GPUs disponíveis" para verificar o catálogo real.'}
           </p>
         </div>
 
@@ -493,14 +712,14 @@ function RunpodGpuSelectionBody({
             Datacenter
           </p>
           <p className="mt-1 text-xs font-semibold text-text">
-            {liveState?.dataCenterId ?? (gpu ? 'Automático RunPod' : '—')}
+            {displayDataCenter ?? (gpu ? 'Automático RunPod' : '—')}
           </p>
           <p className="mt-0.5 text-[10px] text-muted-2">
-            {liveState?.storageMode === 'reuse_active_pod'
+            {displayStorageMode === 'reuse_active_pod'
               ? 'Pod Atlas já ativo'
-              : liveState?.storageMode === 'network_volume'
+              : displayStorageMode === 'network_volume'
                 ? 'Datacenter do storage'
-                : liveState?.storageMode === 'ephemeral_other_dc'
+                : displayStorageMode === 'ephemeral_other_dc'
                   ? 'Outro datacenter (disco temporário)'
                   : 'Sem restrição fixa de datacenter'}
           </p>
@@ -519,12 +738,12 @@ function RunpodGpuSelectionBody({
         <div className="rounded-lg border border-border/70 bg-bg/40 p-2.5">
           <p className="text-[10px] font-medium uppercase tracking-wide text-muted">Preço real / hora</p>
           <p className="mt-1 text-xs font-semibold text-text tabular-nums">
-            {liveState?.realHourlyPriceUsd != null
-              ? `US$ ${liveState.realHourlyPriceUsd.toFixed(2)}/h`
+            {displayPriceUsd != null
+              ? `US$ ${displayPriceUsd.toFixed(2)}/h`
               : 'Não confirmado'}
           </p>
           <p className="mt-0.5 text-[10px] text-muted-2">
-            {liveState?.priceConfirmed
+            {displayPriceConfirmed
               ? 'Confirmado via API RunPod'
               : 'Nunca contrata sem confirmação'}
           </p>
@@ -664,22 +883,33 @@ function RunpodGpuSelectionBody({
         ) : null}
       </div>
 
-      {liveState?.waitingRetryAttempt && liveState.waitingRetryAttempt > 0 && liveState.preparationPhase === 'waiting_gpu_availability' ? (
+      {(focused?.waitingRetryAttempt ?? liveState?.waitingRetryAttempt ?? 0) > 0 &&
+      summary.effectivePhase === 'waiting_gpu_availability' ? (
         <p className="text-[11px] text-amber-300">
-          Espera automática ativa (tentativa #{liveState.waitingRetryAttempt})
-          {liveState.nextRetryAtIso ? ` · próxima consulta prevista às ${new Date(liveState.nextRetryAtIso).toLocaleTimeString()}` : ''}.
+          Espera automática ativa (tentativa #{focused?.waitingRetryAttempt ?? liveState?.waitingRetryAttempt})
+          {(focused?.nextRetryAtIso ?? liveState?.nextRetryAtIso)
+            ? ` · próxima consulta prevista às ${new Date((focused?.nextRetryAtIso ?? liveState?.nextRetryAtIso)!).toLocaleTimeString()}`
+            : ''}.
         </p>
       ) : null}
 
-      {liveState?.error ? (
+      {focused?.recovering ? (
+        <p className="text-[11px] text-amber-300">
+          Recuperação automática em andamento — nenhuma intervenção manual necessária: {focused.preparationMessage}
+        </p>
+      ) : null}
+
+      {summary.shouldShowErrorAlert && summary.effectiveError ? (
         <p className="text-[11px] text-rose-300" role="alert">
-          {liveState.error}
+          {summary.effectiveError}
         </p>
       ) : null}
 
-      {mode === 'production' && liveState?.activeProjectName ? (
+      {mode === 'production' && (focused?.projectName ?? liveState?.activeProjectName) ? (
         <p className="text-[10px] text-muted-2">
-          Sessão vinculada à produção: <span className="font-medium text-text">{liveState.activeProjectName}</span>
+          Sessão vinculada à produção:{' '}
+          <span className="font-medium text-text">{focused?.projectName ?? liveState?.activeProjectName}</span>
+          {focused?.podId ? <span className="ml-1.5 font-mono text-muted-2">({focused.podId})</span> : null}
         </p>
       ) : null}
     </div>

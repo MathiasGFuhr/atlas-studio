@@ -174,13 +174,23 @@ export function normalizeLtxVersion(raw: string | null | undefined): LtxSupporte
   return resolveProductionLtxPreset(raw)
 }
 
+function classifyInstrumentText(text: string): LtxPerformanceMode | null {
+  const low = text.toLowerCase()
+  if (/viol[aã]o|acoustic\s+guitar|nylon\s+guitar|steel\s+string/i.test(low)) return 'acoustic_guitar'
+  if (/guitarr|electric\s+guitar|telecaster|stratocaster|les\s+paul/i.test(low)) return 'electric_guitar'
+  if (/bater|drum|snare|hi-hat|cymbal|kick\s+drum|caixa/i.test(low)) return 'drums'
+  if (/baix|bass\s*guitar|contrabaix/i.test(low)) return 'bass'
+  if (/violino|violin|fiddle/i.test(low)) return 'violin'
+  return null
+}
+
 export function inferInstrumentLtxMode(instruments: string[] | null | undefined): LtxPerformanceMode {
-  const joined = (instruments ?? []).join(' ').toLowerCase()
-  if (/bater|drum|snare|hi-hat|cymbal|kick\s+drum|caixa/i.test(joined)) return 'drums'
-  if (/viol[aã]o|acoustic\s+guitar|nylon\s+guitar|steel\s+string/i.test(joined)) return 'acoustic_guitar'
-  if (/guitarr|electric\s+guitar|telecaster|stratocaster|les\s+paul/i.test(joined)) return 'electric_guitar'
-  if (/baix|bass\s*guitar|contrabaix/i.test(joined)) return 'bass'
-  if (/violino|violin|fiddle/i.test(joined)) return 'violin'
+  const list = (instruments ?? []).map((i) => String(i ?? '').trim()).filter(Boolean)
+  // Prioriza o instrumento principal (primeiro da cena, ex.: violão em primeiro plano com bateria ao fundo)
+  for (const item of list) {
+    const matched = classifyInstrumentText(item)
+    if (matched) return matched
+  }
   return 'other_instrument'
 }
 

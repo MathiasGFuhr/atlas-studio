@@ -133,7 +133,13 @@ export interface ProgressiveAssemblySummary {
   placeholderClipsCount: number
   musicalCutsCount: number
   hyperFramesSlotsCount: number
-  /** True apenas quando não há placeholders, frames provisórios, vídeos provisórios pendentes de QC nem cenas reprovadas. */
+  /** Quantidade de lacunas visuais involuntárias (> 80 ms) detectadas na timeline. */
+  uncoveredGapCount?: number
+  /** Duração acumulada (s) das lacunas visuais descobertas. */
+  totalGapSec?: number
+  /** Intervalos descobertos detectados na timeline visual. */
+  gapRanges?: Array<{ start: number; end: number }>
+  /** True apenas quando não há placeholders, frames provisórios, vídeos provisórios pendentes de QC, cenas reprovadas nem lacunas visuais. */
   readyForFinalExport: boolean
   exportBlockReasons: string[]
 }
@@ -441,6 +447,52 @@ export function summarizeProgressiveTimeline(timeline: EditorTimeline): Progress
     exportBlockReasons.push(`${needsCorrectionCount} cena(s) reprovada(s) pelo QC necessitando correção`)
   }
 
+  // Detecção de lacunas visuais involuntárias (> 80 ms) entre clipes ou em relação ao fim planejado dos slots
+  const visibleVideoTrackIds = new Set(
+    timeline.tracks.filter((t) => t.kind === 'video' && !t.hidden).map((t) => t.id),
+  )
+  const visualClips = timeline.clips
+    .filter((c) => visibleVideoTrackIds.has(c.trackId) && c.role === 'media' && !isPlaceholderAssetId(c.assetId))
+    .map((c) => ({
+      start: Math.max(0, round3(c.start)),
+      end: round3(Math.max(0, c.start) + Math.max(0, c.outPoint - c.inPoint)),
+      plannedEnd: c.aiSlot?.plannedEndSec != null ? round3(c.aiSlot.plannedEndSec) : null,
+    }))
+    .filter((iv) => iv.end > iv.start)
+    .sort((a, b) => a.start - b.start || a.end - b.end)
+
+  const mergedIntervals: Array<{ start: number; end: number }> = []
+  let maxPlannedEnd = 0
+  for (const iv of visualClips) {
+    if (iv.plannedEnd != null && iv.plannedEnd > maxPlannedEnd) maxPlannedEnd = iv.plannedEnd
+    const prev = mergedIntervals[mergedIntervals.length - 1]
+    if (!prev || iv.start > prev.end + 0.08) {
+      mergedIntervals.push({ start: iv.start, end: iv.end })
+    } else {
+      prev.end = Math.max(prev.end, iv.end)
+    }
+  }
+  const gapRanges: Array<{ start: number; end: number }> = []
+  if (mergedIntervals.length > 0) {
+    for (let i = 0; i < mergedIntervals.length - 1; i += 1) {
+      const a = mergedIntervals[i]!
+      const b = mergedIntervals[i + 1]!
+      if (b.start - a.end > 0.08) {
+        gapRanges.push({ start: round3(a.end), end: round3(b.start) })
+      }
+    }
+    const lastEnd = mergedIntervals[mergedIntervals.length - 1]!.end
+    if (maxPlannedEnd - lastEnd > 0.08) {
+      gapRanges.push({ start: round3(lastEnd), end: round3(maxPlannedEnd) })
+    }
+  }
+  const totalGapSec = round3(gapRanges.reduce((acc, g) => acc + Math.max(0, g.end - g.start), 0))
+  if (gapRanges.length > 0) {
+    exportBlockReasons.push(
+      `${gapRanges.length} lacuna(s) visual(is) involuntária(s) na timeline (${totalGapSec.toFixed(2)} s sem cobertura)`,
+    )
+  }
+
   return {
     totalPlannedScenes: byScene.size,
     awaitingGenerationCount,
@@ -454,8 +506,218 @@ export function summarizeProgressiveTimeline(timeline: EditorTimeline): Progress
     placeholderClipsCount,
     musicalCutsCount: timeline.musicalCuts?.length ?? 0,
     hyperFramesSlotsCount: timeline.hyperFramesSlots?.length ?? 0,
+    uncoveredGapCount: gapRanges.length,
+    totalGapSec,
+    gapRanges,
     readyForFinalExport: byScene.size > 0 && exportBlockReasons.length === 0,
     exportBlockReasons,
+  }
+}
+
+export interface TimelineGapRepairDetail {
+  gapStartSec: number
+  gapEndSec: number
+  gapDurationSec: number
+  strategy: 'extend_prev_clip_headroom' | 'pull_next_clip_preroll' | 'broll_hold_bridge'
+  affectedSceneNumber: number | null
+  affectedSceneId: string | null
+}
+
+/**
+ * Detecta e corrige automaticamente lacunas visuais involuntárias (> 50 ms) na timeline progressiva (Seção 10):
+ * - Preserva integralmente todos os clipes editados ou travados manualmente (`isClipManuallyEdited`).
+ * - Estratégia 1 (`extend_prev_clip_headroom`): estende `outPoint` do clipe anterior se houver sobra real na fonte.
+ * - Estratégia 2 (`pull_next_clip_preroll`): antecipa `start` e reduz `inPoint` na MESMA medida no clipe seguinte
+ *   (preserva `start - inPoint` com 0 ms de deriva vocal/labial! Ex.: B04 curto -> V04 com pre-roll de 0,65 s).
+ * - Estratégia 3 (`broll_hold_bridge`): apenas para lacuna de B-roll/instrumental sem folga adjacente, insere ponte
+ *   visual breve usando o frame aprovado da cena (JAMAIS substitui performance vocal por imagem estática!).
+ */
+export function repairInvoluntaryTimelineGaps(
+  timeline: EditorTimeline,
+  opts: {
+    masterDurationSec?: number
+    fallbackImageAssetIdByScene?: Map<number, string>
+    createClipId?: () => string
+  } = {},
+): {
+  timeline: EditorTimeline
+  repairedGapsCount: number
+  repairedDetails: TimelineGapRepairDetail[]
+  remainingGapRanges: Array<{ start: number; end: number }>
+} {
+  const visibleVideoTrackIds = new Set(
+    timeline.tracks.filter((t) => t.kind === 'video' && !t.hidden).map((t) => t.id),
+  )
+  const clips = timeline.clips.map((c) => ({ ...c, ...(c.aiSlot ? { aiSlot: { ...c.aiSlot } } : {}) }))
+  const repairedDetails: TimelineGapRepairDetail[] = []
+  const newBridgeClips: EditorClip[] = []
+  let bridgeSeq = 0
+
+  const getVisualOrdered = () =>
+    clips
+      .map((clip, idx) => ({
+        clip,
+        idx,
+        start: round3(Math.max(0, clip.start)),
+        end: round3(Math.max(0, clip.start) + Math.max(0, clip.outPoint - clip.inPoint)),
+      }))
+      .filter((x) => visibleVideoTrackIds.has(x.clip.trackId) && x.clip.role === 'media' && x.end > x.start)
+      .sort((a, b) => a.start - b.start || a.end - b.end)
+
+  const ordered = getVisualOrdered()
+  if (ordered.length === 0) {
+    return { timeline, repairedGapsCount: 0, repairedDetails: [], remainingGapRanges: [] }
+  }
+
+  const GAP_EPS = 0.05
+  let maxEndSoFar = ordered[0]!.end
+  let prevEntry = ordered[0]!
+
+  const tryRepairGap = (
+    gapStart: number,
+    gapEnd: number,
+    before: (typeof ordered)[number],
+    after: (typeof ordered)[number] | null,
+  ): boolean => {
+    const gapDur = round3(gapEnd - gapStart)
+    if (gapDur <= GAP_EPS) return false
+
+    // Se o clipe anterior foi editado manualmente pelo usuário (ex.: corte/trim intencional),
+    // a lacuna resultante é intencional e NÃO deve ser alterada automaticamente pela IA.
+    const prevClip = before.clip
+    if (isClipManuallyEdited(prevClip)) return false
+
+    // Estratégia 1: estender outPoint do clipe anterior se tiver headroom real (e não foi editado manualmente)
+    if (!isPlaceholderAssetId(prevClip.assetId)) {
+      const canExtendImage = prevClip.sourceDuration === null
+      const canExtendVideo =
+        prevClip.sourceDuration !== null && prevClip.outPoint + gapDur <= prevClip.sourceDuration + 0.02
+      if (canExtendImage || canExtendVideo) {
+        const targetOut =
+          prevClip.sourceDuration !== null
+            ? round3(Math.min(prevClip.sourceDuration, prevClip.outPoint + gapDur))
+            : round3(prevClip.outPoint + gapDur)
+        if (targetOut - prevClip.outPoint >= gapDur - 0.02) {
+          prevClip.outPoint = targetOut
+          if (prevClip.aiSlot) {
+            prevClip.aiSlot.aiBaselineFingerprint = computeAiClipFingerprint(prevClip)
+          }
+          repairedDetails.push({
+            gapStartSec: gapStart,
+            gapEndSec: gapEnd,
+            gapDurationSec: gapDur,
+            strategy: 'extend_prev_clip_headroom',
+            affectedSceneNumber: prevClip.aiSlot?.sceneNumber ?? null,
+            affectedSceneId: prevClip.aiSlot?.sceneId ?? null,
+          })
+          return true
+        }
+      }
+    }
+
+    // Estratégia 2: puxar pre-roll sincronizado do clipe seguinte (`start - inPoint` constante = 0 ms de deriva!)
+    if (after && !isClipManuallyEdited(after.clip) && !isPlaceholderAssetId(after.clip.assetId)) {
+      const nextClip = after.clip
+      const isImageNext = nextClip.sourceDuration === null
+      const hasPrerollHeadroom = nextClip.inPoint >= gapDur - 0.01
+      if (hasPrerollHeadroom && !isImageNext) {
+        nextClip.start = round3(Math.max(0, nextClip.start - gapDur))
+        nextClip.inPoint = round3(Math.max(0, nextClip.inPoint - gapDur))
+        if (nextClip.aiSlot) {
+          nextClip.aiSlot.aiBaselineFingerprint = computeAiClipFingerprint(nextClip)
+        }
+        repairedDetails.push({
+          gapStartSec: gapStart,
+          gapEndSec: gapEnd,
+          gapDurationSec: gapDur,
+          strategy: 'pull_next_clip_preroll',
+          affectedSceneNumber: nextClip.aiSlot?.sceneNumber ?? null,
+          affectedSceneId: nextClip.aiSlot?.sceneId ?? null,
+        })
+        return true
+      }
+    }
+
+    // Estratégia 3: ponte de sustentação EXCLUSIVAMENTE para cena não-vocal (B-roll / instrumental) com déficit curto
+    // (ex.: B04 Veo com 3,92 s para janela planejada de 4,46 s -> 0,54 s de ponte usando o frame aprovado do próprio B04).
+    const beforeKind = prevClip.aiSlot?.sceneKind
+    const beforeSceneNum = prevClip.aiSlot?.sceneNumber ?? null
+    if (
+      beforeSceneNum != null &&
+      beforeKind &&
+      beforeKind !== 'vocal' &&
+      gapDur <= 2.5 &&
+      !isClipManuallyEdited(prevClip)
+    ) {
+      const fallbackImgId = opts.fallbackImageAssetIdByScene?.get(beforeSceneNum) ?? null
+      if (fallbackImgId) {
+        bridgeSeq += 1
+        const bridgeId = opts.createClipId?.() ?? `gap-bridge-s${beforeSceneNum}-${bridgeSeq}`
+        const bridgeClip: EditorClip = {
+          id: bridgeId,
+          assetId: fallbackImgId,
+          trackId: prevClip.trackId,
+          start: gapStart,
+          inPoint: 0,
+          outPoint: gapDur,
+          sourceDuration: null,
+          volume: 0,
+          muted: true,
+          fit: prevClip.fit,
+          scale: prevClip.scale,
+          opacity: prevClip.opacity,
+          fadeIn: round3(Math.min(0.15, gapDur / 3)),
+          fadeOut: round3(Math.min(0.15, gapDur / 3)),
+          effects: [],
+          animation: { inId: null, outId: null, comboId: null, inDuration: 0.4, outDuration: 0.4 },
+          role: 'media',
+          effectId: null,
+          text: null,
+        }
+        newBridgeClips.push(bridgeClip)
+        repairedDetails.push({
+          gapStartSec: gapStart,
+          gapEndSec: gapEnd,
+          gapDurationSec: gapDur,
+          strategy: 'broll_hold_bridge',
+          affectedSceneNumber: beforeSceneNum,
+          affectedSceneId: prevClip.aiSlot?.sceneId ?? null,
+        })
+        return true
+      }
+    }
+
+    return false
+  }
+
+  for (let i = 1; i < ordered.length; i += 1) {
+    const cur = ordered[i]!
+    if (cur.start - maxEndSoFar > GAP_EPS) {
+      tryRepairGap(round3(maxEndSoFar), cur.start, prevEntry, cur)
+    }
+    if (cur.end >= maxEndSoFar) {
+      maxEndSoFar = cur.end
+      prevEntry = cur
+    }
+  }
+
+  const targetMasterEnd =
+    opts.masterDurationSec && opts.masterDurationSec > 0 ? round3(opts.masterDurationSec) : 0
+  if (targetMasterEnd > 0 && targetMasterEnd - maxEndSoFar > GAP_EPS) {
+    tryRepairGap(round3(maxEndSoFar), targetMasterEnd, prevEntry, null)
+  }
+
+  const nextTimeline: EditorTimeline =
+    repairedDetails.length > 0
+      ? { ...timeline, clips: [...clips, ...newBridgeClips] }
+      : timeline
+  const postSummary = summarizeProgressiveTimeline(nextTimeline)
+
+  return {
+    timeline: nextTimeline,
+    repairedGapsCount: repairedDetails.length,
+    repairedDetails,
+    remainingGapRanges: postSummary.gapRanges ?? [],
   }
 }
 

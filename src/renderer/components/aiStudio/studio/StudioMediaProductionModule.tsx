@@ -129,19 +129,19 @@ export function StudioMediaProductionModule({
     frameBatch?.status === 'paused' || frameBatch?.status === 'waiting_human_approval'
 
   const eligibleVocalForLtx = useMemo(
-    () => vocalScenes.filter((s) => !s.latestVideo && s.frameEligibility.allowed),
+    () => vocalScenes.filter((s) => s.videoStatus !== 'approved' && s.frameEligibility.allowed),
     [vocalScenes],
   )
-  const vocalDoneCount = vocalScenes.filter((s) => Boolean(s.latestVideo)).length
+  const vocalDoneCount = vocalScenes.filter((s) => s.videoStatus === 'approved').length
 
   const eligibleBandForLtx = useMemo(
-    () => bandScenes.filter((s) => !s.latestVideo && s.frameEligibility.allowed),
+    () => bandScenes.filter((s) => s.videoStatus !== 'approved' && s.frameEligibility.allowed),
     [bandScenes],
   )
-  const bandDoneCount = bandScenes.filter((s) => Boolean(s.latestVideo)).length
+  const bandDoneCount = bandScenes.filter((s) => s.videoStatus === 'approved').length
 
   const pendingBrolls = useMemo(
-    () => brollScenes.filter((s) => !s.latestVideo),
+    () => brollScenes.filter((s) => s.videoStatus !== 'approved'),
     [brollScenes],
   )
   const brollDoneCount = brollScenes.length - pendingBrolls.length
@@ -150,8 +150,8 @@ export function StudioMediaProductionModule({
     (s) => s.frameStatus === 'rejected' || s.videoStatus === 'rejected',
   )
   const qcCleanCount =
-    sceneVms.filter((s) => Boolean(s.latestFrame) && s.frameStatus !== 'rejected').length +
-    sceneVms.filter((s) => Boolean(s.latestVideo) && s.videoStatus !== 'rejected').length
+    sceneVms.filter((s) => s.frameStatus === 'approved').length +
+    sceneVms.filter((s) => s.videoStatus === 'approved').length
   const qcTotalProduced =
     sceneVms.filter((s) => Boolean(s.latestFrame)).length +
     sceneVms.filter((s) => Boolean(s.latestVideo)).length
@@ -598,14 +598,40 @@ export function StudioMediaProductionModule({
       id: 'editing_lane',
       title: 'Edição e montagem nativa',
       icon: Film,
-      done: snapshot.editorProject ? 1 : 0,
-      total: 1,
+      done: (() => {
+        const prog = snapshot.editorProject?.progressiveSummary
+        if (!snapshot.editorProject) return 0
+        if (prog) return prog.qcApprovedCount + prog.manuallyEditedCount
+        return vocalDoneCount + bandDoneCount + brollDoneCount
+      })(),
+      total: Math.max(
+        snapshot.editorProject?.progressiveSummary?.totalPlannedScenes ?? sceneVms.length,
+        1,
+      ),
       running: snapshot.run.productionState === 'editing',
       queued: 0,
-      nextLabel: snapshot.editorProject
-        ? `Timeline v${snapshot.editorProject.version} (${snapshot.editorProject.clipCount} clipes)`
-        : 'Disponível para pré-montagem ou fechamento final',
-      errorsCount: 0,
+      nextLabel: (() => {
+        if (!snapshot.editorProject) return 'Disponível para pré-montagem ou fechamento final'
+        const prog = snapshot.editorProject.progressiveSummary
+        if (!prog) {
+          return `Timeline v${snapshot.editorProject.version} (${snapshot.editorProject.clipCount} clipes)`
+        }
+        if (prog.readyForFinalExport && (prog.uncoveredGapCount ?? 0) === 0) {
+          return `Timeline v${snapshot.editorProject.version} pronta (${prog.totalPlannedScenes} cenas sem lacunas)`
+        }
+        const parts: string[] = [
+          `Timeline v${snapshot.editorProject.version}`,
+          `${prog.qcApprovedCount + prog.manuallyEditedCount}/${prog.totalPlannedScenes} definitivos`,
+        ]
+        const provCount = prog.provisionalFrameClipsCount + prog.placeholderClipsCount
+        if (provCount > 0) parts.push(`${provCount} provisório(s)`)
+        if (prog.needsCorrectionCount > 0) parts.push(`${prog.needsCorrectionCount} em correção`)
+        if ((prog.uncoveredGapCount ?? 0) > 0) parts.push(`${prog.uncoveredGapCount} lacuna(s)`)
+        return parts.join(' · ')
+      })(),
+      errorsCount:
+        (snapshot.editorProject?.progressiveSummary?.needsCorrectionCount ?? 0) +
+        (snapshot.editorProject?.progressiveSummary?.uncoveredGapCount ?? 0),
       action: (
         <StudioButton variant="secondary" size="xs" onClick={() => onNavigateModule('editing')}>
           Abrir Edição
@@ -1070,6 +1096,7 @@ export function StudioMediaProductionModule({
       {/* Seleção Inteligente de GPU RunPod, Datacenter, Preço Real, Preparação e Downloads */}
       <RunpodGpuSelectionPanel
         mode="production"
+        runId={snapshot.run.id}
         workflowPreset={activeLtxPreset === 'ltx-2.3' ? 'ltx-2.3' : 'ltx-2.3-hq-a'}
       />
 

@@ -797,4 +797,79 @@ describe('EditorAiDirectorService + troca automática ao abrir projeto', () => {
     expect(plan.operations.some((op) => op.type === 'add_motion_title' && /^G/.test(op.templateId))).toBe(true)
     expect(plan.operations.some((op) => op.type === 'set_clip_animation' && op.kind === 'combo')).toBe(true)
   })
+
+  it('add_opening_title deduplica título de abertura sobreposto na faixa de títulos preservando legendas', () => {
+    const base = state.projects.get('ed-proj-1')!
+    const assets = state.assets.get('ed-proj-1')!
+    const timelineWithExistingOpening = {
+      ...base.timeline,
+      tracks: [
+        ...base.timeline.tracks,
+        { id: 't-title', name: 'Títulos & Créditos', kind: 'text' as const, muted: false, hidden: false, locked: false },
+        { id: 't-cap', name: 'Legendas Sincronizadas', kind: 'text' as const, muted: false, hidden: false, locked: false },
+      ],
+      clips: [
+        ...base.timeline.clips,
+        {
+          id: 'c-title-old',
+          assetId: 'text:title-cinematic',
+          trackId: 't-title',
+          start: 0.5,
+          inPoint: 0,
+          outPoint: 4.5,
+          sourceDuration: null,
+          volume: 1,
+          muted: true,
+          fit: 'contain' as const,
+          scale: 1,
+          opacity: 1,
+          fadeIn: 0,
+          fadeOut: 0,
+          effects: [],
+          role: 'text' as const,
+          text: { templateId: 'title-cinematic', title: 'O Muro Caiu', subtitle: 'Antigo' },
+        },
+        {
+          id: 'c-cap-keep',
+          assetId: 'text:caption-clean',
+          trackId: 't-cap',
+          start: 2.0,
+          inPoint: 0,
+          outPoint: 4.0,
+          sourceDuration: null,
+          volume: 1,
+          muted: true,
+          fit: 'contain' as const,
+          scale: 1,
+          opacity: 1,
+          fadeIn: 0,
+          fadeOut: 0,
+          effects: [],
+          role: 'text' as const,
+          text: { templateId: 'caption-clean', title: 'Legenda sincronizada' },
+        },
+      ],
+    }
+
+    const applied = applyEditorAiDirectorPlan(timelineWithExistingOpening, assets, {
+      summary: 'Substituir título de abertura sem duplicar',
+      editorialNotes: [],
+      operations: [
+        {
+          type: 'add_opening_title',
+          title: 'O Muro Caiu',
+          subtitle: 'Daniel de Jesus',
+          start: 1.5,
+          duration: 3.8,
+          templateId: 'title-cinematic',
+          reason: 'Abertura limpa sem sobreposição.',
+        },
+      ],
+    })
+
+    const titleTrackClips = applied.timeline.clips.filter((c) => c.trackId === 't-title')
+    expect(titleTrackClips).toHaveLength(1)
+    expect(titleTrackClips[0]!.text?.subtitle).toBe('Daniel de Jesus')
+    expect(applied.timeline.clips.some((c) => c.id === 'c-cap-keep')).toBe(true)
+  })
 })

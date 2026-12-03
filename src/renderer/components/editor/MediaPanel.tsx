@@ -42,7 +42,12 @@ import {
   type EditorWatermark,
 } from '@shared/editor/types'
 import { getAtlasApi } from '../../lib/api'
-import { assetPlaybackUrl, EDITOR_ASSET_DRAG_TYPE, formatBytes } from '../../lib/editor/editorMedia'
+import {
+  assetPlaybackUrl,
+  assetThumbDisplayUrl,
+  EDITOR_ASSET_DRAG_TYPE,
+  formatBytes,
+} from '../../lib/editor/editorMedia'
 import { cn } from '../../lib/utils'
 import type { EditorAnimationKind } from '@shared/editor/animationsCatalog'
 import type { EditorEffectId } from '@shared/editor/effectsCatalog'
@@ -115,9 +120,19 @@ function AssetThumb({ asset }: { asset: EditorAsset }) {
     return <AudioWaveformThumb seed={asset.id || asset.name} />
   }
   if (!asset.thumbsUrl || asset.thumbsTileWidth < 1) {
-    const fallbackImg = asset.kind === 'image' ? assetPlaybackUrl(asset) || asset.coverUrl : null
+    const fallbackImg =
+      asset.kind === 'image' ? assetThumbDisplayUrl(assetPlaybackUrl(asset) || asset.coverUrl, 360) : null
     if (fallbackImg) {
-      return <img src={fallbackImg} alt="" draggable={false} className="h-full w-full object-cover" />
+      return (
+        <img
+          src={fallbackImg}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          draggable={false}
+          className="h-full w-full object-cover"
+        />
+      )
     }
     return (
       <div className="flex h-full w-full items-center justify-center bg-overlay">
@@ -130,7 +145,16 @@ function AssetThumb({ asset }: { asset: EditorAsset }) {
     )
   }
   if (asset.kind === 'image') {
-    return <img src={asset.thumbsUrl} alt="" draggable={false} className="h-full w-full object-cover" />
+    return (
+      <img
+        src={assetThumbDisplayUrl(asset.thumbsUrl, 360) ?? asset.thumbsUrl}
+        alt=""
+        loading="lazy"
+        decoding="async"
+        draggable={false}
+        className="h-full w-full object-cover"
+      />
+    )
   }
   const middle = Math.floor(asset.thumbsCount / 2)
   const percent = asset.thumbsCount > 1 ? (middle / (asset.thumbsCount - 1)) * 100 : 0

@@ -2,6 +2,12 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Monitor, Bot, Save, LogOut, Link as LinkIcon, RefreshCw, User, Sparkles, LogIn, LayoutGrid, ExternalLink, Compass, Clapperboard, Image as ImageIcon } from 'lucide-react'
 import type { AntigravityStatus, AppSettings, ClaudeProviderStatus } from '@shared/types'
+import {
+  EDITING_DIRECTOR_AUTONOMY_LABELS,
+  EDITING_DIRECTOR_PROVIDER_LABELS,
+  type EditingDirectorAutonomyMode,
+  type EditingDirectorProvider,
+} from '@shared/agents/claude'
 import { DEFAULT_AI_STUDIO_IMAGE_MODEL } from '@shared/aiStudio/flowImageModels'
 import { PageHeader } from '../components/PageHeader'
 import { PageShell } from '../components/PageShell'
@@ -21,6 +27,8 @@ import { notifySettingsChanged } from '../lib/settingsEvents'
 import { AgentIntegrationModels } from '../components/settings/AgentIntegrationModels'
 import { ClaudeSettingsCard } from '../components/settings/ClaudeSettingsCard'
 import { ComfySettingsCard } from '../components/settings/ComfySettingsCard'
+import { CreativeToolkitCard } from '../components/settings/CreativeToolkitCard'
+import { StockMediaSettingsCard } from '../components/settings/StockMediaSettingsCard'
 import { useAgentModels } from '../hooks/useAgentModels'
 import { cn } from '../lib/utils'
 import { requestProductTourReplay } from '../lib/productTourEvents'
@@ -52,6 +60,7 @@ export function SettingsPage({
   const section = searchParams.get('secao')
   const updatesHighlight = section === 'atualizacoes'
   const aiHighlight = section === 'ia'
+  const stockMediaHighlight = section === 'bancos-de-midia'
   const agentModels = useAgentModels()
 
   const {
@@ -160,10 +169,16 @@ export function SettingsPage({
   const settingsLoaded = Boolean(settings)
   useEffect(() => {
     if (!settingsLoaded) return
-    const target = aiHighlight ? 'ia' : updatesHighlight ? 'atualizacoes' : null
+    const target = stockMediaHighlight
+      ? 'bancos-de-midia'
+      : aiHighlight
+        ? 'ia'
+        : updatesHighlight
+          ? 'atualizacoes'
+          : null
     if (!target) return
     document.getElementById(target)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-  }, [aiHighlight, updatesHighlight, settingsLoaded])
+  }, [aiHighlight, updatesHighlight, stockMediaHighlight, settingsLoaded])
 
   async function handleLogout() {
     setConfirmLogout(false)
@@ -753,6 +768,130 @@ export function SettingsPage({
             })
           }}
         />
+        <SettingsCard
+          title="Diretor de Edição e Pós-Produção"
+          icon={Clapperboard}
+          highlight={aiHighlight}
+        >
+          <p className="text-xs leading-relaxed text-muted">
+            Funciona com <strong>Antigravity (Google)</strong>, <strong>Codex (OpenAI)</strong>,{' '}
+            <strong>Claude (Anthropic)</strong> ou <strong>Edição manual local</strong>. Escolha o padrão para novas
+            produções e para o Editor nativo (você também pode trocar individualmente em cada clipe).
+          </p>
+          <div className="flex flex-wrap gap-2 text-[11px]">
+            {(
+              [
+                { id: 'antigravity', label: 'Antigravity', ready: Boolean(antigravity?.connected) },
+                { id: 'codex', label: 'Codex', ready: Boolean(codexAuth?.isConnected) },
+                { id: 'claude', label: 'Claude', ready: Boolean(claudeStatus?.connected) },
+              ] as const
+            ).map((item) => (
+              <span
+                key={item.id}
+                className={cn(
+                  'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-medium',
+                  item.ready
+                    ? 'border-accent/40 bg-accent-subtle text-accent'
+                    : 'border-border-soft bg-elevated/40 text-muted',
+                )}
+              >
+                <span
+                  className={cn(
+                    'h-1.5 w-1.5 rounded-full',
+                    item.ready ? 'bg-accent' : 'bg-muted-2',
+                  )}
+                />
+                {item.label}: {item.ready ? 'Pronto' : 'Offline'}
+              </span>
+            ))}
+          </div>
+          <Row
+            label="Diretor padrão"
+            control={
+              <Select
+                data-testid="default-editing-director-provider-select"
+                value={settings.defaultEditingDirectorProvider}
+                onChange={(event) => {
+                  const provider = event.target.value as EditingDirectorProvider
+                  void api.settings
+                    .update({ defaultEditingDirectorProvider: provider })
+                    .then((saved) => {
+                      setSettings(saved)
+                      onSettingsSaved?.(saved)
+                      notifySettingsChanged()
+                      push(
+                        `Diretor de edição padrão definido para ${EDITING_DIRECTOR_PROVIDER_LABELS[provider]}.`,
+                        'success',
+                      )
+                    })
+                    .catch((error) =>
+                      pushError(error, 'Não foi possível atualizar o diretor de edição padrão.'),
+                    )
+                }}
+                options={(
+                  ['claude', 'codex', 'antigravity', 'manual'] as EditingDirectorProvider[]
+                ).map((provider) => {
+                  const ready =
+                    provider === 'manual'
+                      ? true
+                      : provider === 'antigravity'
+                        ? Boolean(antigravity?.connected)
+                        : provider === 'codex'
+                          ? Boolean(codexAuth?.isConnected)
+                          : Boolean(claudeStatus?.connected)
+                  return {
+                    value: provider,
+                    label:
+                      provider === 'manual'
+                        ? EDITING_DIRECTOR_PROVIDER_LABELS[provider]
+                        : `${EDITING_DIRECTOR_PROVIDER_LABELS[provider]} · ${ready ? 'Pronto' : 'Offline'}`,
+                  }
+                })}
+              />
+            }
+          />
+          <Row
+            label="Autonomia criativa"
+            control={
+              <Select
+                data-testid="default-editing-director-autonomy-select"
+                value={settings.defaultEditingDirectorAutonomyMode}
+                onChange={(event) => {
+                  const mode = event.target.value as EditingDirectorAutonomyMode
+                  void api.settings
+                    .update({ defaultEditingDirectorAutonomyMode: mode })
+                    .then((saved) => {
+                      setSettings(saved)
+                      onSettingsSaved?.(saved)
+                      notifySettingsChanged()
+                      push(
+                        `Autonomia padrão de direção atualizada para ${EDITING_DIRECTOR_AUTONOMY_LABELS[mode]}.`,
+                        'success',
+                      )
+                    })
+                    .catch((error) =>
+                      pushError(error, 'Não foi possível atualizar a autonomia padrão de edição.'),
+                    )
+                }}
+                options={(
+                  [
+                    'manual',
+                    'assisted',
+                    'autonomous_direction',
+                    'full_creative_director',
+                  ] as EditingDirectorAutonomyMode[]
+                ).map((mode) => ({
+                  value: mode,
+                  label: EDITING_DIRECTOR_AUTONOMY_LABELS[mode],
+                }))}
+              />
+            }
+          />
+          <p className="text-xs leading-relaxed text-muted">
+            O provedor de edição é independente do provedor de planejamento. Se o diretor escolhido estiver
+            indisponível, o Atlas avisa claramente e nunca troca o provedor silenciosamente.
+          </p>
+        </SettingsCard>
       </div>
 
       <SettingsSectionHeading
@@ -917,6 +1056,10 @@ export function SettingsPage({
             onSettingsSaved?.(next)
           }}
         />
+
+        <CreativeToolkitCard />
+
+        <StockMediaSettingsCard highlight={stockMediaHighlight} />
 
         <SettingsSectionHeading
           id="avancado"

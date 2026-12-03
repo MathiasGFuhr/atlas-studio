@@ -109,7 +109,7 @@ import type { ReferenceTransportConfig } from './referenceTransportOptimizer'
 import type { LipsyncWorkflowSelection } from '../../../shared/aiStudio/lipsyncWorkflowProfiles'
 import { resolveProductionLtxPreset } from '../../../shared/aiStudio/ltxVersionCatalog'
 import { ltxPromptProvenance, resolveLtxDispatchPrompt } from '../../../shared/aiStudio/ltxDispatchPrompt'
-import { bindLtxSceneInputs, getRunMasterTrack } from './ltxSceneInputBinding'
+import { bindLtxSceneInputs, getRunMasterTrack, resolvePreviousMisclassifiedSceneId } from './ltxSceneInputBinding'
 
 function formatZodError(err: ZodError): string {
   return err.issues.map((i) => `${i.path.join('.') || 'input'}: ${i.message}`).join('; ')
@@ -3657,12 +3657,27 @@ export class AtlasToolsExecutor {
       const project = projectRepository.get(input.projectId)
       const scene = aiStudioRepository.listStoryboardScenes(input.runId, input.ownerUserId)
         .find((s) => s.sceneNumber === input.sceneNumber)
+      const canonicalSceneId = scene
+        ? String(scene.attributes?.sceneId || `S${String(scene.sceneNumber).padStart(2, '0')}`)
+        : ''
+      const prevSceneId = scene ? resolvePreviousMisclassifiedSceneId(scene) : null
       if (!run || run.projectId !== input.projectId || run.ownerUserId !== input.ownerUserId || !project?.projectFolderPath ||
           !scene || scene.sceneKind === 'broll' ||
-          String(scene.attributes?.sceneId || `S${String(scene.sceneNumber).padStart(2, '0')}`) !== sceneIdFromPayload) {
+          (canonicalSceneId !== sceneIdFromPayload && (!prevSceneId || prevSceneId !== sceneIdFromPayload))) {
         return { status: 'conflict', requestId: input.requestId, error: {
           code: 'LTX_SCENE_NOT_BOUND', message: 'O pedido deve apontar para uma cena de performance do run.',
         } }
+      }
+      const effectiveSceneId = canonicalSceneId
+      if (prevSceneId && prevSceneId !== effectiveSceneId) {
+        aiStudioRepository.rebindSceneAssetsSceneId({
+          runId: input.runId,
+          ownerUserId: input.ownerUserId,
+          sceneNumber: scene.sceneNumber,
+          fromSceneId: prevSceneId,
+          toSceneId: effectiveSceneId,
+          assetRoles: ['frame_image'],
+        })
       }
       const sceneFrames = aiStudioRepository
         .listSceneAssetsByRun(input.runId, input.ownerUserId)
@@ -3698,7 +3713,7 @@ export class AtlasToolsExecutor {
           code: 'LTX_RUN_CONFIGURATION_MISMATCH', message: 'Faixa master ou preset incompatível com o run.',
         } }
       }
-      const binding = await bindLtxSceneInputs({ run, rootDir: project.projectFolderPath, scene, sceneId: sceneIdFromPayload, frame: matchedFrame })
+      const binding = await bindLtxSceneInputs({ run, rootDir: project.projectFolderPath, scene, sceneId: effectiveSceneId, frame: matchedFrame })
       const expectedBinding = input.payload?.ltxInputBinding as typeof binding | undefined
       if (expectedBinding && (
         expectedBinding.audioSha256 !== binding.audioSha256 || expectedBinding.frameSha256 !== binding.frameSha256 ||
@@ -3730,7 +3745,7 @@ export class AtlasToolsExecutor {
         runId: input.runId,
         approval,
         sceneNumber: input.sceneNumber,
-        sceneId: sceneIdFromPayload,
+        sceneId: effectiveSceneId,
         prompt: dispatchPrompt.prompt,
         promptProvenance: ltxPromptProvenance(dispatchPrompt),
         imagePath: matchedFrame.localPath,

@@ -54,6 +54,11 @@ import {
   defaultRunpodTempPodRegistry,
   type RunpodTempPodRegistry,
 } from './RunpodTempPodRegistry'
+import {
+  defaultRunpodProductionBindingStore,
+  type RunpodProductionBindingRecord,
+  type RunpodProductionBindingStore,
+} from './RunpodProductionBindingStore'
 
 export interface ComfyProjectLtxSpec {
   workflowPreset: LipsyncWorkflowPreset
@@ -96,12 +101,32 @@ export interface ComfyQueuedProjectPayload {
   scenes: ComfyLipsyncBatchSceneInput[]
 }
 
+export interface ComfyActiveWorkerSnapshot {
+  itemId: string
+  runId: string
+  projectId: string
+  projectName?: string
+  batchRequestId: string
+  podId: string | null
+  gpuType: string | null
+  dataCenterId: string | null
+  storageMode: string | null
+  hourlyPriceUsd: number | null
+  workflowPreset: string | null
+  compatibilityKey: string | null
+  startedAt: string
+}
+
 export interface ComfyMultiProjectQueueSnapshot {
   running: boolean
   activeItemId: string | null
   activeRunId: string | null
   activePodId: string | null
   activeCompatibilityKey: string | null
+  /** Todos os workers GPU em execução paralela (1 por produção elegível; sem limite artificial). */
+  activeWorkers: ComfyActiveWorkerSnapshot[]
+  activeWorkerCount: number
+  idleReusablePodCount: number
   reusedPodTransitions: number
   pausedRuns: string[]
   items: Array<{
@@ -222,28 +247,60 @@ export function canReuseActiveSessionForSpec(
   return true
 }
 
+type ActiveComfyRunWorker = ComfyActiveWorkerSnapshot & {
+  spec: ComfyProjectLtxSpec
+  fixedEndpointKey: string | null
+  promise: Promise<void>
+}
+
+type IdleReusableSessionEntry = {
+  session: ActiveLipsyncGpuSession
+  spec: ComfyProjectLtxSpec
+  compatibilityKey: string
+  terminateOnFinish: boolean
+  releasedAtMs: number
+}
+
+function resolveFixedManualEndpointKey(spec: ComfyProjectLtxSpec): string | null {
+  if (spec.allowTemporaryPodCreation) return null
+  const authPods = [...new Set((spec.authorizedPodIds ?? []).map((p) => p.trim()).filter(Boolean))].sort().join(',')
+  return spec.preferredPodId?.trim() || authPods || 'shared-manual-comfy-endpoint'
+}
+
 export class ComfyMultiProjectQueueCoordinator {
   private readonly runner: ComfyBatchRunnerLike
   private readonly tempPodRegistry: RunpodTempPodRegistry
+  private readonly bindingStore: RunpodProductionBindingStore
   private readonly callbacks: ComfyMultiProjectCoordinatorCallbacks
+  /**
+   * Padrão `false` (multi-GPU por produção sem limite artificial): cada produção elegível
+   * recebe seu próprio Pod/ComfyUI em paralelo conforme disponibilidade real do RunPod.
+   * `true` é usado apenas em testes legados de handoff sequencial em 1 slot único.
+   */
+  private readonly singlePodHandoffMode: boolean
   private readonly pausedRuns = new Set<string>()
   private readonly cancelledRuns = new Set<string>()
   private readonly activeDispatchersByRun = new Map<string, ComfySceneBatchDispatcher<ComfyLipsyncBatchSceneInput>>()
-  private draining = false
-  private activeItemId: string | null = null
-  private activeRunId: string | null = null
-  private activePodId: string | null = null
-  private activeCompatibilityKey: string | null = null
+  private readonly activeWorkersByRun = new Map<string, ActiveComfyRunWorker>()
+  private readonly activeFixedEndpoints = new Set<string>()
+  private readonly pendingScenesWhileBootingByRun = new Map<string, ComfyLipsyncBatchSceneInput[]>()
+  private readonly idleReusablePool: IdleReusableSessionEntry[] = []
+  private readonly drainWaiters: Array<() => void> = []
+  private tearingDownIdleCount = 0
   private reusedPodTransitions = 0
 
   constructor(opts: {
     runner?: ComfyBatchRunnerLike
     tempPodRegistry?: RunpodTempPodRegistry
+    bindingStore?: RunpodProductionBindingStore
     callbacks?: ComfyMultiProjectCoordinatorCallbacks
+    singlePodHandoffMode?: boolean
   } = {}) {
     this.runner = opts.runner ?? defaultComfyLipsyncService
     this.tempPodRegistry = opts.tempPodRegistry ?? defaultRunpodTempPodRegistry
+    this.bindingStore = opts.bindingStore ?? defaultRunpodProductionBindingStore
     this.callbacks = opts.callbacks ?? {}
+    this.singlePodHandoffMode = Boolean(opts.singlePodHandoffMode)
   }
 
   private findAlreadyCompletedSceneAsset(
@@ -296,9 +353,10 @@ export class ComfyMultiProjectQueueCoordinator {
       if (!batchId) return true
       return this.activeDispatchersByRun.get(runId)?.getSnapshot().batchId === batchId
     }
-    if (this.activeRunId === runId) {
+    const worker = this.activeWorkersByRun.get(runId)
+    if (worker) {
       if (!batchId) return true
-      return this.activeItemId === batchId
+      return worker.itemId === batchId
     }
     return false
   }
@@ -384,13 +442,15 @@ export class ComfyMultiProjectQueueCoordinator {
     const compatibilityKey = buildComfyCompatibilityKey(spec)
 
     // 1. Idempotência sobre lote ATIVO em execução para a mesma produção:
-    //    nunca cria lote duplicado; anexa apenas cenas verdadeiramente novas no despachante ativo.
+    //    nunca cria lote nem Pod duplicado; anexa apenas cenas verdadeiramente novas no despachante ativo
+    //    (ou no buffer de boot caso o Pod desta produção ainda esteja provisionando).
+    const activeWorker = this.activeWorkersByRun.get(input.runId) ?? null
     const activeDispatcher = this.activeDispatchersByRun.get(input.runId)
     if (activeDispatcher && activeDispatcher.isRunning()) {
       const appended = activeDispatcher.appendScenes(dedupedScenes)
       const runningItem =
-        (this.activeItemId
-          ? persistentProductionQueueStore.getItem<ComfyQueuedProjectPayload>(this.activeItemId)
+        (activeWorker
+          ? persistentProductionQueueStore.getItem<ComfyQueuedProjectPayload>(activeWorker.itemId)
           : null) ??
         persistentProductionQueueStore.listItems<ComfyQueuedProjectPayload>({
           queueKind: 'comfy_lipsync',
@@ -414,16 +474,28 @@ export class ComfyMultiProjectQueueCoordinator {
         }
         return runningItem
       }
-    } else if (this.activeRunId === input.runId && this.activeItemId) {
-      const runningItem = persistentProductionQueueStore.getItem<ComfyQueuedProjectPayload>(this.activeItemId)
+    } else if (activeWorker) {
+      const runningItem = persistentProductionQueueStore.getItem<ComfyQueuedProjectPayload>(activeWorker.itemId)
       if (runningItem && runningItem.status === 'running') {
         const existingNums = new Set(runningItem.payload.scenes.map((s) => s.sceneNumber))
         const genuinelyNew = dedupedScenes.filter(
           (s) => !existingNums.has(s.sceneNumber) && !this.findAlreadyCompletedSceneAsset(input.runId, input.ownerUserId, s.sceneNumber),
         )
-        if (genuinelyNew.length === 0) {
-          return runningItem
+        if (genuinelyNew.length > 0) {
+          const pending = this.pendingScenesWhileBootingByRun.get(input.runId) ?? []
+          for (const sc of genuinelyNew) {
+            if (!pending.some((p) => p.sceneNumber === sc.sceneNumber)) pending.push(sc)
+          }
+          this.pendingScenesWhileBootingByRun.set(input.runId, pending)
+          const updatedRunning = persistentProductionQueueStore.updateItem(runningItem.id, {
+            payload: {
+              ...runningItem.payload,
+              scenes: [...runningItem.payload.scenes, ...genuinelyNew],
+            } as unknown as Record<string, unknown>,
+          }) as unknown as PersistentQueueItemRecord<ComfyQueuedProjectPayload> | null
+          if (updatedRunning) return updatedRunning
         }
+        return runningItem
       }
     }
 
@@ -623,7 +695,7 @@ export class ComfyMultiProjectQueueCoordinator {
     return rec
   }
 
-  /** Restaura itens interrompidos após reinicialização do Atlas (sem perder a fila nem duplicar cenas já aprovadas). */
+  /** Restaura itens interrompidos e associações persistidas Produção ↔ Pod após reinicialização do Atlas. */
   recoverOnBoot(opts: { autoStart?: boolean } = {}): PersistentQueueItemRecord<ComfyQueuedProjectPayload>[] {
     const recovered = persistentProductionQueueStore.recoverRunningItemsOnBoot('comfy_lipsync') as unknown as Array<
       PersistentQueueItemRecord<ComfyQueuedProjectPayload>
@@ -660,6 +732,8 @@ export class ComfyMultiProjectQueueCoordinator {
         /* DB isolado */
       }
     }
+    // Restaura todas as associações persistidas Produção ↔ Pod para reconciliação limpa no boot (Seção 10 / Cenário H)
+    this.recoverPersistedBindingsOnBoot()
     if (opts.autoStart !== false) {
       const queued = this.listEligibleQueuedItems()
       if (queued.length > 0) void this.drain()
@@ -667,12 +741,51 @@ export class ComfyMultiProjectQueueCoordinator {
     return recovered
   }
 
+  /**
+   * Recupera todas as associações persistidas entre produções e Pods após reinicialização do Atlas,
+   * preservando o vínculo `runId ↔ podId` para reconciliação e respeitando pausas/cancelamentos explícitos.
+   */
+  recoverPersistedBindingsOnBoot(): RunpodProductionBindingRecord[] {
+    const restored: RunpodProductionBindingRecord[] = []
+    try {
+      const bindings = this.bindingStore.listActiveBindings()
+      for (const binding of bindings) {
+        if (this.pausedRuns.has(binding.runId) || this.cancelledRuns.has(binding.runId)) {
+          continue
+        }
+        // Libera eventual trava de provisionamento antiga de processo anterior, mantendo `podId` para reconciliação
+        const updated =
+          this.bindingStore.upsertBinding({
+            runId: binding.runId,
+            environmentState: binding.podId ? 'recovering' : 'waiting_gpu',
+            preparationPhase: 'evaluating_catalog',
+            preparationMessage: binding.podId
+              ? `Associação com Pod ${binding.podName ?? binding.podId} recuperada após reinicialização — reconciliando.`
+              : 'Produção recuperada após reinicialização — aguardando provisionamento.',
+            provisioningAttemptToken: null,
+          }) ?? binding
+        restored.push(updated)
+      }
+    } catch {
+      /* DB isolado */
+    }
+    return restored
+  }
+
+  listPersistedProductionBindings(): RunpodProductionBindingRecord[] {
+    try {
+      return this.bindingStore.listActiveBindings()
+    } catch {
+      return []
+    }
+  }
+
   isRunning(): boolean {
-    return this.draining
+    return this.activeWorkersByRun.size > 0 || this.tearingDownIdleCount > 0
   }
 
   hasPendingOrRunningForRun(runId: string): boolean {
-    if (this.activeRunId === runId || this.activeDispatchersByRun.has(runId)) return true
+    if (this.activeWorkersByRun.has(runId) || this.activeDispatchersByRun.has(runId)) return true
     return (
       persistentProductionQueueStore.listItems({
         queueKind: 'comfy_lipsync',
@@ -833,12 +946,19 @@ export class ComfyMultiProjectQueueCoordinator {
       queueKind: 'comfy_lipsync',
       limit: 100,
     })
+    const activeWorkers: ComfyActiveWorkerSnapshot[] = [...this.activeWorkersByRun.values()].map(
+      ({ spec: _spec, fixedEndpointKey: _fk, promise: _p, ...clean }) => clean,
+    )
+    const primary = activeWorkers[0] ?? null
     return {
-      running: this.draining,
-      activeItemId: this.activeItemId,
-      activeRunId: this.activeRunId,
-      activePodId: this.activePodId,
-      activeCompatibilityKey: this.activeCompatibilityKey,
+      running: this.isRunning(),
+      activeItemId: primary?.itemId ?? null,
+      activeRunId: primary?.runId ?? null,
+      activePodId: primary?.podId ?? null,
+      activeCompatibilityKey: primary?.compatibilityKey ?? null,
+      activeWorkers,
+      activeWorkerCount: activeWorkers.length,
+      idleReusablePodCount: this.idleReusablePool.length,
       reusedPodTransitions: this.reusedPodTransitions,
       pausedRuns: [...this.pausedRuns],
       items: items.map((it) => ({
@@ -865,11 +985,13 @@ export class ComfyMultiProjectQueueCoordinator {
     const all = persistentProductionQueueStore.listItems<ComfyQueuedProjectPayload>({
       queueKind: 'comfy_lipsync',
       statuses: ['queued'],
-      limit: 100,
+      limit: 200,
     })
     return all.filter((it) => {
       if (excludeId && it.id === excludeId) return false
       if (this.pausedRuns.has(it.runId)) return false
+      if (this.cancelledRuns.has(it.runId)) return false
+      if (this.activeWorkersByRun.has(it.runId)) return false
       if (it.payload.spec?.allowTemporaryPodCreation && it.payload.authorization?.confirmedPaidGpuCost !== true) {
         return false
       }
@@ -879,7 +1001,7 @@ export class ComfyMultiProjectQueueCoordinator {
 
   /**
    * Escolhe o próximo projeto elegível: respeita prioridade primeiro; entre itens de mesma prioridade,
-   * prefere um com a MESMA `compatibilityKey` da sessão GPU ativa para reaproveitar o Pod sem desperdício.
+   * prefere um compatível com um Pod ocioso pronto para reaproveitamento imediato.
    */
   private pickNextItem(
     activeCompatKey: string | null,
@@ -887,7 +1009,10 @@ export class ComfyMultiProjectQueueCoordinator {
     activeSession?: ActiveLipsyncGpuSession | null,
     activeSpec?: ComfyProjectLtxSpec | null,
   ): PersistentQueueItemRecord<ComfyQueuedProjectPayload> | null {
-    const eligible = this.listEligibleQueuedItems(excludeId)
+    const eligible = this.listEligibleQueuedItems(excludeId).filter((it) => {
+      const fixedKey = resolveFixedManualEndpointKey(it.payload.spec)
+      return !fixedKey || !this.activeFixedEndpoints.has(fixedKey)
+    })
     if (eligible.length === 0) return null
     if (activeCompatKey || (activeSession && activeSpec)) {
       const topPriority = eligible[0]!.priority
@@ -907,224 +1032,304 @@ export class ComfyMultiProjectQueueCoordinator {
     return eligible[0]!
   }
 
+  private claimCompatibleIdleSession(
+    next: PersistentQueueItemRecord<ComfyQueuedProjectPayload>,
+  ): IdleReusableSessionEntry | null {
+    for (let i = 0; i < this.idleReusablePool.length; i += 1) {
+      const entry = this.idleReusablePool[i]!
+      const exactKey = entry.compatibilityKey === next.compatibilityKey
+      const compatible = exactKey
+        ? canReuseActiveSessionForSpec(entry.session, entry.spec ?? next.payload.spec, next.payload.spec)
+        : canReuseActiveSessionForSpec(entry.session, entry.spec, next.payload.spec)
+      if (compatible) {
+        this.idleReusablePool.splice(i, 1)
+        return entry
+      }
+    }
+    return null
+  }
+
+  private teardownUnclaimedIdleSessions(reason: string): void {
+    if (this.idleReusablePool.length === 0) return
+    const toTeardown = this.idleReusablePool.splice(0, this.idleReusablePool.length)
+    for (const idle of toTeardown) {
+      this.tearingDownIdleCount += 1
+      void this.runner
+        .teardownRetainedSession(idle.session, {
+          reason,
+          terminateTemporaryPod: idle.terminateOnFinish,
+        })
+        .catch((err) => {
+          logger.error('ai_studio.comfy_multiproject.teardown_failed', {
+            error: err instanceof Error ? err.message : String(err),
+          })
+        })
+        .finally(() => {
+          this.tearingDownIdleCount = Math.max(0, this.tearingDownIdleCount - 1)
+          this.resolveDrainWaitersIfIdle()
+        })
+    }
+  }
+
+  private resolveDrainWaitersIfIdle(): void {
+    if (this.activeWorkersByRun.size === 0 && this.idleReusablePool.length === 0 && this.tearingDownIdleCount === 0) {
+      while (this.drainWaiters.length > 0) {
+        const resolve = this.drainWaiters.shift()!
+        resolve()
+      }
+    }
+  }
+
   /**
-   * Drena a fila global sequencialmente (1 GPU ativa por vez), reaproveitando o Pod temporário entre
-   * projetos compatíveis e encerrando-o imediatamente no `finally` assim que não há mais trabalho elegível.
+   * Agenda simultaneamente TODAS as produções elegíveis (1 Pod/GPU independente por produção,
+   * sem limite artificial). Quando há Pods ociosos compatíveis no pool de handoff, reaproveita-os
+   * imediatamente; caso contrário, encerra qualquer Pod ocioso não reclamado (zero GPU ociosa).
    */
-  async drain(): Promise<void> {
-    if (this.draining) return
-    this.draining = true
-    let carriedSession: ActiveLipsyncGpuSession | null = null
-    let carriedCompatibilityKey: string | null = null
-    let carriedSpec: ComfyProjectLtxSpec | null = null
-    let carriedTerminateOnFinish = true
+  private schedule(): void {
+    for (;;) {
+      if (this.singlePodHandoffMode && this.activeWorkersByRun.size >= 1) {
+        break
+      }
+      const firstIdle = this.idleReusablePool[0] ?? null
+      const next = this.pickNextItem(
+        firstIdle?.compatibilityKey ?? null,
+        undefined,
+        firstIdle?.session ?? null,
+        firstIdle?.spec ?? null,
+      )
+      if (!next) break
 
-    try {
-      for (;;) {
-        const next = this.pickNextItem(carriedCompatibilityKey, undefined, carriedSession, carriedSpec)
-        if (!next) break
+      const claimedIdle = this.claimCompatibleIdleSession(next)
+      // Se existem Pods ociosos incompatíveis com o próximo item (ex.: preset diferente em modo handoff),
+      // encerra imediatamente ANTES de iniciar o próximo item (nunca mantém GPU ociosa nem mistura versões).
+      if (!claimedIdle && this.idleReusablePool.length > 0) {
+        this.teardownUnclaimedIdleSessions(`comfy_multiproject_incompatible_next_${next.workflowPreset ?? 'unknown'}`)
+      }
+      this.launchItemWorker(next, claimedIdle)
+    }
 
-        const canReuseCarried =
-          Boolean(carriedSession) &&
-          (carriedCompatibilityKey === next.compatibilityKey
-            ? canReuseActiveSessionForSpec(carriedSession, carriedSpec ?? next.payload.spec, next.payload.spec)
-            : canReuseActiveSessionForSpec(carriedSession, carriedSpec, next.payload.spec))
+    // Garantia absoluta (Seção 9): se nenhum projeto compatível reclamou os Pods ociosos agora,
+    // encerra imediatamente para não manter GPUs ociosas consumindo dinheiro.
+    if (this.idleReusablePool.length > 0) {
+      this.teardownUnclaimedIdleSessions('comfy_multiproject_queue_drained_no_eligible_work')
+    }
+    this.resolveDrainWaitersIfIdle()
+  }
 
-        // Se a sessão retida NÃO é compatível com o próximo projeto (ex.: ltx-2.5 vs ltx-2.3, VRAM insuficiente
-        // para HQ-A ou preço acima do teto), encerra imediatamente o Pod atual ANTES de iniciar o próximo projeto.
-        if (carriedSession && !canReuseCarried) {
-          await this.runner
-            .teardownRetainedSession(carriedSession, {
-              reason: `comfy_multiproject_incompatible_next_${next.workflowPreset ?? 'unknown'}`,
-              terminateTemporaryPod: carriedTerminateOnFinish,
-            })
-            .catch((err) => {
-              logger.error('ai_studio.comfy_multiproject.teardown_failed', {
-                error: err instanceof Error ? err.message : String(err),
-              })
-            })
-          carriedSession = null
-          carriedCompatibilityKey = null
-          carriedSpec = null
-        }
+  private launchItemWorker(
+    next: PersistentQueueItemRecord<ComfyQueuedProjectPayload>,
+    claimedIdle: IdleReusableSessionEntry | null,
+  ): void {
+    const isReusingPod = Boolean(claimedIdle)
+    const carriedSession = claimedIdle?.session ?? null
+    if (isReusingPod && carriedSession?.createdTempPodId) {
+      this.reusedPodTransitions += 1
+      const estMin = Math.max(20, (next.payload.scenes.length || 1) * 6)
+      this.tempPodRegistry.extendLifetimeForReuse(carriedSession.createdTempPodId, {
+        nextBatchRequestId: next.payload.batchRequestId,
+        nextProjectId: next.projectId,
+        nextRunId: next.runId,
+        extraMinutes: estMin,
+      })
+      logger.info('ai_studio.comfy_multiproject.pod_reused_for_next_project', {
+        podId: carriedSession.createdTempPodId,
+        nextItemId: next.id,
+        nextRunId: next.runId,
+        workflowPreset: next.workflowPreset,
+        compatibilityKey: next.compatibilityKey,
+      })
+    }
 
-        const isReusingPod = Boolean(carriedSession && canReuseCarried)
-        if (isReusingPod && carriedSession?.createdTempPodId) {
-          this.reusedPodTransitions += 1
-          const estMin = Math.max(20, (next.payload.scenes.length || 1) * 6)
-          this.tempPodRegistry.extendLifetimeForReuse(carriedSession.createdTempPodId, {
-            nextBatchRequestId: next.payload.batchRequestId,
-            nextProjectId: next.projectId,
-            nextRunId: next.runId,
-            extraMinutes: estMin,
-          })
-          logger.info('ai_studio.comfy_multiproject.pod_reused_for_next_project', {
-            podId: carriedSession.createdTempPodId,
-            nextItemId: next.id,
-            nextRunId: next.runId,
-            workflowPreset: next.workflowPreset,
-            compatibilityKey: next.compatibilityKey,
-          })
-        }
+    const startedAt = new Date().toISOString()
+    const fixedEndpointKey = resolveFixedManualEndpointKey(next.payload.spec)
+    if (fixedEndpointKey) {
+      this.activeFixedEndpoints.add(fixedEndpointKey)
+    }
 
-        const startedAt = new Date().toISOString()
-        this.activeItemId = next.id
-        this.activeRunId = next.runId
-        this.activeCompatibilityKey = next.compatibilityKey
-        const runningItem = persistentProductionQueueStore.updateItem(next.id, {
-          status: 'running',
-          attempts: next.attempts + 1,
-          startedAt,
-          lastError: null,
-        }) as unknown as PersistentQueueItemRecord<ComfyQueuedProjectPayload>
-        this.callbacks.onItemStatusChanged?.(runningItem, null)
+    const worker: ActiveComfyRunWorker = {
+      itemId: next.id,
+      runId: next.runId,
+      projectId: next.projectId,
+      projectName: next.payload.projectName,
+      batchRequestId: next.payload.batchRequestId,
+      podId: carriedSession?.selectedPod?.id ?? carriedSession?.createdTempPodId ?? null,
+      gpuType: carriedSession?.selectedPod?.gpuType ?? null,
+      dataCenterId: carriedSession?.selectedPod?.dataCenterId ?? null,
+      storageMode: carriedSession?.storageMode ?? null,
+      hourlyPriceUsd: carriedSession?.selectedPod?.costPerHr ?? null,
+      workflowPreset: next.workflowPreset,
+      compatibilityKey: next.compatibilityKey,
+      startedAt,
+      spec: next.payload.spec,
+      fixedEndpointKey,
+      promise: Promise.resolve(),
+    }
+    this.activeWorkersByRun.set(next.runId, worker)
 
-        const approval = aiStudioRepository.ensureRunExecutionLedgerAnchor({
+    const runningItem = persistentProductionQueueStore.updateItem(next.id, {
+      status: 'running',
+      attempts: next.attempts + 1,
+      startedAt,
+      lastError: null,
+    }) as unknown as PersistentQueueItemRecord<ComfyQueuedProjectPayload>
+    this.callbacks.onItemStatusChanged?.(runningItem, null)
+
+    const runPromise = (async () => {
+      const approval = aiStudioRepository.ensureRunExecutionLedgerAnchor({
+        ownerUserId: next.ownerUserId,
+        projectId: next.projectId,
+        runId: next.runId,
+      })
+
+      let batchRes: ComfyLipsyncBatchResult
+      try {
+        batchRes = await this.runner.executeLipsyncBatch({
+          requireBoundInputs: true,
+          batchId: next.id,
+          batchRequestId: next.payload.batchRequestId,
           ownerUserId: next.ownerUserId,
           projectId: next.projectId,
           runId: next.runId,
-        })
-
-        let batchRes: ComfyLipsyncBatchResult
-        try {
-          batchRes = await this.runner.executeLipsyncBatch({
-            requireBoundInputs: true,
-            batchId: next.id,
-            batchRequestId: next.payload.batchRequestId,
-            ownerUserId: next.ownerUserId,
-            projectId: next.projectId,
-            runId: next.runId,
-            approval,
-            scenes: next.payload.scenes,
-            maxConcurrency: clampComfySceneConcurrency(next.payload.spec.maxConcurrency ?? DEFAULT_COMFY_SCENE_CONCURRENCY),
-            workflowSelection: { preset: next.payload.spec.workflowPreset },
-            preferredPodId: next.payload.spec.preferredPodId,
-            authorizedPodIds: next.payload.spec.authorizedPodIds,
-            allowTemporaryPodCreation: next.payload.spec.allowTemporaryPodCreation,
-            temporaryPodGpuAllowlist: next.payload.spec.gpuAllowlist,
-            terminateTemporaryPodOnFinish: next.payload.spec.terminateTemporaryPodOnFinish,
-            useNetworkVolume: next.payload.spec.useNetworkVolume,
-            networkVolumeId: next.payload.spec.networkVolumeId ?? undefined,
-            dataCenterIds: next.payload.spec.dataCenterIds,
-            autonomousApproval: next.payload.autonomousApproval,
-            maxQcRegenerationsPerScene: next.payload.maxQcRegenerationsPerScene,
-            initialSession: isReusingPod ? carriedSession : null,
-            isPaused: () => this.pausedRuns.has(next.runId),
-            isCancelled: () => this.cancelledRuns.has(next.runId),
-            onBatchProgress: (batchSnap, changedItem) => {
-              this.callbacks.onComfySceneBatchUpdated?.(batchSnap, changedItem)
-            },
-            onDispatcherCreated: (dispatcher) => {
-              this.activeDispatchersByRun.set(next.runId, dispatcher)
-            },
-            shouldKeepSessionAlive: (sess) => {
-              if (!sess.comfyUrl) return false
-              const upcoming = this.pickNextItem(next.compatibilityKey, next.id, sess, next.payload.spec)
-              if (!upcoming) return false
-              return canReuseActiveSessionForSpec(sess, next.payload.spec, upcoming.payload.spec)
-            },
-          })
-        } catch (err) {
-          this.activeDispatchersByRun.delete(next.runId)
-          const errMsg = err instanceof Error ? err.message : String(err)
-          logger.error('ai_studio.comfy_multiproject.item_crashed', {
-            itemId: next.id,
-            runId: next.runId,
-            error: errMsg,
-          })
-          // Em exceção inesperada, descarta qualquer sessão carregada (o finally interno já limpou ou vamos limpar no outer finally).
-          carriedSession = null
-          carriedCompatibilityKey = null
-          carriedSpec = null
-          const failedRec = persistentProductionQueueStore.updateItem(next.id, {
-            status: 'failed',
-            lastError: errMsg,
-            finishedAt: new Date().toISOString(),
-          }) as unknown as PersistentQueueItemRecord<ComfyQueuedProjectPayload>
-          this.callbacks.onItemStatusChanged?.(failedRec, null)
-          this.callbacks.onRunUpdated?.(next.runId, next.ownerUserId)
-          continue
-        } finally {
-          this.activeDispatchersByRun.delete(next.runId)
-        }
-
-        if (batchRes.retainedSession) {
-          carriedSession = batchRes.retainedSession
-          carriedCompatibilityKey = next.compatibilityKey
-          carriedSpec = next.payload.spec
-          carriedTerminateOnFinish = next.payload.spec.terminateTemporaryPodOnFinish
-          this.activePodId = batchRes.retainedSession.createdTempPodId ?? batchRes.podId
-        } else {
-          carriedSession = null
-          carriedCompatibilityKey = null
-          carriedSpec = null
-          this.activePodId = null
-        }
-
-        const finishedStatus =
-          batchRes.status === 'ok'
-            ? 'completed'
-            : batchRes.status === 'partial_error'
-              ? 'partial_error'
-              : batchRes.status === 'paused'
-                ? this.pausedRuns.has(next.runId)
-                  ? 'paused'
-                  : 'queued'
-                : batchRes.status === 'cancelled'
-                  ? 'cancelled'
-                  : 'failed'
-        const doneItem = persistentProductionQueueStore.updateItem(next.id, {
-          status: finishedStatus,
-          finishedAt: finishedStatus === 'paused' || finishedStatus === 'queued' ? null : new Date().toISOString(),
-          lastError:
-            finishedStatus === 'completed' || finishedStatus === 'paused' || finishedStatus === 'queued'
-              ? null
-              : batchRes.sceneResults.find((s) => s.errorMessage)?.errorMessage ?? `Status ${batchRes.status}`,
-          result: {
-            status: batchRes.status,
-            completedCount: batchRes.completedCount,
-            failedCount: batchRes.failedCount,
-            totalRequested: batchRes.totalRequested,
-            podId: batchRes.podId,
-            podName: batchRes.podName,
-            gpuType: batchRes.gpuType,
-            reusedPodFromPreviousProject: isReusingPod,
-            totalEstimatedUsd: batchRes.totalEstimatedUsd,
-            tempPodTerminated: batchRes.tempPodTerminated,
-            stopVerified: batchRes.stopVerified,
-            peakConcurrentGenerations: batchRes.peakConcurrentGenerations ?? null,
-            peakConcurrentImporting: batchRes.peakConcurrentImporting ?? null,
+          approval,
+          scenes: next.payload.scenes,
+          maxConcurrency: clampComfySceneConcurrency(next.payload.spec.maxConcurrency ?? DEFAULT_COMFY_SCENE_CONCURRENCY),
+          workflowSelection: { preset: next.payload.spec.workflowPreset },
+          preferredPodId: next.payload.spec.preferredPodId,
+          authorizedPodIds: next.payload.spec.authorizedPodIds,
+          allowTemporaryPodCreation: next.payload.spec.allowTemporaryPodCreation,
+          temporaryPodGpuAllowlist: next.payload.spec.gpuAllowlist,
+          terminateTemporaryPodOnFinish: next.payload.spec.terminateTemporaryPodOnFinish,
+          useNetworkVolume: next.payload.spec.useNetworkVolume,
+          networkVolumeId: next.payload.spec.networkVolumeId ?? undefined,
+          dataCenterIds: next.payload.spec.dataCenterIds,
+          autonomousApproval: next.payload.autonomousApproval,
+          maxQcRegenerationsPerScene: next.payload.maxQcRegenerationsPerScene,
+          initialSession: isReusingPod ? carriedSession : null,
+          isPaused: () => this.pausedRuns.has(next.runId),
+          isCancelled: () => this.cancelledRuns.has(next.runId),
+          onBatchProgress: (batchSnap, changedItem) => {
+            if (batchSnap.podId) worker.podId = batchSnap.podId
+            if (batchSnap.gpuType) worker.gpuType = batchSnap.gpuType
+            this.callbacks.onComfySceneBatchUpdated?.(batchSnap, changedItem)
           },
+          onDispatcherCreated: (dispatcher) => {
+            this.activeDispatchersByRun.set(next.runId, dispatcher)
+            const buffered = this.pendingScenesWhileBootingByRun.get(next.runId)
+            if (buffered && buffered.length > 0) {
+              this.pendingScenesWhileBootingByRun.delete(next.runId)
+              dispatcher.appendScenes(buffered)
+            }
+          },
+          shouldKeepSessionAlive: (sess) => {
+            if (!sess.comfyUrl) return false
+            const upcoming = this.pickNextItem(next.compatibilityKey, next.id, sess, next.payload.spec)
+            if (!upcoming) return false
+            return canReuseActiveSessionForSpec(sess, next.payload.spec, upcoming.payload.spec)
+          },
+        })
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err)
+        logger.error('ai_studio.comfy_multiproject.item_crashed', {
+          itemId: next.id,
+          runId: next.runId,
+          error: errMsg,
+        })
+        const failedRec = persistentProductionQueueStore.updateItem(next.id, {
+          status: 'failed',
+          lastError: errMsg,
+          finishedAt: new Date().toISOString(),
         }) as unknown as PersistentQueueItemRecord<ComfyQueuedProjectPayload>
+        this.callbacks.onItemStatusChanged?.(failedRec, null)
+        this.callbacks.onRunUpdated?.(next.runId, next.ownerUserId)
+        return
+      } finally {
+        this.activeDispatchersByRun.delete(next.runId)
+        this.pendingScenesWhileBootingByRun.delete(next.runId)
+      }
 
-        this.callbacks.onItemStatusChanged?.(doneItem, batchRes)
-        if (finishedStatus === 'paused') {
-          this.callbacks.onRunUpdated?.(next.runId, next.ownerUserId, 'paused')
-        } else if (finishedStatus === 'cancelled' || finishedStatus === 'queued') {
-          this.callbacks.onRunUpdated?.(next.runId, next.ownerUserId)
-        } else {
-          this.callbacks.onPerformancesFinished?.(next.runId, next.ownerUserId, batchRes)
-        }
+      if (batchRes.retainedSession) {
+        this.idleReusablePool.push({
+          session: batchRes.retainedSession,
+          spec: next.payload.spec,
+          compatibilityKey: next.compatibilityKey ?? buildComfyCompatibilityKey(next.payload.spec),
+          terminateOnFinish: next.payload.spec.terminateTemporaryPodOnFinish,
+          releasedAtMs: Date.now(),
+        })
       }
-    } finally {
-      // Garantia absoluta: NUNCA encerrar o dreno deixando GPU/Pod temporário ligado sem trabalho elegível!
-      if (carriedSession) {
-        await this.runner
-          .teardownRetainedSession(carriedSession, {
-            reason: 'comfy_multiproject_queue_drained_no_eligible_work',
-            terminateTemporaryPod: carriedTerminateOnFinish,
-          })
-          .catch((err) => {
-            logger.error('ai_studio.comfy_multiproject.final_teardown_failed', {
-              error: err instanceof Error ? err.message : String(err),
-            })
-          })
+
+      const finishedStatus =
+        batchRes.status === 'ok'
+          ? 'completed'
+          : batchRes.status === 'partial_error'
+            ? 'partial_error'
+            : batchRes.status === 'paused'
+              ? this.pausedRuns.has(next.runId)
+                ? 'paused'
+                : 'queued'
+              : batchRes.status === 'cancelled'
+                ? 'cancelled'
+                : 'failed'
+      const doneItem = persistentProductionQueueStore.updateItem(next.id, {
+        status: finishedStatus,
+        finishedAt: finishedStatus === 'paused' || finishedStatus === 'queued' ? null : new Date().toISOString(),
+        lastError:
+          finishedStatus === 'completed' || finishedStatus === 'paused' || finishedStatus === 'queued'
+            ? null
+            : batchRes.sceneResults.find((s) => s.errorMessage)?.errorMessage ?? `Status ${batchRes.status}`,
+        result: {
+          status: batchRes.status,
+          completedCount: batchRes.completedCount,
+          failedCount: batchRes.failedCount,
+          totalRequested: batchRes.totalRequested,
+          podId: batchRes.podId,
+          podName: batchRes.podName,
+          gpuType: batchRes.gpuType,
+          reusedPodFromPreviousProject: isReusingPod,
+          totalEstimatedUsd: batchRes.totalEstimatedUsd,
+          tempPodTerminated: batchRes.tempPodTerminated,
+          stopVerified: batchRes.stopVerified,
+          peakConcurrentGenerations: batchRes.peakConcurrentGenerations ?? null,
+          peakConcurrentImporting: batchRes.peakConcurrentImporting ?? null,
+        },
+      }) as unknown as PersistentQueueItemRecord<ComfyQueuedProjectPayload>
+
+      this.callbacks.onItemStatusChanged?.(doneItem, batchRes)
+      if (finishedStatus === 'paused') {
+        this.callbacks.onRunUpdated?.(next.runId, next.ownerUserId, 'paused')
+      } else if (finishedStatus === 'cancelled' || finishedStatus === 'queued') {
+        this.callbacks.onRunUpdated?.(next.runId, next.ownerUserId)
+      } else {
+        this.callbacks.onPerformancesFinished?.(next.runId, next.ownerUserId, batchRes)
       }
-      this.activeItemId = null
-      this.activeRunId = null
-      this.activePodId = null
-      this.activeCompatibilityKey = null
-      this.draining = false
+    })().finally(() => {
+      if (this.activeWorkersByRun.get(next.runId) === worker) {
+        this.activeWorkersByRun.delete(next.runId)
+      }
+      if (fixedEndpointKey) {
+        this.activeFixedEndpoints.delete(fixedEndpointKey)
+      }
+      this.schedule()
+    })
+
+    worker.promise = runPromise
+  }
+
+  /**
+   * Drena a fila global com provisionamento multi-GPU independente por produção (sem limite artificial),
+   * reaproveitando Pods ociosos compatíveis quando há demanda imediata e encerrando-os assim que não há
+   * trabalho elegível aguardando.
+   */
+  async drain(): Promise<void> {
+    this.schedule()
+    if (!this.isRunning()) {
+      return
     }
+    await new Promise<void>((resolve) => {
+      if (!this.isRunning()) {
+        resolve()
+        return
+      }
+      this.drainWaiters.push(resolve)
+    })
   }
 }

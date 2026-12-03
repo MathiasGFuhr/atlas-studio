@@ -317,6 +317,17 @@ function categoryFromMessage(message: string): FlowErrorCategory | null {
 }
 
 /**
+ * Glitches transitórios de controles da interface do Google Flow (popover de modo/proporção/outputs
+ * ou modal de anexar mídia não abriu) não significam que o modelo de IA deixou de existir na conta.
+ */
+export function isTransientFlowUiControlOptionError(message: string | null | undefined): boolean {
+  const raw = String(message ?? '')
+  return /flow does not offer\s+(?:mode|ratio|outputs|aspect|count)\b|settings popover did not open|add media dialog did not open|settings_not_applied/i.test(
+    raw,
+  )
+}
+
+/**
  * Classifica uma falha a partir do código do Atlas, do código do FlowPilot (snake_case) e/ou da mensagem.
  * O código explícito sempre vence a heurística de texto.
  */
@@ -331,6 +342,10 @@ export function classifyFlowError(input: {
   let category: FlowErrorCategory | null = null
   for (const c of candidates) {
     const normalized = c.toUpperCase().replace(/[^A-Z0-9_]/g, '_')
+    if (normalized === 'OPTION_NOT_AVAILABLE' && isTransientFlowUiControlOptionError(input.message)) {
+      category = 'provider_transient'
+      break
+    }
     if (CODE_TO_CATEGORY[normalized]) {
       category = CODE_TO_CATEGORY[normalized]!
       break

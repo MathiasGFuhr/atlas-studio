@@ -624,6 +624,8 @@ export interface AiStudioProductionConfig {
   editingDirectorAutonomyMode?: import('../agents/claude').EditingDirectorAutonomyMode
   /** Autorização contínua de orçamento pago aprovada pelo usuário para esta produção (RunPod GPU). */
   paidBudgetAuthorization?: AiStudioPaidBudgetAuthorization | null
+  /** Permissões de liberdade criativa persistidas por produção (pesquisa, bancos de mídia, acervo, Flow, ComfyUI, Code Lab). */
+  creativeFreedom?: import('../creativeEngine/sessionContracts').ProductionCreativeFreedomPermissions | null
 }
 
 /** Resolve o modelo configurado de referências visuais desta produção (com compatibilidade retroativa para `run.imageModel`). */

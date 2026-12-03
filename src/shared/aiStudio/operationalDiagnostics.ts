@@ -194,8 +194,12 @@ export function classifyOperationalFailure(
     })
   }
 
-  // 6. Resultado remoto incerto / timeout de rede
-  if (/\b(remote_result_uncertain|econnrefused|econnreset|etimedout|fetch failed|502|503|504|timeout|socket hang up|flowpilot_start_failed)\b/.test(hay)) {
+  // 6. Resultado remoto incerto / timeout de rede / polling preservado para reconciliação automática
+  if (
+    /\b(remote_result_uncertain|flow_remote_result_uncertain|flow_poll_timeout|flow_video_poll_timeout|flowpilot_poll_timeout|poll_timeout|generation_timeout|submit_transport_timeout|transport_timeout_reconcile_first|flow_transport_error|econnrefused|econnreset|etimedout|fetch failed|502|503|504|timeout|socket hang up|flowpilot_start_failed)\b|tempo\s+limite(?:\s*\([^)]*\))?\s+atingido|excedeu\s+o\s+tempo\s+limite|preservado\s+para\s+reconcilia[cç][aã]o\s+autom[aá]tica/i.test(
+      hay,
+    )
+  ) {
     const isRunpod = /\b(runpod|comfy|pod|cuda|ltx)\b/.test(hay) || input.serviceHint === 'comfyui_runpod'
     return build({
       service: isRunpod ? 'comfyui_runpod' : input.serviceHint ?? 'flowpilot',
@@ -331,15 +335,96 @@ export function classifyOperationalFailure(
     })
   }
 
-  // 9. Reprovação artística explícita do QC (SOMENTE quando comprovadamente QC artístico)
-  if (input.isArtisticQcRejection || /\b(reprovad[oa] pelo qc|likeness|identidade divergente|descaracterizad|qc_rejected)\b/.test(hay)) {
+  // 9. Reprovação artística ou técnica explícita do QC (regeneração automática controlada)
+  if (
+    input.isArtisticQcRejection ||
+    /\b(reprovad[oa] pelo qc|likeness|identidade divergente|descaracterizad|qc_rejected|performance_qc_rejected)\b|qc\s+t[eé]cnico\s+reprovou/i.test(
+      hay,
+    )
+  ) {
     return build({
       service: 'visual_qc',
       failureDomain: 'artistic_qc',
-      code: 'ARTISTIC_QC_REJECTION',
-      provedOrProbableCause: `Reprovação de qualidade artística/identidade verificada pelo QC: ${raw.slice(0, 180)}`,
+      code: /performance_qc_rejected|qc\s+t[eé]cnico\s+reprovou/i.test(hay)
+        ? 'PERFORMANCE_QC_REJECTED'
+        : 'ARTISTIC_QC_REJECTION',
+      provedOrProbableCause: `Reprovação de qualidade verificada pelo QC: ${raw.slice(0, 180)}`,
       recoverable: true,
       automaticActionTaken: input.automaticActionTaken || 'Prompt/ingredientes ajustados conforme motivo do QC para regenerar somente o item afetado.',
+      needsHumanIntervention: false,
+      recommendedHumanAction: null,
+    })
+  }
+
+  // 9b. Reconciliação limpa sem cobrança (confirmado inexistente no Google Flow -> reenvio seguro automático)
+  if (
+    /\b(flow_remote_job_confirmed_not_found|reconciled_interrupted_job_no_media)\b|confirmado\s+inexistente\s+no\s+google\s+flow|reserva\s+liberada.*reenvio\s+seguro/i.test(
+      hay,
+    )
+  ) {
+    return build({
+      service: 'google_flow',
+      failureDomain: 'provider_transient',
+      code: 'FLOW_REMOTE_JOB_CONFIRMED_NOT_FOUND',
+      provedOrProbableCause: 'Reconciliação remota confirmou que o job não existe no Google Flow e liberou a reserva com 0 créditos.',
+      recoverable: true,
+      automaticActionTaken: input.automaticActionTaken || 'Reenvio automático seguro liberado sem duplicação nem cobrança.',
+      needsHumanIntervention: false,
+      recommendedHumanAction: null,
+    })
+  }
+
+  // 9c. Colisão interna de retry no ledger de custos (corrigida e auto-recuperável)
+  if (/unique\s+constraint\s+failed:\s*ai_studio_cost_ledger/i.test(hay)) {
+    return build({
+      service: 'sqlite',
+      failureDomain: 'infrastructure',
+      code: 'LEDGER_RETRY_RECOVERED',
+      provedOrProbableCause: 'Colisão interna de reenvio no ledger local já protegida por idempotência automática.',
+      recoverable: true,
+      automaticActionTaken: input.automaticActionTaken || 'Reserva idempotente reconciliada automaticamente sem duplicar custos.',
+      needsHumanIntervention: false,
+      recommendedHumanAction: null,
+    })
+  }
+
+  // 9d. Instabilidades transitórias de Pod RunPod / ComfyUI (404 após reinício, host sem GPU livre, timeout de boot)
+  if (
+    /respondeu\s+404|404\s+em\s+\/upload|host\s+sem\s+capacidade|n[aã]o\s+h[aá]\s+gpu\s+livre|disponibilidade\s+no\s+cat[aá]logo\s+runpod|n[aã]o\s+ficou\s+pronto\s+dentro\s+do\s+prazo|\bcomfy_lipsync_failed\b/i.test(
+      hay,
+    )
+  ) {
+    return build({
+      service: 'comfyui_runpod',
+      failureDomain: 'provider_transient',
+      code: codeRaw || 'COMFY_TRANSIENT_POD_RECOVERY',
+      provedOrProbableCause:
+        raw.slice(0, 220) || 'Instabilidade temporária do Pod GPU RunPod/ComfyUI durante a renderização.',
+      recoverable: true,
+      automaticActionTaken:
+        input.automaticActionTaken ||
+        'Sessão GPU invalidada automaticamente e reconexão em novo Pod saudável agendada sem perder progresso.',
+      needsHumanIntervention: false,
+      recommendedHumanAction: null,
+    })
+  }
+
+  // 9e. Glitches transitórios do Google Flow / FlowPilot (Internal error, popovers de UI, aborto de operação, anexo temporário)
+  if (
+    /\b(flow_generation_failed|flow_video_generation_failed|flow_remote_job_failed|flow_ingredients_attachment_failed)\b|internal\s+error|settings\s+popover\s+did\s+not\s+open|add\s+media\s+dialog\s+did\s+not\s+open|flow\s+does\s+not\s+offer\s+(?:mode|ratio|outputs|aspect|count)\b|this\s+operation\s+was\s+aborted/i.test(
+      hay,
+    )
+  ) {
+    return build({
+      service: 'google_flow',
+      failureDomain: 'provider_transient',
+      code: codeRaw || 'FLOW_TRANSIENT_GENERATION_ERROR',
+      provedOrProbableCause:
+        raw.slice(0, 220) || 'Erro interno temporário da interface/servidor do Google Flow.',
+      recoverable: true,
+      automaticActionTaken:
+        input.automaticActionTaken ||
+        'Nova tentativa automática agendada com backoff adaptativo sem perder mídias já aprovadas.',
       needsHumanIntervention: false,
       recommendedHumanAction: null,
     })

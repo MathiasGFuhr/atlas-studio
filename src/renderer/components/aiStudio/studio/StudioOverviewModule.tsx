@@ -54,6 +54,7 @@ export function StudioOverviewModule({
   const sceneVms = buildSceneViewModels(snapshot)
 
   const rejectedFrames = sceneVms.filter((s) => s.frameStatus === 'rejected')
+  const rejectedVideos = sceneVms.filter((s) => s.videoStatus === 'rejected')
   const failedJobs = snapshot.asyncJobs.filter((j) => j.status === 'failed').slice(0, 4)
   const uncertainCount = useMemo(
     () => snapshot.costLedger.filter(requiresManualBillingConfirmation).length,
@@ -63,11 +64,42 @@ export function StudioOverviewModule({
     snapshot.activeOperations?.some((op) => op.kind === 'creative_concepts' && op.status === 'running'),
   )
   const visibleRunError = isConceptsActivelyProcessing ? null : snapshot.run.errorMessage
-  const needsHumanAttention =
-    rejectedFrames.length > 0 ||
-    failedJobs.length > 0 ||
-    uncertainCount > 0 ||
-    Boolean(visibleRunError)
+  const isAutonomousMode =
+    snapshot.run.autonomyLevel === 'autonomous_bounded' ||
+    snapshot.finalizationMode === 'auto_export' ||
+    snapshot.run.productionConfig?.finalizationMode === 'auto_export'
+  const isHardManualBlockerError = Boolean(
+    visibleRunError &&
+      /auth|login|sess[aã]o|credencial|api[\s_-]?key|saldo|cr[eé]dit|balance|quota|storage|disco|disk|or[cç]amento|budget/i.test(
+        visibleRunError,
+      ),
+  )
+  const isActivelyAutoRecovering = Boolean(
+    isAutonomousMode &&
+      snapshot.run.productionState !== 'paused' &&
+      snapshot.run.status !== 'cancelled' &&
+      snapshot.run.productionState !== 'exported' &&
+      !isHardManualBlockerError &&
+      (live.isActive ||
+        snapshot.sceneFrameBatch?.status === 'running' ||
+        snapshot.comfySceneBatch?.status === 'running' ||
+        snapshot.comfySceneBatch?.status === 'queued' ||
+        snapshot.asyncJobs.some(
+          (j) =>
+            j.status === 'queued' ||
+            j.status === 'submitted' ||
+            j.status === 'running' ||
+            j.status === 'polling',
+        )),
+  )
+  // Nunca exibir simultaneamente "recuperando automaticamente" e "aguardando intervenção" para falhas recuperáveis.
+  const needsHumanAttention = isActivelyAutoRecovering
+    ? uncertainCount > 0 || isHardManualBlockerError
+    : rejectedFrames.length > 0 ||
+      rejectedVideos.length > 0 ||
+      failedJobs.length > 0 ||
+      uncertainCount > 0 ||
+      Boolean(visibleRunError)
 
   const creditsConsumed = snapshot.consumptionSummary?.flowCreditsConsumed ?? 0
   // Visual Renaissance (H4): mesma regra do monitor de custos — o número principal é o confirmado pelo controle de custo
@@ -169,7 +201,35 @@ export function StudioOverviewModule({
         />
       </section>
 
-      {/* Painel de atenção (somente quando há ação humana ou erro) */}
+      {/* Banner honesto de recuperação autônoma (sem contradizer com pedido de intervenção humana) */}
+      {isActivelyAutoRecovering && (rejectedFrames.length > 0 || rejectedVideos.length > 0) && !needsHumanAttention ? (
+        <StudioPanel
+          title={
+            <span className="inline-flex items-center gap-2 text-accent">
+              <Activity className="h-4 w-4 animate-pulse" />
+              Recuperação autônoma em andamento
+            </span>
+          }
+          subtitle="O Atlas está aplicando correções automáticas nas cenas pendentes; nenhuma ação manual é necessária agora."
+        >
+          <div className="space-y-2 text-xs text-muted">
+            {rejectedFrames.length > 0 ? (
+              <p>
+                <span className="font-semibold text-text">Frames em correção estratégica:</span>{' '}
+                {rejectedFrames.map((s) => s.sceneId).join(', ')}
+              </p>
+            ) : null}
+            {rejectedVideos.length > 0 ? (
+              <p>
+                <span className="font-semibold text-text">Vídeos em recuperação de QC:</span>{' '}
+                {rejectedVideos.map((s) => s.sceneId).join(', ')}
+              </p>
+            ) : null}
+          </div>
+        </StudioPanel>
+      ) : null}
+
+      {/* Painel de atenção (somente quando há ação humana ou erro bloqueante) */}
       {needsHumanAttention ? (
         <StudioPanel
           title={

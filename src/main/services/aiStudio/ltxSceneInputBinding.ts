@@ -146,17 +146,55 @@ async function readSourceSampleRate(masterPath: string): Promise<number> {
   return Number(parsed[1])
 }
 
+export function resolvePreviousMisclassifiedSceneId(scene: {
+  sceneNumber: number
+  attributes?: Record<string, unknown>
+}): string | null {
+  const attrs = scene.attributes
+  if (!attrs || !('previousMisclassifiedSceneId' in attrs)) return null
+  if (typeof attrs.previousMisclassifiedSceneId === 'string') {
+    const trimmed = attrs.previousMisclassifiedSceneId.trim()
+    return trimmed || null
+  }
+  if (attrs.previousMisclassifiedSceneId === null) {
+    return `S${String(scene.sceneNumber).padStart(2, '0')}`
+  }
+  return null
+}
+
 export function frameMatchesBoundSceneId(
   frame: Pick<AiStudioSceneAssetRecord, 'sceneId'>,
   sceneId: string,
   sceneAttributes?: Record<string, unknown> | null,
+  sceneNumber?: number,
 ): boolean {
-  if (frame.sceneId === sceneId) return true
-  const previousId =
-    typeof sceneAttributes?.previousMisclassifiedSceneId === 'string'
-      ? sceneAttributes.previousMisclassifiedSceneId.trim()
-      : ''
-  return previousId.length > 0 && frame.sceneId === previousId
+  const canonicalId = sceneId.trim()
+  const frameId = frame.sceneId.trim()
+  if (frameId === canonicalId) return true
+  const prevId =
+    sceneNumber != null
+      ? resolvePreviousMisclassifiedSceneId({ sceneNumber, attributes: sceneAttributes ?? undefined })
+      : typeof sceneAttributes?.previousMisclassifiedSceneId === 'string'
+        ? sceneAttributes.previousMisclassifiedSceneId.trim() || null
+        : null
+  return Boolean(prevId && frameId === prevId)
+}
+
+export function isFrameBoundToScene(
+  frame: Pick<AiStudioSceneAssetRecord, 'runId' | 'projectId' | 'sceneNumber' | 'assetRole' | 'sceneId'>,
+  run: Pick<AiStudioRun, 'id' | 'projectId'>,
+  scene: { sceneNumber: number; attributes?: Record<string, unknown> },
+  sceneId: string,
+): boolean {
+  if (
+    frame.runId !== run.id ||
+    frame.projectId !== run.projectId ||
+    frame.sceneNumber !== scene.sceneNumber ||
+    frame.assetRole !== 'frame_image'
+  ) {
+    return false
+  }
+  return frameMatchesBoundSceneId(frame, sceneId, scene.attributes, scene.sceneNumber)
 }
 
 export async function bindLtxSceneInputs(input: {
@@ -171,8 +209,7 @@ export async function bindLtxSceneInputs(input: {
   if (!track || !fs.existsSync(track.originalPath)) {
     throw new Error('LTX_MASTER_NOT_BOUND: a faixa vinculada ao run ou seu master não foi encontrada.')
   }
-  if (frame.runId !== run.id || frame.projectId !== run.projectId || frame.sceneNumber !== scene.sceneNumber ||
-      frame.assetRole !== 'frame_image' || !frameMatchesBoundSceneId(frame, input.sceneId, scene.attributes)) {
+  if (!isFrameBoundToScene(frame, run, scene, input.sceneId)) {
     throw new Error('LTX_FRAME_NOT_BOUND: o frame não pertence a essa versão da cena.')
   }
   validateLtxSceneWindow(scene)

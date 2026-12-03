@@ -314,9 +314,53 @@ export function buildLtx25NetworkVolumePlan(options?: {
  * Comando seguro de limpeza pós-produção no Pod temporário (executado SOMENTE após download e
  * verificação SHA-256 do vídeo final): remove exclusivamente arquivos temporários de input/output/temp
  * e arquivos `.part` incompletos, preservando 100% dos modelos `.safetensors` no Network Volume.
+ *
+ * Em modo de storage compartilhado (`sharedStorage: true`) ou com escopo explícito (`uploadPrefix` /
+ * `outputSubpath`), remove APENAS os arquivos pertencentes à produção/cena atual — jamais toca em
+ * `output/atlas/*`, `temp/*` nem `.part` de downloads em andamento de outros Pods no mesmo volume.
  */
-export function buildLtx25TempCleanupCommand(batchKeyPrefix?: string): string {
+export function buildLtx25TempCleanupCommand(
+  batchKeyPrefix?: string,
+  options?: {
+    sharedStorage?: boolean
+    uploadPrefix?: string
+    outputSubpath?: string
+  },
+): string {
   const safePrefix = (batchKeyPrefix ?? 'atlas_').replace(/[^a-zA-Z0-9_-]/g, '') || 'atlas_'
+  const safeUploadPrefix = (options?.uploadPrefix ?? safePrefix).replace(/[^a-zA-Z0-9_-]/g, '') || safePrefix
+  const safeOutputSubpath = options?.outputSubpath
+    ? options.outputSubpath
+        .replace(/\\/g, '/')
+        .replace(/\.\./g, '')
+        .replace(/[^a-zA-Z0-9_/-]/g, '')
+        .replace(/^\/+/, '')
+    : ''
+  const isolatedOnly = Boolean(options?.sharedStorage || options?.uploadPrefix || safeOutputSubpath)
+
+  if (isolatedOnly) {
+    const outputCleanup = safeOutputSubpath
+      ? `rm -f "$base"/output/${safeOutputSubpath}* 2>/dev/null || true;`
+      : `rm -f "$base"/output/${safePrefix}* 2>/dev/null || true;`
+    const parentBatchDir = safeOutputSubpath.includes('/')
+      ? safeOutputSubpath.split('/').slice(0, -1).join('/')
+      : ''
+    const rmdirCmd = parentBatchDir
+      ? `rmdir "$base"/output/${parentBatchDir} 2>/dev/null || true;`
+      : ''
+    return [
+      'for base in /workspace/runpod-slim/ComfyUI /workspace/ComfyUI /ComfyUI /opt/ComfyUI; do',
+      'if [ -d "$base" ]; then',
+      `rm -f "$base"/input/${safeUploadPrefix}* 2>/dev/null || true;`,
+      outputCleanup,
+      rmdirCmd,
+      'fi; done;',
+      'df -BG /workspace 2>/dev/null | tail -n 1 || true',
+    ]
+      .filter(Boolean)
+      .join(' ')
+  }
+
   return [
     'for base in /workspace/runpod-slim/ComfyUI /workspace/ComfyUI /ComfyUI /opt/ComfyUI; do',
     'if [ -d "$base" ]; then',
@@ -518,6 +562,10 @@ export function buildLtx23VerifiedBootstrapCommand(): string {
 
 export function buildLtx23ExecDownloadCommand(
   assets: readonly Ltx23VerifiedModelAsset[] = LTX_2_3_VERIFIED_MODEL_MANIFEST,
+  options?: {
+    sharedVolumeLock?: boolean
+    podId?: string | null
+  },
 ): string {
   const minBytes = (expected: number) => Math.floor(expected * 0.99)
   const verified = assets.filter((a) => isVerifiedLtx23ModelUrl(a.url))
@@ -530,28 +578,39 @@ export function buildLtx23ExecDownloadCommand(
   const stream1 = big.length > 0 ? `(${makeChain(big)})&p1=$!;` : 'p1="";'
   const stream2 = small.length > 0 ? `(${makeChain(small)})&p2=$!;` : 'p2="";'
 
+  const podTag = (options?.podId ?? '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 12)
+  const useSharedLock = Boolean(options?.sharedVolumeLock)
+  const logPath = useSharedLock && podTag
+    ? `/tmp/atlas-ltx23-bootstrap-${podTag}.log`
+    : LTX_2_3_BOOTSTRAP_LOG_PATH
+  const partSuffix = useSharedLock && podTag ? `.${podTag}.part` : '.part'
+
   // Compacto (< 4096 bytes mesmo em base64 no execPod RunPod), com trava atômica contra downloads
-  // duplicados na mesma sessão e verificação de tamanho + cabeçalho safetensors antes do rename final.
+  // duplicados (em `$M/.atlas_ltx23_dl.lock` quando compartilhado no Network Volume, evitando escritas
+  // concorrentes de múltiplos Pods sobre os mesmos arquivos de modelo) e checagem de integridade safetensors.
+  const lockSnippet = useSharedLock
+    ? 'K="$M/.atlas_ltx23_dl.lock";w=0;while ! mkdir "$K" 2>/dev/null;do echo "[ATLAS-LTX23] WAITING_SHARED_VOLUME_LOCK">>"$L";w=$((w+1));[ "$w" -ge 180 ]&&{ echo "[ATLAS-LTX23] DOWNLOAD_ALREADY_RUNNING">>"$L";exit 0; };sleep 5;done;trap \'rmdir "$K" 2>/dev/null||true\' EXIT;'
+    : 'K=/tmp/atlas_ltx23_dl.lock;mkdir "$K" 2>/dev/null||{ echo "[ATLAS-LTX23] DOWNLOAD_ALREADY_RUNNING">>"$L";exit 0; };trap \'rmdir "$K" 2>/dev/null||true\' EXIT;'
+
   return [
-    `L=${LTX_2_3_BOOTSTRAP_LOG_PATH};U=https://huggingface.co;K=/tmp/atlas_ltx23_dl.lock;`,
-    'mkdir "$K" 2>/dev/null||{ echo "[ATLAS-LTX23] DOWNLOAD_ALREADY_RUNNING">>"$L";exit 0; };',
-    'trap \'rmdir "$K" 2>/dev/null||true\' EXIT;',
+    `L=${logPath};U=https://huggingface.co;`,
     'echo "[ATLAS-LTX23] EXEC_DOWNLOAD_START $(date -Is)">"$L";',
     'M="";for d in /workspace/runpod-slim/ComfyUI/models /workspace/ComfyUI/models /ComfyUI/models /opt/ComfyUI/models;do [ -d "$d" ]&&M="$d"&&break;done;',
     '[ -z "$M" ]&&echo "[ATLAS-LTX23] BOOTSTRAP_FAILED models_dir_not_found">>"$L"&&exit 1;',
+    lockSnippet,
     'chk(){ python3 -c "import os,struct,sys;p=sys.argv[1];f=open(p,\'rb\');n=struct.unpack(\'<Q\',f.read(8))[0];assert os.stat(p).st_size>=int(sys.argv[2]) and 2<=n<1e8 and f.read(1)==b\'{\'" "$1" "$2" 2>/dev/null; };',
     'ok(){ sz=$(stat -c%s "$1" 2>/dev/null||echo 0);[ "$sz" -ge "$2" ]&&{ ! command -v python3 >/dev/null 2>&1||chk "$1" "$2"; }; };',
     'A="-x16 -s16 -k4M --file-allocation=none --console-log-level=warn --summary-interval=0";',
-    'dl(){ mkdir -p "$M/$1";f="$M/$1/$2";mb="$4";',
+    `dl(){ mkdir -p "$M/$1";f="$M/$1/$2";p="$f${partSuffix}";mb="$4";`,
     'if ok "$f" "$mb";then echo "[ATLAS-LTX23] REUSED $1/$2 ($sz)">>"$L";return 0;fi;',
     'echo "[ATLAS-LTX23] DOWNLOADING $1/$2">>"$L";H="";[ -n "$HF_TOKEN" ]&&H="Authorization: Bearer $HF_TOKEN";',
     'if command -v aria2c >/dev/null 2>&1;then',
-    'if [ -n "$H" ];then aria2c $A --header="$H" -d "$M/$1" -o "$2.part" "$3">>"$L" 2>&1;else aria2c $A -d "$M/$1" -o "$2.part" "$3">>"$L" 2>&1;fi;',
+    `if [ -n "$H" ];then aria2c $A --header="$H" -d "$M/$1" -o "$2${partSuffix}" "$3">>"$L" 2>&1;else aria2c $A -d "$M/$1" -o "$2${partSuffix}" "$3">>"$L" 2>&1;fi;`,
     'else',
-    'if [ -n "$H" ];then curl -fL --retry 3 --retry-delay 2 -sS -H "$H" "$3" -o "$f.part">>"$L" 2>&1;else curl -fL --retry 3 --retry-delay 2 -sS "$3" -o "$f.part">>"$L" 2>&1;fi;',
+    'if [ -n "$H" ];then curl -fL --retry 3 --retry-delay 2 -sS -H "$H" "$3" -o "$p">>"$L" 2>&1;else curl -fL --retry 3 --retry-delay 2 -sS "$3" -o "$p">>"$L" 2>&1;fi;',
     'fi;',
-    'if ok "$f.part" "$mb";then mv -f "$f.part" "$f";echo "[ATLAS-LTX23] VERIFIED $1/$2 ($sz)">>"$L";return 0;fi;',
-    'rm -f "$f.part";echo "[ATLAS-LTX23] INTEGRITY_FAIL $1/$2 ($sz<$mb)">>"$L";return 1;};',
+    'if ok "$p" "$mb";then mv -f "$p" "$f";echo "[ATLAS-LTX23] VERIFIED $1/$2 ($sz)">>"$L";return 0;fi;',
+    'rm -f "$p";echo "[ATLAS-LTX23] INTEGRITY_FAIL $1/$2 ($sz<$mb)">>"$L";return 1;};',
     stream1,
     stream2,
     'r1=0;r2=0;[ -n "$p1" ]&&{ wait $p1;r1=$?; };[ -n "$p2" ]&&{ wait $p2;r2=$?; };',

@@ -1,4 +1,5 @@
 import crypto from 'node:crypto'
+import { PERMANENT_PHOTOREALISTIC_CLEAN_ATMOSPHERE_DIRECTIVE } from './photographicRealismPolicy'
 import type { AiStudioProductionFormat, ArtistIdentityProfile } from './types'
 
 export type CinematographicTempoBand = 'slow_contemplative' | 'mid_narrative' | 'upbeat_kinetic'
@@ -167,15 +168,15 @@ interface VisualStylePreset {
   keywords: string[]
 }
 
-const VISUAL_STYLE_PRESETS: VisualStylePreset[] = [
+export const VISUAL_STYLE_PRESETS: VisualStylePreset[] = [
   {
-    id: 'amber-architectural-chiaroscuro',
-    title: 'Chiaroscuro Arquitetônico em Âmbar e Sombra Profunda',
+    id: 'sculpted-architectural-chiaroscuro',
+    title: 'Fotografia Arquitetônica Esculpida com Luz Direcional Natural',
     lighting: {
-      keyStyle: 'luz principal lateral esculpida com contraluz recortado em borda',
-      colorTemperature: 'âmbar quente (3000K) contrastando com sombras azul-ardósia frias (5600K)',
-      contrastProfile: 'contraste moderado-alto com áreas de respiro em sombra natural',
-      avoidCliché: 'evitar luz plana frontal uniforme ou néon saturado artificial',
+      keyStyle: 'luz principal lateral motivada por janela ou luminária prática com recorte suave em borda',
+      colorTemperature: 'equilíbrio orgânico entre fontes práticas quentes (3200K) e luz ambiente neutra-fria (5200K–5600K)',
+      contrastProfile: 'contraste moderado-alto com áreas de respiro em sombra natural e pretos limpos',
+      avoidCliché: 'evitar luz plana frontal uniforme, banho âmbar repetitivo, névoa artificial ou feixes volumétricos decorativos',
     },
     camera: {
       lensPalette: '35mm para planos médios narrativos, 50mm/85mm para closes vocais com separação suave',
@@ -184,20 +185,20 @@ const VISUAL_STYLE_PRESETS: VisualStylePreset[] = [
       depthOfFieldStrategy: 'f/2.0–f/2.8 nos closes vocais preservando nitidez facial; f/4.0–f/5.6 nos planos de banda/palco',
     },
     atmosphere: {
-      spatialMood: 'arquitetura de madeira, concreto cru ou pedra com volume tridimensional real',
+      spatialMood: 'arquitetura de madeira, concreto cru ou pedra com volume tridimensional real e ar límpido',
       texturesAndMaterials: 'madeira envelhecida, tecidos naturais foscos, metais escovados sem brilho estourado',
-      atmosphericMotif: 'feixes sutis de luz cortando partículas leves no ar apenas nos picos musicais',
+      atmosphericMotif: 'ar limpo com modelagem real de luz e sombra projetada nas superfícies arquitetônicas (sem partículas flutuantes ou névoa artificial)',
     },
-    keywords: ['ambar', 'chiaroscuro', 'madeira', 'concreto', 'contraluz'],
+    keywords: ['chiaroscuro', 'madeira', 'concreto', 'contraluz', 'arquitetura'],
   },
   {
     id: 'natural-daylight-organic',
-    title: 'Luz Natural Orgânica em Hora Dourada e Profundidade Real',
+    title: 'Luz Natural Orgânica de Dia Real e Profundidade Fotográfica',
     lighting: {
-      keyStyle: 'luz solar direcional difusa de janela ampla ou final de tarde real',
-      colorTemperature: 'dourado natural suave (4200K–4800K) com preenchimento orgânico neutro',
-      contrastProfile: 'contraste orgânico de cinema indie com tons de pele fiéis e suaves',
-      avoidCliché: 'evitar iluminação teatral artificial ou fumaça pesada de palco fechado',
+      keyStyle: 'luz solar direcional difusa de janela ampla, céu aberto ou final de tarde real',
+      colorTemperature: 'luz natural equilibrada (4500K–5400K) com preenchimento orgânico neutro e tons de pele fiéis',
+      contrastProfile: 'contraste orgânico de cinema independente com exposição equilibrada e altas luzes contidas',
+      avoidCliché: 'evitar iluminação teatral artificial, poeira iluminada decorativa ou fumaça de palco fechado',
     },
     camera: {
       lensPalette: '28mm/35mm em planos abertos ambientais e 50mm natural para intimidade vocal',
@@ -206,20 +207,20 @@ const VISUAL_STYLE_PRESETS: VisualStylePreset[] = [
       depthOfFieldStrategy: 'f/2.2 nos retratos íntimos, mantendo o ambiente reconhecível em desfoque cremoso',
     },
     atmosphere: {
-      spatialMood: 'ambiente aberto, estúdio banhado por luz natural ou locação externa poética',
-      texturesAndMaterials: 'linho, tijolo aparente, vegetação suave, vidro com reflexo natural',
-      atmosphericMotif: 'brisa leve, poeira iluminada na janela ou nuvens em movimento calmo',
+      spatialMood: 'ambiente aberto, estúdio banhado por luz natural limpa ou locação externa realista',
+      texturesAndMaterials: 'linho, tijolo aparente, vegetação real, vidro limpo com reflexo físico coerente',
+      atmosphericMotif: 'atmosfera cristalina com movimento natural real de folhagem, brisa em tecidos ou nuvens no céu',
     },
-    keywords: ['dourada', 'janela', 'natural', 'dia', 'organico', 'externa'],
+    keywords: ['janela', 'natural', 'dia', 'organico', 'externa', 'solar'],
   },
   {
     id: 'kinetic-stage-concert-cinema',
     title: 'Cinema de Palco Cinético com Profundidade de Concerto',
     lighting: {
       keyStyle: 'truss superior e backlights direcionais sincronizados à dinâmica da banda, com key-light limpa no rosto do cantor',
-      colorTemperature: 'branco tungstênio quente nos rostos com acentos cobalto/âmbar de palco no fundo',
+      colorTemperature: 'branco neutro/tungstênio limpo nos rostos com acentos coloridos motivados pelos refletores reais do palco',
       contrastProfile: 'dinâmico: contido nas estrofes, expansivo nos refrões e solos instrumentais',
-      avoidCliché: 'evitar estroboscópio agressivo que prejudique o rosto ou o lipsync',
+      avoidCliché: 'evitar estroboscópio agressivo, partículas artificiais ou névoa excessiva que lave o contraste',
     },
     camera: {
       lensPalette: '24mm para plano geral mestre do palco, 50mm para interação vocal, 85mm/105mm para closes de instrumento e rosto',
@@ -228,42 +229,42 @@ const VISUAL_STYLE_PRESETS: VisualStylePreset[] = [
       depthOfFieldStrategy: 'f/2.8 no cantor e músicos em destaque; f/5.6 no plano geral mestre para leitura clara da banda inteira',
     },
     atmosphere: {
-      spatialMood: 'palco estruturado de concerto/DVD com geografia coerente e profundidade real de plateia ou galpão',
+      spatialMood: 'palco estruturado de concerto/DVD com geografia coerente, ar limpo e profundidade real de plateia ou galpão',
       texturesAndMaterials: 'cabos, pedestais, amplificadores, madeira do palco, metais acústicos autênticos',
-      atmosphericMotif: 'haze discreto e controlado para desenhar volume de luz sem lavar o contraste facial',
+      atmosphericMotif: 'nitidez fotográfica de concerto ao vivo com separação real de planos e luzes práticas limpas (fumaça de palco apenas se prevista no conceito)',
     },
     keywords: ['palco', 'show', 'dvd', 'concerto', 'truss', 'plateia', 'banda'],
   },
   {
-    id: 'cool-nocturnal-poetic-rain',
-    title: 'Noturno Poético em Tungstênio Prático e Reflexos Urbanos',
+    id: 'cool-nocturnal-practical-cinema',
+    title: 'Noturno Realista em Fontes Práticas e Contraste Urbano',
     lighting: {
-      keyStyle: 'fontes práticas visíveis em cena (abajures, arandelas, postes distantes) modelando o rosto com realismo',
-      colorTemperature: 'azul crepuscular frio (6000K) no fundo equilibrado por tungstênio acolhedor (2800K) no sujeito',
-      contrastProfile: 'alto alcance dinâmico com pretos ricos e altas luzes contidas sem estouro',
-      avoidCliché: 'evitar estética cyberpunk neon roxo/ciano exagerada',
+      keyStyle: 'fontes práticas visíveis em cena (abajures, arandelas, postes distantes, vitrines) modelando o rosto com realismo',
+      colorTemperature: 'azul noturno realista (5800K–6200K) no fundo equilibrado por tungstênio prático (2900K–3200K) no sujeito',
+      contrastProfile: 'alto alcance dinâmico com pretos ricos, sombras verossímeis e altas luzes contidas sem estouro',
+      avoidCliché: 'evitar estética cyberpunk neon roxo/ciano exagerada, flares artificiais ou neblina sem motivo',
     },
     camera: {
-      lensPalette: '35mm anamórfico suave para narrativa, 65mm/85mm para emoção vocal próxima',
-      framingPhilosophy: 'enquadramentos contemplativos com molduras internas (portas, janelas, corredores, reflexos)',
+      lensPalette: '35mm prime cinematográfica para narrativa, 65mm/85mm para emoção vocal próxima',
+      framingPhilosophy: 'enquadramentos contemplativos com molduras internas (portas, janelas, corredores, reflexos reais)',
       motionGrammar: 'push-in imperceptível durante frases de clímax e quadros contemplativos estáveis nos respiros',
-      depthOfFieldStrategy: 'f/1.8–f/2.2 criando bokeh orgânico nas luzes práticas de fundo',
+      depthOfFieldStrategy: 'f/1.8–f/2.2 criando bokeh orgânico e limpo nas luzes práticas de fundo',
     },
     atmosphere: {
-      spatialMood: 'interiores silenciosos ao entardecer/noite, estúdio intimista ou ruas molhadas após chuva',
-      texturesAndMaterials: 'vidro úmido, asfalto reflexivo, concreto fosco, lã e algodão pesado',
-      atmosphericMotif: 'reflexos sutis de chuva, vapor leve ou silhuetas de luz prática à distância',
+      spatialMood: 'interiores silenciosos ao entardecer/noite, estúdio intimista ou ruas noturnas reais com ar límpido',
+      texturesAndMaterials: 'vidro, asfalto real, concreto fosco, lã e algodão pesado',
+      atmosphericMotif: 'ar noturno limpo com reflexos ópticos naturais em superfícies reais e silhuetas de luz prática à distância',
     },
-    keywords: ['noturno', 'chuva', 'reflexo', 'tungstenio', 'urbano', 'crepusculo'],
+    keywords: ['noturno', 'reflexo', 'tungstenio', 'urbano', 'crepusculo', 'noite'],
   },
   {
     id: 'monolith-minimal-editorial',
     title: 'Editorial Minimalista Escultural com Negativo Expressivo',
     lighting: {
       keyStyle: 'softbox zenital ou janela alta única desenhando silhueta limpa e expressão nítida',
-      colorTemperature: 'neutro-quente editorial (3800K–4500K) com paleta reduzida a 2 cores dominantes',
+      colorTemperature: 'neutro editorial (4200K–5000K) com paleta reduzida e precisa',
       contrastProfile: 'limpo, escultórico e focado na microexpressão vocal e corporal',
-      avoidCliché: 'evitar excesso de objetos decorativos competindo com a performance',
+      avoidCliché: 'evitar excesso de objetos decorativos, poeira flutuante ou efeitos atmosféricos competindo com a performance',
     },
     camera: {
       lensPalette: '40mm e 75mm prime para distorção zero e presença editorial impecável',
@@ -272,11 +273,33 @@ const VISUAL_STYLE_PRESETS: VisualStylePreset[] = [
       depthOfFieldStrategy: 'f/2.4–f/3.2 preservando textura do rosto, mãos e instrumentos com fundo limpo',
     },
     atmosphere: {
-      spatialMood: 'galeria, estúdio de pé-direito alto ou espaço arquitetônico depurado',
+      spatialMood: 'galeria, estúdio de pé-direito alto ou espaço arquitetônico depurado e cristalino',
       texturesAndMaterials: 'gesso mineral, linho cru, madeira clara, aço fosco',
-      atmosphericMotif: 'jogo geométrico de luz e sombra projetada no piso e paredes',
+      atmosphericMotif: 'jogo geométrico limpo de luz e sombra projetada no piso e paredes, sem partículas nem névoa',
     },
     keywords: ['minimalista', 'editorial', 'galeria', 'zenital', 'escultural', 'simetria'],
+  },
+  {
+    id: 'overcast-documentary-verite',
+    title: 'Realismo Documental em Luz Difusa e Paleta Verdadeira',
+    lighting: {
+      keyStyle: 'luz ambiente natural difusa (céu nublado, claraboia ampla ou iluminação real do local sem artifícios)',
+      colorTemperature: 'branco neutro fiel ao ambiente (5200K–5800K) preservando cores verdadeiras de pele, roupas e arquitetura',
+      contrastProfile: 'graduação natural de câmera de cinema digital (ARRI/Cooke look) com meios-tons ricos e zero exagero',
+      avoidCliché: 'evitar filtros quentes artificiais, raios de luz cenográficos, partículas ou glow sintético',
+    },
+    camera: {
+      lensPalette: '35mm e 50mm esféricas clássicas com fidelidade geométrica e foco orgânico',
+      framingPhilosophy: 'enquadramento observacional humano valorizando gestos reais, ambiente cotidiano e profundidade natural',
+      motionGrammar: 'câmera orgânica apoiada no ombro ou dolly discreto acompanhando ação física verdadeira',
+      depthOfFieldStrategy: 'f/2.8–f/4.0 equilibrando presença do sujeito e leitura nítida da locação real',
+    },
+    atmosphere: {
+      spatialMood: 'locação real contemporânea com atmosfera completamente limpa e aparência de filmagem documental profissional',
+      texturesAndMaterials: 'concreto, alvenaria real, algodão, couro envelhecido, vegetação e superfícies naturais',
+      atmosphericMotif: 'ar absolutamente limpo e realista, valorizando composição, movimento humano e luz verdadeira',
+    },
+    keywords: ['documental', 'difusa', 'nublado', 'realismo', 'observacional', 'neutro'],
   },
 ]
 
@@ -349,13 +372,13 @@ export function buildCinematographicBlueprint(
   const scored = VISUAL_STYLE_PRESETS.map((preset, idx) => {
     let score = 0
     if (format === 'live_show' && preset.id === 'kinetic-stage-concert-cinema') score += 5
-    if (format === 'acoustic' && (preset.id === 'natural-daylight-organic' || preset.id === 'amber-architectural-chiaroscuro')) score += 4
-    if (format === 'studio' && (preset.id === 'amber-architectural-chiaroscuro' || preset.id === 'monolith-minimal-editorial')) score += 4
-    if (format === 'narrative' && (preset.id === 'cool-nocturnal-poetic-rain' || preset.id === 'natural-daylight-organic')) score += 4
-    if (format === 'cinematic' && (preset.id === 'cool-nocturnal-poetic-rain' || preset.id === 'amber-architectural-chiaroscuro')) score += 4
-    if (format === 'documentary' && preset.id === 'natural-daylight-organic') score += 4
+    if (format === 'acoustic' && (preset.id === 'natural-daylight-organic' || preset.id === 'sculpted-architectural-chiaroscuro')) score += 4
+    if (format === 'studio' && (preset.id === 'sculpted-architectural-chiaroscuro' || preset.id === 'monolith-minimal-editorial')) score += 4
+    if (format === 'narrative' && (preset.id === 'cool-nocturnal-practical-cinema' || preset.id === 'natural-daylight-organic' || preset.id === 'overcast-documentary-verite')) score += 4
+    if (format === 'cinematic' && (preset.id === 'cool-nocturnal-practical-cinema' || preset.id === 'sculpted-architectural-chiaroscuro' || preset.id === 'natural-daylight-organic')) score += 4
+    if (format === 'documentary' && (preset.id === 'overcast-documentary-verite' || preset.id === 'natural-daylight-organic')) score += 4
     if (tempo.band === 'upbeat_kinetic' && preset.id === 'kinetic-stage-concert-cinema') score += 2
-    if (tempo.band === 'slow_contemplative' && (preset.id === 'monolith-minimal-editorial' || preset.id === 'cool-nocturnal-poetic-rain')) score += 2
+    if (tempo.band === 'slow_contemplative' && (preset.id === 'monolith-minimal-editorial' || preset.id === 'cool-nocturnal-practical-cinema' || preset.id === 'overcast-documentary-verite')) score += 2
 
     // Penaliza repetição de estética já usada nas produções anteriores do mesmo artista
     if (historyInfo.overusedText) {
@@ -429,7 +452,8 @@ export function buildCinematographicBlueprint(
     `- Formato editorial: ${format} · Estilo de apresentação: ${presentationStyle}.`,
     `- Direção de fotografia: lentes ${chosen.camera.lensPalette}; enquadramento: ${chosen.camera.framingPhilosophy}; movimento: ${chosen.camera.motionGrammar}; DoF: ${chosen.camera.depthOfFieldStrategy}.`,
     `- Iluminação: ${chosen.lighting.keyStyle}; temperatura: ${chosen.lighting.colorTemperature}; contraste: ${chosen.lighting.contrastProfile}. (${chosen.lighting.avoidCliché}).`,
-    `- Direção de arte e atmosfera: ${chosen.atmosphere.spatialMood}; texturas: ${chosen.atmosphere.texturesAndMaterials}; motivo atmosférico: ${chosen.atmosphere.atmosphericMotif}.`,
+    `- Direção de arte e atmosfera: ${chosen.atmosphere.spatialMood}; texturas: ${chosen.atmosphere.texturesAndMaterials}; padrão de atmosfera limpa: ${chosen.atmosphere.atmosphericMotif}.`,
+    `- ${PERMANENT_PHOTOREALISTIC_CLEAN_ATMOSPHERE_DIRECTIVE}`,
     `- Ritmo de edição musical: intro ${editingRhythm.introHoldSecRange}; estrofes ${editingRhythm.versePaceSecRange}; refrões ${editingRhythm.chorusPaceSecRange}; ponte/solo: ${editingRhythm.bridgeOrSoloStrategy}; finalização: ${editingRhythm.outroResolution}.`,
     `- Interpretação: ${performanceInterpretation}`,
     ...(historyInfo.antiRepetitionConstraints.length > 0

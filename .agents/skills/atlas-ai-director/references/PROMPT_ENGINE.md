@@ -28,10 +28,11 @@ Antes dos prompts das cenas, redigir prompts dedicados em inglês para criar as 
   [SINTAXE ABSTRATA]
   Photorealistic <ASPECT_RATIO> cinematic frame featuring <LINKED_REFERENCE_TAGS_PRESENT_IN_SHOT> in <SPECIFIC_SECTOR_OF_APPROVED_LOCATION>, wearing <APPROVED_WARDROBE_WITHOUT_TEXT_OR_LOGOS>. <SHOT_SCALE_AND_CAMERA_ANGLE>, <INITIAL_POSTURE_AND_ACTION_INSTANT>, <UNOBSTRUCTED_FACE_AND_MOUTH_IF_VOCAL>, <BACKGROUND_ELEMENTS_DERIVED_FROM_FLOOR_PLAN>, <MOTIVATED_PHYSICAL_LIGHT_SOURCES_AND_COLOR_CONTRAST>, natural skin and fabric texture without plastic HDR, <LENS_FOCAL_LENGTH> perspective.
   ```
-- **Regras Determinísticas (`validateScenePromptsDeterministic`):**
+- **Regras Determinísticas (`validateScenePromptsDeterministic` + `photographicRealismPolicy`):**
   - Citar **apenas** tags `[tag]` declaradas em `linkedReferences` daquela cena.
   - **Zero `negative prompt`** (`Negative:`, `--no`, `avoid ...` como bloco negativo).
   - **Zero tipografia/texto diegético** (sem letreiros com nomes, títulos, marcas d'água ou estampas escritas).
+  - **Diretriz Global de Realismo Fotográfico e Atmosfera Limpa (Imagens/Referências/Frames):** Toda imagem de cenário, referência ou frame inicial deve manter atmosfera limpa, iluminação fisicamente plausível, materiais autênticos, sombras naturais e composição profissional — sem partículas flutuantes artificiais, poeira suspensa decorativa, névoa/haze artificial, brilhos mágicos ou feixes volumétricos exagerados (preservando apenas fenômenos naturais fisicamente justificados pelo conceito da cena). O motor compartilhado (`applyGlobalImageRealismPolicy`) aplica a diretriz global de forma contextual e idempotente.
   - **Regra Permanente de Enquadramento no Frame Inicial de LipSync (`requiresLipSync: true`):**
     - Declarar explicitamente no `flowPrompt` um enquadramento de proximidade adequado: **Medium Close-Up (chest up)**, **Medium Shot (waist up)** ou **Close-Up** (em picos emocionais).
     - Rosto e lábios 100% livres e legíveis (microfone posicionado abaixo/lateralmente à linha labial; mãos fora da frente da boca), permitindo ângulos variados que preservem a continuidade espacial da planta baixa.
@@ -81,10 +82,11 @@ Antes dos prompts das cenas, redigir prompts dedicados em inglês para criar as 
   [SINTAXE ABSTRATA]
   <ASPECT_RATIO> cinematic shot in <APPROVED_LOCATION_SECTOR>. <SUBJECT_DESCRIPTION_AND_WARDROBE> performs <SINGLE_MEANINGFUL_SILENT_HUMAN_ACTION_WITH_NARRATIVE_PURPOSE>, mouth naturally closed without singing or speaking. <SINGLE_CONTROLLED_CAMERA_MOVEMENT_AND_LENS>, <MOTIVATED_NATURAL_AND_PRACTICAL_LIGHTING>, authentic physical textures and natural motion.
   ```
-- **Proibições Determinísticas no Veo3:**
-  - **PROIBIDO `negative prompt`**.
+- **Proibições Determinísticas no Veo3 (`applyGlobalVeo3RealismPolicy`):**
+  - **PROIBIDO `negative prompt`** ou flags não suportadas pela integração real do Google Flow (`--no`, `Negative prompt:`).
   - **PROIBIDO simular canto/fala sincronizada**.
-  - Em planos gerais de performance musical usados como B-roll atmosférico, manter cantor e banda **juntos e distantes em plano aberto constante**, sem aproximar para close labial.
+  - **Padrão Global de Realismo Cinematográfico Natural:** Manter atmosfera limpa e transparente, comportamento ambiental fisicamente plausível, preservação do ambiente/composição/materiais do frame inicial e aparência de filmagem profissional real — sem introduzir partículas suspensas artificiais, poeira flutuante decorativa, brasas/faíscas sem fonte, névoa/fumaça artificial, raios volumétricos exagerados ou overlays atmosféricos. Animar apenas elementos que pertencem naturalmente à cena (fenômenos naturais previstos no conceito como chuva, neve, fumaça real de fogueira, poeira de veículo em estrada de terra, névoa natural de montanha ou fumaça de palco planejada são preservados sem contradição).
+  - Em planos gerais de performance musical usados como B-roll cinematográfico, manter cantor e banda **juntos e distantes em plano aberto constante**, sem aproximar para close labial.
 
 ---
 

@@ -44,6 +44,7 @@ import {
   computeAiClipFingerprint,
   isClipManuallyEdited,
   isPlaceholderAssetId,
+  repairInvoluntaryTimelineGaps,
   summarizeProgressiveTimeline,
   type EditorClipAiSlotMeta,
   type EditorClipMediaOrigin,
@@ -757,6 +758,66 @@ export class ProgressiveEditorAssemblyService {
     }
   }
 
+  private buildNonVocalFallbackFrameMap(
+    descriptors: EditorialSceneDescriptor[],
+    allRunAssets: AiStudioSceneAssetRecord[],
+    existingEdAssets: EditorAsset[],
+  ): Map<number, string> {
+    const map = new Map<number, string>()
+    const edByPath = new Map(
+      existingEdAssets
+        .filter((ea) => ea.kind === 'image' && Boolean(ea.sourcePath))
+        .map((ea) => [path.resolve(ea.sourcePath).toLowerCase(), ea.id]),
+    )
+    for (const sc of descriptors) {
+      if (sc.sceneKind === 'vocal') continue
+      const frames = allRunAssets
+        .filter(
+          (a) =>
+            a.sceneNumber === sc.sceneNumber &&
+            a.assetRole === 'frame_image' &&
+            Boolean(a.localPath) &&
+            fs.existsSync(a.localPath),
+        )
+        .sort((a, b) => {
+          const score = (x: AiStudioSceneAssetRecord) =>
+            x.approvalStatus === 'approved' ? 2 : x.approvalStatus === 'pending' ? 1 : 0
+          return score(b) - score(a) || b.version - a.version
+        })
+      const best = frames[0]
+      if (!best) continue
+      const edId = edByPath.get(path.resolve(best.localPath).toLowerCase())
+      if (edId) map.set(sc.sceneNumber, edId)
+    }
+    return map
+  }
+
+  private applyGapRepairPass(
+    timeline: EditorTimeline,
+    opts: {
+      masterDurationSec: number
+      descriptors: EditorialSceneDescriptor[]
+      allRunAssets: AiStudioSceneAssetRecord[]
+      existingEdAssets: EditorAsset[]
+    },
+  ): EditorTimeline {
+    // Remove pontes de lacuna antigas geradas automaticamente antes de recalcular de forma idempotente.
+    const cleaned: EditorTimeline = {
+      ...timeline,
+      clips: timeline.clips.filter((c) => !c.id.startsWith('gap-bridge-')),
+    }
+    const fallbackImageAssetIdByScene = this.buildNonVocalFallbackFrameMap(
+      opts.descriptors,
+      opts.allRunAssets,
+      opts.existingEdAssets,
+    )
+    const repaired = repairInvoluntaryTimelineGaps(cleaned, {
+      masterDurationSec: opts.masterDurationSec,
+      fallbackImageAssetIdByScene,
+    })
+    return repaired.timeline
+  }
+
   private validateEditorProject(
     editorProjectId: string,
     timeline: EditorTimeline,
@@ -999,6 +1060,22 @@ export class ProgressiveEditorAssemblyService {
         updatedSceneNumbers.push(sceneDesc.sceneNumber)
       }
 
+      // Corrige automaticamente lacunas visuais involuntárias (ex.: B-roll mais curto que slot) preservando edições manuais e sincronia vocal.
+      const descriptorsForGap = ctx.scenes.map(toSceneDescriptor)
+      const latestEdAssets = editorRepository.listAssets(existingEditor.id)
+      currentTimeline = this.applyGapRepairPass(currentTimeline, {
+        masterDurationSec: ctx.masterDurationSec,
+        descriptors: descriptorsForGap,
+        allRunAssets,
+        existingEdAssets: latestEdAssets,
+      })
+      aiOriginalTimeline = this.applyGapRepairPass(aiOriginalTimeline, {
+        masterDurationSec: ctx.masterDurationSec,
+        descriptors: descriptorsForGap,
+        allRunAssets,
+        existingEdAssets: latestEdAssets,
+      })
+
       const committed = editorRepository.commitProgressiveTimeline(
         existingEditor.id,
         currentTimeline,
@@ -1116,6 +1193,18 @@ export class ProgressiveEditorAssemblyService {
     return this.withRunLock(runId, () => this.ensureOrReconcileLocked(runId, ownerUserId, opts))
   }
 
+  /**
+   * Versão síncrona para reconciliação incremental segura chamada a partir de fluxos síncronos
+   * (ex.: `executeAssembleNativeTimeline` com `hasManualEdits` preservando edições manuais).
+   */
+  reconcileRunTimelineSync(
+    runId: string,
+    ownerUserId: string,
+    opts: { respectPause?: boolean; forceRebuildAiBaseline?: boolean } = {},
+  ): ProgressiveSyncResult | null {
+    return this.ensureOrReconcileLocked(runId, ownerUserId, opts)
+  }
+
   private findSingleEditorProjectForRun(run: AiStudioRun): EditorProject | null {
     if (run.editorProjectId) {
       const byId = editorRepository.getProject(run.editorProjectId)
@@ -1219,7 +1308,7 @@ export class ProgressiveEditorAssemblyService {
         captions: ctx.track.captions,
       })
 
-      const initialTimeline: EditorTimeline = {
+      const initialTimelineBase: EditorTimeline = {
         aspect: run.aspectRatio === '9:16' ? '9:16' : '16:9',
         fps: 24,
         tracks: [titlesTrack, captionsTrack, colorTrack, brollTrack, vocalTrack, masterAudioTrack],
@@ -1228,6 +1317,12 @@ export class ProgressiveEditorAssemblyService {
         musicalCuts,
         hyperFramesSlots,
       }
+      const initialTimeline = this.applyGapRepairPass(initialTimelineBase, {
+        masterDurationSec: ctx.masterDurationSec,
+        descriptors,
+        allRunAssets,
+        existingEdAssets: editorRepository.listAssets(editorProject.id),
+      })
 
       const committed = editorRepository.commitProgressiveTimeline(
         editorProject.id,
@@ -1500,16 +1595,33 @@ export class ProgressiveEditorAssemblyService {
             captions: ctx.track.captions,
           })
 
-    currentTimeline = {
-      ...currentTimeline,
-      musicalCuts,
-      hyperFramesSlots,
-    }
-    aiOriginalTimeline = {
-      ...aiOriginalTimeline,
-      musicalCuts,
-      hyperFramesSlots,
-    }
+    const refreshedEdAssets = editorRepository.listAssets(editorProject.id)
+    currentTimeline = this.applyGapRepairPass(
+      {
+        ...currentTimeline,
+        musicalCuts,
+        hyperFramesSlots,
+      },
+      {
+        masterDurationSec: ctx.masterDurationSec,
+        descriptors,
+        allRunAssets,
+        existingEdAssets: refreshedEdAssets,
+      },
+    )
+    aiOriginalTimeline = this.applyGapRepairPass(
+      {
+        ...aiOriginalTimeline,
+        musicalCuts,
+        hyperFramesSlots,
+      },
+      {
+        masterDurationSec: ctx.masterDurationSec,
+        descriptors,
+        allRunAssets,
+        existingEdAssets: refreshedEdAssets,
+      },
+    )
 
     const committed = editorRepository.commitProgressiveTimeline(
       editorProject.id,

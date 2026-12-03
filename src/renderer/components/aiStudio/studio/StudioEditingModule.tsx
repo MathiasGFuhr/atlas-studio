@@ -30,6 +30,8 @@ import {
   type EditingDirectorProvider,
   type EditingDirectorReadinessMap,
 } from '@shared/agents/claude'
+import type { EditorAiDirectorResult } from '@shared/editor/aiDirector'
+import type { EditorTimeline } from '@shared/editor/types'
 import {
   EDITOR_SCENE_SLOT_STATUS_LABELS,
   type EditorSceneSlotStatus,
@@ -84,6 +86,10 @@ export function StudioEditingModule({
   const [revisionName, setRevisionName] = useState('')
   const [playingMaster, setPlayingMaster] = useState(false)
   const [updatingDirector, setUpdatingDirector] = useState(false)
+  const [runningDirector, setRunningDirector] = useState(false)
+  const [applyingDirectorPlan, setApplyingDirectorPlan] = useState(false)
+  const [directorResult, setDirectorResult] = useState<EditorAiDirectorResult | null>(null)
+  const [pendingDirectorTimeline, setPendingDirectorTimeline] = useState<EditorTimeline | null>(null)
   const [directorReadiness, setDirectorReadiness] = useState<EditingDirectorReadinessMap>({
     claude: { ready: false, detail: 'Verificando Claude...' },
     codex: { ready: false, detail: 'Verificando Codex...' },
@@ -103,6 +109,19 @@ export function StudioEditingModule({
 
   useEffect(() => {
     let cancelled = false
+    const mapClaude = (cl: { connected?: boolean; authenticated?: boolean; message?: string; diagnosticError?: string | null } | null) => ({
+      ready: Boolean(cl?.connected && cl?.authenticated !== false),
+      detail: cl?.diagnosticError || cl?.message || 'Claude não configurado.',
+    })
+    const mapCodex = (cx: { connected?: boolean; authenticated?: boolean; message?: string } | null) => ({
+      ready: Boolean(cx?.connected && cx?.authenticated !== false),
+      detail: cx?.connected ? cx?.message || 'Codex pronto.' : cx?.message || 'Codex não conectado.',
+    })
+    const mapAgy = (ag: { connected?: boolean; authenticated?: boolean; message?: string } | null) => ({
+      ready: Boolean(ag?.connected && ag?.authenticated !== false),
+      detail: ag?.message || 'Antigravity não conectado.',
+    })
+
     void (async () => {
       const [cl, cx, ag] = await Promise.all([
         api.claude?.status ? api.claude.status().catch(() => null) : Promise.resolve(null),
@@ -111,32 +130,57 @@ export function StudioEditingModule({
       ])
       if (cancelled) return
       setDirectorReadiness({
-        claude: {
-          ready: Boolean(cl?.connected && cl?.authenticated),
-          detail: cl?.message || 'Claude não configurado.',
-        },
-        codex: {
-          ready: Boolean(cx?.connected && cx?.authenticated),
-          detail: cx?.connected ? 'Codex pronto.' : 'Codex não conectado.',
-        },
-        antigravity: {
-          ready: Boolean(ag?.connected && ag?.authenticated),
-          detail: ag?.message || 'Antigravity não conectado.',
-        },
+        claude: mapClaude(cl),
+        codex: mapCodex(cx),
+        antigravity: mapAgy(ag),
       })
+
+      if (cl?.authState === 'initializing' && api.claude?.healthCheck) {
+        void api.claude
+          .healthCheck()
+          .then((fresh) => {
+            if (!cancelled && fresh) {
+              setDirectorReadiness((prev) => ({ ...prev, claude: mapClaude(fresh) }))
+            }
+          })
+          .catch(() => undefined)
+      }
+      if (cx?.authState === 'initializing' && api.codex?.healthCheck) {
+        void api.codex
+          .healthCheck()
+          .then((fresh) => {
+            if (!cancelled && fresh) {
+              setDirectorReadiness((prev) => ({ ...prev, codex: mapCodex(fresh) }))
+            }
+          })
+          .catch(() => undefined)
+      }
+      if (ag?.authState === 'initializing' && api.antigravity?.healthCheck) {
+        void api.antigravity
+          .healthCheck()
+          .then((fresh) => {
+            if (!cancelled && fresh) {
+              setDirectorReadiness((prev) => ({ ...prev, antigravity: mapAgy(fresh) }))
+            }
+          })
+          .catch(() => undefined)
+      }
     })()
-    const unsubscribe = api.claude?.onAuthStateChanged?.((next) => {
-      setDirectorReadiness((prev) => ({
-        ...prev,
-        claude: {
-          ready: Boolean(next.connected && next.authenticated),
-          detail: next.message,
-        },
-      }))
+
+    const offClaude = api.claude?.onAuthStateChanged?.((next) => {
+      setDirectorReadiness((prev) => ({ ...prev, claude: mapClaude(next) }))
+    })
+    const offCodex = api.codex?.onAuthStateChanged?.((next) => {
+      setDirectorReadiness((prev) => ({ ...prev, codex: mapCodex(next) }))
+    })
+    const offAgy = api.antigravity?.onAuthStateChanged?.((next) => {
+      setDirectorReadiness((prev) => ({ ...prev, antigravity: mapAgy(next) }))
     })
     return () => {
       cancelled = true
-      unsubscribe?.()
+      offClaude?.()
+      offCodex?.()
+      offAgy?.()
     }
   }, [api])
 
@@ -148,6 +192,14 @@ export function StudioEditingModule({
         readiness: directorReadiness,
       }),
     [editingDirectorProvider, editingDirectorAutonomyMode, directorReadiness],
+  )
+
+  const readyAlternativeDirectors = useMemo(
+    () =>
+      (['antigravity', 'codex', 'claude'] as const).filter(
+        (p) => p !== editingDirectorProvider && directorReadiness[p].ready,
+      ),
+    [directorReadiness, editingDirectorProvider],
   )
 
   async function handleUpdateEditingDirector(patch: {
@@ -163,6 +215,8 @@ export function StudioEditingModule({
       })
       onSnapshotChange(next)
       if (patch.editingDirectorProvider) {
+        setDirectorResult(null)
+        setPendingDirectorTimeline(null)
         onNotify(
           `Diretor de edição desta produção definido para ${EDITING_DIRECTOR_PROVIDER_LABELS[patch.editingDirectorProvider]}.`,
         )
@@ -175,6 +229,64 @@ export function StudioEditingModule({
       onNotify(err instanceof Error ? err.message : String(err), 'error')
     } finally {
       setUpdatingDirector(false)
+    }
+  }
+
+  async function handleRunEditingDirector() {
+    if (!snapshot.editorProject || runningDirector) return
+    if (!resolvedDirector.ready) {
+      onNotify(resolvedDirector.reason, 'error')
+      return
+    }
+    setRunningDirector(true)
+    setPendingDirectorTimeline(null)
+    try {
+      const effectiveMode =
+        editingDirectorProvider === 'manual' ? 'manual' : editingDirectorAutonomyMode
+      const applyNow = effectiveMode !== 'assisted'
+      const result = await api.editor.runAiDirector({
+        projectId: snapshot.editorProject.id,
+        provider: editingDirectorProvider,
+        autonomyMode: effectiveMode,
+        preset: 'auto_polish',
+        instruction: '',
+        applyImmediately: applyNow,
+      })
+      setDirectorResult(result)
+      if (!result.ok) {
+        onNotify(result.error || 'Falha ao executar o Diretor de Edição.', 'error')
+        return
+      }
+      if (applyNow) {
+        const fresh = await api.aiStudio.getWorkspace(snapshot.run.id).catch(() => null)
+        if (fresh) onSnapshotChange(fresh)
+        onNotify(result.summary || 'Direção de edição aplicada na timeline.')
+      } else if (result.nextTimeline) {
+        setPendingDirectorTimeline(result.nextTimeline)
+        onNotify(
+          `Plano de edição pronto (${EDITING_DIRECTOR_PROVIDER_LABELS[editingDirectorProvider]}). Revise abaixo e clique em "Aplicar plano na timeline".`,
+        )
+      }
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setRunningDirector(false)
+    }
+  }
+
+  async function handleApplyPendingDirectorPlan() {
+    if (!snapshot.editorProject || !pendingDirectorTimeline || applyingDirectorPlan) return
+    setApplyingDirectorPlan(true)
+    try {
+      await api.editor.update(snapshot.editorProject.id, { timeline: pendingDirectorTimeline })
+      setPendingDirectorTimeline(null)
+      const fresh = await api.aiStudio.getWorkspace(snapshot.run.id).catch(() => null)
+      if (fresh) onSnapshotChange(fresh)
+      onNotify(directorResult?.summary || 'Plano do Diretor de Edição aplicado na timeline.')
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setApplyingDirectorPlan(false)
     }
   }
 
@@ -226,11 +338,11 @@ export function StudioEditingModule({
   }, [snapshot.track?.duration, sceneVms])
 
   const realVideoCount = useMemo(
-    () => sceneVms.filter((s) => Boolean(s.latestVideo)).length,
+    () => sceneVms.filter((s) => s.videoStatus === 'approved').length,
     [sceneVms],
   )
   const frameOnlyCount = useMemo(
-    () => sceneVms.filter((s) => !s.latestVideo && Boolean(s.latestFrame)).length,
+    () => sceneVms.filter((s) => s.videoStatus !== 'approved' && Boolean(s.latestFrame)).length,
     [sceneVms],
   )
   const placeholderCount = Math.max(0, sceneVms.length - realVideoCount - frameOnlyCount)
@@ -432,8 +544,8 @@ export function StudioEditingModule({
               {progressiveSummary && !progressiveSummary.readyForFinalExport ? (
                 <StudioStatusBadge
                   compact
-                  label={`Em construção · ${progressiveSummary.realVideoClipsCount}/${progressiveSummary.totalPlannedScenes} vídeos`}
-                  tone="active"
+                  label={`Em construção · ${progressiveSummary.qcApprovedCount + progressiveSummary.manuallyEditedCount}/${progressiveSummary.totalPlannedScenes} definitivos${(progressiveSummary.uncoveredGapCount ?? 0) > 0 ? ` · ${progressiveSummary.uncoveredGapCount} lacuna(s)` : ''}`}
+                  tone={(progressiveSummary.uncoveredGapCount ?? 0) > 0 ? 'warning' : 'active'}
                   pulsing={progressiveSummary.processingCount > 0}
                 />
               ) : null}
@@ -595,7 +707,11 @@ export function StudioEditingModule({
                   ['claude', 'codex', 'antigravity', 'manual'] as EditingDirectorProvider[]
                 ).map((provider) => (
                   <option key={provider} value={provider}>
-                    {EDITING_DIRECTOR_PROVIDER_LABELS[provider]}
+                    {provider === 'manual'
+                      ? EDITING_DIRECTOR_PROVIDER_LABELS[provider]
+                      : `${EDITING_DIRECTOR_PROVIDER_LABELS[provider]} · ${
+                          directorReadiness[provider].ready ? 'Pronto' : 'Offline'
+                        }`}
                   </option>
                 ))}
               </select>
@@ -624,6 +740,32 @@ export function StudioEditingModule({
                   </option>
                 ))}
               </select>
+              {editorProject ? (
+                <>
+                  <StudioButton
+                    variant="primary"
+                    size="xs"
+                    testId="studio-run-editing-director"
+                    loading={runningDirector}
+                    disabled={!resolvedDirector.ready || runningDirector || isAssembling}
+                    onClick={() => void handleRunEditingDirector()}
+                  >
+                    <Sparkles className="h-3 w-3" />
+                    {editingDirectorProvider === 'manual'
+                      ? 'Aplicar edição local'
+                      : 'Dirigir edição agora'}
+                  </StudioButton>
+                  <StudioButton
+                    variant="subtle"
+                    size="xs"
+                    testId="studio-open-editor-ai-director"
+                    onClick={() => navigate(`/editor/${editorProject.id}?tool=ai`)}
+                  >
+                    Abrir Diretor no Editor
+                    <ArrowUpRight className="h-3 w-3" />
+                  </StudioButton>
+                </>
+              ) : null}
             </div>
           </div>
           {resolvedDirector.silentSwitchBlocked ? (
@@ -632,13 +774,93 @@ export function StudioEditingModule({
                 <AlertTriangle className="h-4 w-4 shrink-0" />
                 <span>{resolvedDirector.reason}</span>
               </span>
-              <StudioButton
-                variant="subtle"
-                size="xs"
-                onClick={() => navigate('/configuracoes?secao=ia')}
-              >
-                Configurar provedor
-              </StudioButton>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {readyAlternativeDirectors.map((alt) => (
+                  <StudioButton
+                    key={alt}
+                    variant="secondary"
+                    size="xs"
+                    testId={`studio-switch-director-${alt}`}
+                    disabled={updatingDirector}
+                    onClick={() =>
+                      void handleUpdateEditingDirector({ editingDirectorProvider: alt })
+                    }
+                  >
+                    Usar {alt === 'antigravity' ? 'Antigravity' : alt === 'codex' ? 'Codex' : 'Claude'}
+                  </StudioButton>
+                ))}
+                <StudioButton
+                  variant="subtle"
+                  size="xs"
+                  onClick={() => navigate('/configuracoes?secao=ia')}
+                >
+                  Configurar provedor
+                </StudioButton>
+              </div>
+            </div>
+          ) : null}
+          {directorResult ? (
+            <div
+              data-testid="studio-editing-director-result"
+              className={`rounded-lg border px-3 py-2.5 text-xs space-y-2 ${
+                directorResult.ok
+                  ? 'border-border-soft bg-input/70 text-text'
+                  : 'border-danger/40 bg-danger-subtle/40 text-danger'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold">
+                  {directorResult.ok
+                    ? `Plano do Diretor (${
+                        directorResult.providerUsed
+                          ? EDITING_DIRECTOR_PROVIDER_LABELS[directorResult.providerUsed]
+                          : EDITING_DIRECTOR_PROVIDER_LABELS[editingDirectorProvider]
+                      })`
+                    : 'Não foi possível executar o Diretor de Edição'}
+                </span>
+                {directorResult.modelUsed ? (
+                  <span className="rounded bg-elevated px-1.5 py-0.5 text-[10px] text-muted">
+                    {directorResult.canonicalModel &&
+                    directorResult.canonicalModel !== directorResult.modelUsed
+                      ? `${directorResult.modelUsed} → ${directorResult.canonicalModel}`
+                      : directorResult.canonicalModel || directorResult.modelUsed}
+                  </span>
+                ) : null}
+              </div>
+              <p className="text-[11px] leading-relaxed text-muted">
+                {directorResult.ok ? directorResult.summary : directorResult.error}
+              </p>
+              {directorResult.ok && directorResult.operations.length > 0 ? (
+                <div className="text-[11px] text-muted">
+                  {directorResult.appliedOperationsCount} ajuste(s) preparado(s)
+                  {directorResult.upgradedImagesCount > 0
+                    ? ` · ${directorResult.upgradedImagesCount} imagem(ns) trocada(s) por vídeo`
+                    : ''}
+                  .
+                </div>
+              ) : null}
+              {pendingDirectorTimeline ? (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <StudioButton
+                    variant="primary"
+                    size="xs"
+                    testId="studio-apply-director-plan"
+                    loading={applyingDirectorPlan}
+                    onClick={() => void handleApplyPendingDirectorPlan()}
+                  >
+                    <CheckCircle2 className="h-3 w-3" />
+                    Aplicar plano na timeline
+                  </StudioButton>
+                  <StudioButton
+                    variant="ghost"
+                    size="xs"
+                    disabled={applyingDirectorPlan}
+                    onClick={() => setPendingDirectorTimeline(null)}
+                  >
+                    Descartar
+                  </StudioButton>
+                </div>
+              ) : null}
             </div>
           ) : null}
         </div>

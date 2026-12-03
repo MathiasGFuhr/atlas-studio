@@ -23,6 +23,7 @@ import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import { projectRepository } from '../../repositories/projectRepository'
 import { DEFAULT_AI_STUDIO_IMAGE_MODEL } from '../../../shared/aiStudio/flowImageModels'
 import { isLegacyArtificialFlowFinancialBlock } from '../../../shared/aiStudio/flowAccountCapabilities'
+import { mapCheckpointToFlowPipelineStage } from '../../../shared/aiStudio/flowOperationalState'
 import { logger } from '../logging/logger'
 import { defaultAiStudioAsyncJobManager } from './AiStudioAsyncJobManager'
 import type { AtlasToolsExecutor } from './AtlasToolsExecutor'
@@ -1164,27 +1165,19 @@ export class ReferenceBatchService {
       qcInFlight.set(refId, qPromise)
     }
 
-    // Propaga estados intermediários reais (`gerando no Flow`, `concluída no Flow`, `baixando`, `salva no Atlas`)
-    // imediatamente para o item do lote e para a interface, antes mesmo do QC iniciar!
+    // Propaga estados operacionais reais (`criando projeto`, `enviando`, `aceita`, `gerando no Flow`,
+    // `concluída no Flow`, `baixando`, `salva no Atlas`, `recuperando conexão`) sem falsos positivos!
     const unsubscribeJobStages = defaultAiStudioAsyncJobManager.subscribe((job) => {
       if (job.runId !== runId || !job.targetRefId || !batch) return
       const item = batch.items[job.targetRefId]
       if (!item) return
-      let nextStage: FlowMediaPipelineStage | null = null
-      if (job.lastCheckpoint === 'saved_in_atlas') {
-        nextStage = 'saved_in_atlas'
-      } else if (job.status === 'downloading' || job.lastCheckpoint === 'downloading_and_verifying') {
-        nextStage = 'downloading'
-      } else if (job.lastCheckpoint === 'completed_in_flow') {
-        nextStage = 'completed_in_flow'
-      } else if (job.status === 'reconciling' || job.lastCheckpoint === 'reconciling_provider_job') {
-        nextStage = 'reconciling'
-      } else if (
-        job.status === 'awaiting_provider' ||
-        job.lastCheckpoint === 'generating_in_flow' ||
-        job.lastCheckpoint === 'provider_polling'
-      ) {
-        nextStage = 'generating_in_flow'
+      const nextStage: FlowMediaPipelineStage | null = mapCheckpointToFlowPipelineStage(
+        job.lastCheckpoint,
+        job.status,
+      )
+      // Renova o heartbeat do lease global sempre que há evidência real de progresso/atividade
+      if (nextStage) {
+        leases.get(job.targetRefId)?.touch(nextStage)
       }
       if (item.currentJobId === job.jobId &&
           (nextStage === 'completed_in_flow' || nextStage === 'downloading' || nextStage === 'saved_in_atlas') &&
@@ -1736,14 +1729,22 @@ export class ReferenceBatchService {
       }
 
       const isReconcile = Boolean(reconcileRequestId)
+      const needsFlowProjectCreation = !isReconcile && !graphRec.flowProjectId?.trim()
       if (!isReconcile) targetItem.attempts += 1
       targetItem.status = 'generating'
-      targetItem.pipelineStage = isReconcile ? 'reconciling' : 'generating_in_flow'
+      // Nunca exibe "Gerando no Flow" antes da confirmação efetiva de execução pelo provedor.
+      targetItem.pipelineStage = isReconcile
+        ? 'reconciling'
+        : needsFlowProjectCreation
+          ? 'creating_flow_project'
+          : 'preparing_request'
       targetItem.lastDecisionReason = isReconcile
         ? `Reconciliando job remoto existente (${reconcileRequestId}) sem reenviar.`
         : targetItem.attempts > 1
-          ? `Regenerando tentativa ${targetItem.attempts}/${targetItem.maxAttempts} após reprovação anterior.`
-          : `Gerando nova imagem no Google Flow.`
+          ? `Preparando nova tentativa ${targetItem.attempts}/${targetItem.maxAttempts} após reprovação anterior.`
+          : needsFlowProjectCreation
+            ? `Criando projeto no Google Flow e preparando envio.`
+            : `Preparando solicitação para o Google Flow.`
       targetItem.lastError = null
       targetItem.nextAttemptAt = null
       const genStartedIso = new Date().toISOString()
@@ -1752,15 +1753,19 @@ export class ReferenceBatchService {
       batch.currentRefId = nextRefId
       batch.currentPhase = 'generating'
       batch.currentStageLabel = isReconcile
-        ? `Reconciliando envio anterior de "${targetNode.label}" no Google Flow (sem reenviar)...`
-        : `Gerando no Flow: "${targetNode.label}" (tentativa ${targetItem.attempts}/${targetItem.maxAttempts})...`
+        ? `Recuperando geração interrompida de "${targetNode.label}" no Google Flow (sem reenviar)...`
+        : needsFlowProjectCreation
+          ? `Criando projeto no Flow: "${targetNode.label}"...`
+          : `Preparando solicitação: "${targetNode.label}" (tentativa ${targetItem.attempts}/${targetItem.maxAttempts})...`
       pushBatchActivity(batch, {
         refId: nextRefId,
         label: targetNode.label,
         phase: 'generating',
         message: isReconcile
           ? 'Reconciliando resultado remoto incerto antes de qualquer reenvio...'
-          : `Gerando no Flow (tentativa ${targetItem.attempts}/${targetItem.maxAttempts})...`,
+          : needsFlowProjectCreation
+            ? 'Criando projeto remoto no Google Flow e preparando solicitação...'
+            : `Preparando solicitação para o Flow (tentativa ${targetItem.attempts}/${targetItem.maxAttempts})...`,
       })
       this.addElapsedSlice(batch)
       this.persistAndNotify(batch, graphRec.graph)
@@ -1775,7 +1780,11 @@ export class ReferenceBatchService {
         runId,
         toolName: 'flow_generate_image',
         targetRefId: nextRefId,
-        initialStageLabel: isReconcile ? `Lote · Reconciliando ${targetNode.label}` : `Lote · Gerando no Flow: ${targetNode.label}`,
+        initialStageLabel: isReconcile
+          ? `Lote · Recuperando ${targetNode.label}`
+          : needsFlowProjectCreation
+            ? `Lote · Criando projeto no Flow: ${targetNode.label}`
+            : `Lote · Preparando solicitação: ${targetNode.label}`,
       })
       targetItem.currentJobId = asyncJob.jobId
       this.persistAndNotify(batch, graphRec.graph)

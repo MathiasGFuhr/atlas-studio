@@ -58,6 +58,8 @@ import {
   upgradeProjectFrameImagesToVideos,
   type EditorAiDirectorDeps,
 } from '../services/editor/EditorAiDirectorService'
+import { defaultCinematicExpansionOrchestrator } from '../services/creativeEngine/CinematicExpansionOrchestrator'
+import type { ProductionCreativeFreedomPermissions } from '../../shared/creativeEngine/sessionContracts'
 import {
   createProjectFolder,
   folderExists,
@@ -219,6 +221,8 @@ export function registerEditorHandlers(
     if (win && !win.isDestroyed()) win.webContents.send(IPC.editor.projectChanged, event)
   }
 
+  defaultCinematicExpansionOrchestrator.setProjectChangedListener(emitProjectChanged)
+
   setComfyEditorIngestHook(async ({ batch, job, outputPath }) => {
     const sceneNumber = sceneNumberFromComfyPath(outputPath, job.sceneNumber)
     const result = await ingestComfyVideoToEditor({
@@ -295,6 +299,40 @@ export function registerEditorHandlers(
 
   ipcMain.handle(IPC.editor.runAiDirector, (_e, request: EditorAiDirectorRequest) =>
     aiDirectorService.run(request),
+  )
+
+  ipcMain.handle(
+    IPC.editor.runOpenCreativeDirector,
+    (_e, request: Parameters<EditorAiDirectorService['runOpenCreativeDirector']>[0]) =>
+      aiDirectorService.runOpenCreativeDirector(request),
+  )
+
+  ipcMain.handle(IPC.editor.getCreativeToolkit, () =>
+    aiDirectorService.getCreativeToolkitSnapshot(),
+  )
+
+  ipcMain.handle(IPC.editor.getCreativeSession, (_e, projectId: string) =>
+    aiDirectorService.getCreativeSessionSnapshot(projectId),
+  )
+
+  ipcMain.handle(IPC.editor.getCinematicExpansionSession, (_e, projectId: string) =>
+    aiDirectorService.getCinematicExpansionSession(projectId),
+  )
+
+  ipcMain.handle(
+    IPC.editor.controlCinematicExpansion,
+    (_e, input: { sessionId: string; action: 'pause' | 'resume' | 'cancel' | 'reconcile' }) =>
+      aiDirectorService.controlCinematicExpansion(input),
+  )
+
+  ipcMain.handle(IPC.editor.getCreativeFreedom, (_e, projectId: string) =>
+    aiDirectorService.getProductionCreativeFreedom(projectId),
+  )
+
+  ipcMain.handle(
+    IPC.editor.updateCreativeFreedom,
+    (_e, projectId: string, permissions: Partial<ProductionCreativeFreedomPermissions>) =>
+      aiDirectorService.updateProductionCreativeFreedom(projectId, permissions),
   )
 
   ipcMain.handle(IPC.editor.remove, (_e, id: string) => {
@@ -425,15 +463,25 @@ export function registerEditorHandlers(
     const ext = format === 'mov-alpha' ? 'mov' : 'mp4'
     const suffix = format === 'mov-alpha' ? ' - alpha' : videoOnly ? ' - video' : ''
     const fileName = `${safeFileName(project.name)}${suffix}.${ext}`
-    const result = await dialog.showSaveDialog(win ?? undefined!, {
-      title: format === 'mov-alpha' ? 'Exportar vídeo transparente (MOV ProRes 4444)' : 'Exportar vídeo',
-      defaultPath: defaultDir ? path.join(defaultDir, fileName) : fileName,
-      filters:
-        format === 'mov-alpha'
-          ? [{ name: 'QuickTime MOV Transparente (ProRes 4444)', extensions: ['mov'] }]
-          : [{ name: 'MP4 H.264', extensions: ['mp4'] }],
-    })
-    if (result.canceled || !result.filePath) return null
+    const explicitOutputPath =
+      typeof request?.outputPath === 'string' && request.outputPath.trim().length > 0
+        ? path.resolve(request.outputPath.trim())
+        : null
+    let targetFilePath = explicitOutputPath
+    if (targetFilePath) {
+      fs.mkdirSync(path.dirname(targetFilePath), { recursive: true })
+    } else {
+      const result = await dialog.showSaveDialog(win ?? undefined!, {
+        title: format === 'mov-alpha' ? 'Exportar vídeo transparente (MOV ProRes 4444)' : 'Exportar vídeo',
+        defaultPath: defaultDir ? path.join(defaultDir, fileName) : fileName,
+        filters:
+          format === 'mov-alpha'
+            ? [{ name: 'QuickTime MOV Transparente (ProRes 4444)', extensions: ['mov'] }]
+            : [{ name: 'MP4 H.264', extensions: ['mp4'] }],
+      })
+      if (result.canceled || !result.filePath) return null
+      targetFilePath = result.filePath
+    }
 
     const send = (event: Omit<EditorExportProgress, 'projectId' | 'kind'>) => {
       if (win && !win.isDestroyed()) {
@@ -444,7 +492,7 @@ export function registerEditorHandlers(
     try {
       const outputPath = await exportEditorProject({
         projectId: project.id,
-        outputPath: result.filePath,
+        outputPath: targetFilePath,
         resolution,
         format,
         videoOnly,

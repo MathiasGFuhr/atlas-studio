@@ -1,5 +1,6 @@
 import { editorAnimationById } from './animationsCatalog'
 import { clipFfmpegEffects } from './effectsCatalog'
+import { buildParametricColorGradeFfmpegFilters } from '../creativeEngine/hyperframesAndExport'
 import { resolveTextPresentation } from './textStyleResolve'
 import {
   clipDuration,
@@ -219,7 +220,10 @@ function visualFilter(
     scale === 1 && opacity >= 0.999
       ? 'setsar=1'
       : `scale=${scaledW}:${scaledH}:flags=lanczos,pad=${Math.max(scaledW, w)}:${Math.max(scaledH, h)}:(ow-iw)/2:(oh-ih)/2:color=black@0,crop=${w}:${h},format=rgba,colorchannelmixer=aa=${opacity.toFixed(3)},setsar=1`
-  const effectChain = clipFfmpegEffects(clip.effects)
+  const effectChain = [
+    ...buildParametricColorGradeFfmpegFilters(clip.colorGrade),
+    ...clipFfmpegEffects(clip.effects),
+  ]
   const effectChainStr = effectChain.join(',')
   const effects =
     effectChain.length > 0
@@ -286,6 +290,12 @@ export function buildEditorExportPlan(input: {
     if (asset.kind === 'image') {
       inputArgs.push('-loop', '1', '-framerate', String(fps), '-t', t(length), '-i', asset.path)
     } else {
+      const isWebmAlpha =
+        /\.webm$/i.test(asset.path) &&
+        Boolean(clip.creativeMeta?.hasAlpha || /alpha|hyperframes|codelab/i.test(asset.path))
+      if (isWebmAlpha) {
+        inputArgs.push('-c:v', 'libvpx-vp9')
+      }
       inputArgs.push('-ss', t(clip.inPoint), '-t', t(length), '-i', asset.path)
     }
     inputByClip.set(clip.id, nextInput)

@@ -3,6 +3,10 @@ import {
   applyMusicianIdentityLock,
   applySingerIdentityLock,
 } from '../../../shared/aiStudio/singerIdentityLock'
+import {
+  applyGlobalImageRealismPolicy,
+  applyGlobalVeo3RealismPolicy,
+} from '../../../shared/aiStudio/photographicRealismPolicy'
 import { sharedFlowStageTimings } from '../flow/flowStageTimings'
 import { defaultSingerIdentityTraitsService } from './singerIdentityTraits'
 import fs from 'node:fs'
@@ -58,6 +62,7 @@ import {
   extractFlowProjectIdFromText,
   isFlowTimeoutOrPostSubmitUncertainError,
 } from './remoteFlowReconciliation'
+import { recordCanonicalFlowProjectBinding } from './flowProjectBindingManager'
 import {
   checkSceneGenerationReadiness,
   isReferenceApprovedForProduction,
@@ -79,7 +84,7 @@ import {
   isFlowPilotProvablyIdle,
   type FlowPilotJobListerLike,
 } from '../flow/flowPilotIdleGate'
-import { classifyFlowError } from '../flow/flowErrorTaxonomy'
+import { classifyFlowError, isTransientFlowUiControlOptionError } from '../flow/flowErrorTaxonomy'
 import {
   buildFlowPreflightCacheKey,
   buildIngredientUploadCacheKey,
@@ -137,6 +142,50 @@ import {
 } from './ReferenceVisualQcService'
 import { logger } from '../logging/logger'
 import { probeVideo } from '../media/ffmpegVideo'
+
+function buildRunPhotorealismContextForScene(runId: string, extraContext?: string): string {
+  const parts: string[] = []
+  try {
+    if (typeof aiStudioRepository?.getLatestVisualBible === 'function') {
+      const vb = aiStudioRepository.getLatestVisualBible(runId)
+      if (vb) {
+        parts.push(
+          [
+            vb.visualConceptSummary,
+            vb.geographyAndFloorPlan,
+            vb.lightingDirection,
+            ...(vb.materialsAndPalette ?? []),
+            ...(vb.continuityRules ?? []),
+          ]
+            .filter(Boolean)
+            .join(' '),
+        )
+      }
+    }
+    if (typeof aiStudioRepository?.listConcepts === 'function') {
+      const concepts = aiStudioRepository.listConcepts(runId)
+      const selected = concepts.find((c) => c.status === 'approved') ?? concepts[0]
+      if (selected) {
+        parts.push(
+          [
+            selected.title,
+            selected.artisticConcept,
+            selected.summaryScript,
+            selected.cinematographyLanguage,
+            selected.brollStrategy,
+            ...(selected.locations ?? []),
+          ]
+            .filter(Boolean)
+            .join(' '),
+        )
+      }
+    }
+  } catch {
+    // Context lookup is optional — never block generation if unavailable
+  }
+  if (extraContext?.trim()) parts.push(extraContext.trim())
+  return parts.join('\n')
+}
 
 export interface FlowSceneAndBrollDeps {
   provider?: FlowPilotHttpProvider
@@ -2013,8 +2062,13 @@ export class FlowSceneAndBrollService {
         bandLabel: `${selectedArtistProfile?.stageName || 'Artist'} band`,
       })
     }
+    const runArtisticContext = buildRunPhotorealismContextForScene(input.runId)
+    const photorealisticPrompt = applyGlobalImageRealismPolicy({
+      prompt: identityLockedPrompt,
+      artisticContext: runArtisticContext,
+    }).prompt
     const promptBinding = bindFlowScenePromptWithLoadedAliases({
-      rawPrompt: identityLockedPrompt,
+      rawPrompt: photorealisticPrompt,
       loadedIngredients: preparedIngredients,
       sceneCategory: resolvedSceneCategory,
       artistProfile: selectedArtistProfile,
@@ -2857,10 +2911,12 @@ export class FlowSceneAndBrollService {
 
       await jobManager.recordCheckpoint({
         jobId: asyncJob.jobId,
-        status: 'awaiting_provider',
-        progressPercent: 32,
-        stageLabel: `Submetendo frame ${input.sceneId} (${matchedModel.id} · ${flowRefs.length} ingrediente(s))`,
-        checkpoint: 'submit_image',
+        status: 'running',
+        progressPercent: 0,
+        stageLabel: boundFlowProjectId
+          ? `Enviando frame ${input.sceneId} ao Flow (${matchedModel.id} · ${flowRefs.length} ingrediente(s))`
+          : `Criando projeto no Flow e enviando frame ${input.sceneId}`,
+        checkpoint: boundFlowProjectId ? 'submitting_to_flow' : 'creating_flow_project',
       })
 
       logger.info('ai_studio.scene_frame.submitting_with_ingredients', {
@@ -2908,12 +2964,26 @@ export class FlowSceneAndBrollService {
         if (!resolvedBoundFlowProjectId && submitResult.resolvedFlowProjectId) {
           resolvedBoundFlowProjectId = submitResult.resolvedFlowProjectId
         }
+        if (resolvedBoundFlowProjectId) {
+          recordCanonicalFlowProjectBinding({
+            runId: input.runId,
+            projectId: input.projectId,
+            flowProjectId: resolvedBoundFlowProjectId,
+            flowProjectTitle: submitResult.resolvedFlowProjectTitle ?? desiredFlowProjectTitle ?? null,
+            accountId: observedAccountId,
+            jobId: submittedJobId,
+            reason: 'scene_frame_job_submitted',
+          })
+        }
         await jobManager.recordCheckpoint({
           jobId: asyncJob.jobId,
           status: 'awaiting_provider',
-          progressPercent: 45,
-          stageLabel: `Aguardando Flow (${submittedJobId} · ${flowRefs.length} ingrediente(s))`,
-          checkpoint: 'polling_provider',
+          progressPercent: 0,
+          stageLabel:
+            submitResult.status === 'running'
+              ? `Gerando frame ${input.sceneId} no Flow (${submittedJobId})`
+              : `Solicitação aceita pelo Flow — aguardando vaga na fila (${submittedJobId})`,
+          checkpoint: submitResult.status === 'running' ? 'provider_stage:running' : 'accepted_by_flow',
           providerJobId: submittedJobId,
         })
         await withSerializedDbMutation(
@@ -3104,10 +3174,16 @@ export class FlowSceneAndBrollService {
             code = 'CREDITS_OVER_JOB_LIMIT'
             envelopeStatus = 'fatal_error'
             invalidateFlowPreflightCache('error:CREDITS_OVER_JOB_LIMIT')
-          } else if (rawProvCode === 'option_not_available' || cls.category === 'model_unavailable') {
+          } else if (
+            (rawProvCode === 'option_not_available' || cls.category === 'model_unavailable') &&
+            !isTransientFlowUiControlOptionError(errText)
+          ) {
             code = 'FLOW_IMAGE_MODEL_UNAVAILABLE'
             envelopeStatus = 'fatal_error'
             invalidateFlowPreflightForError(code, finalJob.errorCode, errText)
+          } else if (isTransientFlowUiControlOptionError(errText)) {
+            code = 'FLOW_GENERATION_FAILED'
+            envelopeStatus = 'retryable_error'
           } else if (isAttachmentFailure) {
             code = 'FLOW_INGREDIENTS_ATTACHMENT_FAILED'
             envelopeStatus = 'retryable_error'
@@ -3115,6 +3191,12 @@ export class FlowSceneAndBrollService {
             code = 'FLOW_SESSION_NOT_AUTHENTICATED'
             envelopeStatus = 'auth_expired'
             invalidateFlowPreflightForError(code, finalJob.errorCode, errText)
+          } else if (
+            /^internal\s+error$/i.test(errText.trim()) ||
+            cls.category === 'provider_transient' ||
+            /internal\s+error/i.test(errText)
+          ) {
+            envelopeStatus = 'retryable_error'
           } else {
             invalidateFlowPreflightForError(code, finalJob.errorCode, errText)
           }
@@ -3481,21 +3563,16 @@ export class FlowSceneAndBrollService {
               inspectedVersion: nextVersion,
               inspectedSha256: sha256,
               decision: 'rejected',
+              qcState: 'evaluator_technical_error',
+              evaluatorFailure: true,
               overallScore: 0,
-              artistDecharacterized: true,
+              artistDecharacterized: false,
               blocksLtx25: true,
-              summary: `QC visual multimodal falhou de forma segura (fail-closed) para ${ctx.sceneId}: ${qcErrMsg}`,
+              summary: `Falha técnica do avaliador de QC visual multimodal para ${ctx.sceneId} (imagem preservada para reavaliação): ${qcErrMsg}`,
               rejectionReasons: [
-                `Falha técnica na auditoria visual multimodal (${qcErrMsg}). Frame bloqueado para LTX-2.5.`,
+                `Falha técnica do avaliador de QC visual (${qcErrMsg}). Reavalie o mesmo frame sem regenerar.`,
               ],
-              checkedCriteria: [
-                {
-                  category: 'facial_identity_hair_beard',
-                  applicable: true,
-                  passed: false,
-                  notes: `Não foi possível auditar visualmente o frame: ${qcErrMsg}`,
-                },
-              ],
+              checkedCriteria: [],
               recommendedPromptPatch: null,
               inspectedBy: 'antigravity_multimodal_scene_qc',
               comparedReferences: ctx.finalSelectedSceneRefs.map((s) => ({
@@ -3509,15 +3586,23 @@ export class FlowSceneAndBrollService {
         }
       }
 
-      const qcRejected = Boolean(
-        qcReport && (qcReport.decision === 'rejected' || qcReport.artistDecharacterized || qcReport.blocksLtx25),
+      const qcIsEvaluatorError = Boolean(
+        qcReport && (qcReport.evaluatorFailure === true || qcReport.qcState === 'evaluator_technical_error'),
       )
-      const qcApproved = Boolean(qcReport && qcReport.decision === 'approved' && !qcRejected)
+      const qcIsInconclusive = Boolean(qcReport && qcReport.qcState === 'inconclusive')
+      const qcRejected = Boolean(
+        qcReport &&
+          !qcIsEvaluatorError &&
+          !qcIsInconclusive &&
+          (qcReport.decision === 'rejected' || qcReport.artistDecharacterized || qcReport.blocksLtx25),
+      )
+      const qcApproved = Boolean(qcReport && !qcIsEvaluatorError && !qcIsInconclusive && qcReport.decision === 'approved' && !qcRejected)
       const shouldAutoApprove = Boolean(
         runInlineQc &&
         qcApproved &&
         ((opts?.autoApproveOnQcPass ?? ctx.autoApproveOnQcPass) || runRec?.autonomyLevel === 'autonomous_bounded'),
       )
+      // Falha técnica do avaliador ou resultado inconclusivo NUNCA marca a mídia como 'rejected' (preserva em 'pending' para reavaliação)
       const persistedApprovalStatus: 'approved' | 'rejected' | 'pending' = qcRejected
         ? 'rejected'
         : shouldAutoApprove
@@ -3589,12 +3674,24 @@ export class FlowSceneAndBrollService {
           officialPriorityEnforced: ctx.officialIdentityPreserved,
           missingMandatoryWarnings: ctx.runtimeWarnings,
         })
+        const freshSceneRow = aiStudioRepository
+          .listStoryboardScenes(ctx.runId, ctx.ownerUserId)
+          .find((s) => s.sceneNumber === ctx.sceneNumber)
+        const freshSceneId = String(freshSceneRow?.attributes?.sceneId ?? '').trim()
+        const freshPrevSceneId =
+          typeof freshSceneRow?.attributes?.previousMisclassifiedSceneId === 'string'
+            ? freshSceneRow.attributes.previousMisclassifiedSceneId.trim()
+            : ''
+        const persistedFrameSceneId =
+          freshSceneId && freshPrevSceneId && freshPrevSceneId === ctx.sceneId.trim()
+            ? freshSceneId
+            : ctx.sceneId
         const assetRow = aiStudioRepository.saveSceneAsset({
           ownerUserId: ctx.ownerUserId,
           projectId: ctx.projectId,
           runId: ctx.runId,
           sceneNumber: ctx.sceneNumber,
-          sceneId: ctx.sceneId,
+          sceneId: persistedFrameSceneId,
           assetRole: 'frame_image',
           version: nextVersion,
           localPath: downloaded.filePath,
@@ -3855,12 +3952,21 @@ export class FlowSceneAndBrollService {
           height: dims.height,
         },
       })
+      const recoveredSceneId = String(sceneRow?.attributes?.sceneId ?? '').trim()
+      const recoveredPrevSceneId =
+        typeof sceneRow?.attributes?.previousMisclassifiedSceneId === 'string'
+          ? sceneRow.attributes.previousMisclassifiedSceneId.trim()
+          : ''
+      const persistedRecoveredSceneId =
+        recoveredSceneId && recoveredPrevSceneId && recoveredPrevSceneId === input.sceneId.trim()
+          ? recoveredSceneId
+          : input.sceneId
       return aiStudioRepository.saveSceneAsset({
         ownerUserId: input.ownerUserId,
         projectId: input.projectId,
         runId: input.runId,
         sceneNumber: input.sceneNumber,
-        sceneId: input.sceneId,
+        sceneId: persistedRecoveredSceneId,
         assetRole: 'frame_image',
         version: nextVersion,
         localPath: downloaded.filePath,
@@ -4007,7 +4113,7 @@ export class FlowSceneAndBrollService {
     autoApproveOnQcPass?: boolean
     sceneFrameQcOverride?: SceneFrameVisualQcEvaluator | null
   }): Promise<{
-    decision: 'approved' | 'rejected'
+    decision: 'approved' | 'rejected' | 'inconclusive' | 'evaluator_technical_error'
     report: SceneFrameVisualQcReport
     correctedPrompt: string | null
     updatedAsset: AiStudioSceneAssetRecord
@@ -4051,11 +4157,13 @@ export class FlowSceneAndBrollService {
         inspectedVersion: input.asset.version,
         inspectedSha256: input.asset.sha256,
         decision: 'rejected',
+        qcState: 'evaluator_technical_error',
+        evaluatorFailure: true,
         overallScore: 0,
         artistDecharacterized: false,
         blocksLtx25: true,
         summary: 'Avaliador de QC visual multimodal indisponível para inspecionar frame existente.',
-        rejectionReasons: ['Serviço de QC visual multimodal não configurado.'],
+        rejectionReasons: ['Serviço de QC visual multimodal não configurado — reavaliação pendente sem regenerar imagem.'],
         checkedCriteria: [],
         recommendedPromptPatch: null,
         inspectedBy: 'antigravity_multimodal_scene_qc',
@@ -4070,6 +4178,8 @@ export class FlowSceneAndBrollService {
         inspectedVersion: input.asset.version,
         inspectedSha256: input.asset.sha256,
         decision: 'rejected',
+        qcState: 'inconclusive',
+        inconclusiveReason: plan.message,
         overallScore: 0,
         artistDecharacterized: false,
         blocksLtx25: true,
@@ -4081,33 +4191,67 @@ export class FlowSceneAndBrollService {
         comparedReferences: [],
       }
     } else {
-      const outcome = await evaluator.evaluateSceneFrameImage({
-        projectRootDir,
-        runId: input.runId,
-        sceneId: input.sceneId,
-        sceneNumber: input.sceneNumber,
-        sceneCategory: plan.resolvedSceneCategory,
-        version: input.asset.version,
-        generatedImagePath: input.asset.localPath,
-        generatedSha256: input.asset.sha256,
-        promptUsed: input.asset.promptUsed || plan.promptBinding.boundPrompt,
-        framing: plan.sceneMeta.framing,
-        cameraAngle: plan.sceneMeta.cameraAngle,
-        spatialPosition: plan.sceneMeta.spatialPosition,
-        participants: plan.sceneMeta.participants,
-        instruments: plan.sceneMeta.instruments,
-        sceneQcCriteria: plan.sceneMeta.sceneQcCriteria,
-        referenceIngredients: selectedRefs,
-        visualBible: aiStudioRepository.getLatestVisualBible(input.runId),
-        artistProfile: plan.selectedArtistProfile,
-      })
-      report = outcome.report
-      correctedPrompt = outcome.correctedPrompt ?? outcome.report.recommendedPromptPatch ?? null
+      try {
+        const outcome = await evaluator.evaluateSceneFrameImage({
+          projectRootDir,
+          runId: input.runId,
+          sceneId: input.sceneId,
+          sceneNumber: input.sceneNumber,
+          sceneCategory: plan.resolvedSceneCategory,
+          version: input.asset.version,
+          generatedImagePath: input.asset.localPath,
+          generatedSha256: input.asset.sha256,
+          promptUsed: input.asset.promptUsed || plan.promptBinding.boundPrompt,
+          framing: plan.sceneMeta.framing,
+          cameraAngle: plan.sceneMeta.cameraAngle,
+          spatialPosition: plan.sceneMeta.spatialPosition,
+          participants: plan.sceneMeta.participants,
+          instruments: plan.sceneMeta.instruments,
+          sceneQcCriteria: plan.sceneMeta.sceneQcCriteria,
+          referenceIngredients: selectedRefs,
+          visualBible: aiStudioRepository.getLatestVisualBible(input.runId),
+          artistProfile: plan.selectedArtistProfile,
+        })
+        report = outcome.report
+        correctedPrompt = outcome.correctedPrompt ?? outcome.report.recommendedPromptPatch ?? null
+      } catch (evalErr) {
+        const evalErrMsg = evalErr instanceof Error ? evalErr.message : String(evalErr)
+        report = {
+          inspectedAt: new Date().toISOString(),
+          sceneId: input.sceneId,
+          sceneNumber: input.sceneNumber,
+          sceneCategory: fallbackCategory,
+          inspectedVersion: input.asset.version,
+          inspectedSha256: input.asset.sha256,
+          decision: 'rejected',
+          qcState: 'evaluator_technical_error',
+          evaluatorFailure: true,
+          overallScore: 0,
+          artistDecharacterized: false,
+          blocksLtx25: true,
+          summary: `Falha técnica do avaliador de QC visual multimodal (${evalErrMsg}) — frame preservado para reavaliação.`,
+          rejectionReasons: [`Falha técnica do avaliador: ${evalErrMsg}`],
+          checkedCriteria: [],
+          recommendedPromptPatch: null,
+          inspectedBy: 'antigravity_multimodal_scene_qc',
+          comparedReferences: selectedRefs.map((r) => ({
+            refId: r.refId,
+            alias: r.alias,
+            fileName: r.fileName,
+            ingredientType: r.ingredientType,
+          })),
+        }
+      }
     }
 
+    const isEvaluatorError =
+      report.evaluatorFailure === true || report.qcState === 'evaluator_technical_error'
+    const isInconclusive = !isEvaluatorError && report.qcState === 'inconclusive'
     const qcRejected =
-      report.decision === 'rejected' || report.artistDecharacterized || report.blocksLtx25
-    const qcApproved = report.decision === 'approved' && !qcRejected
+      !isEvaluatorError &&
+      !isInconclusive &&
+      (report.decision === 'rejected' || report.artistDecharacterized || report.blocksLtx25)
+    const qcApproved = !isEvaluatorError && !isInconclusive && report.decision === 'approved' && !qcRejected
     const nextApprovalStatus: 'approved' | 'rejected' | 'pending' = qcRejected
       ? 'rejected'
       : qcApproved && input.autoApproveOnQcPass
@@ -4122,27 +4266,29 @@ export class FlowSceneAndBrollService {
           pilotQcAccepted: qcApproved,
           qcReport: report as unknown as Record<string, unknown>,
         })
-        aiStudioRepository.recordDecisionEvent({
-          ownerUserId: input.ownerUserId,
-          projectId: input.projectId,
-          runId: input.runId,
-          channelId: project?.channelId ?? null,
-          targetKind: 'scene',
-          targetId: `${input.sceneId}_frame_v${input.asset.version}`,
-          decision: qcApproved ? 'approved' : 'rejected',
-          reason: qcApproved
-            ? `QC Visual Multimodal (${report.overallScore}/100) aprovou frame existente: ${report.summary}`
-            : `QC Visual Multimodal reprovou frame existente (${report.overallScore}/100): ${report.rejectionReasons.join(' | ')}`,
-          diff: {
-            sceneId: input.sceneId,
-            sceneNumber: input.sceneNumber,
-            assetId: input.asset.id,
-            overallScore: report.overallScore,
-            artistDecharacterized: report.artistDecharacterized,
-            blocksLtx25: qcRejected,
-          },
-          actor: 'delegated_ai',
-        })
+        if (!isEvaluatorError && !isInconclusive) {
+          aiStudioRepository.recordDecisionEvent({
+            ownerUserId: input.ownerUserId,
+            projectId: input.projectId,
+            runId: input.runId,
+            channelId: project?.channelId ?? null,
+            targetKind: 'scene',
+            targetId: `${input.sceneId}_frame_v${input.asset.version}`,
+            decision: qcApproved ? 'approved' : 'rejected',
+            reason: qcApproved
+              ? `QC Visual Multimodal (${report.overallScore}/100) aprovou frame existente: ${report.summary}`
+              : `QC Visual Multimodal reprovou frame existente (${report.overallScore}/100): ${report.rejectionReasons.join(' | ')}`,
+            diff: {
+              sceneId: input.sceneId,
+              sceneNumber: input.sceneNumber,
+              assetId: input.asset.id,
+              overallScore: report.overallScore,
+              artistDecharacterized: report.artistDecharacterized,
+              blocksLtx25: qcRejected,
+            },
+            actor: 'delegated_ai',
+          })
+        }
         return reviewed
       })) ?? {
         ...input.asset,
@@ -4152,7 +4298,13 @@ export class FlowSceneAndBrollService {
       }
 
     return {
-      decision: qcApproved ? 'approved' : 'rejected',
+      decision: isEvaluatorError
+        ? 'evaluator_technical_error'
+        : isInconclusive
+          ? 'inconclusive'
+          : qcApproved
+            ? 'approved'
+            : 'rejected',
       report,
       correctedPrompt,
       updatedAsset,
@@ -4763,6 +4915,11 @@ export class FlowSceneAndBrollService {
       const resolutionForFlow = ''
       const durationForFlow = (matchedModel.durations ?? []).length > 0 ? duration : 0
       const startFrameFileName = dispatchedStartFrame ? path.basename(dispatchedStartFrame) : null
+      const veoArtisticContext = buildRunPhotorealismContextForScene(input.runId)
+      const effectiveVeoPrompt = applyGlobalVeo3RealismPolicy({
+        prompt: input.prompt,
+        artisticContext: veoArtisticContext,
+      }).prompt
       let submittedJobId = ''
       let resolvedVideoFlowProjectId: string | null = boundFlowProjectId ?? null
       const submittedAtIso = new Date().toISOString()
@@ -4774,7 +4931,7 @@ export class FlowSceneAndBrollService {
           sceneId: input.sceneId,
           sceneNumber: input.sceneNumber,
           mode: dispatchedStartFrame ? 'image_to_video' : 'direct_video',
-          prompt: input.prompt,
+          prompt: effectiveVeoPrompt,
           sourceImagePath: dispatchedStartFrame,
           references: [],
           settings: buildFlowSettings({
@@ -4791,12 +4948,26 @@ export class FlowSceneAndBrollService {
         if (!resolvedVideoFlowProjectId && submitResult.resolvedFlowProjectId) {
           resolvedVideoFlowProjectId = submitResult.resolvedFlowProjectId
         }
+        if (resolvedVideoFlowProjectId) {
+          recordCanonicalFlowProjectBinding({
+            runId: input.runId,
+            projectId: input.projectId,
+            flowProjectId: resolvedVideoFlowProjectId,
+            flowProjectTitle: submitResult.resolvedFlowProjectTitle ?? null,
+            accountId: observedAccountId,
+            jobId: submittedJobId,
+            reason: 'broll_video_job_submitted',
+          })
+        }
         await jobManager.recordCheckpoint({
           jobId: asyncJob.jobId,
           status: 'awaiting_provider',
-          progressPercent: 45,
-          stageLabel: `Aguardando Veo (${submittedJobId})`,
-          checkpoint: 'polling_video',
+          progressPercent: 0,
+          stageLabel:
+            submitResult.status === 'running'
+              ? `Gerando vídeo B-roll no Veo (${submittedJobId})`
+              : `Solicitação Veo aceita — aguardando vaga na fila (${submittedJobId})`,
+          checkpoint: submitResult.status === 'running' ? 'provider_stage:running' : 'accepted_by_flow',
           providerJobId: submittedJobId,
         })
         await withSerializedDbMutation(
@@ -4810,7 +4981,7 @@ export class FlowSceneAndBrollService {
                 flowProjectUrl: buildFlowProjectUrl(resolvedVideoFlowProjectId),
                 startFrameFileName,
                 submittedAt: submittedAtIso,
-                promptFingerprint: input.prompt.slice(0, 280),
+                promptFingerprint: effectiveVeoPrompt.slice(0, 280),
               },
             })
           },
@@ -4862,7 +5033,7 @@ export class FlowSceneAndBrollService {
               flowProjectUrl: buildFlowProjectUrl(resolvedVideoFlowProjectId),
               startFrameFileName,
               submittedAt: submittedAtIso,
-              promptFingerprint: input.prompt.slice(0, 280),
+              promptFingerprint: effectiveVeoPrompt.slice(0, 280),
             },
           })
         })
@@ -4894,7 +5065,7 @@ export class FlowSceneAndBrollService {
           runId: input.runId,
           sceneNumber: input.sceneNumber,
           sceneId: input.sceneId,
-          prompt: input.prompt,
+          prompt: effectiveVeoPrompt,
           projectRootDir,
           matchedModelId: matchedModel.id,
           duration,
@@ -4974,14 +5145,26 @@ export class FlowSceneAndBrollService {
             code = 'CREDITS_OVER_JOB_LIMIT'
             envelopeStatus = 'fatal_error'
             invalidateFlowPreflightCache('error:CREDITS_OVER_JOB_LIMIT')
-          } else if (rawProvCode === 'option_not_available' || cls.category === 'model_unavailable') {
+          } else if (
+            (rawProvCode === 'option_not_available' || cls.category === 'model_unavailable') &&
+            !isTransientFlowUiControlOptionError(errText)
+          ) {
             code = 'FLOW_VIDEO_MODEL_UNAVAILABLE'
             envelopeStatus = 'fatal_error'
             invalidateFlowPreflightForError(code, finalJob.errorCode, errText)
+          } else if (isTransientFlowUiControlOptionError(errText)) {
+            code = 'FLOW_VIDEO_GENERATION_FAILED'
+            envelopeStatus = 'retryable_error'
           } else if (rawProvCode === 'signed_out' || cls.category === 'auth_error') {
             code = 'FLOW_SESSION_NOT_AUTHENTICATED'
             envelopeStatus = 'auth_expired'
             invalidateFlowPreflightForError(code, finalJob.errorCode, errText)
+          } else if (
+            /^internal\s+error$/i.test(errText.trim()) ||
+            cls.category === 'provider_transient' ||
+            /internal\s+error/i.test(errText)
+          ) {
+            envelopeStatus = 'retryable_error'
           } else {
             invalidateFlowPreflightForError(code, finalJob.errorCode, errText)
           }

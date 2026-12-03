@@ -232,8 +232,12 @@ async function processAsset(assetId: string) {
 
   if (asset.kind !== 'video') return
 
+  const isAlphaWebmOverlay =
+    /\.webm$/i.test(asset.sourcePath) &&
+    /alpha|hyperframes|codelab|creative_code_lab/i.test(asset.sourcePath)
+
   let proxyPath = asset.proxyStatus === 'ready' && fileExists(asset.proxyPath) ? asset.proxyPath : null
-  if (!proxyPath && asset.proxyStatus !== 'failed') {
+  if (!proxyPath && !isAlphaWebmOverlay && asset.proxyStatus !== 'failed') {
     editorRepository.updateAssetMedia(asset.id, { proxyStatus: 'pending' })
     emit(asset.id)
     try {

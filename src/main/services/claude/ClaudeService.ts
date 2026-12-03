@@ -1723,6 +1723,7 @@ export class ClaudeService {
           stripAnthropicApiKey: Boolean(opts?.stripAnthropicApiKey),
           binaryPath,
         }),
+        ...(opts?.inputStdin !== undefined ? { inputStdin: opts.inputStdin } : {}),
         timeoutMs,
         inputStdin: opts?.inputStdin,
         category: 'claude',

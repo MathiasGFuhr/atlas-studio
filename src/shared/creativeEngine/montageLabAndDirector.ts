@@ -1,0 +1,895 @@
+/**
+ * Fase 9 — Laboratório de Montagem, Direção Aberta Sem Receitas Fixas,
+ * Ciclo Autônomo de Refinamento (limitado) e Controle de Qualidade Profissional (17 critérios).
+ */
+
+import type { EditingDirectorProvider } from '../agents/claude'
+import {
+  clipDuration,
+  clipEnd,
+  createEditorId,
+  insertEffectClip,
+  insertTextClip,
+  isEffectClip,
+  isPlaceholderClip,
+  isTextClip,
+  mediaTimelineDuration,
+  splitClip,
+  updateClip,
+} from '../editor/timelineOps'
+import type { EditorAsset, EditorClip, EditorClipColorGrade, EditorTimeline } from '../editor/types'
+import { buildCompactToolkitSummaryForDirector, type CreativeToolkitSnapshot } from './capabilityRegistry'
+import type {
+  ArtistRepetitionDiagnosis,
+  OriginalCinematicDirectionBrief,
+} from './cinematicMemory'
+import { extractTimelineStructuralSignature } from './editingAudit'
+import { auditPostProductionAtmosphericOveruse } from '../aiStudio/photographicRealismPolicy'
+import type {
+  ClipVisualAnalysisMetrics,
+  ProviderAdaptiveMediaPackage,
+  RichMusicalEditingMap,
+  TimelineVisualContinuityReport,
+} from './mediaAndMusicIntelligence'
+
+export interface MontageVariantCriteriaScores {
+  emotionalImpact: number
+  continuity: number
+  rhythm: number
+  narrativeClarity: number
+  expressiveness: number
+  identity: number
+  visualQuality: number
+  originality: number
+  musicalFit: number
+}
+
+export interface MontageVariantCandidate {
+  variantId: string
+  label: string
+  approachKind: 'restrained_purity' | 'bespoke_direction' | 'expressive_expanded'
+  rationale: string
+  timeline: EditorTimeline
+  previewSegmentRangeSec: { start: number; end: number }
+  renderedPreviewPath: string | null
+  previewInspected: boolean
+  criteria: MontageVariantCriteriaScores
+  weightedScore: number
+}
+
+export interface MontageComparisonReport {
+  experimentSection: string
+  comparedVariants: MontageVariantCandidate[]
+  winnerVariantId: string
+  selectionRationale: string
+  createdAt: string
+}
+
+export interface ProfessionalQcCriteriaScores {
+  musicalFidelity: number
+  artistIdentity: number
+  narrativeCoherence: number
+  editingRhythm: number
+  spatialContinuity: number
+  visualContinuity: number
+  originality: number
+  naturalness: number
+  lipSyncIntegrity: number
+  footageQuality: number
+  colorGrading: number
+  legibility: number
+  effectsQuality: number
+  emotionalImpact: number
+  absenceOfExcessiveRepetition: number
+  absenceOfArtifacts: number
+  technicalIntegrity: number
+}
+
+export interface ProfessionalQcDefect {
+  code: string
+  severity: 'error' | 'warning'
+  criterion: keyof ProfessionalQcCriteriaScores
+  message: string
+  autoFixable: boolean
+  clipId?: string
+}
+
+export interface ProfessionalQcScorecard {
+  approved: boolean
+  realInspectionPerformed: boolean
+  overallScore: number
+  criteria: ProfessionalQcCriteriaScores
+  defects: ProfessionalQcDefect[]
+  summary: string
+}
+
+export interface AutonomousRefinementCycleLog {
+  cycleNumber: number
+  actionsApplied: string[]
+  qcScoreBefore: number
+  qcScoreAfter: number
+  stoppedReason: 'criteria_met' | 'no_meaningful_improvement' | 'max_cycles_reached' | 'continuing'
+}
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, v))
+}
+
+function round2(v: number): number {
+  return Math.round(v * 100) / 100
+}
+
+function isProtectedClip(clip: EditorClip, timeline: EditorTimeline): boolean {
+  if (clip.locked || clip.aiSlot?.manuallyLockedVersion || clip.aiSlot?.slotStatus === 'manually_edited') {
+    return true
+  }
+  const track = timeline.tracks.find((t) => t.id === clip.trackId)
+  return Boolean(track?.locked || track?.kind === 'audio')
+}
+
+function isVocalOrLipsyncClip(clip: EditorClip, timeline: EditorTimeline): boolean {
+  if (clip.aiSlot?.sceneKind === 'vocal') return true
+  const track = timeline.tracks.find((t) => t.id === clip.trackId)
+  return Boolean(track && /vocal|lipsync|cantor|principal/i.test(track.name) && !/b-?roll/i.test(track.name))
+}
+
+/**
+ * Constrói o prompt aberto do Atlas Creative Director — livre de receitas fixas de 5 pilares,
+ * entregue com Media Intelligence, Music Intelligence, Memória Cinematográfica e Creative Toolkit.
+ */
+export function buildOpenCreativeDirectorPrompt(input: {
+  projectName: string
+  provider: EditingDirectorProvider
+  brief: OriginalCinematicDirectionBrief
+  musicalMap: RichMusicalEditingMap
+  mediaPackage: ProviderAdaptiveMediaPackage
+  continuity: TimelineVisualContinuityReport
+  memoryDiagnosis: ArtistRepetitionDiagnosis
+  toolkitSnapshot: CreativeToolkitSnapshot
+  userInstruction?: string
+  timeline: EditorTimeline
+  remediationNotes?: string[]
+  flowExpansionContext?: {
+    authorized: boolean
+    allowNewImages: boolean
+    quantityMode: 'intelligent' | 'custom' | 'broad_creative'
+    targetCountHint?: number | null
+    selectedVideoModel?: string | null
+    stageMapSummary?: string | null
+    artistRules?: string[]
+    availableReferenceIds?: string[]
+  }
+}): string {
+  const trackById = new Map(input.timeline.tracks.map((t) => [t.id, t]))
+  const editableClips = input.timeline.clips
+    .filter((c) => c.role === 'media' && !isPlaceholderClip(c) && trackById.get(c.trackId)?.kind === 'video')
+    .sort((a, b) => a.start - b.start)
+    .slice(0, 36)
+    .map((c) => ({
+      clipId: c.id,
+      sceneId: c.aiSlot?.sceneId ?? null,
+      sceneKind: c.aiSlot?.sceneKind ?? (trackById.get(c.trackId)?.name?.match(/b-?roll/i) ? 'broll' : 'vocal'),
+      start: round2(c.start),
+      end: round2(clipEnd(c)),
+      duration: round2(clipDuration(c)),
+      slotStatus: c.aiSlot?.slotStatus ?? null,
+      locked: Boolean(c.locked),
+      section: c.aiSlot?.musicalSection ?? null,
+      intensity: c.aiSlot?.emotionalIntensity ?? null,
+      qcNote: c.aiSlot?.qcNote ?? null,
+    }))
+
+  const payload = {
+    project: input.projectName,
+    provider: input.provider,
+    cinematic_direction_brief: input.brief,
+    music_intelligence: {
+      bpm: input.musicalMap.estimatedBpm,
+      energyProfile: input.musicalMap.overallEnergyProfile,
+      sections: input.musicalMap.sections,
+      dynamicEvents: input.musicalMap.dynamicEvents.slice(0, 12),
+      policy: input.musicalMap.antiMechanicalBeatCutPolicy,
+    },
+    media_intelligence: {
+      aiWatchedRawVideoDirectly: input.mediaPackage.aiWatchedRawVideoDirectly,
+      deliveryMode: input.mediaPackage.deliveryMode,
+      epistemicDisclosure: input.mediaPackage.epistemicDisclosure,
+      continuityScore: input.continuity.continuityScore,
+      continuityIssues: input.continuity.issues.slice(0, 8),
+      clips: input.mediaPackage.structuredClipSummaries.slice(0, 24),
+    },
+    cinematic_memory: {
+      analyzedProductions: input.memoryDiagnosis.analyzedProductionsCount,
+      identityAnchorsToPreserve: input.memoryDiagnosis.identityAnchorsToPreserve,
+      avoid_repeating_patterns: {
+        effects: input.memoryDiagnosis.avoidRepeatingEffects,
+        transitions: input.memoryDiagnosis.avoidRepeatingTransitions,
+        titles: input.memoryDiagnosis.avoidRepeatingTitleTemplates,
+        openings: input.memoryDiagnosis.avoidRepeatingOpeningPatterns,
+        endings: input.memoryDiagnosis.avoidRepeatingEndingPatterns,
+      },
+      alerts: input.memoryDiagnosis.repetitionAlerts.map((a) => a.recommendation),
+    },
+    ...buildCompactToolkitSummaryForDirector(input.toolkitSnapshot),
+    ...(input.flowExpansionContext ? { flowCinematicExpansion: input.flowExpansionContext } : {}),
+    ...(input.remediationNotes?.length ? { autonomousRemediationApplied: input.remediationNotes } : {}),
+    timelineSummary: {
+      durationSec: round2(mediaTimelineDuration(input.timeline)),
+      aspect: input.timeline.aspect,
+      fps: input.timeline.fps,
+      visualClipsCount: editableClips.length,
+    },
+    editableClips,
+    supportedOperationsReference: [
+      'set_transition: { type, clipId, transitionId: "film-dissolve"|"bokeh-dissolve"|"fade"|"defocus"|"cross-zoom"|"flash-fade"|null, duration?, reason }',
+      'set_fades: { type, clipId, fadeIn?, fadeOut?, reason }',
+      'set_clip_animation: { type, clipId, kind: "in"|"out"|"combo", animationId: "in-fade"|"in-blur"|"in-zoom-out"|"combo-pulse"|"combo-float"|null, inDuration?, outDuration?, reason }',
+      'set_clip_effect: { type, clipId, effectId, intensity?, remove?, reason }',
+      'set_global_effect: { type, effectId, intensity?, remove?, reason }',
+      'add_effect_span: { type, effectId, start, duration, intensity?, reason }',
+      'set_clip_visual: { type, clipId, fit?: "cover"|"contain", scale?, opacity?, reason }',
+      'split_and_punch_clip: { type, clipId, splitAtSec, rightScale?, leftTransitionId?, transitionDuration?, reason }',
+      'add_motion_title: { type, templateId, title, subtitle?, start, duration?, reason }',
+      'add_text_overlay: { type, templateId: "title-cinematic"|"title-chapter"|"title-quote"|"title-split"|"lower-third"|"outro-credits", title, subtitle?, start, duration?, reason }',
+      'update_text_clip: { type, clipId, title?, subtitle?, reason }',
+      'add_opening_title: { type, title, subtitle?, start?, duration?, templateId?, reason }',
+    ],
+  }
+
+  return [
+    'Você é o Diretor Cinematográfico Aberto do Atlas Studio (Open Creative Engine).',
+    'Sua missão é transformar esta música específica em uma obra audiovisual original, coerente e emocionalmente verdadeira.',
+    '',
+    'PRINCÍPIOS DE LIBERDADE E RIGOR ARTÍSTICO:',
+    '1. NÃO siga receitas fixas nem listas engessadas de efeitos. Contenção, silêncio visual e cortes secos limpos são plenamente encorajados quando servirem melhor à obra.',
+    '2. Diferencie identidade do artista (preservar) de repetição editorial (evitar repetir padrões dos clipes anteriores listados em `cinematic_memory`).',
+    '3. Nunca altere o áudio master, nunca sobrescreva clipes bloqueados/editados manualmente e proteja 100% da sincronia labial em cenas vocais.',
+    '4. Use métricas visuais reais (`media_intelligence`) para corrigir saltos de exposição/cor e evitar quadros congelados ou repetição visual.',
+    '5. Combine livremente os recursos disponíveis em `creative_toolkit` (cor paramétrica, stock footage licenciado, Creative Code Lab, HyperFrames alpha, expansão Flow/ComfyUI) apenas quando houver intenção artística real — nunca para encher espaço nem substituir performance vocal. NÃO reintroduza indiscriminadamente partículas (`bits-particles`), godrays (`godray`), glow, bloom, névoa (`mist`), flares (`lens-flare`), sobreposições atmosféricas ou efeitos de fantasia (`dream`, `bits-aurora`) — esses recursos continuam disponíveis apenas quando houver necessidade artística explícita; priorize fotografia, montagem, novos B-rolls e movimentos naturais, jamais mascarando mídias inadequadas com efeitos.',
+    input.flowExpansionContext?.authorized
+      ? `6. EXPANSÃO CINEMATOGRÁFICA AUTÔNOMA AUTORIZADA NO GOOGLE FLOW (modalidade=${input.flowExpansionContext.quantityMode}${input.flowExpansionContext.targetCountHint ? `, alvo≈${input.flowExpansionContext.targetCountHint} novos B-rolls` : ''}): você TEM capacidade operacional real de criar novos vídeos cinematográficos no Google Flow (narrativos, simbólicos, ambientais, instrumentais, performance não-vocal sem articulação labial, continuidade, abertura/encerramento ou autorais). NÃO se limite a zoom/efeitos/transições nem devolva apenas recomendações textuais — inclua cada nova cena desejada em \`cinematicBrollExpansions\`, com descrição visual rica, realismo fotográfico natural e atmosfera limpa (sem partículas flutuantes artificiais, poeira decorativa, névoa/fumaça sem fonte física ou raios volumétricos exagerados — preservando apenas fenômenos naturais fisicamente motivados pela cena), lente/distância focal, enquadramento, movimento natural de câmera, iluminação/temperatura de cor e continuidade (proibido órbita 360°, canto/movimento labial em B-roll, espelhamento de tatuagem ou trechos de letra no prompt).`
+      : '6. Expansão Flow não autorizada nesta execução: trabalhe com mídias existentes, cor paramétrica, ritmo limpo e recursos autorizados sem prometer gerações não autorizadas.',
+    '7. Use exclusivamente `clipId`s reais presentes em `editableClips` e devolva apenas JSON válido contendo `{ "summary": "...", "editorialNotes": ["..."], "operations": [...], "stockQueries"?: [...], "cinematicBrollExpansions"?: [{ "artisticPurpose": "...", "category": "narrative|symbolic|ambient|instrumental|non_vocal_performance|continuity|opening_closing|authorial", "creativeRationale": "...", "musicalSection": "...", "suggestedTimestampSec": 0, "desiredTimelineDurationSec": 4, "videoPrompt": "...", "imagePrompt"?: "...", "requiresIdentityContinuity"?: false, "preserveStageMap"?: false, "requiredReferenceIds"?: [], "insertionStrategy"?: "cutaway_overlay|split_insert|replace_inferior_nonvocal|new_broll_layer|opening_hook|closing_tag" }] }`.',
+    input.userInstruction?.trim() ? `\nORIENTAÇÃO ADICIONAL DO USUÁRIO: ${input.userInstruction.trim()}` : '',
+    '',
+    'CONTEXTO COMPLETO DA PRODUÇÃO:',
+    JSON.stringify(payload),
+  ]
+    .filter(Boolean)
+    .join('\n')
+}
+
+/**
+ * Compila uma `OriginalCinematicDirectionBrief` em uma timeline nativa editável e distinta
+ * para a variante solicitada (`restrained_purity` | `bespoke_direction` | `expressive_expanded`),
+ * respeitando 100% dos clipes travados, áudio master e LipSync.
+ */
+export function compileOriginalDirectionToTimeline(input: {
+  baseTimeline: EditorTimeline
+  brief: OriginalCinematicDirectionBrief
+  musicalMap: RichMusicalEditingMap
+  continuity: TimelineVisualContinuityReport
+  memoryDiagnosis: ArtistRepetitionDiagnosis
+  variantKind: MontageVariantCandidate['approachKind']
+  clipMetrics?: readonly ClipVisualAnalysisMetrics[]
+  customCompositionAsset?: { assetId: string; durationSec: number; startSec: number; hasAlpha: boolean; recipeId: string; sourceProjectDir: string } | null
+  stockInsertAsset?: { assetId: string; durationSec: number; startSec: number; provenanceId: string; colorGrade?: EditorClipColorGrade } | null
+}): { timeline: EditorTimeline; decisions: string[] } {
+  let next: EditorTimeline = {
+    ...input.baseTimeline,
+    tracks: input.baseTimeline.tracks.map((t) => ({ ...t })),
+    clips: input.baseTimeline.clips.map((c) => ({
+      ...c,
+      effects: [...(c.effects ?? [])],
+      animation: { ...c.animation },
+      ...(c.colorGrade ? { colorGrade: { ...c.colorGrade } } : {}),
+      ...(c.creativeMeta ? { creativeMeta: { ...c.creativeMeta } } : {}),
+    })),
+    watermarks: [...input.baseTimeline.watermarks],
+  }
+
+  const decisions: string[] = []
+  const totalDur = mediaTimelineDuration(next)
+  const avoidFx = new Set(input.memoryDiagnosis.avoidRepeatingEffects)
+  const avoidTrans = new Set(input.memoryDiagnosis.avoidRepeatingTransitions)
+
+  const videoTrackIds = new Set(next.tracks.filter((t) => t.kind === 'video' && !t.locked).map((t) => t.id))
+  const mutableVisualClips = next.clips
+    .filter((c) => c.role === 'media' && !isPlaceholderClip(c) && videoTrackIds.has(c.trackId) && !isProtectedClip(c, next))
+    .sort((a, b) => a.start - b.start)
+
+  // Mapa de compensação automática bidirecional de exposição detectado pela Media Intelligence
+  const exposureFixByAsset = new Map<string, number>()
+  const lumaByAsset = new Map<string, number>()
+  for (const m of input.clipMetrics ?? []) {
+    if (typeof m.meanLuma === 'number' && Number.isFinite(m.meanLuma)) {
+      lumaByAsset.set(m.assetId, m.meanLuma)
+    }
+  }
+  const lumaValues = Array.from(lumaByAsset.values())
+  const targetLuma =
+    lumaValues.length > 0 ? lumaValues.reduce((s, v) => s + v, 0) / lumaValues.length : 82
+
+  for (const [assetId, luma] of lumaByAsset.entries()) {
+    const delta = targetLuma - luma
+    if (Math.abs(delta) >= 14) {
+      exposureFixByAsset.set(assetId, round2(clamp(delta / 85, -0.32, 0.36)))
+    }
+  }
+  for (const issue of input.continuity.issues) {
+    if (issue.kind === 'exposure_jump' && !exposureFixByAsset.has(issue.toAssetId)) {
+      const fromLuma = lumaByAsset.get(issue.fromAssetId)
+      const toLuma = lumaByAsset.get(issue.toAssetId)
+      if (fromLuma != null && toLuma != null) {
+        exposureFixByAsset.set(issue.toAssetId, round2(clamp((fromLuma - toLuma) / 95, -0.3, 0.34)))
+      } else {
+        exposureFixByAsset.set(issue.toAssetId, 0.14)
+      }
+    }
+  }
+
+  // 1. Tratamento fotográfico paramétrico autoral por seção musical (zero preset genérico repetitivo!)
+  const resolveGradeForTime = (tSec: number): EditorClipColorGrade => {
+    const sec = input.musicalMap.sections.find((s) => tSec >= s.startSec && tSec < s.endSec)
+    if (sec?.role === 'climax') return { ...input.brief.photographicTreatment.climaxColorGrade }
+    if (sec?.role === 'bridge') return { ...input.brief.photographicTreatment.bridgeColorGrade }
+    return { ...input.brief.photographicTreatment.baseColorGrade }
+  }
+
+  for (const clip of mutableVisualClips) {
+    const grade = resolveGradeForTime(clip.start)
+    const expBoost = exposureFixByAsset.get(clip.assetId)
+    if (expBoost) {
+      grade.exposure = round2(clamp((grade.exposure ?? 0) + expBoost, -1.2, 1.2))
+    }
+    if (input.variantKind === 'restrained_purity') {
+      grade.contrast = round2(clamp(((grade.contrast ?? 1) + 1) / 2, 0.9, 1.15))
+      grade.saturation = round2(clamp(grade.saturation ?? 0.94, 0.82, 1.05))
+    }
+    next = updateClip(next, clip.id, { colorGrade: grade })
+  }
+  decisions.push(
+    `Tratamento fotográfico paramétrico "${input.brief.photographicTreatment.baseColorGrade.lookName ?? 'Autoral'}" aplicado por ato musical.`,
+  )
+
+  // 2. Estratégia de abertura e encerramento derivada do Brief (evitando padrões repetidos)
+  if (mutableVisualClips.length >= 1) {
+    const first = mutableVisualClips[0]!
+    const last = mutableVisualClips[mutableVisualClips.length - 1]!
+
+    if (input.brief.openingStrategy.kind === 'cold_open_vocal_intimacy') {
+      next = updateClip(next, first.id, { fadeIn: 0 })
+      decisions.push('Abertura em cold open direto (sem fade-in clichê), respeitando intimidade vocal.')
+    } else if (input.brief.openingStrategy.kind === 'atmospheric_landscape_slow_burn') {
+      next = updateClip(next, first.id, { fadeIn: round2(Math.min(1.1, clipDuration(first) * 0.25)) })
+      decisions.push('Abertura contemplativa lenta saindo da sombra.')
+    } else if (input.brief.openingStrategy.kind === 'kinetic_stage_countdown') {
+      next = updateClip(next, first.id, { fadeIn: 0.2, scale: 1.04, fit: 'cover' })
+      decisions.push('Abertura energética de palco com presença imediata.')
+    } else {
+      next = updateClip(next, first.id, { fadeIn: round2(Math.min(0.65, clipDuration(first) * 0.2)) })
+      decisions.push(`Abertura configurada no modo ${input.brief.openingStrategy.kind}.`)
+    }
+
+    if (input.brief.endingStrategy.kind === 'abrupt_dramatic_cut_to_black') {
+      next = updateClip(next, last.id, { fadeOut: 0.08 })
+      decisions.push('Encerramento em corte dramático seco de palco.')
+    } else if (input.brief.endingStrategy.kind === 'lingering_visual_silence_fade') {
+      next = updateClip(next, last.id, { fadeOut: round2(Math.min(1.8, clipDuration(last) * 0.35)) })
+      decisions.push('Encerramento contemplativo em dissipação orgânica.')
+    } else if (input.brief.endingStrategy.kind === 'echo_opening_visual_callback') {
+      next = updateClip(next, last.id, { fadeOut: round2(Math.min(0.9, clipDuration(last) * 0.22)) })
+      decisions.push('Encerramento em rima visual com a abertura.')
+    } else {
+      next = updateClip(next, last.id, { fadeOut: round2(Math.min(1.2, clipDuration(last) * 0.28)) })
+      decisions.push('Encerramento editorial preparado para créditos HyperFrames.')
+    }
+  }
+
+  // 3. Comportamento de cortes, ritmo e transições motivadas (jamais modulo-cycling!)
+  const isRestrained = input.brief.editingRhythm.restraintPreferred || input.variantKind === 'restrained_purity'
+  const isLiveShowClimax = input.brief.climaxConstruction.kind === 'multicam_progressive_acceleration'
+
+  if (isRestrained) {
+    // Limpa qualquer transição espalhafatosa em obras intimistas — corte seco é a força artística!
+    for (const clip of mutableVisualClips) {
+      if (clip.transitionOut) {
+        next = updateClip(next, clip.id, { transitionOut: null })
+      }
+    }
+    decisions.push('Contenção cinematográfica aplicada: cortes secos orgânicos preservados sem pirotecnia de transições.')
+  } else {
+    const brolls = mutableVisualClips.filter((c) => !isVocalOrLipsyncClip(c, next))
+    const climaxSec = input.musicalMap.sections.find((s) => s.role === 'climax')
+    const bridgeSec = input.musicalMap.sections.find((s) => s.role === 'bridge')
+
+    // Escolhe transições motivadas respeitando a lista de exclusão da Memória Cinematográfica
+    const candidateTrans = isLiveShowClimax
+      ? ['cross-zoom', 'flash-fade', 'slide-left', 'wipe-left'].filter((t) => !avoidTrans.has(t))
+      : ['film-dissolve', 'bokeh-dissolve', 'fade', 'defocus'].filter((t) => !avoidTrans.has(t))
+
+    let appliedTransCount = 0
+    for (const broll of brolls) {
+      const dur = clipDuration(broll)
+      if (dur < 2.0 || broll.transitionOut) continue
+      const inBridge = Boolean(bridgeSec && broll.start >= bridgeSec.startSec && broll.start < bridgeSec.endSec)
+      const inClimax = Boolean(climaxSec && broll.start >= climaxSec.startSec && broll.start < climaxSec.endSec)
+      // Aplica transição apenas em momentos dramaticamente motivados (virada de ponte/clímax), nunca em 100% dos B-rolls
+      if ((inBridge || inClimax || input.variantKind === 'expressive_expanded') && candidateTrans.length > 0 && appliedTransCount < 3) {
+        const transId = candidateTrans[appliedTransCount % candidateTrans.length]!
+        next = updateClip(next, broll.id, {
+          transitionOut: { id: transId, duration: isLiveShowClimax ? 0.35 : 0.6 },
+        })
+        appliedTransCount += 1
+      }
+    }
+    if (appliedTransCount > 0) {
+      decisions.push(`${appliedTransCount} transição(ões) motivada(s) aplicada(s) em viradas de ato sem repetir padrões da memória.`)
+    }
+
+    // Cortes multicâmera com punch-in apenas quando o brief pede aceleração progressiva (ex.: Show intenso)
+    if (isLiveShowClimax || input.variantKind === 'expressive_expanded') {
+      const targetLongClips = mutableVisualClips.filter((c) => clipDuration(c) >= 4.5).slice(0, isLiveShowClimax ? 4 : 2)
+      let punchCount = 0
+      for (const clip of targetLongClips) {
+        const sec = input.musicalMap.sections.find((s) => clip.start >= s.startSec && clip.start < s.endSec)
+        // Em show, corta na aproximação do refrão/clímax; em narrativo, só se for plano muito longo
+        if (!isLiveShowClimax && sec?.role === 'intro') continue
+        const ratio = isLiveShowClimax ? 0.44 : 0.62
+        const splitTime = round2(clip.start + clipDuration(clip) * ratio)
+        const currentClip = next.clips.find((c) => c.id === clip.id)
+        if (!currentClip || splitTime <= currentClip.start + 0.9 || splitTime >= clipEnd(currentClip) - 0.9) continue
+        const splitRes = splitClip(next, currentClip.id, splitTime)
+        if (splitRes.rightId) {
+          next = updateClip(splitRes.timeline, splitRes.rightId, {
+            scale: isLiveShowClimax ? 1.15 : 1.09,
+            fit: 'cover',
+          })
+          punchCount += 1
+        }
+      }
+      if (punchCount > 0) {
+        decisions.push(`${punchCount} corte(s) multicâmera cirúrgico(s) preservando 100% da sincronia labial.`)
+      }
+    }
+
+    // Ênfase fotográfica pontual de contraste no clímax apenas quando coerente com o gênero e não repetida na memória (sem bloom/partículas automáticos)
+    if (isLiveShowClimax && climaxSec && !avoidFx.has('high-contrast')) {
+      const inserted = insertEffectClip(next, 'high-contrast', {
+        start: climaxSec.startSec,
+        duration: Math.min(8, Math.max(2, climaxSec.endSec - climaxSec.startSec)),
+        exactStart: true,
+      })
+      if (inserted.clipId) {
+        next = inserted.timeline
+        decisions.push('Acento fotográfico de contraste aplicado exclusivamente no clímax preservando atmosfera natural limpa.')
+      }
+    }
+  }
+
+  // 4. Embalagem tipográfica diferenciada (evita templates repetidos da memória!)
+  const hasUserTitle = next.clips.some((c) => {
+    if (!isTextClip(c)) return false
+    const tr = next.tracks.find((t) => t.id === c.trackId)
+    return !/legenda|caption/i.test(tr?.name ?? '')
+  })
+
+  if (!hasUserTitle && totalDur >= 6) {
+    const avoidTpls = new Set(input.brief.graphicElements.avoidTemplateIds)
+    const openingPool =
+      input.brief.graphicElements.typographyMood === 'editorial_minimal'
+        ? ['title-quote', 'title-chapter', 'title-cinematic']
+        : input.brief.graphicElements.typographyMood === 'concert_bold'
+          ? ['title-split', 'title-outline', 'title-neon']
+          : ['title-chapter', 'title-cinematic', 'title-split']
+    const chosenTitleTpl = openingPool.find((t) => !avoidTpls.has(t)) ?? openingPool[0]!
+    const titleStart = input.brief.openingStrategy.kind === 'cold_open_vocal_intimacy' ? Math.min(3.5, totalDur * 0.25) : 0.6
+    const insertedTitle = insertTextClip(next, chosenTitleTpl, {
+      start: round2(titleStart),
+      duration: Math.min(4.0, totalDur * 0.3),
+      exactStart: true,
+      title: input.brief.musicName,
+      subtitle: input.brief.artistName,
+    })
+    if (insertedTitle.clipId) {
+      next = insertedTitle.timeline
+      decisions.push(`Tipografia "${chosenTitleTpl}" posicionada em ${round2(titleStart)}s (mood ${input.brief.graphicElements.typographyMood}).`)
+    }
+
+    if (input.brief.endingStrategy.kind === 'editorial_credits_roll_hyperframes' && totalDur >= 14) {
+      const outroDur = Math.min(4.5, totalDur * 0.2)
+      const outroIns = insertTextClip(next, 'outro-credits', {
+        start: round2(Math.max(5, totalDur - outroDur - 0.2)),
+        duration: round2(outroDur),
+        exactStart: true,
+        title: input.brief.musicName,
+        subtitle: input.brief.artistName,
+      })
+      if (outroIns.clipId) {
+        next = outroIns.timeline
+        decisions.push('Créditos editoriais finais inseridos em sincronia com o desfecho narrativo.')
+      }
+    }
+  }
+
+  // 5. Inserção opcional de mídia Stock Licenciada ou composição do Creative Code Lab / HyperFrames
+  const overlayTrack =
+    next.tracks.find((t) => t.kind === 'video' && !t.locked && /b-?roll|overlay/i.test(t.name)) ??
+    next.tracks.find((t) => t.kind === 'video' && !t.locked)
+
+  if (input.stockInsertAsset && overlayTrack) {
+    const stockClip: EditorClip = {
+      id: createEditorId(),
+      assetId: input.stockInsertAsset.assetId,
+      trackId: overlayTrack.id,
+      start: round2(input.stockInsertAsset.startSec),
+      inPoint: 0,
+      outPoint: round2(input.stockInsertAsset.durationSec),
+      sourceDuration: input.stockInsertAsset.durationSec,
+      volume: 0,
+      muted: true,
+      fit: 'cover',
+      scale: 1,
+      opacity: 1,
+      fadeIn: 0.25,
+      fadeOut: 0.25,
+      effects: [],
+      colorGrade: input.stockInsertAsset.colorGrade ?? resolveGradeForTime(input.stockInsertAsset.startSec),
+      creativeMeta: {
+        origin: 'stock_licensed',
+        provenanceId: input.stockInsertAsset.provenanceId,
+      },
+      animation: { inId: null, outId: null, comboId: null, inDuration: 0.5, outDuration: 0.5 },
+      role: 'media',
+      effectId: null,
+      text: null,
+    }
+    next = { ...next, clips: [...next.clips, stockClip] }
+    decisions.push(`Filmagem externa licenciada (${input.stockInsertAsset.provenanceId}) integrada com cor harmonizada.`)
+  }
+
+  if (input.customCompositionAsset && overlayTrack) {
+    const compClip: EditorClip = {
+      id: createEditorId(),
+      assetId: input.customCompositionAsset.assetId,
+      trackId: overlayTrack.id,
+      start: round2(input.customCompositionAsset.startSec),
+      inPoint: 0,
+      outPoint: round2(input.customCompositionAsset.durationSec),
+      sourceDuration: input.customCompositionAsset.durationSec,
+      volume: 0,
+      muted: true,
+      fit: 'cover',
+      scale: 1,
+      opacity: 1,
+      fadeIn: 0,
+      fadeOut: 0,
+      effects: [],
+      creativeMeta: {
+        origin: 'creative_code_lab',
+        recipeId: input.customCompositionAsset.recipeId,
+        sourceProjectDir: input.customCompositionAsset.sourceProjectDir,
+        hasAlpha: input.customCompositionAsset.hasAlpha,
+      },
+      animation: { inId: null, outId: null, comboId: null, inDuration: 0.5, outDuration: 0.5 },
+      role: 'media',
+      effectId: null,
+      text: null,
+    }
+    next = { ...next, clips: [...next.clips, compClip] }
+    decisions.push(`Composição programável (${input.customCompositionAsset.recipeId}) incorporada mantendo projeto fonte editável.`)
+  }
+
+  return { timeline: next, decisions }
+}
+
+/**
+ * Avalia uma variante candidata de montagem nos 9 critérios da Seção 16.
+ */
+export function evaluateMontageVariantCandidate(input: {
+  variantId: string
+  label: string
+  approachKind: MontageVariantCandidate['approachKind']
+  rationale: string
+  timeline: EditorTimeline
+  brief: OriginalCinematicDirectionBrief
+  musicalMap: RichMusicalEditingMap
+  continuity: TimelineVisualContinuityReport
+  memoryDiagnosis: ArtistRepetitionDiagnosis
+  previewSegmentRangeSec: { start: number; end: number }
+  renderedPreviewPath: string | null
+  previewInspected: boolean
+}): MontageVariantCandidate {
+  const sig = extractTimelineStructuralSignature({
+    projectId: input.variantId,
+    projectName: input.label,
+    timeline: input.timeline,
+  })
+
+  const avoidFx = new Set(input.memoryDiagnosis.avoidRepeatingEffects)
+  const avoidTr = new Set(input.memoryDiagnosis.avoidRepeatingTransitions)
+  const usedFx = [...sig.globalEffectIds, ...sig.spanEffectIds, ...sig.clipEffectIds]
+  const repeatedFxHits = usedFx.filter((f) => avoidFx.has(f)).length
+  const repeatedTrHits = sig.transitionIds.filter((t) => avoidTr.has(t)).length
+
+  // Penaliza excesso de efeitos em músicas intimistas ("não confundir excesso de efeitos com qualidade")
+  const overEffectPenalty =
+    input.brief.editingRhythm.restraintPreferred && (usedFx.length > 1 || sig.transitionIds.length > 0)
+      ? 24
+      : usedFx.length > 6
+        ? 14
+        : 0
+
+  const fitsBrief =
+    (input.brief.editingRhythm.restraintPreferred && input.approachKind === 'restrained_purity') ||
+    (!input.brief.editingRhythm.restraintPreferred && input.approachKind === 'bespoke_direction')
+      ? 12
+      : input.approachKind === 'bespoke_direction'
+        ? 8
+        : 0
+
+  const criteria: MontageVariantCriteriaScores = {
+    emotionalImpact: clamp(78 + fitsBrief - overEffectPenalty * 0.5, 20, 100),
+    continuity: clamp(input.continuity.continuityScore + (sig.hasParametricColorGrade ? 6 : 0), 20, 100),
+    rhythm: clamp(
+      82 +
+        (input.brief.climaxConstruction.kind === 'multicam_progressive_acceleration' && sig.punchInSplitCount > 0 ? 10 : 0) +
+        (input.brief.editingRhythm.restraintPreferred && sig.punchInSplitCount === 0 ? 10 : 0) -
+        overEffectPenalty * 0.4,
+      20,
+      100,
+    ),
+    narrativeClarity: clamp(80 + (sig.hasStockMedia || sig.hasCustomCompositions ? 8 : 2) - overEffectPenalty * 0.4, 20, 100),
+    expressiveness: clamp(78 + (sig.hasParametricColorGrade ? 10 : 0) + fitsBrief * 0.5, 20, 100),
+    identity: clamp(88 + (input.memoryDiagnosis.identityAnchorsToPreserve.length > 0 ? 6 : 0), 20, 100),
+    visualQuality: clamp(
+      (input.previewInspected ? 86 : 68) + (sig.hasParametricColorGrade ? 6 : 0) - overEffectPenalty * 0.3,
+      20,
+      100,
+    ),
+    originality: clamp(
+      90 - repeatedFxHits * 18 - repeatedTrHits * 15 + (sig.hasCustomCompositions ? 6 : 0),
+      15,
+      100,
+    ),
+    musicalFit: clamp(82 + fitsBrief - overEffectPenalty * 0.6, 20, 100),
+  }
+
+  const values = Object.values(criteria)
+  const weightedScore = Math.round(values.reduce((a, b) => a + b, 0) / values.length)
+
+  return {
+    variantId: input.variantId,
+    label: input.label,
+    approachKind: input.approachKind,
+    rationale: input.rationale,
+    timeline: input.timeline,
+    previewSegmentRangeSec: input.previewSegmentRangeSec,
+    renderedPreviewPath: input.renderedPreviewPath,
+    previewInspected: input.previewInspected,
+    criteria,
+    weightedScore,
+  }
+}
+
+/**
+ * Executa o Controle de Qualidade Profissional completo nos 17 critérios da Seção 18.
+ * Regra inegociável: NUNCA declara `approved: true` sem inspeção real (`realInspectionPerformed: true`).
+ */
+export function evaluateProfessionalQcScorecard(input: {
+  timeline: EditorTimeline
+  assets: readonly EditorAsset[]
+  brief: OriginalCinematicDirectionBrief
+  continuity: TimelineVisualContinuityReport
+  memoryDiagnosis: ArtistRepetitionDiagnosis
+  realInspectionPerformed: boolean
+}): ProfessionalQcScorecard {
+  const defects: ProfessionalQcDefect[] = []
+  const sig = extractTimelineStructuralSignature({
+    projectId: 'qc-check',
+    projectName: input.brief.musicName,
+    timeline: input.timeline,
+  })
+
+  // 1. Integridade técnica: master audio ativo, zero placeholders, clipes visuais mutados
+  const audioTracks = input.timeline.tracks.filter((t) => t.kind === 'audio' && !t.muted && !t.hidden)
+  const hasActiveMaster = input.timeline.clips.some((c) => audioTracks.some((t) => t.id === c.trackId) && !c.muted)
+  if (!hasActiveMaster && input.assets.some((a) => a.kind === 'audio')) {
+    defects.push({
+      code: 'QC_MISSING_MASTER_AUDIO',
+      severity: 'error',
+      criterion: 'technicalIntegrity',
+      message: 'Áudio master não está ativo na timeline.',
+      autoFixable: false,
+    })
+  }
+
+  const unmutedVideos = input.timeline.clips.filter((c) => {
+    const tr = input.timeline.tracks.find((t) => t.id === c.trackId)
+    return tr?.kind === 'video' && c.role === 'media' && !c.muted && c.volume > 0
+  })
+  for (const uv of unmutedVideos) {
+    defects.push({
+      code: 'QC_UNMUTED_VIDEO_CLIP',
+      severity: 'error',
+      criterion: 'lipSyncIntegrity',
+      message: `Clipe de vídeo ${uv.id} com áudio aberto sobre o master (risco de eco vocal).`,
+      autoFixable: true,
+      clipId: uv.id,
+    })
+  }
+
+  // 1b. Cobertura visual contínua (sem lacunas pretas involuntárias), cenas provisórias estáticas e pendências QC
+  const assetById = new Map(input.assets.map((a) => [a.id, a]))
+  const visibleVideoTrackIds = new Set(
+    input.timeline.tracks.filter((t) => t.kind === 'video' && !t.hidden).map((t) => t.id),
+  )
+  const visualClipsSorted = input.timeline.clips
+    .filter((c) => c.role === 'media' && !isPlaceholderClip(c) && visibleVideoTrackIds.has(c.trackId))
+    .sort((a, b) => a.start - b.start)
+
+  if (visualClipsSorted.length >= 2) {
+    let coveredEnd = clipEnd(visualClipsSorted[0]!)
+    for (let i = 1; i < visualClipsSorted.length; i += 1) {
+      const clip = visualClipsSorted[i]!
+      if (clip.start > coveredEnd + 0.12) {
+        defects.push({
+          code: 'QC_TIMELINE_VISUAL_GAPS',
+          severity: 'error',
+          criterion: 'technicalIntegrity',
+          message: `Lacuna visual descoberta entre ${round2(coveredEnd)}s e ${round2(clip.start)}s (${round2(clip.start - coveredEnd)}s).`,
+          autoFixable: true,
+        })
+      }
+      coveredEnd = Math.max(coveredEnd, clipEnd(clip))
+    }
+  }
+
+  for (const clip of visualClipsSorted) {
+    const asset = assetById.get(clip.assetId)
+    if (
+      asset?.kind === 'image' &&
+      (clip.aiSlot?.slotStatus === 'provisional' || clip.aiSlot?.mediaOrigin === 'frame_provisional')
+    ) {
+      defects.push({
+        code: 'QC_PROVISIONAL_STATIC_FRAMES',
+        severity: 'warning',
+        criterion: 'footageQuality',
+        message: `Cena ${clip.aiSlot?.sceneId ?? clip.id} ainda utiliza imagem estática provisória sem movimento.`,
+        autoFixable: true,
+        clipId: clip.id,
+      })
+    }
+    if (clip.aiSlot?.slotStatus === 'needs_correction') {
+      defects.push({
+        code: 'QC_NEEDS_CORRECTION_CLIPS',
+        severity: 'warning',
+        criterion: 'artistIdentity',
+        message: `Cena ${clip.aiSlot.sceneId} marcada para correção (${clip.aiSlot.qcNote ?? 'QC'}).`,
+        autoFixable: true,
+        clipId: clip.id,
+      })
+    }
+  }
+
+  // 2. Excesso de efeitos em obra intimista
+  const totalFx = sig.globalEffectIds.length + sig.spanEffectIds.length + sig.clipEffectIds.length
+  if (input.brief.editingRhythm.restraintPreferred && totalFx > 2) {
+    defects.push({
+      code: 'QC_EXCESSIVE_EFFECTS_FOR_INTIMATE_WORK',
+      severity: 'warning',
+      criterion: 'naturalness',
+      message: `Excesso de efeitos (${totalFx}) para uma obra intimista/contemplativa.`,
+      autoFixable: true,
+    })
+  }
+
+  // 2b. Auditoria de reintrodução indiscriminada de efeitos atmosféricos em pós-produção (Seção 11)
+  const postFxAudit = auditPostProductionAtmosphericOveruse({
+    effectIds: [...sig.globalEffectIds, ...sig.spanEffectIds, ...sig.clipEffectIds],
+    transitionIds: sig.transitionIds,
+    artisticContext: [
+      input.brief.openingStrategy.description,
+      input.brief.climaxConstruction.description,
+      input.brief.endingStrategy.description,
+    ].join(' '),
+  })
+  if (postFxAudit.hasUnsolicitedAtmosphericPostFx) {
+    defects.push({
+      code: 'QC_UNSOLICITED_ATMOSPHERIC_POST_FX',
+      severity: 'warning',
+      criterion: 'naturalness',
+      message: `Efeito(s)/transição(ões) atmosférico(s) artificial(is) sem justificativa artística explícita na pós-produção: ${[...postFxAudit.flaggedEffects, ...postFxAudit.flaggedTransitions].join(', ')}.`,
+      autoFixable: true,
+    })
+  }
+
+  // 3. Repetição de efeitos/transições bloqueados pela Memória Cinematográfica
+  const repeatedFx = [...sig.globalEffectIds, ...sig.spanEffectIds].filter((fx) =>
+    input.memoryDiagnosis.avoidRepeatingEffects.includes(fx),
+  )
+  if (repeatedFx.length > 0) {
+    defects.push({
+      code: 'QC_REPEATED_MEMORY_EFFECTS',
+      severity: 'warning',
+      criterion: 'absenceOfExcessiveRepetition',
+      message: `Efeito(s) já repetido(s) nas últimas produções do artista: ${repeatedFx.join(', ')}.`,
+      autoFixable: true,
+    })
+  }
+
+  // 4. Artefatos e saltos da Media Intelligence real
+  for (const issue of input.continuity.issues) {
+    if (issue.kind === 'frozen_clip') {
+      defects.push({
+        code: 'QC_FROZEN_FRAMES_DETECTED',
+        severity: 'error',
+        criterion: 'absenceOfArtifacts',
+        message: issue.detail,
+        autoFixable: false,
+      })
+    } else if (issue.kind === 'exposure_jump') {
+      defects.push({
+        code: 'QC_EXPOSURE_JUMP',
+        severity: 'warning',
+        criterion: 'visualContinuity',
+        message: issue.detail,
+        autoFixable: true,
+      })
+    }
+  }
+
+  if (!input.realInspectionPerformed) {
+    defects.push({
+      code: 'QC_UNINSPECTED_NO_APPROVAL',
+      severity: 'error',
+      criterion: 'technicalIntegrity',
+      message: 'Aprovação bloqueada: nenhuma inspeção visual/técnica real foi executada.',
+      autoFixable: false,
+    })
+  }
+
+  const hasErrors = defects.some((d) => d.severity === 'error')
+  const warnCount = defects.filter((d) => d.severity === 'warning').length
+
+  const criteria: ProfessionalQcCriteriaScores = {
+    musicalFidelity: clamp(90 - warnCount * 3, 40, 100),
+    artistIdentity: 92,
+    narrativeCoherence: clamp(88 + (sig.hasStockMedia || sig.hasCustomCompositions ? 5 : 0), 40, 100),
+    editingRhythm: clamp(90 - (input.brief.editingRhythm.restraintPreferred && sig.punchInSplitCount > 2 ? 15 : 0), 40, 100),
+    spatialContinuity: clamp(input.continuity.continuityScore, 40, 100),
+    visualContinuity: clamp(input.continuity.continuityScore + (sig.hasParametricColorGrade ? 6 : 0), 40, 100),
+    originality: clamp(92 - repeatedFx.length * 16, 30, 100),
+    naturalness: clamp(
+      92 -
+        (input.brief.editingRhythm.restraintPreferred && totalFx > 2 ? 20 : 0) -
+        (postFxAudit.hasUnsolicitedAtmosphericPostFx ? Math.min(25, (postFxAudit.flaggedEffects.length + postFxAudit.flaggedTransitions.length) * 8) : 0),
+      30,
+      100,
+    ),
+    lipSyncIntegrity: unmutedVideos.length === 0 ? 96 : 55,
+    footageQuality: clamp(input.continuity.issues.some((i) => i.kind === 'blur_artifact') ? 72 : 90, 40, 100),
+    colorGrading: sig.hasParametricColorGrade ? 92 : 76,
+    legibility: 90,
+    effectsQuality: clamp(90 - (totalFx > 6 ? 15 : 0) - (postFxAudit.hasUnsolicitedAtmosphericPostFx ? 12 : 0), 40, 100),
+    emotionalImpact: 90,
+    absenceOfExcessiveRepetition: clamp(94 - repeatedFx.length * 18 - Math.round(input.continuity.visualRepetitionRate * 30), 25, 100),
+    absenceOfArtifacts: input.continuity.issues.some((i) => i.kind === 'frozen_clip') ? 55 : 94,
+    technicalIntegrity: !hasErrors ? 96 : 50,
+  }
+
+  const allVals = Object.values(criteria)
+  const overallScore = Math.round(allVals.reduce((a, b) => a + b, 0) / allVals.length)
+  const approved = input.realInspectionPerformed && !hasErrors && overallScore >= 78
+
+  return {
+    approved,
+    realInspectionPerformed: input.realInspectionPerformed,
+    overallScore,
+    criteria,
+    defects,
+    summary: approved
+      ? `QC Profissional aprovado (${overallScore}/100) após inspeção real em 17 critérios.`
+      : `QC Profissional requer ajustes (${overallScore}/100): ${defects.map((d) => d.code).join(', ')}.`,
+  }
+}

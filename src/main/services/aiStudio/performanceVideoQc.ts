@@ -28,14 +28,23 @@ import {
  *   instrumental continuam listados como NÃO avaliados — nunca recebem nota inventada.
  */
 
+import type { CanonicalQcState } from '../../../shared/aiStudio/qcClassification'
+
 export type PerformanceVideoQcDecision =
   | 'approved_technical'
   | 'approved_technical_and_visual'
   | 'rejected_technical'
   | 'rejected_visual'
+  | 'inconclusive'
+  | 'evaluator_technical_error'
 
 export type PerformanceVideoQcResult = {
   decision: PerformanceVideoQcDecision
+  /** Estado canônico em 5 níveis (Seção 4): diferencia aprovação, reprovação real, inconclusivo e falha técnica do avaliador. */
+  canonicalQcState?: CanonicalQcState
+  evaluatorError?: boolean
+  evaluatorErrorMessage?: string | null
+  inconclusiveReason?: string | null
   failingCodes: string[]
   limitations: string[]
   notEvaluatedCriteria: string[]
@@ -146,6 +155,7 @@ export async function inspectPerformanceVideo(input: {
   if (technicalFailing.length > 0) {
     return {
       decision: 'rejected_technical',
+      canonicalQcState: 'rejected',
       failingCodes: technicalFailing.map((i) => i.code),
       limitations,
       notEvaluatedCriteria: [...PERFORMANCE_QC_NOT_EVALUATED_CRITERIA],
@@ -155,24 +165,46 @@ export async function inspectPerformanceVideo(input: {
     }
   }
 
-  const review = input.multimodalReviewer
-    ? await input
-        .multimodalReviewer({
-          videoPath: input.videoPath,
-          sceneId: input.sceneId,
-          sceneNumber: input.sceneNumber,
-          sceneKind: input.sceneKind ?? 'vocal',
-          referenceImagePaths: input.referenceImagePaths ?? [],
-          workDir: input.framesOutputDir,
-          durationSec: technical.automatedMetrics.realDurationSec,
-        })
-        .catch(() => null)
-    : null
+  let multimodalErrorMsg: string | null = null
+  let review = null as Awaited<ReturnType<PerformanceMultimodalReviewer>>
+  if (input.multimodalReviewer) {
+    try {
+      review = await input.multimodalReviewer({
+        videoPath: input.videoPath,
+        sceneId: input.sceneId,
+        sceneNumber: input.sceneNumber,
+        sceneKind: input.sceneKind ?? 'vocal',
+        referenceImagePaths: input.referenceImagePaths ?? [],
+        workDir: input.framesOutputDir,
+        durationSec: technical.automatedMetrics.realDurationSec,
+      })
+    } catch (err) {
+      multimodalErrorMsg = err instanceof Error ? err.message : String(err)
+      review = null
+    }
+  }
+
+  if (multimodalErrorMsg) {
+    limitations.push(`Falha técnica do avaliador visual multimodal (${multimodalErrorMsg}): vídeo preservado para reavaliação sem regeneração.`)
+    return {
+      decision: 'evaluator_technical_error',
+      canonicalQcState: 'evaluator_technical_error',
+      evaluatorError: true,
+      evaluatorErrorMessage: multimodalErrorMsg,
+      failingCodes: [],
+      limitations,
+      notEvaluatedCriteria: [...PERFORMANCE_QC_NOT_EVALUATED_CRITERIA],
+      evaluatedCriteria: [...TECHNICAL_CRITERIA],
+      multimodalReview: notRan(`Falha técnica do avaliador multimodal: ${multimodalErrorMsg}`),
+      report: technical,
+    }
+  }
 
   if (!review) {
     limitations.push('Revisão visual multimodal indisponível nesta inspeção: aprovação apenas técnica.')
     return {
       decision: 'approved_technical',
+      canonicalQcState: 'approved',
       failingCodes: [],
       limitations,
       notEvaluatedCriteria: [...PERFORMANCE_QC_NOT_EVALUATED_CRITERIA],
@@ -193,7 +225,7 @@ export async function inspectPerformanceVideo(input: {
     lipSyncEvaluation: null,
   })
   // Falha visual concreta observada pelo agente → reprova (regenera). Evidência insuficiente do próprio agente
-  // (poucos quadros/trechos) NÃO é falha do vídeo: a aprovação visual simplesmente não fica estabelecida.
+  // (poucos quadros/trechos) NÃO é falha do vídeo: classificada explicitamente como inconclusiva na camada visual.
   const failing = report.issues.filter((i) => i.layer === 'qualitative_ai')
   if (review.instrumentPerformance?.verdict === 'fail_regenerate') {
     failing.push({
@@ -206,11 +238,14 @@ export async function inspectPerformanceVideo(input: {
     (i) => i.layer === 'protocol_violation' && MULTIMODAL_ONLY_CODES.has(i.code),
   )
   if (failing.length === 0 && reviewEvidenceGaps.length > 0) {
+    const gapReason = `Revisão visual incompleta (${reviewEvidenceGaps.map((i) => i.code).join(', ')}): evidência insuficiente para aprovação visual.`
     limitations.push(
       `Revisão visual incompleta (${reviewEvidenceGaps.map((i) => i.code).join(', ')}): aprovação apenas técnica.`,
     )
     return {
       decision: 'approved_technical',
+      canonicalQcState: 'inconclusive',
+      inconclusiveReason: gapReason,
       failingCodes: [],
       limitations,
       notEvaluatedCriteria: [...PERFORMANCE_QC_NOT_EVALUATED_CRITERIA],
@@ -241,6 +276,7 @@ export async function inspectPerformanceVideo(input: {
 
   return {
     decision: failing.length > 0 ? 'rejected_visual' : 'approved_technical_and_visual',
+    canonicalQcState: failing.length > 0 ? 'rejected' : 'approved',
     failingCodes: failing.map((i) => i.code),
     limitations,
     notEvaluatedCriteria: notEvaluated,

@@ -1,4 +1,5 @@
 import { extractPromptTags, normalizeFlowTagName } from '../flowStudio'
+import { auditPromptAtmosphericRealism } from './photographicRealismPolicy'
 import type { AiStudioProductionFormat } from './types'
 
 export interface PromptValidationIssue {
@@ -347,6 +348,21 @@ export function validateScenePromptsBatch(input: {
           })
         }
       }
+      const flowAtmosAudit = auditPromptAtmosphericRealism({
+        prompt: flow,
+        target: 'image',
+        artisticContext: scene.observableAction,
+      })
+      for (const aIssue of flowAtmosAudit.issues) {
+        if (aIssue.code === 'UNSUPPORTED_NEGATIVE_PROMPT_SYNTAX') continue
+        issues.push({
+          sceneNumber: scene.sceneNumber,
+          target: 'flow',
+          severity: aIssue.severity,
+          code: `FLOW_${aIssue.code}`,
+          message: aIssue.message,
+        })
+      }
       if (isVocalLipSync) {
         if (hasDistantOrBackLipSyncFraming(flow)) {
           issues.push({
@@ -551,6 +567,21 @@ export function validateScenePromptsBatch(input: {
           severity: 'error',
           code: 'VEO_BROLL_SINGING_FORBIDDEN',
           message: 'B-roll sem sincronismo vocal não deve instruir o cantor a cantar/vocalizar (evita dessincronia labial).',
+        })
+      }
+      const veoAtmosAudit = auditPromptAtmosphericRealism({
+        prompt: veo,
+        target: 'veo3',
+        artisticContext: scene.observableAction,
+      })
+      for (const aIssue of veoAtmosAudit.issues) {
+        if (aIssue.code === 'UNSUPPORTED_NEGATIVE_PROMPT_SYNTAX') continue
+        issues.push({
+          sceneNumber: scene.sceneNumber,
+          target: 'veo',
+          severity: aIssue.severity,
+          code: `VEO_${aIssue.code}`,
+          message: aIssue.message,
         })
       }
     }

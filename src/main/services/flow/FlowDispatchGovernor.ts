@@ -59,6 +59,19 @@ export class FlowCreditBlockedError extends Error {
   }
 }
 
+export interface ReapedFlowDispatchLease {
+  id: string
+  runId: string
+  kind: FlowWorkKind
+  targetKey: string
+  projectLane?: string
+  label?: string
+  grantedAtMs: number
+  lastHeartbeatAtMs: number
+  reapedAtMs: number
+  reason: 'max_ttl_exceeded' | 'inactivity_timeout' | 'manual_force_release'
+}
+
 export interface FlowDispatchLease {
   readonly id: string
   readonly runId: string
@@ -67,6 +80,11 @@ export interface FlowDispatchLease {
   readonly targetKey: string
   readonly grantedAtMs: number
   readonly waitedMs: number
+  readonly ttlMs: number
+  /** Renova o heartbeat do lease enquanto a geração remota está comprovadamente ativa/saudável. */
+  touch(stage?: string): void
+  /** Indica se o lease expirou por inatividade ou teto máximo de posse. */
+  isExpired(nowMs?: number): boolean
   /**
    * Libera o slot. `category` (falha) alimenta a capacidade adaptativa e o esfriamento. `submittedToFlow=false`
    * (falhou antes do clique de envio) libera a reserva de crédito na hora; o padrão conservador é `true`.
@@ -89,6 +107,16 @@ export interface FlowDispatchGovernorOptions {
   agingStepMs?: number
   /** Sobrescreve tempos de esfriamento global do provedor por categoria (ex.: valores curtos em testes). */
   cooldownMsByCategory?: Partial<Record<FlowErrorCategory, number>>
+  /** Teto máximo de posse de slot para gerações de imagem (padrão 20 min). */
+  imageLeaseTtlMs?: number
+  /** Teto máximo de posse de slot para gerações de vídeo (padrão 60 min — preserva Veo Lower Priority saudável). */
+  videoLeaseTtlMs?: number
+  /** Limite sem heartbeat (`touch()`) para imagem antes de colheita automática (padrão 12 min). */
+  imageInactivityTtlMs?: number
+  /** Limite sem heartbeat (`touch()`) para vídeo antes de colheita automática (padrão 25 min). */
+  videoInactivityTtlMs?: number
+  /** Callback acionado quando um slot preso/expirado é liberado automaticamente. */
+  onLeaseReaped?: (reaped: ReapedFlowDispatchLease) => void
   now?: () => number
   /** Agendador de reavaliação (testes podem injetar). */
   setTimer?: (fn: () => void, ms: number) => unknown
@@ -112,6 +140,11 @@ interface ActiveLease {
   projectLane?: string
   label?: string
   grantedAtMs: number
+  lastHeartbeatAtMs: number
+  maxTtlMs: number
+  inactivityTtlMs: number
+  stage?: string
+  released: boolean
   costKey?: FlowCostKey
 }
 
@@ -128,17 +161,30 @@ export interface FlowDispatchSnapshot {
   capacity: number
   minCapacity: number
   maxCapacity: number
-  inFlight: Array<{ runId: string; kind: FlowWorkKind; priority: FlowWorkPriority; targetKey: string; label?: string; runningMs: number }>
+  inFlight: Array<{
+    id: string
+    runId: string
+    kind: FlowWorkKind
+    priority: FlowWorkPriority
+    targetKey: string
+    label?: string
+    runningMs: number
+    inactivityMs: number
+    stage?: string
+    expired: boolean
+  }>
   waiting: Array<{ runId: string; kind: FlowWorkKind; priority: FlowWorkPriority; targetKey: string; label?: string; waitingMs: number; heldReason: string | null }>
   providerCooldownUntilMs: number | null
   providerCooldownReason: FlowErrorCategory | null
   pausedRuns: string[]
+  isolatedRuns: Array<{ runId: string; untilMs: number; reason: string }>
   metrics: {
     granted: number
     succeeded: number
     failed: number
     transientFailures: number
     consecutiveSuccesses: number
+    reapedLeases: number
     peakInFlight: number
     peakInFlightImage: number
     avgWaitMs: number | null
@@ -177,6 +223,11 @@ export class FlowDispatchGovernor {
   private readonly videoAfterImages: number
   private readonly agingStepMs: number
   private readonly cooldownMsByCategory: Partial<Record<FlowErrorCategory, number>>
+  private readonly imageLeaseTtlMs: number
+  private readonly videoLeaseTtlMs: number
+  private readonly imageInactivityTtlMs: number
+  private readonly videoInactivityTtlMs: number
+  private readonly onLeaseReaped?: (reaped: ReapedFlowDispatchLease) => void
   private readonly now: () => number
   private readonly setTimer: (fn: () => void, ms: number) => unknown
   private creditGate: FlowCreditGate | null
@@ -184,10 +235,13 @@ export class FlowDispatchGovernor {
   private readonly waiters: Waiter[] = []
   private readonly active = new Map<string, ActiveLease>()
   private readonly pausedRuns = new Set<string>()
-  private readonly lastGrantAtByRun = new Map<string, number>()
+  private readonly isolatedRuns = new Map<string, { untilMs: number; reason: string }>()
+  private readonly lastGrantSeqByRun = new Map<string, number>()
   private seq = 0
   private leaseSeq = 0
+  private grantOrderSeq = 0
   private consecutiveSuccesses = 0
+  private reapedLeases = 0
   private imagesSinceLastVideo = 0
   private cooldownUntilMs = 0
   private cooldownReason: FlowErrorCategory | null = null
@@ -214,6 +268,11 @@ export class FlowDispatchGovernor {
     this.videoAfterImages = Math.max(1, Math.floor(opts.videoAfterImages ?? 8))
     this.agingStepMs = Math.max(1_000, opts.agingStepMs ?? 3 * 60_000)
     this.cooldownMsByCategory = { ...COOLDOWN_MS_BY_CATEGORY, ...(opts.cooldownMsByCategory ?? {}) }
+    this.imageLeaseTtlMs = Math.max(1_000, opts.imageLeaseTtlMs ?? 20 * 60_000)
+    this.videoLeaseTtlMs = Math.max(1_000, opts.videoLeaseTtlMs ?? 60 * 60_000)
+    this.imageInactivityTtlMs = Math.max(500, opts.imageInactivityTtlMs ?? 12 * 60_000)
+    this.videoInactivityTtlMs = Math.max(500, opts.videoInactivityTtlMs ?? 25 * 60_000)
+    this.onLeaseReaped = opts.onLeaseReaped
     this.now = opts.now ?? Date.now
     this.creditGate = opts.creditGate ?? null
     this.setTimer =
@@ -263,6 +322,116 @@ export class FlowDispatchGovernor {
     return this.pausedRuns.has(runId)
   }
 
+  /**
+   * Isola temporariamente UMA produção específica após falha própria (ex.: modelo indisponível ou projeto
+   * inacessível) sem bloquear nem derrubar a capacidade global para todas as outras produções.
+   */
+  isolateRun(runId: string, durationMs: number, reason: string): void {
+    const untilMs = this.now() + Math.max(1_000, durationMs)
+    this.isolatedRuns.set(runId, { untilMs, reason })
+    this.armTimer(untilMs)
+  }
+
+  clearRunIsolation(runId: string): void {
+    if (this.isolatedRuns.delete(runId)) {
+      this.pump()
+    }
+  }
+
+  private isRunIsolated(runId: string, nowMs: number): { untilMs: number; reason: string } | null {
+    const entry = this.isolatedRuns.get(runId)
+    if (!entry) return null
+    if (entry.untilMs <= nowMs) {
+      this.isolatedRuns.delete(runId)
+      return null
+    }
+    return entry
+  }
+
+  /**
+   * Colhe automaticamente slots ocupados por leases expirados (inatividade sem heartbeat ou
+   * estouro do teto máximo), impedindo que um worker morto ou job travado prenda a fila global.
+   */
+  reapExpiredLeases(nowMs = this.now()): ReapedFlowDispatchLease[] {
+    const reaped: ReapedFlowDispatchLease[] = []
+    for (const [id, lease] of [...this.active.entries()]) {
+      const ageMs = nowMs - lease.grantedAtMs
+      const inactivityMs = nowMs - lease.lastHeartbeatAtMs
+      const reason =
+        ageMs > lease.maxTtlMs
+          ? 'max_ttl_exceeded'
+          : inactivityMs > lease.inactivityTtlMs
+            ? 'inactivity_timeout'
+            : null
+      if (!reason) continue
+      lease.released = true
+      this.active.delete(id)
+      this.reapedLeases += 1
+      if (lease.kind === 'image') this.lastImageReleaseAtMs = nowMs
+      if (this.creditGate && lease.costKey) {
+        this.creditGate.recordFinish({ jobId: id, atMs: nowMs, submittedToFlow: true })
+      }
+      const entry: ReapedFlowDispatchLease = {
+        id,
+        runId: lease.runId,
+        kind: lease.kind,
+        targetKey: lease.targetKey,
+        projectLane: lease.projectLane,
+        label: lease.label,
+        grantedAtMs: lease.grantedAtMs,
+        lastHeartbeatAtMs: lease.lastHeartbeatAtMs,
+        reapedAtMs: nowMs,
+        reason,
+      }
+      reaped.push(entry)
+      try {
+        this.onLeaseReaped?.(entry)
+      } catch {
+        /* ignora falha em listener */
+      }
+    }
+    if (reaped.length > 0) {
+      this.pump()
+    }
+    return reaped
+  }
+
+  /** Libera slots órfãos de uma produção específica (ex.: cancelamento explícito ou recuperação de worker morto). */
+  releaseActiveForRun(runId: string): ReapedFlowDispatchLease[] {
+    const nowMs = this.now()
+    const reaped: ReapedFlowDispatchLease[] = []
+    for (const [id, lease] of [...this.active.entries()]) {
+      if (lease.runId !== runId) continue
+      lease.released = true
+      this.active.delete(id)
+      this.reapedLeases += 1
+      if (lease.kind === 'image') this.lastImageReleaseAtMs = nowMs
+      if (this.creditGate && lease.costKey) {
+        this.creditGate.recordFinish({ jobId: id, atMs: nowMs, submittedToFlow: true })
+      }
+      const entry: ReapedFlowDispatchLease = {
+        id,
+        runId: lease.runId,
+        kind: lease.kind,
+        targetKey: lease.targetKey,
+        projectLane: lease.projectLane,
+        label: lease.label,
+        grantedAtMs: lease.grantedAtMs,
+        lastHeartbeatAtMs: lease.lastHeartbeatAtMs,
+        reapedAtMs: nowMs,
+        reason: 'manual_force_release',
+      }
+      reaped.push(entry)
+      try {
+        this.onLeaseReaped?.(entry)
+      } catch {
+        /* ignora falha em listener */
+      }
+    }
+    if (reaped.length > 0) this.pump()
+    return reaped
+  }
+
   /** Cancela as esperas (não os envios já feitos) de uma produção. */
   cancelWaiting(runId: string, predicate?: (req: FlowDispatchRequest) => boolean): number {
     let cancelled = 0
@@ -300,18 +469,30 @@ export class FlowDispatchGovernor {
 
   getSnapshot(): FlowDispatchSnapshot {
     const nowMs = this.now()
+    const activeIsolated: Array<{ runId: string; untilMs: number; reason: string }> = []
+    for (const [runId, info] of this.isolatedRuns.entries()) {
+      if (info.untilMs > nowMs) activeIsolated.push({ runId, untilMs: info.untilMs, reason: info.reason })
+    }
     return {
       capacity: this.capacity,
       minCapacity: this.minCapacity,
       maxCapacity: this.maxCapacity,
-      inFlight: [...this.active.values()].map((a) => ({
-        runId: a.runId,
-        kind: a.kind,
-        priority: a.priority,
-        targetKey: a.targetKey,
-        label: a.label,
-        runningMs: nowMs - a.grantedAtMs,
-      })),
+      inFlight: [...this.active.values()].map((a) => {
+        const runningMs = Math.max(0, nowMs - a.grantedAtMs)
+        const inactivityMs = Math.max(0, nowMs - a.lastHeartbeatAtMs)
+        return {
+          id: a.id,
+          runId: a.runId,
+          kind: a.kind,
+          priority: a.priority,
+          targetKey: a.targetKey,
+          label: a.label,
+          runningMs,
+          inactivityMs,
+          stage: a.stage,
+          expired: runningMs > a.maxTtlMs || inactivityMs > a.inactivityTtlMs,
+        }
+      }),
       waiting: this.waiters.map((w) => ({
         runId: w.req.runId,
         kind: w.req.kind,
@@ -324,12 +505,14 @@ export class FlowDispatchGovernor {
       providerCooldownUntilMs: this.cooldownUntilMs > nowMs ? this.cooldownUntilMs : null,
       providerCooldownReason: this.cooldownUntilMs > nowMs ? this.cooldownReason : null,
       pausedRuns: [...this.pausedRuns],
+      isolatedRuns: activeIsolated,
       metrics: {
         granted: this.granted,
         succeeded: this.succeeded,
         failed: this.failed,
         transientFailures: this.transientFailures,
         consecutiveSuccesses: this.consecutiveSuccesses,
+        reapedLeases: this.reapedLeases,
         peakInFlight: this.peakInFlight,
         peakInFlightImage: this.peakInFlightImage,
         avgWaitMs: rollingAvg(this.waitSamples),
@@ -342,6 +525,8 @@ export class FlowDispatchGovernor {
 
   private heldReason(w: Waiter, nowMs: number): string | null {
     if (this.pausedRuns.has(w.req.runId)) return 'Produção pausada'
+    const iso = this.isRunIsolated(w.req.runId, nowMs)
+    if (iso) return `Produção isolada temporariamente (${iso.reason})`
     if (this.cooldownUntilMs > nowMs) return 'Provedor esfriando após limite/instabilidade'
     if (this.active.size >= this.capacity) return 'Aguardando provedor (capacidade em uso)'
     if (w.req.kind === 'video' && !this.videoMayGo(w, nowMs)) return 'Vídeo aguardando: imagens prontas têm prioridade'
@@ -375,6 +560,7 @@ export class FlowDispatchGovernor {
     for (let i = 0; i < this.waiters.length; i += 1) {
       const w = this.waiters[i]!
       if (this.pausedRuns.has(w.req.runId)) continue
+      if (this.isRunIsolated(w.req.runId, nowMs)) continue
       if (w.req.signal?.aborted) continue
       if (w.req.kind === 'video' && !this.videoMayGo(w, nowMs)) continue
       // Um mesmo alvo nunca tem dois envios simultâneos.
@@ -384,7 +570,7 @@ export class FlowDispatchGovernor {
       if (targetActive) continue
       const cand = {
         rank: this.effectiveRank(w, nowMs),
-        lastGrant: this.lastGrantAtByRun.get(w.req.runId) ?? 0,
+        lastGrant: this.lastGrantSeqByRun.get(w.req.runId) ?? 0,
         seq: w.seq,
       }
       if (
@@ -411,6 +597,42 @@ export class FlowDispatchGovernor {
   }
 
   private pump(): void {
+    const nowMs = this.now()
+    // Colhe leases expirados antes de arbitrar novos slots (evita slot global preso por worker morto).
+    for (const [id, lease] of [...this.active.entries()]) {
+      const ageMs = nowMs - lease.grantedAtMs
+      const inactivityMs = nowMs - lease.lastHeartbeatAtMs
+      const reason =
+        ageMs > lease.maxTtlMs
+          ? 'max_ttl_exceeded'
+          : inactivityMs > lease.inactivityTtlMs
+            ? 'inactivity_timeout'
+            : null
+      if (!reason) continue
+      lease.released = true
+      this.active.delete(id)
+      this.reapedLeases += 1
+      if (lease.kind === 'image') this.lastImageReleaseAtMs = nowMs
+      if (this.creditGate && lease.costKey) {
+        this.creditGate.recordFinish({ jobId: id, atMs: nowMs, submittedToFlow: true })
+      }
+      try {
+        this.onLeaseReaped?.({
+          id,
+          runId: lease.runId,
+          kind: lease.kind,
+          targetKey: lease.targetKey,
+          projectLane: lease.projectLane,
+          label: lease.label,
+          grantedAtMs: lease.grantedAtMs,
+          lastHeartbeatAtMs: lease.lastHeartbeatAtMs,
+          reapedAtMs: nowMs,
+          reason,
+        })
+      } catch {
+        /* ignore */
+      }
+    }
     // Remove esperas abortadas.
     for (let i = this.waiters.length - 1; i >= 0; i -= 1) {
       const w = this.waiters[i]!
@@ -419,7 +641,6 @@ export class FlowDispatchGovernor {
         w.reject(new FlowDispatchAbortedError())
       }
     }
-    const nowMs = this.now()
     if (this.cooldownUntilMs > nowMs) {
       if (this.waiters.length > 0) this.armTimer(this.cooldownUntilMs)
       return
@@ -437,12 +658,21 @@ export class FlowDispatchGovernor {
       }
       this.grant(w!, nowMs)
     }
-    // Reavalia periodicamente: envelhecimento, anti-starvation de vídeo e sinais de aborto.
-    if (this.waiters.length > 0) this.armTimer(nowMs + Math.min(this.agingStepMs, 30_000))
+    // Reavalia periodicamente: envelhecimento, expiração de leases ativos, anti-starvation de vídeo e sinais de aborto.
+    if (this.waiters.length > 0 || this.active.size > 0) {
+      let nextCheckMs = nowMs + Math.min(this.agingStepMs, 30_000)
+      for (const a of this.active.values()) {
+        const expAt = Math.min(a.grantedAtMs + a.maxTtlMs, a.lastHeartbeatAtMs + a.inactivityTtlMs) + 50
+        if (expAt < nextCheckMs) nextCheckMs = Math.max(nowMs + 50, expAt)
+      }
+      this.armTimer(nextCheckMs)
+    }
   }
 
   private grant(w: Waiter, nowMs: number): void {
     const id = `fdl-${++this.leaseSeq}`
+    const maxTtlMs = w.req.kind === 'video' ? this.videoLeaseTtlMs : this.imageLeaseTtlMs
+    const inactivityTtlMs = w.req.kind === 'video' ? this.videoInactivityTtlMs : this.imageInactivityTtlMs
     const lease: ActiveLease = {
       id,
       runId: w.req.runId,
@@ -452,6 +682,10 @@ export class FlowDispatchGovernor {
       projectLane: w.req.projectLane,
       label: w.req.label,
       grantedAtMs: nowMs,
+      lastHeartbeatAtMs: nowMs,
+      maxTtlMs,
+      inactivityTtlMs,
+      released: false,
       costKey: w.req.costKey,
     }
     this.active.set(id, lease)
@@ -469,14 +703,13 @@ export class FlowDispatchGovernor {
     if (this.creditGate && lease.costKey) {
       this.creditGate.recordSubmit({ jobId: id, runId: lease.runId, costKey: lease.costKey, atMs: nowMs })
     }
-    this.lastGrantAtByRun.set(w.req.runId, nowMs)
+    this.lastGrantSeqByRun.set(w.req.runId, ++this.grantOrderSeq)
     this.granted += 1
     if (w.req.kind === 'video') this.imagesSinceLastVideo = 0
     else this.imagesSinceLastVideo += 1
     const waitedMs = nowMs - w.enqueuedAtMs
     this.waitSamples.push(waitedMs)
     if (this.waitSamples.length > 50) this.waitSamples.shift()
-    let released = false
     w.resolve({
       id,
       runId: lease.runId,
@@ -485,9 +718,19 @@ export class FlowDispatchGovernor {
       targetKey: lease.targetKey,
       grantedAtMs: nowMs,
       waitedMs,
+      ttlMs: maxTtlMs,
+      touch: (stage) => {
+        if (lease.released || !this.active.has(id)) return
+        lease.lastHeartbeatAtMs = this.now()
+        if (stage) lease.stage = stage
+      },
+      isExpired: (checkNow = this.now()) =>
+        lease.released ||
+        checkNow - lease.grantedAtMs > lease.maxTtlMs ||
+        checkNow - lease.lastHeartbeatAtMs > lease.inactivityTtlMs,
       release: (outcome) => {
-        if (released) return
-        released = true
+        if (lease.released) return
+        lease.released = true
         this.onRelease(lease, outcome)
       },
     })

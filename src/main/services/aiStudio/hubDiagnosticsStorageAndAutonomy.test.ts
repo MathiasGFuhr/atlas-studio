@@ -32,7 +32,9 @@ import {
   inspectAllProductionsStorage,
 } from './storageManagementService'
 import { AiStudioProductionOrchestrator } from './AiStudioProductionOrchestrator'
+import { defaultAiStudioAsyncJobManager } from './AiStudioAsyncJobManager'
 import { AtlasToolsExecutor } from './AtlasToolsExecutor'
+import { classifyFlowError } from '../flow/flowErrorTaxonomy'
 
 describe('Seções 8, 9, 10 & 14 — Central Global, Diagnóstico Automático, Armazenamento e Autonomia do Runtime', () => {
   beforeEach(async () => {
@@ -595,5 +597,230 @@ describe('Seções 8, 9, 10 & 14 — Central Global, Diagnóstico Automático, A
     const v02Entry = aiStudioRepository.getCostLedgerByRequestId('ui-lipsync-batch-1796268102822-V02')
     expect(v02Entry?.status).toBe('released')
     expect(v02Entry?.actualUsd).toBe(0)
+  })
+
+  it('reserveCostLedgerEntry é idempotente em retentativas (reserved, released e committed) sem jamais estourar UNIQUE constraint', async () => {
+    const owner = 'user-ledger-idempotent'
+    const orchestrator = new AiStudioProductionOrchestrator({ executor: new AtlasToolsExecutor() })
+    const created = await orchestrator.createProductionRun({
+      ownerUserId: owner,
+      projectName: 'Clipe Ledger Resiliente',
+      projectFolderPath: path.join(tempRoot, 'proj-ledger'),
+    })
+
+    const reqId = 'ui-lipsync_video-V13-1796261585973'
+    const first = aiStudioRepository.reserveCostLedgerEntry({
+      ownerUserId: owner,
+      projectId: created.run.projectId,
+      runId: created.run.id,
+      requestId: reqId,
+      toolName: 'comfy_generate_lipsync',
+      sceneNumber: 7,
+      referenceId: 'V13',
+      comfyJobsCount: 1,
+      isMock: false,
+      reservedCredits: 0,
+      reservedUsd: 0.25,
+    })
+    expect(first.requestId).toBe(reqId)
+
+    // 1. Repetição enquanto ainda 'reserved' -> reutiliza sem erro
+    const sameReserved = aiStudioRepository.reserveCostLedgerEntry({
+      ownerUserId: owner,
+      projectId: created.run.projectId,
+      runId: created.run.id,
+      requestId: reqId,
+      toolName: 'comfy_generate_lipsync',
+      sceneNumber: 7,
+      referenceId: 'V13',
+      comfyJobsCount: 1,
+      isMock: false,
+      reservedCredits: 0,
+      reservedUsd: 0.25,
+    })
+    expect(sameReserved.id).toBe(first.id)
+
+    // 2. Falha pré-envio ('released') -> reabre reserva no mesmo requestId sem erro
+    aiStudioRepository.updateCostLedgerEntryStatus({
+      requestId: reqId,
+      status: 'released',
+      actualCredits: 0,
+      actualUsd: 0,
+      errorCode: 'COMFY_LIPSYNC_FAILED',
+    })
+    const reopened = aiStudioRepository.reserveCostLedgerEntry({
+      ownerUserId: owner,
+      projectId: created.run.projectId,
+      runId: created.run.id,
+      requestId: reqId,
+      toolName: 'comfy_generate_lipsync',
+      sceneNumber: 7,
+      referenceId: 'V13',
+      comfyJobsCount: 1,
+      isMock: false,
+      reservedCredits: 0,
+      reservedUsd: 0.25,
+    })
+    expect(reopened.requestId).toBe(reqId)
+    expect(reopened.status).toBe('reserved')
+
+    // 3. Tentativa anterior já 'committed' (ex.: boot RunPod US$ 0.0364) -> preserva registro histórico e cria novo sufixo
+    aiStudioRepository.updateCostLedgerEntryStatus({
+      requestId: reqId,
+      status: 'committed',
+      actualCredits: 0,
+      actualUsd: 0.0364,
+      errorCode: 'COMFY_LIPSYNC_FAILED',
+    })
+    const retryAfterCommitted = aiStudioRepository.reserveCostLedgerEntry({
+      ownerUserId: owner,
+      projectId: created.run.projectId,
+      runId: created.run.id,
+      requestId: reqId,
+      toolName: 'comfy_generate_lipsync',
+      sceneNumber: 7,
+      referenceId: 'V13',
+      comfyJobsCount: 1,
+      isMock: false,
+      reservedCredits: 0,
+      reservedUsd: 0.25,
+    })
+    expect(retryAfterCommitted.status).toBe('reserved')
+    expect(retryAfterCommitted.requestId).toContain(`${reqId}::retry::`)
+    expect(aiStudioRepository.getCostLedgerByRequestId(reqId)?.status).toBe('committed')
+    expect(aiStudioRepository.getCostLedgerByRequestId(reqId)?.actualUsd).toBe(0.0364)
+  })
+
+  it('auto-cura runs presas em erros transitórios/UNIQUE, resolve falhas de referências já aprovadas e nunca marca glitches transitórios como Atenção necessária', async () => {
+    const owner = 'user-zero-attention'
+    const orchestrator = new AiStudioProductionOrchestrator({ executor: new AtlasToolsExecutor() })
+    const created = await orchestrator.createProductionRun({
+      ownerUserId: owner,
+      projectName: 'Clipe Sem Atenção Desnecessária',
+      projectFolderPath: path.join(tempRoot, 'proj-clean'),
+    })
+
+    // 1. Classificador operacional + taxonomia Flow tratam todos os glitches reais observados como recuperáveis (sem intervenção humana)
+    const transientSamples = [
+      { code: 'FLOW_GENERATION_FAILED', msg: 'Internal error', stage: 'frames' as const },
+      {
+        code: 'FLOW_REMOTE_JOB_CONFIRMED_NOT_FOUND',
+        msg: 'Confirmado inexistente no Google Flow (âncora B01_frame_v1.jpg). Reserva liberada com 0 créditos para reenvio seguro.',
+        stage: 'broll' as const,
+      },
+      {
+        code: 'COMFY_LIPSYNC_FAILED',
+        msg: 'O ComfyUI respondeu 404 em /upload/image.',
+        stage: 'performances' as const,
+      },
+      {
+        code: 'COMFY_LIPSYNC_FAILED',
+        msg: 'Nenhum Pod RunPod autorizado conseguiu preparar o workflow: Não há GPU livre na máquina física deste Pod (host sem capacidade).',
+        stage: 'performances' as const,
+      },
+      {
+        code: 'EXECUTION_ERROR',
+        msg: 'UNIQUE constraint failed: ai_studio_cost_ledger.request_id',
+        stage: 'performances' as const,
+      },
+      {
+        code: 'FLOW_IMAGE_MODEL_UNAVAILABLE',
+        msg: 'Opção não disponível no modelo/tela atual do Google Flow: Flow does not offer mode image with the current settings. Available: imageImage, videocamVideo.',
+        stage: 'references' as const,
+      },
+      {
+        code: 'FLOW_GENERATION_FAILED',
+        msg: 'The Flow settings popover did not open.',
+        stage: 'frames' as const,
+      },
+      {
+        code: 'FLOW_POLL_TIMEOUT',
+        msg: 'Tempo limite (15 min) atingido para V08 (20261203-012128024-b293). Job remoto preservado para reconciliação automática sem duplicação.',
+        stage: 'frames' as const,
+      },
+    ]
+    for (const sample of transientSamples) {
+      const diag = classifyOperationalFailure({
+        runId: created.run.id,
+        stage: sample.stage,
+        errorCode: sample.code,
+        errorMessage: sample.msg,
+      })
+      expect(diag.recoverable).toBe(true)
+      expect(diag.needsHumanIntervention).toBe(false)
+    }
+
+    // Glitches de UI option_not_available são provider_transient; modelo real indisponível segue model_unavailable
+    expect(
+      classifyFlowError({
+        providerErrorCode: 'option_not_available',
+        message: 'Flow does not offer outputs x1 with the current settings. Available: x1, x2, x3, x4.',
+      }).category,
+    ).toBe('provider_transient')
+    expect(
+      classifyFlowError({
+        providerErrorCode: 'option_not_available',
+        message: 'Flow does not offer model Imagen 99 with the current settings.',
+      }).category,
+    ).toBe('model_unavailable')
+
+    // 2. Jobs falhos antigos de flow_generate_image em referências (sceneNumber=null, targetRefId='ref-microfone')
+    // são reconhecidos como stage='references' e resolvidos quando todas as referências estão aprovadas
+    aiStudioRepository.saveVisualDependencyGraph({
+      ownerUserId: owner,
+      projectId: created.run.projectId,
+      runId: created.run.id,
+      graph: {
+        schemaVersion: '1.0',
+        runId: created.run.id,
+        projectId: created.run.projectId,
+        nodes: {
+          'ref-microfone': {
+            id: 'ref-microfone',
+            nodeKind: 'prop_reference',
+            label: 'Microfone Vintage',
+            category: 'prop',
+            plannedPrompt: 'microfone vintage',
+            dependsOn: [],
+            status: 'approved',
+            lockedForProduction: true,
+            visuallyApprovedByHuman: true,
+            lockedByHuman: true,
+            updatedAt: new Date().toISOString(),
+          } as never,
+        },
+      } as never,
+    })
+
+    const refFailJob = await defaultAiStudioAsyncJobManager.createOrResumeJob({
+      requestId: 'req-ref-old-fail-1',
+      ownerUserId: owner,
+      projectId: created.run.projectId,
+      runId: created.run.id,
+      toolName: 'flow_generate_image',
+      targetRefId: 'ref-microfone',
+      sceneNumber: null,
+      initialStageLabel: 'Gerando referência',
+    })
+    await defaultAiStudioAsyncJobManager.failJob({
+      jobId: refFailJob.jobId,
+      errorCode: 'FLOW_IMAGE_MODEL_UNAVAILABLE',
+      errorMessage: 'Opção não disponível no modelo/tela atual do Google Flow: Flow does not offer ratio 1:1 with the current settings. Available: 16:9, 9:16, 4:3, 1:1, 3:4.',
+    })
+
+    // 3. Run presa em failed por colisão UNIQUE de ledger auto-cura ao listar o Hub
+    aiStudioRepository.updateRunStatus(created.run.id, {
+      status: 'recoverable_error',
+      productionState: 'failed',
+      errorMessage: '[EXECUTION_ERROR] UNIQUE constraint failed: ai_studio_cost_ledger.request_id',
+    })
+
+    const hub = orchestrator.listHubData(owner)
+    const summary = hub.runs[0]!
+    expect(summary.run.productionState).not.toBe('failed')
+    expect(summary.run.errorMessage).toBeNull()
+    expect(summary.occurrences?.actionRequiredCount).toBe(0)
+    expect(summary.diagnostics?.every((d) => d.occurrenceStatus !== 'action_required')).toBe(true)
+    expect(summary.diagnostics?.some((d) => d.stage === 'references' && d.occurrenceStatus === 'resolved')).toBe(true)
   })
 })

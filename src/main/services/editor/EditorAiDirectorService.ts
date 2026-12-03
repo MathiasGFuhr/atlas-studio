@@ -1,3 +1,5 @@
+import fs from 'node:fs'
+import path from 'node:path'
 import {
   EDITING_DIRECTOR_PROVIDER_LABELS,
   normalizeEditingDirectorAutonomyMode,
@@ -18,14 +20,33 @@ import {
   type EditorAiDirectorSceneContext,
   type EditorUpgradeFramesResult,
 } from '../../../shared/editor/aiDirector'
+import type { CreativeToolkitSnapshot } from '../../../shared/creativeEngine/capabilityRegistry'
+import type { CinematicExpansionSessionState } from '../../../shared/creativeEngine/cinematicExpansion'
+import {
+  DEFAULT_PRODUCTION_CREATIVE_FREEDOM,
+  type ProductionCreativeFreedomPermissions,
+} from '../../../shared/creativeEngine/sessionContracts'
+import {
+  defaultOpenCreativeEngineOrchestrator,
+  type AlternativeSceneTake,
+  type CreativeDirectorSessionSnapshot,
+  type OpenCreativeEnginePermissions,
+} from '../creativeEngine/OpenCreativeEngineOrchestrator'
+import { defaultCinematicExpansionOrchestrator } from '../creativeEngine/CinematicExpansionOrchestrator'
+import { defaultStockMediaSecretStore } from '../creativeEngine/stockMediaSecretStore'
+import { resolveRunSceneImageModel } from '../../../shared/aiStudio/types'
+import { persistentProductionQueueStore } from '../aiStudio/PersistentProductionQueueStore'
 import {
   autoUpgradeImageClipsToVideos,
   type SceneUpgradeHint,
 } from '../../../shared/editor/autoVideoUpgrade'
-import type { EditorProject } from '../../../shared/editor/types'
+import { computeAiClipFingerprint } from '../../../shared/editor/progressiveEdit'
+import type { EditorClip, EditorProject } from '../../../shared/editor/types'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import { editorRepository } from '../../repositories/editorRepository'
+import { musicRepository } from '../../repositories/musicRepository'
 import { settingsRepository } from '../../repositories/settingsRepository'
+import { editorRoot, enqueueAssetProcessing } from './editorMedia'
 import type { AntigravityService } from '../antigravity/AntigravityService'
 import type { ClaudeService } from '../claude/ClaudeService'
 import type { CodexService } from '../codex/CodexService'
@@ -490,6 +511,563 @@ export class EditorAiDirectorService {
         nextTimeline: null,
         appliedToProject: false,
         error: safeError,
+      }
+    }
+  }
+
+  getCreativeToolkitSnapshot(): CreativeToolkitSnapshot {
+    return defaultOpenCreativeEngineOrchestrator.getToolkitSnapshot()
+  }
+
+  getCreativeSessionSnapshot(projectId: string): CreativeDirectorSessionSnapshot | null {
+    return defaultOpenCreativeEngineOrchestrator.getSessionForProject(String(projectId ?? '').trim())
+  }
+
+  getCinematicExpansionSession(projectId: string): CinematicExpansionSessionState | null {
+    const cleanId = String(projectId ?? '').trim()
+    if (!cleanId) return null
+    return defaultCinematicExpansionOrchestrator.getLatestSessionForEditorProject(cleanId)
+  }
+
+  async controlCinematicExpansion(input: {
+    sessionId: string
+    action: 'pause' | 'resume' | 'cancel' | 'reconcile'
+  }): Promise<{ ok: boolean; session: CinematicExpansionSessionState | null; error?: string }> {
+    const sid = String(input.sessionId ?? '').trim()
+    if (!sid) return { ok: false, session: null, error: 'Sessão de expansão inválida.' }
+    if (input.action === 'pause') {
+      const s = defaultCinematicExpansionOrchestrator.pauseSession(sid)
+      return { ok: Boolean(s), session: s, ...(s ? {} : { error: 'Sessão não encontrada.' }) }
+    }
+    if (input.action === 'cancel') {
+      const s = defaultCinematicExpansionOrchestrator.cancelSession(sid)
+      return { ok: Boolean(s), session: s, ...(s ? {} : { error: 'Sessão não encontrada.' }) }
+    }
+    if (input.action === 'resume') {
+      const res = defaultCinematicExpansionOrchestrator.resumeSession({ sessionId: sid })
+      return { ok: Boolean(res.session), session: res.session, ...(res.session ? {} : { error: 'Sessão não encontrada.' }) }
+    }
+    const rec = await defaultCinematicExpansionOrchestrator.reconcileApprovedExpansionsIntoEditor({ sessionId: sid })
+    return { ok: Boolean(rec.session), session: rec.session, ...(rec.session ? {} : { error: 'Sessão não encontrada.' }) }
+  }
+
+  getProductionCreativeFreedom(projectId: string): ProductionCreativeFreedomPermissions {
+    const cleanId = String(projectId ?? '').trim()
+    const project = cleanId ? editorRepository.getProject(cleanId) : null
+    if (!project) return { ...DEFAULT_PRODUCTION_CREATIVE_FREEDOM }
+
+    try {
+      const runs = typeof aiStudioRepository.listAllRuns === 'function' ? aiStudioRepository.listAllRuns() : []
+      const linkedRun =
+        runs.find((r) => r.editorProjectId === project.id) ??
+        (project.musicProjectId ? runs.find((r) => r.projectId === project.musicProjectId) : null)
+      const persisted = linkedRun?.productionConfig?.creativeFreedom
+      if (persisted) {
+        return {
+          ...DEFAULT_PRODUCTION_CREATIVE_FREEDOM,
+          ...persisted,
+          allowFlowNewImages: persisted.allowFlowNewImages ?? persisted.allowFlowComplementaryScenes,
+        }
+      }
+    } catch {
+      /* fallback para arquivo isolado do projeto no Editor */
+    }
+
+    try {
+      const root = editorRoot()
+      const localPath = path.join(root, project.id, 'creative-freedom.json')
+      if (fs.existsSync(localPath)) {
+        const parsed = JSON.parse(fs.readFileSync(localPath, 'utf8')) as Partial<ProductionCreativeFreedomPermissions>
+        return {
+          ...DEFAULT_PRODUCTION_CREATIVE_FREEDOM,
+          ...parsed,
+          allowFlowNewImages:
+            parsed.allowFlowNewImages ?? parsed.allowFlowComplementaryScenes ?? DEFAULT_PRODUCTION_CREATIVE_FREEDOM.allowFlowNewImages,
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+
+    return { ...DEFAULT_PRODUCTION_CREATIVE_FREEDOM }
+  }
+
+  updateProductionCreativeFreedom(
+    projectId: string,
+    permissions: Partial<ProductionCreativeFreedomPermissions>,
+  ): ProductionCreativeFreedomPermissions {
+    const cleanId = String(projectId ?? '').trim()
+    const current = this.getProductionCreativeFreedom(cleanId)
+    const merged: ProductionCreativeFreedomPermissions = {
+      ...DEFAULT_PRODUCTION_CREATIVE_FREEDOM,
+      ...current,
+      ...permissions,
+      brollExpansionQuantityMode:
+        permissions.brollExpansionQuantityMode ?? current.brollExpansionQuantityMode ?? 'intelligent',
+      brollExpansionCustomCount:
+        permissions.brollExpansionCustomCount !== undefined
+          ? permissions.brollExpansionCustomCount
+          : current.brollExpansionCustomCount ?? null,
+    }
+    const project = cleanId ? editorRepository.getProject(cleanId) : null
+    if (!project) return merged
+
+    let persistedInRun = false
+    try {
+      const runs = typeof aiStudioRepository.listAllRuns === 'function' ? aiStudioRepository.listAllRuns() : []
+      const linkedRun =
+        runs.find((r) => r.editorProjectId === project.id) ??
+        (project.musicProjectId ? runs.find((r) => r.projectId === project.musicProjectId) : null)
+      if (linkedRun && typeof aiStudioRepository.updateRunStatus === 'function') {
+        aiStudioRepository.updateRunStatus(linkedRun.id, {
+          productionConfig: {
+            ...(linkedRun.productionConfig ?? {}),
+            creativeFreedom: merged,
+          },
+        })
+        persistedInRun = true
+      }
+    } catch {
+      /* fallback para arquivo local */
+    }
+
+    if (!persistedInRun) {
+      try {
+        const root = editorRoot()
+        const dir = path.join(root, project.id)
+        fs.mkdirSync(dir, { recursive: true })
+        fs.writeFileSync(path.join(dir, 'creative-freedom.json'), JSON.stringify(merged, null, 2), 'utf8')
+      } catch {
+        /* ignore */
+      }
+    }
+
+    return merged
+  }
+
+  /**
+   * Executa o Atlas Open Creative Engine (direção cinematográfica aberta, memória por artista,
+   * Media/Music Intelligence, pesquisa, Stock Footage, Creative Code Lab, Laboratório de Montagem
+   * e QC de 17 critérios) preservando rigorosamente a seleção de provedor sem troca silenciosa.
+   */
+  async runOpenCreativeDirector(request: {
+    projectId: string
+    timeline?: EditorProject['timeline']
+    provider: EditorAiDirectorRequest['provider']
+    autonomyMode: EditorAiDirectorRequest['autonomyMode']
+    instruction?: string
+    model?: string | null
+    applyImmediately?: boolean
+    permissions?: Partial<OpenCreativeEnginePermissions>
+  }): Promise<{
+    ok: boolean
+    silentSwitchBlocked: boolean
+    session: CreativeDirectorSessionSnapshot | null
+    appliedToProject: boolean
+    error: string | null
+  }> {
+    const providerRequested = normalizeEditingDirectorProvider(request.provider, 'manual')
+    const autonomyMode = normalizeEditingDirectorAutonomyMode(request.autonomyMode, 'autonomous_direction')
+    const project = editorRepository.getProject(String(request.projectId ?? '').trim())
+    if (!project) {
+      return {
+        ok: false,
+        silentSwitchBlocked: false,
+        session: null,
+        appliedToProject: false,
+        error: 'Projeto do Editor não encontrado.',
+      }
+    }
+
+    const readiness = await this.readProviderReadiness()
+    const selection = resolveEditingDirectorSelection({
+      selectedProvider: providerRequested,
+      autonomyMode: providerRequested === 'manual' ? 'manual' : autonomyMode,
+      readiness,
+    })
+
+    if (!selection.ready || !selection.effectiveProvider) {
+      return {
+        ok: false,
+        silentSwitchBlocked: selection.silentSwitchBlocked,
+        session: null,
+        appliedToProject: false,
+        error: selection.reason,
+      }
+    }
+
+    const providerUsed = selection.effectiveProvider
+    const assets = editorRepository.listAssets(project.id)
+    const baseTimeline = request.timeline ?? project.timeline
+    const musicContext = buildMusicContextForEditorProject(project)
+    const audioAsset = assets.find((a) => a.kind === 'audio')
+
+    // Coleta legendas sincronizadas, letra, takes alternativos em disco e referências aprovadas da banda/palco
+    let captions: Array<{ start: number; end: number; text: string }> = []
+    let lyricsSummary: string | undefined
+    const availableAlternativeTakes: AlternativeSceneTake[] = []
+    const approvedReferenceImages: string[] = []
+    const approvedReferenceEntries: Array<{ refId?: string; path: string; label?: string }> = []
+    let persistedRunPermissions: Partial<OpenCreativeEnginePermissions> = {}
+    let persistentWorkRootDir: string | undefined
+    let linkedRunId: string | null = project.aiStudioRunId ?? null
+    let linkedOwnerUserId = 'local_default'
+    let selectedFlowVideoModel: string | null = null
+    let selectedFlowImageModel: string | null = null
+    let boundRemoteFlowProjectId: string | null = null
+    let stageMapSummary: string | null = null
+    const artistRules: string[] = []
+
+    try {
+      if (project.musicTrackId && typeof musicRepository.get === 'function') {
+        const track = musicRepository.get(project.musicTrackId)
+        if (track?.captions?.length) {
+          captions = track.captions.map((c) => ({
+            start: Number(c.start) || 0,
+            end: Number(c.end) || 0,
+            text: String(c.text ?? ''),
+          }))
+          lyricsSummary = captions
+            .map((c) => c.text.trim())
+            .filter(Boolean)
+            .slice(0, 14)
+            .join(' / ')
+        }
+      }
+    } catch {
+      /* projeto independente ou banco sem faixa musical */
+    }
+
+    try {
+      const runs = typeof aiStudioRepository.listAllRuns === 'function' ? aiStudioRepository.listAllRuns() : []
+      const linkedRun =
+        runs.find((r) => r.editorProjectId === project.id) ??
+        (project.musicProjectId ? runs.find((r) => r.projectId === project.musicProjectId) : null)
+      const persistedFreedom = linkedRun?.productionConfig?.creativeFreedom ?? null
+      if (persistedFreedom) {
+        persistedRunPermissions = {
+          allowWebResearch: persistedFreedom.allowWebResearch,
+          allowStockFootageSearch: persistedFreedom.allowExternalStockMedia,
+          allowStockDownload: persistedFreedom.allowExternalStockMedia || persistedFreedom.allowPersonalLibrary,
+          allowPersonalLibrary: persistedFreedom.allowPersonalLibrary,
+          allowCreativeCodeLab: persistedFreedom.allowLocalCustomCompositions,
+          allowHyperFramesRender: persistedFreedom.allowLocalCustomCompositions,
+          allowFlowNewImages:
+            persistedFreedom.allowFlowNewImages ?? persistedFreedom.allowFlowComplementaryScenes,
+          allowFlowExpansion: persistedFreedom.allowFlowComplementaryScenes,
+          allowComfyExpansion: persistedFreedom.allowComfyAdditionalTakes,
+          brollExpansionQuantityMode: persistedFreedom.brollExpansionQuantityMode ?? 'intelligent',
+          brollExpansionCustomCount: persistedFreedom.brollExpansionCustomCount ?? null,
+          flowModalityPolicy: linkedRun?.productionConfig?.flowModality ?? 'auto',
+        }
+      }
+      if (linkedRun) {
+        linkedRunId = linkedRun.id
+        linkedOwnerUserId = linkedRun.ownerUserId || 'local_default'
+        selectedFlowVideoModel = linkedRun.brollModel?.trim() || null
+        selectedFlowImageModel = resolveRunSceneImageModel(linkedRun) || linkedRun.imageModel?.trim() || null
+
+        try {
+          const bindingRec = persistentProductionQueueStore.getFlowProjectBinding(linkedRun.id)
+          if (bindingRec?.flowProjectId?.trim()) {
+            boundRemoteFlowProjectId = bindingRec.flowProjectId.trim()
+          }
+        } catch {
+          /* ignore */
+        }
+
+        if (typeof aiStudioRepository.getVisualDependencyGraph === 'function') {
+          const graph = aiStudioRepository.getVisualDependencyGraph(linkedRun.id, linkedRun.ownerUserId)
+          if (!boundRemoteFlowProjectId && graph?.flowProjectId?.trim()) {
+            boundRemoteFlowProjectId = graph.flowProjectId.trim()
+          }
+          if (graph?.graph?.nodes) {
+            for (const [refId, node] of Object.entries(graph.graph.nodes)) {
+              const n = node as { localPath?: string | null; label?: string; approvalStatus?: string }
+              if (n.localPath && fs.existsSync(n.localPath) && n.approvalStatus === 'approved') {
+                approvedReferenceEntries.push({ refId, path: n.localPath, label: n.label })
+              }
+            }
+          }
+        }
+
+        if (typeof aiStudioRepository.getLatestVisualBible === 'function') {
+          const bible = aiStudioRepository.getLatestVisualBible(linkedRun.id)
+          if (bible) {
+            const stageParts = [bible.stagePositionsRule, bible.geographyAndFloorPlan]
+              .filter((s) => typeof s === 'string' && s.trim())
+            if (stageParts.length > 0) {
+              stageMapSummary = stageParts.join(' | ').slice(0, 320)
+            }
+          }
+        }
+
+        if (project.channelId && typeof aiStudioRepository.getArtistProfileByChannel === 'function') {
+          const profile = aiStudioRepository.getArtistProfileByChannel(project.channelId, linkedRun.ownerUserId)
+          if (profile) {
+            if (profile.stageName?.trim()) {
+              artistRules.push(`Preserve official visual identity of artist "${profile.stageName.trim()}"`)
+            }
+            for (const tat of profile.tattoos ?? []) {
+              if (tat.neverMirror) {
+                artistRules.push(`Never mirror tattoo (${tat.description} at ${tat.anatomicalLocation} ${tat.anatomicalSide})`)
+              }
+            }
+          }
+        }
+        if (!lyricsSummary && linkedRun.officialLyrics?.trim()) {
+          lyricsSummary = linkedRun.officialLyrics.trim().slice(0, 800)
+        }
+        if (typeof aiStudioRepository.listSceneAssetsByRun === 'function') {
+          const allSceneAssets = aiStudioRepository.listSceneAssetsByRun(linkedRun.id, linkedRun.ownerUserId)
+          for (const sa of allSceneAssets) {
+            if (sa.assetRole !== 'lipsync_video' && sa.assetRole !== 'broll_video') continue
+            if (!sa.localPath || !fs.existsSync(sa.localPath)) continue
+            const perfQc = (sa.qcReport?.performanceQc ?? null) as Record<string, unknown> | null
+            const failingCodes = Array.isArray(perfQc?.failingCodes)
+              ? perfQc.failingCodes.map((c) => String(c))
+              : []
+            const subj = (perfQc?.subjectiveAiAssessment ?? null) as Record<string, unknown> | null
+            const tattooObs = String((subj?.tattooStability as Record<string, unknown> | undefined)?.observation ?? '')
+            availableAlternativeTakes.push({
+              sceneNumber: sa.sceneNumber,
+              sceneId: sa.sceneId,
+              version: sa.version,
+              filePath: sa.localPath,
+              durationSec: Number(sa.durationSec) || 5,
+              width: Number(sa.width) || 1600,
+              height: Number(sa.height) || 896,
+              fps: Number(sa.fps) || 24,
+              approvalStatus: sa.approvalStatus,
+              failingCodes,
+              qcObservation: tattooObs || undefined,
+            })
+          }
+        }
+        if (linkedRun.workspaceFolderPath) {
+          const refsGenDir = path.join(linkedRun.workspaceFolderPath, '04_Referencias', 'generated')
+          if (fs.existsSync(refsGenDir)) {
+            const preferredNames = [
+              'ref-plano-geral-palco_manual_v2.jpg',
+              'Plano Geral — Daniel de Jesus e Banda Posicionados no Cenário.jpg',
+              'ref-03-banda_manual_v5.jpg',
+              'ref-plano-geral-palco_v1.jpg',
+              'ref-cenario-persp-2_v2.jpg',
+            ]
+            for (const fname of preferredNames) {
+              const candidate = path.join(refsGenDir, fname)
+              if (fs.existsSync(candidate)) approvedReferenceImages.push(candidate)
+            }
+          }
+        }
+      }
+    } catch {
+      /* projeto independente ou tabelas AI Studio não inicializadas */
+    }
+
+    try {
+      const rootDir = editorRoot()
+      if (rootDir) {
+        persistentWorkRootDir = path.join(rootDir, project.id, 'creative-engine')
+      }
+    } catch {
+      /* fallback para diretório temporário em testes unitários sem app.getPath */
+    }
+
+    const invokeAiProvider =
+      providerUsed === 'manual'
+        ? undefined
+        : async (prompt: string) => {
+            if (providerUsed === 'claude' && this.deps.claudeService) {
+              const res = await this.deps.claudeService.runAuthorizedPrompt({
+                prompt,
+                model: request.model?.trim() || null,
+                timeoutMs: 210_000,
+                explicitUserAuthorization: true,
+              })
+              return {
+                rawText: res.text,
+                modelUsed: res.requestedModel,
+                canonicalModel: res.canonicalModel,
+                costNote: res.costNote,
+              }
+            }
+            if (providerUsed === 'codex' && this.deps.codexService) {
+              const settings = settingsRepository.get()
+              const rawText = await this.deps.codexService.runChatPrompt(prompt, undefined, undefined, {
+                model: request.model?.trim() || null,
+              })
+              return {
+                rawText,
+                modelUsed: request.model?.trim() || settings.defaultCodexModel || 'codex',
+                costNote: 'Codex CLI autenticado.',
+              }
+            }
+            if (providerUsed === 'antigravity' && this.deps.antigravityService) {
+              const settings = settingsRepository.get()
+              const structured = await this.deps.antigravityService.runMediaStructuredPrompt({
+                schemaFile: 'editor-open-creative-director-schema.json',
+                schema: EDITOR_AI_DIRECTOR_PLAN_SCHEMA,
+                prompt,
+                invalidMessage: 'O Antigravity retornou um plano fora do formato JSON.',
+                timeoutMs: 180_000,
+                printTimeout: '3m',
+                model: request.model?.trim() || null,
+              })
+              return {
+                rawText: JSON.stringify(structured),
+                modelUsed: request.model?.trim() || settings.defaultAntigravityModel || 'antigravity',
+                costNote: 'Antigravity CLI autenticado.',
+              }
+            }
+            throw new Error(`Provedor ${providerUsed} indisponível no processo principal.`)
+          }
+
+    let persistedPersonalLibraries: Array<{
+      id: string
+      name: string
+      rootDir: string
+      defaultAuthor: string
+      defaultLicense: string
+    }> = []
+    try {
+      persistedPersonalLibraries = defaultStockMediaSecretStore.listPersonalLibraries().map((l) => ({
+        id: l.id,
+        name: l.name,
+        rootDir: l.rootDir,
+        defaultAuthor: l.defaultAuthor,
+        defaultLicense: l.defaultLicense,
+      }))
+    } catch {
+      persistedPersonalLibraries = []
+    }
+
+    const mergedPermissions: Partial<OpenCreativeEnginePermissions> = {
+      ...persistedRunPermissions,
+      ...(request.permissions ?? {}),
+    }
+
+    try {
+      const session = await defaultOpenCreativeEngineOrchestrator.directProduction({
+        projectId: project.id,
+        runId: linkedRunId,
+        ownerUserId: linkedOwnerUserId,
+        projectName: musicContext.musicName || project.name,
+        artistId: project.channelId || project.channelName || 'default_artist',
+        artistName: musicContext.artistName || project.channelName || 'Atlas Studio',
+        genreOrStyle: musicContext.genreOrStyle || project.name,
+        estimatedBpm: musicContext.estimatedBpm ?? null,
+        lyricsSummary,
+        conceptSummary: musicContext.conceptSummary ?? undefined,
+        visualPalette: musicContext.visualPalette ?? undefined,
+        audioMasterPath: audioAsset?.sourcePath ?? null,
+        captions,
+        availableAlternativeTakes,
+        approvedReferenceImages,
+        approvedReferenceEntries,
+        selectedFlowVideoModel,
+        selectedFlowImageModel,
+        boundRemoteFlowProjectId,
+        stageMapSummary,
+        artistRules,
+        personalStockLibraries: persistedPersonalLibraries,
+        workRootDir: persistentWorkRootDir,
+        timeline: baseTimeline,
+        assets,
+        provider: providerUsed,
+        autonomyMode,
+        userInstruction: request.instruction,
+        permissions: mergedPermissions,
+        invokeAiProvider,
+      })
+
+      // Importa eventuais assets gerados (Creative Code Lab / Depth 2.5D / Stock / Takes alternativos) no projeto oficial do Editor
+      const assetIdRemap = new Map<string, string>()
+      for (const added of session.addedEditorAssets) {
+        try {
+          const existing = editorRepository.findAssetBySource(project.id, added.sourcePath)
+          const saved =
+            existing ??
+            editorRepository.createAsset({
+              projectId: project.id,
+              kind: added.kind,
+              origin: 'file',
+              name: added.name,
+              sourcePath: added.sourcePath,
+              duration: added.duration,
+              width: added.width,
+              height: added.height,
+              fps: added.fps,
+              hasAudio: false,
+            })
+          assetIdRemap.set(added.assetId, saved.id)
+          try {
+            enqueueAssetProcessing(saved.id)
+          } catch {
+            /* ignora em testes unitários sem pipeline de mídia */
+          }
+        } catch {
+          /* mantém referência original se repositório estiver mockado em testes */
+        }
+      }
+
+      const persistedTimeline =
+        assetIdRemap.size > 0
+          ? {
+              ...session.finalTimeline,
+              clips: session.finalTimeline.clips.map((c) => {
+                if (!assetIdRemap.has(c.assetId)) return c
+                const remapped: EditorClip = { ...c, assetId: assetIdRemap.get(c.assetId)! }
+                if (remapped.aiSlot && !remapped.locked) {
+                  remapped.aiSlot = {
+                    ...remapped.aiSlot,
+                    aiBaselineFingerprint: computeAiClipFingerprint(remapped),
+                  }
+                }
+                return remapped
+              }),
+            }
+          : session.finalTimeline
+
+      const finalSession: CreativeDirectorSessionSnapshot = {
+        ...session,
+        finalTimeline: persistedTimeline,
+      }
+
+      const shouldPersist =
+        request.applyImmediately === true ||
+        autonomyMode === 'autonomous_direction' ||
+        autonomyMode === 'full_creative_director'
+
+      let appliedToProject = false
+      if (shouldPersist) {
+        editorRepository.updateProject(project.id, { timeline: persistedTimeline })
+        appliedToProject = true
+      }
+
+      logger.info('editor.open_creative_director.completed', {
+        projectId: project.id,
+        provider: providerUsed,
+        winnerVariant: finalSession.montageExperiment.winnerVariantId,
+        qcApproved: finalSession.qcScorecard.approved,
+        qcScore: finalSession.qcScorecard.overallScore,
+        appliedToProject,
+      })
+
+      return {
+        ok: true,
+        silentSwitchBlocked: false,
+        session: finalSession,
+        appliedToProject,
+        error: null,
+      }
+    } catch (error) {
+      return {
+        ok: false,
+        silentSwitchBlocked: false,
+        session: null,
+        appliedToProject: false,
+        error: sanitizeClaudeDiagnosticText(error instanceof Error ? error.message : String(error), 300),
       }
     }
   }

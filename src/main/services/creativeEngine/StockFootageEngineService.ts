@@ -1,0 +1,1374 @@
+/**
+ * Fase 3 + Integração Operacional Completa — Stock Footage Engine Oficial
+ * (Pexels · Pixabay · Wikimedia Commons · Acervo Pessoal).
+ *
+ * Fluxo completo de ponta a ponta:
+ * 1. Definir necessidade artística -> 2. Pesquisar fontes autorizadas (DPAPI/safeStorage) ->
+ * 3. Inspecionar metadados/prévias -> 4. Validar licença comercial -> 5. Selecionar melhor mídia ->
+ * 6. Baixar/deduplicar via SHA-256 e cache -> 7. Validar integridade técnica (FFmpeg/probe) ->
+ * 8. Sugerir adaptação cromática -> 9. Registrar proveniência completa em STOCK_PROVENANCE_LEDGER.json ->
+ * 10. Entregar à Universal Asset Bridge / Atlas Editor MCP.
+ */
+
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import {
+  EDITOR_IMAGE_EXTENSIONS,
+  EDITOR_VIDEO_EXTENSIONS,
+  editorAssetKindFromPath,
+  type EditorClipColorGrade,
+} from '../../../shared/editor/types'
+import {
+  buildStockLicenseProvenanceRecord,
+  evaluateStockLicenseCompliance,
+  scoreStockNarrativeRelevance,
+  type StockLicenseProvenanceRecord,
+  type StockMediaCandidate,
+  type StockSourceId,
+} from '../../../shared/creativeEngine/stockAndResearch'
+import {
+  sanitizeStockSecretFromText,
+  type StockApiProviderId,
+  type StockConnectionSample,
+  type StockConnectionTestResult,
+  type StockRateLimitInfo,
+} from '../../../shared/creativeEngine/stockMediaConfig'
+import { resolveCreativeRuntimePaths } from '../creativeRuntime/runtimePaths'
+import { probeVideo } from '../media/ffmpegVideo'
+import type { FetchLike } from './CinematographicResearchService'
+import {
+  defaultStockMediaSecretStore,
+  type StockMediaSecretStore,
+} from './stockMediaSecretStore'
+
+export interface PersonalStockLibrary {
+  id: string
+  name: string
+  rootDir: string
+  defaultAuthor: string
+  defaultLicense: string
+}
+
+export interface StockSearchRequest {
+  query: string
+  mediaKind: 'video' | 'image'
+  sources?: StockSourceId[]
+  preferredAspect?: '16:9' | '9:16' | '1:1'
+  minDurationSec?: number
+  limitPerSource?: number
+}
+
+export interface StockSourceDiagnostic {
+  source: StockSourceId
+  ok: boolean
+  count: number
+  note: string
+  rateLimit?: StockRateLimitInfo | null
+  state?: StockConnectionTestResult['state']
+}
+
+export interface StockSearchResult {
+  candidates: Array<{
+    candidate: StockMediaCandidate
+    licenseCheck: ReturnType<typeof evaluateStockLicenseCompliance>
+    relevance: ReturnType<typeof scoreStockNarrativeRelevance>
+  }>
+  rejectedCount: number
+  sourceDiagnostics: StockSourceDiagnostic[]
+}
+
+export interface AcquiredStockMediaResult {
+  localFilePath: string
+  sha256: string
+  fileSizeBytes: number
+  provenance: StockLicenseProvenanceRecord
+  recommendedColorGrade: EditorClipColorGrade
+  ledgerPath: string
+  deduplicatedFromCache: boolean
+  technicalValidation: {
+    validated: boolean
+    width: number
+    height: number
+    durationSec: number | null
+    fps: number | null
+    note: string
+  }
+}
+
+export type StockMediaProbeFn = (
+  filePath: string,
+) => Promise<{ width: number; height: number; durationSec: number; fps: number }>
+
+interface StockCacheIndexEntry {
+  cacheKey: string
+  origin: StockSourceId
+  sourceAssetId: string
+  sha256: string
+  cachedFilePath: string
+  fileSizeBytes: number
+  cachedAt: string
+}
+
+interface PersistedPixabayCacheEntry {
+  expiresAt: number
+  items: StockMediaCandidate[]
+}
+
+const ATLAS_STOCK_UA = 'AtlasStudio/2.0 (https://atlasstudio.app; licensed-stock-client)'
+const PIXABAY_CACHE_TTL_MS = 24 * 60 * 60_000
+
+function readHeaderCaseInsensitive(
+  headers: { get: (name: string) => string | null } | Headers | undefined,
+  names: string[],
+): string | null {
+  if (!headers || typeof headers.get !== 'function') return null
+  for (const name of names) {
+    const val = headers.get(name) ?? headers.get(name.toLowerCase())
+    if (val !== null && String(val).trim().length > 0) return String(val).trim()
+  }
+  return null
+}
+
+export function parseRateLimitHeaders(
+  headers: { get: (name: string) => string | null } | Headers | undefined,
+  source: StockApiProviderId,
+): StockRateLimitInfo | null {
+  const limitRaw = readHeaderCaseInsensitive(headers, ['X-Ratelimit-Limit', 'X-RateLimit-Limit'])
+  const remainingRaw = readHeaderCaseInsensitive(headers, ['X-Ratelimit-Remaining', 'X-RateLimit-Remaining'])
+  const resetRaw = readHeaderCaseInsensitive(headers, ['X-Ratelimit-Reset', 'X-RateLimit-Reset'])
+  const retryAfterRaw = readHeaderCaseInsensitive(headers, ['Retry-After'])
+
+  const limit = limitRaw != null && Number.isFinite(Number(limitRaw)) ? Number(limitRaw) : null
+  const remaining = remainingRaw != null && Number.isFinite(Number(remainingRaw)) ? Number(remainingRaw) : null
+
+  let resetAtIso: string | null = null
+  if (resetRaw != null && Number.isFinite(Number(resetRaw))) {
+    const num = Number(resetRaw)
+    // Pexels envia Unix epoch em segundos (> 1e9); Pixabay costuma enviar segundos restantes (< 1e7)
+    const epochMs = num > 1_000_000_000 ? num * 1000 : Date.now() + num * 1000
+    resetAtIso = new Date(epochMs).toISOString()
+  } else if (retryAfterRaw != null && Number.isFinite(Number(retryAfterRaw))) {
+    resetAtIso = new Date(Date.now() + Number(retryAfterRaw) * 1000).toISOString()
+  }
+
+  if (limit === null && remaining === null && resetAtIso === null) {
+    return null
+  }
+
+  const windowNote =
+    source === 'pexels'
+      ? 'Limites reais retornados pelos cabeçalhos da Pexels API.'
+      : 'Limites reais retornados pelos cabeçalhos da Pixabay API (cache obrigatório 24h).'
+
+  return { limit, remaining, resetAtIso, windowNote }
+}
+
+function toConnectionSample(c: StockMediaCandidate): StockConnectionSample {
+  return {
+    id: c.id,
+    origin: c.origin,
+    mediaKind: c.mediaKind,
+    title: c.title,
+    author: c.author,
+    previewUrl: sanitizeStockSecretFromText(c.previewUrl),
+    url: sanitizeStockSecretFromText(c.url),
+    width: c.width,
+    height: c.height,
+    durationSec: c.durationSec,
+    license: c.license,
+    attributionRequired: c.attributionRequired,
+  }
+}
+
+export class StockFootageEngineService {
+  private readonly fetchImpl: FetchLike
+  private readonly envOverride: NodeJS.ProcessEnv | null
+  private readonly secretStore: StockMediaSecretStore | null
+  private readonly sharedCacheDir: string | null
+  private readonly mediaProbeImpl: StockMediaProbeFn | null
+  private readonly personalLibraries = new Map<string, PersonalStockLibrary>()
+  private readonly pixabayCache = new Map<string, PersistedPixabayCacheEntry>()
+  private readonly lastRateLimits = new Map<StockApiProviderId, StockRateLimitInfo>()
+
+  constructor(
+    opts: {
+      fetchImpl?: FetchLike
+      env?: NodeJS.ProcessEnv
+      secretStore?: StockMediaSecretStore | null
+      sharedCacheDir?: string | null
+      mediaProbe?: StockMediaProbeFn | null
+    } = {},
+  ) {
+    this.fetchImpl = opts.fetchImpl ?? (globalThis.fetch as unknown as FetchLike)
+    this.envOverride = opts.env ?? null
+    // Se `opts.env` foi passado explicitamente sem `secretStore` (testes unitários isolados),
+    // não mistura com SQLite real; caso contrário usa `defaultStockMediaSecretStore`.
+    this.secretStore =
+      opts.secretStore !== undefined
+        ? opts.secretStore
+        : opts.env
+          ? null
+          : defaultStockMediaSecretStore
+    this.sharedCacheDir =
+      opts.sharedCacheDir !== undefined
+        ? opts.sharedCacheDir
+        : opts.env
+          ? null
+          : this.resolveDefaultCacheDir()
+    this.mediaProbeImpl = opts.mediaProbe ?? null
+    this.loadPersistedPixabayCache()
+  }
+
+  private resolveDefaultCacheDir(): string | null {
+    try {
+      const paths = resolveCreativeRuntimePaths()
+      const dir = path.join(paths.cacheDir, 'stock')
+      fs.mkdirSync(dir, { recursive: true })
+      return dir
+    } catch {
+      return null
+    }
+  }
+
+  private getPixabayCacheFilePath(): string | null {
+    if (!this.sharedCacheDir) return null
+    return path.join(this.sharedCacheDir, 'pixabay-query-cache-24h.json')
+  }
+
+  private loadPersistedPixabayCache(): void {
+    const file = this.getPixabayCacheFilePath()
+    if (!file || !fs.existsSync(file)) return
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, PersistedPixabayCacheEntry>
+      const now = Date.now()
+      for (const [k, entry] of Object.entries(parsed)) {
+        if (entry && typeof entry.expiresAt === 'number' && entry.expiresAt > now && Array.isArray(entry.items)) {
+          this.pixabayCache.set(k, entry)
+        }
+      }
+    } catch {
+      /* ignora cache corrompido */
+    }
+  }
+
+  private persistPixabayCache(): void {
+    const file = this.getPixabayCacheFilePath()
+    if (!file) return
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+      const now = Date.now()
+      const obj: Record<string, PersistedPixabayCacheEntry> = {}
+      for (const [k, entry] of this.pixabayCache.entries()) {
+        if (entry.expiresAt > now) obj[k] = entry
+      }
+      fs.writeFileSync(file, JSON.stringify(obj, null, 2), 'utf8')
+    } catch {
+      /* cache em disco é best-effort */
+    }
+  }
+
+  private resolveApiKey(provider: StockApiProviderId): string {
+    if (this.secretStore) {
+      const fromStore = this.secretStore.readApiKeyForMainProcess(provider, this.envOverride ?? undefined)
+      if (fromStore.apiKey) return fromStore.apiKey
+    }
+    const env = this.envOverride ?? process.env
+    const raw = provider === 'pexels' ? env.PEXELS_API_KEY : env.PIXABAY_API_KEY
+    return String(raw ?? '').trim()
+  }
+
+  private isWikimediaAllowed(): boolean {
+    if (!this.secretStore) return true
+    return this.secretStore.isWikimediaEnabled()
+  }
+
+  registerPersonalLibrary(lib: PersonalStockLibrary): void {
+    const resolved = path.resolve(lib.rootDir)
+    this.personalLibraries.set(lib.id, { ...lib, rootDir: resolved })
+  }
+
+  listPersonalLibraries(): PersonalStockLibrary[] {
+    const merged = new Map<string, PersonalStockLibrary>()
+    if (this.secretStore) {
+      for (const item of this.secretStore.listPersonalLibraries()) {
+        merged.set(path.resolve(item.rootDir).toLowerCase(), {
+          id: item.id,
+          name: item.name,
+          rootDir: item.rootDir,
+          defaultAuthor: item.defaultAuthor,
+          defaultLicense: item.defaultLicense,
+        })
+      }
+    }
+    for (const item of this.personalLibraries.values()) {
+      merged.set(path.resolve(item.rootDir).toLowerCase(), item)
+    }
+    return Array.from(merged.values())
+  }
+
+  getLastObservedRateLimit(provider: StockApiProviderId): StockRateLimitInfo | null {
+    return this.lastRateLimits.get(provider) ?? null
+  }
+
+  /**
+   * Executa um teste REAL contra a API oficial da plataforma (nunca simulado).
+   * Diferencia credencial válida, inválida, rate limit (429), serviço indisponível (5xx),
+   * falha de rede, plataforma não configurada ou desativada.
+   */
+  async testConnection(
+    source: StockSourceId,
+    opts: { sampleQuery?: string; persistResult?: boolean } = {},
+  ): Promise<StockConnectionTestResult> {
+    const checkedAt = new Date().toISOString()
+    const sampleQuery = (opts.sampleQuery || 'nature sunrise cinema').trim()
+    const persist = opts.persistResult !== false && Boolean(this.secretStore)
+
+    const finalize = (result: StockConnectionTestResult): StockConnectionTestResult => {
+      if (persist && this.secretStore) {
+        try {
+          this.secretStore.saveConnectionTestResult(result)
+        } catch {
+          /* best-effort */
+        }
+      }
+      return result
+    }
+
+    if (source === 'personal_library') {
+      const libs = this.listPersonalLibraries()
+      if (libs.length === 0) {
+        return finalize({
+          source,
+          ok: false,
+          state: 'not_configured',
+          statusCode: null,
+          message: 'Nenhuma pasta cadastrada no Acervo Pessoal.',
+          checkedAt,
+          rateLimit: null,
+          samples: [],
+        })
+      }
+      const existing = libs.filter((l) => fs.existsSync(l.rootDir))
+      const samples = this.searchPersonalLibraries('', 'video', 3)
+        .concat(this.searchPersonalLibraries('', 'image', 2))
+        .slice(0, 3)
+        .map(toConnectionSample)
+      return finalize({
+        source,
+        ok: existing.length > 0,
+        state: existing.length > 0 ? 'valid' : 'service_unavailable',
+        statusCode: null,
+        message:
+          existing.length > 0
+            ? `${existing.length} pasta(s) acessível(is) no Acervo Pessoal.`
+            : 'As pastas cadastradas no Acervo Pessoal não foram encontradas em disco.',
+        checkedAt,
+        rateLimit: null,
+        samples,
+      })
+    }
+
+    if (source === 'wikimedia_commons') {
+      if (!this.isWikimediaAllowed()) {
+        return finalize({
+          source,
+          ok: false,
+          state: 'disabled',
+          statusCode: null,
+          message: 'Wikimedia Commons está desativada nas configurações.',
+          checkedAt,
+          rateLimit: null,
+          samples: [],
+        })
+      }
+      const wikiQuery = (opts.sampleQuery || 'sunrise landscape').trim()
+      const endpoint =
+        `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6` +
+        `&gsrsearch=${encodeURIComponent(`${wikiQuery} filetype:bitmap`)}&gsrlimit=10` +
+        `&prop=imageinfo&iiprop=url|size|mime|extmetadata&format=json`
+      try {
+        const res = await this.fetchImpl(endpoint, {
+          method: 'GET',
+          headers: { 'User-Agent': ATLAS_STOCK_UA, Accept: 'application/json' },
+        })
+        if (res.status === 429) {
+          return finalize({
+            source,
+            ok: false,
+            state: 'rate_limited',
+            statusCode: 429,
+            message: 'Wikimedia Commons limitou temporariamente as requisições (HTTP 429).',
+            checkedAt,
+            rateLimit: null,
+            samples: [],
+          })
+        }
+        if (res.status >= 500) {
+          return finalize({
+            source,
+            ok: false,
+            state: 'service_unavailable',
+            statusCode: res.status,
+            message: `Wikimedia Commons temporariamente indisponível (HTTP ${res.status}).`,
+            checkedAt,
+            rateLimit: null,
+            samples: [],
+          })
+        }
+        if (!res.ok) {
+          return finalize({
+            source,
+            ok: false,
+            state: 'service_unavailable',
+            statusCode: res.status,
+            message: `Wikimedia Commons respondeu com HTTP ${res.status}.`,
+            checkedAt,
+            rateLimit: null,
+            samples: [],
+          })
+        }
+        const data = (await res.json()) as { query?: { pages?: Record<string, Record<string, unknown>> } }
+        const parsed = this.parseWikimediaPages(data, sampleQuery, 'image')
+          .filter((c) => evaluateStockLicenseCompliance(c).approved)
+          .slice(0, 3)
+        return finalize({
+          source,
+          ok: true,
+          state: 'valid',
+          statusCode: res.status,
+          message:
+            parsed.length > 0
+              ? `Wikimedia Commons operacional (consulta pública sem API Key · ${parsed.length} amostra(s) comercialmente segura(s)).`
+              : 'Wikimedia Commons operacional (consulta pública sem API Key verificada).',
+          checkedAt,
+          rateLimit: null,
+          samples: parsed.map(toConnectionSample),
+        })
+      } catch (err) {
+        return finalize({
+          source,
+          ok: false,
+          state: 'network_error',
+          statusCode: null,
+          message: `Falha de rede ao consultar Wikimedia Commons: ${sanitizeStockSecretFromText(err instanceof Error ? err.message : String(err))}`,
+          checkedAt,
+          rateLimit: null,
+          samples: [],
+        })
+      }
+    }
+
+    // Pexels ou Pixabay (exigem API Key)
+    const apiKey = this.resolveApiKey(source)
+    if (!apiKey) {
+      return finalize({
+        source,
+        ok: false,
+        state: 'not_configured',
+        statusCode: null,
+        message: `${source === 'pexels' ? 'Pexels' : 'Pixabay'} ainda não configurado — informe sua API Key oficial e salve antes de testar.`,
+        checkedAt,
+        rateLimit: null,
+        samples: [],
+      })
+    }
+
+    if (source === 'pexels') {
+      const endpoint = `https://api.pexels.com/videos/search?query=${encodeURIComponent(sampleQuery)}&per_page=3&orientation=landscape`
+      try {
+        const res = await this.fetchImpl(endpoint, {
+          method: 'GET',
+          headers: { Authorization: apiKey, 'User-Agent': ATLAS_STOCK_UA },
+        })
+        const rateLimit = parseRateLimitHeaders(res.headers, 'pexels')
+        if (rateLimit) this.lastRateLimits.set('pexels', rateLimit)
+
+        if (res.status === 401 || res.status === 403) {
+          return finalize({
+            source,
+            ok: false,
+            state: 'invalid_key',
+            statusCode: res.status,
+            message: 'Credencial Pexels inválida ou revogada (HTTP ' + res.status + '). Verifique sua API Key em pexels.com/api.',
+            checkedAt,
+            rateLimit,
+            samples: [],
+          })
+        }
+        if (res.status === 429) {
+          return finalize({
+            source,
+            ok: false,
+            state: 'rate_limited',
+            statusCode: 429,
+            message: 'Limite de requisições da Pexels API atingido (HTTP 429). Aguarde o reset da janela.',
+            checkedAt,
+            rateLimit,
+            samples: [],
+          })
+        }
+        if (res.status >= 500) {
+          return finalize({
+            source,
+            ok: false,
+            state: 'service_unavailable',
+            statusCode: res.status,
+            message: `Serviço Pexels temporariamente indisponível (HTTP ${res.status}).`,
+            checkedAt,
+            rateLimit,
+            samples: [],
+          })
+        }
+        if (!res.ok) {
+          return finalize({
+            source,
+            ok: false,
+            state: 'service_unavailable',
+            statusCode: res.status,
+            message: `Pexels retornou HTTP ${res.status}.`,
+            checkedAt,
+            rateLimit,
+            samples: [],
+          })
+        }
+        const data = (await res.json()) as Record<string, unknown>
+        const items = this.parsePexelsData(data, sampleQuery, 'video').slice(0, 3)
+        return finalize({
+          source,
+          ok: true,
+          state: 'valid',
+          statusCode: res.status,
+          message: `Conexão Pexels válida · ${items.length} amostra(s) real(is) recebida(s).`,
+          checkedAt,
+          rateLimit,
+          samples: items.map(toConnectionSample),
+        })
+      } catch (err) {
+        return finalize({
+          source,
+          ok: false,
+          state: 'network_error',
+          statusCode: null,
+          message: `Falha de conexão com a Pexels API: ${sanitizeStockSecretFromText(err instanceof Error ? err.message : String(err), [apiKey])}`,
+          checkedAt,
+          rateLimit: null,
+          samples: [],
+        })
+      }
+    }
+
+    // Pixabay
+    const endpoint = `https://pixabay.com/api/videos/?key=${encodeURIComponent(apiKey)}&q=${encodeURIComponent(sampleQuery)}&per_page=3&safesearch=true`
+    try {
+      const res = await this.fetchImpl(endpoint, {
+        method: 'GET',
+        headers: { 'User-Agent': ATLAS_STOCK_UA },
+      })
+      const rateLimit = parseRateLimitHeaders(res.headers, 'pixabay')
+      if (rateLimit) this.lastRateLimits.set('pixabay', rateLimit)
+
+      if (res.status === 400 || res.status === 401 || res.status === 403) {
+        const bodyText = sanitizeStockSecretFromText(await res.text().catch(() => ''), [apiKey])
+        const isInvalidKey = res.status === 401 || res.status === 403 || /invalid api key|key/i.test(bodyText)
+        return finalize({
+          source,
+          ok: false,
+          state: isInvalidKey ? 'invalid_key' : 'service_unavailable',
+          statusCode: res.status,
+          message: isInvalidKey
+            ? `Credencial Pixabay inválida (HTTP ${res.status}). Confirme sua chave em pixabay.com/api/docs.`
+            : `Pixabay recusou a consulta (HTTP ${res.status}): ${bodyText.slice(0, 140)}`,
+          checkedAt,
+          rateLimit,
+          samples: [],
+        })
+      }
+      if (res.status === 429) {
+        return finalize({
+          source,
+          ok: false,
+          state: 'rate_limited',
+          statusCode: 429,
+          message: 'Limite de requisições da Pixabay API atingido (HTTP 429).',
+          checkedAt,
+          rateLimit,
+          samples: [],
+        })
+      }
+      if (res.status >= 500) {
+        return finalize({
+          source,
+          ok: false,
+          state: 'service_unavailable',
+          statusCode: res.status,
+          message: `Serviço Pixabay temporariamente indisponível (HTTP ${res.status}).`,
+          checkedAt,
+          rateLimit,
+          samples: [],
+        })
+      }
+      if (!res.ok) {
+        return finalize({
+          source,
+          ok: false,
+          state: 'service_unavailable',
+          statusCode: res.status,
+          message: `Pixabay retornou HTTP ${res.status}.`,
+          checkedAt,
+          rateLimit,
+          samples: [],
+        })
+      }
+      const data = (await res.json()) as { hits?: Array<Record<string, unknown>> }
+      const items = this.parsePixabayData(data, sampleQuery, 'video').slice(0, 3)
+      // Aproveita a resposta real já cacheando por 24h conforme termos da Pixabay
+      const cacheKey = `video:${sampleQuery.toLowerCase()}:3`
+      this.pixabayCache.set(cacheKey, { expiresAt: Date.now() + PIXABAY_CACHE_TTL_MS, items })
+      this.persistPixabayCache()
+
+      return finalize({
+        source,
+        ok: true,
+        state: 'valid',
+        statusCode: res.status,
+        message: `Conexão Pixabay válida · ${items.length} amostra(s) real(is) recebida(s).`,
+        checkedAt,
+        rateLimit,
+        samples: items.map(toConnectionSample),
+      })
+    } catch (err) {
+      return finalize({
+        source,
+        ok: false,
+        state: 'network_error',
+        statusCode: null,
+        message: `Falha de conexão com a Pixabay API: ${sanitizeStockSecretFromText(err instanceof Error ? err.message : String(err), [apiKey])}`,
+        checkedAt,
+        rateLimit: null,
+        samples: [],
+      })
+    }
+  }
+
+  async search(request: StockSearchRequest): Promise<StockSearchResult> {
+    const sources: StockSourceId[] = request.sources?.length
+      ? request.sources
+      : ['personal_library', 'pexels', 'pixabay', 'wikimedia_commons']
+    const limit = Math.max(1, Math.min(12, request.limitPerSource ?? 5))
+    const keywords = request.query
+      .split(/[\s,;]+/)
+      .map((w) => w.trim())
+      .filter((w) => w.length >= 3)
+
+    const rawCandidates: StockMediaCandidate[] = []
+    const sourceDiagnostics: StockSourceDiagnostic[] = []
+
+    for (const source of sources) {
+      if (source === 'personal_library') {
+        const libs = this.listPersonalLibraries()
+        const items = this.searchPersonalLibraries(request.query, request.mediaKind, limit)
+        rawCandidates.push(...items)
+        sourceDiagnostics.push({
+          source,
+          ok: true,
+          count: items.length,
+          state: libs.length > 0 ? 'valid' : 'not_configured',
+          note: `${libs.length} biblioteca(s) pessoal(is) consultada(s).`,
+        })
+      } else if (source === 'pexels') {
+        const key = this.resolveApiKey('pexels')
+        if (!key) {
+          sourceDiagnostics.push({
+            source,
+            ok: false,
+            count: 0,
+            state: 'not_configured',
+            note: 'Pexels API Key não configurada em Configurações → Bancos de mídia.',
+          })
+          continue
+        }
+        try {
+          const { items, rateLimit } = await this.searchPexels(request.query, request.mediaKind, limit, key)
+          rawCandidates.push(...items)
+          sourceDiagnostics.push({
+            source,
+            ok: true,
+            count: items.length,
+            state: 'valid',
+            rateLimit,
+            note: 'Pexels API oficial consultada.',
+          })
+        } catch (err) {
+          const msg = sanitizeStockSecretFromText(err instanceof Error ? err.message : String(err), [key])
+          sourceDiagnostics.push({
+            source,
+            ok: false,
+            count: 0,
+            state: /401|403/.test(msg)
+              ? 'invalid_key'
+              : /429/.test(msg)
+                ? 'rate_limited'
+                : /5\d\d/.test(msg)
+                  ? 'service_unavailable'
+                  : 'network_error',
+            note: msg,
+          })
+        }
+      } else if (source === 'pixabay') {
+        const key = this.resolveApiKey('pixabay')
+        if (!key) {
+          sourceDiagnostics.push({
+            source,
+            ok: false,
+            count: 0,
+            state: 'not_configured',
+            note: 'Pixabay API Key não configurada em Configurações → Bancos de mídia.',
+          })
+          continue
+        }
+        try {
+          const { items, rateLimit, fromCache } = await this.searchPixabay(
+            request.query,
+            request.mediaKind,
+            limit,
+            key,
+          )
+          rawCandidates.push(...items)
+          sourceDiagnostics.push({
+            source,
+            ok: true,
+            count: items.length,
+            state: 'valid',
+            rateLimit,
+            note: fromCache
+              ? 'Pixabay API atendida pelo cache local de 24h.'
+              : 'Pixabay API oficial consultada.',
+          })
+        } catch (err) {
+          const msg = sanitizeStockSecretFromText(err instanceof Error ? err.message : String(err), [key])
+          sourceDiagnostics.push({
+            source,
+            ok: false,
+            count: 0,
+            state: /400|401|403|invalid api key/i.test(msg)
+              ? 'invalid_key'
+              : /429/.test(msg)
+                ? 'rate_limited'
+                : /5\d\d/.test(msg)
+                  ? 'service_unavailable'
+                  : 'network_error',
+            note: msg,
+          })
+        }
+      } else if (source === 'wikimedia_commons') {
+        if (!this.isWikimediaAllowed()) {
+          sourceDiagnostics.push({
+            source,
+            ok: false,
+            count: 0,
+            state: 'disabled',
+            note: 'Wikimedia Commons desativada nas configurações.',
+          })
+          continue
+        }
+        try {
+          const items = await this.searchWikimediaCommons(request.query, request.mediaKind, limit)
+          rawCandidates.push(...items)
+          sourceDiagnostics.push({
+            source,
+            ok: true,
+            count: items.length,
+            state: 'valid',
+            note: 'Wikimedia Commons MediaWiki API consultada com filtro comercial estrito.',
+          })
+        } catch (err) {
+          const msg = sanitizeStockSecretFromText(err instanceof Error ? err.message : String(err))
+          sourceDiagnostics.push({
+            source,
+            ok: false,
+            count: 0,
+            state: /429/.test(msg)
+              ? 'rate_limited'
+              : /5\d\d/.test(msg)
+                ? 'service_unavailable'
+                : 'network_error',
+            note: msg,
+          })
+        }
+      }
+    }
+
+    let rejectedCount = 0
+    const evaluated = rawCandidates
+      .map((candidate) => {
+        const licenseCheck = evaluateStockLicenseCompliance(candidate)
+        const relevance = scoreStockNarrativeRelevance(candidate, {
+          keywords,
+          preferredAspect: request.preferredAspect,
+          minDurationSec: request.minDurationSec,
+        })
+        if (!licenseCheck.approved || !relevance.accepted) {
+          rejectedCount += 1
+        }
+        return { candidate, licenseCheck, relevance }
+      })
+      .filter((entry) => entry.licenseCheck.approved && entry.relevance.accepted)
+      .sort((a, b) => b.relevance.score - a.relevance.score)
+
+    return {
+      candidates: evaluated,
+      rejectedCount,
+      sourceDiagnostics,
+    }
+  }
+
+  private searchPersonalLibraries(
+    query: string,
+    mediaKind: 'video' | 'image',
+    limit: number,
+  ): StockMediaCandidate[] {
+    const tokens = query
+      .toLowerCase()
+      .split(/\s+/)
+      .filter((t) => t.length >= 2)
+    const allowedExts = new Set(mediaKind === 'video' ? EDITOR_VIDEO_EXTENSIONS : EDITOR_IMAGE_EXTENSIONS)
+    const out: StockMediaCandidate[] = []
+
+    for (const lib of this.listPersonalLibraries()) {
+      if (!fs.existsSync(lib.rootDir)) continue
+      const entries = fs.readdirSync(lib.rootDir, { withFileTypes: true })
+      for (const entry of entries) {
+        if (!entry.isFile()) continue
+        const fullPath = path.join(lib.rootDir, entry.name)
+        const kind = editorAssetKindFromPath(fullPath)
+        if (kind !== mediaKind) continue
+        const ext = path.extname(entry.name).slice(1).toLowerCase()
+        if (!allowedExts.has(ext)) continue
+        const lowerName = entry.name.toLowerCase()
+        if (tokens.length > 0 && !tokens.some((t) => lowerName.includes(t))) continue
+        out.push({
+          id: `${lib.id}-${crypto.createHash('sha1').update(fullPath).digest('hex').slice(0, 10)}`,
+          origin: 'personal_library',
+          mediaKind,
+          title: path.parse(entry.name).name.replace(/[_-]+/g, ' '),
+          url: `file://${fullPath.replace(/\\/g, '/')}`,
+          previewUrl: fullPath,
+          downloadUrl: fullPath,
+          author: lib.defaultAuthor,
+          license: lib.defaultLicense || 'Personal Library Commercial Authorized',
+          commercialUseAllowed: true,
+          attributionRequired: false,
+          usageRestrictions: ['Uso autorizado pelo proprietário da biblioteca pessoal.'],
+          width: 1920,
+          height: 1080,
+          durationSec: mediaKind === 'video' ? 8 : null,
+          tags: path
+            .parse(entry.name)
+            .name.split(/[\s_-]+/)
+            .filter(Boolean),
+        })
+        if (out.length >= limit) return out
+      }
+    }
+    return out
+  }
+
+  private parsePexelsData(
+    data: Record<string, unknown>,
+    query: string,
+    mediaKind: 'video' | 'image',
+  ): StockMediaCandidate[] {
+    if (mediaKind === 'video') {
+      const videos = Array.isArray(data.videos) ? (data.videos as Array<Record<string, unknown>>) : []
+      return videos
+        .map((v): StockMediaCandidate | null => {
+          const files = Array.isArray(v.video_files) ? (v.video_files as Array<Record<string, unknown>>) : []
+          const best =
+            files.find((f) => Number(f.width) >= 1280 && Number(f.width) <= 2560 && String(f.file_type).includes('mp4')) ??
+            files.find((f) => Number(f.width) >= 1280 && String(f.file_type).includes('mp4')) ??
+            files[0]
+          if (!best || typeof best.link !== 'string') return null
+          const user = (v.user ?? {}) as Record<string, unknown>
+          const rawSlug = String(v.url ?? '').split('/').filter(Boolean).pop() || ''
+          const slugWords = rawSlug
+            .replace(/-\d+$/, '')
+            .split(/[-_\s]+/)
+            .map((w) => w.trim())
+            .filter((w) => w.length >= 2)
+          const apiTags = Array.isArray(v.tags) ? v.tags.map((t) => String(t).trim()).filter(Boolean) : []
+          const title = slugWords.join(' ') || query
+          return {
+            id: String(v.id ?? ''),
+            origin: 'pexels',
+            mediaKind: 'video',
+            title,
+            url: String(v.url ?? ''),
+            previewUrl: String(v.image ?? best.link),
+            downloadUrl: best.link,
+            author: String(user.name ?? 'Pexels Contributor'),
+            license: 'Pexels License (Commercial OK)',
+            commercialUseAllowed: true,
+            attributionRequired: false,
+            usageRestrictions: ['Não revender cópias não modificadas; não implicar endosso de pessoas identificáveis.'],
+            width: Number(best.width) || Number(v.width) || 1920,
+            height: Number(best.height) || Number(v.height) || 1080,
+            durationSec: Number(v.duration) || null,
+            tags: apiTags.length > 0 ? apiTags : slugWords,
+          }
+        })
+        .filter((x): x is StockMediaCandidate => Boolean(x))
+    }
+
+    const photos = Array.isArray(data.photos) ? (data.photos as Array<Record<string, unknown>>) : []
+    return photos
+      .map((p): StockMediaCandidate | null => {
+        const src = (p.src ?? {}) as Record<string, unknown>
+        const downloadUrl = String(src.large2x ?? src.original ?? src.large ?? '')
+        if (!downloadUrl) return null
+        const altWords = String(p.alt ?? '')
+          .split(/[\s,;_-]+/)
+          .map((w) => w.trim())
+          .filter((w) => w.length >= 2)
+        return {
+          id: String(p.id ?? ''),
+          origin: 'pexels',
+          mediaKind: 'image',
+          title: String(p.alt ?? query) || query,
+          url: String(p.url ?? ''),
+          previewUrl: String(src.medium ?? downloadUrl),
+          downloadUrl,
+          author: String(p.photographer ?? 'Pexels Photographer'),
+          license: 'Pexels License (Commercial OK)',
+          commercialUseAllowed: true,
+          attributionRequired: false,
+          usageRestrictions: ['Não revender cópias não modificadas; não implicar endosso de marcas/pessoas.'],
+          width: Number(p.width) || 1920,
+          height: Number(p.height) || 1080,
+          durationSec: null,
+          tags: altWords.length > 0 ? altWords : String(p.url ?? '').split(/[-/\s]+/).filter((w) => w.length >= 3),
+        }
+      })
+      .filter((x): x is StockMediaCandidate => Boolean(x))
+  }
+
+  private async searchPexels(
+    query: string,
+    mediaKind: 'video' | 'image',
+    limit: number,
+    apiKey: string,
+  ): Promise<{ items: StockMediaCandidate[]; rateLimit: StockRateLimitInfo | null }> {
+    const endpoint =
+      mediaKind === 'video'
+        ? `https://api.pexels.com/videos/search?query=${encodeURIComponent(query)}&per_page=${limit}&orientation=landscape`
+        : `https://api.pexels.com/v1/search?query=${encodeURIComponent(query)}&per_page=${limit}&orientation=landscape`
+
+    const res = await this.fetchImpl(endpoint, {
+      method: 'GET',
+      headers: { Authorization: apiKey, 'User-Agent': ATLAS_STOCK_UA },
+    })
+    const rateLimit = parseRateLimitHeaders(res.headers, 'pexels')
+    if (rateLimit) this.lastRateLimits.set('pexels', rateLimit)
+    if (!res.ok) throw new Error(`Pexels HTTP ${res.status}`)
+    const data = (await res.json()) as Record<string, unknown>
+    return { items: this.parsePexelsData(data, query, mediaKind), rateLimit }
+  }
+
+  private parsePixabayData(
+    data: { hits?: Array<Record<string, unknown>> },
+    query: string,
+    mediaKind: 'video' | 'image',
+  ): StockMediaCandidate[] {
+    const hits = Array.isArray(data.hits) ? data.hits : []
+    return hits
+      .map((h): StockMediaCandidate | null => {
+        const tags = String(h.tags ?? '')
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean)
+        if (mediaKind === 'video') {
+          const videos = (h.videos ?? {}) as Record<string, Record<string, unknown>>
+          const best = videos.large ?? videos.medium ?? videos.small
+          const downloadUrl = String(best?.url ?? '')
+          if (!downloadUrl) return null
+          return {
+            id: String(h.id ?? ''),
+            origin: 'pixabay',
+            mediaKind: 'video',
+            title: tags.join(' ') || query,
+            url: String(h.pageURL ?? ''),
+            previewUrl: String(best?.thumbnail ?? downloadUrl),
+            downloadUrl,
+            author: String(h.user ?? 'Pixabay Contributor'),
+            license: 'Pixabay Content License (Commercial OK)',
+            commercialUseAllowed: true,
+            attributionRequired: false,
+            usageRestrictions: ['Cache obrigatório 24h; proibido redistribuir em banco concorrente de stock.'],
+            width: Number(best?.width) || 1920,
+            height: Number(best?.height) || 1080,
+            durationSec: Number(h.duration) || null,
+            tags,
+          }
+        }
+        const downloadUrl = String(h.largeImageURL ?? h.webformatURL ?? '')
+        if (!downloadUrl) return null
+        return {
+          id: String(h.id ?? ''),
+          origin: 'pixabay',
+          mediaKind: 'image',
+          title: tags.join(' ') || query,
+          url: String(h.pageURL ?? ''),
+          previewUrl: String(h.previewURL ?? downloadUrl),
+          downloadUrl,
+          author: String(h.user ?? 'Pixabay Contributor'),
+          license: 'Pixabay Content License (Commercial OK)',
+          commercialUseAllowed: true,
+          attributionRequired: false,
+          usageRestrictions: ['Cache obrigatório 24h; respeitar marcas/pessoas retratadas.'],
+          width: Number(h.imageWidth) || 1920,
+          height: Number(h.imageHeight) || 1080,
+          durationSec: null,
+          tags,
+        }
+      })
+      .filter((x): x is StockMediaCandidate => Boolean(x))
+  }
+
+  private async searchPixabay(
+    query: string,
+    mediaKind: 'video' | 'image',
+    limit: number,
+    apiKey: string,
+  ): Promise<{ items: StockMediaCandidate[]; rateLimit: StockRateLimitInfo | null; fromCache: boolean }> {
+    const cacheKey = `${mediaKind}:${query.toLowerCase()}:${limit}`
+    const cached = this.pixabayCache.get(cacheKey)
+    if (cached && cached.expiresAt > Date.now()) {
+      return { items: cached.items, rateLimit: this.lastRateLimits.get('pixabay') ?? null, fromCache: true }
+    }
+
+    const endpoint =
+      mediaKind === 'video'
+        ? `https://pixabay.com/api/videos/?key=${encodeURIComponent(apiKey)}&q=${encodeURIComponent(query)}&per_page=${Math.max(3, limit)}&safesearch=true`
+        : `https://pixabay.com/api/?key=${encodeURIComponent(apiKey)}&q=${encodeURIComponent(query)}&per_page=${Math.max(3, limit)}&safesearch=true&image_type=photo`
+
+    const res = await this.fetchImpl(endpoint, {
+      method: 'GET',
+      headers: { 'User-Agent': ATLAS_STOCK_UA },
+    })
+    const rateLimit = parseRateLimitHeaders(res.headers, 'pixabay')
+    if (rateLimit) this.lastRateLimits.set('pixabay', rateLimit)
+    if (!res.ok) {
+      const detail = sanitizeStockSecretFromText(await res.text().catch(() => ''), [apiKey]).slice(0, 120)
+      throw new Error(`Pixabay HTTP ${res.status}${detail ? `: ${detail}` : ''}`)
+    }
+    const data = (await res.json()) as { hits?: Array<Record<string, unknown>> }
+    const items = this.parsePixabayData(data, query, mediaKind)
+
+    this.pixabayCache.set(cacheKey, { expiresAt: Date.now() + PIXABAY_CACHE_TTL_MS, items })
+    this.persistPixabayCache()
+    return { items, rateLimit, fromCache: false }
+  }
+
+  private parseWikimediaPages(
+    data: { query?: { pages?: Record<string, Record<string, unknown>> } },
+    query: string,
+    mediaKind: 'video' | 'image',
+  ): StockMediaCandidate[] {
+    const pages = Object.values(data.query?.pages ?? {})
+    return pages
+      .map((page): StockMediaCandidate | null => {
+        const infoList = Array.isArray(page.imageinfo) ? (page.imageinfo as Array<Record<string, unknown>>) : []
+        const info = infoList[0]
+        if (!info || typeof info.url !== 'string') return null
+        const mime = String(info.mime ?? '')
+        if (mediaKind === 'video' && !mime.startsWith('video/')) return null
+        if (mediaKind === 'image' && !mime.startsWith('image/')) return null
+        const meta = (info.extmetadata ?? {}) as Record<string, { value?: string }>
+        const license = String(meta.LicenseShortName?.value ?? 'Unknown').trim()
+        const artistRaw = String(meta.Artist?.value ?? 'Wikimedia Contributor').replace(/<[^>]+>/g, '').trim()
+        const isCommercialSafe =
+          /\b(cc0|public domain|pd|cc[- ]by(\s+sa)?\s*[1-4]\.\d)\b/i.test(license) &&
+          !/nc|non-?commercial|nd/i.test(license)
+        const title = String(page.title ?? query).replace(/^File:/i, '').replace(/\.[^.]+$/, '')
+        return {
+          id: String(page.pageid ?? title),
+          origin: 'wikimedia_commons',
+          mediaKind,
+          title,
+          url: String(info.descriptionurl ?? info.url),
+          previewUrl: String(info.url),
+          downloadUrl: String(info.url),
+          author: artistRaw || 'Wikimedia Commons Contributor',
+          license,
+          commercialUseAllowed: isCommercialSafe,
+          attributionRequired: /cc[- ]by/i.test(license),
+          usageRestrictions: /sa/i.test(license)
+            ? ['ShareAlike: manter nota de atribuição e licença compatível.']
+            : ['Atribuição conforme termos da licença Wikimedia verificada.'],
+          width: Number(info.width) || 1280,
+          height: Number(info.height) || 720,
+          durationSec: mediaKind === 'video' ? Number(info.duration) || 8 : null,
+          tags: [...title.split(/[\s_-]+/), ...query.split(/\s+/)].filter(Boolean),
+        }
+      })
+      .filter((x): x is StockMediaCandidate => Boolean(x))
+  }
+
+  private async searchWikimediaCommons(
+    query: string,
+    mediaKind: 'video' | 'image',
+    limit: number,
+  ): Promise<StockMediaCandidate[]> {
+    const mimeHint = mediaKind === 'video' ? 'filetype:video' : 'filetype:bitmap'
+    const endpoint =
+      `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6` +
+      `&gsrsearch=${encodeURIComponent(`${query} ${mimeHint}`)}&gsrlimit=${limit}` +
+      `&prop=imageinfo&iiprop=url|size|mime|extmetadata&format=json`
+
+    const res = await this.fetchImpl(endpoint, {
+      method: 'GET',
+      headers: { 'User-Agent': ATLAS_STOCK_UA, Accept: 'application/json' },
+    })
+    if (!res.ok) throw new Error(`Wikimedia Commons HTTP ${res.status}`)
+    const data = (await res.json()) as {
+      query?: { pages?: Record<string, Record<string, unknown>> }
+    }
+    return this.parseWikimediaPages(data, query, mediaKind)
+  }
+
+  private readCacheIndex(): StockCacheIndexEntry[] {
+    if (!this.sharedCacheDir) return []
+    const indexPath = path.join(this.sharedCacheDir, 'media-dedup-index.json')
+    if (!fs.existsSync(indexPath)) return []
+    try {
+      const parsed = JSON.parse(fs.readFileSync(indexPath, 'utf8'))
+      return Array.isArray(parsed) ? (parsed as StockCacheIndexEntry[]) : []
+    } catch {
+      return []
+    }
+  }
+
+  private writeCacheIndex(entries: StockCacheIndexEntry[]): void {
+    if (!this.sharedCacheDir) return
+    try {
+      fs.mkdirSync(this.sharedCacheDir, { recursive: true })
+      fs.writeFileSync(
+        path.join(this.sharedCacheDir, 'media-dedup-index.json'),
+        JSON.stringify(entries.slice(-500), null, 2),
+        'utf8',
+      )
+    } catch {
+      /* best-effort */
+    }
+  }
+
+  /**
+   * Lê o ledger de proveniência (`STOCK_PROVENANCE_LEDGER.json`) de uma produção,
+   * expondo atribuições obrigatórias para inspeção e para o futuro Release Studio.
+   */
+  readProvenanceLedger(destinationDir: string): StockLicenseProvenanceRecord[] {
+    const ledgerPath = path.join(path.resolve(destinationDir), 'STOCK_PROVENANCE_LEDGER.json')
+    if (!fs.existsSync(ledgerPath)) return []
+    try {
+      const parsed = JSON.parse(fs.readFileSync(ledgerPath, 'utf8'))
+      return Array.isArray(parsed) ? (parsed as StockLicenseProvenanceRecord[]) : []
+    } catch {
+      return []
+    }
+  }
+
+  /**
+   * Baixa (ou reutiliza do cache deduplicado / copia do acervo pessoal) uma mídia estritamente
+   * aprovada em licença, valida integridade em disco, sugere adaptação cromática e registra no ledger obrigatório.
+   */
+  async acquireLicensedCandidate(input: {
+    candidate: StockMediaCandidate
+    destinationDir: string
+    narrativePurpose: string
+    targetPaletteHint?: string
+    productionId?: string | null
+    /** Quando true, executa sondagem real FFmpeg de stream/resolução/duração no arquivo baixado. */
+    verifyTechnicalIntegrity?: boolean
+  }): Promise<AcquiredStockMediaResult> {
+    const check = evaluateStockLicenseCompliance(input.candidate)
+    if (!check.approved) {
+      throw new Error(`Download bloqueado por licença/origem: ${check.reasons.join(' ')}`)
+    }
+
+    const stockDir = path.resolve(input.destinationDir, 'stock', input.candidate.origin)
+    fs.mkdirSync(stockDir, { recursive: true })
+
+    const extFromUrl =
+      path.extname(input.candidate.downloadUrl.split('?')[0] || '') ||
+      (input.candidate.mediaKind === 'video' ? '.mp4' : '.jpg')
+    const safeId = input.candidate.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40)
+    const targetPath = path.join(stockDir, `stock_${input.candidate.origin}_${safeId}${extFromUrl}`)
+    const cacheKey = `${input.candidate.origin}:${input.candidate.id}`
+
+    let deduplicatedFromCache = false
+    const existingCacheEntries = this.readCacheIndex()
+    const cacheHit = existingCacheEntries.find(
+      (entry) => entry.cacheKey === cacheKey && fs.existsSync(entry.cachedFilePath),
+    )
+
+    if (fs.existsSync(targetPath) && fs.statSync(targetPath).size >= 32) {
+      // Arquivo já existe nesta produção — evita download duplicado
+      deduplicatedFromCache = true
+    } else if (cacheHit && input.candidate.origin !== 'personal_library') {
+      const cachedBuf = fs.readFileSync(cacheHit.cachedFilePath)
+      const cachedHash = crypto.createHash('sha256').update(cachedBuf).digest('hex')
+      if (cachedBuf.length >= 32 && cachedHash === cacheHit.sha256) {
+        fs.copyFileSync(cacheHit.cachedFilePath, targetPath)
+        deduplicatedFromCache = true
+      }
+    }
+
+    if (!deduplicatedFromCache) {
+      if (input.candidate.origin === 'personal_library') {
+        const src = path.resolve(input.candidate.downloadUrl)
+        if (!fs.existsSync(src)) throw new Error(`Arquivo da biblioteca pessoal não encontrado: ${src}`)
+        fs.copyFileSync(src, targetPath)
+      } else {
+        const res = await this.fetchImpl(input.candidate.downloadUrl, {
+          method: 'GET',
+          headers: { 'User-Agent': ATLAS_STOCK_UA },
+        })
+        if (!res.ok) throw new Error(`Falha ao baixar mídia licenciada (HTTP ${res.status}).`)
+        const buf = Buffer.from(await res.arrayBuffer())
+        if (buf.length < 32) throw new Error('Arquivo baixado inválido ou vazio.')
+        fs.writeFileSync(targetPath, buf)
+      }
+    }
+
+    const fileBuf = fs.readFileSync(targetPath)
+    if (fileBuf.length < 32) {
+      throw new Error('Arquivo de mídia licenciada inválido ou truncado (< 32 bytes).')
+    }
+    const sha256 = crypto.createHash('sha256').update(fileBuf).digest('hex')
+
+    // Validação técnica real (integridade, resolução e duração) quando ativada ou com probe injetado
+    let technicalValidation: AcquiredStockMediaResult['technicalValidation'] = {
+      validated: false,
+      width: input.candidate.width,
+      height: input.candidate.height,
+      durationSec: input.candidate.durationSec,
+      fps: input.candidate.mediaKind === 'video' ? 24 : null,
+      note: 'Integridade de bytes e SHA-256 verificados.',
+    }
+
+    if (input.verifyTechnicalIntegrity || this.mediaProbeImpl) {
+      try {
+        const probed = this.mediaProbeImpl
+          ? await this.mediaProbeImpl(targetPath)
+          : await probeVideo(targetPath).then((p) => ({
+              width: p.width,
+              height: p.height,
+              durationSec: p.duration,
+              fps: p.fps,
+            }))
+        if (probed.width < 320 || probed.height < 180) {
+          fs.rmSync(targetPath, { force: true })
+          throw new Error(`Mídia rejeitada na validação técnica: resolução insuficiente (${probed.width}x${probed.height}).`)
+        }
+        if (input.candidate.mediaKind === 'video' && !(probed.durationSec > 0.2)) {
+          fs.rmSync(targetPath, { force: true })
+          throw new Error(`Mídia rejeitada na validação técnica: duração inválida (${probed.durationSec}s).`)
+        }
+        technicalValidation = {
+          validated: true,
+          width: probed.width,
+          height: probed.height,
+          durationSec: input.candidate.mediaKind === 'video' ? probed.durationSec : null,
+          fps: input.candidate.mediaKind === 'video' ? probed.fps : null,
+          note: `Stream validado (${probed.width}x${probed.height}${input.candidate.mediaKind === 'video' ? ` · ${probed.durationSec.toFixed(2)}s @ ${probed.fps}fps` : ''}).`,
+        }
+      } catch (err) {
+        if (err instanceof Error && err.message.startsWith('Mídia rejeitada')) throw err
+        fs.rmSync(targetPath, { force: true })
+        throw new Error(
+          `Arquivo baixado corrompido ou ilegível na inspeção técnica: ${err instanceof Error ? err.message : String(err)}`,
+        )
+      }
+    }
+
+    // Grava no cache compartilhado de deduplicação (para evitar downloads repetidos entre produções)
+    if (this.sharedCacheDir && input.candidate.origin !== 'personal_library' && !deduplicatedFromCache) {
+      try {
+        const cachedBlobsDir = path.join(this.sharedCacheDir, 'blobs')
+        fs.mkdirSync(cachedBlobsDir, { recursive: true })
+        const cachedFilePath = path.join(cachedBlobsDir, `${sha256.slice(0, 24)}${extFromUrl}`)
+        if (!fs.existsSync(cachedFilePath)) {
+          fs.copyFileSync(targetPath, cachedFilePath)
+        }
+        const nextIndex = [
+          ...existingCacheEntries.filter((e) => e.cacheKey !== cacheKey && e.sha256 !== sha256),
+          {
+            cacheKey,
+            origin: input.candidate.origin,
+            sourceAssetId: input.candidate.id,
+            sha256,
+            cachedFilePath,
+            fileSizeBytes: fileBuf.length,
+            cachedAt: new Date().toISOString(),
+          },
+        ]
+        this.writeCacheIndex(nextIndex)
+      } catch {
+        /* cache compartilhado é best-effort */
+      }
+    }
+
+    const provenance = buildStockLicenseProvenanceRecord({
+      candidate: {
+        ...input.candidate,
+        width: technicalValidation.width || input.candidate.width,
+        height: technicalValidation.height || input.candidate.height,
+        durationSec: technicalValidation.durationSec ?? input.candidate.durationSec,
+      },
+      localFilePath: targetPath,
+      sha256,
+      narrativePurpose: input.narrativePurpose,
+      productionId: input.productionId,
+    })
+
+    const ledgerPath = path.join(path.resolve(input.destinationDir), 'STOCK_PROVENANCE_LEDGER.json')
+    const existing = this.readProvenanceLedger(input.destinationDir)
+    const prevRecord = existing.find((r) => r.provenanceId === provenance.provenanceId)
+    const mergedProductions = Array.from(
+      new Set([
+        ...(prevRecord?.usedByProductions ?? []),
+        ...(provenance.usedByProductions ?? []),
+      ].filter(Boolean)),
+    )
+    const finalProvenance: StockLicenseProvenanceRecord = {
+      ...provenance,
+      usedByProductions: mergedProductions,
+    }
+    const nextLedger = [
+      ...existing.filter((r) => r.provenanceId !== finalProvenance.provenanceId),
+      finalProvenance,
+    ]
+    fs.writeFileSync(ledgerPath, JSON.stringify(nextLedger, null, 2), 'utf8')
+
+    // Adaptação visual coerente com a fotografia da produção
+    const hint = (input.targetPaletteHint ?? '').toLowerCase()
+    const recommendedColorGrade: EditorClipColorGrade = /warm|dourad|gold|intim|ac[uú]stic|velas/.test(hint)
+      ? { temperature: 5800, saturation: 0.94, contrast: 1.06, lookName: 'Stock Match · Warm Intimate' }
+      : /cold|frio|noturn|noir|azul|chuva/.test(hint)
+        ? { temperature: 7400, saturation: 0.88, contrast: 1.12, lookName: 'Stock Match · Cool Cinematic' }
+        : { temperature: 6400, saturation: 0.96, contrast: 1.05, lookName: 'Stock Match · Balanced Film' }
+
+    return {
+      localFilePath: targetPath,
+      sha256,
+      fileSizeBytes: fileBuf.length,
+      provenance: finalProvenance,
+      recommendedColorGrade,
+      ledgerPath,
+      deduplicatedFromCache,
+      technicalValidation,
+    }
+  }
+}
+
+export const defaultStockFootageEngineService = new StockFootageEngineService()
