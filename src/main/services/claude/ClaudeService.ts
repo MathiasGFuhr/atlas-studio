@@ -1,19 +1,29 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import crypto from 'node:crypto'
+import { existsSync, statSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { BrowserWindow } from 'electron'
 import {
   buildClaudeCliAliasCatalog,
   CLAUDE_AGENT_SDK_COMPLIANCE,
+  CLAUDE_MODALITY_COMPLIANCE_MATRIX,
   createEmptyClaudeStatus,
   normalizeClaudeIntegrationMode,
+  sanitizeClaudeDiagnosticText,
   type ClaudeActiveModality,
+  type ClaudeAuthorizationState,
+  type ClaudeAuthParseStatus,
   type ClaudeCliAuthDetails,
+  type ClaudeCliExecutionJsonResult,
   type ClaudeCliHelpFlags,
+  type ClaudeExternalProvidersDetection,
   type ClaudeIntegrationMode,
   type ClaudeLoginStartResult,
   type ClaudeMcpServerEntry,
+  type ClaudeModalityCategory,
+  type ClaudeObservedModelResolution,
+  type ClaudeProbeDiagnostic,
   type ClaudeProviderStatus,
   type ClaudeUsageLimits,
 } from '../../../shared/agents/claude'
@@ -24,14 +34,24 @@ import {
 import { formatEffortLabel } from '../../../shared/agents/resolveRunConfig'
 import type { AgentModelInfo, AgentReasoningEffort } from '../../../shared/agents/types'
 import { IPC } from '../../../shared/types'
+import { getMainDir } from '../../paths'
 import { settingsRepository } from '../../repositories/settingsRepository'
 import { logger } from '../logging/logger'
-import { silentProcessManager } from '../process/SilentProcessManager'
+import { normalizeSilentCommand, silentProcessManager } from '../process/SilentProcessManager'
 import type { CliResult } from '../agents/AgentModelProvider'
 import { ClaudeSecretStore, defaultClaudeSecretStore } from './claudeSecretStore'
 
 const ANTHROPIC_MODELS_URL = 'https://api.anthropic.com/v1/models?limit=100'
 const ANTHROPIC_API_VERSION = '2023-06-01'
+
+const CLI_PROBE_TIMEOUT_MS = 12_000
+const CLI_MCP_PROBE_TIMEOUT_MS = 15_000
+
+export interface ClaudeCliProbeResult extends CliResult {
+  timedOut?: boolean
+  elapsedMs?: number
+  errorMessage?: string | null
+}
 
 export interface ClaudeApiModelsResult {
   ok: boolean
@@ -49,42 +69,173 @@ export interface ClaudeServiceDeps {
     binaryPath: string,
     args: string[],
     timeoutMs: number,
-    opts?: { stripAnthropicApiKey?: boolean },
-  ) => Promise<CliResult>
+    opts?: { stripAnthropicApiKey?: boolean; cwd?: string },
+  ) => Promise<ClaudeCliProbeResult>
   spawnLogin?: (binaryPath: string) => ChildProcess
   fetchImpl?: typeof fetch
   resolveAtlasMcpBundlePath?: () => string | null
   hasEnvAnthropicApiKey?: () => boolean
+  getEnv?: () => NodeJS.ProcessEnv
 }
 
-function defaultWindowsBinaryCandidates(customPath?: string | null): string[] {
-  const home = os.homedir()
-  const appData = process.env.APPDATA || ''
-  const localAppData = process.env.LOCALAPPDATA || ''
-  const candidates: string[] = []
-  if (customPath?.trim()) candidates.push(path.resolve(customPath.trim()))
+function isExistingFile(filePath: string): boolean {
+  try {
+    return existsSync(filePath) && statSync(filePath).isFile()
+  } catch {
+    return false
+  }
+}
 
-  if (process.platform === 'win32') {
-    candidates.push(
-      path.join(home, '.local', 'bin', 'claude.exe'),
-      path.join(home, '.claude', 'local', 'claude.exe'),
-      path.join(appData, 'npm', 'claude.cmd'),
-      path.join(appData, 'npm', 'claude.exe'),
-      path.join(localAppData, 'Programs', 'claude', 'claude.exe'),
-      path.join(localAppData, 'Microsoft', 'WinGet', 'Links', 'claude.exe'),
-    )
-  } else {
-    candidates.push(
-      path.join(home, '.local', 'bin', 'claude'),
-      '/usr/local/bin/claude',
-      '/opt/homebrew/bin/claude',
-    )
+function isExistingDirectory(dirPath: string): boolean {
+  try {
+    return existsSync(dirPath) && statSync(dirPath).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Normaliza entradas de caminho no Windows/Unix removendo aspas externas
+ * (comuns ao copiar caminhos com espaços no Windows Explorer/PowerShell) e
+ * expandindo variáveis `%USERPROFILE%`, `%LOCALAPPDATA%` e `%APPDATA%`.
+ */
+export function normalizeClaudePathInput(
+  rawPath?: string | null,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const trimmed = String(rawPath ?? '').trim()
+  if (!trimmed) return ''
+  let unquoted = trimmed
+  if (
+    (unquoted.startsWith('"') && unquoted.endsWith('"')) ||
+    (unquoted.startsWith("'") && unquoted.endsWith("'"))
+  ) {
+    unquoted = unquoted.slice(1, -1).trim()
+  }
+  if (!unquoted) return ''
+  return unquoted.replace(/%([^%]+)%/g, (full, varName: string) => {
+    const key = varName.trim().toLowerCase()
+    for (const [k, v] of Object.entries(env)) {
+      if (k.toLowerCase() === key && typeof v === 'string' && v.trim()) {
+        return v.trim()
+      }
+    }
+    return full
+  })
+}
+
+function readEnvCaseInsensitive(env: NodeJS.ProcessEnv, targetKey: string): string {
+  const lower = targetKey.toLowerCase()
+  for (const [key, value] of Object.entries(env)) {
+    if (key.toLowerCase() === lower && typeof value === 'string' && value.trim()) {
+      return value.trim()
+    }
+  }
+  return ''
+}
+
+export function hasAnthropicApiKeyInEnv(env: NodeJS.ProcessEnv = process.env): boolean {
+  return Boolean(readEnvCaseInsensitive(env, 'ANTHROPIC_API_KEY'))
+}
+
+export function detectExternalClaudeProviders(
+  env: NodeJS.ProcessEnv = process.env,
+  cliApiProvider?: string | null,
+): ClaudeExternalProvidersDetection {
+  const isTruthyFlag = (key: string) => {
+    const val = readEnvCaseInsensitive(env, key).toLowerCase()
+    return val === '1' || val === 'true' || val === 'yes'
+  }
+  const providerLower = String(cliApiProvider ?? '').trim().toLowerCase()
+  const bedrockConfigured = isTruthyFlag('CLAUDE_CODE_USE_BEDROCK') || providerLower === 'bedrock'
+  const vertexConfigured = isTruthyFlag('CLAUDE_CODE_USE_VERTEX') || providerLower === 'vertex'
+  const foundryConfigured = isTruthyFlag('CLAUDE_CODE_USE_FOUNDRY') || providerLower === 'foundry'
+  const detectedProvider = bedrockConfigured
+    ? 'bedrock'
+    : vertexConfigured
+      ? 'vertex'
+      : foundryConfigured
+        ? 'foundry'
+        : null
+  return {
+    bedrockConfigured,
+    vertexConfigured,
+    foundryConfigured,
+    detectedProvider,
+  }
+}
+
+export function buildClaudeBinaryCandidates(
+  customPath?: string | null,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): string[] {
+  const candidates: string[] = []
+  const normalizedCustom = normalizeClaudePathInput(customPath, env)
+  if (normalizedCustom) {
+    const resolvedCustom = path.resolve(normalizedCustom)
+    candidates.push(resolvedCustom)
+    // Se o usuário informou a pasta onde o executável está, também checa os binários dentro dela
+    if (platform === 'win32') {
+      candidates.push(
+        path.join(resolvedCustom, 'claude.exe'),
+        path.join(resolvedCustom, 'claude.cmd'),
+      )
+    } else {
+      candidates.push(path.join(resolvedCustom, 'claude'))
+    }
   }
 
-  const envPath = process.env.PATH || ''
-  for (const dir of envPath.split(path.delimiter)) {
-    if (!dir.trim()) continue
-    if (process.platform === 'win32') {
+  const homes = [
+    ...new Set(
+      [
+        (() => {
+          try {
+            return os.homedir()
+          } catch {
+            return ''
+          }
+        })(),
+        readEnvCaseInsensitive(env, 'USERPROFILE'),
+        readEnvCaseInsensitive(env, 'HOME'),
+      ].filter(Boolean),
+    ),
+  ]
+
+  const appData = readEnvCaseInsensitive(env, 'APPDATA')
+  const localAppData = readEnvCaseInsensitive(env, 'LOCALAPPDATA')
+
+  if (platform === 'win32') {
+    for (const home of homes) {
+      candidates.push(
+        path.join(home, '.local', 'bin', 'claude.exe'),
+        path.join(home, '.claude', 'local', 'claude.exe'),
+      )
+    }
+    if (appData) {
+      candidates.push(
+        path.join(appData, 'npm', 'claude.exe'),
+        path.join(appData, 'npm', 'claude.cmd'),
+      )
+    }
+    if (localAppData) {
+      candidates.push(
+        path.join(localAppData, 'Programs', 'claude', 'claude.exe'),
+        path.join(localAppData, 'Microsoft', 'WinGet', 'Links', 'claude.exe'),
+      )
+    }
+  } else {
+    for (const home of homes) {
+      candidates.push(path.join(home, '.local', 'bin', 'claude'))
+    }
+    candidates.push('/usr/local/bin/claude', '/opt/homebrew/bin/claude')
+  }
+
+  const envPath = readEnvCaseInsensitive(env, 'PATH')
+  for (const rawDir of envPath.split(path.delimiter)) {
+    const dir = rawDir.trim().replace(/^"+|"+$/g, '').trim()
+    if (!dir) continue
+    if (platform === 'win32') {
       candidates.push(path.join(dir, 'claude.exe'), path.join(dir, 'claude.cmd'))
     } else {
       candidates.push(path.join(dir, 'claude'))
@@ -94,30 +245,98 @@ function defaultWindowsBinaryCandidates(customPath?: string | null): string[] {
   return [...new Set(candidates.filter(Boolean))]
 }
 
-export function defaultLocateClaudeBinary(customPath?: string | null): string | null {
-  for (const candidate of defaultWindowsBinaryCandidates(customPath)) {
-    try {
-      if (existsSync(candidate)) return candidate
-    } catch {
-      /* ignora caminho inacessível */
-    }
+export function defaultLocateClaudeBinary(
+  customPath?: string | null,
+  env: NodeJS.ProcessEnv = process.env,
+): string | null {
+  for (const candidate of buildClaudeBinaryCandidates(customPath, env)) {
+    if (isExistingFile(candidate)) return candidate
   }
   return null
 }
 
-function defaultResolveAtlasMcpBundlePath(): string | null {
-  const candidates = [
-    path.resolve(process.cwd(), 'dist-electron', 'atlas-ai-studio-mcp.mjs'),
-    path.resolve(__dirname, '..', '..', '..', '..', 'dist-electron', 'atlas-ai-studio-mcp.mjs'),
-  ]
-  for (const p of candidates) {
-    try {
-      if (existsSync(p)) return p
-    } catch {
-      /* ignore */
-    }
+/**
+ * Resolve o caminho do bundle `atlas-ai-studio-mcp.mjs` de forma 100% compatível com ESM
+ * (sem jamais referenciar `__dirname`, que lança `ReferenceError` no bundle ESM do Electron).
+ */
+export function defaultResolveAtlasMcpBundlePath(): string | null {
+  const candidates: string[] = []
+  try {
+    candidates.push(path.resolve(process.cwd(), 'dist-electron', 'atlas-ai-studio-mcp.mjs'))
+  } catch {
+    /* ignora cwd indisponível */
+  }
+  try {
+    const mainDir = getMainDir()
+    candidates.push(
+      path.resolve(mainDir, 'atlas-ai-studio-mcp.mjs'),
+      path.resolve(mainDir, '..', 'dist-electron', 'atlas-ai-studio-mcp.mjs'),
+      path.resolve(mainDir, '..', '..', '..', '..', 'dist-electron', 'atlas-ai-studio-mcp.mjs'),
+    )
+  } catch {
+    /* ignora módulo sem path físico */
+  }
+  for (const p of [...new Set(candidates)]) {
+    if (isExistingFile(p)) return p
   }
   return null
+}
+
+export function resolveSafeProbeCwd(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const candidates = [
+    (() => {
+      try {
+        return os.homedir()
+      } catch {
+        return ''
+      }
+    })(),
+    readEnvCaseInsensitive(env, 'USERPROFILE'),
+    readEnvCaseInsensitive(env, 'HOME'),
+    (() => {
+      try {
+        return process.cwd()
+      } catch {
+        return ''
+      }
+    })(),
+  ]
+  for (const dir of candidates) {
+    if (dir && isExistingDirectory(dir)) return dir
+  }
+  return undefined
+}
+
+export function buildCleanClaudeCliEnv(
+  baseEnv: NodeJS.ProcessEnv,
+  opts: { stripAnthropicApiKey: boolean; binaryPath?: string | null },
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...baseEnv }
+  if (opts.stripAnthropicApiKey) {
+    // No Windows, o spread `{ ...process.env }` gera um objeto JS sensível a maiúsculas/minúsculas.
+    // Removemos todas as variações de caixa de ANTHROPIC_API_KEY para isolamento real.
+    for (const key of Object.keys(env)) {
+      if (key.toLowerCase() === 'anthropic_api_key') {
+        delete env[key]
+      }
+    }
+  }
+  if (opts.binaryPath) {
+    const binDir = path.dirname(opts.binaryPath)
+    if (binDir && binDir !== '.') {
+      const pathKey =
+        Object.keys(env).find((key) => key.toLowerCase() === 'path') ??
+        (process.platform === 'win32' ? 'Path' : 'PATH')
+      const currentPath = String(env[pathKey] ?? '')
+      const segments = currentPath
+        .split(path.delimiter)
+        .map((s) => s.trim().replace(/^"+|"+$/g, '').toLowerCase())
+      if (!segments.includes(binDir.toLowerCase())) {
+        env[pathKey] = currentPath ? `${binDir}${path.delimiter}${currentPath}` : binDir
+      }
+    }
+  }
+  return env
 }
 
 export function parseClaudeVersionOutput(output: string): string | null {
@@ -131,6 +350,7 @@ export function parseClaudeAuthStatusOutput(
   stdout: string,
   stderr: string,
   envApiKeyOverrideRisk: boolean,
+  exitCode?: number | null,
 ): ClaudeCliAuthDetails {
   const combined = `${stdout}\n${stderr}`.trim()
   const jsonStart = combined.indexOf('{')
@@ -138,58 +358,124 @@ export function parseClaudeAuthStatusOutput(
   if (jsonStart >= 0 && jsonEnd > jsonStart) {
     try {
       const parsed = JSON.parse(combined.slice(jsonStart, jsonEnd + 1)) as Record<string, unknown>
-      const loggedIn = Boolean(parsed.loggedIn)
-      const authMethod =
-        typeof parsed.authMethod === 'string' && parsed.authMethod.trim() && parsed.authMethod !== 'none'
-          ? parsed.authMethod.trim()
-          : null
-      const apiProvider =
-        typeof parsed.apiProvider === 'string' && parsed.apiProvider.trim()
-          ? parsed.apiProvider.trim()
-          : null
-      const email =
-        typeof parsed.email === 'string' && parsed.email.trim()
-          ? parsed.email.trim()
-          : typeof parsed.accountEmail === 'string' && parsed.accountEmail.trim()
-            ? parsed.accountEmail.trim()
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const hasLoggedInField = 'loggedIn' in parsed || 'logged_in' in parsed
+        const loggedIn = Boolean(parsed.loggedIn ?? parsed.logged_in)
+        const authMethod =
+          typeof parsed.authMethod === 'string' && parsed.authMethod.trim() && parsed.authMethod !== 'none'
+            ? parsed.authMethod.trim()
             : null
-      const subscriptionType =
-        typeof parsed.subscriptionType === 'string' && parsed.subscriptionType.trim()
-          ? parsed.subscriptionType.trim()
-          : typeof parsed.plan === 'string' && parsed.plan.trim()
-            ? parsed.plan.trim()
+        const apiProvider =
+          typeof parsed.apiProvider === 'string' && parsed.apiProvider.trim()
+            ? parsed.apiProvider.trim()
             : null
-      const loginExpiresAt =
-        typeof parsed.loginExpiresAt === 'string' && parsed.loginExpiresAt.trim()
-          ? parsed.loginExpiresAt.trim()
-          : null
-      return {
-        loggedIn,
-        authMethod,
-        apiProvider,
-        email,
-        subscriptionType,
-        loginExpiresAt,
-        envApiKeyOverrideRisk,
+        const email =
+          typeof parsed.email === 'string' && parsed.email.trim()
+            ? parsed.email.trim()
+            : typeof parsed.accountEmail === 'string' && parsed.accountEmail.trim()
+              ? parsed.accountEmail.trim()
+              : null
+        const planTier =
+          typeof parsed.planTier === 'string' && parsed.planTier.trim()
+            ? parsed.planTier.trim()
+            : null
+        const subscriptionType =
+          typeof parsed.subscriptionType === 'string' && parsed.subscriptionType.trim()
+            ? parsed.subscriptionType.trim()
+            : typeof parsed.plan === 'string' && parsed.plan.trim()
+              ? parsed.plan.trim()
+              : planTier
+        const storedClaudeAiLogin = Boolean(parsed.storedClaudeAiLogin)
+        const loginExpiresAt =
+          typeof parsed.loginExpiresAt === 'string' && parsed.loginExpiresAt.trim()
+            ? parsed.loginExpiresAt.trim()
+            : null
+
+        const parseStatus: ClaudeAuthParseStatus = hasLoggedInField ? 'json' : 'invalid_json'
+        return {
+          loggedIn,
+          authMethod,
+          apiProvider,
+          email,
+          subscriptionType,
+          planTier: planTier ?? subscriptionType,
+          storedClaudeAiLogin,
+          loginExpiresAt,
+          envApiKeyOverrideRisk,
+          parseStatus,
+        }
       }
     } catch {
-      /* tenta fallback textual abaixo */
+      return {
+        loggedIn: false,
+        authMethod: null,
+        apiProvider: null,
+        email: null,
+        subscriptionType: null,
+        planTier: null,
+        storedClaudeAiLogin: false,
+        loginExpiresAt: null,
+        envApiKeyOverrideRisk,
+        parseStatus: 'invalid_json',
+      }
+    }
+  }
+
+  if (!combined) {
+    return {
+      loggedIn: false,
+      authMethod: null,
+      apiProvider: null,
+      email: null,
+      subscriptionType: null,
+      planTier: null,
+      storedClaudeAiLogin: false,
+      loginExpiresAt: null,
+      envApiKeyOverrideRisk,
+      parseStatus: exitCode != null && exitCode !== 0 ? 'process_error' : 'empty',
     }
   }
 
   const loggedInText = /logged\s*in\s*:\s*true|authenticated\s+as\b/i.test(combined)
+  const loggedOutText = /logged\s*in\s*:\s*false|not\s+logged\s+in|not\s+authenticated/i.test(combined)
   const emailMatch = combined.match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i)
+  const parseStatus: ClaudeAuthParseStatus =
+    loggedInText || loggedOutText
+      ? 'text_fallback'
+      : exitCode != null && exitCode !== 0
+        ? 'process_error'
+        : 'invalid_json'
+
   return {
     loggedIn: loggedInText,
     authMethod: loggedInText ? 'cli' : null,
     apiProvider: null,
     email: emailMatch ? emailMatch[0]! : null,
     subscriptionType: null,
+    planTier: null,
+    storedClaudeAiLogin: false,
     loginExpiresAt: null,
     envApiKeyOverrideRisk,
+    parseStatus,
   }
 }
 
+export function classifyClaudeMcpServerState(
+  statusText: string,
+): 'connected' | 'needs_auth' | 'pending_approval' | 'disconnected' | 'unknown' {
+  const lower = String(statusText || '').toLowerCase()
+  if (/needs authentication|auth required|unauthenticated/.test(lower)) return 'needs_auth'
+  if (/pending approval/.test(lower)) return 'pending_approval'
+  if (/failed|error|disconnected|✗|×/.test(lower)) return 'disconnected'
+  if (/connected|√|✓/.test(lower)) return 'connected'
+  return 'unknown'
+}
+
+/**
+ * Interpreta a saída real de `claude mcp list` (incluindo nomes com espaços da versão 2.1.334,
+ * ex.: `claude.ai Claude Docs: https://api.anthropic.com/v1/pages/mcp - √ Connected`
+ * e entradas simples `atlas-studio: connected (stdio)`).
+ */
 export function parseClaudeMcpListOutput(output: string): ClaudeMcpServerEntry[] {
   const lines = String(output || '')
     .split(/\r?\n/)
@@ -197,10 +483,21 @@ export function parseClaudeMcpListOutput(output: string): ClaudeMcpServerEntry[]
     .filter(Boolean)
   const entries: ClaudeMcpServerEntry[] = []
   for (const line of lines) {
-    if (/^checking\b|^no mcp servers\b|^use `claude mcp/i.test(line)) continue
-    const match = line.match(/^([a-zA-Z0-9._-]+)\s*[:—-]\s*(.+)$/)
-    if (match) {
-      entries.push({ name: match[1]!.trim(), status: match[2]!.trim() })
+    if (/^checking\b|^no mcp servers\b|^use `claude mcp|^configured mcp\b/i.test(line)) continue
+    // Formato canônico `<nome>: <detalhe/status>` (suporta espaços e pontos no nome, sem capturar URLs puras)
+    const colonMatch = line.match(/^([^:\r\n]{1,120}?):\s+(.+)$/)
+    if (colonMatch) {
+      const name = colonMatch[1]!.trim()
+      const status = colonMatch[2]!.trim()
+      if (name && status && !/^https?$/i.test(name)) {
+        entries.push({ name, status })
+        continue
+      }
+    }
+    // Fallback legado `<nome> — <status>` / `<nome> - <status>`
+    const dashMatch = line.match(/^([a-zA-Z0-9._-]+)\s+[—-]\s+(.+)$/)
+    if (dashMatch) {
+      entries.push({ name: dashMatch[1]!.trim(), status: dashMatch[2]!.trim() })
     }
   }
   return entries
@@ -228,6 +525,9 @@ export function parseAnthropicApiModelsResponse(
       id,
       label: displayName,
       inputModalities: ['text', 'image'],
+      availability: 'confirmed',
+      canonicalId: id,
+      isAlias: false,
       ...(supportsEffort
         ? {
             reasoningEfforts: ['low', 'medium', 'high', 'max'].map((e) => ({
@@ -246,12 +546,14 @@ export function parseAnthropicApiModelsResponse(
     headers?.get('anthropic-ratelimit-tokens-reset') ||
     null
   const tier = headers?.get('anthropic-organization-id') ? 'Anthropic API' : null
-  const requestsRemaining = reqRemRaw != null && reqRemRaw !== '' && Number.isFinite(Number(reqRemRaw))
-    ? Number(reqRemRaw)
-    : null
-  const tokensRemaining = tokRemRaw != null && tokRemRaw !== '' && Number.isFinite(Number(tokRemRaw))
-    ? Number(tokRemRaw)
-    : null
+  const requestsRemaining =
+    reqRemRaw != null && reqRemRaw !== '' && Number.isFinite(Number(reqRemRaw))
+      ? Number(reqRemRaw)
+      : null
+  const tokensRemaining =
+    tokRemRaw != null && tokRemRaw !== '' && Number.isFinite(Number(tokRemRaw))
+      ? Number(tokRemRaw)
+      : null
   const reported = requestsRemaining !== null || tokensRemaining !== null || Boolean(resetAt)
 
   return {
@@ -274,10 +576,23 @@ const DEFAULT_API_REASONING_EFFORTS: AgentReasoningEffort[] = ['low', 'medium', 
   (id) => ({ id, label: formatEffortLabel(id) }),
 )
 
+function formatSubscriptionLabel(subscriptionType: string | null, planTier: string | null): string | null {
+  const raw = (subscriptionType || planTier || '').trim()
+  if (!raw) return null
+  if (/^pro$/i.test(raw)) return 'Claude Pro'
+  if (/^max$/i.test(raw)) return 'Claude Max'
+  if (/^team$/i.test(raw)) return 'Claude Team'
+  if (/^enterprise$/i.test(raw)) return 'Claude Enterprise'
+  if (/^free$/i.test(raw)) return 'Claude Free'
+  return raw
+}
+
 export class ClaudeService {
   private status: ClaudeProviderStatus = createEmptyClaudeStatus('auto')
   private lastHelpFlags: ClaudeCliHelpFlags | null = null
+  private lastHelpProbeOk = false
   private cachedApiModels: AgentModelInfo[] = []
+  private observedModelResolutions: Record<string, ClaudeObservedModelResolution> = {}
   private loginProcess: ChildProcess | null = null
   private loginPollTimer: ReturnType<typeof setInterval> | null = null
   private loginTimeout: ReturnType<typeof setTimeout> | null = null
@@ -300,13 +615,22 @@ export class ClaudeService {
     return this.status.cliVersion ?? (this.status.activeModality === 'anthropic_api' ? 'anthropic-api' : null)
   }
 
+  /**
+   * Fingerprint sanitizado (sem jamais gravar e-mail pessoal ou segredos em texto plano no cache).
+   */
   getAuthFingerprint(): string {
     const mode = this.readConfiguredMode()
     const secret = this.secretStore.getPublicSummary()
+    const accountHash = this.status.cliAuth.email
+      ? crypto.createHash('sha256').update(this.status.cliAuth.email.toLowerCase()).digest('hex').slice(0, 10)
+      : 'anon'
     return [
       mode,
       this.status.activeModality,
-      this.status.cliAuth.loggedIn ? `cli:${this.status.cliAuth.authMethod ?? 'ok'}:${this.status.cliAuth.email ?? 'anon'}` : 'cli:none',
+      this.status.authState,
+      this.status.cliAuth.loggedIn
+        ? `cli:${this.status.cliAuth.authMethod ?? 'ok'}:${this.status.cliAuth.subscriptionType ?? 'std'}:${accountHash}`
+        : 'cli:none',
       `api:${secret.fingerprint}`,
     ].join('|')
   }
@@ -315,210 +639,509 @@ export class ClaudeService {
     return this.lastHelpFlags
   }
 
+  wasLastHelpProbeOk(): boolean {
+    return this.lastHelpProbeOk
+  }
+
   getCachedApiModels(): AgentModelInfo[] {
     return this.cachedApiModels
+  }
+
+  getObservedModelResolutions(): Record<string, ClaudeObservedModelResolution> {
+    return { ...this.observedModelResolutions }
+  }
+
+  /**
+   * Registra uma resolução oficial alias -> modelo canônico observada durante uma execução
+   * explicitamente autorizada pelo usuário (ex.: `opus` -> `claude-opus-5-5`).
+   * Nunca dispara inferência por conta própria nem inventa limites ausentes.
+   */
+  recordObservedModelResolution(
+    requestedModel: string,
+    execResult: ClaudeCliExecutionJsonResult,
+  ): ClaudeObservedModelResolution | null {
+    const req = requestedModel.trim().toLowerCase()
+    const canonical = execResult.canonicalModel?.trim() || ''
+    if (!req || !canonical) return null
+    const entry: ClaudeObservedModelResolution = {
+      requestedModel: req,
+      canonicalModel: canonical,
+      provider: execResult.provider,
+      contextWindow: execResult.contextWindow,
+      maxOutputTokens: execResult.maxOutputTokens,
+      observedAt: new Date().toISOString(),
+    }
+    this.observedModelResolutions[req] = entry
+    this.status = {
+      ...this.status,
+      observedModelResolutions: { ...this.observedModelResolutions },
+    }
+    return entry
   }
 
   /**
    * Somente leitura: verifica instalação do Claude Code CLI, flags MCP/esforço,
    * estado de autenticação oficial (CLI e/ou API Key salva via safeStorage) e
-   * capacidades multimodais reais. Nunca gera chamadas pagas de inferência.
+   * capacidades multimodais reais.
+   *
+   * - Nunca dispara inferência (`claude -p` ou `/v1/messages`).
+   * - Nunca extrai, armazena ou reutiliza tokens OAuth.
+   * - Nunca realiza fallback silencioso para API paga quando o CLI está instalado e falha/desloga.
+   * - Nunca deixa o estado preso em `initializing` mesmo diante de erro inesperado.
    */
   async healthCheck(opts: { probeApiModels?: boolean } = {}): Promise<ClaudeProviderStatus> {
     const configuredMode = this.readConfiguredMode()
-    const binaryPath = this.locateBinary()
-    const envApiKeyRisk = this.deps.hasEnvAnthropicApiKey
-      ? this.deps.hasEnvAnthropicApiKey()
-      : Boolean(process.env.ANTHROPIC_API_KEY?.trim())
+    const env = this.readCurrentEnv()
 
-    let cliVersion: string | null = null
-    let helpFlags: ClaudeCliHelpFlags = {
-      addDir: false,
-      mcpConfig: false,
-      allowedTools: false,
-      disallowedTools: false,
-      streamJson: false,
-      jsonSchema: false,
-      bareMode: false,
-      maxBudgetUsd: false,
-      effortLevels: [],
-      modelAliases: [],
-    }
-    let cliAuth: ClaudeCliAuthDetails = {
-      loggedIn: false,
-      authMethod: null,
-      apiProvider: null,
-      email: null,
-      subscriptionType: null,
-      loginExpiresAt: null,
-      envApiKeyOverrideRisk: envApiKeyRisk,
-    }
-    let configuredServers: ClaudeMcpServerEntry[] = []
+    try {
+      const binaryPath = this.locateBinary()
+      const envApiKeyRisk = this.deps.hasEnvAnthropicApiKey
+        ? this.deps.hasEnvAnthropicApiKey()
+        : hasAnthropicApiKeyInEnv(env)
+      const diagnostics: ClaudeProbeDiagnostic[] = []
 
-    if (binaryPath) {
-      const [verRes, helpRes, authRes, mcpRes] = await Promise.all([
-        this.execCli(binaryPath, ['--version'], 8_000, { stripAnthropicApiKey: true }),
-        this.execCli(binaryPath, ['--help'], 8_000, { stripAnthropicApiKey: true }),
-        this.execCli(binaryPath, ['auth', 'status'], 8_000, { stripAnthropicApiKey: true }),
-        this.execCli(binaryPath, ['mcp', 'list'], 8_000, { stripAnthropicApiKey: true }),
-      ])
-      cliVersion = parseClaudeVersionOutput(`${verRes.stdout}\n${verRes.stderr}`)
-      helpFlags = parseClaudeCliCapabilities(`${helpRes.stdout}\n${helpRes.stderr}`)
-      this.lastHelpFlags = helpFlags
-      cliAuth = parseClaudeAuthStatusOutput(authRes.stdout, authRes.stderr, envApiKeyRisk)
-      configuredServers = mcpRes.code === 0 ? parseClaudeMcpListOutput(mcpRes.stdout) : []
-    }
+      diagnostics.push({
+        step: 'binary',
+        ok: Boolean(binaryPath),
+        code: binaryPath ? 0 : null,
+        timedOut: false,
+        durationMs: 0,
+        summary: binaryPath
+          ? 'Executável Claude Code CLI localizado.'
+          : 'Executável Claude Code CLI não encontrado nos diretórios padrão ou PATH.',
+      })
 
-    const secretSummary = this.secretStore.getPublicSummary()
-    let apiValidated = false
-    let apiUsageLimits: ClaudeUsageLimits | null = null
-    let apiError: string | null = null
-
-    const shouldProbeApi =
-      secretSummary.configured &&
-      (opts.probeApiModels !== false) &&
-      (configuredMode === 'anthropic_api' || (configuredMode === 'auto' && !cliAuth.loggedIn))
-
-    if (shouldProbeApi) {
-      const apiRes = await this.fetchApiModels()
-      apiValidated = apiRes.ok
-      apiUsageLimits = apiRes.usageLimits
-      apiError = apiRes.error
-      if (apiRes.ok) {
-        this.cachedApiModels = apiRes.models
+      let cliVersion: string | null = null
+      let helpFlags: ClaudeCliHelpFlags = {
+        addDir: false,
+        mcpConfig: false,
+        strictMcpConfig: false,
+        allowedTools: false,
+        disallowedTools: false,
+        streamJson: false,
+        jsonSchema: false,
+        bareMode: false,
+        maxBudgetUsd: false,
+        effortLevels: [],
+        modelAliases: [],
       }
-    }
-
-    // Resolve modalidade ativa sem jamais trocar silenciosamente para outro provedor
-    let activeModality: ClaudeActiveModality = 'none'
-    if (configuredMode === 'claude_cli') {
-      if (binaryPath && cliAuth.loggedIn) activeModality = 'claude_cli'
-    } else if (configuredMode === 'anthropic_api') {
-      if (secretSummary.configured && (apiValidated || opts.probeApiModels === false)) {
-        activeModality = 'anthropic_api'
+      let cliAuth: ClaudeCliAuthDetails = {
+        loggedIn: false,
+        authMethod: null,
+        apiProvider: null,
+        email: null,
+        subscriptionType: null,
+        planTier: null,
+        storedClaudeAiLogin: false,
+        loginExpiresAt: null,
+        envApiKeyOverrideRisk: envApiKeyRisk,
+        parseStatus: 'empty',
       }
-    } else {
-      // auto: prioriza sessão CLI local do próprio usuário para evitar cobrança inesperada de API
-      if (binaryPath && cliAuth.loggedIn) {
-        activeModality = 'claude_cli'
-      } else if (secretSummary.configured && (apiValidated || opts.probeApiModels === false)) {
-        activeModality = 'anthropic_api'
+      let configuredServers: ClaudeMcpServerEntry[] = []
+      let mcpProbeOk = false
+      let mcpProbeWarning: string | null = null
+      let cliProbeFatalError: string | null = null
+      this.lastHelpProbeOk = false
+
+      if (binaryPath) {
+        const probeCwd = resolveSafeProbeCwd(env)
+        const [verRes, helpRes, authRes, mcpRes] = await Promise.all([
+          this.execCli(binaryPath, ['--version'], CLI_PROBE_TIMEOUT_MS, {
+            stripAnthropicApiKey: true,
+            cwd: probeCwd,
+          }),
+          this.execCli(binaryPath, ['--help'], CLI_PROBE_TIMEOUT_MS, {
+            stripAnthropicApiKey: true,
+            cwd: probeCwd,
+          }),
+          this.execCli(binaryPath, ['auth', 'status'], CLI_PROBE_TIMEOUT_MS, {
+            stripAnthropicApiKey: true,
+            cwd: probeCwd,
+          }),
+          this.execCli(binaryPath, ['mcp', 'list'], CLI_MCP_PROBE_TIMEOUT_MS, {
+            stripAnthropicApiKey: true,
+            cwd: probeCwd,
+          }),
+        ])
+
+        // 1. Versão CLI
+        cliVersion = parseClaudeVersionOutput(`${verRes.stdout}\n${verRes.stderr}`)
+        const verOk = Boolean(cliVersion) && !verRes.timedOut && (verRes.code === 0 || verRes.code === null)
+        diagnostics.push({
+          step: 'version',
+          ok: verOk,
+          code: verRes.code,
+          timedOut: Boolean(verRes.timedOut),
+          durationMs: verRes.elapsedMs ?? null,
+          summary: verOk
+            ? `Versão detectada: ${cliVersion}.`
+            : verRes.timedOut
+              ? `Tempo limite excedido ao consultar versão do CLI (${Math.round(CLI_PROBE_TIMEOUT_MS / 1000)}s).`
+              : sanitizeClaudeDiagnosticText(
+                  verRes.errorMessage || verRes.stderr || `Falha ao obter versão (código ${String(verRes.code)}).`,
+                ),
+        })
+
+        // 2. Flags e capacidades (`--help`) — falha parcial NÃO invalida provedor
+        const helpText = `${helpRes.stdout}\n${helpRes.stderr}`
+        const helpOk = !helpRes.timedOut && helpRes.code === 0 && helpText.trim().length > 0
+        this.lastHelpProbeOk = helpOk
+        helpFlags = helpOk ? parseClaudeCliCapabilities(helpText) : helpFlags
+        this.lastHelpFlags = helpOk ? helpFlags : null
+        diagnostics.push({
+          step: 'help',
+          ok: helpOk,
+          code: helpRes.code,
+          timedOut: Boolean(helpRes.timedOut),
+          durationMs: helpRes.elapsedMs ?? null,
+          summary: helpOk
+            ? `Flags detectadas (${helpFlags.effortLevels.length} níveis de esforço, ${helpFlags.modelAliases.length} aliases no help).`
+            : helpRes.timedOut
+              ? 'Tempo limite excedido ao ler `claude --help` (verificação de autenticação preservada).'
+              : 'Não foi possível ler `claude --help` (capacidades parciais).',
+        })
+
+        // 3. Autenticação (`claude auth status`)
+        cliAuth = parseClaudeAuthStatusOutput(authRes.stdout, authRes.stderr, envApiKeyRisk, authRes.code)
+        const authCommandFailed =
+          Boolean(authRes.timedOut) ||
+          (authRes.code !== 0 && cliAuth.parseStatus !== 'json' && cliAuth.parseStatus !== 'text_fallback') ||
+          cliAuth.parseStatus === 'invalid_json' ||
+          cliAuth.parseStatus === 'process_error' ||
+          (cliAuth.parseStatus === 'empty' && authRes.code !== 0)
+
+        if (authRes.timedOut) {
+          cliProbeFatalError = `Tempo limite excedido ao executar \`claude auth status\` (${Math.round(CLI_PROBE_TIMEOUT_MS / 1000)}s). Verifique se o executável responde normalmente.`
+        } else if (cliAuth.parseStatus === 'invalid_json') {
+          cliProbeFatalError =
+            'Resposta inválida de `claude auth status` (não foi possível interpretar o JSON retornado pelo CLI).'
+        } else if (authCommandFailed) {
+          const detail = sanitizeClaudeDiagnosticText(
+            authRes.errorMessage || authRes.stderr || authRes.stdout || `código ${String(authRes.code)}`,
+            180,
+          )
+          cliProbeFatalError = `Falha ao verificar autenticação no Claude Code CLI (${detail}).`
+        } else if (verRes.timedOut && !cliAuth.loggedIn) {
+          cliProbeFatalError = `Tempo limite excedido ao executar o Claude Code CLI (${Math.round(CLI_PROBE_TIMEOUT_MS / 1000)}s).`
+        }
+
+        diagnostics.push({
+          step: 'auth_status',
+          ok: !authCommandFailed,
+          code: authRes.code,
+          timedOut: Boolean(authRes.timedOut),
+          durationMs: authRes.elapsedMs ?? null,
+          summary: authCommandFailed
+            ? cliProbeFatalError || 'Falha na consulta de autenticação CLI.'
+            : cliAuth.loggedIn
+              ? `Autenticação CLI válida (${cliAuth.authMethod ?? 'cli'}${cliAuth.subscriptionType ? ` · ${cliAuth.subscriptionType}` : ''}${cliAuth.apiProvider ? ` · ${cliAuth.apiProvider}` : ''}).`
+              : 'CLI operacional, porém sem sessão autenticada.',
+        })
+
+        // 4. Servidores MCP (`claude mcp list`) — falha parcial/timeout NUNCA invalida o provedor
+        if (!mcpRes.timedOut && mcpRes.code === 0) {
+          configuredServers = parseClaudeMcpListOutput(mcpRes.stdout)
+          mcpProbeOk = true
+          mcpProbeWarning = null
+        } else {
+          configuredServers = []
+          mcpProbeOk = false
+          mcpProbeWarning = mcpRes.timedOut
+            ? 'Tempo limite excedido ao consultar `claude mcp list` (provedor e autenticação preservados).'
+            : `Não foi possível listar servidores MCP (código ${String(mcpRes.code)}; provedor preservado).`
+        }
+        diagnostics.push({
+          step: 'mcp_list',
+          ok: mcpProbeOk,
+          code: mcpRes.code,
+          timedOut: Boolean(mcpRes.timedOut),
+          durationMs: mcpRes.elapsedMs ?? null,
+          summary: mcpProbeOk
+            ? `${configuredServers.length} servidor(es) MCP detectado(s).`
+            : mcpProbeWarning || 'Falha parcial ao listar servidores MCP.',
+        })
       }
-    }
 
-    const connected = activeModality !== 'none'
-    const authenticated = connected
-    let authState: ClaudeProviderStatus['authState'] = 'not_authenticated'
-    let message = ''
+      const secretSummary = this.secretStore.getPublicSummary()
+      const externalProviders = detectExternalClaudeProviders(env, cliAuth.apiProvider)
+      let apiValidated = false
+      let apiUsageLimits: ClaudeUsageLimits | null = null
+      let apiError: string | null = null
 
-    if (connected) {
-      authState = 'connected'
-      if (activeModality === 'claude_cli') {
-        message = `Claude Code CLI conectado${cliAuth.email ? ` (${cliAuth.email})` : ''}${cliAuth.subscriptionType ? ` · ${cliAuth.subscriptionType}` : ''}.`
+      // Política estrita contra fallback silencioso para API paga:
+      // - `claude_cli`: nunca consulta nem ativa `anthropic_api`.
+      // - `auto`: se o CLI está instalado e NÃO autenticado (ou falhou na sondagem), BLOQUEIA fallback
+      //   silencioso para `anthropic_api` mesmo que exista API Key salva. A API só é usada em `auto`
+      //   quando NÃO existe CLI instalado e o usuário salvou explicitamente sua API Key.
+      // - `anthropic_api`: escolha explícita do usuário pela API oficial.
+      const paidApiFallbackBlocked =
+        configuredMode === 'auto' &&
+        Boolean(binaryPath) &&
+        !cliAuth.loggedIn &&
+        (secretSummary.configured || envApiKeyRisk)
+
+      const shouldProbeApi =
+        secretSummary.configured &&
+        opts.probeApiModels !== false &&
+        (configuredMode === 'anthropic_api' || (configuredMode === 'auto' && !binaryPath))
+
+      if (shouldProbeApi) {
+        const apiRes = await this.fetchApiModels()
+        apiValidated = apiRes.ok
+        apiUsageLimits = apiRes.usageLimits
+        apiError = apiRes.error
+        if (apiRes.ok) {
+          this.cachedApiModels = apiRes.models
+        }
+        diagnostics.push({
+          step: 'api_models',
+          ok: apiRes.ok,
+          code: apiRes.httpStatus ?? null,
+          timedOut: Boolean(apiRes.error && /abort|timeout|tempo limite/i.test(apiRes.error)),
+          durationMs: null,
+          summary: apiRes.ok
+            ? `${apiRes.models.length} modelo(s) carregado(s) via GET /v1/models.`
+            : sanitizeClaudeDiagnosticText(apiRes.error || 'Falha ao consultar API da Anthropic.'),
+        })
+      }
+
+      // Resolve modalidade ativa sem jamais fazer fallback silencioso para API paga nem trocar de provedor
+      let activeModality: ClaudeActiveModality = 'none'
+      if (configuredMode === 'claude_cli') {
+        if (binaryPath && cliAuth.loggedIn && !cliProbeFatalError) {
+          activeModality = 'claude_cli'
+        }
+      } else if (configuredMode === 'anthropic_api') {
+        if (secretSummary.configured && (apiValidated || opts.probeApiModels === false)) {
+          activeModality = 'anthropic_api'
+        }
       } else {
-        message = `Anthropic API oficial conectada (${secretSummary.maskedHint ?? 'API Key salva'}).`
+        // auto
+        if (binaryPath && cliAuth.loggedIn && !cliProbeFatalError) {
+          activeModality = 'claude_cli'
+        } else if (!binaryPath && secretSummary.configured && (apiValidated || opts.probeApiModels === false)) {
+          activeModality = 'anthropic_api'
+        }
       }
-    } else if (configuredMode === 'anthropic_api') {
-      if (!secretSummary.configured) {
-        authState = 'not_authenticated'
-        message = 'Configure sua Anthropic API Key oficial nas Configurações do Atlas.'
-      } else if (apiError) {
+
+      const connected = activeModality !== 'none'
+      const authenticated = connected
+      let authState: ClaudeProviderStatus['authState'] = 'not_authenticated'
+      let message = ''
+      let diagnosticError: string | null = null
+
+      const planLabel = formatSubscriptionLabel(cliAuth.subscriptionType, cliAuth.planTier)
+
+      if (connected) {
+        authState = 'connected'
+        if (activeModality === 'claude_cli') {
+          const details = [
+            planLabel,
+            cliAuth.authMethod,
+            cliAuth.apiProvider,
+          ].filter(Boolean)
+          message = `Claude Code CLI conectado${details.length > 0 ? ` · ${details.join(' · ')}` : ''}.`
+        } else {
+          message = `Anthropic API oficial conectada (${secretSummary.maskedHint ?? 'API Key salva'}).`
+        }
+      } else if (configuredMode === 'anthropic_api') {
+        if (!secretSummary.configured) {
+          authState = 'not_authenticated'
+          message = 'Configure sua Anthropic API Key oficial nas Configurações do Atlas.'
+        } else if (apiError) {
+          authState = 'error'
+          diagnosticError = sanitizeClaudeDiagnosticText(apiError)
+          message = diagnosticError
+        } else {
+          authState = 'not_authenticated'
+          message = 'API Key da Anthropic não validada.'
+        }
+      } else if (cliProbeFatalError) {
         authState = 'error'
-        message = apiError
+        diagnosticError = sanitizeClaudeDiagnosticText(cliProbeFatalError)
+        message = paidApiFallbackBlocked
+          ? `${diagnosticError} Fallback silencioso para Anthropic API paga foi bloqueado.`
+          : diagnosticError
+      } else if (!binaryPath && !secretSummary.configured) {
+        authState = 'not_found'
+        message =
+          'Claude Code CLI não encontrado e nenhuma Anthropic API Key configurada. Instale o Claude Code ou informe sua API Key oficial.'
+      } else if (apiError && !binaryPath) {
+        authState = 'error'
+        diagnosticError = sanitizeClaudeDiagnosticText(apiError)
+        message = diagnosticError
       } else {
         authState = 'not_authenticated'
-        message = 'API Key da Anthropic não validada.'
+        if (paidApiFallbackBlocked) {
+          message =
+            'Claude Code CLI encontrado, mas sem login ativo. O fallback silencioso para a Anthropic API paga foi bloqueado; faça login no CLI ou selecione explicitamente a modalidade "Anthropic API Key oficial".'
+        } else if (binaryPath) {
+          message =
+            'Claude Code CLI encontrado, mas ainda sem login. Clique em "Entrar via Claude Code" ou selecione explicitamente "Anthropic API Key oficial".'
+        } else {
+          message = 'Autenticação do Claude pendente.'
+        }
       }
-    } else if (!binaryPath && !secretSummary.configured) {
-      authState = 'not_found'
-      message =
-        'Claude Code CLI não encontrado e nenhuma Anthropic API Key configurada. Instale o Claude Code ou informe sua API Key oficial.'
-    } else if (apiError && !cliAuth.loggedIn) {
-      authState = 'error'
-      message = apiError
-    } else {
-      authState = 'not_authenticated'
-      message = binaryPath
-        ? 'Claude Code CLI encontrado, mas ainda sem login. Clique em "Entrar via Claude Code" ou configure uma Anthropic API Key oficial.'
-        : 'Autenticação do Claude pendente.'
+
+      const bundlePath = (this.deps.resolveAtlasMcpBundlePath ?? defaultResolveAtlasMcpBundlePath)()
+      const capabilities = resolveAgentCapabilities({
+        provider: 'claude',
+        modalities: null,
+        cli: { addDir: helpFlags.addDir, imageFlag: false },
+        claudeModality: activeModality === 'none' && binaryPath ? 'claude_cli' : activeModality,
+      })
+
+      // Nunca inventa níveis de esforço: usa apenas níveis efetivamente reportados pelo `--help` ou API oficial validada
+      const reasoningEfforts: AgentReasoningEffort[] =
+        activeModality === 'anthropic_api'
+          ? DEFAULT_API_REASONING_EFFORTS
+          : helpFlags.effortLevels.length > 0
+            ? helpFlags.effortLevels
+            : []
+
+      const usageLimits: ClaudeUsageLimits =
+        apiUsageLimits ??
+        (cliAuth.loggedIn
+          ? {
+              reported: Boolean(cliAuth.subscriptionType || cliAuth.planTier),
+              subscriptionType: cliAuth.subscriptionType ?? cliAuth.planTier,
+              rateLimitTier: cliAuth.planTier,
+              requestsRemaining: null,
+              tokensRemaining: null,
+              resetAt: cliAuth.loginExpiresAt,
+              note:
+                planLabel
+                  ? `Assinatura informada pelo Claude Code CLI: ${planLabel}${cliAuth.apiProvider ? ` (${cliAuth.apiProvider})` : ''}. O CLI não expõe saldo numérico restante via \`auth status\`.`
+                  : 'O Claude Code CLI não expõe cotas numéricas restantes via `auth status`.',
+            }
+          : {
+              reported: false,
+              subscriptionType: null,
+              rateLimitTier: null,
+              requestsRemaining: null,
+              tokensRemaining: null,
+              resetAt: null,
+              note: 'Limites de uso não informados antes da autenticação.',
+            })
+
+      const modalityCategory: ClaudeModalityCategory =
+        activeModality === 'anthropic_api'
+          ? 'embedded_api_or_sdk'
+          : activeModality === 'claude_cli'
+            ? externalProviders.detectedProvider
+              ? 'external_cloud_provider'
+              : 'local_user_cli'
+            : 'none'
+
+      const authorization: ClaudeAuthorizationState = {
+        authenticationValid: authenticated,
+        // Verificação local/rotineira NUNCA autoriza nem dispara inferências automaticamente
+        atlasExecutionAuthorized: false,
+        requiresExplicitUserAuthorization: true,
+        modalityCategory,
+        paidApiFallbackBlocked,
+        summary:
+          activeModality === 'claude_cli'
+            ? externalProviders.detectedProvider
+              ? `Autenticação local válida via provedor externo (${externalProviders.detectedProvider}). Execuções de inferência pelo Atlas exigem ação e autorização explícita do usuário.`
+              : `Autenticação local válida no Claude Code CLI (${planLabel ?? 'conta pessoal'} · ${cliAuth.authMethod ?? 'cli'}). Uso restrito ao CLI local do usuário; execuções pelo Atlas exigem autorização explícita (nenhum token OAuth é extraído ou reutilizado).`
+            : activeModality === 'anthropic_api'
+              ? 'API Key oficial da Anthropic validada (somente leitura em /v1/models). Execuções pagas de inferência exigem ação e autorização explícita de orçamento.'
+              : paidApiFallbackBlocked
+                ? 'Fallback silencioso para Anthropic API paga bloqueado. Autentique o Claude Code CLI ou selecione a modalidade API explicitamente.'
+                : 'Sem autenticação ativa para o Claude. Nenhuma execução externa foi iniciada.',
+      }
+
+      this.status = {
+        connected,
+        authenticated,
+        authState,
+        activeModality,
+        configuredMode,
+        cliInstalled: Boolean(binaryPath),
+        cliPath: binaryPath,
+        cliVersion,
+        cliAuth,
+        apiConfigured: secretSummary.configured,
+        apiValidated,
+        apiKeyStorageMode: secretSummary.mode,
+        apiKeyMaskedHint: secretSummary.maskedHint,
+        agentSdk: { ...CLAUDE_AGENT_SDK_COMPLIANCE },
+        complianceMatrix: {
+          localUserCli: { ...CLAUDE_MODALITY_COMPLIANCE_MATRIX.localUserCli },
+          embeddedApiOrSdk: { ...CLAUDE_MODALITY_COMPLIANCE_MATRIX.embeddedApiOrSdk },
+          externalCloudProviders: {
+            ...CLAUDE_MODALITY_COMPLIANCE_MATRIX.externalCloudProviders,
+            supported: [...CLAUDE_MODALITY_COMPLIANCE_MATRIX.externalCloudProviders.supported],
+          },
+        },
+        externalProviders,
+        authorization,
+        capabilities,
+        mcp: {
+          supportsMcpConfig: helpFlags.mcpConfig,
+          supportsStrictMcpConfig: helpFlags.strictMcpConfig,
+          supportsAllowedTools: helpFlags.allowedTools,
+          supportsDisallowedTools: helpFlags.disallowedTools,
+          supportsStreamJson: helpFlags.streamJson,
+          supportsJsonSchema: helpFlags.jsonSchema,
+          supportsBareMode: helpFlags.bareMode,
+          supportsMaxBudgetUsd: helpFlags.maxBudgetUsd,
+          supportsAddDir: helpFlags.addDir,
+          atlasMcpBundleReady: Boolean(bundlePath),
+          atlasMcpBundlePath: bundlePath,
+          configuredServers,
+          mcpProbeOk,
+          mcpProbeWarning,
+        },
+        reasoningEfforts,
+        usageLimits,
+        diagnostics,
+        diagnosticError,
+        observedModelResolutions: { ...this.observedModelResolutions },
+        message,
+        lastCheckedAt: new Date().toISOString(),
+      }
+
+      logger.info('claude.health_check.done', {
+        authState: this.status.authState,
+        activeModality: this.status.activeModality,
+        configuredMode: this.status.configuredMode,
+        cliInstalled: this.status.cliInstalled,
+        cliVersion: this.status.cliVersion,
+        authMethod: this.status.cliAuth.authMethod,
+        apiProvider: this.status.cliAuth.apiProvider,
+        subscriptionType: this.status.cliAuth.subscriptionType,
+        planTier: this.status.cliAuth.planTier,
+        mcpServersCount: this.status.mcp.configuredServers.length,
+        mcpProbeOk: this.status.mcp.mcpProbeOk,
+        paidApiFallbackBlocked,
+        ...(diagnosticError ? { diagnosticError } : {}),
+      })
+
+      this.emitStatus()
+      return this.status
+    } catch (err) {
+      const safeErr = sanitizeClaudeDiagnosticText(
+        err instanceof Error ? err.message : String(err),
+        240,
+      )
+      logger.error('claude.health_check.unexpected_error', { error: safeErr })
+      const base = createEmptyClaudeStatus(configuredMode)
+      this.status = {
+        ...base,
+        authState: 'error',
+        diagnosticError: safeErr || 'Erro interno inesperado ao verificar o provedor Claude.',
+        message: `Erro ao verificar o provedor Claude: ${safeErr || 'falha interna inesperada.'}`,
+        authorization: {
+          ...base.authorization,
+          summary: 'Verificação interrompida por erro interno. Nenhuma inferência foi iniciada.',
+        },
+        lastCheckedAt: new Date().toISOString(),
+      }
+      this.emitStatus()
+      return this.status
     }
-
-    const bundlePath = (this.deps.resolveAtlasMcpBundlePath ?? defaultResolveAtlasMcpBundlePath)()
-    const capabilities = resolveAgentCapabilities({
-      provider: 'claude',
-      modalities: null,
-      cli: { addDir: helpFlags.addDir, imageFlag: false },
-      claudeModality: activeModality === 'none' && binaryPath ? 'claude_cli' : activeModality,
-    })
-
-    const reasoningEfforts =
-      activeModality === 'anthropic_api'
-        ? DEFAULT_API_REASONING_EFFORTS
-        : helpFlags.effortLevels.length > 0
-          ? helpFlags.effortLevels
-          : DEFAULT_API_REASONING_EFFORTS
-
-    const usageLimits: ClaudeUsageLimits =
-      apiUsageLimits ??
-      (cliAuth.loggedIn
-        ? {
-            reported: Boolean(cliAuth.subscriptionType),
-            subscriptionType: cliAuth.subscriptionType,
-            rateLimitTier: null,
-            requestsRemaining: null,
-            tokensRemaining: null,
-            resetAt: cliAuth.loginExpiresAt,
-            note: cliAuth.subscriptionType
-              ? `Assinatura informada pelo Claude Code CLI: ${cliAuth.subscriptionType}.`
-              : 'O Claude Code CLI não expõe cotas numéricas restantes via `auth status`.',
-          }
-        : {
-            reported: false,
-            subscriptionType: null,
-            rateLimitTier: null,
-            requestsRemaining: null,
-            tokensRemaining: null,
-            resetAt: null,
-            note: 'Limites de uso não informados antes da autenticação.',
-          })
-
-    this.status = {
-      connected,
-      authenticated,
-      authState,
-      activeModality,
-      configuredMode,
-      cliInstalled: Boolean(binaryPath),
-      cliPath: binaryPath,
-      cliVersion,
-      cliAuth,
-      apiConfigured: secretSummary.configured,
-      apiValidated,
-      apiKeyStorageMode: secretSummary.mode,
-      apiKeyMaskedHint: secretSummary.maskedHint,
-      agentSdk: { ...CLAUDE_AGENT_SDK_COMPLIANCE },
-      capabilities,
-      mcp: {
-        supportsMcpConfig: helpFlags.mcpConfig,
-        supportsAllowedTools: helpFlags.allowedTools,
-        supportsDisallowedTools: helpFlags.disallowedTools,
-        supportsStreamJson: helpFlags.streamJson,
-        supportsJsonSchema: helpFlags.jsonSchema,
-        supportsBareMode: helpFlags.bareMode,
-        supportsMaxBudgetUsd: helpFlags.maxBudgetUsd,
-        supportsAddDir: helpFlags.addDir,
-        atlasMcpBundleReady: Boolean(bundlePath),
-        atlasMcpBundlePath: bundlePath,
-        configuredServers,
-      },
-      reasoningEfforts,
-      usageLimits,
-      message,
-      lastCheckedAt: new Date().toISOString(),
-    }
-
-    this.emitStatus()
-    return this.status
   }
 
   /**
@@ -611,7 +1234,27 @@ export class ClaudeService {
         }
       }
 
-      const json = await response.json()
+      let json: unknown
+      try {
+        json = await response.json()
+      } catch {
+        return {
+          ok: false,
+          models: [],
+          usageLimits: {
+            reported: false,
+            subscriptionType: null,
+            rateLimitTier: null,
+            requestsRemaining: null,
+            tokensRemaining: null,
+            resetAt: null,
+            note: 'Resposta JSON inválida da Anthropic API.',
+          },
+          error: 'A API da Anthropic retornou um corpo JSON inválido ao listar modelos.',
+          httpStatus: response.status,
+        }
+      }
+
       const parsed = parseAnthropicApiModelsResponse(json, response.headers)
       return {
         ok: true,
@@ -621,7 +1264,10 @@ export class ClaudeService {
         httpStatus: response.status,
       }
     } catch (err) {
-      const safeMsg = err instanceof Error ? err.message.replace(/sk-ant-[^\s'"]+/gi, '[REDACTED]') : 'Erro de rede'
+      const safeMsg = sanitizeClaudeDiagnosticText(
+        err instanceof Error ? err.message : 'Erro de rede',
+        200,
+      )
       logger.warn('claude.api.models_probe_failed', { error: safeMsg })
       return {
         ok: false,
@@ -668,19 +1314,43 @@ export class ClaudeService {
     this.status = {
       ...this.status,
       authState: 'authenticating',
+      diagnosticError: null,
       message: 'Aguardando conclusão do login oficial no navegador pelo Claude Code...',
       lastCheckedAt: new Date().toISOString(),
     }
     this.emitStatus()
 
     let capturedUrl: string | null = null
-    const child = this.deps.spawnLogin
-      ? this.deps.spawnLogin(binaryPath)
-      : spawn(binaryPath, ['auth', 'login'], {
-          env: this.buildCleanCliEnv(true),
+    let child: ChildProcess
+    try {
+      if (this.deps.spawnLogin) {
+        child = this.deps.spawnLogin(binaryPath)
+      } else {
+        const normalized = normalizeSilentCommand(binaryPath, ['auth', 'login'])
+        const env = this.readCurrentEnv()
+        child = spawn(normalized.command, normalized.args, {
+          cwd: resolveSafeProbeCwd(env),
+          env: buildCleanClaudeCliEnv(env, { stripAnthropicApiKey: true, binaryPath }),
           windowsHide: true,
+          shell: false,
           stdio: ['ignore', 'pipe', 'pipe'],
         })
+      }
+    } catch (err) {
+      const safeErr = sanitizeClaudeDiagnosticText(err instanceof Error ? err.message : String(err))
+      this.status = {
+        ...this.status,
+        authState: 'error',
+        diagnosticError: safeErr,
+        message: `Não foi possível iniciar \`claude auth login\`: ${safeErr}`,
+        lastCheckedAt: new Date().toISOString(),
+      }
+      this.emitStatus()
+      return {
+        started: false,
+        message: this.status.message,
+      }
+    }
 
     this.loginProcess = child
 
@@ -693,6 +1363,21 @@ export class ClaudeService {
     }
     child.stdout?.on('data', scanUrl)
     child.stderr?.on('data', scanUrl)
+    child.on('error', (err) => {
+      if (this.loginProcess === child) {
+        this.clearLoginTimers()
+        this.loginProcess = null
+        const safeErr = sanitizeClaudeDiagnosticText(err.message)
+        this.status = {
+          ...this.status,
+          authState: 'error',
+          diagnosticError: safeErr,
+          message: `Erro ao executar \`claude auth login\`: ${safeErr}`,
+          lastCheckedAt: new Date().toISOString(),
+        }
+        this.emitStatus()
+      }
+    })
     child.once('exit', () => {
       if (this.loginProcess === child) {
         this.clearLoginTimers()
@@ -709,7 +1394,7 @@ export class ClaudeService {
         const res = await this.execCli(binaryPath, ['auth', 'status'], 6_000, {
           stripAnthropicApiKey: true,
         })
-        const parsed = parseClaudeAuthStatusOutput(res.stdout, res.stderr, false)
+        const parsed = parseClaudeAuthStatusOutput(res.stdout, res.stderr, false, res.code)
         if (parsed.loggedIn) {
           this.loginCancel()
           await this.healthCheck({ probeApiModels: false })
@@ -776,11 +1461,14 @@ export class ClaudeService {
   async setIntegrationMode(mode: ClaudeIntegrationMode): Promise<ClaudeProviderStatus> {
     const normalized = normalizeClaudeIntegrationMode(mode)
     settingsRepository.update({ claudeIntegrationMode: normalized })
-    return this.healthCheck({ probeApiModels: normalized !== 'claude_cli' })
+    return this.healthCheck({ probeApiModels: normalized === 'anthropic_api' })
   }
 
   getCliAliasModels(): AgentModelInfo[] {
-    return buildClaudeCliAliasCatalog(this.lastHelpFlags?.modelAliases ?? [])
+    return buildClaudeCliAliasCatalog(
+      this.lastHelpFlags?.modelAliases ?? [],
+      this.observedModelResolutions,
+    )
   }
 
   private clearLoginTimers(): void {
@@ -792,6 +1480,10 @@ export class ClaudeService {
       clearTimeout(this.loginTimeout)
       this.loginTimeout = null
     }
+  }
+
+  private readCurrentEnv(): NodeJS.ProcessEnv {
+    return this.deps.getEnv ? this.deps.getEnv() : process.env
   }
 
   private readConfiguredMode(): ClaudeIntegrationMode {
@@ -812,31 +1504,28 @@ export class ClaudeService {
 
   private locateBinary(): string | null {
     if (this.deps.locateBinary) return this.deps.locateBinary()
-    return defaultLocateClaudeBinary(this.readConfiguredBinaryPath())
-  }
-
-  private buildCleanCliEnv(stripAnthropicApiKey: boolean): NodeJS.ProcessEnv {
-    const env: NodeJS.ProcessEnv = { ...process.env }
-    if (stripAnthropicApiKey) {
-      delete env.ANTHROPIC_API_KEY
-    }
-    return env
+    return defaultLocateClaudeBinary(this.readConfiguredBinaryPath(), this.readCurrentEnv())
   }
 
   private async execCli(
     binaryPath: string,
     args: string[],
     timeoutMs: number,
-    opts?: { stripAnthropicApiKey?: boolean },
-  ): Promise<CliResult> {
+    opts?: { stripAnthropicApiKey?: boolean; cwd?: string },
+  ): Promise<ClaudeCliProbeResult> {
     if (this.deps.runCli) {
       return this.deps.runCli(binaryPath, args, timeoutMs, opts)
     }
+    const env = this.readCurrentEnv()
     try {
       const res = await silentProcessManager.runManaged({
         command: binaryPath,
         args,
-        env: this.buildCleanCliEnv(Boolean(opts?.stripAnthropicApiKey)),
+        cwd: opts?.cwd ?? resolveSafeProbeCwd(env),
+        env: buildCleanClaudeCliEnv(env, {
+          stripAnthropicApiKey: Boolean(opts?.stripAnthropicApiKey),
+          binaryPath,
+        }),
         timeoutMs,
         category: 'claude',
         label: `Claude CLI (${args[0] ?? 'probe'})`,
@@ -847,12 +1536,17 @@ export class ClaudeService {
         code: res.code,
         stdout: res.stdout,
         stderr: res.stderr,
+        timedOut: res.timedOut,
+        elapsedMs: res.elapsedMs,
+        errorMessage: res.error?.message ?? null,
       }
     } catch (err) {
       return {
         code: 1,
         stdout: '',
         stderr: err instanceof Error ? err.message : String(err),
+        timedOut: false,
+        errorMessage: err instanceof Error ? err.message : String(err),
       }
     }
   }

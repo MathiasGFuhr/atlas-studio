@@ -191,10 +191,19 @@ async function runBootAtlasApp(): Promise<BootAtlasResult> {
   void claudeService
     .healthCheck({ probeApiModels: false })
     .then((status) => {
-      console.log('[atlas] claude status:', status.authState, '-', status.message)
+      console.log(
+        '[atlas] claude status:',
+        status.authState,
+        `(${status.activeModality}, v${status.cliVersion ?? '-'})`,
+      )
       void agentModelCatalog.refresh('claude').catch(() => undefined)
     })
-    .catch(() => undefined)
+    .catch((err) => {
+      console.error(
+        '[atlas] claude boot healthCheck failed:',
+        err instanceof Error ? err.message : String(err),
+      )
+    })
 
   return {
     workspaceRoot,

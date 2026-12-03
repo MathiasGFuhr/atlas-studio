@@ -1,9 +1,12 @@
 import type {
+  AgentModelAvailability,
+  AgentModelDiscoveryStatus,
   AgentModelSnapshot,
   AgentModelsBundle,
   AgentProviderId,
 } from '../../../shared/agents/types'
-import { isConfiguredModelMissing } from '../../../shared/agents/resolveRunConfig'
+import { sanitizeClaudeDiagnosticText } from '../../../shared/agents/claude'
+import { resolveConfiguredModelAvailability } from '../../../shared/agents/resolveRunConfig'
 import { logger } from '../logging/logger'
 import type { AgentModelProvider } from './AgentModelProvider'
 import { AgentModelCache } from './AgentModelCache'
@@ -19,6 +22,9 @@ function emptySnapshot(provider: AgentProviderId, error: string | null = null): 
     reasoningEfforts: [],
     supportsReasoningEffort: false,
     configuredModelMissing: false,
+    configuredModelStatus: 'unknown',
+    configuredModelCanonicalId: null,
+    discoveryStatus: 'failed',
     officialFallback: null,
     officialFallbackMessage: null,
     error,
@@ -26,6 +32,10 @@ function emptySnapshot(provider: AgentProviderId, error: string | null = null): 
     discoveredAt: new Date().toISOString(),
     fromCache: false,
   }
+}
+
+function isExhaustiveModelSource(source: AgentModelSnapshot['source']): boolean {
+  return source === 'api' || source === 'app-server' || source === 'cli'
 }
 
 export class AgentModelCatalog {
@@ -57,7 +67,10 @@ export class AgentModelCatalog {
     const version = await this.safeVersion(provider)
     const auth = await this.safeAuth(provider)
     const cached = this.cache.read(provider)
-    if (this.cache.isFresh(cached, version, auth) && cached) {
+    const cachedFailed =
+      cached?.snapshot.discoveryStatus === 'failed' ||
+      (cached?.snapshot.source === 'none' && (cached?.snapshot.models.length ?? 0) === 0)
+    if (!cachedFailed && this.cache.isFresh(cached, version, auth) && cached) {
       return { ...cached.snapshot, fromCache: true }
     }
     return this.discover(provider)
@@ -117,7 +130,15 @@ export class AgentModelCatalog {
       ? effortsForModel(next.models, next.currentModel)
       : next.reasoningEfforts
     next.supportsReasoningEffort = next.reasoningEfforts.length > 0
-    next.configuredModelMissing = isConfiguredModelMissing(next.currentModel, next.models)
+    const availability = resolveConfiguredModelAvailability({
+      currentModel: next.currentModel,
+      models: next.models,
+      discoveryStatus: next.discoveryStatus ?? (next.models.length > 0 ? 'complete' : 'failed'),
+      isExhaustiveCatalog: isExhaustiveModelSource(next.source),
+    })
+    next.configuredModelStatus = availability.status
+    next.configuredModelCanonicalId = availability.canonicalId
+    next.configuredModelMissing = availability.missing
     this.persist(next, await this.safeVersion(provider), await this.safeAuth(provider))
     this.emit()
     return next
@@ -136,14 +157,32 @@ export class AgentModelCatalog {
   private async discoverOnce(provider: AgentProviderId): Promise<AgentModelSnapshot> {
     const impl = this.providers[provider]
     if (!impl) return emptySnapshot(provider, 'Provedor não registrado.')
-    const version = await this.safeVersion(provider)
-    const auth = await this.safeAuth(provider)
     try {
       const listed = await impl.listModels()
+      // Lê versão e fingerprint APÓS `listModels()`, pois o provedor pode ter concluído o healthCheck lá
+      const version = await this.safeVersion(provider)
+      const auth = await this.safeAuth(provider)
       const currentModel = await impl.getCurrentModel()
       const currentEffort = await impl.getCurrentReasoningEffort()
       const modelEfforts = effortsForModel(listed.models, currentModel)
       const providerEfforts = modelEfforts.length > 0 ? modelEfforts : await impl.listReasoningEfforts(currentModel)
+
+      const discoveryStatus: AgentModelDiscoveryStatus =
+        listed.discoveryStatus ?? (listed.models.length > 0 ? 'complete' : 'failed')
+      const availability = resolveConfiguredModelAvailability({
+        currentModel,
+        models: listed.models,
+        discoveryStatus,
+        isExhaustiveCatalog: isExhaustiveModelSource(listed.source),
+      })
+      const configuredModelStatus: AgentModelAvailability =
+        listed.configuredModelStatus ?? availability.status
+      const configuredModelCanonicalId =
+        listed.configuredModelCanonicalId !== undefined
+          ? listed.configuredModelCanonicalId
+          : availability.canonicalId
+      const configuredModelMissing = configuredModelStatus === 'unavailable'
+
       const snapshot: AgentModelSnapshot = {
         provider,
         version,
@@ -152,10 +191,16 @@ export class AgentModelCatalog {
         currentReasoningEffort: currentEffort,
         reasoningEfforts: providerEfforts,
         supportsReasoningEffort: providerEfforts.length > 0,
-        configuredModelMissing: isConfiguredModelMissing(currentModel, listed.models),
+        configuredModelMissing,
+        configuredModelStatus,
+        configuredModelCanonicalId,
+        discoveryStatus,
         officialFallback: listed.officialFallback ?? null,
         officialFallbackMessage: listed.officialFallbackMessage ?? null,
-        error: listed.models.length === 0 ? listed.error || 'Não foi possível carregar os modelos.' : null,
+        error:
+          listed.models.length === 0
+            ? listed.error || 'Não foi possível carregar os modelos.'
+            : listed.error ?? null,
         source: listed.source,
         discoveredAt: new Date().toISOString(),
         fromCache: false,
@@ -163,16 +208,24 @@ export class AgentModelCatalog {
       this.persist(snapshot, version, auth)
       return snapshot
     } catch (error) {
-      const message = 'Não foi possível carregar os modelos.'
+      const version = await this.safeVersion(provider)
+      const rawError = error instanceof Error ? error.message : String(error)
+      const safeError = sanitizeClaudeDiagnosticText(rawError, 200)
+      const message = safeError
+        ? `Falha ao descobrir modelos: ${safeError}`
+        : 'Não foi possível carregar os modelos.'
       logger.error('agents.discovery.failed', {
         provider,
-        error: error instanceof Error ? error.message : String(error),
+        error: safeError || 'unknown_error',
       })
       const fallback = emptySnapshot(provider, message)
       fallback.version = version
       fallback.currentModel = await impl.getCurrentModel().catch(() => null)
       fallback.currentReasoningEffort = await impl.getCurrentReasoningEffort().catch(() => null)
-      fallback.configuredModelMissing = isConfiguredModelMissing(fallback.currentModel, [])
+      // Falha na descoberta nunca marca o modelo configurado como efetivamente indisponível
+      fallback.configuredModelStatus = 'unknown'
+      fallback.configuredModelMissing = false
+      fallback.discoveryStatus = 'failed'
       return fallback
     }
   }

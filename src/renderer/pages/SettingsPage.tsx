@@ -43,6 +43,8 @@ export function SettingsPage({
   const [testing, setTesting] = useState(false)
   const [antigravity, setAntigravity] = useState<AntigravityStatus | null>(null)
   const [claudeStatus, setClaudeStatus] = useState<ClaudeProviderStatus | null>(null)
+  const [claudeLoading, setClaudeLoading] = useState(true)
+  const [claudeLoadError, setClaudeLoadError] = useState<string | null>(null)
   const [testingAgy, setTestingAgy] = useState(false)
   const [agyLinkOpen, setAgyLinkOpen] = useState(false)
   const [confirmAgyLogout, setConfirmAgyLogout] = useState(false)
@@ -62,16 +64,57 @@ export function SettingsPage({
   })
 
   useEffect(() => {
+    let cancelled = false
     void (async () => {
+      let claudeErr: string | null = null
       const [s, agy, claude] = await Promise.all([
         api.settings.get(),
         api.antigravity.status().catch(() => null),
-        api.claude?.status ? api.claude.status().catch(() => null) : Promise.resolve(null),
+        api.claude?.status
+          ? api.claude.status().catch((err) => {
+              claudeErr =
+                err instanceof Error && err.message
+                  ? err.message
+                  : 'Falha ao consultar o estado do provedor Claude.'
+              return null
+            })
+          : Promise.resolve(null),
       ])
+      if (cancelled) return
       setSettings(s)
       setAntigravity(agy)
       setClaudeStatus(claude)
-    })().catch((error) => pushError(error, 'Não foi possível carregar as configurações.'))
+      setClaudeLoadError(claudeErr)
+      setClaudeLoading(false)
+
+      // Se a verificação inicial ainda estiver pendente, dispara checagem somente leitura para não ficar em loading infinito
+      if (claude?.authState === 'initializing' && api.claude?.healthCheck) {
+        setClaudeLoading(true)
+        try {
+          const checked = await api.claude.healthCheck()
+          if (!cancelled) {
+            setClaudeStatus(checked)
+            setClaudeLoadError(null)
+          }
+        } catch (err) {
+          if (!cancelled) {
+            setClaudeLoadError(
+              err instanceof Error && err.message
+                ? err.message
+                : 'Falha de comunicação IPC ao verificar o provedor Claude.',
+            )
+          }
+        } finally {
+          if (!cancelled) setClaudeLoading(false)
+        }
+      }
+    })().catch((error) => {
+      if (!cancelled) setClaudeLoading(false)
+      pushError(error, 'Não foi possível carregar as configurações.')
+    })
+    return () => {
+      cancelled = true
+    }
   }, [api, pushError])
 
   async function refreshFlowImageModels() {
@@ -107,6 +150,10 @@ export function SettingsPage({
     if (!api.claude?.onAuthStateChanged) return
     return api.claude.onAuthStateChanged((next) => {
       setClaudeStatus(next)
+      setClaudeLoadError(null)
+      if (next.authState !== 'initializing') {
+        setClaudeLoading(false)
+      }
     })
   }, [api])
 
@@ -295,7 +342,11 @@ export function SettingsPage({
                   ? 'Não instalado'
                   : claudeStatus?.authState === 'not_authenticated'
                     ? 'Sem login'
-                    : '—'
+                    : claudeStatus?.authState === 'error' || Boolean(claudeLoadError)
+                      ? 'Erro'
+                      : claudeLoading || claudeStatus?.authState === 'initializing'
+                        ? 'Verificando...'
+                        : '—'
           }
           ok={Boolean(claudeStatus?.connected)}
         />
@@ -652,11 +703,17 @@ export function SettingsPage({
         <ClaudeSettingsCard
           settings={settings}
           status={claudeStatus}
+          statusLoading={claudeLoading}
+          statusLoadError={claudeLoadError}
           modelSnapshot={agentModels.bundle.claude}
           modelLoading={agentModels.loading.claude}
           modelRefreshing={agentModels.refreshing === 'claude' || agentModels.refreshing === 'all'}
           highlight={aiHighlight}
-          onStatusChange={setClaudeStatus}
+          onStatusChange={(next) => {
+            setClaudeStatus(next)
+            setClaudeLoadError(null)
+            setClaudeLoading(false)
+          }}
           onSettingsChange={(next) => {
             setSettings(next)
             onSettingsSaved?.(next)

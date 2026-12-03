@@ -1,5 +1,12 @@
+import {
+  isClaudeCanonicalModelId,
+  resolveClaudeModelReference,
+} from '../../../shared/agents/claude'
 import type {
+  AgentModelAvailability,
+  AgentModelDiscoveryStatus,
   AgentModelInfo,
+  AgentModelSource,
   AgentProviderId,
   AgentReasoningEffort,
 } from '../../../shared/agents/types'
@@ -11,9 +18,11 @@ import type { AgentModelProvider } from './AgentModelProvider'
  * Adaptador do provedor Claude para o `AgentModelCatalog` unificado do Atlas Studio.
  *
  * - Em modo `anthropic_api`: descobre modelos dinamicamente via `GET /v1/models` (somente leitura, sem custo).
- * - Em modo `claude_cli`: expõe os aliases oficiais suportados pelo Claude Code CLI (`opus`, `sonnet`, `haiku`, etc.)
- *   + qualquer modelo personalizado já configurado pelo usuário, sem inventar snapshots inexistentes.
- * - Níveis de esforço de raciocínio extraídos diretamente de `claude --help` (`--effort`) ou capacidades oficiais da API.
+ * - Em modo `claude_cli`: expõe os aliases oficiais suportados pelo Claude Code CLI (`opus`, `sonnet`, `haiku`
+ *   + aliases reais de `claude --help`) e preserva qualquer identificador explícito configurado sem marcá-lo
+ *   falsamente como indisponível (o CLI não possui subcomando de listagem remota de modelos).
+ * - Em falha parcial/total de descoberta: devolve `configuredModelStatus: 'unknown'` (jamais `'unavailable'`).
+ * - Níveis de esforço de raciocínio extraídos diretamente de `claude --help` (`--effort`) ou API oficial validada.
  */
 export class ClaudeModelProvider implements AgentModelProvider {
   readonly id: AgentProviderId = 'claude'
@@ -27,7 +36,7 @@ export class ClaudeModelProvider implements AgentModelProvider {
       connected: status.connected,
       account:
         status.activeModality === 'claude_cli'
-          ? status.cliAuth.email || status.cliAuth.subscriptionType || 'Claude Code CLI'
+          ? status.cliAuth.subscriptionType || status.cliAuth.planTier || status.cliAuth.authMethod || 'Claude Code CLI'
           : status.activeModality === 'anthropic_api'
             ? status.apiKeyMaskedHint || 'Anthropic API'
             : null,
@@ -49,69 +58,133 @@ export class ClaudeModelProvider implements AgentModelProvider {
 
   async listModels(): Promise<{
     models: AgentModelInfo[]
-    source: 'app-server' | 'cli' | 'api' | 'catalog' | 'config' | 'none'
+    source: AgentModelSource
     error?: string | null
+    discoveryStatus?: AgentModelDiscoveryStatus
+    configuredModelStatus?: AgentModelAvailability
+    configuredModelCanonicalId?: string | null
     officialFallback?: string | null
     officialFallbackMessage?: string | null
   }> {
     let status = this.claudeService.getStatus()
-    if (status.authState === 'initializing') {
-      status = await this.claudeService.healthCheck({ probeApiModels: true })
+    const shouldHealthCheck =
+      status.authState === 'initializing' ||
+      (status.authState === 'error' && !status.connected) ||
+      (status.cliInstalled && !status.cliVersion && status.authState !== 'authenticating')
+
+    if (shouldHealthCheck) {
+      const allowApiProbe =
+        status.configuredMode === 'anthropic_api' ||
+        (!status.cliInstalled && status.apiConfigured)
+      status = await this.claudeService.healthCheck({ probeApiModels: allowApiProbe })
     }
 
     const configured = await this.getCurrentModel()
+    const observedResolutions = this.claudeService.getObservedModelResolutions()
 
-    if (status.activeModality === 'anthropic_api' || (status.apiConfigured && status.configuredMode === 'anthropic_api')) {
+    // 1. Modalidade Anthropic API oficial (somente quando explicitamente ativa/selecionada)
+    if (
+      status.activeModality === 'anthropic_api' ||
+      (status.apiConfigured && status.configuredMode === 'anthropic_api')
+    ) {
       const apiRes = await this.claudeService.fetchApiModels()
       if (apiRes.ok && apiRes.models.length > 0) {
+        const resolved = resolveClaudeModelReference({
+          requestedModel: configured,
+          availableModels: apiRes.models,
+          source: 'api',
+          discoveryStatus: 'complete',
+          observedResolutions,
+        })
         return {
           models: apiRes.models,
           source: 'api',
+          discoveryStatus: 'complete',
+          configuredModelStatus: resolved.status,
+          configuredModelCanonicalId: resolved.canonicalId,
           error: null,
         }
       }
-      if (this.claudeService.getCachedApiModels().length > 0) {
+
+      const cached = this.claudeService.getCachedApiModels()
+      if (cached.length > 0) {
+        const resolved = resolveClaudeModelReference({
+          requestedModel: configured,
+          availableModels: cached,
+          source: 'cache',
+          discoveryStatus: 'partial',
+          observedResolutions,
+        })
         return {
-          models: this.claudeService.getCachedApiModels(),
-          source: 'api',
-          error: null,
+          models: cached,
+          source: 'cache',
+          discoveryStatus: 'partial',
+          configuredModelStatus: resolved.status === 'unavailable' ? 'unknown' : resolved.status,
+          configuredModelCanonicalId: resolved.canonicalId,
+          error: apiRes.error,
         }
       }
+
       return {
         models: [],
         source: 'none',
-        error: apiRes.error || 'Não foi possível carregar os modelos na API da Anthropic.',
+        discoveryStatus: 'failed',
+        configuredModelStatus: 'unknown',
+        configuredModelCanonicalId: isClaudeCanonicalModelId(configured) ? configured : null,
+        error: apiRes.error || 'Não foi possível consultar o catálogo de modelos na API da Anthropic.',
       }
     }
 
+    // 2. Modalidade Claude Code CLI local (aliases oficiais + resoluções canônicas observadas)
     if (status.cliInstalled) {
       const models = this.claudeService.getCliAliasModels()
-      if (configured && !models.some((m) => m.id === configured)) {
+      const helpProbeOk = this.claudeService.wasLastHelpProbeOk()
+      const resolved = resolveClaudeModelReference({
+        requestedModel: configured,
+        availableModels: models,
+        source: 'catalog',
+        discoveryStatus: helpProbeOk ? 'complete' : 'partial',
+        observedResolutions,
+      })
+
+      if (configured && !models.some((m) => m.id.toLowerCase() === configured.toLowerCase())) {
         models.unshift({
           id: configured,
-          label: `${configured} (Configurado)`,
+          label: isClaudeCanonicalModelId(configured)
+            ? `${configured} (ID explícito — verificado na execução)`
+            : `${configured} (Configurado — não verificável offline)`,
           inputModalities: ['text', 'image'],
+          availability: 'unknown',
+          canonicalId: isClaudeCanonicalModelId(configured) ? configured : null,
+          isAlias: false,
         })
       }
+
+      const partialError =
+        status.authState === 'error'
+          ? status.diagnosticError || status.message
+          : !helpProbeOk && status.diagnostics.some((d) => d.step === 'help' && !d.ok)
+            ? 'Leitura de `claude --help` falhou parcialmente; aliases oficiais preservados.'
+            : null
+
       return {
         models,
         source: 'catalog',
-        error: null,
+        discoveryStatus: helpProbeOk && status.authState !== 'error' ? 'complete' : 'partial',
+        configuredModelStatus: resolved.status,
+        configuredModelCanonicalId: resolved.canonicalId,
+        error: partialError,
       }
     }
 
-    if (configured) {
-      return {
-        models: [{ id: configured, label: configured, inputModalities: ['text', 'image'] }],
-        source: 'config',
-        error: null,
-      }
-    }
-
+    // 3. Sem CLI instalado nem API ativa: nunca marca o modelo configurado como indisponível
     return {
       models: [],
       source: 'none',
-      error: status.message || 'Claude não instalado ou não autenticado.',
+      discoveryStatus: 'failed',
+      configuredModelStatus: 'unknown',
+      configuredModelCanonicalId: isClaudeCanonicalModelId(configured) ? configured : null,
+      error: status.diagnosticError || status.message || 'Claude não instalado ou não autenticado.',
     }
   }
 

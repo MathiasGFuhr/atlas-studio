@@ -3,10 +3,12 @@ import {
   AlertTriangle,
   Clapperboard,
   ExternalLink,
+  Info,
   KeyRound,
   LogIn,
   LogOut,
   RefreshCw,
+  ShieldAlert,
   ShieldCheck,
   Trash2,
   XCircle,
@@ -15,11 +17,13 @@ import type { AgentModelSnapshot } from '@shared/agents/types'
 import {
   EDITING_DIRECTOR_AUTONOMY_LABELS,
   EDITING_DIRECTOR_PROVIDER_LABELS,
+  sanitizeClaudeDiagnosticText,
   type ClaudeIntegrationMode,
   type ClaudeProviderStatus,
   type EditingDirectorAutonomyMode,
   type EditingDirectorProvider,
 } from '@shared/agents/claude'
+import { toUserFacingError } from '@shared/userFacingError'
 import type { AppSettings } from '@shared/types'
 import { getAtlasApi } from '../../lib/api'
 import { cn } from '../../lib/utils'
@@ -31,9 +35,22 @@ import { Select } from '../Select'
 import { useToast } from '../Toast'
 import { AgentIntegrationModels } from './AgentIntegrationModels'
 
+function formatPlanBadge(subscriptionType: string | null, planTier: string | null): string | null {
+  const raw = (subscriptionType || planTier || '').trim()
+  if (!raw) return null
+  if (/^pro$/i.test(raw)) return 'Claude Pro'
+  if (/^max$/i.test(raw)) return 'Claude Max'
+  if (/^team$/i.test(raw)) return 'Claude Team'
+  if (/^enterprise$/i.test(raw)) return 'Claude Enterprise'
+  if (/^free$/i.test(raw)) return 'Claude Free'
+  return `Plano ${raw}`
+}
+
 export function ClaudeSettingsCard({
   settings,
   status,
+  statusLoading = false,
+  statusLoadError = null,
   modelSnapshot,
   modelLoading,
   modelRefreshing,
@@ -46,6 +63,8 @@ export function ClaudeSettingsCard({
 }: {
   settings: AppSettings
   status: ClaudeProviderStatus | null
+  statusLoading?: boolean
+  statusLoadError?: string | null
   modelSnapshot: AgentModelSnapshot
   modelLoading: boolean
   modelRefreshing: boolean
@@ -59,6 +78,7 @@ export function ClaudeSettingsCard({
   const api = getAtlasApi()
   const { push, pushError } = useToast()
   const [testing, setTesting] = useState(false)
+  const [actionError, setActionError] = useState<string | null>(null)
   const [startingLogin, setStartingLogin] = useState(false)
   const [savingKey, setSavingKey] = useState(false)
   const [apiKeyInput, setApiKeyInput] = useState('')
@@ -67,33 +87,36 @@ export function ClaudeSettingsCard({
 
   const connected = Boolean(status?.connected)
   const isAuthenticating = status?.authState === 'authenticating'
+  const effectiveError = actionError || statusLoadError || status?.diagnosticError || null
 
-  const statusText = connected
-    ? status?.activeModality === 'anthropic_api'
-      ? '● Pronto (Anthropic API)'
-      : '● Pronto (Claude Code CLI)'
-    : isAuthenticating
-      ? 'Autenticando no navegador...'
-      : status?.authState === 'not_found'
-        ? 'Não instalado'
-        : status?.authState === 'not_authenticated'
-          ? 'Sem login'
-          : status?.authState === 'error'
-            ? 'Erro de autenticação'
-            : 'Verificando...'
+  const statusText = (() => {
+    if (testing) return 'Verificando...'
+    if (connected) {
+      return status?.activeModality === 'anthropic_api'
+        ? '● Pronto (Anthropic API)'
+        : '● Pronto (Claude Code CLI)'
+    }
+    if (isAuthenticating) return 'Autenticando no navegador...'
+    if (status?.authState === 'not_found') return 'Não instalado'
+    if (status?.authState === 'not_authenticated') return 'Sem login'
+    if (status?.authState === 'error' || Boolean(effectiveError)) return 'Erro na verificação'
+    if (statusLoading || status?.authState === 'initializing') return 'Verificando...'
+    return 'Indisponível'
+  })()
 
   const accountSummary = (() => {
     if (!status) return '—'
     if (status.activeModality === 'claude_cli') {
-      const parts = [
-        status.cliAuth.email,
-        status.cliAuth.subscriptionType ? `Plano ${status.cliAuth.subscriptionType}` : null,
-        status.cliAuth.authMethod,
-      ].filter(Boolean)
+      const plan = formatPlanBadge(status.cliAuth.subscriptionType, status.cliAuth.planTier)
+      const parts = [plan, status.cliAuth.authMethod, status.cliAuth.apiProvider].filter(Boolean)
       return parts.length > 0 ? parts.join(' · ') : 'Claude Code CLI autenticado'
     }
     if (status.activeModality === 'anthropic_api') {
       return `Anthropic API (${status.apiKeyMaskedHint || 'chave salva'})`
+    }
+    if (status.cliInstalled && status.cliAuth.loggedIn) {
+      const plan = formatPlanBadge(status.cliAuth.subscriptionType, status.cliAuth.planTier)
+      return [plan, status.cliAuth.authMethod, status.cliAuth.apiProvider].filter(Boolean).join(' · ') || 'CLI autenticado'
     }
     if (status.apiConfigured) {
       return `API Key salva (${status.apiKeyMaskedHint || 'mascarada'})`
@@ -101,31 +124,58 @@ export function ClaudeSettingsCard({
     return '—'
   })()
 
+  const authorizationSummary = (() => {
+    if (!status) return '—'
+    if (!status.authorization?.authenticationValid) {
+      return status.authorization?.paidApiFallbackBlocked
+        ? 'Sem sessão ativa · fallback pago bloqueado'
+        : 'Não autenticado · nenhuma execução ativa'
+    }
+    const modalityLabel =
+      status.authorization.modalityCategory === 'local_user_cli'
+        ? 'CLI local (A)'
+        : status.authorization.modalityCategory === 'embedded_api_or_sdk'
+          ? 'API oficial (B)'
+          : status.authorization.modalityCategory === 'external_cloud_provider'
+            ? 'Provedor cloud (C)'
+            : 'Inativo'
+    return `Auth válida (${modalityLabel}) · inferência requer autorização explícita`
+  })()
+
   async function handleTestConnection() {
     setTesting(true)
+    setActionError(null)
     try {
       const typedPath = settings.claudeBinaryPath?.trim() ?? ''
-      if (typedPath) {
-        const saved = await api.settings.update({ claudeBinaryPath: typedPath })
-        onSettingsChange(saved)
-      }
+      const saved = await api.settings.update({ claudeBinaryPath: typedPath })
+      onSettingsChange(saved)
+
       const next = await api.claude.healthCheck()
       onStatusChange(next)
       if (next.connected) {
         push(
           next.activeModality === 'anthropic_api'
             ? 'Claude conectado via API oficial da Anthropic.'
-            : 'Claude Code CLI conectado e pronto.',
+            : `Claude Code CLI conectado${next.cliVersion ? ` (v${next.cliVersion})` : ''}.`,
           'success',
         )
       } else if (next.authState === 'not_found') {
         push('Claude Code CLI não encontrado. Instale o CLI ou configure sua API Key oficial.', 'default')
+      } else if (next.authState === 'error') {
+        const msg = next.diagnosticError || next.message || 'Erro ao verificar o provedor Claude.'
+        setActionError(msg)
+        push(msg, 'error')
       } else {
         push(next.message || 'Claude encontrado, mas ainda sem autenticação ativa.', 'default')
       }
       onRefreshModels()
     } catch (error) {
-      pushError(error, 'Não foi possível verificar o provedor Claude.')
+      const friendly = sanitizeClaudeDiagnosticText(
+        toUserFacingError(error, 'Falha de comunicação IPC ao verificar o provedor Claude.'),
+        240,
+      )
+      setActionError(friendly)
+      pushError(error, friendly)
     } finally {
       setTesting(false)
     }
@@ -134,6 +184,7 @@ export function ClaudeSettingsCard({
   async function handlePickBinary() {
     const file = await api.dialog.selectExecutable()
     if (!file) return
+    setActionError(null)
     try {
       const saved = await api.settings.update({ claudeBinaryPath: file })
       onSettingsChange(saved)
@@ -142,11 +193,17 @@ export function ClaudeSettingsCard({
       onStatusChange(next)
       onRefreshModels()
     } catch (error) {
-      pushError(error, 'Não foi possível salvar o caminho do Claude CLI.')
+      const friendly = sanitizeClaudeDiagnosticText(
+        toUserFacingError(error, 'Não foi possível salvar o caminho do Claude CLI.'),
+        240,
+      )
+      setActionError(friendly)
+      pushError(error, friendly)
     }
   }
 
   async function handleModeChange(mode: ClaudeIntegrationMode) {
+    setActionError(null)
     try {
       const next = await api.claude.setIntegrationMode(mode)
       onStatusChange(next)
@@ -155,12 +212,18 @@ export function ClaudeSettingsCard({
       onRefreshModels()
       push('Modalidade de integração do Claude atualizada.', 'success')
     } catch (error) {
-      pushError(error, 'Não foi possível alterar a modalidade do Claude.')
+      const friendly = sanitizeClaudeDiagnosticText(
+        toUserFacingError(error, 'Não foi possível alterar a modalidade do Claude.'),
+        240,
+      )
+      setActionError(friendly)
+      pushError(error, friendly)
     }
   }
 
   async function handleStartLogin() {
     setStartingLogin(true)
+    setActionError(null)
     try {
       const result = await api.claude.loginStart()
       if (result.alreadyAuthenticated) {
@@ -168,12 +231,18 @@ export function ClaudeSettingsCard({
       } else if (result.started) {
         push(result.message, 'default')
       } else {
+        setActionError(result.message)
         push(result.message, 'error')
       }
       const next = await api.claude.status()
       onStatusChange(next)
     } catch (error) {
-      pushError(error, 'Não foi possível iniciar o login oficial do Claude Code CLI.')
+      const friendly = sanitizeClaudeDiagnosticText(
+        toUserFacingError(error, 'Não foi possível iniciar o login oficial do Claude Code CLI.'),
+        240,
+      )
+      setActionError(friendly)
+      pushError(error, friendly)
     } finally {
       setStartingLogin(false)
     }
@@ -192,6 +261,7 @@ export function ClaudeSettingsCard({
 
   async function handleLogoutCli() {
     setConfirmLogout(false)
+    setActionError(null)
     try {
       const next = await api.claude.logout()
       onStatusChange(next)
@@ -209,6 +279,7 @@ export function ClaudeSettingsCard({
       return
     }
     setSavingKey(true)
+    setActionError(null)
     try {
       const next = await api.claude.saveApiKey(trimmed)
       setApiKeyInput('')
@@ -216,11 +287,20 @@ export function ClaudeSettingsCard({
       onRefreshModels()
       if (next.apiValidated) {
         push('API Key da Anthropic validada e salva com proteção local.', 'success')
+      } else if (next.activeModality === 'claude_cli') {
+        push('API Key salva com proteção local. O Atlas mantém o Claude Code CLI como modalidade ativa sem cobrança por API.', 'success')
       } else {
-        push(next.message || 'API Key salva, mas não validada pela Anthropic.', 'error')
+        const msg = next.diagnosticError || next.message || 'API Key salva, mas não validada pela Anthropic.'
+        setActionError(msg)
+        push(msg, 'error')
       }
     } catch (error) {
-      pushError(error, 'Não foi possível salvar a API Key da Anthropic.')
+      const friendly = sanitizeClaudeDiagnosticText(
+        toUserFacingError(error, 'Não foi possível salvar a API Key da Anthropic.'),
+        240,
+      )
+      setActionError(friendly)
+      pushError(error, friendly)
     } finally {
       setSavingKey(false)
     }
@@ -228,6 +308,7 @@ export function ClaudeSettingsCard({
 
   async function handleClearApiKey() {
     setConfirmClearKey(false)
+    setActionError(null)
     try {
       const next = await api.claude.clearApiKey()
       onStatusChange(next)
@@ -264,14 +345,33 @@ export function ClaudeSettingsCard({
     const ul = status.usageLimits
     if (ul.reported) {
       const parts = [
-        ul.subscriptionType ? `Assinatura ${ul.subscriptionType}` : null,
+        formatPlanBadge(ul.subscriptionType, ul.rateLimitTier),
         ul.requestsRemaining != null ? `${ul.requestsRemaining} req restantes` : null,
         ul.tokensRemaining != null ? `${ul.tokensRemaining} tokens restantes` : null,
-        ul.resetAt ? `Reset: ${ul.resetAt}` : null,
+        ul.resetAt ? `Renovação: ${ul.resetAt}` : null,
       ].filter(Boolean)
       return parts.length > 0 ? parts.join(' · ') : ul.note || 'Informado pelo provedor'
     }
     return ul.note || 'Não informado pelo provedor'
+  })()
+
+  const mcpSummary = (() => {
+    if (!status) return '—'
+    if (!status.mcp.supportsMcpConfig) {
+      return status.cliInstalled
+        ? 'Flags MCP não detectadas nesta leitura do CLI'
+        : 'Requer Claude Code CLI com --mcp-config'
+    }
+    const parts = [
+      status.mcp.supportsStrictMcpConfig ? '--mcp-config + --strict-mcp-config' : '--mcp-config',
+      status.mcp.atlasMcpBundleReady ? 'Atlas MCP pronto' : null,
+      status.mcp.mcpProbeOk
+        ? `${status.mcp.configuredServers.length} servidor(es)`
+        : status.mcp.mcpProbeWarning
+          ? 'listagem parcial'
+          : null,
+    ].filter(Boolean)
+    return parts.join(' · ')
   })()
 
   return (
@@ -303,26 +403,46 @@ export function ClaudeSettingsCard({
       <div className="space-y-3">
         <KV label="Status" value={statusText} accent={connected} />
         <KV label="Versão CLI" value={status?.cliVersion || '—'} />
-        <KV label="Conta / Chave" value={accountSummary} />
+        <KV label="Conta / Provedor" value={accountSummary} />
+        <KV label="Autorização Atlas" value={authorizationSummary} />
         <KV label="CLI" value={status?.cliPath || settings.claudeBinaryPath || '—'} />
         <KV
           label="Multimodal"
           value="Texto + Visão (frames/contact sheets) · Sem áudio/vídeo nativo"
         />
-        <KV
-          label="MCP / Ferramentas"
-          value={
-            status?.mcp.supportsMcpConfig
-              ? `Suportado (--mcp-config)${status.mcp.atlasMcpBundleReady ? ' · Atlas MCP pronto' : ''}${
-                  status.mcp.configuredServers.length > 0
-                    ? ` · ${status.mcp.configuredServers.length} servidor(es)`
-                    : ''
-                }`
-              : 'Requer Claude Code CLI com --mcp-config'
-          }
-        />
+        <KV label="MCP / Ferramentas" value={mcpSummary} />
         <KV label="Raciocínio" value={effortLabels} />
         <KV label="Limites de uso" value={usageLimitsSummary} />
+
+        {effectiveError ? (
+          <div
+            data-testid="claude-diagnostic-error"
+            className="flex items-start gap-2 rounded-xl border border-danger/40 bg-danger-subtle/40 px-3 py-2.5 text-xs text-danger"
+          >
+            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{effectiveError}</span>
+          </div>
+        ) : null}
+
+        {!effectiveError && status?.authorization?.paidApiFallbackBlocked ? (
+          <div
+            data-testid="claude-paid-fallback-blocked"
+            className="flex items-start gap-2 rounded-xl border border-warning/40 bg-warning-subtle/40 px-3 py-2.5 text-xs text-warning"
+          >
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{status.message}</span>
+          </div>
+        ) : null}
+
+        {status?.mcp.mcpProbeWarning ? (
+          <div
+            data-testid="claude-mcp-warning"
+            className="flex items-start gap-2 rounded-xl border border-border-soft bg-elevated/60 px-3 py-2 text-xs text-muted"
+          >
+            <Info className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
+            <span>{status.mcp.mcpProbeWarning}</span>
+          </div>
+        ) : null}
 
         {status?.cliAuth.envApiKeyOverrideRisk ? (
           <div className="flex items-start gap-2 rounded-xl border border-warning/40 bg-warning-subtle/40 px-3 py-2.5 text-xs text-warning">
@@ -343,8 +463,8 @@ export function ClaudeSettingsCard({
               value={settings.claudeIntegrationMode}
               onChange={(event) => void handleModeChange(event.target.value as ClaudeIntegrationMode)}
               options={[
-                { value: 'auto', label: 'Automático (CLI local primeiro)' },
-                { value: 'claude_cli', label: 'Claude Code CLI (login pessoal)' },
+                { value: 'auto', label: 'Automático (CLI local; sem fallback pago)' },
+                { value: 'claude_cli', label: 'Claude Code CLI (login pessoal local)' },
                 { value: 'anthropic_api', label: 'Anthropic API Key oficial' },
               ]}
             />
@@ -478,7 +598,7 @@ export function ClaudeSettingsCard({
           </div>
           <p className="text-xs leading-relaxed text-muted">
             {status?.agentSdk.complianceNote ||
-              'Integrações oficiais via API ou Claude Agent SDK usam exclusivamente sua própria API Key. Assinaturas Claude Pro/Max aplicam-se apenas ao Claude Code CLI autenticado diretamente por você.'}
+              'Conforme termos oficiais da Anthropic: (A) assinaturas Claude Pro/Max aplicam-se apenas ao Claude Code CLI original executado localmente; (B) integrações embarcadas via API ou Claude Agent SDK exigem API Key oficial; (C) provedores cloud oficiais (Bedrock/Vertex/Foundry) usam credenciais próprias.'}
           </p>
         </div>
 
@@ -525,7 +645,9 @@ export function ClaudeSettingsCard({
           />
           <p className="text-xs leading-relaxed text-muted">
             O provedor de edição é independente do provedor de planejamento. Se o diretor escolhido estiver
-            indisponível, o Atlas avisa claramente e nunca troca o provedor silenciosamente.
+            indisponível, o Atlas avisa claramente e nunca troca o provedor silenciosamente. Valores{' '}
+            <span className="font-mono">total_cost_usd</span> reportados pelo CLI são estimativas técnicas e não
+            representam cobrança financeira avulsa em assinaturas Claude Pro/Max.
           </p>
         </div>
       </div>

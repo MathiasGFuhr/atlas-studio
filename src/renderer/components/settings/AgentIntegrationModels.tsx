@@ -21,10 +21,29 @@ export function AgentIntegrationModels({
   onEffortChange: (effort: string) => void
 }) {
   const modelValue = snapshot.currentModel || ''
+  const discoveryFailed =
+    snapshot.discoveryStatus === 'failed' || (snapshot.models.length === 0 && Boolean(snapshot.error))
+  const effectiveModelStatus =
+    snapshot.configuredModelStatus ??
+    (discoveryFailed || snapshot.models.length === 0
+      ? 'unknown'
+      : snapshot.configuredModelMissing
+        ? 'unavailable'
+        : 'confirmed')
+
   const modelOptions = snapshot.models.map((model) => ({ value: model.id, label: model.label }))
   if (modelValue && !modelOptions.some((option) => option.value === modelValue)) {
-    modelOptions.unshift({ value: modelValue, label: `${modelValue} (indisponível)` })
+    const suffix =
+      effectiveModelStatus === 'unavailable' ? 'indisponível' : 'não verificado'
+    modelOptions.unshift({ value: modelValue, label: `${modelValue} (${suffix})` })
   }
+
+  const canonicalHint =
+    snapshot.configuredModelCanonicalId &&
+    modelValue &&
+    snapshot.configuredModelCanonicalId.toLowerCase() !== modelValue.toLowerCase()
+      ? snapshot.configuredModelCanonicalId
+      : null
 
   return (
     <div className="space-y-3">
@@ -43,6 +62,12 @@ export function AgentIntegrationModels({
           }
         />
       </div>
+      {!loading && canonicalHint ? (
+        <p className="text-xs text-muted">
+          Alias <span className="font-mono text-text">{modelValue}</span> resolvido para{' '}
+          <span className="font-mono text-text">{canonicalHint}</span>.
+        </p>
+      ) : null}
       {snapshot.supportsReasoningEffort ? (
         <div className="grid grid-cols-[120px_minmax(0,1fr)] items-center gap-3">
           <span className="text-sm text-muted">Esforço</span>
@@ -61,15 +86,25 @@ export function AgentIntegrationModels({
           />
         </div>
       ) : null}
-      {snapshot.configuredModelMissing ? (
+      {!loading && effectiveModelStatus === 'unavailable' ? (
         <p className="text-xs text-danger">
-          Modelo configurado não está mais disponível.
+          Modelo configurado não está mais disponível no catálogo retornado pelo provedor.
           {snapshot.officialFallbackMessage ? ` ${snapshot.officialFallbackMessage}` : ''}
         </p>
       ) : null}
+      {!loading && effectiveModelStatus === 'unknown' && modelValue && snapshot.models.length > 0 ? (
+        <p className="text-xs text-muted">
+          Modelo <span className="font-mono text-text">{modelValue}</span> preservado (não verificável offline; será validado na execução).
+        </p>
+      ) : null}
+      {!loading && snapshot.discoveryStatus === 'partial' && snapshot.error && snapshot.models.length > 0 ? (
+        <p className="text-xs text-warning">{snapshot.error}</p>
+      ) : null}
       {!loading && snapshot.models.length === 0 ? (
         <div className="flex flex-wrap items-center gap-2">
-          <p className="text-xs text-muted">Não foi possível carregar os modelos.</p>
+          <p className="text-xs text-muted">
+            {snapshot.error || 'Não foi possível carregar os modelos.'}
+          </p>
           <Button variant="secondary" className="h-8 px-3 text-xs" onClick={onRefresh}>
             Tentar novamente
           </Button>

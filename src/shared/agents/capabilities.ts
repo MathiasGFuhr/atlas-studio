@@ -101,7 +101,7 @@ export function extractModelModalities(entry: Record<string, unknown>): AgentMod
  */
 export function parseClaudeCliCapabilities(helpText: string): ClaudeCliHelpFlags {
   const text = String(helpText || '')
-  const effortBlock = text.match(/--effort[\s\S]{0,220}?\(([^)]+)\)/i)?.[1] ?? ''
+  const effortBlock = text.match(/--effort[\s\S]{0,260}?\(([^)]+)\)/i)?.[1] ?? ''
   const rawLevels = effortBlock
     .split(/[,\s|/]+/)
     .map((token) => token.trim().toLowerCase())
@@ -114,7 +114,7 @@ export function parseClaudeCliCapabilities(helpText: string): ClaudeCliHelpFlags
     effortLevels.push({ id: level, label: formatEffortLabel(level) })
   }
 
-  const modelBlock = text.match(/--model[\s\S]{0,240}?\(e\.g\.([^)]+)\)/i)?.[1] ?? ''
+  const modelBlock = text.match(/--model[\s\S]{0,320}?\(e\.g\.([^)]+)\)/i)?.[1] ?? ''
   const modelAliases = [...modelBlock.matchAll(/['"]([a-z0-9._-]+)['"]/gi)]
     .map((m) => m[1]!.toLowerCase())
     .filter((v, idx, arr) => arr.indexOf(v) === idx)
@@ -122,9 +122,10 @@ export function parseClaudeCliCapabilities(helpText: string): ClaudeCliHelpFlags
   return {
     addDir: /--add-dir\b/i.test(text),
     mcpConfig: /--mcp-config\b/i.test(text),
+    strictMcpConfig: /--strict-mcp-config\b/i.test(text),
     allowedTools: /--allowed-?tools\b/i.test(text),
     disallowedTools: /--disallowed-?tools\b/i.test(text),
-    streamJson: /--output-format[\s\S]{0,160}stream-json/i.test(text) || /stream-json/i.test(text),
+    streamJson: /--output-format[\s\S]{0,180}stream-json/i.test(text) || /stream-json/i.test(text),
     jsonSchema: /--json-schema\b/i.test(text),
     bareMode: /--bare\b/i.test(text),
     maxBudgetUsd: /--max-budget-usd\b/i.test(text),
