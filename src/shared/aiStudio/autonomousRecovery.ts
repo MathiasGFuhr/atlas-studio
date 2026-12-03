@@ -19,6 +19,12 @@
  *    - Garante limite finito de estratégias (sem loop infinito) e NUNCA substitui performance vocal por imagem estática.
  */
 
+import {
+  applyGlobalImageRealismPolicy,
+  applyGlobalVeo3RealismPolicy,
+  detectArtificialAtmosphericDefectInQc,
+} from './photographicRealismPolicy'
+
 export type ImageDefectCategory =
   | 'tattoo_mirroring'
   | 'mouth_obstruction'
@@ -27,6 +33,7 @@ export type ImageDefectCategory =
   | 'identity_drift'
   | 'framing_or_scenario'
   | 'artifacts_or_text'
+  | 'artificial_atmospheric_effects'
   | 'generic_visual_defect'
 
 export type ImageCorrectionStrategyTier =
@@ -73,9 +80,14 @@ export interface PlanImageCorrectionInput {
   qcSuggestedPrompt?: string | null
   priorVersions: PriorSceneVersionEvidence[]
   triedStrategyIds?: string[]
+  /** Contexto artístico (Bíblia Visual / conceito) para respeitar fenômenos naturais legitimamente previstos. */
+  artisticContext?: string
 }
 
-export function detectImageDefectCategories(texts: string[]): ImageDefectCategory[] {
+export function detectImageDefectCategories(
+  texts: string[],
+  artisticContext?: string,
+): ImageDefectCategory[] {
   const hay = texts.join(' \n ').toLowerCase()
   const defects: ImageDefectCategory[] = []
   const push = (d: ImageDefectCategory) => {
@@ -102,6 +114,13 @@ export function detectImageDefectCategories(texts: string[]): ImageDefectCategor
   }
   if (/artefat|texto|legenda|marca\s+d['’]?\s*[aá]gua|watermark|deforma[cç]|m[aã]os|dedos/i.test(hay)) {
     push('artifacts_or_text')
+  }
+  if (
+    detectArtificialAtmosphericDefectInQc(texts, {
+      artisticContext,
+    }).hasArtificialAtmosphericDefect
+  ) {
+    push('artificial_atmospheric_effects')
   }
   if (defects.length === 0) {
     push('generic_visual_defect')
@@ -184,6 +203,21 @@ function rebalanceReferencesForStrategy(
     }
   }
 
+  // Quando há contaminação atmosférica de referência secundária de cenário, prioriza o cenário principal limpo
+  if (strategyId === 'reference_rebalance_clean_scenario') {
+    const scenarioPersps = adjusted.filter((id) => /persp|cenario[_-]?persp/i.test(id))
+    const hasMainScenario = adjusted.some((id) => /cenario[_-]?principal|main[_-]?scenario|stage[_-]?wide/i.test(id))
+    if (hasMainScenario && scenarioPersps.length > 0) {
+      adjusted = adjusted.filter((id) => {
+        if (/persp|cenario[_-]?persp/i.test(id)) {
+          dropped.push(id)
+          return false
+        }
+        return true
+      })
+    }
+  }
+
   // Prioriza sempre a CharacterSheet oficial do cantor na posição 0 quando presente
   const singerIdx = adjusted.findIndex((id) => isSingerSheet(id))
   if (singerIdx > 0) {
@@ -209,12 +243,15 @@ export function planIntelligentImageCorrection(
   ])
   const currentTexts = [input.latestQcSummary ?? '', ...input.latestRejectionReasons]
   const allDefectTexts = [...currentTexts, ...priorTexts].filter(Boolean)
-  const detectedDefects = detectImageDefectCategories(allDefectTexts)
+  const detectedDefects = detectImageDefectCategories(allDefectTexts, input.artisticContext)
 
   // Conta quantas versões anteriores já falharam com o mesmo defeito principal
   const primaryDefect = detectedDefects[0] ?? 'generic_visual_defect'
   const repeatedDefectCount = input.priorVersions.filter((v) => {
-    const vDefects = detectImageDefectCategories([v.qcSummary ?? '', ...(v.qcRejectionReasons ?? [])])
+    const vDefects = detectImageDefectCategories(
+      [v.qcSummary ?? '', ...(v.qcRejectionReasons ?? [])],
+      input.artisticContext,
+    )
     return vDefects.includes(primaryDefect)
   }).length
 
@@ -338,6 +375,61 @@ export function planIntelligentImageCorrection(
     })
   }
 
+  if (detectedDefects.includes('artificial_atmospheric_effects')) {
+    candidateQueue.push({
+      id: 'clean_atmosphere_remove_particles',
+      label: 'Limpeza atmosférica fotográfica (remove partículas artificiais, poeira decorativa, névoa e feixes exagerados)',
+      tier: 'prompt_and_refs',
+      build: (base) => {
+        const sanitized = applyGlobalImageRealismPolicy({
+          prompt: base,
+          artisticContext: input.artisticContext,
+        })
+        const directive =
+          'ATLAS AUTONOMOUS CORRECTION STRATEGY [clean_atmosphere_remove_particles]: Regenerate with a completely clean, crystal-clear real-world atmosphere and physically plausible motivated lighting — remove all unsolicited floating particles, decorative dust motes, artificial haze, sourceless smoke, exaggerated volumetric light beams, and decorative glow while preserving the approved visual identity and composition.'
+        const merged = applyGlobalImageRealismPolicy({
+          prompt: `${sanitized.prompt} ${directive}`,
+          artisticContext: input.artisticContext,
+        }).prompt
+        return {
+          prompt: merged,
+          changes: [
+            ...(sanitized.strippedExpressions.length > 0
+              ? [`Removidos gatilhos atmosféricos artificiais do prompt: ${sanitized.strippedExpressions.join(', ')}`]
+              : []),
+            'Reforçada atmosfera limpa e fotografia realista natural sem partículas decorativas ou feixes volumétricos artificiais',
+          ],
+        }
+      },
+    })
+    candidateQueue.push({
+      id: 'reference_rebalance_clean_scenario',
+      label: 'Rebalanceamento de referências de cenário para eliminar contaminação atmosférica herdada',
+      tier: 'framing_pivot',
+      build: (base, refs) => {
+        const sanitized = applyGlobalImageRealismPolicy({
+          prompt: base,
+          artisticContext: input.artisticContext,
+        })
+        const directive =
+          'ATLAS AUTONOMOUS CORRECTION STRATEGY [reference_rebalance_clean_scenario]: Recompose from a cleaner practical camera angle with crisp natural depth of field, authentic textures, balanced cinematic exposure, and zero inherited haze, airborne dust, or artificial light rays from secondary references.'
+        const merged = applyGlobalImageRealismPolicy({
+          prompt: `${sanitized.prompt} ${directive}`,
+          artisticContext: input.artisticContext,
+        }).prompt
+        return {
+          prompt: merged,
+          changes: [
+            ...(refs.dropped.length > 0
+              ? [`Removida referência de perspectiva potencialmente contaminada: ${refs.dropped.join(', ')}`]
+              : []),
+            'Ângulo e iluminação recompostos com exposição natural equilibrada e ar limpo',
+          ],
+        }
+      },
+    })
+  }
+
   if (detectedDefects.includes('identity_drift')) {
     candidateQueue.push({
       id: 'identity_anchor_reinforce',
@@ -390,8 +482,8 @@ export function planIntelligentImageCorrection(
       )
       const isVocal = input.sceneCategory === 'VOCAL_PERFORMANCE'
       const directive = isVocal
-        ? 'ATLAS AUTONOMOUS CORRECTION STRATEGY [alternative_cinematographic_framing]: Develop a clean, high-reliability alternative cinematographic framing preserving the approved creative concept and musical emotion: clean eye-level Medium Close-Up of the singer in approved production wardrobe, face and mouth 100% unobstructed well above the microphone, unmirrored official anatomical markings, atmospheric studio lighting, minimal cluttered background elements.'
-        : 'ATLAS AUTONOMOUS CORRECTION STRATEGY [alternative_cinematographic_framing]: Develop a clean alternative cinematographic angle preserving the approved Visual Bible scenario, lighting, wardrobe, and official instrument/subject with simplified uncluttered composition and natural 35mm-50mm optics.'
+        ? 'ATLAS AUTONOMOUS CORRECTION STRATEGY [alternative_cinematographic_framing]: Develop a clean, high-reliability alternative cinematographic framing preserving the approved creative concept and musical emotion: clean eye-level Medium Close-Up of the singer in approved production wardrobe, face and mouth 100% unobstructed well above the microphone, unmirrored official anatomical markings, clean motivated natural studio lighting with clear atmosphere, minimal cluttered background elements.'
+        : 'ATLAS AUTONOMOUS CORRECTION STRATEGY [alternative_cinematographic_framing]: Develop a clean alternative cinematographic angle preserving the approved Visual Bible scenario, physically motivated natural lighting, clean atmosphere, wardrobe, and official instrument/subject with simplified uncluttered composition and natural 35mm-50mm optics.'
       return {
         prompt: `${pivoted} ${directive}`,
         changes: [
@@ -426,10 +518,16 @@ export function planIntelligentImageCorrection(
   const refs = rebalanceReferencesForStrategy(input.pertinentRefIds, nextStrategy.id)
   const built = nextStrategy.build(basePrompt, refs)
   const qcPatch = input.qcSuggestedPrompt?.trim() || ''
-  const finalPrompt =
+  const rawFinalPrompt =
     qcPatch && !built.prompt.toLowerCase().includes(qcPatch.slice(0, 32).toLowerCase())
       ? `${built.prompt} ${qcPatch}`
       : built.prompt
+  const finalPrompt = detectedDefects.includes('artificial_atmospheric_effects')
+    ? applyGlobalImageRealismPolicy({
+        prompt: rawFinalPrompt,
+        artisticContext: input.artisticContext,
+      }).prompt
+    : rawFinalPrompt
 
   return {
     exhausted: false,
@@ -480,6 +578,8 @@ export interface PlanVideoRecoveryInput {
   isEnvironmentOrGpuError?: boolean
   triedVideoStrategyIds?: string[]
   priorRejectedVideoCount?: number
+  /** Contexto artístico (Bíblia Visual / conceito) para preservar fenômenos naturais intencionais. */
+  artisticContext?: string
 }
 
 function stripOldVideoCorrection(prompt: string): string {
@@ -584,12 +684,51 @@ export function planIntelligentVideoRecovery(input: PlanVideoRecoveryInput): Vid
 
   const hasFrozen = codes.has('AUTOMATED_FROZEN_VIDEO_DETECTED')
 
+  const hasArtificialAtmosphericEffects =
+    codes.has('QUALITATIVE_FAIL_ATMOSPHERICREALISM') ||
+    codes.has('ARTIFICIAL_ATMOSPHERIC_EFFECTS_DETECTED') ||
+    detectArtificialAtmosphericDefectInQc(input.multimodalObservations ?? [], {
+      artisticContext: input.artisticContext,
+    }).hasArtificialAtmosphericDefect
+
   const candidates: Array<{
     id: string
     label: string
     prompt: string
     changes: string[]
   }> = []
+
+  if (hasArtificialAtmosphericEffects) {
+    const cleanedVeo = applyGlobalVeo3RealismPolicy({
+      prompt: calmAggressiveCameraMotion(basePrompt),
+      artisticContext: input.artisticContext,
+    })
+    candidates.push({
+      id: 'clean_veo_atmosphere_and_natural_motion',
+      label: 'Limpeza atmosférica do prompt de animação (remove partículas artificiais, poeira e raios volumétricos)',
+      prompt: applyGlobalVeo3RealismPolicy({
+        prompt: `${cleanedVeo.prompt} VIDEO RECOVERY STRATEGY [clean_veo_atmosphere_and_natural_motion]: Keep completely clean, transparent air with natural real-world physics and zero synthetic floating dust, glowing embers, sparkles, unplanned fog, sourceless smoke, or exaggerated volumetric shafts; animate only physically coherent elements already present in the scene.`,
+        artisticContext: input.artisticContext,
+      }).prompt,
+      changes: [
+        ...(cleanedVeo.strippedExpressions.length > 0
+          ? [`Removidos gatilhos atmosféricos do prompt de vídeo: ${cleanedVeo.strippedExpressions.join(', ')}`]
+          : []),
+        'Aplicada diretriz global de realismo cinematográfico natural com atmosfera limpa',
+      ],
+    })
+    candidates.push({
+      id: 'natural_practical_optics_reset',
+      label: 'Reposicionamento de movimento natural e iluminação prática estável (sem adornos atmosféricos)',
+      prompt: applyGlobalVeo3RealismPolicy({
+        prompt: `${cleanedVeo.prompt} VIDEO RECOVERY STRATEGY [natural_practical_optics_reset]: Use subtle, stabilized real cinema camera movement with physically consistent practical lighting, authentic material textures, and crisp clear atmosphere strictly anchored to the starting frame without atmospheric overlays.`,
+        artisticContext: input.artisticContext,
+      }).prompt,
+      changes: [
+        'Substituído movimento/efeito atmosférico por movimento de câmera orgânico e iluminação prática consistente',
+      ],
+    })
+  }
 
   if (hasTattooOrIdentityDrift) {
     candidates.push({
@@ -672,18 +811,27 @@ export function planIntelligentVideoRecovery(input: PlanVideoRecoveryInput): Vid
   const alreadyCorrectedSourceFrame = tried.has('correct_source_frame_first')
   if (
     !alreadyCorrectedSourceFrame &&
-    (hasTattooOrIdentityDrift || hasBackgroundDrift) &&
-    (input.priorRejectedVideoCount ?? 0) >= 2
+    (((hasTattooOrIdentityDrift || hasBackgroundDrift) &&
+      (input.priorRejectedVideoCount ?? 0) >= 2) ||
+      (hasArtificialAtmosphericEffects && (input.priorRejectedVideoCount ?? 0) >= 1))
   ) {
+    const isAtmosphericRoot = hasArtificialAtmosphericEffects && !hasTattooOrIdentityDrift && !hasBackgroundDrift
     return {
       action: 'correct_source_frame_first',
       strategyId: 'correct_source_frame_first',
-      strategyLabel: 'Corrigir enquadramento/ângulo da imagem de origem antes de renderizar novo vídeo',
+      strategyLabel: isAtmosphericRoot
+        ? 'Limpar atmosfera da imagem de origem (frame inicial) antes de gerar novo vídeo'
+        : 'Corrigir enquadramento/ângulo da imagem de origem antes de renderizar novo vídeo',
       adjustedPrompt: null,
-      changesApplied: [
-        `Cena ${input.sceneId} falhou repetidamente no QC visual de vídeo (${input.failingCodes.join(', ')}) mesmo com câmera estabilizada`,
-        'Solicitada correção inteligente do frame inicial para novo ângulo mais estável antes de nova geração LTX-2.3 HQ-A',
-      ],
+      changesApplied: isAtmosphericRoot
+        ? [
+            `Cena ${input.sceneId} manteve partículas/névoa/raios artificiais após limpeza do prompt de vídeo (${input.failingCodes.join(', ')})`,
+            'Escalonado para limpeza do frame inicial/referência contaminada antes de consumir nova geração de vídeo',
+          ]
+        : [
+            `Cena ${input.sceneId} falhou repetidamente no QC visual de vídeo (${input.failingCodes.join(', ')}) mesmo com câmera estabilizada`,
+            'Solicitada correção inteligente do frame inicial para novo ângulo mais estável antes de nova geração LTX-2.3 HQ-A',
+          ],
       requiresSourceFrameCorrection: true,
       preservesWorkflowQuality: true,
       exhausted: false,

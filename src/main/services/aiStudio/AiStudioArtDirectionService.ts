@@ -16,6 +16,7 @@ import {
   type VisualDependencyGraphState,
 } from '../../../shared/aiStudio/visualDependencyEngine'
 import { DEFAULT_AI_STUDIO_IMAGE_MODEL } from '../../../shared/aiStudio/flowImageModels'
+import { applyGlobalImageRealismPolicy } from '../../../shared/aiStudio/photographicRealismPolicy'
 import type {
   AiStudioRun,
   ArtistBandMember,
@@ -28,6 +29,7 @@ import {
   PERMANENT_ARTIST_IDENTITY_CONTINUITY_DIRECTIVE,
   PERMANENT_INSTRUMENTAL_LTX25_DIRECTIVE,
   PERMANENT_LIPSYNC_FRAMING_DIRECTIVE,
+  PERMANENT_PHOTOREALISTIC_CLEAN_ATMOSPHERE_DIRECTIVE,
 } from './AiStudioSpecialistOrchestrator'
 import type { AtlasToolsExecutor } from './AtlasToolsExecutor'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
@@ -430,6 +432,8 @@ export class AiStudioArtDirectionService implements ArtDirectionGenerator {
       `- ${PERMANENT_ARTIST_IDENTITY_CONTINUITY_DIRECTIVE}`,
       `- ${PERMANENT_LIPSYNC_FRAMING_DIRECTIVE}`,
       `- ${PERMANENT_INSTRUMENTAL_LTX25_DIRECTIVE}`,
+      `- ${PERMANENT_PHOTOREALISTIC_CLEAN_ATMOSPHERE_DIRECTIVE}`,
+      '- ILUMINAÇÃO & ATMOSFERA LIMPA NA BÍBLIA VISUAL: Em `lightingDirection` e `visualConceptSummary`, projete iluminação fisicamente plausível, exposição equilibrada e ar limpo com identidade visual própria para esta música — NÃO prescreva poeira suspensa, partículas flutuantes, haze/névoa artificial ou feixes volumétricos decorativos salvo fenômeno natural real estritamente exigido pelo conceito (chuva, neve, fogueira real, estrada de terra, névoa natural de montanha ou fumaça de palco explicitamente prevista).',
       `- Imutáveis (jamais alterar): ${PERMANENT_IDENTITY_ELEMENTS.join(', ')}.`,
       `- Variáveis criadas para esta produção: ${VARIABLE_PRODUCTION_ELEMENTS.join(', ')}.`,
       '- NÃO INVENTAR MÚSICOS CONVIDADOS: Em `participatingRegisteredMembers`, inclua EXCLUSIVAMENTE nomes exatos da lista de MÚSICOS OFICIALMENTE CADASTRADOS NA BANDSHEET abaixo! Se a música tiver instrumentos extras sem músico cadastrado (ex.: piano ou violoncelo sem referência na BandSheet), NÃO invente pessoa nem rosto — registre isso honestamente em `instrumentsAndLineupNote` tratando tais instrumentos como elementos ambientais/cênicos ou fora de quadro/detalhes de instrumento sem rosto não cadastrado.',
@@ -906,7 +910,8 @@ export class AiStudioArtDirectionService implements ArtDirectionGenerator {
         `Crie um prompt profissional cinematográfico em INGLÊS (\`plannedPrompt\`, 75 a 125 palavras densas e fotográficas) para o Google Flow (${plannedModel}), um resumo claro em PORTUGUÊS (\`plannedPromptPtSummary\`, 1 frase) e 2 a 3 regras objetivas de continuidade (\`continuityRules\`) para CADA UM dos ${batchSpecs.length} nós listados abaixo.`,
         '',
         'REGRAS DE QUALIDADE DOS PROMPTS:',
-        '- Escreva `plannedPrompt` em inglês técnico cinematográfico natural (photorealistic 35mm film photography, motivated natural/practical lighting, authentic physical textures, exact color palette, natural skin, no text/watermarks, no generic clichés).',
+        '- Escreva `plannedPrompt` em inglês técnico cinematográfico natural (natural photorealistic 35mm film photography, physically accurate motivated lighting, authentic materials, realistic shadows, balanced exposure, clean natural atmosphere, exact color palette, natural skin, no text/watermarks, no generic clichés).',
+        '- ATMOSFERA LIMPA OBRIGATÓRIA: NÃO inclua floating particles, airborne dust, dust motes, decorative sparkles, glowing embers, added haze, artificial fog, artificial smoke, exaggerated volumetric light beams, god rays ou dreamlike glow em cenários ou retratos (uma imagem de referência contaminada por partículas/raios artificiais contamina todas as cenas futuras!). Fenômenos naturais reais (chuva, neve, fogueira real, névoa natural externa) somente se explicitamente previstos na Bíblia Visual.',
         '- Nós de cantor/músicos: enfatizar fidelidade 100% à imagem oficial enviada como ingrediente (exact facial likeness, hair, beard, age, left-side neck tattoo NEVER mirrored), descrevendo integralmente o look inédito desta produção e o instrumento oficial.',
         '- `singer_character_sheet`: prancha limpa multi-ângulo (front, left 3/4, right 3/4) sem texto nem legendas sobrepostas, mesmo figurino e iluminação neutra-quente.',
         '- Cenários (`primary_architecture` e 4 `complementary_architecture`): especificar explicitamente "empty room, no people, no musicians", preservando exatamente os mesmos materiais, janelas, móveis, paleta e direção de luz em todas as 4 perspectivas.',
@@ -985,11 +990,25 @@ export class AiStudioArtDirectionService implements ArtDirectionGenerator {
       )
     }
 
-    // Injeta prompts validados em cada nó gerável
+    // Injeta prompts validados em cada nó gerável (higienizados pela política global de realismo fotográfico)
+    const artDirectionContext = [
+      ctx.approvedConcept.title,
+      ctx.approvedConcept.artisticConcept,
+      ctx.approvedConcept.summaryScript,
+      parsedBible.visualConceptSummary,
+      parsedBible.geographyAndFloorPlan,
+      parsedBible.lightingDirection,
+    ]
+      .filter(Boolean)
+      .join(' | ')
     for (const spec of nodeSpecs) {
       if (spec.permanentFile) continue
       const built = promptByRefId.get(spec.refId)!
-      spec.plannedPrompt = built.plannedPrompt
+      const realism = applyGlobalImageRealismPolicy({
+        prompt: built.plannedPrompt,
+        artisticContext: artDirectionContext,
+      })
+      spec.plannedPrompt = realism.prompt
       spec.plannedPromptPtSummary = built.plannedPromptPtSummary
       spec.continuityRules = built.continuityRules
     }

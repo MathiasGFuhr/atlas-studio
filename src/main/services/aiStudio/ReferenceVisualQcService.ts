@@ -31,6 +31,7 @@ import {
   type OfficialSingerIdentityTraits,
   type SingerIdentityGateResult,
 } from '../../../shared/aiStudio/singerIdentityLock'
+import { applyGlobalImageRealismPolicy } from '../../../shared/aiStudio/photographicRealismPolicy'
 import { sharedFlowStageTimings } from '../flow/flowStageTimings'
 import { defaultSingerIdentityTraitsService, type SingerIdentityTraitsService } from './singerIdentityTraits'
 import { AntigravityService } from '../antigravity/AntigravityService'
@@ -483,17 +484,17 @@ export class AntigravityReferenceVisualQcService
         '3. `wardrobe_bible_fidelity`: Figurino exato definido na Bíblia Visual desta produção (e NÃO o figurino antigo da prancha de referência).',
         '4. `official_instruments`: Instrumentos musicais oficiais corretos (modelo, cor, acabamento e anatomia sem cordas/braços tortos).',
         '5. `custom_microphone`: Microfone personalizado e pedestal exatamente conforme especificado, sem obstruir boca/rosto/tatuagem.',
-        '6. `scenario_architecture`: Consistência arquitetônica do cenário (materiais, ripado, piso, janelas, móveis, iluminação motivada e ausência de pessoas em cenários vazios).',
+        '6. `scenario_architecture`: Consistência arquitetônica do cenário (materiais, ripado, piso, janelas, móveis, iluminação fisicamente plausível/motivada, atmosfera natural e limpa, e ausência de pessoas em cenários vazios).',
         '7. `four_perspectives_continuity`: Continuidade espacial/arquitetônica entre o cenário principal e as quatro perspectivas (mesmo ambiente visto de ângulos diferentes).',
         '8. `stage_master_positioning`: Posicionamento espacial correto e escala realista do cantor e dos músicos oficiais no plano geral do palco.',
-        '9. `artifacts_and_unwanted_characters`: Ausência de deformações, texto/legendas/bordas indesejadas, marcas d\'água ou personagens extras/não cadastrados.',
+        '9. `artifacts_and_unwanted_characters`: Ausência de deformações, texto/legendas/bordas indesejadas, marcas d\'água, personagens extras/não cadastrados E ausência de efeitos atmosféricos artificiais não solicitados (partículas suspensas no ar, poeira decorativa flutuante, névoa/haze artificial, fumaça sem origem física, feixes volumétricos/god rays exagerados, brilhos mágicos, brasas decorativas, bloom excessivo ou aspecto artificial de IA). ATENÇÃO: NÃO reprove fenômenos naturais fisicamente motivados e explicitamente previstos no conceito/Bíblia Visual (ex.: chuva em tempestade, neve no inverno, fumaça real de fogueira, poeira levantada por veículo em estrada de terra, névoa natural de montanha ou fumaça de palco prevista na direção artística).',
         '',
         ...(involvesSinger ? ['', buildSingerIdentityQcInstructions({ stageName: input.artistProfile?.stageName || 'o cantor', traits: singerTraitsForQc }), ''] : []),
         ...(involvesMusician ? ['', buildMusicianIdentityQcInstructions({ members: musicianMembersForQc }), ''] : []),
         'REGRAS DE DECISÃO:',
         '- Aprove (`decision: "approved"`) SOMENTE se TODOS os critérios aplicáveis passarem (`passed: true`) e `overallScore >= 75`.',
-        '- Reprove (`decision: "rejected"`) se houver QUALQUER falha em identidade facial, tatuagem espelhada/ausente, figurino errado, cenário vazio com pessoas, personagem extra não cadastrado, deformação anatômica ou quebra arquitetônica grave.',
-        '- Se reprovar: preencha `rejectionReasons` com frases claras em Português explicando exatamente o que falhou, E escreva em `correctedPrompt` um prompt COMPLETO revisado em INGLÊS (80-140 palavras) corrigindo diretamente a causa raiz da reprovação para a próxima tentativa no Google Flow.',
+        '- Reprove (`decision: "rejected"`) se houver QUALQUER falha em identidade facial, tatuagem espelhada/ausente, figurino errado, cenário vazio com pessoas, personagem extra não cadastrado, deformação anatômica, quebra arquitetônica grave OU contaminação por partículas artificiais/poeira decorativa/névoa artificial/fumaça sem fonte física/raios volumétricos exagerados não previstos no conceito.',
+        '- Se reprovar: preencha `rejectionReasons` com frases claras em Português explicando exatamente o que falhou, E escreva em `correctedPrompt` um prompt COMPLETO revisado em INGLÊS (80-140 palavras) corrigindo diretamente a causa raiz da reprovação para a próxima tentativa no Google Flow (mantendo atmosfera limpa e realismo fotográfico natural).',
         '- Retorne EXCLUSIVAMENTE JSON válido no schema solicitado.',
       ].join('\n')
 
@@ -611,7 +612,12 @@ export class AntigravityReferenceVisualQcService
 
       const correctedPromptRaw = typeof raw.correctedPrompt === 'string' ? raw.correctedPrompt.trim() : ''
       const correctedPrompt =
-        strictDecision === 'rejected' && correctedPromptRaw.length >= 40 ? correctedPromptRaw : null
+        strictDecision === 'rejected' && correctedPromptRaw.length >= 40
+          ? applyGlobalImageRealismPolicy({
+              prompt: correctedPromptRaw,
+              artisticContext: bibleSummary,
+            }).prompt
+          : null
 
       const recommendedIngredientAdjustments = Array.isArray(raw.recommendedIngredientAdjustments)
         ? raw.recommendedIngredientAdjustments.map((s) => String(s ?? '').trim()).filter(Boolean)
@@ -867,17 +873,17 @@ export class AntigravityReferenceVisualQcService
         '1. `facial_identity_hair_beard`: Identidade facial exata, formato do rosto, olhos, cabelo e barba do cantor e/ou músicos oficiais comparados à CharacterSheet/BandSheet. Se parecer outra pessoa, reprove e marque `artistDecharacterized: true`!',
         '2. `tattoos_and_anatomy`: Tatuagens na posição e lado anatômico exatos (NUNCA espelhadas!) e anatomia natural sem distorções de mãos/dedos/rosto/boca.',
         '3. `wardrobe_continuity`: Figurino idêntico ao look aprovado da produção (NUNCA a roupa antiga da prancha permanente).',
-        '4. `scenario_and_perspective`: Arquitetura, materiais, iluminação e perspectiva espacial coerentes com a câmera planejada.',
+        '4. `scenario_and_perspective`: Arquitetura, materiais, iluminação fisicamente plausível, atmosfera limpa/natural e perspectiva espacial coerentes com a câmera planejada.',
         '5. `microphone_and_instruments`: Microfone aprovado posicionado corretamente SEM obstruir boca/lábios (em cenas vocais) e instrumentos oficiais fiéis.',
         '6. `positioning_and_framing`: Posicionamento espacial fiel ao plano geral e enquadramento adequado (em cena vocal LipSync: Medium Close-Up, Medium Shot ou Close-Up com rosto e boca 100% visíveis e nítidos).',
-        '7. `artifacts_and_unwanted_characters`: Ausência de artefatos, textos/legendas, marcas d\'água ou pessoas extras não cadastradas.',
+        '7. `artifacts_and_unwanted_characters`: Ausência de artefatos, textos/legendas, marcas d\'água, pessoas extras não cadastradas E ausência de partículas artificiais suspensas, poeira decorativa excessiva, névoa/haze artificial, fumaça sem origem física, feixes volumétricos/god rays exagerados, brilhos mágicos ou aspecto artificial de IA. NÃO reprove fenômenos naturais fisicamente justificados e previstos no conceito da cena (chuva de tempestade, neve de inverno, fumaça de fogueira real, poeira de veículo em estrada de terra, névoa natural de montanha ou fumaça de palco prevista).',
         '',
         ...(sceneInvolvesSinger ? ['', buildSingerIdentityQcInstructions({ stageName: input.artistProfile?.stageName || 'o cantor', traits: sceneSingerTraits }), ''] : []),
         ...(sceneInvolvesMusician ? ['', buildMusicianIdentityQcInstructions({ members: sceneMusicianMembers }), ''] : []),
         'REGRAS ESTRITAS DE DECISÃO:',
         '- Aprove (`decision: "approved"`) SOMENTE se `artistDecharacterized === false`, TODOS os critérios aplicáveis tiverem `passed: true` e `overallScore >= 75`.',
-        '- Reprove (`decision: "rejected"`) imediatamente diante de QUALQUER descaracterização facial, cabelo/barba incorretos, tatuagem errada/espelhada, figurino incorreto, boca obstruída pelo microfone, instrumento errado, enquadramento impróprio para LipSync ou pessoa extra.',
-        '- Se reprovar: preencha `rejectionReasons` em Português detalhando exatamente o que falhou e forneça em `correctedPrompt` um prompt corrigido em Inglês mantendo os aliases `[tag]` das referências anexadas.',
+        '- Reprove (`decision: "rejected"`) imediatamente diante de QUALQUER descaracterização facial, cabelo/barba incorretos, tatuagem errada/espelhada, figurino incorreto, boca obstruída pelo microfone, instrumento errado, enquadramento impróprio para LipSync, pessoa extra OU excesso de partículas artificiais/poeira decorativa/névoa artificial/fumaça sem origem/raios volumétricos exagerados incompatíveis com a cena.',
+        '- Se reprovar: preencha `rejectionReasons` em Português detalhando exatamente o que falhou e forneça em `correctedPrompt` um prompt corrigido em Inglês mantendo os aliases `[tag]` das referências anexadas e atmosfera limpa e natural.',
         '- Retorne EXCLUSIVAMENTE JSON válido no schema solicitado.',
       ].join('\n')
 
@@ -991,7 +997,12 @@ export class AntigravityReferenceVisualQcService
 
       const correctedPromptRaw = typeof raw.correctedPrompt === 'string' ? raw.correctedPrompt.trim() : ''
       const correctedPrompt =
-        strictDecision === 'rejected' && correctedPromptRaw.length >= 40 ? correctedPromptRaw : null
+        strictDecision === 'rejected' && correctedPromptRaw.length >= 40
+          ? applyGlobalImageRealismPolicy({
+              prompt: correctedPromptRaw,
+              artisticContext: bibleSummary,
+            }).prompt
+          : null
 
       const report: SceneFrameVisualQcReport = {
         inspectedAt,

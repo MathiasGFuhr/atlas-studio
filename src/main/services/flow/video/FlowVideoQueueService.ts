@@ -11,6 +11,10 @@ import { projectRepository } from '../../../repositories/projectRepository'
 import { IPC } from '../../../../shared/types'
 import { startFlowPerfTimer } from '../../../../shared/flowPerf'
 import {
+  applyGlobalImageRealismPolicy,
+  applyGlobalVeo3RealismPolicy,
+} from '../../../../shared/aiStudio/photographicRealismPolicy'
+import {
   GOOGLE_FLOW_FALLBACK_IMAGE_MODELS,
   GOOGLE_FLOW_FALLBACK_VIDEO_MODELS,
   cleanFlowVideoPrompt,
@@ -1614,7 +1618,14 @@ export class FlowVideoQueueService {
       promptTexts: [scene.imagePrompt],
     })
     const refs = scoped.effective.filter((e) => e.availableOnDisk).map((e) => e.item)
-    const cleanPrompt = cleanFlowVideoPrompt(scene.imagePrompt, tagAliases)
+    const project = projectRepository.get(batch.projectId)
+    const rawCleanPrompt = cleanFlowVideoPrompt(scene.imagePrompt, tagAliases)
+    const cleanPrompt = rawCleanPrompt.trim()
+      ? applyGlobalImageRealismPolicy({
+          prompt: rawCleanPrompt,
+          artisticContext: [batch.title, project?.name, project?.description].filter(Boolean).join(' '),
+        }).prompt
+      : rawCleanPrompt
     const idempotencyKey = `${batch.id}:${scene.id}:image:${randomUUID()}`
 
     const job = flowVideoRepository.createJob({
@@ -1642,7 +1653,6 @@ export class FlowVideoQueueService {
     await this.emitSnapshot(batch.projectId, batch.id)
 
     try {
-      const project = projectRepository.get(batch.projectId)
       const flowNewProjectTitle =
         batch.flowProjectMode === 'create_new' && !batch.flowProjectId
           ? batch.flowProjectTitle?.trim() || project?.name || batch.title
@@ -1760,7 +1770,14 @@ export class FlowVideoQueueService {
       scene.mode === 'direct_video'
         ? scoped.effective.filter((e) => e.availableOnDisk).map((e) => e.item)
         : []
-    const cleanPrompt = cleanFlowVideoPrompt(rawPrompt, tagAliases)
+    const project = projectRepository.get(batch.projectId)
+    const rawCleanPrompt = cleanFlowVideoPrompt(rawPrompt, tagAliases)
+    const cleanPrompt = rawCleanPrompt.trim()
+      ? applyGlobalVeo3RealismPolicy({
+          prompt: rawCleanPrompt,
+          artisticContext: [batch.title, project?.name, project?.description].filter(Boolean).join(' '),
+        }).prompt
+      : rawCleanPrompt
     const idempotencyKey = `${batch.id}:${scene.id}:video:${randomUUID()}`
 
     const job = flowVideoRepository.createJob({
@@ -1790,7 +1807,6 @@ export class FlowVideoQueueService {
     await this.emitSnapshot(batch.projectId, batch.id)
 
     try {
-      const project = projectRepository.get(batch.projectId)
       const flowNewProjectTitle =
         batch.flowProjectMode === 'create_new' && !batch.flowProjectId
           ? batch.flowProjectTitle?.trim() || project?.name || batch.title

@@ -102,9 +102,10 @@ export const PERFORMANCE_MULTIMODAL_REVIEW_SCHEMA = {
     },
     criteria: {
       type: 'object',
-      properties: Object.fromEntries(
-        [...MULTIMODAL_CRITERIA_KEYS, 'instrumentPerformance'].map((k) => [k, criterionSchema]),
-      ),
+      properties: Object.fromEntries([
+        ...[...MULTIMODAL_CRITERIA_KEYS, 'instrumentPerformance'].map((k) => [k, criterionSchema]),
+        ['atmosphericRealism', criterionSchema],
+      ]),
       required: [...MULTIMODAL_CRITERIA_KEYS, 'instrumentPerformance'],
     },
   },
@@ -166,6 +167,9 @@ export function normalizePerformanceMultimodalReview(
       observation: `${instrumentPerformance.observation} (sincronia rítmica com o áudio não é avaliável a ~1 quadro/s)`,
     }
   }
+  const atmosphericRealism = criteriaRaw.atmosphericRealism
+    ? toCriterion(criteriaRaw.atmosphericRealism, 'Sem observação de realismo atmosférico.')
+    : undefined
   return {
     assessment: {
       assessmentKind: 'subjective_multimodal_ai_inspection',
@@ -174,6 +178,7 @@ export function normalizePerformanceMultimodalReview(
       inspectedFrameCount: Math.max(0, Math.floor(Number(raw.inspectedFrameCount) || 0)),
       inspectedMotionSegments,
       ...crit,
+      ...(atmosphericRealism ? { atmosphericRealism } : {}),
     },
     instrumentPerformance,
     inspectorNote:
@@ -197,6 +202,7 @@ function buildPrompt(input: PerformanceMultimodalReviewInput, stagedVideo: strin
     '- walkNaturalness: not_applicable se ninguém caminha.',
     '- tattooStability, wardrobeConsistency: tatuagens (sem espelhamento) e figurino iguais à referência ao longo do vídeo.',
     '- architecturalContinuity, cameraMotion, absenceOfVisualFlickering: cenário consistente, câmera estável/intencional, sem cintilação de textura.',
+    '- atmosphericRealism: atmosfera natural, limpa e fisicamente plausível; use fail_regenerate para partículas artificiais flutuantes não solicitadas, poeira decorativa excessiva, névoa/haze artificial, fumaça sem origem física, raios volumétricos exagerados ou aparência artificial de IA. NÃO reprove fenômenos naturais motivados pela cena (chuva em tempestade, neve no inverno, fumaça de fogueira real, poeira de veículo em estrada de terra, névoa natural de montanha ou fumaça de palco prevista).',
     `- instrumentPerformance: ${input.sceneKind === 'instrumental' ? 'instrumento correto (modelo/cor da referência), mãos e dedos anatomicamente corretos, postura de execução plausível.' : 'not_applicable (cena vocal).'}`,
     `Informe inspectedFrameCount (quantos quadros você realmente viu) e pelo menos 3 inspectedMotionSegments (início, meio e fim, ≥ 1,0 s cada, dentro de 0–${dur} s) com o que acontece em cada trecho.`,
     'Use fail_regenerate para qualquer descaracterização do artista, pessoa extra, figurino/instrumento errado ou deformação visível. Não invente: se não conseguir ver, use needs_human_review.',

@@ -24,6 +24,7 @@ import type {
   OriginalCinematicDirectionBrief,
 } from './cinematicMemory'
 import { extractTimelineStructuralSignature } from './editingAudit'
+import { auditPostProductionAtmosphericOveruse } from '../aiStudio/photographicRealismPolicy'
 import type {
   ClipVisualAnalysisMetrics,
   ProviderAdaptiveMediaPackage,
@@ -452,16 +453,16 @@ export function compileOriginalDirectionToTimeline(input: {
       }
     }
 
-    // Ênfase luminosa pontual no clímax apenas quando coerente com o gênero e não repetida na memória
-    if (isLiveShowClimax && climaxSec && !avoidFx.has('bloom')) {
-      const inserted = insertEffectClip(next, 'bloom', {
+    // Ênfase fotográfica pontual de contraste no clímax apenas quando coerente com o gênero e não repetida na memória (sem bloom/partículas automáticos)
+    if (isLiveShowClimax && climaxSec && !avoidFx.has('high-contrast')) {
+      const inserted = insertEffectClip(next, 'high-contrast', {
         start: climaxSec.startSec,
         duration: Math.min(8, Math.max(2, climaxSec.endSec - climaxSec.startSec)),
         exactStart: true,
       })
       if (inserted.clipId) {
         next = inserted.timeline
-        decisions.push('Elevação luminosa pontual de palco aplicada exclusivamente no clímax.')
+        decisions.push('Acento fotográfico de contraste aplicado exclusivamente no clímax preservando atmosfera natural limpa.')
       }
     }
   }
@@ -783,6 +784,26 @@ export function evaluateProfessionalQcScorecard(input: {
     })
   }
 
+  // 2b. Auditoria de reintrodução indiscriminada de efeitos atmosféricos em pós-produção (Seção 11)
+  const postFxAudit = auditPostProductionAtmosphericOveruse({
+    effectIds: [...sig.globalEffectIds, ...sig.spanEffectIds, ...sig.clipEffectIds],
+    transitionIds: sig.transitionIds,
+    artisticContext: [
+      input.brief.openingStrategy.description,
+      input.brief.climaxConstruction.description,
+      input.brief.endingStrategy.description,
+    ].join(' '),
+  })
+  if (postFxAudit.hasUnsolicitedAtmosphericPostFx) {
+    defects.push({
+      code: 'QC_UNSOLICITED_ATMOSPHERIC_POST_FX',
+      severity: 'warning',
+      criterion: 'naturalness',
+      message: `Efeito(s)/transição(ões) atmosférico(s) artificial(is) sem justificativa artística explícita na pós-produção: ${[...postFxAudit.flaggedEffects, ...postFxAudit.flaggedTransitions].join(', ')}.`,
+      autoFixable: true,
+    })
+  }
+
   // 3. Repetição de efeitos/transições bloqueados pela Memória Cinematográfica
   const repeatedFx = [...sig.globalEffectIds, ...sig.spanEffectIds].filter((fx) =>
     input.memoryDiagnosis.avoidRepeatingEffects.includes(fx),
@@ -839,12 +860,18 @@ export function evaluateProfessionalQcScorecard(input: {
     spatialContinuity: clamp(input.continuity.continuityScore, 40, 100),
     visualContinuity: clamp(input.continuity.continuityScore + (sig.hasParametricColorGrade ? 6 : 0), 40, 100),
     originality: clamp(92 - repeatedFx.length * 16, 30, 100),
-    naturalness: clamp(92 - (input.brief.editingRhythm.restraintPreferred && totalFx > 2 ? 20 : 0), 30, 100),
+    naturalness: clamp(
+      92 -
+        (input.brief.editingRhythm.restraintPreferred && totalFx > 2 ? 20 : 0) -
+        (postFxAudit.hasUnsolicitedAtmosphericPostFx ? Math.min(25, (postFxAudit.flaggedEffects.length + postFxAudit.flaggedTransitions.length) * 8) : 0),
+      30,
+      100,
+    ),
     lipSyncIntegrity: unmutedVideos.length === 0 ? 96 : 55,
     footageQuality: clamp(input.continuity.issues.some((i) => i.kind === 'blur_artifact') ? 72 : 90, 40, 100),
     colorGrading: sig.hasParametricColorGrade ? 92 : 76,
     legibility: 90,
-    effectsQuality: clamp(90 - (totalFx > 6 ? 15 : 0), 40, 100),
+    effectsQuality: clamp(90 - (totalFx > 6 ? 15 : 0) - (postFxAudit.hasUnsolicitedAtmosphericPostFx ? 12 : 0), 40, 100),
     emotionalImpact: 90,
     absenceOfExcessiveRepetition: clamp(94 - repeatedFx.length * 18 - Math.round(input.continuity.visualRepetitionRate * 30), 25, 100),
     absenceOfArtifacts: input.continuity.issues.some((i) => i.kind === 'frozen_clip') ? 55 : 94,

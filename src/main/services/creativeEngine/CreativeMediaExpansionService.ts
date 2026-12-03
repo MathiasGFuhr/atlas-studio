@@ -28,6 +28,10 @@ import {
   type FlowDispatchLease,
 } from '../flow/FlowDispatchGovernor'
 import { recordCanonicalFlowProjectBinding } from '../aiStudio/flowProjectBindingManager'
+import {
+  applyGlobalImageRealismPolicy,
+  applyGlobalVeo3RealismPolicy,
+} from '../../../shared/aiStudio/photographicRealismPolicy'
 
 export interface FlowExpansionBridge {
   dispatchSceneGeneration: (plan: FlowCreativeExpansionPlan) => Promise<{
@@ -196,7 +200,21 @@ export class CreativeMediaExpansionService {
 
       try {
         lease.touch('generating_in_flow')
-        const res = await this.flowBridge.dispatchSceneGeneration(plan)
+        const sanitizedPrompt =
+          plan.selectedModality === 'text_to_image'
+            ? applyGlobalImageRealismPolicy({
+                prompt: plan.prompt,
+                artisticContext: plan.artisticRationale,
+              }).prompt
+            : applyGlobalVeo3RealismPolicy({
+                prompt: plan.prompt,
+                artisticContext: plan.artisticRationale,
+              }).prompt
+        const sanitizedPlan: FlowCreativeExpansionPlan = {
+          ...plan,
+          prompt: sanitizedPrompt,
+        }
+        const res = await this.flowBridge.dispatchSceneGeneration(sanitizedPlan)
         if (plan.boundRemoteFlowProjectId?.trim()) {
           recordCanonicalFlowProjectBinding({
             runId: plan.runId,

@@ -4,6 +4,10 @@ import {
   type LtxRelativeInterval,
   type LtxSupportedVersion,
 } from './ltxPerformancePromptEngine'
+import {
+  applyGlobalImageRealismPolicy,
+  applyGlobalVeo3RealismPolicy,
+} from './photographicRealismPolicy'
 import type { ShotCinematographyPlan } from './cinematographyAndSpatialContinuity'
 
 /**
@@ -171,10 +175,17 @@ export function composeModelAwareCinematicPrompt(
     )
 
     appliedRules.push(isRef ? 'still_reference_syntax' : 'still_first_frame_syntax')
+    const rawImagePrompt = parts.filter(Boolean).join(' ')
+    const realism = applyGlobalImageRealismPolicy({
+      prompt: rawImagePrompt,
+      artisticContext: [input.scenario, c.lighting, input.musicalContext].filter(Boolean).join(' | '),
+    })
+    if (realism.directiveApplied) appliedRules.push('global_image_photorealism_directive')
+    if (realism.strippedExpressions.length > 0) appliedRules.push('unsolicited_atmospherics_sanitized')
     return {
       purpose: input.purpose,
       targetModel: input.targetModel,
-      prompt: parts.filter(Boolean).join(' '),
+      prompt: realism.prompt,
       structureTag: isRef ? 'flow_image:reference_v2' : 'flow_image:scene_frame_v2',
       appliedRules,
     }
@@ -183,7 +194,7 @@ export function composeModelAwareCinematicPrompt(
   // 2. Animação de B-roll (Google Flow Veo 3 — NUNCA incluir canto, lipsync ou letra!)
   if (input.targetModel === 'google_flow_veo3') {
     const parts: string[] = [
-      'Pure atmospheric cinematic B-roll animation preserving the exact starting frame lighting, palette, and composition.',
+      'Authentic live-action cinematic B-roll preserving the exact starting frame lighting, palette, and composition.',
       input.visualSubjectAction ? cleanText(input.visualSubjectAction) : 'Subtle natural environmental motion unfolds organically across the frame.',
       c.cameraMotion ? `Camera movement: ${cleanText(c.cameraMotion)} (smooth, physically coherent with starting frame).` : 'Camera movement: gentle stabilized micro-drift compatible with starting frame.',
       input.scenario ? `Environment continuity: ${cleanText(input.scenario)}.` : '',
@@ -191,14 +202,20 @@ export function composeModelAwareCinematicPrompt(
       input.emotion || input.musicalContext
         ? `Mood and musical pacing: ${cleanText([input.emotion, input.musicalContext].filter(Boolean).join(' — '))}.`
         : '',
-      'No singing, no lip-sync, no speaking to camera, no subtitles, no artificial flash transitions, photorealistic film grain.',
+      'No singing, no lip-sync, no speaking to camera, no subtitles, no artificial flash transitions, natural live-action camera texture.',
     ].filter(Boolean)
 
     appliedRules.push('veo3_broll_motion_syntax', 'no_singing_no_lyrics_in_veo')
+    const realism = applyGlobalVeo3RealismPolicy({
+      prompt: parts.join(' '),
+      artisticContext: [input.scenario, c.lighting, input.musicalContext].filter(Boolean).join(' | '),
+    })
+    if (realism.directiveApplied) appliedRules.push('global_veo3_realism_directive')
+    if (realism.strippedExpressions.length > 0) appliedRules.push('unsolicited_atmospherics_sanitized')
     return {
       purpose: input.purpose,
       targetModel: input.targetModel,
-      prompt: parts.join(' '),
+      prompt: realism.prompt,
       structureTag: 'flow_veo3:broll_v2',
       appliedRules,
     }

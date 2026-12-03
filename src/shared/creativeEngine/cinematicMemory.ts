@@ -369,7 +369,7 @@ export function craftOriginalCinematicDirection(input: {
       : {
           kind: 'atmospheric_landscape_slow_burn',
           description:
-            'Abertura contemplativa em plano longo silencioso saindo da sombra para luz âmbar natural, valorizando a presença sem efeitos artificiais.',
+            'Abertura contemplativa em plano longo silencioso saindo da sombra para luz natural equilibrada, valorizando a presença sem efeitos artificiais.',
         }
   } else if (isLiveShow) {
     openingStrategy = repeatedOpenings.includes('motion:')
@@ -381,7 +381,7 @@ export function craftOriginalCinematicDirection(input: {
       : {
           kind: 'kinetic_stage_countdown',
           description:
-            'Abertura de espetáculo ao vivo unindo energia de palco, iluminação volumétrica real e tipografia cinética integrada à entrada da banda.',
+            'Abertura de espetáculo ao vivo unindo energia de palco, iluminação cênica motivada real e tipografia cinética integrada à entrada da banda.',
         }
   } else if (isNarrativeDoc) {
     openingStrategy = repeatedOpenings.includes('fade_from_black')

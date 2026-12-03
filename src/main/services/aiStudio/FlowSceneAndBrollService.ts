@@ -3,6 +3,10 @@ import {
   applyMusicianIdentityLock,
   applySingerIdentityLock,
 } from '../../../shared/aiStudio/singerIdentityLock'
+import {
+  applyGlobalImageRealismPolicy,
+  applyGlobalVeo3RealismPolicy,
+} from '../../../shared/aiStudio/photographicRealismPolicy'
 import { sharedFlowStageTimings } from '../flow/flowStageTimings'
 import { defaultSingerIdentityTraitsService } from './singerIdentityTraits'
 import fs from 'node:fs'
@@ -138,6 +142,50 @@ import {
 } from './ReferenceVisualQcService'
 import { logger } from '../logging/logger'
 import { probeVideo } from '../media/ffmpegVideo'
+
+function buildRunPhotorealismContextForScene(runId: string, extraContext?: string): string {
+  const parts: string[] = []
+  try {
+    if (typeof aiStudioRepository?.getLatestVisualBible === 'function') {
+      const vb = aiStudioRepository.getLatestVisualBible(runId)
+      if (vb) {
+        parts.push(
+          [
+            vb.visualConceptSummary,
+            vb.geographyAndFloorPlan,
+            vb.lightingDirection,
+            ...(vb.materialsAndPalette ?? []),
+            ...(vb.continuityRules ?? []),
+          ]
+            .filter(Boolean)
+            .join(' '),
+        )
+      }
+    }
+    if (typeof aiStudioRepository?.listConcepts === 'function') {
+      const concepts = aiStudioRepository.listConcepts(runId)
+      const selected = concepts.find((c) => c.status === 'approved') ?? concepts[0]
+      if (selected) {
+        parts.push(
+          [
+            selected.title,
+            selected.artisticConcept,
+            selected.summaryScript,
+            selected.cinematographyLanguage,
+            selected.brollStrategy,
+            ...(selected.locations ?? []),
+          ]
+            .filter(Boolean)
+            .join(' '),
+        )
+      }
+    }
+  } catch {
+    // Context lookup is optional — never block generation if unavailable
+  }
+  if (extraContext?.trim()) parts.push(extraContext.trim())
+  return parts.join('\n')
+}
 
 export interface FlowSceneAndBrollDeps {
   provider?: FlowPilotHttpProvider
@@ -2002,8 +2050,13 @@ export class FlowSceneAndBrollService {
         bandLabel: `${selectedArtistProfile?.stageName || 'Artist'} band`,
       })
     }
+    const runArtisticContext = buildRunPhotorealismContextForScene(input.runId)
+    const photorealisticPrompt = applyGlobalImageRealismPolicy({
+      prompt: identityLockedPrompt,
+      artisticContext: runArtisticContext,
+    }).prompt
     const promptBinding = bindFlowScenePromptWithLoadedAliases({
-      rawPrompt: identityLockedPrompt,
+      rawPrompt: photorealisticPrompt,
       loadedIngredients: preparedIngredients,
       sceneCategory: resolvedSceneCategory,
       artistProfile: selectedArtistProfile,
@@ -4843,6 +4896,11 @@ export class FlowSceneAndBrollService {
       const resolutionForFlow = ''
       const durationForFlow = (matchedModel.durations ?? []).length > 0 ? duration : 0
       const startFrameFileName = dispatchedStartFrame ? path.basename(dispatchedStartFrame) : null
+      const veoArtisticContext = buildRunPhotorealismContextForScene(input.runId)
+      const effectiveVeoPrompt = applyGlobalVeo3RealismPolicy({
+        prompt: input.prompt,
+        artisticContext: veoArtisticContext,
+      }).prompt
       let submittedJobId = ''
       let resolvedVideoFlowProjectId: string | null = boundFlowProjectId ?? null
       const submittedAtIso = new Date().toISOString()
@@ -4854,7 +4912,7 @@ export class FlowSceneAndBrollService {
           sceneId: input.sceneId,
           sceneNumber: input.sceneNumber,
           mode: dispatchedStartFrame ? 'image_to_video' : 'direct_video',
-          prompt: input.prompt,
+          prompt: effectiveVeoPrompt,
           sourceImagePath: dispatchedStartFrame,
           references: [],
           settings: buildFlowSettings({
@@ -4904,7 +4962,7 @@ export class FlowSceneAndBrollService {
                 flowProjectUrl: buildFlowProjectUrl(resolvedVideoFlowProjectId),
                 startFrameFileName,
                 submittedAt: submittedAtIso,
-                promptFingerprint: input.prompt.slice(0, 280),
+                promptFingerprint: effectiveVeoPrompt.slice(0, 280),
               },
             })
           },
@@ -4956,7 +5014,7 @@ export class FlowSceneAndBrollService {
               flowProjectUrl: buildFlowProjectUrl(resolvedVideoFlowProjectId),
               startFrameFileName,
               submittedAt: submittedAtIso,
-              promptFingerprint: input.prompt.slice(0, 280),
+              promptFingerprint: effectiveVeoPrompt.slice(0, 280),
             },
           })
         })
@@ -4988,7 +5046,7 @@ export class FlowSceneAndBrollService {
           runId: input.runId,
           sceneNumber: input.sceneNumber,
           sceneId: input.sceneId,
-          prompt: input.prompt,
+          prompt: effectiveVeoPrompt,
           projectRootDir,
           matchedModelId: matchedModel.id,
           duration,

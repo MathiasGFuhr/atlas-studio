@@ -6,6 +6,7 @@ import {
   referenceNodeInvolvesSinger,
   type OfficialSingerIdentityTraits,
 } from '../../../shared/aiStudio/singerIdentityLock'
+import { applyGlobalImageRealismPolicy } from '../../../shared/aiStudio/photographicRealismPolicy'
 import { sharedFlowStageTimings } from '../flow/flowStageTimings'
 import { defaultSingerIdentityTraitsService, type SingerIdentityTraitsService } from './singerIdentityTraits'
 import fs from 'node:fs'
@@ -82,7 +83,7 @@ import type {
   FlowProviderJobResult,
 } from '../flow/video/FlowProvider'
 import { logger } from '../logging/logger'
-import { classifyFlowError } from '../flow/flowErrorTaxonomy'
+import { classifyFlowError, isTransientFlowUiControlOptionError } from '../flow/flowErrorTaxonomy'
 import {
   buildFlowPreflightCacheKey,
   buildIngredientUploadCacheKey,
@@ -150,6 +151,50 @@ function sha256File(filePath: string): { sha256: string; size: number } {
   const buf = fs.readFileSync(filePath)
   const sha256 = crypto.createHash('sha256').update(buf).digest('hex')
   return { sha256, size: buf.length }
+}
+
+function buildRunPhotorealismContextForRef(runId: string, extraContext?: string): string {
+  const parts: string[] = []
+  try {
+    if (typeof aiStudioRepository?.getLatestVisualBible === 'function') {
+      const vb = aiStudioRepository.getLatestVisualBible(runId)
+      if (vb) {
+        parts.push(
+          [
+            vb.visualConceptSummary,
+            vb.geographyAndFloorPlan,
+            vb.lightingDirection,
+            ...(vb.materialsAndPalette ?? []),
+            ...(vb.continuityRules ?? []),
+          ]
+            .filter(Boolean)
+            .join(' '),
+        )
+      }
+    }
+    if (typeof aiStudioRepository?.listConcepts === 'function') {
+      const concepts = aiStudioRepository.listConcepts(runId)
+      const selected = concepts.find((c) => c.status === 'approved') ?? concepts[0]
+      if (selected) {
+        parts.push(
+          [
+            selected.title,
+            selected.artisticConcept,
+            selected.summaryScript,
+            selected.cinematographyLanguage,
+            selected.brollStrategy,
+            ...(selected.locations ?? []),
+          ]
+            .filter(Boolean)
+            .join(' '),
+        )
+      }
+    }
+  } catch {
+    // Context lookup is optional
+  }
+  if (extraContext?.trim()) parts.push(extraContext.trim())
+  return parts.join('\n')
 }
 
 function isTransientFlowPollOrDownloadError(err: unknown): { transient: boolean; notFound: boolean; authError: boolean } {
@@ -801,6 +846,11 @@ export class FlowReferenceGenerationService {
         bandLabel: `${selectedArtistProfilePre?.stageName || 'Artist'} band`,
       })
     }
+    const refArtisticContext = buildRunPhotorealismContextForRef(input.runId, rawTargetNodePre?.label)
+    prompt = applyGlobalImageRealismPolicy({
+      prompt,
+      artisticContext: refArtisticContext,
+    }).prompt
     const promptPrepMs = Date.now() - promptPrepStartedAt
     sharedFlowStageTimings.record({
       runId: input.runId,
@@ -2471,10 +2521,13 @@ export class FlowReferenceGenerationService {
             mappedCode = 'FLOW_SESSION_NOT_AUTHENTICATED'
             mappedStatus = 'auth_expired'
             invalidateFlowPreflightForError(mappedCode, rawCode, msg)
-          } else if (cls.category === 'model_unavailable') {
+          } else if (cls.category === 'model_unavailable' && !isTransientFlowUiControlOptionError(msg)) {
             mappedCode = 'FLOW_IMAGE_MODEL_UNAVAILABLE'
             mappedStatus = 'fatal_error'
             invalidateFlowPreflightForError(mappedCode, rawCode, msg)
+          } else if (isTransientFlowUiControlOptionError(msg)) {
+            mappedCode = 'FLOW_GENERATION_FAILED'
+            mappedStatus = 'retryable_error'
           } else if (
             rawCode?.toLowerCase() === 'insufficient_credits' ||
             rawCode?.toLowerCase() === 'insufficient_balance' ||
@@ -2886,13 +2939,18 @@ export class FlowReferenceGenerationService {
             mappedReturnStatus = 'fatal_error'
             invalidateFlowPreflightCache('error:CREDITS_OVER_JOB_LIMIT')
           } else if (
-            rawProviderErrCode === 'option_not_available' ||
-            errorCls.category === 'model_unavailable'
+            (rawProviderErrCode === 'option_not_available' ||
+              errorCls.category === 'model_unavailable') &&
+            !isTransientFlowUiControlOptionError(settledJob.errorMessage ?? errMessage)
           ) {
             mappedErrorCode = 'FLOW_IMAGE_MODEL_UNAVAILABLE'
             ledgerErrorCode = 'FLOW_IMAGE_MODEL_UNAVAILABLE'
             mappedReturnStatus = 'fatal_error'
             invalidateFlowPreflightForError(mappedErrorCode, settledJob.errorCode, settledJob.errorMessage)
+          } else if (isTransientFlowUiControlOptionError(settledJob.errorMessage ?? errMessage)) {
+            mappedErrorCode = 'FLOW_GENERATION_FAILED'
+            ledgerErrorCode = 'PROVIDER_GENERATION_FAILED'
+            mappedReturnStatus = 'retryable_error'
           } else if (
             rawProviderErrCode === 'references_not_attached' ||
             errorCls.category === 'upload_failure'

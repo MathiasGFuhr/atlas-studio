@@ -1,4 +1,7 @@
+import { PERMANENT_PHOTOREALISTIC_CLEAN_ATMOSPHERE_DIRECTIVE } from '../../../shared/aiStudio/photographicRealismPolicy'
 import { loadKnowledgeBundle, type AiStudioPhaseContext } from './knowledgeLoader'
+
+export { PERMANENT_PHOTOREALISTIC_CLEAN_ATMOSPHERE_DIRECTIVE }
 
 export type SpecialistRoleId =
   | 'research'
@@ -115,6 +118,7 @@ export const AI_STUDIO_SPECIALISTS: Record<SpecialistRoleId, SpecialistDefinitio
       PERMANENT_ARTIST_IDENTITY_CONTINUITY_DIRECTIVE,
       PERMANENT_LIPSYNC_FRAMING_DIRECTIVE,
       PERMANENT_INSTRUMENTAL_LTX25_DIRECTIVE,
+      PERMANENT_PHOTOREALISTIC_CLEAN_ATMOSPHERE_DIRECTIVE,
     ],
   },
   art_direction: {
@@ -137,6 +141,7 @@ export const AI_STUDIO_SPECIALISTS: Record<SpecialistRoleId, SpecialistDefinitio
     mandatoryDirectives: [
       PERMANENT_ARTIST_IDENTITY_CONTINUITY_DIRECTIVE,
       PERMANENT_LIPSYNC_FRAMING_DIRECTIVE,
+      PERMANENT_PHOTOREALISTIC_CLEAN_ATMOSPHERE_DIRECTIVE,
     ],
   },
   storyboard: {
@@ -157,6 +162,7 @@ export const AI_STUDIO_SPECIALISTS: Record<SpecialistRoleId, SpecialistDefinitio
       PERMANENT_ARTIST_IDENTITY_CONTINUITY_DIRECTIVE,
       PERMANENT_LIPSYNC_FRAMING_DIRECTIVE,
       PERMANENT_INSTRUMENTAL_LTX25_DIRECTIVE,
+      PERMANENT_PHOTOREALISTIC_CLEAN_ATMOSPHERE_DIRECTIVE,
     ],
   },
   prompt_engineering: {
@@ -173,6 +179,7 @@ export const AI_STUDIO_SPECIALISTS: Record<SpecialistRoleId, SpecialistDefinitio
       PERMANENT_ARTIST_IDENTITY_CONTINUITY_DIRECTIVE,
       PERMANENT_LIPSYNC_FRAMING_DIRECTIVE,
       PERMANENT_INSTRUMENTAL_LTX25_DIRECTIVE,
+      PERMANENT_PHOTOREALISTIC_CLEAN_ATMOSPHERE_DIRECTIVE,
     ],
   },
   quality_control: {
@@ -198,6 +205,7 @@ export const AI_STUDIO_SPECIALISTS: Record<SpecialistRoleId, SpecialistDefinitio
       PERMANENT_ARTIST_IDENTITY_CONTINUITY_DIRECTIVE,
       PERMANENT_LIPSYNC_FRAMING_DIRECTIVE,
       PERMANENT_INSTRUMENTAL_LTX25_DIRECTIVE,
+      PERMANENT_PHOTOREALISTIC_CLEAN_ATMOSPHERE_DIRECTIVE,
     ],
   },
   editing_planning: {
@@ -214,6 +222,7 @@ export const AI_STUDIO_SPECIALISTS: Record<SpecialistRoleId, SpecialistDefinitio
     outputArtifacts: ['08_Editor/editing-plan.json'],
     recommendedEffort: 'low',
     recommendedPrintTimeout: '2m',
+    mandatoryDirectives: [PERMANENT_PHOTOREALISTIC_CLEAN_ATMOSPHERE_DIRECTIVE],
   },
 }
 

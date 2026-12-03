@@ -185,7 +185,7 @@ export const STORYBOARD_CATEGORY_META: Record<
     videoEngine: 'comfy_ltx25',
   },
   NARRATIVE_BROLL: {
-    label: 'B-roll Narrativo / Atmosférico',
+    label: 'B-roll Narrativo / Cinematográfico',
     shortLabel: 'NARRATIVE_BROLL',
     filterLabel: 'B-roll',
     engineLabel: 'Google Flow Veo 3',
@@ -266,7 +266,7 @@ function lookupReferenceKind(
  * Regra inegociável do Atlas Studio:
  * - Cena de cantor cantando → SEMPRE ComfyUI LTX-2.3 (`VOCAL_PERFORMANCE`), nunca B-roll / Veo.
  * - Cena de banda/músicos tocando → SEMPRE ComfyUI LTX-2.3 (`INSTRUMENTAL_PERFORMANCE`), nunca B-roll / Veo.
- * - Cena B-roll (`NARRATIVE_BROLL`) → EXCLUSIVAMENTE visual atmosférico/narrativo/arquitetônico/simbólico
+ * - Cena B-roll (`NARRATIVE_BROLL`) → EXCLUSIVAMENTE visual narrativo/ambiental/arquitetônico/simbólico realista
  *   para vídeo Veo no Google Flow (sem cantor cantando e sem banda tocando).
  */
 export function detectPerformanceContentInBroll(

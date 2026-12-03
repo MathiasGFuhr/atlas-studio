@@ -55,7 +55,7 @@ export const EDITOR_AI_PRESETS: EditorAiPresetDef[] = [
     description:
       'Edição completa de videoclipe profissional: arco de cor por seção, impactos na batida, cortes de câmera, animações, transições e títulos AtlasMotion.',
     defaultInstruction:
-      'Crie uma edição de videoclipe altamente completa, profissional e cinematográfica do início ao fim: troque imagens provisórias por vídeos, construa um arco de cor e iluminação evolutivo por seção musical (Intro, Verso, Pré-Refrão, Refrão, Ponte, Clímax e Encerramento) usando camadas globais + spans de efeito temporizados, marque as viradas e explosões de refrão com impactos curtos no beat (white-flash, camera-shake, godray, bloom, bits-particles), aplique cortes de câmera com punch-in em takes longos sem perder o lipsync, dê vida aos B-rolls com animações in/combo e transições ricas, e feche com embalagem tipográfica completa (abertura AtlasMotion, lower third do artista, destaques cinéticos no refrão e encerramento/créditos AtlasMotion).',
+      'Crie uma edição de videoclipe altamente completa, profissional e cinematográfica do início ao fim: troque imagens provisórias por vídeos, construa um arco de cor e contraste evolutivo por seção musical (Intro, Verso, Pré-Refrão, Refrão, Ponte, Clímax e Encerramento) usando camadas globais + spans fotográficos temporizados, marque as viradas e explosões de refrão com cortes precisos e impactos rítmicos pontuais (white-flash, camera-shake, high-contrast), aplique cortes de câmera com punch-in em takes longos sem perder o lipsync, dê movimento natural aos B-rolls com animações in/combo limpas e transições de filme, e feche com embalagem tipográfica completa (abertura AtlasMotion, lower third do artista, destaques cinéticos no refrão e encerramento/créditos AtlasMotion). Priorize fotografia natural, montagem e ritmo — NÃO insira partículas artificiais, godrays, bloom, glow, névoa, flares ou efeitos de fantasia sem pedido artístico explícito.',
   },
   {
     id: 'cinematic_rhythm',
@@ -63,7 +63,7 @@ export const EDITOR_AI_PRESETS: EditorAiPresetDef[] = [
     description:
       'Estética cinema / Vevo: grade anamórfica, película, evolução luminosa por ato, dissolves orgânicos, punch-ins dramáticos e créditos de cinema.',
     defaultInstruction:
-      'Dirija o clipe com acabamento de cinema de prestígio (padrão Vevo / A24): grade base cinematográfica com vinheta e grão orgânico de película, arcos de luz por seção musical (tom contido no verso, golden-hour/bloom/godray/anamorphic nos refrões, atmosfera onírica na ponte, contraste dramático no clímax), transições de filme (film-dissolve, bokeh-dissolve, bloom-dissolve, film-burn) nos B-rolls e viradas de seção, movimento orgânico de câmera (combo-pulse, combo-float, in-blur, in-zoom-out), cortes com punch-in emocional nas cenas longas preservando 100% do lipsync, e títulos cinematográficos AtlasMotion na abertura, lower third do artista e créditos finais.',
+      'Dirija o clipe com acabamento de cinema de prestígio (padrão Vevo / A24): grade base cinematográfica limpa com vinheta sutil e grão orgânico de película, arcos de cor por seção musical (tom contido no verso, temperatura equilibrada e contraste expressivo nos refrões, sobriedade fotográfica na ponte, contraste dramático no clímax), transições de filme (film-dissolve, bokeh-dissolve, fade, film-burn) nos B-rolls e viradas de seção, movimento orgânico de câmera (combo-pulse, combo-float, in-blur, in-zoom-out), cortes com punch-in emocional nas cenas longas preservando 100% do lipsync, e títulos cinematográficos AtlasMotion na abertura, lower third do artista e créditos finais. Preserve atmosfera natural limpa sem reintroduzir partículas, godrays, glow, bloom excessivo ou névoa artificial.',
   },
   {
     id: 'dynamic_music_video',
@@ -77,9 +77,9 @@ export const EDITOR_AI_PRESETS: EditorAiPresetDef[] = [
     id: 'high_impact_show',
     label: 'Show / Explosivo',
     description:
-      'Impacto máximo de palco e clímax épico: contrastes fortes, raios de luz, partículas, flashes/tremor nos drops, cortes multicâmera e títulos épicos.',
+      'Impacto máximo de palco e clímax épico: contrastes fortes, cortes multicâmera ágeis, impactos rítmicos nos drops e títulos marcantes preservando realismo fotográfico.',
     defaultInstruction:
-      'Entregue uma edição explosiva e memorável de videoclipe épico: visual blockbuster de alto contraste com anamorphic + vignette-soft, explosões de luz e atmosfera nos refrões e clímax (godray, bits-particles, bits-aurora, party-lights, glow, high-contrast), impactos pesados de drop (white-flash, earthquake, camera-shake, strobe, zoom-blur) sincronizados às entradas de refrão e viradas musicais, cortes multicâmera agressivos via split_and_punch_clip em takes longos mantendo lipsync travado, transições cinematográficas de impacto (flash-fade, cross-zoom, whip-pan, film-burn, lens-flare), animações pulsantes nos B-rolls, frases de impacto cinéticas nos refrões e abertura + encerramento épicos AtlasMotion.',
+      'Entregue uma edição vibrante e memorável de videoclipe de palco: visual cinematográfico de alto contraste com vignette-soft e grão orgânico, elevação de cor e contraste nos refrões e clímax (blockbuster, high-contrast, vivid), impactos rítmicos pontuais de drop (white-flash, camera-shake, zoom-blur) sincronizados às entradas de refrão e viradas musicais, cortes multicâmera ágeis via split_and_punch_clip em takes longos mantendo lipsync travado, transições cinematográficas limpas (flash-fade, cross-zoom, whip-pan, film-burn), animações pulsantes nos B-rolls, frases de impacto cinéticas nos refrões e abertura + encerramento AtlasMotion. Não adicione partículas artificiais, godrays, flares ou névoa sintética sem justificativa artística explícita.',
   },
   {
     id: 'clean_minimal',
@@ -730,10 +730,10 @@ export function buildEditorAiDirectorPrompt(input: {
     : [
         'PADRÃO DE QUALIDADE OBRIGATÓRIO — PRODUÇÃO COMPLETA DE VIDEOCLIPE (NÍVEL VEVO / CINEMA / MTV):',
         `- PROIBIDO entregar edição tímida/preguiçosa de 3 a 10 ações! Construa um plano COMPLETO e COORDENADO com ${minOps} a ${maxOps} operações cobrindo 0% a 100% do clipe.`,
-        '- PILAR 1 (ARCO DE COR & LUZ EVOLUTIVO): aplique look base via `set_global_effect` (ex.: grade + `vignette-soft` + `noise-grain` ou `anamorphic`) E crie 4 a 10 `add_effect_span` evoluindo a atmosfera em cada seção musical (ex.: Intro atmosférica → Verso cinematográfico → Refrão explosivo com `golden-hour`/`glow`/`godray`/`bits-particles`/`vivid` → Ponte onírica `dream`/`cool`/`bits-silk` → Clímax `blockbuster`/`high-contrast`/`godray` → Outro dramático).',
-        '- PILAR 2 (IMPACTOS CIRÚRGICOS NA BATIDA / DROP): insira 3 a 10 `add_effect_span` curtos (0.2s a 0.7s) de alto impacto (`white-flash`, `camera-shake`, `zoom-blur`, `strobe`, `glitch`, `rgb-split`, `bloom`) exatamente nas entradas de refrão, clímax e viradas musicais.',
+        '- PILAR 1 (ARCO DE COR & CONTRASTE EVOLUTIVO): aplique look base via `set_global_effect` (ex.: grade cinematográfica + `vignette-soft` + `noise-grain`) E crie 4 a 10 `add_effect_span` evoluindo cor/contraste em cada seção musical (ex.: Intro contida → Verso natural → Refrão vibrante com `warm`/`vivid`/`high-contrast` → Ponte sóbria com `cool`/`bleach-bypass` → Clímax `blockbuster`/`high-contrast` → Outro limpo). PROIBIDO reintroduzir indiscriminadamente `bits-particles`, `godray`, `glow`, `bloom`, `mist`, `bits-aurora`, `dream` ou `lens-flare` — esses recursos só podem ser usados quando houver necessidade artística explícita no pedido.',
+        '- PILAR 2 (IMPACTOS CIRÚRGICOS NA BATIDA / DROP): insira 3 a 10 `add_effect_span` curtos (0.2s a 0.7s) de impacto rítmico (`white-flash`, `camera-shake`, `zoom-blur`, `high-contrast`, `rgb-split`) exatamente nas entradas de refrão, clímax e viradas musicais — sem usar efeitos atmosféricos artificiais para mascarar mídias.',
         '- PILAR 3 (CORTES MULTICÂMERA & RITMO): em cenas longas (>= 4.5s, tanto B-roll quanto performance vocal!), use `split_and_punch_clip` no tempo da música/batida com `rightScale` entre 1.09 e 1.18 para simular troca de lente/close-up dinâmico (preserva 100% da sincronia labial!). Varie enquadramento com `set_clip_visual` (`fit:"cover"`, `scale` 1.03–1.14).',
-        '- PILAR 4 (VIDA EM CADA B-ROLL & TRANSIÇÕES RICAS): NENHUM B-roll deve ficar morto/estático! Combine `set_transition` variadas (`film-dissolve`, `whip-pan`, `cross-zoom`, `flash-fade`, `film-burn`, `bloom-dissolve`, `bokeh-dissolve`, `dreamy-zoom`, `overexposure`, `glitch-displace`) nas viradas e B-rolls + `set_clip_animation` (`in`, `out` e `combo` como `combo-pulse`, `combo-float`, `combo-zoom-bounce`, `combo-glow`, `combo-shake`, `combo-pendulum-1`) + `set_clip_effect` pontuais em cenas-chave. Em cenas vocais (`sk:"vocal"`), mantenha cortes secos precisos na troca de plano para proteger 100% o lipsync.',
+        '- PILAR 4 (VIDA EM CADA B-ROLL & TRANSIÇÕES CINEMATOGRÁFICAS): priorize fotografia, corte e movimento natural! Combine `set_transition` limpas (`film-dissolve`, `whip-pan`, `cross-zoom`, `flash-fade`, `film-burn`, `bokeh-dissolve`, `fade`, `defocus`) nas viradas e B-rolls + `set_clip_animation` naturais (`in`, `out` e `combo` como `combo-pulse`, `combo-float`, `combo-zoom-bounce`, `combo-shake`, `combo-pendulum-1`) + `set_clip_effect` fotográficos pontuais em cenas-chave. Em cenas vocais (`sk:"vocal"`), mantenha cortes secos precisos na troca de plano para proteger 100% o lipsync.',
         '- PILAR 5 (EMBALAGEM TIPOGRÁFICA DE PRODUTORA): inclua (a) Abertura cinematográfica `add_motion_title` (AtlasMotion RGBA no gênero da música) nos primeiros 0.4–5s com título da música + artista, (b) Lower Third elegante do artista (`add_text_overlay` com `lt-minimal-line`/`lt-soft`/`lt-accent`) na 1ª entrada vocal, (c) 1 a 3 frases cinéticas marcantes (`add_text_overlay` com `kin-*`/`title-quote` + `motionId`) nos picos do refrão/clímax usando trechos reais da letra/título quando existirem, e (d) Encerramento/Créditos `add_motion_title` nos últimos 4–6s + `set_fades` (`fadeOut`: 1.0–1.8s) no último clipe visual.',
       ]
 
@@ -761,13 +761,13 @@ export function buildEditorAiDirectorPrompt(input: {
     'OPERAÇÕES JSON PERMITIDAS:',
     '{"summary":"...","editorialNotes":["..."],"operations":[',
     '  {"type":"upgrade_images_to_videos","reason":"..."},',
-    '  {"type":"set_global_effect","effectId":"teal-orange","intensity":0.9,"reason":"..."},',
-    '  {"type":"add_effect_span","effectId":"godray","start":32.5,"duration":18.0,"intensity":0.85,"reason":"..."},',
+    '  {"type":"set_global_effect","effectId":"cinematic","intensity":0.85,"reason":"..."},',
+    '  {"type":"add_effect_span","effectId":"high-contrast","start":32.5,"duration":18.0,"intensity":0.7,"reason":"..."},',
     '  {"type":"split_and_punch_clip","clipId":"<id>","splitAtSec":18.4,"rightScale":1.13,"rightComboId":"combo-pulse","reason":"..."},',
     '  {"type":"set_transition","clipId":"<id>","transitionId":"whip-pan","duration":0.45,"reason":"..."},',
     '  {"type":"set_fades","clipId":"<id>","fadeIn":0.6,"fadeOut":1.2,"reason":"..."},',
-    '  {"type":"set_clip_animation","clipId":"<id>","kind":"combo","animationId":"combo-zoom-bounce","inDuration":0.45,"reason":"..."},',
-    '  {"type":"set_clip_effect","clipId":"<id>","effectId":"bloom","intensity":0.7,"reason":"..."},',
+    '  {"type":"set_clip_animation","clipId":"<id>","kind":"combo","animationId":"combo-pulse","inDuration":0.45,"reason":"..."},',
+    '  {"type":"set_clip_effect","clipId":"<id>","effectId":"warm","intensity":0.6,"reason":"..."},',
     '  {"type":"set_clip_visual","clipId":"<id>","fit":"cover","scale":1.08,"reason":"..."},',
     `  {"type":"add_motion_title","templateId":"${curatedMotion.openings[0] ?? '001'}","title":"...","subtitle":"...","start":0.4,"duration":4.2,"reason":"..."},`,
     '  {"type":"add_text_overlay","templateId":"lt-minimal-line","title":"...","subtitle":"...","start":8.0,"duration":3.5,"motionId":"split-words","reason":"..."},',
@@ -1202,19 +1202,17 @@ export function buildLocalDeterministicAiPlan(input: {
         reason: 'Vinheta cinematográfica de profundidade e foco central.',
       })
     }
-    const textureFx = isCinematic ? 'noise-grain' : 'anamorphic'
+    const textureFx = 'noise-grain'
     if (!hasEffectGlobal(textureFx)) {
       operations.push({
         type: 'set_global_effect',
         effectId: textureFx,
-        intensity: 0.65,
-        reason: isCinematic
-          ? 'Textura orgânica de película 35mm em toda a montagem.'
-          : 'Flare anamórfico sutil para estética de videoclipe de estúdio.',
+        intensity: isCinematic ? 0.65 : 0.45,
+        reason: 'Textura orgânica sutil de película cinematográfica sem flares artificiais.',
       })
     }
 
-    // 2. Arco de iluminação/efeitos temporizados por atos da música + impactos de drop
+    // 2. Arco fotográfico de cor/contraste por atos da música + impactos rítmicos limpos (sem partículas/godrays/bloom automáticos)
     if (totalDur >= 16) {
       const cuts = (input.timeline.musicalCuts ?? []).filter((c) => c.kind === 'section')
       const chorus1Start = cuts.find((c) => /refr[aã]o|chorus/i.test(c.label))?.timeSec ?? round2(totalDur * 0.28)
@@ -1223,43 +1221,43 @@ export function buildLocalDeterministicAiPlan(input: {
 
       operations.push({
         type: 'add_effect_span',
-        effectId: isShow ? 'white-flash' : 'bloom',
+        effectId: isShow ? 'white-flash' : 'high-contrast',
         start: Math.max(0.2, chorus1Start),
         duration: isShow ? 0.35 : 0.55,
-        intensity: 0.9,
-        reason: 'Impacto luminoso marcando a virada para o primeiro refrão.',
+        intensity: isShow ? 0.85 : 0.65,
+        reason: 'Acento fotográfico marcando a virada para o primeiro refrão.',
       })
       operations.push({
         type: 'add_effect_span',
-        effectId: isShow ? 'godray' : isDynamic ? 'vivid' : 'golden-hour',
+        effectId: isShow ? 'high-contrast' : isDynamic ? 'vivid' : 'warm',
         start: chorus1Start,
         duration: Math.max(4, Math.min(22, totalDur * 0.18)),
-        intensity: 0.85,
-        reason: 'Elevação de cor e energia visual durante o primeiro refrão.',
+        intensity: 0.7,
+        reason: 'Elevação equilibrada de cor e presença durante o primeiro refrão.',
       })
       operations.push({
         type: 'add_effect_span',
-        effectId: isShow ? 'bits-aurora' : isDynamic ? 'anamorphic' : 'dream',
+        effectId: isShow ? 'bleach-bypass' : 'cool',
         start: bridgeStart,
         duration: Math.max(4, Math.min(16, totalDur * 0.14)),
-        intensity: 0.75,
-        reason: 'Mudança atmosférica contrastando a ponte/interlúdio musical.',
+        intensity: 0.65,
+        reason: 'Contraste tonal limpo diferenciando a ponte/interlúdio musical.',
       })
       operations.push({
         type: 'add_effect_span',
         effectId: isShow ? 'camera-shake' : 'white-flash',
         start: climaxStart,
         duration: isShow ? 0.55 : 0.35,
-        intensity: 0.95,
+        intensity: 0.85,
         reason: 'Impacto rítmico marcando a entrada do clímax final.',
       })
       operations.push({
         type: 'add_effect_span',
-        effectId: isShow ? 'bits-particles' : 'godray',
+        effectId: isShow ? 'blockbuster' : 'high-contrast',
         start: climaxStart,
         duration: Math.max(4, Math.min(24, totalDur - climaxStart - 2)),
-        intensity: 0.9,
-        reason: 'Atmosfera épica luminosa sustentando o clímax até o desfecho.',
+        intensity: 0.75,
+        reason: 'Sustentação fotográfica de contraste no clímax até o desfecho sem efeitos artificiais.',
       })
     }
 
@@ -1289,24 +1287,24 @@ export function buildLocalDeterministicAiPlan(input: {
       })
     }
 
-    // 4. Transições e vida de câmera nos B-rolls (in + combo)
+    // 4. Transições limpas e vida de câmera nos B-rolls (in + combo sem efeitos atmosféricos/glow)
     const transitionPalette = isShow
-      ? ['flash-fade', 'cross-zoom', 'whip-pan', 'film-burn', 'overexposure']
+      ? ['flash-fade', 'cross-zoom', 'whip-pan', 'film-burn', 'film-dissolve']
       : isDynamic
-        ? ['whip-pan', 'cross-zoom', 'flash-fade', 'glitch-displace', 'film-dissolve']
+        ? ['whip-pan', 'cross-zoom', 'flash-fade', 'slide-left', 'film-dissolve']
         : isCinematic
-          ? ['film-dissolve', 'bokeh-dissolve', 'bloom-dissolve', 'dreamy-zoom', 'film-burn']
-          : ['film-dissolve', 'cross-zoom', 'bloom-dissolve', 'flash-fade', 'whip-pan']
+          ? ['film-dissolve', 'bokeh-dissolve', 'fade', 'defocus', 'film-burn']
+          : ['film-dissolve', 'cross-zoom', 'fade', 'flash-fade', 'whip-pan']
 
     const inAnimPalette = isShow || isDynamic
       ? ['in-zoom', 'in-flash-white', 'in-zoom-out', 'in-shake', 'in-blur']
       : ['in-zoom-out', 'in-blur', 'in-fade', 'in-zoom']
 
     const comboPalette = isShow
-      ? ['combo-zoom-bounce', 'combo-shake', 'combo-glow', 'combo-pulse']
+      ? ['combo-zoom-bounce', 'combo-shake', 'combo-pulse']
       : isDynamic
-        ? ['combo-zoom-bounce', 'combo-pulse', 'combo-pendulum-1', 'combo-glow']
-        : ['combo-pulse', 'combo-float', 'combo-glow']
+        ? ['combo-zoom-bounce', 'combo-pulse', 'combo-pendulum-1']
+        : ['combo-pulse', 'combo-float']
 
     brollClips.slice(0, 22).forEach((clip, idx) => {
       const dur = clipDuration(clip)
@@ -1356,7 +1354,7 @@ export function buildLocalDeterministicAiPlan(input: {
         splitAtSec,
         rightScale: round2(1.11 + (idx % 2) * 0.04),
         rightComboId: isBroll ? comboPalette[idx % comboPalette.length]! : null,
-        rightEffectId: idx % 3 === 0 ? 'bloom' : null,
+        rightEffectId: null,
         reason: 'Corte multicâmera com punch-in no meio do take longo preservando sincronia exata.',
       })
     })

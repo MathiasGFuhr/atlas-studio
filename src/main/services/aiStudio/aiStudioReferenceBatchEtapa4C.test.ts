@@ -654,8 +654,8 @@ describe('Etapa 4C — Geração Automática de Referências Visuais em Lote + Q
     expect(cenarioNode.qcHistory?.[0]?.decision).toBe('rejected')
     expect(cenarioNode.qcHistory?.[1]?.decision).toBe('approved')
 
-    // Confirma que o prompt corrigido foi realmente enviado ao FlowPilot na 2a tentativa
-    expect(submitted.some((c) => c.prompt === repairedPromptForCenario)).toBe(true)
+    // Confirma que o prompt corrigido foi realmente enviado ao FlowPilot na 2a tentativa (preservado junto à diretriz global de realismo fotográfico)
+    expect(submitted.some((c) => c.prompt.includes(repairedPromptForCenario))).toBe(true)
 
     // Confirma que todas as dependências de Onda 2 e 3 (perspectivas + banda + plano geral) foram desbloqueadas e aprovadas automaticamente!
     expect(finalSnap.dependencyGraph!.graph.nodes['ref-cenario-persp-1']?.status).toBe('approved')

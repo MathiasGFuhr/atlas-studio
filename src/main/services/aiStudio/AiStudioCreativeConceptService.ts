@@ -27,6 +27,7 @@ import {
   PERMANENT_ARTIST_IDENTITY_CONTINUITY_DIRECTIVE,
   PERMANENT_INSTRUMENTAL_LTX25_DIRECTIVE,
   PERMANENT_LIPSYNC_FRAMING_DIRECTIVE,
+  PERMANENT_PHOTOREALISTIC_CLEAN_ATMOSPHERE_DIRECTIVE,
 } from './AiStudioSpecialistOrchestrator'
 import type { AtlasToolsExecutor } from './AtlasToolsExecutor'
 import type { MusicCaption } from '../../../shared/musicAnalysis'
@@ -654,9 +655,10 @@ export class AiStudioCreativeConceptService implements CreativeConceptGenerator 
         `- ${PERMANENT_ARTIST_IDENTITY_CONTINUITY_DIRECTIVE}`,
         `- ${PERMANENT_LIPSYNC_FRAMING_DIRECTIVE}`,
         `- ${PERMANENT_INSTRUMENTAL_LTX25_DIRECTIVE}`,
+        `- ${PERMANENT_PHOTOREALISTIC_CLEAN_ATMOSPHERE_DIRECTIVE}`,
         `- Elementos permanentes (imutáveis): ${PERMANENT_IDENTITY_ELEMENTS.join(', ')}.`,
         `- Elementos variáveis por produção (crie propostas inéditas): ${VARIABLE_PRODUCTION_ELEMENTS.join(', ')}.`,
-        '- As 3 propostas devem ter universos visuais, locações, figurinos e abordagens cinematográficas REALMENTE diferentes entre si (ex.: Slot 1 no formato solicitado pelo usuário; Slot 2 e Slot 3 explorando formatos/abordagens complementares coerentes com a música, como hybrid, narrative, acoustic, cinematic, studio ou documentary).',
+        '- As 3 propostas devem ter universos visuais, locações, figurinos, paletas de cor, iluminação e abordagens cinematográficas REALMENTE diferentes entre si (ex.: Slot 1 no formato solicitado pelo usuário; Slot 2 e Slot 3 explorando formatos/abordagens complementares coerentes com a música, como hybrid, narrative, acoustic, cinematic, studio ou documentary). NÃO repita a mesma fórmula de iluminação âmbar + poeira suspensa + raios de luz + névoa entre os conceitos.',
         '- PROIBIDO repetir qualquer cenário, enredo ou figurino do histórico do artista abaixo ou clichês banidos (catedral de pedra/vitral, estação ferroviária, estufa botânica de vidro, deck sob árvore com óculos escuros, campo de trigo/lago, palco de LED azul, oficina de bicicletas/marcenaria/costura, pai acamado, bastidores técnicos, passagem de som, enrolar cabos, terno azul-petróleo 3 peças, camisa preta fosca lisa, camurça tabaco).',
         '- Cada conceito deve dar agência física clara ao cantor em `artistMovementDirection` (deslocamento, respiração cênica, interação com o espaço/instrumento/luz — nunca estático ou parado o clipe inteiro).',
         '- `bandParticipation` deve respeitar os instrumentos reais presentes na faixa (`sunoStyle`) e os músicos cadastrados (ou justificar organicamente a formação acústica/solo/banda).',
