@@ -77,19 +77,98 @@ function drawtextXy(
   return { x: xExpr, y: yExpr }
 }
 
-/** Fades de entrada/saída aproximando animações CapCut no export. */
-function animationFadeFilters(animation: EditorClipAnimation | undefined, length: number): string {
+/** Fades e assinaturas visuais aproximando animações CapCut no export FFmpeg. */
+function animationFadeFilters(
+  animation: EditorClipAnimation | undefined,
+  length: number,
+  size?: { width: number; height: number },
+): string {
   if (!animation || !(length > 0)) return ''
   const parts: string[] = []
   const inDef = editorAnimationById(animation.inId)
   const outDef = editorAnimationById(animation.outId)
+  const comboDef = editorAnimationById(animation.comboId)
   const inDur = Math.min(Math.max(0, animation.inDuration || 0), length * 0.5)
   const outDur = Math.min(Math.max(0, animation.outDuration || 0), length * 0.5)
-  if (inDef && inDur > 0 && inDef.ffmpegHint !== 'none') {
-    parts.push(`fade=t=in:st=0:d=${t(inDur)}:alpha=1`)
+
+  if (inDef && inDur > 0) {
+    if (inDef.id === 'in-flash-white') {
+      parts.push(`eq=brightness=0.34:contrast=1.12:enable='between(t,0,${t(inDur * 0.7)})'`)
+    } else if (inDef.id === 'in-blur') {
+      parts.push(`gblur=sigma=3.5:enable='between(t,0,${t(inDur * 0.65)})'`)
+    } else if (inDef.id === 'in-glitch') {
+      parts.push(`rgbashift=rh=6:bh=-6:enable='between(t,0,${t(inDur * 0.7)})'`)
+    }
+    if (inDef.ffmpegHint !== 'none') {
+      parts.push(`fade=t=in:st=0:d=${t(inDur)}:alpha=1`)
+    }
   }
-  if (outDef && outDur > 0 && outDef.ffmpegHint !== 'none') {
-    parts.push(`fade=t=out:st=${t(Math.max(0, length - outDur))}:d=${t(outDur)}:alpha=1`)
+
+  if (comboDef) {
+    if (comboDef.id === 'combo-shake' && size) {
+      parts.push(
+        `crop=iw*0.96:ih*0.96:(iw-ow)/2+sin(t*18)*8:(ih-oh)/2+cos(t*22)*6,scale=${size.width}:${size.height}:flags=lanczos`,
+      )
+    } else if (comboDef.id === 'combo-glow') {
+      parts.push('eq=brightness=0.05:contrast=1.05:saturation=1.06')
+    } else if (comboDef.id === 'combo-glitch') {
+      parts.push(`rgbashift=rh=4:bh=-4:enable='gt(mod(t,1.5),1.15)'`)
+    }
+  }
+
+  if (outDef && outDur > 0) {
+    const outStart = Math.max(0, length - outDur)
+    if (outDef.id === 'out-glitch') {
+      parts.push(`rgbashift=rh=6:bh=-6:enable='between(t,${t(outStart)},${t(length)})'`)
+    }
+    if (outDef.ffmpegHint !== 'none') {
+      parts.push(`fade=t=out:st=${t(outStart)}:d=${t(outDur)}:alpha=1`)
+    }
+  }
+  return parts.length > 0 ? `,${parts.join(',')}` : ''
+}
+
+function transitionOutFilters(
+  clip: EditorClip,
+  length: number,
+): string {
+  if (clip.animation?.outId || !clip.transitionOut || !(clip.transitionOut.duration > 0)) return ''
+  const transDur = Math.min(clip.transitionOut.duration, length * 0.5)
+  if (transDur <= 0) return ''
+  const st = Math.max(0, length - transDur)
+  const id = clip.transitionOut.id
+  const parts: string[] = []
+  if (id === 'flash-fade' || id === 'overexposure') {
+    parts.push(`eq=brightness=0.35:contrast=1.1:enable='between(t,${t(st)},${t(length)})'`)
+  } else if (id === 'fade-grayscale') {
+    parts.push(`hue=s=0:enable='between(t,${t(st)},${t(length)})'`)
+  } else if (id === 'defocus') {
+    parts.push(`gblur=sigma=5:enable='between(t,${t(st)},${t(length)})'`)
+  } else if (
+    id === 'glitch-displace' ||
+    id === 'glitch-flicker' ||
+    id === 'glitch-bands' ||
+    id === 'glitch-memories' ||
+    id === 'datamosh'
+  ) {
+    parts.push(`rgbashift=rh=8:bh=-8:enable='between(t,${t(st)},${t(length)})'`)
+  } else if (id === 'film-burn' || id === 'bloom-dissolve' || id === 'lens-flare') {
+    parts.push(`eq=brightness=0.18:saturation=1.22:enable='between(t,${t(st)},${t(length)})'`)
+  }
+  parts.push(`fade=t=out:st=${t(st)}:d=${t(transDur)}:alpha=1`)
+  return `,${parts.join(',')}`
+}
+
+function visualClipFadeFilters(clip: EditorClip, length: number): string {
+  if (!(length > 0)) return ''
+  const parts: string[] = []
+  const fadeIn = Math.min(Math.max(0, clip.fadeIn || 0), length * 0.5)
+  const fadeOut = Math.min(Math.max(0, clip.fadeOut || 0), length * 0.5)
+  if (fadeIn > 0 && !clip.animation?.inId) {
+    parts.push(`fade=t=in:st=0:d=${t(fadeIn)}:alpha=1`)
+  }
+  if (fadeOut > 0 && !clip.animation?.outId && !clip.transitionOut) {
+    parts.push(`fade=t=out:st=${t(Math.max(0, length - fadeOut))}:d=${t(fadeOut)}:alpha=1`)
   }
   return parts.length > 0 ? `,${parts.join(',')}` : ''
 }
@@ -119,13 +198,10 @@ function visualFilter(
   const effectChain = clipFfmpegEffects(clip.effects)
   const effects = effectChain.length > 0 ? `,${effectChain.join(',')}` : ''
   const length = clipDuration(clip)
-  const anim = animationFadeFilters(clip.animation, length)
-  const transDur =
-    !clip.animation?.outId && clip.transitionOut && clip.transitionOut.duration > 0
-      ? Math.min(clip.transitionOut.duration, length * 0.5)
-      : 0
-  const transFade = transDur > 0 ? `,fade=t=out:st=${t(Math.max(0, length - transDur))}:d=${t(transDur)}:alpha=1` : ''
-  return `[${inputIndex}:v]fps=${fps},${fit}${effects},${transform}${anim}${transFade},setpts=PTS-STARTPTS+${t(clip.start)}/TB[${label}]`
+  const anim = animationFadeFilters(clip.animation, length, size)
+  const transFade = transitionOutFilters(clip, length)
+  const clipFades = visualClipFadeFilters(clip, length)
+  return `[${inputIndex}:v]fps=${fps},${fit}${effects},${transform}${anim}${transFade}${clipFades},setpts=PTS-STARTPTS+${t(clip.start)}/TB[${label}]`
 }
 
 /**

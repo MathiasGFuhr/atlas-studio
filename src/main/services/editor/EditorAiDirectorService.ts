@@ -12,8 +12,10 @@ import {
   buildLocalDeterministicAiPlan,
   EDITOR_AI_DIRECTOR_PLAN_SCHEMA,
   parseEditorAiDirectorPlan,
+  type EditorAiDirectorMusicContext,
   type EditorAiDirectorRequest,
   type EditorAiDirectorResult,
+  type EditorAiDirectorSceneContext,
   type EditorUpgradeFramesResult,
 } from '../../../shared/editor/aiDirector'
 import {
@@ -71,6 +73,99 @@ export function buildSceneHintsForEditorProject(project: EditorProject): Map<str
     /* projeto independente ou banco sem tabelas AI Studio preenchidas */
   }
   return hints
+}
+
+/**
+ * Coleta o contexto musical, criativo, de Bíblia Visual e de cenas do storyboard vinculado
+ * para que o Diretor IA edite com visão completa do videoclipe (seções, emoção, letra, gênero e paleta).
+ */
+export function buildMusicContextForEditorProject(project: EditorProject): EditorAiDirectorMusicContext {
+  const context: EditorAiDirectorMusicContext = {
+    musicName: project.musicName ?? project.name,
+    artistName: project.channelName ?? null,
+    sceneByKey: {},
+  }
+  try {
+    const runs = typeof aiStudioRepository.listAllRuns === 'function' ? aiStudioRepository.listAllRuns() : []
+    const run =
+      runs.find((r) => r.editorProjectId === project.id) ??
+      (project.musicProjectId ? runs.find((r) => r.projectId === project.musicProjectId) : null)
+    if (!run) return context
+
+    const styleParts = [run.sunoStyle, run.requestedFormat].filter((v) => typeof v === 'string' && v.trim())
+    if (styleParts.length > 0) context.genreOrStyle = styleParts.join(' · ')
+
+    if (typeof aiStudioRepository.listConcepts === 'function') {
+      const concepts = aiStudioRepository.listConcepts(run.id)
+      const selected =
+        (run.approvedConceptId ? concepts.find((c) => c.id === run.approvedConceptId) : null) ??
+        concepts[0] ??
+        null
+      if (selected) {
+        context.conceptTitle = selected.title
+        context.conceptSummary = [selected.cinematographyLanguage, selected.editingStrategy, selected.summaryScript]
+          .filter((s) => typeof s === 'string' && s.trim())
+          .join(' | ')
+      }
+    }
+
+    if (typeof aiStudioRepository.getLatestVisualBible === 'function') {
+      const bible = aiStudioRepository.getLatestVisualBible(run.id)
+      if (bible) {
+        const paletteParts = [
+          ...(Array.isArray(bible.materialsAndPalette) ? bible.materialsAndPalette.slice(0, 4) : []),
+          bible.lightingDirection,
+        ].filter((s) => typeof s === 'string' && s.trim())
+        if (paletteParts.length > 0) {
+          context.visualPalette = paletteParts.join(' · ')
+        }
+        if (!context.conceptSummary && bible.visualConceptSummary) {
+          context.conceptSummary = bible.visualConceptSummary
+        }
+      }
+    }
+
+    if (typeof aiStudioRepository.listStoryboardScenes === 'function') {
+      const scenes = aiStudioRepository.listStoryboardScenes(run.id, run.ownerUserId)
+      const sceneByKey: Record<string, EditorAiDirectorSceneContext> = {}
+      for (const sc of scenes) {
+        const attrs = (sc.attributes ?? {}) as Record<string, unknown>
+        const sceneId = String(attrs.sceneId || `S${String(sc.sceneNumber).padStart(2, '0')}`).trim()
+        const sceneKind: 'vocal' | 'instrumental' | 'broll' =
+          sc.sceneKind === 'broll'
+            ? 'broll'
+            : sc.requiresLipSync === false
+              ? 'instrumental'
+              : 'vocal'
+        const meta: EditorAiDirectorSceneContext = {
+          sceneNumber: sc.sceneNumber,
+          sceneId,
+          sceneKind,
+          musicalSection: typeof attrs.musicalSection === 'string' ? attrs.musicalSection : null,
+          emotionalIntensity: typeof attrs.emotionalIntensity === 'string' ? attrs.emotionalIntensity : null,
+          framing: typeof attrs.framing === 'string' ? attrs.framing : null,
+          cameraMotion: typeof attrs.cameraMotion === 'string' ? attrs.cameraMotion : null,
+          lyricsExcerpt:
+            typeof attrs.lyricsExcerpt === 'string' && attrs.lyricsExcerpt.trim()
+              ? attrs.lyricsExcerpt
+              : typeof attrs.lyricLine === 'string' && attrs.lyricLine.trim()
+                ? attrs.lyricLine
+                : typeof attrs.lyrics === 'string' && attrs.lyrics.trim()
+                  ? attrs.lyrics
+                  : null,
+          editorialTransitionNote:
+            typeof attrs.editorialTransitionNote === 'string' ? attrs.editorialTransitionNote : null,
+        }
+        sceneByKey[sceneId.toUpperCase()] = meta
+        sceneByKey[`#${String(sc.sceneNumber).padStart(2, '0')}`] = meta
+        sceneByKey[`#${sc.sceneNumber}`] = meta
+      }
+      context.sceneByKey = sceneByKey
+    }
+  } catch {
+    /* projeto independente ou tabelas opcionais ausentes */
+  }
+  return context
 }
 
 /**
@@ -228,6 +323,7 @@ export class EditorAiDirectorService {
     const assets = editorRepository.listAssets(project.id)
     const baseTimeline = request.timeline ?? project.timeline
     const sceneHints = buildSceneHintsForEditorProject(project)
+    const musicContext = buildMusicContextForEditorProject(project)
 
     try {
       let plan = null as ReturnType<typeof parseEditorAiDirectorPlan>
@@ -242,6 +338,7 @@ export class EditorAiDirectorService {
           assets,
           preset: request.preset,
           instruction: request.instruction,
+          musicContext,
         })
         modelUsed = 'local-deterministic'
         costNote = 'Execução 100% local no Atlas (sem chamadas ou consumo de IA externa).'
@@ -253,6 +350,7 @@ export class EditorAiDirectorService {
           preset: request.preset,
           instruction: request.instruction,
           autonomyMode,
+          musicContext,
         })
 
         if (providerUsed === 'claude') {
@@ -262,7 +360,7 @@ export class EditorAiDirectorService {
           const claudeRes = await this.deps.claudeService.runAuthorizedPrompt({
             prompt,
             model: modelUsed,
-            timeoutMs: 120_000,
+            timeoutMs: 210_000,
             explicitUserAuthorization: true,
           })
           modelUsed = claudeRes.requestedModel

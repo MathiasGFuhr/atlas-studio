@@ -1,6 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createEmptyClaudeStatus } from '../../../shared/agents/claude'
-import { buildEditorAiDirectorPrompt } from '../../../shared/editor/aiDirector'
+import {
+  applyEditorAiDirectorPlan,
+  buildEditorAiDirectorPrompt,
+  buildLocalDeterministicAiPlan,
+  parseEditorAiDirectorPlan,
+  summarizeAppliedAiOperations,
+} from '../../../shared/editor/aiDirector'
 import { EDITOR_DEFAULT_CLIP_ANIMATION, type EditorAsset, type EditorProject } from '../../../shared/editor/types'
 
 const state = vi.hoisted(() => ({
@@ -616,5 +622,179 @@ describe('EditorAiDirectorService + troca automática ao abrir projeto', () => {
     expect(prompt).toContain('"clipId":"clip-60"')
     expect(prompt).not.toContain('"locked":false')
     expect(prompt).not.toContain('"effects":[]')
+    expect(prompt).toContain('add_effect_span')
+    expect(prompt).toContain('split_and_punch_clip')
+    expect(prompt).toContain('add_motion_title')
+    expect(prompt).toContain('combo-zoom-bounce')
+  })
+
+  it('aplica edição completa profissional (spans de efeito, corte multicâmera preservando LipSync, AtlasMotion, lower third e clear seguro)', () => {
+    const base = state.projects.get('ed-proj-1')!
+    const assets = state.assets.get('ed-proj-1')!
+    const timelineWithCaptions = {
+      ...base.timeline,
+      tracks: [
+        { id: 't-cap', kind: 'text' as const, name: 'Legendas Sincronizadas', muted: false, locked: false, hidden: false },
+        ...base.timeline.tracks,
+      ],
+      clips: [
+        ...base.timeline.clips.map((c) =>
+          c.id === 'c-v01' ? { ...c, inPoint: 1.2, outPoint: 7.2, sourceDuration: 10 } : c,
+        ),
+        {
+          id: 'c-cap-1',
+          trackId: 't-cap',
+          assetId: 'text:cap-soft',
+          role: 'text' as const,
+          start: 1,
+          inPoint: 0,
+          outPoint: 3,
+          sourceDuration: null,
+          volume: 1,
+          muted: true,
+          fit: 'contain' as const,
+          scale: 1,
+          opacity: 1,
+          fadeIn: 0,
+          fadeOut: 0,
+          effects: [],
+          effectId: null,
+          animation: { ...EDITOR_DEFAULT_CLIP_ANIMATION },
+          text: {
+            templateId: 'cap-soft',
+            title: 'Verso sincronizado',
+            subtitle: '',
+            motionId: null,
+            xPercent: null,
+            yPercent: null,
+            align: null,
+            titleStyle: null,
+            subtitleStyle: null,
+            showPlate: null,
+          },
+        },
+      ],
+    }
+
+    const plan = parseEditorAiDirectorPlan({
+      summary: 'Direção completa nível cinema com arco de cor, punch-in e títulos AtlasMotion.',
+      editorialNotes: ['Arco dourado no refrão', 'LipSync preservado com punch-in exato'],
+      operations: [
+        { type: 'upgrade_images_to_videos', reason: 'Trocar frames por vídeos.' },
+        { type: 'set_global_effect', effectId: 'teal-orange', intensity: 0.9, reason: 'Look base.' },
+        { type: 'set_global_effect', effectId: 'vignette-soft', intensity: 0.75, reason: 'Vinheta.' },
+        { type: 'add_effect_span', effectId: 'white-flash', start: 6.0, duration: 0.35, intensity: 1.0, reason: 'Impacto no drop.' },
+        { type: 'add_effect_span', effectId: 'godray', start: 6.0, duration: 4.5, intensity: 0.85, reason: 'Atmosfera refrão.' },
+        {
+          type: 'split_and_punch_clip',
+          clipId: 'c-v01',
+          splitAtSec: 3.0,
+          rightScale: 1.15,
+          leftTransitionId: 'whip-pan',
+          reason: 'Corte multicâmera no vocal preservando boca.',
+        },
+        {
+          type: 'set_clip_animation',
+          clipId: 'c-b01',
+          kind: 'combo',
+          animationId: 'combo-zoom-bounce',
+          reason: 'Pulso contínuo no B-roll.',
+        },
+        {
+          type: 'add_motion_title',
+          templateId: 'G01',
+          title: 'Noite de Natal',
+          subtitle: 'Daniel',
+          start: 0.4,
+          duration: 4.0,
+          reason: 'Abertura Gospel AtlasMotion.',
+        },
+        {
+          type: 'add_text_overlay',
+          templateId: 'lt-minimal-line',
+          title: 'Daniel',
+          subtitle: 'Noite de Natal',
+          start: 5.0,
+          duration: 3.2,
+          motionId: 'split-words',
+          reason: 'Lower third do artista.',
+        },
+      ],
+    })
+
+    expect(plan).not.toBeNull()
+    const sceneHints = new Map([
+      ['V01', { runId: 'run-1', sceneId: 'V01', sceneNumber: 1, syncOffsetSec: 1.2, expectedDurationSec: 6 }],
+    ])
+    const applied = applyEditorAiDirectorPlan(timelineWithCaptions, assets, plan!, { sceneHints })
+
+    expect(applied.upgradedImagesCount).toBe(2)
+    expect(applied.appliedOperationsCount).toBe(9)
+    expect(applied.ignoredOperationsCount).toBe(0)
+
+    // Verifica que o vocal foi dividido preservando sincronia labial exata (inPoint contínuo: 1.2 -> 4.2 -> 7.2) e sem transição borrando a boca
+    const vocalLeft = applied.timeline.clips.find((c) => c.id === 'c-v01')!
+    const vocalRight = applied.timeline.clips.find((c) => c.trackId === 't-vocal' && c.id !== 'c-v01')!
+    expect(vocalLeft.outPoint).toBeCloseTo(4.2, 2)
+    expect(vocalLeft.transitionOut).toBeFalsy()
+    expect(vocalRight.start).toBeCloseTo(3.0, 2)
+    expect(vocalRight.inPoint).toBeCloseTo(4.2, 2)
+    expect(vocalRight.scale).toBeCloseTo(1.15, 2)
+
+    // Verifica spans de efeito e camadas AtlasMotion + lower third
+    expect(applied.timeline.clips.some((c) => c.role === 'effect' && c.effectId === 'white-flash')).toBe(true)
+    expect(applied.timeline.clips.some((c) => c.role === 'effect' && c.effectId === 'godray')).toBe(true)
+    expect(applied.timeline.clips.some((c) => c.role === 'text' && c.text?.templateId === 'G01' && Boolean(c.text.motion))).toBe(true)
+    expect(applied.timeline.clips.some((c) => c.role === 'text' && c.text?.templateId === 'lt-minimal-line' && c.text.motionId === 'split-words')).toBe(true)
+
+    // clear_ai_decorations limpa efeitos e títulos decorativos mas preserva 100% das Legendas Sincronizadas
+    const cleared = applyEditorAiDirectorPlan(applied.timeline, assets, {
+      summary: 'Reset decorativo',
+      editorialNotes: [],
+      operations: [{ type: 'clear_ai_decorations', target: 'all', reason: 'Refazer visual.' }],
+    })
+    expect(cleared.timeline.clips.some((c) => c.id === 'c-cap-1')).toBe(true)
+    expect(cleared.timeline.clips.some((c) => c.role === 'effect')).toBe(false)
+
+    // Breakdown resumido para a UI
+    const stats = summarizeAppliedAiOperations(applied.appliedOperations)
+    expect(stats.effects).toBe(4)
+    expect(stats.cameraCuts).toBe(1)
+    expect(stats.titles).toBe(2)
+    expect(stats.animations).toBe(1)
+  })
+
+  it('buildLocalDeterministicAiPlan gera direção completa multicamada (look, arco de luz, punch-in, animações e títulos AtlasMotion)', () => {
+    const base = state.projects.get('ed-proj-1')!
+    const assets = state.assets.get('ed-proj-1')!
+    const longTimeline = {
+      ...base.timeline,
+      clips: [
+        { ...base.timeline.clips[0]!, start: 0, inPoint: 0, outPoint: 8 },
+        { ...base.timeline.clips[1]!, start: 8, inPoint: 0, outPoint: 10 },
+        { ...base.timeline.clips[0]!, id: 'c-v02', start: 18, inPoint: 0, outPoint: 12 },
+        { ...base.timeline.clips[1]!, id: 'c-b02', start: 30, inPoint: 0, outPoint: 10 },
+      ],
+    }
+
+    const plan = buildLocalDeterministicAiPlan({
+      projectName: 'Hino da Vitória',
+      timeline: longTimeline,
+      assets,
+      preset: 'auto_polish',
+      instruction: '',
+      musicContext: {
+        musicName: 'Hino da Vitória',
+        artistName: 'Daniel',
+        genreOrStyle: 'Gospel Worship Cinema',
+      },
+    })
+
+    expect(plan.operations.length).toBeGreaterThanOrEqual(18)
+    expect(plan.operations.some((op) => op.type === 'set_global_effect')).toBe(true)
+    expect(plan.operations.some((op) => op.type === 'add_effect_span')).toBe(true)
+    expect(plan.operations.some((op) => op.type === 'split_and_punch_clip')).toBe(true)
+    expect(plan.operations.some((op) => op.type === 'add_motion_title' && /^G/.test(op.templateId))).toBe(true)
+    expect(plan.operations.some((op) => op.type === 'set_clip_animation' && op.kind === 'combo')).toBe(true)
   })
 })

@@ -232,7 +232,20 @@ function applyVisualStyle(
     ? resolveAnimationStyle(clip.animation, local, duration)
     : { opacity: 0, transform: '', filter: '', clipPath: '' }
   const trans = visible ? resolveTransitionOutStyle(clip, local, duration) : IDENTITY_TRANSITION
-  const opacity = visible ? Math.max(0, Math.min(1, clip.opacity * anim.opacity * trans.opacity)) : 0
+  let fadeOpacity = 1
+  if (visible && duration > 0) {
+    const fadeIn = Math.max(0, Math.min(clip.fadeIn || 0, duration * 0.5))
+    const fadeOut = Math.max(0, Math.min(clip.fadeOut || 0, duration * 0.5))
+    if (fadeIn > 0 && local >= 0 && local < fadeIn) {
+      fadeOpacity *= Math.max(0, Math.min(1, local / fadeIn))
+    }
+    if (fadeOut > 0 && local > duration - fadeOut && local <= duration) {
+      fadeOpacity *= Math.max(0, Math.min(1, (duration - local) / fadeOut))
+    }
+  }
+  const opacity = visible
+    ? Math.max(0, Math.min(1, clip.opacity * fadeOpacity * anim.opacity * trans.opacity))
+    : 0
   const scale = Number.isFinite(clip.scale) ? clip.scale : 1
   const scalePart = scale === 1 ? '' : `scale(${scale})`
   const transforms = [scalePart, anim.transform, trans.transform].filter(Boolean)
