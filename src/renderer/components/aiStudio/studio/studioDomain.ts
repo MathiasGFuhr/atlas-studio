@@ -65,6 +65,10 @@ import {
   type EditingDirectorAutonomyMode,
   type EditingDirectorProvider,
 } from '@shared/agents/claude'
+import {
+  DEFAULT_PRODUCTION_CREATIVE_FREEDOM,
+  type ProductionCreativeFreedomPermissions,
+} from '@shared/creativeEngine/sessionContracts'
 import type { VisualReferenceDependencyNode } from '@shared/aiStudio/visualDependencyEngine'
 import type { StudioTone } from './studioDesign'
 
@@ -265,6 +269,7 @@ export interface StudioCreationDefaults {
   finalizationMode: AiStudioFinalizationMode
   editingDirectorProvider: EditingDirectorProvider
   editingDirectorAutonomyMode: EditingDirectorAutonomyMode
+  creativeFreedom: ProductionCreativeFreedomPermissions
 }
 
 export const DEFAULT_CREATION_PREFERENCES: StudioCreationDefaults = {
@@ -295,6 +300,7 @@ export const DEFAULT_CREATION_PREFERENCES: StudioCreationDefaults = {
   finalizationMode: 'review_before_export',
   editingDirectorProvider: 'claude',
   editingDirectorAutonomyMode: 'assisted',
+  creativeFreedom: { ...DEFAULT_PRODUCTION_CREATIVE_FREEDOM },
 }
 
 const CREATION_DEFAULTS_STORAGE_KEY = 'atlas.aiStudio.creationDefaults.v1'
@@ -328,6 +334,10 @@ export function loadCreationDefaults(): StudioCreationDefaults {
       stageOptions: {
         ...DEFAULT_CREATION_PREFERENCES.stageOptions,
         ...(parsed.stageOptions ?? {}),
+      },
+      creativeFreedom: {
+        ...DEFAULT_PRODUCTION_CREATIVE_FREEDOM,
+        ...(parsed.creativeFreedom ?? {}),
       },
     }
   } catch {
@@ -433,6 +443,7 @@ export function buildCreateRunPayload(input: {
   finalizationMode?: AiStudioFinalizationMode
   editingDirectorProvider?: EditingDirectorProvider
   editingDirectorAutonomyMode?: EditingDirectorAutonomyMode
+  creativeFreedom?: ProductionCreativeFreedomPermissions
 }): AiStudioIpcCreateRunInput {
   const direction = buildArtisticDirectionBrief({
     presentationStyle: input.presentationStyle,
@@ -496,6 +507,10 @@ export function buildCreateRunPayload(input: {
         input.editingDirectorAutonomyMode,
         'assisted',
       ),
+      creativeFreedom: {
+        ...DEFAULT_PRODUCTION_CREATIVE_FREEDOM,
+        ...(input.creativeFreedom ?? {}),
+      },
     },
   }
 }

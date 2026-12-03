@@ -18,6 +18,7 @@ import {
 export type FetchLike = (url: string, init?: RequestInit) => Promise<{
   ok: boolean
   status: number
+  headers?: { get: (name: string) => string | null } | Headers
   json: () => Promise<unknown>
   text: () => Promise<string>
   arrayBuffer: () => Promise<ArrayBuffer>

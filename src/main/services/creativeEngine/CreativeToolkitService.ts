@@ -23,6 +23,7 @@ import {
   type CreativeToolkitSnapshot,
 } from '../../../shared/creativeEngine/capabilityRegistry'
 import { resolveFfmpegPath } from '../audio/ffmpeg'
+import { defaultStockMediaSecretStore } from './stockMediaSecretStore'
 
 export interface CreativeMcpExtensionProvider {
   listDescriptors: () => AtlasMcpToolDescriptor[]
@@ -520,46 +521,82 @@ export class CreativeToolkitService {
     ]
 
     const ov = this.probeOpts.externalServiceOverrides ?? {}
+    let stockSnap: ReturnType<typeof defaultStockMediaSecretStore.getSnapshot> | null = null
+    if (!this.probeOpts.env) {
+      try {
+        stockSnap = defaultStockMediaSecretStore.getSnapshot()
+      } catch {
+        stockSnap = null
+      }
+    }
+    const pexelsConfigured =
+      ov.pexels?.configured ??
+      Boolean(stockSnap?.pexels.configured || env.PEXELS_API_KEY?.trim())
+    const pixabayConfigured =
+      ov.pixabay?.configured ??
+      Boolean(stockSnap?.pixabay.configured || env.PIXABAY_API_KEY?.trim())
+    const wikimediaEnabled =
+      ov.wikimedia_commons?.authorized ?? (stockSnap ? stockSnap.wikimediaCommons.enabled : true)
+    const personalLibCount = stockSnap?.personalLibraries.length ?? 0
+
     const externalServices: CreativeExternalServiceStatus[] = [
       {
         id: 'pexels',
         name: 'Pexels Official API',
         category: 'stock',
-        authorized: ov.pexels?.authorized ?? Boolean(env.PEXELS_API_KEY?.trim()),
-        configured: ov.pexels?.configured ?? Boolean(env.PEXELS_API_KEY?.trim()),
+        authorized: ov.pexels?.authorized ?? pexelsConfigured,
+        configured: pexelsConfigured,
         requiresExplicitCostApproval: false,
         termsNote: 'Pexels License: gratuito para uso comercial; requer chave oficial de API e atribuição recomendada.',
-        limitations: ['Sem PEXELS_API_KEY, retorna orientação clara e usa Wikimedia/Acervo Pessoal.'],
+        limitations: [
+          pexelsConfigured
+            ? stockSnap?.pexels.lastTest?.rateLimit?.remaining != null
+              ? `Credencial segura ativa (${stockSnap.pexels.lastTest.rateLimit.remaining}/${stockSnap.pexels.lastTest.rateLimit.limit ?? '?'} req restantes).`
+              : 'Credencial segura ativa em Configurações → Bancos de mídia.'
+            : 'Sem PEXELS_API_KEY configurada em Configurações → Bancos de mídia; usa fontes alternativas.',
+        ],
       },
       {
         id: 'pixabay',
         name: 'Pixabay Official API',
         category: 'stock',
-        authorized: ov.pixabay?.authorized ?? Boolean(env.PIXABAY_API_KEY?.trim()),
-        configured: ov.pixabay?.configured ?? Boolean(env.PIXABAY_API_KEY?.trim()),
+        authorized: ov.pixabay?.authorized ?? pixabayConfigured,
+        configured: pixabayConfigured,
         requiresExplicitCostApproval: false,
         termsNote: 'Pixabay Content License: gratuito para uso comercial; requer PIXABAY_API_KEY oficial e respeito ao rate-limit/cache 24h.',
-        limitations: ['Sem PIXABAY_API_KEY, permanece inativo sem erro fatal.'],
+        limitations: [
+          pixabayConfigured
+            ? 'Credencial segura ativa com cache local obrigatório de 24h.'
+            : 'Sem PIXABAY_API_KEY configurada em Configurações → Bancos de mídia; permanece inativo sem erro fatal.',
+        ],
       },
       {
         id: 'wikimedia_commons',
         name: 'Wikimedia Commons Official MediaWiki API',
         category: 'stock',
-        authorized: ov.wikimedia_commons?.authorized ?? true,
-        configured: ov.wikimedia_commons?.configured ?? true,
+        authorized: wikimediaEnabled,
+        configured: ov.wikimedia_commons?.configured ?? wikimediaEnabled,
         requiresExplicitCostApproval: false,
         termsNote: 'Aceita apenas obras verificadas CC0, Public Domain ou CC-BY (com atribuição obrigatória registrada); bloqueia CC-NC/ND/desconhecidas.',
-        limitations: ['Exige User-Agent identificável e validação estrita da licença por item.'],
+        limitations: [
+          wikimediaEnabled
+            ? 'Consulta pública ativa (não exige API Key); valida licença comercial e atribuição por item.'
+            : 'Desativada pelo usuário em Configurações → Bancos de mídia.',
+        ],
       },
       {
         id: 'personal_stock_library',
         name: 'Bibliotecas Pessoais Locais do Usuário',
         category: 'stock',
-        authorized: true,
-        configured: true,
+        authorized: ov.personal_stock_library?.authorized ?? true,
+        configured: ov.personal_stock_library?.configured ?? (personalLibCount > 0 || !stockSnap),
         requiresExplicitCostApproval: false,
         termsNote: 'Mídias autorais/licenciadas cadastradas localmente pelo próprio usuário.',
-        limitations: ['Indexação restrita às pastas explicitamente cadastradas pelo usuário.'],
+        limitations: [
+          personalLibCount > 0
+            ? `${personalLibCount} pasta(s) cadastrada(s) no Acervo Pessoal.`
+            : 'Indexação restrita às pastas explicitamente cadastradas em Configurações → Bancos de mídia.',
+        ],
       },
       {
         id: 'google_flow',

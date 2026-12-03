@@ -27,6 +27,7 @@ import {
   type CreativeDirectorSessionSnapshot,
   type OpenCreativeEnginePermissions,
 } from '../creativeEngine/OpenCreativeEngineOrchestrator'
+import { defaultStockMediaSecretStore } from '../creativeEngine/stockMediaSecretStore'
 import {
   autoUpgradeImageClipsToVideos,
   type SceneUpgradeHint,
@@ -576,6 +577,7 @@ export class EditorAiDirectorService {
     let lyricsSummary: string | undefined
     const availableAlternativeTakes: AlternativeSceneTake[] = []
     const approvedReferenceImages: string[] = []
+    let persistedRunPermissions: Partial<OpenCreativeEnginePermissions> = {}
     let persistentWorkRootDir: string | undefined
 
     try {
@@ -603,6 +605,19 @@ export class EditorAiDirectorService {
       const linkedRun =
         runs.find((r) => r.editorProjectId === project.id) ??
         (project.musicProjectId ? runs.find((r) => r.projectId === project.musicProjectId) : null)
+      const persistedFreedom = linkedRun?.productionConfig?.creativeFreedom ?? null
+      if (persistedFreedom) {
+        persistedRunPermissions = {
+          allowWebResearch: persistedFreedom.allowWebResearch,
+          allowStockFootageSearch: persistedFreedom.allowExternalStockMedia,
+          allowStockDownload: persistedFreedom.allowExternalStockMedia || persistedFreedom.allowPersonalLibrary,
+          allowPersonalLibrary: persistedFreedom.allowPersonalLibrary,
+          allowCreativeCodeLab: persistedFreedom.allowLocalCustomCompositions,
+          allowHyperFramesRender: persistedFreedom.allowLocalCustomCompositions,
+          allowFlowExpansion: persistedFreedom.allowFlowComplementaryScenes,
+          allowComfyExpansion: persistedFreedom.allowComfyAdditionalTakes,
+        }
+      }
       if (linkedRun) {
         if (!lyricsSummary && linkedRun.officialLyrics?.trim()) {
           lyricsSummary = linkedRun.officialLyrics.trim().slice(0, 800)
@@ -712,6 +727,30 @@ export class EditorAiDirectorService {
             throw new Error(`Provedor ${providerUsed} indisponível no processo principal.`)
           }
 
+    let persistedPersonalLibraries: Array<{
+      id: string
+      name: string
+      rootDir: string
+      defaultAuthor: string
+      defaultLicense: string
+    }> = []
+    try {
+      persistedPersonalLibraries = defaultStockMediaSecretStore.listPersonalLibraries().map((l) => ({
+        id: l.id,
+        name: l.name,
+        rootDir: l.rootDir,
+        defaultAuthor: l.defaultAuthor,
+        defaultLicense: l.defaultLicense,
+      }))
+    } catch {
+      persistedPersonalLibraries = []
+    }
+
+    const mergedPermissions: Partial<OpenCreativeEnginePermissions> = {
+      ...persistedRunPermissions,
+      ...(request.permissions ?? {}),
+    }
+
     try {
       const session = await defaultOpenCreativeEngineOrchestrator.directProduction({
         projectId: project.id,
@@ -728,13 +767,14 @@ export class EditorAiDirectorService {
         captions,
         availableAlternativeTakes,
         approvedReferenceImages,
+        personalStockLibraries: persistedPersonalLibraries,
         workRootDir: persistentWorkRootDir,
         timeline: baseTimeline,
         assets,
         provider: providerUsed,
         autonomyMode,
         userInstruction: request.instruction,
-        permissions: request.permissions,
+        permissions: mergedPermissions,
         invokeAiProvider,
       })
 

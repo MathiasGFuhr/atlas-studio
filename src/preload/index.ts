@@ -1760,6 +1760,60 @@ const api = {
     listReusableRecipes: () =>
       ipcRenderer.invoke(IPC.creativeRuntime.listReusableRecipes) as Promise<unknown[]>,
   },
+  stockMedia: {
+    getSnapshot: () =>
+      ipcRenderer.invoke(IPC.stockMedia.getSnapshot) as Promise<
+        import('../shared/creativeEngine/stockMediaConfig').StockMediaSettingsSnapshot
+      >,
+    saveApiKey: (input: {
+      provider: import('../shared/creativeEngine/stockMediaConfig').StockApiProviderId
+      apiKey: string
+    }) =>
+      ipcRenderer.invoke(IPC.stockMedia.saveApiKey, input) as Promise<{
+        summary: import('../shared/creativeEngine/stockMediaConfig').StockProviderPublicSummary
+        snapshot: import('../shared/creativeEngine/stockMediaConfig').StockMediaSettingsSnapshot
+      }>,
+    clearApiKey: (
+      provider: import('../shared/creativeEngine/stockMediaConfig').StockApiProviderId,
+    ) =>
+      ipcRenderer.invoke(IPC.stockMedia.clearApiKey, provider) as Promise<{
+        summary: import('../shared/creativeEngine/stockMediaConfig').StockProviderPublicSummary
+        snapshot: import('../shared/creativeEngine/stockMediaConfig').StockMediaSettingsSnapshot
+      }>,
+    testConnection: (input: {
+      source: import('../shared/creativeEngine/stockAndResearch').StockSourceId
+      sampleQuery?: string
+    }) =>
+      ipcRenderer.invoke(IPC.stockMedia.testConnection, input) as Promise<{
+        result: import('../shared/creativeEngine/stockMediaConfig').StockConnectionTestResult
+        snapshot: import('../shared/creativeEngine/stockMediaConfig').StockMediaSettingsSnapshot
+      }>,
+    setWikimediaEnabled: (enabled: boolean) =>
+      ipcRenderer.invoke(IPC.stockMedia.setWikimediaEnabled, enabled) as Promise<
+        import('../shared/creativeEngine/stockMediaConfig').StockMediaSettingsSnapshot
+      >,
+    addPersonalLibrary: (input: {
+      name?: string
+      rootDir: string
+      defaultAuthor?: string
+      defaultLicense?: string
+    }) =>
+      ipcRenderer.invoke(IPC.stockMedia.addPersonalLibrary, input) as Promise<
+        import('../shared/creativeEngine/stockMediaConfig').StockMediaSettingsSnapshot
+      >,
+    removePersonalLibrary: (id: string) =>
+      ipcRenderer.invoke(IPC.stockMedia.removePersonalLibrary, id) as Promise<
+        import('../shared/creativeEngine/stockMediaConfig').StockMediaSettingsSnapshot
+      >,
+    search: (input: {
+      query: string
+      mediaKind: 'video' | 'image'
+      sources?: Array<import('../shared/creativeEngine/stockAndResearch').StockSourceId>
+      preferredAspect?: '16:9' | '9:16' | '1:1'
+      minDurationSec?: number
+      limitPerSource?: number
+    }) => ipcRenderer.invoke(IPC.stockMedia.search, input) as Promise<unknown>,
+  },
 }
 
 contextBridge.exposeInMainWorld('atlas', api)

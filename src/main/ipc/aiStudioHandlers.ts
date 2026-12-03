@@ -95,6 +95,17 @@ const CreateRunSchema = z.object({
         })
         .nullable()
         .optional(),
+      creativeFreedom: z
+        .object({
+          allowWebResearch: z.boolean(),
+          allowExternalStockMedia: z.boolean(),
+          allowPersonalLibrary: z.boolean(),
+          allowFlowComplementaryScenes: z.boolean(),
+          allowComfyAdditionalTakes: z.boolean(),
+          allowLocalCustomCompositions: z.boolean(),
+        })
+        .nullable()
+        .optional(),
     })
     .nullable()
     .optional(),

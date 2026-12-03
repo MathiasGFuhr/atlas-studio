@@ -1,5 +1,24 @@
 # ATLAS-STATUS — Clipe com IA
 
+## Stock Media Integrations & Creative Director (Pexels · Pixabay · Wikimedia · Acervo Pessoal) · 3 de dezembro de 2026
+
+Concluída a integração operacional ponta a ponta dos bancos de mídia externos e do acervo pessoal em `C:\Projetos\AtlasStudio-dev` (`codex/desenvolvimento-local`), acoplada sem duplicações ao **Open Creative Engine**, **Creative Runtime**, **Atlas Editor MCP**, **Universal Asset Bridge**, **Configurações Gerais** e **Assistente de Criação**:
+
+- **Armazenamento Seguro DPAPI/safeStorage (`src/shared/creativeEngine/stockMediaConfig.ts`, `src/main/services/creativeEngine/stockMediaSecretStore.ts`, `src/main/repositories/settingsRepository.ts`):**
+  - Credenciais de **Pexels** (`stock_pexels_api_key_enc`) e **Pixabay** (`stock_pixabay_api_key_enc`) cifradas exclusivamente via Electron `safeStorage` (DPAPI Windows), com falha segura (`STOCK_ENCRYPTION_UNAVAILABLE`) caso a criptografia do SO esteja indisponível (nunca grava texto puro).
+  - Bloqueio estrito contra vazamento em `settingsRepository.get()`, renderer, prompts dos agentes, logs, erros de URL (`?key=` sanitizado), MCP e ambiente do Creative Sandbox (`buildSanitizedChildEnv`).
+- **Configurações Gerais — "Bancos de mídia" (`src/renderer/components/settings/StockMediaSettingsCard.tsx`, `src/renderer/pages/SettingsPage.tsx`, `src/main/ipc/creativeRuntimeHandlers.ts`, `src/preload/index.ts`, `src/shared/types.ts`):**
+  - Seção permanente no padrão Atlas Noir (`#bancos-de-midia` / `?secao=bancos-de-midia`) com cards completos para **Pexels** (`https://www.pexels.com/api/`), **Pixabay** (`https://pixabay.com/api/docs/`), **Wikimedia Commons** (toggle ativar/desativar, aviso sem API Key, teste real) e **Acervo Pessoal** (cadastro/remoção de pastas locais).
+  - Teste real de conexão diferenciando `valid`, `invalid_key`, `rate_limited`, `service_unavailable`, `network_error`, `not_configured` e `disabled`, exibindo limites reais (`X-Ratelimit-Limit`/`Remaining`/`Reset`) e amostras reais retornadas pela API.
+  - 8 canais IPC canônicos (`IPC.stockMedia.*`) validados 100% em `ipcRegistrationAudit.test.ts`.
+- **Motor Stock, MCP, Orquestrador Assíncrono & Liberdade Criativa por Produção (`StockFootageEngineService.ts`, `CreativeToolkitService.ts`, `CreativeRuntimeMcpExtension.ts`, `OpenCreativeEngineOrchestrator.ts`, `EditorAiDirectorService.ts`, `StudioCreationWizardModal.tsx`, `AiDirectorLibraryPanel.tsx`):**
+  - 4 novas ferramentas MCP plugáveis sem duplicar servidores: `stock_list_sources`, `stock_search_media`, `stock_acquire_and_import` e `stock_get_provenance_ledger` (bundle standalone `dist-electron/atlas-ai-studio-mcp.mjs` recompilado).
+  - Cache persistente de 24h da Pixabay, deduplicação por SHA-256 em `D:\AtlasStudio-CreativeRuntime\cache\stock`, validação técnica real via FFmpeg (`probeVideo`), filtro de relevância com tags reais da mídia, bloqueio estrito de licenças incompatíveis (`CC-NC`/`ND`/YouTube/TikTok) e proveniência completa em `STOCK_PROVENANCE_LEDGER.json` (incluindo `usedByProductions` e atribuições para o futuro Release Studio).
+  - Pesquisa assíncrona não-bloqueante no `OpenCreativeEngineOrchestrator` preservando integralmente áudio master, `syncOffsetSec` e cenas vocais (nunca substitui performance vocal por stock), com permissões de **Liberdade criativa da produção** persistidas em `ai_studio_runs.production_config_json` (`creativeFreedom`).
+- **Validação (mocked + ao vivo no Atlas DEV):**
+  - `stockMediaIntegrations.test.ts`: **20/20 cenários obrigatórios** aprovados + 9 suítes de regressão (**37/37 testes**).
+  - Validação ao vivo no Electron DEV: DPAPI ativo (`encryptionAvailable: true`), teste real HTTPS na Wikimedia Commons operacional (4 candidatos reais avaliados, 1 `Public domain` 4032×2839 aprovado com score 94/100), Pexels/Pixabay reportando honestamente `not_configured` até a inserção pessoal das API Keys pelo usuário, `impeccable detect` com **0 anti-padrões** e `0` erros no console.
+
 ## Correção Definitiva da Recuperação Autônoma (Diagnóstico Real "O Muro Caiu") · 3 de dezembro de 2026
 
 Concluída a correção definitiva da recuperação autônoma em `C:\Projetos\AtlasStudio-dev` (`codex/desenvolvimento-local`), diagnosticada diretamente nos registros persistidos de **"O Muro Caiu"** (Daniel de Jesus) e preservando integralmente a arquitetura Multi-GPU (`fe27c1d`), workflows LTX-2.3 HQ-A e mídias/edições aprovadas:

@@ -3025,4 +3025,65 @@ export const mockApi = {
     getMcpStatus: async () => ({ servers: [], ecosystemAudit: [] }),
     listReusableRecipes: async () => [],
   },
+  stockMedia: {
+    getSnapshot: async () => ({
+      encryptionAvailable: true,
+      encryptionBackendNote: 'Modo mock (simulado)',
+      pexels: {
+        provider: 'pexels' as const,
+        name: 'Pexels',
+        configured: false,
+        storageMode: 'absent' as const,
+        maskedHint: null,
+        fingerprint: 'none',
+        officialKeyUrl: 'https://www.pexels.com/api/',
+        licenseSummary: 'Pexels License (uso comercial gratuito).',
+        attributionPolicy: 'Atribuição recomendada.',
+        cachePolicy: null,
+        lastTest: null,
+      },
+      pixabay: {
+        provider: 'pixabay' as const,
+        name: 'Pixabay',
+        configured: false,
+        storageMode: 'absent' as const,
+        maskedHint: null,
+        fingerprint: 'none',
+        officialKeyUrl: 'https://pixabay.com/api/docs/',
+        licenseSummary: 'Pixabay Content License (uso comercial gratuito).',
+        attributionPolicy: 'Atribuição opcional registrada no ledger.',
+        cachePolicy: 'Cache local de 24h.',
+        lastTest: null,
+      },
+      wikimediaCommons: {
+        enabled: true,
+        requiresApiKey: false as const,
+        officialDocsUrl: 'https://commons.wikimedia.org/wiki/Commons:API',
+        licenseSummary: 'CC0, Domínio Público e CC-BY.',
+        attributionPolicy: 'Atribuição obrigatória em CC-BY.',
+        lastTest: null,
+      },
+      personalLibraries: [],
+      updatedAt: new Date().toISOString(),
+    }),
+    saveApiKey: async () => {
+      throw new Error('Armazenamento seguro indisponível no modo mock.')
+    },
+    clearApiKey: async () => {
+      throw new Error('Armazenamento seguro indisponível no modo mock.')
+    },
+    testConnection: async () => {
+      throw new Error('Teste de rede indisponível no modo mock.')
+    },
+    setWikimediaEnabled: async () => {
+      throw new Error('Indisponível no modo mock.')
+    },
+    addPersonalLibrary: async () => {
+      throw new Error('Indisponível no modo mock.')
+    },
+    removePersonalLibrary: async () => {
+      throw new Error('Indisponível no modo mock.')
+    },
+    search: async () => ({ candidates: [], rejectedCount: 0, sourceDiagnostics: [] }),
+  },
 }

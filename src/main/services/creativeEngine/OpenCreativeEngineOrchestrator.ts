@@ -30,6 +30,7 @@ import path from 'node:path'
 import type { EditingDirectorAutonomyMode, EditingDirectorProvider } from '../../../shared/agents/claude'
 import type {
   CreativeDirectorSessionSnapshot,
+  CreativeStockActivitySummary,
   OpenCreativeEnginePermissions,
   SelfHealingEventRecord,
 } from '../../../shared/creativeEngine/sessionContracts'
@@ -56,6 +57,7 @@ import {
 import type {
   CinematographicResearchReference,
   StockLicenseProvenanceRecord,
+  StockSourceId,
 } from '../../../shared/creativeEngine/stockAndResearch'
 import { applyEditorAiDirectorPlan, parseEditorAiDirectorPlan } from '../../../shared/editor/aiDirector'
 import { computeAiClipFingerprint } from '../../../shared/editor/progressiveEdit'
@@ -87,6 +89,7 @@ import { MediaIntelligenceService } from './MediaIntelligenceService'
 import { MontageLabService } from './MontageLabService'
 import { MusicIntelligenceDirectorService } from './MusicIntelligenceDirectorService'
 import { StockFootageEngineService, type PersonalStockLibrary } from './StockFootageEngineService'
+import { defaultStockMediaSecretStore, type StockMediaSecretStore } from './stockMediaSecretStore'
 
 export type {
   CreativeDirectorSessionSnapshot,
@@ -131,6 +134,8 @@ export interface OpenCreativeEngineInput {
   workRootDir?: string
   memoryRootDir?: string
   personalStockLibraries?: PersonalStockLibrary[]
+  /** Restringe explicitamente quais fontes de stock podem ser consultadas nesta sessão. */
+  allowedStockSources?: StockSourceId[]
   permissions?: Partial<OpenCreativeEnginePermissions>
   /** Hook opcional para executar o prompt aberto em Claude / Codex / Antigravity já autenticados. */
   invokeAiProvider?: (prompt: string) => Promise<{
@@ -147,6 +152,7 @@ const DEFAULT_PERMISSIONS: OpenCreativeEnginePermissions = {
   allowWebResearch: false, // Offline-safe por padrão até ser habilitado na produção
   allowStockFootageSearch: true,
   allowStockDownload: true,
+  allowPersonalLibrary: true,
   allowCreativeCodeLab: true,
   allowHyperFramesRender: true,
   allowFlowExpansion: false, // Nunca consome créditos sem autorização explícita
@@ -155,11 +161,83 @@ const DEFAULT_PERMISSIONS: OpenCreativeEnginePermissions = {
   maxRefinementCycles: 2,
 }
 
+interface DirectorSuggestedStockQuery {
+  query: string
+  mediaKind: 'video' | 'image'
+  narrativePurpose: string
+  targetStartSec?: number
+  durationSec?: number
+}
+
+function extractDirectorStockQueries(rawText: string): DirectorSuggestedStockQuery[] {
+  const cleaned = String(rawText ?? '')
+    .replace(/```json/gi, '')
+    .replace(/```/g, '')
+    .trim()
+  const startIdx = cleaned.indexOf('{')
+  const endIdx = cleaned.lastIndexOf('}')
+  if (startIdx < 0 || endIdx <= startIdx) return []
+  try {
+    const parsed = JSON.parse(cleaned.slice(startIdx, endIdx + 1)) as { stockQueries?: unknown }
+    if (!Array.isArray(parsed.stockQueries)) return []
+    return parsed.stockQueries
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .map((item): DirectorSuggestedStockQuery | null => {
+        const q = String(item.query ?? '').trim()
+        if (!q || q.length < 3) return null
+        return {
+          query: q.slice(0, 120),
+          mediaKind: item.mediaKind === 'image' ? 'image' : 'video',
+          narrativePurpose: String(item.narrativePurpose ?? q).trim().slice(0, 180),
+          targetStartSec: typeof item.targetStartSec === 'number' && Number.isFinite(item.targetStartSec) ? item.targetStartSec : undefined,
+          durationSec: typeof item.durationSec === 'number' && Number.isFinite(item.durationSec) ? item.durationSec : undefined,
+        }
+      })
+      .filter((x): x is DirectorSuggestedStockQuery => Boolean(x))
+      .slice(0, 2)
+  } catch {
+    return []
+  }
+}
+
+function pickNonVocalStockStartSec(timeline: EditorTimeline, totalDur: number, desiredSec?: number): number {
+  const videoTrackIds = new Set(timeline.tracks.filter((t) => t.kind === 'video').map((t) => t.id))
+  const vClips = timeline.clips
+    .filter((c) => c.role === 'media' && videoTrackIds.has(c.trackId))
+    .sort((a, b) => a.start - b.start)
+
+  const isVocalClip = (c: EditorClip): boolean => {
+    const sid = (c.aiSlot?.sceneId || '').toUpperCase()
+    return (
+      sid.startsWith('V') ||
+      c.aiSlot?.sceneKind === 'vocal' ||
+      (typeof c.aiSlot?.syncOffsetSec === 'number' && c.aiSlot.syncOffsetSec > 0)
+    )
+  }
+
+  if (typeof desiredSec === 'number' && desiredSec >= 0 && desiredSec < Math.max(0, totalDur - 1.5)) {
+    const hit = vClips.find((c) => desiredSec >= c.start && desiredSec < clipEnd(c))
+    if (!hit || !isVocalClip(hit)) {
+      return Math.round(desiredSec * 100) / 100
+    }
+  }
+
+  const nonVocal = vClips.filter((c) => !isVocalClip(c) && !c.locked && clipDuration(c) >= 2.2)
+  if (nonVocal.length > 0) {
+    const midCandidate = nonVocal[Math.floor(nonVocal.length / 2)]!
+    return Math.round(Math.min(midCandidate.start + 0.4, Math.max(0, totalDur - 2)) * 100) / 100
+  }
+
+  return Math.round(Math.min(Math.max(0, totalDur * 0.45), Math.max(0, totalDur - 2)) * 100) / 100
+}
+
 export class OpenCreativeEngineOrchestrator {
   private readonly sessionsByProject = new Map<string, CreativeDirectorSessionSnapshot>()
   private readonly toolkitService: CreativeToolkitService
   private readonly researchService: CinematographicResearchService
   private readonly stockService: StockFootageEngineService
+  private readonly stockSecretStore: StockMediaSecretStore | null
+  private readonly hasInjectedStockService: boolean
   private readonly expansionService: CreativeMediaExpansionService
   private readonly codeLabRunner: CreativeCodeLabRunner
   private readonly hyperFramesService: HyperFramesRuntimeService
@@ -173,6 +251,7 @@ export class OpenCreativeEngineOrchestrator {
     toolkitService?: CreativeToolkitService
     researchService?: CinematographicResearchService
     stockService?: StockFootageEngineService
+    stockSecretStore?: StockMediaSecretStore | null
     expansionService?: CreativeMediaExpansionService
     codeLabRunner?: CreativeCodeLabRunner
     hyperFramesService?: HyperFramesRuntimeService
@@ -184,7 +263,13 @@ export class OpenCreativeEngineOrchestrator {
   } = {}) {
     this.toolkitService = deps.toolkitService ?? new CreativeToolkitService({ skipBinaryProbes: true })
     this.researchService = deps.researchService ?? new CinematographicResearchService()
-    this.stockService = deps.stockService ?? new StockFootageEngineService()
+    this.hasInjectedStockService = Boolean(deps.stockService)
+    this.stockSecretStore = deps.stockSecretStore !== undefined ? deps.stockSecretStore : defaultStockMediaSecretStore
+    this.stockService =
+      deps.stockService ??
+      new StockFootageEngineService({
+        secretStore: this.stockSecretStore,
+      })
     this.expansionService = deps.expansionService ?? new CreativeMediaExpansionService()
     this.codeLabRunner = deps.codeLabRunner ?? new CreativeCodeLabRunner()
     this.hyperFramesService = deps.hyperFramesService ?? new HyperFramesRuntimeService(this.codeLabRunner)
@@ -1163,7 +1248,66 @@ export class OpenCreativeEngineOrchestrator {
       `Direção concebida: ${brief.visualLanguage} (abertura=${brief.openingStrategy.kind}, clímax=${brief.climaxConstruction.kind}, encerramento=${brief.endingStrategy.kind}).`,
     )
 
-    const toolkitSnapshot = this.toolkitService.getSnapshot()
+    const toolkitSnapshot = this.toolkitService.getSnapshot({ forceRefresh: true })
+
+    const resolveEnabledStockSources = (): StockSourceId[] => {
+      const enabled: StockSourceId[] = []
+      const hasPersonalLibs =
+        (input.personalStockLibraries?.length ?? 0) > 0 ||
+        this.stockService.listPersonalLibraries().length > 0
+      if (perms.allowPersonalLibrary !== false && hasPersonalLibs) {
+        enabled.push('personal_library')
+      }
+      if (perms.allowStockFootageSearch) {
+        const snap = (() => {
+          try {
+            return this.stockSecretStore?.getSnapshot() ?? null
+          } catch {
+            return null
+          }
+        })()
+        if (snap?.pexels.configured) enabled.push('pexels')
+        if (snap?.pixabay.configured) enabled.push('pixabay')
+        if (
+          snap?.wikimediaCommons.enabled &&
+          (this.hasInjectedStockService ||
+            process.env.VITEST !== 'true' ||
+            input.allowedStockSources?.includes('wikimedia_commons'))
+        ) {
+          enabled.push('wikimedia_commons')
+        }
+      }
+      if (input.allowedStockSources?.length) {
+        const allowed = new Set(input.allowedStockSources)
+        return enabled.filter((s) => allowed.has(s))
+      }
+      return enabled
+    }
+
+    const activeStockSources = resolveEnabledStockSources()
+    const scopedStockSvc = this.hasInjectedStockService
+      ? this.stockService
+      : new StockFootageEngineService({ secretStore: this.stockSecretStore })
+    for (const lib of input.personalStockLibraries ?? []) {
+      scopedStockSvc.registerPersonalLibrary(lib)
+    }
+
+    const asyncBriefStockPromise =
+      activeStockSources.length > 0 && brief.stockMediaNeeds.length > 0
+        ? runSelfHealed(
+            'stock_footage_search_async',
+            () =>
+              scopedStockSvc.search({
+                query: brief.stockMediaNeeds[0]!,
+                mediaKind: 'video',
+                sources: activeStockSources,
+                preferredAspect: input.timeline.aspect,
+                limitPerSource: 4,
+              }),
+            () => ({ candidates: [], rejectedCount: 0, sourceDiagnostics: [] }),
+            'Prosseguiu sem mídia externa após falha na pesquisa assíncrona de acervo.',
+          )
+        : null
 
     // Etapa 7: Montar prompt aberto e consultar provedor externo quando fornecido (sem troca silenciosa!)
     const openDirectorPrompt = buildOpenCreativeDirectorPrompt({
@@ -1182,6 +1326,7 @@ export class OpenCreativeEngineOrchestrator {
 
     let workingTimeline = remediatedTimeline
     let modelUsed: string | null = input.provider === 'manual' ? 'open-creative-engine-local' : null
+    let directorStockQueries: DirectorSuggestedStockQuery[] = []
 
     if (input.provider !== 'manual' && input.invokeAiProvider) {
       const aiOutcome = await runSelfHealed(
@@ -1189,6 +1334,7 @@ export class OpenCreativeEngineOrchestrator {
         async () => {
           const res = await input.invokeAiProvider!(openDirectorPrompt)
           modelUsed = res.canonicalModel || res.modelUsed
+          directorStockQueries = extractDirectorStockQueries(res.rawText)
           const parsed = parseEditorAiDirectorPlan(res.rawText)
           if (!parsed) {
             throw new Error(`Resposta fora do formato JSON válido de ${input.provider}.`)
@@ -1211,44 +1357,85 @@ export class OpenCreativeEngineOrchestrator {
       void aiOutcome
     }
 
-    // Etapa 9: Stock Footage Engine (apenas quando a narrativa realmente pede e dentro das permissões)
+    // Etapa 9: Consolidação do Stock Footage Engine (assíncrono + consultas autorais do Diretor)
     const stockProvenance: StockLicenseProvenanceRecord[] = []
     let stockInsertAsset: Parameters<MontageLabService['runMontageExperiment']>[0]['stockInsertAsset'] = null
+    const stockActivity: CreativeStockActivitySummary = {
+      availableSources: activeStockSources,
+      queriesExecuted: [],
+      candidatesEvaluated: 0,
+      selectedCount: 0,
+      downloadedCount: 0,
+      deduplicatedCount: 0,
+      asyncNonBlocking: Boolean(asyncBriefStockPromise),
+      diagnostics: [],
+    }
 
-    if (perms.allowStockFootageSearch && brief.stockMediaNeeds.length > 0) {
-      const localStockSvc = new StockFootageEngineService()
-      for (const lib of input.personalStockLibraries ?? []) {
-        localStockSvc.registerPersonalLibrary(lib)
+    if (activeStockSources.length > 0 && (asyncBriefStockPromise || directorStockQueries.length > 0)) {
+      let chosenCandidate: Awaited<ReturnType<StockFootageEngineService['search']>>['candidates'][number] | null = null
+      let chosenPurpose = ''
+      let chosenStartHint: number | undefined
+      let chosenDurHint: number | undefined
+
+      if (directorStockQueries.length > 0 && (perms.allowStockFootageSearch || perms.allowPersonalLibrary !== false)) {
+        const dq = directorStockQueries[0]!
+        stockActivity.queriesExecuted.push(dq.query)
+        const dirFound = await runSelfHealed(
+          'stock_footage_director_search',
+          () =>
+            scopedStockSvc.search({
+              query: dq.query,
+              mediaKind: dq.mediaKind,
+              sources: activeStockSources,
+              preferredAspect: input.timeline.aspect,
+              limitPerSource: 4,
+            }),
+          () => ({ candidates: [], rejectedCount: 0, sourceDiagnostics: [] }),
+          'Prosseguiu sem mídia externa após falha na consulta autoral do Diretor.',
+        )
+        stockActivity.candidatesEvaluated += dirFound.candidates.length + dirFound.rejectedCount
+        stockActivity.diagnostics.push(...dirFound.sourceDiagnostics.map(({ source, ok, count, note }) => ({ source, ok, count, note })))
+        if (dirFound.candidates.length > 0) {
+          chosenCandidate = dirFound.candidates[0]!
+          chosenPurpose = dq.narrativePurpose
+          chosenStartHint = dq.targetStartSec
+          chosenDurHint = dq.durationSec
+        }
       }
-      const query = brief.stockMediaNeeds[0]!
-      const found = await runSelfHealed(
-        'stock_footage_search',
-        () =>
-          localStockSvc.search({
-            query,
-            mediaKind: 'video',
-            sources: input.personalStockLibraries?.length ? ['personal_library'] : ['personal_library'],
-            preferredAspect: input.timeline.aspect,
-            limitPerSource: 3,
-          }),
-        () => ({ candidates: [], rejectedCount: 0, sourceDiagnostics: [] }),
-        'Prosseguiu sem mídia externa após falha na pesquisa de acervo.',
-      )
-      if (perms.allowStockDownload && found.candidates.length > 0) {
-        const chosen = found.candidates[0]!.candidate
+
+      if (asyncBriefStockPromise) {
+        const briefFound = await asyncBriefStockPromise
+        if (brief.stockMediaNeeds[0]) stockActivity.queriesExecuted.push(brief.stockMediaNeeds[0])
+        stockActivity.candidatesEvaluated += briefFound.candidates.length + briefFound.rejectedCount
+        if (stockActivity.diagnostics.length === 0) {
+          stockActivity.diagnostics.push(...briefFound.sourceDiagnostics.map(({ source, ok, count, note }) => ({ source, ok, count, note })))
+        }
+        if (!chosenCandidate && briefFound.candidates.length > 0) {
+          chosenCandidate = briefFound.candidates[0]!
+          chosenPurpose = `Apoio narrativo licenciado para "${input.projectName}" (${brief.stockMediaNeeds[0]}).`
+        }
+      }
+
+      if (perms.allowStockDownload && chosenCandidate) {
+        stockActivity.selectedCount = 1
+        const chosen = chosenCandidate.candidate
         const acquired = await runSelfHealed(
           'stock_footage_acquire',
           () =>
-            localStockSvc.acquireLicensedCandidate({
+            scopedStockSvc.acquireLicensedCandidate({
               candidate: chosen,
               destinationDir: isolatedProjectDir,
-              narrativePurpose: `Apoio narrativo licenciado para "${input.projectName}" (${query}).`,
+              narrativePurpose: chosenPurpose,
               targetPaletteHint: brief.photographicTreatment.lookDescription,
+              productionId: input.projectId,
+              verifyTechnicalIntegrity: !input.skipMediaRenderInFastMode && chosen.origin !== 'personal_library',
             }),
           () => null,
           'Manteve apenas mídias da produção após falha na aquisição de stock.',
         )
         if (acquired) {
+          stockActivity.downloadedCount = 1
+          if (acquired.deduplicatedFromCache) stockActivity.deduplicatedCount = 1
           const assetId = `stock_${acquired.provenance.provenanceId}`
           stockProvenance.push(acquired.provenance)
           addedEditorAssets.push({
@@ -1256,21 +1443,22 @@ export class OpenCreativeEngineOrchestrator {
             name: `${chosen.title} (Stock ${chosen.origin})`,
             sourcePath: acquired.localFilePath,
             kind: chosen.mediaKind,
-            duration: chosen.durationSec ?? 4,
-            width: chosen.width,
-            height: chosen.height,
-            fps: 24,
+            duration: acquired.technicalValidation.durationSec ?? chosen.durationSec ?? 4,
+            width: acquired.technicalValidation.width || chosen.width,
+            height: acquired.technicalValidation.height || chosen.height,
+            fps: acquired.technicalValidation.fps ?? 24,
             hasAlpha: false,
           })
+          const safeStartSec = pickNonVocalStockStartSec(workingTimeline, totalDur, chosenStartHint)
           stockInsertAsset = {
             assetId,
-            durationSec: Math.min(4, Math.max(1.5, totalDur * 0.2)),
-            startSec: Math.min(Math.max(0, totalDur * 0.45), Math.max(0, totalDur - 2)),
+            durationSec: Math.min(chosenDurHint ?? 4, Math.max(1.5, totalDur * 0.2)),
+            startSec: safeStartSec,
             provenanceId: acquired.provenance.provenanceId,
             colorGrade: acquired.recommendedColorGrade,
           }
           creativeDecisions.push(
-            `Mídia licenciada "${chosen.title}" (${chosen.origin} · ${chosen.license}) validada e incorporada com proveniência.`,
+            `Mídia licenciada "${chosen.title}" (${chosen.origin} · ${chosen.license}) validada, harmonizada e incorporada sem afetar vocais/master.`,
           )
         }
       }
@@ -1479,6 +1667,7 @@ export class OpenCreativeEngineOrchestrator {
       memoryDiagnosis,
       researchReferences: researchReport.references,
       stockProvenance,
+      stockActivity,
       expansionJobs,
       customCompositions,
       montageExperiment,

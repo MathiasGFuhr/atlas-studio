@@ -28,6 +28,10 @@ import type {
 } from '@shared/aiStudio/ipcTypes'
 import type { AiStudioAutonomyLevel, AiStudioFinalizationMode } from '@shared/aiStudio/types'
 import {
+  DEFAULT_PRODUCTION_CREATIVE_FREEDOM,
+  type ProductionCreativeFreedomPermissions,
+} from '@shared/creativeEngine/sessionContracts'
+import {
   EDITING_DIRECTOR_AUTONOMY_LABELS,
   EDITING_DIRECTOR_PROVIDER_LABELS,
   resolveEditingDirectorSelection,
@@ -163,6 +167,9 @@ export function StudioCreationWizardModal({
   )
   const [finalizationMode, setFinalizationMode] = useState<AiStudioFinalizationMode>(
     savedDefaults.finalizationMode ?? 'review_before_export',
+  )
+  const [creativeFreedom, setCreativeFreedom] = useState<ProductionCreativeFreedomPermissions>(
+    savedDefaults.creativeFreedom ?? { ...DEFAULT_PRODUCTION_CREATIVE_FREEDOM },
   )
   const [saveAsDefault, setSaveAsDefault] = useState(false)
 
@@ -484,6 +491,7 @@ export function StudioCreationWizardModal({
           finalizationMode,
           editingDirectorProvider,
           editingDirectorAutonomyMode,
+          creativeFreedom,
         })
       }
 
@@ -517,6 +525,7 @@ export function StudioCreationWizardModal({
         finalizationMode,
         editingDirectorProvider,
         editingDirectorAutonomyMode,
+        creativeFreedom,
       })
 
       await onCreateRun(payload)
@@ -1836,6 +1845,77 @@ export function StudioCreationWizardModal({
                   A IA executa todo o processo até a montagem final. O videoclipe fica disponível no editor para reprodução, revisão e ajustes; a exportação acontece quando você solicitar.
                 </p>
               </button>
+            </div>
+          </div>
+
+          {/* Liberdade criativa por produção (persistida em productionConfig.creativeFreedom) */}
+          <div
+            data-testid="creative-freedom-section"
+            className="rounded-xl border border-border-soft bg-input/50 p-4"
+          >
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Sparkles className="h-4 w-4 text-accent" />
+                <h3 className="text-xs font-semibold text-text">Liberdade criativa da produção</h3>
+              </div>
+              <span className="text-xs text-muted">
+                No modo 100% IA, o diretor usa apenas os recursos autorizados abaixo
+              </span>
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {(
+                [
+                  {
+                    key: 'allowWebResearch',
+                    label: 'Pesquisar referências cinematográficas na web',
+                    desc: 'Consulta somente leitura sanitizada para referências visuais e ritmo.',
+                  },
+                  {
+                    key: 'allowExternalStockMedia',
+                    label: 'Utilizar bancos de mídia externos',
+                    desc: 'Pexels, Pixabay e Wikimedia Commons com verificação comercial e ledger.',
+                  },
+                  {
+                    key: 'allowPersonalLibrary',
+                    label: 'Utilizar acervo pessoal',
+                    desc: 'Filmagens e imagens licenciadas cadastradas nas pastas locais do usuário.',
+                  },
+                  {
+                    key: 'allowFlowComplementaryScenes',
+                    label: 'Gerar cenas complementares no Google Flow',
+                    desc: 'Reutiliza o projeto remoto vinculado respeitando o modelo da produção.',
+                  },
+                  {
+                    key: 'allowComfyAdditionalTakes',
+                    label: 'Gerar performances adicionais no ComfyUI',
+                    desc: 'Preserva LTX-2.3 HQ-A/Original, Multi-GPU e teto de US$ 1,11/h.',
+                  },
+                  {
+                    key: 'allowLocalCustomCompositions',
+                    label: 'Criar composições e efeitos personalizados localmente',
+                    desc: 'Creative Code Lab, HyperFrames VP9 Alpha e animações editáveis sem custo.',
+                  },
+                ] as const
+              ).map((item) => (
+                <label
+                  key={item.key}
+                  className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border-soft bg-card/70 p-2.5 text-xs"
+                >
+                  <input
+                    type="checkbox"
+                    data-testid={`creative-freedom-${item.key}`}
+                    checked={creativeFreedom[item.key]}
+                    onChange={(e) =>
+                      setCreativeFreedom((prev) => ({ ...prev, [item.key]: e.target.checked }))
+                    }
+                    className="mt-0.5 h-3.5 w-3.5 rounded accent-accent"
+                  />
+                  <span>
+                    <span className="block font-medium text-text">{item.label}</span>
+                    <span className="block text-xs text-muted">{item.desc}</span>
+                  </span>
+                </label>
+              ))}
             </div>
           </div>
 

@@ -1254,4 +1254,14 @@ export const IPC = {
     getMcpStatus: 'creativeRuntime:getMcpStatus',
     listReusableRecipes: 'creativeRuntime:listReusableRecipes',
   },
+  stockMedia: {
+    getSnapshot: 'stockMedia:getSnapshot',
+    saveApiKey: 'stockMedia:saveApiKey',
+    clearApiKey: 'stockMedia:clearApiKey',
+    testConnection: 'stockMedia:testConnection',
+    setWikimediaEnabled: 'stockMedia:setWikimediaEnabled',
+    addPersonalLibrary: 'stockMedia:addPersonalLibrary',
+    removePersonalLibrary: 'stockMedia:removePersonalLibrary',
+    search: 'stockMedia:search',
+  },
 } as const

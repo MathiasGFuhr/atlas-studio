@@ -48,6 +48,10 @@ export interface StockLicenseProvenanceRecord {
   localFilePath: string | null
   sha256: string | null
   narrativePurpose: string
+  /** Lista de produções/projetos que utilizaram este recurso (para auditoria e futuro Release Studio). */
+  usedByProductions?: string[]
+  /** Alertas de direitos de imagem, marcas ou propriedades identificados nos metadados. */
+  rightsAdvisoryNotes?: string[]
 }
 
 export interface StockMediaCandidate {
@@ -308,6 +312,7 @@ export function buildStockLicenseProvenanceRecord(input: {
   localFilePath: string | null
   sha256: string | null
   narrativePurpose: string
+  productionId?: string | null
 }): StockLicenseProvenanceRecord {
   const compliance = evaluateStockLicenseCompliance(input.candidate)
   if (!compliance.approved) {
@@ -316,6 +321,18 @@ export function buildStockLicenseProvenanceRecord(input: {
   const attributionText = compliance.requiresAttribution
     ? `${input.candidate.title} by ${input.candidate.author} (${input.candidate.license}) via ${input.candidate.origin} — ${input.candidate.url}`
     : `${input.candidate.author} via ${input.candidate.origin} (${input.candidate.license})`
+
+  const rightsAdvisoryNotes: string[] = []
+  const textBag = `${input.candidate.title} ${input.candidate.tags.join(' ')}`.toLowerCase()
+  if (/\b(logo|brand|trademark|nike|apple|adidas|coca|ferrari|mercedes|disney|marvel)\b/i.test(textBag)) {
+    rightsAdvisoryNotes.push('Possível marca/propriedade identificável nos metadados: validar antes de monetização.')
+  }
+  if (/\b(portrait|person|face|crowd|people|model|singer|child|children)\b/i.test(textBag)) {
+    rightsAdvisoryNotes.push('Pessoas identificáveis retratadas: não implicar endosso comercial sem autorização.')
+  }
+  if (compliance.requiresAttribution) {
+    rightsAdvisoryNotes.push('Atribuição obrigatória: manter crédito disponível para o Release Studio / descrição do YouTube.')
+  }
 
   return {
     provenanceId: `stock-${input.candidate.origin}-${input.candidate.id}`,
@@ -332,6 +349,8 @@ export function buildStockLicenseProvenanceRecord(input: {
     localFilePath: input.localFilePath,
     sha256: input.sha256,
     narrativePurpose: input.narrativePurpose,
+    usedByProductions: input.productionId?.trim() ? [input.productionId.trim()] : [],
+    rightsAdvisoryNotes,
   }
 }
 

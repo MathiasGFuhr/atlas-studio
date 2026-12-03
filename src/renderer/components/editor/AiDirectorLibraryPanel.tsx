@@ -33,6 +33,7 @@ import {
 import type { AgentModelInfo } from '@shared/agents/types'
 import type { CreativeToolkitSnapshot } from '@shared/creativeEngine/capabilityRegistry'
 import type { CreativeDirectorSessionSnapshot } from '@shared/creativeEngine/sessionContracts'
+import type { StockMediaSettingsSnapshot } from '@shared/creativeEngine/stockMediaConfig'
 import {
   EDITOR_AI_PRESETS,
   summarizeAppliedAiOperations,
@@ -207,8 +208,10 @@ export function AiDirectorLibraryPanel({
   const [pendingApplyTimeline, setPendingApplyTimeline] = useState<EditorTimeline | null>(null)
   const [openSession, setOpenSession] = useState<CreativeDirectorSessionSnapshot | null>(initialCreativeSession)
   const [toolkitSnapshot, setToolkitSnapshot] = useState<CreativeToolkitSnapshot | null>(initialToolkitSnapshot)
+  const [stockSnapshot, setStockSnapshot] = useState<StockMediaSettingsSnapshot | null>(null)
   const [allowWebResearch, setAllowWebResearch] = useState(false)
   const [allowStockEngine, setAllowStockEngine] = useState(true)
+  const [allowPersonalLibrary, setAllowPersonalLibrary] = useState(true)
   const [allowCodeLab, setAllowCodeLab] = useState(true)
   const [allowFlowExpansion, setAllowFlowExpansion] = useState(false)
   const [allowComfyExpansion, setAllowComfyExpansion] = useState(false)
@@ -272,6 +275,14 @@ export function AiDirectorLibraryPanel({
         .getCreativeSession(projectId)
         .then((sess) => {
           if (sess) setOpenSession(sess)
+        })
+        .catch(() => undefined)
+    }
+    if (api.stockMedia?.getSnapshot) {
+      void api.stockMedia
+        .getSnapshot()
+        .then((snap) => {
+          if (snap) setStockSnapshot(snap)
         })
         .catch(() => undefined)
     }
@@ -435,7 +446,8 @@ export function AiDirectorLibraryPanel({
         permissions: {
           allowWebResearch,
           allowStockFootageSearch: allowStockEngine,
-          allowStockDownload: allowStockEngine,
+          allowStockDownload: allowStockEngine || allowPersonalLibrary,
+          allowPersonalLibrary,
           allowCreativeCodeLab: allowCodeLab,
           allowHyperFramesRender: allowCodeLab,
           allowFlowExpansion,
@@ -472,6 +484,7 @@ export function AiDirectorLibraryPanel({
     allowCodeLab,
     allowComfyExpansion,
     allowFlowExpansion,
+    allowPersonalLibrary,
     allowStockEngine,
     allowWebResearch,
     api,
@@ -786,11 +799,20 @@ export function AiDirectorLibraryPanel({
             </summary>
             <div className="mt-1.5 space-y-1 text-[10px] text-muted">
               <label className="flex items-center justify-between gap-2">
-                <span>Stock Footage licenciado / Acervo</span>
+                <span>Bancos de mídia externos (Pexels / Pixabay / Wikimedia)</span>
                 <input
                   type="checkbox"
                   checked={allowStockEngine}
                   onChange={(e) => setAllowStockEngine(e.target.checked)}
+                  className="accent-accent"
+                />
+              </label>
+              <label className="flex items-center justify-between gap-2">
+                <span>Acervo pessoal licenciado (pastas locais)</span>
+                <input
+                  type="checkbox"
+                  checked={allowPersonalLibrary}
+                  onChange={(e) => setAllowPersonalLibrary(e.target.checked)}
                   className="accent-accent"
                 />
               </label>
@@ -1035,14 +1057,38 @@ export function AiDirectorLibraryPanel({
                         ))}
                       </div>
                     ) : null}
+                    {openSession.stockActivity ? (
+                      <div className="space-y-0.5 rounded bg-input/50 px-1.5 py-1">
+                        <p className="font-semibold text-text">
+                          Fontes ativas:{' '}
+                          {openSession.stockActivity.availableSources.length > 0
+                            ? openSession.stockActivity.availableSources.join(' · ')
+                            : 'Nenhuma fonte ativa'}
+                        </p>
+                        {openSession.stockActivity.queriesExecuted.length > 0 ? (
+                          <p>
+                            Consultas ({openSession.stockActivity.queriesExecuted.length}):{' '}
+                            {openSession.stockActivity.queriesExecuted.join('; ')} · Avaliados:{' '}
+                            {openSession.stockActivity.candidatesEvaluated} · Selecionados:{' '}
+                            {openSession.stockActivity.selectedCount} · Baixados:{' '}
+                            {openSession.stockActivity.downloadedCount}
+                            {openSession.stockActivity.deduplicatedCount > 0
+                              ? ` (${openSession.stockActivity.deduplicatedCount} do cache)`
+                              : ''}
+                          </p>
+                        ) : null}
+                      </div>
+                    ) : null}
                     {openSession.stockProvenance.length > 0 ? (
                       <div className="space-y-0.5">
                         <p className="inline-flex items-center gap-1 font-semibold text-text">
-                          <ImageIcon className="h-3 w-3 text-accent" /> Mídias externas licenciadas
+                          <ImageIcon className="h-3 w-3 text-accent" /> Mídias externas importadas &amp; licenças
                         </p>
                         {openSession.stockProvenance.map((st) => (
                           <p key={st.provenanceId}>
-                            • {st.origin} · {st.author} ({st.license})
+                            • [{st.origin}] {st.author} — {st.license}
+                            {st.attributionRequired ? ' (atribuição obrigatória)' : ' (comercial OK)'}
+                            {st.sha256 ? ` · SHA ${st.sha256.slice(0, 8)}` : ''}
                           </p>
                         ))}
                       </div>
@@ -1157,7 +1203,35 @@ export function AiDirectorLibraryPanel({
               </div>
             ) : null}
 
-            {/* 4. Ferramentas descobertas (Atlas Creative Toolkit) */}
+            {/* 4. Ferramentas descobertas (Atlas Creative Toolkit) + Fontes de mídia disponíveis */}
+            {stockSnapshot ? (
+              <div
+                data-testid="editor-stock-sources-pill"
+                className="flex items-center justify-between gap-2 rounded-[4px] border border-border-soft bg-input/50 px-2 py-1 text-xs text-muted"
+              >
+                <span className="truncate">
+                  Bancos:{' '}
+                  {[
+                    stockSnapshot.pexels.configured ? 'Pexels' : null,
+                    stockSnapshot.pixabay.configured ? 'Pixabay' : null,
+                    stockSnapshot.wikimediaCommons.enabled ? 'Wikimedia' : null,
+                    stockSnapshot.personalLibraries.length > 0
+                      ? `Acervo (${stockSnapshot.personalLibraries.length})`
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ') || 'Configurar em Ajustes'}
+                </span>
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  className="shrink-0 font-medium text-accent hover:underline"
+                >
+                  Configurar
+                </button>
+              </div>
+            ) : null}
+
             {activeToolkit ? (
               <details
                 data-testid="editor-creative-toolkit-section"

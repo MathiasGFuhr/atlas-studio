@@ -9,7 +9,18 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { AtlasMcpToolDescriptor, ToolResultEnvelope } from '../../../shared/aiStudio/contracts'
+import type { StockMediaCandidate, StockSourceId } from '../../../shared/creativeEngine/stockAndResearch'
+import { sanitizeStockSecretFromText } from '../../../shared/creativeEngine/stockMediaConfig'
 import type { CreativeMcpExtensionProvider } from '../creativeEngine/CreativeToolkitService'
+import {
+  defaultStockFootageEngineService,
+  type StockFootageEngineService,
+} from '../creativeEngine/StockFootageEngineService'
+import {
+  defaultStockMediaSecretStore,
+  type StockMediaSecretStore,
+} from '../creativeEngine/stockMediaSecretStore'
+import { editorRepository } from '../../repositories/editorRepository'
 import { defaultCreativeRuntimeService, type CreativeRuntimeService } from './CreativeRuntimeService'
 import { defaultDependencyManagerService, type DependencyManagerService } from './DependencyManagerService'
 import { defaultVisionAndMusicWorkerService, type VisionAndMusicWorkerService } from './VisionAndMusicWorkerService'
@@ -304,6 +315,79 @@ export const CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
       },
     },
   },
+  {
+    name: 'stock_list_sources',
+    description:
+      'Lista os bancos de mídia externos e acervo pessoal disponíveis para o Diretor Criativo (Pexels, Pixabay, Wikimedia Commons e pastas locais), limites observados e políticas de licença, sem expor credenciais.',
+    readOnly: true,
+    paidExternal: false,
+    inputJsonSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'stock_search_media',
+    description:
+      'Pesquisa vídeos ou imagens licenciadas comercialmente em bancos de mídia autorizados (Pexels, Pixabay, Wikimedia Commons, Acervo Pessoal), filtrando por licença comercial e relevância cinematográfica.',
+    readOnly: true,
+    paidExternal: false,
+    inputJsonSchema: {
+      type: 'object',
+      required: ['query'],
+      properties: {
+        query: { type: 'string' },
+        mediaKind: { type: 'string', enum: ['video', 'image'] },
+        sources: { type: 'array', items: { type: 'string' } },
+        preferredAspect: { type: 'string', enum: ['16:9', '9:16', '1:1'] },
+        minDurationSec: { type: 'number' },
+        limitPerSource: { type: 'number' },
+      },
+    },
+  },
+  {
+    name: 'stock_acquire_and_import',
+    description:
+      'Valida licença comercial, baixa com deduplicação SHA-256 e inspeção técnica, grava STOCK_PROVENANCE_LEDGER.json, importa no Editor via Universal Asset Bridge e posiciona opcionalmente na timeline preservando áudio master e LipSync.',
+    readOnly: false,
+    paidExternal: false,
+    inputJsonSchema: {
+      type: 'object',
+      required: ['candidate', 'editorProjectId', 'narrativePurpose'],
+      properties: {
+        candidate: { type: 'object' },
+        editorProjectId: { type: 'string' },
+        destinationDir: { type: 'string' },
+        productionId: { type: 'string' },
+        narrativePurpose: { type: 'string' },
+        targetPaletteHint: { type: 'string' },
+        verifyTechnicalIntegrity: { type: 'boolean' },
+        placeOnTimeline: {
+          type: 'object',
+          properties: {
+            trackName: { type: 'string' },
+            startSec: { type: 'number' },
+            durationSec: { type: 'number' },
+            inPointSec: { type: 'number' },
+            fit: { type: 'string', enum: ['contain', 'cover'] },
+            opacity: { type: 'number' },
+            applyRecommendedColorGrade: { type: 'boolean' },
+          },
+        },
+      },
+    },
+  },
+  {
+    name: 'stock_get_provenance_ledger',
+    description:
+      'Consulta o ledger STOCK_PROVENANCE_LEDGER.json de uma produção com licenças, autores, hashes SHA-256 e atribuições obrigatórias para inspeção ou Release Studio.',
+    readOnly: true,
+    paidExternal: false,
+    inputJsonSchema: {
+      type: 'object',
+      required: ['destinationDir'],
+      properties: {
+        destinationDir: { type: 'string' },
+      },
+    },
+  },
 ]
 
 const HANDLED_NAMES = new Set(CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS.map((d) => d.name))
@@ -320,6 +404,8 @@ export function createCreativeRuntimeMcpExtension(deps: {
   mcpManager?: DynamicMcpManagerService
   jobs?: CreativeJobQueueService
   ffmpeg?: FfmpegCompositionEngine
+  stockEngine?: StockFootageEngineService
+  stockSecretStore?: StockMediaSecretStore
   runtimeHomeOverride?: string | null
 } = {}): CreativeMcpExtensionProvider {
   const runtimeService = deps.runtimeService ?? defaultCreativeRuntimeService
@@ -333,6 +419,8 @@ export function createCreativeRuntimeMcpExtension(deps: {
   const mcpManager = deps.mcpManager ?? defaultDynamicMcpManagerService
   const jobs = deps.jobs ?? defaultCreativeJobQueueService
   const ffmpeg = deps.ffmpeg ?? defaultFfmpegCompositionEngine
+  const stockEngine = deps.stockEngine ?? defaultStockFootageEngineService
+  const stockSecretStore = deps.stockSecretStore ?? defaultStockMediaSecretStore
   const homeOverride = deps.runtimeHomeOverride ?? null
 
   return {
@@ -616,6 +704,240 @@ export function createCreativeRuntimeMcpExtension(deps: {
               runtimeHomeOverride: homeOverride,
             })
             return { status: 'ok', requestId, data: { jobs: list } }
+          }
+
+          case 'stock_list_sources': {
+            const snap = stockSecretStore.getSnapshot()
+            return {
+              status: 'ok',
+              requestId,
+              data: {
+                sources: [
+                  {
+                    id: 'pexels',
+                    name: snap.pexels.name,
+                    available: snap.pexels.configured,
+                    requiresApiKey: true,
+                    licenseSummary: snap.pexels.licenseSummary,
+                    attributionPolicy: snap.pexels.attributionPolicy,
+                    rateLimit: snap.pexels.lastTest?.rateLimit ?? stockEngine.getLastObservedRateLimit('pexels'),
+                    lastState: snap.pexels.lastTest?.state ?? (snap.pexels.configured ? 'valid' : 'not_configured'),
+                  },
+                  {
+                    id: 'pixabay',
+                    name: snap.pixabay.name,
+                    available: snap.pixabay.configured,
+                    requiresApiKey: true,
+                    licenseSummary: snap.pixabay.licenseSummary,
+                    attributionPolicy: snap.pixabay.attributionPolicy,
+                    cachePolicy: snap.pixabay.cachePolicy,
+                    rateLimit: snap.pixabay.lastTest?.rateLimit ?? stockEngine.getLastObservedRateLimit('pixabay'),
+                    lastState: snap.pixabay.lastTest?.state ?? (snap.pixabay.configured ? 'valid' : 'not_configured'),
+                  },
+                  {
+                    id: 'wikimedia_commons',
+                    name: 'Wikimedia Commons',
+                    available: snap.wikimediaCommons.enabled,
+                    requiresApiKey: false,
+                    licenseSummary: snap.wikimediaCommons.licenseSummary,
+                    attributionPolicy: snap.wikimediaCommons.attributionPolicy,
+                    lastState: snap.wikimediaCommons.enabled
+                      ? (snap.wikimediaCommons.lastTest?.state ?? 'valid')
+                      : 'disabled',
+                  },
+                  {
+                    id: 'personal_library',
+                    name: 'Acervo Pessoal Local',
+                    available: snap.personalLibraries.length > 0 || stockEngine.listPersonalLibraries().length > 0,
+                    requiresApiKey: false,
+                    librariesCount: Math.max(snap.personalLibraries.length, stockEngine.listPersonalLibraries().length),
+                  },
+                ],
+              },
+            }
+          }
+
+          case 'stock_search_media': {
+            const query = String(input.query ?? '').trim()
+            if (!query) {
+              return {
+                status: 'fatal_error',
+                requestId,
+                error: { code: 'INVALID_QUERY', message: 'Informe o parâmetro query para pesquisar mídias.' },
+              }
+            }
+            const mediaKind = input.mediaKind === 'image' ? 'image' : 'video'
+            const allowedIds: StockSourceId[] = ['pexels', 'pixabay', 'wikimedia_commons', 'personal_library']
+            const sources = Array.isArray(input.sources)
+              ? input.sources
+                  .map((s) => String(s) as StockSourceId)
+                  .filter((s) => allowedIds.includes(s))
+              : undefined
+            const result = await stockEngine.search({
+              query,
+              mediaKind,
+              sources,
+              preferredAspect:
+                input.preferredAspect === '9:16' || input.preferredAspect === '1:1'
+                  ? input.preferredAspect
+                  : '16:9',
+              minDurationSec: typeof input.minDurationSec === 'number' ? input.minDurationSec : undefined,
+              limitPerSource: typeof input.limitPerSource === 'number' ? input.limitPerSource : 5,
+            })
+            return {
+              status: 'ok',
+              requestId,
+              data: {
+                query,
+                mediaKind,
+                candidates: result.candidates.map((c) => ({
+                  candidate: {
+                    ...c.candidate,
+                    previewUrl: sanitizeStockSecretFromText(c.candidate.previewUrl),
+                    url: sanitizeStockSecretFromText(c.candidate.url),
+                    downloadUrl: sanitizeStockSecretFromText(c.candidate.downloadUrl),
+                  },
+                  licenseApproved: c.licenseCheck.approved,
+                  requiresAttribution: c.licenseCheck.requiresAttribution,
+                  relevanceScore: c.relevance.score,
+                  relevanceReason: c.relevance.reason,
+                })),
+                rejectedCount: result.rejectedCount,
+                sourceDiagnostics: result.sourceDiagnostics.map((d) => ({
+                  ...d,
+                  note: sanitizeStockSecretFromText(d.note),
+                })),
+              },
+            }
+          }
+
+          case 'stock_acquire_and_import': {
+            const candidate = input.candidate as StockMediaCandidate | undefined
+            const editorProjectId = String(input.editorProjectId ?? '').trim()
+            const narrativePurpose = String(input.narrativePurpose ?? '').trim() || 'Apoio visual licenciado'
+            if (!candidate || typeof candidate !== 'object' || !editorProjectId) {
+              return {
+                status: 'fatal_error',
+                requestId,
+                error: {
+                  code: 'INVALID_SCHEMA',
+                  message: 'Parâmetros candidate e editorProjectId são obrigatórios.',
+                },
+              }
+            }
+            const safeProjDir =
+              typeof input.destinationDir === 'string' && input.destinationDir.trim()
+                ? path.resolve(input.destinationDir.trim())
+                : path.join(
+                    runtimeService.getSnapshot({ runtimeHomeOverride: homeOverride, skipExternalProbes: true }).runtimeHome,
+                    'projects',
+                    editorProjectId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48),
+                  )
+
+            const acquired = await stockEngine.acquireLicensedCandidate({
+              candidate,
+              destinationDir: safeProjDir,
+              narrativePurpose,
+              targetPaletteHint: typeof input.targetPaletteHint === 'string' ? input.targetPaletteHint : undefined,
+              productionId: typeof input.productionId === 'string' ? input.productionId : editorProjectId,
+              verifyTechnicalIntegrity: input.verifyTechnicalIntegrity !== false,
+            })
+
+            const rawPlace =
+              input.placeOnTimeline && typeof input.placeOnTimeline === 'object'
+                ? (input.placeOnTimeline as Record<string, unknown>)
+                : null
+
+            const bridgeResult = await assetBridge.importToEditor({
+              editorProjectId,
+              filePath: acquired.localFilePath,
+              displayName: `${candidate.title} (Stock ${candidate.origin})`,
+              originKind: 'stock_licensed',
+              license: acquired.provenance.license,
+              commercialUseVerified: acquired.provenance.commercialUseAllowed,
+              provenanceId: acquired.provenance.provenanceId,
+              placeOnTimeline: rawPlace
+                ? {
+                    trackName:
+                      typeof rawPlace.trackName === 'string' && rawPlace.trackName.trim()
+                        ? rawPlace.trackName.trim()
+                        : 'B-roll Stock Licenciado',
+                    startSec: typeof rawPlace.startSec === 'number' ? rawPlace.startSec : 0,
+                    durationSec: typeof rawPlace.durationSec === 'number' ? rawPlace.durationSec : undefined,
+                    inPointSec: typeof rawPlace.inPointSec === 'number' ? rawPlace.inPointSec : 0,
+                    fit: rawPlace.fit === 'contain' ? 'contain' : 'cover',
+                    opacity: typeof rawPlace.opacity === 'number' ? rawPlace.opacity : 1,
+                  }
+                : null,
+            })
+
+            if (
+              bridgeResult.ok &&
+              bridgeResult.placedClipId &&
+              rawPlace?.applyRecommendedColorGrade !== false
+            ) {
+              try {
+                const proj = editorRepository.getProject(editorProjectId)
+                if (proj) {
+                  const nextTimeline = {
+                    ...proj.timeline,
+                    clips: proj.timeline.clips.map((c) =>
+                      c.id === bridgeResult.placedClipId && !c.locked
+                        ? { ...c, colorGrade: acquired.recommendedColorGrade }
+                        : c,
+                    ),
+                  }
+                  editorRepository.updateProject(editorProjectId, { timeline: nextTimeline })
+                }
+              } catch {
+                /* mantém importação concluída */
+              }
+            }
+
+            return {
+              status: bridgeResult.ok ? 'ok' : 'fatal_error',
+              requestId,
+              data: {
+                acquired: {
+                  localFilePath: acquired.localFilePath,
+                  sha256: acquired.sha256,
+                  fileSizeBytes: acquired.fileSizeBytes,
+                  deduplicatedFromCache: acquired.deduplicatedFromCache,
+                  technicalValidation: acquired.technicalValidation,
+                  recommendedColorGrade: acquired.recommendedColorGrade,
+                  ledgerPath: acquired.ledgerPath,
+                },
+                provenance: acquired.provenance,
+                bridgeResult,
+              },
+              ...(bridgeResult.ok
+                ? {}
+                : { error: { code: 'STOCK_IMPORT_FAILED', message: bridgeResult.error || 'Falha ao importar mídia.' } }),
+            }
+          }
+
+          case 'stock_get_provenance_ledger': {
+            const destDir = String(input.destinationDir ?? '').trim()
+            if (!destDir) {
+              return {
+                status: 'fatal_error',
+                requestId,
+                error: { code: 'INVALID_PATH', message: 'Informe destinationDir para consultar o ledger.' },
+              }
+            }
+            const entries = stockEngine.readProvenanceLedger(destDir)
+            const requiredAttributions = entries
+              .filter((e) => e.attributionRequired)
+              .map((e) => e.attributionText)
+            return {
+              status: 'ok',
+              requestId,
+              data: {
+                count: entries.length,
+                entries,
+                requiredAttributions,
+              },
+            }
           }
 
           default:

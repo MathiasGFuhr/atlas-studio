@@ -21,6 +21,8 @@ import { notifySettingsChanged } from '../lib/settingsEvents'
 import { AgentIntegrationModels } from '../components/settings/AgentIntegrationModels'
 import { ClaudeSettingsCard } from '../components/settings/ClaudeSettingsCard'
 import { ComfySettingsCard } from '../components/settings/ComfySettingsCard'
+import { CreativeToolkitCard } from '../components/settings/CreativeToolkitCard'
+import { StockMediaSettingsCard } from '../components/settings/StockMediaSettingsCard'
 import { useAgentModels } from '../hooks/useAgentModels'
 import { cn } from '../lib/utils'
 import { requestProductTourReplay } from '../lib/productTourEvents'
@@ -52,6 +54,7 @@ export function SettingsPage({
   const section = searchParams.get('secao')
   const updatesHighlight = section === 'atualizacoes'
   const aiHighlight = section === 'ia'
+  const stockMediaHighlight = section === 'bancos-de-midia'
   const agentModels = useAgentModels()
 
   const {
@@ -160,10 +163,16 @@ export function SettingsPage({
   const settingsLoaded = Boolean(settings)
   useEffect(() => {
     if (!settingsLoaded) return
-    const target = aiHighlight ? 'ia' : updatesHighlight ? 'atualizacoes' : null
+    const target = stockMediaHighlight
+      ? 'bancos-de-midia'
+      : aiHighlight
+        ? 'ia'
+        : updatesHighlight
+          ? 'atualizacoes'
+          : null
     if (!target) return
     document.getElementById(target)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-  }, [aiHighlight, updatesHighlight, settingsLoaded])
+  }, [aiHighlight, updatesHighlight, stockMediaHighlight, settingsLoaded])
 
   async function handleLogout() {
     setConfirmLogout(false)
@@ -897,6 +906,10 @@ export function SettingsPage({
             onSettingsSaved?.(next)
           }}
         />
+
+        <CreativeToolkitCard />
+
+        <StockMediaSettingsCard highlight={stockMediaHighlight} />
 
         <SettingsCard
           icon={Monitor}
