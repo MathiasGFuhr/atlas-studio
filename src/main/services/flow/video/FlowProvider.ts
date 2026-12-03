@@ -51,6 +51,7 @@ export type FlowVideoSubmitRequest = {
 export type FlowJobSubmission = {
   externalJobId: string
   acceptedAt: string
+  status?: FlowProviderJobStatus
   resolvedFlowProjectId?: string | null
   resolvedFlowProjectTitle?: string | null
 }

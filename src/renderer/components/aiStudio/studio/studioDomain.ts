@@ -70,6 +70,10 @@ import {
   type ProductionCreativeFreedomPermissions,
 } from '@shared/creativeEngine/sessionContracts'
 import type { VisualReferenceDependencyNode } from '@shared/aiStudio/visualDependencyEngine'
+import {
+  hasConfirmedRemoteFlowProcessing,
+  mapCheckpointToFlowPipelineStage,
+} from '@shared/aiStudio/flowOperationalState'
 import type { StudioTone } from './studioDesign'
 
 export type StudioModuleId =
@@ -2022,8 +2026,20 @@ export function translateFlowMediaPipelineStage(
   stage: FlowMediaPipelineStage,
 ): { label: string; tone: StudioTone; pulsing: boolean } {
   switch (stage) {
+    case 'waiting_dependencies':
+      return { label: 'Aguardando dependências', tone: 'neutral', pulsing: false }
+    case 'creating_flow_project':
+      return { label: 'Criando projeto no Flow', tone: 'info', pulsing: true }
+    case 'preparing_request':
+      return { label: 'Preparando solicitação', tone: 'info', pulsing: true }
+    case 'submitting_to_flow':
+      return { label: 'Enviando ao Flow', tone: 'info', pulsing: true }
+    case 'accepted_by_flow':
+      return { label: 'Solicitação aceita pelo Flow', tone: 'info', pulsing: false }
     case 'generating_in_flow':
       return { label: 'Gerando no Flow', tone: 'active', pulsing: true }
+    case 'awaiting_result':
+      return { label: 'Aguardando resultado', tone: 'active', pulsing: true }
     case 'completed_in_flow':
       return { label: 'Concluída no Flow', tone: 'info', pulsing: true }
     case 'downloading':
@@ -2032,6 +2048,8 @@ export function translateFlowMediaPipelineStage(
       return { label: 'Salva no Atlas', tone: 'info', pulsing: false }
     case 'evaluating_quality':
       return { label: 'Avaliando qualidade', tone: 'active', pulsing: true }
+    case 'recovering_connection':
+      return { label: 'Recuperando conexão', tone: 'warning', pulsing: true }
     case 'reconciling':
       return { label: 'Reconciliando no Flow', tone: 'warning', pulsing: true }
     case 'approved':
@@ -2040,6 +2058,10 @@ export function translateFlowMediaPipelineStage(
       return { label: 'Reprovada', tone: 'danger', pulsing: false }
     case 'paused':
       return { label: 'Pausada', tone: 'warning', pulsing: false }
+    case 'cancelled':
+      return { label: 'Cancelado pelo usuário', tone: 'neutral', pulsing: false }
+    case 'needs_intervention':
+      return { label: 'Intervenção realmente necessária', tone: 'danger', pulsing: false }
     case 'failed':
       return { label: 'Falhou', tone: 'danger', pulsing: false }
     case 'queued':
@@ -2057,15 +2079,49 @@ export function translateReferenceStatus(
     return { label: 'Identidade oficial', tone: 'info', pulsing: false }
   }
 
+  // Se o job assíncrono ativo comprova que o pedido ainda NÃO está gerando no Flow
+  // (ex.: `provider_stage:queued`, `accepted_by_flow`, `creating_flow_project`, `recovering_connection`),
+  // prevalece a verdade operacional real — nunca exibir "Gerando no Flow" fictício!
+  const jobMappedStage =
+    activeAsyncJob && isJobActiveStatus(activeAsyncJob.status)
+      ? mapCheckpointToFlowPipelineStage(activeAsyncJob.lastCheckpoint, activeAsyncJob.status)
+      : null
+  if (
+    jobMappedStage &&
+    (jobMappedStage === 'creating_flow_project' ||
+      jobMappedStage === 'preparing_request' ||
+      jobMappedStage === 'submitting_to_flow' ||
+      jobMappedStage === 'accepted_by_flow' ||
+      jobMappedStage === 'recovering_connection' ||
+      jobMappedStage === 'reconciling' ||
+      jobMappedStage === 'downloading' ||
+      jobMappedStage === 'completed_in_flow' ||
+      jobMappedStage === 'saved_in_atlas')
+  ) {
+    return translateFlowMediaPipelineStage(jobMappedStage)
+  }
+
+  if (batchItem?.status === 'cancelled') {
+    return { label: 'Cancelado pelo usuário', tone: 'neutral', pulsing: false }
+  }
+
   if (batchItem?.pipelineStage) {
     const liveStage = batchItem.pipelineStage
     if (
+      liveStage === 'waiting_dependencies' ||
+      liveStage === 'creating_flow_project' ||
+      liveStage === 'preparing_request' ||
+      liveStage === 'submitting_to_flow' ||
+      liveStage === 'accepted_by_flow' ||
       liveStage === 'generating_in_flow' ||
+      liveStage === 'awaiting_result' ||
       liveStage === 'completed_in_flow' ||
       liveStage === 'downloading' ||
       liveStage === 'saved_in_atlas' ||
       liveStage === 'evaluating_quality' ||
-      liveStage === 'reconciling'
+      liveStage === 'recovering_connection' ||
+      liveStage === 'reconciling' ||
+      liveStage === 'needs_intervention'
     ) {
       return translateFlowMediaPipelineStage(liveStage)
     }
@@ -2076,6 +2132,11 @@ export function translateReferenceStatus(
       return { label: 'Avaliando qualidade', tone: 'active', pulsing: true }
     }
     if (batchItem.status === 'generating') {
+      if (activeAsyncJob && !hasConfirmedRemoteFlowProcessing(activeAsyncJob, batchItem.pipelineStage)) {
+        return activeAsyncJob.providerJobId
+          ? { label: 'Solicitação aceita pelo Flow', tone: 'info', pulsing: false }
+          : { label: 'Preparando solicitação', tone: 'info', pulsing: true }
+      }
       return { label: 'Gerando no Flow', tone: 'active', pulsing: true }
     }
     if (batchItem.pendingReconcileRequestId) {
@@ -2091,6 +2152,11 @@ export function translateReferenceStatus(
       return { label: 'Reconciliando no Flow', tone: 'warning', pulsing: true }
     }
     if (activeAsyncJob.status === 'running' || activeAsyncJob.status === 'awaiting_provider') {
+      if (!hasConfirmedRemoteFlowProcessing(activeAsyncJob, batchItem?.pipelineStage)) {
+        return activeAsyncJob.providerJobId
+          ? { label: 'Solicitação aceita pelo Flow', tone: 'info', pulsing: false }
+          : { label: 'Preparando solicitação', tone: 'info', pulsing: true }
+      }
       return { label: 'Gerando no Flow', tone: 'active', pulsing: true }
     }
   }
@@ -2116,12 +2182,20 @@ export function translateReferenceStatus(
 
 export type CardGenerationStageLabel =
   | 'Na fila'
+  | 'Aguardando dependências'
+  | 'Aguardando vaga na fila'
+  | 'Criando projeto no Flow'
   | 'Preparando'
+  | 'Preparando solicitação'
+  | 'Enviando ao Flow'
+  | 'Solicitação aceita pelo Flow'
   | 'Gerando no Flow'
+  | 'Aguardando resultado'
   | 'Gerando no ComfyUI'
   | 'Importando para o Atlas'
   | 'Baixando'
   | 'Avaliando qualidade'
+  | 'Recuperando conexão'
   | 'Tentando novamente'
 
 export interface CardGenerationProgressState {
@@ -2241,16 +2315,86 @@ export function resolveReferenceCardProgress(
     }
   }
 
-  // 5. Gerando no Flow
+  // 4B. Estados pré-geração / aceite na fila / recuperação de conexão (NUNCA rotular como "Gerando no Flow"!)
+  const jobMappedRefStage =
+    activeAsyncJob && jobActive
+      ? mapCheckpointToFlowPipelineStage(activeAsyncJob.lastCheckpoint, activeAsyncJob.status)
+      : null
+  const effectivePreGenStage = jobMappedRefStage ?? stage
+  if (effectivePreGenStage === 'recovering_connection') {
+    return {
+      active: true,
+      label: 'Recuperando conexão',
+      sublabel: 'Reconectando ao Google Flow sem duplicar envio',
+      tone: 'warning',
+      percent: null,
+      mediaKind: 'image',
+    }
+  }
+  if (effectivePreGenStage === 'creating_flow_project') {
+    return {
+      active: true,
+      label: 'Criando projeto no Flow',
+      sublabel: 'Aguardando criação/vínculo do projeto remoto',
+      tone: 'info',
+      percent: null,
+      mediaKind: 'image',
+    }
+  }
+  if (effectivePreGenStage === 'preparing_request') {
+    return {
+      active: true,
+      label: 'Preparando solicitação',
+      sublabel: 'Validando ingredientes e configurações',
+      tone: 'info',
+      percent: null,
+      mediaKind: 'image',
+    }
+  }
+  if (effectivePreGenStage === 'submitting_to_flow') {
+    return {
+      active: true,
+      label: 'Enviando ao Flow',
+      sublabel: 'Submetendo solicitação ao provedor',
+      tone: 'info',
+      percent: null,
+      mediaKind: 'image',
+    }
+  }
+  if (effectivePreGenStage === 'accepted_by_flow') {
+    return {
+      active: true,
+      label: 'Solicitação aceita pelo Flow',
+      sublabel: 'Aguardando vaga na fila do FlowPilot (ainda não gerando)',
+      tone: 'info',
+      percent: null,
+      mediaKind: 'image',
+    }
+  }
+
+  // 5. Gerando no Flow (somente quando confirmado em execução pelo provedor!)
   if (
     stage === 'generating_in_flow' ||
+    stage === 'awaiting_result' ||
     item?.status === 'generating' ||
     activeAsyncJob?.status === 'running' ||
     activeAsyncJob?.status === 'awaiting_provider'
   ) {
+    if (activeAsyncJob && !hasConfirmedRemoteFlowProcessing(activeAsyncJob, stage)) {
+      return {
+        active: true,
+        label: activeAsyncJob.providerJobId ? 'Solicitação aceita pelo Flow' : 'Preparando solicitação',
+        sublabel: activeAsyncJob.providerJobId
+          ? 'Aguardando vaga na fila do FlowPilot'
+          : 'Preparando envio ao Google Flow',
+        tone: 'info',
+        percent: null,
+        mediaKind: 'image',
+      }
+    }
     return {
       active: true,
-      label: 'Gerando no Flow',
+      label: stage === 'awaiting_result' ? 'Aguardando resultado' : 'Gerando no Flow',
       tone: 'active',
       percent: null,
       mediaKind: 'image',
@@ -2426,14 +2570,55 @@ export function resolveSceneCardProgress(
     }
   }
 
+  const mappedFrameJobStage =
+    isFrameJob && job ? mapCheckpointToFlowPipelineStage(job.lastCheckpoint, job.status) : null
+  const effectiveFrameStage = mappedFrameJobStage ?? item?.framePipelineStage ?? null
+  if (effectiveFrameStage === 'recovering_connection') {
+    return {
+      active: true,
+      label: 'Recuperando conexão',
+      sublabel: 'Reconectando frame no Google Flow',
+      tone: 'warning',
+      percent: null,
+      mediaKind: 'image',
+    }
+  }
+  if (
+    effectiveFrameStage === 'creating_flow_project' ||
+    effectiveFrameStage === 'preparing_request' ||
+    effectiveFrameStage === 'submitting_to_flow' ||
+    effectiveFrameStage === 'accepted_by_flow'
+  ) {
+    const t = translateFlowMediaPipelineStage(effectiveFrameStage)
+    return {
+      active: true,
+      label: t.label as CardGenerationStageLabel,
+      sublabel: effectiveFrameStage === 'accepted_by_flow' ? 'Aguardando vaga na fila do Flow' : 'Frame inicial',
+      tone: t.tone,
+      percent: null,
+      mediaKind: 'image',
+    }
+  }
+
   if (
     item?.framePipelineStage === 'generating_in_flow' ||
+    item?.framePipelineStage === 'awaiting_result' ||
     item?.status === 'generating' ||
     (isFrameJob && (job?.status === 'running' || job?.status === 'awaiting_provider'))
   ) {
+    if (isFrameJob && job && !hasConfirmedRemoteFlowProcessing(job, item?.framePipelineStage)) {
+      return {
+        active: true,
+        label: job.providerJobId ? 'Solicitação aceita pelo Flow' : 'Preparando solicitação',
+        sublabel: job.providerJobId ? 'Aguardando vaga na fila do Flow' : 'Frame inicial',
+        tone: 'info',
+        percent: null,
+        mediaKind: 'image',
+      }
+    }
     return {
       active: true,
-      label: 'Gerando no Flow',
+      label: item?.framePipelineStage === 'awaiting_result' ? 'Aguardando resultado' : 'Gerando no Flow',
       sublabel: 'Frame inicial',
       tone: 'active',
       percent: null,
@@ -2490,11 +2675,53 @@ export function resolveSceneCardProgress(
     }
   }
 
+  const mappedVideoJobStage =
+    !isComfyJob && isVideoJob && job ? mapCheckpointToFlowPipelineStage(job.lastCheckpoint, job.status) : null
+  const effectiveVideoStage = mappedVideoJobStage ?? item?.videoPipelineStage ?? null
+  if (!isComfyJob && effectiveVideoStage === 'recovering_connection') {
+    return {
+      active: true,
+      label: 'Recuperando conexão',
+      sublabel: 'Reconectando vídeo B-roll no Flow',
+      tone: 'warning',
+      percent: null,
+      mediaKind: 'video',
+    }
+  }
+  if (
+    !isComfyJob &&
+    (effectiveVideoStage === 'creating_flow_project' ||
+      effectiveVideoStage === 'preparing_request' ||
+      effectiveVideoStage === 'submitting_to_flow' ||
+      effectiveVideoStage === 'accepted_by_flow')
+  ) {
+    const t = translateFlowMediaPipelineStage(effectiveVideoStage)
+    return {
+      active: true,
+      label: t.label as CardGenerationStageLabel,
+      sublabel: effectiveVideoStage === 'accepted_by_flow' ? 'Aguardando vaga na fila Veo' : 'Vídeo B-roll Veo',
+      tone: t.tone,
+      percent: null,
+      mediaKind: 'video',
+    }
+  }
+
   if (
     item?.videoPipelineStage === 'generating_in_flow' ||
+    item?.videoPipelineStage === 'awaiting_result' ||
     item?.videoStatus === 'generating' ||
     (isVideoJob && (job?.status === 'running' || job?.status === 'awaiting_provider'))
   ) {
+    if (!isComfyJob && isVideoJob && job && !hasConfirmedRemoteFlowProcessing(job, item?.videoPipelineStage)) {
+      return {
+        active: true,
+        label: job.providerJobId ? 'Solicitação aceita pelo Flow' : 'Preparando solicitação',
+        sublabel: job.providerJobId ? 'Aguardando vaga na fila Veo' : 'Vídeo B-roll Veo',
+        tone: 'info',
+        percent: null,
+        mediaKind: 'video',
+      }
+    }
     return {
       active: true,
       label: isComfyJob ? COMFY_SCENE_STATE_LABELS.generating : 'Gerando no Flow',
@@ -2622,12 +2849,22 @@ export function resolveSceneFrameStatusUi(
   if (batchItem) {
     if (batchItem.framePipelineStage) {
       switch (batchItem.framePipelineStage) {
+        case 'creating_flow_project':
+          return { label: 'Criando projeto no Flow', tone: 'info', pulsing: true }
+        case 'preparing_request':
+          return { label: 'Preparando solicitação', tone: 'info', pulsing: true }
+        case 'submitting_to_flow':
+          return { label: 'Enviando ao Flow', tone: 'info', pulsing: true }
+        case 'accepted_by_flow':
+          return { label: 'Solicitação aceita pelo Flow', tone: 'info', pulsing: false }
         case 'generating_in_flow':
           return {
             label: batchItem.attempts > 1 ? 'Regenerando no Flow' : 'Gerando no Flow',
             tone: 'active',
             pulsing: true,
           }
+        case 'awaiting_result':
+          return { label: 'Aguardando resultado', tone: 'active', pulsing: true }
         case 'completed_in_flow':
           return { label: 'Concluída no Flow', tone: 'info', pulsing: true }
         case 'downloading':
@@ -2636,8 +2873,12 @@ export function resolveSceneFrameStatusUi(
           return { label: 'Salva no Atlas', tone: 'info', pulsing: false }
         case 'evaluating_quality':
           return { label: 'Avaliando qualidade', tone: 'active', pulsing: true }
+        case 'recovering_connection':
+          return { label: 'Recuperando conexão', tone: 'warning', pulsing: true }
         case 'reconciling':
           return { label: 'Reconciliando no Flow', tone: 'warning', pulsing: true }
+        case 'needs_intervention':
+          return { label: 'Intervenção realmente necessária', tone: 'danger', pulsing: false }
         default:
           break
       }

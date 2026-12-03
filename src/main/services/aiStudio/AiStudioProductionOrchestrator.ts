@@ -163,6 +163,12 @@ import {
   resolveCanonicalRunOperationalStatus,
   type CanonicalRunOperationalStatus,
 } from '../../../shared/aiStudio/productionCounters'
+import {
+  FlowGlobalQueueWatchdogService,
+  type FlowWatchdogProvider,
+  type FlowWatchdogSweepReport,
+} from './FlowGlobalQueueWatchdogService'
+import { backfillFlowProjectBindingFromLocalState } from './flowProjectBindingManager'
 import { enqueueLipSyncQc, type LipSyncQcJobInput } from '../lipsyncQc'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import { channelRepository } from '../../repositories/channelRepository'
@@ -9323,30 +9329,76 @@ export class AiStudioProductionOrchestrator {
   }
 
   /**
+   * Executa varredura do watchdog global da fila do Google Flow:
+   * - colhe leases expirados / slots órfãos;
+   * - reconcilia vínculos de projeto remoto (`ai_studio_flow_project_bindings`);
+   * - higieniza lotes/filas residuais em produções já concluídas;
+   * - detecta jobs locais/remotos estagnados sem reenvio pago cego (fail-closed).
+   */
+  async runFlowQueueWatchdogSweep(opts: {
+    provider?: FlowWatchdogProvider | null
+    currentAccountId?: string | null
+    cancelStagnantUnstartedQueuedJobs?: boolean
+    verifyRemoteProjectAccessibility?: boolean
+  } = {}): Promise<FlowWatchdogSweepReport> {
+    const watchdog = new FlowGlobalQueueWatchdogService()
+    return watchdog.runSweep({
+      provider: opts.provider ?? null,
+      currentAccountId: opts.currentAccountId ?? null,
+      cancelStagnantUnstartedQueuedJobs: Boolean(opts.cancelStagnantUnstartedQueuedJobs),
+      verifyRemoteProjectAccessibility: Boolean(opts.verifyRemoteProjectAccessibility),
+    })
+  }
+
+  /**
    * Recuperação automática no boot (Seção 18):
    * 1. Restaura itens `running` das filas persistentes sem duplicar gerações já concluídas;
-   * 2. Reconcilia lotes de referências e frames interrompidos por reinicialização (`pauseReason === 'restart_interrupted'`
-   *    ou `'provider_unavailable'`) e produções autônomas antigas estagnadas (ex.: `waiting_human_approval` / `partial_error`);
-   * 3. IGNORA estritamente produções pausadas ou canceladas pelo usuário (`pauseReason === 'user'` ou `paused_by_user`).
+   * 2. Higieniza produções já concluídas/finalizadas (`completed`/`exported`/`manually_finalized`)
+   *    para que lotes antigos nunca continuem fazendo polling no FlowPilot;
+   * 3. Reconcilia vínculos canônicos `ai_studio_flow_project_bindings`, lotes interrompidos por reinicialização
+   *    (`pauseReason === 'restart_interrupted'` ou `'provider_unavailable'`) e produções autônomas estagnadas;
+   * 4. IGNORA estritamente produções pausadas ou canceladas pelo usuário (`pauseReason === 'user'` ou `paused_by_user`).
    */
-  async restorePersistedQueuesOnBoot(opts: { autoResumeInterruptedBatches?: boolean } = {}): Promise<{
+  async restorePersistedQueuesOnBoot(opts: {
+    autoResumeInterruptedBatches?: boolean
+    watchdogProvider?: FlowWatchdogProvider | null
+    currentAccountId?: string | null
+    cancelStagnantUnstartedQueuedJobs?: boolean
+  } = {}): Promise<{
     recoveredComfyItems: number
     resumedReferenceBatches: string[]
     resumedSceneFrameBatches: string[]
     skippedUserPausedRuns: string[]
+    skippedCompletedRuns: string[]
+    watchdogReport: FlowWatchdogSweepReport
   }> {
     this.ensureSceneAssetAutoSyncBound()
     const recoveredComfy = this.comfyCoordinator.recoverOnBoot({ autoStart: true })
     persistentProductionQueueStore.recoverRunningItemsOnBoot('flow_image')
     persistentProductionQueueStore.recoverRunningItemsOnBoot('flow_video')
 
+    const watchdogReport = await this.runFlowQueueWatchdogSweep({
+      provider: opts.watchdogProvider ?? null,
+      currentAccountId: opts.currentAccountId ?? null,
+      cancelStagnantUnstartedQueuedJobs: Boolean(opts.cancelStagnantUnstartedQueuedJobs),
+    })
+
     const resumedReferenceBatches: string[] = []
     const resumedSceneFrameBatches: string[] = []
     const skippedUserPausedRuns: string[] = []
+    const skippedCompletedRuns: string[] = []
 
-    const recentRuns = persistentProductionQueueStore.listRecentRunsForBootRecovery(50)
+    const recentRuns = persistentProductionQueueStore.listRecentRunsForBootRecovery(80)
     for (const run of recentRuns) {
       const fullRunRow = aiStudioRepository.getRun(run.id)
+      if (
+        fullRunRow?.status === 'completed' ||
+        run.productionState === 'exported' ||
+        run.lastCheckpointStep === 'manually_finalized'
+      ) {
+        skippedCompletedRuns.push(run.id)
+        continue
+      }
       if (
         run.productionState === 'paused' ||
         run.lastCheckpointStep === 'paused_by_user' ||
@@ -9355,6 +9407,14 @@ export class AiStudioProductionOrchestrator {
       ) {
         skippedUserPausedRuns.push(run.id)
         continue
+      }
+      if (fullRunRow?.projectId) {
+        backfillFlowProjectBindingFromLocalState({
+          runId: run.id,
+          projectId: fullRunRow.projectId,
+          ownerUserId: run.ownerUserId,
+          accountId: opts.currentAccountId ?? null,
+        })
       }
       // Reconcilia sempre a montagem progressiva local no Editor após reinicialização (sem custo e preservando edições manuais)
       try {
@@ -9422,6 +9482,8 @@ export class AiStudioProductionOrchestrator {
       resumedReferenceBatches,
       resumedSceneFrameBatches,
       skippedUserPausedRuns,
+      skippedCompletedRuns,
+      watchdogReport,
     }
   }
 

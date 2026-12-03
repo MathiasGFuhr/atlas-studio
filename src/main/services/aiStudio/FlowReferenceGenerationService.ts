@@ -55,6 +55,7 @@ import {
   FlowPilotHttpProvider,
   resolveFlowPilotToken,
   validateDownloadedMediaBuffer,
+  type FlowPilotHealthConcurrencyTelemetry,
 } from '../flow/video/FlowPilotHttpProvider'
 import {
   FlowPilotServiceManager,
@@ -107,6 +108,10 @@ import {
   defaultAiStudioAsyncJobManager,
 } from './AiStudioAsyncJobManager'
 import { withSerializedDbMutation } from './dbMutationSerializer'
+import {
+  recordCanonicalFlowProjectBinding,
+  resolveOrRecoverFlowProjectBinding,
+} from './flowProjectBindingManager'
 import {
   FLOWPILOT_IDLE_DEFAULT_MAX_WAIT_MS,
   FLOWPILOT_IDLE_DEFAULT_POLL_MS,
@@ -245,7 +250,7 @@ export interface FlowReferenceGenerationDeps {
       version: string | null
       compatHeader?: string | null
       atlasCompat?: Partial<FlowPilotCompatRuntimeDiagnostics> | null
-      atlasConcurrency?: { maxConcurrency?: number; activeLanes?: number; gatePatched?: boolean } | null
+      atlasConcurrency?: FlowPilotHealthConcurrencyTelemetry | null
     }>
     runDoctor?: () => Promise<{
       chromeRunning: boolean
@@ -2344,10 +2349,27 @@ export class FlowReferenceGenerationService {
           await this.asyncJobManager.recordCheckpoint({
             jobId: asyncJobId,
             status: 'running',
-            checkpoint: 'credits_reserved_submitting',
-            progressPercent: 40,
-            stageLabel: `Submetendo geração de ${refId} ao Google Flow`,
+            checkpoint: boundFlowProjectId ? 'submitting_to_flow' : 'creating_flow_project',
+            progressPercent: 0,
+            stageLabel: boundFlowProjectId
+              ? `Enviando solicitação de ${refId} ao Google Flow`
+              : `Criando projeto no Google Flow e enviando ${refId}`,
           })
+        }
+
+        // Antes de criar projeto remoto duplicado, verifica se já existe vínculo/projeto remoto com título exato
+        if (!boundFlowProjectId && desiredNewProjectTitle && this.provider.listFlowProjects) {
+          const recoveredBinding = await resolveOrRecoverFlowProjectBinding({
+            runId: input.runId,
+            projectId: input.projectId,
+            ownerUserId: input.ownerUserId,
+            expectedTitle: desiredNewProjectTitle,
+            currentAccountId: observedAccountId,
+            provider: this.provider,
+          }).catch(() => null)
+          if (recoveredBinding?.status === 'bound' && recoveredBinding.flowProjectId) {
+            boundFlowProjectId = recoveredBinding.flowProjectId
+          }
         }
 
         // 8. Submeter geração ao Google Flow via FlowPilot (FORA do lock de banco!)
@@ -2505,6 +2527,17 @@ export class FlowReferenceGenerationService {
         externalJobId = submission.externalJobId
         submittedAtIso = submission.acceptedAt || new Date().toISOString()
         submissionResolvedFlowProjectId = submission.resolvedFlowProjectId?.trim() || null
+        if (submissionResolvedFlowProjectId || boundFlowProjectId) {
+          recordCanonicalFlowProjectBinding({
+            runId: input.runId,
+            projectId: input.projectId,
+            flowProjectId: submissionResolvedFlowProjectId || boundFlowProjectId,
+            flowProjectTitle: submission.resolvedFlowProjectTitle ?? desiredNewProjectTitle ?? null,
+            accountId: observedAccountId,
+            jobId: externalJobId,
+            reason: 'reference_job_submitted',
+          })
+        }
         await withSerializedDbMutation(
           () => {
             aiStudioRepository.updateCostLedgerEntryStatus({
@@ -2528,12 +2561,17 @@ export class FlowReferenceGenerationService {
         )
 
         if (asyncJobId) {
+          const initialAcceptedRunning = submission.status === 'running'
           await this.asyncJobManager.recordCheckpoint({
             jobId: asyncJobId,
             status: 'awaiting_provider',
-            checkpoint: 'generating_in_flow',
-            progressPercent: 55,
-            stageLabel: `Gerando no Google Flow (job ${externalJobId})`,
+            checkpoint: initialAcceptedRunning ? 'provider_stage:running' : 'accepted_by_flow',
+            progressPercent: 0,
+            stageLabel: initialAcceptedRunning
+              ? `Gerando no Google Flow (job ${externalJobId})`
+              : !boundFlowProjectId && !submissionResolvedFlowProjectId
+                ? `Solicitação aceita — aguardando vaga na fila para criar projeto no Flow (job ${externalJobId})`
+                : `Solicitação aceita pelo Flow — aguardando vaga na fila (job ${externalJobId})`,
             providerJobId: externalJobId,
           })
         }
@@ -2549,6 +2587,8 @@ export class FlowReferenceGenerationService {
         let pollDeadline = Date.now() + this.maxPollTimeoutMs
         let lastStageKey = ''
         let consecutivePollErrors = 0
+        let queuedPollCount = 0
+        let stagnantQueueDetectedReason: string | null = null
         const maxConsecutivePollErrors = 8
         const pollRetryBaseMs = Math.min(1_000, Math.max(10, this.pollIntervalMs))
         const pollRetryMaxMs = this.pollIntervalMs <= 50 ? 200 : 15_000
@@ -2587,6 +2627,18 @@ export class FlowReferenceGenerationService {
               break
             }
             consecutivePollErrors += 1
+            if (asyncJobId) {
+              await this.asyncJobManager
+                .recordCheckpoint({
+                  jobId: asyncJobId,
+                  status: 'reconciling',
+                  checkpoint: 'recovering_connection',
+                  progressPercent: 0,
+                  stageLabel: `Recuperando conexão com o Google Flow (tentativa ${consecutivePollErrors}/${maxConsecutivePollErrors})`,
+                  providerJobId: externalJobId,
+                })
+                .catch(() => undefined)
+            }
             logger.warn('ai_studio.flow_reference.transient_poll_error', {
               runId: input.runId,
               referenceId: refId,
@@ -2603,9 +2655,26 @@ export class FlowReferenceGenerationService {
             continue
           }
 
-          // Na fila serial do FlowPilot (atrás de outra produção/perfil) o prazo de execução ainda não corre.
+          // Na fila do FlowPilot: não inventa "Gerando no Flow" e verifica se a cabeça da fila estagnou
+          // (em vez de estender o prazo cegamente por 3 horas).
           if (jobState.status === 'queued') {
+            queuedPollCount += 1
+            const queuedAgeMs = Date.now() - remoteGenStartedAt
+            const checkHealthForStagnation =
+              typeof this.provider.getHealth === 'function' &&
+              (queuedPollCount === 1 || queuedPollCount % 10 === 0) &&
+              queuedAgeMs >= Math.min(this.maxPollTimeoutMs, 60_000)
+            if (checkHealthForStagnation) {
+              const health = await this.provider.getHealth!().catch(() => null)
+              const stagnantHead = health?.atlasConcurrency?.activeJobs?.find((aj) => aj.stagnant)
+              if (stagnantHead) {
+                stagnantQueueDetectedReason = `Fila global do FlowPilot bloqueada por job estagnado (${stagnantHead.id}, ${Math.round(stagnantHead.elapsedMs / 60_000)} min).`
+                break
+              }
+            }
             pollDeadline = Math.max(pollDeadline, Date.now() + this.maxPollTimeoutMs)
+          } else {
+            queuedPollCount = 0
           }
           const isFlowPilotDownloading =
             jobState.providerRawStatus === 'downloading' ||
@@ -2619,14 +2688,26 @@ export class FlowReferenceGenerationService {
             })
             lastStageKey = stageKey
             if (asyncJobId && jobState.status !== 'completed') {
+              const isQueued = jobState.status === 'queued'
+              const isConfirmedRunning = jobState.status === 'running' && !isFlowPilotDownloading
               await this.asyncJobManager.recordCheckpoint({
                 jobId: asyncJobId,
                 status: 'awaiting_provider',
-                checkpoint: isFlowPilotDownloading ? 'completed_in_flow' : `provider_stage:${jobState.status}`,
-                progressPercent: isFlowPilotDownloading ? 78 : 65,
+                checkpoint: isFlowPilotDownloading
+                  ? 'completed_in_flow'
+                  : isQueued
+                    ? 'provider_stage:queued'
+                    : isConfirmedRunning
+                      ? 'provider_stage:running'
+                      : `provider_stage:${jobState.status}`,
+                progressPercent: 0,
                 stageLabel: isFlowPilotDownloading
                   ? `Concluída no Flow — preparando download de ${refId}`
-                  : jobState.stageLabel || `Gerando no Google Flow (${jobState.status})`,
+                  : isQueued
+                    ? `Solicitação aceita pelo Flow — aguardando vaga na fila (${refId})`
+                    : isConfirmedRunning
+                      ? jobState.stageLabel || `Gerando no Google Flow (${refId})`
+                      : jobState.stageLabel || `Aguardando resultado (${jobState.status})`,
                 providerJobId: externalJobId,
               })
             }
@@ -2645,7 +2726,7 @@ export class FlowReferenceGenerationService {
                 jobId: asyncJobId,
                 status: 'awaiting_provider',
                 checkpoint: 'completed_in_flow',
-                progressPercent: 80,
+                progressPercent: 0,
                 stageLabel: `Concluída no Flow — iniciando download de ${refId}`,
                 providerJobId: externalJobId,
               })
@@ -2656,6 +2737,45 @@ export class FlowReferenceGenerationService {
             ? Math.min(this.pollIntervalMs, 350)
             : this.pollIntervalMs
           await new Promise((r) => setTimeout(r, nextPollDelayMs))
+        }
+
+        if (!finalJob && stagnantQueueDetectedReason) {
+          // Job nunca saiu de `queued` (0 créditos gastos); tenta cancelar com segurança antes de liberar.
+          const cancelledUnstarted =
+            typeof this.provider.cancelJob === 'function'
+              ? await this.provider.cancelJob(externalJobId).catch(() => false)
+              : false
+          await withSerializedDbMutation(
+            () => {
+              aiStudioRepository.updateCostLedgerEntryStatus({
+                requestId: input.requestId,
+                status: cancelledUnstarted ? 'released' : 'uncertain_needs_reconciliation',
+                actualCredits: cancelledUnstarted ? 0 : null,
+                providerJobId: externalJobId,
+                errorCode: 'FLOW_QUEUE_HEAD_STAGNANT',
+                metadataPatch: { stagnantQueueDetectedReason, cancelledUnstarted },
+              })
+            },
+            { flush: 'immediate' },
+          )
+          if (asyncJobId) {
+            await this.asyncJobManager.failJob({
+              jobId: asyncJobId,
+              errorCode: 'FLOW_QUEUE_HEAD_STAGNANT',
+              errorMessage: stagnantQueueDetectedReason,
+              recoverable: true,
+              providerJobId: externalJobId,
+            })
+          }
+          return {
+            status: 'retryable_error',
+            requestId: input.requestId,
+            jobId: externalJobId,
+            error: {
+              code: 'FLOW_QUEUE_HEAD_STAGNANT',
+              message: stagnantQueueDetectedReason,
+            },
+          }
         }
 
         if (!finalJob) {
@@ -2943,6 +3063,17 @@ export class FlowReferenceGenerationService {
         }
       }
       const boundFlowProjectUrl = buildFlowProjectUrl(boundFlowProjectId)
+      if (boundFlowProjectId) {
+        recordCanonicalFlowProjectBinding({
+          runId: input.runId,
+          projectId: input.projectId,
+          flowProjectId: boundFlowProjectId,
+          flowProjectTitle: desiredNewProjectTitle ?? graphRecord.flowProjectTitle ?? null,
+          accountId: observedAccountId,
+          jobId: externalJobId,
+          reason: 'reference_job_completed_or_discovered',
+        })
+      }
 
       if (asyncJobId) {
         await this.asyncJobManager.recordCheckpoint({

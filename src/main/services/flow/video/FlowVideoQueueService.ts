@@ -50,6 +50,10 @@ import type { Project } from '../../../../shared/types'
 import { createProjectFolder, folderExists, resolveEnvironmentRoot } from '../../storage/projectFolders'
 import { logger } from '../../logging/logger'
 import { assertFlowSessionAvailableFor } from '../flowSessionArbitrator'
+import {
+  isLoopbackProductionFlowPilotUrl,
+  resolveAtlasInstanceIsolation,
+} from '../flowInstanceIsolation'
 import { sharedFlowStageTimings } from '../flowStageTimings'
 import {
   DEFAULT_FLOWPILOT_HTTP_URL,
@@ -408,15 +412,21 @@ export class FlowVideoQueueService {
   }
 
   private maybeTriggerBackgroundAutoStart(projectId?: string, activeBatchId?: string | null) {
-    if (process.env.VITEST === 'true' || process.env.NODE_ENV === 'test') return
+    const isolation = resolveAtlasInstanceIsolation(process.env, {
+      userDataPath: getUserDataPath(),
+    })
+    if (!isolation.allowLiveFlowPilotAutoStart) return
     if (this.getActiveProviderId() !== 'flowpilot' || !this.isAutoStartEnabled()) return
     const now = Date.now()
     if (now - this.lastAutoStartAt < 15_000) return
     const savedDir = readSetting(SETTING_FLOWPILOT_INSTALL_DIR).trim() || null
     const installDir = this.serviceManager.detectInstallDir(savedDir)
     if (!installDir) return
-    this.lastAutoStartAt = now
     const httpUrl = readSetting(SETTING_FLOWPILOT_HTTP_URL) || DEFAULT_FLOWPILOT_HTTP_URL
+    if (isolation.mode === 'isolated_test' && isLoopbackProductionFlowPilotUrl(httpUrl)) {
+      return
+    }
+    this.lastAutoStartAt = now
     this.serviceManager.repairChromeProfiles([this.flowpilotProvider.getLastKnownProfileDir()])
     void this.serviceManager
       .ensureStarted({ httpUrl, installDir })

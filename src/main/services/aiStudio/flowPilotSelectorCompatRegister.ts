@@ -116,7 +116,7 @@ if (process.platform === 'win32') {
  *
  * A revisão ativa (`selector-v5` / `selector-v6`) vem de `ATLAS_FLOWPILOT_COMPAT_REVISION` (rollback sem recompilar).
  */
-const HOOK_VERSION = '6.4.0'
+const HOOK_VERSION = '6.5.0'
 
 const state: {
   patchedModules: Set<string>

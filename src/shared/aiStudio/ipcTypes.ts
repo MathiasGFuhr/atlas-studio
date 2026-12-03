@@ -156,17 +156,26 @@ export type ReferenceBatchStatus =
   | 'budget_exhausted'
 
 export type FlowMediaPipelineStage =
+  | 'waiting_dependencies'
   | 'queued'
+  | 'creating_flow_project'
+  | 'preparing_request'
+  | 'submitting_to_flow'
+  | 'accepted_by_flow'
   | 'generating_in_flow'
+  | 'awaiting_result'
   | 'completed_in_flow'
   | 'downloading'
   | 'saved_in_atlas'
   | 'evaluating_quality'
+  | 'recovering_connection'
   | 'approved'
   | 'rejected'
   | 'reconciling'
   | 'paused'
+  | 'cancelled'
   | 'failed'
+  | 'needs_intervention'
 
 export interface FlowItemStageTimestamps {
   submittedAt?: string

@@ -21,6 +21,13 @@ import {
   type FlowCreativeExpansionPlan,
   type FlowModality,
 } from '../../../shared/creativeEngine/mediaExpansionContracts'
+import {
+  FlowDispatchAbortedError,
+  getSharedFlowDispatchGovernor,
+  type FlowDispatchGovernor,
+  type FlowDispatchLease,
+} from '../flow/FlowDispatchGovernor'
+import { recordCanonicalFlowProjectBinding } from '../aiStudio/flowProjectBindingManager'
 
 export interface FlowExpansionBridge {
   dispatchSceneGeneration: (plan: FlowCreativeExpansionPlan) => Promise<{
@@ -54,15 +61,18 @@ export class CreativeMediaExpansionService {
   private readonly flowBridge?: FlowExpansionBridge
   private readonly comfyBridge?: ComfyExpansionBridge
   private readonly inspector?: MediaExpansionInspector
+  private readonly flowGovernor: FlowDispatchGovernor
 
   constructor(deps: {
     flowBridge?: FlowExpansionBridge
     comfyBridge?: ComfyExpansionBridge
     inspector?: MediaExpansionInspector
+    flowGovernor?: FlowDispatchGovernor
   } = {}) {
     this.flowBridge = deps.flowBridge
     this.comfyBridge = deps.comfyBridge
     this.inspector = deps.inspector
+    this.flowGovernor = deps.flowGovernor ?? getSharedFlowDispatchGovernor()
   }
 
   listComfyWorkflowCatalog(): ComfyCreativeWorkflowDefinition[] {
@@ -153,6 +163,30 @@ export class CreativeMediaExpansionService {
         return errJob
       }
 
+      // Adquire vaga justa na fila global do Google Flow (sem furar capacidade nem travar lotes ativos)
+      let lease: FlowDispatchLease | null = null
+      let succeeded = false
+      try {
+        lease = await this.flowGovernor.acquire({
+          runId: plan.runId,
+          kind: plan.selectedModality === 'text_to_image' ? 'image' : 'video',
+          priority: 'manual',
+          targetKey: `${plan.runId}:creative-expansion:${jobId}`,
+          projectLane: plan.boundRemoteFlowProjectId || undefined,
+          label: `Expansão criativa do Editor (${jobId})`,
+        })
+      } catch (leaseErr) {
+        const aborted = leaseErr instanceof FlowDispatchAbortedError
+        const errJob: CreativeMediaExpansionJobRecord = {
+          ...queued,
+          status: aborted ? 'blocked_policy' : 'failed',
+          policyBlockReasons: [leaseErr instanceof Error ? leaseErr.message : String(leaseErr)],
+          updatedAt: new Date().toISOString(),
+        }
+        this.jobs.set(jobId, errJob)
+        return errJob
+      }
+
       const running: CreativeMediaExpansionJobRecord = {
         ...queued,
         status: 'running',
@@ -161,12 +195,23 @@ export class CreativeMediaExpansionService {
       this.jobs.set(jobId, running)
 
       try {
+        lease.touch('generating_in_flow')
         const res = await this.flowBridge.dispatchSceneGeneration(plan)
+        if (plan.boundRemoteFlowProjectId?.trim()) {
+          recordCanonicalFlowProjectBinding({
+            runId: plan.runId,
+            projectId: plan.projectId,
+            flowProjectId: plan.boundRemoteFlowProjectId,
+            jobId: res.remoteJobId ?? jobId,
+            reason: 'editor_creative_expansion',
+          })
+        }
         let inspectionPassed: boolean | null = null
         if (res.outputMediaPath && this.inspector) {
           const insp = await this.inspector.inspectGeneratedMedia(res.outputMediaPath)
           inspectionPassed = insp.ok
         }
+        succeeded = inspectionPassed !== false
         const done: CreativeMediaExpansionJobRecord = {
           ...running,
           status: inspectionPassed === false ? 'failed' : 'completed_pending_inspection',
@@ -185,6 +230,8 @@ export class CreativeMediaExpansionService {
         }
         this.jobs.set(jobId, failed)
         return failed
+      } finally {
+        lease.release({ ok: succeeded })
       }
     })()
 

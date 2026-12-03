@@ -2630,13 +2630,15 @@ export class SceneFrameBatchService {
         })
         if (isVideo) {
           item.videoStatus = 'generating'
-          item.videoPipelineStage = 'generating_in_flow'
+          item.videoPipelineStage =
+            reconciled.outcome === 'still_running' ? 'generating_in_flow' : 'reconciling'
           item.videoProviderJobId = providerJobId
           item.lastVideoError = null
           item.lastVideoErrorCode = null
         } else {
           item.status = 'generating'
-          item.framePipelineStage = 'generating_in_flow'
+          item.framePipelineStage =
+            reconciled.outcome === 'still_running' ? 'generating_in_flow' : 'reconciling'
           item.providerJobId = providerJobId
           item.lastError = null
         }
@@ -3988,9 +3990,13 @@ export class SceneFrameBatchService {
               Math.max(watchdogPollIntervalMs, 1_000) * Math.min(6, wj.consecutivePollErrors),
             )
             wj.nextPollAtMs = checkedMs + backoffMs
+            if (item) {
+              if (wj.kind === 'frame_image') item.framePipelineStage = 'recovering_connection'
+              else item.videoPipelineStage = 'recovering_connection'
+            }
             wj.stageLabel = pollRes.rateLimited
               ? `Rate limit ao consultar ${wj.sceneId} (${wj.providerJobId}) — aguardando ${Math.round(backoffMs / 1000)}s`
-              : `Reconectando consulta remota de ${wj.sceneId} (${wj.providerJobId})`
+              : `Recuperando conexão com o Flow para ${wj.sceneId} (${wj.providerJobId})`
             return
           }
 
@@ -4401,6 +4407,14 @@ export class SceneFrameBatchService {
           const flowPilotDownloading =
             remoteJob.providerRawStatus === 'downloading' ||
             remoteJob.stageLabel === 'Baixando mídia do Flow'
+          // Renova o heartbeat do lease global apenas enquanto o provedor responde de forma saudável
+          wj.dispatchLease?.touch(
+            flowPilotDownloading
+              ? 'completed_in_flow'
+              : wj.status === 'queued'
+                ? 'accepted_by_flow'
+                : 'generating_in_flow',
+          )
           if (wj.kind === 'frame_image' && flowPilotDownloading && !wj.generationFinished) {
             wj.generationFinished = true
             wj.generationFinishedAtMs = checkedMs
@@ -4416,21 +4430,24 @@ export class SceneFrameBatchService {
             wakeCoordinator()
           }
           if (item) {
+            const truthfulStage = flowPilotDownloading
+              ? 'completed_in_flow'
+              : wj.status === 'queued'
+                ? 'accepted_by_flow'
+                : 'generating_in_flow'
             if (wj.kind === 'frame_image') {
-              item.framePipelineStage = flowPilotDownloading
-                ? 'completed_in_flow'
-                : 'generating_in_flow'
+              item.framePipelineStage = truthfulStage
             } else {
-              item.videoPipelineStage = flowPilotDownloading
-                ? 'completed_in_flow'
-                : 'generating_in_flow'
+              item.videoPipelineStage = truthfulStage
             }
           }
           wj.stageLabel =
-            remoteJob.stageLabel ||
-            (wj.kind === 'broll_video'
-              ? `Veo${wj.isLowerPriority ? ' Lower Priority' : ''} processando ${wj.sceneId} (${formatShortElapsed(elapsedMs / 1000)})`
-              : `Google Flow gerando frame ${wj.sceneId} (${formatShortElapsed(elapsedMs / 1000)})`)
+            wj.status === 'queued'
+              ? `Solicitação aceita pelo Flow — aguardando vaga na fila para ${wj.sceneId} (${wj.providerJobId})`
+              : remoteJob.stageLabel ||
+                (wj.kind === 'broll_video'
+                  ? `Veo${wj.isLowerPriority ? ' Lower Priority' : ''} processando ${wj.sceneId} (${formatShortElapsed(elapsedMs / 1000)})`
+                  : `Google Flow gerando frame ${wj.sceneId} (${formatShortElapsed(elapsedMs / 1000)})`)
           // Quando o FlowPilot já concluiu no Flow e está baixando localmente em loopback, encurta o poll para <=350ms.
           const effectivePollMs = flowPilotDownloading
             ? Math.min(watchdogPollIntervalMs, 350)
@@ -4609,7 +4626,7 @@ export class SceneFrameBatchService {
 
         item.attempts += 1
         item.status = 'generating'
-        item.framePipelineStage = 'generating_in_flow'
+        item.framePipelineStage = 'preparing_request'
         item.frameDownloadStatus = 'idle'
         item.lastError = null
         item.lastDecisionReason = 'submitted_to_flow'
@@ -4753,6 +4770,7 @@ export class SceneFrameBatchService {
         const ctx = submitRes.context
         item.currentJobId = ctx.jobId
         item.providerJobId = ctx.submittedJobId
+        item.framePipelineStage = 'accepted_by_flow'
         if (ctx.resolvedBoundFlowProjectId) {
           item.frameFlowProjectId = ctx.resolvedBoundFlowProjectId
         }
@@ -4773,7 +4791,7 @@ export class SceneFrameBatchService {
           lastCheckedAt: null,
           timeoutMs: ctx.timeoutMs,
           recoveredFromUncertain: false,
-          stageLabel: `Google Flow gerando frame ${item.sceneId} (${ctx.submittedJobId})`,
+          stageLabel: `Solicitação aceita pelo Flow — aguardando vaga na fila para ${item.sceneId} (${ctx.submittedJobId})`,
           nextPollAtMs: Date.now(),
           consecutivePollErrors: 0,
           frameContext: ctx,
@@ -5195,6 +5213,7 @@ export class SceneFrameBatchService {
         const ctx = submitRes.context
         item.currentVideoJobId = ctx.jobId
         item.videoProviderJobId = ctx.submittedJobId
+        item.videoPipelineStage = 'accepted_by_flow'
         if (ctx.flowProjectId) {
           item.videoFlowProjectId = ctx.flowProjectId
         }
@@ -5215,7 +5234,7 @@ export class SceneFrameBatchService {
           lastCheckedAt: null,
           timeoutMs: ctx.timeoutMs,
           recoveredFromUncertain: false,
-          stageLabel: `Veo${ctx.isLowerPriority ? ' Lower Priority' : ''} processando ${item.sceneId} (${ctx.submittedJobId})`,
+          stageLabel: `Solicitação Veo aceita — aguardando vaga na fila para ${item.sceneId} (${ctx.submittedJobId})`,
           nextPollAtMs: Date.now(),
           consecutivePollErrors: 0,
           videoContext: ctx,

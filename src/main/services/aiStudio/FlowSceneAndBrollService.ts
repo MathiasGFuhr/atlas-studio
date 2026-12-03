@@ -58,6 +58,7 @@ import {
   extractFlowProjectIdFromText,
   isFlowTimeoutOrPostSubmitUncertainError,
 } from './remoteFlowReconciliation'
+import { recordCanonicalFlowProjectBinding } from './flowProjectBindingManager'
 import {
   checkSceneGenerationReadiness,
   isReferenceApprovedForProduction,
@@ -2845,10 +2846,12 @@ export class FlowSceneAndBrollService {
 
       await jobManager.recordCheckpoint({
         jobId: asyncJob.jobId,
-        status: 'awaiting_provider',
-        progressPercent: 32,
-        stageLabel: `Submetendo frame ${input.sceneId} (${matchedModel.id} · ${flowRefs.length} ingrediente(s))`,
-        checkpoint: 'submit_image',
+        status: 'running',
+        progressPercent: 0,
+        stageLabel: boundFlowProjectId
+          ? `Enviando frame ${input.sceneId} ao Flow (${matchedModel.id} · ${flowRefs.length} ingrediente(s))`
+          : `Criando projeto no Flow e enviando frame ${input.sceneId}`,
+        checkpoint: boundFlowProjectId ? 'submitting_to_flow' : 'creating_flow_project',
       })
 
       logger.info('ai_studio.scene_frame.submitting_with_ingredients', {
@@ -2896,12 +2899,26 @@ export class FlowSceneAndBrollService {
         if (!resolvedBoundFlowProjectId && submitResult.resolvedFlowProjectId) {
           resolvedBoundFlowProjectId = submitResult.resolvedFlowProjectId
         }
+        if (resolvedBoundFlowProjectId) {
+          recordCanonicalFlowProjectBinding({
+            runId: input.runId,
+            projectId: input.projectId,
+            flowProjectId: resolvedBoundFlowProjectId,
+            flowProjectTitle: submitResult.resolvedFlowProjectTitle ?? desiredFlowProjectTitle ?? null,
+            accountId: observedAccountId,
+            jobId: submittedJobId,
+            reason: 'scene_frame_job_submitted',
+          })
+        }
         await jobManager.recordCheckpoint({
           jobId: asyncJob.jobId,
           status: 'awaiting_provider',
-          progressPercent: 45,
-          stageLabel: `Aguardando Flow (${submittedJobId} · ${flowRefs.length} ingrediente(s))`,
-          checkpoint: 'polling_provider',
+          progressPercent: 0,
+          stageLabel:
+            submitResult.status === 'running'
+              ? `Gerando frame ${input.sceneId} no Flow (${submittedJobId})`
+              : `Solicitação aceita pelo Flow — aguardando vaga na fila (${submittedJobId})`,
+          checkpoint: submitResult.status === 'running' ? 'provider_stage:running' : 'accepted_by_flow',
           providerJobId: submittedJobId,
         })
         await withSerializedDbMutation(
@@ -4854,12 +4871,26 @@ export class FlowSceneAndBrollService {
         if (!resolvedVideoFlowProjectId && submitResult.resolvedFlowProjectId) {
           resolvedVideoFlowProjectId = submitResult.resolvedFlowProjectId
         }
+        if (resolvedVideoFlowProjectId) {
+          recordCanonicalFlowProjectBinding({
+            runId: input.runId,
+            projectId: input.projectId,
+            flowProjectId: resolvedVideoFlowProjectId,
+            flowProjectTitle: submitResult.resolvedFlowProjectTitle ?? null,
+            accountId: observedAccountId,
+            jobId: submittedJobId,
+            reason: 'broll_video_job_submitted',
+          })
+        }
         await jobManager.recordCheckpoint({
           jobId: asyncJob.jobId,
           status: 'awaiting_provider',
-          progressPercent: 45,
-          stageLabel: `Aguardando Veo (${submittedJobId})`,
-          checkpoint: 'polling_video',
+          progressPercent: 0,
+          stageLabel:
+            submitResult.status === 'running'
+              ? `Gerando vídeo B-roll no Veo (${submittedJobId})`
+              : `Solicitação Veo aceita — aguardando vaga na fila (${submittedJobId})`,
+          checkpoint: submitResult.status === 'running' ? 'provider_stage:running' : 'accepted_by_flow',
           providerJobId: submittedJobId,
         })
         await withSerializedDbMutation(
