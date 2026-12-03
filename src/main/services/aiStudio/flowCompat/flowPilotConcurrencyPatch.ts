@@ -255,7 +255,7 @@ async function __atlasDirectDownloadImage(page, item, outDir, jobId, n) {
 }
 const __atlasLaneIdleMs = 3 * 60_000;
 const __atlasEvalTimeoutMs = Math.max(2_000, Number(process.env.ATLAS_FLOWPILOT_EVAL_TIMEOUT_MS ?? "45000") || 45_000);
-const __atlasModelsTimeoutMs = Math.max(3_000, Number(process.env.ATLAS_FLOWPILOT_MODELS_TIMEOUT_MS ?? "25000") || 25_000);
+const __atlasModelsTimeoutMs = Math.max(3_000, Number(process.env.ATLAS_FLOWPILOT_MODELS_TIMEOUT_MS ?? "60000") || 60_000);
 const __atlasAls = new __AtlasAls();
 const __atlasStats = {
     maxConcurrency: __atlasMax,

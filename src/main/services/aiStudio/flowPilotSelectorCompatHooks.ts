@@ -24,7 +24,7 @@ import { applyQueueConcurrencyPatch, applyRealDriverConcurrencyPatch } from './f
 export const FLOWPILOT_COMPAT_HEADER_NAME = 'x-atlas-flowpilot-compat'
 /** Última revisão conhecida do registro versionado; a revisão ATIVA vem de `ATLAS_FLOWPILOT_COMPAT_REVISION`. */
 export const FLOWPILOT_COMPAT_HEADER_VALUE: string = LATEST_FLOW_COMPAT_REVISION
-export const FLOWPILOT_COMPAT_HOOK_VERSION = '6.6.0'
+export const FLOWPILOT_COMPAT_HOOK_VERSION = '6.6.1'
 export const SUPPORTED_FLOWPILOT_VERSION_RE = /^0\.1\.\d+(?:-[0-9A-Za-z.-]+)?$/
 
 export const PATCHED_INGREDIENT_CHIP_NAME_RE =
@@ -483,6 +483,10 @@ const MODELS_RATIOS_AVAILABLE_PATCHED = `async function ratiosAvailable(page) {
         .first();
     if ((await ratioTrigger.isVisible().catch(() => false)) &&
         (await ratioTrigger.isEnabled().catch(() => false))) {
+        const cached = page.__atlasImageRatioMenuCache;
+        if (cached && Date.now() - cached.at < 30_000 && Array.isArray(cached.ratios) && cached.ratios.length > 0) {
+            return [...cached.ratios];
+        }
         await clickRobust(ratioTrigger);
         const items = page.locator("[role=menuitemradio], [role=menuitem]");
         await items.first().waitFor({ state: "visible", timeout: 4000 }).catch(() => undefined);
@@ -497,6 +501,9 @@ const MODELS_RATIOS_AVAILABLE_PATCHED = `async function ratiosAvailable(page) {
                 seen.add(m[1]);
                 found.push(m[1]);
             }
+        }
+        if (found.length > 0) {
+            page.__atlasImageRatioMenuCache = { at: Date.now(), ratios: [...found] };
         }
     }
     return found;
