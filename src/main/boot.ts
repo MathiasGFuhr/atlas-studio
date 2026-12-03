@@ -20,6 +20,7 @@ import { defaultAiStudioAsyncJobManager } from './services/aiStudio/AiStudioAsyn
 import { defaultComfyLipsyncService } from './services/aiStudio/ComfyLipsyncExecutionService'
 import { getLipSyncQcQueue } from './services/lipsyncQc'
 import { silentProcessManager } from './services/process/SilentProcessManager'
+import { defaultMultiProjectCreativeScheduler } from './services/creativeRuntime/MultiProjectCreativeScheduler'
 
 let mainWindow: BrowserWindow | null = null
 let codexService: CodexService | null = null
@@ -157,6 +158,11 @@ async function runBootAtlasApp(): Promise<BootAtlasResult> {
   void flowVideoQueueService.reconcileOnBoot().catch(() => undefined)
   flowVideoQueueService.autoStartFlowPilotOnBoot()
   void defaultAiStudioAsyncJobManager.recoverInterruptedJobsOnBoot().catch(() => undefined)
+  try {
+    defaultMultiProjectCreativeScheduler.recoverInterruptedOnBoot()
+  } catch {
+    /* recuperação opcional do Creative Runtime */
+  }
   // Pods temporários registrados e ainda abertos são órfãos de uma execução anterior deste perfil.
   void defaultComfyLipsyncService.recoverOrphanTemporaryPods('boot').catch(() => undefined)
   // Atlas LipSync QC: retoma avaliações locais pendentes (fila persistida; CPU, prioridade baixa).
