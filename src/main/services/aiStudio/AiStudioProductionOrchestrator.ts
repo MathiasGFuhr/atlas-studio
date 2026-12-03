@@ -114,7 +114,11 @@ import {
   type EditorTimeline,
 } from '../../../shared/editor/types'
 import { createEditorId, isPlaceholderClip, makeTrack, textAssetId, timelineDuration } from '../../../shared/editor/timelineOps'
-import { summarizeProgressiveTimeline } from '../../../shared/editor/progressiveEdit'
+import {
+  computeAiClipFingerprint,
+  summarizeProgressiveTimeline,
+  type EditorClipAiSlotMeta,
+} from '../../../shared/editor/progressiveEdit'
 import { exportEditorProject } from '../editor/editorExport'
 import { ProgressiveEditorAssemblyService } from './ProgressiveEditorAssemblyService'
 import { validateTimelineAgainstMaster } from '../../../shared/aiStudio/timelinePatchOps'
@@ -9164,22 +9168,49 @@ export class AiStudioProductionOrchestrator {
         if (lock) {
           preservedClips.add(lock.id)
           clips.push({ ...lock, trackId: targetTrackId, muted: true, volume: 0, locked: true })
-        } else clips.push({
-          id: createEditorId(),
-          trackId: targetTrackId,
-          assetId: edAsset.id,
-          role: 'media',
-          start: relStart,
-          inPoint,
-          outPoint: Number((inPoint + clipDuration).toFixed(3)),
-          sourceDuration: srcDur,
-          volume: 0,
-          muted: true,
-          locked: false,
-          fadeIn: isBrollOverlay ? 0.35 : 0,
-          fadeOut: isBrollOverlay ? 0.35 : 0,
-          ...baseClipFields,
-        })
+        } else {
+          const videoSceneKind: EditorClipAiSlotMeta['sceneKind'] =
+            isBrollOverlay ? 'broll' : s.requiresLipSync ? 'vocal' : 'instrumental'
+          const videoClip: EditorClip = {
+            id: createEditorId(),
+            trackId: targetTrackId,
+            assetId: edAsset.id,
+            role: 'media',
+            start: relStart,
+            inPoint,
+            outPoint: Number((inPoint + clipDuration).toFixed(3)),
+            sourceDuration: srcDur,
+            volume: 0,
+            muted: true,
+            locked: false,
+            fadeIn: isBrollOverlay ? 0.35 : 0,
+            fadeOut: isBrollOverlay ? 0.35 : 0,
+            ...baseClipFields,
+            aiSlot: {
+              runId: run.id,
+              sceneNumber: s.sceneNumber,
+              sceneId,
+              sceneKind: videoSceneKind,
+              slotStatus: chosenVideo.approvalStatus === 'approved' ? 'qc_approved' : 'provisional',
+              mediaOrigin:
+                videoSceneKind === 'broll'
+                  ? 'broll_narrative'
+                  : videoSceneKind === 'instrumental'
+                    ? 'instrumental_performance'
+                    : 'lipsync_vocal',
+              sceneAssetId: chosenVideo.id,
+              sceneAssetVersion: chosenVideo.version,
+              aiBaselineFingerprint: null,
+              plannedStartSec: relStart,
+              plannedEndSec: Number((relStart + clipDuration).toFixed(3)),
+              syncOffsetSec: inPoint,
+            },
+          }
+          if (videoClip.aiSlot) {
+            videoClip.aiSlot.aiBaselineFingerprint = computeAiClipFingerprint(videoClip)
+          }
+          clips.push(videoClip)
+        }
         realClipsCount += 1
         placementSummary.push({
           sceneId,
@@ -9207,7 +9238,9 @@ export class AiStudioProductionOrchestrator {
           hasAudio: false,
           origin: 'file',
         })
-        clips.push({
+        const frameSceneKind: EditorClipAiSlotMeta['sceneKind'] =
+          isBrollOverlay ? 'broll' : s.requiresLipSync ? 'vocal' : 'instrumental'
+        const frameClip: EditorClip = {
           id: createEditorId(),
           trackId: targetTrackId,
           assetId: edAsset.id,
@@ -9222,7 +9255,25 @@ export class AiStudioProductionOrchestrator {
           fadeIn: isBrollOverlay ? 0.35 : 0,
           fadeOut: isBrollOverlay ? 0.35 : 0,
           ...baseClipFields,
-        })
+          aiSlot: {
+            runId: run.id,
+            sceneNumber: s.sceneNumber,
+            sceneId,
+            sceneKind: frameSceneKind,
+            slotStatus: 'provisional',
+            mediaOrigin: 'frame_provisional',
+            sceneAssetId: frameImg.id,
+            sceneAssetVersion: frameImg.version,
+            aiBaselineFingerprint: null,
+            plannedStartSec: relStart,
+            plannedEndSec: Number((relStart + clipDuration).toFixed(3)),
+            syncOffsetSec: 0,
+          },
+        }
+        if (frameClip.aiSlot) {
+          frameClip.aiSlot.aiBaselineFingerprint = computeAiClipFingerprint(frameClip)
+        }
+        clips.push(frameClip)
         provisionalFrameCount += 1
         placementSummary.push({
           sceneId,

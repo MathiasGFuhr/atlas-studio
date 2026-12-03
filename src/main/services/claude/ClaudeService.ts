@@ -10,6 +10,7 @@ import {
   CLAUDE_MODALITY_COMPLIANCE_MATRIX,
   createEmptyClaudeStatus,
   normalizeClaudeIntegrationMode,
+  parseClaudeCliExecutionJson,
   sanitizeClaudeDiagnosticText,
   type ClaudeActiveModality,
   type ClaudeAuthorizationState,
@@ -42,6 +43,7 @@ import type { CliResult } from '../agents/AgentModelProvider'
 import { ClaudeSecretStore, defaultClaudeSecretStore } from './claudeSecretStore'
 
 const ANTHROPIC_MODELS_URL = 'https://api.anthropic.com/v1/models?limit=100'
+const ANTHROPIC_MESSAGES_URL = 'https://api.anthropic.com/v1/messages'
 const ANTHROPIC_API_VERSION = '2023-06-01'
 
 const CLI_PROBE_TIMEOUT_MS = 12_000
@@ -59,6 +61,23 @@ export interface ClaudeApiModelsResult {
   usageLimits: ClaudeUsageLimits
   error: string | null
   httpStatus?: number | null
+}
+
+export interface ClaudeAuthorizedPromptRequest {
+  prompt: string
+  /** Modelo ou alias oficial (`opus`, `sonnet`, `haiku` no CLI; ID canônico na API). */
+  model?: string | null
+  timeoutMs?: number
+  /** Confirmação explícita de que o usuário acionou esta execução diretamente. */
+  explicitUserAuthorization: true
+}
+
+export interface ClaudeAuthorizedPromptResult {
+  text: string
+  modality: 'claude_cli' | 'anthropic_api'
+  requestedModel: string | null
+  canonicalModel: string | null
+  costNote: string | null
 }
 
 export interface ClaudeServiceDeps {
@@ -1469,6 +1488,179 @@ export class ClaudeService {
       this.lastHelpFlags?.modelAliases ?? [],
       this.observedModelResolutions,
     )
+  }
+
+  /**
+   * Executa um prompt explicitamente autorizado pelo usuário (ex.: botão "Editar com IA" no Editor).
+   *
+   * Regras de conformidade:
+   * - Exige `explicitUserAuthorization: true` — nunca usado em probes rotineiros.
+   * - Respeita estritamente `configuredMode` (`claude_cli`, `anthropic_api`, `auto`).
+   * - Em modo `auto` ou `claude_cli`, NUNCA realiza fallback silencioso para API paga quando o CLI
+   *   está instalado mas desautenticado ou retorna erro.
+   * - No CLI, remove `ANTHROPIC_API_KEY` do ambiente para não sobrescrever a assinatura Claude Pro/Max.
+   * - Registra resolução oficial alias -> modelo canônico observada e classifica `total_cost_usd`
+   *   sem apresentá-lo como cobrança financeira direta em assinatura.
+   */
+  async runAuthorizedPrompt(
+    request: ClaudeAuthorizedPromptRequest,
+  ): Promise<ClaudeAuthorizedPromptResult> {
+    if (request.explicitUserAuthorization !== true) {
+      throw new Error('Execução do Claude bloqueada sem autorização explícita do usuário.')
+    }
+    const promptText = String(request.prompt ?? '').trim()
+    if (!promptText) {
+      throw new Error('Prompt vazio para o Claude.')
+    }
+
+    const currentStatus =
+      this.status.authState === 'initializing'
+        ? await this.healthCheck({ probeApiModels: false })
+        : this.status
+
+    if (!currentStatus.connected || currentStatus.activeModality === 'none') {
+      throw new Error(
+        currentStatus.diagnosticError ||
+          currentStatus.message ||
+          'Claude não está conectado ou autenticado. Verifique em Configurações.',
+      )
+    }
+
+    const settingsModel = (() => {
+      try {
+        return String(settingsRepository.get().defaultClaudeModel || '').trim() || null
+      } catch {
+        return null
+      }
+    })()
+    const requestedModel = (request.model?.trim() || settingsModel || 'sonnet').trim()
+    const timeoutMs = Math.max(15_000, Math.min(300_000, request.timeoutMs ?? 120_000))
+
+    if (currentStatus.activeModality === 'claude_cli') {
+      const binaryPath = currentStatus.cliPath || this.locateBinary()
+      if (!binaryPath) {
+        throw new Error('Executável do Claude Code CLI não encontrado nesta máquina.')
+      }
+
+      const args = ['-p', promptText, '--output-format', 'json']
+      if (requestedModel) {
+        args.push('--model', requestedModel)
+      }
+
+      const res = await this.execCli(binaryPath, args, timeoutMs, {
+        stripAnthropicApiKey: true,
+        cwd: resolveSafeProbeCwd(this.readCurrentEnv()),
+      })
+
+      if (res.timedOut) {
+        throw new Error(
+          `Tempo limite excedido (${Math.round(timeoutMs / 1000)}s) aguardando resposta do Claude Code CLI.`,
+        )
+      }
+
+      const parsed = parseClaudeCliExecutionJson(res.stdout, res.stderr, {
+        requestedModel,
+        subscriptionType: currentStatus.cliAuth.subscriptionType,
+        planTier: currentStatus.cliAuth.planTier,
+        authMethod: currentStatus.cliAuth.authMethod,
+      })
+
+      if (parsed.canonicalModel && requestedModel) {
+        this.recordObservedModelResolution(requestedModel, parsed)
+      }
+
+      if (!parsed.ok || !parsed.resultText) {
+        const rawErr =
+          parsed.parseError ||
+          parsed.resultText ||
+          res.errorMessage ||
+          res.stderr ||
+          `Claude Code CLI retornou código ${String(res.code)}.`
+        throw new Error(sanitizeClaudeDiagnosticText(rawErr, 280))
+      }
+
+      return {
+        text: parsed.resultText,
+        modality: 'claude_cli',
+        requestedModel,
+        canonicalModel: parsed.canonicalModel,
+        costNote: parsed.costReporting.displayNote,
+      }
+    }
+
+    // Modalidade B: Anthropic API oficial (somente quando activeModality === 'anthropic_api', sem fallback silencioso!)
+    const { apiKey } = this.secretStore.readApiKeyForMainProcess()
+    if (!apiKey) {
+      throw new Error('Anthropic API Key não encontrada no cofre local.')
+    }
+
+    const fetchImpl = this.deps.fetchImpl ?? fetch
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    try {
+      const apiModel =
+        requestedModel.startsWith('claude-')
+          ? requestedModel
+          : (this.cachedApiModels.find((m) => m.id.toLowerCase().includes(requestedModel.toLowerCase()))?.id ??
+            this.cachedApiModels[0]?.id ??
+            'claude-sonnet-4-5')
+
+      const response = await fetchImpl(ANTHROPIC_MESSAGES_URL, {
+        method: 'POST',
+        headers: {
+          'x-api-key': apiKey,
+          'anthropic-version': ANTHROPIC_API_VERSION,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: apiModel,
+          max_tokens: 4096,
+          messages: [{ role: 'user', content: promptText }],
+        }),
+        signal: controller.signal,
+      })
+
+      if (!response.ok) {
+        let bodyMsg = `HTTP ${response.status}`
+        try {
+          const errJson = (await response.json()) as { error?: { message?: string } }
+          if (errJson?.error?.message) bodyMsg = `${bodyMsg}: ${errJson.error.message}`
+        } catch {
+          /* ignore */
+        }
+        throw new Error(`Anthropic API recusou a execução (${sanitizeClaudeDiagnosticText(bodyMsg, 200)}).`)
+      }
+
+      const json = (await response.json()) as {
+        model?: string
+        content?: Array<{ type?: string; text?: string }>
+      }
+      const text = (json.content ?? [])
+        .filter((item) => item?.type === 'text' && typeof item.text === 'string')
+        .map((item) => item.text as string)
+        .join('\n')
+        .trim()
+      if (!text) {
+        throw new Error('Anthropic API retornou resposta sem conteúdo textual.')
+      }
+
+      return {
+        text,
+        modality: 'anthropic_api',
+        requestedModel: apiModel,
+        canonicalModel: typeof json.model === 'string' && json.model.trim() ? json.model.trim() : apiModel,
+        costNote: 'Execução via Anthropic API oficial com sua chave de API configurada.',
+      }
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        throw new Error(`Tempo limite excedido (${Math.round(timeoutMs / 1000)}s) na Anthropic API.`)
+      }
+      throw new Error(
+        sanitizeClaudeDiagnosticText(err instanceof Error ? err.message : String(err), 280),
+      )
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
   private clearLoginTimers(): void {

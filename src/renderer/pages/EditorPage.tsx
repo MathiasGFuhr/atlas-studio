@@ -8,9 +8,10 @@ import {
   useSyncExternalStore,
   type PointerEvent as ReactPointerEvent,
 } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
   ArrowLeft,
+  Bot,
   Camera,
   ChevronDown,
   ChevronLeft,
@@ -104,9 +105,17 @@ import {
 } from '@shared/editor/timelineOps'
 import { applyAutomaticCaptions, AUTO_CAPTION_TEMPLATE_ID, pickCaptionAssetId } from '@shared/editor/autoCaptions'
 import {
+  autoUpgradeImageClipsToVideos,
+  countUpgradeableImageClips,
+} from '@shared/editor/autoVideoUpgrade'
+import {
   mergeProgressiveTimelineUpdate,
   summarizeProgressiveTimeline,
 } from '@shared/editor/progressiveEdit'
+import {
+  normalizeEditingDirectorProvider,
+  type EditingDirectorProvider,
+} from '@shared/agents/claude'
 import { sceneNumberFromAsset, syncClipToMusicStart } from '@shared/editor/syncToMusic'
 import type { MusicCaptionLanguage } from '@shared/musicAnalysis'
 import { editorAnimationById, type EditorAnimationKind } from '@shared/editor/animationsCatalog'
@@ -288,7 +297,10 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
   const [exportOpen, setExportOpen] = useState(false)
   const [saveState, setSaveState] = useState<SaveState>('saved')
   const [assetToRemove, setAssetToRemove] = useState<EditorAsset | null>(null)
-  const [libraryTool, setLibraryTool] = useState<EditorLibraryTool>('media')
+  const [searchParams] = useSearchParams()
+  const [libraryTool, setLibraryTool] = useState<EditorLibraryTool>(() =>
+    searchParams.get('tool') === 'ai' ? 'ai' : 'media',
+  )
   const [auditionMotion, setAuditionMotion] = useState<AuditionMotionState | null>(null)
   const [watermarkConfigOpen, setWatermarkConfigOpen] = useState(false)
   const [selectedWatermarkId, setSelectedWatermarkId] = useState<string | null>(null)
@@ -301,6 +313,29 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
     Boolean(project.hasAiOriginalSnapshot),
   )
   const [restoringAiOriginal, setRestoringAiOriginal] = useState(false)
+  const [selectedAiProvider, setSelectedAiProvider] = useState<EditingDirectorProvider>(() =>
+    project.editingDirectorProvider
+      ? normalizeEditingDirectorProvider(project.editingDirectorProvider, 'claude')
+      : 'claude',
+  )
+
+  useEffect(() => {
+    if (project.editingDirectorProvider) {
+      setSelectedAiProvider(
+        normalizeEditingDirectorProvider(project.editingDirectorProvider, 'claude'),
+      )
+      return
+    }
+    void api.settings
+      .get()
+      .then((settings) => {
+        if (!mountedRef.current || !settings) return
+        setSelectedAiProvider(
+          normalizeEditingDirectorProvider(settings.defaultEditingDirectorProvider, 'claude'),
+        )
+      })
+      .catch(() => undefined)
+  }, [api, project.editingDirectorProvider])
 
   const handleRestoreAiOriginalInEditor = useCallback(async () => {
     if (restoringAiOriginal || typeof api.editor?.restoreAiOriginal !== 'function') return
@@ -353,6 +388,12 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
   }, [trackMenuOpen])
 
   const assetMap = useMemo(() => new Map(assets.map((asset) => [asset.id, asset])), [assets])
+  const assetsRef = useRef<EditorAsset[]>(assets)
+  assetsRef.current = assets
+  const upgradeableImagesCount = useMemo(
+    () => countUpgradeableImageClips(timeline, assets),
+    [assets, timeline],
+  )
   const clipIdSet = useMemo(() => new Set(timeline.clips.map((clip) => clip.id)), [timeline.clips])
   useEffect(() => {
     setSelectedIds((prev) => {
@@ -390,13 +431,32 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
     () =>
       api.editor.onAssetChanged((asset) => {
         if (asset.projectId !== project.id) return
-        setAssets((list) => {
-          const index = list.findIndex((item) => item.id === asset.id)
-          if (index < 0) return [...list, asset]
-          return list.map((item) => (item.id === asset.id ? asset : item))
-        })
+        const prevList = assetsRef.current
+        const index = prevList.findIndex((item) => item.id === asset.id)
+        const nextList =
+          index < 0
+            ? [...prevList, asset]
+            : prevList.map((item) => (item.id === asset.id ? asset : item))
+        assetsRef.current = nextList
+        setAssets(nextList)
+
+        if (asset.kind === 'video' && asset.available !== false && asset.duration > 0) {
+          const upgraded = autoUpgradeImageClipsToVideos(timelineRef.current, nextList, {
+            candidateVideos: [asset],
+          })
+          if (upgraded.upgradedCount > 0) {
+            commit(upgraded.timeline, `auto-upgrade:${asset.id}`)
+            const first = upgraded.upgraded[0]
+            push(
+              upgraded.upgradedCount === 1 && first
+                ? `"${first.previousAssetName}" substituída automaticamente por "${first.nextAssetName}".`
+                : `${upgraded.upgradedCount} imagem(ns) substituída(s) automaticamente pelo vídeo correspondente.`,
+              'success',
+            )
+          }
+        }
       }),
-    [api, project.id],
+    [api, commit, project.id, push],
   )
 
   // --- autosave ---
@@ -415,10 +475,14 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
             const hadLocalPendingEdits = Boolean(pendingRef.current)
             if (hadLocalPendingEdits) {
               // Preserva 100% das edições locais ainda no buffer de autosave mesclando apenas slots da IA
-              const merged = mergeProgressiveTimelineUpdate(
+              const localAssetKinds = new Map(fresh.assets.map((a) => [a.id, a.kind]))
+              const mergedRaw = mergeProgressiveTimelineUpdate(
                 timelineRef.current,
                 fresh.project.timeline,
+                { localAssetKinds },
               )
+              const mergedUpgraded = autoUpgradeImageClipsToVideos(mergedRaw, fresh.assets)
+              const merged = mergedUpgraded.timeline
               reset(merged)
               pendingRef.current = merged
               setSaveState('dirty')
@@ -498,13 +562,47 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
   useEffect(() => () => void flush(), [flush])
 
   // --- mídia ---
-  const mergeAssets = useCallback((incoming: EditorAsset[]) => {
-    setAssets((list) => {
-      const map = new Map(list.map((asset) => [asset.id, asset]))
-      for (const asset of incoming) map.set(asset.id, asset)
-      return [...map.values()]
-    })
+  const mergeAssets = useCallback((incoming: EditorAsset[]): EditorAsset[] => {
+    const map = new Map(assetsRef.current.map((asset) => [asset.id, asset]))
+    for (const asset of incoming) map.set(asset.id, asset)
+    const next = [...map.values()]
+    assetsRef.current = next
+    setAssets(next)
+    return next
   }, [])
+
+  const applyAutoVideoUpgradeForAssets = useCallback(
+    (allAssets: EditorAsset[], candidateVideos?: EditorAsset[]) => {
+      const upgraded = autoUpgradeImageClipsToVideos(timelineRef.current, allAssets, {
+        candidateVideos,
+      })
+      if (upgraded.upgradedCount <= 0) return 0
+      commit(upgraded.timeline, `auto-upgrade-frames:${Date.now()}`)
+      push(
+        upgraded.upgradedCount === 1
+          ? `1 imagem provisória substituída automaticamente por "${upgraded.upgraded[0]!.nextAssetName}".`
+          : `${upgraded.upgradedCount} imagens provisórias substituídas automaticamente pelos vídeos correspondentes.`,
+        'success',
+      )
+      return upgraded.upgradedCount
+    },
+    [commit, push],
+  )
+
+  const handleUpgradeFramesNow = useCallback(() => {
+    const count = applyAutoVideoUpgradeForAssets(assetsRef.current)
+    if (count === 0) {
+      push('Todas as imagens provisórias com vídeo correspondente já foram trocadas.', 'default')
+    }
+  }, [applyAutoVideoUpgradeForAssets, push])
+
+  const handleApplyAiTimeline = useCallback(
+    (nextTimeline: EditorTimeline, summary: string) => {
+      commit(nextTimeline, `ai-director:${Date.now()}`)
+      push(summary || 'Edição do Diretor IA aplicada na timeline (Ctrl+Z para desfazer).', 'success')
+    },
+    [commit, push],
+  )
 
   const reportErrors = useCallback(
     (errors: string[]) => {
@@ -554,7 +652,8 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
       setBusy(true)
       try {
         const result = await api.editor.addFiles(project.id, paths, origin)
-        mergeAssets(result.assets)
+        const nextAssets = mergeAssets(result.assets)
+        applyAutoVideoUpgradeForAssets(nextAssets, result.assets)
         reportErrors(result.errors)
         return result.assets
       } catch (error) {
@@ -564,21 +663,22 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
         setBusy(false)
       }
     },
-    [api, mergeAssets, project.id, pushError, reportErrors],
+    [api, applyAutoVideoUpgradeForAssets, mergeAssets, project.id, pushError, reportErrors],
   )
 
   const importDialog = useCallback(async () => {
     setBusy(true)
     try {
       const result = await api.editor.importFiles(project.id)
-      mergeAssets(result.assets)
+      const nextAssets = mergeAssets(result.assets)
+      applyAutoVideoUpgradeForAssets(nextAssets, result.assets)
       reportErrors(result.errors)
     } catch (error) {
       pushError(error, 'Falha ao importar mídia')
     } finally {
       setBusy(false)
     }
-  }, [api, mergeAssets, project.id, pushError, reportErrors])
+  }, [api, applyAutoVideoUpgradeForAssets, mergeAssets, project.id, pushError, reportErrors])
 
   const applyAssetAsWatermark = useCallback(
     (image: EditorAsset, targetId: string | null = null) => {
@@ -798,11 +898,36 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
 
       setBusy(true)
       try {
+        // 1. Primeiro substitui diretamente quaisquer imagens provisórias (Frame Real) na timeline
+        //    que já correspondam a estes vídeos pelo ID de cena (ex.: V10 Frame Real -> V10 Performance).
+        let current = timelineRef.current
+        const directUpgrade = autoUpgradeImageClipsToVideos(current, assetsRef.current, {
+          candidateVideos: videos,
+        })
+        let replacedImages = directUpgrade.upgradedCount
+        const upgradedClipIds = directUpgrade.upgraded.map((item) => item.clipId)
+        const upgradedVideoAssetIds = new Set(directUpgrade.upgraded.map((item) => item.nextAssetId))
+        if (replacedImages > 0) {
+          current = directUpgrade.timeline
+        }
+
+        const remainingVideos = videos.filter((asset) => !upgradedVideoAssetIds.has(asset.id))
+        if (remainingVideos.length === 0 && replacedImages > 0) {
+          commit(current, `sync-upgrade-images:${Date.now()}`)
+          if (upgradedClipIds.length > 0) setSelectedIds(upgradedClipIds)
+          push(
+            replacedImages === 1
+              ? '1 imagem provisória substituída pelo vídeo correspondente.'
+              : `${replacedImages} imagens provisórias substituídas pelos vídeos correspondentes.`,
+            'success',
+          )
+          return true
+        }
+
         const aligned = await api.editor.alignToMusic(
           project.id,
-          videos.map((asset) => asset.id),
+          (remainingVideos.length > 0 ? remainingVideos : videos).map((asset) => asset.id),
         )
-        let current = timelineRef.current
         const musicClip = current.clips.find((clip) => clip.assetId === aligned.musicAssetId)
         const musicOffset = musicClip ? Math.max(0, musicClip.start) : 0
 
@@ -810,7 +935,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
         let inserted = 0
         let lastStart = 0
         let lastScene: number | null = null
-        const newClipIds: string[] = []
+        const newClipIds: string[] = [...upgradedClipIds]
         const firstError = aligned.skipped[0]?.reason ?? null
 
         for (const placement of aligned.placements) {
@@ -829,17 +954,51 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
               moved += 1
             }
           } else {
-            const result = insertAssetClip(current, asset, { start, exactStart: true })
-            current = updateClip(result.timeline, result.clipId, { muted: true })
-            current = fitClipToMusicDuration(current, result.clipId, musicDuration)
-            newClipIds.push(result.clipId)
-            inserted += 1
+            // Se houver uma imagem provisória ocupando exatamente este slot temporal, substitui no lugar!
+            const overlappingImage = current.clips.find((clip) => {
+              if (clip.role !== 'media' || clip.locked || clip.aiSlot?.manuallyLockedVersion) return false
+              const tr = current.tracks.find((t) => t.id === clip.trackId)
+              if (!tr || tr.kind !== 'video' || tr.locked) return false
+              const clipAsset = assetMap.get(clip.assetId)
+              if (!clipAsset || clipAsset.kind !== 'image') return false
+              const overlap = Math.min(clipEnd(clip), start + musicDuration) - Math.max(clip.start, start)
+              const slotDur = Math.max(0.1, Math.min(clipEnd(clip) - clip.start, musicDuration))
+              return overlap / slotDur >= 0.65
+            })
+
+            if (overlappingImage) {
+              const targetDur = Math.min(asset.duration, Math.max(0.1, clipEnd(overlappingImage) - overlappingImage.start))
+              current = {
+                ...current,
+                clips: current.clips.map((c) =>
+                  c.id === overlappingImage.id
+                    ? {
+                        ...c,
+                        assetId: asset.id,
+                        sourceDuration: asset.duration,
+                        inPoint: 0,
+                        outPoint: Math.round(targetDur * 1000) / 1000,
+                        muted: true,
+                        volume: 0,
+                      }
+                    : c,
+                ),
+              }
+              newClipIds.push(overlappingImage.id)
+              replacedImages += 1
+            } else {
+              const result = insertAssetClip(current, asset, { start, exactStart: true })
+              current = updateClip(result.timeline, result.clipId, { muted: true })
+              current = fitClipToMusicDuration(current, result.clipId, musicDuration)
+              newClipIds.push(result.clipId)
+              inserted += 1
+            }
           }
           lastStart = start
           lastScene = placement.sceneNumber
         }
 
-        const total = moved + inserted
+        const total = moved + inserted + replacedImages
         const skipped = aligned.skipped.length
         if (total === 0) {
           push(
@@ -858,14 +1017,21 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
           )
           if (syncedIds.length > 0) setSelectedIds(syncedIds)
         }
-        store.seek(Math.max(0, lastStart))
-        if (total === 1) {
+        if (moved + inserted > 0) store.seek(Math.max(0, lastStart))
+        if (replacedImages > 0 && moved + inserted === 0) {
+          push(
+            replacedImages === 1
+              ? '1 imagem provisória substituída pelo vídeo correspondente.'
+              : `${replacedImages} imagens provisórias substituídas pelos vídeos correspondentes.`,
+            'success',
+          )
+        } else if (total === 1) {
           const label = lastScene != null ? `Trecho ${lastScene}` : 'Vídeo'
           push(`${label} alinhado em ${formatTimecode(lastStart, current.fps)}.`, 'success')
         } else if (skipped > 0) {
-          push(`${total} vídeos alinhados e cortados no trecho · ${skipped} ignorados.`, 'success')
+          push(`${total} vídeos alinhados/trocados na timeline · ${skipped} ignorados.`, 'success')
         } else {
-          push(`${total} vídeos alinhados e cortados no trecho da música.`, 'success')
+          push(`${total} vídeos alinhados e atualizados no trecho da música.`, 'success')
         }
         return true
       } catch (error) {
@@ -1893,6 +2059,44 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
 
           <span className="mx-1 h-[22px] w-px bg-border" />
 
+          {upgradeableImagesCount > 0 ? (
+            <button
+              type="button"
+              data-testid="editor-header-upgrade-frames"
+              title="Substituir imagens provisórias (Frame Real) pelos vídeos prontos na biblioteca"
+              onClick={handleUpgradeFramesNow}
+              className="hidden h-8 items-center gap-1.5 rounded-[4px] border border-emerald-500/40 bg-emerald-500/15 px-2.5 text-xs font-semibold text-emerald-200 transition-colors hover:bg-emerald-500/25 lg:inline-flex"
+            >
+              <Film className="h-3.5 w-3.5 text-emerald-300" />
+              Trocar {upgradeableImagesCount} img → vídeo
+            </button>
+          ) : null}
+
+          <button
+            type="button"
+            data-testid="editor-open-ai-director"
+            title="Editar timeline com IA (escolher Claude, Codex, Antigravity ou edição local)"
+            onClick={() => setLibraryTool((prev) => (prev === 'ai' ? 'media' : 'ai'))}
+            className={cn(
+              'inline-flex h-8 items-center gap-1.5 rounded-[4px] border px-2.5 text-xs font-semibold transition-colors',
+              libraryTool === 'ai'
+                ? 'border-accent bg-accent-subtle text-accent'
+                : 'border-accent/45 bg-accent-subtle/50 text-text hover:bg-accent-subtle',
+            )}
+          >
+            <Bot className="h-3.5 w-3.5 text-accent" />
+            <span>Editar com IA</span>
+            <span className="hidden rounded bg-black/25 px-1.5 py-0.5 text-[10px] font-medium text-accent xl:inline">
+              {selectedAiProvider === 'claude'
+                ? 'Claude'
+                : selectedAiProvider === 'codex'
+                  ? 'Codex'
+                  : selectedAiProvider === 'antigravity'
+                    ? 'Antigravity'
+                    : 'Local'}
+            </span>
+          </button>
+
           {hasAiOriginalSnapshot ? (
             <button
               type="button"
@@ -1967,6 +2171,22 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
             assets={assets}
             usedAssetIds={usedAssetIds}
             busy={busy}
+            projectId={project.id}
+            timeline={timeline}
+            upgradeableImagesCount={upgradeableImagesCount}
+            canUndo={canUndo}
+            selectedAiProvider={selectedAiProvider}
+            onSelectAiProvider={setSelectedAiProvider}
+            aiStudioRunId={project.aiStudioRunId ?? null}
+            initialAiAutonomyMode={project.editingDirectorAutonomyMode ?? null}
+            onUpgradeFramesNow={handleUpgradeFramesNow}
+            onApplyAiTimeline={handleApplyAiTimeline}
+            onUndoAiEdit={undo}
+            onOpenSettings={() => {
+              store.pause()
+              void flush().finally(() => navigate('/settings'))
+            }}
+            onAiToast={(message, tone) => push(message, tone ?? 'default')}
             onImportDialog={() => void importDialog()}
             onImportFiles={(files) => void importPaths(filesToPaths(files), 'file')}
             onImportLipsync={(paths, add) => void importLipsync(paths, add)}

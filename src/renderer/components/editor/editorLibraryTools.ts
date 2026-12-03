@@ -1,6 +1,7 @@
 import type { LucideIcon } from 'lucide-react'
 import {
   Blend,
+  Bot,
   Captions,
   Film,
   Mic2,
@@ -13,6 +14,7 @@ import {
 
 export type EditorLibraryTool =
   | 'media'
+  | 'ai'
   | 'audio'
   | 'text'
   | 'effects'
@@ -35,6 +37,13 @@ export const EDITOR_LIBRARY_TOOLS: Array<{
     panelTitle: 'Mídia',
     Icon: Film,
     hint: 'Vídeos e imagens do projeto',
+  },
+  {
+    id: 'ai',
+    label: 'Editar IA',
+    panelTitle: 'Editar com IA',
+    Icon: Bot,
+    hint: 'Editar com IA (escolher Claude, Codex, Antigravity ou Local)',
   },
   {
     id: 'audio',

@@ -48,8 +48,14 @@ import type { EditorAnimationKind } from '@shared/editor/animationsCatalog'
 import type { EditorEffectId } from '@shared/editor/effectsCatalog'
 import type { EditorTransitionId } from '@shared/editor/transitionsCatalog'
 import type { EditorLibraryTool } from './editorLibraryTools'
+import type {
+  EditingDirectorAutonomyMode,
+  EditingDirectorProvider,
+} from '@shared/agents/claude'
+import type { EditorTimeline } from '@shared/editor/types'
 import type { MusicCaptionLanguage } from '@shared/musicAnalysis'
 import { AnimationsLibraryPanel } from './AnimationsLibraryPanel'
+import { AiDirectorLibraryPanel } from './AiDirectorLibraryPanel'
 import { CaptionsLibraryPanel } from './CaptionsLibraryPanel'
 import { EffectsLibraryPanel } from './EffectsLibraryPanel'
 import { TextLibraryPanel, type MotionSelectionPayload } from './TextLibraryPanel'
@@ -379,6 +385,19 @@ export function MediaPanel({
   onPatchWatermark,
   onRemoveWatermark,
   onOpenWatermarkConfig,
+  projectId,
+  timeline,
+  upgradeableImagesCount = 0,
+  canUndo = false,
+  selectedAiProvider = 'claude',
+  onSelectAiProvider,
+  aiStudioRunId = null,
+  initialAiAutonomyMode = null,
+  onUpgradeFramesNow,
+  onApplyAiTimeline,
+  onUndoAiEdit,
+  onOpenSettings,
+  onAiToast,
 }: {
   tool: EditorLibraryTool
   assets: EditorAsset[]
@@ -429,6 +448,19 @@ export function MediaPanel({
   ) => void
   onRemoveWatermark?: (watermarkId: string) => void
   onOpenWatermarkConfig?: () => void
+  projectId?: string
+  timeline?: EditorTimeline
+  upgradeableImagesCount?: number
+  canUndo?: boolean
+  selectedAiProvider?: EditingDirectorProvider
+  onSelectAiProvider?: (provider: EditingDirectorProvider) => void
+  aiStudioRunId?: string | null
+  initialAiAutonomyMode?: EditingDirectorAutonomyMode | null
+  onUpgradeFramesNow?: () => void
+  onApplyAiTimeline?: (timeline: EditorTimeline, summary: string) => void
+  onUndoAiEdit?: () => void
+  onOpenSettings?: () => void
+  onAiToast?: (message: string, tone?: 'default' | 'success' | 'error') => void
 }) {
   const api = getAtlasApi()
   const [dragOver, setDragOver] = useState(false)
@@ -582,6 +614,27 @@ export function MediaPanel({
     if (event.key === 'Escape') {
       clearSelection()
     }
+  }
+
+  if (tool === 'ai' && projectId && timeline) {
+    return (
+      <AiDirectorLibraryPanel
+        projectId={projectId}
+        timeline={timeline}
+        upgradeableImagesCount={upgradeableImagesCount}
+        busy={busy}
+        canUndo={canUndo}
+        selectedProvider={selectedAiProvider}
+        aiStudioRunId={aiStudioRunId}
+        initialAutonomyMode={initialAiAutonomyMode}
+        onProviderChange={(provider) => onSelectAiProvider?.(provider)}
+        onUpgradeFramesNow={() => onUpgradeFramesNow?.()}
+        onApplyTimeline={(nextTimeline, summary) => onApplyAiTimeline?.(nextTimeline, summary)}
+        onUndo={() => onUndoAiEdit?.()}
+        onOpenSettings={() => onOpenSettings?.()}
+        onToast={(message, tone) => onAiToast?.(message, tone)}
+      />
+    )
   }
 
   if (tool === 'effects') {

@@ -279,6 +279,12 @@ export type EditorProject = {
   hasAiOriginalSnapshot?: boolean
   /** ISO timestamp da montagem original da IA. */
   aiOriginalAssembledAt?: string | null
+  /** ID da execução AI Studio vinculada a este projeto do Editor (calculado na leitura). */
+  aiStudioRunId?: string | null
+  /** Diretor de edição configurado na produção AI Studio vinculada (calculado na leitura). */
+  editingDirectorProvider?: import('../agents/claude').EditingDirectorProvider | null
+  /** Nível de autonomia criativa configurado na produção AI Studio vinculada (calculado na leitura). */
+  editingDirectorAutonomyMode?: import('../agents/claude').EditingDirectorAutonomyMode | null
   createdAt: string
   updatedAt: string
 }

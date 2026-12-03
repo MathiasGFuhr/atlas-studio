@@ -1,4 +1,5 @@
 import path from 'node:path'
+import { autoUpgradeImageClipsToVideos } from '../../../shared/editor/autoVideoUpgrade'
 import { cutForScene, cutStartForScene, sceneNumberFromAsset } from '../../../shared/editor/syncToMusic'
 import {
   clipEnd,
@@ -323,7 +324,7 @@ async function runIngestComfyVideoToEditor(input: {
     videoDuration: asset.duration,
   })
 
-  // Ajusta o ponto pelo �udio real do trecho (o mesmo do v�deo), se o N.mp3 estiver ao lado.
+  // Ajusta o ponto pelo áudio real do trecho (o mesmo do vídeo), se o N.mp3 estiver ao lado.
   if (track && placement.source !== 'append') {
     const musicAsset = { sourcePath: track.originalPath }
     const musicProject = projectRepository.get(musicProjectId)
@@ -352,12 +353,25 @@ async function runIngestComfyVideoToEditor(input: {
   }
   const existingClip = timeline.clips.find((clip) => clip.assetId === asset.id)
   let clipId = existingClip?.id ?? null
+  let upgradedFromImage = false
   if (clipId) {
     timeline = placeClipAt(timeline, clipId, placement.start)
   } else {
-    const inserted = insertAssetClip(timeline, asset, { start: placement.start, exactStart: true })
-    timeline = inserted.timeline
-    clipId = inserted.clipId
+    // Se já existir um clipe de imagem provisória (Frame Real) para esta cena na timeline,
+    // substitui a imagem pelo vídeo real preservando posição, cortes, efeitos e transições!
+    const allAssets = editorRepository.listAssets(project.id)
+    const upgraded = autoUpgradeImageClipsToVideos(timeline, allAssets, {
+      candidateVideos: [asset],
+    })
+    if (upgraded.upgradedCount > 0 && upgraded.upgraded[0]) {
+      timeline = upgraded.timeline
+      clipId = upgraded.upgraded[0].clipId
+      upgradedFromImage = true
+    } else {
+      const inserted = insertAssetClip(timeline, asset, { start: placement.start, exactStart: true })
+      timeline = inserted.timeline
+      clipId = inserted.clipId
+    }
   }
 
   // Evita empilhar clipes de áudio do vídeo lipsync por cima da música: silencia áudio do clipe de vídeo.
@@ -369,8 +383,8 @@ async function runIngestComfyVideoToEditor(input: {
     }
   }
 
-  // Corta o excedente do vídeo para ficar só o trecho da música.
-  if (clipId) timeline = fitClipToMusicDuration(timeline, clipId, placement.duration)
+  // Corta o excedente do vídeo para ficar só o trecho da música (quando inserido novo ou sem duração manual).
+  if (clipId && !upgradedFromImage) timeline = fitClipToMusicDuration(timeline, clipId, placement.duration)
 
   const updated = editorRepository.updateProject(project.id, { timeline })
   if (!updated || !clipId) return null
