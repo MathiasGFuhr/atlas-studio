@@ -24,7 +24,7 @@ import { applyQueueConcurrencyPatch, applyRealDriverConcurrencyPatch } from './f
 export const FLOWPILOT_COMPAT_HEADER_NAME = 'x-atlas-flowpilot-compat'
 /** Última revisão conhecida do registro versionado; a revisão ATIVA vem de `ATLAS_FLOWPILOT_COMPAT_REVISION`. */
 export const FLOWPILOT_COMPAT_HEADER_VALUE: string = LATEST_FLOW_COMPAT_REVISION
-export const FLOWPILOT_COMPAT_HOOK_VERSION = '6.5.0'
+export const FLOWPILOT_COMPAT_HOOK_VERSION = '6.6.0'
 export const SUPPORTED_FLOWPILOT_VERSION_RE = /^0\.1\.\d+(?:-[0-9A-Za-z.-]+)?$/
 
 export const PATCHED_INGREDIENT_CHIP_NAME_RE =
@@ -244,9 +244,13 @@ const RESILIENT_SELECTOR_REPLACEMENTS: ReadonlyArray<readonly [string, string]> 
             .locator(\`button:not([aria-label="\${SETTINGS_TRIGGER_LABEL}"])\`)
             .filter({ hasText: /arrow_drop_down/ }),`,
     `locate: (page) => page
-            .locator(\`button:not([aria-label="\${SETTINGS_TRIGGER_LABEL}"]):not([aria-label*="Agent" i])\`)
-            .filter({ hasText: /arrow_drop_down|keyboard_arrow_down|expand_more/ })
-            .or(page.locator('[data-radix-popper-content-wrapper] [role="combobox"], [role="dialog"] [role="combobox"]')),`,
+            .locator('button[aria-label="Select model family"], flow-prompt-box-settings button[aria-label*="model" i]')
+            .or(
+              page
+                .locator(\`button:not([aria-label="\${SETTINGS_TRIGGER_LABEL}"]):not([aria-label*="Agent" i]):not([aria-label*="Aspect ratio" i]):not(.aspect-ratio-menu-trigger)\`)
+                .filter({ hasText: /arrow_drop_down|keyboard_arrow_down|expand_more/ })
+                .filter({ hasNotText: /^\\s*\\d+:\\d+\\s*(?:arrow_drop_down|keyboard_arrow_down|expand_more)?/i })
+            ),`,
   ],
   [
     `locate: (page) => page.locator("[role=menuitem]"),`,
@@ -372,6 +376,131 @@ const SELFTEST_CREDIT_LINE_PATCHED = `    await check(checks, "credit-line", asy
         }
         throw new Error(\`Unreadable credit line: \${text}\`);
     });`
+
+const SELFTEST_MODEL_MENU_SNIPPET = `    await check(checks, "model-menu", async () => {
+        await openModelMenu(page);
+        const models = await readModelMenu(page);
+        if (models.length === 0)
+            throw new Error(\`Not found: \${selectors.modelMenuItems.describe}\`);
+        return models.map((m) => m.name).join(", ");
+    });`
+
+const SELFTEST_MODEL_MENU_PATCHED = `    await check(checks, "model-menu", async () => {
+        await openModelMenu(page);
+        const models = await readModelMenu(page);
+        if (models.length === 0)
+            throw new Error(\`Not found: \${selectors.modelMenuItems.describe}\`);
+        if (models.every((m) => /^\\d+:\\d+\\b/.test(m.name)))
+            throw new Error(\`Model menu opened aspect-ratio list instead of models: \${models.map((m) => m.name).join(", ")}\`);
+        return models.map((m) => m.name).join(", ");
+    });`
+
+const SETTINGS_APPLY_RATIO_SNIPPET = `    if (request.ratio) {
+        const ratios = Object.keys(RATIO_ICON);
+        const offered = async () => {
+            const found = [];
+            for (const r of ratios)
+                if (await usable(ratioChip(page, r)))
+                    found.push(r);
+            return found;
+        };
+        await pick(page, "ratio", request.ratio, ratioChip(page, request.ratio), offered);
+    }`
+
+const SETTINGS_APPLY_RATIO_PATCHED = `    if (request.ratio) {
+        const ratios = Object.keys(RATIO_ICON);
+        const chipTarget = ratioChip(page, request.ratio);
+        if (await usable(chipTarget)) {
+            const offered = async () => {
+                const found = [];
+                for (const r of ratios)
+                    if (await usable(ratioChip(page, r)))
+                        found.push(r);
+                return found;
+            };
+            await pick(page, "ratio", request.ratio, chipTarget, offered);
+        } else {
+            const ratioTrigger = page
+                .locator('flow-aspect-ratio-menu button, button.aspect-ratio-menu-trigger, flow-prompt-box-settings button[aria-label*="Aspect ratio" i]')
+                .first();
+            if (await usable(ratioTrigger)) {
+                const escaped = request.ratio.replace(/[.*+?^\${}()|[\\]\\\\]/g, "\\\\$&");
+                const currentAria = (await ratioTrigger.getAttribute("aria-label").catch(() => "")) ?? "";
+                const currentText = (await ratioTrigger.textContent().catch(() => "")) ?? "";
+                const alreadySelected = new RegExp(\`(?:^|\\\\D)\${escaped}(?:\\\\D|$)\`).test(\`\${currentAria} \${currentText}\`);
+                if (!alreadySelected) {
+                    await clickRobust(ratioTrigger);
+                    const ratioItems = page.locator("[role=menuitemradio], [role=menuitem]");
+                    await ratioItems.first().waitFor({ state: "visible", timeout: 5000 }).catch(() => undefined);
+                    const targetOption = ratioItems.filter({ hasText: new RegExp(\`^\\\\s*\${escaped}\\\\b\`) }).first();
+                    if (!(await usable(targetOption))) {
+                        const texts = await ratioItems.allTextContents().catch(() => []);
+                        const offeredMenu = [...new Set(texts.map((s) => /^\\s*(\\d+:\\d+)\\b/.exec(s.trim())?.[1] || s.trim()).filter(Boolean))];
+                        await dismissOverlays(page).catch(() => undefined);
+                        throw optionNotAvailable("ratio", request.ratio, offeredMenu);
+                    }
+                    await clickRobust(targetOption);
+                    await page.waitForTimeout(400);
+                    await openSettings(page);
+                }
+            } else {
+                const offered = async () => {
+                    const found = [];
+                    for (const r of ratios)
+                        if (await usable(ratioChip(page, r)))
+                            found.push(r);
+                    return found;
+                };
+                await pick(page, "ratio", request.ratio, chipTarget, offered);
+            }
+        }
+    }`
+
+const MODELS_RATIOS_AVAILABLE_SNIPPET = `async function ratiosAvailable(page) {
+    const found = [];
+    for (const ratio of Object.keys(RATIO_ICON)) {
+        const chip = ratioChip(page, ratio).first();
+        if ((await chip.isVisible().catch(() => false)) &&
+            (await chip.isEnabled().catch(() => false))) {
+            found.push(ratio);
+        }
+    }
+    return found;
+}`
+
+const MODELS_RATIOS_AVAILABLE_PATCHED = `async function ratiosAvailable(page) {
+    const found = [];
+    for (const ratio of Object.keys(RATIO_ICON)) {
+        const chip = ratioChip(page, ratio).first();
+        if ((await chip.isVisible().catch(() => false)) &&
+            (await chip.isEnabled().catch(() => false))) {
+            found.push(ratio);
+        }
+    }
+    if (found.length > 0) return found;
+    const ratioTrigger = page
+        .locator('flow-aspect-ratio-menu button, button.aspect-ratio-menu-trigger, flow-prompt-box-settings button[aria-label*="Aspect ratio" i]')
+        .first();
+    if ((await ratioTrigger.isVisible().catch(() => false)) &&
+        (await ratioTrigger.isEnabled().catch(() => false))) {
+        await clickRobust(ratioTrigger);
+        const items = page.locator("[role=menuitemradio], [role=menuitem]");
+        await items.first().waitFor({ state: "visible", timeout: 4000 }).catch(() => undefined);
+        const texts = await items.allTextContents().catch(() => []);
+        await page.keyboard.press("Escape").catch(() => undefined);
+        await page.waitForTimeout(250);
+        await openSettings(page).catch(() => undefined);
+        const seen = new Set();
+        for (const raw of texts) {
+            const m = /^\\s*(\\d+:\\d+)\\b/.exec(raw.trim());
+            if (m && m[1] in RATIO_ICON && !seen.has(m[1])) {
+                seen.add(m[1]);
+                found.push(m[1]);
+            }
+        }
+    }
+    return found;
+}`
 
 const REAL_DRIVER_LIST_MEDIA_SNIPPET = `    listMedia(project) {
         return this.asJob(async () => {
@@ -827,8 +956,16 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
       // Seletores resilientes multi-fallback (ativos na revisão selector-v6+)
       for (const [target, replacement] of RESILIENT_SELECTOR_REPLACEMENTS) {
         if (next.includes(target)) {
-          next = next.replace(target, replacement)
+          next = next.replace(target, () => replacement)
         }
+      }
+      if (ruleEnabled('selectors.modelDropdownNoAspectRatioCollision') && next.includes('modelDropdown:')) {
+        const matchedModelDropdown = next.includes('button[aria-label="Select model family"]')
+        recordRuleOutcome(
+          'selectors.js',
+          'selectors.modelDropdownNoAspectRatioCollision',
+          matchedModelDropdown,
+        )
       }
     }
     return next === normalizedLf && !hasLegacyIngredientRe ? source : next
@@ -857,6 +994,9 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
     if (next.includes(SELFTEST_CREDIT_LINE_SNIPPET)) {
       next = next.replace(SELFTEST_CREDIT_LINE_SNIPPET, SELFTEST_CREDIT_LINE_PATCHED)
     }
+    if (next.includes(SELFTEST_MODEL_MENU_SNIPPET)) {
+      next = next.replace(SELFTEST_MODEL_MENU_SNIPPET, () => SELFTEST_MODEL_MENU_PATCHED)
+    }
     return next === normalizedLf ? source : next
   }
 
@@ -875,11 +1015,33 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
   }
 
   if (normalizedUrl.endsWith('/dist/flow/settings-apply.js')) {
-    if (!ruleEnabled('settingsApply.ensureClassicComposerFailClosed')) return source
-    const hasEnsure = normalizedLf.includes(ENSURE_CLASSIC_SNIPPET)
-    recordRuleOutcome('settings-apply.js', 'settingsApply.ensureClassicComposerFailClosed', hasEnsure)
-    if (!hasEnsure) return source
-    return normalizedLf.replace(ENSURE_CLASSIC_SNIPPET, ENSURE_CLASSIC_PATCHED)
+    let next = normalizedLf
+    if (ruleEnabled('settingsApply.ensureClassicComposerFailClosed')) {
+      const hasEnsure = next.includes(ENSURE_CLASSIC_SNIPPET)
+      recordRuleOutcome('settings-apply.js', 'settingsApply.ensureClassicComposerFailClosed', hasEnsure)
+      if (hasEnsure) {
+        next = next.replace(ENSURE_CLASSIC_SNIPPET, ENSURE_CLASSIC_PATCHED)
+      }
+    }
+    if (
+      ruleEnabled('settingsApply.aspectRatioMenuDropdown') &&
+      next.includes('export async function applySettings')
+    ) {
+      const hasRatioBlock = next.includes(SETTINGS_APPLY_RATIO_SNIPPET)
+      recordRuleOutcome('settings-apply.js', 'settingsApply.aspectRatioMenuDropdown', hasRatioBlock)
+      if (hasRatioBlock) {
+        next = next.replace(SETTINGS_APPLY_RATIO_SNIPPET, () => SETTINGS_APPLY_RATIO_PATCHED)
+      }
+    }
+    return next === normalizedLf ? source : next
+  }
+
+  if (normalizedUrl.endsWith('/dist/flow/models.js')) {
+    if (!ruleEnabled('models.aspectRatioMenuDiscovery')) return source
+    const hasRatiosAvailable = normalizedLf.includes(MODELS_RATIOS_AVAILABLE_SNIPPET)
+    recordRuleOutcome('models.js', 'models.aspectRatioMenuDiscovery', hasRatiosAvailable)
+    if (!hasRatiosAvailable) return source
+    return normalizedLf.replace(MODELS_RATIOS_AVAILABLE_SNIPPET, () => MODELS_RATIOS_AVAILABLE_PATCHED)
   }
 
   if (normalizedUrl.endsWith('/dist/flow/real-driver.js')) {
@@ -1140,6 +1302,7 @@ export async function load(
     !normalizedUrl.endsWith('/dist/flow/overlays.js') &&
     !normalizedUrl.endsWith('/dist/flow/cleanup.js') &&
     !normalizedUrl.endsWith('/dist/flow/settings-apply.js') &&
+    !normalizedUrl.endsWith('/dist/flow/models.js') &&
     !normalizedUrl.endsWith('/dist/flow/real-driver.js') &&
     !normalizedUrl.endsWith('/dist/flow/results.js') &&
     !normalizedUrl.endsWith('/dist/flow/download.js') &&

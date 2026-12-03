@@ -37,6 +37,7 @@ export interface FlowCompatRuleDefinition {
     | 'cleanup.js'
     | 'http.js'
     | 'settings-apply.js'
+    | 'models.js'
     | 'real-driver.js'
     | 'queue.js'
   introducedIn: FlowCompatRevision
@@ -166,6 +167,36 @@ export const FLOW_COMPAT_RULES: readonly FlowCompatRuleDefinition[] = [
     description:
       'Agendador do FlowPilot inicia jobs de projetos diferentes em paralelo (mesmo projeto em série; sem projeto/novo projeto exclusivos), limitado ao máximo efetivo do driver.',
     evidence: 'Mesma linha de base: 71 FLOW_SESSION_BUSY e 37 min somados de espera na fila interna do FlowPilot.',
+  },
+  {
+    ruleId: 'selectors.modelDropdownNoAspectRatioCollision',
+    module: 'selectors.js',
+    introducedIn: 'selector-v6',
+    capability: 'model_selection',
+    description:
+      'No modo Imagem, o Google Flow adicionou um dropdown de proporção (flow-aspect-ratio-menu / "Aspect ratio: 16:9") acima do dropdown de modelo ("Select model family"), ambos com arrow_drop_down. Prioriza o seletor semântico do modelo e exclui explicitamente o botão de proporção.',
+    evidence:
+      'Diagnóstico ao vivo de 03/12/2026: GET /models retornou as 14 proporções ("8:1 Wide banner" .. "1:1 Profile") no lugar de Nano Banana Pro / 2 Lite / 2.1.',
+  },
+  {
+    ruleId: 'settingsApply.aspectRatioMenuDropdown',
+    module: 'settings-apply.js',
+    introducedIn: 'selector-v6',
+    capability: 'output_format',
+    description:
+      'Seleciona a proporção da imagem pelo novo dropdown flow-aspect-ratio-menu ("16:9 Widescreen", "9:16 Stories", etc.) no modo Imagem quando os chips crop_* clássicos não estão presentes, mantendo compatibilidade total com os chips no modo Vídeo.',
+    evidence:
+      'Diagnóstico ao vivo de 03/12/2026: no modo Imagem os chips ratioChip (crop_16_9) foram substituídos por flow-aspect-ratio-menu.',
+  },
+  {
+    ruleId: 'models.aspectRatioMenuDiscovery',
+    module: 'models.js',
+    introducedIn: 'selector-v6',
+    capability: 'output_format',
+    description:
+      'Descobre as proporções disponíveis via flow-aspect-ratio-menu em discoverModels no modo Imagem quando os chips crop_* clássicos estão ausentes.',
+    evidence:
+      'Diagnóstico ao vivo de 03/12/2026: GET /models retornava ratios: [] no modo Imagem após migração para flow-aspect-ratio-menu.',
   },
 ]
 

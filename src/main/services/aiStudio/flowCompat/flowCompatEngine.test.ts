@@ -79,10 +79,14 @@ describe('Atlas Flow Compatibility Engine', () => {
 
   it('registro versionado é cumulativo e a revisão ativa vem do ambiente (rollback sem recompilar)', () => {
     expect(rulesForRevision('selector-v5')).toHaveLength(9)
-    expect(rulesForRevision('selector-v6')).toHaveLength(14)
+    expect(rulesForRevision('selector-v6')).toHaveLength(17)
     expect(rulesForRevision('selector-v6').map((r) => r.ruleId)).toContain('selectors.agentToggleFlowAgentLabel')
     expect(rulesForRevision('selector-v6').map((r) => r.ruleId)).toContain('realDriver.stabilizeGridAfterReferenceUpload')
+    expect(rulesForRevision('selector-v6').map((r) => r.ruleId)).toContain('selectors.modelDropdownNoAspectRatioCollision')
+    expect(rulesForRevision('selector-v6').map((r) => r.ruleId)).toContain('settingsApply.aspectRatioMenuDropdown')
+    expect(rulesForRevision('selector-v6').map((r) => r.ruleId)).toContain('models.aspectRatioMenuDiscovery')
     expect(rulesForRevision('selector-v5').map((r) => r.ruleId)).not.toContain('selectors.agentToggleFlowAgentLabel')
+    expect(rulesForRevision('selector-v5').map((r) => r.ruleId)).not.toContain('selectors.modelDropdownNoAspectRatioCollision')
     expect(resolveActiveFlowCompatRevision({})).toBe(LATEST_FLOW_COMPAT_REVISION)
     expect(resolveActiveFlowCompatRevision({ [FLOW_COMPAT_REVISION_ENV]: 'selector-v5' })).toBe('selector-v5')
     expect(resolveActiveFlowCompatRevision({ [FLOW_COMPAT_REVISION_ENV]: 'selector-v99' })).toBe(LATEST_FLOW_COMPAT_REVISION)
@@ -97,13 +101,74 @@ describe('Atlas Flow Compatibility Engine', () => {
     expect(transformFlowPilotModuleSource('file:///FP/dist/flow/selectors.js', sample)).toContain('flow-agent-mode-switch')
 
     // Patch attachedReferences no FlowPilot v0.1.5 para reconhecer /asb/ + img.chip-image + alt="Ingredient image"
-    const v015Selectors = `    attachedReferences: {
+    const v015Selectors = `    agentToggle: {
+        locate: (page) => page.locator("flow-prompt-box").getByRole("button", { name: "Agent", exact: true }),
+    },
+    modelDropdown: {
+        describe: "Model dropdown button (arrow_drop_down), not the settings trigger",
+        locate: (page) => page
+            .locator(\`button:not([aria-label="\${SETTINGS_TRIGGER_LABEL}"])\`)
+            .filter({ hasText: /arrow_drop_down/ }),
+    },
+    attachedReferences: {
         locate: (page) => page.locator('flow-prompt-box img[src*="flow-content.google/image/"], flow-prompt-box img[alt="Character ingredient image"]'),
     },`
     const patchedSelectors = transformFlowPilotModuleSource('file:///FP/dist/flow/selectors.js', v015Selectors)
     expect(patchedSelectors).toContain('flow-prompt-box img[src*="/asb/"]')
     expect(patchedSelectors).toContain('flow-prompt-box img.chip-image')
     expect(patchedSelectors).toContain('flow-prompt-box img[alt="Ingredient image"]')
+    expect(patchedSelectors).toContain('button[aria-label="Select model family"]')
+    expect(patchedSelectors).toContain(':not([aria-label*="Aspect ratio" i]):not(.aspect-ratio-menu-trigger)')
+
+    // Patch settings-apply.js para selecionar proporção via flow-aspect-ratio-menu no modo Imagem
+    const v015SettingsApply = `export async function applySettings(page, request, options = {}) {
+    if (request.ratio) {
+        const ratios = Object.keys(RATIO_ICON);
+        const offered = async () => {
+            const found = [];
+            for (const r of ratios)
+                if (await usable(ratioChip(page, r)))
+                    found.push(r);
+            return found;
+        };
+        await pick(page, "ratio", request.ratio, ratioChip(page, request.ratio), offered);
+    }
+}`
+    const patchedApply = transformFlowPilotModuleSource('file:///FP/dist/flow/settings-apply.js', v015SettingsApply)
+    expect(patchedApply).toContain('flow-aspect-ratio-menu button')
+    expect(patchedApply).toContain('menuitemradio')
+    expect(patchedApply).toContain('alreadySelected')
+    // Garante que "$&" não foi corrompido por String.prototype.replace e que o JS gerado é sintaticamente válido
+    expect(patchedApply).toContain('\\\\$&')
+    expect(() => new Function(patchedApply.replace(/^export\s+/gm, ''))).not.toThrow()
+
+    // Patch models.js para descobrir proporções via flow-aspect-ratio-menu no modo Imagem
+    const v015Models = `async function ratiosAvailable(page) {
+    const found = [];
+    for (const ratio of Object.keys(RATIO_ICON)) {
+        const chip = ratioChip(page, ratio).first();
+        if ((await chip.isVisible().catch(() => false)) &&
+            (await chip.isEnabled().catch(() => false))) {
+            found.push(ratio);
+        }
+    }
+    return found;
+}`
+    const patchedModels = transformFlowPilotModuleSource('file:///FP/dist/flow/models.js', v015Models)
+    expect(patchedModels).toContain('flow-aspect-ratio-menu button')
+    expect(patchedModels).toContain('m[1] in RATIO_ICON')
+    expect(() => new Function(patchedModels)).not.toThrow()
+
+    // Patch selftest.js para rejeitar lista de proporções caso model-menu abra o dropdown errado
+    const v015Selftest = `    await check(checks, "model-menu", async () => {
+        await openModelMenu(page);
+        const models = await readModelMenu(page);
+        if (models.length === 0)
+            throw new Error(\`Not found: \${selectors.modelMenuItems.describe}\`);
+        return models.map((m) => m.name).join(", ");
+    });`
+    const patchedSelftest = transformFlowPilotModuleSource('file:///FP/dist/flow/selftest.js', v015Selftest)
+    expect(patchedSelftest).toContain('Model menu opened aspect-ratio list instead of models')
   })
 
   it('classifica sem presumir atualização do Flow: sessão, navegação, carregamento, composer e seletor', () => {
