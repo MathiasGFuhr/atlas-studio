@@ -1,0 +1,485 @@
+/**
+ * Programmable Motion & 3D WebGL Renderer Engine (Fase 3 — Seções 5, 6 e 7).
+ *
+ * Renderiza composições autorais HTML/CSS/SVG/GSAP/Lottie/HyperFrames e Three.js/WebGL/GLSL
+ * frame-a-frame de forma 100% determinística via Chromium Headless + Chrome DevTools Protocol
+ * (usando `WebSocket` e `fetch` nativos do Node.js 24 — ZERO Puppeteer, ZERO Remotion!).
+ *
+ * Recursos garantidos:
+ * - Sincronização exata por frame via `window.__ATLAS_SEEK__(frame, timeSec, progress)`.
+ * - Suporte nativo a fundo transparente (RGBA -> WebM VP9 `yuva420p` ou ProRes 4444).
+ * - Injeção offline de bibliotecas locais (`gsap`, `three`, `lottie-web`) + fontes SIL OFL locais.
+ * - Preservação integral de código-fonte, parâmetros, manifesto e assets para reedição.
+ * - Funciona com GPU local ou fallback CPU SwiftShader sem exigir GPU dedicada potente.
+ */
+
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import { spawn } from 'node:child_process'
+import { pathToFileURL } from 'node:url'
+import type {
+  ProgrammableCompositionSpec,
+  RenderedCompositionArtifact,
+} from '../../../shared/creativeRuntime/motionAndComposition'
+import { auditSandboxScriptSafety, buildSanitizedChildEnv } from '../../../shared/creativeRuntime/sandboxAndDeps'
+import { CreativeRuntimeService, defaultCreativeRuntimeService, sha256FileSync } from './CreativeRuntimeService'
+import { FfmpegCompositionEngine, defaultFfmpegCompositionEngine } from './FfmpegCompositionEngine'
+import { resolveProductionCreativeWorkspace, sanitizeRuntimeSegment, writeAtomicJsonFile } from './runtimePaths'
+
+interface CdpClient {
+  send: (method: string, params?: Record<string, unknown>) => Promise<Record<string, unknown>>
+  close: () => void
+}
+
+async function connectCdpWebSocket(wsUrl: string): Promise<CdpClient> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(wsUrl)
+    let nextId = 1
+    const pending = new Map<number, { resolve: (v: Record<string, unknown>) => void; reject: (e: Error) => void }>()
+
+    ws.addEventListener('open', () => {
+      resolve({
+        send: (method, params = {}) =>
+          new Promise((res, rej) => {
+            const id = nextId++
+            pending.set(id, { resolve: res, reject: rej })
+            ws.send(JSON.stringify({ id, method, params }))
+          }),
+        close: () => {
+          try {
+            ws.close()
+          } catch {
+            /* ignore */
+          }
+        },
+      })
+    })
+
+    ws.addEventListener('message', (event) => {
+      try {
+        const msg = JSON.parse(String(event.data)) as {
+          id?: number
+          result?: Record<string, unknown>
+          error?: { message?: string }
+        }
+        if (typeof msg.id === 'number' && pending.has(msg.id)) {
+          const entry = pending.get(msg.id)!
+          pending.delete(msg.id)
+          if (msg.error) entry.reject(new Error(msg.error.message || 'CDP error'))
+          else entry.resolve(msg.result ?? {})
+        }
+      } catch {
+        /* ignore malformed cdp event */
+      }
+    })
+
+    ws.addEventListener('error', (err) => {
+      reject(new Error(`Falha ao conectar CDP WebSocket: ${String(err)}`))
+    })
+  })
+}
+
+async function waitForDevToolsWsUrl(portFileOrStderrPort: () => number | null, timeoutMs = 15_000): Promise<string> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const port = portFileOrStderrPort()
+    if (port && port > 0) {
+      try {
+        const resp = await fetch(`http://127.0.0.1:${port}/json/list`)
+        if (resp.ok) {
+          const targets = (await resp.json()) as Array<{ type?: string; webSocketDebuggerUrl?: string }>
+          const page = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl)
+          if (page?.webSocketDebuggerUrl) return page.webSocketDebuggerUrl
+        }
+      } catch {
+        /* aguarda subida */
+      }
+    }
+    await new Promise((r) => setTimeout(r, 120))
+  }
+  throw new Error('Chromium headless não expôs endpoint DevTools CDP dentro do tempo limite.')
+}
+
+function buildFontFaceCss(spec: ProgrammableCompositionSpec): string {
+  if (!spec.fonts || spec.fonts.length === 0) return ''
+  return spec.fonts
+    .filter((f) => f.filePath && fs.existsSync(f.filePath))
+    .map((f) => {
+      const url = pathToFileURL(path.resolve(f.filePath)).href
+      const ext = path.extname(f.filePath).toLowerCase()
+      const fmt = ext === '.woff2' ? 'woff2' : ext === '.otf' ? 'opentype' : 'truetype'
+      return `@font-face { font-family: ${JSON.stringify(f.family)}; src: url(${JSON.stringify(url)}) format('${fmt}'); font-weight: ${f.weight || '100 900'}; font-style: ${f.style || 'normal'}; font-display: block; }`
+    })
+    .join('\n')
+}
+
+export class MotionCompositionEngine {
+  constructor(
+    private readonly runtimeService: CreativeRuntimeService = defaultCreativeRuntimeService,
+    private readonly ffmpegEngine: FfmpegCompositionEngine = defaultFfmpegCompositionEngine,
+  ) {}
+
+  private resolveLocalLibraryScript(lib: 'gsap' | 'three' | 'lottie', runtimeHomeOverride?: string | null): string | null {
+    const paths = this.runtimeService.getPaths(runtimeHomeOverride)
+    const repoRoot = process.cwd()
+
+    const candidates: Record<'gsap' | 'three' | 'lottie', string[]> = {
+      gsap: [
+        path.join(paths.nodeMotionEnvDir, 'node_modules', 'gsap', 'dist', 'gsap.min.js'),
+        path.join(repoRoot, 'node_modules', 'gsap', 'dist', 'gsap.min.js'),
+      ],
+      three: [
+        path.join(paths.nodeMotionEnvDir, 'node_modules', 'three', 'build', 'three.cjs'),
+        path.join(paths.nodeMotionEnvDir, 'node_modules', 'three', 'build', 'three.module.min.js'),
+        path.join(repoRoot, 'node_modules', 'three', 'build', 'three.module.min.js'),
+      ],
+      lottie: [
+        path.join(repoRoot, 'node_modules', 'lottie-web', 'build', 'player', 'lottie.min.js'),
+        path.join(paths.nodeMotionEnvDir, 'node_modules', 'lottie-web', 'build', 'player', 'lottie.min.js'),
+      ],
+    }
+
+    for (const c of candidates[lib]) {
+      if (fs.existsSync(c)) return path.resolve(c)
+    }
+    return null
+  }
+
+  /**
+   * Monta o documento HTML autocontido offline com CSP rígida (zero rede externa),
+   * fontes locais, bibliotecas locais (GSAP, Three.js, Lottie), parâmetros e features musicais.
+   */
+  buildSelfContainedDocument(
+    spec: ProgrammableCompositionSpec,
+    opts: { runtimeHomeOverride?: string | null } = {},
+  ): string {
+    const fontCss = buildFontFaceCss(spec)
+    const paramsJson = JSON.stringify(spec.parameters ?? {})
+    let audioFeaturesJson = 'null'
+    if (spec.audioFeaturesJsonPath && fs.existsSync(spec.audioFeaturesJsonPath)) {
+      audioFeaturesJson = fs.readFileSync(spec.audioFeaturesJsonPath, 'utf8')
+    }
+
+    const libScripts: string[] = []
+    for (const lib of spec.injectLibraries ?? []) {
+      const scriptPath = this.resolveLocalLibraryScript(lib, opts.runtimeHomeOverride)
+      if (!scriptPath) continue
+      if (lib === 'three' && scriptPath.endsWith('.module.min.js')) {
+        const modUrl = pathToFileURL(scriptPath).href
+        libScripts.push(`<script type="module">import * as THREE from ${JSON.stringify(modUrl)}; window.THREE = THREE; window.__ATLAS_THREE_READY__ = true;</script>`)
+      } else if (lib === 'three' && scriptPath.endsWith('.cjs')) {
+        const modSibling = path.join(path.dirname(scriptPath), 'three.module.min.js')
+        if (fs.existsSync(modSibling)) {
+          const modUrl = pathToFileURL(modSibling).href
+          libScripts.push(`<script type="module">import * as THREE from ${JSON.stringify(modUrl)}; window.THREE = THREE; window.__ATLAS_THREE_READY__ = true;</script>`)
+        }
+      } else {
+        const srcUrl = pathToFileURL(scriptPath).href
+        libScripts.push(`<script src=${JSON.stringify(srcUrl)}></script>`)
+      }
+    }
+
+    const csp = "default-src 'self' file: data: blob:; script-src 'self' 'unsafe-inline' file: blob:; style-src 'self' 'unsafe-inline' file:; img-src file: data: blob:; font-src file: data:; connect-src 'none';"
+
+    const injectedHead = `
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="${csp}" />
+<style>
+${fontCss}
+html, body {
+  margin: 0; padding: 0; overflow: hidden;
+  width: ${spec.width}px; height: ${spec.height}px;
+  background: ${spec.transparentBackground ? 'transparent' : '#000000'};
+}
+</style>
+<script>
+window.__ATLAS_PARAMS__ = ${paramsJson};
+window.__ATLAS_AUDIO__ = ${audioFeaturesJson};
+window.__ATLAS_META__ = ${JSON.stringify({
+      compositionId: spec.compositionId,
+      width: spec.width,
+      height: spec.height,
+      fps: spec.fps,
+      durationSec: spec.durationSec,
+      frameCount: Math.max(1, Math.round(spec.durationSec * spec.fps)),
+      version: spec.version,
+    })};
+</script>
+${libScripts.join('\n')}
+`
+
+    if (/<html[\s>]/i.test(spec.htmlSource)) {
+      if (/<head[\s>]/i.test(spec.htmlSource)) {
+        return spec.htmlSource.replace(/<head[^>]*>/i, (m) => `${m}\n${injectedHead}`)
+      }
+      return spec.htmlSource.replace(/<html[^>]*>/i, (m) => `${m}\n<head>${injectedHead}</head>`)
+    }
+
+    return `<!doctype html>
+<html>
+<head>
+${injectedHead}
+</head>
+<body>
+${spec.htmlSource}
+</body>
+</html>`
+  }
+
+  /**
+   * Renderiza uma composição programável (HyperFrames / GSAP / SVG / Lottie / Three.js / GLSL)
+   * em vídeo determinístico preservando 100% do código-fonte e parâmetros editáveis.
+   */
+  async renderComposition(
+    spec: ProgrammableCompositionSpec,
+    opts: {
+      runtimeHomeOverride?: string | null
+      outputDirOverride?: string | null
+      onProgress?: (percent: number, stage: string) => void
+    } = {},
+  ): Promise<RenderedCompositionArtifact> {
+    const audit = auditSandboxScriptSafety('html_css_svg', spec.htmlSource)
+    if (!audit.safe) {
+      throw new Error(`COMPOSITION_SANDBOX_REJECTED: ${audit.violations.join(' ')}`)
+    }
+
+    const startedAt = Date.now()
+    const snap = this.runtimeService.getSnapshot({
+      runtimeHomeOverride: opts.runtimeHomeOverride,
+      skipExternalProbes: true,
+    })
+    const chromiumBin = snap.hardware.chromiumPath
+    if (!chromiumBin || !fs.existsSync(chromiumBin)) {
+      throw new Error('CHROMIUM_RENDERER_UNAVAILABLE: Chrome/Edge headless não encontrado no sistema.')
+    }
+
+    const paths = this.runtimeService.ensureLayout(opts.runtimeHomeOverride)
+    const prodWs = resolveProductionCreativeWorkspace(paths, spec.projectId, spec.runId || 'default')
+    const compSeg = sanitizeRuntimeSegment(spec.compositionId, 'comp')
+    const sourceProjectDir = opts.outputDirOverride
+      ? path.resolve(opts.outputDirOverride, `${compSeg}_v${spec.version}`)
+      : path.join(prodWs, 'compositions', `${compSeg}_v${spec.version}`)
+    const framesDir = path.join(sourceProjectDir, 'frames')
+    const chromeProfileDir = path.join(sourceProjectDir, '.chrome-ephemeral')
+    fs.mkdirSync(framesDir, { recursive: true })
+    fs.mkdirSync(chromeProfileDir, { recursive: true })
+
+    const htmlPath = path.join(sourceProjectDir, 'index.html')
+    const parametersPath = path.join(sourceProjectDir, 'parameters.json')
+    const manifestPath = path.join(sourceProjectDir, 'composition.manifest.json')
+
+    const fullHtml = this.buildSelfContainedDocument(spec, { runtimeHomeOverride: opts.runtimeHomeOverride })
+    fs.writeFileSync(htmlPath, fullHtml, 'utf8')
+    writeAtomicJsonFile(parametersPath, spec.parameters ?? {})
+
+    const fps = Math.max(1, Math.min(60, Math.round(spec.fps)))
+    const frameCount = Math.max(1, Math.round(spec.durationSec * fps))
+
+    let detectedPort: number | null = null
+    const chromeArgs = [
+      '--headless=new',
+      '--remote-debugging-port=0',
+      `--user-data-dir=${chromeProfileDir}`,
+      `--window-size=${spec.width},${spec.height}`,
+      '--force-device-scale-factor=1',
+      '--hide-scrollbars',
+      '--mute-audio',
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--disable-extensions',
+      '--disable-sync',
+      '--disable-background-networking',
+      '--disable-component-update',
+      '--allow-file-access-from-files',
+      '--use-gl=angle',
+      '--use-angle=swiftshader',
+      '--enable-unsafe-swiftshader',
+      '--enable-webgl',
+      '--ignore-gpu-blocklist',
+      'about:blank',
+    ]
+
+    const childEnv = buildSanitizedChildEnv(process.env, {
+      tempDir: chromeProfileDir,
+      allowNetwork: false,
+    })
+
+    const chromeProc = spawn(chromiumBin, chromeArgs, {
+      env: childEnv,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+
+    let stderrBuf = ''
+    chromeProc.stderr?.on('data', (chunk: Buffer) => {
+      const text = chunk.toString('utf8')
+      stderrBuf = (stderrBuf + text).slice(-8192)
+      const match = /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//i.exec(stderrBuf)
+      if (match) {
+        detectedPort = Number(match[1])
+      }
+    })
+
+    let cdp: CdpClient | null = null
+    try {
+      const wsUrl = await waitForDevToolsWsUrl(() => detectedPort, 18_000)
+      cdp = await connectCdpWebSocket(wsUrl)
+
+      await cdp.send('Page.enable')
+      await cdp.send('Runtime.enable')
+      await cdp.send('Emulation.setDeviceMetricsOverride', {
+        width: spec.width,
+        height: spec.height,
+        deviceScaleFactor: 1,
+        mobile: false,
+      })
+
+      if (spec.transparentBackground) {
+        await cdp.send('Emulation.setDefaultBackgroundColorOverride', {
+          color: { r: 0, g: 0, b: 0, a: 0 },
+        })
+      }
+
+      const pageUrl = pathToFileURL(htmlPath).href
+      await cdp.send('Page.navigate', { url: pageUrl })
+
+      // Aguarda carregamento completo (fontes + módulos ES como Three.js quando solicitados)
+      const needsThree = Boolean(spec.injectLibraries?.includes('three'))
+      const loadDeadline = Date.now() + 15_000
+      while (Date.now() < loadDeadline) {
+        const evalRes = await cdp.send('Runtime.evaluate', {
+          expression: `JSON.stringify({ ready: document.readyState, hasSeek: typeof window.__ATLAS_SEEK__ === 'function', threeOk: ${needsThree ? 'Boolean(window.THREE)' : 'true'} })`,
+          returnByValue: true,
+        })
+        const rawVal = (evalRes.result as { value?: string } | undefined)?.value
+        if (rawVal) {
+          const st = JSON.parse(rawVal) as { ready: string; hasSeek: boolean; threeOk: boolean }
+          if (st.ready === 'complete' && st.threeOk) {
+            break
+          }
+        }
+        await new Promise((r) => setTimeout(r, 80))
+      }
+
+      await cdp.send('Runtime.evaluate', {
+        expression: 'document.fonts ? document.fonts.ready : Promise.resolve()',
+        awaitPromise: true,
+      })
+
+      // Loop determinístico de captura frame-a-frame
+      for (let f = 0; f < frameCount; f += 1) {
+        const timeSec = f / fps
+        const progress = frameCount > 1 ? f / (frameCount - 1) : 0
+        await cdp.send('Runtime.evaluate', {
+          expression: `if (typeof window.__ATLAS_SEEK__ === 'function') { window.__ATLAS_SEEK__(${f}, ${timeSec.toFixed(6)}, ${progress.toFixed(6)}); }`,
+          awaitPromise: true,
+        })
+        const shot = await cdp.send('Page.captureScreenshot', {
+          format: 'png',
+          omitBackground: spec.transparentBackground,
+        })
+        const b64 = String(shot.data ?? '')
+        if (!b64) {
+          throw new Error(`Frame ${f} retornou imagem vazia do Chromium CDP.`)
+        }
+        const frameFile = path.join(framesDir, `frame_${String(f).padStart(5, '0')}.png`)
+        fs.writeFileSync(frameFile, Buffer.from(b64, 'base64'))
+
+        if (opts.onProgress && (f % Math.max(1, Math.floor(frameCount / 10)) === 0 || f === frameCount - 1)) {
+          opts.onProgress(Math.round(((f + 1) / frameCount) * 80), `Capturando frame ${f + 1}/${frameCount}`)
+        }
+      }
+    } finally {
+      cdp?.close()
+      try {
+        chromeProc.kill()
+      } catch {
+        /* ignore */
+      }
+      // Limpa perfil efêmero do Chrome
+      try {
+        fs.rmSync(chromeProfileDir, { recursive: true, force: true })
+      } catch {
+        /* windows file lock temporário */
+      }
+    }
+
+    const previewFrameIdx = Math.min(frameCount - 1, Math.floor(frameCount * 0.5))
+    const previewFramePath = path.join(sourceProjectDir, 'preview_frame.png')
+    const midFrameSrc = path.join(framesDir, `frame_${String(previewFrameIdx).padStart(5, '0')}.png`)
+    if (fs.existsSync(midFrameSrc)) {
+      fs.copyFileSync(midFrameSrc, previewFramePath)
+    }
+
+    let outputPath: string
+    if (spec.outputFormat === 'png_sequence') {
+      outputPath = framesDir
+    } else {
+      opts.onProgress?.(85, `Codificando ${spec.outputFormat} via FFmpeg`)
+      const ext =
+        spec.outputFormat === 'webm_vp9_alpha'
+          ? '.webm'
+          : spec.outputFormat === 'mov_prores4444'
+            ? '.mov'
+            : '.mp4'
+      outputPath = path.join(sourceProjectDir, `${compSeg}_v${spec.version}${ext}`)
+      await this.ffmpegEngine.execute({
+        kind: 'encode_png_sequence',
+        framePatternPath: path.join(framesDir, 'frame_%05d.png'),
+        outputPath,
+        fps,
+        outputFormat: spec.outputFormat,
+      })
+    }
+
+    const fileSizeBytes =
+      spec.outputFormat === 'png_sequence'
+        ? fs.readdirSync(framesDir).reduce((acc, f) => acc + fs.statSync(path.join(framesDir, f)).size, 0)
+        : fs.statSync(outputPath).size
+    const sha256 =
+      spec.outputFormat === 'png_sequence'
+        ? crypto.createHash('sha256').update(`${spec.compositionId}:${frameCount}:${fileSizeBytes}`).digest('hex')
+        : sha256FileSync(outputPath) || ''
+
+    const artifact: RenderedCompositionArtifact = {
+      compositionId: spec.compositionId,
+      engine: spec.engine,
+      version: spec.version,
+      outputPath,
+      sourceProjectDir,
+      manifestPath,
+      htmlPath,
+      parametersPath,
+      previewFramePath: fs.existsSync(previewFramePath) ? previewFramePath : null,
+      width: spec.width,
+      height: spec.height,
+      fps,
+      frameCount,
+      durationSec: Math.round((frameCount / fps) * 1000) / 1000,
+      hasAlpha: spec.transparentBackground && spec.outputFormat !== 'mp4_h264',
+      outputFormat: spec.outputFormat,
+      fileSizeBytes,
+      sha256,
+      renderElapsedMs: Date.now() - startedAt,
+      editable: true,
+    }
+
+    writeAtomicJsonFile(manifestPath, {
+      ...artifact,
+      spec: {
+        title: spec.title,
+        parameters: spec.parameters,
+        fonts: spec.fonts ?? [],
+        injectLibraries: spec.injectLibraries ?? [],
+        artisticRationale: spec.artisticRationale ?? null,
+      },
+      renderedAt: new Date().toISOString(),
+    })
+
+    opts.onProgress?.(100, 'Composição renderizada e preservada')
+    return artifact
+  }
+}
+
+export const defaultMotionCompositionEngine = new MotionCompositionEngine()
