@@ -320,49 +320,51 @@ export function recommendGpusForLtx(input: {
   const preferenceRank = (gpuId: string) => {
     const exact = preferredOrder.indexOf(gpuId)
     if (exact >= 0) return exact
-    // Família 4500 fica à frente de qualquer “mais barata” (ex.: PRO 4000).
-    if (/PRO 4500/i.test(gpuId)) return preferredOrder.length
-    return preferredOrder.length + 50
+    if (/RTX 6000 Ada|L40S/i.test(gpuId)) return preferredOrder.length
+    if (/PRO 4500/i.test(gpuId)) return preferredOrder.length + 1
+    return preferredOrder.length + 10
   }
 
+  const effectiveMaxUsd = maxUsd ?? 1.11
   const candidates = input.catalog
     .filter((gpu) => (gpu.memoryGb ?? 0) >= minVram)
     .filter((gpu) => gpu.availability !== 'NONE')
     .filter((gpu) => !isRejectedLtxGpuId(gpu.id))
-    .filter((gpu) => preferredOrder.includes(gpu.id) || /PRO 4500/i.test(gpu.id))
     .map((gpu) => {
       const price = priceOf(gpu, input.plan.preferredCloud)
       const dcHit = dcAvail.find((row) => row.id === gpu.id)
       const volumeCompatible = Boolean(targetDc && dcHit && dcHit.availability !== 'NONE')
       return { gpu, price, dcHit, volumeCompatible }
     })
-    .filter((row) => (maxUsd == null || row.price == null ? true : row.price <= maxUsd))
-    // Preferidos PRO 4500 entram mesmo se o DC marcar escassez (LOW/ausente).
-    .filter((row) => (targetDc ? row.volumeCompatible || preferredOrder.includes(row.gpu.id) : true))
+    .filter((row) => (row.price == null ? true : row.price <= effectiveMaxUsd + 0.0001))
     .sort((a, b) => {
+      const volDiff = Number(b.volumeCompatible) - Number(a.volumeCompatible)
+      if (volDiff !== 0) return volDiff
       const rankDiff = preferenceRank(a.gpu.id) - preferenceRank(b.gpu.id)
       if (rankDiff !== 0) return rankDiff
       return (a.price ?? 999) - (b.price ?? 999)
     })
 
   for (const row of candidates) {
-    if (out.length >= 3) break
+    if (out.length >= 8) break
     if (out.some((item) => item.gpuId === row.gpu.id)) continue
     out.push({
-      priority: (out.length + 1) as 1 | 2 | 3,
+      priority: Math.min(3, out.length + 1) as 1 | 2 | 3,
       gpuId: row.gpu.id,
       label: row.gpu.name,
       memoryGb: row.gpu.memoryGb,
       priceUsd: row.price,
       availability: row.dcHit?.availability ?? row.gpu.availability,
-      dataCenterId: targetDc,
+      dataCenterId: row.volumeCompatible ? targetDc : null,
       fitsVram: true,
-      fitsBudget: maxUsd == null || row.price == null ? true : row.price <= maxUsd,
+      fitsBudget: row.price == null ? true : row.price <= effectiveMaxUsd + 0.0001,
       volumeCompatible: row.volumeCompatible,
-      kind: targetDc ? 'catalog_same_dc' : 'catalog_other',
+      kind: row.volumeCompatible ? 'catalog_same_dc' : 'catalog_other',
       existingPodId: null,
       reasons: [
-        targetDc ? `Compatível com DC ${targetDc} (volume/modelos).` : 'Sem DC de volume fixado.',
+        row.volumeCompatible
+          ? `Disponível no DC do storage (${targetDc}).`
+          : 'Disponível em outro datacenter (≤ US$ 1,11/h).',
         row.price != null ? `Preço catálogo US$ ${row.price}/h.` : 'Preço indisponível.',
       ],
     })

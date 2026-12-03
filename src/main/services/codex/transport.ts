@@ -172,32 +172,16 @@ async function runCliExec(options: {
       let stdoutBuf = ''
       let stderrBuf = ''
       let settled = false
-      let timeoutTimer: ReturnType<typeof setTimeout> | null = null
-      const inactivityMs = 15 * 60_000
       const killTree = () => {
-        handle.cancel('Cancelado ou tempo limite de inatividade atingido.')
+        handle.cancel('Cancelado pelo usuário.')
       }
       const finish = (err?: Error) => {
         if (settled) return
         settled = true
-        if (timeoutTimer) {
-          clearTimeout(timeoutTimer)
-          timeoutTimer = null
-        }
         options.signal?.removeEventListener('abort', onAbort)
         if (err) reject(err)
         else resolve(stdoutBuf)
       }
-
-      const armInactivityTimer = () => {
-        if (settled) return
-        if (timeoutTimer) clearTimeout(timeoutTimer)
-        timeoutTimer = setTimeout(() => {
-          killTree()
-          finish(new Error('Timeout por inatividade aguardando resposta completa do Codex.'))
-        }, inactivityMs)
-      }
-      armInactivityTimer()
 
       const onAbort = () => {
         killTree()
@@ -213,13 +197,11 @@ async function runCliExec(options: {
       child.stdin.end()
 
       child.stdout.on('data', (buf: Buffer) => {
-        armInactivityTimer()
         const text = buf.toString('utf8')
         stdoutBuf += text
         options.onChunk?.(text)
       })
       child.stderr.on('data', (buf: Buffer) => {
-        armInactivityTimer()
         stderrBuf += buf.toString('utf8')
       })
       child.on('error', (err) => {

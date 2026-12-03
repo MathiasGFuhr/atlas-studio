@@ -201,10 +201,10 @@ export type SceneFrameDispatchPlanResult =
   | SceneFrameDispatchPlanBlocked
   | SceneFrameDispatchPlanReady
 
-export const DEFAULT_FLOW_VIDEO_TIMEOUT_MS = 15 * 60_000
-/** Veo Lower Priority pode levar 15-30 min no Google Flow (alinhado ao `results.js` do FlowPilot v0.1.5). */
-export const DEFAULT_FLOW_LOWER_PRIORITY_VIDEO_TIMEOUT_MS = 30 * 60_000
-export const DEFAULT_FLOW_IMAGE_TIMEOUT_MS = 15 * 60_000
+export const DEFAULT_FLOW_VIDEO_TIMEOUT_MS = 0
+/** Sem limite de tempo por padrão — o sistema acompanha até concluir ou falhar explicitamente. */
+export const DEFAULT_FLOW_LOWER_PRIORITY_VIDEO_TIMEOUT_MS = 0
+export const DEFAULT_FLOW_IMAGE_TIMEOUT_MS = 0
 
 export function isLowerPriorityVideoModel(modelId?: string | null): boolean {
   return /lower\s*priority/i.test(modelId ?? '')
@@ -3915,8 +3915,13 @@ export class FlowSceneAndBrollService {
     const pollMs = this.deps.pollIntervalMs ?? 2_000
     // O prazo só corre enquanto o job está de fato executando: enquanto aguarda na fila serial do FlowPilot
     // (atrás de jobs de outra produção/perfil), o prazo é renovado, limitado por um teto absoluto.
-    const hardDeadline = Date.now() + FLOWPILOT_QUEUED_HARD_CAP_MS
-    let deadline = Date.now() + ctx.timeoutMs
+    const hardDeadline = Number.isFinite(FLOWPILOT_QUEUED_HARD_CAP_MS)
+      ? Date.now() + FLOWPILOT_QUEUED_HARD_CAP_MS
+      : Number.POSITIVE_INFINITY
+    let deadline =
+      ctx.timeoutMs > 0 && Number.isFinite(ctx.timeoutMs)
+        ? Date.now() + ctx.timeoutMs
+        : Number.POSITIVE_INFINITY
     let finalJob: FlowProviderJobResult = { externalJobId: ctx.submittedJobId, status: 'queued' }
     let consecutivePollErrors = 0
     const maxConsecutivePollErrors = 8
@@ -3955,7 +3960,9 @@ export class FlowSceneAndBrollService {
       ) {
         break
       }
-      if (finalJob.status === 'queued') deadline = Math.max(deadline, Date.now() + ctx.timeoutMs)
+      if (finalJob.status === 'queued' && Number.isFinite(deadline)) {
+        deadline = Math.max(deadline, Date.now() + ctx.timeoutMs)
+      }
       const isFlowDownloading =
         finalJob.providerRawStatus === 'downloading' ||
         finalJob.stageLabel === 'Baixando mídia do Flow'
@@ -5492,8 +5499,13 @@ export class FlowSceneAndBrollService {
     const pollMs = this.deps.pollIntervalMs ?? 3_000
     // O prazo só corre enquanto o job está de fato executando: enquanto aguarda na fila serial do FlowPilot
     // (atrás de jobs de outra produção/perfil), o prazo é renovado, limitado por um teto absoluto.
-    const hardDeadline = Date.now() + FLOWPILOT_QUEUED_HARD_CAP_MS
-    let deadline = Date.now() + ctx.timeoutMs
+    const hardDeadline = Number.isFinite(FLOWPILOT_QUEUED_HARD_CAP_MS)
+      ? Date.now() + FLOWPILOT_QUEUED_HARD_CAP_MS
+      : Number.POSITIVE_INFINITY
+    let deadline =
+      ctx.timeoutMs > 0 && Number.isFinite(ctx.timeoutMs)
+        ? Date.now() + ctx.timeoutMs
+        : Number.POSITIVE_INFINITY
     let finalJob: FlowProviderJobResult = { externalJobId: ctx.submittedJobId, status: 'queued' }
     let consecutivePollErrors = 0
     const maxConsecutivePollErrors = 8
@@ -5532,7 +5544,9 @@ export class FlowSceneAndBrollService {
       ) {
         break
       }
-      if (finalJob.status === 'queued') deadline = Math.max(deadline, Date.now() + ctx.timeoutMs)
+      if (finalJob.status === 'queued' && Number.isFinite(deadline)) {
+        deadline = Math.max(deadline, Date.now() + ctx.timeoutMs)
+      }
       const isFlowDownloading =
         finalJob.providerRawStatus === 'downloading' ||
         finalJob.stageLabel === 'Baixando mídia do Flow'

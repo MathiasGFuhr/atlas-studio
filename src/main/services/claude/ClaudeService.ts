@@ -88,7 +88,7 @@ export interface ClaudeServiceDeps {
     binaryPath: string,
     args: string[],
     timeoutMs: number,
-    opts?: { stripAnthropicApiKey?: boolean; cwd?: string },
+    opts?: { stripAnthropicApiKey?: boolean; cwd?: string; inputStdin?: string },
   ) => Promise<ClaudeCliProbeResult>
   spawnLogin?: (binaryPath: string) => ChildProcess
   fetchImpl?: typeof fetch
@@ -1303,7 +1303,7 @@ export class ClaudeService {
         error: `Falha de comunicação com a API da Anthropic: ${safeMsg}`,
       }
     } finally {
-      clearTimeout(timer)
+      if (timer) clearTimeout(timer)
     }
   }
 
@@ -1534,7 +1534,10 @@ export class ClaudeService {
       }
     })()
     const requestedModel = (request.model?.trim() || settingsModel || 'sonnet').trim()
-    const timeoutMs = Math.max(15_000, Math.min(300_000, request.timeoutMs ?? 120_000))
+    const timeoutMs =
+      typeof request.timeoutMs === 'number' && Number.isFinite(request.timeoutMs) && request.timeoutMs > 0
+        ? request.timeoutMs
+        : 0
 
     if (currentStatus.activeModality === 'claude_cli') {
       const binaryPath = currentStatus.cliPath || this.locateBinary()
@@ -1542,7 +1545,8 @@ export class ClaudeService {
         throw new Error('Executável do Claude Code CLI não encontrado nesta máquina.')
       }
 
-      const args = ['-p', promptText, '--output-format', 'json']
+      // Prompt via stdin (nunca em argv) para eliminar spawn ENAMETOOLONG no Windows.
+      const args = ['-p', '--output-format', 'json']
       if (requestedModel) {
         args.push('--model', requestedModel)
       }
@@ -1550,6 +1554,7 @@ export class ClaudeService {
       const res = await this.execCli(binaryPath, args, timeoutMs, {
         stripAnthropicApiKey: true,
         cwd: resolveSafeProbeCwd(this.readCurrentEnv()),
+        inputStdin: promptText,
       })
 
       if (res.timedOut) {
@@ -1596,7 +1601,7 @@ export class ClaudeService {
 
     const fetchImpl = this.deps.fetchImpl ?? fetch
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    const timer = timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null
     try {
       const apiModel =
         requestedModel.startsWith('claude-')
@@ -1659,7 +1664,7 @@ export class ClaudeService {
         sanitizeClaudeDiagnosticText(err instanceof Error ? err.message : String(err), 280),
       )
     } finally {
-      clearTimeout(timer)
+      if (timer) clearTimeout(timer)
     }
   }
 
@@ -1703,7 +1708,7 @@ export class ClaudeService {
     binaryPath: string,
     args: string[],
     timeoutMs: number,
-    opts?: { stripAnthropicApiKey?: boolean; cwd?: string },
+    opts?: { stripAnthropicApiKey?: boolean; cwd?: string; inputStdin?: string },
   ): Promise<ClaudeCliProbeResult> {
     if (this.deps.runCli) {
       return this.deps.runCli(binaryPath, args, timeoutMs, opts)
@@ -1719,6 +1724,7 @@ export class ClaudeService {
           binaryPath,
         }),
         timeoutMs,
+        inputStdin: opts?.inputStdin,
         category: 'claude',
         label: `Claude CLI (${args[0] ?? 'probe'})`,
         agentOrService: 'ClaudeService',

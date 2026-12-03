@@ -7,6 +7,7 @@ import type { RunpodGpuCatalogEntry, RunpodPodSummary } from './runpod'
 import type { LtxEnvironmentPlan } from './ltxEnvironment'
 import { assessLtxPodCompatibility } from './runpodLtxCompat'
 import {
+  DEFAULT_LTX_MAX_USD_PER_HOUR,
   isAllowedLtxGpuId,
   isRejectedLtxGpuId,
   resolveLtxPreferredGpuOrder,
@@ -54,12 +55,35 @@ export type LtxGpuRecoveryPlan = {
   paidActionsRequiringApproval: string[]
 }
 
+const PRICE_EPS = 0.0001
+
 function priceFor(
   entry: RunpodGpuCatalogEntry,
   cloud: LtxEnvironmentPlan['preferredCloud'],
+  maxUsd?: number | null,
 ): number | null {
-  if (cloud === 'COMMUNITY') return entry.communityPrice
-  return entry.securePrice ?? entry.communityPrice
+  const secure =
+    typeof entry.securePrice === 'number' && Number.isFinite(entry.securePrice) && entry.securePrice > 0
+      ? entry.securePrice
+      : null
+  const community =
+    typeof entry.communityPrice === 'number' && Number.isFinite(entry.communityPrice) && entry.communityPrice > 0
+      ? entry.communityPrice
+      : null
+  const cap = maxUsd != null ? maxUsd + PRICE_EPS : null
+  if (cloud === 'COMMUNITY') {
+    if (community != null && (cap == null || community <= cap)) return community
+    if (secure != null && (cap == null || secure <= cap)) return secure
+    return community ?? secure
+  }
+  if (cloud === 'SECURE') {
+    if (secure != null && (cap == null || secure <= cap)) return secure
+    if (community != null && (cap == null || community <= cap)) return community
+    return secure ?? community
+  }
+  if (secure != null && (cap == null || secure <= cap)) return secure
+  if (community != null && (cap == null || community <= cap)) return community
+  return secure ?? community
 }
 
 function availabilityLooksDown(value: string | null | undefined): boolean {
@@ -140,23 +164,36 @@ export function planLtxGpuRecovery(input: {
   const unavailable = reasons.length > 0
   const preferredDc =
     input.plan.preferredDataCenterId || original?.dataCenterId || null
-  const maxUsd = input.plan.maxUsdPerHour
+  const maxUsd = input.plan.maxUsdPerHour ?? DEFAULT_LTX_MAX_USD_PER_HOUR
   const minVram = input.plan.minVramGb
 
   const options: LtxRecoveryOption[] = []
 
-  // 1) Religar Pods existentes (PRO 4500) — inclui o original se ainda tiver Start.
-  // No console, “Start for $0.72/h” = esse caminho; não criar Pod novo à toa.
+  // 1) Reutilizar/religar Pods existentes compatíveis (incluindo RTX 6000 Ada, L40S, PRO 4500, etc., ≤ $1.11/h).
   const reusable = input.pods
-    .filter((pod) => isAllowedLtxGpuId(pod.gpuType))
-    .map((pod) => ({ pod, compat: assessLtxPodCompatibility(pod, input.catalog) }))
-    .filter(({ compat, pod }) => {
+    .filter((pod) => !pod.gpuType || isAllowedLtxGpuId(pod.gpuType))
+    .map((pod) => {
+      const compat = assessLtxPodCompatibility(pod, input.catalog)
+      const catalogHit = input.catalog.find(
+        (gpu) =>
+          gpu.id.toLowerCase() === (pod.gpuType ?? '').toLowerCase() ||
+          gpu.name.toLowerCase() === (pod.gpuType ?? '').toLowerCase(),
+      )
+      const effectiveCost =
+        pod.costPerHr != null && pod.costPerHr > 0
+          ? pod.costPerHr
+          : catalogHit
+            ? priceFor(catalogHit, input.plan.preferredCloud, maxUsd)
+            : null
+      return { pod, compat, effectiveCost }
+    })
+    .filter(({ compat, pod, effectiveCost }) => {
       if (compat.level === 'block' && !compat.canStart && String(pod.status).toUpperCase() !== 'RUNNING') {
         return false
       }
       if (compat.vramGb != null && compat.vramGb < minVram) return false
-      if (maxUsd != null && pod.costPerHr != null && pod.costPerHr > maxUsd) return false
-      return compat.hasComfyPort && compat.canStart
+      if (maxUsd != null && effectiveCost != null && effectiveCost > maxUsd + PRICE_EPS) return false
+      return compat.hasComfyPort && (compat.canStart || String(pod.status).toUpperCase() === 'RUNNING')
     })
     .sort((a, b) => {
       const scoreDiff =
@@ -169,21 +206,21 @@ export function planLtxGpuRecovery(input: {
           preferredId: input.preferredPodId,
         })
       if (scoreDiff !== 0) return scoreDiff
-      return (a.pod.costPerHr ?? 999) - (b.pod.costPerHr ?? 999)
+      return (a.effectiveCost ?? 999) - (b.effectiveCost ?? 999)
     })
 
-  for (const { pod, compat } of reusable.slice(0, 2)) {
+  for (const { pod, compat, effectiveCost } of reusable.slice(0, 4)) {
     const isOriginal = pod.id === original?.id
     options.push({
-      priority: (options.length + 1) as 1 | 2 | 3,
+      priority: Math.min(3, options.length + 1) as 1 | 2 | 3,
       kind: 'reuse_existing_pod',
       gpuId: pod.gpuType ?? '(desconhecida)',
       memoryGb: compat.vramGb,
-      priceUsd: pod.costPerHr,
+      priceUsd: effectiveCost,
       availability: String(pod.status),
       dataCenterId: pod.dataCenterId,
       existingPodId: pod.id,
-      fitsBudget: maxUsd == null || pod.costPerHr == null ? true : pod.costPerHr <= maxUsd,
+      fitsBudget: maxUsd == null || effectiveCost == null ? true : effectiveCost <= maxUsd + PRICE_EPS,
       fitsVram: compat.vramGb == null ? true : compat.vramGb >= minVram,
       preservesNetworkVolumeDc:
         preferredDc && pod.dataCenterId ? pod.dataCenterId === preferredDc : null,
@@ -193,51 +230,65 @@ export function planLtxGpuRecovery(input: {
           : `Reutilizar Pod existente ${pod.id} (${pod.name}) — sem criar recurso novo.`,
         ...(compat.warnings.length ? compat.warnings : []),
       ],
-      estimatedComputeUsdPerHour: pod.costPerHr,
+      estimatedComputeUsdPerHour: effectiveCost,
     })
   }
 
-  // 2–3) Mesma lógica do console “Automatically migrate”:
-  // novo Pod com a GPU idêntica ao original, no DC do volume (Network Volume anexa).
-  // Sem fallback barato (L4/4000/4090). Sem API REST de migrate — só POST /v2/pods.
+  // 2) GPUs compatíveis no catálogo (≤ US$ 1,11/h, VRAM suficiente): inclui a GPU original,
+  //    a ordem preferencial E qualquer outra placa NVIDIA elegível disponível no catálogo.
   const preferredOrder = [
     originalGpuId && isAllowedLtxGpuId(originalGpuId) ? originalGpuId : null,
     ...resolveLtxPreferredGpuOrder(input.plan),
   ].filter((id, index, all): id is string => Boolean(id) && all.indexOf(id) === index)
 
-  const catalogCandidates = preferredOrder
-    .map((id) => {
-      const hit = input.catalog.find((gpu) => gpu.id === id || gpu.name === id)
-      if (hit) return hit
-      // GPU do Pod original pode não estar “HIGH” no catálogo — ainda assim é a spec idêntica.
-      if (id === originalGpuId) {
-        return {
-          id,
-          name: id,
-          memoryGb: original?.gpuMemoryGb ?? null,
-          securePrice: original?.costPerHr ?? null,
-          communityPrice: null,
-          availability: 'LOW',
-        } satisfies RunpodGpuCatalogEntry
-      }
-      return null
+  const orderedCatalog: RunpodGpuCatalogEntry[] = []
+  const addedCatalogIds = new Set<string>()
+  for (const id of preferredOrder) {
+    const hit = input.catalog.find((gpu) => gpu.id === id || gpu.name === id)
+    if (hit && !addedCatalogIds.has(hit.id)) {
+      addedCatalogIds.add(hit.id)
+      orderedCatalog.push(hit)
+    } else if (!hit && id === originalGpuId && !addedCatalogIds.has(id)) {
+      addedCatalogIds.add(id)
+      orderedCatalog.push({
+        id,
+        name: id,
+        memoryGb: original?.gpuMemoryGb ?? null,
+        securePrice: original?.costPerHr ?? null,
+        communityPrice: null,
+        availability: 'LOW',
+      })
+    }
+  }
+  const extraCatalog = [...input.catalog]
+    .filter((gpu) => !addedCatalogIds.has(gpu.id) && isAllowedLtxGpuId(gpu.id))
+    .sort((a, b) => {
+      const aDown = availabilityLooksDown(a.availability) ? 1 : 0
+      const bDown = availabilityLooksDown(b.availability) ? 1 : 0
+      if (aDown !== bDown) return aDown - bDown
+      const vramDiff = (b.memoryGb ?? 0) - (a.memoryGb ?? 0)
+      if (vramDiff !== 0) return vramDiff
+      return (priceFor(a, input.plan.preferredCloud, maxUsd) ?? 999) - (priceFor(b, input.plan.preferredCloud, maxUsd) ?? 999)
     })
-    .filter(Boolean) as RunpodGpuCatalogEntry[]
+  for (const gpu of extraCatalog) {
+    addedCatalogIds.add(gpu.id)
+    orderedCatalog.push(gpu)
+  }
 
-  // Não misturar com GPU de reuse — migrate precisa poder criar a mesma placa do original.
   const seenCreateGpu = new Set<string>()
-  for (const gpu of catalogCandidates) {
-    if (options.length >= 3) break
+  for (const gpu of orderedCatalog) {
+    if (options.length >= 12) break
     if (seenCreateGpu.has(gpu.id)) continue
     if (isRejectedLtxGpuId(gpu.id)) continue
-    const price = priceFor(gpu, input.plan.preferredCloud) ?? original?.costPerHr ?? null
-    if (maxUsd != null && price != null && price > maxUsd) continue
+    const price = priceFor(gpu, input.plan.preferredCloud, maxUsd) ?? (gpu.id === originalGpuId ? original?.costPerHr ?? null : null)
+    if (maxUsd != null && price != null && price > maxUsd + PRICE_EPS) continue
     if (gpu.memoryGb != null && gpu.memoryGb < minVram) continue
+    if (availabilityLooksDown(gpu.availability) && gpu.id !== originalGpuId) continue
     seenCreateGpu.add(gpu.id)
     const sameDc = Boolean(preferredDc)
     const identicalToOriginal = Boolean(originalGpuId && gpu.id === originalGpuId)
     options.push({
-      priority: (options.length + 1) as 1 | 2 | 3,
+      priority: Math.min(3, options.length + 1) as 1 | 2 | 3,
       kind: sameDc ? 'propose_new_pod_same_dc' : 'propose_new_pod_any_dc',
       gpuId: gpu.id,
       memoryGb: gpu.memoryGb,
@@ -245,17 +296,16 @@ export function planLtxGpuRecovery(input: {
       availability: gpu.availability,
       dataCenterId: preferredDc,
       existingPodId: null,
-      fitsBudget: maxUsd == null || price == null ? true : price <= maxUsd,
+      fitsBudget: maxUsd == null || price == null ? true : price <= maxUsd + PRICE_EPS,
       fitsVram: gpu.memoryGb == null ? true : gpu.memoryGb >= minVram,
       preservesNetworkVolumeDc: preferredDc ? true : null,
       reasons: [
         identicalToOriginal
           ? 'Equivalente ao “Automatically migrate your Pod data” do console: novo Pod com a mesma GPU.'
-          : 'Proposta de Pod novo com GPU da família LTX (PRO 4500).',
+          : `GPU compatível disponível ≤ US$ ${(maxUsd ?? DEFAULT_LTX_MAX_USD_PER_HOUR).toFixed(2)}/h.`,
         preferredDc
           ? `DC ${preferredDc} para anexar o Network Volume (o volume não é copiado — anexa o mesmo).`
-          : 'Datacenter ainda não fixado no plano.',
-        'REST v2 não tem action migrate — o Atlas usa POST /v2/pods + mounts.network.',
+          : 'Qualquer datacenter disponível na conta RunPod.',
       ],
       estimatedComputeUsdPerHour: price,
     })
@@ -284,9 +334,9 @@ export function planLtxGpuRecovery(input: {
     unavailable,
     reasons: [...new Set(reasons)],
     detail,
-    options: options.slice(0, 3).map((opt, index) => ({
+    options: options.slice(0, 12).map((opt, index) => ({
       ...opt,
-      priority: (index + 1) as 1 | 2 | 3,
+      priority: Math.min(3, index + 1) as 1 | 2 | 3,
     })),
     consoleMigrateCaveat,
     paidActionsRequiringApproval,

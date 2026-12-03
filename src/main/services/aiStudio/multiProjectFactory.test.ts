@@ -675,7 +675,7 @@ describe('Fábrica Multiprojeto Atlas Studio — Validação (Cenários 1–23, 
     expect(k25a).not.toBe(k23)
 
     // Simula RunPod registry + runner ComfyUI rastreando criações, reaproveitamentos e encerramentos de Pod
-    let nowMs = Date.parse('2026-11-30T20:00:00Z')
+    const nowMs = Date.parse('2026-11-30T20:00:00Z')
     const registry = new RunpodTempPodRegistry(() => nowMs)
     const createdPods: string[] = []
     const reusedPodCalls: Array<{ runId: string; podId: string; preset: string }> = []

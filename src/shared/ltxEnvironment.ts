@@ -7,12 +7,12 @@ import type { ComfyApiWorkflow } from './comfy'
 import type { RunpodGpuCatalogEntry, RunpodNetworkVolumeSummary, RunpodPodSummary } from './runpod'
 import { LTX_MINIMUM_VRAM_GB, LTX_RECOMMENDED_VRAM_GB, workflowRequiredClassTypes } from './runpodLtxCompat'
 
-/** GPU validada no fluxo LTX (32 GB). Não confundir com PRO 4000. */
-export const LTX_DEFAULT_PRIMARY_GPU_ID = 'NVIDIA RTX PRO 4500 Blackwell'
-export const LTX_DEFAULT_ALTERNATE_GPU_ID = 'NVIDIA RTX PRO 4500 Blackwell Server Edition'
+/** GPU padrão sugerida no fluxo LTX (≤ US$ 1,11/h). */
+export const LTX_DEFAULT_PRIMARY_GPU_ID = 'NVIDIA RTX 6000 Ada Generation'
+export const LTX_DEFAULT_ALTERNATE_GPU_ID = 'NVIDIA RTX PRO 4500 Blackwell'
 
 function isRejectedStoredLtxGpuId(gpuId: string): boolean {
-  return /RTX PRO 4000\b/i.test(gpuId) || /GeForce RTX 40\d0\b/i.test(gpuId)
+  return /\bamd\b|radeon|instinct|\bintel\b|\bt4\b|\bv100\b|\bp100\b|\bk80\b/i.test(gpuId)
 }
 
 function sanitizeLtxGpuId(value: string | null | undefined): string | null {
@@ -87,8 +87,8 @@ export const DEFAULT_LTX_ENVIRONMENT_PLAN: LtxEnvironmentPlan = {
   alternateGpuIds: [null, null],
   minVramGb: LTX_MINIMUM_VRAM_GB,
   recommendedVramGb: LTX_RECOMMENDED_VRAM_GB,
-  maxUsdPerHour: null,
-  preferredCloud: 'SECURE',
+  maxUsdPerHour: 1.11,
+  preferredCloud: null,
   modelsMountPath: '/runpod-volume/models',
   comfyRootInContainer: '/ComfyUI',
   notes: '',
@@ -127,11 +127,11 @@ export function normalizeLtxEnvironmentPlan(
     ],
     minVramGb: Number.isFinite(minVram) && minVram > 0 ? minVram : LTX_MINIMUM_VRAM_GB,
     recommendedVramGb: Number.isFinite(recVram) && recVram > 0 ? recVram : LTX_RECOMMENDED_VRAM_GB,
-    maxUsdPerHour: Number.isFinite(maxUsd) && maxUsd > 0 ? maxUsd : null,
+    maxUsdPerHour: Number.isFinite(maxUsd) && maxUsd > 0 ? Math.min(1.11, maxUsd) : 1.11,
     preferredCloud:
       input?.preferredCloud === 'SECURE' || input?.preferredCloud === 'COMMUNITY'
         ? input.preferredCloud
-        : 'SECURE',
+        : null,
     modelsMountPath:
       String(input?.modelsMountPath ?? DEFAULT_LTX_ENVIRONMENT_PLAN.modelsMountPath).trim() ||
       DEFAULT_LTX_ENVIRONMENT_PLAN.modelsMountPath,

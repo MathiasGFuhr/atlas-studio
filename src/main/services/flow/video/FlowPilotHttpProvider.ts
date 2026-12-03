@@ -623,13 +623,16 @@ export class FlowPilotHttpProvider implements FlowProvider {
 
     const controller = new AbortController()
     const timeoutMs = opts.timeoutMs ?? this.getConfig().timeoutMs ?? 15_000
-    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    const timer =
+      timeoutMs > 0 && Number.isFinite(timeoutMs)
+        ? setTimeout(() => controller.abort(), timeoutMs)
+        : null
     try {
       const res = await this.fetchImpl(url, {
         method: opts.method ?? 'GET',
         headers,
         body: bodyText,
-        signal: controller.signal,
+        ...(timer ? { signal: controller.signal } : {}),
       })
       const rawText = await res.text()
       let parsed: unknown = null
@@ -662,7 +665,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
       }
       return parsed as T
     } finally {
-      clearTimeout(timer)
+      if (timer) clearTimeout(timer)
     }
   }
 
@@ -967,14 +970,13 @@ export class FlowPilotHttpProvider implements FlowProvider {
         outDir,
         ...(upscale ? { upscale } : {}),
       },
-      timeoutMs: 120_000,
+      timeoutMs: 0,
     })
 
     // FlowPilot v0.1.x enfileira um job assíncrono de download (HTTP 201 `{ id, status: "queued" }`)
     if (!res?.path && res?.id) {
       const dlJobId = res.id.trim()
-      const pollDeadline = Date.now() + 180_000
-      while (Date.now() < pollDeadline) {
+      for (;;) {
         const jobState = await this.getJob(dlJobId)
         if (jobState.status === 'completed' && jobState.assets && jobState.assets.length > 0) {
           return await this.downloadAsset(jobState.assets[0]!, destPath)
@@ -987,7 +989,6 @@ export class FlowPilotHttpProvider implements FlowProvider {
         }
         await new Promise((r) => setTimeout(r, 350))
       }
-      throw new Error(`Tempo limite excedido aguardando download da mídia "${mediaId}" no FlowPilot.`)
     }
 
     const downloadedPath = res?.path?.trim()
@@ -1855,68 +1856,61 @@ export class FlowPilotHttpProvider implements FlowProvider {
       throw new Error('Referência de arquivo do FlowPilot inválida para download.')
     }
 
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 120_000)
-    try {
-      const res = await this.fetchImpl(`${base.origin}${routePath}`, {
-        method: 'GET',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          Host: base.host,
-        },
-        signal: controller.signal,
-      })
-      if (!res.ok) {
-        const text = await res.text().catch(() => '')
-        throw new Error(translateFlowPilotError(null, text || `Falha no download (HTTP ${res.status})`, res.status))
-      }
-      const expectedKind = assetRef.mimeType.startsWith('image/') ? 'image' : 'video'
-      const contentType = res.headers.get('content-type')
-      fs.mkdirSync(path.dirname(destPath), { recursive: true })
-      const tmpDest = `${destPath}.part`
+    const res = await this.fetchImpl(`${base.origin}${routePath}`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Host: base.host,
+      },
+    })
+    if (!res.ok) {
+      const text = await res.text().catch(() => '')
+      throw new Error(translateFlowPilotError(null, text || `Falha no download (HTTP ${res.status})`, res.status))
+    }
+    const expectedKind = assetRef.mimeType.startsWith('image/') ? 'image' : 'video'
+    const contentType = res.headers.get('content-type')
+    fs.mkdirSync(path.dirname(destPath), { recursive: true })
+    const tmpDest = `${destPath}.part`
 
-      let fileSize = 0
-      let mimeType = assetRef.mimeType
-      if (res.body && typeof (res.body as { getReader?: unknown }).getReader === 'function') {
-        const nodeStream = Readable.fromWeb(res.body as unknown as import('node:stream/web').ReadableStream)
-        await pipeline(nodeStream, fs.createWriteStream(tmpDest))
-        const fd = fs.openSync(tmpDest, 'r')
-        try {
-          const stat = fs.fstatSync(fd)
-          fileSize = stat.size
-          const head = Buffer.alloc(Math.min(64, fileSize))
-          if (head.length > 0) fs.readSync(fd, head, 0, head.length, 0)
-          const validation = validateDownloadedMediaBuffer(head, contentType, expectedKind)
-          if (!validation.valid) {
-            throw new Error(validation.reason || 'Mídia baixada do FlowPilot inválida ou corrompida.')
-          }
-          mimeType = validation.mimeType
-        } finally {
-          fs.closeSync(fd)
-        }
-        fs.renameSync(tmpDest, destPath)
-      } else {
-        const buf = Buffer.from(await res.arrayBuffer())
-        const validation = validateDownloadedMediaBuffer(buf, contentType, expectedKind)
+    let fileSize = 0
+    let mimeType = assetRef.mimeType
+    if (res.body && typeof (res.body as { getReader?: unknown }).getReader === 'function') {
+      const nodeStream = Readable.fromWeb(res.body as unknown as import('node:stream/web').ReadableStream)
+      await pipeline(nodeStream, fs.createWriteStream(tmpDest))
+      const fd = fs.openSync(tmpDest, 'r')
+      try {
+        const stat = fs.fstatSync(fd)
+        fileSize = stat.size
+        const head = Buffer.alloc(Math.min(64, fileSize))
+        if (head.length > 0) fs.readSync(fd, head, 0, head.length, 0)
+        const validation = validateDownloadedMediaBuffer(head, contentType, expectedKind)
         if (!validation.valid) {
           throw new Error(validation.reason || 'Mídia baixada do FlowPilot inválida ou corrompida.')
         }
-        fileSize = buf.length
         mimeType = validation.mimeType
-        fs.writeFileSync(tmpDest, buf)
-        fs.renameSync(tmpDest, destPath)
+      } finally {
+        fs.closeSync(fd)
       }
+      fs.renameSync(tmpDest, destPath)
+    } else {
+      const buf = Buffer.from(await res.arrayBuffer())
+      const validation = validateDownloadedMediaBuffer(buf, contentType, expectedKind)
+      if (!validation.valid) {
+        throw new Error(validation.reason || 'Mídia baixada do FlowPilot inválida ou corrompida.')
+      }
+      fileSize = buf.length
+      mimeType = validation.mimeType
+      fs.writeFileSync(tmpDest, buf)
+      fs.renameSync(tmpDest, destPath)
+    }
 
-      // Limpa o cache de saldo local após o download (o catálogo de modelos/capabilities
-      // respeita CAPABILITIES_CACHE_TTL_MS de 20s e continua podendo ser forçado com forceRefresh: true).
-      this.cachedCredits = null
-      return {
-        filePath: destPath,
-        mimeType,
-        fileSize,
-      }
-    } finally {
-      clearTimeout(timer)
+    // Limpa o cache de saldo local após o download (o catálogo de modelos/capabilities
+    // respeita CAPABILITIES_CACHE_TTL_MS de 20s e continua podendo ser forçado com forceRefresh: true).
+    this.cachedCredits = null
+    return {
+      filePath: destPath,
+      mimeType,
+      fileSize,
     }
   }
 

@@ -31,7 +31,7 @@ export interface FlowPilotIdleResult {
   lastError: string | null
 }
 
-export const FLOWPILOT_IDLE_DEFAULT_MAX_WAIT_MS = 45 * 60_000
+export const FLOWPILOT_IDLE_DEFAULT_MAX_WAIT_MS = Number.POSITIVE_INFINITY
 export const FLOWPILOT_IDLE_DEFAULT_POLL_MS = 5_000
 
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
@@ -48,7 +48,8 @@ export async function waitForFlowPilotIdle(opts: {
 }): Promise<FlowPilotIdleResult> {
   const sleep = opts.sleep ?? defaultSleep
   const now = opts.now ?? Date.now
-  const maxWaitMs = Math.max(0, opts.maxWaitMs ?? FLOWPILOT_IDLE_DEFAULT_MAX_WAIT_MS)
+  const maxWaitMs =
+    opts.maxWaitMs === undefined ? FLOWPILOT_IDLE_DEFAULT_MAX_WAIT_MS : Math.max(0, opts.maxWaitMs)
   const pollMs = Math.max(250, opts.pollMs ?? FLOWPILOT_IDLE_DEFAULT_POLL_MS)
   const ignore = new Set(opts.ignoreJobIds ?? [])
   const started = now()
@@ -78,7 +79,10 @@ export async function waitForFlowPilotIdle(opts: {
     } catch {
       /* callback de progresso nunca interrompe a espera */
     }
-    await sleep(Math.min(pollMs, Math.max(250, maxWaitMs - waitedMs)))
+    const nextSleepMs = Number.isFinite(maxWaitMs)
+      ? Math.min(pollMs, Math.max(250, maxWaitMs - waitedMs))
+      : pollMs
+    await sleep(nextSleepMs)
   }
 }
 
@@ -145,8 +149,8 @@ export function isFlowPreDispatchTransientError(code: string | null | undefined)
   return Boolean(code && FLOW_PRE_DISPATCH_TRANSIENT_CODES.has(code))
 }
 
-/** Teto absoluto de espera por um job enfileirado no FlowPilot (o prazo de execução só corre após sair da fila). */
-export const FLOWPILOT_QUEUED_HARD_CAP_MS = 3 * 60 * 60_000
+/** Sem limite absoluto de espera por um job enfileirado no FlowPilot. */
+export const FLOWPILOT_QUEUED_HARD_CAP_MS = Number.POSITIVE_INFINITY
 
 /**
  * O FlowPilot é compartilhado entre produções e perfis: só pode ser reiniciado automaticamente quando

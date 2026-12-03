@@ -112,7 +112,7 @@ const NOT_LYRICS = /amara\.org|legendas? (pela|por)|subtitles? by|thanks for wat
 
 function isRealLyric(text: string): boolean {
   const cleaned = text
-    .replace(/[♪♫♬♩\[\]()*_-]/g, ' ')
+    .replace(/[♪♫♬♩[\]()*_-]/g, ' ')
     .replace(/\b(m[uú]sica|music|instrumental|aplausos|applause)\b/gi, ' ')
     .trim()
   return cleaned.length > 0 && !NOT_LYRICS.test(text)
@@ -701,7 +701,7 @@ export function refineMusicCuts(
   bounds = bounds.filter((time, index) => index === 0 || time - bounds[index - 1] >= 0.5)
 
   // 2) une trechos curtos demais, removendo a fronteira mais fraca
-  let edges = [0, ...bounds, duration]
+  const edges = [0, ...bounds, duration]
   for (let guard = 0; guard < 500; guard += 1) {
     let shortest = -1
     let shortestLen = Number.POSITIVE_INFINITY

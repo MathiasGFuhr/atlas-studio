@@ -300,10 +300,16 @@ export const flowStudioRepository = {
 
     db.prepare(`DELETE FROM flow_lipsync_scenes WHERE project_id = ?`).run(pid)
 
+    // Deduplica entradas com mesmo número de cena (mantendo a última) para evitar UNIQUE constraint failed.
+    const dedupedEntries = new Map<number, string>()
     for (const entry of entries) {
       const sceneNumber = Math.max(1, Math.floor(Number(entry.number)))
       const prompt = String(entry.text ?? '').trim()
       if (!prompt) continue
+      dedupedEntries.set(sceneNumber, prompt)
+    }
+
+    for (const [sceneNumber, prompt] of dedupedEntries.entries()) {
       const detectedTags = extractPromptTags(prompt)
       for (const normTag of detectedTags) {
         if (!existingTagSet.has(normTag)) {
@@ -323,7 +329,7 @@ export const flowStudioRepository = {
       const status: FlowSceneStatus = outputPath ? 'downloaded' : 'pending'
 
       db.prepare(
-        `INSERT INTO flow_lipsync_scenes
+        `INSERT OR REPLACE INTO flow_lipsync_scenes
          (id, project_id, scene_number, prompt, tag_names_json, extra_image_paths_json, status, error_message, output_path, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
       ).run(

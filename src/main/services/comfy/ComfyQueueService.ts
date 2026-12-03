@@ -49,6 +49,8 @@ export type ComfyQueueDeps = {
     client: ComfyApi
     onProgress: (message: string) => void
   }) => Promise<void>
+  /** Auto-reconecta ao Pod ComfyUI RUNNING no RunPod quando o endereço salvo ficar obsoleto/offline. */
+  recoverConnection?: () => Promise<string | null>
 }
 
 function errorMessage(error: unknown): string {
@@ -68,6 +70,7 @@ export class ComfyQueueService {
   private readonly resolveOutputDir: (batch: ComfyBatch) => string
   private readonly onVideoDownloaded: NonNullable<ComfyQueueDeps['onVideoDownloaded']>
   private readonly ensureLtx25Models?: ComfyQueueDeps['ensureLtx25Models']
+  private readonly recoverConnection?: ComfyQueueDeps['recoverConnection']
   private readonly verifiedLtx25Pods = new Set<string>()
   private readonly clientId = randomUUID()
   private readonly downloads = new Map<string, Promise<void>>()
@@ -84,6 +87,7 @@ export class ComfyQueueService {
     this.resolveOutputDir = deps.resolveOutputDir ?? ((batch) => batch.outputDir)
     this.onVideoDownloaded = deps.onVideoDownloaded ?? (async () => undefined)
     this.ensureLtx25Models = deps.ensureLtx25Models
+    this.recoverConnection = deps.recoverConnection
   }
 
   /** Ao abrir o Atlas: envios interrompidos no meio voltam para a fila e o lote continua. */
@@ -302,6 +306,15 @@ export class ComfyQueueService {
       await this.checkQueued(client, batch, mapping)
     } catch (error) {
       if (!(error instanceof ComfyUnreachableError)) throw error
+      if (this.recoverConnection) {
+        const recoveredUrl = await this.recoverConnection().catch(() => null)
+        if (recoveredUrl && recoveredUrl !== baseUrl) {
+          this.log('comfy.batch.reconnected_url', { batchId: batch.id, baseUrl: recoveredUrl })
+          this.unreachableStreak = 0
+          this.store.updateBatch(batch.id, { lastError: null })
+          return
+        }
+      }
       this.unreachableStreak += 1
       this.store.updateBatch(batch.id, { lastError: error.message })
       return

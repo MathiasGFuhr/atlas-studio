@@ -94,7 +94,7 @@ export async function refreshRunpodInfraStatus(
       }),
     ])
 
-    const gpuCatalog = gpus.map(summarizeGpuType).slice(0, 40)
+    const gpuCatalog = gpus.map(summarizeGpuType)
     const pods = podsV2
       .filter((pod) => pod.id)
       .map(summarizeV2Pod)

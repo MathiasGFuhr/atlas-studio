@@ -453,7 +453,7 @@ export function selectBestTemporaryPodGpuCandidates(
     maxUsdPerHour: effectiveMax,
     strategy: options.strategy,
     useNetworkVolume: false,
-    preferredCloud: options.preferredCloud ?? 'SECURE',
+    preferredCloud: options.preferredCloud ?? 'ANY',
     explicitGpuFilter:
       options.allowedGpuIds && options.allowedGpuIds.length > 0 ? options.allowedGpuIds : null,
   })
@@ -647,7 +647,7 @@ export function rankCompatibleRunpodPodsForLipsync(
     const tech = assessGpuTechnicalEligibility(hardware, { workflowPreset: targetPreset, minVramGb })
     if (!tech.eligible) continue
     const effectiveMaxUsd = clampRunpodMaxUsdPerHour(options.maxCostPerHr ?? RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR)
-    if (pod.costPerHr != null && pod.costPerHr > effectiveMaxUsd) {
+    if (pod.costPerHr != null && pod.costPerHr > effectiveMaxUsd + 0.0001) {
       continue
     }
 

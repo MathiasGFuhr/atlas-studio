@@ -656,7 +656,7 @@ function buildQueuesSnapshot(
     : totalBroll === 0
       ? 'Sem cenas B-roll narrativas no escopo'
       : firstActiveVideoWatch
-        ? `Aguardando Veo${firstActiveVideoWatch.isLowerPriority ? ' Lower Priority' : ''} (${firstActiveVideoWatch.sceneId} · ${formatShortElapsed(Math.round((Date.now() - firstActiveVideoWatch.submittedAtMs) / 1000))} / máx. ${Math.round(firstActiveVideoWatch.timeoutMs / 60_000)}m)`
+        ? `Aguardando Veo${firstActiveVideoWatch.isLowerPriority ? ' Lower Priority' : ''} (${firstActiveVideoWatch.sceneId} · ${formatShortElapsed(Math.round((Date.now() - firstActiveVideoWatch.submittedAtMs) / 1000))}${firstActiveVideoWatch.timeoutMs > 0 && Number.isFinite(firstActiveVideoWatch.timeoutMs) ? ` / máx. ${Math.round(firstActiveVideoWatch.timeoutMs / 60_000)}m` : ''})`
         : runtime && runtime.submittingVideoScenes.size > 0
           ? `Submetendo ${activeVideoSceneIds.join(', ')} ao Google Flow`
           : completedVideos >= totalBroll
@@ -4044,7 +4044,7 @@ export class SceneFrameBatchService {
           }
 
           const elapsedMs = checkedMs - wj.submittedAtMs
-          if (elapsedMs >= wj.timeoutMs) {
+          if (wj.timeoutMs > 0 && Number.isFinite(wj.timeoutMs) && elapsedMs >= wj.timeoutMs) {
             runtime.watchdogJobs.delete(wj.providerJobId)
             wj.dispatchLease?.release({ ok: false, category: 'remote_result_uncertain' })
             const isVideo = wj.kind === 'broll_video'
@@ -4395,7 +4395,7 @@ export class SceneFrameBatchService {
         })
         syncAndPersist(true)
 
-        const requestId = `framebatch-${batch.batchId.slice(0, 12)}-s${sceneNum}-a${item.attempts}-${Date.now()}`
+        const requestId = `framebatch-${batch.batchId.slice(0, 12)}-s${sceneNum}-a${item.attempts}-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`
         defaultAiStudioAsyncJobManager.clearRunCancellationFlag(runId)
         aiStudioRepository.updateRunStatus(runId, {
           status: 'producing',
@@ -4817,7 +4817,7 @@ export class SceneFrameBatchService {
         })
         syncAndPersist(true)
 
-        const requestId = `brollvid-${batch.batchId.slice(0, 12)}-s${sceneNum}-a${item.videoAttempts}-${Date.now()}`
+        const requestId = `brollvid-${batch.batchId.slice(0, 12)}-s${sceneNum}-a${item.videoAttempts}-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`
         defaultAiStudioAsyncJobManager.clearRunCancellationFlag(runId)
         aiStudioRepository.updateRunStatus(runId, {
           status: 'producing',

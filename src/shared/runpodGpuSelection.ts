@@ -1269,6 +1269,19 @@ function lookupTelemetry(
   return (k1 && map[k1]) || (k2 && map[k2]) || null
 }
 
+const RUNPOD_PRICE_EPSILON = 0.0001
+
+function normalizeGpuMatchKey(raw: string | null | undefined): string {
+  return String(raw ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/\bnvidia\b/g, '')
+    .replace(/\bgeforce\b/g, '')
+    .replace(/\bgeneration\b/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+}
+
 function resolveConfirmedCatalogPrice(
   entry: RunpodGpuCatalogEntry,
   preferredCloud: 'SECURE' | 'COMMUNITY' | 'ANY',
@@ -1292,10 +1305,10 @@ function resolveConfirmedCatalogPrice(
     return null
   }
   // ANY: prefere SECURE quando dentro do teto; caso contrário considera COMMUNITY se dentro do teto
-  if (secure != null && secure <= maxUsdPerHour) {
+  if (secure != null && secure <= maxUsdPerHour + RUNPOD_PRICE_EPSILON) {
     return { price: secure, cloud: 'SECURE', priceSource: 'catalog_secure' }
   }
-  if (community != null && community <= maxUsdPerHour) {
+  if (community != null && community <= maxUsdPerHour + RUNPOD_PRICE_EPSILON) {
     return { price: community, cloud: 'COMMUNITY', priceSource: 'catalog_community' }
   }
   if (secure != null) return { price: secure, cloud: 'SECURE', priceSource: 'catalog_secure' }
@@ -1332,7 +1345,7 @@ export function planIntelligentRunpodGpuSelection(
   const minVramGb = getWorkflowMinimumVramGb(input.workflowPreset)
   const useNetworkVolume = input.useNetworkVolume !== false
   const preferredStorageName = String(input.preferredStorageName ?? '').trim() || 'AtlasStudio-LTX23'
-  const preferredCloud = input.preferredCloud ?? 'SECURE'
+  const preferredCloud = input.preferredCloud ?? 'ANY'
   const sceneCountEstimate = Math.max(1, input.sceneCountEstimate ?? 4)
   const diskPlan = calculateRequiredPodDiskPlan(input.requiredModels ?? [])
   const managedIdSet = new Set(input.atlasManagedPodIds ?? [])
@@ -1386,11 +1399,34 @@ export function planIntelligentRunpodGpuSelection(
       null
     : null
 
+  // Fallback de storage do usuário: se nenhum volume tem o nome literal `AtlasStudio-LTX23`,
+  // aproveita um volume real não-legado (>= 60 GB com DC) — priorizando volumes montados em Pods
+  // ComfyUI existentes — para consultar e usar imediatamente as GPUs disponíveis nesse storage.
+  const mountedVolumeIds = new Set(
+    input.pods.flatMap((p) => (p.hasComfyPort ? (p.networkMounts ?? []).map((m) => m.volumeId) : [])),
+  )
+  const fallbackUserStorage: RunpodStorageCandidate | null =
+    useNetworkVolume && !compatibleStorage
+      ? [...allVolumes]
+          .filter((v) => !v.isLegacyLtx25 && Boolean(v.dataCenterId?.trim()) && (v.sizeGb == null || v.sizeGb >= 60))
+          .sort((a, b) => {
+            const aMounted = mountedVolumeIds.has(a.volumeId) ? 1 : 0
+            const bMounted = mountedVolumeIds.has(b.volumeId) ? 1 : 0
+            if (bMounted !== aMounted) return bMounted - aMounted
+            return (b.sizeGb ?? 0) - (a.sizeGb ?? 0)
+          })[0] ?? null
+      : null
+  const effectiveStorage = compatibleStorage ?? fallbackUserStorage
+
   if (!useNetworkVolume) {
     priorityNotes.push('Network Volume desativado nas configurações — provisionamento usará disco temporário.')
   } else if (compatibleStorage) {
     priorityNotes.push(
       `Storage compatível identificado: ${compatibleStorage.volumeName} (${compatibleStorage.sizeGb ?? '?'} GB em ${compatibleStorage.dataCenterId}).`,
+    )
+  } else if (fallbackUserStorage) {
+    priorityNotes.push(
+      `Storage da conta identificado para reutilização: ${fallbackUserStorage.volumeName} (${fallbackUserStorage.sizeGb ?? '?'} GB em ${fallbackUserStorage.dataCenterId}).`,
     )
   } else if (allVolumes.some((v) => v.isLegacyLtx25)) {
     priorityNotes.push(
@@ -1403,32 +1439,18 @@ export function planIntelligentRunpodGpuSelection(
   }
 
   // =========================================================================
-  // PRIORIDADE 1 — REAPROVEITAMENTO DE POD ATIVO GERENCIADO PELO ATLAS
+  // PRIORIDADE 1 — REAPROVEITAMENTO DE POD ATIVO COMPATÍVEL (ATLAS → CONTA)
   // =========================================================================
   const tier1Candidates: RunpodSelectionDecisionCandidate[] = []
-  for (const pod of input.pods) {
+  const userRunningFallbackPods: RunpodPodSummary[] = []
+
+  const evaluatePodForTier1 = (
+    pod: RunpodPodSummary,
+    ownership: 'atlas' | 'authorized' | 'user_running_fallback',
+  ) => {
     const statusUpper = String(pod.status ?? '').toUpperCase()
-    const isAtlasManaged =
-      managedIdSet.has(pod.id) || Boolean(input.isAtlasManagedPodName?.(pod.name))
-    const isExplicitlyAuthorized = Boolean(authorizedIdSet?.has(pod.id))
-
-    if (!isAtlasManaged && !isExplicitlyAuthorized) {
-      if (statusUpper === 'RUNNING' && pod.hasComfyPort) {
-        discarded.push({
-          targetType: 'pod',
-          gpuId: pod.gpuType ?? 'desconhecida',
-          displayName: pod.name,
-          dataCenterId: pod.dataCenterId,
-          podId: pod.id,
-          vramGb: pod.gpuMemoryGb,
-          priceUsd: pod.costPerHr,
-          reasonCode: 'NOT_ATLAS_MANAGED',
-          reason: 'Pod manual não gerenciado pelo Atlas preservado intacto (fora do escopo de reutilização automática).',
-        })
-      }
-      continue
-    }
-
+    const isAtlasManaged = ownership === 'atlas'
+    const isExplicitlyAuthorized = ownership === 'authorized'
     const isActiveStatus =
       statusUpper === 'RUNNING' || statusUpper === 'STARTING' || statusUpper === 'PROVISIONING'
     const canReuseStopped = Boolean(input.allowReuseAuthorizedStoppedPods && isExplicitlyAuthorized && statusUpper === 'EXITED')
@@ -1444,7 +1466,7 @@ export function planIntelligentRunpodGpuSelection(
         reasonCode: 'POD_NOT_ACTIVE_OR_UNSTARTABLE',
         reason: `Pod ${pod.name} está em estado ${statusUpper || 'desconhecido'} (não ativo para reaproveitamento imediato).`,
       })
-      continue
+      return
     }
 
     const compat = assessLtxPodCompatibility(pod, input.gpuCatalog)
@@ -1460,7 +1482,7 @@ export function planIntelligentRunpodGpuSelection(
         reasonCode: 'WORKFLOW_INCOMPATIBLE',
         reason: compat.reasons[0] || `Pod ${pod.name} incompatível com ComfyUI/LTX-2.3.`,
       })
-      continue
+      return
     }
 
     if (!pod.hasComfyPort) {
@@ -1475,14 +1497,31 @@ export function planIntelligentRunpodGpuSelection(
         reasonCode: 'WORKFLOW_INCOMPATIBLE',
         reason: `Pod ${pod.name} não expõe porta 8188/http do ComfyUI.`,
       })
-      continue
+      return
     }
 
-    // Validação estrita de preço confirmado <= US$ 1,11/h
-    const podPrice =
+    const podGpuNorm = normalizeGpuMatchKey(pod.gpuType)
+    const catalogHit = input.gpuCatalog.find(
+      (g) =>
+        g.id.toLowerCase() === (pod.gpuType ?? '').toLowerCase() ||
+        g.name.toLowerCase() === (pod.gpuType ?? '').toLowerCase() ||
+        (podGpuNorm && (normalizeGpuMatchKey(g.id) === podGpuNorm || normalizeGpuMatchKey(g.name) === podGpuNorm)),
+    )
+
+    // Validação estrita de preço confirmado <= US$ 1,11/h (com fallback para preço confirmado no catálogo se a API omitir `cost`)
+    const livePodPrice =
       typeof pod.costPerHr === 'number' && Number.isFinite(pod.costPerHr) && pod.costPerHr > 0
         ? pod.costPerHr
         : null
+    const catalogFallbackPrice =
+      livePodPrice == null && catalogHit
+        ? resolveConfirmedCatalogPrice(
+            catalogHit,
+            pod.cloud === 'COMMUNITY' ? 'COMMUNITY' : pod.cloud === 'SECURE' ? 'SECURE' : 'ANY',
+            effectiveMaxUsdPerHour,
+          )?.price ?? null
+        : null
+    const podPrice = livePodPrice ?? catalogFallbackPrice
     if (podPrice == null) {
       discarded.push({
         targetType: 'pod',
@@ -1495,9 +1534,9 @@ export function planIntelligentRunpodGpuSelection(
         reasonCode: 'UNCONFIRMED_PRICE',
         reason: `Preço real/hora do Pod ${pod.name} não confirmado pela API do RunPod.`,
       })
-      continue
+      return
     }
-    if (podPrice > effectiveMaxUsdPerHour) {
+    if (podPrice > effectiveMaxUsdPerHour + RUNPOD_PRICE_EPSILON) {
       discarded.push({
         targetType: 'pod',
         gpuId: pod.gpuType ?? 'desconhecida',
@@ -1509,12 +1548,9 @@ export function planIntelligentRunpodGpuSelection(
         reasonCode: 'OVER_MAX_PRICE',
         reason: `Pod ${pod.name} custa US$ ${podPrice.toFixed(2)}/h, acima do limite de US$ ${effectiveMaxUsdPerHour.toFixed(2)}/h.`,
       })
-      continue
+      return
     }
 
-    const catalogHit = input.gpuCatalog.find(
-      (g) => g.id.toLowerCase() === (pod.gpuType ?? '').toLowerCase() || g.name.toLowerCase() === (pod.gpuType ?? '').toLowerCase(),
-    )
     const hardware = resolveGpuHardwareProfile(
       pod.gpuType ?? catalogHit?.id,
       catalogHit?.name ?? pod.gpuType,
@@ -1538,7 +1574,7 @@ export function planIntelligentRunpodGpuSelection(
         reasonCode: tech.reasonCode ?? 'WORKFLOW_INCOMPATIBLE',
         reason: tech.reason ?? `Pod ${pod.name} tecnicamente incompatível.`,
       })
-      continue
+      return
     }
 
     const podReady =
@@ -1547,8 +1583,8 @@ export function planIntelligentRunpodGpuSelection(
       readyPodSet.has(`${pod.id}:ltx-2.3`) ||
       readyPodSet.has(`${pod.id}:ltx-2.3-hq-a`)
     const mountedStorage =
-      compatibleStorage && pod.networkMounts.some((m) => m.volumeId === compatibleStorage.volumeId)
-        ? compatibleStorage
+      effectiveStorage && (pod.networkMounts ?? []).some((m) => m.volumeId === effectiveStorage.volumeId)
+        ? effectiveStorage
         : null
     const needsDownload = !podReady && !mountedStorage && !isAtlasManaged
     const estProvSec = statusUpper === 'RUNNING' ? 10 : statusUpper === 'STARTING' || statusUpper === 'PROVISIONING' ? 45 : 90
@@ -1567,8 +1603,13 @@ export function planIntelligentRunpodGpuSelection(
       sceneCountEstimate,
     })
 
+    const ownershipLabel = isAtlasManaged
+      ? 'gerenciado pelo Atlas'
+      : isExplicitlyAuthorized
+        ? 'autorizado'
+        : 'ComfyUI ativo na conta RunPod (preservado sem encerrar)'
     const reasons = [
-      `Prioridade 1 — Reaproveitamento de Pod ${isAtlasManaged ? 'gerenciado pelo Atlas' : 'autorizado'} (${pod.name} · ${statusUpper})`,
+      `Prioridade 1 — Reaproveitamento de Pod ${ownershipLabel} (${pod.name} · ${statusUpper})`,
       `${pod.gpuType ?? 'GPU'} · ${hardware.vramGb ?? '?'} GB VRAM · US$ ${podPrice.toFixed(2)}/h (≤ US$ ${effectiveMaxUsdPerHour.toFixed(2)}/h)`,
       ...(mountedStorage ? [`Storage ${mountedStorage.volumeName} já montado em ${mountedStorage.dataCenterId}`] : []),
       ...(podReady ? ['Modelos LTX-2.3 previamente verificados (sem novo download)'] : []),
@@ -1586,13 +1627,13 @@ export function planIntelligentRunpodGpuSelection(
       dataCenterId: pod.dataCenterId,
       cloud: pod.cloud === 'COMMUNITY' ? 'COMMUNITY' : 'SECURE',
       confirmedHourlyPriceUsd: podPrice,
-      priceSource: 'pod_live',
+      priceSource: livePodPrice != null ? 'pod_live' : 'catalog_secure',
       availability: statusUpper,
       podId: pod.id,
       podName: pod.name,
       podStatus: pod.status,
       podComfyUrl: pod.comfyProxyUrl,
-      networkVolumeId: mountedStorage?.volumeId ?? pod.networkMounts[0]?.volumeId ?? null,
+      networkVolumeId: mountedStorage?.volumeId ?? (pod.networkMounts ?? [])[0]?.volumeId ?? null,
       networkVolumeName: mountedStorage?.volumeName ?? null,
       networkVolumeSizeGb: mountedStorage?.sizeGb ?? null,
       needsModelDownload: needsDownload,
@@ -1609,6 +1650,25 @@ export function planIntelligentRunpodGpuSelection(
       selectionReasons: reasons,
       summaryReason: reasons.slice(0, 2).join(' · '),
     })
+  }
+
+  for (const pod of input.pods) {
+    const statusUpper = String(pod.status ?? '').toUpperCase()
+    const isAtlasManaged =
+      managedIdSet.has(pod.id) || Boolean(input.isAtlasManagedPodName?.(pod.name))
+    const isExplicitlyAuthorized = Boolean(authorizedIdSet?.has(pod.id))
+
+    if (!isAtlasManaged && !isExplicitlyAuthorized) {
+      if (
+        (statusUpper === 'RUNNING' || statusUpper === 'STARTING' || statusUpper === 'PROVISIONING') &&
+        pod.hasComfyPort
+      ) {
+        userRunningFallbackPods.push(pod)
+      }
+      continue
+    }
+
+    evaluatePodForTier1(pod, isAtlasManaged ? 'atlas' : 'authorized')
   }
   tier1Candidates.sort((a, b) => b.score - a.score || a.confirmedHourlyPriceUsd - b.confirmedHourlyPriceUsd)
 
@@ -1687,7 +1747,7 @@ export function planIntelligentRunpodGpuSelection(
       continue
     }
 
-    if (resolvedPrice.price > effectiveMaxUsdPerHour) {
+    if (resolvedPrice.price > effectiveMaxUsdPerHour + RUNPOD_PRICE_EPSILON) {
       discarded.push({
         targetType: 'gpu',
         gpuId: gpu.id,
@@ -1713,7 +1773,7 @@ export function planIntelligentRunpodGpuSelection(
     })
   }
 
-  // Mapa de disponibilidade por datacenter -> gpuId (lowercase)
+  // Mapa de disponibilidade por datacenter -> gpuId (lowercase + chave normalizada)
   const dcMap = new Map<string, RunpodDatacenterCatalogEntry>()
   const dcGpuAvailability = new Map<string, Map<string, 'HIGH' | 'MEDIUM' | 'LOW' | 'NONE' | 'UNKNOWN'>>()
   for (const dc of input.dataCenters) {
@@ -1723,26 +1783,41 @@ export function planIntelligentRunpodGpuSelection(
     const inner = new Map<string, 'HIGH' | 'MEDIUM' | 'LOW' | 'NONE' | 'UNKNOWN'>()
     for (const row of dc.gpuAvailability ?? []) {
       const norm = normalizeAvailability(row.availability)
-      if (row.id) inner.set(row.id.trim().toLowerCase(), norm)
-      if (row.name) inner.set(row.name.trim().toLowerCase(), norm)
+      if (row.id) {
+        inner.set(row.id.trim().toLowerCase(), norm)
+        const k = normalizeGpuMatchKey(row.id)
+        if (k && !inner.has(k)) inner.set(k, norm)
+      }
+      if (row.name) {
+        inner.set(row.name.trim().toLowerCase(), norm)
+        const k = normalizeGpuMatchKey(row.name)
+        if (k && !inner.has(k)) inner.set(k, norm)
+      }
     }
     dcGpuAvailability.set(dcId, inner)
   }
 
   const lookupDcAvail = (dcId: string, gpu: RunpodGpuCatalogEntry): 'HIGH' | 'MEDIUM' | 'LOW' | 'NONE' | 'UNKNOWN' | null => {
     const inner = dcGpuAvailability.get(dcId.trim().toUpperCase())
-    if (!inner) return null
-    return inner.get(gpu.id.trim().toLowerCase()) ?? inner.get(gpu.name.trim().toLowerCase()) ?? null
+    if (!inner || inner.size === 0) return null
+    return (
+      inner.get(gpu.id.trim().toLowerCase()) ??
+      inner.get(gpu.name.trim().toLowerCase()) ??
+      inner.get(normalizeGpuMatchKey(gpu.id)) ??
+      inner.get(normalizeGpuMatchKey(gpu.name)) ??
+      null
+    )
   }
 
   // =========================================================================
   // PRIORIDADE 2 — GPUs DISPONÍVEIS NO DATACENTER DO STORAGE COMPATÍVEL
   // =========================================================================
   const tier2Candidates: RunpodSelectionDecisionCandidate[] = []
-  const storageDcUpper = compatibleStorage?.dataCenterId?.trim().toUpperCase() ?? null
+  const storageDcUpper = effectiveStorage?.dataCenterId?.trim().toUpperCase() ?? null
 
-  if (compatibleStorage && storageDcUpper && (!explicitDcSet || explicitDcSet.has(storageDcUpper))) {
-    const hasDcCatalog = dcMap.has(storageDcUpper)
+  if (effectiveStorage && storageDcUpper && (!explicitDcSet || explicitDcSet.has(storageDcUpper))) {
+    const storageDcEntry = dcMap.get(storageDcUpper)
+    const hasDcCatalog = Boolean(storageDcEntry && (storageDcEntry.gpuAvailability?.length ?? 0) > 0)
     for (const item of eligibleCatalogGpus) {
       const dcAvail = hasDcCatalog
         ? lookupDcAvail(storageDcUpper, item.entry)
@@ -1753,12 +1828,12 @@ export function planIntelligentRunpodGpuSelection(
             targetType: 'gpu',
             gpuId: item.entry.id,
             displayName: item.entry.name || item.entry.id,
-            dataCenterId: compatibleStorage.dataCenterId,
+            dataCenterId: effectiveStorage.dataCenterId,
             podId: null,
             vramGb: item.hardware.vramGb,
             priceUsd: item.price,
             reasonCode: 'UNAVAILABLE',
-            reason: `Indisponível no datacenter do storage (${compatibleStorage.dataCenterId}).`,
+            reason: `Indisponível no datacenter do storage (${effectiveStorage.dataCenterId}).`,
           })
         }
         continue
@@ -1780,7 +1855,7 @@ export function planIntelligentRunpodGpuSelection(
       })
 
       const reasons = [
-        `Prioridade 2 — Storage compatível "${compatibleStorage.volumeName}" em ${compatibleStorage.dataCenterId} (modelos reutilizados após verificação de integridade)`,
+        `Prioridade 2 — Storage "${effectiveStorage.volumeName}" em ${effectiveStorage.dataCenterId} (modelos reutilizados após verificação de integridade)`,
         `${item.entry.name || item.entry.id} · ${item.hardware.vramGb ?? '?'} GB VRAM · US$ ${item.price.toFixed(2)}/h · disp. ${dcAvail}`,
         item.hardware.hardwareSummary,
         ...(scored.validationStatus === 'unvalidated'
@@ -1797,7 +1872,7 @@ export function planIntelligentRunpodGpuSelection(
         gpuId: item.entry.id,
         gpuDisplayName: item.entry.name || item.entry.id,
         vramGb: item.hardware.vramGb,
-        dataCenterId: compatibleStorage.dataCenterId,
+        dataCenterId: effectiveStorage.dataCenterId,
         cloud: item.cloud,
         confirmedHourlyPriceUsd: item.price,
         priceSource: item.priceSource,
@@ -1806,9 +1881,9 @@ export function planIntelligentRunpodGpuSelection(
         podName: null,
         podStatus: null,
         podComfyUrl: null,
-        networkVolumeId: compatibleStorage.volumeId,
-        networkVolumeName: compatibleStorage.volumeName,
-        networkVolumeSizeGb: compatibleStorage.sizeGb,
+        networkVolumeId: effectiveStorage.volumeId,
+        networkVolumeName: effectiveStorage.volumeName,
+        networkVolumeSizeGb: effectiveStorage.sizeGb,
         needsModelDownload: false,
         requiredDiskGb: diskPlan.containerDiskGb,
         estimatedProvisioningSec: estProvSec,
@@ -1834,7 +1909,7 @@ export function planIntelligentRunpodGpuSelection(
 
     if (tier2Candidates.length === 0) {
       priorityNotes.push(
-        `Nenhuma GPU elegível (≤ US$ ${effectiveMaxUsdPerHour.toFixed(2)}/h, ≥ ${minVramGb} GB VRAM) disponível no datacenter do storage (${compatibleStorage.dataCenterId}) — buscando imediatamente em outros datacenters.`,
+        `Nenhuma GPU elegível (≤ US$ ${effectiveMaxUsdPerHour.toFixed(2)}/h, ≥ ${minVramGb} GB VRAM) disponível no datacenter do storage (${effectiveStorage.dataCenterId}) — buscando imediatamente em outros datacenters.`,
       )
     }
   }
@@ -1926,9 +2001,14 @@ export function planIntelligentRunpodGpuSelection(
         })
       }
     }
-  } else if (input.dataCenters.length === 0) {
-    // Fallback quando a consulta de catálogo de datacenters não retornou entradas (ex.: mock simples / endpoint parcial):
-    // usa disponibilidade global do catálogo de GPUs sem prender a datacenter específico.
+  }
+
+  // Fallback global: quando /v2/catalog/datacenters veio vazio, omitiu gpuAvailability ou não casou IDs
+  // com o catálogo global, ainda assim promove toda GPU elegível com disponibilidade global !== NONE
+  // para que a RunPod aloque automaticamente em qualquer datacenter com vaga (<= US$ 1,11/h).
+  const shouldEmitGlobalFallback =
+    input.dataCenters.length === 0 || (tier2Candidates.length === 0 && tier3Candidates.length === 0)
+  if (shouldEmitGlobalFallback) {
     for (const item of eligibleCatalogGpus) {
       if (item.globalAvailability === 'NONE') {
         discarded.push({
@@ -2027,6 +2107,30 @@ export function planIntelligentRunpodGpuSelection(
     }
   }
 
+  // Se não há Pod Atlas ativo nem GPU provisionável (Prioridades 1/2/3 vazias),
+  // aproveita o Pod ComfyUI já RUNNING na conta do usuário (<= $1.11/h) sem encerrá-lo ao final!
+  // Caso haja Pod Atlas ou GPU provisionável disponível, preserva o Pod manual do usuário intacto.
+  if (tier1Candidates.length === 0 && tier2Candidates.length === 0 && tier3Candidates.length === 0) {
+    for (const pod of userRunningFallbackPods) {
+      evaluatePodForTier1(pod, 'user_running_fallback')
+    }
+    tier1Candidates.sort((a, b) => b.score - a.score || a.confirmedHourlyPriceUsd - b.confirmedHourlyPriceUsd)
+  } else {
+    for (const pod of userRunningFallbackPods) {
+      discarded.push({
+        targetType: 'pod',
+        gpuId: pod.gpuType ?? 'desconhecida',
+        displayName: pod.name,
+        dataCenterId: pod.dataCenterId,
+        podId: pod.id,
+        vramGb: pod.gpuMemoryGb,
+        priceUsd: pod.costPerHr,
+        reasonCode: 'NOT_ATLAS_MANAGED',
+        reason: 'Pod manual não gerenciado pelo Atlas preservado intacto (fora do escopo de reutilização automática).',
+      })
+    }
+  }
+
   const allCandidates = [...tier1Candidates, ...tier2Candidates, ...tier3Candidates]
   const selected = allCandidates[0] ?? null
 
@@ -2074,7 +2178,9 @@ export function revalidateGpuPriceBeforeProvisioning(input: {
   const hit = input.liveCatalog.find(
     (g) =>
       g.id.trim().toLowerCase() === input.gpuId.trim().toLowerCase() ||
-      g.name.trim().toLowerCase() === input.gpuId.trim().toLowerCase(),
+      g.name.trim().toLowerCase() === input.gpuId.trim().toLowerCase() ||
+      normalizeGpuMatchKey(g.id) === normalizeGpuMatchKey(input.gpuId) ||
+      normalizeGpuMatchKey(g.name) === normalizeGpuMatchKey(input.gpuId),
   )
   if (!hit) {
     return {
@@ -2107,7 +2213,10 @@ export function revalidateGpuPriceBeforeProvisioning(input: {
       message: `Revalidação pré-provisionamento bloqueada: preço efetivo (${input.cloud}) de "${hit.name || hit.id}" não pôde ser confirmado.`,
     }
   }
-  if (confirmedPriceUsd > effectiveMaxUsdPerHour || confirmedPriceUsd > RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR) {
+  if (
+    confirmedPriceUsd > effectiveMaxUsdPerHour + RUNPOD_PRICE_EPSILON ||
+    confirmedPriceUsd > RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR + RUNPOD_PRICE_EPSILON
+  ) {
     return {
       ok: false,
       confirmedPriceUsd,
@@ -2151,7 +2260,10 @@ export function revalidateExistingPodPrice(input: {
       message: `Preço horário do Pod "${input.podName}" (${input.podId}) não confirmado pela API RunPod.`,
     }
   }
-  if (price > effectiveMaxUsdPerHour || price > RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR) {
+  if (
+    price > effectiveMaxUsdPerHour + RUNPOD_PRICE_EPSILON ||
+    price > RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR + RUNPOD_PRICE_EPSILON
+  ) {
     return {
       ok: false,
       confirmedPriceUsd: price,

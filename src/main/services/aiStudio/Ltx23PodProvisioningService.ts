@@ -432,7 +432,7 @@ async function runInspectAndProvisionLtxPod(
         'sh',
         '-c',
         `echo "CUDA:$(nvidia-smi --query-gpu=name,driver_version,memory.total,compute_cap --format=csv,noheader 2>/dev/null | head -n 1)"; ` +
-          `echo "TORCH:$(python3 -c "import importlib.util,torch; cc=torch.cuda.get_device_capability(0) if torch.cuda.is_available() else None; miss=[m for m in ['av','soundfile','safetensors','einops'] if importlib.util.find_spec(m) is None]; print(f'torch={torch.__version__} cuda={torch.version.cuda or \"none\"} avail={1 if torch.cuda.is_available() else 0} cc={f\"{cc[0]}.{cc[1]}\" if cc else \"none\"} miss={\",\".join(miss) if miss else \"none\"}')" 2>/dev/null || true)"; ` +
+          `echo "TORCH:$(python3 -c "import importlib.util,torch; cc=torch.cuda.get_device_capability(0) if torch.cuda.is_available() else None; miss=[m for m in ['av','soundfile','safetensors','einops'] if importlib.util.find_spec(m) is None]; c=torch.version.cuda or 'none'; cs=(str(cc[0])+'.'+str(cc[1])) if cc else 'none'; ms=','.join(miss) if miss else 'none'; print('torch='+str(torch.__version__)+' cuda='+str(c)+' avail='+('1' if torch.cuda.is_available() else '0')+' cc='+cs+' miss='+ms)" 2>/dev/null || true)"; ` +
           `echo "DF:$(df -B1 /workspace 2>/dev/null | tail -n 1 | awk '{print $4}')"; ` +
           `M=""; for d in /workspace/runpod-slim/ComfyUI/models /workspace/ComfyUI/models /ComfyUI/models /opt/ComfyUI/models; do [ -d "$d" ] && M="$d" && break; done; ` +
           `if [ -n "$M" ]; then for rel in ${probeFilesArg}; do f="$M/$rel"; b=$(basename "$rel"); sz=$(stat -c%s "$f" 2>/dev/null || echo 0); psz=$(stat -c%s "$f.part" 2>/dev/null || echo 0); echo "FSZ:$b=$sz:$psz"; done${headerCheckSnippet}; fi; ` +
@@ -957,7 +957,10 @@ async function runInspectAndProvisionLtxPod(
 
   // 6. Aguarda conclusão dos downloads monitorando modelos presentes + integridade + orçamento cumulativo
   const pollMs = input.pollIntervalMs ?? 5_000
-  const deadline = Date.now() + (input.timeoutMs ?? 24 * 60_000)
+  const deadline =
+    input.timeoutMs != null && Number.isFinite(input.timeoutMs) && input.timeoutMs > 0
+      ? Date.now() + input.timeoutMs
+      : Number.POSITIVE_INFINITY
   let consecutiveErrors = 0
   let consecutiveIdleWithMissing = 0
   let pollCount = 0

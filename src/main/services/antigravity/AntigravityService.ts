@@ -972,6 +972,7 @@ export class AntigravityService {
     cwd?: string,
     execOpts?: {
       signal?: AbortSignal
+      inputStdin?: string
       inactivityTimeoutMs?: number
       maxWallClockMs?: number
       softStillRunningMs?: number
@@ -1022,7 +1023,7 @@ export class AntigravityService {
     }
     this.loadSession()
     const run = this.resolveAntigravityRun({ model: opts.model, effort: opts.effort })
-    const args: string[] = ['--output-format', 'json', '--print-timeout', opts.printTimeout ?? '3m']
+    const args: string[] = ['--output-format', 'json', '--print-timeout', '0']
     if (run.model) args.push('--model', run.model)
     if (run.effort) args.push('--effort', run.effort)
     for (const dir of opts.addDirs ?? []) {
@@ -1031,9 +1032,11 @@ export class AntigravityService {
     if (opts.skipPermissions && (opts.addDirs ?? []).length > 0) {
       args.push('--dangerously-skip-permissions')
     }
-    args.push('-p', opts.prompt)
 
-    const result = await this.runAgyPromptWithEffortFallback(binary, args, opts.timeoutMs ?? 200_000)
+    // Prompt sempre via stdin (nunca em argv) para eliminar spawn ENAMETOOLONG no Windows.
+    const result = await this.runAgyPromptWithEffortFallback(binary, args, 0, undefined, {
+      inputStdin: opts.prompt,
+    })
     if (this.isAuthRequired(`${result.stdout}\n${result.stderr}`)) {
       this.saveSession(false)
       this.setStatus({
@@ -1107,21 +1110,18 @@ export class AntigravityService {
 
       const run = this.resolveAntigravityRun({ model: opts.model, effort: opts.effort })
       const trackLiveness = opts.trackLiveness === true
-      const baseTimeoutMs = opts.timeoutMs ?? 200_000
-      const inactivityTimeoutMs =
-        opts.inactivityTimeoutMs ??
-        (trackLiveness ? Math.max(90_000, Math.min(baseTimeoutMs, 180_000)) : undefined)
+      // Sem limitador de tempo: turnos de IA aguardam conclusão completa sem corte por relógio ou inatividade.
+      const baseTimeoutMs = 0
+      const inactivityTimeoutMs = undefined
       const softStillRunningMs =
         opts.softStillRunningMs ?? (trackLiveness ? 45_000 : undefined)
       const heartbeatIntervalMs =
         opts.heartbeatIntervalMs ?? (trackLiveness ? 20_000 : undefined)
-      const maxWallClockMs =
-        opts.maxWallClockMs ?? (trackLiveness ? 15 * 60_000 : undefined)
+      const maxWallClockMs = undefined
 
       const buildArgs = (params: {
         useStreamJson: boolean
         resumeId: string | null
-        promptText: string
       }): string[] => {
         const args: string[] = [
           '--output-format',
@@ -1129,7 +1129,7 @@ export class AntigravityService {
           '--json-schema',
           schemaPath,
           '--print-timeout',
-          trackLiveness ? '0' : (opts.printTimeout ?? '3m'),
+          '0',
         ]
         if (opts.executionMode) {
           args.push('--mode', opts.executionMode)
@@ -1148,7 +1148,7 @@ export class AntigravityService {
         if (opts.skipPermissions && (opts.addDirs ?? []).length > 0) {
           args.push('--dangerously-skip-permissions')
         }
-        args.push('-p', params.promptText)
+        // Prompt é sempre entregue via stdin (evita spawn ENAMETOOLONG do limite de 32 KB do Windows).
         return args
       }
 
@@ -1229,8 +1229,9 @@ export class AntigravityService {
             }
           }
 
-          const execOpts =
-            trackLiveness || opts.signal || opts.onStatus
+          const execOpts = {
+            inputStdin: promptText,
+            ...(trackLiveness || opts.signal || opts.onStatus
               ? {
                   signal: opts.signal,
                   inactivityTimeoutMs,
@@ -1258,12 +1259,13 @@ export class AntigravityService {
                     })
                   },
                 }
-              : undefined
+              : {}),
+          }
 
           let useStreamJson = Boolean(trackLiveness && !this.streamJsonUnsupported)
           let result = await this.runAgyPromptWithEffortFallback(
             binary,
-            buildArgs({ useStreamJson, resumeId: effectiveResumeId, promptText }),
+            buildArgs({ useStreamJson, resumeId: effectiveResumeId }),
             baseTimeoutMs,
             opts.cwd,
             execOpts,
@@ -1283,7 +1285,7 @@ export class AntigravityService {
             })
             result = await this.runAgyPromptWithEffortFallback(
               binary,
-              buildArgs({ useStreamJson: false, resumeId: effectiveResumeId, promptText }),
+              buildArgs({ useStreamJson: false, resumeId: effectiveResumeId }),
               baseTimeoutMs,
               opts.cwd,
               execOpts,
@@ -1875,6 +1877,7 @@ export class AntigravityService {
     cwd?: string,
     execOpts?: {
       signal?: AbortSignal
+      inputStdin?: string
       inactivityTimeoutMs?: number
       maxWallClockMs?: number
       softStillRunningMs?: number
@@ -1900,6 +1903,7 @@ export class AntigravityService {
       cwd: cwd || os.homedir(),
       env: this.agyEnv(),
       timeoutMs,
+      inputStdin: execOpts?.inputStdin,
       inactivityTimeoutMs: execOpts?.inactivityTimeoutMs,
       maxWallClockMs: execOpts?.maxWallClockMs,
       softStillRunningMs: execOpts?.softStillRunningMs,

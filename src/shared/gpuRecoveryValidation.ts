@@ -45,7 +45,11 @@ export type GpuRecoveryValidationPlan = {
   estimatedCostPerHr: number | null
   preferredPod: RunpodPodSummary | null
   recovery: ComfyGpuRecoveryPreview | null
-  recommendedAction: 'reuse_existing_pod' | 'create_pod_with_network_volume' | 'none'
+  recommendedAction:
+    | 'reuse_existing_pod'
+    | 'create_pod_with_network_volume'
+    | 'create_pod_other_datacenter'
+    | 'none'
   continuousBillingRisks: string[]
   authorizationSteps: string[]
   postSuccessReportFields: string[]
@@ -93,7 +97,10 @@ export function buildGpuRecoveryValidationPlan(input: {
     Boolean(input.volumeDc) &&
     String(input.volumeDc).toUpperCase() === 'EU-RO-1'
   const reuse = input.recovery?.options.find((opt) => opt.kind === 'reuse_existing_pod') ?? null
-  const create = input.recovery?.options.find((opt) => opt.kind === 'create_pod_with_network_volume') ?? null
+  const create =
+    input.recovery?.options.find((opt) => opt.kind === 'create_pod_with_network_volume') ??
+    input.recovery?.options.find((opt) => opt.kind === 'create_pod_other_datacenter') ??
+    null
   const recommended = reuse ?? create ?? null
   const imageOk = Boolean(input.dockerImage && !/pending-pin|placeholder/i.test(input.dockerImage))
   const sceneOk =

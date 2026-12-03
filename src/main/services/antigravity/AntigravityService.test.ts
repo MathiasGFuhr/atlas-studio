@@ -495,4 +495,52 @@ describe('AntigravityService', () => {
     })
     expect(statuses.some((s) => s.startsWith('recovering:'))).toBe(true)
   })
+
+  it('envia prompts extensos (> 40 KB) exclusivamente via stdin sem -p no argv e sem limitador de tempo (previne spawn ENAMETOOLONG)', async () => {
+    const service = new AntigravityService()
+    const captured: Array<{ args: string[]; timeoutMs: number; inputStdin?: string }> = []
+
+    vi.spyOn(service as unknown as { runAgy: (...a: unknown[]) => unknown }, 'runAgy').mockImplementation(
+      async (_bin: unknown, args: unknown, timeoutMs: unknown, _cwd: unknown, execOpts?: unknown) => {
+        const opts = execOpts as { inputStdin?: string } | undefined
+        captured.push({
+          args: args as string[],
+          timeoutMs: timeoutMs as number,
+          inputStdin: opts?.inputStdin,
+        })
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            conversation_id: 'conv-huge-prompt',
+            status: 'SUCCESS',
+            structured_output: { ok: true },
+          }),
+          stderr: '',
+        }
+      },
+    )
+
+    const hugePrompt = `Planejar storyboard completo com 33 cenas.\n${'detalhe-visual '.repeat(3500)}`
+    expect(hugePrompt.length).toBeGreaterThan(40_000)
+
+    const result = await service.runAiStudioStructuredStep({
+      schemaFile: 'etapa5-storyboard-huge.json',
+      schema: { type: 'object' },
+      prompt: hugePrompt,
+      invalidMessage: 'falhou',
+      timeoutMs: 180_000,
+      printTimeout: '3m',
+      trackLiveness: true,
+    })
+
+    expect(result).toEqual({ ok: true })
+    expect(captured).toHaveLength(1)
+    expect(captured[0]!.args).not.toContain('-p')
+    expect(captured[0]!.args.join(' ').length).toBeLessThan(1_000)
+    expect(captured[0]!.args).toContain('--print-timeout')
+    const ptIdx = captured[0]!.args.indexOf('--print-timeout')
+    expect(captured[0]!.args[ptIdx + 1]).toBe('0')
+    expect(captured[0]!.timeoutMs).toBe(0)
+    expect(captured[0]!.inputStdin).toBe(hugePrompt)
+  })
 })

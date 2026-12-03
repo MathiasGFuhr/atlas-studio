@@ -61,14 +61,14 @@ describe('buildComfyGpuRecoveryPreview', () => {
     expect(preview.options[0]?.willStopOriginalIfRunning).toBe(false)
   })
 
-  it('mantém PRO 4500 mesmo se o DC só listar L4', () => {
+  it('mantém PRO 4500 e inclui opções disponíveis no DC do storage (≤ $1.11/h)', () => {
     const preview = buildComfyGpuRecoveryPreview({
       originalPod: pod(),
       volumeDataCenterId: 'EU-RO-1',
       networkVolumeId: 'tjp7a4uk0y',
       mountPath: '/runpod-volume',
       image: 'runpod/comfyui-ltx:2.3',
-      maxUsdPerHour: 1,
+      maxUsdPerHour: 1.11,
       recoveryOptions: [
         create4500,
         {
@@ -81,9 +81,10 @@ describe('buildComfyGpuRecoveryPreview', () => {
       ],
       availableGpuIdsInVolumeDc: ['NVIDIA L4'],
     })
-    expect(preview.options).toHaveLength(1)
-    expect(preview.options[0]?.gpuId).toBe('NVIDIA RTX PRO 4500 Blackwell')
-    expect(preview.options[0]?.reasons.some((line) => /Pode falhar|vaga agora/i.test(line))).toBe(true)
+    expect(preview.options.length).toBeGreaterThanOrEqual(2)
+    expect(preview.options.some((row) => row.gpuId === 'NVIDIA L4')).toBe(true)
+    const pro4500 = preview.options.find((row) => row.gpuId === 'NVIDIA RTX PRO 4500 Blackwell')
+    expect(pro4500?.reasons.some((line) => /Pode falhar|vaga agora/i.test(line))).toBe(true)
   })
 
   it('não oferece Server Edition se o DC do volume só lista a 4500 normal', () => {

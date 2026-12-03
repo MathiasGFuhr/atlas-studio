@@ -83,10 +83,9 @@ export class RunpodPilotWatchdog {
     }
 
     const conservativeMaxMinutes =
-      input.maxMinutes ??
-      (input.costPerHr > 0
-        ? Math.max(5, Math.min(45, Math.floor(((input.maxUsd * 0.88) / input.costPerHr) * 60)))
-        : 20)
+      input.maxMinutes !== undefined
+        ? input.maxMinutes
+        : Number.POSITIVE_INFINITY
 
     const lease: PilotPodLease = {
       podId: id,
@@ -115,12 +114,13 @@ export class RunpodPilotWatchdog {
         lease.estimatedUsdAccrued = this.estimateCostUsd(lease, nowMs)
         const elapsedMin = (nowMs - lease.startedAtMs) / 60_000
         const budgetCeiling = lease.maxUsd * 0.88
+        const hasTimeLimit = Number.isFinite(lease.maxMinutes) && lease.maxMinutes > 0
         if (
           (lease.maxUsd > 0 && lease.estimatedUsdAccrued >= budgetCeiling) ||
-          elapsedMin >= lease.maxMinutes
+          (hasTimeLimit && elapsedMin >= lease.maxMinutes)
         ) {
           const reason =
-            elapsedMin >= lease.maxMinutes
+            hasTimeLimit && elapsedMin >= lease.maxMinutes
               ? `watchdog_time_deadline_${lease.maxMinutes}m`
               : `watchdog_budget_deadline_${lease.estimatedUsdAccrued.toFixed(2)}_of_${lease.maxUsd.toFixed(2)}`
           logger.warn('ai_studio.runpod_watchdog.deadline_triggered', {

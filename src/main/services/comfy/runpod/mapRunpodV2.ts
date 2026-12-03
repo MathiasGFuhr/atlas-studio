@@ -27,7 +27,10 @@ function parseConfiguredHttpPorts(ports: string[] | null | undefined): number[] 
 }
 
 export function podHasComfyPort(pod: RunpodV2Pod): boolean {
-  return parseConfiguredHttpPorts(pod.ports).includes(COMFY_RUNPOD_PORT)
+  if (parseConfiguredHttpPorts(pod.ports).includes(COMFY_RUNPOD_PORT)) return true
+  return (pod.runtime?.ports ?? []).some(
+    (p) => Number(p.private) === COMFY_RUNPOD_PORT && (!p.type || String(p.type).toLowerCase() === 'http'),
+  )
 }
 
 /** Converte pod v2 no formato usado por pickRunpodComfyPod. */

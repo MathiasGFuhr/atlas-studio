@@ -364,7 +364,7 @@ export class FlowReferenceGenerationService {
     this.singerIdentityTraits = deps.singerIdentityTraits
     this.httpUrl = (deps.httpUrl || DEFAULT_FLOWPILOT_HTTP_URL).trim()
     this.pollIntervalMs = deps.pollIntervalMs ?? 1_200
-    this.maxPollTimeoutMs = deps.maxPollTimeoutMs ?? 240_000
+    this.maxPollTimeoutMs = deps.maxPollTimeoutMs ?? 0
     this.verifyDomSelectorsOnStart = deps.verifyDomSelectorsOnStart ?? true
     this.flowPilotIdleMaxWaitMs = deps.flowPilotIdleMaxWaitMs ?? FLOWPILOT_IDLE_DEFAULT_MAX_WAIT_MS
     this.flowPilotIdlePollMs = deps.flowPilotIdlePollMs ?? FLOWPILOT_IDLE_DEFAULT_POLL_MS
@@ -1913,7 +1913,7 @@ export class FlowReferenceGenerationService {
           typeof existingLedgerForRequest?.metadata?.flowBalanceBefore === 'number'
           ? existingLedgerForRequest.metadata.flowBalanceBefore
           : null
-      let flowBalanceBefore = priorFlowBalanceBefore ?? preflightPayload.flowBalanceBefore
+      const flowBalanceBefore = priorFlowBalanceBefore ?? preflightPayload.flowBalanceBefore
       const chosenModelId = preflightPayload.chosenModelId
       const providerQuotedPerImage = preflightPayload.providerQuotedPerImage
 
@@ -2034,8 +2034,13 @@ export class FlowReferenceGenerationService {
             stageLabel: `Rebaixando mídia já concluída do job ${externalJobId} sem criar novo job`,
           })
         } else {
-          const pollHardDeadline = Date.now() + FLOWPILOT_QUEUED_HARD_CAP_MS
-          let pollDeadline = Date.now() + this.maxPollTimeoutMs
+          const pollHardDeadline = Number.isFinite(FLOWPILOT_QUEUED_HARD_CAP_MS)
+            ? Date.now() + FLOWPILOT_QUEUED_HARD_CAP_MS
+            : Number.POSITIVE_INFINITY
+          let pollDeadline =
+            this.maxPollTimeoutMs > 0 && Number.isFinite(this.maxPollTimeoutMs)
+              ? Date.now() + this.maxPollTimeoutMs
+              : Number.POSITIVE_INFINITY
           let lastStageKey = ''
           let consecutivePollErrors = 0
           const maxConsecutivePollErrors = 8
@@ -2075,7 +2080,7 @@ export class FlowReferenceGenerationService {
               continue
             }
             // Na fila serial do FlowPilot (atrás de outra produção/perfil) o prazo de execução ainda não corre.
-            if (jobState.status === 'queued') {
+            if (jobState.status === 'queued' && Number.isFinite(pollDeadline)) {
               pollDeadline = Math.max(pollDeadline, Date.now() + this.maxPollTimeoutMs)
             }
             const isFlowPilotDownloading =
@@ -2545,8 +2550,13 @@ export class FlowReferenceGenerationService {
           timestamps: { submittedAt: submittedAtIso },
         })
         const remoteGenStartedAt = Date.now()
-        const pollHardDeadline = Date.now() + FLOWPILOT_QUEUED_HARD_CAP_MS
-        let pollDeadline = Date.now() + this.maxPollTimeoutMs
+        const pollHardDeadline = Number.isFinite(FLOWPILOT_QUEUED_HARD_CAP_MS)
+          ? Date.now() + FLOWPILOT_QUEUED_HARD_CAP_MS
+          : Number.POSITIVE_INFINITY
+        let pollDeadline =
+          this.maxPollTimeoutMs > 0 && Number.isFinite(this.maxPollTimeoutMs)
+            ? Date.now() + this.maxPollTimeoutMs
+            : Number.POSITIVE_INFINITY
         let lastStageKey = ''
         let consecutivePollErrors = 0
         const maxConsecutivePollErrors = 8
@@ -2604,7 +2614,7 @@ export class FlowReferenceGenerationService {
           }
 
           // Na fila serial do FlowPilot (atrás de outra produção/perfil) o prazo de execução ainda não corre.
-          if (jobState.status === 'queued') {
+          if (jobState.status === 'queued' && Number.isFinite(pollDeadline)) {
             pollDeadline = Math.max(pollDeadline, Date.now() + this.maxPollTimeoutMs)
           }
           const isFlowPilotDownloading =

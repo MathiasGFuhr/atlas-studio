@@ -203,7 +203,7 @@ export function isOmniModelName(name: string | null | undefined): boolean {
 }
 
 const MODEL_NOTICE_PAREN_RE =
-  /\s*[\(\[]\s*(?:legacy|deprecated[^)\]]*|retiring[^)\]]*|discontinued[^)\]]*|descontinuad[oa][^)\]]*|legado[^)\]]*|new|novo|nova|beta|preview|experimental|recommended|recomendado|default|padr[aã]o|ends?\s+[^)\]]*|until\s+[^)\]]*|at[eé]\s+[^)\]]*|com\s+[aá]udio|with\s+audio)\s*[\)\]]/gi
+  /\s*[([]\s*(?:legacy|deprecated[^)\]]*|retiring[^)\]]*|discontinued[^)\]]*|descontinuad[oa][^)\]]*|legado[^)\]]*|new|novo|nova|beta|preview|experimental|recommended|recomendado|default|padr[aã]o|ends?\s+[^)\]]*|until\s+[^)\]]*|at[eé]\s+[^)\]]*|com\s+[aá]udio|with\s+audio)\s*[)\]]/gi
 
 const MODEL_NOTICE_SEPARATOR_RE =
   /\s*(?:[·•|]|—|--|\s-\s)\s*(?:legacy|deprecated.*|retiring.*|discontinued.*|descontinuad[oa].*|legado.*|ends?\s+\d.*|until\s+.*|at[eé]\s+\d.*)$/i
@@ -254,7 +254,7 @@ export function canonicalizeFlowModelName(raw: string | null | undefined): strin
   if (!stripped) return ''
   return stripped
     .toLowerCase()
-    .replace(/[\[\]\(\)]/g, ' ')
+    .replace(/[[\]()]/g, ' ')
     .replace(/[·•|_—–-]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()

@@ -169,6 +169,11 @@ export const comfyQueueService = new ComfyQueueService({
   onVideoDownloaded: async (info) => {
     if (editorIngestHook) await editorIngestHook(info)
   },
+  recoverConnection: async () => {
+    if (!sqliteComfyStore.getRunpodApiKey()) return null
+    const discovered = await discoverComfyUrl().catch(() => null)
+    return discovered?.ok && discovered.baseUrl ? discovered.baseUrl : null
+  },
   ensureLtx25Models: async ({ baseUrl, client, onProgress }) => {
     if (!client.queueManagerModelInstall || !client.startManagerQueue) return
     const result = await ensureLtx25ModelsInstalled(

@@ -209,7 +209,7 @@ describe('recommendGpusForLtx', () => {
       ],
     })
     expect(rows[0]?.gpuId).toBe('NVIDIA RTX PRO 4500 Blackwell')
-    expect(rows.every((row) => !/PRO 4000/i.test(row.gpuId))).toBe(true)
+    expect(rows.some((row) => /PRO 4000/i.test(row.gpuId))).toBe(true)
   })
 })
 

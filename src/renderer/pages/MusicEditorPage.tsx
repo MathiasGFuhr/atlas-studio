@@ -1256,6 +1256,26 @@ export function MusicEditorPage() {
     }
   }
 
+  const selectedIntelSegment = useMemo(() => {
+    if (!intelReport || !selected) return null
+    return (
+      intelReport.segments.find((seg) => seg.id === selected.id) ??
+      intelReport.segments.find(
+        (seg) =>
+          Math.abs(seg.startMs / 1000 - selected.start) <= 0.06 &&
+          Math.abs(seg.endMs / 1000 - selected.end) <= 0.06,
+      ) ??
+      null
+    )
+  }, [intelReport, selected])
+
+  const visibleCuts = useMemo(() => {
+    const cuts = track?.cuts ?? []
+    const indexed = cuts.map((cut, index) => ({ cut, index }))
+    if (!reviewFilterActive) return indexed
+    return indexed.filter(({ cut }) => Boolean(cut.requiresReview))
+  }, [reviewFilterActive, track?.cuts])
+
   if (loading || !track) {
     return (
       <>
@@ -1310,27 +1330,10 @@ export function MusicEditorPage() {
 
   const autoModeEffective: AutoMode = autoMode ?? (agyReady === false ? 'tempo' : 'ia')
   const totalCutSeconds = track.cuts.reduce((sum, cut) => sum + Math.max(0, cut.end - cut.start), 0)
-  const selectedIntelSegment = useMemo(() => {
-    if (!intelReport || !selected) return null
-    return (
-      intelReport.segments.find((seg) => seg.id === selected.id) ??
-      intelReport.segments.find(
-        (seg) =>
-          Math.abs(seg.startMs / 1000 - selected.start) <= 0.06 &&
-          Math.abs(seg.endMs / 1000 - selected.end) <= 0.06,
-      ) ??
-      null
-    )
-  }, [intelReport, selected])
   const selectedIntelIndex = selectedIntelSegment && intelReport
     ? intelReport.segments.findIndex((seg) => seg.id === selectedIntelSegment.id)
     : -1
   const reviewCutsCount = track.cuts.filter((cut) => cut.requiresReview).length
-  const visibleCuts = useMemo(() => {
-    const indexed = track.cuts.map((cut, index) => ({ cut, index }))
-    if (!reviewFilterActive) return indexed
-    return indexed.filter(({ cut }) => Boolean(cut.requiresReview))
-  }, [reviewFilterActive, track.cuts])
   const mediaBadge = exportFormat === 'mp3' ? `MP3 ${bitrate} kbps` : 'WAV'
   const sideTabs: Array<{ id: SideTab; label: string; icon: ReactNode; badge?: string }> = [
     { id: 'auto', label: 'Automático', icon: <Sparkles className="h-4 w-4" /> },

@@ -1388,7 +1388,7 @@ export const aiStudioRepository = {
       createdAt: now,
     }
     db.prepare(
-      `INSERT INTO ai_studio_visual_bibles (
+      `INSERT OR REPLACE INTO ai_studio_visual_bibles (
          id, owner_user_id, run_id, project_id, version, payload_json, locked_reference_ids_json, approved_by, created_at
        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
@@ -2027,6 +2027,7 @@ export const aiStudioRepository = {
     providerJobId?: string | null
     errorCode?: string | null
   }): AiStudioCostLedgerEntry {
+    const normalizedRequestId = input.requestId.trim()
     const resolvedApprovalId =
       input.approvalId?.trim() ||
       this.ensureRunExecutionLedgerAnchor({
@@ -2035,10 +2036,79 @@ export const aiStudioRepository = {
         runId: input.runId,
       }).id
     const db = getDb()
-    const id = randomUUID()
     const now = new Date().toISOString()
     const owner = input.ownerUserId?.trim() || 'local_default'
     const status = input.initialStatus ?? 'reserved'
+    const existing = this.getCostLedgerByRequestId(normalizedRequestId)
+
+    if (existing) {
+      // Idempotência segura contra colisões `UNIQUE constraint failed: ai_studio_cost_ledger.request_id`:
+      // - Se a entrada anterior já foi liberada (`released`), recicla a linha limpa para a nova tentativa.
+      // - Se já está ativa (`reserved`, `uncertain_needs_reconciliation` ou `committed`), preserva o registro
+      //   existente e atualiza apenas metadados/providerJobId sem jamais duplicar nem estourar UNIQUE.
+      const mergedMetadata = {
+        ...(existing.metadata ?? {}),
+        ...(input.metadata ?? {}),
+      }
+      if (existing.status === 'released') {
+        db.prepare(
+          `UPDATE ai_studio_cost_ledger
+           SET owner_user_id = ?, project_id = ?, run_id = ?, approval_id = ?, tool_name = ?,
+               scene_number = ?, reference_id = ?, generated_images_count = ?,
+               provider_quoted_credits = ?, metadata_json = ?, status = ?, is_mock = ?,
+               reserved_credits = ?, reserved_usd = ?, actual_credits = NULL, actual_usd = NULL,
+               provider_job_id = ?, error_code = ?, updated_at = ?
+           WHERE request_id = ?`,
+        ).run(
+          owner,
+          input.projectId.trim(),
+          input.runId.trim(),
+          resolvedApprovalId,
+          input.toolName.trim(),
+          input.sceneNumber ?? null,
+          input.referenceId?.trim() || null,
+          Math.max(0, Math.floor(input.generatedImagesCount ?? 0)),
+          input.providerQuotedCredits ?? null,
+          JSON.stringify(mergedMetadata),
+          status,
+          input.isMock ? 1 : 0,
+          input.reservedCredits,
+          input.reservedUsd,
+          input.providerJobId ?? null,
+          input.errorCode ?? null,
+          now,
+          normalizedRequestId,
+        )
+        if (input.generatedVideosCount !== undefined || input.comfyJobsCount !== undefined) {
+          try {
+            db.prepare(
+              'UPDATE ai_studio_cost_ledger SET generated_videos_count = ?, comfy_jobs_count = ? WHERE request_id = ?',
+            ).run(
+              Math.max(0, Math.floor(input.generatedVideosCount ?? 0)),
+              Math.max(0, Math.floor(input.comfyJobsCount ?? 0)),
+              normalizedRequestId,
+            )
+          } catch {
+            /* compatibilidade anterior à v64 */
+          }
+        }
+        db.persist()
+        return this.getCostLedgerByRequestId(normalizedRequestId)!
+      }
+
+      const nextProviderJobId = existing.providerJobId ?? input.providerJobId ?? null
+      db.prepare(
+        `UPDATE ai_studio_cost_ledger
+         SET metadata_json = ?,
+             provider_job_id = COALESCE(provider_job_id, ?),
+             updated_at = ?
+         WHERE request_id = ?`,
+      ).run(JSON.stringify(mergedMetadata), nextProviderJobId, now, normalizedRequestId)
+      db.persist()
+      return this.getCostLedgerByRequestId(normalizedRequestId)!
+    }
+
+    const id = randomUUID()
     db.prepare(
       `INSERT INTO ai_studio_cost_ledger (
          id, owner_user_id, project_id, run_id, approval_id, request_id, tool_name, scene_number,
@@ -2052,7 +2122,7 @@ export const aiStudioRepository = {
       input.projectId.trim(),
       input.runId.trim(),
       resolvedApprovalId,
-      input.requestId.trim(),
+      normalizedRequestId,
       input.toolName.trim(),
       input.sceneNumber ?? null,
       input.referenceId?.trim() || null,
@@ -2082,7 +2152,7 @@ export const aiStudioRepository = {
       }
     }
     db.persist()
-    return this.getCostLedgerByRequestId(input.requestId)!
+    return this.getCostLedgerByRequestId(normalizedRequestId)!
   },
 
   getCostLedgerByRequestId(requestId: string): AiStudioCostLedgerEntry | null {
@@ -2345,7 +2415,7 @@ export const aiStudioRepository = {
     )
 
     const stmt = db.prepare(
-      `INSERT INTO ai_studio_scenes (
+      `INSERT OR REPLACE INTO ai_studio_scenes (
          id, owner_user_id, run_id, project_id, scene_number, scene_kind, interval_class,
          requires_lipsync, edit_start, edit_end, gen_start, gen_end, sync_offset_sec,
          payload_json, flow_prompt, ltx_prompt, veo_prompt, status, created_at, updated_at
@@ -2355,11 +2425,16 @@ export const aiStudioRepository = {
     let vocalCount = 0
     let brollCount = 0
     const savedIds: string[] = []
+    const seenIds = new Set<string>()
 
     for (const sc of input.scenes) {
       const displaySceneId = sc.sceneId?.trim() || `S${String(sc.sceneNumber).padStart(2, '0')}`
-      // Chave primária isolada por run_id evita colisão UNIQUE entre produções distintas (ex.: V01/B01 em dois clipes)
-      const id = `${input.runId.trim().slice(0, 8)}:${displaySceneId}:${sc.sceneNumber}`
+      // Chave primária isolada por run_id completo evita colisão UNIQUE entre produções distintas ou cenas duplicadas
+      let id = `${input.runId.trim()}:${displaySceneId}:${sc.sceneNumber}`
+      if (seenIds.has(id)) {
+        id = `${id}:${seenIds.size}`
+      }
+      seenIds.add(id)
       const payloadAttrs =
         sc.attributes && typeof sc.attributes === 'object'
           ? { ...sc.attributes, sceneId: sc.attributes.sceneId || displaySceneId }

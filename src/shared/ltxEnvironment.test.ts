@@ -22,7 +22,7 @@ describe('normalizeLtxEnvironmentPlan', () => {
     expect(plan.containerPort).toBe(8188)
     expect(plan.primaryGpuId).toBe('NVIDIA RTX PRO 4500 Blackwell')
     expect(plan.alternateGpuIds).toEqual(['NVIDIA RTX A6000', null])
-    expect(plan.maxUsdPerHour).toBe(1.2)
+    expect(plan.maxUsdPerHour).toBe(1.11)
     expect(plan.minVramGb).toBe(LTX_MINIMUM_VRAM_GB)
   })
 
@@ -82,13 +82,20 @@ describe('evaluateGpuFailover', () => {
     expect(rows[1].fitsBudget).toBe(false)
   })
 
-  it('troca PRO 4000 / 4090 persistidos pela PRO 4500', () => {
+  it('preserva GPUs NVIDIA compatíveis (RTX 4090 / PRO 4000) e troca apenas GPUs incompatíveis (AMD/legadas)', () => {
     const plan = normalizeLtxEnvironmentPlan({
       primaryGpuId: 'NVIDIA RTX PRO 4000 Blackwell',
       alternateGpuIds: ['NVIDIA GeForce RTX 4090', null],
     })
-    expect(plan.primaryGpuId).toBe('NVIDIA RTX PRO 4500 Blackwell')
-    expect(plan.alternateGpuIds[0]).toBe('NVIDIA RTX PRO 4500 Blackwell Server Edition')
+    expect(plan.primaryGpuId).toBe('NVIDIA RTX PRO 4000 Blackwell')
+    expect(plan.alternateGpuIds[0]).toBe('NVIDIA GeForce RTX 4090')
+
+    const legacy = normalizeLtxEnvironmentPlan({
+      primaryGpuId: 'AMD Instinct MI300X',
+      alternateGpuIds: ['NVIDIA Tesla T4', null],
+    })
+    expect(legacy.primaryGpuId).toBe('NVIDIA RTX 6000 Ada Generation')
+    expect(legacy.alternateGpuIds[0]).toBe('NVIDIA RTX PRO 4500 Blackwell')
   })
 })
 

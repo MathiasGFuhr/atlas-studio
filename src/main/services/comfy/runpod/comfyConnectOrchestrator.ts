@@ -89,13 +89,22 @@ function selectPreferredPod(
       pod,
       score: scoreLtxComfyPod(pod, { volumeDc, preferredId }),
       startable: podLooksStartable(pod),
+      running: isRunningStatus(pod.status),
     }))
     .sort((a, b) => b.score - a.score)
 
   if (preferredId) {
     const hit = scored.find((row) => row.pod.id === preferredId)
+    if (hit?.running) return hit.pod
+    // Se o Pod preferido está parado, mas já existe outro Pod ComfyUI RUNNING na conta
+    // (ex.: o usuário ligou/migrou um RTX 6000 Ada no RunPod), conecta imediatamente ao Pod RUNNING!
+    const bestRunning = scored.find((row) => row.running && row.score >= 0)
+    if (bestRunning) return bestRunning.pod
     if (hit?.startable) return hit.pod
   }
+
+  const bestRunning = scored.find((row) => row.running && row.score >= 0)
+  if (bestRunning) return bestRunning.pod
 
   const bestStartable = scored.find((row) => row.startable && row.score >= 0)
   if (bestStartable) return bestStartable.pod

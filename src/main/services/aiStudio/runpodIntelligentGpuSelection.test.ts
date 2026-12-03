@@ -1197,4 +1197,124 @@ describe('Seleção Inteligente e Provisionamento Automático de GPUs RunPod (10
     expect(legacy.isLegacyLtx25).toBe(true)
     expect(legacy.compatibilityReason).toMatch(/AtlasStudio-LTX25/i)
   })
+
+  it('reserveCostLedgerEntry é idempotente com o mesmo requestId (em reconciliação e após release) sem lançar UNIQUE constraint failed', () => {
+    const { owner, project, run } = seedProjectAndRun(tmpDir, 'ledger-idempotent')
+    const reqId = `reconcile-req-${Date.now()}`
+
+    const first = aiStudioRepository.reserveCostLedgerEntry({
+      requestId: reqId,
+      ownerUserId: owner,
+      projectId: project.id,
+      runId: run.id,
+      toolName: 'flow_video_broll',
+      sceneNumber: 1,
+      reservedCredits: 20,
+      reservedUsd: 0,
+      providerJobId: 'fp-job-101',
+      metadata: { attempt: 1 },
+    })
+    expect(first.status).toBe('reserved')
+
+    // Marca como uncertain_needs_reconciliation e re-reserva com o MESMO requestId (fluxo real de reconciliação)
+    aiStudioRepository.updateCostLedgerEntryStatus({
+      requestId: reqId,
+      status: 'uncertain_needs_reconciliation',
+      providerJobId: 'fp-job-101',
+    })
+    const second = aiStudioRepository.reserveCostLedgerEntry({
+      requestId: reqId,
+      ownerUserId: owner,
+      projectId: project.id,
+      runId: run.id,
+      toolName: 'flow_video_broll',
+      sceneNumber: 1,
+      reservedCredits: 20,
+      reservedUsd: 0,
+      metadata: { attempt: 2 },
+    })
+    expect(second.requestId).toBe(reqId)
+    expect(second.providerJobId).toBe('fp-job-101')
+
+    // Libera e recicla o mesmo requestId — também jamais lança UNIQUE constraint failed
+    aiStudioRepository.updateCostLedgerEntryStatus({
+      requestId: reqId,
+      status: 'released',
+      errorCode: 'retry_after_release',
+    })
+    const third = aiStudioRepository.reserveCostLedgerEntry({
+      requestId: reqId,
+      ownerUserId: owner,
+      projectId: project.id,
+      runId: run.id,
+      toolName: 'flow_video_broll',
+      sceneNumber: 1,
+      reservedCredits: 20,
+      reservedUsd: 0,
+      metadata: { attempt: 3 },
+    })
+    expect(third.requestId).toBe(reqId)
+    expect(third.status).toBe('reserved')
+  })
+
+  it('Aceita GPUs COMMUNITY ≤ US$ 1,11/h, volume de storage não-legado do usuário, fallback global de disponibilidade e Pod RUNNING do usuário quando catálogo estiver vazio', () => {
+    // 1) COMMUNITY ≤ $1.11/h aceito quando SECURE indisponível ou > $1.11/h + storage genérico + DC sem gpuAvailability detalhado
+    const communityPlan = planIntelligentRunpodGpuSelection({
+      workflowPreset: 'ltx-2.3-hq-a',
+      maxUsdPerHour: 1.11,
+      strategy: 'balanced_performance',
+      pods: [],
+      networkVolumes: [
+        { id: 'vol-user-comfy', name: 'comfy-storage-main', sizeGb: 100, dataCenterId: 'EU-RO-1' },
+      ],
+      dataCenters: [
+        { id: 'EU-RO-1', region: 'EU', gpuAvailability: [] },
+      ],
+      gpuCatalog: [
+        {
+          id: 'NVIDIA RTX 6000 Ada Generation',
+          name: 'RTX 6000 Ada',
+          memoryGb: 48,
+          securePrice: 1.49,
+          communityPrice: 1.11,
+          availability: 'MEDIUM',
+        },
+      ],
+    })
+    expect(communityPlan.selected).not.toBeNull()
+    expect(communityPlan.selected?.cloud).toBe('COMMUNITY')
+    expect(communityPlan.selected?.confirmedHourlyPriceUsd).toBe(1.11)
+    expect(communityPlan.selected?.networkVolumeId).toBe('vol-user-comfy')
+
+    // 2) Fallback para Pod RUNNING do usuário (ex.: RTX 6000 Ada $1.11/h) quando não há GPUs criáveis no catálogo
+    const runningFallbackPlan = planIntelligentRunpodGpuSelection({
+      workflowPreset: 'ltx-2.3-hq-a',
+      maxUsdPerHour: 1.11,
+      strategy: 'balanced_performance',
+      pods: [
+        {
+          id: '0cu113ur3dk6ty',
+          name: 'busy_amaranth_angelfish-migration-3',
+          status: 'RUNNING',
+          gpuType: 'NVIDIA RTX 6000 Ada Generation',
+          gpuCount: 1,
+          costPerHr: 1.11,
+          hasComfyPort: true,
+          comfyProxyUrl: 'https://0cu113ur3dk6ty-8188.proxy.runpod.net',
+          dataCenterId: 'EU-RO-1',
+          cloud: 'SECURE',
+          image: 'runpod/comfyui:2.5.0',
+          networkMounts: [],
+          volumeGb: 100,
+          containerDiskGb: 40,
+        },
+      ],
+      networkVolumes: [],
+      dataCenters: [],
+      gpuCatalog: [],
+    })
+    expect(runningFallbackPlan.selected).not.toBeNull()
+    expect(runningFallbackPlan.selected?.mode).toBe('reuse_active_pod')
+    expect(runningFallbackPlan.selected?.podId).toBe('0cu113ur3dk6ty')
+  })
 })

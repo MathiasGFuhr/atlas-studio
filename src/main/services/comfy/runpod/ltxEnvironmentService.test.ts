@@ -25,12 +25,12 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 describe('ltxEnvironmentService plan IO', () => {
-  it('persiste plano forçando dryRunOnly e troca GPU legada pela PRO 4500', () => {
+  it('persiste plano forçando dryRunOnly, preserva GPUs NVIDIA compatíveis e troca GPU AMD incompatível', () => {
     const io = memoryIo()
     const saved = saveLtxEnvironmentPlan(
       {
         dryRunOnly: false,
-        primaryGpuId: 'NVIDIA GeForce RTX 4090',
+        primaryGpuId: 'AMD Instinct MI300X',
         storageStrategy: 'network_volume',
         maxUsdPerHour: 0.9,
       },

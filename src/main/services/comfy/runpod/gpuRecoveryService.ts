@@ -10,6 +10,8 @@ import {
   type ComfyGpuRecoveryOption,
   type ComfyGpuRecoveryPreview,
 } from '../../../../shared/comfyGpuRecovery'
+import { LTX_2_3_OFFICIAL_DOCKER_IMAGE } from '../../../../shared/aiStudio/ltx23Provisioning'
+import { DEFAULT_LTX_MAX_USD_PER_HOUR } from '../../../../shared/ltxControlledValidation'
 import type { LtxEnvironmentPlan } from '../../../../shared/ltxEnvironment'
 import { planLtxGpuRecovery } from '../../../../shared/ltxRecovery'
 import type { RunpodInfraStatus, RunpodPodLifecycleState, RunpodPodSummary } from '../../../../shared/runpod'
@@ -64,7 +66,7 @@ function resolveImage(pod: RunpodPodSummary | null, plan: LtxEnvironmentPlan): s
   if (fromPod && !/pending-pin|placeholder/i.test(fromPod)) return fromPod
   const fromPlan = plan.templateImage?.trim() || null
   if (fromPlan && plan.templateTagPinned && !/pending-pin/i.test(fromPlan)) return fromPlan
-  return fromPod
+  return fromPod || LTX_2_3_OFFICIAL_DOCKER_IMAGE
 }
 
 function availabilityOk(value: string | null | undefined): boolean {
@@ -101,15 +103,34 @@ export async function buildGpuRecoveryPreview(
     null
 
   let availableGpuIdsInVolumeDc: string[] = []
+  const availableDataCentersByGpu: Record<string, string[]> = {}
   const apiKey = deps.getApiKey().trim()
-  if (apiKey && volumeDc) {
+  if (apiKey) {
     try {
       const client = deps.createClient(apiKey)
       const dcs = await client.listDataCenters({ includeGpuAvailability: true })
-      const hit = dcs.find((dc) => dc.id === volumeDc)
-      availableGpuIdsInVolumeDc = (hit?.gpuAvailability ?? [])
-        .filter((gpu) => availabilityOk(gpu.availability))
-        .map((gpu) => gpu.id)
+      for (const dc of dcs) {
+        const dcId = dc.id?.trim()
+        if (!dcId) continue
+        for (const gpu of dc.gpuAvailability ?? []) {
+          if (!availabilityOk(gpu.availability)) continue
+          const gid = gpu.id?.trim()
+          if (!gid) continue
+          const existing = availableDataCentersByGpu[gid] ?? []
+          if (!existing.includes(dcId)) existing.push(dcId)
+          availableDataCentersByGpu[gid] = existing
+          const lower = gid.toLowerCase()
+          if (lower !== gid) {
+            availableDataCentersByGpu[lower] = existing
+          }
+        }
+      }
+      if (volumeDc) {
+        const hit = dcs.find((dc) => dc.id === volumeDc)
+        availableGpuIdsInVolumeDc = (hit?.gpuAvailability ?? [])
+          .filter((gpu) => availabilityOk(gpu.availability))
+          .map((gpu) => gpu.id)
+      }
     } catch (error) {
       deps.log?.('gpu.recovery.dc_availability_failed', {
         message: error instanceof Error ? error.message : String(error),
@@ -123,9 +144,10 @@ export async function buildGpuRecoveryPreview(
     networkVolumeId: volumeId,
     mountPath: resolveMountPath(preferred, plan),
     image: resolveImage(preferred, plan),
-    maxUsdPerHour: plan.maxUsdPerHour,
+    maxUsdPerHour: plan.maxUsdPerHour ?? DEFAULT_LTX_MAX_USD_PER_HOUR,
     recoveryOptions: recovery.options,
     availableGpuIdsInVolumeDc,
+    availableDataCentersByGpu,
   })
 }
 
@@ -307,12 +329,13 @@ async function runCreateWithVolume(
   request: ComfyGpuRecoveryConfirmRequest,
 ): Promise<GpuRecoveryConfirmResult> {
   const plan = deps.getLtxPlan()
-  const volumeId = option.networkVolumeId || preview.networkVolumeId
-  const mountPath = option.mountPath || '/runpod-volume'
-  const image = option.image
-  const dc = option.dataCenterId || preview.volumeDataCenterId
+  const isOtherDc = option.kind === 'create_pod_other_datacenter'
+  const volumeId = isOtherDc ? null : (option.networkVolumeId || preview.networkVolumeId)
+  const mountPath = option.mountPath || (isOtherDc ? '/workspace' : '/runpod-volume')
+  const image = option.image || LTX_2_3_OFFICIAL_DOCKER_IMAGE
+  const dc = option.dataCenterId || (isOtherDc ? null : preview.volumeDataCenterId)
 
-  if (!volumeId || !image || !dc) {
+  if (!isOtherDc && (!volumeId || !image || !dc)) {
     return {
       status: 'error',
       message:
@@ -333,28 +356,30 @@ async function runCreateWithVolume(
     }
   }
 
-  // Espelha o migrate do console: mesma GPU/imagem/portas no DC do volume.
+  // Espelha o migrate do console: mesma GPU/imagem/portas no DC do volume (ou disco persistente em outro DC).
   const original = preview.originalPod
   const identicalGpu = Boolean(original?.gpuType && original.gpuType === option.gpuId)
   const resolvedImage = (original?.image && identicalGpu ? original.image : image) || image
-  const resolvedCloud =
+  const resolvedCloud: 'SECURE' | 'COMMUNITY' =
     original?.cloud === 'COMMUNITY' || original?.cloud === 'SECURE'
       ? original.cloud
       : plan.preferredCloud === 'COMMUNITY'
         ? 'COMMUNITY'
         : 'SECURE'
+  const altCloud: 'SECURE' | 'COMMUNITY' = resolvedCloud === 'SECURE' ? 'COMMUNITY' : 'SECURE'
   const body: RunpodCreatePodRequest = {
     name: original ? `${original.name} · migrated` : 'Atlas LTX migrated',
     image: resolvedImage,
     cloud: resolvedCloud,
-    dataCenterIds: [dc],
+    ...(dc ? { dataCenterIds: [dc] } : {}),
     gpu: { id: option.gpuId, count: 1 },
     ports: original?.ports?.length ? original.ports : ['8188/http', '22/tcp'],
-    // Container disk efêmero; modelos ficam no Network Volume. 50 GB cobre Comfy base.
+    // Container disk efêmero; modelos ficam no Network Volume ou disco persistente /workspace.
     disk: 50,
-    mounts: {
-      network: [{ volumeId, path: mountPath }],
-    },
+    mounts:
+      volumeId && !isOtherDc
+        ? { network: [{ volumeId, path: mountPath }] }
+        : { persistent: { size: 100, path: mountPath } },
   }
 
   if (request.dryRun) {
@@ -404,18 +429,25 @@ async function runCreateWithVolume(
   const client = deps.createClient(apiKey)
   const sleep = deps.sleep ?? defaultSleep
   let created: Awaited<ReturnType<RunpodClientV2['createPod']>> | null = null
-  const maxAttempts = 4
+  const attemptsToTry: RunpodCreatePodRequest[] = [
+    body,
+    { ...body, cloud: altCloud },
+    ...(isOtherDc && body.dataCenterIds ? [{ ...body, dataCenterIds: undefined }, { ...body, cloud: altCloud, dataCenterIds: undefined }] : []),
+  ]
+  const maxAttempts = attemptsToTry.length
   let lastError: unknown = null
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const reqBody = attemptsToTry[attempt - 1]!
     try {
       deps.log?.('gpu.recovery.create_post', {
         gpuId: option.gpuId,
         volumeId,
-        dc,
+        dc: reqBody.dataCenterIds?.[0] ?? null,
+        cloud: reqBody.cloud,
         identicalGpu,
         attempt,
       })
-      created = await client.createPod(body)
+      created = await client.createPod(reqBody)
       lastError = null
       break
     } catch (error) {
@@ -424,7 +456,7 @@ async function runCreateWithVolume(
       const capacity = isRunpodNoInstanceAvailableMessage(message)
       if (!capacity || attempt >= maxAttempts) break
       deps.log?.('gpu.recovery.create_retry', { attempt, message })
-      await sleep(1_500 * attempt)
+      await sleep(1_000 * attempt)
     }
   }
   if (!created) {

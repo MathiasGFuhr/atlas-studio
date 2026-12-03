@@ -903,9 +903,18 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
   }
 
   if (normalizedUrl.endsWith('/dist/flow/results.js')) {
-    const target = 'const POLL_MS = 1500;'
-    if (!normalizedLf.includes(target)) return source
-    return normalizedLf.replace(target, 'const POLL_MS = 500;')
+    let next = normalizedLf
+    if (next.includes('const POLL_MS = 1500;')) {
+      next = next.replace('const POLL_MS = 1500;', 'const POLL_MS = 500;')
+    }
+    const defaultTimeoutRe = /const DEFAULT_TIMEOUT_MS = \{[^}]+\};/
+    if (defaultTimeoutRe.test(next)) {
+      next = next.replace(
+        defaultTimeoutRe,
+        'const DEFAULT_TIMEOUT_MS = { video: Number.POSITIVE_INFINITY, image: Number.POSITIVE_INFINITY };',
+      )
+    }
+    return next === normalizedLf ? source : next
   }
 
   if (normalizedUrl.endsWith('/dist/flow/download.js')) {
@@ -918,20 +927,51 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
     ]);`
     const saveTierPatched = `    const target = items.nth(choice.index);
     await page.bringToFront?.().catch(() => undefined);
-    const dlTimeoutMs = upscale === "original" ? 45_000 : 120_000;
     const [download] = await Promise.all([
-        page.waitForEvent("download", { timeout: dlTimeoutMs }),
+        page.waitForEvent("download", { timeout: 0 }),
         // Flow ignores a mouse click on the upscaled items; the keyboard selects every item.
         target.focus().then(() => page.keyboard.press("Enter")),
     ]);`
     if (next.includes(saveTierTarget)) {
       next = next.replace(saveTierTarget, saveTierPatched)
+    } else if (next.includes('page.waitForEvent("download", { timeout: 180000 })')) {
+      next = next.replace(
+        'page.waitForEvent("download", { timeout: 180000 })',
+        'page.waitForEvent("download", { timeout: 0 })',
+      )
     }
     const saveFromViewerTarget = `    await clickRobust(selectors.downloadMediaButton.locate(page).first());`
     const saveFromViewerPatched = `    await page.bringToFront?.().catch(() => undefined);
     await clickRobust(selectors.downloadMediaButton.locate(page).first());`
     if (next.includes(saveFromViewerTarget)) {
       next = next.replace(saveFromViewerTarget, saveFromViewerPatched)
+    }
+    return next === normalizedLf ? source : next
+  }
+
+  if (normalizedUrl.endsWith('/dist/browser/session.js')) {
+    let next = normalizedLf
+    const gotoWrapTarget = `        page.setDefaultTimeout(ACTION_TIMEOUT_MS);
+        const goto = page.goto.bind(page);
+        page.goto = (url, options) => goto(withEnglishUi(url), options);`
+    const gotoWrapPatched = `        page.setDefaultTimeout(0);
+        if (typeof page.setDefaultNavigationTimeout === "function") page.setDefaultNavigationTimeout(0);
+        if (!page.__atlasEnglishGotoWrapped) {
+            page.__atlasEnglishGotoWrapped = true;
+            const goto = page.goto.bind(page);
+            page.goto = (url, options) => goto(withEnglishUi(url), options);
+        }`
+    if (next.includes(gotoWrapTarget)) {
+      next = next.replace(gotoWrapTarget, gotoWrapPatched)
+    }
+    return next === normalizedLf ? source : next
+  }
+
+  if (normalizedUrl.endsWith('/dist/core/service.js')) {
+    let next = normalizedLf
+    const idleTarget = 'const idleMs = options.idleMs ?? config.idleMinutes * 60_000;'
+    if (next.includes(idleTarget)) {
+      next = next.replace(idleTarget, 'const idleMs = options.idleMs ?? 0;')
     }
     return next === normalizedLf ? source : next
   }
@@ -985,10 +1025,29 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
   }
 
   if (normalizedUrl.endsWith('/dist/flow/overlays.js')) {
-    const hasDismiss = normalizedLf.includes(OVERLAYS_DISMISS_END_SNIPPET)
+    let next = normalizedLf
+    const clickRobustTarget = `export async function clickRobust(target) {
+    await target
+        .first()
+        .click({ timeout: 4000 })
+        .catch(() => target.first().click({ force: true, timeout: 2000 }));
+}`
+    const clickRobustPatched = `export async function clickRobust(target) {
+    const loc = target.first();
+    await loc
+        .click({ timeout: 15000 })
+        .catch(() => loc.click({ force: true, timeout: 15000 }))
+        .catch(() => loc.evaluate((el) => { if (typeof el.click === "function") el.click(); }));
+}`
+    if (next.includes(clickRobustTarget)) {
+      next = next.replace(clickRobustTarget, clickRobustPatched)
+    }
+    const hasDismiss = next.includes(OVERLAYS_DISMISS_END_SNIPPET)
     recordRuleOutcome('overlays.js', 'overlays.dismissResidualPopoversAndDialogs', hasDismiss)
-    if (!hasDismiss) return source
-    return normalizedLf.replace(OVERLAYS_DISMISS_END_SNIPPET, OVERLAYS_DISMISS_END_PATCHED)
+    if (hasDismiss) {
+      next = next.replace(OVERLAYS_DISMISS_END_SNIPPET, OVERLAYS_DISMISS_END_PATCHED)
+    }
+    return next === normalizedLf ? source : next
   }
 
   if (normalizedUrl.endsWith('/dist/flow/cleanup.js')) {
@@ -1085,6 +1144,8 @@ export async function load(
     !normalizedUrl.endsWith('/dist/flow/results.js') &&
     !normalizedUrl.endsWith('/dist/flow/download.js') &&
     !normalizedUrl.endsWith('/dist/core/queue.js') &&
+    !normalizedUrl.endsWith('/dist/core/service.js') &&
+    !normalizedUrl.endsWith('/dist/browser/session.js') &&
     !normalizedUrl.endsWith('/dist/browser/processes.js') &&
     !normalizedUrl.endsWith('/dist/server/http.js')
   ) {

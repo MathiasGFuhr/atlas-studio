@@ -28,7 +28,7 @@ let inFlightCount = 0
 let blockerReason: string | null = null
 let lastDispatchAt = 0
 let queueLoopTimer: ReturnType<typeof setTimeout> | null = null
-let localSceneStatus = new Map<number, { status: FlowSceneStatus; error?: string | null }>()
+const localSceneStatus = new Map<number, { status: FlowSceneStatus; error?: string | null }>()
 
 // Seleção & Download 4K sequencial
 let selectionModeActive = false

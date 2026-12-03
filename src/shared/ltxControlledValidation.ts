@@ -114,19 +114,35 @@ export type LtxControlledValidationPlan = {
   approvalPrompt: string
 }
 
-/** Prioridades alinhadas ao Pod validado LTX (PRO 4500 32GB — não PRO 4000 / 4090). */
+/** Teto padrão de custo por hora aceito pelo usuário para GPUs ComfyUI/LTX (US$ 1,11/h). */
+export const DEFAULT_LTX_MAX_USD_PER_HOUR = 1.11
+
+/** Ordem preferencial de GPUs compatíveis com ComfyUI/LTX (≤ US$ 1,11/h). */
 export const DEFAULT_LTX_GPU_PRIORITIES = [
+  'NVIDIA RTX 6000 Ada Generation',
+  'NVIDIA L40S',
   'NVIDIA RTX PRO 4500 Blackwell',
   'NVIDIA RTX PRO 4500 Blackwell Server Edition',
+  'NVIDIA GeForce RTX 5090',
+  'NVIDIA RTX A6000',
+  'NVIDIA A40',
+  'NVIDIA GeForce RTX 4090',
+  'NVIDIA RTX A5000',
+  'NVIDIA RTX PRO 4000 Blackwell',
 ] as const
 
-/** Só a família PRO 4500 é válida para create/recovery LTX (não L4, PRO 4000, 4090…). */
+const INCOMPATIBLE_LTX_GPU_RE =
+  /\bamd\b|radeon|instinct|\bmi100\b|\bmi200\b|\bmi210\b|\bmi250\b|\bmi300\b|\bmi325\b|\bmi350\b|\bintel\b|gaudi|habana|\bcpu\b|\bt4\b|\bv100\b|\bp100\b|\bp40\b|\bk80\b|\bm40\b|\bm60\b|\b1080\b|\b2080\b|\b3070\b|\brtx\s*2000\b|\ba2000\b|\b4000\s*sff\b/i
+
+/** Aceita qualquer GPU NVIDIA CUDA compatível com LTX/ComfyUI (RTX 6000 Ada, L40S, PRO 4500, 5090, 4090, A6000, A40…). */
 export function isAllowedLtxGpuId(gpuId: string | null | undefined): boolean {
-  if (!gpuId) return false
-  return /PRO 4500/i.test(gpuId)
+  const clean = String(gpuId ?? '').trim()
+  if (!clean) return false
+  if (INCOMPATIBLE_LTX_GPU_RE.test(clean)) return false
+  return true
 }
 
-/** Placas que o auto-detect/recovery não devem promover para LTX. */
+/** Placas incompatíveis (AMD, Intel, arquiteturas legadas Turing/Volta/Pascal). */
 export function isRejectedLtxGpuId(gpuId: string | null | undefined): boolean {
   if (!gpuId) return false
   return !isAllowedLtxGpuId(gpuId)

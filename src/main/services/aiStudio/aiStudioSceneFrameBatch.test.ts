@@ -3200,9 +3200,9 @@ describe('SceneFrameBatchService — Geração automática em lote de todos os f
     expect(aiStudioRepository.getCostLedgerByRequestId('req-b02-remote-failed')?.actualCredits).toBe(0)
   })
 
-  it('timeout adequado para Veo Lower Priority (30 min) e 409 job_running no selftest nunca vira GOOGLE_FLOW_DOM_SELECTOR_INCOMPATIBLE', () => {
-    expect(resolveFlowVideoPollTimeoutMs('Veo 3.1 - Lite [Lower Priority]')).toBe(30 * 60_000)
-    expect(resolveFlowVideoPollTimeoutMs('Veo 3.1 - Fast')).toBe(15 * 60_000)
+  it('sem limite de tempo padrão para Veo (0 = ilimitado, override explícito preservado) e 409 job_running no selftest nunca vira GOOGLE_FLOW_DOM_SELECTOR_INCOMPATIBLE', () => {
+    expect(resolveFlowVideoPollTimeoutMs('Veo 3.1 - Lite [Lower Priority]')).toBe(0)
+    expect(resolveFlowVideoPollTimeoutMs('Veo 3.1 - Fast')).toBe(0)
     expect(resolveFlowVideoPollTimeoutMs('Veo 3.1 - Lite [Lower Priority]', 90_000)).toBe(90_000)
 
     const rev = getDefaultFlowCompatStore().getActiveRevision()

@@ -9,10 +9,10 @@ import { DEFAULT_COMFY_HTTP_AUTH, normalizeComfyBaseUrl } from '../../../shared/
 import { uniqueExistingVideoPath } from './outputDir'
 
 const SHORT_TIMEOUT_MS = 30_000
-const MANAGER_ENQUEUE_TIMEOUT_MS = 180_000
-const MANAGER_START_TIMEOUT_MS = 60_000
-const UPLOAD_TIMEOUT_MS = 5 * 60_000
-const DOWNLOAD_TIMEOUT_MS = 20 * 60_000
+const MANAGER_ENQUEUE_TIMEOUT_MS = 0
+const MANAGER_START_TIMEOUT_MS = 0
+const UPLOAD_TIMEOUT_MS = 0
+const DOWNLOAD_TIMEOUT_MS = 0
 
 /** Falha de rede (pod desligado, URL errada): não conta como erro da cena. */
 export class ComfyUnreachableError extends Error {}
@@ -253,11 +253,14 @@ export class ComfyClient implements ComfyApi {
     const url = this.buildUrl(route, candidate?.queryToken)
     const headers = this.mergeHeaders(init.headers, candidate)
     try {
-      return await this.fetchFn(url, {
+      const fetchInit: RequestInit = {
         ...init,
         headers,
-        signal: AbortSignal.timeout(timeoutMs),
-      })
+      }
+      if (timeoutMs > 0 && Number.isFinite(timeoutMs)) {
+        fetchInit.signal = AbortSignal.timeout(timeoutMs)
+      }
+      return await this.fetchFn(url, fetchInit)
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
       throw new ComfyUnreachableError(`Não foi possível falar com o ComfyUI (${reason}).`)

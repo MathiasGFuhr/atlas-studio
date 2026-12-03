@@ -29,7 +29,10 @@ function shortGpuLabel(gpuId: string): string {
   return gpuId.replace(/^NVIDIA\s+/i, '')
 }
 
-export type ComfyGpuRecoveryOptionKind = 'reuse_existing_pod' | 'create_pod_with_network_volume'
+export type ComfyGpuRecoveryOptionKind =
+  | 'reuse_existing_pod'
+  | 'create_pod_with_network_volume'
+  | 'create_pod_other_datacenter'
 
 export type ComfyGpuRecoveryOption = {
   id: string
@@ -79,11 +82,16 @@ export function buildComfyGpuRecoveryPreview(input: {
   maxUsdPerHour: number | null
   recoveryOptions: LtxRecoveryOption[]
   availableGpuIdsInVolumeDc: string[]
+  availableDataCentersByGpu?: Record<string, string[]>
 }): ComfyGpuRecoveryPreview {
   const originalCurrentlyBilling = String(input.originalPod?.status || '').toUpperCase() === 'RUNNING'
   const options: ComfyGpuRecoveryOption[] = []
   const createCandidates: ComfyGpuRecoveryOption[] = []
-  const dcGpuSet = new Set(input.availableGpuIdsInVolumeDc)
+  const otherDcCandidates: ComfyGpuRecoveryOption[] = []
+  const dcGpuSet = new Set(input.availableGpuIdsInVolumeDc.map((id) => id.trim().toLowerCase()))
+  const hasVolumeDcCatalog = dcGpuSet.size > 0
+  const isListedInVolumeDc = (gpuId: string) =>
+    !hasVolumeDcCatalog || dcGpuSet.has(gpuId.trim().toLowerCase())
 
   for (const opt of input.recoveryOptions) {
     if (opt.kind === 'reuse_existing_pod' && opt.existingPodId) {
@@ -106,99 +114,104 @@ export function buildComfyGpuRecoveryPreview(input: {
         fitsBudget: opt.fitsBudget,
         preservesModelsOnVolume: Boolean(opt.preservesNetworkVolumeDc),
         willStopOriginalIfRunning: false,
-        reasons: [`Liga o Pod parado (${shortGpuLabel(opt.gpuId)}) sem criar outro.`],
+        reasons: [`Conecta/liga o Pod existente (${shortGpuLabel(opt.gpuId)}) sem criar outro.`],
       })
       continue
     }
 
     if (opt.kind === 'propose_new_pod_same_dc' || opt.kind === 'propose_new_pod_any_dc') {
-      if (!input.networkVolumeId || !input.volumeDataCenterId) continue
       if (!isAllowedLtxGpuId(opt.gpuId)) continue
       if (!input.image?.trim()) continue
-      const listedInDc = dcGpuSet.size === 0 || dcGpuSet.has(opt.gpuId)
+      const listedInDc = isListedInVolumeDc(opt.gpuId)
       const isServerEdition = /Server Edition/i.test(opt.gpuId)
-      // SE costuma existir só em DCs como US-KS-2 — create no EU-RO-1 responde 400.
-      if (dcGpuSet.size > 0 && !listedInDc && isServerEdition) continue
+      const altDcs =
+        input.availableDataCentersByGpu?.[opt.gpuId] ??
+        input.availableDataCentersByGpu?.[opt.gpuId.toLowerCase()] ??
+        []
       const identicalGpu =
         Boolean(input.originalPod?.gpuType) && input.originalPod!.gpuType === opt.gpuId
-      createCandidates.push({
-        id: `create:${opt.gpuId}`,
-        kind: 'create_pod_with_network_volume',
-        label: identicalGpu
-          ? `Criar Pod novo · mesma GPU (${shortGpuLabel(opt.gpuId)})`
-          : `Criar Pod novo · ${shortGpuLabel(opt.gpuId)}`,
-        gpuId: opt.gpuId,
-        dataCenterId: input.volumeDataCenterId,
-        estimatedCostPerHr: opt.estimatedComputeUsdPerHour,
-        existingPodId: null,
-        networkVolumeId: input.networkVolumeId,
-        mountPath: input.mountPath || '/runpod-volume',
-        image: input.image,
-        fitsBudget: opt.fitsBudget,
-        preservesModelsOnVolume: true,
-        willStopOriginalIfRunning: originalCurrentlyBilling,
-        reasons: [
-          identicalGpu
-            ? 'Igual ao “migrate” do RunPod: mesma placa e modelos no volume.'
-            : 'Nova máquina com GPU compatível; modelos no volume são mantidos.',
-          listedInDc
-            ? 'Não apaga o Pod antigo.'
-            : 'Pode falhar se não houver vaga agora — tente “Usar Pod existente” ou aguarde.',
-          ...(originalCurrentlyBilling
-            ? ['Se o Pod antigo estiver ligado, pediremos para pará-lo depois (evita cobrar 2 GPUs).']
-            : []),
-        ],
-      })
+
+      if (hasVolumeDcCatalog && !listedInDc && isServerEdition && altDcs.length === 0) {
+        continue
+      }
+
+      if (input.networkVolumeId && input.volumeDataCenterId && (listedInDc || identicalGpu)) {
+        createCandidates.push({
+          id: `create:${opt.gpuId}`,
+          kind: 'create_pod_with_network_volume',
+          label: identicalGpu
+            ? `Criar Pod novo · mesma GPU (${shortGpuLabel(opt.gpuId)})`
+            : `Criar Pod novo · ${shortGpuLabel(opt.gpuId)}`,
+          gpuId: opt.gpuId,
+          dataCenterId: input.volumeDataCenterId,
+          estimatedCostPerHr: opt.estimatedComputeUsdPerHour,
+          existingPodId: null,
+          networkVolumeId: input.networkVolumeId,
+          mountPath: input.mountPath || '/runpod-volume',
+          image: input.image,
+          fitsBudget: opt.fitsBudget,
+          preservesModelsOnVolume: true,
+          willStopOriginalIfRunning: originalCurrentlyBilling,
+          reasons: [
+            identicalGpu
+              ? 'Igual ao “migrate” do RunPod: mesma placa e modelos no volume.'
+              : `Placa disponível no storage (${input.volumeDataCenterId}); modelos no volume são mantidos.`,
+            listedInDc
+              ? 'Não apaga o Pod antigo.'
+              : 'Pode falhar se não houver vaga agora — tente outra GPU disponível ≤ US$ 1,11/h.',
+            ...(originalCurrentlyBilling
+              ? ['Se o Pod antigo estiver ligado, pediremos para pará-lo depois (evita cobrar 2 GPUs).']
+              : []),
+          ],
+        })
+      } else {
+        const chosenDc = altDcs[0] ?? null
+        otherDcCandidates.push({
+          id: `create-other:${opt.gpuId}`,
+          kind: 'create_pod_other_datacenter',
+          label: `Criar Pod novo (≤ $1.11/h) · ${shortGpuLabel(opt.gpuId)}${chosenDc ? ` (${chosenDc})` : ''}`,
+          gpuId: opt.gpuId,
+          dataCenterId: chosenDc,
+          estimatedCostPerHr: opt.estimatedComputeUsdPerHour,
+          existingPodId: null,
+          networkVolumeId: null,
+          mountPath: input.mountPath || '/workspace',
+          image: input.image,
+          fitsBudget: opt.fitsBudget,
+          preservesModelsOnVolume: false,
+          willStopOriginalIfRunning: originalCurrentlyBilling,
+          reasons: [
+            `GPU compatível ≤ US$ ${(input.maxUsdPerHour ?? 1.11).toFixed(2)}/h em outro datacenter${chosenDc ? ` (${chosenDc})` : ' automático'}.`,
+            'Usa disco temporário sem alterar seu Network Volume nem apagar o Pod antigo.',
+          ],
+        })
+      }
     }
   }
 
-  // Preferir: GPU idêntica ao original → listada no DC → sem Server Edition.
+  // Preferir: listada no DC do storage → GPU idêntica ao original → menor custo.
   createCandidates.sort((a, b) => {
+    const aListed = isListedInVolumeDc(a.gpuId) ? 0 : 1
+    const bListed = isListedInVolumeDc(b.gpuId) ? 0 : 1
+    if (aListed !== bListed) return aListed - bListed
     const orig = input.originalPod?.gpuType
     const aIdent = orig && a.gpuId === orig ? 0 : 1
     const bIdent = orig && b.gpuId === orig ? 0 : 1
     if (aIdent !== bIdent) return aIdent - bIdent
-    const aListed = dcGpuSet.size === 0 || dcGpuSet.has(a.gpuId) ? 0 : 1
-    const bListed = dcGpuSet.size === 0 || dcGpuSet.has(b.gpuId) ? 0 : 1
-    if (aListed !== bListed) return aListed - bListed
-    const aSe = /Server Edition/i.test(a.gpuId) ? 1 : 0
-    const bSe = /Server Edition/i.test(b.gpuId) ? 1 : 0
-    return aSe - bSe
+    return (a.estimatedCostPerHr ?? 99) - (b.estimatedCostPerHr ?? 99)
   })
-  const listedCreate = createCandidates.filter((row) => dcGpuSet.size === 0 || dcGpuSet.has(row.gpuId))
-  const identicalCreate = createCandidates.filter(
-    (row) => input.originalPod?.gpuType && row.gpuId === input.originalPod.gpuType,
-  )
-  const hasReusable = options.some((opt) => opt.kind === 'reuse_existing_pod')
-  // Se já existe Pod com Start no console ($/h), criar outro é só fallback.
-  if (!hasReusable) {
-    options.push(
-      ...(listedCreate.length > 0
-        ? listedCreate
-        : identicalCreate.length > 0
-          ? identicalCreate.slice(0, 1)
-          : createCandidates.slice(0, 1)),
-    )
-  } else if (listedCreate.length > 0 || identicalCreate.length > 0) {
-    const fallback = (listedCreate[0] ?? identicalCreate[0])!
-    options.push({
-      ...fallback,
-      label: `${fallback.label} (só se o Start do existente falhar)`,
-      reasons: [
-        'Só use se nenhum Pod existente ligar. No RunPod, “Start for $…/h” = religar o existente.',
-        ...fallback.reasons,
-      ],
-    })
+  otherDcCandidates.sort((a, b) => (a.estimatedCostPerHr ?? 99) - (b.estimatedCostPerHr ?? 99))
+
+  for (const cand of createCandidates.slice(0, 6)) {
+    options.push(cand)
+  }
+  for (const cand of otherDcCandidates.slice(0, 6)) {
+    options.push(cand)
   }
 
   const recommended =
     options.find((opt) => opt.kind === 'reuse_existing_pod') ??
-    options.find(
-      (opt) =>
-        opt.kind === 'create_pod_with_network_volume' &&
-        input.originalPod?.gpuType &&
-        opt.gpuId === input.originalPod.gpuType,
-    ) ??
+    options.find((opt) => opt.kind === 'create_pod_with_network_volume') ??
     options[0] ??
     null
 
@@ -214,9 +227,9 @@ export function buildComfyGpuRecoveryPreview(input: {
     recommendedOptionId: recommended?.id ?? null,
     message: options.length
       ? reuseCount > 0
-        ? 'Há Pod parado com a mesma GPU. Religue esse (como “Start” no RunPod) — não precisa criar outro.'
+        ? 'Há Pod compatível pronto na conta. Conecte/religue esse ou escolha outra GPU disponível ≤ US$ 1,11/h.'
         : RECOVERY_USER_SUMMARY
-      : 'Sem opção disponível agora. Tente de novo em alguns minutos ou use outro Pod PRO 4500 na conta.',
+      : 'Sem GPU disponível ≤ US$ 1,11/h no momento. Atualize o catálogo ou tente novamente em instantes.',
     originalCurrentlyBilling,
   }
 }

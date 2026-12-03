@@ -1752,7 +1752,8 @@ export class ComfyLipsyncExecutionService {
         const probeClient =
           this.deps.createComfyClient?.(targetUrl, effectiveAuth) ??
           new ComfyClient(targetUrl, { authToken: effectiveAuth })
-        const readyDeadline = Date.now() + timeoutMs
+        const readyDeadline =
+          timeoutMs > 0 && Number.isFinite(timeoutMs) ? Date.now() + timeoutMs : Number.POSITIVE_INFINITY
         let waitTick = 0
         while (Date.now() < readyDeadline) {
           waitTick += 1
@@ -1976,7 +1977,7 @@ export class ComfyLipsyncExecutionService {
                 startedByPilot: true,
                 costPerHr: existingPriceCheck.confirmedPriceUsd ?? effectiveMaxUsdPerHour,
                 maxUsd: 250,
-                maxMinutes: 90,
+                maxMinutes: Number.POSITIVE_INFINITY,
                 client: rp,
               })
             } catch (startErr) {
@@ -2016,7 +2017,7 @@ export class ComfyLipsyncExecutionService {
             await waitForComfyReady(
               candidateUrl,
               `${candidate.name} (${candidate.gpuType ?? candidate.id})`,
-              candNeedsStart ? 360_000 : 120_000,
+              0,
               rp,
               candidate.id,
             )
@@ -2223,6 +2224,7 @@ export class ComfyLipsyncExecutionService {
               : `${c.mode}:${c.gpuId.toLowerCase()}:${(c.dataCenterId ?? 'ANY').toUpperCase()}`
 
           let fatalAbortedError: Error | null = null
+          let allowUserRunningPodFallback = false
 
           for (let availabilityAttempt = 0; availabilityAttempt <= maxAvailabilityRetries; availabilityAttempt += 1) {
             if (input.abortSignal?.aborted) {
@@ -2286,7 +2288,15 @@ export class ComfyLipsyncExecutionService {
               dataCenters: liveDataCentersRaw,
               atlasManagedPodIds: this.collectAtlasManagedPodIds(),
               isAtlasManagedPodName: isTemporaryPilotPodName,
-              authorizedPodIds: input.authorizedPodIds,
+              authorizedPodIds: allowUserRunningPodFallback
+                ? [
+                    ...(input.authorizedPodIds ?? []),
+                    ...livePodsRaw
+                      .map((p) => summarizeV2Pod(p))
+                      .filter((p) => String(p.status ?? '').toUpperCase() === 'RUNNING')
+                      .map((p) => p.id),
+                  ]
+                : input.authorizedPodIds,
               knownReadyPodIds,
               telemetryByGpu,
               requiredModels: LTX_2_3_VERIFIED_MODEL_MANIFEST,
@@ -2383,7 +2393,7 @@ export class ComfyLipsyncExecutionService {
                       })
                       continue
                     }
-                    if (freshPod.costPerHr != null) liveCostPerHr = freshPod.costPerHr
+                    if (freshPod.costPerHr != null && freshPod.costPerHr > 0) liveCostPerHr = freshPod.costPerHr
                   } catch {
                     /* segue com preço já validado na listagem se getPod indisponível no mock */
                   }
@@ -2427,7 +2437,7 @@ export class ComfyLipsyncExecutionService {
                   await waitForComfyReady(
                     reuseUrl,
                     `${cand.podName ?? cand.podId} (${cand.gpuDisplayName})`,
-                    120_000,
+                    0,
                     rp,
                     cand.podId,
                     reuseAuthToken,
@@ -2682,11 +2692,9 @@ export class ComfyLipsyncExecutionService {
                   COMFYUI_PASSWORD: generatedPassword,
                   ...(hfToken ? { HF_TOKEN: hfToken } : {}),
                 }
-                const createdRaw = await rp.createPod({
+                const baseCreateBody = {
                   name: tempPodName,
                   image: officialDockerImage,
-                  cloud: cand.cloud,
-                  ...(candidateDataCenterIds ? { dataCenterIds: candidateDataCenterIds } : {}),
                   gpu: { id: cand.gpuId, count: 1 },
                   disk: diskPlan.containerDiskGb,
                   mounts: usingStorageVolume
@@ -2696,7 +2704,49 @@ export class ComfyLipsyncExecutionService {
                   startJupyter: false,
                   startSsh: false,
                   env: tempEnv,
+                }
+                const altCloud: 'SECURE' | 'COMMUNITY' = cand.cloud === 'SECURE' ? 'COMMUNITY' : 'SECURE'
+                const altCloudPriceCheck = revalidateGpuPriceBeforeProvisioning({
+                  gpuId: cand.gpuId,
+                  cloud: altCloud,
+                  liveCatalog: freshCatalog,
+                  maxUsdPerHour: effectiveMaxUsdPerHour,
                 })
+                const createVariants: Array<{ cloud: 'SECURE' | 'COMMUNITY'; dcIds?: string[] }> = [
+                  { cloud: cand.cloud, ...(candidateDataCenterIds ? { dcIds: candidateDataCenterIds } : {}) },
+                ]
+                if (altCloudPriceCheck.ok) {
+                  createVariants.push({
+                    cloud: altCloud,
+                    ...(candidateDataCenterIds ? { dcIds: candidateDataCenterIds } : {}),
+                  })
+                }
+                if (!usingStorageVolume && candidateDataCenterIds && candidateDataCenterIds.length > 0) {
+                  createVariants.push({ cloud: cand.cloud })
+                  if (altCloudPriceCheck.ok) {
+                    createVariants.push({ cloud: altCloud })
+                  }
+                }
+                let createdRaw: Awaited<ReturnType<RunpodClientV2['createPod']>> | null = null
+                let lastCreateErr: unknown = null
+                for (let vi = 0; vi < createVariants.length; vi += 1) {
+                  const variant = createVariants[vi]!
+                  try {
+                    createdRaw = await rp.createPod({
+                      ...baseCreateBody,
+                      cloud: variant.cloud,
+                      ...(variant.dcIds ? { dataCenterIds: variant.dcIds } : {}),
+                    })
+                    lastCreateErr = null
+                    break
+                  } catch (variantErr) {
+                    lastCreateErr = variantErr
+                    const vMsg = sanitizeText(variantErr instanceof Error ? variantErr.message : String(variantErr))
+                    const isCap = /sem capacidade|free gpu|no instances|400|indisponível|available|supply/i.test(vMsg)
+                    if (!isCap) break
+                  }
+                }
+                if (!createdRaw) throw lastCreateErr ?? new Error('Falha ao criar Pod no RunPod.')
                 createdPodSummary = summarizeV2Pod(createdRaw)
               } catch (createErr) {
                 const msg = sanitizeText(createErr instanceof Error ? createErr.message : String(createErr))
@@ -2736,7 +2786,8 @@ export class ComfyLipsyncExecutionService {
               const reportedCost = createdPodSummary.costPerHr
               if (
                 reportedCost != null &&
-                (reportedCost > effectiveMaxUsdPerHour || reportedCost > RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR)
+                (reportedCost > effectiveMaxUsdPerHour + 0.0001 ||
+                  reportedCost > RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR + 0.0001)
               ) {
                 const overMsg = `Pod recém-criado ${createdPodSummary.id} reportou US$ ${reportedCost.toFixed(2)}/h acima do limite absoluto US$ ${effectiveMaxUsdPerHour.toFixed(2)}/h — encerrado imediatamente.`
                 lastFailureMessage = overMsg
@@ -2775,7 +2826,7 @@ export class ComfyLipsyncExecutionService {
                 startedByPilot: true,
                 costPerHr: tempCostPerHr,
                 maxUsd: 250,
-                maxMinutes: 90,
+                maxMinutes: Number.POSITIVE_INFINITY,
                 client: rp,
               })
 
@@ -2784,7 +2835,7 @@ export class ComfyLipsyncExecutionService {
                 const authenticatedBootStats = await waitForComfyReady(
                   tempComfyUrl,
                   `${tempPodName} (${cand.gpuDisplayName})`,
-                  420_000,
+                  0,
                   rp,
                   createdPodSummary.id,
                   tempComfyAuthToken,
@@ -3005,6 +3056,24 @@ export class ComfyLipsyncExecutionService {
               break
             }
 
+            // Fallback de último recurso: se nenhum candidato de criação (Prioridades 2/3) conseguiu
+            // subir agora, mas já existe um Pod ComfyUI RUNNING na conta (≤ teto USD/h) ainda não tentado,
+            // reaproveita-o imediatamente em modo somente-uso (borrowedFromActiveAtlasPod=true, jamais desligado).
+            if (!allowUserRunningPodFallback) {
+              const hasUntriedRunningPod = livePodsRaw
+                .map((p) => summarizeV2Pod(p))
+                .some(
+                  (p) =>
+                    String(p.status ?? '').toUpperCase() === 'RUNNING' &&
+                    !permanentlyFailedCandidateKeys.has(`reuse:${p.id}`),
+                )
+              if (hasUntriedRunningPod) {
+                allowUserRunningPodFallback = true
+                availabilityAttempt -= 1
+                continue
+              }
+            }
+
             // Se todos os candidatos falharam apenas por capacidade temporária do host, aguarda e reconsulta automaticamente
             if (hadOnlyHostCapacityFailures && availabilityAttempt < maxAvailabilityRetries) {
               this.telemetryStore.updateLiveState({
@@ -3157,7 +3226,7 @@ export class ComfyLipsyncExecutionService {
         })
       })
 
-      const pollDeadline = Date.now() + 720_000
+      const pollDeadline = Number.POSITIVE_INFINITY
       let outputFile = null as ReturnType<typeof pickComfyVideoOutput>
       let pollTick = 0
       let consecutivePollErrors = 0

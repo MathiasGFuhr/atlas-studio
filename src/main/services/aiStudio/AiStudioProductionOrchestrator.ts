@@ -6446,7 +6446,7 @@ export class AiStudioProductionOrchestrator {
 
     const requestId =
       reconcileRequestId ??
-      `ui-${input.kind}-${input.referenceId || input.sceneId || input.sceneNumber || 'job'}${input.requestNewVersion ? '-vnew' : ''}-${Date.now()}`
+      `ui-${input.kind}-${input.referenceId || input.sceneId || input.sceneNumber || 'job'}${input.requestNewVersion ? '-vnew' : ''}-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`
 
     let boundLtxInput: LtxSceneInputBinding | undefined
     let boundLtxImagePath: string | undefined
@@ -7311,7 +7311,7 @@ export class AiStudioProductionOrchestrator {
     const allAssets = aiStudioRepository.listSceneAssetsByRun(run.id, ownerUserId)
     const rootDir = project.projectFolderPath
     const track = getRunMasterTrack(run)
-    const batchRequestId = `ui-lipsync-batch-${Date.now()}`
+    const batchRequestId = `ui-lipsync-batch-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`
     const workflowPreset = normalizeLtxWorkflowPreset(run.lipsyncWorkflowPreset)
     if (input.workflowPreset && normalizeLtxWorkflowPreset(input.workflowPreset) !== workflowPreset) {
       throw new Error('LTX_PRESET_MISMATCH: o preset do lote difere do preset vinculado à produção.')
