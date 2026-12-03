@@ -413,6 +413,7 @@ export class CreativeRuntimeService {
       path.join(paths.modelsDir, 'depth-anything-v2-small', 'model.onnx'),
     ])
     const segModelPath = findFirstExisting([
+      path.join(paths.modelsDir, 'person-segmentation', 'u2netp.onnx'),
       path.join(paths.modelsDir, 'person-segmentation', 'selfie_segmenter.tflite'),
       path.join(paths.modelsDir, 'person-segmentation', 'modnet.onnx'),
       path.join(paths.modelsDir, 'person-segmentation', 'rmbg.onnx'),
