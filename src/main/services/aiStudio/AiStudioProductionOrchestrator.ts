@@ -121,6 +121,9 @@ import {
 } from '../../../shared/editor/progressiveEdit'
 import { exportEditorProject } from '../editor/editorExport'
 import { ProgressiveEditorAssemblyService } from './ProgressiveEditorAssemblyService'
+import { defaultCinematicExpansionOrchestrator } from '../creativeEngine/CinematicExpansionOrchestrator'
+import { summarizeExpansionSessionOperationalState } from '../../../shared/creativeEngine/cinematicExpansion'
+import type { ProductionCreativeFreedomPermissions } from '../../../shared/creativeEngine/sessionContracts'
 import { validateTimelineAgainstMaster } from '../../../shared/aiStudio/timelinePatchOps'
 import { inspectTrackMasterFirst } from '../../../shared/aiStudio/masterAudioInspector'
 import { alignLyricsToAudioCues, parseSunoLyrics, type LyricAlignmentReport } from '../../../shared/aiStudio/lyricAlignment'
@@ -8337,6 +8340,146 @@ export class AiStudioProductionOrchestrator {
       const assembled = reconciled
         ? { editorProjectId: reconciled.editorProjectId }
         : this.assembleNativeTimeline(run.id, ownerUserId)
+
+      // MODO 100% IA (Seção 22): Expansão Cinematográfica Autônoma no Google Flow quando autorizada na criação da produção
+      const creativeFreedom = run.productionConfig?.creativeFreedom ?? null
+      if (
+        run.autonomyLevel === 'autonomous_bounded' &&
+        creativeFreedom?.allowFlowComplementaryScenes &&
+        assembled.editorProjectId
+      ) {
+        const existingExp =
+          defaultCinematicExpansionOrchestrator.getLatestSessionForRun(run.id) ??
+          defaultCinematicExpansionOrchestrator.getLatestSessionForEditorProject(assembled.editorProjectId)
+
+        if (!existingExp) {
+          const ep = editorRepository.getProject(assembled.editorProjectId)
+          if (ep) {
+            const epAssets = editorRepository.listAssets(ep.id)
+            const visualBible = aiStudioRepository.getLatestVisualBible(run.id)
+            const graph = aiStudioRepository.getVisualDependencyGraph(run.id, ownerUserId)
+            const outDir = path.join(
+              run.workspaceFolderPath?.trim() || path.join(process.cwd(), 'workspace', 'projects', run.projectId),
+              '10_Controle',
+              'creative-expansion',
+            )
+            const launched = await defaultCinematicExpansionOrchestrator.planAndLaunchExpansion({
+              productionId: run.projectId,
+              runId: run.id,
+              editorProjectId: ep.id,
+              ownerUserId,
+              projectName,
+              artistId: ep.channelId || ep.channelName || 'default_artist',
+              artistName: ep.channelName || 'Atlas Studio',
+              genreOrStyle: run.sunoStyle || run.requestedFormat || projectName,
+              lyricsSummary: run.officialLyrics?.slice(0, 800),
+              conceptSummary: visualBible?.visualConceptSummary ?? undefined,
+              visualPalette: visualBible?.lightingDirection ?? undefined,
+              providerUsed: run.productionConfig?.editingDirectorProvider ?? 'manual',
+              modelUsed: null,
+              timeline: ep.timeline,
+              assets: epAssets,
+              musicalMap: {
+                durationSec: Math.max(30, timelineDuration(ep.timeline)),
+                estimatedBpm: null,
+                overallEnergyProfile: 'narrative_dynamic',
+                beatCount: 0,
+                downbeatTimesSec: [],
+                breathPauseTimesSec: [],
+                sections: [],
+                dynamicEvents: [],
+                antiMechanicalBeatCutPolicy: 'A música guia os cortes cinematográficos.',
+              },
+              continuity: {
+                analyzedClipsCount: ep.timeline.clips.length,
+                realMediaInspectedCount: 0,
+                continuityScore: 85,
+                issues: [],
+                visualRepetitionRate: 0.3,
+              },
+              brief: {
+                briefId: `auto-exp-${run.id.slice(0, 8)}`,
+                musicName: projectName,
+                artistName: ep.channelName || 'Atlas Studio',
+                visualLanguage: visualBible?.visualConceptSummary || `Direção cinematográfica autônoma para ${projectName}`,
+                emotionalIntent: run.sunoStyle || 'Arco emocional cinematográfico',
+                narrativeStrategy: 'Expandir visualmente a narrativa respeitando integralmente performances e master.',
+                editingRhythm: {
+                  cadenceDescription: 'Ritmo orgânico',
+                  targetShotDurationSec: { min: 2.5, max: 5.5 },
+                  restraintPreferred: false,
+                  avoidMechanicalBeatCutting: true,
+                },
+                photographicTreatment: {
+                  lookDescription: visualBible?.lightingDirection || 'Natural cinematográfico',
+                  baseColorGrade: { exposure: 0, contrast: 1.04, saturation: 0.98, temperature: 5600 },
+                  climaxColorGrade: { exposure: 0.06, contrast: 1.08, saturation: 1.04, temperature: 5400 },
+                  bridgeColorGrade: { exposure: -0.04, contrast: 1.02, saturation: 0.92, temperature: 5800 },
+                },
+                cutBehavior: 'Cortes naturais motivados pela emoção.',
+                continuityStrategy: 'Preservar cenário e identidade.',
+                graphicElements: {
+                  approach: 'Tipografia minimalista',
+                  useCustomCodeLab: false,
+                  useHyperFramesAlpha: false,
+                  typographyMood: 'editorial_minimal',
+                  avoidTemplateIds: [],
+                },
+                openingStrategy: { kind: 'atmospheric_landscape_slow_burn', description: 'Estabelecimento atmosférico' },
+                climaxConstruction: { kind: 'parallel_narrative_convergence', description: 'Convergência narrativa' },
+                endingStrategy: { kind: 'lingering_visual_silence_fade', description: 'Encerramento contemplativo' },
+                stockMediaNeeds: [],
+                flowExpansionOpportunities: [],
+                researchPrinciplesApplied: [],
+                memoryDifferentiationNotes: [],
+              },
+              memoryDiagnosis: {
+                artistId: ep.channelId || 'default_artist',
+                analyzedProductionsCount: 0,
+                identityAnchorsToPreserve: [],
+                repetitionAlerts: [],
+                avoidRepeatingEffects: [],
+                avoidRepeatingTransitions: [],
+                avoidRepeatingTitleTemplates: [],
+                avoidRepeatingOpeningPatterns: [],
+                avoidRepeatingEndingPatterns: [],
+                simplicityPermitted: true,
+                summary: 'Expansão autônoma 100% IA.',
+              },
+              allowFlowNewImages: Boolean(creativeFreedom.allowFlowNewImages ?? creativeFreedom.allowFlowComplementaryScenes),
+              allowFlowBrollVideos: true,
+              allowComfyPerformances: Boolean(creativeFreedom.allowComfyAdditionalTakes),
+              quantityMode: creativeFreedom.brollExpansionQuantityMode ?? 'intelligent',
+              customCount: creativeFreedom.brollExpansionCustomCount ?? null,
+              selectedVideoModel: resolveRunBrollModel(run) || 'Veo 3.1 - Lite [Lower Priority]',
+              selectedImageModel: resolveRunSceneImageModel(run),
+              flowModalityPolicy: run.productionConfig?.flowModality ?? 'auto',
+              explicitFlowProjectId: graph?.flowProjectId ?? null,
+              allowSafeCreateFlowProjectWhenAbsent: true,
+              outputRootDir: outDir,
+              planOnly: false,
+            })
+            const expSummary = summarizeExpansionSessionOperationalState(launched)
+            if (expSummary.hasPendingMandatoryExpansions) {
+              this.scheduleAutonomousAdvanceAt(run.id, ownerUserId, 'cinematic_expansion_progress', 15_000)
+              return {
+                action: 'waiting_broll',
+                detail: `Expansão cinematográfica 100% IA em andamento (${expSummary.plannedCount} cena(s) no Google Flow).`,
+              }
+            }
+          }
+        } else {
+          const expSummary = summarizeExpansionSessionOperationalState(existingExp)
+          if (expSummary.hasPendingMandatoryExpansions) {
+            this.scheduleAutonomousAdvanceAt(run.id, ownerUserId, 'cinematic_expansion_progress', 15_000)
+            return {
+              action: 'waiting_broll',
+              detail: `Aguardando conclusão da expansão cinematográfica (${expSummary.approvedCount}/${expSummary.plannedCount} aprovadas).`,
+            }
+          }
+        }
+      }
+
       if (finalizationMode === 'review_before_export') {
         aiStudioRepository.updateRunStatus(run.id, {
           editorProjectId: assembled.editorProjectId,
@@ -9383,6 +9526,7 @@ export class AiStudioProductionOrchestrator {
       finalizationMode?: AiStudioFinalizationMode
       editingDirectorProvider?: EditingDirectorProvider
       editingDirectorAutonomyMode?: EditingDirectorAutonomyMode
+      creativeFreedom?: ProductionCreativeFreedomPermissions | null
     },
   ) {
     const currentRun = this.assertRunAccess(runId, ownerUserId)
@@ -9471,11 +9615,13 @@ export class AiStudioProductionOrchestrator {
       patch.flowModality !== undefined ||
       patch.flowDownloadQuality !== undefined ||
       patch.flowImageResolution !== undefined ||
-      patch.flowVideoResolution !== undefined
+      patch.flowVideoResolution !== undefined ||
+      patch.creativeFreedom !== undefined
 
     const nextProductionConfig = configHasChanges
       ? {
           ...(currentRun.productionConfig ?? {}),
+          ...(patch.creativeFreedom !== undefined ? { creativeFreedom: patch.creativeFreedom } : {}),
           ...(patch.finalizationMode !== undefined ? { finalizationMode: patch.finalizationMode } : {}),
           ...(patch.editingDirectorProvider !== undefined
             ? {

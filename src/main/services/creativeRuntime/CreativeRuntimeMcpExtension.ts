@@ -9,9 +9,18 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { AtlasMcpToolDescriptor, ToolResultEnvelope } from '../../../shared/aiStudio/contracts'
+import {
+  summarizeExpansionSessionOperationalState,
+  type BrollExpansionQuantityMode,
+  type DirectorProposedExpansionScene,
+} from '../../../shared/creativeEngine/cinematicExpansion'
 import type { StockMediaCandidate, StockSourceId } from '../../../shared/creativeEngine/stockAndResearch'
 import { sanitizeStockSecretFromText } from '../../../shared/creativeEngine/stockMediaConfig'
 import type { CreativeMcpExtensionProvider } from '../creativeEngine/CreativeToolkitService'
+import {
+  defaultCinematicExpansionOrchestrator,
+  type CinematicExpansionOrchestrator,
+} from '../creativeEngine/CinematicExpansionOrchestrator'
 import {
   defaultStockFootageEngineService,
   type StockFootageEngineService,
@@ -388,6 +397,94 @@ export const CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
       },
     },
   },
+  {
+    name: 'expansion_plan_cinematic_brolls',
+    description:
+      'Analisa a música, timeline, Bíblia Visual e memória do artista para planejar e persistir solicitações estruturadas de novos B-rolls cinematográficos no Google Flow (sem executar gerações quando planOnly=true).',
+    readOnly: false,
+    paidExternal: false,
+    inputJsonSchema: {
+      type: 'object',
+      required: ['editorProjectId'],
+      properties: {
+        editorProjectId: { type: 'string' },
+        runId: { type: 'string' },
+        quantityMode: { type: 'string', enum: ['intelligent', 'custom', 'broad_creative'] },
+        customCount: { type: 'number' },
+        allowFlowNewImages: { type: 'boolean' },
+        allowFlowBrollVideos: { type: 'boolean' },
+        selectedVideoModel: { type: 'string' },
+        flowModalityPolicy: { type: 'string', enum: ['auto', 'free_only', 'allow_paid'] },
+        proposals: { type: 'array', items: { type: 'object' } },
+        planOnly: { type: 'boolean' },
+      },
+    },
+  },
+  {
+    name: 'expansion_request_flow_broll',
+    description:
+      'Solicita e enfileira assincronamente novos B-rolls cinematográficos autorizados na fila global do Google Flow (reutilizando o projeto remoto da produção, sem fallback pago silencioso).',
+    readOnly: false,
+    paidExternal: true,
+    inputJsonSchema: {
+      type: 'object',
+      required: ['editorProjectId'],
+      properties: {
+        editorProjectId: { type: 'string' },
+        runId: { type: 'string' },
+        quantityMode: { type: 'string', enum: ['intelligent', 'custom', 'broad_creative'] },
+        customCount: { type: 'number' },
+        allowFlowNewImages: { type: 'boolean' },
+        selectedVideoModel: { type: 'string' },
+        flowModalityPolicy: { type: 'string', enum: ['auto', 'free_only', 'allow_paid'] },
+        proposals: { type: 'array', items: { type: 'object' } },
+      },
+    },
+  },
+  {
+    name: 'expansion_get_session_status',
+    description:
+      'Consulta o estado operacional real (planejadas, aguardando, gerando confirmadas no Flow, em inspeção QC, aprovadas e importadas) de uma sessão de expansão cinematográfica sem porcentagens fictícias.',
+    readOnly: true,
+    paidExternal: false,
+    inputJsonSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string' },
+        editorProjectId: { type: 'string' },
+        runId: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'expansion_reconcile_and_import',
+    description:
+      'Executa a Fase B da expansão cinematográfica: reconcilia resultados concluídos no Flow, valida via Universal Asset Bridge, importa na timeline preservando áudio master, syncOffsetSec, legendas e edições manuais, e atualiza a Memória Cinematográfica.',
+    readOnly: false,
+    paidExternal: false,
+    inputJsonSchema: {
+      type: 'object',
+      required: ['sessionId'],
+      properties: {
+        sessionId: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'expansion_control_session',
+    description:
+      'Pausa, retoma ou cancela com segurança uma sessão de expansão cinematográfica sem corromper o projeto original nem descartar mídias já aprovadas.',
+    readOnly: false,
+    paidExternal: false,
+    inputJsonSchema: {
+      type: 'object',
+      required: ['sessionId', 'action'],
+      properties: {
+        sessionId: { type: 'string' },
+        action: { type: 'string', enum: ['pause', 'resume', 'cancel'] },
+      },
+    },
+  },
 ]
 
 const HANDLED_NAMES = new Set(CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS.map((d) => d.name))
@@ -406,6 +503,7 @@ export function createCreativeRuntimeMcpExtension(deps: {
   ffmpeg?: FfmpegCompositionEngine
   stockEngine?: StockFootageEngineService
   stockSecretStore?: StockMediaSecretStore
+  expansionOrchestrator?: CinematicExpansionOrchestrator
   runtimeHomeOverride?: string | null
 } = {}): CreativeMcpExtensionProvider {
   const runtimeService = deps.runtimeService ?? defaultCreativeRuntimeService
@@ -421,6 +519,7 @@ export function createCreativeRuntimeMcpExtension(deps: {
   const ffmpeg = deps.ffmpeg ?? defaultFfmpegCompositionEngine
   const stockEngine = deps.stockEngine ?? defaultStockFootageEngineService
   const stockSecretStore = deps.stockSecretStore ?? defaultStockMediaSecretStore
+  const expansionOrchestrator = deps.expansionOrchestrator ?? defaultCinematicExpansionOrchestrator
   const homeOverride = deps.runtimeHomeOverride ?? null
 
   return {
@@ -708,6 +807,7 @@ export function createCreativeRuntimeMcpExtension(deps: {
 
           case 'stock_list_sources': {
             const snap = stockSecretStore.getSnapshot()
+            // Retorna apenas metadados públicos (zero API Keys / zero segredos brutos)
             return {
               status: 'ok',
               requestId,
@@ -871,6 +971,7 @@ export function createCreativeRuntimeMcpExtension(deps: {
                 : null,
             })
 
+            // Aplica color grading sugerido no clipe recém-inserido sem tocar em áudio master ou LipSync
             if (
               bridgeResult.ok &&
               bridgeResult.placedClipId &&
@@ -937,6 +1038,210 @@ export function createCreativeRuntimeMcpExtension(deps: {
                 entries,
                 requiredAttributions,
               },
+            }
+          }
+
+          case 'expansion_plan_cinematic_brolls':
+          case 'expansion_request_flow_broll': {
+            const editorProjectId = String(input.editorProjectId ?? '').trim()
+            const project = editorRepository.getProject(editorProjectId)
+            if (!project) {
+              return {
+                status: 'fatal_error',
+                requestId,
+                error: { code: 'EDITOR_PROJECT_NOT_FOUND', message: `Projeto do Editor não encontrado: ${editorProjectId}` },
+              }
+            }
+            const isDispatchCall = toolName === 'expansion_request_flow_broll'
+            const allowFlowBrollVideos = isDispatchCall ? true : input.allowFlowBrollVideos !== false
+            const allowFlowNewImages =
+              typeof input.allowFlowNewImages === 'boolean' ? input.allowFlowNewImages : allowFlowBrollVideos
+            const quantityMode: BrollExpansionQuantityMode =
+              input.quantityMode === 'custom' || input.quantityMode === 'broad_creative'
+                ? input.quantityMode
+                : 'intelligent'
+            const customCount = typeof input.customCount === 'number' ? input.customCount : null
+            const assets = editorRepository.listAssets(project.id)
+            const proposals = Array.isArray(input.proposals)
+              ? (input.proposals as DirectorProposedExpansionScene[])
+              : undefined
+            const outputRootDir = path.join(
+              homeOverride || process.cwd(),
+              'workspaces',
+              `exp_${project.id.slice(0, 16)}`,
+            )
+            const session = await expansionOrchestrator.planAndLaunchExpansion({
+              productionId: project.musicProjectId || project.id,
+              runId: typeof input.runId === 'string' && input.runId.trim() ? input.runId.trim() : project.aiStudioRunId ?? null,
+              editorProjectId: project.id,
+              ownerUserId: 'local_default',
+              projectName: project.musicName || project.name,
+              artistId: project.channelId || project.channelName || 'default_artist',
+              artistName: project.channelName || 'Atlas Studio',
+              genreOrStyle: project.name,
+              providerUsed: 'mcp_director',
+              modelUsed: null,
+              timeline: project.timeline,
+              assets,
+              musicalMap: {
+                durationSec: Math.max(30, ...project.timeline.clips.map((c) => c.start + (c.outPoint - c.inPoint))),
+                estimatedBpm: null,
+                overallEnergyProfile: 'narrative_dynamic',
+                beatCount: 0,
+                downbeatTimesSec: [],
+                breathPauseTimesSec: [],
+                sections: [],
+                dynamicEvents: [],
+                antiMechanicalBeatCutPolicy: 'A música orienta os cortes cinematográficos.',
+              },
+              continuity: {
+                analyzedClipsCount: project.timeline.clips.length,
+                realMediaInspectedCount: 0,
+                continuityScore: 85,
+                issues: [],
+                visualRepetitionRate: 0.3,
+              },
+              brief: {
+                briefId: `mcp-brief-${Date.now().toString(36)}`,
+                musicName: project.musicName || project.name,
+                artistName: project.channelName || 'Atlas Studio',
+                visualLanguage: `Direção cinematográfica autoral para ${project.name}`,
+                emotionalIntent: 'Narrativa visual orgânica guiada pela música',
+                narrativeStrategy: 'Combinar performances protegidas e novos B-rolls autorais.',
+                editingRhythm: {
+                  cadenceDescription: 'Ritmo cinematográfico orgânico',
+                  targetShotDurationSec: { min: 2.5, max: 5.5 },
+                  restraintPreferred: false,
+                  avoidMechanicalBeatCutting: true,
+                },
+                photographicTreatment: {
+                  lookDescription: 'Natural cinematográfico',
+                  baseColorGrade: { exposure: 0, contrast: 1.04, saturation: 0.98, temperature: 5600 },
+                  climaxColorGrade: { exposure: 0.06, contrast: 1.08, saturation: 1.04, temperature: 5400 },
+                  bridgeColorGrade: { exposure: -0.04, contrast: 1.02, saturation: 0.92, temperature: 5800 },
+                },
+                cutBehavior: 'Cortes motivados por emoção e narrativa.',
+                continuityStrategy: 'Preservar geografia do cenário e identidade.',
+                graphicElements: {
+                  approach: 'Tipografia minimalista sob demanda',
+                  useCustomCodeLab: false,
+                  useHyperFramesAlpha: false,
+                  typographyMood: 'editorial_minimal',
+                  avoidTemplateIds: [],
+                },
+                openingStrategy: { kind: 'atmospheric_landscape_slow_burn', description: 'Estabelecimento atmosférico' },
+                climaxConstruction: { kind: 'parallel_narrative_convergence', description: 'Convergência narrativa no clímax' },
+                endingStrategy: { kind: 'lingering_visual_silence_fade', description: 'Encerramento contemplativo' },
+                stockMediaNeeds: [],
+                flowExpansionOpportunities: [],
+                researchPrinciplesApplied: [],
+                memoryDifferentiationNotes: [],
+              },
+              memoryDiagnosis: {
+                artistId: project.channelId || 'default_artist',
+                analyzedProductionsCount: 0,
+                identityAnchorsToPreserve: [],
+                repetitionAlerts: [],
+                avoidRepeatingEffects: [],
+                avoidRepeatingTransitions: [],
+                avoidRepeatingTitleTemplates: [],
+                avoidRepeatingOpeningPatterns: [],
+                avoidRepeatingEndingPatterns: [],
+                simplicityPermitted: true,
+                summary: 'Planejamento MCP.',
+              },
+              directorProposals: proposals,
+              allowFlowNewImages,
+              allowFlowBrollVideos,
+              quantityMode,
+              customCount,
+              selectedVideoModel:
+                typeof input.selectedVideoModel === 'string' && input.selectedVideoModel.trim()
+                  ? input.selectedVideoModel.trim()
+                  : 'Veo 3.1 - Lite [Lower Priority]',
+              flowModalityPolicy:
+                input.flowModalityPolicy === 'free_only' || input.flowModalityPolicy === 'allow_paid'
+                  ? input.flowModalityPolicy
+                  : 'auto',
+              outputRootDir,
+              planOnly: isDispatchCall ? false : input.planOnly !== false,
+            })
+            return {
+              status: 'ok',
+              requestId,
+              data: {
+                session,
+                summary: summarizeExpansionSessionOperationalState(session),
+              },
+            }
+          }
+
+          case 'expansion_get_session_status': {
+            const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : ''
+            const editorProjectId = typeof input.editorProjectId === 'string' ? input.editorProjectId.trim() : ''
+            const runId = typeof input.runId === 'string' ? input.runId.trim() : ''
+            const session = sessionId
+              ? expansionOrchestrator.getSession(sessionId)
+              : editorProjectId
+                ? expansionOrchestrator.getLatestSessionForEditorProject(editorProjectId)
+                : runId
+                  ? expansionOrchestrator.getLatestSessionForRun(runId)
+                  : null
+            return {
+              status: 'ok',
+              requestId,
+              data: {
+                session,
+                summary: summarizeExpansionSessionOperationalState(session),
+              },
+            }
+          }
+
+          case 'expansion_reconcile_and_import': {
+            const sessionId = String(input.sessionId ?? '').trim()
+            if (!sessionId) {
+              return {
+                status: 'fatal_error',
+                requestId,
+                error: { code: 'INVALID_SESSION_ID', message: 'Informe sessionId para reconciliar a expansão.' },
+              }
+            }
+            const res = await expansionOrchestrator.reconcileApprovedExpansionsIntoEditor({ sessionId })
+            return {
+              status: res.session ? 'ok' : 'fatal_error',
+              requestId,
+              data: {
+                ...res,
+                summary: summarizeExpansionSessionOperationalState(res.session),
+              },
+              ...(res.session ? {} : { error: { code: 'EXPANSION_SESSION_NOT_FOUND', message: `Sessão ${sessionId} não encontrada.` } }),
+            }
+          }
+
+          case 'expansion_control_session': {
+            const sessionId = String(input.sessionId ?? '').trim()
+            const action = String(input.action ?? '').trim()
+            if (!sessionId || !['pause', 'resume', 'cancel'].includes(action)) {
+              return {
+                status: 'fatal_error',
+                requestId,
+                error: { code: 'INVALID_INPUT', message: 'Informe sessionId e action (pause|resume|cancel).' },
+              }
+            }
+            const nextSession =
+              action === 'pause'
+                ? expansionOrchestrator.pauseSession(sessionId)
+                : action === 'cancel'
+                  ? expansionOrchestrator.cancelSession(sessionId)
+                  : expansionOrchestrator.resumeSession({ sessionId }).session
+            return {
+              status: nextSession ? 'ok' : 'fatal_error',
+              requestId,
+              data: {
+                session: nextSession,
+                summary: summarizeExpansionSessionOperationalState(nextSession),
+              },
+              ...(nextSession ? {} : { error: { code: 'EXPANSION_SESSION_NOT_FOUND', message: `Sessão ${sessionId} não encontrada.` } }),
             }
           }
 

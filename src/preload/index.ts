@@ -970,6 +970,30 @@ const api = {
       ipcRenderer.invoke(IPC.editor.getCreativeSession, projectId) as Promise<
         import('../shared/creativeEngine/sessionContracts').CreativeDirectorSessionSnapshot | null
       >,
+    getCinematicExpansionSession: (projectId: string) =>
+      ipcRenderer.invoke(IPC.editor.getCinematicExpansionSession, projectId) as Promise<
+        import('../shared/creativeEngine/cinematicExpansion').CinematicExpansionSessionState | null
+      >,
+    controlCinematicExpansion: (input: {
+      sessionId: string
+      action: 'pause' | 'resume' | 'cancel' | 'reconcile'
+    }) =>
+      ipcRenderer.invoke(IPC.editor.controlCinematicExpansion, input) as Promise<{
+        ok: boolean
+        session: import('../shared/creativeEngine/cinematicExpansion').CinematicExpansionSessionState | null
+        error?: string
+      }>,
+    getCreativeFreedom: (projectId: string) =>
+      ipcRenderer.invoke(IPC.editor.getCreativeFreedom, projectId) as Promise<
+        import('../shared/creativeEngine/sessionContracts').ProductionCreativeFreedomPermissions
+      >,
+    updateCreativeFreedom: (
+      projectId: string,
+      permissions: Partial<import('../shared/creativeEngine/sessionContracts').ProductionCreativeFreedomPermissions>,
+    ) =>
+      ipcRenderer.invoke(IPC.editor.updateCreativeFreedom, projectId, permissions) as Promise<
+        import('../shared/creativeEngine/sessionContracts').ProductionCreativeFreedomPermissions
+      >,
     /** Caminho real de um arquivo arrastado do Explorer (File.path não existe mais no Electron 32+). */
     pathForFile: (file: File) => webUtils.getPathForFile(file),
     onAssetChanged: (callback: (asset: EditorAsset) => void) => {

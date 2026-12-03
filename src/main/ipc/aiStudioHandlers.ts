@@ -100,9 +100,12 @@ const CreateRunSchema = z.object({
           allowWebResearch: z.boolean(),
           allowExternalStockMedia: z.boolean(),
           allowPersonalLibrary: z.boolean(),
+          allowFlowNewImages: z.boolean().optional(),
           allowFlowComplementaryScenes: z.boolean(),
           allowComfyAdditionalTakes: z.boolean(),
           allowLocalCustomCompositions: z.boolean(),
+          brollExpansionQuantityMode: z.enum(['intelligent', 'custom', 'broad_creative']).optional(),
+          brollExpansionCustomCount: z.number().int().positive().nullable().optional(),
         })
         .nullable()
         .optional(),
@@ -860,6 +863,20 @@ export function registerAiStudioHandlers() {
         editingDirectorProvider: z.enum(['claude', 'codex', 'antigravity', 'manual']).optional(),
         editingDirectorAutonomyMode: z
           .enum(['manual', 'assisted', 'autonomous_direction', 'full_creative_director'])
+          .optional(),
+        creativeFreedom: z
+          .object({
+            allowWebResearch: z.boolean(),
+            allowExternalStockMedia: z.boolean(),
+            allowPersonalLibrary: z.boolean(),
+            allowFlowNewImages: z.boolean().optional(),
+            allowFlowComplementaryScenes: z.boolean(),
+            allowComfyAdditionalTakes: z.boolean(),
+            allowLocalCustomCompositions: z.boolean(),
+            brollExpansionQuantityMode: z.enum(['intelligent', 'custom', 'broad_creative']).optional(),
+            brollExpansionCustomCount: z.number().int().positive().nullable().optional(),
+          })
+          .nullable()
           .optional(),
       })
       .parse(rawInput)

@@ -148,6 +148,16 @@ export function buildOpenCreativeDirectorPrompt(input: {
   userInstruction?: string
   timeline: EditorTimeline
   remediationNotes?: string[]
+  flowExpansionContext?: {
+    authorized: boolean
+    allowNewImages: boolean
+    quantityMode: 'intelligent' | 'custom' | 'broad_creative'
+    targetCountHint?: number | null
+    selectedVideoModel?: string | null
+    stageMapSummary?: string | null
+    artistRules?: string[]
+    availableReferenceIds?: string[]
+  }
 }): string {
   const trackById = new Map(input.timeline.tracks.map((t) => [t.id, t]))
   const editableClips = input.timeline.clips
@@ -200,6 +210,7 @@ export function buildOpenCreativeDirectorPrompt(input: {
       alerts: input.memoryDiagnosis.repetitionAlerts.map((a) => a.recommendation),
     },
     ...buildCompactToolkitSummaryForDirector(input.toolkitSnapshot),
+    ...(input.flowExpansionContext ? { flowCinematicExpansion: input.flowExpansionContext } : {}),
     ...(input.remediationNotes?.length ? { autonomousRemediationApplied: input.remediationNotes } : {}),
     timelineSummary: {
       durationSec: round2(mediaTimelineDuration(input.timeline)),
@@ -233,8 +244,11 @@ export function buildOpenCreativeDirectorPrompt(input: {
     '2. Diferencie identidade do artista (preservar) de repetição editorial (evitar repetir padrões dos clipes anteriores listados em `cinematic_memory`).',
     '3. Nunca altere o áudio master, nunca sobrescreva clipes bloqueados/editados manualmente e proteja 100% da sincronia labial em cenas vocais.',
     '4. Use métricas visuais reais (`media_intelligence`) para corrigir saltos de exposição/cor e evitar quadros congelados ou repetição visual.',
-    '5. Combine livremente os recursos disponíveis em `creative_toolkit` (cor paramétrica, stock footage licenciado, Creative Code Lab, HyperFrames alpha, expansão Flow/ComfyUI) apenas quando houver intenção artística real — nunca para encher espaço nem substituir performance vocal.',
-    '6. Use exclusivamente `clipId`s reais presentes em `editableClips` e devolva apenas JSON válido contendo `{ "summary": "...", "editorialNotes": ["..."], "operations": [...], "stockQueries"?: [{ "query": "...", "mediaKind": "video", "narrativePurpose": "...", "targetStartSec": 0, "durationSec": 3.5 }] }` (`stockQueries` é opcional — use apenas quando uma metáfora visual licenciada elevar de verdade a obra).',
+    '5. Combine livremente os recursos disponíveis em `creative_toolkit` (cor paramétrica, stock footage licenciado, Creative Code Lab, HyperFrames alpha, expansão Flow/ComfyUI) apenas quando houver intenção artística real — nunca para encher espaço nem substituir performance vocal. NÃO reintroduza indiscriminadamente partículas (`bits-particles`), godrays (`godray`), glow, bloom, névoa (`mist`), flares (`lens-flare`), sobreposições atmosféricas ou efeitos de fantasia (`dream`, `bits-aurora`) — esses recursos continuam disponíveis apenas quando houver necessidade artística explícita; priorize fotografia, montagem, novos B-rolls e movimentos naturais, jamais mascarando mídias inadequadas com efeitos.',
+    input.flowExpansionContext?.authorized
+      ? `6. EXPANSÃO CINEMATOGRÁFICA AUTÔNOMA AUTORIZADA NO GOOGLE FLOW (modalidade=${input.flowExpansionContext.quantityMode}${input.flowExpansionContext.targetCountHint ? `, alvo≈${input.flowExpansionContext.targetCountHint} novos B-rolls` : ''}): você TEM capacidade operacional real de criar novos vídeos cinematográficos no Google Flow (narrativos, simbólicos, ambientais, instrumentais, performance não-vocal sem articulação labial, continuidade, abertura/encerramento ou autorais). NÃO se limite a zoom/efeitos/transições nem devolva apenas recomendações textuais — inclua cada nova cena desejada em \`cinematicBrollExpansions\`, com descrição visual rica, realismo fotográfico natural e atmosfera limpa (sem partículas flutuantes artificiais, poeira decorativa, névoa/fumaça sem fonte física ou raios volumétricos exagerados — preservando apenas fenômenos naturais fisicamente motivados pela cena), lente/distância focal, enquadramento, movimento natural de câmera, iluminação/temperatura de cor e continuidade (proibido órbita 360°, canto/movimento labial em B-roll, espelhamento de tatuagem ou trechos de letra no prompt).`
+      : '6. Expansão Flow não autorizada nesta execução: trabalhe com mídias existentes, cor paramétrica, ritmo limpo e recursos autorizados sem prometer gerações não autorizadas.',
+    '7. Use exclusivamente `clipId`s reais presentes em `editableClips` e devolva apenas JSON válido contendo `{ "summary": "...", "editorialNotes": ["..."], "operations": [...], "stockQueries"?: [...], "cinematicBrollExpansions"?: [{ "artisticPurpose": "...", "category": "narrative|symbolic|ambient|instrumental|non_vocal_performance|continuity|opening_closing|authorial", "creativeRationale": "...", "musicalSection": "...", "suggestedTimestampSec": 0, "desiredTimelineDurationSec": 4, "videoPrompt": "...", "imagePrompt"?: "...", "requiresIdentityContinuity"?: false, "preserveStageMap"?: false, "requiredReferenceIds"?: [], "insertionStrategy"?: "cutaway_overlay|split_insert|replace_inferior_nonvocal|new_broll_layer|opening_hook|closing_tag" }] }`.',
     input.userInstruction?.trim() ? `\nORIENTAÇÃO ADICIONAL DO USUÁRIO: ${input.userInstruction.trim()}` : '',
     '',
     'CONTEXTO COMPLETO DA PRODUÇÃO:',

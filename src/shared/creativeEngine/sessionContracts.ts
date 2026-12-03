@@ -13,6 +13,11 @@ import type {
   RichMusicalEditingMap,
   TimelineVisualContinuityReport,
 } from './mediaAndMusicIntelligence'
+import type {
+  BrollExpansionQuantityMode,
+  CinematicExpansionOperationalSummary,
+  CinematicExpansionSessionState,
+} from './cinematicExpansion'
 import type { CreativeMediaExpansionJobRecord } from './mediaExpansionContracts'
 import type {
   AutonomousRefinementCycleLog,
@@ -34,18 +39,27 @@ export interface ProductionCreativeFreedomPermissions {
   allowWebResearch: boolean
   allowExternalStockMedia: boolean
   allowPersonalLibrary: boolean
+  /** Permissão para criar novos frames/imagens de referência no Google Flow durante a edição. */
+  allowFlowNewImages?: boolean
   allowFlowComplementaryScenes: boolean
   allowComfyAdditionalTakes: boolean
   allowLocalCustomCompositions: boolean
+  /** Modalidade de quantidade de novos B-rolls (Inteligente / Personalizada / Expansão Criativa Ampla). */
+  brollExpansionQuantityMode?: BrollExpansionQuantityMode
+  /** Quantidade desejada de novos B-rolls aprovados quando `brollExpansionQuantityMode === 'custom'` (sem teto artificial). */
+  brollExpansionCustomCount?: number | null
 }
 
 export const DEFAULT_PRODUCTION_CREATIVE_FREEDOM: ProductionCreativeFreedomPermissions = {
   allowWebResearch: false,
   allowExternalStockMedia: true,
   allowPersonalLibrary: true,
+  allowFlowNewImages: false,
   allowFlowComplementaryScenes: false,
   allowComfyAdditionalTakes: false,
   allowLocalCustomCompositions: true,
+  brollExpansionQuantityMode: 'intelligent',
+  brollExpansionCustomCount: null,
 }
 
 export interface OpenCreativeEnginePermissions {
@@ -55,8 +69,12 @@ export interface OpenCreativeEnginePermissions {
   allowPersonalLibrary?: boolean
   allowCreativeCodeLab: boolean
   allowHyperFramesRender: boolean
+  allowFlowNewImages?: boolean
   allowFlowExpansion: boolean
   allowComfyExpansion: boolean
+  brollExpansionQuantityMode?: BrollExpansionQuantityMode
+  brollExpansionCustomCount?: number | null
+  flowModalityPolicy?: 'auto' | 'free_only' | 'allow_paid'
   /** No modo 100% IA, executa todo o ciclo pós-proposta sem exigir aprovações individuais. */
   autonomousFullPostProduction: boolean
   maxRefinementCycles?: number
@@ -104,6 +122,8 @@ export interface CreativeDirectorSessionSnapshot {
   stockProvenance: StockLicenseProvenanceRecord[]
   stockActivity?: CreativeStockActivitySummary | null
   expansionJobs: CreativeMediaExpansionJobRecord[]
+  cinematicExpansionSession?: CinematicExpansionSessionState | null
+  cinematicExpansionSummary?: CinematicExpansionOperationalSummary | null
   customCompositions: CreativeCodeLabRenderArtifact[]
   montageExperiment: MontageComparisonReport
   refinementCycles: AutonomousRefinementCycleLog[]

@@ -58,6 +58,8 @@ import {
   upgradeProjectFrameImagesToVideos,
   type EditorAiDirectorDeps,
 } from '../services/editor/EditorAiDirectorService'
+import { defaultCinematicExpansionOrchestrator } from '../services/creativeEngine/CinematicExpansionOrchestrator'
+import type { ProductionCreativeFreedomPermissions } from '../../shared/creativeEngine/sessionContracts'
 import {
   createProjectFolder,
   folderExists,
@@ -219,6 +221,8 @@ export function registerEditorHandlers(
     if (win && !win.isDestroyed()) win.webContents.send(IPC.editor.projectChanged, event)
   }
 
+  defaultCinematicExpansionOrchestrator.setProjectChangedListener(emitProjectChanged)
+
   setComfyEditorIngestHook(async ({ batch, job, outputPath }) => {
     const sceneNumber = sceneNumberFromComfyPath(outputPath, job.sceneNumber)
     const result = await ingestComfyVideoToEditor({
@@ -309,6 +313,26 @@ export function registerEditorHandlers(
 
   ipcMain.handle(IPC.editor.getCreativeSession, (_e, projectId: string) =>
     aiDirectorService.getCreativeSessionSnapshot(projectId),
+  )
+
+  ipcMain.handle(IPC.editor.getCinematicExpansionSession, (_e, projectId: string) =>
+    aiDirectorService.getCinematicExpansionSession(projectId),
+  )
+
+  ipcMain.handle(
+    IPC.editor.controlCinematicExpansion,
+    (_e, input: { sessionId: string; action: 'pause' | 'resume' | 'cancel' | 'reconcile' }) =>
+      aiDirectorService.controlCinematicExpansion(input),
+  )
+
+  ipcMain.handle(IPC.editor.getCreativeFreedom, (_e, projectId: string) =>
+    aiDirectorService.getProductionCreativeFreedom(projectId),
+  )
+
+  ipcMain.handle(
+    IPC.editor.updateCreativeFreedom,
+    (_e, projectId: string, permissions: Partial<ProductionCreativeFreedomPermissions>) =>
+      aiDirectorService.updateProductionCreativeFreedom(projectId, permissions),
   )
 
   ipcMain.handle(IPC.editor.remove, (_e, id: string) => {

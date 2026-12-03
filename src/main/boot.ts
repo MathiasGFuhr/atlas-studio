@@ -21,6 +21,7 @@ import { defaultComfyLipsyncService } from './services/aiStudio/ComfyLipsyncExec
 import { getLipSyncQcQueue } from './services/lipsyncQc'
 import { silentProcessManager } from './services/process/SilentProcessManager'
 import { defaultMultiProjectCreativeScheduler } from './services/creativeRuntime/MultiProjectCreativeScheduler'
+import { defaultCinematicExpansionOrchestrator } from './services/creativeEngine/CinematicExpansionOrchestrator'
 
 let mainWindow: BrowserWindow | null = null
 let codexService: CodexService | null = null
@@ -162,6 +163,13 @@ async function runBootAtlasApp(): Promise<BootAtlasResult> {
     defaultMultiProjectCreativeScheduler.recoverInterruptedOnBoot()
   } catch {
     /* recuperação opcional do Creative Runtime */
+  }
+  if (process.env.VITEST !== 'true') {
+    try {
+      defaultCinematicExpansionOrchestrator.recoverActiveSessionsOnBoot()
+    } catch {
+      /* recuperação opcional de sessões de expansão cinematográfica */
+    }
   }
   // Pods temporários registrados e ainda abertos são órfãos de uma execução anterior deste perfil.
   void defaultComfyLipsyncService.recoverOrphanTemporaryPods('boot').catch(() => undefined)

@@ -79,7 +79,17 @@ import {
 import { runFfmpegResult } from '../audio/ffmpeg'
 import { defaultNeuralMediaWorkerService, NeuralMediaWorkerService } from '../creativeRuntime/NeuralMediaWorkerService'
 import { probeVideo } from '../media/ffmpegVideo'
+import {
+  extractDirectorBrollExpansionProposals,
+  summarizeExpansionSessionOperationalState,
+  type CinematicExpansionSessionState,
+  type DirectorProposedExpansionScene,
+} from '../../../shared/creativeEngine/cinematicExpansion'
 import { CinematographicResearchService } from './CinematographicResearchService'
+import {
+  CinematicExpansionOrchestrator,
+  defaultCinematicExpansionOrchestrator,
+} from './CinematicExpansionOrchestrator'
 import { CinematicMemoryStore } from './CinematicMemoryStore'
 import { CreativeCodeLabRunner } from './CreativeCodeLabRunner'
 import { CreativeMediaExpansionService } from './CreativeMediaExpansionService'
@@ -126,6 +136,14 @@ export interface OpenCreativeEngineInput {
   captions?: Array<{ start: number; end: number; text: string }>
   availableAlternativeTakes?: AlternativeSceneTake[]
   approvedReferenceImages?: string[]
+  approvedReferenceEntries?: Array<{ refId?: string; path: string; label?: string }>
+  ownerUserId?: string
+  selectedFlowVideoModel?: string | null
+  selectedFlowImageModel?: string | null
+  boundRemoteFlowProjectId?: string | null
+  stageMapSummary?: string | null
+  artistRules?: string[]
+  planExpansionOnly?: boolean
   timeline: EditorTimeline
   assets: EditorAsset[]
   provider: EditingDirectorProvider
@@ -155,8 +173,12 @@ const DEFAULT_PERMISSIONS: OpenCreativeEnginePermissions = {
   allowPersonalLibrary: true,
   allowCreativeCodeLab: true,
   allowHyperFramesRender: true,
+  allowFlowNewImages: false,
   allowFlowExpansion: false, // Nunca consome créditos sem autorização explícita
   allowComfyExpansion: false, // Nunca contrata GPU sem autorização explícita
+  brollExpansionQuantityMode: 'intelligent',
+  brollExpansionCustomCount: null,
+  flowModalityPolicy: 'auto',
   autonomousFullPostProduction: true,
   maxRefinementCycles: 2,
 }
@@ -215,6 +237,7 @@ function pickNonVocalStockStartSec(timeline: EditorTimeline, totalDur: number, d
     )
   }
 
+  // Se o diretor sugeriu um instante que cai sobre trecho não-vocal, respeita
   if (typeof desiredSec === 'number' && desiredSec >= 0 && desiredSec < Math.max(0, totalDur - 1.5)) {
     const hit = vClips.find((c) => desiredSec >= c.start && desiredSec < clipEnd(c))
     if (!hit || !isVocalClip(hit)) {
@@ -222,6 +245,7 @@ function pickNonVocalStockStartSec(timeline: EditorTimeline, totalDur: number, d
     }
   }
 
+  // Prioriza janelas instrumentais ou B-roll (nunca sobrepõe performance vocal necessária)
   const nonVocal = vClips.filter((c) => !isVocalClip(c) && !c.locked && clipDuration(c) >= 2.2)
   if (nonVocal.length > 0) {
     const midCandidate = nonVocal[Math.floor(nonVocal.length / 2)]!
@@ -239,6 +263,7 @@ export class OpenCreativeEngineOrchestrator {
   private readonly stockSecretStore: StockMediaSecretStore | null
   private readonly hasInjectedStockService: boolean
   private readonly expansionService: CreativeMediaExpansionService
+  private readonly cinematicExpansionOrchestrator: CinematicExpansionOrchestrator
   private readonly codeLabRunner: CreativeCodeLabRunner
   private readonly hyperFramesService: HyperFramesRuntimeService
   private readonly mediaIntelService: MediaIntelligenceService
@@ -253,6 +278,7 @@ export class OpenCreativeEngineOrchestrator {
     stockService?: StockFootageEngineService
     stockSecretStore?: StockMediaSecretStore | null
     expansionService?: CreativeMediaExpansionService
+    cinematicExpansionOrchestrator?: CinematicExpansionOrchestrator
     codeLabRunner?: CreativeCodeLabRunner
     hyperFramesService?: HyperFramesRuntimeService
     mediaIntelService?: MediaIntelligenceService
@@ -271,6 +297,8 @@ export class OpenCreativeEngineOrchestrator {
         secretStore: this.stockSecretStore,
       })
     this.expansionService = deps.expansionService ?? new CreativeMediaExpansionService()
+    this.cinematicExpansionOrchestrator =
+      deps.cinematicExpansionOrchestrator ?? defaultCinematicExpansionOrchestrator
     this.codeLabRunner = deps.codeLabRunner ?? new CreativeCodeLabRunner()
     this.hyperFramesService = deps.hyperFramesService ?? new HyperFramesRuntimeService(this.codeLabRunner)
     this.mediaIntelService = deps.mediaIntelService ?? new MediaIntelligenceService()
@@ -1250,6 +1278,7 @@ export class OpenCreativeEngineOrchestrator {
 
     const toolkitSnapshot = this.toolkitService.getSnapshot({ forceRefresh: true })
 
+    // Determina dinamicamente quais fontes de stock estão autorizadas e disponíveis nesta produção
     const resolveEnabledStockSources = (): StockSourceId[] => {
       const enabled: StockSourceId[] = []
       const hasPersonalLibs =
@@ -1292,6 +1321,7 @@ export class OpenCreativeEngineOrchestrator {
       scopedStockSvc.registerPersonalLibrary(lib)
     }
 
+    // Dispara pesquisa assíncrona inicial em paralelo (não bloqueia a consulta ao provedor IA / edição)
     const asyncBriefStockPromise =
       activeStockSources.length > 0 && brief.stockMediaNeeds.length > 0
         ? runSelfHealed(
@@ -1322,11 +1352,24 @@ export class OpenCreativeEngineOrchestrator {
       userInstruction: input.userInstruction,
       timeline: remediatedTimeline,
       remediationNotes,
+      flowExpansionContext: {
+        authorized: Boolean(perms.allowFlowExpansion),
+        allowNewImages: Boolean(perms.allowFlowNewImages ?? perms.allowFlowExpansion),
+        quantityMode: perms.brollExpansionQuantityMode ?? 'intelligent',
+        targetCountHint: perms.brollExpansionCustomCount ?? null,
+        selectedVideoModel: input.selectedFlowVideoModel ?? null,
+        stageMapSummary: input.stageMapSummary ?? null,
+        artistRules: input.artistRules ?? [],
+        availableReferenceIds: (input.approvedReferenceEntries ?? [])
+          .map((r) => r.refId)
+          .filter((id): id is string => Boolean(id)),
+      },
     })
 
     let workingTimeline = remediatedTimeline
     let modelUsed: string | null = input.provider === 'manual' ? 'open-creative-engine-local' : null
     let directorStockQueries: DirectorSuggestedStockQuery[] = []
+    let directorBrollProposals: DirectorProposedExpansionScene[] = []
 
     if (input.provider !== 'manual' && input.invokeAiProvider) {
       const aiOutcome = await runSelfHealed(
@@ -1335,6 +1378,7 @@ export class OpenCreativeEngineOrchestrator {
           const res = await input.invokeAiProvider!(openDirectorPrompt)
           modelUsed = res.canonicalModel || res.modelUsed
           directorStockQueries = extractDirectorStockQueries(res.rawText)
+          directorBrollProposals = extractDirectorBrollExpansionProposals(res.rawText)
           const parsed = parseEditorAiDirectorPlan(res.rawText)
           if (!parsed) {
             throw new Error(`Resposta fora do formato JSON válido de ${input.provider}.`)
@@ -1355,6 +1399,75 @@ export class OpenCreativeEngineOrchestrator {
         `Self-Healing preservou a direção cinematográfica aberta para ${input.provider} sem trocar silenciosamente de provedor.`,
       )
       void aiOutcome
+    }
+
+    // Etapa 8: FASE A — Expansão Cinematográfica Autônoma no Google Flow (assíncrona e não-bloqueante!)
+    let cinematicExpansionSession: CinematicExpansionSessionState | null = null
+    if (perms.allowFlowExpansion) {
+      const shouldPlanOnly =
+        input.planExpansionOnly === true ||
+        (input.autonomyMode === 'assisted' && input.planExpansionOnly !== false)
+      const refEntries = [
+        ...(input.approvedReferenceEntries ?? []),
+        ...(input.approvedReferenceImages ?? []).map((p, idx) => ({
+          refId: `ref_img_${idx + 1}`,
+          path: p,
+        })),
+      ]
+      cinematicExpansionSession = await runSelfHealed(
+        'autonomous_flow_broll_expansion_phase_a',
+        () =>
+          this.cinematicExpansionOrchestrator.planAndLaunchExpansion({
+            productionId: input.projectId,
+            runId: input.runId ?? null,
+            editorProjectId: input.projectId,
+            ownerUserId: input.ownerUserId ?? 'local_default',
+            projectName: input.projectName,
+            artistId: input.artistId,
+            artistName: input.artistName,
+            genreOrStyle: input.genreOrStyle,
+            lyricsSummary: input.lyricsSummary,
+            conceptSummary: input.conceptSummary,
+            visualPalette: input.visualPalette,
+            stageMapSummary: input.stageMapSummary ?? null,
+            artistRules: input.artistRules ?? [],
+            approvedReferencePaths: refEntries,
+            providerUsed: input.provider,
+            modelUsed,
+            timeline: workingTimeline,
+            assets: workingAssets,
+            musicalMap,
+            continuity: mediaInspect.continuity,
+            brief,
+            memoryDiagnosis,
+            directorProposals: directorBrollProposals,
+            allowFlowNewImages: Boolean(perms.allowFlowNewImages ?? perms.allowFlowExpansion),
+            allowFlowBrollVideos: true,
+            allowComfyPerformances: Boolean(perms.allowComfyExpansion),
+            quantityMode: perms.brollExpansionQuantityMode ?? 'intelligent',
+            customCount: perms.brollExpansionCustomCount ?? null,
+            selectedVideoModel: input.selectedFlowVideoModel?.trim() || 'Veo 3.1 - Lite [Lower Priority]',
+            selectedImageModel: input.selectedFlowImageModel ?? null,
+            flowModalityPolicy: perms.flowModalityPolicy ?? 'auto',
+            explicitFlowProjectId: input.boundRemoteFlowProjectId ?? null,
+            allowSafeCreateFlowProjectWhenAbsent: true,
+            outputRootDir: isolatedProjectDir,
+            memoryRootDir: input.memoryRootDir ?? this.defaultMemoryRoot,
+            planOnly: shouldPlanOnly,
+          }),
+        () => null,
+        'Expansão Flow recuperada sem interromper a montagem principal (Fase A).',
+      )
+
+      if (cinematicExpansionSession) {
+        const expSum = summarizeExpansionSessionOperationalState(cinematicExpansionSession)
+        creativeDecisions.push(
+          `Expansão cinematográfica (Fase A): ${expSum.plannedCount} nova(s) cena(s) planejada(s) no Google Flow (${shouldPlanOnly ? 'aguardando confirmação no modo assistido' : 'enfileiradas assincronamente enquanto a edição continua'}).`,
+        )
+        improvementsApplied.push(
+          `[Expansão Flow] ${expSum.plannedCount} novo(s) B-roll(s) cinematográfico(s) estruturados na sessão ${cinematicExpansionSession.sessionId}.`,
+        )
+      }
     }
 
     // Etapa 9: Consolidação do Stock Footage Engine (assíncrono + consultas autorais do Diretor)
@@ -1643,7 +1756,46 @@ export class OpenCreativeEngineOrchestrator {
       userApproved: false,
     })
 
-    const expansionJobs = input.runId ? this.expansionService.listJobsForRun(input.runId) : []
+    const latestExpansionSession = cinematicExpansionSession
+      ? (this.cinematicExpansionOrchestrator.getSession(cinematicExpansionSession.sessionId) ?? cinematicExpansionSession)
+      : null
+    const cinematicExpansionSummary = latestExpansionSession
+      ? summarizeExpansionSessionOperationalState(latestExpansionSession)
+      : null
+
+    const mappedExpansionJobs: CreativeMediaExpansionJobRecord[] = (latestExpansionSession?.requests ?? []).map((r) => ({
+      jobId: r.expansionId,
+      provider: 'google_flow',
+      runId: r.runId ?? r.productionId,
+      projectId: r.productionId,
+      editorProjectId: r.editorProjectId,
+      status:
+        r.status === 'imported_to_timeline'
+          ? 'imported_to_timeline'
+          : r.status === 'approved'
+            ? 'completed_pending_inspection'
+            : r.status === 'blocked_policy'
+              ? 'blocked_policy'
+              : r.status === 'failed' || r.status === 'cancelled'
+                ? 'failed'
+                : r.providerAcceptedAt || r.remoteVideoJobId || r.remoteImageJobId
+                  ? 'running'
+                  : 'queued_async',
+      nonBlocking: true,
+      boundRemoteProjectId: r.remoteFlowProjectId,
+      selectedModel: r.selectedModel,
+      selectedModality: r.selectedModality,
+      outputMediaPath: r.resultingAssets.videoPath,
+      inspectionPassed: r.qcResult ? r.qcResult.state === 'approved' : null,
+      artisticRationale: `${r.sceneId} [${r.category}]: ${r.artisticPurpose}`,
+      policyBlockReasons: r.errorMessage ? [r.errorMessage] : [],
+      createdAt: r.createdAt,
+      updatedAt: r.updatedAt,
+    }))
+
+    const legacyExpansionJobs = input.runId ? this.expansionService.listJobsForRun(input.runId) : []
+    const expansionJobs = [...mappedExpansionJobs, ...legacyExpansionJobs]
+    const hasPendingExpansion = Boolean(cinematicExpansionSummary?.hasPendingMandatoryExpansions)
 
     const snapshot: CreativeDirectorSessionSnapshot = {
       sessionId: `oce-${safeProjectSlug}-${Date.now().toString(36)}`,
@@ -1656,9 +1808,9 @@ export class OpenCreativeEngineOrchestrator {
       modelUsed,
       autonomyMode: input.autonomyMode,
       autonomousModeCleanUi: perms.autonomousFullPostProduction && input.autonomyMode !== 'assisted',
-      status: 'completed',
+      status: hasPendingExpansion ? 'running' : 'completed',
       startedAt,
-      completedAt: new Date().toISOString(),
+      completedAt: hasPendingExpansion ? null : new Date().toISOString(),
       brief,
       toolkitSnapshot,
       musicalMap,
@@ -1669,6 +1821,8 @@ export class OpenCreativeEngineOrchestrator {
       stockProvenance,
       stockActivity,
       expansionJobs,
+      cinematicExpansionSession: latestExpansionSession,
+      cinematicExpansionSummary,
       customCompositions,
       montageExperiment,
       refinementCycles: refined.cycles,

@@ -32,8 +32,14 @@ import {
 } from '@shared/agents/claude'
 import type { AgentModelInfo } from '@shared/agents/types'
 import type { CreativeToolkitSnapshot } from '@shared/creativeEngine/capabilityRegistry'
-import type { CreativeDirectorSessionSnapshot } from '@shared/creativeEngine/sessionContracts'
+import type { CinematicExpansionSessionState } from '@shared/creativeEngine/cinematicExpansion'
+import {
+  DEFAULT_PRODUCTION_CREATIVE_FREEDOM,
+  type CreativeDirectorSessionSnapshot,
+  type ProductionCreativeFreedomPermissions,
+} from '@shared/creativeEngine/sessionContracts'
 import type { StockMediaSettingsSnapshot } from '@shared/creativeEngine/stockMediaConfig'
+import { CinematicExpansionPanel } from './CinematicExpansionPanel'
 import {
   EDITOR_AI_PRESETS,
   summarizeAppliedAiOperations,
@@ -207,14 +213,15 @@ export function AiDirectorLibraryPanel({
   const [lastResult, setLastResult] = useState<EditorAiDirectorResult | null>(null)
   const [pendingApplyTimeline, setPendingApplyTimeline] = useState<EditorTimeline | null>(null)
   const [openSession, setOpenSession] = useState<CreativeDirectorSessionSnapshot | null>(initialCreativeSession)
+  const [expansionSession, setExpansionSession] = useState<CinematicExpansionSessionState | null>(
+    initialCreativeSession?.cinematicExpansionSession ?? null,
+  )
   const [toolkitSnapshot, setToolkitSnapshot] = useState<CreativeToolkitSnapshot | null>(initialToolkitSnapshot)
   const [stockSnapshot, setStockSnapshot] = useState<StockMediaSettingsSnapshot | null>(null)
-  const [allowWebResearch, setAllowWebResearch] = useState(false)
-  const [allowStockEngine, setAllowStockEngine] = useState(true)
-  const [allowPersonalLibrary, setAllowPersonalLibrary] = useState(true)
-  const [allowCodeLab, setAllowCodeLab] = useState(true)
-  const [allowFlowExpansion, setAllowFlowExpansion] = useState(false)
-  const [allowComfyExpansion, setAllowComfyExpansion] = useState(false)
+  const [creativeFreedom, setCreativeFreedom] = useState<ProductionCreativeFreedomPermissions>({
+    ...DEFAULT_PRODUCTION_CREATIVE_FREEDOM,
+  })
+  const [controllingExpansion, setControllingExpansion] = useState(false)
 
   const loadProviderStates = useCallback(async () => {
     setRefreshingProviders(true)
@@ -274,7 +281,28 @@ export function AiDirectorLibraryPanel({
       void api.editor
         .getCreativeSession(projectId)
         .then((sess) => {
-          if (sess) setOpenSession(sess)
+          if (sess) {
+            setOpenSession(sess)
+            if (sess.cinematicExpansionSession) {
+              setExpansionSession(sess.cinematicExpansionSession)
+            }
+          }
+        })
+        .catch(() => undefined)
+    }
+    if (api.editor?.getCinematicExpansionSession && projectId) {
+      void api.editor
+        .getCinematicExpansionSession(projectId)
+        .then((exp) => {
+          if (exp) setExpansionSession(exp)
+        })
+        .catch(() => undefined)
+    }
+    if (api.editor?.getCreativeFreedom && projectId) {
+      void api.editor
+        .getCreativeFreedom(projectId)
+        .then((perms) => {
+          if (perms) setCreativeFreedom(perms)
         })
         .catch(() => undefined)
     }
@@ -297,6 +325,65 @@ export function AiDirectorLibraryPanel({
   useEffect(() => {
     setSelectedModel('')
   }, [selectedProvider])
+
+  // Atualiza discretamente o estado real da expansão enquanto houver gerações pendentes no Flow
+  useEffect(() => {
+    if (!projectId || !api.editor?.getCinematicExpansionSession) return
+    const active =
+      expansionSession != null &&
+      expansionSession.phase !== 'completed' &&
+      expansionSession.phase !== 'cancelled' &&
+      expansionSession.phase !== 'paused' &&
+      expansionSession.phase !== 'failed'
+    if (!active) return
+    const timer = window.setInterval(() => {
+      void api.editor
+        .getCinematicExpansionSession(projectId)
+        .then((fresh) => {
+          if (fresh) setExpansionSession(fresh)
+        })
+        .catch(() => undefined)
+    }, 3500)
+    return () => window.clearInterval(timer)
+  }, [api, expansionSession, projectId])
+
+  const handleChangeCreativeFreedom = useCallback(
+    (next: ProductionCreativeFreedomPermissions) => {
+      setCreativeFreedom(next)
+      if (projectId && api.editor?.updateCreativeFreedom) {
+        void api.editor
+          .updateCreativeFreedom(projectId, next)
+          .then((persisted) => {
+            if (persisted) setCreativeFreedom(persisted)
+          })
+          .catch(() => undefined)
+      }
+    },
+    [api, projectId],
+  )
+
+  const handleControlExpansion = useCallback(
+    async (sessionId: string, action: 'pause' | 'resume' | 'cancel' | 'reconcile') => {
+      if (!api.editor?.controlCinematicExpansion || controllingExpansion) return
+      setControllingExpansion(true)
+      try {
+        const res = await api.editor.controlCinematicExpansion({ sessionId, action })
+        if (res.session) setExpansionSession(res.session)
+        if (!res.ok) {
+          onToast(res.error || 'Não foi possível atualizar a expansão cinematográfica.', 'error')
+        } else if (action === 'pause') {
+          onToast('Expansão cinematográfica pausada com segurança.', 'default')
+        } else if (action === 'cancel') {
+          onToast('Expansão cinematográfica cancelada preservando o projeto.', 'default')
+        } else if (action === 'reconcile') {
+          onToast('Expansão sincronizada com a timeline.', 'success')
+        }
+      } finally {
+        setControllingExpansion(false)
+      }
+    },
+    [api, controllingExpansion, onToast],
+  )
 
   const readiness: EditingDirectorReadinessMap = useMemo(
     () => ({
@@ -444,14 +531,18 @@ export function AiDirectorLibraryPanel({
         model: selectedModel.trim() || null,
         applyImmediately: applyNow,
         permissions: {
-          allowWebResearch,
-          allowStockFootageSearch: allowStockEngine,
-          allowStockDownload: allowStockEngine || allowPersonalLibrary,
-          allowPersonalLibrary,
-          allowCreativeCodeLab: allowCodeLab,
-          allowHyperFramesRender: allowCodeLab,
-          allowFlowExpansion,
-          allowComfyExpansion,
+          allowWebResearch: creativeFreedom.allowWebResearch,
+          allowStockFootageSearch: creativeFreedom.allowExternalStockMedia,
+          allowStockDownload: creativeFreedom.allowExternalStockMedia || creativeFreedom.allowPersonalLibrary,
+          allowPersonalLibrary: creativeFreedom.allowPersonalLibrary,
+          allowCreativeCodeLab: creativeFreedom.allowLocalCustomCompositions,
+          allowHyperFramesRender: creativeFreedom.allowLocalCustomCompositions,
+          allowFlowNewImages:
+            creativeFreedom.allowFlowNewImages ?? creativeFreedom.allowFlowComplementaryScenes,
+          allowFlowExpansion: creativeFreedom.allowFlowComplementaryScenes,
+          allowComfyExpansion: creativeFreedom.allowComfyAdditionalTakes,
+          brollExpansionQuantityMode: creativeFreedom.brollExpansionQuantityMode ?? 'intelligent',
+          brollExpansionCustomCount: creativeFreedom.brollExpansionCustomCount ?? null,
           autonomousFullPostProduction: applyNow,
         },
       })
@@ -460,6 +551,9 @@ export function AiDirectorLibraryPanel({
         return
       }
       setOpenSession(res.session)
+      if (res.session.cinematicExpansionSession) {
+        setExpansionSession(res.session.cinematicExpansionSession)
+      }
       setToolkitSnapshot(res.session.toolkitSnapshot)
       if (applyNow) {
         onApplyTimeline(
@@ -481,15 +575,10 @@ export function AiDirectorLibraryPanel({
       setRunningOpenEngine(false)
     }
   }, [
-    allowCodeLab,
-    allowComfyExpansion,
-    allowFlowExpansion,
-    allowPersonalLibrary,
-    allowStockEngine,
-    allowWebResearch,
     api,
     autonomyMode,
     busy,
+    creativeFreedom,
     instruction,
     onApplyTimeline,
     onToast,
@@ -793,67 +882,28 @@ export function AiDirectorLibraryPanel({
             )}
           </button>
 
-          <details className="rounded-[5px] border border-border-soft bg-input/70 px-2 py-1.5">
-            <summary className="cursor-pointer select-none text-[10px] font-medium text-muted hover:text-text">
-              Recursos autorizados para o Diretor Criativo
-            </summary>
-            <div className="mt-1.5 space-y-1 text-[10px] text-muted">
-              <label className="flex items-center justify-between gap-2">
-                <span>Bancos de mídia externos (Pexels / Pixabay / Wikimedia)</span>
-                <input
-                  type="checkbox"
-                  checked={allowStockEngine}
-                  onChange={(e) => setAllowStockEngine(e.target.checked)}
-                  className="accent-accent"
-                />
-              </label>
-              <label className="flex items-center justify-between gap-2">
-                <span>Acervo pessoal licenciado (pastas locais)</span>
-                <input
-                  type="checkbox"
-                  checked={allowPersonalLibrary}
-                  onChange={(e) => setAllowPersonalLibrary(e.target.checked)}
-                  className="accent-accent"
-                />
-              </label>
-              <label className="flex items-center justify-between gap-2">
-                <span>Creative Code Lab &amp; HyperFrames alpha</span>
-                <input
-                  type="checkbox"
-                  checked={allowCodeLab}
-                  onChange={(e) => setAllowCodeLab(e.target.checked)}
-                  className="accent-accent"
-                />
-              </label>
-              <label className="flex items-center justify-between gap-2">
-                <span>Pesquisa cinematográfica web (somente leitura)</span>
-                <input
-                  type="checkbox"
-                  checked={allowWebResearch}
-                  onChange={(e) => setAllowWebResearch(e.target.checked)}
-                  className="accent-accent"
-                />
-              </label>
-              <label className="flex items-center justify-between gap-2">
-                <span>Expansão assíncrona no Google Flow</span>
-                <input
-                  type="checkbox"
-                  checked={allowFlowExpansion}
-                  onChange={(e) => setAllowFlowExpansion(e.target.checked)}
-                  className="accent-accent"
-                />
-              </label>
-              <label className="flex items-center justify-between gap-2">
-                <span>Expansão ComfyUI / RunPod (teto US$ 1,11/h)</span>
-                <input
-                  type="checkbox"
-                  checked={allowComfyExpansion}
-                  onChange={(e) => setAllowComfyExpansion(e.target.checked)}
-                  className="accent-accent"
-                />
-              </label>
-            </div>
-          </details>
+          <CinematicExpansionPanel
+            permissions={creativeFreedom}
+            onChangePermissions={handleChangeCreativeFreedom}
+            session={expansionSession}
+            busy={busy || runningOpenEngine || controllingExpansion}
+            onPauseSession={(sid) => void handleControlExpansion(sid, 'pause')}
+            onResumeSession={(sid) => void handleControlExpansion(sid, 'resume')}
+            onCancelSession={(sid) => void handleControlExpansion(sid, 'cancel')}
+            onReconcileSession={(sid) => void handleControlExpansion(sid, 'reconcile')}
+          />
+
+          <label className="flex cursor-pointer items-center justify-between gap-2 rounded-[4px] border border-border-soft bg-input/50 px-2 py-1 text-[11px] text-muted">
+            <span>Pesquisa cinematográfica web (somente leitura)</span>
+            <input
+              type="checkbox"
+              checked={creativeFreedom.allowWebResearch}
+              onChange={(e) =>
+                handleChangeCreativeFreedom({ ...creativeFreedom, allowWebResearch: e.target.checked })
+              }
+              className="h-3.5 w-3.5 accent-accent"
+            />
+          </label>
 
           <button
             type="button"

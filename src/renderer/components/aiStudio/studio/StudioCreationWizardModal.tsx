@@ -28,6 +28,10 @@ import type {
 } from '@shared/aiStudio/ipcTypes'
 import type { AiStudioAutonomyLevel, AiStudioFinalizationMode } from '@shared/aiStudio/types'
 import {
+  BROLL_EXPANSION_QUICK_COUNTS,
+  type BrollExpansionQuantityMode,
+} from '@shared/creativeEngine/cinematicExpansion'
+import {
   DEFAULT_PRODUCTION_CREATIVE_FREEDOM,
   type ProductionCreativeFreedomPermissions,
 } from '@shared/creativeEngine/sessionContracts'
@@ -1848,52 +1852,59 @@ export function StudioCreationWizardModal({
             </div>
           </div>
 
-          {/* Liberdade criativa por produção (persistida em productionConfig.creativeFreedom) */}
+          {/* Expansão Cinematográfica & Liberdade Criativa por produção (persistida em productionConfig.creativeFreedom) */}
           <div
             data-testid="creative-freedom-section"
-            className="rounded-xl border border-border-soft bg-input/50 p-4"
+            className="rounded-xl border border-border-soft bg-input/50 p-4 space-y-3"
           >
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Sparkles className="h-4 w-4 text-accent" />
-                <h3 className="text-xs font-semibold text-text">Liberdade criativa da produção</h3>
+                <Clapperboard className="h-4 w-4 text-accent" />
+                <h3 className="text-xs font-semibold uppercase tracking-[0.06em] text-text">
+                  Expansão Cinematográfica
+                </h3>
               </div>
               <span className="text-xs text-muted">
-                No modo 100% IA, o diretor usa apenas os recursos autorizados abaixo
+                No modo 100% IA, o diretor executa autonomamente apenas os recursos autorizados abaixo
               </span>
             </div>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {(
                 [
                   {
-                    key: 'allowWebResearch',
-                    label: 'Pesquisar referências cinematográficas na web',
-                    desc: 'Consulta somente leitura sanitizada para referências visuais e ritmo.',
+                    key: 'allowFlowNewImages',
+                    label: 'Criar novas imagens no Google Flow',
+                    desc: 'Gera frames de referência com QC quando novos B-rolls exigem continuidade.',
+                  },
+                  {
+                    key: 'allowFlowComplementaryScenes',
+                    label: 'Gerar novos B-rolls no Google Flow',
+                    desc: 'Cria cenas narrativas, simbólicas e ambientais reutilizando o projeto remoto da produção.',
                   },
                   {
                     key: 'allowExternalStockMedia',
-                    label: 'Utilizar bancos de mídia externos',
+                    label: 'Pesquisar filmagens externas licenciadas',
                     desc: 'Pexels, Pixabay e Wikimedia Commons com verificação comercial e ledger.',
                   },
                   {
                     key: 'allowPersonalLibrary',
-                    label: 'Utilizar acervo pessoal',
+                    label: 'Utilizar mídias do acervo pessoal',
                     desc: 'Filmagens e imagens licenciadas cadastradas nas pastas locais do usuário.',
                   },
                   {
-                    key: 'allowFlowComplementaryScenes',
-                    label: 'Gerar cenas complementares no Google Flow',
-                    desc: 'Reutiliza o projeto remoto vinculado respeitando o modelo da produção.',
-                  },
-                  {
                     key: 'allowComfyAdditionalTakes',
-                    label: 'Gerar performances adicionais no ComfyUI',
+                    label: 'Gerar novas performances no ComfyUI',
                     desc: 'Preserva LTX-2.3 HQ-A/Original, Multi-GPU e teto de US$ 1,11/h.',
                   },
                   {
                     key: 'allowLocalCustomCompositions',
-                    label: 'Criar composições e efeitos personalizados localmente',
+                    label: 'Criar composições cinematográficas locais',
                     desc: 'Creative Code Lab, HyperFrames VP9 Alpha e animações editáveis sem custo.',
+                  },
+                  {
+                    key: 'allowWebResearch',
+                    label: 'Pesquisar referências cinematográficas na web',
+                    desc: 'Consulta somente leitura sanitizada para referências visuais e ritmo.',
                   },
                 ] as const
               ).map((item) => (
@@ -1917,6 +1928,106 @@ export function StudioCreationWizardModal({
                 </label>
               ))}
             </div>
+
+            {creativeFreedom.allowFlowComplementaryScenes ? (
+              <div
+                data-testid="wizard-broll-quantity-control"
+                className="space-y-2 rounded-lg border border-border-soft bg-card/80 p-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-text">
+                    Quantidade de novos B-rolls (Google Flow)
+                  </span>
+                  <span className="text-xs text-muted">
+                    Apenas vídeos aprovados e incorporados contam na meta
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  {(
+                    [
+                      { id: 'intelligent', label: 'Inteligente — IA decide', desc: 'Calcula pela duração, narrativa e variedade visual.' },
+                      { id: 'custom', label: 'Quantidade personalizada', desc: 'Escolha uma sugestão ou informe qualquer número.' },
+                      { id: 'broad_creative', label: 'Expansão criativa ampla', desc: 'Forte participação narrativa e cinematográfica.' },
+                    ] as Array<{ id: BrollExpansionQuantityMode; label: string; desc: string }>
+                  ).map((mode) => {
+                    const active = (creativeFreedom.brollExpansionQuantityMode ?? 'intelligent') === mode.id
+                    return (
+                      <button
+                        key={mode.id}
+                        type="button"
+                        data-testid={`wizard-broll-mode-${mode.id}`}
+                        onClick={() =>
+                          setCreativeFreedom((prev) => ({
+                            ...prev,
+                            brollExpansionQuantityMode: mode.id,
+                            ...(mode.id === 'custom' && !prev.brollExpansionCustomCount
+                              ? { brollExpansionCustomCount: 6 }
+                              : {}),
+                          }))
+                        }
+                        className={`rounded-lg border p-2.5 text-left transition-colors ${
+                          active
+                            ? 'border-accent bg-accent-subtle/45 text-text'
+                            : 'border-border-soft bg-input/60 text-muted hover:border-border hover:text-text'
+                        }`}
+                      >
+                        <span className="block text-xs font-semibold">{mode.label}</span>
+                        <span className="mt-0.5 block text-[11px] leading-snug text-muted">{mode.desc}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+                {(creativeFreedom.brollExpansionQuantityMode ?? 'intelligent') === 'custom' ? (
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    {BROLL_EXPANSION_QUICK_COUNTS.map((n) => {
+                      const active = creativeFreedom.brollExpansionCustomCount === n
+                      return (
+                        <button
+                          key={n}
+                          type="button"
+                          data-testid={`wizard-broll-count-${n}`}
+                          onClick={() =>
+                            setCreativeFreedom((prev) => ({
+                              ...prev,
+                              brollExpansionQuantityMode: 'custom',
+                              brollExpansionCustomCount: n,
+                            }))
+                          }
+                          className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold tabular-nums transition-colors ${
+                            active
+                              ? 'border-accent bg-accent-subtle text-accent'
+                              : 'border-border bg-input text-muted hover:text-text'
+                          }`}
+                        >
+                          {n}
+                        </button>
+                      )
+                    })}
+                    <label className="ml-auto flex items-center gap-2 text-xs text-muted">
+                      <span>Personalizado:</span>
+                      <input
+                        type="number"
+                        min={1}
+                        step={1}
+                        data-testid="wizard-broll-custom-input"
+                        value={creativeFreedom.brollExpansionCustomCount ?? 6}
+                        onChange={(e) => {
+                          const parsed = Math.floor(Number(e.target.value))
+                          if (Number.isFinite(parsed) && parsed >= 1) {
+                            setCreativeFreedom((prev) => ({
+                              ...prev,
+                              brollExpansionQuantityMode: 'custom',
+                              brollExpansionCustomCount: parsed,
+                            }))
+                          }
+                        }}
+                        className="w-20 rounded-md border border-border bg-input px-2 py-1 text-right text-xs font-semibold tabular-nums text-text focus:border-accent"
+                      />
+                    </label>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
           </div>
 
           {/* Resumo final */}
