@@ -1332,7 +1332,7 @@ export function updateClip(
   patch: Partial<
     Pick<
       EditorClip,
-      'volume' | 'muted' | 'fit' | 'scale' | 'opacity' | 'fadeIn' | 'fadeOut' | 'effects' | 'animation' | 'transitionOut'
+      'volume' | 'muted' | 'fit' | 'scale' | 'opacity' | 'fadeIn' | 'fadeOut' | 'effects' | 'colorGrade' | 'creativeMeta' | 'animation' | 'transitionOut'
     >
   >,
 ): EditorTimeline {

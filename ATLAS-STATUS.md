@@ -1,5 +1,15 @@
 # ATLAS-STATUS — Clipe com IA
 
+## Open Creative Engine — Fase 7 (Media Intelligence & Music Intelligence Avançadas) · 3 de dezembro de 2026
+
+Concluída a **Fase 7** do **Open Creative Engine** (`src/shared/creativeEngine/mediaAndMusicIntelligence.ts`, `src/main/services/creativeEngine/MediaIntelligenceService.ts`, `src/main/services/creativeEngine/MusicIntelligenceDirectorService.ts`):
+
+- **Media Intelligence real sobre vídeo (`MediaIntelligenceService`):**
+  - Executa inspeção real 100% sobre o `ffmpeg-static` empacotado (sem `ffprobe`): `signalstats` (exposição `YAVG`, contraste `YMAX-YMIN`, saturação e tendência quente/fria `U/V`), `blurdetect` (nitidez), `freezedetect` (quadros congelados), detecção de cortes internos (`gt(scene,0.28)`), extração de frames e geração automática de **contact sheets 3×2 com timestamps** (`tile` + `drawtext`).
+  - Auditoria de continuidade visual entre clipes adjacentes (`analyzeTimelineVisualContinuity`: detecta `exposure_jump`, `color_temp_jump`, `frozen_clip`, `blur_artifact` e `visual_repetition`), comparador objetivo de takes (`compareSceneTakes`) e empacotamento adaptativo por provedor (`packageMediaIntelligenceForProvider`) declarando honestamente `aiWatchedRawVideoDirectly: false` quando Claude/Codex/Antigravity recebem contact sheets + métricas estruturadas.
+- **Music Intelligence orientada à linguagem cinematográfica (`MusicIntelligenceDirectorService`):**
+  - Decodifica PCM real via `ffmpeg-static`, executa `runAcousticAnalysis` (`acousticEngine.ts`) e reutiliza legendas Whisper sem retranscrever para gerar `RichMusicalEditingMap` (BPM, downbeats, pausas respiratórias, inclinação energética, eventos `buildup`/`drop`/`climax_apex` e duração recomendada de planos por seção), com diretriz explícita contra cortes mecânicos em todas as batidas.
+
 ## Open Creative Engine — Fase 6 (HyperFrames Runtime, Cor Paramétrica, VP9 Alpha e OpenTimelineIO) · 3 de dezembro de 2026
 
 Concluída a **Fase 6** do **Open Creative Engine** (`src/shared/creativeEngine/hyperframesAndExport.ts`, `src/main/services/creativeEngine/HyperFramesRuntimeService.ts`, `src/shared/editor/exportPlan.ts`, `src/main/services/editor/editorMedia.ts`):
