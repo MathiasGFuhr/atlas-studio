@@ -11,6 +11,7 @@ import {
   type CSSProperties,
 } from 'react'
 import { resolveAnimationStyle } from '@shared/editor/animationsCatalog'
+import { buildParametricColorGradeCssFilter } from '@shared/creativeEngine/hyperframesAndExport'
 import { clipCssFilter, clipEffectOverlays } from '@shared/editor/effectsCatalog'
 import {
   AtlasMotion,
@@ -249,8 +250,9 @@ function applyVisualStyle(
   const scale = Number.isFinite(clip.scale) ? clip.scale : 1
   const scalePart = scale === 1 ? '' : `scale(${scale})`
   const transforms = [scalePart, anim.transform, trans.transform].filter(Boolean)
+  const gradeFilter = visible && !bypassEffects ? buildParametricColorGradeCssFilter(clip.colorGrade) : ''
   const effectFilter = visible && !bypassEffects ? clipCssFilter(clip.effects) : ''
-  const filters = [effectFilter, anim.filter, trans.filter].filter(Boolean)
+  const filters = [gradeFilter, effectFilter, anim.filter, trans.filter].filter(Boolean)
   el.style.opacity = String(opacity)
   el.style.transform = transforms.join(' ')
   el.style.transformOrigin = 'center center'
@@ -795,8 +797,9 @@ export const PreviewPlayer = forwardRef<
 
           ctx.save()
           ctx.globalAlpha = Math.max(0, Math.min(1, entry.clip.opacity))
+          const gradeFilter = bypass ? '' : buildParametricColorGradeCssFilter(entry.clip.colorGrade)
           const clipFilter = bypass ? '' : clipCssFilter(entry.clip.effects)
-          const combinedFilter = [clipFilter, globalFxFilter].filter(Boolean).join(' ')
+          const combinedFilter = [gradeFilter, clipFilter, globalFxFilter].filter(Boolean).join(' ')
           ctx.filter = combinedFilter || 'none'
           ctx.drawImage(mediaEl, drawX, drawY, drawW, drawH)
           ctx.restore()

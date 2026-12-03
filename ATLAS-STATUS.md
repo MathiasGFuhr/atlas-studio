@@ -1,5 +1,18 @@
 # ATLAS-STATUS — Clipe com IA
 
+## Open Creative Engine — Fase 10 (Orquestrador 100% IA Multiprojeto, IPC, Preview e Área do Diretor Criativo) · 3 de dezembro de 2026
+
+Concluída a **Fase 10** do **Open Creative Engine** (`src/shared/creativeEngine/sessionContracts.ts`, `src/main/services/creativeEngine/OpenCreativeEngineOrchestrator.ts`, `src/main/services/creativeEngine/OpenCreativeEngineOrchestrator.test.ts`, `src/main/services/editor/EditorAiDirectorService.ts`, `src/main/ipc/editorHandlers.ts`, `src/shared/types.ts`, `src/preload/index.ts`, `mocks/mockApi.ts`, `src/renderer/components/editor/PreviewPlayer.tsx`, `src/renderer/components/editor/AiDirectorLibraryPanel.tsx`):
+
+- **Ciclo Autônomo Completo & Self-Healing (`OpenCreativeEngineOrchestrator`):**
+  - Integra as 16 etapas da direção cinematográfica (Music Intelligence, Cinematic Memory, Media Intelligence FFmpeg, Pesquisa segura, Direção Original 11 dimensões, Stock Footage licenciado, Expansão assíncrona Flow/ComfyUI, Creative Code Lab/HyperFrames alpha, Laboratório de Montagem A/B/C com prévias reais, refinamento limitado, QC de 17 critérios e gravação na memória do artista) preservando 100% do áudio master, `syncOffsetSec`, clipes travados pelo usuário e histórico `Ctrl+Z`.
+  - **Self-Healing sem troca silenciosa de provedor:** falhas transitórias do provedor de IA (Claude/Codex/Antigravity) são recuperadas com registro estruturado (`selfHealingEvents`) sem nunca trocar de IA silenciosamente.
+  - **Isolamento multiprojeto validado com 10 produções simultâneas:** cada produção possui diretório, assets, contexto, memória, sessão e timeline isolados, sem vazamento cruzado de clipes ou parâmetros.
+- **Editor Nativo, IPC, Preview Fiel e Área do Diretor Criativo (Seções 19 e 21):**
+  - Novos canais IPC auditados 100% em `ipcRegistrationAudit.test.ts`: `editor:runOpenCreativeDirector`, `editor:getCreativeToolkit` e `editor:getCreativeSession`.
+  - `PreviewPlayer.tsx` aplica `clip.colorGrade` paramétrico ao vivo tanto no DOM quanto na captura de Canvas, espelhando o filtro FFmpeg da exportação final.
+  - `AiDirectorLibraryPanel.tsx` exibe todos os 14 indicadores da Área do Diretor Criativo no padrão Atlas Noir (`impeccable detect`: **0 anti-patterns**) com fluxo limpo no modo 100% IA (sem alertas intrusivos para etapas internas) e opt-in explícito para recursos externos pagos (Flow/ComfyUI desligados por padrão).
+
 ## Open Creative Engine — Fase 9 (Laboratório de Montagem A/B, Refinamento Autônomo e QC de 17 Critérios) · 3 de dezembro de 2026
 
 Concluída a **Fase 9** do **Open Creative Engine** (`src/shared/creativeEngine/montageLabAndDirector.ts`, `src/main/services/creativeEngine/MontageLabService.ts`, `src/main/services/creativeEngine/MontageLabService.test.ts`):

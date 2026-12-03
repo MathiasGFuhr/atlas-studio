@@ -1,16 +1,25 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
+  Activity,
   AlertTriangle,
+  BookOpen,
   Bot,
   Check,
   CheckCircle2,
+  Clapperboard,
+  Compass,
   Film,
+  FlaskConical,
+  Image as ImageIcon,
+  Layers,
   Loader2,
   RefreshCw,
   Settings,
+  ShieldCheck,
   Sparkles,
   Undo2,
   Wand2,
+  Wrench,
 } from 'lucide-react'
 import {
   EDITING_DIRECTOR_PROVIDER_LABELS,
@@ -22,6 +31,8 @@ import {
   type EditingDirectorReadinessMap,
 } from '@shared/agents/claude'
 import type { AgentModelInfo } from '@shared/agents/types'
+import type { CreativeToolkitSnapshot } from '@shared/creativeEngine/capabilityRegistry'
+import type { CreativeDirectorSessionSnapshot } from '@shared/creativeEngine/sessionContracts'
 import {
   EDITOR_AI_PRESETS,
   summarizeAppliedAiOperations,
@@ -65,6 +76,26 @@ const PROVIDER_CARDS: Array<{
     description: 'Troca vídeos e aplica presets localmente (0 créditos)',
   },
 ]
+
+const QC_CRITERION_LABELS: Record<string, string> = {
+  musicalFidelity: 'Fidelidade musical',
+  artistIdentity: 'Identidade do artista',
+  narrativeCoherence: 'Coerência narrativa',
+  editingRhythm: 'Ritmo de montagem',
+  spatialContinuity: 'Continuidade espacial',
+  visualContinuity: 'Continuidade visual',
+  originality: 'Originalidade',
+  naturalness: 'Naturalidade dos efeitos',
+  lipSyncIntegrity: 'Integridade do LipSync',
+  footageQuality: 'Qualidade das mídias',
+  colorGrading: 'Colorização fotográfica',
+  legibility: 'Legibilidade tipográfica',
+  effectsQuality: 'Qualidade dos efeitos',
+  emotionalImpact: 'Impacto emocional',
+  absenceOfExcessiveRepetition: 'Ausência de repetição excessiva',
+  absenceOfArtifacts: 'Ausência de artefatos',
+  technicalIntegrity: 'Integridade técnica',
+}
 
 function formatSec(sec: number): string {
   const s = Math.max(0, Math.round(sec * 10) / 10)
@@ -119,6 +150,8 @@ export interface AiDirectorLibraryPanelProps {
   selectedProvider: EditingDirectorProvider
   aiStudioRunId?: string | null
   initialAutonomyMode?: EditingDirectorAutonomyMode | null
+  initialCreativeSession?: CreativeDirectorSessionSnapshot | null
+  initialToolkitSnapshot?: CreativeToolkitSnapshot | null
   onProviderChange: (provider: EditingDirectorProvider) => void
   onUpgradeFramesNow: () => void
   onApplyTimeline: (timeline: EditorTimeline, summary: string) => void
@@ -136,6 +169,8 @@ export function AiDirectorLibraryPanel({
   selectedProvider,
   aiStudioRunId = null,
   initialAutonomyMode = null,
+  initialCreativeSession = null,
+  initialToolkitSnapshot = null,
   onProviderChange,
   onUpgradeFramesNow,
   onApplyTimeline,
@@ -166,9 +201,17 @@ export function AiDirectorLibraryPanel({
   const [preset, setPreset] = useState<EditorAiPresetId>('auto_polish')
   const [instruction, setInstruction] = useState<string>('')
   const [running, setRunning] = useState(false)
+  const [runningOpenEngine, setRunningOpenEngine] = useState(false)
   const [refreshingProviders, setRefreshingProviders] = useState(false)
   const [lastResult, setLastResult] = useState<EditorAiDirectorResult | null>(null)
   const [pendingApplyTimeline, setPendingApplyTimeline] = useState<EditorTimeline | null>(null)
+  const [openSession, setOpenSession] = useState<CreativeDirectorSessionSnapshot | null>(initialCreativeSession)
+  const [toolkitSnapshot, setToolkitSnapshot] = useState<CreativeToolkitSnapshot | null>(initialToolkitSnapshot)
+  const [allowWebResearch, setAllowWebResearch] = useState(false)
+  const [allowStockEngine, setAllowStockEngine] = useState(true)
+  const [allowCodeLab, setAllowCodeLab] = useState(true)
+  const [allowFlowExpansion, setAllowFlowExpansion] = useState(false)
+  const [allowComfyExpansion, setAllowComfyExpansion] = useState(false)
 
   const loadProviderStates = useCallback(async () => {
     setRefreshingProviders(true)
@@ -216,12 +259,28 @@ export function AiDirectorLibraryPanel({
     const offClaude = api.claude.onAuthStateChanged((status) => setClaudeStatus(status))
     const offCodex = api.codex.onAuthStateChanged((status) => setCodexStatus(status))
     const offAgy = api.antigravity.onAuthStateChanged((status) => setAgyStatus(status))
+    if (api.editor?.getCreativeToolkit) {
+      void api.editor
+        .getCreativeToolkit()
+        .then((snap) => {
+          if (snap) setToolkitSnapshot(snap)
+        })
+        .catch(() => undefined)
+    }
+    if (api.editor?.getCreativeSession && projectId) {
+      void api.editor
+        .getCreativeSession(projectId)
+        .then((sess) => {
+          if (sess) setOpenSession(sess)
+        })
+        .catch(() => undefined)
+    }
     return () => {
       offClaude()
       offCodex()
       offAgy()
     }
-  }, [api, loadProviderStates])
+  }, [api, loadProviderStates, projectId])
 
   // Limpa override de modelo ao trocar de IA
   useEffect(() => {
@@ -351,10 +410,93 @@ export function AiDirectorLibraryPanel({
     timeline,
   ])
 
+  const handleRunOpenCreativeEngine = useCallback(async () => {
+    if (running || runningOpenEngine || busy) return
+    if (!resolvedSelection.ready) {
+      onToast(resolvedSelection.reason, 'error')
+      return
+    }
+    if (!api.editor?.runOpenCreativeDirector) {
+      onToast('Open Creative Engine indisponível neste ambiente.', 'error')
+      return
+    }
+    setRunningOpenEngine(true)
+    setPendingApplyTimeline(null)
+    try {
+      const applyNow = autonomyMode !== 'assisted'
+      const res = await api.editor.runOpenCreativeDirector({
+        projectId,
+        timeline,
+        provider: selectedProvider,
+        autonomyMode: selectedProvider === 'manual' ? 'manual' : autonomyMode,
+        instruction: instruction.trim(),
+        model: selectedModel.trim() || null,
+        applyImmediately: applyNow,
+        permissions: {
+          allowWebResearch,
+          allowStockFootageSearch: allowStockEngine,
+          allowStockDownload: allowStockEngine,
+          allowCreativeCodeLab: allowCodeLab,
+          allowHyperFramesRender: allowCodeLab,
+          allowFlowExpansion,
+          allowComfyExpansion,
+          autonomousFullPostProduction: applyNow,
+        },
+      })
+      if (!res.ok || !res.session) {
+        onToast(res.error || 'Falha ao executar o Open Creative Engine.', 'error')
+        return
+      }
+      setOpenSession(res.session)
+      setToolkitSnapshot(res.session.toolkitSnapshot)
+      if (applyNow) {
+        onApplyTimeline(
+          res.session.finalTimeline,
+          `Direção cinematográfica: ${res.session.brief.visualLanguage}`,
+        )
+        onToast(
+          `Open Creative Engine concluído · QC ${res.session.qcScorecard.overallScore}/100 (${res.session.qcScorecard.approved ? 'Aprovado' : 'Com ressalvas'})`,
+          res.session.qcScorecard.approved ? 'success' : 'default',
+        )
+      } else {
+        setPendingApplyTimeline(res.session.finalTimeline)
+        onToast('Direção cinematográfica pronta para revisão. Clique em "Aplicar na timeline".', 'success')
+      }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      onToast(`Falha no Open Creative Engine: ${msg}`, 'error')
+    } finally {
+      setRunningOpenEngine(false)
+    }
+  }, [
+    allowCodeLab,
+    allowComfyExpansion,
+    allowFlowExpansion,
+    allowStockEngine,
+    allowWebResearch,
+    api,
+    autonomyMode,
+    busy,
+    instruction,
+    onApplyTimeline,
+    onToast,
+    projectId,
+    resolvedSelection.ready,
+    resolvedSelection.reason,
+    running,
+    runningOpenEngine,
+    selectedModel,
+    selectedProvider,
+    timeline,
+  ])
+
   const providerButtonLabel =
     selectedProvider === 'manual'
       ? 'Aplicar edição local'
       : `Editar com ${PROVIDER_CARDS.find((c) => c.id === selectedProvider)?.shortLabel ?? 'IA'}`
+
+  const activeToolkit = openSession?.toolkitSnapshot ?? toolkitSnapshot
+  const isCleanAutonomousUi = openSession?.autonomousModeCleanUi || autonomyMode !== 'assisted'
 
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="editor-ai-director-panel">
@@ -620,10 +762,83 @@ export function AiDirectorLibraryPanel({
 
           <button
             type="button"
-            data-testid="editor-run-ai-director"
-            disabled={running || busy || !resolvedSelection.ready}
-            onClick={() => void handleRunAiDirector()}
+            data-testid="editor-run-open-creative-director"
+            disabled={running || runningOpenEngine || busy || !resolvedSelection.ready}
+            onClick={() => void handleRunOpenCreativeEngine()}
             className="flex w-full items-center justify-center gap-1.5 rounded-[5px] bg-accent px-3 py-2 text-[11px] font-semibold text-on-accent transition-colors hover:brightness-110 disabled:cursor-default disabled:opacity-45"
+          >
+            {runningOpenEngine ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                Dirigindo obra (Open Creative Engine)…
+              </>
+            ) : (
+              <>
+                <Compass className="h-3.5 w-3.5" />
+                Direção Cinematográfica Aberta (100% IA)
+              </>
+            )}
+          </button>
+
+          <details className="rounded-[5px] border border-border-soft bg-input/70 px-2 py-1.5">
+            <summary className="cursor-pointer select-none text-[10px] font-medium text-muted hover:text-text">
+              Recursos autorizados para o Diretor Criativo
+            </summary>
+            <div className="mt-1.5 space-y-1 text-[10px] text-muted">
+              <label className="flex items-center justify-between gap-2">
+                <span>Stock Footage licenciado / Acervo</span>
+                <input
+                  type="checkbox"
+                  checked={allowStockEngine}
+                  onChange={(e) => setAllowStockEngine(e.target.checked)}
+                  className="accent-accent"
+                />
+              </label>
+              <label className="flex items-center justify-between gap-2">
+                <span>Creative Code Lab &amp; HyperFrames alpha</span>
+                <input
+                  type="checkbox"
+                  checked={allowCodeLab}
+                  onChange={(e) => setAllowCodeLab(e.target.checked)}
+                  className="accent-accent"
+                />
+              </label>
+              <label className="flex items-center justify-between gap-2">
+                <span>Pesquisa cinematográfica web (somente leitura)</span>
+                <input
+                  type="checkbox"
+                  checked={allowWebResearch}
+                  onChange={(e) => setAllowWebResearch(e.target.checked)}
+                  className="accent-accent"
+                />
+              </label>
+              <label className="flex items-center justify-between gap-2">
+                <span>Expansão assíncrona no Google Flow</span>
+                <input
+                  type="checkbox"
+                  checked={allowFlowExpansion}
+                  onChange={(e) => setAllowFlowExpansion(e.target.checked)}
+                  className="accent-accent"
+                />
+              </label>
+              <label className="flex items-center justify-between gap-2">
+                <span>Expansão ComfyUI / RunPod (teto US$ 1,11/h)</span>
+                <input
+                  type="checkbox"
+                  checked={allowComfyExpansion}
+                  onChange={(e) => setAllowComfyExpansion(e.target.checked)}
+                  className="accent-accent"
+                />
+              </label>
+            </div>
+          </details>
+
+          <button
+            type="button"
+            data-testid="editor-run-ai-director"
+            disabled={running || runningOpenEngine || busy || !resolvedSelection.ready}
+            onClick={() => void handleRunAiDirector()}
+            className="flex w-full items-center justify-center gap-1.5 rounded-[5px] border border-border bg-elevated px-3 py-1.5 text-[11px] font-semibold text-text transition-colors hover:bg-hover disabled:cursor-default disabled:opacity-45"
           >
             {running ? (
               <>
@@ -632,7 +847,7 @@ export function AiDirectorLibraryPanel({
               </>
             ) : (
               <>
-                <Sparkles className="h-3.5 w-3.5" />
+                <Sparkles className="h-3.5 w-3.5 text-accent" />
                 {providerButtonLabel}
               </>
             )}
@@ -642,6 +857,330 @@ export function AiDirectorLibraryPanel({
             Áudio master e clipes travados nunca são alterados. Você sempre pode desfazer com Ctrl+Z ou clicar em &quot;Restaurar IA&quot;.
           </p>
         </section>
+
+        {/* 4B. Área do Diretor Criativo — Open Creative Engine (Seção 21: todos os 14 indicadores) */}
+        {(openSession || activeToolkit) ? (
+          <section
+            data-testid="editor-open-creative-director-area"
+            className="space-y-2 rounded-[5px] border border-border bg-card p-2.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <Clapperboard className="h-3.5 w-3.5 text-accent" />
+                <span className="text-[11px] font-semibold text-text">Área do Diretor Criativo</span>
+              </div>
+              {isCleanAutonomousUi ? (
+                <span
+                  data-testid="editor-clean-autonomous-badge"
+                  className="rounded-full border border-border-soft bg-elevated px-1.5 py-0.5 text-[9px] font-medium text-muted"
+                >
+                  100% IA · Fluxo contínuo
+                </span>
+              ) : null}
+            </div>
+
+            {openSession ? (
+              <div className="space-y-2">
+                {/* 1. Diretor selecionado + 14. Revisão QC 17 critérios */}
+                <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-[4px] border border-border-soft bg-elevated/60 px-2 py-1.5">
+                  <div className="text-[10px]">
+                    <span className="text-muted-2">Diretor: </span>
+                    <strong className="font-semibold text-text">
+                      {EDITING_DIRECTOR_PROVIDER_LABELS[openSession.providerUsed]}
+                    </strong>
+                    {openSession.modelUsed ? (
+                      <span className="ml-1 text-muted">({openSession.modelUsed})</span>
+                    ) : null}
+                  </div>
+                  <span
+                    data-testid="editor-qc-17-badge"
+                    className={cn(
+                      'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[9px] font-semibold tabular-nums',
+                      openSession.qcScorecard.approved
+                        ? 'bg-emerald-500/15 text-emerald-300'
+                        : 'bg-amber-500/15 text-amber-300',
+                    )}
+                  >
+                    <ShieldCheck className="h-3 w-3" />
+                    QC 17: {openSession.qcScorecard.overallScore}/100 ·{' '}
+                    {openSession.qcScorecard.approved ? 'Aprovado' : 'Ajustar'}
+                  </span>
+                </div>
+
+                {/* 2. Conceito cinematográfico + 3. Estratégia de montagem */}
+                <div
+                  data-testid="editor-director-concept-card"
+                  className="space-y-1 rounded-[4px] border border-border-soft bg-input/60 p-2 text-[10px]"
+                >
+                  <p className="font-semibold text-text">{openSession.brief.visualLanguage}</p>
+                  <p className="leading-relaxed text-muted">{openSession.brief.emotionalIntent}</p>
+                  <div className="grid grid-cols-2 gap-1 pt-1 text-[9.5px] text-muted-2">
+                    <span>
+                      <strong className="text-muted">Abertura:</strong> {openSession.brief.openingStrategy.kind}
+                    </span>
+                    <span>
+                      <strong className="text-muted">Clímax:</strong> {openSession.brief.climaxConstruction.kind}
+                    </span>
+                    <span>
+                      <strong className="text-muted">Look:</strong>{' '}
+                      {openSession.brief.photographicTreatment.baseColorGrade.lookName ?? 'Natural'}
+                    </span>
+                    <span>
+                      <strong className="text-muted">Ritmo:</strong>{' '}
+                      {openSession.brief.editingRhythm.restraintPreferred
+                        ? 'Contenção limpa'
+                        : `${openSession.brief.editingRhythm.targetShotDurationSec.min}–${openSession.brief.editingRhythm.targetShotDurationSec.max}s`}
+                    </span>
+                  </div>
+                </div>
+
+                {/* 11. Status da prévia & inspeção real */}
+                <div
+                  data-testid="editor-preview-inspection-status"
+                  className="flex items-center justify-between gap-2 rounded-[4px] border border-border-soft bg-elevated/40 px-2 py-1 text-[9.5px] text-muted"
+                >
+                  <span className="inline-flex items-center gap-1">
+                    <Activity className="h-3 w-3 text-accent" />
+                    Prévia inspecionada ({openSession.mediaPackage.deliveryMode})
+                  </span>
+                  <span className="tabular-nums text-muted-2">
+                    {openSession.mediaPackage.attachedImagePaths.length} frame(s) ·{' '}
+                    {openSession.qcScorecard.realInspectionPerformed ? 'Inspeção real OK' : 'Sem inspeção'}
+                  </span>
+                </div>
+
+                {/* 9. Experimentos de montagem (Laboratório A/B/C) */}
+                <details
+                  open
+                  data-testid="editor-montage-lab-section"
+                  className="rounded-[4px] border border-border-soft bg-elevated/35 px-2 py-1.5"
+                >
+                  <summary className="flex cursor-pointer items-center justify-between text-[10px] font-semibold text-text">
+                    <span className="inline-flex items-center gap-1">
+                      <FlaskConical className="h-3 w-3 text-accent" />
+                      Laboratório de Montagem ({openSession.montageExperiment.comparedVariants.length} variantes)
+                    </span>
+                    <span className="text-[9px] font-normal text-accent">
+                      Vencedor: {openSession.montageExperiment.winnerVariantId}
+                    </span>
+                  </summary>
+                  <div className="mt-1.5 space-y-1">
+                    {openSession.montageExperiment.comparedVariants.map((variant) => {
+                      const isWinner = variant.variantId === openSession.montageExperiment.winnerVariantId
+                      return (
+                        <div
+                          key={variant.variantId}
+                          className={cn(
+                            'flex items-center justify-between rounded px-1.5 py-1 text-[9.5px]',
+                            isWinner ? 'bg-accent-subtle/60 text-text' : 'bg-input/60 text-muted',
+                          )}
+                        >
+                          <span className="truncate font-medium">
+                            {isWinner ? '★ ' : ''}
+                            {variant.label}
+                          </span>
+                          <span className="shrink-0 tabular-nums text-muted-2">
+                            {variant.weightedScore}/100 · {variant.previewInspected ? 'Prévia OK' : 'Estrutural'}
+                          </span>
+                        </div>
+                      )
+                    })}
+                  </div>
+                </details>
+
+                {/* 8. Efeitos personalizados (Code Lab / HyperFrames) */}
+                <details
+                  data-testid="editor-codelab-section"
+                  className="rounded-[4px] border border-border-soft bg-elevated/35 px-2 py-1.5"
+                >
+                  <summary className="flex cursor-pointer items-center justify-between text-[10px] font-semibold text-text">
+                    <span className="inline-flex items-center gap-1">
+                      <Layers className="h-3 w-3 text-accent" />
+                      Efeitos personalizados ({openSession.customCompositions.length})
+                    </span>
+                  </summary>
+                  <div className="mt-1 space-y-1 text-[9.5px] text-muted">
+                    {openSession.customCompositions.length === 0 ? (
+                      <p className="text-muted-2">Contenção aplicada — nenhum efeito programável forçado.</p>
+                    ) : (
+                      openSession.customCompositions.map((comp) => (
+                        <div key={comp.recipeId} className="rounded bg-input/60 px-1.5 py-1">
+                          <div className="font-medium text-text">{comp.name}</div>
+                          <div className="text-[9px] text-muted-2">
+                            {comp.format} · {comp.hasAlpha ? 'Alpha transparente' : 'Opaco'} · Editável
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </details>
+
+                {/* 5. Referências pesquisadas & 6. Mídias externas (Stock) & 7. Flow/ComfyUI */}
+                <details
+                  data-testid="editor-research-stock-expansion-section"
+                  className="rounded-[4px] border border-border-soft bg-elevated/35 px-2 py-1.5"
+                >
+                  <summary className="flex cursor-pointer items-center justify-between text-[10px] font-semibold text-text">
+                    <span className="inline-flex items-center gap-1">
+                      <BookOpen className="h-3 w-3 text-accent" />
+                      Pesquisa ({openSession.researchReferences.length}) · Stock ({openSession.stockProvenance.length}) · Expansão ({openSession.expansionJobs.length})
+                    </span>
+                  </summary>
+                  <div className="mt-1.5 space-y-1.5 text-[9.5px] text-muted">
+                    {openSession.researchReferences.length > 0 ? (
+                      <div className="space-y-0.5">
+                        <p className="font-semibold text-text">Referências pesquisadas</p>
+                        {openSession.researchReferences.slice(0, 4).map((ref) => (
+                          <p key={ref.id}>• {ref.title} — {ref.authorialAdaptation}</p>
+                        ))}
+                      </div>
+                    ) : null}
+                    {openSession.stockProvenance.length > 0 ? (
+                      <div className="space-y-0.5">
+                        <p className="inline-flex items-center gap-1 font-semibold text-text">
+                          <ImageIcon className="h-3 w-3 text-accent" /> Mídias externas licenciadas
+                        </p>
+                        {openSession.stockProvenance.map((st) => (
+                          <p key={st.provenanceId}>
+                            • {st.origin} · {st.author} ({st.license})
+                          </p>
+                        ))}
+                      </div>
+                    ) : null}
+                    {openSession.expansionJobs.length > 0 ? (
+                      <div className="space-y-0.5">
+                        <p className="font-semibold text-text">Gerações Flow / ComfyUI</p>
+                        {openSession.expansionJobs.map((job) => (
+                          <p key={job.jobId}>
+                            • [{job.provider}] {job.artisticRationale} — {job.status}
+                          </p>
+                        ))}
+                      </div>
+                    ) : null}
+                    {openSession.researchReferences.length === 0 &&
+                    openSession.stockProvenance.length === 0 &&
+                    openSession.expansionJobs.length === 0 ? (
+                      <p className="text-muted-2">
+                        Edição realizada integralmente com as mídias nativas da produção (custo externo US$ 0,00).
+                      </p>
+                    ) : null}
+                  </div>
+                </details>
+
+                {/* 12. Decisões criativas + 13. Melhorias aplicadas / Self-Healing + 14. Detalhes QC 17 */}
+                <details
+                  data-testid="editor-decisions-qc-section"
+                  className="rounded-[4px] border border-border-soft bg-elevated/35 px-2 py-1.5"
+                >
+                  <summary className="cursor-pointer text-[10px] font-semibold text-text">
+                    Decisões ({openSession.creativeDecisions.length}) · Melhorias ({openSession.improvementsApplied.length}) · QC 17 critérios
+                  </summary>
+                  <div className="mt-1.5 space-y-1.5 text-[9.5px] text-muted">
+                    {openSession.creativeDecisions.slice(0, 6).map((d, idx) => (
+                      <p key={`dec-${idx}`}>• {d}</p>
+                    ))}
+                    {openSession.improvementsApplied.length > 0 ? (
+                      <div className="border-t border-border-soft pt-1">
+                        <p className="font-semibold text-text">Melhorias e Self-Healing</p>
+                        {openSession.improvementsApplied.map((imp, idx) => (
+                          <p key={`imp-${idx}`}>✓ {imp}</p>
+                        ))}
+                        {openSession.selfHealingEvents.map((ev, idx) => (
+                          <p key={`heal-${idx}`} className="text-amber-300/90">
+                            ↻ [{ev.step}] {ev.recoveryAction}
+                          </p>
+                        ))}
+                      </div>
+                    ) : null}
+                    <div className="border-t border-border-soft pt-1">
+                      {(() => {
+                        const entries = Object.entries(openSession.qcScorecard.criteria) as Array<[string, number]>
+                        const passedCount = entries.filter(([, score]) => score >= 75).length
+                        return (
+                          <>
+                            <p className="font-semibold text-text">
+                              Checklist QC ({passedCount}/{entries.length} aprovados)
+                            </p>
+                            <div className="mt-1 grid grid-cols-1 gap-0.5">
+                              {entries.map(([key, score]) => (
+                                <div key={key} className="flex items-center justify-between gap-2">
+                                  <span className="truncate">
+                                    {score >= 75 ? '✓' : '✕'} {QC_CRITERION_LABELS[key] ?? key}
+                                  </span>
+                                  <span className="shrink-0 tabular-nums text-muted-2">{score}/100</span>
+                                </div>
+                              ))}
+                            </div>
+                          </>
+                        )
+                      })()}
+                    </div>
+                  </div>
+                </details>
+
+                {/* 10. Versões da timeline (aplicar revisão ou desfazer) */}
+                {pendingApplyTimeline && !lastResult ? (
+                  <div className="flex items-center gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      data-testid="editor-ai-apply-plan"
+                      onClick={() => {
+                        onApplyTimeline(
+                          pendingApplyTimeline,
+                          `Direção cinematográfica: ${openSession.brief.visualLanguage}`,
+                        )
+                        setPendingApplyTimeline(null)
+                      }}
+                      className="flex flex-1 items-center justify-center gap-1 rounded-[4px] bg-accent px-2.5 py-1.5 text-[10px] font-semibold text-on-accent hover:brightness-110"
+                    >
+                      <Check className="h-3 w-3" />
+                      Aplicar versão vencedora
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPendingApplyTimeline(null)}
+                      className="rounded-[4px] border border-border bg-elevated px-2.5 py-1.5 text-[10px] font-medium text-muted hover:text-text"
+                    >
+                      Descartar
+                    </button>
+                  </div>
+                ) : canUndo ? (
+                  <button
+                    type="button"
+                    onClick={onUndo}
+                    className="flex w-full items-center justify-center gap-1 rounded-[4px] border border-border bg-elevated px-2.5 py-1 text-[10px] font-medium text-muted hover:bg-hover hover:text-text"
+                  >
+                    <Undo2 className="h-3 w-3" />
+                    Reverter versão da timeline (Ctrl+Z)
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+
+            {/* 4. Ferramentas descobertas (Atlas Creative Toolkit) */}
+            {activeToolkit ? (
+              <details
+                data-testid="editor-creative-toolkit-section"
+                className="rounded-[4px] border border-border-soft bg-input/50 px-2 py-1.5"
+              >
+                <summary className="flex cursor-pointer items-center justify-between text-[10px] font-medium text-muted hover:text-text">
+                  <span className="inline-flex items-center gap-1">
+                    <Wrench className="h-3 w-3 text-accent" />
+                    Toolkit descoberto ({activeToolkit.tools.length} ferramentas · {activeToolkit.mcps.length} MCP)
+                  </span>
+                </summary>
+                <div className="mt-1 space-y-0.5 text-[9.5px] text-muted-2">
+                  {activeToolkit.tools.slice(0, 8).map((tool) => (
+                    <div key={tool.id} className="flex items-center justify-between gap-2">
+                      <span className="truncate text-muted">{tool.name}</span>
+                      <span className="shrink-0">{tool.available ? 'Ativa' : 'Opcional'}</span>
+                    </div>
+                  ))}
+                </div>
+              </details>
+            ) : null}
+          </section>
+        ) : null}
 
         {/* 5. Resultado / Plano gerado */}
         {lastResult ? (

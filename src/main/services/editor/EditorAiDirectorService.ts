@@ -18,6 +18,12 @@ import {
   type EditorAiDirectorSceneContext,
   type EditorUpgradeFramesResult,
 } from '../../../shared/editor/aiDirector'
+import type { CreativeToolkitSnapshot } from '../../../shared/creativeEngine/capabilityRegistry'
+import {
+  defaultOpenCreativeEngineOrchestrator,
+  type CreativeDirectorSessionSnapshot,
+  type OpenCreativeEnginePermissions,
+} from '../creativeEngine/OpenCreativeEngineOrchestrator'
 import {
   autoUpgradeImageClipsToVideos,
   type SceneUpgradeHint,
@@ -490,6 +496,219 @@ export class EditorAiDirectorService {
         nextTimeline: null,
         appliedToProject: false,
         error: safeError,
+      }
+    }
+  }
+
+  getCreativeToolkitSnapshot(): CreativeToolkitSnapshot {
+    return defaultOpenCreativeEngineOrchestrator.getToolkitSnapshot()
+  }
+
+  getCreativeSessionSnapshot(projectId: string): CreativeDirectorSessionSnapshot | null {
+    return defaultOpenCreativeEngineOrchestrator.getSessionForProject(String(projectId ?? '').trim())
+  }
+
+  /**
+   * Executa o Atlas Open Creative Engine (direção cinematográfica aberta, memória por artista,
+   * Media/Music Intelligence, pesquisa, Stock Footage, Creative Code Lab, Laboratório de Montagem
+   * e QC de 17 critérios) preservando rigorosamente a seleção de provedor sem troca silenciosa.
+   */
+  async runOpenCreativeDirector(request: {
+    projectId: string
+    timeline?: EditorProject['timeline']
+    provider: EditorAiDirectorRequest['provider']
+    autonomyMode: EditorAiDirectorRequest['autonomyMode']
+    instruction?: string
+    model?: string | null
+    applyImmediately?: boolean
+    permissions?: Partial<OpenCreativeEnginePermissions>
+  }): Promise<{
+    ok: boolean
+    silentSwitchBlocked: boolean
+    session: CreativeDirectorSessionSnapshot | null
+    appliedToProject: boolean
+    error: string | null
+  }> {
+    const providerRequested = normalizeEditingDirectorProvider(request.provider, 'manual')
+    const autonomyMode = normalizeEditingDirectorAutonomyMode(request.autonomyMode, 'autonomous_direction')
+    const project = editorRepository.getProject(String(request.projectId ?? '').trim())
+    if (!project) {
+      return {
+        ok: false,
+        silentSwitchBlocked: false,
+        session: null,
+        appliedToProject: false,
+        error: 'Projeto do Editor não encontrado.',
+      }
+    }
+
+    const readiness = await this.readProviderReadiness()
+    const selection = resolveEditingDirectorSelection({
+      selectedProvider: providerRequested,
+      autonomyMode: providerRequested === 'manual' ? 'manual' : autonomyMode,
+      readiness,
+    })
+
+    if (!selection.ready || !selection.effectiveProvider) {
+      return {
+        ok: false,
+        silentSwitchBlocked: selection.silentSwitchBlocked,
+        session: null,
+        appliedToProject: false,
+        error: selection.reason,
+      }
+    }
+
+    const providerUsed = selection.effectiveProvider
+    const assets = editorRepository.listAssets(project.id)
+    const baseTimeline = request.timeline ?? project.timeline
+    const musicContext = buildMusicContextForEditorProject(project)
+    const audioAsset = assets.find((a) => a.kind === 'audio')
+
+    const invokeAiProvider =
+      providerUsed === 'manual'
+        ? undefined
+        : async (prompt: string) => {
+            if (providerUsed === 'claude' && this.deps.claudeService) {
+              const res = await this.deps.claudeService.runAuthorizedPrompt({
+                prompt,
+                model: request.model?.trim() || null,
+                timeoutMs: 210_000,
+                explicitUserAuthorization: true,
+              })
+              return {
+                rawText: res.text,
+                modelUsed: res.requestedModel,
+                canonicalModel: res.canonicalModel,
+                costNote: res.costNote,
+              }
+            }
+            if (providerUsed === 'codex' && this.deps.codexService) {
+              const settings = settingsRepository.get()
+              const rawText = await this.deps.codexService.runChatPrompt(prompt, undefined, undefined, {
+                model: request.model?.trim() || null,
+              })
+              return {
+                rawText,
+                modelUsed: request.model?.trim() || settings.defaultCodexModel || 'codex',
+                costNote: 'Codex CLI autenticado.',
+              }
+            }
+            if (providerUsed === 'antigravity' && this.deps.antigravityService) {
+              const settings = settingsRepository.get()
+              const structured = await this.deps.antigravityService.runMediaStructuredPrompt({
+                schemaFile: 'editor-open-creative-director-schema.json',
+                schema: EDITOR_AI_DIRECTOR_PLAN_SCHEMA,
+                prompt,
+                invalidMessage: 'O Antigravity retornou um plano fora do formato JSON.',
+                timeoutMs: 180_000,
+                printTimeout: '3m',
+                model: request.model?.trim() || null,
+              })
+              return {
+                rawText: JSON.stringify(structured),
+                modelUsed: request.model?.trim() || settings.defaultAntigravityModel || 'antigravity',
+                costNote: 'Antigravity CLI autenticado.',
+              }
+            }
+            throw new Error(`Provedor ${providerUsed} indisponível no processo principal.`)
+          }
+
+    try {
+      const session = await defaultOpenCreativeEngineOrchestrator.directProduction({
+        projectId: project.id,
+        runId: project.aiStudioRunId ?? null,
+        projectName: musicContext.musicName || project.name,
+        artistId: project.channelId || project.channelName || 'default_artist',
+        artistName: musicContext.artistName || project.channelName || 'Atlas Studio',
+        genreOrStyle: musicContext.genreOrStyle || project.name,
+        estimatedBpm: musicContext.estimatedBpm ?? null,
+        conceptSummary: musicContext.conceptSummary ?? undefined,
+        visualPalette: musicContext.visualPalette ?? undefined,
+        audioMasterPath: audioAsset?.sourcePath ?? null,
+        timeline: baseTimeline,
+        assets,
+        provider: providerUsed,
+        autonomyMode,
+        userInstruction: request.instruction,
+        permissions: request.permissions,
+        invokeAiProvider,
+      })
+
+      // Importa eventuais assets gerados (Creative Code Lab / Stock) no projeto oficial do Editor
+      const assetIdRemap = new Map<string, string>()
+      for (const added of session.addedEditorAssets) {
+        try {
+          const existing = editorRepository.findAssetBySource(project.id, added.sourcePath)
+          const saved =
+            existing ??
+            editorRepository.createAsset({
+              projectId: project.id,
+              kind: added.kind,
+              origin: 'file',
+              name: added.name,
+              sourcePath: added.sourcePath,
+              duration: added.duration,
+              width: added.width,
+              height: added.height,
+              fps: added.fps,
+              hasAudio: false,
+            })
+          assetIdRemap.set(added.assetId, saved.id)
+        } catch {
+          /* mantém referência original se repositório estiver mockado em testes */
+        }
+      }
+
+      const persistedTimeline =
+        assetIdRemap.size > 0
+          ? {
+              ...session.finalTimeline,
+              clips: session.finalTimeline.clips.map((c) =>
+                assetIdRemap.has(c.assetId) ? { ...c, assetId: assetIdRemap.get(c.assetId)! } : c,
+              ),
+            }
+          : session.finalTimeline
+
+      const finalSession: CreativeDirectorSessionSnapshot = {
+        ...session,
+        finalTimeline: persistedTimeline,
+      }
+
+      const shouldPersist =
+        request.applyImmediately === true ||
+        autonomyMode === 'autonomous_direction' ||
+        autonomyMode === 'full_creative_director'
+
+      let appliedToProject = false
+      if (shouldPersist) {
+        editorRepository.updateProject(project.id, { timeline: persistedTimeline })
+        appliedToProject = true
+      }
+
+      logger.info('editor.open_creative_director.completed', {
+        projectId: project.id,
+        provider: providerUsed,
+        winnerVariant: finalSession.montageExperiment.winnerVariantId,
+        qcApproved: finalSession.qcScorecard.approved,
+        qcScore: finalSession.qcScorecard.overallScore,
+        appliedToProject,
+      })
+
+      return {
+        ok: true,
+        silentSwitchBlocked: false,
+        session: finalSession,
+        appliedToProject,
+        error: null,
+      }
+    } catch (error) {
+      return {
+        ok: false,
+        silentSwitchBlocked: false,
+        session: null,
+        appliedToProject: false,
+        error: sanitizeClaudeDiagnosticText(error instanceof Error ? error.message : String(error), 300),
       }
     }
   }

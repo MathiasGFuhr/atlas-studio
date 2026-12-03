@@ -297,6 +297,20 @@ export function registerEditorHandlers(
     aiDirectorService.run(request),
   )
 
+  ipcMain.handle(
+    IPC.editor.runOpenCreativeDirector,
+    (_e, request: Parameters<EditorAiDirectorService['runOpenCreativeDirector']>[0]) =>
+      aiDirectorService.runOpenCreativeDirector(request),
+  )
+
+  ipcMain.handle(IPC.editor.getCreativeToolkit, () =>
+    aiDirectorService.getCreativeToolkitSnapshot(),
+  )
+
+  ipcMain.handle(IPC.editor.getCreativeSession, (_e, projectId: string) =>
+    aiDirectorService.getCreativeSessionSnapshot(projectId),
+  )
+
   ipcMain.handle(IPC.editor.remove, (_e, id: string) => {
     const project = editorRepository.getProject(String(id ?? ''))
     if (!project) return false
