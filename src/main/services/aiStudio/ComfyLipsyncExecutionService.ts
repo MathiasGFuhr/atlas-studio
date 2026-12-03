@@ -92,6 +92,10 @@ import {
   type RunpodGpuTelemetryStore,
 } from './RunpodGpuTelemetryStore'
 import {
+  defaultRunpodProductionBindingStore,
+  type RunpodProductionBindingStore,
+} from './RunpodProductionBindingStore'
+import {
   DEFAULT_COMFY_SCENE_CONCURRENCY,
   clampComfySceneConcurrency,
   type ComfySceneBatchItemState,
@@ -138,6 +142,8 @@ export interface ComfyLipsyncDeps {
   tempPodRegistry?: RunpodTempPodRegistry
   /** Repositório de métricas reais e estado live de seleção de GPU RunPod. */
   telemetryStore?: RunpodGpuTelemetryStore
+  /** Associação persistente Produção ↔ Pod/Endpoint ComfyUI (multi-GPU isolado por produção). */
+  bindingStore?: RunpodProductionBindingStore
   /** Override de preferências de seleção (útil em testes). */
   getSelectionPreferences?: () => {
     maxUsdPerHour: number
@@ -358,6 +364,10 @@ export type ActiveLipsyncGpuSession = {
   storageMode?: 'reuse_active_pod' | 'network_volume' | 'ephemeral_other_dc'
   /** ID do Network Volume montado nesta sessão (se houver). */
   networkVolumeId?: string | null
+  /** Nome do Network Volume montado nesta sessão (se houver). */
+  networkVolumeName?: string | null
+  /** Produção atualmente proprietária exclusiva deste Pod (isolamento multi-GPU). */
+  ownerRunId?: string | null
   /** True quando esta sessão reaproveitou um Pod ativo gerenciado por outro fluxo (não deve terminá-lo ao sair). */
   borrowedFromActiveAtlasPod?: boolean
 }
@@ -414,8 +424,29 @@ async function trimVideoToDuration(videoPath: string, targetDurationSec: number)
 export class ComfyLipsyncExecutionService {
   private defaultMultimodalReviewer: PerformanceMultimodalReviewer | null = null
   private readonly deps: ComfyLipsyncDeps
-  /** Sessões ativas de Pods gerenciados pelo Atlas em RAM para reutilização segura (Prioridade 1) inclusive entre produções simultâneas. */
+  /** Sessões ativas de Pods gerenciados pelo Atlas em RAM (indexadas por podId). */
   private readonly activeManagedSessions = new Map<string, ActiveLipsyncGpuSession>()
+  /** Mapa de propriedade exclusiva Pod → runId em execução ativa (impede que outra produção sequestre o Pod ocupado). */
+  private readonly podOwnerRunByPodId = new Map<string, string>()
+  /** Sessão ativa por runId (para deduplicação transacional em chamadas simultâneas da mesma produção). */
+  private readonly activeSessionByRunId = new Map<string, ActiveLipsyncGpuSession>()
+  /** Cadeia de mutex de provisionamento por runId (impede criação duplicada de Pods para a mesma produção). */
+  private readonly provisioningMutexByRunId = new Map<string, Promise<void>>()
+  /** Contagem de execuções simultâneas da mesma produção compartilhando um Pod recém-provisionado. */
+  private readonly activePodUsageCountByPodId = new Map<string, number>()
+  /** Produções em espera por GPU que podem receber handoff imediato quando outra produção concluir um Pod compatível. */
+  private readonly waitingForGpuRunners = new Map<
+    string,
+    {
+      runId: string
+      projectId: string
+      batchRequestId: string
+      workflowPreset: LtxPresetRuntimeId
+      maxUsdPerHour: number
+      gpuAllowlist?: string[]
+      resolveHandoff: (session: ActiveLipsyncGpuSession) => void
+    }
+  >()
 
   constructor(deps: ComfyLipsyncDeps = {}) {
     this.deps = deps
@@ -429,8 +460,137 @@ export class ComfyLipsyncExecutionService {
     return this.deps.telemetryStore ?? defaultRunpodGpuTelemetryStore
   }
 
+  private get bindingStore(): RunpodProductionBindingStore {
+    return this.deps.bindingStore ?? defaultRunpodProductionBindingStore
+  }
+
+  getProductionBindingStore(): RunpodProductionBindingStore {
+    return this.bindingStore
+  }
+
   getLiveSelectionState(): RunpodGpuSelectionLiveState {
     return this.telemetryStore.getLiveState()
+  }
+
+  /** Serializa exclusivamente o provisionamento da MESMA produção (produções distintas rodam 100% em paralelo). */
+  private async withRunProvisioningMutex<T>(runId: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.provisioningMutexByRunId.get(runId) ?? Promise.resolve()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const chained = prev.then(() => gate)
+    this.provisioningMutexByRunId.set(runId, chained)
+    await prev
+    try {
+      return await fn()
+    } finally {
+      release()
+      if (this.provisioningMutexByRunId.get(runId) === chained) {
+        this.provisioningMutexByRunId.delete(runId)
+      }
+    }
+  }
+
+  /** Libera a propriedade exclusiva de um Pod (ex.: ao entregá-lo ao pool ocioso para reaproveitamento imediato). */
+  releasePodOwnership(podId: string | null | undefined, fromRunId?: string | null): void {
+    if (!podId) return
+    const current = this.podOwnerRunByPodId.get(podId)
+    if (!fromRunId || current === fromRunId) {
+      this.podOwnerRunByPodId.delete(podId)
+    }
+    if (fromRunId && this.activeSessionByRunId.get(fromRunId)?.selectedPod?.id === podId) {
+      this.activeSessionByRunId.delete(fromRunId)
+    }
+  }
+
+  private acquirePodUsage(podId: string | null | undefined): number {
+    if (!podId) return 0
+    const next = (this.activePodUsageCountByPodId.get(podId) ?? 0) + 1
+    this.activePodUsageCountByPodId.set(podId, next)
+    return next
+  }
+
+  private releasePodUsage(podId: string | null | undefined): number {
+    if (!podId) return 0
+    const next = Math.max(0, (this.activePodUsageCountByPodId.get(podId) ?? 1) - 1)
+    if (next === 0) {
+      this.activePodUsageCountByPodId.delete(podId)
+    } else {
+      this.activePodUsageCountByPodId.set(podId, next)
+    }
+    return next
+  }
+
+  /** Atribui propriedade exclusiva de um Pod ocioso a uma produção específica. */
+  assignPodOwnership(podId: string | null | undefined, runId: string, session?: ActiveLipsyncGpuSession | null): void {
+    if (!podId) return
+    this.podOwnerRunByPodId.set(podId, runId)
+    if (session) {
+      session.ownerRunId = runId
+      this.activeManagedSessions.set(podId, session)
+      this.activeSessionByRunId.set(runId, session)
+    }
+  }
+
+  /**
+   * Se alguma outra produção estiver aguardando uma GPU compatível agora (`waiting_gpu_availability`),
+   * transfere imediatamente o Pod já aquecido (respeitando VRAM mínima e teto US$ 1,11/h) sem encerrar nem recriar.
+   */
+  private tryHandoffSessionToWaitingRun(sess: ActiveLipsyncGpuSession): boolean {
+    if (!sess.comfyUrl || !sess.selectedPod || sess.borrowedFromActiveAtlasPod) return false
+    const podCost = sess.selectedPod.costPerHr
+    if (podCost != null && (!Number.isFinite(podCost) || podCost > RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR)) {
+      return false
+    }
+    const podVram = sess.selectedPod.vramGb ?? null
+    const podGpuLower = (sess.selectedPod.gpuType ?? '').toLowerCase()
+    for (const [waitingRunId, waiter] of this.waitingForGpuRunners.entries()) {
+      if (waitingRunId === sess.ownerRunId) continue
+      if (podCost != null && podCost > waiter.maxUsdPerHour) continue
+      const minVram = getWorkflowMinimumVramGb(waiter.workflowPreset)
+      if (podVram != null && podVram > 0 && podVram < minVram * 0.93) continue
+      if (waiter.gpuAllowlist && waiter.gpuAllowlist.length > 0 && podGpuLower) {
+        const matches = waiter.gpuAllowlist.some((g) => {
+          const gl = g.toLowerCase()
+          return podGpuLower.includes(gl) || gl.includes(podGpuLower)
+        })
+        if (!matches) continue
+      }
+      this.waitingForGpuRunners.delete(waitingRunId)
+      const podId = sess.selectedPod.id
+      this.releasePodOwnership(podId, sess.ownerRunId)
+      this.assignPodOwnership(podId, waitingRunId, sess)
+      if (sess.createdTempPodId) {
+        this.tempPodRegistry.extendLifetimeForReuse(sess.createdTempPodId, {
+          nextBatchRequestId: waiter.batchRequestId,
+          nextProjectId: waiter.projectId,
+          nextRunId: waitingRunId,
+          extraMinutes: 30,
+        })
+      }
+      waiter.resolveHandoff(sess)
+      return true
+    }
+    return false
+  }
+
+  /** Lista IDs de Pods em uso ativo por OUTRAS produções (excluídos da Prioridade 1 para evitar colisão). */
+  collectBusyPodIds(excludeRunId?: string | null): string[] {
+    const busy = new Set<string>()
+    for (const [podId, ownerRunId] of this.podOwnerRunByPodId.entries()) {
+      if (!excludeRunId || ownerRunId !== excludeRunId) {
+        busy.add(podId)
+      }
+    }
+    try {
+      for (const podId of this.bindingStore.listBusyPodIds(excludeRunId)) {
+        busy.add(podId)
+      }
+    } catch {
+      /* DB isolado */
+    }
+    return [...busy]
   }
 
   private resolveSelectionPreferences(): {
@@ -486,7 +646,11 @@ export class ComfyLipsyncExecutionService {
     return this.tempPodRegistry.recoverOrphans({
       client: rp,
       reason,
-      isPodInUse: (podId) => watchdog.listLeases().some((l) => l.podId === podId && !l.stopVerified),
+      isPodInUse: (podId) =>
+        this.podOwnerRunByPodId.has(podId) ||
+        this.activeManagedSessions.has(podId) ||
+        this.bindingStore.listBusyPodIds().includes(podId) ||
+        watchdog.listLeases().some((l) => l.podId === podId && !l.stopVerified),
     })
   }
 
@@ -952,6 +1116,7 @@ export class ComfyLipsyncExecutionService {
         networkVolumes: volumesRaw.map((v) => summarizeNetworkVolume(v)),
         dataCenters: dataCentersRaw,
         atlasManagedPodIds: this.collectAtlasManagedPodIds(),
+        busyPodIds: this.collectBusyPodIds(),
         isAtlasManagedPodName: isTemporaryPilotPodName,
         telemetryByGpu,
         requiredModels: LTX_2_3_VERIFIED_MODEL_MANIFEST,
@@ -961,13 +1126,24 @@ export class ComfyLipsyncExecutionService {
       const liveState = buildRunpodGpuSelectionLiveStateFromPlan(plan, {
         source: 'read_only_preview',
       })
-      if (this.telemetryStore.getLiveState().source !== 'active_execution') {
+      const currentLive = this.telemetryStore.getLiveState()
+      if (currentLive.source !== 'active_execution') {
         this.telemetryStore.updateLiveState(liveState)
       }
+      const mergedLiveState: RunpodGpuSelectionLiveState =
+        currentLive.source === 'active_execution' && (currentLive.activeEnvironments?.length ?? 0) > 0
+          ? {
+              ...liveState,
+              source: 'active_execution',
+              activeEnvironments: currentLive.activeEnvironments,
+              activeGpuCount: currentLive.activeGpuCount,
+              aggregateHourlyCostUsd: currentLive.aggregateHourlyCostUsd,
+            }
+          : liveState
       return {
         runpodApiKeyAvailable: true,
         plan,
-        liveState,
+        liveState: mergedLiveState,
       }
     } catch (err) {
       const safeErr = sanitizeSecretsFromText(err instanceof Error ? err.message : String(err), [apiKey])
@@ -1449,9 +1625,11 @@ export class ComfyLipsyncExecutionService {
       typeof input.seedOverride === 'number' && Number.isInteger(input.seedOverride) && input.seedOverride >= 0
         ? input.seedOverride
         : randomComfySeed()
-    const batchKey = binding
-      ? crypto.createHash('sha256').update(`${input.runId}:${input.requestId}`).digest('hex').slice(0, 8)
-      : input.runId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 8) || 'pilot'
+    const batchKey = crypto
+      .createHash('sha256')
+      .update(`${input.runId}:${input.requestId}`)
+      .digest('hex')
+      .slice(0, 8)
     const uploadImgName = comfyUploadName(batchKey, input.sceneNumber, path.extname(input.imagePath) || '.png')
     const uploadAudName = comfyUploadName(batchKey, input.sceneNumber, path.extname(input.audioPath) || '.wav')
     const sceneInput = {
@@ -1562,7 +1740,7 @@ export class ComfyLipsyncExecutionService {
         runId: input.runId,
       })
 
-    await withSerializedDbMutation(() => {
+    const reservedLedger = await withSerializedDbMutation(() =>
       aiStudioRepository.reserveCostLedgerEntry({
         ownerUserId: input.ownerUserId,
         projectId: input.projectId,
@@ -1583,8 +1761,9 @@ export class ComfyLipsyncExecutionService {
           candidateCount: 1 + (preflight.fallbackPods?.length ?? 0),
           durationSec,
         },
-      })
-    })
+      }),
+    )
+    const ledgerRequestId = reservedLedger.requestId
 
     const baseSelectionPrefs = this.resolveSelectionPreferences()
     const effectiveMaxUsdPerHour = clampRunpodMaxUsdPerHour(input.maxUsdPerHour ?? baseSelectionPrefs.maxUsdPerHour)
@@ -1618,6 +1797,8 @@ export class ComfyLipsyncExecutionService {
       detail: string
     }
     let tempPodCleanup: TempPodCleanupReport | null = null as TempPodCleanupReport | null
+    let podUsageAcquiredForId: string | null = null
+    let releasedSharedPodUsage = false
     let runpodBillingSnapshot: RunpodPodBillingResponse | null = null
     let attachedPersistentVolumeInfo: {
       mode: 'network_volume' | 'ephemeral_local_disk'
@@ -1676,12 +1857,73 @@ export class ComfyLipsyncExecutionService {
         leaseAccruedUsdAtStart: activeLease?.estimatedUsdAccrued ?? 0,
         storageMode: selectedStorageMode,
         networkVolumeId: selectedNetworkVolumeId,
+        networkVolumeName: attachedPersistentVolumeInfo.name,
+        ownerRunId: input.runId,
         borrowedFromActiveAtlasPod,
       }
       if (selectedPod?.id && comfyUrl && (createdTempPodId || startedPodId) && !borrowedFromActiveAtlasPod) {
         this.activeManagedSessions.set(selectedPod.id, sessionSnapshot)
+        this.podOwnerRunByPodId.set(selectedPod.id, input.runId)
+        this.activeSessionByRunId.set(input.runId, sessionSnapshot)
+      } else if (comfyUrl && selectedPod?.id) {
+        this.podOwnerRunByPodId.set(selectedPod.id, input.runId)
+        this.activeSessionByRunId.set(input.runId, sessionSnapshot)
+      }
+      if (selectedPod?.id || comfyUrl) {
+        this.bindingStore.upsertBinding({
+          runId: input.runId,
+          ownerUserId: input.ownerUserId,
+          projectId: input.projectId,
+          projectName: project.name,
+          batchRequestId: input.requestId,
+          workflowPreset: targetPreset,
+          podId: selectedPod?.id ?? createdTempPodId ?? startedPodId ?? null,
+          podName: selectedPod?.name ?? createdTempPodName ?? null,
+          gpuType: selectedPod?.gpuType ?? null,
+          vramGb: selectedPod?.vramGb ?? null,
+          dataCenterId: selectedDataCenterId ?? selectedPod?.dataCenterId ?? null,
+          storageMode: selectedStorageMode,
+          storageVolumeId: selectedNetworkVolumeId,
+          storageVolumeName: attachedPersistentVolumeInfo.name,
+          costPerHr: selectedPod?.costPerHr ?? null,
+          comfyEndpoint: comfyUrl || null,
+          environmentState: 'ready',
+          preparationPhase: 'ready',
+          preparationMessage: `Ambiente pronto em ${selectedPod?.gpuType ?? selectedPod?.name ?? 'GPU RunPod'}.`,
+          terminatedAt: null,
+        })
       }
       input.onSessionState?.(sessionSnapshot)
+    }
+
+    const upsertRunEnv = (
+      patch: Parameters<RunpodGpuTelemetryStore['upsertRunEnvironment']>[1],
+      extraLiveState?: Partial<RunpodGpuSelectionLiveState>,
+    ) => {
+      if (extraLiveState) {
+        this.telemetryStore.updateLiveState({
+          ...extraLiveState,
+          source: 'active_execution',
+        })
+      }
+      this.telemetryStore.upsertRunEnvironment(input.runId, {
+        projectId: input.projectId,
+        projectName: project.name,
+        workflowPreset: targetPreset,
+        podId: selectedPod?.id ?? createdTempPodId ?? startedPodId ?? null,
+        podName: selectedPod?.name ?? createdTempPodName ?? null,
+        gpuId: selectedPod?.gpuType ?? null,
+        gpuDisplayName: selectedPod?.gpuType ?? null,
+        vramGb: selectedPod?.vramGb ?? null,
+        dataCenterId: selectedDataCenterId ?? selectedPod?.dataCenterId ?? null,
+        storageMode: selectedStorageMode,
+        storageId: selectedNetworkVolumeId,
+        storageName: attachedPersistentVolumeInfo.name,
+        hourlyPriceUsd: selectedPod?.costPerHr ?? null,
+        priceConfirmed: Boolean(selectedPod?.costPerHr != null && selectedPod.costPerHr > 0),
+        comfyEndpoint: comfyUrl || null,
+        ...patch,
+      })
     }
 
     const cleanupTemporaryPodIfCreated = async (reason: string) => {
@@ -1698,7 +1940,19 @@ export class ComfyLipsyncExecutionService {
       }
       const podId = createdTempPodId
       const podName = createdTempPodName
+      if (releasedSharedPodUsage) {
+        return
+      }
+      if (podUsageAcquiredForId === podId) {
+        const remainingUsers = this.releasePodUsage(podId)
+        podUsageAcquiredForId = null
+        if (remainingUsers > 0) {
+          releasedSharedPodUsage = true
+          return
+        }
+      }
       this.activeManagedSessions.delete(podId)
+      this.releasePodOwnership(podId, input.runId)
       try {
         await activeRunpodClient.terminatePod(podId)
         let verified = false
@@ -1812,84 +2066,139 @@ export class ComfyLipsyncExecutionService {
         throw new Error(`ComfyUI em ${targetUrl} não ficou pronto dentro do prazo limite.`)
       }
 
-      const sleepAbortable = async (ms: number): Promise<void> => {
+      const sleepOrClaimHandoff = async (ms: number): Promise<ActiveLipsyncGpuSession | null> => {
         if (input.abortSignal?.aborted) {
           throw new Error('RUNPOD_WAIT_ABORTED: espera por disponibilidade de GPU cancelada.')
         }
-        await new Promise<void>((resolve, reject) => {
+        return new Promise<ActiveLipsyncGpuSession | null>((resolve, reject) => {
+          const cleanup = () => {
+            clearTimeout(timer)
+            this.waitingForGpuRunners.delete(input.runId)
+            input.abortSignal?.removeEventListener('abort', onAbort)
+          }
           const timer = setTimeout(() => {
             cleanup()
-            resolve()
+            resolve(null)
           }, ms)
           const onAbort = () => {
-            clearTimeout(timer)
             cleanup()
             reject(new Error('RUNPOD_WAIT_ABORTED: espera por disponibilidade de GPU cancelada.'))
           }
-          const cleanup = () => {
-            input.abortSignal?.removeEventListener('abort', onAbort)
-          }
+          this.waitingForGpuRunners.set(input.runId, {
+            runId: input.runId,
+            projectId: input.projectId,
+            batchRequestId: input.requestId,
+            workflowPreset: targetPreset,
+            maxUsdPerHour: effectiveMaxUsdPerHour,
+            gpuAllowlist: input.temporaryPodGpuAllowlist,
+            resolveHandoff: (handed) => {
+              cleanup()
+              resolve(handed)
+            },
+          })
           input.abortSignal?.addEventListener('abort', onAbort, { once: true })
         })
       }
 
-      if (reusedSession) {
-        // Sessão GPU já provisionada e autenticada no mesmo lote/multiprojeto — revalida teto de preço, zero novo download/boot.
-        if (reusedSession.selectedPod?.costPerHr != null) {
+      const applyReusedSession = (sessToUse: ActiveLipsyncGpuSession) => {
+        if (sessToUse.selectedPod?.costPerHr != null) {
           const reusedPriceCheck = revalidateExistingPodPrice({
-            podId: reusedSession.selectedPod.id,
-            podName: reusedSession.selectedPod.name,
-            costPerHr: reusedSession.selectedPod.costPerHr,
+            podId: sessToUse.selectedPod.id,
+            podName: sessToUse.selectedPod.name,
+            costPerHr: sessToUse.selectedPod.costPerHr,
             maxUsdPerHour: effectiveMaxUsdPerHour,
           })
           if (!reusedPriceCheck.ok) {
             throw new Error(`[${reusedPriceCheck.reasonCode ?? 'OVER_MAX_PRICE'}] ${reusedPriceCheck.message}`)
           }
         }
-        comfyUrl = reusedSession.comfyUrl
-        activeJobComfyAuthToken = reusedSession.authToken
-        selectedPod = reusedSession.selectedPod
-        provisioningReport = reusedSession.provisioningReport
-        selectedDataCenterId = reusedSession.selectedPod?.dataCenterId ?? selectedDataCenterId
-        selectedStorageMode = reusedSession.storageMode ?? 'reuse_active_pod'
-        selectedNetworkVolumeId = reusedSession.networkVolumeId ?? selectedNetworkVolumeId
-        this.telemetryStore.updateLiveState({
-          source: 'active_execution',
-          maxUsdPerHour: effectiveMaxUsdPerHour,
-          strategy: effectiveStrategy,
-          useNetworkVolume: effectiveUseNetworkVolume,
-          preferredStorageName,
-          workflowPreset: targetPreset,
-          minVramGb: getWorkflowMinimumVramGb(targetPreset),
-          selectedGpu: selectedPod
-            ? {
-                gpuId: selectedPod.gpuType ?? 'GPU',
-                displayName: selectedPod.gpuType ?? selectedPod.name,
-                vramGb: selectedPod.vramGb ?? null,
-                architecture: 'unknown',
-                validationStatus: 'validated',
-                podId: selectedPod.id,
-                podName: selectedPod.name,
-              }
-            : null,
-          dataCenterId: selectedDataCenterId,
-          storageMode: 'reuse_active_pod',
-          realHourlyPriceUsd: selectedPod?.costPerHr ?? null,
-          priceConfirmed: selectedPod?.costPerHr != null && selectedPod.costPerHr > 0,
-          selectionPriorityTier: 1,
-          selectionReason: `Prioridade 1 — Reutilizando sessão GPU ativa (${selectedPod?.name ?? 'Pod Atlas'}) sem novo provisionamento ou download.`,
-          selectionReasons: selectedPod?.selectionReasons ?? [
-            'Prioridade 1 — Reaproveitamento de Pod gerenciado pelo Atlas já ativo e validado',
-          ],
-          preparationPhase: 'ready',
-          preparationMessage: `Sessão GPU reutilizada (${selectedPod?.gpuType ?? selectedPod?.name ?? 'ativa'}).`,
-          waitingRetryAttempt: 0,
-          nextRetryAtIso: null,
-          activeRunId: input.runId,
-          activeProjectName: project.name,
-          error: null,
-        })
+        comfyUrl = sessToUse.comfyUrl
+        activeJobComfyAuthToken = sessToUse.authToken
+        selectedPod = sessToUse.selectedPod
+        activeRunpodClient = sessToUse.runpodClient ?? activeRunpodClient
+        startedPodId = sessToUse.startedPodId ?? startedPodId
+        createdTempPodId = sessToUse.createdTempPodId ?? createdTempPodId
+        createdTempPodName = sessToUse.createdTempPodName ?? createdTempPodName
+        provisioningReport = sessToUse.provisioningReport
+        selectedDataCenterId = sessToUse.selectedPod?.dataCenterId ?? selectedDataCenterId
+        selectedStorageMode = sessToUse.storageMode ?? 'reuse_active_pod'
+        selectedNetworkVolumeId = sessToUse.networkVolumeId ?? selectedNetworkVolumeId
+        borrowedFromActiveAtlasPod = Boolean(sessToUse.borrowedFromActiveAtlasPod)
+        if (sessToUse.networkVolumeName) {
+          attachedPersistentVolumeInfo = {
+            ...attachedPersistentVolumeInfo,
+            mode: selectedNetworkVolumeId ? 'network_volume' : 'ephemeral_local_disk',
+            id: selectedNetworkVolumeId,
+            name: sessToUse.networkVolumeName,
+            dataCenter: selectedDataCenterId,
+          }
+        }
+        if (selectedPod?.id) {
+          this.assignPodOwnership(selectedPod.id, input.runId, sessToUse)
+        }
+        upsertRunEnv(
+          {
+            podId: selectedPod?.id ?? null,
+            podName: selectedPod?.name ?? null,
+            gpuId: selectedPod?.gpuType ?? 'GPU',
+            gpuDisplayName: selectedPod?.gpuType ?? selectedPod?.name ?? 'GPU',
+            vramGb: selectedPod?.vramGb ?? null,
+            validationStatus: 'validated',
+            dataCenterId: selectedDataCenterId,
+            storageMode: selectedStorageMode,
+            storageId: selectedNetworkVolumeId,
+            storageName: attachedPersistentVolumeInfo.name,
+            hourlyPriceUsd: selectedPod?.costPerHr ?? null,
+            priceConfirmed: selectedPod?.costPerHr != null && selectedPod.costPerHr > 0,
+            comfyEndpoint: comfyUrl,
+            preparationPhase: 'ready',
+            preparationMessage: `Sessão GPU reutilizada (${selectedPod?.gpuType ?? selectedPod?.name ?? 'ativa'}).`,
+            waitingRetryAttempt: 0,
+            nextRetryAtIso: null,
+            recovering: false,
+            error: null,
+          },
+          {
+            maxUsdPerHour: effectiveMaxUsdPerHour,
+            strategy: effectiveStrategy,
+            useNetworkVolume: effectiveUseNetworkVolume,
+            preferredStorageName,
+            workflowPreset: targetPreset,
+            minVramGb: getWorkflowMinimumVramGb(targetPreset),
+            selectionPriorityTier: 1,
+            selectionReason: `Prioridade 1 — Reutilizando sessão GPU ativa (${selectedPod?.name ?? 'Pod Atlas'}) sem novo provisionamento ou download.`,
+            selectionReasons: selectedPod?.selectionReasons ?? [
+              'Prioridade 1 — Reaproveitamento de Pod gerenciado pelo Atlas já ativo e validado',
+            ],
+          },
+        )
+        emitSessionState()
+      }
+
+      if (reusedSession) {
+        // Sessão GPU já provisionada e autenticada no mesmo lote/multiprojeto — revalida teto de preço, zero novo download/boot.
+        applyReusedSession(reusedSession)
       } else if (!input.comfyBaseUrlOverride && (preflight.pod || input.allowTemporaryPodCreation)) {
+        await this.withRunProvisioningMutex(input.runId, async () => {
+        const concurrentExisting = this.activeSessionByRunId.get(input.runId) ?? null
+        if (concurrentExisting?.comfyUrl) {
+          applyReusedSession(concurrentExisting)
+          if (createdTempPodId && podUsageAcquiredForId !== createdTempPodId) {
+            this.acquirePodUsage(createdTempPodId)
+            podUsageAcquiredForId = createdTempPodId
+          }
+          return
+        }
+        const provLock = this.bindingStore.tryAcquireProvisioningLock({
+          runId: input.runId,
+          ownerUserId: input.ownerUserId,
+          projectId: input.projectId,
+          projectName: project.name,
+          batchRequestId: input.requestId,
+          workflowPreset: targetPreset,
+        })
+        const provLockToken = provLock.token
+        try {
         const apiKey = this.resolveApiKey()
         const rp = this.deps.createRunpodClient?.(apiKey) ?? new RunpodClientV2({ apiKey })
         activeRunpodClient = rp
@@ -2049,17 +2358,13 @@ export class ComfyLipsyncExecutionService {
                       rp.execPod(candidate.id, { command, timeoutSeconds: 20, ...(env ? { env } : {}) }).catch(() => null)
                     : undefined,
                 onPreparationPhase: (phase, message) => {
-                  this.telemetryStore.updateLiveState({
-                    source: 'active_execution',
+                  upsertRunEnv({
                     preparationPhase: phase,
                     preparationMessage: message,
-                    activeRunId: input.runId,
-                    activeProjectName: project.name,
                   })
                 },
                 onDownloadProgress: (snapshot) => {
-                  this.telemetryStore.updateLiveState({
-                    source: 'active_execution',
+                  upsertRunEnv({
                     preparationPhase: snapshot.active ? 'downloading_models' : 'ready',
                     downloadProgress: snapshot,
                   })
@@ -2229,22 +2534,24 @@ export class ComfyLipsyncExecutionService {
               throw new Error('RUNPOD_WAIT_ABORTED: seleção automática de GPU cancelada.')
             }
 
-            this.telemetryStore.updateLiveState({
-              source: 'active_execution',
-              maxUsdPerHour: effectiveMaxUsdPerHour,
-              strategy: effectiveStrategy,
-              useNetworkVolume: effectiveUseNetworkVolume,
-              preferredStorageName,
-              workflowPreset: targetPreset,
-              minVramGb: getWorkflowMinimumVramGb(targetPreset),
-              preparationPhase: 'evaluating_catalog',
-              preparationMessage: `Consultando Pods ativos, Network Volumes e disponibilidade real RunPod (≤ US$ ${effectiveMaxUsdPerHour.toFixed(2)}/h)…`,
-              waitingRetryAttempt: availabilityAttempt,
-              nextRetryAtIso: null,
-              activeRunId: input.runId,
-              activeProjectName: project.name,
-              error: null,
-            })
+            upsertRunEnv(
+              {
+                preparationPhase: 'evaluating_catalog',
+                preparationMessage: `Consultando Pods ativos, Network Volumes e disponibilidade real RunPod (≤ US$ ${effectiveMaxUsdPerHour.toFixed(2)}/h)…`,
+                waitingRetryAttempt: availabilityAttempt,
+                nextRetryAtIso: null,
+                recovering: false,
+                error: null,
+              },
+              {
+                maxUsdPerHour: effectiveMaxUsdPerHour,
+                strategy: effectiveStrategy,
+                useNetworkVolume: effectiveUseNetworkVolume,
+                preferredStorageName,
+                workflowPreset: targetPreset,
+                minVramGb: getWorkflowMinimumVramGb(targetPreset),
+              },
+            )
 
             await jobManager.recordCheckpoint({
               jobId: asyncJob.jobId,
@@ -2267,6 +2574,32 @@ export class ComfyLipsyncExecutionService {
                 : Promise.resolve([]),
             ])
 
+            // Reconciliação obrigatória de tentativa anterior desta produção antes de criar qualquer novo Pod (Seção 10):
+            try {
+              for (const openRec of this.tempPodRegistry.listOpen()) {
+                if (openRec.runId !== input.runId || openRec.podId) continue
+                const matchedRemote = livePodsRaw.find((p) => String(p.name ?? '').trim() === openRec.podName)
+                if (matchedRemote) {
+                  const st = String(matchedRemote.status ?? '').toUpperCase()
+                  if (st === 'TERMINATED') {
+                    this.tempPodRegistry.markFinished(matchedRemote.id, {
+                      verified: true,
+                      detail: 'Reconciliado antes de novo provisionamento: Pod já encerrado na RunPod.',
+                    })
+                  } else {
+                    this.tempPodRegistry.markRunning(openRec.podName, { podId: matchedRemote.id })
+                  }
+                } else {
+                  this.tempPodRegistry.markNeverCreated(
+                    openRec.podName,
+                    'Reconciliado antes de novo provisionamento: criação anterior não concluída na RunPod.',
+                  )
+                }
+              }
+            } catch {
+              /* reconciliação best-effort */
+            }
+
             const telemetryByGpu = this.telemetryStore.getAggregatedMetrics(targetPreset)
             const plan = planIntelligentRunpodGpuSelection({
               workflowPreset: targetPreset,
@@ -2285,6 +2618,7 @@ export class ComfyLipsyncExecutionService {
               networkVolumes: liveVolumesRaw.map((v) => summarizeNetworkVolume(v)),
               dataCenters: liveDataCentersRaw,
               atlasManagedPodIds: this.collectAtlasManagedPodIds(),
+              busyPodIds: this.collectBusyPodIds(input.runId),
               isAtlasManagedPodName: isTemporaryPilotPodName,
               authorizedPodIds: input.authorizedPodIds,
               knownReadyPodIds,
@@ -2303,14 +2637,33 @@ export class ComfyLipsyncExecutionService {
                 availabilityAttempt < maxAvailabilityRetries
                   ? new Date(Date.now() + availabilityRetryIntervalMs).toISOString()
                   : null
-              this.telemetryStore.updateLiveState(
+              const waitMsg =
+                availabilityAttempt < maxAvailabilityRetries
+                  ? `Nenhuma GPU elegível disponível agora (≤ US$ ${effectiveMaxUsdPerHour.toFixed(2)}/h · ≥ ${plan.minVramGb} GB VRAM). Nova consulta automática em ${Math.ceil(availabilityRetryIntervalMs / 1000)}s (tentativa ${availabilityAttempt + 1}/${maxAvailabilityRetries}).`
+                  : `Nenhuma GPU elegível disponível após ${availabilityAttempt + 1} consulta(s) automática(s).`
+              this.bindingStore.upsertBinding({
+                runId: input.runId,
+                ownerUserId: input.ownerUserId,
+                projectId: input.projectId,
+                projectName: project.name,
+                workflowPreset: targetPreset,
+                environmentState: 'waiting_gpu',
+                preparationPhase: 'waiting_gpu_availability',
+                preparationMessage: waitMsg,
+              })
+              upsertRunEnv(
+                {
+                  preparationPhase: 'waiting_gpu_availability',
+                  preparationMessage: waitMsg,
+                  waitingRetryAttempt: availabilityAttempt + 1,
+                  nextRetryAtIso: nextRetryIso,
+                  recovering: availabilityAttempt < maxAvailabilityRetries,
+                  error: null,
+                },
                 buildRunpodGpuSelectionLiveStateFromPlan(plan, {
                   source: 'active_execution',
                   preparationPhase: 'waiting_gpu_availability',
-                  preparationMessage:
-                    availabilityAttempt < maxAvailabilityRetries
-                      ? `Nenhuma GPU elegível disponível agora (≤ US$ ${effectiveMaxUsdPerHour.toFixed(2)}/h · ≥ ${plan.minVramGb} GB VRAM). Nova consulta automática em ${Math.ceil(availabilityRetryIntervalMs / 1000)}s (tentativa ${availabilityAttempt + 1}/${maxAvailabilityRetries}).`
-                      : `Nenhuma GPU elegível disponível após ${availabilityAttempt + 1} consulta(s) automática(s).`,
+                  preparationMessage: waitMsg,
                   waitingRetryAttempt: availabilityAttempt + 1,
                   nextRetryAtIso: nextRetryIso,
                   activeRunId: input.runId,
@@ -2326,7 +2679,12 @@ export class ComfyLipsyncExecutionService {
                   stageLabel: `Aguardando GPU elegível (≤ US$ ${effectiveMaxUsdPerHour.toFixed(2)}/h · ≥ ${plan.minVramGb} GB VRAM) — reconsulta ${availabilityAttempt + 1}/${maxAvailabilityRetries}`,
                   checkpoint: 'waiting_gpu_availability',
                 })
-                await sleepAbortable(availabilityRetryIntervalMs)
+                const handed = await sleepOrClaimHandoff(availabilityRetryIntervalMs)
+                if (handed?.comfyUrl) {
+                  applyReusedSession(handed)
+                  readyCandidate = handed.selectedPod
+                  break
+                }
                 continue
               }
 
@@ -2343,7 +2701,33 @@ export class ComfyLipsyncExecutionService {
 
             for (const cand of actionableCandidates) {
               activeSelectionCandidate = cand
-              this.telemetryStore.updateLiveState(
+              upsertRunEnv(
+                {
+                  podId: cand.podId,
+                  podName: cand.podName,
+                  gpuId: cand.gpuId,
+                  gpuDisplayName: cand.gpuDisplayName,
+                  vramGb: cand.vramGb,
+                  architecture: cand.hardware.architecture,
+                  validationStatus: cand.validationStatus,
+                  dataCenterId: cand.dataCenterId,
+                  storageMode:
+                    cand.mode === 'reuse_active_pod'
+                      ? 'reuse_active_pod'
+                      : cand.mode === 'provision_with_storage'
+                        ? 'network_volume'
+                        : 'ephemeral_other_dc',
+                  storageId: cand.networkVolumeId,
+                  storageName: cand.networkVolumeName,
+                  hourlyPriceUsd: cand.confirmedHourlyPriceUsd,
+                  priceConfirmed: cand.confirmedHourlyPriceUsd > 0,
+                  preparationPhase: 'revalidating_price',
+                  preparationMessage: `Revalidando preço e preparando ${cand.gpuDisplayName}${cand.dataCenterId ? ` em ${cand.dataCenterId}` : ''} (Prioridade ${cand.priorityTier})…`,
+                  waitingRetryAttempt: availabilityAttempt,
+                  nextRetryAtIso: null,
+                  recovering: false,
+                  error: null,
+                },
                 buildRunpodGpuSelectionLiveStateFromPlan(
                   { ...plan, selected: cand },
                   {
@@ -2362,6 +2746,11 @@ export class ComfyLipsyncExecutionService {
               // PRIORIDADE 1 — REAPROVEITAMENTO DE POD ATLAS ATIVO E COMPATÍVEL
               // ---------------------------------------------------------------
               if (cand.mode === 'reuse_active_pod' && cand.podId) {
+                const existingOwner = this.podOwnerRunByPodId.get(cand.podId)
+                if (existingOwner && existingOwner !== input.runId) {
+                  continue
+                }
+                this.assignPodOwnership(cand.podId, input.runId)
                 let liveCostPerHr: number | null | undefined = cand.confirmedHourlyPriceUsd
                 if (typeof rp.getPod === 'function') {
                   try {
@@ -2369,6 +2758,7 @@ export class ComfyLipsyncExecutionService {
                     const freshPod = summarizeV2Pod(freshPodRaw)
                     const freshStatus = String(freshPod.status ?? '').toUpperCase()
                     if (freshStatus === 'TERMINATED' || freshStatus === 'EXITED' || freshStatus === 'STOPPED') {
+                      this.releasePodOwnership(cand.podId, input.runId)
                       permanentlyFailedCandidateKeys.add(candidateKey(cand))
                       attemptHistory.push({
                         podId: cand.podId,
@@ -2395,6 +2785,7 @@ export class ComfyLipsyncExecutionService {
                   maxUsdPerHour: effectiveMaxUsdPerHour,
                 })
                 if (!podPriceCheck.ok) {
+                  this.releasePodOwnership(cand.podId, input.runId)
                   permanentlyFailedCandidateKeys.add(candidateKey(cand))
                   lastFailureMessage = podPriceCheck.message
                   attemptHistory.push({
@@ -2441,6 +2832,7 @@ export class ComfyLipsyncExecutionService {
                     const prov = await inspectAndProvisionLtxPod({
                       preset: targetPreset,
                       podId: cand.podId,
+                      networkVolumeId: cand.networkVolumeId,
                       baseUrl: reuseUrl,
                       workflow: profile.template,
                       client: reuseClient,
@@ -2457,15 +2849,13 @@ export class ComfyLipsyncExecutionService {
                               .catch(() => null)
                           : undefined,
                       onPreparationPhase: (phase, message) => {
-                        this.telemetryStore.updateLiveState({
-                          source: 'active_execution',
+                        upsertRunEnv({
                           preparationPhase: phase,
                           preparationMessage: message,
                         })
                       },
                       onDownloadProgress: (snapshot) => {
-                        this.telemetryStore.updateLiveState({
-                          source: 'active_execution',
+                        upsertRunEnv({
                           preparationPhase: snapshot.active ? 'downloading_models' : 'ready',
                           downloadProgress: snapshot,
                         })
@@ -2534,17 +2924,31 @@ export class ComfyLipsyncExecutionService {
                   }
                   selectedPod = readyCandidate
                   comfyUrl = reuseUrl
-                  this.telemetryStore.updateLiveState({
-                    source: 'active_execution',
+                  upsertRunEnv({
+                    podId: cand.podId,
+                    podName: cand.podName ?? cand.podId,
+                    gpuId: cand.gpuId,
+                    gpuDisplayName: cand.gpuDisplayName,
+                    vramGb: cand.vramGb,
+                    dataCenterId: cand.dataCenterId,
+                    storageMode: 'reuse_active_pod',
+                    storageId: cand.networkVolumeId,
+                    storageName: cand.networkVolumeName,
+                    hourlyPriceUsd: podPriceCheck.confirmedPriceUsd!,
+                    priceConfirmed: true,
+                    comfyEndpoint: reuseUrl,
                     preparationPhase: 'ready',
                     preparationMessage: `Pod Atlas ativo reutilizado (${cand.podName ?? cand.podId} · ${cand.gpuDisplayName}).`,
                     downloadProgress: provisioningReport?.downloadProgress ?? null,
+                    recovering: false,
+                    error: null,
                   })
                   emitSessionState()
                   break
                 } catch (reuseErr) {
                   // Falha ao reaproveitar Pod ativo (ex.: senha de sessão anterior ou CUDA incompatível):
-                  // NUNCA encerra o Pod ativo de outro fluxo — marca como indisponível e segue para Prioridade 2/3.
+                  // NUNCA encerra o Pod ativo de outro fluxo — libera posse e segue para Prioridade 2/3.
+                  this.releasePodOwnership(cand.podId, input.runId)
                   const msg = sanitizeText(reuseErr instanceof Error ? reuseErr.message : String(reuseErr))
                   lastFailureMessage = msg
                   permanentlyFailedCandidateKeys.add(candidateKey(cand))
@@ -2622,7 +3026,8 @@ export class ComfyLipsyncExecutionService {
               }
               tempComfyPassword = generatedPassword
               const tempComfyAuthToken = `Bearer ${generatedPassword}`
-              const tempPodName = `${tempPodPrefix}${input.sceneId}-${crypto.randomBytes(2).toString('hex')}`
+              const runTag = input.runId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 6) || 'run'
+              const tempPodName = `${tempPodPrefix}${runTag}-${input.sceneId}-${crypto.randomBytes(3).toString('hex')}`
 
               const usingStorageVolume = cand.mode === 'provision_with_storage' && Boolean(cand.networkVolumeId)
               const diskPlan = calculateRequiredPodDiskPlan(LTX_2_3_VERIFIED_MODEL_MANIFEST)
@@ -2644,16 +3049,46 @@ export class ComfyLipsyncExecutionService {
                     dataCenter: cand.dataCenterId,
                   }
 
-              this.telemetryStore.updateLiveState({
-                source: 'active_execution',
-                preparationPhase: 'provisioning_pod',
-                realHourlyPriceUsd: preHirePrice.confirmedPriceUsd,
-                priceConfirmed: true,
+              const provMsg = usingStorageVolume
+                ? `Provisionando ${cand.gpuDisplayName} em ${cand.dataCenterId ?? 'DC'} com storage ${cand.networkVolumeName} (US$ ${preHirePrice.confirmedPriceUsd.toFixed(2)}/h)…`
+                : `Provisionando ${cand.gpuDisplayName} em ${cand.dataCenterId ?? 'outro datacenter'} com disco temporário ${diskPlan.workspaceVolumeGb} GB (US$ ${preHirePrice.confirmedPriceUsd.toFixed(2)}/h)…`
+              upsertRunEnv({
+                podName: tempPodName,
+                gpuId: cand.gpuId,
+                gpuDisplayName: cand.gpuDisplayName,
+                vramGb: cand.vramGb,
+                architecture: cand.hardware.architecture,
+                validationStatus: cand.validationStatus,
                 dataCenterId: cand.dataCenterId,
                 storageMode: usingStorageVolume ? 'network_volume' : 'ephemeral_other_dc',
-                preparationMessage: usingStorageVolume
-                  ? `Provisionando ${cand.gpuDisplayName} em ${cand.dataCenterId ?? 'DC'} com storage ${cand.networkVolumeName} (US$ ${preHirePrice.confirmedPriceUsd.toFixed(2)}/h)…`
-                  : `Provisionando ${cand.gpuDisplayName} em ${cand.dataCenterId ?? 'outro datacenter'} com disco temporário ${diskPlan.workspaceVolumeGb} GB (US$ ${preHirePrice.confirmedPriceUsd.toFixed(2)}/h)…`,
+                storageId: usingStorageVolume ? cand.networkVolumeId : null,
+                storageName: usingStorageVolume ? cand.networkVolumeName : null,
+                storageSummary: usingStorageVolume
+                  ? `Storage ${cand.networkVolumeName ?? cand.networkVolumeId} (${cand.dataCenterId ?? 'DC'})`
+                  : `Ambiente temporário (${diskPlan.workspaceVolumeGb} GB · ${cand.dataCenterId ?? 'auto'})`,
+                hourlyPriceUsd: preHirePrice.confirmedPriceUsd,
+                priceConfirmed: true,
+                preparationPhase: 'provisioning_pod',
+                preparationMessage: provMsg,
+              })
+              this.bindingStore.upsertBinding({
+                runId: input.runId,
+                ownerUserId: input.ownerUserId,
+                projectId: input.projectId,
+                projectName: project.name,
+                batchRequestId: input.requestId,
+                workflowPreset: targetPreset,
+                podName: tempPodName,
+                gpuType: cand.gpuId,
+                vramGb: cand.vramGb,
+                dataCenterId: cand.dataCenterId,
+                storageMode: usingStorageVolume ? 'network_volume' : 'ephemeral_other_dc',
+                storageVolumeId: usingStorageVolume ? cand.networkVolumeId : null,
+                storageVolumeName: usingStorageVolume ? cand.networkVolumeName : null,
+                costPerHr: preHirePrice.confirmedPriceUsd,
+                environmentState: 'provisioning',
+                preparationPhase: 'provisioning_pod',
+                preparationMessage: provMsg,
               })
 
               await jobManager.recordCheckpoint({
@@ -2814,6 +3249,7 @@ export class ComfyLipsyncExecutionService {
                   const prov = await inspectAndProvisionLtxPod({
                     preset: targetPreset,
                     podId: createdPodSummary.id,
+                    networkVolumeId: usingStorageVolume ? cand.networkVolumeId : null,
                     baseUrl: tempComfyUrl,
                     workflow: profile.template,
                     client: tempClient,
@@ -2831,15 +3267,23 @@ export class ComfyLipsyncExecutionService {
                             .catch(() => null)
                         : undefined,
                     onPreparationPhase: (phase, message) => {
-                      this.telemetryStore.updateLiveState({
-                        source: 'active_execution',
+                      upsertRunEnv({
+                        podId: createdPodSummary!.id,
+                        preparationPhase: phase,
+                        preparationMessage: message,
+                      })
+                      this.bindingStore.upsertBinding({
+                        runId: input.runId,
+                        podId: createdPodSummary!.id,
+                        comfyEndpoint: tempComfyUrl,
+                        environmentState: phase === 'ready' ? 'ready' : 'preparing',
                         preparationPhase: phase,
                         preparationMessage: message,
                       })
                     },
                     onDownloadProgress: (snapshot) => {
-                      this.telemetryStore.updateLiveState({
-                        source: 'active_execution',
+                      upsertRunEnv({
+                        podId: createdPodSummary!.id,
                         preparationPhase: snapshot.active ? 'downloading_models' : 'ready',
                         downloadProgress: snapshot,
                       })
@@ -2914,13 +3358,30 @@ export class ComfyLipsyncExecutionService {
                 }
                 selectedPod = readyCandidate
                 comfyUrl = tempComfyUrl
-                this.telemetryStore.updateLiveState({
-                  source: 'active_execution',
+                upsertRunEnv({
+                  podId: createdPodSummary.id,
+                  podName: tempPodName,
+                  gpuId: createdPodSummary.gpuType ?? cand.gpuId,
+                  gpuDisplayName: cand.gpuDisplayName,
+                  vramGb: provisioningReport?.inventory.system.vramTotalGb ?? cand.vramGb,
+                  dataCenterId: selectedDataCenterId,
+                  storageMode: selectedStorageMode,
+                  storageId: selectedNetworkVolumeId,
+                  storageName: usingStorageVolume ? cand.networkVolumeName : null,
+                  hourlyPriceUsd: tempCostPerHr,
+                  priceConfirmed: true,
+                  comfyEndpoint: tempComfyUrl,
                   preparationPhase: 'ready',
                   preparationMessage: `Ambiente pronto em ${cand.gpuDisplayName}${selectedDataCenterId ? ` (${selectedDataCenterId})` : ''} · US$ ${tempCostPerHr.toFixed(2)}/h.`,
                   downloadProgress: provisioningReport?.downloadProgress ?? null,
+                  recovering: false,
+                  error: null,
                 })
                 emitSessionState()
+                if (createdTempPodId && podUsageAcquiredForId !== createdTempPodId) {
+                  this.acquirePodUsage(createdTempPodId)
+                  podUsageAcquiredForId = createdTempPodId
+                }
                 break
               } catch (bootOrProvErr) {
                 // Recuperação automática de falha no provisionamento:
@@ -3007,14 +3468,28 @@ export class ComfyLipsyncExecutionService {
 
             // Se todos os candidatos falharam apenas por capacidade temporária do host, aguarda e reconsulta automaticamente
             if (hadOnlyHostCapacityFailures && availabilityAttempt < maxAvailabilityRetries) {
-              this.telemetryStore.updateLiveState({
-                source: 'active_execution',
+              const retryIso = new Date(Date.now() + availabilityRetryIntervalMs).toISOString()
+              const waitCapMsg = `Capacidade esgotada momentaneamente nos hosts RunPod. Reconsultando automaticamente em ${Math.ceil(availabilityRetryIntervalMs / 1000)}s…`
+              this.bindingStore.upsertBinding({
+                runId: input.runId,
+                environmentState: 'waiting_gpu',
                 preparationPhase: 'waiting_gpu_availability',
-                preparationMessage: `Capacidade esgotada momentaneamente nos hosts RunPod. Reconsultando automaticamente em ${Math.ceil(availabilityRetryIntervalMs / 1000)}s…`,
-                waitingRetryAttempt: availabilityAttempt + 1,
-                nextRetryAtIso: new Date(Date.now() + availabilityRetryIntervalMs).toISOString(),
+                preparationMessage: waitCapMsg,
               })
-              await sleepAbortable(availabilityRetryIntervalMs)
+              upsertRunEnv({
+                preparationPhase: 'waiting_gpu_availability',
+                preparationMessage: waitCapMsg,
+                waitingRetryAttempt: availabilityAttempt + 1,
+                nextRetryAtIso: retryIso,
+                recovering: true,
+                error: null,
+              })
+              const handed = await sleepOrClaimHandoff(availabilityRetryIntervalMs)
+              if (handed?.comfyUrl) {
+                applyReusedSession(handed)
+                readyCandidate = handed.selectedPod
+                break
+              }
               continue
             }
             break
@@ -3030,6 +3505,10 @@ export class ComfyLipsyncExecutionService {
             `Nenhum Pod RunPod autorizado conseguiu preparar o workflow ${targetPresetLabel} (${attemptHistory.length} tentativa(s)): ${lastFailureMessage}`,
           )
         }
+        } finally {
+          this.bindingStore.releaseProvisioningLock(input.runId, provLockToken)
+        }
+        })
       } else if (comfyUrl) {
         const directClient =
           this.deps.createComfyClient?.(comfyUrl, this.resolveComfyAuthToken()) ??
@@ -3110,16 +3589,21 @@ export class ComfyLipsyncExecutionService {
       )
 
       renderStartedAtMs = Date.now()
-      this.telemetryStore.updateLiveState({
-        source: 'active_execution',
+      upsertRunEnv({
         preparationPhase: 'rendering',
         preparationMessage: `Renderizando cena ${input.sceneId} em ${selectedPod?.gpuType ?? 'GPU RunPod'}…`,
-        activeRunId: input.runId,
-        activeProjectName: project.name,
+        recovering: false,
+        error: null,
       })
       if (binding) assertBoundLtxFiles(binding, input.imagePath, input.audioPath)
       const promptId = await client.queuePrompt(finalCompiled, `atlas-ai-studio-${input.runId}`)
       dispatchedPromptId = promptId
+      this.bindingStore.recordSubmittedJob(input.runId, {
+        sceneNumber: input.sceneNumber,
+        sceneId: input.sceneId,
+        requestId: input.requestId,
+        providerJobId: promptId,
+      })
       input.onPhaseChange?.('generating', {
         stageLabel: `Gerando no ComfyUI (${promptId.slice(0, 8)})`,
         progressPercent: null,
@@ -3151,7 +3635,7 @@ export class ComfyLipsyncExecutionService {
       })
       await withSerializedDbMutation(() => {
         aiStudioRepository.updateCostLedgerEntryStatus({
-          requestId: input.requestId,
+          requestId: ledgerRequestId,
           status: 'reserved',
           providerJobId: promptId,
         })
@@ -3295,14 +3779,19 @@ export class ComfyLipsyncExecutionService {
       const deferCleanup = Boolean(input.deferLifecycleCleanupToCaller || input.keepPodAliveForBatch || borrowedFromActiveAtlasPod)
       if (activeRunpodClient && startedPodId && typeof activeRunpodClient.execPod === 'function') {
         try {
-          // Em lotes concorrentes (`deferCleanup`), limpa APENAS o prefixo exclusivo desta cena para
-          // jamais remover inputs/outputs de cenas irmãs em execução paralela no mesmo Pod.
-          const cleanupPrefix = deferCleanup ? sceneInput.outputPrefix : 'atlas_'
+          // Limpa APENAS o prefixo exclusivo desta produção/cena para jamais remover inputs/outputs
+          // de cenas irmãs no mesmo Pod nem de outros Pods montando o mesmo Network Volume.
+          const cleanupPrefix = deferCleanup || selectedNetworkVolumeId ? sceneInput.outputPrefix : 'atlas_'
+          const cleanupCmd = buildLtx25TempCleanupCommand(cleanupPrefix, {
+            sharedStorage: Boolean(selectedNetworkVolumeId) || deferCleanup,
+            uploadPrefix: `atlas_${batchKey}_`,
+            outputSubpath: sceneInput.outputPrefix,
+          })
           const cleanRes = await activeRunpodClient.execPod(startedPodId, {
             command: [
               'bash',
               '-c',
-              `${buildLtx25TempCleanupCommand(cleanupPrefix)} && df -B1 /workspace 2>/dev/null | tail -n 1 | awk '{print "DF_TOTAL:"$2" DF_USED:"$3" DF_FREE:"$4}' && du -sb /workspace/runpod-slim/ComfyUI/models /workspace/ComfyUI/models 2>/dev/null | head -n 1 | awk '{print "MODELS_BYTES:"$1}'`,
+              `${cleanupCmd} && df -B1 /workspace 2>/dev/null | tail -n 1 | awk '{print "DF_TOTAL:"$2" DF_USED:"$3" DF_FREE:"$4}' && du -sb /workspace/runpod-slim/ComfyUI/models /workspace/ComfyUI/models 2>/dev/null | head -n 1 | awk '{print "MODELS_BYTES:"$1}'`,
             ],
             timeoutSeconds: 20,
           })
@@ -3332,6 +3821,7 @@ export class ComfyLipsyncExecutionService {
         })
         podStopReport = await watchdog.stopPilotPod(startedPodId, `lipsync_${input.sceneId}_finished`)
         this.activeManagedSessions.delete(startedPodId)
+        this.releasePodOwnership(startedPodId, input.runId)
         startedPodId = null
       }
 
@@ -3426,17 +3916,24 @@ export class ComfyLipsyncExecutionService {
           detail: `Cena ${input.sceneId} concluída (${timings.renderDurationSec ?? '?'}s).`,
         })
       }
-      this.telemetryStore.updateLiveState({
-        source: deferCleanup ? 'active_execution' : 'idle',
-        preparationPhase: deferCleanup ? 'ready' : 'idle',
-        preparationMessage: deferCleanup
-          ? `Cena ${input.sceneId} concluída (${timings.renderDurationSec ?? '?'}s) — sessão GPU ativa pronta para próxima cena.`
-          : `Cena ${input.sceneId} concluída e sessão RunPod encerrada com segurança.`,
-        downloadProgress: null,
-        activeRunId: deferCleanup ? input.runId : null,
-        activeProjectName: deferCleanup ? project.name : null,
-        error: null,
-      })
+      if (deferCleanup) {
+        upsertRunEnv({
+          preparationPhase: 'ready',
+          preparationMessage: `Cena ${input.sceneId} concluída (${timings.renderDurationSec ?? '?'}s) — sessão GPU ativa pronta para próxima cena.`,
+          downloadProgress: null,
+          recovering: false,
+          error: null,
+        })
+      } else {
+        this.bindingStore.markTerminated(input.runId, {
+          finalState: 'completed',
+          detail: `Cena ${input.sceneId} concluída e sessão RunPod encerrada com segurança.`,
+        })
+        this.telemetryStore.removeRunEnvironment(
+          input.runId,
+          `Cena ${input.sceneId} concluída e sessão RunPod encerrada com segurança.`,
+        )
+      }
 
       const leaseSnapshot =
         podStopReport ??
@@ -3470,7 +3967,7 @@ export class ComfyLipsyncExecutionService {
 
       const savedAsset = await withSerializedDbMutation(() => {
         aiStudioRepository.updateCostLedgerEntryStatus({
-          requestId: input.requestId,
+          requestId: ledgerRequestId,
           status: 'committed',
           actualCredits: 0,
           actualUsd,
@@ -3549,6 +4046,14 @@ export class ComfyLipsyncExecutionService {
         })
       })
 
+      this.bindingStore.recordGeneratedFile(input.runId, {
+        sceneNumber: input.sceneNumber,
+        sceneId: input.sceneId,
+        assetId: savedAsset.id,
+        localPath: savedAsset.localPath,
+        sha256,
+      })
+
       writeAtomicJsonArtifact(
         projectRootDir,
         '10_Controle',
@@ -3624,18 +4129,51 @@ export class ComfyLipsyncExecutionService {
           detail: msg,
         })
       }
-      this.telemetryStore.updateLiveState({
-        source: 'idle',
-        preparationPhase: 'error',
-        preparationMessage: msg,
-        downloadProgress: null,
-        activeRunId: null,
-        activeProjectName: null,
-        error: msg,
-      })
       const deferCleanupOnErr = Boolean(
         input.deferLifecycleCleanupToCaller || input.keepPodAliveForBatch || borrowedFromActiveAtlasPod,
       )
+      const isRecoverableTransportDrop =
+        deferCleanupOnErr &&
+        /respondeu\s+404|404\s+em\s+\/upload|\b502\b|\b503\b|\b504\b|econnrefused|econnreset|fetch\s+failed|socket\s+hang\s+up|não\s+ficou\s+pronto|mudou\s+para\s+estado\s+(?:terminated|exited|stopped)|não\s+está\s+mais\s+ativo|unreachable/i.test(
+          msg,
+        )
+      if (isRecoverableTransportDrop) {
+        this.bindingStore.upsertBinding({
+          runId: input.runId,
+          environmentState: 'recovering',
+          preparationPhase: 'evaluating_catalog',
+          preparationMessage: `Recuperando ambiente GPU automaticamente após queda na cena ${input.sceneId}…`,
+        })
+        upsertRunEnv({
+          preparationPhase: 'evaluating_catalog',
+          preparationMessage: `Recuperando ambiente GPU automaticamente após queda na cena ${input.sceneId}…`,
+          downloadProgress: null,
+          recovering: true,
+          error: null,
+        })
+      } else if (deferCleanupOnErr) {
+        upsertRunEnv({
+          preparationPhase: 'error',
+          preparationMessage: msg,
+          downloadProgress: null,
+          recovering: false,
+          error: msg,
+        })
+      } else {
+        this.bindingStore.markTerminated(input.runId, { finalState: 'failed', detail: msg })
+        this.telemetryStore.removeRunEnvironment(input.runId)
+        if (this.telemetryStore.listRunEnvironments().length === 0) {
+          this.telemetryStore.updateLiveState({
+            source: 'idle',
+            preparationPhase: 'error',
+            preparationMessage: msg,
+            downloadProgress: null,
+            activeRunId: null,
+            activeProjectName: null,
+            error: msg,
+          })
+        }
+      }
       let activeStopReport: ReturnType<RunpodPilotWatchdog['listLeases']>[number] | null = null
       if (startedPodId && !deferCleanupOnErr) {
         activeStopReport = await watchdog
@@ -3645,6 +4183,7 @@ export class ComfyLipsyncExecutionService {
           (accruedUsdAcrossAttempts + (activeStopReport?.estimatedUsdAccrued ?? 0)).toFixed(4),
         )
         this.activeManagedSessions.delete(startedPodId)
+        this.releasePodOwnership(startedPodId, input.runId)
         startedPodId = null
       }
       if (createdTempPodId && !deferCleanupOnErr && input.terminateTemporaryPodOnFinish !== false) {
@@ -3659,7 +4198,7 @@ export class ComfyLipsyncExecutionService {
       await withSerializedDbMutation(() => {
         if (noProviderBillableDispatch) {
           aiStudioRepository.updateCostLedgerEntryStatus({
-            requestId: input.requestId,
+            requestId: ledgerRequestId,
             status: 'released',
             actualCredits: 0,
             actualUsd: 0,
@@ -3671,7 +4210,7 @@ export class ComfyLipsyncExecutionService {
           // Pod chegou a iniciar/inspecionar, mas foi desligado antes de enviar geração ao ComfyUI:
           // registra o custo real honesto de inicialização/download sem consumir cota de job ComfyUI.
           aiStudioRepository.updateCostLedgerEntryStatus({
-            requestId: input.requestId,
+            requestId: ledgerRequestId,
             status: 'committed',
             actualCredits: 0,
             actualUsd: accruedUsdAcrossAttempts,
@@ -3681,7 +4220,7 @@ export class ComfyLipsyncExecutionService {
           })
         } else {
           aiStudioRepository.updateCostLedgerEntryStatus({
-            requestId: input.requestId,
+            requestId: ledgerRequestId,
             status: 'uncertain_needs_reconciliation',
             actualUsd: accruedUsdAcrossAttempts,
             errorCode: 'COMFY_LIPSYNC_FAILED',
@@ -3706,11 +4245,19 @@ export class ComfyLipsyncExecutionService {
         }
       }
       const deferCleanupFinally = Boolean(
-        input.deferLifecycleCleanupToCaller || input.keepPodAliveForBatch || borrowedFromActiveAtlasPod,
+        input.deferLifecycleCleanupToCaller ||
+          input.keepPodAliveForBatch ||
+          borrowedFromActiveAtlasPod ||
+          releasedSharedPodUsage,
       )
-      if (startedPodId && !deferCleanupFinally) {
+      if (
+        startedPodId &&
+        !deferCleanupFinally &&
+        (this.activePodUsageCountByPodId.get(startedPodId) ?? 0) <= 1
+      ) {
         await watchdog.stopPilotPod(startedPodId, `lipsync_${input.sceneId}_finished`).catch(() => undefined)
         this.activeManagedSessions.delete(startedPodId)
+        this.releasePodOwnership(startedPodId, input.runId)
       }
       const finalCleanupState: TempPodCleanupReport | null = tempPodCleanup
       if (
@@ -3766,8 +4313,43 @@ export class ComfyLipsyncExecutionService {
       }
     }
 
+    const batchProjectName = projectRepository.get(input.projectId)?.name ?? input.projectId
     let activeSession: ActiveLipsyncGpuSession | null = input.initialSession ?? null
+    if (activeSession?.selectedPod?.id) {
+      this.assignPodOwnership(activeSession.selectedPod.id, input.runId, activeSession)
+    }
+    this.bindingStore.upsertBinding({
+      runId: input.runId,
+      ownerUserId: input.ownerUserId,
+      projectId: input.projectId,
+      projectName: batchProjectName,
+      batchId: input.batchId ?? input.batchRequestId,
+      batchRequestId: input.batchRequestId,
+      workflowPreset: targetPreset,
+      pendingJobs: input.scenes.map((s) => ({
+        sceneNumber: s.sceneNumber,
+        sceneId: s.sceneId,
+        requestId: s.requestId,
+      })),
+      ...(activeSession?.selectedPod
+        ? {
+            podId: activeSession.selectedPod.id,
+            podName: activeSession.selectedPod.name,
+            gpuType: activeSession.selectedPod.gpuType,
+            vramGb: activeSession.selectedPod.vramGb ?? null,
+            dataCenterId: activeSession.selectedPod.dataCenterId ?? null,
+            costPerHr: activeSession.selectedPod.costPerHr,
+            comfyEndpoint: activeSession.comfyUrl,
+            storageMode: activeSession.storageMode ?? 'reuse_active_pod',
+            storageVolumeId: activeSession.networkVolumeId ?? null,
+            storageVolumeName: activeSession.networkVolumeName ?? null,
+            environmentState: 'ready',
+            preparationPhase: 'ready',
+          }
+        : {}),
+    })
     let retainedSession: ActiveLipsyncGpuSession | null = null
+    let sessionRecoveryInFlight: Promise<void> | null = null
     let stopReport: ReturnType<RunpodPilotWatchdog['listLeases']>[number] | null = null
     let tempPodCleanup: ComfyLipsyncBatchResult['tempPodCleanup'] = null
     let runpodBillingSnapshot: RunpodPodBillingResponse | null = null
@@ -3847,7 +4429,38 @@ export class ComfyLipsyncExecutionService {
           /* testes sem tabela ou DB desmontado */
         }
       },
-      onBatchUpdated: input.onBatchProgress,
+      onBatchUpdated: (batchSnap, changedItem) => {
+        try {
+          const pending = batchSnap.orderedSceneNumbers
+            .map((num) => batchSnap.items[String(num)])
+            .filter(
+              (item): item is ComfySceneBatchItemState =>
+                Boolean(item && (item.state === 'queued' || item.state === 'preparing' || item.state === 'generating' || item.state === 'importing')),
+            )
+            .map((item) => ({
+              sceneNumber: item.sceneNumber,
+              sceneId: item.sceneId,
+              requestId: item.requestId,
+            }))
+          this.bindingStore.setPendingJobs(input.runId, pending)
+          if (this.telemetryStore.listRunEnvironments().some((e) => e.runId === input.runId) || batchSnap.inProgressCount > 0) {
+            this.telemetryStore.upsertRunEnvironment(input.runId, {
+              projectId: input.projectId,
+              projectName: batchProjectName,
+              batchId: batchSnap.batchId,
+              workflowPreset: targetPreset,
+              renderingScenesCount: batchSnap.activeGeneratingCount,
+              queuedScenesCount: batchSnap.queuedCount,
+              importingScenesCount: batchSnap.importingCount,
+              completedScenesCount: batchSnap.completedCount,
+              totalScenesCount: batchSnap.totalCount,
+            })
+          }
+        } catch {
+          /* telemetria isolada */
+        }
+        input.onBatchProgress?.(batchSnap, changedItem)
+      },
       runScene: async (scene, controls) => {
         const generateScene = (requestId: string) =>
           input.requireBoundInputs && !scene.ltxInputBinding
@@ -3909,7 +4522,83 @@ export class ComfyLipsyncExecutionService {
                 },
               })
 
+        const sessionUsedBeforeRun = activeSession
         let res = await generateScene(scene.requestId)
+        const errMessageAfterFirstTry = res.error?.message ?? ''
+        const reusedSessionDied =
+          res.status !== 'ok' &&
+          Boolean(sessionUsedBeforeRun) &&
+          /respondeu\s+404|404\s+em\s+\/upload|\b502\b|\b503\b|\b504\b|econnrefused|econnreset|fetch\s+failed|socket\s+hang\s+up|não\s+ficou\s+pronto|mudou\s+para\s+estado\s+(?:terminated|exited|stopped)|não\s+está\s+mais\s+ativo|unreachable/i.test(
+            errMessageAfterFirstTry,
+          )
+        if (reusedSessionDied) {
+          const staleSess = sessionUsedBeforeRun
+          // Antes de reprovisionar, verifica se o vídeo já foi concluído/salvo em disco (nunca duplica geração paga).
+          const recoveredOnDisk = findAlreadyCompletedAsset(scene)
+          if (recoveredOnDisk) {
+            res = {
+              status: 'ok',
+              requestId: scene.requestId,
+              cost: { estimatedUsd: 0, confirmedUsd: 0, mock: false },
+              data: { asset: { id: recoveredOnDisk.assetId, localPath: recoveredOnDisk.localPath } },
+            }
+          } else {
+            // Serializa o descarte do Pod falho entre cenas simultâneas desta mesma produção
+            // comparando por identidade do Pod/endpoint (não por referência de snapshot, pois
+            // applyReusedSession emite novo snapshot do mesmo Pod) para evitar duplicação de Pods.
+            const stalePodKey = staleSess?.selectedPod?.id ?? staleSess?.createdTempPodId ?? staleSess?.comfyUrl ?? null
+            const activePodKey = activeSession?.selectedPod?.id ?? activeSession?.createdTempPodId ?? activeSession?.comfyUrl ?? null
+            if (
+              staleSess &&
+              activeSession &&
+              (activeSession === staleSess || (stalePodKey != null && activePodKey === stalePodKey))
+            ) {
+              const sessionToTeardown = activeSession
+              activeSession = null
+              this.bindingStore.upsertBinding({
+                runId: input.runId,
+                environmentState: 'recovering',
+                preparationPhase: 'evaluating_catalog',
+                preparationMessage: `Pod falhou na cena ${scene.sceneId} — selecionando ambiente substituto automaticamente…`,
+              })
+              this.telemetryStore.upsertRunEnvironment(input.runId, {
+                projectId: input.projectId,
+                projectName: batchProjectName,
+                workflowPreset: targetPreset,
+                preparationPhase: 'evaluating_catalog',
+                preparationMessage: `Pod falhou na cena ${scene.sceneId} — selecionando ambiente substituto automaticamente…`,
+                recovering: true,
+                error: null,
+              })
+              const teardownWork: Promise<void> = this.teardownRetainedSession(sessionToTeardown, {
+                reason: `lipsync_stale_session_recovery_${scene.sceneId}`,
+                terminateTemporaryPod: input.terminateTemporaryPodOnFinish !== false,
+                preserveRunEnvironment: true,
+              })
+                .then(() => undefined)
+                .catch(() => undefined)
+                .finally(() => {
+                  if (sessionRecoveryInFlight === teardownWork) {
+                    sessionRecoveryInFlight = null
+                  }
+                })
+              sessionRecoveryInFlight = teardownWork
+            }
+            if (sessionRecoveryInFlight) {
+              await sessionRecoveryInFlight
+            }
+            if (!controls.isPaused() && !controls.isCancelled()) {
+              const grantedRetry = await controls.reacquireGenerationSlot()
+              if (grantedRetry) {
+                controls.onPhaseChange('preparing', {
+                  stageLabel: `Reconectando GPU RunPod e retomando cena ${scene.sceneId}...`,
+                  progressPercent: null,
+                })
+                res = await generateScene(`${scene.requestId}-podretry1`)
+              }
+            }
+          }
+        }
         let qcResult: PerformanceVideoQcResult | null = null
 
         for (let regen = 0; ; regen += 1) {
@@ -4037,6 +4726,24 @@ export class ComfyLipsyncExecutionService {
       )
       if (keepAliveForNextProject && sess) {
         retainedSession = sess
+        this.releasePodOwnership(sess.selectedPod?.id ?? sess.createdTempPodId, input.runId)
+        this.bindingStore.markTerminated(input.runId, {
+          finalState: 'completed',
+          detail: 'Produção concluída; Pod mantido vivo para reaproveitamento imediato por outra produção.',
+        })
+        this.telemetryStore.removeRunEnvironment(
+          input.runId,
+          'Produção concluída; Pod transferido para outra produção aguardando GPU.',
+        )
+      } else if (!isPausedStop && sess && this.tryHandoffSessionToWaitingRun(sess)) {
+        this.bindingStore.markTerminated(input.runId, {
+          finalState: 'completed',
+          detail: 'Produção concluída; Pod reaproveitado imediatamente por outra produção em espera de GPU.',
+        })
+        this.telemetryStore.removeRunEnvironment(
+          input.runId,
+          'Produção concluída; Pod transferido para outra produção aguardando GPU.',
+        )
       } else if (sess) {
         const teardown = await this.teardownRetainedSession(sess, {
           reason: `lipsync_batch_${input.batchRequestId}_finished`,
@@ -4045,6 +4752,18 @@ export class ComfyLipsyncExecutionService {
         stopReport = teardown.stopReport
         tempPodCleanup = teardown.tempPodCleanup
         runpodBillingSnapshot = teardown.runpodBillingSnapshot
+        this.bindingStore.markTerminated(input.runId, {
+          finalState: isPausedStop ? 'paused' : 'completed',
+          detail: isPausedStop
+            ? 'Produção pausada pelo usuário; Pod temporário encerrado com segurança.'
+            : 'Produção concluída e Pod temporário encerrado com segurança.',
+        })
+      } else {
+        this.bindingStore.markTerminated(input.runId, {
+          finalState: isPausedStop ? 'paused' : 'terminated',
+          detail: isPausedStop ? 'Produção pausada pelo usuário.' : 'Lote encerrado sem Pod ativo.',
+        })
+        this.telemetryStore.removeRunEnvironment(input.runId)
       }
     }
 
@@ -4152,7 +4871,7 @@ export class ComfyLipsyncExecutionService {
    */
   async teardownRetainedSession(
     sess: ActiveLipsyncGpuSession,
-    opts: { reason: string; terminateTemporaryPod?: boolean },
+    opts: { reason: string; terminateTemporaryPod?: boolean; preserveRunEnvironment?: boolean },
   ): Promise<{
     stopReport: ReturnType<RunpodPilotWatchdog['listLeases']>[number] | null
     tempPodCleanup: ComfyLipsyncBatchResult['tempPodCleanup']
@@ -4164,12 +4883,26 @@ export class ComfyLipsyncExecutionService {
     let runpodBillingSnapshot: RunpodPodBillingResponse | null = null
 
     if (sess.borrowedFromActiveAtlasPod) {
+      if (sess.selectedPod?.id) {
+        this.releasePodOwnership(sess.selectedPod.id, sess.ownerRunId)
+      }
+      if (sess.ownerRunId) {
+        this.activeSessionByRunId.delete(sess.ownerRunId)
+        if (!opts.preserveRunEnvironment) {
+          this.telemetryStore.removeRunEnvironment(sess.ownerRunId)
+        }
+      }
       return { stopReport: null, tempPodCleanup: null, runpodBillingSnapshot: null }
     }
 
-    if (sess.selectedPod?.id) this.activeManagedSessions.delete(sess.selectedPod.id)
+    if (sess.selectedPod?.id) {
+      this.activeManagedSessions.delete(sess.selectedPod.id)
+      this.activePodUsageCountByPodId.delete(sess.selectedPod.id)
+      this.releasePodOwnership(sess.selectedPod.id, sess.ownerRunId)
+    }
     if (sess.startedPodId) {
       this.activeManagedSessions.delete(sess.startedPodId)
+      this.releasePodOwnership(sess.startedPodId, sess.ownerRunId)
       stopReport = await watchdog.stopPilotPod(sess.startedPodId, opts.reason).catch(() => null)
     }
     if (
@@ -4182,6 +4915,7 @@ export class ComfyLipsyncExecutionService {
       const podId = sess.createdTempPodId
       const podName = sess.createdTempPodName
       this.activeManagedSessions.delete(podId)
+      this.releasePodOwnership(podId, sess.ownerRunId)
       try {
         await sess.runpodClient.terminatePod(podId)
         let verified = false
@@ -4224,7 +4958,12 @@ export class ComfyLipsyncExecutionService {
         .listPodBilling({ lastN: 24, bucketSize: 'hour' })
         .catch(() => null)
     }
-    if (this.activeManagedSessions.size === 0) {
+    if (sess.ownerRunId) {
+      this.activeSessionByRunId.delete(sess.ownerRunId)
+      if (!opts.preserveRunEnvironment) {
+        this.telemetryStore.removeRunEnvironment(sess.ownerRunId, 'Sessão RunPod encerrada com segurança.')
+      }
+    } else if (this.activeManagedSessions.size === 0 && !opts.preserveRunEnvironment) {
       this.telemetryStore.updateLiveState({
         source: 'idle',
         preparationPhase: 'idle',

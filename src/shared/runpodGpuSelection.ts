@@ -200,6 +200,7 @@ export type RunpodDiscardReasonCode =
   | 'REJECTED_BY_TELEMETRY'
   | 'NOT_ATLAS_MANAGED'
   | 'POD_NOT_ACTIVE_OR_UNSTARTABLE'
+  | 'POD_BUSY_ANOTHER_PRODUCTION'
   | 'WORKFLOW_INCOMPATIBLE'
   | 'DISALLOWED_BY_EXPLICIT_FILTER'
 
@@ -269,6 +270,43 @@ export type RunpodPreparationPhase =
   | 'rendering'
   | 'error'
 
+export type RunpodActiveGpuEnvironment = {
+  runId: string
+  projectId: string
+  projectName: string
+  batchId: string | null
+  podId: string | null
+  podName: string | null
+  gpuId: string | null
+  gpuDisplayName: string | null
+  vramGb: number | null
+  architecture: GpuArchitectureFamily
+  validationStatus: GpuValidationStatus
+  dataCenterId: string | null
+  storageMode: 'reuse_active_pod' | 'network_volume' | 'ephemeral_other_dc' | 'none'
+  storageId: string | null
+  storageName: string | null
+  storageSummary: string | null
+  hourlyPriceUsd: number | null
+  priceConfirmed: boolean
+  comfyEndpoint: string | null
+  workflowPreset: LtxPresetRuntimeId
+  preparationPhase: RunpodPreparationPhase
+  preparationMessage: string
+  waitingRetryAttempt: number
+  nextRetryAtIso: string | null
+  downloadProgress: RunpodDownloadProgressSnapshot | null
+  renderingScenesCount: number
+  queuedScenesCount: number
+  importingScenesCount: number
+  completedScenesCount: number
+  totalScenesCount: number
+  recovering: boolean
+  error: string | null
+  startedAt: string
+  updatedAt: string
+}
+
 export type RunpodGpuSelectionLiveState = {
   updatedAt: string
   source: 'idle' | 'read_only_preview' | 'active_execution'
@@ -308,6 +346,12 @@ export type RunpodGpuSelectionLiveState = {
   discardedCandidatesCount: number
   discardedHighlights: string[]
   error: string | null
+  /** Ambientes GPU ativos simultâneos (1 por produção elegível; sem limite artificial). */
+  activeEnvironments?: RunpodActiveGpuEnvironment[]
+  /** Quantidade de ambientes/GPUs ativos ou em preparação simultâneos. */
+  activeGpuCount?: number
+  /** Soma informativa do custo horário dos Pods ativos (cada Pod respeita individualmente <= US$ 1,11/h). */
+  aggregateHourlyCostUsd?: number
 }
 
 export type PodDiskPlan = {
@@ -1230,6 +1274,8 @@ export type PlanIntelligentGpuSelectionInput = {
   dataCenters: RunpodDatacenterCatalogEntry[]
   /** IDs de Pods comprovadamente gerenciados pelo Atlas (registro persistente / prefixo temporário). */
   atlasManagedPodIds?: Iterable<string>
+  /** IDs de Pods gerenciados pelo Atlas que JÁ estão ocupados por outra produção ativa (não podem ser compartilhados). */
+  busyPodIds?: Iterable<string>
   /** Função auxiliar para identificar nomes de Pods gerenciados pelo Atlas. */
   isAtlasManagedPodName?: (podName: string | null | undefined) => boolean
   /** IDs de Pods explicitamente autorizados pelo usuário (modo não-isolado). */
@@ -1336,6 +1382,7 @@ export function planIntelligentRunpodGpuSelection(
   const sceneCountEstimate = Math.max(1, input.sceneCountEstimate ?? 4)
   const diskPlan = calculateRequiredPodDiskPlan(input.requiredModels ?? [])
   const managedIdSet = new Set(input.atlasManagedPodIds ?? [])
+  const busyPodIdSet = new Set(input.busyPodIds ?? [])
   const authorizedIdSet =
     input.authorizedPodIds && input.authorizedPodIds.length > 0
       ? new Set(input.authorizedPodIds.map((id) => id.trim()).filter(Boolean))
@@ -1426,6 +1473,21 @@ export function planIntelligentRunpodGpuSelection(
           reason: 'Pod manual não gerenciado pelo Atlas preservado intacto (fora do escopo de reutilização automática).',
         })
       }
+      continue
+    }
+
+    if (busyPodIdSet.has(pod.id)) {
+      discarded.push({
+        targetType: 'pod',
+        gpuId: pod.gpuType ?? 'desconhecida',
+        displayName: pod.name,
+        dataCenterId: pod.dataCenterId,
+        podId: pod.id,
+        vramGb: pod.gpuMemoryGb,
+        priceUsd: pod.costPerHr,
+        reasonCode: 'POD_BUSY_ANOTHER_PRODUCTION',
+        reason: `Pod ${pod.name} já está em uso ativo por outra produção (isolamento multi-GPU por produção).`,
+      })
       continue
     }
 
@@ -1864,7 +1926,7 @@ export function planIntelligentRunpodGpuSelection(
       if (availableDcsForGpu.length === 0) continue
 
       availableDcsForGpu.sort((a, b) => availabilityRank(b.avail) - availabilityRank(a.avail) || a.dc.id.localeCompare(b.dc.id))
-      for (const { dc, avail } of availableDcsForGpu.slice(0, 3)) {
+      for (const { dc, avail } of availableDcsForGpu) {
         const estProvSec = item.telemetry?.avgProvisioningSecWithoutStorage ?? 360
         const scored = scoreEligibleCandidate({
           priorityTier: 3,
@@ -2237,6 +2299,107 @@ export function buildRunpodGpuSelectionLiveStateFromPlan(
     discardedCandidatesCount: plan.discarded.length,
     discardedHighlights,
     error: null,
+    activeEnvironments: [],
+    activeGpuCount: 0,
+    aggregateHourlyCostUsd: 0,
     ...overrides,
+  }
+}
+
+export interface RunpodMultiGpuPanelSummary {
+  activeEnvironments: RunpodActiveGpuEnvironment[]
+  activeGpuCount: number
+  aggregateHourlyCostUsd: number
+  focusedEnv: RunpodActiveGpuEnvironment | null
+  totalRenderingScenes: number
+  totalQueuedScenes: number
+  anyRecovering: boolean
+  effectivePhase: RunpodPreparationPhase
+  effectiveError: string | null
+  shouldShowErrorAlert: boolean
+}
+
+/**
+ * Deriva o resumo consolidado de múltiplos ambientes GPU RunPod para a UI,
+ * garantindo isolamento por produção (`focusRunId`), cálculo de custo horário agregado
+ * e supressão de alertas vermelhos durante recuperação automática ou espera de GPU.
+ */
+export function deriveRunpodMultiGpuPanelSummary(
+  liveState: RunpodGpuSelectionLiveState | null | undefined,
+  focusRunId?: string | null,
+): RunpodMultiGpuPanelSummary {
+  const activeEnvironments = Array.isArray(liveState?.activeEnvironments)
+    ? liveState.activeEnvironments
+    : []
+  const focusedEnv =
+    (focusRunId ? activeEnvironments.find((e) => e.runId === focusRunId) ?? null : null) ??
+    (focusRunId ? null : activeEnvironments[0] ?? null)
+
+  let activeGpuCount = liveState?.activeGpuCount ?? 0
+  let aggregateHourlyCostUsd = liveState?.aggregateHourlyCostUsd ?? 0
+  if (activeEnvironments.length > 0) {
+    let counted = 0
+    let sumUsd = 0
+    for (const env of activeEnvironments) {
+      if (env.podId || env.gpuId) {
+        counted += 1
+        if (typeof env.hourlyPriceUsd === 'number' && Number.isFinite(env.hourlyPriceUsd) && env.hourlyPriceUsd > 0) {
+          sumUsd += env.hourlyPriceUsd
+        }
+      }
+    }
+    activeGpuCount = counted
+    aggregateHourlyCostUsd = Number(sumUsd.toFixed(4))
+  }
+
+  let totalRenderingScenes = 0
+  let totalQueuedScenes = 0
+  let anyRecovering = false
+  for (const env of activeEnvironments) {
+    totalRenderingScenes += Math.max(0, env.renderingScenesCount ?? 0)
+    totalQueuedScenes += Math.max(0, env.queuedScenesCount ?? 0)
+    if (env.recovering || env.preparationPhase === 'waiting_gpu_availability') {
+      anyRecovering = true
+    }
+  }
+
+  const rawPhase: RunpodPreparationPhase = focusedEnv
+    ? focusedEnv.preparationPhase
+    : activeEnvironments.length > 0
+      ? (activeEnvironments.find((e) => e.preparationPhase === 'rendering')?.preparationPhase ??
+          activeEnvironments.find((e) => e.preparationPhase === 'downloading_models')?.preparationPhase ??
+          activeEnvironments[0]!.preparationPhase)
+      : (liveState?.preparationPhase ?? 'idle')
+
+  const focusedRecovering = Boolean(
+    focusedEnv?.recovering ||
+      focusedEnv?.preparationPhase === 'waiting_gpu_availability' ||
+      (!focusRunId && anyRecovering),
+  )
+
+  const effectivePhase: RunpodPreparationPhase =
+    focusedRecovering && rawPhase === 'error' ? 'evaluating_catalog' : rawPhase
+
+  const rawError = focusedEnv
+    ? (focusedEnv.recovering ? null : focusedEnv.error)
+    : focusRunId
+      ? (liveState?.activeRunId === focusRunId ? liveState.error : null)
+      : (anyRecovering ? null : liveState?.error ?? null)
+
+  const shouldShowErrorAlert = Boolean(
+    rawError && !focusedRecovering && effectivePhase !== 'waiting_gpu_availability',
+  )
+
+  return {
+    activeEnvironments,
+    activeGpuCount,
+    aggregateHourlyCostUsd,
+    focusedEnv,
+    totalRenderingScenes,
+    totalQueuedScenes,
+    anyRecovering,
+    effectivePhase,
+    effectiveError: shouldShowErrorAlert ? rawError : null,
+    shouldShowErrorAlert,
   }
 }

@@ -1063,6 +1063,7 @@ export function StudioMediaProductionModule({
       {/* Seleção Inteligente de GPU RunPod, Datacenter, Preço Real, Preparação e Downloads */}
       <RunpodGpuSelectionPanel
         mode="production"
+        runId={snapshot.run.id}
         workflowPreset={activeLtxPreset === 'ltx-2.3' ? 'ltx-2.3' : 'ltx-2.3-hq-a'}
       />
 

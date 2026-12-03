@@ -745,7 +745,8 @@ describe('Fábrica Multiprojeto Atlas Studio — Validação (Cenários 1–23, 
       },
     }
 
-    const coordinator = new ComfyMultiProjectQueueCoordinator({ runner: fakeRunner, tempPodRegistry: registry })
+    // Validação de regressão do modo handoff sequencial (capacidade de 1 GPU; multi-GPU paralelo ilimitado é validado em runpodMultiGpuPerProduction.test.ts)
+    const coordinator = new ComfyMultiProjectQueueCoordinator({ runner: fakeRunner, tempPodRegistry: registry, singlePodHandoffMode: true })
     // Pausa o projeto Maggie ANTES — não deve bloquear Daniel, Lívia nem Matthew (Cenário 20)!
     coordinator.pauseRun(pPaused.run.id)
 

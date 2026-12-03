@@ -7,6 +7,7 @@ import {
   getWorkflowMinimumVramGb,
   type GpuTelemetrySummary,
   type GpuValidationStatus,
+  type RunpodActiveGpuEnvironment,
   type RunpodGpuSelectionLiveState,
 } from '../../../shared/runpodGpuSelection'
 
@@ -104,15 +105,47 @@ function createInitialLiveState(): RunpodGpuSelectionLiveState {
     discardedCandidatesCount: 0,
     discardedHighlights: [],
     error: null,
+    activeEnvironments: [],
+    activeGpuCount: 0,
+    aggregateHourlyCostUsd: 0,
+  }
+}
+
+function summarizeActiveEnvironments(environments: RunpodActiveGpuEnvironment[]): {
+  activeGpuCount: number
+  aggregateHourlyCostUsd: number
+} {
+  let activeGpuCount = 0
+  let totalHourly = 0
+  const billedPodIds = new Set<string>()
+  for (const env of environments) {
+    const isActivePhase = env.preparationPhase !== 'idle' && env.preparationPhase !== 'error'
+    if (isActivePhase || Boolean(env.podId)) {
+      activeGpuCount += 1
+    }
+    if (env.hourlyPriceUsd != null && Number.isFinite(env.hourlyPriceUsd) && env.hourlyPriceUsd > 0) {
+      // Evita somar duas vezes o mesmo podId se compartilhado em transição breve
+      const podKey = env.podId ? `pod:${env.podId}` : `run:${env.runId}`
+      if (!billedPodIds.has(podKey)) {
+        billedPodIds.add(podKey)
+        totalHourly += env.hourlyPriceUsd
+      }
+    }
+  }
+  return {
+    activeGpuCount,
+    aggregateHourlyCostUsd: Number(totalHourly.toFixed(2)),
   }
 }
 
 /**
  * Armazena métricas reais de execução/validação de GPUs RunPod no SQLite (sem inventar benchmarks)
- * e mantém o estado ao vivo compartilhado entre Configurações > RunPod e a Central de Produção.
+ * e mantém o estado ao vivo compartilhado entre Configurações > RunPod e a Central de Produção,
+ * suportando múltiplos ambientes GPU simultâneos isolados por produção (`environmentsByRun`).
  */
 export class RunpodGpuTelemetryStore {
   private liveState: RunpodGpuSelectionLiveState = createInitialLiveState()
+  private readonly environmentsByRun = new Map<string, RunpodActiveGpuEnvironment>()
   private readonly listeners = new Set<(state: RunpodGpuSelectionLiveState) => void>()
 
   private ensureTableSafe(): boolean {
@@ -315,17 +348,7 @@ export class RunpodGpuTelemetryStore {
     return result
   }
 
-  getLiveState(): RunpodGpuSelectionLiveState {
-    return structuredClone(this.liveState)
-  }
-
-  updateLiveState(patch: Partial<RunpodGpuSelectionLiveState>): RunpodGpuSelectionLiveState {
-    this.liveState = {
-      ...this.liveState,
-      ...patch,
-      absoluteMaxUsdPerHour: RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR,
-      updatedAt: new Date().toISOString(),
-    }
+  private notifyListeners(): RunpodGpuSelectionLiveState {
     const snap = this.getLiveState()
     for (const listener of this.listeners) {
       try {
@@ -337,7 +360,170 @@ export class RunpodGpuTelemetryStore {
     return snap
   }
 
+  private syncTopLevelFromEnvironments(preferredRunId?: string | null): void {
+    const list = [...this.environmentsByRun.values()].sort((a, b) => a.startedAt.localeCompare(b.startedAt))
+    const { activeGpuCount, aggregateHourlyCostUsd } = summarizeActiveEnvironments(list)
+    const primary =
+      (preferredRunId ? this.environmentsByRun.get(preferredRunId) : null) ??
+      list[0] ??
+      null
+
+    if (primary) {
+      this.liveState = {
+        ...this.liveState,
+        source: 'active_execution',
+        workflowPreset: primary.workflowPreset,
+        minVramGb: getWorkflowMinimumVramGb(primary.workflowPreset),
+        selectedGpu: primary.gpuId
+          ? {
+              gpuId: primary.gpuId,
+              displayName: primary.gpuDisplayName ?? primary.gpuId,
+              vramGb: primary.vramGb,
+              architecture: primary.architecture,
+              validationStatus: primary.validationStatus,
+              podId: primary.podId,
+              podName: primary.podName,
+            }
+          : this.liveState.selectedGpu,
+        dataCenterId: primary.dataCenterId ?? this.liveState.dataCenterId,
+        storageMode: primary.storageMode,
+        storageSummary: primary.storageSummary ?? this.liveState.storageSummary,
+        realHourlyPriceUsd: primary.hourlyPriceUsd ?? this.liveState.realHourlyPriceUsd,
+        priceConfirmed: primary.priceConfirmed,
+        preparationPhase: primary.preparationPhase,
+        preparationMessage: primary.preparationMessage,
+        waitingRetryAttempt: primary.waitingRetryAttempt,
+        nextRetryAtIso: primary.nextRetryAtIso,
+        downloadProgress: primary.downloadProgress,
+        activeRunId: primary.runId,
+        activeProjectName: primary.projectName,
+        error: primary.recovering ? null : primary.error,
+        activeEnvironments: list,
+        activeGpuCount,
+        aggregateHourlyCostUsd,
+        absoluteMaxUsdPerHour: RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR,
+        updatedAt: new Date().toISOString(),
+      }
+    } else {
+      this.liveState = {
+        ...this.liveState,
+        source: this.liveState.source === 'active_execution' ? 'idle' : this.liveState.source,
+        preparationPhase: this.liveState.source === 'active_execution' ? 'idle' : this.liveState.preparationPhase,
+        downloadProgress: null,
+        activeRunId: null,
+        activeProjectName: null,
+        activeEnvironments: [],
+        activeGpuCount: 0,
+        aggregateHourlyCostUsd: 0,
+        absoluteMaxUsdPerHour: RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR,
+        updatedAt: new Date().toISOString(),
+      }
+    }
+  }
+
+  listRunEnvironments(): RunpodActiveGpuEnvironment[] {
+    return structuredClone([...this.environmentsByRun.values()].sort((a, b) => a.startedAt.localeCompare(b.startedAt)))
+  }
+
+  /**
+   * Atualiza o estado isolado do ambiente GPU de uma produção específica sem sobrescrever
+   * os demais ambientes ativos simultaneamente.
+   */
+  upsertRunEnvironment(
+    runId: string,
+    patch: Partial<RunpodActiveGpuEnvironment> & { projectId?: string; projectName?: string },
+  ): RunpodGpuSelectionLiveState {
+    const now = new Date().toISOString()
+    const existing = this.environmentsByRun.get(runId)
+    const next: RunpodActiveGpuEnvironment = {
+      runId,
+      projectId: patch.projectId ?? existing?.projectId ?? runId,
+      projectName: patch.projectName ?? existing?.projectName ?? runId,
+      batchId: patch.batchId !== undefined ? patch.batchId : (existing?.batchId ?? null),
+      podId: patch.podId !== undefined ? patch.podId : (existing?.podId ?? null),
+      podName: patch.podName !== undefined ? patch.podName : (existing?.podName ?? null),
+      gpuId: patch.gpuId !== undefined ? patch.gpuId : (existing?.gpuId ?? null),
+      gpuDisplayName: patch.gpuDisplayName !== undefined ? patch.gpuDisplayName : (existing?.gpuDisplayName ?? null),
+      vramGb: patch.vramGb !== undefined ? patch.vramGb : (existing?.vramGb ?? null),
+      architecture: patch.architecture ?? existing?.architecture ?? 'unknown',
+      validationStatus: patch.validationStatus ?? existing?.validationStatus ?? 'unvalidated',
+      dataCenterId: patch.dataCenterId !== undefined ? patch.dataCenterId : (existing?.dataCenterId ?? null),
+      storageMode: patch.storageMode ?? existing?.storageMode ?? 'none',
+      storageId: patch.storageId !== undefined ? patch.storageId : (existing?.storageId ?? null),
+      storageName: patch.storageName !== undefined ? patch.storageName : (existing?.storageName ?? null),
+      storageSummary: patch.storageSummary !== undefined ? patch.storageSummary : (existing?.storageSummary ?? null),
+      hourlyPriceUsd: patch.hourlyPriceUsd !== undefined ? patch.hourlyPriceUsd : (existing?.hourlyPriceUsd ?? null),
+      priceConfirmed: patch.priceConfirmed ?? existing?.priceConfirmed ?? false,
+      comfyEndpoint: patch.comfyEndpoint !== undefined ? patch.comfyEndpoint : (existing?.comfyEndpoint ?? null),
+      workflowPreset: patch.workflowPreset ?? existing?.workflowPreset ?? 'ltx-2.3-hq-a',
+      preparationPhase: patch.preparationPhase ?? existing?.preparationPhase ?? 'evaluating_catalog',
+      preparationMessage: patch.preparationMessage ?? existing?.preparationMessage ?? '',
+      waitingRetryAttempt: patch.waitingRetryAttempt ?? existing?.waitingRetryAttempt ?? 0,
+      nextRetryAtIso: patch.nextRetryAtIso !== undefined ? patch.nextRetryAtIso : (existing?.nextRetryAtIso ?? null),
+      downloadProgress: patch.downloadProgress !== undefined ? patch.downloadProgress : (existing?.downloadProgress ?? null),
+      renderingScenesCount: patch.renderingScenesCount ?? existing?.renderingScenesCount ?? 0,
+      queuedScenesCount: patch.queuedScenesCount ?? existing?.queuedScenesCount ?? 0,
+      importingScenesCount: patch.importingScenesCount ?? existing?.importingScenesCount ?? 0,
+      completedScenesCount: patch.completedScenesCount ?? existing?.completedScenesCount ?? 0,
+      totalScenesCount: patch.totalScenesCount ?? existing?.totalScenesCount ?? 0,
+      recovering: patch.recovering ?? existing?.recovering ?? false,
+      error: patch.error !== undefined ? patch.error : (existing?.error ?? null),
+      startedAt: existing?.startedAt ?? now,
+      updatedAt: now,
+    }
+    this.environmentsByRun.set(runId, next)
+    this.syncTopLevelFromEnvironments(runId)
+    return this.notifyListeners()
+  }
+
+  /** Remove o ambiente GPU de uma produção encerrada preservando todos os demais ambientes ativos. */
+  removeRunEnvironment(runId: string, finalMessage?: string): RunpodGpuSelectionLiveState {
+    this.environmentsByRun.delete(runId)
+    this.syncTopLevelFromEnvironments(null)
+    if (this.environmentsByRun.size === 0 && finalMessage) {
+      this.liveState = {
+        ...this.liveState,
+        preparationMessage: finalMessage,
+        updatedAt: new Date().toISOString(),
+      }
+    }
+    return this.notifyListeners()
+  }
+
+  getLiveState(): RunpodGpuSelectionLiveState {
+    const list = [...this.environmentsByRun.values()].sort((a, b) => a.startedAt.localeCompare(b.startedAt))
+    const { activeGpuCount, aggregateHourlyCostUsd } = summarizeActiveEnvironments(list)
+    return structuredClone({
+      ...this.liveState,
+      activeEnvironments: list,
+      activeGpuCount,
+      aggregateHourlyCostUsd,
+    })
+  }
+
+  updateLiveState(patch: Partial<RunpodGpuSelectionLiveState>): RunpodGpuSelectionLiveState {
+    // Se outra produção ainda está ativa em `environmentsByRun`, jamais deixa uma atualização
+    // global apagar `source: 'active_execution'` ou esconder as GPUs ativas!
+    const hasActiveEnvs = this.environmentsByRun.size > 0
+    const nextSource =
+      hasActiveEnvs && patch.source === 'idle' ? 'active_execution' : (patch.source ?? this.liveState.source)
+    const list = [...this.environmentsByRun.values()].sort((a, b) => a.startedAt.localeCompare(b.startedAt))
+    const { activeGpuCount, aggregateHourlyCostUsd } = summarizeActiveEnvironments(list)
+    this.liveState = {
+      ...this.liveState,
+      ...patch,
+      source: nextSource,
+      activeEnvironments: patch.activeEnvironments ?? list,
+      activeGpuCount: patch.activeGpuCount ?? activeGpuCount,
+      aggregateHourlyCostUsd: patch.aggregateHourlyCostUsd ?? aggregateHourlyCostUsd,
+      absoluteMaxUsdPerHour: RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR,
+      updatedAt: new Date().toISOString(),
+    }
+    return this.notifyListeners()
+  }
+
   resetLiveStateForTest(): void {
+    this.environmentsByRun.clear()
     this.liveState = createInitialLiveState()
   }
 

@@ -602,9 +602,10 @@ describe('Seções 15 & 16 — Pipeline Completo E2E (FFmpeg real) + Estresse e 
       expect(terminatedPods).toContain('pod-orphan-stress')
       expect(terminatedPods).not.toContain('pod-manual-user')
 
-      // 5b. Fila ComfyUI multiprojeto: 3 projetos (2x LTX-2.3 HQ-A compatíveis reutilizam Pod; 3º LTX-2.3 Original força teardown + novo Pod)
+      // 5b. Fila ComfyUI multiprojeto (modo handoff sequencial de 1 GPU): 3 projetos (2x LTX-2.3 HQ-A compatíveis reutilizam Pod; 3º LTX-2.3 Original força teardown + novo Pod)
       const comfyCoord = new ComfyMultiProjectQueueCoordinator({
         tempPodRegistry: podRegistry,
+        singlePodHandoffMode: true,
         runner: {
           executeLipsyncBatch: async (inp) => {
             await new Promise((r) => setTimeout(r, 15))

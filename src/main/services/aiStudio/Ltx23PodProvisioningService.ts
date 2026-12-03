@@ -196,6 +196,8 @@ async function listPresentVerifiedModels(
 export type InspectAndProvisionLtxPodInput = {
   preset?: LtxPresetRuntimeId
   podId?: string | null
+  /** ID do Network Volume compartilhado montado no Pod (quando aplicável): serializa downloads no mesmo storage. */
+  networkVolumeId?: string | null
   baseUrl: string
   workflow: ComfyApiWorkflow
   client: Ltx23ProvisionClient
@@ -221,6 +223,38 @@ export type InspectAndProvisionLtxPodInput = {
 
 /** Deduplicação single-flight por Pod+preset: impede downloads duplicados na mesma sessão. */
 const inFlightProvisionByPodKey = new Map<string, Promise<Ltx23ProvisioningResult>>()
+/**
+ * Serialização cooperativa por Network Volume + preset: quando múltiplos Pods montam o mesmo
+ * storage simultaneamente e algum modelo precisa ser baixado/reparado, apenas um Pod escreve
+ * no volume por vez; os demais aguardam e reutilizam os arquivos verificados sem colisão.
+ */
+const inFlightVolumeWriteLockByKey = new Map<string, Promise<void>>()
+
+async function withSharedVolumeWriteLock<T>(
+  networkVolumeId: string | null | undefined,
+  preset: LtxPresetRuntimeId,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const cleanVol = String(networkVolumeId ?? '').trim()
+  if (!cleanVol) return fn()
+  const lockKey = `vol:${cleanVol.toLowerCase()}::${preset}`
+  const prev = inFlightVolumeWriteLockByKey.get(lockKey) ?? Promise.resolve()
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const chained = prev.then(() => gate)
+  inFlightVolumeWriteLockByKey.set(lockKey, chained)
+  await prev
+  try {
+    return await fn()
+  } finally {
+    release()
+    if (inFlightVolumeWriteLockByKey.get(lockKey) === chained) {
+      inFlightVolumeWriteLockByKey.delete(lockKey)
+    }
+  }
+}
 
 function parseNvidiaSmiLine(line: string | null): {
   gpuName: string | null
@@ -386,7 +420,11 @@ export async function inspectAndProvisionLtxPod(
     return existingInFlight
   }
 
-  const run = runInspectAndProvisionLtxPod(input, preset).finally(() => {
+  const run = (
+    input.networkVolumeId
+      ? withSharedVolumeWriteLock(input.networkVolumeId, preset, () => runInspectAndProvisionLtxPod(input, preset))
+      : runInspectAndProvisionLtxPod(input, preset)
+  ).finally(() => {
     if (inFlightProvisionByPodKey.get(dedupeKey) === run) {
       inFlightProvisionByPodKey.delete(dedupeKey)
     }
@@ -402,7 +440,11 @@ async function runInspectAndProvisionLtxPod(
   const presetLabel = preset.toUpperCase()
   const manifest = getVerifiedLtxModelManifest(preset)
   const minVramGb = getWorkflowMinimumVramGb(preset)
-  const bootstrapLogPath = LTX_2_3_BOOTSTRAP_LOG_PATH
+  const podTag = (input.podId ?? '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 12)
+  const bootstrapLogPath =
+    input.networkVolumeId && podTag
+      ? `/tmp/atlas-ltx23-bootstrap-${podTag}.log`
+      : LTX_2_3_BOOTSTRAP_LOG_PATH
 
   await input.onPreparationPhase?.(
     'validating_environment',
@@ -876,12 +918,16 @@ async function runInspectAndProvisionLtxPod(
 
   if (!bootstrapActive && input.execInPod) {
     try {
-      const dlScript = buildLtx23ExecDownloadCommand(missingVerifiedAssets)
+      const dlScript = buildLtx23ExecDownloadCommand(missingVerifiedAssets, {
+        sharedVolumeLock: Boolean(input.networkVolumeId),
+        podId: input.podId,
+      })
       const dlScriptB64 = Buffer.from(dlScript, 'utf8').toString('base64')
+      const dlScriptFile = '/tmp/atlas_ltx_dl.sh'
       const launchCmd =
-        `printf '%s' '${dlScriptB64}' | base64 -d > /tmp/atlas_ltx_dl.sh && ` +
-        'if command -v setsid >/dev/null 2>&1; then setsid bash /tmp/atlas_ltx_dl.sh >/dev/null 2>&1 </dev/null & ' +
-        'else nohup bash /tmp/atlas_ltx_dl.sh >/dev/null 2>&1 </dev/null & fi; echo STARTED'
+        `printf '%s' '${dlScriptB64}' | base64 -d > ${dlScriptFile} && ` +
+        `if command -v setsid >/dev/null 2>&1; then setsid bash ${dlScriptFile} >/dev/null 2>&1 </dev/null & ` +
+        `else nohup bash ${dlScriptFile} >/dev/null 2>&1 </dev/null & fi; echo STARTED`
       for (let attempt = 1; attempt <= 2; attempt += 1) {
         const launchRes = await input.execInPod(
           ['bash', '-c', launchCmd],

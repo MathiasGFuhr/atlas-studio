@@ -368,6 +368,12 @@ const SCHEMA_STEPS: SchemaStep[] = [
     backup: true,
     up: applyAiStudioComfySceneBatches,
   },
+  {
+    version: 74,
+    name: 'ai-studio-runpod-production-bindings',
+    backup: true,
+    up: applyAiStudioRunpodProductionBindings,
+  },
 ]
 
 /** Versão lógica do schema: sempre o último passo de SCHEMA_STEPS. */
@@ -2520,6 +2526,53 @@ function applyAiStudioComfySceneBatches(database: AppDatabase): SchemaStepResult
     );
     CREATE INDEX IF NOT EXISTS idx_ai_studio_comfy_scene_batches_run
       ON ai_studio_comfy_scene_batches(run_id, updated_at DESC);
+  `)
+  return { historyCreated: 0, musicCreated: 0 }
+}
+
+/**
+ * Migração v74 (Aditiva, backup: true):
+ * Cria `ai_studio_runpod_production_bindings` para persistir a associação isolada por produção
+ * entre cada execução (`run_id`) e seu ambiente RunPod/ComfyUI dedicado (Pod, GPU, VRAM,
+ * datacenter, storage, preço/h, endpoint ComfyUI, jobs enviados/pendentes, arquivos gerados,
+ * estado de preparação e trava transacional de provisionamento), permitindo múltiplos Pods
+ * simultâneos e recuperação integral após reinicialização.
+ */
+function applyAiStudioRunpodProductionBindings(database: AppDatabase): SchemaStepResult {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS ai_studio_runpod_production_bindings (
+      run_id TEXT PRIMARY KEY,
+      owner_user_id TEXT NOT NULL DEFAULT 'local_default',
+      project_id TEXT NOT NULL,
+      project_name TEXT,
+      batch_id TEXT,
+      batch_request_id TEXT,
+      workflow_preset TEXT NOT NULL DEFAULT 'ltx-2.3-hq-a',
+      pod_id TEXT,
+      pod_name TEXT,
+      gpu_type TEXT,
+      vram_gb REAL,
+      data_center_id TEXT,
+      storage_mode TEXT NOT NULL DEFAULT 'none',
+      storage_volume_id TEXT,
+      storage_volume_name TEXT,
+      cost_per_hr REAL,
+      comfy_endpoint TEXT,
+      environment_state TEXT NOT NULL DEFAULT 'idle',
+      preparation_phase TEXT NOT NULL DEFAULT 'idle',
+      preparation_message TEXT NOT NULL DEFAULT '',
+      submitted_jobs_json TEXT NOT NULL DEFAULT '[]',
+      pending_jobs_json TEXT NOT NULL DEFAULT '[]',
+      generated_files_json TEXT NOT NULL DEFAULT '[]',
+      provisioning_attempt_token TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      terminated_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_studio_runpod_bindings_pod
+      ON ai_studio_runpod_production_bindings(pod_id);
+    CREATE INDEX IF NOT EXISTS idx_ai_studio_runpod_bindings_state
+      ON ai_studio_runpod_production_bindings(environment_state, updated_at DESC);
   `)
   return { historyCreated: 0, musicCreated: 0 }
 }
