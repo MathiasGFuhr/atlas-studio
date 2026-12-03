@@ -146,7 +146,7 @@ export function AiStudioPage() {
           if (activeRunIdRef.current === id) {
             const message = err instanceof Error ? err.message : String(err)
             if (opts?.silent) {
-              notify(message, 'error')
+              console.warn('[Atlas AI Studio] silent refresh failed:', message)
             } else {
               // Leitura inicial falhou: tela de erro com "Tentar de novo" (não um toast + tela vazia).
               setSnapshot(null)

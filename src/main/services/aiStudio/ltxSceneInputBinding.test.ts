@@ -97,4 +97,34 @@ describe('proveniência LTX de áudio e frame', () => {
     await expect(bindLtxSceneInputs(input)).rejects.toThrow('LTX_FRAME_CHANGED')
     expect(fs.existsSync(path.join(dir, '01_Audio'))).toBe(false)
   })
+
+  it('aceita frame preservado de cena B-roll reclassificada (previousMisclassifiedSceneId) e continua recusando IDs de outras cenas', async () => {
+    const chosenFrame = { ...frame(), sceneId: 'B02', sceneNumber: 2 }
+    const reclassifiedScene = {
+      ...scene,
+      sceneNumber: 2,
+      attributes: { sceneId: 'I04', previousMisclassifiedSceneId: 'B02' },
+    }
+    const bound = await bindLtxSceneInputs({
+      run,
+      scene: reclassifiedScene,
+      rootDir: dir,
+      sceneId: 'I04',
+      frame: chosenFrame,
+    })
+    expect(bound.sceneId).toBe('I04')
+    expect(bound.sceneNumber).toBe(2)
+    expect(bound.frameAssetId).toBe(chosenFrame.id)
+    expect(bound.frameSha256).toBe(chosenFrame.sha256)
+
+    await expect(
+      bindLtxSceneInputs({
+        run,
+        scene: reclassifiedScene,
+        rootDir: dir,
+        sceneId: 'I04',
+        frame: { ...chosenFrame, sceneId: 'B03' },
+      }),
+    ).rejects.toThrow('LTX_FRAME_NOT_BOUND')
+  })
 })

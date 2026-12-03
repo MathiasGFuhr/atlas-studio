@@ -23,7 +23,7 @@ import {
   type LipsyncWorkflowSelection,
 } from '../../../shared/aiStudio/lipsyncWorkflowProfiles'
 import { assertSupportedLtxPreset } from '../../../shared/aiStudio/ltxVersionCatalog'
-import { assertBoundLtxFiles, getRunMasterTrack, ltxFileSha256, type LtxSceneInputBinding } from './ltxSceneInputBinding'
+import { assertBoundLtxFiles, frameMatchesBoundSceneId, getRunMasterTrack, ltxFileSha256, type LtxSceneInputBinding } from './ltxSceneInputBinding'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import { projectRepository } from '../../repositories/projectRepository'
 import { ComfyClient, ComfyUnreachableError, comfyExecutionError } from '../comfy/ComfyClient'
@@ -1406,7 +1406,7 @@ export class ComfyLipsyncExecutionService {
           currentScene.editStartSec !== binding.editStartSec || currentScene.editEndSec !== binding.editEndSec ||
           currentScene.syncOffsetSec !== binding.syncOffsetSec ||
           !currentFrame || currentFrame.runId !== run.id || currentFrame.sceneNumber !== binding.sceneNumber ||
-          currentFrame.sceneId !== binding.sceneId || currentFrame.version !== binding.frameVersion ||
+          !frameMatchesBoundSceneId(currentFrame, binding.sceneId, currentScene.attributes) || currentFrame.version !== binding.frameVersion ||
           currentFrame.sha256 !== binding.frameSha256 ||
           path.resolve(currentFrame.localPath) !== path.resolve(input.imagePath) ||
           !evaluateSceneFrameLtx25Eligibility(currentFrame).allowed ||

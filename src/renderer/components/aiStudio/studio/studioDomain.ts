@@ -1359,7 +1359,45 @@ export function translateLiveActivity(snapshot: AiStudioIpcWorkspaceSnapshot): L
       (scene?.attributes?.sceneId as string | undefined) ||
       (activeJob.sceneNumber != null ? `Cena ${String(activeJob.sceneNumber).padStart(2, '0')}` : null)
 
-    if (activeJob.targetRefId) {
+    const isLipsyncJob = activeJob.toolName.includes('lipsync') || activeJob.toolName.includes('comfy')
+    const isVideoJob = activeJob.toolName.includes('video') || activeJob.toolName.includes('broll')
+    const isReferenceNode = Boolean(
+      activeJob.targetRefId &&
+        !isLipsyncJob &&
+        !isVideoJob &&
+        (activeJob.sceneNumber == null || Boolean(snapshot.dependencyGraph?.graph.nodes[activeJob.targetRefId])),
+    )
+
+    if (isLipsyncJob) {
+      const cat = scene ? resolveStoryboardSceneCategory(scene) : 'VOCAL_PERFORMANCE'
+      const perfLabel = sceneCode || activeJob.targetRefId
+      return {
+        headline: perfLabel
+          ? cat === 'INSTRUMENTAL_PERFORMANCE'
+            ? `Renderizando a performance instrumental da cena ${perfLabel} no ComfyUI.`
+            : `Renderizando a performance vocal da cena ${perfLabel} no ComfyUI.`
+          : 'Renderizando performance musical no ComfyUI LTX-2.3.',
+        detail: `${translateJobStatus(activeJob.status).label} · ${activeJob.progressPercent}%`,
+        isActive: true,
+        tone: 'active',
+        nextActionLabel: 'Acompanhar produção',
+        targetModule: 'production',
+      }
+    }
+    if (isVideoJob) {
+      const vidLabel = sceneCode || activeJob.targetRefId
+      return {
+        headline: vidLabel
+          ? `Gerando o vídeo B-roll da cena ${vidLabel} no Google Flow.`
+          : 'Gerando vídeo B-roll narrativo no Google Flow.',
+        detail: `${translateJobStatus(activeJob.status).label} · ${activeJob.progressPercent}%`,
+        isActive: true,
+        tone: 'active',
+        nextActionLabel: 'Acompanhar produção',
+        targetModule: 'production',
+      }
+    }
+    if (isReferenceNode && activeJob.targetRefId) {
       const node = snapshot.dependencyGraph?.graph.nodes[activeJob.targetRefId]
       return {
         headline: `Gerando a referência visual "${node?.label || activeJob.targetRefId}".`,
@@ -1371,37 +1409,11 @@ export function translateLiveActivity(snapshot: AiStudioIpcWorkspaceSnapshot): L
       }
     }
     if (activeJob.toolName.includes('frame') || activeJob.toolName === 'flow_generate_image') {
+      const frameLabel = sceneCode || activeJob.targetRefId
       return {
-        headline: sceneCode
-          ? `Gerando o frame inicial da cena ${sceneCode}.`
+        headline: frameLabel
+          ? `Gerando o frame inicial da cena ${frameLabel}.`
           : 'Gerando frame inicial de cena no Google Flow.',
-        detail: `${translateJobStatus(activeJob.status).label} · ${activeJob.progressPercent}%`,
-        isActive: true,
-        tone: 'active',
-        nextActionLabel: 'Acompanhar produção',
-        targetModule: 'production',
-      }
-    }
-    if (activeJob.toolName.includes('lipsync') || activeJob.toolName.includes('comfy')) {
-      const cat = scene ? resolveStoryboardSceneCategory(scene) : 'VOCAL_PERFORMANCE'
-      return {
-        headline: sceneCode
-          ? cat === 'INSTRUMENTAL_PERFORMANCE'
-            ? `Renderizando a performance instrumental da cena ${sceneCode} no ComfyUI.`
-            : `Renderizando a performance vocal da cena ${sceneCode} no ComfyUI.`
-          : 'Renderizando performance musical no ComfyUI LTX-2.3.',
-        detail: `${translateJobStatus(activeJob.status).label} · ${activeJob.progressPercent}%`,
-        isActive: true,
-        tone: 'active',
-        nextActionLabel: 'Acompanhar produção',
-        targetModule: 'production',
-      }
-    }
-    if (activeJob.toolName.includes('video') || activeJob.toolName.includes('broll')) {
-      return {
-        headline: sceneCode
-          ? `Gerando o vídeo B-roll da cena ${sceneCode} no Google Flow.`
-          : 'Gerando vídeo B-roll narrativo no Google Flow.',
         detail: `${translateJobStatus(activeJob.status).label} · ${activeJob.progressPercent}%`,
         isActive: true,
         tone: 'active',

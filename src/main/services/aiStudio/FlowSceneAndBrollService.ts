@@ -778,11 +778,23 @@ export class FlowSceneAndBrollService {
         completedRecoverableCount += 1
       } else if (
         matched.status === 'failed' &&
-        /generation_timeout|did\s+not\s+finish.*30\s+minutes|exists\s+in\s+flow/i.test(
-          matched.errorMessage ?? '',
-        )
+        isFlowTimeoutOrPostSubmitUncertainError(matched.errorCode, matched.errorMessage)
       ) {
         timedOutRemoteExistsCount += 1
+      } else if (
+        entry.status === 'uncertain_needs_reconciliation' &&
+        (matched.status === 'failed' || matched.status === 'cancelled')
+      ) {
+        // Falha definitiva ou cancelamento confirmado no FlowPilot: libera automaticamente sem exigir ação humana.
+        await withSerializedDbMutation(() => {
+          aiStudioRepository.reconcileCostLedgerEntry({
+            targetRequestId: entry.requestId,
+            providerOutcome: 'never_received_by_provider',
+            actualCredits: 0,
+            actualUsd: 0,
+            providerJobId,
+          })
+        })
       }
     }
 

@@ -194,6 +194,7 @@ interface ProbeExecutionTracker {
   stages: FlowValidationStageDiagnostic[]
   currentStage: FlowValidationStageId | null
   currentStageStartedAtMs: number
+  healthReportsBusy: boolean
   recordStage: (
     stage: FlowValidationStageId,
     status: FlowValidationStageDiagnostic['status'],
@@ -210,6 +211,7 @@ function createProbeTracker(): ProbeExecutionTracker {
     stages,
     currentStage: null,
     currentStageStartedAtMs: Date.now(),
+    healthReportsBusy: false,
     beginStage(stage) {
       const now = Date.now()
       tracker.currentStage = stage
@@ -892,7 +894,10 @@ export class FlowAccountCapabilitiesService {
         lastError = err
         const errMsg = err instanceof Error ? err.message : String(err ?? 'erro desconhecido')
         const activeStage = tracker.currentStage ?? 'service_health'
-        const isBusyErr = isFlowSessionBusyError(err)
+        const isTimeoutErr = /excedeu o tempo limite|timeout|timed?\s*out|abort/i.test(errMsg)
+        const isBusyErr =
+          isFlowSessionBusyError(err) ||
+          (tracker.healthReportsBusy && isTimeoutErr && activeStage === 'models_discovery')
         tracker.recordStage(
           activeStage,
           isBusyErr ? 'warning' : 'failed',
@@ -900,7 +905,7 @@ export class FlowAccountCapabilitiesService {
           errMsg,
           isBusyErr
             ? 'FLOW_SESSION_BUSY'
-            : /excedeu o tempo limite|timeout|timed?\s*out|abort/i.test(errMsg)
+            : isTimeoutErr
               ? 'PROBE_STAGE_TIMEOUT'
               : 'PROBE_STAGE_COMMUNICATION_ERROR',
         )
@@ -911,8 +916,7 @@ export class FlowAccountCapabilitiesService {
           : NaN
         if (
           isBusyErr &&
-          params.requireFreshLiveValidation &&
-          (params.trigger === 'pre_batch' || params.trigger === 'pre_generation') &&
+          params.trigger !== 'account_switch' &&
           lastVerified &&
           isVerifiedSnapshot(lastVerified) &&
           !lastVerified.accountChangedSinceLastCheck &&
@@ -1094,6 +1098,12 @@ export class FlowAccountCapabilitiesService {
       })
     }
 
+    tracker.healthReportsBusy = Boolean(
+      health.atlasConcurrency &&
+        ((health.atlasConcurrency.activeLanes ?? 0) > 0 ||
+          (health.atlasConcurrency.activeImageGenerations ?? 0) > 0),
+    )
+
     tracker.recordStage(
       'service_health',
       'ok',
@@ -1132,13 +1142,35 @@ export class FlowAccountCapabilitiesService {
 
     // Etapa 3: Descoberta ao vivo de modelos, modalidades e sessão via capabilities(quick)
     const modelsStart = tracker.beginStage('models_discovery')
-    const caps = provider.capabilities
-      ? await provider.capabilities({
+    const hasReusableVerifiedForBusy = Boolean(
+      tracker.healthReportsBusy &&
+        params.trigger !== 'account_switch' &&
+        this.lastVerifiedSnapshot &&
+        isVerifiedSnapshot(this.lastVerifiedSnapshot) &&
+        !this.lastVerifiedSnapshot.accountChangedSinceLastCheck &&
+        Number.isFinite(
+          Date.parse(this.lastVerifiedSnapshot.lastVerifiedAt ?? this.lastVerifiedSnapshot.checkedAt),
+        ) &&
+        Date.now() -
+          Date.parse(this.lastVerifiedSnapshot.lastVerifiedAt ?? this.lastVerifiedSnapshot.checkedAt) <=
+          FLOW_ACCOUNT_BUSY_REUSE_MAX_AGE_MS,
+    )
+    const capsPromise = provider.capabilities
+      ? provider.capabilities({
           forceRefresh: params.forceRefresh,
           probeMode: 'quick',
           skipProjects: true,
           knownHealth: health,
         })
+      : null
+    const caps = capsPromise
+      ? hasReusableVerifiedForBusy
+        ? await withOverallTimeout(
+            capsPromise,
+            Math.min(params.httpTimeoutMs, 12_000),
+            'Consulta de modelos do Google Flow (/models)',
+          )
+        : await capsPromise
       : null
     const modelsDurationMs = Date.now() - modelsStart
 
@@ -1207,18 +1239,19 @@ export class FlowAccountCapabilitiesService {
       authenticated ? null : 'FLOW_SESSION_NOT_AUTHENTICATED',
     )
 
+    const sessionBusy = Boolean(caps?.busyWithRunningJob || tracker.healthReportsBusy)
     tracker.recordStage(
       'models_discovery',
-      hasLiveModels ? 'ok' : caps?.busyWithRunningJob ? 'warning' : 'failed',
+      hasLiveModels ? 'ok' : sessionBusy ? 'warning' : 'failed',
       modelsDurationMs,
       hasLiveModels
         ? `${liveImgCount} modelo(s) de imagem e ${liveVidCount} modelo(s) de vídeo validados ao vivo.`
-        : caps?.busyWithRunningJob
+        : sessionBusy
           ? 'FlowPilot está ocupado executando uma geração no momento; aguardando liberação para consultar modelos.'
           : 'Não foi possível ler os modelos e custos reais da conta no Google Flow.',
       hasLiveModels
         ? null
-        : caps?.busyWithRunningJob
+        : sessionBusy
           ? 'FLOW_SESSION_BUSY'
           : 'MODELS_NOT_READY_TRANSIENT',
     )

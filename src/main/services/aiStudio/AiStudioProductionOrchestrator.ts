@@ -143,7 +143,7 @@ import { sha256File as hashAudioFile } from '../musicIntelligence/AudioIngestion
 import type { MusicCaptionLanguage, MusicSegment } from '../../../shared/musicAnalysis'
 import { auditLtx25CinematicPrompt, validateScenePromptsBatch } from '../../../shared/aiStudio/promptValidators'
 import { ltxPromptProvenance, resolveLtxDispatchPrompt } from '../../../shared/aiStudio/ltxDispatchPrompt'
-import { bindLtxSceneInputs, getRunMasterTrack, resolveRenderedLtxInputs, type LtxSceneInputBinding } from './ltxSceneInputBinding'
+import { bindLtxSceneInputs, frameMatchesBoundSceneId, getRunMasterTrack, resolveRenderedLtxInputs, type LtxSceneInputBinding } from './ltxSceneInputBinding'
 import { sceneAssetLipSyncStatus, selectSceneTake } from '../../../shared/aiStudio/sceneTakeSelection'
 import { enqueueLipSyncQc, type LipSyncQcJobInput } from '../lipsyncQc'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
@@ -498,6 +498,7 @@ export class AiStudioProductionOrchestrator {
                 status: 'producing',
                 productionState: 'generating',
                 lastCheckpointStep: `executing_lipsync_batch_${item.workflowPreset ?? 'ltx-2.3-hq-a'}`,
+                errorMessage: null,
               })
               this.emitJobUpdated(
                 item.runId,
@@ -506,6 +507,12 @@ export class AiStudioProductionOrchestrator {
                 `Processando lote de ${item.payload.scenes.length} cenas na GPU (${(item.workflowPreset ?? 'ltx-2.3-hq-a').toUpperCase()})`,
               )
             } else if (item.status === 'completed' || item.status === 'partial_error') {
+              if (item.status === 'completed') {
+                const curRun = aiStudioRepository.getRun(item.runId)
+                if (curRun?.errorMessage) {
+                  aiStudioRepository.updateRunStatus(item.runId, { errorMessage: null })
+                }
+              }
               this.emitJobUpdated(
                 item.runId,
                 item.id,
@@ -1633,6 +1640,32 @@ export class AiStudioProductionOrchestrator {
    */
   private reconcileMisclassifiedBrollScenes(run: AiStudioRun, ownerUserId: string): number {
     const scenes = aiStudioRepository.listStoryboardScenes(run.id, ownerUserId)
+    for (const sc of scenes) {
+      const attrs = (sc.attributes ?? {}) as Record<string, unknown>
+      const prevId =
+        typeof attrs.previousMisclassifiedSceneId === 'string'
+          ? attrs.previousMisclassifiedSceneId.trim()
+          : ''
+      const currId = typeof attrs.sceneId === 'string' ? attrs.sceneId.trim() : ''
+      if (prevId && currId && prevId !== currId) {
+        const rebound = aiStudioRepository.rebindReclassifiedSceneFrameAssets({
+          runId: run.id,
+          ownerUserId,
+          sceneNumber: sc.sceneNumber,
+          previousSceneId: prevId,
+          newSceneId: currId,
+        })
+        if (rebound > 0) {
+          logger.info('ai_studio.storyboard.reclassified_scene_frames_rebound', {
+            runId: run.id,
+            sceneNumber: sc.sceneNumber,
+            previousSceneId: prevId,
+            newSceneId: currId,
+            reboundFrames: rebound,
+          })
+        }
+      }
+    }
     const brollScenes = scenes.filter(
       (s) => resolveStoryboardSceneCategory(s) === 'NARRATIVE_BROLL',
     )
@@ -1783,6 +1816,100 @@ export class AiStudioProductionOrchestrator {
     return reclassified
   }
 
+  /**
+   * Reconcilia automaticamente entradas `uncertain_needs_reconciliation` cujo desfecho já está comprovado
+   * (mídia aprovada em disco OU job ComfyUI/RunPod interrompido por reinicialização/falha sem execução ativa).
+   * Não altera jobs remotos do Google Flow ainda potencialmente ativos ou ambíguos (fail-closed contra duplicidade).
+   */
+  private autoReconcileResolvedUncertainEntries(runId: string, ownerUserId: string): number {
+    const uncertainEntries = aiStudioRepository
+      .listCostLedgerByRun(runId)
+      .filter((c) => c.status === 'uncertain_needs_reconciliation')
+    if (uncertainEntries.length === 0) return 0
+
+    const assets = aiStudioRepository.listSceneAssetsByRun(runId, ownerUserId)
+    const graphRec = aiStudioRepository.getVisualDependencyGraph(runId, ownerUserId)
+    const asyncJobs = defaultAiStudioAsyncJobManager.listJobsByRun(runId, ownerUserId)
+    const activeJobRequestIds = new Set(
+      asyncJobs
+        .filter(
+          (j) =>
+            j.status === 'queued' ||
+            j.status === 'running' ||
+            j.status === 'awaiting_provider' ||
+            j.status === 'downloading' ||
+            j.status === 'reconciling',
+        )
+        .map((j) => j.requestId),
+    )
+    const comfyRunningForRun = this.comfyCoordinator.hasPendingOrRunningForRun(runId)
+    const hasValidApprovedAsset = (sceneNumber: number | null, role: string): boolean =>
+      sceneNumber != null &&
+      assets.some(
+        (a) =>
+          a.sceneNumber === sceneNumber &&
+          a.assetRole === role &&
+          a.approvalStatus === 'approved' &&
+          Boolean(a.localPath) &&
+          fs.existsSync(a.localPath),
+      )
+
+    let reconciledCount = 0
+    for (const entry of uncertainEntries) {
+      if (activeJobRequestIds.has(entry.requestId)) continue
+
+      let targetAlreadyCompletedOnDisk = false
+      if (entry.toolName === 'flow_generate_image') {
+        if (entry.sceneNumber != null) {
+          targetAlreadyCompletedOnDisk = hasValidApprovedAsset(entry.sceneNumber, 'frame_image')
+        } else if (entry.referenceId) {
+          const node = graphRec?.graph.nodes[entry.referenceId]
+          targetAlreadyCompletedOnDisk = Boolean(
+            node?.status === 'approved' && node.currentLocalPath && fs.existsSync(node.currentLocalPath),
+          )
+        }
+      } else if (entry.toolName === 'flow_generate_broll') {
+        targetAlreadyCompletedOnDisk = hasValidApprovedAsset(entry.sceneNumber, 'broll_video')
+      } else if (entry.toolName === 'comfy_generate_lipsync') {
+        targetAlreadyCompletedOnDisk = hasValidApprovedAsset(entry.sceneNumber, 'lipsync_video')
+      }
+
+      if (targetAlreadyCompletedOnDisk) {
+        const hasBilledCost = (entry.actualUsd ?? 0) > 0 || (entry.actualCredits ?? 0) > 0
+        aiStudioRepository.reconcileCostLedgerEntry({
+          targetRequestId: entry.requestId,
+          providerOutcome: hasBilledCost ? 'completed_and_billed' : 'never_received_by_provider',
+          actualCredits: entry.actualCredits ?? 0,
+          actualUsd: entry.actualUsd ?? 0,
+          providerJobId: entry.providerJobId ?? undefined,
+        })
+        reconciledCount += 1
+        continue
+      }
+
+      if (
+        entry.toolName === 'comfy_generate_lipsync' &&
+        !comfyRunningForRun &&
+        (entry.errorCode === 'ATLAS_RESTART_IN_FLIGHT_JOB' || entry.errorCode === 'COMFY_LIPSYNC_FAILED')
+      ) {
+        const accruedUsd = Math.max(0, Number(entry.actualUsd ?? 0) || 0)
+        aiStudioRepository.reconcileCostLedgerEntry({
+          targetRequestId: entry.requestId,
+          providerOutcome: accruedUsd > 0 ? 'completed_and_billed' : 'never_received_by_provider',
+          actualCredits: 0,
+          actualUsd: accruedUsd,
+          providerJobId: entry.providerJobId ?? undefined,
+        })
+        reconciledCount += 1
+      }
+    }
+
+    if (reconciledCount > 0) {
+      logger.info('ai_studio.cost_ledger.auto_reconciled', { runId, reconciledCount })
+    }
+    return reconciledCount
+  }
+
   private reconcileStaleGeneratingRun(
     run: AiStudioRun,
     ownerUserId: string,
@@ -1798,6 +1925,13 @@ export class AiStudioProductionOrchestrator {
 
     // Jamais alterar produções pausadas explicitamente pelo usuário
     const isUserPaused = run.lastCheckpointStep === 'paused_by_user'
+    if (!isUserPaused) {
+      try {
+        this.autoReconcileResolvedUncertainEntries(run.id, ownerUserId)
+      } catch {
+        /* best-effort ledger reconciliation */
+      }
+    }
     const isLegacyRunpodBudgetPaused =
       run.lastCheckpointStep === 'budget_limit_reached' ||
       run.lastCheckpointStep === 'awaiting_gpu_authorization'
@@ -1852,17 +1986,67 @@ export class AiStudioProductionOrchestrator {
       return aiStudioRepository.getRun(run.id) ?? run
     }
 
+    // Auto-cura de `run.errorMessage` obsoleto: se mencionava job em estado incerto já resolvido/comitado
+    // ou erro transitório enquanto a produção voltou a rodar ativamente, limpa sem incomodar o usuário.
+    const isActivelyRunningNow =
+      this.hasActiveOrQueuedTaskForRun(run.id) ||
+      this.referenceBatchService.isBatchRunningInProcess(run.id) ||
+      this.sceneFrameBatchService.isBatchRunning(run.id) ||
+      this.comfyCoordinator.hasPendingOrRunningForRun(run.id) ||
+      this.hasInFlightOperationForRun(run.id)
+
+    if (!isUserPaused && run.errorMessage) {
+      const uncertainMsgMatch = /estado incerto\s*\(([^)]+)\)/i.exec(run.errorMessage)
+      const isUncertainReconcileError =
+        Boolean(uncertainMsgMatch) || /aguardando reconcilia[cç][aã]o/i.test(run.errorMessage)
+      let shouldClearStaleError = false
+      if (isUncertainReconcileError) {
+        const ledgerEntries = aiStudioRepository.listCostLedgerByRun(run.id)
+        const referencedReqId = uncertainMsgMatch?.[1]?.trim() ?? null
+        const referencedStillUncertain = referencedReqId
+          ? ledgerEntries.some(
+              (c) => c.requestId === referencedReqId && c.status === 'uncertain_needs_reconciliation',
+            )
+          : false
+        const anyNonImageUncertain = ledgerEntries.some(
+          (c) =>
+            c.status === 'uncertain_needs_reconciliation' &&
+            c.toolName !== 'flow_generate_image',
+        )
+        if (!referencedStillUncertain || !anyNonImageUncertain) {
+          shouldClearStaleError = true
+        }
+      } else if (
+        run.productionState === 'generating' &&
+        isActivelyRunningNow &&
+        !/FLOW_INSUFFICIENT_CREDITS|FLOW_PLAN_BENEFIT_EXHAUSTED|BUDGET_LIMIT_REACHED/i.test(
+          run.errorMessage,
+        )
+      ) {
+        shouldClearStaleError = true
+      }
+
+      if (shouldClearStaleError) {
+        aiStudioRepository.updateRunStatus(run.id, {
+          status: run.productionState === 'failed' ? 'producing' : run.status,
+          productionState:
+            run.productionState === 'failed'
+              ? isActivelyRunningNow
+                ? 'generating'
+                : 'quality_review'
+              : run.productionState,
+          errorMessage: null,
+        })
+        run = aiStudioRepository.getRun(run.id) ?? { ...run, errorMessage: null }
+      }
+    }
+
     if (run.productionState !== 'generating') return run
     const looksLikeStaleExecution =
       opts?.aggressive === true ||
       Boolean(run.lastCheckpointStep && run.lastCheckpointStep.startsWith('executing_'))
     if (!looksLikeStaleExecution) return run
-    if (
-      this.hasActiveOrQueuedTaskForRun(run.id) ||
-      this.referenceBatchService.isBatchRunningInProcess(run.id) ||
-      this.sceneFrameBatchService.isBatchRunning(run.id) ||
-      this.hasInFlightOperationForRun(run.id)
-    ) {
+    if (isActivelyRunningNow) {
       return run
     }
 
@@ -1877,33 +2061,21 @@ export class AiStudioProductionOrchestrator {
     )
     if (hasActiveDbJob) return run
 
-    const costEntries = aiStudioRepository.listCostLedgerByRun(run.id)
-    const uncertainEntry = costEntries.find(
-      (c) =>
-        c.status === 'uncertain_needs_reconciliation' &&
-        c.toolName !== 'flow_generate_image',
-    )
-    const latestFailedJob = [...asyncJobs].reverse().find((j) => j.status === 'failed')
     const hasGraph = Boolean(aiStudioRepository.getVisualDependencyGraph(run.id, ownerUserId))
     const hasBible = Boolean(aiStudioRepository.getLatestVisualBible(run.id))
+    const hasScenes = aiStudioRepository.listStoryboardScenes(run.id, ownerUserId).length > 0
     const targetState: AiStudioProductionState =
-      hasGraph && hasBible && run.lastCheckpointStep === 'executing_reference_image'
-        ? 'reference_review'
-        : hasGraph && hasBible && !uncertainEntry
+      hasScenes
+        ? 'quality_review'
+        : hasGraph && hasBible
           ? 'reference_review'
-          : 'failed'
-
-    const diagnosticMessage = uncertainEntry
-      ? `Existe job em estado incerto (${uncertainEntry.requestId}) aguardando reconciliação antes de qualquer reenvio.`
-      : latestFailedJob?.errorMessage
-        ? `Última tentativa falhou: ${latestFailedJob.errorCode ? `[${latestFailedJob.errorCode}] ` : ''}${latestFailedJob.errorMessage}`
-        : 'Tentativa anterior interrompida antes de chegar ao provedor (nenhum job ativo na fila e 0 créditos consumidos). Estado reconciliado automaticamente — pronto para gerar novamente.'
+          : 'draft'
 
     aiStudioRepository.updateRunStatus(run.id, {
-      status: targetState === 'reference_review' ? 'producing' : 'recoverable_error',
+      status: 'producing',
       productionState: targetState,
       lastCheckpointStep: 'reconciled_idle_generating_state',
-      errorMessage: run.errorMessage || diagnosticMessage,
+      errorMessage: null,
     })
     this.emitRunUpdated(run.id, ownerUserId, targetState)
     return aiStudioRepository.getRun(run.id) ?? run
@@ -3545,6 +3717,12 @@ export class AiStudioProductionOrchestrator {
       }
     }
 
+    await this.executor
+      .getFlowSceneService()
+      .reconcilePendingLedgerEntriesWithRemoteJobs(run.id)
+      .catch(() => undefined)
+    this.autoReconcileResolvedUncertainEntries(run.id, ownerUserId)
+
     const latestRunForReconcile = aiStudioRepository.getRun(run.id) ?? freshRun
     this.reconcileStaleGeneratingRun(latestRunForReconcile, ownerUserId, { aggressive: true })
 
@@ -4420,6 +4598,16 @@ export class AiStudioProductionOrchestrator {
     // Gate do Agente de Controle de Qualidade Musical: impede avanço para Direção Criativa com dados incorretos
     if (hasVocalLyrics && !finalQualityReport.passed) {
       setMusicProgress('failed', finalQualityReport.summary, 100, {
+        completedStages: [
+          'analyzing_audio',
+          'detecting_vocal_activity',
+          'separating_vocals',
+          'transcribing_music',
+          'aligning_lyrics',
+          ...(pipelineResult.retryAttemptsExecuted > 0
+            ? (['repairing_inconsistent_segments'] as AiStudioMusicAnalysisStage[])
+            : []),
+        ],
         usedVocalSeparation: pipelineResult.vocalSeparationMode !== 'none',
         usedRetryRepair: pipelineResult.retryAttemptsExecuted > 0,
       })
@@ -7617,8 +7805,9 @@ export class AiStudioProductionOrchestrator {
         attempts,
         error: err instanceof Error ? err.message : String(err),
       })
-      if (attempts <= 6) {
-        setTimeout(() => this.scheduleAutonomousAdvance(runId, ownerUserId, `${trigger}_retry_${attempts}`), 5 * 60_000).unref?.()
+      if (attempts <= 24) {
+        const retryDelayMs = Math.min(5 * 60_000, 30_000 * Math.pow(2, Math.min(attempts - 1, 4)))
+        this.scheduleAutonomousAdvanceAt(runId, ownerUserId, `${trigger}_retry_${attempts}`, retryDelayMs)
       }
     })
   }
@@ -7648,6 +7837,11 @@ export class AiStudioProductionOrchestrator {
         return { action: 'paused' }
       }
       if (run.productionState === 'exported') return { action: 'already_exported' }
+      try {
+        this.autoReconcileResolvedUncertainEntries(run.id, ownerUserId)
+      } catch {
+        /* best-effort ledger auto-reconciliation */
+      }
 
       const project = projectRepository.get(run.projectId)
       const projectName = project?.name ?? run.projectId
@@ -7792,7 +7986,19 @@ export class AiStudioProductionOrchestrator {
           return { action: 'needs_attention', detail: `Limite de ${AUTONOMOUS_FRAME_RESUME_MAX_ROUNDS} retomadas automáticas atingido.` }
         }
         const stoppedAtMs = Date.parse(frameBatch.pausedAt ?? frameBatch.updatedAt) || Date.now()
-        const waitMs = this.autonomousFrameResumeCooldownMs - (Date.now() - stoppedAtMs)
+        const batchItems = Object.values(frameBatch.items ?? {})
+        const onlyImageFramesPending =
+          batchItems.length > 0 &&
+          batchItems.every(
+            (it) =>
+              it.category !== 'NARRATIVE_BROLL' ||
+              it.videoStatus === 'completed' ||
+              it.videoStatus === 'skipped_already_completed',
+          )
+        const effectiveCooldownMs = onlyImageFramesPending
+          ? Math.min(this.autonomousFrameResumeCooldownMs, 30_000)
+          : this.autonomousFrameResumeCooldownMs
+        const waitMs = effectiveCooldownMs - (Date.now() - stoppedAtMs)
         if (waitMs > 0) {
           this.scheduleAutonomousAdvanceAt(run.id, ownerUserId, 'frame_batch_resume_cooldown', waitMs)
           return { action: 'resume_scheduled', detail: `Nova rodada em ~${Math.ceil(waitMs / 60_000)} min.` }
@@ -8195,7 +8401,13 @@ export class AiStudioProductionOrchestrator {
     this.pausedRuns.delete(runId)
     this.flowGovernor.resumeRun(runId)
     this.comfyCoordinator.resumeRun(runId)
-    aiStudioRepository.updateRunStatus(runId, { productionState: 'generating', lastCheckpointStep: 'resumed_by_user' })
+    this.autoReconcileResolvedUncertainEntries(runId, ownerUserId)
+    aiStudioRepository.updateRunStatus(runId, {
+      status: 'producing',
+      productionState: 'generating',
+      lastCheckpointStep: 'resumed_by_user',
+      errorMessage: null,
+    })
     this.emitRunUpdated(runId, ownerUserId, 'generating')
     void this.progressiveEditorService
       .reconcileRunTimeline(runId, ownerUserId, { respectPause: false })
@@ -8596,6 +8808,19 @@ export class AiStudioProductionOrchestrator {
       if (opts.autoResumeInterruptedBatches === false) {
         continue
       }
+      try {
+        this.autoReconcileResolvedUncertainEntries(run.id, run.ownerUserId)
+        await this.executor
+          .getFlowSceneService()
+          .reconcilePendingLedgerEntriesWithRemoteJobs(run.id)
+          .catch(() => undefined)
+        const refreshedBootRun = aiStudioRepository.getRun(run.id)
+        if (refreshedBootRun) {
+          this.reconcileStaleGeneratingRun(refreshedBootRun, run.ownerUserId, { aggressive: false })
+        }
+      } catch {
+        /* best-effort boot reconciliation */
+      }
       const refBatch = this.referenceBatchService.getReconciledBatch(run.id, run.ownerUserId)
       if (
         refBatch &&
@@ -8610,6 +8835,14 @@ export class AiStudioProductionOrchestrator {
             runId: run.id,
             error: err instanceof Error ? err.message : String(err),
           })
+          if (process.env.VITEST !== 'true') {
+            const retryTimer = setTimeout(() => {
+              if (!this.pausedRuns.has(run.id) && !this.referenceBatchService.isBatchRunning(run.id)) {
+                void this.referenceBatchService.resumeBatch(run.id, run.ownerUserId).catch(() => undefined)
+              }
+            }, 30_000)
+            retryTimer.unref?.()
+          }
         }
       }
       const frameBatch = this.sceneFrameBatchService.getReconciledBatch(run.id, run.ownerUserId)
@@ -8626,6 +8859,14 @@ export class AiStudioProductionOrchestrator {
             runId: run.id,
             error: err instanceof Error ? err.message : String(err),
           })
+          if (process.env.VITEST !== 'true') {
+            const retryTimer = setTimeout(() => {
+              if (!this.pausedRuns.has(run.id) && !this.sceneFrameBatchService.isBatchRunning(run.id)) {
+                void this.sceneFrameBatchService.resumeBatch(run.id, run.ownerUserId).catch(() => undefined)
+              }
+            }, 30_000)
+            retryTimer.unref?.()
+          }
         }
       }
       // Modo Autônomo: retoma a condução contínua após interrupção/reinício sem duplicar etapas já concluídas
@@ -9204,7 +9445,13 @@ export class AiStudioProductionOrchestrator {
     for (const s of scenes) {
       const sceneId = String(s.attributes?.sceneId || `S${String(s.sceneNumber).padStart(2, '0')}`)
       const sceneAssetsForScene = assets
-        .filter((a) => a.sceneNumber === s.sceneNumber && a.sceneId === sceneId && fs.existsSync(a.localPath))
+        .filter(
+          (a) =>
+            a.sceneNumber === s.sceneNumber &&
+            (a.sceneId === sceneId ||
+              (a.assetRole === 'frame_image' && frameMatchesBoundSceneId(a, sceneId, s.attributes))) &&
+            fs.existsSync(a.localPath),
+        )
 
       const clipStartAbs = Math.max(winStart, s.editStartSec)
       const clipEndAbs = Math.min(winEnd, s.editEndSec)
@@ -9661,7 +9908,13 @@ export class AiStudioProductionOrchestrator {
 
     const getSceneMedia = (s: (typeof scenes)[number]) => {
       const sceneId = String(s.attributes?.sceneId || `S${String(s.sceneNumber).padStart(2, '0')}`)
-      const available = assets.filter((a) => a.sceneNumber === s.sceneNumber && a.sceneId === sceneId && fs.existsSync(a.localPath))
+      const available = assets.filter(
+        (a) =>
+          a.sceneNumber === s.sceneNumber &&
+          (a.sceneId === sceneId ||
+            (a.assetRole === 'frame_image' && frameMatchesBoundSceneId(a, sceneId, s.attributes))) &&
+          fs.existsSync(a.localPath),
+      )
       const isBroll = s.sceneKind === 'broll'
       const role = isBroll ? 'broll_video' : 'lipsync_video'
       const requiredEndSec = (isBroll ? 0 : s.syncOffsetSec) + Math.min(winEnd, s.editEndSec) - s.editStartSec

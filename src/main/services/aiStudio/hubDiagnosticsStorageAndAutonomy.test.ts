@@ -532,4 +532,68 @@ describe('Seções 8, 9, 10 & 14 — Central Global, Diagnóstico Automático, A
     expect(reopenedSnap.run.productionState).not.toBe('exported')
     expect(reopenedSnap.run.lastCheckpointStep).toBe('reopened_by_user')
   })
+
+  it('Auto-cura limpa erro obsoleto de job em estado incerto já concluído e reconcilia automaticamente jobs ComfyUI interrompidos na reinicialização', async () => {
+    const owner = 'user-self-heal'
+    const orchestrator = new AiStudioProductionOrchestrator({
+      executor: new AtlasToolsExecutor(),
+    })
+
+    const created = await orchestrator.createProductionRun({
+      ownerUserId: owner,
+      projectName: 'O Primeiro Choro do Rei',
+    })
+    const anchor = aiStudioRepository.ensureRunExecutionLedgerAnchor({
+      ownerUserId: owner,
+      projectId: created.run.projectId,
+      runId: created.run.id,
+    })
+
+    // 1. Job V01 já foi concluído (committed), mas run.errorMessage ainda carregava erro obsoleto de estado incerto
+    aiStudioRepository.reserveCostLedgerEntry({
+      ownerUserId: owner,
+      projectId: created.run.projectId,
+      runId: created.run.id,
+      approvalId: anchor.id,
+      requestId: 'ui-lipsync-batch-1796268102822-V01',
+      toolName: 'comfy_generate_lipsync',
+      sceneNumber: 2,
+      referenceId: 'V01',
+      isMock: false,
+      reservedCredits: 0,
+      reservedUsd: 0.1,
+      providerJobId: 'comfy-v01-done',
+      initialStatus: 'committed',
+    })
+    // 2. Job V02 interrompido no boot (ATLAS_RESTART_IN_FLIGHT_JOB) sem execução ativa
+    aiStudioRepository.reserveCostLedgerEntry({
+      ownerUserId: owner,
+      projectId: created.run.projectId,
+      runId: created.run.id,
+      approvalId: anchor.id,
+      requestId: 'ui-lipsync-batch-1796268102822-V02',
+      toolName: 'comfy_generate_lipsync',
+      sceneNumber: 6,
+      referenceId: 'V02',
+      isMock: false,
+      reservedCredits: 0,
+      reservedUsd: 0.1,
+      providerJobId: 'comfy-v02-interrupted',
+      errorCode: 'ATLAS_RESTART_IN_FLIGHT_JOB',
+      initialStatus: 'uncertain_needs_reconciliation',
+    })
+    aiStudioRepository.updateRunStatus(created.run.id, {
+      status: 'producing',
+      productionState: 'generating',
+      lastCheckpointStep: 'executing_lipsync_batch_ltx-2.3-hq-a',
+      errorMessage:
+        'Existe job em estado incerto (ui-lipsync-batch-1796268102822-V01) aguardando reconciliação antes de qualquer reenvio.',
+    })
+
+    const snap = orchestrator.getWorkspaceSnapshot(created.run.id, owner)
+    expect(snap.run.errorMessage).toBeNull()
+    const v02Entry = aiStudioRepository.getCostLedgerByRequestId('ui-lipsync-batch-1796268102822-V02')
+    expect(v02Entry?.status).toBe('released')
+    expect(v02Entry?.actualUsd).toBe(0)
+  })
 })

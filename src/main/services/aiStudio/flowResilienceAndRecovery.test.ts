@@ -427,4 +427,115 @@ describe('Resiliência FlowPilot / Google Flow — Seletores, Timeout Configurá
       .find((e) => e.requestId === 'req-lost-id-s2')
     expect(updatedLedger?.providerJobId).toBe('20261130-recovered-i01')
   })
+
+  it('7. Quando /health informa raias ativas e /models expira, reutiliza imediatamente a última validação verificada como FLOW_SESSION_BUSY sem queimar 3 retentativas', async () => {
+    let capsCalls = 0
+    let busyMode = false
+
+    const provider: FlowAccountProbeProvider = {
+      getHealth: async () => ({
+        ok: true,
+        version: '0.1.5',
+        atlasConcurrency: busyMode
+          ? { maxConcurrency: 3, activeLanes: 2, activeImageGenerations: 2, gatePatched: true }
+          : { maxConcurrency: 3, activeLanes: 0, activeImageGenerations: 0, gatePatched: true },
+      }),
+      capabilities: async () => {
+        capsCalls += 1
+        if (busyMode) {
+          throw new Error('Consulta de modelos do Google Flow (/models) excedeu o tempo limite (60s).')
+        }
+        return makeVerifiedCaps()
+      },
+    }
+
+    const service = new FlowAccountCapabilitiesService({
+      getInjectedProvider: () => provider,
+      persistCache: false,
+      preGenerationFreshTtlMs: 0,
+      maxTransientRetries: 2,
+      retryDelayMs: 25,
+    })
+
+    // 1. Primeira validação ao vivo com sucesso (popula lastVerifiedSnapshot)
+    const live = await service.getCapabilities({
+      trigger: 'startup',
+      forceRefresh: true,
+    })
+    expect(live.discoveredLive).toBe(true)
+    expect(capsCalls).toBe(1)
+
+    // 2. FlowPilot agora está ocupado com 2 raias ativas e /models expira -> reutiliza imediatamente na 1ª tentativa
+    busyMode = true
+    const reused = await service.getCapabilities({
+      trigger: 'pre_batch',
+      forceRefresh: true,
+      requireFreshLiveValidation: true,
+    })
+    expect(capsCalls).toBe(2) // apenas 1 tentativa, sem 3x60s retries!
+    expect(reused.connected).toBe(true)
+    expect(reused.authenticated).toBe(true)
+    expect(reused.imageModels.length).toBeGreaterThan(0)
+    expect(reused.validationDiagnostics?.attempts).toBe(1)
+    expect(reused.validationDiagnostics?.stages.some((s) => s.errorCode === 'FLOW_SESSION_BUSY')).toBe(true)
+  })
+
+  it('8. Reconciliação prévia libera automaticamente ledger uncertain_needs_reconciliation quando FlowPilot confirma falha definitiva ou cancelamento', async () => {
+    const project = projectRepository.create({
+      name: 'Teste Auto-Release Falha Definitiva',
+      description: 'Teste',
+      projectType: 'music',
+    })
+    const run = aiStudioRepository.createRun({
+      ownerUserId: 'user-rec-auto',
+      projectId: project.id,
+      trackId: null,
+      autonomyLevel: 'autonomous_bounded',
+      aspectRatio: '16:9',
+      imageModel: 'Nano Banana 2.1',
+      brollModel: 'Veo 3.1 - Lite [Lower Priority]',
+    })
+    const anchor = aiStudioRepository.ensureRunExecutionLedgerAnchor({
+      ownerUserId: 'user-rec-auto',
+      projectId: project.id,
+      runId: run.id,
+    })
+
+    aiStudioRepository.reserveCostLedgerEntry({
+      ownerUserId: 'user-rec-auto',
+      projectId: project.id,
+      runId: run.id,
+      approvalId: anchor.id,
+      requestId: 'req-failed-remote-v08',
+      toolName: 'flow_generate_image',
+      sceneNumber: 14,
+      referenceId: 'V08',
+      generatedImagesCount: 1,
+      providerQuotedCredits: 0,
+      isMock: false,
+      reservedCredits: 0,
+      reservedUsd: 0,
+      providerJobId: '20261203-failed-v08',
+      initialStatus: 'uncertain_needs_reconciliation',
+    })
+
+    const mockProvider = {
+      listJobs: async () => [
+        {
+          externalJobId: '20261203-failed-v08',
+          status: 'failed' as const,
+          errorCode: 'internal_error',
+          errorMessage: 'Internal error',
+          assets: [],
+        },
+      ],
+    }
+
+    const svc = new FlowSceneAndBrollService({ provider: mockProvider as never })
+    await svc.reconcilePendingLedgerEntriesWithRemoteJobs(run.id)
+
+    const updated = aiStudioRepository.getCostLedgerByRequestId('req-failed-remote-v08')
+    expect(updated?.status).toBe('released')
+    expect(updated?.actualCredits).toBe(0)
+  })
 })

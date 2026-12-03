@@ -2232,4 +2232,62 @@ describe('studioDomain — traduções, progresso e filtros do Clipe com IA', ()
     expect(level2FinalizedHtml).not.toContain('data-testid="btn-finalize-run-run-jessica-1"')
     expect(level2FinalizedHtml).not.toContain('O Muro Caiu')
   })
+
+  it('classifica job ComfyUI Lipsync com targetRefId de cena (ex.: V05) como performance vocal e não como referência visual', () => {
+    const baseSnap = makeSnapshot({
+      run: {
+        ...makeSnapshot().run,
+        productionState: 'generating',
+      },
+      storyboardScenes: [
+        {
+          id: 'sc-v05',
+          runId: 'run-1',
+          projectId: 'proj-1',
+          ownerUserId: 'user-1',
+          sceneNumber: 10,
+          sceneKind: 'vocal_lipsync',
+          intervalClass: 'lead_vocal',
+          requiresLipSync: true,
+          editStartSec: 30,
+          editEndSec: 38,
+          genStartSec: 30,
+          genEndSec: 38,
+          syncOffsetSec: 0,
+          flowPrompt: 'cantor cantando',
+          ltxPrompt: 'performance vocal',
+          veoPrompt: '',
+          attributes: { sceneId: 'V05' },
+          createdAt: '2026-12-03T10:00:00.000Z',
+          updatedAt: '2026-12-03T10:00:00.000Z',
+        },
+      ] as never,
+      asyncJobs: [
+        {
+          jobId: 'ajob-lipsync-v05',
+          requestId: 'ui-lipsync-batch-v05',
+          ownerUserId: 'user-1',
+          projectId: 'proj-1',
+          runId: 'run-1',
+          toolName: 'comfy_generate_lipsync',
+          targetRefId: 'V05',
+          sceneNumber: 10,
+          providerJobId: 'prompt-v05',
+          status: 'awaiting_provider',
+          progressPercent: 80,
+          stageLabel: 'Renderizando Lipsync V05 no ComfyUI',
+          lastCheckpoint: 'submitting',
+          errorCode: null,
+          errorMessage: null,
+          createdAt: '2026-12-03T12:00:00.000Z',
+          updatedAt: '2026-12-03T12:01:00.000Z',
+        },
+      ],
+    })
+
+    const live = translateLiveActivity(baseSnap)
+    expect(live.headline).toContain('performance vocal da cena V05')
+    expect(live.headline).not.toContain('referência visual')
+    expect(live.targetModule).toBe('production')
+  })
 })

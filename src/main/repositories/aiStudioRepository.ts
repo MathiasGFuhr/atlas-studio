@@ -2477,6 +2477,76 @@ export const aiStudioRepository = {
     }
   },
 
+  rebindReclassifiedSceneFrameAssets(input: {
+    runId: string
+    ownerUserId?: string
+    sceneNumber: number
+    previousSceneId: string
+    newSceneId: string
+  }): number {
+    const runId = input.runId.trim()
+    const owner = input.ownerUserId?.trim() || 'local_default'
+    const previousSceneId = input.previousSceneId.trim()
+    const newSceneId = input.newSceneId.trim()
+    if (!runId || !previousSceneId || !newSceneId || previousSceneId === newSceneId) return 0
+    const db = getDb()
+    const assetCountRow = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM ai_studio_scene_assets
+          WHERE run_id = ?
+            AND COALESCE(owner_user_id, 'local_default') = ?
+            AND scene_number = ?
+            AND asset_role = 'frame_image'
+            AND scene_id = ?`,
+      )
+      .get(runId, owner, input.sceneNumber, previousSceneId) as { cnt?: number } | undefined
+    let auditsToUpdate = 0
+    try {
+      const auditCountRow = db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM ai_studio_generation_reference_audits
+            WHERE run_id = ?
+              AND COALESCE(owner_user_id, 'local_default') = ?
+              AND target_kind = 'scene_frame'
+              AND target_ref_or_scene_id = ?`,
+        )
+        .get(runId, owner, previousSceneId) as { cnt?: number } | undefined
+      auditsToUpdate = Number(auditCountRow?.cnt ?? 0)
+    } catch {
+      auditsToUpdate = 0
+    }
+    const assetsToUpdate = Number(assetCountRow?.cnt ?? 0)
+    if (assetsToUpdate === 0 && auditsToUpdate === 0) return 0
+    const now = new Date().toISOString()
+    if (assetsToUpdate > 0) {
+      db.prepare(
+        `UPDATE ai_studio_scene_assets
+            SET scene_id = ?, updated_at = ?
+          WHERE run_id = ?
+            AND COALESCE(owner_user_id, 'local_default') = ?
+            AND scene_number = ?
+            AND asset_role = 'frame_image'
+            AND scene_id = ?`,
+      ).run(newSceneId, now, runId, owner, input.sceneNumber, previousSceneId)
+    }
+    if (auditsToUpdate > 0) {
+      try {
+        db.prepare(
+          `UPDATE ai_studio_generation_reference_audits
+              SET target_ref_or_scene_id = ?
+            WHERE run_id = ?
+              AND COALESCE(owner_user_id, 'local_default') = ?
+              AND target_kind = 'scene_frame'
+              AND target_ref_or_scene_id = ?`,
+        ).run(newSceneId, runId, owner, previousSceneId)
+      } catch {
+        /* tabela opcional em bancos de teste mínimos */
+      }
+    }
+    db.persist()
+    return assetsToUpdate
+  },
+
   updateStoryboardSceneClassification(input: {
     id: string
     sceneKind: 'vocal_lipsync' | 'broll'
@@ -2491,6 +2561,12 @@ export const aiStudioRepository = {
   }): void {
     const db = getDb()
     const now = new Date().toISOString()
+    const existing = db
+      .prepare('SELECT run_id, owner_user_id, scene_number, payload_json FROM ai_studio_scenes WHERE id = ?')
+      .get(input.id) as
+      | { run_id?: string; owner_user_id?: string; scene_number?: number; payload_json?: string }
+      | undefined
+    const existingAttrs = parseJson<Record<string, unknown>>(String(existing?.payload_json ?? '{}'), {})
     db.prepare(
       `UPDATE ai_studio_scenes
          SET scene_kind = ?,
@@ -2517,6 +2593,40 @@ export const aiStudioRepository = {
       now,
       input.id,
     )
+    const previousSceneId = String(
+      input.attributes?.previousMisclassifiedSceneId ?? existingAttrs.sceneId ?? '',
+    ).trim()
+    const newSceneId = String(input.attributes?.sceneId ?? '').trim()
+    if (
+      existing?.run_id &&
+      typeof existing.scene_number === 'number' &&
+      previousSceneId &&
+      newSceneId &&
+      previousSceneId !== newSceneId
+    ) {
+      const owner = String(existing.owner_user_id ?? 'local_default').trim() || 'local_default'
+      db.prepare(
+        `UPDATE ai_studio_scene_assets
+            SET scene_id = ?, updated_at = ?
+          WHERE run_id = ?
+            AND COALESCE(owner_user_id, 'local_default') = ?
+            AND scene_number = ?
+            AND asset_role = 'frame_image'
+            AND scene_id = ?`,
+      ).run(newSceneId, now, existing.run_id, owner, existing.scene_number, previousSceneId)
+      try {
+        db.prepare(
+          `UPDATE ai_studio_generation_reference_audits
+              SET target_ref_or_scene_id = ?
+            WHERE run_id = ?
+              AND COALESCE(owner_user_id, 'local_default') = ?
+              AND target_kind = 'scene_frame'
+              AND target_ref_or_scene_id = ?`,
+        ).run(newSceneId, existing.run_id, owner, previousSceneId)
+      } catch {
+        /* tabela opcional em bancos de teste mínimos */
+      }
+    }
     db.persist()
   },
 

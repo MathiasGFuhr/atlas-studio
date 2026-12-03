@@ -453,10 +453,16 @@ if (__atlasMax > 1) {
     RealFlowDriver.prototype.listModels = async function () {
         if (!__atlasLaneOpen(this)) return __atlasOrigListModels.call(this);
         if (this.models && Date.now() - this.models.at < MODEL_CACHE_MS) return this.models.list;
-        const lane = [...this.__atlasLanes.values()]
-            .filter((l) => l.page && !l.page.isClosed())
+        const openLanes = [...this.__atlasLanes.values()]
+            .filter((l) => l.page && !l.page.isClosed());
+        const idleLane = openLanes
+            .filter((l) => l.active === 0)
             .sort((a, b) => b.lastUsedAt - a.lastUsedAt)[0];
-        return __atlasInLane(this, lane.key, async () => {
+        if (!idleLane) {
+            if (this.models) return this.models.list;
+            throw this.busy();
+        }
+        return __atlasInLane(this, idleLane.key, async () => {
             const page = await this.session.page();
             const list = await discoverModels(page);
             this.models = { at: Date.now(), list };

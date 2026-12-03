@@ -146,10 +146,23 @@ async function readSourceSampleRate(masterPath: string): Promise<number> {
   return Number(parsed[1])
 }
 
+export function frameMatchesBoundSceneId(
+  frame: Pick<AiStudioSceneAssetRecord, 'sceneId'>,
+  sceneId: string,
+  sceneAttributes?: Record<string, unknown> | null,
+): boolean {
+  if (frame.sceneId === sceneId) return true
+  const previousId =
+    typeof sceneAttributes?.previousMisclassifiedSceneId === 'string'
+      ? sceneAttributes.previousMisclassifiedSceneId.trim()
+      : ''
+  return previousId.length > 0 && frame.sceneId === previousId
+}
+
 export async function bindLtxSceneInputs(input: {
   run: AiStudioRun
   rootDir: string
-  scene: Window & { sceneNumber: number }
+  scene: Window & { sceneNumber: number; attributes?: Record<string, unknown> }
   sceneId: string
   frame: AiStudioSceneAssetRecord
 }): Promise<LtxSceneInputBinding> {
@@ -159,7 +172,7 @@ export async function bindLtxSceneInputs(input: {
     throw new Error('LTX_MASTER_NOT_BOUND: a faixa vinculada ao run ou seu master não foi encontrada.')
   }
   if (frame.runId !== run.id || frame.projectId !== run.projectId || frame.sceneNumber !== scene.sceneNumber ||
-      frame.assetRole !== 'frame_image' || frame.sceneId !== input.sceneId) {
+      frame.assetRole !== 'frame_image' || !frameMatchesBoundSceneId(frame, input.sceneId, scene.attributes)) {
     throw new Error('LTX_FRAME_NOT_BOUND: o frame não pertence a essa versão da cena.')
   }
   validateLtxSceneWindow(scene)

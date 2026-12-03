@@ -711,7 +711,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
       unmatchedRules?: string[]
       healthy?: boolean
     } | null
-    atlasConcurrency?: { maxConcurrency?: number; activeLanes?: number; gatePatched?: boolean } | null
+    atlasConcurrency?: { maxConcurrency?: number; activeLanes?: number; activeImageGenerations?: number; gatePatched?: boolean } | null
   }> {
     const base = this.getValidatedBaseUrl()
     const controller = new AbortController()
@@ -742,7 +742,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
             unmatchedRules?: string[]
             healthy?: boolean
           } | null
-          atlasConcurrency?: { maxConcurrency?: number; activeLanes?: number; gatePatched?: boolean } | null
+          atlasConcurrency?: { maxConcurrency?: number; activeLanes?: number; activeImageGenerations?: number; gatePatched?: boolean } | null
         })
         : null
       return {
@@ -1085,7 +1085,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
       let health: {
         ok: boolean
         version: string | null
-        atlasConcurrency?: { maxConcurrency?: number; activeLanes?: number; gatePatched?: boolean } | null
+        atlasConcurrency?: { maxConcurrency?: number; activeLanes?: number; activeImageGenerations?: number; gatePatched?: boolean } | null
       }
       if (knownHealth && knownHealth.ok) {
         health = knownHealth

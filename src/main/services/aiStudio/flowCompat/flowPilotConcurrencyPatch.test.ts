@@ -421,4 +421,51 @@ console.log(JSON.stringify({
     expect(r.stats.directImageDownloads).toBe(1)
     expect(r.stats.viewerFallbackDownloads).toBe(1)
   })
+
+  it('listModels não trava atrás de raia ocupada: responde job_running imediatamente sem cache e retorna cache quando disponível', () => {
+    const root = patchedFlowPilotCopy()
+    const r = runNode(
+      root,
+      String.raw`
+const { RealFlowDriver } = await import("./dist/flow/real-driver.js");
+let seq = 0;
+const mkPage = (url) => ({ id: ++seq, _url: url, _closed: false, url() { return this._url; }, isClosed() { return this._closed; }, close: async function () { this._closed = true; }, on() {}, setDefaultTimeout() {}, goto: async function (u) { this._url = u; } });
+const control = mkPage("https://labs.google/fx/tools/flow");
+const pages = [control];
+const context = { pages: () => pages, newPage: async () => { const p = mkPage("about:blank"); pages.push(p); return p; } };
+const browser = { contexts: () => [context] };
+const session = { attach: async () => browser, page: async () => control, status: async () => ({}) };
+const d = new RealFlowDriver(session);
+let releaseSlowJob;
+const slowJobDone = new Promise((res) => { releaseSlowJob = res; });
+d.runJob = async () => {
+  await d.session.page();
+  await slowJobDone;
+  return { results: [], credits: 0 };
+};
+const runningPromise = d.run({ id: "slow-1", request: { type: "image", prompt: "slow", project: "P1" } });
+await new Promise((res) => setTimeout(res, 30));
+
+const t0 = Date.now();
+let busyCode = null;
+try { await d.listModels(); } catch (e) { busyCode = e.code || e.message; }
+const busyMs = Date.now() - t0;
+
+// Com cache antigo (> 1h) enquanto todas as raias estão ocupadas, devolve a lista imediatamente sem bloquear.
+d.models = { at: Date.now() - 2 * 60 * 60_000, list: [{ name: "Nano Banana Pro" }] };
+const t1 = Date.now();
+const staleWhileBusy = await d.listModels();
+const cachedMs = Date.now() - t1;
+
+releaseSlowJob();
+await runningPromise;
+console.log(JSON.stringify({ busyCode, busyMs, staleName: staleWhileBusy[0]?.name ?? null, cachedMs }));
+`,
+      { ATLAS_FLOWPILOT_MAX_CONCURRENCY: '3' },
+    ) as { busyCode: string; busyMs: number; staleName: string | null; cachedMs: number }
+    expect(r.busyCode).toBe('job_running')
+    expect(r.busyMs).toBeLessThan(500)
+    expect(r.staleName).toBe('Nano Banana Pro')
+    expect(r.cachedMs).toBeLessThan(500)
+  })
 })
