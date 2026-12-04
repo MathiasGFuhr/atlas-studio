@@ -8,6 +8,12 @@ export interface CodexServiceOptions {
   runtimeManager?: import('./CodexRuntimeManager').CodexRuntimeManager
 }
 
+export interface CodexMcpServerConfig {
+  command: string
+  args?: string[]
+  env?: Record<string, string>
+}
+
 export interface ICodexService {
   connect(): Promise<CodexStatus>
   disconnect(): Promise<void>
@@ -17,7 +23,11 @@ export interface ICodexService {
     prompt: string,
     signal?: AbortSignal,
     extraReadableDirs?: string[],
-    run?: { model?: string | null; effort?: string | null },
+    run?: {
+      model?: string | null
+      effort?: string | null
+      mcpServers?: Record<string, CodexMcpServerConfig>
+    },
   ): Promise<string>
   cancel(): Promise<void>
   getStatus(): CodexStatus

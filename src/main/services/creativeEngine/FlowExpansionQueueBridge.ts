@@ -66,7 +66,7 @@ export interface FlowExpansionBindingResolution {
 }
 
 export interface FlowExpansionProviderAdapter {
-  getCapabilities: () => Promise<FlowProviderCapabilities | null>
+  getCapabilities: (opts?: { forceRefresh?: boolean }) => Promise<FlowProviderCapabilities | null>
   listFlowProjects: () => Promise<Array<{ id: string; title: string; url?: string | null }>>
   inspectRemoteFlowProject: (flowProjectId: string) => Promise<FlowProjectMediaInspection | null>
   getRemoteJob: (remoteJobId: string) => Promise<FlowProviderJobResult | null>
@@ -175,8 +175,12 @@ export function createDefaultFlowExpansionProviderAdapter(
   }
 
   return {
-    async getCapabilities() {
-      return flowService.getProviderCapabilitiesSnapshot({ forceRefresh: false, probeMode: 'quick' })
+    async getCapabilities(opts) {
+      const force = Boolean(opts?.forceRefresh)
+      return flowService.getProviderCapabilitiesSnapshot({
+        forceRefresh: force,
+        probeMode: force ? 'full' : 'quick',
+      })
     },
 
     async listFlowProjects() {
@@ -270,17 +274,24 @@ export function createDefaultFlowExpansionProviderAdapter(
       const submitted = await flowService.submitBrollVideoAsync(genInput)
       if (!submitted.ok) {
         const code = submitted.envelope.error?.code ?? 'FLOW_VIDEO_SUBMIT_FAILED'
+        const isTransientStartOrBusy =
+          code === 'FLOWPILOT_START_FAILED' ||
+          code === 'FLOW_SESSION_BUSY' ||
+          code === 'FLOW_RATE_LIMITED' ||
+          code === 'SUBMIT_VIDEO_TRANSPORT_ERROR'
         return {
           ok: false,
           errorCode: code,
           errorMessage: submitted.envelope.error?.message ?? 'Falha ao enviar vídeo de expansão ao Flow.',
-          retryable: submitted.envelope.status === 'retryable_error',
+          retryable: submitted.envelope.status === 'retryable_error' || isTransientStartOrBusy,
           errorCategory:
             code === 'FLOW_RATE_LIMITED'
               ? 'rate_limit'
               : code === 'FLOW_SESSION_BUSY'
                 ? 'session_busy'
-                : undefined,
+                : code === 'FLOWPILOT_START_FAILED'
+                  ? 'connection_failure'
+                  : undefined,
           submittedToFlow: code === 'SUBMIT_VIDEO_TRANSPORT_ERROR',
         }
       }
@@ -589,7 +600,7 @@ export class FlowExpansionQueueBridge {
     errorCode: string | null
     reason: string
   }> {
-    const caps = await this.providerAdapter.getCapabilities()
+    let caps = await this.providerAdapter.getCapabilities({ forceRefresh: false })
     if (!caps) {
       // Quando não há capabilities sondadas ainda (ex.: sessão offline antes do preflight do FlowService),
       // respeita estritamente a estratégia escolhida sem jamais promover fallback pago silencioso.
@@ -605,20 +616,68 @@ export class FlowExpansionQueueBridge {
       }
     }
 
-    const directModels =
-      caps.directVideo.discoveredModels && caps.directVideo.discoveredModels.length > 0
-        ? caps.directVideo.discoveredModels
-        : caps.directVideo.models
-    const i2vModels =
-      caps.imageToVideo.discoveredModels && caps.imageToVideo.discoveredModels.length > 0
-        ? caps.imageToVideo.discoveredModels
-        : caps.imageToVideo.models
+    const normalizeModelKey = (raw: string) =>
+      raw
+        .trim()
+        .toLowerCase()
+        .replace(/\s+/g, ' ')
 
-    const matchModel = (list: typeof directModels) =>
-      list.find((m) => m.id.trim().toLowerCase() === input.selectedModel.trim().toLowerCase()) ?? null
+    type FlowModelEntry = FlowProviderCapabilities['directVideo']['models'][number]
+    const mergeModalityModels = (
+      discovered: FlowModelEntry[] | undefined,
+      catalog: FlowModelEntry[] | undefined,
+    ): FlowModelEntry[] => {
+      const map = new Map<string, FlowModelEntry>()
+      for (const m of discovered ?? []) {
+        const key = normalizeModelKey(m.id)
+        if (key && !map.has(key)) map.set(key, m)
+      }
+      for (const m of catalog ?? []) {
+        const key = normalizeModelKey(m.id)
+        if (key && !map.has(key)) map.set(key, m)
+      }
+      return Array.from(map.values())
+    }
 
-    const directMatch = matchModel(directModels)
-    const i2vMatch = matchModel(i2vModels)
+    const matchModel = (list: FlowModelEntry[]): FlowModelEntry | null => {
+      const wanted = normalizeModelKey(input.selectedModel)
+      return (
+        list.find((m) => normalizeModelKey(m.id) === wanted) ??
+        list.find((m) => m.label && normalizeModelKey(m.label) === wanted) ??
+        null
+      )
+    }
+
+    let directModels = mergeModalityModels(caps.directVideo.discoveredModels, caps.directVideo.models)
+    let i2vModels = mergeModalityModels(caps.imageToVideo.discoveredModels, caps.imageToVideo.models)
+    let directMatch = matchModel(directModels)
+    let i2vMatch = matchModel(i2vModels)
+
+    // Se sonda rápida (`forceRefresh: false`) veio parcial ou em cache desatualizado, revalida uma vez com `forceRefresh: true`
+    if (!directMatch && !i2vMatch) {
+      const refreshed = await this.providerAdapter.getCapabilities({ forceRefresh: true }).catch(() => null)
+      if (refreshed) {
+        caps = refreshed
+        directModels = mergeModalityModels(caps.directVideo.discoveredModels, caps.directVideo.models)
+        i2vModels = mergeModalityModels(caps.imageToVideo.discoveredModels, caps.imageToVideo.models)
+        directMatch = matchModel(directModels)
+        i2vMatch = matchModel(i2vModels)
+      }
+    }
+
+    // Se o FlowPilot está ocupado em outro job e não conseguiu listar nenhum modelo, delega ao preflight retryable em vez de bloquear permanentemente!
+    if (!directMatch && !i2vMatch && caps.busyWithRunningJob && directModels.length === 0 && i2vModels.length === 0) {
+      return {
+        allowed: true,
+        resolvedModel: input.selectedModel,
+        resolvedStrategy: input.generationStrategy,
+        resolvedModality: input.generationStrategy === 'text_to_video' ? 'text_to_video' : 'image_to_video',
+        supportedDurationSec: input.requestedDurationSec,
+        quotedCredits: null,
+        errorCode: null,
+        reason: 'FlowPilot ocupado durante sonda de capacidades; modelo será confirmado no preflight sem fallback pago silencioso.',
+      }
+    }
 
     if (!directMatch && !i2vMatch) {
       return {

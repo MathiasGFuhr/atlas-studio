@@ -71,8 +71,10 @@ import {
 } from '../../../shared/aiStudio/visualDependencyEngine'
 import { evaluateSceneFrameLtx25Eligibility } from '../../../shared/aiStudio/sceneFrameQcGate'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
+import { editorRepository } from '../../repositories/editorRepository'
 import { flowImagesRegistry } from '../../repositories/flowImagesRegistry'
 import { projectRepository } from '../../repositories/projectRepository'
+import { getUserDataPath } from '../../paths'
 import { acquireFlowSessionLease } from '../flow/flowSessionArbitrator'
 import {
   FLOWPILOT_IDLE_DEFAULT_MAX_WAIT_MS,
@@ -1680,7 +1682,7 @@ export class FlowSceneAndBrollService {
     isolatedWorkspaceVerified?: boolean
     requireArtistRegistryProfile?: boolean
   }): SceneFrameDispatchPlanResult {
-    const project = projectRepository.get(input.projectId)
+    const project = this.resolveFlowTargetProject(input.projectId)
     if (!project) {
       return {
         allowed: false,
@@ -2138,13 +2140,15 @@ export class FlowSceneAndBrollService {
     | { ok: true; context: SubmittedSceneFrameJobContext }
     | { ok: false; envelope: ToolResultEnvelope }
   > {
-    const ledgerAnchor =
-      input.approval ??
-      aiStudioRepository.ensureRunExecutionLedgerAnchor({
-        ownerUserId: input.ownerUserId,
-        projectId: input.projectId,
-        runId: input.runId,
-      })
+    const hasPersistedRun = Boolean(input.approval || aiStudioRepository.getRun(input.runId))
+    const ledgerAnchor = hasPersistedRun
+      ? input.approval ??
+        aiStudioRepository.ensureRunExecutionLedgerAnchor({
+          ownerUserId: input.ownerUserId,
+          projectId: input.projectId,
+          runId: input.runId,
+        })
+      : null
 
     const plan = this.prepareSceneFrameDispatchPlan({
       ownerUserId: input.ownerUserId,
@@ -2159,9 +2163,9 @@ export class FlowSceneAndBrollService {
       instruments: input.instruments,
       includeCharacterSheet: input.includeCharacterSheet,
       allowPilotQcDelegation: Boolean(
-        input.allowPilotQcDelegation && ledgerAnchor.allowPilotQcDelegation,
+        input.allowPilotQcDelegation && ledgerAnchor?.allowPilotQcDelegation,
       ),
-      approvalId: ledgerAnchor.id,
+      approvalId: ledgerAnchor?.id ?? `standalone_editor_${input.runId}`,
       isolatedWorkspaceVerified: input.isolatedWorkspaceVerified,
       requireArtistRegistryProfile: input.requireArtistRegistryProfile,
     })
@@ -2865,49 +2869,51 @@ export class FlowSceneAndBrollService {
       const desiredFlowProjectTitle =
         graphRecord.flowProjectTitle?.trim() || `Atlas AI Studio — ${project.name}`
 
-      await withSerializedDbMutation(
-        () => {
-          aiStudioRepository.reserveCostLedgerEntry({
-            ownerUserId: input.ownerUserId,
-            projectId: input.projectId,
-            runId: input.runId,
-            approvalId: ledgerAnchor.id,
-            requestId: input.requestId,
-            toolName: 'flow_generate_image',
-            sceneNumber: input.sceneNumber,
-            referenceId: input.sceneId,
-            generatedImagesCount: 1,
-            providerQuotedCredits: quotedCredits ?? 0,
-            isMock: false,
-            reservedCredits: quotedCredits ?? 0,
-            reservedUsd: 0,
-            initialStatus: 'reserved',
-            metadata: {
-              sceneId: input.sceneId,
-              sceneCategory: resolvedSceneCategory,
-              model: matchedModel.id,
-              quotedCreditsKnown: quotedCredits != null,
-              flowBalanceBefore: creditsBefore,
-              flowProjectId: boundFlowProjectId ?? null,
-              flowProjectUrl: buildFlowProjectUrl(boundFlowProjectId ?? null),
-              accountId: observedAccountId,
-              compatRevision: compatRes.revision,
-              ingredientCount: flowRefs.length,
-              ingredientAliases: sentReferencesAudit.map((s) => s.alias ?? s.refId),
-              ingredientUploadCacheKeys: sourceOrigins.map((o) => ({
-                refId: o.refId,
-                version: o.version,
-                sha256: o.originalSha256,
+      if (ledgerAnchor) {
+        await withSerializedDbMutation(
+          () => {
+            aiStudioRepository.reserveCostLedgerEntry({
+              ownerUserId: input.ownerUserId,
+              projectId: input.projectId,
+              runId: input.runId,
+              approvalId: ledgerAnchor.id,
+              requestId: input.requestId,
+              toolName: 'flow_generate_image',
+              sceneNumber: input.sceneNumber,
+              referenceId: input.sceneId,
+              generatedImagesCount: 1,
+              providerQuotedCredits: quotedCredits ?? 0,
+              isMock: false,
+              reservedCredits: quotedCredits ?? 0,
+              reservedUsd: 0,
+              initialStatus: 'reserved',
+              metadata: {
+                sceneId: input.sceneId,
+                sceneCategory: resolvedSceneCategory,
+                model: matchedModel.id,
+                quotedCreditsKnown: quotedCredits != null,
+                flowBalanceBefore: creditsBefore,
                 flowProjectId: boundFlowProjectId ?? null,
+                flowProjectUrl: buildFlowProjectUrl(boundFlowProjectId ?? null),
                 accountId: observedAccountId,
-                uploadCacheKey: o.uploadCacheKey,
-              })),
-              sentReferencesAudit,
-            },
-          })
-        },
-        { flush: 'immediate' },
-      )
+                compatRevision: compatRes.revision,
+                ingredientCount: flowRefs.length,
+                ingredientAliases: sentReferencesAudit.map((s) => s.alias ?? s.refId),
+                ingredientUploadCacheKeys: sourceOrigins.map((o) => ({
+                  refId: o.refId,
+                  version: o.version,
+                  sha256: o.originalSha256,
+                  flowProjectId: boundFlowProjectId ?? null,
+                  accountId: observedAccountId,
+                  uploadCacheKey: o.uploadCacheKey,
+                })),
+                sentReferencesAudit,
+              },
+            })
+          },
+          { flush: 'immediate' },
+        )
+      }
 
       await jobManager.recordCheckpoint({
         jobId: asyncJob.jobId,
@@ -3874,7 +3880,7 @@ export class FlowSceneAndBrollService {
     jobId?: string | null
   }): Promise<{ asset: AiStudioSceneAssetRecord; actualCredits: number; remoteMediaId: string | null }> {
     const provider = this.getProvider()
-    const project = projectRepository.get(input.projectId)
+    const project = this.resolveFlowTargetProject(input.projectId)
     const projectRootDir = project?.projectFolderPath
       ? path.resolve(project.projectFolderPath)
       : path.join(process.cwd(), 'workspace', 'projects', input.projectId)
@@ -4132,7 +4138,7 @@ export class FlowSceneAndBrollService {
     })
     const evaluator =
       input.sceneFrameQcOverride !== undefined ? input.sceneFrameQcOverride : this.getSceneFrameQc()
-    const project = projectRepository.get(input.projectId)
+    const project = this.resolveFlowTargetProject(input.projectId)
     const projectRootDir = project?.projectFolderPath
       ? path.resolve(project.projectFolderPath)
       : path.join(process.cwd(), 'workspace', 'projects', input.projectId)
@@ -4317,13 +4323,65 @@ export class FlowSceneAndBrollService {
    * adquire lease curto apenas para preflight + submissão, libera o lease imediatamente após receber
    * `providerJobId` e retorna contexto + timeout adequado (30 min para Veo Lower Priority / 15 min padrão).
    */
+  /**
+   * Resolve o projeto musical (`projects`) OU um projeto do Editor nativo (`editor_projects`),
+   * eliminando `PROJECT_NOT_FOUND` em projetos independentes ou quando o Editor envia seu `editorProjectId`.
+   */
+  private resolveFlowTargetProject(
+    projectId: string,
+  ): ReturnType<typeof projectRepository.get> {
+    const cleanId = String(projectId ?? '').trim()
+    if (!cleanId) return null
+
+    try {
+      const musicProject = projectRepository.get(cleanId)
+      if (musicProject) return musicProject
+    } catch {
+      /* fallback para editorRepository */
+    }
+
+    try {
+      if (typeof editorRepository.getProject === 'function') {
+        const editorProj = editorRepository.getProject(cleanId)
+        if (editorProj) {
+          if (editorProj.musicProjectId) {
+            const linked = projectRepository.get(editorProj.musicProjectId)
+            if (linked) return linked
+          }
+          let fallbackDir: string | null = null
+          try {
+            fallbackDir = path.join(getUserDataPath(), 'editor', editorProj.id, 'flow-expansion')
+          } catch {
+            fallbackDir = path.join(process.cwd(), 'workspace', 'editor-flow', editorProj.id)
+          }
+          const nowIso = new Date().toISOString()
+          return {
+            id: editorProj.id,
+            name: editorProj.musicName || editorProj.name,
+            description: 'Projeto do Editor Atlas Studio',
+            channelId: editorProj.channelId ?? null,
+            songLyrics: '',
+            projectType: 'music',
+            projectFolderPath: fallbackDir,
+            createdAt: editorProj.createdAt ?? nowIso,
+            updatedAt: editorProj.updatedAt ?? nowIso,
+          } as NonNullable<ReturnType<typeof projectRepository.get>>
+        }
+      }
+    } catch {
+      /* ignora quando editorRepository não está inicializado em testes isolados */
+    }
+
+    return null
+  }
+
   async submitBrollVideoAsync(
     input: GenerateBrollVideoInput,
   ): Promise<
     | { ok: true; context: SubmittedBrollVideoJobContext }
     | { ok: false; envelope: ToolResultEnvelope }
   > {
-    const project = projectRepository.get(input.projectId)
+    const project = this.resolveFlowTargetProject(input.projectId)
     if (!project) {
       return {
         ok: false,
@@ -4637,14 +4695,25 @@ export class FlowSceneAndBrollService {
               }
             }
 
-            const availableVideoModels =
-              caps.imageToVideo.discoveredModels && caps.imageToVideo.discoveredModels.length > 0
-                ? caps.imageToVideo.discoveredModels
-                : caps.directVideo.discoveredModels && caps.directVideo.discoveredModels.length > 0
-                  ? caps.directVideo.discoveredModels
-                  : caps.imageToVideo.models.length > 0
-                    ? caps.imageToVideo.models
-                    : caps.directVideo.models
+            const mergeFlowModels = (
+              ...lists: Array<typeof caps.imageToVideo.models | undefined>
+            ) => {
+              const merged = new Map<string, (typeof caps.imageToVideo.models)[number]>()
+              for (const list of lists) {
+                for (const m of list ?? []) {
+                  const key = m.id.trim().toLowerCase()
+                  if (!key) continue
+                  if (!merged.has(key)) merged.set(key, m)
+                }
+              }
+              return Array.from(merged.values())
+            }
+            const availableVideoModels = mergeFlowModels(
+              caps.imageToVideo.discoveredModels,
+              caps.directVideo.discoveredModels,
+              caps.imageToVideo.models,
+              caps.directVideo.models,
+            )
 
             const strictVideoModel = resolveStrictVideoModelForAccount(
               requestedModel,
@@ -4783,13 +4852,15 @@ export class FlowSceneAndBrollService {
       // A escolha do modelo e da resolução pelo usuário autoriza a execução no Google Flow.
       // O saldo global compartilhado é informativo e nunca bloqueia localmente antes do Google validar.
 
-      const ledgerAnchor =
-        input.approval ??
-        aiStudioRepository.ensureRunExecutionLedgerAnchor({
-          ownerUserId: input.ownerUserId,
-          projectId: input.projectId,
-          runId: input.runId,
-        })
+      const hasPersistedRun = Boolean(input.approval || aiStudioRepository.getRun(input.runId))
+      const ledgerAnchor = hasPersistedRun
+        ? input.approval ??
+          aiStudioRepository.ensureRunExecutionLedgerAnchor({
+            ownerUserId: input.ownerUserId,
+            projectId: input.projectId,
+            runId: input.runId,
+          })
+        : null
 
       const projectRootDir = project.projectFolderPath
         ? path.resolve(project.projectFolderPath)
@@ -4797,41 +4868,43 @@ export class FlowSceneAndBrollService {
       const graphRec = aiStudioRepository.getVisualDependencyGraph(input.runId, input.ownerUserId)
       const boundFlowProjectId = input.flowProjectId ?? graphRec?.flowProjectId ?? undefined
 
-      await withSerializedDbMutation(
-        () => ({
-          ok: true,
-          entry: aiStudioRepository.reserveCostLedgerEntry({
-            ownerUserId: input.ownerUserId,
-            projectId: input.projectId,
-            runId: input.runId,
-            approvalId: ledgerAnchor.id,
-            requestId: input.requestId,
-            toolName: 'flow_generate_broll',
-            sceneNumber: input.sceneNumber,
-            referenceId: input.sceneId,
-            generatedVideosCount: 1,
-            providerQuotedCredits: totalQuotedCredits ?? 0,
-            isMock: false,
-            reservedCredits: totalQuotedCredits ?? 0,
-            reservedUsd: 0,
-            initialStatus: 'reserved',
-            metadata: {
-              sceneId: input.sceneId,
-              model: matchedModel.id,
-              duration,
-              downloadQuality: chosenDownloadQuality,
-              baseQuotedCredits,
-              quotedCreditsKnown: totalQuotedCredits != null,
-              estimatedUpscaleCredits,
-              flowBalanceBefore: creditsBefore,
-              flowProjectId: boundFlowProjectId ?? null,
-              flowProjectUrl: buildFlowProjectUrl(boundFlowProjectId ?? null),
-              accountId: observedAccountId,
-            },
+      if (ledgerAnchor) {
+        await withSerializedDbMutation(
+          () => ({
+            ok: true,
+            entry: aiStudioRepository.reserveCostLedgerEntry({
+              ownerUserId: input.ownerUserId,
+              projectId: input.projectId,
+              runId: input.runId,
+              approvalId: ledgerAnchor.id,
+              requestId: input.requestId,
+              toolName: 'flow_generate_broll',
+              sceneNumber: input.sceneNumber,
+              referenceId: input.sceneId,
+              generatedVideosCount: 1,
+              providerQuotedCredits: totalQuotedCredits ?? 0,
+              isMock: false,
+              reservedCredits: totalQuotedCredits ?? 0,
+              reservedUsd: 0,
+              initialStatus: 'reserved',
+              metadata: {
+                sceneId: input.sceneId,
+                model: matchedModel.id,
+                duration,
+                downloadQuality: chosenDownloadQuality,
+                baseQuotedCredits,
+                quotedCreditsKnown: totalQuotedCredits != null,
+                estimatedUpscaleCredits,
+                flowBalanceBefore: creditsBefore,
+                flowProjectId: boundFlowProjectId ?? null,
+                flowProjectUrl: buildFlowProjectUrl(boundFlowProjectId ?? null),
+                accountId: observedAccountId,
+              },
+            }),
           }),
-        }),
-        { flush: 'immediate' },
-      )
+          { flush: 'immediate' },
+        )
+      }
 
       let dispatchedStartFrame: string | null = null
       const sourceOrigins: Array<Record<string, unknown>> = []
@@ -4942,6 +5015,9 @@ export class FlowSceneAndBrollService {
             videoDownloadQuality: chosenDownloadQuality,
           }),
           flowProjectId: boundFlowProjectId,
+          flowNewProjectTitle: !boundFlowProjectId
+            ? graphRec?.flowProjectTitle?.trim() || `Atlas AI Studio — ${project.name}`
+            : undefined,
           uploadRightsConsented: input.uploadRightsConsented ?? true,
         })
         submittedJobId = submitResult.externalJobId
@@ -5514,7 +5590,7 @@ export class FlowSceneAndBrollService {
     jobId?: string | null
   }): Promise<{ asset: AiStudioSceneAssetRecord; actualCredits: number; remoteMediaId: string | null }> {
     const provider = this.getProvider()
-    const project = projectRepository.get(input.projectId)
+    const project = this.resolveFlowTargetProject(input.projectId)
     const projectRootDir = project?.projectFolderPath
       ? path.resolve(project.projectFolderPath)
       : path.join(process.cwd(), 'workspace', 'projects', input.projectId)

@@ -1103,17 +1103,28 @@ export class CinematicExpansionOrchestrator {
         totalDispatchesExecuted: session.totalDispatchesExecuted + 1,
       })
 
-      const settledReq = await this.flowBridge.executeSingleExpansionRequest({
-        request: freshReq,
-        ownerUserId: input.ownerUserId,
-        flowModalityPolicy: session.flowModalityPolicy,
-        allowFlowNewImages: session.allowFlowNewImages,
-        outputDir: input.outputDir,
-        signal: input.signal,
-        onUpdate: (updatedReq) => {
-          this.store.updateRequestInSession(input.sessionId, updatedReq.expansionId, () => updatedReq)
-        },
-      })
+      let settledReq: CinematicExpansionSessionState['requests'][number]
+      try {
+        settledReq = await this.flowBridge.executeSingleExpansionRequest({
+          request: freshReq,
+          ownerUserId: input.ownerUserId,
+          flowModalityPolicy: session.flowModalityPolicy,
+          allowFlowNewImages: session.allowFlowNewImages,
+          outputDir: input.outputDir,
+          signal: input.signal,
+          onUpdate: (updatedReq) => {
+            this.store.updateRequestInSession(input.sessionId, updatedReq.expansionId, () => updatedReq)
+          },
+        })
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err ?? 'Erro inesperado no despacho Flow.')
+        settledReq = {
+          ...freshReq,
+          status: 'failed',
+          errorMessage: msg,
+          updatedAt: new Date().toISOString(),
+        }
+      }
 
       session =
         this.store.updateRequestInSession(input.sessionId, settledReq.expansionId, () => settledReq) ??

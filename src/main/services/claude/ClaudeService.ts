@@ -70,6 +70,16 @@ export interface ClaudeAuthorizedPromptRequest {
   timeoutMs?: number
   /** Confirmação explícita de que o usuário acionou esta execução diretamente. */
   explicitUserAuthorization: true
+  /** Caminho para arquivo JSON `--mcp-config` de ferramentas Atlas MCP para a sessão CLI. */
+  mcpConfigPath?: string | null
+  /** Quando true (padrão quando `mcpConfigPath` é informado), usa `--strict-mcp-config`. */
+  strictMcpConfig?: boolean
+  /** Lista explícita de ferramentas permitidas (ex.: `['mcp__atlas_editor__*']`). */
+  allowedTools?: string[]
+  /** Lista explícita de ferramentas bloqueadas por segurança (ex.: `['Bash', 'Edit', 'Write']`). */
+  disallowedTools?: string[]
+  /** Instrução adicional de sistema (`--append-system-prompt`) preservando o prompt do usuário como soberano. */
+  appendSystemPrompt?: string | null
 }
 
 export interface ClaudeAuthorizedPromptResult {
@@ -1550,6 +1560,21 @@ export class ClaudeService {
       if (requestedModel) {
         args.push('--model', requestedModel)
       }
+      if (request.mcpConfigPath?.trim()) {
+        args.push('--mcp-config', path.resolve(request.mcpConfigPath.trim()))
+        if (request.strictMcpConfig !== false) {
+          args.push('--strict-mcp-config')
+        }
+      }
+      if (request.allowedTools && request.allowedTools.length > 0) {
+        args.push('--allowedTools', request.allowedTools.join(','))
+      }
+      if (request.disallowedTools && request.disallowedTools.length > 0) {
+        args.push('--disallowedTools', request.disallowedTools.join(','))
+      }
+      if (request.appendSystemPrompt?.trim()) {
+        args.push('--append-system-prompt', request.appendSystemPrompt.trim())
+      }
 
       const res = await this.execCli(binaryPath, args, timeoutMs, {
         stripAnthropicApiKey: true,
@@ -1619,7 +1644,8 @@ export class ClaudeService {
         },
         body: JSON.stringify({
           model: apiModel,
-          max_tokens: 4096,
+          max_tokens: 8192,
+          ...(request.appendSystemPrompt?.trim() ? { system: request.appendSystemPrompt.trim() } : {}),
           messages: [{ role: 'user', content: promptText }],
         }),
         signal: controller.signal,

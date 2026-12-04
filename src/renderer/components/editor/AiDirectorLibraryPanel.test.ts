@@ -41,7 +41,7 @@ const sampleTimeline: EditorTimeline = {
 }
 
 describe('AiDirectorLibraryPanel — renderização UI Editar com IA', () => {
-  it('renderiza seletor dos 4 provedores (Claude, Codex, Antigravity, Local), presets e botão de troca de imagens', () => {
+  it('renderiza interface limpa single-prompt Atlas AI Director (4 provedores, campo único, CTA principal e drawer avançado recolhido)', () => {
     const html = renderToStaticMarkup(
       React.createElement(AiDirectorLibraryPanel, {
         projectId: 'ed-1',
@@ -59,22 +59,24 @@ describe('AiDirectorLibraryPanel — renderização UI Editar com IA', () => {
       }),
     )
 
-    expect(html).toContain('Editar com IA')
-    expect(html).toContain('3 pronto(s)')
-    expect(html).toContain('Trocar 3 imagem(ns) por vídeo agora')
+    expect(html).toContain('ATLAS AI DIRECTOR')
+    expect(html).toContain('Direção cinematográfica inteligente')
+    expect(html).toContain('3 cena(s) já têm vídeo pronto')
     expect(html).toContain('data-testid="editor-ai-provider-claude"')
     expect(html).toContain('data-testid="editor-ai-provider-codex"')
     expect(html).toContain('data-testid="editor-ai-provider-antigravity"')
     expect(html).toContain('data-testid="editor-ai-provider-manual"')
-    expect(html).toContain('Direção completa')
-    expect(html).toContain('Ritmo cinematográfico')
-    expect(html).toContain('Clipe dinâmico')
-    expect(html).toContain('Corte seco limpo')
-    expect(html).toContain('data-testid="editor-run-ai-director"')
-    expect(html).toContain('Editar com Claude')
+    expect(html).toContain('Como deseja editar seu videoclipe?')
+    expect(html).toContain('data-testid="editor-ai-instruction-input"')
+    expect(html).toContain('data-testid="editor-run-open-creative-director"')
+    expect(html).toContain('Editar videoclipe com Claude')
+    expect(html).toContain('Permissões e configurações avançadas')
+    // Presets legados removidos da tela principal
+    expect(html).not.toContain('Direção completa')
+    expect(html).not.toContain('Corte seco limpo')
   })
 
-  it('mostra status Sincronizado quando não há imagens pendentes e modo local sem aviso de offline', () => {
+  it('mostra modo local honesto sem aviso de offline e sem ruído de troca de imagens quando 0 pendentes', () => {
     const html = renderToStaticMarkup(
       React.createElement(AiDirectorLibraryPanel, {
         projectId: 'ed-1',
@@ -92,9 +94,10 @@ describe('AiDirectorLibraryPanel — renderização UI Editar com IA', () => {
       }),
     )
 
-    expect(html).toContain('Sincronizado')
     expect(html).toContain('Aplicar edição local')
+    expect(html).toContain('sem direção criativa por IA externa')
     expect(html).toContain('data-testid="editor-run-open-creative-director"')
+    expect(html).not.toContain('editor-upgrade-frames-now')
     expect(html).not.toContain('editor-ai-provider-offline-warning')
   })
 

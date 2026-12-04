@@ -55,6 +55,14 @@ export interface StartCentralBrokerOptions {
   dbPath?: string
 }
 
+export interface BrokerToolExecutionRecord {
+  toolName: string
+  status: 'ok' | 'error'
+  durationMs: number
+  timestamp: string
+  summary?: string
+}
+
 export interface RunningCentralBroker {
   /** Endpoint IPC local (`ipc:\\.\pipe\...` no Windows ou `ipc:/tmp/...` no POSIX). */
   url: string
@@ -63,6 +71,8 @@ export interface RunningCentralBroker {
   dbPath: string | null
   issueSessionToken: (authenticatedUserId: string, label?: string) => BrokerSessionGrant
   revokeSessionToken: (token: string) => void
+  getSessionToolEvents: (token: string) => BrokerToolExecutionRecord[]
+  getExposedToolNames: () => string[]
   getMetrics: () => {
     totalRequests: number
     serializedWriteOperations: number
@@ -219,6 +229,22 @@ export async function startAtlasCentralBroker(
 
   const executor = opts.executor ?? new AtlasToolsExecutor()
   const grantsByToken = new Map<string, BrokerSessionGrant>()
+  const toolEventsByToken = new Map<string, BrokerToolExecutionRecord[]>()
+
+  const getActiveExtensions = (): CreativeMcpExtensionProvider[] =>
+    opts.extensions ?? [
+      defaultCreativeToolkitService.createMcpExtension(),
+      createCreativeRuntimeMcpExtension(),
+    ]
+
+  const recordTokenToolEvent = (tok: string, entry: BrokerToolExecutionRecord) => {
+    const existing = toolEventsByToken.get(tok) ?? []
+    existing.push(entry)
+    if (existing.length > 200) {
+      existing.splice(0, existing.length - 200)
+    }
+    toolEventsByToken.set(tok, existing)
+  }
 
   for (const g of opts.initialGrants ?? []) {
     grantsByToken.set(g.token, g)
@@ -307,10 +333,7 @@ export async function startAtlasCentralBroker(
           authVerified: true,
         }
 
-        const activeExtensions = opts.extensions ?? [
-          defaultCreativeToolkitService.createMcpExtension(),
-          createCreativeRuntimeMcpExtension(),
-        ]
+        const activeExtensions = getActiveExtensions()
         const allDescriptors = [
           ...executor.listDescriptors(),
           ...activeExtensions.flatMap((ext) => ext.listDescriptors()),
@@ -366,6 +389,17 @@ export async function startAtlasCentralBroker(
         } else {
           // Mutações locais rápidas de planejamento/timeline permanecem estritamente serializadas em FIFO
           rpcRes = await runWriteSerialized(() => scopedMcp.handleMessage(rpcReq))
+        }
+
+        if (calledToolName) {
+          const isErr = Boolean(rpcRes?.error)
+          recordTokenToolEvent(token, {
+            toolName: calledToolName,
+            status: isErr ? 'error' : 'ok',
+            durationMs: Date.now() - startedAt,
+            timestamp: new Date().toISOString(),
+            ...(isErr && rpcRes?.error?.message ? { summary: String(rpcRes.error.message).slice(0, 180) } : {}),
+          })
         }
 
         res.writeHead(200, {
@@ -436,6 +470,18 @@ export async function startAtlasCentralBroker(
     },
     revokeSessionToken(token: string) {
       grantsByToken.delete(token)
+      toolEventsByToken.delete(token)
+    },
+    getSessionToolEvents(token: string): BrokerToolExecutionRecord[] {
+      return [...(toolEventsByToken.get(token) ?? [])]
+    },
+    getExposedToolNames(): string[] {
+      const names = new Set<string>()
+      for (const d of executor.listDescriptors()) names.add(d.name)
+      for (const ext of getActiveExtensions()) {
+        for (const d of ext.listDescriptors()) names.add(d.name)
+      }
+      return Array.from(names)
     },
     getMetrics() {
       const mutMetrics = getDbMutationSerializerMetrics()

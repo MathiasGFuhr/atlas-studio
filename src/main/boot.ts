@@ -22,6 +22,7 @@ import { getLipSyncQcQueue } from './services/lipsyncQc'
 import { silentProcessManager } from './services/process/SilentProcessManager'
 import { defaultMultiProjectCreativeScheduler } from './services/creativeRuntime/MultiProjectCreativeScheduler'
 import { defaultCinematicExpansionOrchestrator } from './services/creativeEngine/CinematicExpansionOrchestrator'
+import { defaultOpenCreativeEngineOrchestrator } from './services/creativeEngine/OpenCreativeEngineOrchestrator'
 
 let mainWindow: BrowserWindow | null = null
 let codexService: CodexService | null = null
@@ -167,8 +168,9 @@ async function runBootAtlasApp(): Promise<BootAtlasResult> {
   if (process.env.VITEST !== 'true') {
     try {
       defaultCinematicExpansionOrchestrator.recoverActiveSessionsOnBoot()
+      defaultOpenCreativeEngineOrchestrator.recoverActiveDirectorSessionsOnBoot()
     } catch {
-      /* recuperação opcional de sessões de expansão cinematográfica */
+      /* recuperação opcional de sessões de expansão cinematográfica e direção autônoma */
     }
   }
   // Pods temporários registrados e ainda abertos são órfãos de uma execução anterior deste perfil.

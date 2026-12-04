@@ -411,8 +411,10 @@ export function detectFlowPilotInstallDir(explicitDir?: string | null): string |
     const appData = process.env.APPDATA || path.win32.join(os.homedir(), 'AppData', 'Roaming')
     const localAppData = process.env.LOCALAPPDATA || path.win32.join(os.homedir(), 'AppData', 'Local')
     candidates.push(
-      'C:\\Projetos\\FlowPilot',
+      'D:\\Projetos\\FlowPilot-v015',
+      'D:\\Projetos\\FlowPilot',
       'C:\\Projetos\\FlowPilot-v015',
+      'C:\\Projetos\\FlowPilot',
       path.win32.join(appData, 'npm', 'node_modules', 'flowpilot-cli'),
       path.win32.join(localAppData, 'FlowPilot', 'app'),
     )
@@ -604,7 +606,7 @@ export class FlowPilotServiceManager {
     return count
   }
 
-  async isHealthy(httpUrl: string, timeoutMs = 1000): Promise<boolean> {
+  async isHealthy(httpUrl: string, timeoutMs = 3500): Promise<boolean> {
     if (!isLoopbackHttpUrl(httpUrl)) return false
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), timeoutMs)
@@ -655,7 +657,12 @@ export class FlowPilotServiceManager {
     // Limpa estado "Crashed" do perfil Chrome antes de qualquer abertura/conexão do FlowPilot
     this.repairChromeProfiles()
 
-    if (await this.isHealthy(opts.httpUrl)) {
+    if (await this.isHealthy(opts.httpUrl, 3500)) {
+      return { started: false, alreadyRunning: true, installDir, logPath }
+    }
+    // Segunda checagem breve antes de assumir serviço parado (evita falso-negativo sob carga de Playwright/FFmpeg).
+    await new Promise((r) => setTimeout(r, 450))
+    if (await this.isHealthy(opts.httpUrl, 3500)) {
       return { started: false, alreadyRunning: true, installDir, logPath }
     }
 
@@ -727,8 +734,8 @@ export class FlowPilotServiceManager {
     const waitHealthy = async (): Promise<boolean> => {
       const deadline = Date.now() + (opts.timeoutMs ?? 12_000)
       while (Date.now() < deadline) {
-        if (await this.isHealthy(opts.httpUrl, 800)) return true
-        await new Promise((r) => setTimeout(r, 250))
+        if (await this.isHealthy(opts.httpUrl, 2500)) return true
+        await new Promise((r) => setTimeout(r, 300))
       }
       return false
     }

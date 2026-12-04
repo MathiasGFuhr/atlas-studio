@@ -320,6 +320,26 @@ export function diagnoseArtistRepetition(input: {
   }
 }
 
+function deriveMusicGroundedStockNeeds(
+  corpus: string,
+  isIntimateSacred: boolean,
+  isLiveShow: boolean,
+): string[] {
+  const needs: string[] = []
+  if (/natal|bel[eé]m|estrela|manjedoura|festa no c[eé]u|noite santa|christmas|starlight/i.test(corpus)) {
+    needs.push('starry night sky timelapse', 'warm christmas lights bokeh night', 'candle flame dark room')
+  } else if (/muro|batalha|vit[oó]ria|fogo|poder|tempestade|guerra|clama/i.test(corpus)) {
+    needs.push('dramatic storm clouds sky timelapse', 'golden sunlight breaking through dark clouds', 'ancient stone wall sunlight')
+  } else if (/estrada|viagem|caminho|carta|mem[oó]ria|saudade|volta/i.test(corpus)) {
+    needs.push('golden hour horizon road landscape', 'estrada amanhecer luz natural')
+  } else if (/mar|oceano|onda|chuva|[aá]gua|rio/i.test(corpus)) {
+    needs.push('calm ocean waves golden hour', 'rain drops window warm light')
+  } else if (!isIntimateSacred && !isLiveShow) {
+    needs.push('cinematic twilight sky clouds motion', 'warm golden light atmospheric silhouette')
+  }
+  return needs.slice(0, 3)
+}
+
 /**
  * Desenvolve uma Direção Cinematográfica Original a partir da obra real (música, letra,
  * conceito, Bíblia Visual, pesquisa e memória do artista), fugindo de presets genéricos.
@@ -345,14 +365,25 @@ export function craftOriginalCinematicDirection(input: {
     .join(' ')
     .toLowerCase()
 
-  const isIntimateSacred =
+  const bpm = input.musicalMap.estimatedBpm ?? 0
+  const hasExplicitStageConcertCue =
+    /\b(show|palco|arena|ao vivo|concert|plateia|est[aá]dio|turn[eê])\b/i.test(corpus)
+  const hasNarrativeOrAcousticCue =
+    /\b(narrativ|estrada|carta|mem[oó]ria|hist[oó]ri|document|curta|viagem|fam[ií]lia|bel[eé]m|manjedoura|deserto|profecia|bluegrass|ac[uú]stic|muro|natal|sino)\b/i.test(corpus)
+  const hasCelebratoryOrUpbeatCue =
+    bpm >= 104 ||
+    /\b(upbeat|swing|groove|festa|celebra[cç][aã]o|alegria|dan[cç]a|vit[oó]ria|coro poderoso|brass)\b/i.test(corpus)
+  const hasExplicitIntimateCue =
     input.musicalMap.overallEnergyProfile === 'intimate_contemplative' ||
-    /reverent|intim|ac[uú]stic|altar|ora[cç][aã]o|sil[eê]ncio|piano|viol[aã]o|balada/.test(corpus)
+    /\b(reverent|intimista|altar|ora[cç][aã]o|sil[eê]ncio|balada lenta|contemplativ)\b/i.test(corpus)
+
+  // Só classifica como show de arena quando há evidência explícita de concerto/palco ou perfil anthemic sem caráter narrativo/acústico.
   const isLiveShow =
-    input.musicalMap.overallEnergyProfile === 'high_energy_anthemic' ||
-    /show|palco|arena|multic[aâ]mera|p[uú]blico|ao vivo|explosiv|rock|festa/.test(corpus)
-  const isNarrativeDoc =
-    /narrativ|estrada|carta|mem[oó]ria|hist[oó]ri|document|cinema|curta|viagem|fam[ií]lia/.test(corpus)
+    (hasExplicitStageConcertCue ||
+      (input.musicalMap.overallEnergyProfile === 'high_energy_anthemic' && !hasNarrativeOrAcousticCue)) &&
+    !/\b(sil[eê]ncio no altar|ora[cç][aã]o silenciosa|balada lenta)\b/i.test(corpus)
+  const isIntimateSacred = !isLiveShow && !hasCelebratoryOrUpbeatCue && hasExplicitIntimateCue
+  const isNarrativeDoc = !isLiveShow && !isIntimateSacred && hasNarrativeOrAcousticCue
 
   // Seleciona abertura, clímax e encerramento evitando repetir os padrões recentes da memória do artista!
   const repeatedOpenings = input.memoryDiagnosis.avoidRepeatingOpeningPatterns.join(' ')
@@ -592,15 +623,11 @@ export function craftOriginalCinematicDirection(input: {
     openingStrategy,
     climaxConstruction,
     endingStrategy,
-    stockMediaNeeds: isNarrativeDoc
-      ? ['estrada rural amanhecer luz natural', 'detalhes atmosfericos natureza tempo']
-      : isLiveShow
-        ? []
-        : [],
+    stockMediaNeeds: deriveMusicGroundedStockNeeds(corpus, isIntimateSacred, isLiveShow),
     flowExpansionOpportunities: isNarrativeDoc
-      ? ['Metáfora visual de ponte conectando memória e retorno']
+      ? ['Cena narrativa cinematográfica conectando simbolismo da letra e atmosfera da obra']
       : isLiveShow
-        ? ['Plano aberto de contraluz de arena para abertura do clímax']
+        ? ['Plano cinematográfico complementar ampliando celebração, atmosfera e dinamismo do refrão']
         : [],
     researchPrinciplesApplied: (input.researchPrinciples ?? []).slice(0, 4),
     memoryDifferentiationNotes: input.memoryDiagnosis.repetitionAlerts.map((a) => a.recommendation),

@@ -47,6 +47,8 @@ import { editorRepository } from '../../repositories/editorRepository'
 import { musicRepository } from '../../repositories/musicRepository'
 import { settingsRepository } from '../../repositories/settingsRepository'
 import { editorRoot, enqueueAssetProcessing } from './editorMedia'
+import { createScopedEditorMcpSession } from './editorMcpSession'
+import { OPEN_CREATIVE_DIRECTOR_RESPONSE_SCHEMA } from '../../../shared/creativeEngine/montageLabAndDirector'
 import type { AntigravityService } from '../antigravity/AntigravityService'
 import type { ClaudeService } from '../claude/ClaudeService'
 import type { CodexService } from '../codex/CodexService'
@@ -59,6 +61,7 @@ export interface EditorAiDirectorDeps {
   }) | null
   antigravityService?: (Pick<AntigravityService, 'getStatus' | 'runMediaStructuredPrompt'> & {
     healthCheck?: AntigravityService['healthCheck']
+    runAiStudioStructuredStep?: AntigravityService['runAiStudioStructuredStep']
   }) | null
 }
 
@@ -702,9 +705,11 @@ export class EditorAiDirectorService {
     const musicContext = buildMusicContextForEditorProject(project)
     const audioAsset = assets.find((a) => a.kind === 'audio')
 
-    // Coleta legendas sincronizadas, letra, takes alternativos em disco e referências aprovadas da banda/palco
+    // Coleta legendas sincronizadas, letra integral, Bíblia Visual, takes alternativos em disco e referências aprovadas
     let captions: Array<{ start: number; end: number; text: string }> = []
     let lyricsSummary: string | undefined
+    let fullLyrics: string | undefined
+    let visualBibleDetails: Record<string, unknown> | null = null
     const availableAlternativeTakes: AlternativeSceneTake[] = []
     const approvedReferenceImages: string[] = []
     const approvedReferenceEntries: Array<{ refId?: string; path: string; label?: string }> = []
@@ -727,11 +732,12 @@ export class EditorAiDirectorService {
             end: Number(c.end) || 0,
             text: String(c.text ?? ''),
           }))
-          lyricsSummary = captions
+          const fullFromCaptions = captions
             .map((c) => c.text.trim())
             .filter(Boolean)
-            .slice(0, 14)
-            .join(' / ')
+            .join('\n')
+          lyricsSummary = fullFromCaptions.slice(0, 2400)
+          fullLyrics = fullFromCaptions.slice(0, 12_000)
         }
       }
     } catch {
@@ -797,7 +803,14 @@ export class EditorAiDirectorService {
             const stageParts = [bible.stagePositionsRule, bible.geographyAndFloorPlan]
               .filter((s) => typeof s === 'string' && s.trim())
             if (stageParts.length > 0) {
-              stageMapSummary = stageParts.join(' | ').slice(0, 320)
+              stageMapSummary = stageParts.join(' | ').slice(0, 500)
+            }
+            visualBibleDetails = {
+              visualConceptSummary: bible.visualConceptSummary ?? null,
+              lightingDirection: bible.lightingDirection ?? null,
+              materialsAndPalette: bible.materialsAndPalette ?? [],
+              stagePositionsRule: bible.stagePositionsRule ?? null,
+              geographyAndFloorPlan: bible.geographyAndFloorPlan ?? null,
             }
           }
         }
@@ -815,8 +828,9 @@ export class EditorAiDirectorService {
             }
           }
         }
-        if (!lyricsSummary && linkedRun.officialLyrics?.trim()) {
-          lyricsSummary = linkedRun.officialLyrics.trim().slice(0, 800)
+        if (linkedRun.officialLyrics?.trim()) {
+          fullLyrics = linkedRun.officialLyrics.trim().slice(0, 12_000)
+          lyricsSummary = linkedRun.officialLyrics.trim().slice(0, 2400)
         }
         if (typeof aiStudioRepository.listSceneAssetsByRun === 'function') {
           const allSceneAssets = aiStudioRepository.listSceneAssetsByRun(linkedRun.id, linkedRun.ownerUserId)
@@ -874,6 +888,14 @@ export class EditorAiDirectorService {
       /* fallback para diretório temporário em testes unitários sem app.getPath */
     }
 
+    const mcpSession =
+      providerUsed === 'manual'
+        ? null
+        : createScopedEditorMcpSession({
+            ownerUserId: linkedOwnerUserId,
+            label: `editor-director:${providerUsed}:${project.id.slice(0, 8)}`,
+          })
+
     const invokeAiProvider =
       providerUsed === 'manual'
         ? undefined
@@ -882,42 +904,70 @@ export class EditorAiDirectorService {
               const res = await this.deps.claudeService.runAuthorizedPrompt({
                 prompt,
                 model: request.model?.trim() || null,
-                timeoutMs: 210_000,
+                timeoutMs: 300_000,
                 explicitUserAuthorization: true,
+                ...(mcpSession?.attached && mcpSession.mcpConfigPath
+                  ? {
+                      mcpConfigPath: mcpSession.mcpConfigPath,
+                      strictMcpConfig: true,
+                      allowedTools: [`mcp__${mcpSession.serverName}__*`],
+                      disallowedTools: ['Bash', 'Edit', 'Write', 'NotebookEdit'],
+                    }
+                  : {}),
               })
               return {
                 rawText: res.text,
                 modelUsed: res.requestedModel,
                 canonicalModel: res.canonicalModel,
                 costNote: res.costNote,
+                mcpTelemetry: mcpSession?.buildTelemetry() ?? null,
               }
             }
             if (providerUsed === 'codex' && this.deps.codexService) {
               const settings = settingsRepository.get()
               const rawText = await this.deps.codexService.runChatPrompt(prompt, undefined, undefined, {
                 model: request.model?.trim() || null,
+                ...(mcpSession?.attached && mcpSession.mcpServers
+                  ? { mcpServers: mcpSession.mcpServers }
+                  : {}),
               })
               return {
                 rawText,
                 modelUsed: request.model?.trim() || settings.defaultCodexModel || 'codex',
                 costNote: 'Codex CLI autenticado.',
+                mcpTelemetry: mcpSession?.buildTelemetry() ?? null,
               }
             }
             if (providerUsed === 'antigravity' && this.deps.antigravityService) {
               const settings = settingsRepository.get()
-              const structured = await this.deps.antigravityService.runMediaStructuredPrompt({
-                schemaFile: 'editor-open-creative-director-schema.json',
-                schema: EDITOR_AI_DIRECTOR_PLAN_SCHEMA,
-                prompt,
-                invalidMessage: 'O Antigravity retornou um plano fora do formato JSON.',
-                timeoutMs: 180_000,
-                printTimeout: '3m',
-                model: request.model?.trim() || null,
-              })
+              const structured =
+                typeof this.deps.antigravityService.runAiStudioStructuredStep === 'function'
+                  ? await this.deps.antigravityService.runAiStudioStructuredStep({
+                      schemaFile: 'editor-open-creative-director-v2-schema.json',
+                      schema: OPEN_CREATIVE_DIRECTOR_RESPONSE_SCHEMA,
+                      prompt,
+                      invalidMessage: 'O Antigravity retornou um plano fora do formato JSON.',
+                      timeoutMs: 300_000,
+                      printTimeout: '5m',
+                      model: request.model?.trim() || null,
+                      ...(mcpSession?.attached && mcpSession.mcpServers
+                        ? { mcpServers: mcpSession.mcpServers }
+                        : {}),
+                    })
+                  : await this.deps.antigravityService.runMediaStructuredPrompt({
+                      schemaFile: 'editor-open-creative-director-v2-schema.json',
+                      schema: OPEN_CREATIVE_DIRECTOR_RESPONSE_SCHEMA,
+                      prompt,
+                      invalidMessage: 'O Antigravity retornou um plano fora do formato JSON.',
+                      timeoutMs: 300_000,
+                      printTimeout: '5m',
+                      model: request.model?.trim() || null,
+                    })
               return {
                 rawText: JSON.stringify(structured),
                 modelUsed: request.model?.trim() || settings.defaultAntigravityModel || 'antigravity',
                 costNote: 'Antigravity CLI autenticado.',
+                mcpTelemetry: mcpSession?.buildTelemetry() ?? null,
               }
             }
             throw new Error(`Provedor ${providerUsed} indisponível no processo principal.`)
@@ -950,6 +1000,7 @@ export class EditorAiDirectorService {
     try {
       const session = await defaultOpenCreativeEngineOrchestrator.directProduction({
         projectId: project.id,
+        musicProjectId: project.musicProjectId ?? null,
         runId: linkedRunId,
         ownerUserId: linkedOwnerUserId,
         projectName: musicContext.musicName || project.name,
@@ -958,6 +1009,8 @@ export class EditorAiDirectorService {
         genreOrStyle: musicContext.genreOrStyle || project.name,
         estimatedBpm: musicContext.estimatedBpm ?? null,
         lyricsSummary,
+        fullLyrics,
+        visualBibleDetails,
         conceptSummary: musicContext.conceptSummary ?? undefined,
         visualPalette: musicContext.visualPalette ?? undefined,
         audioMasterPath: audioAsset?.sourcePath ?? null,
@@ -978,6 +1031,14 @@ export class EditorAiDirectorService {
         autonomyMode,
         userInstruction: request.instruction,
         permissions: mergedPermissions,
+        mcpSessionMeta: mcpSession
+          ? {
+              attached: mcpSession.attached,
+              serverName: mcpSession.serverName,
+              exposedTools: mcpSession.exposedTools,
+              getTelemetry: () => mcpSession.buildTelemetry(),
+            }
+          : null,
         invokeAiProvider,
       })
 
@@ -1069,6 +1130,8 @@ export class EditorAiDirectorService {
         appliedToProject: false,
         error: sanitizeClaudeDiagnosticText(error instanceof Error ? error.message : String(error), 300),
       }
+    } finally {
+      mcpSession?.cleanup()
     }
   }
 }

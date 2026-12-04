@@ -81,7 +81,11 @@ export class CodexService implements ICodexService {
     prompt: string,
     signal?: AbortSignal,
     extraReadableDirs?: string[],
-    override?: { model?: string | null; effort?: string | null },
+    override?: {
+      model?: string | null
+      effort?: string | null
+      mcpServers?: Record<string, { command: string; args?: string[]; env?: Record<string, string> }>
+    },
   ): Promise<string> {
     await this.connect()
     if (this.transport.mode === 'unavailable' || !this.transport.binaryPath) {
@@ -96,6 +100,7 @@ export class CodexService implements ICodexService {
       model: run.model || undefined,
       reasoningEffort: run.effort || undefined,
       extraReadableDirs,
+      mcpServers: override?.mcpServers,
       signal,
     })
   }

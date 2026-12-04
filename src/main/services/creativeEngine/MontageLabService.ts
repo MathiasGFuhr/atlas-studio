@@ -26,13 +26,22 @@ import type {
 import { buildEditorExportPlan, type EditorExportAssetInput } from '../../../shared/editor/exportPlan'
 import {
   clipEnd,
+  createEditorId,
   deleteClips,
   isEffectClip,
   isPlaceholderClip,
   isTextClip,
   updateClip,
 } from '../../../shared/editor/timelineOps'
-import type { EditorAsset, EditorTimeline } from '../../../shared/editor/types'
+import { autoUpgradeImageClipsToVideos } from '../../../shared/editor/autoVideoUpgrade'
+import { repairInvoluntaryTimelineGaps } from '../../../shared/editor/progressiveEdit'
+import { auditPostProductionAtmosphericOveruse } from '../../../shared/aiStudio/photographicRealismPolicy'
+import {
+  EDITOR_DEFAULT_CLIP_ANIMATION,
+  type EditorAsset,
+  type EditorClip,
+  type EditorTimeline,
+} from '../../../shared/editor/types'
 import { runFfmpegResult } from '../audio/ffmpeg'
 import { probeVideo } from '../media/ffmpegVideo'
 
@@ -144,6 +153,8 @@ export class MontageLabService {
     previewDurationSec?: number
     customCompositionAsset?: Parameters<typeof compileOriginalDirectionToTimeline>[0]['customCompositionAsset']
     stockInsertAsset?: Parameters<typeof compileOriginalDirectionToTimeline>[0]['stockInsertAsset']
+    stockInsertAssets?: Parameters<typeof compileOriginalDirectionToTimeline>[0]['stockInsertAssets']
+    aiAuthoredDirection?: boolean
   }): Promise<MontageComparisonReport> {
     const previewDur = Math.max(1.2, Math.min(5, input.previewDurationSec ?? 2.5))
     const range = { start: 0, end: previewDur }
@@ -185,8 +196,12 @@ export class MontageLabService {
         clipMetrics: input.clipMetrics,
         memoryDiagnosis: input.memoryDiagnosis,
         variantKind: cfg.kind,
-        customCompositionAsset: cfg.kind !== 'restrained_purity' ? input.customCompositionAsset : null,
+        customCompositionAsset:
+          cfg.kind !== 'restrained_purity' || input.aiAuthoredDirection
+            ? input.customCompositionAsset
+            : null,
         stockInsertAsset: input.stockInsertAsset,
+        stockInsertAssets: input.stockInsertAssets,
       })
 
       let previewPath: string | null = null
@@ -218,6 +233,7 @@ export class MontageLabService {
           previewSegmentRangeSec: range,
           renderedPreviewPath: previewPath,
           previewInspected: inspected,
+          aiAuthoredDirection: input.aiAuthoredDirection,
         }),
       )
     }
@@ -317,6 +333,163 @@ export class MontageLabService {
               })
               actionsApplied.push(`Compensada exposição em ${target.id} para suavizar salto visual.`)
             }
+          }
+        } else if (defect.code === 'QC_TIMELINE_VISUAL_GAPS') {
+          const repaired = repairInvoluntaryTimelineGaps(current, {})
+          if (repaired.repairedGapsCount > 0) {
+            current = repaired.timeline
+            actionsApplied.push(
+              `Fechada(s) ${repaired.repairedGapsCount} lacuna(s) visual(is) involuntária(s) preservando sincronismo vocal e clipes travados.`,
+            )
+          } else {
+            const visTrackIds = new Set(current.tracks.filter((t) => t.kind === 'video' && !t.hidden).map((t) => t.id))
+            const visSorted = current.clips
+              .filter((clip) => clip.role === 'media' && !isPlaceholderClip(clip) && visTrackIds.has(clip.trackId))
+              .sort((a, b) => a.start - b.start)
+            const outPointUpdates = new Map<string, number>()
+            for (let i = 0; i < visSorted.length - 1; i += 1) {
+              const curClip = visSorted[i]!
+              const nextClip = visSorted[i + 1]!
+              const gap = nextClip.start - clipEnd(curClip)
+              if (gap <= 0.12 || curClip.locked) continue
+              const maxSrc = curClip.sourceDuration ?? 0
+              const headroom = Math.max(0, maxSrc - curClip.outPoint)
+              if (headroom >= Math.min(gap, 0.2)) {
+                const add = Math.min(gap, headroom)
+                outPointUpdates.set(curClip.id, Number((curClip.outPoint + add).toFixed(3)))
+              }
+            }
+            if (outPointUpdates.size > 0) {
+              current = {
+                ...current,
+                clips: current.clips.map((c) =>
+                  outPointUpdates.has(c.id) ? { ...c, outPoint: outPointUpdates.get(c.id)! } : c,
+                ),
+              }
+              actionsApplied.push(`Headroom estendido em ${outPointUpdates.size} clipe(s) para eliminar lacuna preta.`)
+            }
+
+            // Se ainda restarem lacunas > 0.12s sem headroom adjacente, cobre com B-roll/stock mudo existente (preservando 100% de vocais/master)
+            const refreshedVis = current.clips
+              .filter((clip) => clip.role === 'media' && !isPlaceholderClip(clip) && visTrackIds.has(clip.trackId))
+              .sort((a, b) => a.start - b.start)
+            const bridgeTrack =
+              current.tracks.find((t) => t.kind === 'video' && !t.locked && !t.hidden && /b-?roll|overlay|stock/i.test(t.name)) ??
+              current.tracks.find((t) => t.kind === 'video' && !t.locked && !t.hidden)
+            const brollVideoAssets = input.assets.filter(
+              (a) => a.kind === 'video' && a.duration >= 1.2 && a.origin !== 'lipsync',
+            )
+            const fallbackVideoAssets =
+              brollVideoAssets.length > 0
+                ? brollVideoAssets
+                : input.assets.filter((a) => a.kind === 'video' && a.duration >= 1.2)
+            if (bridgeTrack && fallbackVideoAssets.length > 0 && refreshedVis.length >= 2) {
+              const addedBridges: EditorClip[] = []
+              let covEnd = clipEnd(refreshedVis[0]!)
+              let assetCursor = 0
+              for (let i = 1; i < refreshedVis.length; i += 1) {
+                const nextClip = refreshedVis[i]!
+                if (nextClip.start > covEnd + 0.12) {
+                  let cursor = covEnd
+                  const gapLimit = nextClip.start
+                  let safety = 0
+                  while (cursor < gapLimit - 0.08 && safety < 8) {
+                    safety += 1
+                    const chosenAsset = fallbackVideoAssets[assetCursor % fallbackVideoAssets.length]!
+                    assetCursor += 1
+                    const segDur = Number(Math.min(gapLimit - cursor, Math.max(0.5, chosenAsset.duration - 0.1)).toFixed(3))
+                    if (segDur <= 0.08) break
+                    addedBridges.push({
+                      id: createEditorId(),
+                      assetId: chosenAsset.id,
+                      trackId: bridgeTrack.id,
+                      start: Number(cursor.toFixed(3)),
+                      inPoint: 0,
+                      outPoint: segDur,
+                      sourceDuration: chosenAsset.duration,
+                      volume: 0,
+                      muted: true,
+                      fit: 'cover',
+                      scale: 1,
+                      opacity: 1,
+                      fadeIn: Math.min(0.25, segDur * 0.2),
+                      fadeOut: Math.min(0.25, segDur * 0.2),
+                      effects: [],
+                      colorGrade: { ...input.brief.photographicTreatment.baseColorGrade },
+                      animation: { ...EDITOR_DEFAULT_CLIP_ANIMATION },
+                      role: 'media',
+                      effectId: null,
+                      text: null,
+                    })
+                    cursor += segDur
+                  }
+                }
+                covEnd = Math.max(covEnd, clipEnd(nextClip))
+              }
+              if (addedBridges.length > 0) {
+                current = { ...current, clips: [...current.clips, ...addedBridges] }
+                actionsApplied.push(
+                  `Inserida(s) ${addedBridges.length} ponte(s) visual(is) muda(s) para eliminar lacunas pretas sem alterar vocais/master.`,
+                )
+              }
+            }
+          }
+        } else if (defect.code === 'QC_PROVISIONAL_STATIC_FRAMES') {
+          const upgraded = autoUpgradeImageClipsToVideos(current, [...input.assets])
+          if (upgraded.upgradedCount > 0) {
+            current = upgraded.timeline
+            actionsApplied.push(
+              `Substituída(s) ${upgraded.upgradedCount} imagem(ns) provisória(s) por vídeo definitivo já presente na biblioteca.`,
+            )
+          }
+        } else if (defect.code === 'QC_UNSOLICITED_ATMOSPHERIC_POST_FX') {
+          const flagged = auditPostProductionAtmosphericOveruse({
+            effectIds: current.clips.flatMap((clip) => [
+              ...(clip.effectId ? [clip.effectId] : []),
+              ...(clip.effects ?? []).map((e) => e.id),
+            ]),
+            transitionIds: current.clips
+              .map((clip) => clip.transitionOut?.id)
+              .filter((id): id is string => Boolean(id)),
+            artisticContext: [
+              input.brief.openingStrategy.description,
+              input.brief.climaxConstruction.description,
+              input.brief.endingStrategy.description,
+            ].join(' '),
+          })
+          const fxSet = new Set(flagged.flaggedEffects)
+          const trSet = new Set(flagged.flaggedTransitions)
+          const spanIds = current.clips
+            .filter((clip) => isEffectClip(clip) && !clip.locked && clip.effectId != null && fxSet.has(clip.effectId))
+            .map((clip) => clip.id)
+          if (spanIds.length > 0) {
+            current = deleteClips(current, spanIds, false)
+            actionsApplied.push(`Removido(s) ${spanIds.length} efeito(s) atmosférico(s) artificial(is) sem justificativa física.`)
+          }
+          let cleanedTrans = 0
+          for (const clip of current.clips) {
+            if (!clip.locked && clip.transitionOut && trSet.has(clip.transitionOut.id)) {
+              current = updateClip(current, clip.id, { transitionOut: null })
+              cleanedTrans += 1
+            }
+          }
+          if (cleanedTrans > 0) {
+            actionsApplied.push(`Limpada(s) ${cleanedTrans} transição(ões) artificial(is) restaurando naturalidade.`)
+          }
+        } else if (defect.code === 'QC_TITLE_LEGIBILITY_ISSUE' && defect.clipId) {
+          const tClip = current.clips.find((clip) => clip.id === defect.clipId && isTextClip(clip) && !clip.locked)
+          if (tClip?.text) {
+            const curY = tClip.text.yPercent ?? 50
+            const nextY = curY >= 72 ? 20 : Math.min(84, Math.max(18, curY))
+            current = {
+              ...current,
+              clips: current.clips.map((c) =>
+                c.id === tClip.id && c.text
+                  ? { ...c, text: { ...c.text, yPercent: nextY, showPlate: true } }
+                  : c,
+              ),
+            }
+            actionsApplied.push(`Reposicionado título "${tClip.text.title}" para zona segura (y=${nextY}%) com contraste garantido.`)
           }
         }
       }

@@ -1194,7 +1194,7 @@ export function deriveMusicGroundedExpansionOpportunities(input: {
       insertion: 'opening_hook',
       purposeBuilder: (sec, motif) => `Estabelecimento cinematográfico de ${sec} traduzindo a atmosfera central (${motif})`,
       promptBuilder: (sec, motif) =>
-        `Cinematic atmospheric establishing shot inspired by the emotional world of "${motif}" (${input.genreOrStyle}), shot on 35mm anamorphic prime with deep environmental perspective, motivated practical light (${paletteHint}), organic wind and subtle atmospheric haze, unhurried forward dolly glide, photorealistic cinema texture, zero text.`,
+        `Cinematic atmospheric establishing shot inspired by the emotional world of "${motif}" (${input.genreOrStyle}), shot on 35mm anamorphic prime with deep environmental perspective, motivated practical light (${paletteHint}), organic wind and subtle atmospheric haze, unhurried forward dolly glide, photorealistic cinema texture, purely environmental symbolic shot with no singer, no microphone, no concert crowd, zero text.`,
     },
     {
       category: 'narrative',
@@ -1206,7 +1206,7 @@ export function deriveMusicGroundedExpansionOpportunities(input: {
       insertion: 'cutaway_overlay',
       purposeBuilder: (sec, motif) => `Plano narrativo original para ${sec} evocando visualmente "${motif}"`,
       promptBuilder: (_sec, motif) =>
-        `Photorealistic narrative cinema cutaway visually translating the story theme "${motif}" for a ${input.genreOrStyle} music film, natural human storytelling through quiet physical gesture and environment detail, 50mm cinema prime with shallow depth of field, motivated practical illumination (${paletteHint}), gentle lateral tracking shot, authentic film grain, no singing mouth movement.`,
+        `Photorealistic narrative cinema cutaway visually translating the story theme "${motif}" for a ${input.genreOrStyle} music film, natural human storytelling through quiet physical gesture and environment detail, 50mm cinema prime with shallow depth of field, motivated practical illumination (${paletteHint}), gentle lateral tracking shot, authentic film grain, no singer, no microphone, no singing mouth movement.`,
     },
     {
       category: 'symbolic',

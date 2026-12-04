@@ -262,6 +262,97 @@ export function evaluateStockLicenseCompliance(
   }
 }
 
+const STOCK_STOPWORDS = new Set([
+  'the', 'and', 'for', 'with', 'from', 'that', 'this', 'into', 'over', 'under', 'near',
+  'para', 'com', 'sem', 'uma', 'uns', 'das', 'dos', 'que', 'por', 'sobre', 'entre',
+  'video', 'footage', 'clip', 'cinematic', 'scene', 'shot', 'slow', 'motion', 'film',
+])
+
+const PT_TO_EN_CINEMATIC_TERMS: Array<[RegExp, string]> = [
+  [/\bc[eé]u estrelado\b/gi, 'starry night sky'],
+  [/\bestrelas?\b/gi, 'stars night sky'],
+  [/\bnatal(ino|ina)?\b/gi, 'christmas lights'],
+  [/\bvela(s)?\b/gi, 'candle flame'],
+  [/\bluz(es)? dourada(s)?\b/gi, 'warm golden lights'],
+  [/\bluz(es)?\b/gi, 'lights'],
+  [/\bnoite\b/gi, 'night'],
+  [/\bamanhecer\b/gi, 'sunrise'],
+  [/\bentardecer\b/gi, 'sunset'],
+  [/\bp[oô]r do sol\b/gi, 'sunset'],
+  [/\bfam[ií]lia\b/gi, 'family celebration'],
+  [/\bmesa\b/gi, 'dinner table'],
+  [/\bsino(s)?\b/gi, 'church bell'],
+  [/\bcidade\b/gi, 'city lights'],
+  [/\bdeserto\b/gi, 'desert landscape'],
+  [/\bmontanha(s)?\b/gi, 'mountains'],
+  [/\bnuven(s)?\b/gi, 'clouds'],
+  [/\btempestade\b/gi, 'storm clouds'],
+  [/\bchuva\b/gi, 'rain'],
+  [/\bmuro|pedra(s)?\b/gi, 'ancient stone wall'],
+  [/\bigreja|catedral\b/gi, 'cathedral interior'],
+  [/\bfogo|chama\b/gi, 'fire flame'],
+  [/\bmar|oceano\b/gi, 'ocean waves'],
+  [/\bp[uú]blico|multid[aã]o\b/gi, 'concert crowd'],
+  [/\bpalco\b/gi, 'concert stage'],
+  [/\bstrada|estrada\b/gi, 'road landscape'],
+  [/\bhorizonte\b/gi, 'horizon'],
+  [/\bnatureza\b/gi, 'nature'],
+  [/\bfesta|celebra[cç][aã]o\b/gi, 'celebration'],
+]
+
+/**
+ * Gera consultas em inglês e alternativas mais amplas quando a consulta inicial
+ * vem em português ou é excessivamente específica (evitando 0 resultados desnecessários
+ * em Pexels, Pixabay e Wikimedia Commons).
+ */
+export function buildBilingualStockSearchVariants(input: {
+  query: string
+  englishQuery?: string
+  alternativeQueries?: string[]
+}): string[] {
+  const variants: string[] = []
+  const pushUnique = (q: string | undefined) => {
+    const clean = String(q ?? '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 100)
+    if (clean.length < 3) return
+    if (!variants.some((v) => v.toLowerCase() === clean.toLowerCase())) {
+      variants.push(clean)
+    }
+  }
+
+  // Prioriza consulta em inglês quando explicitamente fornecida pela IA (melhor índice nos bancos globais)
+  pushUnique(input.englishQuery)
+
+  const original = String(input.query ?? '').trim()
+  let translated = original
+  for (const [rx, en] of PT_TO_EN_CINEMATIC_TERMS) {
+    translated = translated.replace(rx, en)
+  }
+  const translatedDiffers = translated.toLowerCase() !== original.toLowerCase()
+  if (translatedDiffers) {
+    pushUnique(translated)
+  }
+  pushUnique(original)
+
+  for (const alt of input.alternativeQueries ?? []) {
+    pushUnique(alt)
+  }
+
+  // Fallback amplo de 2-3 palavras-chave principais em inglês caso a query composta seja específica demais
+  const seed = (input.englishQuery || (translatedDiffers ? translated : original))
+    .toLowerCase()
+    .split(/[\s,;/]+/)
+    .map((w) => w.replace(/[^a-z0-9-]/g, ''))
+    .filter((w) => w.length >= 3 && !STOCK_STOPWORDS.has(w))
+  if (seed.length >= 3) {
+    pushUnique(seed.slice(0, 2).join(' '))
+  }
+
+  return variants.slice(0, 5)
+}
+
 /**
  * Avalia aderência narrativa e técnica para evitar inserção de stock footage genérico
  * apenas para "preencher espaço".
@@ -271,9 +362,11 @@ export function scoreStockNarrativeRelevance(
   need: { keywords: string[]; preferredAspect?: '16:9' | '9:16' | '1:1'; minDurationSec?: number },
 ): { score: number; accepted: boolean; reason: string } {
   const haystack = `${candidate.title} ${candidate.tags.join(' ')}`.toLowerCase()
-  const cleanKeywords = need.keywords
+  const rawKeywords = need.keywords
     .map((k) => k.trim().toLowerCase())
     .filter((k) => k.length >= 3)
+  const informativeKeywords = rawKeywords.filter((k) => !STOCK_STOPWORDS.has(k))
+  const cleanKeywords = informativeKeywords.length > 0 ? informativeKeywords : rawKeywords
 
   let hits = 0
   for (const kw of cleanKeywords) {
@@ -299,7 +392,10 @@ export function scoreStockNarrativeRelevance(
   }
 
   const total = Math.round((keywordScore * 0.5 + resolutionScore * 0.2 + aspectScore * 0.2 + durationScore * 0.1) * 100)
-  const accepted = total >= 50 && (cleanKeywords.length === 0 || hits > 0)
+  const minHitsRequired = cleanKeywords.length >= 3 ? Math.min(2, cleanKeywords.length) : cleanKeywords.length > 0 ? 1 : 0
+  const accepted =
+    total >= 50 &&
+    (cleanKeywords.length === 0 || hits >= minHitsRequired || (hits >= 1 && total >= 65))
   const reason = accepted
     ? `Aderência narrativa ${total}/100 (${hits}/${cleanKeywords.length} palavras-chave, ${candidate.width}x${candidate.height}).`
     : `Descartado como genérico ou fora do perfil (${total}/100, ${hits}/${cleanKeywords.length} correspondências).`

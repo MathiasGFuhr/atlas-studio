@@ -134,8 +134,344 @@ function isVocalOrLipsyncClip(clip: EditorClip, timeline: EditorTimeline): boole
 }
 
 /**
+ * Schema JSON aberto para a resposta do Diretor Cinematográfico (usado no Antigravity e
+ * referência estruturada para Claude/Codex). Diferente do schema legado fechado, permite
+ * direção autoral completa, consultas de stock, novos B-rolls Flow, composições personalizadas,
+ * tipografia e color grading contextual.
+ */
+export const OPEN_CREATIVE_DIRECTOR_RESPONSE_SCHEMA = {
+  type: 'object',
+  properties: {
+    summary: { type: 'string', description: 'Resumo autoral em português do Brasil das decisões de direção.' },
+    authorialDirection: {
+      type: 'object',
+      properties: {
+        visualLanguage: { type: 'string' },
+        emotionalIntent: { type: 'string' },
+        narrativeStrategy: { type: 'string' },
+        cadenceDescription: { type: 'string' },
+        restraintPreferred: { type: 'boolean' },
+        targetShotMinSec: { type: 'number' },
+        targetShotMaxSec: { type: 'number' },
+        lookDescription: { type: 'string' },
+        openingApproach: { type: 'string' },
+        climaxApproach: { type: 'string' },
+        endingApproach: { type: 'string' },
+        typographyMood: { type: 'string' },
+        useCustomVisuals: { type: 'boolean' },
+        baseColorGrade: {
+          type: 'object',
+          properties: {
+            exposure: { type: 'number' },
+            contrast: { type: 'number' },
+            saturation: { type: 'number' },
+            temperature: { type: 'number' },
+            tint: { type: 'number' },
+            shadows: { type: 'number' },
+            highlights: { type: 'number' },
+            lookName: { type: 'string' },
+          },
+        },
+        climaxColorGrade: {
+          type: 'object',
+          properties: {
+            exposure: { type: 'number' },
+            contrast: { type: 'number' },
+            saturation: { type: 'number' },
+            temperature: { type: 'number' },
+            tint: { type: 'number' },
+            shadows: { type: 'number' },
+            highlights: { type: 'number' },
+            lookName: { type: 'string' },
+          },
+        },
+        bridgeColorGrade: {
+          type: 'object',
+          properties: {
+            exposure: { type: 'number' },
+            contrast: { type: 'number' },
+            saturation: { type: 'number' },
+            temperature: { type: 'number' },
+            tint: { type: 'number' },
+            shadows: { type: 'number' },
+            highlights: { type: 'number' },
+            lookName: { type: 'string' },
+          },
+        },
+      },
+    },
+    editorialNotes: { type: 'array', items: { type: 'string' } },
+    operations: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          type: { type: 'string' },
+          clipId: { type: 'string' },
+          transitionId: { type: ['string', 'null'] },
+          duration: { type: 'number' },
+          fadeIn: { type: 'number' },
+          fadeOut: { type: 'number' },
+          kind: { type: 'string' },
+          animationId: { type: ['string', 'null'] },
+          inDuration: { type: 'number' },
+          outDuration: { type: 'number' },
+          effectId: { type: 'string' },
+          intensity: { type: 'number' },
+          remove: { type: 'boolean' },
+          start: { type: 'number' },
+          fit: { type: 'string' },
+          scale: { type: 'number' },
+          opacity: { type: 'number' },
+          splitAtSec: { type: 'number' },
+          rightScale: { type: 'number' },
+          leftTransitionId: { type: ['string', 'null'] },
+          transitionDuration: { type: 'number' },
+          templateId: { type: 'string' },
+          title: { type: 'string' },
+          subtitle: { type: 'string' },
+          colorGrade: { type: 'object' },
+          reason: { type: 'string' },
+        },
+        required: ['type'],
+      },
+    },
+    stockQueries: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          query: { type: 'string' },
+          englishQuery: { type: 'string' },
+          alternativeQueries: { type: 'array', items: { type: 'string' } },
+          mediaKind: { type: 'string', enum: ['video', 'image'] },
+          narrativePurpose: { type: 'string' },
+          targetStartSec: { type: 'number' },
+          durationSec: { type: 'number' },
+        },
+        required: ['query'],
+      },
+    },
+    cinematicBrollExpansions: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          artisticPurpose: { type: 'string' },
+          category: { type: 'string' },
+          creativeRationale: { type: 'string' },
+          musicalSection: { type: 'string' },
+          suggestedTimestampSec: { type: 'number' },
+          desiredTimelineDurationSec: { type: 'number' },
+          videoPrompt: { type: 'string' },
+          imagePrompt: { type: 'string' },
+          requiresIdentityContinuity: { type: 'boolean' },
+          preserveStageMap: { type: 'boolean' },
+          requiredReferenceIds: { type: 'array', items: { type: 'string' } },
+          insertionStrategy: { type: 'string' },
+        },
+        required: ['artisticPurpose', 'videoPrompt'],
+      },
+    },
+    customCompositions: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          name: { type: 'string' },
+          kind: { type: 'string' },
+          artisticIntent: { type: 'string' },
+          startSec: { type: 'number' },
+          durationSec: { type: 'number' },
+          title: { type: 'string' },
+          subtitle: { type: 'string' },
+          accentColor: { type: 'string' },
+          fontFamily: { type: 'string' },
+        },
+        required: ['name', 'artisticIntent'],
+      },
+    },
+    colorGradingPlan: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          clipId: { type: 'string' },
+          section: { type: 'string' },
+          exposure: { type: 'number' },
+          contrast: { type: 'number' },
+          saturation: { type: 'number' },
+          temperature: { type: 'number' },
+          tint: { type: 'number' },
+          shadows: { type: 'number' },
+          highlights: { type: 'number' },
+          lookName: { type: 'string' },
+          reason: { type: 'string' },
+        },
+      },
+    },
+  },
+  required: ['summary', 'operations'],
+} as const
+
+export interface DirectorAuthorialOverride {
+  visualLanguage?: string
+  emotionalIntent?: string
+  narrativeStrategy?: string
+  cadenceDescription?: string
+  restraintPreferred?: boolean
+  targetShotMinSec?: number
+  targetShotMaxSec?: number
+  lookDescription?: string
+  openingApproach?: string
+  climaxApproach?: string
+  endingApproach?: string
+  typographyMood?: string
+  useCustomVisuals?: boolean
+  baseColorGrade?: EditorClipColorGrade
+  climaxColorGrade?: EditorClipColorGrade
+  bridgeColorGrade?: EditorClipColorGrade
+}
+
+export interface DirectorCustomCompositionSpec {
+  name: string
+  kind: string
+  artisticIntent: string
+  startSec?: number
+  durationSec?: number
+  title?: string
+  subtitle?: string
+  accentColor?: string
+  fontFamily?: string
+}
+
+export interface DirectorColorGradeAssignment {
+  clipId?: string
+  section?: string
+  colorGrade: EditorClipColorGrade
+  reason?: string
+}
+
+function parseColorGradeObject(raw: unknown): EditorClipColorGrade | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const o = raw as Record<string, unknown>
+  const grade: EditorClipColorGrade = {}
+  if (typeof o.exposure === 'number' && Number.isFinite(o.exposure)) grade.exposure = clamp(o.exposure, -0.5, 0.5)
+  if (typeof o.contrast === 'number' && Number.isFinite(o.contrast)) grade.contrast = clamp(o.contrast, 0.75, 1.35)
+  if (typeof o.saturation === 'number' && Number.isFinite(o.saturation)) grade.saturation = clamp(o.saturation, 0.55, 1.35)
+  if (typeof o.temperature === 'number' && Number.isFinite(o.temperature)) grade.temperature = clamp(o.temperature, 3800, 9000)
+  const parseRgb = (v: unknown): { r: number; g: number; b: number } | undefined => {
+    if (!v || typeof v !== 'object') return undefined
+    const rgb = v as Record<string, unknown>
+    if (typeof rgb.r === 'number' && typeof rgb.g === 'number' && typeof rgb.b === 'number') {
+      return {
+        r: clamp(rgb.r, -0.25, 0.25),
+        g: clamp(rgb.g, -0.25, 0.25),
+        b: clamp(rgb.b, -0.25, 0.25),
+      }
+    }
+    return undefined
+  }
+  const shadows = parseRgb(o.shadows)
+  if (shadows) grade.shadows = shadows
+  const highlights = parseRgb(o.highlights)
+  if (highlights) grade.highlights = highlights
+  if (typeof o.lookName === 'string' && o.lookName.trim()) grade.lookName = o.lookName.trim().slice(0, 80)
+  return Object.keys(grade).length > 0 ? grade : undefined
+}
+
+function parseLooseDirectorJsonObject(rawText: string): Record<string, unknown> | null {
+  const cleaned = String(rawText ?? '')
+    .replace(/```json/gi, '')
+    .replace(/```/g, '')
+    .trim()
+  const startIdx = cleaned.indexOf('{')
+  const endIdx = cleaned.lastIndexOf('}')
+  if (startIdx < 0 || endIdx <= startIdx) return null
+  try {
+    const parsed = JSON.parse(cleaned.slice(startIdx, endIdx + 1))
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null
+  } catch {
+    return null
+  }
+}
+
+export function extractDirectorAuthorialOverride(rawText: string): DirectorAuthorialOverride | null {
+  const obj = parseLooseDirectorJsonObject(rawText)
+  const raw = obj?.authorialDirection
+  if (!raw || typeof raw !== 'object') return null
+  const d = raw as Record<string, unknown>
+  const out: DirectorAuthorialOverride = {}
+  if (typeof d.visualLanguage === 'string' && d.visualLanguage.trim()) out.visualLanguage = d.visualLanguage.trim().slice(0, 260)
+  if (typeof d.emotionalIntent === 'string' && d.emotionalIntent.trim()) out.emotionalIntent = d.emotionalIntent.trim().slice(0, 320)
+  if (typeof d.narrativeStrategy === 'string' && d.narrativeStrategy.trim()) out.narrativeStrategy = d.narrativeStrategy.trim().slice(0, 360)
+  if (typeof d.cadenceDescription === 'string' && d.cadenceDescription.trim()) out.cadenceDescription = d.cadenceDescription.trim().slice(0, 220)
+  if (typeof d.restraintPreferred === 'boolean') out.restraintPreferred = d.restraintPreferred
+  if (typeof d.targetShotMinSec === 'number' && Number.isFinite(d.targetShotMinSec)) out.targetShotMinSec = clamp(d.targetShotMinSec, 0.8, 8)
+  if (typeof d.targetShotMaxSec === 'number' && Number.isFinite(d.targetShotMaxSec)) out.targetShotMaxSec = clamp(d.targetShotMaxSec, 1.5, 14)
+  if (typeof d.lookDescription === 'string' && d.lookDescription.trim()) out.lookDescription = d.lookDescription.trim().slice(0, 240)
+  if (typeof d.openingApproach === 'string' && d.openingApproach.trim()) out.openingApproach = d.openingApproach.trim().slice(0, 220)
+  if (typeof d.climaxApproach === 'string' && d.climaxApproach.trim()) out.climaxApproach = d.climaxApproach.trim().slice(0, 220)
+  if (typeof d.endingApproach === 'string' && d.endingApproach.trim()) out.endingApproach = d.endingApproach.trim().slice(0, 220)
+  if (typeof d.typographyMood === 'string' && d.typographyMood.trim()) out.typographyMood = d.typographyMood.trim().slice(0, 80)
+  if (typeof d.useCustomVisuals === 'boolean') out.useCustomVisuals = d.useCustomVisuals
+  const baseGrade = parseColorGradeObject(d.baseColorGrade)
+  if (baseGrade) out.baseColorGrade = baseGrade
+  const climaxGrade = parseColorGradeObject(d.climaxColorGrade)
+  if (climaxGrade) out.climaxColorGrade = climaxGrade
+  const bridgeGrade = parseColorGradeObject(d.bridgeColorGrade)
+  if (bridgeGrade) out.bridgeColorGrade = bridgeGrade
+  return Object.keys(out).length > 0 ? out : null
+}
+
+export function extractDirectorCustomCompositions(rawText: string): DirectorCustomCompositionSpec[] {
+  const obj = parseLooseDirectorJsonObject(rawText)
+  if (!Array.isArray(obj?.customCompositions)) return []
+  return obj.customCompositions
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item): DirectorCustomCompositionSpec | null => {
+      const name = String(item.name ?? '').trim()
+      const artisticIntent = String(item.artisticIntent ?? '').trim()
+      if (!name || !artisticIntent) return null
+      return {
+        name: name.slice(0, 100),
+        kind: String(item.kind ?? 'kinetic_typography').trim().slice(0, 60),
+        artisticIntent: artisticIntent.slice(0, 240),
+        startSec: typeof item.startSec === 'number' && Number.isFinite(item.startSec) ? Math.max(0, item.startSec) : undefined,
+        durationSec: typeof item.durationSec === 'number' && Number.isFinite(item.durationSec) ? clamp(item.durationSec, 1.0, 8.0) : undefined,
+        title: typeof item.title === 'string' && item.title.trim() ? item.title.trim().slice(0, 120) : undefined,
+        subtitle: typeof item.subtitle === 'string' && item.subtitle.trim() ? item.subtitle.trim().slice(0, 160) : undefined,
+        accentColor: typeof item.accentColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(item.accentColor.trim()) ? item.accentColor.trim() : undefined,
+        fontFamily: typeof item.fontFamily === 'string' && item.fontFamily.trim() ? item.fontFamily.trim().slice(0, 60) : undefined,
+      }
+    })
+    .filter((x): x is DirectorCustomCompositionSpec => Boolean(x))
+    .slice(0, 4)
+}
+
+export function extractDirectorColorGradingPlan(rawText: string): DirectorColorGradeAssignment[] {
+  const obj = parseLooseDirectorJsonObject(rawText)
+  if (!Array.isArray(obj?.colorGradingPlan)) return []
+  return obj.colorGradingPlan
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item): DirectorColorGradeAssignment | null => {
+      const grade = parseColorGradeObject(item)
+      if (!grade) return null
+      return {
+        clipId: typeof item.clipId === 'string' && item.clipId.trim() ? item.clipId.trim() : undefined,
+        section: typeof item.section === 'string' && item.section.trim() ? item.section.trim() : undefined,
+        colorGrade: grade,
+        reason: typeof item.reason === 'string' && item.reason.trim() ? item.reason.trim().slice(0, 160) : undefined,
+      }
+    })
+    .filter((x): x is DirectorColorGradeAssignment => Boolean(x))
+    .slice(0, 60)
+}
+
+/**
  * Constrói o prompt aberto do Atlas Creative Director — livre de receitas fixas de 5 pilares,
- * entregue com Media Intelligence, Music Intelligence, Memória Cinematográfica e Creative Toolkit.
+ * com o prompt do usuário como mandato artístico soberano e entrega completa de letra,
+ * Media Intelligence, Music Intelligence, Memória Cinematográfica, Toolkit e MCP ao vivo.
  */
 export function buildOpenCreativeDirectorPrompt(input: {
   projectName: string
@@ -149,6 +485,12 @@ export function buildOpenCreativeDirectorPrompt(input: {
   userInstruction?: string
   timeline: EditorTimeline
   remediationNotes?: string[]
+  editorProjectId?: string
+  runId?: string | null
+  fullLyrics?: string | null
+  timedLyrics?: Array<{ start: number; end: number; text: string }>
+  visualBibleDetails?: Record<string, unknown> | null
+  liveMcpTools?: { attached: boolean; serverName: string; exposedTools: string[] } | null
   flowExpansionContext?: {
     authorized: boolean
     allowNewImages: boolean
@@ -164,11 +506,12 @@ export function buildOpenCreativeDirectorPrompt(input: {
   const editableClips = input.timeline.clips
     .filter((c) => c.role === 'media' && !isPlaceholderClip(c) && trackById.get(c.trackId)?.kind === 'video')
     .sort((a, b) => a.start - b.start)
-    .slice(0, 36)
+    .slice(0, 80)
     .map((c) => ({
       clipId: c.id,
       sceneId: c.aiSlot?.sceneId ?? null,
       sceneKind: c.aiSlot?.sceneKind ?? (trackById.get(c.trackId)?.name?.match(/b-?roll/i) ? 'broll' : 'vocal'),
+      trackName: trackById.get(c.trackId)?.name ?? null,
       start: round2(c.start),
       end: round2(clipEnd(c)),
       duration: round2(clipDuration(c)),
@@ -179,15 +522,25 @@ export function buildOpenCreativeDirectorPrompt(input: {
       qcNote: c.aiSlot?.qcNote ?? null,
     }))
 
+  const timedLyricsCompact = (input.timedLyrics ?? [])
+    .filter((line) => line.text.trim().length > 0)
+    .slice(0, 120)
+    .map((line) => `[${round2(line.start)}s-${round2(line.end)}s] ${line.text.trim()}`)
+
   const payload = {
     project: input.projectName,
+    ...(input.editorProjectId ? { editorProjectId: input.editorProjectId } : {}),
+    ...(input.runId ? { runId: input.runId } : {}),
     provider: input.provider,
-    cinematic_direction_brief: input.brief,
+    ...(input.fullLyrics?.trim() ? { fullLyrics: input.fullLyrics.trim().slice(0, 12_000) } : {}),
+    ...(timedLyricsCompact.length > 0 ? { timedLyrics: timedLyricsCompact } : {}),
+    ...(input.visualBibleDetails ? { visualBible: input.visualBibleDetails } : {}),
+    cinematic_direction_brief_baseline_optional: input.brief,
     music_intelligence: {
       bpm: input.musicalMap.estimatedBpm,
       energyProfile: input.musicalMap.overallEnergyProfile,
       sections: input.musicalMap.sections,
-      dynamicEvents: input.musicalMap.dynamicEvents.slice(0, 12),
+      dynamicEvents: input.musicalMap.dynamicEvents.slice(0, 20),
       policy: input.musicalMap.antiMechanicalBeatCutPolicy,
     },
     media_intelligence: {
@@ -195,8 +548,8 @@ export function buildOpenCreativeDirectorPrompt(input: {
       deliveryMode: input.mediaPackage.deliveryMode,
       epistemicDisclosure: input.mediaPackage.epistemicDisclosure,
       continuityScore: input.continuity.continuityScore,
-      continuityIssues: input.continuity.issues.slice(0, 8),
-      clips: input.mediaPackage.structuredClipSummaries.slice(0, 24),
+      continuityIssues: input.continuity.issues.slice(0, 14),
+      clips: input.mediaPackage.structuredClipSummaries.slice(0, 48),
     },
     cinematic_memory: {
       analyzedProductions: input.memoryDiagnosis.analyzedProductionsCount,
@@ -211,6 +564,15 @@ export function buildOpenCreativeDirectorPrompt(input: {
       alerts: input.memoryDiagnosis.repetitionAlerts.map((a) => a.recommendation),
     },
     ...buildCompactToolkitSummaryForDirector(input.toolkitSnapshot),
+    ...(input.liveMcpTools?.attached
+      ? {
+          liveMcpSession: {
+            attached: true,
+            serverName: input.liveMcpTools.serverName,
+            availableTools: input.liveMcpTools.exposedTools.slice(0, 40),
+          },
+        }
+      : {}),
     ...(input.flowExpansionContext ? { flowCinematicExpansion: input.flowExpansionContext } : {}),
     ...(input.remediationNotes?.length ? { autonomousRemediationApplied: input.remediationNotes } : {}),
     timelineSummary: {
@@ -236,21 +598,33 @@ export function buildOpenCreativeDirectorPrompt(input: {
     ],
   }
 
+  const userDirective = input.userInstruction?.trim()
   return [
-    'Você é o Diretor Cinematográfico Aberto do Atlas Studio (Open Creative Engine).',
-    'Sua missão é transformar esta música específica em uma obra audiovisual original, coerente e emocionalmente verdadeira.',
+    'Você é o Diretor Cinematográfico, Montador, Colorista e Designer de Movimento do Atlas Studio.',
+    ...(userDirective
+      ? [
+          '',
+          '=== DIREÇÃO CRIATIVA DO USUÁRIO (MANDATO PRINCIPAL SOBERANO) ===',
+          userDirective,
+          '=== FIM DA DIREÇÃO DO USUÁRIO ===',
+          'Subordine todas as decisões criativas (ritmo, cor, tipografia, novos B-rolls Flow, filmagens externas, composições originais) à direção do usuário acima e à análise real desta música. O campo `cinematic_direction_brief_baseline_optional` no contexto abaixo é apenas um rascunho técnico substituível — você DEVE definir sua própria direção original no campo `authorialDirection`.',
+        ]
+      : [
+          'Sua missão é transformar esta música específica em uma obra audiovisual original, coerente e emocionalmente verdadeira, definindo sua própria direção autoral em `authorialDirection`.',
+        ]),
     '',
-    'PRINCÍPIOS DE LIBERDADE E RIGOR ARTÍSTICO:',
-    '1. NÃO siga receitas fixas nem listas engessadas de efeitos. Contenção, silêncio visual e cortes secos limpos são plenamente encorajados quando servirem melhor à obra.',
+    'PRINCÍPIOS DE LIBERDADE, FERRAMENTAS REAIS E RIGOR ARTÍSTICO:',
+    '1. NÃO siga receitas fixas nem listas engessadas de efeitos. Contenção, silêncio visual e cortes secos limpos são plenamente encorajados quando servirem melhor à obra — assim como dinamismo multicâmera, novos B-rolls e tipografia autoral quando a música e o pedido exigirem.',
     '2. Diferencie identidade do artista (preservar) de repetição editorial (evitar repetir padrões dos clipes anteriores listados em `cinematic_memory`).',
     '3. Nunca altere o áudio master, nunca sobrescreva clipes bloqueados/editados manualmente e proteja 100% da sincronia labial em cenas vocais.',
-    '4. Use métricas visuais reais (`media_intelligence`) para corrigir saltos de exposição/cor e evitar quadros congelados ou repetição visual.',
-    '5. Combine livremente os recursos disponíveis em `creative_toolkit` (cor paramétrica, stock footage licenciado, Creative Code Lab, HyperFrames alpha, expansão Flow/ComfyUI) apenas quando houver intenção artística real — nunca para encher espaço nem substituir performance vocal. NÃO reintroduza indiscriminadamente partículas (`bits-particles`), godrays (`godray`), glow, bloom, névoa (`mist`), flares (`lens-flare`), sobreposições atmosféricas ou efeitos de fantasia (`dream`, `bits-aurora`) — esses recursos continuam disponíveis apenas quando houver necessidade artística explícita; priorize fotografia, montagem, novos B-rolls e movimentos naturais, jamais mascarando mídias inadequadas com efeitos.',
+    '4. Use métricas visuais reais (`media_intelligence`) e a letra completa (`fullLyrics`/`timedLyrics`) para alinhar cortes, corrigir saltos de exposição/cor via `colorGradingPlan` e eliminar lacunas ou quadros congelados.',
+    input.liveMcpTools?.attached
+      ? `5. FERRAMENTAS MCP REAIS ATIVAS (${input.liveMcpTools.serverName}): você tem acesso real ao ecossistema Atlas durante esta sessão (ex.: stock_list_sources, stock_search_media, inspect_video, analyze_music_advanced, recommend_and_prepare_typography, get_timeline). Use ferramentas de leitura/pesquisa sempre que ajudarem sua decisão criativa e consolide o plano estruturado completo no JSON final (evite acionar mutações duplicadas de Flow/timeline via MCP que já serão executadas de forma idempotente pelo seu JSON final).`
+      : '5. Combine livremente os recursos disponíveis em `creative_toolkit` (cor paramétrica em `colorGradingPlan`, filmagens externas em `stockQueries` com consultas em inglês precisas para a narrativa desta obra, composições sob demanda em `customCompositions`, e expansão Flow em `cinematicBrollExpansions`) apenas quando houver intenção artística real — nunca para encher espaço nem substituir performance vocal. Evite efeitos atmosféricos artificiais ou genéricos sem justificativa física da cena.',
     input.flowExpansionContext?.authorized
-      ? `6. EXPANSÃO CINEMATOGRÁFICA AUTÔNOMA AUTORIZADA NO GOOGLE FLOW (modalidade=${input.flowExpansionContext.quantityMode}${input.flowExpansionContext.targetCountHint ? `, alvo≈${input.flowExpansionContext.targetCountHint} novos B-rolls` : ''}): você TEM capacidade operacional real de criar novos vídeos cinematográficos no Google Flow (narrativos, simbólicos, ambientais, instrumentais, performance não-vocal sem articulação labial, continuidade, abertura/encerramento ou autorais). NÃO se limite a zoom/efeitos/transições nem devolva apenas recomendações textuais — inclua cada nova cena desejada em \`cinematicBrollExpansions\`, com descrição visual rica, realismo fotográfico natural e atmosfera limpa (sem partículas flutuantes artificiais, poeira decorativa, névoa/fumaça sem fonte física ou raios volumétricos exagerados — preservando apenas fenômenos naturais fisicamente motivados pela cena), lente/distância focal, enquadramento, movimento natural de câmera, iluminação/temperatura de cor e continuidade (proibido órbita 360°, canto/movimento labial em B-roll, espelhamento de tatuagem ou trechos de letra no prompt).`
-      : '6. Expansão Flow não autorizada nesta execução: trabalhe com mídias existentes, cor paramétrica, ritmo limpo e recursos autorizados sem prometer gerações não autorizadas.',
-    '7. Use exclusivamente `clipId`s reais presentes em `editableClips` e devolva apenas JSON válido contendo `{ "summary": "...", "editorialNotes": ["..."], "operations": [...], "stockQueries"?: [...], "cinematicBrollExpansions"?: [{ "artisticPurpose": "...", "category": "narrative|symbolic|ambient|instrumental|non_vocal_performance|continuity|opening_closing|authorial", "creativeRationale": "...", "musicalSection": "...", "suggestedTimestampSec": 0, "desiredTimelineDurationSec": 4, "videoPrompt": "...", "imagePrompt"?: "...", "requiresIdentityContinuity"?: false, "preserveStageMap"?: false, "requiredReferenceIds"?: [], "insertionStrategy"?: "cutaway_overlay|split_insert|replace_inferior_nonvocal|new_broll_layer|opening_hook|closing_tag" }] }`.',
-    input.userInstruction?.trim() ? `\nORIENTAÇÃO ADICIONAL DO USUÁRIO: ${input.userInstruction.trim()}` : '',
+      ? `6. EXPANSÃO CINEMATOGRÁFICA AUTÔNOMA AUTORIZADA NO GOOGLE FLOW (modalidade=${input.flowExpansionContext.quantityMode}${input.flowExpansionContext.targetCountHint ? `, alvo≈${input.flowExpansionContext.targetCountHint} novos B-rolls` : ''}): você TEM capacidade operacional real de gerar novos vídeos cinematográficos no Google Flow. Inclua cada nova cena desejada em \`cinematicBrollExpansions\` (prompts em inglês cinematográfico, realismo fotográfico natural coerente com a Bíblia Visual, lente, enquadramento, movimento físico motivado; proibido órbita 360°, câmera/tripé visível, canto/movimento labial em B-roll, espelhamento de tatuagem ou letra no prompt).`
+      : '6. Expansão Flow não autorizada nesta execução: trabalhe com mídias existentes, filmagens externas autorizadas, cor paramétrica, tipografia e ritmo limpo sem prometer gerações não autorizadas.',
+    '7. Use exclusivamente `clipId`s reais presentes em `editableClips` e devolva JSON válido com `{ "summary": "...", "authorialDirection": { ... }, "editorialNotes": ["..."], "operations": [...], "colorGradingPlan"?: [...], "stockQueries"?: [{ "query": "...", "englishQuery": "...", "alternativeQueries": ["..."], "mediaKind": "video|image", "narrativePurpose": "...", "targetStartSec": 0, "durationSec": 4 }], "cinematicBrollExpansions"?: [...], "customCompositions"?: [...] }`.',
     '',
     'CONTEXTO COMPLETO DA PRODUÇÃO:',
     JSON.stringify(payload),
@@ -274,6 +648,7 @@ export function compileOriginalDirectionToTimeline(input: {
   clipMetrics?: readonly ClipVisualAnalysisMetrics[]
   customCompositionAsset?: { assetId: string; durationSec: number; startSec: number; hasAlpha: boolean; recipeId: string; sourceProjectDir: string } | null
   stockInsertAsset?: { assetId: string; durationSec: number; startSec: number; provenanceId: string; colorGrade?: EditorClipColorGrade } | null
+  stockInsertAssets?: Array<{ assetId: string; durationSec: number; startSec: number; provenanceId: string; colorGrade?: EditorClipColorGrade }>
 }): { timeline: EditorTimeline; decisions: string[] } {
   let next: EditorTimeline = {
     ...input.baseTimeline,
@@ -337,6 +712,16 @@ export function compileOriginalDirectionToTimeline(input: {
   }
 
   for (const clip of mutableVisualClips) {
+    // Preserva colorGrade explicitamente atribuído pela IA (colorGradingPlan), apenas harmonizando exposição se ausente
+    if (clip.colorGrade && Object.keys(clip.colorGrade).length > 0 && input.variantKind !== 'restrained_purity') {
+      const expBoost = exposureFixByAsset.get(clip.assetId)
+      if (expBoost && clip.colorGrade.exposure == null) {
+        next = updateClip(next, clip.id, {
+          colorGrade: { ...clip.colorGrade, exposure: round2(clamp(expBoost, -0.35, 0.35)) },
+        })
+      }
+      continue
+    }
     const grade = resolveGradeForTime(clip.start)
     const expBoost = exposureFixByAsset.get(clip.assetId)
     if (expBoost) {
@@ -480,20 +865,48 @@ export function compileOriginalDirectionToTimeline(input: {
       input.brief.graphicElements.typographyMood === 'editorial_minimal'
         ? ['title-quote', 'title-chapter', 'title-cinematic']
         : input.brief.graphicElements.typographyMood === 'concert_bold'
-          ? ['title-split', 'title-outline', 'title-neon']
+          ? ['title-cinematic', 'title-split', 'title-chapter']
           : ['title-chapter', 'title-cinematic', 'title-split']
     const chosenTitleTpl = openingPool.find((t) => !avoidTpls.has(t)) ?? openingPool[0]!
     const titleStart = input.brief.openingStrategy.kind === 'cold_open_vocal_intimacy' ? Math.min(3.5, totalDur * 0.25) : 0.6
+    const titleDur = Math.min(4.0, totalDur * 0.3)
+    const hasVocalAtTitleStart = mutableVisualClips.some(
+      (c) => isVocalOrLipsyncClip(c, next) && c.start <= titleStart + 0.5 && clipEnd(c) >= titleStart + 0.5,
+    )
+    const captionTracks = new Set(
+      next.tracks.filter((t) => /legenda|caption/i.test(t.name)).map((t) => t.id),
+    )
+    const hasCaptionOverlap = next.clips.some(
+      (c) => captionTracks.has(c.trackId) && c.start < titleStart + titleDur && clipEnd(c) > titleStart,
+    )
     const insertedTitle = insertTextClip(next, chosenTitleTpl, {
       start: round2(titleStart),
-      duration: Math.min(4.0, totalDur * 0.3),
+      duration: titleDur,
       exactStart: true,
       title: input.brief.musicName,
       subtitle: input.brief.artistName,
     })
     if (insertedTitle.clipId) {
       next = insertedTitle.timeline
-      decisions.push(`Tipografia "${chosenTitleTpl}" posicionada em ${round2(titleStart)}s (mood ${input.brief.graphicElements.typographyMood}).`)
+      const safeY = hasVocalAtTitleStart ? (hasCaptionOverlap ? 18 : 84) : hasCaptionOverlap ? 38 : 50
+      next = {
+        ...next,
+        clips: next.clips.map((c) =>
+          c.id === insertedTitle.clipId && c.text
+            ? {
+                ...c,
+                text: {
+                  ...c.text,
+                  yPercent: safeY,
+                  showPlate: hasVocalAtTitleStart ? true : c.text.showPlate,
+                },
+              }
+            : c,
+        ),
+      }
+      decisions.push(
+        `Tipografia profissional "${chosenTitleTpl}" posicionada em ${round2(titleStart)}s (zona segura y=${safeY}%, mood ${input.brief.graphicElements.typographyMood}).`,
+      )
     }
 
     if (input.brief.endingStrategy.kind === 'editorial_credits_roll_hyperframes' && totalDur >= 14) {
@@ -517,35 +930,46 @@ export function compileOriginalDirectionToTimeline(input: {
     next.tracks.find((t) => t.kind === 'video' && !t.locked && /b-?roll|overlay/i.test(t.name)) ??
     next.tracks.find((t) => t.kind === 'video' && !t.locked)
 
-  if (input.stockInsertAsset && overlayTrack) {
-    const stockClip: EditorClip = {
-      id: createEditorId(),
-      assetId: input.stockInsertAsset.assetId,
-      trackId: overlayTrack.id,
-      start: round2(input.stockInsertAsset.startSec),
-      inPoint: 0,
-      outPoint: round2(input.stockInsertAsset.durationSec),
-      sourceDuration: input.stockInsertAsset.durationSec,
-      volume: 0,
-      muted: true,
-      fit: 'cover',
-      scale: 1,
-      opacity: 1,
-      fadeIn: 0.25,
-      fadeOut: 0.25,
-      effects: [],
-      colorGrade: input.stockInsertAsset.colorGrade ?? resolveGradeForTime(input.stockInsertAsset.startSec),
-      creativeMeta: {
-        origin: 'stock_licensed',
-        provenanceId: input.stockInsertAsset.provenanceId,
-      },
-      animation: { inId: null, outId: null, comboId: null, inDuration: 0.5, outDuration: 0.5 },
-      role: 'media',
-      effectId: null,
-      text: null,
+  const allStockInserts =
+    input.stockInsertAssets && input.stockInsertAssets.length > 0
+      ? input.stockInsertAssets
+      : input.stockInsertAsset
+        ? [input.stockInsertAsset]
+        : []
+
+  if (allStockInserts.length > 0 && overlayTrack) {
+    const newStockClips: EditorClip[] = []
+    for (const st of allStockInserts) {
+      const stockClip: EditorClip = {
+        id: createEditorId(),
+        assetId: st.assetId,
+        trackId: overlayTrack.id,
+        start: round2(st.startSec),
+        inPoint: 0,
+        outPoint: round2(st.durationSec),
+        sourceDuration: st.durationSec,
+        volume: 0,
+        muted: true,
+        fit: 'cover',
+        scale: 1,
+        opacity: 1,
+        fadeIn: 0.25,
+        fadeOut: 0.25,
+        effects: [],
+        colorGrade: st.colorGrade ?? resolveGradeForTime(st.startSec),
+        creativeMeta: {
+          origin: 'stock_licensed',
+          provenanceId: st.provenanceId,
+        },
+        animation: { inId: null, outId: null, comboId: null, inDuration: 0.5, outDuration: 0.5 },
+        role: 'media',
+        effectId: null,
+        text: null,
+      }
+      newStockClips.push(stockClip)
+      decisions.push(`Filmagem externa licenciada (${st.provenanceId}) integrada em ${round2(st.startSec)}s com cor harmonizada.`)
     }
-    next = { ...next, clips: [...next.clips, stockClip] }
-    decisions.push(`Filmagem externa licenciada (${input.stockInsertAsset.provenanceId}) integrada com cor harmonizada.`)
+    next = { ...next, clips: [...next.clips, ...newStockClips] }
   }
 
   if (input.customCompositionAsset && overlayTrack) {
@@ -599,6 +1023,7 @@ export function evaluateMontageVariantCandidate(input: {
   previewSegmentRangeSec: { start: number; end: number }
   renderedPreviewPath: string | null
   previewInspected: boolean
+  aiAuthoredDirection?: boolean
 }): MontageVariantCandidate {
   const sig = extractTimelineStructuralSignature({
     projectId: input.variantId,
@@ -620,10 +1045,11 @@ export function evaluateMontageVariantCandidate(input: {
         ? 14
         : 0
 
+  const preferBespoke = !input.brief.editingRhythm.restraintPreferred || Boolean(input.aiAuthoredDirection)
   const fitsBrief =
-    (input.brief.editingRhythm.restraintPreferred && input.approachKind === 'restrained_purity') ||
-    (!input.brief.editingRhythm.restraintPreferred && input.approachKind === 'bespoke_direction')
-      ? 12
+    (input.brief.editingRhythm.restraintPreferred && !input.aiAuthoredDirection && input.approachKind === 'restrained_purity') ||
+    (preferBespoke && input.approachKind === 'bespoke_direction')
+      ? 14
       : input.approachKind === 'bespoke_direction'
         ? 8
         : 0
@@ -839,6 +1265,40 @@ export function evaluateProfessionalQcScorecard(input: {
     }
   }
 
+  // 4b. Auditoria real de tipografia e legibilidade (margens seguras, colisão com legendas e duração legível)
+  const captionTrackIds = new Set(
+    input.timeline.tracks.filter((t) => /legenda|caption/i.test(t.name)).map((t) => t.id),
+  )
+  const captionClips = input.timeline.clips.filter((c) => captionTrackIds.has(c.trackId))
+  const editorialTitles = input.timeline.clips.filter(
+    (c) => isTextClip(c) && !captionTrackIds.has(c.trackId),
+  )
+  let titleLegibilityPenalty = 0
+  for (const tClip of editorialTitles) {
+    const tDur = clipDuration(tClip)
+    const yPct = tClip.text?.yPercent ?? 50
+    const emptyTitle = !tClip.text?.title?.trim() && !tClip.text?.subtitle?.trim()
+    const outOfSafeArea = yPct < 8 || yPct > 94
+    const collidesCaption =
+      yPct >= 72 &&
+      captionClips.some((cap) => cap.start < clipEnd(tClip) && clipEnd(cap) > tClip.start)
+    if (emptyTitle || outOfSafeArea || collidesCaption || tDur < 1.0) {
+      titleLegibilityPenalty += 12
+      defects.push({
+        code: 'QC_TITLE_LEGIBILITY_ISSUE',
+        severity: 'warning',
+        criterion: 'legibility',
+        message: collidesCaption
+          ? `Título "${tClip.text?.title ?? tClip.id}" colide verticalmente com legenda sincronizada em ${round2(tClip.start)}s.`
+          : outOfSafeArea
+            ? `Título "${tClip.text?.title ?? tClip.id}" posicionado fora da margem segura (y=${yPct}%).`
+            : `Título "${tClip.text?.title ?? tClip.id}" com legibilidade insuficiente (duração ${round2(tDur)}s).`,
+        autoFixable: true,
+        clipId: tClip.id,
+      })
+    }
+  }
+
   if (!input.realInspectionPerformed) {
     defects.push({
       code: 'QC_UNINSPECTED_NO_APPROVAL',
@@ -851,15 +1311,41 @@ export function evaluateProfessionalQcScorecard(input: {
 
   const hasErrors = defects.some((d) => d.severity === 'error')
   const warnCount = defects.filter((d) => d.severity === 'warning').length
+  const visualGapDefectsCount = defects.filter((d) => d.code === 'QC_TIMELINE_VISUAL_GAPS').length
+  const provisionalStaticCount = defects.filter((d) => d.code === 'QC_PROVISIONAL_STATIC_FRAMES').length
+  const needsCorrectionCount = defects.filter((d) => d.code === 'QC_NEEDS_CORRECTION_CLIPS').length
+
+  // Critérios derivados de medições reais da timeline e inspeção (sem notas constantes fictícias!)
+  const distinctLookCount = new Set(
+    visualClipsSorted.map((c) => c.colorGrade?.lookName || (c.colorGrade ? 'custom' : '')).filter(Boolean),
+  ).size
+  const gradedCoverageRatio =
+    visualClipsSorted.length > 0
+      ? visualClipsSorted.filter((c) => Boolean(c.colorGrade && Object.keys(c.colorGrade).length > 0)).length /
+        visualClipsSorted.length
+      : 0
 
   const criteria: ProfessionalQcCriteriaScores = {
-    musicalFidelity: clamp(90 - warnCount * 3, 40, 100),
-    artistIdentity: 92,
-    narrativeCoherence: clamp(88 + (sig.hasStockMedia || sig.hasCustomCompositions ? 5 : 0), 40, 100),
-    editingRhythm: clamp(90 - (input.brief.editingRhythm.restraintPreferred && sig.punchInSplitCount > 2 ? 15 : 0), 40, 100),
+    musicalFidelity: clamp(92 - warnCount * 3 - visualGapDefectsCount * 8, 35, 100),
+    artistIdentity: clamp(95 - needsCorrectionCount * 14 - (input.continuity.issues.some((i) => i.kind === 'visual_repetition') ? 4 : 0), 40, 100),
+    narrativeCoherence: clamp(
+      86 +
+        (sig.hasStockMedia || sig.hasCustomCompositions ? 6 : 0) -
+        visualGapDefectsCount * 10 -
+        provisionalStaticCount * 6,
+      35,
+      100,
+    ),
+    editingRhythm: clamp(
+      91 -
+        (input.brief.editingRhythm.restraintPreferred && sig.punchInSplitCount > 2 ? 15 : 0) -
+        visualGapDefectsCount * 8,
+      35,
+      100,
+    ),
     spatialContinuity: clamp(input.continuity.continuityScore, 40, 100),
     visualContinuity: clamp(input.continuity.continuityScore + (sig.hasParametricColorGrade ? 6 : 0), 40, 100),
-    originality: clamp(92 - repeatedFx.length * 16, 30, 100),
+    originality: clamp(92 - repeatedFx.length * 16 + (sig.hasCustomCompositions ? 4 : 0), 30, 100),
     naturalness: clamp(
       92 -
         (input.brief.editingRhythm.restraintPreferred && totalFx > 2 ? 20 : 0) -
@@ -868,14 +1354,42 @@ export function evaluateProfessionalQcScorecard(input: {
       100,
     ),
     lipSyncIntegrity: unmutedVideos.length === 0 ? 96 : 55,
-    footageQuality: clamp(input.continuity.issues.some((i) => i.kind === 'blur_artifact') ? 72 : 90, 40, 100),
-    colorGrading: sig.hasParametricColorGrade ? 92 : 76,
-    legibility: 90,
+    footageQuality: clamp(
+      92 -
+        (input.continuity.issues.some((i) => i.kind === 'blur_artifact') ? 16 : 0) -
+        provisionalStaticCount * 10,
+      35,
+      100,
+    ),
+    colorGrading: clamp(
+      Math.round(72 + gradedCoverageRatio * 18 + Math.min(6, distinctLookCount * 3)),
+      40,
+      100,
+    ),
+    legibility: clamp(
+      (editorialTitles.length > 0 ? 94 : 88) - titleLegibilityPenalty,
+      35,
+      100,
+    ),
     effectsQuality: clamp(90 - (totalFx > 6 ? 15 : 0) - (postFxAudit.hasUnsolicitedAtmosphericPostFx ? 12 : 0), 40, 100),
-    emotionalImpact: 90,
+    emotionalImpact: clamp(
+      84 +
+        (distinctLookCount >= 2 ? 5 : 0) +
+        (sig.hasStockMedia || sig.hasCustomCompositions ? 4 : 0) +
+        (visualGapDefectsCount === 0 ? 3 : -10) -
+        provisionalStaticCount * 5,
+      35,
+      100,
+    ),
     absenceOfExcessiveRepetition: clamp(94 - repeatedFx.length * 18 - Math.round(input.continuity.visualRepetitionRate * 30), 25, 100),
-    absenceOfArtifacts: input.continuity.issues.some((i) => i.kind === 'frozen_clip') ? 55 : 94,
-    technicalIntegrity: !hasErrors ? 96 : 50,
+    absenceOfArtifacts: clamp(
+      95 -
+        (input.continuity.issues.some((i) => i.kind === 'frozen_clip') ? 35 : 0) -
+        visualGapDefectsCount * 10,
+      30,
+      100,
+    ),
+    technicalIntegrity: !hasErrors ? 96 : Math.max(35, 65 - visualGapDefectsCount * 12),
   }
 
   const allVals = Object.values(criteria)

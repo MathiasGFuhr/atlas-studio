@@ -828,10 +828,34 @@ export class StockFootageEngineService {
     mediaKind: 'video' | 'image',
     limit: number,
   ): StockMediaCandidate[] {
-    const tokens = query
+    const rawTokens = query
       .toLowerCase()
-      .split(/\s+/)
+      .split(/[\s,;/]+/)
       .filter((t) => t.length >= 2)
+    const bilingualEquiv: Record<string, string[]> = {
+      road: ['estrada', 'caminho'],
+      sunrise: ['amanhecer', 'nascer'],
+      sunset: ['entardecer', 'crepusculo'],
+      stars: ['estrela', 'estrelas', 'ceu'],
+      starry: ['estrelado', 'estrela', 'ceu'],
+      christmas: ['natal', 'natalino'],
+      candle: ['vela', 'velas'],
+      night: ['noite', 'noturno'],
+      lights: ['luz', 'luzes'],
+      storm: ['tempestade', 'nuvens'],
+      wall: ['muro', 'pedra'],
+      ocean: ['mar', 'oceano'],
+      rain: ['chuva'],
+      estrada: ['road', 'horizon'],
+      amanhecer: ['sunrise', 'dawn'],
+      natal: ['christmas', 'holiday'],
+      vela: ['candle', 'flame'],
+    }
+    const tokens = Array.from(
+      new Set(
+        rawTokens.flatMap((t) => [t, ...(bilingualEquiv[t] ?? [])]),
+      ),
+    )
     const allowedExts = new Set(mediaKind === 'video' ? EDITOR_VIDEO_EXTENSIONS : EDITOR_IMAGE_EXTENSIONS)
     const out: StockMediaCandidate[] = []
 

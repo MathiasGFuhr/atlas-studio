@@ -80,6 +80,7 @@ export async function runCodexPrompt(options: {
   reasoningEffort?: string
   threadId?: string
   extraReadableDirs?: string[]
+  mcpServers?: Record<string, { command: string; args?: string[]; env?: Record<string, string> }>
   onChunk?: (text: string) => void
   signal?: AbortSignal
 }): Promise<string> {
@@ -109,6 +110,7 @@ async function runCliExec(options: {
   reasoningEffort?: string
   threadId?: string
   extraReadableDirs?: string[]
+  mcpServers?: Record<string, { command: string; args?: string[]; env?: Record<string, string> }>
   onChunk?: (text: string) => void
   signal?: AbortSignal
 }): Promise<string> {
@@ -134,6 +136,21 @@ async function runCliExec(options: {
   const effort = options.reasoningEffort?.trim()
   if (effort) {
     args.push('-c', `model_reasoning_effort="${effort}"`)
+  }
+
+  if (options.mcpServers) {
+    for (const [rawName, cfg] of Object.entries(options.mcpServers)) {
+      const serverName = rawName.replace(/[^a-zA-Z0-9_-]/g, '_')
+      if (!serverName || !cfg?.command) continue
+      args.push('-c', `mcp_servers.${serverName}.command=${JSON.stringify(cfg.command)}`)
+      if (cfg.args && cfg.args.length > 0) {
+        args.push('-c', `mcp_servers.${serverName}.args=${JSON.stringify(cfg.args)}`)
+      }
+      if (cfg.env && Object.keys(cfg.env).length > 0) {
+        const pairs = Object.entries(cfg.env).map(([k, v]) => `${JSON.stringify(k)}=${JSON.stringify(v)}`)
+        args.push('-c', `mcp_servers.${serverName}.env={${pairs.join(', ')}}`)
+      }
+    }
   }
 
   for (const dir of options.extraReadableDirs ?? []) {

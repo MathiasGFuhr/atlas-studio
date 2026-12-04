@@ -98,6 +98,57 @@ export interface SelfHealingEventRecord {
   recoveredAt: string
 }
 
+export interface DirectorToolExecutionRecord {
+  toolName: string
+  status: 'ok' | 'error'
+  durationMs: number
+  timestamp: string
+  summary?: string
+}
+
+export interface DirectorSessionMcpTelemetry {
+  attached: boolean
+  serverName: string
+  exposedToolsCount: number
+  exposedToolsSample: string[]
+  invokedTools: DirectorToolExecutionRecord[]
+  reason?: string | null
+}
+
+/**
+ * Estados operacionais canônicos da Sessão de Direção Cinematográfica Orientada por Prompt
+ * (persistidos em disco e refletidos na interface limpa sem porcentagens fictícias).
+ */
+export type DirectorSessionStageId =
+  | 'queued'
+  | 'analyzing_music_and_media'
+  | 'developing_direction'
+  | 'planning_actions'
+  | 'searching_external_media'
+  | 'importing_external_media'
+  | 'submitting_flow_jobs'
+  | 'waiting_flow_jobs'
+  | 'downloading_flow_media'
+  | 'inspecting_new_media'
+  | 'editing_timeline'
+  | 'applying_color_and_typography'
+  | 'creating_custom_visuals'
+  | 'rendering_preview'
+  | 'reviewing_rendered_result'
+  | 'refining_issues'
+  | 'completed'
+  | 'completed_with_warnings'
+  | 'paused_by_user'
+  | 'failed'
+  | 'cancelled'
+
+export interface DirectorProgressStep {
+  id: string
+  label: string
+  status: 'pending' | 'active' | 'done' | 'warning' | 'failed' | 'skipped'
+  detail?: string | null
+}
+
 export interface CreativeDirectorSessionSnapshot {
   sessionId: string
   projectId: string
@@ -107,10 +158,27 @@ export interface CreativeDirectorSessionSnapshot {
   artistName: string
   providerUsed: EditingDirectorProvider
   modelUsed: string | null
+  canonicalModelUsed?: string | null
+  costNote?: string | null
+  /** Prompt original integral escrito pelo usuário — direção criativa soberana da sessão. */
+  userPrompt?: string
+  /** Permissões efetivamente autorizadas pelo usuário para esta sessão. */
+  authorizedPermissions?: OpenCreativeEnginePermissions
+  /** Telemetria real do acesso MCP e ferramentas efetivamente invocadas pela IA. */
+  mcpTelemetry?: DirectorSessionMcpTelemetry | null
+  /** Resumo autoral da direção desenvolvida pela própria IA escolhida. */
+  authorialDirectionNote?: string | null
+  /** Estado operacional canônico da sessão autônoma. */
+  operationalStage?: DirectorSessionStageId
+  /** Etapas legíveis em linguagem humana (sem jargão técnico nem barra fictícia). */
+  progressSteps?: DirectorProgressStep[]
+  pausedByUser?: boolean
+  cancelledByUser?: boolean
   autonomyMode: EditingDirectorAutonomyMode
   autonomousModeCleanUi: boolean
-  status: 'running' | 'completed' | 'failed'
+  status: 'running' | 'completed' | 'paused' | 'failed' | 'cancelled'
   startedAt: string
+  updatedAt?: string
   completedAt: string | null
   brief: OriginalCinematicDirectionBrief
   toolkitSnapshot: CreativeToolkitSnapshot
