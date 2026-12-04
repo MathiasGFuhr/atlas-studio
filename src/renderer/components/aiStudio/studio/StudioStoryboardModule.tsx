@@ -719,10 +719,12 @@ export function StudioStoryboardModule({
           </div>
         </div>
 
-        {/* Painel unificado da cadeia completa: Frame B-roll → QC → Vídeo B-roll */}
+        {/* Painel unificado em 2 fases: Fase 1 Imagens → Barreira → Fase 2 Vídeos (Flow + ComfyUI) */}
         <StudioUnifiedBrollBatchPanel
           batch={frameBatch}
           sceneVms={sceneVms}
+          storyboardPhaseState={snapshot.storyboardPhaseState ?? frameBatch?.storyboardPhaseState ?? null}
+          comfySceneBatch={snapshot.comfySceneBatch ?? null}
           busy={frameBatchBusy}
           onPause={() => void handlePauseFrameBatch()}
           onResume={() => void handleResumeFrameBatch()}

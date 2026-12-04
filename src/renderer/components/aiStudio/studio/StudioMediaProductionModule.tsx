@@ -778,10 +778,12 @@ export function StudioMediaProductionModule({
           </StudioButton>
         </div>
 
-        {/* Painel unificado da cadeia completa: Frame B-roll → QC → Vídeo B-roll */}
+        {/* Painel unificado em 2 fases: Fase 1 Imagens → Barreira → Fase 2 Vídeos (Flow + ComfyUI) */}
         <StudioUnifiedBrollBatchPanel
           batch={frameBatch}
           sceneVms={sceneVms}
+          storyboardPhaseState={snapshot.storyboardPhaseState ?? frameBatch?.storyboardPhaseState ?? null}
+          comfySceneBatch={snapshot.comfySceneBatch ?? null}
           busy={busyAction !== null && busyAction.startsWith('frames')}
           onStartAll={() => void handleStartUnifiedFrameBatch('all_scenes')}
           onPause={() => void handlePauseUnifiedFrameBatch()}
