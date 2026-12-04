@@ -2097,20 +2097,23 @@ describe('SceneFrameBatchService — Geração automática em lote de todos os f
 
     const capturedSubmits: FlowImageSubmitRequest[] = []
     const capturedVideoSubmits: FlowVideoSubmitRequest[] = []
+    let allowB01Approval = false
     const mockProvider = createDynamicMockFlowProvider({
       capturedSubmits,
       capturedVideoSubmits,
       getCreditsPerImage: () => 2,
       getCreditsPerVideo: () => 20,
-      // O próprio Google Flow informa saldo insuficiente real para o vídeo B02 -> pausa APENAS a faixa de vídeo B02 enquanto V03 continua!
-      failVideoSubmitOnceWith: () =>
-        'FLOW_INSUFFICIENT_CREDITS: Google Flow reports insufficient credits for video generation.',
+      // Após liberação da barreira de imagens: B01 conclui vídeo; B02 (2ª tentativa de vídeo) recebe recusa real de créditos -> pausa APENAS B02!
+      failVideoSubmitOnceWith: (attempt) =>
+        attempt === 2
+          ? 'FLOW_INSUFFICIENT_CREDITS: Google Flow reports insufficient credits for video generation.'
+          : null,
     })
 
     const selectiveQc: SceneFrameVisualQcEvaluator = {
       async evaluateSceneFrameImage(input) {
-        // B01 reprova sempre -> vídeo B01 NUNCA deve ser disparado!
-        const pass = input.sceneNumber !== 1
+        // B01 reprova na primeira fase -> barreira de imagens segura TODOS os vídeos (nem B01 nem B02 são enviados)!
+        const pass = input.sceneNumber !== 1 || allowB01Approval
         return {
           report: {
             inspectedAt: new Date().toISOString(),
@@ -2153,20 +2156,35 @@ describe('SceneFrameBatchService — Geração automática em lote de todos os f
     const snap = orchestrator.getWorkspaceSnapshot(run.id, owner)
     const batch = snap.sceneFrameBatch!
     expect(batch.status).toBe('waiting_human_approval')
+    expect(batch.storyboardPhaseState?.barrier.satisfied).toBe(false)
 
-    // B01: frame rejeitado -> vídeo bloqueado (JAMAIS enviado ao Veo!)
+    // B01: frame rejeitado -> barreira de imagens mantém TODOS os vídeos retidos (JAMAIS envia B01 ou B02!)
     expect(batch.items['1']?.status).toBe('rejected')
     expect(batch.items['1']?.videoStatus).toBe('waiting_approved_frame')
-
-    // B02: frame aprovado, mas vídeo pausado por recusa REAL do Google Flow (FLOW_INSUFFICIENT_CREDITS) sem quebrar o restante da fila!
     expect(batch.items['2']?.status).toBe('approved')
-    expect(batch.items['2']?.videoStatus).toBe('paused_needs_intervention')
-    expect(batch.items['2']?.lastVideoErrorCode).toBe('FLOW_INSUFFICIENT_CREDITS')
-    expect(batch.brollVideosPausedCount).toBe(1)
-
-    // V03: fila NÃO quebrou — seguiu adiante e aprovou V03 normalmente!
+    expect(batch.items['2']?.videoStatus).toBe('ready_to_generate')
     expect(batch.items['3']?.status).toBe('approved')
     expect(capturedVideoSubmits).toHaveLength(0)
+
+    // Fase 2: ao corrigir e aprovar B01, a barreira libera automaticamente -> B01 gera vídeo e B02 pausa isoladamente em FLOW_INSUFFICIENT_CREDITS!
+    allowB01Approval = true
+    await orchestrator.resumeSceneFrameBatch(run.id, owner)
+
+    await waitForBatch(() => {
+      const s = orchestrator.getWorkspaceSnapshot(run.id, owner)
+      return Boolean(s.sceneFrameBatch && s.sceneFrameBatch.status !== 'running')
+    })
+
+    const afterBatch = orchestrator.getWorkspaceSnapshot(run.id, owner).sceneFrameBatch!
+    expect(afterBatch.storyboardPhaseState?.barrier.satisfied).toBe(true)
+    expect(afterBatch.items['1']?.status).toBe('approved')
+    expect(afterBatch.items['1']?.videoStatus).toBe('completed')
+    expect(afterBatch.items['2']?.status).toBe('approved')
+    expect(afterBatch.items['2']?.videoStatus).toBe('paused_needs_intervention')
+    expect(afterBatch.items['2']?.lastVideoErrorCode).toBe('FLOW_INSUFFICIENT_CREDITS')
+    expect(afterBatch.brollVideosPausedCount).toBe(1)
+    expect(afterBatch.items['3']?.status).toBe('approved')
+    expect(capturedVideoSubmits).toHaveLength(1)
   })
 
   it('persiste cadeia B-roll no SQLite, recupera após reinício no meio do vídeo sem duplicar frames/vídeos e bloqueia disparo direto sem frame aprovado', async () => {
@@ -2493,7 +2511,7 @@ describe('SceneFrameBatchService — Geração automática em lote de todos os f
     expect(blockedDirect.error?.code).toBe('BROLL_APPROVED_FRAME_REQUIRED')
   })
 
-  it('filas independentes não-bloqueantes (maxConcurrency=2): continua gerando frames, QC e preparo LTX-2.5 enquanto vídeo B-roll lento renderiza no Veo', async () => {
+  it('barreira Imagens Primeiro, Vídeos Depois (maxConcurrency=2): conclui frames V02/V03 + QC + preparo ComfyUI antes de liberar vídeo B01 no Veo Watchdog', async () => {
     const owner = 'user-nonblocking-queues-9'
     const { project, run, projDir, singerPermId } = seedProductionWithReferences(tempRoot, owner)
 
@@ -2583,7 +2601,7 @@ describe('SceneFrameBatchService — Geração automática em lote de todos os f
       ],
     })
 
-    // B01 já tem frame aprovado -> dispara vídeo Veo imediatamente enquanto V02 e V03 precisam de frames!
+    // B01 já tem frame aprovado, mas V02 e V03 ainda precisam de frames -> vídeo B01 SÓ pode disparar após V02 e V03 aprovados!
     const b01Frame = writeUniquePng(path.join(projDir, '06_Imagens', 'B01_frame_v1.png'), 'b01-nb-9')
     aiStudioRepository.saveSceneAsset({
       ownerUserId: owner,
@@ -2607,6 +2625,7 @@ describe('SceneFrameBatchService — Geração automática em lote de todos os f
     })
 
     let releaseSlowVeo = false
+    const timeline: string[] = []
     const capturedSubmits: FlowImageSubmitRequest[] = []
     const capturedVideoSubmits: FlowVideoSubmitRequest[] = []
     const mockProvider = createDynamicMockFlowProvider({
@@ -2615,6 +2634,12 @@ describe('SceneFrameBatchService — Geração automática em lote de todos os f
       maxConcurrency: 2,
       getCreditsPerImage: () => 2,
       getCreditsPerVideo: () => 0,
+      onSubmit: (_req, seq) => {
+        timeline.push(`frame_submit:${seq}`)
+      },
+      onVideoSubmit: () => {
+        timeline.push('video_submit:B01')
+      },
       getJobOverride: async (id) => {
         if (id.startsWith('fp-broll-vid-') && !releaseSlowVeo) {
           return {
@@ -2629,6 +2654,7 @@ describe('SceneFrameBatchService — Geração automática em lote de todos os f
 
     const approvingQc: SceneFrameVisualQcEvaluator = {
       async evaluateSceneFrameImage(input) {
+        timeline.push(`qc_approved:${input.sceneId}`)
         return {
           report: {
             inspectedAt: new Date().toISOString(),
@@ -2660,8 +2686,7 @@ describe('SceneFrameBatchService — Geração automática em lote de todos os f
 
     await orchestrator.startSceneFrameBatch(run.id, owner, { approvalMode: 'autonomous' })
 
-    // Enquanto B01 AINDA está `running` remotamente no Veo (releaseSlowVeo === false),
-    // V02 e V03 DEVEM ser gerados, aprovados pelo QC e preparados para LTX-2.5 sem bloquear!
+    // Após todas as imagens aprovadas (barreira satisfeita), B01 dispara automaticamente no Veo e entra no Watchdog!
     await waitForBatch(() => {
       const snap = orchestrator.getWorkspaceSnapshot(run.id, owner)
       const b = snap.sceneFrameBatch
@@ -2669,14 +2694,21 @@ describe('SceneFrameBatchService — Geração automática em lote de todos os f
         b &&
         b.status === 'running' &&
         b.items['1']?.videoStatus === 'generating' &&
+        (b.remoteWatchdogJobs?.length ?? 0) === 1 &&
         b.items['2']?.status === 'approved' &&
         b.items['3']?.status === 'approved' &&
         b.ltxReadyScenesCount === 2,
       )
     })
 
+    // Prova cronológica: o vídeo B01 SÓ foi submetido DEPOIS da aprovação de V02 e V03!
+    const videoIdx = timeline.indexOf('video_submit:B01')
+    expect(videoIdx).toBeGreaterThan(timeline.indexOf('qc_approved:V02'))
+    expect(videoIdx).toBeGreaterThan(timeline.indexOf('qc_approved:V03'))
+
     const midSnap = orchestrator.getWorkspaceSnapshot(run.id, owner)
     const midBatch = midSnap.sceneFrameBatch!
+    expect(midBatch.storyboardPhaseState?.barrier.satisfied).toBe(true)
     expect(midBatch.queues?.images.completedCount).toBe(3)
     expect(midBatch.queues?.qc.completedCount).toBe(3)
     expect(midBatch.queues?.brollVideos.status).toBe('waiting_provider')

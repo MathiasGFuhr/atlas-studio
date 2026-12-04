@@ -62,13 +62,51 @@ import {
   type FlowDispatchLease,
 } from '../flow/FlowDispatchGovernor'
 import { sharedFlowStageTimings } from '../flow/flowStageTimings'
+import {
+  classifySceneImageRequirements,
+  evaluateProductionStoryboardPhaseState,
+  isSceneAuthorizedTextToVideo,
+  type ProductionStoryboardPhaseState,
+} from '../../../shared/aiStudio/storyboardPhaseMachine'
 
 const DEFAULT_REMOTE_RECONCILIATION_INTERVAL_MS = 90_000
 const MAX_PROCESSING_RECONCILIATION_ATTEMPTS = 24
 const MAX_INDETERMINATE_RECONCILIATION_ATTEMPTS_WHEN_IDLE = 2
 
+function safeDiskFileExists(localPath: string): boolean {
+  try {
+    return Boolean(localPath && fs.existsSync(localPath))
+  } catch {
+    return false
+  }
+}
+
+function safeDiskFileSize(localPath: string, recordedSize: number): number {
+  try {
+    if (localPath && fs.existsSync(localPath)) {
+      return fs.statSync(localPath).size
+    }
+  } catch {
+    /* fallback to recorded size */
+  }
+  return recordedSize > 0 ? recordedSize : 0
+}
+
 export interface SceneFrameBatchCallbacks {
   onBatchUpdated?: (batch: SceneFrameBatchRecord) => void
+  /** Disparado automaticamente quando a Barreira de Conclusão das Imagens desta produção é satisfeita (Fase 3 → Fase 4). */
+  onImageBarrierSatisfied?: (
+    runId: string,
+    ownerUserId: string,
+    phaseState: ProductionStoryboardPhaseState,
+  ) => void
+  /** Preparação local paralela de performance (corte WAV + validação LTX) durante a Fase de Imagens — SEM GPU / SEM despacho remoto. */
+  preparePerformanceSceneLocally?: (input: {
+    runId: string
+    ownerUserId: string
+    sceneNumber: number
+    sceneId: string
+  }) => Promise<{ preparedAudio?: boolean; note?: string } | void>
   ensureProjectWorkspaceFolder: (projectId: string, runId: string) => string
   syncOfficialSingerSheet: (
     runId: string,
@@ -326,10 +364,11 @@ function findNextQueuedScene(
   latestFrames: Map<number, AiStudioSceneAssetRecord>,
   latestVideos: Map<number, AiStudioSceneAssetRecord>,
   excludeSceneNumber?: number | null,
+  imageBarrierSatisfied?: boolean,
 ): { sceneNumber: number; sceneId: string; kind: 'broll_video' | 'frame' } | null {
   const autoChain = batch.autoChainBrollVideos !== false
 
-  // 1. Próxima cena pendente de frame (prioridade anti-starvation sobre vídeos Veo lentos)
+  // 1. Próxima cena pendente de frame (FASE 2 — Images First: todas as imagens obrigatórias concluem antes de vídeos)
   for (const sceneNum of batch.orderedSceneNumbers) {
     if (excludeSceneNumber != null && sceneNum === excludeSceneNumber) continue
     const item = batch.items[String(sceneNum)]
@@ -348,17 +387,18 @@ function findNextQueuedScene(
     return { sceneNumber: sceneNum, sceneId: item.sceneId, kind: 'frame' }
   }
 
-  // 2. Próxima cena B-roll cujo frame já foi aprovado e está pronta para vídeo Veo
-  if (autoChain) {
+  // 2. Próxima cena B-roll elegível SOMENTE após a Barreira de Conclusão das Imagens desta produção (FASE 4 — Videos Second)
+  const barrierOpen =
+    imageBarrierSatisfied !== undefined
+      ? imageBarrierSatisfied
+      : Boolean(batch.storyboardPhaseState?.barrier.satisfied)
+  if (autoChain && barrierOpen) {
     for (const sceneNum of batch.orderedSceneNumbers) {
       if (excludeSceneNumber != null && sceneNum === excludeSceneNumber) continue
       const item = batch.items[String(sceneNum)]
       if (!item || item.category !== 'NARRATIVE_BROLL') continue
       if (isBrollVideoCompletedOnDisk(latestVideos.get(sceneNum))) continue
-      if (
-        isFrameApprovedAndValid(latestFrames.get(sceneNum)) &&
-        item.videoStatus === 'ready_to_generate'
-      ) {
+      if (item.videoStatus === 'ready_to_generate') {
         return { sceneNumber: sceneNum, sceneId: item.sceneId, kind: 'broll_video' }
       }
     }
@@ -417,11 +457,16 @@ function buildQueuesSnapshot(
   batch: SceneFrameBatchRecord,
   latestFrames: Map<number, AiStudioSceneAssetRecord>,
   runtime?: MultiQueueRuntimeTelemetry,
+  phaseState?: ProductionStoryboardPhaseState | null,
 ): Record<SceneFrameBatchQueueName, SceneFrameBatchQueueState> {
   const nowIso = new Date().toISOString()
   const autoChain = batch.autoChainBrollVideos !== false
   const isRunning = batch.status === 'running'
   const isPaused = batch.status === 'paused' || batch.status === 'waiting_human_approval'
+  const barrierSatisfied =
+    phaseState !== undefined && phaseState !== null
+      ? phaseState.barrier.satisfied
+      : Boolean(batch.storyboardPhaseState?.barrier.satisfied)
 
   const watchdogList: Array<{
     kind: 'frame_image' | 'broll_video'
@@ -644,21 +689,24 @@ function buildQueuesSnapshot(
       : runtime && runtime.submittingVideoScenes.size > 0
         ? 'active'
         : activeVideoWatchdog.length > 0 ||
-            (isRunning && (singleSlotBusyWithImageForVideo || reconcilingVideosCount > 0))
+            activeVideoSceneIds.length > 0 ||
+            (isRunning && reconcilingVideosCount > 0)
           ? 'waiting_provider'
           : completedVideos >= totalBroll
             ? 'completed'
-            : isPaused && completedVideos < totalBroll
-              ? 'paused'
-              : isRunning && readyVideosCount > 0
-                ? 'active'
-                : isRunning && waitingFrameVideosCount > 0
-                  ? 'idle'
-                  : pausedVideos > 0 && completedVideos < totalBroll
-                    ? 'paused'
-                    : errorVideos > 0 && readyVideosCount === 0
-                      ? 'error'
-                      : 'idle'
+            : !barrierSatisfied
+              ? 'idle'
+              : isPaused && completedVideos < totalBroll
+                ? 'paused'
+                : isRunning && readyVideosCount > 0
+                  ? 'active'
+                  : isRunning && waitingFrameVideosCount > 0
+                    ? 'idle'
+                    : pausedVideos > 0 && completedVideos < totalBroll
+                      ? 'paused'
+                      : errorVideos > 0 && readyVideosCount === 0
+                        ? 'error'
+                        : 'idle'
 
   const firstActiveVideoWatch = activeVideoWatchdog[0] ?? null
   const nonReconcilingPausedVideos = Math.max(0, pausedVideos - reconcilingVideosCount)
@@ -672,11 +720,11 @@ function buildQueuesSnapshot(
           ? `Submetendo ${activeVideoSceneIds.join(', ')} ao Google Flow`
           : completedVideos >= totalBroll
             ? `${completedVideos}/${totalBroll} vídeos B-roll concluídos`
-            : isRunning && runtime?.reconciliationInProgress && reconcilingVideoSceneIds.length > 0
-              ? `Reconciliando ${reconcilingVideoSceneIds.join(', ')} no Google Flow · ${completedVideos}/${totalBroll} concluídos${readyVideosCount > 0 ? ` · ${readyVideosCount} pronto(s)` : ''}`
-              : isRunning && singleSlotBusyWithImageForVideo
-                ? `${completedVideos}/${totalBroll} concluídos · ${readyVideosCount} pronto(s) (intercalando c/ Imagens)${waitingFrameVideosCount > 0 ? ` · ${waitingFrameVideosCount} aguardando frame` : ''}${reconcilingVideosCount > 0 ? ` · ${reconcilingVideosCount} reconciliando` : nonReconcilingPausedVideos > 0 ? ` · ${nonReconcilingPausedVideos} pausado(s)` : ''}`
-                : `${completedVideos}/${totalBroll} concluídos${readyVideosCount > 0 ? ` · ${readyVideosCount} pronto(s)` : ''}${waitingFrameVideosCount > 0 ? ` · ${waitingFrameVideosCount} aguardando frame` : ''}${reconcilingVideosCount > 0 ? ` · ${reconcilingVideosCount} reconciliando` : ''}${nonReconcilingPausedVideos > 0 ? ` · ${nonReconcilingPausedVideos} pausado(s)` : ''}`
+            : !barrierSatisfied
+              ? `Aguardando conclusão das imagens${readyVideosCount > 0 ? ` · ${readyVideosCount} preparado(s)` : ''}${completedVideos > 0 ? ` · ${completedVideos}/${totalBroll} preservado(s)` : ''}`
+              : isRunning && runtime?.reconciliationInProgress && reconcilingVideoSceneIds.length > 0
+                ? `Reconciliando ${reconcilingVideoSceneIds.join(', ')} no Google Flow · ${completedVideos}/${totalBroll} concluídos${readyVideosCount > 0 ? ` · ${readyVideosCount} pronto(s)` : ''}`
+                : `${completedVideos}/${totalBroll} concluídos${readyVideosCount > 0 ? ` · ${readyVideosCount} preparado(s)` : ''}${waitingFrameVideosCount > 0 ? ` · ${waitingFrameVideosCount} aguardando frame` : ''}${reconcilingVideosCount > 0 ? ` · ${reconcilingVideosCount} reconciliando` : ''}${nonReconcilingPausedVideos > 0 ? ` · ${nonReconcilingPausedVideos} pausado(s)` : ''}`
 
   const downloadsStatus: SceneFrameBatchQueueState['status'] =
     activeDownloadsCount > 0 || queuedDownloadsCount > 0
@@ -708,7 +756,7 @@ function buildQueuesSnapshot(
   const ltxDetail =
     ltxTotalPerf === 0
       ? 'Sem cenas de performance no escopo'
-      : `${ltxReadyPerf}/${ltxTotalPerf} performance(s) pronta(s) p/ LTX-2.5${ltxBlockedPerf > 0 ? ` · ${ltxBlockedPerf} bloqueada(s)` : ''}`
+      : `${ltxReadyPerf}/${ltxTotalPerf} performance(s) preparada(s) localmente para ComfyUI${ltxBlockedPerf > 0 ? ` · ${ltxBlockedPerf} bloqueada(s)` : ''}`
 
   return {
     images: {
@@ -772,7 +820,7 @@ function buildQueuesSnapshot(
     },
     ltxPrep: {
       name: 'ltxPrep',
-      label: 'Preparo LTX-2.5',
+      label: 'Preparo ComfyUI',
       status: ltxStatus,
       activeCount: runtime?.ltxPrepActive ? 1 : 0,
       queuedCount: ltxWaitingPerf,
@@ -793,8 +841,16 @@ function recomputeFrameBatchCounters(
   latestVideos: Map<number, AiStudioSceneAssetRecord>,
   scenesByNum?: Map<number, AiStudioIpcStoryboardScene>,
   runtime?: MultiQueueRuntimeTelemetry,
+  phaseState?: ProductionStoryboardPhaseState | null,
 ): void {
   const autoChain = batch.autoChainBrollVideos !== false
+  const barrierSatisfied =
+    phaseState !== undefined && phaseState !== null
+      ? phaseState.barrier.satisfied
+      : Boolean(batch.storyboardPhaseState?.barrier.satisfied)
+  const reqByScene = new Map(
+    (phaseState?.barrier.sceneRequirements ?? []).map((r) => [r.sceneNumber, r]),
+  )
   let completedCount = 0
   let generatedCount = 0
   let approvedCount = 0
@@ -852,23 +908,32 @@ function recomputeFrameBatchCounters(
       }
     }
 
+    const sceneReq = reqByScene.get(sceneNum) ?? null
+    if (sceneReq && !sceneReq.requiresInitialFrame) {
+      item.status = 'skipped_already_approved'
+      item.framePipelineStage = 'approved'
+      item.lastError = null
+    }
+
     if (latest && latest.localPath && fs.existsSync(latest.localPath)) {
       generatedCount += 1
     }
 
-    // Fila 5: Preparação não-bloqueante para LTX-2.5 (performances vocais/instrumentais)
+    // Fila 5: Preparação local paralela para ComfyUI (performances vocais/instrumentais — sem GPU antecipada)
     if (item.category === 'VOCAL_PERFORMANCE' || item.category === 'INSTRUMENTAL_PERFORMANCE') {
       ltxTotalPerformanceScenes += 1
-      if (isFrameApprovedAndValid(latest)) {
+      if (isFrameApprovedAndValid(latest) || (sceneReq && !sceneReq.requiresInitialFrame)) {
         const durSec =
           sceneRow && sceneRow.editEndSec > sceneRow.editStartSec
             ? Number((sceneRow.editEndSec - sceneRow.editStartSec).toFixed(1))
             : null
         item.ltxPrepStatus = 'ready'
-        item.ltxPrepNote =
-          durSec != null
-            ? `Frame travado · recorte de áudio ${durSec}s pronto para LTX-2.5`
-            : 'Frame travado e pronto para LTX-2.5'
+        if (!item.ltxPrepNote || item.ltxPrepNote.startsWith('Aguardando') || item.ltxPrepNote.startsWith('Bloqueada')) {
+          item.ltxPrepNote =
+            durSec != null
+              ? `Frame aprovado · recorte de áudio ${durSec}s preparado para ComfyUI`
+              : 'Frame aprovado e preparado para ComfyUI'
+        }
         ltxReadyScenesCount += 1
       } else if (item.status === 'rejected' || latest?.approvalStatus === 'rejected') {
         item.ltxPrepStatus = 'blocked'
@@ -882,7 +947,7 @@ function recomputeFrameBatchCounters(
       item.ltxPrepNote = null
     }
 
-    // Sincronização do estado de vídeo B-roll (Frame B-roll → QC → Vídeo B-roll)
+    // Sincronização do estado de vídeo B-roll (FASE 2 prepara; FASE 4 dispara após Barreira de Imagens)
     if (item.category === 'NARRATIVE_BROLL') {
       brollTotalScenes += 1
       if (latestVideo) {
@@ -890,14 +955,21 @@ function recomputeFrameBatchCounters(
         item.latestVideoVersion = latestVideo.version
       }
 
-      const frameApprovedNow = isFrameApprovedAndValid(latest) || isFrameDoneStatus(item.status)
-      const videoCompletedNow = isBrollVideoCompletedOnDisk(latestVideo)
+      const isAuthorizedT2v = Boolean(sceneReq?.isAuthorizedTextToVideo || (sceneRow && isSceneAuthorizedTextToVideo(sceneRow)))
+      const isExistingMediaDone = sceneReq?.reason === 'existing_approved_media'
+      const frameApprovedNow =
+        isAuthorizedT2v ||
+        isExistingMediaDone ||
+        isFrameApprovedAndValid(latest) ||
+        isFrameDoneStatus(item.status)
+      const videoCompletedNow = isBrollVideoCompletedOnDisk(latestVideo) || isExistingMediaDone
 
       if (videoCompletedNow) {
         if (item.videoStatus !== 'skipped_already_completed') {
           item.videoStatus = 'completed'
         }
         item.videoDownloadStatus = 'downloaded'
+        item.videoPipelineStage = 'approved'
         item.lastVideoError = null
         item.lastVideoErrorCode = null
         item.videoReconciliation = null
@@ -919,6 +991,7 @@ function recomputeFrameBatchCounters(
       ) {
         if (autoChain && frameApprovedNow) {
           item.videoStatus = 'ready_to_generate'
+          item.videoPipelineStage = barrierSatisfied ? 'queued' : 'waiting_dependencies'
           if (
             (item.videoAttempts ?? 0) === 0 &&
             (item.lastVideoErrorCode === 'GOOGLE_FLOW_DOM_SELECTOR_INCOMPATIBLE' ||
@@ -930,6 +1003,7 @@ function recomputeFrameBatchCounters(
           }
         } else {
           item.videoStatus = 'waiting_approved_frame'
+          item.videoPipelineStage = 'waiting_dependencies'
         }
       }
 
@@ -989,12 +1063,15 @@ function recomputeFrameBatchCounters(
 
   batch.ltxReadyScenesCount = ltxReadyScenesCount
   batch.ltxTotalPerformanceScenes = ltxTotalPerformanceScenes
+  if (phaseState !== undefined) {
+    batch.storyboardPhaseState = phaseState
+  }
   if (runtime) {
     batch.providerMaxConcurrency = runtime.providerMaxConcurrency
     batch.remoteWatchdogJobs = serializeWatchdogJobs(runtime.watchdogJobs)
     batch.remoteReconcilingJobs = serializeReconcilingJobs(runtime.reconciliationTargets)
   }
-  batch.queues = buildQueuesSnapshot(batch, latestFrames, runtime)
+  batch.queues = buildQueuesSnapshot(batch, latestFrames, runtime, phaseState)
 }
 
 function isRateLimitOrTransientFlowError(code: string, message: string): boolean {
@@ -1267,6 +1344,47 @@ export class SceneFrameBatchService {
     )
   }
 
+  /**
+   * Avalia a máquina de fases e a Barreira de Conclusão das Imagens desta produção
+   * usando os registros persistidos no SQLite e arquivos físicos reais em disco.
+   */
+  private computeBatchPhaseState(
+    batch: SceneFrameBatchRecord,
+    scenesByNum?: Map<number, AiStudioIpcStoryboardScene>,
+  ): ProductionStoryboardPhaseState | null {
+    try {
+      const run = aiStudioRepository.getRun(batch.runId)
+      if (!run) return null
+      const allScenes = scenesByNum
+        ? [...scenesByNum.values()]
+        : aiStudioRepository.listStoryboardScenes(batch.runId, batch.ownerUserId)
+      // Em escopo `all_scenes` (padrão autônomo e storyboard completo), a barreira exige 100% das cenas
+      // obrigatórias da produção. Em `broll_only` manual, avalia as cenas do escopo do lote.
+      const scenesForBarrier =
+        batch.scope === 'broll_only'
+          ? allScenes.filter((s) => batch.orderedSceneNumbers.includes(s.sceneNumber))
+          : allScenes
+      const allAssets = aiStudioRepository.listSceneAssetsByRun(batch.runId, batch.ownerUserId)
+      let comfyBatch = null
+      try {
+        comfyBatch = aiStudioRepository.getLatestComfySceneBatchByRun(batch.runId, batch.ownerUserId)
+      } catch {
+        comfyBatch = null
+      }
+      return evaluateProductionStoryboardPhaseState({
+        run,
+        scenes: scenesForBarrier,
+        assets: allAssets,
+        frameBatch: batch,
+        comfyBatch,
+        fileExists: safeDiskFileExists,
+        getFileSize: safeDiskFileSize,
+      })
+    } catch {
+      return null
+    }
+  }
+
   private persistAndNotify(
     batch: SceneFrameBatchRecord,
     latestFrames: Map<number, AiStudioSceneAssetRecord>,
@@ -1275,8 +1393,12 @@ export class SceneFrameBatchService {
     runtime?: MultiQueueRuntimeTelemetry,
   ): SceneFrameBatchRecord {
     batch.updatedAt = new Date().toISOString()
-    recomputeFrameBatchCounters(batch, latestFrames, latestVideos, scenesByNum, runtime)
+    const phaseState = this.computeBatchPhaseState(batch, scenesByNum)
+    recomputeFrameBatchCounters(batch, latestFrames, latestVideos, scenesByNum, runtime, phaseState)
     aiStudioRepository.saveSceneFrameBatch(batch)
+    if (phaseState) {
+      aiStudioRepository.updateRunStoryboardPhase(batch.runId, phaseState)
+    }
     try {
       this.callbacks.onBatchUpdated?.(batch)
     } catch {
@@ -1501,10 +1623,24 @@ export class SceneFrameBatchService {
       ]),
     })
 
-    recomputeFrameBatchCounters(batch, latestFrames, latestVideos, scenesByNum)
+    const reconciledPhaseState = this.computeBatchPhaseState(batch, scenesByNum)
+    recomputeFrameBatchCounters(
+      batch,
+      latestFrames,
+      latestVideos,
+      scenesByNum,
+      this.activeRuntimes.get(runId),
+      reconciledPhaseState,
+    )
+    if (reconciledPhaseState) {
+      aiStudioRepository.updateRunStoryboardPhase(runId, reconciledPhaseState)
+    }
 
     const allFramesApproved =
-      batch.orderedSceneNumbers.length > 0 && batch.approvedCount === batch.orderedSceneNumbers.length
+      batch.orderedSceneNumbers.length > 0 &&
+      (reconciledPhaseState
+        ? reconciledPhaseState.barrier.satisfied
+        : batch.approvedCount === batch.orderedSceneNumbers.length)
     const allBrollVideosCompleted =
       batch.autoChainBrollVideos === false ||
       (batch.brollTotalScenes ?? 0) === (batch.brollVideosCompletedCount ?? 0)
@@ -1525,7 +1661,11 @@ export class SceneFrameBatchService {
         (batch.brollTotalScenes ?? 0) > 0 && batch.autoChainBrollVideos !== false
           ? `Concluído: ${batch.approvedCount}/${batch.totalTargets} frames aprovados e ${batch.brollVideosCompletedCount}/${batch.brollTotalScenes} vídeos B-roll concluídos.`
           : `Todos os ${batch.totalTargets} frames do storyboard estão concluídos e aprovados.`
-      recomputeFrameBatchCounters(batch, latestFrames, latestVideos, scenesByNum)
+      const donePhaseState = this.computeBatchPhaseState(batch, scenesByNum)
+      recomputeFrameBatchCounters(batch, latestFrames, latestVideos, scenesByNum, undefined, donePhaseState)
+      if (donePhaseState) {
+        aiStudioRepository.updateRunStoryboardPhase(runId, donePhaseState)
+      }
       mutated = true
     }
 
@@ -1679,6 +1819,15 @@ export class SceneFrameBatchService {
     const maxVideoAttempts = 2
     const latestFrames = getLatestFrameAssetMap(run.id, input.ownerUserId)
     const latestVideos = getLatestBrollVideoAssetMap(run.id, input.ownerUserId)
+    const allRunAssets = aiStudioRepository.listSceneAssetsByRun(run.id, input.ownerUserId)
+    const reqByScene = new Map(
+      classifySceneImageRequirements({
+        scenes,
+        assets: allRunAssets,
+        fileExists: safeDiskFileExists,
+        getFileSize: safeDiskFileSize,
+      }).map((r) => [r.sceneNumber, r]),
+    )
     const scenesByNum = new Map(scenes.map((s) => [s.sceneNumber, s]))
     const now = new Date().toISOString()
 
@@ -1690,9 +1839,16 @@ export class SceneFrameBatchService {
       const sceneId = resolveSceneCode(scene, category)
       const latest = latestFrames.get(scene.sceneNumber) ?? null
       const latestVid = latestVideos.get(scene.sceneNumber) ?? null
-      const alreadyApproved = isFrameApprovedAndValid(latest)
-      const videoAlreadyDone = category === 'NARRATIVE_BROLL' && isBrollVideoCompletedOnDisk(latestVid)
+      const sceneReq = reqByScene.get(scene.sceneNumber) ?? null
+      const frameExempt = sceneReq ? !sceneReq.requiresInitialFrame : false
+      const alreadyApproved = isFrameApprovedAndValid(latest) || frameExempt
+      const isAuthorizedT2v = Boolean(sceneReq?.isAuthorizedTextToVideo)
+      const isExistingMedia = sceneReq?.reason === 'existing_approved_media'
+      const videoAlreadyDone =
+        category === 'NARRATIVE_BROLL' &&
+        (isBrollVideoCompletedOnDisk(latestVid) || isExistingMedia)
       const pendingEligibleGuided =
+        !frameExempt &&
         approvalMode === 'guided' &&
         isFramePendingOnDisk(latest) &&
         evaluateSceneFrameLtx25Eligibility(latest).qcDecision === 'approved'
@@ -1701,7 +1857,7 @@ export class SceneFrameBatchService {
       if (category === 'NARRATIVE_BROLL') {
         if (videoAlreadyDone) {
           initialVideoStatus = 'skipped_already_completed'
-        } else if (autoChainBrollVideos && alreadyApproved) {
+        } else if (autoChainBrollVideos && (alreadyApproved || isAuthorizedT2v)) {
           initialVideoStatus = 'ready_to_generate'
           hasAnyWork = true
         } else {
@@ -1717,6 +1873,18 @@ export class SceneFrameBatchService {
         latest?.qcReport && typeof latest.qcReport === 'object'
           ? (latest.qcReport as Record<string, unknown>)
           : null
+
+      const decisionReason = frameExempt
+        ? sceneReq?.reason === 'authorized_text_to_video'
+          ? 'exempt_authorized_text_to_video'
+          : sceneReq?.reason === 'existing_approved_media'
+            ? 'exempt_existing_approved_media'
+            : 'exempt_legacy_approved_video'
+        : alreadyApproved
+          ? 'Frame já aprovado e salvo no Atlas — pulado sem regenerar.'
+          : isFramePendingOnDisk(latest)
+            ? 'Frame já salvo no Atlas aguardando QC — será avaliado sem regenerar.'
+            : null
 
       items[String(scene.sceneNumber)] = {
         sceneNumber: scene.sceneNumber,
@@ -1769,12 +1937,8 @@ export class SceneFrameBatchService {
             ? undefined
             : videoAlreadyDone
               ? 'approved'
-              : 'queued',
-        lastDecisionReason: alreadyApproved
-          ? 'Frame já aprovado e salvo no Atlas — pulado sem regenerar.'
-          : isFramePendingOnDisk(latest)
-            ? 'Frame já salvo no Atlas aguardando QC — será avaliado sem regenerar.'
-            : null,
+              : 'waiting_dependencies',
+        lastDecisionReason: decisionReason,
         updatedAt: now,
       }
     })
@@ -1799,8 +1963,8 @@ export class SceneFrameBatchService {
       nextSceneId: null,
       currentStageLabel: hasAnyWork
         ? hasBrollScenes && autoChainBrollVideos
-          ? 'Iniciando filas independentes: Imagens · QC paralelo · Vídeos Veo · Downloads · Preparo LTX-2.5...'
-          : `Iniciando geração automática em filas independentes (${approvalMode === 'autonomous' ? 'Modo Autônomo · QC Visual IA' : 'Modo Guiado'})...`
+          ? 'Fase 1 — Imagens: gerando e validando todas as imagens obrigatórias antes de iniciar os vídeos...'
+          : `Fase 1 — Imagens: iniciando geração automática (${approvalMode === 'autonomous' ? 'Modo Autônomo · QC Visual IA' : 'Modo Guiado'})...`
         : 'Todos os frames disponíveis já foram gerados e aguardam revisão humana.',
       maxRetriesPerScene,
       orderedSceneNumbers: scenes.map((s) => s.sceneNumber),
@@ -1838,11 +2002,19 @@ export class SceneFrameBatchService {
       updatedAt: now,
     }
 
-    recomputeFrameBatchCounters(batch, latestFrames, latestVideos, scenesByNum)
-    const allFramesDone = batch.approvedCount === batch.totalTargets
+    const initialPhaseState = this.computeBatchPhaseState(batch, scenesByNum)
+    recomputeFrameBatchCounters(batch, latestFrames, latestVideos, scenesByNum, undefined, initialPhaseState)
+    const allFramesDone = initialPhaseState
+      ? initialPhaseState.barrier.satisfied
+      : batch.approvedCount === batch.totalTargets
     const allBrollVideosDone =
       !autoChainBrollVideos ||
       (batch.brollTotalScenes ?? 0) === (batch.brollVideosCompletedCount ?? 0)
+
+    if (allFramesDone && !allBrollVideosDone && hasAnyWork) {
+      batch.currentStageLabel =
+        'Fase 2 — Vídeos: imagens concluídas — iniciando geração automática de vídeos no Google Flow...'
+    }
 
     if (allFramesDone && allBrollVideosDone) {
       batch.status = 'completed'
@@ -1855,7 +2027,7 @@ export class SceneFrameBatchService {
       return this.persistAndNotify(batch, latestFrames, latestVideos, scenesByNum)
     }
 
-    const firstNext = findNextQueuedScene(batch, latestFrames, latestVideos)
+    const firstNext = findNextQueuedScene(batch, latestFrames, latestVideos, null, allFramesDone)
     batch.nextSceneNumber = firstNext?.sceneNumber ?? null
     batch.nextSceneId = firstNext?.sceneId ?? null
 
@@ -2334,7 +2506,8 @@ export class SceneFrameBatchService {
       ltxPrepActive: false,
     }
     this.activeRuntimes.set(runId, runtime)
-    let imagesDispatchedSinceVideo = 0
+    let barrierSatisfiedNotified = false
+    const locallyPreparedPerfScenes = new Set<number>()
 
     const rateLimitBackoffsByImageScene = new Map<number, number>()
     const rateLimitBackoffsByVideoScene = new Map<number, number>()
@@ -2343,7 +2516,6 @@ export class SceneFrameBatchService {
 
     let globalProviderCooldownUntilMs = 0
     let lastProviderSubmitAtMs = 0
-    let lastSingleSlotDispatchedKind: 'image' | 'video' | null = null
     let hardPaused = false
     let wakeResolve: (() => void) | null = null
 
@@ -2361,11 +2533,77 @@ export class SceneFrameBatchService {
         aiStudioRepository.listStoryboardScenes(runId, ownerUserId).map((s) => [s.sceneNumber, s]),
       )
 
+    const hasAnyInFlightImageWork = (): boolean =>
+      runtime.waitingGovernorImageScenes.size > 0 ||
+      runtime.submittingImageScenes.size > 0 ||
+      runtime.activeQcScenes.size > 0 ||
+      [...runtime.watchdogJobs.values()].some((w) => w.kind === 'frame_image') ||
+      [...runtime.reconciliationTargets.values()].some((t) => t.kind === 'frame_image') ||
+      runtime.downloadQueue.some(
+        (d) => d.kind === 'frame_image' || d.kind === 'recovered_frame_image',
+      ) ||
+      [...runtime.activeDownloads.values()].some(
+        (d) => d.kind === 'frame_image' || d.kind === 'recovered_frame_image',
+      )
+
+    const evaluateBarrierNow = (): {
+      satisfied: boolean
+      phaseState: ProductionStoryboardPhaseState | null
+    } => {
+      const scenesByNum = getScenesMap()
+      const phaseState = this.computeBatchPhaseState(batch, scenesByNum)
+      if (!phaseState) return { satisfied: false, phaseState: null }
+      if (hasAnyInFlightImageWork()) {
+        return { satisfied: false, phaseState }
+      }
+      return { satisfied: phaseState.barrier.satisfied, phaseState }
+    }
+
+    const isImageBarrierSatisfiedNow = (): boolean => evaluateBarrierNow().satisfied
+
+    const triggerLocalPerformancePrep = (sceneNum: number) => {
+      if (!this.callbacks.preparePerformanceSceneLocally) return
+      if (locallyPreparedPerfScenes.has(sceneNum)) return
+      const item = batch.items[String(sceneNum)]
+      if (!item || item.category === 'NARRATIVE_BROLL') return
+      locallyPreparedPerfScenes.add(sceneNum)
+      runtime.ltxPrepActive = true
+      void this.callbacks
+        .preparePerformanceSceneLocally({
+          runId,
+          ownerUserId,
+          sceneNumber: sceneNum,
+          sceneId: item.sceneId,
+        })
+        .then((res) => {
+          item.ltxPrepStatus = 'ready'
+          if (res?.note) {
+            item.ltxPrepNote = res.note
+          } else if (res?.preparedAudio) {
+            item.ltxPrepNote = 'Áudio WAV + prompt LTX preparados localmente — aguardando barreira de imagens para GPU'
+          }
+          item.updatedAt = new Date().toISOString()
+        })
+        .catch((err) => {
+          locallyPreparedPerfScenes.delete(sceneNum)
+          logger.warn('ai_studio.scene_frame_batch.local_perf_prep_failed', {
+            runId,
+            sceneNumber: sceneNum,
+            sceneId: item.sceneId,
+            error: err instanceof Error ? err.message : String(err),
+          })
+        })
+        .finally(() => {
+          runtime.ltxPrepActive = false
+        })
+    }
+
     const syncAndPersist = (updateStageLabel = false) => {
       this.addElapsedSlice(batch)
       const latestFrames = getLatestFrameAssetMap(runId, ownerUserId)
       const latestVideos = getLatestBrollVideoAssetMap(runId, ownerUserId)
       const scenesByNum = getScenesMap()
+      const barrierReadyNow = isImageBarrierSatisfiedNow()
 
       if (updateStageLabel && batch.status === 'running') {
         const parts: string[] = []
@@ -2409,11 +2647,18 @@ export class SceneFrameBatchService {
           }
         }
         if (parts.length > 0) {
-          batch.currentStageLabel = `Filas ativas — ${parts.join(' · ')}`
+          const phasePrefix = barrierReadyNow ? 'Fase 2 (Vídeos)' : 'Fase 1 (Imagens)'
+          batch.currentStageLabel = `${phasePrefix} — ${parts.join(' · ')}`
         }
       }
 
-      const nextPlanned = findNextQueuedScene(batch, latestFrames, latestVideos, batch.currentSceneNumber)
+      const nextPlanned = findNextQueuedScene(
+        batch,
+        latestFrames,
+        latestVideos,
+        batch.currentSceneNumber,
+        barrierReadyNow,
+      )
       batch.nextSceneNumber = nextPlanned?.sceneNumber ?? null
       batch.nextSceneId = nextPlanned?.sceneId ?? null
       this.persistAndNotify(batch, latestFrames, latestVideos, scenesByNum, runtime)
@@ -2478,6 +2723,7 @@ export class SceneFrameBatchService {
         return false
       }
       item.videoStatus = 'ready_to_generate'
+      item.videoPipelineStage = isImageBarrierSatisfiedNow() ? 'queued' : 'waiting_dependencies'
       item.lastVideoError = null
       item.lastVideoErrorCode = null
       return true
@@ -3335,6 +3581,9 @@ export class SceneFrameBatchService {
             item.lastError = null
             const unlockedBroll =
               batch.approvalMode === 'autonomous' && markBrollReadyIfEligible(item, latestVideos)
+            if (batch.approvalMode === 'autonomous' && item.category !== 'NARRATIVE_BROLL') {
+              triggerLocalPerformancePrep(sceneNum)
+            }
             batch.currentPhase = unlockedBroll
               ? 'ready_for_broll_video'
               : batch.approvalMode === 'autonomous'
@@ -3345,7 +3594,7 @@ export class SceneFrameBatchService {
               sceneId: item.sceneId,
               phase: batch.currentPhase,
               message: unlockedBroll
-                ? `Frame ${item.sceneId} aprovado pelo QC (${qcResult.report.overallScore}/100) — liberado para fila de vídeos Veo.`
+                ? `Frame ${item.sceneId} aprovado pelo QC (${qcResult.report.overallScore}/100) — vídeo preparado (aguardando conclusão das imagens).`
                 : batch.approvalMode === 'autonomous'
                   ? `Frame ${item.sceneId} aprovado pelo QC (${qcResult.report.overallScore}/100) e travado.`
                   : `Frame ${item.sceneId} aprovado pelo QC (${qcResult.report.overallScore}/100) — aguardando revisão humana.`,
@@ -3370,6 +3619,9 @@ export class SceneFrameBatchService {
             item.lastDecisionReason = 'reused_previous_approved_version'
             const unlockedBroll =
               batch.approvalMode === 'autonomous' && markBrollReadyIfEligible(item, latestVideos)
+            if (batch.approvalMode === 'autonomous' && item.category !== 'NARRATIVE_BROLL') {
+              triggerLocalPerformancePrep(sceneNum)
+            }
             pushActivity(batch, {
               sceneNumber: sceneNum,
               sceneId: item.sceneId,
@@ -3540,6 +3792,9 @@ export class SceneFrameBatchService {
           item.lastError = null
           item.updatedAt = new Date().toISOString()
           const unlockedBroll = markBrollReadyIfEligible(item, latestVideos)
+          if (item.category !== 'NARRATIVE_BROLL') {
+            triggerLocalPerformancePrep(sceneNum)
+          }
           pushActivity(batch, {
             sceneNumber: sceneNum,
             sceneId: item.sceneId,
@@ -4463,10 +4718,21 @@ export class SceneFrameBatchService {
       const nowMs = Date.now()
       const latestFrames = getLatestFrameAssetMap(runId, ownerUserId)
       const scenesByNum = getScenesMap()
+      const allRunAssets = aiStudioRepository.listSceneAssetsByRun(runId, ownerUserId)
+      const reqByScene = new Map(
+        classifySceneImageRequirements({
+          scenes: [...scenesByNum.values()],
+          assets: allRunAssets,
+          fileExists: safeDiskFileExists,
+          getFileSize: safeDiskFileSize,
+        }).map((r) => [r.sceneNumber, r]),
+      )
       for (const sceneNum of batch.orderedSceneNumbers) {
         const item = batch.items[String(sceneNum)]
         const sceneRow = scenesByNum.get(sceneNum)
         if (!item || !sceneRow) continue
+        const req = reqByScene.get(sceneNum)
+        if (req && !req.requiresInitialFrame) continue
         if (isFrameApprovedAndValid(latestFrames.get(sceneNum))) continue
         if (isFramePendingOnDisk(latestFrames.get(sceneNum))) continue
         if (isSceneImageInFlight(sceneNum)) continue
@@ -4832,16 +5098,11 @@ export class SceneFrameBatchService {
 
     const pickNextVideoSceneToSubmit = (): number | null => {
       if (!autoChain) return null
-      // Veo "Lower Priority" pode ficar 30 min na fila do Flow e o FlowPilot atende um job por vez: enquanto houver
-      // frame a gerar/avaliar no lote, os frames vão primeiro (eles liberam as performances e o portão de GPU).
-      if (
-        runtime.providerMaxConcurrency === 1 &&
-        isLowerPriorityVideoModel(aiStudioRepository.getRun(runId)?.brollModel ?? '') &&
-        (pickNextImageSceneToSubmit() != null ||
-          runtime.submittingImageScenes.size > 0 ||
-          runtime.activeQcScenes.size > 0 ||
-          Object.values(batch.items).some((it) => it.status === 'generating' || it.status === 'qc_reviewing'))
-      ) {
+      // REGRA OBRIGATÓRIA "IMAGES FIRST, VIDEOS SECOND" (FASE 3 — BARREIRA DE CONCLUSÃO DAS IMAGENS):
+      // Jamais despacha NOVO vídeo enquanto qualquer imagem obrigatória desta produção estiver
+      // pendente, em geração, em download, em avaliação QC, em correção ou bloqueada — independente
+      // de maxConcurrency (1, 2 ou 3) e do modelo Veo escolhido.
+      if (!isImageBarrierSatisfiedNow()) {
         return null
       }
       const nowMs = Date.now()
@@ -4855,7 +5116,8 @@ export class SceneFrameBatchService {
         if (isBrollVideoCompletedOnDisk(latestVideos.get(sceneNum))) continue
         if (isSceneVideoInFlight(sceneNum)) continue
         if (this.callbacks.isTargetClaimedExternally?.(runId, 'video', sceneNum)) continue
-        if (!isFrameApprovedAndValid(latestFrames.get(sceneNum))) continue
+        const isAuthorizedT2v = isSceneAuthorizedTextToVideo(sceneRow)
+        if (!isAuthorizedT2v && !isFrameApprovedAndValid(latestFrames.get(sceneNum))) continue
         if (item.videoStatus !== 'ready_to_generate') continue
         const cooldownUntil = videoCooldownUntilByScene.get(sceneNum) ?? 0
         if (nowMs < cooldownUntil) continue
@@ -4868,6 +5130,11 @@ export class SceneFrameBatchService {
       const item = batch.items[String(sceneNum)]
       const sceneRow = getScenesMap().get(sceneNum)
       if (!item || !sceneRow) return
+      // Defesa em profundidade: impede despacho prematuro caso a barreira ainda não esteja satisfeita.
+      if (!isImageBarrierSatisfiedNow()) {
+        item.videoPipelineStage = 'waiting_dependencies'
+        return
+      }
       const dispatchClaim = this.claimProviderDispatch(runId, 'video', sceneNum)
       if (!dispatchClaim) {
         logger.warn('ai_studio.scene_frame_batch.duplicate_dispatch_prevented', { runId, sceneNumber: sceneNum, kind: 'video' })
@@ -4885,6 +5152,7 @@ export class SceneFrameBatchService {
             kind: 'video',
             priority: 'batch',
             targetKey: flowTargetKey.broll(runId, sceneNum),
+            projectLane: resolveProjectLane(),
             label: `B-roll ${item.sceneId}`,
             signal: {
               get aborted() {
@@ -4895,6 +5163,12 @@ export class SceneFrameBatchService {
         } catch (err) {
           if (err instanceof FlowDispatchAbortedError) return
           throw err
+        }
+        // Revalida a barreira após sair da fila do governador (ex.: usuário invalidou um frame enquanto aguardava vaga).
+        if (!isImageBarrierSatisfiedNow()) {
+          item.videoPipelineStage = 'waiting_dependencies'
+          syncAndPersist(true)
+          return
         }
         const latestFrames = getLatestFrameAssetMap(runId, ownerUserId)
         const latestVideos = getLatestBrollVideoAssetMap(runId, ownerUserId)
@@ -4908,8 +5182,9 @@ export class SceneFrameBatchService {
           return
         }
 
+        const isAuthorizedT2v = isSceneAuthorizedTextToVideo(sceneRow)
         const latestFrame = latestFrames.get(sceneNum) ?? null
-        if (!isFrameApprovedAndValid(latestFrame)) {
+        if (!isAuthorizedT2v && !isFrameApprovedAndValid(latestFrame)) {
           item.videoStatus = 'waiting_approved_frame'
           item.lastVideoErrorCode = 'BROLL_APPROVED_FRAME_REQUIRED'
           item.lastVideoError = 'Vídeo B-roll aguardando frame inicial aprovado e validado pelo QC.'
@@ -5048,7 +5323,7 @@ export class SceneFrameBatchService {
 
         item.videoAttempts = (item.videoAttempts ?? 0) + 1
         item.videoStatus = 'generating'
-        item.videoPipelineStage = 'generating_in_flow'
+        item.videoPipelineStage = 'submitting_to_flow'
         item.videoDownloadStatus = 'idle'
         item.lastVideoError = null
         item.lastVideoErrorCode = null
@@ -5088,7 +5363,7 @@ export class SceneFrameBatchService {
           sceneNumber: sceneNum,
           sceneId: item.sceneId,
           prompt: videoPrompt,
-          initialFramePath: latestFrame!.localPath,
+          initialFramePath: isAuthorizedT2v ? undefined : latestFrame!.localPath,
           videoModel: run.brollModel?.trim() || undefined,
           durationSec,
           aspectRatio: resolvedAspect,
@@ -5099,7 +5374,7 @@ export class SceneFrameBatchService {
             'original',
           uploadRightsConsented: true,
           expectedFreeOnly: false,
-          requireApprovedFrame: true,
+          requireApprovedFrame: !isAuthorizedT2v,
           autoApproveVideoOnComplete: batch.approvalMode === 'autonomous',
           allowBusyRemoteJob: true,
         })
@@ -5275,6 +5550,16 @@ export class SceneFrameBatchService {
 
     await reconcileUncertainAndReservedJobsOnBoot()
     drainDownloadQueue()
+    // Preparo local paralelo (sem GPU) para performances cujos frames já estavam aprovados
+    if (this.callbacks.preparePerformanceSceneLocally) {
+      const initialFrames = getLatestFrameAssetMap(runId, ownerUserId)
+      for (const sceneNum of batch.orderedSceneNumbers) {
+        const it = batch.items[String(sceneNum)]
+        if (it && it.category !== 'NARRATIVE_BROLL' && isFrameApprovedAndValid(initialFrames.get(sceneNum))) {
+          triggerLocalPerformancePrep(sceneNum)
+        }
+      }
+    }
     if (runtime.providerMaxConcurrency === 1 && runtime.watchdogJobs.size === 0) {
       const externalJobs = await flowSceneService.listActiveRemoteFlowJobs().catch(() => [])
       runtime.externalRemoteBusyCount = externalJobs.length
@@ -5302,6 +5587,37 @@ export class SceneFrameBatchService {
       await pollWatchdogJobs()
       drainDownloadQueue()
       drainQcQueue()
+
+      // FASE 3 — BARREIRA DE CONCLUSÃO DAS IMAGENS (por produção):
+      // Verifica se todas as imagens obrigatórias desta produção estão aprovadas e válidas em disco.
+      const barrierEval = evaluateBarrierNow()
+      if (
+        barrierEval.satisfied &&
+        !barrierSatisfiedNotified &&
+        !control.pauseRequested &&
+        !control.cancelRequested &&
+        !hardPaused
+      ) {
+        barrierSatisfiedNotified = true
+        if (barrierEval.phaseState) {
+          batch.storyboardPhaseState = barrierEval.phaseState
+          aiStudioRepository.updateRunStoryboardPhase(runId, barrierEval.phaseState)
+        }
+        pushActivity(batch, {
+          sceneNumber: null,
+          sceneId: 'Barreira de imagens',
+          phase: 'ready_for_broll_video',
+          message: `Fase 1 (Imagens) concluída (${barrierEval.phaseState?.barrier.imagesApprovedCount ?? batch.approvedCount}/${barrierEval.phaseState?.barrier.requiredImageScenesCount ?? batch.totalTargets}) — liberando automaticamente a Fase 2 (Vídeos: Google Flow + ComfyUI).`,
+        })
+        syncAndPersist(true)
+        if (barrierEval.phaseState) {
+          try {
+            this.callbacks.onImageBarrierSatisfied?.(runId, ownerUserId, barrierEval.phaseState)
+          } catch {
+            /* ignore listener error */
+          }
+        }
+      }
 
       const activeLocalTasks =
         runtime.submittingImageScenes.size +
@@ -5349,7 +5665,7 @@ export class SceneFrameBatchService {
       } else {
         const nowMs = Date.now()
         const nextImgScene = pickNextImageSceneToSubmit()
-        const nextVidScene = pickNextVideoSceneToSubmit()
+        const nextVidScene = barrierEval.satisfied ? pickNextVideoSceneToSubmit() : null
 
         if (
           runtime.providerMaxConcurrency === 1 &&
@@ -5359,14 +5675,6 @@ export class SceneFrameBatchService {
           const externalJobs = await flowSceneService.listActiveRemoteFlowJobs().catch(() => [])
           runtime.externalRemoteBusyCount = externalJobs.length
         }
-
-        const pendingFrameDownloads =
-          runtime.downloadQueue.filter(
-            (d) => d.kind === 'frame_image' || d.kind === 'recovered_frame_image',
-          ).length +
-          [...runtime.activeDownloads.values()].filter(
-            (d) => d.kind === 'frame_image' || d.kind === 'recovered_frame_image',
-          ).length
 
         const totalProviderSlotsInUse =
           runtime.waitingGovernorImageScenes.size +
@@ -5392,53 +5700,34 @@ export class SceneFrameBatchService {
           (lastProviderSubmitAtMs === 0 || nowMs - lastProviderSubmitAtMs >= interSceneDelayMs) &&
           totalProviderSlotsInUse < runtime.providerMaxConcurrency
         ) {
-          const activeVideoSlots =
-            runtime.submittingVideoScenes.size +
-            [...runtime.watchdogJobs.values()].filter((w) => w.kind === 'broll_video').length
-          const hasImageWorkPending =
-            nextImgScene != null || runtime.activeQcScenes.size > 0 || pendingFrameDownloads > 0
-
-          if (runtime.providerMaxConcurrency > 1) {
-            const videoSlotCap = hasImageWorkPending
-              ? Math.max(1, runtime.providerMaxConcurrency - 1)
-              : runtime.providerMaxConcurrency
+          // IMAGES FIRST, VIDEOS SECOND:
+          // - Na Fase de Imagens (!barrierEval.satisfied): despacha EXCLUSIVAMENTE imagens (0 novos vídeos).
+          // - Na Fase de Vídeos (barrierEval.satisfied): todas as imagens obrigatórias já foram aprovadas;
+          //   despacha os vídeos B-roll no Flow respeitando a capacidade real e o FlowDispatchGovernor global.
+          if (!barrierEval.satisfied) {
             let dispatchedNow = 0
-            if (nextVidScene != null && activeVideoSlots < videoSlotCap) {
-              imagesDispatchedSinceVideo = 0
-              void submitVideoScene(nextVidScene)
-              dispatchedNow += 1
-            }
             let imageScene = nextImgScene
-            while (imageScene != null && totalProviderSlotsInUse + dispatchedNow < runtime.providerMaxConcurrency &&
-                   (dispatchedNow === 0 || (this.callbacks.interSceneDelayMs ?? 0) === 0)) {
-              imagesDispatchedSinceVideo += 1
+            while (
+              imageScene != null &&
+              totalProviderSlotsInUse + dispatchedNow < runtime.providerMaxConcurrency &&
+              (dispatchedNow === 0 || (this.callbacks.interSceneDelayMs ?? 0) === 0)
+            ) {
               void submitImageScene(imageScene)
               dispatchedNow += 1
               imageScene = pickNextImageSceneToSubmit()
             }
-          } else if (nextImgScene != null && nextVidScene != null) {
-            // Prioridade para imagens (frames/referências) enquanto houver imagens prontas: um vídeo Veo
-            // de até 30 min não deve prender dezenas de frames; anti-starvation libera vídeo a cada 8 imagens.
-            if (imagesDispatchedSinceVideo >= 8) {
-              imagesDispatchedSinceVideo = 0
-              lastSingleSlotDispatchedKind = 'video'
-              void submitVideoScene(nextVidScene)
-            } else {
-              imagesDispatchedSinceVideo += 1
-              lastSingleSlotDispatchedKind = 'image'
-              void submitImageScene(nextImgScene)
+          } else if (nextVidScene != null) {
+            let dispatchedNow = 0
+            let videoScene: number | null = nextVidScene
+            while (
+              videoScene != null &&
+              totalProviderSlotsInUse + dispatchedNow < runtime.providerMaxConcurrency &&
+              (dispatchedNow === 0 || (this.callbacks.interSceneDelayMs ?? 0) === 0)
+            ) {
+              void submitVideoScene(videoScene)
+              dispatchedNow += 1
+              videoScene = pickNextVideoSceneToSubmit()
             }
-          } else if (nextImgScene != null) {
-            imagesDispatchedSinceVideo += 1
-            lastSingleSlotDispatchedKind = 'image'
-            void submitImageScene(nextImgScene)
-          } else if (
-            nextVidScene != null &&
-            (!this.governor.hasPendingImageWork() || imagesDispatchedSinceVideo >= 8)
-          ) {
-            imagesDispatchedSinceVideo = 0
-            lastSingleSlotDispatchedKind = 'video'
-            void submitVideoScene(nextVidScene)
           }
         }
       }
@@ -5485,7 +5774,8 @@ export class SceneFrameBatchService {
         batch.currentSceneId = null
         batch.nextSceneNumber = null
         batch.nextSceneId = null
-        recomputeFrameBatchCounters(batch, latestFrames, latestVideos, scenesByNum, runtime)
+        const finalPhaseState = this.computeBatchPhaseState(batch, scenesByNum)
+        recomputeFrameBatchCounters(batch, latestFrames, latestVideos, scenesByNum, runtime, finalPhaseState)
 
         const hasWaitingHuman = batch.orderedSceneNumbers.some(
           (n) => batch.items[String(n)]?.status === 'waiting_human_approval',
@@ -5505,7 +5795,9 @@ export class SceneFrameBatchService {
                 (it.videoStatus === 'error' || it.videoStatus === 'paused_needs_intervention'),
             ),
           )
-        const allFramesApproved = batch.approvedCount === batch.totalTargets
+        const allFramesApproved = finalPhaseState
+          ? finalPhaseState.barrier.satisfied
+          : batch.approvedCount === batch.totalTargets
         const allBrollVideosDone =
           !autoChain ||
           (batch.brollTotalScenes ?? 0) === (batch.brollVideosCompletedCount ?? 0)
