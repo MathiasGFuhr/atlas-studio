@@ -599,6 +599,8 @@ export interface SceneFrameBatchRecord {
   nextAutoResumeAt?: string | null
   /** Diagnóstico detalhado da última parada do lote. */
   lastStopReasonDetail?: string | null
+  /** Estado persistido da máquina de fases por produção e Barreira de Conclusão das Imagens. */
+  storyboardPhaseState?: import('./storyboardPhaseMachine').ProductionStoryboardPhaseState | null
 }
 
 export interface AiStudioProductionConsumptionSummary {
@@ -983,6 +985,8 @@ export interface AiStudioIpcWorkspaceSnapshot {
   generationReferenceAudits: AiStudioGenerationReferenceAuditRecord[]
   referenceBatch: ReferenceBatchRecord | null
   sceneFrameBatch?: SceneFrameBatchRecord | null
+  /** Estado persistido da máquina de fases por produção ("Images First, Videos Second"). */
+  storyboardPhaseState?: import('./storyboardPhaseMachine').ProductionStoryboardPhaseState | null
   /** Estado persistido de concorrência controlada (máx. 3) das cenas de vídeo no ComfyUI. */
   comfySceneBatch?: import('./comfySceneBatch').ComfySceneBatchRecord | null
   memories: AiStudioMemoryItem[]

@@ -374,6 +374,12 @@ const SCHEMA_STEPS: SchemaStep[] = [
     backup: true,
     up: applyAiStudioRunpodProductionBindings,
   },
+  {
+    version: 75,
+    name: 'ai-studio-storyboard-phase-state',
+    backup: true,
+    up: applyAiStudioStoryboardPhaseState,
+  },
 ]
 
 /** Versão lógica do schema: sempre o último passo de SCHEMA_STEPS. */
@@ -2574,5 +2580,17 @@ function applyAiStudioRunpodProductionBindings(database: AppDatabase): SchemaSte
     CREATE INDEX IF NOT EXISTS idx_ai_studio_runpod_bindings_state
       ON ai_studio_runpod_production_bindings(environment_state, updated_at DESC);
   `)
+  return { historyCreated: 0, musicCreated: 0 }
+}
+
+/**
+ * Migração v75 (Aditiva, backup: true):
+ * Adiciona colunas opcionais em `ai_studio_runs` (`storyboard_phase`, `storyboard_phase_json`)
+ * para persistir a máquina de fases por produção e a Barreira de Conclusão das Imagens
+ * ("Images First, Videos Second"), garantindo retomada automática idempotente após reinicialização.
+ */
+function applyAiStudioStoryboardPhaseState(database: AppDatabase): SchemaStepResult {
+  ensureColumn(database, 'ai_studio_runs', 'storyboard_phase', 'TEXT')
+  ensureColumn(database, 'ai_studio_runs', 'storyboard_phase_json', 'TEXT')
   return { historyCreated: 0, musicCreated: 0 }
 }

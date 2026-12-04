@@ -695,6 +695,10 @@ export interface AiStudioRun {
   lastCheckpointStep: string | null
   agentConversationId: string | null
   errorMessage: string | null
+  /** Fase persistente do pipeline automático do storyboard ("Images First, Videos Second"). */
+  storyboardPhase?: import('./storyboardPhaseMachine').ProductionStoryboardPhase | null
+  /** Snapshot persistido da máquina de estados e barreira de imagens desta produção. */
+  storyboardPhaseState?: import('./storyboardPhaseMachine').ProductionStoryboardPhaseState | null
   createdAt: string
   updatedAt: string
 }

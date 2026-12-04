@@ -730,6 +730,15 @@ export const aiStudioRepository = {
       lastCheckpointStep: row.last_checkpoint_step ? String(row.last_checkpoint_step) : null,
       agentConversationId: row.agent_conversation_id ? String(row.agent_conversation_id) : null,
       errorMessage: row.error_message ? String(row.error_message) : null,
+      storyboardPhase: row.storyboard_phase
+        ? (String(row.storyboard_phase) as AiStudioRun['storyboardPhase'])
+        : null,
+      storyboardPhaseState: row.storyboard_phase_json
+        ? parseJson<NonNullable<AiStudioRun['storyboardPhaseState']> | null>(
+            String(row.storyboard_phase_json),
+            null,
+          )
+        : null,
       createdAt: String(row.created_at),
       updatedAt: String(row.updated_at),
     }
@@ -931,6 +940,8 @@ export const aiStudioRepository = {
       agentConversationId?: string | null
       errorMessage?: string | null
       productionConfig?: AiStudioProductionConfig | null
+      storyboardPhase?: AiStudioRun['storyboardPhase']
+      storyboardPhaseState?: AiStudioRun['storyboardPhaseState']
     },
   ): AiStudioRun | null {
     const current = this.getRun(runId)
@@ -998,8 +1009,40 @@ export const aiStudioRepository = {
         /* compatibilidade anterior à v70 */
       }
     }
+    if (patch.storyboardPhase !== undefined || patch.storyboardPhaseState !== undefined) {
+      const nextPhase =
+        patch.storyboardPhase !== undefined
+          ? patch.storyboardPhase
+          : (patch.storyboardPhaseState?.phase ?? current.storyboardPhase ?? null)
+      const nextPhaseState =
+        patch.storyboardPhaseState !== undefined
+          ? patch.storyboardPhaseState
+          : (current.storyboardPhaseState ?? null)
+      try {
+        getDb()
+          .prepare(`UPDATE ai_studio_runs SET storyboard_phase = ?, storyboard_phase_json = ? WHERE id = ?`)
+          .run(nextPhase, nextPhaseState ? JSON.stringify(nextPhaseState) : null, runId)
+      } catch {
+        /* compatibilidade anterior à v75 */
+      }
+    }
     getDb().persist()
     return this.getRun(runId)
+  },
+
+  updateRunStoryboardPhase(
+    runId: string,
+    phaseState: NonNullable<AiStudioRun['storyboardPhaseState']>,
+  ): void {
+    try {
+      const db = getDb()
+      db.prepare(
+        `UPDATE ai_studio_runs SET storyboard_phase = ?, storyboard_phase_json = ?, updated_at = ? WHERE id = ?`,
+      ).run(phaseState.phase, JSON.stringify(phaseState), new Date().toISOString(), runId)
+      db.persist()
+    } catch {
+      /* compatibilidade anterior à v75 ou banco desmontado em teste */
+    }
   },
 
   saveResearchSources(input: {
