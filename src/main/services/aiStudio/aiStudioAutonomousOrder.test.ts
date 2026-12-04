@@ -1390,7 +1390,7 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
         relativePath: `07_Videos/${path.basename(file)}`, sha256: sceneId, fileSize: fs.statSync(file).size, mimeType: 'video/mp4',
         provider: 'fixture_local', modelUsed: 'fixture', promptUsed: sceneId, approvalStatus: 'approved', durationSec, width: 640, height: 360, fps: 24,
       } as never)
-    // Frames aprovados das cenas de performance (V01, I01).
+    // Frames aprovados das cenas de performance (V01, I01) — sem o frame de B01 ainda, a barreira Imagens Primeiro retém a GPU!
     for (const [n, id] of [[1, 'V01'], [2, 'I01']] as const) {
       aiStudioRepository.saveSceneAsset({
         ownerUserId: owner, projectId: pid, runId: rid, sceneNumber: n, sceneId: id, assetRole: 'frame_image', version: 1,
@@ -1399,7 +1399,19 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
       } as never)
     }
 
-    // Lote ainda gerando B-roll (Veo preso na fila): performances já disparam automaticamente sem esperar o Flow nem pedir orçamento.
+    // Antes de B01 ter frame aprovado, GPU RunPod NÃO pode ser disparada antecipadamente!
+    const enqBlockedSpy = vi.spyOn(orchestrator, 'enqueueAllPerformances').mockResolvedValue({} as never)
+    const beforeB01Frame = await orchestrator.advanceAutonomousPipeline(rid, owner, 'test')
+    expect(beforeB01Frame.action).toBe('waiting_frames')
+    expect(enqBlockedSpy).toHaveBeenCalledTimes(0)
+    enqBlockedSpy.mockRestore()
+
+    // Com TODOS os 3 frames obrigatórios (V01, I01 e B01) aprovados, a barreira libera e ComfyUI dispara em paralelo ao vídeo B-roll no Flow!
+    aiStudioRepository.saveSceneAsset({
+      ownerUserId: owner, projectId: pid, runId: rid, sceneNumber: 3, sceneId: 'B01', assetRole: 'frame_image', version: 1,
+      localPath: masterPath, relativePath: '06_Imagens/B01.png', sha256: 'f-B01', fileSize: 10, mimeType: 'image/png',
+      provider: 'fixture_local', modelUsed: 'fixture', promptUsed: 'B01', approvalStatus: 'approved',
+    } as never)
     aiStudioRepository.saveSceneFrameBatch({ ...(aiStudioRepository.getLatestSceneFrameBatchByRun(rid, owner) as object), status: 'running', currentPhase: 'generating_broll_video' } as never)
     const enqEarlySpy = vi.spyOn(orchestrator, 'enqueueAllPerformances').mockResolvedValue({} as never)
     const early = await orchestrator.advanceAutonomousPipeline(rid, owner, 'test')

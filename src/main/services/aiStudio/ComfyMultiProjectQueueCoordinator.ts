@@ -165,6 +165,14 @@ export interface ComfyMultiProjectCoordinatorCallbacks {
   onRunUpdated?: (runId: string, ownerUserId: string, nextState?: string) => void
   onPerformancesFinished?: (runId: string, ownerUserId: string, result: ComfyLipsyncBatchResult) => void
   onComfySceneBatchUpdated?: (batch: ComfySceneBatchRecord, changedItem?: ComfySceneBatchItemState) => void
+  /**
+   * Barreira por produção (Imagens Primeiro, Vídeos Depois): impede que um item autônomo
+   * provisione GPU no RunPod enquanto a produção ainda possui imagens obrigatórias pendentes.
+   */
+  canProvisionForRun?: (
+    runId: string,
+    item: PersistentQueueItemRecord<ComfyQueuedProjectPayload>,
+  ) => { allowed: boolean; reason?: string }
 }
 
 /** Constrói a chave canônica de compatibilidade técnica para decidir se uma GPU/Pod pode ser reaproveitada. */
@@ -282,6 +290,7 @@ export class ComfyMultiProjectQueueCoordinator {
   private readonly cancelledRuns = new Set<string>()
   private readonly activeDispatchersByRun = new Map<string, ComfySceneBatchDispatcher<ComfyLipsyncBatchSceneInput>>()
   private readonly activeWorkersByRun = new Map<string, ActiveComfyRunWorker>()
+  private readonly activeAbortControllersByRun = new Map<string, AbortController>()
   private readonly activeFixedEndpoints = new Set<string>()
   private readonly pendingScenesWhileBootingByRun = new Map<string, ComfyLipsyncBatchSceneInput[]>()
   private readonly idleReusablePool: IdleReusableSessionEntry[] = []
@@ -695,8 +704,91 @@ export class ComfyMultiProjectQueueCoordinator {
     return rec
   }
 
+  private getPersistedRunGuardState(runId: string): 'terminal' | 'paused' | 'active' | 'unknown' {
+    try {
+      const run = aiStudioRepository.getRun(runId)
+      if (!run) return 'unknown'
+      if (
+        run.status === 'completed' ||
+        run.status === 'cancelled' ||
+        run.productionState === 'exported' ||
+        run.lastCheckpointStep === 'manually_finalized' ||
+        run.lastCheckpointStep === 'cancelled_by_user'
+      ) {
+        return 'terminal'
+      }
+      if (
+        run.status === 'paused' ||
+        run.productionState === 'paused' ||
+        run.lastCheckpointStep === 'paused_by_user'
+      ) {
+        return 'paused'
+      }
+      return 'active'
+    } catch {
+      return 'unknown'
+    }
+  }
+
   /** Restaura itens interrompidos e associações persistidas Produção ↔ Pod após reinicialização do Atlas. */
   recoverOnBoot(opts: { autoStart?: boolean } = {}): PersistentQueueItemRecord<ComfyQueuedProjectPayload>[] {
+    // 1. Higiene obrigatória ANTES da recuperação: produções já finalizadas/canceladas nunca podem
+    //    ressuscitar GPUs no boot; produções pausadas pelo usuário permanecem pausadas até retomada explícita.
+    const preBootItems = persistentProductionQueueStore.listItems<ComfyQueuedProjectPayload>({
+      queueKind: 'comfy_lipsync',
+      statuses: ['running', 'queued', 'waiting_retry'],
+      limit: 200,
+    })
+    for (const item of preBootItems) {
+      const guard = this.getPersistedRunGuardState(item.runId)
+      if (guard === 'terminal' || this.cancelledRuns.has(item.runId)) {
+        this.cancelledRuns.add(item.runId)
+        this.pausedRuns.delete(item.runId)
+        this.cancelItem(item.id, 'Produção já finalizada ou cancelada (higienizado no boot).')
+        try {
+          this.bindingStore.markTerminated(item.runId, {
+            finalState: 'completed',
+            detail: 'Produção já finalizada ou cancelada na recuperação de boot.',
+          })
+        } catch {
+          /* DB isolado */
+        }
+        continue
+      }
+      if (guard === 'paused' || this.pausedRuns.has(item.runId)) {
+        this.pausedRuns.add(item.runId)
+        const pausedRec = persistentProductionQueueStore.updateItem(item.id, {
+          status: 'paused',
+          finishedAt: null,
+        }) as unknown as PersistentQueueItemRecord<ComfyQueuedProjectPayload> | null
+        if (pausedRec) this.callbacks.onItemStatusChanged?.(pausedRec, null)
+        try {
+          const batch = aiStudioRepository.getComfySceneBatch(item.id)
+          if (batch && batch.status !== 'completed' && batch.status !== 'cancelled') {
+            const now = new Date().toISOString()
+            for (const num of batch.orderedSceneNumbers) {
+              const sc = batch.items[String(num)]
+              if (
+                sc &&
+                (sc.state === 'queued' || sc.state === 'preparing' || sc.state === 'generating' || sc.state === 'importing')
+              ) {
+                sc.state = 'paused'
+                sc.progressPercent = null
+                sc.stageLabel = 'Pausada pelo usuário'
+                sc.updatedAt = now
+              }
+            }
+            batch.status = 'paused'
+            batch.pausedAt = batch.pausedAt ?? now
+            recomputeComfySceneBatchCounters(batch)
+            this.persistSceneBatchSafe(batch)
+          }
+        } catch {
+          /* DB isolado */
+        }
+      }
+    }
+
     const recovered = persistentProductionQueueStore.recoverRunningItemsOnBoot('comfy_lipsync') as unknown as Array<
       PersistentQueueItemRecord<ComfyQueuedProjectPayload>
     >
@@ -750,7 +842,17 @@ export class ComfyMultiProjectQueueCoordinator {
     try {
       const bindings = this.bindingStore.listActiveBindings()
       for (const binding of bindings) {
-        if (this.pausedRuns.has(binding.runId) || this.cancelledRuns.has(binding.runId)) {
+        const guard = this.getPersistedRunGuardState(binding.runId)
+        if (guard === 'terminal' || this.cancelledRuns.has(binding.runId)) {
+          this.cancelledRuns.add(binding.runId)
+          this.bindingStore.markTerminated(binding.runId, {
+            finalState: 'completed',
+            detail: 'Produção já finalizada ou cancelada na recuperação de boot.',
+          })
+          continue
+        }
+        if (guard === 'paused' || this.pausedRuns.has(binding.runId)) {
+          this.pausedRuns.add(binding.runId)
           continue
         }
         // Libera eventual trava de provisionamento antiga de processo anterior, mantendo `podId` para reconciliação
@@ -784,6 +886,13 @@ export class ComfyMultiProjectQueueCoordinator {
     return this.activeWorkersByRun.size > 0 || this.tearingDownIdleCount > 0
   }
 
+  /** Aciona a drenagem da fila para itens que acabaram de ter sua barreira de imagens satisfeita. */
+  triggerDrain(): void {
+    if (this.listEligibleQueuedItems().length > 0) {
+      void this.drain()
+    }
+  }
+
   hasPendingOrRunningForRun(runId: string): boolean {
     if (this.activeWorkersByRun.has(runId) || this.activeDispatchersByRun.has(runId)) return true
     return (
@@ -807,10 +916,13 @@ export class ComfyMultiProjectQueueCoordinator {
     if (activeDisp) {
       activeDisp.pause()
     }
+    const pauseStatuses: Array<'queued' | 'waiting_retry' | 'running'> = this.activeWorkersByRun.has(runId)
+      ? ['queued', 'waiting_retry']
+      : ['queued', 'waiting_retry', 'running']
     const queued = persistentProductionQueueStore.listItems<ComfyQueuedProjectPayload>({
       queueKind: 'comfy_lipsync',
       runId,
-      statuses: ['queued', 'waiting_retry'],
+      statuses: pauseStatuses,
     })
     for (const item of queued) {
       const u = persistentProductionQueueStore.updateItem(item.id, { status: 'paused' }) as unknown as PersistentQueueItemRecord<ComfyQueuedProjectPayload> | null
@@ -888,33 +1000,41 @@ export class ComfyMultiProjectQueueCoordinator {
     return paused.length + (activeDisp ? 1 : 0)
   }
 
-  cancelItem(itemId: string): boolean {
+  cancelItem(itemId: string, reason?: string): boolean {
     const item = persistentProductionQueueStore.getItem<ComfyQueuedProjectPayload>(itemId)
     if (!item || item.queueKind !== 'comfy_lipsync') return false
     if (item.status === 'completed' || item.status === 'cancelled') return false
+    const now = new Date().toISOString()
     const u = persistentProductionQueueStore.updateItem(itemId, {
       status: 'cancelled',
-      finishedAt: new Date().toISOString(),
-      lastError: 'Cancelado pelo usuário.',
+      finishedAt: now,
+      lastError: reason ?? 'Cancelado pelo usuário.',
     }) as unknown as PersistentQueueItemRecord<ComfyQueuedProjectPayload> | null
     if (u) this.callbacks.onItemStatusChanged?.(u, null)
     try {
       const batch = aiStudioRepository.getComfySceneBatch(itemId)
       if (batch && batch.status !== 'completed' && batch.status !== 'cancelled') {
-        const now = new Date().toISOString()
+        const hasLiveDispatcher = this.activeDispatchersByRun.has(item.runId)
         for (const num of batch.orderedSceneNumbers) {
           const sc = batch.items[String(num)]
-          if (sc && (sc.state === 'queued' || sc.state === 'paused')) {
+          if (!sc) continue
+          if (
+            sc.state === 'queued' ||
+            sc.state === 'paused' ||
+            (!hasLiveDispatcher &&
+              (sc.state === 'preparing' || sc.state === 'generating' || sc.state === 'importing'))
+          ) {
             sc.state = 'cancelled'
-            sc.stageLabel = 'Cancelada pelo usuário'
+            sc.progressPercent = null
+            sc.stageLabel = reason ?? 'Cancelada pelo usuário'
             sc.updatedAt = now
           }
         }
-        if (batch.activeGeneratingCount === 0 && batch.importingCount === 0) {
+        recomputeComfySceneBatchCounters(batch)
+        if (!hasLiveDispatcher || (batch.activeGeneratingCount === 0 && batch.importingCount === 0)) {
           batch.status = 'cancelled'
           batch.finishedAt = now
         }
-        recomputeComfySceneBatchCounters(batch)
         this.persistSceneBatchSafe(batch)
       }
     } catch {
@@ -923,8 +1043,15 @@ export class ComfyMultiProjectQueueCoordinator {
     return true
   }
 
-  cancelRun(runId: string): number {
+  cancelRun(
+    runId: string,
+    opts?: { reason?: string; abortInFlightProvisioning?: boolean },
+  ): number {
+    this.pausedRuns.delete(runId)
     this.cancelledRuns.add(runId)
+    if (opts?.abortInFlightProvisioning !== false) {
+      this.activeAbortControllersByRun.get(runId)?.abort()
+    }
     const activeDisp = this.activeDispatchersByRun.get(runId)
     if (activeDisp) {
       activeDisp.cancelPending()
@@ -932,13 +1059,23 @@ export class ComfyMultiProjectQueueCoordinator {
     const items = persistentProductionQueueStore.listItems<ComfyQueuedProjectPayload>({
       queueKind: 'comfy_lipsync',
       runId,
-      statuses: ['queued', 'paused', 'waiting_retry'],
+      statuses: ['queued', 'paused', 'waiting_retry', 'running'],
     })
     let n = 0
     for (const it of items) {
-      if (this.cancelItem(it.id)) n += 1
+      if (this.cancelItem(it.id, opts?.reason)) n += 1
     }
-    return n + (activeDisp ? 1 : 0)
+    if (!this.activeWorkersByRun.has(runId)) {
+      try {
+        this.bindingStore.markTerminated(runId, {
+          finalState: 'terminated',
+          detail: opts?.reason ?? 'Produção cancelada pelo usuário.',
+        })
+      } catch {
+        /* DB isolado */
+      }
+    }
+    return n + (activeDisp && n === 0 ? 1 : 0)
   }
 
   getSnapshot(): ComfyMultiProjectQueueSnapshot {
@@ -991,9 +1128,19 @@ export class ComfyMultiProjectQueueCoordinator {
       if (excludeId && it.id === excludeId) return false
       if (this.pausedRuns.has(it.runId)) return false
       if (this.cancelledRuns.has(it.runId)) return false
+      const guard = this.getPersistedRunGuardState(it.runId)
+      if (guard === 'terminal' || guard === 'paused') return false
       if (this.activeWorkersByRun.has(it.runId)) return false
       if (it.payload.spec?.allowTemporaryPodCreation && it.payload.authorization?.confirmedPaidGpuCost !== true) {
         return false
+      }
+      if (this.callbacks.canProvisionForRun) {
+        try {
+          const gate = this.callbacks.canProvisionForRun(it.runId, it)
+          if (gate && !gate.allowed) return false
+        } catch {
+          /* falha no callback não bloqueia demais produções elegíveis */
+        }
       }
       return Array.isArray(it.payload.scenes) && it.payload.scenes.length > 0
     })
@@ -1164,6 +1311,8 @@ export class ComfyMultiProjectQueueCoordinator {
       fixedEndpointKey,
       promise: Promise.resolve(),
     }
+    const runAbortController = new AbortController()
+    this.activeAbortControllersByRun.set(next.runId, runAbortController)
     this.activeWorkersByRun.set(next.runId, worker)
 
     const runningItem = persistentProductionQueueStore.updateItem(next.id, {
@@ -1205,6 +1354,7 @@ export class ComfyMultiProjectQueueCoordinator {
           autonomousApproval: next.payload.autonomousApproval,
           maxQcRegenerationsPerScene: next.payload.maxQcRegenerationsPerScene,
           initialSession: isReusingPod ? carriedSession : null,
+          abortSignal: runAbortController.signal,
           isPaused: () => this.pausedRuns.has(next.runId),
           isCancelled: () => this.cancelledRuns.has(next.runId),
           onBatchProgress: (batchSnap, changedItem) => {
@@ -1229,14 +1379,17 @@ export class ComfyMultiProjectQueueCoordinator {
         })
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err)
-        logger.error('ai_studio.comfy_multiproject.item_crashed', {
-          itemId: next.id,
-          runId: next.runId,
-          error: errMsg,
-        })
+        const abortedByCancel = this.cancelledRuns.has(next.runId) || runAbortController.signal.aborted
+        if (!abortedByCancel) {
+          logger.error('ai_studio.comfy_multiproject.item_crashed', {
+            itemId: next.id,
+            runId: next.runId,
+            error: errMsg,
+          })
+        }
         const failedRec = persistentProductionQueueStore.updateItem(next.id, {
-          status: 'failed',
-          lastError: errMsg,
+          status: abortedByCancel ? 'cancelled' : 'failed',
+          lastError: abortedByCancel ? 'Cancelado pelo usuário.' : errMsg,
           finishedAt: new Date().toISOString(),
         }) as unknown as PersistentQueueItemRecord<ComfyQueuedProjectPayload>
         this.callbacks.onItemStatusChanged?.(failedRec, null)
@@ -1245,6 +1398,9 @@ export class ComfyMultiProjectQueueCoordinator {
       } finally {
         this.activeDispatchersByRun.delete(next.runId)
         this.pendingScenesWhileBootingByRun.delete(next.runId)
+        if (this.activeAbortControllersByRun.get(next.runId) === runAbortController) {
+          this.activeAbortControllersByRun.delete(next.runId)
+        }
       }
 
       if (batchRes.retainedSession) {
@@ -1257,8 +1413,13 @@ export class ComfyMultiProjectQueueCoordinator {
         })
       }
 
-      const finishedStatus =
-        batchRes.status === 'ok'
+      const wasCancelled =
+        this.cancelledRuns.has(next.runId) ||
+        runAbortController.signal.aborted ||
+        batchRes.status === 'cancelled'
+      const finishedStatus = wasCancelled
+        ? 'cancelled'
+        : batchRes.status === 'ok'
           ? 'completed'
           : batchRes.status === 'partial_error'
             ? 'partial_error'
@@ -1266,9 +1427,7 @@ export class ComfyMultiProjectQueueCoordinator {
               ? this.pausedRuns.has(next.runId)
                 ? 'paused'
                 : 'queued'
-              : batchRes.status === 'cancelled'
-                ? 'cancelled'
-                : 'failed'
+              : 'failed'
       const doneItem = persistentProductionQueueStore.updateItem(next.id, {
         status: finishedStatus,
         finishedAt: finishedStatus === 'paused' || finishedStatus === 'queued' ? null : new Date().toISOString(),

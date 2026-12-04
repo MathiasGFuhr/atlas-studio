@@ -1249,7 +1249,7 @@ describe('ATLAS STUDIO — Correção Definitiva da Recuperação Autônoma (20 
     ).toBe('evaluator_technical_error')
   })
 
-  it('6. Frame aprovado com vídeo não gerado: orquestrador destrava performances prontas mesmo com outro frame ainda pendente', async () => {
+  it('6. Barreira Imagens Primeiro: retém GPU RunPod enquanto V04 ainda não tem frame aprovado e libera automaticamente assim que 100% das imagens são aprovadas', async () => {
     const { run, project, projDir } = seedAutonomousRun('c6', [
       { sceneNumber: 1, sceneId: 'V04', sceneKind: 'vocal', editStartSec: 0, editEndSec: 4 },
       { sceneNumber: 2, sceneId: 'I04', sceneKind: 'instrumental', editStartSec: 4, editEndSec: 8 },
@@ -1274,7 +1274,7 @@ describe('ATLAS STUDIO — Correção Definitiva da Recuperação Autônoma (20 
       approvalStatus: 'approved',
       qcReport: { passed: true, decision: 'approved', overallScore: 95, summary: 'ok' },
     } as never)
-    // Lote de frames parado (V04 ainda sem frame aprovado), mas I04 JÁ tem frame aprovado
+    // Lote de frames parado com V04 ainda sem frame aprovado e I04 já aprovado -> NÃO pode contratar GPU antecipadamente!
     const now = new Date().toISOString()
     aiStudioRepository.saveSceneFrameBatch({
       batchId: 'batch-c6',
@@ -1315,8 +1315,34 @@ describe('ATLAS STUDIO — Correção Definitiva da Recuperação Autônoma (20 
 
     const orchestrator = new AiStudioProductionOrchestrator()
     const enqSpy = vi.spyOn(orchestrator, 'enqueueAllPerformances').mockResolvedValue({} as never)
-    const res = await orchestrator.advanceAutonomousPipeline(run.id, OWNER, 'test')
-    expect(res.action).toBe('performances_started')
+    const blockedRes = await orchestrator.advanceAutonomousPipeline(run.id, OWNER, 'test')
+    expect(blockedRes.action).toBe('waiting_frames')
+    expect(enqSpy).toHaveBeenCalledTimes(0)
+
+    // Assim que o último frame obrigatório (V04) é aprovado, a barreira libera e dispara ComfyUI automaticamente!
+    const v04Frame = writeUniquePng(path.join(projDir, '06_Imagens', 'V04_v1.png'), 'c6-v04')
+    aiStudioRepository.saveSceneAsset({
+      ownerUserId: OWNER,
+      projectId: project.id,
+      runId: run.id,
+      sceneNumber: 1,
+      sceneId: 'V04',
+      assetRole: 'frame_image',
+      version: 1,
+      localPath: v04Frame.filePath,
+      relativePath: '06_Imagens/V04_v1.png',
+      sha256: v04Frame.sha256,
+      fileSize: fs.statSync(v04Frame.filePath).size,
+      mimeType: 'image/png',
+      provider: 'google_flow',
+      modelUsed: 'Nano Banana 2.1',
+      promptUsed: 'V04',
+      approvalStatus: 'approved',
+      qcReport: { passed: true, decision: 'approved', overallScore: 95, summary: 'ok' },
+    } as never)
+
+    const releasedRes = await orchestrator.advanceAutonomousPipeline(run.id, OWNER, 'image_barrier_satisfied')
+    expect(releasedRes.action).toBe('performances_started')
     expect(enqSpy).toHaveBeenCalledTimes(1)
   })
 

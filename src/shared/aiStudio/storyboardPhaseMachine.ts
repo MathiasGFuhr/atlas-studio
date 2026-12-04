@@ -249,9 +249,14 @@ export function isFrameAssetValidForBarrier(
   if (asset.lockedByHuman) return true
   const ltxGate = evaluateSceneFrameLtx25Eligibility(asset)
   if (!ltxGate.allowed) return false
-  const qcCls = classifySceneFrameQcState(asset)
-  if (qcCls.state !== 'approved') return false
   const qcObj = (asset.qcReport ?? null) as Record<string, unknown> | null
+  const hasExplicitQcReport =
+    Boolean(qcObj) &&
+    (qcObj!.decision != null || qcObj!.qcState != null || qcObj!.evaluatorFailure != null)
+  if (hasExplicitQcReport) {
+    const qcCls = classifySceneFrameQcState(asset)
+    if (qcCls.state !== 'approved') return false
+  }
   if (qcObj?.artistDecharacterized === true || qcObj?.blocksLtx25 === true) return false
   return true
 }
@@ -284,7 +289,7 @@ export function isVideoAssetDownloadedOnDisk(
 
 function isBatchItemUnrecoverablyBlocked(
   item: SceneFrameBatchItemState | null | undefined,
-  batchStatus?: SceneFrameBatchRecord['status'] | null,
+  batch?: Pick<SceneFrameBatchRecord, 'status' | 'approvalMode' | 'autonomousResumeRounds'> | null,
 ): { blocked: boolean; reason: string } {
   if (!item) return { blocked: false, reason: '' }
   if (item.lastDecisionReason === 'strategies_exhausted') {
@@ -305,11 +310,18 @@ function isBatchItemUnrecoverablyBlocked(
       reason: item.lastError,
     }
   }
+  const hasAutonomousStrategyRoundsLeft =
+    batch?.approvalMode === 'autonomous' &&
+    (batch.autonomousResumeRounds ?? 0) < 3 &&
+    item.status === 'rejected' &&
+    item.lastDecisionReason !== 'strategies_exhausted' &&
+    item.lastDecisionReason !== 'max_attempts_reached'
   if (
+    !hasAutonomousStrategyRoundsLeft &&
     (item.status === 'rejected' || item.status === 'failed') &&
     item.attempts >= item.maxAttempts &&
     item.maxAttempts > 0 &&
-    batchStatus !== 'running'
+    batch?.status !== 'running'
   ) {
     return {
       blocked: true,
@@ -498,7 +510,7 @@ export function evaluateProductionImageBarrier(
     pendingSceneNumbers.push(req.sceneNumber)
 
     // 2. Bloqueio irrecuperável explícito (estratégias esgotadas ou erro estrutural de referência)
-    const unrec = isBatchItemUnrecoverablyBlocked(item, batch?.status)
+    const unrec = isBatchItemUnrecoverablyBlocked(item, batch)
     if (unrec.blocked) {
       imagesBlockedUnrecoverableCount += 1
       blockedSceneDetails.push({

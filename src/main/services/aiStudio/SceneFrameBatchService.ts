@@ -1400,10 +1400,10 @@ export class SceneFrameBatchService {
       aiStudioRepository.updateRunStoryboardPhase(batch.runId, phaseState)
       if (batch.status === 'running') {
         const pendingImages =
-          phaseState.barrier.awaitingGenerationCount +
-          phaseState.barrier.generatingCount +
-          phaseState.barrier.recoveringCount +
-          phaseState.barrier.qcEvaluatingCount
+          phaseState.barrier.imagesWaitingGenerationCount +
+          phaseState.barrier.imagesGeneratingCount +
+          phaseState.barrier.imagesCorrectingCount +
+          phaseState.barrier.imagesEvaluatingCount
         if (!phaseState.barrier.satisfied && pendingImages > 0) {
           this.governor.registerRunPhase(batch.runId, 'images', pendingImages)
         } else if (phaseState.barrier.satisfied) {
