@@ -468,4 +468,47 @@ console.log(JSON.stringify({ busyCode, busyMs, staleName: staleWhileBusy[0]?.nam
     expect(r.staleName).toBe('Nano Banana Pro')
     expect(r.cachedMs).toBeLessThan(500)
   })
+
+  it('agendador: prioriza imagens pendentes sobre vídeo exclusivo na mesma fila e libera vídeo sem starvation', () => {
+    const root = patchedFlowPilotCopy()
+    const script = String.raw`
+import os from "node:os"; import path from "node:path"; import fs from "node:fs";
+const { JobQueue } = await import("./dist/core/queue.js");
+const { JobStore } = await import("./dist/core/jobs.js");
+globalThis.__atlasFlowPilotConcurrency = { maxConcurrency: 3 };
+globalThis.__atlasFlowPilotLaneKey = (r) =>
+  r.type === "download" ? "dl:" + String(r.mediaId) : r.type === "video" ? "video" : r.project ? "p:" + r.project : "default";
+const store = new JobStore(fs.mkdtempSync(path.join(os.tmpdir(), "fpq-img-first-")));
+const events = [];
+const active = new Map();
+let overlapWithVideo = false;
+const driver = {
+  async run(job) {
+    const lane = globalThis.__atlasFlowPilotLaneKey(job.request);
+    if ((lane === "video" && active.size > 0) || [...active.values()].includes("video")) overlapWithVideo = true;
+    active.set(job.id, lane);
+    events.push("start:" + job.request.type + ":" + job.request.prompt);
+    await new Promise((r) => setTimeout(r, job.request.type === "video" ? 50 : 30));
+    active.delete(job.id);
+    events.push("end:" + job.request.type + ":" + job.request.prompt);
+    return { results: [], credits: 0 };
+  },
+};
+const q = new JobQueue(driver, store);
+const v1 = q.enqueue({ type: "video", prompt: "vA1", project: "A", outputs: 1 });
+const i1 = q.enqueue({ type: "image", prompt: "iB1", project: "B", outputs: 1 });
+const i2 = q.enqueue({ type: "image", prompt: "iC1", project: "C", outputs: 1 });
+await Promise.all([q.waitFor(v1.id), q.waitFor(i1.id), q.waitFor(i2.id)]);
+await q.stop();
+console.log(JSON.stringify({ events, overlapWithVideo }));
+`
+    const r = runNode(root, script, { ATLAS_FLOWPILOT_MAX_CONCURRENCY: '3' }) as {
+      events: string[]
+      overlapWithVideo: boolean
+    }
+    expect(r.overlapWithVideo).toBe(false)
+    expect(r.events.indexOf('start:image:iB1')).toBeLessThan(r.events.indexOf('start:video:vA1'))
+    expect(r.events.indexOf('start:image:iC1')).toBeLessThan(r.events.indexOf('start:video:vA1'))
+    expect(r.events).toContain('end:video:vA1')
+  })
 })

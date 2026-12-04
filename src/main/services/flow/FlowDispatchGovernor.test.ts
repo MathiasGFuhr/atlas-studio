@@ -218,6 +218,116 @@ describe('FlowDispatchGovernor', () => {
     expect(flowTargetKey.frame('run1', 3)).toBe('run1:frame:3')
     expect(flowTargetKey.broll('run1', 3)).toBe('run1:broll:3')
   })
+
+  it('prioriza imagens da Produção B sobre Veo Lower Priority da Produção A durante janela de reposição e libera vídeo assim que B conclui imagens (sem starvation)', async () => {
+    const clock = makeClock(50_000)
+    const g = new FlowDispatchGovernor({
+      minCapacity: 1,
+      maxCapacity: 3,
+      initialCapacity: 3,
+      videoAfterImages: 4,
+      videoMaxHoldMs: 10 * 60_000,
+      imageRefillGraceMs: 2_000,
+      now: clock.now,
+      setTimer: clock.setTimer,
+    })
+
+    // Produção B está na Fase de Imagens (3 pendentes); Produção A já está na Fase de Vídeos.
+    g.registerRunPhase('B', 'images', 3)
+    g.registerRunPhase('A', 'videos', 0)
+
+    const bImg1 = await g.acquire({ runId: 'B', kind: 'image', priority: 'batch', targetKey: 'B:frame:1', projectLane: 'pB' })
+    let aVidGranted = false
+    const aVidPromise = g
+      .acquire({
+        runId: 'A',
+        kind: 'video',
+        priority: 'batch',
+        targetKey: 'A:broll:1',
+        projectLane: 'pA',
+        isLowerPriority: true,
+      })
+      .then((l) => {
+        aVidGranted = true
+        return l
+      })
+
+    await flush()
+    // Enquanto B tem imagem em voo e está na fase de imagens, vídeo Lower Priority de A aguarda.
+    expect(aVidGranted).toBe(false)
+    expect(g.getSnapshot().activeImagePhaseRuns).toEqual([{ runId: 'B', pendingImagesCount: 3 }])
+
+    // B termina imagem 1 e leva 500ms (< imageRefillGraceMs=2000ms) para submeter imagem 2.
+    bImg1.release({ ok: true })
+    clock.advance(500)
+    await flush()
+    expect(aVidGranted).toBe(false)
+
+    // B submete imagem 2 dentro da janela de reposição -> recebe slot imediatamente!
+    const bImg2 = await g.acquire({ runId: 'B', kind: 'image', priority: 'batch', targetKey: 'B:frame:2', projectLane: 'pB' })
+    expect(bImg2.targetKey).toBe('B:frame:2')
+    expect(aVidGranted).toBe(false)
+    bImg2.release({ ok: true })
+
+    // B conclui sua fase de imagens e transita para vídeos -> vídeo da Produção A libera na hora!
+    g.registerRunPhase('B', 'videos', 0)
+    const aVidLease = await aVidPromise
+    expect(aVidGranted).toBe(true)
+    expect(aVidLease.targetKey).toBe('A:broll:1')
+    aVidLease.release({ ok: true })
+  })
+
+  it('previne starvation de vídeos da Produção A mesmo com fluxo contínuo de imagens da Produção B e respeita pausa de B e prioridade manual', async () => {
+    const clock = makeClock(100_000)
+    const g = new FlowDispatchGovernor({
+      minCapacity: 1,
+      maxCapacity: 2,
+      initialCapacity: 2,
+      videoAfterImages: 2,
+      videoMaxHoldMs: 5 * 60_000,
+      imageRefillGraceMs: 2_000,
+      now: clock.now,
+      setTimer: clock.setTimer,
+    })
+
+    g.registerRunPhase('B', 'images', 10)
+    g.registerRunPhase('A', 'videos', 0)
+
+    const order: string[] = []
+    const img1 = await g.acquire({ runId: 'B', kind: 'image', priority: 'batch', targetKey: 'B:f1', projectLane: 'pB' })
+    order.push(img1.targetKey)
+
+    const pVidA = g.acquire({ runId: 'A', kind: 'video', priority: 'batch', targetKey: 'A:v1', projectLane: 'pA', isLowerPriority: true })
+    const pImg2 = g.acquire({ runId: 'B', kind: 'image', priority: 'batch', targetKey: 'B:f2', projectLane: 'pB' })
+    const pImg3 = g.acquire({ runId: 'B', kind: 'image', priority: 'batch', targetKey: 'B:f3', projectLane: 'pB' })
+
+    // Prioridade manual de vídeo fura a fila batch sem ser bloqueada por imagens de lote.
+    const manualVid = await g.acquire({ runId: 'M', kind: 'video', priority: 'manual', targetKey: 'M:v1', projectLane: 'pM' })
+    expect(manualVid.targetKey).toBe('M:v1')
+    manualVid.release({ ok: true })
+
+    // Libera img1 -> concede img2 (imagesSinceLastVideo chega a 2 >= videoAfterImages) -> libera vídeo A sem starvation!
+    img1.release({ ok: true })
+    const img2 = await pImg2
+    order.push(img2.targetKey)
+    img2.release({ ok: true })
+
+    const vidA = await pVidA
+    order.push(vidA.targetKey)
+    vidA.release({ ok: true })
+
+    const img3 = await pImg3
+    order.push(img3.targetKey)
+    img3.release({ ok: true })
+
+    expect(order).toEqual(['B:f1', 'B:f2', 'A:v1', 'B:f3'])
+
+    // Se B pausar, outro vídeo de A não aguarda janela de reposição de B.
+    g.pauseRun('B')
+    const vidA2 = await g.acquire({ runId: 'A', kind: 'video', priority: 'batch', targetKey: 'A:v2', projectLane: 'pA' })
+    expect(vidA2.targetKey).toBe('A:v2')
+    vidA2.release({ ok: true })
+  })
 })
 
 describe('flowErrorTaxonomy', () => {

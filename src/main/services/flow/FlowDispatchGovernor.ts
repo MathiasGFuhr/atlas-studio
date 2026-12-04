@@ -22,6 +22,7 @@ import type { FlowCostKey } from '../../../shared/flowRealCostGuard'
 
 export type FlowWorkKind = 'image' | 'video'
 export type FlowWorkPriority = 'manual' | 'batch' | 'background'
+export type FlowProductionPhase = 'images' | 'videos' | 'idle'
 
 export interface FlowDispatchRequest {
   runId: string
@@ -31,6 +32,8 @@ export interface FlowDispatchRequest {
   targetKey: string
   projectLane?: string
   label?: string
+  /** Indica vídeo lento de baixa prioridade (ex.: Veo Lower Priority) para políticas justas de fila global. */
+  isLowerPriority?: boolean
   /** Cancela a espera (pausa/cancelamento do produtor). */
   signal?: { readonly aborted: boolean }
   /**
@@ -66,6 +69,7 @@ export interface ReapedFlowDispatchLease {
   targetKey: string
   projectLane?: string
   label?: string
+  isLowerPriority?: boolean
   grantedAtMs: number
   lastHeartbeatAtMs: number
   reapedAtMs: number
@@ -103,6 +107,11 @@ export interface FlowDispatchGovernorOptions {
   videoMaxHoldMs?: number
   /** Depois de N imagens concedidas desde o último vídeo, um vídeo pendente é liberado. */
   videoAfterImages?: number
+  /**
+   * Janela breve (ms) após o término de uma imagem quando OUTRA produção ainda está ativamente na fase de imagens,
+   * evitando que um vídeo Veo lento tome a raia exclusiva do FlowPilot durante o intervalo de reposição (50–1500ms).
+   */
+  imageRefillGraceMs?: number
   /** A cada `agingStepMs` de espera, o pedido sobe um degrau de prioridade. */
   agingStepMs?: number
   /** Sobrescreve tempos de esfriamento global do provedor por categoria (ex.: valores curtos em testes). */
@@ -139,6 +148,7 @@ interface ActiveLease {
   targetKey: string
   projectLane?: string
   label?: string
+  isLowerPriority?: boolean
   grantedAtMs: number
   lastHeartbeatAtMs: number
   maxTtlMs: number
@@ -168,16 +178,18 @@ export interface FlowDispatchSnapshot {
     priority: FlowWorkPriority
     targetKey: string
     label?: string
+    isLowerPriority?: boolean
     runningMs: number
     inactivityMs: number
     stage?: string
     expired: boolean
   }>
-  waiting: Array<{ runId: string; kind: FlowWorkKind; priority: FlowWorkPriority; targetKey: string; label?: string; waitingMs: number; heldReason: string | null }>
+  waiting: Array<{ runId: string; kind: FlowWorkKind; priority: FlowWorkPriority; targetKey: string; label?: string; isLowerPriority?: boolean; waitingMs: number; heldReason: string | null }>
   providerCooldownUntilMs: number | null
   providerCooldownReason: FlowErrorCategory | null
   pausedRuns: string[]
   isolatedRuns: Array<{ runId: string; untilMs: number; reason: string }>
+  activeImagePhaseRuns?: Array<{ runId: string; pendingImagesCount: number }>
   metrics: {
     granted: number
     succeeded: number
@@ -221,6 +233,7 @@ export class FlowDispatchGovernor {
   private readonly maxVideosInFlight: number
   private readonly videoMaxHoldMs: number
   private readonly videoAfterImages: number
+  private readonly imageRefillGraceMs: number
   private readonly agingStepMs: number
   private readonly cooldownMsByCategory: Partial<Record<FlowErrorCategory, number>>
   private readonly imageLeaseTtlMs: number
@@ -236,6 +249,7 @@ export class FlowDispatchGovernor {
   private readonly active = new Map<string, ActiveLease>()
   private readonly pausedRuns = new Set<string>()
   private readonly isolatedRuns = new Map<string, { untilMs: number; reason: string }>()
+  private readonly runPhases = new Map<string, { phase: FlowProductionPhase; pendingImagesCount: number; updatedAtMs: number }>()
   private readonly lastGrantSeqByRun = new Map<string, number>()
   private seq = 0
   private leaseSeq = 0
@@ -266,6 +280,7 @@ export class FlowDispatchGovernor {
     this.maxVideosInFlight = Math.max(1, Math.floor(opts.maxVideosInFlight ?? 1))
     this.videoMaxHoldMs = Math.max(0, opts.videoMaxHoldMs ?? 15 * 60_000)
     this.videoAfterImages = Math.max(1, Math.floor(opts.videoAfterImages ?? 8))
+    this.imageRefillGraceMs = Math.max(0, Math.floor(opts.imageRefillGraceMs ?? 2_500))
     this.agingStepMs = Math.max(1_000, opts.agingStepMs ?? 3 * 60_000)
     this.cooldownMsByCategory = { ...COOLDOWN_MS_BY_CATEGORY, ...(opts.cooldownMsByCategory ?? {}) }
     this.imageLeaseTtlMs = Math.max(1_000, opts.imageLeaseTtlMs ?? 20 * 60_000)
@@ -307,6 +322,44 @@ export class FlowDispatchGovernor {
 
   hasPendingImageWork(): boolean {
     return this.waiters.some((w) => w.req.kind === 'image' && !this.pausedRuns.has(w.req.runId))
+  }
+
+  /**
+   * Registra a fase operacional atual de uma produção (`images` vs `videos` vs `idle`) para
+   * priorização global justa sem barreira global: produções na fase de imagens têm prioridade
+   * sobre novos vídeos batch de outras produções, com anti-starvation garantido.
+   */
+  registerRunPhase(runId: string, phase: FlowProductionPhase, pendingImagesCount = 0): void {
+    const normalizedPending = Math.max(0, Math.floor(pendingImagesCount))
+    const prev = this.runPhases.get(runId)
+    this.runPhases.set(runId, {
+      phase,
+      pendingImagesCount: normalizedPending,
+      updatedAtMs: this.now(),
+    })
+    if (
+      prev?.phase === 'images' &&
+      (phase !== 'images' || normalizedPending === 0)
+    ) {
+      this.pump()
+    }
+  }
+
+  unregisterRunPhase(runId: string): void {
+    if (this.runPhases.delete(runId)) {
+      this.pump()
+    }
+  }
+
+  hasActiveImagePhaseRuns(excludeRunId?: string, nowMs = this.now()): boolean {
+    for (const [runId, info] of this.runPhases.entries()) {
+      if (excludeRunId && runId === excludeRunId) continue
+      if (info.phase !== 'images' || info.pendingImagesCount <= 0) continue
+      if (this.pausedRuns.has(runId)) continue
+      if (this.isRunIsolated(runId, nowMs)) continue
+      return true
+    }
+    return false
   }
 
   pauseRun(runId: string): void {
@@ -487,6 +540,7 @@ export class FlowDispatchGovernor {
           priority: a.priority,
           targetKey: a.targetKey,
           label: a.label,
+          isLowerPriority: a.isLowerPriority,
           runningMs,
           inactivityMs,
           stage: a.stage,
@@ -499,6 +553,7 @@ export class FlowDispatchGovernor {
         priority: w.req.priority,
         targetKey: w.req.targetKey,
         label: w.req.label,
+        isLowerPriority: w.req.isLowerPriority,
         waitingMs: nowMs - w.enqueuedAtMs,
         heldReason: this.heldReason(w, nowMs),
       })),
@@ -506,6 +561,9 @@ export class FlowDispatchGovernor {
       providerCooldownReason: this.cooldownUntilMs > nowMs ? this.cooldownReason : null,
       pausedRuns: [...this.pausedRuns],
       isolatedRuns: activeIsolated,
+      activeImagePhaseRuns: [...this.runPhases.entries()]
+        .filter(([runId, info]) => info.phase === 'images' && info.pendingImagesCount > 0 && !this.pausedRuns.has(runId) && !this.isRunIsolated(runId, nowMs))
+        .map(([runId, info]) => ({ runId, pendingImagesCount: info.pendingImagesCount })),
       metrics: {
         granted: this.granted,
         succeeded: this.succeeded,
@@ -539,14 +597,48 @@ export class FlowDispatchGovernor {
     return n
   }
 
+  private imagesInFlight(): number {
+    let n = 0
+    for (const a of this.active.values()) if (a.kind === 'image') n += 1
+    return n
+  }
+
+  private isVideoAntiStarvationDue(w: Waiter, nowMs: number): boolean {
+    return nowMs - w.enqueuedAtMs >= this.videoMaxHoldMs || this.imagesSinceLastVideo >= this.videoAfterImages
+  }
+
   private videoMayGo(w: Waiter, nowMs: number): boolean {
     if (this.videosInFlight() >= this.maxVideosInFlight) return false
+    // Prioridade manual nunca é retida atrás de imagens de lote (preserva controle imediato do usuário).
+    if (w.req.priority === 'manual') return true
+    const antiStarvationDue = this.isVideoAntiStarvationDue(w, nowMs)
     const imagesWaiting = this.waiters.some(
-      (o) => o !== w && o.req.kind === 'image' && !this.pausedRuns.has(o.req.runId),
+      (o) =>
+        o !== w &&
+        o.req.kind === 'image' &&
+        !this.pausedRuns.has(o.req.runId) &&
+        !this.isRunIsolated(o.req.runId, nowMs) &&
+        !o.req.signal?.aborted,
     )
-    if (!imagesWaiting) return true
-    if (nowMs - w.enqueuedAtMs >= this.videoMaxHoldMs) return true
-    return this.imagesSinceLastVideo >= this.videoAfterImages
+    if (imagesWaiting) {
+      return antiStarvationDue
+    }
+    // Se outra produção está ativamente na fase de imagens, aguarda uma breve janela de reposição
+    // (imageRefillGraceMs) após o último término de imagem (ou enquanto há imagens em voo) antes de
+    // conceder um vídeo batch, impedindo que Veo Lower Priority monopolize a raia exclusiva entre imagens consecutivas.
+    if (!antiStarvationDue && this.hasActiveImagePhaseRuns(w.req.runId, nowMs)) {
+      if (this.imagesInFlight() > 0) {
+        return false
+      }
+      if (
+        this.imageRefillGraceMs > 0 &&
+        this.lastImageReleaseAtMs !== null &&
+        nowMs - this.lastImageReleaseAtMs < this.imageRefillGraceMs
+      ) {
+        return false
+      }
+    }
+    return true
   }
 
   private effectiveRank(w: Waiter, nowMs: number): number {
@@ -556,7 +648,7 @@ export class FlowDispatchGovernor {
 
   private pickNext(nowMs: number): number {
     let bestIdx = -1
-    let best: { rank: number; lastGrant: number; seq: number } | null = null
+    let best: { rank: number; kindRank: number; lastGrant: number; seq: number } | null = null
     for (let i = 0; i < this.waiters.length; i += 1) {
       const w = this.waiters[i]!
       if (this.pausedRuns.has(w.req.runId)) continue
@@ -568,16 +660,29 @@ export class FlowDispatchGovernor {
         a.targetKey === w.req.targetKey || (w.req.projectLane && a.projectLane === w.req.projectLane),
       )
       if (targetActive) continue
+      const kindRank =
+        w.req.priority === 'manual'
+          ? 0
+          : w.req.kind === 'image'
+            ? 0
+            : this.isVideoAntiStarvationDue(w, nowMs)
+              ? -1
+              : 1
       const cand = {
         rank: this.effectiveRank(w, nowMs),
+        kindRank,
         lastGrant: this.lastGrantSeqByRun.get(w.req.runId) ?? 0,
         seq: w.seq,
       }
       if (
         !best ||
         cand.rank < best.rank ||
-        (cand.rank === best.rank && cand.lastGrant < best.lastGrant) ||
-        (cand.rank === best.rank && cand.lastGrant === best.lastGrant && cand.seq < best.seq)
+        (cand.rank === best.rank && cand.kindRank < best.kindRank) ||
+        (cand.rank === best.rank && cand.kindRank === best.kindRank && cand.lastGrant < best.lastGrant) ||
+        (cand.rank === best.rank &&
+          cand.kindRank === best.kindRank &&
+          cand.lastGrant === best.lastGrant &&
+          cand.seq < best.seq)
       ) {
         best = cand
         bestIdx = i
@@ -658,12 +763,30 @@ export class FlowDispatchGovernor {
       }
       this.grant(w!, nowMs)
     }
-    // Reavalia periodicamente: envelhecimento, expiração de leases ativos, anti-starvation de vídeo e sinais de aborto.
+    // Reavalia periodicamente: envelhecimento, expiração de leases ativos, anti-starvation de vídeo, janela de reposição de imagens e sinais de aborto.
     if (this.waiters.length > 0 || this.active.size > 0) {
       let nextCheckMs = nowMs + Math.min(this.agingStepMs, 30_000)
       for (const a of this.active.values()) {
         const expAt = Math.min(a.grantedAtMs + a.maxTtlMs, a.lastHeartbeatAtMs + a.inactivityTtlMs) + 50
         if (expAt < nextCheckMs) nextCheckMs = Math.max(nowMs + 50, expAt)
+      }
+      if (
+        this.imageRefillGraceMs > 0 &&
+        this.lastImageReleaseAtMs !== null &&
+        this.waiters.some((w) => w.req.kind === 'video' && w.req.priority !== 'manual')
+      ) {
+        const graceEnd = this.lastImageReleaseAtMs + this.imageRefillGraceMs
+        if (graceEnd > nowMs && graceEnd < nextCheckMs) {
+          nextCheckMs = Math.max(nowMs + 50, graceEnd)
+        }
+      }
+      for (const w of this.waiters) {
+        if (w.req.kind === 'video' && w.req.priority !== 'manual') {
+          const antiStarveAt = w.enqueuedAtMs + this.videoMaxHoldMs
+          if (antiStarveAt > nowMs && antiStarveAt < nextCheckMs) {
+            nextCheckMs = Math.max(nowMs + 50, antiStarveAt)
+          }
+        }
       }
       this.armTimer(nextCheckMs)
     }
@@ -681,6 +804,7 @@ export class FlowDispatchGovernor {
       targetKey: w.req.targetKey,
       projectLane: w.req.projectLane,
       label: w.req.label,
+      isLowerPriority: w.req.isLowerPriority,
       grantedAtMs: nowMs,
       lastHeartbeatAtMs: nowMs,
       maxTtlMs,

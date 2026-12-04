@@ -1398,6 +1398,22 @@ export class SceneFrameBatchService {
     aiStudioRepository.saveSceneFrameBatch(batch)
     if (phaseState) {
       aiStudioRepository.updateRunStoryboardPhase(batch.runId, phaseState)
+      if (batch.status === 'running') {
+        const pendingImages =
+          phaseState.barrier.awaitingGenerationCount +
+          phaseState.barrier.generatingCount +
+          phaseState.barrier.recoveringCount +
+          phaseState.barrier.qcEvaluatingCount
+        if (!phaseState.barrier.satisfied && pendingImages > 0) {
+          this.governor.registerRunPhase(batch.runId, 'images', pendingImages)
+        } else if (phaseState.barrier.satisfied) {
+          this.governor.registerRunPhase(batch.runId, 'videos', 0)
+        } else {
+          this.governor.unregisterRunPhase(batch.runId)
+        }
+      } else {
+        this.governor.unregisterRunPhase(batch.runId)
+      }
     }
     try {
       this.callbacks.onBatchUpdated?.(batch)
@@ -2048,6 +2064,7 @@ export class SceneFrameBatchService {
     }
     batch.nextAutoResumeAt = null
     this.governor.pauseRun(runId)
+    this.governor.unregisterRunPhase(runId)
     this.governor.cancelWaiting(runId)
     const runner = this.activeRunners.get(runId)
     const latestFrames = getLatestFrameAssetMap(runId, ownerUserId)
@@ -2434,6 +2451,7 @@ export class SceneFrameBatchService {
       .finally(() => {
         this.activeRunners.delete(batch.runId)
         this.activeRuntimes.delete(batch.runId)
+        this.governor.unregisterRunPhase(batch.runId)
       })
   }
 
@@ -5147,6 +5165,10 @@ export class SceneFrameBatchService {
       let submitFailureCategory: ReturnType<typeof classifyFlowError>['category'] | null = null
       try {
         try {
+          const runMetaForVideo = aiStudioRepository.getRun(runId)
+          const isLowerPriorityVideo =
+            /lower\s*priority/i.test(runMetaForVideo?.brollModel ?? '') ||
+            batch.startedWithFreeVideoModality === true
           governorLease = await this.governor.acquire({
             runId,
             kind: 'video',
@@ -5154,6 +5176,7 @@ export class SceneFrameBatchService {
             targetKey: flowTargetKey.broll(runId, sceneNum),
             projectLane: resolveProjectLane(),
             label: `B-roll ${item.sceneId}`,
+            isLowerPriority: isLowerPriorityVideo,
             signal: {
               get aborted() {
                 return control.pauseRequested || control.cancelRequested || hardPaused

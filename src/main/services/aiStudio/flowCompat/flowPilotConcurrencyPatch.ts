@@ -732,27 +732,40 @@ if (__atlasQMax > 1) {
             this.__atlasRunning.add(p);
         }
         // Passo 2: gerações em raias por projeto SEM deadlock FIFO de cabeça de fila para jobs exclusivos.
-        // Projetos não-exclusivos em raias livres podem avançar enquanto um exclusivo aguarda dreno, com limite justo
-        // de passagens (__atlasExclusiveMaxBypass) para evitar inanição do exclusivo.
+        // Projetos não-exclusivos (imagens) em raias livres têm prioridade justa sobre jobs exclusivos (vídeo/default/new),
+        // inclusive quando a fila estava vazia e chegaram juntos, com limite de passagens (__atlasExclusiveMaxBypass)
+        // garantindo zero inanição para vídeos saudáveis.
         const busy = new Set(this.__atlasActive.values());
         const exclusiveRunning = [...busy].some(__atlasExclusiveLane);
         let exclusiveDrainBlocking = false;
+        const hasEligibleNonExclusive = queued.some((cand) => {
+            const candLane = laneOf(cand.request);
+            return !__atlasDownloadLane(candLane) && !__atlasExclusiveLane(candLane) && !busy.has(candLane);
+        });
         for (const next of queued) {
             if (this.stopped || exclusiveRunning || this.__atlasActive.size >= max) break;
             const lane = laneOf(next.request);
             if (__atlasDownloadLane(lane)) continue;
             if (busy.has(lane)) continue;
             if (__atlasExclusiveLane(lane)) {
-                if (this.__atlasActive.size > 0) {
+                const shouldDeferForImages =
+                    this.__atlasActive.size > 0 ||
+                    (lane === "video" && hasEligibleNonExclusive);
+                if (shouldDeferForImages) {
                     const waiter = this.__atlasExclusiveWaiters.get(next.id) ?? { firstDeferredAtMs: Date.now(), bypassCount: 0 };
                     this.__atlasExclusiveWaiters.set(next.id, waiter);
                     if (waiter.bypassCount >= __atlasExclusiveMaxBypass) {
-                        exclusiveDrainBlocking = true;
-                        break;
+                        if (this.__atlasActive.size > 0) {
+                            exclusiveDrainBlocking = true;
+                            break;
+                        }
+                        this.__atlasExclusiveWaiters.delete(next.id);
+                    } else {
+                        continue;
                     }
-                    continue;
+                } else {
+                    this.__atlasExclusiveWaiters.delete(next.id);
                 }
-                this.__atlasExclusiveWaiters.delete(next.id);
             } else if (exclusiveDrainBlocking) {
                 continue;
             } else if (this.__atlasExclusiveWaiters.size > 0) {
