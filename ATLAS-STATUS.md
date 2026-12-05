@@ -1,5 +1,9 @@
 # ATLAS-STATUS — Clipe com IA
 
+## Atlas Agent Workspace — G0 · 5 de dezembro de 2026
+
+Pré-voo aprovado em Dev. O processo MCP usado pelo Editor encerra sem responder ao handshake com os argumentos atuais. A sonda standalone com `--stdio` respondeu ao handshake, à listagem e ao ping. Typecheck e 56 testes focados aprovados. A chamada editorial pelo próprio Claude, o isolamento dos provedores e o build atual permanecem pendentes. O Beta Unificado e as produções foram preservados. [Especificação](docs/ATLAS_AGENT_WORKSPACE_MASTER_IMPLEMENTATION.md) · [Baseline, evidências e limites](docs/agent-workspace/00_BASELINE_AND_FINDINGS.md)
+
 ## Otimização Estrutural de Desempenho do FlowPilot (Hook `6.8.0`) e Promoção Controlada ao Beta Unificado · 5 de dezembro de 2026
 
 Implementada, endurecida nas 8 invariantes obrigatórias (`a9e7244`, `1fcdd63`, preservando integralmente a baseline Master QA `5302d27` e o SQLite `v75`), **promovida com autorização explícita ao Beta Unificado (`D:\Projetos\AtlasStudio-wt-unified`)** em janela operacional segura e **validada ao vivo em 23 imagens reais das produções ativas** (`0` créditos extras, `0` gerações descartáveis, sem `git push`/release). Relatório forense e benchmark completo: [docs/FLOWPILOT_THROUGHPUT_OPTIMIZATION.md](docs/FLOWPILOT_THROUGHPUT_OPTIMIZATION.md).
