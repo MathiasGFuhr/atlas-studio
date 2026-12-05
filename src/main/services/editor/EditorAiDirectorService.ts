@@ -976,6 +976,7 @@ export class EditorAiDirectorService {
                       invalidMessage: 'O Antigravity retornou um plano fora do formato JSON.',
                       timeoutMs: 300_000,
                       printTimeout: '5m',
+                      enforceTimeout: true,
                       model: request.model?.trim() || null,
                       ...(mcpSession?.attached && mcpSession.mcpServers
                         ? { mcpServers: mcpSession.mcpServers }

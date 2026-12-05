@@ -2304,8 +2304,9 @@ export class FlowSceneAndBrollService {
         runRec?.productionConfig?.sceneImageModel?.trim() ||
         runRec?.imageModel?.trim() ||
         DEFAULT_AI_STUDIO_IMAGE_MODEL
-      const expectedFreeOnly =
-        input.expectedFreeOnly === true || runRec?.productionConfig?.flowModality === 'free_only'
+      const expectedFreeOnly = runRec
+        ? runRec.productionConfig?.flowModality === 'free_only'
+        : input.expectedFreeOnly === true
       const preflightModelKey = `image:${requestedModel}`
 
       // 1º passo leve: /health + compatibilidade estrutural (pula /selftest se preflight já estiver em cache válido!)
@@ -4593,8 +4594,9 @@ export class FlowSceneAndBrollService {
       const runRec = aiStudioRepository.getRun(input.runId)
       const requestedModel = input.videoModel?.trim() || runRec?.brollModel?.trim() || undefined
       const requestedDuration = input.durationSec ?? 8
-      const expectedFreeOnly =
-        input.expectedFreeOnly === true || runRec?.productionConfig?.flowModality === 'free_only'
+      const expectedFreeOnly = runRec
+        ? runRec.productionConfig?.flowModality === 'free_only'
+        : input.expectedFreeOnly === true
       const preflightModelKey = `video:${requestedModel || 'default'}|dur=${requestedDuration}|res=${input.resolution ?? ''}`
 
       const activeRevision = getDefaultFlowCompatStore().getActiveRevision()

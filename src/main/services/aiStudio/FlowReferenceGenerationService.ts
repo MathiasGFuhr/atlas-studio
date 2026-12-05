@@ -1411,8 +1411,9 @@ export class FlowReferenceGenerationService {
       const explicitRequestedModel = input.imageModel?.trim() || ''
       const requireQuotedCost = input.requireProviderQuotedCost === true
       const runForModality = aiStudioRepository.getRun(input.runId)
-      const effectiveExpectedFreeOnly =
-        input.expectedFreeOnly === true || runForModality?.productionConfig?.flowModality === 'free_only'
+      const effectiveExpectedFreeOnly = runForModality
+        ? runForModality.productionConfig?.flowModality === 'free_only'
+        : input.expectedFreeOnly === true
       const preflightModelKey = `image:${explicitRequestedModel || 'default'}`
 
       const buildCurrentPreflightKeyInput = () => ({

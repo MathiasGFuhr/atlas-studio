@@ -854,6 +854,7 @@ export class AntigravityService {
     maxResumeAttempts?: number
     maxFreshRetries?: number
     retryBackoffMs?: number
+    enforceTimeout?: boolean
   }): Promise<Record<string, unknown>> {
     const safeAddDirs: string[] = []
     if (opts.inspectSubdirs && opts.inspectSubdirs.length > 0) {
@@ -937,6 +938,7 @@ export class AntigravityService {
           maxResumeAttempts: opts.maxResumeAttempts ?? 1,
           maxFreshRetries: opts.maxFreshRetries ?? 1,
           retryBackoffMs: opts.retryBackoffMs,
+          enforceTimeout: opts.enforceTimeout,
           _alreadyDeduplicated: true,
         })
       } finally {
@@ -1094,6 +1096,8 @@ export class AntigravityService {
     maxResumeAttempts?: number
     maxFreshRetries?: number
     retryBackoffMs?: number
+    /** Quando true, aplica efetivamente `timeoutMs`/`printTimeout` em vez do modo ilimitado padrão de etapas longas do AI Studio. */
+    enforceTimeout?: boolean
     _alreadyDeduplicated?: boolean
   }): Promise<Record<string, unknown>> {
     const execute = async (): Promise<Record<string, unknown>> => {
@@ -1110,13 +1114,14 @@ export class AntigravityService {
 
       const run = this.resolveAntigravityRun({ model: opts.model, effort: opts.effort })
       const trackLiveness = opts.trackLiveness === true
-      // Respeita timeoutMs/printTimeout explícitos (ex.: Editor AI Director), mantendo 0 apenas quando omitidos.
+      const enforce = opts.enforceTimeout === true
+      // Etapas longas do AI Studio aguardam conclusão sem corte por relógio, salvo quando `enforceTimeout: true` (ex.: Editor AI Director).
       const baseTimeoutMs =
-        typeof opts.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
+        enforce && typeof opts.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
           ? Math.round(opts.timeoutMs)
           : 0
       const inactivityTimeoutMs =
-        typeof opts.inactivityTimeoutMs === 'number' && Number.isFinite(opts.inactivityTimeoutMs) && opts.inactivityTimeoutMs > 0
+        enforce && typeof opts.inactivityTimeoutMs === 'number' && Number.isFinite(opts.inactivityTimeoutMs) && opts.inactivityTimeoutMs > 0
           ? Math.round(opts.inactivityTimeoutMs)
           : undefined
       const softStillRunningMs =
@@ -1124,11 +1129,11 @@ export class AntigravityService {
       const heartbeatIntervalMs =
         opts.heartbeatIntervalMs ?? (trackLiveness ? 20_000 : undefined)
       const maxWallClockMs =
-        typeof opts.maxWallClockMs === 'number' && Number.isFinite(opts.maxWallClockMs) && opts.maxWallClockMs > 0
+        enforce && typeof opts.maxWallClockMs === 'number' && Number.isFinite(opts.maxWallClockMs) && opts.maxWallClockMs > 0
           ? Math.round(opts.maxWallClockMs)
           : undefined
       const effectivePrintTimeout =
-        typeof opts.printTimeout === 'string' && opts.printTimeout.trim()
+        enforce && typeof opts.printTimeout === 'string' && opts.printTimeout.trim()
           ? opts.printTimeout.trim()
           : baseTimeoutMs > 0
             ? `${Math.max(1, Math.ceil(baseTimeoutMs / 1000))}s`
