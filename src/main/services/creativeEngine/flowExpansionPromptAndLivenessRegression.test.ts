@@ -18,6 +18,7 @@ import {
   enforceVeo3PromptBudget,
 } from '../../../shared/aiStudio/photographicRealismPolicy'
 import { transformFlowPilotModuleSource } from '../aiStudio/flowPilotSelectorCompatHooks'
+import { extractFlowProjectIdFromDto } from '../flow/video/FlowPilotHttpProvider'
 
 describe('Regressão — Prompts de Expansão Flow, Realismo e Liveness FlowPilot', () => {
   it('compacta gênero Suno longo e paleta PT-BR gigante evitando explosão (>3.000 chars) e vazamento de tatuagem em cenas sem cantor', () => {
@@ -192,6 +193,10 @@ describe('Regressão — Prompts de Expansão Flow, Realismo e Liveness FlowPilo
     expect(patchedResults).toContain('async function readGridLiveness(page)')
     expect(patchedResults).toContain('ATLAS_FLOWPILOT_NO_START_GRACE_MS')
     expect(patchedResults).toContain('liveness.failedTileCount > (before.failedTiles ?? 0)')
+    expect(patchedResults).toContain('const progressRe =')
+    expect(patchedResults).toContain('const hasActivity = liveness.inProgressCount > 0;')
+    // Regressão 6.7.2: nunca marcar tiles virtualizados/lazy (!hasResultImg) como geração ativa
+    expect(patchedResults).not.toContain('else if (hasProgress || !hasResultImg)')
 
     // Verifica sintaxe ESM real dos módulos patchados pelo Node
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-flowpilot-hook-syntax-'))
@@ -205,5 +210,34 @@ describe('Regressão — Prompts de Expansão Flow, Realismo e Liveness FlowPilo
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true })
     }
+  })
+
+  it('extractFlowProjectIdFromDto resolve projectId diretamente do recibo atlas-image sem listFlowProjects', () => {
+    expect(
+      extractFlowProjectIdFromDto({
+        id: '20261205-094117742-6d13',
+        status: 'done',
+        request: { type: 'image', prompt: 'test' },
+        note: 'atlas-image:{"projectId":"a1be3264-5ee4-47f7-8f12-18adcac59640","mediaIds":["4434d0f9-d1c1-4b0d-8123-e5aff002795d"]}',
+      }),
+    ).toBe('a1be3264-5ee4-47f7-8f12-18adcac59640')
+
+    expect(
+      extractFlowProjectIdFromDto({
+        id: 'job-2',
+        status: 'done',
+        request: { type: 'image', project: 'explicit-proj-id', prompt: 'test' },
+        note: 'atlas-image:{"projectId":"other-id"}',
+      }),
+    ).toBe('explicit-proj-id')
+
+    expect(
+      extractFlowProjectIdFromDto({
+        id: 'job-3',
+        status: 'failed',
+        note: 'atlas-image:{malformed',
+        error: { message: 'failed at https://flow.google.com/project/6c2d7159-f5b6-4e9c-99a7-c6d6092b6f0c' },
+      }),
+    ).toBe('6c2d7159-f5b6-4e9c-99a7-c6d6092b6f0c')
   })
 })

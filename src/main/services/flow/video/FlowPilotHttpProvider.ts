@@ -231,9 +231,19 @@ type FlowPilotJobDto = {
 
 const FLOW_PROJECT_ID_IN_URL_RE = /\/project\/([0-9a-f-]{8,})/i
 
-function extractFlowProjectIdFromDto(job?: FlowPilotJobDto | null): string | null {
+export function extractFlowProjectIdFromDto(job?: FlowPilotJobDto | null): string | null {
   const fromReq = job?.request?.project?.trim()
   if (fromReq) return fromReq
+  if (job?.note?.startsWith('atlas-image:')) {
+    try {
+      const receipt = JSON.parse(job.note.slice('atlas-image:'.length)) as { projectId?: unknown }
+      if (typeof receipt.projectId === 'string' && receipt.projectId.trim()) {
+        return receipt.projectId.trim()
+      }
+    } catch {
+      // ignora recibo malformado e continua fallback
+    }
+  }
   const fromErr = FLOW_PROJECT_ID_IN_URL_RE.exec(job?.error?.message ?? '')?.[1]?.trim()
   if (fromErr) return fromErr
   return null

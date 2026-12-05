@@ -511,4 +511,72 @@ console.log(JSON.stringify({ events, overlapWithVideo }));
     expect(r.events.indexOf('start:image:iC1')).toBeLessThan(r.events.indexOf('start:video:vA1'))
     expect(r.events).toContain('end:video:vA1')
   })
+
+  it('agendador real: vídeo em projeto A (p:A) não bloqueia imagens em projetos B/C, mantém máximo 1 vídeo e serializa mesmo projeto', () => {
+    const root = patchedFlowPilotCopy()
+    const script = String.raw`
+import os from "node:os"; import path from "node:path"; import fs from "node:fs";
+await import("./dist/flow/real-driver.js");
+const { JobQueue } = await import("./dist/core/queue.js");
+const { JobStore } = await import("./dist/core/jobs.js");
+const laneKey = globalThis.__atlasFlowPilotLaneKey;
+const videoProjectLane = laneKey({ type: "video", project: "A" });
+const videoNoProjectLane = laneKey({ type: "video" });
+const newProjectLane = laneKey({ type: "image", newProject: "Novo" });
+const store = new JobStore(fs.mkdtempSync(path.join(os.tmpdir(), "fpq-vid-iso-")));
+const events = [];
+let activeVideos = 0;
+let peakVideos = 0;
+const activeByLane = new Map();
+const sameLaneOverlaps = [];
+const driver = {
+  async run(job) {
+    const lane = laneKey(job.request);
+    if (activeByLane.has(lane)) sameLaneOverlaps.push(job.request.prompt);
+    activeByLane.set(lane, job.id);
+    if (job.request.type === "video") {
+      activeVideos += 1;
+      peakVideos = Math.max(peakVideos, activeVideos);
+    }
+    events.push("start:" + job.request.type + ":" + job.request.prompt);
+    const ms = job.request.prompt === "vA1" ? 260 : job.request.type === "video" ? 50 : 30;
+    await new Promise((r) => setTimeout(r, ms));
+    if (job.request.type === "video") activeVideos -= 1;
+    activeByLane.delete(lane);
+    events.push("end:" + job.request.type + ":" + job.request.prompt);
+    return { results: [], credits: 0 };
+  },
+};
+const q = new JobQueue(driver, store);
+const vA1 = q.enqueue({ type: "video", prompt: "vA1", project: "A", outputs: 1 });
+await new Promise((r) => setTimeout(r, 35));
+const iB1 = q.enqueue({ type: "image", prompt: "iB1", project: "B", outputs: 1 });
+const iC1 = q.enqueue({ type: "image", prompt: "iC1", project: "C", outputs: 1 });
+const iA1 = q.enqueue({ type: "image", prompt: "iA1", project: "A", outputs: 1 });
+const vD1 = q.enqueue({ type: "video", prompt: "vD1", project: "D", outputs: 1 });
+await Promise.all([q.waitFor(vA1.id), q.waitFor(iB1.id), q.waitFor(iC1.id), q.waitFor(iA1.id), q.waitFor(vD1.id)]);
+await q.stop();
+console.log(JSON.stringify({ videoProjectLane, videoNoProjectLane, newProjectLane, peakVideos, sameLaneOverlaps, events }));
+`
+    const r = runNode(root, script, { ATLAS_FLOWPILOT_MAX_CONCURRENCY: '3' }) as {
+      videoProjectLane: string
+      videoNoProjectLane: string
+      newProjectLane: string
+      peakVideos: number
+      sameLaneOverlaps: string[]
+      events: string[]
+    }
+    expect(r.videoProjectLane).toBe('p:A')
+    expect(r.videoNoProjectLane).toBe('video')
+    expect(r.newProjectLane).toBe('new')
+    expect(r.peakVideos).toBe(1)
+    expect(r.sameLaneOverlaps).toEqual([])
+    // Imagens em projetos B e C concluem ENQUANTO o vídeo do projeto A ainda está rodando
+    expect(r.events.indexOf('end:image:iB1')).toBeLessThan(r.events.indexOf('end:video:vA1'))
+    expect(r.events.indexOf('end:image:iC1')).toBeLessThan(r.events.indexOf('end:video:vA1'))
+    // Mesmo projeto A continua estritamente serial
+    expect(r.events.indexOf('end:video:vA1')).toBeLessThan(r.events.indexOf('start:image:iA1'))
+    // Segundo vídeo em projeto D respeita limite global de 1 vídeo simultâneo
+    expect(r.events.indexOf('end:video:vA1')).toBeLessThan(r.events.indexOf('start:video:vD1'))
+  })
 })

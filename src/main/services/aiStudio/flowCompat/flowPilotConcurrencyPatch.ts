@@ -262,6 +262,7 @@ const __atlasStats = {
     requested: Number.isFinite(__atlasRequested) ? __atlasRequested : null,
     gatePatched: __atlasGatePatched,
     imagesFirstQueuePriority: true,
+    videoProjectLaneIsolation: true,
     exclusiveMaxBypass: 2,
     activeImageGenerations: 0,
     peakImageGenerations: 0,
@@ -283,9 +284,9 @@ globalThis.__atlasFlowPilotConcurrency = __atlasStats;
 globalThis.__atlasFlowPilotLaneKey = (request) => {
     if (!request) return "default";
     if (request.type === "download") return "dl:" + String(request.mediaId || (Date.now() + "-" + Math.random().toString(36).slice(2)));
-    if (request.type === "video") return "video";
     if (request.newProject !== undefined && request.newProject !== false) return "new";
     if (request.project) return "p:" + String(request.project);
+    if (request.type === "video") return "video";
     return "default";
 };
 let __atlasGateTail = Promise.resolve();
@@ -306,6 +307,7 @@ globalThis.__atlasFlowPilotSubmitGate = {
         const prev = __atlasGateTail;
         __atlasGateTail = prev.then(() => mine);
         await prev;
+        await __atlasWaitViewerFocusIdle();
         __atlasStats.submitGateWaitMsTotal += Date.now() - t0;
         const heldAt = Date.now();
         ctx.gateRelease = () => { __atlasStats.submitGateHeldMsTotal += Date.now() - heldAt; release(); };
@@ -560,6 +562,7 @@ const __atlasVideoHardTimeoutMs = Math.max(1_000, Number(process.env.ATLAS_FLOWP
 const __atlasDownloadHardTimeoutMs = Math.max(1_000, Number(process.env.ATLAS_FLOWPILOT_DOWNLOAD_JOB_HARD_TIMEOUT_MS ?? String(5 * 60_000)) || (5 * 60_000));
 const __atlasWatchdogSweepMs = Math.max(50, Number(process.env.ATLAS_FLOWPILOT_WATCHDOG_MS ?? "15000") || 15_000);
 const __atlasExclusiveMaxBypass = Math.max(0, Number(process.env.ATLAS_FLOWPILOT_EXCLUSIVE_MAX_BYPASS ?? "3") || 3);
+const __atlasMaxConcurrentVideos = Math.max(1, Math.min(__atlasQMax, Number(process.env.ATLAS_FLOWPILOT_MAX_CONCURRENT_VIDEOS ?? "1") || 1));
 function __atlasHardTimeoutFor(req) {
     if (!req) return __atlasImageHardTimeoutMs;
     if (req.type === "download") return __atlasDownloadHardTimeoutMs;
@@ -734,53 +737,28 @@ if (__atlasQMax > 1) {
             this.__atlasRunning.add(p);
         }
         // Passo 2: gerações em raias por projeto SEM deadlock FIFO de cabeça de fila para jobs exclusivos.
-        // Projetos não-exclusivos (imagens) em raias livres têm prioridade justa sobre jobs exclusivos (vídeo/default/new),
-        // inclusive quando a fila estava vazia e chegaram juntos, com limite de passagens (__atlasExclusiveMaxBypass)
-        // garantindo zero inanição para vídeos saudáveis.
+        // Vídeos com projeto vinculado rodam na própria raia ("p:<projectId>") limitados a __atlasMaxConcurrentVideos (1),
+        // permitindo que imagens de OUTROS projetos fluam em paralelo sem nunca travar atrás de um vídeo longo.
+        // Projetos não-exclusivos (imagens) em raias livres têm prioridade justa sobre vídeos/jobs exclusivos,
+        // com limite de passagens (__atlasExclusiveMaxBypass) garantindo zero inanição.
         const busy = new Set(this.__atlasActive.values());
         const exclusiveRunning = [...busy].some(__atlasExclusiveLane);
+        let activeVideos = [...this.__atlasActiveMeta.values()].filter((m) => m.type === "video").length;
         let exclusiveDrainBlocking = false;
-        const hasEligibleNonExclusive = queued.some((cand) => {
+        const hasEligibleNonExclusiveImage = queued.some((cand) => {
             const candLane = laneOf(cand.request);
-            return !__atlasDownloadLane(candLane) && !__atlasExclusiveLane(candLane) && !busy.has(candLane);
+            return cand.request?.type !== "video" && !__atlasDownloadLane(candLane) && !__atlasExclusiveLane(candLane) && !busy.has(candLane);
         });
-        for (const next of queued) {
-            if (this.stopped || exclusiveRunning || this.__atlasActive.size >= max) break;
-            const lane = laneOf(next.request);
-            if (__atlasDownloadLane(lane)) continue;
-            if (busy.has(lane)) continue;
-            if (__atlasExclusiveLane(lane)) {
-                const shouldDeferForImages =
-                    this.__atlasActive.size > 0 ||
-                    (lane === "video" && hasEligibleNonExclusive);
-                if (shouldDeferForImages) {
-                    const waiter = this.__atlasExclusiveWaiters.get(next.id) ?? { firstDeferredAtMs: Date.now(), bypassCount: 0 };
-                    this.__atlasExclusiveWaiters.set(next.id, waiter);
-                    if (waiter.bypassCount >= __atlasExclusiveMaxBypass) {
-                        if (this.__atlasActive.size > 0) {
-                            exclusiveDrainBlocking = true;
-                            break;
-                        }
-                        this.__atlasExclusiveWaiters.delete(next.id);
-                    } else {
-                        continue;
-                    }
-                } else {
-                    this.__atlasExclusiveWaiters.delete(next.id);
-                }
-            } else if (exclusiveDrainBlocking) {
-                continue;
-            } else if (this.__atlasExclusiveWaiters.size > 0) {
-                for (const waiter of this.__atlasExclusiveWaiters.values()) {
-                    waiter.bypassCount += 1;
-                }
-            }
+        const deferredProjectVideos = [];
+        const startGenJob = (next, lane) => {
+            const isVideo = next.request?.type === "video" || lane === "video";
             busy.add(lane);
             this.__atlasActive.set(next.id, lane);
+            if (isVideo) activeVideos += 1;
             const jobMeta = {
                 id: next.id,
                 lane,
-                type: next.request?.type ?? "image",
+                type: next.request?.type ?? (lane === "video" ? "video" : "image"),
                 projectId: next.request?.project ?? null,
                 startedAtMs: Date.now(),
                 lastActivityAtMs: Date.now(),
@@ -801,7 +779,62 @@ if (__atlasQMax > 1) {
             });
             jobMeta.promise = p;
             this.__atlasRunning.add(p);
+        };
+        for (const next of queued) {
+            if (this.stopped || exclusiveRunning || this.__atlasActive.size >= max) break;
+            const lane = laneOf(next.request);
+            if (__atlasDownloadLane(lane)) continue;
+            if (busy.has(lane)) continue;
+            const isVideoJob = next.request?.type === "video" || lane === "video";
+            if (isVideoJob && activeVideos >= __atlasMaxConcurrentVideos) continue;
+            if (__atlasExclusiveLane(lane)) {
+                const shouldDeferForImages =
+                    this.__atlasActive.size > 0 ||
+                    (isVideoJob && hasEligibleNonExclusiveImage);
+                if (shouldDeferForImages) {
+                    const waiter = this.__atlasExclusiveWaiters.get(next.id) ?? { firstDeferredAtMs: Date.now(), bypassCount: 0 };
+                    this.__atlasExclusiveWaiters.set(next.id, waiter);
+                    if (waiter.bypassCount >= __atlasExclusiveMaxBypass) {
+                        if (this.__atlasActive.size > 0) {
+                            exclusiveDrainBlocking = true;
+                            break;
+                        }
+                        this.__atlasExclusiveWaiters.delete(next.id);
+                    } else {
+                        continue;
+                    }
+                } else {
+                    this.__atlasExclusiveWaiters.delete(next.id);
+                }
+            } else if (exclusiveDrainBlocking) {
+                continue;
+            } else if (isVideoJob) {
+                if (hasEligibleNonExclusiveImage) {
+                    const waiter = this.__atlasExclusiveWaiters.get(next.id) ?? { firstDeferredAtMs: Date.now(), bypassCount: 0 };
+                    this.__atlasExclusiveWaiters.set(next.id, waiter);
+                    if (waiter.bypassCount < __atlasExclusiveMaxBypass) {
+                        deferredProjectVideos.push({ next, lane });
+                        continue;
+                    }
+                    this.__atlasExclusiveWaiters.delete(next.id);
+                } else {
+                    this.__atlasExclusiveWaiters.delete(next.id);
+                }
+            } else if (this.__atlasExclusiveWaiters.size > 0) {
+                for (const waiter of this.__atlasExclusiveWaiters.values()) {
+                    waiter.bypassCount += 1;
+                }
+            }
+            startGenJob(next, lane);
             if (__atlasExclusiveLane(lane)) break;
+        }
+        if (!this.stopped && !exclusiveRunning && !exclusiveDrainBlocking && this.__atlasActive.size < max && activeVideos < __atlasMaxConcurrentVideos) {
+            for (const item of deferredProjectVideos) {
+                if (this.stopped || this.__atlasActive.size >= max || activeVideos >= __atlasMaxConcurrentVideos) break;
+                if (busy.has(item.lane)) continue;
+                this.__atlasExclusiveWaiters.delete(item.next.id);
+                startGenJob(item.next, item.lane);
+            }
         }
         this.processing = this.__atlasRunning.size > 0 ? Promise.allSettled([...this.__atlasRunning]).then(() => undefined) : undefined;
         this.__atlasSyncHealthStats();

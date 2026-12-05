@@ -24,7 +24,7 @@ import { applyQueueConcurrencyPatch, applyRealDriverConcurrencyPatch } from './f
 export const FLOWPILOT_COMPAT_HEADER_NAME = 'x-atlas-flowpilot-compat'
 /** Última revisão conhecida do registro versionado; a revisão ATIVA vem de `ATLAS_FLOWPILOT_COMPAT_REVISION`. */
 export const FLOWPILOT_COMPAT_HEADER_VALUE: string = LATEST_FLOW_COMPAT_REVISION
-export const FLOWPILOT_COMPAT_HOOK_VERSION = '6.7.1'
+export const FLOWPILOT_COMPAT_HOOK_VERSION = '6.7.2'
 export const SUPPORTED_FLOWPILOT_VERSION_RE = /^0\.1\.\d+(?:-[0-9A-Za-z.-]+)?$/
 
 export const PATCHED_INGREDIENT_CHIP_NAME_RE =
@@ -963,22 +963,32 @@ export async function waitForResults(page, type, before, count, timeoutMs = DEFA
 const RESULTS_SNAPSHOT_AND_WAIT_PATCHED = `async function readGridLiveness(page) {
     try {
         return await page.evaluate(() => {
+            const viewportH = window.innerHeight || 1080;
             const containers = [...document.querySelectorAll("flow-grid-tile-container, flow-tile-container")];
             let inProgressCount = 0;
             let failedTileCount = 0;
             let visibleTiles = 0;
             const failRe = /generation\\s+failed|couldn.?t\\s+generate|could\\s+not\\s+generate|unable\\s+to\\s+generate|cannot\\s+generate|failed\\s+to\\s+generate|something\\s+went\\s+wrong|violates|content\\s+policy|prompt.{0,40}(?:too\\s+long|character\\s+limit|max(?:imum)?\\s+length)|n[aã]o\\s+foi\\s+poss[ií]vel\\s+gerar|falha\\s+ao\\s+gerar|algo\\s+deu\\s+errado/i;
+            const progressRe = /\\b\\d{1,3}%\\b|\\bgenerating\\b|\\bin\\s+queue\\b|\\bqueued\\b|\\brendering\\b|\\bcreating\\b|\\bgerando\\b|\\bna\\s+fila\\b/i;
+            const candidateTiles = [];
             for (const el of containers) {
                 if (el.closest("flow-prompt-box, [role='dialog'], [role='menu']")) continue;
                 const rect = el.getBoundingClientRect();
                 if (rect.width < 20 || rect.height < 20) continue;
-                visibleTiles += 1;
-                const hasResultImg = el.querySelector("img[src^='http']") !== null;
-                const hasProgress = el.querySelector("[role='progressbar'], mat-spinner, mat-progress-spinner, mat-progress-bar") !== null;
+                if (rect.bottom <= -200 || rect.top >= viewportH + 600) continue;
+                candidateTiles.push({ el, top: rect.top, left: rect.left });
+            }
+            candidateTiles.sort((a, b) => Math.round(a.top) - Math.round(b.top) || a.left - b.left);
+            const topTiles = candidateTiles.slice(0, 16);
+            visibleTiles = topTiles.length;
+            for (const { el } of topTiles) {
+                const hasResultImg = el.querySelector("img[src^='http'], video") !== null;
+                const hasProgressEl = el.querySelector("[role='progressbar'], mat-spinner, mat-progress-spinner, mat-progress-bar") !== null;
                 const text = (el.innerText || "").trim();
-                if (!hasResultImg && !hasProgress && failRe.test(text)) {
+                const hasProgressText = !hasResultImg && progressRe.test(text);
+                if (!hasResultImg && !hasProgressEl && failRe.test(text)) {
                     failedTileCount += 1;
-                } else if (hasProgress || !hasResultImg) {
+                } else if (hasProgressEl || hasProgressText) {
                     inProgressCount += 1;
                 }
             }
@@ -986,7 +996,7 @@ const RESULTS_SNAPSHOT_AND_WAIT_PATCHED = `async function readGridLiveness(page)
             for (const sp of globalSpinners) {
                 if (sp.closest("flow-prompt-box, [role='dialog'], [role='menu']")) continue;
                 const rect = sp.getBoundingClientRect();
-                if (rect.width > 0 && rect.height > 0) {
+                if (rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.top < viewportH) {
                     inProgressCount += 1;
                     break;
                 }
@@ -1035,7 +1045,7 @@ export async function waitForResults(page, type, before, count, timeoutMs = DEFA
                 if (liveness.failedTileCount > (before.failedTiles ?? 0)) {
                     throw new FlowPilotError("generation_failed", "flow.gen.failed");
                 }
-                const hasActivity = liveness.inProgressCount > 0 || liveness.visibleTiles > (before.visibleTiles ?? 0);
+                const hasActivity = liveness.inProgressCount > 0;
                 if (hasActivity) {
                     sawActiveGeneration = true;
                     idleSinceMs = null;
