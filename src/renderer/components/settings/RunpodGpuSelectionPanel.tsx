@@ -118,7 +118,8 @@ function formatSpeed(bytesPerSec: number | null): string {
   return `${mb.toFixed(1)} MB/s`
 }
 
-function formatEta(seconds: number | null): string {
+function formatEta(seconds: number | null, stalled?: boolean): string {
+  if (stalled) return 'Verificando / aguardando…'
   if (seconds == null || !Number.isFinite(seconds) || seconds <= 0) return '—'
   const mins = Math.floor(seconds / 60)
   const secs = Math.round(seconds % 60)
@@ -126,16 +127,25 @@ function formatEta(seconds: number | null): string {
 }
 
 function formatEnvStorageLabel(env: RunpodActiveGpuEnvironment): string {
-  if (env.storageMode === 'network_volume') {
-    return env.storageName ? `Storage (${env.storageName})` : 'Storage existente'
+  const idPart = env.storageId ? ` (${env.storageId})` : ''
+  const capPart = env.storageCapacityGb != null ? ` · ${env.storageCapacityGb} GB` : ''
+  if (env.storageMode === 'network_volume' || Boolean(env.storageId)) {
+    return env.storageName
+      ? `Volume persistente: ${env.storageName}${idPart}${capPart}`
+      : `Volume persistente${idPart}${capPart}`
   }
   if (env.storageMode === 'reuse_active_pod') {
-    return env.storageName ? `Pod Atlas (${env.storageName})` : 'Pod Atlas reutilizado'
+    return env.storageName ? `Pod Atlas (${env.storageName}${idPart})` : 'Pod Atlas reutilizado'
   }
   if (env.storageMode === 'ephemeral_other_dc') {
-    return 'Ambiente temporário'
+    return `Ambiente temporário${capPart}`
   }
   return 'Aguardando ambiente'
+}
+
+function formatAccruedUsd(usd: number | null | undefined): string {
+  if (usd == null || !Number.isFinite(usd) || usd < 0) return '—'
+  return usd < 0.01 && usd > 0 ? `US$ ${usd.toFixed(4)}` : `US$ ${usd.toFixed(2)}`
 }
 
 export interface RunpodGpuSelectionPanelProps {
@@ -284,7 +294,7 @@ export function RunpodGpuSelectionPanel({
             </span>
             <span className="text-[11px] text-muted tabular-nums">
               {hasMulti
-                ? `Agregado US$ ${summary.aggregateHourlyCostUsd.toFixed(2)}/h · ${summary.totalRenderingScenes} renderizando · ${summary.totalQueuedScenes} na fila · teto US$ ${effectiveMaxUsd.toFixed(2)}/h/Pod`
+                ? `Agregado US$ ${summary.aggregateHourlyCostUsd.toFixed(2)}/h${summary.aggregateAccruedCostUsd > 0 ? ` · Acumulado ${formatAccruedUsd(summary.aggregateAccruedCostUsd)}` : ''} · ${summary.totalRenderingScenes} renderizando · ${summary.totalQueuedScenes} na fila · teto US$ ${effectiveMaxUsd.toFixed(2)}/h/Pod`
                 : gpu
                   ? `${gpu.displayName}${gpu.vramGb ? ` (${gpu.vramGb} GB)` : ''} · ${liveState?.dataCenterId ?? 'auto'} · ${liveState?.realHourlyPriceUsd != null ? `US$ ${liveState.realHourlyPriceUsd.toFixed(2)}/h` : 'preço n/d'}`
                   : `Teto ≤ US$ ${effectiveMaxUsd.toFixed(2)}/h por Pod · Storage ${effectiveStorageName}`}
@@ -483,6 +493,14 @@ function ActiveRunpodEnvironmentsList({
           <strong className="font-semibold text-text">
             US$ {summary.aggregateHourlyCostUsd.toFixed(2)}/h
           </strong>
+          {summary.aggregateAccruedCostUsd > 0 ? (
+            <>
+              {' '}· Acumulado:{' '}
+              <strong className="font-semibold text-text">
+                {formatAccruedUsd(summary.aggregateAccruedCostUsd)}
+              </strong>
+            </>
+          ) : null}
           <span className="text-muted-2"> · teto individual ≤ US$ {effectiveMaxUsd.toFixed(2)}/h por Pod</span>
         </span>
       </div>
@@ -530,7 +548,12 @@ function ActiveRunpodEnvironmentsList({
                   </span>
                 </div>
                 <span className="shrink-0 font-semibold text-text tabular-nums">
-                  {env.hourlyPriceUsd != null ? `US$ ${env.hourlyPriceUsd.toFixed(2)}/h` : 'Preço pendente'}
+                  {env.hourlyPriceUsd != null && env.hourlyPriceUsd > 0
+                    ? `US$ ${env.hourlyPriceUsd.toFixed(2)}/h`
+                    : 'Preço pendente'}
+                  {env.accruedCostUsd != null && env.accruedCostUsd > 0
+                    ? ` · Acum. ${formatAccruedUsd(env.accruedCostUsd)}`
+                    : ''}
                 </span>
               </div>
 
@@ -540,7 +563,19 @@ function ActiveRunpodEnvironmentsList({
                   {env.vramGb != null ? ` (${env.vramGb} GB)` : ''}
                 </span>
                 <span>DC: {env.dataCenterId ?? 'Auto'}</span>
-                <span>{formatEnvStorageLabel(env)}</span>
+                <span className={cn(env.storageMode === 'network_volume' || env.storageId ? 'text-emerald-300 font-medium' : undefined)}>
+                  {formatEnvStorageLabel(env)}
+                </span>
+                {env.storageUsage ? (
+                  <span>
+                    Disco: {formatGib(env.storageUsage.usedBytes)} / {formatGib(env.storageUsage.totalBytes)} ({env.storageUsage.percentUsed.toFixed(0)}%)
+                  </span>
+                ) : null}
+                {(env.presentModels?.length ?? 0) > 0 || (env.missingModels?.length ?? 0) > 0 ? (
+                  <span>
+                    Modelos: {env.presentModels?.length ?? 0} presentes · {env.missingModels?.length ?? 0} ausentes
+                  </span>
+                ) : null}
                 <span className="text-emerald-300">Renderizando: {env.renderingScenesCount}</span>
                 <span>Na fila: {env.queuedScenesCount}</span>
                 {env.totalScenesCount > 0 ? (
@@ -550,6 +585,12 @@ function ActiveRunpodEnvironmentsList({
                 ) : null}
               </div>
 
+              {env.storageFallbackReason && env.storageMode === 'ephemeral_other_dc' ? (
+                <p className="text-[10px] text-amber-300">
+                  Motivo do ambiente temporário: {env.storageFallbackReason}
+                </p>
+              ) : null}
+
               {envDl && envDl.active ? (
                 <div className="space-y-1">
                   <div className="flex items-center justify-between gap-2 text-[10px] text-cyan-300 tabular-nums">
@@ -557,7 +598,7 @@ function ActiveRunpodEnvironmentsList({
                       Download {envDl.completedFiles}/{envDl.totalFiles} · {formatGib(envDl.downloadedBytes)} / {formatGib(envDl.totalBytes)} ({envDl.percent}%)
                     </span>
                     <span>
-                      {formatSpeed(envDl.speedBytesPerSec)} · ETA {formatEta(envDl.etaSeconds)}
+                      {formatSpeed(envDl.speedBytesPerSec)} · ETA {formatEta(envDl.etaSeconds, envDl.stalled)}
                     </span>
                   </div>
                   <div className="h-1.5 w-full overflow-hidden rounded-full bg-bg/80">
@@ -624,9 +665,24 @@ function RunpodGpuSelectionBody({
     : (liveState?.selectedGpu ?? null)
   const dl = focused?.downloadProgress ?? liveState?.downloadProgress ?? null
   const displayDataCenter = focused?.dataCenterId ?? liveState?.dataCenterId ?? null
-  const displayStorageMode = focused?.storageMode ?? liveState?.storageMode ?? 'none'
+  const displayStorageId = focused?.storageId ?? liveState?.storageId ?? null
+  const displayStorageName = focused?.storageName ?? liveState?.storageName ?? null
+  const displayStorageCapacityGb = focused?.storageCapacityGb ?? liveState?.storageCapacityGb ?? null
+  const displayStorageUsage = focused?.storageUsage ?? liveState?.storageUsage ?? null
+  const displayStorageFallbackReason = focused?.storageFallbackReason ?? liveState?.storageFallbackReason ?? null
+  const displayPresentModels = focused?.presentModels?.length
+    ? focused.presentModels
+    : (liveState?.presentModels ?? [])
+  const displayMissingModels = focused?.missingModels?.length
+    ? focused.missingModels
+    : (liveState?.missingModels ?? [])
+  const displayStorageMode =
+    (focused?.storageMode ?? liveState?.storageMode ?? 'none') === 'ephemeral_other_dc' && Boolean(displayStorageId)
+      ? 'network_volume'
+      : (focused?.storageMode ?? liveState?.storageMode ?? 'none')
   const displayStorageSummary = focused?.storageSummary ?? liveState?.storageSummary ?? null
   const displayPriceUsd = focused?.hourlyPriceUsd ?? liveState?.realHourlyPriceUsd ?? null
+  const displayAccruedCostUsd = focused?.accruedCostUsd ?? liveState?.accruedCostUsd ?? null
   const displayPriceConfirmed = focused ? focused.priceConfirmed : Boolean(liveState?.priceConfirmed)
   const displayPrepMessage = focused?.preparationMessage || liveState?.preparationMessage || null
   const minVramGb = effectivePreset === 'ltx-2.3' ? 24 : 32
@@ -666,14 +722,32 @@ function RunpodGpuSelectionBody({
         <div className="rounded-lg border border-border/70 bg-bg/40 p-2.5">
           <p className="flex items-center gap-1 text-[10px] font-medium uppercase tracking-wide text-muted">
             <HardDrive className="h-3 w-3" />
-            Storage preferencial
+            Armazenamento / Volume
           </p>
           <p className="mt-1 text-xs font-semibold text-text truncate" title={displayStorageSummary ?? effectiveStorageName}>
-            {effectiveUseStorage ? (focused?.storageName ?? effectiveStorageName) : 'Desativado (disco temporário)'}
+            {effectiveUseStorage
+              ? `${displayStorageName ?? effectiveStorageName}${displayStorageId ? ` · ${displayStorageId}` : ''}`
+              : 'Desativado (disco temporário)'}
           </p>
-          <p className="mt-0.5 text-[10px] text-muted-2 leading-snug">
-            {displayStorageSummary ?? 'Protegido: jamais usa AtlasStudio-LTX25 sem autorização.'}
+          <p className="mt-0.5 text-[10px] text-muted-2 leading-snug tabular-nums">
+            {displayStorageUsage
+              ? `Ocupação: ${formatGib(displayStorageUsage.usedBytes)} / ${formatGib(displayStorageUsage.totalBytes)} (${displayStorageUsage.percentUsed.toFixed(0)}% · livre ${formatGib(displayStorageUsage.freeBytes)})`
+              : displayStorageSummary ??
+                (displayStorageCapacityGb != null
+                  ? `Capacidade ${displayStorageCapacityGb} GB · Protegido contra AtlasStudio-LTX25.`
+                  : 'Protegido: jamais usa AtlasStudio-LTX25 sem autorização.')}
           </p>
+          {displayStorageUsage ? (
+            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-bg/80">
+              <div
+                className={cn(
+                  'h-full rounded-full transition-all duration-300',
+                  displayStorageUsage.percentUsed >= 90 ? 'bg-amber-400' : 'bg-emerald-400',
+                )}
+                style={{ width: `${Math.max(2, Math.min(100, displayStorageUsage.percentUsed))}%` }}
+              />
+            </div>
+          ) : null}
         </div>
 
         <div className="rounded-lg border border-border/70 bg-bg/40 p-2.5">
@@ -736,19 +810,28 @@ function RunpodGpuSelectionBody({
         </div>
 
         <div className="rounded-lg border border-border/70 bg-bg/40 p-2.5">
-          <p className="text-[10px] font-medium uppercase tracking-wide text-muted">Preço real / hora</p>
+          <p className="text-[10px] font-medium uppercase tracking-wide text-muted">Tarifa real &amp; Acumulado</p>
           <p className="mt-1 text-xs font-semibold text-text tabular-nums">
-            {displayPriceUsd != null
+            {displayPriceUsd != null && displayPriceUsd > 0
               ? `US$ ${displayPriceUsd.toFixed(2)}/h`
               : 'Não confirmado'}
           </p>
-          <p className="mt-0.5 text-[10px] text-muted-2">
-            {displayPriceConfirmed
-              ? 'Confirmado via API RunPod'
-              : 'Nunca contrata sem confirmação'}
+          <p className="mt-0.5 text-[10px] text-muted-2 tabular-nums">
+            {displayAccruedCostUsd != null && displayAccruedCostUsd > 0
+              ? `Acumulado sessão: ${formatAccruedUsd(displayAccruedCostUsd)}`
+              : displayPriceConfirmed
+                ? 'Confirmado via API RunPod'
+                : 'Nunca contrata sem confirmação'}
           </p>
         </div>
       </div>
+
+      {displayStorageFallbackReason && displayStorageMode === 'ephemeral_other_dc' ? (
+        <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+          <strong className="font-semibold">Volume persistente indisponível nesta sessão:</strong>{' '}
+          {displayStorageFallbackReason}
+        </div>
+      ) : null}
 
       {/* Motivo da escolha */}
       <div className="rounded-lg border border-border/70 bg-bg/35 p-2.5 space-y-1.5">
@@ -816,26 +899,45 @@ function RunpodGpuSelectionBody({
         ) : null}
       </div>
 
-      {/* Progresso real dos downloads de modelos */}
+      {/* Progresso real dos downloads e inventário de modelos */}
       <div className="rounded-lg border border-border/70 bg-bg/35 p-2.5 space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
           <span className="inline-flex items-center gap-1.5 font-semibold text-text">
             <Download className="h-3.5 w-3.5 text-accent" />
-            Progresso dos downloads
+            Modelos LTX-2.3 &amp; Progresso dos downloads
           </span>
           {dl ? (
             <span className="tabular-nums text-[11px] text-muted">
-              {dl.completedFiles}/{dl.totalFiles} arquivo(s) · {formatGib(dl.downloadedBytes)} / {formatGib(dl.totalBytes)} ({dl.percent}%)
-              {dl.active ? ` · ${formatSpeed(dl.speedBytesPerSec)} · ETA ${formatEta(dl.etaSeconds)}` : ''}
+              {dl.completedFiles}/{dl.totalFiles} prontos ({dl.reusedFiles} reutilizado(s)) · {formatGib(dl.downloadedBytes)} / {formatGib(dl.totalBytes)} ({dl.percent}%)
+              {dl.active ? ` · ${formatSpeed(dl.speedBytesPerSec)} · ETA ${formatEta(dl.etaSeconds, dl.stalled)}` : ''}
             </span>
           ) : (
             <span className="text-[11px] text-muted-2">
-              {liveState?.storageMode === 'network_volume'
-                ? 'Modelos reutilizados do Network Volume (verificados antes de renderizar).'
-                : 'Nenhum download em andamento no momento.'}
+              {displayPresentModels.length > 0 || displayMissingModels.length > 0
+                ? `${displayPresentModels.length} existente(s) · ${displayMissingModels.length} ausente(s)`
+                : displayStorageMode === 'network_volume'
+                  ? 'Modelos reutilizados do Network Volume (verificados antes de renderizar).'
+                  : 'Nenhum download em andamento no momento.'}
             </span>
           )}
         </div>
+
+        {(displayPresentModels.length > 0 || displayMissingModels.length > 0) && !dl ? (
+          <div className="grid gap-1.5 sm:grid-cols-2 text-[10px]">
+            <div className="rounded border border-border/60 bg-bg/40 p-2">
+              <p className="font-semibold text-emerald-300">Existentes ({displayPresentModels.length})</p>
+              <p className="mt-0.5 text-muted-2 break-all">
+                {displayPresentModels.length > 0 ? displayPresentModels.join(', ') : 'Nenhum'}
+              </p>
+            </div>
+            <div className="rounded border border-border/60 bg-bg/40 p-2">
+              <p className="font-semibold text-amber-300">Ausentes ({displayMissingModels.length})</p>
+              <p className="mt-0.5 text-muted-2 break-all">
+                {displayMissingModels.length > 0 ? displayMissingModels.join(', ') : 'Nenhum (100% prontos)'}
+              </p>
+            </div>
+          </div>
+        ) : null}
 
         {dl ? (
           <>
@@ -871,9 +973,11 @@ function RunpodGpuSelectionBody({
                         ? 'Reutilizado'
                         : f.status === 'verified'
                           ? 'Verificado'
-                          : f.status === 'failed'
-                            ? 'Falhou'
-                            : `${f.percent}%`}
+                          : f.status === 'verifying'
+                            ? 'Verificando…'
+                            : f.status === 'failed'
+                              ? 'Falhou'
+                              : `${f.percent}%`}
                     </span>
                   </div>
                 ))}

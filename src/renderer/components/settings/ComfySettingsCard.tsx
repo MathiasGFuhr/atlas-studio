@@ -55,6 +55,7 @@ export function ComfySettingsCard() {
   const [trimToAudio, setTrimToAudio] = useState(DEFAULT_COMFY_CONFIG.trimToAudio)
   const [useNetworkVolume, setUseNetworkVolume] = useState(DEFAULT_COMFY_CONFIG.runpodUseNetworkVolume)
   const [networkVolumeName, setNetworkVolumeName] = useState(DEFAULT_COMFY_CONFIG.runpodNetworkVolumeName)
+  const [networkVolumeId, setNetworkVolumeId] = useState(DEFAULT_COMFY_CONFIG.runpodNetworkVolumeId ?? '')
   const [maxUsdPerHour, setMaxUsdPerHour] = useState(String(DEFAULT_COMFY_CONFIG.runpodMaxUsdPerHour))
   const [selectionStrategy, setSelectionStrategy] = useState<RunpodSelectionStrategy>(
     DEFAULT_COMFY_CONFIG.runpodSelectionStrategy,
@@ -75,6 +76,7 @@ export function ComfySettingsCard() {
     setTrimToAudio(next.trimToAudio)
     setUseNetworkVolume(next.runpodUseNetworkVolume)
     setNetworkVolumeName(next.runpodNetworkVolumeName)
+    setNetworkVolumeId(next.runpodNetworkVolumeId ?? '')
     setMaxUsdPerHour(String(next.runpodMaxUsdPerHour))
     setSelectionStrategy(next.runpodSelectionStrategy)
   }
@@ -110,6 +112,7 @@ export function ComfySettingsCard() {
     trimToAudio !== config.trimToAudio ||
     useNetworkVolume !== config.runpodUseNetworkVolume ||
     networkVolumeName.trim() !== config.runpodNetworkVolumeName ||
+    networkVolumeId.trim() !== (config.runpodNetworkVolumeId ?? '') ||
     parsedMaxUsdPerHour !== config.runpodMaxUsdPerHour ||
     selectionStrategy !== config.runpodSelectionStrategy
 
@@ -122,6 +125,7 @@ export function ComfySettingsCard() {
         trimToAudio,
         runpodUseNetworkVolume: useNetworkVolume,
         runpodNetworkVolumeName: networkVolumeName.trim() || DEFAULT_COMFY_CONFIG.runpodNetworkVolumeName,
+        runpodNetworkVolumeId: networkVolumeId.trim(),
         runpodMaxUsdPerHour: parsedMaxUsdPerHour,
         runpodSelectionStrategy: selectionStrategy,
         ...(runpodApiKey.trim() ? { runpodApiKey: runpodApiKey.trim() } : {}),
@@ -396,13 +400,22 @@ export function ComfySettingsCard() {
             </span>
           </label>
           {useNetworkVolume ? (
-            <Input
-              label="Nome do Network Volume persistente"
-              value={networkVolumeName}
-              onChange={(event) => setNetworkVolumeName(event.target.value)}
-              placeholder="AtlasStudio-LTX23"
-              spellCheck={false}
-            />
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Input
+                label="Nome do Network Volume persistente"
+                value={networkVolumeName}
+                onChange={(event) => setNetworkVolumeName(event.target.value)}
+                placeholder="AtlasStudio-LTX23"
+                spellCheck={false}
+              />
+              <Input
+                label="ID do Network Volume (opcional — vínculo exato)"
+                value={networkVolumeId}
+                onChange={(event) => setNetworkVolumeId(event.target.value)}
+                placeholder="Ex.: c05obl06ss (auto pelo nome se vazio)"
+                spellCheck={false}
+              />
+            </div>
           ) : null}
         </div>
 

@@ -373,7 +373,7 @@ export class RunpodClientV2 {
     return this.requestJson<RunpodV2Pod>('POST', '/v2/pods', body, { allowRetry: false })
   }
 
-  /** POST /v2/pods/{id}/exec — executa um comando argv dentro do container sem SSH (OpenAPI v2). */
+  /** POST /v2/pods/{id}/exec — executa um comando argv dentro do container sem SSH (OpenAPI v2: timeoutSeconds <= 25). */
   async execPod(
     id: string,
     body: {
@@ -385,10 +385,15 @@ export class RunpodClientV2 {
   ): Promise<RunpodPodExecResult> {
     const podId = id.trim()
     if (!podId) throw new Error('Informe o ID do pod.')
+    const clampedTimeout =
+      body.timeoutSeconds != null && Number.isFinite(body.timeoutSeconds)
+        ? Math.max(1, Math.min(25, Math.floor(body.timeoutSeconds)))
+        : undefined
+    const payload = clampedTimeout != null ? { ...body, timeoutSeconds: clampedTimeout } : body
     return this.requestJson<RunpodPodExecResult>(
       'POST',
       `/v2/pods/${encodeURIComponent(podId)}/exec`,
-      body,
+      payload,
       { allowRetry: false },
     )
   }

@@ -27,6 +27,8 @@ export type LtxVerifiedModelAsset = {
   hfPath: string
   url: string
   expectedSizeBytes: number
+  /** SHA-256 oficial (LFS oid) verificado diretamente na API Hugging Face quando disponível. */
+  expectedSha256?: string
   verifiedSource: 'Lightricks' | 'Comfy-Org'
   gated: boolean
 }
@@ -129,6 +131,7 @@ export const LTX_2_3_VERIFIED_MODEL_MANIFEST: readonly LtxVerifiedModelAsset[] =
     hfPath: 'ltx-2.3-22b-dev-fp8.safetensors',
     url: 'https://huggingface.co/Lightricks/LTX-2.3-fp8/resolve/main/ltx-2.3-22b-dev-fp8.safetensors',
     expectedSizeBytes: 29_145_431_166,
+    expectedSha256: '28606c5b5a06ce56f896d4dfcb20f212739e07a68fbe48e53638188449d26450',
     verifiedSource: 'Lightricks',
     gated: false,
   },
@@ -142,6 +145,7 @@ export const LTX_2_3_VERIFIED_MODEL_MANIFEST: readonly LtxVerifiedModelAsset[] =
     hfPath: 'split_files/loras/ltx_2.3_22b_distilled_1.1_lora_dynamic_fro09_avg_rank_111_bf16.safetensors',
     url: 'https://huggingface.co/Comfy-Org/ltx-2.3/resolve/main/split_files/loras/ltx_2.3_22b_distilled_1.1_lora_dynamic_fro09_avg_rank_111_bf16.safetensors',
     expectedSizeBytes: 2_741_024_390,
+    expectedSha256: '31e0c0195fb841bf31af78e8b60858f489e87ddcea4a5239abc80943da65e3ac',
     verifiedSource: 'Comfy-Org',
     gated: false,
   },
@@ -155,6 +159,7 @@ export const LTX_2_3_VERIFIED_MODEL_MANIFEST: readonly LtxVerifiedModelAsset[] =
     hfPath: 'split_files/loras/gemma-3-12b-it-abliterated_lora_rank64_bf16.safetensors',
     url: 'https://huggingface.co/Comfy-Org/ltx-2/resolve/main/split_files/loras/gemma-3-12b-it-abliterated_lora_rank64_bf16.safetensors',
     expectedSizeBytes: 628_203_616,
+    expectedSha256: '87bcabeac9bec9f374232b5122d6511c2b2112d479e50176149e944b3712eb4a',
     verifiedSource: 'Comfy-Org',
     gated: false,
   },
@@ -168,6 +173,7 @@ export const LTX_2_3_VERIFIED_MODEL_MANIFEST: readonly LtxVerifiedModelAsset[] =
     hfPath: 'split_files/text_encoders/gemma_3_12B_it_fp4_mixed.safetensors',
     url: 'https://huggingface.co/Comfy-Org/ltx-2/resolve/main/split_files/text_encoders/gemma_3_12B_it_fp4_mixed.safetensors',
     expectedSizeBytes: 9_447_702_218,
+    expectedSha256: 'aaca463d11e6d8d2a4bdb0d6299214c15ef78a3f73e0ef8113d5a9d0219b3f6d',
     verifiedSource: 'Comfy-Org',
     gated: false,
   },
@@ -181,6 +187,7 @@ export const LTX_2_3_VERIFIED_MODEL_MANIFEST: readonly LtxVerifiedModelAsset[] =
     hfPath: 'ltx-2.3-spatial-upscaler-x2-1.1.safetensors',
     url: 'https://huggingface.co/Lightricks/LTX-2.3/resolve/main/ltx-2.3-spatial-upscaler-x2-1.1.safetensors',
     expectedSizeBytes: 995_743_560,
+    expectedSha256: '5f416311fa8172b65af67530758964708d29a317b830d689a51143b7f91913ed',
     verifiedSource: 'Lightricks',
     gated: false,
   },
@@ -521,11 +528,10 @@ export function selectBestTemporaryPodGpuCandidates(
  * - Usa `$HF_TOKEN` apenas via env do container, sem jamais imprimir credenciais em log.
  */
 export function buildLtx23VerifiedBootstrapCommand(): string {
-  const minBytes = (expected: number) => Math.floor(expected * 0.99)
   const ckpt = LTX_2_3_VERIFIED_MODEL_MANIFEST[0]!
   const others = LTX_2_3_VERIFIED_MODEL_MANIFEST.slice(1)
   const otherCalls = others
-    .map((m) => `dl ${m.folder} ${m.filename} "${m.url}" ${minBytes(m.expectedSizeBytes)}`)
+    .map((m) => `dl ${m.folder} ${m.filename} "${m.url}" ${m.expectedSizeBytes} "${m.expectedSha256 ?? ''}"`)
     .join(' && ')
 
   return [
@@ -537,9 +543,11 @@ export function buildLtx23VerifiedBootstrapCommand(): string {
     'M=""; for i in $(seq 1 120); do for d in /workspace/runpod-slim/ComfyUI/models /workspace/ComfyUI/models /ComfyUI/models /opt/ComfyUI/models; do if [ -d "$d" ]; then M="$d"; break 2; fi; done; sleep 2; done;',
     'if [ -z "$M" ]; then echo "[ATLAS-LTX23] BOOTSTRAP_FAILED models_dir_not_found" >> "$LOG"; exit 1; fi;',
     'echo "[ATLAS-LTX23] MODELS_DIR=$M" >> "$LOG";',
-    'dl(){ mkdir -p "$M/$1"; f="$M/$1/$2"; minb="$4";',
-    'if [ -s "$f" ]; then sz=$(stat -c%s "$f" 2>/dev/null || echo 0); if [ "$sz" -ge "$minb" ]; then echo "[ATLAS-LTX23] REUSED $1/$2 ($sz)" >> "$LOG"; return 0; fi; fi;',
-    'echo "[ATLAS-LTX23] DOWNLOADING $1/$2" >> "$LOG";',
+    'chk(){ python3 -c "import json,os,struct,sys;p=sys.argv[1];exp=int(sys.argv[2]);sz=os.stat(p).st_size;assert sz==exp;f=open(p,\'rb\');n=struct.unpack(\'<Q\',f.read(8))[0];assert 2<=n<1e8;h=json.loads(f.read(n).decode(\'utf-8\'));mx=max((v[\'data_offsets\'][1] for k,v in h.items() if k!=\'__metadata__\'),default=-1);assert mx>0 and 8+n+mx==sz" "$1" "$2" 2>/dev/null; };',
+    'ok(){ sz=$(stat -c%s "$1" 2>/dev/null || echo 0); [ "$sz" -eq "$2" ] || return 1; if command -v python3 >/dev/null 2>&1; then chk "$1" "$2" || return 1; fi; if [ -n "$3" ] && command -v sha256sum >/dev/null 2>&1; then [ "$(sha256sum "$1" | awk \'{print $1}\')" = "$3" ] || return 1; fi; return 0; };',
+    'dl(){ mkdir -p "$M/$1"; f="$M/$1/$2"; exp="$4"; sha="$5";',
+    'if ok "$f" "$exp" "$sha"; then echo "[ATLAS-LTX23] REUSED $1/$2 ($sz)" >> "$LOG"; return 0; fi;',
+    'echo "[ATLAS-LTX23] DOWNLOADING $1/$2" >> "$LOG"; rm -f "$f.part";',
     'if command -v aria2c >/dev/null 2>&1; then',
     'if [ -n "$HF_TOKEN" ]; then aria2c -x 16 -s 16 -k 4M --file-allocation=none --console-log-level=warn --summary-interval=0 --header="Authorization: Bearer $HF_TOKEN" -d "$M/$1" -o "$2.part" "$3" >> "$LOG" 2>&1;',
     'else aria2c -x 16 -s 16 -k 4M --file-allocation=none --console-log-level=warn --summary-interval=0 -d "$M/$1" -o "$2.part" "$3" >> "$LOG" 2>&1; fi;',
@@ -547,11 +555,10 @@ export function buildLtx23VerifiedBootstrapCommand(): string {
     'if [ -n "$HF_TOKEN" ]; then curl -fL --retry 3 --retry-delay 2 -sS -H "Authorization: Bearer $HF_TOKEN" "$3" -o "$f.part" >> "$LOG" 2>&1;',
     'else curl -fL --retry 3 --retry-delay 2 -sS "$3" -o "$f.part" >> "$LOG" 2>&1; fi;',
     'fi;',
-    'sz=$(stat -c%s "$f.part" 2>/dev/null || echo 0);',
-    'if [ "$sz" -ge "$minb" ]; then mv -f "$f.part" "$f"; echo "[ATLAS-LTX23] VERIFIED $1/$2 ($sz)" >> "$LOG"; return 0;',
-    'else rm -f "$f.part"; echo "[ATLAS-LTX23] INTEGRITY_FAIL $1/$2 ($sz < $minb)" >> "$LOG"; return 1; fi;',
+    'if ok "$f.part" "$exp" "$sha"; then mv -f "$f.part" "$f"; echo "[ATLAS-LTX23] VERIFIED $1/$2 ($sz)" >> "$LOG"; return 0;',
+    'else rm -f "$f.part"; echo "[ATLAS-LTX23] INTEGRITY_FAIL $1/$2 ($sz != $exp)" >> "$LOG"; return 1; fi;',
     '};',
-    `(dl ${ckpt.folder} ${ckpt.filename} "${ckpt.url}" ${minBytes(ckpt.expectedSizeBytes)}) & p1=$!;`,
+    `(dl ${ckpt.folder} ${ckpt.filename} "${ckpt.url}" ${ckpt.expectedSizeBytes} "${ckpt.expectedSha256 ?? ''}") & p1=$!;`,
     `(${otherCalls}) & p2=$!;`,
     'wait $p1; r1=$?; wait $p2; r2=$?;',
     'if [ "$r1" -eq 0 ] && [ "$r2" -eq 0 ]; then echo "[ATLAS-LTX23] ALL_MODELS_READY" >> "$LOG"; else echo "[ATLAS-LTX23] BOOTSTRAP_FAILED r1=$r1 r2=$r2" >> "$LOG"; fi',
@@ -567,13 +574,23 @@ export function buildLtx23ExecDownloadCommand(
     podId?: string | null
   },
 ): string {
-  const minBytes = (expected: number) => Math.floor(expected * 0.99)
   const verified = assets.filter((a) => isVerifiedLtx23ModelUrl(a.url))
   const big = verified.filter((a) => a.expectedSizeBytes >= 10_000_000_000)
   const small = verified.filter((a) => a.expectedSizeBytes < 10_000_000_000)
-  const shortUrl = (u: string) => u.replace(/^https:\/\/huggingface\.co\//, '$U/')
+  const shortUrl = (m: Ltx23VerifiedModelAsset) => {
+    let u = m.url
+      .replace(/^https:\/\/huggingface\.co\//, '$U/')
+      .replace(/\/resolve\/main\/split_files\//, '/$S/')
+      .replace(/\/resolve\/main\//, '/$R/')
+    if (u.endsWith('/' + m.filename)) {
+      u = u.slice(0, -m.filename.length)
+    }
+    return u
+  }
   const makeChain = (list: Ltx23VerifiedModelAsset[]) =>
-    list.map((m) => `dl ${m.folder} ${m.filename} "${shortUrl(m.url)}" ${minBytes(m.expectedSizeBytes)}`).join('&&')
+    list
+      .map((m) => `dl ${m.folder} ${m.filename} "${shortUrl(m)}" ${m.expectedSizeBytes} "${m.expectedSha256 ?? ''}"`)
+      .join('&&')
 
   const stream1 = big.length > 0 ? `(${makeChain(big)})&p1=$!;` : 'p1="";'
   const stream2 = small.length > 0 ? `(${makeChain(small)})&p2=$!;` : 'p2="";'
@@ -585,36 +602,33 @@ export function buildLtx23ExecDownloadCommand(
     : LTX_2_3_BOOTSTRAP_LOG_PATH
   const partSuffix = useSharedLock && podTag ? `.${podTag}.part` : '.part'
 
-  // Compacto (< 4096 bytes mesmo em base64 no execPod RunPod), com trava atômica contra downloads
-  // duplicados (em `$M/.atlas_ltx23_dl.lock` quando compartilhado no Network Volume, evitando escritas
-  // concorrentes de múltiplos Pods sobre os mesmos arquivos de modelo) e checagem de integridade safetensors.
+  // Compacto (< 3900 chars em base64 + wrapper para todos os 5 modelos + SHA-256 sob teto RunPod de 4096 chars),
+  // com trava atômica contra downloads duplicados e validação estrita:
+  // tamanho EXATO em bytes + estrutura safetensors (JSON + data_offsets) + SHA-256 quando disponível.
   const lockSnippet = useSharedLock
-    ? 'K="$M/.atlas_ltx23_dl.lock";w=0;while ! mkdir "$K" 2>/dev/null;do echo "[ATLAS-LTX23] WAITING_SHARED_VOLUME_LOCK">>"$L";w=$((w+1));[ "$w" -ge 180 ]&&{ echo "[ATLAS-LTX23] DOWNLOAD_ALREADY_RUNNING">>"$L";exit 0; };sleep 5;done;trap \'rmdir "$K" 2>/dev/null||true\' EXIT;'
-    : 'K=/tmp/atlas_ltx23_dl.lock;mkdir "$K" 2>/dev/null||{ echo "[ATLAS-LTX23] DOWNLOAD_ALREADY_RUNNING">>"$L";exit 0; };trap \'rmdir "$K" 2>/dev/null||true\' EXIT;'
+    ? 'K="$M/.atlas_ltx23_dl.lock";w=0;while ! mkdir "$K" 2>/dev/null;do E WAITING_SHARED_VOLUME_LOCK;w=$((w+1));[ $w -ge 180 ]&&{ E DOWNLOAD_ALREADY_RUNNING;exit 0; };sleep 5;done;trap \'rmdir "$K" 2>/dev/null||true\' EXIT;'
+    : 'K=/tmp/atlas_ltx23_dl.lock;mkdir "$K" 2>/dev/null||{ E DOWNLOAD_ALREADY_RUNNING;exit 0; };trap \'rmdir "$K" 2>/dev/null||true\' EXIT;'
 
   return [
-    `L=${logPath};U=https://huggingface.co;`,
+    `L=${logPath};U=https://huggingface.co;R=resolve/main;S=$R/split_files;E(){ echo "[ATLAS-LTX23] $*">>"$L"; };`,
     'echo "[ATLAS-LTX23] EXEC_DOWNLOAD_START $(date -Is)">"$L";',
     'M="";for d in /workspace/runpod-slim/ComfyUI/models /workspace/ComfyUI/models /ComfyUI/models /opt/ComfyUI/models;do [ -d "$d" ]&&M="$d"&&break;done;',
-    '[ -z "$M" ]&&echo "[ATLAS-LTX23] BOOTSTRAP_FAILED models_dir_not_found">>"$L"&&exit 1;',
+    '[ -z "$M" ]&&E BOOTSTRAP_FAILED models_dir_not_found&&exit 1;',
     lockSnippet,
-    'chk(){ python3 -c "import os,struct,sys;p=sys.argv[1];f=open(p,\'rb\');n=struct.unpack(\'<Q\',f.read(8))[0];assert os.stat(p).st_size>=int(sys.argv[2]) and 2<=n<1e8 and f.read(1)==b\'{\'" "$1" "$2" 2>/dev/null; };',
-    'ok(){ sz=$(stat -c%s "$1" 2>/dev/null||echo 0);[ "$sz" -ge "$2" ]&&{ ! command -v python3 >/dev/null 2>&1||chk "$1" "$2"; }; };',
+    'chk(){ python3 -c "import json,os,struct,sys;p,e=sys.argv[1],int(sys.argv[2]);s=os.stat(p).st_size;assert s==e;f=open(p,\'rb\');n=struct.unpack(\'<Q\',f.read(8))[0];assert 2<=n<1e8;h=json.loads(f.read(n));assert max((v[\'data_offsets\'][1] for k,v in h.items() if k!=\'__metadata__\'),default=-1)+8+n==s" "$1" "$2" 2>/dev/null; };',
+    'ok(){ sz=$(stat -c%s "$1" 2>/dev/null||echo 0);[ "$sz" -eq "$2" ]||return 1;{ ! command -v python3 >/dev/null||chk "$1" "$2"; }||return 1;[ -z "$3" ]||! command -v sha256sum >/dev/null||[ "$(sha256sum "$1"|awk \'{print $1}\')" = "$3" ]; };',
     'A="-x16 -s16 -k4M --file-allocation=none --console-log-level=warn --summary-interval=0";',
-    `dl(){ mkdir -p "$M/$1";f="$M/$1/$2";p="$f${partSuffix}";mb="$4";`,
-    'if ok "$f" "$mb";then echo "[ATLAS-LTX23] REUSED $1/$2 ($sz)">>"$L";return 0;fi;',
-    'echo "[ATLAS-LTX23] DOWNLOADING $1/$2">>"$L";H="";[ -n "$HF_TOKEN" ]&&H="Authorization: Bearer $HF_TOKEN";',
-    'if command -v aria2c >/dev/null 2>&1;then',
-    `if [ -n "$H" ];then aria2c $A --header="$H" -d "$M/$1" -o "$2${partSuffix}" "$3">>"$L" 2>&1;else aria2c $A -d "$M/$1" -o "$2${partSuffix}" "$3">>"$L" 2>&1;fi;`,
-    'else',
-    'if [ -n "$H" ];then curl -fL --retry 3 --retry-delay 2 -sS -H "$H" "$3" -o "$p">>"$L" 2>&1;else curl -fL --retry 3 --retry-delay 2 -sS "$3" -o "$p">>"$L" 2>&1;fi;',
-    'fi;',
-    'if ok "$p" "$mb";then mv -f "$p" "$f";echo "[ATLAS-LTX23] VERIFIED $1/$2 ($sz)">>"$L";return 0;fi;',
-    'rm -f "$p";echo "[ATLAS-LTX23] INTEGRITY_FAIL $1/$2 ($sz<$mb)">>"$L";return 1;};',
+    `dl(){ mkdir -p "$M/$1";f="$M/$1/$2";p="$f${partSuffix}";case "$3" in */)u="$3$2";;*)u="$3";;esac;`,
+    'if ok "$f" "$4" "$5";then E "REUSED $1/$2 ($sz)";return 0;fi;',
+    'E "DOWNLOADING $1/$2";rm -f "$p";',
+    'if command -v aria2c >/dev/null;then aria2c $A ${HF_TOKEN:+--header="Authorization: Bearer $HF_TOKEN"} -d "$M/$1" -o "$2' + partSuffix + '" "$u">>"$L" 2>&1;',
+    'else curl -fL --retry 3 --retry-delay 2 -sS ${HF_TOKEN:+-H "Authorization: Bearer $HF_TOKEN"} "$u" -o "$p">>"$L" 2>&1;fi;',
+    'if ok "$p" "$4" "$5";then mv -f "$p" "$f";E "VERIFIED $1/$2 ($sz)";return 0;fi;',
+    'rm -f "$p";E "INTEGRITY_FAIL $1/$2 ($sz!=$4)";return 1;};',
     stream1,
     stream2,
     'r1=0;r2=0;[ -n "$p1" ]&&{ wait $p1;r1=$?; };[ -n "$p2" ]&&{ wait $p2;r2=$?; };',
-    'if [ "$r1" -eq 0 ]&&[ "$r2" -eq 0 ];then echo "[ATLAS-LTX23] ALL_MODELS_READY">>"$L";else echo "[ATLAS-LTX23] BOOTSTRAP_FAILED r1=$r1 r2=$r2">>"$L";fi',
+    'if [ $r1 -eq 0 ]&&[ $r2 -eq 0 ];then E ALL_MODELS_READY;else E "BOOTSTRAP_FAILED r1=$r1 r2=$r2";fi',
   ].join(' ')
 }
 

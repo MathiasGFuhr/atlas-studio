@@ -157,6 +157,7 @@ export interface ComfyLipsyncDeps {
     strategy: RunpodSelectionStrategy
     useNetworkVolume: boolean
     volumeName: string
+    volumeId?: string | null
   }
 }
 
@@ -607,9 +608,11 @@ export class ComfyLipsyncExecutionService {
     strategy: RunpodSelectionStrategy
     useNetworkVolume: boolean
     volumeName: string
+    volumeId: string | null
   } {
     if (this.deps.getSelectionPreferences) {
       const custom = this.deps.getSelectionPreferences()
+      const customVolId = custom.volumeId?.trim() || null
       return {
         maxUsdPerHour: clampRunpodMaxUsdPerHour(custom.maxUsdPerHour),
         strategy: custom.strategy,
@@ -618,6 +621,7 @@ export class ComfyLipsyncExecutionService {
           !custom.volumeName?.trim() || isLegacyLtx25VolumeName(custom.volumeName)
             ? LTX_2_3_PERSISTENT_VOLUME_NAME
             : custom.volumeName.trim(),
+        volumeId: customVolId && customVolId.toLowerCase() !== 'fjs5vmf8c2' ? customVolId : null,
       }
     }
     try {
@@ -625,11 +629,13 @@ export class ComfyLipsyncExecutionService {
       const savedName = cfg.runpodNetworkVolumeName?.trim() || ''
       const safeName =
         !savedName || isLegacyLtx25VolumeName(savedName) ? LTX_2_3_PERSISTENT_VOLUME_NAME : savedName
+      const savedId = cfg.runpodNetworkVolumeId?.trim() || null
       return {
         maxUsdPerHour: clampRunpodMaxUsdPerHour(cfg.runpodMaxUsdPerHour),
         strategy: cfg.runpodSelectionStrategy ?? DEFAULT_RUNPOD_SELECTION_STRATEGY,
         useNetworkVolume: cfg.runpodUseNetworkVolume !== false,
         volumeName: safeName,
+        volumeId: savedId && savedId.toLowerCase() !== 'fjs5vmf8c2' ? savedId : null,
       }
     } catch {
       return {
@@ -637,6 +643,7 @@ export class ComfyLipsyncExecutionService {
         strategy: DEFAULT_RUNPOD_SELECTION_STRATEGY,
         useNetworkVolume: true,
         volumeName: LTX_2_3_PERSISTENT_VOLUME_NAME,
+        volumeId: null,
       }
     }
   }
@@ -1119,6 +1126,7 @@ export class ComfyLipsyncExecutionService {
         strategy: effectiveStrategy,
         useNetworkVolume: effectiveUseNetworkVolume,
         preferredStorageName,
+        explicitNetworkVolumeId: prefs.volumeId ?? undefined,
         explicitDataCenterFilter: input?.explicitDataCenterFilter,
         pods: podsRaw.map((p) => summarizeV2Pod(p)),
         gpuCatalog: catalogRaw.map((g) => summarizeGpuType(g)),
@@ -1240,6 +1248,7 @@ export class ComfyLipsyncExecutionService {
         strategy: effectiveStrategy,
         useNetworkVolume,
         preferredStorageName: prefs.volumeName,
+        explicitNetworkVolumeId: prefs.volumeId ?? undefined,
         pods: [],
         gpuCatalog: catalogRaw.map((g) => summarizeGpuType(g)),
         networkVolumes: vols.map((v) => summarizeNetworkVolume(v)),
@@ -1796,7 +1805,11 @@ export class ComfyLipsyncExecutionService {
     let selectedDataCenterId: string | null = reusedSession?.selectedPod?.dataCenterId ?? null
     let selectedStorageMode: 'reuse_active_pod' | 'network_volume' | 'ephemeral_other_dc' =
       reusedSession?.storageMode ?? 'ephemeral_other_dc'
+    let storageModeConfirmed = Boolean(reusedSession?.storageMode)
     let selectedNetworkVolumeId: string | null = reusedSession?.networkVolumeId ?? null
+    let activePodCostPerHr: number | null = reusedSession?.selectedPod?.costPerHr ?? null
+    let activePodStartedAtMs: number | null = null
+    let lastStorageFallbackReason: string | null = null
     let borrowedFromActiveAtlasPod = Boolean(reusedSession?.borrowedFromActiveAtlasPod)
     let activeSelectionPlan: RunpodSelectionPlan | null = null
     let activeSelectionCandidate: RunpodSelectionDecisionCandidate | null = null
@@ -1913,6 +1926,20 @@ export class ComfyLipsyncExecutionService {
       input.onSessionState?.(sessionSnapshot)
     }
 
+    const computeLiveAccruedCostUsd = (): number | null => {
+      const currentPodId = selectedPod?.id ?? createdTempPodId ?? startedPodId ?? null
+      const activeLease = currentPodId ? watchdog.listLeases().find((l) => l.podId === currentPodId) ?? null : null
+      let currentPodUsd = activeLease?.estimatedUsdAccrued ?? 0
+      const rate = selectedPod?.costPerHr ?? activePodCostPerHr
+      if (currentPodUsd <= 0 && rate != null && rate > 0 && activePodStartedAtMs != null) {
+        const elapsedHours = Math.max(0, Date.now() - activePodStartedAtMs) / 3_600_000
+        currentPodUsd = elapsedHours * rate
+      }
+      const total = accruedUsdAcrossAttempts + currentPodUsd
+      if (total > 0) return Number(total.toFixed(4))
+      return currentPodId && rate != null && rate > 0 ? 0 : null
+    }
+
     const upsertRunEnv = (
       patch: Parameters<RunpodGpuTelemetryStore['upsertRunEnvironment']>[1],
       extraLiveState?: Partial<RunpodGpuSelectionLiveState>,
@@ -1923,22 +1950,35 @@ export class ComfyLipsyncExecutionService {
           source: 'active_execution',
         })
       }
+      const confirmedRate = selectedPod?.costPerHr ?? activePodCostPerHr
+      const liveAccrued = computeLiveAccruedCostUsd()
       this.telemetryStore.upsertRunEnvironment(input.runId, {
         projectId: input.projectId,
         projectName: project.name,
         workflowPreset: targetPreset,
-        podId: selectedPod?.id ?? createdTempPodId ?? startedPodId ?? null,
-        podName: selectedPod?.name ?? createdTempPodName ?? null,
-        gpuId: selectedPod?.gpuType ?? null,
-        gpuDisplayName: selectedPod?.gpuType ?? null,
-        vramGb: selectedPod?.vramGb ?? null,
-        dataCenterId: selectedDataCenterId ?? selectedPod?.dataCenterId ?? null,
-        storageMode: selectedStorageMode,
-        storageId: selectedNetworkVolumeId,
-        storageName: attachedPersistentVolumeInfo.name,
-        hourlyPriceUsd: selectedPod?.costPerHr ?? null,
-        priceConfirmed: Boolean(selectedPod?.costPerHr != null && selectedPod.costPerHr > 0),
-        comfyEndpoint: comfyUrl || null,
+        ...(selectedPod?.id ?? createdTempPodId ?? startedPodId
+          ? { podId: selectedPod?.id ?? createdTempPodId ?? startedPodId }
+          : {}),
+        ...(selectedPod?.name ?? createdTempPodName
+          ? { podName: selectedPod?.name ?? createdTempPodName }
+          : {}),
+        ...(selectedPod?.gpuType ? { gpuId: selectedPod.gpuType, gpuDisplayName: selectedPod.gpuType } : {}),
+        ...(selectedPod?.vramGb != null ? { vramGb: selectedPod.vramGb } : {}),
+        ...(selectedDataCenterId ?? selectedPod?.dataCenterId
+          ? { dataCenterId: selectedDataCenterId ?? selectedPod?.dataCenterId }
+          : {}),
+        ...(storageModeConfirmed ? { storageMode: selectedStorageMode } : {}),
+        ...(selectedNetworkVolumeId ? { storageId: selectedNetworkVolumeId } : {}),
+        ...(attachedPersistentVolumeInfo.name ? { storageName: attachedPersistentVolumeInfo.name } : {}),
+        ...(attachedPersistentVolumeInfo.sizeGb != null
+          ? { storageCapacityGb: attachedPersistentVolumeInfo.sizeGb }
+          : {}),
+        ...(lastStorageFallbackReason != null ? { storageFallbackReason: lastStorageFallbackReason } : {}),
+        ...(confirmedRate != null && confirmedRate > 0
+          ? { hourlyPriceUsd: confirmedRate, priceConfirmed: true }
+          : {}),
+        ...(liveAccrued != null ? { accruedCostUsd: liveAccrued } : {}),
+        ...(comfyUrl ? { comfyEndpoint: comfyUrl } : {}),
         ...patch,
       })
     }
@@ -2011,22 +2051,51 @@ export class ComfyLipsyncExecutionService {
     }
 
     try {
-      const waitForComfyReady = async (
-        targetUrl: string,
-        podLabel: string,
-        timeoutMs: number,
-        rpRef?: RunpodClientV2 | null,
-        podIdToWatch?: string | null,
-        authTokenOverride?: string,
-      ): Promise<Awaited<ReturnType<ComfyClient['systemStatsRaw']>>> => {
-        const effectiveAuth = authTokenOverride ?? this.resolveComfyAuthToken()
-        const probeClient =
-          this.deps.createComfyClient?.(targetUrl, effectiveAuth) ??
-          new ComfyClient(targetUrl, { authToken: effectiveAuth })
-        const readyDeadline =
-          timeoutMs > 0 && Number.isFinite(timeoutMs) ? Date.now() + timeoutMs : Number.POSITIVE_INFINITY
-        let waitTick = 0
-        while (Date.now() < readyDeadline) {
+        const isRunPausedOrFinalized = (): string | null => {
+          try {
+            const liveRun = aiStudioRepository.getRun(input.runId)
+            const st = String(liveRun?.status ?? '').trim().toLowerCase()
+            if (
+              st === 'paused' ||
+              st === 'paused_by_user' ||
+              st === 'cancelled' ||
+              st === 'completed' ||
+              st === 'exported' ||
+              st === 'manually_finalized'
+            ) {
+              return st
+            }
+          } catch {
+            /* banco pode não ter o run em mocks isolados */
+          }
+          return null
+        }
+
+        const waitForComfyReady = async (
+          targetUrl: string,
+          podLabel: string,
+          timeoutMs: number,
+          rpRef?: RunpodClientV2 | null,
+          podIdToWatch?: string | null,
+          authTokenOverride?: string,
+        ): Promise<Awaited<ReturnType<ComfyClient['systemStatsRaw']>>> => {
+          const effectiveAuth = authTokenOverride ?? this.resolveComfyAuthToken()
+          const probeClient =
+            this.deps.createComfyClient?.(targetUrl, effectiveAuth) ??
+            new ComfyClient(targetUrl, { authToken: effectiveAuth })
+          const readyDeadline =
+            timeoutMs > 0 && Number.isFinite(timeoutMs) ? Date.now() + timeoutMs : Number.POSITIVE_INFINITY
+          let waitTick = 0
+          while (Date.now() < readyDeadline) {
+            if (input.abortSignal?.aborted) {
+              throw new Error('RUNPOD_WAIT_ABORTED: inicialização do ComfyUI cancelada pelo usuário.')
+            }
+            const terminalRunStatus = isRunPausedOrFinalized()
+            if (terminalRunStatus) {
+              throw new Error(
+                `RUNPOD_WAIT_ABORTED: produção em estado "${terminalRunStatus}"; inicialização do Pod abortada para evitar gastos.`,
+              )
+            }
           waitTick += 1
           try {
             const stats = await probeClient.systemStatsRaw()
@@ -2078,7 +2147,21 @@ export class ComfyLipsyncExecutionService {
                 checkpoint: 'waiting_comfy_ready',
               })
             }
-            await new Promise((r) => setTimeout(r, this.deps.bootPollIntervalMs ?? 4_000))
+            await new Promise<void>((resolve, reject) => {
+              if (input.abortSignal?.aborted) {
+                reject(new Error('RUNPOD_WAIT_ABORTED: inicialização do ComfyUI cancelada pelo usuário.'))
+                return
+              }
+              const onAbort = () => {
+                clearTimeout(timer)
+                reject(new Error('RUNPOD_WAIT_ABORTED: inicialização do ComfyUI cancelada pelo usuário.'))
+              }
+              const timer = setTimeout(() => {
+                input.abortSignal?.removeEventListener('abort', onAbort)
+                resolve()
+              }, this.deps.bootPollIntervalMs ?? 4_000)
+              input.abortSignal?.addEventListener('abort', onAbort, { once: true })
+            })
           }
         }
         throw new Error(`ComfyUI em ${targetUrl} não ficou pronto dentro do prazo limite.`)
@@ -2547,10 +2630,27 @@ export class ComfyLipsyncExecutionService {
               : `${c.mode}:${c.gpuId.toLowerCase()}:${(c.dataCenterId ?? 'ANY').toUpperCase()}`
 
           let fatalAbortedError: Error | null = null
+          // Circuit breakers anti-loop: impedem contratação repetitiva quando Pods encerram em série
+          // durante a inicialização (EXITED/404) ou falham no provisionamento.
+          const MAX_CONSECUTIVE_BOOT_EXIT_PODS = 2
+          const MAX_CREATED_PODS_PER_PROVISIONING = 3
+          let consecutiveBootExitPods = 0
+          let totalCreatedTempPods = 0
 
           for (let availabilityAttempt = 0; availabilityAttempt <= maxAvailabilityRetries; availabilityAttempt += 1) {
+            if (process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === '1') {
+              throw new Error(
+                'RUNPOD_PAID_PROVISIONING_FORBIDDEN: ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS=1 bloqueou o provisionamento pago na RunPod.',
+              )
+            }
             if (input.abortSignal?.aborted) {
               throw new Error('RUNPOD_WAIT_ABORTED: seleção automática de GPU cancelada.')
+            }
+            const pausedOrDoneStatus = isRunPausedOrFinalized()
+            if (pausedOrDoneStatus) {
+              throw new Error(
+                `RUNPOD_WAIT_ABORTED: produção em estado "${pausedOrDoneStatus}"; provisionamento RunPod interrompido.`,
+              )
             }
 
             upsertRunEnv(
@@ -2626,7 +2726,7 @@ export class ComfyLipsyncExecutionService {
               strategy: effectiveStrategy,
               useNetworkVolume: effectiveUseNetworkVolume,
               preferredStorageName,
-              explicitNetworkVolumeId: input.networkVolumeId,
+              explicitNetworkVolumeId: input.networkVolumeId?.trim() || baseSelectionPrefs.volumeId || undefined,
               explicitDataCenterFilter: input.dataCenterIds,
               explicitGpuFilter:
                 input.temporaryPodGpuAllowlist && input.temporaryPodGpuAllowlist.length > 0
@@ -2719,6 +2819,10 @@ export class ComfyLipsyncExecutionService {
             let hadOnlyHostCapacityFailures = true
 
             for (const cand of actionableCandidates) {
+              if (input.abortSignal?.aborted) {
+                fatalAbortedError = new Error('RUNPOD_WAIT_ABORTED: seleção automática de GPU cancelada pelo usuário.')
+                break
+              }
               activeSelectionCandidate = cand
               upsertRunEnv(
                 {
@@ -2825,6 +2929,21 @@ export class ComfyLipsyncExecutionService {
                 const reuseUrl = existingManaged?.comfyUrl || cand.podComfyUrl || comfyRunpodProxyUrl(cand.podId)
                 const reuseAuthToken = existingManaged?.authToken ?? this.resolveComfyAuthToken()
 
+                selectedStorageMode = cand.networkVolumeId ? 'network_volume' : 'reuse_active_pod'
+                storageModeConfirmed = true
+                selectedNetworkVolumeId = cand.networkVolumeId
+                selectedDataCenterId = cand.dataCenterId
+                activePodCostPerHr = podPriceCheck.confirmedPriceUsd!
+                activePodStartedAtMs = Date.now()
+                attachedPersistentVolumeInfo = {
+                  mode: cand.networkVolumeId ? 'network_volume' : 'ephemeral_local_disk',
+                  id: cand.networkVolumeId,
+                  name: cand.networkVolumeName,
+                  sizeGb: cand.networkVolumeSizeGb,
+                  dataCenter: cand.dataCenterId,
+                }
+                lastStorageFallbackReason = null
+
                 try {
                   provisioningStartedAtMs = Date.now()
                   await jobManager.recordCheckpoint({
@@ -2852,6 +2971,7 @@ export class ComfyLipsyncExecutionService {
                       preset: targetPreset,
                       podId: cand.podId,
                       networkVolumeId: cand.networkVolumeId,
+                      networkVolumeSizeGb: cand.networkVolumeSizeGb,
                       baseUrl: reuseUrl,
                       workflow: profile.template,
                       client: reuseClient,
@@ -2862,9 +2982,13 @@ export class ComfyLipsyncExecutionService {
                       allowAutoDependencyInstall: false,
                       execInPod:
                         typeof rp.execPod === 'function'
-                          ? (command, env) =>
+                          ? (command, env, timeoutSeconds) =>
                             rp
-                              .execPod(cand.podId!, { command, timeoutSeconds: 20, ...(env ? { env } : {}) })
+                              .execPod(cand.podId!, {
+                                command,
+                                timeoutSeconds: Math.max(5, Math.min(25, Math.floor(timeoutSeconds ?? 20))),
+                                ...(env ? { env } : {}),
+                              })
                               .catch(() => null)
                           : undefined,
                       onPreparationPhase: (phase, message) => {
@@ -2877,6 +3001,13 @@ export class ComfyLipsyncExecutionService {
                         upsertRunEnv({
                           preparationPhase: snapshot.active ? 'downloading_models' : 'ready',
                           downloadProgress: snapshot,
+                        })
+                      },
+                      onStorageTelemetry: ({ storageUsage, presentModels, missingModels }) => {
+                        upsertRunEnv({
+                          storageUsage,
+                          presentModels,
+                          missingModels,
                         })
                       },
                       onProgress: async (u) => {
@@ -3039,6 +3170,20 @@ export class ComfyLipsyncExecutionService {
                 continue
               }
 
+              if (totalCreatedTempPods >= MAX_CREATED_PODS_PER_PROVISIONING) {
+                fatalAbortedError = new Error(
+                  `RUNPOD_REPEATED_POD_EXIT_CIRCUIT_BREAKER: limite de ${MAX_CREATED_PODS_PER_PROVISIONING} Pods criados por tentativa atingido (último erro: ${lastFailureMessage || 'falha de provisionamento'}). Novas contratações bloqueadas para evitar loop de gastos.`,
+                )
+                break
+              }
+              const preCreateRunStatus = isRunPausedOrFinalized()
+              if (preCreateRunStatus) {
+                fatalAbortedError = new Error(
+                  `RUNPOD_WAIT_ABORTED: produção em estado "${preCreateRunStatus}" — criação de novo Pod bloqueada.`,
+                )
+                break
+              }
+
               const generatedPassword = generateSecureComfyPassword(28)
               if (generatedPassword.length < LTX_2_3_COMFY_PASSWORD_MIN_LENGTH) {
                 throw new Error('Falha ao gerar COMFYUI_PASSWORD com comprimento mínimo seguro (>= 12 caracteres).')
@@ -3051,6 +3196,27 @@ export class ComfyLipsyncExecutionService {
               const usingStorageVolume = cand.mode === 'provision_with_storage' && Boolean(cand.networkVolumeId)
               const diskPlan = calculateRequiredPodDiskPlan(LTX_2_3_VERIFIED_MODEL_MANIFEST)
               const candidateDataCenterIds = cand.dataCenterId ? [cand.dataCenterId] : undefined
+
+              // Atualiza imediatamente o estado da sessão para que nenhum callback intermediário
+              // (onPreparationPhase / onDownloadProgress) reverta para "Ambiente temporário" ou "US$ 0,00/h".
+              selectedStorageMode = usingStorageVolume ? 'network_volume' : 'ephemeral_other_dc'
+              storageModeConfirmed = true
+              selectedNetworkVolumeId = usingStorageVolume ? cand.networkVolumeId : null
+              selectedDataCenterId = cand.dataCenterId
+              activePodCostPerHr = preHirePrice.confirmedPriceUsd
+
+              const tier2FailureNotes = attemptHistory
+                .filter((a) => plan.compatibleStorage?.dataCenterId && a.outcome !== 'succeeded')
+                .map((a) => `${a.gpuType ?? a.podName}: ${a.detail}`)
+              const fallbackReasonForTemp = !usingStorageVolume
+                ? (tier2FailureNotes.length > 0 && plan.compatibleStorage
+                    ? `Volume persistente "${plan.compatibleStorage.volumeName}" (${plan.compatibleStorage.volumeId} · ${plan.compatibleStorage.dataCenterId}) não pôde ser anexado nesta tentativa (${tier2FailureNotes[tier2FailureNotes.length - 1]}); recorrendo a ambiente temporário em ${cand.dataCenterId ?? 'outro datacenter'} com download de modelos.`
+                    : plan.storageFallbackReason ||
+                      (effectiveUseNetworkVolume
+                        ? `Volume persistente "${preferredStorageName}" indisponível neste datacenter; usando disco temporário (${diskPlan.workspaceVolumeGb} GB) em ${cand.dataCenterId ?? 'datacenter automático'}.`
+                        : 'Network Volume desativado nas configurações — usando disco temporário.'))
+                : null
+              lastStorageFallbackReason = fallbackReasonForTemp
 
               attachedPersistentVolumeInfo = usingStorageVolume
                 ? {
@@ -3069,8 +3235,16 @@ export class ComfyLipsyncExecutionService {
                   }
 
               const provMsg = usingStorageVolume
-                ? `Provisionando ${cand.gpuDisplayName} em ${cand.dataCenterId ?? 'DC'} com storage ${cand.networkVolumeName} (US$ ${preHirePrice.confirmedPriceUsd.toFixed(2)}/h)…`
-                : `Provisionando ${cand.gpuDisplayName} em ${cand.dataCenterId ?? 'outro datacenter'} com disco temporário ${diskPlan.workspaceVolumeGb} GB (US$ ${preHirePrice.confirmedPriceUsd.toFixed(2)}/h)…`
+                ? `Provisionando ${cand.gpuDisplayName} em ${cand.dataCenterId ?? 'DC'} com volume persistente ${cand.networkVolumeName} (${cand.networkVolumeId} · ${cand.networkVolumeSizeGb ?? '?'} GB) a US$ ${preHirePrice.confirmedPriceUsd.toFixed(2)}/h…`
+                : `${fallbackReasonForTemp ? `${fallbackReasonForTemp} ` : ''}Provisionando ${cand.gpuDisplayName} em ${cand.dataCenterId ?? 'outro datacenter'} com disco temporário ${diskPlan.workspaceVolumeGb} GB (US$ ${preHirePrice.confirmedPriceUsd.toFixed(2)}/h)…`
+              if (!usingStorageVolume && fallbackReasonForTemp) {
+                logger.warn('ai_studio.runpod.storage_fallback_reason', {
+                  runId: input.runId,
+                  gpuId: cand.gpuId,
+                  dataCenterId: cand.dataCenterId,
+                  reason: fallbackReasonForTemp,
+                })
+              }
               upsertRunEnv({
                 podName: tempPodName,
                 gpuId: cand.gpuId,
@@ -3082,9 +3256,11 @@ export class ComfyLipsyncExecutionService {
                 storageMode: usingStorageVolume ? 'network_volume' : 'ephemeral_other_dc',
                 storageId: usingStorageVolume ? cand.networkVolumeId : null,
                 storageName: usingStorageVolume ? cand.networkVolumeName : null,
+                storageCapacityGb: usingStorageVolume ? cand.networkVolumeSizeGb : diskPlan.workspaceVolumeGb,
                 storageSummary: usingStorageVolume
-                  ? `Storage ${cand.networkVolumeName ?? cand.networkVolumeId} (${cand.dataCenterId ?? 'DC'})`
+                  ? `Volume persistente ${cand.networkVolumeName ?? cand.networkVolumeId} (${cand.networkVolumeId ?? 'id n/d'} · ${cand.networkVolumeSizeGb ?? '?'} GB · ${cand.dataCenterId ?? 'DC'})`
                   : `Ambiente temporário (${diskPlan.workspaceVolumeGb} GB · ${cand.dataCenterId ?? 'auto'})`,
+                storageFallbackReason: fallbackReasonForTemp,
                 hourlyPriceUsd: preHirePrice.confirmedPriceUsd,
                 priceConfirmed: true,
                 preparationPhase: 'provisioning_pod',
@@ -3149,31 +3325,42 @@ export class ComfyLipsyncExecutionService {
                   startSsh: false,
                   env: tempEnv,
                 }
-                const altCloud: 'SECURE' | 'COMMUNITY' = cand.cloud === 'SECURE' ? 'COMMUNITY' : 'SECURE'
-                const altCloudPriceCheck = revalidateGpuPriceBeforeProvisioning({
-                  gpuId: cand.gpuId,
-                  cloud: altCloud,
-                  liveCatalog: freshCatalog,
-                  maxUsdPerHour: effectiveMaxUsdPerHour,
-                })
-                const createVariants: Array<{ cloud: 'SECURE' | 'COMMUNITY'; dcIds?: string[] }> = [
-                  { cloud: cand.cloud, ...(candidateDataCenterIds ? { dcIds: candidateDataCenterIds } : {}) },
-                ]
-                if (altCloudPriceCheck.ok) {
-                  createVariants.push({
+                const createVariants: Array<{ cloud: 'SECURE' | 'COMMUNITY'; dcIds?: string[] }> = usingStorageVolume
+                  ? // Network Volumes do RunPod exigem Secure Cloud no datacenter do volume
+                    [{ cloud: 'SECURE', ...(candidateDataCenterIds ? { dcIds: candidateDataCenterIds } : {}) }]
+                  : [{ cloud: cand.cloud, ...(candidateDataCenterIds ? { dcIds: candidateDataCenterIds } : {}) }]
+                if (!usingStorageVolume) {
+                  const altCloud: 'SECURE' | 'COMMUNITY' = cand.cloud === 'SECURE' ? 'COMMUNITY' : 'SECURE'
+                  const altCloudPriceCheck = revalidateGpuPriceBeforeProvisioning({
+                    gpuId: cand.gpuId,
                     cloud: altCloud,
-                    ...(candidateDataCenterIds ? { dcIds: candidateDataCenterIds } : {}),
+                    liveCatalog: freshCatalog,
+                    maxUsdPerHour: effectiveMaxUsdPerHour,
                   })
-                }
-                if (!usingStorageVolume && candidateDataCenterIds && candidateDataCenterIds.length > 0) {
-                  createVariants.push({ cloud: cand.cloud })
                   if (altCloudPriceCheck.ok) {
-                    createVariants.push({ cloud: altCloud })
+                    createVariants.push({
+                      cloud: altCloud,
+                      ...(candidateDataCenterIds ? { dcIds: candidateDataCenterIds } : {}),
+                    })
+                  }
+                  if (candidateDataCenterIds && candidateDataCenterIds.length > 0) {
+                    createVariants.push({ cloud: cand.cloud })
+                    if (altCloudPriceCheck.ok) {
+                      createVariants.push({ cloud: altCloud })
+                    }
                   }
                 }
                 let createdRaw: Awaited<ReturnType<RunpodClientV2['createPod']>> | null = null
                 let lastCreateErr: unknown = null
                 for (let vi = 0; vi < createVariants.length; vi += 1) {
+                  if (process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === '1') {
+                    throw new Error(
+                      'RUNPOD_PAID_PROVISIONING_FORBIDDEN: ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS=1 bloqueou a criação de Pod pago na RunPod.',
+                    )
+                  }
+                  if (input.abortSignal?.aborted) {
+                    throw new Error('RUNPOD_WAIT_ABORTED: criação de Pod cancelada antes do despacho.')
+                  }
                   const variant = createVariants[vi]!
                   try {
                     createdRaw = await rp.createPod({
@@ -3192,10 +3379,27 @@ export class ComfyLipsyncExecutionService {
                 }
                 if (!createdRaw) throw lastCreateErr ?? new Error('Falha ao criar Pod no RunPod.')
                 createdPodSummary = summarizeV2Pod(createdRaw)
+                if (input.abortSignal?.aborted) {
+                  await rp.terminatePod(createdPodSummary.id).catch(() => undefined)
+                  this.tempPodRegistry.markFinished(createdPodSummary.id, {
+                    verified: true,
+                    detail: 'Pod encerrado imediatamente: execução cancelada/finalizada durante a criação.',
+                  })
+                  throw new Error('RUNPOD_WAIT_ABORTED: execução cancelada durante a criação do Pod; Pod encerrado.')
+                }
               } catch (createErr) {
                 const msg = sanitizeText(createErr instanceof Error ? createErr.message : String(createErr))
                 lastFailureMessage = msg
-                this.tempPodRegistry.markNeverCreated(tempPodName, msg)
+                if (!/RUNPOD_WAIT_ABORTED: execução cancelada durante a criação do Pod/i.test(msg)) {
+                  this.tempPodRegistry.markNeverCreated(tempPodName, msg)
+                }
+                if (
+                  input.abortSignal?.aborted ||
+                  /RUNPOD_WAIT_ABORTED|RUNPOD_PAID_PROVISIONING_FORBIDDEN/i.test(msg)
+                ) {
+                  fatalAbortedError = createErr instanceof Error ? createErr : new Error(msg)
+                  break
+                }
                 const isCapacity = /sem capacidade|free gpu|no instances|400|indisponível|available|supply/i.test(msg)
                 if (!isCapacity) {
                   hadOnlyHostCapacityFailures = false
@@ -3253,16 +3457,35 @@ export class ComfyLipsyncExecutionService {
               }
 
               createdTempPodId = createdPodSummary.id
+              totalCreatedTempPods += 1
               this.terminatedPodIds.delete(createdPodSummary.id)
               createdTempPodName = tempPodName
               startedPodId = createdPodSummary.id
               tempPodCleanup = null
               provisioningStartedAtMs = Date.now()
+              activePodStartedAtMs = provisioningStartedAtMs
 
               const tempCostPerHr = createdPodSummary.costPerHr ?? preHirePrice.confirmedPriceUsd
+              activePodCostPerHr = tempCostPerHr
+              const confirmedMountVolId = createdPodSummary.networkMounts?.[0]?.volumeId?.trim() || null
+              const confirmedUsingVolume = usingStorageVolume || Boolean(confirmedMountVolId)
+              selectedStorageMode = confirmedUsingVolume ? 'network_volume' : 'ephemeral_other_dc'
+              storageModeConfirmed = true
+              selectedNetworkVolumeId = confirmedUsingVolume ? (confirmedMountVolId ?? cand.networkVolumeId) : null
+              selectedDataCenterId = createdPodSummary.dataCenterId ?? cand.dataCenterId
+              if (confirmedUsingVolume) {
+                attachedPersistentVolumeInfo = {
+                  mode: 'network_volume',
+                  id: selectedNetworkVolumeId,
+                  name: cand.networkVolumeName ?? preferredStorageName,
+                  sizeGb: cand.networkVolumeSizeGb,
+                  dataCenter: selectedDataCenterId,
+                }
+                lastStorageFallbackReason = null
+              }
               this.tempPodRegistry.markRunning(tempPodName, {
                 podId: createdPodSummary.id,
-                gpuType: cand.gpuId,
+                gpuType: createdPodSummary.gpuType ?? cand.gpuId,
                 costPerHr: tempCostPerHr,
               })
               watchdog.registerPod({
@@ -3276,6 +3499,44 @@ export class ComfyLipsyncExecutionService {
               })
 
               const tempComfyUrl = createdPodSummary.comfyProxyUrl || comfyRunpodProxyUrl(createdPodSummary.id)
+              upsertRunEnv({
+                podId: createdPodSummary.id,
+                podName: tempPodName,
+                gpuId: createdPodSummary.gpuType ?? cand.gpuId,
+                gpuDisplayName: cand.gpuDisplayName,
+                vramGb: cand.vramGb,
+                dataCenterId: selectedDataCenterId,
+                storageMode: selectedStorageMode,
+                storageId: selectedNetworkVolumeId,
+                storageName: confirmedUsingVolume ? attachedPersistentVolumeInfo.name : null,
+                storageCapacityGb: confirmedUsingVolume ? attachedPersistentVolumeInfo.sizeGb : diskPlan.workspaceVolumeGb,
+                storageSummary: confirmedUsingVolume
+                  ? `Volume persistente ${attachedPersistentVolumeInfo.name ?? selectedNetworkVolumeId} (${selectedNetworkVolumeId ?? 'id n/d'} · ${attachedPersistentVolumeInfo.sizeGb ?? '?'} GB · ${selectedDataCenterId ?? 'DC'})`
+                  : `Ambiente temporário (${diskPlan.workspaceVolumeGb} GB · ${selectedDataCenterId ?? 'auto'})`,
+                storageFallbackReason: lastStorageFallbackReason,
+                hourlyPriceUsd: tempCostPerHr,
+                priceConfirmed: true,
+                comfyEndpoint: tempComfyUrl,
+                preparationPhase: 'provisioning_pod',
+                preparationMessage: confirmedUsingVolume
+                  ? `Pod ${createdPodSummary.id} ativo em ${selectedDataCenterId ?? 'DC'} (${cand.gpuDisplayName} · US$ ${tempCostPerHr.toFixed(2)}/h · Volume ${attachedPersistentVolumeInfo.name}). Aguardando ComfyUI…`
+                  : `Pod ${createdPodSummary.id} ativo em ${selectedDataCenterId ?? 'DC'} (${cand.gpuDisplayName} · US$ ${tempCostPerHr.toFixed(2)}/h · Ambiente temporário). Aguardando ComfyUI…`,
+              })
+              this.bindingStore.upsertBinding({
+                runId: input.runId,
+                podId: createdPodSummary.id,
+                podName: tempPodName,
+                gpuType: createdPodSummary.gpuType ?? cand.gpuId,
+                vramGb: cand.vramGb,
+                dataCenterId: selectedDataCenterId,
+                storageMode: selectedStorageMode,
+                storageVolumeId: selectedNetworkVolumeId,
+                storageVolumeName: confirmedUsingVolume ? attachedPersistentVolumeInfo.name : null,
+                costPerHr: tempCostPerHr,
+                comfyEndpoint: tempComfyUrl,
+                environmentState: 'preparing',
+                preparationPhase: 'provisioning_pod',
+              })
               try {
                 const authenticatedBootStats = await waitForComfyReady(
                   tempComfyUrl,
@@ -3285,6 +3546,7 @@ export class ComfyLipsyncExecutionService {
                   createdPodSummary.id,
                   tempComfyAuthToken,
                 )
+                consecutiveBootExitPods = 0
                 activeJobComfyAuthToken = tempComfyAuthToken
 
                 await jobManager.recordCheckpoint({
@@ -3310,7 +3572,8 @@ export class ComfyLipsyncExecutionService {
                   const prov = await inspectAndProvisionLtxPod({
                     preset: targetPreset,
                     podId: createdPodSummary.id,
-                    networkVolumeId: usingStorageVolume ? cand.networkVolumeId : null,
+                    networkVolumeId: selectedNetworkVolumeId,
+                    networkVolumeSizeGb: confirmedUsingVolume ? attachedPersistentVolumeInfo.sizeGb : null,
                     baseUrl: tempComfyUrl,
                     workflow: profile.template,
                     client: tempClient,
@@ -3318,13 +3581,18 @@ export class ComfyLipsyncExecutionService {
                     fetchFn: this.deps.fetchFn,
                     pollIntervalMs: this.deps.provisionPollIntervalMs,
                     timeoutMs: this.deps.provisionTimeoutMs,
+                    abortSignal: input.abortSignal,
                     bootstrapManagedByContainer: false,
-                    allowAutoDependencyInstall: !usingStorageVolume,
+                    allowAutoDependencyInstall: !confirmedUsingVolume,
                     execInPod:
                       typeof rp.execPod === 'function'
-                        ? (command, env) =>
+                        ? (command, env, timeoutSeconds) =>
                           rp
-                            .execPod(createdPodSummary!.id, { command, timeoutSeconds: 20, ...(env ? { env } : {}) })
+                            .execPod(createdPodSummary!.id, {
+                              command,
+                              timeoutSeconds: Math.max(5, Math.min(25, Math.floor(timeoutSeconds ?? 20))),
+                              ...(env ? { env } : {}),
+                            })
                             .catch(() => null)
                         : undefined,
                     onPreparationPhase: (phase, message) => {
@@ -3347,6 +3615,14 @@ export class ComfyLipsyncExecutionService {
                         podId: createdPodSummary!.id,
                         preparationPhase: snapshot.active ? 'downloading_models' : 'ready',
                         downloadProgress: snapshot,
+                      })
+                    },
+                    onStorageTelemetry: ({ storageUsage, presentModels, missingModels }) => {
+                      upsertRunEnv({
+                        podId: createdPodSummary!.id,
+                        storageUsage,
+                        presentModels,
+                        missingModels,
                       })
                     },
                     onProgress: async (u) => {
@@ -3428,7 +3704,14 @@ export class ComfyLipsyncExecutionService {
                   dataCenterId: selectedDataCenterId,
                   storageMode: selectedStorageMode,
                   storageId: selectedNetworkVolumeId,
-                  storageName: usingStorageVolume ? cand.networkVolumeName : null,
+                  storageName: confirmedUsingVolume ? attachedPersistentVolumeInfo.name : null,
+                  storageCapacityGb: confirmedUsingVolume ? attachedPersistentVolumeInfo.sizeGb : diskPlan.workspaceVolumeGb,
+                  storageUsage: provisioningReport?.storageUsage ?? null,
+                  presentModels: [
+                    ...(provisioningReport?.reusedModels ?? []),
+                    ...(provisioningReport?.downloadedModels ?? []),
+                  ],
+                  missingModels: provisioningReport?.missingModelsAfter ?? [],
                   hourlyPriceUsd: tempCostPerHr,
                   priceConfirmed: true,
                   comfyEndpoint: tempComfyUrl,
@@ -3508,8 +3791,45 @@ export class ComfyLipsyncExecutionService {
                   stopVerified,
                 })
 
-                if (/Erro fatal de inicialização do ComfyUI|BUDGET_LIMIT_DURING_PROVISIONING/i.test(msg)) {
+                const isPodBootEarlyExit =
+                  /mudou para estado (EXITED|TERMINATED|STOPPED)|não está mais ativo no RunPod/i.test(msg)
+                if (isPodBootEarlyExit) {
+                  consecutiveBootExitPods += 1
+                } else {
+                  consecutiveBootExitPods = 0
+                }
+                if (errObj.failureCode === 'INSUFFICIENT_POD_DISK_SPACE' && usingStorageVolume && cand.networkVolumeId) {
+                  for (const other of actionableCandidates) {
+                    if (other.networkVolumeId === cand.networkVolumeId) {
+                      permanentlyFailedCandidateKeys.add(candidateKey(other))
+                    }
+                  }
+                  lastStorageFallbackReason = msg
+                }
+
+                if (
+                  input.abortSignal?.aborted ||
+                  isRunPausedOrFinalized() ||
+                  errObj.failureCode === 'HF_TOKEN_REQUIRED_FOR_LTX25' ||
+                  errObj.failureCode === 'UNVERIFIED_MODEL_SOURCE' ||
+                  /Erro fatal de inicialização do ComfyUI|BUDGET_LIMIT_DURING_PROVISIONING|RUNPOD_WAIT_ABORTED|RUNPOD_PAID_PROVISIONING_FORBIDDEN/i.test(
+                    msg,
+                  )
+                ) {
                   fatalAbortedError = new Error(msg)
+                  break
+                }
+
+                if (consecutiveBootExitPods >= MAX_CONSECUTIVE_BOOT_EXIT_PODS) {
+                  fatalAbortedError = new Error(
+                    `RUNPOD_REPEATED_POD_EXIT_CIRCUIT_BREAKER: ${consecutiveBootExitPods} Pods consecutivos encerraram (EXITED/404) durante a inicialização na RunPod (${msg}). Contratações interrompidas para evitar loop e gastos indevidos.`,
+                  )
+                  break
+                }
+                if (totalCreatedTempPods >= MAX_CREATED_PODS_PER_PROVISIONING) {
+                  fatalAbortedError = new Error(
+                    `RUNPOD_REPEATED_POD_EXIT_CIRCUIT_BREAKER: limite de ${MAX_CREATED_PODS_PER_PROVISIONING} Pods criados por tentativa atingido (${msg}). Contratações interrompidas para evitar loop de gastos.`,
+                  )
                   break
                 }
 
@@ -5022,8 +5342,10 @@ export class ComfyLipsyncExecutionService {
     } finally {
       const sess = activeSession as ActiveLipsyncGpuSession | null
       const isPausedStop = Boolean(input.isPaused?.())
+      const isCancelledStop = Boolean(input.isCancelled?.() || input.abortSignal?.aborted)
+      const isUserStop = isPausedStop || isCancelledStop
       const keepAliveForNextProject = Boolean(
-        !isPausedStop && sess?.comfyUrl && input.shouldKeepSessionAlive?.(sess) === true,
+        !isUserStop && sess?.comfyUrl && input.shouldKeepSessionAlive?.(sess) === true,
       )
       if (keepAliveForNextProject && sess) {
         retainedSession = sess
@@ -5036,7 +5358,7 @@ export class ComfyLipsyncExecutionService {
           input.runId,
           'Produção concluída; Pod transferido para outra produção aguardando GPU.',
         )
-      } else if (!isPausedStop && sess && this.tryHandoffSessionToWaitingRun(sess)) {
+      } else if (!isUserStop && sess && this.tryHandoffSessionToWaitingRun(sess)) {
         this.bindingStore.markTerminated(input.runId, {
           finalState: 'completed',
           detail: 'Produção concluída; Pod reaproveitado imediatamente por outra produção em espera de GPU.',
@@ -5054,15 +5376,21 @@ export class ComfyLipsyncExecutionService {
         tempPodCleanup = teardown.tempPodCleanup
         runpodBillingSnapshot = teardown.runpodBillingSnapshot
         this.bindingStore.markTerminated(input.runId, {
-          finalState: isPausedStop ? 'paused' : 'completed',
-          detail: isPausedStop
-            ? 'Produção pausada pelo usuário; Pod temporário encerrado com segurança.'
-            : 'Produção concluída e Pod temporário encerrado com segurança.',
+          finalState: isCancelledStop ? 'terminated' : isPausedStop ? 'paused' : 'completed',
+          detail: isCancelledStop
+            ? 'Produção cancelada/finalizada pelo usuário; Pod temporário encerrado com segurança.'
+            : isPausedStop
+              ? 'Produção pausada pelo usuário; Pod temporário encerrado com segurança.'
+              : 'Produção concluída e Pod temporário encerrado com segurança.',
         })
       } else {
         this.bindingStore.markTerminated(input.runId, {
-          finalState: isPausedStop ? 'paused' : 'terminated',
-          detail: isPausedStop ? 'Produção pausada pelo usuário.' : 'Lote encerrado sem Pod ativo.',
+          finalState: isCancelledStop ? 'terminated' : isPausedStop ? 'paused' : 'terminated',
+          detail: isCancelledStop
+            ? 'Produção cancelada/finalizada pelo usuário.'
+            : isPausedStop
+              ? 'Produção pausada pelo usuário.'
+              : 'Lote encerrado sem Pod ativo.',
         })
         this.telemetryStore.removeRunEnvironment(input.runId)
       }

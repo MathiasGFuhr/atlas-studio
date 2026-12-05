@@ -87,8 +87,16 @@ function createInitialLiveState(): RunpodGpuSelectionLiveState {
     selectedGpu: null,
     dataCenterId: null,
     storageMode: 'none',
+    storageId: null,
+    storageName: null,
+    storageCapacityGb: null,
+    storageUsage: null,
     storageSummary: null,
+    storageFallbackReason: null,
+    presentModels: [],
+    missingModels: [],
     realHourlyPriceUsd: null,
+    accruedCostUsd: null,
     priceConfirmed: false,
     selectionPriorityTier: null,
     selectionReason: null,
@@ -108,33 +116,44 @@ function createInitialLiveState(): RunpodGpuSelectionLiveState {
     activeEnvironments: [],
     activeGpuCount: 0,
     aggregateHourlyCostUsd: 0,
+    aggregateAccruedCostUsd: 0,
   }
 }
 
 function summarizeActiveEnvironments(environments: RunpodActiveGpuEnvironment[]): {
   activeGpuCount: number
   aggregateHourlyCostUsd: number
+  aggregateAccruedCostUsd: number
 } {
   let activeGpuCount = 0
   let totalHourly = 0
+  let totalAccrued = 0
   const billedPodIds = new Set<string>()
+  const accruedPodIds = new Set<string>()
   for (const env of environments) {
     const isActivePhase = env.preparationPhase !== 'idle' && env.preparationPhase !== 'error'
     if (isActivePhase || Boolean(env.podId)) {
       activeGpuCount += 1
     }
+    const podKey = env.podId ? `pod:${env.podId}` : `run:${env.runId}`
     if (env.hourlyPriceUsd != null && Number.isFinite(env.hourlyPriceUsd) && env.hourlyPriceUsd > 0) {
       // Evita somar duas vezes o mesmo podId se compartilhado em transição breve
-      const podKey = env.podId ? `pod:${env.podId}` : `run:${env.runId}`
       if (!billedPodIds.has(podKey)) {
         billedPodIds.add(podKey)
         totalHourly += env.hourlyPriceUsd
+      }
+    }
+    if (env.accruedCostUsd != null && Number.isFinite(env.accruedCostUsd) && env.accruedCostUsd > 0) {
+      if (!accruedPodIds.has(podKey)) {
+        accruedPodIds.add(podKey)
+        totalAccrued += env.accruedCostUsd
       }
     }
   }
   return {
     activeGpuCount,
     aggregateHourlyCostUsd: Number(totalHourly.toFixed(2)),
+    aggregateAccruedCostUsd: Number(totalAccrued.toFixed(4)),
   }
 }
 
@@ -362,7 +381,7 @@ export class RunpodGpuTelemetryStore {
 
   private syncTopLevelFromEnvironments(preferredRunId?: string | null): void {
     const list = [...this.environmentsByRun.values()].sort((a, b) => a.startedAt.localeCompare(b.startedAt))
-    const { activeGpuCount, aggregateHourlyCostUsd } = summarizeActiveEnvironments(list)
+    const { activeGpuCount, aggregateHourlyCostUsd, aggregateAccruedCostUsd } = summarizeActiveEnvironments(list)
     const primary =
       (preferredRunId ? this.environmentsByRun.get(preferredRunId) : null) ??
       list[0] ??
@@ -387,8 +406,19 @@ export class RunpodGpuTelemetryStore {
           : this.liveState.selectedGpu,
         dataCenterId: primary.dataCenterId ?? this.liveState.dataCenterId,
         storageMode: primary.storageMode,
+        storageId: primary.storageId ?? this.liveState.storageId ?? null,
+        storageName: primary.storageName ?? this.liveState.storageName ?? null,
+        storageCapacityGb: primary.storageCapacityGb ?? this.liveState.storageCapacityGb ?? null,
+        storageUsage: primary.storageUsage !== undefined ? primary.storageUsage : (this.liveState.storageUsage ?? null),
         storageSummary: primary.storageSummary ?? this.liveState.storageSummary,
+        storageFallbackReason:
+          primary.storageFallbackReason !== undefined
+            ? primary.storageFallbackReason
+            : (this.liveState.storageFallbackReason ?? null),
+        presentModels: primary.presentModels ?? this.liveState.presentModels ?? [],
+        missingModels: primary.missingModels ?? this.liveState.missingModels ?? [],
         realHourlyPriceUsd: primary.hourlyPriceUsd ?? this.liveState.realHourlyPriceUsd,
+        accruedCostUsd: primary.accruedCostUsd !== undefined ? primary.accruedCostUsd : (this.liveState.accruedCostUsd ?? null),
         priceConfirmed: primary.priceConfirmed,
         preparationPhase: primary.preparationPhase,
         preparationMessage: primary.preparationMessage,
@@ -401,6 +431,7 @@ export class RunpodGpuTelemetryStore {
         activeEnvironments: list,
         activeGpuCount,
         aggregateHourlyCostUsd,
+        aggregateAccruedCostUsd,
         absoluteMaxUsdPerHour: RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR,
         updatedAt: new Date().toISOString(),
       }
@@ -415,6 +446,7 @@ export class RunpodGpuTelemetryStore {
         activeEnvironments: [],
         activeGpuCount: 0,
         aggregateHourlyCostUsd: 0,
+        aggregateAccruedCostUsd: 0,
         absoluteMaxUsdPerHour: RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR,
         updatedAt: new Date().toISOString(),
       }
@@ -451,8 +483,18 @@ export class RunpodGpuTelemetryStore {
       storageMode: patch.storageMode ?? existing?.storageMode ?? 'none',
       storageId: patch.storageId !== undefined ? patch.storageId : (existing?.storageId ?? null),
       storageName: patch.storageName !== undefined ? patch.storageName : (existing?.storageName ?? null),
+      storageCapacityGb:
+        patch.storageCapacityGb !== undefined ? patch.storageCapacityGb : (existing?.storageCapacityGb ?? null),
+      storageUsage: patch.storageUsage !== undefined ? patch.storageUsage : (existing?.storageUsage ?? null),
       storageSummary: patch.storageSummary !== undefined ? patch.storageSummary : (existing?.storageSummary ?? null),
+      storageFallbackReason:
+        patch.storageFallbackReason !== undefined
+          ? patch.storageFallbackReason
+          : (existing?.storageFallbackReason ?? null),
+      presentModels: patch.presentModels !== undefined ? patch.presentModels : (existing?.presentModels ?? []),
+      missingModels: patch.missingModels !== undefined ? patch.missingModels : (existing?.missingModels ?? []),
       hourlyPriceUsd: patch.hourlyPriceUsd !== undefined ? patch.hourlyPriceUsd : (existing?.hourlyPriceUsd ?? null),
+      accruedCostUsd: patch.accruedCostUsd !== undefined ? patch.accruedCostUsd : (existing?.accruedCostUsd ?? null),
       priceConfirmed: patch.priceConfirmed ?? existing?.priceConfirmed ?? false,
       comfyEndpoint: patch.comfyEndpoint !== undefined ? patch.comfyEndpoint : (existing?.comfyEndpoint ?? null),
       workflowPreset: patch.workflowPreset ?? existing?.workflowPreset ?? 'ltx-2.3-hq-a',
@@ -492,12 +534,13 @@ export class RunpodGpuTelemetryStore {
 
   getLiveState(): RunpodGpuSelectionLiveState {
     const list = [...this.environmentsByRun.values()].sort((a, b) => a.startedAt.localeCompare(b.startedAt))
-    const { activeGpuCount, aggregateHourlyCostUsd } = summarizeActiveEnvironments(list)
+    const { activeGpuCount, aggregateHourlyCostUsd, aggregateAccruedCostUsd } = summarizeActiveEnvironments(list)
     return structuredClone({
       ...this.liveState,
       activeEnvironments: list,
       activeGpuCount,
       aggregateHourlyCostUsd,
+      aggregateAccruedCostUsd,
     })
   }
 
@@ -508,7 +551,7 @@ export class RunpodGpuTelemetryStore {
     const nextSource =
       hasActiveEnvs && patch.source === 'idle' ? 'active_execution' : (patch.source ?? this.liveState.source)
     const list = [...this.environmentsByRun.values()].sort((a, b) => a.startedAt.localeCompare(b.startedAt))
-    const { activeGpuCount, aggregateHourlyCostUsd } = summarizeActiveEnvironments(list)
+    const { activeGpuCount, aggregateHourlyCostUsd, aggregateAccruedCostUsd } = summarizeActiveEnvironments(list)
     this.liveState = {
       ...this.liveState,
       ...patch,
@@ -516,6 +559,7 @@ export class RunpodGpuTelemetryStore {
       activeEnvironments: patch.activeEnvironments ?? list,
       activeGpuCount: patch.activeGpuCount ?? activeGpuCount,
       aggregateHourlyCostUsd: patch.aggregateHourlyCostUsd ?? aggregateHourlyCostUsd,
+      aggregateAccruedCostUsd: patch.aggregateAccruedCostUsd ?? aggregateAccruedCostUsd,
       absoluteMaxUsdPerHour: RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR,
       updatedAt: new Date().toISOString(),
     }

@@ -262,6 +262,10 @@ export function saveComfyConfig(patch: ComfyConfigPatch) {
         patch.runpodNetworkVolumeName !== undefined
           ? patch.runpodNetworkVolumeName
           : current.runpodNetworkVolumeName,
+      runpodNetworkVolumeId:
+        patch.runpodNetworkVolumeId !== undefined
+          ? patch.runpodNetworkVolumeId
+          : current.runpodNetworkVolumeId,
       runpodMaxUsdPerHour:
         patch.runpodMaxUsdPerHour !== undefined
           ? clampRunpodMaxUsdPerHour(patch.runpodMaxUsdPerHour)

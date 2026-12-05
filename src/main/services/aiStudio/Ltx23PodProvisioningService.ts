@@ -21,6 +21,7 @@ import {
   type RunpodDownloadProgressSnapshot,
   type RunpodModelDownloadFileProgress,
   type RunpodPreparationPhase,
+  type RunpodStorageUsageSnapshot,
 } from '../../../shared/runpodGpuSelection'
 
 export type PodRuntimeTechnicalValidation = {
@@ -83,6 +84,7 @@ export type Ltx23ProvisioningResult = {
   bootstrapLogTail?: string | null
   runtimeValidation?: PodRuntimeTechnicalValidation
   downloadProgress?: RunpodDownloadProgressSnapshot | null
+  storageUsage?: RunpodStorageUsageSnapshot | null
   installedDependencies?: string[]
   downloadDurationSec?: number | null
 }
@@ -198,6 +200,8 @@ export type InspectAndProvisionLtxPodInput = {
   podId?: string | null
   /** ID do Network Volume compartilhado montado no Pod (quando aplicável): serializa downloads no mesmo storage. */
   networkVolumeId?: string | null
+  /** Capacidade nominal (GB) do Network Volume montado (necessária em MooseFS onde `df` reporta o cluster inteiro). */
+  networkVolumeSizeGb?: number | null
   baseUrl: string
   workflow: ComfyApiWorkflow
   client: Ltx23ProvisionClient
@@ -208,10 +212,20 @@ export type InspectAndProvisionLtxPodInput = {
   bootstrapManagedByContainer?: boolean
   /** Permite instalar automaticamente dependências Python ausentes (ex.: av, soundfile, safetensors) em Pods sem storage. */
   allowAutoDependencyInstall?: boolean
-  execInPod?: (command: string[], env?: Record<string, string>) => Promise<RunpodPodExecResult | null>
+  execInPod?: (
+    command: string[],
+    env?: Record<string, string>,
+    timeoutSeconds?: number,
+  ) => Promise<RunpodPodExecResult | null>
+  abortSignal?: AbortSignal
   checkBudgetOk?: () => { ok: boolean; message?: string }
   onPreparationPhase?: (phase: RunpodPreparationPhase, message: string) => void | Promise<void>
   onDownloadProgress?: (snapshot: RunpodDownloadProgressSnapshot) => void | Promise<void>
+  onStorageTelemetry?: (update: {
+    storageUsage: RunpodStorageUsageSnapshot | null
+    presentModels: string[]
+    missingModels: string[]
+  }) => void | Promise<void>
   onProgress?: (update: {
     stageLabel: string
     progressPercent: number
@@ -320,9 +334,13 @@ function buildDownloadProgressSnapshot(params: {
   manifest: readonly LtxVerifiedModelAsset[]
   reusedSet: Set<string>
   presentSet: Set<string>
-  fileSizesOnDisk: Map<string, { finalBytes: number; partBytes: number; headerValid: boolean | null }>
+  fileSizesOnDisk: Map<
+    string,
+    { finalBytes: number; partBytes: number; headerValid: boolean | null; sha256Valid: boolean | null }
+  >
   active: boolean
   speedBytesPerSec: number | null
+  stalled?: boolean
 }): RunpodDownloadProgressSnapshot {
   const files: RunpodModelDownloadFileProgress[] = []
   let totalBytes = 0
@@ -330,6 +348,7 @@ function buildDownloadProgressSnapshot(params: {
   let completedFiles = 0
   let reusedFiles = 0
   let currentFile: string | null = null
+  let allRemainingVerifying = true
 
   for (const asset of params.manifest) {
     const expected = Math.max(1, asset.expectedSizeBytes)
@@ -366,14 +385,16 @@ function buildDownloadProgressSnapshot(params: {
     } else {
       const observedBytes = Math.min(expected, Math.max(disk?.finalBytes ?? 0, disk?.partBytes ?? 0))
       downloadedBytes += observedBytes
-      const pct = Math.min(99, Math.round((observedBytes / expected) * 100))
+      const pct = Math.min(99, Math.floor((observedBytes / expected) * 100))
+      const isVerifying = observedBytes === expected
+      if (!isVerifying) allRemainingVerifying = false
       const isDownloading = params.active && (observedBytes > 0 || currentFile == null)
       if (isDownloading && !currentFile) currentFile = asset.filename
       files.push({
         id: asset.id,
         filename: asset.filename,
         folder: asset.folder,
-        status: isDownloading ? (pct >= 99 ? 'verifying' : 'downloading') : 'pending',
+        status: isDownloading ? (isVerifying ? 'verifying' : 'downloading') : 'pending',
         expectedBytes: expected,
         downloadedBytes: observedBytes,
         percent: pct,
@@ -381,11 +402,17 @@ function buildDownloadProgressSnapshot(params: {
     }
   }
 
-  const percent = totalBytes > 0 ? Math.min(100, Math.round((downloadedBytes / totalBytes) * 100)) : 100
+  const allCompleted = completedFiles >= params.manifest.length
+  const rawPercent = totalBytes > 0 ? Math.floor((downloadedBytes / totalBytes) * 100) : 100
+  const percent = allCompleted ? 100 : Math.min(99, rawPercent)
   const remainingBytes = Math.max(0, totalBytes - downloadedBytes)
+  const effectiveSpeed =
+    params.active && !params.stalled && !allRemainingVerifying && params.speedBytesPerSec != null && params.speedBytesPerSec > 0
+      ? params.speedBytesPerSec
+      : null
   const etaSeconds =
-    params.active && params.speedBytesPerSec != null && params.speedBytesPerSec > 0 && remainingBytes > 0
-      ? Math.ceil(remainingBytes / params.speedBytesPerSec)
+    effectiveSpeed != null && remainingBytes > 0
+      ? Math.ceil(remainingBytes / effectiveSpeed)
       : null
 
   return {
@@ -396,8 +423,9 @@ function buildDownloadProgressSnapshot(params: {
     downloadedBytes,
     totalBytes,
     percent,
-    speedBytesPerSec: params.speedBytesPerSec,
+    speedBytesPerSec: effectiveSpeed,
     etaSeconds,
+    stalled: Boolean(params.active && (params.stalled || (allRemainingVerifying && !allCompleted))),
     currentFile,
     files,
   }
@@ -459,40 +487,130 @@ async function runInspectAndProvisionLtxPod(
   let cudaProbe: string | null = null
   let torchProbeLine: string | null = null
   let execFreeBytes: number | null = null
+  let storageUsage: RunpodStorageUsageSnapshot | null = null
   let bootstrapLogTail: string | null = null
   let partialDownloadSummary: string | null = null
-  const fileSizesOnDisk = new Map<string, { finalBytes: number; partBytes: number; headerValid: boolean | null }>()
+  let lastDiskProbeSucceededAtMs: number | null = null
+  const fileSizesOnDisk = new Map<
+    string,
+    { finalBytes: number; partBytes: number; headerValid: boolean | null; sha256Valid: boolean | null }
+  >()
   const probeFilesArg = manifest.map((m) => `${m.folder}/${m.filename}`).join(' ')
 
-  const probeContainerRuntime = async (includeHeaderCheck = false) => {
+  const probeContainerRuntime = async (
+    includeHeaderCheck = false,
+    includeDuUsage = false,
+  ) => {
     if (!input.execInPod) return
     try {
+      const manifestCheckArgs = manifest
+        .map((m) => `${m.folder}/${m.filename}|${m.expectedSizeBytes}`)
+        .join(' ')
       const headerCheckSnippet = includeHeaderCheck
-        ? `; python3 -c "import os,struct,sys; root=sys.argv[1]; files=sys.argv[2:]; [print('HDR:'+os.path.basename(f)+'='+('OK' if (os.path.exists(root+'/'+f) and os.stat(root+'/'+f).st_size>=16 and (lambda fp: (lambda n: 2<=n<100000000 and fp.read(1)==b'{')(struct.unpack('<Q',fp.read(8))[0]))(open(root+'/'+f,'rb'))) else ('ABSENT' if not os.path.exists(root+'/'+f) else 'BAD'))) for f in files]" "$M" ${probeFilesArg} 2>/dev/null || true`
+        ? `; python3 -c "import json,os,struct,sys; root=sys.argv[1]; specs=sys.argv[2:];\ndef check(spec):\n  rel,exp_s=spec.split('|'); exp=int(exp_s); p=root+'/'+rel; bn=os.path.basename(rel)\n  if not os.path.exists(p):\n    print('HDR:'+bn+'=ABSENT'); return\n  sz=os.stat(p).st_size\n  if sz!=exp:\n    print('HDR:'+bn+'=BAD'); return\n  try:\n    with open(p,'rb') as fp:\n      n=struct.unpack('<Q',fp.read(8))[0]\n      if not (2<=n<100000000): print('HDR:'+bn+'=BAD'); return\n      h=json.loads(fp.read(n).decode('utf-8'))\n      mx=max((v['data_offsets'][1] for k,v in h.items() if k!='__metadata__'),default=-1)\n      if mx<=0 or 8+n+mx!=sz: print('HDR:'+bn+'=BAD'); return\n    print('HDR:'+bn+'=OK')\n  except Exception:\n    print('HDR:'+bn+'=BAD')\n[check(s) for s in specs]" "$M" ${manifestCheckArgs} 2>/dev/null || true`
         : ''
-      const res = await input.execInPod([
-        'sh',
-        '-c',
-        `echo "CUDA:$(nvidia-smi --query-gpu=name,driver_version,memory.total,compute_cap --format=csv,noheader 2>/dev/null | head -n 1)"; ` +
-          `echo "TORCH:$(python3 -c "import importlib.util,torch; cc=torch.cuda.get_device_capability(0) if torch.cuda.is_available() else None; miss=[m for m in ['av','soundfile','safetensors','einops'] if importlib.util.find_spec(m) is None]; c=torch.version.cuda or 'none'; cs=(str(cc[0])+'.'+str(cc[1])) if cc else 'none'; ms=','.join(miss) if miss else 'none'; print('torch='+str(torch.__version__)+' cuda='+str(c)+' avail='+('1' if torch.cuda.is_available() else '0')+' cc='+cs+' miss='+ms)" 2>/dev/null || true)"; ` +
-          `echo "DF:$(df -B1 /workspace 2>/dev/null | tail -n 1 | awk '{print $4}')"; ` +
-          `M=""; for d in /workspace/runpod-slim/ComfyUI/models /workspace/ComfyUI/models /ComfyUI/models /opt/ComfyUI/models; do [ -d "$d" ] && M="$d" && break; done; ` +
-          `if [ -n "$M" ]; then for rel in ${probeFilesArg}; do f="$M/$rel"; b=$(basename "$rel"); sz=$(stat -c%s "$f" 2>/dev/null || echo 0); psz=$(stat -c%s "$f.part" 2>/dev/null || echo 0); echo "FSZ:$b=$sz:$psz"; done${headerCheckSnippet}; fi; ` +
-          `echo "PARTS:$(ls -lh /workspace/runpod-slim/ComfyUI/models/*/*.part /workspace/ComfyUI/models/*/*.part 2>/dev/null | awk '{print $9"="$5}' | tr '\\n' ' ')"; ` +
-          `echo "LOG_START"; tail -n 15 ${bootstrapLogPath} ${LTX_2_3_BOOTSTRAP_LOG_PATH} 2>/dev/null || true`,
-      ])
+      const duSnippet =
+        includeDuUsage || Boolean(input.networkVolumeId)
+          ? `echo "DU_WS:$(du -sB1 /workspace 2>/dev/null | awk '{print $1}')"; `
+          : ''
+      const res = await input.execInPod(
+        [
+          'sh',
+          '-c',
+          `echo "CUDA:$(nvidia-smi --query-gpu=name,driver_version,memory.total,compute_cap --format=csv,noheader 2>/dev/null | head -n 1)"; ` +
+            `echo "TORCH:$(python3 -c "import importlib.util,torch; cc=torch.cuda.get_device_capability(0) if torch.cuda.is_available() else None; miss=[m for m in ['av','soundfile','safetensors','einops'] if importlib.util.find_spec(m) is None]; c=torch.version.cuda or 'none'; cs=(str(cc[0])+'.'+str(cc[1])) if cc else 'none'; ms=','.join(miss) if miss else 'none'; print('torch='+str(torch.__version__)+' cuda='+str(c)+' avail='+('1' if torch.cuda.is_available() else '0')+' cc='+cs+' miss='+ms)" 2>/dev/null || true)"; ` +
+            `echo "DF:$(df -B1 /workspace 2>/dev/null | tail -n 1 | awk '{print $4}')"; ` +
+            `echo "DF_INFO:$(df -B1 /workspace 2>/dev/null | tail -n 1 | awk '{print $1"|"$2"|"$3"|"$4}')"; ` +
+            duSnippet +
+            `M=""; for d in /workspace/runpod-slim/ComfyUI/models /workspace/ComfyUI/models /ComfyUI/models /opt/ComfyUI/models; do [ -d "$d" ] && M="$d" && break; done; ` +
+            `if [ -n "$M" ]; then for rel in ${probeFilesArg}; do f="$M/$rel"; b=$(basename "$rel"); sz=$(stat -c%s "$f" 2>/dev/null || echo 0); psz=$(for pf in "$f.part" "$f".*.part; do [ -f "$pf" ] && stat -c%s "$pf" 2>/dev/null; done | sort -nr | head -n 1); psz=\${psz:-0}; echo "FSZ:$b=$sz:$psz"; done${headerCheckSnippet}; fi; ` +
+            `echo "PARTS:$(ls -lh /workspace/runpod-slim/ComfyUI/models/*/*.part /workspace/ComfyUI/models/*/*.part 2>/dev/null | awk '{print $9"="$5}' | tr '\\n' ' ')"; ` +
+            `echo "LOG_START"; tail -n 15 ${bootstrapLogPath} ${LTX_2_3_BOOTSTRAP_LOG_PATH} 2>/dev/null || true`,
+        ],
+        undefined,
+        20,
+      )
       const out = String(res?.stdout ?? '')
+      if (out.trim()) lastDiskProbeSucceededAtMs = Date.now()
       const cudaLine = out.match(/^CUDA:(.*)$/m)?.[1]?.trim()
       if (cudaLine) cudaProbe = cudaLine
       const torchLine = out.match(/^TORCH:(.*)$/m)?.[1]?.trim()
       if (torchLine) torchProbeLine = torchLine
+
+      const duMatch = out.match(/^DU_WS:(\d+)/m)?.[1]
+      const duUsedBytes = duMatch && Number.isFinite(Number(duMatch)) ? Number(duMatch) : null
+      const dfInfoMatch = out.match(/^DF_INFO:([^|\r\n]+)\|(\d+)\|(\d+)\|(\d+)$/m)
       const dfLine = out.match(/^DF:(\d+)/m)?.[1]
-      if (dfLine && Number.isFinite(Number(dfLine))) execFreeBytes = Number(dfLine)
+
+      const volQuotaBytes =
+        input.networkVolumeSizeGb != null && Number.isFinite(input.networkVolumeSizeGb) && input.networkVolumeSizeGb > 0
+          ? Math.round(input.networkVolumeSizeGb * 1024 ** 3)
+          : null
+
+      if (dfInfoMatch) {
+        const fsName = dfInfoMatch[1] ?? ''
+        const dfTotal = Number(dfInfoMatch[2]) || 0
+        const dfUsed = Number(dfInfoMatch[3]) || 0
+        const dfAvail = Number(dfInfoMatch[4]) || 0
+        const isClusterFs = /^mfs#|nfs|gluster|ceph/i.test(fsName) || dfTotal > 4 * 1024 ** 4
+        if (isClusterFs && volQuotaBytes != null && duUsedBytes != null) {
+          const free = Math.max(0, volQuotaBytes - duUsedBytes)
+          execFreeBytes = free
+          storageUsage = {
+            mountPath: '/workspace',
+            totalBytes: volQuotaBytes,
+            usedBytes: duUsedBytes,
+            freeBytes: free,
+            percentUsed: Math.min(100, Number(((duUsedBytes / volQuotaBytes) * 100).toFixed(1))),
+            source: 'volume_quota_du',
+          }
+        } else if (!isClusterFs && dfTotal > 0) {
+          execFreeBytes = dfAvail
+          storageUsage = {
+            mountPath: '/workspace',
+            totalBytes: dfTotal,
+            usedBytes: dfUsed,
+            freeBytes: dfAvail,
+            percentUsed: Math.min(100, Number(((dfUsed / dfTotal) * 100).toFixed(1))),
+            source: 'df_partition',
+          }
+        } else if (volQuotaBytes != null && duUsedBytes != null) {
+          const free = Math.max(0, volQuotaBytes - duUsedBytes)
+          execFreeBytes = free
+          storageUsage = {
+            mountPath: '/workspace',
+            totalBytes: volQuotaBytes,
+            usedBytes: duUsedBytes,
+            freeBytes: free,
+            percentUsed: Math.min(100, Number(((duUsedBytes / volQuotaBytes) * 100).toFixed(1))),
+            source: 'volume_quota_du',
+          }
+        } else if (dfAvail > 0) {
+          execFreeBytes = dfAvail
+        }
+      } else if (volQuotaBytes != null && duUsedBytes != null) {
+        const free = Math.max(0, volQuotaBytes - duUsedBytes)
+        execFreeBytes = free
+        storageUsage = {
+          mountPath: '/workspace',
+          totalBytes: volQuotaBytes,
+          usedBytes: duUsedBytes,
+          freeBytes: free,
+          percentUsed: Math.min(100, Number(((duUsedBytes / volQuotaBytes) * 100).toFixed(1))),
+          source: 'volume_quota_du',
+        }
+      } else if (dfLine && Number.isFinite(Number(dfLine))) {
+        execFreeBytes = Number(dfLine)
+      }
 
       const headerValidity = new Map<string, boolean>()
       for (const m of out.matchAll(/^HDR:([^=\r\n]+)=(OK|BAD|ABSENT)$/gm)) {
         if (m[2] === 'OK') headerValidity.set(m[1]!, true)
         else if (m[2] === 'BAD') headerValidity.set(m[1]!, false)
+      }
+      const sha256Validity = new Map<string, boolean>()
+      for (const m of out.matchAll(/^SHA:([^=\r\n]+)=(OK|BAD)$/gm)) {
+        sha256Validity.set(m[1]!, m[2] === 'OK')
       }
       for (const m of out.matchAll(/^FSZ:([^=\r\n]+)=(\d+):(\d+)$/gm)) {
         const fname = m[1]!
@@ -503,6 +621,7 @@ async function runInspectAndProvisionLtxPod(
           finalBytes,
           partBytes,
           headerValid: headerValidity.has(fname) ? headerValidity.get(fname)! : (prev?.headerValid ?? null),
+          sha256Valid: sha256Validity.has(fname) ? sha256Validity.get(fname)! : (prev?.sha256Valid ?? null),
         })
       }
 
@@ -513,7 +632,7 @@ async function runInspectAndProvisionLtxPod(
             .filter(Boolean)
             .map((tok) => {
               const [p, sz] = tok.split('=')
-              const base = (p ?? '').split('/').pop()?.replace(/\.part$/, '') ?? ''
+              const base = (p ?? '').split('/').pop()?.replace(/(?:\.[a-zA-Z0-9_-]+)?\.part$/, '') ?? ''
               return base && sz ? `${base.slice(0, 26)}:${sz}` : ''
             })
             .filter(Boolean)
@@ -525,7 +644,83 @@ async function runInspectAndProvisionLtxPod(
       /* execPod opcional — fallback gracioso via HTTP ComfyUI */
     }
   }
-  await probeContainerRuntime(true)
+  /**
+   * Executa validação SHA-256 em segundo plano no container (respeitando o teto de 25s do
+   * `/v2/pods/{id}/exec` da RunPod) para arquivos que já passaram na validação de tamanho exato
+   * e estrutura safetensors e ainda não tiveram SHA-256 confirmado nesta passagem.
+   */
+  const verifyModelsSha256ViaExec = async (assetsToCheck: readonly LtxVerifiedModelAsset[], forceRecheck = false) => {
+    if (!input.execInPod) return
+    const candidates = assetsToCheck.filter((a) => {
+      if (!a.expectedSha256) return false
+      const disk = fileSizesOnDisk.get(a.filename)
+      if (!disk || disk.finalBytes !== a.expectedSizeBytes || disk.headerValid === false) return false
+      if (!forceRecheck && disk.sha256Valid !== null) return false
+      return true
+    })
+    if (candidates.length === 0) return
+    try {
+      const tag = `atlas_sha_${podTag || 'pod'}_${Date.now().toString(36)}`
+      const outPath = `/tmp/${tag}.out`
+      const donePath = `/tmp/${tag}.done`
+      const checks = candidates
+        .map(
+          (a) =>
+            `(f="$M/${a.folder}/${a.filename}"; if [ -f "$f" ]; then h=$(sha256sum "$f" 2>/dev/null | awk '{print $1}'); if [ "$h" = "${a.expectedSha256}" ]; then echo "SHA:${a.filename}=OK"; else echo "SHA:${a.filename}=BAD"; fi; fi)`,
+        )
+        .join(' & ')
+      const script =
+        `M=""; for d in /workspace/runpod-slim/ComfyUI/models /workspace/ComfyUI/models /ComfyUI/models /opt/ComfyUI/models; do [ -d "$d" ] && M="$d" && break; done; ` +
+        `if [ -n "$M" ] && command -v sha256sum >/dev/null 2>&1; then { ${checks}; wait; } > ${outPath} 2>/dev/null; fi; echo 0 > ${donePath}`
+      const b64 = Buffer.from(script, 'utf8').toString('base64')
+      const launch = await input.execInPod(
+        [
+          'sh',
+          '-c',
+          `rm -f ${outPath} ${donePath} && printf '%s' '${b64}' | base64 -d > /tmp/${tag}.sh && nohup sh /tmp/${tag}.sh >/dev/null 2>&1 </dev/null & echo SHA_JOB_LAUNCHED`,
+        ],
+        undefined,
+        20,
+      )
+      const launchOut = String(launch?.stdout ?? '')
+      if (!launchOut.includes('SHA_JOB_LAUNCHED')) {
+        // Mock ou container que já retornou linhas SHA diretamente
+        for (const m of launchOut.matchAll(/^SHA:([^=\r\n]+)=(OK|BAD)$/gm)) {
+          const prev = fileSizesOnDisk.get(m[1]!)
+          if (prev) fileSizesOnDisk.set(m[1]!, { ...prev, sha256Valid: m[2] === 'OK' })
+        }
+        return
+      }
+      const shaPollIntervalMs = Math.min(3_000, Math.max(200, input.pollIntervalMs ?? 2_000))
+      const shaDeadline = Date.now() + 240_000
+      while (Date.now() < shaDeadline) {
+        if (input.abortSignal?.aborted) break
+        await new Promise((r) => setTimeout(r, shaPollIntervalMs))
+        const pollRes = await input.execInPod(
+          [
+            'sh',
+            '-c',
+            `if [ -f ${donePath} ]; then echo SHA_JOB_DONE; cat ${outPath} 2>/dev/null; rm -f /tmp/${tag}.sh ${outPath} ${donePath} 2>/dev/null || true; else echo SHA_JOB_RUNNING; fi`,
+          ],
+          undefined,
+          15,
+        )
+        const pOut = String(pollRes?.stdout ?? '')
+        if (pOut.includes('SHA_JOB_DONE')) {
+          for (const m of pOut.matchAll(/^SHA:([^=\r\n]+)=(OK|BAD)$/gm)) {
+            const prev = fileSizesOnDisk.get(m[1]!)
+            if (prev) fileSizesOnDisk.set(m[1]!, { ...prev, sha256Valid: m[2] === 'OK' })
+          }
+          break
+        }
+      }
+    } catch {
+      /* validação SHA-256 via execPod falhou transitoriamente; mantém checagem de tamanho exato + safetensors */
+    }
+  }
+
+  await probeContainerRuntime(true, true)
+  await verifyModelsSha256ViaExec(manifest, false)
 
   if (!inventory.accessible) {
     return {
@@ -675,8 +870,8 @@ async function runInspectAndProvisionLtxPod(
   }
 
   // 2. Verifica todos os modelos referenciados no workflow + TODOS os modelos oficiais do manifesto
-  // do preset ativo, incluindo verificação de integridade (tamanho >= 99% e cabeçalho safetensors quando
-  // execInPod está disponível — garante integridade de volumes montados antes de reutilizar).
+  // do preset ativo, incluindo verificação estrita de integridade: tamanho EXATO em bytes (jamais aceita
+  // 99,5% como completo), estrutura safetensors válida (JSON + data_offsets) e SHA-256 quando disponível.
   const missingNonVerified: string[] = []
   const missingVerifiedAssets: LtxVerifiedModelAsset[] = []
   const reusedModels: string[] = []
@@ -685,9 +880,9 @@ async function runInspectAndProvisionLtxPod(
   const isAssetIntegrityIntactOnDisk = (asset: LtxVerifiedModelAsset): boolean => {
     const disk = fileSizesOnDisk.get(asset.filename)
     if (!disk) return true // sem execInPod -> confia na listagem HTTP do ComfyUI
-    const minValidBytes = Math.floor(asset.expectedSizeBytes * 0.99)
-    if (disk.finalBytes < minValidBytes) return false
+    if (disk.finalBytes !== asset.expectedSizeBytes) return false
     if (disk.headerValid === false) return false
+    if (asset.expectedSha256 && disk.sha256Valid === false) return false
     return true
   }
 
@@ -764,6 +959,12 @@ async function runInspectAndProvisionLtxPod(
 
   const reusedSet = new Set(reusedModels)
 
+  await input.onStorageTelemetry?.({
+    storageUsage,
+    presentModels: [...reusedModels],
+    missingModels: missingVerifiedAssets.map((m) => m.filename),
+  })
+
   // 3. Reutilização total quando todos os modelos já existem e tiveram integridade verificada
   if (missingVerifiedAssets.length === 0) {
     const diskSpace = await checkPodDiskSpace(input.client, [])
@@ -802,6 +1003,7 @@ async function runInspectAndProvisionLtxPod(
       bootstrapLogTail,
       runtimeValidation,
       downloadProgress: readyDlProgress,
+      storageUsage,
       installedDependencies,
       downloadDurationSec: 0,
     }
@@ -827,22 +1029,28 @@ async function runInspectAndProvisionLtxPod(
   }
 
   // 4. Verifica espaço em disco antes de iniciar downloads (combinando execInPod real + HTTP)
+  // Desconta o espaço atualmente ocupado por arquivos corrompidos/truncados que serão substituídos.
+  const reclaimableCorruptedBytes = corruptedModelsReplaced.reduce((sum, fn) => {
+    const disk = fileSizesOnDisk.get(fn)
+    return sum + (disk?.finalBytes ?? 0)
+  }, 0)
   let diskSpace = await checkPodDiskSpace(input.client, missingVerifiedAssets)
   if (diskSpace.freeBytes == null && execFreeBytes != null && !input.bootstrapManagedByContainer) {
+    const effectiveFreeBytes = execFreeBytes + reclaimableCorruptedBytes
     const needed = diskSpace.requiredMissingBytes + DISK_SAFETY_MARGIN_BYTES
     diskSpace =
-      execFreeBytes < needed
+      effectiveFreeBytes < needed
         ? {
             ...diskSpace,
             status: 'insufficient',
-            freeBytes: execFreeBytes,
-            message: `Espaço em disco insuficiente em /workspace: livre ${formatGib(execFreeBytes)}, necessário ${formatGib(needed)}.`,
+            freeBytes: effectiveFreeBytes,
+            message: `Espaço em disco insuficiente em /workspace: livre ${formatGib(effectiveFreeBytes)}, necessário ${formatGib(needed)}.`,
           }
         : {
             ...diskSpace,
             status: 'sufficient',
-            freeBytes: execFreeBytes,
-            message: `Espaço em disco verificado em /workspace: ${formatGib(execFreeBytes)} livres para ${formatGib(diskSpace.requiredMissingBytes)} ausentes.`,
+            freeBytes: effectiveFreeBytes,
+            message: `Espaço em disco verificado em /workspace: ${formatGib(effectiveFreeBytes)} livres para ${formatGib(diskSpace.requiredMissingBytes)} ausentes.`,
           }
   } else if (execFreeBytes != null && input.bootstrapManagedByContainer) {
     diskSpace = {
@@ -892,8 +1100,9 @@ async function runInspectAndProvisionLtxPod(
   const totalRequired = manifest.length
   const fetchFn = input.fetchFn ?? fetch
   const downloadStartedAtMs = Date.now()
-  let lastSpeedSampleAtMs = downloadStartedAtMs
+  let lastSpeedSampleAtMs = lastDiskProbeSucceededAtMs ?? downloadStartedAtMs
   let lastSpeedSampleBytes = 0
+  let lastByteProgressAtMs = downloadStartedAtMs
   let measuredSpeedBytesPerSec: number | null = null
 
   const initialDlProgress = buildDownloadProgressSnapshot({
@@ -924,17 +1133,55 @@ async function runInspectAndProvisionLtxPod(
       })
       const dlScriptB64 = Buffer.from(dlScript, 'utf8').toString('base64')
       const dlScriptFile = '/tmp/atlas_ltx_dl.sh'
-      const launchCmd =
+      const singleShotLaunchCmd =
         `printf '%s' '${dlScriptB64}' | base64 -d > ${dlScriptFile} && ` +
         `if command -v setsid >/dev/null 2>&1; then setsid bash ${dlScriptFile} >/dev/null 2>&1 </dev/null & ` +
         `else nohup bash ${dlScriptFile} >/dev/null 2>&1 </dev/null & fi; echo STARTED`
+      // RunPod /v2/pods/{id}/exec impõe limite rígido de 4096 chars por argumento e timeoutSeconds <= 25.
+      const needsChunkedUpload = singleShotLaunchCmd.length > 3_950
       for (let attempt = 1; attempt <= 2; attempt += 1) {
-        const launchRes = await input.execInPod(
-          ['bash', '-c', launchCmd],
-          hfToken ? { HF_TOKEN: hfToken } : undefined,
-        )
+        let launchRes: RunpodPodExecResult | null = null
+        if (needsChunkedUpload) {
+          const b64File = '/tmp/atlas_ltx_dl_payload.b64'
+          await input.execInPod(['bash', '-c', `: > ${b64File}`], undefined, 15)
+          let chunkOk = true
+          for (let off = 0; off < dlScriptB64.length; off += 2_400) {
+            const slice = dlScriptB64.slice(off, off + 2_400)
+            const cRes = await input.execInPod(['bash', '-c', `printf '%s' '${slice}' >> ${b64File}`], undefined, 15)
+            if (!cRes || (cRes.exitCode != null && cRes.exitCode !== 0)) {
+              chunkOk = false
+              break
+            }
+          }
+          if (chunkOk) {
+            launchRes = await input.execInPod(
+              [
+                'bash',
+                '-c',
+                `base64 -d ${b64File} > ${dlScriptFile} && rm -f ${b64File} && ` +
+                  `if command -v setsid >/dev/null 2>&1; then setsid bash ${dlScriptFile} >/dev/null 2>&1 </dev/null & ` +
+                  `else nohup bash ${dlScriptFile} >/dev/null 2>&1 </dev/null & fi; echo STARTED`,
+              ],
+              hfToken ? { HF_TOKEN: hfToken } : undefined,
+              20,
+            )
+          }
+        } else {
+          launchRes = await input.execInPod(
+            ['bash', '-c', singleShotLaunchCmd],
+            hfToken ? { HF_TOKEN: hfToken } : undefined,
+            20,
+          )
+        }
         if (launchRes && (launchRes.exitCode === 0 || String(launchRes.stdout ?? '').includes('STARTED'))) {
           bootstrapActive = true
+          // Limpa o estado anterior dos arquivos que estão sendo substituídos para exigir nova confirmação pós-download
+          for (const fn of corruptedModelsReplaced) {
+            const prev = fileSizesOnDisk.get(fn)
+            if (prev) {
+              fileSizesOnDisk.set(fn, { ...prev, headerValid: null, sha256Valid: null })
+            }
+          }
           await input.onProgress?.({
             stageLabel: `Baixando ${missingVerifiedAssets.length} modelo(s) ${presetLabel} verificados em paralelo via RunPod (${reusedModels.length}/${totalRequired} reutilizados)`,
             progressPercent: 28,
@@ -1013,7 +1260,24 @@ async function runInspectAndProvisionLtxPod(
   let lastMissing = missingVerifiedAssets
 
   while (Date.now() <= deadline) {
-    await new Promise((r) => setTimeout(r, pollMs))
+    if (input.abortSignal?.aborted) {
+      throw new Error('RUNPOD_WAIT_ABORTED: download de modelos cancelado pelo usuário.')
+    }
+    await new Promise<void>((resolve, reject) => {
+      if (input.abortSignal?.aborted) {
+        reject(new Error('RUNPOD_WAIT_ABORTED: download de modelos cancelado pelo usuário.'))
+        return
+      }
+      const onAbort = () => {
+        clearTimeout(timer)
+        reject(new Error('RUNPOD_WAIT_ABORTED: download de modelos cancelado pelo usuário.'))
+      }
+      const timer = setTimeout(() => {
+        input.abortSignal?.removeEventListener('abort', onAbort)
+        resolve()
+      }, pollMs)
+      input.abortSignal?.addEventListener('abort', onAbort, { once: true })
+    })
     pollCount += 1
     const budgetCheck = input.checkBudgetOk?.()
     if (budgetCheck && !budgetCheck.ok) {
@@ -1035,8 +1299,8 @@ async function runInspectAndProvisionLtxPod(
       }
     }
 
-    if (bootstrapActive && (pollCount === 1 || pollCount % 2 === 0)) {
-      await probeContainerRuntime(corruptedModelsReplaced.length > 0)
+    if (bootstrapActive) {
+      await probeContainerRuntime(corruptedModelsReplaced.length > 0, pollCount % 3 === 0)
       const currentLogTail = bootstrapLogTail as string | null
       if (currentLogTail && /BOOTSTRAP_FAILED/i.test(currentLogTail)) {
         return {
@@ -1054,6 +1318,7 @@ async function runInspectAndProvisionLtxPod(
           cudaProbe,
           bootstrapLogTail: currentLogTail,
           runtimeValidation,
+          storageUsage,
           installedDependencies,
         }
       }
@@ -1075,7 +1340,7 @@ async function runInspectAndProvisionLtxPod(
       const effectiveMissing = manifest.filter((a) => !presentFilenames.has(a.filename))
       lastMissing = effectiveMissing
 
-      const nowMs = Date.now()
+      const nowMs = lastDiskProbeSucceededAtMs ?? Date.now()
       const currentDlSnap = buildDownloadProgressSnapshot({
         manifest,
         reusedSet,
@@ -1088,11 +1353,23 @@ async function runInspectAndProvisionLtxPod(
       if (elapsedSec >= 1) {
         const deltaBytes = currentDlSnap.downloadedBytes - lastSpeedSampleBytes
         if (deltaBytes > 0) {
-          measuredSpeedBytesPerSec = Math.round(deltaBytes / elapsedSec)
+          const instantSpeed = deltaBytes / elapsedSec
+          measuredSpeedBytesPerSec =
+            measuredSpeedBytesPerSec != null && measuredSpeedBytesPerSec > 0
+              ? Math.round(measuredSpeedBytesPerSec * 0.65 + instantSpeed * 0.35)
+              : Math.round(instantSpeed)
+          lastByteProgressAtMs = nowMs
+          lastSpeedSampleAtMs = nowMs
+          lastSpeedSampleBytes = currentDlSnap.downloadedBytes
+        } else if (Date.now() - lastByteProgressAtMs >= 20_000) {
+          // Sem novos bytes por >= 20s: limpa velocidade/ETA obsoletos (ex.: verificando integridade ou estagnado)
+          measuredSpeedBytesPerSec = null
         }
-        lastSpeedSampleAtMs = nowMs
-        lastSpeedSampleBytes = currentDlSnap.downloadedBytes
       }
+      const isStalled =
+        effectiveMissing.length > 0 &&
+        Date.now() - lastByteProgressAtMs >= 20_000 &&
+        measuredSpeedBytesPerSec == null
       const dlSnapWithSpeed = buildDownloadProgressSnapshot({
         manifest,
         reusedSet,
@@ -1100,8 +1377,14 @@ async function runInspectAndProvisionLtxPod(
         fileSizesOnDisk,
         active: effectiveMissing.length > 0 || managerStillDownloading,
         speedBytesPerSec: measuredSpeedBytesPerSec,
+        stalled: isStalled,
       })
       await input.onDownloadProgress?.(dlSnapWithSpeed)
+      await input.onStorageTelemetry?.({
+        storageUsage,
+        presentModels: [...presentFilenames],
+        missingModels: effectiveMissing.map((m) => m.filename),
+      })
 
       const pct = Math.min(34, 28 + Math.round((dlSnapWithSpeed.percent / 100) * 6))
       const partInfo = partialDownloadSummary ? ` · em curso: ${partialDownloadSummary}` : ''
@@ -1116,7 +1399,31 @@ async function runInspectAndProvisionLtxPod(
         missingNames: effectiveMissing.map((m) => m.filename),
       })
       if (effectiveMissing.length === 0 && !managerStillDownloading) {
-        if (bootstrapActive) await probeContainerRuntime(true)
+        if (bootstrapActive) {
+          await probeContainerRuntime(true, true)
+          await verifyModelsSha256ViaExec(manifest, true)
+          const postIntegrityBroken = manifest.filter((a) => !isAssetIntegrityIntactOnDisk(a))
+          if (postIntegrityBroken.length > 0) {
+            return {
+              ok: false,
+              preset,
+              failureCode: 'MANAGER_DOWNLOAD_UNAVAILABLE',
+              message: `Verificação pós-download reprovou integridade (tamanho exato, estrutura safetensors ou SHA-256) em: ${postIntegrityBroken.map((m) => m.filename).join(', ')}.`,
+              inventory,
+              diskSpace,
+              reusedModels,
+              downloadedModels: [],
+              corruptedModelsReplaced,
+              missingModelsAfter: postIntegrityBroken.map((m) => m.filename),
+              missingClassTypes: [],
+              cudaProbe,
+              bootstrapLogTail,
+              runtimeValidation,
+              storageUsage,
+              installedDependencies,
+            }
+          }
+        }
         const finalDlSnap = buildDownloadProgressSnapshot({
           manifest,
           reusedSet,
@@ -1127,6 +1434,11 @@ async function runInspectAndProvisionLtxPod(
         })
         const downloadDurationSec = Number(((Date.now() - downloadStartedAtMs) / 1000).toFixed(1))
         await input.onDownloadProgress?.(finalDlSnap)
+        await input.onStorageTelemetry?.({
+          storageUsage,
+          presentModels: manifest.map((m) => m.filename),
+          missingModels: [],
+        })
         await input.onPreparationPhase?.(
           'ready',
           `Ambiente ComfyUI validado: ${reusedModels.length} reutilizado(s) + ${missingVerifiedAssets.length} modelo(s) baixado(s) e verificados.`,
@@ -1149,6 +1461,7 @@ async function runInspectAndProvisionLtxPod(
           bootstrapLogTail,
           runtimeValidation,
           downloadProgress: finalDlSnap,
+          storageUsage,
           installedDependencies,
           downloadDurationSec,
         }

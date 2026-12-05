@@ -360,14 +360,25 @@ export class ComfyClient implements ComfyApi {
   async listModels(folder: string): Promise<string[]> {
     const safe = folder.replace(/[^\w.-]+/g, '')
     if (!safe) return []
-    try {
-      const data = await this.json<unknown>(`/models/${encodeURIComponent(safe)}`)
-      if (!Array.isArray(data)) return []
-      return data.map(String).filter(Boolean).sort()
-    } catch (error) {
-      if (error instanceof ComfyUnreachableError) throw error
-      return []
+    const response = await this.request(`/models/${encodeURIComponent(safe)}`)
+    this.throwIfAuthFailed(response, `/models/${safe}`)
+    if (response.status === 404) {
+      // ComfyUI devolve 404 quando a pasta ainda não foi criada/registrada; só trata como
+      // Pod inacessível se /system_stats também falhar.
+      try {
+        await this.systemStatsRaw()
+        return []
+      } catch {
+        throw new ComfyUnreachableError(`O ComfyUI respondeu 404 em /models/${safe}.`)
+      }
     }
+    if (response.status >= 500) {
+      throw new ComfyUnreachableError(`O ComfyUI respondeu ${response.status} em /models/${safe}.`)
+    }
+    if (!response.ok) return []
+    const data = (await response.json().catch(() => null)) as unknown
+    if (!Array.isArray(data)) return []
+    return data.map(String).filter(Boolean).sort()
   }
 
   async upload(localPath: string, remoteName: string): Promise<string> {

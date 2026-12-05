@@ -99,6 +99,8 @@ export type ComfyConfig = {
   runpodUseNetworkVolume: boolean
   /** Nome do Network Volume persistente reutilizado no RunPod quando `runpodUseNetworkVolume` está ativo. */
   runpodNetworkVolumeName: string
+  /** ID explícito opcional do Network Volume persistente (ex.: `c05obl06ss`) para vínculo inequívoco na API RunPod. */
+  runpodNetworkVolumeId?: string
   /** Preço máximo por hora (US$) permitido na seleção automática de GPU (teto absoluto: US$ 1,11/h). */
   runpodMaxUsdPerHour: number
   /** Estratégia da seleção automática de GPUs RunPod. */
@@ -118,6 +120,7 @@ export type ComfyConfigPatch = Partial<
     | 'runpodDryRunStarts'
     | 'runpodUseNetworkVolume'
     | 'runpodNetworkVolumeName'
+    | 'runpodNetworkVolumeId'
     | 'runpodMaxUsdPerHour'
     | 'runpodSelectionStrategy'
   >
@@ -232,6 +235,7 @@ export const DEFAULT_COMFY_CONFIG: ComfyConfig = {
   runpodDryRunStarts: true,
   runpodUseNetworkVolume: true,
   runpodNetworkVolumeName: 'AtlasStudio-LTX23',
+  runpodNetworkVolumeId: '',
   runpodMaxUsdPerHour: RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR,
   runpodSelectionStrategy: DEFAULT_RUNPOD_SELECTION_STRATEGY,
 }
@@ -425,6 +429,12 @@ export function normalizeComfyConfig(input: Partial<ComfyConfig> | null | undefi
       const name = String(input?.runpodNetworkVolumeName ?? '').trim()
       if (!name || isLegacyLtx25VolumeName(name)) return DEFAULT_COMFY_CONFIG.runpodNetworkVolumeName
       return name
+    })(),
+    runpodNetworkVolumeId: (() => {
+      const id = String(input?.runpodNetworkVolumeId ?? '').trim()
+      // Proteção contra vínculo órfão ao volume antigo fjs5vmf8c2 (LTX-2.5) já excluído
+      if (!id || id.toLowerCase() === 'fjs5vmf8c2') return ''
+      return id
     })(),
     runpodMaxUsdPerHour: clampRunpodMaxUsdPerHour(input?.runpodMaxUsdPerHour),
     runpodSelectionStrategy: normalizeRunpodSelectionStrategy(input?.runpodSelectionStrategy),

@@ -216,6 +216,15 @@ export type RunpodDiscardedCandidate = {
   reason: string
 }
 
+export type RunpodStorageUsageSnapshot = {
+  mountPath: string
+  totalBytes: number
+  usedBytes: number
+  freeBytes: number
+  percentUsed: number
+  source: 'volume_quota_du' | 'df_partition'
+}
+
 export type RunpodSelectionPlan = {
   evaluatedAt: string
   workflowPreset: LtxPresetRuntimeId
@@ -227,6 +236,8 @@ export type RunpodSelectionPlan = {
   preferredStorageName: string
   compatibleStorage: RunpodStorageCandidate | null
   allVolumes: RunpodStorageCandidate[]
+  /** Motivo factual quando o Network Volume persistente não pôde ser usado na seleção (ex.: sem GPU elegível no DC do volume). */
+  storageFallbackReason: string | null
   selected: RunpodSelectionDecisionCandidate | null
   candidates: RunpodSelectionDecisionCandidate[]
   discarded: RunpodDiscardedCandidate[]
@@ -253,6 +264,8 @@ export type RunpodDownloadProgressSnapshot = {
   percent: number
   speedBytesPerSec: number | null
   etaSeconds: number | null
+  /** True quando não há novos bytes há tempo suficiente para tornar o ETA anterior inválido (ex.: verificando integridade ou aguardando rede). */
+  stalled?: boolean
   currentFile: string | null
   files: RunpodModelDownloadFileProgress[]
 }
@@ -286,8 +299,14 @@ export type RunpodActiveGpuEnvironment = {
   storageMode: 'reuse_active_pod' | 'network_volume' | 'ephemeral_other_dc' | 'none'
   storageId: string | null
   storageName: string | null
+  storageCapacityGb?: number | null
+  storageUsage?: RunpodStorageUsageSnapshot | null
   storageSummary: string | null
+  storageFallbackReason?: string | null
+  presentModels?: string[]
+  missingModels?: string[]
   hourlyPriceUsd: number | null
+  accruedCostUsd?: number | null
   priceConfirmed: boolean
   comfyEndpoint: string | null
   workflowPreset: LtxPresetRuntimeId
@@ -328,8 +347,16 @@ export type RunpodGpuSelectionLiveState = {
   } | null
   dataCenterId: string | null
   storageMode: 'reuse_active_pod' | 'network_volume' | 'ephemeral_other_dc' | 'none'
+  storageId?: string | null
+  storageName?: string | null
+  storageCapacityGb?: number | null
+  storageUsage?: RunpodStorageUsageSnapshot | null
   storageSummary: string | null
+  storageFallbackReason?: string | null
+  presentModels?: string[]
+  missingModels?: string[]
   realHourlyPriceUsd: number | null
+  accruedCostUsd?: number | null
   priceConfirmed: boolean
   selectionPriorityTier: RunpodSelectionPriorityTier | null
   selectionReason: string | null
@@ -352,6 +379,8 @@ export type RunpodGpuSelectionLiveState = {
   activeGpuCount?: number
   /** Soma informativa do custo horário dos Pods ativos (cada Pod respeita individualmente <= US$ 1,11/h). */
   aggregateHourlyCostUsd?: number
+  /** Soma do custo real/estimado acumulado das sessões GPU ativas (US$). */
+  aggregateAccruedCostUsd?: number
 }
 
 export type PodDiskPlan = {
@@ -1876,6 +1905,15 @@ export function planIntelligentRunpodGpuSelection(
   // =========================================================================
   const tier2Candidates: RunpodSelectionDecisionCandidate[] = []
   const storageDcUpper = effectiveStorage?.dataCenterId?.trim().toUpperCase() ?? null
+  let storageFallbackReason: string | null = null
+
+  if (!useNetworkVolume) {
+    storageFallbackReason = 'Uso de Network Volume persistente desativado nas Configurações do ComfyUI.'
+  } else if (!effectiveStorage) {
+    storageFallbackReason = allVolumes.some((v) => v.isLegacyLtx25)
+      ? 'Apenas o volume legado AtlasStudio-LTX25 existe na conta (proibido para LTX-2.3 sem autorização explícita).'
+      : `Nenhum Network Volume compatível com LTX-2.3 (${preferredStorageName}) foi encontrado na conta RunPod.`
+  }
 
   if (effectiveStorage && storageDcUpper && (!explicitDcSet || explicitDcSet.has(storageDcUpper))) {
     const storageDcEntry = dcMap.get(storageDcUpper)
@@ -1883,6 +1921,10 @@ export function planIntelligentRunpodGpuSelection(
     const hasDcCatalog = Boolean(
       storageDcEntry && ((storageDcEntry.gpuAvailability?.length ?? 0) > 0 || anyDcHasCatalog),
     )
+    const tier2SecureCandidates: RunpodSelectionDecisionCandidate[] = []
+    const tier2CommunityCandidates: RunpodSelectionDecisionCandidate[] = []
+    const tier2DeferredSecureRejections: RunpodDiscardedCandidate[] = []
+
     for (const item of eligibleCatalogGpus) {
       const dcAvail = hasDcCatalog
         ? lookupDcAvail(storageDcUpper, item.entry)
@@ -1904,11 +1946,43 @@ export function planIntelligentRunpodGpuSelection(
         continue
       }
 
+      // Network Volumes do RunPod exigem Secure Cloud na prática — prioriza sempre preço SECURE <= teto;
+      // só recorre a COMMUNITY <= teto em Prioridade 2 quando nenhuma GPU SECURE elegível existe no DC.
+      const securePriceForVolume = resolveConfirmedCatalogPrice(item.entry, 'SECURE', effectiveMaxUsdPerHour)
+      const useSecurePrice =
+        securePriceForVolume != null &&
+        securePriceForVolume.price <= effectiveMaxUsdPerHour + RUNPOD_PRICE_EPSILON
+
+      const candidateCloud: 'SECURE' | 'COMMUNITY' = useSecurePrice ? 'SECURE' : item.cloud
+      const candidatePrice = useSecurePrice ? securePriceForVolume.price : item.price
+      const candidatePriceSource: RunpodSelectionDecisionCandidate['priceSource'] = useSecurePrice
+        ? 'catalog_secure'
+        : item.priceSource
+
+      if (!useSecurePrice && candidateCloud !== 'COMMUNITY') {
+        if (hasDcCatalog) {
+          discarded.push({
+            targetType: 'gpu',
+            gpuId: item.entry.id,
+            displayName: item.entry.name || item.entry.id,
+            dataCenterId: effectiveStorage.dataCenterId,
+            podId: null,
+            vramGb: item.hardware.vramGb,
+            priceUsd: securePriceForVolume?.price ?? null,
+            reasonCode: securePriceForVolume ? 'OVER_MAX_PRICE' : 'UNCONFIRMED_PRICE',
+            reason: securePriceForVolume
+              ? `Preço Secure Cloud em ${effectiveStorage.dataCenterId} (US$ ${securePriceForVolume.price.toFixed(2)}/h, exigido para Network Volume) ultrapassa o limite de US$ ${effectiveMaxUsdPerHour.toFixed(2)}/h.`
+              : `Sem preço Secure Cloud confirmado em ${effectiveStorage.dataCenterId} para montar Network Volume.`,
+          })
+        }
+        continue
+      }
+
       const estProvSec = item.telemetry?.avgProvisioningSecWithStorage ?? 75
       const scored = scoreEligibleCandidate({
         priorityTier: 2,
         hardware: item.hardware,
-        hourlyPriceUsd: item.price,
+        hourlyPriceUsd: candidatePrice,
         maxUsdPerHour: effectiveMaxUsdPerHour,
         availability: dcAvail,
         needsModelDownload: false,
@@ -1920,8 +1994,8 @@ export function planIntelligentRunpodGpuSelection(
       })
 
       const reasons = [
-        `Prioridade 2 — Storage "${effectiveStorage.volumeName}" em ${effectiveStorage.dataCenterId} (modelos reutilizados após verificação de integridade)`,
-        `${item.entry.name || item.entry.id} · ${item.hardware.vramGb ?? '?'} GB VRAM · US$ ${item.price.toFixed(2)}/h · disp. ${dcAvail}`,
+        `Prioridade 2 — Volume persistente "${effectiveStorage.volumeName}" (${effectiveStorage.volumeId}) em ${effectiveStorage.dataCenterId} (modelos reutilizados após verificação de integridade)`,
+        `${item.entry.name || item.entry.id} · ${item.hardware.vramGb ?? '?'} GB VRAM · US$ ${candidatePrice.toFixed(2)}/h (${candidateCloud === 'SECURE' ? 'Secure Cloud' : 'Community Cloud'}) · disp. ${dcAvail}`,
         item.hardware.hardwareSummary,
         ...(scored.validationStatus === 'unvalidated'
           ? ['GPU nova/ainda não avaliada: passará por validação técnica antes dos renders']
@@ -1931,16 +2005,16 @@ export function planIntelligentRunpodGpuSelection(
           : []),
       ]
 
-      tier2Candidates.push({
+      const candidateObj: RunpodSelectionDecisionCandidate = {
         priorityTier: 2,
         mode: 'provision_with_storage',
         gpuId: item.entry.id,
         gpuDisplayName: item.entry.name || item.entry.id,
         vramGb: item.hardware.vramGb,
         dataCenterId: effectiveStorage.dataCenterId,
-        cloud: item.cloud,
-        confirmedHourlyPriceUsd: item.price,
-        priceSource: item.priceSource,
+        cloud: candidateCloud,
+        confirmedHourlyPriceUsd: candidatePrice,
+        priceSource: candidatePriceSource,
         availability: dcAvail,
         podId: null,
         podName: null,
@@ -1962,21 +2036,50 @@ export function planIntelligentRunpodGpuSelection(
         scoreBreakdown: scored.breakdown,
         selectionReasons: reasons,
         summaryReason: reasons.slice(0, 2).join(' · '),
-      })
+      }
+
+      if (useSecurePrice) {
+        tier2SecureCandidates.push(candidateObj)
+      } else {
+        tier2CommunityCandidates.push(candidateObj)
+        tier2DeferredSecureRejections.push({
+          targetType: 'gpu',
+          gpuId: item.entry.id,
+          displayName: item.entry.name || item.entry.id,
+          dataCenterId: effectiveStorage.dataCenterId,
+          podId: null,
+          vramGb: item.hardware.vramGb,
+          priceUsd: securePriceForVolume?.price ?? candidatePrice,
+          reasonCode: securePriceForVolume ? 'OVER_MAX_PRICE' : 'UNCONFIRMED_PRICE',
+          reason: securePriceForVolume
+            ? `Preço Secure Cloud em ${effectiveStorage.dataCenterId} (US$ ${securePriceForVolume.price.toFixed(2)}/h, exigido para Network Volume) ultrapassa o limite de US$ ${effectiveMaxUsdPerHour.toFixed(2)}/h; priorizando GPUs Secure Cloud elegíveis.`
+            : `Sem preço Secure Cloud confirmado em ${effectiveStorage.dataCenterId} para montar Network Volume; priorizando GPUs Secure Cloud elegíveis.`,
+        })
+      }
     }
 
-    tier2Candidates.sort(
-      (a, b) =>
-        b.score - a.score ||
-        availabilityRank(b.availability) - availabilityRank(a.availability) ||
-        a.confirmedHourlyPriceUsd - b.confirmedHourlyPriceUsd,
-    )
+    const sortTier2 = (a: RunpodSelectionDecisionCandidate, b: RunpodSelectionDecisionCandidate) =>
+      b.score - a.score ||
+      availabilityRank(b.availability) - availabilityRank(a.availability) ||
+      a.confirmedHourlyPriceUsd - b.confirmedHourlyPriceUsd
+
+    if (tier2SecureCandidates.length > 0) {
+      tier2SecureCandidates.sort(sortTier2)
+      tier2Candidates.push(...tier2SecureCandidates)
+      discarded.push(...tier2DeferredSecureRejections)
+    } else if (tier2CommunityCandidates.length > 0) {
+      tier2CommunityCandidates.sort(sortTier2)
+      tier2Candidates.push(...tier2CommunityCandidates)
+    }
 
     if (tier2Candidates.length === 0) {
+      storageFallbackReason = `Volume persistente "${effectiveStorage.volumeName}" (${effectiveStorage.volumeId}) em ${effectiveStorage.dataCenterId} indisponível no momento: nenhuma GPU elegível (≤ US$ ${effectiveMaxUsdPerHour.toFixed(2)}/h, VRAM ≥ ${minVramGb} GB) com disponibilidade em ${effectiveStorage.dataCenterId}.`
       priorityNotes.push(
-        `Nenhuma GPU elegível (≤ US$ ${effectiveMaxUsdPerHour.toFixed(2)}/h, ≥ ${minVramGb} GB VRAM) disponível no datacenter do storage (${effectiveStorage.dataCenterId}) — buscando imediatamente em outros datacenters.`,
+        `${storageFallbackReason} Buscando alternativa em outros datacenters (exigirá download dos modelos).`,
       )
     }
+  } else if (effectiveStorage && storageDcUpper && explicitDcSet && !explicitDcSet.has(storageDcUpper)) {
+    storageFallbackReason = `Datacenter ${effectiveStorage.dataCenterId} do volume "${effectiveStorage.volumeName}" (${effectiveStorage.volumeId}) foi excluído pelo filtro explícito de datacenters.`
   }
 
   // =========================================================================
@@ -2222,6 +2325,10 @@ export function planIntelligentRunpodGpuSelection(
     preferredStorageName,
     compatibleStorage,
     allVolumes,
+    storageFallbackReason:
+      selected?.mode === 'provision_with_storage' || (selected?.mode === 'reuse_active_pod' && Boolean(selected.networkVolumeId))
+        ? null
+        : storageFallbackReason,
     selected,
     candidates: allCandidates,
     discarded,
@@ -2366,9 +2473,9 @@ export function buildRunpodGpuSelectionLiveStateFromPlan(
         : 'ephemeral_other_dc'
 
   const storageSummary = sel?.networkVolumeName
-    ? `${sel.networkVolumeName} (${sel.networkVolumeSizeGb ?? '?'} GB · ${sel.dataCenterId ?? 'DC'})`
+    ? `Volume persistente ${sel.networkVolumeName} (${sel.networkVolumeId ?? 'id n/d'} · ${sel.networkVolumeSizeGb ?? '?'} GB · ${sel.dataCenterId ?? 'DC'})`
     : plan.compatibleStorage
-      ? `${plan.compatibleStorage.volumeName} (${plan.compatibleStorage.sizeGb ?? '?'} GB · ${plan.compatibleStorage.dataCenterId ?? 'DC'})${sel?.mode === 'provision_other_datacenter' ? ' — sem GPU elegível neste DC; usando disco temporário' : ''}`
+      ? `${plan.compatibleStorage.volumeName} (${plan.compatibleStorage.volumeId} · ${plan.compatibleStorage.sizeGb ?? '?'} GB · ${plan.compatibleStorage.dataCenterId ?? 'DC'})${sel?.mode === 'provision_other_datacenter' ? ` — ${plan.storageFallbackReason || 'sem GPU elegível neste DC; usando disco temporário'}` : ''}`
       : plan.useNetworkVolume
         ? `Storage preferencial "${plan.preferredStorageName}" não detectado na conta (usará disco temporário ${sel?.requiredDiskGb ?? 80} GB)`
         : `Disco temporário efêmero (${sel?.requiredDiskGb ?? 80} GB)`
@@ -2400,8 +2507,16 @@ export function buildRunpodGpuSelectionLiveStateFromPlan(
       : null,
     dataCenterId: sel?.dataCenterId ?? null,
     storageMode,
+    storageId: sel?.networkVolumeId ?? plan.compatibleStorage?.volumeId ?? null,
+    storageName: sel?.networkVolumeName ?? plan.compatibleStorage?.volumeName ?? null,
+    storageCapacityGb: sel?.networkVolumeSizeGb ?? plan.compatibleStorage?.sizeGb ?? null,
+    storageUsage: null,
     storageSummary,
+    storageFallbackReason: plan.storageFallbackReason ?? null,
+    presentModels: [],
+    missingModels: [],
     realHourlyPriceUsd: sel?.confirmedHourlyPriceUsd ?? null,
+    accruedCostUsd: null,
     priceConfirmed: Boolean(sel && sel.confirmedHourlyPriceUsd > 0),
     selectionPriorityTier: sel?.priorityTier ?? null,
     selectionReason: sel?.summaryReason ?? plan.priorityNotes[plan.priorityNotes.length - 1] ?? null,
@@ -2423,6 +2538,7 @@ export function buildRunpodGpuSelectionLiveStateFromPlan(
     activeEnvironments: [],
     activeGpuCount: 0,
     aggregateHourlyCostUsd: 0,
+    aggregateAccruedCostUsd: 0,
     ...overrides,
   }
 }
@@ -2431,6 +2547,7 @@ export interface RunpodMultiGpuPanelSummary {
   activeEnvironments: RunpodActiveGpuEnvironment[]
   activeGpuCount: number
   aggregateHourlyCostUsd: number
+  aggregateAccruedCostUsd: number
   focusedEnv: RunpodActiveGpuEnvironment | null
   totalRenderingScenes: number
   totalQueuedScenes: number
@@ -2458,19 +2575,30 @@ export function deriveRunpodMultiGpuPanelSummary(
 
   let activeGpuCount = liveState?.activeGpuCount ?? 0
   let aggregateHourlyCostUsd = liveState?.aggregateHourlyCostUsd ?? 0
+  let aggregateAccruedCostUsd = liveState?.aggregateAccruedCostUsd ?? 0
   if (activeEnvironments.length > 0) {
     let counted = 0
     let sumUsd = 0
+    let sumAccrued = 0
+    const billedPodKeys = new Set<string>()
     for (const env of activeEnvironments) {
       if (env.podId || env.gpuId) {
         counted += 1
-        if (typeof env.hourlyPriceUsd === 'number' && Number.isFinite(env.hourlyPriceUsd) && env.hourlyPriceUsd > 0) {
-          sumUsd += env.hourlyPriceUsd
+        const podKey = env.podId ? `pod:${env.podId}` : `run:${env.runId}`
+        if (!billedPodKeys.has(podKey)) {
+          billedPodKeys.add(podKey)
+          if (typeof env.hourlyPriceUsd === 'number' && Number.isFinite(env.hourlyPriceUsd) && env.hourlyPriceUsd > 0) {
+            sumUsd += env.hourlyPriceUsd
+          }
+          if (typeof env.accruedCostUsd === 'number' && Number.isFinite(env.accruedCostUsd) && env.accruedCostUsd > 0) {
+            sumAccrued += env.accruedCostUsd
+          }
         }
       }
     }
     activeGpuCount = counted
     aggregateHourlyCostUsd = Number(sumUsd.toFixed(4))
+    aggregateAccruedCostUsd = Number(sumAccrued.toFixed(4))
   }
 
   let totalRenderingScenes = 0
@@ -2515,6 +2643,7 @@ export function deriveRunpodMultiGpuPanelSummary(
     activeEnvironments,
     activeGpuCount,
     aggregateHourlyCostUsd,
+    aggregateAccruedCostUsd,
     focusedEnv,
     totalRenderingScenes,
     totalQueuedScenes,
