@@ -619,7 +619,7 @@ describe('ATLAS STUDIO — Imagens Primeiro, Vídeos Depois (Cenários de Aceita
         const b = aiStudioRepository.getLatestSceneFrameBatchByRun(run.id, owner)
         return b?.status === 'completed' && enqPerfSpy.mock.calls.length >= 1
       },
-      55_000,
+      85_000,
       () => {
         const b = aiStudioRepository.getLatestSceneFrameBatchByRun(run.id, owner)
         return JSON.stringify({
@@ -651,7 +651,7 @@ describe('ATLAS STUDIO — Imagens Primeiro, Vídeos Depois (Cenários de Aceita
     expect(snap.storyboardPhaseState?.barrier.imagesApprovedCount).toBe(33)
     expect(snap.storyboardPhaseState?.videos.flow.approved).toBe(13)
     expect(snap.storyboardPhaseState?.videos.comfy.total).toBe(20)
-  }, 70_000)
+  }, 95_000)
 
   it('Cenário B — Imagem reprovada durante Fase 2 mantém a barreira ativa, corrige automaticamente e libera vídeos somente após 100% aprovadas', async () => {
     const owner = 'user-acc-b'

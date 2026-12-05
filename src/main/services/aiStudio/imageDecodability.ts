@@ -11,6 +11,8 @@ export interface ImageDecodabilityLimits {
   maxDimension?: number
   maxPixels?: number
   decodeTimeoutMs?: number
+  /** Força decodificação adicional via FFmpeg mesmo em PNG já validado por CRC-32 + zlib + scanlines. */
+  forceFfmpegDecode?: boolean
 }
 
 export interface ImageDecodabilityResult {
@@ -34,6 +36,26 @@ const MAX_CACHE_ENTRIES = 2048
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 const ASCII_CHUNK_TYPE_RE = /^[A-Za-z]{4}$/
+
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256)
+  for (let i = 0; i < 256; i++) {
+    let c = i
+    for (let k = 0; k < 8; k++) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+    }
+    table[i] = c >>> 0
+  }
+  return table
+})()
+
+function crc32Range(buf: Buffer, start: number, end: number): number {
+  let c = 0xffffffff
+  for (let i = start; i < end; i++) {
+    c = CRC32_TABLE[(c ^ buf[i]!) & 0xff]! ^ (c >>> 8)
+  }
+  return (c ^ 0xffffffff) >>> 0
+}
 
 const PNG_COLOR_CHANNELS: Record<number, { channels: number; allowedBitDepths: readonly number[] }> = {
   0: { channels: 1, allowedBitDepths: [1, 2, 4, 8, 16] },
@@ -166,6 +188,11 @@ function inspectPngStructure(
     if (nextOffset > buf.length) {
       return fail(buf.length, `png_truncated_chunk_${chunkType}`, 'png', width, height)
     }
+    const expectedCrc = buf.readUInt32BE(offset + 8 + chunkLen)
+    const actualCrc = crc32Range(buf, offset + 4, offset + 8 + chunkLen)
+    if (actualCrc !== expectedCrc) {
+      return fail(buf.length, `png_crc_mismatch_${chunkType}`, 'png', width, height)
+    }
     if (chunkType === 'PLTE') {
       hasPlte = chunkLen > 0 && chunkLen % 3 === 0
     } else if (chunkType === 'IDAT') {
@@ -202,12 +229,19 @@ function inspectPngStructure(
     return fail(buf.length, 'png_exceeds_memory_limit', 'png', width, height)
   }
 
-  // Descompressão real com limite estrito de memória (proteção contra PNG decompression bomb).
+  // Descompressão real em C (zlib) com limite estrito de memória + verificação de todos os filtros de scanline (0..4).
   try {
     const rawPixels = zlib.inflateSync(Buffer.concat(idatChunks), { maxOutputLength: inflateCap })
     if (interlace === 0) {
       if (rawPixels.length !== expectedBytes) {
         return fail(buf.length, 'png_pixel_stream_length_mismatch', 'png', width, height)
+      }
+      const stride = 1 + rowBytes
+      for (let row = 0; row < height; row++) {
+        const filterByte = rawPixels[row * stride]!
+        if (filterByte > 4) {
+          return fail(buf.length, 'png_invalid_scanline_filter', 'png', width, height)
+        }
       }
     } else if (rawPixels.length === 0) {
       return fail(buf.length, 'png_empty_interlaced_stream', 'png', width, height)
@@ -531,15 +565,17 @@ function normalizeLimits(limits?: ImageDecodabilityLimits): Required<ImageDecoda
     maxDimension: limits?.maxDimension ?? MAX_IMAGE_DIMENSION,
     maxPixels: limits?.maxPixels ?? MAX_IMAGE_PIXELS,
     decodeTimeoutMs: limits?.decodeTimeoutMs ?? DEFAULT_DECODE_TIMEOUT_MS,
+    forceFfmpegDecode: limits?.forceFfmpegDecode ?? false,
   }
 }
 
 /**
  * Valida se um buffer representa uma imagem REAL e integralmente decodificável:
  * 1) Aplica limites seguros de tamanho de arquivo, dimensões máximas e contagem total de pixels (anti-bomb).
- * 2) Valida integridade estrutural (cabeçalho, chunks/segmentos, fim de arquivo e zlib limitado para PNG).
- * 3) Executa decodificação integral real de pixels via decodificador C nativo do FFmpeg (`-xerror -err_detect explode`),
- *    comprovando que o fluxo de pixels (incluindo entropia Huffman/DCT de JPEG e bitstream WebP) decodifica sem erros.
+ * 2) Para PNG: valida CRC-32 de cada chunk, descompressão integral via zlib C com teto de memória (Adler-32)
+ *    e validade de todos os filtros de scanline (ISO/IEC 15948).
+ * 3) Para JPEG, WebP, GIF e BMP (ou PNG com `forceFfmpegDecode`): executa decodificação integral real de pixels
+ *    via decodificador C nativo do FFmpeg (`-xerror -err_detect explode`), comprovando entropia Huffman/DCT e bitstream.
  */
 export function inspectImageBufferDecodability(
   buf: Buffer | null | undefined,
@@ -554,7 +590,11 @@ export function inspectImageBufferDecodability(
     return structural
   }
 
-  // Decodificação integral real de pixels via FFmpeg para todos os formatos (JPEG, WebP, PNG, GIF, BMP).
+  if (structural.format === 'png' && structural.pixelDecoded && !safeLimits.forceFfmpegDecode) {
+    return structural
+  }
+
+  // Decodificação integral real de pixels via FFmpeg para JPEG, WebP, GIF, BMP (e PNG quando forçado).
   const fullDecode = verifyFullPixelDecodeWithFfmpeg(
     { kind: 'buffer', buffer: buf },
     safeLimits.decodeTimeoutMs,
@@ -645,6 +685,8 @@ export function isImageFileDecodable(
   const structural = inspectStructureAndBounds(buf, safeLimits)
   let result: ImageDecodabilityResult
   if (!structural.decodable) {
+    result = structural
+  } else if (structural.format === 'png' && structural.pixelDecoded && !safeLimits.forceFfmpegDecode) {
     result = structural
   } else {
     const fullDecode = verifyFullPixelDecodeWithFfmpeg(

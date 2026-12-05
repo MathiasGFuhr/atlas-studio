@@ -17,6 +17,28 @@ import {
 const require = createRequire(import.meta.url)
 const ffmpegBin = require('ffmpeg-static') as string
 
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256)
+  for (let i = 0; i < 256; i++) {
+    let c = i
+    for (let k = 0; k < 8; k++) c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+    table[i] = c >>> 0
+  }
+  return table
+})()
+
+function makePngChunk(type: string, data: Buffer): Buffer {
+  const typeBuf = Buffer.from(type, 'ascii')
+  const lenBuf = Buffer.alloc(4)
+  lenBuf.writeUInt32BE(data.length, 0)
+  const body = Buffer.concat([typeBuf, data])
+  let c = 0xffffffff
+  for (let i = 0; i < body.length; i++) c = CRC32_TABLE[(c ^ body[i]!) & 0xff]! ^ (c >>> 8)
+  const crcBuf = Buffer.alloc(4)
+  crcBuf.writeUInt32BE((c ^ 0xffffffff) >>> 0, 0)
+  return Buffer.concat([lenBuf, body, crcBuf])
+}
+
 const VALID_1X1_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
   'base64',
@@ -83,14 +105,19 @@ describe('imageDecodability — decodificação integral real de pixels com limi
     }
   })
 
-  it('aprova PNG, JPEG e WebP reais com decodificação integral comprovada via decodificador real (FFmpeg)', () => {
+  it('aprova PNG, JPEG e WebP reais com decodificação integral comprovada via decodificador real (PNG zlib+CRC e FFmpeg)', () => {
     const pngRes = inspectImageBufferDecodability(VALID_1X1_PNG)
     expect(pngRes.decodable).toBe(true)
     expect(pngRes.pixelDecoded).toBe(true)
-    expect(pngRes.decoder).toBe('ffmpeg')
+    expect(pngRes.decoder).toBe('png_zlib')
     expect(pngRes.format).toBe('png')
     expect(pngRes.width).toBe(1)
     expect(pngRes.height).toBe(1)
+
+    const pngFfmpegRes = inspectImageBufferDecodability(VALID_1X1_PNG, { forceFfmpegDecode: true })
+    expect(pngFfmpegRes.decodable).toBe(true)
+    expect(pngFfmpegRes.pixelDecoded).toBe(true)
+    expect(pngFfmpegRes.decoder).toBe('ffmpeg')
 
     const realJpg = generateRealImage('jpg', 128, 72)
     const jpgRes = inspectImageBufferDecodability(realJpg)
@@ -186,23 +213,31 @@ describe('imageDecodability — decodificação integral real de pixels com limi
     const idatIdx = corruptedPng.indexOf(Buffer.from('IDAT', 'ascii'))
     corruptedPng[idatIdx + 6] ^= 0xff
     corruptedPng[idatIdx + 7] ^= 0xff
-    expect(inspectImageBufferDecodability(corruptedPng).reason).toBe('png_corrupt_idat_zlib')
+    expect(inspectImageBufferDecodability(corruptedPng).reason).toBe('png_crc_mismatch_IDAT')
 
+    // PNG com CRC válido mas payload IDAT zlib corrompido
+    const validSig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    const ihdr1x1Rgb = makePngChunk('IHDR', Buffer.from([0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0]))
+    const iendChunk = makePngChunk('IEND', Buffer.alloc(0))
+    const badZlibPng = Buffer.concat([validSig, ihdr1x1Rgb, makePngChunk('IDAT', Buffer.from([0x78, 0x9c, 0xde, 0xad, 0xbe, 0xef])), iendChunk])
+    expect(inspectImageBufferDecodability(badZlibPng).reason).toBe('png_corrupt_idat_zlib')
+
+    // PNG com CRC e zlib válidos mas byte de filtro de scanline inválido (9 > 4)
+    const badFilterPng = Buffer.concat([
+      validSig,
+      ihdr1x1Rgb,
+      makePngChunk('IDAT', zlib.deflateSync(Buffer.from([0x09, 0xff, 0x00, 0x00]))),
+      iendChunk,
+    ])
+    expect(inspectImageBufferDecodability(badFilterPng).reason).toBe('png_invalid_scanline_filter')
+
+    // PNG com dimensões 16x16 mas fluxo descompactado de apenas 1x1
+    const ihdr16x16Rgb = makePngChunk('IHDR', Buffer.from([0, 0, 0, 16, 0, 0, 0, 16, 8, 2, 0, 0, 0]))
     const wrongDimsPng = Buffer.concat([
-      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-      Buffer.from([0x00, 0x00, 0x00, 0x0d]),
-      Buffer.from('IHDR', 'ascii'),
-      Buffer.from([0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x10, 0x08, 0x02, 0x00, 0x00, 0x00]),
-      Buffer.alloc(4),
-      (() => {
-        const tinyZlib = zlib.deflateSync(Buffer.from([0x00, 0xff, 0x00, 0x00]))
-        const lenBuf = Buffer.alloc(4)
-        lenBuf.writeUInt32BE(tinyZlib.length, 0)
-        return Buffer.concat([lenBuf, Buffer.from('IDAT', 'ascii'), tinyZlib, Buffer.alloc(4)])
-      })(),
-      Buffer.from([0x00, 0x00, 0x00, 0x00]),
-      Buffer.from('IEND', 'ascii'),
-      Buffer.alloc(4),
+      validSig,
+      ihdr16x16Rgb,
+      makePngChunk('IDAT', zlib.deflateSync(Buffer.from([0x00, 0xff, 0x00, 0x00]))),
+      iendChunk,
     ])
     expect(inspectImageBufferDecodability(wrongDimsPng).reason).toBe('png_pixel_stream_length_mismatch')
 
