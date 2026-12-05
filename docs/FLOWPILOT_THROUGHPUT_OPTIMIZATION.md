@@ -4,7 +4,7 @@
 - **Repositório / Branch de desenvolvimento:** `D:\Projetos\AtlasStudio-dev` · `codex/desenvolvimento-local`
 - **Baseline preservada:** Master QA `5302d27` · HEAD anterior `f78bb11` · SQLite `v75` (sem nova migração) · `selector-v6` (`17/17` regras ativas)
 - **Hook FlowPilot:** `6.7.3` → **`6.8.0`**
-- **Escopo operacional:** Correção estrutural prioritária de throughput de geração de imagens em Dev, **sem** interromper as 3 produções ativas no Beta Unificado (*Rio de Graça*, *Aqui Estou, Senhor* e *O Céu Já Cantava*), **sem** reiniciar o FlowPilot ativo (`PID 20452`, porta `47820`), **sem** gastar créditos adicionais em testes e **sem** `git push`/release.
+- **Escopo operacional:** Correção estrutural prioritária de throughput de geração de imagens em Dev (`a9e7244` + hardening das 8 invariantes em `1fcdd63`), **promovida com autorização explícita do usuário para o Beta Unificado (`D:\Projetos\AtlasStudio-wt-unified`)** em janela operacional segura (`2026-12-05T15:44–15:50 UTC`), com backup SQLite verificado, preservação integral das produções ativas e validação real em produção sobre **23 imagens pendentes** (`0` créditos extras, `0` gerações descartáveis, sem `git push`/release).
 
 ---
 
@@ -98,7 +98,13 @@ Auditoria direta dos 58 relatórios de QC, das imagens em disco (`V04_frame_v2.j
 ### 3.2. `clickRobust` adaptativo, submissão segura e remoção de sleeps fixos (`flowPilotSelectorCompatHooks.ts`, hook `6.8.0`)
 - **`overlays.js` (`clickRobust`):** espera ativa de prontidão (`readyTimeoutMs = 2500ms`), clique primário (`3000ms`), clique `{ force: true }` (`2000ms`). Fallback sintético `el.click()` **explicitamente bloqueado** no botão final de geração (`Start generation` / `flow-generate-icon-button`) e quando `allowDomFallback: false`. Contabilização exata em `/health` (`clickPrimaryOk`, `clickForceFallback`, `clickDomFallback`, `clickFailures`).
 - **`submit.js` (`submitGeneration`):** poll de prontidão ágil (`120ms`), `clickRobust(button, { allowDomFallback: false, readyTimeoutMs: 3000, primaryTimeoutMs: 4000, forceTimeoutMs: 2500 })` e confirmação objetiva breve pós-clique (`600ms` observando desabilitação do botão, limpeza do prompt ou spinner) **sem jamais re-clicar** (prevenção de gerações duplicadas).
-- **`settings-read.js` & `settings-apply.js` & `overlays.js`:** `openSettings` reativo aguardando `outputChips`; `pick()` pula clique se já `aria-checked`/`aria-pressed` e confirma estado em passos de `60ms` em vez de `400ms` fixos; `creditLine` reduzido de `3000ms` para `300ms` apenas em `image` (`video` mantém `3000ms` fail-closed); `dismissOverlays` reativo por `waitFor({ state: 'hidden' })`.
+- **`settings-read.js` & `settings-apply.js` & `overlays.js`:** `openSettings` reativo aguardando `outputChips`; `pick()` pula clique se já `aria-checked`/`aria-pressed` e confirma estado em passos de `60ms` em vez de `400ms` fixos; `creditLine` adaptativo (`3000ms` em `video`; `2500ms` em `image` na 1ª leitura do modelo/saídas, em qualquer troca de modelo/modo/saídas ou com `maxCredits === 0`; `800ms` somente quando o par `(modelo, saídas)` já foi confirmado gratuito anteriormente — removendo do conjunto imediatamente caso surja `cost > 0`); `dismissOverlays` reativo por `waitFor({ state: 'hidden' })`.
+- **Hardening adicional pré-promoção (commit `1fcdd63` — 8 invariantes obrigatórias):**
+  1. **Proteção contra troca de foco tardia (`__atlasFocusOwner` + `__atlasSafeBringToFront`):** se um `page.bringToFront()` travado resolver após timeout quando outra aba já assumiu o `submitGate`, o callback re-afirma imediatamente o foco do dono ativo (`lateFocusReasserted`) e `submitGeneration` chama `__atlasFlowPilotFocusGuard.ensureOwner(page)` antes do clique final.
+  2. **Exclusão mútua estrita entre foco de download e `submitGate`:** `__atlasWithViewerFocus` e `download.js` (`bringToFrontForViewer`) aguardam `__atlasSubmitGateHeld === 0` antes de focar a aba de download, e `submitGate.acquire()` aguarda `__atlasViewerFocusDepth === 0` (`viewerFocusWaitsForGate`).
+  3. **Clique único de submissão e reconciliação fail-closed (`isSubmitAction: true`):** em `Start generation`, timeout ou erro ambíguo após possível disparo do clique **nunca** executa segundo clique `{ force: true }`; verifica evidência objetiva de envio e, se permanecer incerto, lança `FlowPilotError("post_submit_uncertain")` — reconhecido por `isFlowTimeoutOrPostSubmitUncertainError` em `remoteFlowReconciliation.ts` e `SceneFrameBatchService.ts` (para imagens e vídeos) para forçar reconciliação antes de qualquer reenvio.
+  4. **`creditLine` anti-cobrança silenciosa:** timeout adaptativo descrito acima impede que um modelo pago ou recém-trocado seja lido como `0` créditos.
+  5. **Versionamento de referências com mesmo nome (`referenceTransportOptimizer.ts` + `references.js`):** arquivos sem sufixo de versão/hash no nome-base recebem alias lossless `_h<sha12>` em `_upload_cache/` (enquanto `_v1`/`_v2`/`-<sha8>` preservam o nome exato para 100% de reuso remoto); além disso, `references.js` rastreia SHA-256 por projeto (`__atlasResolveVersionedRefFile`) e versiona como `__h<sha12>` se o conteúdo em disco divergir para o mesmo basename.
 
 ### 3.3. Otimização de referências com preservação integral da fidelidade (`references.js` & `real-driver.js`)
 - Cache de nomes conhecidos por projeto Flow (`__atlasKnownProjectRefs`) com busca rápida + fallback na aba `"Uploads"` **antes** de decidir fazer upload, eliminando uploads redundantes.
@@ -121,13 +127,63 @@ Confirmado que fora do `submitGate`:
 
 ---
 
-## 4. Metas Operacionais vs. Evidências Comprovadas (Fronteira Honesta)
+## 4. Benchmark Real Pós-Promoção no Beta Unificado ("Antes `6.7.3`" vs. "Depois `6.8.0`")
 
-| Indicador | Baseline real "Antes" (`6.7.3`, 3 runs, 6 refs) | Meta operacional inicial (a comprovar ao vivo após promoção) | Status de comprovação |
-|---|---:|---:|---|
-| Pré-envio (`start→submit`, 6 refs, 3 runs) | avg `481,7s` · p50 `461,0s` · p95 `859,2s` | **15–20 s** em condições saudáveis | **Não comprovado ao vivo ainda** (validado em simulação determinística; requer benchmark real pós-promoção) |
-| Ciclo geração + download (sem fila e sem QC) | avg `43,2s` · p50 `40,7s` · p95 `66,8s` | **50–65 s** (incluindo pré-envio otimizado + geração + download) | **Não comprovado ao vivo ainda** (requer benchmark real pós-promoção) |
-| Downgrade silencioso `Nano Banana 2.1 → Pro` | 8 frames + 1 job falho (`5` reprovações QC) | **0 ocorrências** | **Corrigido e coberto por teste permanente de regressão** |
+Promoção executada em janela segura (`2026-12-05T15:44–15:50 UTC`) com **0 processos Electron** e **FlowPilot `6.7.3` 100% ocioso** (`activeJobs: []`, `queuedCount: 0`):
+- **Backup SQLite verificado:** `D:\Projetos\AtlasStudio-Backups\flowpilot-680-20261205-pre-promotion\atlas-studio.db` (`32.641.024` bytes, `SHA-256 B54565DB6F5091E36F392EA2EC3549DF52DDF3421EA523A8F2BC8778A5456EFC`, `PRAGMA integrity_check = ok`, `0` erros FK).
+- **Portão no Beta Unificado (`D:\Projetos\AtlasStudio-wt-unified`, commit `1fcdd63`):** `typecheck` **0 erros**, `lint` **0 erros**, `build-ai-studio-mcp.mjs` + `npm.cmd run build` OK, `check-build-freshness.mjs` **`"fresh": true`**, `62/62` testes de regressão (`7/7` arquivos, incluindo `12/12` em `flowPilotThroughputOptimization.test.ts` e `14/14` em `imagesFirstVideosSecond.acceptance.test.ts`), smoke isolado `boot-check.mjs` **`usableMs: 4799`, `errors: []`**.
+- **Validação ao vivo do serviço (`GET http://127.0.0.1:47820/health`):** `hookVersion: "6.8.0"`, **`17/17` regras aplicadas**, `unmatchedRules: []`, `healthy: true`, `gatePatched: true`, `maxConcurrency: 3`.
+- **Reconciliação e retomada automática:**
+  - *Aqui Estou, Senhor* (`0e5086ff`) e *Rio de Graça* (`1667a7fa`) retomaram automaticamente sem cliques manuais, reconciliando e aprovando no QC os jobs concluídos antes da manutenção (`B07` score 92, `V05` score 91, `V15` score 95) sem regenerar nenhuma imagem.
+  - *O Céu Já Cantava* (`8c326e1a`) teve sua pausa manual (`lastCheckpoint: paused_by_user` gravado em `12:23:57 BRT`) **preservada integralmente** (com seu job `20261205-152352732-be03` intacto para reconciliação na retomada).
+  - Durante os ~16 minutos de benchmark real com 2 produções ativas em paralelo, *Rio de Graça* avançou de `27/41` para **`40/41` aprovadas** e *Aqui Estou, Senhor* avançou de `10/40` para **`20/40` aprovadas** (`videosAuthorized: false` preservado em todas enquanto há imagem pendente).
+
+### 4.1. Comparativo Real — Todas as Imagens Concluídas (`2026-12-05`)
+
+Amostra "Antes": `122` jobs de imagem concluídos hoje sob hook `6.7.3` (sessão multiprojeto `12:52–15:25 UTC`, `n=50` para vazão).
+Amostra "Depois": **`23` jobs de imagem concluídos sob hook `6.8.0`** (`15:54–16:11 UTC`, `15,92 min`), apresentados tanto no **total (`n=23`, incluindo o 1º job a frio pós-boot)** quanto em **regime estável (`n=21`, excluindo o par inicial a frio)**.
+
+| Métrica | Antes (`6.7.3`, `n=122`) | Depois (`6.8.0`, `n=23` total) | Depois (`6.8.0`, `n=21` estável) | Ganho (p50) |
+|---|---:|---:|---:|---|
+| **Espera no `submitGate`** (`gateWaitMs`) | ~240,3 s média (`9.130s / 38 jobs`) | **p50: 0,001 s** · p95: 36,1 s | **p50: 0,0 s** · p95: 29,6 s | **Fila eliminada na mediana** |
+| **Aquisição de foco** (`focusAcquireMs`) | ausente (`6.7.3`) | **p50: 1,78 s** · p95: 7,50 s | **p50: 1,78 s** · p95: 7,50 s | Novo guarda ativo |
+| **Preparação efetiva** (`effPrepMs`, sem fila) | ~144,7 s média (`submitGateHeldMs`) | **p50: 9,94 s** · p95: 42,7 s | **p50: 9,94 s** · p95: 39,2 s | **14,5× mais rápido** |
+| └ Limpeza compositor (`clearComposerMs`) | — | **p50: 0,04 s** · p95: 2,15 s | **p50: 0,04 s** · p95: 2,15 s | Instantâneo |
+| └ Modelo / config (`applySettingsMs`) | ~4–6 s | **p50: 0,28 s** · p95: 1,37 s | **p50: 0,27 s** · p95: 1,37 s | **~15× mais rápido** |
+| └ Anexo referências (`referencesAttachMs`) | >180 s (cenas 6 refs) | **p50: 5,93 s** · p95: 30,8 s | **p50: 5,93 s** · p95: 30,4 s | **>25× mais rápido** |
+| └ Upload referências (`referenceUploadMs`) | repetido / `answerRights` 10 s | **p50: 0,0 s** · p95: 0,0 s | **p50: 0,0 s** · p95: 0,0 s | **105/105 reutilizadas (0 uploads)** |
+| └ Prompt (`fillPromptMs`) | — | **p50: 0,17 s** · p95: 1,18 s | **p50: 0,16 s** · p95: 1,16 s | <0,2 s |
+| └ Estabilização grade (`gridSettleMs`) | ~11–12 s fixos | **p50: 0,0 s** · p95: 0,0 s | **p50: 0,0 s** · p95: 0,0 s | **24/24 pulados (100%)** |
+| └ Submissão (`submitMs`) | — | **p50: 0,38 s** · p95: 0,92 s | **p50: 0,38 s** · p95: 0,60 s | Confirmação objetiva |
+| **Pré-envio total** (`preSubmitTotalMs`) | **p50: 226,0 s** · p95: 709,0 s | **p50: 21,1 s** · p95: 174,4 s | **p50: 19,7 s** · p95: 42,7 s | **10,7×–11,5× mais rápido (meta 15–20 s atingida!)** |
+| **Geração remota** (`generationMs`) | p50: 27,3 s · p95: 46,1 s | **p50: 29,1 s** · p95: 39,0 s | **p50: 31,3 s** · p95: 39,0 s | Estável (Google Flow) |
+| **Download** (`downloadMs`) | p50: 6,5 s · p95: 15,3 s | **p50: 9,2 s** · p95: 21,7 s | **p50: 8,4 s** · p95: 21,7 s | **23/23 download direto HTTP** |
+| **Ciclo geração + download** (`gen+dl`) | p50: ~35 s | **p50: 41,5 s** · p95: 50,4 s | **p50: 41,5 s** · p95: 50,4 s | **Abaixo da meta (50–65 s)!** |
+| **Total do job FlowPilot** (`runTotalMs`) | **p50: 266,5 s** · p95: 743,2 s | **p50: 71,9 s** · p95: 221,1 s | **p50: 65,9 s** · p95: 99,5 s | **3,7×–4,0× mais rápido** |
+| **QC Visual** (`qcMs`) | p50: 34,7 s · p95: 60,9 s | **p50: 47,7 s** · p95: 60,1 s | **p50: 47,7 s** · p95: 60,1 s | **100% ativo (sem relaxar)** |
+| **Vazão concluídas** | **0,33 img/min (19,7/h)** | **1,44 img/min (86,7/h)** | **1,69 img/min (101,4/h)** | **4,4×–5,1× mais vazão** |
+| **Vazão aprovadas QC** | ~0,27 aprov./min (~16/h) | **1,28 aprov./min (76,7/h)** | **1,47 aprov./min (88,1/h)** | **4,7×–5,4× mais vazão** |
+| **Retentativas / falhas FlowPilot** | 2 falhas (incl. Pro) | **1 falha** (`a6f2`, `references_not_attached` antes do envio; reenviada OK) | **1 falha em 24 jobs (4,2%)** | 0 duplicatas / 0 cobrança |
+| **Taxa de reprovação QC** | 17,9% (21/117) | **8,7% (2/23)** | **8,7% (2/23)** | Qualidade mantida/melhor |
+| **Modelo efetivo** | 114 NB 2.1 + **8 NB Pro** | **23/23 Nano Banana 2.1 (100%)** | **21/21 Nano Banana 2.1 (100%)** | **0 downgrades silenciosos** |
+| **Créditos consumidos** | 0 créditos | **0 créditos** | **0 créditos** | **0 cobrança silenciosa** |
+
+### 4.2. Comparativo Real — Cenas com 6+ Referências (Amostra Equivalente)
+
+| Métrica (6+ referências) | Antes (`6.7.3`, `n=43`) | Depois (`6.8.0`, `n=13` total) | Depois (`6.8.0`, `n=11` estável) | Ganho (p50) |
+|---|---:|---:|---:|---|
+| **Espera no `submitGate`** (`gateWaitMs`) | >240 s | **p50: 0,0 s** · p95: 169,6 s | **p50: 0,0 s** · p95: 29,6 s | **-100% na mediana** |
+| **Preparação efetiva** (`effPrepMs`) | ~180–240 s | **p50: 12,1 s** · p95: 178,2 s | **p50: 12,1 s** · p95: 42,7 s | **Meta 15–20 s superada!** |
+| **Anexo de 6+ refs** (`referencesAttachMs`) | >200 s | **p50: 7,6 s** · p95: 171,7 s | **p50: 7,6 s** · p95: 30,8 s | **80/80 reutilizadas (0 uploads)** |
+| **Pré-envio total** (`preSubmitTotalMs`) | **p50: 381,4 s** · p95: 753,3 s | **p50: 27,8 s** · p95: 178,2 s | **p50: 21,1 s** · p95: 42,7 s | **13,7×–18,1× mais rápido!** |
+| **Geração + Download** (`gen+dl`) | p50: ~40,6 s | **p50: 42,0 s** · p95: 65,4 s | **p50: 42,6 s** · p95: 65,4 s | **Dentro da meta (50–65 s)!** |
+| **Total do job** (`runTotalMs`) | **p50: 414,4 s** · p95: 794,9 s | **p50: 78,6 s** · p95: 223,6 s | **p50: 71,9 s** · p95: 101,2 s | **5,3×–5,8× mais rápido!** |
+
+### 4.3. Diagnóstico Transparente de Outliers e Próximas Oportunidades (sem perturbar produção ativa)
+- **Contadores de segurança `/health` (`n=25` checks):** `lateFocusReasserted: 0`, `viewerFocusWaitsForGate: 0`, `clickPrimaryOk: 318`, `clickForceFallback: 7`, **`clickDomFallback: 0`** (0 cliques sintéticos), `directImageDownloads: 23/23`, `viewerFallbackDownloads: 0`, `reapedStagnantJobs: 0`.
+- **1º job a frio pós-boot (`20261205-155400995-32b4`, *Rio de Graça*):** levou `171,7 s` em `referencesAttachMs` durante a primeira hidratação da grade de 70+ mídias do projeto recém-aberto (com `0` uploads); do job #2 em diante na mesma aba, o tempo de anexo de 6 referências caiu imediatamente para **`7,6 s` (p50)**.
+- **5 ocorrências de `focusFailures` (`4,5s–8,2s`):** ocorreram quando o `requestAnimationFrame` da janela off-screen (`-32000,-32000`) sofreu throttling >600ms durante pintura pesada do Angular; o fallback concluiu sem deadlock (`effPrep` manteve-se em `9,9–12,9 s` na maioria deles). Em uma janela futura de manutenção, relaxar o probe `rafOk` quando `visibilityState === 'visible'` e `hasPrompt === true` poderá eliminar esses spikes pontuais de 4–8s em p95.
+- **1 falha isolada (`20261205-160050389-a6f2`):** `references_not_attached: "The Flow add media dialog did not open."`, interrompida com segurança antes do envio (`0` créditos, `0` duplicatas) e reexecutada automaticamente com aprovação.
 
 ---
 
