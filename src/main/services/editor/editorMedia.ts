@@ -141,11 +141,11 @@ export async function importEditorMedia(input: {
 }
 
 export function removeEditorAssetFiles(asset: Pick<EditorAsset, 'projectId' | 'id'>) {
-  fs.rmSync(assetDir(asset), { recursive: true, force: true })
+  fs.rmSync(assetDir(asset), { recursive: true, force: true, maxRetries: 5, retryDelay: 150 })
 }
 
 export function removeEditorProjectFiles(projectId: string) {
-  fs.rmSync(path.join(editorRoot(), projectId), { recursive: true, force: true })
+  fs.rmSync(path.join(editorRoot(), projectId), { recursive: true, force: true, maxRetries: 5, retryDelay: 150 })
 }
 
 // --- processamento em segundo plano (um asset por vez para não travar a máquina) ---

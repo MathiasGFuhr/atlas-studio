@@ -301,7 +301,9 @@ export function deleteProject(id: string): boolean {
   return deleteProjectWith(liveStore, id, {
     removeCacheDir(jobId) {
       const cacheDir = shortsJobCacheDir(jobId)
-      if (fs.existsSync(cacheDir)) fs.rmSync(cacheDir, { recursive: true, force: true })
+      if (fs.existsSync(cacheDir)) {
+        fs.rmSync(cacheDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 })
+      }
     },
   })
 }

@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process'
+import { createRequire } from 'node:module'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -7,14 +9,46 @@ import {
   clearImageDecodabilityCache,
   inspectImageBufferDecodability,
   isImageFileDecodable,
+  MAX_IMAGE_DIMENSION,
+  MAX_IMAGE_FILE_BYTES,
+  MAX_IMAGE_PIXELS,
 } from './imageDecodability'
+
+const require = createRequire(import.meta.url)
+const ffmpegBin = require('ffmpeg-static') as string
 
 const VALID_1X1_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
   'base64',
 )
 
-function buildMinimalValidJpeg(width = 16, height = 9): Buffer {
+function generateRealImage(ext: 'jpg' | 'webp', width = 64, height = 36): Buffer {
+  const codec = ext === 'jpg' ? 'mjpeg' : 'libwebp'
+  const fmt = ext === 'jpg' ? 'image2pipe' : 'webp'
+  return execFileSync(
+    ffmpegBin,
+    [
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      `testsrc=size=${width}x${height}:duration=0.04`,
+      '-frames:v',
+      '1',
+      '-f',
+      fmt,
+      '-vcodec',
+      codec,
+      'pipe:1',
+    ],
+    { windowsHide: true, timeout: 10_000 },
+  )
+}
+
+function buildHeaderOnlyFakeJpeg(width = 64, height = 36): Buffer {
+  // Tem SOI + APP0 + SOF0 + SOS + EOI válidos, mas payload de scan falso (passaria em checagem só de marcadores!).
   const soi = Buffer.from([0xff, 0xd8])
   const app0 = Buffer.from([
     0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
@@ -39,25 +73,7 @@ function buildMinimalValidJpeg(width = 16, height = 9): Buffer {
   return Buffer.concat([soi, app0, sof0, sos, eoi])
 }
 
-function buildMinimalValidWebpVp8x(width = 640, height = 360): Buffer {
-  const buf = Buffer.alloc(30)
-  buf.write('RIFF', 0, 'ascii')
-  buf.writeUInt32LE(22, 4)
-  buf.write('WEBP', 8, 'ascii')
-  buf.write('VP8X', 12, 'ascii')
-  buf.writeUInt32LE(10, 16)
-  const wMinus1 = width - 1
-  const hMinus1 = height - 1
-  buf[24] = wMinus1 & 0xff
-  buf[25] = (wMinus1 >> 8) & 0xff
-  buf[26] = (wMinus1 >> 16) & 0xff
-  buf[27] = hMinus1 & 0xff
-  buf[28] = (hMinus1 >> 8) & 0xff
-  buf[29] = (hMinus1 >> 16) & 0xff
-  return buf
-}
-
-describe('imageDecodability — validação real de decodificação de imagens para a Barreira', () => {
+describe('imageDecodability — decodificação integral real de pixels com limites seguros de memória e dimensões', () => {
   const tempDirs: string[] = []
 
   afterEach(() => {
@@ -67,50 +83,111 @@ describe('imageDecodability — validação real de decodificação de imagens p
     }
   })
 
-  it('aprova PNG, JPEG e WebP estruturalmente válidos e decodificáveis', () => {
+  it('aprova PNG, JPEG e WebP reais com decodificação integral comprovada via decodificador real (FFmpeg)', () => {
     const pngRes = inspectImageBufferDecodability(VALID_1X1_PNG)
     expect(pngRes.decodable).toBe(true)
+    expect(pngRes.pixelDecoded).toBe(true)
+    expect(pngRes.decoder).toBe('ffmpeg')
     expect(pngRes.format).toBe('png')
     expect(pngRes.width).toBe(1)
     expect(pngRes.height).toBe(1)
 
-    const jpgRes = inspectImageBufferDecodability(buildMinimalValidJpeg(1600, 896))
+    const realJpg = generateRealImage('jpg', 128, 72)
+    const jpgRes = inspectImageBufferDecodability(realJpg)
     expect(jpgRes.decodable).toBe(true)
+    expect(jpgRes.pixelDecoded).toBe(true)
+    expect(jpgRes.decoder).toBe('ffmpeg')
     expect(jpgRes.format).toBe('jpeg')
-    expect(jpgRes.width).toBe(1600)
-    expect(jpgRes.height).toBe(896)
+    expect(jpgRes.width).toBe(128)
+    expect(jpgRes.height).toBe(72)
 
-    const webpRes = inspectImageBufferDecodability(buildMinimalValidWebpVp8x(1280, 720))
+    const realWebp = generateRealImage('webp', 128, 72)
+    const webpRes = inspectImageBufferDecodability(realWebp)
     expect(webpRes.decodable).toBe(true)
+    expect(webpRes.pixelDecoded).toBe(true)
+    expect(webpRes.decoder).toBe('ffmpeg')
     expect(webpRes.format).toBe('webp')
-    expect(webpRes.width).toBe(1280)
-    expect(webpRes.height).toBe(720)
+    expect(webpRes.width).toBe(128)
+    expect(webpRes.height).toBe(72)
   })
 
-  it('rejeita buffers vazios, zeros (> 0 bytes), HTML disfarçado de PNG e arquivos truncados/corrompidos', () => {
+  it('rejeita JPEG com marcadores SOI/SOF/SOS/EOI íntegros mas fluxo Huffman/DCT corrompido (prova decodificação real de pixels)', () => {
+    // 1) JPEG sintético só de marcadores sem tabelas DHT/DQT válidas
+    const fakeHeaderOnly = buildHeaderOnlyFakeJpeg(64, 36)
+    const fakeRes = inspectImageBufferDecodability(fakeHeaderOnly)
+    expect(fakeRes.decodable).toBe(false)
+    expect(fakeRes.pixelDecoded).toBe(false)
+    expect(fakeRes.reason).toBe('ffmpeg_pixel_decode_failed')
+
+    // 2) JPEG real válido cujos bytes de entropia entre SOS e EOI foram corrompidos
+    const realJpg = generateRealImage('jpg', 128, 72)
+    const corruptScan = Buffer.from(realJpg)
+    const sosIdx = corruptScan.indexOf(Buffer.from([0xff, 0xda]))
+    const eoiIdx = corruptScan.lastIndexOf(Buffer.from([0xff, 0xd9]))
+    expect(sosIdx).toBeGreaterThan(0)
+    expect(eoiIdx).toBeGreaterThan(sosIdx + 24)
+    for (let i = sosIdx + 16; i < Math.min(eoiIdx - 4, sosIdx + 120); i++) {
+      corruptScan[i] = 0xff
+    }
+    const corruptRes = inspectImageBufferDecodability(corruptScan)
+    expect(corruptRes.decodable).toBe(false)
+    expect(corruptRes.pixelDecoded).toBe(false)
+    expect(corruptRes.reason).toBe('ffmpeg_pixel_decode_failed')
+  })
+
+  it('rejeita decompression bombs, dimensões acima do limite seguro e arquivos acima do teto de bytes antes de decodificar', () => {
+    expect(MAX_IMAGE_FILE_BYTES).toBe(64 * 1024 * 1024)
+    expect(MAX_IMAGE_DIMENSION).toBe(16_384)
+    expect(MAX_IMAGE_PIXELS).toBe(64_000_000)
+
+    // Cabeçalho PNG declarando 20000x20000 (> MAX_IMAGE_DIMENSION e > MAX_IMAGE_PIXELS)
+    const bombPng = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      Buffer.from([0x00, 0x00, 0x00, 0x0d]),
+      Buffer.from('IHDR', 'ascii'),
+      Buffer.from([0x00, 0x00, 0x4e, 0x20, 0x00, 0x00, 0x4e, 0x20, 0x08, 0x06, 0x00, 0x00, 0x00]),
+      Buffer.alloc(4),
+      Buffer.from([0x00, 0x00, 0x00, 0x00]),
+      Buffer.from('IEND', 'ascii'),
+      Buffer.alloc(4),
+    ])
+    expect(inspectImageBufferDecodability(bombPng).reason).toBe('image_exceeds_max_dimension')
+
+    // Cabeçalho PNG declarando 10000x10000 = 100 MP (> 64 MP safe pixel limit, embora < 16384 por eixo)
+    const megaBombPng = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      Buffer.from([0x00, 0x00, 0x00, 0x0d]),
+      Buffer.from('IHDR', 'ascii'),
+      Buffer.from([0x00, 0x00, 0x27, 0x10, 0x00, 0x00, 0x27, 0x10, 0x08, 0x06, 0x00, 0x00, 0x00]),
+      Buffer.alloc(4),
+      Buffer.from([0x00, 0x00, 0x00, 0x00]),
+      Buffer.from('IEND', 'ascii'),
+      Buffer.alloc(4),
+    ])
+    expect(inspectImageBufferDecodability(megaBombPng).reason).toBe('image_exceeds_safe_pixel_limit')
+
+    // Limite de tamanho de arquivo em bytes respeitado antes de decodificar
+    const overSizeRes = inspectImageBufferDecodability(VALID_1X1_PNG, { maxFileBytes: 16 })
+    expect(overSizeRes.decodable).toBe(false)
+    expect(overSizeRes.reason).toBe('file_exceeds_max_size')
+  })
+
+  it('rejeita buffers vazios, zeros (> 0 bytes), HTML disfarçado de PNG, truncamentos e IDAT corrompido', () => {
     expect(inspectImageBufferDecodability(Buffer.alloc(0)).decodable).toBe(false)
     expect(inspectImageBufferDecodability(Buffer.alloc(4096)).decodable).toBe(false)
     expect(
       inspectImageBufferDecodability(Buffer.from('<html><body>502 Bad Gateway</body></html>', 'utf8')).decodable,
     ).toBe(false)
 
-    // PNG truncado antes do IEND
     const truncatedPng = VALID_1X1_PNG.subarray(0, VALID_1X1_PNG.length - 10)
-    const truncRes = inspectImageBufferDecodability(truncatedPng)
-    expect(truncRes.decodable).toBe(false)
-    expect(truncRes.reason).toMatch(/png_truncated|png_missing_iend/)
+    expect(inspectImageBufferDecodability(truncatedPng).reason).toMatch(/png_truncated|png_missing_iend/)
 
-    // PNG com payload IDAT corrompido (zlib inválido)
     const corruptedPng = Buffer.from(VALID_1X1_PNG)
     const idatIdx = corruptedPng.indexOf(Buffer.from('IDAT', 'ascii'))
-    expect(idatIdx).toBeGreaterThan(0)
     corruptedPng[idatIdx + 6] ^= 0xff
     corruptedPng[idatIdx + 7] ^= 0xff
-    const corruptRes = inspectImageBufferDecodability(corruptedPng)
-    expect(corruptRes.decodable).toBe(false)
-    expect(corruptRes.reason).toBe('png_corrupt_idat_zlib')
+    expect(inspectImageBufferDecodability(corruptedPng).reason).toBe('png_corrupt_idat_zlib')
 
-    // PNG com dimensões que não batem com o fluxo descompactado
     const wrongDimsPng = Buffer.concat([
       Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
       Buffer.from([0x00, 0x00, 0x00, 0x0d]),
@@ -129,28 +206,22 @@ describe('imageDecodability — validação real de decodificação de imagens p
     ])
     expect(inspectImageBufferDecodability(wrongDimsPng).reason).toBe('png_pixel_stream_length_mismatch')
 
-    // JPEG truncado sem EOI
-    const validJpg = buildMinimalValidJpeg(640, 360)
-    const truncatedJpg = validJpg.subarray(0, validJpg.length - 2)
-    expect(inspectImageBufferDecodability(truncatedJpg).decodable).toBe(false)
-    expect(inspectImageBufferDecodability(truncatedJpg).reason).toBe('jpeg_missing_eoi')
-
-    // WebP com RIFF truncado
-    const validWebp = buildMinimalValidWebpVp8x(640, 360)
-    const truncatedWebp = validWebp.subarray(0, validWebp.length - 4)
-    expect(inspectImageBufferDecodability(truncatedWebp).decodable).toBe(false)
-    expect(inspectImageBufferDecodability(truncatedWebp).reason).toBe('webp_truncated_riff')
+    const realJpg = generateRealImage('jpg', 64, 36)
+    expect(inspectImageBufferDecodability(realJpg.subarray(0, realJpg.length - 2)).reason).toBe('jpeg_missing_eoi')
   })
 
-  it('revalida automaticamente em disco quando um arquivo válido é corrompido ou sobrescrito', () => {
+  it('revalida automaticamente em disco quando um arquivo válido é corrompido ou excede o limite de tamanho', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-img-decode-'))
     tempDirs.push(dir)
-    const filePath = path.join(dir, 'frame.png')
+    const filePath = path.join(dir, 'frame.jpg')
 
-    fs.writeFileSync(filePath, VALID_1X1_PNG)
-    expect(isImageFileDecodable(filePath).decodable).toBe(true)
+    fs.writeFileSync(filePath, generateRealImage('jpg', 64, 36))
+    const okRes = isImageFileDecodable(filePath)
+    expect(okRes.decodable).toBe(true)
+    expect(okRes.pixelDecoded).toBe(true)
+    expect(okRes.decoder).toBe('ffmpeg')
 
-    // Sobrescreve com bytes de lixo (> 0 bytes, tamanho diferente) — cache deve invalidar e rejeitar!
+    // Sobrescreve com bytes de lixo (> 0 bytes) — cache deve invalidar e rejeitar!
     fs.writeFileSync(filePath, Buffer.alloc(1024, 0x41))
     const corrupted = isImageFileDecodable(filePath)
     expect(corrupted.decodable).toBe(false)

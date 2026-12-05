@@ -14,6 +14,13 @@ export interface AtlasInstanceIsolationProfile {
   allowLiveFlowPilotAutoStart: boolean
   allowLiveFlowPilotMutation: boolean
   allowDefaultBridgePortBind: boolean
+  /**
+   * Indica se esta instância pode restaurar e retomar automaticamente filas persistidas no boot
+   * (incluindo filas pagas RunPod/ComfyUI e lotes Flow). Perfis de teste, smoke, validation-runs
+   * ou instâncias com `ATLAS_DISABLE_BOOT_QUEUE_RESTORE=1` / `ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS=1`
+   * nunca retomam filas clonadas no boot automaticamente.
+   */
+  allowBootQueueAutoRestore: boolean
   reason: string
 }
 
@@ -23,6 +30,7 @@ function isTempPathLike(rawPath: string | undefined): boolean {
   return (
     norm.includes('/temp/') ||
     norm.includes('/tmp/') ||
+    norm.includes('/validation-runs/') ||
     norm.includes('atlas-smoke-') ||
     norm.includes('atlas-test-') ||
     norm.includes('atlas-isolated-') ||
@@ -41,10 +49,30 @@ export function resolveAtlasInstanceIsolation(
     env.NODE_ENV === 'test'
 
   const tempWorkspace =
-    isTempPathLike(env.ATLAS_WORKSPACE_ROOT) || isTempPathLike(opts.userDataPath ?? undefined)
+    isTempPathLike(env.ATLAS_WORKSPACE_ROOT) ||
+    isTempPathLike(env.ATLAS_USER_DATA_DIR) ||
+    isTempPathLike(opts.userDataPath ?? undefined)
 
   const allowLiveOverride =
     env.ATLAS_ALLOW_LIVE_FLOWPILOT === '1' || env.ATLAS_ALLOW_LIVE_FLOWPILOT === 'true'
+
+  const forbidPaidTools =
+    env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === '1' ||
+    env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === 'true'
+
+  const explicitDisableBootRestore =
+    env.ATLAS_DISABLE_BOOT_QUEUE_RESTORE === '1' ||
+    env.ATLAS_DISABLE_BOOT_QUEUE_RESTORE === 'true'
+
+  const explicitAllowBootRestore =
+    env.ATLAS_ALLOW_BOOT_QUEUE_RESTORE === '1' ||
+    env.ATLAS_ALLOW_BOOT_QUEUE_RESTORE === 'true'
+
+  const allowBootQueueAutoRestore =
+    !explicitIsolated &&
+    !forbidPaidTools &&
+    !explicitDisableBootRestore &&
+    (!tempWorkspace || explicitAllowBootRestore)
 
   const instanceTag =
     env.ATLAS_INSTANCE_ID?.trim() ||
@@ -61,9 +89,10 @@ export function resolveAtlasInstanceIsolation(
       allowLiveFlowPilotAutoStart: false,
       allowLiveFlowPilotMutation: false,
       allowDefaultBridgePortBind: false,
+      allowBootQueueAutoRestore: false,
       reason: explicitIsolated
-        ? 'Instância isolada de teste (VITEST/NODE_ENV=test/ATLAS_ISOLATED_TEST_INSTANCE): bloqueado acesso automático a FlowPilot 47820 e FlowBridge 47821 de produção.'
-        : 'Workspace temporário detectado sem ATLAS_ALLOW_LIVE_FLOWPILOT=1: instância isolada do FlowPilot/FlowBridge de produção.',
+        ? 'Instância isolada de teste (VITEST/NODE_ENV=test/ATLAS_ISOLATED_TEST_INSTANCE): bloqueado acesso automático a FlowPilot 47820, FlowBridge 47821 e retomada automática de filas no boot.'
+        : 'Workspace temporário/validação detectado sem ATLAS_ALLOW_LIVE_FLOWPILOT=1: instância isolada do FlowPilot/FlowBridge e sem retomada automática de filas no boot.',
     }
   }
 
@@ -81,7 +110,10 @@ export function resolveAtlasInstanceIsolation(
       allowLiveFlowPilotAutoStart: true,
       allowLiveFlowPilotMutation: true,
       allowDefaultBridgePortBind: true,
-      reason: 'Instância principal Atlas Beta/Piloto autorizada para FlowPilot e FlowBridge.',
+      allowBootQueueAutoRestore,
+      reason: allowBootQueueAutoRestore
+        ? 'Instância principal Atlas Beta/Piloto autorizada para FlowPilot, FlowBridge e recuperação controlada de filas.'
+        : 'Instância Atlas Beta/Piloto com retomada automática de filas no boot inibida por flag de proteção.',
     }
   }
 
@@ -97,7 +129,10 @@ export function resolveAtlasInstanceIsolation(
     allowLiveFlowPilotAutoStart: devAllowAutoStart,
     allowLiveFlowPilotMutation: true,
     allowDefaultBridgePortBind: devAllowBridge,
-    reason: 'Instância DEV local (respeita porta ocupada sem derrubar serviço de produção existente).',
+    allowBootQueueAutoRestore,
+    reason: allowBootQueueAutoRestore
+      ? 'Instância DEV local (respeita porta ocupada sem derrubar serviço de produção existente).'
+      : 'Instância DEV/validação isolada: retomada automática de filas persistidas no boot bloqueada para evitar duplicação de gerações/GPUs.',
   }
 }
 

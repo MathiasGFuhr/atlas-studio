@@ -1,10 +1,22 @@
+import { execFileSync } from 'node:child_process'
+import { createRequire } from 'node:module'
 import fs from 'node:fs'
+import path from 'node:path'
 import zlib from 'node:zlib'
 
 export type DecodedImageFormat = 'png' | 'jpeg' | 'webp' | 'gif' | 'bmp'
 
+export interface ImageDecodabilityLimits {
+  maxFileBytes?: number
+  maxDimension?: number
+  maxPixels?: number
+  decodeTimeoutMs?: number
+}
+
 export interface ImageDecodabilityResult {
   decodable: boolean
+  pixelDecoded: boolean
+  decoder: 'ffmpeg' | 'png_zlib' | 'none'
   format: DecodedImageFormat | null
   width: number | null
   height: number | null
@@ -12,7 +24,12 @@ export interface ImageDecodabilityResult {
   reason: string | null
 }
 
-const MAX_DIMENSION = 65_536
+/** Limites seguros contra decompression bombs e alocação excessiva de memória. */
+export const MAX_IMAGE_FILE_BYTES = 64 * 1024 * 1024 // 64 MiB
+export const MAX_IMAGE_DIMENSION = 16_384 // 16K máx. por eixo
+export const MAX_IMAGE_PIXELS = 64_000_000 // 64 MP máx. (~256 MiB RGBA descomprimido)
+export const MAX_PNG_INFLATED_BYTES = 256 * 1024 * 1024 // 256 MiB teto rígido para zlib.inflateSync
+const DEFAULT_DECODE_TIMEOUT_MS = 8_000
 const MAX_CACHE_ENTRIES = 2048
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
@@ -26,18 +43,87 @@ const PNG_COLOR_CHANNELS: Record<number, { channels: number; allowedBitDepths: r
   6: { channels: 4, allowedBitDepths: [8, 16] },
 }
 
-function fail(fileSize: number, reason: string, format: DecodedImageFormat | null = null): ImageDecodabilityResult {
+const require = createRequire(import.meta.url)
+let cachedFfmpegBinary: string | null | undefined
+
+function resolveFfmpegBinary(): string | null {
+  if (cachedFfmpegBinary !== undefined) return cachedFfmpegBinary
+  const candidates: string[] = []
+  const resPath = (process as { resourcesPath?: string }).resourcesPath
+  if (resPath) {
+    candidates.push(path.join(resPath, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'))
+  }
+  try {
+    const fromPkg = require('ffmpeg-static') as string | null
+    if (fromPkg) candidates.push(fromPkg)
+  } catch {
+    /* ignore */
+  }
+  try {
+    const cwdRequire = createRequire(path.join(process.cwd(), 'package.json'))
+    const fromCwd = cwdRequire('ffmpeg-static') as string | null
+    if (fromCwd) candidates.push(fromCwd)
+  } catch {
+    /* ignore */
+  }
+  for (const cand of candidates) {
+    try {
+      if (cand && fs.existsSync(cand)) {
+        cachedFfmpegBinary = cand
+        return cand
+      }
+    } catch {
+      /* continue */
+    }
+  }
+  cachedFfmpegBinary = null
+  return null
+}
+
+function fail(
+  fileSize: number,
+  reason: string,
+  format: DecodedImageFormat | null = null,
+  width: number | null = null,
+  height: number | null = null,
+): ImageDecodabilityResult {
   return {
     decodable: false,
+    pixelDecoded: false,
+    decoder: 'none',
     format,
-    width: null,
-    height: null,
+    width,
+    height,
     fileSize,
     reason,
   }
 }
 
-function inspectPng(buf: Buffer): ImageDecodabilityResult {
+function checkDimensionBounds(
+  width: number,
+  height: number,
+  fileSize: number,
+  format: DecodedImageFormat,
+  maxDimension: number,
+  maxPixels: number,
+): ImageDecodabilityResult | null {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width < 1 || height < 1) {
+    return fail(fileSize, `${format}_invalid_dimensions`, format)
+  }
+  if (width > maxDimension || height > maxDimension) {
+    return fail(fileSize, 'image_exceeds_max_dimension', format, width, height)
+  }
+  if (width * height > maxPixels) {
+    return fail(fileSize, 'image_exceeds_safe_pixel_limit', format, width, height)
+  }
+  return null
+}
+
+function inspectPngStructure(
+  buf: Buffer,
+  maxDimension: number,
+  maxPixels: number,
+): ImageDecodabilityResult {
   if (buf.length < 33) {
     return fail(buf.length, 'png_truncated_header', 'png')
   }
@@ -54,15 +140,15 @@ function inspectPng(buf: Buffer): ImageDecodabilityResult {
   const filter = buf[27]!
   const interlace = buf[28]!
 
-  if (width < 1 || width > MAX_DIMENSION || height < 1 || height > MAX_DIMENSION) {
-    return fail(buf.length, 'png_invalid_dimensions', 'png')
-  }
+  const dimErr = checkDimensionBounds(width, height, buf.length, 'png', maxDimension, maxPixels)
+  if (dimErr) return dimErr
+
   const colorSpec = PNG_COLOR_CHANNELS[colorType]
   if (!colorSpec || !colorSpec.allowedBitDepths.includes(bitDepth)) {
-    return fail(buf.length, 'png_invalid_color_spec', 'png')
+    return fail(buf.length, 'png_invalid_color_spec', 'png', width, height)
   }
   if (compression !== 0 || filter !== 0 || (interlace !== 0 && interlace !== 1)) {
-    return fail(buf.length, 'png_invalid_encoding_flags', 'png')
+    return fail(buf.length, 'png_invalid_encoding_flags', 'png', width, height)
   }
 
   let offset = 8
@@ -74,11 +160,11 @@ function inspectPng(buf: Buffer): ImageDecodabilityResult {
     const chunkLen = buf.readUInt32BE(offset)
     const chunkType = buf.toString('ascii', offset + 4, offset + 8)
     if (!ASCII_CHUNK_TYPE_RE.test(chunkType)) {
-      return fail(buf.length, 'png_invalid_chunk_type', 'png')
+      return fail(buf.length, 'png_invalid_chunk_type', 'png', width, height)
     }
     const nextOffset = offset + 12 + chunkLen
     if (nextOffset > buf.length) {
-      return fail(buf.length, `png_truncated_chunk_${chunkType}`, 'png')
+      return fail(buf.length, `png_truncated_chunk_${chunkType}`, 'png', width, height)
     }
     if (chunkType === 'PLTE') {
       hasPlte = chunkLen > 0 && chunkLen % 3 === 0
@@ -88,7 +174,7 @@ function inspectPng(buf: Buffer): ImageDecodabilityResult {
       }
     } else if (chunkType === 'IEND') {
       if (chunkLen !== 0) {
-        return fail(buf.length, 'png_invalid_iend', 'png')
+        return fail(buf.length, 'png_invalid_iend', 'png', width, height)
       }
       hasIend = true
       break
@@ -97,33 +183,43 @@ function inspectPng(buf: Buffer): ImageDecodabilityResult {
   }
 
   if (!hasIend) {
-    return fail(buf.length, 'png_missing_iend', 'png')
+    return fail(buf.length, 'png_missing_iend', 'png', width, height)
   }
   if (colorType === 3 && !hasPlte) {
-    return fail(buf.length, 'png_missing_palette', 'png')
+    return fail(buf.length, 'png_missing_palette', 'png', width, height)
   }
   if (idatChunks.length === 0) {
-    return fail(buf.length, 'png_missing_idat', 'png')
+    return fail(buf.length, 'png_missing_idat', 'png', width, height)
   }
 
-  // Decodificação real do fluxo zlib (valida integridade Adler-32 e tamanho esperado de scanlines).
+  const rowBytes = Math.ceil((width * colorSpec.channels * bitDepth) / 8)
+  const expectedBytes = height * (1 + rowBytes)
+  const inflateCap = Math.min(
+    MAX_PNG_INFLATED_BYTES,
+    interlace === 0 ? expectedBytes + 1024 : Math.max(expectedBytes * 2 + 4096, 1024 * 1024),
+  )
+  if (expectedBytes > MAX_PNG_INFLATED_BYTES) {
+    return fail(buf.length, 'png_exceeds_memory_limit', 'png', width, height)
+  }
+
+  // Descompressão real com limite estrito de memória (proteção contra PNG decompression bomb).
   try {
-    const rawPixels = zlib.inflateSync(Buffer.concat(idatChunks))
+    const rawPixels = zlib.inflateSync(Buffer.concat(idatChunks), { maxOutputLength: inflateCap })
     if (interlace === 0) {
-      const rowBytes = Math.ceil((width * colorSpec.channels * bitDepth) / 8)
-      const expectedBytes = height * (1 + rowBytes)
       if (rawPixels.length !== expectedBytes) {
-        return fail(buf.length, 'png_pixel_stream_length_mismatch', 'png')
+        return fail(buf.length, 'png_pixel_stream_length_mismatch', 'png', width, height)
       }
     } else if (rawPixels.length === 0) {
-      return fail(buf.length, 'png_empty_interlaced_stream', 'png')
+      return fail(buf.length, 'png_empty_interlaced_stream', 'png', width, height)
     }
   } catch {
-    return fail(buf.length, 'png_corrupt_idat_zlib', 'png')
+    return fail(buf.length, 'png_corrupt_idat_zlib', 'png', width, height)
   }
 
   return {
     decodable: true,
+    pixelDecoded: true,
+    decoder: 'png_zlib',
     format: 'png',
     width,
     height,
@@ -132,7 +228,11 @@ function inspectPng(buf: Buffer): ImageDecodabilityResult {
   }
 }
 
-function inspectJpeg(buf: Buffer): ImageDecodabilityResult {
+function inspectJpegStructure(
+  buf: Buffer,
+  maxDimension: number,
+  maxPixels: number,
+): ImageDecodabilityResult {
   if (buf.length < 16) {
     return fail(buf.length, 'jpeg_too_small', 'jpeg')
   }
@@ -182,18 +282,11 @@ function inspectJpeg(buf: Buffer): ImageDecodabilityResult {
       const h = buf.readUInt16BE(offset + 3)
       const w = buf.readUInt16BE(offset + 5)
       const components = buf[offset + 7]!
-      if (
-        precision < 8 ||
-        precision > 16 ||
-        w < 1 ||
-        w > MAX_DIMENSION ||
-        h < 1 ||
-        h > MAX_DIMENSION ||
-        components < 1 ||
-        components > 4
-      ) {
+      if (precision < 8 || precision > 16 || components < 1 || components > 4) {
         return fail(buf.length, 'jpeg_invalid_sof_dimensions', 'jpeg')
       }
+      const dimErr = checkDimensionBounds(w, h, buf.length, 'jpeg', maxDimension, maxPixels)
+      if (dimErr) return dimErr
       width = w
       height = h
     }
@@ -211,17 +304,18 @@ function inspectJpeg(buf: Buffer): ImageDecodabilityResult {
     return fail(buf.length, 'jpeg_missing_sof', 'jpeg')
   }
   if (!hasSos || sosDataStart < 0 || sosDataStart >= buf.length) {
-    return fail(buf.length, 'jpeg_missing_sos', 'jpeg')
+    return fail(buf.length, 'jpeg_missing_sos', 'jpeg', width, height)
   }
 
-  // Confirma presença do marcador de fim de imagem (EOI: FF D9) após o início do scan.
   const eoiIdx = buf.lastIndexOf(Buffer.from([0xff, 0xd9]))
   if (eoiIdx < sosDataStart) {
-    return fail(buf.length, 'jpeg_missing_eoi', 'jpeg')
+    return fail(buf.length, 'jpeg_missing_eoi', 'jpeg', width, height)
   }
 
   return {
     decodable: true,
+    pixelDecoded: false,
+    decoder: 'none',
     format: 'jpeg',
     width,
     height,
@@ -230,7 +324,11 @@ function inspectJpeg(buf: Buffer): ImageDecodabilityResult {
   }
 }
 
-function inspectWebp(buf: Buffer): ImageDecodabilityResult {
+function inspectWebpStructure(
+  buf: Buffer,
+  maxDimension: number,
+  maxPixels: number,
+): ImageDecodabilityResult {
   if (buf.length < 24) {
     return fail(buf.length, 'webp_too_small', 'webp')
   }
@@ -272,12 +370,13 @@ function inspectWebp(buf: Buffer): ImageDecodabilityResult {
     return fail(buf.length, 'webp_unrecognized_frame_header', 'webp')
   }
 
-  if (width < 1 || width > MAX_DIMENSION || height < 1 || height > MAX_DIMENSION) {
-    return fail(buf.length, 'webp_invalid_dimensions', 'webp')
-  }
+  const dimErr = checkDimensionBounds(width, height, buf.length, 'webp', maxDimension, maxPixels)
+  if (dimErr) return dimErr
 
   return {
     decodable: true,
+    pixelDecoded: false,
+    decoder: 'none',
     format: 'webp',
     width,
     height,
@@ -286,21 +385,26 @@ function inspectWebp(buf: Buffer): ImageDecodabilityResult {
   }
 }
 
-function inspectGif(buf: Buffer): ImageDecodabilityResult {
+function inspectGifStructure(
+  buf: Buffer,
+  maxDimension: number,
+  maxPixels: number,
+): ImageDecodabilityResult {
   if (buf.length < 14) {
     return fail(buf.length, 'gif_too_small', 'gif')
   }
   const width = buf.readUInt16LE(6)
   const height = buf.readUInt16LE(8)
-  if (width < 1 || height < 1) {
-    return fail(buf.length, 'gif_invalid_dimensions', 'gif')
-  }
+  const dimErr = checkDimensionBounds(width, height, buf.length, 'gif', maxDimension, maxPixels)
+  if (dimErr) return dimErr
   const hasTrailer = buf.lastIndexOf(0x3b) >= 13
   if (!hasTrailer) {
-    return fail(buf.length, 'gif_missing_trailer', 'gif')
+    return fail(buf.length, 'gif_missing_trailer', 'gif', width, height)
   }
   return {
     decodable: true,
+    pixelDecoded: false,
+    decoder: 'none',
     format: 'gif',
     width,
     height,
@@ -309,7 +413,11 @@ function inspectGif(buf: Buffer): ImageDecodabilityResult {
   }
 }
 
-function inspectBmp(buf: Buffer): ImageDecodabilityResult {
+function inspectBmpStructure(
+  buf: Buffer,
+  maxDimension: number,
+  maxPixels: number,
+): ImageDecodabilityResult {
   if (buf.length < 26) {
     return fail(buf.length, 'bmp_too_small', 'bmp')
   }
@@ -321,11 +429,12 @@ function inspectBmp(buf: Buffer): ImageDecodabilityResult {
   const width = dibSize >= 40 ? buf.readInt32LE(18) : buf.readUInt16LE(18)
   const rawHeight = dibSize >= 40 ? buf.readInt32LE(22) : buf.readUInt16LE(20)
   const height = Math.abs(rawHeight)
-  if (width < 1 || width > MAX_DIMENSION || height < 1 || height > MAX_DIMENSION) {
-    return fail(buf.length, 'bmp_invalid_dimensions', 'bmp')
-  }
+  const dimErr = checkDimensionBounds(width, height, buf.length, 'bmp', maxDimension, maxPixels)
+  if (dimErr) return dimErr
   return {
     decodable: true,
+    pixelDecoded: false,
+    decoder: 'none',
     format: 'bmp',
     width,
     height,
@@ -335,36 +444,141 @@ function inspectBmp(buf: Buffer): ImageDecodabilityResult {
 }
 
 /**
- * Valida se um buffer representa uma imagem REAL e estruturalmente decodificável
- * (assinatura, cabeçalho de dimensões, chunks/segmentos íntegros, fim de arquivo e,
- * para PNG, descompressão real do fluxo IDAT via zlib).
- * Rejeita arquivos vazios, preenchidos com zeros, páginas HTML/JSON salvas com extensão de imagem,
- * arquivos truncados ou com payload corrompido.
+ * Decodificação integral real de todos os pixels via FFmpeg (`-xerror -err_detect explode`),
+ * executada em subprocesso isolado sem shell e com timeout rígido.
+ * Captura corrupções internas de entropia Huffman/DCT (JPEG), bitstream VP8/VP8L (WebP),
+ * filtros/CRC (PNG) e frames truncados que marcadores de cabeçalho não detectam.
  */
-export function inspectImageBufferDecodability(buf: Buffer | null | undefined): ImageDecodabilityResult {
+function verifyFullPixelDecodeWithFfmpeg(
+  source: { kind: 'file'; filePath: string } | { kind: 'buffer'; buffer: Buffer },
+  timeoutMs: number,
+): { ok: boolean; unavailable?: boolean; detail?: string } {
+  const ffmpegBin = resolveFfmpegBinary()
+  if (!ffmpegBin) {
+    return { ok: false, unavailable: true, detail: 'ffmpeg_binary_unavailable' }
+  }
+  const inputArg = source.kind === 'file' ? source.filePath : 'pipe:0'
+  const args = [
+    '-hide_banner',
+    '-loglevel',
+    'error',
+    '-xerror',
+    '-err_detect',
+    'explode',
+    '-i',
+    inputArg,
+    '-frames:v',
+    '1',
+    '-f',
+    'null',
+    '-',
+  ]
+  try {
+    execFileSync(ffmpegBin, args, {
+      input: source.kind === 'buffer' ? source.buffer : undefined,
+      windowsHide: true,
+      timeout: timeoutMs,
+      maxBuffer: 256 * 1024,
+      stdio: [source.kind === 'buffer' ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+    })
+    return { ok: true }
+  } catch (err) {
+    const stderr =
+      err && typeof err === 'object' && 'stderr' in err && err.stderr
+        ? String(err.stderr).trim().split(/\r?\n/)[0]
+        : err instanceof Error
+          ? err.message
+          : String(err)
+    return { ok: false, detail: stderr || 'ffmpeg_pixel_decode_failed' }
+  }
+}
+
+function inspectStructureAndBounds(
+  buf: Buffer,
+  limits: Required<ImageDecodabilityLimits>,
+): ImageDecodabilityResult {
   if (!Buffer.isBuffer(buf) || buf.length === 0) {
     return fail(0, 'empty_buffer')
+  }
+  if (buf.length > limits.maxFileBytes) {
+    return fail(buf.length, 'file_exceeds_max_size')
   }
   if (buf.length < 12) {
     return fail(buf.length, 'buffer_too_small')
   }
   if (buf.subarray(0, 8).equals(PNG_SIGNATURE)) {
-    return inspectPng(buf)
+    return inspectPngStructure(buf, limits.maxDimension, limits.maxPixels)
   }
   if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
-    return inspectJpeg(buf)
+    return inspectJpegStructure(buf, limits.maxDimension, limits.maxPixels)
   }
   if (buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') {
-    return inspectWebp(buf)
+    return inspectWebpStructure(buf, limits.maxDimension, limits.maxPixels)
   }
   const header6 = buf.toString('ascii', 0, 6)
   if (header6 === 'GIF87a' || header6 === 'GIF89a') {
-    return inspectGif(buf)
+    return inspectGifStructure(buf, limits.maxDimension, limits.maxPixels)
   }
   if (buf[0] === 0x42 && buf[1] === 0x4d) {
-    return inspectBmp(buf)
+    return inspectBmpStructure(buf, limits.maxDimension, limits.maxPixels)
   }
   return fail(buf.length, 'unrecognized_image_signature')
+}
+
+function normalizeLimits(limits?: ImageDecodabilityLimits): Required<ImageDecodabilityLimits> {
+  return {
+    maxFileBytes: limits?.maxFileBytes ?? MAX_IMAGE_FILE_BYTES,
+    maxDimension: limits?.maxDimension ?? MAX_IMAGE_DIMENSION,
+    maxPixels: limits?.maxPixels ?? MAX_IMAGE_PIXELS,
+    decodeTimeoutMs: limits?.decodeTimeoutMs ?? DEFAULT_DECODE_TIMEOUT_MS,
+  }
+}
+
+/**
+ * Valida se um buffer representa uma imagem REAL e integralmente decodificável:
+ * 1) Aplica limites seguros de tamanho de arquivo, dimensões máximas e contagem total de pixels (anti-bomb).
+ * 2) Valida integridade estrutural (cabeçalho, chunks/segmentos, fim de arquivo e zlib limitado para PNG).
+ * 3) Executa decodificação integral real de pixels via decodificador C nativo do FFmpeg (`-xerror -err_detect explode`),
+ *    comprovando que o fluxo de pixels (incluindo entropia Huffman/DCT de JPEG e bitstream WebP) decodifica sem erros.
+ */
+export function inspectImageBufferDecodability(
+  buf: Buffer | null | undefined,
+  limits?: ImageDecodabilityLimits,
+): ImageDecodabilityResult {
+  if (!Buffer.isBuffer(buf) || buf.length === 0) {
+    return fail(0, 'empty_buffer')
+  }
+  const safeLimits = normalizeLimits(limits)
+  const structural = inspectStructureAndBounds(buf, safeLimits)
+  if (!structural.decodable) {
+    return structural
+  }
+
+  // Decodificação integral real de pixels via FFmpeg para todos os formatos (JPEG, WebP, PNG, GIF, BMP).
+  const fullDecode = verifyFullPixelDecodeWithFfmpeg(
+    { kind: 'buffer', buffer: buf },
+    safeLimits.decodeTimeoutMs,
+  )
+  if (fullDecode.ok) {
+    return {
+      ...structural,
+      decodable: true,
+      pixelDecoded: true,
+      decoder: 'ffmpeg',
+      reason: null,
+    }
+  }
+  if (fullDecode.unavailable && structural.format === 'png' && structural.pixelDecoded) {
+    // Em ambiente sem binário ffmpeg, PNG já foi integralmente descomprimido via zlib limitado acima.
+    return structural
+  }
+  return fail(
+    buf.length,
+    fullDecode.unavailable ? 'pixel_decoder_unavailable' : 'ffmpeg_pixel_decode_failed',
+    structural.format,
+    structural.width,
+    structural.height,
+  )
 }
 
 interface CacheEntry {
@@ -381,13 +595,19 @@ export function clearImageDecodabilityCache(): void {
 
 /**
  * Valida em disco (com cache invalidado por `mtimeMs` e `size`) se o arquivo existe,
- * não está vazio e é uma imagem efetivamente decodificável.
+ * respeita limites seguros de memória/dimensões e tem TODOS os seus pixels decodificados
+ * por um decodificador real (FFmpeg C `-xerror -err_detect explode`).
  */
-export function isImageFileDecodable(filePath: string | null | undefined): ImageDecodabilityResult {
+export function isImageFileDecodable(
+  filePath: string | null | undefined,
+  limits?: ImageDecodabilityLimits,
+): ImageDecodabilityResult {
   const clean = filePath?.trim()
   if (!clean) {
     return fail(0, 'missing_path')
   }
+  const safeLimits = normalizeLimits(limits)
+  const usesDefaultLimits = !limits
   let stat: fs.Stats
   try {
     stat = fs.statSync(clean)
@@ -403,10 +623,16 @@ export function isImageFileDecodable(filePath: string | null | undefined): Image
     decodabilityCache.delete(clean)
     return fail(0, 'zero_byte_file')
   }
+  if (stat.size > safeLimits.maxFileBytes) {
+    decodabilityCache.delete(clean)
+    return fail(stat.size, 'file_exceeds_max_size')
+  }
 
-  const cached = decodabilityCache.get(clean)
-  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
-    return cached.result
+  if (usesDefaultLimits) {
+    const cached = decodabilityCache.get(clean)
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+      return cached.result
+    }
   }
 
   let buf: Buffer
@@ -416,17 +642,48 @@ export function isImageFileDecodable(filePath: string | null | undefined): Image
     return fail(stat.size, 'file_read_error')
   }
 
-  const result = inspectImageBufferDecodability(buf)
-  if (decodabilityCache.size >= MAX_CACHE_ENTRIES) {
-    const firstKey = decodabilityCache.keys().next().value
-    if (firstKey !== undefined) {
-      decodabilityCache.delete(firstKey)
+  const structural = inspectStructureAndBounds(buf, safeLimits)
+  let result: ImageDecodabilityResult
+  if (!structural.decodable) {
+    result = structural
+  } else {
+    const fullDecode = verifyFullPixelDecodeWithFfmpeg(
+      { kind: 'file', filePath: clean },
+      safeLimits.decodeTimeoutMs,
+    )
+    if (fullDecode.ok) {
+      result = {
+        ...structural,
+        decodable: true,
+        pixelDecoded: true,
+        decoder: 'ffmpeg',
+        reason: null,
+      }
+    } else if (fullDecode.unavailable && structural.format === 'png' && structural.pixelDecoded) {
+      result = structural
+    } else {
+      result = fail(
+        buf.length,
+        fullDecode.unavailable ? 'pixel_decoder_unavailable' : 'ffmpeg_pixel_decode_failed',
+        structural.format,
+        structural.width,
+        structural.height,
+      )
     }
   }
-  decodabilityCache.set(clean, {
-    mtimeMs: stat.mtimeMs,
-    size: stat.size,
-    result,
-  })
+
+  if (usesDefaultLimits) {
+    if (decodabilityCache.size >= MAX_CACHE_ENTRIES) {
+      const firstKey = decodabilityCache.keys().next().value
+      if (firstKey !== undefined) {
+        decodabilityCache.delete(firstKey)
+      }
+    }
+    decodabilityCache.set(clean, {
+      mtimeMs: stat.mtimeMs,
+      size: stat.size,
+      result,
+    })
+  }
   return result
 }

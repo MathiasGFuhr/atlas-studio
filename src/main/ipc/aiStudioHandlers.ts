@@ -1,11 +1,14 @@
-import { BrowserWindow, Notification, ipcMain } from 'electron'
+import { app, BrowserWindow, Notification, ipcMain } from 'electron'
 import { z } from 'zod'
 import { IPC } from '../../shared/types'
+import { getUserDataPath } from '../paths'
 import { aiStudioRepository } from '../repositories/aiStudioRepository'
 import { accountService } from '../services/account/accountService'
 import { defaultAiStudioAsyncJobManager } from '../services/aiStudio/AiStudioAsyncJobManager'
 import { AiStudioProductionOrchestrator } from '../services/aiStudio/AiStudioProductionOrchestrator'
 import { AtlasToolsExecutor } from '../services/aiStudio/AtlasToolsExecutor'
+import { resolveAtlasInstanceIsolation } from '../services/flow/flowInstanceIsolation'
+import { logger } from '../services/logging/logger'
 
 async function resolveAuthenticatedOwnerUserId(): Promise<string> {
   const envUser = process.env.ATLAS_AUTHENTICATED_USER_ID?.trim()
@@ -1156,8 +1159,13 @@ export function registerAiStudioHandlers() {
 
   aiStudioHandlersRegistered = true
 
-  // Descoberta automática inicial da conta Google Flow e restauração de filas persistentes (nunca retoma produções pausadas pelo usuário)
+  // Descoberta automática inicial da conta Google Flow e restauração de filas persistentes
+  // (nunca retoma produções pausadas/finalizadas nem executa auto-retomada em clones de validação/teste)
   if (process.env.VITEST !== 'true' && process.env.NODE_ENV !== 'test') {
+    const bootIsolation = resolveAtlasInstanceIsolation(process.env, {
+      userDataPath: getUserDataPath(),
+      isPackaged: app.isPackaged,
+    })
     setTimeout(() => {
       void orchestrator
         .getFlowAccountCapabilities({
@@ -1167,8 +1175,16 @@ export function registerAiStudioHandlers() {
         })
         .catch(() => undefined)
     }, 5_000)
-    setTimeout(() => {
-      void orchestrator.restorePersistedQueuesOnBoot().catch(() => undefined)
-    }, 8_000)
+    if (bootIsolation.allowBootQueueAutoRestore) {
+      setTimeout(() => {
+        void orchestrator.restorePersistedQueuesOnBoot().catch(() => undefined)
+      }, 8_000)
+    } else {
+      logger.info('ai_studio.boot_recovery.skipped_by_isolation', {
+        mode: bootIsolation.mode,
+        instanceId: bootIsolation.instanceId,
+        reason: bootIsolation.reason,
+      })
+    }
   }
 }
