@@ -270,7 +270,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
   const exportJob = editorExport.jobFor(project.id)
   const isExportingProject = exportJob?.status === 'picking' || exportJob?.status === 'rendering'
   const history = useEditorHistory(project.timeline)
-  const { timeline, commit, undo, redo, reset, canUndo, canRedo } = history
+  const { timeline, commit, undo, redo, rebase, reset, canUndo, canRedo } = history
   const timelineRef = useRef(timeline)
   timelineRef.current = timeline
   const mountedRef = useRef(true)
@@ -494,7 +494,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
               )
               const mergedUpgraded = autoUpgradeImageClipsToVideos(mergedRaw, fresh.assets)
               const merged = mergedUpgraded.timeline
-              reset(merged)
+              rebase(merged)
               pendingRef.current = merged
               setSaveState('dirty')
             } else {
@@ -502,7 +502,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
                 window.clearTimeout(timerRef.current)
                 timerRef.current = null
               }
-              reset(fresh.project.timeline)
+              rebase(fresh.project.timeline)
               savedRef.current = fresh.project.timeline
               setSaveState('saved')
             }
@@ -514,7 +514,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
           }
         })()
       }),
-    [api, project.id, push, reset],
+    [api, project.id, push, rebase],
   )
 
   const inFlightFlushRef = useRef<Promise<void> | null>(null)

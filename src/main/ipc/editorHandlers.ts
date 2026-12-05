@@ -69,8 +69,32 @@ import {
 import { setComfyEditorIngestHook } from '../services/comfy'
 import { logger } from '../services/logging/logger'
 
+type PreloadedAiStudioRunsIndex = {
+  byEditorProjectId: Map<string, ReturnType<typeof aiStudioRepository.listAllRuns>[number]>
+  byMusicProjectId: Map<string, ReturnType<typeof aiStudioRepository.listAllRuns>[number]>
+}
+
+function buildAiStudioRunsIndex(): PreloadedAiStudioRunsIndex {
+  const byEditorProjectId = new Map<string, ReturnType<typeof aiStudioRepository.listAllRuns>[number]>()
+  const byMusicProjectId = new Map<string, ReturnType<typeof aiStudioRepository.listAllRuns>[number]>()
+  try {
+    for (const run of aiStudioRepository.listAllRuns()) {
+      if (run.editorProjectId && !byEditorProjectId.has(run.editorProjectId)) {
+        byEditorProjectId.set(run.editorProjectId, run)
+      }
+      if (run.projectId && !byMusicProjectId.has(run.projectId)) {
+        byMusicProjectId.set(run.projectId, run)
+      }
+    }
+  } catch {
+    /* projeto independente ou banco sem tabelas AI Studio preenchidas */
+  }
+  return { byEditorProjectId, byMusicProjectId }
+}
+
 function enrichProjectMeta(
   project: EditorProject,
+  preloadedRuns?: PreloadedAiStudioRunsIndex,
 ): Pick<
   EditorProject,
   | 'channelId'
@@ -102,10 +126,10 @@ function enrichProjectMeta(
     channelName = channelRepository.get(channelId)?.name?.trim() || null
   }
   try {
-    const runs = aiStudioRepository.listAllRuns()
+    const idx = preloadedRuns ?? buildAiStudioRunsIndex()
     const linkedRun =
-      runs.find((r) => r.editorProjectId === project.id) ??
-      (project.musicProjectId ? runs.find((r) => r.projectId === project.musicProjectId) : null)
+      idx.byEditorProjectId.get(project.id) ??
+      (project.musicProjectId ? idx.byMusicProjectId.get(project.musicProjectId) : undefined)
     if (linkedRun) {
       aiStudioRunId = linkedRun.id
       if (linkedRun.productionConfig?.editingDirectorProvider) {
@@ -154,20 +178,24 @@ function firstVisualAsset(project: EditorProject) {
 function presentProject(
   project: EditorProject,
   coverUrl: string | null | undefined = undefined,
+  preloadedRuns?: PreloadedAiStudioRunsIndex,
 ): EditorProject {
   const resolvedCover = coverUrl !== undefined ? coverUrl : (firstVisualAsset(project)?.coverUrl ?? null)
   return {
     ...project,
-    ...enrichProjectMeta(project),
+    ...enrichProjectMeta(project, preloadedRuns),
     // Nunca usa thumbs (72px) — só capa HD ou nada.
     coverUrl: resolvedCover,
   }
 }
 
-async function presentProjectWithSharpCover(project: EditorProject): Promise<EditorProject> {
+async function presentProjectWithSharpCover(
+  project: EditorProject,
+  preloadedRuns?: PreloadedAiStudioRunsIndex,
+): Promise<EditorProject> {
   const visual = firstVisualAsset(project)
   const coverUrl = visual ? await ensureAssetCover(visual) : null
-  return presentProject(project, coverUrl)
+  return presentProject(project, coverUrl, preloadedRuns)
 }
 
 async function mapWithConcurrency<T, R>(
@@ -241,7 +269,11 @@ export function registerEditorHandlers(
 
   ipcMain.handle(IPC.editor.list, async () => {
     const projects = editorRepository.listProjects()
-    return mapWithConcurrency(projects, 2, (project) => presentProjectWithSharpCover(project))
+    // ATLAS-QA-026: carrega runs do AI Studio uma única vez por chamada em vez de O(N×M)
+    const preloadedRuns = buildAiStudioRunsIndex()
+    return mapWithConcurrency(projects, 2, (project) =>
+      presentProjectWithSharpCover(project, preloadedRuns),
+    )
   })
 
   ipcMain.handle(IPC.editor.get, async (_e, id: string) => {

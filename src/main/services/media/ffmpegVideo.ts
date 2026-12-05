@@ -184,15 +184,16 @@ export async function exportVideoClip(input: {
     })
     input.onProgress?.(100)
   } catch (error) {
-    if (input.subtitlePath) {
-      await exportVideoClip({ ...input, subtitlePath: null })
-      return
-    }
-    if (input.filterComplex && input.videoFilter) {
-      await exportVideoClip({ ...input, filterComplex: undefined })
-      return
-    }
-    throw error
+    // ATLAS-QA-023: nunca degradar silenciosamente removendo legendas, enquadramento ou marca d'água.
+    const rawMsg = error instanceof Error ? error.message : String(error)
+    const activeFeatures: string[] = []
+    if (input.subtitlePath) activeFeatures.push('legendas')
+    if (input.filterComplex) activeFeatures.push('enquadramento/logo')
+    const suffix =
+      activeFeatures.length > 0
+        ? ` (recursos ativos: ${activeFeatures.join(' + ')}; nenhuma degradação silenciosa foi aplicada)`
+        : ''
+    throw new Error(`${rawMsg}${suffix}`)
   }
 }
 

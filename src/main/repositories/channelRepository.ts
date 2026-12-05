@@ -266,10 +266,22 @@ export const channelRepository = {
     const current = this.get(id)
     if (!current) return false
     const videos = this.listVideos({ channelId: id })
-    getDb().prepare('DELETE FROM channel_videos WHERE channel_id = ?').run(id)
-    getDb().prepare('DELETE FROM channel_prompts WHERE channel_id = ?').run(id)
-    getDb().prepare('UPDATE projects SET channel_id = NULL WHERE channel_id = ?').run(id)
-    getDb().prepare('DELETE FROM channels WHERE id = ?').run(id)
+    const db = getDb()
+    db.prepare('DELETE FROM channel_videos WHERE channel_id = ?').run(id)
+    db.prepare('DELETE FROM channel_prompts WHERE channel_id = ?').run(id)
+    db.prepare('UPDATE projects SET channel_id = NULL WHERE channel_id = ?').run(id)
+    // ATLAS-QA-026: evita referências órfãs em projetos do Editor e perfis de artista ao remover canal/cantor
+    try {
+      db.prepare('UPDATE editor_projects SET channel_id = NULL WHERE channel_id = ?').run(id)
+    } catch {
+      /* tabela opcional em bancos parciais de teste */
+    }
+    try {
+      db.prepare('DELETE FROM artist_profiles WHERE channel_id = ?').run(id)
+    } catch {
+      /* tabela opcional em bancos parciais de teste */
+    }
+    db.prepare('DELETE FROM channels WHERE id = ?').run(id)
     for (const video of videos) {
       removeVideoThumbnailFile(video.thumbnailPath)
     }

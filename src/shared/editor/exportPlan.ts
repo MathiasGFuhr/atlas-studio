@@ -252,6 +252,8 @@ export function buildEditorExportPlan(input: {
   videoOnly?: boolean
   maxQuality?: boolean
   transparentBackground?: boolean
+  /** Caminho de fonte TrueType local (ex.: C:/Windows/Fonts/arial.ttf) para drawtext estável no Windows sem fontconfig. */
+  defaultFontFile?: string | null
 }): EditorExportPlan {
   const {
     timeline,
@@ -262,6 +264,7 @@ export function buildEditorExportPlan(input: {
     videoOnly = false,
     maxQuality = false,
     transparentBackground = false,
+    defaultFontFile = null,
   } = input
   const duration = timelineDuration(timeline)
   if (duration < MIN_CLIP_DURATION) throw new Error('A timeline está vazia.')
@@ -418,13 +421,16 @@ export function buildEditorExportPlan(input: {
       const presentation = resolveTextPresentation(content)
       if (!presentation) continue
       const enable = `enable='between(t,${t(clip.start)},${t(end)})'`
+      const fontfileArg = defaultFontFile?.trim()
+        ? `:fontfile='${defaultFontFile.trim().replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'")}'`
+        : ''
       const { x, y } = drawtextXy(presentation.align, presentation.xPercent, presentation.yPercent)
       const lines: string[] = []
       if (presentation.title.trim()) {
         const fontsize = Math.max(8, Math.round((presentation.titleStyle.fontSizePercent / 100) * height))
         const fontcolor = sanitizeFfmpegColor(presentation.titleStyle.color, '#ffffff')
         lines.push(
-          `drawtext=text='${escapeDrawtext(presentation.title)}':fontsize=${fontsize}:fontcolor=${fontcolor}:x=${x}:y=${y}:${enable}`,
+          `drawtext=text='${escapeDrawtext(presentation.title)}'${fontfileArg}:fontsize=${fontsize}:fontcolor=${fontcolor}:x=${x}:y=${y}:${enable}`,
         )
       }
       if (presentation.subtitle.trim() && presentation.subtitleStyle) {
@@ -438,7 +444,7 @@ export function buildEditorExportPlan(input: {
               ? `(w*${(presentation.xPercent / 100).toFixed(4)}-text_w)`
               : `(w*${(presentation.xPercent / 100).toFixed(4)}-text_w/2)`
         lines.push(
-          `drawtext=text='${escapeDrawtext(presentation.subtitle)}':fontsize=${fontsize}:fontcolor=${fontcolor}:x=${subX}:y=${subY}:${enable}`,
+          `drawtext=text='${escapeDrawtext(presentation.subtitle)}'${fontfileArg}:fontsize=${fontsize}:fontcolor=${fontcolor}:x=${subX}:y=${subY}:${enable}`,
         )
       }
       if (lines.length === 0) continue

@@ -159,15 +159,21 @@ function AssetThumb({ asset }: { asset: EditorAsset }) {
   const middle = Math.floor(asset.thumbsCount / 2)
   const percent = asset.thumbsCount > 1 ? (middle / (asset.thumbsCount - 1)) * 100 : 0
   return (
-    <div
-      className="h-full w-full"
-      style={{
-        backgroundImage: `url("${asset.thumbsUrl}")`,
-        backgroundSize: `${asset.thumbsCount * 100}% 100%`,
-        backgroundPosition: `${percent}% 0`,
-        backgroundRepeat: 'no-repeat',
-      }}
-    />
+    <div className="relative h-full w-full overflow-hidden">
+      <img
+        src={asset.thumbsUrl}
+        alt=""
+        loading="lazy"
+        decoding="async"
+        draggable={false}
+        className="h-full max-w-none object-cover"
+        style={{
+          width: `${Math.max(1, asset.thumbsCount) * 100}%`,
+          transform: `translateX(-${asset.thumbsCount > 1 ? (middle / asset.thumbsCount) * 100 : 0}%)`,
+          objectPosition: `${percent}% 0`,
+        }}
+      />
+    </div>
   )
 }
 

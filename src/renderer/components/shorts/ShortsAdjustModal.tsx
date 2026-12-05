@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react'
 import { FolderOpen, Pause, Play } from 'lucide-react'
 import type { ShortsAspectMode, ShortsClip, ShortsClipPatch, ShortsJob } from '@shared/shorts'
 import type { ShortsFramingPlan } from '@shared/shortsFraming'
@@ -68,6 +69,41 @@ export function ShortsAdjustModal({
   const duration = job?.probe?.duration ?? clip?.end ?? 0
   const start = clip?.start ?? 0
   const end = clip?.end ?? 0
+  const [draftRange, setDraftRange] = useState<{ start: number; end: number }>({ start, end })
+  const debounceRef = useRef<number | null>(null)
+  const latestDraftRef = useRef<{ start: number; end: number }>({ start, end })
+
+  useEffect(() => {
+    setDraftRange({ start, end })
+    latestDraftRef.current = { start, end }
+  }, [clip?.id, start, end])
+
+  useEffect(() => {
+    return () => {
+      if (debounceRef.current != null) {
+        window.clearTimeout(debounceRef.current)
+        debounceRef.current = null
+      }
+    }
+  }, [])
+
+  const scheduleRangeCommit = (next: { start: number; end: number }, immediate = false) => {
+    setDraftRange(next)
+    latestDraftRef.current = next
+    if (debounceRef.current != null) {
+      window.clearTimeout(debounceRef.current)
+      debounceRef.current = null
+    }
+    if (immediate) {
+      void onChange(next)
+      return
+    }
+    debounceRef.current = window.setTimeout(() => {
+      debounceRef.current = null
+      void onChange(latestDraftRef.current)
+    }, 250)
+  }
+
   const vertical = aspectMode !== 'original'
   const sourceWidth = job?.probe?.width ?? 1920
   const sourceHeight = job?.probe?.height ?? 1080
@@ -199,8 +235,10 @@ export function ShortsAdjustModal({
               min={0}
               max={duration || 1}
               step={0.1}
-              value={start}
-              onChange={(event) => void onChange({ start: Number(event.target.value), end })}
+              value={draftRange.start}
+              onChange={(event) => scheduleRangeCommit({ start: Number(event.target.value), end: draftRange.end })}
+              onPointerUp={() => scheduleRangeCommit(latestDraftRef.current, true)}
+              onKeyUp={() => scheduleRangeCommit(latestDraftRef.current, true)}
               className="w-full accent-accent"
               aria-label="Início"
             />
@@ -209,8 +247,10 @@ export function ShortsAdjustModal({
               min={0}
               max={duration || 1}
               step={0.1}
-              value={end}
-              onChange={(event) => void onChange({ start, end: Number(event.target.value) })}
+              value={draftRange.end}
+              onChange={(event) => scheduleRangeCommit({ start: draftRange.start, end: Number(event.target.value) })}
+              onPointerUp={() => scheduleRangeCommit(latestDraftRef.current, true)}
+              onKeyUp={() => scheduleRangeCommit(latestDraftRef.current, true)}
               className="w-full accent-accent"
               aria-label="Fim"
             />

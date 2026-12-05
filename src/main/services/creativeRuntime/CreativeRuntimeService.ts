@@ -141,8 +141,7 @@ function findUvBinary(paths: CreativeRuntimePaths): string | null {
 function findFfmpeg8Binary(paths: CreativeRuntimePaths): { ffmpeg: string; ffprobe: string | null } | null {
   const candidates = [
     process.env.ATLAS_FFMPEG8_PATH?.trim() || '',
-    path.join(paths.toolsDir, 'ffmpeg-8', 'bin', 'ffmpeg.exe'),
-    'C:\\Projetos\\AtlasStudio-Whisper8-PoC\\runtime\\ffmpeg-8.1.1\\ffmpeg-8.1.1-full_build\\bin\\ffmpeg.exe',
+    path.join(paths.toolsDir, 'ffmpeg-8', 'bin', process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'),
   ]
   const found = findFirstExisting(candidates)
   if (!found) return null
@@ -155,9 +154,9 @@ function findFfmpeg8Binary(paths: CreativeRuntimePaths): { ffmpeg: string; ffpro
 
 function findHyperFramesInstall(paths: CreativeRuntimePaths): { dir: string; version: string } | null {
   const candidates = [
+    process.env.ATLAS_HYPERFRAMES_DIR?.trim() || '',
     path.join(paths.nodeMotionEnvDir, 'node_modules', 'hyperframes'),
-    'C:\\Projetos\\AtlasStudio-HyperFrames-PoC\\node_modules\\hyperframes',
-  ]
+  ].filter(Boolean)
   for (const dir of candidates) {
     const pkgPath = path.join(dir, 'package.json')
     if (fs.existsSync(pkgPath)) {
@@ -585,22 +584,28 @@ export class CreativeRuntimeService {
             pyPackages['opencv-python-headless'] || pyPackages['opencv-contrib-python'] || pyPackages['opencv-python'],
           )
           const hasOnnx = Boolean(pyPackages.onnxruntime)
-          const installed = Boolean(activePythonVision && hasOpenCv && (hasMediaPipe || (hasOnnx && segModelPath)))
-          item.installedPath = segModelPath || (installed ? activePythonVision : null)
-          item.installedVersion = hasMediaPipe
-            ? `mediapipe-${pyPackages.mediapipe}+opencv`
-            : segModelPath
-              ? 'onnx-segmentation'
-              : null
+          const hasRealSam2 = Boolean(segModelPath && /sam2/i.test(path.basename(segModelPath)))
+          const hasFallbackLocal = Boolean(activePythonVision && hasOpenCv && (hasMediaPipe || (hasOnnx && segModelPath)))
+          item.installedPath = segModelPath || (hasFallbackLocal ? activePythonVision : null)
+          item.installedVersion = hasRealSam2
+            ? 'sam2-onnx'
+            : hasMediaPipe
+              ? `fallback:mediapipe-${pyPackages.mediapipe}+opencv`
+              : segModelPath
+                ? `fallback:${path.basename(segModelPath)}`
+                : null
           item.installedSizeBytes = segModelPath ? measurePathSizeBytes(segModelPath) : null
-          item.maturity.installed = installed
-          item.maturity.validated = installed
-          item.maturity.productionReady = installed
-          item.installState = installed ? 'ready' : 'available'
-          item.validationState = installed ? 'validated' : 'unvalidated'
-          item.lastValidationDetail = installed
-            ? `Segmentação temporal local operacional (${item.installedVersion}); SAM 2 completo disponível via ComfyUI/RunPod.`
-            : 'Disponível para preparação sob demanda (local MediaPipe/ONNX ou SAM 2 RunPod).'
+          item.maturity.installed = hasRealSam2 || hasFallbackLocal
+          item.maturity.validated = hasRealSam2
+          // ATLAS-QA-024: honestidade — aproximação U2Net/MediaPipe local não é SAM 2 productionReady
+          item.maturity.productionReady = hasRealSam2
+          item.installState = hasRealSam2 ? 'ready' : hasFallbackLocal ? 'available' : 'available'
+          item.validationState = hasRealSam2 ? 'validated' : 'unvalidated'
+          item.lastValidationDetail = hasRealSam2
+            ? `SAM 2 local validado em ${segModelPath}.`
+            : hasFallbackLocal
+              ? `Aproximação local disponível (${item.installedVersion}); modelo SAM 2 real não instalado localmente (disponível via ComfyUI/RunPod).`
+              : 'Disponível para preparação sob demanda (local ONNX ou SAM 2 RunPod).'
           break
         }
         case 'depth-anything-v2-small': {
@@ -626,19 +631,20 @@ export class CreativeRuntimeService {
           const hasOpenCv = Boolean(
             pyPackages['opencv-python-headless'] || pyPackages['opencv-contrib-python'] || pyPackages['opencv-python'],
           )
-          const installed = Boolean(esrganModelPath || (hasOpenCv && pyPackages.onnxruntime))
-          item.installedPath = esrganModelPath || (installed ? activePythonVision : null)
-          item.installedVersion = esrganModelPath ? 'real-esrgan-onnx' : installed ? 'opencv-restoration+comfy-esrgan' : null
+          const hasRealModel = Boolean(esrganModelPath)
+          const hasFallbackLocal = Boolean(hasOpenCv && pyPackages.onnxruntime)
+          item.installedPath = esrganModelPath || (hasFallbackLocal ? activePythonVision : null)
+          item.installedVersion = hasRealModel ? 'real-esrgan-onnx' : hasFallbackLocal ? 'fallback:opencv-lanczos4' : null
           item.installedSizeBytes = esrganModelPath ? measurePathSizeBytes(esrganModelPath) : null
-          item.maturity.installed = installed
-          item.maturity.validated = installed
-          item.maturity.productionReady = Boolean(esrganModelPath)
-          item.installState = installed ? 'ready' : 'available'
-          item.validationState = installed ? 'validated' : 'unvalidated'
-          item.lastValidationDetail = esrganModelPath
+          item.maturity.installed = hasRealModel || hasFallbackLocal
+          item.maturity.validated = hasRealModel
+          item.maturity.productionReady = hasRealModel
+          item.installState = hasRealModel ? 'ready' : hasFallbackLocal ? 'available' : 'available'
+          item.validationState = hasRealModel ? 'validated' : 'unvalidated'
+          item.lastValidationDetail = hasRealModel
             ? `Real-ESRGAN local pronto em ${esrganModelPath}.`
-            : installed
-              ? 'Restauração local OpenCV/ONNX ativa; Real-ESRGAN 4x completo disponível via download de modelo ou ComfyUI/RunPod.'
+            : hasFallbackLocal
+              ? 'Apenas restauração/upscale OpenCV Lanczos4 local disponível; modelo neural Real-ESRGAN 4x não instalado localmente.'
               : 'Disponível para preparação sob demanda.'
           break
         }
@@ -646,19 +652,21 @@ export class CreativeRuntimeService {
           const hasOpenCv = Boolean(
             pyPackages['opencv-python-headless'] || pyPackages['opencv-contrib-python'] || pyPackages['opencv-python'],
           )
-          const installed = Boolean(rifeBinaryOrModel || hasOpenCv)
-          item.installedPath = rifeBinaryOrModel || (installed ? activePythonVision : null)
-          item.installedVersion = rifeBinaryOrModel ? 'rife-local' : hasOpenCv ? 'dis-optical-flow+comfy-rife' : null
+          const hasRealRife = Boolean(rifeBinaryOrModel)
+          const hasFallbackLocal = Boolean(hasOpenCv)
+          item.installedPath = rifeBinaryOrModel || (hasFallbackLocal ? activePythonVision : null)
+          item.installedVersion = hasRealRife ? 'rife-local' : hasFallbackLocal ? 'fallback:opencv-dis-optical-flow' : null
           item.installedSizeBytes = rifeBinaryOrModel ? measurePathSizeBytes(rifeBinaryOrModel) : null
-          item.maturity.installed = installed
-          item.maturity.validated = installed
-          item.maturity.productionReady = installed
-          item.installState = installed ? 'ready' : 'available'
-          item.validationState = installed ? 'validated' : 'unvalidated'
-          item.lastValidationDetail = rifeBinaryOrModel
+          item.maturity.installed = hasRealRife || hasFallbackLocal
+          item.maturity.validated = hasRealRife
+          // ATLAS-QA-024: DIS Optical Flow não é RIFE neural; declarar honestamente como partial/fallback
+          item.maturity.productionReady = hasRealRife
+          item.installState = hasRealRife ? 'ready' : hasFallbackLocal ? 'available' : 'available'
+          item.validationState = hasRealRife ? 'validated' : 'unvalidated'
+          item.lastValidationDetail = hasRealRife
             ? `RIFE local pronto em ${rifeBinaryOrModel} com trava LipSync.`
-            : hasOpenCv
-              ? 'Interpolação Optical Flow DIS local pronta com trava LipSync; RIFE GPU disponível via ComfyUI/RunPod.'
+            : hasFallbackLocal
+              ? 'Apenas interpolação OpenCV DIS Optical Flow local disponível (trava LipSync ativa); RIFE neural não instalado localmente.'
               : 'Disponível para preparação sob demanda.'
           break
         }

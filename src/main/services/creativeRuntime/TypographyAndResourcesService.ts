@@ -334,7 +334,6 @@ export class TypographyAndResourcesService {
       // Verifica se já existe no checkout local (ex.: InstrumentSerif)
       const localMirrors = [
         path.join(process.cwd(), 'src', 'renderer', 'assets', 'fonts', 'instrument-serif', desc.fileName),
-        path.join('C:\\Projetos\\AtlasStudio-HyperFrames-PoC\\media', desc.fileName),
       ]
       const mirror = localMirrors.find((m) => fs.existsSync(m) && fs.statSync(m).size > 4096)
       if (mirror) {

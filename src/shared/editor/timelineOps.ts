@@ -405,6 +405,10 @@ function isTrackEditable(timeline: EditorTimeline, trackId: string): boolean {
   return Boolean(track && !track.locked)
 }
 
+export function isClipEditable(timeline: EditorTimeline, clip: EditorClip | undefined): boolean {
+  return Boolean(clip && !clip.locked && isTrackEditable(timeline, clip.trackId))
+}
+
 export function rangesOverlap(
   startA: number,
   endA: number,
@@ -795,10 +799,10 @@ export function setClipTransition(
   transition: EditorClipTransition | null,
 ): EditorTimeline {
   const clip = findClip(timeline, clipId)
-  if (!clip || !isTrackEditable(timeline, clip.trackId)) return timeline
+  if (!isClipEditable(timeline, clip)) return timeline
   const normalized =
     transition && transition.id && Number.isFinite(transition.duration) && transition.duration > 0
-      ? { id: transition.id, duration: roundTime(clamp(transition.duration, 0.1, Math.max(0.1, clipDuration(clip)))) }
+      ? { id: transition.id, duration: roundTime(clamp(transition.duration, 0.1, Math.max(0.1, clipDuration(clip!)))) }
       : null
   return updateClip(timeline, clipId, { transitionOut: normalized })
 }
@@ -806,7 +810,7 @@ export function setClipTransition(
 export function clearAllTransitions(timeline: EditorTimeline): EditorTimeline {
   let changed = false
   const clips = timeline.clips.map((clip) => {
-    if (!clip.transitionOut || !isTrackEditable(timeline, clip.trackId)) return clip
+    if (!clip.transitionOut || !isClipEditable(timeline, clip)) return clip
     changed = true
     const next = { ...clip }
     delete next.transitionOut
@@ -969,7 +973,7 @@ export function moveClip(
   target: { start: number; trackId?: string | null },
 ): EditorTimeline {
   const clip = findClip(timeline, clipId)
-  if (!clip || !isTrackEditable(timeline, clip.trackId)) return timeline
+  if (!clip || !isClipEditable(timeline, clip)) return timeline
   const currentTrack = findTrack(timeline, clip.trackId)
   const wanted = target.trackId ? findTrack(timeline, target.trackId) : undefined
   const trackId =
@@ -983,7 +987,7 @@ export function moveClip(
 /** Posiciona o clipe no tempo exato (ex.: sync com corte da música), sem empurrar para o próximo buraco. */
 export function placeClipAt(timeline: EditorTimeline, clipId: string, start: number): EditorTimeline {
   const clip = findClip(timeline, clipId)
-  if (!clip || !isTrackEditable(timeline, clip.trackId)) return timeline
+  if (!clip || !isClipEditable(timeline, clip)) return timeline
   const nextStart = roundTime(Math.max(0, start))
   if (Math.abs(clip.start - nextStart) < EPS) return timeline
   return replaceClip(timeline, { ...clip, start: nextStart })
@@ -996,7 +1000,7 @@ export function trimClip(
   time: number,
 ): EditorTimeline {
   const clip = findClip(timeline, clipId)
-  if (!clip || !isTrackEditable(timeline, clip.trackId)) return timeline
+  if (!clip || !isClipEditable(timeline, clip)) return timeline
   const others = clipsInTrack(timeline, clip.trackId, new Set([clipId]))
   const isImage = clip.sourceDuration == null
   const end = clipEnd(clip)
@@ -1070,7 +1074,7 @@ export function splitClip(
   time: number,
 ): { timeline: EditorTimeline; rightId: string | null } {
   const clip = findClip(timeline, clipId)
-  if (!clip || !isTrackEditable(timeline, clip.trackId)) return { timeline, rightId: null }
+  if (!clip || !isClipEditable(timeline, clip)) return { timeline, rightId: null }
   const end = clipEnd(clip)
   if (time <= clip.start + MIN_CLIP_DURATION - EPS || time >= end - MIN_CLIP_DURATION + EPS) {
     return { timeline, rightId: null }
@@ -1320,7 +1324,7 @@ export function deleteClips(
   ripple = false,
 ): EditorTimeline {
   const removable = timeline.clips.filter(
-    (clip) => clipIds.includes(clip.id) && isTrackEditable(timeline, clip.trackId),
+    (clip) => clipIds.includes(clip.id) && isClipEditable(timeline, clip),
   )
   if (removable.length === 0) return timeline
   const removedIds = new Set(removable.map((clip) => clip.id))
@@ -1355,7 +1359,7 @@ export function fitClipToMusicDuration(
   musicDuration: number,
 ): EditorTimeline {
   const clip = findClip(timeline, clipId)
-  if (!clip || !(musicDuration > 0)) return timeline
+  if (!clip || !isClipEditable(timeline, clip) || !(musicDuration > 0)) return timeline
   const sourceLimit =
     clip.sourceDuration != null && Number.isFinite(clip.sourceDuration)
       ? Math.max(0, clip.sourceDuration)
@@ -1408,7 +1412,7 @@ export function updateClip(
   >,
 ): EditorTimeline {
   const clip = findClip(timeline, clipId)
-  if (!clip) return timeline
+  if (!clip || !isClipEditable(timeline, clip)) return timeline
   const duration = clipDuration(clip)
   const volume =
     patch.volume !== undefined && Number.isFinite(patch.volume)
@@ -1453,7 +1457,7 @@ export function updateTextContent(
   patch: Partial<EditorTextContent>,
 ): EditorTimeline {
   const clip = findClip(timeline, clipId)
-  if (!clip || !isTextClip(clip) || !clip.text) return timeline
+  if (!clip || !isClipEditable(timeline, clip) || !isTextClip(clip) || !clip.text) return timeline
   const merged: EditorTextContent = {
     ...clip.text,
     ...patch,
@@ -1486,7 +1490,7 @@ export function updateMotionProperties(
 ): EditorTimeline {
   const clip = findClip(timeline, clipId)
   if (!clip || !isMotionTextClip(clip) || !clip.text) return timeline
-  if (!isTrackEditable(timeline, clip.trackId)) return timeline
+  if (!isClipEditable(timeline, clip)) return timeline
 
   const meta = motionModelMetaById(clip.text.templateId)
   if (!meta) return timeline
@@ -1531,7 +1535,7 @@ export function resetMotionClipProperties(
 ): EditorTimeline {
   const clip = findClip(timeline, clipId)
   if (!clip || !isMotionTextClip(clip) || !clip.text) return timeline
-  if (!isTrackEditable(timeline, clip.trackId)) return timeline
+  if (!isClipEditable(timeline, clip)) return timeline
   const meta = motionModelMetaById(clip.text.templateId)
   if (!meta) return timeline
   const defaults = defaultPropertiesForModel(meta.options)

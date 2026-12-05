@@ -282,9 +282,12 @@ function syncMedia(
   playing: boolean,
   fps: number,
   bypassEffects: boolean,
+  holdLastFrameAtEnd = false,
 ) {
   const { clip, el } = entry
-  const active = clip.start <= time && time < clipEnd(clip)
+  const end = clipEnd(clip)
+  const atFinalFrame = holdLastFrameAtEnd && !playing && time >= clip.start && Math.abs(time - end) < 0.02
+  const active = (clip.start <= time && time < end) || atFinalFrame
   if (el instanceof HTMLImageElement) {
     applyVisualStyle(el, clip, active && entry.visible, time, bypassEffects)
     return
@@ -306,7 +309,9 @@ function syncMedia(
   applyVisualStyle(el, clip, entry.visible, time, bypassEffects)
   el.muted = !entry.audible
   el.volume = playbackVolume(clip, time)
-  const target = sourceTimeAt(clip, time)
+  const target = atFinalFrame
+    ? Math.max(clip.inPoint, clip.outPoint - 1 / Math.max(1, fps))
+    : sourceTimeAt(clip, time)
   if (playing) {
     if (el.paused) {
       if (el.readyState >= 2) {
@@ -658,9 +663,11 @@ export const PreviewPlayer = forwardRef<
     const time = store.getTime()
     const playing = store.isPlaying()
     const bypass = compareRef.current
+    const totalDur = timelineDuration(tl)
+    const holdLastFrameAtEnd = !playing && totalDur > 0 && Math.abs(time - totalDur) < 0.02
 
     for (const entry of entries.current.values()) {
-      syncMedia(entry, time, playing, tl.fps, bypass)
+      syncMedia(entry, time, playing, tl.fps, bypass, holdLastFrameAtEnd)
     }
 
     if (stageRef.current) {

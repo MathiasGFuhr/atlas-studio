@@ -1235,6 +1235,9 @@ export function registerIpcHandlers(deps: {
       filters: [{ name: 'MP4', extensions: ['mp4'] }],
     })
     if (result.canceled || !result.filePath) return null
+    if (path.resolve(result.filePath).toLowerCase() === path.resolve(job.sourcePath).toLowerCase()) {
+      throw new Error('Escolha um nome ou pasta diferente para não sobrescrever o vídeo original.')
+    }
 
     const emitExportProgress = (percent: number | null, message = 'Gerando Short...') => {
       const activeWin = getMainWindow()

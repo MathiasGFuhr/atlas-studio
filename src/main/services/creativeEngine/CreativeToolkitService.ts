@@ -23,6 +23,7 @@ import {
   type CreativeToolkitSnapshot,
 } from '../../../shared/creativeEngine/capabilityRegistry'
 import { resolveFfmpegPath } from '../audio/ffmpeg'
+import { defaultCreativeRuntimeService } from '../creativeRuntime/CreativeRuntimeService'
 import { defaultStockMediaSecretStore } from './stockMediaSecretStore'
 
 export interface CreativeMcpExtensionProvider {
@@ -392,8 +393,31 @@ export class CreativeToolkitService {
     const env = this.probeOpts.env ?? process.env
     const ffmpegPath = this.probeOpts.ffmpegPathOverride ?? resolveFfmpegPath()
     const ffmpegProbe = probeFfmpegCapabilities(ffmpegPath, Boolean(this.probeOpts.skipBinaryProbes))
-    const hfPocDir = this.probeOpts.hyperframesPocDirOverride ?? 'C:\\Projetos\\AtlasStudio-HyperFrames-PoC'
-    const hasHyperframesPoc = fs.existsSync(hfPocDir)
+    const hfPocDir = this.probeOpts.hyperframesPocDirOverride ?? env.ATLAS_HYPERFRAMES_DIR?.trim() ?? ''
+    const hasHyperframesPoc = Boolean(hfPocDir && fs.existsSync(hfPocDir))
+
+    // ATLAS-QA-024: sincroniza disponibilidade real com CreativeRuntimeService (sem hardcode contraditório)
+    let runtimeResources: ReturnType<typeof defaultCreativeRuntimeService.getSnapshot>['resources'] = []
+    try {
+      runtimeResources = defaultCreativeRuntimeService.getSnapshot({
+        skipExternalProbes: Boolean(this.probeOpts.skipBinaryProbes),
+      }).resources
+    } catch {
+      runtimeResources = []
+    }
+    const threeRes = runtimeResources.find((r) => r.id === 'three-js')
+    const blenderRes = runtimeResources.find((r) => r.id === 'blender-cli')
+    const opencvRes = runtimeResources.find((r) => r.id === 'opencv-python')
+    const scenedetectRes = runtimeResources.find((r) => r.id === 'pyscenedetect')
+    const musicAdvRes = runtimeResources.find((r) => r.id === 'music-intelligence-advanced')
+    const hasThreeInstalled = Boolean(threeRes?.maturity.installed)
+    const hasBlenderInstalled = Boolean(blenderRes?.maturity.installed)
+    const pyPresentNames = [
+      opencvRes?.maturity.installed ? `OpenCV ${opencvRes.installedVersion ?? ''}`.trim() : null,
+      scenedetectRes?.maturity.installed ? `PySceneDetect ${scenedetectRes.installedVersion ?? ''}`.trim() : null,
+      musicAdvRes?.installedVersion?.includes('librosa') ? musicAdvRes.installedVersion : null,
+    ].filter((v): v is string => Boolean(v))
+    const hasPythonVisionInstalled = pyPresentNames.length > 0
 
     const libraries: CreativeLibraryStatus[] = [
       {
@@ -456,35 +480,41 @@ export class CreativeToolkitService {
       {
         id: 'three-js',
         name: 'Three.js (WebGL 3D)',
-        version: null,
+        version: hasThreeInstalled ? (threeRes?.installedVersion ?? 'local') : null,
         license: 'MIT',
         commercialSafe: true,
-        installed: false,
+        installed: hasThreeInstalled,
         runtimeKind: 'node_npm',
         role: 'Elementos 3D programáveis no Creative Code Lab (opcional)',
-        limitations: ['Não instalado no bundle base para preservar leveza; composições 3D leves usam Canvas/CSS3D/SVG até instalação explícita.'],
+        limitations: hasThreeInstalled
+          ? ['Instalado no runtime isolado do Atlas Studio e pronto para composições WebGL 3D.']
+          : ['Não instalado no runtime local; composições 3D leves usam Canvas/CSS3D/SVG até instalação explícita.'],
       },
       {
         id: 'blender',
         name: 'Blender CLI',
-        version: null,
+        version: hasBlenderInstalled ? (blenderRes?.installedVersion ?? 'local') : null,
         license: 'GPLv3 (external child process)',
         commercialSafe: true,
-        installed: false,
+        installed: hasBlenderInstalled,
         runtimeKind: 'binary',
         role: 'Renderização 3D cinematográfica opcional quando instalado no host',
-        limitations: ['Não instalado no host atual; opcional e descoberto dinamicamente se presente no PATH.'],
+        limitations: hasBlenderInstalled
+          ? ['Blender detectado no ambiente local para renderizações 3D headless.']
+          : ['Não instalado no host atual; opcional e descoberto dinamicamente se presente no PATH.'],
       },
       {
         id: 'opencv-pyscenedetect-librosa-moviepy',
-        name: 'OpenCV / PySceneDetect / Librosa / MoviePy (Python opcional)',
-        version: null,
-        license: 'Apache-2.0 / BSD-3 / ISC / MIT',
+        name: 'OpenCV / PySceneDetect / Librosa (Python isolado)',
+        version: hasPythonVisionInstalled ? pyPresentNames.join(' · ') : null,
+        license: 'Apache-2.0 / BSD-3 / ISC',
         commercialSafe: true,
-        installed: false,
+        installed: hasPythonVisionInstalled,
         runtimeKind: 'python_optional',
-        role: 'Adaptadores opcionais; 95%+ já coberto localmente por FFmpeg + acousticEngine TS',
-        limitations: ['Ausentes no Python local; não obrigatórios para o Open Creative Engine.'],
+        role: 'Adaptadores Python de visão computacional e análise musical no venv isolado do Creative Runtime',
+        limitations: hasPythonVisionInstalled
+          ? [`Disponível no venv isolado do Creative Runtime (${pyPresentNames.join(', ')}).`]
+          : ['Ausentes no runtime Python local; fallback nativo FFmpeg + acousticEngine TS permanece operacional.'],
       },
     ]
 

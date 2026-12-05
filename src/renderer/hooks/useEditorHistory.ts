@@ -16,6 +16,7 @@ type HistoryAction =
   | { type: 'commit'; next: EditorTimeline; key: string | null; at: number }
   | { type: 'undo' }
   | { type: 'redo' }
+  | { type: 'rebase'; value: EditorTimeline }
   | { type: 'reset'; value: EditorTimeline }
 
 function reducer(state: HistoryState, action: HistoryAction): HistoryState {
@@ -49,6 +50,16 @@ function reducer(state: HistoryState, action: HistoryAction): HistoryState {
       if (!next) return state
       return { past: [...state.past, state.present], present: next, future: rest, lastKey: null, lastAt: 0 }
     }
+    case 'rebase':
+      // Atualiza o presente após sincronização externa (ex.: IA/Comfy) preservando o histórico de Undo do usuário.
+      if (action.value === state.present) return state
+      return {
+        past: [...state.past, state.present].slice(-HISTORY_LIMIT),
+        present: action.value,
+        future: [],
+        lastKey: null,
+        lastAt: 0,
+      }
     case 'reset':
       return { past: [], present: action.value, future: [], lastKey: null, lastAt: 0 }
   }
@@ -69,6 +80,7 @@ export function useEditorHistory(initial: EditorTimeline) {
   )
   const undo = useCallback(() => dispatch({ type: 'undo' }), [])
   const redo = useCallback(() => dispatch({ type: 'redo' }), [])
+  const rebase = useCallback((value: EditorTimeline) => dispatch({ type: 'rebase', value }), [])
   const reset = useCallback((value: EditorTimeline) => dispatch({ type: 'reset', value }), [])
   const canUndo = state.past.length > 0
   const canRedo = state.future.length > 0
@@ -80,8 +92,9 @@ export function useEditorHistory(initial: EditorTimeline) {
       commit,
       undo,
       redo,
+      rebase,
       reset,
     }),
-    [canRedo, canUndo, commit, redo, reset, state.present, undo],
+    [canRedo, canUndo, commit, rebase, redo, reset, state.present, undo],
   )
 }

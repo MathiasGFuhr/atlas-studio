@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Monitor, Bot, Save, LogOut, Link as LinkIcon, RefreshCw, User, Sparkles, LogIn, LayoutGrid, ExternalLink, Compass, Clapperboard, Image as ImageIcon } from 'lucide-react'
 import type { AntigravityStatus, AppSettings, ClaudeProviderStatus } from '@shared/types'
@@ -46,6 +46,8 @@ export function SettingsPage({
   const api = getAtlasApi()
   const { push, pushError } = useToast()
   const [settings, setSettings] = useState<AppSettings | null>(null)
+  const savedSettingsRef = useRef<AppSettings | null>(null)
+  const [saving, setSaving] = useState(false)
   const [confirmLogout, setConfirmLogout] = useState(false)
   const [confirmAtlasLogout, setConfirmAtlasLogout] = useState(false)
   const [testing, setTesting] = useState(false)
@@ -90,6 +92,7 @@ export function SettingsPage({
           : Promise.resolve(null),
       ])
       if (cancelled) return
+      savedSettingsRef.current = s
       setSettings(s)
       setAntigravity(agy)
       setClaudeStatus(claude)
@@ -248,46 +251,79 @@ export function SettingsPage({
 
   async function pickAntigravityBinary() {
     if (!settings) return
-    const file = await api.dialog.selectExecutable()
-    if (!file) return
-    const next = { ...settings, antigravityBinaryPath: file }
-    setSettings(next)
-    const saved = await api.settings.update({ antigravityBinaryPath: file })
-    setSettings(saved)
-    onSettingsSaved?.(saved)
-    push('Caminho do Antigravity salvo.', 'success')
-    const status = await handleTestAntigravity()
-    if (status && status.authState === 'not_authenticated') setAgyLinkOpen(true)
+    try {
+      const file = await api.dialog.selectExecutable()
+      if (!file) return
+      const next = { ...settings, antigravityBinaryPath: file }
+      setSettings(next)
+      const saved = await api.settings.update({ antigravityBinaryPath: file })
+      savedSettingsRef.current = saved
+      setSettings(saved)
+      onSettingsSaved?.(saved)
+      push('Caminho do Antigravity salvo.', 'success')
+      const status = await handleTestAntigravity()
+      if (status && status.authState === 'not_authenticated') setAgyLinkOpen(true)
+    } catch (error) {
+      pushError(error, 'Não foi possível salvar o caminho do Antigravity.')
+    }
   }
 
   async function handleAntigravityLogout() {
     setConfirmAgyLogout(false)
-    const next = await api.antigravity.logout()
-    setAntigravity(next)
-    push('Antigravity desvinculado.', 'default')
+    try {
+      const next = await api.antigravity.logout()
+      setAntigravity(next)
+      push('Antigravity desvinculado.', 'default')
+    } catch (error) {
+      pushError(error, 'Não foi possível desvincular o Antigravity.')
+    }
   }
 
   async function save() {
-    if (!settings) return
-    const { notificationReadKeys, ...patch } = settings
-    void notificationReadKeys
+    if (!settings || saving) return
+    const baseline = savedSettingsRef.current
+    const dirtyPatch: Partial<AppSettings> = {}
+    const keys = Object.keys(settings) as Array<keyof AppSettings>
+    for (const key of keys) {
+      if (key === 'notificationReadKeys') continue
+      if (!baseline || JSON.stringify(settings[key]) !== JSON.stringify(baseline[key])) {
+        ;(dirtyPatch as Record<string, unknown>)[key] = settings[key]
+      }
+    }
+    const workspaceEdited =
+      dirtyPatch.workspacePath !== undefined && typeof dirtyPatch.workspacePath === 'string'
+    if (workspaceEdited && !dirtyPatch.workspacePath!.trim()) {
+      push('Informe uma pasta de workspace válida antes de salvar.', 'error')
+      return
+    }
+    setSaving(true)
     try {
-      if (settings.accountName.trim()) {
+      if (settings.accountName.trim() && (!baseline || settings.accountName !== baseline.accountName)) {
         await api.account.updateProfile(settings.accountName)
       }
-      const next = await api.settings.update(patch)
+      const next =
+        Object.keys(dirtyPatch).length > 0
+          ? await api.settings.update(dirtyPatch)
+          : await api.settings.get()
+      savedSettingsRef.current = next
       setSettings(next)
       onSettingsSaved?.(next)
       notifySettingsChanged()
       push('Alterações salvas.', 'success')
     } catch (error) {
       pushError(error, 'Não foi possível salvar as configurações.')
+    } finally {
+      setSaving(false)
     }
   }
 
   async function handleAtlasLogout() {
     setConfirmAtlasLogout(false)
-    await api.account.signOut()
+    try {
+      await api.account.signOut()
+    } catch (error) {
+      pushError(error, 'Não foi possível encerrar a sessão.')
+    }
   }
 
   if (!settings) {
@@ -1097,15 +1133,20 @@ export function SettingsPage({
                 checked={Boolean(settings.developerDiagnosticsMode)}
                 onChange={async (e) => {
                   const enabled = e.target.checked
-                  const next = await api.settings.update({ developerDiagnosticsMode: enabled })
-                  setSettings(next)
-                  onSettingsSaved?.(next)
-                  notifySettingsChanged()
-                  push(
-                    enabled
-                      ? 'Modo de diagnóstico para desenvolvedores ativado na interface.'
-                      : 'Modo de diagnóstico para desenvolvedores desativado.',
-                  )
+                  try {
+                    const next = await api.settings.update({ developerDiagnosticsMode: enabled })
+                    savedSettingsRef.current = next
+                    setSettings(next)
+                    onSettingsSaved?.(next)
+                    notifySettingsChanged()
+                    push(
+                      enabled
+                        ? 'Modo de diagnóstico para desenvolvedores ativado na interface.'
+                        : 'Modo de diagnóstico para desenvolvedores desativado.',
+                    )
+                  } catch (error) {
+                    pushError(error, 'Não foi possível atualizar o modo de diagnóstico.')
+                  }
                 }}
                 className="h-4 w-4 rounded border-border accent-accent"
               />
@@ -1124,14 +1165,21 @@ export function SettingsPage({
       <div className="mt-5 flex justify-end gap-3">
         <Button
           variant="secondary"
+          disabled={saving}
           onClick={() => {
-            void api.settings.get().then(setSettings)
+            void api.settings
+              .get()
+              .then((fresh) => {
+                savedSettingsRef.current = fresh
+                setSettings(fresh)
+              })
+              .catch((err) => pushError(err, 'Não foi possível recarregar as configurações.'))
           }}
         >
           Cancelar
         </Button>
-        <Button icon={<Save className="h-4 w-4" />} onClick={() => void save()}>
-          Salvar alterações
+        <Button icon={<Save className="h-4 w-4" />} disabled={saving} onClick={() => void save()}>
+          {saving ? 'Salvando...' : 'Salvar alterações'}
         </Button>
       </div>
 

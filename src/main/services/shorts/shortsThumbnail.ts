@@ -58,21 +58,54 @@ export async function ensureShortsThumbnail(job: ShortsJob): Promise<string | nu
   return fs.existsSync(thumb) ? toAtlasMediaUrl(thumb) : null
 }
 
+const POSTER_FAILURE_COOLDOWN_MS = 60_000
+const failedPosterAttempts = new Map<string, number>()
+
+function cleanupStaleClipPosters(jobId: string, clipId: string, keepFilePath: string): void {
+  const postersDir = path.join(shortsJobCacheDir(jobId), 'posters')
+  if (!fs.existsSync(postersDir)) return
+  const prefix = `${clipId}-`
+  const keepName = path.basename(keepFilePath).toLowerCase()
+  try {
+    for (const entry of fs.readdirSync(postersDir)) {
+      if (!entry.startsWith(prefix) || !entry.toLowerCase().endsWith('.jpg')) continue
+      if (entry.toLowerCase() === keepName) continue
+      fs.rmSync(path.join(postersDir, entry), { force: true })
+    }
+  } catch {
+    /* limpeza best-effort */
+  }
+}
+
 export async function ensureShortsClipPoster(job: ShortsJob, clip: ShortsClip): Promise<string | null> {
   if (!clip.id || !fs.existsSync(job.sourcePath)) return null
   const at = clipPosterSeekSeconds(clip)
   const output = shortsClipPosterFile(job.id, clip.id, at)
   if (fs.existsSync(output)) return toAtlasMediaUrl(output)
+
+  const attemptKey = `${job.id}:${clip.id}:${Math.round(Math.max(0, at) * 1000)}`
+  const lastFailedAt = failedPosterAttempts.get(attemptKey)
+  if (lastFailedAt != null && Date.now() - lastFailedAt < POSTER_FAILURE_COOLDOWN_MS) {
+    return null
+  }
+
   try {
     await extractVideoThumbnail({ sourcePath: job.sourcePath, outputPath: output, atSeconds: at })
   } catch {
     try {
       await extractVideoThumbnail({ sourcePath: job.sourcePath, outputPath: output, atSeconds: clip.start })
     } catch {
+      failedPosterAttempts.set(attemptKey, Date.now())
       return null
     }
   }
-  return fs.existsSync(output) ? toAtlasMediaUrl(output) : null
+  if (fs.existsSync(output)) {
+    failedPosterAttempts.delete(attemptKey)
+    cleanupStaleClipPosters(job.id, clip.id, output)
+    return toAtlasMediaUrl(output)
+  }
+  failedPosterAttempts.set(attemptKey, Date.now())
+  return null
 }
 
 export async function ensureShortsClipPosters(job: ShortsJob): Promise<void> {

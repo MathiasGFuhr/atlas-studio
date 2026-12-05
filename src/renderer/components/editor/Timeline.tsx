@@ -727,7 +727,7 @@ export function Timeline({
       }
       const baseTimeline = timelineRef.current
       const track = findTrack(baseTimeline, clip.trackId)
-      if (!track || track.locked) return
+      if (!track || track.locked || clip.locked) return
       event.preventDefault()
 
       dragRef.current = {
@@ -1292,7 +1292,7 @@ export function Timeline({
                     zoom={zoom}
                     height={height}
                     selected={selected.has(clip.id)}
-                    locked={track.locked}
+                    locked={track.locked || Boolean(clip.locked)}
                     inView={clipEnd(clip) >= from - 4 && clip.start <= to + 4}
                     onPointerDown={handleClipPointerDown}
                     onRemoveTransition={onRemoveTransition}

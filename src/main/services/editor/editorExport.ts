@@ -32,6 +32,24 @@ import { renderTimelineMotionOverlays } from './motionTitleExportRenderer'
 /** Acima disso o grafo vai para arquivo: a linha de comando do Windows tem limite de ~32k. */
 const INLINE_FILTER_LIMIT = 6000
 
+function resolveDefaultDrawtextFontFile(): string | null {
+  const candidates =
+    process.platform === 'win32'
+      ? [
+          path.join(process.env.WINDIR || 'C:\\Windows', 'Fonts', 'segoeui.ttf'),
+          path.join(process.env.WINDIR || 'C:\\Windows', 'Fonts', 'arial.ttf'),
+          path.join(process.env.WINDIR || 'C:\\Windows', 'Fonts', 'calibri.ttf'),
+        ]
+      : [
+          '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+          '/System/Library/Fonts/Supplemental/Arial.ttf',
+        ]
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate
+  }
+  return null
+}
+
 /** Retorna o próximo caminho disponível no formato `short 01.mp4`, `short 02.mp4`, etc. */
 export function nextShortOutputPath(folderPath: string): string {
   const dir = path.resolve(folderPath)
@@ -127,6 +145,7 @@ export async function exportEditorProject(input: {
       videoOnly: input.videoOnly,
       maxQuality: input.maxQuality,
       transparentBackground,
+      defaultFontFile: resolveDefaultDrawtextFontFile(),
     })
 
     const args = ['-y', '-hide_banner', ...plan.inputArgs]
