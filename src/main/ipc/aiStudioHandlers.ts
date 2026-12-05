@@ -352,7 +352,7 @@ export function registerAiStudioHandlers() {
       .object({
         runId: z.string().trim().min(1),
         approvalMode: z.enum(['guided', 'autonomous']).optional(),
-        maxRetriesPerRef: z.number().int().min(1).max(3).optional(),
+        maxRetriesPerRef: z.number().int().min(1).max(8).optional(),
         authorizationId: z.string().trim().min(1).optional(),
       })
       .parse(rawInput)

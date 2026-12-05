@@ -85,6 +85,8 @@ const CODE_TO_CATEGORY: Record<string, FlowErrorCategory> = {
   FLOW_REMOTE_RESULT_UNCERTAIN: 'remote_result_uncertain',
   // Timeout ANTES do envio (preflight lento): seguro repetir.
   FLOW_PREFLIGHT_TIMEOUT: 'timeout',
+  FLOW_PROVIDER_TIMEOUT: 'timeout',
+  CONTROL_OP_TIMEOUT: 'timeout',
   // Upload de ingredientes.
   FLOW_INGREDIENTS_ATTACHMENT_FAILED: 'upload_failure',
   REFERENCES_NOT_ATTACHED: 'upload_failure',
@@ -307,6 +309,7 @@ function categoryFromMessage(message: string): FlowErrorCategory | null {
   if (/\b429\b|rate.?limit|unusual activity|too many requests|atividade incomum|usage limit|daily limit|quota exceeded|limite de uso|limite atingido/.test(m)) return 'rate_limit'
   if (/insufficient credits|not enough credits|out of credits|saldo insuficiente|sem cr[eé]ditos|plan benefit exhausted|benef[ií]cio do plano esgotado|tier limit reached/.test(m)) return 'permanent_provider_restriction'
   if (/econnrefused|econnreset|socket hang up|fetch failed|network error|enotfound/.test(m)) return 'connection_failure'
+  if (/operation was aborted|aborterror|signal is aborted|request aborted|control_op_timeout/.test(m)) return 'timeout'
   if (/not authenticated|sign.?in required|n[aã]o autenticad|login required|auth_expired/.test(m)) return 'auth_error'
   if (/policy|unsafe|safety|violat|bloqueado por pol[ií]tica/.test(m)) return 'permanent_provider_restriction'
   if (/references_not_attached|upload (failed|falhou)|falha (no|de) upload/.test(m)) return 'upload_failure'

@@ -128,17 +128,26 @@ export function detectJustifiedNaturalPhenomena(input: {
     if (!found.includes(p)) found.push(p)
   }
 
-  // 1. Chuva em tempestade / cena chuvosa real
+  // 1. Chuva em tempestade / cena chuvosa real (ignora estruturas de proteção como "rain cover" e respeita proibições explícitas de chuva/umidade como "completely dry" / "zero moisture")
+  const rawCombinedForNegation = `${String(input.prompt ?? '')}\n${String(input.artisticContext ?? '')}`
+  const rainExplicitlyForbidden =
+    /\b(?:no\s+rain|without\s+rain|zero\s+rain|zero\s+moisture|zero\s+puddles?|completely\s+dry|bone[-\s]?dry|100%\s+sec[oa]|completamente\s+sec[oa]|piso\s+sec[oa]|p[aá]tio\s+(?:completamente\s+)?sec[oa]|sem\s+chuva|nada\s+de\s+chuva|sem\s+umidade|sem\s+po[cç]as?)\b/i.test(
+      rawCombinedForNegation,
+    )
+  const combinedWithoutRainProtection = combined.replace(
+    /\b(?:rain\s*(?:cover|canopy|roof|shelter|shield|guard|barrier|gutter|drain|jacket|coat|boots?|protection|proof)|cobertura\s+(?:contra|de)\s+chuva|prote[cç][aã]o\s+contra\s+chuva|abrigo\s+(?:contra|da)\s+chuva|calha\s+de\s+chuva|capa\s+de\s+chuva)\b/gi,
+    ' ',
+  )
   if (
+    !rainExplicitlyForbidden &&
     /\b(rain|rainy|raining|raindrops?|rainstorm|downpour|thunderstorm|stormy|drizzle|rain[-\s]?streaked|chuva|chuvosa?|tempestade|garoa|pingos\s+de\s+chuva)\b/i.test(
-      combined,
+      combinedWithoutRainProtection,
     )
   ) {
     add('rain_storm')
   }
 
   // 2. Neve em paisagem de inverno (ignora metáforas musicais como "snowy cinematic strings" e respeita proibições explícitas como "nada de neve" / "no snow")
-  const rawCombinedForNegation = `${String(input.prompt ?? '')}\n${String(input.artisticContext ?? '')}`
   const snowExplicitlyForbidden = /\b(?:no\s+snow|without\s+snow|nada\s+de\s+neve|sem\s+neve)\b/i.test(
     rawCombinedForNegation,
   )

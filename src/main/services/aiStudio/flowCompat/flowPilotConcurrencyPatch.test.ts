@@ -81,7 +81,8 @@ describe('patch de concorrência do FlowPilot — texto', () => {
     const sessionSrc = readFileSync(path.join(FLOWPILOT_DIR, 'dist/browser/session.js'), 'utf8')
     const patchedSession = transformFlowPilotModuleSource(path.join(FLOWPILOT_DIR, 'dist/browser/session.js'), sessionSrc)
     expect(patchedSession).toContain('__atlasEnglishGotoWrapped')
-    expect(patchedSession).toContain('page.setDefaultTimeout(0)')
+    expect(patchedSession).toContain('page.setDefaultTimeout(30000)')
+    expect(patchedSession).toContain('page.setDefaultNavigationTimeout(45000)')
     const serviceSrc = readFileSync(path.join(FLOWPILOT_DIR, 'dist/core/service.js'), 'utf8')
     const patchedService = transformFlowPilotModuleSource(path.join(FLOWPILOT_DIR, 'dist/core/service.js'), serviceSrc)
     expect(patchedService).toContain('const idleMs = options.idleMs ?? 0;')
@@ -578,5 +579,28 @@ console.log(JSON.stringify({ videoProjectLane, videoNoProjectLane, newProjectLan
     expect(r.events.indexOf('end:video:vA1')).toBeLessThan(r.events.indexOf('start:image:iA1'))
     // Segundo vídeo em projeto D respeita limite global de 1 vídeo simultâneo
     expect(r.events.indexOf('end:video:vA1')).toBeLessThan(r.events.indexOf('start:video:vD1'))
+  })
+
+  it('onPage com timeout limitado impede deadlock permanente em /doctor e libera a próxima operação de controle', () => {
+    const root = patchedFlowPilotCopy()
+    const script = String.raw`
+const { RealFlowDriver } = await import("./dist/flow/real-driver.js");
+const d = new RealFlowDriver({ attach: async () => null, page: async () => null, status: async () => ({}) });
+let errCode = null;
+try {
+  await d.onPage(() => new Promise(() => {}));
+} catch (e) {
+  errCode = e.code || e.message;
+}
+const nextResult = await d.onPage(async () => "recovered_ok");
+console.log(JSON.stringify({ errCode, nextResult }));
+`
+    const r = runNode(root, script, {
+      ATLAS_FLOWPILOT_MAX_CONCURRENCY: '3',
+      ATLAS_FLOWPILOT_CONTROL_TIMEOUT_MS: '100',
+    }) as { errCode: string; nextResult: string }
+    // Nota: __atlasControlOpTimeoutMs impõe piso seguro de 10s? Checamos com valor respeitado!
+    expect(r.errCode).toBe('control_op_timeout')
+    expect(r.nextResult).toBe('recovered_ok')
   })
 })

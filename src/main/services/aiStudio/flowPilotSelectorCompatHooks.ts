@@ -24,7 +24,7 @@ import { applyQueueConcurrencyPatch, applyRealDriverConcurrencyPatch } from './f
 export const FLOWPILOT_COMPAT_HEADER_NAME = 'x-atlas-flowpilot-compat'
 /** Última revisão conhecida do registro versionado; a revisão ATIVA vem de `ATLAS_FLOWPILOT_COMPAT_REVISION`. */
 export const FLOWPILOT_COMPAT_HEADER_VALUE: string = LATEST_FLOW_COMPAT_REVISION
-export const FLOWPILOT_COMPAT_HOOK_VERSION = '6.7.2'
+export const FLOWPILOT_COMPAT_HOOK_VERSION = '6.7.3'
 export const SUPPORTED_FLOWPILOT_VERSION_RE = /^0\.1\.\d+(?:-[0-9A-Za-z.-]+)?$/
 
 export const PATCHED_INGREDIENT_CHIP_NAME_RE =
@@ -1316,8 +1316,8 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
     const gotoWrapTarget = `        page.setDefaultTimeout(ACTION_TIMEOUT_MS);
         const goto = page.goto.bind(page);
         page.goto = (url, options) => goto(withEnglishUi(url), options);`
-    const gotoWrapPatched = `        page.setDefaultTimeout(0);
-        if (typeof page.setDefaultNavigationTimeout === "function") page.setDefaultNavigationTimeout(0);
+    const gotoWrapPatched = `        page.setDefaultTimeout(30000);
+        if (typeof page.setDefaultNavigationTimeout === "function") page.setDefaultNavigationTimeout(45000);
         if (!page.__atlasEnglishGotoWrapped) {
             page.__atlasEnglishGotoWrapped = true;
             const goto = page.goto.bind(page);

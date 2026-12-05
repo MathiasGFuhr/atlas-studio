@@ -308,6 +308,10 @@ export interface ReferenceBatchRecord {
   pauseReason?: 'user' | 'restart_interrupted' | 'provider_unavailable' | 'needs_attention' | null
   /** Retomadas automáticas já tentadas para falhas transitórias (com teto seguro). */
   autoResumeAttempts?: number
+  /** `true` quando o lote foi iniciado/conduzido pelo orquestrador autônomo (retomada contínua sem travar em espera humana). */
+  autonomousAdvancerOwned?: boolean
+  /** Quantidade de rodadas de retomada autônoma já executadas para este lote de referências. */
+  autonomousResumeRounds?: number
   /** Horário previsto para próxima retomada automática quando em pausa transitória. */
   nextAutoResumeAt?: string | null
   /** Diagnóstico detalhado da última parada do lote. */

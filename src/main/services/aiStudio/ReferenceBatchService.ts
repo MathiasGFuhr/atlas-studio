@@ -582,6 +582,7 @@ export class ReferenceBatchService {
     approvalMode?: ReferenceBatchApprovalMode
     maxRetriesPerRef?: number
     authorizationId?: string
+    autonomousAdvancerOwned?: boolean
   }): Promise<ReferenceBatchRecord> {
     if (this.activeRunners.has(input.runId)) {
       throw new Error('Já existe um lote de geração de referências em execução para esta produção.')
@@ -660,7 +661,8 @@ export class ReferenceBatchService {
     // Respeita o modo de autonomia escolhido pelo usuário (ou override explícito)
     const approvalMode: ReferenceBatchApprovalMode =
       input.approvalMode ?? (run.autonomyLevel === 'autonomous_bounded' ? 'autonomous' : 'guided')
-    const maxRetriesPerRef = Math.max(1, Math.min(3, Math.floor(input.maxRetriesPerRef ?? 2)))
+    const defaultRetriesPerRef = input.autonomousAdvancerOwned ? 3 : 2
+    const maxRetriesPerRef = Math.max(1, Math.min(8, Math.floor(input.maxRetriesPerRef ?? defaultRetriesPerRef)))
 
     const orderedGeneratable = dag.topologicalOrder
       .map((id) => graphRec.graph.nodes[id])
@@ -764,6 +766,8 @@ export class ReferenceBatchService {
       creditsUsedInBatch: 0,
       imagesGeneratedInBatch: 0,
       startedWithFreeModality,
+      autonomousAdvancerOwned: input.autonomousAdvancerOwned === true ? true : undefined,
+      autonomousResumeRounds: input.autonomousAdvancerOwned === true ? 0 : undefined,
       startedAt: now,
       elapsedMs: 0,
       lastResumedAt: now,
@@ -997,7 +1001,7 @@ export class ReferenceBatchService {
       } else if (
         item.status === 'waiting_dependencies' ||
         item.status === 'failed' ||
-        (item.status === 'rejected' && node.status === 'revision_required')
+        (item.status === 'rejected' && (node.status === 'revision_required' || node.status === 'rejected'))
       ) {
         item.status = 'pending'
         // Falha de infraestrutura (sessão ocupada, serviço fora) nunca é tentativa de geração: devolve todas.
@@ -1796,6 +1800,26 @@ export class ReferenceBatchService {
         errorMessage: null,
       })
 
+      const lastQcFailedCategories = new Set(
+        (targetNode.latestVisualQc?.checkedCriteria ?? [])
+          .filter((c) => c.applicable && !c.passed)
+          .map((c) => c.category),
+      )
+      // Evita auto-contaminação: em retentativas de cantor, músicos, banda completa, v2+ ou reprovações
+      // de figurino/cenário/identidade/anatomia/instrumentos, regenera limpo a partir dos ancestrais oficiais
+      // em vez de anexar a própria imagem defeituosa anterior como ingrediente.
+      const avoidEditingRejectedImage =
+        COMPOSITION_DEFINED_ROLES.has(targetNode.roleCategory ?? '') ||
+        referenceNodeInvolvesSinger(targetNode.nodeKind) ||
+        targetNode.nodeKind === 'musician_wardrobe' ||
+        targetNode.nodeKind === 'band_ensemble' ||
+        targetNode.currentVersion >= 2 ||
+        lastQcFailedCategories.has('wardrobe_bible_fidelity') ||
+        lastQcFailedCategories.has('scenario_architecture') ||
+        lastQcFailedCategories.has('facial_identity') ||
+        lastQcFailedCategories.has('tattoos_and_anatomy') ||
+        lastQcFailedCategories.has('official_instruments')
+
       let execRes: Awaited<ReturnType<AtlasToolsExecutor['execute']>>
       try {
         execRes = await this.executor.execute(
@@ -1817,8 +1841,7 @@ export class ReferenceBatchService {
                 DEFAULT_AI_STUDIO_IMAGE_MODEL,
               uploadRightsConsented: true,
               editExistingVersion:
-                !COMPOSITION_DEFINED_ROLES.has(targetNode.roleCategory ?? '') &&
-                !referenceNodeInvolvesSinger(targetNode.nodeKind) &&
+                !avoidEditingRejectedImage &&
                 targetNode.currentVersion >= 1 &&
                 targetNode.status === 'revision_required',
               includeUpstreamIngredients: !useSiblingPerspectives,

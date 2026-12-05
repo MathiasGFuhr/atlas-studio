@@ -19,6 +19,7 @@ import {
 } from '../../../shared/aiStudio/photographicRealismPolicy'
 import { transformFlowPilotModuleSource } from '../aiStudio/flowPilotSelectorCompatHooks'
 import { extractFlowProjectIdFromDto } from '../flow/video/FlowPilotHttpProvider'
+import { classifyFlowError } from '../flow/flowErrorTaxonomy'
 
 describe('Regressão — Prompts de Expansão Flow, Realismo e Liveness FlowPilot', () => {
   it('compacta gênero Suno longo e paleta PT-BR gigante evitando explosão (>3.000 chars) e vazamento de tatuagem em cenas sem cantor', () => {
@@ -239,5 +240,26 @@ describe('Regressão — Prompts de Expansão Flow, Realismo e Liveness FlowPilo
         error: { message: 'failed at https://flow.google.com/project/6c2d7159-f5b6-4e9c-99a7-c6d6092b6f0c' },
       }),
     ).toBe('6c2d7159-f5b6-4e9c-99a7-c6d6092b6f0c')
+  })
+
+  it('photographicRealismPolicy não ativa rain_storm em "translucent rain cover" / "completely dry" e preserva chuva real', () => {
+    const dryCourtyardPrompt =
+      'Natural photorealistic 35mm cinema shot of drummer seated at the rear center of a bone-dry Brazilian courtyard under an oxidized corten steel pergola with translucent rain cover, over completely dry Portuguese cobblestone with zero moisture, zero puddles, and zero wet reflections.'
+    expect(detectJustifiedNaturalPhenomena({ prompt: dryCourtyardPrompt })).not.toContain('rain_storm')
+
+    const realRainPrompt = 'Photorealistic 35mm wide shot of an outdoor cobblestone street during a heavy rainstorm with wet reflections.'
+    expect(detectJustifiedNaturalPhenomena({ prompt: realRainPrompt })).toContain('rain_storm')
+  })
+
+  it('classifyFlowError trata AbortError ("This operation was aborted") e control_op_timeout como timeout recuperável de infraestrutura', () => {
+    const aborted = classifyFlowError({ code: 'EXECUTION_ERROR', message: 'This operation was aborted' })
+    expect(aborted.category).toBe('timeout')
+    expect(aborted.infrastructure).toBe(true)
+    expect(aborted.consumesTechnicalAttempt).toBe(false)
+    expect(aborted.consumesArtisticAttempt).toBe(false)
+
+    const controlTimeout = classifyFlowError({ code: 'CONTROL_OP_TIMEOUT', message: 'FlowPilot control operation timed out' })
+    expect(controlTimeout.category).toBe('timeout')
+    expect(controlTimeout.infrastructure).toBe(true)
   })
 })

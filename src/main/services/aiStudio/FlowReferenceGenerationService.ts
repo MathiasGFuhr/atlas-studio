@@ -1648,6 +1648,25 @@ export class FlowReferenceGenerationService {
                     },
                   }
                 }
+                const docMsg = docErr instanceof Error ? docErr.message : String(docErr)
+                if (
+                  (docErr instanceof Error && docErr.name === 'AbortError') ||
+                  /operation was aborted|aborterror|timed?\s*out|control_op_timeout|fetch failed|econnrefused|econnreset/i.test(
+                    docMsg,
+                  )
+                ) {
+                  return {
+                    ok: false as const,
+                    envelope: {
+                      status: 'retryable_error',
+                      requestId: input.requestId,
+                      error: {
+                        code: 'FLOW_PREFLIGHT_TIMEOUT',
+                        message: `Verificação prévia (/doctor) do FlowPilot expirou temporariamente: ${docMsg}`,
+                      },
+                    },
+                  }
+                }
                 throw docErr
               }
             } else {

@@ -256,6 +256,7 @@ async function __atlasDirectDownloadImage(page, item, outDir, jobId, n) {
 const __atlasLaneIdleMs = 3 * 60_000;
 const __atlasEvalTimeoutMs = Math.max(2_000, Number(process.env.ATLAS_FLOWPILOT_EVAL_TIMEOUT_MS ?? "45000") || 45_000);
 const __atlasModelsTimeoutMs = Math.max(3_000, Number(process.env.ATLAS_FLOWPILOT_MODELS_TIMEOUT_MS ?? "60000") || 60_000);
+const __atlasControlOpTimeoutMs = Math.max(50, Number(process.env.ATLAS_FLOWPILOT_CONTROL_TIMEOUT_MS ?? "55000") || 55_000);
 const __atlasAls = new __AtlasAls();
 const __atlasStats = {
     maxConcurrency: __atlasMax,
@@ -362,7 +363,7 @@ function __atlasWrapSession(driver) {
         const ctx = __atlasAls.getStore();
         const browser = lanePages.size > 0 || ctx ? await session.attach() : null;
         if (!ctx) {
-            if (lanePages.size === 0) return original();
+            if (lanePages.size === 0) return __atlasPrepare(await original());
             // Controle (selftest, saldo, modelos, projetos): nunca uma aba de geração.
             const context = browser.contexts()[0] ?? (await browser.newContext());
             const free = context.pages().filter((p) => !lanePages.has(p) && !p.isClosed());
@@ -441,6 +442,24 @@ function __atlasInLane(driver, key, fn) {
     return result;
 }
 if (__atlasMax > 1) {
+    const __atlasOrigOnPage = RealFlowDriver.prototype.onPage;
+    if (typeof __atlasOrigOnPage === "function") {
+        RealFlowDriver.prototype.onPage = function (fn) {
+            return __atlasOrigOnPage.call(this, () => {
+                let timer;
+                return Promise.race([
+                    Promise.resolve().then(fn),
+                    new Promise((_, reject) => {
+                        timer = setTimeout(() => {
+                            const err = new Error("FlowPilot control operation timed out after " + __atlasControlOpTimeoutMs + "ms");
+                            err.code = "control_op_timeout";
+                            reject(err);
+                        }, __atlasControlOpTimeoutMs);
+                    }),
+                ]).finally(() => clearTimeout(timer));
+            });
+        };
+    }
     const __atlasOrigAsJob = RealFlowDriver.prototype.asJob;
     RealFlowDriver.prototype.asJob = function (fn) {
         // Dentro de uma raia a aba é exclusiva dela: não marca "running" nem disputa a aba de controle.

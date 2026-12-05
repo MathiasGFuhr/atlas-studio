@@ -376,6 +376,9 @@ export function isFlowAccountSnapshotUsableForGeneration(
 
 /** Rodadas máximas de retomada automática de um lote de frames/B-roll parado no Modo Autônomo. */
 export const AUTONOMOUS_FRAME_RESUME_MAX_ROUNDS = 4
+/** Rodadas máximas de retomada automática de referências visuais no Modo Autônomo (modalidade gratuita vs. paga). */
+export const AUTONOMOUS_REFERENCE_RESUME_MAX_ROUNDS_FREE = 20
+export const AUTONOMOUS_REFERENCE_RESUME_MAX_ROUNDS_PAID = 4
 
 type MeasuredMusicSummary = {
   durationSec: number
@@ -775,6 +778,12 @@ export class AiStudioProductionOrchestrator {
       callbacks: {
         onBatchUpdated: (batch) => {
           this.emitRunUpdated(batch.runId, batch.ownerUserId)
+          if (
+            batch.status === 'waiting_human_approval' &&
+            batch.autonomousAdvancerOwned === true
+          ) {
+            this.scheduleAutonomousAdvance(batch.runId, batch.ownerUserId, 'reference_batch_needs_attention')
+          }
         },
         onAllReferencesApproved: (runId, ownerUserId) => {
           this.maybeTriggerAutoStoryboardAfterReferences(runId, ownerUserId)
@@ -6011,20 +6020,29 @@ export class AiStudioProductionOrchestrator {
       approvalMode?: ReferenceBatchApprovalMode
       maxRetriesPerRef?: number
       authorizationId?: string
+      autonomousAdvancerOwned?: boolean
     } = {},
   ): Promise<AiStudioIpcWorkspaceSnapshot> {
-    this.assertRunAccess(runId, ownerUserId)
+    const run = this.assertRunAccess(runId, ownerUserId)
     if (this.sceneFrameBatchService.isBatchRunning(runId)) {
       throw new Error(
         'Há um lote automático de frames do storyboard em execução. Pause ou aguarde a conclusão antes de iniciar um lote de referências.',
       )
     }
+    const effectiveApprovalMode: ReferenceBatchApprovalMode =
+      input.approvalMode ?? (run.autonomyLevel === 'autonomous_bounded' ? 'autonomous' : 'guided')
+    const owned =
+      input.autonomousAdvancerOwned ??
+      (run.autonomyLevel === 'autonomous_bounded' &&
+        effectiveApprovalMode === 'autonomous' &&
+        input.maxRetriesPerRef === undefined)
     await this.referenceBatchService.startBatch({
       runId,
       ownerUserId,
       approvalMode: input.approvalMode,
       maxRetriesPerRef: input.maxRetriesPerRef,
       authorizationId: input.authorizationId,
+      autonomousAdvancerOwned: owned,
     })
     return this.getWorkspaceSnapshot(runId, ownerUserId)
   }
@@ -8264,6 +8282,8 @@ export class AiStudioProductionOrchestrator {
   private readonly lastProgressAdvanceAt = new Map<string, number>()
   /** Intervalo antes de retomar sozinho um lote parado (filas gratuitas do Flow costumam destravar depois). */
   autonomousFrameResumeCooldownMs = 40 * 60_000
+  /** Intervalo curto antes de abrir nova rodada autônoma de referências visuais (padrão 10 s; sobrescrevível em testes). */
+  autonomousReferenceResumeCooldownMs = 10_000
   /** Limite máximo de rodadas de recuperação autônoma de performances por produção (evita loop infinito). */
   autonomousPerfRecoveryMaxRounds = 3
 
@@ -8543,12 +8563,18 @@ export class AiStudioProductionOrchestrator {
           }
           const refBatch = aiStudioRepository.getLatestReferenceBatchByRun(run.id, ownerUserId)
           if (!refBatch) {
-            await this.startReferenceBatch(run.id, ownerUserId, { approvalMode: 'autonomous' })
+            await this.startReferenceBatch(run.id, ownerUserId, {
+              approvalMode: 'autonomous',
+              autonomousAdvancerOwned: true,
+            })
             logger.info('ai_studio.autonomous_advance.references_started', { runId, trigger })
             return { action: 'references_started' }
           }
           if (refBatch.status === 'paused' && refBatch.pauseReason === 'user') {
             return { action: 'paused', detail: 'Lote de referências pausado pelo usuário.' }
+          }
+          if (refBatch.status === 'cancelled') {
+            return { action: 'paused', detail: 'Lote de referências cancelado pelo usuário.' }
           }
           if (
             refBatch.status === 'paused' &&
@@ -8558,6 +8584,69 @@ export class AiStudioProductionOrchestrator {
             await this.referenceBatchService.resumeBatch(run.id, ownerUserId)
             logger.info('ai_studio.autonomous_advance.references_resumed', { runId, trigger })
             return { action: 'references_resumed' }
+          }
+          const refItemsList = Object.values(refBatch.items ?? {})
+          const hasRecoverableAutonomousRefItems =
+            refBatch.approvalMode === 'autonomous' &&
+            refItemsList.some(
+              (it) =>
+                it.status === 'rejected' ||
+                it.status === 'failed' ||
+                it.status === 'pending' ||
+                it.status === 'waiting_dependencies' ||
+                it.status === 'waiting_human_approval',
+            )
+          const canAutoResumeRefBatch =
+            (refBatch.status === 'waiting_human_approval' || refBatch.status === 'failed') &&
+            refBatch.pauseReason !== 'user' &&
+            (refBatch.autonomousAdvancerOwned === true ||
+              (hasRecoverableAutonomousRefItems &&
+                (trigger === 'boot_recovery' ||
+                  trigger === 'stagnation_recovery' ||
+                  trigger === 'resumed_by_user' ||
+                  trigger === 'reference_batch_needs_attention' ||
+                  trigger === 'reference_batch_resume_cooldown')))
+          if (canAutoResumeRefBatch) {
+            const isFreeRefBatch =
+              refBatch.startedWithFreeModality === true || (refBatch.creditsUsedInBatch ?? 0) === 0
+            const maxRefRounds = isFreeRefBatch
+              ? AUTONOMOUS_REFERENCE_RESUME_MAX_ROUNDS_FREE
+              : AUTONOMOUS_REFERENCE_RESUME_MAX_ROUNDS_PAID
+            const rounds = refBatch.autonomousResumeRounds ?? 0
+            if (rounds < maxRefRounds) {
+              const immediateRecoveryTrigger =
+                trigger === 'boot_recovery' ||
+                trigger === 'stagnation_recovery' ||
+                trigger === 'resumed_by_user'
+              const stoppedAtMs = Date.parse(refBatch.pausedAt ?? refBatch.updatedAt) || Date.now()
+              const effectiveCooldownMs = Math.min(this.autonomousReferenceResumeCooldownMs, 10_000)
+              const waitMs = immediateRecoveryTrigger
+                ? 0
+                : effectiveCooldownMs - (Date.now() - stoppedAtMs)
+              if (waitMs > 0) {
+                if (refBatch.autonomousAdvancerOwned !== true) {
+                  aiStudioRepository.saveReferenceBatch({ ...refBatch, autonomousAdvancerOwned: true })
+                }
+                this.scheduleAutonomousAdvanceAt(run.id, ownerUserId, 'reference_batch_resume_cooldown', waitMs)
+                return {
+                  action: 'resume_scheduled',
+                  detail: `Nova rodada automática de referências em ~${Math.max(1, Math.ceil(waitMs / 1000))}s.`,
+                }
+              }
+              aiStudioRepository.saveReferenceBatch({
+                ...refBatch,
+                autonomousAdvancerOwned: true,
+                autonomousResumeRounds: rounds + 1,
+              })
+              await this.referenceBatchService.resumeBatch(run.id, ownerUserId)
+              logger.info('ai_studio.autonomous_advance.references_resumed', {
+                runId,
+                trigger,
+                round: rounds + 1,
+                maxRefRounds,
+              })
+              return { action: 'references_resumed', detail: `Rodada ${rounds + 1}/${maxRefRounds}` }
+            }
           }
           return {
             action: 'waiting_references',
@@ -9320,7 +9409,12 @@ export class AiStudioProductionOrchestrator {
       void this.drainQueue(q)
     }
     const refBatch = aiStudioRepository.getLatestReferenceBatchByRun(runId, ownerUserId)
-    if (refBatch && refBatch.status === 'paused' && !this.referenceBatchService.isBatchRunning(runId)) {
+    if (
+      refBatch &&
+      (refBatch.status === 'paused' ||
+        (run.autonomyLevel === 'autonomous_bounded' && refBatch.status === 'waiting_human_approval')) &&
+      !this.referenceBatchService.isBatchRunning(runId)
+    ) {
       void this.referenceBatchService.resumeBatch(runId, ownerUserId).catch(() => undefined)
     }
     const frameBatch = aiStudioRepository.getLatestSceneFrameBatchByRun(runId, ownerUserId)
@@ -9900,11 +9994,22 @@ export class AiStudioProductionOrchestrator {
       recoveredActions.push('Timeline progressiva reconciliada incrementalmente.')
     }
 
+    const refGraphForStagnation = aiStudioRepository.getVisualDependencyGraph(run.id, ownerUserId)
+    const hasPendingReferenceWork =
+      scenes.length === 0 &&
+      Boolean(refGraphForStagnation) &&
+      Object.values(refGraphForStagnation!.graph.nodes).some(
+        (n) =>
+          n.nodeKind !== 'permanent_singer_identity' &&
+          n.nodeKind !== 'permanent_band_identity' &&
+          n.status !== 'approved',
+      )
     const hasPendingMediaWork =
-      scenes.length > 0 &&
-      (counters.framesApproved < counters.totalScenes ||
-        counters.videosApproved < counters.totalScenes ||
-        !counters.editingReadyForFinalExport)
+      hasPendingReferenceWork ||
+      (scenes.length > 0 &&
+        (counters.framesApproved < counters.totalScenes ||
+          counters.videosApproved < counters.totalScenes ||
+          !counters.editingReadyForFinalExport))
     const stagnant = !hasInMemoryWork && hasPendingMediaWork
 
     let advanceOutcome: { action: string; detail?: string } | null = null
@@ -9928,6 +10033,8 @@ export class AiStudioProductionOrchestrator {
 
     const isRecoveryActiveNow =
       hasInMemoryWork ||
+      advanceOutcome?.action === 'references_started' ||
+      advanceOutcome?.action === 'references_resumed' ||
       advanceOutcome?.action === 'frames_started' ||
       advanceOutcome?.action === 'frames_resumed' ||
       advanceOutcome?.action === 'performances_started' ||
@@ -9939,7 +10046,10 @@ export class AiStudioProductionOrchestrator {
       productionState: run.productionState ?? 'generating',
       lastCheckpointStep: run.lastCheckpointStep,
       hasActiveFrameRecovery:
+        this.referenceBatchService.isBatchRunning(run.id) ||
         this.sceneFrameBatchService.isBatchRunning(run.id) ||
+        advanceOutcome?.action === 'references_started' ||
+        advanceOutcome?.action === 'references_resumed' ||
         advanceOutcome?.action === 'frames_started' ||
         advanceOutcome?.action === 'frames_resumed',
       hasActiveVideoRecovery:

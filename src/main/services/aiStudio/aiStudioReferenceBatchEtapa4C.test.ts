@@ -1562,4 +1562,96 @@ describe('Etapa 4C — Geração Automática de Referências Visuais em Lote + Q
     // O relatório de QC também foi preservado para auditoria sem destruir a trava humana!
     expect(cenarioNode.latestVisualQc?.overallScore).toBe(96)
   })
+
+  it('Modo Autônomo contínuo: retentativa de banda/músico nunca auto-contamina com editExistingVersion e orquestrador abre novas rodadas sem parar em waiting_human_approval', async () => {
+    const fixture = setupAbbaPaiFixture(tmpDir, owner)
+    const { service: mockFlow } = createMockFlowRefService({ creditsPerImage: 0 })
+    const bandCalls: Array<{ refId: string; editExistingVersion?: boolean }> = []
+    const realExecute = mockFlow.executeAuthorizedReferenceGeneration.bind(mockFlow)
+    mockFlow.executeAuthorizedReferenceGeneration = async (input) => {
+      if (input.referenceId === 'ref-03-banda') {
+        bandCalls.push({ refId: input.referenceId, editExistingVersion: input.editExistingVersion })
+      }
+      return realExecute(input)
+    }
+
+    let bandaRejectionsLeft = 4 // Excede 1 rodada inteira (3 tentativas) -> exige retomada autônoma automática na rodada 2!
+    const mockQc: ReferenceVisualQcEvaluator = {
+      async evaluateReferenceImage(input) {
+        if (input.node.refId === 'ref-03-banda' && bandaRejectionsLeft > 0) {
+          bandaRejectionsLeft -= 1
+          return {
+            report: {
+              inspectedAt: new Date().toISOString(),
+              inspectedVersion: input.node.currentVersion,
+              inspectedSha256: input.generatedSha256,
+              decision: 'rejected',
+              overallScore: 70,
+              summary: 'Figurino da banda divergente na tentativa anterior.',
+              rejectionReasons: ['Jaqueta do baixista fora da paleta da Bíblia Visual.'],
+              checkedCriteria: ALL_9_QC_CATEGORIES.map((category) => ({
+                category,
+                applicable: category === 'wardrobe_bible_fidelity',
+                passed: category !== 'wardrobe_bible_fidelity',
+                notes: category === 'wardrobe_bible_fidelity' ? 'Cor incorreta.' : 'ok',
+              })),
+              inspectedBy: 'antigravity_multimodal_qc',
+              attemptNumber: input.attemptNumber,
+            },
+            correctedPrompt: `Photorealistic harmonized full band in bone-dry courtyard with exact sand-beige overshirt retry ${input.attemptNumber}.`,
+          }
+        }
+        return {
+          report: {
+            inspectedAt: new Date().toISOString(),
+            inspectedVersion: input.node.currentVersion,
+            inspectedSha256: input.generatedSha256,
+            decision: 'approved',
+            overallScore: 95,
+            summary: 'Aprovada.',
+            rejectionReasons: [],
+            checkedCriteria: ALL_9_QC_CATEGORIES.map((category) => ({
+              category,
+              applicable: true,
+              passed: true,
+              notes: 'ok',
+            })),
+            inspectedBy: 'antigravity_multimodal_qc',
+            attemptNumber: input.attemptNumber,
+          },
+          correctedPrompt: null,
+        }
+      },
+    }
+
+    const orchestrator = new AiStudioProductionOrchestrator({
+      executor: new AtlasToolsExecutor({ flowRefService: mockFlow }),
+      artDirectionService: new AiStudioArtDirectionService(makeFakeAntigravityForArtDirection()),
+      visualQcService: mockQc,
+    })
+    orchestrator.autonomousAdvanceEnabledInTests = true
+    orchestrator.autonomousReferenceResumeCooldownMs = 0
+
+    await orchestrator.approveConcept(fixture.run.id, owner, fixture.concept.id, 'Aprovado')
+    orchestrator.updateRunSettings(fixture.run.id, owner, { autonomyLevel: 'autonomous_bounded' })
+
+    const deadline = Date.now() + 20_000
+    let snap = orchestrator.getWorkspaceSnapshot(fixture.run.id, owner)
+    while (Date.now() < deadline && snap.referenceBatch?.status !== 'completed') {
+      await new Promise((r) => setTimeout(r, 40))
+      snap = orchestrator.getWorkspaceSnapshot(fixture.run.id, owner)
+    }
+
+    expect(snap.referenceBatch?.status).toBe('completed')
+    expect(snap.referenceBatch?.autonomousAdvancerOwned).toBe(true)
+    expect((snap.referenceBatch?.autonomousResumeRounds ?? 0)).toBeGreaterThanOrEqual(1)
+    expect(snap.dependencyGraph!.graph.nodes['ref-03-banda']?.status).toBe('approved')
+    expect(snap.dependencyGraph!.graph.nodes['ref-plano-geral-palco']?.status).toBe('approved')
+    expect(bandCalls.length).toBe(5)
+    // Nenhuma retentativa de banda completa pode auto-contaminar via editExistingVersion: true
+    expect(bandCalls.every((c) => c.editExistingVersion === false)).toBe(true)
+    // Encerra qualquer timer residual do storyboard automático do teste
+    orchestrator.autonomousAdvanceEnabledInTests = false
+    orchestrator.cancelPendingJobs(fixture.run.id, owner)
+  })
 })
