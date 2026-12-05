@@ -20,7 +20,12 @@ function makeTempDir(prefix: string): string {
 
 afterEach(() => {
   while (tempDirs.length > 0) {
-    fs.rmSync(tempDirs.pop()!, { recursive: true, force: true })
+    const dir = tempDirs.pop()!
+    try {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 })
+    } catch {
+      /* Windows Chromium/FFmpeg handle release race in temp cleanup */
+    }
   }
 })
 

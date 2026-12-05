@@ -261,6 +261,8 @@ const __atlasStats = {
     maxConcurrency: __atlasMax,
     requested: Number.isFinite(__atlasRequested) ? __atlasRequested : null,
     gatePatched: __atlasGatePatched,
+    imagesFirstQueuePriority: true,
+    exclusiveMaxBypass: 2,
     activeImageGenerations: 0,
     peakImageGenerations: 0,
     activeLanes: 0,

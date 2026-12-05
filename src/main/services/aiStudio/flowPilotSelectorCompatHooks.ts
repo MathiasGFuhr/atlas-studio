@@ -24,7 +24,7 @@ import { applyQueueConcurrencyPatch, applyRealDriverConcurrencyPatch } from './f
 export const FLOWPILOT_COMPAT_HEADER_NAME = 'x-atlas-flowpilot-compat'
 /** Última revisão conhecida do registro versionado; a revisão ATIVA vem de `ATLAS_FLOWPILOT_COMPAT_REVISION`. */
 export const FLOWPILOT_COMPAT_HEADER_VALUE: string = LATEST_FLOW_COMPAT_REVISION
-export const FLOWPILOT_COMPAT_HOOK_VERSION = '6.6.1'
+export const FLOWPILOT_COMPAT_HOOK_VERSION = '6.7.0'
 export const SUPPORTED_FLOWPILOT_VERSION_RE = /^0\.1\.\d+(?:-[0-9A-Za-z.-]+)?$/
 
 export const PATCHED_INGREDIENT_CHIP_NAME_RE =

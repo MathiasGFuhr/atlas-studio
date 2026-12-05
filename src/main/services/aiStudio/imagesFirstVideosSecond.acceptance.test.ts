@@ -53,11 +53,11 @@ function makeUniquePng(tag: string): Buffer {
   return Buffer.concat([basePng, Buffer.from(`atlas-ifvs-${tag}`, 'utf8')])
 }
 
-function writeUniquePng(filePath: string, tag: string): { filePath: string; sha256: string } {
+function writeUniquePng(filePath: string, tag: string): { filePath: string; sha256: string; size: number } {
   fs.mkdirSync(path.dirname(filePath), { recursive: true })
   const buf = makeUniquePng(tag)
   fs.writeFileSync(filePath, buf)
-  return { filePath, sha256: crypto.createHash('sha256').update(buf).digest('hex') }
+  return { filePath, sha256: crypto.createHash('sha256').update(buf).digest('hex'), size: buf.length }
 }
 
 function writeFakeMp4(filePath: string, tag: string): { filePath: string; sha256: string; size: number } {
@@ -1978,5 +1978,410 @@ describe('ATLAS STUDIO — Imagens Primeiro, Vídeos Depois (Cenários de Aceita
     expect(finalPhase.barrier.requiredImageScenesCount).toBe(1)
     expect(finalPhase.barrier.exemptScenesCount).toBe(2)
     expect(finalPhase.videos.flow.approved).toBe(2)
+  })
+
+  it('Cenário M — Validação real de decodificação de imagens: arquivo > 0 bytes corrompido, zerado ou HTML não libera a barreira nem contrata GPU', async () => {
+    const owner = 'user-cenario-m'
+    const { project, run, projDir, singerPermId } = seedProduction(tempRoot, owner, 'cenario-m')
+    aiStudioRepository.saveStoryboardScenes({
+      ownerUserId: owner,
+      projectId: project.id,
+      runId: run.id,
+      scenes: [
+        {
+          sceneId: 'V01',
+          sceneNumber: 1,
+          sceneKind: 'vocal_lipsync',
+          intervalClass: 'lead_vocal',
+          requiresLipSync: true,
+          editStartSec: 0,
+          editEndSec: 6,
+          genStartSec: 0,
+          genEndSec: 6,
+          syncOffsetSec: 0,
+          flowPrompt: 'Lead singer warm spotlight portrait on vintage chapel stage, 35mm film, anamorphic shallow depth.',
+          ltxPrompt: 'Lead singer expressive vocal performance.',
+          veoPrompt: '',
+          attributes: {
+            sceneId: 'V01',
+            category: 'VOCAL_PERFORMANCE',
+            participants: ['Artista cenario-m'],
+            instruments: [],
+            referenceIds: [singerPermId, 'ref-01-cantor', 'ref-02-cantor-character-sheet', 'ref-cenario-persp-1', 'ref-microfone'],
+          },
+        },
+        {
+          sceneId: 'B02',
+          sceneNumber: 2,
+          sceneKind: 'broll',
+          intervalClass: 'instrumental_or_gap',
+          requiresLipSync: false,
+          editStartSec: 6,
+          editEndSec: 12,
+          genStartSec: 6,
+          genEndSec: 12,
+          syncOffsetSec: 0,
+          flowPrompt: 'Golden morning mist over tranquil river valley, slow aerial cinematic dolly shot, golden hour.',
+          ltxPrompt: '',
+          veoPrompt: 'Slow aerial cinematic dolly shot over sunlit river valley.',
+          attributes: {
+            sceneId: 'B02',
+            category: 'NARRATIVE_BROLL',
+            participants: [],
+            instruments: [],
+            referenceIds: ['ref-broll-janela'],
+          },
+        },
+      ],
+    })
+
+    // V01 tem PNG real e decodificável aprovado
+    const v01Png = writeUniquePng(path.join(projDir, '06_Imagens', 'V01_valid.png'), 'm-v01-valid')
+    aiStudioRepository.saveSceneAsset({
+      ownerUserId: owner,
+      projectId: project.id,
+      runId: run.id,
+      sceneNumber: 1,
+      sceneId: 'V01',
+      assetRole: 'frame_image',
+      version: 1,
+      localPath: v01Png.filePath,
+      relativePath: '06_Imagens/V01_valid.png',
+      sha256: v01Png.sha256,
+      fileSize: v01Png.size,
+      mimeType: 'image/png',
+      provider: 'flow',
+      modelUsed: 'Nano Banana Pro',
+      promptUsed: 'V01 valid',
+      approvalStatus: 'approved',
+      qcReport: { decision: 'approved', overallScore: 95, blocksLtx25: false, artistDecharacterized: false },
+    })
+
+    // B02 tem arquivo > 0 bytes marcado como approved e até lockedByHuman, MAS é lixo/zeros (4096 bytes) — NÃO decodificável!
+    const corruptB02Path = path.join(projDir, '06_Imagens', 'B02_corrupt.png')
+    fs.mkdirSync(path.dirname(corruptB02Path), { recursive: true })
+    fs.writeFileSync(corruptB02Path, Buffer.alloc(4096, 0x00))
+    const corruptSha = crypto.createHash('sha256').update(Buffer.alloc(4096, 0x00)).digest('hex')
+    aiStudioRepository.saveSceneAsset({
+      ownerUserId: owner,
+      projectId: project.id,
+      runId: run.id,
+      sceneNumber: 2,
+      sceneId: 'B02',
+      assetRole: 'frame_image',
+      version: 1,
+      localPath: corruptB02Path,
+      relativePath: '06_Imagens/B02_corrupt.png',
+      sha256: corruptSha,
+      fileSize: 4096,
+      mimeType: 'image/png',
+      provider: 'flow',
+      modelUsed: 'Nano Banana Pro',
+      promptUsed: 'B02 corrupt',
+      approvalStatus: 'approved',
+      lockedByHuman: true,
+      qcReport: { decision: 'approved', overallScore: 95, blocksLtx25: false, artistDecharacterized: false },
+    })
+
+    const mockProvider = createMockFlowProvider({
+      capturedSubmits: [],
+      capturedVideoSubmits: [],
+      maxConcurrency: 3,
+    })
+    const { orchestrator } = makeOrchestrator({ mockProvider, sceneFrameQc: makeApprovingQc() })
+
+    // 1) Com arquivo de 4096 bytes zerados, a barreira DEVE permanecer BLOQUEADA!
+    const phaseZeros = orchestrator.evaluateAndPersistRunStoryboardPhase(run.id, owner)!
+    expect(phaseZeros.barrier.satisfied).toBe(false)
+    expect(phaseZeros.barrier.imagesApprovedCount).toBe(1)
+    expect(phaseZeros.barrier.pendingSceneNumbers).toEqual([2])
+    await expect(
+      orchestrator.enqueueAllPerformances(run.id, owner, { confirmPaidGpuCost: true }),
+    ).rejects.toThrow(/IMAGES_BARRIER_NOT_SATISFIED/)
+
+    // 2) Substitui por página HTML 502 salva como .png (> 0 bytes) — continua BLOQUEADA!
+    fs.writeFileSync(corruptB02Path, Buffer.from('<!DOCTYPE html><html><body>502 Bad Gateway</body></html>', 'utf8'))
+    const phaseHtml = orchestrator.evaluateAndPersistRunStoryboardPhase(run.id, owner)!
+    expect(phaseHtml.barrier.satisfied).toBe(false)
+    expect(phaseHtml.barrier.imagesApprovedCount).toBe(1)
+
+    // 3) Substitui por PNG truncado (sem IEND) — continua BLOQUEADA!
+    const realPng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    )
+    fs.writeFileSync(corruptB02Path, realPng.subarray(0, realPng.length - 12))
+    const phaseTrunc = orchestrator.evaluateAndPersistRunStoryboardPhase(run.id, owner)!
+    expect(phaseTrunc.barrier.satisfied).toBe(false)
+
+    // 4) Substitui por PNG real completo e decodificável — barreira libera imediatamente!
+    fs.writeFileSync(corruptB02Path, realPng)
+    const phaseValid = orchestrator.evaluateAndPersistRunStoryboardPhase(run.id, owner)!
+    expect(phaseValid.barrier.satisfied).toBe(true)
+    expect(phaseValid.barrier.imagesApprovedCount).toBe(2)
+    expect(phaseValid.barrier.pendingSceneNumbers).toEqual([])
+  })
+
+  it('Cenário N — Condições de corrida, chamadas duplicadas e reinicializações: barreira blindada, single-flight no boot e classificação integral de pausadas/concluídas', async () => {
+    const owner = 'user-cenario-n'
+    // Produção 1: bloqueada na Fase 2 (1/2 imagens aprovadas) — alvo de chamadas concorrentes
+    const blocked = seedProduction(tempRoot, owner, 'cenario-n-blocked')
+    aiStudioRepository.saveStoryboardScenes({
+      ownerUserId: owner,
+      projectId: blocked.project.id,
+      runId: blocked.run.id,
+      scenes: [
+        {
+          sceneId: 'V01',
+          sceneNumber: 1,
+          sceneKind: 'vocal_lipsync',
+          intervalClass: 'lead_vocal',
+          requiresLipSync: true,
+          editStartSec: 0,
+          editEndSec: 6,
+          genStartSec: 0,
+          genEndSec: 6,
+          syncOffsetSec: 0,
+          flowPrompt: 'Lead singer expressive portrait warm light, 35mm cinema lens, dramatic shadows.',
+          ltxPrompt: 'Lead singer singing warmly.',
+          veoPrompt: '',
+          attributes: {
+            sceneId: 'V01',
+            category: 'VOCAL_PERFORMANCE',
+            participants: ['Artista cenario-n-blocked'],
+            instruments: [],
+            referenceIds: [blocked.singerPermId, 'ref-01-cantor', 'ref-02-cantor-character-sheet', 'ref-cenario-persp-1', 'ref-microfone'],
+          },
+        },
+        {
+          sceneId: 'B02',
+          sceneNumber: 2,
+          sceneKind: 'broll',
+          intervalClass: 'instrumental_or_gap',
+          requiresLipSync: false,
+          editStartSec: 6,
+          editEndSec: 12,
+          genStartSec: 6,
+          genEndSec: 12,
+          syncOffsetSec: 0,
+          flowPrompt: 'Atmospheric empty wooden bridge at dawn, soft fog, slow dolly push in.',
+          ltxPrompt: '',
+          veoPrompt: 'Slow dolly push over foggy bridge.',
+          attributes: {
+            sceneId: 'B02',
+            category: 'NARRATIVE_BROLL',
+            participants: [],
+            instruments: [],
+            referenceIds: ['ref-broll-janela'],
+          },
+        },
+      ],
+    })
+    const v01Png = writeUniquePng(path.join(blocked.projDir, '06_Imagens', 'V01.png'), 'n-v01')
+    aiStudioRepository.saveSceneAsset({
+      ownerUserId: owner,
+      projectId: blocked.project.id,
+      runId: blocked.run.id,
+      sceneNumber: 1,
+      sceneId: 'V01',
+      assetRole: 'frame_image',
+      version: 1,
+      localPath: v01Png.filePath,
+      relativePath: '06_Imagens/V01.png',
+      sha256: v01Png.sha256,
+      fileSize: v01Png.size,
+      mimeType: 'image/png',
+      provider: 'flow',
+      modelUsed: 'Nano Banana Pro',
+      promptUsed: 'V01',
+      approvalStatus: 'approved',
+      qcReport: { decision: 'approved', overallScore: 94, blocksLtx25: false, artistDecharacterized: false },
+    })
+
+    // Produção 2: pausada manualmente pelo usuário — deve ser classificada no boot SEM remover a pausa!
+    const paused = seedProduction(tempRoot, owner, 'cenario-n-paused')
+    aiStudioRepository.saveStoryboardScenes({
+      ownerUserId: owner,
+      projectId: paused.project.id,
+      runId: paused.run.id,
+      scenes: [
+        {
+          sceneId: 'V01',
+          sceneNumber: 1,
+          sceneKind: 'vocal_lipsync',
+          intervalClass: 'lead_vocal',
+          requiresLipSync: true,
+          editStartSec: 0,
+          editEndSec: 6,
+          genStartSec: 0,
+          genEndSec: 6,
+          syncOffsetSec: 0,
+          flowPrompt: 'Vocalist singing in chapel, warm candlelight, shallow depth of field.',
+          ltxPrompt: 'Vocalist singing warmly.',
+          veoPrompt: '',
+          attributes: {
+            sceneId: 'V01',
+            category: 'VOCAL_PERFORMANCE',
+            participants: ['Artista cenario-n-paused'],
+            instruments: [],
+            referenceIds: [paused.singerPermId, 'ref-01-cantor', 'ref-02-cantor-character-sheet', 'ref-cenario-persp-1', 'ref-microfone'],
+          },
+        },
+      ],
+    })
+    aiStudioRepository.updateRunStatus(paused.run.id, {
+      productionState: 'paused',
+      lastCheckpointStep: 'paused_by_user',
+    })
+
+    // Produção 3: concluída/exportada — deve ser classificada no boot como assembly_and_finalization sem reativar!
+    const completed = seedProduction(tempRoot, owner, 'cenario-n-completed')
+    aiStudioRepository.saveStoryboardScenes({
+      ownerUserId: owner,
+      projectId: completed.project.id,
+      runId: completed.run.id,
+      scenes: [
+        {
+          sceneId: 'B01',
+          sceneNumber: 1,
+          sceneKind: 'broll',
+          intervalClass: 'instrumental_or_gap',
+          requiresLipSync: false,
+          editStartSec: 0,
+          editEndSec: 6,
+          genStartSec: 0,
+          genEndSec: 6,
+          syncOffsetSec: 0,
+          flowPrompt: 'Peaceful sunlit mountain ridge at sunset, wide cinematic shot.',
+          ltxPrompt: '',
+          veoPrompt: 'Wide cinematic shot over sunlit ridge.',
+          attributes: {
+            sceneId: 'B01',
+            category: 'NARRATIVE_BROLL',
+            participants: [],
+            instruments: [],
+            referenceIds: ['ref-broll-janela'],
+          },
+        },
+      ],
+    })
+    const compPng = writeUniquePng(path.join(completed.projDir, '06_Imagens', 'B01.png'), 'n-comp-png')
+    const compMp4 = writeFakeMp4(path.join(completed.projDir, '07_Videos', 'B01.mp4'), 'n-comp-mp4')
+    aiStudioRepository.saveSceneAsset({
+      ownerUserId: owner,
+      projectId: completed.project.id,
+      runId: completed.run.id,
+      sceneNumber: 1,
+      sceneId: 'B01',
+      assetRole: 'frame_image',
+      version: 1,
+      localPath: compPng.filePath,
+      relativePath: '06_Imagens/B01.png',
+      sha256: compPng.sha256,
+      fileSize: compPng.size,
+      mimeType: 'image/png',
+      provider: 'flow',
+      modelUsed: 'Nano Banana Pro',
+      promptUsed: 'B01',
+      approvalStatus: 'approved',
+      qcReport: { decision: 'approved', overallScore: 95, blocksLtx25: false, artistDecharacterized: false },
+    })
+    aiStudioRepository.saveSceneAsset({
+      ownerUserId: owner,
+      projectId: completed.project.id,
+      runId: completed.run.id,
+      sceneNumber: 1,
+      sceneId: 'B01',
+      assetRole: 'broll_video',
+      version: 1,
+      localPath: compMp4.filePath,
+      relativePath: '07_Videos/B01.mp4',
+      sha256: compMp4.sha256,
+      fileSize: compMp4.size,
+      mimeType: 'video/mp4',
+      provider: 'flow',
+      modelUsed: 'Veo 3.1 - Lite [Lower Priority]',
+      promptUsed: 'B01 vid',
+      approvalStatus: 'approved',
+    })
+    aiStudioRepository.updateRunStatus(completed.run.id, {
+      status: 'completed',
+      productionState: 'exported',
+      lastCheckpointStep: 'exported',
+    })
+
+    const mockProvider = createMockFlowProvider({
+      capturedSubmits: [],
+      capturedVideoSubmits: [],
+      maxConcurrency: 3,
+    })
+    const { orchestrator } = makeOrchestrator({ mockProvider, sceneFrameQc: makeApprovingQc() })
+
+    // 1) 4 chamadas simultâneas a enqueueAllPerformances enquanto B02 falta: TODAS rejeitam com IMAGES_BARRIER_NOT_SATISFIED!
+    const concurrentPerfResults = await Promise.allSettled([
+      orchestrator.enqueueAllPerformances(blocked.run.id, owner, { confirmPaidGpuCost: true }),
+      orchestrator.enqueueAllPerformances(blocked.run.id, owner, { confirmPaidGpuCost: true }),
+      orchestrator.enqueueAllPerformances(blocked.run.id, owner, { confirmPaidGpuCost: true }),
+      orchestrator.enqueueAllPerformances(blocked.run.id, owner, { confirmPaidGpuCost: true }),
+    ])
+    expect(concurrentPerfResults.every((r) => r.status === 'rejected')).toBe(true)
+    for (const r of concurrentPerfResults) {
+      if (r.status === 'rejected') {
+        expect(String(r.reason)).toMatch(/IMAGES_BARRIER_NOT_SATISFIED/)
+      }
+    }
+
+    // 2) Chamadas concorrentes duplicadas de restorePersistedQueuesOnBoot compartilham single-flight e classificam TODAS as produções
+    const [boot1, boot2, boot3] = await Promise.all([
+      orchestrator.restorePersistedQueuesOnBoot({ autoResumeInterruptedBatches: false }),
+      orchestrator.restorePersistedQueuesOnBoot({ autoResumeInterruptedBatches: false }),
+      orchestrator.restorePersistedQueuesOnBoot({ autoResumeInterruptedBatches: false }),
+    ])
+    expect(boot1.skippedUserPausedRuns).toContain(paused.run.id)
+    expect(boot2.skippedUserPausedRuns).toContain(paused.run.id)
+    expect(boot3.skippedCompletedRuns).toContain(completed.run.id)
+
+    // Pausa manual 100% preservada, E storyboardPhase persistido em SQLite para pausada, concluída e bloqueada!
+    const pausedAfter = aiStudioRepository.getRun(paused.run.id)!
+    expect(pausedAfter.productionState).toBe('paused')
+    expect(pausedAfter.lastCheckpointStep).toBe('paused_by_user')
+    expect(pausedAfter.storyboardPhase).toBe('images_generation')
+    expect(pausedAfter.storyboardPhaseState?.barrier.satisfied).toBe(false)
+
+    const completedAfter = aiStudioRepository.getRun(completed.run.id)!
+    expect(completedAfter.status).toBe('completed')
+    expect(completedAfter.storyboardPhase).toBe('assembly_and_finalization')
+    expect(completedAfter.storyboardPhaseState?.barrier.satisfied).toBe(true)
+
+    const blockedAfter = aiStudioRepository.getRun(blocked.run.id)!
+    expect(blockedAfter.storyboardPhase).toBe('images_generation')
+    expect(blockedAfter.storyboardPhaseState?.barrier.imagesApprovedCount).toBe(1)
+
+    // 3) Corrida no advanceAutonomousPipeline: chamada concorrente com image_barrier_satisfied não dispara GPU enquanto B02 falta
+    orchestrator.autonomousAdvanceEnabledInTests = true
+    const seenTriggers: string[] = []
+    const origEnqueue = orchestrator.enqueueAllPerformances.bind(orchestrator)
+    vi.spyOn(orchestrator, 'enqueueAllPerformances').mockImplementation(async (rid, uid, inp) => {
+      seenTriggers.push(`enqueue:${rid}`)
+      return origEnqueue(rid, uid, inp)
+    })
+    const [adv1, adv2] = await Promise.all([
+      orchestrator.advanceAutonomousPipeline(blocked.run.id, owner, 'race_check_1'),
+      orchestrator.advanceAutonomousPipeline(blocked.run.id, owner, 'image_barrier_satisfied'),
+    ])
+    expect([adv1.action, adv2.action]).toContain('already_advancing')
+    expect(seenTriggers).toHaveLength(0)
+
+    // Encerra com segurança o lote disparado em background antes do teardown do SQLite do teste
+    orchestrator.autonomousAdvanceEnabledInTests = false
+    try {
+      orchestrator.cancelSceneFrameBatch(blocked.run.id, owner)
+    } catch {
+      /* ignore */
+    }
+    await waitForCondition(() => {
+      const b = aiStudioRepository.getLatestSceneFrameBatchByRun(blocked.run.id, owner)
+      return !b || b.status !== 'running'
+    }, 5_000).catch(() => undefined)
   })
 })

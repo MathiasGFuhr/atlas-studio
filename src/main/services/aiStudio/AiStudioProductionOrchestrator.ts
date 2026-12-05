@@ -69,6 +69,7 @@ import {
   type VisualDependencyGraphState,
 } from '../../../shared/aiStudio/visualDependencyEngine'
 import { evaluateSceneFrameLtx25Eligibility } from '../../../shared/aiStudio/sceneFrameQcGate'
+import { isImageFileDecodable } from './imageDecodability'
 import {
   COMFY_SCENE_STATE_LABELS,
   DEFAULT_COMFY_SCENE_CONCURRENCY,
@@ -3339,6 +3340,7 @@ export class AiStudioProductionOrchestrator {
             return 0
           }
         },
+        isImageDecodable: (p) => isImageFileDecodable(p).decodable,
       })
       if (opts.persist !== false) {
         aiStudioRepository.updateRunStoryboardPhase(runId, state)
@@ -8181,6 +8183,16 @@ export class AiStudioProductionOrchestrator {
       initialPercent: null,
       productionStateHint: 'generating',
       fn: async () => {
+        // Reavalia a barreira dentro da região single-flight (evita condição de corrida TOCTOU / revogação simultânea).
+        const latestRun = this.assertRunAccess(runId, ownerUserId)
+        if (latestRun.autonomyLevel === 'autonomous_bounded' && !input.allowBeforeImageBarrier) {
+          const freshPhase = this.evaluateAndPersistRunStoryboardPhase(runId, ownerUserId, { run: latestRun })
+          if (freshPhase && !freshPhase.barrier.satisfied) {
+            throw new Error(
+              `IMAGES_BARRIER_NOT_SATISFIED: Aguardando conclusão integral das imagens antes de provisionar GPU RunPod (${freshPhase.barrier.summary}).`,
+            )
+          }
+        }
         const plan = await this.preparePerformanceBatchPlan(runId, ownerUserId)
         if (plan.ready.length === 0) {
           throw new Error(
@@ -8207,6 +8219,7 @@ export class AiStudioProductionOrchestrator {
   }
 
   private readonly autonomousAdvanceInFlight = new Set<string>()
+  private readonly autonomousAdvancePendingTrigger = new Map<string, { ownerUserId: string; trigger: string }>()
   private readonly autonomousAdvanceRetries = new Map<string, number>()
   private readonly autonomousAdvanceTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly autonomousPerfRecoveryRounds = new Map<string, number>()
@@ -8355,7 +8368,17 @@ export class AiStudioProductionOrchestrator {
     ownerUserId: string,
     trigger: string,
   ): Promise<{ action: string; detail?: string }> {
-    if (this.autonomousAdvanceInFlight.has(runId)) return { action: 'already_advancing' }
+    if (this.autonomousAdvanceInFlight.has(runId)) {
+      const existing = this.autonomousAdvancePendingTrigger.get(runId)
+      const isHighSignal =
+        trigger === 'image_barrier_satisfied' ||
+        trigger === 'frame_batch_completed' ||
+        trigger === 'boot_recovery'
+      if (!existing || isHighSignal) {
+        this.autonomousAdvancePendingTrigger.set(runId, { ownerUserId, trigger })
+      }
+      return { action: 'already_advancing' }
+    }
     this.autonomousAdvanceInFlight.add(runId)
     try {
       const run = this.assertRunAccess(runId, ownerUserId)
@@ -8525,6 +8548,7 @@ export class AiStudioProductionOrchestrator {
           if (a.sceneNumber !== sceneNumber || a.assetRole !== role || a.approvalStatus !== 'approved') return false
           if (!a.localPath || !fs.existsSync(a.localPath)) return false
           if (role === 'frame_image') {
+            if (!isImageFileDecodable(a.localPath).decodable) return false
             return evaluateSceneFrameLtx25Eligibility(a).allowed || Boolean(a.lockedByHuman)
           }
           return true
@@ -8930,6 +8954,11 @@ export class AiStudioProductionOrchestrator {
       return { action: 'exported', detail: exported.relativePath }
     } finally {
       this.autonomousAdvanceInFlight.delete(runId)
+      const pending = this.autonomousAdvancePendingTrigger.get(runId)
+      if (pending) {
+        this.autonomousAdvancePendingTrigger.delete(runId)
+        this.scheduleAutonomousAdvance(runId, pending.ownerUserId, pending.trigger)
+      }
     }
   }
 
@@ -9846,7 +9875,41 @@ export class AiStudioProductionOrchestrator {
    *    (`pauseReason === 'restart_interrupted'` ou `'provider_unavailable'`) e produções autônomas estagnadas;
    * 4. IGNORA estritamente produções pausadas ou canceladas pelo usuário (`pauseReason === 'user'` ou `paused_by_user`).
    */
+  private bootRestoreInFlight: Promise<{
+    recoveredComfyItems: number
+    resumedReferenceBatches: string[]
+    resumedSceneFrameBatches: string[]
+    skippedUserPausedRuns: string[]
+    skippedCompletedRuns: string[]
+    watchdogReport: FlowWatchdogSweepReport
+  }> | null = null
+
   async restorePersistedQueuesOnBoot(opts: {
+    autoResumeInterruptedBatches?: boolean
+    watchdogProvider?: FlowWatchdogProvider | null
+    currentAccountId?: string | null
+    cancelStagnantUnstartedQueuedJobs?: boolean
+  } = {}): Promise<{
+    recoveredComfyItems: number
+    resumedReferenceBatches: string[]
+    resumedSceneFrameBatches: string[]
+    skippedUserPausedRuns: string[]
+    skippedCompletedRuns: string[]
+    watchdogReport: FlowWatchdogSweepReport
+  }> {
+    if (this.bootRestoreInFlight) {
+      return this.bootRestoreInFlight
+    }
+    const execPromise = this.restorePersistedQueuesOnBootInternal(opts).finally(() => {
+      if (this.bootRestoreInFlight === execPromise) {
+        this.bootRestoreInFlight = null
+      }
+    })
+    this.bootRestoreInFlight = execPromise
+    return execPromise
+  }
+
+  private async restorePersistedQueuesOnBootInternal(opts: {
     autoResumeInterruptedBatches?: boolean
     watchdogProvider?: FlowWatchdogProvider | null
     currentAccountId?: string | null
@@ -9880,6 +9943,18 @@ export class AiStudioProductionOrchestrator {
     const recentRuns = persistentProductionQueueStore.listRecentRunsForBootRecovery(80)
     for (const run of recentRuns) {
       const fullRunRow = aiStudioRepository.getRun(run.id)
+      // Classifica e persiste a fase real (v75) de TODAS as produções existentes no boot
+      // (inclusive concluídas e pausadas manualmente), sem remover pausas nem disparar gerações.
+      if (fullRunRow) {
+        try {
+          this.evaluateAndPersistRunStoryboardPhase(run.id, run.ownerUserId, {
+            run: fullRunRow,
+            persist: true,
+          })
+        } catch {
+          /* best-effort phase classification */
+        }
+      }
       if (
         fullRunRow?.status === 'completed' ||
         run.productionState === 'exported' ||

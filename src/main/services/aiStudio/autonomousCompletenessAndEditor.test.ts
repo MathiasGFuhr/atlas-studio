@@ -75,9 +75,14 @@ async function makeMovingMp4(destPath: string, durationSec: number, filter = 'te
   ])
 }
 
+const VALID_TEST_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'base64',
+)
+
 function makePng(destPath: string) {
   fs.mkdirSync(path.dirname(destPath), { recursive: true })
-  fs.writeFileSync(destPath, Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]))
+  fs.writeFileSync(destPath, VALID_TEST_PNG)
 }
 
 function seedArtistWithIdentity(owner: string, name = 'Artista Autônomo') {
@@ -772,7 +777,9 @@ describe('Atlas Studio — Autonomia Completa, Finalização, Editor Preservado,
     const budgetRun = aiStudioRepository.getRun(budgetRunId)!
     saveCompletedFrameBatch(owner, budgetRun.projectId, budgetRunId)
     const f1 = path.join(tempRoot, 'multi-prod-1', '06_Imagens', 'V01.png')
+    const f2 = path.join(tempRoot, 'multi-prod-1', '06_Imagens', 'B02.png')
     makePng(f1)
+    makePng(f2)
     saveAsset({
       owner,
       projectId: budgetRun.projectId,
@@ -781,6 +788,15 @@ describe('Atlas Studio — Autonomia Completa, Finalização, Editor Preservado,
       sceneId: 'V01',
       role: 'frame_image',
       filePath: f1,
+    })
+    saveAsset({
+      owner,
+      projectId: budgetRun.projectId,
+      runId: budgetRunId,
+      sceneNumber: 2,
+      sceneId: 'B02',
+      role: 'frame_image',
+      filePath: f2,
     })
 
     await orchestrator.authorizeProductionBudget(budgetRunId, owner, { approvedMaxRunpodUsd: 0.01 })

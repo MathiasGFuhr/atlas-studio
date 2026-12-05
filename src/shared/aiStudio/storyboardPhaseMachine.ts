@@ -158,9 +158,11 @@ export interface EvaluateStoryboardPhaseInput {
   assets: AiStudioSceneAssetRecord[]
   frameBatch?: SceneFrameBatchRecord | null
   comfyBatch?: ComfySceneBatchRecord | null
-  /** Opcional: verificação real em disco (no main process usa fs.existsSync + stat.size). */
+  /** Opcional: verificação real em disco (no main process usa fs.existsSync + stat.size + decodificação real). */
   fileExists?: (localPath: string) => boolean
   getFileSize?: (localPath: string, recordedSize: number) => number
+  /** Opcional: verifica se o arquivo de imagem é efetivamente decodificável (assinatura, dimensões, fluxo de pixels/EOF). */
+  isImageDecodable?: (localPath: string) => boolean
   nowIso?: string
 }
 
@@ -235,17 +237,19 @@ export function hasSceneExplicitExistingApprovedMedia(
   return attrs.useExistingMedia === true && Boolean(attrs.existingMediaApproved === true)
 }
 
-/** Verifica se um asset de frame atende integralmente aos 6 critérios da Barreira de Imagens. */
+/** Verifica se um asset de frame atende integralmente aos 6 critérios da Barreira de Imagens (incluindo decodificação real). */
 export function isFrameAssetValidForBarrier(
   asset: AiStudioSceneAssetRecord | null | undefined,
   fileExists: (localPath: string) => boolean,
   getFileSize: (localPath: string, recordedSize: number) => number,
+  isImageDecodable?: (localPath: string) => boolean,
 ): boolean {
   if (!asset || asset.assetRole !== 'frame_image') return false
   if (asset.approvalStatus !== 'approved') return false
   if (!asset.id || !Number.isFinite(asset.version) || asset.version < 1) return false
   if (!asset.localPath || !fileExists(asset.localPath)) return false
   if (getFileSize(asset.localPath, asset.fileSize) <= 0) return false
+  if (isImageDecodable && !isImageDecodable(asset.localPath)) return false
   if (asset.lockedByHuman) return true
   const ltxGate = evaluateSceneFrameLtx25Eligibility(asset)
   if (!ltxGate.allowed) return false
@@ -340,9 +344,11 @@ export function classifySceneImageRequirements(input: {
   assets: AiStudioSceneAssetRecord[]
   fileExists?: (localPath: string) => boolean
   getFileSize?: (localPath: string, recordedSize: number) => number
+  isImageDecodable?: (localPath: string) => boolean
 }): SceneImageRequirement[] {
   const fileExists = input.fileExists ?? ((p: string) => Boolean(p))
   const getFileSize = input.getFileSize ?? ((_p: string, recorded: number) => (recorded > 0 ? recorded : 1))
+  const isImageDecodable = input.isImageDecodable
 
   const framesByScene = new Map<number, AiStudioSceneAssetRecord[]>()
   const videosByScene = new Map<number, AiStudioSceneAssetRecord[]>()
@@ -378,7 +384,7 @@ export function classifySceneImageRequirements(input: {
       (a, b) => b.version - a.version || b.createdAt.localeCompare(a.createdAt),
     )
     const hasApprovedFrameOnDisk = sceneFrames.some((f) =>
-      isFrameAssetValidForBarrier(f, fileExists, getFileSize),
+      isFrameAssetValidForBarrier(f, fileExists, getFileSize, isImageDecodable),
     )
 
     const isT2v = isSceneAuthorizedTextToVideo(scene)
@@ -446,6 +452,7 @@ export function evaluateProductionImageBarrier(
   const evaluatedAt = input.nowIso ?? new Date().toISOString()
   const fileExists = input.fileExists ?? ((p: string) => Boolean(p))
   const getFileSize = input.getFileSize ?? ((_p: string, recorded: number) => (recorded > 0 ? recorded : 1))
+  const isImageDecodable = input.isImageDecodable
   const batch = input.frameBatch ?? null
 
   const sceneRequirements = classifySceneImageRequirements({
@@ -453,6 +460,7 @@ export function evaluateProductionImageBarrier(
     assets: input.assets,
     fileExists,
     getFileSize,
+    isImageDecodable,
   })
 
   const framesByScene = new Map<number, AiStudioSceneAssetRecord[]>()
@@ -492,10 +500,14 @@ export function evaluateProductionImageBarrier(
     const item = batch?.items?.[String(req.sceneNumber)] ?? null
 
     const validApprovedFrame = sceneFrames.find((f) =>
-      isFrameAssetValidForBarrier(f, fileExists, getFileSize),
+      isFrameAssetValidForBarrier(f, fileExists, getFileSize, isImageDecodable),
     )
     const anyValidFileOnDisk = sceneFrames.find(
-      (f) => Boolean(f.localPath) && fileExists(f.localPath) && getFileSize(f.localPath, f.fileSize) > 0,
+      (f) =>
+        Boolean(f.localPath) &&
+        fileExists(f.localPath) &&
+        getFileSize(f.localPath, f.fileSize) > 0 &&
+        (!isImageDecodable || isImageDecodable(f.localPath)),
     )
     if (anyValidFileOnDisk) {
       imagesAvailableCount += 1

@@ -1394,7 +1394,7 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     for (const [n, id] of [[1, 'V01'], [2, 'I01']] as const) {
       aiStudioRepository.saveSceneAsset({
         ownerUserId: owner, projectId: pid, runId: rid, sceneNumber: n, sceneId: id, assetRole: 'frame_image', version: 1,
-        localPath: masterPath, relativePath: `06_Imagens/${id}.png`, sha256: `f-${id}`, fileSize: 10, mimeType: 'image/png',
+        localPath: dummyRef1Path, relativePath: `06_Imagens/${id}.png`, sha256: `f-${id}`, fileSize: fs.statSync(dummyRef1Path).size, mimeType: 'image/png',
         provider: 'fixture_local', modelUsed: 'fixture', promptUsed: id, approvalStatus: 'approved',
       } as never)
     }
@@ -1409,7 +1409,7 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     // Com TODOS os 3 frames obrigatórios (V01, I01 e B01) aprovados, a barreira libera e ComfyUI dispara em paralelo ao vídeo B-roll no Flow!
     aiStudioRepository.saveSceneAsset({
       ownerUserId: owner, projectId: pid, runId: rid, sceneNumber: 3, sceneId: 'B01', assetRole: 'frame_image', version: 1,
-      localPath: masterPath, relativePath: '06_Imagens/B01.png', sha256: 'f-B01', fileSize: 10, mimeType: 'image/png',
+      localPath: dummyRef1Path, relativePath: '06_Imagens/B01.png', sha256: 'f-B01', fileSize: fs.statSync(dummyRef1Path).size, mimeType: 'image/png',
       provider: 'fixture_local', modelUsed: 'fixture', promptUsed: 'B01', approvalStatus: 'approved',
     } as never)
     aiStudioRepository.saveSceneFrameBatch({ ...(aiStudioRepository.getLatestSceneFrameBatchByRun(rid, owner) as object), status: 'running', currentPhase: 'generating_broll_video' } as never)

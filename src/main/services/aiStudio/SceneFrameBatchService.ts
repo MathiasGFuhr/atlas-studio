@@ -21,6 +21,7 @@ import {
   matchFlowModelOption,
 } from '../../../shared/aiStudio/flowAccountCapabilities'
 import { evaluateSceneFrameLtx25Eligibility } from '../../../shared/aiStudio/sceneFrameQcGate'
+import { isImageFileDecodable } from './imageDecodability'
 import {
   planIntelligentImageCorrection,
   type PriorSceneVersionEvidence,
@@ -308,6 +309,7 @@ function getLatestBrollVideoAssetMap(
 function isFrameApprovedAndValid(asset: AiStudioSceneAssetRecord | null | undefined): boolean {
   if (!asset || asset.approvalStatus !== 'approved') return false
   if (!asset.localPath || !fs.existsSync(asset.localPath)) return false
+  if (!isImageFileDecodable(asset.localPath).decodable) return false
   return evaluateSceneFrameLtx25Eligibility(asset).allowed
 }
 
@@ -1379,6 +1381,7 @@ export class SceneFrameBatchService {
         comfyBatch,
         fileExists: safeDiskFileExists,
         getFileSize: safeDiskFileSize,
+        isImageDecodable: (p) => isImageFileDecodable(p).decodable,
       })
     } catch {
       return null
