@@ -615,6 +615,7 @@ export class CinematicExpansionOrchestrator {
         artistRules: input.artistRules,
         stageMapSummary: input.stageMapSummary,
         preserveStageMap: opp.preserveStageMap,
+        requiresIdentityContinuity: Boolean(opp.requiresIdentityContinuity),
         generationStrategy: stratChoice.strategy,
       })
 

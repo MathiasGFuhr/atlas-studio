@@ -101,7 +101,7 @@ const PROTECTED_HEADER_PREFIXES = [
  * apenas para análise/auditoria de termos positivos — evita falsos positivos na própria diretriz de realismo.
  */
 const NEGATED_ATMOSPHERIC_CLAUSE_RX =
-  /\b(?:do\s+not\s+(?:introduce|add|include|use|generate|create)|never\s+(?:introduce|add|include|use)|without|avoid(?:ing)?|free\s+of|devoid\s+of|no(?=\s+(?:artificial|fake|synthetic|decorative|floating|ambient|airborne|excessive|heavy|thick|dense|visible|stray|unmotivated|golden|warm|volumetric|cinematic|stage|digital|added|extra|background|foreground|dust|haze|fog|mist|smoke|particles?|motes?|glitter|sparkles?|sparks?|rays?|shafts?|beams?|bloom|glow|halo|flare|bokeh|grain|noise|artifacts?|rain|snow|steam|clouds?)\b)|zero|sem|n[aã]o\s+(?:incluir|introduzir|adicionar|usar|gerar|criar)|evit(?:ar|ando)|livre\s+de|isento\s+de|aus[eê]ncia\s+de)\s+[^.;!\n]+/gi
+  /\b(?:do\s+not\s+(?:introduce|add|include|use|generate|create)|never\s+(?:introduce|add|include|use)|without|avoid(?:ing)?|free\s+of|devoid\s+of|no(?=\s+(?:artificial|fake|synthetic|decorative|floating|ambient|airborne|excessive|heavy|thick|dense|visible|stray|unmotivated|golden|warm|volumetric|cinematic|stage|digital|added|extra|background|foreground|dust|haze|fog|mist|smoke|particles?|motes?|glitter|sparkles?|sparks?|rays?|shafts?|beams?|bloom|glow|halo|flare|bokeh|grain|noise|artifacts?|rain|snow|steam|clouds?)\b)|zero|sem|nada\s+de|n[aã]o\s+(?:incluir|introduzir|adicionar|usar|gerar|criar)|evit(?:ar|ando)|livre\s+de|isento\s+de|aus[eê]ncia\s+de)\s+[^.;!\n]+/gi
 
 export function stripNegatedAtmosphericClauses(text: string): string {
   return String(text ?? '')
@@ -137,10 +137,19 @@ export function detectJustifiedNaturalPhenomena(input: {
     add('rain_storm')
   }
 
-  // 2. Neve em paisagem de inverno
+  // 2. Neve em paisagem de inverno (ignora metáforas musicais como "snowy cinematic strings" e respeita proibições explícitas como "nada de neve" / "no snow")
+  const rawCombinedForNegation = `${String(input.prompt ?? '')}\n${String(input.artisticContext ?? '')}`
+  const snowExplicitlyForbidden = /\b(?:no\s+snow|without\s+snow|nada\s+de\s+neve|sem\s+neve)\b/i.test(
+    rawCombinedForNegation,
+  )
+  const combinedWithoutMusicalSnowMetaphor = combined.replace(
+    /\bsnowy\s+(?:cinematic\s+)?(?:strings|synth|pads?|bells?|chords?|melody|arrangement|orchestra|chimes?)\b/gi,
+    ' ',
+  )
   if (
+    !snowExplicitlyForbidden &&
     /\b(snow|snowing|snowfall|snowflakes?|blizzard|winter\s+storm|snowy|neve|nevando|nevasca|inverno\s+com\s+neve)\b/i.test(
-      combined,
+      combinedWithoutMusicalSnowMetaphor,
     )
   ) {
     add('winter_snow')
@@ -548,6 +557,49 @@ export function applyGlobalImageRealismPolicy(
  * - Idempotente: nunca duplica diretrizes equivalentes.
  * - Nunca injeta parâmetros negativos incompatíveis com o Google Flow.
  */
+/**
+ * Limite seguro de caracteres para prompts finais submetidos ao Google Flow Veo.
+ * Em 124 gerações reais auditadas, 100% dos vídeos concluídos ficaram abaixo de ~1.500 chars;
+ * prompts gigantes (>2.500–3.500 chars) causam rejeição silenciosa ou hang no composer do Flow.
+ */
+export const MAX_VEO3_SUBMITTED_PROMPT_CHARS = 1_650
+
+export function enforceVeo3PromptBudget(
+  prompt: string,
+  maxChars = MAX_VEO3_SUBMITTED_PROMPT_CHARS,
+): string {
+  const raw = String(prompt ?? '').trim()
+  if (!raw || raw.length <= maxChars) return raw
+
+  const { prefix, body } = splitProtectedPrefix(raw)
+  const directiveMarker = 'Create an authentic live-action cinematic shot with natural, physically plausible motion'
+  const dirIdx = body.lastIndexOf(directiveMarker)
+  const directiveTail = dirIdx > 0 ? body.slice(dirIdx).trim() : ''
+  const sceneBody = (dirIdx > 0 ? body.slice(0, dirIdx) : body).replace(/\s+/g, ' ').trim()
+
+  const reservedLen = prefix.length + (directiveTail ? directiveTail.length + 2 : 0)
+  const bodyBudget = Math.max(180, maxChars - reservedLen)
+  let compactBody = sceneBody
+  if (compactBody.length > bodyBudget) {
+    const slice = compactBody.slice(0, Math.max(1, bodyBudget - 1))
+    const lastSentence = Math.max(slice.lastIndexOf('. '), slice.lastIndexOf('; '))
+    if (lastSentence >= Math.floor(bodyBudget * 0.5)) {
+      compactBody = slice.slice(0, lastSentence + 1).trim()
+    } else {
+      const lastComma = slice.lastIndexOf(', ')
+      if (lastComma >= Math.floor(bodyBudget * 0.65)) {
+        compactBody = slice.slice(0, lastComma).trim()
+      } else {
+        compactBody = slice.replace(/\s+\S*$/, '').trim() || slice.trim()
+      }
+      compactBody = compactBody.replace(/[,;:\s]+$/, '').trim()
+      if (compactBody && !/[.!?]$/.test(compactBody) && compactBody.length < bodyBudget) compactBody += '.'
+    }
+  }
+  const rebuilt = `${prefix}${compactBody}`.trim()
+  return directiveTail ? appendSentenceCleanly(rebuilt, directiveTail) : rebuilt
+}
+
 export function applyGlobalVeo3RealismPolicy(
   input: RealismPolicyInput,
 ): AppliedRealismPolicyResult {
@@ -570,9 +622,10 @@ export function applyGlobalVeo3RealismPolicy(
   const rebuilt = `${prefix}${cleaned}`.trim()
   const alreadyHadEquivalentDirective = hasEquivalentVeo3RealismDirective(rebuilt)
 
-  const finalPrompt = alreadyHadEquivalentDirective
+  const assembledPrompt = alreadyHadEquivalentDirective
     ? rebuilt
     : appendSentenceCleanly(rebuilt, buildContextualVeo3Directive(justifiedPhenomena))
+  const finalPrompt = enforceVeo3PromptBudget(assembledPrompt)
 
   return {
     prompt: finalPrompt,

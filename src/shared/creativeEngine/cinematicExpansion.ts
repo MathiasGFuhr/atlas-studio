@@ -523,10 +523,100 @@ export interface PromptQualityValidationResult {
   appliedGuardrails: string[]
 }
 
+export const MAX_FLOW_EXPANSION_VIDEO_PROMPT_CHARS = 1_050
+export const MAX_FLOW_EXPANSION_IMAGE_PROMPT_CHARS = 1_100
+
+/**
+ * Resume gênero/estilo musical para uso em prompts visuais sem despejar tags longas
+ * de instrumentação/arranjo (ex.: "snowy cinematic strings", "sleigh bells") no Veo.
+ */
+export function summarizeGenreForPrompt(raw: string | null | undefined, maxChars = 90): string {
+  const cleaned = String(raw ?? '')
+    .replace(/\s*·\s*ai_decides\b/gi, '')
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!cleaned) return 'cinematic music film'
+  // Usa apenas a primeira cláusula concisa (gênero + mood principal), sem listas longas de instrumentos
+  const firstClause = cleaned.split(/[;|\n]/)[0]?.trim() || cleaned
+  const parts = firstClause.split(',').map((s) => s.trim()).filter(Boolean)
+  const concise = parts.slice(0, 2).join(', ')
+  if (concise.length <= maxChars) return concise
+  return concise.slice(0, maxChars).replace(/\s+\S*$/, '').trim() || concise.slice(0, maxChars).trim()
+}
+
+/**
+ * Resume a paleta visual da Bíblia para caber limpa no prompt Veo sem colar parágrafos
+ * inteiros em português (evita ultrapassar o limite prático do Google Flow).
+ */
+export function summarizePaletteForPrompt(raw: string | null | undefined, maxChars = 180): string {
+  const cleaned = String(raw ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!cleaned) return ''
+  if (cleaned.length <= maxChars) return cleaned
+  const firstChunks = cleaned
+    .split(/\s*·\s*|[.;]\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+  let acc = ''
+  for (const chunk of firstChunks) {
+    const candidate = acc ? `${acc}; ${chunk}` : chunk
+    if (candidate.length <= maxChars) {
+      acc = candidate
+    } else {
+      break
+    }
+  }
+  if (acc.length >= 28) return acc
+  return cleaned.slice(0, maxChars).replace(/[,;:\s]+\S*$/, '').trim() || cleaned.slice(0, maxChars).trim()
+}
+
+/**
+ * Compacta um prompt de expansão para dentro do limite seguro do Google Flow preservando
+ * fronteiras de frase/palavra e guardrails finais essenciais.
+ */
+export function compactFlowPromptToLimit(
+  prompt: string,
+  maxChars = MAX_FLOW_EXPANSION_VIDEO_PROMPT_CHARS,
+): string {
+  const normalized = String(prompt ?? '').replace(/\s+/g, ' ').trim()
+  if (!normalized || normalized.length <= maxChars) return normalized
+
+  const tailGuardrailRe =
+    /\s*(Purely cinematic non-vocal visual moment, natural realism, no singing mouth movement, no text or subtitles\.?)$/i
+  const tailMatch = normalized.match(tailGuardrailRe)
+  const tail = tailMatch ? tailMatch[1]!.trim() : ''
+  const head = tail ? normalized.slice(0, normalized.length - tailMatch![0].length).trim() : normalized
+
+  const headBudget = tail ? Math.max(120, maxChars - tail.length - 2) : maxChars
+  let trimmedHead = head
+  if (trimmedHead.length > headBudget) {
+    const slice = trimmedHead.slice(0, Math.max(1, headBudget - 1))
+    const lastPeriod = Math.max(slice.lastIndexOf('. '), slice.lastIndexOf('; '))
+    if (lastPeriod >= Math.floor(headBudget * 0.55)) {
+      trimmedHead = slice.slice(0, lastPeriod + 1).trim()
+    } else {
+      const lastComma = slice.lastIndexOf(', ')
+      if (lastComma >= Math.floor(headBudget * 0.65)) {
+        trimmedHead = slice.slice(0, lastComma).trim()
+      } else {
+        trimmedHead = slice.replace(/\s+\S*$/, '').trim() || slice.trim()
+      }
+      trimmedHead = trimmedHead.replace(/[,;:\s]+$/, '').trim()
+      if (trimmedHead && !/[.!?]$/.test(trimmedHead) && trimmedHead.length < headBudget) trimmedHead += '.'
+    }
+  }
+  if (!tail) return trimmedHead
+  const needsDot = trimmedHead && !/[.!?]$/.test(trimmedHead)
+  return `${trimmedHead}${needsDot ? '.' : ''} ${tail}`.trim()
+}
+
 /**
  * Valida e enriquece prompts cinematográficos segundo a Seção 11:
- * garante linguagem cinematográfica real, bloqueia 360°/canto em B-roll/letras no prompt/espelhamento
- * e preserva regras específicas do artista e mapa de palco.
+ * garante linguagem cinematográfica real, bloqueia 360°/canto em B-roll/letras no prompt/espelhamento,
+ * preserva regras específicas do artista apenas quando há continuidade de identidade e respeita
+ * o limite seguro de caracteres do Google Flow.
  */
 export function validateAndEnrichExpansionPrompt(input: {
   videoPrompt: string
@@ -536,6 +626,7 @@ export function validateAndEnrichExpansionPrompt(input: {
   artistRules?: string[]
   stageMapSummary?: string | null
   preserveStageMap?: boolean
+  requiresIdentityContinuity?: boolean
   generationStrategy: FlowGenerationStrategy
 }): PromptQualityValidationResult {
   const rawVideo = String(input.videoPrompt ?? '').trim()
@@ -565,17 +656,26 @@ export function validateAndEnrichExpansionPrompt(input: {
     enrichedVideo += ' Subtle, controlled slow dolly camera movement with organic film cadence.'
     appliedGuardrails.push('natural_camera_motion_specified')
   }
-  if (!/\b(light|ilumina|warm|cool|golden|lantern|candle|moon|shadow|sombra|kelvin|palette|paleta|cor)\b/i.test(enrichedVideo) && input.visualPalette?.trim()) {
-    enrichedVideo += ` Lighting and color atmosphere aligned with visual bible: ${input.visualPalette.trim()}.`
+  const concisePalette = summarizePaletteForPrompt(input.visualPalette, 180)
+  if (!/\b(light|ilumina|warm|cool|golden|lantern|candle|moon|shadow|sombra|kelvin|palette|paleta|cor)\b/i.test(enrichedVideo) && concisePalette) {
+    enrichedVideo += ` Lighting and color atmosphere aligned with visual bible: ${concisePalette}.`
     appliedGuardrails.push('visual_bible_lighting_applied')
   }
   if (input.preserveStageMap && input.stageMapSummary?.trim()) {
-    enrichedVideo += ` Preserve exact approved stage geography and musician positions: ${input.stageMapSummary.trim()}.`
+    const conciseStage = summarizePaletteForPrompt(input.stageMapSummary, 200)
+    enrichedVideo += ` Preserve exact approved stage geography and musician positions: ${conciseStage}.`
     appliedGuardrails.push('stage_map_preserved')
   }
-  if (input.artistRules && input.artistRules.length > 0) {
-    const rulesStr = input.artistRules.slice(0, 3).join('; ')
-    if (!enrichedVideo.toLowerCase().includes('preserve identity')) {
+  const shouldIncludeArtistRules =
+    input.requiresIdentityContinuity === true ||
+    (input.requiresIdentityContinuity === undefined && input.category === 'non_vocal_performance')
+  if (shouldIncludeArtistRules && input.artistRules && input.artistRules.length > 0) {
+    const rulesStr = input.artistRules
+      .slice(0, 2)
+      .map((r) => String(r ?? '').replace(/\s+/g, ' ').trim().slice(0, 140))
+      .filter(Boolean)
+      .join('; ')
+    if (rulesStr && !enrichedVideo.toLowerCase().includes('preserve identity')) {
       enrichedVideo += ` Preserve identity and continuity constraints: ${rulesStr}.`
       appliedGuardrails.push('artist_rules_preserved')
     }
@@ -583,6 +683,10 @@ export function validateAndEnrichExpansionPrompt(input: {
   if (!/\b(no singing|no lip|without speaking|sem cantar|sem falar|non-vocal)\b/i.test(enrichedVideo)) {
     enrichedVideo += ' Purely cinematic non-vocal visual moment, natural realism, no singing mouth movement, no text or subtitles.'
     appliedGuardrails.push('non_vocal_realism_guardrail')
+  }
+  if (enrichedVideo.length > MAX_FLOW_EXPANSION_VIDEO_PROMPT_CHARS) {
+    enrichedVideo = compactFlowPromptToLimit(enrichedVideo, MAX_FLOW_EXPANSION_VIDEO_PROMPT_CHARS)
+    appliedGuardrails.push('flow_prompt_length_compacted')
   }
 
   let enrichedImage: string | null = rawImage
@@ -592,8 +696,11 @@ export function validateAndEnrichExpansionPrompt(input: {
       appliedGuardrails.push('image_prompt_derived_from_scene')
     }
     if (input.preserveStageMap && input.stageMapSummary?.trim() && !enrichedImage.includes(input.stageMapSummary.trim().slice(0, 24))) {
-      enrichedImage += ` Stage geography locked: ${input.stageMapSummary.trim()}.`
+      enrichedImage += ` Stage geography locked: ${summarizePaletteForPrompt(input.stageMapSummary, 200)}.`
     }
+  }
+  if (enrichedImage && enrichedImage.length > MAX_FLOW_EXPANSION_IMAGE_PROMPT_CHARS) {
+    enrichedImage = compactFlowPromptToLimit(enrichedImage, MAX_FLOW_EXPANSION_IMAGE_PROMPT_CHARS)
   }
 
   return {
@@ -1141,15 +1248,21 @@ export function deriveMusicGroundedExpansionOpportunities(input: {
   if (results.length >= target) return results.slice(0, target)
 
   // 2. Complementa dinamicamente com oportunidades fundamentadas na estrutura musical e na letra/conceito da obra
-  const lyricClauses = String(input.lyricsSummary ?? '')
+  const allLyricClauses = String(input.lyricsSummary ?? '')
     .split(/[/\n.;!?]+/)
     .map((s) => s.trim())
     .filter((s) => s.length >= 12)
+  const nonBracketLyricClauses = allLyricClauses.filter((s) => !/^\[[^\]]+\]$/.test(s))
+  const lyricClauses = nonBracketLyricClauses.length > 0 ? nonBracketLyricClauses : allLyricClauses
   const conceptFragments = String(input.conceptSummary ?? input.brief.narrativeStrategy ?? '')
     .split(/[|.;]+/)
     .map((s) => s.trim())
     .filter((s) => s.length >= 12)
-  const paletteHint = input.visualPalette?.trim() || input.brief.photographicTreatment.lookDescription
+  const genreHint = summarizeGenreForPrompt(input.genreOrStyle, 90)
+  const paletteHint = summarizePaletteForPrompt(
+    input.visualPalette?.trim() || input.brief.photographicTreatment.lookDescription,
+    180,
+  )
   const avoidSet = new Set([
     ...input.memoryDiagnosis.avoidRepeatingOpeningPatterns,
     ...input.memoryDiagnosis.avoidRepeatingEndingPatterns,
@@ -1193,8 +1306,8 @@ export function deriveMusicGroundedExpansionOpportunities(input: {
       preserveStage: false,
       insertion: 'opening_hook',
       purposeBuilder: (sec, motif) => `Estabelecimento cinematográfico de ${sec} traduzindo a atmosfera central (${motif})`,
-      promptBuilder: (sec, motif) =>
-        `Cinematic atmospheric establishing shot inspired by the emotional world of "${motif}" (${input.genreOrStyle}), shot on 35mm anamorphic prime with deep environmental perspective, motivated practical light (${paletteHint}), organic wind and subtle atmospheric haze, unhurried forward dolly glide, photorealistic cinema texture, purely environmental symbolic shot with no singer, no microphone, no concert crowd, zero text.`,
+      promptBuilder: (_sec, motif) =>
+        `Cinematic atmospheric establishing shot inspired by the emotional world of "${motif}" (${genreHint}), shot on 35mm anamorphic prime with deep environmental perspective, motivated practical light (${paletteHint}), organic wind and clean natural air, unhurried forward dolly glide, photorealistic cinema texture, purely environmental symbolic shot with no singer, no microphone, no concert crowd, zero text.`,
     },
     {
       category: 'narrative',
@@ -1206,7 +1319,7 @@ export function deriveMusicGroundedExpansionOpportunities(input: {
       insertion: 'cutaway_overlay',
       purposeBuilder: (sec, motif) => `Plano narrativo original para ${sec} evocando visualmente "${motif}"`,
       promptBuilder: (_sec, motif) =>
-        `Photorealistic narrative cinema cutaway visually translating the story theme "${motif}" for a ${input.genreOrStyle} music film, natural human storytelling through quiet physical gesture and environment detail, 50mm cinema prime with shallow depth of field, motivated practical illumination (${paletteHint}), gentle lateral tracking shot, authentic film grain, no singer, no microphone, no singing mouth movement.`,
+        `Photorealistic narrative cinema cutaway visually translating the story theme "${motif}" for a ${genreHint} music film, natural human storytelling through quiet physical gesture and environment detail, 50mm cinema prime with shallow depth of field, motivated practical illumination (${paletteHint}), gentle lateral tracking shot, authentic film grain, no singer, no microphone, no singing mouth movement.`,
     },
     {
       category: 'symbolic',
@@ -1218,7 +1331,7 @@ export function deriveMusicGroundedExpansionOpportunities(input: {
       insertion: 'cutaway_overlay',
       purposeBuilder: (sec, motif) => `Metáfora visual simbólica no arco de ${sec} (${motif})`,
       promptBuilder: (_sec, motif) =>
-        `Poetic visual metaphor shot representing the emotional core of "${motif}", tactile close detail of light interacting with natural elements, dust motes and organic shadow movement, 85mm cinema lens with creamy bokeh, rich lighting temperature (${paletteHint}), delicate slow push-in, grounded photorealism, zero artificial CGI glow.`,
+        `Poetic visual metaphor shot representing the emotional core of "${motif}", tactile close detail of light interacting with natural elements and organic shadow movement, 85mm cinema lens with creamy bokeh, rich lighting temperature (${paletteHint}), delicate slow push-in, grounded photorealism, zero artificial CGI glow.`,
     },
     {
       category: 'ambient',
@@ -1242,7 +1355,7 @@ export function deriveMusicGroundedExpansionOpportunities(input: {
       insertion: 'cutaway_overlay',
       purposeBuilder: (sec) => `Detalhe instrumental cinematográfico ampliando a energia musical em ${sec}`,
       promptBuilder: () =>
-        `Intimate cinematic detail shot of live musicians' hands and acoustic/orchestral instruments resonating with the arrangement (${input.genreOrStyle}), warm motivated stage rim light (${paletteHint}), shallow focus 85mm prime, subtle organic push-in along vibrating strings and wood grain, no singer face singing.`,
+        `Intimate cinematic detail shot of live musicians' hands and acoustic/orchestral instruments resonating with the arrangement (${genreHint}), warm motivated stage rim light (${paletteHint}), shallow focus 85mm prime, subtle organic push-in along vibrating strings and wood grain, no singer face singing.`,
     },
     {
       category: 'non_vocal_performance',
@@ -1278,7 +1391,7 @@ export function deriveMusicGroundedExpansionOpportunities(input: {
       insertion: 'closing_tag',
       purposeBuilder: (sec, motif) => `Encerramento contemplativo autoral para ${sec} (${motif})`,
       promptBuilder: (_sec, motif) =>
-        `Contemplative closing cinema shot concluding the emotional journey of "${motif}" (${input.genreOrStyle}), lingering natural light fading softly across the environment (${paletteHint}), 35mm cinema lens, gentle slow pull-back with peaceful visual resolution, photorealistic film texture.`,
+        `Contemplative closing cinema shot concluding the emotional journey of "${motif}" (${genreHint}), lingering natural light fading softly across the environment (${paletteHint}), 35mm cinema lens, gentle slow pull-back with peaceful visual resolution, photorealistic film texture.`,
     },
   ]
 

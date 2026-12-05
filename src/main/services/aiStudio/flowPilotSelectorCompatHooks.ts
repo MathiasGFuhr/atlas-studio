@@ -24,7 +24,7 @@ import { applyQueueConcurrencyPatch, applyRealDriverConcurrencyPatch } from './f
 export const FLOWPILOT_COMPAT_HEADER_NAME = 'x-atlas-flowpilot-compat'
 /** Última revisão conhecida do registro versionado; a revisão ATIVA vem de `ATLAS_FLOWPILOT_COMPAT_REVISION`. */
 export const FLOWPILOT_COMPAT_HEADER_VALUE: string = LATEST_FLOW_COMPAT_REVISION
-export const FLOWPILOT_COMPAT_HOOK_VERSION = '6.7.0'
+export const FLOWPILOT_COMPAT_HOOK_VERSION = '6.7.1'
 export const SUPPORTED_FLOWPILOT_VERSION_RE = /^0\.1\.\d+(?:-[0-9A-Za-z.-]+)?$/
 
 export const PATCHED_INGREDIENT_CHIP_NAME_RE =
@@ -888,6 +888,183 @@ const CLEANUP_CLEAR_COMPOSER_PATCHED = `export async function clearComposer(page
     }
 }`
 
+const SELECTORS_FAILURE_PATTERNS_SNIPPET = `export const FAILURE_PATTERNS = [
+    { code: "rate_limited", key: "flow.gen.rateLimited", re: /unusual activity|rate limit/i },
+    {
+        code: "credits_exhausted",
+        key: "flow.gen.creditsExhausted",
+        re: /run out of credits|insufficient credits/i,
+    },
+    {
+        code: "generation_blocked",
+        key: "flow.gen.blocked",
+        re: /violates|content policy|can.?t help with/i,
+    },
+    {
+        code: "generation_failed",
+        key: "flow.gen.failed",
+        re: /generation failed|couldn.?t generate|something went wrong/i,
+    },
+];`
+
+const SELECTORS_FAILURE_PATTERNS_PATCHED = `export const FAILURE_PATTERNS = [
+    {
+        code: "rate_limited",
+        key: "flow.gen.rateLimited",
+        re: /unusual activity|rate limit|too many requests|daily limit|quota exceeded|limite di[aá]rio/i,
+    },
+    {
+        code: "credits_exhausted",
+        key: "flow.gen.creditsExhausted",
+        re: /run out of credits|insufficient credits|out of credits|sem cr[eé]ditos/i,
+    },
+    {
+        code: "generation_blocked",
+        key: "flow.gen.blocked",
+        re: /violates|content policy|can.?t help with|pol[ií]tica de conte[uú]do|prompt.{0,40}(?:too long|character limit|max(?:imum)? length|exceed)|exceeds?.{0,30}(?:character|length|prompt)\\s+limit|limite de caracteres/i,
+    },
+    {
+        code: "generation_failed",
+        key: "flow.gen.failed",
+        re: /generation failed|couldn.?t generate|could not generate|unable to generate|cannot generate|failed to generate|something went wrong|n[aã]o foi poss[ií]vel gerar|falha ao gerar|algo deu errado/i,
+    },
+];`
+
+const RESULTS_SNAPSHOT_AND_WAIT_SNIPPET = `/** Records what is on the page before submitting, so only new results and banners count. */
+export async function snapshotResults(page, type) {
+    const failure = await readFailure(page);
+    return {
+        ids: new Set((await readResults(page, type)).map((r) => r.id)),
+        failures: new Set(failure ? [failure.code] : []),
+    };
+}
+/**
+ * Polls until the first \`count\` results of the grid are all new; throws on a failure banner or timeout. Only the top of
+ * the grid counts: Flow shows new results first, and in a large project it draws only part of the grid, so an older
+ * result it draws after the snapshot is not new.
+ */
+export async function waitForResults(page, type, before, count, timeoutMs = DEFAULT_TIMEOUT_MS[type]) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+        const top = (await readResults(page, type)).slice(0, count);
+        if (top.length === count && top.every((r) => !before.ids.has(r.id)))
+            return top;
+        const failure = await readFailure(page);
+        if (failure && !before.failures.has(failure.code)) {
+            throw new FlowPilotError(failure.code, failure.key);
+        }
+        await page.waitForTimeout(POLL_MS);
+    }
+    throw new FlowPilotError("generation_timeout", "flow.gen.timeout", {
+        minutes: Math.round(timeoutMs / 60_000),
+    });
+}`
+
+const RESULTS_SNAPSHOT_AND_WAIT_PATCHED = `async function readGridLiveness(page) {
+    try {
+        return await page.evaluate(() => {
+            const containers = [...document.querySelectorAll("flow-grid-tile-container, flow-tile-container")];
+            let inProgressCount = 0;
+            let failedTileCount = 0;
+            let visibleTiles = 0;
+            const failRe = /generation\\s+failed|couldn.?t\\s+generate|could\\s+not\\s+generate|unable\\s+to\\s+generate|cannot\\s+generate|failed\\s+to\\s+generate|something\\s+went\\s+wrong|violates|content\\s+policy|prompt.{0,40}(?:too\\s+long|character\\s+limit|max(?:imum)?\\s+length)|n[aã]o\\s+foi\\s+poss[ií]vel\\s+gerar|falha\\s+ao\\s+gerar|algo\\s+deu\\s+errado/i;
+            for (const el of containers) {
+                if (el.closest("flow-prompt-box, [role='dialog'], [role='menu']")) continue;
+                const rect = el.getBoundingClientRect();
+                if (rect.width < 20 || rect.height < 20) continue;
+                visibleTiles += 1;
+                const hasResultImg = el.querySelector("img[src^='http']") !== null;
+                const hasProgress = el.querySelector("[role='progressbar'], mat-spinner, mat-progress-spinner, mat-progress-bar") !== null;
+                const text = (el.innerText || "").trim();
+                if (!hasResultImg && !hasProgress && failRe.test(text)) {
+                    failedTileCount += 1;
+                } else if (hasProgress || !hasResultImg) {
+                    inProgressCount += 1;
+                }
+            }
+            const globalSpinners = [...document.querySelectorAll("[role='progressbar'], mat-spinner, mat-progress-spinner, mat-progress-bar")];
+            for (const sp of globalSpinners) {
+                if (sp.closest("flow-prompt-box, [role='dialog'], [role='menu']")) continue;
+                const rect = sp.getBoundingClientRect();
+                if (rect.width > 0 && rect.height > 0) {
+                    inProgressCount += 1;
+                    break;
+                }
+            }
+            return { inProgressCount, failedTileCount, visibleTiles };
+        });
+    } catch {
+        return null;
+    }
+}
+/** Records what is on the page before submitting, so only new results and banners count. */
+export async function snapshotResults(page, type) {
+    const failure = await readFailure(page);
+    const liveness = await readGridLiveness(page);
+    return {
+        ids: new Set((await readResults(page, type)).map((r) => r.id)),
+        failures: new Set(failure ? [failure.code] : []),
+        failedTiles: liveness?.failedTileCount ?? 0,
+        visibleTiles: liveness?.visibleTiles ?? 0,
+    };
+}
+/**
+ * Polls until the first \`count\` results of the grid are all new; throws on a failure banner, new failed grid tile,
+ * silent non-start (zero active generation cards for the grace window), or timeout. While a card is genuinely rendering
+ * in Flow (\`inProgressCount > 0\`), waits without artificial cutoff.
+ */
+export async function waitForResults(page, type, before, count, timeoutMs = DEFAULT_TIMEOUT_MS[type]) {
+    const deadline = Date.now() + timeoutMs;
+    const noStartGraceMs = Math.max(30_000, Number(process.env.ATLAS_FLOWPILOT_NO_START_GRACE_MS ?? "150000") || 150_000);
+    const disappearedGraceMs = Math.max(60_000, Number(process.env.ATLAS_FLOWPILOT_DISAPPEARED_GRACE_MS ?? "240000") || 240_000);
+    let sawActiveGeneration = false;
+    let idleSinceMs = null;
+    let pollIdx = 0;
+    while (Date.now() < deadline) {
+        const top = (await readResults(page, type)).slice(0, count);
+        if (top.length === count && top.every((r) => !before.ids.has(r.id)))
+            return top;
+        const failure = await readFailure(page);
+        if (failure && !before.failures.has(failure.code)) {
+            throw new FlowPilotError(failure.code, failure.key);
+        }
+        pollIdx += 1;
+        if (pollIdx === 1 || pollIdx % 4 === 0) {
+            const liveness = await readGridLiveness(page);
+            if (liveness) {
+                if (liveness.failedTileCount > (before.failedTiles ?? 0)) {
+                    throw new FlowPilotError("generation_failed", "flow.gen.failed");
+                }
+                const hasActivity = liveness.inProgressCount > 0 || liveness.visibleTiles > (before.visibleTiles ?? 0);
+                if (hasActivity) {
+                    sawActiveGeneration = true;
+                    idleSinceMs = null;
+                } else {
+                    if (idleSinceMs === null) idleSinceMs = Date.now();
+                    const idleMs = Date.now() - idleSinceMs;
+                    const limitMs = sawActiveGeneration ? disappearedGraceMs : noStartGraceMs;
+                    if (idleMs >= limitMs) {
+                        const finalTop = (await readResults(page, type)).slice(0, count);
+                        if (finalTop.length === count && finalTop.every((r) => !before.ids.has(r.id)))
+                            return finalTop;
+                        const finalFailure = await readFailure(page);
+                        if (finalFailure && !before.failures.has(finalFailure.code)) {
+                            throw new FlowPilotError(finalFailure.code, finalFailure.key);
+                        }
+                        throw new FlowPilotError("generation_failed", "flow.gen.failed");
+                    }
+                }
+            } else {
+                idleSinceMs = null;
+            }
+        }
+        await page.waitForTimeout(POLL_MS);
+    }
+    throw new FlowPilotError("generation_timeout", "flow.gen.timeout", {
+        minutes: Math.round(timeoutMs / 60_000),
+    });
+}`
+
 const HTTP_SEND_SNIPPET = `function send(res, status, body) {
     res.writeHead(status, { "content-type": "application/json" });
     res.end(JSON.stringify(body));
@@ -974,6 +1151,9 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
           matchedModelDropdown,
         )
       }
+    }
+    if (next.includes(SELECTORS_FAILURE_PATTERNS_SNIPPET)) {
+      next = next.replace(SELECTORS_FAILURE_PATTERNS_SNIPPET, () => SELECTORS_FAILURE_PATTERNS_PATCHED)
     }
     return next === normalizedLf && !hasLegacyIngredientRe ? source : next
   }
@@ -1082,6 +1262,9 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
         defaultTimeoutRe,
         'const DEFAULT_TIMEOUT_MS = { video: Number.POSITIVE_INFINITY, image: Number.POSITIVE_INFINITY };',
       )
+    }
+    if (next.includes(RESULTS_SNAPSHOT_AND_WAIT_SNIPPET)) {
+      next = next.replace(RESULTS_SNAPSHOT_AND_WAIT_SNIPPET, () => RESULTS_SNAPSHOT_AND_WAIT_PATCHED)
     }
     return next === normalizedLf ? source : next
   }
