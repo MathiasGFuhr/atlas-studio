@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isLoopbackHttpUrl } from './McpFlowProvider'
+import { isLoopbackProductionFlowPilotUrl, resolveAtlasInstanceIsolation } from '../flowInstanceIsolation'
 import { getDefaultFlowCompatStore } from '../../aiStudio/flowCompat/flowCompatDefaultStore'
 import { FLOW_COMPAT_REVISION_ENV } from '../../aiStudio/flowCompat/flowCompatRegistry'
 import {
@@ -664,6 +665,20 @@ export class FlowPilotServiceManager {
         installDir: null,
         logPath: null,
         error: 'A URL do FlowPilot deve apontar para 127.0.0.1 ou localhost.',
+      }
+    }
+    const isolation = resolveAtlasInstanceIsolation()
+    if (
+      isLoopbackProductionFlowPilotUrl(opts.httpUrl) &&
+      !isolation.allowLiveFlowPilotAutoStart &&
+      process.env.VITEST !== 'true'
+    ) {
+      return {
+        started: false,
+        alreadyRunning: false,
+        installDir: null,
+        logPath: null,
+        error: `Auto-start do FlowPilot bloqueado por isolamento de instância (${isolation.reason}).`,
       }
     }
 

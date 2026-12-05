@@ -1360,10 +1360,12 @@ export class SceneFrameBatchService {
       const allScenes = scenesByNum
         ? [...scenesByNum.values()]
         : aiStudioRepository.listStoryboardScenes(batch.runId, batch.ownerUserId)
-      // Em escopo `all_scenes` (padrão autônomo e storyboard completo), a barreira exige 100% das cenas
-      // obrigatórias da produção. Em `broll_only` manual, avalia as cenas do escopo do lote.
+      // Regra inegociável "Imagens Primeiro, Vídeos Depois":
+      // Em produções autônomas (`autonomous_bounded`), a barreira exige 100% das cenas obrigatórias
+      // da produção (incluindo performances), jamais permitindo bypass via `scope: 'broll_only'`.
+      // Somente em escopo manual explícito `broll_only` fora do modo autônomo avalia apenas o recorte.
       const scenesForBarrier =
-        batch.scope === 'broll_only'
+        batch.scope === 'broll_only' && run.autonomyLevel !== 'autonomous_bounded'
           ? allScenes.filter((s) => batch.orderedSceneNumbers.includes(s.sceneNumber))
           : allScenes
       const allAssets = aiStudioRepository.listSceneAssetsByRun(batch.runId, batch.ownerUserId)

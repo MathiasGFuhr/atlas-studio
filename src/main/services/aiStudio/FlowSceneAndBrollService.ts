@@ -43,6 +43,7 @@ import {
   resolveVariantCreditQuote,
 } from '../../../shared/aiStudio/flowAccountCapabilities'
 import { syncPermanentIdentityRootsInGraph } from './permanentIdentityGraphSync'
+import { isImageFileDecodable } from './imageDecodability'
 import {
   FLOW_VIDEO_DOWNLOAD_QUALITY_META,
   type FlowImageRefType,
@@ -2280,7 +2281,8 @@ export class FlowSceneAndBrollService {
         runRec?.productionConfig?.sceneImageModel?.trim() ||
         runRec?.imageModel?.trim() ||
         DEFAULT_AI_STUDIO_IMAGE_MODEL
-      const expectedFreeOnly = false
+      const expectedFreeOnly =
+        input.expectedFreeOnly === true || runRec?.productionConfig?.flowModality === 'free_only'
       const preflightModelKey = `image:${requestedModel}`
 
       // 1º passo leve: /health + compatibilidade estrutural (pula /selftest se preflight já estiver em cache válido!)
@@ -2468,7 +2470,7 @@ export class FlowSceneAndBrollService {
 
             const strictModel = resolveStrictRequestedImageModel(requestedModel, discoveredImageModels, {
               requireConfirmedCost: false,
-              expectedFreeOnly: false,
+              expectedFreeOnly,
             })
 
             if (!strictModel.ok) {
@@ -4444,6 +4446,21 @@ export class FlowSceneAndBrollService {
           },
         }
       }
+      const decodableCheck = isImageFileDecodable(latestFrameAsset.localPath)
+      if (!decodableCheck.decodable) {
+        return {
+          ok: false,
+          envelope: {
+            status: 'conflict',
+            requestId: input.requestId,
+            error: {
+              code: 'BROLL_FRAME_CORRUPTED_BLOCKED',
+              message: `Vídeo B-roll bloqueado para a cena ${input.sceneId}: o frame inicial em disco está corrompido ou ilegível (${decodableCheck.reason || 'falha de decodificação'}). Regenere o frame antes de gerar o vídeo.`,
+            },
+            data: { frameAssetId: latestFrameAsset.id, decodableCheck },
+          },
+        }
+      }
       resolvedInitialFramePath = latestFrameAsset.localPath
     }
 
@@ -4553,7 +4570,8 @@ export class FlowSceneAndBrollService {
       const runRec = aiStudioRepository.getRun(input.runId)
       const requestedModel = input.videoModel?.trim() || runRec?.brollModel?.trim() || undefined
       const requestedDuration = input.durationSec ?? 8
-      const expectedFreeOnly = false
+      const expectedFreeOnly =
+        input.expectedFreeOnly === true || runRec?.productionConfig?.flowModality === 'free_only'
       const preflightModelKey = `video:${requestedModel || 'default'}|dur=${requestedDuration}|res=${input.resolution ?? ''}`
 
       const activeRevision = getDefaultFlowCompatStore().getActiveRevision()
@@ -4721,7 +4739,7 @@ export class FlowSceneAndBrollService {
               {
                 durationSec: requestedDuration,
                 resolution: input.resolution ?? undefined,
-                expectedFreeOnly: false,
+                expectedFreeOnly,
                 requireConfirmedCost: false,
               },
             )

@@ -893,11 +893,14 @@ export class AntigravityReferenceVisualQcService
         : SCENE_FRAME_QC_JSON_SCHEMA
       if (sceneInvolvesMusician) sceneQcSchema = withMusicianIdentitySchema(sceneQcSchema)
       const raw = await this.runQcStepWithRetry({
-        schemaFile: sceneInvolvesSinger
-          ? 'ai-studio-scene-frame-visual-qc-singer-schema.json'
-          : sceneInvolvesMusician
-            ? 'ai-studio-scene-frame-visual-qc-musician-schema.json'
-            : 'ai-studio-scene-frame-visual-qc-schema.json',
+        schemaFile:
+          sceneInvolvesSinger && sceneInvolvesMusician
+            ? 'ai-studio-scene-frame-visual-qc-singer-band-schema.json'
+            : sceneInvolvesSinger
+              ? 'ai-studio-scene-frame-visual-qc-singer-solo-schema.json'
+              : sceneInvolvesMusician
+                ? 'ai-studio-scene-frame-visual-qc-musician-schema.json'
+                : 'ai-studio-scene-frame-visual-qc-schema.json',
         schema: sceneQcSchema,
         prompt,
         invalidMessage: 'Agente de QC Visual de Frame não retornou veredito JSON válido.',

@@ -416,15 +416,19 @@ export class FlowGlobalQueueWatchdogService {
             staleMs >= this.thresholds.stagnantLocalNoProviderJobMs
           if (!isOrphanLocal) continue
 
-          // Fail-closed: só libera se ledger não foi marcado como submetido incerto
+          // Fail-closed: qualquer ledger marcado como `uncertain_needs_reconciliation` (com ou sem
+          // providerJobId — ex.: timeout HTTP após aceite remoto) bloqueia reenvio automático pago
+          // até reconciliação explícita contra o provedor.
           const ledger = aiStudioRepository.getCostLedgerByRequestId(job.requestId)
-          if (ledger && ledger.status === 'uncertain_needs_reconciliation' && ledger.providerJobId) {
+          if (ledger && ledger.status === 'uncertain_needs_reconciliation') {
             actions.push({
               kind: 'uncertain_job_preserved_fail_closed',
               runId: runSummary.id,
               jobId: job.jobId,
-              providerJobId: ledger.providerJobId,
-              detail: 'Job com aceite remoto incerto preservado (fail-closed, sem reenvio pago).',
+              providerJobId: ledger.providerJobId ?? null,
+              detail: ledger.providerJobId
+                ? 'Job com aceite remoto incerto preservado (fail-closed, sem reenvio pago).'
+                : 'Job com envio remoto incerto sem providerJobId preservado (fail-closed até reconciliação no FlowPilot).',
               safeToResubmit: false,
             })
             continue
@@ -890,7 +894,7 @@ export class FlowGlobalQueueWatchdogService {
       const stale = persistentProductionQueueStore.listItems({
         queueKind: qKind,
         runId,
-        statuses: ['queued', 'running', 'waiting_retry'],
+        statuses: ['queued', 'running', 'waiting_retry', 'paused'],
       })
       for (const item of stale) {
         persistentProductionQueueStore.updateItem(item.id, {

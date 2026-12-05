@@ -736,7 +736,7 @@ export class ComfyMultiProjectQueueCoordinator {
     //    ressuscitar GPUs no boot; produções pausadas pelo usuário permanecem pausadas até retomada explícita.
     const preBootItems = persistentProductionQueueStore.listItems<ComfyQueuedProjectPayload>({
       queueKind: 'comfy_lipsync',
-      statuses: ['running', 'queued', 'waiting_retry'],
+      statuses: ['running', 'queued', 'waiting_retry', 'paused'],
       limit: 200,
     })
     for (const item of preBootItems) {
@@ -1137,9 +1137,16 @@ export class ComfyMultiProjectQueueCoordinator {
       if (this.callbacks.canProvisionForRun) {
         try {
           const gate = this.callbacks.canProvisionForRun(it.runId, it)
-          if (gate && !gate.allowed) return false
-        } catch {
-          /* falha no callback não bloqueia demais produções elegíveis */
+          if (!gate || !gate.allowed) return false
+        } catch (err) {
+          // Fail-closed: erro ao avaliar barreira de imagens/provisionamento bloqueia este item
+          // (outras produções elegíveis seguem sendo avaliadas independentemente).
+          logger.warn('ai_studio.comfy_multiproject.can_provision_gate_error_fail_closed', {
+            itemId: it.id,
+            runId: it.runId,
+            error: err instanceof Error ? err.message : String(err),
+          })
+          return false
         }
       }
       return Array.isArray(it.payload.scenes) && it.payload.scenes.length > 0
@@ -1394,6 +1401,33 @@ export class ComfyMultiProjectQueueCoordinator {
         }) as unknown as PersistentQueueItemRecord<ComfyQueuedProjectPayload>
         this.callbacks.onItemStatusChanged?.(failedRec, null)
         this.callbacks.onRunUpdated?.(next.runId, next.ownerUserId)
+        if (!abortedByCancel) {
+          // Garante que o orquestrador autônomo seja notificado após falha para recuperar sem stall silencioso
+          this.callbacks.onPerformancesFinished?.(next.runId, next.ownerUserId, {
+            status: 'fatal_error',
+            batchRequestId: next.payload.batchRequestId,
+            workflowProfileId: next.payload.spec?.workflowProfileId ?? 'ltx-2.3-hq-a',
+            completedCount: 0,
+            failedCount: next.payload.scenes.length,
+            skippedCount: 0,
+            totalRequested: next.payload.scenes.length,
+            reusedSingleGpuSession: false,
+            podId: null,
+            podName: null,
+            gpuType: null,
+            stopVerified: null,
+            tempPodTerminated: null,
+            totalEstimatedUsd: 0,
+            sceneResults: next.payload.scenes.map((sc) => ({
+              sceneNumber: sc.sceneNumber,
+              sceneId: sc.sceneId,
+              requestId: sc.requestId,
+              status: 'fatal_error' as const,
+              errorCode: 'COMFY_BATCH_CRASHED',
+              errorMessage: errMsg,
+            })),
+          })
+        }
         return
       } finally {
         this.activeDispatchersByRun.delete(next.runId)

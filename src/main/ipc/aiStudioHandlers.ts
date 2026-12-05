@@ -1166,19 +1166,34 @@ export function registerAiStudioHandlers() {
       userDataPath: getUserDataPath(),
       isPackaged: app.isPackaged,
     })
-    setTimeout(() => {
-      void orchestrator
-        .getFlowAccountCapabilities({
-          trigger: 'startup',
-          forceRefresh: false,
-          allowStaleWhileRevalidate: true,
-        })
-        .catch(() => undefined)
-    }, 5_000)
+    if (bootIsolation.allowLiveFlowPilotAutoStart) {
+      setTimeout(() => {
+        void orchestrator
+          .getFlowAccountCapabilities({
+            trigger: 'startup',
+            forceRefresh: false,
+            allowStaleWhileRevalidate: true,
+          })
+          .catch(() => undefined)
+      }, 5_000).unref?.()
+    }
     if (bootIsolation.allowBootQueueAutoRestore) {
       setTimeout(() => {
         void orchestrator.restorePersistedQueuesOnBoot().catch(() => undefined)
-      }, 8_000)
+      }, 8_000).unref?.()
+    } else if (bootIsolation.mode !== 'isolated_test') {
+      // Quando apenas ferramentas pagas foram inibidas (ex.: FORBID_ALL_PAID_TOOLS=1), executa higiene
+      // 100% local e gratuita (classificação v75 + fechamento de lotes órfãos) sem retomar filas/GPUs.
+      setTimeout(() => {
+        void orchestrator
+          .restorePersistedQueuesOnBoot({ autoResumeInterruptedBatches: false, watchdogProvider: null })
+          .catch(() => undefined)
+      }, 8_000).unref?.()
+      logger.info('ai_studio.boot_recovery.hygiene_only_by_isolation', {
+        mode: bootIsolation.mode,
+        instanceId: bootIsolation.instanceId,
+        reason: bootIsolation.reason,
+      })
     } else {
       logger.info('ai_studio.boot_recovery.skipped_by_isolation', {
         mode: bootIsolation.mode,

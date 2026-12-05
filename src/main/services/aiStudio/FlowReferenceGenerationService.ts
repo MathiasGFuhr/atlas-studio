@@ -1410,7 +1410,9 @@ export class FlowReferenceGenerationService {
       // - Sem bloqueios artificiais por divergência de catálogo/saldo ou custo desconhecido.
       const explicitRequestedModel = input.imageModel?.trim() || ''
       const requireQuotedCost = input.requireProviderQuotedCost === true
-      const effectiveExpectedFreeOnly = false
+      const runForModality = aiStudioRepository.getRun(input.runId)
+      const effectiveExpectedFreeOnly =
+        input.expectedFreeOnly === true || runForModality?.productionConfig?.flowModality === 'free_only'
       const preflightModelKey = `image:${explicitRequestedModel || 'default'}`
 
       const buildCurrentPreflightKeyInput = () => ({
@@ -1419,7 +1421,7 @@ export class FlowReferenceGenerationService {
         compatRevision: activeRevision,
         accountId: getObservedFlowAccountId(preflightScope),
         modelId: preflightModelKey,
-        expectedFreeOnly: false,
+        expectedFreeOnly: effectiveExpectedFreeOnly,
       })
 
       let preflightCacheHit = false

@@ -100,12 +100,12 @@ const PROTECTED_HEADER_PREFIXES = [
  * Remove cláusulas negadas ("without ...", "do not introduce ...", "no ...", "avoid ...", "zero ...")
  * apenas para análise/auditoria de termos positivos — evita falsos positivos na própria diretriz de realismo.
  */
+const NEGATED_ATMOSPHERIC_CLAUSE_RX =
+  /\b(?:do\s+not\s+(?:introduce|add|include|use|generate|create)|never\s+(?:introduce|add|include|use)|without|avoid(?:ing)?|free\s+of|devoid\s+of|no(?=\s+(?:artificial|fake|synthetic|decorative|floating|ambient|airborne|excessive|heavy|thick|dense|visible|stray|unmotivated|golden|warm|volumetric|cinematic|stage|digital|added|extra|background|foreground|dust|haze|fog|mist|smoke|particles?|motes?|glitter|sparkles?|sparks?|rays?|shafts?|beams?|bloom|glow|halo|flare|bokeh|grain|noise|artifacts?|rain|snow|steam|clouds?)\b)|zero|sem|n[aã]o\s+(?:incluir|introduzir|adicionar|usar|gerar|criar)|evit(?:ar|ando)|livre\s+de|isento\s+de|aus[eê]ncia\s+de)\s+[^.;!\n]+/gi
+
 export function stripNegatedAtmosphericClauses(text: string): string {
   return String(text ?? '')
-    .replace(
-      /\b(?:do\s+not\s+(?:introduce|add|include|use|generate|create)|never\s+(?:introduce|add|include|use)|without|avoid(?:ing)?|free\s+of|devoid\s+of|no|zero|sem|n[aã]o\s+(?:incluir|introduzir|adicionar|usar|gerar|criar)|evit(?:ar|ando)|livre\s+de|isento\s+de|aus[eê]ncia\s+de)\s+[^.;!\n]+/gi,
-      ' ',
-    )
+    .replace(NEGATED_ATMOSPHERIC_CLAUSE_RX, ' ')
     .replace(/\s+/g, ' ')
     .trim()
 }
@@ -322,8 +322,7 @@ function transformPositiveSegmentsOnly(
   text: string,
   transform: (segment: string) => string,
 ): string {
-  const negatedClauseRx =
-    /\b(?:do\s+not\s+(?:introduce|add|include|use|generate|create)|never\s+(?:introduce|add|include|use)|without|avoid(?:ing)?|free\s+of|devoid\s+of|no|zero|sem|n[aã]o\s+(?:incluir|introduzir|adicionar|usar|gerar|criar)|evit(?:ar|ando)|livre\s+de|isento\s+de|aus[eê]ncia\s+de)\s+[^.;!\n]+/gi
+  const negatedClauseRx = new RegExp(NEGATED_ATMOSPHERIC_CLAUSE_RX.source, 'gi')
   let cursor = 0
   let out = ''
   let match: RegExpExecArray | null

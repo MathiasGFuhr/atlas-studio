@@ -866,9 +866,13 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
       approvedBy: 'user',
     })
 
-    // Registra frames iniciais aprovados em disco para B01, B02 e B03 (respeitando o gate estrito BROLL_APPROVED_FRAME_REQUIRED)
+    // Registra frames iniciais aprovados em disco para B01, B02 e B03 (PNG real válido 1x1 respeitando BROLL_APPROVED_FRAME_REQUIRED + decodificação)
     const dummyFramePath = path.join(tmpDir, 'broll-approved-frame.png')
-    fs.writeFileSync(dummyFramePath, Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]))
+    const validPng1x1 = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    )
+    fs.writeFileSync(dummyFramePath, validPng1x1)
     for (const [sceneNumber, sceneId] of [
       [1, 'B01'],
       [2, 'B02'],

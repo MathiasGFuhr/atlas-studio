@@ -733,7 +733,7 @@ export function evaluateProductionStoryboardPhaseState(
     const hasApprovedFrame =
       !req.requiresInitialFrame ||
       (framesByScene.get(req.sceneNumber) ?? []).some((f) =>
-        isFrameAssetValidForBarrier(f, fileExists, getFileSize),
+        isFrameAssetValidForBarrier(f, fileExists, getFileSize, input.isImageDecodable),
       )
 
     if (approvedVideo || req.reason === 'existing_approved_media') {
@@ -819,7 +819,7 @@ export function evaluateProductionStoryboardPhaseState(
   const priorSatisfiedAt = run.storyboardPhaseState?.barrierSatisfiedAt ?? null
   const barrierSatisfiedAt = barrier.satisfied ? (priorSatisfiedAt ?? nowIso) : null
 
-  const videoDispatchAllowed = !pausedByUser && !cancelledByUser && barrier.satisfied
+  const videoDispatchAllowed = !pausedByUser && !cancelledByUser && !completed && barrier.satisfied
   const runpodProvisioningAllowed =
     videoDispatchAllowed && !completed && comfy.total > 0 && comfy.approved < comfy.total
   const localParallelPrepAllowed = !cancelledByUser && !completed && barrier.totalScenes > 0

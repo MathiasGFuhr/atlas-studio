@@ -83,16 +83,19 @@ export function resolveAtlasInstanceIsolation(
         : `dev-${process.pid}`)
 
   if (explicitIsolated || (tempWorkspace && !allowLiveOverride)) {
+    const tempRestoreAllowed = !explicitIsolated && tempWorkspace && explicitAllowBootRestore && !forbidPaidTools && !explicitDisableBootRestore
     return {
       mode: 'isolated_test',
       instanceId: instanceTag,
       allowLiveFlowPilotAutoStart: false,
       allowLiveFlowPilotMutation: false,
       allowDefaultBridgePortBind: false,
-      allowBootQueueAutoRestore: false,
+      allowBootQueueAutoRestore: tempRestoreAllowed,
       reason: explicitIsolated
         ? 'Instância isolada de teste (VITEST/NODE_ENV=test/ATLAS_ISOLATED_TEST_INSTANCE): bloqueado acesso automático a FlowPilot 47820, FlowBridge 47821 e retomada automática de filas no boot.'
-        : 'Workspace temporário/validação detectado sem ATLAS_ALLOW_LIVE_FLOWPILOT=1: instância isolada do FlowPilot/FlowBridge e sem retomada automática de filas no boot.',
+        : tempRestoreAllowed
+          ? 'Workspace temporário isolado do FlowPilot/FlowBridge, com restauração controlada de filas habilitada via ATLAS_ALLOW_BOOT_QUEUE_RESTORE=1.'
+          : 'Workspace temporário/validação detectado sem ATLAS_ALLOW_LIVE_FLOWPILOT=1: instância isolada do FlowPilot/FlowBridge e sem retomada automática de filas no boot.',
     }
   }
 

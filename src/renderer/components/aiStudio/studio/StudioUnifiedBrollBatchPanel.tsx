@@ -50,7 +50,7 @@ interface Phase1ImageView {
   awaiting: number
   blocked: number
   barrierSatisfied: boolean
-  blockedScenes: Array<{ sceneNumber: number; sceneId: string; reason: string }>
+  blockedScenes: Array<{ sceneNumber: number; sceneId: string; reason: string; recoverable?: boolean }>
 }
 
 function buildPhase1Fallback(
@@ -93,7 +93,7 @@ function buildFlowVideosFallback(
   const total = batch?.brollTotalScenes ?? brolls.length
   const approved =
     batch?.brollVideosCompletedCount ??
-    brolls.filter((s) => Boolean(s.latestVideo) && s.videoStatus !== 'rejected').length
+    brolls.filter((s) => Boolean(s.latestVideo) && s.videoStatus === 'approved').length
   const generating =
     batch?.brollVideosGeneratingCount ??
     brolls.filter((s) => s.videoStatus === 'running').length
@@ -135,7 +135,10 @@ function buildComfyVideosFallback(
   const generating =
     comfySceneBatch?.activeGeneratingCount ??
     perfs.filter((s) => s.videoStatus === 'running').length
-  const submitted = comfySceneBatch ? comfySceneBatch.queuedCount : 0
+  const submitted =
+    comfySceneBatch && (comfySceneBatch.status === 'running' || comfySceneBatch.status === 'queued')
+      ? comfySceneBatch.queuedCount
+      : 0
   const paused = comfySceneBatch?.pausedCount ?? 0
   const failed = comfySceneBatch?.failedCount ?? 0
   const preparedFrames =
@@ -607,7 +610,12 @@ export function StudioUnifiedBrollBatchPanel({
           ) : (
             <div className="mt-2.5 space-y-1.5 text-xs">
               <p className="font-medium text-text">
-                {allVideosDone ? 'Concluída.' : 'Em andamento.'}
+                {allVideosDone
+                  ? 'Concluída.'
+                  : phaseState?.videos.statusLabel ||
+                    (isRunning || flowVideos.generating > 0 || comfyVideos.generating > 0
+                      ? 'Em andamento.'
+                      : 'Pronto para iniciar vídeos.')}
               </p>
               <div className="space-y-1 text-muted">
                 <p data-testid="storyboard-phase-2-flow" className="flex items-center gap-1.5 truncate tabular-nums">
@@ -630,25 +638,29 @@ export function StudioUnifiedBrollBatchPanel({
         </section>
       </div>
 
-      {/* Diagnóstico claro de imagens bloqueadas na barreira (sem bloqueio silencioso) */}
-      {phase1.blockedScenes.length > 0 && !phase1.barrierSatisfied ? (
-        <div
-          data-testid="storyboard-barrier-blocked-alert"
-          className="mt-3 rounded-xl border border-danger/35 bg-danger/10 px-3.5 py-2.5 text-xs text-text"
-        >
-          <div className="flex items-center gap-1.5 font-semibold text-danger">
-            <AlertTriangle className="h-4 w-4 shrink-0" />
-            {phase1.blockedScenes.length} cena(s) impedindo a liberação dos vídeos (nenhuma GPU contratada):
+      {/* Diagnóstico claro de imagens irrecuperáveis bloqueando a barreira (sem falso alarme em auto-correção) */}
+      {(() => {
+        const unrecoverableBlocked = phase1.blockedScenes.filter((b) => !b.recoverable)
+        if (unrecoverableBlocked.length === 0 || phase1.barrierSatisfied) return null
+        return (
+          <div
+            data-testid="storyboard-barrier-blocked-alert"
+            className="mt-3 rounded-xl border border-danger/35 bg-danger/10 px-3.5 py-2.5 text-xs text-text"
+          >
+            <div className="flex items-center gap-1.5 font-semibold text-danger">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              {unrecoverableBlocked.length} cena(s) impedindo a liberação dos vídeos (nenhuma GPU contratada):
+            </div>
+            <ul className="mt-1.5 space-y-1 text-text">
+              {unrecoverableBlocked.slice(0, 4).map((b) => (
+                <li key={b.sceneNumber} className="truncate" title={b.reason}>
+                  <strong>{b.sceneId}</strong>: {b.reason}
+                </li>
+              ))}
+            </ul>
           </div>
-          <ul className="mt-1.5 space-y-1 text-text">
-            {phase1.blockedScenes.slice(0, 4).map((b) => (
-              <li key={b.sceneNumber} className="truncate" title={b.reason}>
-                <strong>{b.sceneId}</strong>: {b.reason}
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
+        )
+      })()}
 
       {/* Diagnóstico claro de cenas B-roll pausadas/com erro sem travar as demais filas */}
       {pausedOrErrorVideos.length > 0 ? (

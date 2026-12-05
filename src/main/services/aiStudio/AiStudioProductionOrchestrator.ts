@@ -232,6 +232,7 @@ import {
   DEFAULT_FLOWPILOT_HTTP_URL,
   FlowPilotHttpProvider,
 } from '../flow/video/FlowPilotHttpProvider'
+import { resolveAtlasInstanceIsolation } from '../flow/flowInstanceIsolation'
 import {
   FlowPilotServiceManager,
   resolveNodeRuntimeWithCompatHook,
@@ -527,7 +528,14 @@ export class AiStudioProductionOrchestrator {
               run,
               persist: false,
             })
-            if (phaseState && !phaseState.barrier.satisfied) {
+            if (!phaseState) {
+              return {
+                allowed: false,
+                reason:
+                  'Não foi possível avaliar a barreira de imagens da produção (fail-closed: GPU bloqueada por segurança).',
+              }
+            }
+            if (!phaseState.barrier.satisfied) {
               return { allowed: false, reason: phaseState.barrier.summary }
             }
             return { allowed: true }
@@ -2101,8 +2109,16 @@ export class AiStudioProductionOrchestrator {
       /* best-effort storyboard integrity reconciliation */
     }
 
-    // Jamais alterar produções pausadas explicitamente pelo usuário
-    const isUserPaused = run.lastCheckpointStep === 'paused_by_user'
+    // Jamais alterar produções pausadas, canceladas, finalizadas ou reabertas manualmente pelo usuário
+    const isUserPaused =
+      run.lastCheckpointStep === 'paused_by_user' ||
+      run.lastCheckpointStep === 'cancelled_by_user' ||
+      run.lastCheckpointStep === 'manually_finalized' ||
+      run.lastCheckpointStep === 'reopened_by_user' ||
+      run.status === 'paused' ||
+      run.status === 'cancelled' ||
+      run.status === 'completed' ||
+      run.productionState === 'exported'
     if (!isUserPaused) {
       try {
         this.autoReconcileResolvedUncertainEntries(run.id, ownerUserId)
@@ -6681,6 +6697,25 @@ export class AiStudioProductionOrchestrator {
 
     if (
       !input.mockMode &&
+      run.autonomyLevel === 'autonomous_bounded' &&
+      (input.kind === 'broll_video' || input.kind === 'lipsync_video')
+    ) {
+      const phaseState = this.evaluateAndPersistRunStoryboardPhase(run.id, ownerUserId, {
+        run,
+        persist: true,
+      })
+      if (!phaseState || !phaseState.barrier.satisfied) {
+        const summary =
+          phaseState?.barrier.summary ??
+          'Não foi possível verificar a barreira de imagens da produção (fail-closed).'
+        throw new Error(
+          `IMAGES_BARRIER_NOT_SATISFIED: ${summary} Aprove todas as imagens obrigatórias antes de despachar vídeos do storyboard.`,
+        )
+      }
+    }
+
+    if (
+      !input.mockMode &&
       (input.kind === 'reference_image' || input.kind === 'scene_frame')
     ) {
       if (project.channelId) {
@@ -7308,7 +7343,7 @@ export class AiStudioProductionOrchestrator {
                       ? resolvedFlowModelId || undefined
                       : undefined,
                   requireProviderQuotedCost: false,
-                  expectedFreeOnly: false,
+                  expectedFreeOnly: run.productionConfig?.flowModality === 'free_only',
                   durationSec: input.durationSec,
                   downloadQuality:
                     input.downloadQuality ?? run.productionConfig?.flowDownloadQuality ?? 'original',
@@ -8222,6 +8257,9 @@ export class AiStudioProductionOrchestrator {
   private readonly autonomousAdvancePendingTrigger = new Map<string, { ownerUserId: string; trigger: string }>()
   private readonly autonomousAdvanceRetries = new Map<string, number>()
   private readonly autonomousAdvanceTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly autonomousAdvanceDueAtMs = new Map<string, number>()
+  private periodicWatchdogTimer: ReturnType<typeof setInterval> | null = null
+  private periodicWatchdogInFlight = false
   private readonly autonomousPerfRecoveryRounds = new Map<string, number>()
   private readonly lastProgressAdvanceAt = new Map<string, number>()
   /** Intervalo antes de retomar sozinho um lote parado (filas gratuitas do Flow costumam destravar depois). */
@@ -8323,16 +8361,38 @@ export class AiStudioProductionOrchestrator {
     }
   }
 
-  /** Um único temporizador por produção (nunca acumula reagendamentos). */
+  /** Um único temporizador por produção; permite antecipar se chegar um agendamento mais próximo. */
   private scheduleAutonomousAdvanceAt(runId: string, ownerUserId: string, trigger: string, delayMs: number): void {
     if (process.env.VITEST && !this.autonomousAdvanceEnabledInTests) return
-    if (this.autonomousAdvanceTimers.has(runId)) return
+    const clampedDelay = Math.max(1_000, delayMs)
+    const desiredDueAt = Date.now() + clampedDelay
+    const existingTimer = this.autonomousAdvanceTimers.get(runId)
+    const existingDueAt = this.autonomousAdvanceDueAtMs.get(runId) ?? Number.POSITIVE_INFINITY
+    if (existingTimer) {
+      // Se já existe timer mais próximo ou igual, preserva; se o novo for significativamente mais cedo, antecipa.
+      if (existingDueAt <= desiredDueAt + 500) return
+      clearTimeout(existingTimer)
+      this.autonomousAdvanceTimers.delete(runId)
+      this.autonomousAdvanceDueAtMs.delete(runId)
+    }
     const timer = setTimeout(() => {
       this.autonomousAdvanceTimers.delete(runId)
+      this.autonomousAdvanceDueAtMs.delete(runId)
       this.scheduleAutonomousAdvance(runId, ownerUserId, trigger)
-    }, Math.max(1_000, delayMs))
+    }, clampedDelay)
     timer.unref?.()
     this.autonomousAdvanceTimers.set(runId, timer)
+    this.autonomousAdvanceDueAtMs.set(runId, desiredDueAt)
+  }
+
+  private clearAutonomousAdvanceTimer(runId: string): void {
+    const existing = this.autonomousAdvanceTimers.get(runId)
+    if (existing) {
+      clearTimeout(existing)
+      this.autonomousAdvanceTimers.delete(runId)
+    }
+    this.autonomousAdvanceDueAtMs.delete(runId)
+    this.autonomousAdvancePendingTrigger.delete(runId)
   }
 
   /** Agenda (sem bloquear quem chamou) o avanço autônomo; falhas transitórias são retentadas com limite. */
@@ -8385,11 +8445,22 @@ export class AiStudioProductionOrchestrator {
       if (run.autonomyLevel !== 'autonomous_bounded') return { action: 'not_autonomous' }
       if (
         this.pausedRuns.has(run.id) ||
-        (run.productionState === 'paused' && run.lastCheckpointStep === 'paused_by_user')
+        run.status === 'paused' ||
+        run.status === 'cancelled' ||
+        run.productionState === 'paused' ||
+        run.lastCheckpointStep === 'paused_by_user' ||
+        run.lastCheckpointStep === 'cancelled_by_user' ||
+        run.lastCheckpointStep === 'reopened_by_user'
       ) {
         return { action: 'paused' }
       }
-      if (run.productionState === 'exported') return { action: 'already_exported' }
+      if (
+        run.productionState === 'exported' ||
+        run.status === 'completed' ||
+        run.lastCheckpointStep === 'manually_finalized'
+      ) {
+        return { action: 'already_exported' }
+      }
       try {
         this.autoReconcileResolvedUncertainEntries(run.id, ownerUserId)
       } catch {
@@ -8708,12 +8779,12 @@ export class AiStudioProductionOrchestrator {
             detail: `Limite de ${this.autonomousPerfRecoveryMaxRounds} rodadas automáticas de recuperação de performances atingido.`,
           }
         }
-        this.autonomousPerfRecoveryRounds.set(run.id, perfRounds + 1)
         await this.enqueueAllPerformances(run.id, ownerUserId, {
           confirmPaidGpuCost: true,
           useNetworkVolume: run.productionConfig?.useNetworkVolume,
           networkVolumeId: run.productionConfig?.networkVolumeId ?? undefined,
         })
+        this.autonomousPerfRecoveryRounds.set(run.id, perfRounds + 1)
         logger.info('ai_studio.autonomous_advance.performances_started', {
           runId,
           trigger,
@@ -9206,6 +9277,7 @@ export class AiStudioProductionOrchestrator {
   pauseRun(runId: string, ownerUserId: string) {
     this.assertRunAccess(runId, ownerUserId)
     this.pausedRuns.add(runId)
+    this.clearAutonomousAdvanceTimer(runId)
     const activeConceptAbort = this.creativeConceptsAbortByRun.get(runId)
     if (activeConceptAbort) {
       activeConceptAbort.abort()
@@ -9279,26 +9351,46 @@ export class AiStudioProductionOrchestrator {
 
   cancelPendingJobs(runId: string, ownerUserId: string) {
     this.assertRunAccess(runId, ownerUserId)
+    this.clearAutonomousAdvanceTimer(runId)
     let cancelledCount = 0
+    if (this.referenceBatchService.isBatchRunning(runId)) {
+      this.referenceBatchService.pauseBatch(runId, ownerUserId)
+      cancelledCount += 1
+    }
     if (this.sceneFrameBatchService.isBatchRunning(runId)) {
       this.sceneFrameBatchService.cancelBatch(runId, ownerUserId)
       cancelledCount += 1
     }
     cancelledCount += this.flowGovernor.cancelWaiting(runId)
     cancelledCount += this.comfyCoordinator.cancelRun(runId)
+    const cancelNowIso = new Date().toISOString()
     for (const q of ['flow_image', 'flow_video', 'comfy_lipsync'] as ProviderQueueKind[]) {
       for (const task of this.queues[q]) {
         if (task.runId === runId && !task.cancelled) {
           task.cancelled = true
           persistentProductionQueueStore.updateItem(task.id, {
             status: 'cancelled',
-            finishedAt: new Date().toISOString(),
+            finishedAt: cancelNowIso,
             lastError: 'Cancelado pelo usuário.',
           })
           cancelledCount += 1
         }
       }
       this.queues[q] = this.queues[q].filter((t) => !t.cancelled)
+      const persistedRemaining = persistentProductionQueueStore.listItems({
+        queueKind: q,
+        runId,
+        statuses: ['queued', 'waiting_retry', 'paused'],
+        limit: 200,
+      })
+      for (const pItem of persistedRemaining) {
+        persistentProductionQueueStore.updateItem(pItem.id, {
+          status: 'cancelled',
+          finishedAt: cancelNowIso,
+          lastError: 'Cancelado pelo usuário.',
+        })
+        cancelledCount += 1
+      }
     }
     this.emitRunUpdated(runId, ownerUserId)
     return { cancelledCount, snapshot: this.getWorkspaceSnapshot(runId, ownerUserId) }
@@ -9312,6 +9404,7 @@ export class AiStudioProductionOrchestrator {
   finalizeRun(runId: string, ownerUserId: string) {
     this.assertRunAccess(runId, ownerUserId)
     this.pausedRuns.add(runId)
+    this.clearAutonomousAdvanceTimer(runId)
     const activeConceptAbort = this.creativeConceptsAbortByRun.get(runId)
     if (activeConceptAbort) {
       activeConceptAbort.abort()
@@ -9358,6 +9451,23 @@ export class AiStudioProductionOrchestrator {
           lastError: 'Produção finalizada pelo usuário.',
         })
       }
+    }
+    // Libera reservas locais sem providerJobId (nunca despachadas) para manter o ledger consistente
+    try {
+      const ledgerEntries = aiStudioRepository.listCostLedgerByRun(runId)
+      for (const entry of ledgerEntries) {
+        if (entry.status === 'reserved' && !entry.providerJobId) {
+          aiStudioRepository.updateCostLedgerEntryStatus({
+            requestId: entry.requestId,
+            status: 'released',
+            actualCredits: 0,
+            actualUsd: 0,
+            errorCode: 'RUN_MANUALLY_FINALIZED_UNUSED_RESERVATION',
+          })
+        }
+      }
+    } catch {
+      /* best-effort ledger hygiene */
     }
     aiStudioRepository.updateRunStatus(runId, {
       status: 'completed',
@@ -9920,6 +10030,60 @@ export class AiStudioProductionOrchestrator {
     return execPromise
   }
 
+  private createDefaultReadOnlyFlowWatchdogProvider(): FlowWatchdogProvider | null {
+    const injected = this.executor.getInjectedFlowProvider() as FlowWatchdogProvider | null
+    if (injected) return injected
+    const isolation = resolveAtlasInstanceIsolation()
+    if (isolation.mode === 'isolated_test' || !isolation.allowLiveFlowPilotMutation) {
+      return null
+    }
+    try {
+      return new FlowPilotHttpProvider(() => ({
+        httpUrl: DEFAULT_FLOWPILOT_HTTP_URL,
+      })) as unknown as FlowWatchdogProvider
+    } catch {
+      return null
+    }
+  }
+
+  private ensurePeriodicFlowWatchdogRunning(): void {
+    if (this.periodicWatchdogTimer || process.env.VITEST === 'true') return
+    const isolation = resolveAtlasInstanceIsolation()
+    if (isolation.mode === 'isolated_test' || !isolation.allowBootQueueAutoRestore) return
+    this.periodicWatchdogTimer = setInterval(() => {
+      if (this.periodicWatchdogInFlight) return
+      const activeRuns = persistentProductionQueueStore
+        .listRecentRunsForBootRecovery(40)
+        .filter(
+          (r) =>
+            r.productionState !== 'exported' &&
+            r.productionState !== 'paused' &&
+            r.lastCheckpointStep !== 'paused_by_user' &&
+            r.lastCheckpointStep !== 'manually_finalized' &&
+            r.lastCheckpointStep !== 'cancelled_by_user' &&
+            r.lastCheckpointStep !== 'reopened_by_user',
+        )
+      if (activeRuns.length === 0) return
+      this.periodicWatchdogInFlight = true
+      void this.runFlowQueueWatchdogSweep({
+        provider: this.createDefaultReadOnlyFlowWatchdogProvider(),
+        cancelStagnantUnstartedQueuedJobs: false,
+      })
+        .catch(() => undefined)
+        .finally(() => {
+          this.periodicWatchdogInFlight = false
+        })
+    }, 120_000)
+    this.periodicWatchdogTimer.unref?.()
+  }
+
+  stopPeriodicFlowWatchdog(): void {
+    if (this.periodicWatchdogTimer) {
+      clearInterval(this.periodicWatchdogTimer)
+      this.periodicWatchdogTimer = null
+    }
+  }
+
   private async restorePersistedQueuesOnBootInternal(opts: {
     autoResumeInterruptedBatches?: boolean
     watchdogProvider?: FlowWatchdogProvider | null
@@ -9940,11 +10104,22 @@ export class AiStudioProductionOrchestrator {
     persistentProductionQueueStore.recoverRunningItemsOnBoot('flow_image')
     persistentProductionQueueStore.recoverRunningItemsOnBoot('flow_video')
 
+    const effectiveWatchdogProvider =
+      opts.watchdogProvider !== undefined
+        ? opts.watchdogProvider
+        : process.env.VITEST === 'true'
+          ? null
+          : this.createDefaultReadOnlyFlowWatchdogProvider()
+
     const watchdogReport = await this.runFlowQueueWatchdogSweep({
-      provider: opts.watchdogProvider ?? null,
+      provider: effectiveWatchdogProvider,
       currentAccountId: opts.currentAccountId ?? null,
       cancelStagnantUnstartedQueuedJobs: Boolean(opts.cancelStagnantUnstartedQueuedJobs),
     })
+
+    if (opts.autoResumeInterruptedBatches !== false && process.env.VITEST !== 'true') {
+      this.ensurePeriodicFlowWatchdogRunning()
+    }
 
     const resumedReferenceBatches: string[] = []
     const resumedSceneFrameBatches: string[] = []

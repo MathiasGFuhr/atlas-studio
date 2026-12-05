@@ -60,6 +60,8 @@ import {
 } from '../../../shared/aiStudio/originalityComparator'
 import { inspectTrackMasterFirst } from '../../../shared/aiStudio/masterAudioInspector'
 import { evaluateSceneFrameLtx25Eligibility } from '../../../shared/aiStudio/sceneFrameQcGate'
+import { evaluateProductionStoryboardPhaseState } from '../../../shared/aiStudio/storyboardPhaseMachine'
+import { isImageFileDecodable } from './imageDecodability'
 import { alignLyricsToAudioCues, type RecognizedAudioWord } from '../../../shared/aiStudio/lyricAlignment'
 import { buildSrt } from '../../../shared/shortsExport'
 import type { AcousticVocalEvidenceRegion } from '../../../shared/audio/vocalAutoCut'
@@ -3573,7 +3575,9 @@ export class AtlasToolsExecutor {
           typeof input.payload?.verifyDomSelectors === 'boolean'
             ? input.payload.verifyDomSelectors
             : undefined,
-        expectedFreeOnly: false,
+        expectedFreeOnly:
+          input.payload?.expectedFreeOnly === true ||
+          aiStudioRepository.getRun(input.runId)?.productionConfig?.flowModality === 'free_only',
         autoApproveOnQcPass: input.payload?.autoApproveOnQcPass === true,
       })
     }
@@ -3590,6 +3594,31 @@ export class AtlasToolsExecutor {
         typeof input.payload?.prompt === 'string' ? input.payload.prompt.trim() : ''
       const aspectRatioVal = input.payload?.aspectRatio === '9:16' ? '9:16' : '16:9'
       const runForBroll = aiStudioRepository.getRun(input.runId)
+      if (runForBroll?.autonomyLevel === 'autonomous_bounded') {
+        const allScenes = aiStudioRepository.listStoryboardScenes(input.runId, input.ownerUserId)
+        const allAssets = aiStudioRepository.listSceneAssetsByRun(input.runId, input.ownerUserId)
+        const phaseState = evaluateProductionStoryboardPhaseState({
+          run: runForBroll,
+          scenes: allScenes,
+          assets: allAssets,
+          frameBatch: aiStudioRepository.getLatestSceneFrameBatchByRun(input.runId, input.ownerUserId),
+          comfyBatch: aiStudioRepository.getLatestComfySceneBatchByRun(input.runId, input.ownerUserId),
+          fileExists: (p) => Boolean(p) && fs.existsSync(p),
+          getFileSize: (p) => (p && fs.existsSync(p) ? fs.statSync(p).size : 0),
+          isImageDecodable: (p) => isImageFileDecodable(p).decodable,
+        })
+        if (!phaseState.barrier.satisfied) {
+          return {
+            status: 'conflict',
+            requestId: input.requestId,
+            error: {
+              code: 'IMAGES_BARRIER_NOT_SATISFIED',
+              message: `Barreira "Imagens Primeiro, Vídeos Depois" ativa: ${phaseState.barrier.summary}`,
+            },
+            data: { barrier: phaseState.barrier },
+          }
+        }
+      }
       const rawQuality = input.payload?.downloadQuality ?? runForBroll?.productionConfig?.flowDownloadQuality
       const downloadQuality =
         rawQuality === 'original' || rawQuality === '1080p' || rawQuality === '4k'
@@ -3630,7 +3659,9 @@ export class AtlasToolsExecutor {
           typeof input.payload?.verifyDomSelectors === 'boolean'
             ? input.payload.verifyDomSelectors
             : undefined,
-        expectedFreeOnly: false,
+        expectedFreeOnly:
+          input.payload?.expectedFreeOnly === true ||
+          runForBroll?.productionConfig?.flowModality === 'free_only',
         requireApprovedFrame:
           typeof input.payload?.requireApprovedFrame === 'boolean'
             ? input.payload.requireApprovedFrame
@@ -3688,6 +3719,28 @@ export class AtlasToolsExecutor {
         ? sceneFrames.find((a) => path.resolve(a.localPath).toLowerCase() === normImg)
         : sceneFrames.find((a) => a.approvalStatus === 'approved')
       if (matchedFrame) {
+        if (!matchedFrame.localPath || !fs.existsSync(matchedFrame.localPath)) {
+          return {
+            status: 'conflict',
+            requestId: input.requestId,
+            error: {
+              code: 'LTX_FRAME_FILE_MISSING',
+              message: 'O arquivo de frame da cena não existe em disco.',
+            },
+          }
+        }
+        const frameDecodable = isImageFileDecodable(matchedFrame.localPath)
+        if (!frameDecodable.decodable) {
+          return {
+            status: 'conflict',
+            requestId: input.requestId,
+            error: {
+              code: 'LTX_FRAME_CORRUPTED',
+              message: `O frame da cena está corrompido ou ilegível (${frameDecodable.reason || 'falha de decodificação'}).`,
+            },
+            data: { frameAssetId: matchedFrame.id, frameDecodable },
+          }
+        }
         const ltxEligibility = evaluateSceneFrameLtx25Eligibility(matchedFrame)
         if (!ltxEligibility.allowed) {
           return {
@@ -3695,7 +3748,7 @@ export class AtlasToolsExecutor {
             requestId: input.requestId,
             error: {
               code: ltxEligibility.code ?? 'SCENE_FRAME_REJECTED_FOR_LTX25',
-              message: ltxEligibility.reason || 'Frame bloqueado para envio ao LTX-2.5.',
+              message: ltxEligibility.reason || 'Frame bloqueado para envio ao LTX-2.3.',
             },
             data: { ltxEligibility, frameAssetId: matchedFrame?.id ?? null },
           }
@@ -3704,6 +3757,31 @@ export class AtlasToolsExecutor {
         return { status: 'conflict', requestId: input.requestId, error: {
           code: 'LTX_FRAME_NOT_BOUND', message: 'O frame solicitado não pertence à cena.',
         } }
+      }
+      if (run.autonomyLevel === 'autonomous_bounded') {
+        const allScenes = aiStudioRepository.listStoryboardScenes(input.runId, input.ownerUserId)
+        const allAssets = aiStudioRepository.listSceneAssetsByRun(input.runId, input.ownerUserId)
+        const phaseState = evaluateProductionStoryboardPhaseState({
+          run,
+          scenes: allScenes,
+          assets: allAssets,
+          frameBatch: aiStudioRepository.getLatestSceneFrameBatchByRun(input.runId, input.ownerUserId),
+          comfyBatch: aiStudioRepository.getLatestComfySceneBatchByRun(input.runId, input.ownerUserId),
+          fileExists: (p) => Boolean(p) && fs.existsSync(p),
+          getFileSize: (p) => (p && fs.existsSync(p) ? fs.statSync(p).size : 0),
+          isImageDecodable: (p) => isImageFileDecodable(p).decodable,
+        })
+        if (!phaseState.barrier.satisfied) {
+          return {
+            status: 'conflict',
+            requestId: input.requestId,
+            error: {
+              code: 'IMAGES_BARRIER_NOT_SATISFIED',
+              message: `Barreira "Imagens Primeiro, Vídeos Depois" ativa: ${phaseState.barrier.summary}`,
+            },
+            data: { barrier: phaseState.barrier },
+          }
+        }
       }
       const track = getRunMasterTrack(run)
       const preset = resolveProductionLtxPreset(run.lipsyncWorkflowPreset)

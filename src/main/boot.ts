@@ -23,6 +23,7 @@ import { silentProcessManager } from './services/process/SilentProcessManager'
 import { defaultMultiProjectCreativeScheduler } from './services/creativeRuntime/MultiProjectCreativeScheduler'
 import { defaultCinematicExpansionOrchestrator } from './services/creativeEngine/CinematicExpansionOrchestrator'
 import { defaultOpenCreativeEngineOrchestrator } from './services/creativeEngine/OpenCreativeEngineOrchestrator'
+import { resolveAtlasInstanceIsolation } from './services/flow/flowInstanceIsolation'
 
 let mainWindow: BrowserWindow | null = null
 let codexService: CodexService | null = null
@@ -165,7 +166,15 @@ async function runBootAtlasApp(): Promise<BootAtlasResult> {
   } catch {
     /* recuperação opcional do Creative Runtime */
   }
-  if (process.env.VITEST !== 'true') {
+  const bootIsolation = resolveAtlasInstanceIsolation(process.env, {
+    userDataPath: path.dirname(getDatabasePath()),
+    isPackaged: app.isPackaged,
+  })
+  const forbidPaidTools =
+    process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === '1' ||
+    process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === 'true'
+
+  if (process.env.VITEST !== 'true' && bootIsolation.allowBootQueueAutoRestore) {
     try {
       defaultCinematicExpansionOrchestrator.recoverActiveSessionsOnBoot()
       defaultOpenCreativeEngineOrchestrator.recoverActiveDirectorSessionsOnBoot()
@@ -174,7 +183,10 @@ async function runBootAtlasApp(): Promise<BootAtlasResult> {
     }
   }
   // Pods temporários registrados e ainda abertos são órfãos de uma execução anterior deste perfil.
-  void defaultComfyLipsyncService.recoverOrphanTemporaryPods('boot').catch(() => undefined)
+  // Instâncias isoladas/clones de teste ou com FORBID_ALL_PAID_TOOLS=1 nunca mutam Pods remotos na RunPod.
+  if (bootIsolation.mode !== 'isolated_test' && !forbidPaidTools) {
+    void defaultComfyLipsyncService.recoverOrphanTemporaryPods('boot').catch(() => undefined)
+  }
   // Atlas LipSync QC: retoma avaliações locais pendentes (fila persistida; CPU, prioridade baixa).
   setTimeout(() => {
     try {
@@ -184,9 +196,11 @@ async function runBootAtlasApp(): Promise<BootAtlasResult> {
     }
   }, 30_000).unref()
   // Reconciliação periódica: Pods temporários com prazo de vida vencido e sem lote ativo neste processo.
-  setInterval(() => {
-    void defaultComfyLipsyncService.recoverOrphanTemporaryPods('expired').catch(() => undefined)
-  }, 10 * 60_000).unref()
+  if (bootIsolation.mode !== 'isolated_test' && !forbidPaidTools) {
+    setInterval(() => {
+      void defaultComfyLipsyncService.recoverOrphanTemporaryPods('expired').catch(() => undefined)
+    }, 10 * 60_000).unref()
+  }
 
   void runtimeManager
     .initialize()
