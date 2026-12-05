@@ -17,6 +17,8 @@ import {
   FlowPilotHttpProvider,
 } from '../../flow/video/FlowPilotHttpProvider'
 import { transformFlowPilotModuleSource } from '../flowPilotSelectorCompatHooks'
+import { prepareAuditedReferenceTransport } from '../referenceTransportOptimizer'
+import { isFlowTimeoutOrPostSubmitUncertainError } from '../remoteFlowReconciliation'
 
 function resolveFlowPilotDir(): string | null {
   const candidates = [
@@ -147,7 +149,7 @@ describe('Otimização estrutural de throughput do FlowPilot (hook 6.8.0) — re
         export async function snapshotResults() { return { ids: new Set(["existing"]), items: [] }; }
         export async function waitForResults(page) {
           globalThis.__genActive++; globalThis.__maxGenActive = Math.max(globalThis.__maxGenActive, globalThis.__genActive);
-          await new Promise((r) => setTimeout(r, 500));
+          await new Promise((r) => setTimeout(r, 900));
           globalThis.__genActive--;
           return [{ id: "11111111-1111-4111-8111-11111111111" + page.__idx, mediaId: "11111111-1111-4111-8111-11111111111" + page.__idx, src: "https://lh3.googleusercontent.com/test=" + page.__idx }];
         }
@@ -1090,4 +1092,557 @@ describe('Otimização estrutural de throughput do FlowPilot (hook 6.8.0) — re
     expect(snap.summary.referencesUploadedCount).toBe(0)
     expect(snap.summary.approvedImagesPerMinute).toBeGreaterThan(0)
   })
+
+  it.runIf(hasFlowPilot)(
+    '10. Invariante 1: bringToFront() tardio após timeout nunca rouba foco de outra produção e re-afirma dono atual',
+    () => {
+      const root = patchedFullFlowPilotCopy()
+      const res = runNode(
+        root,
+        `
+        await import("./dist/flow/real-driver.js");
+        const events = [];
+        let resolveLateA;
+        const pageA = {
+          __name: "A",
+          isClosed: () => false,
+          bringToFront: () => new Promise((resolve) => {
+            events.push("A:bring_start");
+            resolveLateA = () => { events.push("A:bring_late_resolved"); resolve(); };
+          }),
+          evaluate: async () => ({ visible: true, visibilityState: "visible", rafOk: true, hasPrompt: true }),
+        };
+        const pageB = {
+          __name: "B",
+          isClosed: () => false,
+          bringToFront: async () => { events.push("B:bring_ok"); },
+          evaluate: async () => ({ visible: true, visibilityState: "visible", rafOk: true, hasPrompt: true }),
+        };
+
+        // Usa driver real via run() stubado para entrar em __atlasInLane com contexto ALS
+        const { RealFlowDriver } = await import("./dist/flow/real-driver.js");
+        const driver = new RealFlowDriver({});
+        let gateBHeldResolve;
+        const gateBReady = new Promise((r) => { gateBHeldResolve = r; });
+        let releaseBNow;
+        const waitReleaseB = new Promise((r) => { releaseBNow = r; });
+
+        // Injeta páginas diretamente no mapa de raias
+        driver.__atlasLanes = new Map([
+          ["p:projA", { key: "p:projA", turn: Promise.resolve(), page: pageA, active: 0, timer: null, lastUsedAt: 0 }],
+          ["p:projB", { key: "p:projB", turn: Promise.resolve(), page: pageB, active: 0, timer: null, lastUsedAt: 0 }],
+        ]);
+        driver.session = {
+          attach: async () => ({ contexts: () => [{ pages: () => [pageA, pageB], newPage: async () => pageA }] }),
+          page: async () => pageA,
+          applyWindowVisibility: async () => {},
+        };
+
+        // Sobrescreve runJob só para controlar acquire/release exatos
+        driver.runJob = async (job) => {
+          await globalThis.__atlasFlowPilotSubmitGate.acquire(job.id === "A" ? pageA : pageB);
+          if (job.id === "B") {
+            gateBHeldResolve();
+            await waitReleaseB;
+            await globalThis.__atlasFlowPilotFocusGuard.ensureOwner(pageB);
+          }
+          globalThis.__atlasFlowPilotSubmitGate.release();
+          return { results: [], credits: 0, modelUsed: "Nano Banana 2.1" };
+        };
+
+        const pA = driver.run({ id: "A", request: { type: "image", project: "projA", prompt: "a", outputs: 1 } });
+        await pA; // A deu timeout de bringToFront (80ms) e liberou o gate!
+
+        const pB = driver.run({ id: "B", request: { type: "image", project: "projB", prompt: "b", outputs: 1 } });
+        await gateBReady; // B agora é o dono ativo do submitGate!
+
+        // Agora o bringToFront antigo da aba A resolve TARDIAMENTE enquanto B segura o gate!
+        resolveLateA();
+        await new Promise((r) => setTimeout(r, 30));
+        releaseBNow();
+        await pB;
+
+        const stats = globalThis.__atlasFlowPilotConcurrency;
+        console.log(JSON.stringify({
+          events,
+          lateFocusReasserted: stats.lateFocusReasserted,
+          lastEvent: events[events.length - 1],
+          bBringCount: events.filter((e) => e === "B:bring_ok").length,
+        }));
+        `,
+        {
+          ATLAS_FLOWPILOT_MAX_CONCURRENCY: '3',
+          ATLAS_FLOWPILOT_FOCUS_TIMEOUT_MS: '80',
+        },
+      ) as Record<string, unknown>
+
+      expect(res.lateFocusReasserted as number).toBeGreaterThanOrEqual(1)
+      expect(res.bBringCount as number).toBeGreaterThanOrEqual(2) // inicial + re-afirmação após resolução tardia de A
+      expect(res.lastEvent).toBe('B:bring_ok')
+    },
+  )
+
+  it.runIf(hasFlowPilot)(
+    '11. Invariante 2: exclusão mútua estrita entre foco de download (__atlasWithViewerFocus) e submitGate (zero disputa de foco)',
+    () => {
+      const root = patchedFullFlowPilotCopy()
+      const res = runNode(
+        root,
+        `
+        const { RealFlowDriver } = await import("./dist/flow/real-driver.js");
+        const driver = new RealFlowDriver({});
+        const trace = [];
+        let overlapDetected = false;
+        const checkMutualExclusion = (tag) => {
+          const g = globalThis.__atlasFlowPilotFocusGuard;
+          if (g.isSubmitGateHeld() && g.isViewerFocusHeld()) overlapDetected = true;
+          trace.push({ tag, gate: g.isSubmitGateHeld(), viewer: g.isViewerFocusHeld(), t: Date.now() });
+        };
+        const makePage = (id) => ({
+          isClosed: () => false,
+          bringToFront: async () => { checkMutualExclusion(id + ":bring"); },
+          evaluate: async () => ({ visible: true, visibilityState: "visible", rafOk: true, hasPrompt: true }),
+        });
+        const pageA = makePage("submitA");
+        const pageB = makePage("viewerB");
+        driver.__atlasLanes = new Map([
+          ["p:projA", { key: "p:projA", turn: Promise.resolve(), page: pageA, active: 0, timer: null, lastUsedAt: 0 }],
+        ]);
+        driver.session = {
+          attach: async () => ({ contexts: () => [{ pages: () => [pageA, pageB], newPage: async () => pageA }] }),
+          page: async () => pageA,
+          applyWindowVisibility: async () => {},
+        };
+        let gateEntered;
+        const gateEnteredP = new Promise((r) => { gateEntered = r; });
+        driver.runJob = async () => {
+          await globalThis.__atlasFlowPilotSubmitGate.acquire(pageA);
+          checkMutualExclusion("submitA:start");
+          gateEntered();
+          await new Promise((r) => setTimeout(r, 120));
+          checkMutualExclusion("submitA:end");
+          globalThis.__atlasFlowPilotSubmitGate.release();
+          return { results: [], credits: 0, modelUsed: "Nano Banana 2.1" };
+        };
+
+        const pSubmit = driver.run({ id: "subA", request: { type: "image", project: "projA", prompt: "a", outputs: 1 } });
+        await gateEnteredP;
+        // Dispara download viewer enquanto submitGate está retido por submitA
+        const pViewer = globalThis.__atlasFlowPilotFocusGuard.withViewerFocus(pageB, async () => {
+          checkMutualExclusion("viewerB:inside");
+          await new Promise((r) => setTimeout(r, 60));
+        });
+        await Promise.all([pSubmit, pViewer]);
+
+        const idxSubmitEnd = trace.findIndex((e) => e.tag === "submitA:end");
+        const idxViewerBring = trace.findIndex((e) => e.tag === "viewerB:bring");
+        const idxViewerInside = trace.findIndex((e) => e.tag === "viewerB:inside");
+        console.log(JSON.stringify({
+          overlapDetected,
+          viewerWaitedForSubmitEnd: idxSubmitEnd >= 0 && idxViewerBring > idxSubmitEnd && idxViewerInside > idxSubmitEnd,
+          viewerFocusWaitsForGate: globalThis.__atlasFlowPilotConcurrency.viewerFocusWaitsForGate,
+        }));
+        `,
+        { ATLAS_FLOWPILOT_MAX_CONCURRENCY: '3' },
+      ) as Record<string, unknown>
+
+      expect(res.overlapDetected).toBe(false)
+      expect(res.viewerWaitedForSubmitEnd).toBe(true)
+      expect(res.viewerFocusWaitsForGate as number).toBeGreaterThanOrEqual(1)
+    },
+  )
+
+  it.runIf(hasFlowPilot)(
+    '12. Invariante 3: timeout ambíguo no botão Start generation nunca clica 2x e sinaliza post_submit_uncertain para reconciliação',
+    () => {
+      const root = patchedFullFlowPilotCopy()
+      const res = runNode(
+        root,
+        `
+        const { submitGeneration } = await import("./dist/flow/submit.js");
+        const makePage = ({ clickBehavior, disableAfterClick = false }) => {
+          let enabled = true;
+          let calls = 0;
+          const btnLoc = {
+            first: () => btnLoc,
+            or: () => btnLoc,
+            isVisible: async () => true,
+            isEnabled: async () => enabled,
+            waitFor: async () => {},
+            click: async (opts) => {
+              calls += 1;
+              if (clickBehavior === "ambiguous_timeout") {
+                if (disableAfterClick) enabled = false;
+                throw new Error("locator.click: Timeout 4000ms exceeded.");
+              }
+              if (clickBehavior === "intercepted_then_ok" && !opts?.force) {
+                throw new Error("subtree intercepts pointer events");
+              }
+              enabled = false;
+            },
+          };
+          const promptLoc = {
+            first: () => promptLoc,
+            or: () => promptLoc,
+            getByRole: () => btnLoc,
+            textContent: async () => "Cinematic gospel worship stage",
+          };
+          const spinnerLoc = {
+            first: () => spinnerLoc,
+            or: () => spinnerLoc,
+            isVisible: async () => !enabled,
+          };
+          return {
+            locator: (sel) => {
+              if (sel.includes("flow-generate-icon-button") || sel.includes("Start generation")) return btnLoc;
+              if (sel.includes("progressbar") || sel.includes("spinner")) return spinnerLoc;
+              return promptLoc;
+            },
+            getByRole: () => btnLoc,
+            waitForTimeout: async (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 25))),
+            getCalls: () => calls,
+          };
+        };
+
+        // Caso A: timeout ambíguo SEM evidência de envio => 1 clique apenas + erro post_submit_uncertain
+        const pageAmbiguous = makePage({ clickBehavior: "ambiguous_timeout", disableAfterClick: false });
+        let ambiguousErr = null;
+        try {
+          await submitGeneration(pageAmbiguous);
+        } catch (err) {
+          ambiguousErr = { code: err?.code ?? null, message: err?.message ?? String(err) };
+        }
+
+        // Caso B: timeout ambíguo MAS botão desabilitou (clique chegou ao Flow) => 1 clique apenas + confirma sem duplicar!
+        const pageConfirmed = makePage({ clickBehavior: "ambiguous_timeout", disableAfterClick: true });
+        let confirmedThrew = false;
+        try {
+          await submitGeneration(pageConfirmed);
+        } catch {
+          confirmedThrew = true;
+        }
+
+        // Caso C: erro comprovadamente pré-clique (intercepts pointer events) com compositor intacto => 1 retry force permitido
+        const pageIntercepted = makePage({ clickBehavior: "intercepted_then_ok", disableAfterClick: false });
+        let interceptedThrew = false;
+        try {
+          await submitGeneration(pageIntercepted);
+        } catch {
+          interceptedThrew = true;
+        }
+
+        console.log(JSON.stringify({
+          ambiguousCalls: pageAmbiguous.getCalls(),
+          ambiguousErr,
+          confirmedCalls: pageConfirmed.getCalls(),
+          confirmedThrew,
+          interceptedCalls: pageIntercepted.getCalls(),
+          interceptedThrew,
+        }));
+        `,
+      ) as Record<string, unknown>
+
+      expect(res.ambiguousCalls).toBe(1) // ZERO segundo clique após timeout ambíguo
+      const errObj = res.ambiguousErr as { code: string; message: string }
+      expect(errObj.code).toBe('post_submit_uncertain')
+      expect(isFlowTimeoutOrPostSubmitUncertainError(errObj.code, errObj.message)).toBe(true)
+      expect(res.confirmedCalls).toBe(1)
+      expect(res.confirmedThrew).toBe(false)
+      expect(res.interceptedCalls).toBe(2) // hit-test pré-clique comprovado permite 1 clique force
+      expect(res.interceptedThrew).toBe(false)
+    },
+  )
+
+  it.runIf(hasFlowPilot)(
+    '13. Invariante 4: timeout adaptativo de creditLine usa 2500ms em modelo novo/trocado/maxCredits=0 e impede cobrança silenciosa de imagem',
+    () => {
+      const root = patchedFullFlowPilotCopy()
+      const res = runNode(
+        root,
+        `
+        const { applySettings } = await import("./dist/flow/settings-apply.js");
+        const creditTimeouts = [];
+        let currentModel = "Nano Banana 2.1";
+        let currentMode = "image";
+        let currentOutputs = 1;
+        let currentCreditText = null;
+        const makeLoc = (kind, extra = {}) => {
+          const loc = {
+            first: () => loc,
+            last: () => loc,
+            nth: (i) => makeLoc(kind + "_nth", { ...extra, idx: i }),
+            or: () => loc,
+            filter: (f) => makeLoc(kind + "_f", { ...extra, f }),
+            getByRole: (r, o) => makeLoc(kind + "_role_" + r, { ...extra, r, o }),
+            locator: (s) => makeLoc(kind + "_sub", { ...extra, s }),
+            isVisible: async () => {
+              if (kind === "backdrop" || kind === "radix" || kind === "addPopover" || kind === "mediaDialog") return false;
+              return true;
+            },
+            isEnabled: async () => true,
+            waitFor: async () => {},
+            getAttribute: async (attr) => {
+              if (attr === "aria-checked" || attr === "aria-pressed") {
+                if (kind === "mode_btn") return extra.mode === currentMode ? "true" : "false";
+                if (kind === "output_chip") return extra.n === currentOutputs ? "true" : "false";
+                if (kind === "ratio_chip") return "true";
+              }
+              return null;
+            },
+            textContent: async (opts) => {
+              if (kind === "credit_line") {
+                creditTimeouts.push(opts?.timeout ?? null);
+                if (currentCreditText === null) throw new Error("credit_line_timeout");
+                return currentCreditText;
+              }
+              if (kind === "settings_trigger") {
+                return (currentMode === "video" ? "Video" : "Image") + " crop_16_9 x" + currentOutputs;
+              }
+              if (kind === "model_dropdown") return currentModel + " arrow_drop_down";
+              return "";
+            },
+            allTextContents: async () => ["Nano Banana 2.1", "Nano Banana Pro"],
+            click: async () => {
+              if (kind === "mode_btn" && extra.mode) currentMode = extra.mode;
+              if (kind === "output_chip" && extra.n) currentOutputs = extra.n;
+              if (kind === "model_items_nth") {
+                currentModel = extra.idx === 1 ? "Nano Banana Pro" : "Nano Banana 2.1";
+              }
+            },
+          };
+          return loc;
+        };
+        const page = {
+          locator: (sel) => {
+            if (sel.includes("add-menu-popover-container")) return makeLoc("addPopover");
+            if (sel.includes("cdk-overlay-backdrop")) return makeLoc("backdrop");
+            if (sel.includes("radix-popper")) return makeLoc("radix");
+            if (sel.includes("Select model family")) return makeLoc("model_dropdown");
+            if (sel.includes("role=menuitem")) return makeLoc("model_items");
+            if (sel.includes("Settings") || sel.includes("x[1-4]") || sel.includes("aria-haspopup")) return makeLoc("settings_trigger");
+            if (sel.includes("crop_")) return makeLoc("ratio_chip");
+            if (sel.includes("button")) return makeLoc("output_chip", { n: currentOutputs });
+            return makeLoc("other", { sel });
+          },
+          getByRole: (role, opts) => {
+            if (role === "tab" || role === "radio") {
+              const nameStr = String(opts?.name ?? "");
+              if (/video/i.test(nameStr)) return makeLoc("mode_btn", { mode: "video" });
+              if (/image/i.test(nameStr)) return makeLoc("mode_btn", { mode: "image" });
+              const mx = /x(\\d)/.exec(nameStr);
+              if (mx) return makeLoc("output_chip", { n: Number(mx[1]) });
+              return makeLoc("ratio_chip");
+            }
+            if (role === "dialog") return makeLoc("mediaDialog");
+            return makeLoc("other_role", { role, opts });
+          },
+          getByText: (re) => {
+            if (String(re).includes("credit") || String(re).includes("Generating")) return makeLoc("credit_line");
+            return makeLoc("other_text");
+          },
+          keyboard: { press: async () => {} },
+          waitForTimeout: async () => {},
+        };
+
+        // 1) Primeira chamada Nano Banana 2.1 (sem creditLine): exige leitura completa 2500ms
+        currentCreditText = null;
+        const r1 = await applySettings(page, { type: "image", model: "Nano Banana 2.1", outputs: 1 });
+        // 2) Segunda chamada inalterada no mesmo modelo já confirmado gratuito: 800ms
+        const r2 = await applySettings(page, { type: "image", model: "Nano Banana 2.1", outputs: 1 });
+        // 3) Troca para Nano Banana Pro (pago 10 créditos): exige leitura completa 2500ms e captura cost=10!
+        currentCreditText = "Generating will use 10 credits";
+        const r3 = await applySettings(page, { type: "image", model: "Nano Banana Pro", outputs: 1 });
+        // 4) Volta para Nano Banana 2.1 com maxCredits=0 (free_only): exige leitura completa 2500ms!
+        currentCreditText = null;
+        const r4 = await applySettings(page, { type: "image", model: "Nano Banana 2.1", outputs: 1, maxCredits: 0 });
+        // 5) Modelo antes gratuito passa a exibir 5 créditos: captura cost=5 e invalida cache de gratuito
+        currentCreditText = "Generating will use 5 credits";
+        const r5 = await applySettings(page, { type: "image", model: "Nano Banana 2.1", outputs: 1 });
+        currentCreditText = null;
+        const r6 = await applySettings(page, { type: "image", model: "Nano Banana 2.1", outputs: 1 });
+
+        console.log(JSON.stringify({
+          creditTimeouts,
+          costs: [r1.cost, r2.cost, r3.cost, r4.cost, r5.cost, r6.cost],
+          models: [r1.model, r2.model, r3.model, r4.model, r5.model, r6.model],
+        }));
+        `,
+      ) as Record<string, unknown>
+
+      expect(res.creditTimeouts).toEqual([2500, 800, 2500, 2500, 800, 2500])
+      expect(res.costs).toEqual([0, 0, 10, 0, 5, 0])
+      expect((res.models as string[])[2]).toBe('Nano Banana Pro')
+    },
+  )
+
+  it.runIf(hasFlowPilot)(
+    '14. Invariante 5: reutilização de referências distingue versões diferentes de arquivos com mesmo nome (otimizador + hook references.js)',
+    async () => {
+      // Camada A: prepareAuditedReferenceTransport em referenceTransportOptimizer.ts
+      const projDir = mkdtempSync(path.join(os.tmpdir(), 'atlas-ref-ver-'))
+      tmpDirs.push(projDir)
+      const unversionedPath = path.join(projDir, 'portrait_custom.png')
+      const versionedPath = path.join(projDir, 'ref-01-cantor_v1.png')
+      const hashedSheetPath = path.join(projDir, 'charactersheet-20261128150610-42e8a51b.png')
+
+      // Cabeçalho mínimo PNG válido (24 bytes + payload distinto)
+      const makePng = (fillByte: number) => {
+        const b = Buffer.alloc(64, fillByte)
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(b, 0)
+        b.writeUInt32BE(13, 8)
+        b.write('IHDR', 12, 'ascii')
+        b.writeUInt32BE(512, 16)
+        b.writeUInt32BE(512, 20)
+        return b
+      }
+
+      writeFileSync(unversionedPath, makePng(0x11))
+      const auditV1 = await prepareAuditedReferenceTransport({
+        sourceRefId: 'custom-portrait',
+        canonicalPath: unversionedPath,
+        projectRootDir: projDir,
+      })
+      // Sobrescreve o MESMO arquivo com conteúdo diferente
+      writeFileSync(unversionedPath, makePng(0x22))
+      const auditV2 = await prepareAuditedReferenceTransport({
+        sourceRefId: 'custom-portrait',
+        canonicalPath: unversionedPath,
+        projectRootDir: projDir,
+      })
+
+      expect(auditV1.dispatchedToProvider.usedDerivative).toBe(false)
+      expect(auditV2.dispatchedToProvider.usedDerivative).toBe(false)
+      expect(auditV1.dispatchedToProvider.fileName).toMatch(/^portrait_custom_h[0-9a-f]{12}\.png$/)
+      expect(auditV2.dispatchedToProvider.fileName).toMatch(/^portrait_custom_h[0-9a-f]{12}\.png$/)
+      expect(auditV1.dispatchedToProvider.fileName).not.toBe(auditV2.dispatchedToProvider.fileName)
+      expect(existsSync(auditV1.dispatchedToProvider.filePath)).toBe(true)
+      expect(existsSync(auditV2.dispatchedToProvider.filePath)).toBe(true)
+
+      // Arquivos já versionados (_v1) ou com sufixo de hash preservam nome exato (100% reuso remoto!)
+      writeFileSync(versionedPath, makePng(0x33))
+      writeFileSync(hashedSheetPath, makePng(0x44))
+      const auditVersioned = await prepareAuditedReferenceTransport({
+        sourceRefId: 'ref-01-cantor',
+        canonicalPath: versionedPath,
+        projectRootDir: projDir,
+      })
+      const auditHashed = await prepareAuditedReferenceTransport({
+        sourceRefId: 'perm-cantor',
+        canonicalPath: hashedSheetPath,
+        projectRootDir: projDir,
+      })
+      expect(auditVersioned.dispatchedToProvider.fileName).toBe('ref-01-cantor_v1.png')
+      expect(auditHashed.dispatchedToProvider.fileName).toBe('charactersheet-20261128150610-42e8a51b.png')
+
+      // Camada B: hook references.js detecta mudança de conteúdo no mesmo nome no mesmo projeto e evita reuso obsoleto
+      const root = patchedFullFlowPilotCopy()
+      const refFile = path.join(projDir, 'cantor_same_name_v1.jpg')
+      writeFileSync(refFile, Buffer.from('VERSION-A-PIXELS-111111111111111111'))
+      const res = runNode(
+        root,
+        `
+        import fs from "node:fs";
+        const { attachReferences } = await import("./dist/flow/references.js");
+        const events = [];
+        globalThis.__atlasFlowPilotStage = { recordRef: (e) => events.push(e) };
+        const uploadedNames = [];
+        const pool = new Set();
+        let panelOpen = false;
+        let searchText = "";
+        let attached = 0;
+        const matchesPool = (re) => {
+          for (const n of pool) {
+            if ((!searchText || n.toLowerCase().includes(searchText.toLowerCase())) && re.test(n)) return n;
+          }
+          return null;
+        };
+        const makeLoc = (kind, extra = {}) => {
+          const loc = {
+            first: () => loc,
+            last: () => loc,
+            or: (other) => ({
+              first: () => ({
+                waitFor: async () => {
+                  const t0 = Date.now();
+                  while (Date.now() - t0 < 150) {
+                    if ((await loc.isVisible()) || (await other.isVisible())) return;
+                    await new Promise((r) => setTimeout(r, 15));
+                  }
+                  throw new Error("or_timeout");
+                },
+                isVisible: async () => (await loc.isVisible()) || (await other.isVisible()),
+              }),
+            }),
+            filter: ({ hasText }) => makeLoc(kind + "_f", { ...extra, hasText }),
+            getByRole: (role, opts) => makeLoc(kind + "_role_" + role, { ...extra, role, roleOpts: opts }),
+            locator: (sel) => makeLoc(kind + "_loc", { ...extra, sel }),
+            count: async () => (kind === "attached" ? attached : (await loc.isVisible() ? 1 : 0)),
+            isVisible: async () => {
+              if (kind === "panel" || kind === "panel_role_textbox") return panelOpen;
+              if (kind === "panel_loc_f" && extra.hasText === "Uploads") return panelOpen;
+              if (kind === "panel_role_button" && extra.roleOpts?.name?.test?.("Upload media")) return panelOpen;
+              if (kind === "panel_role_option") return panelOpen && Boolean(matchesPool(extra.roleOpts.name));
+              if (kind === "add_btn") return true;
+              return false;
+            },
+            waitFor: async ({ state } = {}) => {
+              const want = state !== "hidden";
+              const t0 = Date.now();
+              while (Date.now() - t0 < 150) {
+                if ((await loc.isVisible()) === want) return;
+                await new Promise((r) => setTimeout(r, 15));
+              }
+              if ((await loc.isVisible()) !== want) throw new Error("waitFor_timeout:" + kind);
+            },
+            fill: async (v) => { searchText = String(v ?? ""); },
+            click: async () => {
+              if (kind === "add_btn") { panelOpen = true; searchText = ""; return; }
+              if (kind === "panel_role_option") { attached += 1; panelOpen = false; return; }
+            },
+          };
+          return loc;
+        };
+        const page = {
+          url: () => "https://labs.google/fx/tools/flow/project/11111111-1111-4111-8111-111111111111",
+          locator: (sel) => {
+            if (sel.includes("add-menu-popover-container")) return makeLoc("panel");
+            if (sel.includes("Add ingredients")) return makeLoc("add_btn");
+            if (sel.includes("flow-prompt-box img")) return makeLoc("attached");
+            return makeLoc("other");
+          },
+          getByRole: () => makeLoc("other_role"),
+          keyboard: { press: async (k) => { if (k === "Escape") panelOpen = false; } },
+          waitForTimeout: async (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 20))),
+          waitForEvent: async () => ({
+            setFiles: async (f) => {
+              const base = f.split(/[\\\\/]/).pop().replace(/\\.[^.]+$/, "");
+              uploadedNames.push(base);
+              pool.add(base);
+            },
+          }),
+        };
+
+        const refPath = ${JSON.stringify(refFile)};
+        // 1ª chamada: versão A sobe como cantor_same_name_v1
+        await attachReferences(page, { frames: [], ingredients: [refPath], characters: [] }, { acceptUploadRights: true });
+        // 2ª chamada: mesmos bytes => REUSO 100% (0 uploads)
+        await attachReferences(page, { frames: [], ingredients: [refPath], characters: [] }, { acceptUploadRights: true });
+        // 3ª chamada: arquivo sobrescrito com bytes da versão B => NUNCA reutiliza o asset antigo; sobe com sufixo __h<sha12>!
+        fs.writeFileSync(refPath, Buffer.from("VERSION-B-COMPLETELY-NEW-PIXELS-99999999"));
+        await attachReferences(page, { frames: [], ingredients: [refPath], characters: [] }, { acceptUploadRights: true });
+
+        console.log(JSON.stringify({ uploadedNames, events }));
+        `,
+      ) as { uploadedNames: string[]; events: Array<{ file: string; reused: boolean; uploaded: boolean }> }
+
+      expect(res.uploadedNames).toHaveLength(2)
+      expect(res.uploadedNames[0]).toBe('cantor_same_name_v1')
+      expect(res.uploadedNames[1]).toMatch(/^cantor_same_name_v1__h[0-9a-f]{12}$/)
+      expect(res.events).toHaveLength(3)
+      expect(res.events[0]).toMatchObject({ file: 'cantor_same_name_v1', uploaded: true, reused: false })
+      expect(res.events[1]).toMatchObject({ file: 'cantor_same_name_v1', uploaded: false, reused: true })
+      expect(res.events[2]).toMatchObject({ uploaded: true, reused: false })
+      expect(res.events[2]!.file).toBe(res.uploadedNames[1])
+    },
+  )
 })

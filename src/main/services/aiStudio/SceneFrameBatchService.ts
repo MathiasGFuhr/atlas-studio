@@ -4389,7 +4389,8 @@ export class SceneFrameBatchService {
 
             if (
               remoteJob.status === 'failed' &&
-              ((!isVideo && (wj.generationFinished || isFlowTimeoutOrPostSubmitUncertainError(remoteJob.errorCode, errText))) ||
+              (isFlowTimeoutOrPostSubmitUncertainError(remoteJob.errorCode, errText) ||
+              (!isVideo && wj.generationFinished) ||
               /generation_timeout|did\s+not\s+finish.*30\s+minutes|exists\s+in\s+flow/i.test(errText))
             ) {
               const timeoutExistsCode = 'FLOW_GENERATION_TIMEOUT_EXISTS_IN_FLOW'

@@ -15,7 +15,7 @@ const FLOW_PROJECT_GENERIC_ID_RE = /\/project\/([0-9a-zA-Z_-]{8,})/i
 const UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi
 
 const TIMEOUT_OR_POST_SUBMIT_UNCERTAIN_RE =
-  /generation_timeout|did\s+not\s+finish.*30\s+minutes|exists\s+in\s+flow|post_submit_failed|failed\s+after\s+submit|media.*already\s+made/i
+  /generation_timeout|did\s+not\s+finish.*30\s+minutes|exists\s+in\s+flow|post_submit_failed|post_submit_uncertain|submit_click_uncertain|failed\s+after\s+submit|media.*already\s+made/i
 
 const UPLOAD_CACHE_FILENAME_RE = /\.(?:jpe?g|png|webp|gif|bmp)$/i
 
@@ -67,6 +67,8 @@ export function isFlowTimeoutOrPostSubmitUncertainError(
   if (
     code === 'generation_timeout' ||
     code === 'post_submit_failed' ||
+    code === 'post_submit_uncertain' ||
+    code === 'submit_click_uncertain' ||
     code === 'flow_generation_timeout_exists_in_flow' ||
     code === 'flow_video_poll_timeout' ||
     code === 'flow_poll_timeout'

@@ -66,21 +66,52 @@ async function __atlasAcquireDownload() {
 let __atlasViewerFocusTail = Promise.resolve();
 let __atlasViewerFocusDepth = 0;
 const __atlasViewerFocusIdleWaiters = [];
-async function __atlasWaitViewerFocusIdle(maxWaitMs = 15_000) {
-    if (__atlasViewerFocusDepth === 0) return;
+let __atlasSubmitGateHeld = 0;
+const __atlasSubmitGateIdleWaiters = [];
+let __atlasFocusOwner = { epoch: 0, page: null, kind: null };
+function __atlasNotifyWaiters(list) {
+    while (list.length > 0) {
+        const fn = list.shift();
+        try { fn(); } catch { /* ignore */ }
+    }
+}
+async function __atlasWaitConditionIdle(getCount, waiters, maxWaitMs = 30_000) {
+    if (getCount() === 0) return;
     await new Promise((resolve) => {
         const done = () => {
             clearTimeout(timer);
             resolve();
         };
         const timer = setTimeout(() => {
-            const idx = __atlasViewerFocusIdleWaiters.indexOf(done);
-            if (idx >= 0) __atlasViewerFocusIdleWaiters.splice(idx, 1);
+            const idx = waiters.indexOf(done);
+            if (idx >= 0) waiters.splice(idx, 1);
             resolve();
         }, maxWaitMs);
         timer.unref?.();
-        __atlasViewerFocusIdleWaiters.push(done);
+        waiters.push(done);
     });
+}
+async function __atlasWaitViewerFocusIdle(maxWaitMs = 15_000) {
+    await __atlasWaitConditionIdle(() => __atlasViewerFocusDepth, __atlasViewerFocusIdleWaiters, maxWaitMs);
+}
+async function __atlasWaitSubmitGateIdle(maxWaitMs = 30_000) {
+    await __atlasWaitConditionIdle(() => __atlasSubmitGateHeld, __atlasSubmitGateIdleWaiters, maxWaitMs);
+}
+function __atlasSafeBringToFront(page, ownerEpoch, timeoutMs, errCode, errMsg) {
+    if (!page || typeof page.bringToFront !== "function") return Promise.resolve();
+    const rawPromise = Promise.resolve().then(() => page.bringToFront());
+    // Invariante 1: se um bringToFront() lento resolver DEPOIS de timeout enquanto outra aba já detém o foco,
+    // re-afirma imediatamente o foco do dono atual (__atlasFocusOwner) para nunca roubar a submissão ativa.
+    rawPromise.then(() => {
+        const cur = __atlasFocusOwner;
+        if (cur && cur.page && cur.page !== page && cur.epoch !== ownerEpoch && !cur.page.isClosed?.()) {
+            __atlasStats.lateFocusReasserted += 1;
+            if (typeof cur.page.bringToFront === "function") {
+                Promise.resolve().then(() => cur.page.bringToFront()).catch(() => undefined);
+            }
+        }
+    }, () => undefined);
+    return __atlasWithTimeout(rawPromise, timeoutMs, errCode, errMsg);
 }
 async function __atlasWithViewerFocus(page, fn) {
     let release;
@@ -88,11 +119,20 @@ async function __atlasWithViewerFocus(page, fn) {
     const prev = __atlasViewerFocusTail;
     __atlasViewerFocusTail = prev.then(() => mine);
     await prev;
-    __atlasViewerFocusDepth++;
+    // Invariante 2: exclusão mútua estrita entre foco de download e submitGate.
+    const waitDeadline = Date.now() + 90_000;
+    while (__atlasSubmitGateHeld > 0 && Date.now() < waitDeadline) {
+        __atlasStats.viewerFocusWaitsForGate += 1;
+        await __atlasWaitSubmitGateIdle(15_000);
+    }
+    __atlasViewerFocusDepth += 1;
+    const viewerEpoch = ++__atlasFocusOwner.epoch;
+    __atlasFocusOwner = { epoch: viewerEpoch, page, kind: "viewer" };
     try {
         if (typeof page?.bringToFront === "function") {
-            await __atlasWithTimeout(
-                page.bringToFront(),
+            await __atlasSafeBringToFront(
+                page,
+                viewerEpoch,
                 __atlasFocusTimeoutMs,
                 "viewer_focus_timeout",
                 "viewer bringToFront timed out after " + __atlasFocusTimeoutMs + "ms"
@@ -100,12 +140,13 @@ async function __atlasWithViewerFocus(page, fn) {
         }
         return await fn();
     } finally {
-        __atlasViewerFocusDepth--;
+        if (__atlasFocusOwner.epoch === viewerEpoch) {
+            __atlasFocusOwner = { epoch: viewerEpoch, page: null, kind: null };
+        }
+        __atlasViewerFocusDepth = Math.max(0, __atlasViewerFocusDepth - 1);
         release();
         if (__atlasViewerFocusDepth === 0) {
-            while (__atlasViewerFocusIdleWaiters.length > 0) {
-                __atlasViewerFocusIdleWaiters.shift()();
-            }
+            __atlasNotifyWaiters(__atlasViewerFocusIdleWaiters);
         }
     }
 }
@@ -337,7 +378,7 @@ async function __atlasWithTimeout(promise, ms, errCode, errMsg) {
         clearTimeout(timer);
     }
 }
-async function __atlasEnsureTabFocusReady(page, driver) {
+async function __atlasEnsureTabFocusReady(page, driver, ownerEpoch) {
     if (!page) return { ok: false, focusMs: 0, reason: "no_page" };
     if (typeof page.isClosed === "function" && page.isClosed()) {
         const err = new Error("FlowPilot lane tab was closed before acquiring submitGate focus");
@@ -350,8 +391,9 @@ async function __atlasEnsureTabFocusReady(page, driver) {
     let focusError = null;
     if (typeof page.bringToFront === "function") {
         try {
-            await __atlasWithTimeout(
-                page.bringToFront(),
+            await __atlasSafeBringToFront(
+                page,
+                ownerEpoch,
                 __atlasFocusTimeoutMs,
                 "focus_bring_to_front_timeout",
                 "page.bringToFront timed out after " + __atlasFocusTimeoutMs + "ms"
@@ -413,8 +455,9 @@ async function __atlasEnsureTabFocusReady(page, driver) {
                 "applyWindowVisibility timed out"
             );
             if (typeof page.bringToFront === "function") {
-                await __atlasWithTimeout(
-                    page.bringToFront(),
+                await __atlasSafeBringToFront(
+                    page,
+                    ownerEpoch,
                     __atlasFocusTimeoutMs,
                     "focus_bring_to_front_retry_timeout",
                     "page.bringToFront retry timed out"
@@ -461,6 +504,8 @@ const __atlasStats = {
     submitGateHeldMsTotal: 0,
     focusChecksTotal: 0,
     focusFailures: 0,
+    lateFocusReasserted: 0,
+    viewerFocusWaitsForGate: 0,
     focusAcquireMsTotal: 0,
     clearComposerMsTotal: 0,
     applySettingsMsTotal: 0,
@@ -610,7 +655,12 @@ globalThis.__atlasFlowPilotSubmitGate = {
         const prev = __atlasGateTail;
         __atlasGateTail = prev.then(() => mine);
         await prev;
-        await __atlasWaitViewerFocusIdle();
+        const viewerWaitDeadline = Date.now() + 90_000;
+        while (__atlasViewerFocusDepth > 0 && Date.now() < viewerWaitDeadline) {
+            await __atlasWaitViewerFocusIdle(15_000);
+        }
+        __atlasSubmitGateHeld += 1;
+        const gateEpoch = ++__atlasFocusOwner.epoch;
         const gateWaitMs = Math.max(0, Date.now() - t0);
         __atlasStats.submitGateWaitMsTotal += gateWaitMs;
         const heldAt = Date.now();
@@ -618,15 +668,25 @@ globalThis.__atlasFlowPilotSubmitGate = {
         const doRelease = () => {
             if (released) return;
             released = true;
+            if (__atlasFocusOwner.epoch === gateEpoch) {
+                __atlasFocusOwner = { epoch: gateEpoch, page: null, kind: null };
+            }
+            __atlasSubmitGateHeld = Math.max(0, __atlasSubmitGateHeld - 1);
             __atlasStats.submitGateHeldMsTotal += Math.max(0, Date.now() - heldAt);
             release();
+            if (__atlasSubmitGateHeld === 0) {
+                __atlasNotifyWaiters(__atlasSubmitGateIdleWaiters);
+            }
         };
         ctx.gateRelease = doRelease;
+        ctx.gateEpoch = gateEpoch;
+        ctx.lateFocusSeen = __atlasStats.lateFocusReasserted;
         if (ctx.timings) ctx.timings.gateWaitMs = gateWaitMs;
         const targetPage = explicitPage ?? ctx.page;
         if (targetPage) {
+            __atlasFocusOwner = { epoch: gateEpoch, page: targetPage, kind: "submit" };
             try {
-                const focusRes = await __atlasEnsureTabFocusReady(targetPage, ctx.driver);
+                const focusRes = await __atlasEnsureTabFocusReady(targetPage, ctx.driver, gateEpoch);
                 if (ctx.timings) {
                     ctx.timings.focusAcquireMs = focusRes.focusMs;
                     ctx.timings.focusReady = focusRes.ok;
@@ -644,6 +704,64 @@ globalThis.__atlasFlowPilotSubmitGate = {
         const r = ctx.gateRelease;
         ctx.gateRelease = null;
         r();
+    },
+};
+globalThis.__atlasFlowPilotFocusGuard = {
+    async ensureOwner(page) {
+        if (!page || typeof page.bringToFront !== "function" || page.isClosed?.()) {
+            return { ok: true, reasserted: false };
+        }
+        const ctx = __atlasAls.getStore();
+        const epoch = ctx?.gateEpoch ?? __atlasFocusOwner.epoch;
+        let needReassert = Boolean(ctx && ctx.lateFocusSeen !== __atlasStats.lateFocusReasserted);
+        if (!needReassert && typeof page.evaluate === "function") {
+            const vis = await __atlasWithTimeout(
+                page.evaluate(() => (typeof document === "undefined" ? "visible" : document.visibilityState)),
+                500,
+                "focus_check_timeout",
+                "visibilityState check timed out"
+            ).catch(() => "visible");
+            if (vis !== "visible") needReassert = true;
+        }
+        if (needReassert) {
+            if (ctx) ctx.lateFocusSeen = __atlasStats.lateFocusReasserted;
+            __atlasFocusOwner = { epoch, page, kind: "submit" };
+            await __atlasSafeBringToFront(
+                page,
+                epoch,
+                Math.min(__atlasFocusTimeoutMs, 2_000),
+                "focus_reassert_timeout",
+                "submit focus reassert timed out"
+            ).catch(() => undefined);
+            return { ok: true, reasserted: true };
+        }
+        return { ok: true, reasserted: false };
+    },
+    async bringToFrontForViewer(page) {
+        if (!page || typeof page.bringToFront !== "function" || page.isClosed?.()) return;
+        const waitDeadline = Date.now() + 90_000;
+        while (__atlasSubmitGateHeld > 0 && Date.now() < waitDeadline) {
+            __atlasStats.viewerFocusWaitsForGate += 1;
+            await __atlasWaitSubmitGateIdle(15_000);
+        }
+        const epoch = __atlasFocusOwner.page === page ? __atlasFocusOwner.epoch : ++__atlasFocusOwner.epoch;
+        __atlasFocusOwner = { epoch, page, kind: "viewer" };
+        await __atlasSafeBringToFront(
+            page,
+            epoch,
+            __atlasFocusTimeoutMs,
+            "viewer_focus_timeout",
+            "viewer bringToFront timed out"
+        ).catch(() => undefined);
+    },
+    isSubmitGateHeld() {
+        return __atlasSubmitGateHeld > 0;
+    },
+    isViewerFocusHeld() {
+        return __atlasViewerFocusDepth > 0;
+    },
+    withViewerFocus(page, fn) {
+        return __atlasWithViewerFocus(page, fn);
     },
 };
 function __atlasLaneMap(driver) {

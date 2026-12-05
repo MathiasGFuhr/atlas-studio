@@ -787,18 +787,56 @@ const SETTINGS_APPLY_PICK_PATCHED = `async function pick(page, field, wanted, ta
     }
 }`
 
+const SETTINGS_APPLY_BEFORE_SNAPSHOT_SNIPPET = `    await openSettings(page);
+    await pick(page, "mode", request.type, modeButton(page, request.type), selectors.modeButtons.locate(page));`
+
+const SETTINGS_APPLY_BEFORE_SNAPSHOT_PATCHED = `    await openSettings(page);
+    const __atlasTriggerBefore = await readSettingsTrigger(page).catch(() => null);
+    const __atlasModelBefore = await readModelName(page).catch(() => "");
+    await pick(page, "mode", request.type, modeButton(page, request.type), selectors.modeButtons.locate(page));`
+
 const SETTINGS_APPLY_CREDIT_LINE_SNIPPET = `    const text = await selectors.creditLine
         .locate(page)
         .first()
         .textContent({ timeout: 3000 })
-        .catch(() => null);`
+        .catch(() => null);
+    const cost = parseCredits(text ?? "");`
 
-const SETTINGS_APPLY_CREDIT_LINE_PATCHED = `    const creditTimeoutMs = request.type === "video" ? 3000 : 300;
+const SETTINGS_APPLY_CREDIT_LINE_PATCHED = `    if (!globalThis.__atlasConfirmedFreeImageModels) globalThis.__atlasConfirmedFreeImageModels = new Set();
+    const __atlasNormModel = String(model || "").trim().toLowerCase();
+    const __atlasModeBefore = __atlasTriggerBefore?.mode;
+    const __atlasOutputsBefore = __atlasTriggerBefore?.outputs;
+    const __atlasSettingsChanged =
+        !__atlasModelBefore ||
+        !sameModel(__atlasModelBefore, model || "") ||
+        Boolean(__atlasModeBefore && __atlasModeBefore !== request.type) ||
+        Boolean(__atlasOutputsBefore && __atlasOutputsBefore !== request.outputs);
+    const __atlasFreeKey = __atlasNormModel ? (__atlasNormModel + "|x" + String(request.outputs ?? 1)) : "";
+    const __atlasAlreadyConfirmedFree = Boolean(__atlasFreeKey) && globalThis.__atlasConfirmedFreeImageModels.has(__atlasFreeKey);
+    // Invariante 4: primeira leitura, troca de modelo/modo/saídas ou maxCredits===0 usam janela completa (2500ms)
+    // para jamais deixar passar cobrança silenciosa; 800ms aplica-se apenas a modelos já confirmados gratuitos e inalterados.
+    const __atlasForceStrictCreditCheck =
+        request.type === "video" ||
+        __atlasSettingsChanged ||
+        !__atlasAlreadyConfirmedFree ||
+        request.maxCredits === 0 ||
+        options?.strictCreditCheck === true;
+    const creditTimeoutMs = request.type === "video"
+        ? 3000
+        : (__atlasForceStrictCreditCheck ? 2500 : 800);
     const text = await selectors.creditLine
         .locate(page)
         .first()
         .textContent({ timeout: creditTimeoutMs })
-        .catch(() => null);`
+        .catch(() => null);
+    const cost = parseCredits(text ?? "");
+    if (request.type === "image" && __atlasFreeKey) {
+        if (typeof cost === "number" && cost > 0) {
+            globalThis.__atlasConfirmedFreeImageModels.delete(__atlasFreeKey);
+        } else if (__atlasForceStrictCreditCheck && (cost === undefined || cost === 0)) {
+            globalThis.__atlasConfirmedFreeImageModels.add(__atlasFreeKey);
+        }
+    }`
 
 const SUBMIT_GENERATION_SNIPPET = `export async function submitGeneration(page) {
     const button = selectors.submitButton.locate(page);
@@ -816,6 +854,8 @@ const SUBMIT_GENERATION_SNIPPET = `export async function submitGeneration(page) 
 }`
 
 const SUBMIT_GENERATION_PATCHED = `export async function submitGeneration(page) {
+    // Invariante 1: re-confirma que esta aba detém o foco imediatamente antes de submeter.
+    await globalThis.__atlasFlowPilotFocusGuard?.ensureOwner?.(page);
     const button = selectors.submitButton.locate(page);
     const firstBtn = button.first();
     const deadline = Date.now() + READY_TIMEOUT_MS;
@@ -827,41 +867,53 @@ const SUBMIT_GENERATION_PATCHED = `export async function submitGeneration(page) 
     }
     const promptBox = selectors.promptBox.locate(page).first();
     const promptLenBefore = ((await promptBox.textContent().catch(() => "")) ?? "").trim().length;
-    // Botão final de geração exige clique real confiável (nunca el.click() sintético).
-    await clickRobust(button, {
-        allowDomFallback: false,
-        readyTimeoutMs: 3000,
-        primaryTimeoutMs: 4000,
-        forceTimeoutMs: 2500,
-    });
-    // Confirmação objetiva breve (sem jamais re-clicar para evitar geração duplicada).
-    let confirmed = false;
-    const confirmDeadline = Date.now() + 600;
-    while (Date.now() < confirmDeadline) {
+    const isSubmittedEvidence = async () => {
         const disabledNow = !(await firstBtn.isEnabled().catch(() => true));
-        if (disabledNow) {
-            confirmed = true;
-            break;
-        }
+        if (disabledNow) return true;
         if (promptLenBefore > 0) {
             const promptLenNow = ((await promptBox.textContent().catch(() => "")) ?? "").trim().length;
-            if (promptLenNow === 0 || promptLenNow < promptLenBefore) {
-                confirmed = true;
-                break;
-            }
+            if (promptLenNow === 0 || promptLenNow < promptLenBefore) return true;
         }
         const spinnerVisible = await page
             .locator("[role='progressbar'], mat-spinner, mat-progress-spinner")
             .first()
             .isVisible()
             .catch(() => false);
-        if (spinnerVisible) {
+        return Boolean(spinnerVisible);
+    };
+    let clickErr = null;
+    try {
+        // Invariante 3: botão final exige clique real confiável; nunca el.click() sintético nem 2º clique após timeout ambíguo.
+        await clickRobust(button, {
+            allowDomFallback: false,
+            isSubmitAction: true,
+            readyTimeoutMs: 3000,
+            primaryTimeoutMs: 4000,
+            forceTimeoutMs: 2500,
+            canSafeRetrySubmit: async () => !(await isSubmittedEvidence()),
+        });
+    } catch (err) {
+        clickErr = err;
+    }
+    // Confirmação objetiva breve (sem jamais re-clicar para evitar geração duplicada).
+    let confirmed = false;
+    const confirmDeadline = Date.now() + 600;
+    while (Date.now() < confirmDeadline) {
+        if (await isSubmittedEvidence()) {
             confirmed = true;
             break;
         }
         await page.waitForTimeout(100);
     }
     globalThis.__atlasFlowPilotStage?.noteSubmitConfirmed?.(confirmed);
+    if (clickErr && !confirmed) {
+        const cause = clickErr instanceof Error ? clickErr.message : String(clickErr);
+        throw new FlowPilotError(
+            "post_submit_uncertain",
+            "post_submit_uncertain: submit click outcome uncertain ({cause}); reconciliation required before any resend",
+            { cause }
+        );
+    }
 }`
 
 const REFERENCES_ANSWER_RIGHTS_SNIPPET = `async function answerRights(page, file, opts) {
@@ -883,16 +935,92 @@ const REFERENCES_ANSWER_RIGHTS_SNIPPET = `async function answerRights(page, file
     opts.log?.info(\`accepted Flow upload rights dialog for \${file}\`);
 }`
 
-const REFERENCES_ANSWER_RIGHTS_PATCHED = `function __atlasKnownRefsForPage(page) {
-    if (!globalThis.__atlasKnownProjectRefs) globalThis.__atlasKnownProjectRefs = new Map();
+const REFERENCES_ANSWER_RIGHTS_PATCHED = `function __atlasProjectKeyForPage(page) {
     const m = /\\/project\\/([0-9a-f-]+)/i.exec(String(page?.url?.() ?? ""));
-    const key = m ? m[1] : "__default__";
+    return m ? m[1] : "__default__";
+}
+function __atlasKnownRefsForPage(page) {
+    if (!globalThis.__atlasKnownProjectRefs) globalThis.__atlasKnownProjectRefs = new Map();
+    const key = __atlasProjectKeyForPage(page);
     let set = globalThis.__atlasKnownProjectRefs.get(key);
     if (!set) {
         set = new Set();
         globalThis.__atlasKnownProjectRefs.set(key, set);
     }
     return set;
+}
+function __atlasKnownRefHashesForPage(page) {
+    if (!globalThis.__atlasKnownProjectRefHashes) globalThis.__atlasKnownProjectRefHashes = new Map();
+    const key = __atlasProjectKeyForPage(page);
+    let map = globalThis.__atlasKnownProjectRefHashes.get(key);
+    if (!map) {
+        map = new Map();
+        globalThis.__atlasKnownProjectRefHashes.set(key, map);
+    }
+    return map;
+}
+function __atlasComputeFileSha12(filePath) {
+    try {
+        const st = fs.statSync(filePath);
+        if (!st.isFile()) return null;
+        if (!globalThis.__atlasRefFileShaCache) globalThis.__atlasRefFileShaCache = new Map();
+        const cacheKey = filePath + "|" + st.size + "|" + st.mtimeMs;
+        const cached = globalThis.__atlasRefFileShaCache.get(cacheKey);
+        if (cached) return cached;
+        const sha12 = __atlasCrypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex").slice(0, 12);
+        if (globalThis.__atlasRefFileShaCache.size > 512) globalThis.__atlasRefFileShaCache.clear();
+        globalThis.__atlasRefFileShaCache.set(cacheKey, sha12);
+        return sha12;
+    } catch {
+        return null;
+    }
+}
+/**
+ * Invariante 5: distingue versões diferentes de arquivos com o mesmo basename no mesmo projeto Flow.
+ * Mantém o basename original na primeira versão (preservando 100% de reuso dos assets já enviados ao Flow)
+ * e cria alias lossless versionado (<base>__h<sha12><ext>) caso chegue um arquivo de mesmo nome com bytes diferentes.
+ */
+function __atlasResolveVersionedRefFile(page, file) {
+    const parsed = path.parse(file);
+    const base = parsed.name;
+    const sha12 = __atlasComputeFileSha12(file);
+    if (!sha12) {
+        return { effectiveFile: file, effectiveBase: base, contentHash: null, versionDiverged: false };
+    }
+    const projectHashes = __atlasKnownRefHashesForPage(page);
+    const previousHash = projectHashes.get(base);
+    if (!previousHash || previousHash === sha12) {
+        projectHashes.set(base, sha12);
+        return { effectiveFile: file, effectiveBase: base, contentHash: sha12, versionDiverged: false };
+    }
+    const versionedBase = base + "__h" + sha12;
+    const ext = parsed.ext || ".png";
+    const stageDir = path.join(__atlasOs.tmpdir(), "atlas-flowpilot-ref-ver");
+    const stagedPath = path.join(stageDir, versionedBase + ext);
+    try {
+        fs.mkdirSync(stageDir, { recursive: true });
+        let needsCopy = true;
+        try {
+            const st = fs.statSync(stagedPath);
+            if (st.isFile() && st.size > 0 && __atlasComputeFileSha12(stagedPath) === sha12) {
+                needsCopy = false;
+            }
+        } catch {
+            needsCopy = true;
+        }
+        if (needsCopy) {
+            try {
+                fs.rmSync(stagedPath, { force: true });
+                fs.linkSync(file, stagedPath);
+            } catch {
+                fs.copyFileSync(file, stagedPath);
+            }
+        }
+        projectHashes.set(versionedBase, sha12);
+        return { effectiveFile: stagedPath, effectiveBase: versionedBase, contentHash: sha12, versionDiverged: true };
+    } catch {
+        return { effectiveFile: file, effectiveBase: base, contentHash: sha12, versionDiverged: false };
+    }
 }
 async function answerRights(page, file, opts, assetHint = null, beforeAttachedHint = null) {
     const rights = selectors.rightsDialog.locate(page).first();
@@ -1023,7 +1151,9 @@ const UPLOAD_AND_CONFIRM_SNIPPET = `async function uploadAndConfirm(page, d, fil
 
 const UPLOAD_AND_CONFIRM_PATCHED = `async function uploadAndConfirm(page, d, file, opts) {
     const tRef0 = Date.now();
-    const base = path.parse(file).name;
+    const resolvedRef = __atlasResolveVersionedRefFile(page, file);
+    const effectiveFile = resolvedRef.effectiveFile;
+    const base = resolvedRef.effectiveBase;
     const knownRefs = __atlasKnownRefsForPage(page);
     const beforeAttached = await countAttached(page).catch(() => 0);
     const asset = assetForFile(page, base).first();
@@ -1044,8 +1174,8 @@ const UPLOAD_AND_CONFIRM_PATCHED = `async function uploadAndConfirm(page, d, fil
             page.waitForEvent("filechooser", { timeout: 15_000 }),
             clickRobust(selectors.mediaDialogUpload.locate(page)),
         ]);
-        await chooser.setFiles(file, { timeout: 60_000 });
-        await answerRights(page, file, opts, asset, beforeAttached);
+        await chooser.setFiles(effectiveFile, { timeout: 60_000 });
+        await answerRights(page, effectiveFile, opts, asset, beforeAttached);
         const uploadDeadline = Date.now() + 30_000;
         while (Date.now() < uploadDeadline && (await d.isVisible().catch(() => false))) {
             if ((await countAttached(page).catch(() => 0)) > beforeAttached) break;
@@ -1081,7 +1211,9 @@ const PICK_FRAME_FULL_PATCHED = `async function pickFrame(page, file, opts) {
     await panel.waitFor({ state: "visible", timeout: 10_000 }).catch(() => {
         throw new FlowPilotError("references_not_attached", "flow.refs.framePanelNotOpen");
     });
-    const base = path.parse(file).name;
+    const resolvedRef = __atlasResolveVersionedRefFile(page, file);
+    const effectiveFile = resolvedRef.effectiveFile;
+    const base = resolvedRef.effectiveBase;
     const escapedBase = base.replace(/[.*+?^\${}()|[\\]\\\\]/g, "\\\\$&");
     const knownRefs = __atlasKnownRefsForPage(page);
     const knownInProject = knownRefs.has(base);
@@ -1120,15 +1252,15 @@ const PICK_FRAME_FULL_PATCHED = `async function pickFrame(page, file, opts) {
             page.waitForEvent("filechooser", { timeout: 15_000 }),
             clickRobust(framePanelUpload(page)),
         ]);
-        await chooser.setFiles(file, { timeout: 60_000 });
-        await answerRights(page, file, opts, asset, beforeAttached);
+        await chooser.setFiles(effectiveFile, { timeout: 60_000 });
+        await answerRights(page, effectiveFile, opts, asset, beforeAttached);
         const tab = framePanelTab(page, "Uploads").first();
         const rights = selectors.rightsDialog.locate(page).first();
         let found = false;
         const uploadDeadline = Date.now() + 30_000;
         for (let i = 0; Date.now() < uploadDeadline && !found; i += 1) {
             if (await rights.isVisible().catch(() => false)) {
-                await answerRights(page, file, opts, asset, beforeAttached);
+                await answerRights(page, effectiveFile, opts, asset, beforeAttached);
             }
             if ((await countAttached(page).catch(() => 0)) > beforeAttached) {
                 found = true;
@@ -1145,7 +1277,7 @@ const PICK_FRAME_FULL_PATCHED = `async function pickFrame(page, file, opts) {
         uploadMs = Math.max(0, Date.now() - tUp0);
         if (!found) {
             throw new FlowPilotError("references_not_attached", "flow.refs.uploadFailed", {
-                path: file,
+                path: effectiveFile,
             });
         }
     }
@@ -1768,6 +1900,9 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
         next = next.replace(ENSURE_CLASSIC_SNIPPET, () => ENSURE_CLASSIC_PATCHED)
       }
     }
+    if (next.includes(SETTINGS_APPLY_BEFORE_SNAPSHOT_SNIPPET)) {
+      next = next.replace(SETTINGS_APPLY_BEFORE_SNAPSHOT_SNIPPET, () => SETTINGS_APPLY_BEFORE_SNAPSHOT_PATCHED)
+    }
     if (next.includes(SETTINGS_APPLY_PICK_SNIPPET)) {
       next = next.replace(SETTINGS_APPLY_PICK_SNIPPET, () => SETTINGS_APPLY_PICK_PATCHED)
     }
@@ -1850,7 +1985,9 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
         target.focus().then(() => page.keyboard.press("Enter")),
     ]);`
     const saveTierPatched = `    const target = items.nth(choice.index);
-    await page.bringToFront?.().catch(() => undefined);
+    await (globalThis.__atlasFlowPilotFocusGuard?.bringToFrontForViewer
+        ? globalThis.__atlasFlowPilotFocusGuard.bringToFrontForViewer(page)
+        : page.bringToFront?.().catch(() => undefined));
     const [download] = await Promise.all([
         page.waitForEvent("download", { timeout: 0 }),
         // Flow ignores a mouse click on the upscaled items; the keyboard selects every item.
@@ -1865,7 +2002,9 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
       )
     }
     const saveFromViewerTarget = `    await clickRobust(selectors.downloadMediaButton.locate(page).first());`
-    const saveFromViewerPatched = `    await page.bringToFront?.().catch(() => undefined);
+    const saveFromViewerPatched = `    await (globalThis.__atlasFlowPilotFocusGuard?.bringToFrontForViewer
+        ? globalThis.__atlasFlowPilotFocusGuard.bringToFrontForViewer(page)
+        : page.bringToFront?.().catch(() => undefined));
     await clickRobust(selectors.downloadMediaButton.locate(page).first());`
     if (next.includes(saveFromViewerTarget)) {
       next = next.replace(saveFromViewerTarget, saveFromViewerPatched)
@@ -1909,6 +2048,12 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
 
   if (normalizedUrl.endsWith('/dist/flow/references.js')) {
     let next = normalizedLf
+    if (next.includes('import path from "node:path";') && !next.includes('__atlasCrypto')) {
+      next = next.replace(
+        'import path from "node:path";',
+        'import path from "node:path";\nimport __atlasCrypto from "node:crypto";\nimport __atlasOs from "node:os";',
+      )
+    }
     const hasSetFiles = next.includes('await chooser.setFiles(file);')
     recordRuleOutcome('references.js', 'references.setFilesTimeout60s', hasSetFiles)
     if (hasSetFiles) {
@@ -1975,18 +2120,33 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
     const primaryTimeoutMs = Math.max(200, Number(opts?.primaryTimeoutMs ?? process.env.ATLAS_FLOWPILOT_CLICK_PRIMARY_TIMEOUT_MS ?? "3000") || 3000);
     const forceTimeoutMs = Math.max(200, Number(opts?.forceTimeoutMs ?? process.env.ATLAS_FLOWPILOT_CLICK_FORCE_TIMEOUT_MS ?? "2000") || 2000);
     const allowDomFallback = opts?.allowDomFallback !== false;
+    const isSubmitAction = opts?.isSubmitAction === true;
     await loc.waitFor({ state: "visible", timeout: readyTimeoutMs }).catch(() => undefined);
     try {
         await loc.click({ timeout: primaryTimeoutMs });
         globalThis.__atlasFlowPilotClickStats?.primaryOk?.();
         return;
-    } catch { /* tenta clique forçado confiável */ }
+    } catch (primaryErr) {
+        if (isSubmitAction) {
+            const msg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
+            // Invariante 3: em submissão, só re-tenta { force: true } quando o erro é comprovadamente
+            // pré-clique (hit-test/sobreposição) E o compositor confirma que nada foi enviado.
+            const isProvablyPreClick = /intercepts pointer events|not receiving pointer events|outside of the viewport|element is not stable/i.test(msg);
+            const canSafeRetry =
+                isProvablyPreClick &&
+                (typeof opts?.canSafeRetrySubmit === "function" ? await opts.canSafeRetrySubmit().catch(() => false) : false);
+            if (!canSafeRetry) {
+                globalThis.__atlasFlowPilotClickStats?.failure?.();
+                throw primaryErr;
+            }
+        }
+    }
     try {
         await loc.click({ force: true, timeout: forceTimeoutMs });
         globalThis.__atlasFlowPilotClickStats?.forceFallback?.();
         return;
     } catch (forceErr) {
-        if (!allowDomFallback) {
+        if (!allowDomFallback || isSubmitAction) {
             globalThis.__atlasFlowPilotClickStats?.failure?.();
             throw forceErr;
         }

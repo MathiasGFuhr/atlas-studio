@@ -249,6 +249,40 @@ export async function prepareAuditedReferenceTransport(input: {
   const effectiveThreshold = Math.min(thresholdBytes, providerMaxBytes)
 
   if (originalBuf.length <= effectiveThreshold) {
+    // Invariante 5: arquivos já versionados (_v1, _v2) ou com sufixo de hash (-42e8a51b) mantêm o nome exato
+    // (preservando 100% de reutilização remota no Google Flow). Arquivos sem versão/hash no basename recebem
+    // alias lossless com hash de conteúdo em _upload_cache/ para distinguir versões distintas de mesmo nome.
+    const parsedOrig = path.parse(resolvedCanonical)
+    const hasVersionOrHashSuffix = /(?:_v\d+|[-_](?:h)?[0-9a-f]{8,16})$/i.test(parsedOrig.name)
+    let dispatchedPath = resolvedCanonical
+    let dispatchedName = path.basename(resolvedCanonical)
+    if (!hasVersionOrHashSuffix) {
+      const baseClean = parsedOrig.name.replace(/[^a-zA-Z0-9_-]/g, '_') || 'ref'
+      const extClean = parsedOrig.ext || (origDims.format === 'jpeg' ? '.jpg' : origDims.format === 'webp' ? '.webp' : '.png')
+      const versionedFileName = `${baseClean}_h${originalSha256.slice(0, 12)}${extClean}`
+      const relVersioned = path.join('04_Referencias', 'generated', '_upload_cache', versionedFileName)
+      const absVersioned = resolveSafeProjectPath(input.projectRootDir, relVersioned)
+      await fs.promises.mkdir(path.dirname(absVersioned), { recursive: true })
+      let reuseStaged = false
+      try {
+        const st = await fs.promises.stat(absVersioned)
+        if (st.isFile() && st.size === originalBuf.length) {
+          reuseStaged = true
+        }
+      } catch {
+        reuseStaged = false
+      }
+      if (!reuseStaged) {
+        try {
+          await fs.promises.rm(absVersioned, { force: true })
+          await fs.promises.link(resolvedCanonical, absVersioned)
+        } catch {
+          await fs.promises.writeFile(absVersioned, originalBuf)
+        }
+      }
+      dispatchedPath = absVersioned
+      dispatchedName = versionedFileName
+    }
     return {
       sourceRefId: input.sourceRefId,
       algorithmVersion: REFERENCE_TRANSPORT_ALGORITHM_VERSION,
@@ -270,11 +304,11 @@ export async function prepareAuditedReferenceTransport(input: {
         estimatedJpegQualityPercent: null,
       },
       dispatchedToProvider: {
-        filePath: resolvedCanonical,
-        fileName: path.basename(resolvedCanonical),
+        filePath: dispatchedPath,
+        fileName: dispatchedName,
         sha256: originalSha256,
         bytes: originalBuf.length,
-        mimeType: mimeFromFormatOrExt(origDims.format, resolvedCanonical),
+        mimeType: mimeFromFormatOrExt(origDims.format, dispatchedPath),
         usedDerivative: false,
       },
     }
