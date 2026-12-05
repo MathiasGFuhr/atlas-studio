@@ -22,7 +22,7 @@ import {
   verifyWorkflowCompilationPreservesFixedParameters,
   type LipsyncWorkflowSelection,
 } from '../../../shared/aiStudio/lipsyncWorkflowProfiles'
-import { assertSupportedLtxPreset } from '../../../shared/aiStudio/ltxVersionCatalog'
+import { resolveProductionLtxPreset } from '../../../shared/aiStudio/ltxVersionCatalog'
 import {
   assertBoundLtxFiles,
   getRunMasterTrack,
@@ -654,6 +654,14 @@ export class ComfyLipsyncExecutionService {
    * só Pods com prazo de vida vencido e sem lote ativo neste processo. Sem chave RunPod, não faz nada.
    */
   async recoverOrphanTemporaryPods(reason: 'boot' | 'expired') {
+    if (
+      process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === '1' ||
+      process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === 'true' ||
+      process.env.ATLAS_ISOLATED_TEST_INSTANCE === '1' ||
+      process.env.ATLAS_ISOLATED_TEST_INSTANCE === 'true'
+    ) {
+      return []
+    }
     if (this.tempPodRegistry.listOpen().length === 0) return []
     const apiKey = this.resolveApiKey()
     if (!apiKey) return []
@@ -662,11 +670,19 @@ export class ComfyLipsyncExecutionService {
     return this.tempPodRegistry.recoverOrphans({
       client: rp,
       reason,
-      isPodInUse: (podId) =>
-        this.podOwnerRunByPodId.has(podId) ||
-        this.activeManagedSessions.has(podId) ||
-        this.bindingStore.listBusyPodIds().includes(podId) ||
-        watchdog.listLeases().some((l) => l.podId === podId && !l.stopVerified),
+      isPodInUse: (podId) => {
+        if (
+          this.podOwnerRunByPodId.has(podId) ||
+          this.activeManagedSessions.has(podId) ||
+          watchdog.listLeases().some((l) => l.podId === podId && !l.stopVerified)
+        ) {
+          return true
+        }
+        // No `boot`, `bindingStore` contém justamente o estado residual de um crash anterior:
+        // não pode proteger o próprio Pod órfão contra encerramento!
+        if (reason === 'boot') return false
+        return this.bindingStore.listBusyPodIds().includes(podId)
+      },
     })
   }
 
@@ -1011,6 +1027,15 @@ export class ComfyLipsyncExecutionService {
     if (!chosenDc?.id) {
       throw new Error(
         'Nenhum datacenter RunPod com suporte a Network Volume + RTX PRO 4500 Blackwell / RTX 6000 Ada disponível no momento.',
+      )
+    }
+
+    if (
+      process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === '1' ||
+      process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === 'true'
+    ) {
+      throw new Error(
+        'RUNPOD_PAID_PROVISIONING_FORBIDDEN: ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS=1 bloqueou a criação de Network Volume pago na RunPod.',
       )
     }
 
@@ -1607,7 +1632,7 @@ export class ComfyLipsyncExecutionService {
           path.resolve(currentFrame.localPath) !== path.resolve(input.imagePath) ||
           !evaluateSceneFrameLtx25Eligibility(currentFrame).allowed ||
           !track || track.id !== binding.trackId || ltxFileSha256(track.originalPath) !== binding.masterSha256 ||
-          assertSupportedLtxPreset(run.lipsyncWorkflowPreset) !== assertSupportedLtxPreset(input.workflowSelection?.preset)) {
+          resolveProductionLtxPreset(run.lipsyncWorkflowPreset) !== resolveProductionLtxPreset(input.workflowSelection?.preset)) {
         throw new Error('LTX_INPUT_CHANGED: a versão do run, frame, janela, preset ou master mudou. Prepare a cena novamente.')
       }
       assertBoundLtxFiles(binding, input.imagePath, input.audioPath)
@@ -2369,6 +2394,14 @@ export class ComfyLipsyncExecutionService {
           let startedThisCandidate = false
 
           if (candNeedsStart) {
+            if (
+              process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === '1' ||
+              process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === 'true'
+            ) {
+              throw new Error(
+                'RUNPOD_PAID_PROVISIONING_FORBIDDEN: ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS=1 bloqueou a inicialização de Pod pago na RunPod.',
+              )
+            }
             await jobManager.recordCheckpoint({
               jobId: asyncJob.jobId,
               status: 'running',
@@ -3145,9 +3178,13 @@ export class ComfyLipsyncExecutionService {
                 }
               }
 
+              // Network Volume SEMPRE usa Secure Cloud na criação: revalidar o preço REAL da nuvem efetiva!
+              const effectiveCloudForHire: 'SECURE' | 'COMMUNITY' = cand.networkVolumeId
+                ? 'SECURE'
+                : cand.cloud
               const preHirePrice = revalidateGpuPriceBeforeProvisioning({
                 gpuId: cand.gpuId,
-                cloud: cand.cloud,
+                cloud: effectiveCloudForHire,
                 liveCatalog: freshCatalog,
                 maxUsdPerHour: effectiveMaxUsdPerHour,
               })
@@ -4057,6 +4094,14 @@ export class ComfyLipsyncExecutionService {
           recovering: false,
           error: null,
         })
+        if (
+          process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === '1' ||
+          process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === 'true'
+        ) {
+          throw new Error(
+            'RUNPOD_PAID_EXECUTION_FORBIDDEN: ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS=1 bloqueou o envio de prompt ao ComfyUI/RunPod.',
+          )
+        }
         if (binding) assertBoundLtxFiles(binding, input.imagePath, input.audioPath)
         promptId = await client.queuePrompt(finalCompiled, `atlas-ai-studio-${input.runId}`)
         dispatchedPromptId = promptId
@@ -4103,11 +4148,18 @@ export class ComfyLipsyncExecutionService {
           })
         })
 
-        const pollDeadline = Number.POSITIVE_INFINITY
+        const pollDeadline = Date.now() + 90 * 60_000
         let pollTick = 0
         let consecutivePollErrors = 0
+        let consecutiveMissingFromQueue = 0
         peakVramUsedGb = vramBeforeRender.usedGb
         while (Date.now() < pollDeadline) {
+          if (input.abortSignal?.aborted) {
+            throw new Error(`RUNPOD_WAIT_ABORTED: renderização de ${input.sceneId} cancelada pelo usuário.`)
+          }
+          if (isRunPausedOrFinalized()) {
+            throw new Error(`RUNPOD_RUN_PAUSED_OR_FINALIZED: produção pausada ou finalizada durante renderização de ${input.sceneId}.`)
+          }
           pollTick += 1
           let entry = null as Awaited<ReturnType<ComfyClient['history']>>
           try {
@@ -4135,6 +4187,35 @@ export class ComfyLipsyncExecutionService {
             }
             outputFile = pickComfyVideoOutput(entry.outputs, profile.mapping.saveNode)
             if (outputFile) break
+          } else if (pollTick >= 6 && pollTick % 10 === 0 && typeof client.queue === 'function') {
+            try {
+              const qState = await client.queue()
+              const inRunning = Array.isArray(qState?.running) && qState.running.includes(promptId)
+              const inPending = Array.isArray(qState?.pending) && qState.pending.includes(promptId)
+              if (!inRunning && !inPending) {
+                // Re-verifica history antes de contar como perdido (pode ter concluído entre chamadas)
+                const postEntry = await client.history(promptId).catch(() => null)
+                if (postEntry) {
+                  if (postEntry.status?.status_str === 'error') {
+                    throw new Error(comfyExecutionError(postEntry))
+                  }
+                  outputFile = pickComfyVideoOutput(postEntry.outputs, profile.mapping.saveNode)
+                  if (outputFile) break
+                }
+                consecutiveMissingFromQueue += 1
+                if (consecutiveMissingFromQueue >= 3) {
+                  throw new Error(
+                    `COMFY_PROMPT_LOST_FROM_QUEUE: prompt ${promptId} desapareceu da fila do ComfyUI sem gerar saída no histórico (possível reinício do servidor ComfyUI).`,
+                  )
+                }
+              } else {
+                consecutiveMissingFromQueue = 0
+              }
+            } catch (qErr) {
+              if (qErr instanceof Error && qErr.message.includes('COMFY_PROMPT_LOST_FROM_QUEUE')) {
+                throw qErr
+              }
+            }
           }
           if (pollTick % 5 === 0) {
             if (typeof client.systemStatsRaw === 'function') {

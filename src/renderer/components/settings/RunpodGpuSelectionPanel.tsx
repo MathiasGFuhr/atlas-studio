@@ -294,7 +294,7 @@ export function RunpodGpuSelectionPanel({
             </span>
             <span className="text-[11px] text-muted tabular-nums">
               {hasMulti
-                ? `Agregado US$ ${summary.aggregateHourlyCostUsd.toFixed(2)}/h${summary.aggregateAccruedCostUsd > 0 ? ` · Acumulado ${formatAccruedUsd(summary.aggregateAccruedCostUsd)}` : ''} · ${summary.totalRenderingScenes} renderizando · ${summary.totalQueuedScenes} na fila · teto US$ ${effectiveMaxUsd.toFixed(2)}/h/Pod`
+                ? `Agregado ${summary.hasUnknownHourlyPrice && summary.aggregateHourlyCostUsd <= 0 ? 'tarifa pendente' : `US$ ${summary.aggregateHourlyCostUsd.toFixed(2)}/h`}${summary.aggregateAccruedCostUsd > 0 ? ` · Acumulado ${formatAccruedUsd(summary.aggregateAccruedCostUsd)}` : ''} · ${summary.totalRenderingScenes} renderizando · ${summary.totalQueuedScenes} na fila · teto US$ ${effectiveMaxUsd.toFixed(2)}/h/Pod`
                 : gpu
                   ? `${gpu.displayName}${gpu.vramGb ? ` (${gpu.vramGb} GB)` : ''} · ${liveState?.dataCenterId ?? 'auto'} · ${liveState?.realHourlyPriceUsd != null ? `US$ ${liveState.realHourlyPriceUsd.toFixed(2)}/h` : 'preço n/d'}`
                   : `Teto ≤ US$ ${effectiveMaxUsd.toFixed(2)}/h por Pod · Storage ${effectiveStorageName}`}
@@ -384,7 +384,10 @@ export function RunpodGpuSelectionPanel({
               </span>
               {summary.activeGpuCount > 0 ? (
                 <span className="rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300 tabular-nums">
-                  {summary.activeGpuCount} ativa{summary.activeGpuCount === 1 ? '' : 's'} · US$ {summary.aggregateHourlyCostUsd.toFixed(2)}/h
+                  {summary.activeGpuCount} ativa{summary.activeGpuCount === 1 ? '' : 's'} ·{' '}
+                  {summary.hasUnknownHourlyPrice && summary.aggregateHourlyCostUsd <= 0
+                    ? 'tarifa pendente'
+                    : `US$ ${summary.aggregateHourlyCostUsd.toFixed(2)}/h`}
                 </span>
               ) : null}
             </div>
@@ -491,7 +494,9 @@ function ActiveRunpodEnvironmentsList({
         <span className="tabular-nums text-[11px] text-muted">
           Custo horário agregado:{' '}
           <strong className="font-semibold text-text">
-            US$ {summary.aggregateHourlyCostUsd.toFixed(2)}/h
+            {summary.hasUnknownHourlyPrice && summary.aggregateHourlyCostUsd <= 0
+              ? 'Tarifa pendente'
+              : `US$ ${summary.aggregateHourlyCostUsd.toFixed(2)}/h`}
           </strong>
           {summary.aggregateAccruedCostUsd > 0 ? (
             <>

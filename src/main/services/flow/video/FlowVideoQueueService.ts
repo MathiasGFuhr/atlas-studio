@@ -178,6 +178,11 @@ function nextExtension(mimeType: string, fallbackExt: string): string {
   return fallbackExt
 }
 
+function isUncertainPostSubmitError(message: string): boolean {
+  const m = message.toLowerCase()
+  return /etimedout|timeout|timed out|socket hang up|econnreset|aborted/.test(m)
+}
+
 function isTransientFlowQueueError(message: string): boolean {
   const m = message.toLowerCase()
   if (
@@ -1682,7 +1687,9 @@ export class FlowVideoQueueService {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       const attempts = (this.submitRetries.get(scene.id) ?? 0) + 1
-      if (isTransientFlowQueueError(message) && attempts <= 5) {
+      // Fail-closed em erro incerto pós-envio (timeout/socket hang up/ECONNRESET):
+      // NÃO re-submeter com nova idempotencyKey sem reconciliar, evitando duplicidade de job/projeto remoto.
+      if (!isUncertainPostSubmitError(message) && isTransientFlowQueueError(message) && attempts <= 5) {
         this.submitRetries.set(scene.id, attempts)
         const backoffMs = provider.isMock
           ? 25
@@ -1857,7 +1864,9 @@ export class FlowVideoQueueService {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       const attempts = (this.submitRetries.get(scene.id) ?? 0) + 1
-      if (isTransientFlowQueueError(message) && attempts <= 5) {
+      // Fail-closed em erro incerto pós-envio (timeout/socket hang up/ECONNRESET):
+      // NÃO re-submeter com nova idempotencyKey sem reconciliar, evitando duplicidade de job/projeto remoto.
+      if (!isUncertainPostSubmitError(message) && isTransientFlowQueueError(message) && attempts <= 5) {
         this.submitRetries.set(scene.id, attempts)
         const backoffMs = provider.isMock
           ? 25

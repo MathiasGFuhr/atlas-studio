@@ -1258,8 +1258,9 @@ describe('Seleção Inteligente e Provisionamento Automático de GPUs RunPod (10
     expect(third.status).toBe('reserved')
   })
 
-  it('Aceita GPUs COMMUNITY ≤ US$ 1,11/h, volume de storage não-legado do usuário, fallback global de disponibilidade e Pod RUNNING do usuário quando catálogo estiver vazio', () => {
-    // 1) COMMUNITY ≤ $1.11/h aceito quando SECURE indisponível ou > $1.11/h + storage genérico + DC sem gpuAvailability detalhado
+  it('Aceita GPUs COMMUNITY ≤ US$ 1,11/h em Prioridade 3 (sem Network Volume), não apropria volume genérico nem Pod manual RUNNING do usuário', () => {
+    // 1) COMMUNITY ≤ $1.11/h NÃO é promovido com Network Volume (que exige SECURE > $1.11/h) nem apropria volume genérico da conta;
+    //    seleciona COMMUNITY em Prioridade 3 (storage temporário) respeitando rigorosamente o teto US$ 1,11/h.
     const communityPlan = planIntelligentRunpodGpuSelection({
       workflowPreset: 'ltx-2.3-hq-a',
       maxUsdPerHour: 1.11,
@@ -1285,9 +1286,10 @@ describe('Seleção Inteligente e Provisionamento Automático de GPUs RunPod (10
     expect(communityPlan.selected).not.toBeNull()
     expect(communityPlan.selected?.cloud).toBe('COMMUNITY')
     expect(communityPlan.selected?.confirmedHourlyPriceUsd).toBe(1.11)
-    expect(communityPlan.selected?.networkVolumeId).toBe('vol-user-comfy')
+    expect(communityPlan.selected?.networkVolumeId).toBeNull()
+    expect(communityPlan.selected?.mode).toBe('provision_other_datacenter')
 
-    // 2) Fallback para Pod RUNNING do usuário (ex.: RTX 6000 Ada $1.11/h) quando não há GPUs criáveis no catálogo
+    // 2) Pod manual RUNNING não gerenciado pelo Atlas NUNCA é apropriado mesmo com catálogo vazio
     const runningFallbackPlan = planIntelligentRunpodGpuSelection({
       workflowPreset: 'ltx-2.3-hq-a',
       maxUsdPerHour: 1.11,
@@ -1314,8 +1316,11 @@ describe('Seleção Inteligente e Provisionamento Automático de GPUs RunPod (10
       dataCenters: [],
       gpuCatalog: [],
     })
-    expect(runningFallbackPlan.selected).not.toBeNull()
-    expect(runningFallbackPlan.selected?.mode).toBe('reuse_active_pod')
-    expect(runningFallbackPlan.selected?.podId).toBe('0cu113ur3dk6ty')
+    expect(runningFallbackPlan.selected).toBeNull()
+    expect(
+      runningFallbackPlan.discarded.some(
+        (d) => d.podId === '0cu113ur3dk6ty' && d.reasonCode === 'NOT_ATLAS_MANAGED',
+      ),
+    ).toBe(true)
   })
 })

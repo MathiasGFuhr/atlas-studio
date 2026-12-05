@@ -9,10 +9,10 @@ import { DEFAULT_COMFY_HTTP_AUTH, normalizeComfyBaseUrl } from '../../../shared/
 import { uniqueExistingVideoPath } from './outputDir'
 
 const SHORT_TIMEOUT_MS = 30_000
-const MANAGER_ENQUEUE_TIMEOUT_MS = 0
-const MANAGER_START_TIMEOUT_MS = 0
-const UPLOAD_TIMEOUT_MS = 0
-const DOWNLOAD_TIMEOUT_MS = 0
+const MANAGER_ENQUEUE_TIMEOUT_MS = 60_000
+const MANAGER_START_TIMEOUT_MS = 60_000
+const UPLOAD_TIMEOUT_MS = 180_000
+const DOWNLOAD_TIMEOUT_MS = 300_000
 
 /** Falha de rede (pod desligado, URL errada): não conta como erro da cena. */
 export class ComfyUnreachableError extends Error {}
@@ -450,7 +450,21 @@ export class ComfyClient implements ComfyApi {
         fs.createWriteStream(partial),
       )
       const finalDest = fs.existsSync(dest) ? uniqueExistingVideoPath(dest) : dest
-      fs.renameSync(partial, finalDest)
+      let renamed = false
+      let lastRenameErr: unknown = null
+      for (let attempt = 0; attempt < 6; attempt += 1) {
+        try {
+          fs.renameSync(partial, finalDest)
+          renamed = true
+          break
+        } catch (err) {
+          lastRenameErr = err
+          const code = (err as NodeJS.ErrnoException)?.code
+          if (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES') throw err
+          await new Promise((r) => setTimeout(r, 80 * (attempt + 1)))
+        }
+      }
+      if (!renamed) throw lastRenameErr
       return finalDest
     } catch (error) {
       fs.rmSync(partial, { force: true })

@@ -1475,34 +1475,15 @@ export function planIntelligentRunpodGpuSelection(
       null
     : null
 
-  // Fallback de storage do usuário: se nenhum volume tem o nome literal `AtlasStudio-LTX23`,
-  // aproveita um volume real não-legado (>= 60 GB com DC) — priorizando volumes montados em Pods
-  // ComfyUI existentes — para consultar e usar imediatamente as GPUs disponíveis nesse storage.
-  const mountedVolumeIds = new Set(
-    input.pods.flatMap((p) => (p.hasComfyPort ? (p.networkMounts ?? []).map((m) => m.volumeId) : [])),
-  )
-  const fallbackUserStorage: RunpodStorageCandidate | null =
-    useNetworkVolume && !compatibleStorage
-      ? [...allVolumes]
-          .filter((v) => !v.isLegacyLtx25 && Boolean(v.dataCenterId?.trim()) && (v.sizeGb == null || v.sizeGb >= 60))
-          .sort((a, b) => {
-            const aMounted = mountedVolumeIds.has(a.volumeId) ? 1 : 0
-            const bMounted = mountedVolumeIds.has(b.volumeId) ? 1 : 0
-            if (bMounted !== aMounted) return bMounted - aMounted
-            return (b.sizeGb ?? 0) - (a.sizeGb ?? 0)
-          })[0] ?? null
-      : null
-  const effectiveStorage = compatibleStorage ?? fallbackUserStorage
+  // Jamais apropriar volumes arbitrários/pessoais da conta do usuário sem compatibilidade Atlas LTX-2.3.
+  const fallbackUserStorage: RunpodStorageCandidate | null = null
+  const effectiveStorage = compatibleStorage
 
   if (!useNetworkVolume) {
     priorityNotes.push('Network Volume desativado nas configurações — provisionamento usará disco temporário.')
   } else if (compatibleStorage) {
     priorityNotes.push(
       `Storage compatível identificado: ${compatibleStorage.volumeName} (${compatibleStorage.sizeGb ?? '?'} GB em ${compatibleStorage.dataCenterId}).`,
-    )
-  } else if (fallbackUserStorage) {
-    priorityNotes.push(
-      `Storage da conta identificado para reutilização: ${fallbackUserStorage.volumeName} (${fallbackUserStorage.sizeGb ?? '?'} GB em ${fallbackUserStorage.dataCenterId}).`,
     )
   } else if (allVolumes.some((v) => v.isLegacyLtx25)) {
     priorityNotes.push(
@@ -2063,13 +2044,15 @@ export function planIntelligentRunpodGpuSelection(
       availabilityRank(b.availability) - availabilityRank(a.availability) ||
       a.confirmedHourlyPriceUsd - b.confirmedHourlyPriceUsd
 
+    // Network Volumes do RunPod exigem Secure Cloud obrigatoriamente: JAMAIS promover candidatos
+    // COMMUNITY para Prioridade 2 com Network Volume, pois o provisionamento usa SECURE e poderia
+    // ultrapassar silenciosamente o teto absoluto de US$ 1,11/h.
     if (tier2SecureCandidates.length > 0) {
       tier2SecureCandidates.sort(sortTier2)
       tier2Candidates.push(...tier2SecureCandidates)
+    }
+    if (tier2DeferredSecureRejections.length > 0) {
       discarded.push(...tier2DeferredSecureRejections)
-    } else if (tier2CommunityCandidates.length > 0) {
-      tier2CommunityCandidates.sort(sortTier2)
-      tier2Candidates.push(...tier2CommunityCandidates)
     }
 
     if (tier2Candidates.length === 0) {
@@ -2275,34 +2258,20 @@ export function planIntelligentRunpodGpuSelection(
     }
   }
 
-  // Se não há Pod Atlas ativo nem GPU provisionável (Prioridades 1/2/3 vazias),
-  // aproveita o Pod ComfyUI já RUNNING na conta do usuário (<= $1.11/h) sem encerrá-lo ao final!
-  // Caso haja Pod Atlas ou GPU provisionável disponível, preserva o Pod manual do usuário intacto.
-  if (
-    tier1Candidates.length === 0 &&
-    tier2Candidates.length === 0 &&
-    tier3Candidates.length === 0 &&
-    busyPodIdSet.size === 0 &&
-    input.gpuCatalog.length === 0
-  ) {
-    for (const pod of userRunningFallbackPods) {
-      evaluatePodForTier1(pod, 'user_running_fallback')
-    }
-    tier1Candidates.sort((a, b) => b.score - a.score || a.confirmedHourlyPriceUsd - b.confirmedHourlyPriceUsd)
-  } else {
-    for (const pod of userRunningFallbackPods) {
-      discarded.push({
-        targetType: 'pod',
-        gpuId: pod.gpuType ?? 'desconhecida',
-        displayName: pod.name,
-        dataCenterId: pod.dataCenterId,
-        podId: pod.id,
-        vramGb: pod.gpuMemoryGb,
-        priceUsd: pod.costPerHr,
-        reasonCode: 'NOT_ATLAS_MANAGED',
-        reason: 'Pod manual não gerenciado pelo Atlas preservado intacto (fora do escopo de reutilização automática).',
-      })
-    }
+  // Proteção absoluta: NUNCA apropriar Pods manuais não gerenciados pelo Atlas (nem quando o catálogo
+  // de GPUs estiver temporariamente vazio ou indisponível).
+  for (const pod of userRunningFallbackPods) {
+    discarded.push({
+      targetType: 'pod',
+      gpuId: pod.gpuType ?? 'desconhecida',
+      displayName: pod.name,
+      dataCenterId: pod.dataCenterId,
+      podId: pod.id,
+      vramGb: pod.gpuMemoryGb,
+      priceUsd: pod.costPerHr,
+      reasonCode: 'NOT_ATLAS_MANAGED',
+      reason: 'Pod manual não gerenciado pelo Atlas preservado intacto (fora do escopo de reutilização automática).',
+    })
   }
 
   const allCandidates = [...tier1Candidates, ...tier2Candidates, ...tier3Candidates]
@@ -2548,6 +2517,7 @@ export interface RunpodMultiGpuPanelSummary {
   activeGpuCount: number
   aggregateHourlyCostUsd: number
   aggregateAccruedCostUsd: number
+  hasUnknownHourlyPrice: boolean
   focusedEnv: RunpodActiveGpuEnvironment | null
   totalRenderingScenes: number
   totalQueuedScenes: number
@@ -2576,6 +2546,7 @@ export function deriveRunpodMultiGpuPanelSummary(
   let activeGpuCount = liveState?.activeGpuCount ?? 0
   let aggregateHourlyCostUsd = liveState?.aggregateHourlyCostUsd ?? 0
   let aggregateAccruedCostUsd = liveState?.aggregateAccruedCostUsd ?? 0
+  let hasUnknownHourlyPrice = false
   if (activeEnvironments.length > 0) {
     let counted = 0
     let sumUsd = 0
@@ -2589,6 +2560,8 @@ export function deriveRunpodMultiGpuPanelSummary(
           billedPodKeys.add(podKey)
           if (typeof env.hourlyPriceUsd === 'number' && Number.isFinite(env.hourlyPriceUsd) && env.hourlyPriceUsd > 0) {
             sumUsd += env.hourlyPriceUsd
+          } else {
+            hasUnknownHourlyPrice = true
           }
           if (typeof env.accruedCostUsd === 'number' && Number.isFinite(env.accruedCostUsd) && env.accruedCostUsd > 0) {
             sumAccrued += env.accruedCostUsd
@@ -2599,6 +2572,8 @@ export function deriveRunpodMultiGpuPanelSummary(
     activeGpuCount = counted
     aggregateHourlyCostUsd = Number(sumUsd.toFixed(4))
     aggregateAccruedCostUsd = Number(sumAccrued.toFixed(4))
+  } else if (activeGpuCount > 0 && aggregateHourlyCostUsd <= 0) {
+    hasUnknownHourlyPrice = true
   }
 
   let totalRenderingScenes = 0
@@ -2644,6 +2619,7 @@ export function deriveRunpodMultiGpuPanelSummary(
     activeGpuCount,
     aggregateHourlyCostUsd,
     aggregateAccruedCostUsd,
+    hasUnknownHourlyPrice,
     focusedEnv,
     totalRenderingScenes,
     totalQueuedScenes,

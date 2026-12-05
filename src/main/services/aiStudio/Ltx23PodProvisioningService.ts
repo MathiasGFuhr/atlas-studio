@@ -879,7 +879,11 @@ async function runInspectAndProvisionLtxPod(
 
   const isAssetIntegrityIntactOnDisk = (asset: LtxVerifiedModelAsset): boolean => {
     const disk = fileSizesOnDisk.get(asset.filename)
-    if (!disk) return true // sem execInPod -> confia na listagem HTTP do ComfyUI
+    if (!disk) {
+      // Sem execInPod, confia na listagem HTTP do ComfyUI; com execInPod e probe já realizado,
+      // ausência no mapa indica arquivo não encontrado/não verificado em disco (fail-closed).
+      return !input.execInPod || fileSizesOnDisk.size === 0
+    }
     if (disk.finalBytes !== asset.expectedSizeBytes) return false
     if (disk.headerValid === false) return false
     if (asset.expectedSha256 && disk.sha256Valid === false) return false
@@ -1053,12 +1057,22 @@ async function runInspectAndProvisionLtxPod(
             message: `Espaço em disco verificado em /workspace: ${formatGib(effectiveFreeBytes)} livres para ${formatGib(diskSpace.requiredMissingBytes)} ausentes.`,
           }
   } else if (execFreeBytes != null && input.bootstrapManagedByContainer) {
-    diskSpace = {
-      ...diskSpace,
-      status: 'sufficient',
-      freeBytes: execFreeBytes,
-      message: `Bootstrap ativo em /workspace (${formatGib(execFreeBytes)} livres no momento).`,
-    }
+    const effectiveFreeBytes = execFreeBytes + reclaimableCorruptedBytes
+    const needed = diskSpace.requiredMissingBytes + DISK_SAFETY_MARGIN_BYTES
+    diskSpace =
+      diskSpace.requiredMissingBytes > 0 && effectiveFreeBytes < needed
+        ? {
+            ...diskSpace,
+            status: 'insufficient',
+            freeBytes: effectiveFreeBytes,
+            message: `Espaço em disco insuficiente em /workspace mesmo com bootstrap ativo: livre ${formatGib(effectiveFreeBytes)}, necessário ${formatGib(needed)}.`,
+          }
+        : {
+            ...diskSpace,
+            status: 'sufficient',
+            freeBytes: effectiveFreeBytes,
+            message: `Bootstrap ativo em /workspace (${formatGib(effectiveFreeBytes)} livres no momento).`,
+          }
   }
   if (diskSpace.status === 'insufficient') {
     return {
@@ -1399,10 +1413,13 @@ async function runInspectAndProvisionLtxPod(
         missingNames: effectiveMissing.map((m) => m.filename),
       })
       if (effectiveMissing.length === 0 && !managerStillDownloading) {
-        if (bootstrapActive) {
+        if (bootstrapActive || input.execInPod) {
           await probeContainerRuntime(true, true)
-          await verifyModelsSha256ViaExec(manifest, true)
-          const postIntegrityBroken = manifest.filter((a) => !isAssetIntegrityIntactOnDisk(a))
+          // Valida SHA-256 apenas dos modelos recém-baixados/substituídos (evita reler 40+ GB já reutilizados e verificados)
+          const assetsToVerifyAfterDownload =
+            missingVerifiedAssets.length > 0 ? missingVerifiedAssets : manifest
+          await verifyModelsSha256ViaExec(assetsToVerifyAfterDownload, true)
+          const postIntegrityBroken = assetsToVerifyAfterDownload.filter((a) => !isAssetIntegrityIntactOnDisk(a))
           if (postIntegrityBroken.length > 0) {
             return {
               ok: false,

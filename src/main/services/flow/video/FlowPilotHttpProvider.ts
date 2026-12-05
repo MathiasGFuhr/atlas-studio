@@ -993,16 +993,22 @@ export class FlowPilotHttpProvider implements FlowProvider {
         outDir,
         ...(upscale ? { upscale } : {}),
       },
-      timeoutMs: 0,
+      timeoutMs: 120_000,
     })
 
     // FlowPilot v0.1.x enfileira um job assíncrono de download (HTTP 201 `{ id, status: "queued" }`)
     if (!res?.path && res?.id) {
       const dlJobId = res.id.trim()
-      for (;;) {
+      const dlDeadline = Date.now() + 180_000
+      while (Date.now() < dlDeadline) {
         const jobState = await this.getJob(dlJobId)
-        if (jobState.status === 'completed' && jobState.assets && jobState.assets.length > 0) {
-          return await this.downloadAsset(jobState.assets[0]!, destPath)
+        if (jobState.status === 'completed') {
+          if (jobState.assets && jobState.assets.length > 0) {
+            return await this.downloadAsset(jobState.assets[0]!, destPath)
+          }
+          throw new Error(
+            `Download assíncrono da mídia "${mediaId}" concluiu no FlowPilot sem arquivos anexados.`,
+          )
         }
         if (jobState.status === 'failed' || jobState.status === 'cancelled') {
           throw new Error(
@@ -1012,6 +1018,9 @@ export class FlowPilotHttpProvider implements FlowProvider {
         }
         await new Promise((r) => setTimeout(r, 350))
       }
+      throw new Error(
+        `Tempo limite (180s) aguardando download assíncrono da mídia "${mediaId}" no FlowPilot (${dlJobId}).`,
+      )
     }
 
     const downloadedPath = res?.path?.trim()
@@ -1028,7 +1037,14 @@ export class FlowPilotHttpProvider implements FlowProvider {
       throw new Error(validation.reason || 'Arquivo baixado do FlowPilot inválido.')
     }
     if (path.resolve(downloadedPath).toLowerCase() !== path.resolve(destPath).toLowerCase()) {
-      fs.copyFileSync(downloadedPath, destPath)
+      const tmpCopy = `${destPath}.${process.pid}.${Date.now()}.part`
+      try {
+        fs.copyFileSync(downloadedPath, tmpCopy)
+        fs.renameSync(tmpCopy, destPath)
+      } catch (err) {
+        fs.rmSync(tmpCopy, { force: true })
+        throw err
+      }
     }
     return {
       filePath: destPath,
@@ -1885,6 +1901,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
         Authorization: `Bearer ${token}`,
         Host: base.host,
       },
+      signal: AbortSignal.timeout(180_000),
     })
     if (!res.ok) {
       const text = await res.text().catch(() => '')
@@ -1893,38 +1910,57 @@ export class FlowPilotHttpProvider implements FlowProvider {
     const expectedKind = assetRef.mimeType.startsWith('image/') ? 'image' : 'video'
     const contentType = res.headers.get('content-type')
     fs.mkdirSync(path.dirname(destPath), { recursive: true })
-    const tmpDest = `${destPath}.part`
+    const tmpDest = `${destPath}.${process.pid}.${Date.now()}.part`
+
+    const atomicRenameWithRetry = async (src: string, dst: string) => {
+      for (let attempt = 0; attempt < 6; attempt += 1) {
+        try {
+          fs.renameSync(src, dst)
+          return
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException)?.code
+          if (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES') throw err
+          await new Promise((r) => setTimeout(r, 80 * (attempt + 1)))
+        }
+      }
+      fs.renameSync(src, dst)
+    }
 
     let fileSize = 0
     let mimeType = assetRef.mimeType
-    if (res.body && typeof (res.body as { getReader?: unknown }).getReader === 'function') {
-      const nodeStream = Readable.fromWeb(res.body as unknown as import('node:stream/web').ReadableStream)
-      await pipeline(nodeStream, fs.createWriteStream(tmpDest))
-      const fd = fs.openSync(tmpDest, 'r')
-      try {
-        const stat = fs.fstatSync(fd)
-        fileSize = stat.size
-        const head = Buffer.alloc(Math.min(64, fileSize))
-        if (head.length > 0) fs.readSync(fd, head, 0, head.length, 0)
-        const validation = validateDownloadedMediaBuffer(head, contentType, expectedKind)
+    try {
+      if (res.body && typeof (res.body as { getReader?: unknown }).getReader === 'function') {
+        const nodeStream = Readable.fromWeb(res.body as unknown as import('node:stream/web').ReadableStream)
+        await pipeline(nodeStream, fs.createWriteStream(tmpDest))
+        const fd = fs.openSync(tmpDest, 'r')
+        try {
+          const stat = fs.fstatSync(fd)
+          fileSize = stat.size
+          const head = Buffer.alloc(Math.min(64, fileSize))
+          if (head.length > 0) fs.readSync(fd, head, 0, head.length, 0)
+          const validation = validateDownloadedMediaBuffer(head, contentType, expectedKind)
+          if (!validation.valid) {
+            throw new Error(validation.reason || 'Mídia baixada do FlowPilot inválida ou corrompida.')
+          }
+          mimeType = validation.mimeType
+        } finally {
+          fs.closeSync(fd)
+        }
+        await atomicRenameWithRetry(tmpDest, destPath)
+      } else {
+        const buf = Buffer.from(await res.arrayBuffer())
+        const validation = validateDownloadedMediaBuffer(buf, contentType, expectedKind)
         if (!validation.valid) {
           throw new Error(validation.reason || 'Mídia baixada do FlowPilot inválida ou corrompida.')
         }
+        fileSize = buf.length
         mimeType = validation.mimeType
-      } finally {
-        fs.closeSync(fd)
+        fs.writeFileSync(tmpDest, buf)
+        await atomicRenameWithRetry(tmpDest, destPath)
       }
-      fs.renameSync(tmpDest, destPath)
-    } else {
-      const buf = Buffer.from(await res.arrayBuffer())
-      const validation = validateDownloadedMediaBuffer(buf, contentType, expectedKind)
-      if (!validation.valid) {
-        throw new Error(validation.reason || 'Mídia baixada do FlowPilot inválida ou corrompida.')
-      }
-      fileSize = buf.length
-      mimeType = validation.mimeType
-      fs.writeFileSync(tmpDest, buf)
-      fs.renameSync(tmpDest, destPath)
+    } catch (err) {
+      fs.rmSync(tmpDest, { force: true })
+      throw err
     }
 
     // Limpa o cache de saldo local após o download (o catálogo de modelos/capabilities
