@@ -1142,7 +1142,7 @@ export function deriveMusicGroundedExpansionOpportunities(input: {
 
   // 2. Complementa dinamicamente com oportunidades fundamentadas na estrutura musical e na letra/conceito da obra
   const lyricClauses = String(input.lyricsSummary ?? '')
-    .split(/[\/\n.;!?]+/)
+    .split(/[/\n.;!?]+/)
     .map((s) => s.trim())
     .filter((s) => s.length >= 12)
   const conceptFragments = String(input.conceptSummary ?? input.brief.narrativeStrategy ?? '')

@@ -47,8 +47,11 @@ function cacheSet(key: string, entry: ImageCacheEntry) {
 }
 
 export function readImageDataUrl(filePath: string): string | null {
-  if (!filePath?.trim()) return null
-  const resolved = path.resolve(filePath)
+  const trimmed = typeof filePath === 'string' ? filePath.trim() : ''
+  if (!trimmed) return null
+  // Bloqueia caminhos UNC (prevenção contra vazamento NTLM/SMB)
+  if (trimmed.startsWith('\\\\') || trimmed.startsWith('//')) return null
+  const resolved = path.resolve(trimmed)
   const ext = path.extname(resolved).toLowerCase()
   const mime = MIME_BY_EXT[ext]
   if (!mime) return null

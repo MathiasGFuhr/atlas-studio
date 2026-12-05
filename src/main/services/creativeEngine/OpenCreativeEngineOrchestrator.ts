@@ -475,8 +475,8 @@ export class OpenCreativeEngineOrchestrator {
     const remediationDir = path.join(input.isolatedProjectDir, 'remediation')
     fs.mkdirSync(remediationDir, { recursive: true })
     const fps = input.timeline.fps || 24
-    let workingAssets = [...input.assets]
-    let workingTimeline: EditorTimeline = {
+    const workingAssets = [...input.assets]
+    const workingTimeline: EditorTimeline = {
       ...input.timeline,
       tracks: input.timeline.tracks.map((t) => ({ ...t })),
       clips: input.timeline.clips.map((c) => ({

@@ -418,16 +418,20 @@ async function buildThumbStrip(
 
 async function buildWaveform(sourcePath: string, dir: string): Promise<string> {
   const raw = path.join(dir, 'wave.pcm')
-  await runFfmpegResult(
-    ['-y', '-i', sourcePath, '-vn', '-ac', '1', '-ar', String(WAVEFORM_RATE), '-f', 's16le', '-c:a', 'pcm_s16le', raw],
-    {
-      timeoutMs: 10 * 60_000,
-      timeoutMessage: 'O FFmpeg demorou demais para ler o áudio.',
-      failMessage: 'Falha ao extrair a forma de onda.',
-    },
-  )
-  const buffer = fs.readFileSync(raw)
-  fs.rmSync(raw, { force: true })
+  let buffer: Buffer
+  try {
+    await runFfmpegResult(
+      ['-y', '-i', sourcePath, '-vn', '-ac', '1', '-ar', String(WAVEFORM_RATE), '-f', 's16le', '-c:a', 'pcm_s16le', raw],
+      {
+        timeoutMs: 10 * 60_000,
+        timeoutMessage: 'O FFmpeg demorou demais para ler o áudio.',
+        failMessage: 'Falha ao extrair a forma de onda.',
+      },
+    )
+    buffer = fs.readFileSync(raw)
+  } finally {
+    fs.rmSync(raw, { force: true })
+  }
   const samples = Math.floor(buffer.length / 2)
   const window = Math.max(1, Math.round(WAVEFORM_RATE / PEAKS_PER_SECOND))
   const peaks: number[] = []
@@ -448,7 +452,9 @@ async function buildWaveform(sourcePath: string, dir: string): Promise<string> {
     peaks: peaks.map((value) => Math.round(value * scale * 1000) / 1000),
   }
   const output = path.join(dir, 'waveform.json')
-  fs.writeFileSync(output, JSON.stringify(waveform), 'utf8')
+  const tmpOutput = `${output}.${process.pid}.${Date.now()}.tmp`
+  fs.writeFileSync(tmpOutput, JSON.stringify(waveform), 'utf8')
+  fs.renameSync(tmpOutput, output)
   return output
 }
 

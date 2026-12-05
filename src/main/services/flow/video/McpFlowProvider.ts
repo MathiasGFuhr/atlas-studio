@@ -313,11 +313,14 @@ export class McpFlowProvider implements FlowProvider {
         assetRef,
         destPath,
       })) as Record<string, unknown>
+      const tmpPath = `${destPath}.${process.pid}.${Date.now()}.part`
       if (typeof res.base64 === 'string') {
-        fs.writeFileSync(destPath, Buffer.from(res.base64, 'base64'))
+        fs.writeFileSync(tmpPath, Buffer.from(res.base64, 'base64'))
+        fs.renameSync(tmpPath, destPath)
       } else if (typeof res.filePath === 'string' && fs.existsSync(res.filePath)) {
         if (path.resolve(res.filePath) !== path.resolve(destPath)) {
-          fs.copyFileSync(res.filePath, destPath)
+          fs.copyFileSync(res.filePath, tmpPath)
+          fs.renameSync(tmpPath, destPath)
         }
       } else {
         throw new Error('O servidor MCP não retornou o arquivo baixado.')
@@ -346,7 +349,9 @@ export class McpFlowProvider implements FlowProvider {
       throw new Error(`Falha ao baixar asset do controlador local (HTTP ${resp.status}).`)
     }
     const buf = Buffer.from(await resp.arrayBuffer())
-    fs.writeFileSync(destPath, buf)
+    const tmpPath = `${destPath}.${process.pid}.${Date.now()}.part`
+    fs.writeFileSync(tmpPath, buf)
+    fs.renameSync(tmpPath, destPath)
     return {
       filePath: destPath,
       mimeType: resp.headers.get('content-type') || assetRef.mimeType,
@@ -591,6 +596,23 @@ export class McpFlowProvider implements FlowProvider {
       const cmd = cfg.mcpCommand.trim()
       if (!cmd) {
         reject(new Error('Comando MCP não configurado.'))
+        return
+      }
+      const cmdBase = path.basename(cmd).toLowerCase().replace(/\.exe$/i, '')
+      const BLOCKED_SHELL_COMMANDS = new Set([
+        'cmd',
+        'powershell',
+        'pwsh',
+        'wscript',
+        'cscript',
+        'mshta',
+        'rundll32',
+        'regsvr32',
+        'bash',
+        'sh',
+      ])
+      if (BLOCKED_SHELL_COMMANDS.has(cmdBase) || /[&|<>^%!\r\n]/.test(cmd)) {
+        reject(new Error(`Comando MCP bloqueado pela política de segurança (${cmdBase || cmd}).`))
         return
       }
       const handle = silentProcessManager.spawnManaged({

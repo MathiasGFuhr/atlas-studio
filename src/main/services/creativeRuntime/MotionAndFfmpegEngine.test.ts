@@ -21,11 +21,8 @@ function makeTempDir(prefix: string): string {
 afterEach(() => {
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!
-    try {
-      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 })
-    } catch {
-      /* Windows Chromium/FFmpeg handle release race in temp cleanup */
-    }
+    // Sem catch silencioso: prova deterministicamente que Chromium/FFmpeg liberaram todos os handles
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 })
   }
 })
 

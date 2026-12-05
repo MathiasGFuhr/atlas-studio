@@ -28,7 +28,77 @@ const PRIVATE_SECRET_KEYS = new Set([
   'stock_pixabay_api_key_enc',
   'stock_pexels_api_key_plain',
   'stock_pixabay_api_key_plain',
+  'comfyRunpodApiKey',
+  'comfyRunpodApiKeyEnc',
+  'comfyHttpAuth',
+  'comfyHttpAuthEnc',
+  'comfyHfToken',
+  'comfyHfTokenEnc',
+  'comfyRunpodS3Creds',
+  'comfyRunpodS3CredsEnc',
 ])
+
+const PUBLIC_APP_SETTING_KEYS = new Set<string>([
+  'accountName',
+  'accountRole',
+  'accountEmail',
+  'accountPhotoPath',
+  'workspacePath',
+  'projectsRoot',
+  'skillsPath',
+  'skillLibraryRoot',
+  'scriptsPath',
+  'defaultLanguage',
+  'defaultNicheId',
+  'defaultOutputStyle',
+  'defaultDuration',
+  'finalAuditEnabled',
+  'codexModel',
+  'defaultCodexModel',
+  'defaultCodexEffort',
+  'defaultAntigravityModel',
+  'defaultAntigravityEffort',
+  'defaultClaudeModel',
+  'defaultClaudeEffort',
+  'claudeBinaryPath',
+  'claudeIntegrationMode',
+  'defaultEditingDirectorProvider',
+  'defaultEditingDirectorAutonomyMode',
+  'defaultAiStudioImageModel',
+  'flowAccountProbeTimeoutMs',
+  'flowAccountProbeMaxRetries',
+  'developerDiagnosticsMode',
+  'allowExternalVideoAnalysis',
+  'autoApproval',
+  'backupEnabled',
+  'autoCheckUpdates',
+  'codexBinaryPath',
+  'antigravityBinaryPath',
+  'codexOnboardingDismissed',
+  'productTourCompleted',
+  'seenProductTours',
+  'notificationReadKeys',
+  'contentAreasAutoDetect',
+  'contentAreasHistoryEnabled',
+  'contentAreasMusicEnabled',
+  'chatPanelWidth',
+  'chatPanelHeight',
+  'chatFabHidden',
+  'chatFabX',
+  'chatFabY',
+  'musicExportFolder',
+  'worldClocks',
+  'motionFavoriteIds',
+  'motionSavedPresets',
+])
+
+export function isPrivateSecretSettingKey(key: string): boolean {
+  if (PRIVATE_SECRET_KEYS.has(key)) return true
+  if (PUBLIC_APP_SETTING_KEYS.has(key)) return false
+  return /(?:_enc|Enc|_plain|Plain|ApiKey|Secret|Token|HttpAuth|S3Creds|Password|Passphrase|Cookie|PrivateKey)$/i.test(
+    key,
+  )
+}
 
 const DEFAULT_SKILL_LIBRARY = path.join(
   process.env.USERPROFILE ?? process.env.HOME ?? '',
@@ -105,7 +175,8 @@ export const settingsRepository = {
     const settings = { ...DEFAULTS } as AppSettings & Record<string, unknown>
     let hasWorldClocks = false
     for (const row of rows) {
-      if (PRIVATE_SECRET_KEYS.has(row.key)) continue
+      if (isPrivateSecretSettingKey(row.key)) continue
+      if (!PUBLIC_APP_SETTING_KEYS.has(row.key)) continue
       if (row.key === 'worldClocks') hasWorldClocks = true
       try {
         settings[row.key] = JSON.parse(row.value)
@@ -197,16 +268,29 @@ export const settingsRepository = {
         : {}),
     }
 
+    const keysToPersist = new Set<string>()
+    for (const key of Object.keys(patch)) {
+      if (TRANSIENT_SETTING_KEYS.has(key) || isPrivateSecretSettingKey(key)) continue
+      if (!PUBLIC_APP_SETTING_KEYS.has(key)) continue
+      if ((patch as Record<string, unknown>)[key] !== undefined) {
+        keysToPersist.add(key)
+      }
+    }
+
     if (patch.skillLibraryRoot !== undefined) {
       next.skillsPath = patch.skillLibraryRoot
+      keysToPersist.add('skillsPath')
     } else if (patch.skillsPath !== undefined && patch.skillLibraryRoot === undefined) {
       next.skillLibraryRoot = patch.skillsPath
+      keysToPersist.add('skillLibraryRoot')
     }
 
     if (patch.defaultCodexModel !== undefined || patch.codexModel !== undefined) {
       const model = resolveEffectiveCodexModel(patch.defaultCodexModel ?? patch.codexModel)
       next.defaultCodexModel = model
       next.codexModel = model
+      keysToPersist.add('defaultCodexModel')
+      keysToPersist.add('codexModel')
       if (isRealCodexModelId(model)) {
         try {
           writeConfiguredModel(model)
@@ -219,6 +303,7 @@ export const settingsRepository = {
     if (patch.defaultCodexEffort !== undefined) {
       const effort = String(patch.defaultCodexEffort || '').trim()
       next.defaultCodexEffort = effort
+      keysToPersist.add('defaultCodexEffort')
       if (effort) {
         try {
           writeConfiguredEffort(effort)
@@ -229,9 +314,10 @@ export const settingsRepository = {
     }
 
     const upsert = getDb().prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)')
-    for (const [key, value] of Object.entries(next)) {
-      if (TRANSIENT_SETTING_KEYS.has(key) || PRIVATE_SECRET_KEYS.has(key)) continue
-      upsert.run(key, JSON.stringify(value))
+    const nextRecord = next as AppSettings & Record<string, unknown>
+    for (const key of keysToPersist) {
+      if (TRANSIENT_SETTING_KEYS.has(key) || isPrivateSecretSettingKey(key)) continue
+      upsert.run(key, JSON.stringify(nextRecord[key]))
     }
     return this.get()
   },

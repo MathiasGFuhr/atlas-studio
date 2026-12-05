@@ -19,7 +19,11 @@ if ($Production) {
   $env:ATLAS_PROFILE = 'production'
   $profileLabel = 'PRODUÇÃO'
 } else {
-  $targetUserDataDir = 'C:\Projetos\AtlasStudio-Piloto\user-data'
+  if (Test-Path -LiteralPath 'D:\Projetos\AtlasStudio-Piloto\user-data') {
+    $targetUserDataDir = 'D:\Projetos\AtlasStudio-Piloto\user-data'
+  } else {
+    $targetUserDataDir = 'C:\Projetos\AtlasStudio-Piloto\user-data'
+  }
   $env:ATLAS_USER_DATA_DIR = $targetUserDataDir
   # Usa o usuário autenticado real da sessão Supabase; ao abrir Clipe com IA no perfil isolado,
   # o piloto Barulho Que Ele Fez é vinculado automaticamente e permanentemente ao usuário logado.
@@ -101,7 +105,9 @@ if (Test-Path $ownerLockPath) {
     $lockData = Get-Content -Path $ownerLockPath -Raw -Encoding UTF8 | ConvertFrom-Json
     $lockPid = [int]$lockData.pid
     $lockDbPath = if ($lockData.dbPath) { [System.IO.Path]::GetFullPath([string]$lockData.dbPath) } else { '' }
-    if ($lockPid -gt 0 -and $lockDbPath -ieq $expectedDbPath) {
+    $normLockDb = $lockDbPath -replace '^[Cc]:\\Projetos\\', 'D:\Projetos\'
+    $normExpectedDb = $expectedDbPath -replace '^[Cc]:\\Projetos\\', 'D:\Projetos\'
+    if ($lockPid -gt 0 -and ($lockDbPath -ieq $expectedDbPath -or $normLockDb -ieq $normExpectedDb)) {
       $existingProc = Get-Process -Id $lockPid -ErrorAction SilentlyContinue
       if ($existingProc -and -not $existingProc.HasExited -and $existingProc.ProcessName -match 'electron|atlas') {
         $restored = Restore-ExistingWindowByPid -TargetPid $lockPid

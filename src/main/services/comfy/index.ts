@@ -152,11 +152,52 @@ export function setComfyEditorIngestHook(
   editorIngestHook = hook
 }
 
+function isBlockedSsrfComfyUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl.trim())
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return true
+    const host = parsed.hostname.toLowerCase()
+    if (
+      host === '169.254.169.254' ||
+      host === '100.100.100.200' ||
+      host === 'metadata.google.internal' ||
+      host.startsWith('169.254.')
+    ) {
+      return true
+    }
+    return false
+  } catch {
+    return true
+  }
+}
+
+function canAttachSavedComfyAuth(targetUrl: string, configuredUrl: string): boolean {
+  try {
+    const target = new URL(targetUrl.trim())
+    const host = target.hostname.toLowerCase()
+    if (host === '127.0.0.1' || host === 'localhost' || host === '::1') return true
+    if (host.endsWith('.proxy.runpod.net')) return true
+    if (configuredUrl.trim()) {
+      const configured = new URL(configuredUrl.trim())
+      if (target.origin.toLowerCase() === configured.origin.toLowerCase()) return true
+    }
+    return false
+  } catch {
+    return false
+  }
+}
+
 export function createComfyClient(baseUrl?: string): ComfyClient {
-  return new ComfyClient(
-    baseUrl ?? sqliteComfyStore.getConfig().baseUrl,
-    sqliteComfyStore.getComfyAuthTokenSafe(),
-  )
+  const configuredUrl = sqliteComfyStore.getConfig().baseUrl
+  const effectiveUrl = baseUrl ?? configuredUrl
+  if (effectiveUrl && isBlockedSsrfComfyUrl(effectiveUrl)) {
+    throw new Error('URL do ComfyUI bloqueada pela política de segurança (protocolo ou destino de metadata inválido).')
+  }
+  const auth =
+    !baseUrl || canAttachSavedComfyAuth(effectiveUrl, configuredUrl)
+      ? sqliteComfyStore.getComfyAuthTokenSafe()
+      : ''
+  return new ComfyClient(effectiveUrl, auth)
 }
 
 export const comfyQueueService = new ComfyQueueService({

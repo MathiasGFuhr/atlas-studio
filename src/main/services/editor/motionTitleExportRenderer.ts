@@ -1,8 +1,9 @@
+import { spawn, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { randomUUID } from 'node:crypto'
-import { BrowserWindow, ipcMain } from 'electron'
+import { BrowserWindow } from 'electron'
 import {
   createAtlasMotionEngine,
   defaultPropertiesForModel,
@@ -16,6 +17,7 @@ import { clipDuration, clipEnd, isEffectClip, isMotionTextClip, isTextClip } fro
 import type { EditorTimeline } from '../../../shared/editor/types'
 import { resolveFfmpegPath } from '../audio/ffmpeg'
 import { logger } from '../logging/logger'
+import { killProcessTreeSilently } from '../process/SilentProcessManager'
 
 type BackdropSpan = {
   fileUrl: string
@@ -98,36 +100,60 @@ function findOverlappingBackdrops(
   return spans.map((item) => item.span)
 }
 
+type WorkerPublicPayload = {
+  width: number
+  height: number
+  fps: number
+  jobs: Array<Omit<MotionRenderJobSpec, 'overlayPath'>>
+}
+
+function escapeJsStringForInlineScript(text: string): string {
+  return text.replace(/<\//g, '<\\/').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029')
+}
+
+function buildWorkerPreloadSource(channelPrefix: string): string {
+  const safePrefix = JSON.stringify(channelPrefix)
+  return `'use strict';
+const { contextBridge, ipcRenderer } = require('electron');
+const PREFIX = ${safePrefix};
+contextBridge.exposeInMainWorld('__atlasMotionBridge', {
+  getPayload: () => ipcRenderer.invoke(PREFIX + ':payload'),
+  startJob: (jobIndex) => ipcRenderer.invoke(PREFIX + ':start-job', jobIndex),
+  writeFrame: (jobIndex, frameBytes) => ipcRenderer.invoke(PREFIX + ':write-frame', jobIndex, frameBytes),
+  finishJob: (jobIndex) => ipcRenderer.invoke(PREFIX + ':finish-job', jobIndex),
+  progress: (msg) => ipcRenderer.send(PREFIX + ':event', { type: 'progress', ...msg }),
+  done: (overlays) => ipcRenderer.send(PREFIX + ':event', { type: 'done', overlays }),
+  error: (message) => ipcRenderer.send(PREFIX + ':event', { type: 'error', message }),
+});
+`
+}
+
 function buildWorkerHtml(input: {
   engineFactorySource: string
   packSources: Array<{ packId: string; registerFnSource: string }>
-  payloadPath: string
 }): string {
   const packsJs = input.packSources
     .map(
       (pack, idx) =>
-        `// Pack ${idx + 1}: ${pack.packId}\n(${pack.registerFnSource})(M);`,
+        `// Pack ${idx + 1}: ${pack.packId}\n(${escapeJsStringForInlineScript(pack.registerFnSource)})(M);`,
     )
     .join('\n\n')
-
-  const escapedPayloadPath = JSON.stringify(input.payloadPath)
+  const safeEngineSource = escapeJsStringForInlineScript(input.engineFactorySource)
 
   return `<!doctype html>
 <html>
 <head>
   <meta charset="utf-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self' file: data: blob:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; media-src file: data: blob:; img-src file: data: blob:;" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' file: data: blob:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; media-src file: data: blob:; img-src file: data: blob:; connect-src 'none';" />
   <title>AtlasMotion Export Worker</title>
 </head>
 <body>
 <script>
 (async () => {
-  const fs = require('node:fs');
-  const { spawn } = require('node:child_process');
-  const { ipcRenderer } = require('electron');
-
-  const payload = JSON.parse(fs.readFileSync(${escapedPayloadPath}, 'utf8'));
-  const send = (msg) => ipcRenderer.send(payload.channel, msg);
+  const bridge = window.__atlasMotionBridge;
+  if (!bridge) {
+    throw new Error('Bridge isolada AtlasMotion indisponível.');
+  }
 
   let canvas = null;
   let M = null;
@@ -178,11 +204,12 @@ function buildWorkerHtml(input: {
   };
 
   try {
+    const payload = await bridge.getPayload();
     if (document.fonts && document.fonts.ready) {
       await document.fonts.ready;
     }
 
-    const createEngine = (${input.engineFactorySource});
+    const createEngine = (${safeEngineSource});
     M = createEngine();
     ${packsJs}
 
@@ -206,85 +233,9 @@ function buildWorkerHtml(input: {
         await loadBackdropElement(bd);
       }
 
-      const ffArgs = [
-        '-y',
-        '-hide_banner',
-        '-loglevel', 'error',
-        '-f', 'rawvideo',
-        '-pix_fmt', 'rgba',
-        '-s', payload.width + 'x' + payload.height,
-        '-framerate', String(payload.fps),
-        '-i', 'pipe:0',
-        '-c:v', 'qtrle',
-        job.overlayPath,
-      ];
-
-      const ff = spawn(payload.ffmpegPath, ffArgs, {
-        windowsHide: true,
-        shell: false,
-        detached: false,
-        stdio: ['pipe', 'ignore', 'pipe'],
-      });
-
-      let ffStderr = '';
-      ff.stderr.on('data', (chunk) => {
-        ffStderr = (ffStderr + chunk.toString('utf8')).slice(-4096);
-      });
-
-      let ffErr = null;
-      ff.stdin.on('error', (err) => {
-        if (!ffErr) ffErr = err;
-      });
-
-      const closePromise = new Promise((resolve, reject) => {
-        ff.on('error', (err) => {
-          if (!ffErr) ffErr = err;
-          reject(err);
-        });
-        ff.on('close', (code) => {
-          if (code === 0) resolve();
-          else {
-            const err = new Error(ffStderr.trim() || ('FFmpeg qtrle encerrou com código ' + code));
-            if (!ffErr) ffErr = err;
-            reject(err);
-          }
-        });
-      });
-      // Evita UnhandledPromiseRejection caso o processo encerre antes do fim do loop
-      closePromise.catch(() => {});
-
-      const waitForDrainOrFail = () =>
-        new Promise((resolve, reject) => {
-          if (ffErr) {
-            reject(ffErr);
-            return;
-          }
-          const onDrain = () => {
-            cleanup();
-            resolve();
-          };
-          const onFail = (err) => {
-            cleanup();
-            reject(err || ffErr || new Error('Pipe do FFmpeg encerrado prematuramente.'));
-          };
-          const onClose = (code) => {
-            cleanup();
-            reject(new Error(ffStderr.trim() || ('FFmpeg encerrou antes de concluir quadros (código ' + code + ').')));
-          };
-          const cleanup = () => {
-            ff.stdin.removeListener('drain', onDrain);
-            ff.stdin.removeListener('error', onFail);
-            ff.removeListener('error', onFail);
-            ff.removeListener('close', onClose);
-          };
-          ff.stdin.once('drain', onDrain);
-          ff.stdin.once('error', onFail);
-          ff.once('error', onFail);
-          ff.once('close', onClose);
-        });
+      await bridge.startJob(jIdx);
 
       for (let f = 0; f < job.totalFrames; f += 1) {
-        if (ffErr) throw ffErr;
         const offsetSec = (f + 0.5) / payload.fps;
         const localSeconds = job.inPoint + offsetSec;
         const globalTime = job.clipStart + offsetSec;
@@ -307,20 +258,16 @@ function buildWorkerHtml(input: {
         M.renderAt(ctx, job.templateId, renderProps, localSeconds);
 
         const imageData = ctx.getImageData(0, 0, payload.width, payload.height);
-        const buf = Buffer.from(
+        const frameBytes = new Uint8Array(
           imageData.data.buffer,
           imageData.data.byteOffset,
           imageData.data.byteLength,
         );
-        const canContinue = ff.stdin.write(buf);
-        if (!canContinue) {
-          await waitForDrainOrFail();
-        }
+        await bridge.writeFrame(jIdx, frameBytes);
 
         completedFrames += 1;
         if (f % 4 === 0 || f === job.totalFrames - 1) {
-          send({
-            type: 'progress',
+          bridge.progress({
             completedFrames,
             totalFrames: totalAllFrames,
             jobIndex: jIdx,
@@ -332,17 +279,13 @@ function buildWorkerHtml(input: {
         }
       }
 
-      ff.stdin.end();
-      await closePromise;
-      overlays[job.clipId] = job.overlayPath;
+      const overlayPath = await bridge.finishJob(jIdx);
+      overlays[job.clipId] = overlayPath;
     }
 
-    send({ type: 'done', overlays });
+    bridge.done(overlays);
   } catch (err) {
-    send({
-      type: 'error',
-      message: err && err.message ? err.message : String(err),
-    });
+    bridge.error(err && err.message ? err.message : String(err));
   } finally {
     try {
       for (const el of mediaEls.values()) {
@@ -420,24 +363,22 @@ export async function renderTimelineMotionOverlays(input: {
   })
 
   const packSources = await resolveMotionPackFunctionsForModels(jobs.map((j) => j.templateId))
-  const channel = `atlas:motion-export:${randomUUID()}`
-  const payloadPath = path.join(workDir, 'motion-job.json')
+  const channelPrefix = `atlas:motion-export:${randomUUID()}`
+  const preloadPath = path.join(workDir, 'motion-worker-preload.cjs')
   const htmlPath = path.join(workDir, 'motion-worker.html')
+  const ffmpegPath = resolveFfmpegPath()
 
-  const payload: WorkerPayload = {
-    channel,
-    ffmpegPath: resolveFfmpegPath(),
+  const publicPayload: WorkerPublicPayload = {
     width,
     height,
     fps,
-    jobs,
+    jobs: jobs.map(({ overlayPath: _ignored, ...rest }) => rest),
   }
-  fs.writeFileSync(payloadPath, JSON.stringify(payload), 'utf8')
 
+  fs.writeFileSync(preloadPath, buildWorkerPreloadSource(channelPrefix), 'utf8')
   const html = buildWorkerHtml({
     engineFactorySource: Function.prototype.toString.call(createAtlasMotionEngine),
     packSources,
-    payloadPath,
   })
   fs.writeFileSync(htmlPath, html, 'utf8')
 
@@ -450,8 +391,39 @@ export async function renderTimelineMotionOverlays(input: {
     fps,
   })
 
+  type ActiveEncoder = {
+    proc: ChildProcess
+    overlayPath: string
+    stderr: string
+    err: Error | null
+    closePromise: Promise<void>
+  }
+
+  const encoders = new Map<number, ActiveEncoder>()
+
+  const cleanupEncoders = () => {
+    for (const [idx, enc] of encoders.entries()) {
+      encoders.delete(idx)
+      try {
+        enc.proc.stdin?.destroy()
+      } catch {
+        /* ignore */
+      }
+      if (enc.proc.exitCode === null && enc.proc.signalCode === null) {
+        killProcessTreeSilently(enc.proc.pid, enc.proc)
+      }
+    }
+  }
+
   let win: BrowserWindow | null = null
   const timeoutMs = Math.max(15 * 60_000, totalFramesAll * 2500)
+  const expectedFrameBytes = width * height * 4
+
+  const chPayload = `${channelPrefix}:payload`
+  const chStartJob = `${channelPrefix}:start-job`
+  const chWriteFrame = `${channelPrefix}:write-frame`
+  const chFinishJob = `${channelPrefix}:finish-job`
+  const chEvent = `${channelPrefix}:event`
 
   try {
     win = new BrowserWindow({
@@ -459,13 +431,137 @@ export async function renderTimelineMotionOverlays(input: {
       height: 180,
       show: false,
       webPreferences: {
-        nodeIntegration: true,
-        contextIsolation: false,
-        sandbox: false,
+        preload: preloadPath,
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true,
         backgroundThrottling: false,
       },
     })
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    win.webContents.on('will-navigate', (ev, targetUrl) => {
+      if (targetUrl !== pathToFileURL(htmlPath).href) {
+        ev.preventDefault()
+      }
+    })
+
+    const workerIpc = win.webContents.ipc
+
+    workerIpc.handle(chPayload, () => publicPayload)
+
+    workerIpc.handle(chStartJob, (_ev, jobIndex: number) => {
+      const job = jobs[jobIndex]
+      if (!job) throw new Error(`Job AtlasMotion inválido (${jobIndex}).`)
+      if (encoders.has(jobIndex)) {
+        throw new Error(`Encoder AtlasMotion já iniciado para job ${jobIndex}.`)
+      }
+      const ffArgs = [
+        '-y',
+        '-hide_banner',
+        '-loglevel', 'error',
+        '-f', 'rawvideo',
+        '-pix_fmt', 'rgba',
+        '-s', `${width}x${height}`,
+        '-framerate', String(fps),
+        '-i', 'pipe:0',
+        '-c:v', 'qtrle',
+        job.overlayPath,
+      ]
+      const proc = spawn(ffmpegPath, ffArgs, {
+        windowsHide: true,
+        shell: false,
+        detached: false,
+        stdio: ['pipe', 'ignore', 'pipe'],
+      })
+      const enc: ActiveEncoder = {
+        proc,
+        overlayPath: job.overlayPath,
+        stderr: '',
+        err: null,
+        closePromise: Promise.resolve(),
+      }
+      proc.stderr?.on('data', (chunk: Buffer) => {
+        enc.stderr = (enc.stderr + chunk.toString('utf8')).slice(-4096)
+      })
+      proc.stdin?.on('error', (err) => {
+        if (!enc.err) enc.err = err
+      })
+      enc.closePromise = new Promise<void>((resolve, reject) => {
+        proc.once('error', (err) => {
+          if (!enc.err) enc.err = err
+          reject(err)
+        })
+        proc.once('close', (code) => {
+          if (code === 0) resolve()
+          else {
+            const err = new Error(enc.stderr.trim() || `FFmpeg qtrle encerrou com código ${code}`)
+            if (!enc.err) enc.err = err
+            reject(err)
+          }
+        })
+      })
+      enc.closePromise.catch(() => undefined)
+      encoders.set(jobIndex, enc)
+      return true
+    })
+
+    workerIpc.handle(chWriteFrame, async (_ev, jobIndex: number, frameBytes: Uint8Array) => {
+      const enc = encoders.get(jobIndex)
+      if (!enc) throw new Error(`Encoder AtlasMotion não iniciado para job ${jobIndex}.`)
+      if (enc.err) throw enc.err
+      if (!frameBytes || frameBytes.byteLength !== expectedFrameBytes) {
+        throw new Error(`Tamanho de frame RGBA inválido (${frameBytes?.byteLength ?? 0} != ${expectedFrameBytes}).`)
+      }
+      const stdin = enc.proc.stdin
+      if (!stdin || stdin.destroyed) {
+        throw enc.err ?? new Error('Pipe do FFmpeg encerrado prematuramente.')
+      }
+      const buf = Buffer.from(frameBytes.buffer, frameBytes.byteOffset, frameBytes.byteLength)
+      const canContinue = stdin.write(buf)
+      if (!canContinue) {
+        await new Promise<void>((resolve, reject) => {
+          if (enc.err) {
+            reject(enc.err)
+            return
+          }
+          const cleanup = () => {
+            stdin.removeListener('drain', onDrain)
+            stdin.removeListener('error', onFail)
+            enc.proc.removeListener('error', onFail)
+            enc.proc.removeListener('close', onClose)
+          }
+          const onDrain = () => {
+            cleanup()
+            resolve()
+          }
+          const onFail = (err: Error) => {
+            cleanup()
+            reject(err || enc.err || new Error('Pipe do FFmpeg encerrado prematuramente.'))
+          }
+          const onClose = (code: number | null) => {
+            cleanup()
+            reject(new Error(enc.stderr.trim() || `FFmpeg encerrou antes de concluir quadros (código ${code}).`))
+          }
+          stdin.once('drain', onDrain)
+          stdin.once('error', onFail)
+          enc.proc.once('error', onFail)
+          enc.proc.once('close', onClose)
+        })
+      }
+      return true
+    })
+
+    workerIpc.handle(chFinishJob, async (_ev, jobIndex: number) => {
+      const enc = encoders.get(jobIndex)
+      if (!enc) throw new Error(`Encoder AtlasMotion não encontrado para job ${jobIndex}.`)
+      try {
+        enc.proc.stdin?.end()
+        await enc.closePromise
+        return enc.overlayPath
+      } finally {
+        encoders.delete(jobIndex)
+      }
+    })
 
     const renderedPaths = await new Promise<Record<string, string>>((resolve, reject) => {
       let settled = false
@@ -473,7 +569,7 @@ export async function renderTimelineMotionOverlays(input: {
         if (settled) return
         settled = true
         clearTimeout(timer)
-        ipcMain.removeListener(channel, onMessage)
+        workerIpc.removeListener(chEvent, onMessage)
         fn()
       }
 
@@ -496,7 +592,7 @@ export async function renderTimelineMotionOverlays(input: {
         }
       }
 
-      ipcMain.on(channel, onMessage)
+      workerIpc.on(chEvent, onMessage)
 
       win!.webContents.once('did-fail-load', (_ev, code, desc) => {
         finish(() => reject(new Error(`Falha ao carregar worker de animação (${code}: ${desc}).`)))
@@ -521,6 +617,14 @@ export async function renderTimelineMotionOverlays(input: {
     logger.info('editor.motion_export.done', { clips: Object.keys(out).length })
     return out
   } finally {
+    if (win && !win.isDestroyed()) {
+      win.webContents.ipc.removeHandler(chPayload)
+      win.webContents.ipc.removeHandler(chStartJob)
+      win.webContents.ipc.removeHandler(chWriteFrame)
+      win.webContents.ipc.removeHandler(chFinishJob)
+      win.webContents.ipc.removeAllListeners(chEvent)
+    }
+    cleanupEncoders()
     if (win && !win.isDestroyed()) {
       win.destroy()
     }

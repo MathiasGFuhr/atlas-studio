@@ -481,11 +481,29 @@ function wrapDatabase(database: SqlJsDatabase): AppDatabase {
     } finally {
       fs.closeSync(fd)
     }
-    try {
-      fs.renameSync(tmpPath, dbFilePath)
-    } catch (error) {
-      // Antivírus/indexador podem segurar o .db no Windows; cai para escrita direta.
-      logger.warn('db.persist.rename_failed', { message: (error as Error).message })
+    let renamed = false
+    let lastRenameError: unknown = null
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      try {
+        fs.renameSync(tmpPath, dbFilePath)
+        renamed = true
+        break
+      } catch (error) {
+        lastRenameError = error
+        const code = (error as NodeJS.ErrnoException)?.code
+        if (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES') break
+        // Pequeno backoff síncrono para liberar lock transitório de antivírus/indexador no Windows
+        const waitUntil = Date.now() + 25 * (attempt + 1)
+        while (Date.now() < waitUntil) {
+          /* spin breve */
+        }
+      }
+    }
+    if (!renamed) {
+      // Fallback final se antivírus/indexador mantiver lock no rename no Windows
+      logger.warn('db.persist.rename_failed', {
+        message: lastRenameError instanceof Error ? lastRenameError.message : String(lastRenameError),
+      })
       fs.writeFileSync(dbFilePath, data)
       fs.rmSync(tmpPath, { force: true })
     }

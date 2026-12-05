@@ -60,7 +60,9 @@ function escapeDrawtext(value: string): string {
   return value
     .replace(/\\/g, '\\\\')
     .replace(/:/g, '\\:')
-    .replace(/'/g, "\\'")
+    // Na sintaxe level-1 do FFmpeg, '\'' dentro de '...' fecha a aspa simples;
+    // substituir por apóstrofo tipográfico evita quebra ou injeção no filtergraph.
+    .replace(/'/g, '\u2019')
     .replace(/%/g, '\\%')
     .replace(/\r?\n/g, ' ')
 }
@@ -398,12 +400,21 @@ export class CreativeCodeLabRunner {
   saveReusableRecipe(recipe: CreativeCodeLabRecipe, libraryRootDir: string): string {
     const dir = path.resolve(libraryRootDir, 'reusable-effects')
     fs.mkdirSync(dir, { recursive: true })
-    const outPath = path.join(dir, `${recipe.recipeId}.json`)
+    const safeId = String(recipe.recipeId ?? '')
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]/g, '_')
+      .slice(0, 96)
+    if (!safeId) {
+      throw new Error('SANDBOX_VIOLATION (saveReusableRecipe): recipeId inválido.')
+    }
+    const outPath = assertPathInsideSandbox(path.join(dir, `${safeId}.json`), [dir], 'saveReusableRecipe')
+    const tmpPath = `${outPath}.${process.pid}.${Date.now()}.tmp`
     fs.writeFileSync(
-      outPath,
+      tmpPath,
       JSON.stringify(
         {
           ...recipe,
+          recipeId: safeId,
           saveAsReusableResource: true,
           autoApplyToFutureProductions: false,
           savedAt: new Date().toISOString(),
@@ -413,6 +424,7 @@ export class CreativeCodeLabRunner {
       ),
       'utf8',
     )
+    fs.renameSync(tmpPath, outPath)
     return outPath
   }
 }

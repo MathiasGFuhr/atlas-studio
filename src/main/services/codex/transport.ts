@@ -162,11 +162,15 @@ async function runCliExec(options: {
   // Prompt via stdin evita problemas de aspas/Unicode no Windows.
   args.push('-')
 
+  const safeLogArgs = args
+    .filter((a) => a !== options.prompt)
+    .map((a) => (/^mcp_servers\.[^=]+\.env=/.test(a) ? a.replace(/=.*/, '=[redacted]') : a))
+
   logger.info('codex.exec.start', {
     binaryPath: options.binaryPath,
     cwd: options.cwd,
     threadId: options.threadId ?? null,
-    args: args.filter((a) => a !== options.prompt),
+    args: safeLogArgs,
   })
 
   const started = Date.now()

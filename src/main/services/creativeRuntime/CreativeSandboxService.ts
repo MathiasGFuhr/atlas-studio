@@ -256,32 +256,38 @@ export class CreativeSandboxService {
     }
 
     try {
-      const frozenParams = Object.freeze(JSON.parse(JSON.stringify(input.params ?? {})))
+      const rawParamsJson = JSON.stringify(input.params ?? {})
+      // Contexto V8 sem NENHUM objeto/construtor do host realm: apenas primitivas string.
+      // Todos os intrinsics (Object, Array, Function, Math, JSON) pertencem ao contexto guest
+      // sob `codeGeneration: { strings: false, wasm: false }`, impedindo prototype/constructor escape.
       const sandboxGlobal = Object.create(null) as Record<string, unknown>
-      sandboxGlobal.Math = Math
-      sandboxGlobal.JSON = JSON
-      sandboxGlobal.Number = Number
-      sandboxGlobal.String = String
-      sandboxGlobal.Boolean = Boolean
-      sandboxGlobal.Array = Array
-      sandboxGlobal.Object = Object
-      sandboxGlobal.PARAMS = frozenParams
-      sandboxGlobal.RESULT = null
+      sandboxGlobal.__RAW_PARAMS_JSON__ = rawParamsJson
+      sandboxGlobal.__RAW_RESULT_JSON__ = 'null'
 
       const context = vm.createContext(sandboxGlobal, {
         codeGeneration: { strings: false, wasm: false },
       })
 
-      const wrapped = `"use strict";\nRESULT = (function(params){\n${input.code}\n})(PARAMS);`
+      const wrapped = `"use strict";
+(function () {
+  var __params = Object.freeze(JSON.parse(__RAW_PARAMS_JSON__));
+  var __fn = function (params) {
+${input.code}
+  };
+  var __out = __fn(__params);
+  __RAW_RESULT_JSON__ = __out === undefined ? "null" : JSON.stringify(__out);
+})();`
       const script = new vm.Script(wrapped, { filename: 'creative-sandbox-generator.js' })
       script.runInContext(context, {
         timeout: Math.max(50, Math.min(input.timeoutMs ?? 2000, 10_000)),
         breakOnSigint: true,
       })
 
-      // Clone estruturado via JSON impede retorno de proxies/funções vinculadas ao contexto VM
-      const serialized = JSON.stringify(sandboxGlobal.RESULT)
-      const safeValue = (serialized === undefined ? null : JSON.parse(serialized)) as T
+      const serialized =
+        typeof sandboxGlobal.__RAW_RESULT_JSON__ === 'string'
+          ? sandboxGlobal.__RAW_RESULT_JSON__
+          : 'null'
+      const safeValue = JSON.parse(serialized) as T
       return { ok: true, value: safeValue }
     } catch (error) {
       return {

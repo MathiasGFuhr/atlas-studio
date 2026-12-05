@@ -2067,7 +2067,7 @@ describe('Atlas Studio — Autonomous Cinematic B-Roll Expansion (40 Mandatory S
   })
 
   it('39. Regressão da fila global Flow (capacidade adaptativa, envelhecimento anti-starvation e cooldown)', async () => {
-    let clock = 1000
+    const clock = 1000
     const gov = new FlowDispatchGovernor({
       minCapacity: 1,
       maxCapacity: 3,

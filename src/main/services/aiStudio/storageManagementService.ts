@@ -120,7 +120,7 @@ function measureDirBytesBounded(dirPath: string, maxFiles = 5000): number {
 
 /**
  * Avalia espaço livre real em disco e adequação do volume antes de iniciar/armazenar uma produção (Seção 10).
- * - Prioriza volumes saudáveis e alerta contra gravar produções volumosas no disco D:.
+ * - Considera o SSD principal D: e C: saudáveis; alerta contra gravar no HD legado E: com falha S.M.A.R.T.
  * - Permite injeção de `overrideFreeBytes` apenas para testes automatizados de falta de espaço.
  */
 export function checkStoragePreflight(
@@ -134,9 +134,9 @@ export function checkStoragePreflight(
 ): StoragePreflightReport {
   const resolved = path.resolve(targetDir)
   const driveLetter = extractWindowsDriveLetter(resolved)
-  const discouragedDrive = driveLetter === 'D'
+  const discouragedDrive = driveLetter === 'E'
   const discouragedDriveReason = discouragedDrive
-    ? 'O disco D: está reservado/desaconselhado para novos arquivos volumosos; prefira um volume saudável como C:\\Projetos ou outro SSD configurado.'
+    ? 'O disco legado E: está desaconselhado para produções do Atlas Studio; utilize o SSD principal D: ou outro volume saudável.'
     : null
 
   let freeBytes: number | null = typeof opts.overrideFreeBytes === 'number' ? opts.overrideFreeBytes : null

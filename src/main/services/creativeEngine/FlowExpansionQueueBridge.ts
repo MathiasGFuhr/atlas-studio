@@ -802,7 +802,7 @@ export class FlowExpansionQueueBridge {
       }
     }
 
-    let technicalChecks: CinematicExpansionQcResult['technicalChecks'] = {
+    const technicalChecks: CinematicExpansionQcResult['technicalChecks'] = {
       fileIntegrityOk: true,
       durationSec: null,
       width: null,

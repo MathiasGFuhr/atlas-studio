@@ -9488,8 +9488,19 @@ export class AiStudioProductionOrchestrator {
         path.resolve(path.dirname(getDatabasePath())).toLowerCase(),
         'c:\\projetos',
         'c:\\projetos\\atlasstudio',
+        'c:\\projetos\\atlasstudio-dev',
+        'c:\\projetos\\atlasstudio-wt-unified',
         'c:\\projetos\\atlasstudio-piloto',
         'c:\\projetos\\flowpilot-v015',
+        'd:\\projetos',
+        'd:\\projetos\\atlasstudio',
+        'd:\\projetos\\atlasstudio-dev',
+        'd:\\projetos\\atlasstudio-wt-unified',
+        'd:\\projetos\\atlasstudio-piloto',
+        'd:\\projetos\\flowpilot-v015',
+        'd:\\atlasstudio-creativeruntime',
+        'd:\\canais youtube',
+        'd:\\atlasbackups',
       ]
       const artistProfiles = aiStudioRepository.listAllArtistProfiles(ownerUserId)
       const containsPermanentIdentity = artistProfiles.some((p) => {

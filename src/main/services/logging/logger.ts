@@ -41,12 +41,31 @@ function logFilePath(): string {
   return path.join(logsDir(), `atlas-${day}.log`)
 }
 
+export function sanitizeLogString(value: string): string {
+  // Sanitiza segredos ANTES de truncar para impedir que strings > 400 chars vazem tokens/chaves.
+  const redacted = value
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [redacted]')
+    .replace(/Basic\s+[A-Za-z0-9+/=]{8,}/gi, 'Basic [redacted]')
+    .replace(
+      /\b(?:rpa|sk|atk|ghp|gho|github_pat|sb_secret|AIza|eyJ)[A-Za-z0-9._-]{12,}\b/g,
+      '[redacted]',
+    )
+    .replace(
+      /([?&](?:api[_-]?key|key|token|access_token|auth|authorization|secret|password)=)([^&\s"']+)/gi,
+      '$1[redacted]',
+    )
+    .replace(
+      /(["']?(?:ATLAS_BROKER_TOKEN|RUNPOD_API_KEY|HF_TOKEN|OPENAI_API_KEY|ANTHROPIC_API_KEY|api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|bearer[_-]?token|password|passwd|secret(?:_?key)?|authorization)["']?\s*[:=]\s*["']?)([^\s"',}\]]+)/gi,
+      '$1[redacted]',
+    )
+  if (redacted.length > 400) {
+    return `${redacted.slice(0, 400)}…[truncated ${redacted.length} chars]`
+  }
+  return redacted
+}
+
 function sanitizeString(value: string): string {
-  if (value.length > 400) return `${value.slice(0, 400)}…[truncated ${value.length} chars]`
-  if (/api[_-]?key|token|authorization|password|secret/i.test(value)) return '[redacted]'
-  return value
-    .replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [redacted]')
-    .replace(/\b(?:rpa|sk|sb_secret|eyJ)[A-Za-z0-9._-]{16,}\b/g, '[redacted]')
+  return sanitizeLogString(value)
 }
 
 function sanitize(value: unknown, seen = new WeakSet<object>()): unknown {

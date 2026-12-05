@@ -109,13 +109,20 @@ describe('Seções 8, 9, 10 & 14 — Central Global, Diagnóstico Automático, A
     const tmpFile = path.join(prodDir, '09_Exportacao', '_render_tmp', 'seg.mp4')
     fs.writeFileSync(tmpFile, Buffer.alloc(3072))
 
-    // Alerta disco D:
+    // SSD D: é saudável após migração; HD legado E: é desaconselhado
     const dCheck = checkStoragePreflight('D:\\producao_grande', {
       overrideFreeBytes: 50 * 1024 ** 3,
       overrideTotalBytes: 200 * 1024 ** 3,
     })
-    expect(dCheck.discouragedDrive).toBe(true)
-    expect(dCheck.discouragedDriveReason).toContain('D:')
+    expect(dCheck.discouragedDrive).toBe(false)
+    expect(dCheck.status).toBe('healthy')
+
+    const eCheck = checkStoragePreflight('E:\\producao_legada', {
+      overrideFreeBytes: 50 * 1024 ** 3,
+      overrideTotalBytes: 200 * 1024 ** 3,
+    })
+    expect(eCheck.discouragedDrive).toBe(true)
+    expect(eCheck.discouragedDriveReason).toContain('E:')
 
     // Alerta falta crítica de espaço (< 1.5 GB)
     const lowCheck = checkStoragePreflight(prodDir, {

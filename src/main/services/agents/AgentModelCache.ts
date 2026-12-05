@@ -62,6 +62,8 @@ export class AgentModelCache {
 
   private save(file: CacheFile): void {
     fs.mkdirSync(path.dirname(this.filePath), { recursive: true })
-    fs.writeFileSync(this.filePath, `${JSON.stringify(file, null, 2)}\n`, 'utf8')
+    const tmp = `${this.filePath}.${process.pid}.${Date.now()}.tmp`
+    fs.writeFileSync(tmp, `${JSON.stringify(file, null, 2)}\n`, 'utf8')
+    fs.renameSync(tmp, this.filePath)
   }
 }

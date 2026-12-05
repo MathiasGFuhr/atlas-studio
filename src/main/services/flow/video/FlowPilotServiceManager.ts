@@ -72,7 +72,18 @@ export function buildFlowPilotDetachedLaunch(input: {
   logPath: string
   comSpec?: string
 }): { command: string; args: string[]; options: SpawnOptions } {
-  const q = (v: string) => `"${v.replace(/"/g, '')}"`
+  // Bloqueia metacaracteres de injeção cmd.exe antes de montar a linha de comando
+  const unsafeCmdChars = /[&|<>^%!\r\n"]/
+  for (const [label, val] of [
+    ['nodeCommand', input.nodeCommand],
+    ['entry', input.entry],
+    ['logPath', input.logPath],
+  ] as const) {
+    if (!val || unsafeCmdChars.test(val)) {
+      throw new Error(`FLOWPILOT_LAUNCH_UNSAFE_PATH: valor inválido para ${label}.`)
+    }
+  }
+  const q = (v: string) => `"${v}"`
   const inner = `start "" /b ${q(input.nodeCommand)} ${q(input.entry)} >> ${q(input.logPath)} 2>&1`
   return {
     command: input.comSpec || process.env.ComSpec || 'cmd.exe',
@@ -94,7 +105,8 @@ export function resolveFlowPilotStartLockPath(): string {
 const START_LOCK_STALE_MS = 90_000
 
 /** Trava entre processos (perfis/instâncias do Atlas) para nunca iniciar dois FlowPilot ao mesmo tempo. */
-function tryAcquireStartLock(lockPath: string): boolean {
+function tryAcquireStartLock(lockPath: string, depth = 0): boolean {
+  if (depth > 3) return false
   try {
     fs.mkdirSync(path.dirname(lockPath), { recursive: true })
   } catch {
@@ -110,10 +122,14 @@ function tryAcquireStartLock(lockPath: string): boolean {
       const st = fs.statSync(lockPath)
       if (Date.now() - st.mtimeMs > START_LOCK_STALE_MS) {
         fs.rmSync(lockPath, { force: true })
-        return tryAcquireStartLock(lockPath)
+        return tryAcquireStartLock(lockPath, depth + 1)
       }
-    } catch {
-      return tryAcquireStartLock(lockPath)
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code
+      if (code === 'ENOENT') {
+        return tryAcquireStartLock(lockPath, depth + 1)
+      }
+      return false
     }
     return false
   }

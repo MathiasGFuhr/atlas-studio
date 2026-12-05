@@ -121,10 +121,16 @@ export function scheduleAutoCheck() {
     lastBackgroundCheckAt = Date.now()
     void checkForAppUpdates({ silent: true })
   }, AUTO_CHECK_DELAY_MS)
+  autoCheckTimer.unref?.()
 
   autoCheckInterval = setInterval(() => {
     void maybeBackgroundUpdateCheck('interval')
   }, AUTO_CHECK_INTERVAL_MS)
+  autoCheckInterval.unref?.()
+}
+
+export function stopAutoCheckTimers() {
+  clearAutoCheckTimers()
 }
 
 export async function checkForAppUpdates(opts: { silent?: boolean } = {}): Promise<AppUpdateStatus> {

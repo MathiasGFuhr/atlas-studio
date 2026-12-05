@@ -412,24 +412,48 @@ export function migrateSchema(
   let shortsDuplicatesRemoved = 0
   let backedUp = false
 
-  for (const step of SCHEMA_STEPS) {
-    if (step.version <= from) continue
-    if (step.backup && options.dbFilePath) {
-      const copied = backupSqliteFile({
-        dbFilePath: options.dbFilePath,
-        enabled: readBackupEnabled(database),
-        reason: `schema-${from}-to-${step.version}`,
-      })
-      if (copied) backedUp = true
+  const pendingSteps = SCHEMA_STEPS.filter((step) => step.version > from)
+  if (pendingSteps.length > 0 && options.dbFilePath && pendingSteps.some((step) => step.backup)) {
+    const targetVersion = pendingSteps[pendingSteps.length - 1]!.version
+    const copied = backupSqliteFile({
+      dbFilePath: options.dbFilePath,
+      enabled: readBackupEnabled(database),
+      reason: `schema-${from}-to-${targetVersion}`,
+    })
+    if (copied) backedUp = true
+  }
+
+  for (const step of pendingSteps) {
+    let inTx = false
+    try {
+      database.exec('BEGIN TRANSACTION')
+      inTx = true
+    } catch {
+      inTx = false
     }
-    const created = step.up(database)
-    historyCreated += created.historyCreated
-    musicCreated += created.musicCreated
-    musicVideosLinked += created.musicVideosLinked ?? 0
-    musicProjectsFromVideos += created.musicProjectsFromVideos ?? 0
-    shortsDuplicatesFound += created.shortsDuplicatesFound ?? 0
-    shortsDuplicatesRemoved += created.shortsDuplicatesRemoved ?? 0
-    recordSchemaVersion(database, step.version, step.name)
+    try {
+      const created = step.up(database)
+      historyCreated += created.historyCreated
+      musicCreated += created.musicCreated
+      musicVideosLinked += created.musicVideosLinked ?? 0
+      musicProjectsFromVideos += created.musicProjectsFromVideos ?? 0
+      shortsDuplicatesFound += created.shortsDuplicatesFound ?? 0
+      shortsDuplicatesRemoved += created.shortsDuplicatesRemoved ?? 0
+      recordSchemaVersion(database, step.version, step.name)
+      if (inTx) {
+        database.exec('COMMIT')
+        inTx = false
+      }
+    } catch (err) {
+      if (inTx) {
+        try {
+          database.exec('ROLLBACK')
+        } catch {
+          /* ignore rollback error */
+        }
+      }
+      throw err
+    }
   }
 
   return {

@@ -1826,6 +1826,8 @@ export function registerIpcHandlers(deps: {
     '.msi',
     '.msp',
     '.ps1',
+    '.psm1',
+    '.psd1',
     '.vbs',
     '.vbe',
     '.js',
@@ -1836,6 +1838,19 @@ export function registerIpcHandlers(deps: {
     '.hta',
     '.pif',
     '.reg',
+    '.lnk',
+    '.url',
+    '.jar',
+    '.cpl',
+    '.msc',
+    '.chm',
+    '.py',
+    '.pyw',
+    '.sh',
+    '.iso',
+    '.vhd',
+    '.vhdx',
+    '.appref-ms',
   ])
 
   ipcMain.handle(IPC.system.openPath, async (_e, targetPath: string) => {
@@ -1856,6 +1871,9 @@ export function registerIpcHandlers(deps: {
       }
       await shell.openExternal(parsed.href)
       return true
+    }
+    if (trimmed.startsWith('\\\\') || trimmed.startsWith('//')) {
+      throw new Error('Não é permitido abrir caminhos de rede UNC diretamente pelo Atlas.')
     }
     const resolved = path.resolve(trimmed)
     const ext = path.extname(resolved).toLowerCase()

@@ -31,7 +31,9 @@ function readAll(): IdeaItem[] {
 function writeAll(items: IdeaItem[]): void {
   const file = ideasFile()
   fs.mkdirSync(path.dirname(file), { recursive: true })
-  fs.writeFileSync(file, JSON.stringify(items, null, 2), 'utf8')
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`
+  fs.writeFileSync(tmp, JSON.stringify(items, null, 2), 'utf8')
+  fs.renameSync(tmp, file)
 }
 
 async function lookupVideo(url: string): Promise<{ title: string; author: string; thumb: string | null }> {

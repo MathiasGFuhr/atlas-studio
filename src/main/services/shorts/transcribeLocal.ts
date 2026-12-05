@@ -324,7 +324,7 @@ start_sec = cfg.get("startSec")
 end_sec = cfg.get("endSec")
 vocab_hint = (cfg.get("vocabHint") or "").strip() or None
 if vocab_hint:
-    vocab_hint = re.sub(r"\[[^\]]+\]", " ", vocab_hint)
+    vocab_hint = re.sub(r"\\[[^\\]]+\\]", " ", vocab_hint)
     vocab_hint = " ".join(vocab_hint.split()).strip(" :;-–—") or None
 
 import av

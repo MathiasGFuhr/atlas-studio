@@ -16,7 +16,7 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
 import type {
   ProgrammableCompositionSpec,
@@ -32,21 +32,112 @@ interface CdpClient {
   close: () => void
 }
 
+function escapeJsonForInlineScript(jsonText: string): string {
+  return jsonText.replace(/<\//g, '<\\/').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029')
+}
+
+async function terminateProcessTreeAndWait(proc: ChildProcess, timeoutMs = 2500): Promise<void> {
+  const isExited = () => proc.exitCode !== null || proc.signalCode !== null
+  if (!isExited()) {
+    const waitExit = (ms: number) =>
+      new Promise<void>((resolve) => {
+        if (isExited()) {
+          resolve()
+          return
+        }
+        let settled = false
+        const done = () => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          proc.removeListener('exit', done)
+          proc.removeListener('close', done)
+          resolve()
+        }
+        const timer = setTimeout(done, ms)
+        proc.once('exit', done)
+        proc.once('close', done)
+      })
+
+    // Dá um breve tempo para encerramento gracioso após Browser.close
+    await waitExit(Math.min(1200, timeoutMs))
+
+    if (!isExited()) {
+      if (process.platform === 'win32' && proc.pid) {
+        try {
+          execFileSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], {
+            windowsHide: true,
+            stdio: 'ignore',
+            timeout: 4000,
+          })
+        } catch {
+          try {
+            proc.kill('SIGKILL')
+          } catch {
+            /* ignore */
+          }
+        }
+      } else {
+        try {
+          proc.kill('SIGKILL')
+        } catch {
+          /* ignore */
+        }
+      }
+      await waitExit(timeoutMs)
+    }
+  }
+  try {
+    proc.stdout?.destroy()
+    proc.stderr?.destroy()
+  } catch {
+    /* ignore */
+  }
+}
+
 async function connectCdpWebSocket(wsUrl: string): Promise<CdpClient> {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(wsUrl)
     let nextId = 1
-    const pending = new Map<number, { resolve: (v: Record<string, unknown>) => void; reject: (e: Error) => void }>()
+    let opened = false
+    const pending = new Map<
+      number,
+      { resolve: (v: Record<string, unknown>) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }
+    >()
+
+    const rejectAllPending = (reason: string) => {
+      for (const [id, entry] of pending.entries()) {
+        pending.delete(id)
+        clearTimeout(entry.timer)
+        entry.reject(new Error(reason))
+      }
+    }
 
     ws.addEventListener('open', () => {
+      opened = true
       resolve({
         send: (method, params = {}) =>
           new Promise((res, rej) => {
+            if (ws.readyState !== WebSocket.OPEN) {
+              rej(new Error(`CDP WebSocket não está aberto ao chamar ${method}`))
+              return
+            }
             const id = nextId++
-            pending.set(id, { resolve: res, reject: rej })
-            ws.send(JSON.stringify({ id, method, params }))
+            const timer = setTimeout(() => {
+              pending.delete(id)
+              rej(new Error(`Timeout CDP (${method})`))
+            }, 30_000)
+            pending.set(id, { resolve: res, reject: rej, timer })
+            try {
+              ws.send(JSON.stringify({ id, method, params }))
+            } catch (err) {
+              clearTimeout(timer)
+              pending.delete(id)
+              rej(err instanceof Error ? err : new Error(String(err)))
+            }
           }),
         close: () => {
+          rejectAllPending('CDP WebSocket encerrado.')
           try {
             ws.close()
           } catch {
@@ -66,6 +157,7 @@ async function connectCdpWebSocket(wsUrl: string): Promise<CdpClient> {
         if (typeof msg.id === 'number' && pending.has(msg.id)) {
           const entry = pending.get(msg.id)!
           pending.delete(msg.id)
+          clearTimeout(entry.timer)
           if (msg.error) entry.reject(new Error(msg.error.message || 'CDP error'))
           else entry.resolve(msg.result ?? {})
         }
@@ -74,8 +166,18 @@ async function connectCdpWebSocket(wsUrl: string): Promise<CdpClient> {
       }
     })
 
+    ws.addEventListener('close', () => {
+      rejectAllPending('Conexão CDP WebSocket fechada inesperadamente.')
+      if (!opened) {
+        reject(new Error('Conexão CDP WebSocket fechada antes de abrir.'))
+      }
+    })
+
     ws.addEventListener('error', (err) => {
-      reject(new Error(`Falha ao conectar CDP WebSocket: ${String(err)}`))
+      rejectAllPending(`Erro no CDP WebSocket: ${String(err)}`)
+      if (!opened) {
+        reject(new Error(`Falha ao conectar CDP WebSocket: ${String(err)}`))
+      }
     })
   })
 }
@@ -155,10 +257,10 @@ export class MotionCompositionEngine {
     opts: { runtimeHomeOverride?: string | null } = {},
   ): string {
     const fontCss = buildFontFaceCss(spec)
-    const paramsJson = JSON.stringify(spec.parameters ?? {})
+    const paramsJson = escapeJsonForInlineScript(JSON.stringify(spec.parameters ?? {}))
     let audioFeaturesJson = 'null'
     if (spec.audioFeaturesJsonPath && fs.existsSync(spec.audioFeaturesJsonPath)) {
-      audioFeaturesJson = fs.readFileSync(spec.audioFeaturesJsonPath, 'utf8')
+      audioFeaturesJson = escapeJsonForInlineScript(fs.readFileSync(spec.audioFeaturesJsonPath, 'utf8'))
     }
 
     const libScripts: string[] = []
@@ -196,15 +298,17 @@ html, body {
 <script>
 window.__ATLAS_PARAMS__ = ${paramsJson};
 window.__ATLAS_AUDIO__ = ${audioFeaturesJson};
-window.__ATLAS_META__ = ${JSON.stringify({
-      compositionId: spec.compositionId,
-      width: spec.width,
-      height: spec.height,
-      fps: spec.fps,
-      durationSec: spec.durationSec,
-      frameCount: Math.max(1, Math.round(spec.durationSec * spec.fps)),
-      version: spec.version,
-    })};
+window.__ATLAS_META__ = ${escapeJsonForInlineScript(
+      JSON.stringify({
+        compositionId: spec.compositionId,
+        width: spec.width,
+        height: spec.height,
+        fps: spec.fps,
+        durationSec: spec.durationSec,
+        frameCount: Math.max(1, Math.round(spec.durationSec * spec.fps)),
+        version: spec.version,
+      }),
+    )};
 </script>
 ${libScripts.join('\n')}
 `
@@ -391,18 +495,25 @@ ${spec.htmlSource}
         }
       }
     } finally {
-      cdp?.close()
-      try {
-        chromeProc.kill()
-      } catch {
-        /* ignore */
+      if (cdp) {
+        try {
+          await Promise.race([
+            cdp.send('Browser.close').catch(() => undefined),
+            new Promise((r) => setTimeout(r, 1500)),
+          ])
+        } catch {
+          /* ignore */
+        }
+        cdp.close()
       }
-      // Limpa perfil efêmero do Chrome
-      try {
-        fs.rmSync(chromeProfileDir, { recursive: true, force: true })
-      } catch {
-        /* windows file lock temporário */
-      }
+      await terminateProcessTreeAndWait(chromeProc, 2500)
+      // Limpa perfil efêmero do Chrome somente após a árvore de processos encerrar
+      fs.rmSync(chromeProfileDir, {
+        recursive: true,
+        force: true,
+        maxRetries: 8,
+        retryDelay: 120,
+      })
     }
 
     const previewFrameIdx = Math.min(frameCount - 1, Math.floor(frameCount * 0.5))

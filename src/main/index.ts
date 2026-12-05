@@ -2,7 +2,7 @@ import { app, BrowserWindow, dialog, shell } from 'electron'
 import path from 'node:path'
 import fs from 'node:fs'
 
-import { startAppUpdateService } from './services/updates/AppUpdateService'
+import { startAppUpdateService, stopAutoCheckTimers } from './services/updates/AppUpdateService'
 import { getMainDir } from './paths'
 import {
   bootAtlasApp,
@@ -180,6 +180,18 @@ function createWindow() {
     }
     return { action: 'deny' }
   })
+  mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
+    const devServerUrl = process.env.VITE_DEV_SERVER_URL
+    const allowedOrigin = devServerUrl ? new URL(devServerUrl).origin : null
+    try {
+      const parsed = new URL(targetUrl)
+      if (parsed.protocol === 'file:') return
+      if (allowedOrigin && parsed.origin === allowedOrigin) return
+    } catch {
+      /* bloqueia URL inválida */
+    }
+    event.preventDefault()
+  })
   mainWindow.webContents.on('render-process-gone', (_event, details) => {
     console.error('[atlas] renderer process gone', details)
   })
@@ -297,17 +309,19 @@ if (hasSingleInstanceLock) {
   })
 }
 
+let shutdownTriggered = false
+
 app.on('window-all-closed', () => {
   if (!hasSingleInstanceLock) return
   if (process.platform !== 'darwin') {
-    void getCodexService()?.disconnect()
-    void getRuntimeManager()?.shutdown()
     app.quit()
   }
 })
 
 app.on('before-quit', () => {
-  if (!hasSingleInstanceLock) return
+  if (!hasSingleInstanceLock || shutdownTriggered) return
+  shutdownTriggered = true
+  stopAutoCheckTimers()
   void stopElectronInProcessCentralBroker().catch(() => undefined)
   try {
     flushDatabasePersist()

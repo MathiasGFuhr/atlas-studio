@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import http from 'node:http'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -228,7 +229,11 @@ export class FlowBridgeServer {
     const headerToken = String(req.headers['x-atlas-token'] ?? '').trim()
     const queryToken = String(url.searchParams.get('token') ?? '').trim()
     const provided = headerToken || queryToken
-    return Boolean(provided) && provided === this.token
+    if (!provided || !this.token) return false
+    const a = Buffer.from(provided, 'utf8')
+    const b = Buffer.from(this.token, 'utf8')
+    if (a.length !== b.length) return false
+    return crypto.timingSafeEqual(a, b)
   }
 
   private applyCors(req: http.IncomingMessage, res: http.ServerResponse): boolean {
