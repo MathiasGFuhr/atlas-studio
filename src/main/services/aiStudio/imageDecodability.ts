@@ -189,9 +189,12 @@ function inspectPngStructure(
       return fail(buf.length, `png_truncated_chunk_${chunkType}`, 'png', width, height)
     }
     const expectedCrc = buf.readUInt32BE(offset + 8 + chunkLen)
-    const actualCrc = crc32Range(buf, offset + 4, offset + 8 + chunkLen)
-    if (actualCrc !== expectedCrc) {
-      return fail(buf.length, `png_crc_mismatch_${chunkType}`, 'png', width, height)
+    const isCriticalChunk = chunkType.charCodeAt(0) >= 65 && chunkType.charCodeAt(0) <= 90
+    if (isCriticalChunk) {
+      const actualCrc = crc32Range(buf, offset + 4, offset + 8 + chunkLen)
+      if (actualCrc !== expectedCrc) {
+        return fail(buf.length, `png_crc_mismatch_${chunkType}`, 'png', width, height)
+      }
     }
     if (chunkType === 'PLTE') {
       hasPlte = chunkLen > 0 && chunkLen % 3 === 0
