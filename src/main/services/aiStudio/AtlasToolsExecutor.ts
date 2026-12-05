@@ -2601,14 +2601,16 @@ export class AtlasToolsExecutor {
 
   private handleGetTimeline(requestId: string, rawInput: unknown): ToolResultEnvelope {
     const input = GetProjectInputSchema.parse(rawInput)
-    const editorProject = editorRepository.findByMusicProjectId(input.projectId)
+    const editorProject =
+      editorRepository.findByMusicProjectId(input.projectId) ??
+      editorRepository.getProject(input.projectId)
     if (!editorProject) {
       return {
         status: 'fatal_error',
         requestId,
         error: {
           code: 'EDITOR_PROJECT_NOT_FOUND',
-          message: 'Nenhum projeto do Editor vinculado a este projeto musical.',
+          message: 'Nenhum projeto do Editor encontrado para este identificador.',
         },
       }
     }
@@ -2642,7 +2644,12 @@ export class AtlasToolsExecutor {
     if (cached) return cached
 
     const project = projectRepository.get(input.projectId)
-    if (!project) {
+    const editorProject = editorRepository.getProject(input.editorProjectId)
+    const isStandaloneEditorProject =
+      Boolean(editorProject) &&
+      !editorProject!.musicProjectId &&
+      input.projectId === editorProject!.id
+    if (!project && !isStandaloneEditorProject) {
       return {
         status: 'fatal_error',
         requestId: input.requestId,
@@ -2680,7 +2687,8 @@ export class AtlasToolsExecutor {
       operations: input.operations,
     })
 
-    const rootDir = resolveProjectWorkspaceRoot(project.id, project.projectFolderPath)
+    const targetProjectId = project?.id ?? editorProject!.id
+    const rootDir = resolveProjectWorkspaceRoot(targetProjectId, project?.projectFolderPath ?? null)
     const snapshotArtifact = writeAtomicJsonArtifact(
       rootDir,
       '08_Editor',
@@ -2732,7 +2740,7 @@ export class AtlasToolsExecutor {
     }
     aiStudioRepository.saveIdempotentResponse(
       input.requestId,
-      project.id,
+      targetProjectId,
       'timeline_apply_patch',
       response,
       input.ownerUserId,
@@ -2742,7 +2750,9 @@ export class AtlasToolsExecutor {
 
   private handleTimelineValidate(requestId: string, rawInput: unknown): ToolResultEnvelope {
     const input = GetProjectInputSchema.parse(rawInput)
-    const editorProject = editorRepository.findByMusicProjectId(input.projectId)
+    const editorProject =
+      editorRepository.findByMusicProjectId(input.projectId) ??
+      editorRepository.getProject(input.projectId)
     if (!editorProject) {
       return {
         status: 'fatal_error',

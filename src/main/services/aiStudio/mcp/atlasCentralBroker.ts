@@ -24,10 +24,20 @@ import {
 } from '../../creativeEngine/CreativeToolkitService'
 import { createCreativeRuntimeMcpExtension } from '../../creativeRuntime/CreativeRuntimeMcpExtension'
 
+export interface BrokerSessionToolPolicy {
+  /** Lista explícita de nomes de ferramentas bloqueadas nesta sessão (aplicada em tools/list e tools/call). */
+  deniedTools?: string[]
+  /** Se false, bloqueia automaticamente qualquer ferramenta marcada com `paidExternal: true`. */
+  allowPaidExternal?: boolean
+  /** Motivo legível retornado quando uma chamada violar a política da sessão. */
+  policyReason?: string
+}
+
 export interface BrokerSessionGrant {
   token: string
   authenticatedUserId: string
   label?: string
+  toolPolicy?: BrokerSessionToolPolicy
 }
 
 export type DbOwnerKind = 'electron_main' | 'standalone_broker'
@@ -69,10 +79,14 @@ export interface RunningCentralBroker {
   port: number
   ownerKind: DbOwnerKind
   dbPath: string | null
-  issueSessionToken: (authenticatedUserId: string, label?: string) => BrokerSessionGrant
+  issueSessionToken: (
+    authenticatedUserId: string,
+    label?: string,
+    toolPolicy?: BrokerSessionToolPolicy,
+  ) => BrokerSessionGrant
   revokeSessionToken: (token: string) => void
   getSessionToolEvents: (token: string) => BrokerToolExecutionRecord[]
-  getExposedToolNames: () => string[]
+  getExposedToolNames: (toolPolicy?: BrokerSessionToolPolicy) => string[]
   getMetrics: () => {
     totalRequests: number
     serializedWriteOperations: number
@@ -346,6 +360,48 @@ export async function startAtlasCentralBroker(
           ? allDescriptors.find((d) => d.name === calledToolName)
           : undefined
 
+        const policy = grant.toolPolicy
+        const deniedSet = policy?.deniedTools?.length ? new Set(policy.deniedTools) : null
+        const isToolBlockedByPolicy = (name: string, desc?: { paidExternal?: boolean }): boolean => {
+          if (deniedSet?.has(name)) return true
+          if (policy?.allowPaidExternal === false && desc?.paidExternal) return true
+          return false
+        }
+
+        if (calledToolName && isToolBlockedByPolicy(calledToolName, toolDesc)) {
+          const reason =
+            policy?.policyReason ||
+            `Ferramenta "${calledToolName}" bloqueada pelas permissões ativas desta sessão.`
+          recordTokenToolEvent(token, {
+            toolName: calledToolName,
+            status: 'error',
+            durationMs: Date.now() - startedAt,
+            timestamp: new Date().toISOString(),
+            summary: reason.slice(0, 180),
+          })
+          const blockedEnvelope = {
+            status: 'fatal_error',
+            requestId: `policy_${Date.now().toString(36)}`,
+            error: {
+              code: 'SESSION_TOOL_POLICY_BLOCKED',
+              message: reason,
+            },
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: rpcReq.id ?? null,
+              result: {
+                isError: true,
+                content: [{ type: 'text', text: JSON.stringify(blockedEnvelope) }],
+                structuredContent: blockedEnvelope,
+              },
+            }),
+          )
+          return
+        }
+
         const isMetaOrReadOnly =
           rpcReq?.method === 'initialize' ||
           rpcReq?.method === 'ping' ||
@@ -380,6 +436,23 @@ export async function startAtlasCentralBroker(
           concurrentReadOperations += 1
           await drainPendingDbMutations()
           rpcRes = await scopedMcp.handleMessage(rpcReq)
+          if (
+            rpcReq?.method === 'tools/list' &&
+            policy &&
+            rpcRes?.result &&
+            typeof rpcRes.result === 'object' &&
+            Array.isArray((rpcRes.result as { tools?: unknown[] }).tools)
+          ) {
+            const rawTools = (rpcRes.result as { tools: Array<{ name: string }> }).tools
+            const descByName = new Map(allDescriptors.map((d) => [d.name, d]))
+            rpcRes = {
+              ...rpcRes,
+              result: {
+                ...(rpcRes.result as Record<string, unknown>),
+                tools: rawTools.filter((t) => !isToolBlockedByPolicy(t.name, descByName.get(t.name))),
+              },
+            }
+          }
         } else if (isLongExternalOperation) {
           // Ferramentas externas longas (Google Flow / ComfyUI / RunPod) serializam apenas
           // suas próprias micro-mutações de banco via `withSerializedDbMutation`, liberando o Broker
@@ -392,13 +465,24 @@ export async function startAtlasCentralBroker(
         }
 
         if (calledToolName) {
-          const isErr = Boolean(rpcRes?.error)
+          const resultObj =
+            rpcRes?.result && typeof rpcRes.result === 'object'
+              ? (rpcRes.result as {
+                  isError?: boolean
+                  structuredContent?: { error?: { message?: string; code?: string } }
+                })
+              : null
+          const isErr = Boolean(rpcRes?.error) || Boolean(resultObj?.isError)
+          const errSummary =
+            rpcRes?.error?.message ??
+            resultObj?.structuredContent?.error?.message ??
+            resultObj?.structuredContent?.error?.code
           recordTokenToolEvent(token, {
             toolName: calledToolName,
             status: isErr ? 'error' : 'ok',
             durationMs: Date.now() - startedAt,
             timestamp: new Date().toISOString(),
-            ...(isErr && rpcRes?.error?.message ? { summary: String(rpcRes.error.message).slice(0, 180) } : {}),
+            ...(isErr && errSummary ? { summary: String(errSummary).slice(0, 180) } : {}),
           })
         }
 
@@ -458,12 +542,17 @@ export async function startAtlasCentralBroker(
     port: 0,
     ownerKind,
     dbPath: targetDbPath,
-    issueSessionToken(authenticatedUserId: string, label?: string): BrokerSessionGrant {
+    issueSessionToken(
+      authenticatedUserId: string,
+      label?: string,
+      toolPolicy?: BrokerSessionToolPolicy,
+    ): BrokerSessionGrant {
       const token = `atk_${crypto.randomBytes(24).toString('hex')}`
       const grant: BrokerSessionGrant = {
         token,
         authenticatedUserId: authenticatedUserId.trim(),
         label,
+        ...(toolPolicy ? { toolPolicy } : {}),
       }
       grantsByToken.set(token, grant)
       return grant
@@ -475,11 +564,17 @@ export async function startAtlasCentralBroker(
     getSessionToolEvents(token: string): BrokerToolExecutionRecord[] {
       return [...(toolEventsByToken.get(token) ?? [])]
     },
-    getExposedToolNames(): string[] {
+    getExposedToolNames(toolPolicy?: BrokerSessionToolPolicy): string[] {
+      const denied = toolPolicy?.deniedTools?.length ? new Set(toolPolicy.deniedTools) : null
       const names = new Set<string>()
-      for (const d of executor.listDescriptors()) names.add(d.name)
+      const collect = (d: { name: string; paidExternal?: boolean }) => {
+        if (denied?.has(d.name)) return
+        if (toolPolicy?.allowPaidExternal === false && d.paidExternal) return
+        names.add(d.name)
+      }
+      for (const d of executor.listDescriptors()) collect(d)
       for (const ext of getActiveExtensions()) {
-        for (const d of ext.listDescriptors()) names.add(d.name)
+        for (const d of ext.listDescriptors()) collect(d)
       }
       return Array.from(names)
     },

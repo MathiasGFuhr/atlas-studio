@@ -1928,9 +1928,10 @@ export function applyEditorAiDirectorPlan(
         if (overlappingOpeningIds.length > 0) {
           next = deleteClips(next, overlappingOpeningIds, false)
         }
-        const templateId = op.templateId && isAtlasMotionTemplateId(op.templateId)
-          ? op.templateId
-          : 'title-cinematic'
+        const templateId =
+          op.templateId && (isAtlasMotionTemplateId(op.templateId) || Boolean(editorTextTemplateById(op.templateId)))
+            ? op.templateId
+            : 'title-cinematic'
         const inserted = insertTextClip(next, templateId, {
           start: startAt,
           duration: targetDur,

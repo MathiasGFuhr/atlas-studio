@@ -82,6 +82,7 @@ import {
   type EditorClip,
   type EditorTimeline,
 } from '../../../shared/editor/types'
+import { logger } from '../logging/logger'
 import { runFfmpegResult } from '../audio/ffmpeg'
 import { defaultNeuralMediaWorkerService, NeuralMediaWorkerService } from '../creativeRuntime/NeuralMediaWorkerService'
 import { probeVideo } from '../media/ffmpegVideo'
@@ -186,6 +187,10 @@ export interface OpenCreativeEngineInput {
     costNote?: string | null
     mcpTelemetry?: DirectorSessionMcpTelemetry | null
   }>
+  /** Quando true e provider !== 'manual', falha explicitamente se o provedor IA falhar ou retornar JSON inválido (sem fallback silencioso). */
+  failClosedOnAiProviderError?: boolean
+  /** Callback opcional para recarregar a timeline mais recente do repositório caso ferramentas MCP tenham aplicado mutações durante o turno da IA. */
+  getLatestTimeline?: () => EditorTimeline | null
   /** Pula renderização de mídia pesada apenas quando solicitado explicitamente (padrão false = render real). */
   skipMediaRenderInFastMode?: boolean
 }
@@ -895,6 +900,8 @@ export class OpenCreativeEngineOrchestrator {
       const provisionalStillClips = workingTimeline.clips
         .filter((c) => {
           if (c.role !== 'media' || !visibleVideoTrackIds.has(c.trackId)) return false
+          // ATLAS-QA-022: nunca sobrescrever ou destravar clipes travados manualmente pelo usuário
+          if (c.locked || c.aiSlot?.manuallyLockedVersion) return false
           const a = assetsMap.get(c.assetId)
           if (!a || a.kind !== 'image') return false
           return c.aiSlot?.slotStatus === 'provisional' || c.aiSlot?.mediaOrigin === 'frame_provisional'
@@ -1237,6 +1244,14 @@ export class OpenCreativeEngineOrchestrator {
 
     // Diretório de trabalho 100% isolado por produção (evita colisão em multiprojeto simultâneo!)
     const safeProjectSlug = input.projectId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48) || 'proj'
+    const sessionId = `oce-${safeProjectSlug}-${Date.now().toString(36)}`
+    logger.info('open_creative_engine.direct_production.start', {
+      sessionId,
+      projectId: input.projectId,
+      runId: input.runId ?? null,
+      provider: input.provider,
+      autonomyMode: input.autonomyMode,
+    })
     const isolatedProjectDir = path.resolve(
       input.workRootDir ?? path.join(os.tmpdir(), 'atlas-open-creative-engine'),
       `${safeProjectSlug}_${Date.now().toString(36)}`,
@@ -1518,148 +1533,187 @@ export class OpenCreativeEngineOrchestrator {
     let mcpTelemetry: DirectorSessionMcpTelemetry | null = input.mcpSessionMeta?.getTelemetry() ?? null
     let authorialDirectionNote: string | null = null
     let aiAuthoredDirection = false
+    let aiProviderFallbackUsed = false
+    let aiProviderError: string | null = null
     let directorStockQueries: DirectorSuggestedStockQuery[] = []
     let directorBrollProposals: DirectorProposedExpansionScene[] = []
     let directorCustomCompositions: DirectorCustomCompositionSpec[] = []
 
     if (input.provider !== 'manual' && input.invokeAiProvider) {
-      const aiOutcome = await runSelfHealed(
-        `ai_provider_${input.provider}`,
-        async () => {
-          const res = await input.invokeAiProvider!(openDirectorPrompt)
-          modelUsed = res.canonicalModel || res.modelUsed
-          canonicalModelUsed = res.canonicalModel ?? res.modelUsed ?? null
-          costNote = res.costNote ?? null
-          mcpTelemetry = res.mcpTelemetry ?? input.mcpSessionMeta?.getTelemetry() ?? null
+      const executeAiTurn = async () => {
+        const res = await input.invokeAiProvider!(openDirectorPrompt)
+        modelUsed = res.canonicalModel || res.modelUsed
+        canonicalModelUsed = res.canonicalModel ?? res.modelUsed ?? null
+        costNote = res.costNote ?? null
+        mcpTelemetry = res.mcpTelemetry ?? input.mcpSessionMeta?.getTelemetry() ?? null
 
-          const authorialOverride = extractDirectorAuthorialOverride(res.rawText)
-          if (authorialOverride) {
+        // ATLAS-QA-019: se ferramentas MCP mutaram a timeline diretamente durante o turno da IA,
+        // recarrega o estado mais recente antes de aplicar o plano JSON para não perder mutações MCP.
+        const mcpMutatedTimeline = Boolean(
+          mcpTelemetry?.invokedTools?.some(
+            (t) =>
+              t.status === 'ok' &&
+              (t.toolName === 'timeline_apply_patch' ||
+                t.toolName === 'import_asset_to_editor' ||
+                t.toolName === 'expansion_reconcile_and_import'),
+          ),
+        )
+        if (mcpMutatedTimeline && input.getLatestTimeline) {
+          const freshTimeline = input.getLatestTimeline()
+          if (freshTimeline) {
+            workingTimeline = freshTimeline
             aiAuthoredDirection = true
-            brief = {
-              ...brief,
-              ...(authorialOverride.visualLanguage ? { visualLanguage: authorialOverride.visualLanguage } : {}),
-              ...(authorialOverride.emotionalIntent ? { emotionalIntent: authorialOverride.emotionalIntent } : {}),
-              ...(authorialOverride.narrativeStrategy ? { narrativeStrategy: authorialOverride.narrativeStrategy } : {}),
-              editingRhythm: {
-                ...brief.editingRhythm,
-                ...(authorialOverride.cadenceDescription ? { cadenceDescription: authorialOverride.cadenceDescription } : {}),
-                ...(typeof authorialOverride.restraintPreferred === 'boolean'
-                  ? { restraintPreferred: authorialOverride.restraintPreferred }
-                  : {}),
-                targetShotDurationSec: {
-                  min: authorialOverride.targetShotMinSec ?? brief.editingRhythm.targetShotDurationSec.min,
-                  max: authorialOverride.targetShotMaxSec ?? brief.editingRhythm.targetShotDurationSec.max,
-                },
-              },
-              photographicTreatment: {
-                ...brief.photographicTreatment,
-                ...(authorialOverride.lookDescription ? { lookDescription: authorialOverride.lookDescription } : {}),
-                ...(authorialOverride.baseColorGrade ? { baseColorGrade: authorialOverride.baseColorGrade } : {}),
-                ...(authorialOverride.climaxColorGrade ? { climaxColorGrade: authorialOverride.climaxColorGrade } : {}),
-                ...(authorialOverride.bridgeColorGrade ? { bridgeColorGrade: authorialOverride.bridgeColorGrade } : {}),
-              },
-              graphicElements: {
-                ...brief.graphicElements,
-                ...(authorialOverride.typographyMood &&
-                (['editorial_minimal', 'kinetic_expressive', 'documentary_clean', 'concert_bold'] as const).includes(
-                  authorialOverride.typographyMood as 'editorial_minimal' | 'kinetic_expressive' | 'documentary_clean' | 'concert_bold',
-                )
-                  ? {
-                      typographyMood: authorialOverride.typographyMood as
-                        | 'editorial_minimal'
-                        | 'kinetic_expressive'
-                        | 'documentary_clean'
-                        | 'concert_bold',
-                    }
-                  : {}),
-                ...(typeof authorialOverride.useCustomVisuals === 'boolean'
-                  ? {
-                      useCustomCodeLab: authorialOverride.useCustomVisuals,
-                      useHyperFramesAlpha: authorialOverride.useCustomVisuals,
-                    }
-                  : {}),
-              },
-              ...(authorialOverride.openingApproach
-                ? { openingStrategy: { ...brief.openingStrategy, description: authorialOverride.openingApproach } }
-                : {}),
-              ...(authorialOverride.climaxApproach
-                ? { climaxConstruction: { ...brief.climaxConstruction, description: authorialOverride.climaxApproach } }
-                : {}),
-              ...(authorialOverride.endingApproach
-                ? { endingStrategy: { ...brief.endingStrategy, description: authorialOverride.endingApproach } }
-                : {}),
-            }
-            authorialDirectionNote = `${brief.visualLanguage} — ${brief.emotionalIntent}`
             creativeDecisions.push(
-              `Direção autoral definida por ${input.provider}: ${brief.visualLanguage}.`,
+              `Mutações diretas aplicadas via MCP por ${input.provider} recarregadas e preservadas na timeline.`,
             )
           }
+        }
 
-          directorStockQueries = extractDirectorStockQueries(res.rawText)
-          directorBrollProposals = extractDirectorBrollExpansionProposals(res.rawText)
-          directorCustomCompositions = extractDirectorCustomCompositions(res.rawText)
-
-          const colorPlan = extractDirectorColorGradingPlan(res.rawText)
-          if (colorPlan.length > 0) {
-            const byClipId = new Map<string, typeof colorPlan[number]>()
-            const bySection = new Map<string, typeof colorPlan[number]>()
-            for (const entry of colorPlan) {
-              if (entry.clipId) byClipId.set(entry.clipId, entry)
-              else if (entry.section) bySection.set(entry.section.toLowerCase(), entry)
-            }
-            let gradedCount = 0
-            workingTimeline = {
-              ...workingTimeline,
-              clips: workingTimeline.clips.map((c) => {
-                if (c.role !== 'media' || c.locked || c.aiSlot?.manuallyLockedVersion) return c
-                const tr = workingTimeline.tracks.find((t) => t.id === c.trackId)
-                if (tr?.kind !== 'video' || tr.locked) return c
-                const match =
-                  byClipId.get(c.id) ??
-                  (c.aiSlot?.musicalSection ? bySection.get(c.aiSlot.musicalSection.toLowerCase()) : undefined)
-                if (!match) return c
-                gradedCount += 1
-                return { ...c, colorGrade: { ...(c.colorGrade ?? {}), ...match.colorGrade } }
-              }),
-            }
-            if (gradedCount > 0) {
-              creativeDecisions.push(
-                `Tratamento de cor contextual de ${input.provider} aplicado a ${gradedCount} cena(s).`,
+        const authorialOverride = extractDirectorAuthorialOverride(res.rawText)
+        if (authorialOverride) {
+          aiAuthoredDirection = true
+          brief = {
+            ...brief,
+            ...(authorialOverride.visualLanguage ? { visualLanguage: authorialOverride.visualLanguage } : {}),
+            ...(authorialOverride.emotionalIntent ? { emotionalIntent: authorialOverride.emotionalIntent } : {}),
+            ...(authorialOverride.narrativeStrategy ? { narrativeStrategy: authorialOverride.narrativeStrategy } : {}),
+            editingRhythm: {
+              ...brief.editingRhythm,
+              ...(authorialOverride.cadenceDescription ? { cadenceDescription: authorialOverride.cadenceDescription } : {}),
+              ...(typeof authorialOverride.restraintPreferred === 'boolean'
+                ? { restraintPreferred: authorialOverride.restraintPreferred }
+                : {}),
+              targetShotDurationSec: {
+                min: authorialOverride.targetShotMinSec ?? brief.editingRhythm.targetShotDurationSec.min,
+                max: authorialOverride.targetShotMaxSec ?? brief.editingRhythm.targetShotDurationSec.max,
+              },
+            },
+            photographicTreatment: {
+              ...brief.photographicTreatment,
+              ...(authorialOverride.lookDescription ? { lookDescription: authorialOverride.lookDescription } : {}),
+              ...(authorialOverride.baseColorGrade ? { baseColorGrade: authorialOverride.baseColorGrade } : {}),
+              ...(authorialOverride.climaxColorGrade ? { climaxColorGrade: authorialOverride.climaxColorGrade } : {}),
+              ...(authorialOverride.bridgeColorGrade ? { bridgeColorGrade: authorialOverride.bridgeColorGrade } : {}),
+            },
+            graphicElements: {
+              ...brief.graphicElements,
+              ...(authorialOverride.typographyMood &&
+              (['editorial_minimal', 'kinetic_expressive', 'documentary_clean', 'concert_bold'] as const).includes(
+                authorialOverride.typographyMood as 'editorial_minimal' | 'kinetic_expressive' | 'documentary_clean' | 'concert_bold',
               )
-            }
+                ? {
+                    typographyMood: authorialOverride.typographyMood as
+                      | 'editorial_minimal'
+                      | 'kinetic_expressive'
+                      | 'documentary_clean'
+                      | 'concert_bold',
+                  }
+                : {}),
+              ...(typeof authorialOverride.useCustomVisuals === 'boolean'
+                ? {
+                    useCustomCodeLab: authorialOverride.useCustomVisuals,
+                    useHyperFramesAlpha: authorialOverride.useCustomVisuals,
+                  }
+                : {}),
+            },
+            ...(authorialOverride.openingApproach
+              ? { openingStrategy: { ...brief.openingStrategy, description: authorialOverride.openingApproach } }
+              : {}),
+            ...(authorialOverride.climaxApproach
+              ? { climaxConstruction: { ...brief.climaxConstruction, description: authorialOverride.climaxApproach } }
+              : {}),
+            ...(authorialOverride.endingApproach
+              ? { endingStrategy: { ...brief.endingStrategy, description: authorialOverride.endingApproach } }
+              : {}),
           }
+          authorialDirectionNote = `${brief.visualLanguage} — ${brief.emotionalIntent}`
+          creativeDecisions.push(
+            `Direção autoral definida por ${input.provider}: ${brief.visualLanguage}.`,
+          )
+        }
 
-          const parsed = parseEditorAiDirectorPlan(res.rawText)
-          if (!parsed) {
-            throw new Error(`Resposta fora do formato JSON válido de ${input.provider}.`)
+        directorStockQueries = extractDirectorStockQueries(res.rawText)
+        directorBrollProposals = extractDirectorBrollExpansionProposals(res.rawText)
+        directorCustomCompositions = extractDirectorCustomCompositions(res.rawText)
+
+        const colorPlan = extractDirectorColorGradingPlan(res.rawText)
+        if (colorPlan.length > 0) {
+          const byClipId = new Map<string, typeof colorPlan[number]>()
+          const bySection = new Map<string, typeof colorPlan[number]>()
+          for (const entry of colorPlan) {
+            if (entry.clipId) byClipId.set(entry.clipId, entry)
+            else if (entry.section) bySection.set(entry.section.toLowerCase(), entry)
           }
-          if (!authorialDirectionNote && parsed.summary) {
-            authorialDirectionNote = parsed.summary
+          let gradedCount = 0
+          workingTimeline = {
+            ...workingTimeline,
+            clips: workingTimeline.clips.map((c) => {
+              if (c.role !== 'media' || c.locked || c.aiSlot?.manuallyLockedVersion) return c
+              const tr = workingTimeline.tracks.find((t) => t.id === c.trackId)
+              if (tr?.kind !== 'video' || tr.locked) return c
+              const match =
+                byClipId.get(c.id) ??
+                (c.aiSlot?.musicalSection ? bySection.get(c.aiSlot.musicalSection.toLowerCase()) : undefined)
+              if (!match) return c
+              gradedCount += 1
+              return { ...c, colorGrade: { ...(c.colorGrade ?? {}), ...match.colorGrade } }
+            }),
           }
-          if (!authorialOverride?.visualLanguage && parsed.summary && parsed.summary.trim().length >= 16) {
-            const firstSentence = parsed.summary.trim().split(/(?<=[.!?])\s+/)[0] ?? parsed.summary.trim()
-            brief = {
-              ...brief,
-              visualLanguage: firstSentence.slice(0, 180),
-            }
-          }
-          const applied = applyEditorAiDirectorPlan(workingTimeline, workingAssets, parsed)
-          if (applied.appliedOperationsCount > 0) {
-            aiAuthoredDirection = true
-            workingTimeline = applied.timeline
+          if (gradedCount > 0) {
             creativeDecisions.push(
-              `Plano autoral de ${input.provider} (${modelUsed ?? input.provider}) integrado com ${applied.appliedOperationsCount} ajuste(s).`,
+              `Tratamento de cor contextual de ${input.provider} aplicado a ${gradedCount} cena(s).`,
             )
-            for (const note of parsed.editorialNotes.slice(0, 6)) {
-              improvementsApplied.push(`[${input.provider}] ${note}`)
-            }
           }
-          return true
-        },
-        () => false,
-        `Self-Healing preservou a direção cinematográfica aberta para ${input.provider} sem trocar silenciosamente de provedor.`,
-      )
-      void aiOutcome
+        }
+
+        const parsed = parseEditorAiDirectorPlan(res.rawText)
+        if (!parsed) {
+          throw new Error(`Resposta fora do formato JSON válido de ${input.provider}.`)
+        }
+        if (!authorialDirectionNote && parsed.summary) {
+          authorialDirectionNote = parsed.summary
+        }
+        if (!authorialOverride?.visualLanguage && parsed.summary && parsed.summary.trim().length >= 16) {
+          const firstSentence = parsed.summary.trim().split(/(?<=[.!?])\s+/)[0] ?? parsed.summary.trim()
+          brief = {
+            ...brief,
+            visualLanguage: firstSentence.slice(0, 180),
+          }
+        }
+        const applied = applyEditorAiDirectorPlan(workingTimeline, workingAssets, parsed)
+        if (applied.appliedOperationsCount > 0) {
+          aiAuthoredDirection = true
+          workingTimeline = applied.timeline
+          creativeDecisions.push(
+            `Plano autoral de ${input.provider} (${modelUsed ?? input.provider}) integrado com ${applied.appliedOperationsCount} ajuste(s).`,
+          )
+          for (const note of parsed.editorialNotes.slice(0, 6)) {
+            improvementsApplied.push(`[${input.provider}] ${note}`)
+          }
+        }
+        return true
+      }
+
+      if (input.failClosedOnAiProviderError) {
+        // ATLAS-QA-018: sem fallback silencioso para motor determinístico local quando um provedor IA externo é exigido.
+        await executeAiTurn()
+      } else {
+        const aiOutcome = await runSelfHealed(
+          `ai_provider_${input.provider}`,
+          executeAiTurn,
+          () => false,
+          `Self-Healing preservou a direção cinematográfica aberta para ${input.provider} sem trocar silenciosamente de provedor.`,
+        )
+        if (!aiOutcome) {
+          aiProviderFallbackUsed = true
+          const lastEv = selfHealingEvents[selfHealingEvents.length - 1]
+          aiProviderError = lastEv?.errorRecovered ?? `Falha no provedor IA ${input.provider}.`
+          costNote = `Fallback local determinístico após falha explícita em ${input.provider} (nenhuma direção autoral remota aplicada).`
+          creativeDecisions.push(
+            `Aviso: o provedor IA ${input.provider} falhou (${aiProviderError.slice(0, 140)}) e o ciclo concluiu em modo de contingência local explícito.`,
+          )
+        }
+      }
     }
 
     // Etapa 8: FASE A — Expansão Cinematográfica Autônoma no Google Flow (assíncrona e não-bloqueante!)
@@ -1743,6 +1797,9 @@ export class OpenCreativeEngineOrchestrator {
       selectedCount: 0,
       downloadedCount: 0,
       deduplicatedCount: 0,
+      validatedCount: 0,
+      importedCount: 0,
+      usedInTimelineCount: 0,
       asyncNonBlocking: Boolean(asyncBriefStockPromise),
       diagnostics: [],
     }
@@ -1851,7 +1908,8 @@ export class OpenCreativeEngineOrchestrator {
                 narrativePurpose: item.narrativePurpose,
                 targetPaletteHint: brief.photographicTreatment.lookDescription,
                 productionId: input.projectId,
-                verifyTechnicalIntegrity: !input.skipMediaRenderInFastMode && chosen.origin !== 'personal_library',
+                // ATLAS-QA-021: valida tecnicamente também mídias de biblioteca pessoal (não apenas stock remoto)
+                verifyTechnicalIntegrity: !input.skipMediaRenderInFastMode,
               }),
             () => null,
             `Manteve demais mídias após falha ao baixar "${chosen.title}".`,
@@ -1861,6 +1919,9 @@ export class OpenCreativeEngineOrchestrator {
           if (acquired.sha256) seenShas.add(acquired.sha256)
 
           stockActivity.downloadedCount += 1
+          if (acquired.technicalValidation.validated) {
+            stockActivity.validatedCount = (stockActivity.validatedCount ?? 0) + 1
+          }
           if (acquired.deduplicatedFromCache) stockActivity.deduplicatedCount += 1
           const assetId = `stock_${acquired.provenance.provenanceId}`
           stockProvenance.push(acquired.provenance)
@@ -1928,7 +1989,6 @@ export class OpenCreativeEngineOrchestrator {
       fs.mkdirSync(policy.authorizedOutputDir, { recursive: true })
 
       const isShow = brief.climaxConstruction.kind === 'multicam_progressive_acceleration'
-      const customSpec = directorCustomCompositions[0] ?? null
       const allowedRecipeKinds = new Set([
         'authorial_transition',
         'double_exposure',
@@ -1942,69 +2002,82 @@ export class OpenCreativeEngineOrchestrator {
         'bespoke_ending',
         'narrative_overlay',
       ])
-      const recipeKind = (
-        customSpec && allowedRecipeKinds.has(customSpec.kind)
-          ? customSpec.kind
-          : isShow
-            ? 'audio_reactive_graphics'
-            : 'kinetic_typography'
-      ) as import('../../../shared/creativeEngine/creativeCodeLab').CreativeCodeLabRecipe['kind']
-      const artifact = await runSelfHealed(
-        'creative_code_lab_render',
-        () =>
-          this.codeLabRunner.renderRecipe({
-            recipe: {
-              recipeId: `${safeProjectSlug.slice(0, 18)}_${recipeKind}`,
-              name: customSpec?.name || (isShow ? `Pulso de Palco · ${input.projectName}` : `Composição Autoral · ${input.projectName}`),
-              kind: recipeKind,
-              artisticIntent: customSpec?.artisticIntent || brief.graphicElements.approach,
-              durationSec: customSpec?.durationSec ?? 2.4,
-              width: 1280,
-              height: 720,
-              fps: 24,
-              requiresAlpha: true,
-              parameters: {
-                title: customSpec?.title || input.projectName,
-                subtitle: customSpec?.subtitle || input.artistName,
-                accentColor: customSpec?.accentColor || (isShow ? '#35BF9B' : '#D8B46E'),
-                ...(customSpec?.fontFamily ? { fontFamily: customSpec.fontFamily } : {}),
-              },
-              autoApplyToFutureProductions: false,
-            },
-            policy,
-            mode: 'preview_proxy',
-          }),
-        () => null,
-        'Composição programável pulada após recuperação segura do sandbox.',
-      )
+      // ATLAS-QA-022: renderiza até 4 composições propostas pelo diretor (em vez de descartar índices 1..3)
+      const specsToRender: Array<DirectorCustomCompositionSpec | null> =
+        directorCustomCompositions.length > 0 ? directorCustomCompositions.slice(0, 4) : [null]
 
-      if (artifact) {
-        customCompositions.push(artifact)
-        const compAssetId = `codelab_${artifact.recipeId}`
-        addedEditorAssets.push({
-          assetId: compAssetId,
-          name: `${artifact.name} (Code Lab Alpha)`,
-          sourcePath: artifact.outputPath,
-          kind: 'video',
-          duration: artifact.durationSec,
-          width: artifact.width,
-          height: artifact.height,
-          fps: artifact.fps,
-          hasAlpha: artifact.hasAlpha,
-        })
-        customCompositionAsset = {
-          assetId: compAssetId,
-          durationSec: artifact.durationSec,
-          startSec: customSpec?.startSec !== undefined
-            ? Math.min(Math.max(0, customSpec.startSec), Math.max(0, totalDur - artifact.durationSec))
-            : Math.min(Math.max(0.2, totalDur * 0.5), Math.max(0, totalDur - artifact.durationSec)),
-          hasAlpha: artifact.hasAlpha,
-          recipeId: artifact.recipeId,
-          sourceProjectDir: path.dirname(artifact.sourceHtmlPath),
-        }
-        creativeDecisions.push(
-          `Composição sob demanda "${artifact.name}" renderizada em WebM VP9 alpha e inspecionada (fonte editável preservada).`,
+      for (let specIdx = 0; specIdx < specsToRender.length; specIdx += 1) {
+        const customSpec = specsToRender[specIdx] ?? null
+        const recipeKind = (
+          customSpec && allowedRecipeKinds.has(customSpec.kind)
+            ? customSpec.kind
+            : isShow
+              ? 'audio_reactive_graphics'
+              : 'kinetic_typography'
+        ) as import('../../../shared/creativeEngine/creativeCodeLab').CreativeCodeLabRecipe['kind']
+        const suffix = specIdx > 0 ? `_${specIdx + 1}` : ''
+        const artifact = await runSelfHealed(
+          `creative_code_lab_render${suffix}`,
+          () =>
+            this.codeLabRunner.renderRecipe({
+              recipe: {
+                recipeId: `${safeProjectSlug.slice(0, 16)}_${recipeKind}${suffix}`,
+                name:
+                  customSpec?.name ||
+                  (isShow ? `Pulso de Palco · ${input.projectName}` : `Composição Autoral · ${input.projectName}`),
+                kind: recipeKind,
+                artisticIntent: customSpec?.artisticIntent || brief.graphicElements.approach,
+                durationSec: customSpec?.durationSec ?? 2.4,
+                width: 1280,
+                height: 720,
+                fps: 24,
+                requiresAlpha: true,
+                parameters: {
+                  title: customSpec?.title || input.projectName,
+                  subtitle: customSpec?.subtitle || input.artistName,
+                  accentColor: customSpec?.accentColor || (isShow ? '#35BF9B' : '#D8B46E'),
+                  ...(customSpec?.fontFamily ? { fontFamily: customSpec.fontFamily } : {}),
+                },
+                autoApplyToFutureProductions: false,
+              },
+              policy,
+              mode: 'preview_proxy',
+            }),
+          () => null,
+          'Composição programável pulada após recuperação segura do sandbox.',
         )
+
+        if (artifact) {
+          customCompositions.push(artifact)
+          const compAssetId = `codelab_${artifact.recipeId}`
+          addedEditorAssets.push({
+            assetId: compAssetId,
+            name: `${artifact.name} (Code Lab Alpha)`,
+            sourcePath: artifact.outputPath,
+            kind: 'video',
+            duration: artifact.durationSec,
+            width: artifact.width,
+            height: artifact.height,
+            fps: artifact.fps,
+            hasAlpha: artifact.hasAlpha,
+          })
+          if (!customCompositionAsset) {
+            customCompositionAsset = {
+              assetId: compAssetId,
+              durationSec: artifact.durationSec,
+              startSec:
+                customSpec?.startSec !== undefined
+                  ? Math.min(Math.max(0, customSpec.startSec), Math.max(0, totalDur - artifact.durationSec))
+                  : Math.min(Math.max(0.2, totalDur * 0.5), Math.max(0, totalDur - artifact.durationSec)),
+              hasAlpha: artifact.hasAlpha,
+              recipeId: artifact.recipeId,
+              sourceProjectDir: path.dirname(artifact.sourceHtmlPath),
+            }
+          }
+          creativeDecisions.push(
+            `Composição sob demanda "${artifact.name}" renderizada em WebM VP9 alpha e inspecionada (fonte editável preservada).`,
+          )
+        }
       }
     }
 
@@ -2154,8 +2227,15 @@ export class OpenCreativeEngineOrchestrator {
     const expansionJobs = [...mappedExpansionJobs, ...legacyExpansionJobs]
     const hasPendingExpansion = Boolean(cinematicExpansionSummary?.hasPendingMandatoryExpansions)
 
+    const stockAssetIds = new Set(stockInsertAssets.map((s) => s.assetId))
+    const usedStockInFinalTimeline = finalTimelineWithFreshBaseline.clips.filter((c) =>
+      stockAssetIds.has(c.assetId),
+    ).length
+    stockActivity.importedCount = stockProvenance.length
+    stockActivity.usedInTimelineCount = usedStockInFinalTimeline
+
     const snapshot: CreativeDirectorSessionSnapshot = {
-      sessionId: `oce-${safeProjectSlug}-${Date.now().toString(36)}`,
+      sessionId,
       projectId: input.projectId,
       runId: input.runId ?? null,
       projectName: input.projectName,
@@ -2165,13 +2245,15 @@ export class OpenCreativeEngineOrchestrator {
       modelUsed,
       canonicalModelUsed,
       costNote,
+      aiProviderFallbackUsed,
+      aiProviderError,
       userPrompt: input.userInstruction?.trim() ?? '',
       authorizedPermissions: perms,
       mcpTelemetry,
       authorialDirectionNote: authorialDirectionNote ?? `${brief.visualLanguage} — ${brief.emotionalIntent}`,
       operationalStage: hasPendingExpansion
         ? 'waiting_flow_jobs'
-        : refined.finalQc.approved
+        : refined.finalQc.approved && !aiProviderFallbackUsed
           ? 'completed'
           : 'completed_with_warnings',
       autonomyMode: input.autonomyMode,
@@ -2210,6 +2292,17 @@ export class OpenCreativeEngineOrchestrator {
     } catch {
       /* fallback seguro em testes unitários sem app.getPath */
     }
+    logger.info('open_creative_engine.direct_production.completed', {
+      sessionId,
+      projectId: input.projectId,
+      runId: input.runId ?? null,
+      provider: input.provider,
+      aiProviderFallbackUsed,
+      qcApproved: refined.finalQc.approved,
+      stockDownloaded: stockActivity.downloadedCount,
+      stockUsedInTimeline: usedStockInFinalTimeline,
+      customCompositionsCount: customCompositions.length,
+    })
     return snapshot
   }
 }

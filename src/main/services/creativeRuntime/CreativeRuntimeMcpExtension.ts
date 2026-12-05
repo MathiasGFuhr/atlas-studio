@@ -7,8 +7,11 @@
 
 import crypto from 'node:crypto'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
+import { getUserDataPath } from '../../paths'
 import type { AtlasMcpToolDescriptor, ToolResultEnvelope } from '../../../shared/aiStudio/contracts'
+import type { ExecutionAuthContext } from '../aiStudio/AtlasToolsExecutor'
 import {
   summarizeExpansionSessionOperationalState,
   type BrollExpansionQuantityMode,
@@ -525,9 +528,16 @@ export function createCreativeRuntimeMcpExtension(deps: {
   return {
     listDescriptors: () => CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS,
     canHandle: (toolName: string) => HANDLED_NAMES.has(toolName),
-    execute: async (toolName: string, rawInput: unknown): Promise<ToolResultEnvelope> => {
+    execute: async (
+      toolName: string,
+      rawInput: unknown,
+      authContext?: ExecutionAuthContext,
+    ): Promise<ToolResultEnvelope> => {
       const requestId = `crt_${crypto.randomUUID().slice(0, 8)}`
       const input = (rawInput && typeof rawInput === 'object' ? rawInput : {}) as Record<string, unknown>
+      const effectiveOwnerUserId =
+        authContext?.authenticatedUserId?.trim() ||
+        (typeof input.ownerUserId === 'string' && input.ownerUserId.trim() ? input.ownerUserId.trim() : 'local_default')
 
       try {
         switch (toolName) {
@@ -1053,6 +1063,16 @@ export function createCreativeRuntimeMcpExtension(deps: {
               }
             }
             const isDispatchCall = toolName === 'expansion_request_flow_broll'
+            if (isDispatchCall && process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === '1') {
+              return {
+                status: 'fatal_error',
+                requestId,
+                error: {
+                  code: 'PAID_TOOLS_FORBIDDEN',
+                  message: 'Expansão remota no Google Flow bloqueada pela política ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS=1.',
+                },
+              }
+            }
             const allowFlowBrollVideos = isDispatchCall ? true : input.allowFlowBrollVideos !== false
             const allowFlowNewImages =
               typeof input.allowFlowNewImages === 'boolean' ? input.allowFlowNewImages : allowFlowBrollVideos
@@ -1065,8 +1085,16 @@ export function createCreativeRuntimeMcpExtension(deps: {
             const proposals = Array.isArray(input.proposals)
               ? (input.proposals as DirectorProposedExpansionScene[])
               : undefined
+            let resolvedBaseDir = homeOverride
+            if (!resolvedBaseDir) {
+              try {
+                resolvedBaseDir = path.join(getUserDataPath(), 'editor', 'expansion-mcp')
+              } catch {
+                resolvedBaseDir = path.join(os.tmpdir(), 'atlas-expansion-mcp')
+              }
+            }
             const outputRootDir = path.join(
-              homeOverride || process.cwd(),
+              resolvedBaseDir,
               'workspaces',
               `exp_${project.id.slice(0, 16)}`,
             )
@@ -1074,7 +1102,7 @@ export function createCreativeRuntimeMcpExtension(deps: {
               productionId: project.musicProjectId || project.id,
               runId: typeof input.runId === 'string' && input.runId.trim() ? input.runId.trim() : project.aiStudioRunId ?? null,
               editorProjectId: project.id,
-              ownerUserId: 'local_default',
+              ownerUserId: effectiveOwnerUserId,
               projectName: project.musicName || project.name,
               artistId: project.channelId || project.channelName || 'default_artist',
               artistName: project.channelName || 'Atlas Studio',

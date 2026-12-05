@@ -21,7 +21,9 @@
 
 import crypto from 'node:crypto'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
+import { getUserDataPath } from '../../paths'
 import type {
   BrollExpansionQuantityMode,
   CinematicBrollExpansionRequestRecord,
@@ -858,9 +860,13 @@ export class CinematicExpansionOrchestrator {
       creativeDecisions: [...session.creativeDecisions, 'Sessão de expansão cinematográfica retomada com contexto, decisões e fila preservados.'],
     })
 
-    const outDir =
-      input.outputDir ??
-      path.join(path.dirname(path.resolve(process.cwd())), 'atlas-expansion-recovered', resumed.sessionId)
+    let defaultRecoveredBase: string
+    try {
+      defaultRecoveredBase = path.join(getUserDataPath(), 'editor', 'expansion-recovered')
+    } catch {
+      defaultRecoveredBase = path.join(os.tmpdir(), 'atlas-expansion-recovered')
+    }
+    const outDir = input.outputDir ?? path.join(defaultRecoveredBase, resumed.sessionId)
     const promise = this.launchBackgroundExecution({
       sessionId: resumed.sessionId,
       ownerUserId: input.ownerUserId ?? 'local_default',

@@ -5,10 +5,15 @@ import path from 'node:path'
 import { getUserDataPath } from '../../paths'
 import {
   getActiveElectronCentralBroker,
+  type BrokerSessionToolPolicy,
   type BrokerToolExecutionRecord,
 } from '../aiStudio/mcp/atlasCentralBroker'
 import { defaultResolveAtlasMcpBundlePath } from '../claude/ClaudeService'
-import type { DirectorSessionMcpTelemetry } from '../../../shared/creativeEngine/sessionContracts'
+import type { EditingDirectorAutonomyMode } from '../../../shared/agents/claude'
+import type {
+  DirectorSessionMcpTelemetry,
+  OpenCreativeEnginePermissions,
+} from '../../../shared/creativeEngine/sessionContracts'
 
 export interface ScopedEditorMcpServerSpec {
   command: string
@@ -36,12 +41,68 @@ export interface ScopedEditorMcpSession {
  * do Atlas Editor / Creative Runtime / Stock / Expansão Flow sobre o banco SQLite autoritativo
  * sem duplicar processo sql.js nem vazar tokens entre sessões.
  */
+export function buildEditorMcpSessionToolPolicy(opts: {
+  permissions?: Partial<OpenCreativeEnginePermissions>
+  autonomyMode?: EditingDirectorAutonomyMode
+}): BrokerSessionToolPolicy {
+  const denied = new Set<string>()
+  const p = opts.permissions ?? {}
+  const allowFlow = p.allowFlowExpansion === true || p.allowFlowNewImages === true
+  const allowComfy = p.allowComfyExpansion === true
+  const forbidPaidEnv = process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === '1'
+
+  if (!allowFlow || forbidPaidEnv) {
+    denied.add('expansion_request_flow_broll')
+    denied.add('flow_generate_reference')
+    denied.add('flow_generate_scene_frame')
+    denied.add('flow_generate_broll')
+    denied.add('flow_generate_scene_frames_batch')
+    denied.add('flow_generate_references_batch')
+  }
+  if (!allowComfy || forbidPaidEnv) {
+    denied.add('comfy_generate_lipsync')
+    denied.add('comfy_generate_lipsync_batch')
+    denied.add('comfy_launch_runpod')
+  }
+  if (p.allowStockDownload === false) {
+    denied.add('stock_acquire_and_import')
+  }
+  if (p.allowStockFootageSearch === false) {
+    denied.add('stock_search_media')
+    denied.add('stock_acquire_and_import')
+  }
+  if (p.allowCreativeCodeLab === false && p.allowHyperFramesRender === false) {
+    denied.add('execute_code_lab_composition')
+    denied.add('render_motion_title')
+    denied.add('render_blender_scene')
+  }
+  if (opts.autonomyMode === 'assisted') {
+    // Em modo assistido, a IA propõe o plano mas não muta a timeline/editor diretamente via MCP antes de o usuário aplicar
+    denied.add('timeline_apply_patch')
+    denied.add('import_asset_to_editor')
+    denied.add('expansion_reconcile_and_import')
+  }
+
+  return {
+    deniedTools: Array.from(denied),
+    allowPaidExternal: !forbidPaidEnv && (allowFlow || allowComfy),
+    policyReason:
+      'Ferramenta não autorizada pelas permissões de liberdade criativa / modo assistido da sessão atual do Editor.',
+  }
+}
+
 export function createScopedEditorMcpSession(opts: {
   ownerUserId: string
   label?: string
   bundlePathOverride?: string | null
+  permissions?: Partial<OpenCreativeEnginePermissions>
+  autonomyMode?: EditingDirectorAutonomyMode
+  /** Quando true (ex.: Antigravity CLI), gera nome de servidor único para evitar colisão em sessões concorrentes. */
+  uniqueServerName?: boolean
 }): ScopedEditorMcpSession {
-  const serverName = 'atlas_editor'
+  const serverName = opts.uniqueServerName
+    ? `atlas_editor_${crypto.randomBytes(3).toString('hex')}`
+    : 'atlas_editor'
   const broker = getActiveElectronCentralBroker()
   const bundlePath = opts.bundlePathOverride ?? defaultResolveAtlasMcpBundlePath()
 
@@ -91,11 +152,16 @@ export function createScopedEditorMcpSession(opts: {
     }
   }
 
+  const toolPolicy = buildEditorMcpSessionToolPolicy({
+    permissions: opts.permissions,
+    autonomyMode: opts.autonomyMode,
+  })
   const grant = broker.issueSessionToken(
     opts.ownerUserId?.trim() || 'local_default',
     opts.label ?? 'editor-ai-director',
+    toolPolicy,
   )
-  const exposedTools = broker.getExposedToolNames()
+  const exposedTools = broker.getExposedToolNames(toolPolicy)
 
   let userDataDir: string | null = null
   try {

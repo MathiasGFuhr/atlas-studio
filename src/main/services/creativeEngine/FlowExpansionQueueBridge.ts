@@ -225,6 +225,7 @@ export function createDefaultFlowExpansionProviderAdapter(
         uploadRightsConsented: true,
         autoApproveOnQcPass: true,
         allowBusyRemoteJob: true,
+        allowStandaloneWithoutGraph: true,
       }
       const env = await flowService.generateSceneInitialFrame(genInput)
       if (env.status === 'ok') {

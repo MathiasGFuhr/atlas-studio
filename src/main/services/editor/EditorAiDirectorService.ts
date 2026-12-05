@@ -859,18 +859,33 @@ export class EditorAiDirectorService {
           }
         }
         if (linkedRun.workspaceFolderPath) {
+          // ATLAS-QA-019: descoberta genérica de imagens de referência da produção atual (sem nomes de artistas fixos no código)
           const refsGenDir = path.join(linkedRun.workspaceFolderPath, '04_Referencias', 'generated')
           if (fs.existsSync(refsGenDir)) {
-            const preferredNames = [
-              'ref-plano-geral-palco_manual_v2.jpg',
-              'Plano Geral — Daniel de Jesus e Banda Posicionados no Cenário.jpg',
-              'ref-03-banda_manual_v5.jpg',
-              'ref-plano-geral-palco_v1.jpg',
-              'ref-cenario-persp-2_v2.jpg',
-            ]
-            for (const fname of preferredNames) {
-              const candidate = path.join(refsGenDir, fname)
-              if (fs.existsSync(candidate)) approvedReferenceImages.push(candidate)
+            const seenPaths = new Set(approvedReferenceEntries.map((e) => path.resolve(e.path).toLowerCase()))
+            for (const entry of approvedReferenceEntries) {
+              if (fs.existsSync(entry.path)) approvedReferenceImages.push(entry.path)
+            }
+            try {
+              const diskImages = fs
+                .readdirSync(refsGenDir, { withFileTypes: true })
+                .filter((d) => d.isFile() && /\.(png|jpe?g|webp)$/i.test(d.name))
+                .map((d) => {
+                  const full = path.join(refsGenDir, d.name)
+                  const mtimeMs = fs.statSync(full).mtimeMs
+                  return { full, mtimeMs }
+                })
+                .sort((a, b) => b.mtimeMs - a.mtimeMs)
+                .slice(0, 6)
+              for (const item of diskImages) {
+                const key = path.resolve(item.full).toLowerCase()
+                if (!seenPaths.has(key)) {
+                  seenPaths.add(key)
+                  approvedReferenceImages.push(item.full)
+                }
+              }
+            } catch {
+              /* ignora erro pontual de listagem de pasta */
             }
           }
         }
@@ -888,12 +903,24 @@ export class EditorAiDirectorService {
       /* fallback para diretório temporário em testes unitários sem app.getPath */
     }
 
+    const mergedPermissions: Partial<OpenCreativeEnginePermissions> = {
+      ...persistedRunPermissions,
+      ...(request.permissions ?? {}),
+    }
+
+    // ATLAS-QA-019: Claude via API HTTP não anexa CLI MCP; não mentir no prompt que há ferramentas MCP ativas.
+    const claudeUsesHttpApi =
+      providerUsed === 'claude' && this.deps.claudeService?.getStatus().activeModality === 'anthropic_api'
+
     const mcpSession =
-      providerUsed === 'manual'
+      providerUsed === 'manual' || claudeUsesHttpApi
         ? null
         : createScopedEditorMcpSession({
             ownerUserId: linkedOwnerUserId,
             label: `editor-director:${providerUsed}:${project.id.slice(0, 8)}`,
+            permissions: mergedPermissions,
+            autonomyMode,
+            uniqueServerName: providerUsed === 'antigravity',
           })
 
     const invokeAiProvider =
@@ -992,11 +1019,6 @@ export class EditorAiDirectorService {
       persistedPersonalLibraries = []
     }
 
-    const mergedPermissions: Partial<OpenCreativeEnginePermissions> = {
-      ...persistedRunPermissions,
-      ...(request.permissions ?? {}),
-    }
-
     try {
       const session = await defaultOpenCreativeEngineOrchestrator.directProduction({
         projectId: project.id,
@@ -1040,35 +1062,46 @@ export class EditorAiDirectorService {
             }
           : null,
         invokeAiProvider,
+        // ATLAS-QA-018: quando o usuário seleciona Claude/Codex/Antigravity, erro real jamais cai silenciosamente em local
+        failClosedOnAiProviderError: providerUsed !== 'manual',
+        // ATLAS-QA-019: preserva eventuais mutações aplicadas via MCP no SQLite durante o turno da IA
+        getLatestTimeline: () => editorRepository.getProject(project.id)?.timeline ?? null,
       })
 
-      // Importa eventuais assets gerados (Creative Code Lab / Depth 2.5D / Stock / Takes alternativos) no projeto oficial do Editor
+      const shouldPersist =
+        request.applyImmediately === true ||
+        autonomyMode === 'autonomous_direction' ||
+        autonomyMode === 'full_creative_director'
+
+      // ATLAS-QA-019: em modo assistido (preview sem aplicar), não cria assets órfãos no SQLite antes da confirmação do usuário
       const assetIdRemap = new Map<string, string>()
-      for (const added of session.addedEditorAssets) {
-        try {
-          const existing = editorRepository.findAssetBySource(project.id, added.sourcePath)
-          const saved =
-            existing ??
-            editorRepository.createAsset({
-              projectId: project.id,
-              kind: added.kind,
-              origin: 'file',
-              name: added.name,
-              sourcePath: added.sourcePath,
-              duration: added.duration,
-              width: added.width,
-              height: added.height,
-              fps: added.fps,
-              hasAudio: false,
-            })
-          assetIdRemap.set(added.assetId, saved.id)
+      if (shouldPersist) {
+        for (const added of session.addedEditorAssets) {
           try {
-            enqueueAssetProcessing(saved.id)
+            const existing = editorRepository.findAssetBySource(project.id, added.sourcePath)
+            const saved =
+              existing ??
+              editorRepository.createAsset({
+                projectId: project.id,
+                kind: added.kind,
+                origin: 'file',
+                name: added.name,
+                sourcePath: added.sourcePath,
+                duration: added.duration,
+                width: added.width,
+                height: added.height,
+                fps: added.fps,
+                hasAudio: false,
+              })
+            assetIdRemap.set(added.assetId, saved.id)
+            try {
+              enqueueAssetProcessing(saved.id)
+            } catch {
+              /* ignora em testes unitários sem pipeline de mídia */
+            }
           } catch {
-            /* ignora em testes unitários sem pipeline de mídia */
+            /* mantém referência original se repositório estiver mockado em testes */
           }
-        } catch {
-          /* mantém referência original se repositório estiver mockado em testes */
         }
       }
 
@@ -1094,11 +1127,6 @@ export class EditorAiDirectorService {
         ...session,
         finalTimeline: persistedTimeline,
       }
-
-      const shouldPersist =
-        request.applyImmediately === true ||
-        autonomyMode === 'autonomous_direction' ||
-        autonomyMode === 'full_creative_director'
 
       let appliedToProject = false
       if (shouldPersist) {

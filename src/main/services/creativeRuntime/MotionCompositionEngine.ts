@@ -18,6 +18,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
+import { logger } from '../logging/logger'
 import type {
   ProgrammableCompositionSpec,
   RenderedCompositionArtifact,
@@ -395,6 +396,9 @@ ${spec.htmlSource}
       '--disable-sync',
       '--disable-background-networking',
       '--disable-component-update',
+      '--disable-crash-reporter',
+      '--no-crash-upload',
+      '--disable-breakpad',
       '--allow-file-access-from-files',
       '--use-gl=angle',
       '--use-angle=swiftshader',
@@ -506,14 +510,25 @@ ${spec.htmlSource}
         }
         cdp.close()
       }
-      await terminateProcessTreeAndWait(chromeProc, 2500)
+      await terminateProcessTreeAndWait(chromeProc, 3000)
       // Limpa perfil efêmero do Chrome somente após a árvore de processos encerrar
-      fs.rmSync(chromeProfileDir, {
-        recursive: true,
-        force: true,
-        maxRetries: 8,
-        retryDelay: 120,
-      })
+      try {
+        await fs.promises.rm(chromeProfileDir, {
+          recursive: true,
+          force: true,
+          maxRetries: 12,
+          retryDelay: 250,
+        })
+      } catch (rmErr) {
+        logger.warn('motion_composition.chrome_profile_cleanup_deferred', {
+          chromeProfileDir,
+          error: rmErr instanceof Error ? rmErr.message : String(rmErr),
+        })
+        const deferred = setTimeout(() => {
+          fs.promises.rm(chromeProfileDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 250 }).catch(() => undefined)
+        }, 1500)
+        deferred.unref()
+      }
     }
 
     const previewFrameIdx = Math.min(frameCount - 1, Math.floor(frameCount * 0.5))

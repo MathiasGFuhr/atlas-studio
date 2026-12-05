@@ -309,6 +309,8 @@ export interface GenerateSceneInitialFrameInput {
   autoApproveOnQcPass?: boolean
   /** Permite deferir `/selftest` quando um job remoto já está ativo e `/health` + `atlasCompat` estão saudáveis. */
   allowBusyRemoteJob?: boolean
+  /** ATLAS-QA-020: permite gerar frame B-roll narrativo em projetos standalone do Editor sem VisualDependencyGraph prévio. */
+  allowStandaloneWithoutGraph?: boolean
 }
 
 export interface GenerateBrollVideoInput {
@@ -1682,6 +1684,7 @@ export class FlowSceneAndBrollService {
     approvalId?: string
     isolatedWorkspaceVerified?: boolean
     requireArtistRegistryProfile?: boolean
+    allowStandaloneWithoutGraph?: boolean
   }): SceneFrameDispatchPlanResult {
     const project = this.resolveFlowTargetProject(input.projectId)
     if (!project) {
@@ -1693,8 +1696,13 @@ export class FlowSceneAndBrollService {
       }
     }
 
-    const graphRecord = aiStudioRepository.getVisualDependencyGraph(input.runId, input.ownerUserId)
-    if (!graphRecord) {
+    const existingGraphRecord = aiStudioRepository.getVisualDependencyGraph(input.runId, input.ownerUserId)
+    const canUseSyntheticStandaloneGraph =
+      !existingGraphRecord &&
+      input.allowStandaloneWithoutGraph === true &&
+      input.sceneCategory === 'NARRATIVE_BROLL' &&
+      (!input.pertinentRefIds || input.pertinentRefIds.length === 0)
+    if (!existingGraphRecord && !canUseSyntheticStandaloneGraph) {
       return {
         allowed: false,
         status: 'fatal_error',
@@ -1702,6 +1710,20 @@ export class FlowSceneAndBrollService {
         message: 'Grafo visual não encontrado para esta execução.',
       }
     }
+    const graphRecord: NonNullable<ReturnType<typeof aiStudioRepository.getVisualDependencyGraph>> =
+      existingGraphRecord ?? {
+        graph: {
+          projectId: input.projectId,
+          runId: input.runId,
+          schemaVersion: '1.0.0',
+          nodes: {},
+          scenes: {},
+          updatedAt: new Date().toISOString(),
+        },
+        flowProjectId: null,
+        flowProjectTitle: null,
+        updatedAt: new Date().toISOString(),
+      }
 
     // 1. Resolver metadados e referências vinculadas da cena no SQLite (`ai_studio_scenes`), mesmo se o chamador omitiu `pertinentRefIds`!
     const allStoryboardScenes = aiStudioRepository.listStoryboardScenes(input.runId, input.ownerUserId)
@@ -2169,6 +2191,7 @@ export class FlowSceneAndBrollService {
       approvalId: ledgerAnchor?.id ?? `standalone_editor_${input.runId}`,
       isolatedWorkspaceVerified: input.isolatedWorkspaceVerified,
       requireArtistRegistryProfile: input.requireArtistRegistryProfile,
+      allowStandaloneWithoutGraph: input.allowStandaloneWithoutGraph,
     })
 
     if (!plan.allowed) {

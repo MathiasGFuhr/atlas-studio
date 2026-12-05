@@ -198,7 +198,14 @@ function buildHumanProgressSteps(
       status: stockCount > 0 ? 'done' : 'skipped',
       detail:
         stockCount > 0
-          ? 'Licenças verificadas e harmonizadas na timeline'
+          ? (() => {
+              const used = session.stockActivity?.usedInTimelineCount
+              const validated = session.stockActivity?.validatedCount
+              if (typeof used === 'number' && typeof validated === 'number') {
+                return `${validated} validada(s) · ${used} aplicada(s) na timeline`
+              }
+              return 'Licenças verificadas e harmonizadas na timeline'
+            })()
           : stockQueried
             ? 'Nenhum arquivo externo precisou ser adicionado'
             : 'Edição focada nas mídias da produção',
@@ -419,15 +426,16 @@ export function AiDirectorLibraryPanel({
     setSelectedModel('')
   }, [selectedProvider])
 
+  const isExpansionPolling =
+    expansionSession != null &&
+    expansionSession.phase !== 'completed' &&
+    expansionSession.phase !== 'cancelled' &&
+    expansionSession.phase !== 'paused' &&
+    expansionSession.phase !== 'failed' &&
+    expansionSession.phase !== 'phase_a_planning'
+
   useEffect(() => {
-    if (!projectId || !api.editor?.getCinematicExpansionSession) return
-    const active =
-      expansionSession != null &&
-      expansionSession.phase !== 'completed' &&
-      expansionSession.phase !== 'cancelled' &&
-      expansionSession.phase !== 'paused' &&
-      expansionSession.phase !== 'failed'
-    if (!active) return
+    if (!projectId || !api.editor?.getCinematicExpansionSession || !isExpansionPolling) return
     const timer = window.setInterval(() => {
       void api.editor
         .getCinematicExpansionSession(projectId)
@@ -437,7 +445,7 @@ export function AiDirectorLibraryPanel({
         .catch(() => undefined)
     }, 3500)
     return () => window.clearInterval(timer)
-  }, [api, expansionSession, projectId])
+  }, [api, isExpansionPolling, projectId])
 
   const handleChangeCreativeFreedom = useCallback(
     (next: ProductionCreativeFreedomPermissions) => {
@@ -1001,7 +1009,7 @@ export function AiDirectorLibraryPanel({
               {/* Controles limpos de sessão Flow quando ativa */}
               {activeExpSession && isFlowActive ? (
                 <div className="flex flex-wrap items-center gap-2 border-t border-border-soft pt-3">
-                  {activeExpSession.phase === 'paused' ? (
+                  {activeExpSession.phase === 'paused' || activeExpSession.phase === 'phase_a_planning' ? (
                     <button
                       type="button"
                       disabled={controllingExpansion}
@@ -1009,7 +1017,7 @@ export function AiDirectorLibraryPanel({
                       className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-on-accent hover:bg-accent-hover disabled:opacity-45"
                     >
                       <Play className="h-3.5 w-3.5" />
-                      Retomar
+                      {activeExpSession.phase === 'phase_a_planning' ? 'Iniciar expansão' : 'Retomar'}
                     </button>
                   ) : (
                     <button

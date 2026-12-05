@@ -1110,14 +1110,29 @@ export class AntigravityService {
 
       const run = this.resolveAntigravityRun({ model: opts.model, effort: opts.effort })
       const trackLiveness = opts.trackLiveness === true
-      // Sem limitador de tempo: turnos de IA aguardam conclusão completa sem corte por relógio ou inatividade.
-      const baseTimeoutMs = 0
-      const inactivityTimeoutMs = undefined
+      // Respeita timeoutMs/printTimeout explícitos (ex.: Editor AI Director), mantendo 0 apenas quando omitidos.
+      const baseTimeoutMs =
+        typeof opts.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
+          ? Math.round(opts.timeoutMs)
+          : 0
+      const inactivityTimeoutMs =
+        typeof opts.inactivityTimeoutMs === 'number' && Number.isFinite(opts.inactivityTimeoutMs) && opts.inactivityTimeoutMs > 0
+          ? Math.round(opts.inactivityTimeoutMs)
+          : undefined
       const softStillRunningMs =
         opts.softStillRunningMs ?? (trackLiveness ? 45_000 : undefined)
       const heartbeatIntervalMs =
         opts.heartbeatIntervalMs ?? (trackLiveness ? 20_000 : undefined)
-      const maxWallClockMs = undefined
+      const maxWallClockMs =
+        typeof opts.maxWallClockMs === 'number' && Number.isFinite(opts.maxWallClockMs) && opts.maxWallClockMs > 0
+          ? Math.round(opts.maxWallClockMs)
+          : undefined
+      const effectivePrintTimeout =
+        typeof opts.printTimeout === 'string' && opts.printTimeout.trim()
+          ? opts.printTimeout.trim()
+          : baseTimeoutMs > 0
+            ? `${Math.max(1, Math.ceil(baseTimeoutMs / 1000))}s`
+            : '0'
 
       const buildArgs = (params: {
         useStreamJson: boolean
@@ -1129,7 +1144,7 @@ export class AntigravityService {
           '--json-schema',
           schemaPath,
           '--print-timeout',
-          '0',
+          effectivePrintTimeout,
         ]
         if (opts.executionMode) {
           args.push('--mode', opts.executionMode)

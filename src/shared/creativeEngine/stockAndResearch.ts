@@ -251,7 +251,8 @@ export function evaluateStockLicenseCompliance(
     reasons.push('Mídia não possui permissão explícita para uso comercial.')
   }
 
-  if (candidate.width > 0 && candidate.width < 640) {
+  const minWidth = candidate.origin === 'personal_library' ? 320 : 640
+  if (candidate.width > 0 && candidate.width < minWidth) {
     reasons.push(`Resolução insuficiente para videoclipe profissional (${candidate.width}x${candidate.height}).`)
   }
 

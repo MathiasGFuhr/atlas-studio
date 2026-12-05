@@ -87,6 +87,12 @@ export interface CreativeStockActivitySummary {
   selectedCount: number
   downloadedCount: number
   deduplicatedCount: number
+  /** Quantidade de mídias efetivamente validadas tecnicamente (FFmpeg/imagem). */
+  validatedCount?: number
+  /** Quantidade de mídias efetivamente importadas como assets no projeto do Editor. */
+  importedCount?: number
+  /** Quantidade de mídias efetivamente inseridas como clipes na timeline final. */
+  usedInTimelineCount?: number
   asyncNonBlocking: boolean
   diagnostics: Array<{ source: StockSourceId; ok: boolean; count: number; note: string }>
 }
@@ -160,6 +166,10 @@ export interface CreativeDirectorSessionSnapshot {
   modelUsed: string | null
   canonicalModelUsed?: string | null
   costNote?: string | null
+  /** Indica explicitamente que o provedor IA escolhido falhou e um fallback local determinístico ocorreu (nunca ocultado). */
+  aiProviderFallbackUsed?: boolean
+  /** Mensagem sanitizada do erro do provedor IA quando aplicável. */
+  aiProviderError?: string | null
   /** Prompt original integral escrito pelo usuário — direção criativa soberana da sessão. */
   userPrompt?: string
   /** Permissões efetivamente autorizadas pelo usuário para esta sessão. */

@@ -139,6 +139,7 @@ export function CinematicExpansionPanel({
     session.phase !== 'cancelled' &&
     session.phase !== 'failed'
   const isSessionPaused = session?.phase === 'paused'
+  const isSessionAwaitingStart = session?.phase === 'phase_a_planning'
 
   return (
     <section
@@ -348,7 +349,7 @@ export function CinematicExpansionPanel({
             </div>
 
             <div className="flex items-center gap-1">
-              {isSessionActive && !isSessionPaused && onPauseSession ? (
+              {isSessionActive && !isSessionPaused && !isSessionAwaitingStart && onPauseSession ? (
                 <button
                   type="button"
                   title="Pausar expansão"
@@ -360,10 +361,10 @@ export function CinematicExpansionPanel({
                   <Pause className="h-3 w-3" />
                 </button>
               ) : null}
-              {isSessionPaused && onResumeSession ? (
+              {(isSessionPaused || isSessionAwaitingStart) && onResumeSession ? (
                 <button
                   type="button"
-                  title="Retomar expansão"
+                  title={isSessionAwaitingStart ? 'Iniciar expansão planejada' : 'Retomar expansão'}
                   data-testid="expansion-btn-resume"
                   disabled={busy}
                   onClick={() => onResumeSession(session.sessionId)}

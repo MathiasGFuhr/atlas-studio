@@ -118,6 +118,128 @@ interface PersistedPixabayCacheEntry {
 const ATLAS_STOCK_UA = 'AtlasStudio/2.0 (https://atlasstudio.app; licensed-stock-client)'
 const PIXABAY_CACHE_TTL_MS = 24 * 60 * 60_000
 
+function writeFileAtomicSync(destPath: string, data: string | Buffer): void {
+  const dir = path.dirname(destPath)
+  fs.mkdirSync(dir, { recursive: true })
+  const tmpPath = `${destPath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`
+  try {
+    fs.writeFileSync(tmpPath, data)
+    let renamed = false
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      try {
+        fs.renameSync(tmpPath, destPath)
+        renamed = true
+        break
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code
+        if ((code === 'EPERM' || code === 'EBUSY' || code === 'EACCES') && attempt < 3) {
+          continue
+        }
+        throw err
+      }
+    }
+    if (!renamed) {
+      fs.writeFileSync(destPath, data)
+    }
+  } finally {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath)
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+/**
+ * Lê dimensões reais de imagem local (PNG, JPEG, WebP, GIF, BMP) sem invocar `probeVideo`,
+ * evitando que `Duration: N/A` rejeite e apague imagens válidas baixadas de bancos de mídia.
+ */
+export function probeImageFileDimensions(filePath: string): { width: number; height: number } | null {
+  try {
+    const buf = fs.readFileSync(filePath)
+    if (buf.length < 16) return null
+    if (buf.length >= 24 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+      const width = buf.readUInt32BE(16)
+      const height = buf.readUInt32BE(20)
+      return width > 0 && height > 0 ? { width, height } : null
+    }
+    if (buf.length >= 10 && buf.toString('ascii', 0, 3) === 'GIF') {
+      const width = buf.readUInt16LE(6)
+      const height = buf.readUInt16LE(8)
+      return width > 0 && height > 0 ? { width, height } : null
+    }
+    if (buf.length >= 26 && buf[0] === 0x42 && buf[1] === 0x4d) {
+      const width = Math.abs(buf.readInt32LE(18))
+      const height = Math.abs(buf.readInt32LE(22))
+      return width > 0 && height > 0 ? { width, height } : null
+    }
+    if (buf.length >= 30 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') {
+      const chunk = buf.toString('ascii', 12, 16)
+      if (chunk === 'VP8X' && buf.length >= 30) {
+        const width = 1 + (buf[24]! | (buf[25]! << 8) | (buf[26]! << 16))
+        const height = 1 + (buf[27]! | (buf[28]! << 8) | (buf[29]! << 16))
+        return width > 0 && height > 0 ? { width, height } : null
+      }
+      if (chunk === 'VP8 ' && buf.length >= 30) {
+        const width = buf.readUInt16LE(26) & 0x3fff
+        const height = buf.readUInt16LE(28) & 0x3fff
+        return width > 0 && height > 0 ? { width, height } : null
+      }
+      if (chunk === 'VP8L' && buf.length >= 25) {
+        const b0 = buf[21]!
+        const b1 = buf[22]!
+        const b2 = buf[23]!
+        const b3 = buf[24]!
+        const width = 1 + (b0 | ((b1 & 0x3f) << 8))
+        const height = 1 + (((b1 & 0xc0) >> 6) | (b2 << 2) | ((b3 & 0x0f) << 10))
+        return width > 0 && height > 0 ? { width, height } : null
+      }
+    }
+    if (buf[0] === 0xff && buf[1] === 0xd8) {
+      let offset = 2
+      while (offset + 9 < buf.length) {
+        if (buf[offset] !== 0xff) {
+          offset += 1
+          continue
+        }
+        while (offset < buf.length && buf[offset] === 0xff) offset += 1
+        if (offset >= buf.length) break
+        const marker = buf[offset]!
+        offset += 1
+        if (marker === 0xd8 || marker === 0xd9 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+          continue
+        }
+        if (offset + 2 > buf.length) break
+        const segLen = buf.readUInt16BE(offset)
+        if (
+          (marker >= 0xc0 && marker <= 0xc3) ||
+          (marker >= 0xc5 && marker <= 0xc7) ||
+          (marker >= 0xc9 && marker <= 0xcb) ||
+          (marker >= 0xcd && marker <= 0xcf)
+        ) {
+          if (offset + 7 <= buf.length) {
+            const height = buf.readUInt16BE(offset + 3)
+            const width = buf.readUInt16BE(offset + 5)
+            return width > 0 && height > 0 ? { width, height } : null
+          }
+          break
+        }
+        if (segLen < 2) break
+        offset += segLen
+      }
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+function resolvePexelsOrientation(aspect?: '16:9' | '9:16' | '1:1'): 'landscape' | 'portrait' | 'square' {
+  if (aspect === '9:16') return 'portrait'
+  if (aspect === '1:1') return 'square'
+  return 'landscape'
+}
+
 function readHeaderCaseInsensitive(
   headers: { get: (name: string) => string | null } | Headers | undefined,
   names: string[],
@@ -350,8 +472,8 @@ export class StockFootageEngineService {
         })
       }
       const existing = libs.filter((l) => fs.existsSync(l.rootDir))
-      const samples = this.searchPersonalLibraries('', 'video', 3)
-        .concat(this.searchPersonalLibraries('', 'image', 2))
+      const samples = (await this.searchPersonalLibraries('', 'video', 3))
+        .concat(await this.searchPersonalLibraries('', 'image', 2))
         .slice(0, 3)
         .map(toConnectionSample)
       return finalize({
@@ -667,7 +789,7 @@ export class StockFootageEngineService {
     for (const source of sources) {
       if (source === 'personal_library') {
         const libs = this.listPersonalLibraries()
-        const items = this.searchPersonalLibraries(request.query, request.mediaKind, limit)
+        const items = await this.searchPersonalLibraries(request.query, request.mediaKind, limit)
         rawCandidates.push(...items)
         sourceDiagnostics.push({
           source,
@@ -689,7 +811,13 @@ export class StockFootageEngineService {
           continue
         }
         try {
-          const { items, rateLimit } = await this.searchPexels(request.query, request.mediaKind, limit, key)
+          const { items, rateLimit } = await this.searchPexels(
+            request.query,
+            request.mediaKind,
+            limit,
+            key,
+            request.preferredAspect,
+          )
           rawCandidates.push(...items)
           sourceDiagnostics.push({
             source,
@@ -823,11 +951,11 @@ export class StockFootageEngineService {
     }
   }
 
-  private searchPersonalLibraries(
+  private async searchPersonalLibraries(
     query: string,
     mediaKind: 'video' | 'image',
     limit: number,
-  ): StockMediaCandidate[] {
+  ): Promise<StockMediaCandidate[]> {
     const rawTokens = query
       .toLowerCase()
       .split(/[\s,;/]+/)
@@ -871,6 +999,38 @@ export class StockFootageEngineService {
         if (!allowedExts.has(ext)) continue
         const lowerName = entry.name.toLowerCase()
         if (tokens.length > 0 && !tokens.some((t) => lowerName.includes(t))) continue
+
+        let probedWidth = 1920
+        let probedHeight = 1080
+        let probedDuration: number | null = mediaKind === 'video' ? 8 : null
+        if (mediaKind === 'image') {
+          const dims = probeImageFileDimensions(fullPath)
+          if (dims) {
+            probedWidth = dims.width
+            probedHeight = dims.height
+          }
+        } else {
+          try {
+            const p = this.mediaProbeImpl
+              ? await this.mediaProbeImpl(fullPath)
+              : await probeVideo(fullPath).then((v) => ({
+                  width: v.width,
+                  height: v.height,
+                  durationSec: v.duration,
+                  fps: v.fps,
+                }))
+            if (p.width > 0 && p.height > 0) {
+              probedWidth = p.width
+              probedHeight = p.height
+            }
+            if (p.durationSec > 0) {
+              probedDuration = p.durationSec
+            }
+          } catch {
+            /* mantém fallback seguro para arquivos sintéticos em testes unitários */
+          }
+        }
+
         out.push({
           id: `${lib.id}-${crypto.createHash('sha1').update(fullPath).digest('hex').slice(0, 10)}`,
           origin: 'personal_library',
@@ -884,9 +1044,9 @@ export class StockFootageEngineService {
           commercialUseAllowed: true,
           attributionRequired: false,
           usageRestrictions: ['Uso autorizado pelo proprietário da biblioteca pessoal.'],
-          width: 1920,
-          height: 1080,
-          durationSec: mediaKind === 'video' ? 8 : null,
+          width: probedWidth,
+          height: probedHeight,
+          durationSec: probedDuration,
           tags: path
             .parse(entry.name)
             .name.split(/[\s_-]+/)
@@ -981,11 +1141,13 @@ export class StockFootageEngineService {
     mediaKind: 'video' | 'image',
     limit: number,
     apiKey: string,
+    preferredAspect?: '16:9' | '9:16' | '1:1',
   ): Promise<{ items: StockMediaCandidate[]; rateLimit: StockRateLimitInfo | null }> {
+    const orientation = resolvePexelsOrientation(preferredAspect)
     const endpoint =
       mediaKind === 'video'
-        ? `https://api.pexels.com/videos/search?query=${encodeURIComponent(query)}&per_page=${limit}&orientation=landscape`
-        : `https://api.pexels.com/v1/search?query=${encodeURIComponent(query)}&per_page=${limit}&orientation=landscape`
+        ? `https://api.pexels.com/videos/search?query=${encodeURIComponent(query)}&per_page=${limit}&orientation=${orientation}`
+        : `https://api.pexels.com/v1/search?query=${encodeURIComponent(query)}&per_page=${limit}&orientation=${orientation}`
 
     const res = await this.fetchImpl(endpoint, {
       method: 'GET',
@@ -1176,10 +1338,9 @@ export class StockFootageEngineService {
     if (!this.sharedCacheDir) return
     try {
       fs.mkdirSync(this.sharedCacheDir, { recursive: true })
-      fs.writeFileSync(
+      writeFileAtomicSync(
         path.join(this.sharedCacheDir, 'media-dedup-index.json'),
         JSON.stringify(entries.slice(-500), null, 2),
-        'utf8',
       )
     } catch {
       /* best-effort */
@@ -1260,7 +1421,7 @@ export class StockFootageEngineService {
         if (!res.ok) throw new Error(`Falha ao baixar mídia licenciada (HTTP ${res.status}).`)
         const buf = Buffer.from(await res.arrayBuffer())
         if (buf.length < 32) throw new Error('Arquivo baixado inválido ou vazio.')
-        fs.writeFileSync(targetPath, buf)
+        writeFileAtomicSync(targetPath, buf)
       }
     }
 
@@ -1282,14 +1443,23 @@ export class StockFootageEngineService {
 
     if (input.verifyTechnicalIntegrity || this.mediaProbeImpl) {
       try {
-        const probed = this.mediaProbeImpl
-          ? await this.mediaProbeImpl(targetPath)
-          : await probeVideo(targetPath).then((p) => ({
-              width: p.width,
-              height: p.height,
-              durationSec: p.duration,
-              fps: p.fps,
-            }))
+        let probed: { width: number; height: number; durationSec: number; fps: number }
+        if (this.mediaProbeImpl) {
+          probed = await this.mediaProbeImpl(targetPath)
+        } else if (input.candidate.mediaKind === 'image') {
+          const imgDims = probeImageFileDimensions(targetPath)
+          if (!imgDims) {
+            throw new Error('Cabeçalho de imagem inválido ou formato não suportado.')
+          }
+          probed = { width: imgDims.width, height: imgDims.height, durationSec: 0, fps: 0 }
+        } else {
+          probed = await probeVideo(targetPath).then((p) => ({
+            width: p.width,
+            height: p.height,
+            durationSec: p.duration,
+            fps: p.fps,
+          }))
+        }
         if (probed.width < 320 || probed.height < 180) {
           fs.rmSync(targetPath, { force: true })
           throw new Error(`Mídia rejeitada na validação técnica: resolução insuficiente (${probed.width}x${probed.height}).`)
@@ -1372,7 +1542,7 @@ export class StockFootageEngineService {
       ...existing.filter((r) => r.provenanceId !== finalProvenance.provenanceId),
       finalProvenance,
     ]
-    fs.writeFileSync(ledgerPath, JSON.stringify(nextLedger, null, 2), 'utf8')
+    writeFileAtomicSync(ledgerPath, JSON.stringify(nextLedger, null, 2))
 
     // Adaptação visual coerente com a fotografia da produção
     const hint = (input.targetPaletteHint ?? '').toLowerCase()
