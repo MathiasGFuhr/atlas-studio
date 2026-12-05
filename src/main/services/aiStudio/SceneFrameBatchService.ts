@@ -62,7 +62,7 @@ import {
   type FlowDispatchGovernor,
   type FlowDispatchLease,
 } from '../flow/FlowDispatchGovernor'
-import { sharedFlowStageTimings } from '../flow/flowStageTimings'
+import { mapProviderTimingsToStagePatch, sharedFlowStageTimings } from '../flow/flowStageTimings'
 import {
   classifySceneImageRequirements,
   evaluateProductionStoryboardPhaseState,
@@ -3518,6 +3518,9 @@ export class SceneFrameBatchService {
           sharedFlowStageTimings.patchLatest(runId, 'frame', item.sceneId, {
             qcQueueWaitMs,
             qcMs,
+            ...(qcResult.decision === 'approved' || qcResult.decision === 'rejected'
+              ? { outcome: qcResult.decision }
+              : {}),
             timestamps: { qcStartedAt: qcStartedAtIso, qcFinishedAt: qcFinishedAtIso },
           })
           logger.info('ai_studio.flow_pipeline.qc_timings', {
@@ -4298,13 +4301,18 @@ export class SceneFrameBatchService {
               }
               item.updatedAt = detectedIso
             }
+            const providerStagePatch = mapProviderTimingsToStagePatch(remoteJob.providerTimings)
             sharedFlowStageTimings.record({
               targetKind: wj.kind === 'frame_image' ? 'frame' : 'broll_video',
               runId,
               targetId: wj.sceneId,
               providerJobId: wj.providerJobId,
-              generationMs: Math.max(0, (wj.generationFinishedAtMs ?? checkedMs) - wj.submittedAtMs),
+              ...providerStagePatch,
+              generationMs:
+                providerStagePatch.generationMs ??
+                Math.max(0, (wj.generationFinishedAtMs ?? checkedMs) - wj.submittedAtMs),
               ...(detectLagMs != null ? { detectLagMs } : {}),
+              ...(item && item.attempts > 1 ? { retryAttempt: item.attempts - 1 } : {}),
               timestamps: {
                 submittedAt: wj.submittedAt,
                 flowCompletedAt:

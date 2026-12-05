@@ -7,7 +7,7 @@ import {
   type OfficialSingerIdentityTraits,
 } from '../../../shared/aiStudio/singerIdentityLock'
 import { applyGlobalImageRealismPolicy } from '../../../shared/aiStudio/photographicRealismPolicy'
-import { sharedFlowStageTimings } from '../flow/flowStageTimings'
+import { mapProviderTimingsToStagePatch, sharedFlowStageTimings } from '../flow/flowStageTimings'
 import { defaultSingerIdentityTraitsService, type SingerIdentityTraitsService } from './singerIdentityTraits'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -1418,12 +1418,18 @@ export class FlowReferenceGenerationService {
 
       const buildCurrentPreflightKeyInput = () => ({
         scope: preflightScope,
+        namespace: 'reference_image',
         flowPilotVersion: healthReport?.version ?? null,
         compatRevision: activeRevision,
         accountId: getObservedFlowAccountId(preflightScope),
         modelId: preflightModelKey,
         expectedFreeOnly: effectiveExpectedFreeOnly,
       })
+
+      const isValidRefPreflight = (
+        p: RefPreflightCachedPayload | null | undefined,
+      ): p is RefPreflightCachedPayload =>
+        Boolean(p && typeof p.chosenModelId === 'string' && p.chosenModelId.trim().length > 0)
 
       let preflightCacheHit = false
       let preflightPayload: RefPreflightCachedPayload | null = null
@@ -1447,7 +1453,7 @@ export class FlowReferenceGenerationService {
         }
       } else {
         const cachedEntry = getValidFlowPreflight<RefPreflightCachedPayload>(buildCurrentPreflightKeyInput())
-        if (cachedEntry) {
+        if (cachedEntry && isValidRefPreflight(cachedEntry.payload)) {
           preflightCacheHit = true
           preflightPayload = cachedEntry.payload
         }
@@ -1461,7 +1467,7 @@ export class FlowReferenceGenerationService {
         const outcome: PreflightOutcome = await withFlowPilotPreflightLock(async () => {
           // Double-checked locking: outro chamador concorrente pode ter acabado de popular o cache.
           const rechecked = getValidFlowPreflight<RefPreflightCachedPayload>(buildCurrentPreflightKeyInput())
-          if (rechecked) {
+          if (rechecked && isValidRefPreflight(rechecked.payload)) {
             return { ok: true as const, payload: rechecked.payload, cacheHit: true }
           }
 
@@ -1914,6 +1920,7 @@ export class FlowReferenceGenerationService {
               recordFlowPreflightSuccess(
                 {
                   scope: preflightScope,
+                  namespace: 'reference_image',
                   flowPilotVersion: resolvedVer,
                   compatRevision: activeRevision,
                   accountId: detectedAccountId,
@@ -1991,7 +1998,10 @@ export class FlowReferenceGenerationService {
           ? existingLedgerForRequest.metadata.flowBalanceBefore
           : null
       const flowBalanceBefore = priorFlowBalanceBefore ?? preflightPayload.flowBalanceBefore
-      const chosenModelId = preflightPayload.chosenModelId
+      const chosenModelId =
+        preflightPayload.chosenModelId?.trim() ||
+        explicitRequestedModel ||
+        DEFAULT_AI_STUDIO_IMAGE_MODEL
       const providerQuotedPerImage = preflightPayload.providerQuotedPerImage
 
       const effectiveUnitReserve =
@@ -2898,8 +2908,11 @@ export class FlowReferenceGenerationService {
         }
 
         const settledJob = finalJob
+        const providerStagePatch = mapProviderTimingsToStagePatch(settledJob.providerTimings)
         sharedFlowStageTimings.patchLatest(input.runId, 'reference', refId, {
-          generationMs: Date.now() - remoteGenStartedAt,
+          ...providerStagePatch,
+          generationMs: providerStagePatch.generationMs ?? Date.now() - remoteGenStartedAt,
+          ...(settledJob.status !== 'completed' ? { outcome: 'failed' } : {}),
         })
         if (settledJob.status !== 'completed' || !settledJob.assets || settledJob.assets.length === 0) {
           const rawProviderErrCode = (settledJob.errorCode ?? '').trim().toLowerCase()

@@ -28,6 +28,11 @@ export const FLOW_PREFLIGHT_CACHE_TTL_MS = 10 * 60_000
 export interface FlowPreflightCacheKeyInput {
   /** Escopo do endpoint FlowPilot (ex.: `http:http://127.0.0.1:47820`). */
   scope: string
+  /**
+   * Namespace lógico do chamador (ex.: `reference_image`, `scene_image`, `scene_video`)
+   * para impedir colisão de payloads com schemas distintos sob o mesmo `modelId`.
+   */
+  namespace?: string | null
   flowPilotVersion: string | null | undefined
   /** Revisão de compatibilidade / versão do hook ativo. */
   compatRevision: string | null | undefined
@@ -73,14 +78,17 @@ function norm(v: string | null | undefined, fallback: string): string {
 }
 
 export function buildFlowPreflightCacheKey(input: FlowPreflightCacheKeyInput): string {
-  return [
+  const ns = String(input.namespace ?? '').trim().toLowerCase()
+  const parts = [
     norm(input.scope, 'default'),
+    ...(ns ? [`ns=${ns}`] : []),
     `v=${norm(input.flowPilotVersion, 'unknown')}`,
     `compat=${norm(input.compatRevision, 'none')}`,
     `acct=${norm(input.accountId, 'unknown').toLowerCase()}`,
     `model=${norm(input.modelId, 'default').toLowerCase()}`,
     `free=${input.expectedFreeOnly ? '1' : '0'}`,
-  ].join('|')
+  ]
+  return parts.join('|')
 }
 
 /** Conta conhecida para o escopo (a última vista em doctor/credits), ou `unknown`. */

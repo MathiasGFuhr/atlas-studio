@@ -25,6 +25,7 @@ import type {
   FlowProvider,
   FlowProviderConnectionStatus,
   FlowProviderJobResult,
+  FlowProviderJobTimings,
   FlowRemoteAssetRef,
   FlowVideoSubmitRequest,
 } from './FlowProvider'
@@ -41,16 +42,49 @@ export interface FlowPilotActiveJobHealthInfo {
   stagnant: boolean
 }
 
+export interface FlowPilotStagePercentileInfo {
+  count: number
+  avgMs: number
+  p50Ms: number
+  p95Ms: number
+  maxMs: number
+}
+
 export interface FlowPilotHealthConcurrencyTelemetry {
   maxConcurrency?: number
   activeLanes?: number
   activeImageGenerations?: number
   openTabs?: number
   gatePatched?: boolean
+  completedJobs?: number
+  failedJobs?: number
+  submitGateWaitMsTotal?: number
+  submitGateHeldMsTotal?: number
+  focusChecksTotal?: number
+  focusFailures?: number
+  focusAcquireMsTotal?: number
+  clearComposerMsTotal?: number
+  applySettingsMsTotal?: number
+  referencesAttachMsTotal?: number
+  referenceUploadMsTotal?: number
+  fillPromptMsTotal?: number
+  gridSettleMsTotal?: number
+  submitMsTotal?: number
+  referencesReusedTotal?: number
+  referencesUploadedTotal?: number
+  gridSettlesSkipped?: number
+  clickPrimaryOk?: number
+  clickForceFallback?: number
+  clickDomFallback?: number
+  clickFailures?: number
+  directImageDownloads?: number
+  viewerFallbackDownloads?: number
   reapedStagnantJobs?: number
   queuedCount?: number
   oldestQueuedAgeMs?: number | null
   activeJobs?: FlowPilotActiveJobHealthInfo[]
+  stagePercentiles?: Record<string, FlowPilotStagePercentileInfo>
+  recentTimings?: Array<FlowProviderJobTimings & { recordedAt?: string }>
 }
 
 export const DEFAULT_FLOWPILOT_HTTP_URL = 'http://127.0.0.1:47820'
@@ -247,6 +281,54 @@ export function extractFlowProjectIdFromDto(job?: FlowPilotJobDto | null): strin
   const fromErr = FLOW_PROJECT_ID_IN_URL_RE.exec(job?.error?.message ?? '')?.[1]?.trim()
   if (fromErr) return fromErr
   return null
+}
+
+/** Extrai telemetria granular de subetapas gravada pelo hook `6.8.0` no recibo `atlas-image:{...}`. */
+export function extractProviderJobTimingsFromDto(job?: FlowPilotJobDto | null): FlowProviderJobTimings | null {
+  if (!job?.note?.startsWith('atlas-image:')) return null
+  try {
+    const receipt = JSON.parse(job.note.slice('atlas-image:'.length)) as {
+      timings?: Record<string, unknown>
+    }
+    const raw = receipt?.timings
+    if (!raw || typeof raw !== 'object') return null
+    const num = (v: unknown): number | undefined =>
+      typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.round(v) : undefined
+    const out: FlowProviderJobTimings = {}
+    const msFields = [
+      'gateWaitMs',
+      'focusAcquireMs',
+      'clearComposerMs',
+      'applySettingsMs',
+      'referencesAttachMs',
+      'referenceUploadMs',
+      'fillPromptMs',
+      'gridSettleMs',
+      'submitMs',
+      'preSubmitTotalMs',
+      'generationMs',
+      'downloadMs',
+      'totalMs',
+      'referencesTotalCount',
+      'referencesReusedCount',
+      'referencesUploadedCount',
+    ] as const
+    let anyField = false
+    for (const field of msFields) {
+      const val = num(raw[field])
+      if (val !== undefined) {
+        out[field] = val
+        anyField = true
+      }
+    }
+    if (typeof raw.submitConfirmed === 'boolean') {
+      out.submitConfirmed = raw.submitConfirmed
+      anyField = true
+    }
+    return anyField ? out : null
+  } catch {
+    return null
+  }
 }
 
 /** O Flow confirmou as mídias antes de o download do FlowPilot falhar ou ser interrompido. */
@@ -1772,6 +1854,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
           startedAt: typeof j.startedAt === 'string' ? j.startedAt : null,
           finishedAt: typeof j.finishedAt === 'string' ? j.finishedAt : null,
           requestType,
+          providerTimings: extractProviderJobTimingsFromDto(j),
           errorCode: status === 'failed' ? (j.error?.code ?? null) : null,
           errorMessage:
             status === 'failed'
@@ -1797,6 +1880,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
       createdAt: typeof job?.createdAt === 'string' ? job.createdAt : null,
       startedAt: typeof job?.startedAt === 'string' ? job.startedAt : null,
       finishedAt: typeof job?.finishedAt === 'string' ? job.finishedAt : null,
+      providerTimings: extractProviderJobTimingsFromDto(job),
       modelUsed:
         typeof job?.modelUsed === 'string' && job.modelUsed.trim()
           ? job.modelUsed.trim()

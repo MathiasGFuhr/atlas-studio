@@ -58,6 +58,26 @@ export type FlowJobSubmission = {
 
 export type FlowProviderJobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
 
+export type FlowProviderJobTimings = {
+  gateWaitMs?: number | null
+  focusAcquireMs?: number | null
+  clearComposerMs?: number | null
+  applySettingsMs?: number | null
+  referencesAttachMs?: number | null
+  referenceUploadMs?: number | null
+  referencesTotalCount?: number
+  referencesReusedCount?: number
+  referencesUploadedCount?: number
+  fillPromptMs?: number | null
+  gridSettleMs?: number | null
+  submitMs?: number | null
+  submitConfirmed?: boolean | null
+  preSubmitTotalMs?: number | null
+  generationMs?: number | null
+  downloadMs?: number | null
+  totalMs?: number | null
+}
+
 export type FlowProviderJobResult = {
   externalJobId: string
   status: FlowProviderJobStatus
@@ -78,6 +98,8 @@ export type FlowProviderJobResult = {
   startedAt?: string | null
   finishedAt?: string | null
   requestType?: 'image' | 'video' | 'download' | null
+  /** Telemetria granular por subetapa do FlowPilot (quando disponível no recibo `atlas-image:`). */
+  providerTimings?: FlowProviderJobTimings | null
 }
 
 export type FlowDownloadedAssetInfo = {

@@ -7,7 +7,7 @@ import {
   applyGlobalImageRealismPolicy,
   applyGlobalVeo3RealismPolicy,
 } from '../../../shared/aiStudio/photographicRealismPolicy'
-import { sharedFlowStageTimings } from '../flow/flowStageTimings'
+import { mapProviderTimingsToStagePatch, sharedFlowStageTimings } from '../flow/flowStageTimings'
 import { defaultSingerIdentityTraitsService } from './singerIdentityTraits'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -2338,6 +2338,7 @@ export class FlowSceneAndBrollService {
 
       const buildSceneImgPreflightKeyInput = () => ({
         scope: preflightScope,
+        namespace: 'scene_image',
         flowPilotVersion: precheckHealthCompat.version,
         compatRevision: activeRevision,
         accountId: getObservedFlowAccountId(preflightScope),
@@ -2345,8 +2346,19 @@ export class FlowSceneAndBrollService {
         expectedFreeOnly,
       })
 
-      let scenePreflight: SceneImagePreflightPayload | null =
-        getValidFlowPreflight<SceneImagePreflightPayload>(buildSceneImgPreflightKeyInput())?.payload ?? null
+      const isValidSceneImgPreflight = (
+        p: SceneImagePreflightPayload | null | undefined,
+      ): p is SceneImagePreflightPayload =>
+        Boolean(p && typeof p.matchedModelId === 'string' && p.matchedModelId.trim().length > 0)
+
+      const cachedSceneImgPreflight = getValidFlowPreflight<SceneImagePreflightPayload>(
+        buildSceneImgPreflightKeyInput(),
+      )?.payload
+      let scenePreflight: SceneImagePreflightPayload | null = isValidSceneImgPreflight(
+        cachedSceneImgPreflight,
+      )
+        ? cachedSceneImgPreflight
+        : null
       let scenePreflightCacheHit = scenePreflight !== null
 
       if (!scenePreflight) {
@@ -2356,7 +2368,9 @@ export class FlowSceneAndBrollService {
 
         const outcome: SceneImgPreflightOutcome = await withFlowPilotPreflightLock(async () => {
           const rechecked = getValidFlowPreflight<SceneImagePreflightPayload>(buildSceneImgPreflightKeyInput())
-          if (rechecked) return { ok: true as const, payload: rechecked.payload, cacheHit: true }
+          if (rechecked && isValidSceneImgPreflight(rechecked.payload)) {
+            return { ok: true as const, payload: rechecked.payload, cacheHit: true }
+          }
 
           const dedupeKey = buildFlowPreflightCacheKey(buildSceneImgPreflightKeyInput())
           return runDedupedFlowPreflight<SceneImgPreflightOutcome>(dedupeKey, async () => {
@@ -2551,6 +2565,7 @@ export class FlowSceneAndBrollService {
             recordFlowPreflightSuccess(
               {
                 scope: preflightScope,
+                namespace: 'scene_image',
                 flowPilotVersion: resolvedVer,
                 compatRevision: activeRevision,
                 accountId: detectedAccountId,
@@ -2578,9 +2593,12 @@ export class FlowSceneAndBrollService {
       }
 
       const compatRes = { revision: scenePreflight.compatRevision }
-      const matchedModel = { id: scenePreflight.matchedModelId }
+      const matchedModel = { id: scenePreflight.matchedModelId?.trim() || requestedModel }
       const quotedCredits = scenePreflight.quotedCredits
-      const providerMaxRefs = scenePreflight.providerMaxRefs
+      const providerMaxRefs =
+        typeof scenePreflight.providerMaxRefs === 'number' && scenePreflight.providerMaxRefs > 0
+          ? scenePreflight.providerMaxRefs
+          : DEFAULT_FLOW_IMAGE_MAX_INGREDIENTS
       const creditsBefore = scenePreflight.creditsBefore
       const observedAccountId = scenePreflight.accountId || getObservedFlowAccountId(preflightScope)
 
@@ -3775,7 +3793,9 @@ export class FlowSceneAndBrollService {
       const frameFlowToAtlasMs = Number.isFinite(flowCompletedMs)
         ? Math.max(0, dbPersistedAtMs - flowCompletedMs)
         : Math.max(0, dbPersistedAtMs - downloadStageStartedAt)
+      const providerStagePatch = mapProviderTimingsToStagePatch(finalJob.providerTimings)
       sharedFlowStageTimings.patchLatest(ctx.runId, 'frame', ctx.sceneId, {
+        ...providerStagePatch,
         downloadMs: frameDownloadMs,
         saveToAtlasMs: frameSaveToAtlasMs,
         persistMs: framePersistMs,
@@ -3795,6 +3815,7 @@ export class FlowSceneAndBrollService {
         targetKind: 'frame',
         targetId: ctx.sceneId,
         externalJobId: ctx.submittedJobId,
+        ...providerStagePatch,
         downloadMs: frameDownloadMs,
         saveToAtlasMs: frameSaveToAtlasMs,
         persistMs: framePersistMs,
@@ -4627,6 +4648,7 @@ export class FlowSceneAndBrollService {
 
       const buildVideoPreflightKeyInput = () => ({
         scope: preflightScope,
+        namespace: 'scene_video',
         flowPilotVersion: precheckHealthCompat.version,
         compatRevision: activeRevision,
         accountId: getObservedFlowAccountId(preflightScope),
@@ -4634,8 +4656,19 @@ export class FlowSceneAndBrollService {
         expectedFreeOnly,
       })
 
-      let videoPreflight: SceneVideoPreflightPayload | null =
-        getValidFlowPreflight<SceneVideoPreflightPayload>(buildVideoPreflightKeyInput())?.payload ?? null
+      const isValidVideoPreflight = (
+        p: SceneVideoPreflightPayload | null | undefined,
+      ): p is SceneVideoPreflightPayload =>
+        Boolean(p && typeof p.matchedModelId === 'string' && p.matchedModelId.trim().length > 0)
+
+      const cachedVideoPreflight = getValidFlowPreflight<SceneVideoPreflightPayload>(
+        buildVideoPreflightKeyInput(),
+      )?.payload
+      let videoPreflight: SceneVideoPreflightPayload | null = isValidVideoPreflight(
+        cachedVideoPreflight,
+      )
+        ? cachedVideoPreflight
+        : null
       let videoPreflightCacheHit = videoPreflight !== null
 
       if (!videoPreflight) {
@@ -4645,7 +4678,9 @@ export class FlowSceneAndBrollService {
 
         const outcome: VideoPreflightOutcome = await withFlowPilotPreflightLock(async () => {
           const rechecked = getValidFlowPreflight<SceneVideoPreflightPayload>(buildVideoPreflightKeyInput())
-          if (rechecked) return { ok: true as const, payload: rechecked.payload, cacheHit: true }
+          if (rechecked && isValidVideoPreflight(rechecked.payload)) {
+            return { ok: true as const, payload: rechecked.payload, cacheHit: true }
+          }
 
           const dedupeKey = buildFlowPreflightCacheKey(buildVideoPreflightKeyInput())
           return runDedupedFlowPreflight<VideoPreflightOutcome>(dedupeKey, async () => {
@@ -4834,6 +4869,7 @@ export class FlowSceneAndBrollService {
             recordFlowPreflightSuccess(
               {
                 scope: preflightScope,
+                namespace: 'scene_video',
                 flowPilotVersion: resolvedVer,
                 compatRevision: activeRevision,
                 accountId: detectedAccountId,
@@ -4861,7 +4897,7 @@ export class FlowSceneAndBrollService {
       }
 
       const matchedModel = {
-        id: videoPreflight.matchedModelId,
+        id: videoPreflight.matchedModelId?.trim() || requestedModel?.trim() || videoPreflight.matchedModelId,
         durations: videoPreflight.supportedDurations,
       }
       const duration = videoPreflight.duration

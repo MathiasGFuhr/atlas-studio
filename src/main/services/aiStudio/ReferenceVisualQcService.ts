@@ -619,6 +619,12 @@ export class AntigravityReferenceVisualQcService
             }).prompt
           : null
 
+      sharedFlowStageTimings.patchLatest(input.runId, 'reference', input.node.refId, {
+        qcMs: Date.now() - startedMs,
+        outcome: strictDecision,
+        timestamps: { qcFinishedAt: inspectedAt },
+      })
+
       const recommendedIngredientAdjustments = Array.isArray(raw.recommendedIngredientAdjustments)
         ? raw.recommendedIngredientAdjustments.map((s) => String(s ?? '').trim()).filter(Boolean)
         : []
@@ -1032,6 +1038,12 @@ export class AntigravityReferenceVisualQcService
         comparedReferences,
         singerIdentityGate: sceneIdentityGate,
       }
+
+      sharedFlowStageTimings.patchLatest(input.runId, 'frame', input.sceneId, {
+        qcMs: Date.now() - startedMs,
+        outcome: strictDecision,
+        timestamps: { qcFinishedAt: inspectedAt },
+      })
 
       logger.info('ai_studio.scene_frame_qc.evaluated', {
         runId: input.runId,

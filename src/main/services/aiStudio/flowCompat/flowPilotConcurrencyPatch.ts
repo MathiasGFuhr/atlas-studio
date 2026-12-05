@@ -21,7 +21,10 @@
 export const FLOWPILOT_MAX_CONCURRENCY_ENV = 'ATLAS_FLOWPILOT_MAX_CONCURRENCY'
 export const FLOWPILOT_MAX_CONCURRENCY_CAP = 3
 
+export const GATE_CLEAR_SNIPPET = `        await ensureClassicComposer(page);
+        await clearComposer(page);`
 export const GATE_ACQUIRE_SNIPPET = `        const { cost, model, modelReplaced } = await applySettings(page, request, {`
+export const CHECK_SPEND_SNIPPET = `        checkSpend(cost, {`
 export const GATE_RELEASE_SNIPPET = `        await submitGeneration(page);\n`
 export const DOWNLOAD_RESULT_CALL_SNIPPET = `                const file = await downloadResult(page, item, {
                     type: request.type,
@@ -87,7 +90,14 @@ async function __atlasWithViewerFocus(page, fn) {
     await prev;
     __atlasViewerFocusDepth++;
     try {
-        await page?.bringToFront?.().catch(() => undefined);
+        if (typeof page?.bringToFront === "function") {
+            await __atlasWithTimeout(
+                page.bringToFront(),
+                __atlasFocusTimeoutMs,
+                "viewer_focus_timeout",
+                "viewer bringToFront timed out after " + __atlasFocusTimeoutMs + "ms"
+            ).catch(() => undefined);
+        }
         return await fn();
     } finally {
         __atlasViewerFocusDepth--;
@@ -257,7 +267,180 @@ const __atlasLaneIdleMs = 3 * 60_000;
 const __atlasEvalTimeoutMs = Math.max(2_000, Number(process.env.ATLAS_FLOWPILOT_EVAL_TIMEOUT_MS ?? "45000") || 45_000);
 const __atlasModelsTimeoutMs = Math.max(3_000, Number(process.env.ATLAS_FLOWPILOT_MODELS_TIMEOUT_MS ?? "60000") || 60_000);
 const __atlasControlOpTimeoutMs = Math.max(50, Number(process.env.ATLAS_FLOWPILOT_CONTROL_TIMEOUT_MS ?? "55000") || 55_000);
+const __atlasFocusTimeoutMs = Math.max(150, Number(process.env.ATLAS_FLOWPILOT_FOCUS_TIMEOUT_MS ?? "4000") || 4_000);
+const __atlasFocusReadyTimeoutMs = Math.max(100, Number(process.env.ATLAS_FLOWPILOT_FOCUS_READY_TIMEOUT_MS ?? "1500") || 1_500);
 const __atlasAls = new __AtlasAls();
+const __atlasRecentTimings = [];
+function __atlasPercentile(sorted, p) {
+    if (!sorted.length) return 0;
+    const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
+    return sorted[idx];
+}
+function __atlasComputeStagePercentiles() {
+    const keys = [
+        "gateWaitMs",
+        "focusAcquireMs",
+        "clearComposerMs",
+        "applySettingsMs",
+        "referencesAttachMs",
+        "referenceUploadMs",
+        "fillPromptMs",
+        "gridSettleMs",
+        "submitMs",
+        "preSubmitTotalMs",
+        "generationMs",
+        "downloadMs",
+        "totalMs",
+    ];
+    const out = {};
+    for (const k of keys) {
+        const vals = __atlasRecentTimings
+            .map((t) => t[k])
+            .filter((v) => typeof v === "number" && Number.isFinite(v) && v >= 0)
+            .sort((a, b) => a - b);
+        if (vals.length === 0) {
+            out[k] = { count: 0, avgMs: 0, p50Ms: 0, p95Ms: 0, maxMs: 0 };
+        } else {
+            const sum = vals.reduce((acc, n) => acc + n, 0);
+            out[k] = {
+                count: vals.length,
+                avgMs: Math.round(sum / vals.length),
+                p50Ms: __atlasPercentile(vals, 50),
+                p95Ms: __atlasPercentile(vals, 95),
+                maxMs: vals[vals.length - 1],
+            };
+        }
+    }
+    return out;
+}
+function __atlasRecordJobTimings(timings) {
+    if (!timings || typeof timings !== "object") return;
+    __atlasRecentTimings.push({ ...timings, recordedAt: new Date().toISOString() });
+    if (__atlasRecentTimings.length > 40) __atlasRecentTimings.shift();
+    __atlasStats.stagePercentiles = __atlasComputeStagePercentiles();
+    __atlasStats.recentTimings = __atlasRecentTimings.slice(-15);
+}
+async function __atlasWithTimeout(promise, ms, errCode, errMsg) {
+    let timer;
+    try {
+        return await Promise.race([
+            Promise.resolve().then(() => promise),
+            new Promise((_, reject) => {
+                timer = setTimeout(() => {
+                    const err = new Error(errMsg);
+                    err.code = errCode;
+                    reject(err);
+                }, ms);
+            }),
+        ]);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+async function __atlasEnsureTabFocusReady(page, driver) {
+    if (!page) return { ok: false, focusMs: 0, reason: "no_page" };
+    if (typeof page.isClosed === "function" && page.isClosed()) {
+        const err = new Error("FlowPilot lane tab was closed before acquiring submitGate focus");
+        err.code = "lane_tab_closed";
+        throw err;
+    }
+    const t0 = Date.now();
+    __atlasStats.focusChecksTotal += 1;
+    let bringOk = false;
+    let focusError = null;
+    if (typeof page.bringToFront === "function") {
+        try {
+            await __atlasWithTimeout(
+                page.bringToFront(),
+                __atlasFocusTimeoutMs,
+                "focus_bring_to_front_timeout",
+                "page.bringToFront timed out after " + __atlasFocusTimeoutMs + "ms"
+            );
+            bringOk = true;
+        } catch (err) {
+            focusError = err instanceof Error ? err.message : String(err);
+        }
+    } else {
+        bringOk = true;
+    }
+    const probeReady = async () => {
+        if (typeof page.evaluate !== "function") return { visible: true, rafOk: true, mock: true };
+        return await __atlasWithTimeout(
+            page.evaluate(() => new Promise((resolve) => {
+                const vis = typeof document !== "undefined" ? document.visibilityState : "visible";
+                const hasPrompt = typeof document !== "undefined"
+                    ? Boolean(document.querySelector('flow-prompt-box, div.ProseMirror[contenteditable="true"], [role="textbox"][contenteditable="true"]'))
+                    : true;
+                if (typeof requestAnimationFrame !== "function") {
+                    resolve({ visible: vis === "visible", visibilityState: vis, rafOk: true, hasPrompt });
+                    return;
+                }
+                let settled = false;
+                const done = (rafOk) => {
+                    if (settled) return;
+                    settled = true;
+                    resolve({
+                        visible: typeof document === "undefined" ? true : document.visibilityState === "visible",
+                        visibilityState: typeof document === "undefined" ? "visible" : document.visibilityState,
+                        rafOk,
+                        hasPrompt,
+                    });
+                };
+                const fallback = setTimeout(() => done(false), 600);
+                requestAnimationFrame(() => {
+                    clearTimeout(fallback);
+                    done(true);
+                });
+            })),
+            __atlasFocusReadyTimeoutMs,
+            "focus_ready_timeout",
+            "Tab readiness probe timed out after " + __atlasFocusReadyTimeoutMs + "ms"
+        );
+    };
+    let readyState = null;
+    try {
+        readyState = await probeReady();
+    } catch (err) {
+        focusError = focusError || (err instanceof Error ? err.message : String(err));
+    }
+    // Se a janela oculta do Chrome foi minimizada externamente, restaura off-screen (-32000,-32000) sem tocar no navegador do usuário.
+    if (readyState && readyState.visible === false && typeof driver?.session?.applyWindowVisibility === "function") {
+        try {
+            await __atlasWithTimeout(
+                driver.session.applyWindowVisibility(page),
+                2_000,
+                "window_visibility_timeout",
+                "applyWindowVisibility timed out"
+            );
+            if (typeof page.bringToFront === "function") {
+                await __atlasWithTimeout(
+                    page.bringToFront(),
+                    __atlasFocusTimeoutMs,
+                    "focus_bring_to_front_retry_timeout",
+                    "page.bringToFront retry timed out"
+                );
+                bringOk = true;
+            }
+            readyState = await probeReady().catch(() => readyState);
+        } catch {
+            /* segue em modo degradado sem deadlock */
+        }
+    }
+    const focusMs = Math.max(0, Date.now() - t0);
+    __atlasStats.focusAcquireMsTotal += focusMs;
+    const ok = Boolean(bringOk && (!readyState || (readyState.visible !== false && readyState.rafOk !== false)));
+    if (!ok) {
+        __atlasStats.focusFailures += 1;
+    }
+    return {
+        ok,
+        focusMs,
+        visibilityState: readyState?.visibilityState ?? null,
+        rafOk: readyState?.rafOk ?? null,
+        hasPrompt: readyState?.hasPrompt ?? null,
+        error: focusError,
+    };
+}
 const __atlasStats = {
     maxConcurrency: __atlasMax,
     requested: Number.isFinite(__atlasRequested) ? __atlasRequested : null,
@@ -271,17 +454,136 @@ const __atlasStats = {
     peakLanes: 0,
     openTabs: 0,
     jobsRun: 0,
+    completedJobs: 0,
+    failedJobs: 0,
     projectNavigationsSkipped: 0,
     submitGateWaitMsTotal: 0,
     submitGateHeldMsTotal: 0,
+    focusChecksTotal: 0,
+    focusFailures: 0,
+    focusAcquireMsTotal: 0,
+    clearComposerMsTotal: 0,
+    applySettingsMsTotal: 0,
+    referencesAttachMsTotal: 0,
+    referenceUploadMsTotal: 0,
+    fillPromptMsTotal: 0,
+    gridSettleMsTotal: 0,
+    submitMsTotal: 0,
+    referencesReusedTotal: 0,
+    referencesUploadedTotal: 0,
+    gridSettlesSkipped: 0,
+    clickPrimaryOk: 0,
+    clickForceFallback: 0,
+    clickDomFallback: 0,
+    clickFailures: 0,
     directImageDownloads: 0,
     viewerFallbackDownloads: 0,
     reapedStagnantJobs: 0,
     activeJobs: [],
     queuedCount: 0,
     oldestQueuedAgeMs: null,
+    stagePercentiles: __atlasComputeStagePercentiles(),
+    recentTimings: [],
 };
 globalThis.__atlasFlowPilotConcurrency = __atlasStats;
+globalThis.__atlasFlowPilotClickStats = {
+    primaryOk() { __atlasStats.clickPrimaryOk += 1; },
+    forceFallback() { __atlasStats.clickForceFallback += 1; },
+    domFallback() { __atlasStats.clickDomFallback += 1; },
+    failure() { __atlasStats.clickFailures += 1; },
+};
+globalThis.__atlasFlowPilotStage = {
+    beginRefs(expectedCount, projectId) {
+        const ctx = __atlasAls.getStore();
+        if (!ctx) return;
+        ctx.refStats = {
+            projectId: projectId ? String(projectId) : null,
+            expectedCount: Math.max(0, Number(expectedCount) || 0),
+            reusedCount: 0,
+            uploadedCount: 0,
+            uploadMs: 0,
+            perRef: [],
+        };
+        if (ctx.timings) {
+            ctx.timings.referencesTotalCount = ctx.refStats.expectedCount;
+            ctx.timings.referencesReusedCount = 0;
+            ctx.timings.referencesUploadedCount = 0;
+            ctx.timings.referenceUploadMs = 0;
+        }
+    },
+    recordRef(entry) {
+        const ctx = __atlasAls.getStore();
+        if (!ctx) return;
+        if (!ctx.refStats) {
+            ctx.refStats = { projectId: null, expectedCount: 0, reusedCount: 0, uploadedCount: 0, uploadMs: 0, perRef: [] };
+        }
+        const uploaded = Boolean(entry?.uploaded);
+        const reused = !uploaded;
+        const uploadMs = Math.max(0, Number(entry?.uploadMs) || 0);
+        if (uploaded) {
+            ctx.refStats.uploadedCount += 1;
+            ctx.refStats.uploadMs += uploadMs;
+            __atlasStats.referencesUploadedTotal += 1;
+            __atlasStats.referenceUploadMsTotal += uploadMs;
+        } else {
+            ctx.refStats.reusedCount += 1;
+            __atlasStats.referencesReusedTotal += 1;
+        }
+        ctx.refStats.perRef.push({
+            file: String(entry?.file ?? ""),
+            reused,
+            uploaded,
+            totalMs: Math.max(0, Number(entry?.totalMs) || 0),
+            uploadMs,
+            attachedConfirmed: Boolean(entry?.attachedConfirmed),
+        });
+        if (ctx.timings) {
+            ctx.timings.referencesReusedCount = ctx.refStats.reusedCount;
+            ctx.timings.referencesUploadedCount = ctx.refStats.uploadedCount;
+            ctx.timings.referenceUploadMs = ctx.refStats.uploadMs;
+            ctx.timings.referencesTotalCount = Math.max(ctx.refStats.expectedCount, ctx.refStats.reusedCount + ctx.refStats.uploadedCount);
+        }
+    },
+    getRefStats() {
+        return __atlasAls.getStore()?.refStats ?? null;
+    },
+    noteGridSettleSkipped() {
+        __atlasStats.gridSettlesSkipped += 1;
+        const ctx = __atlasAls.getStore();
+        if (ctx?.timings) ctx.timings.gridSettleMs = 0;
+    },
+    noteSubmitConfirmed(confirmed) {
+        const ctx = __atlasAls.getStore();
+        if (ctx?.timings) ctx.timings.submitConfirmed = Boolean(confirmed);
+    },
+    endStage(stageKey, ms) {
+        const val = Math.max(0, Math.round(Number(ms) || 0));
+        const ctx = __atlasAls.getStore();
+        if (ctx?.timings) ctx.timings[stageKey] = val;
+        const totalKey = stageKey + "Total";
+        if (totalKey in __atlasStats && typeof __atlasStats[totalKey] === "number") {
+            __atlasStats[totalKey] += val;
+        }
+    },
+    getTimings() {
+        const ctx = __atlasAls.getStore();
+        return ctx?.timings ? { ...ctx.timings } : null;
+    },
+    finalizeJob(ok, downloadMs) {
+        const ctx = __atlasAls.getStore();
+        if (ok) __atlasStats.completedJobs += 1;
+        else __atlasStats.failedJobs += 1;
+        if (ctx?.timings) {
+            if (typeof downloadMs === "number" && Number.isFinite(downloadMs) && downloadMs >= 0) {
+                ctx.timings.downloadMs = Math.round(downloadMs);
+            }
+            if (typeof ctx.startedAtMs === "number") {
+                ctx.timings.totalMs = Math.max(0, Date.now() - ctx.startedAtMs);
+            }
+            __atlasRecordJobTimings(ctx.timings);
+        }
+    },
+};
 globalThis.__atlasFlowPilotLaneKey = (request) => {
     if (!request) return "default";
     if (request.type === "download") return "dl:" + String(request.mediaId || (Date.now() + "-" + Math.random().toString(36).slice(2)));
@@ -299,7 +601,7 @@ globalThis.__atlasFlowPilotSubmitGate = {
         __atlasStats.activeImageGenerations++;
         __atlasStats.peakImageGenerations = Math.max(__atlasStats.peakImageGenerations, __atlasStats.activeImageGenerations);
     },
-    async acquire() {
+    async acquire(explicitPage) {
         const ctx = __atlasAls.getStore();
         if (!ctx || __atlasMax <= 1 || ctx.gateRelease) return;
         const t0 = Date.now();
@@ -309,9 +611,32 @@ globalThis.__atlasFlowPilotSubmitGate = {
         __atlasGateTail = prev.then(() => mine);
         await prev;
         await __atlasWaitViewerFocusIdle();
-        __atlasStats.submitGateWaitMsTotal += Date.now() - t0;
+        const gateWaitMs = Math.max(0, Date.now() - t0);
+        __atlasStats.submitGateWaitMsTotal += gateWaitMs;
         const heldAt = Date.now();
-        ctx.gateRelease = () => { __atlasStats.submitGateHeldMsTotal += Date.now() - heldAt; release(); };
+        let released = false;
+        const doRelease = () => {
+            if (released) return;
+            released = true;
+            __atlasStats.submitGateHeldMsTotal += Math.max(0, Date.now() - heldAt);
+            release();
+        };
+        ctx.gateRelease = doRelease;
+        if (ctx.timings) ctx.timings.gateWaitMs = gateWaitMs;
+        const targetPage = explicitPage ?? ctx.page;
+        if (targetPage) {
+            try {
+                const focusRes = await __atlasEnsureTabFocusReady(targetPage, ctx.driver);
+                if (ctx.timings) {
+                    ctx.timings.focusAcquireMs = focusRes.focusMs;
+                    ctx.timings.focusReady = focusRes.ok;
+                }
+            } catch (focusErr) {
+                ctx.gateRelease = null;
+                doRelease();
+                throw focusErr;
+            }
+        }
     },
     release() {
         const ctx = __atlasAls.getStore();
@@ -374,15 +699,22 @@ function __atlasWrapSession(driver) {
             }
             return __atlasPrepare(page);
         }
-        if (ctx.downloadPage) return ctx.downloadPage;
+        if (ctx.downloadPage) {
+            ctx.page = ctx.downloadPage;
+            return ctx.downloadPage;
+        }
         const lane = __atlasLaneMap(driver).get(ctx.key);
-        if (lane && lane.page && !lane.page.isClosed()) return lane.page;
+        if (lane && lane.page && !lane.page.isClosed()) {
+            ctx.page = lane.page;
+            return lane.page;
+        }
         const context = browser.contexts()[0] ?? (await browser.newContext());
         await __atlasWaitViewerFocusIdle();
         const page = __atlasPrepare(await context.newPage());
         lanePages.add(page);
         __atlasStats.openTabs = lanePages.size;
         page.on("close", () => { lanePages.delete(page); __atlasStats.openTabs = lanePages.size; });
+        ctx.page = page;
         if (lane) lane.page = page;
         return page;
     };
@@ -407,18 +739,52 @@ function __atlasInLane(driver, key, fn) {
         if (lane.timer) { clearTimeout(lane.timer); lane.timer = null; }
         __atlasRefreshActive(lanes);
         __atlasStats.jobsRun += 1;
-        const ctx = { key, gateRelease: null, downloadPage: null, detachDownload() {
-            if (!lane.page || ctx.downloadPage) return;
-            ctx.downloadPage = lane.page;
-            lane.page = null;
-            releaseTurn();
-        } };
+        const ctx = {
+            key,
+            driver,
+            page: lane.page && !lane.page.isClosed?.() ? lane.page : null,
+            startedAtMs: Date.now(),
+            timings: {
+                gateWaitMs: 0,
+                focusAcquireMs: 0,
+                focusReady: true,
+                clearComposerMs: 0,
+                applySettingsMs: 0,
+                referencesAttachMs: 0,
+                referenceUploadMs: 0,
+                referencesTotalCount: 0,
+                referencesReusedCount: 0,
+                referencesUploadedCount: 0,
+                fillPromptMs: 0,
+                gridSettleMs: 0,
+                submitMs: 0,
+                preSubmitTotalMs: 0,
+            },
+            refStats: null,
+            gateRelease: null,
+            downloadPage: null,
+            detachDownload() {
+                if (!lane.page || ctx.downloadPage) return;
+                ctx.downloadPage = lane.page;
+                lane.page = null;
+                releaseTurn();
+            },
+        };
+        let __atlasJobOk = false;
         try {
-            return await __atlasAls.run(ctx, fn);
+            const out = await __atlasAls.run(ctx, fn);
+            __atlasJobOk = true;
+            return out;
         }
         finally {
             if (ctx.gateRelease) { const r = ctx.gateRelease; ctx.gateRelease = null; r(); }
             if (ctx.generating) __atlasStats.activeImageGenerations--;
+            if (typeof ctx.downloadStartedAtMs === "number") {
+                const dlMs = Math.max(0, Date.now() - ctx.downloadStartedAtMs);
+                __atlasAls.run(ctx, () => globalThis.__atlasFlowPilotStage?.finalizeJob?.(__atlasJobOk, dlMs));
+            } else {
+                __atlasAls.run(ctx, () => globalThis.__atlasFlowPilotStage?.finalizeJob?.(__atlasJobOk, undefined));
+            }
             ctx.releaseDownload?.();
             if (ctx.downloadPage) {
                 if (!key.startsWith("dl:") && !lane.page && lane.active === 1) lane.page = ctx.downloadPage;
@@ -866,7 +1232,9 @@ export type ConcurrencyPatchResult = { source: string; matched: boolean; detail:
 /** Aplica-se ao texto de `dist/flow/real-driver.js` DEPOIS das demais regras de compatibilidade. */
 export function applyRealDriverConcurrencyPatch(source: string): ConcurrencyPatchResult {
   if (source.includes('__atlasFlowPilotSubmitGate')) return { source, matched: true, detail: 'já aplicado' }
+  const hasClear = source.split(GATE_CLEAR_SNIPPET).length === 2
   const hasAcquire = source.split(GATE_ACQUIRE_SNIPPET).length === 2
+  const hasCheckSpend = source.split(CHECK_SPEND_SNIPPET).length === 2
   const hasRelease = source.split(GATE_RELEASE_SNIPPET).length === 2
   const hasClass =
     source.includes('export class RealFlowDriver {') &&
@@ -879,14 +1247,54 @@ export function applyRealDriverConcurrencyPatch(source: string): ConcurrencyPatc
   const gatePatched = hasAcquire && hasRelease && hasClass && hasProgress
   let next = source
   if (gatePatched) {
-    next = next
-      .replace(progress, `            const imageIds = items.map((item) => item.mediaId || (/^[a-f0-9-]{36}$/i.test(item.id) ? item.id : null));
+    next = next.replace(
+      progress,
+      () => `            const __atlasGenDoneIso = new Date().toISOString();
+            const __atlasGenMs = __atlasSubmittedAt ? Math.max(0, Date.parse(__atlasGenDoneIso) - Date.parse(__atlasSubmittedAt)) : undefined;
+            if (typeof __atlasGenMs === "number") globalThis.__atlasFlowPilotStage?.endStage?.("generationMs", __atlasGenMs);
+            const __atlasCtxDl = __atlasAls.getStore();
+            if (__atlasCtxDl) __atlasCtxDl.downloadStartedAtMs = Date.now();
+            const __atlasTimingsSnap = globalThis.__atlasFlowPilotStage?.getTimings?.() ?? undefined;
+            const imageIds = items.map((item) => item.mediaId || (/^[a-f0-9-]{36}$/i.test(item.id) ? item.id : null));
             const projectId = /\\/project\\/([^/?#]+)/.exec(projectUrl)?.[1];
             const receipt = request.type === "image" && projectId && imageIds.length && imageIds.every(Boolean)
-                ? { projectId, mediaIds: imageIds, submittedAt: __atlasSubmittedAt, generatedAt: new Date().toISOString() } : undefined;
-            onProgress?.("downloading", receipt);`)
-      .replace(GATE_ACQUIRE_SNIPPET, `        await globalThis.__atlasFlowPilotSubmitGate?.acquire();\n${GATE_ACQUIRE_SNIPPET}`)
-      .replace(GATE_RELEASE_SNIPPET, `${GATE_RELEASE_SNIPPET}        const __atlasSubmittedAt = new Date().toISOString();\n        if (request.type === "image") globalThis.__atlasFlowPilotSubmitGate?.imageSubmitted();\n        globalThis.__atlasFlowPilotSubmitGate?.release();\n`)
+                ? { projectId, mediaIds: imageIds, submittedAt: __atlasSubmittedAt, generatedAt: __atlasGenDoneIso, ...(__atlasTimingsSnap ? { timings: __atlasTimingsSnap } : {}) } : undefined;
+            onProgress?.("downloading", receipt);`,
+    )
+    if (hasClear) {
+      next = next.replace(
+        GATE_CLEAR_SNIPPET,
+        () => `        const __atlasPreSubmitT0 = Date.now();
+        await globalThis.__atlasFlowPilotSubmitGate?.acquire();
+        const __atlasTClear0 = Date.now();
+${GATE_CLEAR_SNIPPET}
+        globalThis.__atlasFlowPilotStage?.endStage?.("clearComposerMs", Date.now() - __atlasTClear0);
+        const __atlasTSettings0 = Date.now();`,
+      )
+    } else {
+      next = next.replace(
+        GATE_ACQUIRE_SNIPPET,
+        () => `        const __atlasPreSubmitT0 = Date.now();
+        await globalThis.__atlasFlowPilotSubmitGate?.acquire();
+        const __atlasTSettings0 = Date.now();
+${GATE_ACQUIRE_SNIPPET}`,
+      )
+    }
+    if (hasCheckSpend) {
+      next = next.replace(
+        CHECK_SPEND_SNIPPET,
+        () => `        if (typeof __atlasTSettings0 === "number") globalThis.__atlasFlowPilotStage?.endStage?.("applySettingsMs", Date.now() - __atlasTSettings0);
+${CHECK_SPEND_SNIPPET}`,
+      )
+    }
+    next = next.replace(
+      GATE_RELEASE_SNIPPET,
+      () => `${GATE_RELEASE_SNIPPET}        const __atlasSubmittedAt = new Date().toISOString();
+        if (typeof __atlasTSubmit0 === "number") globalThis.__atlasFlowPilotStage?.endStage?.("submitMs", Date.now() - __atlasTSubmit0);
+        if (typeof __atlasPreSubmitT0 === "number") globalThis.__atlasFlowPilotStage?.endStage?.("preSubmitTotalMs", Date.now() - __atlasPreSubmitT0);
+        if (request.type === "image") globalThis.__atlasFlowPilotSubmitGate?.imageSubmitted();
+        globalThis.__atlasFlowPilotSubmitGate?.release();\n`,
+    )
     if (hasDownloadCall) {
       next = next.replace(
         DOWNLOAD_RESULT_CALL_SNIPPET,

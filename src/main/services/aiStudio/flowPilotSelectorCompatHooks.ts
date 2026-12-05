@@ -24,7 +24,7 @@ import { applyQueueConcurrencyPatch, applyRealDriverConcurrencyPatch } from './f
 export const FLOWPILOT_COMPAT_HEADER_NAME = 'x-atlas-flowpilot-compat'
 /** Última revisão conhecida do registro versionado; a revisão ATIVA vem de `ATLAS_FLOWPILOT_COMPAT_REVISION`. */
 export const FLOWPILOT_COMPAT_HEADER_VALUE: string = LATEST_FLOW_COMPAT_REVISION
-export const FLOWPILOT_COMPAT_HOOK_VERSION = '6.7.3'
+export const FLOWPILOT_COMPAT_HOOK_VERSION = '6.8.0'
 export const SUPPORTED_FLOWPILOT_VERSION_RE = /^0\.1\.\d+(?:-[0-9A-Za-z.-]+)?$/
 
 export const PATCHED_INGREDIENT_CHIP_NAME_RE =
@@ -291,8 +291,12 @@ const SETTINGS_READ_OPEN_PATCHED = `export async function openSettings(page) {
     const trigger = selectors.settingsTrigger.locate(page).first();
     await trigger.waitFor({ state: "visible", timeout: 10_000 }).catch(() => undefined);
     for (let attempt = 0; attempt < 5 && !(await popoverOpen(page)); attempt += 1) {
-        await trigger.click({ force: true }).catch(() => undefined);
-        await page.waitForTimeout(600 + attempt * 250);
+        await trigger.click({ force: true, timeout: 3000 }).catch(() => undefined);
+        await selectors.outputChips
+            .locate(page)
+            .first()
+            .waitFor({ state: "visible", timeout: 700 + attempt * 250 })
+            .catch(() => undefined);
     }
     if (!(await popoverOpen(page))) {
         throw new FlowPilotError("settings_not_open", "flow.models.settingsNotOpen");
@@ -741,6 +745,523 @@ const ENSURE_CLASSIC_PATCHED = `    const toggle = selectors.agentToggle.locate(
         return;
     }`
 
+const SETTINGS_APPLY_PICK_SNIPPET = `async function pick(page, field, wanted, target, offered) {
+    const fail = async () => {
+        const list = await (typeof offered === "function" ? offered() : visibleTexts(offered)).catch(() => []);
+        await dismissOverlays(page).catch(() => undefined);
+        return optionNotAvailable(field, wanted, list);
+    };
+    if (!(await usable(target)))
+        throw await fail();
+    try {
+        await clickRobust(target);
+    }
+    catch {
+        throw await fail();
+    }
+    await page.waitForTimeout(400);
+}`
+
+const SETTINGS_APPLY_PICK_PATCHED = `async function pick(page, field, wanted, target, offered) {
+    const fail = async () => {
+        const list = await (typeof offered === "function" ? offered() : visibleTexts(offered)).catch(() => []);
+        await dismissOverlays(page).catch(() => undefined);
+        return optionNotAvailable(field, wanted, list);
+    };
+    if (!(await usable(target)))
+        throw await fail();
+    const firstTarget = target.first();
+    if (await isChecked(firstTarget))
+        return;
+    try {
+        await clickRobust(target);
+    }
+    catch {
+        throw await fail();
+    }
+    const checkDeadline = Date.now() + 450;
+    while (Date.now() < checkDeadline) {
+        if (await isChecked(firstTarget))
+            return;
+        await page.waitForTimeout(60);
+    }
+}`
+
+const SETTINGS_APPLY_CREDIT_LINE_SNIPPET = `    const text = await selectors.creditLine
+        .locate(page)
+        .first()
+        .textContent({ timeout: 3000 })
+        .catch(() => null);`
+
+const SETTINGS_APPLY_CREDIT_LINE_PATCHED = `    const creditTimeoutMs = request.type === "video" ? 3000 : 300;
+    const text = await selectors.creditLine
+        .locate(page)
+        .first()
+        .textContent({ timeout: creditTimeoutMs })
+        .catch(() => null);`
+
+const SUBMIT_GENERATION_SNIPPET = `export async function submitGeneration(page) {
+    const button = selectors.submitButton.locate(page);
+    const deadline = Date.now() + READY_TIMEOUT_MS;
+    while (!(await button
+        .first()
+        .isEnabled()
+        .catch(() => false))) {
+        if (Date.now() > deadline) {
+            throw new FlowPilotError("submit_not_ready", "flow.gen.submitNotReady");
+        }
+        await page.waitForTimeout(500);
+    }
+    await clickRobust(button);
+}`
+
+const SUBMIT_GENERATION_PATCHED = `export async function submitGeneration(page) {
+    const button = selectors.submitButton.locate(page);
+    const firstBtn = button.first();
+    const deadline = Date.now() + READY_TIMEOUT_MS;
+    while (!((await firstBtn.isVisible().catch(() => false)) && (await firstBtn.isEnabled().catch(() => false)))) {
+        if (Date.now() > deadline) {
+            throw new FlowPilotError("submit_not_ready", "flow.gen.submitNotReady");
+        }
+        await page.waitForTimeout(120);
+    }
+    const promptBox = selectors.promptBox.locate(page).first();
+    const promptLenBefore = ((await promptBox.textContent().catch(() => "")) ?? "").trim().length;
+    // Botão final de geração exige clique real confiável (nunca el.click() sintético).
+    await clickRobust(button, {
+        allowDomFallback: false,
+        readyTimeoutMs: 3000,
+        primaryTimeoutMs: 4000,
+        forceTimeoutMs: 2500,
+    });
+    // Confirmação objetiva breve (sem jamais re-clicar para evitar geração duplicada).
+    let confirmed = false;
+    const confirmDeadline = Date.now() + 600;
+    while (Date.now() < confirmDeadline) {
+        const disabledNow = !(await firstBtn.isEnabled().catch(() => true));
+        if (disabledNow) {
+            confirmed = true;
+            break;
+        }
+        if (promptLenBefore > 0) {
+            const promptLenNow = ((await promptBox.textContent().catch(() => "")) ?? "").trim().length;
+            if (promptLenNow === 0 || promptLenNow < promptLenBefore) {
+                confirmed = true;
+                break;
+            }
+        }
+        const spinnerVisible = await page
+            .locator("[role='progressbar'], mat-spinner, mat-progress-spinner")
+            .first()
+            .isVisible()
+            .catch(() => false);
+        if (spinnerVisible) {
+            confirmed = true;
+            break;
+        }
+        await page.waitForTimeout(100);
+    }
+    globalThis.__atlasFlowPilotStage?.noteSubmitConfirmed?.(confirmed);
+}`
+
+const REFERENCES_ANSWER_RIGHTS_SNIPPET = `async function answerRights(page, file, opts) {
+    const rights = selectors.rightsDialog.locate(page).first();
+    const shown = await rights
+        .waitFor({ state: "visible", timeout: 10_000 })
+        .then(() => true)
+        .catch(() => false);
+    if (!shown)
+        return;
+    if (!opts.acceptUploadRights) {
+        await clickRobust(selectors.rightsCancel.locate(page)).catch(() => undefined);
+        throw new FlowPilotError("upload_rights_not_accepted", "flow.refs.rightsNotAccepted", {
+            path: file,
+        });
+    }
+    await clickRobust(selectors.rightsAgree.locate(page));
+    await rights.waitFor({ state: "hidden", timeout: 10_000 }).catch(() => undefined);
+    opts.log?.info(\`accepted Flow upload rights dialog for \${file}\`);
+}`
+
+const REFERENCES_ANSWER_RIGHTS_PATCHED = `function __atlasKnownRefsForPage(page) {
+    if (!globalThis.__atlasKnownProjectRefs) globalThis.__atlasKnownProjectRefs = new Map();
+    const m = /\\/project\\/([0-9a-f-]+)/i.exec(String(page?.url?.() ?? ""));
+    const key = m ? m[1] : "__default__";
+    let set = globalThis.__atlasKnownProjectRefs.get(key);
+    if (!set) {
+        set = new Set();
+        globalThis.__atlasKnownProjectRefs.set(key, set);
+    }
+    return set;
+}
+async function answerRights(page, file, opts, assetHint = null, beforeAttachedHint = null) {
+    const rights = selectors.rightsDialog.locate(page).first();
+    const alreadyDismissed = globalThis.__atlasRightsDialogCheckedOnce === true;
+    const maxWaitMs = alreadyDismissed ? 1200 : 10_000;
+    const deadline = Date.now() + maxWaitMs;
+    let shown = false;
+    while (Date.now() < deadline) {
+        if (await rights.isVisible().catch(() => false)) {
+            shown = true;
+            break;
+        }
+        if (assetHint && (await assetHint.isVisible().catch(() => false))) {
+            globalThis.__atlasRightsDialogCheckedOnce = true;
+            return;
+        }
+        if (typeof beforeAttachedHint === "number" && (await countAttached(page).catch(() => 0)) > beforeAttachedHint) {
+            globalThis.__atlasRightsDialogCheckedOnce = true;
+            return;
+        }
+        await page.waitForTimeout(120);
+    }
+    if (!shown) {
+        globalThis.__atlasRightsDialogCheckedOnce = true;
+        return;
+    }
+    if (!opts.acceptUploadRights) {
+        await clickRobust(selectors.rightsCancel.locate(page)).catch(() => undefined);
+        throw new FlowPilotError("upload_rights_not_accepted", "flow.refs.rightsNotAccepted", {
+            path: file,
+        });
+    }
+    await clickRobust(selectors.rightsAgree.locate(page));
+    await rights.waitFor({ state: "hidden", timeout: 10_000 }).catch(() => undefined);
+    globalThis.__atlasRightsDialogCheckedOnce = true;
+    opts.log?.info(\`accepted Flow upload rights dialog for \${file}\`);
+}`
+
+const PICK_FRAME_FULL_SNIPPET = `async function pickFrame(page, file, opts) {
+    const panel = framePanel(page);
+    await panel.waitFor({ state: "visible", timeout: 10_000 }).catch(() => {
+        throw new FlowPilotError("references_not_attached", "flow.refs.framePanelNotOpen");
+    });
+    const base = path.parse(file).name;
+    const asset = framePanelAsset(page, base).first();
+    await framePanelSearch(page)
+        .first()
+        .fill(base)
+        .catch(() => undefined);
+    const existing = await asset
+        .waitFor({ state: "visible", timeout: 3000 })
+        .then(() => true)
+        .catch(() => false);
+    if (!existing) {
+        const [chooser] = await Promise.all([
+            page.waitForEvent("filechooser", { timeout: 15_000 }),
+            clickRobust(framePanelUpload(page)),
+        ]);
+        await chooser.setFiles(file, { timeout: 60_000 });
+        await answerRights(page, file, opts);
+        const tab = framePanelTab(page, "Uploads").first();
+        let found = false;
+        for (let i = 0; i < 60 && !found; i += 1) {
+            found = await asset.isVisible().catch(() => false);
+            if (!found) {
+                if (i % 6 === 5 && (await tab.isVisible().catch(() => false))) {
+                    await clickRobust(tab).catch(() => undefined);
+                }
+                await page.waitForTimeout(500);
+            }
+        }
+        if (!found) {
+            throw new FlowPilotError("references_not_attached", "flow.refs.uploadFailed", {
+                path: file,
+            });
+        }
+    }
+    await clickRobust(asset);
+    // Selecting the asset usually attaches it and closes the panel by itself.
+    if (await panel.isVisible().catch(() => false)) {
+        const confirm = framePanelConfirm(page).first();
+        const shown = await confirm
+            .waitFor({ state: "visible", timeout: 2000 })
+            .then(() => true)
+            .catch(() => false);
+        if (shown) {
+            await clickRobust(confirm).catch(() => undefined);
+            if (await panel.isVisible().catch(() => false)) {
+                await page.waitForTimeout(400);
+                await closeFramePanel(page);
+            }
+        }
+        else {
+            await page.waitForTimeout(600);
+            await closeFramePanel(page);
+        }
+    }
+    await panel.waitFor({ state: "hidden", timeout: 10_000 }).catch(async () => {
+        await closeFramePanel(page);
+        if (await panel.isVisible().catch(() => false)) {
+            throw new FlowPilotError("references_not_attached", "flow.refs.framePanelNotOpen");
+        }
+    });
+}`
+
+const UPLOAD_AND_CONFIRM_SNIPPET = `async function uploadAndConfirm(page, d, file, opts) {
+    const asset = assetForFile(page, path.parse(file).name).first();
+    if (!(await asset.isVisible().catch(() => false))) {
+        const [chooser] = await Promise.all([
+            page.waitForEvent("filechooser", { timeout: 15_000 }),
+            clickRobust(selectors.mediaDialogUpload.locate(page)),
+        ]);
+        await chooser.setFiles(file, { timeout: 60_000 });
+        await answerRights(page, file, opts);
+    }
+    for (let i = 0; i < 60 && (await d.isVisible().catch(() => false)); i += 1) {
+        if (await asset.isVisible().catch(() => false)) {
+            await clickRobust(asset);
+            break;
+        }
+        await page.waitForTimeout(500);
+    }
+    await d.waitFor({ state: "hidden", timeout: 8000 }).catch(async () => {
+        await clickRobust(selectors.mediaDialogClose.locate(page)).catch(() => undefined);
+        await d.waitFor({ state: "hidden", timeout: 5000 }).catch(() => undefined);
+    });
+}`
+
+const UPLOAD_AND_CONFIRM_PATCHED = `async function uploadAndConfirm(page, d, file, opts) {
+    const tRef0 = Date.now();
+    const base = path.parse(file).name;
+    const knownRefs = __atlasKnownRefsForPage(page);
+    const beforeAttached = await countAttached(page).catch(() => 0);
+    const asset = assetForFile(page, base).first();
+    const searchBox = selectors.mediaDialogSearch.locate(page).first();
+    if (await searchBox.isVisible().catch(() => false)) {
+        await searchBox.fill(base, { timeout: 4000 }).catch(() => undefined);
+    }
+    let existing = await asset
+        .waitFor({ state: "visible", timeout: knownRefs.has(base) ? 2000 : 1200 })
+        .then(() => true)
+        .catch(() => false);
+    let didUpload = false;
+    let uploadMs = 0;
+    if (!existing) {
+        didUpload = true;
+        const tUp0 = Date.now();
+        const [chooser] = await Promise.all([
+            page.waitForEvent("filechooser", { timeout: 15_000 }),
+            clickRobust(selectors.mediaDialogUpload.locate(page)),
+        ]);
+        await chooser.setFiles(file, { timeout: 60_000 });
+        await answerRights(page, file, opts, asset, beforeAttached);
+        const uploadDeadline = Date.now() + 30_000;
+        while (Date.now() < uploadDeadline && (await d.isVisible().catch(() => false))) {
+            if ((await countAttached(page).catch(() => 0)) > beforeAttached) break;
+            if (await asset.isVisible().catch(() => false)) {
+                await clickRobust(asset);
+                break;
+            }
+            await page.waitForTimeout(250);
+        }
+        uploadMs = Math.max(0, Date.now() - tUp0);
+    } else if (await d.isVisible().catch(() => false)) {
+        await clickRobust(asset);
+    }
+    knownRefs.add(base);
+    await d.waitFor({ state: "hidden", timeout: 5000 }).catch(async () => {
+        await clickRobust(selectors.mediaDialogClose.locate(page)).catch(() => undefined);
+        await d.waitFor({ state: "hidden", timeout: 5000 }).catch(() => undefined);
+    });
+    const attachedConfirmed = (await countAttached(page).catch(() => 0)) > beforeAttached;
+    globalThis.__atlasFlowPilotStage?.recordRef?.({
+        file: base,
+        reused: !didUpload,
+        uploaded: didUpload,
+        totalMs: Math.max(0, Date.now() - tRef0),
+        uploadMs,
+        attachedConfirmed,
+    });
+}`
+
+const PICK_FRAME_FULL_PATCHED = `async function pickFrame(page, file, opts) {
+    const tRef0 = Date.now();
+    const panel = framePanel(page);
+    await panel.waitFor({ state: "visible", timeout: 10_000 }).catch(() => {
+        throw new FlowPilotError("references_not_attached", "flow.refs.framePanelNotOpen");
+    });
+    const base = path.parse(file).name;
+    const escapedBase = base.replace(/[.*+?^\${}()|[\\]\\\\]/g, "\\\\$&");
+    const knownRefs = __atlasKnownRefsForPage(page);
+    const knownInProject = knownRefs.has(base);
+    const beforeAttached = await countAttached(page).catch(() => 0);
+    const exactAsset = panel.getByRole("option", {
+        name: new RegExp("^" + escapedBase + "(?:\\\\.[a-z0-9]+)?(?:\\\\s+(?:Image|Asset|Upload))?$", "i"),
+    }).first();
+    const prefixAsset = framePanelAsset(page, base).first();
+    const resolveVisibleAsset = async () => ((await exactAsset.isVisible().catch(() => false)) ? exactAsset : prefixAsset);
+    const asset = exactAsset.or(prefixAsset).first();
+    const searchBox = framePanelSearch(page).first();
+    if (await searchBox.isVisible().catch(() => false)) {
+        await searchBox.fill(base, { timeout: 4000 }).catch(() => undefined);
+    }
+    let existing = await asset
+        .waitFor({ state: "visible", timeout: knownInProject ? 2500 : 1800 })
+        .then(() => true)
+        .catch(() => false);
+    if (!existing) {
+        // Antes de fazer upload, checa a aba "Uploads" para evitar upload redundante de asset já enviado ao projeto.
+        const uploadsTab = framePanelTab(page, "Uploads").first();
+        if (await uploadsTab.isVisible().catch(() => false)) {
+            await clickRobust(uploadsTab, { readyTimeoutMs: 1500, primaryTimeoutMs: 2000, forceTimeoutMs: 1500 }).catch(() => undefined);
+            existing = await asset
+                .waitFor({ state: "visible", timeout: knownInProject ? 2500 : 1500 })
+                .then(() => true)
+                .catch(() => false);
+        }
+    }
+    let didUpload = false;
+    let uploadMs = 0;
+    if (!existing) {
+        didUpload = true;
+        const tUp0 = Date.now();
+        const [chooser] = await Promise.all([
+            page.waitForEvent("filechooser", { timeout: 15_000 }),
+            clickRobust(framePanelUpload(page)),
+        ]);
+        await chooser.setFiles(file, { timeout: 60_000 });
+        await answerRights(page, file, opts, asset, beforeAttached);
+        const tab = framePanelTab(page, "Uploads").first();
+        const rights = selectors.rightsDialog.locate(page).first();
+        let found = false;
+        const uploadDeadline = Date.now() + 30_000;
+        for (let i = 0; Date.now() < uploadDeadline && !found; i += 1) {
+            if (await rights.isVisible().catch(() => false)) {
+                await answerRights(page, file, opts, asset, beforeAttached);
+            }
+            if ((await countAttached(page).catch(() => 0)) > beforeAttached) {
+                found = true;
+                break;
+            }
+            found = await asset.isVisible().catch(() => false);
+            if (!found) {
+                if (i % 10 === 9 && (await tab.isVisible().catch(() => false))) {
+                    await clickRobust(tab, { readyTimeoutMs: 1500, primaryTimeoutMs: 2000, forceTimeoutMs: 1500 }).catch(() => undefined);
+                }
+                await page.waitForTimeout(250);
+            }
+        }
+        uploadMs = Math.max(0, Date.now() - tUp0);
+        if (!found) {
+            throw new FlowPilotError("references_not_attached", "flow.refs.uploadFailed", {
+                path: file,
+            });
+        }
+    }
+    knownRefs.add(base);
+    // Se o upload já auto-anexou a referência no composer, não clica novamente para evitar duplicidade.
+    let attachedConfirmed = (await countAttached(page).catch(() => 0)) > beforeAttached;
+    if (!attachedConfirmed) {
+        const chosenAsset = await resolveVisibleAsset();
+        await clickRobust(chosenAsset);
+    }
+    // Verificação objetiva reativa: encerra assim que o painel fecha ou o chip aparece no composer (sem queimar 2.6s fixos).
+    const settleDeadline = Date.now() + 2000;
+    while (Date.now() < settleDeadline) {
+        if ((await countAttached(page).catch(() => 0)) > beforeAttached) {
+            attachedConfirmed = true;
+        }
+        if (!(await panel.isVisible().catch(() => false))) {
+            break;
+        }
+        const confirm = framePanelConfirm(page).first();
+        if (await confirm.isVisible().catch(() => false)) {
+            await clickRobust(confirm).catch(() => undefined);
+            await panel.waitFor({ state: "hidden", timeout: 1500 }).catch(() => undefined);
+            if ((await countAttached(page).catch(() => 0)) > beforeAttached) {
+                attachedConfirmed = true;
+            }
+            break;
+        }
+        if (attachedConfirmed) {
+            await closeFramePanel(page);
+            break;
+        }
+        await page.waitForTimeout(80);
+    }
+    if (await panel.isVisible().catch(() => false)) {
+        await closeFramePanel(page);
+    }
+    await panel.waitFor({ state: "hidden", timeout: 5_000 }).catch(async () => {
+        await closeFramePanel(page);
+        if (await panel.isVisible().catch(() => false)) {
+            throw new FlowPilotError("references_not_attached", "flow.refs.framePanelNotOpen");
+        }
+    });
+    if (!attachedConfirmed) {
+        attachedConfirmed = (await countAttached(page).catch(() => 0)) > beforeAttached;
+    }
+    globalThis.__atlasFlowPilotStage?.recordRef?.({
+        file: base,
+        reused: !didUpload,
+        uploaded: didUpload,
+        totalMs: Math.max(0, Date.now() - tRef0),
+        uploadMs,
+        attachedConfirmed,
+    });
+}`
+
+const ATTACH_REFS_POLL_SNIPPET = `    for (let i = 0; i < 30 && found < expected; i += 1) {
+        found = (await countAttached(page)) - before;
+        if (found < expected)
+            await page.waitForTimeout(500);
+    }`
+
+const ATTACH_REFS_POLL_PATCHED = `    const attachDeadline = Date.now() + 15_000;
+    while (Date.now() < attachDeadline && found < expected) {
+        found = (await countAttached(page)) - before;
+        if (found < expected)
+            await page.waitForTimeout(150);
+    }`
+
+const OVERLAYS_DISMISS_SNIPPET = `export async function dismissOverlays(page) {
+    for (let i = 0; i < 5; i += 1) {
+        if (!(await selectors.radixLayer
+            .locate(page)
+            .first()
+            .isVisible()
+            .catch(() => false)))
+            break;
+        await page.keyboard.press("Escape").catch(() => undefined);
+        await page.waitForTimeout(250);
+    }
+    for (let i = 0; i < 3; i += 1) {
+        const backdrop = selectors.cdkBackdrop.locate(page).last();
+        if (!(await backdrop.isVisible().catch(() => false)))
+            return;
+        await backdrop.click({ force: true, position: { x: 1, y: 1 } }).catch(() => undefined);
+        await page.waitForTimeout(300);
+    }
+}`
+
+const OVERLAYS_DISMISS_PATCHED = `export async function dismissOverlays(page) {
+    for (let i = 0; i < 5; i += 1) {
+        const layer = selectors.radixLayer.locate(page).first();
+        if (!(await layer.isVisible().catch(() => false)))
+            break;
+        await page.keyboard.press("Escape").catch(() => undefined);
+        await layer.waitFor({ state: "hidden", timeout: 400 }).catch(() => undefined);
+    }
+    for (let i = 0; i < 3; i += 1) {
+        const backdrop = selectors.cdkBackdrop.locate(page).last();
+        if (!(await backdrop.isVisible().catch(() => false)))
+            break;
+        await backdrop.click({ force: true, position: { x: 1, y: 1 }, timeout: 2000 }).catch(() => undefined);
+        await backdrop.waitFor({ state: "hidden", timeout: 400 }).catch(() => undefined);
+    }
+    const addPopover = page.locator("div.add-menu-popover-container").first();
+    if (await addPopover.isVisible().catch(() => false)) {
+        await page.keyboard.press("Escape").catch(() => undefined);
+        await addPopover.waitFor({ state: "hidden", timeout: 2500 }).catch(() => undefined);
+    }
+    const residualDialog = selectors.mediaDialog.locate(page).first();
+    if (await residualDialog.isVisible().catch(() => false)) {
+        await clickRobust(selectors.mediaDialogClose.locate(page)).catch(() => page.keyboard.press("Escape").catch(() => undefined));
+        await residualDialog.waitFor({ state: "hidden", timeout: 2500 }).catch(() => undefined);
+    }
+}`
+
 const REAL_DRIVER_SNAPSHOT_SNIPPET = `        await attachReferences(page, references, {
             acceptUploadRights: config.acceptUploadRights,
             log: createLogger({ level: config.logLevel }),
@@ -748,31 +1269,58 @@ const REAL_DRIVER_SNAPSHOT_SNIPPET = `        await attachReferences(page, refer
         await fillPrompt(page, request.prompt);
         const before = await snapshotResults(page, request.type);`
 
-const REAL_DRIVER_SNAPSHOT_PATCHED = `        const hasUploadRefs = (references.frames.length + references.ingredients.length) > 0;
+const REAL_DRIVER_SNAPSHOT_PATCHED = `        const hasUploadRefs = ((references?.frames?.length ?? 0) + (references?.ingredients?.length ?? 0)) > 0;
         const gridBeforeAttach = hasUploadRefs ? await snapshotResults(page, request.type) : null;
+        globalThis.__atlasFlowPilotStage?.beginRefs?.(
+            (references?.frames?.length ?? 0) + (references?.ingredients?.length ?? 0) + (references?.characters?.length ?? 0),
+            request.project ?? null,
+        );
+        const __atlasTAttach0 = Date.now();
         await attachReferences(page, references, {
             acceptUploadRights: config.acceptUploadRights,
             log: createLogger({ level: config.logLevel }),
         });
+        globalThis.__atlasFlowPilotStage?.endStage?.("referencesAttachMs", Date.now() - __atlasTAttach0);
+        const __atlasTPrompt0 = Date.now();
         await fillPrompt(page, request.prompt);
-        if (gridBeforeAttach) {
+        globalThis.__atlasFlowPilotStage?.endStage?.("fillPromptMs", Date.now() - __atlasTPrompt0);
+        const __atlasRefStats = globalThis.__atlasFlowPilotStage?.getRefStats?.() ?? null;
+        const __atlasUploadedRefCount = __atlasRefStats ? Number(__atlasRefStats.uploadedCount) : -1;
+        const __atlasExpectedUploadRefs = (references?.frames?.length ?? 0) + (references?.ingredients?.length ?? 0);
+        const __atlasRecordedRefs = __atlasRefStats
+            ? (Number(__atlasRefStats.reusedCount) + Number(__atlasRefStats.uploadedCount))
+            : 0;
+        const __atlasShouldSettleGrid =
+            Boolean(gridBeforeAttach) &&
+            !(__atlasUploadedRefCount === 0 && __atlasRecordedRefs >= __atlasExpectedUploadRefs);
+        if (__atlasShouldSettleGrid) {
+            const __atlasTSettle0 = Date.now();
             let prevCount = -1;
             let stableTicks = 0;
             const settleDeadline = Date.now() + 12_000;
-            await page.waitForTimeout(2_500);
+            const minGrowth = Math.max(1, __atlasUploadedRefCount > 0 ? __atlasUploadedRefCount : 1);
+            await page.waitForTimeout(800);
             while (Date.now() < settleDeadline) {
                 const snap = await snapshotResults(page, request.type);
-                const grew = snap.ids.size > gridBeforeAttach.ids.size;
-                if (snap.ids.size === prevCount && (grew || Date.now() + 3_500 >= settleDeadline)) {
+                const grewAll = snap.ids.size >= gridBeforeAttach.ids.size + minGrowth;
+                const grewAny = snap.ids.size > gridBeforeAttach.ids.size;
+                if (
+                    snap.ids.size === prevCount &&
+                    (grewAll || (grewAny && Date.now() + 5_000 >= settleDeadline) || Date.now() + 3_500 >= settleDeadline)
+                ) {
                     stableTicks += 1;
                     if (stableTicks >= 2) break;
                 } else {
                     stableTicks = 0;
                     prevCount = snap.ids.size;
                 }
-                await page.waitForTimeout(1_200);
+                await page.waitForTimeout(600);
             }
+            globalThis.__atlasFlowPilotStage?.endStage?.("gridSettleMs", Date.now() - __atlasTSettle0);
+        } else if (gridBeforeAttach) {
+            globalThis.__atlasFlowPilotStage?.noteGridSettleSkipped?.();
         }
+        const __atlasTSubmit0 = Date.now();
         const before = await snapshotResults(page, request.type);`
 
 /** Regra ativa na revisão corrente (permite rollback para `selector-v5` sem recompilar). */
@@ -1217,8 +1765,14 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
       const hasEnsure = next.includes(ENSURE_CLASSIC_SNIPPET)
       recordRuleOutcome('settings-apply.js', 'settingsApply.ensureClassicComposerFailClosed', hasEnsure)
       if (hasEnsure) {
-        next = next.replace(ENSURE_CLASSIC_SNIPPET, ENSURE_CLASSIC_PATCHED)
+        next = next.replace(ENSURE_CLASSIC_SNIPPET, () => ENSURE_CLASSIC_PATCHED)
       }
+    }
+    if (next.includes(SETTINGS_APPLY_PICK_SNIPPET)) {
+      next = next.replace(SETTINGS_APPLY_PICK_SNIPPET, () => SETTINGS_APPLY_PICK_PATCHED)
+    }
+    if (next.includes(SETTINGS_APPLY_CREDIT_LINE_SNIPPET)) {
+      next = next.replace(SETTINGS_APPLY_CREDIT_LINE_SNIPPET, () => SETTINGS_APPLY_CREDIT_LINE_PATCHED)
     }
     if (
       ruleEnabled('settingsApply.aspectRatioMenuDropdown') &&
@@ -1229,6 +1783,14 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
       if (hasRatioBlock) {
         next = next.replace(SETTINGS_APPLY_RATIO_SNIPPET, () => SETTINGS_APPLY_RATIO_PATCHED)
       }
+    }
+    return next === normalizedLf ? source : next
+  }
+
+  if (normalizedUrl.endsWith('/dist/flow/submit.js')) {
+    let next = normalizedLf
+    if (next.includes(SUBMIT_GENERATION_SNIPPET)) {
+      next = next.replace(SUBMIT_GENERATION_SNIPPET, () => SUBMIT_GENERATION_PATCHED)
     }
     return next === normalizedLf ? source : next
   }
@@ -1364,7 +1926,7 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
       hasBeforeCount || hasV015SearchFill,
     )
     if (hasBeforeCount) {
-      next = next.replace(PICK_FRAME_BEFORE_COUNT_SNIPPET, PICK_FRAME_BEFORE_COUNT_PATCHED)
+      next = next.replace(PICK_FRAME_BEFORE_COUNT_SNIPPET, () => PICK_FRAME_BEFORE_COUNT_PATCHED)
     }
 
     const hasAutoAttach = next.includes(PICK_FRAME_AUTO_ATTACH_SNIPPET)
@@ -1375,13 +1937,26 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
       hasAutoAttach || hasV015AutoAttach,
     )
     if (hasAutoAttach) {
-      next = next.replace(PICK_FRAME_AUTO_ATTACH_SNIPPET, PICK_FRAME_AUTO_ATTACH_PATCHED)
+      next = next.replace(PICK_FRAME_AUTO_ATTACH_SNIPPET, () => PICK_FRAME_AUTO_ATTACH_PATCHED)
     }
 
     const hasClose = next.includes(PICK_FRAME_CLOSE_SNIPPET)
     recordRuleOutcome('references.js', 'references.closeMultiSelectPopoverFallback', hasClose)
     if (hasClose) {
-      next = next.replace(PICK_FRAME_CLOSE_SNIPPET, PICK_FRAME_CLOSE_PATCHED)
+      next = next.replace(PICK_FRAME_CLOSE_SNIPPET, () => PICK_FRAME_CLOSE_PATCHED)
+    }
+
+    if (next.includes(REFERENCES_ANSWER_RIGHTS_SNIPPET)) {
+      next = next.replace(REFERENCES_ANSWER_RIGHTS_SNIPPET, () => REFERENCES_ANSWER_RIGHTS_PATCHED)
+    }
+    if (next.includes(UPLOAD_AND_CONFIRM_SNIPPET)) {
+      next = next.replace(UPLOAD_AND_CONFIRM_SNIPPET, () => UPLOAD_AND_CONFIRM_PATCHED)
+    }
+    if (next.includes(PICK_FRAME_FULL_SNIPPET)) {
+      next = next.replace(PICK_FRAME_FULL_SNIPPET, () => PICK_FRAME_FULL_PATCHED)
+    }
+    if (next.includes(ATTACH_REFS_POLL_SNIPPET)) {
+      next = next.replace(ATTACH_REFS_POLL_SNIPPET, () => ATTACH_REFS_POLL_PATCHED)
     }
     return next
   }
@@ -1394,20 +1969,62 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
         .click({ timeout: 4000 })
         .catch(() => target.first().click({ force: true, timeout: 2000 }));
 }`
-    const clickRobustPatched = `export async function clickRobust(target) {
+    const clickRobustPatched = `export async function clickRobust(target, opts = {}) {
     const loc = target.first();
-    await loc
-        .click({ timeout: 15000 })
-        .catch(() => loc.click({ force: true, timeout: 15000 }))
-        .catch(() => loc.evaluate((el) => { if (typeof el.click === "function") el.click(); }));
+    const readyTimeoutMs = Math.max(150, Number(opts?.readyTimeoutMs ?? process.env.ATLAS_FLOWPILOT_CLICK_READY_TIMEOUT_MS ?? "2500") || 2500);
+    const primaryTimeoutMs = Math.max(200, Number(opts?.primaryTimeoutMs ?? process.env.ATLAS_FLOWPILOT_CLICK_PRIMARY_TIMEOUT_MS ?? "3000") || 3000);
+    const forceTimeoutMs = Math.max(200, Number(opts?.forceTimeoutMs ?? process.env.ATLAS_FLOWPILOT_CLICK_FORCE_TIMEOUT_MS ?? "2000") || 2000);
+    const allowDomFallback = opts?.allowDomFallback !== false;
+    await loc.waitFor({ state: "visible", timeout: readyTimeoutMs }).catch(() => undefined);
+    try {
+        await loc.click({ timeout: primaryTimeoutMs });
+        globalThis.__atlasFlowPilotClickStats?.primaryOk?.();
+        return;
+    } catch { /* tenta clique forçado confiável */ }
+    try {
+        await loc.click({ force: true, timeout: forceTimeoutMs });
+        globalThis.__atlasFlowPilotClickStats?.forceFallback?.();
+        return;
+    } catch (forceErr) {
+        if (!allowDomFallback) {
+            globalThis.__atlasFlowPilotClickStats?.failure?.();
+            throw forceErr;
+        }
+        try {
+            const clicked = await loc.evaluate((el) => {
+                if (!el || !el.isConnected) return { ok: false, reason: "detached" };
+                const aria = String(el.getAttribute?.("aria-label") || "");
+                const inSubmitHost = Boolean(el.closest?.("flow-generate-icon-button"));
+                if (inSubmitHost || /^start\\s+generation$/i.test(aria.trim())) {
+                    return { ok: false, reason: "submit_button_forbids_dom_click" };
+                }
+                if (el.disabled || el.getAttribute?.("aria-disabled") === "true") {
+                    return { ok: false, reason: "disabled" };
+                }
+                if (typeof el.click !== "function") return { ok: false, reason: "no_click_fn" };
+                el.click();
+                return { ok: true };
+            });
+            if (!clicked || !clicked.ok) {
+                throw forceErr;
+            }
+            globalThis.__atlasFlowPilotClickStats?.domFallback?.();
+        } catch (domErr) {
+            globalThis.__atlasFlowPilotClickStats?.failure?.();
+            throw domErr;
+        }
+    }
 }`
     if (next.includes(clickRobustTarget)) {
-      next = next.replace(clickRobustTarget, clickRobustPatched)
+      next = next.replace(clickRobustTarget, () => clickRobustPatched)
     }
-    const hasDismiss = next.includes(OVERLAYS_DISMISS_END_SNIPPET)
+    const hasFullDismiss = next.includes(OVERLAYS_DISMISS_SNIPPET)
+    const hasDismiss = hasFullDismiss || next.includes(OVERLAYS_DISMISS_END_SNIPPET)
     recordRuleOutcome('overlays.js', 'overlays.dismissResidualPopoversAndDialogs', hasDismiss)
-    if (hasDismiss) {
-      next = next.replace(OVERLAYS_DISMISS_END_SNIPPET, OVERLAYS_DISMISS_END_PATCHED)
+    if (hasFullDismiss) {
+      next = next.replace(OVERLAYS_DISMISS_SNIPPET, () => OVERLAYS_DISMISS_PATCHED)
+    } else if (next.includes(OVERLAYS_DISMISS_END_SNIPPET)) {
+      next = next.replace(OVERLAYS_DISMISS_END_SNIPPET, () => OVERLAYS_DISMISS_END_PATCHED)
     }
     return next === normalizedLf ? source : next
   }
@@ -1502,6 +2119,7 @@ export async function load(
     !normalizedUrl.endsWith('/dist/flow/overlays.js') &&
     !normalizedUrl.endsWith('/dist/flow/cleanup.js') &&
     !normalizedUrl.endsWith('/dist/flow/settings-apply.js') &&
+    !normalizedUrl.endsWith('/dist/flow/submit.js') &&
     !normalizedUrl.endsWith('/dist/flow/models.js') &&
     !normalizedUrl.endsWith('/dist/flow/real-driver.js') &&
     !normalizedUrl.endsWith('/dist/flow/results.js') &&
