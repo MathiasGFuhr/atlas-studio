@@ -1709,9 +1709,29 @@ export function computeProductionProgress(
 ): ProductionProgressReport {
   const hasTrack = Boolean(snapshot.track && snapshot.track.duration > 0)
   const hasAnalysis = Boolean(
-    hasTrack && ((snapshot.track?.cuts.length ?? 0) > 0 || (snapshot.track?.captions.length ?? 0) > 0),
+    hasTrack &&
+      (snapshot.track?.musicQualityReport?.passed ||
+        Boolean(snapshot.track?.musicalInterpretation) ||
+        (snapshot.track?.cuts.length ?? 0) > 0 ||
+        (snapshot.track?.captions.length ?? 0) > 0),
   )
-  const musicPercent = hasAnalysis ? 100 : hasTrack ? 40 : 0
+  const activeMusicOp = findActiveOperation(snapshot, 'music_analysis')
+  const liveMusicProg = snapshot.musicAnalysisProgress ?? null
+  const isMusicActivelyRunning = Boolean(
+    activeMusicOp ||
+      snapshot.run.productionState === 'analyzing' ||
+      (liveMusicProg && liveMusicProg.stage !== 'completed' && liveMusicProg.stage !== 'failed'),
+  )
+  // BUG-UI-P01-01: áudio importado em rascunho (sem análise iniciada) representa 0%, jamais 40% artificial.
+  const musicPercent = hasAnalysis
+    ? 100
+    : isMusicActivelyRunning
+      ? liveMusicProg?.percent != null
+        ? Math.max(1, Math.min(99, Math.round(liveMusicProg.percent)))
+        : activeMusicOp?.percent != null
+          ? Math.max(1, Math.min(99, Math.round(activeMusicOp.percent)))
+          : 0
+      : 0
 
   const hasApprovedConcept = Boolean(snapshot.run.approvedConceptId)
   const hasVisualBible = Boolean(snapshot.visualBible)
@@ -1838,12 +1858,29 @@ export function computeProductionProgress(
       label: 'Análise musical',
       moduleId: 'music',
       percent: musicPercent,
-      status: musicPercent >= 100 ? 'done' : snapshot.run.productionState === 'analyzing' ? 'in_progress' : 'pending',
+      status:
+        musicPercent >= 100
+          ? 'done'
+          : liveMusicProg?.stage === 'failed'
+            ? 'warning'
+            : isMusicActivelyRunning
+              ? 'in_progress'
+              : 'pending',
       detail: hasAnalysis
-        ? `${snapshot.track?.cuts.length ?? 0} cortes · ${snapshot.track?.captions.length ?? 0} linhas`
-        : hasTrack
-          ? 'Áudio importado'
-          : 'Aguardando áudio',
+        ? [
+            `${snapshot.track?.captions.length ?? 0} linhas`,
+            `${snapshot.track?.cuts.length ?? 0} prévias`,
+            snapshot.track?.musicalInterpretation
+              ? `IA: ${snapshot.track.musicalInterpretation.provenance.provider}`
+              : null,
+          ]
+            .filter(Boolean)
+            .join(' · ')
+        : isMusicActivelyRunning
+          ? liveMusicProg?.label || activeMusicOp?.stageLabel || 'Analisando áudio'
+          : hasTrack
+            ? 'Áudio importado · aguardando análise'
+            : 'Aguardando áudio',
     },
     {
       id: 'direction',

@@ -1140,16 +1140,32 @@ export function runAcousticAnalysis(input: {
       let soloScore = 0
 
       // Detecção criteriosa de solo (nunca inventa instrumento sem evidência espectral clara)
-      const strongPercussive = avgFlat > 0.52 && avgFlux > fluxThresh * 1.1 && avgHarm < 0.28 && avgRms > rmsP50 * 0.7
+      const hasNeuralStems = pcm.stemSeparationMode === 'demucs_stems'
+      const strongPercussive =
+        avgVocal < 0.35 &&
+        avgFlat > 0.52 &&
+        avgFlux > fluxThresh * 1.1 &&
+        avgHarm < 0.28 &&
+        avgRms > rmsP50 * 0.7
       const strongLeadMelodic =
         !isIntro &&
         !isOutro &&
         dur >= 4 &&
+        avgVocal < 0.42 &&
         avgRms >= rmsP50 * 0.85 &&
         avgHarm >= 0.45 &&
         avgFlat < 0.36 &&
         avgVocalCore + avgPresence >= 0.48
-      const strongBassLead = !isIntro && !isOutro && dur >= 4 && avgSubBass >= 0.58 && avgHarm >= 0.4 && avgRms >= rmsP50 * 0.75
+      // Exige baixa atividade vocal e baixo núcleo vocal para não confundir voz barítona grave com solo de baixo
+      const strongBassLead =
+        !isIntro &&
+        !isOutro &&
+        dur >= 4 &&
+        avgVocal < 0.35 &&
+        avgVocalCore < 0.42 &&
+        avgSubBass >= 0.58 &&
+        avgHarm >= 0.4 &&
+        avgRms >= rmsP50 * 0.75
 
       if (isIntro) {
         subtype = 'INSTRUMENTAL_INTRO'
@@ -1159,24 +1175,28 @@ export function runAcousticAnalysis(input: {
         evidence.push('Encerramento instrumental após a saída do cantor')
       } else if (strongPercussive && dur >= 3.5) {
         subtype = 'DRUM_SOLO'
-        probableInstrument = 'Bateria / percussão'
+        probableInstrument = hasNeuralStems ? 'Bateria / percussão' : 'Bateria / percussão (hipótese espectral DSP)'
+        if (!hasNeuralStems) ambiguous = true
         soloScore = round3(clamp01(avgFlat * 0.7 + (avgFlux / maxFlux) * 0.5))
         evidence.push('Predominância percussiva de alta energia sem atividade vocal')
       } else if (strongBassLead) {
         subtype = 'BASS_SOLO'
-        probableInstrument = 'Baixo'
+        probableInstrument = hasNeuralStems ? 'Baixo' : 'Baixo (hipótese espectral DSP)'
+        if (!hasNeuralStems) ambiguous = true
         soloScore = round3(clamp01(avgSubBass * 0.8 + avgHarm * 0.3))
         evidence.push('Energia tonal concentrada em graves sem voz ativa')
       } else if (strongLeadMelodic) {
         // Distingue guitarra solo vs piano/teclado com cautela — se ambíguo, mantém instrumental genérico
         if (avgPresence >= 0.24 && avgFlux > fluxThresh * 0.75) {
           subtype = 'GUITAR_SOLO'
-          probableInstrument = 'Guitarra (provável)'
+          probableInstrument = hasNeuralStems ? 'Guitarra (provável)' : 'Guitarra (hipótese espectral DSP)'
+          if (!hasNeuralStems) ambiguous = true
           soloScore = round3(clamp01(avgHarm * 0.55 + avgPresence * 1.1))
           evidence.push('Destaque melódico agudo/médio com sustentação tonal sem voz')
         } else if (avgVocalCore >= 0.5 && avgPresence < 0.16 && avgFlat < 0.25) {
           subtype = 'PIANO_SOLO'
-          probableInstrument = 'Piano / teclado (provável)'
+          probableInstrument = hasNeuralStems ? 'Piano / teclado (provável)' : 'Piano / teclado (hipótese espectral DSP)'
+          if (!hasNeuralStems) ambiguous = true
           soloScore = round3(clamp01(avgHarm * 0.55 + avgVocalCore * 0.6))
           evidence.push('Destaque harmônico médio limpo sem atividade vocal')
         } else {

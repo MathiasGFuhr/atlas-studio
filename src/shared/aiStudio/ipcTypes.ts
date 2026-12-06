@@ -82,8 +82,14 @@ export type {
   MusicQcRetryWindow,
   MusicQualityControlReport,
 } from './musicQualityControl'
+export type {
+  AiStudioMusicalInterpretationProvenance,
+  AiStudioMusicalInterpretationRecord,
+  MusicalAiInterpretationOutput,
+} from './musicInterpretation'
 import type { RunGenerationCountersReconciliation } from './generationCountersReconciliation'
 import type { MusicQualityControlReport } from './musicQualityControl'
+import type { AiStudioMusicalInterpretationRecord } from './musicInterpretation'
 
 export type AiStudioMusicAnalysisStage =
   | 'analyzing_audio'
@@ -93,7 +99,9 @@ export type AiStudioMusicAnalysisStage =
   | 'aligning_lyrics'
   | 'verifying_sync'
   | 'repairing_inconsistent_segments'
+  | 'interpreting_with_ai'
   | 'planning_cuts'
+  | 'persisting_results'
   | 'completed'
   | 'failed'
 
@@ -103,7 +111,8 @@ export interface AiStudioMusicAnalysisProgress {
   detail: string
   stepIndex: number
   stepCount: number
-  percent: number
+  percent: number | null
+  indeterminate?: boolean
   startedAt: string
   updatedAt: string
   completedStages: AiStudioMusicAnalysisStage[]
@@ -966,6 +975,7 @@ export interface AiStudioIpcWorkspaceSnapshot {
     lowConfidenceCueCount: number
     musicQualityReport?: MusicQualityControlReport | null
     estimatedBpm?: number | null
+    musicalInterpretation?: AiStudioMusicalInterpretationRecord | null
   } | null
   musicAnalysisProgress?: AiStudioMusicAnalysisProgress | null
   concepts: CreativeConceptProposal[]

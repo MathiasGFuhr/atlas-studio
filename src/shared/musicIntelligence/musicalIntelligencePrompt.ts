@@ -95,10 +95,12 @@ export type AntigravityMusicalResponse = z.infer<typeof AntigravityMusicalRespon
 
 export const ANTIGRAVITY_MUSICAL_JSON_SCHEMA = {
   type: 'object',
+  additionalProperties: false,
   properties: {
     schemaVersion: { type: 'integer' },
     musicalStudy: {
       type: 'object',
+      additionalProperties: false,
       properties: {
         genre: { type: ['string', 'null'] },
         subgenre: { type: ['string', 'null'] },
@@ -111,6 +113,7 @@ export const ANTIGRAVITY_MUSICAL_JSON_SCHEMA = {
           type: 'array',
           items: {
             type: 'object',
+            additionalProperties: false,
             properties: {
               name: { type: 'string' },
               startMs: { type: 'integer' },
@@ -124,6 +127,7 @@ export const ANTIGRAVITY_MUSICAL_JSON_SCHEMA = {
         },
         audiovisualMap: {
           type: 'object',
+          additionalProperties: false,
           properties: {
             singerHighlights: { type: 'array', items: { type: 'string' } },
             bandHighlights: { type: 'array', items: { type: 'string' } },
@@ -132,16 +136,37 @@ export const ANTIGRAVITY_MUSICAL_JSON_SCHEMA = {
             keyTransitions: { type: 'array', items: { type: 'string' } },
             nonLeadLipSyncRegions: { type: 'array', items: { type: 'string' } },
           },
+          required: [
+            'singerHighlights',
+            'bandHighlights',
+            'choirMoments',
+            'soloMoments',
+            'keyTransitions',
+            'nonLeadLipSyncRegions',
+          ],
         },
         uncertainties: { type: 'array', items: { type: 'string' } },
         notes: { type: 'string' },
       },
-      required: ['identifiedInstruments', 'emotionalProgression', 'structure', 'uncertainties', 'notes'],
+      required: [
+        'genre',
+        'subgenre',
+        'tempoDescription',
+        'vocalDynamics',
+        'instrumentalIntensity',
+        'identifiedInstruments',
+        'emotionalProgression',
+        'structure',
+        'audiovisualMap',
+        'uncertainties',
+        'notes',
+      ],
     },
     segments: {
       type: 'array',
       items: {
         type: 'object',
+        additionalProperties: false,
         properties: {
           startMs: { type: 'integer' },
           endMs: { type: 'integer' },
@@ -153,11 +178,21 @@ export const ANTIGRAVITY_MUSICAL_JSON_SCHEMA = {
           requiresReview: { type: 'boolean' },
           reviewReason: { type: ['string', 'null'] },
         },
-        required: ['startMs', 'endMs', 'type', 'subtype', 'section', 'cutReason'],
+        required: [
+          'startMs',
+          'endMs',
+          'type',
+          'subtype',
+          'section',
+          'probableInstrument',
+          'cutReason',
+          'requiresReview',
+          'reviewReason',
+        ],
       },
     },
   },
-  required: ['musicalStudy', 'segments'],
+  required: ['schemaVersion', 'musicalStudy', 'segments'],
 }
 
 export interface EvidencePacketCandidate {
@@ -249,8 +284,8 @@ export function buildAntigravityEvidencePrompt(input: {
       ? `Divergências letra×áudio: ${alignment.divergences.length} (${alignment.divergences.slice(0, 6).map((d) => `L${d.lineNumber}: ${d.reason}`).join(' | ')})`
       : 'Sem divergências relevantes registradas.',
     phraseLines || '(sem legendas alinhadas — use a escuta real e o mapa acústico)',
-    officialLyrics?.trim() && !alignment.hasRecognizedCaptions
-      ? `\nLETRA OFICIAL FORNECIDA (sem timestamps alinhados):\n${officialLyrics.trim().slice(0, 2500)}`
+    officialLyrics?.trim()
+      ? `\nLETRA OFICIAL FORNECIDA (com marcadores estruturais de seção):\n${officialLyrics.trim().slice(0, 4000)}`
       : '',
     '',
     'CURVA DE ENERGIA POR SEGUNDO (0=silêncio .. 9=pico):',

@@ -221,13 +221,17 @@ import {
   AiStudioStructuredAiRouter,
   type AiStudioStructuredStepRunner,
 } from './AiStudioStructuredAiRouter'
+import type { AiStudioMusicalInterpretationRecord } from '../../../shared/aiStudio/musicInterpretation'
+import { runAiStudioMusicalInterpretation } from './AiStudioMusicInterpretationService'
 import type { AntigravityService } from '../antigravity/AntigravityService'
 import type { ClaudeService } from '../claude/ClaudeService'
 import type { CodexService } from '../codex/CodexService'
 import {
+  formatAiStudioDirectorProviderLabel,
   normalizeBrollResolutionStrategy,
   normalizePrimaryAiDirectorConfig,
   resolveEffectiveCutPlannerBounds,
+  resolveEffectiveStageDirector,
   validateLipsyncCutDurationConfig,
   type AiStudioBrollResolutionStrategy,
   type AiStudioLipsyncCutDurationConfig,
@@ -414,6 +418,7 @@ export class AiStudioProductionOrchestrator {
   private readonly separateMusicSources?: MusicSourceSeparatorFn
   private readonly musicCachedModelsOverride?: string[]
   private readonly structuredAiRouter: AiStudioStructuredStepRunner
+  private readonly hasLiveAiDirectorRouter: boolean
   private readonly creativeConceptService: CreativeConceptGenerator
   private readonly artDirectionService: ArtDirectionGenerator
   private readonly storyboardService: StoryboardGenerator
@@ -440,6 +445,7 @@ export class AiStudioProductionOrchestrator {
   >()
   private readonly musicAnalysisProgressByRun = new Map<string, AiStudioMusicAnalysisProgress>()
   private readonly musicQualityReportByRun = new Map<string, MusicQualityControlReport>()
+  private readonly musicInterpretationByRun = new Map<string, AiStudioMusicalInterpretationRecord>()
   private readonly estimatedBpmByRun = new Map<string, number | null>()
   private readonly queues: Record<ProviderQueueKind, QueuedTask[]> = {
     flow_image: [],
@@ -701,6 +707,13 @@ export class AiStudioProductionOrchestrator {
     this.transcribeAudio = opts.transcribeAudio ?? transcribeLocalAudio
     this.separateMusicSources = opts.separateMusicSources
     this.musicCachedModelsOverride = opts.musicCachedModelsOverride
+    this.hasLiveAiDirectorRouter = Boolean(
+      opts.structuredAiRouter ||
+        opts.claudeService ||
+        opts.codexService ||
+        opts.antigravityService ||
+        process.env.VITEST !== 'true',
+    )
     this.structuredAiRouter =
       opts.structuredAiRouter ??
       new AiStudioStructuredAiRouter({
@@ -3509,9 +3522,24 @@ export class AiStudioProductionOrchestrator {
     let persistedMusicQualityReport: MusicQualityControlReport | null =
       this.musicQualityReportByRun.get(run.id) ?? null
     let persistedEstimatedBpm: number | null = this.estimatedBpmByRun.get(run.id) ?? null
+    let persistedMusicalInterpretation: AiStudioMusicalInterpretationRecord | null =
+      this.musicInterpretationByRun.get(run.id) ?? null
     const rootDirForMeta = project.projectFolderPath
       ? path.resolve(project.projectFolderPath)
       : path.join(process.cwd(), 'workspace', 'projects', project.id)
+    if (trackRaw && !persistedMusicalInterpretation) {
+      try {
+        const interpPath = path.join(rootDirForMeta, '01_Audio', 'music-interpretation-ai.json')
+        if (fs.existsSync(interpPath)) {
+          const parsed = JSON.parse(fs.readFileSync(interpPath, 'utf8')) as AiStudioMusicalInterpretationRecord
+          if (parsed?.interpretation && parsed?.provenance) {
+            persistedMusicalInterpretation = parsed
+          }
+        }
+      } catch {
+        /* opcional */
+      }
+    }
     if (trackRaw && (!persistedMusicQualityReport || persistedEstimatedBpm == null)) {
       try {
         const perTrackPath = path.join(rootDirForMeta, '01_Audio', `music-analysis-${trackRaw.id}.json`)
@@ -3939,6 +3967,7 @@ export class AiStudioProductionOrchestrator {
           lowConfidenceCueCount,
           musicQualityReport: persistedMusicQualityReport,
           estimatedBpm: persistedEstimatedBpm,
+          musicalInterpretation: persistedMusicalInterpretation,
         }
         : null,
       musicAnalysisProgress: this.musicAnalysisProgressByRun.get(run.id) ?? null,
@@ -4818,7 +4847,7 @@ export class AiStudioProductionOrchestrator {
     const setMusicProgress = (
       stage: AiStudioMusicAnalysisStage,
       detail: string,
-      percent: number,
+      percent: number | null,
       extra?: Partial<AiStudioMusicAnalysisProgress>,
     ) => {
       const stageOrder: AiStudioMusicAnalysisStage[] = [
@@ -4829,17 +4858,21 @@ export class AiStudioProductionOrchestrator {
         'aligning_lyrics',
         'verifying_sync',
         'repairing_inconsistent_segments',
+        'interpreting_with_ai',
         'planning_cuts',
+        'persisting_results',
         'completed',
       ]
       const idx = Math.max(0, stageOrder.indexOf(stage))
+      const normalizedPercent = percent == null ? null : Math.max(0, Math.min(100, Math.round(percent)))
       const progress: AiStudioMusicAnalysisProgress = {
         stage,
         label: MUSIC_ANALYSIS_STAGE_LABELS[stage],
         detail,
         stepIndex: idx + 1,
         stepCount: stageOrder.length,
-        percent: Math.max(0, Math.min(100, Math.round(percent))),
+        percent: normalizedPercent,
+        indeterminate: normalizedPercent == null || Boolean(extra?.indeterminate),
         startedAt: analysisStartedAt,
         updatedAt: new Date().toISOString(),
         completedStages: extra?.completedStages ?? [...progressCompletedStages],
@@ -4851,7 +4884,7 @@ export class AiStudioProductionOrchestrator {
         updateOperationProgress?.(
           stage,
           `${MUSIC_ANALYSIS_STAGE_LABELS[stage]} — ${detail}`,
-          progress.percent,
+          normalizedPercent,
           'analyzing',
         )
       }
@@ -5021,7 +5054,71 @@ export class AiStudioProductionOrchestrator {
     }
     this.estimatedBpmByRun.set(run.id, pipelineResult.estimatedBpm)
 
-    // 4. Plano natural de cortes musicais (usando legendas + atividade vocal independente) + persistência no SQLite
+    // 3. Interpretação musical autoral pela IA selecionada na produção (sem fallback silencioso)
+    let musicalInterpretation: AiStudioMusicalInterpretationRecord | null = null
+    if (this.hasLiveAiDirectorRouter) {
+      const stageDirector = resolveEffectiveStageDirector(
+        run.productionConfig ?? null,
+        'music_interpretation',
+      )
+      const directorLabel = formatAiStudioDirectorProviderLabel(stageDirector.provider)
+      aiStudioRepository.updateRunStatus(run.id, {
+        status: 'analyzing',
+        productionState: 'analyzing',
+        lastCheckpointStep: 'interpreting_with_ai',
+        errorMessage: null,
+      })
+      setMusicProgress(
+        'interpreting_with_ai',
+        `Aguardando IA (${directorLabel}${stageDirector.model ? ` · ${stageDirector.model}` : ''}) interpretar letra, estrutura, dinâmica e evidências acústicas...`,
+        null,
+        {
+          indeterminate: true,
+          completedStages: [
+            'analyzing_audio',
+            'detecting_vocal_activity',
+            'separating_vocals',
+            'transcribing_music',
+            'aligning_lyrics',
+            'verifying_sync',
+            ...(pipelineResult.retryAttemptsExecuted > 0
+              ? (['repairing_inconsistent_segments'] as AiStudioMusicAnalysisStage[])
+              : []),
+          ],
+          usedVocalSeparation: pipelineResult.vocalSeparationMode !== 'none',
+          usedRetryRepair: pipelineResult.retryAttemptsExecuted > 0,
+        },
+      )
+      const artistProfileForInterp = project.channelId
+        ? aiStudioRepository.getArtistProfileByChannel(project.channelId, ownerUserId)
+        : null
+      musicalInterpretation = await runAiStudioMusicalInterpretation({
+        run,
+        projectId: project.id,
+        trackId: track.id,
+        trackName: trackAfterProbe.name || project.name,
+        audioSha256: pipelineResult.audioSha256,
+        masterDurationSec: trackAfterProbe.duration,
+        sampleRate: pipelineResult.sampleRate,
+        channels: pipelineResult.channels,
+        bitsPerSample: pipelineResult.bitsPerSample,
+        officialLyrics,
+        sunoStyle: run.sunoStyle || '',
+        userCreativeNotes: run.userCreativeNotes || '',
+        artistProfile: artistProfileForInterp,
+        alignment: alignedReport,
+        qualityReport: pipelineResult.qualityReport,
+        acousticSnapshot: pipelineResult.acousticSnapshot,
+        vocalSeparationMode: pipelineResult.vocalSeparationMode,
+        whisperModelUsed: pipelineResult.modelUsed,
+        workspaceRootDir: rootDir,
+        aiRouter: this.structuredAiRouter,
+      })
+      this.musicInterpretationByRun.set(run.id, musicalInterpretation)
+      this.checkMusicStagePause(run.id)
+    }
+
+    // 4. Plano natural de cortes musicais (prévia temporal — validação definitiva em P03) + persistência no SQLite
     aiStudioRepository.updateRunStatus(run.id, {
       status: 'analyzing',
       productionState: 'analyzing',
@@ -5030,7 +5127,7 @@ export class AiStudioProductionOrchestrator {
     })
     setMusicProgress(
       'planning_cuts',
-      'Planejando cortes naturais com classificação vocal (LipSync), instrumental (Banda) e B-roll...',
+      'Preparando prévia temporal (cortes definitivos permanecem para validação em P03)...',
       88,
       {
         completedStages: [
@@ -5043,6 +5140,7 @@ export class AiStudioProductionOrchestrator {
           ...(pipelineResult.retryAttemptsExecuted > 0
             ? (['repairing_inconsistent_segments'] as AiStudioMusicAnalysisStage[])
             : []),
+          ...(musicalInterpretation ? (['interpreting_with_ai'] as AiStudioMusicAnalysisStage[]) : []),
         ],
         usedVocalSeparation: pipelineResult.vocalSeparationMode !== 'none',
         usedRetryRepair: pipelineResult.retryAttemptsExecuted > 0,
@@ -5185,6 +5283,24 @@ export class AiStudioProductionOrchestrator {
       )
     }
 
+    setMusicProgress('persisting_results', 'Persistindo resultados estruturados e checkpoint de análise...', 95, {
+      completedStages: [
+        'analyzing_audio',
+        'detecting_vocal_activity',
+        'separating_vocals',
+        'transcribing_music',
+        'aligning_lyrics',
+        'verifying_sync',
+        ...(pipelineResult.retryAttemptsExecuted > 0
+          ? (['repairing_inconsistent_segments'] as AiStudioMusicAnalysisStage[])
+          : []),
+        ...(musicalInterpretation ? (['interpreting_with_ai'] as AiStudioMusicAnalysisStage[]) : []),
+        'planning_cuts',
+      ],
+      usedVocalSeparation: pipelineResult.vocalSeparationMode !== 'none',
+      usedRetryRepair: pipelineResult.retryAttemptsExecuted > 0,
+    })
+
     setMusicProgress('completed', finalQualityReport.summary, 100, {
       completedStages: [
         'analyzing_audio',
@@ -5196,7 +5312,9 @@ export class AiStudioProductionOrchestrator {
         ...(pipelineResult.retryAttemptsExecuted > 0
           ? (['repairing_inconsistent_segments'] as AiStudioMusicAnalysisStage[])
           : []),
+        ...(musicalInterpretation ? (['interpreting_with_ai'] as AiStudioMusicAnalysisStage[]) : []),
         'planning_cuts',
+        'persisting_results',
         'completed',
       ],
       usedVocalSeparation: pipelineResult.vocalSeparationMode !== 'none',
@@ -5205,10 +5323,15 @@ export class AiStudioProductionOrchestrator {
 
     writeAtomicJsonArtifact(rootDir, '01_Audio', `music-analysis-${track.id}.json`, {
       trackId: track.id,
+      audioSha256: pipelineResult.audioSha256,
       analysisCompleted: true,
       alignedLyrics: officialLyrics,
       analysisLanguage: whisperLang,
+      pipelineTimingsMs: pipelineResult.timingsMs,
+      pipelineCacheHit: pipelineResult.cacheHit,
+      pipelineCacheKey: pipelineResult.cacheKey,
       qualityControl: finalQualityReport,
+      musicalInterpretation,
       epistemicSeparation: updatedAnalysisPayload.epistemicSeparation,
     })
     aiStudioRepository.updateRunStatus(run.id, {
@@ -5229,6 +5352,9 @@ export class AiStudioProductionOrchestrator {
       alignment: alignedReport,
       cutPlan: cutPlan.data,
       qualityReport: finalQualityReport,
+      musicalInterpretation,
+      pipelineTimingsMs: pipelineResult.timingsMs,
+      pipelineCacheHit: pipelineResult.cacheHit,
       researchCount: finalResearch.length,
       conceptsCount: finalConcepts.length,
       snapshot: this.getWorkspaceSnapshot(run.id, ownerUserId),

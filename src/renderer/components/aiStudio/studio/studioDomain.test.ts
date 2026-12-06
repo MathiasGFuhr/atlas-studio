@@ -405,7 +405,7 @@ describe('studioDomain — traduções, progresso e filtros do Clipe com IA', ()
     expect(brief.requestedFormat).toBe('live_show')
     expect(brief.userCreativeNotes).toContain('Worship')
     expect(brief.userCreativeNotes).toContain('Híbrido')
-    expect(brief.userCreativeNotes).toContain('Sem plateia visível')
+    expect(brief.userCreativeNotes).not.toContain('Sem plateia visível')
 
     const payload = buildCreateRunPayload({
       projectId: null,

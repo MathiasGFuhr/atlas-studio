@@ -41,14 +41,16 @@ const MUSIC_ANALYSIS_PIPELINE_STEPS: Array<{
   stage: AiStudioMusicAnalysisStage
   label: string
 }> = [
-  { stage: 'analyzing_audio', label: 'Analisando áudio' },
+  { stage: 'analyzing_audio', label: 'Preparando áudio' },
   { stage: 'detecting_vocal_activity', label: 'Identificando atividade vocal' },
   { stage: 'separating_vocals', label: 'Separando voz e instrumental' },
-  { stage: 'transcribing_music', label: 'Transcrevendo música' },
+  { stage: 'transcribing_music', label: 'Transcrevendo' },
   { stage: 'aligning_lyrics', label: 'Alinhando letra' },
-  { stage: 'verifying_sync', label: 'Verificando sincronização' },
+  { stage: 'verifying_sync', label: 'Analisando estrutura musical' },
   { stage: 'repairing_inconsistent_segments', label: 'Corrigindo trechos inconsistentes' },
-  { stage: 'planning_cuts', label: 'Planejando cortes' },
+  { stage: 'interpreting_with_ai', label: 'Interpretando música com IA' },
+  { stage: 'planning_cuts', label: 'Preparando prévia temporal' },
+  { stage: 'persisting_results', label: 'Persistindo resultados' },
   { stage: 'completed', label: 'Análise concluída' },
 ]
 
@@ -667,8 +669,10 @@ export function StudioMusicAnalysisModule({
                 compact
                 label={
                   musicProgress.stage === 'failed'
-                    ? 'Falha na verificação'
-                    : `${Math.max(1, Math.min(100, Math.round(musicProgress.percent)))}%`
+                    ? 'Falha ou bloqueio'
+                    : musicProgress.percent == null || musicProgress.indeterminate
+                      ? 'Em processamento'
+                      : `${Math.max(1, Math.min(100, Math.round(musicProgress.percent)))}%`
                 }
                 tone={musicProgress.stage === 'failed' ? 'danger' : 'active'}
                 pulsing={musicProgress.stage !== 'failed'}
@@ -680,10 +684,17 @@ export function StudioMusicAnalysisModule({
             <div className="h-2 w-full overflow-hidden rounded-full bg-elevated">
               <div
                 className={`h-full rounded-full transition-all duration-300 ${
-                  musicProgress?.stage === 'failed' ? 'bg-danger' : 'bg-accent'
+                  musicProgress?.stage === 'failed'
+                    ? 'bg-danger'
+                    : musicProgress?.percent == null || musicProgress?.indeterminate
+                      ? 'bg-accent animate-pulse'
+                      : 'bg-accent'
                 }`}
                 style={{
-                  width: `${Math.max(6, Math.min(100, Math.round(musicProgress?.percent ?? 10)))}%`,
+                  width:
+                    musicProgress?.percent == null || musicProgress?.indeterminate
+                      ? '100%'
+                      : `${Math.max(6, Math.min(100, Math.round(musicProgress.percent)))}%`,
                 }}
               />
             </div>
@@ -822,6 +833,98 @@ export function StudioMusicAnalysisModule({
             </div>
           </StudioPanel>
         )
+      ) : null}
+
+      {/* Interpretação musical autoral produzida pela IA selecionada */}
+      {track.musicalInterpretation && !isAnalysisRunning ? (
+        <StudioPanel
+          title="Interpretação musical da IA"
+          subtitle={`Autoria: ${track.musicalInterpretation.provenance.provider.toUpperCase()} · ${
+            track.musicalInterpretation.provenance.canonicalModel ||
+            track.musicalInterpretation.provenance.requestedModel ||
+            'modelo padrão'
+          }${
+            track.musicalInterpretation.provenance.audioInputMode === 'structured_evidence_only'
+              ? ' · sobre evidências acústicas medidas + letra + Style (sem áudio bruto)'
+              : ''
+          }`}
+          actions={
+            <StudioStatusBadge
+              compact
+              tone="success"
+              label={
+                track.musicalInterpretation.provenance.cacheHit
+                  ? 'Cache validado'
+                  : track.musicalInterpretation.provenance.durationMs != null
+                    ? `${(track.musicalInterpretation.provenance.durationMs / 1000).toFixed(1)}s`
+                    : 'Concluída'
+              }
+            />
+          }
+        >
+          <div className="space-y-4 text-xs" data-testid="music-ai-interpretation-panel">
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+              <div className="rounded-lg border border-border-soft bg-topbar/70 p-3">
+                <div className="mb-1 text-xs font-semibold text-text">Significado e mensagem central</div>
+                <p className="leading-relaxed text-muted">
+                  {track.musicalInterpretation.interpretation.meaningAndCentralMessage}
+                </p>
+              </div>
+              <div className="rounded-lg border border-border-soft bg-topbar/70 p-3">
+                <div className="mb-1 text-xs font-semibold text-text">Arco narrativo e emocional</div>
+                <p className="leading-relaxed text-muted">
+                  {track.musicalInterpretation.interpretation.narrativeAndEmotionalArc}
+                </p>
+              </div>
+              <div className="rounded-lg border border-border-soft bg-topbar/70 p-3">
+                <div className="mb-1 text-xs font-semibold text-text">Relação vocal × instrumental</div>
+                <p className="leading-relaxed text-muted">
+                  {track.musicalInterpretation.interpretation.vocalInstrumentalRelationship}
+                </p>
+              </div>
+            </div>
+
+            {track.musicalInterpretation.interpretation.sections.length > 0 ? (
+              <div>
+                <div className="mb-2 text-xs font-semibold text-text">
+                  Estrutura temporal interpretada ({track.musicalInterpretation.interpretation.sections.length} seções)
+                </div>
+                <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                  {track.musicalInterpretation.interpretation.sections.map((sec, idx) => (
+                    <div
+                      key={`${sec.name}-${idx}`}
+                      className="rounded-lg border border-border-soft bg-elevated/40 px-3 py-2"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium text-text">{sec.name}</span>
+                        <span className="font-mono text-xs tabular-nums text-muted">
+                          {formatTimecode(sec.startSec, true)} → {formatTimecode(sec.endSec, true)}
+                        </span>
+                      </div>
+                      <div className="mt-1 text-muted">{sec.emotionalIntent}</div>
+                      <div className="mt-1 text-muted-2">
+                        Energia: <strong className="text-text">{sec.energyLevel}</strong> · Papel:{' '}
+                        <strong className="text-text">{sec.vocalRole}</strong> · P05: {sec.p05CoverageHint}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+
+            {track.musicalInterpretation.interpretation.uncertainties.length > 0 ? (
+              <StudioCollapsible
+                title={`Incertezas explícitas e limites de observação (${track.musicalInterpretation.interpretation.uncertainties.length})`}
+              >
+                <ul className="list-disc space-y-1 pl-4 text-muted">
+                  {track.musicalInterpretation.interpretation.uncertainties.map((u, idx) => (
+                    <li key={idx}>{u}</li>
+                  ))}
+                </ul>
+              </StudioCollapsible>
+            ) : null}
+          </div>
+        </StudioPanel>
       ) : null}
 
       {/* Métricas musicais */}

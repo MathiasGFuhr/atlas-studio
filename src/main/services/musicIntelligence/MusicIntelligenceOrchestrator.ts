@@ -31,6 +31,7 @@ import {
   type VocalAlignmentResult,
 } from '../../../shared/musicIntelligence/lyricAlignmentEngine'
 import {
+  ANTIGRAVITY_MUSICAL_JSON_SCHEMA,
   buildAntigravityEvidencePrompt,
   composeMusicalStudy,
   parseAntigravityMusicalResponse,
@@ -432,17 +433,7 @@ export async function runMusicIntelligenceAnalysis(input: {
             model: stageDirector.model,
             effort: stageDirector.effort ?? 'low',
             schemaFile: 'music-intelligence-interpretation-schema.json',
-            schema: {
-              type: 'object',
-              properties: {
-                genreAndMood: { type: 'string' },
-                vocalPresenceSummary: { type: 'string' },
-                songStructureSummary: { type: 'string' },
-                editorialGuidance: { type: 'string' },
-                segments: { type: 'array', items: { type: 'object' } },
-              },
-              required: ['segments'],
-            },
+            schema: ANTIGRAVITY_MUSICAL_JSON_SCHEMA,
             prompt,
             invalidMessage: `${directorLabel} retornou interpretação musical fora do contrato JSON esperado.`,
             timeoutMs: 180_000,

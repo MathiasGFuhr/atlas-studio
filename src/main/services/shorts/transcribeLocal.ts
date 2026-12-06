@@ -33,6 +33,21 @@ export interface LocalAudioTranscribeOptions {
   outputFilePrefix?: string | null
 }
 
+export interface WhisperBatchWindowSpec {
+  startSec: number
+  endSec: number
+  vocalEnhance?: boolean
+  vocabHint?: string | null
+}
+
+export interface LocalAudioTranscribeTimings {
+  decodeMs: number
+  dspMs: number
+  modelLoadMs: number
+  transcribeMs: number
+  totalPythonMs: number
+}
+
 export interface LocalAudioTranscribeResult {
   cues: TranscriptCue[]
   words?: WhisperWordTimestamp[]
@@ -41,6 +56,7 @@ export interface LocalAudioTranscribeResult {
   modelUsed?: string | null
   deviceUsed?: 'cpu' | 'cuda' | null
   vocalEnhancementUsed?: VocalEnhancementMode
+  timingsMs?: LocalAudioTranscribeTimings | null
   detail?: string | null
 }
 
@@ -168,6 +184,7 @@ export function parseWhisperTranscript(raw: string): {
   language: string | null
   deviceUsed?: 'cpu' | 'cuda' | null
   vocalEnhancementUsed?: VocalEnhancementMode
+  timingsMs?: LocalAudioTranscribeTimings | null
 } {
   try {
     const parsed = JSON.parse(raw) as Record<string, unknown>
@@ -179,9 +196,22 @@ export function parseWhisperTranscript(raw: string): {
       parsed.vocalEnhancement === 'dsp_center_vocal' || parsed.vocalEnhancement === 'demucs'
         ? parsed.vocalEnhancement
         : 'none'
+    const rawTimings =
+      parsed.timingsMs && typeof parsed.timingsMs === 'object'
+        ? (parsed.timingsMs as Record<string, unknown>)
+        : null
+    const timingsMs: LocalAudioTranscribeTimings | null = rawTimings
+      ? {
+          decodeMs: Number(rawTimings.decodeMs) || 0,
+          dspMs: Number(rawTimings.dspMs) || 0,
+          modelLoadMs: Number(rawTimings.modelLoadMs) || 0,
+          transcribeMs: Number(rawTimings.transcribeMs) || 0,
+          totalPythonMs: Number(rawTimings.totalPythonMs) || 0,
+        }
+      : null
     const segments = asCues(parsed.segments)
     if (segments.length > 0 || words.length > 0) {
-      return { cues: segments, words, language, deviceUsed, vocalEnhancementUsed }
+      return { cues: segments, words, language, deviceUsed, vocalEnhancementUsed, timingsMs }
     }
     const transcription = Array.isArray(parsed.transcription) ? parsed.transcription : []
     const cues = transcription
@@ -306,8 +336,10 @@ import json
 import os
 import re
 import sys
+import time
 import wave
 
+t_py_start = time.perf_counter()
 config_path = sys.argv[1]
 with open(config_path, "r", encoding="utf-8") as cfg_fh:
     cfg = json.load(cfg_fh)
@@ -565,29 +597,49 @@ def phrase_cues_from_words(words_list):
     flush()
     return cues
 
-offset_sec = 0.0
-enh_used = "none"
-audio_input = audio_path
+t_decode0 = time.perf_counter()
+decode_ms = 0
+dsp_ms = 0
+batch_windows = cfg.get("batchWindows")
 
-use_slice = (start_sec is not None and float(start_sec) > 0.0) or (end_sec is not None and float(end_sec) > 0.0)
-if vocal_enhance or use_slice:
-    L, R, orig_ch = decode_audio_stereo_16k(audio_path)
-    total_samples = len(L)
-    s_idx = 0
-    e_idx = total_samples
-    if start_sec is not None and float(start_sec) > 0.0:
-        offset_sec = float(start_sec)
-        s_idx = min(total_samples, max(0, int(round(offset_sec * 16000.0))))
-    if end_sec is not None and float(end_sec) > 0.0:
-        e_idx = min(total_samples, max(s_idx, int(round(float(end_sec) * 16000.0))))
-    L_sub = L[s_idx:e_idx]
-    R_sub = R[s_idx:e_idx]
-    if vocal_enhance and len(L_sub) >= 1024:
-        audio_input = build_vocal_enhanced_mono_16k(L_sub, R_sub, orig_ch)
-        enh_used = "dsp_center_vocal"
-    else:
-        audio_input = (0.5 * (L_sub + R_sub)).astype(np.float32)
+def sanitize_hint(raw_hint):
+    h = (raw_hint or "").strip() or None
+    if h:
+        h = re.sub(r"\\[[^\\]]+\\]", " ", h)
+        h = " ".join(h.split()).strip(" :;-–—") or None
+    return h
 
+decoded_stereo = None
+if isinstance(batch_windows, list) and len(batch_windows) > 0:
+    decoded_stereo = decode_audio_stereo_16k(audio_path)
+    decode_ms = int(round((time.perf_counter() - t_decode0) * 1000))
+else:
+    offset_sec = 0.0
+    enh_used = "none"
+    audio_input = audio_path
+    use_slice = (start_sec is not None and float(start_sec) > 0.0) or (end_sec is not None and float(end_sec) > 0.0)
+    if vocal_enhance or use_slice:
+        L, R, orig_ch = decode_audio_stereo_16k(audio_path)
+        decode_ms = int(round((time.perf_counter() - t_decode0) * 1000))
+        total_samples = len(L)
+        s_idx = 0
+        e_idx = total_samples
+        if start_sec is not None and float(start_sec) > 0.0:
+            offset_sec = float(start_sec)
+            s_idx = min(total_samples, max(0, int(round(offset_sec * 16000.0))))
+        if end_sec is not None and float(end_sec) > 0.0:
+            e_idx = min(total_samples, max(s_idx, int(round(float(end_sec) * 16000.0))))
+        L_sub = L[s_idx:e_idx]
+        R_sub = R[s_idx:e_idx]
+        if vocal_enhance and len(L_sub) >= 1024:
+            t_dsp0 = time.perf_counter()
+            audio_input = build_vocal_enhanced_mono_16k(L_sub, R_sub, orig_ch)
+            dsp_ms = int(round((time.perf_counter() - t_dsp0) * 1000))
+            enh_used = "dsp_center_vocal"
+        else:
+            audio_input = (0.5 * (L_sub + R_sub)).astype(np.float32)
+
+t_model0 = time.perf_counter()
 threads = max(4, os.cpu_count() or 4)
 device_used = "cpu"
 model = None
@@ -605,65 +657,125 @@ except Exception:
 
 if model is None:
     model = WhisperModel(model_name, device="cpu", compute_type="int8", cpu_threads=threads)
+model_load_ms = int(round((time.perf_counter() - t_model0) * 1000))
 
-transcribe_kwargs = {
-    "beam_size": 5,
-    "best_of": 5,
-    "patience": 1.0,
-    "temperature": (0.0, 0.2, 0.4, 0.6, 0.8),
-    "condition_on_previous_text": False if mode == "music" else True,
-    "language": language,
-    "word_timestamps": True,
-    "no_speech_threshold": 0.95,
-    "log_prob_threshold": -1.8 if mode == "music" else -1.0,
-    "compression_ratio_threshold": 3.5 if mode == "music" else 2.4,
-    "vad_filter": False,
-}
-if vocab_hint:
-    transcribe_kwargs["initial_prompt"] = vocab_hint
+def run_single_transcribe(inp, off_sec, hint_text):
+    kw = {
+        "beam_size": 5,
+        "best_of": 5,
+        "patience": 1.0,
+        "temperature": (0.0, 0.2, 0.4, 0.6, 0.8),
+        "condition_on_previous_text": False if mode == "music" else True,
+        "language": language,
+        "word_timestamps": True,
+        "no_speech_threshold": 0.95,
+        "log_prob_threshold": -1.8 if mode == "music" else -1.0,
+        "compression_ratio_threshold": 3.5 if mode == "music" else 2.4,
+        "vad_filter": False,
+    }
+    if hint_text:
+        kw["initial_prompt"] = hint_text
+    segs, inf = model.transcribe(inp, **kw)
+    words_out = []
+    fb_cues = []
+    for segment in segs:
+        seg_text = " ".join((getattr(segment, "text", "") or "").split())
+        if not seg_text or is_junk(seg_text):
+            continue
+        raw_words = [w for w in (getattr(segment, "words", None) or []) if keep_word(w)]
+        if raw_words and is_runaway_loop(raw_words):
+            continue
+        if raw_words:
+            for w in raw_words:
+                ws = float(w.start) + off_sec
+                we = float(w.end) + off_sec
+                if we > ws:
+                    words_out.append({
+                        "word": (getattr(w, "word", "") or "").strip(),
+                        "start": round(ws, 3),
+                        "end": round(we, 3),
+                        "probability": round(float(getattr(w, "probability", 0.75) or 0.75), 3),
+                    })
+        else:
+            ss = float(segment.start) + off_sec
+            se = float(segment.end) + off_sec
+            if se > ss and (se - ss) <= 15.0:
+                fb_cues.append({"start": round(ss, 3), "end": round(se, 3), "text": seg_text})
+    words_out.sort(key=lambda x: (x["start"], x["end"]))
+    words_out = trim_leading_stretched_particle(words_out)
+    cues_out = phrase_cues_from_words(words_out) if words_out else fb_cues
+    return cues_out, words_out, getattr(inf, "language", None)
 
-segments, info = model.transcribe(audio_input, **transcribe_kwargs)
-all_words = []
-fallback_cues = []
-
-for segment in segments:
-    seg_text = " ".join((getattr(segment, "text", "") or "").split())
-    if not seg_text or is_junk(seg_text):
-        continue
-    raw_words = [w for w in (getattr(segment, "words", None) or []) if keep_word(w)]
-    if raw_words and is_runaway_loop(raw_words):
-        continue
-    if raw_words:
-        for w in raw_words:
-            ws = float(w.start) + offset_sec
-            we = float(w.end) + offset_sec
-            if we > ws:
-                all_words.append({
-                    "word": (getattr(w, "word", "") or "").strip(),
-                    "start": round(ws, 3),
-                    "end": round(we, 3),
-                    "probability": round(float(getattr(w, "probability", 0.75) or 0.75), 3),
-                })
-    else:
-        ss = float(segment.start) + offset_sec
-        se = float(segment.end) + offset_sec
-        if se > ss and (se - ss) <= 15.0:
-            fallback_cues.append({"start": round(ss, 3), "end": round(se, 3), "text": seg_text})
-
-all_words.sort(key=lambda x: (x["start"], x["end"]))
-all_words = trim_leading_stretched_particle(all_words)
-cues = phrase_cues_from_words(all_words) if all_words else fallback_cues
-
-payload = {
-    "language": getattr(info, "language", None),
-    "model": model_name,
-    "device": device_used,
-    "vocalEnhancement": enh_used,
-    "segments": cues,
-    "words": all_words,
-}
-with open(json_path, "w", encoding="utf-8") as handle:
-    json.dump(payload, handle, ensure_ascii=False)
+t_trans0 = time.perf_counter()
+if isinstance(batch_windows, list) and len(batch_windows) > 0 and decoded_stereo is not None:
+    L, R, orig_ch = decoded_stereo
+    total_samples = len(L)
+    window_results = []
+    detected_lang = language
+    for win_spec in batch_windows:
+        ws_sec = max(0.0, float(win_spec.get("startSec") or 0.0))
+        we_sec = max(ws_sec, float(win_spec.get("endSec") or 0.0))
+        s_i = min(total_samples, max(0, int(round(ws_sec * 16000.0))))
+        e_i = min(total_samples, max(s_i, int(round(we_sec * 16000.0))))
+        L_sub = L[s_i:e_i]
+        R_sub = R[s_i:e_i]
+        want_enh = bool(win_spec.get("vocalEnhance", False))
+        if want_enh and len(L_sub) >= 1024:
+            t_d0 = time.perf_counter()
+            w_inp = build_vocal_enhanced_mono_16k(L_sub, R_sub, orig_ch)
+            dsp_ms += int(round((time.perf_counter() - t_d0) * 1000))
+            w_enh = "dsp_center_vocal"
+        else:
+            w_inp = (0.5 * (L_sub + R_sub)).astype(np.float32)
+            w_enh = "none"
+        w_cues, w_words, w_lang = run_single_transcribe(w_inp, ws_sec, sanitize_hint(win_spec.get("vocabHint")))
+        if w_lang:
+            detected_lang = w_lang
+        window_results.append({
+            "startSec": ws_sec,
+            "endSec": we_sec,
+            "vocalEnhancement": w_enh,
+            "segments": w_cues,
+            "words": w_words,
+        })
+    transcribe_ms = int(round((time.perf_counter() - t_trans0) * 1000))
+    total_py_ms = int(round((time.perf_counter() - t_py_start) * 1000))
+    payload = {
+        "language": detected_lang,
+        "model": model_name,
+        "device": device_used,
+        "batchResults": window_results,
+        "timingsMs": {
+            "decodeMs": decode_ms,
+            "dspMs": dsp_ms,
+            "modelLoadMs": model_load_ms,
+            "transcribeMs": transcribe_ms,
+            "totalPythonMs": total_py_ms,
+        },
+    }
+    with open(json_path, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, ensure_ascii=False)
+else:
+    cues, all_words, det_lang = run_single_transcribe(audio_input, offset_sec, vocab_hint)
+    transcribe_ms = int(round((time.perf_counter() - t_trans0) * 1000))
+    total_py_ms = int(round((time.perf_counter() - t_py_start) * 1000))
+    payload = {
+        "language": det_lang,
+        "model": model_name,
+        "device": device_used,
+        "vocalEnhancement": enh_used,
+        "segments": cues,
+        "words": all_words,
+        "timingsMs": {
+            "decodeMs": decode_ms,
+            "dspMs": dsp_ms,
+            "modelLoadMs": model_load_ms,
+            "transcribeMs": transcribe_ms,
+            "totalPythonMs": total_py_ms,
+        },
+    }
+    with open(json_path, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, ensure_ascii=False)
 `
 
 async function findPython(): Promise<{ command: string; argsPrefix: string[] } | null> {
@@ -693,6 +805,7 @@ async function transcribeWithFasterWhisper(
   language: string | null
   deviceUsed: 'cpu' | 'cuda' | null
   vocalEnhancementUsed: VocalEnhancementMode
+  timingsMs?: LocalAudioTranscribeTimings | null
   detail: string | null
 }> {
   const python = await findPython()
@@ -747,13 +860,14 @@ async function transcribeWithFasterWhisper(
   )
   if (fs.existsSync(jsonPath)) {
     const parsed = parseWhisperTranscript(fs.readFileSync(jsonPath, 'utf8'))
-    if (parsed.cues.length > 0 || parsed.words.length > 0) {
+      if (parsed.cues.length > 0 || parsed.words.length > 0) {
       return {
         cues: parsed.cues,
         words: parsed.words,
         language: parsed.language,
         deviceUsed: parsed.deviceUsed ?? 'cpu',
         vocalEnhancementUsed: parsed.vocalEnhancementUsed ?? (vocalEnhance ? 'dsp_center_vocal' : 'none'),
+        timingsMs: parsed.timingsMs ?? null,
         detail: null,
       }
     }
@@ -818,6 +932,7 @@ export async function transcribeLocalAudio(
       modelUsed: modelName,
       deviceUsed: faster.deviceUsed,
       vocalEnhancementUsed: faster.vocalEnhancementUsed,
+      timingsMs: faster.timingsMs ?? null,
       detail: null,
     }
   }
@@ -868,4 +983,106 @@ export async function transcribeLocalAudio(
   }
 
   return { cues: [], words: [], source: 'none', language: null, detail: faster.detail }
+}
+
+/**
+ * Transcreve múltiplas janelas cirúrgicas em UM ÚNICO processo Python, carregando o modelo
+ * Faster-Whisper uma única vez na RAM em vez de recarregar o modelo a cada janela.
+ */
+export async function transcribeLocalAudioBatchWindows(
+  audioPath: string,
+  outputDir: string,
+  windows: WhisperBatchWindowSpec[],
+  options?: {
+    language?: string | null
+    model?: string | null
+    mode?: 'music' | 'speech'
+    outputFilePrefix?: string | null
+  },
+): Promise<{
+  results: Array<{
+    startSec: number
+    endSec: number
+    cues: TranscriptCue[]
+    words: WhisperWordTimestamp[]
+    vocalEnhancementUsed: VocalEnhancementMode
+  }>
+  language: string | null
+  modelUsed: string
+  deviceUsed: 'cpu' | 'cuda' | null
+  timingsMs: LocalAudioTranscribeTimings | null
+}> {
+  fs.mkdirSync(outputDir, { recursive: true })
+  const modelName = (options?.model || 'medium').trim() || 'medium'
+  const python = await findPython()
+  if (!python || windows.length === 0) {
+    return { results: [], language: null, modelUsed: modelName, deviceUsed: null, timingsMs: null }
+  }
+  const prefix = (options?.outputFilePrefix || 'faster-whisper-batch').replace(/[^a-zA-Z0-9_-]/g, '_')
+  const scriptPath = path.join(outputDir, 'faster_whisper_transcribe.py')
+  const configPath = path.join(outputDir, `${prefix}-config.json`)
+  const jsonPath = path.join(outputDir, `${prefix}.json`)
+  fs.writeFileSync(scriptPath, FASTER_WHISPER_SCRIPT.trimStart(), 'utf8')
+  fs.writeFileSync(
+    configPath,
+    JSON.stringify(
+      {
+        audioPath,
+        jsonPath,
+        model: modelName,
+        language: options?.language || 'auto',
+        mode: options?.mode ?? 'music',
+        batchWindows: windows.map((w) => ({
+          startSec: w.startSec,
+          endSec: w.endSec,
+          vocalEnhance: Boolean(w.vocalEnhance),
+          vocabHint: w.vocabHint ?? null,
+        })),
+      },
+      null,
+      2,
+    ),
+    'utf8',
+  )
+  await runCommand(
+    python.command,
+    [...python.argsPrefix, scriptPath, configPath],
+    whisperTimeoutMs(modelName),
+    { label: `Faster Whisper (${modelName}) · lote ${windows.length} janela(s)`, trackInMonitor: true },
+  )
+  if (!fs.existsSync(jsonPath)) {
+    return { results: [], language: null, modelUsed: modelName, deviceUsed: null, timingsMs: null }
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(jsonPath, 'utf8')) as {
+      language?: string | null
+      device?: 'cpu' | 'cuda' | null
+      timingsMs?: LocalAudioTranscribeTimings | null
+      batchResults?: Array<{
+        startSec: number
+        endSec: number
+        vocalEnhancement?: VocalEnhancementMode
+        segments?: unknown
+        words?: unknown
+      }>
+    }
+    return {
+      results: (parsed.batchResults ?? []).map((item) => ({
+        startSec: Number(item.startSec) || 0,
+        endSec: Number(item.endSec) || 0,
+        cues: asCues(item.segments),
+        words: asWords(item.words),
+        vocalEnhancementUsed:
+          item.vocalEnhancement === 'dsp_center_vocal' || item.vocalEnhancement === 'demucs'
+            ? item.vocalEnhancement
+            : 'none',
+      })),
+      language: extractWhisperLanguage(parsed as Record<string, unknown>),
+      modelUsed: modelName,
+      deviceUsed: parsed.device === 'cuda' || parsed.device === 'cpu' ? parsed.device : 'cpu',
+      timingsMs: parsed.timingsMs ?? null,
+    }
+  } catch {
+    return { results: [], language: null, modelUsed: modelName, deviceUsed: null, timingsMs: null }
+  }
 }

@@ -510,6 +510,8 @@ export class AiStudioStructuredAiRouter implements AiStudioStructuredStepRunner 
             effort: opts.effort ?? null,
             cwd: sessionDir,
             sandboxMode: 'read-only',
+            ignoreUserConfig: true,
+            stripOpenAiApiKey: true,
             imagePaths: safeImagePaths.length > 0 ? safeImagePaths : undefined,
             outputSchema: opts.schema,
           },
