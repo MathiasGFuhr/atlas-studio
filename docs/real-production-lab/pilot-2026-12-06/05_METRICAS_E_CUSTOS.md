@@ -9,8 +9,9 @@
 | **Stock pago (USD)** | `US$ 0,00` | `US$ 0,00` | `US$ 0,00` | `US$ 0,00` | `US$ 0,00 (apenas fontes gratuitas licenciadas)` |
 | **Anthropic / API paga externa (USD)** | `US$ 0,00` | `US$ 0,00` | `US$ 0,00` | `US$ 0,00` | `US$ 0,00 (somente CLI autenticado autorizado)` |
 | **IA CLI autenticada (Claude Pro)** | `0 turnos faturados (1 tentativa canário recusada por cota semanal)` | `0` | `0` | `0` | `canário sintético mínimo autorizado em P01` |
+| **IA CLI autenticada (Codex / ChatGPT)** | `2 execuções canário sintético mínimo em assinatura existente (US$ 0,00 API paga; 10/10 PASS na execução validada com auditoria filtrada)` | `0` | `0` | `0` | `canário sintético mínimo autorizado em P01 complementação` |
 
-> **Confirmado em P00 e P01:** zero chamadas a APIs pagas (`ANTHROPIC_API_KEY` removido no ambiente do CLI), zero créditos Google Flow consumidos, zero Pods RunPod iniciados, zero Stock pago e zero dados reais de música enviados a terceiros. A única tentativa externa autorizada em P01 (`p01-claude-mcp-canary.json`, dado sintético mínimo, allowlist somente leitura) foi recusada pela cota semanal do Claude Pro (`resets 2am America/Sao_Paulo`) em `6,64 s` antes da execução do modelo.
+> **Confirmado em P00 e P01 (incluindo complementação):** zero chamadas a APIs pagas (`ANTHROPIC_API_KEY` e `OPENAI_API_KEY` removidos), zero créditos Google Flow consumidos, zero Pods RunPod iniciados, zero Stock pago e zero dados reais de música enviados a terceiros. O canário autorizado do **Codex CLI** (`codex 0.166.0`, assinatura ChatGPT, `gpt-6.2-sol`, `--ignore-user-config`, `--sandbox read-only`) executou em **`12,08 s`** com **10/10 critérios aprovados (`E3`)**. O canário **Claude Pro CLI** (`claude 2.1.335`) segue aguardando reset semanal às `02:00 (America/Sao_Paulo)`.
 
 ---
 
@@ -50,13 +51,14 @@
 - Renderização real Chromium headless loopback WebM VP9 alpha (`MotionAndFfmpegEngine.test.ts`): `11,10s`
 - Suíte de segurança P00 + 8 suítes afetadas (59 testes, `--maxWorkers=1`): `63,07s`
 
-### 2.6 Tempos e métricas medidas em P01 (Dev `D:\Projetos\AtlasStudio-dev`, commit `0581f0f`)
+### 2.6 Tempos e métricas medidas em P01 (Dev `D:\Projetos\AtlasStudio-dev`, commits `0581f0f` + `ef2a11b`)
 - `npm.cmd run typecheck` (`node`, `web`, `extension`): **0 erros**
-- `npx.cmd eslint` (25 arquivos P01): **0 erros** (`19` warnings pré-existentes)
+- `npx.cmd eslint` (29 arquivos P01 + complementação): **0 erros** (`16` warnings pré-existentes)
 - `impeccable.cmd detect --changed`: **0 anti-patterns**
-- Testes focados P01 (`p01ProductionDirectorAndCuts.test.ts`, 5 testes): `0,99s` (**5/5 aprovados**)
-- Bateria completa P01 + regressão (11 suítes, `--maxWorkers=1`): **70/70 testes aprovados (11/11 suítes)**
+- Testes focados P01 (`p01ProductionDirectorAndCuts.test.ts`, 7 testes): `0,94s` (**7/7 aprovados**)
+- Bateria completa P01 + regressão (12 suítes, `--maxWorkers=1`): **77/77 testes aprovados (12/12 suítes)**
 - Build completo (`build-ai-studio-mcp.mjs` + `npm.cmd run build` + `check-build-freshness.mjs`): **`fresh: true`**
-- Smoke isolado Electron (`boot-check.mjs`, porta `19491`, perfil descartável): **`usableMs = 7.583 ms`**, **`errors = []`**
-- Canário real Claude Pro CLI + MCP (`p01ClaudeMcpCanary.test.ts`, `claude 2.1.335`, `--model opus --effort low`): falha externa por cota semanal devolvida em **`6,64 s`**, limpeza de `mcp-*.json` concluída (`0` arquivos residuais)
+- Smoke isolado Electron (`boot-check.mjs`, porta `19492`, perfil descartável): **`usableMs = 5.561 ms`**, **`errors = []`**
+- Canário real **Codex CLI + MCP** (`p01CodexMcpCanary.test.ts`, `codex 0.166.0`, `gpt-6.2-sol`, esforço `low`): **`12,08 s`**, **10/10 critérios PASS (`E3`)**, `discover_tools` (`81 ms`) + `list_artists` (`9 ms`), `0` segredos vazados, `0` resíduos temp
+- Canário real **Claude Pro CLI + MCP** (`p01ClaudeMcpCanary.test.ts`, `claude 2.1.335`, `--model opus --effort low`): falha externa por cota semanal devolvida em **`6,64 s`**, `0` fallback, `0` resíduos temp
 - Inspeção visual UI (Vite web-preview + Chromium headless `1440×940`, 5 telas): **`consoleErrors = []`**
