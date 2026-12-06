@@ -9,9 +9,9 @@
 | **Stock pago (USD)** | `US$ 0,00` | `US$ 0,00` | `US$ 0,00` | `US$ 0,00` | `US$ 0,00 (apenas fontes gratuitas licenciadas)` |
 | **Anthropic / API paga externa (USD)** | `US$ 0,00` | `US$ 0,00` | `US$ 0,00` | `US$ 0,00` | `US$ 0,00 (somente CLI autenticado autorizado)` |
 | **IA CLI autenticada (Claude Pro)** | `0 turnos faturados (1 tentativa canário recusada por cota semanal)` | `0` | `0` | `0` | `canário sintético mínimo autorizado em P01` |
-| **IA CLI autenticada (Codex / ChatGPT)** | `2 execuções canário sintético mínimo em assinatura existente (US$ 0,00 API paga; 10/10 PASS na execução validada com auditoria filtrada)` | `0` | `0` | `0` | `canário sintético mínimo autorizado em P01 complementação` |
+| **IA CLI autenticada (Codex / ChatGPT)** | `2 canários sintéticos P01 + 1 análise musical real P02 de "Seu Filho Vai Voltar" em assinatura ChatGPT existente (US$ 0,00 API paga; 0 áudio bruto/stems/CharacterSheets enviados)` | `0` | `0` | `0` | `autorizado explicitamente em P01 e P02` |
 
-> **Confirmado em P00 e P01 (incluindo complementação):** zero chamadas a APIs pagas (`ANTHROPIC_API_KEY` e `OPENAI_API_KEY` removidos), zero créditos Google Flow consumidos, zero Pods RunPod iniciados, zero Stock pago e zero dados reais de música enviados a terceiros. O canário autorizado do **Codex CLI** (`codex 0.166.0`, assinatura ChatGPT, `gpt-6.2-sol`, `--ignore-user-config`, `--sandbox read-only`) executou em **`12,08 s`** com **10/10 critérios aprovados (`E3`)**. O canário **Claude Pro CLI** (`claude 2.1.335`) segue aguardando reset semanal às `02:00 (America/Sao_Paulo)`.
+> **Confirmado até P02 (`00abc62`):** zero chamadas a APIs pagas (`ANTHROPIC_API_KEY` e `OPENAI_API_KEY` removidos), zero créditos Google Flow consumidos, zero Pods RunPod iniciados e zero Stock pago. Em P02, conforme autorização específica do proprietário, foram enviados exclusivamente letra oficial (`2.045` chars), `Style` (`406` chars), contexto textual do artista/banda e evidências acústicas medidas ao **Codex `gpt-6.2-sol`** (`codex 0.166.0`, `--sandbox read-only --ephemeral --ignore-user-config`), sem envio de WAV bruto, stems ou CharacterSheets.
 
 ---
 
@@ -63,3 +63,10 @@
 - Canário real **Claude Pro CLI + MCP** (`p01ClaudeMcpCanary.test.ts`, `claude 2.1.335`, `--model opus --effort low`): falha externa por cota semanal devolvida em **`6,64 s`**, `0` fallback, `0` resíduos temp
 - Inspeção visual UI (Vite web-preview + Chromium headless `1440×940`, 5 telas): **`consoleErrors = []`**
 - Validação pós-criação da produção real `"Seu Filho Vai Voltar"` (`runId: b94c31c7-4644-45c9-9343-06e90cc27883`, `2026-12-06 18:50:16 BRT`): **15/15 critérios PASS** (`evidence/p01-real-production-validation.json`), `PRAGMA integrity_check = ok`, `0` violações FK, `0` créditos Flow, `US$ 0,00` RunPod/API/Stock, `0` dados reais enviados externamente.
+
+### 2.7 Tempos, recursos e comparativo Antes × Depois medidos em P02 (`Seu Filho Vai Voltar`, `00abc62`)
+- **Host durante baseline frio:** Intel Core i5-7500 (`4` cores), `16.338 MB` RAM total, `5.779 MB → 5.315 MB` RAM livre (**delta `464 MB`**), RSS Node `263 MB`, heap `22 MB`, Python 3.12.10 (`faster_whisper` CPU `int8`, sem `demucs`, sem GPU CUDA).
+- **Baseline frio pré-P02 (`p02-baseline-measurement.json`):** `84.597 ms` total (`masterInspectMs: 334`, `wavDecodeMs: 167`, `sourceSeparationMs: 330`, `acousticEngineMs: 3.147`, `whisperTotalMs: 77.734` = **`91,9%`** do pipeline local, alinhamento/QC `~80 ms`, `36/36` linhas = `100%`, confiança média `96,8%`, QC `100/100`, `7` falsos `BASS_SOLO`, `0` interpretação IA).
+- **Interpretação real Codex `gpt-6.2-sol` (`01_Audio/music-interpretation-ai.json`):** `260.336 ms` frio (herdou `xhigh` global antes de `BUG-P02-05`; corrigido para `'medium'` padrão em futuras execuções frias), `36.341` chars JSON válidos no 1º turno, **`1 ms`** em cache versionado.
+- **Pós-P02 em cache (`p02-codex-real-analysis.json`):** `acousticEngineAfterFixMs: 2.148 ms` (**`-31,7%`**, **`0` falsos `BASS_SOLO`**), `warmAcousticAndCachePipelineMs: 2.784 ms` (**`29,0×` mais rápido** via cache `T09`), `codexLookupOrWarmMs: 2 ms` / `interpretationCacheHitMs: 1 ms`, **`totalWarmRunMs: 4.998 ms` (`5,0 s`)**.
+- **Validação técnica P02 (`00abc62`):** `typecheck` **0 erros**, `eslint` (14 arquivos) **0 erros**, `impeccable detect --changed` **0 anti-patterns**, Vitest (6 suítes, `--maxWorkers=1`) **50 passed + 1 real Codex E3 passed = 51/51 testes únicos aprovados**, build completo **`fresh: true`**.

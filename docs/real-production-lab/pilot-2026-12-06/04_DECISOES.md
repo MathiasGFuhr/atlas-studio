@@ -47,7 +47,19 @@ Para operar o piloto em Dev sem nenhuma interferência no Beta Unificado (`PID 1
 
 ---
 
-## 3. Decisões humanas pendentes para aprovar P01 e iniciar P02
+## 2C. Decisões técnicas registradas em P02 (`00abc62`)
 
-1. **Aprovação formal de P01 e início de P02:** todos os 15 critérios pós-criação da produção piloto **`Seu Filho Vai Voltar`** (`runId: b94c31c7-4644-45c9-9343-06e90cc27883`) passaram com **Codex `gpt-6.2-sol`** (já validado `PASS E3 10/10`). Responder **`APROVO P01. EXECUTE P02`** para iniciar a análise musical no piloto isolado (confirmando se autoriza envio da letra/evidências acústicas de `"Seu Filho Vai Voltar"` ao **Codex `gpt-6.2-sol`** autenticado na Etapa 7, sem API paga, sem Flow e sem RunPod).
-2. **Itens não bloqueantes registrados para depois:** `BUG-UI-P01-01` (40% na Análise Musical em `draft`), `BUG-UI-P01-02` (rótulo `Beta Unificado · Piloto` em `StudioHubView.tsx:1275`) e reexecução do canário específico do **Claude** (`BLK-P01-CLAUDE-QUOTA`) após reset `02:00 BRT`.
+| ID | Data | Decisão | Justificativa e impacto |
+| :--- | :--- | :--- | :--- |
+| **DEC-P02-01** | 2026-12-06 | Instituir contrato epistêmico obrigatório de **5 camadas** (`src/shared/aiStudio/musicInterpretation.ts`) e serviço `AiStudioMusicInterpretationService.ts` integrados ao fluxo nativo da análise musical | Garante que a IA escolhida (Codex/Claude/Antigravity) efetivamente interprete a obra sem jamais fingir escuta direta do áudio bruto (`rawAudioSent: false`, `stemsSent: false`, `characterSheetsSent: false`), separando fatos acústicos medidos, intenções do `Style`, letra alinhada, interpretação autoral e incertezas explícitas. |
+| **DEC-P02-02** | 2026-12-06 | Tratar DSP estéreo (`stereo_spectral_dsp` / `dsp_center_vocal`) explicitamente como heurística quando `demucs` não está instalado, removendo falsos `BASS_SOLO` sobre voz barítono (`BUG-P02-01`) | Impede que vozes graves sejam rotuladas como solos instrumentais e preserva honestidade técnica em máquinas CPU sem GPU CUDA. |
+| **DEC-P02-03** | 2026-12-06 | Implementar cache versionado em disco `T09` (`captions/music-pipeline-cache-v2.json`) com SHA-256 integral + cache versionado da interpretação IA (`01_Audio/music-interpretation-ai.json`) e retry em lote de janela única | Reduz reexecuções idênticas de `80,6 s → 2,78 s` (`29×`) no pipeline acústico e `260,3 s → 1 ms` na interpretação da IA sem perder invalidação segura quando áudio ou letra mudam. |
+| **DEC-P02-04** | 2026-12-06 | Adotar `effort: 'medium'` como padrão da etapa `music_interpretation` no Codex quando o usuário não fixou `effort` (`BUG-P02-05`), mantendo `cacheKey` por configuração original | Evita que produções com `effort: null` herdem `model_reasoning_effort="xhigh"` global (`4+ min`), mantendo compatibilidade com o artefato real validado já persistido. |
+| **DEC-P02-05** | 2026-12-06 | Não sobrescrever `atlas-studio.db` sob o lock da instância `PID 6888` aberta pelo proprietário; persistir todos os artefatos e caches em disco para sincronização nativa em ~3–5 s após reabertura do novo build | Protege integridade do SQLite e evita encerrar a janela ativa do usuário sem autorização. |
+
+---
+
+## 3. Decisões humanas pendentes para aprovar P02 e iniciar P03
+
+1. **Aprovação formal de P02 e início de P03:** revisar a análise musical e a interpretação real do **Codex `gpt-6.2-sol`** em [`etapas/P02.md`](./etapas/P02.md). Responder **`APROVO P02. EXECUTE P03`** para auditar a legenda linha a linha, o sincronismo e os cortes LipSync (incluindo os cortes longos da prévia provisória de 20 cortes).
+2. **Alinhamento criativo futuro (para P04/P05, não bloqueia P03):** decidir como conciliar em palco o arranjo do `Style` (pedal steel, piano, contrabaixo acústico) com a formação cadastrada de Daniel de Jesus (Telecaster, 2 violões, bateria, baixo elétrico), e como aproveitar a energia sustentada (`8,7–8,8`) na coda final (`270,72–283,96 s`).
