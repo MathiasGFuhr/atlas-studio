@@ -939,6 +939,32 @@ export function selectFlowIngredientsWithHierarchy(
         musicianLookSources.length === 1 ||
         individualPermMusicianSources.length === 1)
 
+    const hasUsableBandIdentityForScene =
+      Boolean(bandSheetOfficial) ||
+      Object.values(input.graph.nodes).some(
+        (n) =>
+          (n.roleCategory === 'permanent_band_sheet' ||
+            n.nodeKind === 'permanent_band_identity' ||
+            n.nodeKind === 'band_ensemble') &&
+          isNodeUsableForScene(n),
+      )
+
+    const isTightExtremeFaceCloseUp =
+      /\b(extreme\s+close[-\s]?up|macro\s+close[-\s]?up|tight\s+close[-\s]?up\s+on\s+(?:face|eyes|lips))\b/i.test(
+        promptLower,
+      )
+
+    const vocalSceneShowsStageOrInstrumentsDepth =
+      hasSingerCue &&
+      hasUsableBandIdentityForScene &&
+      !isTightExtremeFaceCloseUp &&
+      (input.rawUpstreamSources.some(
+        (s) => s.sourceNodeKind === 'stage_master_composition' || s.sourceNodeKind === 'band_ensemble',
+      ) ||
+        /\b(stage|palco|band|banda|musicians?|m[uú]sicos?|drums?|drum\s*kit|bateria|piano|organ|hammond|keyboard|teclado|guitar|viol[aã]o|bass|baixo|amp(?:lifier)?s?|riser|live[_\s-]?show|concert|est[aá]dio|stadium|\[plano_geral_palco\]|\[banda\])\b/i.test(
+          promptLower,
+        ))
+
     if (input.sceneCategory === 'NARRATIVE_BROLL') {
       resolvedSceneCategory = 'broll'
       sceneHasSingerInBroll = singerInParticipants || singerSources.length > 0 || /\[cantor/i.test(promptLower)
@@ -947,7 +973,10 @@ export function selectFlowIngredientsWithHierarchy(
         featuredMembers.length > 0 ||
         musicianLookSources.length > 0 ||
         input.rawUpstreamSources.some((s) => s.sourceNodeKind === 'stage_master_composition')
-    } else if (hasSingerCue && (hasFullBandCue || hasSingleMusicianCue)) {
+    } else if (
+      hasSingerCue &&
+      (hasFullBandCue || hasSingleMusicianCue || vocalSceneShowsStageOrInstrumentsDepth)
+    ) {
       resolvedSceneCategory = 'singer_with_band'
     } else if (hasSingerCue) {
       resolvedSceneCategory = 'singer_solo'
@@ -1284,7 +1313,25 @@ export function selectFlowIngredientsWithHierarchy(
       if (featuredMembers.length === 1) {
         addMusicianOfficialAssets(featuredMembers[0]!, 1.2, !bandSheetOfficial)
       } else if (!bandSheetOfficial) {
-        featuredMembers.forEach((m, i) => addMusicianOfficialAssets(m, 1.2 + i * 0.05, true))
+        const fallbackMembers =
+          featuredMembers.length > 0
+            ? featuredMembers
+            : (normProfile?.bandMembers ?? []).filter((m) => m.activeInDefaultLineup !== false).slice(0, 3)
+        if (fallbackMembers.length > 0) {
+          fallbackMembers.forEach((m, i) => addMusicianOfficialAssets(m, 1.2 + i * 0.05, true))
+        } else {
+          Object.values(input.graph.nodes)
+            .filter((n) => n.nodeKind === 'permanent_band_identity' && isNodeUsableForScene(n))
+            .slice(0, 2)
+            .forEach((n, i) =>
+              addApprovedGraphNode(n, {
+                priority: 1.2 + i * 0.05,
+                mandatoryOfficialIdentity: true,
+                overrideType: 'musician_character_sheet',
+                selectionReason: 'Identidade permanente de músico cadastrada no grafo.',
+              }),
+            )
+        }
       }
       // 3. Look aprovado do cantor
       const approvedSingerLook = findApprovedNodeByKind('singer_wardrobe')

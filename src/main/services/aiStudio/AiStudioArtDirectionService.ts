@@ -17,6 +17,7 @@ import {
 } from '../../../shared/aiStudio/visualDependencyEngine'
 import { DEFAULT_AI_STUDIO_IMAGE_MODEL } from '../../../shared/aiStudio/flowImageModels'
 import { applyGlobalImageRealismPolicy } from '../../../shared/aiStudio/photographicRealismPolicy'
+import { isLiveShowConcertContext } from '../../../shared/aiStudio/storyboardEngine'
 import type {
   AiStudioRun,
   ArtistBandMember,
@@ -422,6 +423,12 @@ export class AiStudioArtDirectionService implements ArtDirectionGenerator {
       `Duração real: ${ctx.durationSec.toFixed(2)}s | Aspect Ratio: ${ctx.run.aspectRatio} | Modelo de imagem previsto: ${ctx.run.imageModel || 'Nano Banana Pro'}`,
     ].join('\n')
 
+    const isLiveShowVenue = isLiveShowConcertContext({
+      format: ctx.approvedConcept.format || ctx.run.requestedFormat,
+      text: `${ctx.approvedConcept.title} ${ctx.approvedConcept.artisticConcept ?? ''} ${ctx.approvedConcept.summaryScript} ${(ctx.approvedConcept.locations ?? []).join(' ')} ${ctx.run.userCreativeNotes ?? ''}`,
+    })
+    const hasRegisteredBand = (ctx.artistProfile?.bandMembers?.length ?? 0) > 0
+
     // === ESTÁGIO 1: Direção de Arte, Cenografia, Figurinos, Fotografia & Continuidade ===
     ctx.onProgress?.('art_direction_bible')
     const biblePrompt = [
@@ -436,11 +443,17 @@ export class AiStudioArtDirectionService implements ArtDirectionGenerator {
       '- ILUMINAÇÃO & ATMOSFERA LIMPA NA BÍBLIA VISUAL: Em `lightingDirection` e `visualConceptSummary`, projete iluminação fisicamente plausível, exposição equilibrada e ar limpo com identidade visual própria para esta música — NÃO prescreva poeira suspensa, partículas flutuantes, haze/névoa artificial ou feixes volumétricos decorativos salvo fenômeno natural real estritamente exigido pelo conceito (chuva, neve, fogueira real, estrada de terra, névoa natural de montanha ou fumaça de palco explicitamente prevista).',
       `- Imutáveis (jamais alterar): ${PERMANENT_IDENTITY_ELEMENTS.join(', ')}.`,
       `- Variáveis criadas para esta produção: ${VARIABLE_PRODUCTION_ELEMENTS.join(', ')}.`,
-      '- NÃO INVENTAR MÚSICOS CONVIDADOS: Em `participatingRegisteredMembers`, inclua EXCLUSIVAMENTE nomes exatos da lista de MÚSICOS OFICIALMENTE CADASTRADOS NA BANDSHEET abaixo! Se a música tiver instrumentos extras sem músico cadastrado (ex.: piano ou violoncelo sem referência na BandSheet), NÃO invente pessoa nem rosto — registre isso honestamente em `instrumentsAndLineupNote` tratando tais instrumentos como elementos ambientais/cênicos ou fora de quadro/detalhes de instrumento sem rosto não cadastrado.',
+      '- NÃO INVENTAR MÚSICOS CONVIDADOS: Em `participatingRegisteredMembers`, inclua EXCLUSIVAMENTE nomes exatos da lista de MÚSICOS OFICIALMENTE CADASTRADOS NA BANDSHEET abaixo! Se a música tiver instrumentos extras sem músico cadastrado (ex.: piano ou violoncelo sem referência na BandSheet), NÃO invente pessoa nem rosto — registre isso honestamente em `instrumentsAndLineupNote` mantendo tais instrumentos fora de quadro (PROIBIDO colocar bateria, piano, órgão ou guitarras parados/vazios no palco sem músico tocando!).',
+      '- PROIBIDO PALCO VAZIO OU INSTRUMENTOS SEM MÚSICOS EM B-ROLLS: NUNCA descreva em `geographyAndFloorPlan` ou `scenarioPerspectives` baterias, pianos, órgãos ou pedestais vazios em primeiro plano; os instrumentos oficiais entram junto com a banda em `[banda]` e `[plano_geral_palco]`.',
+      ...(isLiveShowVenue
+        ? [
+            '- REGRA OBRIGATÓRIA DE SHOW AO VIVO / ESTÁDIO GOSPEL (`live_show`): É PROIBIDO ABSOLUTO projetar estádio vazio, arquibancadas cinzas desertas ou gramado sem público! Em `geographyAndFloorPlan`, `lightingDirection` e `scenarioPerspectives`, descreva obrigatoriamente um show gospel real lotado, com arquibancadas e pista preenchidas por plateia real adorando (em desfoque natural de profundidade), iluminação real de grande concerto gospel (holofotes, refletores de truss, contra-luz quente de palco, wash de luz sobre o público). Inclua também em `complementaryRefs` uma `secondary_location` de plateia real adorando sob iluminação de show gospel para ancorar os B-rolls.',
+          ]
+        : []),
       '- FIGURINOS: Crie um look INÉDITO para o cantor (`singerWardrobeLook`) e looks individuais harmonizados para cada músico cadastrado participante — NUNCA copie o figurino da foto de referência! Preserve 100% da visibilidade e lado anatômico correto das tatuagens (nunca espelhar!).',
-      '- CENÁRIO EM 4 PERSPECTIVAS: Em `scenarioPerspectives`, defina EXATAMENTE 4 perspectivas arquitetônicas distintas e espacialmente coerentes do mesmo cenário principal (ex.: frontal/eixo vocal, lateral esquerda/banda, lateral direita/janela-luz, contraplano/fundo para o centro).',
+      '- CENÁRIO EM 4 PERSPECTIVAS: Em `scenarioPerspectives`, defina EXATAMENTE 4 perspectivas arquitetônicas distintas e espacialmente coerentes do mesmo cenário principal (ex.: frontal/eixo vocal, lateral esquerda/banda, lateral direita/luz-ambiente, contraplano/profundidade).',
       '- PROIBIDO repetir cenários ou figurinos de produções anteriores listadas no bloco anti-repetição.',
-      '- `complementaryRefs`: opcional (0 a 2 itens), SOMENTE props/instrumentos cênicos ou micro-locação secundária estritamente exigida pelo conceito (NUNCA criar pessoa/músico sem referência).',
+      '- `complementaryRefs`: opcional (0 a 2 itens), EXCLUSIVAMENTE `secondary_location` de B-roll narrativo externo/plateia ou prop narrativo NÃO-instrumental (PROIBIDO criar referência complementar de instrumento musical vazio, bateria/piano/órgão parado ou palco vazio!).',
       '',
       '=== CONCEITO APROVADO ===',
       conceptSummaryBlock,
@@ -565,21 +578,63 @@ export class AiStudioArtDirectionService implements ArtDirectionGenerator {
         label: String(p.label ?? '').trim() || `Perspectiva ${idx + 1} do Cenário`,
         cameraAngleDescription: String(p.cameraAngleDescription ?? '').trim(),
       })),
-      complementaryRefs: (Array.isArray(rawBible.complementaryRefs) ? rawBible.complementaryRefs : [])
-        .slice(0, 2)
-        .map((r, idx) => {
-          const rec = r as Record<string, unknown>
-          return {
-            slug: toSlug(String(rec.slug ?? rec.label ?? ''), `comp_${idx + 1}`),
-            label: String(rec.label ?? '').trim() || `Referência Complementar ${idx + 1}`,
-            kind:
-              rec.kind === 'secondary_location'
-                ? ('secondary_location' as const)
-                : ('prop_or_instrument' as const),
-            description: String(rec.description ?? '').trim(),
-          }
-        })
-        .filter((r) => r.label.length >= 2 && r.description.length >= 6),
+      complementaryRefs: (() => {
+        const filtered = (Array.isArray(rawBible.complementaryRefs) ? rawBible.complementaryRefs : [])
+          .slice(0, 2)
+          .map((r, idx) => {
+            const rec = r as Record<string, unknown>
+            return {
+              slug: toSlug(String(rec.slug ?? rec.label ?? ''), `comp_${idx + 1}`),
+              label: String(rec.label ?? '').trim() || `Referência Complementar ${idx + 1}`,
+              kind:
+                rec.kind === 'secondary_location'
+                  ? ('secondary_location' as const)
+                  : ('prop_or_instrument' as const),
+              description: String(rec.description ?? '').trim(),
+            }
+          })
+          .filter((r) => {
+            if (r.label.length < 2 || r.description.length < 6) return false
+            // Regra 2: proibido criar referências complementares de instrumento cênico vazio / palco vazio para B-roll
+            const combinedComp = `${r.label} ${r.description}`
+              .normalize('NFD')
+              .replace(/[\u0300-\u036f]/g, '')
+              .toLowerCase()
+            const isUnmannedStageInstrument =
+              (r.kind === 'prop_or_instrument' || hasRegisteredBand) &&
+              /\b(drum|drums|bateria|piano|organ|orgao|hammond|keyboard|teclado|guitar|violao|baixo|bass|amplificador|amplifier|microfone|microphone|mic\s+stand|pedestal|empty\s+stage|palco\s+vazio)\b/.test(
+                combinedComp,
+              )
+            if (isUnmannedStageInstrument) return false
+            if (
+              isLiveShowVenue &&
+              /\b(empty\s+stadium|empty\s+bleachers|estadio\s+vazio|arquibancada\s+vazia|palco\s+vazio)\b/.test(
+                combinedComp,
+              )
+            ) {
+              return false
+            }
+            return true
+          })
+
+        if (
+          isLiveShowVenue &&
+          !filtered.some((r) =>
+            /\b(plateia|publico|multidao|crowd|audience|worship|arquibancada)\b/i.test(
+              `${r.label} ${r.description}`,
+            ),
+          )
+        ) {
+          filtered.unshift({
+            slug: 'plateia_show_gospel_ao_vivo',
+            label: 'Plateia Real em Adoração — Show Gospel ao Vivo',
+            kind: 'secondary_location',
+            description:
+              'Plateia real numerosa em show gospel ao vivo na arena/estádio, mãos levantadas em adoração, rostos emocionados, luzes quentes e refletores de concerto iluminando o público real (sem mostrar o cantor principal nem o palco).',
+          })
+        }
+        return filtered.slice(0, 2)
+      })(),
     }
 
     if (
@@ -787,7 +842,9 @@ export class AiStudioArtDirectionService implements ArtDirectionGenerator {
     })
     roleBriefByRefId.set(
       'ref-cenario-principal',
-      `Arquitetura principal VAZIA (sem pessoas) do cenário "${parsedBible.primaryScenarioLabel}": ${parsedBible.geographyAndFloorPlan}. Iluminação: ${parsedBible.lightingDirection}. Paleta/materiais: ${parsedBible.materialsAndPalette.join(', ')}.`,
+      isLiveShowVenue
+        ? `Cenário principal de SHOW GOSPEL AO VIVO "${parsedBible.primaryScenarioLabel}" com marcação central de palco livre em primeiro plano (sem cantor principal, sem músicos no palco e SEM instrumentos vazios parados), mas com arquibancadas e pista ao fundo REALISTAMENTE LOTADAS por plateia em adoração em bokeh cinematográfico e iluminação real de grande concerto gospel (holofotes, refletores de truss, contra-luz quente — PROIBIDO estádio vazio ou arquibancadas desertas!): ${parsedBible.geographyAndFloorPlan}. Iluminação: ${parsedBible.lightingDirection}. Paleta/materiais: ${parsedBible.materialsAndPalette.join(', ')}.`
+        : `Arquitetura principal limpa (sem pessoas e SEM instrumentos musicais vazios/parados como bateria, piano ou pedestal de microfone solitário) do cenário "${parsedBible.primaryScenarioLabel}": ${parsedBible.geographyAndFloorPlan}. Iluminação: ${parsedBible.lightingDirection}. Paleta/materiais: ${parsedBible.materialsAndPalette.join(', ')}.`,
     )
 
     const usedPerspIds = new Set<string>()
@@ -811,7 +868,9 @@ export class AiStudioArtDirectionService implements ArtDirectionGenerator {
       })
       roleBriefByRefId.set(
         refId,
-        `Perspectiva arquitetônica ${idx + 1} de 4 do MESMO cenário [cenario_principal] (vazio, sem pessoas), preservando 100% arquitetura, materiais, paleta e luz motivada: ${persp.label} — ${persp.cameraAngleDescription}.`,
+        isLiveShowVenue
+          ? `Perspectiva ${idx + 1} de 4 do MESMO cenário de show gospel ao vivo [cenario_principal] (marcação de palco livre sem cantor/banda e sem instrumentos parados sozinhos, mantendo arquibancadas/plateia ao fundo preenchidas em bokeh de concerto e iluminação real de show gospel, NUNCA arquibancadas vazias): ${persp.label} — ${persp.cameraAngleDescription}.`
+          : `Perspectiva arquitetônica ${idx + 1} de 4 do MESMO cenário [cenario_principal] (sem pessoas e sem instrumentos musicais parados/vazios em quadro), preservando 100% arquitetura, materiais, paleta e luz motivada: ${persp.label} — ${persp.cameraAngleDescription}.`,
       )
     })
 
@@ -863,7 +922,9 @@ export class AiStudioArtDirectionService implements ArtDirectionGenerator {
       })
       roleBriefByRefId.set(
         refId,
-        `Referência complementar de ${isSecondaryLoc ? 'ambiente secundário (sem pessoas)' : 'objeto/instrumento cênico (sem rostos humanos)'}: ${comp.label} — ${comp.description}.`,
+        isLiveShowVenue && isSecondaryLoc
+          ? `Referência complementar de B-roll de show gospel ao vivo (plateia real adorando com mãos levantadas, rostos emocionados e iluminação de concerto ao vivo, sem mostrar o cantor principal nem a banda no palco): ${comp.label} — ${comp.description}.`
+          : `Referência complementar de ${isSecondaryLoc ? 'ambiente secundário externo/narrativo (sem cantor/banda e sem instrumentos vazios)' : 'elemento narrativo cênico não-instrumental (sem rostos humanos e sem instrumentos parados)'}: ${comp.label} — ${comp.description}.`,
       )
     })
 
@@ -914,7 +975,9 @@ export class AiStudioArtDirectionService implements ArtDirectionGenerator {
         '- ATMOSFERA LIMPA OBRIGATÓRIA: NÃO inclua floating particles, airborne dust, dust motes, decorative sparkles, glowing embers, added haze, artificial fog, artificial smoke, exaggerated volumetric light beams, god rays ou dreamlike glow em cenários ou retratos (uma imagem de referência contaminada por partículas/raios artificiais contamina todas as cenas futuras!). Fenômenos naturais reais (chuva, neve, fogueira real, névoa natural externa) somente se explicitamente previstos na Bíblia Visual.',
         '- Nós de cantor/músicos: enfatizar fidelidade 100% à imagem oficial enviada como ingrediente (exact facial likeness, hair, beard, age, left-side neck tattoo NEVER mirrored), descrevendo integralmente o look inédito desta produção e o instrumento oficial.',
         '- `singer_character_sheet`: prancha limpa multi-ângulo (front, left 3/4, right 3/4) sem texto nem legendas sobrepostas, mesmo figurino e iluminação neutra-quente.',
-        '- Cenários (`primary_architecture` e 4 `complementary_architecture`): especificar explicitamente "empty room, no people, no musicians", preservando exatamente os mesmos materiais, janelas, móveis, paleta e direção de luz em todas as 4 perspectivas.',
+        isLiveShowVenue
+          ? '- Cenários (`primary_architecture` e 4 `complementary_architecture` em `live_show`): manter a área de palco em primeiro plano livre de cantor/banda e SEM instrumentos musicais vazios parados, porém com o estádio/arena/arquibancadas ao fundo REALISTAMENTE PREENCHIDOS por plateia de show gospel em bokeh cinematográfico e iluminação real de concerto ao vivo (overhead truss spotlights, warm stage backlights, crowd wash lighting — NUNCA descreva "empty stadium", "empty bleachers" ou "no people"!).'
+          : '- Cenários (`primary_architecture` e 4 `complementary_architecture`): especificar explicitamente "empty architectural space, no people, no musicians, and no standalone unmanned musical instruments (no empty drum kit, piano, organ, or mic stand)", preservando exatamente os mesmos materiais, janelas, paleta e direção de luz em todas as 4 perspectivas.',
         '- `stage_master_composition`: compor cantor + banda + cenário + microfone exatamente nas posições espaciais da Bíblia Visual, com escala humana realista e iluminação unificada.',
         '- Retorne EXATAMENTE um item em `prompts` para cada `refId` listado abaixo, usando o `refId` exato.',
         '',

@@ -369,9 +369,20 @@ export function buildCinematographicBlueprint(
     .digest()
   const tieBreaker = seedHash[0]! % VISUAL_STYLE_PRESETS.length
 
+  const combinedShowText = normalizeToken(
+    `${input.projectName} ${input.sunoStyle ?? ''} ${input.userCreativeNotes ?? ''} ${presentationStyle}`,
+  )
+  const isLiveConcertOrStadium =
+    format === 'live_show' ||
+    /\b(live[_\s-]?show|show\s+ao\s+vivo|show\s+gospel|estadio|stadium|arena|dvd\s+ao\s+vivo|live\s+worship|concerto\s+ao\s+vivo)\b/.test(
+      combinedShowText,
+    )
+  const hasRegisteredBand = (input.artistProfile?.bandMembers?.length ?? 0) > 0
+
   const scored = VISUAL_STYLE_PRESETS.map((preset, idx) => {
     let score = 0
-    if (format === 'live_show' && preset.id === 'kinetic-stage-concert-cinema') score += 5
+    if (isLiveConcertOrStadium && preset.id === 'kinetic-stage-concert-cinema') score += 7
+    if (isLiveConcertOrStadium && preset.id === 'overcast-documentary-verite') score -= 4
     if (format === 'acoustic' && (preset.id === 'natural-daylight-organic' || preset.id === 'sculpted-architectural-chiaroscuro')) score += 4
     if (format === 'studio' && (preset.id === 'sculpted-architectural-chiaroscuro' || preset.id === 'monolith-minimal-editorial')) score += 4
     if (format === 'narrative' && (preset.id === 'cool-nocturnal-practical-cinema' || preset.id === 'natural-daylight-organic' || preset.id === 'overcast-documentary-verite')) score += 4
@@ -454,6 +465,16 @@ export function buildCinematographicBlueprint(
     `- Iluminação: ${chosen.lighting.keyStyle}; temperatura: ${chosen.lighting.colorTemperature}; contraste: ${chosen.lighting.contrastProfile}. (${chosen.lighting.avoidCliché}).`,
     `- Direção de arte e atmosfera: ${chosen.atmosphere.spatialMood}; texturas: ${chosen.atmosphere.texturesAndMaterials}; padrão de atmosfera limpa: ${chosen.atmosphere.atmosphericMotif}.`,
     `- ${PERMANENT_PHOTOREALISTIC_CLEAN_ATMOSPHERE_DIRECTIVE}`,
+    ...(hasRegisteredBand
+      ? [
+          '- REGRA INEGOCIÁVEL DE BANDA ATIVA: O artista possui banda cadastrada — NUNCA projete palco vazio ou instrumentos musicais parados sem músicos tocando; toda passagem/solo/virada musical deve destacar a banda ou o integrante tocando, e todo plano vocal que mostre profundidade de palco/instrumentos deve manter a banda tocando ao vivo atrás do cantor.',
+        ]
+      : []),
+    ...(isLiveConcertOrStadium
+      ? [
+          '- REGRA INEGOCIÁVEL DE SHOW AO VIVO / ESTÁDIO GOSPEL (`live_show`): PROIBIDO ABSOLUTO estádio vazio, arquibancadas desertas, gramado/arena sem público ou passagem de som sem plateia! Exigir plateia real numerosa em adoração genuína (mãos levantadas, rostos emocionados, luzes na arquibancada) e iluminação real de show gospel (holofotes, refletores de truss, contra-luz quente de palco, atmosfera viva de grande concerto). Todos os B-rolls de show ao vivo devem retratar plateia real adorando e iluminação real de show gospel — nunca palco vazio ou estádio deserto.',
+        ]
+      : []),
     `- Ritmo de edição musical: intro ${editingRhythm.introHoldSecRange}; estrofes ${editingRhythm.versePaceSecRange}; refrões ${editingRhythm.chorusPaceSecRange}; ponte/solo: ${editingRhythm.bridgeOrSoloStrategy}; finalização: ${editingRhythm.outroResolution}.`,
     `- Interpretação: ${performanceInterpretation}`,
     ...(historyInfo.antiRepetitionConstraints.length > 0

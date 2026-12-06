@@ -6,9 +6,11 @@ import { planNaturalMusicCuts, type PlannedMusicCut } from '../../../shared/aiSt
 import type { FlowAccountCapabilitiesSnapshot } from '../../../shared/aiStudio/flowAccountCapabilities'
 import {
   computeStoryboardProductionEstimates,
+  detectEmptyStageOrLiveShowBrollViolation,
   detectPerformanceContentInBroll,
   engineForStoryboardCategory,
   formatAudioWindowLabel,
+  isLiveShowConcertContext,
   validateStoryboardPlan,
   type StoryboardEmotionalIntensity,
   type StoryboardPlanningProgress,
@@ -208,6 +210,7 @@ export function buildMusicalTimelineBackbone(input: {
   track: MusicTrack
   masterDurationSec: number
   requestedBrollScenePercent?: number | null
+  hasBandMembers?: boolean
 }): BackboneSegment[] {
   const duration = roundTime(Math.max(0, input.masterDurationSec, input.track.duration || 0), 3)
   if (duration <= 0) return []
@@ -376,8 +379,13 @@ export function buildMusicalTimelineBackbone(input: {
       intervalClass = 'instrumental'
       // Alterna sugestão inicial entre B-roll atmosférico e Performance Instrumental (a direção cinematográfica pode refinar)
       const isIntroOrOutro = i === 0 || i === refined.length - 1
-      if (isIntroOrOutro && editDurationSec <= 8.2) {
+      if (isIntroOrOutro && editDurationSec <= 8.2 && !input.hasBandMembers) {
         suggestedCategory = 'NARRATIVE_BROLL'
+      } else if (input.hasBandMembers) {
+        // Quando o artista possui banda oficial cadastrada, prioriza mostrar a banda tocando
+        // nos trechos instrumentais/viradas/solos (2 em cada 3 segmentos instrumentais).
+        suggestedCategory = instrumentalCounter % 3 !== 2 ? 'INSTRUMENTAL_PERFORMANCE' : 'NARRATIVE_BROLL'
+        instrumentalCounter += 1
       } else {
         suggestedCategory = instrumentalCounter % 2 === 0 ? 'INSTRUMENTAL_PERFORMANCE' : 'NARRATIVE_BROLL'
         instrumentalCounter += 1
@@ -462,11 +470,14 @@ function buildReferencesInventoryForPrompt(graph: VisualDependencyGraphState): {
       bandSheetId = node.refId
     } else if (node.nodeKind === 'band_ensemble') bandEnsembleId = node.refId
     else if (node.refId === 'ref-microfone' || /microfone/i.test(node.label)) micRefId = node.refId
-    else if (node.nodeKind === 'primary_architecture') primaryScenarioId = node.refId
-    else if (node.nodeKind === 'stage_master_composition') stageMasterId = node.refId
+    else if (node.nodeKind === 'primary_architecture' && !node.refId.startsWith('ref-comp-')) {
+      primaryScenarioId = node.refId
+    } else if (node.nodeKind === 'stage_master_composition') stageMasterId = node.refId
     else if (node.nodeKind === 'complementary_architecture') perspectiveIds.push(node.refId)
     else if (node.nodeKind === 'musician_wardrobe') musicianRefIds.push(node.refId)
-    else if (node.nodeKind === 'vehicle_or_prop') complementaryIds.push(node.refId)
+    else if (node.nodeKind === 'vehicle_or_prop' || node.refId.startsWith('ref-comp-')) {
+      complementaryIds.push(node.refId)
+    }
   }
 
   return {
@@ -530,6 +541,7 @@ function normalizeSceneReferenceIds(
   category: StoryboardSceneCategory,
   inv: ReturnType<typeof buildReferencesInventoryForPrompt>,
   sceneIndex: number,
+  opts?: { hasBandMembers?: boolean; isLiveShow?: boolean },
 ): { referenceIds: string[]; referenceLabels: string[] } {
   const picked: string[] = []
   const addIfValid = (id: string | null | undefined) => {
@@ -539,19 +551,27 @@ function normalizeSceneReferenceIds(
     if (!picked.includes(id)) picked.push(id)
   }
 
-  for (const raw of requestedIds) {
-    addIfValid(String(raw ?? '').trim())
-  }
-
-  // Garante ingredientes obrigatórios de continuidade por categoria
+  // Garante primeiro os ingredientes obrigatórios de continuidade dentro do teto de 6 referências do Google Flow
   if (category === 'VOCAL_PERFORMANCE') {
     addIfValid(inv.singerSheetId)
     addIfValid(inv.singerWardrobeId)
     addIfValid(inv.micRefId)
+    if (opts?.hasBandMembers) {
+      addIfValid(inv.bandEnsembleId)
+      addIfValid(inv.stageMasterId)
+    }
     const persp = inv.perspectiveIds[sceneIndex % Math.max(1, inv.perspectiveIds.length)]
     addIfValid(persp ?? inv.primaryScenarioId)
-    addIfValid(inv.stageMasterId)
+    if (!opts?.hasBandMembers) {
+      addIfValid(inv.stageMasterId)
+    }
+    for (const raw of requestedIds) {
+      addIfValid(String(raw ?? '').trim())
+    }
   } else if (category === 'INSTRUMENTAL_PERFORMANCE') {
+    for (const raw of requestedIds) {
+      addIfValid(String(raw ?? '').trim())
+    }
     const hasMusicianRef = picked.some((id) => inv.musicianRefIds.includes(id) || id === inv.bandEnsembleId)
     if (!hasMusicianRef) {
       if (inv.musicianRefIds.length > 0) {
@@ -562,10 +582,16 @@ function normalizeSceneReferenceIds(
     addIfValid(inv.bandSheetId)
     addIfValid(inv.stageMasterId ?? inv.primaryScenarioId)
   } else {
-    // NARRATIVE_BROLL: EXCLUSIVAMENTE referências de cenário, perspectivas e elementos complementares/props
+    // NARRATIVE_BROLL: EXCLUSIVAMENTE referências de cenário, perspectivas e elementos complementares/plateia
     // (PROIBIDO anexar cantor, banda, músicos ou plano geral com performance)
+    if (opts?.isLiveShow && inv.complementaryIds.length > 0) {
+      addIfValid(inv.complementaryIds[sceneIndex % inv.complementaryIds.length])
+    }
+    for (const raw of requestedIds) {
+      addIfValid(String(raw ?? '').trim())
+    }
     if (picked.length === 0) {
-      const pool = [...inv.perspectiveIds, ...inv.complementaryIds, inv.primaryScenarioId].filter(
+      const pool = [...inv.complementaryIds, ...inv.perspectiveIds, inv.primaryScenarioId].filter(
         (x): x is string => Boolean(x),
       )
       addIfValid(pool[sceneIndex % Math.max(1, pool.length)] ?? inv.primaryScenarioId)
@@ -579,6 +605,223 @@ function normalizeSceneReferenceIds(
   const finalIds = picked.slice(0, 6)
   const finalLabels = finalIds.map((id) => inv.byId.get(id)?.label ?? id)
   return { referenceIds: finalIds, referenceLabels: finalLabels }
+}
+
+export function enforceBandAndLiveShowScenePrompts(
+  scene: StoryboardSceneSpec,
+  opts: {
+    hasBandMembers: boolean
+    isLiveShow: boolean
+    inv: ReturnType<typeof buildReferencesInventoryForPrompt>
+    artisticContext: string
+    compileLtx?: (scene: StoryboardSceneSpec, raw: string) => void
+  },
+): void {
+  const stripForbiddenEmptyStagePhrases = (text: string): string =>
+    text
+      .replace(
+        /\b(?:on\s+an?\s+)?empty\s+(?:rooftop\s+|stadium\s+|concert\s+|wooden\s+|circular\s+|courtyard\s+|stone\s+)?stage\b/gi,
+        'live stage',
+      )
+      .replace(
+        /\b(?:unoccupied|unmanned|vacant)\s+(?:stage|microphone|drum\s*kit|drums?|piano|organ|instruments?)\b/gi,
+        'active stage setup',
+      )
+      .replace(
+        /\b(?:without\s+(?:any\s+)?(?:musicians?|the\s+band)|no\s+musicians?|stage\s+without\s+(?:musicians?|band|performers?))\b/gi,
+        'with the official band musicians actively playing behind the singer',
+      )
+      .replace(
+        /\bempty\s+(?:stadium|arena|bleachers|grandstands|seats|turf|auditorium)\b/gi,
+        'packed live gospel concert stadium filled with worshipping audience',
+      )
+      .replace(/\s{2,}/g, ' ')
+      .trim()
+
+  const resolveAliasForRef = (refId: string | null | undefined, fallbackTag: string): string => {
+    if (!refId) return fallbackTag
+    const node = opts.inv.byId.get(refId)
+    if (node?.bracketTag) {
+      return node.bracketTag.startsWith('[') ? node.bracketTag : `[${node.bracketTag}]`
+    }
+    return fallbackTag
+  }
+
+  if (scene.category === 'VOCAL_PERFORMANCE' && opts.hasBandMembers) {
+    scene.flowPrompt = stripForbiddenEmptyStagePhrases(scene.flowPrompt)
+    const isExtremeTightCloseUp =
+      /\b(extreme\s+close[-\s]?up|macro\s+close[-\s]?up|tight\s+face\s+close[-\s]?up|super\s+close)\b/i.test(
+        scene.framing,
+      )
+    if (!isExtremeTightCloseUp) {
+      // Garante que [banda] e/ou [plano_geral_palco] estejam nas referências quando disponíveis
+      const updatedIds = [...scene.referenceIds]
+      for (const candidateId of [opts.inv.bandEnsembleId, opts.inv.stageMasterId]) {
+        if (candidateId && opts.inv.validIds.has(candidateId) && !updatedIds.includes(candidateId)) {
+          if (updatedIds.length < 6) {
+            updatedIds.push(candidateId)
+          } else {
+            // Substitui a última referência de perspectiva excedente para garantir a banda no fundo
+            updatedIds[updatedIds.length - 1] = candidateId
+          }
+        }
+      }
+      scene.referenceIds = updatedIds
+      scene.referenceLabels = updatedIds.map((id) => opts.inv.byId.get(id)?.label ?? id)
+
+      const bandTags: string[] = []
+      if (opts.inv.bandEnsembleId && updatedIds.includes(opts.inv.bandEnsembleId)) {
+        bandTags.push(resolveAliasForRef(opts.inv.bandEnsembleId, '[banda]'))
+      }
+      if (opts.inv.stageMasterId && updatedIds.includes(opts.inv.stageMasterId)) {
+        bandTags.push(resolveAliasForRef(opts.inv.stageMasterId, '[plano_geral_palco]'))
+      }
+      const uniqueBandTags = Array.from(new Set(bandTags))
+      const hasExplicitActiveBandInFlow =
+        (uniqueBandTags.length === 0 || uniqueBandTags.some((t) => scene.flowPrompt.includes(t))) &&
+        /\b(band\s+musicians?|band\s+members?|band\s+playing|musicians?\s+(?:actively\s+)?playing)\b/i.test(
+          scene.flowPrompt,
+        )
+
+      const audit = detectEmptyStageOrLiveShowBrollViolation({
+        category: 'VOCAL_PERFORMANCE',
+        flowPrompt: scene.flowPrompt,
+        ltxPrompt: scene.ltxPrompt,
+        framing: scene.framing,
+        bodyMotion: scene.bodyMotion,
+        referenceIds: scene.referenceIds,
+        hasBandMembers: true,
+        isLiveShow: opts.isLiveShow,
+      })
+
+      if ((!hasExplicitActiveBandInFlow || audit.violated) && scene.flowPrompt.trim().length > 0) {
+        const tagsText = uniqueBandTags.length > 0 ? ` ${uniqueBandTags.join(' and ')}` : ''
+        const liveCrowdClause = opts.isLiveShow
+          ? ', with a real worshipping gospel stadium crowd filling the background tiers under warm stage spotlights and overhead truss reflectors'
+          : ''
+        const patchedFlow = `${scene.flowPrompt.replace(/\.\s*$/, '')}. Behind the lead singer in natural shallow depth-of-field bokeh, the official band musicians${tagsText} are visibly positioned at their stage stations actively playing their instruments${liveCrowdClause}.`
+        scene.flowPrompt = applyGlobalImageRealismPolicy({
+          prompt: patchedFlow,
+          artisticContext: opts.artisticContext,
+        }).prompt
+      }
+
+      if (scene.ltxPrompt.trim().length > 0) {
+        let cleanedLtx = stripForbiddenEmptyStagePhrases(scene.ltxPrompt)
+        if (!/\b(band\s+musicians?|background\s+musicians?|band\s+members?)\b/i.test(cleanedLtx)) {
+          cleanedLtx = `${cleanedLtx.replace(/\.\s*$/, '')}. In soft out-of-focus depth behind the singer, the band musicians maintain natural rhythmic motion at their instruments.`
+        }
+        if (cleanedLtx !== scene.ltxPrompt) {
+          if (opts.compileLtx) {
+            opts.compileLtx(scene, cleanedLtx)
+          } else {
+            scene.ltxPrompt = cleanedLtx
+          }
+        }
+      }
+    }
+    return
+  }
+
+  if (scene.category === 'INSTRUMENTAL_PERFORMANCE') {
+    if (scene.flowPrompt.trim().length > 0) {
+      const cleaned = stripForbiddenEmptyStagePhrases(scene.flowPrompt)
+      const withCrowd =
+        opts.isLiveShow && !/\b(audience|crowd|congregation|worshippers?|stadium\s+lights?|spotlights?)\b/i.test(cleaned)
+          ? `${cleaned.replace(/\.\s*$/, '')}, with a real worshipping gospel concert audience in soft background bokeh under warm stage spotlights and truss reflectors.`
+          : cleaned
+      scene.flowPrompt = applyGlobalImageRealismPolicy({
+        prompt: withCrowd,
+        artisticContext: opts.artisticContext,
+      }).prompt
+    }
+    if (scene.ltxPrompt.trim().length > 0) {
+      const cleanedLtx = stripForbiddenEmptyStagePhrases(scene.ltxPrompt)
+      if (cleanedLtx !== scene.ltxPrompt) {
+        if (opts.compileLtx) {
+          opts.compileLtx(scene, cleanedLtx)
+        } else {
+          scene.ltxPrompt = cleanedLtx
+        }
+      }
+    }
+    return
+  }
+
+  // NARRATIVE_BROLL
+  const brollViolation = detectEmptyStageOrLiveShowBrollViolation({
+    category: 'NARRATIVE_BROLL',
+    flowPrompt: scene.flowPrompt,
+    veoPrompt: scene.veoPrompt,
+    framing: scene.framing,
+    bodyMotion: scene.bodyMotion,
+    referenceIds: scene.referenceIds,
+    hasBandMembers: opts.hasBandMembers,
+    isLiveShow: opts.isLiveShow,
+  })
+
+  if (!brollViolation.violated) return
+
+  // Garante referências limpas de B-roll (priorizando plateia/complementares em live_show)
+  const cleanRefs = normalizeSceneReferenceIds(
+    scene.referenceIds,
+    'NARRATIVE_BROLL',
+    opts.inv,
+    Math.max(0, scene.sceneNumber - 1),
+    { hasBandMembers: opts.hasBandMembers, isLiveShow: opts.isLiveShow },
+  )
+  scene.referenceIds = cleanRefs.referenceIds
+  scene.referenceLabels = cleanRefs.referenceLabels
+  scene.participants = []
+  scene.instruments = []
+
+  const primaryBrollRefId = scene.referenceIds[0] ?? opts.inv.complementaryIds[0] ?? opts.inv.perspectiveIds[0] ?? opts.inv.primaryScenarioId
+  const brollAlias = resolveAliasForRef(primaryBrollRefId, '[cenario_principal]')
+  const variant = scene.sceneNumber % 3
+
+  if (opts.isLiveShow) {
+    const flowVariants = [
+      `Photorealistic 35mm live gospel stadium concert B-roll photograph referenced from ${brollAlias}, Medium Shot across a real packed congregation and stadium audience worshipping with raised hands and deeply moved expressions, illuminated by warm overhead concert spotlights, stage truss reflectors, and authentic stadium crowd wash lighting in clean natural air.`,
+      `Photorealistic 35mm live gospel concert B-roll photograph referenced from ${brollAlias}, Wide architectural sweep across filled stadium grandstands and arena crowd worshipping together with thousands of warm audience lights, overhead concert lighting rig reflectors, and authentic live concert atmosphere in clean crisp optics.`,
+      `Photorealistic 35mm live worship concert documentary B-roll photograph referenced from ${brollAlias}, Medium Close-Up candid angle of real worshippers in the stadium audience with eyes closed and hands lifted in devotion, bathed in warm golden concert stage wash and overhead stadium spotlights in clean natural air.`,
+    ]
+    const veoVariants = [
+      `Slow steady 35mm dolly glide across a real packed gospel stadium audience worshipping with raised hands and emotional faces under warm overhead concert spotlights and stadium crowd wash lighting, natural human movement and authentic live concert energy in clean crisp air.`,
+      `Smooth cinematic 35mm pan across filled stadium grandstands and worshipping congregation illuminated by overhead truss reflectors and warm concert spotlights, real crowd movement and raised hands in clean natural night air.`,
+      `Gentle handheld documentary 50mm shot of moved worshippers in the live gospel concert crowd lifting hands and swaying naturally under warm stage wash lighting and stadium reflectors, crisp photorealistic optics and clean air.`,
+    ]
+    scene.framing = 'Plano cinematográfico documental da plateia real em adoração e iluminação de show gospel'
+    scene.bodyMotion = 'Plateia real adorando com mãos levantadas, expressão emocionante e luzes de show gospel no estádio'
+    scene.flowPrompt = applyGlobalImageRealismPolicy({
+      prompt: flowVariants[variant]!,
+      artisticContext: opts.artisticContext,
+    }).prompt
+    scene.veoPrompt = applyGlobalVeo3RealismPolicy({
+      prompt: veoVariants[variant]!,
+      artisticContext: opts.artisticContext,
+    }).prompt
+  } else {
+    const flowVariants = [
+      `Photorealistic 35mm architectural B-roll photograph referenced from ${brollAlias}, Wide detail shot of the surrounding stone and timber architecture, sunlit exterior walkways, natural textures, and open sky horizon away from the stage area, completely free of musical instruments in clean natural air.`,
+      `Photorealistic 35mm environmental B-roll photograph referenced from ${brollAlias}, Medium architectural composition capturing natural daylight across textured walls, arches, and surrounding landscape details away from the performance riser, zero musical instruments in frame, clean crisp atmosphere.`,
+      `Photorealistic 35mm cinematic B-roll photograph referenced from ${brollAlias}, Contemplative exterior perspective of the surrounding courtyard architecture, natural foliage gently moved by breeze, and authentic directional sunlight in clean clear air, away from the stage area.`,
+    ]
+    const veoVariants = [
+      `Slow steady 35mm slider movement across textured architectural surfaces, sunlit colonnade, and natural exterior surroundings away from the stage area, subtle breeze in natural foliage and clean crisp daylight air.`,
+      `Calm 35mm dolly push along architectural stone details and natural daylight shadows in the surrounding environment away from the performance area, realistic optics and clean natural air.`,
+      `Smooth tripod pan across exterior architectural lines, open sky light, and natural landscape textures surrounding the venue, zero stage instruments, clean photorealistic atmosphere.`,
+    ]
+    scene.framing = 'Plano cinematográfico arquitetônico e ambiental externo (fora da área dos instrumentos)'
+    scene.bodyMotion = 'Movimento suave de luz natural e brisa sutil na arquitetura externa sem palco vazio'
+    scene.flowPrompt = applyGlobalImageRealismPolicy({
+      prompt: flowVariants[variant]!,
+      artisticContext: opts.artisticContext,
+    }).prompt
+    scene.veoPrompt = applyGlobalVeo3RealismPolicy({
+      prompt: veoVariants[variant]!,
+      artisticContext: opts.artisticContext,
+    }).prompt
+  }
 }
 
 /**
@@ -687,10 +930,29 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
       brollPercent: ctx.run.requestedBrollScenePercent,
     })
 
+    const hasBandMembers =
+      (ctx.artistProfile?.bandMembers?.length ?? 0) > 0 ||
+      inv.musicianRefIds.length > 0 ||
+      Boolean(inv.bandEnsembleId || inv.bandSheetId)
+    const isLiveShow = isLiveShowConcertContext({
+      format: ctx.approvedConcept.format || ctx.run.requestedFormat,
+      text: [
+        ctx.approvedConcept.title,
+        ctx.approvedConcept.artisticConcept,
+        ctx.approvedConcept.summaryScript,
+        ctx.visualBible.visualConceptSummary,
+        ctx.visualBible.geographyAndFloorPlan,
+        ctx.run.userCreativeNotes,
+      ]
+        .filter(Boolean)
+        .join(' '),
+    })
+
     const backbone = buildMusicalTimelineBackbone({
       track: ctx.track,
       masterDurationSec,
       requestedBrollScenePercent: requestedDistribution?.brollPercent ?? null,
+      hasBandMembers,
     })
     if (backbone.length === 0) {
       throw new Error('Não foi possível derivar segmentos musicais válidos para o storyboard.')
@@ -711,10 +973,6 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
       ? computeSceneDistributionTargets(backbone.length, requestedDistribution.comfyPercent)
       : null
 
-    const hasBandMembers =
-      (ctx.artistProfile?.bandMembers?.length ?? 0) > 0 ||
-      inv.musicianRefIds.length > 0 ||
-      Boolean(inv.bandEnsembleId || inv.bandSheetId)
     const bandMemberNames = (ctx.artistProfile?.bandMembers ?? [])
       .map((m) => m.name.trim())
       .filter(Boolean)
@@ -891,7 +1149,13 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
         '2. Separação RIGOROSA e INEGOCIÁVEL em 3 categorias:',
         '   - VOCAL_PERFORMANCE (ComfyUI LTX-2.3 LipSync): cenas de cantor cantando/vocalizando. Mantenha rosto e boca 100% visíveis; use Medium Shot (cintura para cima), Medium Close-Up (peito para cima) ou Close-Up emocional; PROIBIDO plano distante, corpo inteiro ou costas. NUNCA classifique cena de cantor cantando como NARRATIVE_BROLL.',
         '   - INSTRUMENTAL_PERFORMANCE (ComfyUI LTX-2.3 Instrumental): cenas com músicos oficiais ou a banda executando seus instrumentos (EXCLUSIVAMENTE ComfyUI LTX-2.3 — PROIBIDO ABSOLUTO classificar cena de banda/músicos como NARRATIVE_BROLL ou enviar para Veo 3!). Inclui planos gerais da banda no palco, close-ups de mãos/instrumentos, viradas de bateria/guitarra/baixo/violão.',
-        '   - NARRATIVE_BROLL (Google Flow Veo 3 — B-ROLL PURO): EXCLUSIVAMENTE cenas cinematográficas narrativas, ambientais, paisagens, arquitetura, luz natural, natureza, objetos simbólicos ou detalhes reais do ambiente SEM o cantor cantando e SEM músicos da banda tocando (duração <= 8s). Em TODA cena NARRATIVE_BROLL: participants DEVE ser [] (PROIBIDO listar o cantor ou integrantes da banda), instruments DEVE ser [] (PROIBIDO listar instrumentos tocados pela banda) e referenceIds DEVE conter APENAS referências de cenário, perspectivas e elementos complementares/props (PROIBIDO incluir referências do cantor, da banda, dos músicos ou do microfone em uso).',
+        '   - NARRATIVE_BROLL (Google Flow Veo 3 — B-ROLL PURO): EXCLUSIVAMENTE cenas cinematográficas narrativas, ambientais, paisagens, arquitetura, luz natural, natureza, plateia real em adoração (em live_show), objetos simbólicos ou detalhes reais do ambiente SEM o cantor cantando e SEM músicos da banda tocando (duração <= 8s). Em TODA cena NARRATIVE_BROLL: participants DEVE ser [] (PROIBIDO listar o cantor ou integrantes da banda), instruments DEVE ser [] (PROIBIDO listar instrumentos tocados pela banda) e referenceIds DEVE conter APENAS referências de cenário, perspectivas e elementos complementares/plateia (PROIBIDO incluir referências do cantor, da banda, dos músicos ou do microfone em uso). PROIBIDO ABSOLUTO mostrar palco vazio, bateria/piano/órgão/amplificadores vazios sem músicos tocando!',
+        hasBandMembers
+          ? '   - REGRA INEGOCIÁVEL DE ARTISTA COM BANDA CADASTRADA: (a) inclua OBRIGATORIAMENTE cenas `INSTRUMENTAL_PERFORMANCE` mostrando a banda ou integrante oficial tocando sua parte da música (solos, introduções, viradas e passagens instrumentais); (b) NUNCA crie cena de vídeo com palco vazio ou instrumentos musicais parados sem alguém da banda tocando; (c) nas cenas `VOCAL_PERFORMANCE` com profundidade de palco/instrumentos, inclua `ref-03-banda-figurino` / `ref-plano-geral-palco` em `referenceIds` para manter a banda tocando atrás do cantor.'
+          : '',
+        isLiveShow
+          ? '   - REGRA INEGOCIÁVEL DE SHOW AO VIVO / ESTÁDIO GOSPEL (`live_show`): PROIBIDO ABSOLUTO estádio vazio, arquibancadas desertas ou palco vazio! Todos os B-rolls (`NARRATIVE_BROLL`) de show ao vivo DEVEM retratar plateia real em adoração (mãos levantadas, rostos emocionados, multidão cantando/adorando, luzes na arquibancada) e iluminação real de show gospel (holofotes, refletores de treliça, contra-luz quente de palco, atmosfera autêntica de concerto ao vivo).'
+          : '',
         preAssignedCategories
           ? '   - CATEGORIA_OBRIGATORIA: respeite a categoria pré-definida de cada segmento. Quando um segmento for NARRATIVE_BROLL (mesmo sobre um verso como contraplano poético enquanto o áudio master continua tocando), crie uma cena 100% B-roll cinematográfico narrativo/ambiental realista SEM cantor e SEM banda.'
           : '',
@@ -1170,6 +1434,7 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
         category,
         inv,
         idx,
+        { hasBandMembers, isLiveShow },
       )
 
       const rawIntensity = String(planned.emotionalIntensity ?? 'building').trim().toLowerCase()
@@ -1276,6 +1541,75 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
       }
     })
 
+    // Garantia determinística pós-arquitetura: quando o artista possui banda oficial cadastrada e o modo permite ComfyUI,
+    // o clipe NUNCA pode sair com 0 cenas INSTRUMENTAL_PERFORMANCE (mesmo que o LLM tenha ignorado a sugestão).
+    if (
+      hasBandMembers &&
+      (requestedDistribution?.comfyPercent ?? 80) > 0 &&
+      draftScenes.length >= 4 &&
+      !draftScenes.some((s) => s.category === 'INSTRUMENTAL_PERFORMANCE')
+    ) {
+      const minBandScenes = Math.max(1, Math.min(3, Math.round(draftScenes.length * 0.12)))
+      const instrumentalSegIndices = backbone
+        .map((seg, idx) => ({ seg, idx }))
+        .filter(({ seg }) => !seg.hasVocalActivity || seg.knownInstrumental)
+        .map(({ idx }) => idx)
+      const candidateIndices: number[] = [...instrumentalSegIndices]
+      if (candidateIndices.length < minBandScenes) {
+        const comfyNonEdge = draftScenes
+          .map((sc, idx) => ({ sc, idx }))
+          .filter(({ sc, idx }) => idx > 0 && idx < draftScenes.length - 1 && sc.category === 'VOCAL_PERFORMANCE')
+          .map(({ idx }) => idx)
+        const step = Math.max(1, Math.floor(comfyNonEdge.length / (minBandScenes + 1)))
+        for (let k = step; k < comfyNonEdge.length && candidateIndices.length < minBandScenes; k += step) {
+          const pick = comfyNonEdge[k]!
+          if (!candidateIndices.includes(pick)) candidateIndices.push(pick)
+        }
+      }
+      const chosenIndices = candidateIndices.slice(0, minBandScenes)
+      if (chosenIndices.length > 0) {
+        const officialBandInstruments = (ctx.artistProfile?.bandMembers ?? [])
+          .map((m) => (m.officialInstrument || m.instrument || '').trim())
+          .filter(Boolean)
+        for (const promoteIdx of chosenIndices) {
+          const sc = draftScenes[promoteIdx]!
+          sc.category = 'INSTRUMENTAL_PERFORMANCE'
+          sc.videoEngine = 'comfy_ltx25'
+          sc.sceneKind = 'vocal_lipsync'
+          sc.requiresLipSync = false
+          sc.intervalClass = 'instrumental'
+          const win = computeLtxAcousticWindow(sc.editStartSec, sc.editEndSec, masterDurationSec)
+          sc.genStartSec = win.genStartSec
+          sc.genEndSec = win.genEndSec
+          sc.generationDurationSec = roundTime(Math.max(0.5, win.genEndSec - win.genStartSec), 3)
+          sc.syncOffsetSec = win.syncOffsetSec
+          sc.audioWindowLabel = formatAudioWindowLabel(win.genStartSec, win.genEndSec, win.syncOffsetSec)
+          const normRefs = normalizeSceneReferenceIds([], 'INSTRUMENTAL_PERFORMANCE', inv, promoteIdx, {
+            hasBandMembers,
+            isLiveShow,
+          })
+          sc.referenceIds = normRefs.referenceIds
+          sc.referenceLabels = normRefs.referenceLabels
+          sc.participants = bandMemberNames.length > 0 ? bandMemberNames.slice(0, 4) : ['Banda Oficial']
+          sc.instruments = officialBandInstruments.length > 0 ? officialBandInstruments.slice(0, 4) : ['Instrumentos da banda']
+          sc.framing = 'Medium Shot dinâmico da banda oficial executando seus instrumentos no palco'
+          sc.bodyMotion = 'Execução rítmica autêntica de mãos, braços e dedos dos músicos nos instrumentos oficiais'
+          sc.veoPrompt = ''
+        }
+        let vR = 0
+        let iR = 0
+        let bR = 0
+        for (const sc of draftScenes) {
+          sc.sceneId =
+            sc.category === 'VOCAL_PERFORMANCE'
+              ? `V${String((vR += 1)).padStart(2, '0')}`
+              : sc.category === 'INSTRUMENTAL_PERFORMANCE'
+                ? `I${String((iR += 1)).padStart(2, '0')}`
+                : `B${String((bR += 1)).padStart(2, '0')}`
+        }
+      }
+    }
+
     // 3. Engenharia de Prompts em lotes controlados (Google Flow + LTX-2.5 + Veo 3) com concorrência 2 segura
     totalScenesCount = draftScenes.length
     plannedScenesCount = draftScenes.length
@@ -1338,8 +1672,15 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
         '   - Descreva uma fotografia cinematográfica 35mm fotorrealista natural preservando rigorosamente a identidade física, figurino aprovado, cenário da Bíblia Visual, microfone, posição espacial e ATMOSFERA LIMPA (sem floating particles, airborne dust, dust motes, sparkles, glowing embers, added haze, artificial fog ou exaggerated volumetric light beams — salvo fenômeno natural real previsto no conceito).',
         '   - CITE EXPLICITAMENTE os aliases reais em colchetes `[alias]` das referências vinculadas desta cena (ex.: `[cantor]`, `[cantor_character_sheet]`, `[microfone]`, `[cenario_persp_1]`, `[plano_geral_palco]`, `[banda]`), sem inventar aliases inexistentes e sem depender apenas do nome textual do artista.',
         '   - NÃO use negative prompt (proibido "negative prompt", "--no").',
-        '   - Em VOCAL_PERFORMANCE: explicite Medium Close-Up (chest-up), Medium Shot (waist-up) ou Close-Up com rosto e boca claramente visíveis e microfone posicionado sem obstruir a boca.',
-        '   - Em NARRATIVE_BROLL: descreva EXCLUSIVAMENTE B-roll live-action cinematográfico puro (arquitetura, paisagem, iluminação natural motivada, natureza, objetos simbólicos ou narrativa visual) com ar limpo e fotografia realista, SEM mostrar o cantor cantando e SEM mostrar músicos da banda tocando instrumentos (esses pertencem exclusivamente ao ComfyUI LTX-2.3).',
+        '   - Em VOCAL_PERFORMANCE: explicite Medium Close-Up (chest-up), Medium Shot (waist-up) ou Close-Up com rosto e boca claramente visíveis e microfone posicionado sem obstruir a boca.' +
+          (hasBandMembers
+            ? ' Como o artista possui banda oficial, cite explicitamente `[banda]` / `[plano_geral_palco]` no fundo em desfoque natural com os músicos tocando ativamente atrás do cantor (PROIBIDO instrumentos parados ou palco vazio no fundo).'
+            : ''),
+        '   - Em NARRATIVE_BROLL: descreva EXCLUSIVAMENTE B-roll live-action cinematográfico puro ' +
+          (isLiveShow
+            ? '(EM SHOW AO VIVO / ESTÁDIO GOSPEL: plateia real adorando com mãos levantadas, rostos emocionados, luzes na arquibancada e iluminação real de show gospel com holofotes e refletores de palco — PROIBIDO ABSOLUTO estádio vazio, arquibancada vazia ou palco vazio!)'
+            : '(arquitetura externa, paisagem, iluminação natural motivada, natureza, objetos simbólicos fora do palco — PROIBIDO ABSOLUTO mostrar palco vazio ou bateria/piano/órgão/instrumentos sem músicos tocando!)') +
+          ' com ar limpo e fotografia realista, SEM mostrar o cantor cantando e SEM mostrar músicos da banda tocando instrumentos (esses pertencem exclusivamente ao ComfyUI LTX-2.3).',
         '2. ltxPrompt (OBRIGATÓRIO em VOCAL_PERFORMANCE e INSTRUMENTAL_PERFORMANCE; OBRIGATORIAMENTE string vazia "" em NARRATIVE_BROLL):',
         '   - Parágrafo cinematográfico detalhado em INGLÊS cobrindo os 7 eixos: (1) cenário real da Bíblia Visual, (2) figurino aprovado, (3) iluminação naturalista com temperaturas de cor e atmosfera limpa, (4) expressão vocal/respiração/boca clara em VOCAL_PERFORMANCE OU biomecânica detalhada de mãos/dedos/braços/punhos/interação física com o instrumento + boca naturalmente fechada em INSTRUMENTAL_PERFORMANCE, (5) movimento corporal orgânico, (6) câmera estável e lente segura sem crash zoom/orbit/whip pan, (7) preservação fiel do rosto, barba, cabelo e tatuagens sem espelhamento.',
         '   - PROIBIDO colchetes [tag] e PROIBIDO transcrever trechos da letra da música dentro do ltxPrompt.',
@@ -1475,6 +1816,13 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
               artisticContext: sceneContext,
             }).prompt
           : ''
+        enforceBandAndLiveShowScenePrompts(sc, {
+          hasBandMembers,
+          isLiveShow,
+          inv,
+          artisticContext: sceneContext,
+          compileLtx: compileSceneLtxPrompt,
+        })
         sc.qcCriteria = Array.isArray(res?.qcCriteria)
           ? res.qcCriteria.map((c) => String(c).trim()).filter(Boolean)
           : [
@@ -1526,6 +1874,8 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
       singerName,
       bandMemberNames,
       referenceKindsById,
+      hasBandMembers,
+      isLiveShow,
     })
 
     const errorSceneNumbers = new Set(
@@ -1609,6 +1959,13 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
           if (Array.isArray(item.qcCriteria) && item.qcCriteria.length > 0) {
             target.qcCriteria = item.qcCriteria.map((c) => String(c).trim()).filter(Boolean)
           }
+          enforceBandAndLiveShowScenePrompts(target, {
+            hasBandMembers,
+            isLiveShow,
+            inv,
+            artisticContext: targetCtx,
+            compileLtx: compileSceneLtxPrompt,
+          })
         }
         validation = validateStoryboardPlan({
           scenes: draftScenes,
@@ -1620,6 +1977,8 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
           singerName,
           bandMemberNames,
           referenceKindsById,
+          hasBandMembers,
+          isLiveShow,
         })
       } catch (repairErr) {
         logger.warn('ai_studio.storyboard.repair_skipped', {
@@ -1662,11 +2021,21 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
       sc.generationDurationSec = roundTime(Math.max(0.5, win.genEndSec - win.genStartSec), 3)
       sc.syncOffsetSec = win.syncOffsetSec
       sc.audioWindowLabel = formatAudioWindowLabel(win.genStartSec, win.genEndSec, win.syncOffsetSec)
-      const normRefs = normalizeSceneReferenceIds(sc.referenceIds, promotedCat, inv, idx)
+      const normRefs = normalizeSceneReferenceIds(sc.referenceIds, promotedCat, inv, idx, {
+        hasBandMembers,
+        isLiveShow,
+      })
       sc.referenceIds = normRefs.referenceIds
       sc.referenceLabels = normRefs.referenceLabels
       sc.veoPrompt = ''
       compileSceneLtxPrompt(sc, sc.ltxPrompt || '')
+      enforceBandAndLiveShowScenePrompts(sc, {
+        hasBandMembers,
+        isLiveShow,
+        inv,
+        artisticContext: `${ctx.visualBible.geographyAndFloorPlan} | ${sc.lighting}`,
+        compileLtx: compileSceneLtxPrompt,
+      })
       reclassifiedAfterPrompts = true
       logger.warn('ai_studio.storyboard.post_prompt_broll_reclassified_to_comfy', {
         runId: ctx.run.id,
@@ -1698,6 +2067,8 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
         singerName,
         bandMemberNames,
         referenceKindsById,
+        hasBandMembers,
+        isLiveShow,
       })
     }
 

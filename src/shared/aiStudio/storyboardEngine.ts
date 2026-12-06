@@ -242,6 +242,147 @@ export interface BrollPerformanceDetectionResult {
   reasons: string[]
 }
 
+export interface EmptyStageOrLiveShowAuditInput {
+  category: StoryboardSceneCategory
+  flowPrompt?: string
+  veoPrompt?: string
+  ltxPrompt?: string
+  framing?: string
+  bodyMotion?: string
+  referenceIds?: string[]
+  hasBandMembers: boolean
+  isLiveShow: boolean
+}
+
+export interface EmptyStageOrLiveShowAuditResult {
+  violated: boolean
+  code:
+    | 'EMPTY_STAGE_OR_UNMANNED_INSTRUMENTS'
+    | 'VOCAL_STAGE_MISSING_BAND'
+    | 'LIVE_SHOW_EMPTY_STADIUM_OR_MISSING_CROWD'
+    | null
+  message: string
+}
+
+/**
+ * Detecta se a produção é um show ao vivo / concerto / estádio gospel (`live_show` ou contexto equivalente).
+ */
+export function isLiveShowConcertContext(input: {
+  format?: string | null
+  text?: string | null
+}): boolean {
+  const fmt = String(input.format ?? '').trim().toLowerCase()
+  if (fmt === 'live_show') return true
+  const norm = normalizeForBrollAudit(String(input.text ?? ''))
+  return /\b(live[_\s-]?show|show\s+ao\s+vivo|show\s+gospel|estadio|stadium|arena\s+(?:gospel|de\s+show|lotada|ao\s+vivo|de\s+adoracao)|concerto\s+ao\s+vivo|live\s+(?:worship|gospel)\s+concert|dvd\s+ao\s+vivo|arquibancadas?)\b/.test(
+    norm,
+  )
+}
+
+function stripNegatedStageClauses(raw: string): string {
+  return raw.replace(
+    /\b(?:without|no|never|avoid(?:ing)?|do\s+not\s+(?:show|frame|include|depict)|sem|proibido|nunca\s+mostrar)\s+[^.;!\n]{0,140}/gi,
+    ' ',
+  )
+}
+
+/**
+ * Detecta violações determinísticas de:
+ * 1. Palco vazio ou instrumentos musicais parados sem músicos tocando em cenas do vídeo;
+ * 2. Cena vocal com instrumentos/palco no fundo sem a banda tocando (quando o artista tem banda);
+ * 3. B-roll de `live_show` / show gospel em estádio mostrando estádio/arquibancadas vazias ou sem plateia/iluminação de show.
+ */
+export function detectEmptyStageOrLiveShowBrollViolation(
+  input: EmptyStageOrLiveShowAuditInput,
+): EmptyStageOrLiveShowAuditResult {
+  const rawCombined = `${input.framing ?? ''} ${input.bodyMotion ?? ''} ${input.flowPrompt ?? ''} ${input.veoPrompt ?? ''} ${input.ltxPrompt ?? ''}`
+  const normRaw = normalizeForBrollAudit(rawCombined)
+  const positiveText = normalizeForBrollAudit(stripNegatedStageClauses(rawCombined))
+  const refIds = (input.referenceIds ?? []).map((r) => String(r ?? '').trim())
+
+  // 1. Expressões explícitas de palco vazio ou instrumentos sem músicos em QUALQUER cena final do vídeo
+  const explicitEmptyStageMatch = normRaw.match(
+    /\b(empty\s+(?:rooftop\s+|stadium\s+|concert\s+|wooden\s+|circular\s+|courtyard\s+|stone\s+)?stage|unoccupied\s+(?:stage|microphone|drum|drums|piano|organ|instruments?)|instruments?\s+on\s+(?:an?\s+)?empty\s+(?:[a-z]+\s+)?stage|unmanned\s+(?:instruments?|drum\s*kit|drums?|piano|organ|guitars?|stage)|stage\s+without\s+(?:musicians?|band|performers?)|palco\s+vazio|instrumentos?\s+(?:vazios?|parados?\s+no\s+palco|sem\s+(?:a\s+)?banda|sem\s+musicos?)|bateria\s+vazia|piano\s+vazio|vacant\s+stage)\b/,
+  )
+  if (explicitEmptyStageMatch) {
+    return {
+      violated: true,
+      code: 'EMPTY_STAGE_OR_UNMANNED_INSTRUMENTS',
+      message: `Proibido palco vazio ou instrumentos sem músicos na cena ("${explicitEmptyStageMatch[0]}"). Cenas com instrumentos exigem a banda/integrante tocando.`,
+    }
+  }
+
+  // 2. Em B-roll (onde cantor e banda não podem performar), é proibido enquadrar instrumentos de palco parados/sozinhos
+  if (input.category === 'NARRATIVE_BROLL') {
+    const brollUnmannedInstrumentMatch = positiveText.match(
+      /\b(drum\s*kit|drum\s*set|snare\s+drum|cymbals?|grand\s+piano|upright\s+piano|hammond\s+organ|organ\s+console|guitar\s+amp(?:lifier)?s?|microphone\s+stand|mic\s+stand|pedestal\s+de\s+microfone|bateria\s+acustica|piano\s+de\s+cauda|orgao\s+hammond)\b/,
+    )
+    if (brollUnmannedInstrumentMatch && input.hasBandMembers) {
+      return {
+        violated: true,
+        code: 'EMPTY_STAGE_OR_UNMANNED_INSTRUMENTS',
+        message: `Cena B-roll não pode mostrar instrumentos do palco parados sem a banda tocando ("${brollUnmannedInstrumentMatch[0]}"). Use B-roll narrativo/ambiental externo ou plateia/iluminação real.`,
+      }
+    }
+
+    if (input.isLiveShow) {
+      const emptyStadiumMatch = normRaw.match(
+        /\b(empty\s+(?:stadium|arena|bleachers|grandstands|seats|turf|auditorium)|unoccupied\s+(?:stadium|arena|bleachers|seats)|deserted\s+(?:stadium|arena|bleachers)|estadio\s+vazio|arquibancadas?\s+vazias?|plateia\s+vazia|assentos\s+vazios)\b/,
+      )
+      if (emptyStadiumMatch) {
+        return {
+          violated: true,
+          code: 'LIVE_SHOW_EMPTY_STADIUM_OR_MISSING_CROWD',
+          message: `Proibido estádio, arquibancada ou plateia vazia em show ao vivo ("${emptyStadiumMatch[0]}"). B-rolls de live_show devem retratar plateia real adorando e iluminação de show gospel.`,
+        }
+      }
+
+      const hasLiveShowBrollSubject =
+        /\b(audience|crowd|congregation|worshippers?|spectators?|hands\s+raised|raised\s+hands|plateia|publico|multidao|adorando|maos\s+levantadas|concert\s+spotlights?|stage\s+spotlights?|truss\s+lights?|lighting\s+rig|stadium\s+lights?|holofotes?|refletores?|luzes\s+de\s+palco)\b/.test(
+          positiveText,
+        )
+      if ((input.flowPrompt ?? '').trim().length > 0 && !hasLiveShowBrollSubject) {
+        return {
+          violated: true,
+          code: 'LIVE_SHOW_EMPTY_STADIUM_OR_MISSING_CROWD',
+          message:
+            'Em produção live_show / show gospel em estádio, todo B-roll deve retratar plateia real em adoração, luzes na arquibancada ou iluminação real de concerto ao vivo (nunca cenário vazio).',
+        }
+      }
+    }
+  }
+
+  // 3. Em cena vocal com artista que possui banda, se houver instrumentos/palco no fundo, a banda deve estar presente tocando
+  if (input.category === 'VOCAL_PERFORMANCE' && input.hasBandMembers) {
+    const mentionsBackgroundInstruments =
+      /\b(drum\s*kit|drum\s*set|drums|bateria|grand\s+piano|piano|hammond\s+organ|organ|orgao|amplifiers?|guitar\s+stands?|stage\s+riser)\b/.test(
+        positiveText,
+      )
+    const explicitlyExcludesBand =
+      /\b(no\s+musicians?|without\s+(?:the\s+)?band|no\s+band|sem\s+(?:a\s+)?banda|sem\s+musicos?|empty\s+stage\s+behind)\b/.test(
+        normRaw,
+      )
+    const hasFlowPrompt = (input.flowPrompt ?? '').trim().length > 0
+    const hasBandRefOrMention = hasFlowPrompt
+      ? /\[(?:banda|banda_sheet_oficial|plano_geral_palco)\]/i.test(input.flowPrompt ?? '') ||
+        /\b(band\s+members?|band\s+musicians?|band\s+playing|musicians?\s+playing|drummer|pianist|organist|guitarist|bassist|keyboardist|banda\s+tocando|musicos?\s+tocando)\b/.test(
+          positiveText,
+        )
+      : refIds.some((id) => /banda|musico|plano-geral-palco/i.test(id))
+
+    if (explicitlyExcludesBand || (mentionsBackgroundInstruments && !hasBandRefOrMention)) {
+      return {
+        violated: true,
+        code: 'VOCAL_STAGE_MISSING_BAND',
+        message:
+          'Cena vocal com palco/instrumentos ao fundo exige a banda presente e tocando (com [banda] / [plano_geral_palco]), nunca instrumentos vazios atrás do cantor.',
+      }
+    }
+  }
+
+  return { violated: false, code: null, message: '' }
+}
+
 function normalizeForBrollAudit(value: string): string {
   return value
     .normalize('NFD')
@@ -443,11 +584,38 @@ export function validateStoryboardPlan(input: {
   spatialMap?: StageSpatialMap | null
   singerName?: string | null
   bandMemberNames?: string[]
+  hasBandMembers?: boolean
+  isLiveShow?: boolean
+  liveShowContextText?: string | null
   referenceKindsById?: ReadonlyMap<string, string> | Record<string, string>
 }): StoryboardValidationReport {
   const issues: StoryboardValidationIssue[] = []
   const sorted = [...input.scenes].sort((a, b) => a.sceneNumber - b.sceneNumber || a.editStartSec - b.editStartSec)
   const masterDur = Math.max(0, Number(input.masterDurationSec) || 0)
+  const effectiveHasBand =
+    input.hasBandMembers ?? ((input.bandMemberNames?.length ?? 0) > 0)
+  const effectiveIsLiveShow =
+    input.isLiveShow ??
+    isLiveShowConcertContext({
+      format: input.format ?? null,
+      text: input.liveShowContextText ?? null,
+    })
+
+  // Se o artista possui banda cadastrada e há cenas de performance (ComfyUI), é obrigatório ter cenas da banda tocando
+  if (
+    effectiveHasBand &&
+    sorted.length >= 4 &&
+    sorted.some((s) => s.category !== 'NARRATIVE_BROLL') &&
+    !sorted.some((s) => s.category === 'INSTRUMENTAL_PERFORMANCE')
+  ) {
+    issues.push({
+      sceneNumber: null,
+      severity: 'error',
+      code: 'BAND_MISSING_INSTRUMENTAL_SCENES',
+      message:
+        'O artista possui banda cadastrada, mas o storyboard não contém nenhuma cena INSTRUMENTAL_PERFORMANCE mostrando a banda/integrantes tocando.',
+    })
+  }
 
   if (sorted.length === 0) {
     issues.push({
@@ -756,6 +924,27 @@ export function validateStoryboardPlan(input: {
         code: 'MISSING_FLOW_PROMPT',
         message: 'Prompt de imagem inicial (Google Flow) obrigatório ausente.',
       })
+    } else {
+      const stageAndLiveCheck = detectEmptyStageOrLiveShowBrollViolation({
+        category: sc.category,
+        flowPrompt: sc.flowPrompt,
+        veoPrompt: sc.veoPrompt,
+        ltxPrompt: sc.ltxPrompt,
+        framing: sc.framing,
+        bodyMotion: sc.bodyMotion,
+        referenceIds: sc.referenceIds,
+        hasBandMembers: effectiveHasBand,
+        isLiveShow: effectiveIsLiveShow,
+      })
+      if (stageAndLiveCheck.violated && stageAndLiveCheck.code) {
+        issues.push({
+          sceneNumber: sc.sceneNumber,
+          sceneId: sc.sceneId,
+          severity: 'error',
+          code: stageAndLiveCheck.code,
+          message: stageAndLiveCheck.message,
+        })
+      }
     }
 
     if (!sc.editorialJustification.trim()) {

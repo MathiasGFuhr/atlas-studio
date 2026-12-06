@@ -58,6 +58,7 @@ describe('sceneDistribution — distribuição personalizada de cenas por QUANTI
     expect(r60.report.effectiveComfyScenes).toBe(24)
     expect(r60.report.effectiveBrollScenes).toBe(16)
     expect(r60.report.exactMatch).toBe(true)
+    expect(r60.report.effectiveInstrumentalScenes).toBeGreaterThanOrEqual(5)
     for (const s of segs) {
       if (!s.hasLyrics) {
         expect(r60.categoriesBySegmentIndex.get(s.segmentIndex)).not.toBe('VOCAL_PERFORMANCE')
@@ -71,6 +72,7 @@ describe('sceneDistribution — distribuição personalizada de cenas por QUANTI
     })
     expect(r50.report.effectiveComfyScenes).toBe(20)
     expect(r50.report.effectiveBrollScenes).toBe(20)
+    expect(r50.report.effectiveInstrumentalScenes).toBeGreaterThanOrEqual(5)
 
     const r100 = reconcileSceneCategoriesToDistribution({
       segments: segs,
@@ -132,5 +134,24 @@ describe('sceneDistribution — distribuição personalizada de cenas por QUANTI
     expect(repRound.totalScenes).toBe(13)
     expect(repRound.plannedComfyScenes).toBe(8)
     expect(repRound.notes.join(' ')).toMatch(/Arredondamento/)
+  })
+
+  it('artista com banda cadastrada NUNCA fica com 0 cenas INSTRUMENTAL_PERFORMANCE mesmo quando 100% dos trechos têm letra contínua', () => {
+    const allLyricsSegs: DistributableStoryboardSegment[] = Array.from({ length: 20 }, (_, i) => ({
+      segmentIndex: i + 1,
+      hasLyrics: true,
+      editDurationSec: 6.0,
+      currentCategory: 'VOCAL_PERFORMANCE',
+      isIntroOrOutro: i === 0 || i === 19,
+    }))
+
+    const r65 = reconcileSceneCategoriesToDistribution({
+      segments: allLyricsSegs,
+      hasBandMembers: true,
+      requestedComfyPercent: 65,
+    })
+    expect(r65.report.effectiveComfyScenes).toBe(13)
+    expect(r65.report.effectiveBrollScenes).toBe(7)
+    expect(r65.report.effectiveInstrumentalScenes).toBeGreaterThanOrEqual(2)
   })
 })

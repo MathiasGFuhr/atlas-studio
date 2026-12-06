@@ -232,24 +232,68 @@ export function reconcileSceneCategoriesToDistribution(input: {
   let currentBroll = countBroll()
 
   // Passo 2A: precisamos de MAIS cenas B-roll (ex.: 40%, 50%, 100% B-roll)
+  // Regra crítica de banda: quando `hasBandMembers === true` e `plannedComfyScenes > 0`, NUNCA zerar
+  // `INSTRUMENTAL_PERFORMANCE` convertendo todos os trechos instrumentais em B-roll! Protege pelo menos
+  // metade dos trechos instrumentais (mín. 1, priorizando solos/viradas do meio da música) para a banda tocar.
   if (currentBroll < targets.plannedBrollScenes) {
-    const need = targets.plannedBrollScenes - currentBroll
     const eligibleForBroll = (seg: DistributableStoryboardSegment) =>
       categories.get(seg.segmentIndex) !== 'NARRATIVE_BROLL' &&
       (targets.requestedComfyPercent === 0 || seg.editDurationSec <= maxVeoDur)
 
-    // Tier 1: intro/outro ou trechos instrumentais elegíveis
-    const tier1 = segments.filter((s) => eligibleForBroll(s) && (!s.hasLyrics || s.isIntroOrOutro))
+    const allInstr = segments.filter((s) => !s.hasLyrics)
+    const minProtectedBandScenes =
+      input.hasBandMembers && targets.plannedComfyScenes > 0 && allInstr.length > 0
+        ? Math.min(
+            targets.plannedComfyScenes,
+            allInstr.length,
+            Math.max(1, Math.ceil(allInstr.length * 0.5)),
+          )
+        : 0
+
+    // Seleciona os segmentos instrumentais protegidos para a banda (priorizando solos/passagens centrais sobre intro/outro)
+    const protectedBandIndices = new Set<number>()
+    if (minProtectedBandScenes > 0) {
+      const midInstr = allInstr.filter((s) => !s.isIntroOrOutro)
+      const edgeInstr = allInstr.filter((s) => s.isIntroOrOutro)
+      for (const pool of [midInstr, edgeInstr]) {
+        const stillProtect = minProtectedBandScenes - protectedBandIndices.size
+        if (stillProtect <= 0) break
+        for (const seg of pickEvenlySpaced(pool, stillProtect)) {
+          protectedBandIndices.add(seg.segmentIndex)
+          categories.set(seg.segmentIndex, 'INSTRUMENTAL_PERFORMANCE')
+        }
+      }
+    }
+
+    // Recomputa contagem após garantir a reserva mínima de INSTRUMENTAL_PERFORMANCE da banda
+    currentBroll = countBroll()
+    let remaining = Math.max(0, targets.plannedBrollScenes - currentBroll)
+
+    // Tier 1: intro/outro ou trechos instrumentais elegíveis NÃO protegidos para a banda
+    const tier1 = segments.filter(
+      (s) =>
+        eligibleForBroll(s) &&
+        (!s.hasLyrics || s.isIntroOrOutro) &&
+        !protectedBandIndices.has(s.segmentIndex),
+    )
     // Tier 2: trechos cantados curtos (<= maxVeoDur) espaçados uniformemente como contraplanos poéticos (áudio master intacto)
-    const tier2 = segments.filter((s) => eligibleForBroll(s) && s.hasLyrics && !s.isIntroOrOutro)
-    // Tier 3 (somente se ainda faltar em 100% B-roll ou restrição de duração): qualquer restante
+    const tier2 = segments.filter(
+      (s) => eligibleForBroll(s) && s.hasLyrics && !s.isIntroOrOutro && !protectedBandIndices.has(s.segmentIndex),
+    )
+    // Tier 2.5 (somente se faltar vaga em percentuais extremos como 90% B-roll): libera instrumentais protegidos acima de 1 cena mínima
+    const tier2FallbackBand =
+      targets.plannedComfyScenes > 0
+        ? segments
+            .filter((s) => protectedBandIndices.has(s.segmentIndex) && eligibleForBroll(s))
+            .slice(1)
+        : []
+    // Tier 3 (somente em 100% B-roll): qualquer restante
     const tier3 =
       targets.requestedComfyPercent === 0
         ? segments.filter((s) => categories.get(s.segmentIndex) !== 'NARRATIVE_BROLL')
         : []
 
-    let remaining = need
-    for (const pool of [tier1, tier2, tier3]) {
+    for (const pool of [tier1, tier2, tier2FallbackBand, tier3]) {
       if (remaining <= 0) break
       const unused = pool.filter((s) => categories.get(s.segmentIndex) !== 'NARRATIVE_BROLL')
       const chosen = pickEvenlySpaced(unused, remaining)
@@ -300,6 +344,28 @@ export function reconcileSceneCategoriesToDistribution(input: {
       extraNotes.push(
         `Restrição musical (artista solo sem banda cadastrada): ${toConvert} trecho(s) puramente instrumental(is) permaneceram em B-roll — o Atlas nunca força canto em trechos instrumentais.`,
       )
+    }
+  }
+
+  // Passo 3: garantia inegociável de presença da banda — quando o artista tem banda cadastrada e há cenas
+  // ComfyUI planejadas, nunca zerar INSTRUMENTAL_PERFORMANCE (mesmo em faixas com letra alinhada contínua).
+  if (input.hasBandMembers && targets.plannedComfyScenes >= 4) {
+    let curInstr = 0
+    for (const cat of categories.values()) {
+      if (cat === 'INSTRUMENTAL_PERFORMANCE') curInstr += 1
+    }
+    if (curInstr === 0) {
+      const nonEdgeComfy = segments.filter(
+        (s) => !s.isIntroOrOutro && categories.get(s.segmentIndex) === 'VOCAL_PERFORMANCE',
+      )
+      const fallbackComfy =
+        nonEdgeComfy.length > 0
+          ? nonEdgeComfy
+          : segments.filter((s) => categories.get(s.segmentIndex) === 'VOCAL_PERFORMANCE')
+      const promoteCount = Math.max(1, Math.min(3, Math.round(targets.plannedComfyScenes * 0.15)))
+      for (const seg of pickEvenlySpaced(fallbackComfy, promoteCount)) {
+        categories.set(seg.segmentIndex, 'INSTRUMENTAL_PERFORMANCE')
+      }
     }
   }
 
