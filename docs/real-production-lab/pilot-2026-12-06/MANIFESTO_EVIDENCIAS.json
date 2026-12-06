@@ -1,9 +1,9 @@
 {
-  "schemaVersion": "1.2",
+  "schemaVersion": "1.3",
   "pilotId": "pilot-2026-12-06",
   "stage": "P01",
   "stageStatus": "aguardando_criacao_ui_e_revisao",
-  "generatedAt": "2026-12-06T19:55:08.465Z",
+  "generatedAt": "2026-12-06T21:28:09.715Z",
   "repository": {
     "path": "D:/Projetos/AtlasStudio-dev",
     "branch": "codex/desenvolvimento-local",
@@ -17,7 +17,9 @@
     "preservedPreExistingModifiedFiles": [
       "src/main/services/aiStudio/ComfyLipsyncExecutionService.ts",
       "src/main/services/aiStudio/runpodIntelligentGpuSelection.test.ts"
-    ]
+    ],
+    "p01AutoStartPreserveCommit": "a386efb",
+    "p01FinalPrepCodeCommit": "3b54f20"
   },
   "betaReferencePreserved": {
     "path": "D:/Projetos/AtlasStudio-wt-unified",
@@ -94,8 +96,8 @@
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/01_ESTADO_ATUAL.md",
-      "bytes": 5956,
-      "sha256": "abbb2415fefbc64d14529ec05acb47ea154ed7f753c694174f42bf522d7ea141"
+      "bytes": 7095,
+      "sha256": "9fb8fca8ecc96ec1ea6ae19d0e5c8eae6bc633cde2a72c1ea5434b7408768e3c"
     },
     {
       "scope": "repo",
@@ -112,8 +114,8 @@
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/04_DECISOES.md",
-      "bytes": 8570,
-      "sha256": "ccc1ba3668f27ece86971c72ba8e8d7452932c342eab644cb9e680ea74c8d2cf"
+      "bytes": 9972,
+      "sha256": "fa2ec34d240e71f79a03185d95235f341363b3aebbb1ac268404242bd98915a8"
     },
     {
       "scope": "repo",
@@ -124,8 +126,8 @@
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/06_AUTORIZACOES.md",
-      "bytes": 4593,
-      "sha256": "e417ba4775cd696d36ea24d934a3d0cb9decbf381c9e54df726d0d4f359e56ff"
+      "bytes": 5346,
+      "sha256": "1bac6fab6158bf06281947eb7e90d0db5bbc01e0de7408d63ce4ee568d369a8b"
     },
     {
       "scope": "repo",
@@ -136,20 +138,20 @@
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/etapas/P01.md",
-      "bytes": 28974,
-      "sha256": "f2cba6192ce698f5c51f0474e929a26e1d0d6c60b4bb9fa8714615fc70d5c4c7"
+      "bytes": 36487,
+      "sha256": "e7d52099f1f8b26517d67d1ff4df457f2fb9383cdcb4032fc0063eaa80b601e6"
     },
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/HANDOFF.md",
-      "bytes": 5819,
-      "sha256": "add857d8ec94ddd5019db468c59c1425781e0af8c91c3447c936845c6b5d349c"
+      "bytes": 6453,
+      "sha256": "7eb43ec8f9b8007d85a38131a315a986cd3eadb9068fc3e85278149b1ece6f55"
     },
     {
       "scope": "repo",
       "relativePath": "ATLAS-STATUS.md",
-      "bytes": 305160,
-      "sha256": "2dd96547c4fdcc915f86fad2c12508ae4f3d2be84d753d0cd166a5e437bbf6fa"
+      "bytes": 306119,
+      "sha256": "24f49554fed70b1eb386a8d26bee822213f4935d0969326df396d491dd96682d"
     },
     {
       "scope": "repo",
@@ -178,8 +180,8 @@
     {
       "scope": "repo",
       "relativePath": "src/main/services/aiStudio/p01ProductionDirectorAndCuts.test.ts",
-      "bytes": 33988,
-      "sha256": "c08b44fe13d3b71b873a997267d7dc0cbbdea4b6baec621203a359e35b3457b7"
+      "bytes": 35150,
+      "sha256": "4f78e65c63d35cd37c0c74c6ba5d85843201a24bd29880facafb56f9cc09669f"
     },
     {
       "scope": "repo",
@@ -286,6 +288,42 @@
       "relativePath": "launch-atlas-dev-pilot.ps1",
       "bytes": 1603,
       "sha256": "233abdc8f489c99405bd68652c262bcf8a5496e5f83330b7e6b6e8554a50cf14"
+    },
+    {
+      "scope": "pilot_external_evidence",
+      "relativePath": "evidence/p01-daniel-artist-import.json",
+      "bytes": 23401,
+      "sha256": "17bd72e87f25373655f8203474965d1a82a850ef875eb1af53ed401a7a189dab"
+    },
+    {
+      "scope": "pilot_external_evidence",
+      "relativePath": "evidence/p01-dev-pilot-electron-real.png",
+      "bytes": 68893,
+      "sha256": "df03ad9bdb834045989dbd894328fa52ef6ec89f899a7171989ad98007743f28"
     }
-  ]
+  ],
+  "p01ArtistImport": {
+    "artistStageName": "Daniel de Jesus",
+    "channelId": "5d8d4dd0-5fa1-40d0-88cf-d2cf2820082d",
+    "artistProfileId": "8fd7ab67-5fd7-4684-8d86-1c353de5f3cc",
+    "ownerUserId": "a82f8076-8f2d-47a8-b36e-edf8425d2372",
+    "formationType": "band",
+    "bandMembersCount": 5,
+    "copiedMediaCount": 27,
+    "allMediaSha256MatchedAndDecodable": true,
+    "zeroBetaPathsRemaining": true,
+    "betaSourceDbSha256Unchanged": "0b49773cb28dc32b7856e150a2855a666cfdc2deffcd292d5ad83f492104a6b1",
+    "readyForPaidGeneration": true,
+    "missingMandatoryCount": 0,
+    "targetRunsProjectsJobsPodsCount": 0,
+    "sqliteIntegrityCheck": "ok",
+    "sqliteForeignKeyViolations": 0
+  },
+  "p01EnvironmentIdentification": {
+    "badgeLabel": "ATLAS STUDIO — DEV | PILOTO",
+    "windowTitleProtectedAgainstPageTitleOverwrite": true,
+    "hiddenInPackagedProductionAndNormalBeta": true,
+    "electronLiveScreenshotVerified": "p01-dev-pilot-electron-real.png",
+    "topBarAndModalWebPreviewNote": "Auxiliary headless web-preview capture hung and was terminated cleanly; TopBar and Nova Producao modal badge visible directly in the running isolated Atlas Dev window after login."
+  }
 }
