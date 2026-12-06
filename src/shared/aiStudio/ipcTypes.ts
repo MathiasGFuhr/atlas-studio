@@ -32,6 +32,16 @@ import type { ArtistIdentityReadinessReport } from './artistIdentityContinuity'
 import type { LtxVersionCatalogEntry } from './ltxVersionCatalog'
 import type { OperationalDiagnosticRecord } from './operationalDiagnostics'
 export type {
+  AiStudioBrollResolutionStrategy,
+  AiStudioDirectorProvider,
+  AiStudioDirectorStageId,
+  AiStudioLipsyncCutDurationConfig,
+  AiStudioLipsyncCutDurationMode,
+  AiStudioPrimaryDirectorConfig,
+  AiStudioProviderLiveSummary,
+  AiStudioStageDirectorOverride,
+} from './productionDirectorConfig'
+export type {
   OperationalDiagnosticRecord,
   OperationalOccurrenceStatus,
 } from './operationalDiagnostics'
@@ -1188,6 +1198,8 @@ export interface AiStudioIpcProvidersHealth {
     available: boolean
     note: string
   }
+  /** Diagnóstico consolidado de todas as IAs diretoras suportadas (Claude, Codex, Antigravity). */
+  aiDirectors?: import('./productionDirectorConfig').AiStudioProviderLiveSummary[]
 }
 
 export interface AiStudioProductionCostEstimate {

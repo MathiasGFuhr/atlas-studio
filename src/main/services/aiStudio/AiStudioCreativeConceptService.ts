@@ -17,6 +17,11 @@ import type {
   ResearchReferenceRecord,
 } from '../../../shared/aiStudio/types'
 import { AntigravityService } from '../antigravity/AntigravityService'
+import { resolveEffectiveStageDirector } from '../../../shared/aiStudio/productionDirectorConfig'
+import {
+  AiStudioStructuredAiRouter,
+  type AiStudioStructuredStepRunner,
+} from './AiStudioStructuredAiRouter'
 import {
   AiTurnPausedError,
   isAiTurnPausedError,
@@ -395,28 +400,20 @@ interface RawConceptItem {
 
 /**
  * Orquestra os agentes especialistas de Pesquisa Audiovisual (`research`) e
- * Direção Criativa (`creative_direction`) via Antigravity CLI (`agy`) local,
- * sem consumir créditos de Google Flow, Veo 3 ou RunPod.
+ * Direção Criativa (`creative_direction`) usando a IA selecionada para a produção
+ * (`claude`, `codex` ou `antigravity`), sem consumir créditos de Google Flow, Veo 3 ou RunPod.
  */
 export class AiStudioCreativeConceptService implements CreativeConceptGenerator {
-  private readonly agy: AntigravityService
+  private readonly agy: AntigravityService | null
+  private readonly aiRouter: AiStudioStructuredStepRunner
 
-  constructor(agy?: AntigravityService) {
-    this.agy = agy ?? new AntigravityService()
-  }
-
-  private async ensureAntigravityReady(): Promise<void> {
-    const status = await this.agy.initialize()
-    if (!status.runtimePath) {
-      throw new Error(
-        'Antigravity CLI (`agy`) não encontrado para executar os agentes criativos. Vincule o executável em Configurações.',
-      )
-    }
-    if (!status.authenticated || !status.connected) {
-      throw new Error(
-        'Antigravity não está autenticado para executar os agentes criativos. Abra Configurações e conecte sua conta Google no Antigravity.',
-      )
-    }
+  constructor(agy?: AntigravityService, aiRouter?: AiStudioStructuredStepRunner | null) {
+    this.agy = agy ?? null
+    this.aiRouter =
+      aiRouter ??
+      new AiStudioStructuredAiRouter({
+        antigravityService: this.agy ?? new AntigravityService(),
+      })
   }
 
   async generateResearchAndThreeConcepts(
@@ -426,7 +423,7 @@ export class AiStudioCreativeConceptService implements CreativeConceptGenerator 
     if (ctx.signal?.aborted) {
       throw new AiTurnPausedError()
     }
-    await this.ensureAntigravityReady()
+    const stageDirector = resolveEffectiveStageDirector(ctx.run.productionConfig, 'creative_direction')
     if (ctx.signal?.aborted) {
       throw new AiTurnPausedError()
     }
@@ -552,14 +549,17 @@ export class AiStudioCreativeConceptService implements CreativeConceptGenerator 
         'Retorne EXCLUSIVAMENTE JSON válido no schema solicitado.',
       ].join('\n')
 
-      const rawResearch = await this.agy.runAiStudioStructuredStep({
+      const rawResearchOutcome = await this.aiRouter.runStructuredStep({
+        provider: stageDirector.provider,
+        stageId: 'creative_direction',
+        model: stageDirector.model,
+        effort: stageDirector.effort ?? 'medium',
         schemaFile: 'ai-studio-research-sources-schema.json',
         schema: RESEARCH_SOURCES_JSON_SCHEMA,
         prompt: clampText(researchPrompt, 15_500),
         invalidMessage: 'O agente de pesquisa não retornou fontes válidas em JSON estruturado.',
         timeoutMs: 210_000,
         printTimeout: '3m',
-        effort: 'medium',
         requestKey: `creative_research:${ctx.run.id}`,
         signal: ctx.signal,
         trackLiveness: true,
@@ -576,6 +576,7 @@ export class AiStudioCreativeConceptService implements CreativeConceptGenerator 
           return { valid: true }
         },
       })
+      const rawResearch = rawResearchOutcome.data
 
       if (ctx.signal?.aborted) {
         throw new AiTurnPausedError()
@@ -693,23 +694,28 @@ export class AiStudioCreativeConceptService implements CreativeConceptGenerator 
       return checked.items
     }
 
-    let rawConceptsObj = await this.agy.runAiStudioStructuredStep({
-      schemaFile: 'ai-studio-three-concepts-schema.json',
-      schema: THREE_CONCEPTS_JSON_SCHEMA,
-      prompt: clampText(buildConceptsPrompt(), 16_500),
-      invalidMessage: 'O agente de direção criativa não retornou os 3 conceitos em JSON estruturado.',
-      timeoutMs: 260_000,
-      printTimeout: '4m',
-      effort: 'medium',
-      requestKey: `creative_concepts:${ctx.run.id}`,
-      signal: ctx.signal,
-      trackLiveness: true,
-      onStatus: (ev) => forwardAiStatus('generating_concepts', ev),
-      validateResult: (raw) => {
-        const checked = validateRawConceptsComplete(raw)
-        return checked.valid ? { valid: true } : { valid: false, reason: checked.reason, recoverable: true }
-      },
-    })
+    let rawConceptsObj = (
+      await this.aiRouter.runStructuredStep({
+        provider: stageDirector.provider,
+        stageId: 'creative_direction',
+        model: stageDirector.model,
+        effort: stageDirector.effort ?? 'medium',
+        schemaFile: 'ai-studio-three-concepts-schema.json',
+        schema: THREE_CONCEPTS_JSON_SCHEMA,
+        prompt: clampText(buildConceptsPrompt(), 16_500),
+        invalidMessage: 'O agente de direção criativa não retornou os 3 conceitos em JSON estruturado.',
+        timeoutMs: 260_000,
+        printTimeout: '4m',
+        requestKey: `creative_concepts:${ctx.run.id}`,
+        signal: ctx.signal,
+        trackLiveness: true,
+        onStatus: (ev) => forwardAiStatus('generating_concepts', ev),
+        validateResult: (raw) => {
+          const checked = validateRawConceptsComplete(raw)
+          return checked.valid ? { valid: true } : { valid: false, reason: checked.reason, recoverable: true }
+        },
+      })
+    ).data
     if (ctx.signal?.aborted) {
       throw new AiTurnPausedError()
     }
@@ -768,25 +774,30 @@ export class AiStudioCreativeConceptService implements CreativeConceptGenerator 
     if (hardCollisions.length > 0 && !ctx.signal?.aborted) {
       const repairNotes = hardCollisions.slice(0, 8).join('\n- ')
       try {
-        rawConceptsObj = await this.agy.runAiStudioStructuredStep({
-          schemaFile: 'ai-studio-three-concepts-schema.json',
-          schema: THREE_CONCEPTS_JSON_SCHEMA,
-          prompt: clampText(buildConceptsPrompt(`Substitua integralmente os elementos com colisão:\n- ${repairNotes}`), 16_500),
-          invalidMessage: 'Falha ao refinar conceitos após auditoria de originalidade.',
-          timeoutMs: 240_000,
-          printTimeout: '4m',
-          effort: 'medium',
-          requestKey: `creative_concepts_repair:${ctx.run.id}`,
-          signal: ctx.signal,
-          trackLiveness: true,
-          maxResumeAttempts: 1,
-          maxFreshRetries: 0,
-          onStatus: (ev) => forwardAiStatus('auditing_originality', ev),
-          validateResult: (raw) => {
-            const checked = validateRawConceptsComplete(raw)
-            return checked.valid ? { valid: true } : { valid: false, reason: checked.reason, recoverable: true }
-          },
-        })
+        rawConceptsObj = (
+          await this.aiRouter.runStructuredStep({
+            provider: stageDirector.provider,
+            stageId: 'creative_direction',
+            model: stageDirector.model,
+            effort: stageDirector.effort ?? 'medium',
+            schemaFile: 'ai-studio-three-concepts-schema.json',
+            schema: THREE_CONCEPTS_JSON_SCHEMA,
+            prompt: clampText(buildConceptsPrompt(`Substitua integralmente os elementos com colisão:\n- ${repairNotes}`), 16_500),
+            invalidMessage: 'Falha ao refinar conceitos após auditoria de originalidade.',
+            timeoutMs: 240_000,
+            printTimeout: '4m',
+            requestKey: `creative_concepts_repair:${ctx.run.id}`,
+            signal: ctx.signal,
+            trackLiveness: true,
+            maxResumeAttempts: 1,
+            maxFreshRetries: 0,
+            onStatus: (ev) => forwardAiStatus('auditing_originality', ev),
+            validateResult: (raw) => {
+              const checked = validateRawConceptsComplete(raw)
+              return checked.valid ? { valid: true } : { valid: false, reason: checked.reason, recoverable: true }
+            },
+          })
+        ).data
         candidateItems = parseThreeConcepts(rawConceptsObj)
         auditResults = evaluateCandidates(candidateItems)
       } catch (err) {

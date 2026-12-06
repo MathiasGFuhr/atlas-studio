@@ -26,6 +26,11 @@ import type {
   VisualBibleDocument,
 } from '../../../shared/aiStudio/types'
 import { AntigravityService } from '../antigravity/AntigravityService'
+import { resolveEffectiveStageDirector } from '../../../shared/aiStudio/productionDirectorConfig'
+import {
+  AiStudioStructuredAiRouter,
+  type AiStudioStructuredStepRunner,
+} from './AiStudioStructuredAiRouter'
 import {
   PERMANENT_ARTIST_IDENTITY_CONTINUITY_DIRECTIVE,
   PERMANENT_INSTRUMENTAL_LTX25_DIRECTIVE,
@@ -368,34 +373,26 @@ interface ParsedArtDirectionBible {
 /**
  * Orquestra automaticamente os especialistas de Direção de Arte, Cenografia, Figurinos,
  * Microfone/Acessórios, Direção de Fotografia, Continuidade Visual e Engenharia de Prompts
- * via Antigravity CLI (`agy`) local — sem créditos Google Flow / Veo 3 / RunPod.
+ * usando a IA selecionada para a produção (`claude`, `codex` ou `antigravity`) — sem créditos Google Flow / Veo 3 / RunPod.
  */
 export class AiStudioArtDirectionService implements ArtDirectionGenerator {
-  private readonly agy: AntigravityService
+  private readonly agy: AntigravityService | null
+  private readonly aiRouter: AiStudioStructuredStepRunner
 
-  constructor(agy?: AntigravityService) {
-    this.agy = agy ?? new AntigravityService()
-  }
-
-  private async ensureAntigravityReady(): Promise<void> {
-    const status = await this.agy.initialize()
-    if (!status.runtimePath) {
-      throw new Error(
-        'Antigravity CLI (`agy`) não encontrado para executar a Direção de Arte automática. Vincule o executável em Configurações.',
-      )
-    }
-    if (!status.authenticated || !status.connected) {
-      throw new Error(
-        'Antigravity não está autenticado para executar a Direção de Arte. Conecte sua conta Google em Configurações.',
-      )
-    }
+  constructor(agy?: AntigravityService, aiRouter?: AiStudioStructuredStepRunner | null) {
+    this.agy = agy ?? null
+    this.aiRouter =
+      aiRouter ??
+      new AiStudioStructuredAiRouter({
+        antigravityService: this.agy ?? new AntigravityService(),
+      })
   }
 
   async generateVisualBibleAndDependencyGraph(
     ctx: ArtDirectionContext,
     executor: AtlasToolsExecutor,
   ): Promise<ArtDirectionResult> {
-    await this.ensureAntigravityReady()
+    const stageDirector = resolveEffectiveStageDirector(ctx.run.productionConfig, 'visual_bible')
 
     const authContext = { authenticatedUserId: ctx.ownerUserId, authVerified: true }
     const singerAssetPath = resolveOfficialSingerAssetPath(ctx.artistProfile)
@@ -468,15 +465,19 @@ export class AiStudioArtDirectionService implements ArtDirectionGenerator {
     ].join('\n')
 
     const bibleStartedAt = Date.now()
-    const rawBible = await this.agy.runAiStudioStructuredStep({
+    const rawBibleOutcome = await this.aiRouter.runStructuredStep({
+      provider: stageDirector.provider,
+      stageId: 'visual_bible',
+      model: stageDirector.model,
+      effort: stageDirector.effort ?? 'low',
       schemaFile: 'ai-studio-art-direction-bible-schema.json',
       schema: ART_DIRECTION_BIBLE_JSON_SCHEMA,
       prompt: clampText(biblePrompt, 16_000),
       invalidMessage: 'Os especialistas de Direção de Arte não retornaram uma Bíblia Visual válida em JSON.',
       timeoutMs: 210_000,
       printTimeout: '3m',
-      effort: 'low',
     })
+    const rawBible = rawBibleOutcome.data
     logger.info('ai_studio.art_direction.bible_done', {
       runId: ctx.run.id,
       durationMs: Date.now() - bibleStartedAt,
@@ -990,15 +991,19 @@ export class AiStudioArtDirectionService implements ArtDirectionGenerator {
       ].join('\n')
 
       const batchStartedAt = Date.now()
-      const rawPromptsObj = await this.agy.runAiStudioStructuredStep({
+      const rawPromptsOutcome = await this.aiRouter.runStructuredStep({
+        provider: stageDirector.provider,
+        stageId: 'visual_bible',
+        model: stageDirector.model,
+        effort: stageDirector.effort ?? 'low',
         schemaFile: `ai-studio-reference-prompts-${schemaSuffix}-schema.json`,
         schema: REFERENCE_PROMPTS_JSON_SCHEMA,
         prompt: clampText(promptsEngineeringPrompt, 15_500),
         invalidMessage: `O especialista de Engenharia de Prompts não retornou os prompts (${batchLabel}) em JSON estruturado.`,
         timeoutMs: 195_000,
         printTimeout: '3m',
-        effort: 'low',
       })
+      const rawPromptsObj = rawPromptsOutcome.data
       logger.info('ai_studio.art_direction.prompts_batch_done', {
         runId: ctx.run.id,
         batchLabel,

@@ -21,6 +21,15 @@ import type { LtxSupportedVersion } from './ltxPerformancePromptEngine'
 
 export type LtxOperationalPresetId = LtxSupportedVersion
 
+export interface LtxCutDurationBounds {
+  minSec: number
+  recommendedMinSec: number
+  recommendedMaxSec: number
+  defaultTargetSec: number
+  maxValidatedSec: number
+  note: string
+}
+
 export interface LtxVersionCatalogEntry {
   preset: LtxSupportedVersion
   label: string
@@ -43,6 +52,7 @@ export interface LtxVersionCatalogEntry {
   compatibleGpus: readonly string[]
   defaultFps: number
   durationRuleLabel: string
+  cutDurationBounds: LtxCutDurationBounds
   audioConfigSummary: string
   promptEngineeringProfile: string
   estimatedProvisioningMinutes: number
@@ -93,6 +103,14 @@ export function getLtxVersionSpec(preset: LtxSupportedVersion): LtxVersionCatalo
       compatibleGpus: LTX_2_3_DEFAULT_TEMP_GPU_PRIORITY,
       defaultFps: 24,
       durationRuleLabel: 'floor(áudio) + 1 s (corte exato no áudio + syncOffsetSec)',
+      cutDurationBounds: {
+        minSec: 4,
+        recommendedMinSec: 6,
+        recommendedMaxSec: 20,
+        defaultTargetSec: 14,
+        maxValidatedSec: 30,
+        note: 'LTX-2.3 Original (1280×704): cortes editoriais validados entre 4 s e 30 s.',
+      },
       audioConfigSummary: 'WAV 44.1/48 kHz recortado com margem acústica + alinhamento por syncOffsetSec',
       promptEngineeringProfile: 'Performance vocal/instrumental LTX-2.3 v2 (articulação labial fiel sem cortes bruscos)',
       estimatedProvisioningMinutes: 6,
@@ -126,6 +144,14 @@ export function getLtxVersionSpec(preset: LtxSupportedVersion): LtxVersionCatalo
     compatibleGpus: LTX_2_3_DEFAULT_TEMP_GPU_PRIORITY,
     defaultFps: 24,
     durationRuleLabel: 'floor(áudio) + 1 s (corte exato no áudio + syncOffsetSec)',
+    cutDurationBounds: {
+      minSec: 4,
+      recommendedMinSec: 6,
+      recommendedMaxSec: 18,
+      defaultTargetSec: 12,
+      maxValidatedSec: 24,
+      note: 'LTX-2.3 HQ-A (1600×896): cortes editoriais validados entre 4 s e 24 s.',
+    },
     audioConfigSummary: 'WAV 44.1/48 kHz recortado com margem acústica + alinhamento por syncOffsetSec',
     promptEngineeringProfile: 'Performance vocal/instrumental LTX-2.3 HQ-A v2 (articulação labial fiel + alta definição facial)',
     estimatedProvisioningMinutes: 6,

@@ -87,6 +87,8 @@ export class CodexService implements ICodexService {
       effort?: string | null
       cwd?: string | null
       sandboxMode?: 'read-only' | 'workspace-write'
+      imagePaths?: string[]
+      outputSchema?: object | null
       mcpServers?: Record<string, { command: string; args?: string[]; env?: Record<string, string> }>
     },
   ): Promise<string> {
@@ -107,6 +109,8 @@ export class CodexService implements ICodexService {
       model: run.model || undefined,
       reasoningEffort: run.effort || undefined,
       extraReadableDirs,
+      imagePaths: override?.imagePaths,
+      outputSchema: override?.outputSchema,
       mcpServers: override?.mcpServers,
       sandboxMode: override?.sandboxMode ?? 'read-only',
       signal,

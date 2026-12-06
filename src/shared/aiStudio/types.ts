@@ -618,7 +618,13 @@ export interface AiStudioProductionConfig {
   destinationFolderSource?: AiStudioDestinationFolderSource
   /** Define se o videoclipe é exportado automaticamente ou disponibilizado para revisão no Editor. */
   finalizationMode?: AiStudioFinalizationMode
-  /** Diretor de edição/pós-produção escolhido para esta produção (independente do motor de planejamento). */
+  /** IA principal responsável pela direção criativa, planejamento e interpretação desta produção. */
+  primaryAiDirector?: import('./productionDirectorConfig').AiStudioPrimaryDirectorConfig | null
+  /** Preferência de duração dos cortes LipSync (Inteligente — IA decide vs Personalizada validada contra LTX). */
+  lipsyncCutDuration?: import('./productionDirectorConfig').AiStudioLipsyncCutDurationConfig | null
+  /** Estratégia de criação/seleção dos B-rolls cinematográficos nesta produção. */
+  brollResolutionStrategy?: import('./productionDirectorConfig').AiStudioBrollResolutionStrategy
+  /** Diretor de edição/pós-produção escolhido para esta produção (herda da IA principal salvo override explícito ou modo manual). */
   editingDirectorProvider?: import('../agents/claude').EditingDirectorProvider
   /** Nível de autonomia criativa do diretor de edição (Manual, Assistido, Direção Autônoma, Diretor Criativo Completo). */
   editingDirectorAutonomyMode?: import('../agents/claude').EditingDirectorAutonomyMode

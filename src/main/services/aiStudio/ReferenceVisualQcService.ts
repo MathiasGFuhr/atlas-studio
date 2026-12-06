@@ -36,6 +36,15 @@ import { isLiveShowConcertContext } from '../../../shared/aiStudio/storyboardEng
 import { sharedFlowStageTimings } from '../flow/flowStageTimings'
 import { defaultSingerIdentityTraitsService, type SingerIdentityTraitsService } from './singerIdentityTraits'
 import { AntigravityService } from '../antigravity/AntigravityService'
+import { aiStudioRepository } from '../../repositories/aiStudioRepository'
+import {
+  formatAiStudioDirectorProviderLabel,
+  resolveEffectiveStageDirector,
+} from '../../../shared/aiStudio/productionDirectorConfig'
+import {
+  AiStudioStructuredAiRouter,
+  type AiStudioStructuredStepRunner,
+} from './AiStudioStructuredAiRouter'
 import { logger } from '../logging/logger'
 import { ensureAiStudioProjectLayout, resolveSafeProjectPath } from './projectWorkspaceLayout'
 
@@ -402,11 +411,26 @@ export class AntigravityReferenceVisualQcService
 {
   private readonly agy: AntigravityService
   private readonly identityTraits: Pick<SingerIdentityTraitsService, 'getTraits'> | null
+  private readonly aiRouter: AiStudioStructuredStepRunner
 
-  constructor(agy?: AntigravityService, identityTraits?: Pick<SingerIdentityTraitsService, 'getTraits'> | null) {
+  constructor(
+    agy?: AntigravityService,
+    identityTraits?: Pick<SingerIdentityTraitsService, 'getTraits'> | null,
+    aiRouter?: AiStudioStructuredStepRunner | null,
+  ) {
     this.agy = agy ?? new AntigravityService()
     this.identityTraits =
       identityTraits !== undefined ? identityTraits : process.env.VITEST ? null : defaultSingerIdentityTraitsService
+    this.aiRouter = aiRouter ?? new AiStudioStructuredAiRouter({ antigravityService: this.agy })
+  }
+
+  private resolveQcDirector(runId: string) {
+    try {
+      const run = aiStudioRepository.getRun(runId)
+      return resolveEffectiveStageDirector(run?.productionConfig, 'visual_qc')
+    } catch {
+      return resolveEffectiveStageDirector(null, 'visual_qc')
+    }
   }
 
   /**
@@ -414,19 +438,42 @@ export class AntigravityReferenceVisualQcService
    * uma vez, com mais tempo, antes de cair no fail-closed (que consumiria uma tentativa de geração).
    */
   private async runQcStepWithRetry(
-    opts: Parameters<AntigravityService['runAiStudioStructuredStep']>[0],
-  ): Promise<Record<string, unknown>> {
+    runId: string,
+    opts: Parameters<AntigravityService['runAiStudioStructuredStep']>[0] & { imagePaths?: string[] },
+  ): Promise<{ data: Record<string, unknown>; provider: string }> {
+    const director = this.resolveQcDirector(runId)
+    const runOnce = (timeoutMs: number, printTimeout: string) =>
+      this.aiRouter.runStructuredStep({
+        provider: director.provider,
+        stageId: 'visual_qc',
+        model: director.model,
+        effort: director.effort ?? opts.effort ?? 'low',
+        schemaFile: opts.schemaFile,
+        schema: opts.schema,
+        prompt: opts.prompt,
+        invalidMessage: opts.invalidMessage,
+        allowedProjectRoot: opts.allowedProjectRoot,
+        inspectSubdirs: opts.inspectSubdirs,
+        imagePaths: opts.imagePaths,
+        timeoutMs,
+        printTimeout,
+      })
+
     try {
-      return await this.agy.runAiStudioStructuredStep(opts)
+      const outcome = await runOnce(opts.timeoutMs ?? 120_000, opts.printTimeout ?? '2m')
+      return { data: outcome.data, provider: outcome.provenance.provider }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
-      if (/login|autentica|não encontrado/i.test(msg)) throw err
-      logger.warn('ai_studio.visual_qc.tool_retry', { schemaFile: opts.schemaFile, error: msg })
-      return this.agy.runAiStudioStructuredStep({
-        ...opts,
-        timeoutMs: Math.max(opts.timeoutMs ?? 120_000, 240_000),
-        printTimeout: '4m',
+      if (/login|autentica|não encontrado|AI_PROVIDER_UNAVAILABLE|AI_PROVIDER_CAPABILITY_UNSUPPORTED/i.test(msg)) {
+        throw err
+      }
+      logger.warn('ai_studio.visual_qc.tool_retry', {
+        provider: director.provider,
+        schemaFile: opts.schemaFile,
+        error: msg,
       })
+      const retryOutcome = await runOnce(Math.max(opts.timeoutMs ?? 120_000, 240_000), '4m')
+      return { data: retryOutcome.data, provider: retryOutcome.provenance.provider }
     }
   }
 
@@ -456,25 +503,28 @@ export class AntigravityReferenceVisualQcService
       }
     }
 
-    const status = await this.agy.initialize()
-    if (!status.authenticated || !status.connected) {
-      return {
-        report: {
-          inspectedAt,
-          inspectedVersion: input.node.currentVersion,
-          inspectedSha256: input.generatedSha256,
-          decision: 'rejected',
-          overallScore: 0,
-          summary: 'Antigravity CLI não autenticado para inspeção visual multimodal.',
-          rejectionReasons: [
-            'Não foi possível executar análise visual real porque o Antigravity não está conectado. Revise manualmente ou reconecte em Configurações.',
-          ],
-          checkedCriteria: [],
-          inspectedBy: 'antigravity_multimodal_qc',
-          attemptNumber: input.attemptNumber,
-          evaluatorFailure: true,
-        },
-        correctedPrompt: null,
+    const qcDirector = this.resolveQcDirector(input.runId)
+    if (qcDirector.provider === 'antigravity') {
+      const status = await this.agy.initialize()
+      if (!status.authenticated || !status.connected) {
+        return {
+          report: {
+            inspectedAt,
+            inspectedVersion: input.node.currentVersion,
+            inspectedSha256: input.generatedSha256,
+            decision: 'rejected',
+            overallScore: 0,
+            summary: `${formatAiStudioDirectorProviderLabel(qcDirector.provider)} não autenticado para inspeção visual multimodal.`,
+            rejectionReasons: [
+              `Não foi possível executar análise visual real porque ${formatAiStudioDirectorProviderLabel(qcDirector.provider)} não está conectado. Revise manualmente ou reconecte em Configurações.`,
+            ],
+            checkedCriteria: [],
+            inspectedBy: 'antigravity_multimodal_qc',
+            attemptNumber: input.attemptNumber,
+            evaluatorFailure: true,
+          },
+          correctedPrompt: null,
+        }
       }
     }
 
@@ -648,7 +698,10 @@ export class AntigravityReferenceVisualQcService
       const startedMs = Date.now()
       let qcSchema = involvesSinger ? withSingerIdentitySchema(VISUAL_QC_JSON_SCHEMA) : VISUAL_QC_JSON_SCHEMA
       if (involvesMusician) qcSchema = withMusicianIdentitySchema(qcSchema)
-      const raw = await this.runQcStepWithRetry({
+      const stagedImages = fs
+        .readdirSync(stagingDir)
+        .map((name) => path.join(stagingDir, name))
+      const qcRunResult = await this.runQcStepWithRetry(input.runId, {
         schemaFile: involvesSinger
           ? involvesMusician
             ? 'ai-studio-reference-visual-qc-singer-band-schema.json'
@@ -661,10 +714,12 @@ export class AntigravityReferenceVisualQcService
         invalidMessage: 'Agente de QC Visual não retornou veredito JSON válido.',
         allowedProjectRoot: layout.rootDir,
         inspectSubdirs: [stagingDir],
+        imagePaths: stagedImages,
         timeoutMs: involvesSinger ? 200_000 : 120_000,
         printTimeout: involvesSinger ? '3m' : '2m',
         effort: 'low',
       })
+      const raw = qcRunResult.data
       sharedFlowStageTimings.patchLatest(input.runId, 'reference', input.node.refId, {
         qcMs: Date.now() - startedMs,
       })
@@ -899,19 +954,22 @@ export class AntigravityReferenceVisualQcService
       )
     }
 
-    const status = await this.agy.initialize()
-    if (!status.authenticated || !status.connected) {
-      return makeRejected(
-        'Antigravity CLI não autenticado para inspeção visual multimodal do frame.',
-        [
-          'Não foi possível executar análise visual multimodal porque o Antigravity não está conectado. Frame preservado para reavaliação sem regenerar.',
-        ],
-        false,
-        [],
-        0,
-        null,
-        { evaluatorFailure: true, qcState: 'evaluator_technical_error' },
-      )
+    const sceneQcDirector = this.resolveQcDirector(input.runId)
+    if (sceneQcDirector.provider === 'antigravity') {
+      const status = await this.agy.initialize()
+      if (!status.authenticated || !status.connected) {
+        return makeRejected(
+          `${formatAiStudioDirectorProviderLabel(sceneQcDirector.provider)} não autenticado para inspeção visual multimodal do frame.`,
+          [
+            `Não foi possível executar análise visual multimodal porque ${formatAiStudioDirectorProviderLabel(sceneQcDirector.provider)} não está conectado. Frame preservado para reavaliação sem regenerar.`,
+          ],
+          false,
+          [],
+          0,
+          null,
+          { evaluatorFailure: true, qcState: 'evaluator_technical_error' },
+        )
+      }
     }
 
     const layout = ensureAiStudioProjectLayout(input.projectRootDir)
@@ -1079,7 +1137,10 @@ export class AntigravityReferenceVisualQcService
         : SCENE_FRAME_QC_JSON_SCHEMA
       if (sceneInvolvesMusician) sceneQcSchema = withMusicianIdentitySchema(sceneQcSchema)
       if (artistHasBand || isLiveShowScene) sceneQcSchema = withStageAndConcertIntegritySchema(sceneQcSchema)
-      const raw = await this.runQcStepWithRetry({
+      const stagedSceneImages = fs
+        .readdirSync(stagingDir)
+        .map((name) => path.join(stagingDir, name))
+      const sceneQcRunResult = await this.runQcStepWithRetry(input.runId, {
         schemaFile:
           sceneInvolvesSinger && sceneInvolvesMusician
             ? 'ai-studio-scene-frame-visual-qc-singer-band-schema.json'
@@ -1093,10 +1154,12 @@ export class AntigravityReferenceVisualQcService
         invalidMessage: 'Agente de QC Visual de Frame não retornou veredito JSON válido.',
         allowedProjectRoot: layout.rootDir,
         inspectSubdirs: [stagingDir],
+        imagePaths: stagedSceneImages,
         timeoutMs: sceneInvolvesSinger ? 200_000 : 120_000,
         printTimeout: sceneInvolvesSinger ? '3m' : '2m',
         effort: 'low',
       })
+      const raw = sceneQcRunResult.data
       sharedFlowStageTimings.patchLatest(input.runId, 'frame', input.sceneId, {
         qcMs: Date.now() - startedMs,
       })

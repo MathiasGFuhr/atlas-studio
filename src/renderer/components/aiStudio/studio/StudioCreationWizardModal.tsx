@@ -42,6 +42,18 @@ import {
   type EditingDirectorAutonomyMode,
   type EditingDirectorProvider,
 } from '@shared/agents/claude'
+import type { AgentModelsBundle } from '@shared/agents/types'
+import {
+  AI_STUDIO_PROVIDER_CAPABILITIES,
+  formatAiStudioDirectorProviderLabel,
+  formatBrollResolutionStrategyLabel,
+  formatLipsyncCutDurationSummary,
+  getLtxCutDurationBounds,
+  validateLipsyncCutDurationConfig,
+  type AiStudioBrollResolutionStrategy,
+  type AiStudioDirectorProvider,
+  type AiStudioLipsyncCutDurationConfig,
+} from '@shared/aiStudio/productionDirectorConfig'
 import {
   canonicalizeFlowModelName,
   matchFlowModelOption,
@@ -57,6 +69,7 @@ import {
   fileDirname,
   formatLtxPresetFullLabel,
   formatLtxPresetShortLabel,
+  isLiveShowPresentationPreset,
   loadCreationDefaults,
   resolveNewProductionDestinationState,
   saveCreationDefaults,
@@ -119,27 +132,42 @@ export function StudioCreationWizardModal({
     useState<AiStudioDestinationFolderValidation | null>(null)
   const [validatingFolder, setValidatingFolder] = useState<boolean>(false)
 
-  // Etapa B — Direção artística e distribuição de cenas
+  // Etapa B — Direção artística, cortes LipSync e B-rolls
   const [presentationStyle, setPresentationStyle] = useState<ArtisticDirectionPresetOption['id']>(
     savedDefaults.presentationStyle,
   )
   const [editorialFormat, setEditorialFormat] = useState<EditorialFormatChoice>(
     savedDefaults.editorialFormat,
   )
+  const [brollResolutionStrategy, setBrollResolutionStrategy] =
+    useState<AiStudioBrollResolutionStrategy>(savedDefaults.brollResolutionStrategy)
+  const [lipsyncCutDuration, setLipsyncCutDuration] = useState<AiStudioLipsyncCutDurationConfig>(
+    savedDefaults.lipsyncCutDuration,
+  )
   const [comfyScenePercent, setComfyScenePercent] = useState<number>(savedDefaults.comfyScenePercent)
   const [stageOptions, setStageOptions] = useState<StageDirectionOptions>(savedDefaults.stageOptions)
   const [aspectRatio, setAspectRatio] = useState<'16:9' | '9:16'>(savedDefaults.aspectRatio)
   const [customNotes, setCustomNotes] = useState('')
 
-  // Etapa C — IA e provedores (3 seletores independentes Google Flow: Referências, Cenas e B-roll)
-  const [aiOrchestrator, setAiOrchestrator] = useState<'antigravity' | 'codex'>(
-    savedDefaults.aiOrchestrator,
+  // Etapa C — IA principal da produção + Provedores independentes (Google Flow + ComfyUI LTX-2.3)
+  const [primaryAiProvider, setPrimaryAiProvider] = useState<AiStudioDirectorProvider>(
+    savedDefaults.primaryAiDirector.provider,
+  )
+  const [primaryAiModel, setPrimaryAiModel] = useState<string>(
+    savedDefaults.primaryAiDirector.model ?? '',
+  )
+  const [primaryAiEffort, setPrimaryAiEffort] = useState<string>(
+    savedDefaults.primaryAiDirector.effort ?? '',
+  )
+  const [editingDirectorCustomOverride, setEditingDirectorCustomOverride] = useState<boolean>(
+    savedDefaults.editingDirectorProvider !== savedDefaults.primaryAiDirector.provider,
   )
   const [editingDirectorProvider, setEditingDirectorProvider] = useState<EditingDirectorProvider>(
     savedDefaults.editingDirectorProvider,
   )
   const [editingDirectorAutonomyMode, setEditingDirectorAutonomyMode] =
     useState<EditingDirectorAutonomyMode>(savedDefaults.editingDirectorAutonomyMode)
+  const [agentModelsBundle, setAgentModelsBundle] = useState<AgentModelsBundle | null>(null)
   const [referenceImageModel, setReferenceImageModel] = useState<string>(
     savedDefaults.referenceImageModel || hub?.defaultImageModel || savedDefaults.imageModel,
   )
@@ -207,7 +235,7 @@ export function StudioCreationWizardModal({
       return {
         antigravityReady: ready,
         antigravityNote: ready
-          ? 'Conectado e operacional para análise, direção, QC visual e edição.'
+          ? 'Conectado para análise, direção e QC visual (MCP isolado indisponível).'
           : 'Conecte sua conta Google/Antigravity nas Configurações do Atlas.',
       }
     }
@@ -216,7 +244,7 @@ export function StudioCreationWizardModal({
       return {
         codexReady: ready,
         codexNote: ready
-          ? 'Conectado no Atlas e disponível para direção de edição.'
+          ? 'Conectado via Codex CLI para direção criativa, prompts e edição MCP.'
           : 'Não conectado nas Configurações do Atlas.',
       }
     }
@@ -233,7 +261,7 @@ export function StudioCreationWizardModal({
         claudeNote: ready
           ? cl?.activeModality === 'anthropic_api'
             ? 'Conectado via API oficial da Anthropic.'
-            : `Conectado via Claude Code CLI${cl?.cliVersion ? ` (${cl.cliVersion})` : ''}.`
+            : `Conectado via Claude Code CLI${cl?.cliVersion ? ` (${cl.cliVersion})` : ''} com suporte a MCP isolado.`
           : cl?.cliInstalled
             ? 'Claude Code CLI instalado, aguardando login ou API Key nas Configurações.'
             : 'Configure o Claude Code CLI ou sua Anthropic API Key nas Configurações.',
@@ -242,18 +270,15 @@ export function StudioCreationWizardModal({
 
     void (async () => {
       try {
-        const [ag, cx, cl, currentSettings] = await Promise.all([
+        const [ag, cx, cl, modelsBundle] = await Promise.all([
           api.antigravity.status().catch(() => null),
           api.codex.status().catch(() => null),
           api.claude?.status ? api.claude.status().catch(() => null) : Promise.resolve(null),
-          api.settings.get().catch(() => null),
+          api.agents?.getCapabilities ? api.agents.getCapabilities().catch(() => null) : Promise.resolve(null),
         ])
         if (cancelled) return
-        if (currentSettings?.defaultEditingDirectorProvider) {
-          setEditingDirectorProvider(currentSettings.defaultEditingDirectorProvider)
-        }
-        if (currentSettings?.defaultEditingDirectorAutonomyMode) {
-          setEditingDirectorAutonomyMode(currentSettings.defaultEditingDirectorAutonomyMode)
+        if (modelsBundle) {
+          setAgentModelsBundle(modelsBundle)
         }
         setAgentProviders({
           ...formatAgy(ag),
@@ -404,6 +429,64 @@ export function StudioCreationWizardModal({
   )
   const brollScenePercent = 100 - comfyScenePercent
 
+  const ltxCutBounds = useMemo(
+    () => getLtxCutDurationBounds(lipsyncWorkflowPreset),
+    [lipsyncWorkflowPreset],
+  )
+  const lipsyncCutValidation = useMemo(
+    () => validateLipsyncCutDurationConfig(lipsyncCutDuration, lipsyncWorkflowPreset),
+    [lipsyncCutDuration, lipsyncWorkflowPreset],
+  )
+
+  const selectedProviderModelSnapshot = useMemo(() => {
+    if (!agentModelsBundle) return null
+    if (primaryAiProvider === 'claude') return agentModelsBundle.claude ?? null
+    if (primaryAiProvider === 'codex') return agentModelsBundle.codex ?? null
+    return agentModelsBundle.antigravity ?? null
+  }, [agentModelsBundle, primaryAiProvider])
+
+  const selectedProviderModels = useMemo(
+    () => selectedProviderModelSnapshot?.models ?? [],
+    [selectedProviderModelSnapshot],
+  )
+
+  const selectedProviderEfforts = useMemo(() => {
+    const modelObj = selectedProviderModels.find((m) => m.id === primaryAiModel)
+    if (modelObj?.reasoningEfforts && modelObj.reasoningEfforts.length > 0) {
+      return modelObj.reasoningEfforts
+    }
+    if (selectedProviderModelSnapshot?.supportsReasoningEffort) {
+      return selectedProviderModelSnapshot.reasoningEfforts ?? []
+    }
+    return []
+  }, [selectedProviderModels, primaryAiModel, selectedProviderModelSnapshot])
+
+  const effectiveEditingDirectorProvider: EditingDirectorProvider = editingDirectorCustomOverride
+    ? editingDirectorProvider
+    : primaryAiProvider
+
+  const handleSelectPrimaryAiProvider = (nextProvider: AiStudioDirectorProvider) => {
+    setPrimaryAiProvider(nextProvider)
+    const snap =
+      nextProvider === 'claude'
+        ? agentModelsBundle?.claude
+        : nextProvider === 'codex'
+          ? agentModelsBundle?.codex
+          : agentModelsBundle?.antigravity
+    setPrimaryAiModel(snap?.currentModel || snap?.models[0]?.id || '')
+    setPrimaryAiEffort(snap?.currentReasoningEffort || '')
+    if (!editingDirectorCustomOverride) {
+      setEditingDirectorProvider(nextProvider)
+    }
+  }
+
+  const handleSelectPresentationStyle = (nextStyle: ArtisticDirectionPresetOption['id']) => {
+    setPresentationStyle(nextStyle)
+    if (isLiveShowPresentationPreset(nextStyle)) {
+      setStageOptions((prev) => ({ ...prev, audience: true }))
+    }
+  }
+
   const selectedMusicProject = useMemo(
     () => hub?.musicProjects.find((p) => p.id === projectId) ?? null,
     [hub?.musicProjects, projectId],
@@ -540,15 +623,30 @@ export function StudioCreationWizardModal({
       )
       return
     }
+    if (!lipsyncCutValidation.ok) {
+      setStep(1)
+      onNotify(lipsyncCutValidation.message, 'error')
+      return
+    }
     setSubmitting(true)
     try {
+      const normalizedPrimaryConfig = {
+        provider: primaryAiProvider,
+        model: primaryAiModel.trim() || null,
+        effort:
+          selectedProviderEfforts.length > 0 && primaryAiEffort.trim()
+            ? primaryAiEffort.trim()
+            : null,
+      }
       if (saveAsDefault) {
         saveCreationDefaults({
           presentationStyle,
           editorialFormat,
           stageOptions,
           aspectRatio,
-          aiOrchestrator,
+          primaryAiDirector: normalizedPrimaryConfig,
+          lipsyncCutDuration: lipsyncCutValidation.normalized,
+          brollResolutionStrategy,
           imageModel: referenceImageModel,
           referenceImageModel,
           sceneImageModel,
@@ -562,7 +660,7 @@ export function StudioCreationWizardModal({
           preferredGpuId,
           autonomyLevel,
           finalizationMode,
-          editingDirectorProvider,
+          editingDirectorProvider: effectiveEditingDirectorProvider,
           editingDirectorAutonomyMode,
           creativeFreedom,
         })
@@ -583,6 +681,9 @@ export function StudioCreationWizardModal({
         stageOptions,
         customNotes,
         aspectRatio,
+        primaryAiDirector: normalizedPrimaryConfig,
+        lipsyncCutDuration: lipsyncCutValidation.normalized,
+        brollResolutionStrategy,
         imageModel: referenceImageModel,
         referenceImageModel,
         sceneImageModel,
@@ -596,7 +697,7 @@ export function StudioCreationWizardModal({
         preferredGpuId: preferredGpuId || null,
         autonomyLevel,
         finalizationMode,
-        editingDirectorProvider,
+        editingDirectorProvider: effectiveEditingDirectorProvider,
         editingDirectorAutonomyMode,
         creativeFreedom,
       })
@@ -977,7 +1078,7 @@ export function StudioCreationWizardModal({
                   <button
                     key={preset.id}
                     type="button"
-                    onClick={() => setPresentationStyle(preset.id)}
+                    onClick={() => handleSelectPresentationStyle(preset.id)}
                     className={`flex flex-col rounded-xl border p-3 text-left transition-colors ${
                       active
                         ? 'border-accent bg-accent-subtle/45'
@@ -1047,69 +1148,260 @@ export function StudioCreationWizardModal({
             </div>
           </div>
 
-          {/* Distribuição personalizada de cenas por QUANTIDADE DE CENAS (0%..100%, soma sempre 100%) */}
+          {/* Duração dos cortes LipSync (Inteligente vs Personalizada) */}
           <div
-            data-testid="scene-distribution-control"
-            className="rounded-xl border border-border-soft bg-elevated/45 p-4"
+            data-testid="wizard-lipsync-cut-duration"
+            className="rounded-xl border border-border-soft bg-elevated/45 p-4 space-y-3"
           >
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Sliders className="h-4 w-4 text-accent" />
-                <h3 className="text-xs font-semibold text-text">
-                  Distribuição de cenas (por quantidade de cenas)
-                </h3>
+                <h3 className="text-xs font-semibold text-text">Duração dos cortes LipSync</h3>
               </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {([100, 80, 60, 50, 0] as const).map((pct) => (
-                  <button
-                    key={pct}
-                    type="button"
-                    onClick={() => setComfyScenePercent(pct)}
-                    className={`rounded-md border px-2 py-0.5 text-[10px] font-medium tabular-nums transition-colors ${
-                      comfyScenePercent === pct
-                        ? 'border-accent bg-accent-subtle text-accent'
-                        : 'border-border-soft bg-input/60 text-muted hover:text-text'
-                    }`}
-                  >
-                    {pct}% / {100 - pct}%
-                  </button>
-                ))}
-              </div>
+              <span className="text-[11px] tabular-nums text-muted">
+                Limite {formatLtxPresetShortLabel(lipsyncWorkflowPreset)}: {ltxCutBounds.minSec} s – {ltxCutBounds.maxValidatedSec} s
+              </span>
             </div>
 
-            <div className="grid grid-cols-2 gap-3 text-xs">
-              <div className="rounded-lg border border-border-soft bg-input/60 px-3 py-2">
-                <div className="text-[10px] text-muted">
-                  LipSync + Banda — ComfyUI ({formatLtxPresetShortLabel(lipsyncWorkflowPreset)})
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <button
+                type="button"
+                data-testid="select-lipsync-cut-intelligent"
+                onClick={() =>
+                  setLipsyncCutDuration({
+                    mode: 'intelligent',
+                    targetDurationSec: null,
+                    maxDurationSec: null,
+                  })
+                }
+                className={`rounded-xl border p-3 text-left transition-colors ${
+                  lipsyncCutDuration.mode === 'intelligent'
+                    ? 'border-accent bg-accent-subtle/45'
+                    : 'border-border-soft bg-input/60 hover:border-border'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-text">Inteligente — IA decide</span>
+                  <StudioStatusBadge
+                    compact
+                    label="Recomendado"
+                    tone={lipsyncCutDuration.mode === 'intelligent' ? 'active' : 'neutral'}
+                  />
                 </div>
-                <div className="mt-0.5 text-sm font-semibold tabular-nums text-accent">
-                  {comfyScenePercent}% das cenas
+                <p className="mt-1 text-[11px] leading-snug text-muted">
+                  A IA define cada corte pela estrutura musical, frases vocais, respiração, emoção e continuidade dentro do limite do workflow escolhido.
+                </p>
+              </button>
+
+              <button
+                type="button"
+                data-testid="select-lipsync-cut-custom"
+                onClick={() =>
+                  setLipsyncCutDuration((prev) => ({
+                    mode: 'custom',
+                    targetDurationSec: prev.targetDurationSec ?? ltxCutBounds.defaultTargetSec,
+                    maxDurationSec: prev.maxDurationSec ?? null,
+                  }))
+                }
+                className={`rounded-xl border p-3 text-left transition-colors ${
+                  lipsyncCutDuration.mode === 'custom'
+                    ? 'border-accent bg-accent-subtle/45'
+                    : 'border-border-soft bg-input/60 hover:border-border'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-text">Personalizada</span>
+                  <StudioStatusBadge
+                    compact
+                    label="Controle exato"
+                    tone={lipsyncCutDuration.mode === 'custom' ? 'active' : 'neutral'}
+                  />
                 </div>
-              </div>
-              <div className="rounded-lg border border-border-soft bg-input/60 px-3 py-2 text-right">
-                <div className="text-[10px] text-muted">B-roll — Google Flow / Veo</div>
-                <div className="mt-0.5 text-sm font-semibold tabular-nums text-warning">
-                  {brollScenePercent}% das cenas
-                </div>
-              </div>
+                <p className="mt-1 text-[11px] leading-snug text-muted">
+                  Configure a duração-alvo e um teto máximo rígido em segundos, validados contra o limite real do LTX-2.3 selecionado.
+                </p>
+              </button>
             </div>
 
-            <div className="mt-3">
-              <input
-                type="range"
-                min={0}
-                max={100}
-                step={5}
-                value={comfyScenePercent}
-                aria-label="Percentual de cenas ComfyUI LipSync + Banda"
-                onChange={(e) => setComfyScenePercent(Number(e.target.value))}
-                className="w-full accent-accent"
-              />
+            {lipsyncCutDuration.mode === 'custom' ? (
+              <div className="grid grid-cols-1 gap-3 rounded-lg border border-border-soft bg-input/50 p-3 sm:grid-cols-2">
+                <label className="space-y-1 text-xs">
+                  <span className="block font-medium text-text">Duração-alvo por corte (segundos)</span>
+                  <input
+                    type="number"
+                    min={ltxCutBounds.minSec}
+                    max={ltxCutBounds.maxValidatedSec}
+                    step={0.5}
+                    data-testid="input-lipsync-cut-target"
+                    value={lipsyncCutDuration.targetDurationSec ?? ltxCutBounds.defaultTargetSec}
+                    onChange={(e) => {
+                      const val = Number(e.target.value)
+                      setLipsyncCutDuration((prev) => ({
+                        ...prev,
+                        mode: 'custom',
+                        targetDurationSec: Number.isFinite(val) ? val : null,
+                      }))
+                    }}
+                    className="h-9 w-full rounded-lg border border-border-soft bg-input px-3 text-xs tabular-nums text-text focus:border-accent"
+                  />
+                  <span className="block text-[10px] text-muted-2">
+                    Faixa válida: {ltxCutBounds.minSec} s a {ltxCutBounds.maxValidatedSec} s
+                  </span>
+                </label>
+
+                <label className="space-y-1 text-xs">
+                  <span className="block font-medium text-text">Máximo rígido opcional (segundos)</span>
+                  <input
+                    type="number"
+                    min={ltxCutBounds.minSec}
+                    max={ltxCutBounds.maxValidatedSec}
+                    step={0.5}
+                    placeholder={`Até ${ltxCutBounds.maxValidatedSec} s`}
+                    data-testid="input-lipsync-cut-max"
+                    value={lipsyncCutDuration.maxDurationSec ?? ''}
+                    onChange={(e) => {
+                      const raw = e.target.value.trim()
+                      const val = raw ? Number(raw) : null
+                      setLipsyncCutDuration((prev) => ({
+                        ...prev,
+                        mode: 'custom',
+                        maxDurationSec: val != null && Number.isFinite(val) ? val : null,
+                      }))
+                    }}
+                    className="h-9 w-full rounded-lg border border-border-soft bg-input px-3 text-xs tabular-nums text-text focus:border-accent"
+                  />
+                  <span className="block text-[10px] text-muted-2">
+                    Deixe vazio para usar o limite seguro do workflow ({ltxCutBounds.maxValidatedSec} s)
+                  </span>
+                </label>
+              </div>
+            ) : null}
+
+            {!lipsyncCutValidation.ok ? (
+              <div
+                data-testid="lipsync-cut-validation-error"
+                className="flex items-start gap-2 rounded-lg border border-danger/40 bg-danger-subtle/50 px-3 py-2 text-xs text-danger"
+              >
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{lipsyncCutValidation.message}</span>
+              </div>
+            ) : null}
+          </div>
+
+          {/* B-rolls cinematográficos: Editor com IA vs Lote inicial */}
+          <div
+            data-testid="scene-distribution-control"
+            className="rounded-xl border border-border-soft bg-elevated/45 p-4 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Clapperboard className="h-4 w-4 text-accent" />
+                <h3 className="text-xs font-semibold text-text">B-rolls cinematográficos</h3>
+              </div>
+              <span className="text-[11px] text-muted">
+                {formatBrollResolutionStrategyLabel(brollResolutionStrategy)}
+              </span>
             </div>
 
-            <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
-              A proporção é calculada sobre a <strong className="text-text">quantidade total de cenas</strong> identificada automaticamente na análise musical (ex.: 40 cenas em 60%/40% → 24 ComfyUI / 16 B-roll). A divisão interna entre cantor e banda é automática e o Atlas nunca força canto em trechos instrumentais.
-            </p>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <button
+                type="button"
+                data-testid="select-broll-strategy-editor_ai"
+                onClick={() => setBrollResolutionStrategy('editor_ai')}
+                className={`rounded-xl border p-3 text-left transition-colors ${
+                  brollResolutionStrategy === 'editor_ai'
+                    ? 'border-accent bg-accent-subtle/45'
+                    : 'border-border-soft bg-input/60 hover:border-border'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-text">Editor com IA</span>
+                  <StudioStatusBadge
+                    compact
+                    label="Fluxo editorial"
+                    tone={brollResolutionStrategy === 'editor_ai' ? 'active' : 'neutral'}
+                  />
+                </div>
+                <p className="mt-1 text-[11px] leading-snug text-muted">
+                  Prioriza performances primeiro; a IA seleciona, cria e encaixa os B-rolls diretamente no Editor sobre a timeline real.
+                </p>
+              </button>
+
+              <button
+                type="button"
+                data-testid="select-broll-strategy-initial_batch"
+                onClick={() => setBrollResolutionStrategy('initial_batch')}
+                className={`rounded-xl border p-3 text-left transition-colors ${
+                  brollResolutionStrategy === 'initial_batch'
+                    ? 'border-accent bg-accent-subtle/45'
+                    : 'border-border-soft bg-input/60 hover:border-border'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-text">Lote inicial no storyboard</span>
+                  <StudioStatusBadge
+                    compact
+                    label="Proporção %"
+                    tone={brollResolutionStrategy === 'initial_batch' ? 'active' : 'neutral'}
+                  />
+                </div>
+                <p className="mt-1 text-[11px] leading-snug text-muted">
+                  Reserva uma proporção percentual fixa de cenas B-roll já no lote inicial do storyboard.
+                </p>
+              </button>
+            </div>
+
+            {brollResolutionStrategy === 'initial_batch' ? (
+              <div className="space-y-2.5 rounded-lg border border-border-soft bg-input/50 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-text">Proporção de cenas no lote inicial</span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {([100, 80, 60, 50, 0] as const).map((pct) => (
+                      <button
+                        key={pct}
+                        type="button"
+                        onClick={() => setComfyScenePercent(pct)}
+                        className={`rounded-md border px-2 py-0.5 text-[10px] font-medium tabular-nums transition-colors ${
+                          comfyScenePercent === pct
+                            ? 'border-accent bg-accent-subtle text-accent'
+                            : 'border-border-soft bg-input/60 text-muted hover:text-text'
+                        }`}
+                      >
+                        {pct}% / {100 - pct}%
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3 text-xs">
+                  <div className="rounded-lg border border-border-soft bg-card/70 px-3 py-2">
+                    <div className="text-[10px] text-muted">
+                      LipSync + Banda — ComfyUI ({formatLtxPresetShortLabel(lipsyncWorkflowPreset)})
+                    </div>
+                    <div className="mt-0.5 text-sm font-semibold tabular-nums text-accent">
+                      {comfyScenePercent}% das cenas
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-border-soft bg-card/70 px-3 py-2 text-right">
+                    <div className="text-[10px] text-muted">B-roll — Google Flow / Veo</div>
+                    <div className="mt-0.5 text-sm font-semibold tabular-nums text-warning">
+                      {brollScenePercent}% das cenas
+                    </div>
+                  </div>
+                </div>
+
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={comfyScenePercent}
+                  aria-label="Percentual de cenas ComfyUI LipSync + Banda"
+                  onChange={(e) => setComfyScenePercent(Number(e.target.value))}
+                  className="w-full accent-accent"
+                />
+              </div>
+            ) : null}
           </div>
 
           {selectedPreset.supportsStageOptions ? (
@@ -1165,44 +1457,41 @@ export function StudioCreationWizardModal({
       {/* ETAPA C — Inteligência artificial e provedores */}
       {step === 2 ? (
         <div className="space-y-4">
-          {/* Orquestrador de IA */}
-          <div className="rounded-xl border border-border-soft bg-elevated/40 p-4">
-            <div className="mb-2.5 flex items-center gap-2">
-              <Cpu className="h-4 w-4 text-accent" />
-              <h3 className="text-xs font-semibold text-text">Motor de inteligência criativa</h3>
-            </div>
-            <div className="grid grid-cols-1 gap-2.5">
-              <button
-                type="button"
-                onClick={() => setAiOrchestrator('antigravity')}
-                className={`rounded-xl border p-3 text-left transition-colors ${
-                  aiOrchestrator === 'antigravity'
-                    ? 'border-accent bg-accent-subtle/40'
-                    : 'border-border-soft bg-input/60 hover:border-border'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-text">Antigravity (Google)</span>
-                  <StudioStatusBadge
-                    compact
-                    label={agentProviders.antigravityReady ? 'Conectado' : 'Offline'}
-                    tone={agentProviders.antigravityReady ? 'success' : 'warning'}
-                  />
-                </div>
-                <p className="mt-1 text-[11px] text-muted">{agentProviders.antigravityNote}</p>
-              </button>
-
-            </div>
-            {/* Visual Renaissance (U2): opção ainda indisponível sai da escolha e vira nota. */}
-            <p className="mt-2 text-[11px] text-muted-2" title={agentProviders.codexNote}>
-              Codex (OpenAI) aparece aqui quando a integração com o Clipe com IA estiver pronta.
-            </p>
-          </div>
-
-          {/* Diretor de Edição e Pós-Produção (independente do provedor de planejamento) */}
+          {/* IA principal da produção — escolha real sem troca silenciosa */}
           {(() => {
-            const resolvedDirector = resolveEditingDirectorSelection({
-              selectedProvider: editingDirectorProvider,
+            const providerCards: Array<{
+              id: AiStudioDirectorProvider
+              title: string
+              ready: boolean
+              note: string
+              limitation: string | null
+            }> = [
+              {
+                id: 'claude',
+                title: 'Claude (Anthropic)',
+                ready: agentProviders.claudeReady,
+                note: agentProviders.claudeNote,
+                limitation: AI_STUDIO_PROVIDER_CAPABILITIES.claude.limitationNote,
+              },
+              {
+                id: 'codex',
+                title: 'Codex (OpenAI)',
+                ready: agentProviders.codexReady,
+                note: agentProviders.codexNote,
+                limitation: AI_STUDIO_PROVIDER_CAPABILITIES.codex.limitationNote,
+              },
+              {
+                id: 'antigravity',
+                title: 'Antigravity (Google)',
+                ready: agentProviders.antigravityReady,
+                note: agentProviders.antigravityNote,
+                limitation: AI_STUDIO_PROVIDER_CAPABILITIES.antigravity.limitationNote,
+              },
+            ]
+            const selectedCard =
+              providerCards.find((c) => c.id === primaryAiProvider) ?? providerCards[0]!
+            const resolvedEditorDirector = resolveEditingDirectorSelection({
+              selectedProvider: effectiveEditingDirectorProvider,
               autonomyMode: editingDirectorAutonomyMode,
               readiness: {
                 claude: { ready: agentProviders.claudeReady, detail: agentProviders.claudeNote },
@@ -1213,166 +1502,223 @@ export function StudioCreationWizardModal({
                 },
               },
             })
-            const directorCards: Array<{
-              id: EditingDirectorProvider
-              title: string
-              badge: string
-              tone: 'success' | 'warning' | 'neutral'
-              note: string
-            }> = [
-              {
-                id: 'claude',
-                title: 'Claude (Anthropic)',
-                badge: agentProviders.claudeReady ? 'Conectado' : 'Offline',
-                tone: agentProviders.claudeReady ? 'success' : 'neutral',
-                note: agentProviders.claudeNote,
-              },
-              {
-                id: 'codex',
-                title: 'Codex (OpenAI)',
-                badge: agentProviders.codexReady ? 'Conectado' : 'Offline',
-                tone: agentProviders.codexReady ? 'success' : 'neutral',
-                note: agentProviders.codexNote,
-              },
-              {
-                id: 'antigravity',
-                title: 'Antigravity (Google)',
-                badge: agentProviders.antigravityReady ? 'Conectado' : 'Offline',
-                tone: agentProviders.antigravityReady ? 'success' : 'neutral',
-                note: agentProviders.antigravityNote,
-              },
-              {
-                id: 'manual',
-                title: 'Edição manual',
-                badge: '100% local',
-                tone: 'neutral',
-                note: 'Editor progressivo local sem direção automatizada de pós-produção.',
-              },
-            ]
+
             return (
               <div
-                data-testid="wizard-editing-director-section"
+                data-testid="wizard-primary-ai-section"
                 className="rounded-xl border border-border-soft bg-elevated/40 p-4 space-y-3"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <Clapperboard className="h-4 w-4 text-accent" />
+                    <Cpu className="h-4 w-4 text-accent" />
                     <h3 className="text-xs font-semibold text-text">
-                      Diretor de Edição e Pós-Produção (independente do planejamento)
+                      Inteligência artificial principal da produção
                     </h3>
                   </div>
                   <StudioStatusBadge
                     compact
                     label={
-                      resolvedDirector.ready
-                        ? EDITING_DIRECTOR_PROVIDER_LABELS[editingDirectorProvider]
-                        : 'Provedor offline · sem troca automática'
+                      selectedCard.ready
+                        ? `${selectedCard.title}${primaryAiModel ? ` · ${primaryAiModel}` : ''}`
+                        : 'Offline · sem troca silenciosa'
                     }
-                    tone={resolvedDirector.ready ? 'active' : 'warning'}
+                    tone={selectedCard.ready ? 'active' : 'warning'}
                   />
                 </div>
-                <p className="text-xs text-muted">
-                  Escolha qual IA assume a direção cinematográfica no Editor desta produção. Você pode usar
-                  Antigravity no planejamento e Claude na edição, ou alterar depois no módulo de Edição.
+                <p className="text-[11px] leading-relaxed text-muted">
+                  A IA escolhida conduz análise interpretativa, direção criativa, Bíblia Visual, storyboard, prompts e edição desta produção — sem fallback silencioso para outro provedor.
                 </p>
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                  {directorCards.map((card) => {
-                    const active = editingDirectorProvider === card.id
+
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                  {providerCards.map((card) => {
+                    const active = primaryAiProvider === card.id
                     return (
                       <button
                         key={card.id}
                         type="button"
-                        data-testid={`select-editing-director-${card.id}`}
-                        onClick={() => setEditingDirectorProvider(card.id)}
+                        data-testid={`select-primary-ai-${card.id}`}
+                        onClick={() => handleSelectPrimaryAiProvider(card.id)}
                         className={`rounded-xl border p-3 text-left transition-colors ${
                           active
-                            ? 'border-accent bg-accent-subtle/40'
+                            ? 'border-accent bg-accent-subtle/45'
                             : 'border-border-soft bg-input/60 hover:border-border'
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-xs font-semibold text-text">{card.title}</span>
-                          <StudioStatusBadge compact label={card.badge} tone={card.tone} />
+                          <StudioStatusBadge
+                            compact
+                            label={card.ready ? 'Conectado' : 'Offline'}
+                            tone={card.ready ? 'success' : 'neutral'}
+                          />
                         </div>
-                        <p className="mt-1 text-xs text-muted">{card.note}</p>
+                        <p className="mt-1 text-[11px] leading-snug text-muted">{card.note}</p>
+                        {card.limitation ? (
+                          <p className="mt-1.5 text-[10px] leading-snug text-warning">
+                            {card.limitation}
+                          </p>
+                        ) : null}
                       </button>
                     )
                   })}
                 </div>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-[200px_minmax(0,1fr)] sm:items-center">
-                  <label className="text-xs font-medium text-text">Autonomia na pós-produção</label>
-                  <select
-                    data-testid="select-editing-director-autonomy"
-                    value={editingDirectorAutonomyMode}
-                    onChange={(e) =>
-                      setEditingDirectorAutonomyMode(e.target.value as EditingDirectorAutonomyMode)
-                    }
-                    className="h-9 w-full rounded-lg border border-border-soft bg-input px-3 text-xs text-text focus:border-accent"
-                  >
-                    {(
-                      [
-                        'manual',
-                        'assisted',
-                        'autonomous_direction',
-                        'full_creative_director',
-                      ] as EditingDirectorAutonomyMode[]
-                    ).map((mode) => (
-                      <option key={mode} value={mode}>
-                        {EDITING_DIRECTOR_AUTONOMY_LABELS[mode]}
+
+                {/* Modelo e esforço reais descobertos para o provedor escolhido */}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-text">
+                      Modelo ({formatAiStudioDirectorProviderLabel(primaryAiProvider)})
+                    </label>
+                    <select
+                      data-testid="select-primary-ai-model"
+                      value={primaryAiModel}
+                      onChange={(e) => setPrimaryAiModel(e.target.value)}
+                      className="h-9 w-full rounded-lg border border-border-soft bg-input px-3 text-xs text-text focus:border-accent"
+                    >
+                      <option value="">
+                        Padrão configurado na conta
+                        {selectedProviderModelSnapshot?.currentModel
+                          ? ` (${selectedProviderModelSnapshot.currentModel})`
+                          : ''}
                       </option>
-                    ))}
-                  </select>
+                      {selectedProviderModels.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.label}
+                          {m.canonicalId && m.canonicalId !== m.id ? ` (${m.canonicalId})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {selectedProviderEfforts.length > 0 ? (
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-text">
+                        Esforço de raciocínio
+                      </label>
+                      <select
+                        data-testid="select-primary-ai-effort"
+                        value={primaryAiEffort}
+                        onChange={(e) => setPrimaryAiEffort(e.target.value)}
+                        className="h-9 w-full rounded-lg border border-border-soft bg-input px-3 text-xs text-text focus:border-accent"
+                      >
+                        <option value="">Padrão do modelo</option>
+                        {selectedProviderEfforts.map((ef) => (
+                          <option key={ef.id} value={ef.id}>
+                            {ef.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ) : (
+                    <div className="flex items-end pb-2 text-[11px] text-muted-2">
+                      Este provedor/modelo usa o perfil padrão de raciocínio da assinatura autenticada.
+                    </div>
+                  )}
                 </div>
-                {resolvedDirector.silentSwitchBlocked ? (
+
+                {!selectedCard.ready ? (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning-subtle/45 px-3 py-2 text-xs text-warning">
                     <span className="flex items-center gap-2">
                       <AlertTriangle className="h-4 w-4 shrink-0" />
                       <span>
-                        {EDITING_DIRECTOR_PROVIDER_LABELS[editingDirectorProvider]} está desconectado no
-                        momento. O Atlas não troca o provedor silenciosamente.
+                        {selectedCard.title} está desconectado no momento. O Atlas jamais substitui silenciosamente a IA escolhida.
                       </span>
                     </span>
-                    <div className="flex flex-wrap items-center gap-2">
-                      {agentProviders.antigravityReady && editingDirectorProvider !== 'antigravity' ? (
-                        <button
-                          type="button"
-                          onClick={() => setEditingDirectorProvider('antigravity')}
-                          className="rounded border border-warning/40 bg-warning/15 px-2 py-0.5 text-[11px] font-semibold hover:bg-warning/25"
-                        >
-                          Usar Antigravity
-                        </button>
-                      ) : null}
-                      {agentProviders.codexReady && editingDirectorProvider !== 'codex' ? (
-                        <button
-                          type="button"
-                          onClick={() => setEditingDirectorProvider('codex')}
-                          className="rounded border border-warning/40 bg-warning/15 px-2 py-0.5 text-[11px] font-semibold hover:bg-warning/25"
-                        >
-                          Usar Codex
-                        </button>
-                      ) : null}
-                      {agentProviders.claudeReady && editingDirectorProvider !== 'claude' ? (
-                        <button
-                          type="button"
-                          onClick={() => setEditingDirectorProvider('claude')}
-                          className="rounded border border-warning/40 bg-warning/15 px-2 py-0.5 text-[11px] font-semibold hover:bg-warning/25"
-                        >
-                          Usar Claude
-                        </button>
-                      ) : null}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onClose()
-                          navigate('/configuracoes?secao=ia')
-                        }}
-                        className="shrink-0 font-semibold underline hover:opacity-90"
-                      >
-                        Configurar IA
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose()
+                        navigate('/configuracoes?secao=ia')
+                      }}
+                      className="shrink-0 font-semibold underline hover:opacity-90"
+                    >
+                      Configurar IA
+                    </button>
                   </div>
                 ) : null}
+
+                {/* Avançado: override opcional do diretor de edição (incluindo Edição Manual) */}
+                <details
+                  data-testid="wizard-editing-director-section"
+                  className="rounded-lg border border-border-soft bg-input/40"
+                >
+                  <summary className="cursor-pointer select-none px-3 py-2 text-xs font-medium text-muted hover:text-text">
+                    Avançado · Diretor de edição: {EDITING_DIRECTOR_PROVIDER_LABELS[effectiveEditingDirectorProvider]} ({EDITING_DIRECTOR_AUTONOMY_LABELS[editingDirectorAutonomyMode]})
+                  </summary>
+                  <div className="space-y-3 border-t border-border-soft p-3">
+                    <label className="flex cursor-pointer items-center gap-2 text-xs text-text">
+                      <input
+                        type="checkbox"
+                        checked={!editingDirectorCustomOverride}
+                        onChange={(e) => {
+                          const followPrimary = e.target.checked
+                          setEditingDirectorCustomOverride(!followPrimary)
+                          if (followPrimary) {
+                            setEditingDirectorProvider(primaryAiProvider)
+                          }
+                        }}
+                        className="h-3.5 w-3.5 rounded accent-accent"
+                      />
+                      <span>Usar a mesma IA principal na edição cinematográfica</span>
+                    </label>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className="mb-1 block text-[11px] font-medium text-muted">
+                          Diretor no Editor
+                        </label>
+                        <select
+                          data-testid="select-editing-director-provider"
+                          disabled={!editingDirectorCustomOverride}
+                          value={effectiveEditingDirectorProvider}
+                          onChange={(e) => {
+                            setEditingDirectorCustomOverride(true)
+                            setEditingDirectorProvider(e.target.value as EditingDirectorProvider)
+                          }}
+                          className="h-9 w-full rounded-lg border border-border-soft bg-input px-3 text-xs text-text disabled:opacity-60 focus:border-accent"
+                        >
+                          <option value="claude">Claude (Anthropic)</option>
+                          <option value="codex">Codex (OpenAI)</option>
+                          <option value="antigravity">Antigravity (Google)</option>
+                          <option value="manual">Edição manual (sem IA)</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="mb-1 block text-[11px] font-medium text-muted">
+                          Autonomia na pós-produção
+                        </label>
+                        <select
+                          data-testid="select-editing-director-autonomy"
+                          value={editingDirectorAutonomyMode}
+                          onChange={(e) =>
+                            setEditingDirectorAutonomyMode(e.target.value as EditingDirectorAutonomyMode)
+                          }
+                          className="h-9 w-full rounded-lg border border-border-soft bg-input px-3 text-xs text-text focus:border-accent"
+                        >
+                          {(
+                            [
+                              'manual',
+                              'assisted',
+                              'autonomous_direction',
+                              'full_creative_director',
+                            ] as EditingDirectorAutonomyMode[]
+                          ).map((mode) => (
+                            <option key={mode} value={mode}>
+                              {EDITING_DIRECTOR_AUTONOMY_LABELS[mode]}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    {resolvedEditorDirector.silentSwitchBlocked ? (
+                      <p className="text-[11px] text-warning">
+                        {resolvedEditorDirector.reason}
+                      </p>
+                    ) : null}
+                  </div>
+                </details>
               </div>
             )
           })()}
@@ -1674,28 +2020,26 @@ export function StudioCreationWizardModal({
             </div>
           </div>
 
-          {/* Visual Renaissance (H10): GPU na nuvem recolhida — o resumo mostra o preset escolhido. */}
-          <details data-testid="wizard-gpu-details" className="rounded-xl border border-border-soft bg-elevated/25">
-            <summary className="cursor-pointer select-none px-4 py-3 text-xs font-medium text-muted hover:text-text">
-              Performances do cantor e da banda (GPU na nuvem) · {formatLtxPresetShortLabel(lipsyncWorkflowPreset)} · detalhes técnicos
-            </summary>
-          {/* ComfyUI LTX-2.3 — Seleção individual de preset validado por produção */}
-          <div className="rounded-xl border border-border-soft bg-elevated/40 p-4">
-            <div className="mb-2 flex items-center justify-between gap-2">
+          {/* ComfyUI LTX-2.3 — Workflow LipSync visível com detalhes de GPU RunPod recolhíveis */}
+          <div
+            data-testid="wizard-lipsync-workflow-section"
+            className="rounded-xl border border-border-soft bg-elevated/40 p-4 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-xs font-semibold text-text">
                 ComfyUI LTX-2.3 — Performance Vocal e Banda
               </h3>
               <StudioStatusBadge
                 compact
-                label={`${formatLtxPresetShortLabel(lipsyncWorkflowPreset)} (sem fallback)`}
+                label={`${formatLtxPresetShortLabel(lipsyncWorkflowPreset)} · até ${ltxCutBounds.maxValidatedSec} s`}
                 tone="info"
               />
             </div>
-            <p className="mb-3 text-[11px] text-muted">
-              Escolha o preset LTX-2.3 desta produção. Apenas workflows validados e aprovados ficam disponíveis — você também poderá alternar o preset para futuras gerações desta produção sem apagar mídias anteriores.
+            <p className="text-[11px] text-muted">
+              Escolha o workflow LipSync desta produção (independente da IA diretora e do Google Flow).
             </p>
 
-            <div className="mb-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {(operationalLtxVersions.length > 0
                 ? operationalLtxVersions
                 : [
@@ -1704,7 +2048,7 @@ export function StudioCreationWizardModal({
                       label: 'LTX-2.3 High Quality HQ-A',
                       shortLabel: 'LTX-2.3 HQ-A',
                       description:
-                        '1600×896 (VAE Decode Tiled) · 22B Dev FP8 + LoRAs · alta definição facial e lipsync aprovado · 5 modelos públicos (~40,0 GiB).',
+                        '1600×896 (VAE Decode Tiled) · 22B Dev FP8 + LoRAs · alta definição facial e lipsync aprovado.',
                       modelsTotalGib: 40.01,
                       requiresGatedHfToken: false,
                       compatibleGpus: [
@@ -1719,7 +2063,7 @@ export function StudioCreationWizardModal({
                       label: 'LTX-2.3 Original',
                       shortLabel: 'LTX-2.3 Original',
                       description:
-                        '1280×704 · referência positiva de lipsync · 22B Dev FP8 + LoRAs · 5 modelos públicos (~40,0 GiB).',
+                        '1280×704 · referência positiva de lipsync · 22B Dev FP8 + LoRAs · mais leve em VRAM.',
                       modelsTotalGib: 40.01,
                       requiresGatedHfToken: false,
                       compatibleGpus: [
@@ -1732,6 +2076,7 @@ export function StudioCreationWizardModal({
                   ]
               ).map((ver) => {
                 const active = lipsyncWorkflowPreset === ver.preset
+                const boundsForVer = getLtxCutDurationBounds(ver.preset)
                 return (
                   <button
                     key={ver.preset}
@@ -1753,70 +2098,76 @@ export function StudioCreationWizardModal({
                       />
                     </div>
                     <p className="mt-1 text-[11px] leading-snug text-muted">{ver.description}</p>
-                    <div className="mt-1.5 text-[10px] text-muted-2">
-                      {ver.modelsTotalGib} GiB · Modelos públicos (sem HF_TOKEN obrigatório)
+                    <div className="mt-1.5 text-[10px] tabular-nums text-muted-2">
+                      Cortes validados: {boundsForVer.minSec}–{boundsForVer.maxValidatedSec} s · {ver.modelsTotalGib} GiB públicos
                     </div>
                   </button>
                 )
               })}
             </div>
 
-            <div className="mb-3">
-              <label className="mb-1 block text-xs font-medium text-text">
-                GPU preferencial (RunPod, opcional)
-              </label>
-              <select
-                value={preferredGpuId}
-                onChange={(e) => setPreferredGpuId(e.target.value)}
-                className="h-9 w-full rounded-lg border border-border-soft bg-input px-3 text-xs text-text focus:border-accent"
-              >
-                <option value="">Automática (melhor GPU compatível disponível)</option>
-                {(
-                  selectedLtxVersion?.compatibleGpus ?? [
-                    'NVIDIA RTX PRO 4500 Blackwell',
-                    'NVIDIA RTX PRO 4500 Blackwell Server Edition',
-                    'NVIDIA RTX 6000 Ada Generation',
-                  ]
-                ).map((gpu) => (
-                  <option key={gpu} value={gpu}>
-                    {gpu}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <details data-testid="wizard-gpu-details" className="rounded-lg border border-border-soft bg-input/40">
+              <summary className="cursor-pointer select-none px-3 py-2 text-xs font-medium text-muted hover:text-text">
+                Configurações RunPod e armazenamento na nuvem (opcional)
+              </summary>
+              <div className="space-y-3 border-t border-border-soft p-3">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-text">
+                    GPU preferencial (RunPod, opcional)
+                  </label>
+                  <select
+                    value={preferredGpuId}
+                    onChange={(e) => setPreferredGpuId(e.target.value)}
+                    className="h-9 w-full rounded-lg border border-border-soft bg-input px-3 text-xs text-text focus:border-accent"
+                  >
+                    <option value="">Automática (melhor GPU compatível disponível)</option>
+                    {(
+                      selectedLtxVersion?.compatibleGpus ?? [
+                        'NVIDIA RTX PRO 4500 Blackwell',
+                        'NVIDIA RTX PRO 4500 Blackwell Server Edition',
+                        'NVIDIA RTX 6000 Ada Generation',
+                      ]
+                    ).map((gpu) => (
+                      <option key={gpu} value={gpu}>
+                        {gpu}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border-soft bg-input/60 p-3 text-xs">
-                <input
-                  type="checkbox"
-                  checked={useNetworkVolume}
-                  onChange={(e) => setUseNetworkVolume(e.target.checked)}
-                  className="mt-0.5 h-3.5 w-3.5 rounded accent-accent"
-                />
-                <span>
-                  <span className="block font-medium text-text">Utilizar Network Volume persistente</span>
-                  <span className="block text-[11px] text-muted">
-                    Mantém checkpoints LTX-2.3 armazenados no RunPod para inicialização rápida ({formatLtxPresetShortLabel(lipsyncWorkflowPreset)}).
-                  </span>
-                </span>
-              </label>
-              <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border-soft bg-input/60 p-3 text-xs">
-                <input
-                  type="checkbox"
-                  checked={autoTemporaryPod}
-                  onChange={(e) => setAutoTemporaryPod(e.target.checked)}
-                  className="mt-0.5 h-3.5 w-3.5 rounded accent-accent"
-                />
-                <span>
-                  <span className="block font-medium text-text">Gerenciamento automático de Pod temporário</span>
-                  <span className="block text-[11px] text-muted">
-                    Sobe GPU sob demanda após autorização e encerra automaticamente ao finalizar.
-                  </span>
-                </span>
-              </label>
-            </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border-soft bg-input/60 p-3 text-xs">
+                    <input
+                      type="checkbox"
+                      checked={useNetworkVolume}
+                      onChange={(e) => setUseNetworkVolume(e.target.checked)}
+                      className="mt-0.5 h-3.5 w-3.5 rounded accent-accent"
+                    />
+                    <span>
+                      <span className="block font-medium text-text">Utilizar Network Volume persistente</span>
+                      <span className="block text-[11px] text-muted">
+                        Mantém checkpoints LTX-2.3 no RunPod para inicialização rápida ({formatLtxPresetShortLabel(lipsyncWorkflowPreset)}).
+                      </span>
+                    </span>
+                  </label>
+                  <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border-soft bg-input/60 p-3 text-xs">
+                    <input
+                      type="checkbox"
+                      checked={autoTemporaryPod}
+                      onChange={(e) => setAutoTemporaryPod(e.target.checked)}
+                      className="mt-0.5 h-3.5 w-3.5 rounded accent-accent"
+                    />
+                    <span>
+                      <span className="block font-medium text-text">Gerenciamento automático de Pod temporário</span>
+                      <span className="block text-[11px] text-muted">
+                        Sobe GPU sob demanda após autorização e encerra automaticamente ao finalizar.
+                      </span>
+                    </span>
+                  </label>
+                </div>
+              </div>
+            </details>
           </div>
-          </details>
         </div>
       ) : null}
 
@@ -1952,7 +2303,7 @@ export function StudioCreationWizardModal({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Clapperboard className="h-4 w-4 text-accent" />
-                <h3 className="text-xs font-semibold uppercase tracking-[0.06em] text-text">
+                <h3 className="text-xs font-semibold text-text">
                   Expansão Cinematográfica
                 </h3>
               </div>
@@ -2164,10 +2515,33 @@ export function StudioCreationWizardModal({
                 </dd>
               </div>
               <div>
+                <dt className="text-[11px] text-muted">IA principal da produção</dt>
+                <dd data-testid="summary-primary-ai" className="font-medium text-text">
+                  {formatAiStudioDirectorProviderLabel(primaryAiProvider)}
+                  {primaryAiModel ? ` · ${primaryAiModel}` : ''}
+                  {selectedProviderEfforts.length > 0 && primaryAiEffort ? ` · ${primaryAiEffort}` : ''}
+                </dd>
+              </div>
+              <div>
                 <dt className="text-[11px] text-muted">Direção artística</dt>
                 <dd className="font-medium text-text">
                   {selectedPreset.label} ·{' '}
                   {EDITORIAL_FORMAT_OPTIONS.find((e) => e.id === editorialFormat)?.label}
+                  {selectedPreset.supportsStageOptions && stageOptions.audience ? ' · Com plateia' : ''}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[11px] text-muted">Cortes LipSync</dt>
+                <dd data-testid="summary-lipsync-cut-duration" className="font-medium tabular-nums text-text">
+                  {formatLipsyncCutDurationSummary(lipsyncCutDuration, lipsyncWorkflowPreset)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[11px] text-muted">B-rolls cinematográficos</dt>
+                <dd data-testid="summary-broll-strategy" className="font-medium text-text">
+                  {brollResolutionStrategy === 'editor_ai'
+                    ? 'Editor com IA (criação e seleção na timeline)'
+                    : `Lote inicial: ${comfyScenePercent}% ComfyUI · ${brollScenePercent}% B-roll`}
                 </dd>
               </div>
               <div>
@@ -2186,12 +2560,6 @@ export function StudioCreationWizardModal({
                 <dt className="text-[11px] text-muted">Vídeo B-roll / Performance</dt>
                 <dd data-testid="summary-broll-model" className="font-medium text-text">
                   {brollModel || 'Automático Veo'} · ComfyUI {formatLtxPresetFullLabel(lipsyncWorkflowPreset)}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-[11px] text-muted">Distribuição de cenas</dt>
-                <dd className="font-medium tabular-nums text-text">
-                  {comfyScenePercent}% ComfyUI (LipSync + Banda) · {brollScenePercent}% B-roll (Flow/Veo)
                 </dd>
               </div>
               <div>
@@ -2219,7 +2587,7 @@ export function StudioCreationWizardModal({
               <div>
                 <dt className="text-xs text-muted">Diretor de edição</dt>
                 <dd data-testid="summary-editing-director" className="font-medium text-text">
-                  {EDITING_DIRECTOR_PROVIDER_LABELS[editingDirectorProvider]} ·{' '}
+                  {EDITING_DIRECTOR_PROVIDER_LABELS[effectiveEditingDirectorProvider]} ·{' '}
                   {EDITING_DIRECTOR_AUTONOMY_LABELS[editingDirectorAutonomyMode]}
                 </dd>
               </div>

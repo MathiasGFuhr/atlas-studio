@@ -1636,7 +1636,15 @@ const api = {
       >,
     updateRunSettings: (input: {
       runId: string
+      requestedFormat?: import('../shared/aiStudio/types').AiStudioProductionFormat
       lipsyncWorkflowPreset?: string | null
+      lipsyncCutDuration?:
+        | import('../shared/aiStudio/productionDirectorConfig').AiStudioLipsyncCutDurationConfig
+        | null
+      brollResolutionStrategy?: import('../shared/aiStudio/productionDirectorConfig').AiStudioBrollResolutionStrategy
+      primaryAiDirector?:
+        | import('../shared/aiStudio/productionDirectorConfig').AiStudioPrimaryDirectorConfig
+        | null
       imageModel?: string | null
       referenceImageModel?: string | null
       sceneImageModel?: string | null
@@ -1653,6 +1661,9 @@ const api = {
         | 'assisted'
         | 'autonomous_direction'
         | 'full_creative_director'
+      creativeFreedom?:
+        | import('../shared/creativeEngine/sessionContracts').ProductionCreativeFreedomPermissions
+        | null
     }) => ipcRenderer.invoke(IPC.aiStudio.updateRunSettings, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
     reviewMemory: (input: {
       runId: string

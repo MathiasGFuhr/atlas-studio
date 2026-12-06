@@ -44,6 +44,15 @@ import {
   planMusicalEditorialDecisions,
 } from '../../../shared/aiStudio/cinematographyAndSpatialContinuity'
 import {
+  resolveEffectiveCutPlannerBounds,
+  resolveEffectiveStageDirector,
+  type AiStudioLipsyncCutDurationConfig,
+} from '../../../shared/aiStudio/productionDirectorConfig'
+import {
+  AiStudioStructuredAiRouter,
+  type AiStudioStructuredStepRunner,
+} from './AiStudioStructuredAiRouter'
+import {
   applyGlobalImageRealismPolicy,
   applyGlobalVeo3RealismPolicy,
   PERMANENT_PHOTOREALISTIC_CLEAN_ATMOSPHERE_DIRECTIVE,
@@ -211,9 +220,15 @@ export function buildMusicalTimelineBackbone(input: {
   masterDurationSec: number
   requestedBrollScenePercent?: number | null
   hasBandMembers?: boolean
+  lipsyncCutDuration?: AiStudioLipsyncCutDurationConfig | null
+  lipsyncWorkflowPreset?: string | null
 }): BackboneSegment[] {
   const duration = roundTime(Math.max(0, input.masterDurationSec, input.track.duration || 0), 3)
   if (duration <= 0) return []
+
+  const cutBounds = input.lipsyncCutDuration
+    ? resolveEffectiveCutPlannerBounds(input.lipsyncCutDuration, input.lipsyncWorkflowPreset)
+    : null
 
   const captions = [...(input.track.captions ?? [])]
     .filter((c) => Number.isFinite(c.start) && Number.isFinite(c.end) && c.end > c.start)
@@ -260,8 +275,8 @@ export function buildMusicalTimelineBackbone(input: {
       analysis: syntheticAnalysis,
       masterDurationSec: duration,
       captions,
-      minCutSec: 5.5,
-      maxCutSec: 11.5,
+      minCutSec: cutBounds?.minCutSec ?? 5.5,
+      maxCutSec: cutBounds?.maxCutSec ?? 11.5,
       generationMarginSec: 0.85,
     })
     rawCuts = planned.cuts.map((c: PlannedMusicCut) => ({
@@ -304,7 +319,9 @@ export function buildMusicalTimelineBackbone(input: {
         existingCuts.some((c) => isVocalMusicCut(c) && c.start < part.end && c.end > part.start)
       const preferVeoCeiling =
         typeof input.requestedBrollScenePercent === 'number' && input.requestedBrollScenePercent >= 80
-      const maxAllowed = preferVeoCeiling ? 7.8 : isVocal ? 10.6 : 8.0
+      const vocalMaxAllowed = cutBounds ? cutBounds.maxCutSec : 10.6
+      const instrumentalMaxAllowed = cutBounds ? Math.min(cutBounds.maxCutSec, 12.0) : 8.0
+      const maxAllowed = preferVeoCeiling ? 7.8 : isVocal ? vocalMaxAllowed : instrumentalMaxAllowed
 
       if (partDur <= maxAllowed) {
         refined.push(part)
@@ -833,10 +850,16 @@ export function enforceBandAndLiveShowScenePrompts(
  *   audita continuidade + cobertura temporal e persiste no SQLite + artefatos isolados (0 créditos consumidos).
  */
 export class AiStudioStoryboardService implements StoryboardGenerator {
-  private readonly agy: AntigravityService
+  private readonly agy: AntigravityService | null
+  private readonly aiRouter: AiStudioStructuredStepRunner
 
-  constructor(agy?: AntigravityService) {
-    this.agy = agy ?? new AntigravityService()
+  constructor(agy?: AntigravityService, aiRouter?: AiStudioStructuredStepRunner | null) {
+    this.agy = agy ?? null
+    this.aiRouter =
+      aiRouter ??
+      new AiStudioStructuredAiRouter({
+        antigravityService: this.agy ?? new AntigravityService(),
+      })
   }
 
   async generateCompleteStoryboard(ctx: StoryboardPlanningContext): Promise<StoryboardPlanningResult> {
@@ -953,6 +976,8 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
       masterDurationSec,
       requestedBrollScenePercent: requestedDistribution?.brollPercent ?? null,
       hasBandMembers,
+      lipsyncCutDuration: ctx.run.productionConfig?.lipsyncCutDuration ?? null,
+      lipsyncWorkflowPreset: ctx.run.lipsyncWorkflowPreset ?? null,
     })
     if (backbone.length === 0) {
       throw new Error('Não foi possível derivar segmentos musicais válidos para o storyboard.')
@@ -1001,12 +1026,7 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
       distributionNotes = preRec.report.notes
     }
 
-    const agyStatus = await this.agy.initialize()
-    if (!agyStatus.connected || !agyStatus.authenticated) {
-      throw new Error(
-        'Antigravity CLI não está conectado/autenticado. Conecte sua conta Google em Configurações para acionar os especialistas de Storyboard.',
-      )
-    }
+    const stageDirector = resolveEffectiveStageDirector(ctx.run.productionConfig, 'storyboard')
 
     const singerName = ctx.artistProfile?.stageName || 'Cantor Principal'
     const bandMembersSummary = (ctx.artistProfile?.bandMembers ?? [])
@@ -1175,49 +1195,53 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
       const archStartedAt = Date.now()
       let archRaw: Record<string, unknown>
       try {
-        archRaw = await this.agy.runAiStudioStructuredStep({
-          schemaFile: `etapa5-storyboard-architecture-act-${ab + 1}.json`,
-          schema: STORYBOARD_ARCHITECTURE_JSON_SCHEMA,
-          prompt: archPrompt,
-          invalidMessage: `Os especialistas não retornaram a arquitetura estruturada do storyboard (ato ${ab + 1}/${totalArchBatches}).`,
-          timeoutMs: 180_000,
-          printTimeout: '3m',
-          effort: 'low',
-          trackLiveness: true,
-          requestKey: `storyboard-arch:${ctx.run.id}:act-${ab + 1}/${totalArchBatches}`,
-          signal: ctx.signal,
-          inactivityTimeoutMs: 180_000,
-          softStillRunningMs: 45_000,
-          heartbeatIntervalMs: 20_000,
-          maxWallClockMs: 12 * 60_000,
-          maxResumeAttempts: 1,
-          maxFreshRetries: 1,
-          onStatus: (ev) => {
-            if (ev.phase === 'still_processing' || ev.phase === 'recovering' || ev.phase === 'retrying') {
-              emitProgress(
-                'storyboard_editorial_architecture',
-                `Ato ${ab + 1}/${totalArchBatches}: ${ev.message}`,
-                archPct,
-                [
-                  'Direção Cinematográfica',
-                  'Direção de Fotografia',
-                  'Performance Musical',
-                  'Continuidade Visual',
-                  'Planejamento Narrativo',
-                  'Edição Audiovisual',
-                ],
-                {
-                  hasReliablePercent: hasPlannedPctBefore,
-                  realPercent: realPlannedPctBefore,
-                },
-              )
-            }
-          },
-          validateResult: (data) => {
-            const list = Array.isArray(data.scenes) ? data.scenes : []
-            const validCount = list.filter(
-              (item) =>
-                item &&
+        archRaw = (
+          await this.aiRouter.runStructuredStep({
+            provider: stageDirector.provider,
+            stageId: 'storyboard',
+            model: stageDirector.model,
+            effort: stageDirector.effort ?? 'low',
+            schemaFile: `etapa5-storyboard-architecture-act-${ab + 1}.json`,
+            schema: STORYBOARD_ARCHITECTURE_JSON_SCHEMA,
+            prompt: archPrompt,
+            invalidMessage: `Os especialistas não retornaram a arquitetura estruturada do storyboard (ato ${ab + 1}/${totalArchBatches}).`,
+            timeoutMs: 180_000,
+            printTimeout: '3m',
+            trackLiveness: true,
+            requestKey: `storyboard-arch:${ctx.run.id}:act-${ab + 1}/${totalArchBatches}`,
+            signal: ctx.signal,
+            inactivityTimeoutMs: 180_000,
+            softStillRunningMs: 45_000,
+            heartbeatIntervalMs: 20_000,
+            maxWallClockMs: 12 * 60_000,
+            maxResumeAttempts: 1,
+            maxFreshRetries: 1,
+            onStatus: (ev) => {
+              if (ev.phase === 'still_processing' || ev.phase === 'recovering' || ev.phase === 'retrying') {
+                emitProgress(
+                  'storyboard_editorial_architecture',
+                  `Ato ${ab + 1}/${totalArchBatches}: ${ev.message}`,
+                  archPct,
+                  [
+                    'Direção Cinematográfica',
+                    'Direção de Fotografia',
+                    'Performance Musical',
+                    'Continuidade Visual',
+                    'Planejamento Narrativo',
+                    'Edição Audiovisual',
+                  ],
+                  {
+                    hasReliablePercent: hasPlannedPctBefore,
+                    realPercent: realPlannedPctBefore,
+                  },
+                )
+              }
+            },
+            validateResult: (data) => {
+              const list = Array.isArray(data.scenes) ? data.scenes : []
+              const validCount = list.filter(
+                (item) =>
+                  item &&
                 typeof item === 'object' &&
                 typeof (item as Record<string, unknown>).category === 'string' &&
                 typeof (item as Record<string, unknown>).framing === 'string',
@@ -1233,6 +1257,7 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
             return { valid: true }
           },
         })
+        ).data
       } catch (err) {
         logger.error('ai_studio.storyboard.arch_batch_failed', {
           runId: ctx.run.id,
@@ -1699,50 +1724,54 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
       const promptBatchStartedAt = Date.now()
       let promptsRaw: Record<string, unknown>
       try {
-        promptsRaw = await this.agy.runAiStudioStructuredStep({
-          schemaFile: `etapa5-storyboard-prompts-batch-${b + 1}.json`,
-          schema: STORYBOARD_PROMPTS_BATCH_JSON_SCHEMA,
-          prompt: promptStep,
-          invalidMessage: `Falha ao gerar prompts cinematográficos do lote ${b + 1}/${totalBatches}.`,
-          timeoutMs: 180_000,
-          printTimeout: '3m',
-          effort: 'low',
-          trackLiveness: true,
-          requestKey: `storyboard-prompts:${ctx.run.id}:batch-${b + 1}/${totalBatches}`,
-          signal: ctx.signal,
-          inactivityTimeoutMs: 180_000,
-          softStillRunningMs: 45_000,
-          heartbeatIntervalMs: 20_000,
-          maxWallClockMs: 12 * 60_000,
-          maxResumeAttempts: 1,
-          maxFreshRetries: 1,
-          onStatus: (ev) => {
-            if (ev.phase === 'still_processing' || ev.phase === 'recovering' || ev.phase === 'retrying') {
-              emitProgress(
-                'storyboard_prompts',
-                `Prompts lote ${b + 1}/${totalBatches}: ${ev.message}`,
-                Math.min(86, pct),
-                ['Engenharia de Prompts', 'Direção de Fotografia', 'Continuidade Visual'],
-                {
-                  hasReliablePercent: hasPromptPctBefore,
-                  realPercent: realPromptPctBefore,
-                },
-              )
-            }
-          },
-          validateResult: (data) => {
-            const list = Array.isArray(data.prompts) ? data.prompts : []
-            const validCount = list.filter(
-              (item) =>
-                item &&
-                typeof item === 'object' &&
-                typeof (item as Record<string, unknown>).flowPrompt === 'string' &&
-                String((item as Record<string, unknown>).flowPrompt).trim().length > 0,
-            ).length
-            const minRequired = slice.length <= 1 ? 1 : Math.ceil(slice.length * 0.75)
-            if (validCount < minRequired) {
-              return {
-                valid: false,
+        promptsRaw = (
+          await this.aiRouter.runStructuredStep({
+            provider: stageDirector.provider,
+            stageId: 'storyboard',
+            model: stageDirector.model,
+            effort: stageDirector.effort ?? 'low',
+            schemaFile: `etapa5-storyboard-prompts-batch-${b + 1}.json`,
+            schema: STORYBOARD_PROMPTS_BATCH_JSON_SCHEMA,
+            prompt: promptStep,
+            invalidMessage: `Falha ao gerar prompts cinematográficos do lote ${b + 1}/${totalBatches}.`,
+            timeoutMs: 180_000,
+            printTimeout: '3m',
+            trackLiveness: true,
+            requestKey: `storyboard-prompts:${ctx.run.id}:batch-${b + 1}/${totalBatches}`,
+            signal: ctx.signal,
+            inactivityTimeoutMs: 180_000,
+            softStillRunningMs: 45_000,
+            heartbeatIntervalMs: 20_000,
+            maxWallClockMs: 12 * 60_000,
+            maxResumeAttempts: 1,
+            maxFreshRetries: 1,
+            onStatus: (ev) => {
+              if (ev.phase === 'still_processing' || ev.phase === 'recovering' || ev.phase === 'retrying') {
+                emitProgress(
+                  'storyboard_prompts',
+                  `Prompts lote ${b + 1}/${totalBatches}: ${ev.message}`,
+                  Math.min(86, pct),
+                  ['Engenharia de Prompts', 'Direção de Fotografia', 'Continuidade Visual'],
+                  {
+                    hasReliablePercent: hasPromptPctBefore,
+                    realPercent: realPromptPctBefore,
+                  },
+                )
+              }
+            },
+            validateResult: (data) => {
+              const list = Array.isArray(data.prompts) ? data.prompts : []
+              const validCount = list.filter(
+                (item) =>
+                  item &&
+                  typeof item === 'object' &&
+                  typeof (item as Record<string, unknown>).flowPrompt === 'string' &&
+                  String((item as Record<string, unknown>).flowPrompt).trim().length > 0,
+              ).length
+              const minRequired = slice.length <= 1 ? 1 : Math.ceil(slice.length * 0.75)
+              if (validCount < minRequired) {
+                return {
+                  valid: false,
                 reason: `Lote de prompts ${b + 1}/${totalBatches} veio incompleto (${validCount}/${slice.length} prompts válidos).`,
                 recoverable: true,
               }
@@ -1750,6 +1779,7 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
             return { valid: true }
           },
         })
+        ).data
       } catch (err) {
         logger.error('ai_studio.storyboard.prompts_batch_failed', {
           runId: ctx.run.id,
@@ -1902,22 +1932,27 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
       ].join('\n\n')
 
       try {
-        const repairedRaw = await this.agy.runAiStudioStructuredStep({
-          schemaFile: 'etapa5-storyboard-repair.json',
-          schema: STORYBOARD_PROMPTS_BATCH_JSON_SCHEMA,
-          prompt: repairPrompt,
-          invalidMessage: 'Falha no reparo direcionado do storyboard.',
-          timeoutMs: 180_000,
-          printTimeout: '3m',
-          effort: 'low',
-          trackLiveness: true,
-          requestKey: `storyboard-repair:${ctx.run.id}`,
-          signal: ctx.signal,
-          inactivityTimeoutMs: 180_000,
-          maxWallClockMs: 10 * 60_000,
-          maxResumeAttempts: 1,
-          maxFreshRetries: 1,
-        })
+        const repairedRaw = (
+          await this.aiRouter.runStructuredStep({
+            provider: stageDirector.provider,
+            stageId: 'storyboard',
+            model: stageDirector.model,
+            effort: stageDirector.effort ?? 'low',
+            schemaFile: 'etapa5-storyboard-repair.json',
+            schema: STORYBOARD_PROMPTS_BATCH_JSON_SCHEMA,
+            prompt: repairPrompt,
+            invalidMessage: 'Falha no reparo direcionado do storyboard.',
+            timeoutMs: 180_000,
+            printTimeout: '3m',
+            trackLiveness: true,
+            requestKey: `storyboard-repair:${ctx.run.id}`,
+            signal: ctx.signal,
+            inactivityTimeoutMs: 180_000,
+            maxWallClockMs: 10 * 60_000,
+            maxResumeAttempts: 1,
+            maxFreshRetries: 1,
+          })
+        ).data
         const repairedList = Array.isArray(repairedRaw.prompts)
           ? (repairedRaw.prompts as Array<Record<string, unknown>>)
           : []

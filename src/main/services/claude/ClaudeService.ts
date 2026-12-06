@@ -68,6 +68,14 @@ export interface ClaudeAuthorizedPromptRequest {
   prompt: string
   /** Modelo ou alias oficial (`opus`, `sonnet`, `haiku` no CLI; ID canônico na API). */
   model?: string | null
+  /** Nível de esforço de raciocínio (`low`, `medium`, `high`, `max`) quando suportado pelo CLI. */
+  effort?: string | null
+  /** Schema JSON opcional para resposta estruturada (`--json-schema` no CLI quando compacto). */
+  jsonSchema?: object | null
+  /** Diretórios adicionais somente leitura expostos à sessão CLI (`--add-dir`), jamais `os.homedir()`. */
+  addDirs?: string[]
+  /** Diretório de trabalho isolado opcional para a execução CLI. */
+  cwd?: string | null
   timeoutMs?: number
   /** Confirmação explícita de que o usuário acionou esta execução diretamente. */
   explicitUserAuthorization: true
@@ -85,9 +93,13 @@ export interface ClaudeAuthorizedPromptRequest {
 
 export interface ClaudeAuthorizedPromptResult {
   text: string
+  structuredOutput?: Record<string, unknown> | null
   modality: 'claude_cli' | 'anthropic_api'
   requestedModel: string | null
   canonicalModel: string | null
+  durationMs?: number | null
+  numTurns?: number | null
+  sessionId?: string | null
   costNote: string | null
 }
 
@@ -1557,6 +1569,37 @@ export class ClaudeService {
       if (requestedModel) {
         args.push('--model', requestedModel)
       }
+      const requestedEffort = request.effort?.trim() || ''
+      if (requestedEffort) {
+        args.push('--effort', requestedEffort)
+      }
+      if (request.jsonSchema && typeof request.jsonSchema === 'object') {
+        const serializedSchema = JSON.stringify(request.jsonSchema)
+        // Mantém margem segura abaixo do limite de linha de comando do Windows (32 KB)
+        if (serializedSchema.length <= 16_000) {
+          args.push('--json-schema', serializedSchema)
+        }
+      }
+      if (request.addDirs && request.addDirs.length > 0) {
+        const homeResolved = (() => {
+          try {
+            return path.resolve(os.homedir()).toLowerCase()
+          } catch {
+            return ''
+          }
+        })()
+        for (const rawDir of request.addDirs) {
+          const cleanDir = String(rawDir ?? '').trim()
+          if (!cleanDir) continue
+          const resolvedDir = path.resolve(cleanDir)
+          if (homeResolved && resolvedDir.toLowerCase() === homeResolved) {
+            throw new Error('Diretório raiz do usuário não pode ser exposto via --add-dir ao Claude CLI.')
+          }
+          if (isExistingDirectory(resolvedDir)) {
+            args.push('--add-dir', resolvedDir)
+          }
+        }
+      }
       if (request.mcpConfigPath?.trim()) {
         args.push('--mcp-config', path.resolve(request.mcpConfigPath.trim()))
         if (request.strictMcpConfig !== false) {
@@ -1573,9 +1616,14 @@ export class ClaudeService {
         args.push('--append-system-prompt', request.appendSystemPrompt.trim())
       }
 
+      const executionCwd =
+        request.cwd?.trim() && isExistingDirectory(path.resolve(request.cwd.trim()))
+          ? path.resolve(request.cwd.trim())
+          : resolveSafeProbeCwd(this.readCurrentEnv())
+
       const res = await this.execCli(binaryPath, args, timeoutMs, {
         stripAnthropicApiKey: true,
-        cwd: resolveSafeProbeCwd(this.readCurrentEnv()),
+        cwd: executionCwd,
         inputStdin: promptText,
       })
 
@@ -1596,7 +1644,7 @@ export class ClaudeService {
         this.recordObservedModelResolution(requestedModel, parsed)
       }
 
-      if (!parsed.ok || !parsed.resultText) {
+      if (!parsed.ok || (!parsed.resultText && !parsed.structuredOutput)) {
         const rawErr =
           parsed.parseError ||
           parsed.resultText ||
@@ -1607,10 +1655,14 @@ export class ClaudeService {
       }
 
       return {
-        text: parsed.resultText,
+        text: parsed.resultText || JSON.stringify(parsed.structuredOutput),
+        structuredOutput: parsed.structuredOutput ?? null,
         modality: 'claude_cli',
         requestedModel,
         canonicalModel: parsed.canonicalModel,
+        durationMs: parsed.durationMs,
+        numTurns: parsed.numTurns,
+        sessionId: parsed.sessionId,
         costNote: parsed.costReporting.displayNote,
       }
     }

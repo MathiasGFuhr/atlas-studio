@@ -28,6 +28,8 @@ export interface ICodexService {
       effort?: string | null
       cwd?: string | null
       sandboxMode?: 'read-only' | 'workspace-write'
+      imagePaths?: string[]
+      outputSchema?: object | null
       mcpServers?: Record<string, CodexMcpServerConfig>
     },
   ): Promise<string>

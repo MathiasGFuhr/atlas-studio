@@ -15,6 +15,13 @@ import type {
   AiStudioIpcWorkspaceSnapshot,
 } from '@shared/aiStudio/ipcTypes'
 import {
+  formatAiStudioDirectorProviderLabel,
+  formatBrollResolutionStrategyLabel,
+  formatLipsyncCutDurationSummary,
+  normalizeBrollResolutionStrategy,
+  resolveEffectiveStageDirector,
+} from '@shared/aiStudio/productionDirectorConfig'
+import {
   StudioButton,
   StudioMetricTile,
   StudioPanel,
@@ -26,6 +33,7 @@ import {
   computeProductionProgress,
   formatCredits,
   formatDurationHuman,
+  formatLtxPresetShortLabel,
   formatUsd,
   requiresManualBillingConfirmation,
   translateFinalizationMode,
@@ -162,6 +170,54 @@ export function StudioOverviewModule({
           <ArrowRight className="h-3.5 w-3.5" />
         </StudioButton>
       </section>
+
+      {/* Ficha compacta das configurações persistidas desta produção */}
+      {(() => {
+        const effectiveDirector = resolveEffectiveStageDirector(
+          snapshot.run.productionConfig,
+          'creative_direction',
+        )
+        const brollStrategy = normalizeBrollResolutionStrategy(
+          snapshot.run.productionConfig?.brollResolutionStrategy,
+          'editor_ai',
+        )
+        return (
+          <div
+            data-testid="overview-production-config-strip"
+            className="grid grid-cols-1 gap-2.5 rounded-xl border border-border-soft bg-elevated/35 px-4 py-3 text-xs sm:grid-cols-2 lg:grid-cols-4"
+          >
+            <div className="min-w-0">
+              <div className="text-[11px] text-muted-2">IA diretora</div>
+              <div className="mt-0.5 truncate font-medium text-text">
+                {formatAiStudioDirectorProviderLabel(effectiveDirector.provider)}
+                {effectiveDirector.model ? ` · ${effectiveDirector.model}` : ''}
+                {effectiveDirector.effort ? ` (${effectiveDirector.effort})` : ''}
+              </div>
+            </div>
+            <div className="min-w-0">
+              <div className="text-[11px] text-muted-2">Workflow LipSync</div>
+              <div className="mt-0.5 truncate font-medium text-text">
+                {formatLtxPresetShortLabel(snapshot.run.lipsyncWorkflowPreset)}
+              </div>
+            </div>
+            <div className="min-w-0">
+              <div className="text-[11px] text-muted-2">Cortes LipSync</div>
+              <div className="mt-0.5 truncate font-medium tabular-nums text-text">
+                {formatLipsyncCutDurationSummary(
+                  snapshot.run.productionConfig?.lipsyncCutDuration,
+                  snapshot.run.lipsyncWorkflowPreset,
+                )}
+              </div>
+            </div>
+            <div className="min-w-0">
+              <div className="text-[11px] text-muted-2">B-rolls cinematográficos</div>
+              <div className="mt-0.5 truncate font-medium text-text">
+                {formatBrollResolutionStrategyLabel(brollStrategy)}
+              </div>
+            </div>
+          </div>
+        )
+      })()}
 
       {/* Indicadores principais */}
       <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">

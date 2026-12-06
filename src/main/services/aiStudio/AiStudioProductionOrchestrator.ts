@@ -103,7 +103,7 @@ import {
 } from '../../../shared/aiStudio/storyboardEngine'
 import { computeRunGenerationCountersReconciliation } from '../../../shared/aiStudio/generationCountersReconciliation'
 import {
-  defaultAiStudioStoryboardService,
+  AiStudioStoryboardService,
   type StoryboardGenerator,
 } from './AiStudioStoryboardService'
 import {
@@ -203,7 +203,7 @@ import { syncPermanentIdentityRootsInGraph } from './permanentIdentityGraphSync'
 import { defaultAiStudioAsyncJobManager } from './AiStudioAsyncJobManager'
 import { AtlasToolsExecutor } from './AtlasToolsExecutor'
 import {
-  defaultAiStudioCreativeConceptService,
+  AiStudioCreativeConceptService,
   type CreativeConceptGenerator,
   type CreativeGenerationProgressDetail,
 } from './AiStudioCreativeConceptService'
@@ -214,14 +214,31 @@ import {
   isRecoverableAiErrorMessage,
 } from '../agents/aiTurnTracker'
 import {
-  defaultAiStudioArtDirectionService,
+  AiStudioArtDirectionService,
   type ArtDirectionGenerator,
 } from './AiStudioArtDirectionService'
+import {
+  AiStudioStructuredAiRouter,
+  type AiStudioStructuredStepRunner,
+} from './AiStudioStructuredAiRouter'
+import type { AntigravityService } from '../antigravity/AntigravityService'
+import type { ClaudeService } from '../claude/ClaudeService'
+import type { CodexService } from '../codex/CodexService'
+import {
+  normalizeBrollResolutionStrategy,
+  normalizePrimaryAiDirectorConfig,
+  resolveEffectiveCutPlannerBounds,
+  validateLipsyncCutDurationConfig,
+  type AiStudioBrollResolutionStrategy,
+  type AiStudioLipsyncCutDurationConfig,
+  type AiStudioPrimaryDirectorConfig,
+} from '../../../shared/aiStudio/productionDirectorConfig'
 import { ReferenceBatchService } from './ReferenceBatchService'
 import { SceneFrameBatchService } from './SceneFrameBatchService'
-import type {
-  ReferenceVisualQcEvaluator,
-  SceneFrameVisualQcEvaluator,
+import {
+  AntigravityReferenceVisualQcService,
+  type ReferenceVisualQcEvaluator,
+  type SceneFrameVisualQcEvaluator,
 } from './ReferenceVisualQcService'
 import { defaultComfyLipsyncService } from './ComfyLipsyncExecutionService'
 import { defaultRunpodPilotWatchdog } from './RunpodPilotWatchdog'
@@ -395,6 +412,7 @@ export class AiStudioProductionOrchestrator {
   private readonly transcribeAudio: LocalAudioTranscriberFn
   private readonly separateMusicSources?: MusicSourceSeparatorFn
   private readonly musicCachedModelsOverride?: string[]
+  private readonly structuredAiRouter: AiStudioStructuredStepRunner
   private readonly creativeConceptService: CreativeConceptGenerator
   private readonly artDirectionService: ArtDirectionGenerator
   private readonly storyboardService: StoryboardGenerator
@@ -457,6 +475,10 @@ export class AiStudioProductionOrchestrator {
       transcribeAudio?: LocalAudioTranscriberFn
       separateMusicSources?: MusicSourceSeparatorFn
       musicCachedModelsOverride?: string[]
+      claudeService?: Pick<ClaudeService, 'getStatus' | 'healthCheck' | 'runAuthorizedPrompt'> | null
+      codexService?: Pick<CodexService, 'getStatus' | 'healthCheck' | 'runChatPrompt'> | null
+      antigravityService?: AntigravityService | null
+      structuredAiRouter?: AiStudioStructuredStepRunner | null
       creativeConceptService?: CreativeConceptGenerator
       artDirectionService?: ArtDirectionGenerator
       storyboardService?: StoryboardGenerator
@@ -678,9 +700,22 @@ export class AiStudioProductionOrchestrator {
     this.transcribeAudio = opts.transcribeAudio ?? transcribeLocalAudio
     this.separateMusicSources = opts.separateMusicSources
     this.musicCachedModelsOverride = opts.musicCachedModelsOverride
-    this.creativeConceptService = opts.creativeConceptService ?? defaultAiStudioCreativeConceptService
-    this.artDirectionService = opts.artDirectionService ?? defaultAiStudioArtDirectionService
-    this.storyboardService = opts.storyboardService ?? defaultAiStudioStoryboardService
+    this.structuredAiRouter =
+      opts.structuredAiRouter ??
+      new AiStudioStructuredAiRouter({
+        claudeService: opts.claudeService ?? null,
+        codexService: opts.codexService ?? null,
+        antigravityService: opts.antigravityService ?? null,
+      })
+    this.creativeConceptService =
+      opts.creativeConceptService ??
+      new AiStudioCreativeConceptService(opts.antigravityService ?? undefined, this.structuredAiRouter)
+    this.artDirectionService =
+      opts.artDirectionService ??
+      new AiStudioArtDirectionService(opts.antigravityService ?? undefined, this.structuredAiRouter)
+    this.storyboardService =
+      opts.storyboardService ??
+      new AiStudioStoryboardService(opts.antigravityService ?? undefined, this.structuredAiRouter)
     this.hasInjectedStoryboardService = Boolean(opts.storyboardService)
     const flowPilotServiceManagerForProbe = new FlowPilotServiceManager({
       resolveNode: () => resolveNodeRuntimeWithCompatHook(),
@@ -765,9 +800,15 @@ export class AiStudioProductionOrchestrator {
       return snap
     }
 
+    const defaultRoutedVisualQc = new AntigravityReferenceVisualQcService(
+      opts.antigravityService ?? undefined,
+      undefined,
+      this.structuredAiRouter,
+    )
+
     this.referenceBatchService = new ReferenceBatchService({
       executor: this.executor,
-      visualQc: opts.visualQcService,
+      visualQc: opts.visualQcService ?? defaultRoutedVisualQc,
       governor: this.flowGovernor,
       maxParallelItems: opts.referenceBatchMaxParallelItems,
       infraRetryBaseDelayMs: opts.referenceBatchInfraRetry?.baseDelayMs,
@@ -801,7 +842,7 @@ export class AiStudioProductionOrchestrator {
 
     this.sceneFrameBatchService = new SceneFrameBatchService({
       executor: this.executor,
-      sceneFrameQc: opts.sceneFrameQcService,
+      sceneFrameQc: opts.sceneFrameQcService !== undefined ? opts.sceneFrameQcService : defaultRoutedVisualQc,
       governor: this.flowGovernor,
       autoResumeBaseDelayMs: opts.sceneFrameAutoResume?.baseDelayMs,
       maxAutoResumeAttempts: opts.sceneFrameAutoResume?.maxAttempts,
@@ -3237,8 +3278,47 @@ export class AiStudioProductionOrchestrator {
       brollPercent: input.requestedBrollScenePercent,
     })
 
+    const validatedLipsyncPreset = assertSupportedLtxPreset(input.lipsyncWorkflowPreset)
+    const cutDurationCheck = validateLipsyncCutDurationConfig(
+      input.productionConfig?.lipsyncCutDuration,
+      validatedLipsyncPreset,
+    )
+    if (!cutDurationCheck.ok) {
+      throw new Error(`${cutDurationCheck.code}: ${cutDurationCheck.message}`)
+    }
+
+    const normalizedPrimaryAi = normalizePrimaryAiDirectorConfig(
+      input.productionConfig?.primaryAiDirector,
+    )
+    const normalizedBrollStrategy = normalizeBrollResolutionStrategy(
+      input.productionConfig?.brollResolutionStrategy,
+      'editor_ai',
+    )
+    const resolvedEditingDirectorProvider =
+      input.productionConfig?.editingDirectorProvider ??
+      normalizedPrimaryAi?.stageOverrides?.editing?.provider ??
+      normalizedPrimaryAi?.provider
+
     const mergedProductionConfig = {
       ...(input.productionConfig ?? {}),
+      ...(normalizedPrimaryAi
+        ? {
+            primaryAiDirector: {
+              ...normalizedPrimaryAi,
+              updatedAt: normalizedPrimaryAi.updatedAt ?? new Date().toISOString(),
+            },
+          }
+        : {}),
+      lipsyncCutDuration: cutDurationCheck.normalized,
+      brollResolutionStrategy: normalizedBrollStrategy,
+      ...(resolvedEditingDirectorProvider
+        ? {
+            editingDirectorProvider: normalizeEditingDirectorProvider(
+              resolvedEditingDirectorProvider,
+              'manual',
+            ),
+          }
+        : {}),
       referenceImageModel: resolvedReferenceImageModel,
       sceneImageModel: resolvedSceneImageModel,
       destinationFolderSource,
@@ -3259,7 +3339,7 @@ export class AiStudioProductionOrchestrator {
       requestedBrollScenePercent: normalizedDistribution?.brollPercent ?? null,
       productionConfig: mergedProductionConfig,
       productionState: 'draft',
-      lipsyncWorkflowPreset: assertSupportedLtxPreset(input.lipsyncWorkflowPreset),
+      lipsyncWorkflowPreset: validatedLipsyncPreset,
       imageModel: resolvedReferenceImageModel,
       brollModel: dynamicDefaultBrollModel,
       officialLyrics: input.officialLyrics ?? project.songLyrics ?? '',
@@ -4935,13 +5015,17 @@ export class AiStudioProductionOrchestrator {
       },
     )
 
+    const effectiveCutBounds = resolveEffectiveCutPlannerBounds(
+      run.productionConfig?.lipsyncCutDuration,
+      run.lipsyncWorkflowPreset,
+    )
     const cutPlan = await this.executor.execute(
       'preview_cut_plan',
       {
         projectId: run.projectId,
         trackId: track.id,
-        minCutSec: 5,
-        maxCutSec: 14,
+        minCutSec: effectiveCutBounds.minCutSec,
+        maxCutSec: effectiveCutBounds.maxCutSec,
         generationMarginSec: 1,
         ownerUserId,
         requestId: `cuts-${run.id}-${Date.now()}`,
@@ -10419,6 +10503,13 @@ export class AiStudioProductionOrchestrator {
     if (run.productionConfig?.editingDirectorProvider) {
       return normalizeEditingDirectorProvider(run.productionConfig.editingDirectorProvider, 'manual')
     }
+    const primary = normalizePrimaryAiDirectorConfig(run.productionConfig?.primaryAiDirector)
+    if (primary?.stageOverrides?.editing?.provider) {
+      return primary.stageOverrides.editing.provider
+    }
+    if (primary?.provider) {
+      return primary.provider
+    }
     try {
       return normalizeEditingDirectorProvider(
         settingsRepository.get().defaultEditingDirectorProvider,
@@ -10469,7 +10560,11 @@ export class AiStudioProductionOrchestrator {
     runId: string,
     ownerUserId: string,
     patch: {
+      requestedFormat?: AiStudioProductionFormat
       lipsyncWorkflowPreset?: string | null
+      lipsyncCutDuration?: AiStudioLipsyncCutDurationConfig | null
+      brollResolutionStrategy?: AiStudioBrollResolutionStrategy
+      primaryAiDirector?: AiStudioPrimaryDirectorConfig | null
       imageModel?: string | null
       referenceImageModel?: string | null
       sceneImageModel?: string | null
@@ -10562,10 +10657,44 @@ export class AiStudioProductionOrchestrator {
         ? assertSupportedLtxPreset(patch.lipsyncWorkflowPreset)
         : undefined
 
+    const effectivePresetForCutCheck = nextLipsyncPreset ?? currentRun.lipsyncWorkflowPreset
+    let normalizedLipsyncCutDuration: AiStudioLipsyncCutDurationConfig | undefined
+    if (patch.lipsyncCutDuration !== undefined || nextLipsyncPreset !== undefined) {
+      const candidateCutCfg =
+        patch.lipsyncCutDuration !== undefined
+          ? patch.lipsyncCutDuration
+          : currentRun.productionConfig?.lipsyncCutDuration
+      const cutValidation = validateLipsyncCutDurationConfig(
+        candidateCutCfg,
+        effectivePresetForCutCheck,
+      )
+      if (!cutValidation.ok) {
+        throw new Error(`${cutValidation.code}: ${cutValidation.message}`)
+      }
+      if (patch.lipsyncCutDuration !== undefined) {
+        normalizedLipsyncCutDuration = cutValidation.normalized
+      }
+    }
+
+    const normalizedPrimaryAiPatch =
+      patch.primaryAiDirector !== undefined
+        ? normalizePrimaryAiDirectorConfig(patch.primaryAiDirector)
+        : undefined
+    const previousPrimaryProvider = currentRun.productionConfig?.primaryAiDirector?.provider ?? null
+    const shouldSyncEditingProviderToPrimary =
+      patch.editingDirectorProvider === undefined &&
+      Boolean(normalizedPrimaryAiPatch) &&
+      currentRun.productionConfig?.editingDirectorProvider !== 'manual' &&
+      (!currentRun.productionConfig?.editingDirectorProvider ||
+        currentRun.productionConfig.editingDirectorProvider === previousPrimaryProvider)
+
     const configHasChanges =
       patch.finalizationMode !== undefined ||
       patch.editingDirectorProvider !== undefined ||
       patch.editingDirectorAutonomyMode !== undefined ||
+      patch.primaryAiDirector !== undefined ||
+      normalizedLipsyncCutDuration !== undefined ||
+      patch.brollResolutionStrategy !== undefined ||
       nextRefImageModel !== undefined ||
       nextSceneImageModel !== undefined ||
       patch.flowModality !== undefined ||
@@ -10579,6 +10708,27 @@ export class AiStudioProductionOrchestrator {
           ...(currentRun.productionConfig ?? {}),
           ...(patch.creativeFreedom !== undefined ? { creativeFreedom: patch.creativeFreedom } : {}),
           ...(patch.finalizationMode !== undefined ? { finalizationMode: patch.finalizationMode } : {}),
+          ...(patch.primaryAiDirector !== undefined
+            ? {
+                primaryAiDirector: normalizedPrimaryAiPatch
+                  ? {
+                      ...normalizedPrimaryAiPatch,
+                      updatedAt: new Date().toISOString(),
+                    }
+                  : null,
+              }
+            : {}),
+          ...(normalizedLipsyncCutDuration !== undefined
+            ? { lipsyncCutDuration: normalizedLipsyncCutDuration }
+            : {}),
+          ...(patch.brollResolutionStrategy !== undefined
+            ? {
+                brollResolutionStrategy: normalizeBrollResolutionStrategy(
+                  patch.brollResolutionStrategy,
+                  'editor_ai',
+                ),
+              }
+            : {}),
           ...(patch.editingDirectorProvider !== undefined
             ? {
                 editingDirectorProvider: normalizeEditingDirectorProvider(
@@ -10586,7 +10736,13 @@ export class AiStudioProductionOrchestrator {
                   'manual',
                 ),
               }
-            : {}),
+            : shouldSyncEditingProviderToPrimary && normalizedPrimaryAiPatch
+              ? {
+                  editingDirectorProvider:
+                    normalizedPrimaryAiPatch.stageOverrides?.editing?.provider ??
+                    normalizedPrimaryAiPatch.provider,
+                }
+              : {}),
           ...(patch.editingDirectorAutonomyMode !== undefined
             ? {
                 editingDirectorAutonomyMode: normalizeEditingDirectorAutonomyMode(
@@ -10611,6 +10767,7 @@ export class AiStudioProductionOrchestrator {
       : undefined
 
     aiStudioRepository.updateRunStatus(runId, {
+      requestedFormat: patch.requestedFormat ?? undefined,
       lipsyncWorkflowPreset: nextLipsyncPreset,
       imageModel: nextImageModelColumn,
       brollModel: patch.brollModel !== undefined ? (patch.brollModel?.trim() ?? '') : undefined,
@@ -12202,6 +12359,9 @@ export class AiStudioProductionOrchestrator {
       diagnoseHuggingFaceLtx25Access(sqliteComfyStore.getHfTokenSafe()).catch(() => undefined),
     ])
 
+    const aiDirectors = await this.structuredAiRouter.getProvidersLiveSummary().catch(() => [])
+    const agySummary = aiDirectors.find((entry) => entry.provider === 'antigravity')
+
     return {
       checkedAt: new Date().toISOString(),
       flowPilot: flowHealth,
@@ -12216,9 +12376,12 @@ export class AiStudioProductionOrchestrator {
         error: comfyHealth.error,
       },
       antigravity: {
-        available: true,
-        note: 'Integração MCP local ativa (Atlas AI Studio Tools).',
+        available: Boolean(agySummary?.connected && agySummary?.authenticated),
+        note: agySummary
+          ? `${agySummary.statusMessage}${agySummary.limitationNote ? ` — ${agySummary.limitationNote}` : ''}`
+          : 'Diagnóstico do Antigravity indisponível neste processo.',
       },
+      aiDirectors,
     }
   }
 

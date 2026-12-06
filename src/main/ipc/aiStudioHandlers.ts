@@ -9,6 +9,39 @@ import { AiStudioProductionOrchestrator } from '../services/aiStudio/AiStudioPro
 import { AtlasToolsExecutor } from '../services/aiStudio/AtlasToolsExecutor'
 import { resolveAtlasInstanceIsolation } from '../services/flow/flowInstanceIsolation'
 import { logger } from '../services/logging/logger'
+import type { AntigravityService } from '../services/antigravity/AntigravityService'
+import type { ClaudeService } from '../services/claude/ClaudeService'
+import type { CodexService } from '../services/codex/CodexService'
+
+const StageDirectorOverrideSchema = z.object({
+  provider: z.enum(['claude', 'codex', 'antigravity']),
+  model: z.string().trim().max(120).nullable().optional(),
+  effort: z.string().trim().max(40).nullable().optional(),
+})
+
+const PrimaryAiDirectorSchema = z.object({
+  provider: z.enum(['claude', 'codex', 'antigravity']),
+  model: z.string().trim().max(120).nullable().optional(),
+  effort: z.string().trim().max(40).nullable().optional(),
+  stageOverrides: z
+    .object({
+      music_interpretation: StageDirectorOverrideSchema.nullable().optional(),
+      creative_direction: StageDirectorOverrideSchema.nullable().optional(),
+      visual_bible: StageDirectorOverrideSchema.nullable().optional(),
+      storyboard: StageDirectorOverrideSchema.nullable().optional(),
+      visual_qc: StageDirectorOverrideSchema.nullable().optional(),
+      editing: StageDirectorOverrideSchema.nullable().optional(),
+    })
+    .optional(),
+  updatedAt: z.string().nullable().optional(),
+})
+
+const LipsyncCutDurationSchema = z.object({
+  mode: z.enum(['intelligent', 'custom']),
+  targetDurationSec: z.number().positive().nullable().optional(),
+  maxDurationSec: z.number().positive().nullable().optional(),
+  note: z.string().max(240).nullable().optional(),
+})
 
 async function resolveAuthenticatedOwnerUserId(): Promise<string> {
   const envUser = process.env.ATLAS_AUTHENTICATED_USER_ID?.trim()
@@ -80,6 +113,9 @@ const CreateRunSchema = z.object({
         .enum(['audio_folder', 'custom', 'existing_project', 'atlas_default'])
         .optional(),
       finalizationMode: z.enum(['auto_export', 'review_before_export']).optional(),
+      primaryAiDirector: PrimaryAiDirectorSchema.nullable().optional(),
+      lipsyncCutDuration: LipsyncCutDurationSchema.nullable().optional(),
+      brollResolutionStrategy: z.enum(['editor_ai', 'initial_batch']).optional(),
       editingDirectorProvider: z.enum(['claude', 'codex', 'antigravity', 'manual']).optional(),
       editingDirectorAutonomyMode: z
         .enum(['manual', 'assisted', 'autonomous_direction', 'full_creative_director'])
@@ -144,14 +180,27 @@ const EnqueueGenSchema = z.object({
   requestNewVersion: z.boolean().optional(),
 })
 
+export interface AiStudioHandlerDeps {
+  claudeService?: ClaudeService
+  codexService?: CodexService
+  antigravityService?: AntigravityService
+}
+
 let singletonOrchestrator: AiStudioProductionOrchestrator | null = null
+let configuredOrchestratorDeps: AiStudioHandlerDeps = {}
 let asyncJobBridgeRegistered = false
 let aiStudioHandlersRegistered = false
 
-export function getAiStudioOrchestrator(): AiStudioProductionOrchestrator {
+export function getAiStudioOrchestrator(deps?: AiStudioHandlerDeps): AiStudioProductionOrchestrator {
+  if (deps && (deps.claudeService || deps.codexService || deps.antigravityService)) {
+    configuredOrchestratorDeps = { ...configuredOrchestratorDeps, ...deps }
+  }
   if (!singletonOrchestrator) {
     singletonOrchestrator = new AiStudioProductionOrchestrator({
       executor: new AtlasToolsExecutor(),
+      claudeService: configuredOrchestratorDeps.claudeService,
+      codexService: configuredOrchestratorDeps.codexService,
+      antigravityService: configuredOrchestratorDeps.antigravityService,
       callbacks: {
         onRunUpdated: (ev) => broadcastToRenderers(IPC.aiStudio.runUpdated, ev),
         onAsyncJobUpdated: (ev) => broadcastToRenderers(IPC.aiStudio.asyncJobUpdated, ev),
@@ -201,9 +250,9 @@ export function triggerFlowAccountCapabilitiesRefresh(
     .catch(() => undefined)
 }
 
-export function registerAiStudioHandlers() {
+export function registerAiStudioHandlers(deps?: AiStudioHandlerDeps) {
   if (aiStudioHandlersRegistered) return
-  const orchestrator = getAiStudioOrchestrator()
+  const orchestrator = getAiStudioOrchestrator(deps)
 
   ipcMain.handle(IPC.aiStudio.listHub, async () => {
     const ownerUserId = await resolveAuthenticatedOwnerUserId()
@@ -862,7 +911,13 @@ export function registerAiStudioHandlers() {
     const input = z
       .object({
         runId: z.string().trim().min(1),
+        requestedFormat: z
+          .enum(['ai_decides', 'live_show', 'studio', 'acoustic', 'narrative', 'cinematic', 'hybrid', 'documentary'])
+          .optional(),
         lipsyncWorkflowPreset: z.string().trim().nullable().optional(),
+        lipsyncCutDuration: LipsyncCutDurationSchema.nullable().optional(),
+        brollResolutionStrategy: z.enum(['editor_ai', 'initial_batch']).optional(),
+        primaryAiDirector: PrimaryAiDirectorSchema.nullable().optional(),
         imageModel: z.string().trim().nullable().optional(),
         referenceImageModel: z.string().trim().nullable().optional(),
         sceneImageModel: z.string().trim().nullable().optional(),

@@ -170,6 +170,7 @@ export interface ClaudeCliExecutionJsonResult {
   subtype: string | null
   isError: boolean
   resultText: string | null
+  structuredOutput?: Record<string, unknown> | null
   requestedModel: string | null
   canonicalModel: string | null
   provider: string | null
@@ -676,7 +677,19 @@ export function parseClaudeCliExecutionJson(
     const parsed = JSON.parse(combined.slice(jsonStart, jsonEnd + 1)) as Record<string, unknown>
     const subtype = typeof parsed.subtype === 'string' && parsed.subtype.trim() ? parsed.subtype.trim() : null
     const isError = Boolean(parsed.is_error)
-    const resultText = typeof parsed.result === 'string' ? parsed.result : null
+    const structuredOutput =
+      parsed.structured_output &&
+      typeof parsed.structured_output === 'object' &&
+      !Array.isArray(parsed.structured_output)
+        ? (parsed.structured_output as Record<string, unknown>)
+        : null
+    const rawResultText = typeof parsed.result === 'string' ? parsed.result : null
+    const resultText =
+      rawResultText && rawResultText.trim().length > 0
+        ? rawResultText
+        : structuredOutput
+          ? JSON.stringify(structuredOutput)
+          : rawResultText
 
     // Suporta tanto campos diretos (2.1.334+) quanto estrutura `modelUsage` por modelo
     let canonicalModel =
@@ -759,6 +772,7 @@ export function parseClaudeCliExecutionJson(
       subtype,
       isError,
       resultText,
+      structuredOutput,
       requestedModel: context.requestedModel?.trim() || null,
       canonicalModel,
       provider,

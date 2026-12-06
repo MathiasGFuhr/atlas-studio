@@ -1,5 +1,5 @@
 import { type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -83,6 +83,8 @@ export async function runCodexPrompt(options: {
   reasoningEffort?: string
   threadId?: string
   extraReadableDirs?: string[]
+  imagePaths?: string[]
+  outputSchema?: object | null
   mcpServers?: Record<string, { command: string; args?: string[]; env?: Record<string, string> }>
   sandboxMode?: CodexSandboxMode
   onChunk?: (text: string) => void
@@ -116,9 +118,11 @@ function isLikelyCodexModel(model?: string): boolean {
 export function buildCodexExecInvocation(options: {
   cwd: string
   outputFile: string
+  outputSchemaFile?: string | null
   model?: string
   reasoningEffort?: string
   extraReadableDirs?: string[]
+  imagePaths?: string[]
   mcpServers?: Record<string, { command: string; args?: string[]; env?: Record<string, string> }>
   sandboxMode?: CodexSandboxMode
   baseEnv?: NodeJS.ProcessEnv
@@ -179,6 +183,16 @@ export function buildCodexExecInvocation(options: {
     }
   }
 
+  for (const imgPath of options.imagePaths ?? []) {
+    if (imgPath && existsSync(imgPath)) {
+      args.push('-i', imgPath)
+    }
+  }
+
+  if (options.outputSchemaFile && existsSync(options.outputSchemaFile)) {
+    args.push('--output-schema', options.outputSchemaFile)
+  }
+
   // Prompt via stdin evita problemas de aspas/Unicode no Windows.
   args.push('-')
 
@@ -203,6 +217,8 @@ async function runCliExec(options: {
   reasoningEffort?: string
   threadId?: string
   extraReadableDirs?: string[]
+  imagePaths?: string[]
+  outputSchema?: object | null
   mcpServers?: Record<string, { command: string; args?: string[]; env?: Record<string, string> }>
   sandboxMode?: CodexSandboxMode
   onChunk?: (text: string) => void
@@ -210,13 +226,20 @@ async function runCliExec(options: {
 }): Promise<string> {
   const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'atlas-codex-'))
   const outputFile = path.join(tmpDir, 'last-message.txt')
+  let outputSchemaFile: string | null = null
+  if (options.outputSchema && typeof options.outputSchema === 'object') {
+    outputSchemaFile = path.join(tmpDir, 'output-schema.json')
+    writeFileSync(outputSchemaFile, JSON.stringify(options.outputSchema, null, 2), 'utf8')
+  }
 
   const { args, env, safeLogArgs } = buildCodexExecInvocation({
     cwd: options.cwd,
     outputFile,
+    outputSchemaFile,
     model: options.model,
     reasoningEffort: options.reasoningEffort,
     extraReadableDirs: options.extraReadableDirs,
+    imagePaths: options.imagePaths,
     mcpServers: options.mcpServers,
     sandboxMode: options.sandboxMode,
     baseEnv: process.env,

@@ -69,6 +69,13 @@ import {
   DEFAULT_PRODUCTION_CREATIVE_FREEDOM,
   type ProductionCreativeFreedomPermissions,
 } from '@shared/creativeEngine/sessionContracts'
+import {
+  normalizeBrollResolutionStrategy,
+  normalizePrimaryAiDirectorConfig,
+  type AiStudioBrollResolutionStrategy,
+  type AiStudioLipsyncCutDurationConfig,
+  type AiStudioPrimaryDirectorConfig,
+} from '@shared/aiStudio/productionDirectorConfig'
 import type { VisualReferenceDependencyNode } from '@shared/aiStudio/visualDependencyEngine'
 import {
   hasConfirmedRemoteFlowProcessing,
@@ -257,7 +264,11 @@ export interface StudioCreationDefaults {
   editorialFormat: EditorialFormatChoice
   stageOptions: StageDirectionOptions
   aspectRatio: '16:9' | '9:16'
-  aiOrchestrator: 'antigravity' | 'codex'
+  primaryAiDirector: AiStudioPrimaryDirectorConfig
+  /** @deprecated mantido somente para migração transparente de localStorage legado */
+  aiOrchestrator?: 'claude' | 'codex' | 'antigravity'
+  lipsyncCutDuration: AiStudioLipsyncCutDurationConfig
+  brollResolutionStrategy: AiStudioBrollResolutionStrategy
   imageModel: string
   referenceImageModel: string
   sceneImageModel: string
@@ -276,6 +287,12 @@ export interface StudioCreationDefaults {
   creativeFreedom: ProductionCreativeFreedomPermissions
 }
 
+export function isLiveShowPresentationPreset(
+  presetId: ArtisticDirectionPresetOption['id'],
+): boolean {
+  return presetId === 'live_big_stage' || presetId === 'cinematic_dvd' || presetId === 'worship'
+}
+
 export const DEFAULT_CREATION_PREFERENCES: StudioCreationDefaults = {
   presentationStyle: 'auto',
   editorialFormat: 'hybrid',
@@ -288,7 +305,17 @@ export const DEFAULT_CREATION_PREFERENCES: StudioCreationDefaults = {
     cinematicIntro: true,
   },
   aspectRatio: '16:9',
-  aiOrchestrator: 'antigravity',
+  primaryAiDirector: {
+    provider: 'claude',
+    model: null,
+    effort: null,
+  },
+  lipsyncCutDuration: {
+    mode: 'intelligent',
+    targetDurationSec: null,
+    maxDurationSec: null,
+  },
+  brollResolutionStrategy: 'editor_ai',
   imageModel: 'Nano Banana Pro',
   referenceImageModel: 'Nano Banana Pro',
   sceneImageModel: 'Nano Banana Pro',
@@ -320,16 +347,41 @@ export function loadCreationDefaults(): StudioCreationDefaults {
     }
     const parsed = JSON.parse(raw) as Partial<StudioCreationDefaults> & { lipsyncWorkflowPreset?: string }
     const fallbackImg = parsed.imageModel?.trim() || DEFAULT_CREATION_PREFERENCES.imageModel
+    const normalizedPrimary =
+      normalizePrimaryAiDirectorConfig(parsed.primaryAiDirector) ??
+      (parsed.aiOrchestrator === 'claude' ||
+      parsed.aiOrchestrator === 'codex' ||
+      parsed.aiOrchestrator === 'antigravity'
+        ? { provider: parsed.aiOrchestrator, model: null, effort: null }
+        : { ...DEFAULT_CREATION_PREFERENCES.primaryAiDirector })
+    const normalizedCutDuration: AiStudioLipsyncCutDurationConfig =
+      parsed.lipsyncCutDuration?.mode === 'custom'
+        ? {
+            mode: 'custom',
+            targetDurationSec: parsed.lipsyncCutDuration.targetDurationSec ?? 12,
+            maxDurationSec: parsed.lipsyncCutDuration.maxDurationSec ?? null,
+          }
+        : {
+            mode: 'intelligent',
+            targetDurationSec: null,
+            maxDurationSec: parsed.lipsyncCutDuration?.maxDurationSec ?? null,
+          }
     return {
       ...DEFAULT_CREATION_PREFERENCES,
       ...parsed,
+      primaryAiDirector: normalizedPrimary,
+      lipsyncCutDuration: normalizedCutDuration,
+      brollResolutionStrategy: normalizeBrollResolutionStrategy(
+        parsed.brollResolutionStrategy,
+        DEFAULT_CREATION_PREFERENCES.brollResolutionStrategy,
+      ),
       imageModel: fallbackImg,
       referenceImageModel: parsed.referenceImageModel?.trim() || fallbackImg,
       sceneImageModel: parsed.sceneImageModel?.trim() || fallbackImg,
       lipsyncWorkflowPreset: resolveProductionLtxPreset(parsed.lipsyncWorkflowPreset),
       editingDirectorProvider: normalizeEditingDirectorProvider(
         parsed.editingDirectorProvider,
-        DEFAULT_CREATION_PREFERENCES.editingDirectorProvider,
+        normalizedPrimary.provider,
       ),
       editingDirectorAutonomyMode: normalizeEditingDirectorAutonomyMode(
         parsed.editingDirectorAutonomyMode,
@@ -390,17 +442,20 @@ export function buildArtisticDirectionBrief(input: {
   ]
 
   if (preset.supportsStageOptions) {
+    const isLivePreset = isLiveShowPresentationPreset(preset.id)
     const enabled: string[] = []
     if (input.stageOptions.fullBand) enabled.push('banda completa')
     if (input.stageOptions.singerMovement) enabled.push('movimentação natural do cantor')
-    if (input.stageOptions.audience) enabled.push('plateia presente')
+    if (input.stageOptions.audience) {
+      enabled.push(isLivePreset ? 'plateia real presente e engajada' : 'plateia presente')
+    }
     if (input.stageOptions.multicam) enabled.push('direção multicâmera')
     if (input.stageOptions.stageLighting) enabled.push('iluminação de palco elaborada')
     if (input.stageOptions.cinematicIntro) enabled.push('introdução cinematográfica')
     if (enabled.length > 0) {
       lines.push(`Elementos de direção desejados: ${enabled.join(', ')}.`)
     }
-    if (!input.stageOptions.audience) {
+    if (!input.stageOptions.audience && !isLivePreset) {
       lines.push('Sem plateia visível, salvo se estritamente essencial à narrativa.')
     }
   }
@@ -430,6 +485,9 @@ export function buildCreateRunPayload(input: {
   stageOptions: StageDirectionOptions
   customNotes: string
   aspectRatio: '16:9' | '9:16'
+  primaryAiDirector?: AiStudioPrimaryDirectorConfig | null
+  lipsyncCutDuration?: AiStudioLipsyncCutDurationConfig | null
+  brollResolutionStrategy?: AiStudioBrollResolutionStrategy
   imageModel: string
   referenceImageModel?: string
   sceneImageModel?: string
@@ -455,10 +513,17 @@ export function buildCreateRunPayload(input: {
     stageOptions: input.stageOptions,
     customNotes: input.customNotes,
   })
+  const brollStrategy: AiStudioBrollResolutionStrategy =
+    input.brollResolutionStrategy ??
+    (typeof input.comfyScenePercent === 'number' && input.comfyScenePercent < 100
+      ? 'initial_batch'
+      : 'editor_ai')
   const comfyPct =
-    typeof input.comfyScenePercent === 'number' && Number.isFinite(input.comfyScenePercent)
-      ? Math.max(0, Math.min(100, Math.round(input.comfyScenePercent)))
-      : 80
+    brollStrategy === 'editor_ai'
+      ? 100
+      : typeof input.comfyScenePercent === 'number' && Number.isFinite(input.comfyScenePercent)
+        ? Math.max(0, Math.min(100, Math.round(input.comfyScenePercent)))
+        : 80
   const brollPct = 100 - comfyPct
   const destination = resolveNewProductionDestinationState({
     audioFilePath: input.audioFilePath,
@@ -469,6 +534,25 @@ export function buildCreateRunPayload(input: {
   const resolvedRefImageModel = input.referenceImageModel?.trim() || input.imageModel.trim() || undefined
   const resolvedSceneImageModel =
     input.sceneImageModel?.trim() || input.imageModel.trim() || resolvedRefImageModel
+  const normalizedPrimaryAi = normalizePrimaryAiDirectorConfig(input.primaryAiDirector)
+  const resolvedEditingProvider =
+    input.editingDirectorProvider != null
+      ? normalizeEditingDirectorProvider(input.editingDirectorProvider, 'manual')
+      : normalizedPrimaryAi?.stageOverrides?.editing?.provider ??
+        normalizedPrimaryAi?.provider ??
+        'claude'
+  const normalizedCutDuration: AiStudioLipsyncCutDurationConfig =
+    input.lipsyncCutDuration?.mode === 'custom'
+      ? {
+          mode: 'custom',
+          targetDurationSec: input.lipsyncCutDuration.targetDurationSec ?? null,
+          maxDurationSec: input.lipsyncCutDuration.maxDurationSec ?? null,
+        }
+      : {
+          mode: 'intelligent',
+          targetDurationSec: null,
+          maxDurationSec: input.lipsyncCutDuration?.maxDurationSec ?? null,
+        }
   return {
     projectId: input.projectId || null,
     projectName: input.projectId ? undefined : input.projectName.trim() || undefined,
@@ -492,6 +576,9 @@ export function buildCreateRunPayload(input: {
     productionConfig: {
       presentationStyle: input.presentationStyle,
       editorialFormat: input.editorialFormat,
+      ...(normalizedPrimaryAi ? { primaryAiDirector: normalizedPrimaryAi } : {}),
+      lipsyncCutDuration: normalizedCutDuration,
+      brollResolutionStrategy: brollStrategy,
       referenceImageModel: resolvedRefImageModel ?? null,
       sceneImageModel: resolvedSceneImageModel ?? null,
       flowImageResolution: input.flowImageResolution ?? null,
@@ -503,10 +590,7 @@ export function buildCreateRunPayload(input: {
       preferredGpuId: input.preferredGpuId?.trim() || null,
       destinationFolderSource: destination.source,
       finalizationMode: input.finalizationMode ?? 'review_before_export',
-      editingDirectorProvider: normalizeEditingDirectorProvider(
-        input.editingDirectorProvider,
-        'claude',
-      ),
+      editingDirectorProvider: resolvedEditingProvider,
       editingDirectorAutonomyMode: normalizeEditingDirectorAutonomyMode(
         input.editingDirectorAutonomyMode,
         'assisted',

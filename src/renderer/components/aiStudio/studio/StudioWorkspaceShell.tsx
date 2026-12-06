@@ -36,7 +36,23 @@ import {
   resolveRunSceneImageModel,
   type AiStudioAutonomyLevel,
   type AiStudioFinalizationMode,
+  type AiStudioProductionFormat,
 } from '@shared/aiStudio/types'
+import type { AgentModelsBundle } from '@shared/agents/types'
+import {
+  EDITING_DIRECTOR_PROVIDER_LABELS,
+  type EditingDirectorProvider,
+} from '@shared/agents/claude'
+import {
+  formatAiStudioDirectorProviderLabel,
+  getLtxCutDurationBounds,
+  normalizeBrollResolutionStrategy,
+  resolveEffectiveStageDirector,
+  validateLipsyncCutDurationConfig,
+  type AiStudioBrollResolutionStrategy,
+  type AiStudioDirectorProvider,
+  type AiStudioLipsyncCutDurationConfig,
+} from '@shared/aiStudio/productionDirectorConfig'
 import { canonicalizeFlowModelName, matchFlowModelOption } from '@shared/aiStudio/flowAccountCapabilities'
 import { resolveProductionLtxPreset, type LtxOperationalPresetId } from '@shared/aiStudio/ltxVersionCatalog'
 import { getAtlasApi } from '../../../lib/api'
@@ -139,6 +155,43 @@ export function StudioWorkspaceShell({
   const [cfgLtxPreset, setCfgLtxPreset] = useState<LtxOperationalPresetId>(
     resolveProductionLtxPreset(snapshot.run.lipsyncWorkflowPreset),
   )
+  const initialStageDirector = resolveEffectiveStageDirector(
+    snapshot.run.productionConfig,
+    'creative_direction',
+  )
+  const [cfgPrimaryAiProvider, setCfgPrimaryAiProvider] = useState<AiStudioDirectorProvider>(
+    initialStageDirector.provider,
+  )
+  const [cfgPrimaryAiModel, setCfgPrimaryAiModel] = useState<string>(
+    initialStageDirector.model ?? '',
+  )
+  const [cfgPrimaryAiEffort, setCfgPrimaryAiEffort] = useState<string>(
+    initialStageDirector.effort ?? '',
+  )
+  const [cfgEditingDirectorProvider, setCfgEditingDirectorProvider] =
+    useState<EditingDirectorProvider>(
+      snapshot.editingDirectorProvider ??
+        snapshot.run.productionConfig?.editingDirectorProvider ??
+        initialStageDirector.provider,
+    )
+  const [cfgRequestedFormat, setCfgRequestedFormat] = useState<AiStudioProductionFormat>(
+    snapshot.run.requestedFormat,
+  )
+  const [cfgLipsyncCutDuration, setCfgLipsyncCutDuration] =
+    useState<AiStudioLipsyncCutDurationConfig>(
+      snapshot.run.productionConfig?.lipsyncCutDuration ?? {
+        mode: 'intelligent',
+        targetDurationSec: null,
+        maxDurationSec: null,
+      },
+    )
+  const [cfgBrollStrategy, setCfgBrollStrategy] = useState<AiStudioBrollResolutionStrategy>(
+    normalizeBrollResolutionStrategy(
+      snapshot.run.productionConfig?.brollResolutionStrategy,
+      'editor_ai',
+    ),
+  )
+  const [agentModelsBundle, setAgentModelsBundle] = useState<AgentModelsBundle | null>(null)
 
   useEffect(() => {
     setCfgRefImageModel(resolveRunReferenceImageModel(snapshot.run))
@@ -152,17 +205,57 @@ export function StudioWorkspaceShell({
         (snapshot.run.autonomyLevel === 'autonomous_bounded' ? 'auto_export' : 'review_before_export'),
     )
     setCfgLtxPreset(resolveProductionLtxPreset(snapshot.run.lipsyncWorkflowPreset))
+    const resolvedDir = resolveEffectiveStageDirector(
+      snapshot.run.productionConfig,
+      'creative_direction',
+    )
+    setCfgPrimaryAiProvider(resolvedDir.provider)
+    setCfgPrimaryAiModel(resolvedDir.model ?? '')
+    setCfgPrimaryAiEffort(resolvedDir.effort ?? '')
+    setCfgEditingDirectorProvider(
+      snapshot.editingDirectorProvider ??
+        snapshot.run.productionConfig?.editingDirectorProvider ??
+        resolvedDir.provider,
+    )
+    setCfgRequestedFormat(snapshot.run.requestedFormat)
+    setCfgLipsyncCutDuration(
+      snapshot.run.productionConfig?.lipsyncCutDuration ?? {
+        mode: 'intelligent',
+        targetDurationSec: null,
+        maxDurationSec: null,
+      },
+    )
+    setCfgBrollStrategy(
+      normalizeBrollResolutionStrategy(
+        snapshot.run.productionConfig?.brollResolutionStrategy,
+        'editor_ai',
+      ),
+    )
   }, [
     snapshot.run.imageModel,
     snapshot.run.productionConfig?.referenceImageModel,
     snapshot.run.productionConfig?.sceneImageModel,
     snapshot.run.productionConfig?.flowDownloadQuality,
+    snapshot.run.productionConfig?.primaryAiDirector,
+    snapshot.run.productionConfig?.lipsyncCutDuration,
+    snapshot.run.productionConfig?.brollResolutionStrategy,
+    snapshot.run.productionConfig?.editingDirectorProvider,
+    snapshot.editingDirectorProvider,
+    snapshot.run.requestedFormat,
     snapshot.run.brollModel,
     snapshot.run.autonomyLevel,
     snapshot.finalizationMode,
     snapshot.run.productionConfig?.finalizationMode,
     snapshot.run.lipsyncWorkflowPreset,
   ])
+
+  useEffect(() => {
+    if (!settingsOpen || agentModelsBundle || !api.agents?.getCapabilities) return
+    void api.agents
+      .getCapabilities()
+      .then((bundle) => setAgentModelsBundle(bundle))
+      .catch(() => undefined)
+  }, [settingsOpen, agentModelsBundle, api])
 
   const {
     capabilities,
@@ -281,11 +374,44 @@ export function StudioWorkspaceShell({
     }
   }, [api, onNotify, onSnapshotChange, snapshot.project.name, snapshot.run.id])
 
+  const cfgCutBounds = useMemo(() => getLtxCutDurationBounds(cfgLtxPreset), [cfgLtxPreset])
+  const cfgCutValidation = useMemo(
+    () => validateLipsyncCutDurationConfig(cfgLipsyncCutDuration, cfgLtxPreset),
+    [cfgLipsyncCutDuration, cfgLtxPreset],
+  )
+  const cfgPrimarySnapshot = useMemo(() => {
+    if (!agentModelsBundle) return null
+    if (cfgPrimaryAiProvider === 'claude') return agentModelsBundle.claude ?? null
+    if (cfgPrimaryAiProvider === 'codex') return agentModelsBundle.codex ?? null
+    return agentModelsBundle.antigravity ?? null
+  }, [agentModelsBundle, cfgPrimaryAiProvider])
+  const cfgPrimaryEfforts = useMemo(() => {
+    const modelInfo = cfgPrimarySnapshot?.models.find((m) => m.id === cfgPrimaryAiModel)
+    if (modelInfo?.reasoningEfforts?.length) return modelInfo.reasoningEfforts
+    return cfgPrimarySnapshot?.supportsReasoningEffort ? (cfgPrimarySnapshot.reasoningEfforts ?? []) : []
+  }, [cfgPrimarySnapshot, cfgPrimaryAiModel])
+
   async function handleSaveSettings() {
+    if (!cfgCutValidation.ok) {
+      onNotify(cfgCutValidation.message, 'error')
+      return
+    }
     setSavingSettings(true)
     try {
       const next = await api.aiStudio.updateRunSettings({
         runId: snapshot.run.id,
+        requestedFormat: cfgRequestedFormat,
+        primaryAiDirector: {
+          provider: cfgPrimaryAiProvider,
+          model: cfgPrimaryAiModel.trim() || null,
+          effort:
+            cfgPrimaryEfforts.length > 0 && cfgPrimaryAiEffort.trim()
+              ? cfgPrimaryAiEffort.trim()
+              : null,
+        },
+        editingDirectorProvider: cfgEditingDirectorProvider,
+        lipsyncCutDuration: cfgCutValidation.normalized,
+        brollResolutionStrategy: cfgBrollStrategy,
         referenceImageModel: cfgRefImageModel.trim() || null,
         sceneImageModel: cfgSceneImageModel.trim() || null,
         brollModel: cfgBrollModel.trim() || null,
@@ -296,7 +422,7 @@ export function StudioWorkspaceShell({
       })
       onSnapshotChange(next)
       onNotify(
-        'Configurações atualizadas para as próximas gerações; mídias existentes preservadas.',
+        'Configurações atualizadas para esta produção; mídias existentes preservadas.',
       )
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), 'error')
@@ -502,6 +628,16 @@ export function StudioWorkspaceShell({
                 </span>
                 <span className="text-muted-2">·</span>
                 <span>{translateProductionFormat(snapshot.run.requestedFormat)}</span>
+                <span className="text-muted-2">·</span>
+                <span data-testid="workspace-header-ai-director">
+                  {(() => {
+                    const eff = resolveEffectiveStageDirector(
+                      snapshot.run.productionConfig,
+                      'creative_direction',
+                    )
+                    return `${formatAiStudioDirectorProviderLabel(eff.provider)}${eff.model ? ` (${eff.model})` : ''}`
+                  })()}
+                </span>
                 <span className="text-muted-2">·</span>
                 <span className="inline-flex items-center gap-1 tabular-nums">
                   <Clock className="h-3 w-3 text-muted-2" />
@@ -816,6 +952,215 @@ export function StudioWorkspaceShell({
         }
       >
         <div className="space-y-4">
+          {/* IA Diretora, Formato e Cortes LipSync desta produção */}
+          <div className="space-y-3 rounded-xl border border-border-soft bg-elevated/40 p-4 text-xs">
+            <h4 className="font-semibold text-text">IA diretora, formato e cortes LipSync</h4>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-[11px] text-muted">IA principal da produção</label>
+                <select
+                  data-testid="workspace-settings-primary-ai-provider"
+                  value={cfgPrimaryAiProvider}
+                  onChange={(e) => {
+                    const nextProv = e.target.value as AiStudioDirectorProvider
+                    setCfgPrimaryAiProvider(nextProv)
+                    const nextSnap =
+                      nextProv === 'claude'
+                        ? agentModelsBundle?.claude
+                        : nextProv === 'codex'
+                          ? agentModelsBundle?.codex
+                          : agentModelsBundle?.antigravity
+                    setCfgPrimaryAiModel(nextSnap?.currentModel || nextSnap?.models[0]?.id || '')
+                    setCfgPrimaryAiEffort(nextSnap?.currentReasoningEffort || '')
+                  }}
+                  className="h-8 w-full rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text"
+                >
+                  <option value="claude">Claude (Anthropic)</option>
+                  <option value="codex">Codex (OpenAI)</option>
+                  <option value="antigravity">Antigravity (Google)</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[11px] text-muted">Modelo da IA</label>
+                <select
+                  data-testid="workspace-settings-primary-ai-model"
+                  value={cfgPrimaryAiModel}
+                  onChange={(e) => setCfgPrimaryAiModel(e.target.value)}
+                  className="h-8 w-full rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text"
+                >
+                  <option value="">Padrão da conta</option>
+                  {cfgPrimaryAiModel &&
+                  !(cfgPrimarySnapshot?.models ?? []).some((m) => m.id === cfgPrimaryAiModel) ? (
+                    <option value={cfgPrimaryAiModel}>{cfgPrimaryAiModel}</option>
+                  ) : null}
+                  {(cfgPrimarySnapshot?.models ?? []).map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {cfgPrimaryEfforts.length > 0 ? (
+              <div>
+                <label className="mb-1 block text-[11px] text-muted">Esforço de raciocínio</label>
+                <select
+                  data-testid="workspace-settings-primary-ai-effort"
+                  value={cfgPrimaryAiEffort}
+                  onChange={(e) => setCfgPrimaryAiEffort(e.target.value)}
+                  className="h-8 w-full rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text"
+                >
+                  <option value="">Padrão do modelo</option>
+                  {cfgPrimaryEfforts.map((ef) => (
+                    <option key={ef.id} value={ef.id}>
+                      {ef.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : null}
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-[11px] text-muted">Diretor de edição</label>
+                <select
+                  data-testid="workspace-settings-editing-director"
+                  value={cfgEditingDirectorProvider}
+                  onChange={(e) =>
+                    setCfgEditingDirectorProvider(e.target.value as EditingDirectorProvider)
+                  }
+                  className="h-8 w-full rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text"
+                >
+                  {(['claude', 'codex', 'antigravity', 'manual'] as const).map((prov) => (
+                    <option key={prov} value={prov}>
+                      {EDITING_DIRECTOR_PROVIDER_LABELS[prov]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[11px] text-muted">Formato da produção</label>
+                <select
+                  data-testid="workspace-settings-format"
+                  value={cfgRequestedFormat}
+                  onChange={(e) =>
+                    setCfgRequestedFormat(e.target.value as AiStudioProductionFormat)
+                  }
+                  className="h-8 w-full rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text"
+                >
+                  <option value="live_show">Show ao vivo / DVD</option>
+                  <option value="hybrid">Híbrido (Performance + Narrativa)</option>
+                  <option value="narrative">Clipe narrativo</option>
+                  <option value="acoustic">Sessão acústica</option>
+                  <option value="studio">Performance em estúdio</option>
+                  <option value="cinematic">Cinematográfico</option>
+                  <option value="documentary">Documental</option>
+                  <option value="ai_decides">IA decide</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-[11px] text-muted">Duração dos cortes LipSync</label>
+                <select
+                  data-testid="workspace-settings-lipsync-cut-mode"
+                  value={cfgLipsyncCutDuration.mode}
+                  onChange={(e) =>
+                    setCfgLipsyncCutDuration(
+                      e.target.value === 'custom'
+                        ? {
+                            mode: 'custom',
+                            targetDurationSec:
+                              cfgLipsyncCutDuration.targetDurationSec ?? cfgCutBounds.defaultTargetSec,
+                            maxDurationSec: cfgLipsyncCutDuration.maxDurationSec ?? null,
+                          }
+                        : { mode: 'intelligent', targetDurationSec: null, maxDurationSec: null },
+                    )
+                  }
+                  className="h-8 w-full rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text"
+                >
+                  <option value="intelligent">
+                    Inteligente — IA decide (até {cfgCutBounds.maxValidatedSec} s)
+                  </option>
+                  <option value="custom">Personalizada ({cfgCutBounds.minSec}–{cfgCutBounds.maxValidatedSec} s)</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[11px] text-muted">B-rolls cinematográficos</label>
+                <select
+                  data-testid="workspace-settings-broll-strategy"
+                  value={cfgBrollStrategy}
+                  onChange={(e) =>
+                    setCfgBrollStrategy(
+                      e.target.value === 'initial_batch' ? 'initial_batch' : 'editor_ai',
+                    )
+                  }
+                  className="h-8 w-full rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text"
+                >
+                  <option value="editor_ai">Criação e seleção no Editor com IA</option>
+                  <option value="initial_batch">Lote inicial no storyboard</option>
+                </select>
+              </div>
+            </div>
+
+            {cfgLipsyncCutDuration.mode === 'custom' ? (
+              <div className="grid grid-cols-2 gap-3 rounded-lg border border-border-soft bg-input/50 p-2.5">
+                <label className="space-y-1 text-[11px]">
+                  <span className="block text-muted">Alvo (s)</span>
+                  <input
+                    type="number"
+                    min={cfgCutBounds.minSec}
+                    max={cfgCutBounds.maxValidatedSec}
+                    step={0.5}
+                    data-testid="workspace-settings-lipsync-cut-target"
+                    value={cfgLipsyncCutDuration.targetDurationSec ?? cfgCutBounds.defaultTargetSec}
+                    onChange={(e) => {
+                      const val = Number(e.target.value)
+                      setCfgLipsyncCutDuration((prev) => ({
+                        ...prev,
+                        mode: 'custom',
+                        targetDurationSec: Number.isFinite(val) ? val : null,
+                      }))
+                    }}
+                    className="h-8 w-full rounded-lg border border-border-soft bg-input px-2.5 text-xs tabular-nums text-text"
+                  />
+                </label>
+                <label className="space-y-1 text-[11px]">
+                  <span className="block text-muted">Máximo rígido (s)</span>
+                  <input
+                    type="number"
+                    min={cfgCutBounds.minSec}
+                    max={cfgCutBounds.maxValidatedSec}
+                    step={0.5}
+                    placeholder={`Até ${cfgCutBounds.maxValidatedSec} s`}
+                    data-testid="workspace-settings-lipsync-cut-max"
+                    value={cfgLipsyncCutDuration.maxDurationSec ?? ''}
+                    onChange={(e) => {
+                      const raw = e.target.value.trim()
+                      const val = raw ? Number(raw) : null
+                      setCfgLipsyncCutDuration((prev) => ({
+                        ...prev,
+                        mode: 'custom',
+                        maxDurationSec: val != null && Number.isFinite(val) ? val : null,
+                      }))
+                    }}
+                    className="h-8 w-full rounded-lg border border-border-soft bg-input px-2.5 text-xs tabular-nums text-text"
+                  />
+                </label>
+              </div>
+            ) : null}
+
+            {!cfgCutValidation.ok ? (
+              <p className="text-[11px] text-danger">{cfgCutValidation.message}</p>
+            ) : null}
+          </div>
+
           {/* Modelos e automação */}
           <div className="space-y-3 rounded-xl border border-border-soft bg-elevated/40 p-4 text-xs">
             <h4 className="font-semibold text-text">Provedores e automação desta música</h4>
@@ -1061,7 +1406,7 @@ export function StudioWorkspaceShell({
 
           {/* Diagnóstico de provedores */}
           <StudioCollapsible
-            title="Diagnóstico de provedores (FlowPilot, RunPod e Antigravity)"
+            title="Diagnóstico de provedores (IAs, FlowPilot e RunPod)"
             defaultOpen={false}
           >
             <div className="space-y-2.5 text-xs">
@@ -1087,14 +1432,32 @@ export function StudioWorkspaceShell({
                   tone={providersHealth?.runpodComfy.runpodApiKeyAvailable ? 'info' : 'neutral'}
                 />
               </div>
-              <div className="flex items-center justify-between">
-                <span className="text-muted">Antigravity (Agentes IA)</span>
-                <StudioStatusBadge
-                  compact
-                  label={providersHealth?.antigravity.available ? 'Ativo' : 'Verificar'}
-                  tone={providersHealth?.antigravity.available ? 'success' : 'warning'}
-                />
-              </div>
+              {providersHealth?.aiDirectors && providersHealth.aiDirectors.length > 0 ? (
+                providersHealth.aiDirectors.map((ai) => (
+                  <div key={ai.provider} className="space-y-0.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-muted">{ai.label}</span>
+                      <StudioStatusBadge
+                        compact
+                        label={ai.connected && ai.authenticated ? 'Conectado' : 'Offline'}
+                        tone={ai.connected && ai.authenticated ? 'success' : 'neutral'}
+                      />
+                    </div>
+                    {ai.limitationNote ? (
+                      <p className="text-[10px] text-warning">{ai.limitationNote}</p>
+                    ) : null}
+                  </div>
+                ))
+              ) : (
+                <div className="flex items-center justify-between">
+                  <span className="text-muted">Antigravity (Agentes IA)</span>
+                  <StudioStatusBadge
+                    compact
+                    label={providersHealth?.antigravity.available ? 'Ativo' : 'Verificar'}
+                    tone={providersHealth?.antigravity.available ? 'success' : 'warning'}
+                  />
+                </div>
+              )}
               <div className="pt-1 text-right">
                 <StudioButton
                   variant="subtle"

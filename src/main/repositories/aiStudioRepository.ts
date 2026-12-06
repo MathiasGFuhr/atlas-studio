@@ -925,6 +925,7 @@ export const aiStudioRepository = {
     patch: {
       channelId?: string | null
       trackId?: string | null
+      requestedFormat?: AiStudioProductionFormat
       autonomyLevel?: AiStudioAutonomyLevel
       status?: AiStudioRunStatus
       productionState?: AiStudioProductionState
@@ -954,13 +955,14 @@ export const aiStudioRepository = {
     getDb()
       .prepare(
         `UPDATE ai_studio_runs
-         SET channel_id = ?, track_id = ?, autonomy_level = ?, status = ?, approved_concept_id = ?, active_visual_bible_version = ?,
+         SET channel_id = ?, track_id = ?, requested_format = ?, autonomy_level = ?, status = ?, approved_concept_id = ?, active_visual_bible_version = ?,
              workspace_folder_path = ?, last_checkpoint_step = ?, agent_conversation_id = ?, error_message = ?, updated_at = ?
          WHERE id = ?`,
       )
       .run(
         patch.channelId !== undefined ? patch.channelId : current.channelId,
         patch.trackId !== undefined ? patch.trackId : current.trackId,
+        patch.requestedFormat !== undefined ? patch.requestedFormat : current.requestedFormat,
         patch.autonomyLevel !== undefined ? patch.autonomyLevel : current.autonomyLevel,
         nextStatus,
         patch.approvedConceptId !== undefined ? patch.approvedConceptId : current.approvedConceptId,

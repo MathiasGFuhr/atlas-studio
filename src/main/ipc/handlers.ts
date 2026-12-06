@@ -1894,7 +1894,11 @@ export function registerIpcHandlers(deps: {
     antigravityService,
   })
   registerFlowStudioHandlers()
-  registerAiStudioHandlers()
+  registerAiStudioHandlers({
+    claudeService,
+    codexService,
+    antigravityService,
+  })
   registerCreativeRuntimeHandlers()
   ipcHandlersRegistered = true
 }
