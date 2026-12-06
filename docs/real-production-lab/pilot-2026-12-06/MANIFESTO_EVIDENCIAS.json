@@ -1,0 +1,151 @@
+{
+  "schemaVersion": "1.0",
+  "pilotId": "pilot-2026-12-06",
+  "stage": "P00",
+  "stageStatus": "aguardando_revisao",
+  "generatedAt": "2026-12-06T18:21:49.925Z",
+  "repository": {
+    "path": "D:/Projetos/AtlasStudio-dev",
+    "branch": "codex/desenvolvimento-local",
+    "entryHead": "bae67f0",
+    "parallelObservedCommit": "344040c",
+    "p00SecurityCommit": "dd4c00e",
+    "preservedPreExistingModifiedFiles": [
+      "src/main/services/aiStudio/ComfyLipsyncExecutionService.ts",
+      "src/main/services/aiStudio/runpodIntelligentGpuSelection.test.ts"
+    ]
+  },
+  "betaReferencePreserved": {
+    "path": "D:/Projetos/AtlasStudio-wt-unified",
+    "branch": "integ/beta-unified",
+    "head": "1fcdd63",
+    "pidObserved": 1396,
+    "flowPilotPidObserved": 3388,
+    "flowPilotVersion": "0.1.5",
+    "flowPilotHookVersion": "6.8.0",
+    "untouched": true
+  },
+  "costsIncurred": {
+    "flowCredits": 0,
+    "runpodUsd": 0,
+    "stockUsd": 0,
+    "externalLlmCalls": 0
+  },
+  "gates": {
+    "G0": "PASS",
+    "G1": "PASS_PARTIAL_EXTERNAL_CLI_CANARY_PENDING_P01_AUTH",
+    "T01": "PASS",
+    "T02": "PARTIAL_SERVER_E3_PASS_EXTERNAL_CLI_PENDING_P01",
+    "T03": "PASS",
+    "T04": "PASS"
+  },
+  "smokeBootCheck": {
+    "port": 19489,
+    "usableMs": 17432,
+    "errorsCount": 0,
+    "isolatedProfile": true,
+    "evidenceLevel": "E2"
+  },
+  "artifacts": [
+    {
+      "scope": "repo",
+      "relativePath": "docs/ATLAS_PROTOCOLO_MESTRE_PRODUCAO_REAL.md",
+      "bytes": 112804,
+      "sha256": "5be446d784583252f4d516cec6e7c86836e95d1388a30429ceaa75a20c98eb50"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "docs/agent-workspace/01_MCP_SECURITY_AND_CAPABILITIES.md",
+      "bytes": 1867,
+      "sha256": "ba16d55ffc533d13bc7018bd22bfb5acc57273a3f17267f6e8ab0e0349ce06c1"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "docs/real-production-lab/pilot-2026-12-06/00_LEIA_PRIMEIRO.md",
+      "bytes": 7825,
+      "sha256": "16093dd19e7ff87c45053cf131d7bfd6d471acfc66b0716012cd15628465d8bf"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "docs/real-production-lab/pilot-2026-12-06/01_ESTADO_ATUAL.md",
+      "bytes": 4356,
+      "sha256": "3fcf537fe53186a73157cc0d136083418b2c970bef1dd1ea90604db45bb4398f"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "docs/real-production-lab/pilot-2026-12-06/02_REQUISITOS.md",
+      "bytes": 6857,
+      "sha256": "b8bf12c606c29cf5f4a371a787e2e98b2252b6532b2aab1685f841bed5624061"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "docs/real-production-lab/pilot-2026-12-06/03_BACKLOG_E_DEFEITOS.md",
+      "bytes": 10904,
+      "sha256": "0d064df063215fe6f8259a99f102f55eef6c0e02af1fe9bf8f9a84a1d557cfe9"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "docs/real-production-lab/pilot-2026-12-06/04_DECISOES.md",
+      "bytes": 5374,
+      "sha256": "bab8563483ec3f70a6510df8e3a5119f7b669de785d8ca88b13099ca82bc3a73"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "docs/real-production-lab/pilot-2026-12-06/05_METRICAS_E_CUSTOS.md",
+      "bytes": 4394,
+      "sha256": "fe22b3eceff871ff6cffeca197a33d9a238c21abac7fd435d377bd50d740678d"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "docs/real-production-lab/pilot-2026-12-06/06_AUTORIZACOES.md",
+      "bytes": 2318,
+      "sha256": "e2bc7b35e54d23690176805d5c1a8cd16f026959fb35b414692f0dd3c4b23327"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "docs/real-production-lab/pilot-2026-12-06/etapas/P00.md",
+      "bytes": 17569,
+      "sha256": "204d9f7ba91d1544cbb5d2b3788ca1e7ff56a7a335ec9630d35ae36590a3eccf"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "docs/real-production-lab/pilot-2026-12-06/HANDOFF.md",
+      "bytes": 4517,
+      "sha256": "2e4e88843d2dfc471552b49ecb6d0e1d4abd3531258aa0ba40cb03757aef31ad"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/main/services/security/networkAndPathGuards.ts",
+      "bytes": 19846,
+      "sha256": "37d320eeff927edc4b6f47ff4e78aa1f1f179830473829143c4276d126886f01"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/main/services/security/p00SecurityAndMcpGate.test.ts",
+      "bytes": 30130,
+      "sha256": "1c99cf52ba1655a4bf518e5d85be184ff4373ec63b2d773e7eae50d47648fcec"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "dist-electron/atlas-ai-studio-mcp.mjs",
+      "bytes": 4843908,
+      "sha256": "bd23177fd7fa26790ad85b4144c9185c687e0d4b915e2799eb911bfae8e75c04"
+    },
+    {
+      "scope": "pilot_workspace_outside_git",
+      "id": "p00-mcp-transport-canary",
+      "evidenceLevel": "E3",
+      "relativePath": "evidence/p00-mcp-transport-canary.json",
+      "bytes": 805,
+      "sha256": "1309a90ec90842033e93119643aabacd68082033ce66961a1721e2da626500a7"
+    },
+    {
+      "scope": "pilot_workspace_outside_git",
+      "id": "p00-smoke-boot-screenshot",
+      "evidenceLevel": "E2",
+      "relativePath": "evidence/p00-smoke-boot.png",
+      "bytes": 64810,
+      "sha256": "7f3546900959efa041afcf95c4dfd842ed75f358120005f286e9c8f8ffbb0a73"
+    }
+  ]
+}
