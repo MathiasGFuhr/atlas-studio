@@ -1,9 +1,9 @@
 {
-  "schemaVersion": "1.7",
+  "schemaVersion": "1.8",
   "pilotId": "pilot-2026-12-06",
   "stage": "P03",
-  "stageStatus": "aguardando_revisao",
-  "generatedAt": "2026-12-06T23:33:44.232Z",
+  "stageStatus": "pronta_para_aprovacao",
+  "generatedAt": "2026-12-06T23:46:11.729Z",
   "repository": {
     "path": "D:/Projetos/AtlasStudio-dev",
     "branch": "codex/desenvolvimento-local",
@@ -26,7 +26,8 @@
     "p02DossierInitialCommit": "98a3ad8",
     "p02OperationalCacheFixCommit": "9a5febb",
     "p02DossierFinalCommit": "5ee7fc3",
-    "p03CodeCommit": "58f2718"
+    "p03CodeCommit": "58f2718",
+    "p03DossierInitialCommit": "6bfd3be"
   },
   "betaReferencePreserved": {
     "path": "D:/Projetos/AtlasStudio-wt-unified",
@@ -68,7 +69,7 @@
     "EXT_FLOW_TIMEOUT_01": "REGISTERED_IN_BACKLOG_COORDINATED",
     "T09": "PASS_E4",
     "P02_MUSICAL_ANALYSIS": "APPROVED_BY_OWNER",
-    "P03_SYNC_CLASSIFICATION_AND_CUTS": "PASS_E4_AWAITING_HUMAN_AUDIO_REVIEW_AND_APPROVAL"
+    "P03_SYNC_CLASSIFICATION_AND_CUTS": "PASS_OPERATIONAL_10_OF_10_READY_FOR_APPROVAL"
   },
   "validationP01": {
     "typecheckErrors": 0,
@@ -110,8 +111,8 @@
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/01_ESTADO_ATUAL.md",
-      "bytes": 6963,
-      "sha256": "8c297395845af15fad4df4343221efc150fe7f74b6791d69b1b086a6d976ed52"
+      "bytes": 7374,
+      "sha256": "19ac72968bc3415dd546cdd3dafe7d2cae88776aeee1e9dac5356973636f0a45"
     },
     {
       "scope": "repo",
@@ -122,20 +123,20 @@
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/03_BACKLOG_E_DEFEITOS.md",
-      "bytes": 30099,
-      "sha256": "13e7c2843ca5325ae6bd852bf25771f9c5401ffd4a85cbc26fa9bfe1208923d4"
+      "bytes": 31293,
+      "sha256": "99031e9dc7b863cca7b8405c567a6f9922349e3b860c9fe40f3b87f0e74a546c"
     },
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/04_DECISOES.md",
-      "bytes": 15583,
-      "sha256": "5a43174be0b6858a5547fd6d00113f994642083bf0b10c8b9c1fa3c4c73a98cc"
+      "bytes": 16285,
+      "sha256": "dad11be84693a0d4ed23735742e5229e94e2e0e5fe676960f369229661d37157"
     },
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/05_METRICAS_E_CUSTOS.md",
-      "bytes": 10499,
-      "sha256": "333ac4c7e630fb887bd230733e315ccba2e7f50b8eb8913e1868c1fdb9da3d87"
+      "bytes": 11244,
+      "sha256": "f484ce19acd9fbe2a1cec7c1e6615eb48fdee06fc80965d13fe942b34218a4af"
     },
     {
       "scope": "repo",
@@ -158,14 +159,14 @@
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/HANDOFF.md",
-      "bytes": 6171,
-      "sha256": "0c7b3584f7215c84b8b6a5e3ddba13f3d4e0f71ca158b72aa0be60273cbcb55f"
+      "bytes": 6626,
+      "sha256": "8ccca8b17623c6449dc4018dd479a3c0578566cfebecda010140d660f53ae959"
     },
     {
       "scope": "repo",
       "relativePath": "ATLAS-STATUS.md",
-      "bytes": 305245,
-      "sha256": "fc57da3e56eceef2e7ea0e169be2fba78c87b326bf9b090991f61dce99897d53"
+      "bytes": 305374,
+      "sha256": "70a5f1face15ed50f9200988f45eb722f862954223995b910c22f5954868accf"
     },
     {
       "scope": "repo",
@@ -412,8 +413,8 @@
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/etapas/P03.md",
-      "bytes": 33828,
-      "sha256": "61ef972550d608549f985ac75c916c6fd3e6f2507d4242690dcdfb141bb042c0"
+      "bytes": 40636,
+      "sha256": "8f90add4e3f27effdc97b290f340beb1604601cac2e8c904b44701a9db648b6d"
     },
     {
       "scope": "repo",
@@ -452,6 +453,14 @@
       "relativePath": "evidence/p03-temporal-audit.json",
       "bytes": 74202,
       "sha256": "0b534a262a30275bd6189ddaf7bd119bc1fc09ce45277d8f8c0826b2b6cc5a93"
+    },
+    {
+      "scope": "pilot_external_evidence",
+      "id": "p03-operational-validation",
+      "evidenceLevel": "E4",
+      "relativePath": "evidence/p03-operational-validation.json",
+      "bytes": 14893,
+      "sha256": "480e7ed678c555acd0f03340b675dcc331d9b98f4fc792252fe0b7d76152eccf"
     }
   ],
   "p01ArtistImport": {
@@ -604,6 +613,44 @@
       "BUG-UI-P02-01"
     ],
     "humanReviewChecklistOpen": "REV-P03-01",
-    "p05ConflictPreserved": "CONF-P05-QUOTA-01"
+    "p05ConflictPreserved": "CONF-P05-QUOTA-01",
+    "operationalValidationPassed": true,
+    "liveElectronPid": 9356,
+    "liveBuildCommit": "6bfd3be",
+    "livePipelineCacheHit": true,
+    "liveInterpretationCacheHit": true,
+    "liveTranscriptionMs": 0,
+    "liveTotalPipelineMs": 2640,
+    "liveNewWhisperRuns": 0,
+    "liveNewCodexCalls": 0,
+    "sqliteIntegrityCheck": "ok",
+    "sqliteForeignKeyViolations": 0,
+    "sqliteCutsCount": 31,
+    "sqliteCaptionsCount": 36,
+    "sqliteRequiresReviewCount": 5,
+    "sqliteGapsCount": 0,
+    "sqliteOverlapsCount": 0,
+    "sqliteInternalContradictionsCount": 0,
+    "sqliteDownstreamAllZero": true,
+    "masterAudioSha256Intact": true,
+    "codexXhighArtifactSha256Intact": true,
+    "shortIntervalsBelowCatalogMin4s": [
+      {
+        "sceneNumber": 6,
+        "editDurationSec": 2.32,
+        "genDurationSec": 2.92,
+        "workflowInjectedDurationSec": 3,
+        "frames": 73
+      },
+      {
+        "sceneNumber": 24,
+        "editDurationSec": 1.92,
+        "genDurationSec": 2.52,
+        "workflowInjectedDurationSec": 3,
+        "frames": 73
+      }
+    ],
+    "shortIntervalBacklogBugLogged": "BUG-P03-05",
+    "humanAuditoryUncertaintiesPreservedOpen": "REV-P03-01"
   }
 }
