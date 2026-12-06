@@ -785,6 +785,10 @@ export interface AtlasRuntimeBuildInfo {
   builtAt: string | null
   dirty: boolean
   isIsolatedBeta: boolean
+  environmentKind?: import('./runtimeEnvironment').AtlasRuntimeEnvironmentKind
+  isDevPilot?: boolean
+  environmentBadgeLabel?: string | null
+  environmentShortBadgeLabel?: string | null
   label: string
 }
 

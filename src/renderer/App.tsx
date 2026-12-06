@@ -66,7 +66,16 @@ function AppVersionBadge({ version }: { version: string }) {
     }
   }, [])
   const shortCommit = buildInfo?.commitShort ? `build ${buildInfo.commitShort}${buildInfo.dirty ? '+dirty' : ''}` : null
-  const envLabel = buildInfo?.isIsolatedBeta ? 'Beta Unificado' : null
+  const envLabel = buildInfo?.isDevPilot
+    ? (buildInfo.environmentBadgeLabel ?? 'ATLAS STUDIO — DEV | PILOTO')
+    : buildInfo?.isIsolatedBeta
+      ? 'Beta Unificado'
+      : null
+  useEffect(() => {
+    if (buildInfo?.isDevPilot && buildInfo.environmentBadgeLabel) {
+      document.title = buildInfo.environmentBadgeLabel
+    }
+  }, [buildInfo?.isDevPilot, buildInfo?.environmentBadgeLabel])
   const displayText = [`v${version}`, envLabel, shortCommit].filter(Boolean).join(' · ')
   const titleText = buildInfo
     ? `${buildInfo.label}${buildInfo.branch ? ` · branch ${buildInfo.branch}` : ''}`

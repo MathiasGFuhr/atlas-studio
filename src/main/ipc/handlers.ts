@@ -1,4 +1,4 @@
-import { ipcMain, dialog, clipboard, shell } from 'electron'
+import { app, ipcMain, dialog, clipboard, shell } from 'electron'
 import type { BrowserWindow } from 'electron'
 import { IPC } from '../../shared/types'
 import type {
@@ -21,6 +21,7 @@ import type {
 import { projectRepository } from '../repositories/projectRepository'
 import { silentProcessManager } from '../services/process/SilentProcessManager'
 import { describeBuild, getBuildInfo } from '../buildIdentity'
+import { resolveAtlasRuntimeEnvironment } from '../../shared/runtimeEnvironment'
 import type { ComfyConfigPatch } from '../../shared/comfy'
 import type { RunpodStartPodRequest, RunpodStopPodRequest } from '../../shared/runpod'
 import type { ComfyConnectConfirmRequest } from '../../shared/comfyConnect'
@@ -1805,6 +1806,7 @@ export function registerIpcHandlers(deps: {
 
   ipcMain.handle(IPC.system.getBuildInfo, () => {
     const info = getBuildInfo()
+    const runtimeEnv = resolveAtlasRuntimeEnvironment(process.env, Boolean(app?.isPackaged))
     return {
       version: info?.version ?? null,
       commit: info?.commit ?? null,
@@ -1812,7 +1814,11 @@ export function registerIpcHandlers(deps: {
       branch: info?.branch ?? null,
       builtAt: info?.builtAt ?? null,
       dirty: Boolean(info?.dirty),
-      isIsolatedBeta: Boolean(process.env.ATLAS_USER_DATA_DIR?.trim()),
+      isIsolatedBeta: runtimeEnv.isIsolatedBeta,
+      environmentKind: runtimeEnv.kind,
+      isDevPilot: runtimeEnv.isDevPilot,
+      environmentBadgeLabel: runtimeEnv.badgeLabel,
+      environmentShortBadgeLabel: runtimeEnv.shortBadgeLabel,
       label: describeBuild(info),
     }
   })

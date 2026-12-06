@@ -13,6 +13,7 @@ import {
 } from './boot'
 import { flushDatabasePersist } from './db/database'
 import { describeBuild, getBuildInfo, verifyBundleFreshness } from './buildIdentity'
+import { resolveAtlasRuntimeEnvironment } from '../shared/runtimeEnvironment'
 import { stopElectronInProcessCentralBroker } from './services/aiStudio/mcp/atlasCentralBroker'
 import { killActiveFfmpegProcesses } from './services/audio/ffmpeg'
 import { killActiveTranscribeProcesses } from './services/shorts/transcribeLocal'
@@ -113,16 +114,17 @@ function createWindow() {
   const preloadPath = resolvePreloadPath()
   console.log('[atlas] preload:', preloadPath)
 
-  const isIsolatedProfile = Boolean(process.env.ATLAS_USER_DATA_DIR?.trim())
+  const runtimeEnv = resolveAtlasRuntimeEnvironment(process.env, app.isPackaged)
+  const resolvedWindowTitle = `${runtimeEnv.windowTitlePrefix}${
+    getBuildInfo()?.commitShort ? ` · build ${getBuildInfo()!.commitShort}${getBuildInfo()!.dirty ? '+' : ''}` : ''
+  }`
   const mainWindow = new BrowserWindow({
     width: MAIN_WINDOW_WIDTH,
     height: MAIN_WINDOW_HEIGHT,
     minWidth: 1280,
     minHeight: 720,
     backgroundColor: APP_BACKGROUND,
-    title: `${isIsolatedProfile ? 'Atlas Studio · BETA PILOTO ISOLADO' : 'Atlas Studio'}${
-      getBuildInfo()?.commitShort ? ` · build ${getBuildInfo()!.commitShort}${getBuildInfo()!.dirty ? '+' : ''}` : ''
-    }`,
+    title: resolvedWindowTitle,
     icon: resolveAppIcon(),
     show: false,
     webPreferences: {
@@ -131,6 +133,12 @@ function createWindow() {
       nodeIntegration: false,
       sandbox: true,
     },
+  })
+  mainWindow.on('page-title-updated', (event) => {
+    event.preventDefault()
+    if (!mainWindow.isDestroyed()) {
+      mainWindow.setTitle(resolvedWindowTitle)
+    }
   })
   setMainWindow(mainWindow)
 

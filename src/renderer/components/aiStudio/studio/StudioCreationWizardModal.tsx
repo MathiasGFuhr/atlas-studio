@@ -215,6 +215,22 @@ export function StudioCreationWizardModal({
   const [startAnalysisOnCreate, setStartAnalysisOnCreate] = useState<boolean>(
     () => !isSupervisedIsolatedProfile && savedDefaults.autonomyLevel !== 'step_by_step',
   )
+  const [pilotEnvLabel, setPilotEnvLabel] = useState<string | null>(null)
+
+  useEffect(() => {
+    let active = true
+    api?.system
+      ?.getBuildInfo?.()
+      .then((info) => {
+        if (active && info?.isDevPilot && info.environmentBadgeLabel) {
+          setPilotEnvLabel(info.environmentBadgeLabel)
+        }
+      })
+      .catch(() => undefined)
+    return () => {
+      active = false
+    }
+  }, [api])
 
   useEffect(() => {
     if (startAnalysisTouched) return
@@ -736,7 +752,22 @@ export function StudioCreationWizardModal({
       onClose={onClose}
       maxWidth="max-w-5xl"
       testId="studio-creation-wizard"
-      title="Nova produção — Clipe com IA"
+      title={
+        pilotEnvLabel ? (
+          <span className="inline-flex flex-wrap items-center gap-2">
+            <span>Nova produção — Clipe com IA</span>
+            <span
+              data-testid="wizard-pilot-environment-badge"
+              className="inline-flex items-center gap-1.5 rounded-full border border-gold/40 bg-gold/10 px-2.5 py-0.5 text-xs font-semibold tracking-[0.08em] text-gold"
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-gold" aria-hidden="true" />
+              {pilotEnvLabel}
+            </span>
+          </span>
+        ) : (
+          'Nova produção — Clipe com IA'
+        )
+      }
       subtitle="Configure música, direção artística, provedores e nível de automação em 4 etapas."
       footer={
         <>
