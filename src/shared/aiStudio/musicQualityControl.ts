@@ -22,8 +22,12 @@ export interface IndependentVocalRegion {
   endSec: number
   vocalScore: number
   bandScore?: number
+  choirScore?: number
   subtype?: string
   hasWordlessVocal?: boolean
+  ambiguous?: boolean
+  stemSeparationMode?: string
+  probableInstrument?: string | null
 }
 
 export type MusicQcIssueCode =
@@ -470,7 +474,7 @@ export function auditMusicAnalysisQuality(input: {
         )
         const vocalOverlap = acousticVocals.reduce(
           (acc, v) =>
-            v.vocalScore >= 0.68
+            v.vocalScore >= 0.68 && v.ambiguous !== true
               ? acc + overlapSec(cut.editStartSec, cut.editEndSec, v.startSec, v.endSec)
               : acc,
           0,

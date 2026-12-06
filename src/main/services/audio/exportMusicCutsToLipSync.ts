@@ -3,7 +3,7 @@ import path from 'node:path'
 import type { AudioExportFormat, Mp3Bitrate } from '../../../shared/audio/audioExport'
 import { numberedExportName, sanitizeExportName } from '../../../shared/audio/audioCutService'
 import type { LipSyncRef, LipSyncSubject } from '../../../shared/lipSyncRefs'
-import type { MusicCaption, MusicSegment } from '../../../shared/musicAnalysis'
+import type { MusicCaption, MusicCutKind, MusicSegment } from '../../../shared/musicAnalysis'
 import { buildSrt, cuesForClip } from '../../../shared/shortsExport'
 import { lipSyncRefRepository } from '../../repositories/lipSyncRefRepository'
 import { musicRepository } from '../../repositories/musicRepository'
@@ -24,7 +24,7 @@ export type MusicCutLipSyncInput = {
     start: number
     end: number
     label: string
-    kind?: 'canto' | 'banda'
+    kind?: MusicCutKind
     subtype?: string
     requiresReview?: boolean
     lipSyncEligible?: boolean

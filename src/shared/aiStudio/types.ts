@@ -72,11 +72,16 @@ export type AiStudioProductionFormat =
 
 export type AiStudioIntervalClass =
   | 'lead_vocal'
-  | 'choir'
-  | 'instrumental'
-  | 'silence_ambience'
   | 'spoken'
+  | 'choir'
+  | 'vocalization'
+  | 'instrumental'
+  | 'breath'
+  | 'pause'
+  | 'silence_ambience'
+  | 'transition'
   | 'mixed'
+  | 'uncertain'
 
 export type AiStudioSceneKind = 'vocal_lipsync' | 'broll'
 

@@ -475,7 +475,7 @@ const api = {
         start: number
         end: number
         label: string
-        kind?: 'canto' | 'banda'
+        kind?: 'canto' | 'fala' | 'banda' | 'incerto'
         subtype?: string
         requiresReview?: boolean
         lipSyncEligible?: boolean

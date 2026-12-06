@@ -221,6 +221,7 @@ import {
   AiStudioStructuredAiRouter,
   type AiStudioStructuredStepRunner,
 } from './AiStudioStructuredAiRouter'
+import { buildBpmAssessment } from '../../../shared/aiStudio/bpmAssessment'
 import type { AiStudioMusicalInterpretationRecord } from '../../../shared/aiStudio/musicInterpretation'
 import { runAiStudioMusicalInterpretation } from './AiStudioMusicInterpretationService'
 import type { AntigravityService } from '../antigravity/AntigravityService'
@@ -3967,6 +3968,11 @@ export class AiStudioProductionOrchestrator {
           lowConfidenceCueCount,
           musicQualityReport: persistedMusicQualityReport,
           estimatedBpm: persistedEstimatedBpm,
+          bpmAssessment: buildBpmAssessment({
+            estimatedBpm: persistedEstimatedBpm,
+            sunoStyle: run.sunoStyle,
+            userCreativeNotes: run.userCreativeNotes,
+          }),
           musicalInterpretation: persistedMusicalInterpretation,
         }
         : null,
@@ -4315,19 +4321,34 @@ export class AiStudioProductionOrchestrator {
   }
 
   private mapPlannedCutsToMusicSegments(plannedCuts: PlannedMusicCut[]): MusicSegment[] {
-    return plannedCuts.map((cut) => ({
-      id: `cut-${cut.sceneNumber}-${Math.round(cut.editStartSec * 100)}`,
-      start: cut.editStartSec,
-      end: cut.editEndSec,
-      label: cut.label,
-      source: 'auto',
-      reason: cut.reason,
-      confidence: cut.confidence,
-      kind: cut.requiresLipSync ? 'canto' : 'banda',
-      subtype: cut.intervalClass,
-      requiresReview: cut.needsHumanReview,
-      lipSyncEligible: cut.requiresLipSync,
-    }))
+    return plannedCuts.map((cut) => {
+      const kind: MusicSegment['kind'] =
+        cut.intervalClass === 'spoken'
+          ? 'fala'
+          : cut.intervalClass === 'uncertain'
+            ? 'incerto'
+            : cut.requiresLipSync
+              ? 'canto'
+              : 'banda'
+      return {
+        id: `cut-${cut.sceneNumber}-${Math.round(cut.editStartSec * 100)}`,
+        start: cut.editStartSec,
+        end: cut.editEndSec,
+        label: cut.label,
+        source: 'auto',
+        reason: cut.reason,
+        confidence: cut.confidence,
+        kind,
+        subtype: cut.intervalClass,
+        ...(cut.section ? { section: cut.section } : {}),
+        requiresReview: cut.needsHumanReview,
+        lipSyncEligible: cut.requiresLipSync,
+        ...(cut.classificationEvidence ? { classificationEvidence: cut.classificationEvidence } : {}),
+        preliminaryPendingP05: cut.preliminaryPendingP05 ?? true,
+        ...(cut.subEvents && cut.subEvents.length > 0 ? { subEvents: cut.subEvents } : {}),
+        ...(cut.timingSpec ? { timingSpec: cut.timingSpec } : {}),
+      }
+    })
   }
 
   private isRunPausedByUser(runId: string): boolean {
@@ -5147,6 +5168,25 @@ export class AiStudioProductionOrchestrator {
       },
     )
 
+    // Persiste alinhamento antes do preview_cut_plan para que a classificação temporal utilize
+    // os marcadores estruturais reais (fala vs canto) e a interpretação da IA já gravada em disco.
+    try {
+      writeAtomicJsonArtifact(rootDir, '02_Legendas', 'subtitles-aligned.json', {
+        projectId: project.id,
+        trackId: track.id,
+        alignedAt: new Date().toISOString(),
+        alignmentMode: alignedReport.alignmentMode ?? 'word_level',
+        averageConfidence: alignedReport.averageConfidence,
+        lowConfidenceCount: alignedReport.lowConfidenceCount,
+        unmatchedLineCount: alignedReport.unmatchedLineCount,
+        qualityControl: pipelineResult.qualityReport,
+        captions: finalCaptionsForDb,
+        lines: alignedReport.lines,
+      })
+    } catch {
+      /* artefato auxiliar */
+    }
+
     const effectiveCutBounds = resolveEffectiveCutPlannerBounds(
       run.productionConfig?.lipsyncCutDuration,
       run.lipsyncWorkflowPreset,
@@ -5160,6 +5200,10 @@ export class AiStudioProductionOrchestrator {
         targetCutSec: effectiveCutBounds.targetCutSec,
         maxCutSec: effectiveCutBounds.maxCutSec,
         generationMarginSec: 1,
+        cutDurationMode: effectiveCutBounds.mode,
+        workflowFps: 24,
+        workflowPaddingSec: 1,
+        workflowCatalogMaxSec: effectiveCutBounds.workflowLimitSec,
         ownerUserId,
         requestId: `cuts-${run.id}-${Date.now()}`,
       },
@@ -5321,6 +5365,11 @@ export class AiStudioProductionOrchestrator {
       usedRetryRepair: pipelineResult.retryAttemptsExecuted > 0,
     })
 
+    const bpmAssessment = buildBpmAssessment({
+      estimatedBpm: pipelineResult.estimatedBpm,
+      sunoStyle: run.sunoStyle,
+      userCreativeNotes: run.userCreativeNotes,
+    })
     writeAtomicJsonArtifact(rootDir, '01_Audio', `music-analysis-${track.id}.json`, {
       trackId: track.id,
       audioSha256: pipelineResult.audioSha256,
@@ -5330,6 +5379,7 @@ export class AiStudioProductionOrchestrator {
       pipelineTimingsMs: pipelineResult.timingsMs,
       pipelineCacheHit: pipelineResult.cacheHit,
       pipelineCacheKey: pipelineResult.cacheKey,
+      bpmAssessment,
       qualityControl: finalQualityReport,
       musicalInterpretation,
       epistemicSeparation: updatedAnalysisPayload.epistemicSeparation,

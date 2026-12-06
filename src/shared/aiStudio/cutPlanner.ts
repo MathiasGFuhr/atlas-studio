@@ -1,6 +1,18 @@
-import type { MusicAnalysis, MusicCaption } from '../musicAnalysis'
-import { autoCutByVocals, type AcousticVocalEvidenceRegion } from '../audio/vocalAutoCut'
+import type {
+  MusicAnalysis,
+  MusicCaption,
+  MusicSegmentSubEvent,
+  MusicSegmentTimingSpec,
+} from '../musicAnalysis'
+import {
+  autoCutByVocals,
+  isConfirmedIndependentVocalRegion,
+  type AcousticVocalEvidenceRegion,
+  type VocalStructuralHint,
+} from '../audio/vocalAutoCut'
 import { clampTime, roundTime } from '../audio/time'
+import type { AlignedLyricLine } from './lyricAlignment'
+import type { MusicalAiInterpretationOutput } from './musicInterpretation'
 import type { AiStudioIntervalClass } from './types'
 
 export type PlannedCutRecommendedVideoEngine =
@@ -11,9 +23,12 @@ export type PlannedCutRecommendedVideoEngine =
 export interface PlannedMusicCut {
   sceneNumber: number
   label: string
+  /** Nome da seção musical correspondente (ex.: "Fala de acolhimento", "Verso 1", "Interlúdio"). */
+  section?: string
   intervalClass: AiStudioIntervalClass
+  /** Indica elegibilidade potencial para LipSync (NÃO equivale a decisão definitiva de geração, que ocorre em P05). */
   requiresLipSync: boolean
-  /** Motor de vídeo recomendado conforme a classificação musical (Canto -> LTX LipSync, Instrumental -> LTX Banda, Pausa/B-roll -> Flow/Veo). */
+  /** Motor de vídeo sugerido preliminarmente (decisão cinematográfica final de geração ocorre em P05). */
   recommendedVideoEngine?: PlannedCutRecommendedVideoEngine
   /** Evidência acústica vocal independente medida neste intervalo (0..1). */
   acousticVocalScore?: number
@@ -24,7 +39,7 @@ export interface PlannedMusicCut {
   editStartSec: number
   editEndSec: number
   editDurationSec: number
-  /** Fronteira expandida para geração no ComfyUI LTX (limitada aos limites acústicos reais de cada trecho). */
+  /** Fronteira expandida para geração no ComfyUI LTX (limitada aos limites acústicos reais e ao teto do workflow). */
   genStart: number
   genEnd: number
   genDuration: number
@@ -51,6 +66,14 @@ export interface PlannedMusicCut {
   lyricExcerpt: string
   confidence: number
   needsHumanReview?: boolean
+  /** Evidência objetiva que fundamentou a classificação temporal deste trecho. */
+  classificationEvidence?: string
+  /** Marca explícita de que os cortes da P03 são preliminares (P05 decide cobertura cinematográfica). */
+  preliminaryPendingP05?: boolean
+  /** Sub-eventos internos preservados quando um intervalo contínuo mistura atuação/pausa/região DSP ambígua. */
+  subEvents?: MusicSegmentSubEvent[]
+  /** Separação explícita dos 4 conceitos temporais (intervalo musical, áudio preparado, vídeo LTX, uso na timeline). */
+  timingSpec?: MusicSegmentTimingSpec
   reason: string
 }
 
@@ -59,8 +82,18 @@ export interface PlannedCutSummary {
   masterDurationSec: number
   cuts: PlannedMusicCut[]
   vocalCutCount: number
+  spokenCutCount?: number
   instrumentalOrSupportCutCount: number
+  uncertainOrReviewCount?: number
   coverageGapSec: number
+  preliminaryPendingP05?: boolean
+  workflowCapacitySummary?: {
+    fps: number
+    paddingSec: number
+    catalogMaxSec: number | null
+    maxInjectedDurationSecObserved: number
+    allWithinCatalogLimit: boolean
+  }
 }
 
 function cuesOverlapping(
@@ -212,23 +245,143 @@ function computeDynamicCutMargins(input: {
   }
 }
 
+function isSpokenTag(tag: string | null | undefined): boolean {
+  if (!tag) return false
+  return /\b(spoken|falad[oa]|fala|narra[çc][ãa]o|declama[çc][ãa]o|speech|monologue)\b/i.test(tag)
+}
+
+function buildStructuralHints(input: {
+  alignedLines?: AlignedLyricLine[] | null
+  interpretationSections?: MusicalAiInterpretationOutput['sections'] | null
+}): VocalStructuralHint[] {
+  const hints: VocalStructuralHint[] = []
+  if (input.interpretationSections && input.interpretationSections.length > 0) {
+    for (const sec of input.interpretationSections) {
+      if (!Number.isFinite(sec.startSec) || !Number.isFinite(sec.endSec) || sec.endSec <= sec.startSec) {
+        continue
+      }
+      let kind: VocalStructuralHint['kind'] = 'sung'
+      if (sec.sectionType === 'spoken_word' || sec.vocalRole === 'fala' || isSpokenTag(sec.name)) {
+        kind = 'spoken'
+      } else if (sec.sectionType === 'intro') {
+        kind = 'intro'
+      } else if (sec.sectionType === 'transition') {
+        kind = 'transition'
+      } else if (sec.sectionType === 'instrumental_break') {
+        kind = 'instrumental'
+      } else if (sec.sectionType === 'outro' && (sec.vocalRole === 'banda' || sec.vocalRole === 'pausa')) {
+        kind = 'outro'
+      }
+      hints.push({
+        startSec: sec.startSec,
+        endSec: sec.endSec,
+        kind,
+        sectionName: sec.name,
+        vocalRole: sec.vocalRole,
+      })
+    }
+    return hints
+  }
+
+  // Fallback estrutural direto da letra oficial alinhada (funciona mesmo sem interpretação IA)
+  const matched = (input.alignedLines ?? [])
+    .filter((l) => l.start != null && l.end != null && l.end > l.start)
+    .sort((a, b) => (a.start ?? 0) - (b.start ?? 0))
+  for (const line of matched) {
+    const spoken =
+      isSpokenTag(line.sectionTag) || (line.deliveryTags ?? []).some((t) => isSpokenTag(t))
+    const sectionName = line.sectionTag?.trim() || (spoken ? 'Fala' : 'Canto')
+    const kind: VocalStructuralHint['kind'] = spoken ? 'spoken' : 'sung'
+    const prev = hints[hints.length - 1]
+    if (
+      prev &&
+      prev.kind === kind &&
+      prev.sectionName === sectionName &&
+      (line.start ?? 0) - prev.endSec <= 3.2
+    ) {
+      prev.endSec = Math.max(prev.endSec, line.end ?? prev.endSec)
+    } else {
+      hints.push({
+        startSec: line.start!,
+        endSec: line.end!,
+        kind,
+        sectionName,
+        vocalRole: spoken ? 'fala' : 'cantor',
+      })
+    }
+  }
+  return hints
+}
+
+function findDominantHint(
+  hints: VocalStructuralHint[],
+  start: number,
+  end: number,
+): VocalStructuralHint | null {
+  let bestOv = 0
+  let best: VocalStructuralHint | null = null
+  for (const h of hints) {
+    const ov = Math.max(0, Math.min(end, h.endSec) - Math.max(start, h.startSec))
+    if (ov > bestOv) {
+      bestOv = ov
+      best = h
+    }
+  }
+  return bestOv >= Math.min(0.4, (end - start) * 0.25) ? best : null
+}
+
+function classLabelPt(cls: AiStudioIntervalClass): string {
+  switch (cls) {
+    case 'lead_vocal':
+      return 'Canto'
+    case 'spoken':
+      return 'Fala'
+    case 'choir':
+      return 'Harmonia / Coral'
+    case 'vocalization':
+      return 'Vocalização'
+    case 'mixed':
+      return 'Fala + Canto'
+    case 'transition':
+      return 'Transição'
+    case 'pause':
+      return 'Pausa'
+    case 'breath':
+      return 'Respiração'
+    case 'silence_ambience':
+      return 'Silêncio'
+    case 'uncertain':
+      return 'Incerto · Revisar'
+    case 'instrumental':
+    default:
+      return 'Instrumental'
+  }
+}
+
 /**
- * Planeja cortes musicais naturais (Seção 05 do Documento Mestre):
+ * Planeja cortes musicais naturais (Seção 05 do Documento Mestre + P03):
  * - Usa `masterDurationSec` (quando fornecido) como referência temporal soberana, impedindo truncamento por preview.
  * - Cobre [0, masterDurationSec] sem lacunas nem sobreposições na janela editorial.
- * - Calcula individualmente `editStartSec`, `editEndSec`, `genStartSec`, `genEndSec`, `syncOffsetSec` e margens disponíveis
- *   conforme os limites acústicos reais de cada trecho (sem assumir `syncOffsetSec` fixo de 1.0s).
+ * - Distingue fala, canto, harmonias, vocalizações, instrumental, pausas, transições e regiões incertas (BUG-P03-01 / BUG-P03-02).
+ * - Nunca promove regiões DSP ambíguas sem letra para canto confirmado; marca revisão humana quando inconclusivo.
+ * - Respeita limites declarados de workflow LTX (incluindo handles + padding + regra `8n + 1`).
  */
 export function planNaturalMusicCuts(input: {
   analysis: MusicAnalysis
   masterDurationSec?: number
   captions?: MusicCaption[]
+  alignedLines?: AlignedLyricLine[] | null
+  interpretationSections?: MusicalAiInterpretationOutput['sections'] | null
   acousticVocalRegions?: AcousticVocalEvidenceRegion[] | null
   samples?: Float32Array | null
   minCutSec?: number
   targetCutSec?: number | null
   maxCutSec?: number
   generationMarginSec?: number
+  cutDurationMode?: 'intelligent' | 'custom'
+  workflowFps?: number
+  workflowPaddingSec?: number
+  workflowCatalogMaxSec?: number | null
 }): PlannedCutSummary {
   const duration = roundTime(
     Math.max(0, input.masterDurationSec ?? 0, input.analysis.duration),
@@ -240,16 +393,42 @@ export function planNaturalMusicCuts(input: {
       masterDurationSec: 0,
       cuts: [],
       vocalCutCount: 0,
+      spokenCutCount: 0,
       instrumentalOrSupportCutCount: 0,
+      uncertainOrReviewCount: 0,
       coverageGapSec: 0,
+      preliminaryPendingP05: true,
     }
   }
 
   const minSec = Math.max(3, input.minCutSec ?? 5)
-  const maxSec = Math.max(minSec + 1, input.maxCutSec ?? 12)
+  const requestedMaxSec = Math.max(minSec + 1, input.maxCutSec ?? 12)
   const maxMargin = clampTime(input.generationMarginSec ?? 1.15, 0, 3)
+  const workflowFps = Math.max(12, Math.round(input.workflowFps ?? 24))
+  const workflowPaddingSec = Math.max(0, Math.floor(input.workflowPaddingSec ?? 1))
+  const catalogMaxSec =
+    typeof input.workflowCatalogMaxSec === 'number' &&
+    Number.isFinite(input.workflowCatalogMaxSec) &&
+    input.workflowCatalogMaxSec > 0
+      ? input.workflowCatalogMaxSec
+      : null
+
+  // No modo inteligente, reserva folga para os handles acústicos + padding (+1s) do LTX-2.3
+  // para que `floor(genDuration) + padding <= catalogMaxSec` (ex.: <= 24s / 577 frames no HQ-A).
+  const isCustomMode = input.cutDurationMode === 'custom'
+  const packMaxSec =
+    catalogMaxSec != null
+      ? isCustomMode
+        ? Math.min(requestedMaxSec, catalogMaxSec)
+        : Math.min(requestedMaxSec, Math.max(minSec + 1, catalogMaxSec - Math.min(2, maxMargin * 2)))
+      : requestedMaxSec
+
   const captions = input.captions ?? []
   const acousticVocalRegions = input.acousticVocalRegions ?? []
+  const structuralHints = buildStructuralHints({
+    alignedLines: input.alignedLines,
+    interpretationSections: input.interpretationSections,
+  })
 
   const effectiveAnalysis: MusicAnalysis =
     input.analysis.duration === duration
@@ -258,10 +437,11 @@ export function planNaturalMusicCuts(input: {
 
   const rawSegments = autoCutByVocals(effectiveAnalysis, {
     minSec,
-    maxSec,
+    maxSec: packMaxSec,
     targetSec: input.targetCutSec ?? null,
     captions,
     acousticVocalRegions,
+    structuralHints: structuralHints.length > 0 ? structuralHints : null,
     samples: input.samples ?? null,
   })
 
@@ -278,7 +458,11 @@ export function planNaturalMusicCuts(input: {
 
   const cuts: PlannedMusicCut[] = []
   let vocalCutCount = 0
+  let spokenCutCount = 0
   let instrumentalCount = 0
+  let uncertainOrReviewCount = 0
+  let maxInjectedObserved = 0
+  let allWithinCatalogLimit = true
 
   for (let i = 0; i < normalized.length; i += 1) {
     const seg = normalized[i]!
@@ -293,22 +477,61 @@ export function planNaturalMusicCuts(input: {
     const editorialLyricExcerpt = effectiveEditorialCues.map((c) => c.text.trim()).join('\n')
     const lyricExcerpt = editorialLyricExcerpt
 
-    // Avalia atividade vocal acústica independente neste corte — ausência de legenda não implica ausência de canto!
+    const dominantHint = findDominantHint(structuralHints, editStart, editEnd)
+    const sectionName = seg.section || dominantHint?.sectionName || undefined
+
+    // Separa explicitamente evidência vocal acústica CONFIRMADA (Demucs não ambíguo) vs AMBÍGUA (DSP estéreo).
     let weightedAcousticVocal = 0
-    let strongAcousticVocalSec = 0
+    let confirmedAcousticVocalSec = 0
+    let ambiguousDspVocalSec = 0
+    let confirmedChoirSec = 0
+    const ambiguousSpans: Array<{ start: number; end: number; score: number }> = []
+
     for (const vr of acousticVocalRegions) {
-      const ov = Math.max(0, Math.min(editEnd, vr.endSec) - Math.max(editStart, vr.startSec))
-      if (ov > 0) {
-        weightedAcousticVocal += ov * vr.vocalScore
-        if (vr.vocalScore >= 0.64) strongAcousticVocalSec += ov
+      const ovStart = Math.max(editStart, vr.startSec)
+      const ovEnd = Math.min(editEnd, vr.endSec)
+      const ov = Math.max(0, ovEnd - ovStart)
+      if (ov <= 0) continue
+      weightedAcousticVocal += ov * vr.vocalScore
+      if (isConfirmedIndependentVocalRegion(vr)) {
+        confirmedAcousticVocalSec += ov
+        if ((vr.choirScore ?? 0) >= 0.6) confirmedChoirSec += ov
+      } else if (vr.vocalScore >= 0.62) {
+        ambiguousDspVocalSec += ov
+        if (ov >= 1.2) {
+          ambiguousSpans.push({
+            start: roundTime(ovStart, 2),
+            end: roundTime(ovEnd, 2),
+            score: roundTime(vr.vocalScore, 2),
+          })
+        }
       }
     }
+
     const acousticVocalScore = roundTime(
       Math.min(1, weightedAcousticVocal / Math.max(0.05, editDuration)),
       3,
     )
-    const strongAcousticVocal = strongAcousticVocalSec / Math.max(0.05, editDuration) >= 0.42
-    const markedVocal = /\bcanto\b/i.test(seg.label) || overlappingCues.length > 0 || strongAcousticVocal
+    const hasConfirmedIndependentVocal =
+      confirmedAcousticVocalSec / Math.max(0.05, editDuration) >= 0.42
+    const ambiguousDspRatio = ambiguousDspVocalSec / Math.max(0.05, editDuration)
+
+    // Detecta presença simultânea de fala e canto quando houver linhas alinhadas ou hints cobrindo este corte
+    const spokenHintOverlapSec = structuralHints
+      .filter((h) => h.kind === 'spoken')
+      .reduce((acc, h) => acc + Math.max(0, Math.min(editEnd, h.endSec) - Math.max(editStart, h.startSec)), 0)
+    const sungHintOverlapSec = structuralHints
+      .filter((h) => h.kind === 'sung')
+      .reduce((acc, h) => acc + Math.max(0, Math.min(editEnd, h.endSec) - Math.max(editStart, h.startSec)), 0)
+
+    const hasAlignedSpeechOrSinging = overlappingCues.length > 0
+    const hasSpoken =
+      hasAlignedSpeechOrSinging &&
+      (spokenHintOverlapSec >= 1.0 || /\bfala\b/i.test(seg.label || '') || dominantHint?.kind === 'spoken')
+    const hasSung =
+      (hasAlignedSpeechOrSinging &&
+        (sungHintOverlapSec >= 1.0 || (!hasSpoken && !/\bfala\b/i.test(seg.label || '')))) ||
+      hasConfirmedIndependentVocal
 
     const silenceSec = effectiveAnalysis.silence.reduce((acc, s) => {
       return acc + Math.max(0, Math.min(editEnd, s.end) - Math.max(editStart, s.start))
@@ -316,19 +539,118 @@ export function planNaturalMusicCuts(input: {
     const silenceRatio = silenceSec / Math.max(0.05, editDuration)
 
     let intervalClass: AiStudioIntervalClass = 'instrumental'
-    if (markedVocal) {
+    let needsHumanReview = false
+    let classificationEvidence = ''
+    let reason = ''
+    const subEvents: MusicSegmentSubEvent[] = []
+
+    if (hasSpoken && hasSung) {
+      intervalClass = 'mixed'
+      classificationEvidence = `Fala (${roundTime(spokenHintOverlapSec, 1)}s) e canto (${roundTime(sungHintOverlapSec, 1)}s) alinhados na mesma janela contínua.`
+      reason = 'Performance contínua contendo fala e canto — sub-eventos preservados para direção e prompts.'
+      for (const h of structuralHints) {
+        const s = Math.max(editStart, h.startSec)
+        const e = Math.min(editEnd, h.endSec)
+        if (e - s >= 0.5) {
+          subEvents.push({
+            start: roundTime(s, 2),
+            end: roundTime(e, 2),
+            classification: h.kind === 'spoken' ? 'spoken' : h.kind === 'sung' ? 'lead_vocal' : h.kind,
+            label: h.sectionName || (h.kind === 'spoken' ? 'Fala' : 'Canto'),
+            evidence: 'Fronteira alinhada por letra e estrutura musical',
+          })
+        }
+      }
+    } else if (hasSpoken) {
+      intervalClass = 'spoken'
+      classificationEvidence = `${effectiveEditorialCues.length} frase(s) falada(s) alinhada(s) (${sectionName || 'Spoken Word'}).`
+      reason = 'Trecho falado (Spoken Word) — distinto de canto para direção de atuação, câmera e LipSync.'
+    } else if (hasAlignedSpeechOrSinging) {
       intervalClass = 'lead_vocal'
+      classificationEvidence = `${effectiveEditorialCues.length} verso(s) cantado(s) alinhado(s)${sectionName ? ` (${sectionName})` : ''}.`
+      reason =
+        seg.reason && !/sem canto/i.test(seg.reason)
+          ? seg.reason
+          : 'Frase vocal cantada com fronteira acústica natural.'
+    } else if (hasConfirmedIndependentVocal) {
+      if (confirmedChoirSec / Math.max(0.05, editDuration) >= 0.45) {
+        intervalClass = 'choir'
+        classificationEvidence = 'Atividade coral/harmonia confirmada em stem neural sem letra principal.'
+        reason = 'Harmonias vocais / coral sem texto principal — candidato a plano de conjunto/banda.'
+      } else {
+        intervalClass = 'vocalization'
+        classificationEvidence = 'Vocalização sem letra confirmada em separação neural.'
+        reason = 'Vocalização/melisma sem letra alinhada — verificar enquadramento na revisão.'
+      }
+      needsHumanReview = true
     } else if (silenceRatio >= 0.75) {
       intervalClass = 'silence_ambience'
+      classificationEvidence = `${Math.round(silenceRatio * 100)}% do intervalo abaixo do limiar de silêncio.`
+      reason = 'Silêncio / ambiência de sala.'
+    } else if (ambiguousDspRatio >= 0.68 && !dominantHint) {
+      // Região DSP ambígua sem confirmação estrutural instrumental -> classificada como incerta (jamais canto!)
+      intervalClass = 'uncertain'
+      needsHumanReview = true
+      classificationEvidence = `Sem letra alinhada; DSP detectou energia vocal ambígua em ${Math.round(ambiguousDspRatio * 100)}% do trecho (score médio ${acousticVocalScore}) sem confirmação estrutural.`
+      reason =
+        'Região incerta (heurística DSP ambígua sem letra alinhada) — requer escuta humana antes de decidir LipSync ou banda.'
+    } else if (dominantHint?.kind === 'transition') {
+      intervalClass = 'transition'
+      classificationEvidence = `Intervalo sem letra alinhada (${editDuration.toFixed(2)}s) identificado como transição (${dominantHint.sectionName || 'Transição'}).`
+      reason = 'Transição instrumental entre blocos vocais/falados (P05 decide banda, plateia ou B-roll).'
+    } else if (editDuration <= 1.4 && i > 0 && i < normalized.length - 1) {
+      intervalClass = 'breath'
+      classificationEvidence = `Respiro curto (${editDuration.toFixed(2)}s) entre frases.`
+      reason = 'Respiração / pausa curta entre frases.'
+    } else if (editDuration <= 2.5 && silenceRatio >= 0.25) {
+      intervalClass = 'pause'
+      classificationEvidence = `Pausa musical (${editDuration.toFixed(2)}s) sem letra alinhada.`
+      reason = 'Pausa dramática / respiro musical.'
+    } else {
+      intervalClass = 'instrumental'
+      const hasAmbiguousSubSpan = ambiguousDspVocalSec >= 2.0 || ambiguousSpans.length > 0
+      if (hasAmbiguousSubSpan) {
+        needsHumanReview = true
+        for (const sp of ambiguousSpans) {
+          subEvents.push({
+            start: sp.start,
+            end: sp.end,
+            classification: 'uncertain',
+            label: 'Energia vocal DSP ambígua (revisar)',
+            evidence: `DSP estéreo sem Demucs reportou vocalScore=${sp.score} com ambiguous=true e 0 palavras transcritas`,
+          })
+        }
+        classificationEvidence = `Sem letra alinhada${sectionName ? ` (${sectionName})` : ''}; porém o DSP estéreo sinalizou energia vocal ambígua em ${roundTime(ambiguousDspVocalSec, 1)}s (possível solo instrumental centralizado ou vocalização/backing).`
+        reason =
+          'Intervalo instrumental preliminar com subtrecho DSP ambíguo — requer escuta humana na P03 para confirmar ausência de vocalizações.'
+      } else {
+        classificationEvidence = `Sem letra alinhada (${editDuration.toFixed(2)}s${sectionName ? `, ${sectionName}` : ''}); sem atividade vocal confirmada.`
+        reason =
+          dominantHint?.kind === 'intro'
+            ? 'Abertura instrumental (P05 decide imagem de palco, banda ou B-roll).'
+            : dominantHint?.kind === 'outro'
+              ? 'Coda / encerramento após última linha vocal (conferir energia final em escuta real).'
+              : 'Performance instrumental / apoio musical (P05 decide cobertura).'
+      }
+      // Se é coda de encerramento após última fala/verso com duração longa (>= 8s), sinaliza revisão auditiva
+      if (dominantHint?.kind === 'outro' && editDuration >= 8) {
+        needsHumanReview = true
+      }
     }
 
-    const requiresLipSync = intervalClass === 'lead_vocal'
+    const requiresLipSync =
+      intervalClass === 'lead_vocal' ||
+      intervalClass === 'spoken' ||
+      intervalClass === 'mixed'
+
     const recommendedVideoEngine: PlannedCutRecommendedVideoEngine = requiresLipSync
       ? 'comfy_ltx_lipsync'
-      : intervalClass === 'silence_ambience'
+      : intervalClass === 'silence_ambience' || intervalClass === 'pause' || intervalClass === 'breath'
         ? 'google_flow_veo'
         : 'comfy_ltx_band'
-    if (requiresLipSync) vocalCutCount += 1
+
+    if (intervalClass === 'spoken') spokenCutCount += 1
+    else if (requiresLipSync) vocalCutCount += 1
     else instrumentalCount += 1
 
     const margins = computeDynamicCutMargins({
@@ -342,20 +664,90 @@ export function planNaturalMusicCuts(input: {
       onsets: effectiveAnalysis.onsets,
     })
 
-    const genStart = roundTime(Math.max(0, editStart - margins.appliedPreMarginSec), 3)
-    const genEnd = roundTime(Math.min(duration, editEnd + margins.appliedPostMarginSec), 3)
+    // Proteção de limite de workflow (Seção 7): garante que handles não empurrem `floor(genDuration) + padding`
+    // para além do teto declarado do workflow LTX (ex.: 24s / 577 frames no HQ-A, 30s / 721 frames no Original).
+    let appliedPre = margins.appliedPreMarginSec
+    let appliedPost = margins.appliedPostMarginSec
+    if (catalogMaxSec != null) {
+      // Maior genDuration que mantém `Math.floor(genDuration) + workflowPaddingSec <= catalogMaxSec`
+      const maxGenAllowed = Math.max(0.1, catalogMaxSec - workflowPaddingSec + 0.95)
+      const currentGen = editDuration + appliedPre + appliedPost
+      if (currentGen > maxGenAllowed) {
+        const allowedMarginsTotal = Math.max(0, roundTime(maxGenAllowed - editDuration, 3))
+        const sumMargins = appliedPre + appliedPost
+        if (sumMargins > 0) {
+          const ratio = allowedMarginsTotal / sumMargins
+          appliedPre = roundTime(appliedPre * ratio, 3)
+          appliedPost = roundTime(Math.max(0, allowedMarginsTotal - appliedPre), 3)
+        } else {
+          appliedPre = 0
+          appliedPost = 0
+        }
+      }
+    }
+
+    const genStart = roundTime(Math.max(0, editStart - appliedPre), 3)
+    const genEnd = roundTime(Math.min(duration, editEnd + appliedPost), 3)
     const genDuration = roundTime(genEnd - genStart, 3)
     const syncOffsetSec = roundTime(editStart - genStart, 3)
     const preMarginLyricBleed = cuesInGenerationMarginOnly(captions, genStart, editStart, editorialSet)
     const postMarginLyricBleed = cuesInGenerationMarginOnly(captions, editEnd, genEnd, editorialSet)
-    const conf = seg.confidence ?? (overlappingCues.length > 0 ? 0.88 : 0.78)
+
+    const workflowInjectedDurationSec = Math.max(1, Math.floor(genDuration) + workflowPaddingSec)
+    const workflowComputedFrames = workflowInjectedDurationSec * workflowFps + 1
+    const workflowSatisfies8nPlus1 = (workflowComputedFrames - 1) % 8 === 0
+    const workflowRawVideoDurationSec = roundTime(workflowComputedFrames / workflowFps, 3)
+    const withinWorkflowCatalogLimit =
+      catalogMaxSec == null ? true : workflowInjectedDurationSec <= catalogMaxSec
+    if (workflowInjectedDurationSec > maxInjectedObserved) {
+      maxInjectedObserved = workflowInjectedDurationSec
+    }
+    if (!withinWorkflowCatalogLimit) {
+      allWithinCatalogLimit = false
+      needsHumanReview = true
+    }
+
+    const conf =
+      intervalClass === 'uncertain'
+        ? 0.45
+        : needsHumanReview
+          ? Math.min(seg.confidence ?? 0.68, 0.68)
+          : (seg.confidence ?? (overlappingCues.length > 0 ? 0.88 : 0.78))
+    if (needsHumanReview || conf < 0.6) {
+      needsHumanReview = true
+      uncertainOrReviewCount += 1
+    }
+
+    const classPt = classLabelPt(intervalClass)
+    const label = sectionName
+      ? `Trecho ${i + 1} · ${classPt} (${sectionName})`
+      : `Trecho ${i + 1} · ${classPt}`
+
+    const timingSpec: MusicSegmentTimingSpec = {
+      editStartSec: editStart,
+      editEndSec: editEnd,
+      editDurationSec: editDuration,
+      genStartSec: genStart,
+      genEndSec: genEnd,
+      genDurationSec: genDuration,
+      syncOffsetSec,
+      workflowInjectedDurationSec,
+      workflowFps,
+      workflowComputedFrames,
+      workflowSatisfies8nPlus1,
+      workflowRawVideoDurationSec,
+      workflowCatalogMaxSec: catalogMaxSec,
+      withinWorkflowCatalogLimit,
+      timelineUsageNote:
+        editDuration >= 12
+          ? `Take de ${editDuration.toFixed(1)}s pode fornecer múltiplos planos menores na timeline usando syncOffsetSec=${syncOffsetSec.toFixed(2)}s sem perder sincronismo.`
+          : 'Intervalo preliminar — P05 decide se gera LipSync, banda ou B-roll editorial.',
+    }
 
     cuts.push({
       sceneNumber: i + 1,
-      label:
-        requiresLipSync && !/\bcanto\b/i.test(seg.label || '')
-          ? `Trecho ${i + 1} · Canto`
-          : seg.label || `Corte ${i + 1}`,
+      label,
+      ...(sectionName ? { section: sectionName } : {}),
       intervalClass,
       requiresLipSync,
       recommendedVideoEngine,
@@ -374,8 +766,8 @@ export function planNaturalMusicCuts(input: {
       genDurationSec: genDuration,
       availablePreMarginSec: margins.availablePreMarginSec,
       availablePostMarginSec: margins.availablePostMarginSec,
-      appliedPreMarginSec: margins.appliedPreMarginSec,
-      appliedPostMarginSec: margins.appliedPostMarginSec,
+      appliedPreMarginSec: appliedPre,
+      appliedPostMarginSec: appliedPost,
       syncOffsetSec,
       editorialLyricExcerpt,
       generationMarginLyrics: {
@@ -386,12 +778,12 @@ export function planNaturalMusicCuts(input: {
       },
       lyricExcerpt,
       confidence: conf,
-      needsHumanReview: conf < 0.6,
-      reason:
-        seg.reason ??
-        (requiresLipSync
-          ? `Frase vocal com fronteira acústica natural (margem pre=${margins.appliedPreMarginSec}s, post=${margins.appliedPostMarginSec}s)`
-          : `Intervalo instrumental / respiração apto para performance ou B-roll (margem pre=${margins.appliedPreMarginSec}s, post=${margins.appliedPostMarginSec}s)`),
+      needsHumanReview,
+      classificationEvidence,
+      preliminaryPendingP05: true,
+      ...(subEvents.length > 0 ? { subEvents } : {}),
+      timingSpec,
+      reason,
     })
   }
 
@@ -404,7 +796,17 @@ export function planNaturalMusicCuts(input: {
     masterDurationSec: duration,
     cuts,
     vocalCutCount,
+    spokenCutCount,
     instrumentalOrSupportCutCount: instrumentalCount,
+    uncertainOrReviewCount,
     coverageGapSec,
+    preliminaryPendingP05: true,
+    workflowCapacitySummary: {
+      fps: workflowFps,
+      paddingSec: workflowPaddingSec,
+      catalogMaxSec,
+      maxInjectedDurationSecObserved: maxInjectedObserved,
+      allWithinCatalogLimit,
+    },
   }
 }

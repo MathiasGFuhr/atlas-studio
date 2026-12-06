@@ -87,9 +87,16 @@ export type {
   AiStudioMusicalInterpretationRecord,
   MusicalAiInterpretationOutput,
 } from './musicInterpretation'
+export type {
+  AiStudioBpmAssessment,
+  AiStudioBpmConfidence,
+  AiStudioBpmStatus,
+} from './bpmAssessment'
+import type { MusicSegmentSubEvent, MusicSegmentTimingSpec } from '../musicAnalysis'
 import type { RunGenerationCountersReconciliation } from './generationCountersReconciliation'
 import type { MusicQualityControlReport } from './musicQualityControl'
 import type { AiStudioMusicalInterpretationRecord } from './musicInterpretation'
+import type { AiStudioBpmAssessment } from './bpmAssessment'
 
 export type AiStudioMusicAnalysisStage =
   | 'analyzing_audio'
@@ -968,13 +975,22 @@ export interface AiStudioIpcWorkspaceSnapshot {
       start: number
       end: number
       label: string
+      reason?: string
+      confidence?: number
       kind?: string
       subtype?: string
+      section?: string
+      requiresReview?: boolean
       lipSyncEligible?: boolean
+      classificationEvidence?: string
+      preliminaryPendingP05?: boolean
+      subEvents?: MusicSegmentSubEvent[]
+      timingSpec?: MusicSegmentTimingSpec
     }>
     lowConfidenceCueCount: number
     musicQualityReport?: MusicQualityControlReport | null
     estimatedBpm?: number | null
+    bpmAssessment?: AiStudioBpmAssessment | null
     musicalInterpretation?: AiStudioMusicalInterpretationRecord | null
   } | null
   musicAnalysisProgress?: AiStudioMusicAnalysisProgress | null

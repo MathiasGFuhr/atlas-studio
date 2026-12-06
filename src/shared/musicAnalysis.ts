@@ -3,8 +3,38 @@ import { formatTimecode as formatTimecodeMs, roundTime as roundTimeMs } from './
 export type MusicCutMode = 'automatico' | 'manual'
 export type MusicSegmentSource = 'auto' | 'manual' | 'codex' | 'antigravity'
 
-/** O que o trecho é: cantor em cena ou só a banda (intro, interlúdio, solo, final). */
-export type MusicCutKind = 'canto' | 'banda'
+/** O que o trecho é: cantor cantando, fala, banda/instrumental ou região incerta para revisão humana. */
+export type MusicCutKind = 'canto' | 'fala' | 'banda' | 'incerto'
+
+export interface MusicSegmentSubEvent {
+  start: number
+  end: number
+  classification: string
+  label: string
+  evidence: string
+}
+
+export interface MusicSegmentTimingSpec {
+  /** 1. Intervalo musical identificado no master. */
+  editStartSec: number
+  editEndSec: number
+  editDurationSec: number
+  /** 2. Duração do áudio preparado para geração (com handles acústicos). */
+  genStartSec: number
+  genEndSec: number
+  genDurationSec: number
+  syncOffsetSec: number
+  /** 3. Duração/frames do vídeo gerado pelo workflow LTX selecionado (quando aplicável). */
+  workflowInjectedDurationSec?: number | null
+  workflowFps?: number | null
+  workflowComputedFrames?: number | null
+  workflowSatisfies8nPlus1?: boolean | null
+  workflowRawVideoDurationSec?: number | null
+  workflowCatalogMaxSec?: number | null
+  withinWorkflowCatalogLimit?: boolean
+  /** 4. Nota sobre uso na timeline (um take longo pode gerar múltiplos planos na edição). */
+  timelineUsageNote?: string
+}
 
 export interface MusicSegment {
   id: string
@@ -14,21 +44,29 @@ export interface MusicSegment {
   source: MusicSegmentSource
   reason?: string
   confidence?: number
-  /** Canto (cantor) ou banda (sem cantor). Definido pelo corte automático com IA. */
+  /** Canto, fala, banda/instrumental ou incerto. Definido pelo planejamento temporal. */
   kind?: MusicCutKind
   /** Índices exatos em samples (quando produzidos pelo Motor de Inteligência Musical). */
   startSample?: number
   endSample?: number
-  /** Subclassificação musical detalhada (ex.: LEAD_VOCAL, CHOIR_ONLY, GUITAR_SOLO). */
+  /** Subclassificação musical detalhada (ex.: lead_vocal, spoken, choir, vocalization, instrumental, transition, pause, uncertain). */
   subtype?: string
-  /** Seção musical identificada (INTRO, VERSO 1, REFRÃO, SOLO, OUTRO...). */
+  /** Seção musical identificada (INTRO, FALA, VERSO 1, REFRÃO, INTERLÚDIO, PONTE, OUTRO...). */
   section?: string
-  /** Sinalização de revisão humana (ambiguidade, coral isolado, corte forçado). */
+  /** Sinalização de revisão humana (ambiguidade DSP, coral isolado, corte forçado, divergência). */
   requiresReview?: boolean
   forcedBoundary?: boolean
   lipSyncEligible?: boolean
   lipSyncTarget?: string | null
   probableInstrument?: string | null
+  /** Evidência resumida que justificou a classificação temporal deste trecho. */
+  classificationEvidence?: string
+  /** Marca explícita de que o intervalo é preliminar na P03 (decisão cinematográfica de geração ocorre em P05). */
+  preliminaryPendingP05?: boolean
+  /** Sub-eventos internos preservados quando um take contínuo contém mais de um tipo de atuação/transição. */
+  subEvents?: MusicSegmentSubEvent[]
+  /** Separação explícita entre intervalo musical, áudio de geração, vídeo do workflow e uso na timeline. */
+  timingSpec?: MusicSegmentTimingSpec
 }
 
 /** Fala com tempo, gerada a partir do áudio da faixa. */

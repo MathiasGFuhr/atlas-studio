@@ -395,6 +395,7 @@ export async function runRobustMusicTranscriptionAndAlignment(
       })
       acousticSnapshot = acoustic
       estimatedBpm = acoustic.estimatedBpm
+      const resolvedSepMode = stems?.mode ?? (pcmChannels >= 2 ? 'stereo_spectral_dsp' : 'mono_spectral_dsp')
       acousticVocalRegions = acoustic.regions
         .filter((r) => r.type === 'VOCAL' && r.endSec > r.startSec)
         .map((r) => ({
@@ -402,8 +403,12 @@ export async function runRobustMusicTranscriptionAndAlignment(
           endSec: r.endSec,
           vocalScore: r.vocalScore,
           bandScore: r.bandScore,
+          choirScore: r.choirScore,
           subtype: r.subtype,
           hasWordlessVocal: r.hasWordlessVocal,
+          ambiguous: r.ambiguous,
+          stemSeparationMode: resolvedSepMode,
+          probableInstrument: r.probableInstrument,
         }))
     } catch (err) {
       logger.warn('ai_studio.music_pipeline.acoustic_vad_fallback', {

@@ -473,8 +473,43 @@ function alignVocalLinesToWords(input: {
       continue
     }
 
-    const firstWordIdx = clustered[0]!.wordIdx
+    let firstWordIdx = clustered[0]!.wordIdx
     const lastWordIdx = clustered[clustered.length - 1]!.wordIdx
+
+    // Recuperação generalizável de palavra inicial dividida em 2 tokens pelo Whisper
+    // (ex.: "Nenhum" reconhecido como "Nem" + "um", sem descartar ~0.8s do início do verso).
+    const firstOfficialTok = foldTokens(line.text)[0] ?? ''
+    const firstMatchedWord = cleanWords[firstWordIdx]!
+    const firstMatchedFold = foldTokens(firstMatchedWord.word)[0] ?? ''
+    const alreadyMatchedFirst =
+      firstOfficialTok.length > 0 &&
+      tokenPairSimilarity(
+        firstOfficialTok,
+        phoneticKey(firstOfficialTok),
+        firstMatchedFold,
+        phoneticKey(firstMatchedFold),
+      ) >= 0.65
+    if (firstOfficialTok.length >= 4 && !alreadyMatchedFirst && firstWordIdx >= 2) {
+      const prev2 = cleanWords[firstWordIdx - 2]!
+      const prev1 = cleanWords[firstWordIdx - 1]!
+      const combinedFold = (foldTokens(prev2.word)[0] ?? '') + (foldTokens(prev1.word)[0] ?? '')
+      if (
+        combinedFold.length >= 3 &&
+        prev2.start >= prevEndSec - 0.12 &&
+        firstMatchedWord.start - prev2.start <= 3.2
+      ) {
+        const simSplit = tokenPairSimilarity(
+          firstOfficialTok,
+          phoneticKey(firstOfficialTok),
+          combinedFold,
+          phoneticKey(combinedFold),
+        )
+        if (simSplit >= 0.72) {
+          firstWordIdx = firstWordIdx - 2
+        }
+      }
+    }
+
     const spanWords = cleanWords
       .slice(firstWordIdx, lastWordIdx + 1)
       .map((w) => ({ word: w.word, start: w.start, end: w.end, probability: w.probability }))
@@ -483,13 +518,14 @@ function alignVocalLinesToWords(input: {
     let end = spanWords[spanWords.length - 1]!.end
 
     // Proteção universal contra estiramento DTW de artigo/partícula curta inicial após pausa instrumental
+    // ou quando uma palavra curta (<=3 letras, ex.: "E", "Mas", "Nem") é esticada >1.35s pelo DTW sobre silêncio/respiração.
     const firstTokFold = foldTokens(spanWords[0]!.word)[0] ?? ''
+    const firstWordDur = spanWords[0]!.end - spanWords[0]!.start
     if (
       firstTokFold.length <= 3 &&
-      spanWords[0]!.end - spanWords[0]!.start > 0.65 &&
-      start - prevEndSec >= 0.75
+      ((firstWordDur > 0.65 && start - prevEndSec >= 0.75) || firstWordDur > 1.35)
     ) {
-      start = roundTime(Math.max(start, spanWords[0]!.end - 0.38), 3)
+      start = roundTime(Math.max(start, spanWords[0]!.end - 0.42), 3)
     }
 
     // Garante monotonicidade estrita sem sobreposição indevida de legendas

@@ -3,19 +3,37 @@ import { enrichAudioAnalysis } from '../shorts/audioFeatures'
 import { makeSegment } from './audioCutService'
 import { clampTime, roundTime } from './time'
 
-export type VocalRegionKind = 'vocal' | 'instrumental'
+export type VocalRegionKind = 'vocal' | 'spoken' | 'instrumental' | 'uncertain'
 
 export interface VocalRegion {
   start: number
   end: number
   kind: VocalRegionKind
+  sectionName?: string
+  hasAmbiguousDspOverlap?: boolean
 }
 
 export interface AcousticVocalEvidenceRegion {
   startSec: number
   endSec: number
   vocalScore: number
+  bandScore?: number
+  choirScore?: number
   subtype?: string
+  hasWordlessVocal?: boolean
+  /** Quando true (ex.: heurística DSP estéreo sem Demucs neural), NUNCA promover automaticamente para canto confirmado. */
+  ambiguous?: boolean
+  /** Origem da separação ('demucs_stems' | 'stereo_spectral_dsp' | 'mono_spectral_dsp'). */
+  stemSeparationMode?: string
+  probableInstrument?: string | null
+}
+
+export interface VocalStructuralHint {
+  startSec: number
+  endSec: number
+  kind: 'spoken' | 'sung' | 'instrumental' | 'transition' | 'outro' | 'intro'
+  sectionName?: string
+  vocalRole?: string
 }
 
 export interface VocalAutoCutOptions {
@@ -25,8 +43,10 @@ export interface VocalAutoCutOptions {
   targetSec?: number | null
   captions?: MusicCaption[] | null
   samples?: Float32Array | null
-  /** Atividade vocal acústica independente (Demucs/DSP), usada conjuntamente com legendas para nunca classificar canto como instrumental. */
+  /** Atividade vocal acústica independente (Demucs/DSP). Regiões ambíguas DSP nunca viram canto confirmado. */
   acousticVocalRegions?: AcousticVocalEvidenceRegion[] | null
+  /** Dicas estruturais (marcadores de letra oficial e/ou seções da interpretação da IA) para distinguir fala, canto e transições. */
+  structuralHints?: VocalStructuralHint[] | null
 }
 
 const DEFAULT_MIN = 12
@@ -190,7 +210,7 @@ function fillCoverage(regions: VocalRegion[], duration: number): VocalRegion[] {
 }
 
 function oppositeKind(kind: VocalRegionKind): VocalRegionKind {
-  return kind === 'vocal' ? 'instrumental' : 'vocal'
+  return kind === 'vocal' || kind === 'spoken' ? 'instrumental' : 'vocal'
 }
 
 function sortRegions(regions: VocalRegion[]): VocalRegion[] {
@@ -283,23 +303,41 @@ function bestBoundary(
 }
 
 function regionMeta(kind: VocalRegionKind, split: boolean) {
+  if (kind === 'spoken') {
+    return {
+      kindLabel: 'Fala' as const,
+      reason: split
+        ? 'Parte de um bloco falado (duração ajustada às fronteiras naturais)'
+        : 'Trecho falado identificado na estrutura da letra e no áudio',
+      confidence: split ? 0.84 : 0.88,
+    }
+  }
   if (kind === 'vocal') {
     return {
       kindLabel: 'Canto' as const,
       reason: split
-        ? 'Parte de um bloco de canto (duração ajustada à música)'
+        ? 'Parte de um bloco de canto (duração ajustada às frases musicais)'
         : 'Trecho com canto detectado',
-      confidence: split ? 0.8 : 0.84,
+      confidence: split ? 0.82 : 0.86,
+    }
+  }
+  if (kind === 'uncertain') {
+    return {
+      kindLabel: 'Incerto' as const,
+      reason: 'Região acústica ambígua sem letra alinhada — requer revisão auditiva humana',
+      confidence: 0.45,
     }
   }
   return {
     kindLabel: 'Instrumental' as const,
     reason: split
       ? 'Parte de um bloco instrumental (duração ajustada à música)'
-      : 'Trecho sem canto (instrumental/pausa)',
+      : 'Trecho sem canto confirmado (instrumental/transição/pausa)',
     confidence: split ? 0.8 : 0.78,
   }
 }
+
+type PackedKindLabel = 'Canto' | 'Fala' | 'Instrumental' | 'Incerto'
 
 function packRegion(
   region: VocalRegion,
@@ -309,7 +347,7 @@ function packRegion(
   startIndex: number,
   captions?: MusicCaption[] | null,
   targetSec?: number | null,
-): Array<MusicSegment & { kindLabel: 'Canto' | 'Instrumental' }> {
+): Array<MusicSegment & { kindLabel: PackedKindLabel; sectionName?: string }> {
   const duration = region.end - region.start
   if (duration <= 0.05) return []
 
@@ -323,20 +361,27 @@ function packRegion(
           confidence: meta.confidence,
         }),
         kindLabel: meta.kindLabel,
+        sectionName: region.sectionName,
       },
     ]
   }
 
-  const cuts: Array<MusicSegment & { kindLabel: 'Canto' | 'Instrumental' }> = []
+  const cuts: Array<MusicSegment & { kindLabel: PackedKindLabel; sectionName?: string }> = []
   let cursor = region.start
   let piece = 0
   const hasExplicitTarget = typeof targetSec === 'number' && Number.isFinite(targetSec) && targetSec > 0
   while (region.end - cursor > maxSec + 0.05) {
     const remaining = region.end - cursor
+    // Quando restam exatamente 2 peças confortáveis (<= 2 * maxSec), busca ponto próximo da metade
+    // natural (ou da duração-alvo explícita do modo personalizado) para evitar caudas desequilibradas.
+    const naturalTwoPieceTarget =
+      !hasExplicitTarget && remaining <= maxSec * 1.95
+        ? clampTime(remaining * 0.5, minSec, maxSec)
+        : irregularTargetLength(startIndex + piece, minSec, maxSec)
     const targetLen = hasExplicitTarget
       ? clampTime(targetSec!, minSec, maxSec)
-      : irregularTargetLength(startIndex + piece, minSec, maxSec)
-    // Garante que o resto ainda possa fechar >= min (quando possível).
+      : naturalTwoPieceTarget
+    // Garante que o resto ainda possa fechar >= min (quando possível), respeitando maxSec como teto rígido.
     const maxCut = Math.min(maxSec, Math.max(minSec, remaining - minSec))
     const lo = cursor + minSec
     const hi = cursor + Math.max(minSec, maxCut)
@@ -351,6 +396,7 @@ function packRegion(
         confidence: meta.confidence,
       }),
       kindLabel: meta.kindLabel,
+      sectionName: region.sectionName,
     })
     cursor = split
     piece += 1
@@ -359,15 +405,16 @@ function packRegion(
 
   if (region.end - cursor >= 0.05) {
     const lastLen = region.end - cursor
-    if (lastLen < minSec && cuts.length > 0) {
-      // Absorve resto curto no corte anterior.
-      const prev = cuts[cuts.length - 1]
+    const prev = cuts[cuts.length - 1]
+    const canAbsorbWithoutExceedingMax =
+      prev != null && lastLen < minSec && region.end - prev.start <= maxSec + 0.02
+    if (canAbsorbWithoutExceedingMax && prev) {
       cuts[cuts.length - 1] = {
         ...prev,
         end: roundTime(region.end),
       }
     } else {
-      const meta = regionMeta(region.kind, false)
+      const meta = regionMeta(region.kind, cuts.length > 0)
       cuts.push({
         ...makeSegment(cursor, region.end, startIndex + piece + 1, 'auto', {
           label: meta.kindLabel,
@@ -375,6 +422,7 @@ function packRegion(
           confidence: meta.confidence,
         }),
         kindLabel: meta.kindLabel,
+        sectionName: region.sectionName,
       })
     }
   }
@@ -382,20 +430,69 @@ function packRegion(
   return cuts
 }
 
-function mergeUndersizedRegions(regions: VocalRegion[], minSec: number): VocalRegion[] {
+function mergeUndersizedRegions(
+  regions: VocalRegion[],
+  minSec: number,
+  preserveDistinctKinds = false,
+): VocalRegion[] {
   if (regions.length <= 1) return regions
   const next = sortRegions(regions).map((region) => ({ ...region }))
   let i = 0
   while (i < next.length) {
-    const current = next[i]
+    const current = next[i]!
     const len = current.end - current.start
     if (len >= minSec || next.length === 1) {
       i += 1
       continue
     }
-    // Preferir fundir com vizinho do mesmo tipo; senão com o menor vizinho.
+    // Quando há estrutura explícita (fala / canto / instrumental), preserva fronteiras de seções
+    // reais >= 1.8s (ex.: intro 3.3s, transição 2.9s, outro vocal 2.8s) para não misturar tipos distintos.
+    if (preserveDistinctKinds && len >= 1.8) {
+      i += 1
+      continue
+    }
     const prev = i > 0 ? next[i - 1] : null
     const following = i < next.length - 1 ? next[i + 1] : null
+    if (preserveDistinctKinds) {
+      const samePrev = prev != null && prev.kind === current.kind
+      const sameNext = following != null && following.kind === current.kind
+      if (samePrev) {
+        prev!.end = current.end
+        next.splice(i, 1)
+        continue
+      }
+      if (sameNext) {
+        following!.start = current.start
+        next.splice(i, 1)
+        continue
+      }
+      // Só absorve micro-lacunas instrumentais muito curtas (< 1.8s) no vizinho adjacente
+      if (current.kind === 'instrumental' && len < 1.8) {
+        if (prev && following) {
+          if (prev.end - prev.start <= following.end - following.start) {
+            prev.end = current.end
+          } else {
+            following.start = current.start
+          }
+          next.splice(i, 1)
+          continue
+        }
+        if (prev) {
+          prev.end = current.end
+          next.splice(i, 1)
+          continue
+        }
+        if (following) {
+          following.start = current.start
+          next.splice(i, 1)
+          continue
+        }
+      }
+      i += 1
+      continue
+    }
+
+    // Modo legado sem estrutura explícita: preferir fundir com vizinho do mesmo tipo; senão com o menor vizinho.
     if (prev && following) {
       const samePrev = prev.kind === current.kind
       const sameNext = following.kind === current.kind
@@ -433,56 +530,145 @@ function mergeUndersizedRegions(regions: VocalRegion[], minSec: number): VocalRe
   return mergeAdjacentSameKind(next, 0.05)
 }
 
+function resolveSpanKindFromHints(
+  start: number,
+  end: number,
+  hints: VocalStructuralHint[] | null | undefined,
+): { kind: 'vocal' | 'spoken'; sectionName?: string } {
+  if (!hints || hints.length === 0) return { kind: 'vocal' }
+  let bestOverlap = 0
+  let bestHint: VocalStructuralHint | null = null
+  for (const h of hints) {
+    const ov = Math.max(0, Math.min(end, h.endSec) - Math.max(start, h.startSec))
+    if (ov > bestOverlap) {
+      bestOverlap = ov
+      bestHint = h
+    }
+  }
+  if (!bestHint || bestOverlap <= 0.1) return { kind: 'vocal' }
+  const isSpoken =
+    bestHint.kind === 'spoken' ||
+    /\b(spoken|falad[oa]|fala|narra[çc][ãa]o|declama)\b/i.test(
+      `${bestHint.sectionName ?? ''} ${bestHint.vocalRole ?? ''}`,
+    )
+  return {
+    kind: isSpoken ? 'spoken' : 'vocal',
+    sectionName: bestHint.sectionName,
+  }
+}
+
+export function isConfirmedIndependentVocalRegion(r: AcousticVocalEvidenceRegion): boolean {
+  if (r.endSec - r.startSec < 1.8) return false
+  // BUG-P03-01: NUNCA promover região marcada como ambígua ou heurística DSP estéreo/mono sem Demucs
+  // para canto principal confirmado quando não há legenda alinhada!
+  if (r.ambiguous === true) return false
+  if (r.stemSeparationMode === 'stereo_spectral_dsp' || r.stemSeparationMode === 'mono_spectral_dsp') {
+    return false
+  }
+  if (r.subtype === 'VOCALIZATION' && r.stemSeparationMode !== 'demucs_stems') {
+    return false
+  }
+  return r.vocalScore >= 0.68
+}
+
 export function detectVocalRegions(
   analysis: MusicAnalysis,
-  options: Pick<VocalAutoCutOptions, 'captions' | 'samples' | 'acousticVocalRegions'>,
+  options: Pick<VocalAutoCutOptions, 'captions' | 'samples' | 'acousticVocalRegions' | 'structuralHints'>,
 ): VocalRegion[] {
+  const hints = options.structuralHints ?? null
   const captionSpans = [...(options.captions ?? [])]
     .filter((cue) => cue.text.trim() && cue.end > cue.start)
-    .map((cue) => ({ start: cue.start, end: cue.end }))
-  // Combina legendas com atividade vocal acústica forte independente (ex.: vocalização, coral, melisma)
-  // — ausência de legenda não significa automaticamente ausência de canto!
+    .sort((a, b) => a.start - b.start || a.end - b.end)
+    .map((cue) => {
+      const resolved = resolveSpanKindFromHints(cue.start, cue.end, hints)
+      return {
+        start: cue.start,
+        end: cue.end,
+        kind: resolved.kind as VocalRegionKind,
+        sectionName: resolved.sectionName,
+      }
+    })
+
+  // Combina legendas com atividade vocal acústica CONFIRMADA (somente não ambígua / Demucs neural).
+  // Regiões ambíguas do DSP NÃO viram canto confirmado (BUG-P03-01); permanecem fora daqui e são
+  // sinalizadas para revisão humana no cutPlanner.
   const acousticSpans = (options.acousticVocalRegions ?? [])
-    .filter((r) => r.endSec - r.startSec >= 1.8 && r.vocalScore >= 0.66)
-    .map((r) => ({ start: r.startSec, end: r.endSec }))
+    .filter((r) => isConfirmedIndependentVocalRegion(r))
+    .map((r) => ({
+      start: r.startSec,
+      end: r.endSec,
+      kind: 'vocal' as VocalRegionKind,
+      sectionName: undefined as string | undefined,
+    }))
 
   const combined = [...captionSpans, ...acousticSpans].sort((a, b) => a.start - b.start || a.end - b.end)
   if (combined.length > 0) {
-    const mergeGap = captionSpans.length > 0 ? 1.15 : CAPTION_MERGE_GAP
-    const merged: Array<{ start: number; end: number }> = [{ ...combined[0]! }]
+    const merged: VocalRegion[] = [{ ...combined[0]! }]
     for (let i = 1; i < combined.length; i += 1) {
       const span = combined[i]!
       const prev = merged[merged.length - 1]!
-      if (span.start - prev.end <= mergeGap) {
+      const gap = span.start - prev.end
+      const sameKind = span.kind === prev.kind
+      const sameSection =
+        Boolean(span.sectionName && prev.sectionName) && span.sectionName === prev.sectionName
+      const crossesDifferentSections =
+        Boolean(span.sectionName && prev.sectionName) && span.sectionName !== prev.sectionName
+
+      // Nunca fundir fala com canto, nem atravessar fronteira entre seções distintas!
+      // Dentro da mesma seção (ex.: Spoken Word com pausas dramáticas de até 2.6s ou Ponte),
+      // mantém a coesão do bloco sem fragmentar versos em pedaços minúsculos.
+      const allowedGap = sameSection
+        ? 2.8
+        : crossesDifferentSections
+          ? -1
+          : captionSpans.length > 0
+            ? 1.15
+            : CAPTION_MERGE_GAP
+
+      if (sameKind && gap <= allowedGap) {
         prev.end = Math.max(prev.end, span.end)
       } else {
         merged.push({ ...span })
       }
     }
-    return interleaveKinds(
-      merged.map((region) => ({
-        start: roundTime(clampTime(region.start, 0, analysis.duration)),
-        end: roundTime(clampTime(region.end, 0, analysis.duration)),
-      })),
-      analysis.duration,
-    )
+
+    // Intercala intervalos instrumentais entre blocos vocais/falados mantendo seus tipos exatos
+    const interleaved: VocalRegion[] = []
+    let cursor = 0
+    for (const region of merged) {
+      const s = roundTime(clampTime(region.start, 0, analysis.duration))
+      const e = roundTime(clampTime(region.end, 0, analysis.duration))
+      if (s - cursor >= 0.18) {
+        interleaved.push({ start: roundTime(cursor), end: s, kind: 'instrumental' })
+      }
+      if (e - s >= 0.12) {
+        interleaved.push({ start: s, end: e, kind: region.kind, sectionName: region.sectionName })
+      }
+      cursor = Math.max(cursor, e)
+    }
+    if (analysis.duration - cursor >= 0.18) {
+      interleaved.push({ start: roundTime(cursor), end: roundTime(analysis.duration), kind: 'instrumental' })
+    }
+    return fillCoverage(interleaved, analysis.duration)
   }
   return vocalRegionsFromAnalysis(analysis, options.samples)
 }
 
 /**
- * Cria cortes automáticos em trechos com e sem canto.
- * Durações respeitam min/max e variam conforme a música — nunca fatias iguais em sequência.
+ * Cria cortes automáticos em trechos com canto, fala e instrumental.
+ * Durações respeitam min/max (com max como teto rígido) e variam conforme a música.
  */
 export function autoCutByVocals(analysis: MusicAnalysis, options: VocalAutoCutOptions): MusicSegment[] {
   if (analysis.duration <= 0) return []
   const { minSec, maxSec } = normalizeVocalCutBounds(options.minSec, options.maxSec)
+  const hasStructuredContext = Boolean(options.structuralHints && options.structuralHints.length > 0)
   const regions = mergeUndersizedRegions(
     detectVocalRegions(analysis, options),
     Math.min(minSec, Math.max(4, minSec * 0.55)),
+    hasStructuredContext,
   )
   const boundaries = collectBoundaries(analysis, options.captions)
-  const packed: Array<MusicSegment & { kindLabel: 'Canto' | 'Instrumental' }> = []
+  const packed: Array<MusicSegment & { kindLabel: PackedKindLabel; sectionName?: string }> = []
   for (const region of regions) {
     packed.push(
       ...packRegion(
@@ -500,9 +686,10 @@ export function autoCutByVocals(analysis: MusicAnalysis, options: VocalAutoCutOp
   return [...packed]
     .sort((a, b) => a.start - b.start || a.end - b.end)
     .map((cut, index) => {
-      const { kindLabel, ...segment } = cut
+      const { kindLabel, sectionName, ...segment } = cut
       return {
         ...segment,
+        ...(sectionName ? { section: sectionName } : {}),
         id: `cut-${index + 1}-${Math.round(segment.start * 1000)}`,
         label: `Trecho ${index + 1} · ${kindLabel}`,
       }

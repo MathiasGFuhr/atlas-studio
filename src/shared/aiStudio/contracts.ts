@@ -189,6 +189,10 @@ export const PreviewCutPlanInputSchema = z.object({
   targetCutSec: z.number().min(4).max(90).nullable().optional(),
   maxCutSec: z.number().min(4).max(90).default(14),
   generationMarginSec: z.number().min(0).max(3).default(1),
+  cutDurationMode: z.enum(['intelligent', 'custom']).optional(),
+  workflowFps: z.number().int().min(12).max(60).optional(),
+  workflowPaddingSec: z.number().int().min(0).max(5).optional(),
+  workflowCatalogMaxSec: z.number().min(4).max(90).nullable().optional(),
 })
 
 export const CreateAudioCutsInputSchema = ToolCallMetaSchema.extend({
@@ -201,11 +205,16 @@ export const CreateAudioCutsInputSchema = ToolCallMetaSchema.extend({
         label: z.string().trim().min(1),
         intervalClass: z.enum([
           'lead_vocal',
-          'choir',
-          'instrumental',
-          'silence_ambience',
           'spoken',
+          'choir',
+          'vocalization',
+          'instrumental',
+          'breath',
+          'pause',
+          'silence_ambience',
+          'transition',
           'mixed',
+          'uncertain',
         ]),
         requiresLipSync: z.boolean(),
         editStart: z.number().nonnegative(),

@@ -18,6 +18,7 @@ import {
   VolumeX,
   X,
 } from 'lucide-react'
+import { buildBpmAssessment } from '@shared/aiStudio/bpmAssessment'
 import type {
   AiStudioIpcWorkspaceSnapshot,
   AiStudioMusicAnalysisStage,
@@ -59,9 +60,13 @@ function classifyCutDisplay(cut: {
   subtype?: string
   lipSyncEligible?: boolean
   label?: string
+  requiresReview?: boolean
 }): {
+  category: 'canto' | 'fala' | 'instrumental' | 'incerto' | 'pausa'
   isVocal: boolean
+  isSpoken: boolean
   isPause: boolean
+  isUncertain: boolean
   badgeLabel: string
   badgeTone: 'active' | 'info' | 'warning'
   engineHint: string
@@ -70,38 +75,107 @@ function classifyCutDisplay(cut: {
   const subtypeLower = `${cut.subtype ?? ''}`.toLowerCase()
   const labelLower = `${cut.label ?? ''}`.toLowerCase()
 
-  if (
-    kindLower === 'vocal' ||
-    cut.lipSyncEligible === true ||
-    subtypeLower === 'canto' ||
-    subtypeLower === 'vocal_com_banda' ||
-    subtypeLower === 'vocal_principal'
-  ) {
+  if (kindLower === 'incerto' || subtypeLower === 'uncertain') {
     return {
-      isVocal: true,
+      category: 'incerto',
+      isVocal: false,
+      isSpoken: false,
       isPause: false,
-      badgeLabel: 'Vocal · LipSync',
+      isUncertain: true,
+      badgeLabel: 'Incerto · Revisar',
+      badgeTone: 'warning',
+      engineHint: 'Região acústica ambígua — requer escuta humana na P03 antes de decidir cobertura em P05',
+    }
+  }
+
+  if (kindLower === 'fala' || subtypeLower === 'spoken') {
+    return {
+      category: 'fala',
+      isVocal: false,
+      isSpoken: true,
+      isPause: false,
+      isUncertain: Boolean(cut.requiresReview),
+      badgeLabel: cut.requiresReview ? 'Fala · Revisar' : 'Fala',
+      badgeTone: cut.requiresReview ? 'warning' : 'info',
+      engineHint: 'Passagem falada (Spoken Word) — classificação preliminar (P05 decide LipSync, câmera ou B-roll)',
+    }
+  }
+
+  if (subtypeLower === 'mixed') {
+    return {
+      category: 'canto',
+      isVocal: true,
+      isSpoken: true,
+      isPause: false,
+      isUncertain: Boolean(cut.requiresReview),
+      badgeLabel: 'Fala + Canto',
       badgeTone: 'active',
-      engineHint: 'ComfyUI LTX-2.3 com LipSync',
+      engineHint: 'Performance contínua com fala e canto — sub-eventos preservados para direção e P05',
+    }
+  }
+
+  if (subtypeLower === 'choir' || subtypeLower === 'choir_only') {
+    return {
+      category: 'instrumental',
+      isVocal: false,
+      isSpoken: false,
+      isPause: false,
+      isUncertain: Boolean(cut.requiresReview),
+      badgeLabel: 'Harmonia / Coral',
+      badgeTone: 'info',
+      engineHint: 'Harmonias vocais / coral — decisão de cobertura na P05',
+    }
+  }
+
+  if (subtypeLower === 'vocalization') {
+    return {
+      category: 'incerto',
+      isVocal: false,
+      isSpoken: false,
+      isPause: false,
+      isUncertain: true,
+      badgeLabel: 'Vocalização · Revisar',
+      badgeTone: 'warning',
+      engineHint: 'Vocalização sem letra alinhada — revisar auditivamente antes da P05',
     }
   }
 
   if (
     subtypeLower === 'silence_ambience' ||
+    subtypeLower === 'pause' ||
+    subtypeLower === 'breath' ||
     labelLower.includes('pausa') ||
     labelLower.includes('silence')
   ) {
     return {
+      category: 'pausa',
       isVocal: false,
+      isSpoken: false,
       isPause: true,
-      badgeLabel: 'Pausa · B-roll',
+      isUncertain: Boolean(cut.requiresReview),
+      badgeLabel: subtypeLower === 'breath' ? 'Respiração' : 'Pausa',
       badgeTone: 'warning',
-      engineHint: 'Google Flow/Veo (B-roll editorial)',
+      engineHint: 'Pausa / respiração musical — P05 decide cobertura',
+    }
+  }
+
+  if (subtypeLower === 'transition') {
+    return {
+      category: 'instrumental',
+      isVocal: false,
+      isSpoken: false,
+      isPause: false,
+      isUncertain: Boolean(cut.requiresReview),
+      badgeLabel: cut.requiresReview ? 'Transição · Revisar' : 'Transição',
+      badgeTone: cut.requiresReview ? 'warning' : 'info',
+      engineHint: 'Transição musical — cobertura (banda, plateia ou B-roll) decidida em P05',
     }
   }
 
   if (
+    kindLower === 'banda' ||
     kindLower === 'instrumental' ||
+    subtypeLower === 'instrumental' ||
     labelLower.includes('instrument') ||
     labelLower.includes('intro') ||
     labelLower.includes('outro') ||
@@ -109,20 +183,46 @@ function classifyCutDisplay(cut: {
     labelLower.includes('banda')
   ) {
     return {
+      category: 'instrumental',
       isVocal: false,
+      isSpoken: false,
       isPause: false,
-      badgeLabel: 'Instrumental · Banda',
-      badgeTone: 'info',
-      engineHint: 'ComfyUI LTX-2.3 (banda) ou Google Flow/Veo (B-roll)',
+      isUncertain: Boolean(cut.requiresReview),
+      badgeLabel: cut.requiresReview ? 'Instrumental · Revisar' : 'Instrumental',
+      badgeTone: cut.requiresReview ? 'warning' : 'info',
+      engineHint: cut.requiresReview
+        ? 'Instrumental preliminar com subtrecho ambíguo ou coda intensa — conferir por escuta humana na P03'
+        : 'Trecho instrumental preliminar — P05 decide performance da banda ou B-roll',
+    }
+  }
+
+  if (
+    kindLower === 'canto' ||
+    kindLower === 'vocal' ||
+    subtypeLower === 'lead_vocal' ||
+    cut.lipSyncEligible === true
+  ) {
+    return {
+      category: 'canto',
+      isVocal: true,
+      isSpoken: false,
+      isPause: false,
+      isUncertain: Boolean(cut.requiresReview),
+      badgeLabel: cut.requiresReview ? 'Canto · Revisar' : 'Canto',
+      badgeTone: cut.requiresReview ? 'warning' : 'active',
+      engineHint: 'Canto principal preliminar — elegível para LipSync, cobertura definitiva decidida em P05',
     }
   }
 
   return {
-    isVocal: true,
+    category: 'incerto',
+    isVocal: false,
+    isSpoken: false,
     isPause: false,
-    badgeLabel: 'Vocal · LipSync',
-    badgeTone: 'active',
-    engineHint: 'ComfyUI LTX-2.3 com LipSync',
+    isUncertain: true,
+    badgeLabel: 'Revisar',
+    badgeTone: 'warning',
+    engineHint: 'Classificação pendente de revisão na P03',
   }
 }
 
@@ -177,6 +277,7 @@ export function StudioMusicAnalysisModule({
   const [analyzing, setAnalyzing] = useState(false)
   const [exportingFormat, setExportingFormat] = useState<'srt' | 'json' | null>(null)
   const [lyricFilter, setLyricFilter] = useState<'all' | 'flagged'>('all')
+  const [cutFilter, setCutFilter] = useState<'all' | 'review'>('all')
   const [editingCueIndex, setEditingCueIndex] = useState<number | null>(null)
   const [editText, setEditText] = useState('')
   const [editStart, setEditStart] = useState('')
@@ -430,11 +531,20 @@ export function StudioMusicAnalysisModule({
     }
   }
 
+  const bpmAssessment = useMemo(
+    () =>
+      track?.bpmAssessment ??
+      buildBpmAssessment({
+        estimatedBpm: track?.estimatedBpm ?? null,
+        sunoStyle: snapshot.run.sunoStyle,
+        userCreativeNotes: snapshot.run.userCreativeNotes,
+      }),
+    [track?.bpmAssessment, track?.estimatedBpm, snapshot.run.sunoStyle, snapshot.run.userCreativeNotes],
+  )
   const textBpmDetected = useMemo(
     () => extractBpmFromText(snapshot.run.sunoStyle, snapshot.run.userCreativeNotes),
     [snapshot.run.sunoStyle, snapshot.run.userCreativeNotes],
   )
-  const bpmDetected = track?.estimatedBpm ?? textBpmDetected
 
   const qcReport = track?.musicQualityReport ?? null
   const musicProgress = snapshot.musicAnalysisProgress ?? null
@@ -454,11 +564,16 @@ export function StudioMusicAnalysisModule({
   const cutsSummary = useMemo(() => {
     const cuts = track?.cuts ?? []
     let vocal = 0
+    let spoken = 0
     let instrumental = 0
     let pauses = 0
+    let review = 0
     for (const c of cuts) {
       const cls = classifyCutDisplay(c)
-      if (cls.isVocal) {
+      if (cls.isUncertain || c.requiresReview) review += 1
+      if (cls.isSpoken && !cls.isVocal) {
+        spoken += 1
+      } else if (cls.isVocal) {
         vocal += 1
       } else if (cls.isPause) {
         pauses += 1
@@ -467,8 +582,15 @@ export function StudioMusicAnalysisModule({
         instrumental += 1
       }
     }
-    return { total: cuts.length, vocal, instrumental, pauses }
+    return { total: cuts.length, vocal, spoken, instrumental, pauses, review }
   }, [track?.cuts])
+
+  const visibleCuts = useMemo(() => {
+    const cuts = track?.cuts ?? []
+    return cuts
+      .map((cut, idx) => ({ cut, idx, cutClass: classifyCutDisplay(cut) }))
+      .filter(({ cut, cutClass }) => cutFilter === 'all' || cutClass.isUncertain || Boolean(cut.requiresReview))
+  }, [track?.cuts, cutFilter])
 
   const captions = useMemo(() => track?.captions ?? [], [track?.captions])
   const visibleCaptions = useMemo(() => {
@@ -932,27 +1054,34 @@ export function StudioMusicAnalysisModule({
         <StudioMetricTile label="Duração" value={formatTimecode(duration || track.duration)} />
         <StudioMetricTile
           label="Andamento (BPM)"
-          value={bpmDetected ? `${bpmDetected} BPM` : '—'}
+          value={bpmAssessment.displayValue}
+          hint={bpmAssessment.displayHint}
+          tone={bpmAssessment.confidence === 'ambiguous_tempo' ? 'warning' : 'neutral'}
+        />
+        <StudioMetricTile
+          label="Intervalos preliminares"
+          value={cutsSummary.total}
+          hint="Mapa temporal · P05 decide geração"
+        />
+        <StudioMetricTile
+          label="Canto / Fala"
+          value={cutsSummary.spoken > 0 ? `${cutsSummary.vocal} / ${cutsSummary.spoken}` : cutsSummary.vocal}
+          tone="active"
           hint={
-            track.estimatedBpm
-              ? 'Detectado no áudio'
-              : textBpmDetected
-                ? 'Detectado no estilo'
-                : 'Não informado'
+            cutsSummary.spoken > 0
+              ? `${cutsSummary.vocal} canto · ${cutsSummary.spoken} fala (preliminar)`
+              : 'Elegíveis · P05 decide LipSync'
           }
         />
-        <StudioMetricTile label="Cortes naturais" value={cutsSummary.total} hint="Estrutura mapeada" />
         <StudioMetricTile
-          label="Trechos vocais"
-          value={cutsSummary.vocal}
-          tone="active"
-          hint="ComfyUI LTX-2.3 · LipSync"
-        />
-        <StudioMetricTile
-          label="Instrumentais / Pausa"
-          value={cutsSummary.instrumental}
-          tone="info"
-          hint="Banda LTX-2.3 e B-roll Veo"
+          label="Instrumental / Revisar"
+          value={cutsSummary.review > 0 ? `${cutsSummary.instrumental} / ${cutsSummary.review}` : cutsSummary.instrumental}
+          tone={cutsSummary.review > 0 ? 'warning' : 'info'}
+          hint={
+            cutsSummary.review > 0
+              ? `${cutsSummary.review} trecho(s) para escuta humana`
+              : 'Transições, solo e coda (P05)'
+          }
         />
         <StudioMetricTile
           label="Letra alinhada"
@@ -963,10 +1092,10 @@ export function StudioMusicAnalysisModule({
           }
           hint={
             qcReport && qcReport.firstCaptionStartSec != null
-              ? `1º vocal ${formatTimecode(qcReport.firstCaptionStartSec, true)} · ${Math.round(qcReport.lyricsCoverageRatio * 100)}%`
+              ? `1º vocal ${formatTimecode(qcReport.firstCaptionStartSec, true)} · revisar áudio`
               : track.lowConfidenceCueCount > 0
                 ? `${track.lowConfidenceCueCount} para conferir`
-                : 'Sincronia estável'
+                : 'Sincronia automática (conferir)'
           }
           tone={
             qcReport && !qcReport.passed
@@ -986,50 +1115,74 @@ export function StudioMusicAnalysisModule({
             title={
               <span className="inline-flex items-center gap-2">
                 <Scissors className="h-4 w-4 text-accent" />
-                Estrutura e cortes musicais ({track.cuts.length})
+                Intervalos musicais preliminares ({track.cuts.length})
               </span>
             }
-            subtitle="Clique em um segmento para ouvir exatamente essa seção da música."
+            subtitle="Classificação temporal preliminar (P05 decide quais trechos viram vídeo). Clique em qualquer trecho para ouvir."
+            actions={
+              track.cuts.length > 0 ? (
+                <StudioSegmentedControl
+                  size="xs"
+                  value={cutFilter}
+                  onChange={setCutFilter}
+                  options={[
+                    { value: 'all', label: 'Todos', count: cutsSummary.total },
+                    { value: 'review', label: 'Revisar', count: cutsSummary.review },
+                  ]}
+                />
+              ) : undefined
+            }
             flush
           >
-            {track.cuts.length === 0 ? (
+            {visibleCuts.length === 0 ? (
               <div className="p-6 text-center text-xs text-muted">
-                Execute a análise musical para detectar versos, refrões, pontes e trechos instrumentais.
+                {track.cuts.length === 0
+                  ? 'Execute a análise musical para mapear canto, fala, transições e trechos instrumentais.'
+                  : 'Nenhum intervalo marcado para revisão neste filtro.'}
               </div>
             ) : (
               <div className="max-h-[460px] divide-y divide-border-soft overflow-y-auto">
-                {track.cuts.map((cut, idx) => {
+                {visibleCuts.map(({ cut, idx, cutClass }) => {
                   const isActive =
                     activeSegment &&
                     Math.abs(activeSegment.start - cut.start) < 0.05 &&
                     Math.abs(activeSegment.end - cut.end) < 0.05
                   const isPlayingNow = currentTime >= cut.start && currentTime < cut.end && isPlaying
                   const durSec = Math.max(0, cut.end - cut.start)
-                  const cutClass = classifyCutDisplay(cut)
+                  const subCount = cut.subEvents?.length ?? 0
 
                   return (
                     <button
                       key={cut.id || idx}
                       type="button"
-                      title={cutClass.engineHint}
+                      title={cut.classificationEvidence || cutClass.engineHint}
                       onClick={() => playRange(cut.start, cut.end, cut.label || `Corte ${idx + 1}`)}
-                      className={`flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors ${
+                      className={`flex w-full items-start justify-between gap-3 px-4 py-2.5 text-left transition-colors ${
                         isActive || isPlayingNow
                           ? 'bg-accent-subtle/40'
                           : 'hover:bg-hover/45'
                       }`}
                     >
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-elevated text-[10px] font-semibold tabular-nums text-muted">
+                      <div className="flex min-w-0 items-start gap-2.5">
+                        <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-elevated text-xs font-semibold tabular-nums text-muted">
                           {String(idx + 1).padStart(2, '0')}
                         </span>
                         <div className="min-w-0">
                           <div className="truncate text-xs font-medium text-text">
                             {cut.label || `Segmento ${idx + 1}`}
                           </div>
-                          <div className="text-[11px] tabular-nums text-muted-2">
+                          <div className="text-xs tabular-nums text-muted-2">
                             {formatTimecode(cut.start, true)} → {formatTimecode(cut.end, true)} ({durSec.toFixed(1)}s)
+                            {cut.timingSpec?.workflowInjectedDurationSec
+                              ? ` · LTX ${cut.timingSpec.workflowInjectedDurationSec}s`
+                              : ''}
                           </div>
+                          {cut.reason ? (
+                            <div className="mt-0.5 line-clamp-2 text-xs text-muted">
+                              {cut.reason}
+                              {subCount > 0 ? ` (${subCount} sub-evento${subCount > 1 ? 's' : ''})` : ''}
+                            </div>
+                          ) : null}
                         </div>
                       </div>
                       <StudioStatusBadge
@@ -1203,7 +1356,11 @@ export function StudioMusicAnalysisModule({
             <dd className="mt-0.5 break-all font-mono text-[11px] text-text">{track.originalPath}</dd>
           </div>
           <div>
-            <dt className="text-[11px] text-muted">Estilo / Gênero (Suno Style)</dt>
+            <dt className="text-xs text-muted">Avaliação de andamento (BPM)</dt>
+            <dd className="mt-0.5 text-text">{bpmAssessment.summaryNote}</dd>
+          </div>
+          <div>
+            <dt className="text-xs text-muted">Estilo / Gênero (Suno Style){textBpmDetected ? ` · ${textBpmDetected} BPM declarado` : ''}</dt>
             <dd className="mt-0.5 text-text">{snapshot.run.sunoStyle || 'Não informado'}</dd>
           </div>
           {track.lowConfidenceCueCount > 0 ? (

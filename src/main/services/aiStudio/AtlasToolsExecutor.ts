@@ -62,7 +62,12 @@ import { inspectTrackMasterFirst } from '../../../shared/aiStudio/masterAudioIns
 import { evaluateSceneFrameLtx25Eligibility } from '../../../shared/aiStudio/sceneFrameQcGate'
 import { evaluateProductionStoryboardPhaseState } from '../../../shared/aiStudio/storyboardPhaseMachine'
 import { isImageFileDecodable } from './imageDecodability'
-import { alignLyricsToAudioCues, type RecognizedAudioWord } from '../../../shared/aiStudio/lyricAlignment'
+import {
+  alignLyricsToAudioCues,
+  type AlignedLyricLine,
+  type RecognizedAudioWord,
+} from '../../../shared/aiStudio/lyricAlignment'
+import type { AiStudioMusicalInterpretationRecord } from '../../../shared/aiStudio/musicInterpretation'
 import { buildSrt } from '../../../shared/shortsExport'
 import type { AcousticVocalEvidenceRegion } from '../../../shared/audio/vocalAutoCut'
 import { planNaturalMusicCuts } from '../../../shared/aiStudio/cutPlanner'
@@ -1216,6 +1221,10 @@ export class AtlasToolsExecutor {
       (c) => !/amara\.org|subtitles by|transcri[çc][ãa]o e pela comunidade/i.test(c.text),
     )
     let acousticVocalRegions: AcousticVocalEvidenceRegion[] | undefined
+    let alignedLines: AlignedLyricLine[] | undefined
+    let interpretationSections:
+      | AiStudioMusicalInterpretationRecord['interpretation']['sections']
+      | undefined
     try {
       const rootDir = resolveProjectWorkspaceRoot(project.id, project.projectFolderPath)
       const analysisPath = path.join(rootDir, '01_Audio', 'music-analysis.json')
@@ -1227,6 +1236,24 @@ export class AtlasToolsExecutor {
           acousticVocalRegions = parsed.acousticVocalRegions
         }
       }
+      const alignedPath = path.join(rootDir, '02_Legendas', 'subtitles-aligned.json')
+      if (fs.existsSync(alignedPath)) {
+        const parsedAligned = JSON.parse(fs.readFileSync(alignedPath, 'utf8')) as {
+          lines?: AlignedLyricLine[]
+        }
+        if (Array.isArray(parsedAligned.lines) && parsedAligned.lines.length > 0) {
+          alignedLines = parsedAligned.lines
+        }
+      }
+      const interpPath = path.join(rootDir, '01_Audio', 'music-interpretation-ai.json')
+      if (fs.existsSync(interpPath)) {
+        const parsedInterp = JSON.parse(
+          fs.readFileSync(interpPath, 'utf8'),
+        ) as AiStudioMusicalInterpretationRecord
+        if (Array.isArray(parsedInterp?.interpretation?.sections)) {
+          interpretationSections = parsedInterp.interpretation.sections
+        }
+      }
     } catch {
       /* opcional */
     }
@@ -1234,12 +1261,18 @@ export class AtlasToolsExecutor {
       analysis: masterInspected.analysis,
       masterDurationSec: effectiveDuration,
       captions: cleanCaptions,
+      alignedLines,
+      interpretationSections,
       acousticVocalRegions,
       samples: masterInspected.samples,
       minCutSec: input.minCutSec,
       targetCutSec: input.targetCutSec ?? null,
       maxCutSec: input.maxCutSec,
       generationMarginSec: input.generationMarginSec,
+      cutDurationMode: input.cutDurationMode,
+      workflowFps: input.workflowFps,
+      workflowPaddingSec: input.workflowPaddingSec,
+      workflowCatalogMaxSec: input.workflowCatalogMaxSec ?? null,
     })
     return {
       status: 'ok',
