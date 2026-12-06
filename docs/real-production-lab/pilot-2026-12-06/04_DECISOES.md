@@ -30,10 +30,21 @@ Para operar o piloto em Dev sem nenhuma interferência no Beta Unificado (`PID 1
 
 ---
 
-## 3. Decisões humanas pendentes antes de avançar para P01
+## 2B. Decisões técnicas registradas em P01
 
-1. **Aprovação do Gate P00:** confirmar `APROVO P00. EXECUTE P01` (ou indicar correções).
-2. **Definição da música piloto nova:** caminho do áudio master, letra completa, `Style`, artista e formato da produção.
-3. **Escolha da IA principal e modelo:** `claude` (Claude Code CLI `2.1.335`, assinatura Pro logada), `codex` (`0.166.0`), ou `antigravity` (`1.5.25` — lembrando que MCP isolado no Editor hoje está habilitado para Claude/Codex, não Antigravity).
-4. **Preenchimento de [`06_AUTORIZACOES.md`](./06_AUTORIZACOES.md):** ao menos a autorização para o provedor de IA escolhido executar o canário e a criação da produção em P01 (com Flow e RunPod ainda em US\$ 0 / 0 créditos).
-5. **Opcional (`OBS-TEMP-01`):** autorizar ou não a exclusão manual dos 2 arquivos antigos de sessão MCP de 04/12 e 05/12 em `%TEMP%\atlas-editor-mcp-sessions\`.
+| ID | Data | Decisão | Justificativa e impacto |
+| :--- | :--- | :--- | :--- |
+| **DEC-P01-01** | 2026-12-06 | Persistir `primaryAiDirector`, `lipsyncCutDuration` e `brollResolutionStrategy` dentro de `ai_studio_runs.production_config_json` sem alterar o schema SQLite `v75` | Evita migração arriscada e preserva 100% de compatibilidade retroativa com produções legadas e bancos existentes no Beta. |
+| **DEC-P01-02** | 2026-12-06 | Adotar `AiStudioStructuredAiRouter` como ponto único de despacho estruturado e visual (`claude`, `codex`, `antigravity`) com fail-closed estrito | Elimina dependência fixa do Antigravity sem jamais realizar troca silenciosa de provedor quando o escolhido está offline ou sem capacidade (`AI_PROVIDER_UNAVAILABLE` / `AI_PROVIDER_CAPABILITY_UNSUPPORTED`). |
+| **DEC-P01-03** | 2026-12-06 | Definir limites validados de duração editorial de cortes LipSync por preset: `ltx-2.3-hq-a` (`4–24 s`) e `ltx-2.3` (`4–30 s`), rejeitando valores inválidos sem clamp silencioso | Impede fragmentação artificial (`10.6s`) no modo Inteligente e impede submissão de cortes acima da capacidade VRAM/workflow no modo Personalizado. |
+| **DEC-P01-04** | 2026-12-06 | Unificar a UI de "Nova Produção" em um seletor único de IA principal (com modelos/esforços reais de `api.agents.getCapabilities()`), mantendo override de Edição/Manual em seção recolhível `Avançado` | Elimina redundância de dois seletores concorrentes e impede sobrescrita silenciosa pelas configurações globais. |
+| **DEC-P01-05** | 2026-12-06 | Manter `G1` e `T02` como `PARCIAL` após bloqueio de cota semanal do Claude Pro (`You've hit your weekly limit · resets 2am (America/Sao_Paulo)`) | Preserva rigor de evidência do protocolo: nunca simular canário nem trocar silenciosamente para API paga ou outro provedor. |
+| **DEC-P01-06** | 2026-12-06 | Não escolher música real em nome do proprietário nem fixar preferências do piloto como padrão permanente do Atlas | Mantém liberdade total do usuário na interface nativa **Nova Produção** para escolher música, artista, formato, IA e modelos. |
+
+---
+
+## 3. Decisões humanas pendentes antes de avançar para P02
+
+1. **Aprovação do Gate P01:** confirmar `APROVO P01. EXECUTE P02` (ou indicar correções).
+2. **Fechamento do canário externo (`G1`/`T02`):** confirmar se prefere reexecutar `p01ClaudeMcpCanary.test.ts` com **Claude Opus** após o reset das `02:00 (America/Sao_Paulo)`, ou autorizar canário imediato com **Codex (`codex 0.166.0`)**.
+3. **Fornecimento da música real nova:** selecionar na interface nativa **Nova Produção** (ou informar caminho local) o áudio master, letra completa e `Style` para criar a produção piloto real (`Daniel de Jesus`, `Show ao vivo / DVD` com plateia) e iniciar a análise musical em **P02**.

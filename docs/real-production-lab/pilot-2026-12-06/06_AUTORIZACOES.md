@@ -6,15 +6,16 @@
 
 | Campo | Valor atual | Status | Etapa mínima em que passa a ser necessário |
 | :--- | :--- | :---: | :---: |
-| **Produção piloto / `runId`** | `a definir no P01` | `PENDENTE` | `P01` |
-| **IA e modelo selecionados / quota ou API** | `a definir (opções detectadas: claude 2.1.335 Pro, codex 0.166.0, agy 1.5.25)` | `PENDENTE` | `P01` (canário e direção) |
-| **Autorização de envio de letra/briefing à IA escolhida** | `não autorizado em P00` | `PENDENTE` | `P01` |
+| **Produção piloto / `runId`** | `a criar via interface nativa em P01/P02 após fornecimento dos arquivos reais pelo proprietário` | `AGUARDANDO_INSUMOS_REAIS` | `P01` / `P02` |
+| **Preferências iniciais do piloto (não fixadas no sistema)** | Artista: `Daniel de Jesus` · Formato: `Show ao vivo/DVD com plateia` · IA principal: `Claude Opus` (assinatura autenticada) · LipSync: `Inteligente — IA decide` · Workflow: `LTX-2.3 HQ-A` · B-rolls: `Editor com IA` | `REGISTRADO` | `P01` |
+| **IA e modelo selecionados / quota ou API** | `Claude Code CLI (assinatura Claude Pro autenticada; stripAnthropicApiKey=true; modelo solicitado: opus)` — autorizado **exclusivamente** para o canário P01 com dados sintéticos mínimos e MCP somente leitura | `AUTORIZADO_CANARIO_P01` | `P01` (canário MCP/IA) |
+| **Autorização de envio de letra/áudio real à IA escolhida** | `NÃO AUTORIZADO em P01` (somente dados sintéticos mínimos no canário P01; envio de letra/briefing real depende da aprovação de P01 e autorização de P02+) | `NAO_AUTORIZADO_DADOS_REAIS` | `P02`+ |
 | **Flow imagem e vídeo** (modalidade, créditos totais, modelos, limite de novos jobs) | `não autorizado (0 créditos)` | `NAO_AUTORIZADO` | `P08` / `P12` |
 | **RunPod** (limite cumulativo em USD incluindo startup/idle/teardown; teto por Pod; concorrência) | `não autorizado (US$ 0,00; teto histórico US$ 1,11/h não é autorização de gasto)` | `NAO_AUTORIZADO` | `P10` |
 | **Teste de duas GPUs (A+B)** (autorização distinta para segundo projeto/fixture e seus custos) | `não autorizado` | `NAO_AUTORIZADO` | `P10` |
 | **Stock** (fontes autorizadas, limite de downloads/disco, licenças; compra de mídia proibida) | `não autorizado (apenas fontes gratuitas licenciadas quando liberado)` | `NAO_AUTORIZADO` | `P12` |
-| **Scripts / rede** (capacidades autorizadas, isolamento, cotas) | `somente sandbox local offline em P00` | `RESTRITO_LOCAL` | `P11` / `P12` |
-| **Prazo e política de pause/cancel** | `a acordar com o proprietário` | `PENDENTE` | `P01` |
+| **Scripts / rede** (capacidades autorizadas, isolamento, cotas) | `sandbox local offline + canário Claude CLI em P01 com MCP somente leitura` | `RESTRITO_P01` | `P11` / `P12` |
+| **Prazo e política de pause/cancel** | `etapa por etapa com parada obrigatória em cada gate` | `ATIVO` | `P01` |
 
 ---
 
@@ -23,3 +24,4 @@
 | Data/Hora | Etapa | Escopo autorizado pelo proprietário | Limite | Referência |
 | :--- | :---: | :--- | :--- | :--- |
 | 2026-12-06 | `P00` | Pré-voo local, auditoria somente leitura de logs/DB do piloto, correções de segurança P0 e canário local sem despesas externas | `US$ 0,00 / 0 créditos / 0 envio externo` | Comando `INICIAR P00` |
+| 2026-12-06 | `P01` | Aprovação de `P00` (preparação, segurança e evidências locais; `G1`/`T02` mantidos parciais até canário). Execução de `P01` incluindo: limpeza dos 2 arquivos obsoletos em `%TEMP%\atlas-editor-mcp-sessions\` (`OBS-TEMP-01`), implementação de seleção real de IA por produção, configuração de modelos e cortes LipSync, revisão de UI e **canário real externo do Claude CLI via assinatura autenticada com dados sintéticos mínimos e MCP somente leitura** | `US$ 0,00 API paga / 0 créditos Flow / US$ 0,00 RunPod / 0 imagens / 0 vídeos / 0 dados reais da música enviados` | Comando `APROVO P00. EXECUTE P01.` |

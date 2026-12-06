@@ -7,9 +7,10 @@
 | **Google Flow (créditos)** | `0` | `0` | `0` | `0` | `não definido (preencher antes de P08)` |
 | **RunPod GPU (USD)** | `US$ 0,00` | `US$ 0,00` | `US$ 0,00` | `US$ 0,00` | `não definido (preencher antes de P10)` |
 | **Stock pago (USD)** | `US$ 0,00` | `US$ 0,00` | `US$ 0,00` | `US$ 0,00` | `US$ 0,00 (apenas fontes gratuitas licenciadas)` |
-| **IA (CLI / API externa)** | `0 chamadas em P00` | `0` | `0` | `0` | `não definido (confirmar provedor/quota antes de P01)` |
+| **Anthropic / API paga externa (USD)** | `US$ 0,00` | `US$ 0,00` | `US$ 0,00` | `US$ 0,00` | `US$ 0,00 (somente CLI autenticado autorizado)` |
+| **IA CLI autenticada (Claude Pro)** | `0 turnos faturados (1 tentativa canário recusada por cota semanal)` | `0` | `0` | `0` | `canário sintético mínimo autorizado em P01` |
 
-> **Confirmado em P00:** zero chamadas a serviços pagos, zero créditos Flow consumidos, zero Pods RunPod iniciados e zero envio externo a provedores de LLM.
+> **Confirmado em P00 e P01:** zero chamadas a APIs pagas (`ANTHROPIC_API_KEY` removido no ambiente do CLI), zero créditos Google Flow consumidos, zero Pods RunPod iniciados, zero Stock pago e zero dados reais de música enviados a terceiros. A única tentativa externa autorizada em P01 (`p01-claude-mcp-canary.json`, dado sintético mínimo, allowlist somente leitura) foi recusada pela cota semanal do Claude Pro (`resets 2am America/Sao_Paulo`) em `6,64 s` antes da execução do modelo.
 
 ---
 
@@ -48,3 +49,14 @@
 - Canário real MCP Stdio → Broker IPC (`p00-mcp-transport-canary`): `3,94s`
 - Renderização real Chromium headless loopback WebM VP9 alpha (`MotionAndFfmpegEngine.test.ts`): `11,10s`
 - Suíte de segurança P00 + 8 suítes afetadas (59 testes, `--maxWorkers=1`): `63,07s`
+
+### 2.6 Tempos e métricas medidas em P01 (Dev `D:\Projetos\AtlasStudio-dev`, commit `0581f0f`)
+- `npm.cmd run typecheck` (`node`, `web`, `extension`): **0 erros**
+- `npx.cmd eslint` (25 arquivos P01): **0 erros** (`19` warnings pré-existentes)
+- `impeccable.cmd detect --changed`: **0 anti-patterns**
+- Testes focados P01 (`p01ProductionDirectorAndCuts.test.ts`, 5 testes): `0,99s` (**5/5 aprovados**)
+- Bateria completa P01 + regressão (11 suítes, `--maxWorkers=1`): **70/70 testes aprovados (11/11 suítes)**
+- Build completo (`build-ai-studio-mcp.mjs` + `npm.cmd run build` + `check-build-freshness.mjs`): **`fresh: true`**
+- Smoke isolado Electron (`boot-check.mjs`, porta `19491`, perfil descartável): **`usableMs = 7.583 ms`**, **`errors = []`**
+- Canário real Claude Pro CLI + MCP (`p01ClaudeMcpCanary.test.ts`, `claude 2.1.335`, `--model opus --effort low`): falha externa por cota semanal devolvida em **`6,64 s`**, limpeza de `mcp-*.json` concluída (`0` arquivos residuais)
+- Inspeção visual UI (Vite web-preview + Chromium headless `1440×940`, 5 telas): **`consoleErrors = []`**

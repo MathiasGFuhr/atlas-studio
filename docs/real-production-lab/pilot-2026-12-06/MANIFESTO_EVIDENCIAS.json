@@ -1,15 +1,17 @@
 {
-  "schemaVersion": "1.0",
+  "schemaVersion": "1.1",
   "pilotId": "pilot-2026-12-06",
-  "stage": "P00",
+  "stage": "P01",
   "stageStatus": "aguardando_revisao",
-  "generatedAt": "2026-12-06T18:21:49.925Z",
+  "generatedAt": "2026-12-06T19:26:23.282Z",
   "repository": {
     "path": "D:/Projetos/AtlasStudio-dev",
     "branch": "codex/desenvolvimento-local",
     "entryHead": "bae67f0",
     "parallelObservedCommit": "344040c",
     "p00SecurityCommit": "dd4c00e",
+    "p00DossierCommit": "750b45c",
+    "p01CodeCommit": "0581f0f",
     "preservedPreExistingModifiedFiles": [
       "src/main/services/aiStudio/ComfyLipsyncExecutionService.ts",
       "src/main/services/aiStudio/runpodIntelligentGpuSelection.test.ts"
@@ -19,7 +21,6 @@
     "path": "D:/Projetos/AtlasStudio-wt-unified",
     "branch": "integ/beta-unified",
     "head": "1fcdd63",
-    "pidObserved": 1396,
     "flowPilotPidObserved": 3388,
     "flowPilotVersion": "0.1.5",
     "flowPilotHookVersion": "6.8.0",
@@ -29,19 +30,32 @@
     "flowCredits": 0,
     "runpodUsd": 0,
     "stockUsd": 0,
-    "externalLlmCalls": 0
+    "paidApiUsd": 0,
+    "externalCliCanaryAttempts": 1,
+    "externalCliCanaryOutcome": "rejected_by_weekly_limit_before_execution",
+    "realMusicDataSent": false
   },
   "gates": {
     "G0": "PASS",
-    "G1": "PASS_PARTIAL_EXTERNAL_CLI_CANARY_PENDING_P01_AUTH",
+    "G1": "PARTIAL_CLAUDE_CLI_INVOKED_WEEKLY_QUOTA_LIMIT_RESETS_2AM_BRT",
     "T01": "PASS",
-    "T02": "PARTIAL_SERVER_E3_PASS_EXTERNAL_CLI_PENDING_P01",
+    "T02": "PARTIAL_SERVER_AND_CLI_INVOCATION_E3_PASS_TOOL_TURN_BLOCKED_BY_WEEKLY_QUOTA",
     "T03": "PASS",
-    "T04": "PASS"
+    "T04": "PASS",
+    "OBS_TEMP_01": "CLOSED_0_FILES_REMAINING"
+  },
+  "validationP01": {
+    "typecheckErrors": 0,
+    "eslintErrors": 0,
+    "impeccableAntiPatterns": 0,
+    "vitestSuitesPassed": 11,
+    "vitestTestsPassed": 70,
+    "uiPreviewConsoleErrors": 0,
+    "uiScreenshotsVerified": 5
   },
   "smokeBootCheck": {
-    "port": 19489,
-    "usableMs": 17432,
+    "port": 19491,
+    "usableMs": 7583,
     "errorsCount": 0,
     "isolatedProfile": true,
     "evidenceLevel": "E2"
@@ -68,38 +82,38 @@
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/01_ESTADO_ATUAL.md",
-      "bytes": 4356,
-      "sha256": "3fcf537fe53186a73157cc0d136083418b2c970bef1dd1ea90604db45bb4398f"
+      "bytes": 5264,
+      "sha256": "fab154d7bd0791935e9a9e49ec74451d2ea5199d49f0ad80a972530784a3ab0c"
     },
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/02_REQUISITOS.md",
-      "bytes": 6857,
-      "sha256": "b8bf12c606c29cf5f4a371a787e2e98b2252b6532b2aab1685f841bed5624061"
+      "bytes": 8190,
+      "sha256": "008c35d8e37dc95a578884bbdba63553184f73947d0385467149738d4fe63bdf"
     },
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/03_BACKLOG_E_DEFEITOS.md",
-      "bytes": 10904,
-      "sha256": "0d064df063215fe6f8259a99f102f55eef6c0e02af1fe9bf8f9a84a1d557cfe9"
+      "bytes": 14447,
+      "sha256": "bc3a72c6bc5c7a44d4318580c0be502ebb24580b1ecd9497f1b3bbaae584284c"
     },
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/04_DECISOES.md",
-      "bytes": 5374,
-      "sha256": "bab8563483ec3f70a6510df8e3a5119f7b669de785d8ca88b13099ca82bc3a73"
+      "bytes": 7313,
+      "sha256": "29ce030088fe82cc9c0e5491c48c968438b1213bfcfacb45009a934bafdb3505"
     },
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/05_METRICAS_E_CUSTOS.md",
-      "bytes": 4394,
-      "sha256": "fe22b3eceff871ff6cffeca197a33d9a238c21abac7fd435d377bd50d740678d"
+      "bytes": 6025,
+      "sha256": "0f97d27ee765b01b61451b73524fb42b90c632c87f1f58a39a013bea9674cb85"
     },
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/06_AUTORIZACOES.md",
-      "bytes": 2318,
-      "sha256": "e2bc7b35e54d23690176805d5c1a8cd16f026959fb35b414692f0dd3c4b23327"
+      "bytes": 3744,
+      "sha256": "068abc9fba9c1647421bc35afcabd95b431b6495d99980748635f3f7becf54d7"
     },
     {
       "scope": "repo",
@@ -109,9 +123,21 @@
     },
     {
       "scope": "repo",
+      "relativePath": "docs/real-production-lab/pilot-2026-12-06/etapas/P01.md",
+      "bytes": 18610,
+      "sha256": "1b39fc2aa7dced95fd7b93a75b05774eab09152c6225c02fe8328ce4d9b09c97"
+    },
+    {
+      "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/HANDOFF.md",
-      "bytes": 4517,
-      "sha256": "2e4e88843d2dfc471552b49ecb6d0e1d4abd3531258aa0ba40cb03757aef31ad"
+      "bytes": 5461,
+      "sha256": "de91a48b286365f345beb400d8fdc43d8968185d79ed861e9489a025f743080c"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "ATLAS-STATUS.md",
+      "bytes": 304755,
+      "sha256": "29b5ffaa6347ea2b02c1ffb47ba4c635314228d31cc6bb4ab14012caf4ada9a6"
     },
     {
       "scope": "repo",
@@ -127,9 +153,33 @@
     },
     {
       "scope": "repo",
+      "relativePath": "src/shared/aiStudio/productionDirectorConfig.ts",
+      "bytes": 17129,
+      "sha256": "36a654a9020dd74a175aafdbd6425295be4e597b7d34ec3859ca569dcf2a6242"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/main/services/aiStudio/AiStudioStructuredAiRouter.ts",
+      "bytes": 22911,
+      "sha256": "244b6020aec280c8b5c6b5daea0ed87b8d34e5e23b7afd61837219cb14869b60"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/main/services/aiStudio/p01ProductionDirectorAndCuts.test.ts",
+      "bytes": 27405,
+      "sha256": "1d06aba570f2f7146b464bf4e5c8a2a728e941a6c35edf46887e58bd721697b6"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/main/services/aiStudio/p01ClaudeMcpCanary.test.ts",
+      "bytes": 11135,
+      "sha256": "9f69949c667ce4cd51a9be8ba726a7a1d9354c1b72639687880ffec11b890d5b"
+    },
+    {
+      "scope": "repo",
       "relativePath": "dist-electron/atlas-ai-studio-mcp.mjs",
-      "bytes": 4843908,
-      "sha256": "bd23177fd7fa26790ad85b4144c9185c687e0d4b915e2799eb911bfae8e75c04"
+      "bytes": 4870183,
+      "sha256": "6b98ded5d5d92659834e1c27181434ec50953d04a351d47a7080f75da54b251e"
     },
     {
       "scope": "pilot_workspace_outside_git",
@@ -146,6 +196,62 @@
       "relativePath": "evidence/p00-smoke-boot.png",
       "bytes": 64810,
       "sha256": "7f3546900959efa041afcf95c4dfd842ed75f358120005f286e9c8f8ffbb0a73"
+    },
+    {
+      "scope": "pilot_workspace_outside_git",
+      "id": "p01-claude-mcp-canary",
+      "evidenceLevel": "E3_PARTIAL_QUOTA_LIMIT",
+      "relativePath": "evidence/p01-claude-mcp-canary.json",
+      "bytes": 1558,
+      "sha256": "85056633d4fb310a4a56693197658155e689f23cdbbec70b236df603560d6504"
+    },
+    {
+      "scope": "pilot_workspace_outside_git",
+      "id": "p01-smoke-boot-screenshot",
+      "evidenceLevel": "E2",
+      "relativePath": "evidence/p01-smoke-boot.png",
+      "bytes": 64810,
+      "sha256": "7f3546900959efa041afcf95c4dfd842ed75f358120005f286e9c8f8ffbb0a73"
+    },
+    {
+      "scope": "pilot_workspace_outside_git",
+      "id": "p01-ui-wizard-step1",
+      "evidenceLevel": "E2",
+      "relativePath": "evidence/p01-ui-wizard-step1.png",
+      "bytes": 154627,
+      "sha256": "2900ec4ea085903ab4aae2d52fde86f4cbc19875f58c4e566866d439cf567523"
+    },
+    {
+      "scope": "pilot_workspace_outside_git",
+      "id": "p01-ui-wizard-step2",
+      "evidenceLevel": "E2",
+      "relativePath": "evidence/p01-ui-wizard-step2.png",
+      "bytes": 199693,
+      "sha256": "72aaf28e13ada47f1f771acaac5d70e7494d71943770ac6636f13f98a35f859f"
+    },
+    {
+      "scope": "pilot_workspace_outside_git",
+      "id": "p01-ui-wizard-step3",
+      "evidenceLevel": "E2",
+      "relativePath": "evidence/p01-ui-wizard-step3.png",
+      "bytes": 211617,
+      "sha256": "657e101c973c609a75ce9e9c257b1e0d28299b84f53c322584dc4fce6f55ddb6"
+    },
+    {
+      "scope": "pilot_workspace_outside_git",
+      "id": "p01-ui-wizard-step3-models",
+      "evidenceLevel": "E2",
+      "relativePath": "evidence/p01-ui-wizard-step3-models.png",
+      "bytes": 203964,
+      "sha256": "fdf1a6725a4c994c937c3ab1100ff8403c348e7680f7ee7be7f48af9b91603f9"
+    },
+    {
+      "scope": "pilot_workspace_outside_git",
+      "id": "p01-ui-wizard-step4",
+      "evidenceLevel": "E2",
+      "relativePath": "evidence/p01-ui-wizard-step4.png",
+      "bytes": 191570,
+      "sha256": "ec7026c6c1592318523091910b5d983e682e199e077d34f6b950f5c5b6e11672"
     }
   ]
 }
