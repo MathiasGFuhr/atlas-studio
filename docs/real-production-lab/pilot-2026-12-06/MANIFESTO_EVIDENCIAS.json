@@ -1,9 +1,9 @@
 {
-  "schemaVersion": "1.6",
+  "schemaVersion": "1.7",
   "pilotId": "pilot-2026-12-06",
-  "stage": "P02",
-  "stageStatus": "pronta_para_aprovacao",
-  "generatedAt": "2026-12-06T22:59:57.503Z",
+  "stage": "P03",
+  "stageStatus": "aguardando_revisao",
+  "generatedAt": "2026-12-06T23:33:44.232Z",
   "repository": {
     "path": "D:/Projetos/AtlasStudio-dev",
     "branch": "codex/desenvolvimento-local",
@@ -24,7 +24,9 @@
     "p01DossierFinalCommit": "5952656",
     "p02CodeCommit": "00abc62",
     "p02DossierInitialCommit": "98a3ad8",
-    "p02OperationalCacheFixCommit": "9a5febb"
+    "p02OperationalCacheFixCommit": "9a5febb",
+    "p02DossierFinalCommit": "5ee7fc3",
+    "p03CodeCommit": "58f2718"
   },
   "betaReferencePreserved": {
     "path": "D:/Projetos/AtlasStudio-wt-unified",
@@ -65,7 +67,8 @@
     "OBS_TEMP_01": "CLOSED_0_FILES_REMAINING",
     "EXT_FLOW_TIMEOUT_01": "REGISTERED_IN_BACKLOG_COORDINATED",
     "T09": "PASS_E4",
-    "P02_MUSICAL_ANALYSIS": "PASS_E4_READY_FOR_APPROVAL"
+    "P02_MUSICAL_ANALYSIS": "APPROVED_BY_OWNER",
+    "P03_SYNC_CLASSIFICATION_AND_CUTS": "PASS_E4_AWAITING_HUMAN_AUDIO_REVIEW_AND_APPROVAL"
   },
   "validationP01": {
     "typecheckErrors": 0,
@@ -107,38 +110,38 @@
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/01_ESTADO_ATUAL.md",
-      "bytes": 6816,
-      "sha256": "15fcd89bd5ba003fc560965613f5a49ade7cbf35c085d21154ffbeaa3d6bda82"
+      "bytes": 6963,
+      "sha256": "8c297395845af15fad4df4343221efc150fe7f74b6791d69b1b086a6d976ed52"
     },
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/02_REQUISITOS.md",
-      "bytes": 11657,
-      "sha256": "6e89e1b5fc37042513f07d190e63d9ea4e47cf305406043e2baceef256445434"
+      "bytes": 12284,
+      "sha256": "6f6015e2efcf5c09e467d0f6f965dd6f9d0b60499084fa1ab545e8ce3dcbe24e"
     },
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/03_BACKLOG_E_DEFEITOS.md",
-      "bytes": 27312,
-      "sha256": "c5bed114814db0a0c4491ed45bd3e0bcad8b0cb55a388004e957e186767e48a8"
+      "bytes": 30099,
+      "sha256": "13e7c2843ca5325ae6bd852bf25771f9c5401ffd4a85cbc26fa9bfe1208923d4"
     },
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/04_DECISOES.md",
-      "bytes": 12560,
-      "sha256": "454cde68e69d060bebecee5628303f15707d207088717e87ba8d9ead110d964f"
+      "bytes": 15583,
+      "sha256": "5a43174be0b6858a5547fd6d00113f994642083bf0b10c8b9c1fa3c4c73a98cc"
     },
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/05_METRICAS_E_CUSTOS.md",
-      "bytes": 9275,
-      "sha256": "8b9eeee2fc3fbe6301c053b83ee20a1372de8462bf65747eeaa14dd5675c9a58"
+      "bytes": 10499,
+      "sha256": "333ac4c7e630fb887bd230733e315ccba2e7f50b8eb8913e1868c1fdb9da3d87"
     },
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/06_AUTORIZACOES.md",
-      "bytes": 6644,
-      "sha256": "302ae1857fed41b848270c6e95a5d48a3fc434b2febe3d1d3c2d078193c82d56"
+      "bytes": 7523,
+      "sha256": "d57d13b5cb4a201a7ae902d3cc0dc7fc3ee2656fa4293019c907629990a39e83"
     },
     {
       "scope": "repo",
@@ -155,14 +158,14 @@
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/HANDOFF.md",
-      "bytes": 6902,
-      "sha256": "112bd5b511ef9261cfdc8dda592d84ef6ca8793a773cc30473f1a62dd767c2a7"
+      "bytes": 6171,
+      "sha256": "0c7b3584f7215c84b8b6a5e3ddba13f3d4e0f71ca158b72aa0be60273cbcb55f"
     },
     {
       "scope": "repo",
       "relativePath": "ATLAS-STATUS.md",
-      "bytes": 305033,
-      "sha256": "312e7e4847ef6a42a0d9500a0377a5011fe65191166e08fa4f5990a9ada7b3a8"
+      "bytes": 305245,
+      "sha256": "fc57da3e56eceef2e7ea0e169be2fba78c87b326bf9b090991f61dce99897d53"
     },
     {
       "scope": "repo",
@@ -185,8 +188,8 @@
     {
       "scope": "repo",
       "relativePath": "src/main/services/aiStudio/AiStudioStructuredAiRouter.ts",
-      "bytes": 22911,
-      "sha256": "244b6020aec280c8b5c6b5daea0ed87b8d34e5e23b7afd61837219cb14869b60"
+      "bytes": 22984,
+      "sha256": "f811f91f96ebc42f7fd7b37550e00ddbb36e2feb3e22772be9f90338338bfb46"
     },
     {
       "scope": "repo",
@@ -209,8 +212,8 @@
     {
       "scope": "repo",
       "relativePath": "dist-electron/atlas-ai-studio-mcp.mjs",
-      "bytes": 4874912,
-      "sha256": "790c1b343b5f70aa30d7d2d77e25a3d78d484e462b87a4a5c7295579ae3602f8"
+      "bytes": 4895386,
+      "sha256": "b2d9c9046883c882ef5ef50456d3eec3028836e22c16fb5322069f13477257bf"
     },
     {
       "scope": "pilot_workspace_outside_git",
@@ -333,14 +336,14 @@
     {
       "scope": "repo",
       "relativePath": "src/main/services/aiStudio/AiStudioMusicInterpretationService.ts",
-      "bytes": 17374,
-      "sha256": "193005659571850db3e9ab2c16c9252346cfea36fb9ab49dc3a6bc8f8584472d"
+      "bytes": 17833,
+      "sha256": "a91cf5c18cf59e8c56cbffb359379da35fbe4002f6112d6928637e909227929a"
     },
     {
       "scope": "repo",
       "relativePath": "src/main/services/aiStudio/p02MusicAnalysisAudit.test.ts",
-      "bytes": 34898,
-      "sha256": "49a182f2ca9b075d6e994eb2f585f2a9cb1d2520f67287c355b54b12a8bc0d72"
+      "bytes": 35756,
+      "sha256": "d6ffb408a2b676b31461f70343e1465809413073d84b729c4b0f2adc36788270"
     },
     {
       "scope": "pilot_external_evidence",
@@ -405,6 +408,50 @@
       "relativePath": "evidence/p02-operational-validation.json",
       "bytes": 6605,
       "sha256": "8c598b5958709d70b195d06fb54cd5b40f12795c87acd0323933c82e1ca5c16b"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "docs/real-production-lab/pilot-2026-12-06/etapas/P03.md",
+      "bytes": 33828,
+      "sha256": "61ef972550d608549f985ac75c916c6fd3e6f2507d4242690dcdfb141bb042c0"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/shared/aiStudio/bpmAssessment.ts",
+      "bytes": 7388,
+      "sha256": "73a1766984c9a6d736fa086e47742626cb191e30c768382623c299fc4e2bf9ad"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/shared/aiStudio/cutPlanner.ts",
+      "bytes": 34249,
+      "sha256": "85c7e9d0f97794cbf3432cb7941c934de46ff39174ab4e577b0f9120ba3fa69e"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/shared/aiStudio/lyricAlignment.ts",
+      "bytes": 35716,
+      "sha256": "7b5004a67c3300476e20201519ef340cc74f3e0413ff47afe1fac99a2f2c1c3f"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/shared/audio/vocalAutoCut.ts",
+      "bytes": 24610,
+      "sha256": "263353fa1a74dbfa08dbcec832e81a33c7ad7810547a020d7905f0e93f58057e"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/main/services/aiStudio/p03SyncClassificationAndCuts.test.ts",
+      "bytes": 24781,
+      "sha256": "b2ace7e9ca61127ffdf4084fa6b94de5b52bcba36afd1ec558b8595d917d638b"
+    },
+    {
+      "scope": "pilot_external_evidence",
+      "id": "p03-temporal-audit",
+      "evidenceLevel": "E4",
+      "relativePath": "evidence/p03-temporal-audit.json",
+      "bytes": 74202,
+      "sha256": "0b534a262a30275bd6189ddaf7bd119bc1fc09ce45277d8f8c0826b2b6cc5a93"
     }
   ],
   "p01ArtistImport": {
@@ -516,5 +563,47 @@
       "REV-P03-01",
       "CONF-P05-QUOTA-01"
     ]
+  },
+  "validationP03": {
+    "codeCommit": "58f2718",
+    "typecheckErrors": 0,
+    "eslintErrors": 0,
+    "impeccableAntiPatterns": 0,
+    "p03AuditTestsPassed": 6,
+    "p03AuditTestsTotal": 6,
+    "regressionSuitesPassed": 6,
+    "regressionTestsPassed": 54,
+    "totalReplanFromCachesMs": 2821,
+    "whisperReRun": false,
+    "codexReCalled": false,
+    "originalCodexXhighSha256Preserved": "55b506cf30bcc147cd7a2ffa9ad4226505650254302b631c0e9f03dd67d15dc8",
+    "totalIntervals": 31,
+    "leadVocalIntervals": 14,
+    "spokenIntervals": 3,
+    "transitionIntervals": 8,
+    "instrumentalIntervals": 6,
+    "needsHumanReviewIntervals": 5,
+    "coverageGapSec": 0,
+    "internalContradictionsCount": 0,
+    "nenhumRecoveredAll3Choruses": true,
+    "dtwStretchFixedEAndMas": true,
+    "workflowCatalogMaxSec": 24,
+    "workflowMaxInjectedDurationSecObserved": 22,
+    "workflowMaxComputedFramesObserved": 529,
+    "allWithinWorkflowCatalogAnd8nPlus1": true,
+    "preliminaryPendingP05All": true,
+    "pilotConfigPreservedIntelligent": true,
+    "customModeValidatedOnIndependentFixtures": true,
+    "bpmAssessmentStatus": "ambiguous_half_double_time",
+    "bpmDisplayValue": "~67 / 133,9 BPM",
+    "bugsFixed": [
+      "BUG-P03-01",
+      "BUG-P03-02",
+      "BUG-P03-03",
+      "BUG-P03-04",
+      "BUG-UI-P02-01"
+    ],
+    "humanReviewChecklistOpen": "REV-P03-01",
+    "p05ConflictPreserved": "CONF-P05-QUOTA-01"
   }
 }

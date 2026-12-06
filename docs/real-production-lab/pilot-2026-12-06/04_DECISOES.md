@@ -60,7 +60,20 @@ Para operar o piloto em Dev sem nenhuma interferência no Beta Unificado (`PID 1
 
 ---
 
-## 3. Decisões humanas pendentes para aprovar P02 e iniciar P03
+## 2D. Decisões técnicas registradas em P03 (`58f2718`)
 
-1. **Aprovação formal de P02 e início de P03:** revisar a análise musical e a interpretação real do **Codex `gpt-6.2-sol`** em [`etapas/P02.md`](./etapas/P02.md). Responder **`APROVO P02. EXECUTE P03`** para auditar a legenda linha a linha, o sincronismo e os cortes LipSync (incluindo os cortes longos da prévia provisória de 20 cortes).
-2. **Alinhamento criativo futuro (para P04/P05, não bloqueia P03):** decidir como conciliar em palco o arranjo do `Style` (pedal steel, piano, contrabaixo acústico) com a formação cadastrada de Daniel de Jesus (Telecaster, 2 violões, bateria, baixo elétrico), e como aproveitar a energia sustentada (`8,7–8,8`) na coda final (`270,72–283,96 s`).
+| ID | Data | Decisão | Justificativa e impacto |
+| :--- | :--- | :--- | :--- |
+| **DEC-P03-01** | 2026-12-06 | Bloquear promoção automática de regiões DSP ambíguas (`ambiguous: true` ou `stereo_spectral_dsp` sem `demucs_stems`) para canto confirmado (`isConfirmedIndependentVocalRegion()`), registrando-as como `instrumental` com `needsHumanReview: true` e `subEvents[]` | Resolve `BUG-P03-01` de forma generalizável: impede que solos instrumentais centralizados (ex.: pedal steel em `194,50–206,08 s`) virem falso LipSync sem jamais mascarar a incerteza para a revisão humana. |
+| **DEC-P03-02** | 2026-12-06 | Expandir a taxonomia temporal para **11 classes** (`AiStudioIntervalClass`) e `MusicCutKind = 'canto' | 'fala' | 'banda' | 'incerto'`, preservando fronteiras de Spoken Word (`preserveDistinctKinds`) e marcando 100% dos cortes P03 com `preliminaryPendingP05: true` | Resolve `BUG-P03-02`, separa atuação falada (`3` blocos Spoken Word) de canto e protege explicitamente o escopo da P05 (`CONF-P05-QUOTA-01`: `31` intervalos preliminares ≠ `31` gerações de vídeo). |
+| **DEC-P03-03** | 2026-12-06 | Formalizar em `timingSpec` as **4 durações distintas** (editorial, áudio de geração com margens, vídeo bruto LTX `Math.floor(gen)+1` / `24*D+1 = 8n+1`, e uso na timeline) e impor teto dinâmico de margens/empacotamento para nunca exceder `catalogMaxSec` (`<= 24 s / 577 frames` no `LTX-2.3 HQ-A`) | Corrige `BUG-P03-03` (estouro silencioso de `25 s / 601 f`) mantendo `realRenderValidatedMaxSec: null` até validação real em P09/P10. |
+| **DEC-P03-04** | 2026-12-06 | Recuperar palavra inicial dividida em 2 tokens pelo Whisper (`simSplit >= 0,72`) e limitar estiramento DTW de partículas curtas (`<= 3` letras, `> 1,35 s`) em `lyricAlignment.ts` | Corrige `BUG-P03-04` (`"Nenhum"` recuperado nos 3 Refrões e remoção do estiramento de `"E"`/`"Mas"` que ocultava `144,68–147,28 s`). |
+| **DEC-P03-05** | 2026-12-06 | Introduzir `buildBpmAssessment()` (`src/shared/aiStudio/bpmAssessment.ts`) exibindo **`~67 / 133,9 BPM`** (`Ambíguo · Style 72 BPM`) sem sobrescrever medição acústica pelo `Style` | Corrige `BUG-UI-P02-01` com rigor epistêmico respaldado por auditoria independente de onsets (`134–139` = `3,03`; `68 BPM` = `2,46`). |
+| **DEC-P03-06** | 2026-12-06 | Reutilizar 100% dos caches da P02 (`0` reexecução Faster-Whisper, `0` nova chamada externa ao Codex, artefato original `xhigh` preservado byte a byte) e testar modo Personalizado apenas em fixtures independentes, nunca alterando a configuração `'intelligent'` da produção piloto nem sobrescrevendo o SQLite sob lock do `PID 16304` | Preserva rastreabilidade científica, custo `US$ 0,00` e integridade do banco vivo da instância aberta pelo proprietário. |
+
+---
+
+## 3. Decisões humanas pendentes para aprovar P03 e iniciar P04
+
+1. **Revisão auditiva humana (`REV-P03-01`) e aprovação de P03:** fechar a janela atual (`PID 16304`), reabrir `Atlas Studio — DEV PILOTO` (build `58f2718`), clicar em **"Reanalisar música"** (~`2,5–3 s`, cache hit duplo) e conferir rapidamente pelo filtro **`Revisar (5)`** os 5 trechos marcados (em especial `03:14.5–03:26.1` e a coda `04:30.7–04:44.0`) + os 3 pontos de legenda em [`etapas/P03.md`](./etapas/P03.md). Responder **`APROVO P03. EXECUTE P04.`** para avançar à Direção Criativa (3 conceitos).
+2. **Alinhamento criativo futuro (para P04/P05, não bloqueia P03):** decidir como conciliar em palco o arranjo do `Style` (pedal steel, piano, contrabaixo acústico) com a formação cadastrada de Daniel de Jesus (Telecaster, 2 violões, bateria, baixo elétrico), e como aproveitar a energia sustentada (`-14,8 dBFS`) na coda final (`270,72–283,96 s`).
