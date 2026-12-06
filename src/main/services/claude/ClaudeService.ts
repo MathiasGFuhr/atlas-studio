@@ -38,6 +38,7 @@ import { IPC } from '../../../shared/types'
 import { getMainDir } from '../../paths'
 import { settingsRepository } from '../../repositories/settingsRepository'
 import { logger } from '../logging/logger'
+import { buildSanitizedAgentCliEnv } from '../security/networkAndPathGuards'
 import { normalizeSilentCommand, silentProcessManager } from '../process/SilentProcessManager'
 import type { CliResult } from '../agents/AgentModelProvider'
 import { ClaudeSecretStore, defaultClaudeSecretStore } from './claudeSecretStore'
@@ -340,16 +341,12 @@ export function buildCleanClaudeCliEnv(
   baseEnv: NodeJS.ProcessEnv,
   opts: { stripAnthropicApiKey: boolean; binaryPath?: string | null },
 ): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...baseEnv }
-  if (opts.stripAnthropicApiKey) {
-    // No Windows, o spread `{ ...process.env }` gera um objeto JS sensível a maiúsculas/minúsculas.
-    // Removemos todas as variações de caixa de ANTHROPIC_API_KEY para isolamento real.
-    for (const key of Object.keys(env)) {
-      if (key.toLowerCase() === 'anthropic_api_key') {
-        delete env[key]
-      }
-    }
-  }
+  const env: NodeJS.ProcessEnv = buildSanitizedAgentCliEnv(baseEnv, {
+    preservePatterns: [/^CLAUDE_/i, /^ANTHROPIC_/i],
+    stripExactCaseInsensitive: opts.stripAnthropicApiKey
+      ? ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY']
+      : ['OPENAI_API_KEY', 'GEMINI_API_KEY'],
+  })
   if (opts.binaryPath) {
     const binDir = path.dirname(opts.binaryPath)
     if (binDir && binDir !== '.') {

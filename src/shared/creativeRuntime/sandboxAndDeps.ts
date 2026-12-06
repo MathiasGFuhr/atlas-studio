@@ -119,7 +119,42 @@ export function validateSandboxPathAccess(
   if (!targetPath || !String(targetPath).trim()) {
     return { allowed: false, resolvedPath: '', reason: 'Caminho vazio rejeitado pelo Creative Sandbox.' }
   }
-  const resolvedPath = resolveRealIfPossible(targetPath)
+  const trimmedRaw = String(targetPath).trim()
+  if (trimmedRaw.includes('\0')) {
+    return { allowed: false, resolvedPath: '', reason: 'Caminho com byte nulo rejeitado pelo Creative Sandbox.' }
+  }
+  if (/^(\\\\[?.]\\|\/\/[?.]\/)/.test(trimmedRaw)) {
+    return {
+      allowed: false,
+      resolvedPath: '',
+      reason: 'Caminho de dispositivo Windows (\\\\?\\ ou \\\\.\\) bloqueado pelo Creative Sandbox.',
+    }
+  }
+  if (/^(\\\\|\/\/)/.test(trimmedRaw)) {
+    return {
+      allowed: false,
+      resolvedPath: '',
+      reason: 'Caminho de rede UNC bloqueado pelo Creative Sandbox.',
+    }
+  }
+  const withoutDrive = /^[A-Za-z]:/.test(trimmedRaw) ? trimmedRaw.slice(2) : trimmedRaw
+  if (withoutDrive.includes(':')) {
+    return {
+      allowed: false,
+      resolvedPath: '',
+      reason: 'Caminho com NTFS Alternate Data Stream (:) bloqueado pelo Creative Sandbox.',
+    }
+  }
+  for (const seg of withoutDrive.split(/[\\/]+/).filter(Boolean)) {
+    if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i.test(seg)) {
+      return {
+        allowed: false,
+        resolvedPath: '',
+        reason: `Nome de dispositivo reservado do Windows ("${seg}") bloqueado pelo Creative Sandbox.`,
+      }
+    }
+  }
+  const resolvedPath = resolveRealIfPossible(trimmedRaw)
 
   // Checa arquivos sensíveis explícitos (mesmo que alguém tente passar dentro de uma pasta permitida)
   const baseName = path.basename(resolvedPath).toLowerCase()

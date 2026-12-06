@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { BrowserWindow } from 'electron'
 import { randomUUID } from 'node:crypto'
 import type { CodexStatus } from '../../../shared/types'
@@ -84,6 +85,8 @@ export class CodexService implements ICodexService {
     override?: {
       model?: string | null
       effort?: string | null
+      cwd?: string | null
+      sandboxMode?: 'read-only' | 'workspace-write'
       mcpServers?: Record<string, { command: string; args?: string[]; env?: Record<string, string> }>
     },
   ): Promise<string> {
@@ -92,15 +95,20 @@ export class CodexService implements ICodexService {
       throw new Error('Codex não está disponível neste computador.')
     }
     const run = this.resolveCodexRun(override)
+    const scopedCwd =
+      override?.cwd?.trim() && existsSync(override.cwd.trim())
+        ? override.cwd.trim()
+        : this.workspaceRoot
     return runCodexPrompt({
       binaryPath: this.transport.binaryPath,
       mode: this.transport.mode,
       prompt,
-      cwd: this.workspaceRoot,
+      cwd: scopedCwd,
       model: run.model || undefined,
       reasoningEffort: run.effort || undefined,
       extraReadableDirs,
       mcpServers: override?.mcpServers,
+      sandboxMode: override?.sandboxMode ?? 'read-only',
       signal,
     })
   }

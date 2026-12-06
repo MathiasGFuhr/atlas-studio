@@ -110,6 +110,8 @@ export class NeuralMediaWorkerService {
     runId?: string
     inputPaths: string[]
     outputPaths: string[]
+    authorizedReadRoots?: string[]
+    authorizedOutputRoots?: string[]
     runtimeHomeOverride?: string | null
     timeoutMs?: number
     signal?: AbortSignal
@@ -120,11 +122,13 @@ export class NeuralMediaWorkerService {
       throw new Error(`Worker neural ausente: ${workerScript}`)
     }
 
+    // P00 / G1: NUNCA derivar roots autorizadas a partir de `path.dirname()` de caminhos do chamador.
+    // Usa exclusivamente o workspace da produção + modelos do runtime + raízes explícitas fornecidas por código confiável.
     const policy = this.sandboxService.createProductionSandbox({
       projectId: input.projectId,
       runId: input.runId,
-      authorizedProjectMediaRoots: input.inputPaths.map((p) => path.dirname(path.resolve(p))),
-      authorizedOutputRoots: input.outputPaths.map((p) => path.dirname(path.resolve(p))),
+      authorizedProjectMediaRoots: input.authorizedReadRoots ?? [],
+      authorizedOutputRoots: input.authorizedOutputRoots ?? [],
       allowNetwork: false,
       runtimeHomeOverride: input.runtimeHomeOverride,
     })
@@ -167,6 +171,8 @@ export class NeuralMediaWorkerService {
     runId?: string
     maxFrames?: number
     temporalSmoothAlpha?: number
+    authorizedReadRoots?: string[]
+    authorizedOutputRoots?: string[]
     runtimeHomeOverride?: string | null
     signal?: AbortSignal
   }): Promise<VideoSegmentationResult> {
@@ -194,6 +200,8 @@ export class NeuralMediaWorkerService {
       runId: input.runId,
       inputPaths: inputs,
       outputPaths: outputs,
+      authorizedReadRoots: input.authorizedReadRoots,
+      authorizedOutputRoots: input.authorizedOutputRoots,
       runtimeHomeOverride: input.runtimeHomeOverride,
       signal: input.signal,
     })
@@ -209,6 +217,8 @@ export class NeuralMediaWorkerService {
     parallaxStrengthPx?: number
     projectId: string
     runId?: string
+    authorizedReadRoots?: string[]
+    authorizedOutputRoots?: string[]
     runtimeHomeOverride?: string | null
     signal?: AbortSignal
   }): Promise<DepthAndParallaxResult> {
@@ -241,6 +251,8 @@ export class NeuralMediaWorkerService {
       runId: input.runId,
       inputPaths: inputs,
       outputPaths: outputs,
+      authorizedReadRoots: input.authorizedReadRoots,
+      authorizedOutputRoots: input.authorizedOutputRoots,
       runtimeHomeOverride: input.runtimeHomeOverride,
       signal: input.signal,
     })
@@ -252,6 +264,8 @@ export class NeuralMediaWorkerService {
     scale?: 2 | 4
     projectId: string
     runId?: string
+    authorizedReadRoots?: string[]
+    authorizedOutputRoots?: string[]
     runtimeHomeOverride?: string | null
     signal?: AbortSignal
   }): Promise<UpscaleRestoreResult> {
@@ -272,6 +286,8 @@ export class NeuralMediaWorkerService {
       runId: input.runId,
       inputPaths: [path.resolve(input.inputPath), ...(modelPath ? [modelPath] : [])],
       outputPaths: [path.resolve(input.outputPath)],
+      authorizedReadRoots: input.authorizedReadRoots,
+      authorizedOutputRoots: input.authorizedOutputRoots,
       runtimeHomeOverride: input.runtimeHomeOverride,
       signal: input.signal,
     })
@@ -287,6 +303,8 @@ export class NeuralMediaWorkerService {
     maxSourceFrames?: number
     projectId: string
     runId?: string
+    authorizedReadRoots?: string[]
+    authorizedOutputRoots?: string[]
     runtimeHomeOverride?: string | null
     signal?: AbortSignal
   }): Promise<FrameInterpolationResult> {
@@ -310,6 +328,8 @@ export class NeuralMediaWorkerService {
       runId: input.runId,
       inputPaths: [path.resolve(input.videoPath)],
       outputPaths: [path.resolve(input.outputPath)],
+      authorizedReadRoots: input.authorizedReadRoots,
+      authorizedOutputRoots: input.authorizedOutputRoots,
       runtimeHomeOverride: input.runtimeHomeOverride,
       signal: input.signal,
     })

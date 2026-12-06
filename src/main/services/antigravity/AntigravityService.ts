@@ -72,6 +72,7 @@ import {
   type MusicAiCutRequest,
 } from '../../../shared/audio/aiCutPlan'
 import { IPC } from '../../../shared/types'
+import { buildSanitizedAgentCliEnv } from '../security/networkAndPathGuards'
 import { logger } from '../logging/logger'
 import { settingsRepository } from '../../repositories/settingsRepository'
 import { channelRepository } from '../../repositories/channelRepository'
@@ -888,7 +889,6 @@ export class AntigravityService {
       )
       mkdirSync(path.join(sessionWorkdir, '.git'), { recursive: true })
 
-      const registeredMcpNames: string[] = []
       const binary = this.status.runtimePath || (await this.locateBinary())
       if (!binary) {
         throw new Error('Antigravity CLI (`agy`) não encontrado. Vincule o caminho em Configurações.')
@@ -896,20 +896,9 @@ export class AntigravityService {
 
       try {
         if (opts.mcpServers && Object.keys(opts.mcpServers).length > 0) {
-          for (const [serverName, cfg] of Object.entries(opts.mcpServers)) {
-            const mcpAddArgs: string[] = ['mcp', 'add']
-            for (const [ek, ev] of Object.entries(cfg.env ?? {})) {
-              mcpAddArgs.push('--env', `${ek}=${ev}`)
-            }
-            mcpAddArgs.push(serverName, '--', cfg.command, ...(cfg.args ?? []))
-            const addRes = await this.runAgy(binary, mcpAddArgs, 15_000, sessionWorkdir)
-            if (addRes.code !== 0) {
-              throw new Error(
-                `Falha ao registrar servidor MCP '${serverName}' no Antigravity: ${addRes.stderr || addRes.stdout}`,
-              )
-            }
-            registeredMcpNames.push(serverName)
-          }
+          throw new Error(
+            'ANTIGRAVITY_SCOPED_MCP_UNSUPPORTED: O Antigravity CLI não suporta anexo MCP efêmero por sessão sem mutar a configuração global do usuário (`agy mcp add` + segredo em argv bloqueado por segurança P00/G1). Use Claude Code CLI ou Codex CLI para sessões com MCP isolado.',
+          )
         }
 
         return await this.runStructuredPrompt({
@@ -942,13 +931,6 @@ export class AntigravityService {
           _alreadyDeduplicated: true,
         })
       } finally {
-        for (const serverName of registeredMcpNames) {
-          try {
-            await this.runAgy(binary, ['mcp', 'remove', serverName], 10_000, sessionWorkdir)
-          } catch {
-            /* ignore */
-          }
-        }
         if (existsSync(sessionWorkdir)) {
           try {
             rmSync(sessionWorkdir, { recursive: true, force: true })
@@ -1681,10 +1663,10 @@ export class AntigravityService {
   }
 
   private agyEnv(): NodeJS.ProcessEnv {
-    const env = { ...process.env }
-    delete env.SSH_CONNECTION
-    delete env.SSH_CLIENT
-    delete env.SSH_TTY
+    const env = buildSanitizedAgentCliEnv(process.env, {
+      preservePatterns: [/^GEMINI_/i, /^GOOGLE_/i, /^AGY_/i, /^ANTIGRAVITY_/i],
+      stripExactCaseInsensitive: ['SSH_CONNECTION', 'SSH_CLIENT', 'SSH_TTY', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY'],
+    })
     if (this.storageMode === 'file') {
       env.GEMINI_FORCE_FILE_STORAGE = process.env.GEMINI_FORCE_FILE_STORAGE || 'true'
     } else {

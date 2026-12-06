@@ -908,19 +908,25 @@ export class EditorAiDirectorService {
       ...(request.permissions ?? {}),
     }
 
-    // ATLAS-QA-019: Claude via API HTTP não anexa CLI MCP; não mentir no prompt que há ferramentas MCP ativas.
+    // ATLAS-QA-019 / P00-G1:
+    // - Claude via API HTTP não anexa CLI MCP; não mentir no prompt que há ferramentas MCP ativas.
+    // - Antigravity CLI não suporta anexo MCP efêmero por sessão sem mutar configuração global do usuário;
+    //   mantém MCP desanexado com telemetria honesta até haver mecanismo isolado comprovado.
     const claudeUsesHttpApi =
       providerUsed === 'claude' && this.deps.claudeService?.getStatus().activeModality === 'anthropic_api'
+    const antigravityMcpDisabledReason =
+      providerUsed === 'antigravity'
+        ? 'Antigravity CLI não suporta anexo MCP efêmero por sessão sem mutar configuração global (bloqueado em P00/G1); use Claude CLI ou Codex CLI para ferramentas MCP no Editor.'
+        : null
 
     const mcpSession =
-      providerUsed === 'manual' || claudeUsesHttpApi
+      providerUsed === 'manual' || claudeUsesHttpApi || providerUsed === 'antigravity'
         ? null
         : createScopedEditorMcpSession({
             ownerUserId: linkedOwnerUserId,
             label: `editor-director:${providerUsed}:${project.id.slice(0, 8)}`,
             permissions: mergedPermissions,
             autonomyMode,
-            uniqueServerName: providerUsed === 'antigravity',
           })
 
     const invokeAiProvider =
@@ -952,8 +958,17 @@ export class EditorAiDirectorService {
             }
             if (providerUsed === 'codex' && this.deps.codexService) {
               const settings = settingsRepository.get()
+              if (persistentWorkRootDir) {
+                try {
+                  fs.mkdirSync(persistentWorkRootDir, { recursive: true })
+                } catch {
+                  /* ignora erro pontual de criação de diretório de trabalho */
+                }
+              }
               const rawText = await this.deps.codexService.runChatPrompt(prompt, undefined, undefined, {
                 model: request.model?.trim() || null,
+                cwd: persistentWorkRootDir ?? undefined,
+                sandboxMode: 'read-only',
                 ...(mcpSession?.attached && mcpSession.mcpServers
                   ? { mcpServers: mcpSession.mcpServers }
                   : {}),
@@ -978,9 +993,6 @@ export class EditorAiDirectorService {
                       printTimeout: '5m',
                       enforceTimeout: true,
                       model: request.model?.trim() || null,
-                      ...(mcpSession?.attached && mcpSession.mcpServers
-                        ? { mcpServers: mcpSession.mcpServers }
-                        : {}),
                     })
                   : await this.deps.antigravityService.runMediaStructuredPrompt({
                       schemaFile: 'editor-open-creative-director-v2-schema.json',
@@ -995,7 +1007,16 @@ export class EditorAiDirectorService {
                 rawText: JSON.stringify(structured),
                 modelUsed: request.model?.trim() || settings.defaultAntigravityModel || 'antigravity',
                 costNote: 'Antigravity CLI autenticado.',
-                mcpTelemetry: mcpSession?.buildTelemetry() ?? null,
+                mcpTelemetry: antigravityMcpDisabledReason
+                  ? {
+                      attached: false,
+                      serverName: 'atlas_editor',
+                      exposedToolsCount: 0,
+                      exposedToolsSample: [],
+                      invokedTools: [],
+                      reason: antigravityMcpDisabledReason,
+                    }
+                  : null,
               }
             }
             throw new Error(`Provedor ${providerUsed} indisponível no processo principal.`)

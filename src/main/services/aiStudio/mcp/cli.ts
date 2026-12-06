@@ -133,14 +133,39 @@ export async function startAtlasMcpProcess(): Promise<() => void> {
         if (!line || line.startsWith('Content-Length:')) continue
 
         chain = chain.then(async () => {
-          const parsed = JSON.parse(line) as JsonRpcRequest
+          let parsed: JsonRpcRequest
+          try {
+            parsed = JSON.parse(line) as JsonRpcRequest
+          } catch {
+            process.stdout.write(
+              `${JSON.stringify({
+                jsonrpc: '2.0',
+                id: null,
+                error: { code: -32700, message: 'Parse error' },
+              })}\n`,
+            )
+            return
+          }
           if (parsed.id === undefined) return
-          const res = await forwardRpcToCentralBroker({
-            brokerUrl,
-            brokerToken,
-            request: parsed,
-          })
-          process.stdout.write(`${JSON.stringify(res)}\n`)
+          try {
+            const res = await forwardRpcToCentralBroker({
+              brokerUrl,
+              brokerToken,
+              request: parsed,
+            })
+            process.stdout.write(`${JSON.stringify(res)}\n`)
+          } catch (err) {
+            process.stdout.write(
+              `${JSON.stringify({
+                jsonrpc: '2.0',
+                id: parsed.id ?? null,
+                error: {
+                  code: -32603,
+                  message: err instanceof Error ? err.message : String(err),
+                },
+              })}\n`,
+            )
+          }
         })
       }
     }

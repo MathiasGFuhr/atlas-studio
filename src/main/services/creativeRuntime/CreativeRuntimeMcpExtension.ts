@@ -44,6 +44,7 @@ import { defaultBlenderHeadlessService, type BlenderHeadlessService } from './Bl
 import { defaultDynamicMcpManagerService, type DynamicMcpManagerService } from './DynamicMcpManagerService'
 import { defaultCreativeJobQueueService, type CreativeJobQueueService } from './CreativeJobQueueService'
 import { defaultFfmpegCompositionEngine, type FfmpegCompositionEngine } from './FfmpegCompositionEngine'
+import { validateContainedPath } from '../security/networkAndPathGuards'
 
 export const CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
   {
@@ -525,6 +526,33 @@ export function createCreativeRuntimeMcpExtension(deps: {
   const expansionOrchestrator = deps.expansionOrchestrator ?? defaultCinematicExpansionOrchestrator
   const homeOverride = deps.runtimeHomeOverride ?? null
 
+  const collectAuthorizedRoots = (includePersonalLibraries = false): string[] => {
+    const roots: string[] = []
+    try {
+      const runtimeHome = runtimeService.getSnapshot({
+        runtimeHomeOverride: homeOverride,
+        skipExternalProbes: true,
+      }).runtimeHome
+      if (runtimeHome) roots.push(runtimeHome)
+    } catch {
+      /* ignore */
+    }
+    try {
+      const ud = getUserDataPath()
+      if (ud) roots.push(ud)
+    } catch {
+      /* ignore */
+    }
+    const ws = process.env.ATLAS_WORKSPACE_ROOT?.trim()
+    if (ws) roots.push(ws)
+    if (includePersonalLibraries) {
+      for (const lib of stockEngine.listPersonalLibraries()) {
+        if (lib.rootDir) roots.push(lib.rootDir)
+      }
+    }
+    return [...new Set(roots)]
+  }
+
   return {
     listDescriptors: () => CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS,
     canHandle: (toolName: string) => HANDLED_NAMES.has(toolName),
@@ -665,6 +693,8 @@ export function createCreativeRuntimeMcpExtension(deps: {
               outputMaskPath: String(input.outputMaskPath ?? ''),
               projectId: String(input.projectId ?? 'default'),
               maxFrames: typeof input.maxFrames === 'number' ? input.maxFrames : 90,
+              authorizedReadRoots: collectAuthorizedRoots(true),
+              authorizedOutputRoots: collectAuthorizedRoots(false),
               runtimeHomeOverride: homeOverride,
             })
             return { status: 'ok', requestId, data: res }
@@ -677,6 +707,8 @@ export function createCreativeRuntimeMcpExtension(deps: {
               outputParallaxVideoPath:
                 typeof input.outputParallaxVideoPath === 'string' ? input.outputParallaxVideoPath : null,
               projectId: String(input.projectId ?? 'default'),
+              authorizedReadRoots: collectAuthorizedRoots(true),
+              authorizedOutputRoots: collectAuthorizedRoots(false),
               runtimeHomeOverride: homeOverride,
             })
             return { status: 'ok', requestId, data: res }
@@ -688,6 +720,8 @@ export function createCreativeRuntimeMcpExtension(deps: {
               outputPath: String(input.outputPath ?? ''),
               scale: input.scale === 4 ? 4 : 2,
               projectId: String(input.projectId ?? 'default'),
+              authorizedReadRoots: collectAuthorizedRoots(true),
+              authorizedOutputRoots: collectAuthorizedRoots(false),
               runtimeHomeOverride: homeOverride,
             })
             return { status: 'ok', requestId, data: res }
@@ -701,6 +735,8 @@ export function createCreativeRuntimeMcpExtension(deps: {
               isVocalPerformance: Boolean(input.isVocalPerformance),
               lipSyncValidated: Boolean(input.lipSyncValidated),
               projectId: String(input.projectId ?? 'default'),
+              authorizedReadRoots: collectAuthorizedRoots(true),
+              authorizedOutputRoots: collectAuthorizedRoots(false),
               runtimeHomeOverride: homeOverride,
             })
             return { status: 'ok', requestId, data: res }
@@ -734,9 +770,22 @@ export function createCreativeRuntimeMcpExtension(deps: {
           }
 
           case 'import_external_asset': {
+            const rawFilePath = String(input.filePath ?? '').trim()
+            const allowedImportRoots = collectAuthorizedRoots(true)
+            const pathCheck = validateContainedPath(rawFilePath, allowedImportRoots)
+            if (!pathCheck.allowed) {
+              return {
+                status: 'fatal_error',
+                requestId,
+                error: {
+                  code: 'PATH_CONTAINMENT_BLOCKED',
+                  message: `Importação bloqueada: ${pathCheck.reason || 'caminho fora das raízes autorizadas.'}`,
+                },
+              }
+            }
             const res = await assetBridge.importToEditor({
               editorProjectId: String(input.editorProjectId ?? ''),
-              filePath: String(input.filePath ?? ''),
+              filePath: pathCheck.resolvedPath,
               originKind: (String(input.originKind ?? 'creative_code_lab') as never),
               license: typeof input.license === 'string' ? input.license : undefined,
               commercialUseVerified: Boolean(input.commercialUseVerified),
@@ -935,14 +984,30 @@ export function createCreativeRuntimeMcpExtension(deps: {
                 },
               }
             }
-            const safeProjDir =
-              typeof input.destinationDir === 'string' && input.destinationDir.trim()
-                ? path.resolve(input.destinationDir.trim())
-                : path.join(
-                    runtimeService.getSnapshot({ runtimeHomeOverride: homeOverride, skipExternalProbes: true }).runtimeHome,
-                    'projects',
-                    editorProjectId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48),
-                  )
+            let safeProjDir: string
+            if (typeof input.destinationDir === 'string' && input.destinationDir.trim()) {
+              const destCheck = validateContainedPath(
+                input.destinationDir.trim(),
+                collectAuthorizedRoots(false),
+              )
+              if (!destCheck.allowed) {
+                return {
+                  status: 'fatal_error',
+                  requestId,
+                  error: {
+                    code: 'PATH_CONTAINMENT_BLOCKED',
+                    message: `Diretório de destino bloqueado: ${destCheck.reason || 'caminho fora das raízes autorizadas.'}`,
+                  },
+                }
+              }
+              safeProjDir = destCheck.resolvedPath
+            } else {
+              safeProjDir = path.join(
+                runtimeService.getSnapshot({ runtimeHomeOverride: homeOverride, skipExternalProbes: true }).runtimeHome,
+                'projects',
+                editorProjectId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48),
+              )
+            }
 
             const acquired = await stockEngine.acquireLicensedCandidate({
               candidate,
@@ -1036,7 +1101,18 @@ export function createCreativeRuntimeMcpExtension(deps: {
                 error: { code: 'INVALID_PATH', message: 'Informe destinationDir para consultar o ledger.' },
               }
             }
-            const entries = stockEngine.readProvenanceLedger(destDir)
+            const ledgerDirCheck = validateContainedPath(destDir, collectAuthorizedRoots(false))
+            if (!ledgerDirCheck.allowed) {
+              return {
+                status: 'fatal_error',
+                requestId,
+                error: {
+                  code: 'PATH_CONTAINMENT_BLOCKED',
+                  message: `Consulta de ledger bloqueada: ${ledgerDirCheck.reason || 'caminho fora das raízes autorizadas.'}`,
+                },
+              }
+            }
+            const entries = stockEngine.readProvenanceLedger(ledgerDirCheck.resolvedPath)
             const requiredAttributions = entries
               .filter((e) => e.attributionRequired)
               .map((e) => e.attributionText)

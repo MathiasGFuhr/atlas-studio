@@ -25,6 +25,11 @@ import {
 import { createCreativeRuntimeMcpExtension } from '../../creativeRuntime/CreativeRuntimeMcpExtension'
 
 export interface BrokerSessionToolPolicy {
+  /**
+   * Lista positiva (allowlist) de ferramentas autorizadas nesta sessão.
+   * Quando definida, adota default-deny em `tools/list` e `tools/call` e bloqueia ferramentas desconhecidas.
+   */
+  allowedTools?: string[]
   /** Lista explícita de nomes de ferramentas bloqueadas nesta sessão (aplicada em tools/list e tools/call). */
   deniedTools?: string[]
   /** Se false, bloqueia automaticamente qualquer ferramenta marcada com `paidExternal: true`. */
@@ -38,6 +43,8 @@ export interface BrokerSessionGrant {
   authenticatedUserId: string
   label?: string
   toolPolicy?: BrokerSessionToolPolicy
+  /** Epoch ms de expiração opcional do token; quando expirado, o broker rejeita com HTTP 401 e revoga. */
+  expiresAtMs?: number
 }
 
 export type DbOwnerKind = 'electron_main' | 'standalone_broker'
@@ -83,6 +90,7 @@ export interface RunningCentralBroker {
     authenticatedUserId: string,
     label?: string,
     toolPolicy?: BrokerSessionToolPolicy,
+    options?: { ttlMs?: number },
   ) => BrokerSessionGrant
   revokeSessionToken: (token: string) => void
   getSessionToolEvents: (token: string) => BrokerToolExecutionRecord[]
@@ -274,7 +282,8 @@ export async function startAtlasCentralBroker(
   ) => {
     if (!auditLogPath) return
     try {
-      fs.appendFileSync(auditLogPath, `${JSON.stringify(event)}\n`, 'utf8')
+      const serialized = JSON.stringify(event).replace(/atk_[0-9a-f]{16,}/gi, 'atk_[redacted]')
+      fs.appendFileSync(auditLogPath, `${serialized}\n`, 'utf8')
     } catch {
       /* ignore audit failure */
     }
@@ -321,6 +330,20 @@ export async function startAtlasCentralBroker(
       )
       return
     }
+    if (typeof grant.expiresAtMs === 'number' && Date.now() >= grant.expiresAtMs) {
+      grantsByToken.delete(token)
+      toolEventsByToken.delete(token)
+      rejectedAuthRequests += 1
+      res.writeHead(401, { 'Content-Type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32001, message: 'Expired broker token' },
+        }),
+      )
+      return
+    }
 
     const chunks: Buffer[] = []
     req.on('data', (chunk: Buffer) => chunks.push(chunk))
@@ -360,11 +383,17 @@ export async function startAtlasCentralBroker(
           ? allDescriptors.find((d) => d.name === calledToolName)
           : undefined
 
+        const forbidAllPaidEnv =
+          process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === '1' ||
+          process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === 'true'
         const policy = grant.toolPolicy
+        const allowedSet = Array.isArray(policy?.allowedTools) ? new Set(policy.allowedTools) : null
         const deniedSet = policy?.deniedTools?.length ? new Set(policy.deniedTools) : null
         const isToolBlockedByPolicy = (name: string, desc?: { paidExternal?: boolean }): boolean => {
           if (deniedSet?.has(name)) return true
-          if (policy?.allowPaidExternal === false && desc?.paidExternal) return true
+          if (allowedSet && !allowedSet.has(name)) return true
+          if (allowedSet && !desc) return true
+          if ((forbidAllPaidEnv || policy?.allowPaidExternal === false) && desc?.paidExternal) return true
           return false
         }
 
@@ -438,7 +467,7 @@ export async function startAtlasCentralBroker(
           rpcRes = await scopedMcp.handleMessage(rpcReq)
           if (
             rpcReq?.method === 'tools/list' &&
-            policy &&
+            (policy || forbidAllPaidEnv) &&
             rpcRes?.result &&
             typeof rpcRes.result === 'object' &&
             Array.isArray((rpcRes.result as { tools?: unknown[] }).tools)
@@ -546,13 +575,19 @@ export async function startAtlasCentralBroker(
       authenticatedUserId: string,
       label?: string,
       toolPolicy?: BrokerSessionToolPolicy,
+      options?: { ttlMs?: number },
     ): BrokerSessionGrant {
       const token = `atk_${crypto.randomBytes(24).toString('hex')}`
+      const ttlMs =
+        typeof options?.ttlMs === 'number' && Number.isFinite(options.ttlMs) && options.ttlMs > 0
+          ? options.ttlMs
+          : undefined
       const grant: BrokerSessionGrant = {
         token,
         authenticatedUserId: authenticatedUserId.trim(),
         label,
         ...(toolPolicy ? { toolPolicy } : {}),
+        ...(ttlMs !== undefined ? { expiresAtMs: Date.now() + ttlMs } : {}),
       }
       grantsByToken.set(token, grant)
       return grant
@@ -565,11 +600,16 @@ export async function startAtlasCentralBroker(
       return [...(toolEventsByToken.get(token) ?? [])]
     },
     getExposedToolNames(toolPolicy?: BrokerSessionToolPolicy): string[] {
+      const forbidAllPaidEnv =
+        process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === '1' ||
+        process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === 'true'
+      const allowed = Array.isArray(toolPolicy?.allowedTools) ? new Set(toolPolicy.allowedTools) : null
       const denied = toolPolicy?.deniedTools?.length ? new Set(toolPolicy.deniedTools) : null
       const names = new Set<string>()
       const collect = (d: { name: string; paidExternal?: boolean }) => {
         if (denied?.has(d.name)) return
-        if (toolPolicy?.allowPaidExternal === false && d.paidExternal) return
+        if (allowed && !allowed.has(d.name)) return
+        if ((forbidAllPaidEnv || toolPolicy?.allowPaidExternal === false) && d.paidExternal) return
         names.add(d.name)
       }
       for (const d of executor.listDescriptors()) collect(d)

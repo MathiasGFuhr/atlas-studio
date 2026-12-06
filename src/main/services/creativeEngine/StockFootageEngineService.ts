@@ -36,6 +36,11 @@ import {
 } from '../../../shared/creativeEngine/stockMediaConfig'
 import { resolveCreativeRuntimePaths } from '../creativeRuntime/runtimePaths'
 import { probeVideo } from '../media/ffmpegVideo'
+import {
+  safeDownloadBuffer,
+  sanitizeMediaExtension,
+  validateContainedPath,
+} from '../security/networkAndPathGuards'
 import type { FetchLike } from './CinematographicResearchService'
 import {
   defaultStockMediaSecretStore,
@@ -305,6 +310,10 @@ function toConnectionSample(c: StockMediaCandidate): StockConnectionSample {
 
 export class StockFootageEngineService {
   private readonly fetchImpl: FetchLike
+  private readonly hasCustomFetch: boolean
+  private readonly dnsLookup?: (hostname: string) => Promise<string[]>
+  private readonly downloadMaxBytes?: number
+  private readonly downloadTimeoutMs?: number
   private readonly envOverride: NodeJS.ProcessEnv | null
   private readonly secretStore: StockMediaSecretStore | null
   private readonly sharedCacheDir: string | null
@@ -316,6 +325,9 @@ export class StockFootageEngineService {
   constructor(
     opts: {
       fetchImpl?: FetchLike
+      dnsLookup?: (hostname: string) => Promise<string[]>
+      downloadMaxBytes?: number
+      downloadTimeoutMs?: number
       env?: NodeJS.ProcessEnv
       secretStore?: StockMediaSecretStore | null
       sharedCacheDir?: string | null
@@ -323,6 +335,10 @@ export class StockFootageEngineService {
     } = {},
   ) {
     this.fetchImpl = opts.fetchImpl ?? (globalThis.fetch as unknown as FetchLike)
+    this.hasCustomFetch = Boolean(opts.fetchImpl)
+    this.dnsLookup = opts.dnsLookup
+    this.downloadMaxBytes = opts.downloadMaxBytes
+    this.downloadTimeoutMs = opts.downloadTimeoutMs
     this.envOverride = opts.env ?? null
     // Se `opts.env` foi passado explicitamente sem `secretStore` (testes unitários isolados),
     // não mistura com SQLite real; caso contrário usa `defaultStockMediaSecretStore`.
@@ -1383,9 +1399,7 @@ export class StockFootageEngineService {
     const stockDir = path.resolve(input.destinationDir, 'stock', input.candidate.origin)
     fs.mkdirSync(stockDir, { recursive: true })
 
-    const extFromUrl =
-      path.extname(input.candidate.downloadUrl.split('?')[0] || '') ||
-      (input.candidate.mediaKind === 'video' ? '.mp4' : '.jpg')
+    const extFromUrl = sanitizeMediaExtension(input.candidate.downloadUrl, input.candidate.mediaKind)
     const safeId = input.candidate.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40)
     const targetPath = path.join(stockDir, `stock_${input.candidate.origin}_${safeId}${extFromUrl}`)
     const cacheKey = `${input.candidate.origin}:${input.candidate.id}`
@@ -1410,16 +1424,29 @@ export class StockFootageEngineService {
 
     if (!deduplicatedFromCache) {
       if (input.candidate.origin === 'personal_library') {
-        const src = path.resolve(input.candidate.downloadUrl)
-        if (!fs.existsSync(src)) throw new Error(`Arquivo da biblioteca pessoal não encontrado: ${src}`)
-        fs.copyFileSync(src, targetPath)
+        const registeredRoots = this.listPersonalLibraries().map((l) => l.rootDir)
+        const containment = validateContainedPath(input.candidate.downloadUrl, registeredRoots)
+        if (!containment.allowed) {
+          throw new Error(
+            `PERSONAL_LIBRARY_PATH_BLOCKED: Caminho da biblioteca pessoal fora das pastas registradas (${containment.reason || 'bloqueado'}).`,
+          )
+        }
+        if (!fs.existsSync(containment.resolvedPath)) {
+          throw new Error(`Arquivo da biblioteca pessoal não encontrado: ${containment.resolvedPath}`)
+        }
+        fs.copyFileSync(containment.resolvedPath, targetPath)
       } else {
-        const res = await this.fetchImpl(input.candidate.downloadUrl, {
-          method: 'GET',
+        const defaultMaxBytes =
+          input.candidate.mediaKind === 'image' ? 30 * 1024 * 1024 : 250 * 1024 * 1024
+        const { buffer: buf } = await safeDownloadBuffer(input.candidate.downloadUrl, {
+          fetchImpl: this.fetchImpl,
           headers: { 'User-Agent': ATLAS_STOCK_UA },
+          maxBytes: this.downloadMaxBytes ?? defaultMaxBytes,
+          timeoutMs: this.downloadTimeoutMs ?? 60_000,
+          maxRedirects: 5,
+          skipDnsLookup: this.hasCustomFetch && !this.dnsLookup,
+          dnsLookup: this.dnsLookup,
         })
-        if (!res.ok) throw new Error(`Falha ao baixar mídia licenciada (HTTP ${res.status}).`)
-        const buf = Buffer.from(await res.arrayBuffer())
         if (buf.length < 32) throw new Error('Arquivo baixado inválido ou vazio.')
         writeFileAtomicSync(targetPath, buf)
       }

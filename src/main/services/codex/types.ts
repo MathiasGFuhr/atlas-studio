@@ -26,6 +26,8 @@ export interface ICodexService {
     run?: {
       model?: string | null
       effort?: string | null
+      cwd?: string | null
+      sandboxMode?: 'read-only' | 'workspace-write'
       mcpServers?: Record<string, CodexMcpServerConfig>
     },
   ): Promise<string>

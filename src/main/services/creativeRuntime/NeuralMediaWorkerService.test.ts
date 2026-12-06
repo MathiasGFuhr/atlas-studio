@@ -58,6 +58,8 @@ describe('Fase 5 — Segmentação Temporal, Depth Anything V2 Small (Apache-2.0
       parallaxDurationSec: 0.8,
       parallaxFps: 12,
       projectId: 'test-phase5-depth',
+      authorizedReadRoots: [mediaDir],
+      authorizedOutputRoots: [outDir],
       runtimeHomeOverride: RUNTIME_HOME,
     })
 
@@ -80,6 +82,8 @@ describe('Fase 5 — Segmentação Temporal, Depth Anything V2 Small (Apache-2.0
       previewMaskFramePath: previewPath,
       maxFrames: 10,
       projectId: 'test-phase5-seg',
+      authorizedReadRoots: [mediaDir],
+      authorizedOutputRoots: [outDir],
       runtimeHomeOverride: RUNTIME_HOME,
     })
 
@@ -99,6 +103,8 @@ describe('Fase 5 — Segmentação Temporal, Depth Anything V2 Small (Apache-2.0
       outputPath: upscaledPath,
       scale: 2,
       projectId: 'test-phase5-up',
+      authorizedReadRoots: [mediaDir],
+      authorizedOutputRoots: [outDir],
       runtimeHomeOverride: RUNTIME_HOME,
     })
     expect(fs.existsSync(upscaledPath)).toBe(true)
@@ -125,6 +131,8 @@ describe('Fase 5 — Segmentação Temporal, Depth Anything V2 Small (Apache-2.0
       isVocalPerformance: false,
       maxSourceFrames: 8,
       projectId: 'test-phase5-rife',
+      authorizedReadRoots: [mediaDir],
+      authorizedOutputRoots: [outDir],
       runtimeHomeOverride: RUNTIME_HOME,
     })
     expect(fs.existsSync(interpPath)).toBe(true)

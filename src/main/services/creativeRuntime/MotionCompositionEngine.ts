@@ -15,10 +15,11 @@
 
 import crypto from 'node:crypto'
 import fs from 'node:fs'
+import http from 'node:http'
 import path from 'node:path'
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
-import { pathToFileURL } from 'node:url'
 import { logger } from '../logging/logger'
+import { validateContainedPath } from '../security/networkAndPathGuards'
 import type {
   ProgrammableCompositionSpec,
   RenderedCompositionArtifact,
@@ -27,6 +28,126 @@ import { auditSandboxScriptSafety, buildSanitizedChildEnv } from '../../../share
 import { CreativeRuntimeService, defaultCreativeRuntimeService, sha256FileSync } from './CreativeRuntimeService'
 import { FfmpegCompositionEngine, defaultFfmpegCompositionEngine } from './FfmpegCompositionEngine'
 import { resolveProductionCreativeWorkspace, sanitizeRuntimeSegment, writeAtomicJsonFile } from './runtimePaths'
+
+export const MOTION_RENDER_LIMITS = {
+  minDimension: 64,
+  maxWidth: 3840,
+  maxHeight: 2160,
+  minFps: 1,
+  maxFps: 60,
+  minDurationSec: 0.05,
+  maxDurationSec: 30,
+  maxFrameCount: 1800,
+} as const
+
+export function validateCompositionBounds(spec: ProgrammableCompositionSpec): {
+  width: number
+  height: number
+  fps: number
+  durationSec: number
+  frameCount: number
+} {
+  const width = Math.round(Number(spec.width))
+  const height = Math.round(Number(spec.height))
+  const fps = Math.round(Number(spec.fps))
+  const durationSec = Number(spec.durationSec)
+
+  if (!Number.isFinite(width) || width < MOTION_RENDER_LIMITS.minDimension || width > MOTION_RENDER_LIMITS.maxWidth) {
+    throw new Error(
+      `COMPOSITION_LIMIT_EXCEEDED: width (${spec.width}) fora dos limites seguros (${MOTION_RENDER_LIMITS.minDimension}..${MOTION_RENDER_LIMITS.maxWidth}).`,
+    )
+  }
+  if (!Number.isFinite(height) || height < MOTION_RENDER_LIMITS.minDimension || height > MOTION_RENDER_LIMITS.maxHeight) {
+    throw new Error(
+      `COMPOSITION_LIMIT_EXCEEDED: height (${spec.height}) fora dos limites seguros (${MOTION_RENDER_LIMITS.minDimension}..${MOTION_RENDER_LIMITS.maxHeight}).`,
+    )
+  }
+  if (!Number.isFinite(fps) || fps < MOTION_RENDER_LIMITS.minFps || fps > MOTION_RENDER_LIMITS.maxFps) {
+    throw new Error(
+      `COMPOSITION_LIMIT_EXCEEDED: fps (${spec.fps}) fora dos limites seguros (${MOTION_RENDER_LIMITS.minFps}..${MOTION_RENDER_LIMITS.maxFps}).`,
+    )
+  }
+  if (
+    !Number.isFinite(durationSec) ||
+    durationSec < MOTION_RENDER_LIMITS.minDurationSec ||
+    durationSec > MOTION_RENDER_LIMITS.maxDurationSec
+  ) {
+    throw new Error(
+      `COMPOSITION_LIMIT_EXCEEDED: durationSec (${spec.durationSec}) fora dos limites seguros (${MOTION_RENDER_LIMITS.minDurationSec}..${MOTION_RENDER_LIMITS.maxDurationSec}s).`,
+    )
+  }
+  const frameCount = Math.max(1, Math.round(durationSec * fps))
+  if (frameCount > MOTION_RENDER_LIMITS.maxFrameCount) {
+    throw new Error(
+      `COMPOSITION_LIMIT_EXCEEDED: total de frames (${frameCount}) excede o limite de segurança (${MOTION_RENDER_LIMITS.maxFrameCount}).`,
+    )
+  }
+  return { width, height, fps, durationSec, frameCount }
+}
+
+interface EphemeralRouteEntry {
+  contentType: string
+  body?: Buffer | string
+  filePath?: string
+}
+
+async function startEphemeralCompositionServer(routes: Map<string, EphemeralRouteEntry>): Promise<{
+  baseUrl: string
+  close: () => Promise<void>
+}> {
+  const server = http.createServer((req, res) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.writeHead(405)
+      res.end()
+      return
+    }
+    const reqPath = (req.url || '').split('?')[0] || ''
+    const entry = routes.get(reqPath)
+    if (!entry) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+      res.end('Not found')
+      return
+    }
+    try {
+      const payload =
+        entry.body !== undefined
+          ? Buffer.isBuffer(entry.body)
+            ? entry.body
+            : Buffer.from(entry.body, 'utf8')
+          : entry.filePath
+            ? fs.readFileSync(entry.filePath)
+            : Buffer.alloc(0)
+      res.writeHead(200, {
+        'Content-Type': entry.contentType,
+        'Content-Length': String(payload.byteLength),
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+      })
+      if (req.method === 'HEAD') {
+        res.end()
+      } else {
+        res.end(payload)
+      }
+    } catch {
+      res.writeHead(500)
+      res.end()
+    }
+  })
+
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => resolve())
+  })
+  const addr = server.address()
+  if (!addr || typeof addr === 'string') {
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+    throw new Error('Falha ao obter porta efêmera loopback para renderização de composição.')
+  }
+  return {
+    baseUrl: `http://127.0.0.1:${addr.port}`,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  }
+}
 
 interface CdpClient {
   send: (method: string, params?: Record<string, unknown>) => Promise<Record<string, unknown>>
@@ -204,12 +325,15 @@ async function waitForDevToolsWsUrl(portFileOrStderrPort: () => number | null, t
   throw new Error('Chromium headless não expôs endpoint DevTools CDP dentro do tempo limite.')
 }
 
-function buildFontFaceCss(spec: ProgrammableCompositionSpec): string {
-  if (!spec.fonts || spec.fonts.length === 0) return ''
+function buildFontFaceCss(
+  spec: ProgrammableCompositionSpec,
+  fontUrlByPath?: Map<string, string>,
+): string {
+  if (!spec.fonts || spec.fonts.length === 0 || !fontUrlByPath) return ''
   return spec.fonts
-    .filter((f) => f.filePath && fs.existsSync(f.filePath))
+    .filter((f) => f.filePath && fontUrlByPath.has(path.resolve(f.filePath)))
     .map((f) => {
-      const url = pathToFileURL(path.resolve(f.filePath)).href
+      const url = fontUrlByPath.get(path.resolve(f.filePath))!
       const ext = path.extname(f.filePath).toLowerCase()
       const fmt = ext === '.woff2' ? 'woff2' : ext === '.otf' ? 'opentype' : 'truetype'
       return `@font-face { font-family: ${JSON.stringify(f.family)}; src: url(${JSON.stringify(url)}) format('${fmt}'); font-weight: ${f.weight || '100 900'}; font-style: ${f.style || 'normal'}; font-display: block; }`
@@ -250,40 +374,69 @@ export class MotionCompositionEngine {
   }
 
   /**
-   * Monta o documento HTML autocontido offline com CSP rígida (zero rede externa),
-   * fontes locais, bibliotecas locais (GSAP, Three.js, Lottie), parâmetros e features musicais.
+   * Monta o documento HTML autocontido offline com CSP rígida (zero `file:`, zero rede externa),
+   * fontes locais allowlisted via loopback efêmero, bibliotecas locais (GSAP, Three.js, Lottie),
+   * parâmetros e features musicais validadas no workspace da produção.
    */
   buildSelfContainedDocument(
     spec: ProgrammableCompositionSpec,
-    opts: { runtimeHomeOverride?: string | null } = {},
+    opts: {
+      runtimeHomeOverride?: string | null
+      allowedAssetRoots?: string[]
+      libraryUrlByPath?: Map<string, string>
+      fontUrlByPath?: Map<string, string>
+    } = {},
   ): string {
-    const fontCss = buildFontFaceCss(spec)
+    const bounds = validateCompositionBounds(spec)
+    const paths = this.runtimeService.getPaths(opts.runtimeHomeOverride)
+    const prodWs = resolveProductionCreativeWorkspace(paths, spec.projectId, spec.runId || 'default')
+    const authorizedAudioRoots = opts.allowedAssetRoots?.length
+      ? opts.allowedAssetRoots
+      : [prodWs, paths.rootDir]
+
+    const fontCss = buildFontFaceCss(spec, opts.fontUrlByPath)
     const paramsJson = escapeJsonForInlineScript(JSON.stringify(spec.parameters ?? {}))
     let audioFeaturesJson = 'null'
-    if (spec.audioFeaturesJsonPath && fs.existsSync(spec.audioFeaturesJsonPath)) {
-      audioFeaturesJson = escapeJsonForInlineScript(fs.readFileSync(spec.audioFeaturesJsonPath, 'utf8'))
-    }
-
-    const libScripts: string[] = []
-    for (const lib of spec.injectLibraries ?? []) {
-      const scriptPath = this.resolveLocalLibraryScript(lib, opts.runtimeHomeOverride)
-      if (!scriptPath) continue
-      if (lib === 'three' && scriptPath.endsWith('.module.min.js')) {
-        const modUrl = pathToFileURL(scriptPath).href
-        libScripts.push(`<script type="module">import * as THREE from ${JSON.stringify(modUrl)}; window.THREE = THREE; window.__ATLAS_THREE_READY__ = true;</script>`)
-      } else if (lib === 'three' && scriptPath.endsWith('.cjs')) {
-        const modSibling = path.join(path.dirname(scriptPath), 'three.module.min.js')
-        if (fs.existsSync(modSibling)) {
-          const modUrl = pathToFileURL(modSibling).href
-          libScripts.push(`<script type="module">import * as THREE from ${JSON.stringify(modUrl)}; window.THREE = THREE; window.__ATLAS_THREE_READY__ = true;</script>`)
-        }
-      } else {
-        const srcUrl = pathToFileURL(scriptPath).href
-        libScripts.push(`<script src=${JSON.stringify(srcUrl)}></script>`)
+    if (spec.audioFeaturesJsonPath) {
+      const check = validateContainedPath(spec.audioFeaturesJsonPath, authorizedAudioRoots)
+      if (!check.allowed) {
+        throw new Error(
+          `COMPOSITION_AUDIO_FEATURES_PATH_BLOCKED: ${check.reason || 'audioFeaturesJsonPath fora do workspace autorizado.'}`,
+        )
+      }
+      if (fs.existsSync(check.resolvedPath)) {
+        audioFeaturesJson = escapeJsonForInlineScript(fs.readFileSync(check.resolvedPath, 'utf8'))
       }
     }
 
-    const csp = "default-src 'self' file: data: blob:; script-src 'self' 'unsafe-inline' file: blob:; style-src 'self' 'unsafe-inline' file:; img-src file: data: blob:; font-src file: data:; connect-src 'none';"
+    const libScripts: string[] = []
+    if (opts.libraryUrlByPath) {
+      for (const lib of spec.injectLibraries ?? []) {
+        const scriptPath = this.resolveLocalLibraryScript(lib, opts.runtimeHomeOverride)
+        if (!scriptPath) continue
+        if (lib === 'three' && scriptPath.endsWith('.module.min.js')) {
+          const modUrl = opts.libraryUrlByPath.get(path.resolve(scriptPath))
+          if (modUrl) {
+            libScripts.push(`<script type="module">import * as THREE from ${JSON.stringify(modUrl)}; window.THREE = THREE; window.__ATLAS_THREE_READY__ = true;</script>`)
+          }
+        } else if (lib === 'three' && scriptPath.endsWith('.cjs')) {
+          const modSibling = path.join(path.dirname(scriptPath), 'three.module.min.js')
+          const modUrl = opts.libraryUrlByPath.get(path.resolve(modSibling))
+          if (modUrl) {
+            libScripts.push(`<script type="module">import * as THREE from ${JSON.stringify(modUrl)}; window.THREE = THREE; window.__ATLAS_THREE_READY__ = true;</script>`)
+          }
+        } else {
+          const srcUrl = opts.libraryUrlByPath.get(path.resolve(scriptPath))
+          if (srcUrl) {
+            libScripts.push(`<script src=${JSON.stringify(srcUrl)}></script>`)
+          }
+        }
+      }
+    }
+
+    // CSP rígida sem `file:` e sem rede externa (`connect-src 'none'`); assets vêm apenas da origem loopback efêmera (`'self'`).
+    const csp =
+      "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none';"
 
     const injectedHead = `
 <meta charset="utf-8" />
@@ -292,7 +445,7 @@ export class MotionCompositionEngine {
 ${fontCss}
 html, body {
   margin: 0; padding: 0; overflow: hidden;
-  width: ${spec.width}px; height: ${spec.height}px;
+  width: ${bounds.width}px; height: ${bounds.height}px;
   background: ${spec.transparentBackground ? 'transparent' : '#000000'};
 }
 </style>
@@ -302,11 +455,11 @@ window.__ATLAS_AUDIO__ = ${audioFeaturesJson};
 window.__ATLAS_META__ = ${escapeJsonForInlineScript(
       JSON.stringify({
         compositionId: spec.compositionId,
-        width: spec.width,
-        height: spec.height,
-        fps: spec.fps,
-        durationSec: spec.durationSec,
-        frameCount: Math.max(1, Math.round(spec.durationSec * spec.fps)),
+        width: bounds.width,
+        height: bounds.height,
+        fps: bounds.fps,
+        durationSec: bounds.durationSec,
+        frameCount: bounds.frameCount,
         version: spec.version,
       }),
     )};
@@ -344,6 +497,7 @@ ${spec.htmlSource}
       onProgress?: (percent: number, stage: string) => void
     } = {},
   ): Promise<RenderedCompositionArtifact> {
+    const bounds = validateCompositionBounds(spec)
     const audit = auditSandboxScriptSafety('html_css_svg', spec.htmlSource)
     if (!audit.safe) {
       throw new Error(`COMPOSITION_SANDBOX_REJECTED: ${audit.violations.join(' ')}`)
@@ -374,19 +528,68 @@ ${spec.htmlSource}
     const parametersPath = path.join(sourceProjectDir, 'parameters.json')
     const manifestPath = path.join(sourceProjectDir, 'composition.manifest.json')
 
-    const fullHtml = this.buildSelfContainedDocument(spec, { runtimeHomeOverride: opts.runtimeHomeOverride })
+    // Prepara servidor HTTP loopback efêmero restrito exclusivamente ao HTML e assets allowlisted desta renderização
+    const renderToken = crypto.randomBytes(12).toString('hex')
+    const routes = new Map<string, EphemeralRouteEntry>()
+    const libraryUrlByPath = new Map<string, string>()
+    const fontUrlByPath = new Map<string, string>()
+
+    for (const lib of spec.injectLibraries ?? []) {
+      const scriptPath = this.resolveLocalLibraryScript(lib, opts.runtimeHomeOverride)
+      if (!scriptPath) continue
+      const effectivePath =
+        lib === 'three' && scriptPath.endsWith('.cjs') && fs.existsSync(path.join(path.dirname(scriptPath), 'three.module.min.js'))
+          ? path.resolve(path.dirname(scriptPath), 'three.module.min.js')
+          : path.resolve(scriptPath)
+      const routePath = `/${renderToken}/lib/${lib}.js`
+      routes.set(routePath, {
+        contentType: 'application/javascript; charset=utf-8',
+        filePath: effectivePath,
+      })
+      libraryUrlByPath.set(effectivePath, routePath)
+    }
+
+    const authorizedFontRoots = [paths.fontsDir, prodWs, paths.rootDir]
+    for (let i = 0; i < (spec.fonts?.length ?? 0); i += 1) {
+      const font = spec.fonts![i]!
+      if (!font.filePath) continue
+      const fontCheck = validateContainedPath(font.filePath, authorizedFontRoots)
+      if (!fontCheck.allowed || !fs.existsSync(fontCheck.resolvedPath)) continue
+      const ext = path.extname(fontCheck.resolvedPath).toLowerCase()
+      const ct =
+        ext === '.woff2'
+          ? 'font/woff2'
+          : ext === '.otf'
+            ? 'font/otf'
+            : ext === '.ttf'
+              ? 'font/ttf'
+              : 'application/octet-stream'
+      const routePath = `/${renderToken}/font/f_${i}${ext || '.ttf'}`
+      routes.set(routePath, { contentType: ct, filePath: fontCheck.resolvedPath })
+      fontUrlByPath.set(path.resolve(font.filePath), routePath)
+    }
+
+    const fullHtml = this.buildSelfContainedDocument(spec, {
+      runtimeHomeOverride: opts.runtimeHomeOverride,
+      allowedAssetRoots: [prodWs, paths.rootDir],
+      libraryUrlByPath,
+      fontUrlByPath,
+    })
     fs.writeFileSync(htmlPath, fullHtml, 'utf8')
     writeAtomicJsonFile(parametersPath, spec.parameters ?? {})
 
-    const fps = Math.max(1, Math.min(60, Math.round(spec.fps)))
-    const frameCount = Math.max(1, Math.round(spec.durationSec * fps))
+    const indexRoute = `/${renderToken}/index.html`
+    routes.set(indexRoute, { contentType: 'text/html; charset=utf-8', body: fullHtml })
+    const ephemeralServer = await startEphemeralCompositionServer(routes)
+
+    const { fps, frameCount } = bounds
 
     let detectedPort: number | null = null
     const chromeArgs = [
       '--headless=new',
       '--remote-debugging-port=0',
       `--user-data-dir=${chromeProfileDir}`,
-      `--window-size=${spec.width},${spec.height}`,
+      `--window-size=${bounds.width},${bounds.height}`,
       '--force-device-scale-factor=1',
       '--hide-scrollbars',
       '--mute-audio',
@@ -399,7 +602,7 @@ ${spec.htmlSource}
       '--disable-crash-reporter',
       '--no-crash-upload',
       '--disable-breakpad',
-      '--allow-file-access-from-files',
+      '--proxy-bypass-list=127.0.0.1',
       '--use-gl=angle',
       '--use-angle=swiftshader',
       '--enable-unsafe-swiftshader',
@@ -411,6 +614,7 @@ ${spec.htmlSource}
     const childEnv = buildSanitizedChildEnv(process.env, {
       tempDir: chromeProfileDir,
       allowNetwork: false,
+      extraSafeEnv: { NO_PROXY: '127.0.0.1' },
     })
 
     const chromeProc = spawn(chromiumBin, chromeArgs, {
@@ -437,8 +641,8 @@ ${spec.htmlSource}
       await cdp.send('Page.enable')
       await cdp.send('Runtime.enable')
       await cdp.send('Emulation.setDeviceMetricsOverride', {
-        width: spec.width,
-        height: spec.height,
+        width: bounds.width,
+        height: bounds.height,
         deviceScaleFactor: 1,
         mobile: false,
       })
@@ -449,7 +653,7 @@ ${spec.htmlSource}
         })
       }
 
-      const pageUrl = pathToFileURL(htmlPath).href
+      const pageUrl = `${ephemeralServer.baseUrl}${indexRoute}`
       await cdp.send('Page.navigate', { url: pageUrl })
 
       // Aguarda carregamento completo (fontes + módulos ES como Three.js quando solicitados)
@@ -511,6 +715,7 @@ ${spec.htmlSource}
         cdp.close()
       }
       await terminateProcessTreeAndWait(chromeProc, 3000)
+      await ephemeralServer.close().catch(() => undefined)
       // Limpa perfil efêmero do Chrome somente após a árvore de processos encerrar
       try {
         await fs.promises.rm(chromeProfileDir, {

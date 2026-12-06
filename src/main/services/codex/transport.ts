@@ -9,6 +9,9 @@ import {
   killProcessTreeSilently,
   silentProcessManager,
 } from '../process/SilentProcessManager'
+import { buildSanitizedAgentCliEnv } from '../security/networkAndPathGuards'
+
+export type CodexSandboxMode = 'read-only' | 'workspace-write'
 
 export type CodexTransportMode = 'app-server' | 'cli-exec' | 'unavailable'
 
@@ -81,6 +84,7 @@ export async function runCodexPrompt(options: {
   threadId?: string
   extraReadableDirs?: string[]
   mcpServers?: Record<string, { command: string; args?: string[]; env?: Record<string, string> }>
+  sandboxMode?: CodexSandboxMode
   onChunk?: (text: string) => void
   signal?: AbortSignal
 }): Promise<string> {
@@ -102,31 +106,38 @@ function isLikelyCodexModel(model?: string): boolean {
   return Boolean(model && isRealCodexModelId(model))
 }
 
-async function runCliExec(options: {
-  binaryPath: string
-  prompt: string
+/**
+ * Constrói argumentos e ambiente sanitizado do `codex exec`:
+ * - NUNCA utiliza `--sandbox danger-full-access` nem `--dangerously-bypass-approvals-and-sandbox`.
+ * - NUNCA injeta valores de segredos MCP (`ATLAS_BROKER_TOKEN`, etc.) em `argv`:
+ *   passa apenas nomes via `-c mcp_servers.<name>.env_vars=[...]` e os valores exclusivamente no `env` filho.
+ * - Sanitiza o ambiente do processo filho removendo credenciais não relacionadas do host.
+ */
+export function buildCodexExecInvocation(options: {
   cwd: string
+  outputFile: string
   model?: string
   reasoningEffort?: string
-  threadId?: string
   extraReadableDirs?: string[]
   mcpServers?: Record<string, { command: string; args?: string[]; env?: Record<string, string> }>
-  onChunk?: (text: string) => void
-  signal?: AbortSignal
-}): Promise<string> {
-  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'atlas-codex-'))
-  const outputFile = path.join(tmpDir, 'last-message.txt')
+  sandboxMode?: CodexSandboxMode
+  baseEnv?: NodeJS.ProcessEnv
+}): { args: string[]; env: NodeJS.ProcessEnv; safeLogArgs: string[] } {
+  const requestedSandbox = options.sandboxMode ?? 'read-only'
+  if (requestedSandbox !== 'read-only' && requestedSandbox !== 'workspace-write') {
+    throw new Error(`CODEX_UNSAFE_SANDBOX_BLOCKED: Modo de sandbox inválido "${String(requestedSandbox)}".`)
+  }
 
   const args = [
     'exec',
     '--skip-git-repo-check',
+    '--ephemeral',
     '--sandbox',
-    'danger-full-access',
-    '--dangerously-bypass-approvals-and-sandbox',
+    requestedSandbox,
     '-C',
     options.cwd,
     '-o',
-    outputFile,
+    options.outputFile,
   ]
 
   if (isLikelyCodexModel(options.model)) {
@@ -138,6 +149,7 @@ async function runCliExec(options: {
     args.push('-c', `model_reasoning_effort="${effort}"`)
   }
 
+  const scopedMcpEnv: Record<string, string> = {}
   if (options.mcpServers) {
     for (const [rawName, cfg] of Object.entries(options.mcpServers)) {
       const serverName = rawName.replace(/[^a-zA-Z0-9_-]/g, '_')
@@ -147,8 +159,16 @@ async function runCliExec(options: {
         args.push('-c', `mcp_servers.${serverName}.args=${JSON.stringify(cfg.args)}`)
       }
       if (cfg.env && Object.keys(cfg.env).length > 0) {
-        const pairs = Object.entries(cfg.env).map(([k, v]) => `${JSON.stringify(k)}=${JSON.stringify(v)}`)
-        args.push('-c', `mcp_servers.${serverName}.env={${pairs.join(', ')}}`)
+        const envKeys: string[] = []
+        for (const [k, v] of Object.entries(cfg.env)) {
+          if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) continue
+          envKeys.push(k)
+          scopedMcpEnv[k] = v
+        }
+        if (envKeys.length > 0) {
+          // Passa somente os NOMES das variáveis via `env_vars` — ZERO valores/segredos em argv!
+          args.push('-c', `mcp_servers.${serverName}.env_vars=${JSON.stringify(envKeys)}`)
+        }
       }
     }
   }
@@ -162,9 +182,45 @@ async function runCliExec(options: {
   // Prompt via stdin evita problemas de aspas/Unicode no Windows.
   args.push('-')
 
-  const safeLogArgs = args
-    .filter((a) => a !== options.prompt)
-    .map((a) => (/^mcp_servers\.[^=]+\.env=/.test(a) ? a.replace(/=.*/, '=[redacted]') : a))
+  const env = buildSanitizedAgentCliEnv(options.baseEnv ?? process.env, {
+    preservePatterns: [/^CODEX_/i, /^OPENAI_/i],
+    stripExactCaseInsensitive: ['ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY'],
+    extraEnv: scopedMcpEnv,
+  })
+
+  const safeLogArgs = args.map((a) =>
+    /^mcp_servers\.[^=]+\.env=/.test(a) ? a.replace(/=.*/, '=[redacted]') : a,
+  )
+
+  return { args, env, safeLogArgs }
+}
+
+async function runCliExec(options: {
+  binaryPath: string
+  prompt: string
+  cwd: string
+  model?: string
+  reasoningEffort?: string
+  threadId?: string
+  extraReadableDirs?: string[]
+  mcpServers?: Record<string, { command: string; args?: string[]; env?: Record<string, string> }>
+  sandboxMode?: CodexSandboxMode
+  onChunk?: (text: string) => void
+  signal?: AbortSignal
+}): Promise<string> {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'atlas-codex-'))
+  const outputFile = path.join(tmpDir, 'last-message.txt')
+
+  const { args, env, safeLogArgs } = buildCodexExecInvocation({
+    cwd: options.cwd,
+    outputFile,
+    model: options.model,
+    reasoningEffort: options.reasoningEffort,
+    extraReadableDirs: options.extraReadableDirs,
+    mcpServers: options.mcpServers,
+    sandboxMode: options.sandboxMode,
+    baseEnv: process.env,
+  })
 
   logger.info('codex.exec.start', {
     binaryPath: options.binaryPath,
@@ -181,7 +237,7 @@ async function runCliExec(options: {
         command: options.binaryPath,
         args,
         cwd: options.cwd,
-        env: { ...process.env },
+        env,
         stdio: ['pipe', 'pipe', 'pipe'],
         category: 'codex',
         label: `Codex Exec (${options.model?.trim() || 'padrão'})`,
@@ -298,7 +354,10 @@ async function runAppServerTurn(options: {
       command: options.binaryPath,
       args: ['app-server'],
       cwd: options.cwd,
-      env: { ...process.env },
+      env: buildSanitizedAgentCliEnv(process.env, {
+        preservePatterns: [/^CODEX_/i, /^OPENAI_/i],
+        stripExactCaseInsensitive: ['ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY'],
+      }),
       stdio: ['pipe', 'pipe', 'pipe'],
       category: 'codex',
       label: 'Codex App Server Turn',
