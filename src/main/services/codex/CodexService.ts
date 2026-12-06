@@ -90,6 +90,10 @@ export class CodexService implements ICodexService {
       imagePaths?: string[]
       outputSchema?: object | null
       mcpServers?: Record<string, { command: string; args?: string[]; env?: Record<string, string> }>
+      ignoreUserConfig?: boolean
+      jsonEvents?: boolean
+      stripOpenAiApiKey?: boolean
+      onStdoutChunk?: (chunk: string) => void
     },
   ): Promise<string> {
     await this.connect()
@@ -113,6 +117,10 @@ export class CodexService implements ICodexService {
       outputSchema: override?.outputSchema,
       mcpServers: override?.mcpServers,
       sandboxMode: override?.sandboxMode ?? 'read-only',
+      ignoreUserConfig: override?.ignoreUserConfig,
+      jsonEvents: override?.jsonEvents,
+      stripOpenAiApiKey: override?.stripOpenAiApiKey,
+      onChunk: override?.onStdoutChunk,
       signal,
     })
   }

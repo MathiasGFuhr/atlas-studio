@@ -26,7 +26,13 @@ export interface LtxCutDurationBounds {
   recommendedMinSec: number
   recommendedMaxSec: number
   defaultTargetSec: number
+  /** Limite máximo declarado no catálogo do workflow (validação audiovisual real ocorre em P09/P10). */
+  catalogMaxSec?: number
+  /** Alias mantido por compatibilidade com contratos existentes; corresponde ao limite declarado no catálogo. */
   maxValidatedSec: number
+  /** Limite máximo já comprovado em renderização audiovisual real do piloto (nulo até P09/P10). */
+  realRenderValidatedMaxSec?: number | null
+  limitBasis?: 'catalog_declared_pending_real_render' | 'real_render_validated'
   note: string
 }
 
@@ -108,8 +114,11 @@ export function getLtxVersionSpec(preset: LtxSupportedVersion): LtxVersionCatalo
         recommendedMinSec: 6,
         recommendedMaxSec: 20,
         defaultTargetSec: 14,
+        catalogMaxSec: 30,
         maxValidatedSec: 30,
-        note: 'LTX-2.3 Original (1280×704): cortes editoriais validados entre 4 s e 30 s.',
+        realRenderValidatedMaxSec: null,
+        limitBasis: 'catalog_declared_pending_real_render',
+        note: 'LTX-2.3 Original (1280×704): faixa declarada no catálogo de 4 s a 30 s (qualidade audiovisual em cortes longos sujeita à validação real em P09/P10).',
       },
       audioConfigSummary: 'WAV 44.1/48 kHz recortado com margem acústica + alinhamento por syncOffsetSec',
       promptEngineeringProfile: 'Performance vocal/instrumental LTX-2.3 v2 (articulação labial fiel sem cortes bruscos)',
@@ -149,8 +158,11 @@ export function getLtxVersionSpec(preset: LtxSupportedVersion): LtxVersionCatalo
       recommendedMinSec: 6,
       recommendedMaxSec: 18,
       defaultTargetSec: 12,
+      catalogMaxSec: 24,
       maxValidatedSec: 24,
-      note: 'LTX-2.3 HQ-A (1600×896): cortes editoriais validados entre 4 s e 24 s.',
+      realRenderValidatedMaxSec: null,
+      limitBasis: 'catalog_declared_pending_real_render',
+      note: 'LTX-2.3 HQ-A (1600×896): faixa declarada no catálogo de 4 s a 24 s (qualidade audiovisual em cortes longos sujeita à validação real em P09/P10).',
     },
     audioConfigSummary: 'WAV 44.1/48 kHz recortado com margem acústica + alinhamento por syncOffsetSec',
     promptEngineeringProfile: 'Performance vocal/instrumental LTX-2.3 HQ-A v2 (articulação labial fiel + alta definição facial)',

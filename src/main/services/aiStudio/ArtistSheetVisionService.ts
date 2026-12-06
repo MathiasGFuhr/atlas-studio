@@ -1,7 +1,9 @@
 import path from 'node:path'
 import type { CharacterSheetSemanticCategory, NormalizedSheetCropBox } from '../../../shared/aiStudio/types'
 import { CHARACTER_SHEET_SEMANTIC_CATALOG } from '../../../shared/aiStudio/characterSheetSemanticAnalyzer'
+import type { ResolvedStageDirector } from '../../../shared/aiStudio/productionDirectorConfig'
 import { AntigravityService } from '../antigravity/AntigravityService'
+import type { AiStudioStructuredStepRunner } from './AiStudioStructuredAiRouter'
 
 export interface SemanticVisionPanelInput {
   index: number
@@ -115,18 +117,65 @@ function clampBox(x: number, y: number, w: number, h: number): NormalizedSheetCr
  */
 export class AntigravitySheetVisionAnalyzer implements SheetSemanticVisionAnalyzer {
   private readonly agy: AntigravityService
+  private readonly aiRouter: AiStudioStructuredStepRunner | null
+  private readonly director: ResolvedStageDirector | null
 
-  constructor(agy?: AntigravityService) {
+  constructor(
+    agy?: AntigravityService,
+    aiRouter?: AiStudioStructuredStepRunner | null,
+    director?: ResolvedStageDirector | null,
+  ) {
     this.agy = agy ?? new AntigravityService()
+    this.aiRouter = aiRouter ?? null
+    this.director = director ?? null
   }
 
   private async ensureAuthenticated(): Promise<boolean> {
+    if (this.aiRouter && this.director) return true
     try {
       const status = await this.agy.initialize()
       return Boolean(status.authenticated && status.connected)
     } catch {
       return false
     }
+  }
+
+  private async runVisionStep(opts: {
+    schemaFile: string
+    schema: object
+    prompt: string
+    invalidMessage: string
+    sourcePath: string
+    dir: string
+  }): Promise<Record<string, unknown>> {
+    if (this.aiRouter && this.director) {
+      const outcome = await this.aiRouter.runStructuredStep({
+        provider: this.director.provider,
+        stageId: 'visual_bible',
+        model: this.director.model,
+        effort: this.director.effort ?? 'low',
+        schemaFile: opts.schemaFile,
+        schema: opts.schema,
+        prompt: opts.prompt,
+        invalidMessage: opts.invalidMessage,
+        allowedProjectRoot: opts.dir,
+        inspectSubdirs: [opts.dir],
+        imagePaths: [opts.sourcePath],
+        timeoutMs: 90_000,
+        printTimeout: '90s',
+      })
+      return outcome.data
+    }
+    return this.agy.runAiStudioStructuredStep({
+      schemaFile: opts.schemaFile,
+      schema: opts.schema,
+      prompt: opts.prompt,
+      invalidMessage: opts.invalidMessage,
+      allowedProjectRoot: opts.dir,
+      inspectSubdirs: [opts.dir],
+      timeoutMs: 90_000,
+      printTimeout: '90s',
+    })
   }
 
   async refineDetectedPanels(params: {
@@ -155,15 +204,13 @@ export class AntigravitySheetVisionAnalyzer implements SheetSemanticVisionAnalyz
     ].join('\n\n')
 
     try {
-      const raw = await this.agy.runAiStudioStructuredStep({
+      const raw = await this.runVisionStep({
         schemaFile: 'character-sheet-refine-schema.json',
         schema: REFINE_PANELS_SCHEMA,
         prompt,
         invalidMessage: 'Resposta inválida da análise visual semântica dos painéis.',
-        allowedProjectRoot: dir,
-        inspectSubdirs: [dir],
-        timeoutMs: 90_000,
-        printTimeout: '90s',
+        sourcePath: resolved,
+        dir,
       })
       const list = Array.isArray(raw.panels) ? (raw.panels as Array<Record<string, unknown>>) : []
       const out: SemanticVisionRefinedPanel[] = []
@@ -206,15 +253,13 @@ export class AntigravitySheetVisionAnalyzer implements SheetSemanticVisionAnalyz
     ].join('\n\n')
 
     try {
-      const raw = await this.agy.runAiStudioStructuredStep({
+      const raw = await this.runVisionStep({
         schemaFile: 'character-sheet-discover-schema.json',
         schema: DISCOVER_REGIONS_SCHEMA,
         prompt,
         invalidMessage: 'Resposta inválida da detecção visual semântica da prancha.',
-        allowedProjectRoot: dir,
-        inspectSubdirs: [dir],
-        timeoutMs: 90_000,
-        printTimeout: '90s',
+        sourcePath: resolved,
+        dir,
       })
       const list = Array.isArray(raw.regions) ? (raw.regions as Array<Record<string, unknown>>) : []
       const out: SemanticVisionDiscoveredRegion[] = []

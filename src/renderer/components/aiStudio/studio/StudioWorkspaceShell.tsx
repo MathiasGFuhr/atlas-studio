@@ -1085,9 +1085,9 @@ export function StudioWorkspaceShell({
                   className="h-8 w-full rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text"
                 >
                   <option value="intelligent">
-                    Inteligente — IA decide (até {cfgCutBounds.maxValidatedSec} s)
+                    Inteligente — IA decide (catálogo até {cfgCutBounds.maxValidatedSec} s)
                   </option>
-                  <option value="custom">Personalizada ({cfgCutBounds.minSec}–{cfgCutBounds.maxValidatedSec} s)</option>
+                  <option value="custom">Personalizada (catálogo {cfgCutBounds.minSec}–{cfgCutBounds.maxValidatedSec} s)</option>
                 </select>
               </div>
 

@@ -186,6 +186,7 @@ export const PreviewCutPlanInputSchema = z.object({
   projectId: z.string().trim().min(1),
   trackId: z.string().trim().optional(),
   minCutSec: z.number().min(3).max(60).default(5),
+  targetCutSec: z.number().min(4).max(90).nullable().optional(),
   maxCutSec: z.number().min(4).max(90).default(14),
   generationMarginSec: z.number().min(0).max(3).default(1),
 })

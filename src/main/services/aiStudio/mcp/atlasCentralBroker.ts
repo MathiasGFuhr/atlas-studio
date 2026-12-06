@@ -449,8 +449,29 @@ export async function startAtlasCentralBroker(
             }
           },
           onAuditEvent: (ev) => {
+            let auditedPayload = ev.payload
+            if (
+              ev.direction === 'response' &&
+              rpcReq?.method === 'tools/list' &&
+              (policy || forbidAllPaidEnv) &&
+              auditedPayload &&
+              typeof auditedPayload === 'object'
+            ) {
+              const resObj = (auditedPayload as { result?: { tools?: Array<{ name: string }> } }).result
+              if (resObj && Array.isArray(resObj.tools)) {
+                const descByName = new Map(allDescriptors.map((d) => [d.name, d]))
+                auditedPayload = {
+                  ...(auditedPayload as Record<string, unknown>),
+                  result: {
+                    ...resObj,
+                    tools: resObj.tools.filter((t) => !isToolBlockedByPolicy(t.name, descByName.get(t.name))),
+                  },
+                }
+              }
+            }
             recordAudit({
               ...ev,
+              payload: auditedPayload,
               transport: 'central-single-writer-ipc-broker',
               actorUserId: grant.authenticatedUserId,
               ownerKind,

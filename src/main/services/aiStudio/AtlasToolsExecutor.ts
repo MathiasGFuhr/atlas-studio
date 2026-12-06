@@ -1237,6 +1237,7 @@ export class AtlasToolsExecutor {
       acousticVocalRegions,
       samples: masterInspected.samples,
       minCutSec: input.minCutSec,
+      targetCutSec: input.targetCutSec ?? null,
       maxCutSec: input.maxCutSec,
       generationMarginSec: input.generationMarginSec,
     })

@@ -506,6 +506,8 @@ export function buildCreateRunPayload(input: {
   editingDirectorProvider?: EditingDirectorProvider
   editingDirectorAutonomyMode?: EditingDirectorAutonomyMode
   creativeFreedom?: ProductionCreativeFreedomPermissions
+  /** Padrão seguro: false (cria em rascunho sem iniciar P02 automaticamente). */
+  startAnalysisOnCreate?: boolean
 }): AiStudioIpcCreateRunInput {
   const direction = buildArtisticDirectionBrief({
     presentationStyle: input.presentationStyle,
@@ -573,6 +575,7 @@ export function buildCreateRunPayload(input: {
     projectFolderCustomized: destination.isCustomized,
     requestedComfyScenePercent: comfyPct,
     requestedBrollScenePercent: brollPct,
+    startAnalysisOnCreate: input.startAnalysisOnCreate === true,
     productionConfig: {
       presentationStyle: input.presentationStyle,
       editorialFormat: input.editorialFormat,

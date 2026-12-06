@@ -191,16 +191,22 @@ export const LTX_CUT_DURATION_BOUNDS_BY_PRESET: Record<LtxSupportedVersion, LtxC
     recommendedMinSec: 6,
     recommendedMaxSec: 18,
     defaultTargetSec: 12,
+    catalogMaxSec: 24,
     maxValidatedSec: 24,
-    note: 'LTX-2.3 HQ-A (1600×896): cortes editoriais validados entre 4 s e 24 s (com margem acústica, geração até ~26 s em ≥32 GB VRAM).',
+    realRenderValidatedMaxSec: null,
+    limitBasis: 'catalog_declared_pending_real_render',
+    note: 'LTX-2.3 HQ-A (1600×896): faixa declarada no catálogo de 4 s a 24 s em ≥32 GB VRAM (qualidade audiovisual em cortes longos sujeita à validação real em P09/P10).',
   },
   'ltx-2.3': {
     minSec: 4,
     recommendedMinSec: 6,
     recommendedMaxSec: 20,
     defaultTargetSec: 14,
+    catalogMaxSec: 30,
     maxValidatedSec: 30,
-    note: 'LTX-2.3 Original (1280×704): cortes editoriais validados entre 4 s e 30 s (com margem acústica em ≥24 GB VRAM).',
+    realRenderValidatedMaxSec: null,
+    limitBasis: 'catalog_declared_pending_real_render',
+    note: 'LTX-2.3 Original (1280×704): faixa declarada no catálogo de 4 s a 30 s em ≥24 GB VRAM (qualidade audiovisual em cortes longos sujeita à validação real em P09/P10).',
   },
 }
 
@@ -269,7 +275,7 @@ export function validateLipsyncCutDurationConfig(
         return {
           ok: false,
           code: 'LIPSYNC_CUT_DURATION_EXCEEDS_WORKFLOW_LIMIT',
-          message: `O teto máximo de corte (${rawMax} s) excede o limite comprovado de ${bounds.maxValidatedSec} s para o workflow ${bounds.preset}.`,
+          message: `O teto máximo de corte (${rawMax} s) excede o limite declarado no catálogo de ${bounds.maxValidatedSec} s para o workflow ${bounds.preset}.`,
           bounds,
         }
       }
@@ -316,7 +322,7 @@ export function validateLipsyncCutDurationConfig(
     return {
       ok: false,
       code: 'LIPSYNC_CUT_DURATION_EXCEEDS_WORKFLOW_LIMIT',
-      message: `A duração-alvo (${target} s) excede o limite máximo comprovado de ${bounds.maxValidatedSec} s para o workflow ${bounds.preset}. Escolha um valor entre ${bounds.minSec} s e ${bounds.maxValidatedSec} s ou mude o workflow.`,
+      message: `A duração-alvo (${target} s) excede o limite máximo declarado no catálogo de ${bounds.maxValidatedSec} s para o workflow ${bounds.preset}. Escolha um valor entre ${bounds.minSec} s e ${bounds.maxValidatedSec} s ou mude o workflow.`,
       bounds,
     }
   }
@@ -343,7 +349,7 @@ export function validateLipsyncCutDurationConfig(
       return {
         ok: false,
         code: 'LIPSYNC_CUT_DURATION_EXCEEDS_WORKFLOW_LIMIT',
-        message: `A duração máxima (${maxRaw} s) excede o limite comprovado de ${bounds.maxValidatedSec} s para o workflow ${bounds.preset}.`,
+        message: `A duração máxima (${maxRaw} s) excede o limite declarado no catálogo de ${bounds.maxValidatedSec} s para o workflow ${bounds.preset}.`,
         bounds,
       }
     }

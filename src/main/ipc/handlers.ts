@@ -174,6 +174,7 @@ import {
   mutateIntelligentReport,
   runMusicIntelligenceAnalysis,
 } from '../services/musicIntelligence/MusicIntelligenceOrchestrator'
+import { AiStudioStructuredAiRouter } from '../services/aiStudio/AiStudioStructuredAiRouter'
 import { musicIntelligenceRepository } from '../services/musicIntelligence/MusicIntelligenceRepository'
 import { diagnoseMusicEnvironment } from '../services/musicIntelligence/SourceSeparationService'
 import type {
@@ -978,6 +979,11 @@ export function registerIpcHandlers(deps: {
         trackId: payload.trackId,
         config: payload.config,
         antigravity: antigravityService,
+        structuredAiRouter: new AiStudioStructuredAiRouter({
+          claudeService,
+          codexService,
+          antigravityService,
+        }),
         optimizeOnly: payload.optimizeOnly,
         forceRefreshInterpretation: payload.forceRefreshInterpretation,
         applyToTimeline: payload.applyToTimeline,

@@ -276,6 +276,7 @@ export function buildMusicalTimelineBackbone(input: {
       masterDurationSec: duration,
       captions,
       minCutSec: cutBounds?.minCutSec ?? 5.5,
+      targetCutSec: cutBounds?.targetCutSec ?? null,
       maxCutSec: cutBounds?.maxCutSec ?? 11.5,
       generationMarginSec: 0.85,
     })
@@ -320,7 +321,7 @@ export function buildMusicalTimelineBackbone(input: {
       const preferVeoCeiling =
         typeof input.requestedBrollScenePercent === 'number' && input.requestedBrollScenePercent >= 80
       const vocalMaxAllowed = cutBounds ? cutBounds.maxCutSec : 10.6
-      const instrumentalMaxAllowed = cutBounds ? Math.min(cutBounds.maxCutSec, 12.0) : 8.0
+      const instrumentalMaxAllowed = cutBounds ? cutBounds.maxCutSec : 8.0
       const maxAllowed = preferVeoCeiling ? 7.8 : isVocal ? vocalMaxAllowed : instrumentalMaxAllowed
 
       if (partDur <= maxAllowed) {
@@ -328,8 +329,15 @@ export function buildMusicalTimelineBackbone(input: {
         continue
       }
 
-      // Divide preferencialmente em fronteiras reais de frases da letra; caso contrário em sub-blocos equilibrados
-      const numParts = Math.ceil(partDur / (preferVeoCeiling ? 6.8 : isVocal ? 8.2 : 6.8))
+      // Divide preferencialmente em fronteiras reais de frases da letra; respeita alvo/teto do workflow sem picotar artificialmente
+      const preferredChunkSec = preferVeoCeiling
+        ? 6.8
+        : cutBounds
+          ? (cutBounds.targetCutSec ?? Math.max(cutBounds.minCutSec, Math.min(cutBounds.maxCutSec * 0.85, cutBounds.maxCutSec - 2)))
+          : isVocal
+            ? 8.2
+            : 6.8
+      const numParts = Math.ceil(partDur / Math.max(4, preferredChunkSec))
       let cursor = part.start
       for (let p = 0; p < numParts; p += 1) {
         const isLast = p === numParts - 1
@@ -409,7 +417,8 @@ export function buildMusicalTimelineBackbone(input: {
       }
     }
 
-    const maxTotalMargin = Math.max(0, 11.95 - editDurationSec)
+    const maxGenCeilingSec = cutBounds ? cutBounds.maxCutSec + 1.3 : 11.95
+    const maxTotalMargin = Math.max(0, maxGenCeilingSec - editDurationSec)
     const halfMarginCap = roundTime(Math.min(0.65, maxTotalMargin / 2), 3)
     const preMargin =
       suggestedCategory === 'NARRATIVE_BROLL'

@@ -21,6 +21,8 @@ export interface AcousticVocalEvidenceRegion {
 export interface VocalAutoCutOptions {
   minSec: number
   maxSec: number
+  /** Duração-alvo opcional definida pelo usuário no modo personalizado (em segundos). */
+  targetSec?: number | null
   captions?: MusicCaption[] | null
   samples?: Float32Array | null
   /** Atividade vocal acústica independente (Demucs/DSP), usada conjuntamente com legendas para nunca classificar canto como instrumental. */
@@ -306,6 +308,7 @@ function packRegion(
   boundaries: number[],
   startIndex: number,
   captions?: MusicCaption[] | null,
+  targetSec?: number | null,
 ): Array<MusicSegment & { kindLabel: 'Canto' | 'Instrumental' }> {
   const duration = region.end - region.start
   if (duration <= 0.05) return []
@@ -327,9 +330,12 @@ function packRegion(
   const cuts: Array<MusicSegment & { kindLabel: 'Canto' | 'Instrumental' }> = []
   let cursor = region.start
   let piece = 0
+  const hasExplicitTarget = typeof targetSec === 'number' && Number.isFinite(targetSec) && targetSec > 0
   while (region.end - cursor > maxSec + 0.05) {
     const remaining = region.end - cursor
-    const targetLen = irregularTargetLength(startIndex + piece, minSec, maxSec)
+    const targetLen = hasExplicitTarget
+      ? clampTime(targetSec!, minSec, maxSec)
+      : irregularTargetLength(startIndex + piece, minSec, maxSec)
     // Garante que o resto ainda possa fechar >= min (quando possível).
     const maxCut = Math.min(maxSec, Math.max(minSec, remaining - minSec))
     const lo = cursor + minSec
@@ -478,7 +484,17 @@ export function autoCutByVocals(analysis: MusicAnalysis, options: VocalAutoCutOp
   const boundaries = collectBoundaries(analysis, options.captions)
   const packed: Array<MusicSegment & { kindLabel: 'Canto' | 'Instrumental' }> = []
   for (const region of regions) {
-    packed.push(...packRegion(region, minSec, maxSec, boundaries, packed.length, options.captions))
+    packed.push(
+      ...packRegion(
+        region,
+        minSec,
+        maxSec,
+        boundaries,
+        packed.length,
+        options.captions,
+        options.targetSec ?? null,
+      ),
+    )
   }
 
   return [...packed]

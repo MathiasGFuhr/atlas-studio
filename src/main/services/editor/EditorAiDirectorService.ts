@@ -52,6 +52,9 @@ import { OPEN_CREATIVE_DIRECTOR_RESPONSE_SCHEMA } from '../../../shared/creative
 import type { AntigravityService } from '../antigravity/AntigravityService'
 import type { ClaudeService } from '../claude/ClaudeService'
 import type { CodexService } from '../codex/CodexService'
+import {
+  resolveEffectiveStageDirector,
+} from '../../../shared/aiStudio/productionDirectorConfig'
 import { logger } from '../logging/logger'
 
 export interface EditorAiDirectorDeps {
@@ -348,10 +351,27 @@ export class EditorAiDirectorService {
     const baseTimeline = request.timeline ?? project.timeline
     const sceneHints = buildSceneHintsForEditorProject(project)
     const musicContext = buildMusicContextForEditorProject(project)
+    let linkedProductionModel: string | null = null
+    let linkedProductionEffort: string | null = null
+    try {
+      const runs = typeof aiStudioRepository.listAllRuns === 'function' ? aiStudioRepository.listAllRuns() : []
+      const linkedRun =
+        runs.find((r) => r.editorProjectId === project.id) ??
+        (project.musicProjectId ? runs.find((r) => r.projectId === project.musicProjectId) : null)
+      if (linkedRun?.productionConfig) {
+        const eff = resolveEffectiveStageDirector(linkedRun.productionConfig, 'editing')
+        if (eff.provider === providerUsed) {
+          linkedProductionModel = eff.model
+          linkedProductionEffort = eff.effort
+        }
+      }
+    } catch {
+      /* projeto independente */
+    }
 
     try {
       let plan = null as ReturnType<typeof parseEditorAiDirectorPlan>
-      let modelUsed: string | null = request.model?.trim() || null
+      let modelUsed: string | null = request.model?.trim() || linkedProductionModel || null
       let canonicalModel: string | null = null
       let costNote: string | null = null
 
@@ -384,6 +404,7 @@ export class EditorAiDirectorService {
           const claudeRes = await this.deps.claudeService.runAuthorizedPrompt({
             prompt,
             model: modelUsed,
+            ...(linkedProductionEffort ? { effort: linkedProductionEffort } : {}),
             timeoutMs: 210_000,
             explicitUserAuthorization: true,
           })
@@ -401,7 +422,10 @@ export class EditorAiDirectorService {
             prompt,
             undefined,
             undefined,
-            { model: request.model?.trim() || null },
+            {
+              model: request.model?.trim() || linkedProductionModel || null,
+              ...(linkedProductionEffort ? { effort: linkedProductionEffort } : {}),
+            },
           )
           costNote = 'Execução via Codex CLI local autenticado.'
           plan = parseEditorAiDirectorPlan(rawText)
@@ -721,6 +745,8 @@ export class EditorAiDirectorService {
     let selectedFlowImageModel: string | null = null
     let boundRemoteFlowProjectId: string | null = null
     let stageMapSummary: string | null = null
+    let linkedRunDirectorModel: string | null = null
+    let linkedRunDirectorEffort: string | null = null
     const artistRules: string[] = []
 
     try {
@@ -772,6 +798,13 @@ export class EditorAiDirectorService {
         linkedOwnerUserId = linkedRun.ownerUserId || 'local_default'
         selectedFlowVideoModel = linkedRun.brollModel?.trim() || null
         selectedFlowImageModel = resolveRunSceneImageModel(linkedRun) || linkedRun.imageModel?.trim() || null
+        if (linkedRun.productionConfig) {
+          const effDir = resolveEffectiveStageDirector(linkedRun.productionConfig, 'editing')
+          if (effDir.provider === providerUsed) {
+            linkedRunDirectorModel = effDir.model
+            linkedRunDirectorEffort = effDir.effort
+          }
+        }
 
         try {
           const bindingRec = persistentProductionQueueStore.getFlowProjectBinding(linkedRun.id)
@@ -936,7 +969,8 @@ export class EditorAiDirectorService {
             if (providerUsed === 'claude' && this.deps.claudeService) {
               const res = await this.deps.claudeService.runAuthorizedPrompt({
                 prompt,
-                model: request.model?.trim() || null,
+                model: request.model?.trim() || linkedRunDirectorModel || null,
+                ...(linkedRunDirectorEffort ? { effort: linkedRunDirectorEffort } : {}),
                 timeoutMs: 300_000,
                 explicitUserAuthorization: true,
                 ...(mcpSession?.attached && mcpSession.mcpConfigPath
@@ -965,23 +999,27 @@ export class EditorAiDirectorService {
                   /* ignora erro pontual de criação de diretório de trabalho */
                 }
               }
+              const resolvedCodexModel = request.model?.trim() || linkedRunDirectorModel || null
               const rawText = await this.deps.codexService.runChatPrompt(prompt, undefined, undefined, {
-                model: request.model?.trim() || null,
+                model: resolvedCodexModel,
+                ...(linkedRunDirectorEffort ? { effort: linkedRunDirectorEffort } : {}),
                 cwd: persistentWorkRootDir ?? undefined,
                 sandboxMode: 'read-only',
+                ignoreUserConfig: Boolean(mcpSession?.attached),
                 ...(mcpSession?.attached && mcpSession.mcpServers
                   ? { mcpServers: mcpSession.mcpServers }
                   : {}),
               })
               return {
                 rawText,
-                modelUsed: request.model?.trim() || settings.defaultCodexModel || 'codex',
+                modelUsed: resolvedCodexModel || settings.defaultCodexModel || 'codex',
                 costNote: 'Codex CLI autenticado.',
                 mcpTelemetry: mcpSession?.buildTelemetry() ?? null,
               }
             }
             if (providerUsed === 'antigravity' && this.deps.antigravityService) {
               const settings = settingsRepository.get()
+              const resolvedAgyModel = request.model?.trim() || linkedRunDirectorModel || null
               const structured =
                 typeof this.deps.antigravityService.runAiStudioStructuredStep === 'function'
                   ? await this.deps.antigravityService.runAiStudioStructuredStep({
@@ -992,7 +1030,8 @@ export class EditorAiDirectorService {
                       timeoutMs: 300_000,
                       printTimeout: '5m',
                       enforceTimeout: true,
-                      model: request.model?.trim() || null,
+                      model: resolvedAgyModel,
+                      effort: linkedRunDirectorEffort,
                     })
                   : await this.deps.antigravityService.runMediaStructuredPrompt({
                       schemaFile: 'editor-open-creative-director-v2-schema.json',
@@ -1001,11 +1040,11 @@ export class EditorAiDirectorService {
                       invalidMessage: 'O Antigravity retornou um plano fora do formato JSON.',
                       timeoutMs: 300_000,
                       printTimeout: '5m',
-                      model: request.model?.trim() || null,
+                      model: resolvedAgyModel,
                     })
               return {
                 rawText: JSON.stringify(structured),
-                modelUsed: request.model?.trim() || settings.defaultAntigravityModel || 'antigravity',
+                modelUsed: resolvedAgyModel || settings.defaultAntigravityModel || 'antigravity',
                 costNote: 'Antigravity CLI autenticado.',
                 mcpTelemetry: antigravityMcpDisabledReason
                   ? {

@@ -40,6 +40,9 @@ import { AiStudioCreativeConceptService } from './AiStudioCreativeConceptService
 import { buildMusicalTimelineBackbone } from './AiStudioStoryboardService'
 import { AiStudioProductionOrchestrator } from './AiStudioProductionOrchestrator'
 import { AtlasToolsExecutor } from './AtlasToolsExecutor'
+import { SingerIdentityTraitsService } from './singerIdentityTraits'
+import { createRoutedPerformanceMultimodalReviewer } from './performanceMultimodalReview'
+import { planNaturalMusicCuts } from '../../../shared/aiStudio/cutPlanner'
 import {
   buildArtisticDirectionBrief,
   buildCreateRunPayload,
@@ -650,5 +653,159 @@ describe('P01 — Escolha real da IA, modelos independentes, duração de LipSyn
     expect(payload.productionConfig?.editingDirectorProvider).toBe('claude')
     expect(payload.requestedComfyScenePercent).toBe(100)
     expect(payload.requestedBrollScenePercent).toBe(0)
+    expect(payload.startAnalysisOnCreate).toBe(false)
+  })
+
+  it('elimina fragmentação oculta em cortes longos (vocal e instrumental), preserva syncOffsetSec acima de 12s e diferencia catálogo de validação real', async () => {
+    const hqaBounds = getLtxCutDurationBounds('ltx-2.3-hq-a')
+    const origBounds = getLtxCutDurationBounds('ltx-2.3')
+    expect(hqaBounds.catalogMaxSec).toBe(24)
+    expect(hqaBounds.realRenderValidatedMaxSec).toBeNull()
+    expect(hqaBounds.limitBasis).toBe('catalog_declared_pending_real_render')
+    expect(origBounds.catalogMaxSec).toBe(30)
+    expect(origBounds.realRenderValidatedMaxSec).toBeNull()
+
+    // Segmento vocal de 25s sob teto 24s divide em 2 partes naturais (~12.5s), NUNCA em 4 fragmentos de 6.25s;
+    // segmento instrumental de 18s permanece intacto (sem teto oculto de 12s) e preserva margem acústica (syncOffsetSec > 0)
+    const longTrack: MusicTrack = {
+      id: 'trk-long',
+      projectId: 'proj-long',
+      name: 'Faixa Longa',
+      originalPath: '/tmp/long.wav',
+      previewPath: '/tmp/long.wav',
+      duration: 43,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      captions: [
+        { start: 0.4, end: 12.2, text: 'Primeira frase vocal longa' },
+        { start: 12.6, end: 24.4, text: 'Segunda frase vocal longa' },
+      ],
+      cuts: [
+        { id: 'c1', start: 0, end: 25, label: 'Canto longo', source: 'auto', kind: 'canto' },
+        { id: 'c2', start: 25, end: 43, label: 'Instrumental longo', source: 'auto', kind: 'banda' },
+      ],
+    }
+
+    const backbone = buildMusicalTimelineBackbone({
+      track: longTrack,
+      masterDurationSec: 43,
+      hasBandMembers: true,
+      lipsyncCutDuration: { mode: 'intelligent', targetDurationSec: null, maxDurationSec: null },
+      lipsyncWorkflowPreset: 'ltx-2.3-hq-a',
+    })
+
+    // 25s vocal -> 2 partes (~12.5s), 18s+ instrumental -> 1 parte intacta (total 3, nunca 5+)
+    expect(backbone).toHaveLength(3)
+    expect(backbone[0]!.editDurationSec).toBeGreaterThanOrEqual(11.5)
+    expect(backbone[1]!.editDurationSec).toBeGreaterThanOrEqual(11.5)
+    expect(backbone[2]!.editDurationSec).toBeGreaterThanOrEqual(17.5)
+    expect(backbone[2]!.editDurationSec).toBeLessThanOrEqual(19.0)
+    // Cortes acima de 12s preservam margem acústica real (antes o teto 11.95 zerava syncOffsetSec)
+    expect(backbone[1]!.syncOffsetSec).toBeGreaterThan(0.2)
+    expect(backbone[2]!.syncOffsetSec).toBeGreaterThan(0.2)
+
+    // Modo personalizado respeita targetCutSec no planejador natural de cortes
+    const plannedCustom = planNaturalMusicCuts({
+      analysis: {
+        duration: 40,
+        sampleRate: 44100,
+        frameDuration: 0.1,
+        onsets: [0, 8, 16, 24, 32, 40],
+        silence: [],
+        energy: [],
+      },
+      masterDurationSec: 40,
+      captions: [
+        { start: 0.2, end: 15.8, text: 'Bloco um' },
+        { start: 16.0, end: 31.8, text: 'Bloco dois' },
+        { start: 32.0, end: 39.6, text: 'Bloco três' },
+      ],
+      minCutSec: 13.5,
+      targetCutSec: 16,
+      maxCutSec: 18,
+    })
+    expect(plannedCustom.cuts.length).toBeLessThanOrEqual(3)
+    expect(plannedCustom.cuts[0]!.editDurationSec).toBeGreaterThanOrEqual(14)
+    expect(plannedCustom.cuts[0]!.editDurationSec).toBeLessThanOrEqual(18)
+  })
+
+  it('roteia SingerIdentityTraits via aiRouter sem Antigravity fixo e bloqueia fallback silencioso na revisão multimodal de vídeo', async () => {
+    const routerCalls: Array<{ provider: string; stageId: string; imagePaths?: string[] }> = []
+    const fakeRouter = {
+      runStructuredStep: vi.fn(async (opts: { provider: string; stageId: string; imagePaths?: string[] }) => {
+        routerCalls.push({ provider: opts.provider, stageId: opts.stageId, imagePaths: opts.imagePaths })
+        return {
+          data: {
+            faceSummary: 'Adult male singer with warm skin tone',
+            hair: 'short wavy dark brown hair',
+            beard: 'trimmed full dark beard',
+            eyes: 'dark brown',
+            neckTattooDescription: 'none',
+            neckTattooSide: 'none',
+            armTattoos: [],
+          },
+          provenance: {
+            provider: opts.provider as 'claude' | 'codex' | 'antigravity',
+            requestedModel: 'opus',
+            canonicalModel: 'claude-opus',
+            effort: 'low',
+            modality: 'claude_cli',
+            stageId: opts.stageId as 'visual_bible',
+            durationMs: 12,
+            executedAt: new Date().toISOString(),
+          },
+        }
+      }),
+      getProvidersLiveSummary: vi.fn(async () => []),
+    }
+
+    const sheetPath = path.join(tempRoot, 'official-sheet.png')
+    fs.writeFileSync(sheetPath, Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+
+    const traitsSvc = new SingerIdentityTraitsService({
+      aiRouter: fakeRouter,
+      cacheDir: path.join(tempRoot, 'traits-cache'),
+    })
+    const claudeDirector = resolveEffectiveStageDirector(
+      { primaryAiDirector: { provider: 'claude', model: 'opus', effort: 'low' } },
+      'visual_bible',
+    )
+    const traits = await traitsSvc.getTraits(
+      {
+        id: 'art-1',
+        channelId: 'ch-1',
+        stageName: 'Artista Teste',
+        formationType: 'solo',
+        permanentCharacterSheetPath: sheetPath,
+      } as never,
+      claudeDirector,
+    )
+
+    expect(routerCalls).toHaveLength(1)
+    expect(routerCalls[0]!.provider).toBe('claude')
+    expect(routerCalls[0]!.imagePaths?.length).toBe(1)
+    expect(traits?.extractedBy).toBe('claude_vision_from_official_character_sheet')
+
+    // Revisão multimodal de MP4 nativo: quando Claude ou Codex está selecionado, NÃO faz fallback silencioso para Antigravity
+    const agySpy = {
+      initialize: vi.fn(),
+      runAiStudioStructuredStep: vi.fn(),
+    }
+    const claudeReviewer = createRoutedPerformanceMultimodalReviewer({
+      productionConfig: { primaryAiDirector: { provider: 'claude', model: 'opus' } },
+      agy: agySpy,
+    })
+    const res = await claudeReviewer({
+      videoPath: sheetPath,
+      sceneId: 'S01',
+      sceneNumber: 1,
+      sceneKind: 'vocal',
+      referenceImagePaths: [],
+      workDir: tempRoot,
+      durationSec: 12,
+    })
+    expect(res).toBeNull()
+    expect(agySpy.initialize).not.toHaveBeenCalled()
+    expect(agySpy.runAiStudioStructuredStep).not.toHaveBeenCalled()
   })
 })

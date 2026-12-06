@@ -240,6 +240,7 @@ import {
   type ReferenceVisualQcEvaluator,
   type SceneFrameVisualQcEvaluator,
 } from './ReferenceVisualQcService'
+import { SingerIdentityTraitsService } from './singerIdentityTraits'
 import { defaultComfyLipsyncService } from './ComfyLipsyncExecutionService'
 import { defaultRunpodPilotWatchdog } from './RunpodPilotWatchdog'
 import { sqliteComfyStore } from '../comfy/comfyStore'
@@ -800,11 +801,23 @@ export class AiStudioProductionOrchestrator {
       return snap
     }
 
+    const defaultRoutedIdentityTraits = new SingerIdentityTraitsService({
+      agy: opts.antigravityService ?? undefined,
+      aiRouter: this.structuredAiRouter,
+    })
     const defaultRoutedVisualQc = new AntigravityReferenceVisualQcService(
       opts.antigravityService ?? undefined,
-      undefined,
+      defaultRoutedIdentityTraits,
       this.structuredAiRouter,
     )
+    if (!opts.executor) {
+      this.executor.getFlowReferenceService().setRuntimeSingerIdentityTraits(defaultRoutedIdentityTraits)
+      if (opts.sceneFrameQcService !== null) {
+        this.executor
+          .getFlowSceneService()
+          .setRuntimeSceneFrameQc(opts.sceneFrameQcService ?? defaultRoutedVisualQc)
+      }
+    }
 
     this.referenceBatchService = new ReferenceBatchService({
       executor: this.executor,
@@ -3349,7 +3362,14 @@ export class AiStudioProductionOrchestrator {
 
     this.emitRunUpdated(run.id, input.ownerUserId, 'draft')
 
-    if (linkedTrackId && (!process.env.VITEST || this.autonomousAdvanceEnabledInTests)) {
+    // Por padrão (P01), criar a produção persiste todas as configurações em rascunho
+    // SEM iniciar automaticamente P02 (análise musical), salvo quando `startAnalysisOnCreate: true`
+    // ou em testes legados com `autonomousAdvanceEnabledInTests`.
+    const shouldAutoStartInitialStage =
+      input.startAnalysisOnCreate === true ||
+      (this.autonomousAdvanceEnabledInTests && input.startAnalysisOnCreate !== false)
+
+    if (linkedTrackId && shouldAutoStartInitialStage) {
       if (run.autonomyLevel === 'autonomous_bounded') {
         this.scheduleAutonomousAdvance(run.id, input.ownerUserId, 'auto_after_creation')
       } else {
@@ -5025,6 +5045,7 @@ export class AiStudioProductionOrchestrator {
         projectId: run.projectId,
         trackId: track.id,
         minCutSec: effectiveCutBounds.minCutSec,
+        targetCutSec: effectiveCutBounds.targetCutSec,
         maxCutSec: effectiveCutBounds.maxCutSec,
         generationMarginSec: 1,
         ownerUserId,

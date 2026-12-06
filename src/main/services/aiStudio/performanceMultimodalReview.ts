@@ -7,6 +7,12 @@ import type {
   StructuredMultimodalVideoAssessment,
 } from '../../../shared/aiStudio/videoQualityInspection'
 import { AntigravityService } from '../antigravity/AntigravityService'
+import {
+  resolveEffectiveStageDirector,
+  formatAiStudioDirectorProviderLabel,
+  type AiStudioPrimaryDirectorConfig,
+} from '../../../shared/aiStudio/productionDirectorConfig'
+import type { EditingDirectorProvider } from '../../../shared/agents/claude'
 import { logger } from '../logging/logger'
 
 /**
@@ -211,6 +217,30 @@ function buildPrompt(input: PerformanceMultimodalReviewInput, stagedVideo: strin
 }
 
 type StructuredStepRunner = Pick<AntigravityService, 'initialize' | 'runAiStudioStructuredStep'>
+
+export function createRoutedPerformanceMultimodalReviewer(deps: {
+  productionConfig?: {
+    primaryAiDirector?: AiStudioPrimaryDirectorConfig | null
+    editingDirectorProvider?: EditingDirectorProvider
+  } | null
+  agy?: StructuredStepRunner
+}): PerformanceMultimodalReviewer {
+  const director = resolveEffectiveStageDirector(deps.productionConfig, 'visual_qc')
+  if (director.provider !== 'antigravity') {
+    // Política fail-closed (P01): Claude e Codex não recebem MP4 nativo a 1 fps via CLI;
+    // nunca faz fallback silencioso para Antigravity. Retorna null para que o QC preserve
+    // revisão determinística/humana honesta até inspeção por keyframes dedicada.
+    return async (input) => {
+      logger.info('ai_studio.performance_multimodal_review.native_video_unsupported_no_fallback', {
+        sceneId: input.sceneId,
+        selectedProvider: director.provider,
+        note: `${formatAiStudioDirectorProviderLabel(director.provider)} não suporta leitura direta de MP4 nativo no CLI; fallback silencioso para Antigravity bloqueado.`,
+      })
+      return null
+    }
+  }
+  return createAgyPerformanceMultimodalReviewer(deps.agy)
+}
 
 export function createAgyPerformanceMultimodalReviewer(agy?: StructuredStepRunner): PerformanceMultimodalReviewer {
   let service: StructuredStepRunner | null = agy ?? null

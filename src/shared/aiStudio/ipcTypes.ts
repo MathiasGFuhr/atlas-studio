@@ -889,6 +889,8 @@ export interface AiStudioIpcCreateRunInput {
   projectFolderCustomized?: boolean
   requestedComfyScenePercent?: number | null
   requestedBrollScenePercent?: number | null
+  /** Quando false (padrão seguro), cria a produção em rascunho sem iniciar automaticamente a análise musical (P02). */
+  startAnalysisOnCreate?: boolean
   productionConfig?: AiStudioProductionConfig | null
 }
 

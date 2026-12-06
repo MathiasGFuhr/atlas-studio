@@ -210,6 +210,7 @@ export function StudioCreationWizardModal({
   const [finalizationMode, setFinalizationMode] = useState<AiStudioFinalizationMode>(
     savedDefaults.finalizationMode ?? 'review_before_export',
   )
+  const [startAnalysisOnCreate, setStartAnalysisOnCreate] = useState<boolean>(false)
   const [creativeFreedom, setCreativeFreedom] = useState<ProductionCreativeFreedomPermissions>(
     savedDefaults.creativeFreedom ?? { ...DEFAULT_PRODUCTION_CREATIVE_FREEDOM },
   )
@@ -700,6 +701,7 @@ export function StudioCreationWizardModal({
         editingDirectorProvider: effectiveEditingDirectorProvider,
         editingDirectorAutonomyMode,
         creativeFreedom,
+        startAnalysisOnCreate,
       })
 
       await onCreateRun(payload)
@@ -1218,7 +1220,7 @@ export function StudioCreationWizardModal({
                   />
                 </div>
                 <p className="mt-1 text-[11px] leading-snug text-muted">
-                  Configure a duração-alvo e um teto máximo rígido em segundos, validados contra o limite real do LTX-2.3 selecionado.
+                  Configure a duração-alvo e um teto máximo rígido em segundos, validados contra a faixa declarada no catálogo do LTX-2.3 selecionado (qualidade audiovisual em cortes longos será validada em renderização real).
                 </p>
               </button>
             </div>
@@ -1245,7 +1247,7 @@ export function StudioCreationWizardModal({
                     className="h-9 w-full rounded-lg border border-border-soft bg-input px-3 text-xs tabular-nums text-text focus:border-accent"
                   />
                   <span className="block text-[10px] text-muted-2">
-                    Faixa válida: {ltxCutBounds.minSec} s a {ltxCutBounds.maxValidatedSec} s
+                    Faixa do catálogo: {ltxCutBounds.minSec} s a {ltxCutBounds.maxValidatedSec} s (validação real em P09/P10)
                   </span>
                 </label>
 
@@ -1271,7 +1273,7 @@ export function StudioCreationWizardModal({
                     className="h-9 w-full rounded-lg border border-border-soft bg-input px-3 text-xs tabular-nums text-text focus:border-accent"
                   />
                   <span className="block text-[10px] text-muted-2">
-                    Deixe vazio para usar o limite seguro do workflow ({ltxCutBounds.maxValidatedSec} s)
+                    Deixe vazio para usar o teto do catálogo ({ltxCutBounds.maxValidatedSec} s)
                   </span>
                 </label>
               </div>
@@ -2603,20 +2605,35 @@ export function StudioCreationWizardModal({
             ) : (
               <div className="mt-3 flex items-center gap-2 rounded-lg border border-border-soft bg-input/60 px-3 py-2 text-[11px] text-muted">
                 <Music2 className="h-3.5 w-3.5 text-accent" />
-                Criar a produção organiza as pastas e o projeto sem consumir créditos nem iniciar GPUs.
+                {startAnalysisOnCreate
+                  ? 'Ao criar, as pastas serão preparadas e a análise musical será iniciada imediatamente (sem consumir créditos nem iniciar GPUs).'
+                  : 'Ao criar, a produção será salva em rascunho com todas as configurações persistidas, sem iniciar automaticamente a análise musical nem consumir créditos ou GPUs.'}
               </div>
             )}
           </div>
 
-          <label className="flex cursor-pointer items-center gap-2.5 text-xs text-muted hover:text-text">
-            <input
-              type="checkbox"
-              checked={saveAsDefault}
-              onChange={(e) => setSaveAsDefault(e.target.checked)}
-              className="h-3.5 w-3.5 rounded accent-accent"
-            />
-            <span>Salvar estas preferências de direção, provedores e automação como padrão para futuras produções</span>
-          </label>
+          <div className="space-y-2">
+            <label className="flex cursor-pointer items-center gap-2.5 text-xs text-muted hover:text-text">
+              <input
+                type="checkbox"
+                data-testid="toggle-start-analysis-on-create"
+                checked={startAnalysisOnCreate}
+                onChange={(e) => setStartAnalysisOnCreate(e.target.checked)}
+                className="h-3.5 w-3.5 rounded accent-accent"
+              />
+              <span>Iniciar análise musical automaticamente logo após criar a produção</span>
+            </label>
+
+            <label className="flex cursor-pointer items-center gap-2.5 text-xs text-muted hover:text-text">
+              <input
+                type="checkbox"
+                checked={saveAsDefault}
+                onChange={(e) => setSaveAsDefault(e.target.checked)}
+                className="h-3.5 w-3.5 rounded accent-accent"
+              />
+              <span>Salvar estas preferências de direção, provedores e automação como padrão para futuras produções</span>
+            </label>
+          </div>
         </div>
       ) : null}
     </StudioModal>

@@ -31,6 +31,10 @@ export interface ICodexService {
       imagePaths?: string[]
       outputSchema?: object | null
       mcpServers?: Record<string, CodexMcpServerConfig>
+      ignoreUserConfig?: boolean
+      jsonEvents?: boolean
+      stripOpenAiApiKey?: boolean
+      onStdoutChunk?: (chunk: string) => void
     },
   ): Promise<string>
   cancel(): Promise<void>

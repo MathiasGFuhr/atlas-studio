@@ -137,6 +137,11 @@ function enrichProjectMeta(
           linkedRun.productionConfig.editingDirectorProvider,
           'manual',
         )
+      } else if (linkedRun.productionConfig?.primaryAiDirector?.provider) {
+        editingDirectorProvider = normalizeEditingDirectorProvider(
+          linkedRun.productionConfig.primaryAiDirector.provider,
+          'manual',
+        )
       }
       if (linkedRun.productionConfig?.editingDirectorAutonomyMode) {
         editingDirectorAutonomyMode = normalizeEditingDirectorAutonomyMode(

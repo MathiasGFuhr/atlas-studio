@@ -94,6 +94,7 @@ const CreateRunSchema = z.object({
   projectFolderCustomized: z.boolean().optional(),
   requestedComfyScenePercent: z.number().min(0).max(100).nullable().optional(),
   requestedBrollScenePercent: z.number().min(0).max(100).nullable().optional(),
+  startAnalysisOnCreate: z.boolean().optional(),
   productionConfig: z
     .object({
       presentationStyle: z.string().optional(),

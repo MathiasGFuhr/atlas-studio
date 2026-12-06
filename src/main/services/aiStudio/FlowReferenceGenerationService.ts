@@ -400,7 +400,12 @@ export class FlowReferenceGenerationService {
   private readonly maxPollTimeoutMs: number
   private readonly verifyDomSelectorsOnStart: boolean
 
-  private readonly singerIdentityTraits?: Pick<SingerIdentityTraitsService, 'getTraits'>
+  private singerIdentityTraits?: Pick<SingerIdentityTraitsService, 'getTraits'>
+
+  /** Injeta serviço de traços de identidade roteado pelo diretor de IA da produção. */
+  setRuntimeSingerIdentityTraits(svc: Pick<SingerIdentityTraitsService, 'getTraits'> | undefined): void {
+    this.singerIdentityTraits = svc
+  }
 
   private async resolveSingerIdentityTraits(
     profile: Parameters<SingerIdentityTraitsService['getTraits']>[0],

@@ -1433,9 +1433,18 @@ export class FlowSceneAndBrollService {
     })
   }
 
+  private runtimeSceneFrameQc: SceneFrameVisualQcEvaluator | null | undefined = undefined
+
+  /** Injeta avaliador QC multimodal roteado pelo diretor de IA da produção sem recriar o serviço. */
+  setRuntimeSceneFrameQc(evaluator: SceneFrameVisualQcEvaluator | null | undefined): void {
+    this.runtimeSceneFrameQc = evaluator
+  }
+
   private getSceneFrameQc(): SceneFrameVisualQcEvaluator | null {
     if (this.deps.sceneFrameQc === null) return null
-    return this.deps.sceneFrameQc ?? defaultReferenceVisualQcService
+    if (this.deps.sceneFrameQc) return this.deps.sceneFrameQc
+    if (this.runtimeSceneFrameQc !== undefined) return this.runtimeSceneFrameQc
+    return defaultReferenceVisualQcService
   }
 
   private async hasSelectorCompatActive(): Promise<boolean> {

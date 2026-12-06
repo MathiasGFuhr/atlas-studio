@@ -51,6 +51,13 @@ import { extractJsonFromText } from '../../../shared/audio/aiCutPlan'
 import { musicRepository } from '../../repositories/musicRepository'
 import { projectRepository } from '../../repositories/projectRepository'
 import { settingsRepository } from '../../repositories/settingsRepository'
+import { aiStudioRepository } from '../../repositories/aiStudioRepository'
+import {
+  formatAiStudioDirectorProviderLabel,
+  resolveEffectiveStageDirector,
+  type AiStudioPrimaryDirectorConfig,
+} from '../../../shared/aiStudio/productionDirectorConfig'
+import type { AiStudioStructuredStepRunner } from '../aiStudio/AiStudioStructuredAiRouter'
 import { getUserDataPath } from '../../paths'
 import { logger } from '../logging/logger'
 import { runFfmpeg } from '../audio/ffmpeg'
@@ -156,9 +163,13 @@ export async function runMusicIntelligenceAnalysis(input: {
   trackId: string
   config?: Partial<MusicAnalysisConfig>
   antigravity: AntigravityService
-  /** Quando true, pula reexecução de Antigravity se já houver interpretação em cache e foca em reotimizar cortes. */
+  /** Roteador multi-provedor opcional (Claude/Codex/Antigravity) para respeitar a IA principal da produção. */
+  structuredAiRouter?: AiStudioStructuredStepRunner | null
+  /** Sobrescrita opcional de configuração de IA da produção vinculada. */
+  primaryAiDirector?: AiStudioPrimaryDirectorConfig | null
+  /** Quando true, pula reexecução de IA se já houver interpretação em cache e foca em reotimizar cortes. */
   optimizeOnly?: boolean
-  /** Quando true, ignora cache de interpretação para forçar nova análise completa do Antigravity. */
+  /** Quando true, ignora cache de interpretação para forçar nova análise completa da IA. */
   forceRefreshInterpretation?: boolean
   /** Aplica automaticamente à timeline da faixa após validação (padrão true). */
   applyToTimeline?: boolean
@@ -334,21 +345,44 @@ export async function runMusicIntelligenceAnalysis(input: {
     timingsMs.acoustic_and_structure = Date.now() - tAcoustic
     checkAbort()
 
-    // ── Etapa 7: Estudando a música com Antigravity ──
+    // ── Etapa 7: Estudando a música com a IA selecionada da produção (sem fallback silencioso) ──
     const tAi = Date.now()
     const baseCandidates = collectCandidateBoundaries({ acoustic, alignment, config })
-    const configuredModel = settingsRepository.get().defaultAntigravityModel?.trim() || 'default'
+    let linkedPrimaryDirector: AiStudioPrimaryDirectorConfig | null = input.primaryAiDirector ?? null
+    if (!linkedPrimaryDirector && track.projectId) {
+      try {
+        const runs = aiStudioRepository.listRunsByProject(track.projectId)
+        const activeRun = runs[0] ?? null
+        if (activeRun?.productionConfig?.primaryAiDirector) {
+          linkedPrimaryDirector = activeRun.productionConfig.primaryAiDirector
+        }
+      } catch {
+        /* faixa independente sem run AI Studio */
+      }
+    }
+    const stageDirector = resolveEffectiveStageDirector(
+      linkedPrimaryDirector ? { primaryAiDirector: linkedPrimaryDirector } : null,
+      'music_interpretation',
+    )
+    const directorLabel = formatAiStudioDirectorProviderLabel(stageDirector.provider)
+    const configuredModel =
+      stageDirector.provider === 'antigravity'
+        ? stageDirector.model || settingsRepository.get().defaultAntigravityModel?.trim() || 'default'
+        : stageDirector.model || stageDirector.provider
     const interpKey = shortHash({
       audioHash: ingested.audioHash,
       acousticKey,
       promptVersion: MUSIC_INTELLIGENCE_PROMPT_VERSION,
+      provider: stageDirector.provider,
       model: configuredModel,
       fullMusicalAnalysis: config.fullMusicalAnalysis,
     })
 
     let aiResponse: AntigravityMusicalResponse | null = null
     let usedAntigravity = false
+    let effectiveModelLabel: string | null = null
     let fallbackNotice: string | null = null
+    const extraStudyLimitations: string[] = []
 
     const cachedAi = !input.forceRefreshInterpretation
       ? musicIntelligenceRepository.getCache<AntigravityMusicalResponse>('interpretation', interpKey)
@@ -357,14 +391,97 @@ export async function runMusicIntelligenceAnalysis(input: {
     if (cachedAi) {
       aiResponse = cachedAi
       usedAntigravity = true
+      effectiveModelLabel = `${stageDirector.provider}:${configuredModel}`
       cacheHits.interpretation = true
-      emit('studying_with_antigravity', 'Estudo musical do Antigravity reaproveitado do cache.', 76)
+      emit('studying_with_antigravity', `Estudo musical (${directorLabel}) reaproveitado do cache.`, 76)
     } else if (input.optimizeOnly) {
-      fallbackNotice = 'Reotimização rápida executada sobre o cache local (sem nova chamada ao Antigravity).'
+      fallbackNotice = `Reotimização rápida executada sobre o cache local (sem nova chamada ao ${directorLabel}).`
       emit('studying_with_antigravity', fallbackNotice, 76)
     } else if (!config.fullMusicalAnalysis) {
       fallbackNotice = 'Estudo completo desativado nas opções — segmentação baseada no motor acústico local.'
       emit('studying_with_antigravity', fallbackNotice, 76)
+    } else if (stageDirector.provider !== 'antigravity') {
+      // Roteamento explícito para Claude ou Codex via evidências acústicas + letra oficial (sem fallback silencioso para Antigravity)
+      if (!input.structuredAiRouter) {
+        fallbackNotice = `${directorLabel} selecionado para esta produção não está vinculado ao roteador de análise musical (fallback silencioso para Antigravity bloqueado). Aplicado motor acústico determinístico local.`
+        emit('studying_with_antigravity', fallbackNotice, 76)
+      } else {
+        try {
+          emit(
+            'studying_with_antigravity',
+            `${directorLabel} interpretando evidências acústicas, estrutura musical e letra alinhada...`,
+            null,
+          )
+          const prompt = buildAntigravityEvidencePrompt({
+            trackName: track.name,
+            audio: ingested.metadata,
+            config,
+            acoustic,
+            alignment,
+            candidates: baseCandidates.map((c) => ({
+              timeMs: c.timeMs,
+              sources: c.sources,
+              strength: c.strength,
+            })),
+            officialLyrics,
+            audioFilePath: null,
+          })
+          const outcome = await input.structuredAiRouter.runStructuredStep({
+            provider: stageDirector.provider,
+            stageId: 'music_interpretation',
+            model: stageDirector.model,
+            effort: stageDirector.effort ?? 'low',
+            schemaFile: 'music-intelligence-interpretation-schema.json',
+            schema: {
+              type: 'object',
+              properties: {
+                genreAndMood: { type: 'string' },
+                vocalPresenceSummary: { type: 'string' },
+                songStructureSummary: { type: 'string' },
+                editorialGuidance: { type: 'string' },
+                segments: { type: 'array', items: { type: 'object' } },
+              },
+              required: ['segments'],
+            },
+            prompt,
+            invalidMessage: `${directorLabel} retornou interpretação musical fora do contrato JSON esperado.`,
+            timeoutMs: 180_000,
+            printTimeout: '3m',
+            signal: controller.signal,
+          })
+          checkAbort()
+          const parsed = parseAntigravityMusicalResponse(outcome.data, ingested.metadata.durationMs)
+          if (parsed.ok) {
+            aiResponse = parsed.data
+            usedAntigravity = true
+            effectiveModelLabel = `${outcome.provenance.provider}:${outcome.provenance.canonicalModel || outcome.provenance.requestedModel || configuredModel}`
+            extraStudyLimitations.push(
+              `Interpretação conduzida por ${directorLabel} sobre evidências acústicas determinísticas + letra alinhada (provedor sem ingestão nativa de arquivo MP3 no CLI; sem troca silenciosa para Antigravity).`,
+            )
+            await musicIntelligenceRepository.setCache(
+              'interpretation',
+              interpKey,
+              ingested.audioHash,
+              MUSIC_INTELLIGENCE_PROMPT_VERSION,
+              parsed.data,
+            )
+          } else {
+            fallbackNotice = `${directorLabel} respondeu fora do contrato esperado (${parsed.error}). Aplicado motor acústico local determinístico sem troca silenciosa de provedor.`
+            logger.warn('music_intelligence.routed_ai_parse_failed', {
+              provider: stageDirector.provider,
+              error: parsed.error,
+            })
+          }
+        } catch (error) {
+          if (controller.signal.aborted) throw error
+          const msg = error instanceof Error ? error.message : String(error)
+          fallbackNotice = `Falha ao consultar ${directorLabel} (${msg}). Aplicado motor acústico local determinístico sem troca silenciosa de provedor.`
+          logger.warn('music_intelligence.routed_ai_failed', {
+            provider: stageDirector.provider,
+            message: msg,
+          })
+        }
+      }
     } else {
       emit('studying_with_antigravity', 'Verificando conexão e enviando música + evidências ao Antigravity...', null)
       let agyStatus = input.antigravity.getStatus()
@@ -412,6 +529,7 @@ export async function runMusicIntelligenceAnalysis(input: {
           if (parsed.ok) {
             aiResponse = parsed.data
             usedAntigravity = true
+            effectiveModelLabel = `antigravity:${configuredModel}`
             await musicIntelligenceRepository.setCache(
               'interpretation',
               interpKey,
@@ -478,8 +596,11 @@ export async function runMusicIntelligenceAnalysis(input: {
       acoustic,
       alignment,
       aiResponse,
-      antigravityModel: usedAntigravity ? configuredModel : null,
-      extraLimitations: fallbackNotice ? [fallbackNotice] : [],
+      antigravityModel: usedAntigravity ? (effectiveModelLabel ?? configuredModel) : null,
+      extraLimitations: [
+        ...extraStudyLimitations,
+        ...(fallbackNotice ? [fallbackNotice] : []),
+      ],
     })
 
     const now = new Date().toISOString()

@@ -87,6 +87,9 @@ export async function runCodexPrompt(options: {
   outputSchema?: object | null
   mcpServers?: Record<string, { command: string; args?: string[]; env?: Record<string, string> }>
   sandboxMode?: CodexSandboxMode
+  ignoreUserConfig?: boolean
+  jsonEvents?: boolean
+  stripOpenAiApiKey?: boolean
   onChunk?: (text: string) => void
   signal?: AbortSignal
 }): Promise<string> {
@@ -125,6 +128,9 @@ export function buildCodexExecInvocation(options: {
   imagePaths?: string[]
   mcpServers?: Record<string, { command: string; args?: string[]; env?: Record<string, string> }>
   sandboxMode?: CodexSandboxMode
+  ignoreUserConfig?: boolean
+  jsonEvents?: boolean
+  stripOpenAiApiKey?: boolean
   baseEnv?: NodeJS.ProcessEnv
 }): { args: string[]; env: NodeJS.ProcessEnv; safeLogArgs: string[] } {
   const requestedSandbox = options.sandboxMode ?? 'read-only'
@@ -143,6 +149,14 @@ export function buildCodexExecInvocation(options: {
     '-o',
     options.outputFile,
   ]
+
+  if (options.ignoreUserConfig) {
+    args.push('--ignore-user-config')
+  }
+
+  if (options.jsonEvents) {
+    args.push('--json')
+  }
 
   if (isLikelyCodexModel(options.model)) {
     args.push('--model', options.model!.trim())
@@ -197,8 +211,13 @@ export function buildCodexExecInvocation(options: {
   args.push('-')
 
   const env = buildSanitizedAgentCliEnv(options.baseEnv ?? process.env, {
-    preservePatterns: [/^CODEX_/i, /^OPENAI_/i],
-    stripExactCaseInsensitive: ['ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY'],
+    preservePatterns: options.stripOpenAiApiKey ? [/^CODEX_/i] : [/^CODEX_/i, /^OPENAI_/i],
+    stripExactCaseInsensitive: [
+      'ANTHROPIC_API_KEY',
+      'GEMINI_API_KEY',
+      'GOOGLE_API_KEY',
+      ...(options.stripOpenAiApiKey ? ['OPENAI_API_KEY'] : []),
+    ],
     extraEnv: scopedMcpEnv,
   })
 
@@ -221,6 +240,9 @@ async function runCliExec(options: {
   outputSchema?: object | null
   mcpServers?: Record<string, { command: string; args?: string[]; env?: Record<string, string> }>
   sandboxMode?: CodexSandboxMode
+  ignoreUserConfig?: boolean
+  jsonEvents?: boolean
+  stripOpenAiApiKey?: boolean
   onChunk?: (text: string) => void
   signal?: AbortSignal
 }): Promise<string> {
@@ -242,6 +264,9 @@ async function runCliExec(options: {
     imagePaths: options.imagePaths,
     mcpServers: options.mcpServers,
     sandboxMode: options.sandboxMode,
+    ignoreUserConfig: options.ignoreUserConfig,
+    jsonEvents: options.jsonEvents,
+    stripOpenAiApiKey: options.stripOpenAiApiKey,
     baseEnv: process.env,
   })
 

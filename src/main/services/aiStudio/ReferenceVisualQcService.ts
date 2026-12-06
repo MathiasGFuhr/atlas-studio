@@ -477,9 +477,13 @@ export class AntigravityReferenceVisualQcService
     }
   }
 
-  private async singerTraits(profile: ArtistIdentityProfile | null | undefined): Promise<OfficialSingerIdentityTraits | null> {
+  private async singerTraits(
+    profile: ArtistIdentityProfile | null | undefined,
+    runId?: string,
+  ): Promise<OfficialSingerIdentityTraits | null> {
     if (!this.identityTraits) return null
-    return this.identityTraits.getTraits(profile).catch(() => null)
+    const director = runId ? this.resolveQcDirector(runId) : null
+    return this.identityTraits.getTraits(profile, director).catch(() => null)
   }
 
   async evaluateReferenceImage(input: ReferenceVisualQcInput): Promise<ReferenceVisualQcResult> {
@@ -647,7 +651,7 @@ export class AntigravityReferenceVisualQcService
       const involvesMusician =
         referenceNodeInvolvesMusician(input.node.nodeKind) &&
         (input.artistProfile?.bandMembers?.length ?? 0) > 0
-      const singerTraitsForQc = involvesSinger ? await this.singerTraits(input.artistProfile) : null
+      const singerTraitsForQc = involvesSinger ? await this.singerTraits(input.artistProfile, input.runId) : null
       const musicianMembersForQc = involvesMusician
         ? (input.artistProfile?.bandMembers ?? []).map((m) => ({
             name: m.name,
@@ -1070,7 +1074,7 @@ export class AntigravityReferenceVisualQcService
           .filter(Boolean)
           .join(' '),
       })
-      const sceneSingerTraits = sceneInvolvesSinger ? await this.singerTraits(input.artistProfile) : null
+      const sceneSingerTraits = sceneInvolvesSinger ? await this.singerTraits(input.artistProfile, input.runId) : null
       const prompt = [
         'Você é o Agente de Controle de Qualidade Visual Multimodal para Frames de Cena do Atlas AI Studio.',
         'INSPECIONE VISUALMENTE o frame gerado e TODAS as referências visuais anexadas abrindo cada arquivo de imagem no diretório permitido.',

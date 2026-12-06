@@ -226,6 +226,7 @@ export function planNaturalMusicCuts(input: {
   acousticVocalRegions?: AcousticVocalEvidenceRegion[] | null
   samples?: Float32Array | null
   minCutSec?: number
+  targetCutSec?: number | null
   maxCutSec?: number
   generationMarginSec?: number
 }): PlannedCutSummary {
@@ -258,6 +259,7 @@ export function planNaturalMusicCuts(input: {
   const rawSegments = autoCutByVocals(effectiveAnalysis, {
     minSec,
     maxSec,
+    targetSec: input.targetCutSec ?? null,
     captions,
     acousticVocalRegions,
     samples: input.samples ?? null,
