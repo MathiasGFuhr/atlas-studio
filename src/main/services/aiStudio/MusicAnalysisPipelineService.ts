@@ -436,7 +436,10 @@ export async function runRobustMusicTranscriptionAndAlignment(
   })
   const cachePath = path.join(input.captionsDir, 'music-pipeline-cache-v2.json')
 
-  if (!input.bypassCache && !input.transcribeAudio && fs.existsSync(cachePath)) {
+  const hasCustomTranscriberOverride =
+    Boolean(input.transcribeAudio) && input.transcribeAudio !== transcribeLocalAudio
+
+  if (!input.bypassCache && !hasCustomTranscriberOverride && fs.existsSync(cachePath)) {
     try {
       const cached = JSON.parse(fs.readFileSync(cachePath, 'utf8')) as {
         cacheVersion?: string
@@ -495,6 +498,15 @@ export async function runRobustMusicTranscriptionAndAlignment(
               /* auxiliar */
             }
           }
+          logger.info('ai_studio.music_pipeline.cache_hit', {
+            trackId: input.trackId,
+            cacheKey,
+            audioSha256,
+            cuesCount: finalCaps.length,
+            wordsCount: cached.words.length,
+            modelUsed: cached.modelUsed || modelPlan.primaryModel,
+            qcScore: cachedQc.score,
+          })
           return {
             cues: finalCaps,
             words: cached.words,

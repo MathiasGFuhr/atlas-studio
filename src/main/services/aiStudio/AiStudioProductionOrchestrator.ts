@@ -5340,6 +5340,23 @@ export class AiStudioProductionOrchestrator {
       lastCheckpointStep: 'music_analysis_completed',
       errorMessage: null,
     })
+    logger.info('ai_studio.music_analysis.completed', {
+      runId: run.id,
+      projectId: project.id,
+      trackId: track.id,
+      pipelineCacheHit: pipelineResult.cacheHit,
+      pipelineCacheKey: pipelineResult.cacheKey,
+      transcriptionMs: pipelineResult.timingsMs.transcriptionMs,
+      totalPipelineMs: pipelineResult.timingsMs.totalPipelineMs,
+      interpretationCacheHit: musicalInterpretation?.provenance.cacheHit ?? null,
+      interpretationProvider: musicalInterpretation?.provenance.provider ?? null,
+      interpretationModel: musicalInterpretation?.provenance.requestedModel ?? null,
+      captionsCount: finalCaptionsForDb.length,
+      cutsCount: plannedCuts.length,
+      lastCheckpointStep: 'music_analysis_completed',
+      autonomyLevel: run.autonomyLevel,
+      autoAdvancedToConcepts: run.autonomyLevel !== 'step_by_step',
+    })
     this.emitRunUpdated(run.id, ownerUserId, 'planning')
     if (run.autonomyLevel !== 'step_by_step') {
       await this.generateCreativeConcepts(run.id, ownerUserId)

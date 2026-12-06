@@ -44,6 +44,7 @@ import { AiStudioStructuredAiRouter, type AiStudioStructuredStepRunner } from '.
 import { CodexService } from '../codex/CodexService'
 import { CodexRuntimeManager } from '../codex/CodexRuntimeManager'
 import { planNaturalMusicCuts } from '../../../shared/aiStudio/cutPlanner'
+import { transcribeLocalAudio } from '../shorts/transcribeLocal'
 import { writeAtomicJsonArtifact } from './projectWorkspaceLayout'
 
 function makeBaseSnapshot(overrides?: Partial<AiStudioIpcWorkspaceSnapshot>): AiStudioIpcWorkspaceSnapshot {
@@ -454,6 +455,22 @@ describe('P02 — Auditoria, melhorias cirúrgicas e execução real da análise
     expect(aiCalls).toBe(1)
     expect(second.provenance.cacheHit).toBe(true)
     expect(second.interpretation.meaningAndCentralMessage).toBe(first.interpretation.meaningAndCentralMessage)
+
+    // Esforço explícito escolhido pelo usuário (ex.: 'xhigh') NUNCA é reduzido silenciosamente para 'medium'
+    const explicitEffortRun: AiStudioRun = {
+      ...runWithCodex,
+      productionConfig: {
+        ...runWithCodex.productionConfig,
+        primaryAiDirector: { provider: 'codex', model: 'gpt-6.2-sol', effort: 'xhigh' },
+      },
+    }
+    await runAiStudioMusicalInterpretation({
+      ...input,
+      run: explicitEffortRun,
+      forceRefresh: true,
+    })
+    expect(aiCalls).toBe(2)
+    expect(lastRequestedEffort).toBe('xhigh')
   })
 
   it('T09: cache versionado em MusicAnalysisPipelineService reutiliza resultado idêntico e invalida ao mudar áudio ou letra', async () => {
@@ -520,6 +537,8 @@ describe('P02 — Auditoria, melhorias cirúrgicas e execução real da análise
       'utf8',
     )
 
+    // Passando o próprio transcribeLocalAudio (exatamente como o AiStudioProductionOrchestrator em produção)
+    // DEVE continuar reaproveitando o cache T09 sem re-transcrever (BUG-P02-06)!
     const hit = await runRobustMusicTranscriptionAndAlignment({
       projectId: 'p-cache',
       trackId: 't-cache',
@@ -529,6 +548,7 @@ describe('P02 — Auditoria, melhorias cirúrgicas e execução real da análise
       language: 'pt',
       captionsDir,
       workspaceRootDir: tmp,
+      transcribeAudio: transcribeLocalAudio,
       cachedModelsOverride: ['small', 'turbo'],
       separateSources: async () => ({
         mode: 'mono_spectral_dsp',

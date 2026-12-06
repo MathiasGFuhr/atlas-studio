@@ -17,6 +17,7 @@ import type { LyricAlignmentReport } from '../../../shared/aiStudio/lyricAlignme
 import type { MusicQualityControlReport } from '../../../shared/aiStudio/musicQualityControl'
 import type { AcousticAnalysisSnapshot } from '../../../shared/musicIntelligence/acousticEngine'
 import type { AiStudioStructuredStepRunner } from './AiStudioStructuredAiRouter'
+import { logger } from '../logging/logger'
 import { writeAtomicJsonArtifact } from './projectWorkspaceLayout'
 
 export interface RunMusicInterpretationInput {
@@ -281,6 +282,15 @@ export async function runAiStudioMusicalInterpretation(
       ) {
         const parsedExisting = MusicalAiInterpretationOutputSchema.safeParse(existing.interpretation)
         if (parsedExisting.success) {
+          logger.info('ai_studio.music_interpretation.cache_hit', {
+            runId: input.run.id,
+            trackId: input.trackId,
+            cacheKey,
+            provider: existing.provenance.provider,
+            requestedModel: existing.provenance.requestedModel,
+            originalExecutedAt: existing.provenance.executedAt,
+            originalDurationMs: existing.provenance.durationMs,
+          })
           return {
             ...existing,
             provenance: {
