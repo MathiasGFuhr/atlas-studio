@@ -653,7 +653,33 @@ describe('P01 — Escolha real da IA, modelos independentes, duração de LipSyn
     expect(payload.productionConfig?.editingDirectorProvider).toBe('claude')
     expect(payload.requestedComfyScenePercent).toBe(100)
     expect(payload.requestedBrollScenePercent).toBe(0)
-    expect(payload.startAnalysisOnCreate).toBe(false)
+    // Quando omitido, buildCreateRunPayload não força false — preserva comportamento automático fora do piloto
+    expect(payload.startAnalysisOnCreate).toBeUndefined()
+
+    const draftPayload = buildCreateRunPayload({
+      projectId: null,
+      projectName: 'Piloto Draft',
+      channelId: 'ch-daniel',
+      audioFilePath: 'D:/Musicas/piloto.wav',
+      officialLyrics: 'Letra real',
+      sunoStyle: 'Live acoustic gospel',
+      projectFolderPath: null,
+      presentationStyle: 'cinematic_dvd',
+      editorialFormat: 'performance',
+      stageOptions: { ...DEFAULT_CREATION_PREFERENCES.stageOptions, audience: true },
+      customNotes: '',
+      aspectRatio: '16:9',
+      primaryAiDirector: { provider: 'claude', model: 'opus', effort: 'high' },
+      lipsyncCutDuration: { mode: 'intelligent', targetDurationSec: null, maxDurationSec: null },
+      brollResolutionStrategy: 'editor_ai',
+      imageModel: 'Nano Banana Pro',
+      brollModel: 'Veo 3.1 - Fast',
+      lipsyncWorkflowPreset: 'ltx-2.3-hq-a',
+      autonomyLevel: 'autonomous_bounded',
+      finalizationMode: 'review_before_export',
+      startAnalysisOnCreate: false,
+    })
+    expect(draftPayload.startAnalysisOnCreate).toBe(false)
   })
 
   it('elimina fragmentação oculta em cortes longos (vocal e instrumental), preserva syncOffsetSec acima de 12s e diferencia catálogo de validação real', async () => {

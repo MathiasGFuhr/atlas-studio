@@ -3362,12 +3362,26 @@ export class AiStudioProductionOrchestrator {
 
     this.emitRunUpdated(run.id, input.ownerUserId, 'draft')
 
-    // Por padrão (P01), criar a produção persiste todas as configurações em rascunho
-    // SEM iniciar automaticamente P02 (análise musical), salvo quando `startAnalysisOnCreate: true`
-    // ou em testes legados com `autonomousAdvanceEnabledInTests`.
+    // Modo piloto supervisionado / criação explícita em draft não inicia P02 automaticamente.
+    // Fora do modo piloto isolado, preserva integralmente o início automático conforme o nível de autonomia escolhido.
+    const isSupervisedIsolatedProfile =
+      process.env.ATLAS_ISOLATED_TEST_INSTANCE === '1' ||
+      process.env.ATLAS_ISOLATED_TEST_INSTANCE === 'true' ||
+      process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === '1' ||
+      process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === 'true'
+
     const shouldAutoStartInitialStage =
-      input.startAnalysisOnCreate === true ||
-      (this.autonomousAdvanceEnabledInTests && input.startAnalysisOnCreate !== false)
+      input.startAnalysisOnCreate === true
+        ? true
+        : input.startAnalysisOnCreate === false
+          ? false
+          : this.autonomousAdvanceEnabledInTests
+            ? true
+            : process.env.VITEST === 'true'
+              ? false
+              : isSupervisedIsolatedProfile
+                ? false
+                : run.autonomyLevel !== 'step_by_step'
 
     if (linkedTrackId && shouldAutoStartInitialStage) {
       if (run.autonomyLevel === 'autonomous_bounded') {

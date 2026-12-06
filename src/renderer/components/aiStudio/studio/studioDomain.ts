@@ -506,7 +506,7 @@ export function buildCreateRunPayload(input: {
   editingDirectorProvider?: EditingDirectorProvider
   editingDirectorAutonomyMode?: EditingDirectorAutonomyMode
   creativeFreedom?: ProductionCreativeFreedomPermissions
-  /** Padrão seguro: false (cria em rascunho sem iniciar P02 automaticamente). */
+  /** Quando definido, controla se a análise musical inicia após criar. Se omitido, segue o modo normal da produção (automático fora do piloto supervisionado). */
   startAnalysisOnCreate?: boolean
 }): AiStudioIpcCreateRunInput {
   const direction = buildArtisticDirectionBrief({
@@ -575,7 +575,9 @@ export function buildCreateRunPayload(input: {
     projectFolderCustomized: destination.isCustomized,
     requestedComfyScenePercent: comfyPct,
     requestedBrollScenePercent: brollPct,
-    startAnalysisOnCreate: input.startAnalysisOnCreate === true,
+    ...(typeof input.startAnalysisOnCreate === 'boolean'
+      ? { startAnalysisOnCreate: input.startAnalysisOnCreate }
+      : {}),
     productionConfig: {
       presentationStyle: input.presentationStyle,
       editorialFormat: input.editorialFormat,

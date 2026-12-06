@@ -210,7 +210,16 @@ export function StudioCreationWizardModal({
   const [finalizationMode, setFinalizationMode] = useState<AiStudioFinalizationMode>(
     savedDefaults.finalizationMode ?? 'review_before_export',
   )
-  const [startAnalysisOnCreate, setStartAnalysisOnCreate] = useState<boolean>(false)
+  const isSupervisedIsolatedProfile = Boolean(hub?.activeProfile?.isIsolated)
+  const [startAnalysisTouched, setStartAnalysisTouched] = useState<boolean>(false)
+  const [startAnalysisOnCreate, setStartAnalysisOnCreate] = useState<boolean>(
+    () => !isSupervisedIsolatedProfile && savedDefaults.autonomyLevel !== 'step_by_step',
+  )
+
+  useEffect(() => {
+    if (startAnalysisTouched) return
+    setStartAnalysisOnCreate(!isSupervisedIsolatedProfile && autonomyLevel !== 'step_by_step')
+  }, [autonomyLevel, isSupervisedIsolatedProfile, startAnalysisTouched])
   const [creativeFreedom, setCreativeFreedom] = useState<ProductionCreativeFreedomPermissions>(
     savedDefaults.creativeFreedom ?? { ...DEFAULT_PRODUCTION_CREATIVE_FREEDOM },
   )
@@ -2618,10 +2627,16 @@ export function StudioCreationWizardModal({
                 type="checkbox"
                 data-testid="toggle-start-analysis-on-create"
                 checked={startAnalysisOnCreate}
-                onChange={(e) => setStartAnalysisOnCreate(e.target.checked)}
+                onChange={(e) => {
+                  setStartAnalysisTouched(true)
+                  setStartAnalysisOnCreate(e.target.checked)
+                }}
                 className="h-3.5 w-3.5 rounded accent-accent"
               />
-              <span>Iniciar análise musical automaticamente logo após criar a produção</span>
+              <span>
+                Iniciar análise musical automaticamente logo após criar a produção
+                {isSupervisedIsolatedProfile ? ' (desmarcado por padrão no perfil piloto isolado)' : ''}
+              </span>
             </label>
 
             <label className="flex cursor-pointer items-center gap-2.5 text-xs text-muted hover:text-text">
