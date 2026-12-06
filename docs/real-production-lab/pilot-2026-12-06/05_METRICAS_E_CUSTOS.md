@@ -62,3 +62,4 @@
 - Canário real **Codex CLI + MCP** (`p01CodexMcpCanary.test.ts`, `codex 0.166.0`, `gpt-6.2-sol`, esforço `low`): **`12,08 s`**, **10/10 critérios PASS (`E3`)**, `discover_tools` (`81 ms`) + `list_artists` (`9 ms`), `0` segredos vazados, `0` resíduos temp
 - Canário real **Claude Pro CLI + MCP** (`p01ClaudeMcpCanary.test.ts`, `claude 2.1.335`, `--model opus --effort low`): falha externa por cota semanal devolvida em **`6,64 s`**, `0` fallback, `0` resíduos temp
 - Inspeção visual UI (Vite web-preview + Chromium headless `1440×940`, 5 telas): **`consoleErrors = []`**
+- Validação pós-criação da produção real `"Seu Filho Vai Voltar"` (`runId: b94c31c7-4644-45c9-9343-06e90cc27883`, `2026-12-06 18:50:16 BRT`): **15/15 critérios PASS** (`evidence/p01-real-production-validation.json`), `PRAGMA integrity_check = ok`, `0` violações FK, `0` créditos Flow, `US$ 0,00` RunPod/API/Stock, `0` dados reais enviados externamente.

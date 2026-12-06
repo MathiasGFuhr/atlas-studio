@@ -47,8 +47,7 @@ Para operar o piloto em Dev sem nenhuma interferência no Beta Unificado (`PID 1
 
 ---
 
-## 3. Decisões humanas pendentes antes de aprovar P01 e avançar para P02
+## 3. Decisões humanas pendentes para aprovar P01 e iniciar P02
 
-1. **Criação real da produção piloto na interface nativa:** na janela isolada **`ATLAS STUDIO — DEV | PILOTO`** já aberta de forma persistente (ou via `D:\Projetos\AtlasStudio-Lab-Pilot\pilot-2026-12-06\Abrir-Atlas-Dev-Piloto.vbs` / `.cmd` / `launch-atlas-dev-pilot.ps1`), fazer login, conferir visualmente o badge `ATLAS STUDIO — DEV | PILOTO` no cabeçalho e no modal **Nova Produção**, selecionar pessoalmente **Daniel de Jesus** (já importado de forma isolada), áudio master, letra, `Style`, formato, IA principal, modelo/esforço, modelos Google Flow, workflow LTX-2.3, duração de cortes e estratégia de B-roll. Após clicar em **Criar produção** (sem auto-start de P02), avisar para que o agente valide `runId`, arquivos, persistência, reabertura e isolamento.
-2. **Fechamento do canário específico do Claude (`G1`/`T02` Claude):** reexecutar `p01ClaudeMcpCanary.test.ts` após o reset semanal às `02:00 (America/Sao_Paulo)` (o canário Codex já está 10/10 `E3 PASS`, mantido separado do Claude).
-3. **Aprovação final de P01:** após validar a produção criada na UI, responder `APROVO P01. EXECUTE P02`.
+1. **Aprovação formal de P01 e início de P02:** todos os 15 critérios pós-criação da produção piloto **`Seu Filho Vai Voltar`** (`runId: b94c31c7-4644-45c9-9343-06e90cc27883`) passaram com **Codex `gpt-6.2-sol`** (já validado `PASS E3 10/10`). Responder **`APROVO P01. EXECUTE P02`** para iniciar a análise musical no piloto isolado (confirmando se autoriza envio da letra/evidências acústicas de `"Seu Filho Vai Voltar"` ao **Codex `gpt-6.2-sol`** autenticado na Etapa 7, sem API paga, sem Flow e sem RunPod).
+2. **Itens não bloqueantes registrados para depois:** `BUG-UI-P01-01` (40% na Análise Musical em `draft`), `BUG-UI-P01-02` (rótulo `Beta Unificado · Piloto` em `StudioHubView.tsx:1275`) e reexecução do canário específico do **Claude** (`BLK-P01-CLAUDE-QUOTA`) após reset `02:00 BRT`.
