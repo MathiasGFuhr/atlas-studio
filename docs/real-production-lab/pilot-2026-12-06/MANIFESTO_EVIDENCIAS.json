@@ -1,9 +1,9 @@
 {
-  "schemaVersion": "1.5",
+  "schemaVersion": "1.6",
   "pilotId": "pilot-2026-12-06",
   "stage": "P02",
   "stageStatus": "pronta_para_aprovacao",
-  "generatedAt": "2026-12-06T22:42:45.811Z",
+  "generatedAt": "2026-12-06T22:59:57.503Z",
   "repository": {
     "path": "D:/Projetos/AtlasStudio-dev",
     "branch": "codex/desenvolvimento-local",
@@ -22,7 +22,9 @@
     "p01FinalPrepCodeCommit": "3b54f20",
     "p01PrepDossierCommit": "d0c3eaf",
     "p01DossierFinalCommit": "5952656",
-    "p02CodeCommit": "00abc62"
+    "p02CodeCommit": "00abc62",
+    "p02DossierInitialCommit": "98a3ad8",
+    "p02OperationalCacheFixCommit": "9a5febb"
   },
   "betaReferencePreserved": {
     "path": "D:/Projetos/AtlasStudio-wt-unified",
@@ -105,8 +107,8 @@
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/01_ESTADO_ATUAL.md",
-      "bytes": 6567,
-      "sha256": "e5e7825bca55bae430b439708cd69cdf33561849fff4bfb48b269ac645d524db"
+      "bytes": 6816,
+      "sha256": "15fcd89bd5ba003fc560965613f5a49ade7cbf35c085d21154ffbeaa3d6bda82"
     },
     {
       "scope": "repo",
@@ -117,20 +119,20 @@
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/03_BACKLOG_E_DEFEITOS.md",
-      "bytes": 23620,
-      "sha256": "eff3ef1f2ba21e23a5618bc2dfc96570ea03fff052fa5305efdb6983a91f01da"
+      "bytes": 27312,
+      "sha256": "c5bed114814db0a0c4491ed45bd3e0bcad8b0cb55a388004e957e186767e48a8"
     },
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/04_DECISOES.md",
-      "bytes": 11798,
-      "sha256": "9a150e5fe0653a402a6cb6bf93670471433513b484d5b44f0901c74dde5edc36"
+      "bytes": 12560,
+      "sha256": "454cde68e69d060bebecee5628303f15707d207088717e87ba8d9ead110d964f"
     },
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/05_METRICAS_E_CUSTOS.md",
-      "bytes": 8689,
-      "sha256": "6a9c1f4f44ff9584366866417d9e05a7b632838d83a9116187b87f5365e10b15"
+      "bytes": 9275,
+      "sha256": "8b9eeee2fc3fbe6301c053b83ee20a1372de8462bf65747eeaa14dd5675c9a58"
     },
     {
       "scope": "repo",
@@ -153,14 +155,14 @@
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/HANDOFF.md",
-      "bytes": 6287,
-      "sha256": "d95cbf8d2a81161cdfbd3e0d37569f9b9097cdfa0de080e136312cfcbecdd773"
+      "bytes": 6902,
+      "sha256": "112bd5b511ef9261cfdc8dda592d84ef6ca8793a773cc30473f1a62dd767c2a7"
     },
     {
       "scope": "repo",
       "relativePath": "ATLAS-STATUS.md",
-      "bytes": 305055,
-      "sha256": "66f0c5b5fa80273319feb17d929f87bb4be63242f10bdd8e66c534394d6be24b"
+      "bytes": 305033,
+      "sha256": "312e7e4847ef6a42a0d9500a0377a5011fe65191166e08fa4f5990a9ada7b3a8"
     },
     {
       "scope": "repo",
@@ -319,8 +321,8 @@
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/etapas/P02.md",
-      "bytes": 24894,
-      "sha256": "8e6ec30646ed9a9b40e65be4519e91dad852ad4072aed359dbc197b71cd078f8"
+      "bytes": 29150,
+      "sha256": "e03c149695a226f9be7d552c8ddb8c4396626cbe7cd97e6d6e6f7cc415e825a5"
     },
     {
       "scope": "repo",
@@ -369,8 +371,8 @@
       "id": "p02-music-analysis-track",
       "evidenceLevel": "E4",
       "relativePath": "workspace/insumos-musica/Seu Filho Vai Voltar/01_Audio/music-analysis-35fdfc27-ab8a-4029-9caa-d52b96ce1727.json",
-      "bytes": 44409,
-      "sha256": "f2960fc50a90e1affa38ffbab836a5a0d909bfa836d2c309abb8e948b3cfb109"
+      "bytes": 55105,
+      "sha256": "65027596c7c9f4b9c0b798940332a7fcbee93c6ce9bd98bd9f0ede1bb13b7b2f"
     },
     {
       "scope": "pilot_external_evidence",
@@ -395,6 +397,14 @@
       "relativePath": "user-data/music/35fdfc27-ab8a-4029-9caa-d52b96ce1727/captions/music-pipeline-cache-v2.json",
       "bytes": 22301,
       "sha256": "293e7c29626bf8c6e06d3d65f8c47cad0a188dd30ddcd8a64f85e4ef9a9b2a6d"
+    },
+    {
+      "scope": "pilot_external_evidence",
+      "id": "p02-operational-validation",
+      "evidenceLevel": "E4",
+      "relativePath": "evidence/p02-operational-validation.json",
+      "bytes": 6605,
+      "sha256": "8c598b5958709d70b195d06fb54cd5b40f12795c87acd0323933c82e1ca5c16b"
     }
   ],
   "p01ArtistImport": {
@@ -483,8 +493,28 @@
       "BUG-P02-02",
       "BUG-P02-03",
       "BUG-P02-04",
-      "BUG-P02-05"
+      "BUG-P02-05",
+      "BUG-P02-06"
     ],
-    "p05ConflictLogged": "CONF-P05-QUOTA-01"
+    "p05ConflictLogged": "CONF-P05-QUOTA-01",
+    "operationalValidationPassed": true,
+    "liveElectronPid": 16304,
+    "liveBuildCommit": "9a5febb",
+    "livePipelineCacheHit": true,
+    "liveTranscriptionMs": 0,
+    "liveTotalPipelineMs": 2561,
+    "liveInterpretationCacheHit": true,
+    "liveNewExternalCodexCalls": 0,
+    "sqliteCheckpoint": "music_analysis_completed",
+    "sqliteCaptionsCount": 36,
+    "sqlitePreliminaryCutsCount": 20,
+    "sqliteDownstreamTablesAllZero": true,
+    "p03AndP05FindingsLogged": [
+      "BUG-P03-01",
+      "BUG-P03-02",
+      "BUG-UI-P02-01",
+      "REV-P03-01",
+      "CONF-P05-QUOTA-01"
+    ]
   }
 }
