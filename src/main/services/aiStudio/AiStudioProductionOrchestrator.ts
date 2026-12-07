@@ -6372,6 +6372,22 @@ export class AiStudioProductionOrchestrator {
             flowProjectId: freshGraphRec.flowProjectId,
             flowProjectTitle: freshGraphRec.flowProjectTitle,
           })
+          const syncedProject = projectRepository.get(run.projectId)
+          if (syncedProject?.projectFolderPath?.trim()) {
+            writeAtomicJsonArtifact(
+              path.resolve(syncedProject.projectFolderPath),
+              '04_Referencias',
+              'DEPENDENCY_GRAPH_STATE.json',
+              {
+                projectId: run.projectId,
+                runId: run.id,
+                flowProjectId: freshGraphRec.flowProjectId,
+                flowProjectTitle: freshGraphRec.flowProjectTitle,
+                savedAt: new Date().toISOString(),
+                graph: freshGraphRec.graph,
+              },
+            )
+          }
         }
       }
     }

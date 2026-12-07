@@ -1,9 +1,9 @@
 {
-  "schemaVersion": "2.6",
+  "schemaVersion": "2.7",
   "pilotId": "pilot-2026-12-06",
   "stage": "P06",
   "stageStatus": "pronta_para_aprovacao_visual_humana_onda1_consolidada",
-  "generatedAt": "2026-12-07T15:13:11.743Z",
+  "generatedAt": "2026-12-07T15:42:34.708Z",
   "repository": {
     "path": "D:/Projetos/AtlasStudio-dev",
     "branch": "codex/desenvolvimento-local",
@@ -182,8 +182,8 @@
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/03_BACKLOG_E_DEFEITOS.md",
-      "bytes": 53982,
-      "sha256": "a8a13bc87d009888929b39532f67026b3359930a25b6223c14fc61f8f9d407bd"
+      "bytes": 55867,
+      "sha256": "03a1ef712723fd0ec6237fe289a4c87dbeb03e8e1bd2872684db05f40fda6d93"
     },
     {
       "scope": "repo",
@@ -218,8 +218,8 @@
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/HANDOFF.md",
-      "bytes": 4527,
-      "sha256": "0093c4798d1ac5c3b954b0f5f157c6e44ee11b7b621b78f7e07f1291c187c0fd"
+      "bytes": 5410,
+      "sha256": "e42a0526064dc4c2fd2a08bb89a084f5ae424782afeae31f75b57b3ed33538f7"
     },
     {
       "scope": "repo",
@@ -654,8 +654,8 @@
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/etapas/P06.md",
-      "bytes": 81591,
-      "sha256": "adf53e8b7c6328eb97392c332f01e8338f97ea8f1111410002fef6cecce4dc7a"
+      "bytes": 85112,
+      "sha256": "205ba7f55c2bf767a3060c2351df14ec98204268acbf9d6af09e50be4d27a420"
     },
     {
       "scope": "repo",
@@ -690,8 +690,8 @@
     {
       "scope": "repo",
       "relativePath": "src/renderer/components/aiStudio/studio/StudioReferencesModule.tsx",
-      "bytes": 87896,
-      "sha256": "295db3984775adf2718a99a3dba18cf817b930e9db486244b9e11ddfbf1399cc"
+      "bytes": 87919,
+      "sha256": "8fc1823450d615f38257a1c5185fe2532febb9b80834da3228d9e50b3a709aa8"
     },
     {
       "scope": "pilot_external_evidence",
@@ -782,8 +782,8 @@
     {
       "scope": "repo",
       "relativePath": "src/main/services/aiStudio/AtlasToolsExecutor.ts",
-      "bytes": 163947,
-      "sha256": "baba9ffc144683b2bf834346cb455c8e2a4192a809ae90d17d2d4fc69d9f1ced"
+      "bytes": 164517,
+      "sha256": "7e32375384634bd34f8b154809007e0d9a7db26ce8dbd1e25e27e9c0e54087ff"
     },
     {
       "scope": "repo",
@@ -934,8 +934,8 @@
     {
       "scope": "repo",
       "relativePath": "src/main/services/aiStudio/AiStudioProductionOrchestrator.ts",
-      "bytes": 601269,
-      "sha256": "ff76085301295adc95ab2b6e29a92f264d8344b2d67d971af40a75d17e91f058"
+      "bytes": 601940,
+      "sha256": "3953e5487c13f7c59b1ff239ac9bd36759ce2300de683ee702d9deb4488fc3d2"
     },
     {
       "scope": "repo",
@@ -966,6 +966,24 @@
       "relativePath": "workspace/insumos-musica/Seu Filho Vai Voltar/04_Referencias/generated/ref-p06-caio-look_v3.jpg",
       "bytes": 224958,
       "sha256": "9f98a9e5c2adf1dd6fafacd4ad987bd18b5625e1a0a1aeb38c381f096b6d57f2"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/renderer/components/aiStudio/ReferenceApprovalModal.tsx",
+      "bytes": 17062,
+      "sha256": "4764e8abd288ab8b30d258632c9f20bab6cae8ba1bfcab2e0a474854d2fb1451"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/renderer/components/aiStudio/AiStudioReferencesTab.tsx",
+      "bytes": 104580,
+      "sha256": "c4f5b6a287c277bdec3d5d4e919fc1682480df351e7bf1f38967a99f22581154"
+    },
+    {
+      "scope": "pilot",
+      "relativePath": "evidence/p06-human-approval-e2e-isolated.json",
+      "bytes": 4738,
+      "sha256": "4439673faae4c8b5f2fc583ea21d2bea7dfd6ff03243d50f274f380d62eaa0ac"
     }
   ],
   "p01ArtistImport": {
