@@ -1,10 +1,43 @@
-import type { ReactNode } from 'react'
+import { useEffect, useId, useState, type ReactNode } from 'react'
 import { AlertTriangle } from 'lucide-react'
+import { toLocalAtlasMediaUrl } from '../AiStudioMediaPreview'
 import { formatScoreTime } from './StudioScoreSheet'
 import { SCORE_SECTION_COLOR, type ScoreSection, type StudioScore } from './studioScore'
 import type { StudioTone } from './studioDesign'
 
-/** Peças da Partitura usadas por mais de um módulo. */
+/** Peças da Luz ambiente usadas por mais de um módulo. */
+
+/**
+ * A luz do frame em cena, desfocada atrás do palco. Guarda o frame anterior para a cor trocar sem apagar.
+ * O elemento pai precisa de `relative isolate`. A curva de tom limita os claros a 27%: o texto por cima
+ * continua legível mesmo com um frame branco.
+ */
+export function AmbientLight({ path, className = '' }: { path: string | null; className?: string }) {
+  const toneId = useId().replace(/[^a-zA-Z0-9]/g, '')
+  const [layers, setLayers] = useState<string[]>(path ? [path] : [])
+  useEffect(() => {
+    if (path) setLayers((prev) => (prev[prev.length - 1] === path ? prev : [...prev.slice(-1), path]))
+  }, [path])
+  return (
+    <div aria-hidden className={`atlas-ambient ${className}`}>
+      <svg className="absolute h-0 w-0">
+        <filter id={toneId} colorInterpolationFilters="sRGB">
+          <feComponentTransfer>
+            {(['R', 'G', 'B'] as const).map((channel) => {
+              const Func = `feFunc${channel}` as const
+              return <Func key={channel} type="table" tableValues="0.04 0.2 0.25 0.265 0.27" />
+            })}
+          </feComponentTransfer>
+        </filter>
+      </svg>
+      <div className="absolute inset-0" style={{ filter: `blur(72px) saturate(2.2) url(#${toneId})` }}>
+        {layers.map((layer) => (
+          <img key={layer} src={toLocalAtlasMediaUrl(layer, 160)} alt="" draggable={false} />
+        ))}
+      </div>
+    </div>
+  )
+}
 
 /** Uma linha de aviso: ícone, texto e a ação que resolve. Sem caixa em volta. */
 export function AttentionLine({
@@ -22,7 +55,7 @@ export function AttentionLine({
 }) {
   const color = tone === 'danger' ? 'text-danger' : tone === 'caution' ? 'text-caution' : 'text-muted'
   return (
-    <div data-testid={testId} className="flex items-start gap-3 border-t border-border py-2 text-body-sm">
+    <div data-testid={testId} className="flex items-start gap-3 rounded-xl bg-card px-4 py-2.5 text-body-sm shadow-card">
       <AlertTriangle aria-hidden className={`mt-0.5 h-4 w-4 shrink-0 ${color}`} />
       <div className="min-w-0 flex-1 text-text">{children}</div>
       {action && onAction ? (
@@ -42,7 +75,7 @@ export function AttentionLine({
 export function SectionTag({ section, className = '' }: { section: ScoreSection; className?: string }) {
   return (
     <span
-      className={`font-estreita inline-block max-w-full truncate px-2 text-[13px] font-semibold leading-6 text-tinta ${className}`}
+      className={`font-estreita inline-block max-w-full truncate rounded-md px-2 text-[13px] font-bold leading-6 text-tinta ${className}`}
       style={{ background: SCORE_SECTION_COLOR[section.kind] }}
       title={section.label}
     >
@@ -65,7 +98,7 @@ export function SheetLegend({ score }: { score: StudioScore }) {
       <ul className="flex flex-wrap items-center gap-x-5 gap-y-1">
         {items.map((item) => (
           <li key={item.label} className="flex items-center gap-2">
-            <span aria-hidden className={`h-2.5 w-4 ${item.swatch}`} />
+            <span aria-hidden className={`h-2.5 w-4 rounded-[3px] ${item.swatch}`} />
             <span>
               <strong className="font-semibold tabular-nums text-text">{item.count}</strong> {item.label}
             </span>
@@ -108,9 +141,9 @@ export function ProgressRail({
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={Math.round(percent)}
-      className={`block h-1 bg-input ${className}`}
+      className={`block h-1.5 overflow-hidden rounded-full bg-elevated ${className}`}
     >
-      <span className="block h-full bg-text transition-[width] duration-300 ease-out" style={{ width: `${percent}%` }} />
+      <span className="block h-full rounded-full bg-accent transition-[width] duration-300 ease-out" style={{ width: `${percent}%` }} />
     </span>
   )
 }

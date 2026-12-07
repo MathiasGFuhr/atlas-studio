@@ -25,7 +25,7 @@ export function AtlasStatus({
     <span
       className={cn(
         'inline-flex max-w-full items-center gap-1.5 whitespace-nowrap text-caption font-medium',
-        quiet ? t.text : cn('rounded-md border px-2 py-0.5 leading-4', t.surface, t.border, t.text),
+        quiet ? t.text : cn('rounded-full border border-transparent px-2.5 py-0.5 leading-4', t.surface, t.border, t.text),
         className,
       )}
     >

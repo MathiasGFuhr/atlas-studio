@@ -2208,7 +2208,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
                 : 'border-border-soft bg-elevated text-text hover:border-border hover:bg-hover',
             )}
           >
-            <Bot className="h-3.5 w-3.5 text-accent" />
+            <Bot className="h-3.5 w-3.5 text-muted" />
             <span>Editar com IA</span>
             <span className="hidden rounded bg-bg/70 px-1.5 py-0.5 text-xs leading-none text-muted xl:inline">
               {selectedAiProvider === 'claude'
@@ -2230,7 +2230,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
               onClick={() => void handleRestoreAiOriginalInEditor()}
               className="hidden h-8 items-center gap-1.5 rounded-md border border-border-soft bg-elevated px-2.5 text-xs font-medium text-muted transition-colors hover:border-border hover:bg-hover hover:text-text disabled:opacity-45 md:inline-flex"
             >
-              <RotateCcw className="h-3.5 w-3.5 text-accent" />
+              <RotateCcw className="h-3.5 w-3.5 text-muted" />
               Restaurar IA
             </button>
           ) : null}

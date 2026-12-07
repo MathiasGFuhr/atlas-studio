@@ -24,7 +24,7 @@ function Field({
 }) {
   return (
     <div className="min-w-0">
-      <p className="text-xs font-medium uppercase tracking-[0.1em] text-muted-2">
+      <p className="text-xs font-medium text-muted-2">
         {label}
       </p>
       <div className={cn('mt-0.5 min-w-0 text-text', compact ? 'text-sm' : 'text-sm leading-relaxed')}>{children}</div>

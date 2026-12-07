@@ -47,6 +47,7 @@ import { canonicalizeFlowModelName, matchFlowModelOption } from '@shared/aiStudi
 import { resolveProductionLtxPreset, type LtxOperationalPresetId } from '@shared/aiStudio/ltxVersionCatalog'
 import { getAtlasApi } from '../../../lib/api'
 import { useFlowAccountCapabilities } from '../../../lib/flowAccountCapabilitiesStore'
+import { LocalImageThumb } from '../AiStudioMediaPreview'
 import { FlowAccountCapabilitiesPanel } from '../FlowAccountCapabilitiesPanel'
 import {
   StudioButton,
@@ -62,6 +63,7 @@ import {
   formatElapsedFromIso,
   formatTimecode,
   isJobActiveStatus,
+  pickProductionThumbnailPath,
   translateAutonomyLevel,
   translateProductionFormat,
   translateProductionState,
@@ -285,6 +287,7 @@ export function StudioWorkspaceShell({
   }, [settingsOpen, activeModule, providersHealth, checkingHealth, refreshProvidersHealth])
 
   const progress = useMemo(() => computeProductionProgress(snapshot), [snapshot])
+  const coverPath = useMemo(() => pickProductionThumbnailPath(snapshot), [snapshot])
   const stateMeta = useMemo(
     () => translateProductionState(snapshot.run.productionState),
     [snapshot.run.productionState],
@@ -558,7 +561,7 @@ export function StudioWorkspaceShell({
   return (
     <div className="flex min-h-full w-full min-w-0 flex-col">
       {/* Cabeçalho fixo + Navegação principal única (sem duplicação) */}
-      <div ref={trackHeaderHeight} className="sticky top-0 z-20 bg-bg">
+      <div ref={trackHeaderHeight} className="sticky top-0 z-20 bg-bg/72 backdrop-blur-2xl">
         {/* Linha 1: Cabeçalho da produção em linha única no desktop */}
         <div className="mx-auto flex w-full max-w-[1600px] min-w-0 flex-wrap items-center justify-between gap-x-6 gap-y-2 px-4 pb-3 pt-3 lg:flex-nowrap lg:px-7">
           <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -576,9 +579,18 @@ export function StudioWorkspaceShell({
               <ArrowLeft className="h-4 w-4" />
             </button>
 
+            {coverPath ? (
+              <LocalImageThumb
+                filePath={coverPath}
+                alt=""
+                thumbWidth={240}
+                className="mr-1.5 hidden h-11 w-[78px] shrink-0 rounded-lg object-cover md:block"
+              />
+            ) : null}
+
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-3">
-                <h1 className="font-display min-w-0 truncate text-[20px] leading-7 text-text">
+                <h1 className="font-display min-w-0 truncate text-[21px] leading-7 text-text">
                   {snapshot.project.name}
                 </h1>
                 <StudioStatusBadge
@@ -705,7 +717,7 @@ export function StudioWorkspaceShell({
           aria-label="Módulos da produção"
           className="mx-auto w-full max-w-[1600px] px-4 lg:px-7"
         >
-          <div className="flex items-stretch gap-px overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <div className="flex items-stretch gap-1 overflow-x-auto pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {WORKSPACE_MODULES.map((mod) => {
               const active = activeModule === mod.id
               const ind = getModuleIndicator(mod.id)
@@ -725,25 +737,25 @@ export function StudioWorkspaceShell({
                   aria-current={active ? 'page' : undefined}
                   title={`${mod.label}, ${percent}%`}
                   onClick={() => handleSelectModule(mod.id)}
-                  className={`group relative flex h-10 flex-auto items-center gap-2 whitespace-nowrap px-3 pb-[3px] text-left text-body-sm font-medium transition-colors focus-visible:-outline-offset-2 ${
-                    active ? 'bg-folha text-tinta' : 'text-muted hover:bg-elevated hover:text-text'
+                  className={`group relative flex h-11 flex-auto items-center gap-2 overflow-hidden whitespace-nowrap rounded-xl px-3 pb-1 text-left text-body-sm font-semibold transition-colors focus-visible:-outline-offset-2 ${
+                    active ? 'bg-elevated text-text shadow-card' : 'text-muted hover:bg-card hover:text-text'
                   }`}
                 >
                   <span>{mod.label}</span>
                   {ind.count ? (
-                    <span className={`text-xs tabular-nums ${active ? 'text-tinta-2' : 'text-muted-2'}`}>{ind.count}</span>
+                    <span className={`text-xs tabular-nums ${active ? 'text-muted' : 'text-muted-2'}`}>{ind.count}</span>
                   ) : null}
                   {ind.dot === 'active' && !active ? (
-                    <span className="h-1.5 w-1.5 rounded-full bg-text animate-pulse-dot">
+                    <span className="h-1.5 w-1.5 rounded-full bg-accent animate-pulse-dot">
                       <span className="sr-only">em andamento</span>
                     </span>
                   ) : null}
                   <span
                     aria-hidden
-                    className={`absolute inset-x-0 bottom-0 h-[3px] ${active ? 'bg-folha-linha' : 'bg-border'}`}
+                    className={`absolute inset-x-3 bottom-1.5 h-[3px] overflow-hidden rounded-full ${active ? 'bg-hover' : 'bg-border-soft'}`}
                   >
                     <span
-                      className={`block h-full ${needsAttention ? 'bg-caution' : active ? 'bg-tinta' : 'bg-muted'}`}
+                      className={`block h-full rounded-full ${needsAttention ? 'bg-caution' : active ? 'bg-accent' : 'bg-accent/55'}`}
                       style={{ width: `${percent}%` }}
                     />
                   </span>

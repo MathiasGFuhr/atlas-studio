@@ -28,7 +28,7 @@ export function TitleScoreBadge({ score }: { score: number | null | undefined })
 function MetricChip({ label, value }: { label: string; value: number | null | undefined }) {
   return (
     <div className="rounded-lg border border-border-soft/70 bg-surface px-2.5 py-1.5">
-      <p className="text-xs uppercase tracking-wide text-muted-2">{label}</p>
+      <p className="text-xs text-muted-2">{label}</p>
       <p className="text-xs font-semibold tabular-nums text-ivory">{value == null ? '—' : value}</p>
     </div>
   )
@@ -75,7 +75,7 @@ export function TitleScorePanel({
   return (
     <div className="space-y-3 rounded-xl border border-border-soft bg-elevated p-3.5">
       <div>
-        <p className="text-xs font-medium uppercase tracking-[0.12em] text-muted-2">Força do título</p>
+        <p className="text-xs font-medium text-muted-2">Força do título</p>
         <div className="mt-0.5 flex items-baseline gap-2">
           <p className={cn('text-lg font-semibold tabular-nums', scoreTone(analysis.score))}>{analysis.score}/100</p>
           <p className="text-xs font-medium text-muted">{titleScoreBand(analysis.score)}</p>
@@ -129,7 +129,7 @@ export function TitleScorePanel({
           {analysis.alternatives.map((item) => (
             <div key={`${item.strategy}-${item.title}`} className="rounded-lg border border-border-soft bg-surface px-2.5 py-2">
               <p className="text-xs font-medium leading-snug text-ivory">{item.title}</p>
-              <p className="mt-1 text-xs uppercase tracking-wide text-muted-2">
+              <p className="mt-1 text-xs text-muted-2">
                 {TITLE_STRATEGY_LABEL[item.strategy]}
               </p>
               <p className="mt-0.5 text-xs text-muted">{item.reason}</p>

@@ -884,7 +884,7 @@ export function FlowVideoTab({
           {capabilities?.requiresFlowProjectSelection && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border-soft bg-bg/50 px-3 py-2.5 text-xs">
               <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
-                <FolderKanban className="h-4 w-4 shrink-0 text-accent" />
+                <FolderKanban className="h-4 w-4 shrink-0 text-muted" />
                 <span className="font-semibold text-text">Projeto destino no Google Flow:</span>
                 <select
                   value={
@@ -979,7 +979,7 @@ export function FlowVideoTab({
 
               {capabilities.credits && (
                 <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted">
-                  <Coins className="h-3.5 w-3.5 text-accent" />
+                  <Coins className="h-3.5 w-3.5 text-muted" />
                   <span>
                     Limite/job: <strong className="text-text">{capabilities.credits.maxCreditsPerJob}</strong>
                   </span>
@@ -1005,7 +1005,7 @@ export function FlowVideoTab({
           <section className="flex flex-col gap-2.5 rounded-2xl border border-border-soft bg-card/50 p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Layers className="h-4 w-4 text-accent" />
+                <Layers className="h-4 w-4 text-muted" />
                 <h3 className="text-sm font-semibold text-text">Importar Prompts em Lote</h3>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -1069,7 +1069,7 @@ export function FlowVideoTab({
           <section className="flex flex-col gap-2.5 rounded-2xl border border-border-soft bg-card/50 p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <ImageIcon className="h-4 w-4 text-accent" />
+                <ImageIcon className="h-4 w-4 text-muted" />
                 <h3 className="text-sm font-semibold text-text">
                   Referências sincronizadas da aba Images ({images.length})
                 </h3>

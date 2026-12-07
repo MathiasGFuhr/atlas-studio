@@ -224,7 +224,7 @@ export function GlobalSearch() {
                 const Meta = KIND_META[group.kind]
                 return (
                   <div key={group.kind} className="px-2 py-1">
-                    <p className="px-2 py-1 text-xs font-medium uppercase tracking-[0.08em] text-muted-2">
+                    <p className="px-2 py-1 text-xs font-medium text-muted-2">
                       {Meta.label}
                     </p>
                     {group.items.map((hit) => {

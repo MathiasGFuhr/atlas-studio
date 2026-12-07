@@ -357,14 +357,14 @@ export function ClaudeSettingsCard({
     >
       <div className="mb-4 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <Clapperboard className="h-4 w-4 text-accent" />
+          <Clapperboard className="h-4 w-4 text-muted" />
           <h3 className="text-sm font-semibold text-text">Claude (AI Film Director)</h3>
         </div>
         <span
           className={cn(
             'rounded-full border px-2.5 py-0.5 text-xs font-medium',
             connected
-              ? 'border-accent/40 bg-accent-subtle/50 text-accent'
+              ? 'border-success/40 bg-success-subtle/50 text-success'
               : 'border-border-soft bg-elevated text-muted',
           )}
         >
@@ -415,7 +415,7 @@ export function ClaudeSettingsCard({
             data-testid="claude-mcp-warning"
             className="flex items-start gap-2 rounded-xl border border-border-soft bg-elevated/60 px-3 py-2 text-xs text-muted"
           >
-            <Info className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
+            <Info className="mt-0.5 h-4 w-4 shrink-0 text-muted" />
             <span>{status.mcp.mcpProbeWarning}</span>
           </div>
         ) : null}
@@ -525,7 +525,7 @@ export function ClaudeSettingsCard({
         <div className="rounded-xl border border-border-soft bg-elevated/40 p-3.5 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-semibold text-text">
-              <KeyRound className="h-4 w-4 text-accent" />
+              <KeyRound className="h-4 w-4 text-muted" />
               <span>Anthropic API Key oficial (opcional)</span>
             </div>
             {status?.apiConfigured ? (
@@ -616,7 +616,7 @@ function KV({ label, value, accent }: { label: string; value: string; accent?: b
       <span
         title={value}
         className={`max-w-[65%] truncate text-right ${
-          accent ? 'font-medium text-accent' : 'font-medium text-text'
+          accent ? 'font-medium text-success' : 'font-medium text-text'
         }`}
       >
         {value}

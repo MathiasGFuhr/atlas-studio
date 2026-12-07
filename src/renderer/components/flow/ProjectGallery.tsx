@@ -102,7 +102,7 @@ export function ProjectGallery({
               <Button
                 type="button"
                 variant="secondary"
-                icon={<Play className="h-3.5 w-3.5 text-accent" />}
+                icon={<Play className="h-3.5 w-3.5 text-muted" />}
                 disabled={connectingFlowPilot}
                 onClick={() => void onConnectFlowPilot()}
                 className="h-9 rounded-lg px-3 text-xs font-medium"

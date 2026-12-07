@@ -51,7 +51,7 @@ export function ProjectFolderPanel({
   return (
     <Card className="space-y-3">
       <div className="flex items-center gap-2">
-        <FolderOpen className="h-4 w-4 text-accent" />
+        <FolderOpen className="h-4 w-4 text-muted" />
         <h3 className="text-sm font-semibold text-text">Pasta do projeto</h3>
       </div>
 

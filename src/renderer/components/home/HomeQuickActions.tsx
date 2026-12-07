@@ -42,9 +42,9 @@ export function HomeQuickActions({
               key={action.id}
               type="button"
               onClick={action.onClick}
-              className="group flex min-h-[76px] flex-col items-start justify-between gap-2.5 rounded-lg border border-border-soft bg-elevated/45 px-3 py-3 text-left transition-colors duration-150 hover:border-border hover:bg-hover/75"
+              className="group flex min-h-[76px] flex-col items-start justify-between gap-2.5 rounded-xl bg-elevated px-3.5 py-3 text-left transition-colors duration-150 hover:bg-hover"
             >
-              <Icon className="h-4 w-4 text-muted transition-colors group-hover:text-accent" />
+              <Icon className="h-5 w-5 text-text" />
               <span className="text-[13px] font-medium leading-snug text-text">
                 {action.label}
               </span>

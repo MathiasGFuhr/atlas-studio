@@ -47,10 +47,10 @@ export function HomeHero({
           <div className="mb-5 flex flex-wrap items-center gap-3">
             <AtlasLogo variant="mark" className="h-9 w-9 rounded-xl shadow-card" />
             <div>
-              <p className="text-[10px] font-semibold uppercase tracking-[0.28em] text-accent">
+              <p className="text-[10px] font-semibold text-accent">
                 <ShinyText speed={5}>Era 2.0</ShinyText>
               </p>
-              <p className="mt-0.5 text-[11px] font-medium uppercase tracking-[0.18em] text-muted-2">
+              <p className="mt-0.5 text-[11px] font-medium text-muted-2">
                 Atlas Studio · {dateLabel}
               </p>
             </div>
@@ -81,7 +81,7 @@ export function HomeHero({
               <button
                 type="button"
                 onClick={onPrimaryAction}
-                className="atlas-press group/cta inline-flex h-11 items-center gap-2 rounded-xl bg-accent px-5 text-sm font-semibold text-on-accent shadow-[inset_0_1px_0_rgb(255_255_255/0.25),0_10px_28px_-12px_rgb(53_191_155/0.7)] hover:bg-accent-hover"
+                className="atlas-press group/cta inline-flex h-11 items-center gap-2 rounded-xl bg-accent px-5 text-sm font-semibold text-on-accent shadow-[inset_0_1px_0_rgb(255_255_255/0.25),0_10px_28px_-12px_rgb(255_90_54/0.7)] hover:bg-accent-hover"
               >
                 <Sparkles className="h-4 w-4" />
                 Novo projeto

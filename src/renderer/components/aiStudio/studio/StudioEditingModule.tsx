@@ -519,7 +519,7 @@ export function StudioEditingModule({
   if (sceneVms.length === 0) {
     return (
       <StudioEmptyState
-        icon={<Film className="h-5 w-5 text-accent" />}
+        icon={<Film className="h-5 w-5 text-muted" />}
         title="Nenhuma cena disponível para edição"
         description="Planeje o storyboard e produza os frames/vídeos antes de montar a timeline audiovisual no editor nativo."
       />
@@ -670,7 +670,7 @@ export function StudioEditingModule({
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
-              <Clapperboard className="h-4 w-4 text-accent" />
+              <Clapperboard className="h-4 w-4 text-muted" />
               <span className="text-xs font-semibold text-text">Diretor de Edição desta produção</span>
               <StudioStatusBadge
                 compact
@@ -998,7 +998,7 @@ export function StudioEditingModule({
                 <div className="space-y-2.5 rounded-lg border border-border-soft bg-topbar/55 p-3">
                   <div className="flex items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-text">
-                      <History className="h-3.5 w-3.5 text-accent" />
+                      <History className="h-3.5 w-3.5 text-muted" />
                       Versões e substituição desta cena
                     </span>
                     <span className="text-xs text-muted">
@@ -1112,7 +1112,7 @@ export function StudioEditingModule({
                     </ul>
                   </div>
                 ) : editorProject ? (
-                  <div className="flex items-center gap-2 rounded-lg border border-success/30 bg-accent-subtle/40 px-3 py-2 text-xs text-success">
+                  <div className="flex items-center gap-2 rounded-lg border border-success/30 bg-success-subtle/60 px-3 py-2 text-xs text-success">
                     <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
                     Timeline validada e pronta para refinamento ou exportação.
                   </div>
@@ -1127,7 +1127,7 @@ export function StudioEditingModule({
       <StudioPanel
         title={
           <span className="inline-flex items-center gap-2">
-            <Layers className="h-4 w-4 text-accent" />
+            <Layers className="h-4 w-4 text-muted" />
             Timeline progressiva ({formatTimecode(masterDurationSec)})
           </span>
         }

@@ -81,7 +81,7 @@ export function HomeWorldClocks({
       <section className="mb-6">
         <div className="mb-3 flex items-end justify-between gap-3">
           <div className="min-w-0">
-            <p className="text-[11px] font-medium uppercase tracking-[0.18em] text-muted-2">
+            <p className="text-[11px] font-medium text-muted-2">
               Fusos
             </p>
             <p className="mt-1 text-sm text-muted">
@@ -150,7 +150,7 @@ export function HomeWorldClocks({
                           {daytime ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
                         </div>
                         <div className="min-w-0">
-                          <p className="truncate text-[11px] font-medium uppercase tracking-[0.14em] text-muted-2">
+                          <p className="truncate text-[11px] font-medium text-muted-2">
                             {clock.label}
                           </p>
                           <p className="mt-1 text-[22px] font-semibold tabular-nums tracking-tight text-text">
@@ -214,7 +214,7 @@ export function HomeWorldClocks({
           </p>
 
           <label className="block">
-            <span className="mb-1.5 block text-xs font-medium uppercase tracking-[0.12em] text-muted-2">
+            <span className="mb-1.5 block text-xs font-medium text-muted-2">
               Buscar
             </span>
             <input
@@ -226,7 +226,7 @@ export function HomeWorldClocks({
           </label>
 
           <label className="block">
-            <span className="mb-1.5 block text-xs font-medium uppercase tracking-[0.12em] text-muted-2">
+            <span className="mb-1.5 block text-xs font-medium text-muted-2">
               Nome exibido (opcional)
             </span>
             <input

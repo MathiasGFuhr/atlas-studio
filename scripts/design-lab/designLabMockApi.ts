@@ -17,6 +17,7 @@ import {
   DESIGN_LAB_WAVEFORM,
   DESIGN_LAB_WORKSPACE,
 } from './designLabFixture'
+import { partituraMedia } from './designLabPartitura'
 
 const MEDIA_ROOT = 'D:\\Projetos\\AtlasStudio-Design-Data\\fixtures\\media'
 const mediaPath = (name: string) => `${MEDIA_ROOT}\\${name}`
@@ -404,7 +405,17 @@ export const mockApi = {
   aiStudio: {
     ...baseAiStudio,
     listHub: async () => DESIGN_LAB_HUB,
-    getWorkspace: async () => {
+    getWorkspace: async (runId: string) => {
+      // As outras produções da vitrine usam os mesmos dados, com outro frame de capa.
+      const cover = { [DESIGN_LAB_IDS.runReview]: 'retrato-2.jpg', [DESIGN_LAB_IDS.runDone]: 'dunas-2.jpg' }[runId]
+      if (cover) {
+        return {
+          ...liveWorkspace,
+          sceneAssets: liveWorkspace.sceneAssets.map((asset) =>
+            asset.assetRole === 'frame_image' ? { ...asset, localPath: partituraMedia(cover) } : asset,
+          ),
+        }
+      }
       // ?estado=sem-audio | sem-cenas: produções no começo, para conferir os vazios.
       // ?estado=lote: lote automático rodando, com cobrança externa sem confirmação e vídeo pausado.
       const estado = new URLSearchParams(window.location.search).get('estado')

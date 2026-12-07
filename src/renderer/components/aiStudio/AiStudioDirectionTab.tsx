@@ -466,7 +466,7 @@ export function AiStudioDirectionTab({
                 <div className="min-w-0 space-y-2.5 break-words">
                   <div className="flex items-start justify-between gap-2">
                     <div>
-                      <span className="text-[11px] font-semibold uppercase tracking-wider text-emerald-400">
+                      <span className="text-[11px] font-semibold text-emerald-400">
                         Opção {c.slotIndex} · {c.format}
                       </span>
                       <h3 className="text-sm font-bold text-white">{c.title}</h3>

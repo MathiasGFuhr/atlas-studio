@@ -24,7 +24,7 @@ function CompactSelect({
 }) {
   return (
     <label className="flex min-w-[8.5rem] flex-col gap-1">
-      <span className="text-xs font-medium uppercase tracking-[0.1em] text-muted-2">{label}</span>
+      <span className="text-xs font-medium text-muted-2">{label}</span>
       <select
         value={value}
         disabled={disabled}

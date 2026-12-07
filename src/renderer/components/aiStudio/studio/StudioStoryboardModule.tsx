@@ -680,7 +680,7 @@ export function StudioStoryboardModule({
       ) : null}
 
       {/* A folha é a navegação: clicar numa cena abre; o filtro recua o que não interessa */}
-      <section aria-label="Cenas no tempo da música">
+      <section aria-label="Cenas no tempo da música" className="relative z-[1]">
         <StudioScoreSheet
           compact
           score={score}
@@ -749,8 +749,8 @@ export function StudioStoryboardModule({
           </div>
 
           {/* Filtros em texto, busca e modo de leitura */}
-          <div className="sticky top-[var(--studio-header-h,0px)] z-10 mt-8 flex flex-wrap items-center gap-x-5 gap-y-2 border-b border-border-strong bg-bg py-2">
-            <div role="group" aria-label="Filtrar cenas" className="flex flex-wrap items-center gap-x-4 gap-y-1">
+          <div className="sticky top-[var(--studio-header-h,0px)] z-[15] mt-8 flex flex-wrap items-center gap-x-5 gap-y-2 bg-bg py-3">
+            <div role="group" aria-label="Filtrar cenas" className="flex flex-wrap items-center gap-2">
               {FILTER_CHIPS.filter((chip) => filterCounts[chip.id] > 0 || filter === chip.id).map((chip) => {
                 const active = filter === chip.id
                 return (
@@ -759,11 +759,11 @@ export function StudioStoryboardModule({
                     type="button"
                     aria-pressed={active}
                     onClick={() => setFilter(chip.id)}
-                    className={`py-1 text-body-sm underline-offset-[6px] ${
-                      active ? 'font-semibold text-text underline decoration-2' : 'text-muted hover:text-text'
+                    className={`h-8 rounded-full px-3.5 text-[13px] font-semibold transition-colors ${
+                      active ? 'bg-text text-tinta' : 'bg-elevated text-text hover:bg-hover'
                     }`}
                   >
-                    {chip.label} <span className="tabular-nums text-muted-2">{filterCounts[chip.id]}</span>
+                    {chip.label} <span className="tabular-nums opacity-65">{filterCounts[chip.id]}</span>
                   </button>
                 )
               })}
@@ -819,7 +819,7 @@ export function StudioStoryboardModule({
                 <section
                   key={`${group.section?.id ?? 'sem-trecho'}-${groupIndex}`}
                   aria-label={group.section?.label ?? 'Cenas'}
-                  className="grid gap-x-6 gap-y-3 border-b border-border py-5 lg:grid-cols-[7rem_minmax(0,1fr)]"
+                  className="grid gap-x-6 gap-y-3 py-5 lg:grid-cols-[7rem_minmax(0,1fr)]"
                 >
                   <div className="self-start lg:sticky lg:top-[calc(var(--studio-header-h,0px)+64px)]">
                     {group.section ? (
@@ -850,7 +850,7 @@ export function StudioStoryboardModule({
                           className="group flex min-w-0 flex-col self-start text-left"
                         >
                           <span
-                            className={`relative block aspect-video w-full overflow-hidden outline-offset-2 group-hover:outline-2 group-hover:outline-border-strong ${
+                            className={`relative isolate block aspect-video w-full overflow-hidden rounded-xl outline-offset-2 transition-transform duration-200 ease-out-quint group-hover:-translate-y-1 group-hover:outline-2 group-hover:outline-text/70 ${
                               vm.latestFrame?.localPath || progress ? 'bg-night' : 'border border-border-strong'
                             } ${isBatchActiveScene ? 'outline-2 outline-text' : ''}`}
                           >

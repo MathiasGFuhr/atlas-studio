@@ -568,7 +568,7 @@ export function StudioReferencesModule({
   if (orderedNodes.length === 0) {
     return (
       <StudioEmptyState
-        icon={<Images className="h-5 w-5 text-accent" />}
+        icon={<Images className="h-5 w-5 text-muted" />}
         title="Mapa de referências visuais ainda não planejado"
         description="Aprovar um conceito criativo e gerar a Bíblia Visual cria automaticamente o conjunto de referências de identidade, figurino, banda, microfone e cenário."
       />
@@ -1552,7 +1552,7 @@ export function StudioReferencesModule({
               <div className="rounded-lg border border-border-soft bg-topbar/55 p-3">
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-text">
-                    <ShieldCheck className="h-3.5 w-3.5 text-accent" />
+                    <ShieldCheck className="h-3.5 w-3.5 text-success" />
                     Auditoria de Controle de Qualidade
                   </span>
                   <StudioStatusBadge
@@ -1607,7 +1607,7 @@ export function StudioReferencesModule({
                 {selectedNode.latestVisualQc.featureObservations &&
                 selectedNode.latestVisualQc.featureObservations.length > 0 ? (
                   <div className="mt-2.5 space-y-1 border-t border-border-soft pt-2">
-                    <div className="text-xs font-semibold uppercase tracking-wide text-muted">
+                    <div className="text-xs font-semibold text-muted">
                       Observações por característica (erro × oclusão × ângulo)
                     </div>
                     {selectedNode.latestVisualQc.featureObservations.map((obs, idx) => {
@@ -1635,7 +1635,7 @@ export function StudioReferencesModule({
                 ) : null}
                 {selectedNode.latestVisualQc.checkedCriteria.filter((c) => c.applicable).length > 0 ? (
                   <div className="mt-2.5 space-y-1 border-t border-border-soft pt-2">
-                    <div className="text-xs font-semibold uppercase tracking-wide text-muted">
+                    <div className="text-xs font-semibold text-muted">
                       Critérios aplicáveis avaliados
                     </div>
                     {selectedNode.latestVisualQc.checkedCriteria

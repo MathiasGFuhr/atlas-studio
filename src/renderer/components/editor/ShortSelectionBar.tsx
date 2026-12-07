@@ -68,7 +68,7 @@ function TimecodeInput({
 
   return (
     <label className="flex items-center gap-1.5 text-xs text-muted">
-      <span className="font-medium uppercase tracking-wider text-muted-2">{label}</span>
+      <span className="font-medium text-muted-2">{label}</span>
       <input
         type="text"
         value={editing ? draft : formatted}

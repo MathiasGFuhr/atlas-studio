@@ -15,7 +15,7 @@ import {
 } from './studioDomain'
 import { formatScoreTime } from './StudioScoreSheet'
 import { SCORE_LANE_LABEL, laneForCategory, type ScoreSection } from './studioScore'
-import { AttentionLine, SectionTag, toneTextClass } from './studioScoreParts'
+import { AmbientLight, AttentionLine, SectionTag, toneTextClass } from './studioScoreParts'
 
 type StageMediaTab = 'frame' | 'video' | 'compare'
 
@@ -24,7 +24,7 @@ const FIELD = 'w-full rounded-lg border border-border bg-input text-body-sm text
 
 function Block({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <section className="border-t border-border-strong pt-2.5">
+    <section className="rounded-2xl bg-card p-4 shadow-card">
       <h3 className="text-body-sm font-semibold">{title}</h3>
       {children}
     </section>
@@ -207,7 +207,8 @@ export function StudioSceneStage({
   if (vm.emotionalExpression) direction.push(['Expressão emocional', vm.emotionalExpression])
 
   return (
-    <section data-testid="scene-inspector-drawer" aria-label={`Cena ${vm.sceneId}`}>
+    <section data-testid="scene-inspector-drawer" aria-label={`Cena ${vm.sceneId}`} className="relative isolate">
+      <AmbientLight path={framePath} className="-inset-x-24 -top-40 h-[60rem] max-h-full" />
       <header className="flex flex-wrap items-center gap-x-4 gap-y-2 py-3">
         <StudioButton variant="ghost" size="xs" className="-ml-2.5" title="Voltar às cenas (Esc)" onClick={onClose}>
           <ArrowLeft className="h-4 w-4" />
@@ -241,13 +242,13 @@ export function StudioSceneStage({
         {/* Monitor e julgamento */}
         <div className="min-w-0">
           {mediaTab === 'compare' ? (
-            <div className="relative grid grid-cols-2 gap-px bg-border">
+            <div className="relative grid grid-cols-2 gap-1 overflow-hidden rounded-2xl">
               <div className="aspect-video min-w-0 bg-night">{frameView}</div>
               <div className="aspect-video min-w-0 bg-night">{videoView}</div>
               {overlay}
             </div>
           ) : (
-            <div className="relative aspect-video max-h-[68vh] w-full overflow-hidden bg-night">
+            <div className="relative aspect-video max-h-[68vh] w-full overflow-hidden rounded-2xl bg-night shadow-modal">
               {mediaTab === 'video' ? videoView : frameView}
               {overlay}
             </div>
@@ -339,7 +340,7 @@ export function StudioSceneStage({
             ) : null}
           </div>
 
-          <dl className="grid grid-cols-2 gap-x-6 gap-y-3 border-t border-border-strong pt-2.5 text-body-sm xl:grid-cols-4">
+          <dl className="grid grid-cols-2 gap-x-6 gap-y-3 rounded-2xl bg-card p-4 text-body-sm shadow-card xl:grid-cols-4">
             {direction.map(([term, value]) => (
               <div key={term} className="min-w-0">
                 <dt className="text-xs text-muted-2">{term}</dt>

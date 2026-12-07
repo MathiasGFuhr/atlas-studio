@@ -1,102 +1,98 @@
 @import "tailwindcss" source("../");
 
 /*
- * Atlas Studio — Partitura.
- * O tempo da música é o layout. A interface é cinza neutro (R=G=B), como uma sala de cor:
- * superfície tingida faz o olho compensar e julgar mal o frame. Só a canção tem cor (--color-trecho-*).
+ * Atlas Studio — Luz ambiente.
+ * O clipe é o palco: a luz do frame em cena vaza para a interface, que fica quase preta e levemente quente.
+ * Uma cor de ação (vermelhão), pigmentos vivos nos trechos da música, imagem grande e cantos macios.
  * Componentes consomem exclusivamente estes tokens semânticos.
  */
 @theme {
-  /* Superfícies — grafite acromático; preto só atrás de imagem (night) */
-  --color-night: #0a0a0a;
-  --color-cinema-stage: #0a0a0a;
-  --color-bg: #262626;
-  --color-sidebar: #1d1d1d;
-  --color-topbar: #262626;
-  --color-surface: #2e2e2e;
-  --color-card: #2e2e2e;
-  --color-elevated: #383838;
-  --color-card-2: #383838;
-  --color-input: #1d1d1d;
-  --color-hover: #424242;
-  --color-overlay: #0a0a0a;
+  /* Superfícies — sala escura: a imagem é sempre a coisa mais clara da tela */
+  --color-night: #050404;
+  --color-cinema-stage: #050404;
+  --color-bg: #0f0d0d;
+  --color-sidebar: #0a0808;
+  --color-topbar: #0f0d0d;
+  --color-surface: #191616;
+  --color-card: #191616;
+  --color-elevated: #252020;
+  --color-card-2: #252020;
+  --color-input: #171414;
+  --color-hover: #342c2b;
+  --color-overlay: #050404;
 
-  /* Ação — papel sobre grafite. Não existe cor de marca competindo com a imagem. */
-  --color-accent: #f4f4f4;
-  --color-accent-hover: #ffffff;
-  --color-accent-pressed: #cfcfcf;
-  --color-accent-subtle: #454545;
-  --color-accent-dark: #454545;
-  --color-on-accent: #141414;
+  /* Ação — vermelhão do refrão. Só em ação primária, progresso e item ativo. */
+  --color-accent: #ff5a36;
+  --color-accent-hover: #ff7352;
+  --color-accent-pressed: #e5431f;
+  --color-accent-subtle: #42190f;
+  --color-accent-dark: #42190f;
+  --color-on-accent: #1c0500;
 
-  /* Estados — concluído não pede atenção, logo não tem cor; só o que exige alguém é cromático */
-  --color-info: #d9d9d9;
-  --color-info-subtle: #3d3d3d;
-  --color-warning: #ffb547;
-  --color-warning-subtle: #43351d;
-  --color-caution: #ffb547;
-  --color-caution-subtle: #43351d;
-  --color-danger: #ff8278;
-  --color-danger-subtle: #4a2825;
-  --color-success: #e2e2e2;
+  /* Estados — pronto é verde, espera é âmbar, erro é rosa (não se confunde com a ação) */
+  --color-info: #8fc0ff;
+  --color-info-subtle: #182a42;
+  --color-warning: #ffc247;
+  --color-warning-subtle: #3d2c0c;
+  --color-caution: #ffc247;
+  --color-caution-subtle: #3d2c0c;
+  --color-danger: #ff7c9c;
+  --color-danger-subtle: #451624;
+  --color-success: #62dca0;
+  --color-success-subtle: #12301f;
 
-  /* Nomes herdados da identidade anterior, agora neutros */
-  --color-gold: #c6c6c6;
-  --color-gold-hi: #ffffff;
-  --color-gold-subtle: #363636;
-  --color-gold-line: rgb(255 255 255 / 0.16);
-  --color-ivory: #fafafa;
+  /* Nomes herdados: tons claros do vermelhão. Não usar em código novo. */
+  --color-gold: #ffb199;
+  --color-gold-hi: #ffd9cc;
+  --color-gold-subtle: #2c1712;
+  --color-gold-line: rgb(255 120 88 / 0.28);
+  --color-ivory: #fffaf7;
 
-  /* Trechos da canção — os únicos pigmentos da interface (texto sempre --color-tinta) */
-  --color-trecho-intro: #b4c1c8;
-  --color-trecho-fala: #d3c5b4;
-  --color-trecho-verso: #e6c14f;
-  --color-trecho-pre: #efa255;
-  --color-trecho-refrao: #ee6f47;
-  --color-trecho-ponte: #8ab1e3;
-  --color-trecho-solo: #93c285;
-  --color-trecho-final: #a7a3c9;
+  /* Trechos da canção — texto sobre eles é sempre --color-tinta */
+  --color-trecho-intro: #8fb9cf;
+  --color-trecho-fala: #dcb58c;
+  --color-trecho-verso: #ffca3a;
+  --color-trecho-pre: #ff9838;
+  --color-trecho-refrao: #ff5a36;
+  --color-trecho-ponte: #62a5ff;
+  --color-trecho-solo: #57d293;
+  --color-trecho-final: #b394ff;
 
-  /* Folha — a partitura iluminada sobre a bancada */
-  --color-folha: #dcdcdc;
-  --color-folha-2: #cbcbcb;
-  --color-folha-linha: #a8a8a8;
-  --color-tinta: #141414;
-  --color-tinta-2: #474747;
-  --color-tinta-alerta: #a3170c;
+  /* Tinta: texto sobre pigmento de trecho e sobre a cor de ação */
+  --color-tinta: #150b08;
 
   /* Editor — trilhas usam os mesmos pigmentos */
-  --color-track-video: #8ab1e3;
-  --color-track-video-surface: #35404d;
-  --color-track-audio: #93c285;
-  --color-track-audio-surface: #343f31;
-  --color-track-text: #e6c14f;
-  --color-track-text-surface: #453d22;
-  --color-track-fx: #efa255;
-  --color-track-fx-surface: #473522;
+  --color-track-video: #62a5ff;
+  --color-track-video-surface: #152642;
+  --color-track-audio: #57d293;
+  --color-track-audio-surface: #12301f;
+  --color-track-text: #ffca3a;
+  --color-track-text-surface: #382a08;
+  --color-track-fx: #ff9838;
+  --color-track-fx-surface: #3b220a;
 
   /* Texto — AA sobre todas as superfícies, inclusive elevated */
-  --color-text: #f2f2f2;
-  --color-muted: #bcbcbc;
-  --color-muted-2: #a3a3a3;
-  --color-disabled: #747474;
+  --color-text: #faf6f4;
+  --color-muted: #bdb2ad;
+  --color-muted-2: #a0948f;
+  --color-disabled: #776c68;
 
   /* Filetes */
-  --color-border-soft: #393939;
-  --color-border: #484848;
-  --color-border-strong: #6c6c6c;
-  --color-border-accent: #f4f4f4;
+  --color-border-soft: #272121;
+  --color-border: #362e2d;
+  --color-border-strong: #574b49;
+  --color-border-accent: #ff5a36;
 
-  /* Cantos — corte de guilhotina, não bolha */
-  --radius-sm: 2px;
-  --radius-md: 2px;
-  --radius-lg: 3px;
-  --radius-xl: 3px;
-  --radius-2xl: 4px;
-  --radius-3xl: 4px;
+  /* Cantos — macios, crescem com o tamanho do objeto */
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 14px;
+  --radius-2xl: 18px;
+  --radius-3xl: 22px;
 
   /* Elevação — só o que flutua projeta sombra */
-  --shadow-card: 0 0 #0000;
+  --shadow-card: inset 0 1px 0 rgb(255 240 232 / 0.045);
   --shadow-popover: 0 16px 40px -8px rgb(0 0 0 / 0.55), 0 2px 6px rgb(0 0 0 / 0.3);
   --shadow-modal: 0 32px 80px -12px rgb(0 0 0 / 0.65), 0 2px 8px rgb(0 0 0 / 0.3);
 
@@ -138,10 +134,10 @@
   --atlas-dur-base: 320ms;
   --atlas-dur-slow: 520ms;
   --atlas-dur-cinema: 820ms;
-  --atlas-radius-nle: 2px;
-  --atlas-radius-chip: 2px;
-  --atlas-radius-control: 3px;
-  --atlas-radius-panel: 3px;
+  --atlas-radius-nle: 5px;
+  --atlas-radius-chip: 8px;
+  --atlas-radius-control: 10px;
+  --atlas-radius-panel: 14px;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -262,7 +258,7 @@ body {
   overflow: hidden;
 }
 
-/* Fundo do app — grafite liso */
+/* Fundo do app */
 .atlas-shell {
   position: relative;
   isolation: isolate;
@@ -272,9 +268,9 @@ body {
 /* Voz de título: a mesma Archivo, larga e firme */
 @layer utilities {
   .font-display {
-    font-stretch: 112%;
-    font-weight: 620;
-    letter-spacing: -0.02em;
+    font-stretch: 118%;
+    font-weight: 760;
+    letter-spacing: -0.03em;
   }
   .font-mono {
     font-variant-numeric: tabular-nums;
@@ -284,9 +280,41 @@ body {
   }
 }
 
+/*
+ * Luz ambiente: cópia desfocada do frame em cena, atrás do palco.
+ * A troca de frame cruza em 700 ms; sem movimento próprio e sem custo quando a imagem não muda.
+ */
+.atlas-ambient {
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+  mask-image: linear-gradient(to bottom, transparent, black 32%, black 52%, transparent 98%);
+}
+
+.atlas-ambient img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  animation: atlas-ambient-in 700ms var(--ease-out-quint) both;
+}
+
+@keyframes atlas-ambient-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .atlas-ambient img {
+    animation: none;
+  }
+}
+
 ::selection {
-  background: #f4f4f4;
-  color: #141414;
+  background: var(--color-accent);
+  color: var(--color-on-accent);
 }
 
 input::placeholder,
@@ -312,7 +340,7 @@ select option {
   background: var(--color-border);
   border: 2px solid transparent;
   background-clip: padding-box;
-  border-radius: 0;
+  border-radius: 99px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
@@ -810,10 +838,7 @@ select:focus-visible {
 }
 
 .home-v2-panel {
-  border-color: color-mix(in srgb, var(--color-border) 85%, var(--color-accent) 15%);
-  box-shadow:
-    0 1px 0 color-mix(in srgb, white 4%, transparent) inset,
-    0 18px 40px -28px rgba(0, 0, 0, 0.55);
+  box-shadow: var(--shadow-card);
 }
 
 .home-v2-stat {

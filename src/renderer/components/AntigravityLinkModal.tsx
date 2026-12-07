@@ -150,7 +150,7 @@ export function AntigravityLinkModal({
       ) : (
         <div className="space-y-4 text-center">
           <div className="mx-auto mb-1 flex h-12 w-12 items-center justify-center rounded-xl border border-accent/30 bg-accent-subtle">
-            <LogIn className="h-6 w-6 text-accent" />
+            <LogIn className="h-6 w-6 text-muted" />
           </div>
           <p className="text-sm leading-relaxed text-muted">
             Vincule sua conta Google no Antigravity para analisar a força dos títulos dos vídeos.

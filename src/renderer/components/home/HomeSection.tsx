@@ -18,7 +18,7 @@ export function HomeSection({
       <div className="mb-4 flex items-end justify-between gap-4">
         <div className="min-w-0">
           {kicker ? (
-            <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-[0.2em] text-muted-2">
+            <p className="mb-1.5 text-[10px] font-semibold text-muted-2">
               {kicker}
             </p>
           ) : null}

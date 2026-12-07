@@ -69,7 +69,7 @@ export function HomeTaskRow({
               {related ? (
                 <button
                   type="button"
-                  className="max-w-[11rem] truncate text-left font-medium text-accent hover:underline"
+                  className="max-w-[11rem] truncate text-left font-medium text-text hover:underline"
                   onClick={() => onOpenRelated(related)}
                 >
                   {task.relatedName}

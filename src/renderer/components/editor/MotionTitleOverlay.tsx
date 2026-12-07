@@ -535,7 +535,7 @@ const MotionTransformGizmo = memo(function MotionTransformGizmo({
         }}
       >
         <div className="pointer-events-none absolute -top-5 left-1/2 flex -translate-x-1/2 items-center gap-1 whitespace-nowrap rounded bg-black/80 px-1.5 py-0.5 text-[9px] font-medium tabular-nums text-white/90">
-          <Move className="h-2.5 w-2.5 text-accent" />
+          <Move className="h-2.5 w-2.5 text-muted" />
           <span>{Math.round(properties.scale * 100)}%</span>
           <span className="text-white/55">
             ({properties.x}, {properties.y})

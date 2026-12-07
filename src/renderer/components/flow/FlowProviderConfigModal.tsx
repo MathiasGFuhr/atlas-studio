@@ -312,7 +312,7 @@ export function FlowProviderConfigModal({
             }`}
           >
             <div className="flex items-center gap-2 text-xs font-semibold">
-              <Sparkles className="h-3.5 w-3.5 text-accent" />
+              <Sparkles className="h-3.5 w-3.5 text-muted" />
               FlowPilot Real (HTTP Local)
             </div>
             <p className="text-xs text-muted">
@@ -372,7 +372,7 @@ export function FlowProviderConfigModal({
               {capabilities.isMock ? (
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-caution" />
               ) : capabilities.connected && capabilities.authenticated ? (
-                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-success" />
               ) : (
                 <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-danger" />
               )}
@@ -448,7 +448,7 @@ export function FlowProviderConfigModal({
                 {capabilities.credits && (
                   <div className="flex flex-wrap items-center gap-3 rounded-lg border border-border-soft bg-topbar/80 px-2.5 py-1.5 text-xs text-muted">
                     <span className="inline-flex items-center gap-1 text-text font-medium">
-                      <Coins className="h-3.5 w-3.5 text-accent" />
+                      <Coins className="h-3.5 w-3.5 text-muted" />
                       Créditos FlowPilot:
                     </span>
                     <span>Gasto mês: <strong className="text-text">{capabilities.credits.monthTotal}</strong></span>
@@ -468,7 +468,7 @@ export function FlowProviderConfigModal({
         {activeProviderId === 'flowpilot' && (
           <div className="space-y-3 rounded-xl border border-border-soft bg-card/50 p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-xs font-semibold uppercase tracking-wide text-muted">
+              <p className="text-xs font-semibold text-muted">
                 Serviço FlowPilot Local (Integrado)
               </p>
               <div className="flex flex-wrap items-center gap-1.5">
@@ -689,7 +689,7 @@ export function FlowProviderConfigModal({
         {/* Configuração MCP / HTTP genérico */}
         {activeProviderId === 'mcp' && (
           <div className="space-y-3 rounded-xl border border-border-soft bg-card/50 p-3.5">
-            <p className="text-xs font-semibold uppercase tracking-wide text-muted">
+            <p className="text-xs font-semibold text-muted">
               Configuração Local MCP / HTTP (Loopback Genérico)
             </p>
             <div>

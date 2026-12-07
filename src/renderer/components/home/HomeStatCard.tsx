@@ -33,7 +33,7 @@ export function HomeStatCard({
         </span>
       </div>
       <div className="min-w-0">
-        <p className="truncate text-[24px] font-semibold leading-none tabular-nums tracking-[-0.025em] text-text">
+        <p className={cn('font-display truncate leading-tight tabular-nums', typeof value === 'number' ? 'text-[30px]' : 'text-[19px]')}>
           {typeof value === 'number' ? <CountUp value={value} /> : value}
         </p>
         {hint ? <p className="mt-1.5 truncate text-xs text-muted-2">{hint}</p> : null}

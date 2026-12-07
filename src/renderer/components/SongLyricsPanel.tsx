@@ -263,7 +263,7 @@ export function SongLyricsPanel({
           aria-expanded={expanded}
           onClick={() => setExpanded((open) => !open)}
         >
-          <ScrollText className="h-4 w-4 shrink-0 text-accent" aria-hidden />
+          <ScrollText className="h-4 w-4 shrink-0 text-muted" aria-hidden />
           Letra da música
           <span className="font-medium text-muted">· {lineLabel(lyricsLineCount(lyrics))}</span>
           {dirty ? <span className="text-xs font-medium text-caution">não salvo</span> : null}
@@ -280,7 +280,7 @@ export function SongLyricsPanel({
   return (
     <Card className="space-y-3">
       <div className="flex items-center gap-2">
-        <ScrollText className="h-4 w-4 text-accent" aria-hidden />
+        <ScrollText className="h-4 w-4 text-muted" aria-hidden />
         <h3 className="text-sm font-semibold text-text">Letra da música</h3>
       </div>
       {body}

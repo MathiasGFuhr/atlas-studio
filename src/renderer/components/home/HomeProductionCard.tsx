@@ -36,7 +36,7 @@ export function HomeProductionCard({
   return (
     <Card padding="lg" className="flex h-full min-h-[280px] flex-col">
       <div className="mb-4">
-        <p className="text-[10px] font-medium uppercase tracking-[0.16em] text-muted-2">
+        <p className="text-[10px] font-medium text-muted-2">
           Produção
         </p>
         <h2 className="mt-1 text-[17px] font-semibold tracking-tight text-text">
@@ -71,7 +71,7 @@ export function HomeProductionCard({
             <span className="text-[28px] font-semibold tabular-nums tracking-tight text-text">
               {display}%
             </span>
-            <span className="text-[10px] uppercase tracking-[0.14em] text-muted-2">concluído</span>
+            <span className="text-[10px] text-muted-2">concluído</span>
           </div>
         </div>
 
@@ -90,7 +90,7 @@ export function HomeProductionCard({
                 >
                   <div className="mb-1.5 flex items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-2 text-xs font-medium text-muted group-hover:text-text">
-                      <Icon className="h-3.5 w-3.5 text-accent" />
+                      <Icon className="h-3.5 w-3.5 text-muted" />
                       {module.label}
                     </span>
                     <span className="text-[11px] tabular-nums text-muted-2">

@@ -161,7 +161,7 @@ export function FlowSettingsDrawer({
 
             {capabilities?.credits && (
               <div className="flex flex-wrap items-center gap-3 rounded-lg border border-border-soft bg-topbar px-2.5 py-2 text-xs text-muted">
-                <Coins className="h-3.5 w-3.5 text-accent" />
+                <Coins className="h-3.5 w-3.5 text-muted" />
                 <span>Limite/job: <strong className="tabular-nums text-text">{capabilities.credits.maxCreditsPerJob}</strong></span>
                 <span>Restante mês: <strong className="tabular-nums text-text">{capabilities.credits.remaining}</strong></span>
                 {capabilities.credits.flowBalance && (
@@ -204,7 +204,7 @@ export function FlowSettingsDrawer({
             <section className="space-y-2.5 rounded-xl border border-border-soft bg-card p-3.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 font-semibold text-ivory">
-                  <FolderKanban className="h-3.5 w-3.5 text-accent" />
+                  <FolderKanban className="h-3.5 w-3.5 text-muted" />
                   Destino no Google Flow
                 </span>
                 <button

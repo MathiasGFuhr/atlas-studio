@@ -48,7 +48,7 @@ export function HomeFeaturedProject({
 
       <div className="relative z-[1] flex h-full min-h-[280px] flex-col justify-between p-5">
         <div className="flex items-start justify-between gap-3">
-          <p className="text-[10px] font-medium uppercase tracking-[0.16em] text-text/70">
+          <p className="text-[10px] font-medium text-text/70">
             Em destaque
           </p>
           <span className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-border bg-bg/30 text-text/80 backdrop-blur">

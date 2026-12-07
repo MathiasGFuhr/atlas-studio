@@ -102,7 +102,7 @@ export function MusicIntelligencePanel({
     <div className="space-y-3.5">
       <div>
         <p className="flex items-center gap-2 text-sm font-semibold text-text">
-          <Sparkles className="h-4 w-4 text-accent" />
+          <Sparkles className="h-4 w-4 text-muted" />
           Inteligência Musical · Antigravity
         </p>
         <p className="mt-1 text-xs leading-relaxed text-muted">
@@ -321,7 +321,7 @@ export function MusicIntelligencePanel({
           <div className="flex items-center justify-between gap-2">
             <span className="flex items-center gap-1.5 font-semibold text-ivory">
               {report.usedAntigravity ? (
-                <Sparkles className="h-3.5 w-3.5 text-accent" />
+                <Sparkles className="h-3.5 w-3.5 text-muted" />
               ) : (
                 <Info className="h-3.5 w-3.5 text-caution" />
               )}
@@ -338,7 +338,7 @@ export function MusicIntelligencePanel({
           </div>
           <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted">
             <span className="inline-flex items-center gap-1">
-              <Mic2 className="h-3 w-3 text-accent" />
+              <Mic2 className="h-3 w-3 text-muted" />
               {report.summary.vocalSegmentCount} canto
             </span>
             <span className="inline-flex items-center gap-1">
@@ -346,7 +346,7 @@ export function MusicIntelligencePanel({
               {report.summary.bandSegmentCount} banda
             </span>
             <span className="inline-flex items-center gap-1">
-              <Check className="h-3 w-3 text-accent" />
+              <Check className="h-3 w-3 text-success" />
               {report.summary.lipSyncEligibleCount} LipSync
             </span>
             {report.summary.reviewSegmentCount > 0 ? (

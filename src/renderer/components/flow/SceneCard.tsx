@@ -587,7 +587,7 @@ export const SceneCard = memo(function SceneCard({
                       />
                     ) : (
                       <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 bg-cinema-stage text-xs text-muted">
-                        <Film className="h-5 w-5 text-accent/80" />
+                        <Film className="h-5 w-5 text-muted/80" />
                         <span>Vídeo v{selectedVid.version} · Clique para reproduzir</span>
                       </div>
                     )}

@@ -214,7 +214,7 @@ export const ProjectCard = memo(function ProjectCard({
             >
               {isPaused ? (
                 <>
-                  <Play className="h-3.5 w-3.5 text-accent" />
+                  <Play className="h-3.5 w-3.5 text-muted" />
                   Retomar
                 </>
               ) : (

@@ -90,7 +90,7 @@ function Row({ label, value }: { label: string; value: string }) {
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section className="space-y-2.5 border-t border-border-soft pt-3.5 first:border-t-0 first:pt-0">
-      <h3 className="text-xs font-medium uppercase tracking-[0.08em] text-muted">{title}</h3>
+      <h3 className="text-xs font-medium text-muted">{title}</h3>
       {children}
     </section>
   )

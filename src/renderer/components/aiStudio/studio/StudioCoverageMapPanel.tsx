@@ -290,7 +290,7 @@ export function StudioCoverageMapPanel({
     <StudioPanel
       title={
         <span className="inline-flex flex-wrap items-center gap-2">
-          <Layers className="h-4 w-4 text-accent" />
+          <Layers className="h-4 w-4 text-muted" />
           <span>Mapa Inteligente de Cobertura Cinematográfica (P05)</span>
           {map ? (
             <StudioStatusBadge compact label={`v${map.version}`} tone="info" />
@@ -342,7 +342,7 @@ export function StudioCoverageMapPanel({
         </div>
       ) : !map ? (
         <StudioEmptyState
-          icon={<Layers className="h-5 w-5 text-accent" />}
+          icon={<Layers className="h-5 w-5 text-muted" />}
           title="Mapa de Cobertura ainda não gerado"
           description={
             approvedConcept
@@ -601,7 +601,7 @@ export function StudioCoverageMapPanel({
                     <div className="space-y-3.5 text-xs">
                       <div className="flex items-start justify-between gap-2">
                         <div>
-                          <div className="text-xs uppercase tracking-wider text-muted-2">
+                          <div className="text-xs text-muted-2">
                             Faixa #{selectedSlot.slotIndex} · {formatTc(selectedSlot.startSec)} →{' '}
                             {formatTc(selectedSlot.endSec)}
                           </div>
@@ -644,7 +644,7 @@ export function StudioCoverageMapPanel({
                         <div className="space-y-2.5 border-t border-border-soft pt-3">
                           <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
                             <span className="inline-flex items-center gap-1">
-                              <Clock className="h-3.5 w-3.5 text-accent" />
+                              <Clock className="h-3.5 w-3.5 text-muted" />
                               Editorial: <strong className="text-text">{perf.editDurationSec.toFixed(2)}s</strong>
                             </span>
                             <span>·</span>

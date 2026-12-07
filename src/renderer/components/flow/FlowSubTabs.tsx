@@ -255,7 +255,7 @@ export function FlowDownloadsSubTab({
                       )
                     ) : (
                       <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 text-xs text-muted">
-                        <Film className="h-5 w-5 text-accent/80" />
+                        <Film className="h-5 w-5 text-muted/80" />
                         <span>{kindLabel} · Abrir prévia</span>
                       </div>
                     )}

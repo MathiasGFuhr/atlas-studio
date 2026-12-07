@@ -3600,10 +3600,14 @@ export function pickProductionThumbnailPath(
   artistCard?: ArtistIdentitySummaryCard | null,
 ): string | null {
   if (snapshot) {
-    // 1. Approved or clean scene frame
-    const goodFrame = snapshot.sceneAssets.find(
+    // 1. Frame limpo de cena; quem canta vem antes, porque capa de clipe pede rosto
+    const goodFrames = snapshot.sceneAssets.filter(
       (a) => a.assetRole === 'frame_image' && a.approvalStatus !== 'rejected' && Boolean(a.localPath),
     )
+    const vocalScenes = new Set(
+      snapshot.storyboardScenes.filter((scene) => resolveStoryboardSceneCategory(scene) === 'VOCAL_PERFORMANCE').map((scene) => scene.sceneNumber),
+    )
+    const goodFrame = goodFrames.find((a) => vocalScenes.has(a.sceneNumber)) ?? goodFrames[0]
     if (goodFrame?.localPath) return goodFrame.localPath
 
     const nodes = Object.values(snapshot.dependencyGraph?.graph.nodes ?? {})

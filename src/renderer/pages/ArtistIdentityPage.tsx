@@ -995,7 +995,7 @@ export function ArtistIdentityPage() {
           {/* Separação Permanente vs Produção */}
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <Card className="space-y-2.5 border-success/25">
-              <h4 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.08em] text-success">
+              <h4 className="flex items-center gap-2 text-xs font-semibold text-success">
                 <Lock className="h-3.5 w-3.5" />
                 Elementos Permanentes (salvos aqui)
               </h4>
@@ -1009,7 +1009,7 @@ export function ArtistIdentityPage() {
               </ul>
             </Card>
             <Card className="space-y-2.5 border-info/25">
-              <h4 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.08em] text-info">
+              <h4 className="flex items-center gap-2 text-xs font-semibold text-info">
                 <Sparkles className="h-3.5 w-3.5" />
                 Elementos Variáveis por Produção (nunca sobrescrevem o artista)
               </h4>
@@ -1321,7 +1321,7 @@ export function ArtistIdentityPage() {
                   if (groupItems.length === 0) return null
                   return (
                     <div key={grp.key} className="space-y-2">
-                      <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-[0.08em] text-muted">
+                      <div className="flex items-center justify-between text-xs font-semibold text-muted">
                         <span>
                           {grp.title} ({groupItems.length})
                         </span>
@@ -2329,7 +2329,7 @@ export function ArtistIdentityPage() {
           {/* Instrumentos de Referência */}
           <Card className="space-y-4">
             <div className="flex items-center gap-2">
-              <Guitar className="h-4 w-4 text-accent" />
+              <Guitar className="h-4 w-4 text-muted" />
               <div>
                 <h3 className="text-sm font-semibold text-text">
                   Instrumentos de Referência ({draft.referenceInstruments?.length ?? 0})
@@ -2442,7 +2442,7 @@ export function ArtistIdentityPage() {
           {/* Microfones de Referência */}
           <Card className="space-y-4">
             <div className="flex items-center gap-2">
-              <Mic2 className="h-4 w-4 text-accent" />
+              <Mic2 className="h-4 w-4 text-muted" />
               <div>
                 <h3 className="text-sm font-semibold text-text">
                   Microfones de Referência ({draft.referenceMicrophones?.length ?? 0})
@@ -3025,7 +3025,7 @@ export function ArtistIdentityPage() {
           {/* Memórias artísticas (escopo artist) */}
           <Card className="space-y-3">
             <h3 className="flex items-center gap-2 text-sm font-semibold text-text">
-              <Brain className="h-4 w-4 text-accent" />
+              <Brain className="h-4 w-4 text-muted" />
               Memória Artística Persistente ({workspace.artistMemories.length})
             </h3>
             {workspace.artistMemories.length === 0 ? (

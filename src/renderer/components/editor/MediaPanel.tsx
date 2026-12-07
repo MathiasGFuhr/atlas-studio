@@ -109,7 +109,7 @@ function AudioWaveformThumb({ seed }: { seed: string }) {
         className="h-full w-full opacity-85"
         aria-hidden
       >
-        <path d={pathD} stroke="#f2f2f2" strokeWidth="1.6" strokeLinecap="round" fill="none" />
+        <path d={pathD} stroke="#57d293" strokeWidth="1.6" strokeLinecap="round" fill="none" />
       </svg>
     </div>
   )
@@ -362,7 +362,7 @@ function MediaSection({
     <section className="space-y-2">
       <div className="flex items-center gap-1.5 px-0.5">
         <Icon className="h-3.5 w-3.5 text-muted-2" />
-        <h3 className="text-[10px] font-semibold uppercase tracking-[0.1em] text-muted-2">
+        <h3 className="text-[10px] font-semibold text-muted-2">
           {title}
         </h3>
         <span className="rounded-full bg-elevated px-1.5 py-0.5 text-[9px] tabular-nums text-muted">
@@ -1009,7 +1009,7 @@ export function MediaPanel({
 
           {imageAssetsAll.length > 0 && onUseAssetAsWatermark ? (
             <section className="space-y-2">
-              <p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-muted-2">
+              <p className="text-[10px] font-semibold text-muted-2">
                 Imagens do projeto ({imageAssetsAll.length})
               </p>
               <div className="grid grid-cols-2 gap-2.5">
@@ -1168,7 +1168,7 @@ export function MediaPanel({
                   }}
                   className="flex flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-border-soft bg-elevated px-2 py-1.5 text-xs font-medium text-text transition-colors hover:border-border hover:bg-hover disabled:opacity-50"
                 >
-                  {busy ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" /> : <Crosshair className="h-3.5 w-3.5 shrink-0 text-accent" />}
+                  {busy ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" /> : <Crosshair className="h-3.5 w-3.5 shrink-0 text-muted" />}
                   <span className="truncate">{syncLabel}</span>
                 </button>
               </div>

@@ -148,8 +148,8 @@ export function CinematicExpansionPanel({
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5">
-          <Clapperboard className="h-3.5 w-3.5 text-accent" />
-          <span className="text-xs font-semibold uppercase tracking-[0.06em] text-ivory">
+          <Clapperboard className="h-3.5 w-3.5 text-muted" />
+          <span className="text-xs font-semibold text-ivory">
             Expansão Cinematográfica
           </span>
         </div>
@@ -242,7 +242,7 @@ export function CinematicExpansionPanel({
           data-testid="expansion-quantity-control"
           className="space-y-2 rounded-[6px] border border-border-soft bg-surface p-2.5"
         >
-          <span className="block text-xs font-semibold uppercase tracking-[0.06em] text-muted">
+          <span className="block text-xs font-semibold text-muted">
             Quantidade de novos B-rolls
           </span>
 
@@ -341,7 +341,7 @@ export function CinematicExpansionPanel({
               ) : summary.approvedCount > 0 ? (
                 <CheckCircle2 className="h-3.5 w-3.5 text-success" />
               ) : (
-                <Film className="h-3.5 w-3.5 text-accent" />
+                <Film className="h-3.5 w-3.5 text-muted" />
               )}
               <span className="text-xs font-semibold text-ivory">
                 {summary.plannedCount} novas cenas planejadas
@@ -527,7 +527,7 @@ export function CinematicExpansionPanel({
                       ) : null}
                       {req.qcResult ? (
                         <div className="flex items-start gap-1.5 rounded bg-elevated p-2">
-                          <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" />
+                          <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-success" />
                           <div>
                             <strong className="text-text">QC:</strong> {req.qcResult.state}
                             {req.qcResult.issues.length > 0 ? ` — ${req.qcResult.issues.join('; ')}` : ''}
@@ -559,7 +559,7 @@ export function CinematicExpansionPanel({
 
           {session.montageReview ? (
             <div className="flex items-start gap-1.5 rounded bg-elevated px-2.5 py-2 text-xs text-muted">
-              <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" />
+              <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted" />
               <span>{session.montageReview.selectionJustification}</span>
             </div>
           ) : null}

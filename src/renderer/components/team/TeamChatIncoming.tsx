@@ -390,7 +390,7 @@ export function TeamChatIncoming({ accountId }: { accountId: string }) {
           className="atlas-toast-enter pointer-events-auto overflow-hidden rounded-2xl border border-border-soft bg-card shadow-popover"
         >
           <div className="flex items-center justify-between gap-2 px-4 pt-3">
-            <p className="text-xs font-medium uppercase tracking-[0.14em] text-muted-2">Mensagem</p>
+            <p className="text-xs font-medium text-muted-2">Mensagem</p>
             <div className="flex items-center gap-1">
               <span className="text-xs tabular-nums text-muted-2">{clock(notice.createdAt)}</span>
               <button

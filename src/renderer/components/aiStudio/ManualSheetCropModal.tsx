@@ -357,7 +357,7 @@ export function ManualSheetCropModal({
           {/* Painel lateral de metadados semânticos e confirmação */}
           <div className="flex flex-col gap-4 overflow-y-auto border-t border-border-soft bg-card p-5 lg:col-span-4 lg:border-l lg:border-t-0">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold uppercase tracking-[0.08em] text-muted">
+              <span className="text-xs font-semibold text-muted">
                 {replaceCropId ? 'Ajustando recorte existente' : 'Novo recorte manual'}
               </span>
               {replaceCropId ? (

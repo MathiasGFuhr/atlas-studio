@@ -348,7 +348,7 @@ export function FinanceLedgerPanels({
       <Card padding="lg" className="overflow-hidden">
         <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
           <div>
-            <p className="text-xs font-medium uppercase tracking-[0.14em] text-muted-2">
+            <p className="text-xs font-medium text-muted-2">
               Resultado do mês
             </p>
             <h2 className="mt-1 font-display text-xl tracking-tight text-ivory">
@@ -359,17 +359,17 @@ export function FinanceLedgerPanels({
             className={cn(
               'rounded-xl border px-4 py-2.5 text-right',
               profit >= 0
-                ? 'border-accent/25 bg-accent-subtle/45'
+                ? 'border-success/25 bg-success-subtle/45'
                 : 'border-danger/25 bg-danger-subtle/50',
             )}
           >
-            <p className="text-xs font-medium uppercase tracking-[0.12em] text-muted-2">
+            <p className="text-xs font-medium text-muted-2">
               Lucro mensal
             </p>
             <p
               className={cn(
                 'mt-0.5 text-xl font-semibold tabular-nums',
-                profit >= 0 ? 'text-accent' : 'text-danger',
+                profit >= 0 ? 'text-success' : 'text-danger',
               )}
             >
               {formatBrl(profit)}
@@ -806,7 +806,7 @@ function MiniStat({
 }) {
   return (
     <div className="rounded-xl border border-border-soft bg-surface px-3.5 py-3">
-      <p className="text-xs font-medium uppercase tracking-[0.12em] text-muted-2">{label}</p>
+      <p className="text-xs font-medium text-muted-2">{label}</p>
       <p
         className={cn(
           'mt-1 text-lg font-semibold tabular-nums',
@@ -871,7 +871,7 @@ function LedgerCard({
               {icon}
             </span>
             <div>
-              <p className="text-xs font-medium uppercase tracking-[0.14em] text-muted-2">
+              <p className="text-xs font-medium text-muted-2">
                 {kicker}
               </p>
               <h2 className="font-display text-lg tracking-tight text-ivory">{title}</h2>
@@ -887,13 +887,13 @@ function LedgerCard({
       {secondaryLabel && secondary != null ? (
         <div className="mb-4 grid grid-cols-2 gap-2">
           <div className="rounded-xl border border-border-soft bg-surface px-3.5 py-3">
-            <p className="text-xs font-medium uppercase tracking-[0.12em] text-muted-2">
+            <p className="text-xs font-medium text-muted-2">
               {totalLabel}
             </p>
             <p className="mt-1 text-lg font-semibold tabular-nums text-ivory">{total}</p>
           </div>
           <div className="rounded-xl border border-border-soft bg-surface px-3.5 py-3">
-            <p className="text-xs font-medium uppercase tracking-[0.12em] text-muted-2">
+            <p className="text-xs font-medium text-muted-2">
               {secondaryLabel}
             </p>
             <p className="mt-1 text-lg font-semibold tabular-nums text-ivory">{secondary}</p>
@@ -901,7 +901,7 @@ function LedgerCard({
         </div>
       ) : (
         <div className="mb-4 rounded-xl border border-accent/25 bg-accent-subtle/40 px-4 py-3">
-          <p className="text-xs font-medium uppercase tracking-[0.12em] text-muted-2">
+          <p className="text-xs font-medium text-muted-2">
             {totalLabel}
           </p>
           <p className="mt-1 text-[1.35rem] font-semibold tabular-nums tracking-tight text-accent">

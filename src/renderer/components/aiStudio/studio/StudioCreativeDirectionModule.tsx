@@ -352,7 +352,7 @@ export function StudioCreativeDirectionModule({
               </div>
             ) : null}
             <StudioEmptyState
-              icon={<Compass className="h-5 w-5 text-accent" />}
+              icon={<Compass className="h-5 w-5 text-muted" />}
               title="Nenhum conceito criativo gerado ainda"
               description={
                 definitiveConceptsError
@@ -452,7 +452,7 @@ export function StudioCreativeDirectionModule({
 
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-[0.12em] text-gold">
+                        <div className="flex items-center gap-2 text-xs font-medium text-gold">
                           <span className="font-display text-sm normal-case tracking-normal text-gold-hi">
                             Tratamento {roman}
                           </span>
@@ -586,7 +586,7 @@ export function StudioCreativeDirectionModule({
       <StudioPanel
         title={
           <span className="inline-flex items-center gap-2">
-            <BookOpen className="h-4 w-4 text-accent" />
+            <BookOpen className="h-4 w-4 text-muted" />
             Bíblia Visual da Produção
             {bible ? (
               <StudioStatusBadge compact label={`v${bible.version}`} tone="info" />
@@ -725,7 +725,7 @@ export function StudioCreativeDirectionModule({
                 {activeBibleSection === 'concept' ? (
                   <div className="max-w-3xl space-y-4">
                     <div className="border-b border-border-soft/80 pb-3">
-                      <p className="text-xs font-medium uppercase tracking-[0.12em] text-gold">
+                      <p className="text-xs font-medium text-gold">
                         Capítulo 01 · Direção Artística
                       </p>
                       <h4 className="mt-1 font-display text-[24px] leading-tight text-ivory">
@@ -740,7 +740,7 @@ export function StudioCreativeDirectionModule({
                     </p>
                     {approvedConcept?.musicalJustification ? (
                       <div className="border-l-2 border-gold/60 pl-4 text-[13px]">
-                        <div className="text-xs font-medium uppercase tracking-[0.08em] text-gold">
+                        <div className="text-xs font-medium text-gold">
                           Justificativa musical · {approvedConcept.title}
                         </div>
                         <p className="mt-1.5 leading-relaxed text-muted">
@@ -754,7 +754,7 @@ export function StudioCreativeDirectionModule({
                 {activeBibleSection === 'scenography' ? (
                   <div className="max-w-3xl space-y-4">
                     <div className="border-b border-border-soft/80 pb-3">
-                      <p className="text-xs font-medium uppercase tracking-[0.12em] text-gold">
+                      <p className="text-xs font-medium text-gold">
                         Capítulo 02 · Espaço Físico
                       </p>
                       <h4 className="mt-1 font-display text-[24px] leading-tight text-ivory">
@@ -770,7 +770,7 @@ export function StudioCreativeDirectionModule({
                 {activeBibleSection === 'wardrobe' ? (
                   <div className="space-y-4">
                     <div className="border-b border-border-soft/80 pb-3">
-                      <p className="text-xs font-medium uppercase tracking-[0.12em] text-gold">
+                      <p className="text-xs font-medium text-gold">
                         Capítulo 03 · Vestuário & Texturas
                       </p>
                       <h4 className="mt-1 font-display text-[24px] leading-tight text-ivory">
@@ -811,7 +811,7 @@ export function StudioCreativeDirectionModule({
                 {activeBibleSection === 'instruments' ? (
                   <div className="max-w-3xl space-y-4">
                     <div className="border-b border-border-soft/80 pb-3">
-                      <p className="text-xs font-medium uppercase tracking-[0.12em] text-gold">
+                      <p className="text-xs font-medium text-gold">
                         Capítulo 04 · Formação Musical
                       </p>
                       <h4 className="mt-1 font-display text-[24px] leading-tight text-ivory">
@@ -829,7 +829,7 @@ export function StudioCreativeDirectionModule({
                 {activeBibleSection === 'microphone' ? (
                   <div className="max-w-3xl space-y-4">
                     <div className="border-b border-border-soft/80 pb-3">
-                      <p className="text-xs font-medium uppercase tracking-[0.12em] text-gold">
+                      <p className="text-xs font-medium text-gold">
                         Capítulo 05 · Captação & LipSync
                       </p>
                       <h4 className="mt-1 font-display text-[24px] leading-tight text-ivory">
@@ -847,7 +847,7 @@ export function StudioCreativeDirectionModule({
                 {activeBibleSection === 'lighting' ? (
                   <div className="max-w-3xl space-y-4">
                     <div className="border-b border-border-soft/80 pb-3">
-                      <p className="text-xs font-medium uppercase tracking-[0.12em] text-gold">
+                      <p className="text-xs font-medium text-gold">
                         Capítulo 06 · Fotometria & Atmosfera
                       </p>
                       <h4 className="mt-1 font-display text-[24px] leading-tight text-ivory">
@@ -863,7 +863,7 @@ export function StudioCreativeDirectionModule({
                 {activeBibleSection === 'palette' ? (
                   <div className="space-y-4">
                     <div className="border-b border-border-soft/80 pb-3">
-                      <p className="text-xs font-medium uppercase tracking-[0.12em] text-gold">
+                      <p className="text-xs font-medium text-gold">
                         Capítulo 07 · Cor & Materialidade
                       </p>
                       <h4 className="mt-1 font-display text-[24px] leading-tight text-ivory">
@@ -912,7 +912,7 @@ export function StudioCreativeDirectionModule({
                           {materialEntries.length > 0 ? (
                             <div className="space-y-2">
                               {colorEntries.length > 0 ? (
-                                <h5 className="text-xs font-medium uppercase tracking-[0.1em] text-muted">
+                                <h5 className="text-xs font-medium text-muted">
                                   Materiais e acabamentos
                                 </h5>
                               ) : null}
@@ -940,7 +940,7 @@ export function StudioCreativeDirectionModule({
                 {activeBibleSection === 'staging' ? (
                   <div className="max-w-3xl space-y-4">
                     <div className="border-b border-border-soft/80 pb-3">
-                      <p className="text-xs font-medium uppercase tracking-[0.12em] text-gold">
+                      <p className="text-xs font-medium text-gold">
                         Capítulo 08 · Bloqueio de Palco
                       </p>
                       <h4 className="mt-1 font-display text-[24px] leading-tight text-ivory">
@@ -956,7 +956,7 @@ export function StudioCreativeDirectionModule({
                 {activeBibleSection === 'photography' ? (
                   <div className="max-w-3xl space-y-5">
                     <div className="border-b border-border-soft/80 pb-3">
-                      <p className="text-xs font-medium uppercase tracking-[0.12em] text-gold">
+                      <p className="text-xs font-medium text-gold">
                         Capítulo 09 · Direção de Fotografia
                       </p>
                       <h4 className="mt-1 font-display text-[24px] leading-tight text-ivory">
@@ -973,7 +973,7 @@ export function StudioCreativeDirectionModule({
                     </ul>
                     {(bible.cameraRules?.length ?? 0) > 0 ? (
                       <div className="border-t border-border-soft pt-4">
-                        <h5 className="text-xs font-medium uppercase tracking-[0.1em] text-muted">
+                        <h5 className="text-xs font-medium text-muted">
                           Regras de câmera
                         </h5>
                         <ul className="mt-2.5 space-y-2 text-[13px] text-muted">
@@ -992,7 +992,7 @@ export function StudioCreativeDirectionModule({
                 {activeBibleSection === 'continuity' ? (
                   <div className="max-w-3xl space-y-4">
                     <div className="border-b border-border-soft/80 pb-3">
-                      <p className="text-xs font-medium uppercase tracking-[0.12em] text-gold">
+                      <p className="text-xs font-medium text-gold">
                         Capítulo 10 · Travas Invariáveis
                       </p>
                       <h4 className="mt-1 font-display text-[24px] leading-tight text-ivory">

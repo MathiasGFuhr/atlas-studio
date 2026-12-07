@@ -1195,19 +1195,19 @@ export function AiStudioReferencesTab({
         {nodes.length > 0 ? (
           <div className="grid grid-cols-2 gap-3 rounded-xl border border-white/10 bg-black/30 p-3.5 text-xs md:grid-cols-5">
             <div>
-              <div className="text-[10px] uppercase tracking-wider text-slate-400">Raízes Oficiais</div>
+              <div className="text-[10px] text-slate-400">Raízes Oficiais</div>
               <div className="mt-0.5 text-sm font-semibold text-sky-300">
                 {permanentNodes.length} (0 créd.)
               </div>
             </div>
             <div>
-              <div className="text-[10px] uppercase tracking-wider text-slate-400">Quantidade Planejada</div>
+              <div className="text-[10px] text-slate-400">Quantidade Planejada</div>
               <div className="mt-0.5 text-sm font-semibold text-white">
                 {generatableNodes.length} imgs ({pendingGeneratableNodes.length} pendentes)
               </div>
             </div>
             <div className="min-w-0">
-              <div className="flex items-center justify-between gap-1 text-[10px] uppercase tracking-wider text-slate-400">
+              <div className="flex items-center justify-between gap-1 text-[10px] text-slate-400">
                 <span>Modelo de Imagem (Flow)</span>
                 <button
                   type="button"
@@ -1267,7 +1267,7 @@ export function AiStudioReferencesTab({
               </div>
             </div>
             <div data-testid="references-cost-forecast-card">
-              <div className="text-[10px] uppercase tracking-wider text-slate-400">Custo Previsto (Flow)</div>
+              <div className="text-[10px] text-slate-400">Custo Previsto (Flow)</div>
               <div
                 className={`mt-0.5 flex items-center gap-1 text-sm font-semibold ${forecastDisplayStatus === 'unknown'
                   ? 'text-rose-300'
@@ -1299,7 +1299,7 @@ export function AiStudioReferencesTab({
               )}
             </div>
             <div className="flex flex-col justify-center">
-              <div className="text-[10px] uppercase tracking-wider text-slate-400">Consumo Efetivo</div>
+              <div className="text-[10px] text-slate-400">Consumo Efetivo</div>
               <div className="mt-0.5 flex items-center gap-1.5 text-sm font-semibold text-emerald-300">
                 <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
                 {consumption?.imagesGeneratedCount ??

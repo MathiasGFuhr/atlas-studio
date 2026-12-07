@@ -53,7 +53,7 @@ export function HomeShortsCard({
     <Card padding="lg" className="flex h-full min-h-[300px] flex-col">
       <div className="mb-4 flex items-end justify-between gap-3">
         <div className="min-w-0">
-          <p className="text-[10px] font-medium uppercase tracking-[0.16em] text-muted-2">
+          <p className="text-[10px] font-medium text-muted-2">
             Studio
           </p>
           <h2 className="mt-1 text-[17px] font-semibold tracking-tight text-text">Shorts</h2>

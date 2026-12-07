@@ -210,7 +210,7 @@ function AppBootFallback() {
         className="atlas-rise relative h-auto w-56"
       />
       <div className="atlas-fade relative flex flex-col items-center gap-3" style={{ animationDelay: '120ms' }}>
-        <span className="text-xs uppercase tracking-[0.2em] text-muted-2">Abrindo o Atlas Studio...</span>
+        <span className="text-xs text-muted-2">Abrindo o Atlas Studio...</span>
         <span className="relative block h-[2px] w-36 overflow-hidden rounded-full bg-border-soft">
           <span className="atlas-route-bar" />
         </span>

@@ -251,7 +251,7 @@ export function ExportModal({
         {activeMode === 'single' ? (
           <>
             <div>
-              <p className="mb-2 text-xs font-semibold uppercase tracking-[0.12em] text-muted-2">Formato</p>
+              <p className="mb-2 text-xs font-semibold text-muted-2">Formato</p>
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
@@ -289,7 +289,7 @@ export function ExportModal({
             </div>
 
             <div>
-              <p className="mb-2 text-xs font-semibold uppercase tracking-[0.12em] text-muted-2">Resolução</p>
+              <p className="mb-2 text-xs font-semibold text-muted-2">Resolução</p>
               <div className="grid grid-cols-2 gap-2">
                 {EDITOR_EXPORT_RESOLUTIONS.map((value) => {
                   const size = editorOutputSize(aspect, value)
@@ -451,7 +451,7 @@ export function ExportModal({
 
         {done ? (
           <div className="flex items-start gap-2 rounded-xl border border-accent/30 bg-accent-subtle px-3 py-2.5">
-            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
+            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-success" />
             <div className="min-w-0">
               <p className="text-sm font-semibold text-text">
                 {activeMode === 'clips' ? job?.message || 'Cenas exportadas' : 'Vídeo exportado'}

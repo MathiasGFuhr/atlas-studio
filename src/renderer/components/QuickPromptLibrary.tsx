@@ -547,7 +547,7 @@ export function QuickPromptLibrary({
     ? {
         title: 'Comunidade · Públicos',
         description: 'Prompts compartilhados pela equipe e criadores do Atlas Studio',
-        icon: <Globe className="h-4 w-4 text-accent" />,
+        icon: <Globe className="h-4 w-4 text-muted" />,
       }
     : viewingFavorites
       ? {
@@ -565,12 +565,12 @@ export function QuickPromptLibrary({
           ? {
               title: activeTab.name,
               description: 'Coleção personalizada de prompts de produção',
-              icon: <Folder className="h-4 w-4 text-accent" />,
+              icon: <Folder className="h-4 w-4 text-muted" />,
             }
           : {
               title: 'Todos os prompts',
               description: 'Acervo completo da sua produção musical e audiovisual',
-              icon: <Layers className="h-4 w-4 text-accent" />,
+              icon: <Layers className="h-4 w-4 text-muted" />,
             }
 
   const emptyMessage = viewingShared
@@ -700,7 +700,7 @@ export function QuickPromptLibrary({
         <div className="relative flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.16em] text-accent">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-accent">
                 <Sparkles className="h-3.5 w-3.5" />
                 {breadcrumb ?? 'Estúdio · Prompts'}
               </span>
@@ -755,7 +755,7 @@ export function QuickPromptLibrary({
             aria-label="Coleções de prompts"
             className="sidebar-nav flex gap-1 overflow-x-auto p-2.5 lg:min-h-0 lg:flex-1 lg:flex-col lg:overflow-y-auto lg:p-3"
           >
-            <p className="mb-1 hidden px-2 text-xs font-semibold uppercase tracking-[0.14em] text-muted-2 lg:block">
+            <p className="mb-1 hidden px-2 text-xs font-semibold text-muted-2 lg:block">
               Visões
             </p>
             <NavButton
@@ -793,7 +793,7 @@ export function QuickPromptLibrary({
             <div className="mx-1 h-6 w-px shrink-0 self-center bg-border lg:hidden" aria-hidden />
 
             <div className="mb-1 mt-4 hidden items-center justify-between px-2 lg:flex">
-              <p className="text-xs font-semibold uppercase tracking-[0.14em] text-muted-2">
+              <p className="text-xs font-semibold text-muted-2">
                 Minhas coleções
               </p>
               <button
@@ -1346,7 +1346,7 @@ function GroupLabel({
   return (
     <div className="mb-2.5 flex items-center gap-2 px-1">
       {icon}
-      <p className="text-xs font-semibold uppercase tracking-[0.14em] text-muted-2">
+      <p className="text-xs font-semibold text-muted-2">
         {children}
       </p>
       {typeof count === 'number' ? (

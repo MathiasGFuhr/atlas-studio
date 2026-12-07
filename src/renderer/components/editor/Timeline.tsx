@@ -1334,7 +1334,7 @@ export function Timeline({
               title="Régua temporal de seleção de Shorts (não é faixa de mídia)"
             >
               <div className="flex min-w-0 items-center gap-1.5">
-                <Smartphone className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden />
+                <Smartphone className="h-3.5 w-3.5 shrink-0 text-muted" aria-hidden />
                 <div className="min-w-0 leading-tight">
                   <div className="truncate text-[10px] font-semibold text-accent">Seleção Short</div>
                   <div className="truncate font-mono text-[9px] tabular-nums text-muted">

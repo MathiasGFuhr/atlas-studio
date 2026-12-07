@@ -274,7 +274,7 @@ export function RunpodGpuSelectionPanel({
             onClick={() => setCompactOpen((prev) => !prev)}
             className="flex min-w-0 flex-1 flex-wrap items-center gap-2 text-left text-xs"
           >
-            <Cpu className="h-3.5 w-3.5 shrink-0 text-accent" />
+            <Cpu className="h-3.5 w-3.5 shrink-0 text-muted" />
             <span className="font-semibold text-text">
               {hasMulti ? `GPUs RunPod (${summary.activeGpuCount} ativa${summary.activeGpuCount === 1 ? '' : 's'})` : 'GPU RunPod'}
             </span>
@@ -477,7 +477,7 @@ function ActiveRunpodEnvironmentsList({
     >
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <span className="inline-flex items-center gap-1.5 font-semibold text-text">
-          <Cpu className="h-3.5 w-3.5 text-accent" />
+          <Cpu className="h-3.5 w-3.5 text-muted" />
           GPUs ativas ({summary.activeGpuCount})
         </span>
         <span className="tabular-nums text-xs text-muted">

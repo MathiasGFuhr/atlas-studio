@@ -212,7 +212,7 @@ export function ComfySettingsCard() {
   return (
     <Card id="comfy">
       <div className="mb-4 flex items-center gap-2">
-        <Clapperboard className="h-4 w-4 text-accent" />
+        <Clapperboard className="h-4 w-4 text-muted" />
         <h3 className="text-sm font-semibold text-ivory">ComfyUI (RunPod)</h3>
       </div>
 
@@ -311,7 +311,7 @@ export function ComfySettingsCard() {
         <div className="space-y-2.5 rounded-xl border border-border-soft bg-surface p-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
-              <ShieldCheck className="h-3.5 w-3.5 text-accent" />
+              <ShieldCheck className="h-3.5 w-3.5 text-success" />
               <p className="text-xs font-semibold text-ivory">
                 Validação automática das credenciais (sem criar Pods ou consumir créditos)
               </p>
@@ -381,7 +381,7 @@ export function ComfySettingsCard() {
         {/* Modo de armazenamento do AI Studio: operar COM ou SEM Network Volume sem alterar código */}
         <div className="space-y-2.5 rounded-xl border border-border-soft bg-surface p-3.5">
           <div className="flex items-center gap-1.5">
-            <HardDrive className="h-3.5 w-3.5 text-accent" />
+            <HardDrive className="h-3.5 w-3.5 text-muted" />
             <p className="text-xs font-semibold text-ivory">Armazenamento automatizado LTX-2.3 (RunPod)</p>
           </div>
           <label className="flex cursor-pointer items-start gap-2 text-xs text-text">
@@ -529,7 +529,7 @@ export function ComfySettingsCard() {
         </div>
 
         {connection ? (
-          <p className={connection.ok ? 'text-xs text-accent' : 'text-xs text-danger'}>
+          <p className={connection.ok ? 'text-xs text-success' : 'text-xs text-danger'}>
             {connection.ok
               ? [
                   connection.message,

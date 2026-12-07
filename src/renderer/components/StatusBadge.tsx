@@ -2,11 +2,11 @@ import { cn } from '../lib/utils'
 import { statusLabel } from '../lib/utils'
 
 const tones: Record<string, string> = {
-  pronto: 'text-accent bg-accent-subtle border-accent/25',
+  pronto: 'text-success bg-success-subtle border-success/25',
   em_revisao: 'text-caution bg-caution-subtle border-caution/25',
   rascunho: 'text-muted bg-elevated border-border-soft',
   erro: 'text-danger bg-danger-subtle border-danger/25',
-  ativo: 'text-accent bg-accent-subtle border-accent/25',
+  ativo: 'text-success bg-success-subtle border-success/25',
   colocando: 'text-muted bg-elevated border-border-soft',
   editando: 'text-caution bg-caution-subtle border-caution/25',
   agendando: 'text-info bg-info-subtle border-info/25',
@@ -14,11 +14,11 @@ const tones: Record<string, string> = {
 }
 
 const dots: Record<string, string> = {
-  pronto: 'bg-accent',
+  pronto: 'bg-success',
   em_revisao: 'bg-caution',
   rascunho: 'bg-muted-2',
   erro: 'bg-danger',
-  ativo: 'bg-accent',
+  ativo: 'bg-success',
   colocando: 'bg-muted-2',
   editando: 'bg-caution',
   agendando: 'bg-info',

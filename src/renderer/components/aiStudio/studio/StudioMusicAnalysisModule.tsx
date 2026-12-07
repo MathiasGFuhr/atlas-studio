@@ -393,13 +393,13 @@ export function StudioMusicAnalysisModule({
       const ratio = i / peaks.length
       const barH = Math.max(4, peaks[i]! * (height - 16))
       const played = ratio <= playRatio
-      ctx.fillStyle = played ? '#f2f2f2' : '#6c6c6c'
+      ctx.fillStyle = played ? '#ff5a36' : '#776c68'
       ctx.fillRect(x, midY - barH / 2, barW, barH)
     }
 
     // Linha do playhead
     const playX = playRatio * width
-    ctx.strokeStyle = '#ffffff'
+    ctx.strokeStyle = '#faf6f4'
     ctx.lineWidth = 1.5
     ctx.beginPath()
     ctx.moveTo(playX, 0)
@@ -606,7 +606,7 @@ export function StudioMusicAnalysisModule({
   if (!track) {
     return (
       <StudioEmptyState
-        icon={<Music2 className="h-5 w-5 text-accent" />}
+        icon={<Music2 className="h-5 w-5 text-muted" />}
         title="Nenhum áudio master vinculado"
         description="Esta produção ainda não possui faixa master importada. Vincule o áudio ou execute a análise musical para extrair estrutura e letra alinhada."
         action={
@@ -625,7 +625,7 @@ export function StudioMusicAnalysisModule({
       <StudioPanel
         title={
           <span className="inline-flex items-center gap-2">
-            <Music2 className="h-4 w-4 text-accent" />
+            <Music2 className="h-4 w-4 text-muted" />
             {track.name || snapshot.project.name}
           </span>
         }
@@ -1114,7 +1114,7 @@ export function StudioMusicAnalysisModule({
           <StudioPanel
             title={
               <span className="inline-flex items-center gap-2">
-                <Scissors className="h-4 w-4 text-accent" />
+                <Scissors className="h-4 w-4 text-muted" />
                 Intervalos musicais preliminares ({track.cuts.length})
               </span>
             }

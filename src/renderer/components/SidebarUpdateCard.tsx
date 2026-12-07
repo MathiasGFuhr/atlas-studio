@@ -67,7 +67,7 @@ export function SidebarUpdateCard({ compact = false }: { compact?: boolean }) {
         onClick={handlePrimary}
         className={cn(
           'relative flex h-10 w-full items-center justify-center rounded-lg border border-border-soft bg-elevated text-accent transition-colors hover:border-border-strong',
-          state === 'ready' && 'border-accent/40',
+          state === 'ready' && 'border-success/40',
         )}
       >
         {state === 'ready' ? <Check className="h-4 w-4" /> : <RefreshCw className="h-4 w-4" />}
@@ -132,7 +132,7 @@ export function SidebarUpdateCard({ compact = false }: { compact?: boolean }) {
 
       {showWhatsNew ? (
         <div className="mt-2.5 rounded-md border border-border-soft bg-bg/70 px-2.5 py-2">
-          <p className="text-xs font-semibold uppercase tracking-[0.1em] text-muted">
+          <p className="text-xs font-semibold text-muted">
             Novidades da atualização
           </p>
           <div className="mt-1.5 max-h-32 space-y-1.5 overflow-y-auto pr-0.5">

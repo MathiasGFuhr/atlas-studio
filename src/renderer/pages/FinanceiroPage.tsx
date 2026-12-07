@@ -108,7 +108,7 @@ export function FinanceiroPage() {
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4">
             <FinanceStat
               className="border-b border-border-soft sm:border-r xl:border-b-0"
-              icon={<CircleDollarSign className="h-4 w-4 text-accent" />}
+              icon={<CircleDollarSign className="h-4 w-4 text-muted" />}
               label="Receita / mês"
               value={formatBrl(monthlyRevenue)}
               hint="Todas as fontes"
@@ -122,14 +122,14 @@ export function FinanceiroPage() {
             />
             <FinanceStat
               className="border-b border-border-soft sm:border-r xl:border-b-0 xl:border-r"
-              icon={<Wallet className={cn('h-4 w-4', profit >= 0 ? 'text-accent' : 'text-danger')} />}
+              icon={<Wallet className={cn('h-4 w-4', profit >= 0 ? 'text-success' : 'text-danger')} />}
               label="Lucro / mês"
               value={formatBrl(profit)}
               valueTone={profit >= 0 ? 'accent' : 'danger'}
               hint="Receitas − despesas"
             />
             <FinanceStat
-              icon={<TrendingUp className="h-4 w-4 text-accent" />}
+              icon={<TrendingUp className="h-4 w-4 text-muted" />}
               label="Investido"
               value={formatBrl(investedTotal)}
               hint={
@@ -143,7 +143,7 @@ export function FinanceiroPage() {
 
         <Card padding="md" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="min-w-0">
-            <p className="text-xs font-medium uppercase tracking-[0.14em] text-muted-2">
+            <p className="text-xs font-medium text-muted-2">
               Ações rápidas
             </p>
             <p className="mt-1 text-sm text-muted">
@@ -210,7 +210,7 @@ function FinanceHero() {
 
       <div className="relative grid min-h-[196px] grid-cols-1 items-end gap-6 px-5 py-6 sm:min-h-[220px] sm:px-8 sm:py-7 lg:grid-cols-[1.2fr_0.8fr] lg:items-center">
         <div className="min-w-0">
-          <p className="mb-2 text-xs font-medium uppercase tracking-[0.16em] text-accent">
+          <p className="mb-2 text-xs font-medium text-muted">
             Atlas / Operação
           </p>
           <h1 className="font-display text-[2rem] leading-[1.08] tracking-[-0.015em] text-ivory sm:text-[2.5rem]">
@@ -222,7 +222,7 @@ function FinanceHero() {
         </div>
 
         <div className="justify-self-start rounded-2xl border border-border-soft bg-surface/90 px-4 py-3.5 lg:justify-self-end">
-          <p className="text-xs font-medium uppercase tracking-[0.14em] text-gold">Foco</p>
+          <p className="text-xs font-medium text-muted">Foco</p>
           <p className="mt-1.5 font-display text-[1.18rem] leading-snug text-ivory sm:text-[1.32rem]">
             Receita e gasto mostram o lucro. Investimento move a meta.
           </p>
@@ -253,12 +253,12 @@ function FinanceStat({
         {icon}
       </div>
       <div className="min-w-0">
-        <p className="text-xs font-medium uppercase tracking-[0.12em] text-muted-2">{label}</p>
+        <p className="text-xs font-medium text-muted-2">{label}</p>
         <p
           className={cn(
             'mt-1.5 truncate text-[22px] font-semibold tabular-nums tracking-tight',
             valueTone === 'accent'
-              ? 'text-accent'
+              ? 'text-success'
               : valueTone === 'danger'
                 ? 'text-danger'
                 : 'text-ivory',
@@ -276,7 +276,7 @@ function ModuleRoadmap() {
   return (
     <Card padding="lg" className="flex h-full flex-col">
       <div className="mb-4">
-        <p className="text-xs font-medium uppercase tracking-[0.14em] text-muted-2">Roadmap</p>
+        <p className="text-xs font-medium text-muted-2">Roadmap</p>
         <h2 className="mt-1 font-display text-xl tracking-tight text-ivory">Ainda por vir</h2>
         <p className="mt-1 text-sm text-muted">Regime ME/MEI e impostos.</p>
       </div>

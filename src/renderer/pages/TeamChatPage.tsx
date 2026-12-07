@@ -580,7 +580,7 @@ export function TeamChatPage({ account }: { account: AtlasAccount }) {
     <PageShell scroll={false} className="flex min-w-0 flex-col !px-3 !py-3 sm:!px-5 sm:!py-4 lg:!px-6">
       <header className="mb-3 flex min-w-0 shrink-0 items-end justify-between gap-3 sm:mb-4">
         <div className="min-w-0">
-          <p className="text-xs font-medium uppercase tracking-[0.16em] text-muted-2">Equipe</p>
+          <p className="text-xs font-medium text-muted-2">Equipe</p>
           <h1 className="mt-0.5 font-display text-[1.75rem] leading-tight tracking-[-0.015em] text-ivory sm:text-[2rem]">
             Chat da Equipe
           </h1>
@@ -600,7 +600,7 @@ export function TeamChatPage({ account }: { account: AtlasAccount }) {
           <aside className={cn(panelClass, 'flex max-h-[38%] min-h-0 flex-col @[720px]:max-h-none')}>
             <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border-soft px-3.5 py-3">
               <div className="min-w-0">
-                <p className="text-xs font-medium uppercase tracking-[0.14em] text-muted-2">
+                <p className="text-xs font-medium text-muted-2">
                   Conversas
                 </p>
                 <p className="mt-0.5 truncate text-xs text-muted">
@@ -726,7 +726,7 @@ export function TeamChatPage({ account }: { account: AtlasAccount }) {
             </div>
 
             <div className="shrink-0 border-t border-border-soft p-3 @[1100px]:hidden">
-              <p className="text-xs font-medium uppercase tracking-[0.14em] text-muted-2">
+              <p className="text-xs font-medium text-muted-2">
                 Online · {onlineOthers.length}
               </p>
               {onlineOthers.length === 0 ? (
@@ -1067,7 +1067,7 @@ export function TeamChatPage({ account }: { account: AtlasAccount }) {
           <aside className="hidden min-h-0 min-w-0 flex-col gap-3 overflow-hidden @[1100px]:flex">
             <div className={cn(panelClass, 'shrink-0 p-4')}>
               <div className="flex items-center justify-between gap-2">
-                <p className="text-xs font-medium uppercase tracking-[0.14em] text-muted-2">
+                <p className="text-xs font-medium text-muted-2">
                   Online
                 </p>
                 <span className="rounded-md border border-border-soft bg-surface px-2 py-0.5 text-xs tabular-nums text-muted">
@@ -1103,7 +1103,7 @@ export function TeamChatPage({ account }: { account: AtlasAccount }) {
             {activeRoom ? (
               <div className={cn(panelClass, 'min-h-0 flex-1 overflow-y-auto p-4')}>
                 <div className="flex min-w-0 items-center justify-between gap-2">
-                  <p className="truncate text-xs font-medium uppercase tracking-[0.14em] text-muted-2">
+                  <p className="truncate text-xs font-medium text-muted-2">
                     {activeRoom.kind === 'dm' ? 'Participantes' : 'Membros'}
                   </p>
                   {activeRoom.kind === 'group' && activeRoom.myRole === 'admin' ? (
@@ -1137,7 +1137,7 @@ export function TeamChatPage({ account }: { account: AtlasAccount }) {
                           {member.id === account.id ? `${member.name} · você` : member.name}
                         </p>
                         {member.role === 'admin' ? (
-                          <p className="text-xs uppercase tracking-wider text-muted-2">Admin</p>
+                          <p className="text-xs text-muted-2">Admin</p>
                         ) : (
                           <p className="truncate text-xs text-muted-2">{member.email}</p>
                         )}
@@ -1164,7 +1164,7 @@ export function TeamChatPage({ account }: { account: AtlasAccount }) {
           >
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0">
-                <p className="text-xs font-medium uppercase tracking-[0.14em] text-muted-2">
+                <p className="text-xs font-medium text-muted-2">
                   {composer === 'dm' ? 'DM' : composer === 'group' ? 'Grupo' : 'Membros'}
                 </p>
                 <p className="mt-0.5 font-display text-lg text-ivory">

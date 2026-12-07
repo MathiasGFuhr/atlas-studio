@@ -62,7 +62,7 @@ export function EditorExportTopBar() {
         {rendering ? (
           <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
         ) : done ? (
-          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-accent" />
+          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-success" />
         ) : (
           <AlertCircle className="h-3.5 w-3.5 shrink-0 text-danger" />
         )}

@@ -158,7 +158,7 @@ export function QuickPromptAntigravityPanel({
         <div className="space-y-3 rounded-xl border border-border bg-elevated px-3.5 py-3">
           <div className="flex items-start justify-between gap-3">
             <div>
-              <p className="text-xs font-semibold uppercase tracking-[0.12em] text-muted-2">
+              <p className="text-xs font-semibold text-muted-2">
                 Antigravity
               </p>
               <p className="mt-1 text-sm text-text">
@@ -185,7 +185,7 @@ export function QuickPromptAntigravityPanel({
             <ul className="space-y-1">
               {analysis.okItems.map((item) => (
                 <li key={item.title} className="flex gap-2 text-xs text-muted">
-                  <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" />
+                  <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-success" />
                   <span>
                     <span className="text-text">{item.title}</span>
                     {item.detail ? <span className="text-muted-2"> — {item.detail}</span> : null}

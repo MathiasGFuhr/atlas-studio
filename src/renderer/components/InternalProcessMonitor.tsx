@@ -225,7 +225,7 @@ function ProcessRow({
           ) : null}
           {item.stderrTail.trim() ? (
             <div>
-              <div className="mb-0.5 font-sans text-xs font-medium uppercase tracking-wide text-danger">
+              <div className="mb-0.5 font-sans text-xs font-medium text-danger">
                 stderr
               </div>
               <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-words rounded bg-danger-subtle/60 p-2 text-xs text-danger">
@@ -235,7 +235,7 @@ function ProcessRow({
           ) : null}
           {item.stdoutTail.trim() ? (
             <div>
-              <div className="mb-0.5 font-sans text-xs font-medium uppercase tracking-wide text-accent">
+              <div className="mb-0.5 font-sans text-xs font-medium text-accent">
                 stdout
               </div>
               <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-words rounded bg-bg p-2 text-xs text-text">
@@ -284,7 +284,7 @@ export function InternalProcessMonitorList({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-ivory">
-            <Activity className="h-4 w-4 text-accent" />
+            <Activity className="h-4 w-4 text-muted" />
             Monitor de processos
           </span>
           <span className="rounded-md border border-accent/30 bg-accent-subtle px-2 py-0.5 text-xs font-medium tabular-nums text-accent">

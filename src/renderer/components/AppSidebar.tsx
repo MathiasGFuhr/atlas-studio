@@ -15,7 +15,7 @@ import {
   Mic2,
   Scissors,
   Settings,
-  Sparkles,
+  MonitorPlay,
   Tv,
   Wallet,
   Workflow,
@@ -65,7 +65,7 @@ const navSections: NavSection[] = [
     label: 'Produzir',
     items: [
       { to: '/', label: 'Início', icon: Home, end: true },
-      { to: MUSIC_AI_STUDIO_PATH, label: 'Clipe com IA', icon: Sparkles, featured: true },
+      { to: MUSIC_AI_STUDIO_PATH, label: 'Clipe com IA', icon: MonitorPlay, featured: true },
     ],
   },
   {
@@ -334,10 +334,10 @@ export function AppSidebar({
           return cn(
             'atlas-press group relative flex items-center rounded-lg text-body transition-colors duration-150',
             collapsed ? 'justify-center px-0' : 'gap-2.5 px-2.5',
-            shortViewport ? 'h-[30px]' : 'h-8',
+            shortViewport ? 'h-[31px]' : 'h-[34px]',
             item.featured ? 'font-medium' : 'font-normal',
             active
-              ? 'bg-elevated font-semibold text-text'
+              ? 'bg-elevated font-semibold text-text shadow-card'
               : item.featured
                 ? 'text-text hover:bg-card'
                 : 'text-muted hover:bg-card hover:text-text',
@@ -348,7 +348,7 @@ export function AppSidebar({
           const active = isSidebarLinkActive(item.to, pathname, isActive)
           return (
             <>
-              {collapsed ? <span
+              <span
                 className={cn(
                   'relative flex h-5 w-5 shrink-0 items-center justify-center transition-colors',
                   active
@@ -374,7 +374,7 @@ export function AppSidebar({
                   (item.to === '/editor' && editorExport?.hasActiveExport)) ? (
                   <span className="absolute -right-1 -top-1 h-1.5 w-1.5 rounded-full bg-accent" />
                 ) : null}
-              </span> : null}
+              </span>
 
               {collapsed ? null : (
                 <>
@@ -436,13 +436,13 @@ export function AppSidebar({
       >
         {/* Wordmark: a mesma família nos dois extremos de largura */}
         {collapsed ? (
-          <span aria-label="Atlas Studio" className="text-[24px] font-extrabold leading-none text-text [font-stretch:125%]">
+          <span aria-label="Atlas Studio" className="text-[24px] font-extrabold leading-none text-accent [font-stretch:125%]">
             A
           </span>
         ) : (
           <p aria-label="Atlas Studio" className="flex items-baseline gap-1.5 leading-none text-text">
             <span className="text-[21px] font-extrabold tracking-[-0.035em] [font-stretch:125%]">Atlas</span>
-            <span className="text-[21px] font-normal text-muted [font-stretch:62%]">Studio</span>
+            <span className="text-[21px] font-medium text-accent [font-stretch:62%]">Studio</span>
           </p>
         )}
       </div>

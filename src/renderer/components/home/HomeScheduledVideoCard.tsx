@@ -82,7 +82,7 @@ export function HomeScheduledVideoCard({
         {date ? (
           <div className="absolute left-2 top-2 rounded-lg border border-border bg-overlay/60 px-1.5 py-1 text-center backdrop-blur-md">
             <p className="text-[11px] font-semibold leading-none tabular-nums text-text">{date.day}</p>
-            <p className="mt-0.5 text-[9px] font-medium uppercase tracking-wider text-muted">
+            <p className="mt-0.5 text-[9px] font-medium text-muted">
               {date.month}
             </p>
           </div>
@@ -92,7 +92,7 @@ export function HomeScheduledVideoCard({
       <div className="min-w-0 flex-1 py-0.5">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
-            <p className="text-[10px] font-medium uppercase tracking-[0.14em] text-muted-2">
+            <p className="text-[10px] font-medium text-muted-2">
               {formatScheduledDateLabel(video.scheduledDate)}
             </p>
             <h3 className="mt-1.5 line-clamp-2 text-[14px] font-semibold leading-snug tracking-tight text-text">

@@ -82,7 +82,7 @@ export function FlowExtensionModal({
         <div className="rounded-xl border border-border-soft bg-bg/50 p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <p className="text-xs font-semibold uppercase tracking-wide text-muted">
+              <p className="text-xs font-semibold text-muted">
                 Status da ponte local
               </p>
               <p className="mt-0.5 text-sm font-medium text-text">
@@ -96,7 +96,7 @@ export function FlowExtensionModal({
             <span
               className={
                 status?.extensionConnected
-                  ? 'rounded-full bg-accent/15 px-2.5 py-1 text-xs font-semibold text-accent'
+                  ? 'rounded-full bg-success/15 px-2.5 py-1 text-xs font-semibold text-success'
                   : 'rounded-full bg-elevated px-2.5 py-1 text-xs font-medium text-muted'
               }
             >
@@ -106,7 +106,7 @@ export function FlowExtensionModal({
         </div>
 
         <div className="space-y-2 rounded-xl border border-border-soft bg-card/50 p-3.5">
-          <p className="text-xs font-semibold uppercase tracking-wide text-muted">
+          <p className="text-xs font-semibold text-muted">
             1. Carregar a extensão no Google Chrome (1 única vez)
           </p>
           <ol className="list-decimal space-y-1.5 pl-4 text-xs text-muted">
@@ -125,7 +125,7 @@ export function FlowExtensionModal({
             <Button
               type="button"
               variant="secondary"
-              icon={copiedPath ? <Check className="h-3.5 w-3.5 text-accent" /> : <Copy className="h-3.5 w-3.5" />}
+              icon={copiedPath ? <Check className="h-3.5 w-3.5 text-success" /> : <Copy className="h-3.5 w-3.5" />}
               onClick={() => void copyExtensionPath()}
             >
               Copiar
@@ -142,7 +142,7 @@ export function FlowExtensionModal({
         </div>
 
         <div className="space-y-2 rounded-xl border border-border-soft bg-card/50 p-3.5">
-          <p className="text-xs font-semibold uppercase tracking-wide text-muted">
+          <p className="text-xs font-semibold text-muted">
             2. Conectar a extensão ao Atlas Studio
           </p>
           <p className="text-xs text-muted">
@@ -173,7 +173,7 @@ export function FlowExtensionModal({
         </div>
 
         <div className="space-y-2 rounded-xl border border-border-soft bg-card/50 p-3.5">
-          <p className="text-xs font-semibold uppercase tracking-wide text-muted">
+          <p className="text-xs font-semibold text-muted">
             3. Usar no Google Flow
           </p>
           <p className="text-xs text-muted">

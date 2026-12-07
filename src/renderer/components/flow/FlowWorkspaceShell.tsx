@@ -767,7 +767,7 @@ export function FlowWorkspaceShell({
               </>
             ) : (
               <>
-                <Play className="h-3 w-3 text-accent" /> Ativo
+                <Play className="h-3 w-3 text-muted" /> Ativo
               </>
             )}
           </button>
@@ -778,7 +778,7 @@ export function FlowWorkspaceShell({
             className="hidden items-center gap-1.5 rounded-lg border border-border-soft bg-elevated/70 px-2.5 py-1 text-xs text-muted transition hover:border-border hover:bg-hover hover:text-text xl:inline-flex"
             title="Configurar destino no Google Flow"
           >
-            <FolderKanban className="h-3.5 w-3.5 text-accent" />
+            <FolderKanban className="h-3.5 w-3.5 text-muted" />
             <span className="max-w-[180px] truncate">{flowTargetLabel}</span>
           </button>
         </div>

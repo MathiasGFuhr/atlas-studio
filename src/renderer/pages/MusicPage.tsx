@@ -396,7 +396,7 @@ export function MusicPage() {
       ) : !showingTracks ? (
         <>
           <div className="mb-3 flex items-center justify-between">
-            <p className="text-xs font-medium uppercase tracking-wider text-muted-2">Cantores</p>
+            <p className="text-xs font-medium text-muted-2">Cantores</p>
             <p className="text-xs text-muted-2">
               {groups.length} {groups.length === 1 ? 'cantor' : 'cantores'} · {filtered.length}{' '}
               {filtered.length === 1 ? 'faixa' : 'faixas'}

@@ -9,7 +9,7 @@ import { useAppUpdate } from '../hooks/useAppUpdate'
 import { cn } from '../lib/utils'
 
 const kindDot: Record<AtlasAiStatusView['kind'], string> = {
-  connected: 'bg-accent',
+  connected: 'bg-success',
   connecting: 'bg-accent/80',
   attention: 'bg-warning',
   disconnected: 'border border-muted-2 bg-transparent',
@@ -163,7 +163,7 @@ export function AtlasAiStatusCard({
             <p
               className={cn(
                 'truncate text-xs tabular-nums',
-                updateLine.tone === 'ok' && 'text-accent',
+                updateLine.tone === 'ok' && 'text-success',
                 updateLine.tone === 'warn' && 'text-warning',
                 updateLine.tone === 'busy' && 'text-accent',
                 updateLine.tone === 'muted' && 'text-muted',

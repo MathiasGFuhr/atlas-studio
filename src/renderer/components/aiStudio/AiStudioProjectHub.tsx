@@ -172,7 +172,7 @@ export function AiStudioProjectHub({
         <div>
           <div className="flex items-center gap-2 text-emerald-400">
             <Sparkles className="h-5 w-5" />
-            <span className="text-xs font-semibold uppercase tracking-[0.2em]">Atlas AI Studio</span>
+            <span className="text-xs font-semibold">Atlas AI Studio</span>
           </div>
           <h1 className="mt-1 text-2xl font-bold text-white">Clipe com IA</h1>
           <p className="mt-1 text-sm text-slate-400">

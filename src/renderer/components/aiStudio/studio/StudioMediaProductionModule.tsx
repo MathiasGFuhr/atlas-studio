@@ -37,7 +37,7 @@ import { StudioUnifiedBrollBatchPanel } from './StudioUnifiedBrollBatchPanel'
 import { RunpodGpuSelectionPanel } from '../../settings/RunpodGpuSelectionPanel'
 import { formatScoreTime } from './StudioScoreSheet'
 import { buildStudioScore } from './studioScore'
-import { ProgressRail, toneTextClass } from './studioScoreParts'
+import { AmbientLight, ProgressRail, toneTextClass } from './studioScoreParts'
 
 const NUMBER_PT = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 1 })
 const LANE_ROW =
@@ -640,14 +640,35 @@ export function StudioMediaProductionModule({
           ? 'Pronta para gerar'
           : 'Ainda não há cenas para gerar'
   const showingActiveCards = mediaCardsScope === 'active'
+  const onAir = sceneVms.find((vm) => vm.activeJob && vm.latestFrame?.localPath) ?? null
+  const onAirPercent = Math.max(0, Math.min(100, Math.round(onAir?.activeJob?.progressPercent ?? 0)))
   const mediaCards = showingActiveCards ? activeMediaCards : visibleMediaCards
 
   return (
-    <div className="flex flex-col">
-      <header className="flex flex-col gap-4 pb-4 lg:flex-row lg:items-end lg:justify-between">
-        <div className="min-w-0">
-          <h2 className="font-display text-balance text-[28px] leading-[1.12]">{headline}</h2>
-          <p className="mt-2 max-w-[78ch] text-body text-muted">{live.headline}</p>
+    <div className="relative isolate flex flex-col">
+      {onAir ? <AmbientLight path={onAir.latestFrame!.localPath} className="-inset-x-24 -top-56 h-[42rem]" /> : null}
+      <header className="flex flex-col gap-4 pb-6 lg:flex-row lg:items-center lg:justify-between">
+        {/* A cena que está sendo gerada agora abre a tela */}
+        <div className="flex min-w-0 items-center gap-6">
+          {onAir ? (
+            <button
+              type="button"
+              title={`Abrir o Storyboard (${onAir.sceneId})`}
+              onClick={() => onNavigateModule('storyboard')}
+              className="relative aspect-video w-64 shrink-0 overflow-hidden rounded-2xl shadow-modal 2xl:w-80"
+            >
+              <LocalImageThumb filePath={onAir.latestFrame!.localPath!} alt="" thumbWidth={640} className="h-full w-full object-cover" />
+              <span className="absolute left-2.5 top-2.5 rounded-md bg-night/85 px-2 text-[13px] font-bold leading-6">{onAir.sceneId}</span>
+              <span className="absolute bottom-3 right-2.5 rounded-md bg-night/85 px-2 text-[13px] font-bold leading-6 tabular-nums">{onAirPercent}%</span>
+              <span aria-hidden className="absolute inset-x-0 bottom-0 h-1.5 bg-night/70">
+                <span className="block h-full bg-accent transition-[width] duration-300" style={{ width: `${onAirPercent}%` }} />
+              </span>
+            </button>
+          ) : null}
+          <div className="min-w-0">
+            <h2 className="font-display text-balance text-[30px] leading-[1.1]">{headline}</h2>
+            <p className="mt-2 max-w-[60ch] text-body">{live.headline}</p>
+          </div>
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2">
           <StudioButton
@@ -681,7 +702,7 @@ export function StudioMediaProductionModule({
       </header>
 
       {/* As escolhas que valem para a próxima geração ficam em uma linha; abrir para mudar */}
-      <details data-testid="production-advanced-options" className="border-y border-border text-body-sm">
+      <details data-testid="production-advanced-options" className="rounded-2xl bg-card px-5 text-body-sm shadow-card">
         <summary className="cursor-pointer select-none py-2 text-muted hover:text-text">
           Opções de geração: {activeLtxPreset === 'ltx-2.3' ? 'LTX-2.3 Original' : 'LTX-2.3 HQ-A'}, download em{' '}
           {downloadQuality === 'original' ? '720p original' : downloadQuality === '1080p' ? '1080p' : '4K'},{' '}
@@ -749,11 +770,11 @@ export function StudioMediaProductionModule({
           <p className="pb-2 text-body-sm text-muted">
             Confirme o desfecho no provedor externo para liberar a reserva contábil.
           </p>
-          <ul className="border-t border-border-strong">
+          <ul className="mt-2">
             {uncertainEntries.map((entry) => (
               <li
                 key={entry.id}
-                className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-b border-border py-2 text-body-sm"
+                className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-t border-border-soft py-2.5 text-body-sm first:border-t-0"
               >
                 <span className="min-w-0 flex-1 font-medium">
                   {translateJobToolName(entry.toolName)}
@@ -787,8 +808,8 @@ export function StudioMediaProductionModule({
       ) : null}
 
       {/* As filas no tempo da música: cada bloco é uma cena, na posição em que ela acontece */}
-      <section className="pt-7" aria-labelledby="production-lanes">
-        <div className={`${LANE_ROW} items-end border-b border-border-strong pb-1.5`}>
+      <section className="mt-4 rounded-2xl bg-card px-5 pb-4 pt-5 shadow-card" aria-labelledby="production-lanes">
+        <div className={`${LANE_ROW} items-end pb-2`}>
           <h3 id="production-lanes" className="text-body-lg font-semibold">
             Filas
           </h3>
@@ -797,7 +818,7 @@ export function StudioMediaProductionModule({
           <span />
         </div>
         {lanes.map((lane) => (
-          <div key={lane.id} className={`${LANE_ROW} border-b border-border py-2.5 text-body-sm`}>
+          <div key={lane.id} className={`${LANE_ROW} border-t border-border-soft py-3 text-body-sm`}>
             <div className="min-w-0">
               <div className="font-semibold">
                 {lane.title} <span className="font-normal text-muted">{lane.provider}</span>
@@ -852,7 +873,7 @@ export function StudioMediaProductionModule({
       {/* Cada imagem aparece assim que é salva no Atlas, mesmo com o QC ou o vídeo ainda em andamento */}
       {sceneVms.length > 0 ? (
         <section className="pt-10" aria-labelledby="production-media">
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-b border-border-strong pb-2">
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 pb-3">
             <h3 id="production-media" className="text-body-lg font-semibold">
               Mídias
             </h3>
@@ -921,7 +942,7 @@ export function StudioMediaProductionModule({
                     className="group flex min-w-0 flex-col self-start text-left"
                   >
                     <span
-                      className={`relative block aspect-video w-full overflow-hidden outline-offset-2 group-hover:outline-2 group-hover:outline-border-strong ${
+                      className={`relative block aspect-video w-full overflow-hidden rounded-xl outline-offset-2 transition-transform duration-200 ease-out-quint group-hover:-translate-y-1 group-hover:outline-2 group-hover:outline-text/70 ${
                         vm.latestFrame?.localPath || progress ? 'bg-night' : 'border border-border-strong'
                       } ${comfyItem?.state === 'failed' ? 'outline-2 outline-danger' : ''}`}
                     >

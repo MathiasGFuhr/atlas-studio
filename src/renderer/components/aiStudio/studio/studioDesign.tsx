@@ -4,8 +4,8 @@ import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Loader2, MoreHorizon
 
 /**
  * Atlas Studio — Primitivas Unificadas do AI Studio (Design System Centralizado).
- * Convergem sobre os tokens de `globals.css` e a linguagem Partitura (ver DESIGN.md):
- * filete no lugar de caixa, ação primária em papel, cor só para atenção e erro,
+ * Convergem sobre os tokens de `globals.css` e a linguagem Luz ambiente (ver DESIGN.md):
+ * imagem grande, ação primária em vermelhão, superfícies macias,
  * piso tipográfico de 12 px e contraste WCAG AA.
  */
 
@@ -40,7 +40,7 @@ export function StudioButton({
     primary:
       'bg-accent text-on-accent font-semibold hover:bg-accent-hover active:bg-accent-pressed',
     secondary:
-      'bg-hover text-text font-medium hover:bg-border',
+      'bg-elevated text-text font-semibold hover:bg-hover',
     subtle:
       'border border-border text-text font-medium hover:bg-elevated hover:border-border-strong',
     ghost: 'text-muted hover:text-text hover:bg-hover/70 font-medium',
@@ -49,9 +49,9 @@ export function StudioButton({
   }
 
   const sizeClasses: Record<StudioButtonSize, string> = {
-    xs: 'h-8 px-2.5 text-xs gap-1.5 rounded-lg',
+    xs: 'h-8 px-3 text-xs gap-1.5 rounded-lg',
     sm: 'h-9 px-3.5 text-body-sm gap-1.5 rounded-lg',
-    md: 'h-10 px-4 text-body gap-2 rounded-lg',
+    md: 'h-11 px-5 text-body gap-2 rounded-xl',
   }
 
   return (
@@ -85,7 +85,7 @@ export function StudioStatusBadge({
   const toneClasses: Record<StudioTone, string> = {
     neutral: 'bg-elevated text-muted',
     active: 'bg-accent-subtle text-accent',
-    success: 'bg-elevated text-success',
+    success: 'bg-success/14 text-success',
     warning: 'bg-caution-subtle text-caution',
     danger: 'bg-danger-subtle text-danger',
     info: 'bg-info-subtle text-info',
@@ -102,7 +102,7 @@ export function StudioStatusBadge({
 
   return (
     <span
-      className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md font-medium text-xs ${
+      className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full font-semibold text-xs ${
         compact ? 'px-2 py-0.5 leading-4' : 'px-2.5 py-1 leading-4'
       } ${toneClasses[tone]} ${className}`}
     >
@@ -136,10 +136,10 @@ export function StudioPanel({
   return (
     <section
       data-testid={testId}
-      className={`border-t border-border-strong ${className}`}
+      className={`rounded-2xl bg-card shadow-card ${className}`}
     >
       {title || actions ? (
-        <header className="flex flex-wrap items-center justify-between gap-3 py-3">
+        <header className="flex flex-wrap items-center justify-between gap-3 px-5 pb-3 pt-4">
           <div className="min-w-0">
             {title ? <h3 className="truncate text-body-lg font-semibold text-text">{title}</h3> : null}
             {subtitle ? <p className="mt-0.5 text-xs leading-relaxed text-muted">{subtitle}</p> : null}
@@ -147,7 +147,7 @@ export function StudioPanel({
           {actions ? <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div> : null}
         </header>
       ) : null}
-      <div className={flush ? '' : 'pb-5 pt-1'}>{children}</div>
+      <div className={flush ? '' : 'px-5 pb-5 pt-1'}>{children}</div>
     </section>
   )
 }

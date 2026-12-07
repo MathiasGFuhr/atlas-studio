@@ -55,8 +55,8 @@ export function UpdatesSettingsCard({
   return (
     <Card id="atualizacoes" className={highlight ? 'ring-1 ring-accent/40' : undefined}>
       <div className="mb-4 flex items-center gap-2">
-        <RotateCcw className="h-4 w-4 text-accent" />
-        <h3 className="text-sm font-semibold uppercase tracking-wide text-text">Atualizações</h3>
+        <RotateCcw className="h-4 w-4 text-muted" />
+        <h3 className="text-sm font-semibold text-text">Atualizações</h3>
       </div>
 
       <div className="space-y-4">
@@ -86,7 +86,7 @@ export function UpdatesSettingsCard({
                 ? `Atlas Studio ${currentTag} → ${availableTag}`
                 : `Atlas Studio ${availableTag || availableVersion}`}
             </p>
-            <p className="mt-3 text-xs font-semibold uppercase tracking-[0.1em] text-muted">
+            <p className="mt-3 text-xs font-semibold text-muted">
               Novidades da atualização
             </p>
             {notes.title ? (

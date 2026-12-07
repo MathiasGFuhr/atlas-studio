@@ -349,7 +349,7 @@ export function FlowComposer({
               </div>
             ) : (
               <div className="inline-flex items-center gap-1.5 rounded-lg border border-border-soft bg-topbar px-2.5 py-1 text-xs font-medium text-ivory">
-                <ImageIcon className="h-3.5 w-3.5 text-accent" />
+                <ImageIcon className="h-3.5 w-3.5 text-muted" />
                 <span>Criar imagem</span>
               </div>
             )}
@@ -359,7 +359,7 @@ export function FlowComposer({
               onClick={onOpenBatchEditor}
               className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border-soft bg-elevated px-2.5 text-xs font-medium text-text transition hover:border-border-strong hover:bg-hover"
             >
-              <Layers className="h-3.5 w-3.5 text-accent" />
+              <Layers className="h-3.5 w-3.5 text-muted" />
               Modo lote
             </button>
           </div>
@@ -508,7 +508,7 @@ export function FlowComposer({
               title={refsDisabledReason ?? 'Anexar referências visuais do projeto'}
               className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border-soft bg-elevated px-2.5 text-xs font-medium text-text transition hover:border-border-strong hover:bg-hover disabled:cursor-not-allowed disabled:opacity-40"
             >
-              <Paperclip className="h-3.5 w-3.5 text-accent" />
+              <Paperclip className="h-3.5 w-3.5 text-muted" />
               Referências
               {attachedRefIds.length > 0 && (
                 <span className="rounded bg-accent/20 px-1.5 font-mono text-xs tabular-nums text-accent">

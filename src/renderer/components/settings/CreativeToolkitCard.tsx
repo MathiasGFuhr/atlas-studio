@@ -42,7 +42,7 @@ const CATEGORY_LABELS: Record<CreativeResourceCategory, string> = {
 }
 
 const STATE_BADGE_STYLE: Record<CreativeResourceState, string> = {
-  ready: 'bg-accent-subtle text-accent border-accent/30',
+  ready: 'bg-success-subtle text-success border-success/30',
   available: 'bg-info-subtle text-info border-info/30',
   preparing: 'bg-warning-subtle text-warning border-warning/30',
   validating: 'bg-warning-subtle text-warning border-warning/30',
@@ -128,7 +128,7 @@ export function CreativeToolkitCard() {
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border-soft pb-4">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
-            <Sparkles className="h-4 w-4 text-accent" />
+            <Sparkles className="h-4 w-4 text-muted" />
             <h3 className="text-sm font-semibold text-text">Creative Toolkit & Open Runtime</h3>
           </div>
           <p className="mt-1 text-xs leading-relaxed text-muted">
@@ -161,8 +161,8 @@ export function CreativeToolkitCard() {
           {/* Resumo técnico compacto de ambiente e capacidade */}
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
             <div className="rounded-xl border border-border-soft bg-surface/60 px-3.5 py-2.5">
-              <div className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wider text-muted-2">
-                <CheckCircle2 className="h-3.5 w-3.5 text-accent" />
+              <div className="flex items-center gap-1.5 text-xs font-medium text-muted-2">
+                <CheckCircle2 className="h-3.5 w-3.5 text-success" />
                 Ferramentas Prontas
               </div>
               <div className="mt-1 text-base font-semibold text-text">
@@ -174,8 +174,8 @@ export function CreativeToolkitCard() {
             </div>
 
             <div className="rounded-xl border border-border-soft bg-surface/60 px-3.5 py-2.5">
-              <div className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wider text-muted-2">
-                <Cpu className="h-3.5 w-3.5 text-accent" />
+              <div className="flex items-center gap-1.5 text-xs font-medium text-muted-2">
+                <Cpu className="h-3.5 w-3.5 text-muted" />
                 Hardware Detectado
               </div>
               <div className="mt-1 truncate text-xs font-medium text-text" title={snapshot.hardware.gpuName || snapshot.hardware.cpuModel}>
@@ -189,8 +189,8 @@ export function CreativeToolkitCard() {
             </div>
 
             <div className="rounded-xl border border-border-soft bg-surface/60 px-3.5 py-2.5">
-              <div className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wider text-muted-2">
-                <HardDrive className="h-3.5 w-3.5 text-accent" />
+              <div className="flex items-center gap-1.5 text-xs font-medium text-muted-2">
+                <HardDrive className="h-3.5 w-3.5 text-muted" />
                 Raiz Isolada Compartilhada
               </div>
               <div className="mt-1 truncate font-mono text-xs text-text" title={snapshot.runtimeHome}>
@@ -256,7 +256,7 @@ export function CreativeToolkitCard() {
                       </div>
                       <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted">
                         <span className="inline-flex items-center gap-1">
-                          <ShieldCheck className="h-3 w-3 text-accent/80" />
+                          <ShieldCheck className="h-3 w-3 text-success/80" />
                           {res.license}
                         </span>
                         <span>Tamanho: {formatBytes(res.installedSizeBytes)}</span>

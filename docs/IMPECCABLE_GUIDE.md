@@ -6,7 +6,7 @@ O **Impeccable** (`v4.13.0`, [github.com/pbakaus/impeccable](https://github.com/
 
 ## Regra Inegociável de Precedência
 
-> **A identidade aprovada do Atlas Studio (Partitura nas telas de trabalho, "A Primeira Nota" na abertura) prevalece sempre sobre recomendações genéricas do Impeccable.**
+> **A identidade aprovada do Atlas Studio (Luz ambiente nas telas de trabalho, "A Primeira Nota" na abertura) prevalece sempre sobre recomendações genéricas do Impeccable.**
 
 - `Archivo` (telas de trabalho) e `Instrument Serif` (abertura) são escolhas autorais confirmadas, dispensadas da regra genérica `overused-font` em `.impeccable/config.json`.
 - A abertura cinematográfica (`src/renderer/components/cinematic/cinematic.css`) é área protegida.
@@ -27,7 +27,7 @@ O Impeccable atua em dupla com a skill [design-taste-frontend](file:///C:/Projet
 | Arquivo | Função | Versionado no Git? |
 |---------|--------|--------------------|
 | `PRODUCT.md` | Verdade durável do produto (público, workflows, restrições, compromissos de marca) | Sim |
-| `DESIGN.md` | Fonte normativa de tokens e regras visuais da Partitura (YAML + 8 seções canônicas) | Sim |
+| `DESIGN.md` | Fonte normativa de tokens e regras visuais da Luz ambiente (YAML + 8 seções canônicas) | Sim |
 | `.impeccable/design.json` | Sidecar v2 (rampas tonais, sombras, curvas de motion, snippets de componentes) | Sim |
 | `.impeccable/config.json` | Configuração compartilhada do detector e exceções justificadas (`ignoreValues`) | Sim |
 | `.agents/skills/impeccable/` | Skill oficial, referências e launcher CLI (`scripts/impeccable.cmd`) | Sim |

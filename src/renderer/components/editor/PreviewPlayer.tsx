@@ -514,7 +514,7 @@ const PlaceholderSlateLayer = memo(function PlaceholderSlateLayer({
       className="pointer-events-none absolute inset-0 z-[4] flex flex-col items-center justify-center bg-night/92 px-6 text-center"
     >
       <div className="rounded-xl border border-border bg-card/90 px-5 py-4 shadow-lg backdrop-blur-sm">
-        <div className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted">
+        <div className="text-[10px] font-semibold text-muted">
           Montagem Progressiva · Espaço Reservado
         </div>
         <div className="mt-1.5 font-display text-xl text-text">

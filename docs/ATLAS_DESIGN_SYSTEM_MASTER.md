@@ -1,6 +1,6 @@
 # Atlas Studio — Design System Master & Reformulação Visual Completa
 
-> **Registro histórico.** A identidade em vigor é a Partitura: ver [DESIGN.md](../DESIGN.md) e [plano mestre](PARTITURA_PLANO_MESTRE.md).
+> **Registro histórico.** A identidade em vigor é a Luz ambiente: ver [DESIGN.md](../DESIGN.md) e [plano mestre](PARTITURA_PLANO_MESTRE.md).
 
 > **Ambiente:** `ATLAS STUDIO — DESIGN LAB`  
 > **Worktree isolada:** `D:\Projetos\AtlasStudio-Design`  

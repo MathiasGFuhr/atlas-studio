@@ -143,7 +143,7 @@ export const ResultGallery = memo(function ResultGallery({
             onClick={onOpenReferencesTab}
             className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border-soft bg-card px-3.5 text-xs font-medium text-text transition hover:border-border-strong hover:bg-elevated"
           >
-            <Paperclip className="h-3.5 w-3.5 text-accent" />
+            <Paperclip className="h-3.5 w-3.5 text-muted" />
             Adicionar referências ({projectImages.length})
           </button>
           <button
@@ -151,7 +151,7 @@ export const ResultGallery = memo(function ResultGallery({
             onClick={onOpenBatchEditor}
             className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border-soft bg-card px-3.5 text-xs font-medium text-text transition hover:border-border-strong hover:bg-elevated"
           >
-            <Layers className="h-3.5 w-3.5 text-accent" />
+            <Layers className="h-3.5 w-3.5 text-muted" />
             Abrir Modo Lote
           </button>
         </div>

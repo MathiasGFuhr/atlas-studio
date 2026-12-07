@@ -213,7 +213,7 @@ export function StudioExportModule({
           <StudioPanel
             title={
               <span className="inline-flex items-center gap-2">
-                <Download className="h-4 w-4 text-accent" />
+                <Download className="h-4 w-4 text-muted" />
                 Configurações de Exportação
               </span>
             }
@@ -336,7 +336,7 @@ export function StudioExportModule({
                   data-testid="export-manual-edits-banner"
                   className="flex items-start gap-2 rounded-lg border border-accent/35 bg-accent-subtle/40 p-3 text-xs text-text"
                 >
-                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
+                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-success" />
                   <span>
                     <strong>Montagem editada no Editor ativa:</strong> a nova exportação utilizará diretamente suas alterações manuais da timeline (cortes, ordem, sincronia, transições, cores e legendas) sem regenerar nenhuma mídia existente.
                   </span>
@@ -351,7 +351,7 @@ export function StudioExportModule({
                   </span>
                 </div>
               ) : (
-                <div className="flex items-center gap-2 rounded-lg border border-success/30 bg-accent-subtle/40 p-3 text-xs text-success">
+                <div className="flex items-center gap-2 rounded-lg border border-success/30 bg-success-subtle/60 p-3 text-xs text-success">
                   <CheckCircle2 className="h-4 w-4 shrink-0" />
                   Todas as mídias e a timeline estão prontas para exportação final.
                 </div>
@@ -440,7 +440,7 @@ export function StudioExportModule({
                     onClick={onFinalizeProject}
                     title="Marcar projeto como finalizado (100%) e mover para a aba Projetos finalizados"
                   >
-                    <CheckCircle2 className="h-3.5 w-3.5 text-accent" />
+                    <CheckCircle2 className="h-3.5 w-3.5 text-success" />
                     Marcar como finalizado (100%)
                   </StudioButton>
                 ) : (

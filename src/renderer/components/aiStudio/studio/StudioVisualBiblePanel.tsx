@@ -393,7 +393,7 @@ export function StudioVisualBiblePanel({
 
             <div className="rounded-xl border border-border-soft bg-elevated/35 p-3.5 space-y-2">
               <div className="inline-flex items-center gap-1.5 font-semibold text-text">
-                <Mic className="h-3.5 w-3.5 text-accent" />
+                <Mic className="h-3.5 w-3.5 text-muted" />
                 Microfone e Instrumentos Oficiais
               </div>
               <p className="text-muted">
@@ -414,7 +414,7 @@ export function StudioVisualBiblePanel({
           <div className="space-y-4 text-xs">
             <div className="rounded-xl border border-border-soft bg-elevated/35 p-3.5 space-y-2">
               <div className="inline-flex items-center gap-1.5 font-semibold text-text">
-                <Building2 className="h-3.5 w-3.5 text-accent" />
+                <Building2 className="h-3.5 w-3.5 text-muted" />
                 {dossier.theaterArchitecture.venueTitle}
               </div>
               <p className="text-muted">{dossier.theaterArchitecture.architecturalConcept}</p>
@@ -471,7 +471,7 @@ export function StudioVisualBiblePanel({
 
             <div className="rounded-xl border border-border-soft bg-elevated/35 p-3.5 space-y-2">
               <div className="inline-flex items-center gap-1.5 font-semibold text-text">
-                <Camera className="h-3.5 w-3.5 text-accent" />
+                <Camera className="h-3.5 w-3.5 text-muted" />
                 Mapa de Câmeras ({dossier.cameraMap.perspectives.length} perspectivas)
               </div>
               <p className="text-muted">{dossier.cameraMap.cinematographicLanguageSummary}</p>
@@ -498,7 +498,7 @@ export function StudioVisualBiblePanel({
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-2 text-xs">
             <div className="rounded-xl border border-border-soft bg-elevated/35 p-3.5 space-y-2">
               <div className="inline-flex items-center gap-1.5 font-semibold text-text">
-                <Users className="h-3.5 w-3.5 text-accent" />
+                <Users className="h-3.5 w-3.5 text-muted" />
                 Planejamento da Plateia ({dossier.audiencePlan.estimatedHeadcountRange})
               </div>
               <p className="text-muted"><strong className="text-text">Distribuição:</strong> {dossier.audiencePlan.spatialDistribution}</p>
@@ -510,7 +510,7 @@ export function StudioVisualBiblePanel({
             <div className="rounded-xl border border-border-soft bg-elevated/35 p-3.5 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 font-semibold text-text">
-                  <Home className="h-3.5 w-3.5 text-accent" />
+                  <Home className="h-3.5 w-3.5 text-muted" />
                   Continuidade Doméstica (Reservada ao Editor)
                 </span>
                 <StudioStatusBadge compact label="Não bloqueante" tone="neutral" />

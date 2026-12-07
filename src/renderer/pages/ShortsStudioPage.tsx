@@ -1130,7 +1130,7 @@ export function ShortsStudioPage() {
 function Meta({ label, value }: { label: string; value: string }) {
   return (
     <div className="min-w-0">
-      <p className="text-xs uppercase tracking-[0.1em] text-muted-2">{label}</p>
+      <p className="text-xs text-muted-2">{label}</p>
       <p className="mt-1 break-words font-medium tabular-nums text-ivory" title={value}>
         {value}
       </p>

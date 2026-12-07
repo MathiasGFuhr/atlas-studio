@@ -150,7 +150,7 @@ export function Waveform({
       }
     }
 
-    paint(0, duration, '#f2f2f2')
+    paint(0, duration, '#57d293')
     if (selected) paint(selected.start, selected.end, '#d7f7ed')
 
     ctx.fillStyle = 'rgba(9, 9, 11, 0.92)'

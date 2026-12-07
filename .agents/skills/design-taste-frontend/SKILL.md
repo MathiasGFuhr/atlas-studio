@@ -5,7 +5,7 @@ description: >-
   Taste Skill v2.5.1 (Leonxlnx/taste-skill, MIT) e adaptado especificamente para software desktop
   profissional de produção audiovisual em Electron. Use em conjunto com o Impeccable para elevar
   originalidade, composição, hierarquia editorial, apresentação de mídia e impacto visual — sempre
-  preservando o Design System Partitura (DESIGN.md) e a referência de excelência "A Primeira Nota".
+  preservando o Design System Luz ambiente (DESIGN.md) e a referência de excelência "A Primeira Nota".
 metadata:
   upstream_repo: https://github.com/Leonxlnx/taste-skill
   upstream_version: "2.5.1"
@@ -18,7 +18,7 @@ metadata:
 
 Esta skill adapta o **Taste Skill v2.5.1** (`Leonxlnx/taste-skill`) ao **Atlas Studio**: um estúdio desktop profissional em Electron para produção musical e audiovisual com IA.
 
-**Direção das telas de trabalho:** a Partitura, em `DESIGN.md`.
+**Direção das telas de trabalho:** a Luz ambiente, em `DESIGN.md`.
 
 **Referência da abertura (não aplicar às telas de trabalho):** a abertura cinematográfica **"A Primeira Nota"** (`src/renderer/components/cinematic/cinematic.css`) — linguagem de programa de teatro e ficha técnica de cinema, ouro escovado + marfim + esmeralda sobre a noite profunda.
 
@@ -34,7 +34,7 @@ As duas skills trabalham de forma complementar e nunca competem entre si:
 | **Impeccable** (`$impeccable`) | **Consistência de tokens, usabilidade, acessibilidade WCAG AA, responsividade, auditoria determinística (`detect`) e acabamento técnico.** | Antes/depois de qualquer mudança para validar `DESIGN.md`, contraste, teclado, escala `≥12px`, semântica e acabamento final (`audit`, `typeset`, `harden`, `polish`). |
 
 **Fluxo recomendado em mudanças visuais relevantes:**
-1. Leia `PRODUCT.md` e `DESIGN.md` (verdade do produto e Design System Partitura).
+1. Leia `PRODUCT.md` e `DESIGN.md` (verdade do produto e Design System Luz ambiente).
 2. Use **Taste Skill** para definir direção artística, composição, protagonismo da mídia real e voz editorial.
 3. Implemente consumindo exclusivamente os tokens de `DESIGN.md` / `src/renderer/styles/globals.css`.
 4. Valide com **Impeccable** (`detect --changed` + `audit`/`polish`) para garantir acessibilidade, consistência e acabamento.
@@ -46,7 +46,7 @@ As duas skills trabalham de forma complementar e nunca competem entre si:
 1. **Nunca transformar telas do aplicativo em landing pages.**
    - Regras do Taste Skill original voltadas a sites institucionais (`100svh` por seção, "one section per screen", rodapé de marketing, hero promocional de venda, `starter.html`, `system.css`, troca aleatória de paleta via `start.mjs`) **não se aplicam** às telas operacionais do Electron.
    - O Atlas é uma **bancada de trabalho cinematográfica**: cada tela deve servir à criação musical real com densidade funcional limpa, zero scroll desperdiçado e navegação previsível.
-2. **O Design System Partitura prevalece sempre.**
+2. **O Design System Luz ambiente prevalece sempre.**
    - Preserve `DESIGN.md`, `src/renderer/styles/globals.css`, o logotipo oficial (`src/renderer/assets/brand/`) e a abertura aprovada **"A Primeira Nota"** (`src/renderer/components/cinematic/cinematic.css`).
    - Nunca introduza fontes aleatórias, novas paletas ou templates HTML externos; use `Archivo` (larga em título, normal no corpo, condensada em rótulo de trecho) sobre cinza neutro; cor só nos trechos da canção (`trecho-*`) e no que exige atenção.
 3. **Zero impacto no runtime.**

@@ -6,8 +6,8 @@ export function AtlasKicker({ children, brand = false, className }: { children: 
   return (
     <p
       className={cn(
-        'text-caption font-semibold uppercase tracking-kicker',
-        brand ? 'text-gold' : 'text-muted-2',
+        'text-body-sm font-semibold',
+        brand ? 'text-accent' : 'text-muted',
         className,
       )}
     >

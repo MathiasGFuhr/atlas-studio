@@ -110,7 +110,7 @@ function ProviderEmblem({ provider }: { provider: StockSourceId }) {
         aria-hidden="true"
         className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border-strong bg-elevated text-text"
       >
-        <Globe className="h-4.5 w-4.5 text-accent" />
+        <Globe className="h-4.5 w-4.5 text-muted" />
       </div>
     )
   }
@@ -119,7 +119,7 @@ function ProviderEmblem({ provider }: { provider: StockSourceId }) {
       aria-hidden="true"
       className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border-strong bg-elevated text-text"
     >
-      <HardDrive className="h-4.5 w-4.5 text-accent" />
+      <HardDrive className="h-4.5 w-4.5 text-muted" />
     </div>
   )
 }
@@ -244,7 +244,7 @@ function ApiProviderBlock({
           className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-border-soft bg-elevated px-3 py-1.5 text-xs font-medium text-text transition-colors hover:border-border-strong hover:bg-hover"
         >
           Obter API Key oficial
-          <ExternalLink className="h-3.5 w-3.5 text-accent" />
+          <ExternalLink className="h-3.5 w-3.5 text-muted" />
         </a>
       </div>
 
@@ -252,7 +252,7 @@ function ApiProviderBlock({
       <div className="mt-4 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
           <span className="inline-flex items-center gap-1.5">
-            <KeyRound className="h-3.5 w-3.5 text-accent" />
+            <KeyRound className="h-3.5 w-3.5 text-muted" />
             {summary.configured ? (
               <span>
                 Credencial criptografada salva:{' '}
@@ -357,7 +357,7 @@ function ApiProviderBlock({
             className={cn(
               'rounded-lg border px-3 py-2 text-xs leading-relaxed',
               summary.lastTest.ok
-                ? 'border-accent/30 bg-accent-subtle/40 text-text'
+                ? 'border-success/30 bg-success-subtle/40 text-text'
                 : 'border-danger/35 bg-danger-subtle/50 text-danger',
             )}
           >
@@ -521,7 +521,7 @@ export function StockMediaSettingsCard({ highlight = false }: { highlight?: bool
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border-soft pb-4">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
-            <Film className="h-4 w-4 text-accent" />
+            <Film className="h-4 w-4 text-muted" />
             <h3 className="text-sm font-semibold text-text">Bancos de mídia</h3>
           </div>
           <p className="mt-1 text-xs leading-relaxed text-muted">
@@ -564,7 +564,7 @@ export function StockMediaSettingsCard({ highlight = false }: { highlight?: bool
             <ShieldCheck
               className={cn(
                 'mt-0.5 h-4 w-4 shrink-0',
-                snapshot.encryptionAvailable ? 'text-accent' : 'text-danger',
+                snapshot.encryptionAvailable ? 'text-success' : 'text-danger',
               )}
             />
             <span>{snapshot.encryptionBackendNote}</span>
@@ -656,7 +656,7 @@ export function StockMediaSettingsCard({ highlight = false }: { highlight?: bool
                 className={cn(
                   'mt-3 rounded-lg border px-3 py-2 text-xs leading-relaxed',
                   snapshot.wikimediaCommons.lastTest.ok
-                    ? 'border-accent/30 bg-accent-subtle/40 text-text'
+                    ? 'border-success/30 bg-success-subtle/40 text-text'
                     : 'border-danger/35 bg-danger-subtle/50 text-danger',
                 )}
               >
@@ -711,7 +711,7 @@ export function StockMediaSettingsCard({ highlight = false }: { highlight?: bool
                 data-testid="stock-add-personal-library-btn"
                 disabled={Boolean(busyAction)}
                 onClick={() => void handlePickPersonalLibraryFolder()}
-                icon={<FolderPlus className="h-4 w-4 text-accent" />}
+                icon={<FolderPlus className="h-4 w-4 text-muted" />}
               >
                 Adicionar pasta local
               </Button>

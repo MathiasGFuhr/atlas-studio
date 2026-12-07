@@ -41,7 +41,7 @@ Diferente de geradores avulsos de vídeo ou editores genéricos na nuvem, o Atla
 ## Brand Commitments
 
 - **Nome e assinatura aprovados**: **Atlas Studio** — *"Toda música merece um filme."*
-- **Identidade vinculante: Partitura** (aprovada em 7 de dezembro de 2026, substitui o Atlas Noir nas telas de trabalho). As regras estão em [DESIGN.md](DESIGN.md): o tempo da música é o layout, a interface é cinza neutro e só os trechos da canção têm cor, uma família tipográfica (`Archivo`), filete no lugar de caixa. Prevalece sobre recomendações genéricas de ferramentas externas. Nenhuma refatoração pode reintroduzir superfície tingida, cor de marca na interface ou uma segunda família nas telas de trabalho.
+- **Identidade em vigor no Design Lab: Luz ambiente** (7 de dezembro de 2026, aguardando aprovação do Atlas em uso). As regras estão em [DESIGN.md](DESIGN.md): o clipe é o palco, a luz do frame ilumina a interface, há uma única cor de ação e o tempo da música é o layout. Substitui a versão cinza da Partitura.
 - **Abertura "A Primeira Nota"**: mantém identidade própria (ouro, esmeralda, `Instrument Serif`), restrita a `src/renderer/components/cinematic/`.
 - **Ativos reais no repositório**:
   - Marca: `src/renderer/assets/brand/logo-mark.optimized.png`, `logo-horizontal.optimized.png`, `logo-ai.optimized.png`

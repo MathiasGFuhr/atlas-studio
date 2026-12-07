@@ -1,5 +1,13 @@
 # Partitura: plano mestre da reformulação visual
 
+> **Mudança de direção (7 de dezembro de 2026).** A versão cinza foi considerada minimalista e institucional demais para quem
+> cria conteúdo para o YouTube. A linguagem em vigor é a **Luz ambiente** ([DESIGN.md](../DESIGN.md)). A linha do tempo da
+> música continua; saíram a folha clara, os filetes no lugar de painéis e a interface sem cor.
+>
+> Refeitas na Luz ambiente: Início, Central de Clipes, Visão Geral, Storyboard, cena aberta e Produção de Mídia.
+> Só herdaram cores, tipos e cantos: Análise Musical, Direção Criativa, Referências, Edição, Exportação, Canais, Identidade,
+> Flow, Lipsync, Shorts, Editor, Tarefas, Financeiro e Configurações.
+
 Ambiente: Atlas Design Lab (`D:\Projetos\AtlasStudio-Design`, branch `design/atlas-premium`). Iniciado em 7 de dezembro de 2026.
 As regras visuais estão em [DESIGN.md](../DESIGN.md). Este documento registra o diagnóstico, a ordem de trabalho e as fontes.
 

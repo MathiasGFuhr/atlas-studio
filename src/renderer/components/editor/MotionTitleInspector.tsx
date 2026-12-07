@@ -41,7 +41,7 @@ function InspectorSection({
   return (
     <section className="space-y-2.5 border-t border-border-soft pt-3 first:border-t-0 first:pt-0">
       <div className="flex items-center justify-between gap-2">
-        <h3 className="text-xs font-semibold uppercase tracking-[0.06em] text-muted">
+        <h3 className="text-xs font-semibold text-muted">
           {title}
         </h3>
         {action}

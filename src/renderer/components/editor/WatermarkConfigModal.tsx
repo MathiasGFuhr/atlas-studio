@@ -213,7 +213,7 @@ export function WatermarkConfigModal({
             </div>
 
             <div className="space-y-2">
-              <p className="text-xs font-semibold uppercase tracking-[0.12em] text-muted-2">Posição</p>
+              <p className="text-xs font-semibold text-muted-2">Posição</p>
               <div className="grid w-fit grid-cols-2 gap-1.5" role="group" aria-label="Posição da marca d'água">
                 {EDITOR_WATERMARK_CORNERS.map((corner) => (
                   <CornerButton
@@ -228,7 +228,7 @@ export function WatermarkConfigModal({
 
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-3">
-                <p className="text-xs font-semibold uppercase tracking-[0.12em] text-muted-2">Tamanho</p>
+                <p className="text-xs font-semibold text-muted-2">Tamanho</p>
                 <span className="font-mono text-xs tabular-nums text-ivory">{sizePx} px</span>
               </div>
               <input
@@ -247,7 +247,7 @@ export function WatermarkConfigModal({
 
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-3">
-                <p className="text-xs font-semibold uppercase tracking-[0.12em] text-muted-2">Opacidade</p>
+                <p className="text-xs font-semibold text-muted-2">Opacidade</p>
                 <span className="font-mono text-xs tabular-nums text-ivory">{opacityPercent}%</span>
               </div>
               <input
@@ -265,7 +265,7 @@ export function WatermarkConfigModal({
             </div>
 
             <div className="space-y-2 rounded-xl border border-border-soft bg-surface px-3.5 py-3">
-              <p className="text-xs font-semibold uppercase tracking-[0.12em] text-muted-2">Animação</p>
+              <p className="text-xs font-semibold text-muted-2">Animação</p>
               <p className="text-xs text-text">
                 Entrada: {anim.inId ? editorAnimationById(anim.inId)?.label ?? anim.inId : 'Nenhuma'}
               </p>

@@ -84,18 +84,18 @@ export function LoginPage({
             <AtlasLogo variant="mark" className="h-9 w-9 rounded-lg border border-gold-line" />
             <div className="leading-none">
               <p className="font-display text-[22px] text-ivory">Atlas</p>
-              <p className="mt-0.5 text-xs font-medium uppercase tracking-[0.22em] text-gold">
+              <p className="mt-0.5 text-xs font-medium text-gold">
                 Studio
               </p>
             </div>
           </div>
-          <span className="text-xs font-medium uppercase tracking-[0.14em] text-muted">
+          <span className="text-xs font-medium text-muted">
             Production Workbench
           </span>
         </div>
 
         <div className="relative max-w-lg space-y-4">
-          <p className="text-xs font-medium uppercase tracking-[0.18em] text-gold">
+          <p className="text-xs font-medium text-gold">
             Direção Audiovisual Musical
           </p>
           <h1 className="font-display text-[44px] font-normal leading-[1.06] tracking-[-0.015em] text-ivory xl:text-[52px]">
@@ -135,7 +135,7 @@ export function LoginPage({
               <AtlasLogo variant="mark" className="h-9 w-9 rounded-lg border border-gold-line" />
               <div className="leading-none">
                 <p className="font-display text-[22px] text-ivory">Atlas</p>
-                <p className="mt-0.5 text-xs font-medium uppercase tracking-[0.2em] text-gold">
+                <p className="mt-0.5 text-xs font-medium text-gold">
                   Studio
                 </p>
               </div>

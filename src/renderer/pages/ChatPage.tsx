@@ -391,7 +391,7 @@ export function ChatPage({
           </Button>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
-          <p className="px-2 pb-2 text-xs font-semibold uppercase tracking-[0.12em] text-muted-2">
+          <p className="px-2 pb-2 text-xs font-semibold text-muted-2">
             Conversas recentes
           </p>
           {conversations.length === 0 ? (
@@ -473,7 +473,7 @@ export function ChatPage({
                 <span
                   className={cn(
                     'h-1.5 w-1.5 rounded-full',
-                    selectedStatus.ready ? 'bg-accent' : 'bg-muted-2',
+                    selectedStatus.ready ? 'bg-success' : 'bg-muted-2',
                   )}
                 />
                 {selectedStatus.ready ? 'Pronto' : 'Desconectado'}
@@ -561,7 +561,7 @@ export function ChatPage({
                   <div key={message.id} className={cn('flex', message.role === 'user' ? 'justify-end' : 'justify-start')}>
                     <div className={cn('max-w-[85%]', message.role === 'user' ? 'text-right' : 'text-left')}>
                       {showAgent ? (
-                        <div className="mb-1 text-xs font-semibold uppercase tracking-[0.1em] text-muted-2">
+                        <div className="mb-1 text-xs font-semibold text-muted-2">
                           {agentLabel(message.agent)}
                         </div>
                       ) : null}

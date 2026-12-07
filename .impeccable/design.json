@@ -4,146 +4,146 @@
   "title": "Design System: Atlas Studio",
   "extensions": {
     "colorMeta": {
-      "accent": {
-        "role": "primary",
-        "displayName": "Papel (ação primária)",
-        "canonical": "#f4f4f4",
+      "night": {
+        "role": "neutral",
+        "displayName": "night",
+        "canonical": "#050404",
         "tonalRamp": [
-          "#141414",
-          "#454545",
-          "#6c6c6c",
-          "#a3a3a3",
-          "#cfcfcf",
-          "#f4f4f4",
-          "#ffffff"
+          "#150b08",
+          "#050404"
         ]
       },
       "bg": {
         "role": "neutral",
-        "displayName": "Bancada grafite",
-        "canonical": "#262626",
+        "displayName": "bg",
+        "canonical": "#0f0d0d",
         "tonalRamp": [
-          "#0a0a0a",
-          "#1d1d1d",
-          "#262626",
-          "#2e2e2e",
-          "#383838",
-          "#424242",
-          "#484848",
-          "#6c6c6c"
+          "#050404",
+          "#0f0d0d",
+          "#191616",
+          "#252020",
+          "#342c2b"
         ]
       },
-      "folha": {
-        "role": "neutral",
-        "displayName": "Folha",
-        "canonical": "#dcdcdc",
+      "accent": {
+        "role": "primary",
+        "displayName": "accent",
+        "canonical": "#ff5a36",
         "tonalRamp": [
-          "#141414",
-          "#474747",
-          "#a8a8a8",
-          "#cbcbcb",
-          "#dcdcdc"
+          "#42190f",
+          "#e5431f",
+          "#ff5a36",
+          "#ff7352"
         ]
       },
       "text": {
         "role": "neutral",
-        "displayName": "Texto",
-        "canonical": "#f2f2f2",
+        "displayName": "text",
+        "canonical": "#faf6f4",
         "tonalRamp": [
-          "#747474",
-          "#a3a3a3",
-          "#bcbcbc",
-          "#f2f2f2"
+          "#776c68",
+          "#a0948f",
+          "#bdb2ad",
+          "#faf6f4"
+        ]
+      },
+      "success": {
+        "role": "tertiary",
+        "displayName": "success",
+        "canonical": "#62dca0",
+        "tonalRamp": [
+          "#150b08",
+          "#62dca0"
         ]
       },
       "caution": {
         "role": "tertiary",
-        "displayName": "Âmbar (espera alguém)",
-        "canonical": "#ffb547",
+        "displayName": "caution",
+        "canonical": "#ffc247",
         "tonalRamp": [
-          "#43351d",
-          "#ffb547"
+          "#150b08",
+          "#ffc247"
         ]
       },
       "danger": {
         "role": "tertiary",
-        "displayName": "Vermelho (falhou ou reprovou)",
-        "canonical": "#ff8278",
+        "displayName": "danger",
+        "canonical": "#ff7c9c",
         "tonalRamp": [
-          "#4a2825",
-          "#ff8278"
+          "#150b08",
+          "#ff7c9c"
         ]
       },
       "trecho-intro": {
         "role": "tertiary",
-        "displayName": "Trecho: Introdução",
-        "canonical": "#b4c1c8",
+        "displayName": "trecho-intro",
+        "canonical": "#8fb9cf",
         "tonalRamp": [
-          "#141414",
-          "#b4c1c8"
+          "#150b08",
+          "#8fb9cf"
         ]
       },
       "trecho-fala": {
         "role": "tertiary",
-        "displayName": "Trecho: Fala",
-        "canonical": "#d3c5b4",
+        "displayName": "trecho-fala",
+        "canonical": "#dcb58c",
         "tonalRamp": [
-          "#141414",
-          "#d3c5b4"
+          "#150b08",
+          "#dcb58c"
         ]
       },
       "trecho-verso": {
         "role": "tertiary",
-        "displayName": "Trecho: Verso",
-        "canonical": "#e6c14f",
+        "displayName": "trecho-verso",
+        "canonical": "#ffca3a",
         "tonalRamp": [
-          "#141414",
-          "#e6c14f"
+          "#150b08",
+          "#ffca3a"
         ]
       },
       "trecho-pre": {
         "role": "tertiary",
-        "displayName": "Trecho: Pré-refrão",
-        "canonical": "#efa255",
+        "displayName": "trecho-pre",
+        "canonical": "#ff9838",
         "tonalRamp": [
-          "#141414",
-          "#efa255"
+          "#150b08",
+          "#ff9838"
         ]
       },
       "trecho-refrao": {
         "role": "tertiary",
-        "displayName": "Trecho: Refrão",
-        "canonical": "#ee6f47",
+        "displayName": "trecho-refrao",
+        "canonical": "#ff5a36",
         "tonalRamp": [
-          "#141414",
-          "#ee6f47"
+          "#150b08",
+          "#ff5a36"
         ]
       },
       "trecho-ponte": {
         "role": "tertiary",
-        "displayName": "Trecho: Ponte",
-        "canonical": "#8ab1e3",
+        "displayName": "trecho-ponte",
+        "canonical": "#62a5ff",
         "tonalRamp": [
-          "#141414",
-          "#8ab1e3"
+          "#150b08",
+          "#62a5ff"
         ]
       },
       "trecho-solo": {
         "role": "tertiary",
-        "displayName": "Trecho: Solo",
-        "canonical": "#93c285",
+        "displayName": "trecho-solo",
+        "canonical": "#57d293",
         "tonalRamp": [
-          "#141414",
-          "#93c285"
+          "#150b08",
+          "#57d293"
         ]
       },
       "trecho-final": {
         "role": "tertiary",
-        "displayName": "Trecho: Final",
-        "canonical": "#a7a3c9",
+        "displayName": "trecho-final",
+        "canonical": "#b394ff",
         "tonalRamp": [
-          "#141414",
-          "#a7a3c9"
+          "#150b08",
+          "#b394ff"
         ]
       }
     },
@@ -231,38 +231,31 @@
       "name": "Ação primária",
       "kind": "button",
       "refersTo": "button-primary",
-      "description": "Papel com tinta. Uma por região.",
+      "description": "Vermelhão com tinta. Uma por região.",
       "html": "<button class=\"ds-primary\">Gerar todas as performances</button>",
-      "css": ".ds-primary { border: 0; border-radius: 3px; font-family: Archivo, 'Segoe UI', system-ui, sans-serif; font-size: 14px; font-weight: 600; cursor: pointer; padding: 10px 16px; background: #f4f4f4; color: #141414; } .ds-primary:hover { background: #ffffff; } .ds-primary:active { background: #cfcfcf; } .ds-primary:focus-visible { outline: 2px solid #f4f4f4; outline-offset: 2px; }"
+      "css": ".ds-primary { border: 0; border-radius: 10px; font-family: Archivo, 'Segoe UI', system-ui, sans-serif; font-size: 14px; font-weight: 600; cursor: pointer; padding: 10px 16px; background: #ff5a36; color: #150b08; } .ds-primary:hover { background: #ff7352; } .ds-primary:active { background: #e5431f; } .ds-primary:focus-visible { outline: 2px solid #ff5a36; outline-offset: 2px; }"
     },
     {
       "name": "Ação secundária",
       "kind": "button",
       "refersTo": "button-secondary",
-      "description": "Cinza elevado para ações de apoio.",
+      "description": "Superfície elevada para ações de apoio.",
       "html": "<button class=\"ds-secondary\">Pausar produção</button>",
-      "css": ".ds-secondary { border: 0; border-radius: 3px; font-family: Archivo, 'Segoe UI', system-ui, sans-serif; font-size: 14px; font-weight: 600; cursor: pointer; padding: 10px 16px; background: #383838; color: #f2f2f2; } .ds-secondary:hover { background: #424242; } .ds-secondary:focus-visible { outline: 2px solid #f4f4f4; outline-offset: 2px; }"
+      "css": ".ds-secondary { border: 0; border-radius: 10px; font-family: Archivo, 'Segoe UI', system-ui, sans-serif; font-size: 14px; font-weight: 600; cursor: pointer; padding: 10px 16px; background: #252020; color: #faf6f4; } .ds-secondary:hover { background: #342c2b; } .ds-secondary:focus-visible { outline: 2px solid #ff5a36; outline-offset: 2px; }"
     },
     {
       "name": "Etiqueta do trecho",
       "kind": "chip",
       "description": "Pigmento do trecho com texto em tinta e largura condensada.",
       "html": "<span class=\"ds-trecho\">Refrão 2</span>",
-      "css": ".ds-trecho { display: inline-block; padding: 0 8px; background: #ee6f47; color: #141414; font-family: Archivo, 'Segoe UI', system-ui, sans-serif; font-stretch: 75%; font-size: 13px; font-weight: 600; line-height: 24px; }"
+      "css": ".ds-trecho { display: inline-block; padding: 0 8px; background: #ff5a36; color: #150b08; font-family: Archivo, 'Segoe UI', system-ui, sans-serif; font-stretch: 75%; font-size: 13px; font-weight: 600; line-height: 24px; }"
     },
     {
       "name": "Trilho de progresso",
       "kind": "custom",
-      "description": "Progresso real em 4 px, sem cor e sem cantos redondos.",
+      "description": "Progresso real em 6 px.",
       "html": "<div class=\"ds-rail\"><span style=\"width:62%\"></span></div>",
-      "css": ".ds-rail { height: 4px; background: #1d1d1d; } .ds-rail span { display: block; height: 100%; background: #f2f2f2; }"
-    },
-    {
-      "name": "Linha com filete",
-      "kind": "custom",
-      "description": "Substitui o cartão: termo, valor e filete.",
-      "html": "<dl class=\"ds-row\"><dt>Duração</dt><dd>04:02</dd></dl>",
-      "css": ".ds-row { display: flex; justify-content: space-between; margin: 0; padding: 8px 0; border-bottom: 1px solid #484848; font-family: Archivo, 'Segoe UI', system-ui, sans-serif; font-size: 14px; color: #f2f2f2; } .ds-row dt { color: #bcbcbc; } .ds-row dd { margin: 0; font-variant-numeric: tabular-nums; }"
+      "css": ".ds-rail { height: 4px; background: #171414; } .ds-rail span { display: block; height: 100%; background: #faf6f4; }"
     },
     {
       "name": "Campo de texto",
@@ -270,58 +263,63 @@
       "refersTo": "input",
       "description": "Fundo rebaixado; um dos poucos lugares com caixa.",
       "html": "<input class=\"ds-input\" type=\"text\" aria-label=\"Buscar cena\" placeholder=\"Código ou verso\" />",
-      "css": ".ds-input { height: 36px; padding: 0 12px; border: 1px solid #484848; border-radius: 3px; background: #1d1d1d; color: #f2f2f2; font-family: Archivo, 'Segoe UI', system-ui, sans-serif; font-size: 14px; } .ds-input::placeholder { color: #a3a3a3; } .ds-input:focus-visible { outline: 2px solid #f4f4f4; outline-offset: 2px; }"
+      "css": ".ds-input { height: 36px; padding: 0 12px; border: 1px solid #362e2d; border-radius: 10px; background: #171414; color: #faf6f4; font-family: Archivo, 'Segoe UI', system-ui, sans-serif; font-size: 14px; } .ds-input::placeholder { color: #a0948f; } .ds-input:focus-visible { outline: 2px solid #ff5a36; outline-offset: 2px; }"
     }
   ],
   "narrative": {
-    "northStar": "Partitura: o tempo da música é o layout",
-    "overview": "Um videoclipe é uma música que virou imagem. O Atlas mostra trecho, som, letra e cena no mesmo eixo de tempo. A interface é cinza neutra para não alterar o julgamento de cor do frame; só a canção tem cor. A abertura cinematográfica \"A Primeira Nota\" e as boas-vindas mantêm identidade própria. O documento normativo é DESIGN.md.",
+    "northStar": "Luz ambiente: o clipe é o palco e ilumina o estúdio",
+    "overview": "Estúdio de videoclipes para quem publica no YouTube. O frame em cena é grande e a luz dele vaza para uma interface quase preta. O documento normativo é DESIGN.md.",
     "keyCharacteristics": [
-      "Folha clara com trecho, som, letra e cenas alinhados no tempo.",
-      "Superfícies em cinza neutro (R=G=B) e pigmento só nos trechos da música.",
-      "Archivo em três larguras, sem segunda família.",
-      "Filete e espaço no lugar de caixas.",
-      "O filme ganha cor conforme fica pronto."
+      "Frame 16:9 grande no topo das telas de produção.",
+      "Luz desfocada que vem do próprio frame.",
+      "Vermelhão como única cor de ação.",
+      "Linha do tempo da música com pigmento por trecho.",
+      "Painéis macios e Archivo em três larguras."
     ],
     "rules": [
       {
-        "name": "O tempo é o layout",
-        "body": "O que acontece num momento da canção aparece na posição desse momento.",
+        "name": "O clipe vem primeiro",
+        "body": "A informação se organiza em volta do frame.",
         "section": "layout"
       },
       {
-        "name": "A interface não tem cor",
-        "body": "Pigmento só em trecho-*, com texto tinta. Âmbar e vermelho só para o que exige alguém. Concluído não tem cor.",
+        "name": "A luz vem do frame",
+        "body": "Nada de gradiente inventado; claros limitados para manter a leitura.",
         "section": "colors"
       },
       {
-        "name": "Um tipo, três larguras",
-        "body": "Archivo larga em títulos, normal no corpo e condensada em trechos e códigos. Sem caixa alta espaçada.",
-        "section": "typography"
+        "name": "Uma cor de ação",
+        "body": "Vermelhão é ação, progresso e item ativo. Estado positivo é verde.",
+        "section": "colors"
       },
       {
-        "name": "Filete, não caixa",
-        "body": "Fundo próprio só em campo, item selecionado, menu e janela. Cantos de 2 a 4 px. Só o que flutua tem sombra.",
+        "name": "O tempo é o layout",
+        "body": "O que acontece num momento da canção aparece nessa posição.",
+        "section": "layout"
+      },
+      {
+        "name": "Superfície macia",
+        "body": "Painel sem caixa dentro de caixa; filete só entre linhas de lista.",
         "section": "elevation"
       },
       {
         "name": "Dados honestos",
-        "body": "Sem onda inventada, sem progresso fingido e sem \"Concluído\" quando não há itens.",
+        "body": "Sem onda inventada e sem progresso fingido.",
         "section": "content"
       }
     ],
     "dos": [
-      "Use os tokens semânticos de src/renderer/styles/globals.css.",
+      "Use os tokens de src/renderer/styles/globals.css.",
       "Mantenha contraste de 4,5:1 e piso de 12 px.",
-      "Use uma ação primária por região e uma folha clara por tela.",
+      "Use uma ação primária por região e uma luz por tela.",
       "Use tabular-nums em tempo, custo e contagem.",
       "Respeite prefers-reduced-motion."
     ],
     "donts": [
+      "Não use o vermelhão para estado positivo.",
       "Não use gold, gold-hi ou ivory em código novo.",
-      "Não crie cartão dentro de cartão nem fileira de cartões de métrica.",
-      "Não use gradiente, brilho ou vidro decorativo.",
-      "Não use cor para dizer que algo terminou.",
+      "Não crie cartão dentro de cartão.",
+      "Não use roxo neon, vidro pesado ou gradiente decorativo.",
       "Não inclua o Impeccable no runtime do aplicativo."
     ]
   }

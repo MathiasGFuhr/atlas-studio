@@ -827,14 +827,14 @@ export function SettingsPage({
                 className={cn(
                   'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-medium',
                   item.ready
-                    ? 'border-accent/40 bg-accent-subtle text-accent'
+                    ? 'border-success/40 bg-success-subtle text-success'
                     : 'border-border-soft bg-elevated/40 text-muted',
                 )}
               >
                 <span
                   className={cn(
                     'h-1.5 w-1.5 rounded-full',
-                    item.ready ? 'bg-accent' : 'bg-muted-2',
+                    item.ready ? 'bg-success' : 'bg-muted-2',
                   )}
                 />
                 {item.label}: {item.ready ? 'Pronto' : 'Offline'}
@@ -1233,12 +1233,12 @@ function StatusMini({
 }) {
   return (
     <Card className="flex flex-col items-center gap-2 py-5 text-center">
-      <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-accent/25 bg-accent-subtle text-accent">
+      <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-elevated text-text">
         <Icon className="h-4.5 w-4.5" />
       </div>
       <div className="text-sm font-medium text-ivory">{title}</div>
       <div className="inline-flex items-center gap-2 text-xs text-muted">
-        <span className={`h-1.5 w-1.5 rounded-full ${ok ? 'bg-accent' : 'bg-danger'}`} />
+        <span className={`h-1.5 w-1.5 rounded-full ${ok ? 'bg-success' : 'bg-danger'}`} />
         {value}
       </div>
     </Card>
@@ -1309,7 +1309,7 @@ function SettingsCard({
   return (
     <Card id={id} className={cn(id && 'scroll-mt-4', highlight && 'ring-1 ring-accent/40')}>
       <div className="mb-4 flex items-center gap-2">
-        <Icon className="h-4 w-4 text-accent" />
+        <Icon className="h-4 w-4 text-muted" />
         <h3 className="text-sm font-semibold text-ivory">{title}</h3>
       </div>
       <div className="space-y-3">{children}</div>
@@ -1331,7 +1331,7 @@ function KV({ label, value, accent }: { label: string; value: string; accent?: b
     <div className="flex items-center justify-between border-b border-border-soft py-2 text-sm last:border-0">
       <span className="text-muted">{label}</span>
       <span
-        className={`max-w-[60%] truncate text-right ${accent ? 'font-medium text-accent' : 'font-medium text-text'}`}
+        className={`max-w-[60%] truncate text-right ${accent ? 'font-medium text-success' : 'font-medium text-text'}`}
       >
         {value}
       </span>

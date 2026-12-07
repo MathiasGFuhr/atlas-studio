@@ -99,7 +99,7 @@ export function ShortsResultCard({
       <div className="min-w-0 flex-1 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
-            <p className="text-xs uppercase tracking-wide text-muted-2">Short #{clip.index}</p>
+            <p className="text-xs text-muted-2">Short #{clip.index}</p>
             <p className="mt-1 text-sm font-semibold tabular-nums text-text">
               {formatShortsTimecode(clip.start)} → {formatShortsTimecode(clip.end)}
               <span className="ml-2 font-normal text-muted">· {formatClipLength(clipDuration(clip))}</span>

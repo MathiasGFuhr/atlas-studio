@@ -574,7 +574,7 @@ export function AiStudioScenesJobsTab({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <Layers className="h-4 w-4 text-emerald-400" />
-              <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-200">
+              <h2 className="text-xs font-semibold text-slate-200">
                 Auditoria & Reconciliação de Contadores da Produção
               </h2>
               <span
@@ -1693,7 +1693,7 @@ export function AiStudioScenesJobsTab({
                   <div className="mt-3 space-y-3 rounded-xl border border-white/10 bg-black/40 p-3.5 text-xs">
                     <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 xl:grid-cols-4">
                       <div className="rounded-lg border border-white/5 bg-white/[0.02] p-2.5">
-                        <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                        <div className="text-[10px] text-slate-400">
                           Posição Espacial
                         </div>
                         <div className="mt-0.5 text-[11px] text-slate-200">
@@ -1701,7 +1701,7 @@ export function AiStudioScenesJobsTab({
                         </div>
                       </div>
                       <div className="rounded-lg border border-white/5 bg-white/[0.02] p-2.5">
-                        <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                        <div className="text-[10px] text-slate-400">
                           Enquadramento · Ângulo · Lente
                         </div>
                         <div className="mt-0.5 text-[11px] text-slate-200">
@@ -1709,7 +1709,7 @@ export function AiStudioScenesJobsTab({
                         </div>
                       </div>
                       <div className="rounded-lg border border-white/5 bg-white/[0.02] p-2.5">
-                        <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                        <div className="text-[10px] text-slate-400">
                           Movimento de Câmera
                         </div>
                         <div className="mt-0.5 text-[11px] text-slate-200">
@@ -1717,7 +1717,7 @@ export function AiStudioScenesJobsTab({
                         </div>
                       </div>
                       <div className="rounded-lg border border-white/5 bg-white/[0.02] p-2.5">
-                        <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                        <div className="text-[10px] text-slate-400">
                           Iluminação
                         </div>
                         <div className="mt-0.5 text-[11px] text-slate-200">
@@ -1725,7 +1725,7 @@ export function AiStudioScenesJobsTab({
                         </div>
                       </div>
                       <div className="rounded-lg border border-white/5 bg-white/[0.02] p-2.5">
-                        <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                        <div className="text-[10px] text-slate-400">
                           Movimento Corporal / Performance
                         </div>
                         <div className="mt-0.5 text-[11px] text-slate-200">
@@ -1733,7 +1733,7 @@ export function AiStudioScenesJobsTab({
                         </div>
                       </div>
                       <div className="rounded-lg border border-white/5 bg-white/[0.02] p-2.5">
-                        <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                        <div className="text-[10px] text-slate-400">
                           Expressão Emocional
                         </div>
                         <div className="mt-0.5 text-[11px] text-slate-200">
@@ -1741,7 +1741,7 @@ export function AiStudioScenesJobsTab({
                         </div>
                       </div>
                       <div className="rounded-lg border border-white/5 bg-white/[0.02] p-2.5">
-                        <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                        <div className="text-[10px] text-slate-400">
                           Janela de Áudio & Sync
                         </div>
                         <div className="mt-0.5 font-mono text-[11px] text-slate-200">
@@ -1749,7 +1749,7 @@ export function AiStudioScenesJobsTab({
                         </div>
                       </div>
                       <div className="rounded-lg border border-white/5 bg-white/[0.02] p-2.5">
-                        <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                        <div className="text-[10px] text-slate-400">
                           Justificativa Editorial
                         </div>
                         <div className="mt-0.5 text-[11px] text-slate-200">
@@ -1766,7 +1766,7 @@ export function AiStudioScenesJobsTab({
                     {/* Referências Visuais Vinculadas + Critérios de QC */}
                     <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
                       <div className="rounded-lg border border-white/5 bg-white/[0.02] p-2.5">
-                        <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                        <div className="text-[10px] text-slate-400">
                           Referências Visuais Vinculadas ({spec.referenceIds.length})
                         </div>
                         <div className="mt-1.5 flex flex-wrap gap-1.5">
@@ -1787,7 +1787,7 @@ export function AiStudioScenesJobsTab({
                       </div>
 
                       <div className="rounded-lg border border-white/5 bg-white/[0.02] p-2.5">
-                        <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                        <div className="text-[10px] text-slate-400">
                           Critérios Individuais de Controle de Qualidade (QC)
                         </div>
                         {spec.qcCriteria.length > 0 ? (
@@ -1806,7 +1806,7 @@ export function AiStudioScenesJobsTab({
                     {!isEditing ? (
                       <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
                         <div className="rounded-lg border border-emerald-500/20 bg-emerald-950/20 p-2.5">
-                          <div className="text-[10px] font-semibold uppercase tracking-wider text-emerald-300">
+                          <div className="text-[10px] font-semibold text-emerald-300">
                             Prompt de Imagem Inicial — Google Flow ({snapshot.run.imageModel || 'Nano Banana Pro'})
                           </div>
                           <p className="mt-1 whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-slate-200">
@@ -1816,7 +1816,7 @@ export function AiStudioScenesJobsTab({
 
                         {isLtxCategory ? (
                           <div className="rounded-lg border border-violet-500/20 bg-violet-950/20 p-2.5">
-                            <div className="text-[10px] font-semibold uppercase tracking-wider text-violet-300">
+                            <div className="text-[10px] font-semibold text-violet-300">
                               Prompt de Vídeo — ComfyUI {activeLipsyncLabel} (
                               {spec.category === 'VOCAL_PERFORMANCE'
                                 ? 'Performance Vocal · LipSync'
@@ -1829,7 +1829,7 @@ export function AiStudioScenesJobsTab({
                           </div>
                         ) : (
                           <div className="rounded-lg border border-sky-500/20 bg-sky-950/20 p-2.5">
-                            <div className="text-[10px] font-semibold uppercase tracking-wider text-sky-300">
+                            <div className="text-[10px] font-semibold text-sky-300">
                               Prompt Cinematográfico de Vídeo — Google Flow Veo 3 (B-roll)
                             </div>
                             <p className="mt-1 whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-slate-200">

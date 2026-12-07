@@ -122,7 +122,7 @@ export function TransitionsLibraryPanel({
 
       {transitionCount > 0 ? (
         <div className="max-h-36 shrink-0 space-y-1.5 overflow-y-auto border-b border-border-soft bg-surface/65 px-3 py-2">
-          <p className="text-xs font-semibold uppercase tracking-[0.08em] text-muted-2">
+          <p className="text-xs font-semibold text-muted-2">
             Aplicadas na timeline ({transitionCount})
           </p>
           {appliedTransitions.map((item) => (

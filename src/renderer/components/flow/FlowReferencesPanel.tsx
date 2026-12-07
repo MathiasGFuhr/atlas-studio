@@ -207,8 +207,8 @@ export function FlowReferencesPanel({
       <section className="space-y-3 rounded-xl border border-border-soft bg-card p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <Tag className="h-4 w-4 text-accent" />
-            <h3 className="text-xs font-semibold uppercase tracking-[0.08em] text-muted">
+            <Tag className="h-4 w-4 text-muted" />
+            <h3 className="text-xs font-semibold text-muted">
               Atalhos por Tag ([cantor], [banda], [cenario], [microfone])
             </h3>
           </div>
@@ -351,7 +351,7 @@ export function FlowReferencesPanel({
       {/* Unified Images Registry with Consent & Approval */}
       <section className="space-y-3">
         <div className="flex items-center justify-between gap-2">
-          <h3 className="text-xs font-semibold uppercase tracking-[0.08em] text-muted">
+          <h3 className="text-xs font-semibold text-muted">
             Mídias registradas no projeto ({images.length})
           </h3>
           {capabilities?.requiresUploadRightsConsent && (

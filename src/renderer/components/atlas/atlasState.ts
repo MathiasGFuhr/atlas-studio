@@ -17,7 +17,7 @@ export function toneFromLegacy(tone: LegacyStudioTone): AtlasTone {
 export const ATLAS_TONE_CLASSES: Record<AtlasTone, { text: string; surface: string; border: string; dot: string }> = {
   neutral: { text: 'text-muted', surface: 'bg-elevated', border: 'border-border', dot: 'bg-muted-2' },
   active: { text: 'text-accent', surface: 'bg-accent-subtle', border: 'border-accent/35', dot: 'bg-accent' },
-  success: { text: 'text-success', surface: 'bg-accent-subtle', border: 'border-success/35', dot: 'bg-success' },
+  success: { text: 'text-success', surface: 'bg-success-subtle', border: 'border-success/35', dot: 'bg-success' },
   attention: { text: 'text-caution', surface: 'bg-caution-subtle', border: 'border-caution/35', dot: 'bg-caution' },
   danger: { text: 'text-danger', surface: 'bg-danger-subtle', border: 'border-danger/35', dot: 'bg-danger' },
   info: { text: 'text-info', surface: 'bg-info-subtle', border: 'border-info/35', dot: 'bg-info' },

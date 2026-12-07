@@ -1926,7 +1926,7 @@ export function MusicEditorPage() {
                   <div className="space-y-4">
                     <div>
                       <p className="flex items-center gap-2 text-sm font-semibold text-text">
-                        <Clock3 className="h-4 w-4 text-accent" />
+                        <Clock3 className="h-4 w-4 text-muted" />
                         Corte por tempo
                       </p>
                       <p className="mt-1 text-xs leading-relaxed text-muted">
@@ -2001,7 +2001,7 @@ export function MusicEditorPage() {
                     <p className="font-semibold text-ivory">Cortes criados por tempo</p>
                     <p className="text-muted">{aiSummary.message}</p>
                     <p className="flex flex-wrap gap-x-3 text-xs text-muted">
-                      <span className="inline-flex items-center gap-1"><Mic2 className="h-3 w-3 text-accent" />{aiSummary.total - aiSummary.band} canto</span>
+                      <span className="inline-flex items-center gap-1"><Mic2 className="h-3 w-3 text-muted" />{aiSummary.total - aiSummary.band} canto</span>
                       <span className="inline-flex items-center gap-1"><Guitar className="h-3 w-3 text-caution" />{aiSummary.band} banda</span>
                     </p>
                     {aiSummary.noLyrics ? <p className="text-xs text-caution">Sem letra, o limite entre canto e banda é uma estimativa.</p> : null}

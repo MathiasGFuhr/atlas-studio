@@ -47,7 +47,7 @@ export function FlowTrashView({
         <div className="space-y-4">
           {trashedScenes.length > 0 && (
             <section className="space-y-2">
-              <h3 className="text-xs font-semibold uppercase tracking-[0.08em] text-muted">
+              <h3 className="text-xs font-semibold text-muted">
                 Cenas removidas ({trashedScenes.length})
               </h3>
               <ul className="space-y-2">
@@ -104,7 +104,7 @@ export function FlowTrashView({
 
           {trashedAssets.length > 0 && (
             <section className="space-y-2">
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">
+              <h3 className="text-xs font-semibold text-muted">
                 Mídias removidas ({trashedAssets.length})
               </h3>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -122,7 +122,7 @@ export function FlowTrashView({
                             <img src={url} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover opacity-80" />
                           ) : (
                             <div className="flex h-full w-full flex-col items-center justify-center gap-1 bg-cinema-stage text-muted-2">
-                              <Film className="h-5 w-5 text-accent/80" />
+                              <Film className="h-5 w-5 text-muted/80" />
                               <span className="text-xs">Vídeo v{asset.version}</span>
                             </div>
                           ))}

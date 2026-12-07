@@ -30,7 +30,7 @@ export function LaneStrip({
 }) {
   if (!(score.durationSec > 0)) return <span />
   return (
-    <div role="img" aria-label={label} className="relative h-5 bg-input">
+    <div role="img" aria-label={label} className="relative h-7 rounded-lg bg-input">
       {score.scenes.map((scene) => {
         const item = scenes.get(scene.id)
         if (!item) return null
@@ -42,7 +42,7 @@ export function LaneStrip({
             title={`${scene.code}, ${STATE_TEXT[item.state]}${
               item.state === 'gerando' && item.percent != null ? `, ${Math.round(item.percent)}%` : ''
             }`}
-            className={`absolute inset-y-0 border-r border-bg ${
+            className={`absolute inset-y-0.5 overflow-hidden rounded-md border-x border-input bg-clip-padding ${
               item.state === 'frame'
                 ? 'bg-border-strong'
                 : item.state === 'gerando'
@@ -71,12 +71,12 @@ export function LaneStrip({
 /** Régua de trechos que dá endereço às faixas abaixo dela. */
 export function SectionRuler({ score }: { score: StudioScore }) {
   return (
-    <div className="relative h-5" aria-hidden>
+    <div className="relative h-6" aria-hidden>
       {score.sections.map((section) => (
         <span
           key={section.id}
           title={section.label}
-          className="font-estreita absolute inset-y-0 truncate border-r border-bg px-1 text-xs font-semibold leading-5 text-tinta"
+          className="font-estreita absolute inset-y-0 truncate rounded-md border-x border-bg bg-clip-padding px-1.5 text-xs font-bold leading-6 text-tinta"
           style={{
             left: `${(section.startSec / score.durationSec) * 100}%`,
             width: `${((section.endSec - section.startSec) / score.durationSec) * 100}%`,

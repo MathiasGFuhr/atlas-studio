@@ -232,7 +232,7 @@ export function MusicalStudyModal({
         {tab === 'mapa' ? (
           <div className="space-y-3 text-xs">
             <div className="grid gap-3 sm:grid-cols-2">
-              <MapList title="Trechos do cantor" items={musicalStudy.audiovisualMap.singerHighlights} icon={<Mic2 className="h-3.5 w-3.5 text-accent" />} />
+              <MapList title="Trechos do cantor" items={musicalStudy.audiovisualMap.singerHighlights} icon={<Mic2 className="h-3.5 w-3.5 text-muted" />} />
               <MapList title="Trechos da banda" items={musicalStudy.audiovisualMap.bandHighlights} icon={<Guitar className="h-3.5 w-3.5 text-warning" />} />
               <MapList title="Momentos de coral" items={musicalStudy.audiovisualMap.choirMoments} />
               <MapList title="Solos instrumentais" items={musicalStudy.audiovisualMap.soloMoments} />
@@ -278,7 +278,7 @@ export function MusicalStudyModal({
           <div className="space-y-3 text-xs">
             <div className="rounded-xl border border-border-soft bg-elevated/35 p-3 space-y-1.5">
               <p className="flex items-center gap-1.5 font-semibold text-text">
-                <CheckCircle2 className="h-3.5 w-3.5 text-accent" />
+                <CheckCircle2 className="h-3.5 w-3.5 text-success" />
                 Validação determinística em samples
               </p>
               <p className="text-muted">

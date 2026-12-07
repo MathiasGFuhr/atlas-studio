@@ -198,7 +198,7 @@ export function FlowAccountCapabilitiesPanel({
       {hasVerifiedData && capabilities ? (
         <div className={`grid grid-cols-1 gap-2.5 ${compact ? 'md:grid-cols-3' : 'md:grid-cols-2 lg:grid-cols-4'}`}>
           <div className="rounded-lg border border-border-soft bg-card/85 px-3 py-2.5">
-            <div className="text-xs font-semibold uppercase tracking-[0.08em] text-success">
+            <div className="text-xs font-semibold text-success">
               Modalidades gratuitas (0 cr.)
             </div>
             {capabilities.benefits.freeModalities.length > 0 ? (
@@ -218,7 +218,7 @@ export function FlowAccountCapabilitiesPanel({
           </div>
 
           <div className="rounded-lg border border-border-soft bg-card/85 px-3 py-2.5">
-            <div className="text-xs font-semibold uppercase tracking-[0.08em] text-caution">
+            <div className="text-xs font-semibold text-caution">
               Modalidades pagas (conta atual)
             </div>
             {capabilities.benefits.paidModalities.length > 0 ? (
@@ -247,7 +247,7 @@ export function FlowAccountCapabilitiesPanel({
           </div>
 
           <div className="rounded-lg border border-border-soft bg-card/85 px-3 py-2.5">
-            <div className="text-xs font-semibold uppercase tracking-[0.08em] text-muted">
+            <div className="text-xs font-semibold text-muted">
               {forecastLabel ? 'Previsão & Consumo Efetivo' : 'Limites & Resoluções'}
             </div>
             {forecastLabel ? (
@@ -292,7 +292,7 @@ export function FlowAccountCapabilitiesPanel({
 
           {!compact ? (
             <div className="rounded-lg border border-border-soft bg-card/85 px-3 py-2.5">
-              <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.08em] text-info">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-info">
                 <ShieldCheck className="h-3.5 w-3.5" /> Política Google Flow
               </div>
               <div className="mt-1.5 text-xs leading-relaxed text-muted">

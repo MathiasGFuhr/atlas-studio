@@ -946,7 +946,7 @@ export function StudioCreationWizardModal({
               <label className="mb-1.5 block text-xs font-medium text-text">Áudio master</label>
               <div className="flex items-center gap-2">
                 <div className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-lg border border-border-soft bg-input px-3 text-xs text-muted">
-                  <FileAudio className="h-3.5 w-3.5 shrink-0 text-accent" />
+                  <FileAudio className="h-3.5 w-3.5 shrink-0 text-muted" />
                   <span className="truncate">
                     {audioFilePath ? fileBasename(audioFilePath) : 'Nenhum áudio selecionado'}
                   </span>
@@ -1005,7 +1005,7 @@ export function StudioCreationWizardModal({
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
-                <FolderOpen className="h-3.5 w-3.5 text-accent" />
+                <FolderOpen className="h-3.5 w-3.5 text-muted" />
                 <span className="text-xs font-medium text-text">Pasta de destino da produção</span>
                 {destinationState.source === 'audio_folder' ? (
                   <StudioStatusBadge compact label="Pasta do áudio master" tone="success" />
@@ -1083,7 +1083,7 @@ export function StudioCreationWizardModal({
                   </span>
                   {folderValidation.freeGb != null ? (
                     <span className="inline-flex items-center gap-1 text-muted">
-                      <HardDrive className="h-3 w-3 shrink-0 text-accent" />
+                      <HardDrive className="h-3 w-3 shrink-0 text-muted" />
                       {folderValidation.freeGb.toFixed(1)} GB livres
                       {folderValidation.driveLetter ? ` no volume ${folderValidation.driveLetter}:` : ''}
                     </span>
@@ -1110,7 +1110,7 @@ export function StudioCreationWizardModal({
         <div className="space-y-5">
           <div>
             <div className="mb-2 flex items-center gap-2">
-              <Palette className="h-4 w-4 text-accent" />
+              <Palette className="h-4 w-4 text-muted" />
               <h3 className="text-xs font-semibold text-text">Estilo de apresentação</h3>
             </div>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
@@ -1129,7 +1129,7 @@ export function StudioCreationWizardModal({
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-text">{preset.label}</span>
-                      {active ? <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-accent" /> : null}
+                      {active ? <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-success" /> : null}
                     </div>
                     <p className="mt-1 text-xs leading-relaxed text-muted">{preset.description}</p>
                   </button>
@@ -1197,7 +1197,7 @@ export function StudioCreationWizardModal({
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Sliders className="h-4 w-4 text-accent" />
+                <Sliders className="h-4 w-4 text-muted" />
                 <h3 className="text-xs font-semibold text-text">Duração dos cortes LipSync</h3>
               </div>
               <span className="text-xs tabular-nums text-muted">
@@ -1337,7 +1337,7 @@ export function StudioCreationWizardModal({
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Clapperboard className="h-4 w-4 text-accent" />
+                <Clapperboard className="h-4 w-4 text-muted" />
                 <h3 className="text-xs font-semibold text-text">B-rolls cinematográficos</h3>
               </div>
               <span className="text-xs text-muted">
@@ -1552,7 +1552,7 @@ export function StudioCreationWizardModal({
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <Cpu className="h-4 w-4 text-accent" />
+                    <Cpu className="h-4 w-4 text-muted" />
                     <h3 className="text-xs font-semibold text-text">
                       Inteligência artificial principal da produção
                     </h3>
@@ -2218,7 +2218,7 @@ export function StudioCreationWizardModal({
         <div className="space-y-4">
           <div>
             <div className="mb-2 flex items-center gap-2">
-              <Sliders className="h-4 w-4 text-accent" />
+              <Sliders className="h-4 w-4 text-muted" />
               <h3 className="text-xs font-semibold text-text">Modo de automação</h3>
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -2285,7 +2285,7 @@ export function StudioCreationWizardModal({
           <div data-testid="finalization-mode-section">
             <div className="mb-2 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <CheckCircle2 className="h-4 w-4 text-accent" />
+                <CheckCircle2 className="h-4 w-4 text-success" />
                 <h3 className="text-xs font-semibold text-text">
                   Como deseja finalizar seu videoclipe?
                 </h3>
@@ -2344,7 +2344,7 @@ export function StudioCreationWizardModal({
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Clapperboard className="h-4 w-4 text-accent" />
+                <Clapperboard className="h-4 w-4 text-muted" />
                 <h3 className="text-xs font-semibold text-text">
                   Expansão Cinematográfica
                 </h3>
@@ -2518,7 +2518,7 @@ export function StudioCreationWizardModal({
           {/* Resumo final */}
           <div className="rounded-xl border border-border-soft bg-elevated/45 p-4">
             <div className="mb-3 flex items-center gap-2 text-xs font-semibold text-text">
-              <ShieldCheck className="h-4 w-4 text-accent" />
+              <ShieldCheck className="h-4 w-4 text-success" />
               Resumo da produção
             </div>
             <dl className="grid grid-cols-1 gap-x-6 gap-y-2.5 text-xs sm:grid-cols-2">
@@ -2644,7 +2644,7 @@ export function StudioCreationWizardModal({
               </div>
             ) : (
               <div className="mt-3 flex items-center gap-2 rounded-lg border border-border-soft bg-input/60 px-3 py-2 text-xs text-muted">
-                <Music2 className="h-3.5 w-3.5 text-accent" />
+                <Music2 className="h-3.5 w-3.5 text-muted" />
                 {startAnalysisOnCreate
                   ? 'Ao criar, as pastas serão preparadas e a análise musical será iniciada imediatamente (sem consumir créditos nem iniciar GPUs).'
                   : 'Ao criar, a produção será salva em rascunho com todas as configurações persistidas, sem iniciar automaticamente a análise musical nem consumir créditos ou GPUs.'}

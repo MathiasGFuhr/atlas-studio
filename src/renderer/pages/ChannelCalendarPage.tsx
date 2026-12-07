@@ -703,7 +703,7 @@ export function ChannelCalendarPage() {
         <div className="min-w-[720px]">
         <div className="grid grid-cols-7 border-b border-border-soft bg-topbar/80">
           {WEEKDAYS.map((day) => (
-            <div key={day} className="px-2 py-2.5 text-center text-xs font-medium uppercase tracking-[0.08em] text-muted">
+            <div key={day} className="px-2 py-2.5 text-center text-xs font-medium text-muted">
               {day}
             </div>
           ))}

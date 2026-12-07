@@ -19,6 +19,7 @@ import {
   formatDurationHuman,
   formatLtxPresetShortLabel,
   formatUsd,
+  pickProductionThumbnailPath,
   requiresManualBillingConfirmation,
   translateFinalizationMode,
   translateLiveActivity,
@@ -27,7 +28,7 @@ import {
 import { StudioResourceMonitor } from './StudioResourceMonitor'
 import { LocalImageThumb, toLocalAtlasMediaUrl } from '../AiStudioMediaPreview'
 import { StudioScoreSheet, formatScoreTime } from './StudioScoreSheet'
-import { AttentionLine, SectionTag, SheetLegend } from './studioScoreParts'
+import { AmbientLight, AttentionLine, ProgressRail, SectionTag, SheetLegend } from './studioScoreParts'
 import { useScoreWaveform } from './useScoreWaveform'
 import {
   SCORE_LANE_LABEL,
@@ -39,21 +40,81 @@ import {
 
 const NUMBER_PT = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 1 })
 
-function SceneReading({
+/** O palco: o frame do ponto da música em que a pessoa está, com a letra por cima e o controle de tocar. */
+function ClipStage({
   scene,
-  line,
+  coverPath,
+  lyric,
+  atSec,
+  durationSec,
   playing,
   canPlay,
   onTogglePlay,
-  onOpenStoryboard,
 }: {
-  scene: ScoreScene
-  line: string | null
+  scene: ScoreScene | null
+  coverPath: string | null
+  lyric: string | null
+  atSec: number
+  durationSec: number
   playing: boolean
   canPlay: boolean
   onTogglePlay: () => void
-  onOpenStoryboard: () => void
 }) {
+  const imagePath = scene ? scene.imagePath : coverPath
+  return (
+    <section
+      aria-label={scene ? `Prévia do clipe, cena ${scene.code}` : 'Prévia do clipe'}
+      className="group relative aspect-video w-full overflow-hidden rounded-2xl bg-night shadow-modal"
+    >
+      {imagePath ? (
+        <LocalImageThumb
+          key={imagePath}
+          filePath={imagePath}
+          alt={scene ? `Frame da cena ${scene.code}` : ''}
+          thumbWidth={1280}
+          className="h-full w-full object-cover"
+        />
+      ) : (
+        <div className="flex h-full items-center justify-center bg-card pb-16 text-body text-muted">
+          {scene ? 'Esta cena ainda não tem imagem' : 'A primeira imagem do clipe aparece aqui'}
+        </div>
+      )}
+
+      <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-3/5 bg-linear-to-t from-night/95 via-night/55 to-transparent" />
+
+      {scene ? (
+        <div className="absolute left-4 top-4 flex items-center gap-2">
+          <span className="rounded-md bg-night/80 px-2 text-[13px] font-bold leading-6">{scene.code}</span>
+          {scene.section ? <SectionTag section={scene.section} /> : null}
+        </div>
+      ) : null}
+
+      <div className="absolute inset-x-0 bottom-0 flex items-end gap-4 p-5">
+        <button
+          type="button"
+          disabled={!canPlay}
+          onClick={onTogglePlay}
+          aria-label={playing ? 'Parar a prévia' : 'Tocar a prévia com a música'}
+          title={canPlay ? undefined : 'Esta produção ainda não tem áudio'}
+          className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-accent text-on-accent transition-transform duration-150 hover:scale-105 hover:bg-accent-hover disabled:cursor-not-allowed disabled:bg-elevated disabled:text-disabled"
+        >
+          {playing ? <Pause className="h-6 w-6 fill-current" /> : <Play className="ml-0.5 h-6 w-6 fill-current" />}
+        </button>
+        <p className="line-clamp-2 min-w-0 flex-1 whitespace-pre-line text-[21px] font-semibold leading-[1.28] tracking-[-0.015em] text-balance [text-shadow:0_1px_12px_rgb(0_0_0/0.8)] 2xl:text-[26px]">
+          {lyric}
+        </p>
+        {durationSec > 0 ? (
+          <span className="shrink-0 rounded-md bg-night/80 px-2 text-[13px] font-semibold leading-6 tabular-nums">
+            {formatScoreTime(atSec)} / {formatScoreTime(durationSec)}
+          </span>
+        ) : null}
+      </div>
+    </section>
+  )
+}
+
+/** Uma linha sobre a cena em foco: situação, direção de câmera e o caminho até ela. */
+function SceneFacts({ scene, onOpenStoryboard }: { scene: ScoreScene; onOpenStoryboard: () => void }) {
   const { vm } = scene
   const problem =
     scene.state === 'atencao'
@@ -71,76 +132,39 @@ function SceneReading({
             : vm.frameStatus === 'approved'
               ? 'Frame aprovado, falta o vídeo'
               : 'Frame aguardando avaliação'
-  const lyric = line || vm.lyricExcerpt.trim()
-
   return (
-    <section aria-label={`Cena ${scene.code}`} className="grid gap-6 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
-      <div className="aspect-video w-full overflow-hidden bg-night">
-        {scene.imagePath ? (
-          <LocalImageThumb
-            key={scene.imagePath}
-            filePath={scene.imagePath}
-            alt={`Frame da cena ${scene.code}`}
-            thumbWidth={960}
-            className="h-full w-full object-cover"
-          />
-        ) : (
-          <div className="flex h-full items-center justify-center text-body-sm text-muted">
-            Esta cena ainda não tem imagem
-          </div>
-        )}
-      </div>
-
-      <div className="flex min-w-0 flex-col">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-body-sm">
-          <span className="text-body-lg font-bold">{scene.code}</span>
-          {scene.section ? (
-            <SectionTag section={scene.section} />
-          ) : null}
-          <span className="text-muted">{SCORE_LANE_LABEL[scene.lane]}</span>
-          <span className="tabular-nums text-muted">
+    <section
+      aria-label={`Cena ${scene.code}`}
+      className="mt-3 flex flex-wrap items-center gap-x-8 gap-y-3 rounded-2xl bg-card px-5 py-3.5 text-body-sm shadow-card"
+    >
+      <div className="min-w-[12rem] flex-1">
+        <p className="font-semibold">
+          {scene.code}, {SCORE_LANE_LABEL[scene.lane].toLowerCase()}{' '}
+          <span className="font-normal tabular-nums text-muted">
             {formatScoreTime(scene.startSec)} a {formatScoreTime(scene.endSec)}, {NUMBER_PT.format(scene.endSec - scene.startSec)} s
           </span>
-        </div>
-        <p className={`mt-1 text-body-sm ${scene.state === 'atencao' ? 'text-danger' : 'text-muted'}`}>
+        </p>
+        <p className={scene.state === 'atencao' ? 'text-danger' : scene.state === 'pronta' ? 'text-success' : 'text-muted'}>
           {status}
           {problem ? <span className="text-text">. {problem}</span> : null}
         </p>
-
-        <div className="flex min-h-[92px] flex-1 items-center py-3">
-          {lyric ? (
-            <p className="line-clamp-4 max-w-[46ch] whitespace-pre-line text-[22px] font-medium leading-[1.3] tracking-[-0.01em]">
-              {lyric}
-            </p>
-          ) : (
-            <p className="text-body-lg text-muted-2">Sem voz neste trecho</p>
-          )}
-        </div>
-
-        <dl className="grid grid-cols-2 gap-x-5 border-t border-border-strong text-body-sm xl:grid-cols-4">
-          {[
-            ['Plano', vm.framing],
-            ['Lente', vm.focalLength],
-            ['Câmera', vm.cameraMotion],
-            ['Luz', vm.lighting || '—'],
-          ].map(([term, value]) => (
-            <div key={term} className="min-w-0 pt-2">
-              <dt className="text-xs text-muted-2">{term}</dt>
-              <dd className="line-clamp-2 leading-snug">{value}</dd>
-            </div>
-          ))}
-        </dl>
-
-        <div className="mt-3 flex items-center gap-2">
-          <StudioButton variant="secondary" size="sm" disabled={!canPlay} onClick={onTogglePlay}>
-            {playing ? <Pause className="h-3.5 w-3.5 fill-current" /> : <Play className="h-3.5 w-3.5 fill-current" />}
-            {playing ? 'Parar' : 'Ouvir daqui'}
-          </StudioButton>
-          <StudioButton variant="ghost" size="sm" onClick={onOpenStoryboard}>
-            Abrir no Storyboard
-          </StudioButton>
-        </div>
       </div>
+      <dl className="flex flex-wrap gap-x-7 gap-y-2">
+        {[
+          ['Plano', vm.framing],
+          ['Lente', vm.focalLength],
+          ['Câmera', vm.cameraMotion],
+          ['Luz', vm.lighting || '—'],
+        ].map(([term, value]) => (
+          <div key={term} className="max-w-[13rem]">
+            <dt className="text-xs text-muted-2">{term}</dt>
+            <dd className="truncate" title={value}>{value}</dd>
+          </div>
+        ))}
+      </dl>
+      <StudioButton variant="secondary" size="sm" onClick={onOpenStoryboard}>
+        Abrir no Storyboard
+      </StudioButton>
     </section>
   )
 }
@@ -298,8 +322,12 @@ export function StudioOverviewModule({
     snapshot.run.lastCheckpointStep === 'music_analysis_ok_concepts_failed' ||
     snapshot.run.lastCheckpointStep === 'concepts_incomplete'
 
+  const coverPath = useMemo(() => pickProductionThumbnailPath(snapshot), [snapshot])
+  const stageImage = readingScene?.imagePath ?? coverPath
+
   return (
-    <div className="flex flex-col">
+    <div className="relative isolate flex flex-col">
+      <AmbientLight path={stageImage} className="-inset-x-24 -top-64 h-[62rem]" />
       {audioPath ? (
         <audio
           ref={audioRef}
@@ -311,11 +339,22 @@ export function StudioOverviewModule({
         />
       ) : null}
 
-      {/* Onde a produção está, em uma frase, e o próximo gesto */}
-      <header className="flex flex-col gap-4 pb-5 lg:flex-row lg:items-end lg:justify-between">
-        <div className="min-w-0">
-          <h2 className="font-display max-w-[52ch] text-balance text-[28px] leading-[1.12]">{live.headline}</h2>
-          <p className="mt-2 max-w-[78ch] text-body text-muted">
+      {/* O palco e o próximo gesto. A luz do frame em cena ilumina o resto da tela. */}
+      <div className="grid items-center gap-x-9 gap-y-6 xl:grid-cols-[minmax(0,1.72fr)_minmax(19rem,1fr)]">
+        <ClipStage
+          scene={readingScene}
+          coverPath={coverPath}
+          lyric={readingLine ?? (readingSec == null ? readingScene?.vm.lyricExcerpt.trim() || null : null)}
+          atSec={readingSec ?? playheadSec ?? readingScene?.startSec ?? 0}
+          durationSec={score.durationSec}
+          playing={playing}
+          canPlay={Boolean(audioPath)}
+          onTogglePlay={togglePlay}
+        />
+
+        <header className="flex min-w-0 flex-col">
+          <h2 className="font-display text-balance text-[30px] leading-[1.08] 2xl:text-[38px]">{live.headline.replace(/\.$/, '')}</h2>
+          <p className="mt-3 text-body-lg leading-relaxed text-muted">
             {live.detail.replace(/[.\s]+$/, '')}.
             {snapshot.nextStepLabel ? (
               <>
@@ -324,16 +363,34 @@ export function StudioOverviewModule({
               </>
             ) : null}
           </p>
-        </div>
-        <StudioButton variant="primary" size="md" onClick={() => onNavigateModule(live.targetModule)}>
-          {live.nextActionLabel}
-          <ArrowRight className="h-4 w-4" />
-        </StudioButton>
-      </header>
+          <div className="mt-6">
+            <StudioButton variant="primary" size="md" onClick={() => onNavigateModule(live.targetModule)}>
+              {live.nextActionLabel}
+              <ArrowRight className="h-4 w-4" />
+            </StudioButton>
+          </div>
+          <div className="mt-8">
+            <div className="flex items-baseline justify-between gap-4">
+              <span className="font-display text-[44px] leading-none tabular-nums">{progress.overallPercent}%</span>
+              <span className="text-right text-body-sm tabular-nums text-muted">
+                {score.scenes.length > 0 ? (
+                  <>
+                    <strong className="font-semibold text-text">{formatScoreTime(score.readySec)}</strong> de{' '}
+                    {formatScoreTime(score.durationSec)} já em vídeo
+                  </>
+                ) : (
+                  'do clipe pronto'
+                )}
+              </span>
+            </div>
+            <ProgressRail done={progress.overallPercent} total={100} label="Progresso do clipe" className="mt-3" />
+          </div>
+        </header>
+      </div>
 
       {/* Só aparece quando alguém precisa agir (ou para dizer que ninguém precisa) */}
       {showAutoRecovery || needsHumanAttention ? (
-        <div className="mb-4 border-b border-border" role="status">
+        <div className="mt-6 flex flex-col gap-2" role="status">
           {showAutoRecovery ? (
             <AttentionLine tone="neutral">
               O Atlas está corrigindo sozinho{' '}
@@ -380,9 +437,9 @@ export function StudioOverviewModule({
         </div>
       ) : null}
 
-      {/* A partitura */}
+      {/* A música inteira, com cada cena no seu lugar */}
       {score.durationSec > 0 ? (
-        <section aria-label="Partitura da produção">
+        <section aria-label="Linha do tempo da produção" className="pt-6">
           <StudioScoreSheet
             score={score}
             peaks={peaks}
@@ -401,33 +458,18 @@ export function StudioOverviewModule({
           <SheetLegend score={score} />
         </section>
       ) : (
-        <section className="flex min-h-[220px] flex-col items-start justify-center gap-4 bg-folha px-8 text-tinta">
-          <p className="max-w-[40ch] text-title font-semibold">A partitura começa pela música. Esta produção ainda não tem áudio.</p>
-          <button
-            type="button"
-            onClick={() => onNavigateModule('music')}
-            className="h-9 bg-tinta px-4 text-body-sm font-semibold text-folha hover:bg-black"
-          >
+        <section className="mt-6 flex flex-wrap items-center justify-between gap-4 rounded-2xl bg-card px-6 py-6 shadow-card">
+          <p className="text-title font-semibold">O clipe começa pela música. Esta produção ainda não tem áudio.</p>
+          <StudioButton variant="secondary" size="md" onClick={() => onNavigateModule('music')}>
             Abrir Análise Musical
-          </button>
+          </StudioButton>
         </section>
       )}
 
-      {readingScene ? (
-        <div className="pt-7">
-          <SceneReading
-            scene={readingScene}
-            line={readingLine}
-            playing={playing}
-            canPlay={Boolean(audioPath)}
-            onTogglePlay={togglePlay}
-            onOpenStoryboard={() => onNavigateModule('storyboard')}
-          />
-        </div>
-      ) : null}
+      {readingScene ? <SceneFacts scene={readingScene} onOpenStoryboard={() => onNavigateModule('storyboard')} /> : null}
 
-      <div className="grid grid-cols-1 gap-x-10 gap-y-10 pt-12 xl:grid-cols-[minmax(0,7fr)_minmax(0,5fr)]">
-        <section aria-labelledby="overview-andamento">
+      <div className="grid grid-cols-1 items-start gap-4 pt-4 xl:grid-cols-[minmax(0,7fr)_minmax(0,5fr)]">
+        <section aria-labelledby="overview-andamento" className="rounded-2xl bg-card p-5 shadow-card">
           <div className="flex items-baseline justify-between pb-2">
             <h3 id="overview-andamento" className="text-body-lg font-semibold">
               Andamento
@@ -436,13 +478,13 @@ export function StudioOverviewModule({
               {progress.stages.filter((s) => s.status === 'done').length} de {progress.stages.length} frentes concluídas
             </span>
           </div>
-          <ul className="border-t border-border-strong">
+          <ul className="-mx-2">
             {progress.stages.map((stage) => (
               <li key={stage.id}>
                 <button
                   type="button"
                   onClick={() => onNavigateModule(stage.moduleId)}
-                  className="group grid w-full grid-cols-[minmax(0,11rem)_minmax(0,1fr)_7rem_3rem] items-center gap-4 border-b border-border py-2 text-left text-body-sm hover:bg-elevated"
+                  className="group grid w-full grid-cols-[minmax(0,11rem)_minmax(0,1fr)_7rem_3rem] items-center gap-4 rounded-lg px-2 py-2 text-left text-body-sm hover:bg-elevated"
                 >
                   <span className={`truncate font-medium ${stage.percent > 0 ? 'text-text' : 'text-muted'}`}>
                     {stage.label}
@@ -458,8 +500,11 @@ export function StudioOverviewModule({
                   >
                     {stage.detail}
                   </span>
-                  <span aria-hidden className="h-1 bg-input">
-                    <span className="block h-full bg-text" style={{ width: `${stage.percent}%` }} />
+                  <span aria-hidden className="h-1.5 overflow-hidden rounded-full bg-elevated group-hover:bg-hover">
+                    <span
+                      className={`block h-full rounded-full ${stage.percent >= 100 ? 'bg-success' : 'bg-accent'}`}
+                      style={{ width: `${stage.percent}%` }}
+                    />
                   </span>
                   <span className={`text-right tabular-nums ${stage.percent > 0 ? 'text-text' : 'text-muted-2'}`}>
                     {stage.percent}%
@@ -470,11 +515,11 @@ export function StudioOverviewModule({
           </ul>
         </section>
 
-        <section aria-labelledby="overview-ficha">
+        <section aria-labelledby="overview-ficha" className="rounded-2xl bg-card p-5 shadow-card">
           <h3 id="overview-ficha" className="pb-2 text-body-lg font-semibold">
             Ficha técnica
           </h3>
-          <dl data-testid="overview-production-config-strip" className="border-t border-border-strong text-body-sm">
+          <dl data-testid="overview-production-config-strip" className="text-body-sm">
             {(
               [
                 [
@@ -518,13 +563,13 @@ export function StudioOverviewModule({
                 ],
               ] as const
             ).map(([term, value]) => (
-              <div key={term} className="grid grid-cols-[9.5rem_minmax(0,1fr)] gap-4 border-b border-border py-2">
+              <div key={term} className="grid grid-cols-[9.5rem_minmax(0,1fr)] gap-4 py-2">
                 <dt className="text-muted">{term}</dt>
                 <dd className="min-w-0 tabular-nums">{value}</dd>
               </div>
             ))}
             {snapshot.editorProject ? (
-              <div className="grid grid-cols-[9.5rem_minmax(0,1fr)] gap-4 border-b border-border py-2">
+              <div className="grid grid-cols-[9.5rem_minmax(0,1fr)] gap-4 py-2">
                 <dt className="text-muted">Timeline nativa</dt>
                 <dd className="min-w-0">
                   {snapshot.editorProject.name} · v{snapshot.editorProject.version} ·{' '}
@@ -543,7 +588,7 @@ export function StudioOverviewModule({
         </section>
       </div>
 
-      <div className="pt-12">
+      <div className="pt-8">
         <StudioResourceMonitor
           snapshot={snapshot}
           providersHealth={providersHealth}

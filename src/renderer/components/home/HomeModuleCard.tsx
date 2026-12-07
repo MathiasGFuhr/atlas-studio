@@ -74,7 +74,7 @@ export function HomeModuleCard({
             key={stat.label}
             className="rounded-xl bg-input px-4 py-3"
           >
-            <dt className="text-[10px] font-medium uppercase tracking-[0.16em] text-muted-2">
+            <dt className="text-[10px] font-medium text-muted-2">
               {stat.label}
             </dt>
             <dd className="mt-1.5 text-[24px] font-semibold tabular-nums tracking-tight text-text">

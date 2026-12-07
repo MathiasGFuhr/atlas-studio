@@ -146,7 +146,7 @@ function ToastCard({ item, onDismiss }: { item: ToastItem; onDismiss: () => void
       role={item.tone === 'error' ? 'alert' : 'status'}
       className={cn(
         'pointer-events-auto atlas-toast-enter atlas-surface flex items-start gap-3 rounded-xl border px-3.5 py-3 shadow-popover',
-        item.tone === 'success' && 'border-accent/30 bg-card text-text',
+        item.tone === 'success' && 'border-success/30 bg-card text-text',
         item.tone === 'error' && 'border-danger/35 bg-card text-text',
         item.tone === 'default' && 'border-border bg-card text-text',
       )}
@@ -154,7 +154,7 @@ function ToastCard({ item, onDismiss }: { item: ToastItem; onDismiss: () => void
       <span
         className={cn(
           'mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg',
-          item.tone === 'success' && 'bg-accent-subtle text-accent',
+          item.tone === 'success' && 'bg-success-subtle text-success',
           item.tone === 'error' && 'bg-danger-subtle text-danger',
           item.tone === 'default' && 'bg-elevated text-muted',
         )}
@@ -166,7 +166,7 @@ function ToastCard({ item, onDismiss }: { item: ToastItem; onDismiss: () => void
         <p
           className={cn(
             'text-xs font-medium',
-            item.tone === 'success' && 'text-accent',
+            item.tone === 'success' && 'text-success',
             item.tone === 'error' && 'text-danger',
             item.tone === 'default' && 'text-muted',
           )}
